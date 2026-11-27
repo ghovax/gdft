@@ -23,6 +23,7 @@ typedef struct {
     gjf_level level;
     gjf_geom geom;
     int nstates, tight, guess_read, opt_restart;
+    int spin; /* excited states: 0 singlets, 1 triplets, 2 both */
     int scf_maxit, opt_maxit; /* 0 when the route sets none */
     int charge, mult, natm;
     int z[GJF_MAXATM];

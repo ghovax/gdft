@@ -88,4 +88,5 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
 int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gdft_wfn *w, double energy);
 int gdft_ck_grad(gdft_ckpt *ck, const double *grad);
 void gdft_ck_write(const gdft_job *job, gdft_res *res);
-void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int is_rpa, gdft_res *res);
+int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
+                gdft_res *res);

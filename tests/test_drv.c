@@ -126,17 +126,18 @@ static void exc_states_carry_strengths(void) {
     g16_job_init(&job, &in, hf, 2);
     static const double TDA_F[3] = {0.0228, 0.0, 0.1040}, RPA_F[3] = {0.0236, 0.0, 0.0979};
     for (int rpa = 0; rpa < 2; rpa++) {
-        gdft_res res = {0};
+        gdft_state states[3];
+        gdft_res res = {.states = states, .state_cap = 3};
         ASSERT_EQ(gdft_job_run(&job, rpa ? GDFT_RPA : GDFT_TDA, NULL, &res), 0);
         ASSERT_TRUE(res.has_osc);
         for (int s = 0; s < 3; s++) {
-            ASSERT_NEAR(res.ex_osc[s], rpa ? RPA_F[s] : TDA_F[s], 5e-4);
+            ASSERT_NEAR(states[s].osc, rpa ? RPA_F[s] : TDA_F[s], 5e-4);
             double len2 = 0.0, norm = 0.0;
-            for (int k = 0; k < 3; k++) len2 += res.ex_dip[s][k] * res.ex_dip[s][k];
-            ASSERT_NEAR(res.ex_osc[s], 2.0 / 3.0 * res.ex_ha[s] * len2, 1e-6);
-            ASSERT_TRUE(res.ex_ncont[s] > 0);
-            for (int k = 0; k < res.ex_ncont[s]; k++) {
-                const gdft_excont *c = &res.ex_cont[s][k];
+            for (int k = 0; k < 3; k++) len2 += states[s].dip[k] * states[s].dip[k];
+            ASSERT_NEAR(states[s].osc, 2.0 / 3.0 * states[s].ha * len2, 1e-6);
+            ASSERT_TRUE(states[s].ncont > 0);
+            for (int k = 0; k < states[s].ncont; k++) {
+                const gdft_excont *c = &states[s].cont[k];
                 ASSERT_TRUE(c->occ < 5 && c->virt >= 5 && (rpa || !c->deexc) && fabsf(c->coeff) > GDFT_EXC_CUT);
                 norm += (c->deexc ? -1.0 : 1.0) * c->coeff * c->coeff;
             }
@@ -147,10 +148,37 @@ static void exc_states_carry_strengths(void) {
     gdft_cint bare = *job.ci;
     bare.r = 0;
     job.ci = &bare;
-    gdft_res res = {0};
+    gdft_state states[3];
+    gdft_res res = {.states = states, .state_cap = 3};
     ASSERT_EQ(gdft_job_run(&job, GDFT_TDA, NULL, &res), 0);
     ASSERT_TRUE(!res.has_osc && res.n_ex > 0);
     g16_func_close(hf);
+}
+
+/* water B3LYP/def2SVP, singlets and triplets together; PySCF agrees within the grid error (tests/td_pyscf.py) */
+static void functional_roots_cover_spins(const g16_func *f) {
+    load_water_input("# b3lyp/def2svp td=(50-50,nstates=3)", 0);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 2);
+    static const double EV[6] = {6.9285, 7.6062, 8.9270, 9.0366, 9.5256, 9.8779};
+    static const int MULT[6] = {3, 1, 3, 3, 1, 1};
+    gdft_state states[6];
+    gdft_res res = {.states = states, .state_cap = 6};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &res), 0);
+    ASSERT_EQ(res.n_ex, 6);
+    ASSERT_EQ(res.td_unconv, 0);
+    for (int s = 0; s < res.n_ex; s++) {
+        ASSERT_NEAR(states[s].ha * 27.211386245988, EV[s], 1e-3);
+        ASSERT_EQ(states[s].mult, MULT[s]);
+        if (MULT[s] == 3) ASSERT_TRUE(states[s].osc == 0.0f);
+    }
+    ASSERT_NEAR(states[5].osc, 0.0784, 5e-4);
+    /* a smaller buffer keeps the lowest states */
+    gdft_state low[2];
+    gdft_res cut = {.states = low, .state_cap = 2};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &cut), 0);
+    ASSERT_EQ(cut.n_ex, 2);
+    ASSERT_NEAR(low[1].ha, states[1].ha, 1e-6);
 }
 
 /* spans of one thread either nest or follow each other */
@@ -287,6 +315,7 @@ int main(void) {
     if (!f) return EXIT_FAILURE;
     scf_limit_stops(f);
     exc_states_carry_strengths();
+    functional_roots_cover_spins(f);
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);
     trace_covers_modules(f, path);

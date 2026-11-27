@@ -92,38 +92,42 @@ void g16_print_scf(g16_trace *t, double energy, int iters, int unconv) {
 }
 
 /* one of the two "Ground to excited state" tables */
-static void print_moms(FILE *out, const char *gauge, float sign, int n, const float (*mom)[3], const float *osc) {
-    fprintf(out, " Ground to excited state transition %s dipole moments (Au):\n", gauge);
+/* the moments of the singlet states; triplets list zeros, as Gaussian does */
+static void print_moms(FILE *out, const char *name, int vel, const gdft_res *res) {
+    fprintf(out, " Ground to excited state transition %s dipole moments (Au):\n", name);
     fprintf(out, "       state          X           Y           Z        Dip. S.      Osc.\n");
-    for (int s = 0; s < n; s++) {
-        const float *m = mom[s];
+    /* Gaussian prints the velocity moments with the opposite sign of <0|nabla|n> */
+    const float sign = vel ? -1.0f : 1.0f;
+    for (int s = 0; s < res->n_ex; s++) {
+        const gdft_state *st = &res->states[s];
+        const float *m = vel ? st->vel : st->dip;
         fprintf(out, "%10d%15.4f%12.4f%12.4f%12.4f%12.4f\n", s + 1, sign * m[0], sign * m[1], sign * m[2],
-                m[0] * m[0] + m[1] * m[1] + m[2] * m[2], osc[s]);
+                m[0] * m[0] + m[1] * m[1] + m[2] * m[2], vel ? st->oscv : st->osc);
     }
 }
 
 void g16_print_states(FILE *out, const gjf_job *in, const gdft_res *res) {
-    const int n = in->nstates < res->n_ex ? in->nstates : res->n_ex;
     if (res->has_osc) {
         fprintf(out, "\n");
-        print_moms(out, "electric", 1.0f, n, res->ex_dip, res->ex_osc);
-        /* Gaussian prints the velocity moments with the opposite sign of <0|nabla|n> */
-        print_moms(out, "velocity", -1.0f, n, res->ex_vel, res->ex_oscv);
+        print_moms(out, "electric", 0, res);
+        print_moms(out, "velocity", 1, res);
     }
     fprintf(out, "\n Excitation energies and oscillator strengths:\n \n");
-    for (int s = 0; s < n; s++) {
-        const double ev = res->ex_ha[s] * HARTREE_EV;
-        fprintf(out, " Excited State %3d:      Singlet-?Sym    %.4f eV %7.2f nm", s + 1, ev, EV_NM / ev);
-        if (res->has_osc) fprintf(out, "  f=%.4f", res->ex_osc[s]);
-        fprintf(out, "  <S**2>=0.000\n");
-        for (int k = 0; k < res->ex_ncont[s]; k++) {
-            const gdft_excont *c = &res->ex_cont[s][k];
+    for (int s = 0; s < res->n_ex; s++) {
+        const gdft_state *st = &res->states[s];
+        const double ev = st->ha * HARTREE_EV;
+        fprintf(out, " Excited State %3d:      %s-?Sym    %.4f eV %7.2f nm", s + 1, st->mult == 3 ? "Triplet" : "Singlet",
+                ev, EV_NM / ev);
+        if (res->has_osc) fprintf(out, "  f=%.4f", st->osc);
+        fprintf(out, "  <S**2>=%.3f\n", st->mult == 3 ? 2.0 : 0.0);
+        for (int k = 0; k < st->ncont; k++) {
+            const gdft_excont *c = &st->cont[k];
             fprintf(out, "%8d %s%3d%16.5f\n", c->occ + 1, c->deexc ? "<-" : "->", c->virt + 1, c->coeff);
         }
         if (!s) {
             fprintf(out, " This state for optimization and/or second-order correction.\n");
             fprintf(out, " Total Energy, E(%s) = %15.10f    \n", in->work == GJF_TD ? "TD-HF/TD-DFT" : "CIS/TDA",
-                    res->energy + res->ex_ha[0]);
+                    res->energy + st->ha);
         }
         fprintf(out, " \n");
     }

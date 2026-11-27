@@ -23,8 +23,11 @@ static int team_cap(int nthreads, int64_t nao) {
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
     GDFT_SPAN_FN("drv");
     double *grad = res->grad;
+    gdft_state *states = res->states;
+    const int state_cap = res->state_cap;
     memset(res, 0, sizeof(*res));
     res->grad = grad;
+    res->states = states, res->state_cap = state_cap;
     double mark = now_sec();
     gdft_mol m;
     if (gdft_mol_init(&m, job) != 0) {
@@ -66,7 +69,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         if (own) free(own), res->grad = NULL;
     }
     if (!status && (work == GDFT_TDA || work == GDFT_RPA)) {
-        gdft_td_run(&w, job, &m, work == GDFT_RPA, res);
+        status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_RPA, res);
         lap_stage(res->stage_ms, GDFT_ST_TD, &mark);
     }
     gdft_wfn_free(&w, job);

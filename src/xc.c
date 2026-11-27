@@ -572,6 +572,10 @@ int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, co
         for (size_t i = 0; i < 6 * pts; i++) drho_dsig[i] = (float)wide_cross[i];
         for (size_t i = 0; i < 6 * pts; i++) d2sig[i] = (float)wgsec[i];
     } else {
+        if (vxc_fn)
+            ((lda_fxc_fn)vxc_fn)(handle, pts, wide_rho, wide_vpot);
+        else
+            memset(wide_vpot, 0, 2 * pts * sizeof(double));
         ((lda_fxc_fn)fxc_fn)(handle, pts, wide_rho, wsec);
     }
     for (size_t i = 0; i < 2 * pts; i++) vpot[i] = (float)wide_vpot[i];
