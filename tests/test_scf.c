@@ -153,7 +153,7 @@ int main(void) {
     gdft_cosx_sym(2, 2, cosx_out);
     ASSERT_NEAR(cosx_out[1], cosx_out[2], 1e-6);
     const int64_t fn_sh[2] = {0, 1}, sh0[3] = {0, 0, 1}, sh1[3] = {0, 1, 1};
-    const float pbounds[3] = {1.0f, 0.5f, 1.0f};
+    const float pbounds[4] = {1.0f, 0.5f, 0.5f, 1.0f}; /* (nshells, nshells) */
     int64_t kept0[3] = {0}, kept1[3] = {0};
     int64_t nkept = gdft_cosx_pairs(4, 2, 3, cosx_vecs, 2, fn_sh, 3, sh0, sh1, pbounds, 1e-4f, kept0, kept1);
     ASSERT_TRUE(nkept > 0 && nkept <= 3);

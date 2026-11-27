@@ -55,6 +55,16 @@ static void _ssyrk(int order, int uplo, int trans, int64_t n, int64_t k, float a
     cblas_ssyrk((enum CBLAS_ORDER)order, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
                 (BLAS_INT)n, (BLAS_INT)k, alpha, a, (BLAS_INT)lda, beta, c, (BLAS_INT)ldc);
 }
+static void _dtrsm(int order, int side, int uplo, int trans, int diag, int64_t m, int64_t n, double alpha,
+                   const double *a, int64_t lda, double *b, int64_t ldb) {
+    cblas_dtrsm((enum CBLAS_ORDER)order, (enum CBLAS_SIDE)side, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
+                (enum CBLAS_DIAG)diag, (BLAS_INT)m, (BLAS_INT)n, alpha, a, (BLAS_INT)lda, b, (BLAS_INT)ldb);
+}
+static void _strsm(int order, int side, int uplo, int trans, int diag, int64_t m, int64_t n, float alpha,
+                   const float *a, int64_t lda, float *b, int64_t ldb) {
+    cblas_strsm((enum CBLAS_ORDER)order, (enum CBLAS_SIDE)side, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
+                (enum CBLAS_DIAG)diag, (BLAS_INT)m, (BLAS_INT)n, alpha, a, (BLAS_INT)lda, b, (BLAS_INT)ldb);
+}
 static void _ssyr2k(int order, int uplo, int trans, int64_t n, int64_t k, float alpha,
                     const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
     cblas_ssyr2k((enum CBLAS_ORDER)order, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
@@ -129,6 +139,6 @@ static inline gdft_blas test_blas(void) {
         .dgemm = _dgemm, .sgemm = _sgemm, .set_threads = NULL, .get_threads = NULL,
         .dsyrk = _dsyrk, .ssyrk = _ssyrk, .dsyevd = _dsyevd, .dpotrf = _dpotrf,
         .dtrtri = _dtrtri, .dgesv = _dgesv, .sgetrf = _sgetrf, .sgetrs = _sgetrs,
-        .ssyevd = _ssyevd, .ssyr2k = _ssyr2k,
+        .ssyevd = _ssyevd, .ssyr2k = _ssyr2k, .dtrsm = _dtrsm, .strsm = _strsm,
     };
 }

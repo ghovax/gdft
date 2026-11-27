@@ -1,0 +1,185 @@
+/* Coulomb-metric factorization of density fitting and the solves that use it. Built without value-unsafe math: the
+ * finiteness checks below must survive and the factorization is the one place the fit relies on IEEE double. */
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "gdft_arena.h"
+#include "gdft_blas.h"
+#include "gdft_linalg.h"
+
+void gdft_unpack_ff(const float *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
+void gdft_df_facs(const gdft_blas *blas, const float *storage, const float *rm12, int64_t naux, int64_t nfit,
+                  int64_t n, float *facs, int64_t nthreads);
+
+static int finmet(const double *metric, int64_t n) {
+    for (int64_t i = 0; i < n; i++)
+        if (!isfinite(metric[i * n + i]) || metric[i * n + i] <= 0.0) return 0;
+    for (int64_t i = 0; i < n * n; i++)
+        if (!isfinite(metric[i])) return 0;
+    return 1;
+}
+
+/* metric (n, n) symmetric wide to inverse square root factor, contiguous in fac[n * kept]; returns the columns kept,
+ * 0 on failure. This is the fallback of a metric the Cholesky factorization rejects. The factorization is
+ * Jacobi-equilibrated: with d_i = V_ii^(-1/2) the matrix D V D has a spectrum of order one, the rejection threshold is
+ * relative to its largest magnitude eigenvalue, and d_i is folded back into the factor. */
+int64_t gdft_met_ifac(const gdft_blas *blas, const double *metric, int64_t n, double tol, float *fac,
+                      int64_t nthreads) {
+    (void)nthreads;
+    if (n <= 0 || !finmet(metric, n)) return 0;
+    /* Private buffers from the arena: gdft_eigh takes and releases its own arena mark inside this call, so nothing
+     * reachable from here can free them, and no scratch slot is shared with a callee. */
+    const gdft_mark mark = gdft_arena_mark();
+    double *work = gdft_take((size_t)(n * n) * sizeof(double));
+    double *vals = gdft_take((size_t)n * sizeof(double));
+    double *scl = gdft_take((size_t)n * sizeof(double));
+    for (int64_t i = 0; i < n; i++) scl[i] = 1.0 / sqrt(metric[i * n + i]);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) work[i * n + j] = scl[i] * metric[i * n + j] * scl[j];
+    int64_t kept = 0;
+    if (!gdft_eigh(blas, n, work, vals)) {
+        double max = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            const double magnitude = fabs(vals[i]);
+            if (magnitude > max) max = magnitude;
+        }
+        const double cut = tol * max;
+        int64_t h0 = 0;
+        while (h0 < n && !(vals[h0] > cut)) h0++;
+        kept = n - h0;
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t c = 0; c < kept; c++)
+                fac[i * kept + c] = (float)(scl[i] * work[(h0 + c) * n + i] / sqrt(vals[h0 + c]));
+    }
+    gdft_arena_free(mark);
+    return kept;
+}
+
+void gdft_metfac_free(gdft_metfac *mf) {
+    free(mf->low), free(mf->scl), free(mf->lowf), free(mf->rm12);
+    memset(mf, 0, sizeof(*mf));
+}
+
+/* Equilibrated Cholesky D V D = L L^T. L and D stay in double, an exception to the float32 rule: the metric is
+ * ill-conditioned and both the Coulomb coefficients and the three-index transform are solved against L directly. The
+ * copy of L narrowed for the gradient weights is well scaled (entries at most one). A metric whose smallest pivot is at the threshold falls
+ * back to the truncated eigendecomposition. */
+int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t naux, double tol, gdft_metfac *mf,
+                         int64_t nthreads) {
+    *mf = (gdft_metfac){.naux = naux};
+    if (naux <= 0 || !finmet(metric, naux)) return 0;
+    const size_t n = (size_t)naux;
+    double *low = malloc(n * n * sizeof(double)), *scl = malloc(n * sizeof(double));
+    float *lowf = malloc(n * n * sizeof(float));
+    if (low && scl && lowf) {
+        for (size_t i = 0; i < n; i++) scl[i] = 1.0 / sqrt(metric[i * n + i]);
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+        for (int64_t i = 0; i < naux; i++)
+            for (int64_t j = 0; j < naux; j++) low[i * naux + j] = scl[i] * metric[i * naux + j] * scl[j];
+        int good = !gdft_cholesky(blas, naux, low);
+        for (size_t i = 0; good && i < n; i++) good = low[i * n + i] > sqrt(tol);
+        if (good) {
+            for (size_t i = 0; i < n * n; i++) lowf[i] = (float)low[i];
+            mf->low = low, mf->scl = scl, mf->lowf = lowf, mf->nfit = naux;
+            return naux;
+        }
+    }
+    free(low), free(scl), free(lowf);
+    mf->rm12 = calloc(n * n, sizeof(float));
+    if (mf->rm12) mf->nfit = gdft_met_ifac(blas, metric, naux, tol, mf->rm12, nthreads);
+    if (mf->nfit <= 0) gdft_metfac_free(mf);
+    return mf->nfit;
+}
+
+static void rowscl(const gdft_metfac *mf, double *x, int64_t cnt) {
+    for (int64_t m = 0; m < cnt; m++)
+        for (int64_t p = 0; p < mf->naux; p++) x[m * mf->naux + p] *= mf->scl[p];
+}
+
+/* x (cnt, naux) <- x V^-1, Cholesky factors only: V^-1 = D L^-T L^-1 D */
+void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt) {
+    const int64_t n = mf->naux;
+    rowscl(mf, x, cnt);
+    blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, TRANS, NON_UNIT, cnt, n, 1.0, mf->low, n, x, n);
+    blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0, mf->low, n, x, n);
+    rowscl(mf, x, cnt);
+}
+
+/* x (cnt, naux) <- R x of projections onto the orthonormal factors, R = D L^-T, Cholesky factors only. Float32 holds
+ * here, unlike in gdft_metfac_solve: the result feeds gradient weights, not the SCF fixed point. */
+void gdft_metfac_cf(const gdft_blas *blas, const gdft_metfac *mf, float *x, int64_t cnt) {
+    const int64_t n = mf->naux;
+    blas->strsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0f, mf->lowf, n, x, n);
+    for (int64_t m = 0; m < cnt; m++)
+        for (int64_t p = 0; p < n; p++) x[m * n + p] *= (float)mf->scl[p];
+}
+
+enum { TRSM_NB = 256 }; /* right-hand sides of one threaded triangular solve */
+
+/* facs transform raw <- L^-1 D raw (naux, pairs), threads owning column blocks. The block is solved in double against
+ * the double factor and narrowed back, an exception to the float32 rule: a float32 solve moved the energy of indigo
+ * (1688 fitting functions) by 4.6e-4 Eh, the double solve of the same float32 integrals by 1.8e-5 Eh. */
+static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs, float *raw, int64_t nthreads) {
+    const int64_t n = mf->naux;
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads) blas->set_threads(1);
+    int failed = 0;
+#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+    {
+        double *blk = malloc((size_t)(n * TRSM_NB) * sizeof(double));
+        failed = !blk;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t h0 = 0; h0 < pairs; h0 += TRSM_NB) {
+            if (failed) continue;
+            const int64_t wid = pairs - h0 < TRSM_NB ? pairs - h0 : TRSM_NB;
+            for (int64_t p = 0; p < n; p++)
+                for (int64_t e = 0; e < wid; e++) blk[p * wid + e] = mf->scl[p] * (double)raw[p * pairs + h0 + e];
+            blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
+            for (int64_t p = 0; p < n; p++)
+                for (int64_t e = 0; e < wid; e++) raw[p * pairs + h0 + e] = (float)blk[p * wid + e];
+        }
+        free(blk);
+    }
+    if (blas->set_threads) blas->set_threads(saved);
+    return failed;
+}
+
+/* x (naux, m) <- L^-T x in float32, threads owning column blocks */
+static void colsolve(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads) {
+    const int64_t n = mf->naux;
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads) blas->set_threads(1);
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1)
+    for (int64_t h0 = 0; h0 < m; h0 += TRSM_NB) {
+        const int64_t wid = m - h0 < TRSM_NB ? m - h0 : TRSM_NB;
+        blas->strsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0f, mf->lowf, n, x + h0, m);
+    }
+    if (blas->set_threads) blas->set_threads(saved);
+}
+
+/* x (naux, m) <- R x = D L^-T x in place, Cholesky factors only */
+void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads) {
+    colsolve(blas, mf, m, x, nthreads);
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t p = 0; p < mf->naux; p++) {
+        const float s = (float)mf->scl[p];
+        for (int64_t e = 0; e < m; e++) x[p * m + e] *= s;
+    }
+}
+
+/* facs (nfit, n, n) = R^T raw of packed raw (naux, pairs); the Cholesky path overwrites raw on the way.
+ * Returns 1 when its block scratch cannot be allocated. */
+int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, int64_t n, float *facs,
+                      int64_t nthreads) {
+    if (!mf->low) {
+        gdft_df_facs(blas, raw, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
+        return 0;
+    }
+    if (raw_trsm(blas, mf, n * (n + 1) / 2, raw, nthreads)) return 1;
+    gdft_unpack_ff(raw, mf->nfit, n, facs, nthreads);
+    return 0;
+}

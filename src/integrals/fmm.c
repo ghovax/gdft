@@ -22,8 +22,8 @@ enum { LANES = 8 };
 static inline int64_t cart_cnt(int64_t momentum) { return (momentum + 1) * (momentum + 2) / 2; }
 
 /* 1D tables for every axis, tables[axis][moment][left][right], by Obara-Saika recurrences. */
-void gdft_axis_tbls(const double *first_center, const double *second_center, const double *expnd,
-                      double first_exponent, double second_exponent, int64_t first_power, int64_t second_power,
+void gdft_axis_tbls(const double *cen0, const double *cen1, const double *expnd,
+                      double expn0, double expn1, int64_t pw0, int64_t pw1,
                       int64_t order, double *tables);
 
 /* levels[n][component][lane] of the McMurchie-Davidson recurrence; level 0 holds the derivatives of 1/r. */
@@ -34,23 +34,23 @@ void gdft_inter_lvls(const double separation[3][LANES], const int64_t *comp, con
 
 /* One-dimensional Obara-Saika multipole integrals. */
 
-void gdft_axis_tbls(const double *first_ctr, const double *second_ctr, const double *expnd,
-                      double first_expo, double second_expo, int64_t first_power, int64_t second_power,
+void gdft_axis_tbls(const double *ict0, const double *ict1, const double *expnd,
+                      double ex0, double ex1, int64_t pw0, int64_t pw1,
                       int64_t order, double *tbls) {
-    const double tot = first_expo + second_expo, reduced = first_expo * second_expo / tot;
+    const double tot = ex0 + ex1, reduced = ex0 * ex1 / tot;
     const double half = 0.5 / tot;
-    const int64_t right_size = second_power + 1, mom_size = (first_power + 1) * right_size;
+    const int64_t right_size = pw1 + 1, mom_size = (pw0 + 1) * right_size;
     for (int axis = 0; axis < 3; axis++) {
-        const double prod = (first_expo * first_ctr[axis] + second_expo * second_ctr[axis]) / tot;
-        const double dist = first_ctr[axis] - second_ctr[axis];
+        const double prod = (ex0 * ict0[axis] + ex1 * ict1[axis]) / tot;
+        const double dist = ict0[axis] - ict1[axis];
         const double prefactor = sqrt(M_PI / tot) * exp(-reduced * dist * dist);
-        const double left_off = prod - first_ctr[axis], right_offset = prod - second_ctr[axis];
+        const double left_off = prod - ict0[axis], right_offset = prod - ict1[axis];
         const double ctr_off = prod - expnd[axis];
         double *tbl = tbls + axis * (order + 1) * mom_size;
 #define T(m, i, j) tbl[(m) * mom_size + (i) * right_size + (j)]
         for (int64_t mom = 0; mom <= order; mom++)
-            for (int64_t left = 0; left <= first_power; left++)
-                for (int64_t right = 0; right <= second_power; right++) {
+            for (int64_t left = 0; left <= pw0; left++)
+                for (int64_t right = 0; right <= pw1; right++) {
                     if (!mom && !left && !right) {
                         T(0, 0, 0) = prefactor;
                         continue;
@@ -89,11 +89,11 @@ void gdft_min_exp(const double *expn, const int64_t *prim0,
 }
 
 /* output (pairs, 3): weighted center of the two shells' most diffuse primitives. */
-void gdft_pair_ctrs(const double *centers, const int64_t *first, const int64_t *second, int64_t npairs,
+void gdft_pair_ctrs(const double *centers, const int64_t *h0, const int64_t *h1, int64_t npairs,
                        const double *min_val, double *out, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t pair = 0; pair < npairs; pair++) {
-        const int64_t s = first[pair], t = second[pair];
+        const int64_t s = h0[pair], t = h1[pair];
         const double left = min_val[s], right = min_val[t], total = left + right;
         for (int64_t axis = 0; axis < 3; axis++)
             out[3 * pair + axis] = (left * centers[3 * s + axis] + right * centers[3 * t + axis]) / total;
@@ -103,12 +103,12 @@ void gdft_pair_ctrs(const double *centers, const int64_t *first, const int64_t *
 /* Near- and far-field passes of multipole-accelerated density-fitted Coulomb. */
 
 /* output (pairs, components): scaled pair moments contracted with the density. */
-void gdft_pair_chgs(const double *moms, const int64_t *first, const int64_t *second, int64_t npairs,
+void gdft_pair_chgs(const double *moms, const int64_t *h0, const int64_t *h1, int64_t npairs,
                        const int64_t *offs, const double *dens, int64_t n, int64_t max, int64_t cnt,
                        double *output, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(dynamic, 16)
     for (int64_t pair = 0; pair < npairs; pair++) {
-        const int64_t s = first[pair], t = second[pair];
+        const int64_t s = h0[pair], t = h1[pair];
         const double mult = s == t ? 1.0 : 2.0;
         double *restrict out = output + pair * cnt;
         memset(out, 0, (size_t)cnt * sizeof(double));
@@ -123,12 +123,12 @@ void gdft_pair_chgs(const double *moms, const int64_t *first, const int64_t *sec
 }
 
 /* Far-field Coulomb elements of every pair into one triangle (diagonal pairs halved). */
-void gdft_pair_field(const double *moms, const int64_t *first, const int64_t *second, int64_t npairs,
+void gdft_pair_field(const double *moms, const int64_t *h0, const int64_t *h1, int64_t npairs,
                      const int64_t *offs, const double *vpot, double *half, int64_t n, int64_t max,
                      int64_t cnt, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(dynamic, 16)
     for (int64_t pair = 0; pair < npairs; pair++) {
-        const int64_t s = first[pair], t = second[pair];
+        const int64_t s = h0[pair], t = h1[pair];
         const double scl = s == t ? 0.5 : 1.0;
         for (int64_t a = 0; a < offs[s + 1] - offs[s]; a++)
             for (int64_t b = 0; b < offs[t + 1] - offs[t]; b++)
@@ -138,15 +138,15 @@ void gdft_pair_field(const double *moms, const int64_t *first, const int64_t *se
 }
 
 /* output[P] += near-field (P|mu nu) D_mu_nu, one auxiliary shell per task. */
-void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *first,
-                          const int64_t *second, const int64_t *aux, const int64_t *order,
+void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *h0,
+                          const int64_t *h1, const int64_t *aux, const int64_t *order,
                           const int64_t *bnds, int64_t ngroups, const int64_t *offs, int64_t origin,
                           const double *dens, int64_t n, double *out, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1)
     for (int64_t group = 0; group < ngroups; group++)
         for (int64_t pos = bnds[group]; pos < bnds[group + 1]; pos++) {
             const int64_t triple = order[pos];
-            const int64_t s = first[triple], t = second[triple], k = aux[triple];
+            const int64_t s = h0[triple], t = h1[triple], k = aux[triple];
             const int64_t ns = offs[s + 1] - offs[s], nt = offs[t + 1] - offs[t];
             const double mult = s == t ? 1.0 : 2.0;
             for (int64_t c = 0; c < offs[k + 1] - offs[k]; c++) {
@@ -160,14 +160,14 @@ void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *firs
 }
 
 /* half += near-field sum_P (mu nu|P) c_P into one triangle, one orbital pair per task. */
-void gdft_near_field(const double *blks, const int64_t *blk0, const int64_t *first, const int64_t *second,
+void gdft_near_field(const double *blks, const int64_t *blk0, const int64_t *h0, const int64_t *h1,
                      const int64_t *aux, const int64_t *bnds, int64_t ngroups, const int64_t *offs,
                      int64_t origin, const double *coeff, double *half, int64_t n, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1)
     for (int64_t group = 0; group < ngroups; group++) {
         const int64_t start = bnds[group];
         if (start == bnds[group + 1]) continue;
-        const int64_t s = first[start], t = second[start];
+        const int64_t s = h0[start], t = h1[start];
         const int64_t ns = offs[s + 1] - offs[s], nt = offs[t + 1] - offs[t];
         const double scl = s == t ? 0.5 : 1.0;
         for (int64_t triple = start; triple < bnds[group + 1]; triple++) {
@@ -278,14 +278,14 @@ void gdft_inter_lvls(const double sep[3][LANES], const int64_t *comp, const int6
         const int64_t tot = comp[3 * component] + comp[3 * component + 1] + comp[3 * component + 2];
         for (int64_t lvl = 0; lvl <= max - tot; lvl++) {
             double *restrict out = lvls + (lvl * cnt + component) * LANES;
-            const double *restrict first = lvls + ((lvl + 1) * cnt + lowered) * LANES;
+            const double *restrict h0 = lvls + ((lvl + 1) * cnt + lowered) * LANES;
             if (twice >= 0) {
-                const double *restrict second = lvls + ((lvl + 1) * cnt + twice) * LANES;
+                const double *restrict h1 = lvls + ((lvl + 1) * cnt + twice) * LANES;
 #pragma omp simd
-                for (int w = 0; w < LANES; w++) out[w] = sep[axis][w] * first[w] + order * second[w];
+                for (int w = 0; w < LANES; w++) out[w] = sep[axis][w] * h0[w] + order * h1[w];
             } else {
 #pragma omp simd
-                for (int w = 0; w < LANES; w++) out[w] = sep[axis][w] * first[w];
+                for (int w = 0; w < LANES; w++) out[w] = sep[axis][w] * h0[w];
             }
         }
     }
@@ -314,14 +314,14 @@ void gdft_inter_tensor(const double *seps, int64_t items, int64_t max, const int
 /* Multipole moments of spherical shell-pair products and their nuclear derivatives contracted with a density. */
 
 /* output (pairs, largest, largest, components), scaled by inverse_factorials when it is not NULL */
-void gdft_pair_moms(const double *centers, SHELLS, const int64_t *first, const int64_t *second, int64_t npairs,
+void gdft_pair_moms(const double *centers, SHELLS, const int64_t *h0, const int64_t *h1, int64_t npairs,
                        const double *expnd, const int64_t *comp, int64_t cnt, int64_t order,
                        int64_t max, const double *inv_fact, double *output, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
     {
 #pragma omp for schedule(dynamic, 4)
         for (int64_t pair = 0; pair < npairs; pair++) {
-            const int64_t s = first[pair], t = second[pair], l = momenta[s], m = momenta[t];
+            const int64_t s = h0[pair], t = h1[pair], l = momenta[s], m = momenta[t];
             const int64_t nc = cart_cnt(l), mc = cart_cnt(m), ns = 2 * l + 1, ms = 2 * m + 1;
             const int64_t nk = nctr[s], mk = nctr[t], blk = nc * mc * cnt;
             const int64_t stride = (l + 1) * (m + 1), axis_size = (order + 1) * stride;
@@ -388,14 +388,14 @@ void gdft_pair_moms(const double *centers, SHELLS, const int64_t *first, const i
 
 /* output (pairs, 2 centers, 3): derivative moments contracted with the density and far-field potentials, whose
  * alpha components carry the 1/alpha! scaling of factorial-scaled moments. */
-void gdft_pmom_grad(const double *centers, const int64_t *ao_off, SHELLS, const int64_t *first,
-                               const int64_t *second, int64_t npairs, const double *expnd,
+void gdft_pmom_grad(const double *centers, const int64_t *ao_off, SHELLS, const int64_t *h0,
+                               const int64_t *h1, int64_t npairs, const double *expnd,
                                const int64_t *comp, int64_t cnt, int64_t order, const double *dens,
                                int64_t n, const double *vpot, const double *inv_fact, double *out,
                                int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(dynamic, 4)
     for (int64_t pair = 0; pair < npairs; pair++) {
-        const int64_t s = first[pair], t = second[pair], l = momenta[s], m = momenta[t];
+        const int64_t s = h0[pair], t = h1[pair], l = momenta[s], m = momenta[t];
         const int64_t nc = cart_cnt(l), mc = cart_cnt(m), ns = 2 * l + 1, ms = 2 * m + 1;
         const int64_t nk = nctr[s], mk = nctr[t];
         const int64_t right = m + 2, stride = (l + 2) * right, axis_size = (order + 1) * stride;
@@ -469,12 +469,12 @@ void gdft_pmom_grad(const double *centers, const int64_t *ao_off, SHELLS, const 
 /* Screening bounds, metric factorization, moment scaling, and symmetrization of the multipole Coulomb builder. */
 
 /* keep (pairs,) and extents (pairs,): pair-prefactor screening and product extents of canonical shell pairs. */
-void gdft_pair_scr(const double *centers, const double *min_val, const int64_t *momenta, const int64_t *first,
-                         const int64_t *second, int64_t npairs, double pair_tol, double logarithm, int8_t *keep,
+void gdft_pair_scr(const double *centers, const double *min_val, const int64_t *momenta, const int64_t *h0,
+                         const int64_t *h1, int64_t npairs, double pair_tol, double logarithm, int8_t *keep,
                          double *extents, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t pair = 0; pair < npairs; pair++) {
-        const int64_t s = first[pair], t = second[pair];
+        const int64_t s = h0[pair], t = h1[pair];
         const double left = min_val[s], right = min_val[t], total = left + right;
         const double dx = centers[3 * s] - centers[3 * t], dy = centers[3 * s + 1] - centers[3 * t + 1],
                      dz = centers[3 * s + 2] - centers[3 * t + 2];
@@ -735,21 +735,21 @@ void gdft_sh_locsi(const double *locs, const double *sh, const int64_t *owners, 
 }
 
 /* output (count, 3) = centers[first[item]] - centers[second[item]] */
-void gdft_ctr_sh(const double *centers, const int64_t *first, const int64_t *second, int64_t cnt,
+void gdft_ctr_sh(const double *centers, const int64_t *h0, const int64_t *h1, int64_t cnt,
                         double *out, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t item = 0; item < cnt; item++)
         for (int64_t axis = 0; axis < 3; axis++)
-            out[3 * item + axis] = centers[3 * first[item] + axis] - centers[3 * second[item] + axis];
+            out[3 * item + axis] = centers[3 * h0[item] + axis] - centers[3 * h1[item] + axis];
 }
 
 /* output (count, 3) = centers[first[item]] - second[item] */
-void gdft_ctr_shf(const double *centers, const int64_t *first, const double *second, int64_t cnt,
+void gdft_ctr_shf(const double *centers, const int64_t *h0, const double *h1, int64_t cnt,
                              double *out, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t item = 0; item < cnt; item++)
         for (int64_t axis = 0; axis < 3; axis++)
-            out[3 * item + axis] = centers[3 * first[item] + axis] - second[3 * item + axis];
+            out[3 * item + axis] = centers[3 * h0[item] + axis] - h1[3 * item + axis];
 }
 
 /* node_locals[target][alpha] += sum over its far sources and beta of parity_beta M_beta T_{alpha + beta}. */

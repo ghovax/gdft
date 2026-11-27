@@ -1,100 +1,12 @@
 /**
  * @file gdft_vmath.h
- * @brief Inlinable, vectorizable exp, log, and cube-root approximations in float64 and float32.
+ * @brief Inlinable, vectorizable single-precision exp, log, log1p, and cube-root approximations.
  *
- * The @c _f variants are single-precision kernels accurate to ~2 ulp (exp within 8e-8 relative,
- * log within 8e-6 absolute). Arguments of gdft_log() and gdft_cbrt() must be positive and normal.
+ * Accurate to ~2 ulp (exp within 8e-8 relative, log within 8e-6 absolute).
  */
 #pragma once
 #include <stdint.h>
 #include <string.h>
-
-/**
- * @brief Reinterpret a 64-bit unsigned integer bit pattern as a double.
- * @param bits IEEE-754 binary64 bit pattern.
- * @return Double-precision floating-point value.
- */
-__attribute__((always_inline)) static inline double gdft_from_bits(uint64_t bits) {
-    double val;
-    memcpy(&val, &bits, sizeof(val));
-    return val;
-}
-
-/**
- * @brief Reinterpret a double-precision value as a 64-bit unsigned integer bit pattern.
- * @param val Double-precision floating-point value.
- * @return IEEE-754 binary64 bit pattern.
- */
-__attribute__((always_inline)) static inline uint64_t gdft_to_bits(double val) {
-    uint64_t bits;
-    memcpy(&bits, &val, sizeof(bits));
-    return bits;
-}
-
-/**
- * @brief Vectorizable double-precision exponential @c exp(x).
- *
- * Computes @c 2^k * exp(r) with @c |r| <= ln(2)/2; arguments outside [-708, 709] saturate.
- *
- * @param x Input exponent.
- * @return Approximation to @c exp(x).
- */
-__attribute__((always_inline)) static inline double gdft_exp(double x) {
-    x = x < -708.0 ? -708.0 : (x > 709.0 ? 709.0 : x);
-    const double k = __builtin_nearbyint(x * 1.44269504088896340736);
-    const double r = __builtin_fma(k, -1.90821492927058770002e-10, __builtin_fma(k, -6.93147180369123816490e-01, x));
-    double p = 1.6059043836821613e-10;
-    p = p * r + 2.08767569878681e-09;
-    p = p * r + 2.505210838544172e-08;
-    p = p * r + 2.755731922398589e-07;
-    p = p * r + 2.7557319223985893e-06;
-    p = p * r + 2.48015873015873e-05;
-    p = p * r + 1.984126984126984e-04;
-    p = p * r + 1.388888888888889e-03;
-    p = p * r + 8.333333333333333e-03;
-    p = p * r + 4.1666666666666664e-02;
-    p = p * r + 1.6666666666666666e-01;
-    p = p * r + 0.5;
-    p = p * r + 1.0;
-    p = p * r + 1.0;
-    return p * gdft_from_bits((uint64_t)(uint32_t)((int32_t)k + 1023) << 52);
-}
-
-/**
- * @brief Vectorizable double-precision natural logarithm @c log(x).
- * @param x Positive normal double-precision argument.
- * @return Approximation to @c ln(x).
- */
-__attribute__((always_inline)) static inline double gdft_log(double x) {
-    const uint64_t bits = gdft_to_bits(x);
-    const uint64_t shifted = bits - 0x3fe6a09e667f3bcdULL + (1023ULL << 52);
-    const int32_t expo = (int32_t)(shifted >> 52) - 1023;
-    const double m = gdft_from_bits(bits - ((uint64_t)(int64_t)expo << 52));
-    const double f = (m - 1.0) / (m + 1.0), s = f * f;
-    double p = 1.0 / 21.0;
-    p = p * s + 1.0 / 19.0;
-    p = p * s + 1.0 / 17.0;
-    p = p * s + 1.0 / 15.0;
-    p = p * s + 1.0 / 13.0;
-    p = p * s + 1.0 / 11.0;
-    p = p * s + 1.0 / 9.0;
-    p = p * s + 1.0 / 7.0;
-    p = p * s + 1.0 / 5.0;
-    p = p * s + 1.0 / 3.0;
-    const double e = (double)expo;
-    return e * 6.93147180369123816490e-01 + (2.0 * f + (2.0 * f * s * p + e * 1.90821492927058770002e-10));
-}
-
-/**
- * @brief Vectorizable double-precision cube root @c cbrt(val) with one Halley refinement step.
- * @param val Positive normal double-precision argument.
- * @return Approximation to @c val^(1/3).
- */
-__attribute__((always_inline)) static inline double gdft_cbrt(double val) {
-    const double estimate = gdft_exp((1.0 / 3.0) * gdft_log(val));
-    const double cubed = estimate * estimate * estimate;
-    return estimate * ((cubed + 2.0 * val) / (2.0 * cubed + val));
-}
 
 /**
  * @brief Reinterpret a 32-bit unsigned integer bit pattern as a float.
@@ -167,6 +79,28 @@ __attribute__((always_inline)) static inline float gdft_log_f(float x) {
     p = __builtin_fmaf(p, squared, 1.0f / 3.0f);
     const float val = __builtin_fmaf((float)expo, 6.93147180369123816490e-01f, 2.0f * f + 2.0f * f * squared * p);
     return subnormal ? val - 1.6635532e1f : val;
+}
+
+/**
+ * @brief Vectorizable single-precision @c log(1 + x) for @c x > -1 with a small relative error.
+ *
+ * Near zero the series runs on @c x / (2 + x), which never forms @c 1 + x and so survives reassociating compiler
+ * flags; elsewhere the logarithm is large enough that rounding @c 1 + x costs nothing relative to it.
+ *
+ * @param x Argument above -1.
+ * @return Approximation to @c ln(1 + x).
+ */
+__attribute__((always_inline)) static inline float gdft_log1p_f(float x) {
+    const int ok = x > -0.29f && x < 0.41f;
+    const float f = ok ? x / (2.0f + x) : 0.0f, f2 = f * f;
+    float p = 1.0f / 11.0f;
+    p = __builtin_fmaf(p, f2, 1.0f / 9.0f);
+    p = __builtin_fmaf(p, f2, 1.0f / 7.0f);
+    p = __builtin_fmaf(p, f2, 1.0f / 5.0f);
+    p = __builtin_fmaf(p, f2, 1.0f / 3.0f);
+    const float ser = 2.0f * f + 2.0f * f * f2 * p;
+    const float lg = gdft_log_f(ok ? 2.0f : 1.0f + x);
+    return ok ? ser : lg;
 }
 
 /**

@@ -73,6 +73,27 @@ typedef struct {
     gdft_xcfun xc;
 } gdft_func;
 
+/* molecule tables a caller-supplied backend sees */
+typedef struct {
+    int natm, nbas;
+    int64_t n; /* orbitals */
+    int *atm, *bas;
+    double *env;
+    const int64_t *ao_offs, *sh_atm;
+} gdft_tabs;
+
+/* Two-electron backend that replaces fitting; the library ships none (benchmarks/exact is one). `open` keeps the
+ * tables and bounds it is given. Matrices are (n, n); fock writes J then K; resp writes J(sym), K(tr), K(trT) as
+ * (3 nv, n, n); grad adds into (natm, 3). */
+typedef struct {
+    void *(*open)(const gdft_tabs *t, const gdft_cint *ci, const double *schwarz, int is_dft, int nthreads);
+    void (*fock)(void *state, int it, int with_k, const double *dens, double *jk);
+    void (*resp)(void *state, const double *sym, const double *tr, const double *trt, int64_t nv, int with_k,
+                 double *jk);
+    void (*grad)(void *state, const double *dens, double hyb_x, int tight, double *grad);
+    void (*close)(void *state);
+} gdft_ref;
+
 typedef struct {
     const gdft_blas *bl;
     const gdft_cint *ci;
@@ -84,10 +105,11 @@ typedef struct {
     const char *basis;
     const gdft_elem *elems;
     int nelem;
-    const gdft_elem *aux; /* fitting basis, needed unless exact is set */
+    const gdft_elem *aux; /* fitting basis */
     int naux;
-    int exact;   /* four-center J and K; the default (0) is density-fitted */
-    int gradchk; /* also compare the fitted two-electron gradient with the exact one */
+    const gdft_ref *ref; /* J, K and their gradient come from here instead of fitting */
+    const gdft_ref *chk; /* compare the fitted two-electron gradient with this one */
+    double scf_err; /* largest DIIS error element at convergence; 0 means 2e-4 */
     int nthreads;
 } gdft_job;
 

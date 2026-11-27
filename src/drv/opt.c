@@ -1,17 +1,260 @@
-/* BFGS minimization on analytic gradients, stopping at Gaussian's default force and displacement thresholds. */
+/* Quasi-Newton minimization on analytic gradients in redundant internal coordinates, with state and algebra in
+ * single precision. Rational-function steps under a trust
+ * radius, iterative back-transformation, and Gaussian's default force and displacement thresholds on the Cartesians.
+ * Cartesians with the rigid motions projected out replace the internals when those do not span every vibration. */
 #include "priv.h"
+#include "ic.h"
+#include "../../include/gdft/gdft_linalg.h"
 
-/* Projector onto internal motions, P = I - R^T R over the orthonormal rigid-body modes R. */
-static void rigid_proj(const gdft_blas *bl, int natm, const float *xyz, float *proj) {
-    int dof = 3 * natm;
-    float *mass = malloc((size_t)natm * sizeof(float)), *modes = malloc((size_t)(6 * dof) * sizeof(float));
-    for (int a = 0; a < natm; a++) mass[a] = 1.0f;
-    int64_t rank = 0;
-    gdft_rigid_modes(bl, natm, mass, xyz, 1e-4f, modes, &rank);
-    memset(proj, 0, (size_t)(dof * dof) * sizeof(float));
-    bl->sgemm(101, 112, 111, dof, dof, rank, -1.0f, modes, dof, modes, dof, 0.0f, proj, dof);
-    for (int i = 0; i < dof; i++) proj[i * dof + i] += 1.0f;
-    free(mass), free(modes);
+enum { MAX_STEPS = 100, BXF_ITERS = 30 };
+
+static const float TRUST0 = 0.3f, TRUST_MIN = 0.01f, TRUST_MAX = 0.5f;
+static const float FMAX_TOL = 4.5e-4f, FRMS_TOL = 3.0e-4f, DMAX_TOL = 1.8e-3f, DRMS_TOL = 1.2e-3f;
+static const float TIGHT_FMAX = 2e-3f, TIGHT_ERR = 5e-5f; /* near the minimum the SCF noise limits the steps */
+static const float RANK_CUT = 1e-5f;                          /* relative eigenvalue cut of the pseudo-inverses */
+/* a stiffer fill swamps the lowest root of the augmented matrix in single precision (dimer: 47 steps against 18) */
+static const float FILL_CURV = 10.0f; /* curvature of the redundant directions */
+static const float CART_CURV = 0.4f;
+
+/* Pseudo-inverse of the symmetric (n, n) matrix a, which is destroyed; returns its rank, negative on failure. */
+static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) {
+    if (gdft_eigh_f32(bl, n, a, w)) return -1;
+    float peak = 0.0f;
+    for (int k = 0; k < n; k++) peak = fabsf(w[k]) > peak ? fabsf(w[k]) : peak;
+    memset(out, 0, (size_t)n * (size_t)n * sizeof(float));
+    int rank = 0;
+    for (int k = 0; k < n; k++) {
+        if (!(fabsf(w[k]) > RANK_CUT * peak)) continue;
+        rank++;
+        const float *v = a + (size_t)k * (size_t)n;
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++) out[i * n + j] += v[i] * v[j] / w[k];
+    }
+    return rank;
+}
+
+/* c (m, p) = a (m, k) b (k, p) */
+static void matmul(int m, int k, int p, const float *a, const float *b, float *c) {
+    for (int i = 0; i < m; i++) {
+        float *row = c + (size_t)i * (size_t)p;
+        memset(row, 0, (size_t)p * sizeof(float));
+        for (int l = 0; l < k; l++) {
+            const float v = a[(size_t)i * (size_t)k + l];
+            if (v == 0.0f) continue;
+            for (int j = 0; j < p; j++) row[j] += v * b[(size_t)l * (size_t)p + j];
+        }
+    }
+}
+
+/* Projector (3 natm, 3 natm) onto the motions that are neither translations nor rotations; returns their number. */
+static int rigid_proj(int natm, const float *x, float *proj) {
+    const int dof = 3 * natm;
+    float *modes = calloc((size_t)(6 * dof), sizeof(float));
+    float ctr[3] = {0.0f, 0.0f, 0.0f};
+    for (int a = 0; a < natm; a++)
+        for (int k = 0; k < 3; k++) ctr[k] += x[3 * a + k] / natm;
+    int rank = 0;
+    for (int m = 0; m < 6; m++) {
+        float *v = modes + rank * dof;
+        memset(v, 0, (size_t)dof * sizeof(float));
+        for (int a = 0; a < natm; a++) {
+            if (m < 3) {
+                v[3 * a + m] = 1.0f;
+                continue;
+            }
+            const int i = (m - 2) % 3, j = (m - 1) % 3;
+            v[3 * a + i] = -(x[3 * a + j] - ctr[j]);
+            v[3 * a + j] = x[3 * a + i] - ctr[i];
+        }
+        for (int p = 0; p < rank; p++) {
+            float over = 0.0f;
+            for (int i = 0; i < dof; i++) over += v[i] * modes[p * dof + i];
+            for (int i = 0; i < dof; i++) v[i] -= over * modes[p * dof + i];
+        }
+        float len = 0.0f;
+        for (int i = 0; i < dof; i++) len += v[i] * v[i];
+        if (len < 1e-8f) continue;
+        for (int i = 0; i < dof; i++) v[i] /= sqrtf(len);
+        rank++;
+    }
+    for (int i = 0; i < dof; i++)
+        for (int j = 0; j < dof; j++) {
+            float tot = i == j ? 1.0f : 0.0f;
+            for (int p = 0; p < rank; p++) tot -= modes[p * dof + i] * modes[p * dof + j];
+            proj[i * dof + j] = tot;
+        }
+    free(modes);
+    return dof - rank;
+}
+
+typedef struct {
+    const gdft_blas *bl;
+    int natm, dof, nq; /* nq counts the coordinates of the model: internals, or 3 natm Cartesians */
+    gdft_ic *ic;       /* null in Cartesian mode */
+    float *hess;      /* (nq, nq) */
+    float *q, *q_prev, *g, *g_prev;
+} mdl_t;
+
+static void mdl_free(mdl_t *m) {
+    free(m->ic), free(m->hess), free(m->q), free(m->q_prev), free(m->g), free(m->g_prev);
+    m->ic = NULL, m->hess = m->q = m->q_prev = m->g = m->g_prev = NULL;
+}
+
+/* b (nq, dof), gi = (b^T b)^+ (dof, dof); returns the rank. */
+static int bmat_pinv(const mdl_t *m, const float *x, float *q, float *b, float *gi) {
+    const int dof = m->dof, nq = m->nq;
+    if (!m->ic) {
+        memcpy(q, x, (size_t)dof * sizeof(float));
+        const int rank = rigid_proj(m->natm, x, b);
+        memcpy(gi, b, (size_t)(dof * dof) * sizeof(float));
+        return rank;
+    }
+    gdft_ic_bmat(m->ic, nq, m->natm, x, q, b);
+    float *gram = calloc((size_t)(dof * dof), sizeof(float)), *w = malloc((size_t)dof * sizeof(float));
+    for (int p = 0; p < nq; p++)
+        for (int i = 0; i < dof; i++) {
+            const float v = b[p * dof + i];
+            if (v == 0.0f) continue;
+            for (int j = 0; j < dof; j++) gram[i * dof + j] += v * b[p * dof + j];
+        }
+    const int rank = pinv_sym(m->bl, dof, gram, w, gi);
+    free(gram), free(w);
+    return rank;
+}
+
+static void mdl_init(mdl_t *m, const gdft_job *job, const float *x, int internals) {
+    mdl_free(m);
+    const int natm = m->natm, dof = m->dof;
+    float *proj = malloc((size_t)(dof * dof) * sizeof(float));
+    const int nvib = rigid_proj(natm, x, proj);
+    free(proj);
+    m->nq = internals && natm > 1 ? gdft_ic_init(natm, job->z, x, &m->ic) : 0;
+    if (m->nq) {
+        float *q = malloc((size_t)m->nq * sizeof(float)), *b = malloc((size_t)m->nq * (size_t)dof * sizeof(float));
+        float *gi = malloc((size_t)(dof * dof) * sizeof(float));
+        if (bmat_pinv(m, x, q, b, gi) < nvib) m->nq = 0;
+        free(q), free(b), free(gi);
+    }
+    if (!m->nq) {
+        free(m->ic);
+        m->ic = NULL;
+        m->nq = dof;
+    }
+    const size_t nq = (size_t)m->nq;
+    m->hess = calloc(nq * nq, sizeof(float));
+    m->q = calloc(nq, sizeof(float)), m->q_prev = calloc(nq, sizeof(float));
+    m->g = calloc(nq, sizeof(float)), m->g_prev = calloc(nq, sizeof(float));
+    for (int i = 0; i < m->nq; i++) m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : CART_CURV;
+}
+
+static void q_diff(const mdl_t *m, const float *a, const float *b, float *d) {
+    if (m->ic) {
+        gdft_ic_dq(m->ic, m->nq, a, b, d);
+        return;
+    }
+    for (int i = 0; i < m->nq; i++) d[i] = a[i] - b[i];
+}
+
+static void bfgs(mdl_t *m) {
+    const int nq = m->nq;
+    float *s = malloc((size_t)(3 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq;
+    q_diff(m, m->q, m->q_prev, s);
+    float ys = 0.0f, shs = 0.0f;
+    for (int i = 0; i < nq; i++) y[i] = m->g[i] - m->g_prev[i];
+    matmul(nq, nq, 1, m->hess, s, hs);
+    for (int i = 0; i < nq; i++) ys += y[i] * s[i], shs += s[i] * hs[i];
+    if (ys > 1e-12f && shs > 1e-12f)
+        for (int i = 0; i < nq; i++)
+            for (int j = 0; j < nq; j++) m->hess[i * nq + j] += y[i] * y[j] / ys - hs[i] * hs[j] / shs;
+    free(s);
+}
+
+/* Cartesians whose coordinates are those of x plus dq, by iterating dx = G^+ B^T (target - q). */
+static void bxf(const mdl_t *m, const float *x, const float *dq, float *out) {
+    const int dof = m->dof, nq = m->nq;
+    if (!m->ic) {
+        for (int i = 0; i < dof; i++) out[i] = x[i] + dq[i];
+        return;
+    }
+    float *q = malloc((size_t)(3 * nq) * sizeof(float)), *tgt = q + nq, *res = tgt + nq;
+    float *b = malloc((size_t)nq * (size_t)dof * sizeof(float)), *gi = malloc((size_t)(dof * dof) * sizeof(float));
+    float *work = malloc((size_t)(3 * dof) * sizeof(float)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
+    memcpy(out, x, (size_t)dof * sizeof(float));
+    gdft_ic_bmat(m->ic, nq, m->natm, x, q, NULL);
+    for (int i = 0; i < nq; i++) tgt[i] = q[i] + dq[i];
+    float last = 1e30f;
+    int done = 0;
+    for (int it = 0; it < BXF_ITERS && !done; it++) {
+        bmat_pinv(m, out, q, b, gi);
+        q_diff(m, tgt, q, res);
+        for (int i = 0; i < dof; i++) {
+            float tot = 0.0f;
+            for (int p = 0; p < nq; p++) tot += b[p * dof + i] * res[p];
+            bt[i] = tot;
+        }
+        matmul(dof, dof, 1, gi, bt, dx);
+        float rms = 0.0f;
+        for (int i = 0; i < dof; i++) out[i] += dx[i], rms += dx[i] * dx[i] / dof;
+        rms = sqrtf(rms);
+        if (it == 0) memcpy(h0, out, (size_t)dof * sizeof(float));
+        done = rms < 1e-6f;
+        if (it > 0 && rms > 2.0f * last) break;
+        last = rms;
+    }
+    /* a diverged iteration keeps the linear step */
+    if (!done && !(last < 1e-4f)) memcpy(out, h0, (size_t)dof * sizeof(float));
+    free(q), free(b), free(gi), free(work);
+}
+
+/* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
+ * change the quadratic model predicts. */
+static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float trust, float *next,
+                         int *clamped) {
+    const int dof = m->dof, nq = m->nq, na = nq + 1;
+    float *b = malloc((size_t)nq * (size_t)dof * sizeof(float)), *gi = malloc((size_t)(dof * dof) * sizeof(float));
+    float *bgi = malloc((size_t)nq * (size_t)dof * sizeof(float));
+    float *proj = malloc((size_t)nq * (size_t)nq * sizeof(float)), *tmp = malloc((size_t)nq * (size_t)nq * sizeof(float));
+    float *curv = malloc((size_t)nq * (size_t)nq * sizeof(float)), *aug = malloc((size_t)na * (size_t)na * sizeof(float));
+    float *vec = malloc((size_t)(4 * na) * sizeof(float)), *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na;
+    bmat_pinv(m, x, m->q, b, gi);
+    matmul(nq, dof, dof, b, gi, bgi);
+    matmul(nq, dof, 1, bgi, gx, m->g);
+    for (int i = 0; i < nq; i++)
+        for (int j = 0; j < nq; j++) {
+            float tot = 0.0f;
+            for (int k = 0; k < dof; k++) tot += bgi[i * dof + k] * b[j * dof + k];
+            proj[i * nq + j] = tot;
+        }
+    if (update) bfgs(m);
+    matmul(nq, nq, nq, proj, m->hess, tmp);
+    matmul(nq, nq, nq, tmp, proj, curv);
+    for (int i = 0; i < nq; i++)
+        for (int j = 0; j < nq; j++) curv[i * nq + j] += FILL_CURV * ((i == j ? 1.0f : 0.0f) - proj[i * nq + j]);
+    matmul(nq, nq, 1, proj, m->g, pg);
+    for (int i = 0; i < nq; i++) {
+        for (int j = 0; j < nq; j++) aug[i * na + j] = 0.5f * (curv[i * nq + j] + curv[j * nq + i]);
+        aug[i * na + nq] = aug[nq * na + i] = pg[i];
+    }
+    aug[nq * na + nq] = 0.0f;
+    const int info = gdft_eigh_f32(m->bl, na, aug, w);
+    for (int i = 0; i < nq; i++) hs[i] = !info && fabsf(aug[nq]) > 1e-8f ? aug[i] / aug[nq] : -pg[i];
+    matmul(nq, nq, 1, proj, hs, s);
+    float len = 0.0f, down = 0.0f;
+    for (int i = 0; i < nq; i++) len += s[i] * s[i], down += s[i] * pg[i];
+    len = sqrtf(len);
+    if (down > 0.0f)
+        for (int i = 0; i < nq; i++) s[i] = -s[i];
+    *clamped = len > trust;
+    if (len > trust)
+        for (int i = 0; i < nq; i++) s[i] *= trust / len;
+    matmul(nq, nq, 1, curv, s, hs);
+    float pred = 0.0f;
+    for (int i = 0; i < nq; i++) pred += s[i] * (pg[i] + 0.5f * hs[i]);
+    bxf(m, x, s, next);
+    memcpy(m->q_prev, m->q, (size_t)nq * sizeof(float));
+    memcpy(m->g_prev, m->g, (size_t)nq * sizeof(float));
+    free(b), free(gi), free(bgi), free(proj), free(tmp), free(curv), free(aug), free(vec);
+    return pred;
 }
 
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res) {
@@ -20,59 +263,76 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     double *g_user = res->grad;
     memset(res, 0, sizeof(*res));
     res->grad = g_user;
-    const gdft_blas *bl = job->bl;
-    double *xyz = malloc((size_t)dof * sizeof(double)), *g_cart = calloc((size_t)dof, sizeof(double));
-    float *vec = malloc((size_t)(5 * dof) * sizeof(float));
-    float *pos = vec, *prev_pos = vec + dof, *grad = vec + 2 * dof, *prev_grad = vec + 3 * dof, *step = vec + 4 * dof;
-    float *inv = malloc((size_t)(dof * dof) * sizeof(float));
+    float *vec = calloc((size_t)(4 * dof), sizeof(float));
+    float *xyz = vec, *next = vec + dof, *g_proj = vec + 2 * dof, *g_cart = vec + 3 * dof;
+    /* the job interface takes the geometry and returns the gradient and energy in double */
+    double *wide = calloc((size_t)(3 * dof), sizeof(double));
+    double *at = wide, *got = wide + dof, *last = wide + 2 * dof;
     float *proj = malloc((size_t)(dof * dof) * sizeof(float));
-    float *rad = malloc((size_t)natm * sizeof(float));
-    memcpy(xyz, job->xyz, (size_t)dof * sizeof(double));
-    for (int i = 0; i < dof; i++) pos[i] = (float)xyz[i];
-    for (int a = 0; a < natm; a++)
-        rad[a] = (float)(BOHR_ANG * (job->z[a] == 1 ? 0.31 : job->z[a] == 6 ? 0.76 : job->z[a] == 7 ? 0.71 : 0.66));
-    gdft_geom_hinv(natm, pos, rad, 1.3f, 0.45f, 0.15f, 0.03f, 1e-6f, inv);
+    for (int i = 0; i < dof; i++) at[i] = job->xyz[i], xyz[i] = (float)job->xyz[i];
+    mdl_t m = {.bl = job->bl, .natm = natm, .dof = dof};
+    mdl_init(&m, job, xyz, 1);
     gdft_warm warm = {NULL, 0};
-    float trust = 0.3f;
+    float trust = TRUST0, pred = 0.0f, fmax = 1.0f;
     double e_last = 0.0;
-    int total_scf = 0, converged = 0, nstep = 0, status = 0;
-    for (nstep = 1; nstep <= 100; nstep++) {
+    int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0;
+    for (nstep = 1; nstep <= MAX_STEPS; nstep++) {
         gdft_job point = *job;
-        point.xyz = xyz;
-        gdft_res one = {.grad = g_cart};
-        if (gdft_job_run(&point, GDFT_FORCE, &warm, &one) != 0) { status = -1; break; }
+        point.xyz = at;
+        if (nstep > 1 && fmax < TIGHT_FMAX) point.scf_err = TIGHT_ERR;
+        gdft_res one = {.grad = got};
+        if (gdft_job_run(&point, GDFT_FORCE, &warm, &one) != 0) {
+            status = -1;
+            break;
+        }
+        memcpy(last, at, (size_t)dof * sizeof(double));
+        for (int i = 0; i < dof; i++) g_cart[i] = (float)got[i];
         total_scf += one.iters;
         for (int s = 0; s < GDFT_ST_COUNT; s++) res->stage_ms[s] += one.stage_ms[s];
         res->energy = one.energy;
         res->grad_max = one.grad_max;
-        for (int i = 0; i < dof; i++) pos[i] = (float)xyz[i];
-        rigid_proj(bl, natm, pos, proj);
-        double fmax = 0.0, frms = 0.0, dmax = 0.0, drms = 0.0;
+        rigid_proj(natm, xyz, proj);
+        matmul(dof, dof, 1, proj, g_cart, g_proj);
+        float frms = 0.0f;
+        fmax = 0.0f;
         for (int i = 0; i < dof; i++) {
-            double g = 0.0;
-            for (int j = 0; j < dof; j++) g += proj[i * dof + j] * g_cart[j];
-            grad[i] = (float)g;
-            fmax = fabs(g) > fmax ? fabs(g) : fmax;
-            frms += g * g / dof;
+            fmax = fabsf(g_proj[i]) > fmax ? fabsf(g_proj[i]) : fmax;
+            frms += g_proj[i] * g_proj[i] / dof;
         }
-        if (nstep > 1) trust = res->energy > e_last + 5e-5 ? 0.5f * trust : fminf(0.3f, 1.5f * trust);
-        e_last = res->energy;
-        gdft_geom_pbfgs(bl, dof, inv, proj, pos, grad, prev_pos, prev_grad, nstep > 1, trust, step);
+        if (nstep > 1 && pred < -1e-5f) {
+            const float ratio = (float)(one.energy - e_last) / pred;
+            if (ratio < 0.25f)
+                trust = 0.5f * trust > TRUST_MIN ? 0.5f * trust : TRUST_MIN;
+            else if (ratio > 0.75f && clamped)
+                trust = 1.5f * trust < TRUST_MAX ? 1.5f * trust : TRUST_MAX;
+        }
+        e_last = one.energy;
+        if (m.ic && gdft_ic_stale(m.ic, m.nq, xyz)) {
+            mdl_init(&m, job, xyz, 1);
+            update = 0;
+        }
+        pred = mdl_step(&m, xyz, g_proj, update, trust, next, &clamped);
+        update = 1;
+        float dmax = 0.0f, drms = 0.0f;
         for (int i = 0; i < dof; i++) {
-            dmax = fabs(step[i]) > dmax ? fabs(step[i]) : dmax;
-            drms += (double)step[i] * step[i] / dof;
+            const float d = next[i] - xyz[i];
+            dmax = fabsf(d) > dmax ? fabsf(d) : dmax;
+            drms += d * d / dof;
         }
         if (trace) trace(ctx, nstep, res->energy, fmax, dmax, one.iters);
-        if (fmax < 4.5e-4 && sqrt(frms) < 3.0e-4 && dmax < 1.8e-3 && sqrt(drms) < 1.2e-3) { converged = 1; break; }
-        memcpy(prev_pos, pos, (size_t)dof * sizeof(float));
-        memcpy(prev_grad, grad, (size_t)dof * sizeof(float));
-        for (int i = 0; i < dof; i++) xyz[i] += step[i];
+        if (fmax < FMAX_TOL && sqrtf(frms) < FRMS_TOL && dmax < DMAX_TOL && sqrtf(drms) < DRMS_TOL) {
+            converged = 1;
+            break;
+        }
+        /* the double geometry accumulates the steps, so rounding does not build up over an optimization */
+        for (int i = 0; i < dof; i++) at[i] += (double)(next[i] - xyz[i]), xyz[i] = (float)at[i];
     }
-    for (int i = 0; i < dof; i++) xyz_out[i] = (double)pos[i];
-    if (g_user) memcpy(g_user, g_cart, (size_t)dof * sizeof(double));
-    res->steps = nstep > 100 ? 100 : nstep;
+    memcpy(xyz_out, last, (size_t)dof * sizeof(double));
+    if (g_user) memcpy(g_user, got, (size_t)dof * sizeof(double));
+    res->steps = nstep > MAX_STEPS ? MAX_STEPS : nstep;
     res->converged = converged;
     res->iters = total_scf;
-    free(inv); free(proj); free(warm.dens); free(vec); free(rad); free(xyz); free(g_cart);
+    mdl_free(&m);
+    free(vec), free(wide), free(proj), free(warm.dens);
     return status;
 }

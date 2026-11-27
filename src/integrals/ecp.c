@@ -22,7 +22,7 @@ static inline void gdft_ecp_gemm(const gdft_blas *blas, int trans_a, int trans_b
  */
 
 /* output (count, 2 l + 1) real spherical harmonics of unit directions. */
-void gdft_ecp_harm(int64_t angular_momentum, const double *dirs, int64_t count, const double *ang_wt,
+void gdft_ecp_harm(int64_t ang_mom, const double *dirs, int64_t count, const double *ang_wt,
                         double *output, int64_t nthreads);
 
 /* output (shell_count * angular_count, 3) quadrature points of every active radial shell. */
@@ -61,12 +61,12 @@ void gdft_ecp_cgrad(const gdft_blas *blas, const double *values, const double *a
                               int64_t harm_ld, const double *density, int64_t nsh,
                               int64_t nang, int64_t nch, int64_t n, double *rows, int64_t nthreads);
 
-/* first_bra (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center, with second derivatives. */
+/* bra_i0 (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center, with second derivatives. */
 void gdft_ecp_chess(const gdft_blas *blas, const double *values, const double *ang_wt,
                              const double *loc_str, const int8_t *active, const double *rad_wt,
                              const double *str, const double *ylm, const int64_t *harm_off,
                              int64_t harm_ld, const double *density, int64_t nsh,
-                             int64_t nang, int64_t nch, int64_t n, double *first_bra,
+                             int64_t nang, int64_t nch, int64_t n, double *bra_i0,
                              double *bra_ket, double *bra_bra, int64_t nthreads);
 
 /* gradient (atoms, 3) += the atom rows of one center, with the center force from translational invariance. */
@@ -74,7 +74,7 @@ void gdft_ecp_agrad(const double *rows, const int64_t *ao_atm, int64_t n, int64_
                             int64_t center_atom, double *grad, int64_t nthreads);
 
 /* hessian (atoms, atoms, 3, 3) and derivatives (atoms, 3, n, n) += one center's explicit Hessian and AO derivatives. */
-void gdft_ecp_hprep(const gdft_blas *blas, const double *first_bra, const double *bra_ket, const double *bra_bra,
+void gdft_ecp_hprep(const gdft_blas *blas, const double *bra_i0, const double *bra_ket, const double *bra_bra,
                              const double *density, const int64_t *ao_atm, int64_t n, int64_t natom,
                              int64_t center_atom, double *hessian, double *derivatives, int64_t nthreads);
 
@@ -114,8 +114,8 @@ void gdft_ecp_cgrad(const gdft_blas *blas, const double *vals, const double *ang
             gdft_ecp_gemm(blas, 0, 0, n, wid, n, dens, n, proj, wid, 0.0, weighted, wid);
             for (int64_t i = 0; i < n * wid; i++) weighted[i] *= strength;
             for (int64_t axis = 0; axis < 3; axis++) {
-                const double *first = vals + (1 + axis) * n * points + base;
-                gdft_ecp_gemm(blas, 0, 0, n, wid, nang, first, points, harmonic, harm_ld, 0.0,
+                const double *h0 = vals + (1 + axis) * n * points + base;
+                gdft_ecp_gemm(blas, 0, 0, n, wid, nang, h0, points, harmonic, harm_ld, 0.0,
                               deriv, wid);
                 for (int64_t i = 0; i < n; i++) {
                     double tot = 0.0;
@@ -206,23 +206,23 @@ enum { DERIV1 = 4, DERIV2 = 10 };
 /* Second-derivative component of every symmetric (axis, axis) pair: xx, xy, xz, yy, yz, zz. */
 static const int64_t SECOND_PAIRS[3][3] = {{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};
 
-/* first_bra (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center; values holds 10 derivative components. */
+/* bra_i0 (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center; values holds 10 derivative components. */
 void gdft_ecp_chess(const gdft_blas *blas, const double *vals, const double *ang_wt,
                              const double *loc_str, const int8_t *act, const double *rad_wt,
                              const double *str, const double *ylm, const int64_t *harm_off,
                              int64_t harm_ld, const double *dens, int64_t nsh,
-                             int64_t nang, int64_t nch, int64_t n, double *first_bra,
+                             int64_t nang, int64_t nch, int64_t n, double *bra_i0,
                              double *bra_ket, double *bra_bra, int64_t nthreads) {
     (void)nthreads;
     (void)DERIV1;
     const int64_t points = nsh * nang, widths = harm_off[nch];
-    memset(first_bra, 0, (size_t)(3 * n * n) * sizeof(double));
+    memset(bra_i0, 0, (size_t)(3 * n * n) * sizeof(double));
     memset(bra_ket, 0, (size_t)(9 * n * n) * sizeof(double));
     memset(bra_bra, 0, (size_t)(9 * n) * sizeof(double));
     double *ctr = scr(0, nang * n), *weighted = scr(1, n * nang);
     double *proj = scr(2, n * widths), *wdp = scr(3, n * widths);
-    double *first_proj = scr(4, 3 * n * widths), *second_proj = scr(5, n * widths);
-    double *deriv = scr(6, n * widths);
+    double *pj0 = scr(4, 3 * n * widths), *pj1 = scr(5, n * widths);
+    double *deriv = scr(6, 3 * n * widths);
     for (int64_t shell = 0; shell < nsh; shell++) {
         const int64_t base = shell * nang;
         const double *orbs = vals + base; /* (n, angular_count), leading dimension points */
@@ -235,16 +235,16 @@ void gdft_ecp_chess(const gdft_blas *blas, const double *vals, const double *ang
                         weighted[i * nang + g] =
                             strength * ang_wt[g] * vals[((1 + axis) * n + i) * points + base + g];
                 gdft_ecp_gemm(blas, 0, 1, n, n, nang, weighted, nang, orbs, points, 1.0,
-                              first_bra + axis * n * n, n);
-                for (int64_t second = 0; second < 3; second++)
+                              bra_i0 + axis * n * n, n);
+                for (int64_t h1 = 0; h1 < 3; h1++)
                     gdft_ecp_gemm(blas, 0, 1, n, n, nang, weighted, nang,
-                                  vals + (1 + second) * n * points + base, points, 1.0,
-                                  bra_ket + (axis * 3 + second) * n * n, n);
+                                  vals + (1 + h1) * n * points + base, points, 1.0,
+                                  bra_ket + (axis * 3 + h1) * n * n, n);
             }
             for (int64_t axis = 0; axis < 3; axis++)
-                for (int64_t second = 0; second < 3; second++) {
-                    const double *twice = vals + SECOND_PAIRS[axis][second] * n * points + base;
-                    double *rows = bra_bra + (axis * 3 + second);
+                for (int64_t h1 = 0; h1 < 3; h1++) {
+                    const double *twice = vals + SECOND_PAIRS[axis][h1] * n * points + base;
+                    double *rows = bra_bra + (axis * 3 + h1);
                     for (int64_t i = 0; i < n; i++) {
                         double tot = 0.0;
                         for (int64_t g = 0; g < nang; g++)
@@ -264,27 +264,27 @@ void gdft_ecp_chess(const gdft_blas *blas, const double *vals, const double *ang
             for (int64_t i = 0; i < n * wid; i++) wdp[i] *= scl;
             for (int64_t axis = 0; axis < 3; axis++)
                 gdft_ecp_gemm(blas, 0, 0, n, wid, nang, vals + (1 + axis) * n * points + base, points,
-                              harmonic, harm_ld, 0.0, first_proj + axis * n * wid, wid);
-            memcpy(deriv, first_proj, (size_t)(3 * n * wid) * sizeof(double));
-            for (int64_t idx = 0; idx < 3 * n * wid; idx++) first_proj[idx] *= scl;
+                              harmonic, harm_ld, 0.0, pj0 + axis * n * wid, wid);
+            memcpy(deriv, pj0, (size_t)(3 * n * wid) * sizeof(double));
+            for (int64_t idx = 0; idx < 3 * n * wid; idx++) pj0[idx] *= scl;
             for (int64_t axis = 0; axis < 3; axis++) {
-                gdft_ecp_gemm(blas, 0, 1, n, n, wid, first_proj + axis * n * wid, wid, proj, wid,
-                              1.0, first_bra + axis * n * n, n);
-                for (int64_t second = 0; second < 3; second++)
-                    gdft_ecp_gemm(blas, 0, 1, n, n, wid, first_proj + axis * n * wid, wid,
-                                  deriv + second * n * wid, wid, 1.0, bra_ket + (axis * 3 + second) * n * n,
+                gdft_ecp_gemm(blas, 0, 1, n, n, wid, pj0 + axis * n * wid, wid, proj, wid,
+                              1.0, bra_i0 + axis * n * n, n);
+                for (int64_t h1 = 0; h1 < 3; h1++)
+                    gdft_ecp_gemm(blas, 0, 1, n, n, wid, pj0 + axis * n * wid, wid,
+                                  deriv + h1 * n * wid, wid, 1.0, bra_ket + (axis * 3 + h1) * n * n,
                                   n);
             }
             for (int64_t axis = 0; axis < 3; axis++)
-                for (int64_t second = 0; second < 3; second++) {
+                for (int64_t h1 = 0; h1 < 3; h1++) {
                     gdft_ecp_gemm(blas, 0, 0, n, wid, nang,
-                                  vals + SECOND_PAIRS[axis][second] * n * points + base, points, harmonic,
-                                  harm_ld, 0.0, second_proj, wid);
-                    double *rows = bra_bra + (axis * 3 + second);
+                                  vals + SECOND_PAIRS[axis][h1] * n * points + base, points, harmonic,
+                                  harm_ld, 0.0, pj1, wid);
+                    double *rows = bra_bra + (axis * 3 + h1);
                     for (int64_t i = 0; i < n; i++) {
                         double tot = 0.0;
                         for (int64_t m = 0; m < wid; m++)
-                            tot += second_proj[i * wid + m] * wdp[i * wid + m];
+                            tot += pj1[i * wid + m] * wdp[i * wid + m];
                         rows[9 * i] += 2.0 * tot;
                     }
                 }
@@ -294,27 +294,27 @@ void gdft_ecp_chess(const gdft_blas *blas, const double *vals, const double *ang
 }
 
 /* hessian (atoms, atoms, 3, 3) and derivatives (atoms, 3, n, n) += one center's contribution. */
-void gdft_ecp_hprep(const gdft_blas *blas, const double *first_bra, const double *bra_ket, const double *bra_bra,
+void gdft_ecp_hprep(const gdft_blas *blas, const double *bra_i0, const double *bra_ket, const double *bra_bra,
                              const double *dens, const int64_t *ao_atm, int64_t n, int64_t natom,
                              int64_t ctr_atom, double *hess, double *derivs, int64_t nthreads) {
     (void)blas;
     (void)nthreads;
     const gdft_mark mark = gdft_arena_mark();
     double *ctr_hess = gdft_take_zeros((size_t)(natom * natom) * 9 * sizeof(double));
-    double *ctr_first = gdft_take_zeros((size_t)(natom * 3 * n * n) * sizeof(double));
+    double *cbeg0 = gdft_take_zeros((size_t)(natom * 3 * n * n) * sizeof(double));
     for (int64_t i = 0; i < n; i++) {
         if (ao_atm[i] == ctr_atom) continue;
-        const int64_t first_atom = ao_atm[i];
+        const int64_t iat0 = ao_atm[i];
         /* bra_bra diagonal-atom rows: hessian[a][a][x][y] += bra_bra[i][x][y] */
         for (int64_t k = 0; k < 9; k++)
-            ctr_hess[(first_atom * natom + first_atom) * 9 + k] += bra_bra[9 * i + k];
+            ctr_hess[(iat0 * natom + iat0) * 9 + k] += bra_bra[9 * i + k];
         for (int64_t j = 0; j < n; j++) {
             if (ao_atm[j] == ctr_atom) continue;
-            const int64_t second_atom = ao_atm[j];
+            const int64_t iat1 = ao_atm[j];
             const double wt = 2.0 * dens[i * n + j];
             if (wt == 0.0) continue;
             for (int64_t k = 0; k < 9; k++)
-                ctr_hess[(first_atom * natom + second_atom) * 9 + k] += wt * bra_ket[k * n * n + i * n + j];
+                ctr_hess[(iat0 * natom + iat1) * 9 + k] += wt * bra_ket[k * n * n + i * n + j];
         }
     }
     /* The center moves rigidly: row and column of the center from translational invariance. */
@@ -338,13 +338,13 @@ void gdft_ecp_hprep(const gdft_blas *blas, const double *first_bra, const double
         if (ao_atm[i] != ctr_atom)
             for (int64_t axis = 0; axis < 3; axis++)
                 for (int64_t j = 0; j < n; j++)
-                    ctr_first[((ao_atm[i] * 3 + axis) * n + i) * n + j] = -first_bra[axis * n * n + i * n + j];
+                    cbeg0[((ao_atm[i] * 3 + axis) * n + i) * n + j] = -bra_i0[axis * n * n + i * n + j];
     for (int64_t atom = 0; atom < natom; atom++) {
         if (atom == ctr_atom) continue;
         for (int64_t axis = 0; axis < 3; axis++)
             for (int64_t i = 0; i < n; i++)
                 for (int64_t j = i; j < n; j++) {
-                    double *blk = ctr_first + (atom * 3 + axis) * n * n;
+                    double *blk = cbeg0 + (atom * 3 + axis) * n * n;
                     const double val = blk[i * n + j] + blk[j * n + i];
                     blk[i * n + j] = val;
                     blk[j * n + i] = val;
@@ -355,10 +355,10 @@ void gdft_ecp_hprep(const gdft_blas *blas, const double *first_bra, const double
             for (int64_t j = 0; j < n; j++) {
                 double tot = 0.0;
                 for (int64_t atom = 0; atom < natom; atom++)
-                    tot += ctr_first[((atom * 3 + axis) * n + i) * n + j];
-                ctr_first[((ctr_atom * 3 + axis) * n + i) * n + j] = -tot;
+                    tot += cbeg0[((atom * 3 + axis) * n + i) * n + j];
+                cbeg0[((ctr_atom * 3 + axis) * n + i) * n + j] = -tot;
             }
-    for (int64_t idx = 0; idx < natom * 3 * n * n; idx++) derivs[idx] += ctr_first[idx];
+    for (int64_t idx = 0; idx < natom * 3 * n * n; idx++) derivs[idx] += cbeg0[idx];
     gdft_arena_free(mark);
 }
 

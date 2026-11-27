@@ -1,5 +1,17 @@
 /* One molecular calculation: setup, SCF, then forces or excited states. */
 #include "priv.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+/* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
+ * capped, and the caps. */
+enum { NAO_SMALL = 64, NAO_MID = 150, TEAM_SMALL = 4, TEAM_MID = 8 };
+
+static int team_cap(int nthreads, int64_t nao) {
+    const int cap = nao < NAO_SMALL ? TEAM_SMALL : nao < NAO_MID ? TEAM_MID : nthreads;
+    return nthreads < cap ? nthreads : cap;
+}
 
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
     double *grad = res->grad;
@@ -11,6 +23,14 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         gdft_mol_free(&m);
         return -1;
     }
+    gdft_job capped = *job;
+    capped.nthreads = team_cap(job->nthreads, m.nao);
+    job = &capped;
+#ifdef _OPENMP
+    /* regions without an explicit team size follow the same cap */
+    const int saved = omp_get_max_threads();
+    omp_set_num_threads(capped.nthreads > 0 ? capped.nthreads : saved);
+#endif
     const gdft_func *fs = job->func;
     gdft_grid grid = {0};
     if (fs->is_dft) gdft_grid_init(&grid, &m, (fs->level > 0 || work == GDFT_FORCE) ? 1 : 0, job->nthreads);
@@ -26,5 +46,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     gdft_wfn_free(&w, job);
     if (fs->is_dft) gdft_grid_free(&grid);
     gdft_mol_free(&m);
+#ifdef _OPENMP
+    omp_set_num_threads(saved);
+#endif
     return status;
 }

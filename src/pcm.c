@@ -159,13 +159,13 @@ static inline void add_parts(const float *partial, int64_t size, int nthreads, f
         for (int64_t i = 0; i < size; i++) out[i] += partial[(int64_t)t * size + i];
 }
 
-#define BLOCK(first, second) ((((first) * natom + (second)) * 9))
+#define BLOCK(h0, h1) ((((h0) * natom + (h1)) * 9))
 
 #endif
 
 /* Point derivatives of a^T S b and a^T D b. */
 
-void gdft_coul_frc(const float *points, const float *expn, const float *first, const float *second,
+void gdft_coul_frc(const float *points, const float *expn, const float *h0, const float *h1,
                          int64_t n, int nthreads, float *out) {
     const gdft_mark mark = gdft_arena_mark();
     const cloud_t c = cloud_take(points, expn, n);
@@ -176,12 +176,12 @@ void gdft_coul_frc(const float *points, const float *expn, const float *first, c
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
-            const float a = first[i], b = second[i];
+            const float a = h0[i], b = h1[i];
             float tot[3] = {0.0f, 0.0f, 0.0f};
 #pragma omp simd reduction(+ : tot[:3])
             for (int64_t j = 0; j < n; j++) {
                 const float inverse = row.inv[j], cube = inverse * inverse * inverse;
-                const float scl = -(a * second[j] + first[j] * b) * row.shape[j] * cube;
+                const float scl = -(a * h1[j] + h0[j] * b) * row.shape[j] * cube;
                 const float sep[3] = {row.dx[j], row.dy[j], row.dz[j]};
                 for (int axis = 0; axis < 3; axis++) tot[axis] += scl * sep[axis];
             }
@@ -191,8 +191,8 @@ void gdft_coul_frc(const float *points, const float *expn, const float *first, c
     gdft_arena_free(mark);
 }
 
-void gdft_dl_frc(const float *points, const float *normals, const float *expn, const float *first,
-                              const float *second, int64_t n, int nthreads, float *out) {
+void gdft_dl_frc(const float *points, const float *normals, const float *expn, const float *h0,
+                              const float *h1, int64_t n, int nthreads, float *out) {
     const gdft_mark mark = gdft_arena_mark();
     const cloud_t c = cloud_take(points, expn, n);
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
@@ -203,7 +203,7 @@ void gdft_dl_frc(const float *points, const float *normals, const float *expn, c
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
             const float *const own = normals + 3 * i;
-            const float a = first[i], b = second[i];
+            const float a = h0[i], b = h1[i];
             float tot[3] = {0.0f, 0.0f, 0.0f};
 #pragma omp simd reduction(+ : tot[:3])
             for (int64_t j = 0; j < n; j++) {
@@ -217,7 +217,7 @@ void gdft_dl_frc(const float *points, const float *normals, const float *expn, c
                     outgoing += sep[axis] * dir[axis];
                     incoming -= sep[axis] * own[axis];
                 }
-                const float forward = a * second[j], backward = first[j] * b;
+                const float forward = a * h1[j], backward = h0[j] * b;
                 const float along = (forward * outgoing + backward * incoming) * radial * inverse;
                 for (int axis = 0; axis < 3; axis++)
                     tot[axis] += (forward * dir[axis] - backward * own[axis]) * phi + along * sep[axis];
@@ -231,8 +231,8 @@ void gdft_dl_frc(const float *points, const float *normals, const float *expn, c
 /* Second nuclear derivatives of a^T S b and a^T D b. */
 
 /* Off-diagonal a^T (d2S) b into output[A][B][a][b]. */
-void gdft_coul_hess(const float *points, const float *expn, const int64_t *owners, const float *first,
-                         const float *second, int64_t n, int64_t natom, int nthreads, float *out) {
+void gdft_coul_hess(const float *points, const float *expn, const int64_t *owners, const float *h0,
+                         const float *h1, int64_t n, int64_t natom, int nthreads, float *out) {
     const int64_t size = natom * natom * 9;
     const gdft_mark mark = gdft_arena_mark();
     const cloud_t c = cloud_take(points, expn, n);
@@ -252,7 +252,7 @@ void gdft_coul_hess(const float *points, const float *expn, const int64_t *owner
                 const float inverse = row.inv[j], cube = inverse * inverse * inverse;
                 const float iso = -row.shape[j] * cube;
                 const float anisotropic = (3.0f * row.shape[j] - row.r[j] * row.slp[j]) * cube * inverse * inverse;
-                const float wt = first[i] * second[j] + first[j] * second[i];
+                const float wt = h0[i] * h1[j] + h0[j] * h1[i];
                 const float sep[3] = {row.dx[j], row.dy[j], row.dz[j]};
                 for (int a = 0; a < 3; a++)
                     for (int b = 0; b < 3; b++) {
@@ -270,7 +270,7 @@ void gdft_coul_hess(const float *points, const float *expn, const int64_t *owner
 
 /* a^T (d2D) b into output[A][B][a][b]. */
 void gdft_dl_hess(const float *points, const float *normals, const float *expn, const int64_t *owners,
-                              const float *first, const float *second, int64_t n, int64_t natom, int nthreads,
+                              const float *h0, const float *h1, int64_t n, int64_t natom, int nthreads,
                               float *out) {
     const int64_t size = natom * natom * 9;
     const gdft_mark mark = gdft_arena_mark();
@@ -297,7 +297,7 @@ void gdft_dl_hess(const float *points, const float *normals, const float *expn, 
                 const float *const dir = normals + 3 * j;
                 float proj = 0.0f;
                 for (int axis = 0; axis < 3; axis++) proj += sep[axis] * dir[axis];
-                const float wt = first[i] * second[j];
+                const float wt = h0[i] * h1[j];
                 for (int a = 0; a < 3; a++)
                     for (int b = 0; b < 3; b++) {
                         const float term = wt * (psi * (dir[a] * sep[b] +
@@ -536,11 +536,11 @@ void gdft_swig_sw(const float *points, const int64_t *owners, const float *ctrs,
             } else if (s < 1.0f) {
                 const float fac = s * s * s * (10.0f - 15.0f * s + 6.0f * s * s);
                 const float slope = 30.0f * s * s * (1.0f - s) * (1.0f - s) / widths[atom];
-                const float second = 60.0f * s * (1.0f - s) * (1.0f - 2.0f * s) / (widths[atom] * widths[atom]);
+                const float h1 = 60.0f * s * (1.0f - s) * (1.0f - 2.0f * s) / (widths[atom] * widths[atom]);
                 const float log_slp = slope / fac, ratio = log_slp / dist;
                 val *= fac;
                 ratios[ent] = ratio;
-                curv[ent] = (second / fac - log_slp * log_slp - ratio) / (dist * dist);
+                curv[ent] = (h1 / fac - log_slp * log_slp - ratio) / (dist * dist);
             }
         }
         sw[p] = val;
@@ -569,12 +569,12 @@ void gdft_iswig_sw(const float *points, const int64_t *owners, const float *ctrs
             } else {
                 const float exp_inside = expf(-inside * inside), exp_outside = expf(-outside * outside);
                 const float slope = exponent / root_pi * (exp_inside - exp_outside);
-                const float second =
+                const float h1 =
                     2.0f * exponent * exponent / root_pi * (inside * exp_inside + outside * exp_outside);
                 const float log_slp = slope / fac, ratio = log_slp / dist;
                 val *= fac;
                 ratios[ent] = ratio;
-                curv[ent] = (second / fac - log_slp * log_slp - ratio) / (dist * dist);
+                curv[ent] = (h1 / fac - log_slp * log_slp - ratio) / (dist * dist);
             }
         }
         sw[p] = val;
@@ -647,12 +647,12 @@ void gdft_sw_hess(const float *points, const int64_t *owners, const float *ctrs,
                     slopes[3 * owner + axis] -= term;
                 }
             }
-            for (int64_t first = 0; first < natom; first++)
+            for (int64_t h0 = 0; h0 < natom; h0++)
                 for (int a = 0; a < 3; a++) {
-                    const float scl = wt * slopes[3 * first + a];
+                    const float scl = wt * slopes[3 * h0 + a];
                     if (scl == 0.0f) continue;
-                    for (int64_t second = 0; second < natom; second++)
-                        for (int b = 0; b < 3; b++) own[BLOCK(first, second) + 3 * a + b] += scl * slopes[3 * second + b];
+                    for (int64_t h1 = 0; h1 < natom; h1++)
+                        for (int b = 0; b < 3; b++) own[BLOCK(h0, h1) + 3 * a + b] += scl * slopes[3 * h1 + b];
                 }
             for (int64_t atom = 0; atom < natom; atom++) {
                 if (atom == owner) continue;

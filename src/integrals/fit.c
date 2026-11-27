@@ -11,7 +11,10 @@ enum { _ATOM_OF = 0, _BAS_SLOTS = 8 };
 
 int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3,
                      const int64_t *offs, int64_t norb, const double *schwarz, double tol, double met_tol, int *atm,
-                     int64_t natm, int *bas, int64_t nbas, double *env, float *rm12, float *facs, int64_t nthreads) {
+                     int64_t natm, int *bas, int64_t nbas, double *env, int64_t pack, gdft_metfac *mf, float **store,
+                     int64_t nthreads) {
+    *store = NULL;
+    *mf = (gdft_metfac){0};
     const int64_t n = offs[norb], naux = offs[nbas] - n, stride = n * (n + 1) / 2, aux_sh[2] = {norb, nbas};
     const int64_t npairs = norb * (norb + 1) / 2;
     double *met = calloc((size_t)(naux * naux), sizeof(double));
@@ -31,18 +34,30 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
         }
         gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
                      env, nthreads);
-        kept = gdft_met_ifac(blas, met, naux, met_tol, rm12, nthreads);
-        if (kept > 0) gdft_df_facs(blas, raw, rm12, naux, kept, n, facs, nthreads);
+        kept = gdft_metfac_init(blas, met, naux, met_tol, mf, nthreads);
+        if (kept > 0 && pack) {
+            /* without exchange the raw integrals are all the contractions need */
+            *store = raw, raw = NULL;
+        } else if (kept > 0) {
+            *store = gdft_big_alloc((size_t)(kept * n * n) * sizeof(float));
+            if (!*store || gdft_metfac_facs(blas, mf, raw, n, *store, nthreads)) {
+                gdft_big_free(*store), *store = NULL;
+                gdft_metfac_free(mf), kept = 0;
+            }
+        }
     }
-    free(met), free(sh0), free(sh1), free(pair_q), free(aux_q), free(raw);
+    free(met), free(sh0), free(sh1), free(pair_q), free(aux_q);
+    gdft_big_free(raw);
     return kept;
 }
 
-int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float *facs,
-                 const float *rm12, int64_t nfit, const int64_t *offs, int64_t norb, const double *schwarz,
+int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float *store,
+                 const gdft_metfac *mf, int64_t pack, const int64_t *offs, int64_t norb, const double *schwarz,
                  const double *dens, const float *occ, int64_t no, double hyb_x, double tol, int *atm, int64_t natm,
                  int *bas, int64_t nbas, double *env, double *grad, int64_t nthreads) {
     const int64_t n = offs[norb], naux = offs[nbas] - n, nn = n * n, nax = nbas - norb;
+    /* packed storage carries no exchange factors */
+    if (pack && hyb_x != 0.0) return 1;
     const int64_t ao_sh[2] = {0, norb}, aux_sh[2] = {norb, nbas};
     float *dm = malloc((size_t)nn * sizeof(float)), *coeff = malloc((size_t)naux * sizeof(float));
     /* the three-index weights are only needed when exchange couples the products */
@@ -55,7 +70,15 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
     if (!bad) {
         for (int64_t e = 0; e < nn; e++) dm[e] = (float)dens[e];
         for (int64_t e = 0; e < norb * norb; e++) schw[e] = (float)schwarz[e];
-        bad = gdft_df_gwts(blas, facs, rm12, naux, nfit, n, dm, occ, no, (float)hyb_x, coeff, wts, met, nthreads);
+        if (pack) {
+            /* c = V^-1 (P|D) from the raw integrals, M = c c^T */
+            gdft_df_coul(blas, store, mf, n, 1, dens, 1, rows, NULL, nthreads);
+            for (int64_t p = 0; p < naux; p++) coeff[p] = (float)rows[p];
+            for (int64_t p = 0; p < naux; p++)
+                for (int64_t q = 0; q < naux; q++) met[p * naux + q] = (double)(coeff[p] * coeff[q]);
+        } else {
+            bad = gdft_df_gwts(blas, store, mf, n, dm, occ, no, (float)hyb_x, coeff, wts, met, nthreads);
+        }
     }
     if (!bad) {
         gdft_3c_grad(fn3, opt3, w3, offs, ao_sh, aux_sh, wts, coeff, dm, n, schw, tol, orb, aux, atm, natm, bas, nbas, env,
@@ -74,6 +97,7 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
             }
         }
     }
-    free(dm), free(coeff), free(wts), free(schw), free(orb), free(aux), free(met), free(der), free(rows);
+    gdft_big_free(wts);
+    free(dm), free(coeff), free(schw), free(orb), free(aux), free(met), free(der), free(rows);
     return bad;
 }

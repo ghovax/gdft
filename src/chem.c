@@ -68,12 +68,12 @@ int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const 
     return 0;
 }
 
-static void add_axis(const float *vec, float len, float degenerate_len, int64_t max_axes,
+static void add_axis(const float *vec, float len, float deg_len, int64_t max_axes,
                                float *axes_out, int64_t *naxes) {
-    if (len <= degenerate_len || *naxes >= max_axes) return;
+    if (len <= deg_len || *naxes >= max_axes) return;
     const float inv = 1.0f / len;
     const float ux = vec[0] * inv, uy = vec[1] * inv, uz = vec[2] * inv;
-    const float limit = 1.0f - degenerate_len;
+    const float limit = 1.0f - deg_len;
     for (int64_t k = 0; k < *naxes; k++) {
         const float *kept = axes_out + k * 3;
         const float d = fabsf(ux * kept[0] + uy * kept[1] + uz * kept[2]);
@@ -86,7 +86,7 @@ static void add_axis(const float *vec, float len, float degenerate_len, int64_t 
     (*naxes)++;
 }
 
-int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, float degenerate_len,
+int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, float deg_len,
                              int64_t max_axes, float *axes_out, int64_t *naxes_out) {
     if (natom <= 0 || !xyz || !axes_out || !naxes_out) return -1;
     const gdft_mark mark = gdft_arena_mark();
@@ -109,13 +109,13 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
         const float vy = xyz[i * 3 + 1] - cy;
         const float vz = xyz[i * 3 + 2] - cz;
         const float len = sqrtf(vx * vx + vy * vy + vz * vz);
-        if (len > degenerate_len) {
+        if (len > deg_len) {
             float *r = radial + nrad * 3;
             r[0] = vx;
             r[1] = vy;
             r[2] = vz;
             nrad++;
-            add_axis(r, len, degenerate_len, max_axes, axes_out, &naxes);
+            add_axis(r, len, deg_len, max_axes, axes_out, &naxes);
         }
     }
     for (int64_t i = 0; i < nrad; i++) {
@@ -123,7 +123,7 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
             float c[3];
             vec_cross3(radial + i * 3, radial + j * 3, c);
             const float len = sqrtf(vec_dot3(c, c));
-            add_axis(c, len, degenerate_len, max_axes, axes_out, &naxes);
+            add_axis(c, len, deg_len, max_axes, axes_out, &naxes);
         }
     }
     if (blas) {
@@ -132,7 +132,7 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
             for (int k = 0; k < 3; k++) {
                 const float *ax = inertia_axes + k * 3;
                 const float len = sqrtf(vec_dot3(ax, ax));
-                add_axis(ax, len, degenerate_len, max_axes, axes_out, &naxes);
+                add_axis(ax, len, deg_len, max_axes, axes_out, &naxes);
             }
         }
     }
@@ -473,7 +473,7 @@ static inline void tor_vecs(const float *pi, const float *pj, const float *pk, c
     }
 }
 
-int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float stretch_constant,
+int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float k_str,
                             float bend_constant, float tor_constant, const float *expn,
                             const float *ref_dists, float term_tol, float bend_min_sine,
                             float tor_min_sine, float *hess_out) {
@@ -534,7 +534,7 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
             const float ux = dx * inv_r, uy = dy * inv_r, uz = dz * inv_r;
             const int64_t atoms[2] = {i, j};
             const float bvecs[6] = {ux, uy, uz, -ux, -uy, -uz};
-            acc_rank1(dim, hess_out, 2, atoms, bvecs, stretch_constant * w);
+            acc_rank1(dim, hess_out, 2, atoms, bvecs, k_str * w);
         }
     }
 
@@ -543,16 +543,16 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
         const int64_t d = deg[ctr];
         const int64_t *cnbrs = nbrs + ctr * natom;
         for (int64_t ai = 0; ai < d; ai++) {
-            const int64_t first = cnbrs[ai];
-            const float w1 = damping[first * natom + ctr];
+            const int64_t h0 = cnbrs[ai];
+            const float w1 = damping[h0 * natom + ctr];
             for (int64_t bi = ai + 1; bi < d; bi++) {
                 const int64_t last = cnbrs[bi];
                 const float w = w1 * damping[ctr * natom + last];
                 if (w <= term_tol) continue;
                 float bvecs[9];
-                const float sine = ang_vecs(xyz + first * 3, xyz + ctr * 3, xyz + last * 3, bvecs);
+                const float sine = ang_vecs(xyz + h0 * 3, xyz + ctr * 3, xyz + last * 3, bvecs);
                 if (sine <= bend_min_sine) continue;
-                const int64_t atoms[3] = {first, ctr, last};
+                const int64_t atoms[3] = {h0, ctr, last};
                 acc_rank1(dim, hess_out, 3, atoms, bvecs, bend_constant * w);
             }
         }
@@ -569,22 +569,22 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
             const int64_t do_ = deg[other];
             const int64_t *onbrs = nbrs + other * natom;
             for (int64_t ai = 0; ai < dc; ai++) {
-                const int64_t first = cnbrs[ai];
-                if (first == other) continue;
-                const float w12 = damping[first * natom + ctr] * w_mid;
+                const int64_t h0 = cnbrs[ai];
+                if (h0 == other) continue;
+                const float w12 = damping[h0 * natom + ctr] * w_mid;
                 for (int64_t ci = 0; ci < do_; ci++) {
                     const int64_t last = onbrs[ci];
-                    if (last == ctr || last == first) continue;
+                    if (last == ctr || last == h0) continue;
                     const float w = w12 * damping[other * natom + last];
                     if (w <= term_tol) continue;
-                    const float s1 = ang_vecs(xyz + first * 3, xyz + ctr * 3, xyz + other * 3, NULL);
+                    const float s1 = ang_vecs(xyz + h0 * 3, xyz + ctr * 3, xyz + other * 3, NULL);
                     if (s1 <= tor_min_sine) continue;
                     const float s2 = ang_vecs(xyz + ctr * 3, xyz + other * 3, xyz + last * 3, NULL);
                     if (s2 <= tor_min_sine) continue;
                     float bvecs[12];
-                    tor_vecs(xyz + first * 3, xyz + ctr * 3, xyz + other * 3, xyz + last * 3,
+                    tor_vecs(xyz + h0 * 3, xyz + ctr * 3, xyz + other * 3, xyz + last * 3,
                                     bvecs);
-                    const int64_t atoms[4] = {first, ctr, other, last};
+                    const int64_t atoms[4] = {h0, ctr, other, last};
                     acc_rank1(dim, hess_out, 4, atoms, bvecs, tor_constant * w);
                 }
             }

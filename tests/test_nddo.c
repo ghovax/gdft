@@ -11,7 +11,7 @@ typedef struct {
 typedef struct {
     int64_t atom_cnt, wid;
     const int64_t *nums, *offs, *cnts, *prin_nums, *coul_bal, *light_ovlp,
-        *full_core_attr, *pair_quadratic, *sat_bonds;
+        *full_core_attr, *pair_quad, *sat_bonds;
     const float *core_chgs, *slater_exps, *resonances, *core_rad, *one_center, *gto_amps,
         *gto_exps, *gto_ctrs, *pair_exps, *pair_scales, *corr_amps,
         *corr_exps, *gto_corr_amps, *gto_corr_exps,
@@ -26,8 +26,8 @@ typedef struct {
 typedef struct { float steep, rad_scl, e_scl, cut; } disp_const_t;
 typedef struct {
     float donor_dist, acc_cut, mid_dist, asym_tol, mid_steep,
-        contact_dist, contact_steep, range_dist, range_steep, oxygen_pair_amp,
-        oxygen_pair_expo, oxygen_pair_dist, tet_ang, tet_tor, trigonal_ang,
+        contact_dist, contact_steep, range_dist, range_steep, o2_amp,
+        o2_expo, o2_dist, tet_ang, tet_tor, trigonal_ang,
         pyr_tor_span, pyr_ang_span, deriv_step;
 } bond_const_t;
 typedef struct {
@@ -117,7 +117,7 @@ int main(void) {
     atoms2.atom_cnt = 2; atoms2.wid = 1;
     atoms2.nums = nums2; atoms2.offs = offs2; atoms2.cnts = cnts2;
     atoms2.prin_nums = prin2; atoms2.coul_bal = zeros2; atoms2.light_ovlp = ones2;
-    atoms2.full_core_attr = zeros2; atoms2.pair_quadratic = zeros4; atoms2.sat_bonds = zeros2;
+    atoms2.full_core_attr = zeros2; atoms2.pair_quad = zeros4; atoms2.sat_bonds = zeros2;
     atoms2.core_chgs = core_chgs2; atoms2.slater_exps = slater2; atoms2.resonances = res2;
     atoms2.core_rad = core_rad2; atoms2.one_center = one_c2;
     atoms2.gto_amps = gto_z2; atoms2.gto_exps = gto_z2; atoms2.gto_ctrs = gto_z2;
@@ -231,7 +231,7 @@ int main(void) {
     atoms4.atom_cnt = 4; atoms4.wid = 4;
     atoms4.nums = nums4; atoms4.offs = offs4; atoms4.cnts = cnts4;
     atoms4.prin_nums = prin4; atoms4.coul_bal = cbal4; atoms4.light_ovlp = lov4;
-    atoms4.full_core_attr = fca4; atoms4.pair_quadratic = pq4; atoms4.sat_bonds = sat4;
+    atoms4.full_core_attr = fca4; atoms4.pair_quad = pq4; atoms4.sat_bonds = sat4;
     atoms4.core_chgs = chgs4; atoms4.slater_exps = slater4; atoms4.resonances = res4;
     atoms4.core_rad = crad4; atoms4.one_center = oc4;
     atoms4.gto_amps = gto_a4; atoms4.gto_exps = gto_e4; atoms4.gto_ctrs = gto_c4;

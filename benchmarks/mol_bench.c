@@ -5,6 +5,7 @@
 #include "cint.h"
 #include "cint_funcs.h"
 #include "xc.h"
+#include "exact.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -218,7 +219,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
         xc_func_init(&fs->funcs[0], 402, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_B3LYP */
         fs->func.hyb_x = xc_hyb_exx_coef(&fs->funcs[0]);
-        fs->kinds[0] = 2;
+        fs->kinds[0] = 9; /* XC_B3LYP: built-in SIMD when restricted, libxc through the entry below otherwise */
         fs->wts[0] = 1.0f;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else { /* FUNC_PBE0 */
@@ -313,8 +314,8 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     const gdft_job job = {
         .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
         .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
-        .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .exact = (feats & FT_EXACT) != 0,
-        .gradchk = getenv("GDFT_GRADCHK") != NULL, .nthreads = nthreads,
+        .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
+        .chk = getenv("GDFT_GRADCHK") ? &gdft_exact_ref : NULL, .nthreads = nthreads,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
     gdft_res res = {.grad = grad};
@@ -328,7 +329,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     for (int s = 0; s < res.n_ex; s++) out->ex_ev[s] = res.ex_ha[s] * 27.211386245988;
     if (natm <= MAXATM)
         for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->coords_ang[i] = fin[i] / BOHR_ANG;
-    if (!job.exact && job.gradchk && c->work == WK_FORCE)
+    if (!job.ref && job.chk && c->work == WK_FORCE)
         fprintf(stderr, "[gradchk] %s max|df-exact|=%.2e\n", c->name, res.gradchk_err);
     if (getenv("GDFT_PROFILE")) {
         fprintf(stderr, "[prof] %s total=%.1f", c->name, out->elapsed_ms);
@@ -405,7 +406,7 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
     else if (c->work == WK_OPT) wk = "Opt";
     else if (c->work == WK_TD_TDA) wk = "TD=(NStates=5) TDA";
     else if (c->work == WK_TD_RPA) wk = "TD=(NStates=5)";
-    const char *route = getenv("GDFT_G16_ROUTE") ? getenv("GDFT_G16_ROUTE") : "Int=(FineGrid,Acc2E=12)";
+    const char *route = getenv("GDFT_G16_ROUTE") ? getenv("GDFT_G16_ROUTE") : ""; /* Gaussian defaults */
     const char *program = getenv("GDFT_G16_CMD") ? getenv("GDFT_G16_CMD") : "/opt/g16/g16";
     fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
             nthreads, g16_method(c->func), g16_basis(c->basis), wk, route, c->name, c->charge, c->mult, p);

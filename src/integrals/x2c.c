@@ -48,12 +48,12 @@ static void sym_power(const gdft_blas *blas, int64_t n, const double *a, double 
 }
 
 /* Rotate rows p and q of two row-major matrices by one Jacobi rotation. */
-static void rotate_rows(double *first, double *second, double *left, double *right, int64_t n, double cosine,
+static void rotate_rows(double *h0, double *h1, double *left, double *right, int64_t n, double cosine,
                         double sine) {
     for (int64_t k = 0; k < n; k++) {
-        const double a = first[k], b = second[k];
-        first[k] = cosine * a - sine * b;
-        second[k] = sine * a + cosine * b;
+        const double a = h0[k], b = h1[k];
+        h0[k] = cosine * a - sine * b;
+        h1[k] = sine * a + cosine * b;
         const double c = left[k], d = right[k];
         left[k] = cosine * c - sine * d;
         right[k] = sine * c + cosine * d;
@@ -103,11 +103,11 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
     sym_power(blas, n, ovlp, -0.5, tol, ovlp_inv_root);
     sym_power(blas, n, kin, -0.5, tol, kin_inv_root);
     for (int64_t i = 0; i < n * n; i++) kin_inv_root[i] *= kin_scl;
-    double *metric_inv_root = gdft_take_zeros((size_t)(m * m) * sizeof(double));
+    double *met_isq = gdft_take_zeros((size_t)(m * m) * sizeof(double));
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) {
-            metric_inv_root[i * m + j] = ovlp_inv_root[i * n + j];
-            metric_inv_root[(n + i) * m + n + j] = kin_inv_root[i * n + j];
+            met_isq[i * m + j] = ovlp_inv_root[i * n + j];
+            met_isq[(n + i) * m + n + j] = kin_inv_root[i * n + j];
         }
     double *dirac = gdft_take_zeros((size_t)(m * m) * sizeof(double));
     for (int64_t i = 0; i < n; i++)
@@ -119,15 +119,15 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
         }
     double *work = gdft_take((size_t)(m * m) * sizeof(double));
     double *xform = gdft_take((size_t)(m * m) * sizeof(double));
-    gemm(blas, 1, 0, m, m, m, metric_inv_root, m, dirac, m, 0.0, work, m);
-    gemm(blas, 0, 0, m, m, m, work, m, metric_inv_root, m, 0.0, xform, m);
+    gemm(blas, 1, 0, m, m, m, met_isq, m, dirac, m, 0.0, work, m);
+    gemm(blas, 0, 0, m, m, m, work, m, met_isq, m, 0.0, xform, m);
     for (int64_t i = 0; i < m; i++)
         for (int64_t j = 0; j < m; j++)
             work[i * m + j] = 0.5 * (xform[i * m + j] + xform[j * m + i]);
     double *vals = gdft_take((size_t)m * sizeof(double));
     double *orbs = gdft_take((size_t)(m * m) * sizeof(double));
     gdft_eigh(blas, m, work, vals); /* work now holds the eigenvectors as rows */
-    gemm(blas, 0, 1, m, m, m, metric_inv_root, m, work, m, 0.0, orbs, m);
+    gemm(blas, 0, 1, m, m, m, met_isq, m, work, m, 0.0, orbs, m);
     /* Large and small blocks of the orbital matrix: C_L = orbitals[:n, n:], C_S = orbitals[n:, n:]. */
     double *large = gdft_take((size_t)(n * n) * sizeof(double));
     double *small = gdft_take((size_t)(n * n) * sizeof(double));

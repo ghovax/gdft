@@ -36,7 +36,9 @@ typedef struct {
 
 /* fitting data the gradient needs after the SCF */
 typedef struct {
-    float *facs, *rm12;
+    float *store; /* (nfit, n, n) factors, or raw (naux, pairs) when pack is set */
+    int pack;
+    gdft_metfac mf;
     double *env;
     int *bas;
     int64_t *offs, naux, nfit, nsh;
@@ -44,10 +46,11 @@ typedef struct {
 
 /* converged wave function and the integral data later stages reuse */
 typedef struct {
-    int64_t n, nmo, w2;
+    int64_t n, nmo;
     double *C, *eps, *D, *schwarz;
     float *C_f, *D_f, *C_occ, *dfb;
-    void *opt2e;
+    void *ref; /* backend state, when the job carries one */
+    gdft_tabs tabs;
     gdft_dfit df;
 } gdft_wfn;
 
@@ -66,8 +69,10 @@ static inline void lap_stage(double *ms, int stage, double *mark) {
 int gdft_mol_init(gdft_mol *m, const gdft_job *job);
 void gdft_mol_free(gdft_mol *m);
 void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
+/* smaller quadrature (35 radial, 110 angular) for the iterations far from convergence */
+void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
 void gdft_grid_free(gdft_grid *g);
-void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl, double *D_d);
+int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
                    const double *dens, const float *occ, int64_t no, double *grad);

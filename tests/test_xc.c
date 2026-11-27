@@ -115,14 +115,14 @@ int main(void) {
     ASSERT_TRUE(isfinite(vv) && vv != 0.0f);
 
     /* Response vectors (LDA, nin=1, count=1, np=2) */
-    const float first[3 * 2] = {-0.5f, -0.6f, 0.0f, 0.0f, 0.0f, 0.0f};
+    const float h0[3 * 2] = {-0.5f, -0.6f, 0.0f, 0.0f, 0.0f, 0.0f};
     const float rr[3 * 2] = {-1.2f, -0.8f, 0.0f, 0.0f, 0.0f, 0.0f};
     const float gnd[2 * 3 * 2] = {0};
     const float r_in[2] = {0.2f, -0.3f};
     const float g_in[6] = {0};
     float vpot[2] = {0}, rvec[6] = {0};
     const float rs[6*2]={0}, ss[6*2]={0};
-    gdft_xc_rvec(first, rr, rs, ss, gnd, 1, 1, 2, 1.0f, r_in, g_in, 1, vpot, rvec);
+    gdft_xc_rvec(h0, rr, rs, ss, gnd, 1, 1, 2, 1.0f, r_in, g_in, 1, vpot, rvec);
     ASSERT_NEAR(vpot[0], rr[0] * r_in[0], 1e-5);
     ASSERT_NEAR(vpot[1], rr[1] * r_in[1], 1e-5);
 
@@ -221,13 +221,13 @@ int main(void) {
 
     /* gdft_xc_nuc (LDA nspin=1 & GGA nspin=2) */
     const int64_t nuc_atoms[2] = {0, 1};
-    const float first_lda[4] = {-0.2f, -0.2f, -0.2f, -0.2f};
+    const float lda0[4] = {-0.2f, -0.2f, -0.2f, -0.2f};
     const float map_lda[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     float nuc_hess[36] = {0}, nuc_vpot[2 * 6 * 4] = {0};
-    ASSERT_EQ(gdft_xc_nuc(&basis, &grid, &bl, 1, 0, 2, nuc_atoms, dm1, first_lda, map_lda, 1, nuc_hess, nuc_vpot), 0);
-    const float first_gga[2 * 4 * 4] = {0};
+    ASSERT_EQ(gdft_xc_nuc(&basis, &grid, &bl, 1, 0, 2, nuc_atoms, dm1, lda0, map_lda, 1, nuc_hess, nuc_vpot), 0);
+    const float gga0[2 * 4 * 4] = {0};
     const float map_gga[4 * 8 * 8] = {0};
-    ASSERT_EQ(gdft_xc_nuc(&basis, &grid, &bl, 2, 1, 2, nuc_atoms, dm2, first_gga, map_gga, 1, nuc_hess, nuc_vpot), 0);
+    ASSERT_EQ(gdft_xc_nuc(&basis, &grid, &bl, 2, 1, 2, nuc_atoms, dm2, gga0, map_gga, 1, nuc_hess, nuc_vpot), 0);
 
     /* gdft_xc_resp (LDA nchannel=1 & GGA nchannel=2) */
     const float left1[2] = {1.0f, 0.5f};
@@ -260,6 +260,36 @@ int main(void) {
     for (int c = 4; c < 10; c++) { axes2[(c * 3 + 0) * 2] = c - 4; axes2[(c * 3 + 0) * 2 + 1] = 0; }
     float proj2[6 * 2] = {0};
     ASSERT_EQ(gdft_basis_proj(&basis, pts_t, 4, 2, 2, 1, sh2, 2, 2, axes2, 1, pgrad, pgrad, pwts, NULL, 1, proj2), 0);
+
+    {
+        /* built-in PBE correlation and B3LYP against libxc 7.0.0 values */
+        const float rr[3] = {0.3f, 0.02f, 1.7f}, rg[3] = {0.05f, 0.001f, 4.0f}, rt[3] = {0};
+        const float pref[3][3] = {{-0.0582115721f, -0.0189250669f, -0.0710739883f},
+                                       {-0.0733527104f, -0.0550914198f, -0.0894123228f},
+                                       {0.0189277643f, 0.26186695f, 0.00180135775f}};
+        const float bref[3][3] = {{-0.446665604f, -0.209383609f, -0.767796084f},
+                                     {-0.578792495f, -0.241992527f, -0.99933236f},
+                                     {-0.0156629014f, -0.247206742f, -0.00165375957f}};
+        const float wt1[1] = {1.0f};
+        void *nh[1] = {NULL}, *ge[1] = {(void *)mock_gga_xc};
+        const int64_t kp[1] = {7}, kb[1] = {9};
+        const gdft_xcfun fp = {1, kp, wt1, nh, ge};
+        const gdft_xcfun fb = {1, kb, wt1, nh, ge};
+        float e[3], vr[6], vs[9], vt[6];
+        for (int w = 0; w < 2; w++) {
+            const float (*ref)[3] = w ? bref : pref;
+            gdft_xc_eval(w ? &fb : &fp, 1, 3, rr, rg, rt, e, vr, vs, vt, 1);
+            for (int i = 0; i < 3; i++) {
+                ASSERT_NEAR(e[i], ref[0][i], 3e-6f * fabsf(ref[0][i]));
+                ASSERT_NEAR(vr[i], ref[1][i], 3e-6f * fabsf(ref[1][i]));
+                ASSERT_NEAR(vs[i], ref[2][i], 3e-5f * fabsf(ref[2][i]));
+            }
+        }
+        /* spin-resolved B3LYP goes to the libxc entry of the component */
+        const float sr[2] = {0.2f, 0.1f}, ss[3] = {0.05f, 0.01f, 0.02f}, st[2] = {0};
+        gdft_xc_eval(&fb, 2, 1, sr, ss, st, e, vr, vs, vt, 1);
+        ASSERT_NEAR(vr[0], -0.3f, 1e-6f);
+    }
 
     return _gdft_nfail ? 1 : 0;
 }

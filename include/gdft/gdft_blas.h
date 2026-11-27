@@ -12,7 +12,10 @@ enum {
     NO_TRANS = 111,  /**< Do not transpose matrix operand. */
     TRANS = 112,     /**< Transpose matrix operand. */
     UPPER = 121,     /**< Reference upper triangle of symmetric/triangular matrix. */
-    LOWER = 122      /**< Reference lower triangle of symmetric/triangular matrix. */
+    LOWER = 122,     /**< Reference lower triangle of symmetric/triangular matrix. */
+    NON_UNIT = 131,  /**< Triangular matrix with an explicit diagonal. */
+    SIDE_LEFT = 141, /**< Triangular operand on the left. */
+    SIDE_RIGHT = 142 /**< Triangular operand on the right. */
 };
 
 /** @brief CBLAS and ILP64 LAPACK entry points handed over by gdft.kernels.blas.Blas. */
@@ -38,4 +41,30 @@ typedef struct {
                    const int64_t *, int64_t *, const int64_t *, int64_t *, size_t, size_t); /**< ILP64 LAPACK single-precision symmetric eigensolver (divide-and-conquer). */
     void (*ssyr2k)(int, int, int, int64_t, int64_t, float, const float *, int64_t, const float *, int64_t, float, float *,
                    int64_t); /**< CBLAS single-precision symmetric rank-2k update. */
+    void (*dtrsm)(int, int, int, int, int, int64_t, int64_t, double, const double *, int64_t, double *,
+                  int64_t); /**< CBLAS double-precision triangular solve with multiple right-hand sides. */
+    void (*strsm)(int, int, int, int, int, int64_t, int64_t, float, const float *, int64_t, float *,
+                  int64_t); /**< CBLAS single-precision triangular solve with multiple right-hand sides. */
 } gdft_blas;
+
+/** @brief Factored fitting metric: equilibrated Cholesky when @c low is set, else the truncated factor @c rm12. */
+typedef struct {
+    int64_t naux, nfit;
+    double *low, *scl; /**< (naux, naux) lower factor of D V D and the diagonal D, in double by design. */
+    float *lowf;       /**< float32 copy of @c low for the gradient-weight solves. */
+    float *rm12;       /**< (naux, nfit) R with R R^T = V^-1, the eigendecomposition fallback. */
+} gdft_metfac;
+
+/** @brief Factor the metric (naux, naux); returns nfit, 0 on failure. Release with gdft_metfac_free(). */
+int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t naux, double tol, gdft_metfac *mf,
+                         int64_t nthreads);
+void gdft_metfac_free(gdft_metfac *mf);
+/** @brief x (cnt, naux) <- x V^-1 (Cholesky factors only). */
+void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt);
+/** @brief x (cnt, naux) <- R x in float32 (Cholesky factors only). */
+void gdft_metfac_cf(const gdft_blas *blas, const gdft_metfac *mf, float *x, int64_t cnt);
+/** @brief x (naux, m) <- R x in place (Cholesky factors only). */
+void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads);
+/** @brief facs (nfit, n, n) = R^T raw; the Cholesky path overwrites raw (naux, pairs). Returns 0 on success. */
+int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, int64_t n, float *facs,
+                      int64_t nthreads);
