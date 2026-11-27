@@ -24,6 +24,9 @@ typedef struct {
     int64_t *ao_offs, *ao_sh, *sh_atm;
     /* gdft_xcbas storage */
     float *ctrs, *expn, *coeffs, *min_exp;
+    int *zval;            /* nuclear charges less the core electrons of the potentials */
+    const gdft_ecp **ecp; /* per atom, null for all electrons */
+    int necp;             /* atoms with a potential */
     int64_t *atoms, *lmom, *prim0, *nprim, *c0, *nctr, *fn0, *nfn;
     gdft_xcbas xc_basis;
 } gdft_mol;
@@ -74,6 +77,10 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
 /* smaller quadrature (35 radial, 110 angular) for the iterations far from convergence */
 void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
 void gdft_grid_free(gdft_grid *g);
+/* add the potentials of the atoms of m to the core Hamiltonian mat (nao, nao), and their derivative contracted with
+ * the total density to grad (natm, 3); 0, or -1 when out of memory */
+int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *mat);
+int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, float *grad);
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,

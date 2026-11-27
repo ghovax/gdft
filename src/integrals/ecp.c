@@ -26,20 +26,9 @@ static inline void gdft_ecp_gemm(const gdft_blas *blas, int trans_a, int trans_b
 void gdft_ecp_harm(int64_t ang_mom, const float *dirs, int64_t count, const float *ang_wt,
                         float *output, int64_t nthreads);
 
-/* output (shell_count * angular_count, 3) quadrature points of every active radial shell. */
+/* output (3, shell_count * angular_count) quadrature points of every active radial shell. */
 void gdft_ecp_pts(const float *ctr, const float *radii, const float *dirs, int64_t nsh,
                      int64_t nang, float *output, int64_t nthreads);
-
-/* Compact the radial shells whose local or projected strength exceeds the screening threshold; returns the count. */
-int64_t gdft_ecp_act(const float *radii, const float *rad_wt, int64_t npts,
-                               const float *local, const float *proj, int64_t nch, float screen,
-                               float *sh_radii, float *sh_wts, float *loc_str, int8_t *act,
-                               float *str, int64_t nthreads);
-
-/* local (points,) and projected (channels, points): radial ECP channels on the quadrature grid. */
-void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const float *expn, const float *coeff,
-                     int64_t term_count, const float *radii, int64_t npts, int64_t local_ang,
-                     const int64_t *chans, int64_t nch, float *local, float *proj, int64_t nthreads);
 
 /* output[order][index[row]][point] = values[order][row][point]; rows not listed stay zero. */
 void gdft_ecp_scatter(const float *vals, const int64_t *idxs, int64_t order_count, int64_t sel, int64_t n,
@@ -515,7 +504,7 @@ int64_t gdft_ecp_act(const float *rad, const float *rad_wt, int64_t npts,
     return cnt;
 }
 
-/* output (shell_count * angular_count, 3) = center + radii[shell] * directions[point]. */
+/* output (3, nsh * nang) = center + radii[shell] * directions[point], the layout of the basis evaluation */
 void gdft_ecp_pts(const float *ctr, const float *rad, const float *dirs, int64_t nsh,
                      int64_t nang, float *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
@@ -524,11 +513,10 @@ void gdft_ecp_pts(const float *ctr, const float *rad, const float *dirs, int64_t
 {
     GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
-        for (int64_t sh = 0; sh < nsh; sh++)
-            for (int64_t pt = 0; pt < nang; pt++)
-                for (int64_t axis = 0; axis < 3; axis++)
-                    out[(sh * nang + pt) * 3 + axis] =
-                        ctr[axis] + rad[sh] * dirs[3 * pt + axis];
+        for (int64_t axis = 0; axis < 3; axis++)
+            for (int64_t sh = 0; sh < nsh; sh++)
+                for (int64_t pt = 0; pt < nang; pt++)
+                    out[axis * nsh * nang + sh * nang + pt] = ctr[axis] + rad[sh] * dirs[3 * pt + axis];
 }
 }
 

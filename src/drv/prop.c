@@ -55,7 +55,7 @@ static int moms(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_
             for (int k = 0; k < rank; k++) idx = 3 * idx + (MOMS[at][k] - 'x');
             float nuc = 0.0f;
             for (int a = 0; a < m->natm; a++) {
-                float term = (float)m->z[a];
+                float term = (float)m->zval[a];
                 for (int k = 0; k < rank; k++) term *= m->xyz_f[3 * a + MOMS[at][k] - 'x'];
                 nuc += term;
             }

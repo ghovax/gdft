@@ -53,6 +53,17 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             gdft_int_mat(ci->kin,  0, w_kn, Ta, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
             gdft_int_mat(ci->nuc,  0, w_nc, Va, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
             for (int64_t i = 0; i < na2; i++) Ha[i] = Ta[i] + Va[i];
+            const int nel = m->zval[a];
+            if (m->ecp[a]) {
+                gdft_job one = atom_job;
+                one.natm = 1, one.z = &z, one.xyz = m->xyz_d + 3 * a, one.charge = 0;
+                gdft_mol core = {0};
+                float *pot = calloc((size_t)na2, sizeof(float));
+                if (!pot || gdft_mol_init(&core, &one) || gdft_ecp_add(&core, bl, 1, pot)) status = -1;
+                for (int64_t i = 0; !status && i < na2; i++) Ha[i] += (double)pot[i];
+                gdft_mol_free(&core);
+                free(pot);
+            }
             int64_t np_a = (int64_t)nsh_a * (nsh_a + 1) / 2;
             int64_t *s0 = malloc((size_t)np_a * sizeof(int64_t)), *s1 = malloc((size_t)np_a * sizeof(int64_t));
             gdft_sh_pairs(0, nsh_a, s0, s1);
@@ -75,14 +86,14 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, 1e-7, Xa, NULL);
             /* Fractional spherical atomic occupations */
             double occ[128] = {0};
-            if (z == 1) { occ[0] = 1.0; }
-            else if (z == 2) { occ[0] = 2.0; }
-            else if (z <= 10) {
+            if (!m->ecp[a] && z == 1) { occ[0] = 1.0; }
+            else if (!m->ecp[a] && z == 2) { occ[0] = 2.0; }
+            else if (!m->ecp[a] && z <= 10) {
                 occ[0] = 2.0;
                 if (z <= 4) { occ[1] = (double)(z - 2); }
                 else { occ[1] = 2.0; double rem = (double)(z - 4) / 3.0; occ[2] = occ[3] = occ[4] = rem; }
             } else {
-                int rem = z;
+                int rem = nel;
                 for (int64_t k = 0; k < nmo_a && rem > 0; k++) {
                     double take = rem >= 2 ? 2.0 : (double)rem;
                     occ[k] = take; rem -= (int)take;

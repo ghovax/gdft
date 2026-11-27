@@ -27,6 +27,7 @@ int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, cons
         gdft_nuc_grad(ci->iprinv, 0, gdft_query_work(ci->iprinv, 2, m->atm, m->natm, m->bas, m->nbas, m->env), part,
                       m->ao_offs, dens, shs, n, m->env_len, m->atm, m->natm, m->bas, m->nbas, m->env, nthreads);
         for (int e = 0; e < 3 * m->natm; e++) grad[e] += part[e];
+        status |= gdft_ecp_force(m, job->bl, dens, nthreads, grad);
     }
     free(wide), free(core), free(part), free(atom);
     return status ? -1 : 0;
@@ -69,7 +70,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
             double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
             double r2 = dx * dx + dy * dy + dz * dz;
             double r3 = r2 * sqrt(r2);
-            double zza = (double)(m.z[a] * m.z[b]) / r3;
+            double zza = (double)(m.zval[a] * m.zval[b]) / r3;
             grad[3 * a + 0] -= zza * dx; grad[3 * a + 1] -= zza * dy; grad[3 * a + 2] -= zza * dz;
             grad[3 * b + 0] += zza * dx; grad[3 * b + 1] += zza * dy; grad[3 * b + 2] += zza * dz;
         }

@@ -55,6 +55,7 @@ gdft_trc_free();
 
 ## Driver job fields (`include/gdft_drv.h`)
 
+- `gdft_elem.ecp`: a semilocal effective core potential (`gdft_ecp`: core electrons, local angular momentum and terms in `float`) that replaces core electrons of the element, or null; its matrix enters the core Hamiltonian and its derivative the gradients. `gdft_ckpt.ncore` records the replaced electrons.
 - `scf_maxit`, `opt_maxit`: cycle and step limits, 0 for the defaults; the step limit counts per run.
 - `guess`: checkpoint whose density starts the SCF.
 - `ck`, `ck_path`: checkpoint filled and written after each SCF, gradient and optimization step; failures are counted in `res.ck_fail`.
@@ -68,6 +69,8 @@ gdft_trc_free();
 ## Basis sets (`include/gdft/gdft_gbs.h`)
 
 - `gdft_gbs_next` reads Gaussian general basis input one block at a time (centers, then shells or a basis set name) and returns coefficients as the integral tables take them; `gdft_gbs_free` releases the shells.
+- `gdft_gbs_enext` reads the effective core potential input that follows, one block at a time; `gdft_gbs_efree` releases it.
+- The `gdft_ecp_*` quadrature kernels (`include/gdft/gdft_ecp.h`) take `float`, and `gdft_ecp_pts` writes the points as `(3, count)`, the layout of `gdft_xc_bas_eval`.
 - `basis/` ships STO-3G, def2SVP, 6-31G** and def2-universal-jkfit in that format, with their sources and licence in the file headers.
 
 ## Excited states

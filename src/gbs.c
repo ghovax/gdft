@@ -125,17 +125,23 @@ static int read_shell(const char **cur, gdft_gbs_block *blk, char tok[][TOK], in
     return 0;
 }
 
+/* the center line of a block, symbols or atom numbers closed by 0 */
+static int read_centers(const char *line, char tok[][TOK], int *nctr, int *ctr, char *err, size_t cap) {
+    const int ncen = split(line, tok);
+    if (ncen < 2 || ncen > GDFT_GBS_MAXCTR + 1 || strcmp(tok[ncen - 1], "0"))
+        return fail(err, cap, "expected centers ending in 0", line);
+    for (int i = 0; i < ncen - 1; i++)
+        if (!(ctr[(*nctr)++] = center(tok[i]))) return fail(err, cap, "unknown center", line);
+    return 0;
+}
+
 int gdft_gbs_next(const char **cur, gdft_gbs_block *blk, char *err, size_t cap) {
     char line[LINE], tok[MAXTOK][TOK];
     memset(blk, 0, sizeof(*blk));
     int have = read_line(cur, line);
     while (have && !strcmp(line, "****")) have = read_line(cur, line);
     if (!have || !*line) return 0;
-    const int ncen = split(line, tok);
-    if (ncen < 2 || ncen > GDFT_GBS_MAXCTR + 1 || strcmp(tok[ncen - 1], "0"))
-        return fail(err, cap, "expected centers ending in 0", line);
-    for (int i = 0; i < ncen - 1; i++)
-        if (!(blk->ctr[blk->nctr++] = center(tok[i]))) return fail(err, cap, "unknown center", line);
+    if (read_centers(line, tok, &blk->nctr, blk->ctr, err, cap)) return -1;
     while (read_line(cur, line) && strcmp(line, "****")) {
         const int ntok = split(line, tok);
         if (!ntok) return gdft_gbs_free(blk), fail(err, cap, "block without ****", line);
@@ -154,4 +160,61 @@ void gdft_gbs_free(gdft_gbs_block *blk) {
     for (int s = 0; s < blk->nshell; s++) free((void *)blk->shs[s].expn);
     free(blk->shs);
     blk->shs = NULL, blk->nshell = 0;
+}
+
+/* a line holding one integer of at least least */
+static int read_count(const char **cur, char tok[][TOK], char *line, int least, int *out) {
+    double val;
+    if (!read_line(cur, line) || split(line, tok) != 1 || !number(tok[0], &val) || val < least || val != floor(val) ||
+        val > GDFT_GBS_MAXTERM)
+        return -1;
+    *out = (int)val;
+    return 0;
+}
+
+/* the potential of one channel: a title line, the number of terms and lines of power, exponent and coefficient */
+static int read_channel(const char **cur, int ang, gdft_ecp *ecp, char *err, size_t cap) {
+    char line[LINE] = "", tok[MAXTOK][TOK];
+    int count = 0;
+    if (!read_line(cur, line) || read_count(cur, tok, line, 1, &count) || ecp->nterm + count > GDFT_GBS_MAXTERM)
+        return fail(err, cap, "malformed potential", line);
+    int64_t *l = (int64_t *)ecp->ang, *power = (int64_t *)ecp->power;
+    float *expn = (float *)ecp->expn, *coeff = (float *)ecp->coeff;
+    for (int k = 0; k < count; k++) {
+        double val[3];
+        if (!read_line(cur, line) || split(line, tok) != 3 || !number(tok[0], &val[0]) || !number(tok[1], &val[1]) ||
+            !number(tok[2], &val[2]) || val[0] < 0 || val[0] > 6 || val[0] != floor(val[0]) || !(val[1] > 0.0))
+            return fail(err, cap, "malformed potential term", line);
+        const int t = ecp->nterm++;
+        l[t] = ang, power[t] = (int64_t)val[0], expn[t] = (float)val[1], coeff[t] = (float)val[2];
+    }
+    return 0;
+}
+
+int gdft_gbs_enext(const char **cur, gdft_gbs_eblock *blk, char *err, size_t cap) {
+    char line[LINE], tok[MAXTOK][TOK];
+    memset(blk, 0, sizeof(*blk));
+    if (!read_line(cur, line) || !*line) return 0;
+    if (read_centers(line, tok, &blk->nctr, blk->ctr, err, cap)) return -1;
+    double lmax = 0.0, ncore = 0.0;
+    if (!read_line(cur, line) || split(line, tok) != 3 || !number(tok[1], &lmax) || !number(tok[2], &ncore) ||
+        lmax < 0 || lmax > GDFT_GBS_MAXECPL || lmax != floor(lmax) || ncore < 0 || ncore != floor(ncore))
+        return fail(err, cap, "expected a potential name, its largest angular momentum and core electrons", line);
+    gdft_ecp *ecp = &blk->ecp;
+    ecp->lmax = (int)lmax, ecp->ncore = (int)ncore;
+    ecp->ang = malloc(GDFT_GBS_MAXTERM * sizeof(*ecp->ang));
+    ecp->power = malloc(GDFT_GBS_MAXTERM * sizeof(*ecp->power));
+    ecp->expn = malloc(GDFT_GBS_MAXTERM * sizeof(*ecp->expn));
+    ecp->coeff = malloc(GDFT_GBS_MAXTERM * sizeof(*ecp->coeff));
+    int bad = !ecp->ang || !ecp->power || !ecp->expn || !ecp->coeff;
+    /* the local potential comes first, then the projected ones from s up */
+    for (int k = 0; !bad && k <= ecp->lmax; k++) bad = read_channel(cur, k ? k - 1 : ecp->lmax, ecp, err, cap);
+    if (bad) return gdft_gbs_efree(blk), -1;
+    return 1;
+}
+
+void gdft_gbs_efree(gdft_gbs_eblock *blk) {
+    free((void *)blk->ecp.ang), free((void *)blk->ecp.power);
+    free((void *)blk->ecp.expn), free((void *)blk->ecp.coeff);
+    memset(&blk->ecp, 0, sizeof(blk->ecp));
 }

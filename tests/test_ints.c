@@ -67,8 +67,8 @@ int main(void) {
     float ecp_pts[6 * 3] = {0};
     gdft_ecp_pts(ctr, rads, dirs, 1, 6, ecp_pts, 1);
     ASSERT_NEAR(ecp_pts[0], 1.5, 1e-5);
-    ASSERT_NEAR(ecp_pts[1], 2.0, 1e-5);
-    ASSERT_NEAR(ecp_pts[2], 3.0, 1e-5);
+    ASSERT_NEAR(ecp_pts[6], 2.0, 1e-5);
+    ASSERT_NEAR(ecp_pts[12], 3.0, 1e-5);
 
     const int64_t ang[2] = {2, 0}, pows[2] = {2, 3}, chs[1] = {0};
     const float expn[2] = {1.0, 0.5}, coeffs[2] = {2.0, 3.0}, rpts[2] = {1.0, 2.0};

@@ -54,7 +54,7 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
         kmax = c->sh_nprim[s] > kmax ? c->sh_nprim[s] : kmax;
     }
     if (nfn != nao) return GDFT_CK_ECORRUPT;
-    for (int a = 0; a < natm; a++) nelec += c->z[a];
+    for (int a = 0; a < natm; a++) nelec += c->z[a] - (c->ncore ? c->ncore[a] : 0);
     const long nlong = natm > 3 * nsh ? natm : 3 * nsh;
     long nreal = nao * nmo;
     if (ntri > nreal) nreal = ntri;
@@ -78,7 +78,7 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     put_int(fp, "Number of independent functions", nmo);
     for (int a = 0; a < natm; a++) li[a] = c->z[a];
     put_ints(fp, "Atomic numbers", li, natm);
-    for (int a = 0; a < natm; a++) re[a] = c->z[a];
+    for (int a = 0; a < natm; a++) re[a] = c->z[a] - (c->ncore ? c->ncore[a] : 0);
     put_reals(fp, "Nuclear charges", re, natm);
     put_reals(fp, "Current cartesian coordinates", c->xyz, 3 * natm);
     /* the most abundant isotopes */

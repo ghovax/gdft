@@ -41,6 +41,7 @@ typedef struct {
     char jobtype[GDFT_CK_NAME];
     char title[GDFT_CK_TITLE];
     int32_t *z;
+    int32_t *ncore; /* per atom, core electrons replaced by a potential; null when none */
     double *xyz; /* (natm, 3) bohr */
     double energy;
     int32_t nao, nmo;

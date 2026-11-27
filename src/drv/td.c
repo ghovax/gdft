@@ -210,8 +210,8 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
     double total = 0.0, ctr[3] = {0.0, 0.0, 0.0};
     for (int a = 0; a < m->natm; a++) {
-        total += m->z[a];
-        for (int k = 0; k < 3; k++) ctr[k] += m->z[a] * m->xyz_d[3 * a + k];
+        total += m->zval[a];
+        for (int k = 0; k < 3; k++) ctr[k] += m->zval[a] * m->xyz_d[3 * a + k];
     }
     /* libcint reads the common origin at env[1..3] */
     for (int k = 0; k < 3; k++) env[1 + k] = ctr[k] / total;
