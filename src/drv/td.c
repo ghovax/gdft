@@ -14,7 +14,7 @@ static const float TD_GUESS_TIE = 1e-4f;
 static const float TD_ORTH = 1e-5f;
 
 /* AO integrals of a vector operator in float32 for the moment kernel; the libcint buffer is double */
-static float *vector_ints(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads) {
+static float *vec_ints(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads) {
     const int64_t n = m->nao, len = (int64_t)comp * n * n;
     const int64_t shs[2] = {0, m->nbas};
     const int64_t wsize = gdft_query_work(fn, 2, m->atm, m->natm, m->bas, m->nbas, env);
@@ -53,7 +53,7 @@ typedef struct {
 } td_roots;
 
 /* unit guesses on the lowest orbital gaps, degenerate partners included */
-static int64_t guess_vectors(const td_op *op, int64_t want, int64_t cap, float *basis) {
+static int64_t guess_vecs(const td_op *op, int64_t want, int64_t cap, float *basis) {
     const int64_t dim = op->o * op->v;
     int8_t *used = calloc((size_t)dim, 1);
     if (!used) return 0;
@@ -109,7 +109,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     if (!basis || !img || (paired && !imgm) || !energy || !coeff || !vecs || !resid || !corr || !q || !work ||
         !pending || !out->energy || !out->plus || (paired && !out->minus))
         goto done;
-    int64_t size = guess_vectors(op, track, gcap, basis), fresh = 0;
+    int64_t size = guess_vecs(op, track, gcap, basis), fresh = 0;
     if (!size) goto done;
     track = size;
     float *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
@@ -225,10 +225,10 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
     }
     /* libcint reads the common origin at env[1..3] */
     for (int k = 0; k < 3; k++) env[1 + k] = ctr[k] / total;
-    float *dip = vector_ints(job->ci->r, m, env, 3, op->nthreads);
-    float *nabla = vector_ints(job->ci->ipovlp, m, env, 3, op->nthreads);
-    float *rxp = chiral ? vector_ints(job->ci->rxp, m, env, 3, op->nthreads) : NULL;
-    float *irp = chiral ? vector_ints(job->ci->irp, m, env, 9, op->nthreads) : NULL;
+    float *dip = vec_ints(job->ci->r, m, env, 3, op->nthreads);
+    float *nabla = vec_ints(job->ci->ipovlp, m, env, 3, op->nthreads);
+    float *rxp = chiral ? vec_ints(job->ci->rxp, m, env, 3, op->nthreads) : NULL;
+    float *irp = chiral ? vec_ints(job->ci->irp, m, env, 9, op->nthreads) : NULL;
     float *sym = malloc((size_t)(6 * nn) * sizeof(float));
     float *mom = calloc((size_t)(15 * cnt), sizeof(float));
     const float *minus = r->minus ? r->minus : r->plus;
@@ -268,14 +268,14 @@ static void state_lbls(const td_op *op, const td_roots *r, gdft_state *const *st
 }
 
 /* gradient of the root's excitation energy, added to the ground-state gradient already in res->grad */
-static int root_gradient(td_op *op, int paired, const td_roots *r, int64_t at, int triplet, gdft_res *res) {
+static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int triplet, gdft_res *res) {
     const int64_t dim = op->o * op->v;
     float *x = malloc((size_t)(2 * dim) * sizeof(float));
     if (!x) return -1;
     float *y = x + dim;
     const float *plus = r->plus + at * dim, *minus = paired ? r->minus + at * dim : plus;
     for (int64_t k = 0; k < dim; k++) x[k] = 0.5f * (plus[k] + minus[k]), y[k] = 0.5f * (plus[k] - minus[k]);
-    const int status = td_gradient(op, x, y, triplet, paired, res->grad);
+    const int status = td_grad(op, x, y, triplet, paired, res->grad);
     free(x);
     return status;
 }
@@ -333,7 +333,7 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
         if (!status) {
             res->energy_root = res->energy + (double)roots[mult].energy[at[mult] - 1];
             if (res->grad && !res->td_unconv)
-                status = root_gradient(&op, paired, &roots[mult], at[mult] - 1, mult, res);
+                status = root_grad(&op, paired, &roots[mult], at[mult] - 1, mult, res);
         }
     }
     for (int mult = 0; mult < 2; mult++) free(roots[mult].energy), free(roots[mult].plus), free(roots[mult].minus);

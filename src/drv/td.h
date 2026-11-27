@@ -33,4 +33,4 @@ int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol
 void td_op_free(td_op *op);
 /* diff may be null for the paired problem when only A + B is wanted */
 int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired, float *sum, float *diff);
-int td_gradient(td_op *op, const float *x, const float *y, int triplet, int paired, double *grad);
+int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, double *grad);

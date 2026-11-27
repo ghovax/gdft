@@ -36,7 +36,7 @@ struct g16_func {
     gdft_func func;
 };
 
-static int open_response(g16_func *f, gjf_func id) {
+static int open_resp(g16_func *f, gjf_func id) {
     const int lda = id == GJF_SVWN5, hybrid = id == GJF_B3LYP;
     const int ids[2] = {lda ? XC_LDA_X : hybrid ? XC_HYB_GGA_XC_B3LYP : XC_GGA_X_PBE,
                         lda ? XC_LDA_C_VWN : XC_GGA_C_PBE};
@@ -86,7 +86,7 @@ g16_func *g16_func_open(gjf_func id) {
     }
     for (int i = 0; i < f->nxc; i++) f->handles[i] = &f->xc[i];
     f->func.xc = (gdft_xcfun){cnt, f->kinds, f->wts, f->handles, f->fns};
-    if (open_response(f, id)) return g16_func_close(f), NULL;
+    if (open_resp(f, id)) return g16_func_close(f), NULL;
     return f;
 }
 

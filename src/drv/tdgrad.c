@@ -14,7 +14,7 @@ typedef struct {
     float *v_unrel, *v_sym, *v_asym, *v_d3, *v_resp;   /* response potentials */
     float *resp, *diff, *weighted, *fock;
     float *half_o, *half_v, *rhs, *z, *r, *p, *ap, *lx, *ly, *lz, *wide_x, *wide_y;
-    float *f_unrel, *f_sym, *f_resp, *pot_third; /* (5, np) grid fields; potentials of the third derivative */
+    float *f_unrel, *f_sym, *f_resp, *vpot_third; /* (5, np) grid fields; potentials of the third derivative */
     double *coul_in, *coul, *coeff;
 } zbuf;
 
@@ -45,7 +45,7 @@ static void gemm(const td_op *op, int ta, int tb, int64_t m, int64_t n, int64_t 
 }
 
 /* m (n, n) = half + half^T or half - half^T of half = occ amp virt^T; left receives virt amp^T (n, o) */
-static void transition_dens(const td_op *op, const float *amp, float sign, float *left, float *half, float *m) {
+static void trans_dens(const td_op *op, const float *amp, float sign, float *left, float *half, float *m) {
     const int64_t n = op->n, o = op->o, v = op->v;
     gemm(op, 0, 1, n, o, v, 1.0f, op->virt, amp, 0.0f, left);
     gemm(op, 0, 1, n, n, o, 1.0f, op->occ, left, 0.0f, half);
@@ -54,7 +54,7 @@ static void transition_dens(const td_op *op, const float *amp, float sign, float
 }
 
 /* out += cx-scaled K(left right^T), plus its transpose times mirror (0 for none) */
-static int add_exchange(const td_op *op, const float *left, const float *right, float scale, float mirror,
+static int add_ex(const td_op *op, const float *left, const float *right, float scale, float mirror,
                         double *work, float *out) {
     const int64_t n = op->n;
     if (gdft_df_tk(op->job->bl, op->w->dfb, op->w->df.nfit, n, left, op->o, right, 1, 1, work, op->nthreads)) return -1;
@@ -173,7 +173,7 @@ static const float *dense_root(const td_op *op, float **owned) {
 }
 
 /* two-electron part: fitted Coulomb and exchange derivatives of the excitation densities, added into grad */
-static int two_electron_grad(td_op *op, const zbuf *b, const float *x, const float *y, int triplet, int paired,
+static int two_elec_grad(td_op *op, const zbuf *b, const float *x, const float *y, int triplet, int paired,
                              float *grad) {
     GDFT_SPAN_FN("excited");
     const gdft_mol *m = op->m;
@@ -234,7 +234,7 @@ static int two_electron_grad(td_op *op, const zbuf *b, const float *x, const flo
 }
 
 /* one-electron and nuclear-attraction derivatives of the relaxed and energy-weighted densities */
-static int one_electron_grad(const td_op *op, const zbuf *b, float *grad) {
+static int one_elec_grad(const td_op *op, const zbuf *b, float *grad) {
     const gdft_mol *m = op->m;
     const gdft_cint *ci = op->job->ci;
     const int64_t n = op->n, nn = n * n;
@@ -282,7 +282,7 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
             for (int64_t p = 0; p < np; p++)
                 ground[(1 + x) * np + p] = (2.0f * op->kern.h0[p] + op->kern.h0[np + p]) * op->ground[x * np + p];
         map_fields(op, op->map[0], delta, pot);
-        for (int64_t e = 0; e < 5 * np; e++) relax[e] = 0.5f * (pot[e] + b->pot_third[e]);
+        for (int64_t e = 0; e < 5 * np; e++) relax[e] = 0.5f * (pot[e] + b->vpot_third[e]);
         map_fields(op, op->map[triplet], b->f_sym, pot);
         for (int64_t e = 0; e < 5 * np; e++) trans[e] = 0.5f * pot[e];
         memcpy(dens, b->diff, (size_t)nn * sizeof(float));
@@ -300,7 +300,7 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
 }
 
 /* relaxed difference and energy-weighted densities of amplitudes x, y (o, v) */
-static int relaxed_densities(td_op *op, zbuf *b, const float *x, const float *y, int triplet) {
+static int relax_dens(td_op *op, zbuf *b, const float *x, const float *y, int triplet) {
     GDFT_SPAN_FN("excited");
     const gdft_blas *bl = op->job->bl;
     const gdft_mol *m = op->m;
@@ -336,11 +336,11 @@ static int relaxed_densities(td_op *op, zbuf *b, const float *x, const float *y,
         /* K(unrel) from its occupied and virtual factors */
         float *occ_oo = half;
         gemm(op, 0, 0, n, o, o, 1.0f, op->occ, b->p_oo, 0.0f, occ_oo);
-        status = add_exchange(op, op->occ, occ_oo, -cx, 0.0f, work, b->v_unrel) ||
-                 add_exchange(op, b->lx, b->lx, -cx, 0.0f, work, b->v_unrel) ||
-                 add_exchange(op, b->ly, b->ly, -cx, 0.0f, work, b->v_unrel) ||
-                 add_exchange(op, op->occ, b->wide_x, -cx, 1.0f, work, b->v_sym) ||
-                 add_exchange(op, op->occ, b->wide_y, -cx, -1.0f, work, b->v_asym);
+        status = add_ex(op, op->occ, occ_oo, -cx, 0.0f, work, b->v_unrel) ||
+                 add_ex(op, b->lx, b->lx, -cx, 0.0f, work, b->v_unrel) ||
+                 add_ex(op, b->ly, b->ly, -cx, 0.0f, work, b->v_unrel) ||
+                 add_ex(op, op->occ, b->wide_x, -cx, 1.0f, work, b->v_sym) ||
+                 add_ex(op, op->occ, b->wide_y, -cx, -1.0f, work, b->v_asym);
     }
     if (!status && dft) {
         float *both = malloc((size_t)(2 * nn) * sizeof(float));
@@ -356,8 +356,8 @@ static int relaxed_densities(td_op *op, zbuf *b, const float *x, const float *y,
             memcpy(b->f_sym, dens_fields + 5 * np, (size_t)(5 * np) * sizeof(float));
             map_fields(op, op->map[0], b->f_unrel, fields);
             map_fields(op, op->map[triplet], b->f_sym, fields + 5 * np);
-            status = third_fields(op, b->f_sym, triplet ? -1.0f : 1.0f, b->pot_third);
-            memcpy(fields + 10 * np, b->pot_third, (size_t)(5 * np) * sizeof(float));
+            status = third_fields(op, b->f_sym, triplet ? -1.0f : 1.0f, b->vpot_third);
+            memcpy(fields + 10 * np, b->vpot_third, (size_t)(5 * np) * sizeof(float));
         }
         if (!status)
             status = gdft_xc_integrate(&m->xc_basis, &op->grid->xc_grid, bl, 3, level, fields, nthreads, vxc);
@@ -387,7 +387,7 @@ static int relaxed_densities(td_op *op, zbuf *b, const float *x, const float *y,
     }
     if (!status && cx != 0.0f) {
         gemm(op, 0, 1, n, o, v, 1.0f, op->virt, b->z, 0.0f, b->lz);
-        status = add_exchange(op, op->occ, b->lz, -cx, 1.0f, work, b->v_resp);
+        status = add_ex(op, op->occ, b->lz, -cx, 1.0f, work, b->v_resp);
     }
     if (!status && dft) {
         status = gdft_xc_dens(&m->xc_basis, &op->grid->xc_grid, bl, 1, level, b->resp, nthreads, b->f_resp);
@@ -408,7 +408,7 @@ static int relaxed_densities(td_op *op, zbuf *b, const float *x, const float *y,
 }
 
 /* gradient (natm, 3) of the excitation energy with amplitudes x, y (o, v), added into grad */
-int td_gradient(td_op *op, const float *x, const float *y, int triplet, int paired, double *grad) {
+int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, double *grad) {
     GDFT_SPAN_FN("excited");
     /* the exact-integral reference backend has no excited gradient */
     if (!op->w->dfb) return -1;
@@ -434,11 +434,11 @@ int td_gradient(td_op *op, const float *x, const float *y, int triplet, int pair
         b.lx = take(&cur, n * o), b.ly = take(&cur, n * o), b.lz = take(&cur, n * o);
         b.wide_x = take(&cur, n * o), b.wide_y = take(&cur, n * o);
         b.f_unrel = take(&cur, 5 * np), b.f_sym = take(&cur, 5 * np), b.f_resp = take(&cur, 5 * np);
-        b.pot_third = take(&cur, 5 * np);
-        status = relaxed_densities(op, &b, x, y, triplet);
+        b.vpot_third = take(&cur, 5 * np);
+        status = relax_dens(op, &b, x, y, triplet);
     }
-    if (!status) status = one_electron_grad(op, &b, part);
-    if (!status) status = two_electron_grad(op, &b, x, y, triplet, paired, part);
+    if (!status) status = one_elec_grad(op, &b, part);
+    if (!status) status = two_elec_grad(op, &b, x, y, triplet, paired, part);
     if (!status && op->job->func->is_dft) status = xc_grad_part(op, &b, triplet, part);
     if (!status)
         for (int e = 0; e < 3 * op->m->natm; e++) grad[e] += (double)part[e];

@@ -182,7 +182,7 @@ static void functional_roots_cover_spins(const g16_func *f) {
 }
 
 /* the excited-state gradient (total minus ground) against central differences of the excitation energy */
-static void root_gradient_matches_differences(const g16_func *f) {
+static void root_grad_matches_differences(const g16_func *f) {
     load_water_input("# b3lyp/def2svp", 1);
     gdft_job job;
     g16_job_init(&job, &in, f, 2);
@@ -215,7 +215,7 @@ static void root_gradient_matches_differences(const g16_func *f) {
 }
 
 /* water HF/STO-3G on its first excited singlet: the optimization lowers the state energy to a stationary point */
-static void excited_state_optimizes(void) {
+static void exc_state_optimizes(void) {
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     if (!hf) return;
@@ -369,8 +369,8 @@ int main(void) {
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);
-    root_gradient_matches_differences(f);
-    excited_state_optimizes();
+    root_grad_matches_differences(f);
+    exc_state_optimizes();
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);
     trace_covers_modules(f, path);
