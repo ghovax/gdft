@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_scratch.h"
@@ -114,6 +117,12 @@ static int64_t first_row(int64_t n, int64_t t, int64_t thrs) {
 }
 
 /* One block of stored rows against one density: partial[p] = <B_p, d> over the orbital rows [r0, r1). */
+#if defined(__AVX2__) && defined(__FMA__)
+static inline double hsum_pd(__m256d v) {
+    const __m128d h = _mm_add_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd(v, 1));
+    return _mm_cvtsd_f64(_mm_add_sd(h, _mm_unpackhi_pd(h, h)));
+}
+#endif
 static void proj_rows(const float *blk, int64_t size, int64_t stride, int64_t n, int full, int64_t r0, int64_t r1,
                          const double *dens, double *partial) {
     int64_t p = 0;
@@ -124,8 +133,20 @@ static void proj_rows(const float *blk, int64_t size, int64_t stride, int64_t n,
             const float *restrict a = blk + p * stride + (full ? i * n : pair), *restrict b = a + stride,
                                   *restrict c = b + stride, *restrict e = c + stride;
             const double *restrict d = dens + pair;
-#pragma omp simd reduction(+ : s0, s1, s2, s3)
-            for (int64_t k = 0; k <= i; k++) {
+            int64_t k = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+            /* the compiler keeps this four-way widening reduction scalar */
+            __m256d v0 = _mm256_setzero_pd(), v1 = _mm256_setzero_pd(), v2 = _mm256_setzero_pd(), v3 = _mm256_setzero_pd();
+            for (; k + 4 <= i + 1; k += 4) {
+                const __m256d w = _mm256_loadu_pd(d + k);
+                v0 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(a + k)), w, v0);
+                v1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(b + k)), w, v1);
+                v2 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(c + k)), w, v2);
+                v3 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(e + k)), w, v3);
+            }
+            s0 += hsum_pd(v0), s1 += hsum_pd(v1), s2 += hsum_pd(v2), s3 += hsum_pd(v3);
+#endif
+            for (; k <= i; k++) {
                 s0 += (double)a[k] * d[k];
                 s1 += (double)b[k] * d[k];
                 s2 += (double)c[k] * d[k];

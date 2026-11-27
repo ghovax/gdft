@@ -376,6 +376,8 @@ typedef struct {
 } Densities;
 
 /* Half exchange updates of one (l, k, j) slice: a[c n + r] receives K_rc. */
+/* ni is a literal after inlining: plain loops unroll fully, while a simd reduction over three or five lanes spills
+ * scalars and reloads them as vectors */
 static inline __attribute__((always_inline)) void exchange_slice(
     const int ni, const double *restrict v, int64_t n, const double *d, const double *dt, double *a, int64_t i0,
     int64_t j, int64_t k, int64_t l, double wt, double dbra, double dket) {
@@ -388,7 +390,6 @@ static inline __attribute__((always_inline)) void exchange_slice(
         double *restrict row_l = a + l * n + i0;
         const double *restrict from_k = dt + k * n + i0;
         double sum_k = 0.0, sum_l = 0.0;
-#pragma omp simd reduction(+ : sum_k, sum_l)
         for (int p = 0; p < ni; p++) {
             const double vp = v[p];
             row_k[p] += to_k * vp;
@@ -400,7 +401,6 @@ static inline __attribute__((always_inline)) void exchange_slice(
         a[l * n + j] += wt * dbra * dket * sum_l;
     } else {
         double sum_k = 0.0;
-#pragma omp simd reduction(+ : sum_k)
         for (int p = 0; p < ni; p++) {
             const double vp = v[p];
             row_k[p] += to_k * vp;
@@ -453,7 +453,6 @@ static inline __attribute__((always_inline)) void contract(const int ni, const d
                     double *restrict row = coul + j * n + t->i0;
                     const double *restrict from = dens + j * n + t->i0;
                     double sum = 0.0;
-#pragma omp simd reduction(+ : sum)
                     for (int p = 0; p < ni; p++) {
                         const double vp = v[p];
                         row[p] += scl * vp;
@@ -487,7 +486,6 @@ static inline __attribute__((always_inline)) void contract(const int ni, const d
                     if (t->dket != 0) {
                         const double to_l = k_wt * dk[j * n + k];
                         double j_sum = 0.0, sum_k = 0.0, sum_l = 0.0;
-#pragma omp simd reduction(+ : j_sum, sum_k, sum_l)
                         for (int p = 0; p < ni; p++) {
                             const double vp = v[p];
                             j_row[p] += j_scl * vp;
@@ -502,7 +500,6 @@ static inline __attribute__((always_inline)) void contract(const int ni, const d
                         ex[l * n + j] += k_wt * dbra * sum_l;
                     } else {
                         double j_sum = 0.0, sum_k = 0.0;
-#pragma omp simd reduction(+ : j_sum, sum_k)
                         for (int p = 0; p < ni; p++) {
                             const double vp = v[p];
                             j_row[p] += j_scl * vp;
@@ -530,7 +527,6 @@ static inline __attribute__((always_inline)) void contract(const int ni, const d
                     double *restrict row = h + j * n + t->i0;
                     const double *restrict from = dens + j * n + t->i0;
                     double sum = 0.0;
-#pragma omp simd reduction(+ : sum)
                     for (int p = 0; p < ni; p++) {
                         row[p] += scl * v[p];
                         sum += v[p] * from[p];
@@ -1607,6 +1603,16 @@ void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out,
                 if (!INTEGRAL(fn, blk, shells, env, opt, work)) memset(blk, 0, (size_t)(ni * nj * nk) * sizeof(double));
                 for (int64_t c = 0; c < nk; c++) {
                     float *restrict tgt = out + (k0 + c) * stride;
+                    if (i0 >= j0) {
+                        /* walk the packed row, so the stores are contiguous */
+                        for (int64_t a = 0; a < ni; a++) {
+                            const int64_t row = i0 + a, lim = i == j ? a + 1 : nj;
+                            float *restrict to = tgt + row * (row + 1) / 2 + j0;
+                            const double *restrict src = blk + c * nj * ni + a;
+                            for (int64_t b = 0; b < lim; b++) to[b] = (float)src[b * ni];
+                        }
+                        continue;
+                    }
                     for (int64_t b = 0; b < nj; b++) {
                         const int64_t col = j0 + b;
                         const double *restrict src = blk + (c * nj + b) * ni;
@@ -1841,19 +1847,12 @@ void gdft_shell_maxima(const double *dm, const int64_t *offs, int64_t cnt, int64
 
 /* Evaluate one int2e_ip1_sph shell quartet (s0, s1 | s2, s3) contracted against the 8-fold symmetric
  * two-particle density matrix scaled by `fac`, accumulating into grad[a_s0] and subtracting from grad[skip_atom]. */
-static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, int64_t s2, int64_t s3,
-                               double fac, double hyb_x, int64_t n, const int64_t *offs, const double *dens,
-                               double *blk, double *work, TABLES, double *mine, int64_t atom, int64_t skip_atom) {
-    int shells[4] = {(int)s0, (int)s1, (int)s2, (int)s3};
-    if (!INTEGRAL(fn, blk, shells, env, opt, work)) return;
-    const int64_t i0 = offs[s0], ni = offs[s0 + 1] - i0;
-    const int64_t j0 = offs[s1], nj = offs[s1 + 1] - j0;
-    const int64_t k0 = offs[s2], nk = offs[s2 + 1] - k0;
-    const int64_t l0 = offs[s3], nl = offs[s3 + 1] - l0;
+static inline __attribute__((always_inline)) void grad2e_sum(const int64_t ni, int64_t nj, int64_t nk, int64_t nl,
+                                                             int64_t i0, int64_t j0, int64_t k0, int64_t l0,
+                                                             const double *blk, double c_half, double x_oct,
+                                                             double hyb_x, int64_t n, const double *dens, double *out) {
     const int64_t sz = ni * nj * nk * nl;
     const double *v0_base = blk, *v1_base = blk + sz, *v2_base = blk + 2 * sz;
-    const double c_half = 0.5 * fac;
-    const double x_oct = -0.125 * fac * hyb_x;
     double t0 = 0.0, t1 = 0.0, t2 = 0.0;
     for (int64_t d = 0; d < nl; d++) {
         const int64_t ld = l0 + d;
@@ -1870,7 +1869,6 @@ static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, 
                 const double *restrict v1 = v1_base + base;
                 const double *restrict v2 = v2_base + base;
                 if (hyb_x == 0.0) {
-#pragma omp simd reduction(+ : t0, t1, t2)
                     for (int64_t a = 0; a < ni; a++) {
                         const double wt = c_scl * d_jb[a];
                         t0 += v0[a] * wt;
@@ -1880,7 +1878,6 @@ static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, 
                 } else {
                     const double x1 = x_oct * dens[jb * n + ld];
                     const double x2 = x_oct * dens[jb * n + kc];
-#pragma omp simd reduction(+ : t0, t1, t2)
                     for (int64_t a = 0; a < ni; a++) {
                         const double wt = c_scl * d_jb[a] + x1 * d_kc[a] + x2 * d_ld[a];
                         t0 += v0[a] * wt;
@@ -1891,6 +1888,32 @@ static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, 
             }
         }
     }
+    out[0] = t0, out[1] = t1, out[2] = t2;
+}
+
+static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, int64_t s2, int64_t s3,
+                               double fac, double hyb_x, int64_t n, const int64_t *offs, const double *dens,
+                               double *blk, double *work, TABLES, double *mine, int64_t atom, int64_t skip_atom) {
+    int shells[4] = {(int)s0, (int)s1, (int)s2, (int)s3};
+    if (!INTEGRAL(fn, blk, shells, env, opt, work)) return;
+    const int64_t i0 = offs[s0], ni = offs[s0 + 1] - i0;
+    const int64_t j0 = offs[s1], nj = offs[s1 + 1] - j0;
+    const int64_t k0 = offs[s2], nk = offs[s2 + 1] - k0;
+    const int64_t l0 = offs[s3], nl = offs[s3 + 1] - l0;
+    const double c_half = 0.5 * fac;
+    const double x_oct = -0.125 * fac * hyb_x;
+    double sum[3];
+#define GRAD2E(NI) grad2e_sum(NI, nj, nk, nl, i0, j0, k0, l0, blk, c_half, x_oct, hyb_x, n, dens, sum)
+    /* literal leading lengths let the compiler unroll; see exchange_slice */
+    switch (ni) {
+    case 1: GRAD2E(1); break;
+    case 3: GRAD2E(3); break;
+    case 5: GRAD2E(5); break;
+    case 7: GRAD2E(7); break;
+    default: GRAD2E(ni); break;
+    }
+#undef GRAD2E
+    const double t0 = sum[0], t1 = sum[1], t2 = sum[2];
     mine[3 * atom + 0] -= t0;
     mine[3 * atom + 1] -= t1;
     mine[3 * atom + 2] -= t2;
