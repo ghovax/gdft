@@ -567,33 +567,50 @@ void gdft_ex_tensor(const double *eri, const double *dens, int64_t n, double *ou
 /* Exchange of non-symmetric transition products T_c = L R_c^T over stored float32 factors. This is the CPKS/Z-vector
  * lane, so the products and their accumulation stay in double and only the factor storage is single precision. */
 
-/* K_c = sum_P (B_P L)(B_P R_c)^T from factors (nfit, n, n); left (n, k), right (count, n, k), output (count, n, n). */
-void gdft_df_tk(const Blas *blas, const float *facs, int64_t nfit, int64_t n,
-                                     const double *left, int64_t k, const double *right, int64_t cnt, int64_t blk,
-                                     double *out, int64_t nthreads) {
-    memset(out, 0, (size_t)(cnt * n * n) * sizeof(double));
-    const int outer = cnt >= nthreads && nthreads > 1; /* states in parallel, otherwise a threaded BLAS */
+/* K_c = sum_P (B_P L)(B_P R_c)^T. Each thread owns blocks of auxiliaries: B_P L is written once per block and shared by
+ * every state, products stay in float32 and only the running sum is double. */
+int gdft_df_tk(const Blas *blas, const float *facs, int64_t nfit, int64_t n, const float *left, int64_t k,
+               const float *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads) {
+    const int64_t nn = n * n, wid = cnt * nn;
+    double *parts = gdft_scr(0, (size_t)(nthreads * wid) * sizeof(double));
+    if (!parts) return 1;
+    memset(parts, 0, (size_t)(nthreads * wid) * sizeof(double));
     const int saved = blas->get_threads ? blas->get_threads() : 0;
-    double *wide = scr(0, blk * n * n);
-    double *shr = scr(1, n * blk * k);
-    for (int64_t start = 0; start < nfit; start += blk) {
-        const int64_t size = nfit - start < blk ? nfit - start : blk, columns = size * k;
-        widen(facs, start * n * n, size * n * n, wide, nthreads);
-        const double *rows = wide;
-        for (int64_t p = 0; p < size; p++)
-            mul(blas, 0, 0, n, k, n, rows + p * n * n, n, left, k, 0.0, shr + p * k, columns);
-        if (outer && blas->set_threads) blas->set_threads(1);
-#pragma omp parallel num_threads(outer ? nthreads : 1)
-        {
-            double *half = scr(2, n * columns);
-#pragma omp for schedule(dynamic, 1)
+    if (blas->set_threads) blas->set_threads(1);
+    int failed = 0;
+#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+    {
+        float *shr = gdft_scr(1, (size_t)(n * blk * k) * sizeof(float));
+        float *half = gdft_scr(2, (size_t)(n * blk * k) * sizeof(float));
+        float *prod = gdft_scr(3, (size_t)nn * sizeof(float));
+        double *mine = parts + THREAD_ID() * wid;
+        failed = !shr || !half || !prod;
+#pragma omp for schedule(static, 1)
+        for (int64_t start = 0; start < nfit; start += blk) {
+            if (failed) continue;
+            const int64_t size = nfit - start < blk ? nfit - start : blk, cols = size * k;
+            for (int64_t p = 0; p < size; p++)
+                mul_f(blas, 0, 0, n, k, n, facs + (start + p) * nn, n, left, k, 0.0f, shr + p * k, cols);
             for (int64_t c = 0; c < cnt; c++) {
                 for (int64_t p = 0; p < size; p++)
-                    mul(blas, 0, 0, n, k, n, rows + p * n * n, n, right + c * n * k, k, 0.0, half + p * k,
-                             columns);
-                mul(blas, 0, 1, n, n, columns, shr, columns, half, columns, 1.0, out + c * n * n, n);
+                    mul_f(blas, 0, 0, n, k, n, facs + (start + p) * nn, n, right + c * n * k, k, 0.0f, half + p * k,
+                          cols);
+                mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 0.0f, prod, n);
+                double *restrict acc = mine + c * nn;
+#pragma omp simd
+                for (int64_t e = 0; e < nn; e++) acc[e] += (double)prod[e];
             }
         }
-        if (outer && blas->set_threads) blas->set_threads(saved);
     }
+    if (!failed) {
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+        for (int64_t e = 0; e < wid; e++) {
+            double tot = 0.0;
+            for (int64_t th = 0; th < nthreads; th++) tot += parts[th * wid + e];
+            out[e] = tot;
+        }
+    }
+    if (blas->set_threads) blas->set_threads(saved);
+    return failed;
 }
+

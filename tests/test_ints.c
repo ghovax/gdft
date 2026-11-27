@@ -281,12 +281,26 @@ int main(void) {
         ASSERT_NEAR(j_fl1[i], j_fl2[i], 1e-4);
     }
 
-    /* gdft_df_tk */
-    const double l32[6] = {1,0, 0,1, 0.5,0.5};
-    const double r32[12] = {1,0, 0,1, 0.5,0.5,  0.2,0.3, 0.4,0.5, 0.6,0.7};
+    /* gdft_df_tk against the explicit sum over fitting modes */
+    const float l32[6] = {1,0, 0,1, 0.5f,0.5f};
+    const float r32[12] = {1,0, 0,1, 0.5f,0.5f,  0.2f,0.3f, 0.4f,0.5f, 0.6f,0.7f};
     double dftk[18] = {0};
-    gdft_df_tk(&bl, facs_out, nfit, n_orb, l32, 2, r32, 2, 2, dftk, 1);
-    ASSERT_TRUE(isfinite(dftk[0]) && isfinite(dftk[9]));
+    ASSERT_EQ(gdft_df_tk(&bl, facs_out, nfit, n_orb, l32, 2, r32, 2, 3, dftk, 2), 0);
+    for (int c = 0; c < 2; c++)
+        for (int u = 0; u < 3; u++)
+            for (int v = 0; v < 3; v++) {
+                double ref = 0.0;
+                for (int p = 0; p < nfit; p++)
+                    for (int i = 0; i < 2; i++) {
+                        double x = 0.0, y = 0.0;
+                        for (int w = 0; w < 3; w++) {
+                            x += (double)facs_out[p * 9 + u * 3 + w] * l32[w * 2 + i];
+                            y += (double)facs_out[p * 9 + v * 3 + w] * r32[c * 6 + w * 2 + i];
+                        }
+                        ref += x * y;
+                    }
+                ASSERT_NEAR(dftk[c * 9 + u * 3 + v], ref, 1e-4 * (1.0 + fabs(ref)));
+            }
 
     /* gdft_mo_exf: naux=4, o=2, v=3, n=5, count=2, chunk=2 */
     float oo_f[4 * 4], ov_f[4 * 6], vv_f[4 * 9], full_f[4 * 25], virt_f[5 * 3], tr_f[2 * 6];
