@@ -129,27 +129,15 @@ static int solve_z(td_op *op, zbuf *b) {
         goal += (double)r[k] * r[k];
         rz += (double)r[k] * p[k];
     }
-    goal *= (double)Z_RESID * Z_RESID;
-    double norm = goal / ((double)Z_RESID * Z_RESID);
-    for (int it = 0; it < Z_MAXIT && norm > goal; it++) {
+    if (goal == 0.0) return 0;
+    const float tgt = Z_RESID * (float)sqrt(goal);
+    float rho = (float)rz;
+    for (int it = 0; it < Z_MAXIT; it++) {
         if (td_apply(op, 1, p, 0, 1, ap, NULL)) return -1;
-        double pap = 0.0;
-        for (int64_t k = 0; k < dim; k++) pap += (double)p[k] * ap[k];
-        if (!(pap > 0.0)) return -1;
-        const float step = (float)(rz / pap);
-        double next = 0.0;
-        norm = 0.0;
-        for (int64_t k = 0; k < dim; k++) {
-            z[k] += step * p[k];
-            r[k] -= step * ap[k];
-            norm += (double)r[k] * r[k];
-            next += (double)r[k] * r[k] / op->gaps[k];
-        }
-        const float beta = (float)(next / rz);
-        rz = next;
-        for (int64_t k = 0; k < dim; k++) p[k] = r[k] / op->gaps[k] + beta * p[k];
+        const int state = gdft_cg_step(dim, p, ap, op->gaps, rho, tgt, z, r, p, &rho);
+        if (state) return state != 2;
     }
-    return norm > goal;
+    return 1;
 }
 
 /* AO Fock matrix of the canonical orbitals, S C eps C^T S */
@@ -171,110 +159,50 @@ static int ao_fock(const td_op *op, float *fock) {
     return 0;
 }
 
-/* One fitted exchange term coef * sum_P <A^T C^P Bm, C^T C^P Dm> of the energy: adds its three-index weights (naux,
- * n, n) and metric weights (naux, naux). A and C are (n, k), Bm and Dm (n, l); a null Bm is the unit matrix. */
-static int exchange_weights(const td_op *op, float coef, const float *a, const float *bm, const float *c,
-                            const float *dm, int64_t l, float *wts, double *metric) {
-    GDFT_SPAN_FN("excited");
-    const gdft_blas *bl = op->job->bl;
+/* the metric root R with R R^T = V^-1 as a dense (naux, nfit) matrix; owned is set when it was built here */
+static const float *dense_root(const td_op *op, float **owned) {
     const gdft_metfac *mf = &op->w->df.mf;
-    const int64_t n = op->n, k = op->o, nfit = op->w->df.nfit, naux = mf->naux, kl = k * l;
-    const float *facs = op->w->dfb;
-    float *x = gdft_big_alloc((size_t)(nfit * kl) * sizeof(float));
-    float *y = gdft_big_alloc((size_t)(nfit * kl) * sizeof(float));
-    float *gh = mf->low ? NULL : gdft_big_alloc((size_t)(2 * naux * kl) * sizeof(float));
-    float *tmp = malloc((size_t)(2 * n * (k > l ? k : l) + 2 * n * n) * sizeof(float));
-    float *met = malloc((size_t)(naux * naux) * sizeof(float));
-    int status = !x || !y || (!mf->low && !gh) || !tmp || !met;
-    if (!status) {
-        for (int side = 0; side < 2; side++) {
-            const float *left = side ? c : a, *right = side ? dm : bm;
-            float *out = side ? y : x;
-            for (int64_t q = 0; q < nfit; q++) {
-                gemm(op, 1, 0, k, n, n, 1.0f, left, facs + q * n * n, 0.0f, tmp);
-                if (right)
-                    gemm(op, 0, 0, k, l, n, 1.0f, tmp, right, 0.0f, out + q * kl);
-                else
-                    memcpy(out + q * kl, tmp, (size_t)kl * sizeof(float));
-            }
-        }
-        float *g = x, *h = y;
-        if (mf->low) {
-            gdft_metfac_rx(bl, mf, kl, x, op->nthreads);
-            gdft_metfac_rx(bl, mf, kl, y, op->nthreads);
-        } else {
-            g = gh, h = gh + naux * kl;
-            gemm(op, 0, 0, naux, kl, nfit, 1.0f, mf->rm12, x, 0.0f, g);
-            gemm(op, 0, 0, naux, kl, nfit, 1.0f, mf->rm12, y, 0.0f, h);
-        }
-        gemm(op, 0, 1, naux, naux, kl, 1.0f, g, h, 0.0f, met);
-        for (int64_t p = 0; p < naux; p++)
-            for (int64_t q = 0; q < naux; q++) metric[p * naux + q] += (double)(coef * (met[p * naux + q] + met[q * naux + p]));
-        float *half = tmp, *full = tmp + n * (k > l ? k : l);
-        for (int64_t p = 0; p < naux; p++) {
-            /* a H bm^T + c G dm^T */
-            for (int side = 0; side < 2; side++) {
-                const float *outer = side ? c : a, *inner = side ? dm : bm;
-                const float *mid = (side ? g : h) + p * kl;
-                gemm(op, 0, 0, n, l, k, 1.0f, outer, mid, 0.0f, half);
-                if (inner)
-                    gemm(op, 0, 1, n, n, l, 1.0f, half, inner, 0.0f, full);
-                else
-                    memcpy(full, half, (size_t)(n * n) * sizeof(float));
-                float *restrict w = wts + p * n * n;
-                for (int64_t e = 0; e < n * n; e++) w[e] += coef * full[e];
-            }
-        }
-    }
-    gdft_big_free(x), gdft_big_free(y), gdft_big_free(gh);
-    free(tmp), free(met);
-    return status ? -1 : 0;
+    *owned = NULL;
+    if (!mf->low) return mf->rm12;
+    float *root = gdft_big_alloc((size_t)(mf->naux * mf->naux) * sizeof(float));
+    if (!root) return NULL;
+    memset(root, 0, (size_t)(mf->naux * mf->naux) * sizeof(float));
+    for (int64_t p = 0; p < mf->naux; p++) root[p * mf->naux + p] = 1.0f;
+    gdft_metfac_rx(op->job->bl, mf, mf->naux, root, op->nthreads);
+    return *owned = root;
 }
 
 /* two-electron part: fitted Coulomb and exchange derivatives of the excitation densities, added into grad */
-static int two_electron_grad(td_op *op, const zbuf *b, int triplet, int paired, float *grad) {
+static int two_electron_grad(td_op *op, const zbuf *b, const float *x, const float *y, int triplet, int paired,
+                             float *grad) {
     GDFT_SPAN_FN("excited");
     const gdft_mol *m = op->m;
     const gdft_dfit *d = &op->w->df;
     const gdft_cint *ci = op->job->ci;
-    const int64_t n = op->n, o = op->o, nn = n * n, naux = d->mf.naux, norb = m->nbas, nax = d->nsh - norb;
+    const int64_t n = op->n, nn = n * n, naux = d->mf.naux, norb = m->nbas, nax = d->nsh - norb;
     const int nthreads = op->nthreads;
     float *wts = gdft_big_alloc((size_t)(naux * nn) * sizeof(float));
-    double *metric = calloc((size_t)(naux * naux), sizeof(double));
+    float *met = calloc((size_t)(naux * naux), sizeof(float));
+    double *metric = malloc((size_t)(naux * naux) * sizeof(double));
     float *dens = malloc((size_t)nn * sizeof(float)), *schw = malloc((size_t)(norb * norb) * sizeof(float));
     float *orb = calloc((size_t)(3 * norb), sizeof(float)), *aux = calloc((size_t)(3 * nax), sizeof(float));
-    float *coeff = calloc((size_t)naux, sizeof(float));
+    float *coeff = calloc((size_t)(3 * naux), sizeof(float)), *owned = NULL;
     double *deriv = calloc((size_t)(3 * naux * naux), sizeof(double)), *rows = malloc((size_t)(3 * naux) * sizeof(double));
-    int status = !wts || !metric || !dens || !schw || !orb || !aux || !coeff || !deriv || !rows;
+    int status = !wts || !met || !metric || !dens || !schw || !orb || !aux || !coeff || !deriv || !rows;
     if (!status) {
-        /* coefficients of D0, of the relaxed difference density and of the transition density */
-        const double *c_g = b->coeff, *c_d = b->coeff + naux, *c_t = triplet ? NULL : b->coeff + 2 * naux;
         for (int64_t e = 0; e < nn; e++) dens[e] = op->w->D_f[e];
-        for (int64_t p = 0; p < naux; p++) {
-            float *restrict w = wts + p * nn;
-            const float g = (float)c_g[p], dd = (float)c_d[p], t = c_t ? (float)c_t[p] : 0.0f;
-#pragma omp simd
-            for (int64_t e = 0; e < nn; e++) w[e] = g * b->diff[e] + dd * dens[e] + t * b->sym[e];
-            for (int64_t q = 0; q < naux; q++)
-                metric[p * naux + q] = c_g[p] * c_d[q] + c_d[p] * c_g[q] + (c_t ? c_t[p] * c_t[q] : 0.0);
-        }
-        const float cx = op->hyb;
-        if (cx != 0.0f) {
-            status = exchange_weights(op, -cx, op->occ, NULL, op->occ, b->diff, n, wts, metric) ||
-                     exchange_weights(op, -cx, op->occ, op->occ, b->lx, b->lx, o, wts, metric);
-            if (!status && paired)
-                status = exchange_weights(op, -cx, op->occ, op->occ, b->ly, b->ly, o, wts, metric) ||
-                         exchange_weights(op, -2.0f * cx, op->occ, b->ly, b->lx, op->occ, o, wts, metric);
+        for (int64_t p = 0; p < 3 * naux; p++) coeff[p] = (float)b->coeff[p];
+        memset(wts, 0, (size_t)(naux * nn) * sizeof(float));
+        gdft_exg_jwts(naux, n, nthreads, coeff, coeff + naux, triplet ? NULL : coeff + 2 * naux, dens, b->diff,
+                      triplet ? NULL : b->sym, wts, met);
+        if (op->hyb != 0.0f) {
+            const float *root = dense_root(op, &owned);
+            status = !root || gdft_exg_dfk(op->job->bl, d->nfit, naux, n, op->o, op->v, nthreads, op->hyb, op->w->dfb,
+                                           root, op->occ, op->virt, b->diff, x, y, paired, wts, met);
         }
     }
     if (!status) {
-        /* the integral derivative takes weights symmetric in the orbital pair */
-        for (int64_t p = 0; p < naux; p++)
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < i; j++) {
-                    const float avg = 0.5f * (wts[(p * n + i) * n + j] + wts[(p * n + j) * n + i]);
-                    wts[(p * n + i) * n + j] = wts[(p * n + j) * n + i] = avg;
-                }
+        for (int64_t e = 0; e < naux * naux; e++) metric[e] = met[e];
         for (int64_t e = 0; e < norb * norb; e++) schw[e] = (float)op->w->schwarz[e];
         const int64_t ao_sh[2] = {0, norb}, aux_sh[2] = {norb, d->nsh};
         void *opt = NULL;
@@ -300,8 +228,8 @@ static int two_electron_grad(td_op *op, const zbuf *b, int triplet, int paired, 
             }
         }
     }
-    gdft_big_free(wts);
-    free(metric), free(dens), free(schw), free(orb), free(aux), free(coeff), free(deriv), free(rows);
+    gdft_big_free(wts), gdft_big_free(owned);
+    free(met), free(metric), free(dens), free(schw), free(orb), free(aux), free(coeff), free(deriv), free(rows);
     return status ? -1 : 0;
 }
 
@@ -510,7 +438,7 @@ int td_gradient(td_op *op, const float *x, const float *y, int triplet, int pair
         status = relaxed_densities(op, &b, x, y, triplet);
     }
     if (!status) status = one_electron_grad(op, &b, part);
-    if (!status) status = two_electron_grad(op, &b, triplet, paired, part);
+    if (!status) status = two_electron_grad(op, &b, x, y, triplet, paired, part);
     if (!status && op->job->func->is_dft) status = xc_grad_part(op, &b, triplet, part);
     if (!status)
         for (int e = 0; e < 3 * op->m->natm; e++) grad[e] += (double)part[e];

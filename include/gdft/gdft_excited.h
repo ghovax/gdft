@@ -210,6 +210,14 @@ int gdft_exg_w(const void * blas, int64_t n, int64_t o, int64_t v, int nthreads,
  */
 int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads, const float * core_deriv, const float * ovlp_deriv, const float * tot_diff, const float * ew, const int64_t * ao_atm, float * grad);
 /**
+ * @brief Coulomb weights of an excited gradient from fit coefficients, for fitted and packed integral storage alike.
+ *
+ * Adds @f$ W_P = c^g_P P^{diff} + c^d_P D + c^t_P T @f$ and @f$ M = c^g c^{dT} + c^d c^{gT} + c^t c^{tT} @f$.
+ * @p c_t and @p sym_trans are null together.
+ */
+void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const float * c_g, const float * c_d, const float * c_t, const float * dens, const float * diff, const float * sym_trans, float * three_ctr, float * metric);
+
+/**
  * @brief Compute density-fitted Coulomb 3-center and 2-center metric contraction weights for excited-state gradients.
  *
  * Contracts @p facs and @p inv_root with ground-state density @p dens, relaxed difference density @p diff, and optional @p sym_trans to produce auxiliary fitting weights.
