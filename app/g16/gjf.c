@@ -42,6 +42,11 @@ static int read_gen(gjf_rd *rd, gjf_job *job) {
     int ended = 0;
     while (gjf_line(rd, line) && !gjf_blank(line)) ended = !strncmp(gjf_trim(line), "****", 4);
     if (!ended) return gjf_fail(rd, "Gen needs a basis set section ending in **** after the molecule");
+    if (!job->pseudo) return 0;
+    job->ecp = rd->p;
+    int lines = 0;
+    while (gjf_line(rd, line) && !gjf_blank(line)) lines++;
+    if (!lines) return gjf_fail(rd, "GenECP needs the potentials after the general basis section");
     return 0;
 }
 

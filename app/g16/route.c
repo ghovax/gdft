@@ -20,6 +20,7 @@ static const struct {
     {"6-31g**", "631gss", "6-31G(d,p)"},
     {"6-31g(d,p)", "631gss", "6-31G(d,p)"},
     {"gen", "gen", "Gen"},
+    {"genecp", "gen", "GenECP"},
 };
 
 const char *gjf_basis_key(const char *name) {
@@ -149,6 +150,11 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "geom")) return geom_opts(rd, job, opt, nopt);
+    if (!strcasecmp(key, "pseudo")) {
+        if (nopt != 1 || strcasecmp(opt[0], "read")) return gjf_fail(rd, "only Pseudo=Read is supported: %s", tok);
+        job->pseudo = 1;
+        return 0;
+    }
     if (!strcasecmp(key, "guess")) {
         if (nopt != 1 || strcasecmp(opt[0], "read")) return gjf_fail(rd, "only Guess=Read is supported: %s", tok);
         job->guess_read = 1;
@@ -223,6 +229,8 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     }
     job->basis = BASES[r.basis >= 0 ? r.basis : 0].basis;
     job->label = BASES[r.basis >= 0 ? r.basis : 0].label;
+    if (!strcmp(job->label, "GenECP")) job->pseudo = 1;
+    if (job->pseudo && strcmp(job->basis, "gen")) return gjf_fail(rd, "Pseudo=Read needs a general basis: use GenECP");
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
     job->exc = (r.tda || r.cis) ? 2 : r.td ? 1 : 0;
     job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;

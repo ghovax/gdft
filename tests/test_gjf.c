@@ -121,6 +121,18 @@ static void gen_section_follows(void) {
     ASSERT_TRUE(!strcmp(gjf_basis_key("6-31G**"), "631gss") && !gjf_basis_key("cc-pvdz"));
 }
 
+static void potential_section_follows(void) {
+    ASSERT_EQ(parse_text("# hf/genecp\n\nt\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\nBr H 0\nSTO-3G\n****\n\nBr 0\nX 0 28\nl\n1\n"
+                         "1 1.0 1.0\n\n"),
+              1);
+    ASSERT_TRUE(!strcmp(job.basis, "gen") && !strcmp(job.label, "GenECP") && job.pseudo);
+    ASSERT_TRUE(job.ecp && !strncmp(job.ecp, "Br 0\nX", 6));
+    ASSERT_EQ(parse_text("# hf/gen pseudo=read\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nH 0\nSTO-3G\n****\n\nH 0\n"), 1);
+    ASSERT_TRUE(job.pseudo && job.ecp != NULL);
+    ASSERT_EQ(parse_text("# hf/genecp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nH 0\nSTO-3G\n****\n\n"), -1);
+    ASSERT_EQ(parse_text("# hf/def2svp pseudo=read\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n"), -1);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# uhf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -148,6 +160,7 @@ int main(void) {
     editor_styles_parse();
     restart_keywords_parse();
     gen_section_follows();
+    potential_section_follows();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

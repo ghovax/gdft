@@ -14,8 +14,9 @@ typedef struct g16_func g16_func;
 g16_func *g16_func_open(gjf_func id);
 void g16_func_close(g16_func *f);
 /* tables of job point into static storage and f; in must outlive the job. The basis sets are read from the shipped
- * files; 0, or -1 with a message in err when a file or an element of the molecule is missing. */
-int g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap);
+ * files, and in takes the core electrons of its potentials; 0, or -1 with a message in err when a file or an element
+ * of the molecule is missing. */
+int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap);
 /* Gaussian name of a restricted method, such as RB3LYP */
 const char *g16_method(gjf_func id);
 

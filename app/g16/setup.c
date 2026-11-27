@@ -18,6 +18,8 @@ _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EX
                "libcint layout differs from src/drv/priv.h");
 
 static const double SCF_TIGHT_ERR = 5e-5;
+/* the all-electron range of the fitting sets, and the smallest core of a potential beyond it */
+enum { FIT_ZMAX = 36, FIT_NCORE = 28 };
 
 typedef void cint_opt_fn(CINTOpt **, int *, int, int *, int, double *);
 
@@ -156,30 +158,54 @@ static const gdft_elem *set_elem(const gdft_elem *elems, int nelem, int z) {
     return NULL;
 }
 
-/* the elements of one Gen section; blocks own the shells it lists itself */
+/* the elements of one Gen section; blocks own the shells and potentials it lists itself */
 enum { GEN_MAXBLK = 256 };
 static struct {
-    int nblk, nelem;
+    int nblk, nelem, neblk;
     gdft_gbs_block blks[GEN_MAXBLK];
+    gdft_gbs_eblock eblks[GEN_MAXBLK];
     gdft_elem elems[SET_MAXZ];
 } GEN;
 
 static void gen_free(void) {
     for (int b = 0; b < GEN.nblk; b++) gdft_gbs_free(&GEN.blks[b]);
-    GEN.nblk = GEN.nelem = 0;
+    for (int b = 0; b < GEN.neblk; b++) gdft_gbs_efree(&GEN.eblks[b]);
+    GEN.nblk = GEN.nelem = GEN.neblk = 0;
 }
 
 /* Marks with block b the atoms its centers name; owner holds one block per atom, -1 for none. */
-static int claim_atoms(const gjf_job *in, int b, int *owner, char *err, size_t cap) {
-    const gdft_gbs_block *blk = &GEN.blks[b];
-    for (int c = 0; c < blk->nctr; c++) {
-        const int ctr = blk->ctr[c];
+static int claim_atoms(const gjf_job *in, int b, int nctr, const int *ctrs, int *owner, char *err, size_t cap) {
+    for (int c = 0; c < nctr; c++) {
+        const int ctr = ctrs[c];
         if (ctr < 0 && -ctr > in->natm) return snprintf(err, cap, "Gen names atom %d of %d", -ctr, in->natm), -1;
         for (int a = 0; a < in->natm; a++) {
             if (ctr > 0 ? in->z[a] != ctr : a != -ctr - 1) continue;
             if (owner[a] >= 0)
-                return snprintf(err, cap, "Gen gives a basis set to atom %d twice", a + 1), -1;
+                return snprintf(err, cap, "Gen names atom %d twice", a + 1), -1;
             owner[a] = b;
+        }
+    }
+    return 0;
+}
+
+/* The potential blocks after Gen; owner takes the block of every atom that has one. */
+static int ecp_load(const gjf_job *in, int *owner, char *err, size_t cap) {
+    const char *cur = in->ecp;
+    int got = 0;
+    while (cur && GEN.neblk < GEN_MAXBLK && (got = gdft_gbs_enext(&cur, &GEN.eblks[GEN.neblk], err, cap)) == 1) {
+        const gdft_gbs_eblock *blk = &GEN.eblks[GEN.neblk];
+        if (claim_atoms(in, GEN.neblk++, blk->nctr, blk->ctr, owner, err, cap)) return -1;
+    }
+    if (got) return got < 0 ? -1 : (snprintf(err, cap, "GenECP has more than %d potentials", GEN_MAXBLK), -1);
+    for (int a = 0; a < in->natm; a++) {
+        int first = 0;
+        while (in->z[first] != in->z[a]) first++;
+        if (owner[first] != owner[a])
+            return snprintf(err, cap, "different potentials for atoms of one element are not supported"), -1;
+        if (owner[a] >= 0) {
+            const int ncore = GEN.eblks[owner[a]].ecp.ncore;
+            if (ncore > in->z[a] || ncore % 2)
+                return snprintf(err, cap, "a potential cannot replace %d electrons of atom %d", ncore, a + 1), -1;
         }
     }
     return 0;
@@ -188,12 +214,15 @@ static int claim_atoms(const gjf_job *in, int b, int *owner, char *err, size_t c
 /* The elements of the Gen section of in, named "gen"; 0 or -1 with a message. */
 static int gen_load(const gjf_job *in, char *err, size_t cap) {
     gen_free();
-    int owner[GJF_MAXATM];
-    for (int a = 0; a < in->natm; a++) owner[a] = -1;
+    int owner[GJF_MAXATM], core[GJF_MAXATM];
+    for (int a = 0; a < in->natm; a++) owner[a] = core[a] = -1;
+    if (ecp_load(in, core, err, cap)) return -1;
     const char *cur = in->gen;
     int got = 0;
-    while (cur && GEN.nblk < GEN_MAXBLK && (got = gdft_gbs_next(&cur, &GEN.blks[GEN.nblk], err, cap)) == 1)
-        if (claim_atoms(in, GEN.nblk++, owner, err, cap)) return -1;
+    while (cur && GEN.nblk < GEN_MAXBLK && (got = gdft_gbs_next(&cur, &GEN.blks[GEN.nblk], err, cap)) == 1) {
+        const gdft_gbs_block *blk = &GEN.blks[GEN.nblk];
+        if (claim_atoms(in, GEN.nblk++, blk->nctr, blk->ctr, owner, err, cap)) return -1;
+    }
     if (got) return got < 0 ? -1 : (snprintf(err, cap, "Gen has more than %d blocks", GEN_MAXBLK), -1);
     for (int a = 0; a < in->natm; a++) {
         const int z = in->z[a], b = owner[a];
@@ -204,7 +233,7 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
             return snprintf(err, cap, "different basis sets for atoms of one element are not supported"), -1;
         if (first != a) continue;
         const gdft_gbs_block *blk = &GEN.blks[b];
-        gdft_elem elem = {z, "gen", blk->nshell, blk->shs};
+        gdft_elem elem = {z, "gen", blk->nshell, blk->shs, core[a] >= 0 ? &GEN.eblks[core[a]].ecp : NULL};
         if (blk->set[0]) {
             const char *key = gjf_basis_key(blk->set);
             if (!key || !strcmp(key, "gen")) return snprintf(err, cap, "unknown basis set in Gen: %s", blk->set), -1;
@@ -220,7 +249,7 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
     return 0;
 }
 
-int g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
+int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
     static gdft_blas bl;
     static gdft_cint ci;
     bl = test_blas();
@@ -249,9 +278,17 @@ int g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthrea
         if (!(orb = load_set(in->basis, err, cap))) return -1;
         elems = orb->elems, nelem = orb->nelem;
     }
-    for (int a = 0; a < in->natm; a++)
-        if (!set_elem(elems, nelem, in->z[a]) || !set_elem(fit->elems, fit->nelem, in->z[a]))
+    int nelec = -in->charge;
+    for (int a = 0; a < in->natm; a++) {
+        const gdft_elem *el = set_elem(elems, nelem, in->z[a]);
+        in->ncore[a] = el && el->ecp ? el->ecp->ncore : 0;
+        /* beyond krypton the fitting sets cover the valence left by a potential of at least FIT_NCORE electrons */
+        if (!el || !set_elem(fit->elems, fit->nelem, in->z[a]) || (in->z[a] > FIT_ZMAX && in->ncore[a] < FIT_NCORE))
             return snprintf(err, cap, "Atomic number out of range for %s basis set.", in->label), -1;
+        nelec += in->z[a] - in->ncore[a];
+    }
+    if (nelec < 2 || nelec % 2)
+        return snprintf(err, cap, "%d electrons cannot form a closed-shell singlet", nelec), -1;
     *job = (gdft_job){
         .bl = &bl, .ci = &ci, .func = &f->func, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
         .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
