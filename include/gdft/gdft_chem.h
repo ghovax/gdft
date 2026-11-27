@@ -47,7 +47,7 @@ int gdft_chem_caxes(int64_t natom, const float * xyz, const void * blas, float d
  * @param[in] tol Maximum allowed atomic position mismatch in bohr.
  * @param[out] perm_out Atom mapping permutation array, length `natom`.
  * @param[out] rmsd_out Optional root-mean-square deviation in bohr, or `NULL`.
- * @return 0 if valid symmetry operation, `1` if any atom fails to match within `tol`, or `-1` on invalid arguments.
+ * @return 1 if @p rot is a symmetry operation, 0 if any atom fails to match within @p tol, or -1 on invalid arguments.
  */
 int gdft_chem_mop(int64_t natom, const float * xyz, const int64_t * nums, const float * rot, float tol, int64_t * perm_out, float * rmsd_out);
 /**
