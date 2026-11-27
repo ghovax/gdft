@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gdft_drv.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

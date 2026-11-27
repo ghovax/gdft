@@ -1,0 +1,80 @@
+/* Shared state of the molecular drivers. */
+#pragma once
+#include "../../include/gdft.h"
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* libcint table layout (cint.h), which the library does not include */
+enum { ATM_SLOTS = 6, BAS_SLOTS = 8, PTR_ENV_START = 20 };
+enum { CHARGE_OF = 0, PTR_COORD = 1 };
+enum { ATOM_OF = 0, ANG_OF = 1, NPRIM_OF = 2, NCTR_OF = 3, PTR_EXP = 5, PTR_COEFF = 6 };
+
+#define BOHR_PER_ANG 1.8897261246257702
+
+typedef struct {
+    int natm, nbas, nao, nelec, nocc;
+    int *atm, *bas, *z;
+    double *env, *coords_d;
+    float *coords_f;
+    int env_len;
+    int64_t *ao_offs, *ao_sh, *sh_atm;
+    /* XcBasis storage */
+    float *ctrs, *exps, *coeffs, *min_exp;
+    int64_t *atoms, *momenta, *prim0, *nprim, *c0, *nctr, *fn0, *nfn;
+    gdft_xcbas xc_basis;
+} gdft_mol;
+
+typedef struct {
+    int64_t npoints, nblocks;
+    float *points, *wts, *cache;
+    int64_t *blks, *act, *fns, *starts, *offs;
+    gdft_xcgrid xc_grid;
+} gdft_grid;
+
+/* fitting data the gradient needs after the SCF */
+typedef struct {
+    float *facs, *rm12;
+    double *env;
+    int *bas;
+    int64_t *offs, naux, nfit, nsh;
+} gdft_dfit;
+
+/* converged wave function and the integral data later stages reuse */
+typedef struct {
+    int64_t n, nmo, w2;
+    double *C, *eps, *D, *schwarz;
+    float *C_f, *D_f, *C_occ, *dfb;
+    void *opt2e;
+    gdft_dfit df;
+} gdft_wfn;
+
+static inline double now_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
+}
+
+static inline void lap_stage(double *ms, int stage, double *mark) {
+    double now = now_sec();
+    ms[stage] += (now - *mark) * 1e3;
+    *mark = now;
+}
+
+int gdft_mol_init(gdft_mol *m, const gdft_job *job);
+void gdft_mol_free(gdft_mol *m);
+void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
+void gdft_grid_free(gdft_grid *g);
+void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const Blas *bl, double *D_d);
+float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
+int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
+                   const double *dens, const float *occ, int64_t no, double *grad);
+void gdft_dfit_free(gdft_dfit *d);
+int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
+                 gdft_res *res, double *mark);
+void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);
+int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_res *res,
+                  double *mark);
+void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int is_rpa, gdft_res *res);
