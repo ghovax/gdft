@@ -23,6 +23,18 @@ typedef struct {
 int gdft_gbs_next(const char **cur, gdft_gbs_block *blk, char *err, size_t cap);
 void gdft_gbs_free(gdft_gbs_block *blk);
 
+enum { GDFT_GBS_MAXTERM = 128, GDFT_GBS_MAXECPL = 6 };
+
+/* one effective core potential block: its centers and the potential in Gaussian's input form */
+typedef struct {
+    int nctr, ctr[GDFT_GBS_MAXCTR]; /* as in gdft_gbs_block */
+    gdft_ecp ecp;                   /* free with gdft_gbs_efree */
+} gdft_gbs_eblock;
+
+/* Reads the potential block at *cur and moves past it; returns as gdft_gbs_next does. */
+int gdft_gbs_enext(const char **cur, gdft_gbs_eblock *blk, char *err, size_t cap);
+void gdft_gbs_efree(gdft_gbs_eblock *blk);
+
 #ifdef __cplusplus
 }
 #endif

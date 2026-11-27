@@ -10,6 +10,7 @@ static const gdft_elem *find_elem(const gdft_job *job, int z) {
 
 void gdft_mol_free(gdft_mol *m) {
     free(m->atm); free(m->bas); free(m->z); free(m->env);
+    free(m->zval); free(m->ecp);
     free(m->xyz_d); free(m->xyz_f);
     free(m->ao_offs); free(m->ao_sh); free(m->sh_atm);
     free(m->ctrs); free(m->expn); free(m->coeffs); free(m->min_exp);
@@ -26,12 +27,20 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->xyz_d = calloc((size_t)(3 * natm), sizeof(double));
     m->xyz_f = calloc((size_t)(3 * natm), sizeof(float));
     m->atm = calloc((size_t)(natm * ATM_SLOTS), sizeof(int));
+    m->zval = calloc((size_t)natm, sizeof(int));
+    m->ecp = calloc((size_t)natm, sizeof(*m->ecp));
 
     int total_z = 0;
     for (int a = 0; a < natm; a++) {
         if (job->z[a] <= 0) return -1;
         m->z[a] = job->z[a];
-        total_z += job->z[a];
+        const gdft_elem *eb = find_elem(job, m->z[a]);
+        if (!eb) return -1;
+        m->ecp[a] = eb->ecp;
+        m->necp += eb->ecp != NULL;
+        m->zval[a] = m->z[a] - (eb->ecp ? eb->ecp->ncore : 0);
+        if (m->zval[a] < 0) return -1;
+        total_z += m->zval[a];
     }
     for (int i = 0; i < 3 * natm; i++) {
         m->xyz_d[i] = job->xyz[i];
@@ -43,7 +52,6 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     int nbas = 0, nprim_tot = 0, ncoeff_tot = 0, nao = 0;
     for (int a = 0; a < natm; a++) {
         const gdft_elem *eb = find_elem(job, m->z[a]);
-        if (!eb) return -1;
         for (int s = 0; s < eb->nshell; s++)
             if (eb->shs[s].l > XC_LMAX) return -1;
         nbas += eb->nshell;
@@ -61,7 +69,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->env = calloc((size_t)env_cap, sizeof(double));
     int off = PTR_ENV_START;
     for (int a = 0; a < natm; a++) {
-        m->atm[a * ATM_SLOTS + CHARGE_OF] = m->z[a];
+        m->atm[a * ATM_SLOTS + CHARGE_OF] = m->zval[a];
         m->atm[a * ATM_SLOTS + PTR_COORD] = off;
         m->env[off++] = m->xyz_d[3 * a + 0];
         m->env[off++] = m->xyz_d[3 * a + 1];

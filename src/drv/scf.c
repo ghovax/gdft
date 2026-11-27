@@ -128,6 +128,12 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_int_mat(ci->kin,  0, wkin, T_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     gdft_int_mat(ci->nuc,  0, wnuc, V_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     for (int64_t i = 0; i < nn; i++) H_d[i] = T_d[i] + V_d[i];
+    if (m.necp) {
+        float *core = calloc((size_t)nn, sizeof(float));
+        status = !core || gdft_ecp_add(&m, &bl, nthreads, core);
+        for (int64_t i = 0; !status && i < nn; i++) H_d[i] += (double)core[i];
+        free(core);
+    }
 
     double enuc = 0.0;
     for (int a = 0; a < m.natm; a++) {
@@ -135,7 +141,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             double dx = m.xyz_d[3 * a + 0] - m.xyz_d[3 * b + 0];
             double dy = m.xyz_d[3 * a + 1] - m.xyz_d[3 * b + 1];
             double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
-            enuc += (double)(m.z[a] * m.z[b]) / sqrt(dx * dx + dy * dy + dz * dz);
+            enuc += (double)(m.zval[a] * m.zval[b]) / sqrt(dx * dx + dy * dy + dz * dz);
         }
     }
 

@@ -20,7 +20,7 @@ int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gd
         const int *b = m->bas + s * BAS_SLOTS;
         nshell += b[NCTR_OF], nprim += b[NCTR_OF] * b[NPRIM_OF];
     }
-    if (FIT(ck->z, natm) || FIT(ck->xyz, 3 * natm) || FIT(ck->mo, n * nmo) || FIT(ck->eps, nmo) ||
+    if (FIT(ck->z, natm) || FIT(ck->ncore, natm) || FIT(ck->xyz, 3 * natm) || FIT(ck->mo, n * nmo) || FIT(ck->eps, nmo) ||
         FIT(ck->dens, n * n) || FIT(ck->sh_atom, nshell) || FIT(ck->sh_l, nshell) || FIT(ck->sh_nprim, nshell) ||
         FIT(ck->expn, nprim) || FIT(ck->coeffs, nprim))
         return -1;
@@ -29,7 +29,7 @@ int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gd
     ck->natm = natm, ck->charge = job->charge, ck->mult = 1, ck->energy = energy;
     ck->nao = (int32_t)n, ck->nmo = (int32_t)nmo, ck->nshell = nshell, ck->nprim = nprim;
     snprintf(ck->basis, sizeof(ck->basis), "%s", job->basis);
-    for (int a = 0; a < natm; a++) ck->z[a] = job->z[a];
+    for (int a = 0; a < natm; a++) ck->z[a] = job->z[a], ck->ncore[a] = job->z[a] - m->zval[a];
     memcpy(ck->xyz, job->xyz, (size_t)(3 * natm) * sizeof(double));
     memcpy(ck->mo, w->C_f, (size_t)(n * nmo) * sizeof(float));
     for (int64_t k = 0; k < nmo; k++) ck->eps[k] = (float)w->eps[k];

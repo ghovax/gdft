@@ -51,7 +51,7 @@ int gdft_xc_dens(const void * basis, const void * grid, const void * blas, int64
 /**
  * @brief Evaluate a given list of active GTO shells and derivatives on a grid-point block.
  * @param[in] b Pointer to the `Basis` descriptor.
- * @param[in] points Grid point coordinates in bohr, shape `(npoint, 3)`.
+ * @param[in] points Grid point coordinates in bohr, shape `(3, npoint)`.
  * @param[in] npoint Number of grid points.
  * @param[in] width Preferred point batch width.
  * @param[in] order Maximum Cartesian derivative order.

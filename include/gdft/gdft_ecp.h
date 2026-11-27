@@ -29,7 +29,7 @@ void gdft_ecp_harm(int64_t ang_mom, const float * dirs, int64_t count, const flo
  * @param[in] dirs Unit angular quadrature directions @f$ \hat{\mathbf{u}}_g @f$, shape `(nang, 3)` row-major.
  * @param[in] nsh Number of active radial shells.
  * @param[in] nang Number of angular points per radial shell.
- * @param[out] output Quadrature point coordinates in bohr, shape `(nsh * nang, 3)` row-major.
+ * @param[out] output Quadrature point coordinates in bohr, shape `(3, nsh * nang)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
 void gdft_ecp_pts(const float * ctr, const float * radii, const float * dirs, int64_t nsh, int64_t nang, float * output, int64_t nthreads);

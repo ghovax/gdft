@@ -50,11 +50,20 @@ typedef struct {
     const double *expn, *coeffs; /* libcint env data (double) */
 } gdft_sh;
 
+/* semilocal effective core potential: term k adds coeff r^(power - 2) exp(-expn r^2) to channel ang, the local one
+ * when ang is lmax and the projector onto that angular momentum below it */
+typedef struct {
+    int ncore, lmax, nterm;
+    const int64_t *ang, *power;
+    const float *expn, *coeff;
+} gdft_ecp;
+
 typedef struct {
     int z;
     const char *basis;
     int nshell;
     const gdft_sh *shs;
+    const gdft_ecp *ecp; /* potential replacing core electrons; null for all electrons */
 } gdft_elem;
 
 /* functional component kinds: libxc by rung, the built-in kernels, and a caller callback */

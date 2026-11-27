@@ -83,6 +83,26 @@ static void malformed_blocks_fail(void) {
     }
 }
 
+static void potential_blocks_parse(void) {
+    const char *cur = "Br 0\nBR-ECP 1 28\nlocal\n 2\n1 5.0 -28.0\n2 2.5D+00 -3.0\ns-local\n1\n0 54.0 3.0\n\nrest";
+    char err[256] = "";
+    gdft_gbs_eblock blk;
+    ASSERT_EQ(gdft_gbs_enext(&cur, &blk, err, sizeof(err)), 1);
+    ASSERT_TRUE(blk.nctr == 1 && blk.ctr[0] == 35 && blk.ecp.ncore == 28 && blk.ecp.lmax == 1 && blk.ecp.nterm == 3);
+    ASSERT_TRUE(blk.ecp.ang[0] == 1 && blk.ecp.ang[2] == 0 && blk.ecp.power[1] == 2 && blk.ecp.power[2] == 0);
+    ASSERT_NEAR(blk.ecp.expn[1], 2.5f, 1e-6);
+    ASSERT_NEAR(blk.ecp.coeff[0], -28.0f, 1e-6);
+    gdft_gbs_efree(&blk);
+    ASSERT_EQ(gdft_gbs_enext(&cur, &blk, err, sizeof(err)), 0);
+    ASSERT_TRUE(!strcmp(cur, "rest"));
+    static const char *const BAD[] = {"Br 0\nX 1\n", "Br 0\nX 1 28\nl\n2\n1 5.0 1.0\n", "Br 0\nSDD\n",
+                                      "Br 0\nX 0 28\nl\n1\n1 -5.0 1.0\n"};
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
+        cur = BAD[i];
+        ASSERT_EQ(gdft_gbs_enext(&cur, &blk, err, sizeof(err)), -1);
+    }
+}
+
 int main(void) {
     const int nbench = (int)(sizeof(BENCH_BASES) / sizeof(BENCH_BASES[0]));
     files_match_tables("sto-3g.gbs", "sto3g", BENCH_BASES, nbench);
@@ -92,5 +112,6 @@ int main(void) {
                        (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])));
     input_blocks_parse();
     malformed_blocks_fail();
+    potential_blocks_parse();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
