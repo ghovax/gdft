@@ -209,7 +209,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
         return gjf_fail(rd, "one job type and one excited-state method per step");
     job->func = r.method >= 0 ? METHODS[r.method].func : GJF_HF;
     if (r.cis) {
-        if (r.method >= 0 || r.td || r.tda) return gjf_fail(rd, "CIS takes no other method or excited-state keyword");
+        if ((r.method >= 0 && METHODS[r.method].func != GJF_HF) || r.td || r.tda) return gjf_fail(rd, "CIS takes no other method or excited-state keyword");
         job->func = GJF_HF;
     }
     job->basis = BASES[r.basis >= 0 ? r.basis : 0].basis;

@@ -32,6 +32,8 @@ static void cartesian_input_parses(void) {
 }
 
 static void route_options_parse(void) {
+    ASSERT_EQ(parse_text("# hf cis sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# b3lyp cis sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# hf 6-31g(d,p) 5d\n td = (nstates=4,\n singlets)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.work, GJF_TD);
     ASSERT_EQ(job.nstates, 4);
