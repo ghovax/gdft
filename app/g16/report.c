@@ -138,16 +138,16 @@ int g16_nbas(const gjf_job *in, const gdft_job *job) {
 
 /* basis function counts, with the symmetry adapted ones of every irrep */
 static void print_basis(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job) {
-    enum { SHELLS = 64 * GJF_MAXATM };
-    int *at = malloc(3 * SHELLS * sizeof(int));
+    enum { SHS = 64 * GJF_MAXATM };
+    int *at = malloc(3 * SHS * sizeof(int));
     float std[3 * GJF_MAXATM];
     if (!at) return;
-    int *l = at + SHELLS, *nctr = l + SHELLS, nsh = 0, nbas = 0, nprim = 0, ncart = 0;
+    int *l = at + SHS, *nctr = l + SHS, nsh = 0, nbas = 0, nprim = 0, ncart = 0;
     for (int a = 0; a < in->natm; a++) {
         for (int e = 0; e < job->nelem; e++) {
             const gdft_elem *el = &job->elems[e];
             if (el->z != in->z[a] || strcmp(el->basis, job->basis)) continue;
-            for (int s = 0; s < el->nshell && nsh < SHELLS; s++, nsh++) {
+            for (int s = 0; s < el->nshell && nsh < SHS; s++, nsh++) {
                 const gdft_sh *sh = &el->shs[s];
                 const int cart = (sh->l + 1) * (sh->l + 2) / 2;
                 at[nsh] = a, l[nsh] = sh->l, nctr[nsh] = sh->nctr;

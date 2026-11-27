@@ -230,7 +230,7 @@ static int count_on(const mol_t *m, const float *dir, int plane) {
 }
 
 /* name and principal direction of the group; returns the index of the principal axis or -1 */
-static int name_group(const mol_t *m, const elems_t *e, char *name) {
+static int name_grp(const mol_t *m, const elems_t *e, char *name) {
     int n = 1, nhigh = 0, principal = -1, most = -1;
     for (int k = 0; k < e->nax; k++) {
         if (e->order[k] > n) n = e->order[k];
@@ -561,7 +561,7 @@ static void frame_part(const mol_t *m, char *done, const float *dir, int kind, c
     snprintf(out + at, cap - at, "%s%s(%s)", at && out[at - 1] != '[' ? "," : "", label, text);
 }
 
-static void frame_group(const mol_t *m, const elems_t *e, int principal, gdft_pg *pg) {
+static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *pg) {
     char *done = calloc((size_t)m->natm, 1), *take = calloc((size_t)m->natm, 1), label[32];
     if (!done || !take) {
         free(done), free(take);
@@ -652,7 +652,7 @@ int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, 
             status = find_ops(m, bl);
             if (!status) {
                 classify(m, e);
-                principal = name_group(m, e, pg->name);
+                principal = name_grp(m, e, pg->name);
                 pg->nop = m->nops;
             }
         }
@@ -674,7 +674,7 @@ int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, 
                 }
             }
             pg->dof = natm == 1 ? 0 : sym_dof(m);
-            frame_group(m, e, principal, pg);
+            frame_grp(m, e, principal, pg);
         }
     }
     free(m), free(e), free(own), free(nums);
