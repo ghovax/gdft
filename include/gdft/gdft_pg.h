@@ -35,6 +35,9 @@ int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, f
 /* rotational constants in GHz, ascending moments of inertia, for the most abundant isotopes; 0 for a vanishing moment */
 int gdft_pg_rotc(int natm, const int *z, const float *xyz, const gdft_blas *bl, float *ghz);
 
+/* symbol of atomic number z up to xenon, "" outside the table */
+const char *gdft_pg_symbol(int z);
+
 /* mass of the most abundant isotope in daltons, 0 for an unknown element */
 float gdft_pg_mass(int z);
 

@@ -24,6 +24,7 @@
 | `pcm.c` | PCM cavity switching, single/double-layer operators, linear solve, nuclear forces and Hessians |
 | `nddo.c` | NDDO/PM7 semiempirical integrals, multipoles, Fock assembly, DIIS, SCF, gradients, stability |
 | `analysis/{props,vib,stab}.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
+| `gbs.c` | Reader of Gaussian general basis input; the shipped sets live in `basis/` |
 | `trc/` | Opt-in span and counter tracer with Perfetto JSON export |
 | `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint |
 | `excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |

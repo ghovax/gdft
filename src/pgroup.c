@@ -23,6 +23,14 @@ static const float PG_MASS[] = {
 };
 enum { PG_NMASS = sizeof(PG_MASS) / sizeof(PG_MASS[0]) };
 
+static const char *const ELEMENT[] = {
+    "X",  "H",  "He", "Li", "Be", "B",  "C",  "N",  "O",  "F",  "Ne", "Na", "Mg", "Al", "Si", "P",  "S",  "Cl", "Ar",
+    "K",  "Ca", "Sc", "Ti", "V",  "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb",
+    "Sr", "Y",  "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I",  "Xe",
+};
+
+const char *gdft_pg_symbol(int z) { return z > 0 && z < (int)(sizeof(ELEMENT) / sizeof(ELEMENT[0])) ? ELEMENT[z] : ""; }
+
 float gdft_pg_mass(int z) { return z > 0 && z < PG_NMASS ? PG_MASS[z] : 0.0f; }
 
 int gdft_pg_rotc(int natm, const int *z, const float *xyz, const gdft_blas *bl, float *ghz) {
@@ -494,11 +502,6 @@ static int sym_dof(const mol_t *m) {
     return (int)lroundf(sum / (float)m->nops);
 }
 
-static const char *const ELEMENT[] = {
-    "X",  "H",  "He", "Li", "Be", "B",  "C",  "N",  "O",  "F",  "Ne", "Na", "Mg", "Al", "Si", "P",  "S",  "Cl", "Ar",
-    "K",  "Ca", "Sc", "Ti", "V",  "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb",
-    "Sr", "Y",  "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I",  "Xe",
-};
 
 /* "C2H6" of the atoms marked in take */
 static void formula(const mol_t *m, const char *take, char *out, size_t cap) {

@@ -12,6 +12,7 @@
 #include "gdft/gdft_becke.h"
 #include "gdft/gdft_contract.h"
 #include "gdft/gdft_fit.h"
+#include "gdft/gdft_gbs.h"
 #include "gdft/gdft_dfhess.h"
 #include "gdft/gdft_ecp.h"
 #include "gdft/gdft_fmm.h"
