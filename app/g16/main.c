@@ -72,34 +72,48 @@ static int run_steps(FILE *out, const char *text, const char *scratch, const cha
     return status;
 }
 
-static int usage(void) {
-    fprintf(stderr, "usage: g16 [--trace=file.json] input.gjf [output.log]\n"
-                    "       g16 [--trace=file.json] < input.gjf > output.log\n");
+static const char *const USAGE = "usage: g16 [options] input.gjf [output.log]\n"
+                                 "       g16 [options] < input.gjf > output.log\n"
+                                 "options:\n"
+                                 "  --trace=file, --trace file  write a Chrome trace-event JSON of the run\n"
+                                 "  -h, --help                  print this text\n"
+                                 "  --                          end of options\n";
+
+static int usage_error(const char *what, const char *arg) {
+    fprintf(stderr, "g16: %s%s%s\n%s", what, arg ? " " : "", arg ? arg : "", USAGE);
     return 2;
 }
 
-/* takes "--trace=file" or "--trace file" out of the arguments; -1 when the file is missing */
-static int take_trace(int *argc, char **argv, const char **path) {
-    int kept = 1;
+/* removes the options from argv; returns -1 to go on, otherwise the exit status */
+static int take_options(int *argc, char **argv, const char **trace) {
+    int kept = 1, done = 0;
     for (int i = 1; i < *argc; i++) {
-        if (!strncmp(argv[i], "--trace=", 8)) {
-            *path = argv[i] + 8;
-        } else if (!strcmp(argv[i], "--trace")) {
-            if (++i >= *argc) return -1;
-            *path = argv[i];
-        } else {
+        const char *arg = argv[i];
+        if (done || arg[0] != '-' || !arg[1]) {
             argv[kept++] = argv[i];
-            continue;
+        } else if (!strcmp(arg, "--")) {
+            done = 1;
+        } else if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
+            fputs(USAGE, stdout);
+            return 0;
+        } else if (!strncmp(arg, "--trace=", 8) || !strcmp(arg, "--trace")) {
+            *trace = arg[7] ? arg + 8 : i + 1 < *argc ? argv[++i] : "";
+            if (!**trace) return usage_error("missing file name for option", "--trace");
+        } else {
+            return usage_error("unknown option", arg);
         }
-        if (!**path) return -1;
     }
     *argc = kept;
-    return 0;
+    return -1;
 }
 
 int main(int argc, char **argv) {
     const char *trace = NULL;
-    if (take_trace(&argc, argv, &trace) || argc > 3 || (argc > 1 && argv[1][0] == '-')) return usage();
+    const int done = take_options(&argc, argv, &trace);
+    if (done >= 0) return done;
+    if (argc > 3) return usage_error("too many arguments, from", argv[3]);
+    /* a lone "-" stands for standard input */
+    if (argc == 2 && !strcmp(argv[1], "-")) argc = 1;
     FILE *in = stdin, *out = stdout;
     char ipath[G16_PATH] = "", opath[G16_PATH] = "", scratch[G16_PATH];
     if (argc > 1 && !(in = open_input(argv[1], ipath, sizeof(ipath)))) {
@@ -119,7 +133,7 @@ int main(int argc, char **argv) {
             log_name(ipath, opath, sizeof(opath));
         if (trace && (!strcmp(trace, ipath) || !strcmp(trace, opath))) {
             free(text);
-            return usage();
+            return usage_error("the trace would overwrite the input or the log:", trace);
         }
         if (!strcmp(opath, ipath) || !(out = fopen(opath, "w"))) {
             fprintf(stderr, "g16: cannot write output file %s\n", opath);

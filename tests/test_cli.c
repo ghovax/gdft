@@ -71,11 +71,42 @@ static void trace_write_failure_fails(void) {
     ASSERT_TRUE(strstr(plain, "trace") != NULL);
     read_text("a.log", traced, sizeof(traced));
     ASSERT_TRUE(strstr(traced, "Normal termination") != NULL);
-    /* a trace over the input, a missing value and unknown options are usage errors */
-    ASSERT_EQ(run_g16("--trace=a.gjf a.gjf a.log 2> e.txt"), 2);
-    ASSERT_EQ(run_g16("--trace 2> e.txt"), 2);
-    ASSERT_EQ(run_g16("--trace= a.gjf 2> e.txt"), 2);
-    ASSERT_EQ(run_g16("--help 2> e.txt"), 2);
+}
+
+/* the message of a rejected command line names its fault */
+static void bad_options_fail(void) {
+    static const char *const CASES[][2] = {{"--trace=a.gjf a.gjf a.log", "overwrite"},
+                                           {"--trace", "missing"},
+                                           {"--trace= a.gjf", "missing"},
+                                           {"--bogus a.gjf", "unknown option --bogus"},
+                                           {"-x", "unknown option -x"},
+                                           {"a.gjf a.log extra", "too many"}};
+    for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        char args[256];
+        snprintf(args, sizeof(args), "%s > o.txt 2> e.txt", CASES[i][0]);
+        ASSERT_EQ(run_g16(args), 2);
+        read_text("e.txt", plain, sizeof(plain));
+        ASSERT_TRUE(strstr(plain, CASES[i][1]) != NULL);
+        ASSERT_EQ(read_text("o.txt", plain, sizeof(plain)), 0);
+    }
+    ASSERT_EQ(run_g16("-h > o.txt"), 0);
+    ASSERT_TRUE(read_text("o.txt", plain, sizeof(plain)) && strstr(plain, "usage:") == plain);
+    ASSERT_EQ(run_g16("--help a.gjf > o.txt"), 0);
+}
+
+static void option_places_parse(void) {
+    remove("t.json"), remove("a.log");
+    ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
+    ASSERT_TRUE(access("t.json", F_OK) == 0 && access("a.log", F_OK) == 0);
+    remove("t.json");
+    ASSERT_EQ(run_g16("a.gjf --trace=t.json"), 0);
+    ASSERT_TRUE(access("t.json", F_OK) == 0);
+    /* after "--" an input may start with a dash */
+    write_text("-d.gjf", STEP);
+    ASSERT_EQ(run_g16("-- -d.gjf 2> e.txt"), 0);
+    ASSERT_TRUE(access("-d.log", F_OK) == 0);
+    ASSERT_EQ(run_g16("-d.gjf 2> e.txt"), 2);
+    ASSERT_EQ(run_g16("- < a.gjf > s.log"), 0);
 }
 
 int main(int argc, char **argv) {
@@ -85,8 +116,10 @@ int main(int argc, char **argv) {
     trace_covers_link_steps();
     trace_survives_error_termination();
     trace_write_failure_fails();
+    bad_options_fail();
+    option_places_parse();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
-                                        "b.gjf", "b.log", "v.json",    "e.txt"};
+                                        "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
     /* a failed run keeps its scratch checkpoint */
     if (system("rm -f Gau-*.chk") || chdir("/")) return EXIT_FAILURE;
