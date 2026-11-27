@@ -5,6 +5,7 @@
 #include <string.h>
 #include "gdft_common.h"
 #include "gdft_parallel.h"
+#include "gdft_vmath.h"
 
 /* Flattened basis, compiled evaluation plan, and the point-block evaluators of the basis library. */
 
@@ -110,7 +111,10 @@ static void basis_eval_blk(const gdft_basis *b, const float *xyz, int64_t np, in
                 const float alpha = b->exps[b->prim0[s] + i];
                 if (alpha * nearest > b->exp_cut) continue;
                 float e[BASIS_CHUNK] __attribute__((aligned(64)));
-                SIMD for (int64_t p = 0; p < np; p++) e[p] = expf(-alpha * r2[p]);
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const float arg = -alpha * r2[p];
+                    e[p] = arg < -87.0f ? 0.0f : gdft_exp_f(arg);
+                }
                 for (int64_t c = 0; c < ncontraction; c++) {
                     float fac = b->coeffs[b->c0[s] + c * nprim + i];
                     for (int q = 0; q <= order; q++) {

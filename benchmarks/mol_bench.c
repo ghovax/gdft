@@ -359,7 +359,7 @@ static void free_grid(MolGrid *g) {
     free(g->blks); free(g->act); free(g->fns); free(g->starts); free(g->offs);
 }
 
-static void build_grid(const MolSystem *m, int nthreads, MolGrid *g) {
+static void build_grid(const MolSystem *m, int cache_ord, int nthreads, MolGrid *g) {
     memset(g, 0, sizeof(*g));
     int64_t max_pts = 0;
     for (int a = 0; a < m->natm; a++) max_pts += (m->z[a] == 1 ? 50 : 75) * LEB_N;
@@ -369,8 +369,15 @@ static void build_grid(const MolSystem *m, int nthreads, MolGrid *g) {
     int64_t *raw_own = malloc((size_t)max_pts * sizeof(int64_t));
     int64_t np_raw = 0;
     const double ln2 = log(2.0);
+    /* Exact 26-point Lebedev (L=7) weights for core/far-tail radial pruning (reuses LEB_PTS[0..25]). */
+    static const float LEB26_W[3] = {
+        (float)(4.0 * M_PI / 21.0),
+        (float)(4.0 * M_PI * 4.0 / 105.0),
+        (float)(4.0 * M_PI * 9.0 / 280.0)
+    };
     for (int a = 0; a < m->natm; a++) {
         int nrad = (m->z[a] == 1) ? 50 : 75;
+        double ra = (double)bragg_slater_bohr(m->z[a]);
         double step = M_PI / (double)(nrad + 1);
         for (int ir = 1; ir <= nrad; ir++) {
             double ang = step * (double)ir;
@@ -380,14 +387,18 @@ static void build_grid(const MolSystem *m, int nthreads, MolGrid *g) {
             double dr = step * sin(ang) * pow(1.0 + node, 0.6) / ln2 *
                         (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
             double wr = r * r * dr;
-            for (int il = 0; il < LEB_N; il++) {
+            int use_small = (r < 0.25 * ra || r > 6.0 * ra);
+            int nang = use_small ? 26 : LEB_N;
+            for (int il = 0; il < nang; il++) {
                 float x = m->coords_f[3 * a + 0] + (float)r * LEB_PTS[il][0];
                 float y = m->coords_f[3 * a + 1] + (float)r * LEB_PTS[il][1];
                 float z = m->coords_f[3 * a + 2] + (float)r * LEB_PTS[il][2];
+                float aw = use_small ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
+                                     : LEB_PTS[il][3];
                 raw_pts[3 * np_raw + 0] = x;
                 raw_pts[3 * np_raw + 1] = y;
                 raw_pts[3 * np_raw + 2] = z;
-                raw_wts[np_raw] = (float)(wr * (double)LEB_PTS[il][3]);
+                raw_wts[np_raw] = (float)(wr * (double)aw);
                 raw_own[np_raw] = a;
                 np_raw++;
             }
@@ -474,7 +485,7 @@ static void build_grid(const MolSystem *m, int nthreads, MolGrid *g) {
     g->offs = malloc((size_t)g->nblocks * sizeof(int64_t));
     for (int64_t b = 0; b < g->nblocks; b++) g->starts[b] = b * m->nao;
     int64_t *tmp_fns = malloc((size_t)(g->nblocks * m->nao) * sizeof(int64_t));
-    g->xc_grid = (XcGrid){g->nblocks, g->blks, g->points, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, 1};
+    g->xc_grid = (XcGrid){g->nblocks, g->blks, g->points, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord};
     gdft_xc_select(&m->xc_basis, &g->xc_grid, nthreads, 1e-10f, tmp_fns, g->act);
 
     int64_t tot_fns = 0;
@@ -487,7 +498,7 @@ static void build_grid(const MolSystem *m, int nthreads, MolGrid *g) {
         cur += g->act[b];
         int64_t np_b = g->blks[b + 1] - g->blks[b];
         g->offs[b] = cache_elems;
-        cache_elems += 4 * g->act[b] * np_b;
+        cache_elems += (cache_ord ? 4 : 1) * g->act[b] * np_b;
     }
     free(tmp_fns);
     g->xc_grid.fns = g->fns;
@@ -501,6 +512,7 @@ typedef struct {
     int level; /* 0=LDA, 1=GGA */
     double hyb_x;
     int cnt;
+    int n_libxc;
     xc_func_type funcs[2];
     int64_t kinds[2];
     float wts[2];
@@ -514,36 +526,37 @@ static void init_func(FuncId fid, FuncSetup *fs) {
     if (fid == FUNC_HF) { fs->is_dft = 0; fs->hyb_x = 1.0; return; }
     fs->is_dft = 1;
     if (fid == FUNC_SVWN) {
-        fs->level = 0; fs->hyb_x = 0.0; fs->cnt = 2;
+        fs->level = 0; fs->hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
         xc_func_init(&fs->funcs[0], 1, XC_UNPOLARIZED); /* XC_LDA_X */
         xc_func_init(&fs->funcs[1], 7, XC_UNPOLARIZED); /* XC_LDA_C_VWN */
         fs->kinds[0] = fs->kinds[1] = 1; /* XC_LDA */
+        fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_lda_exc_vxc;
     } else if (fid == FUNC_PBE) {
-        fs->level = 1; fs->hyb_x = 0.0; fs->cnt = 2;
-        xc_func_init(&fs->funcs[0], 101, XC_UNPOLARIZED); /* XC_GGA_X_PBE */
-        xc_func_init(&fs->funcs[1], 130, XC_UNPOLARIZED); /* XC_GGA_C_PBE */
-        fs->kinds[0] = fs->kinds[1] = 2; /* XC_GGA */
-        fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
+        fs->level = 1; fs->hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 0;
+        fs->kinds[0] = 6; /* XC_PBE_X (built-in SIMD) */
+        fs->kinds[1] = 7; /* XC_PBE_C (built-in SIMD) */
+        fs->wts[0] = fs->wts[1] = 1.0f;
     } else if (fid == FUNC_B3LYP) {
-        fs->level = 1; fs->cnt = 1;
+        fs->level = 1; fs->cnt = 1; fs->n_libxc = 1;
         xc_func_init(&fs->funcs[0], 402, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_B3LYP */
         fs->hyb_x = xc_hyb_exx_coef(&fs->funcs[0]);
         fs->kinds[0] = 2;
+        fs->wts[0] = 1.0f;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else { /* FUNC_PBE0 */
-        fs->level = 1; fs->cnt = 1;
-        xc_func_init(&fs->funcs[0], 406, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_PBEH */
-        fs->hyb_x = xc_hyb_exx_coef(&fs->funcs[0]);
-        fs->kinds[0] = 2;
-        fs->fns[0] = (void *)xc_gga_exc_vxc;
+        fs->level = 1; fs->hyb_x = 0.25; fs->cnt = 2; fs->n_libxc = 0;
+        fs->kinds[0] = 6; /* 0.75 * XC_PBE_X */
+        fs->kinds[1] = 7; /* 1.00 * XC_PBE_C */
+        fs->wts[0] = 0.75f;
+        fs->wts[1] = 1.0f;
     }
-    for (int i = 0; i < fs->cnt; i++) { fs->wts[i] = 1.0f; fs->handles[i] = &fs->funcs[i]; }
+    for (int i = 0; i < fs->n_libxc; i++) fs->handles[i] = &fs->funcs[i];
     fs->xc_funcs = (XcFuncs){fs->cnt, fs->kinds, fs->wts, fs->handles, fs->fns};
 }
 
 static void free_func(FuncSetup *fs) {
-    for (int i = 0; i < fs->cnt; i++) xc_func_end(&fs->funcs[i]);
+    for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->funcs[i]);
 }
 
 typedef struct {
@@ -556,9 +569,9 @@ typedef struct {
 } CaseResult;
 
 /* Superposition of Atomic Densities (SAD) initial guess via 1-atom RHF per unique element. */
-static void sad_guess(const MolSystem *m, const Blas *bl, float *D_f) {
+static void sad_guess(const MolSystem *m, const Blas *bl, double *D_d) {
     int64_t n = m->nao;
-    memset(D_f, 0, (size_t)(n * n) * sizeof(float));
+    memset(D_d, 0, (size_t)(n * n) * sizeof(double));
     int done_z[128] = {0};
     double *atom_d[128] = {0};
     int64_t atom_n[128] = {0};
@@ -664,7 +677,7 @@ static void sad_guess(const MolSystem *m, const Blas *bl, float *D_f) {
             int64_t ao0 = m->ao_offs[sh0], na = atom_n[z];
             for (int64_t u = 0; u < na; u++)
                 for (int64_t v = 0; v < na; v++)
-                    D_f[(ao0 + u) * n + (ao0 + v)] = (float)atom_d[z][u * na + v];
+                    D_d[(ao0 + u) * n + (ao0 + v)] = atom_d[z][u * na + v];
         }
     }
     for (int z = 0; z < 128; z++) free(atom_d[z]);
@@ -681,7 +694,10 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     init_func(c->func, &fs);
 
     MolGrid grid;
-    if (fs.is_dft) build_grid(&m, nthreads, &grid);
+    if (fs.is_dft) {
+        int cache_ord = (fs.level > 0 || c->work == WK_FORCE) ? 1 : 0;
+        build_grid(&m, cache_ord, nthreads, &grid);
+    }
 
     int64_t n = m.nao, nn = n * n;
     int64_t w1 = gdft_query_work((int64_t)int1e_ovlp_sph, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
@@ -730,19 +746,15 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     float *H_f = malloc((size_t)nn * sizeof(float));
     float *C_f = calloc((size_t)(n * nmo), sizeof(float));
     float *D_f = calloc((size_t)nn, sizeof(float));
-    float *F_f = calloc((size_t)nn, sizeof(float));
     float *vxc_f = calloc((size_t)nn, sizeof(float));
     for (int64_t i = 0; i < nn; i++) { S_f[i] = (float)S_d[i]; H_f[i] = (float)H_d[i]; }
     for (int64_t i = 0; i < n * nmo; i++) X_f[i] = (float)X_d[i];
 
     int64_t *occ_idx = malloc((size_t)m.nocc * sizeof(int64_t));
-    float *occ_wt = malloc((size_t)m.nocc * sizeof(float));
-    float *fac_f = malloc((size_t)(n * m.nocc) * sizeof(float));
+    double *occ_wt_d = malloc((size_t)m.nocc * sizeof(double));
+    double *fac_d = malloc((size_t)(n * m.nocc) * sizeof(double));
     float *C_occ = malloc((size_t)(n * m.nocc) * sizeof(float));
-    for (int64_t i = 0; i < m.nocc; i++) { occ_idx[i] = i; occ_wt[i] = sqrtf(2.0f); }
-
-    /* SAD initial guess */
-    sad_guess(&m, &bl, D_f);
+    for (int64_t i = 0; i < m.nocc; i++) { occ_idx[i] = i; occ_wt_d[i] = sqrt(2.0); }
 
     double *D_d = calloc((size_t)nn, sizeof(double));
     double *D_prev_d = calloc((size_t)nn, sizeof(double));
@@ -751,19 +763,21 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     double *jk_d = calloc((size_t)(2 * nn), sizeof(double));
     double *jk_prev_d = calloc((size_t)(2 * nn), sizeof(double));
 
+    /* SAD initial guess */
+    sad_guess(&m, &bl, D_d);
+
     enum { DIIS_MAX = 8 };
-    float *diis_f[DIIS_MAX], *diis_e[DIIS_MAX];
+    double *diis_f[DIIS_MAX], *diis_e[DIIS_MAX];
     for (int i = 0; i < DIIS_MAX; i++) {
-        diis_f[i] = malloc((size_t)nn * sizeof(float));
-        diis_e[i] = malloc((size_t)nn * sizeof(float));
+        diis_f[i] = malloc((size_t)nn * sizeof(double));
+        diis_e[i] = malloc((size_t)nn * sizeof(double));
     }
-    float *err_f = calloc((size_t)nn, sizeof(float));
+    double *err_d = calloc((size_t)nn, sizeof(double));
     int diis_cnt = 0;
 
     double e_prev = 0.0, e_tot = 0.0;
     int max_it = 60, it = 0;
     for (it = 0; it < max_it; it++) {
-        for (int64_t i = 0; i < nn; i++) D_d[i] = (double)D_f[i];
         int use_inc = (it > 0 && (it % 25) != 0);
         if (use_inc) {
             for (int64_t i = 0; i < nn; i++) dD_d[i] = D_d[i] - D_prev_d[i];
@@ -782,9 +796,10 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
         double exc_val = 0.0;
         if (fs.is_dft) {
+            for (int64_t i = 0; i < nn; i++) D_f[i] = (float)D_d[i];
             for (int64_t r = 0; r < n; r++)
                 for (int64_t col = 0; col < m.nocc; col++)
-                    C_occ[r * m.nocc + col] = sqrtf(2.0f) * C_f[r * nmo + col];
+                    C_occ[r * m.nocc + col] = (float)(sqrt(2.0) * C_d[r * nmo + col]);
             const float *occ_ptrs[1] = {C_occ};
             int64_t nocc64[1] = {m.nocc};
             float tot[2] = {0, 0};
@@ -798,41 +813,44 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
         double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0;
         for (int64_t i = 0; i < nn; i++) {
             double jv = jk_d[i], kv = jk_d[nn + i];
-            F_f[i] = H_f[i] + (float)(jv - 0.5 * fs.hyb_x * kv) + vxc_f[i];
+            F_d[i] = H_d[i] + jv - 0.5 * fs.hyb_x * kv + (double)vxc_f[i];
             tr_h += D_d[i] * H_d[i];
             tr_j += D_d[i] * jv;
             tr_k += D_d[i] * kv;
         }
         e_tot = tr_h + 0.5 * tr_j - 0.25 * fs.hyb_x * tr_k + exc_val + enuc;
 
-        gdft_scf_grad_f(&bl, 1, n, nmo, F_f, D_f, S_f, X_f, err_f);
-        float max_err = gdft_scf_max_f(nn, err_f);
-        double e_tol = 1e-5 * (fabs(e_tot) > 250.0 ? fabs(e_tot) / 250.0 : 1.0);
-        if (it >= 2 && fabs(e_tot - e_prev) < e_tol && max_err < 4e-4f) { it++; break; }
+        gdft_scf_grad_d(&bl, 1, n, nmo, F_d, D_d, S_d, X_d, err_d);
+        double max_err = 0.0;
+        for (int64_t i = 0; i < nmo * nmo; i++) {
+            double v = fabs(err_d[i]);
+            if (v > max_err) max_err = v;
+        }
+        double e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
+        if (it >= 2 && fabs(e_tot - e_prev) < e_tol && max_err < 2e-4) { it++; break; }
         e_prev = e_tot;
 
         int slot = diis_cnt < DIIS_MAX ? diis_cnt++ : DIIS_MAX - 1;
         if (diis_cnt == DIIS_MAX && slot == DIIS_MAX - 1 && it >= DIIS_MAX) {
-            float *tf = diis_f[0], *te = diis_e[0];
+            double *tf = diis_f[0], *te = diis_e[0];
             for (int s = 0; s < DIIS_MAX - 1; s++) { diis_f[s] = diis_f[s + 1]; diis_e[s] = diis_e[s + 1]; }
             diis_f[DIIS_MAX - 1] = tf; diis_e[DIIS_MAX - 1] = te;
         }
-        memcpy(diis_f[slot], F_f, (size_t)nn * sizeof(float));
-        memcpy(diis_e[slot], err_f, (size_t)nn * sizeof(float));
-        gdft_scf_diis_f(&bl, diis_cnt, nn, nn, (const float *const *)diis_f, (const float *const *)diis_e, F_f);
+        memcpy(diis_f[slot], F_d, (size_t)nn * sizeof(double));
+        memcpy(diis_e[slot], err_d, (size_t)(nmo * nmo) * sizeof(double));
+        gdft_scf_diis_d(&bl, diis_cnt, nn, nmo * nmo, (const double *const *)diis_f, (const double *const *)diis_e, F_d);
 
-        for (int64_t i = 0; i < nn; i++) F_d[i] = (double)F_f[i];
         gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
-        for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
-        gdft_scf_dens_f(&bl, n, nmo, m.nocc, C_f, occ_idx, occ_wt, fac_f, D_f);
+        gdft_scf_dens_d(&bl, n, nmo, m.nocc, C_d, occ_idx, occ_wt_d, fac_d, D_d);
     }
+    for (int64_t i = 0; i < nn; i++) D_f[i] = (float)D_d[i];
+    for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
     res->energy = e_tot;
     res->iters = it;
     free(D_prev_d); free(dD_d); free(jk_prev_d);
 
     /* Analytic Force */
     if (c->work == WK_FORCE) {
-        for (int64_t i = 0; i < nn; i++) D_d[i] = (double)D_f[i];
         double *W_d = calloc((size_t)nn, sizeof(double));
         for (int64_t mu = 0; mu < n; mu++) {
             for (int64_t nu = 0; nu < n; nu++) {
@@ -958,42 +976,6 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
             for (int64_t col = 0; col < nvirt; col++) C_virt[r * nvirt + col] = C_f[r * nmo + m.nocc + col];
         }
 
-        /* Precompute ground density + XC kernel on grid if DFT */
-        float *ground = NULL, *kern = NULL;
-        if (fs.is_dft) {
-            int64_t np = grid.npoints;
-            ground = calloc((size_t)(5 * np), sizeof(float));
-            gdft_xc_dens(&m.xc_basis, &grid.xc_grid, &bl, 1, fs.level, D_f, nthreads, ground);
-            int64_t kcomp = fs.level ? 6 : 1; /* simplified: LDA=1, GGA=6 */
-            kern = calloc((size_t)(kcomp * np), sizeof(float));
-            double *rho_d = malloc((size_t)np * sizeof(double));
-            double *sig_d = fs.level ? malloc((size_t)np * sizeof(double)) : NULL;
-            double *v2r = calloc((size_t)np, sizeof(double));
-            double *v2rs = fs.level ? calloc((size_t)np, sizeof(double)) : NULL;
-            double *v2s = fs.level ? calloc((size_t)np, sizeof(double)) : NULL;
-            for (int64_t p = 0; p < np; p++) {
-                float rv = ground[p];
-                rho_d[p] = rv > 1e-12f ? (double)rv : 1e-12;
-                if (fs.level) {
-                    double gx = ground[np + p], gy = ground[2 * np + p], gz = ground[3 * np + p];
-                    sig_d[p] = gx * gx + gy * gy + gz * gz;
-                }
-            }
-            for (int fc = 0; fc < fs.cnt; fc++) {
-                if (fs.level == 0) {
-                    xc_lda_fxc(&fs.funcs[fc], (size_t)np, rho_d, v2r);
-                    for (int64_t p = 0; p < np; p++) kern[p] += (float)v2r[p];
-                } else {
-                    xc_gga_fxc(&fs.funcs[fc], (size_t)np, rho_d, sig_d, v2r, v2rs, v2s);
-                    for (int64_t p = 0; p < np; p++) {
-                        kern[0 * np + p] += (float)v2r[p];
-                        kern[1 * np + p] += (float)v2rs[p];
-                        kern[2 * np + p] += (float)v2s[p];
-                    }
-                }
-            }
-            free(rho_d); free(sig_d); free(v2r); free(v2rs); free(v2s);
-        }
 
         int64_t max_batch = 2 * nstates;
         double *tr_d = calloc((size_t)(max_batch * nn), sizeof(double));
@@ -1043,19 +1025,22 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
                 for (int64_t b = 0; b < nv; b++) {
                     int64_t v = done_eval + b;
                     const float *vec = basis + v * dim;
-                    float *dsts[3] = {mo_coul, mo_dir, mo_tr};
-                    const double *srcs[3] = {tr_jk + b * nn, tr_jk + (nv + 2 * b) * nn, tr_jk + (nv + 2 * b + 1) * nn};
-                    for (int k = 0; k < 3; k++) {
-                        for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)srcs[k][ii];
-                        bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
-                        bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, dsts[k], nvirt);
-                    }
+                    /* J(T_b) at tr_jk + b * nn */
+                    for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[b * nn + ii];
+                    bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
+                    bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_coul, nvirt);
+                    /* K(T_b) at tr_jk + (nv + b) * nn; K(T_b^T) = K(T_b)^T */
+                    for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[(nv + b) * nn + ii];
+                    bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
+                    bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_dir, nvirt);
                     float cx = (float)fs.hyb_x;
                     if (!is_rpa) {
-                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, -cx, mo_dir, 0.0f, mo_tr, 0.0f, mo_xc, img_p + v * dim);
+                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, -cx, mo_dir, 0.0f, NULL, 0.0f, NULL, img_p + v * dim);
                     } else {
-                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 4.0f, mo_coul, -cx, mo_dir, -cx, mo_tr, 0.0f, mo_xc, img_p + v * dim);
-                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 0.0f, mo_coul, -cx, mo_dir, +cx, mo_tr, 0.0f, mo_xc, img_m + v * dim);
+                        bl.sgemm(101, 112, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
+                        bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_tr, nvirt);
+                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 4.0f, mo_coul, -cx, mo_dir, -cx, mo_tr, 0.0f, NULL, img_p + v * dim);
+                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 0.0f, mo_coul, -cx, mo_dir, +cx, mo_tr, 0.0f, NULL, img_m + v * dim);
                     }
                 }
             }
@@ -1086,7 +1071,6 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
         for (int s = 0; s < res->n_ex; s++) res->ex_ev[s] = (double)energies[s] * 27.211386245988;
 
         free(gaps); free(basis); free(img_p); free(img_m); free(C_virt);
-        free(ground); free(kern);
         free(tr_d); free(tr_dt); free(tr_sym); free(tr_half); free(tr_jk); free(tr_f); free(tmp_nv); free(tmp_on); free(ao_tmp);
         free(mo_coul); free(mo_dir); free(mo_tr); free(mo_xc);
         free(energies); free(coeff_s); free(coeff_m); free(vecs_s); free(vecs_m);
@@ -1094,11 +1078,11 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     }
 
     for (int i = 0; i < DIIS_MAX; i++) { free(diis_f[i]); free(diis_e[i]); }
-    free(err_f);
+    free(err_d);
     free(S_d); free(T_d); free(V_d); free(H_d); free(schwarz);
     free(X_d); free(C_d); free(eps_d); free(F_d);
-    free(S_f); free(X_f); free(H_f); free(C_f); free(D_f); free(F_f); free(vxc_f);
-    free(occ_idx); free(occ_wt); free(fac_f); free(C_occ);
+    free(S_f); free(X_f); free(H_f); free(C_f); free(D_f); free(vxc_f);
+    free(occ_idx); free(occ_wt_d); free(fac_d); free(C_occ);
     free(D_d); free(half_jk); free(jk_d);
     if (fs.is_dft) free_grid(&grid);
     free_func(&fs);

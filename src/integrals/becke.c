@@ -32,19 +32,13 @@ void gdft_becke(const float *points, const int64_t *owners, int64_t npoint, cons
                     const float inv = inv_dist[a * natom + b], adjust = adjustment[a * natom + b];
                     const float *restrict ra = dist + a * WIDTH, *restrict rb = dist + b * WIDTH;
                     float *restrict ca = cell + a * WIDTH, *restrict cb = cell + b * WIDTH;
-                    float mu[WIDTH] __attribute__((aligned(64)));
 #pragma omp simd
                     for (int p = 0; p < WIDTH; p++) {
                         const float confocal = (ra[p] - rb[p]) * inv;
-                        mu[p] = confocal + adjust * (1.0f - confocal * confocal);
-                    }
-                    for (int64_t it = 0; it < niter; it++)
-#pragma omp simd
-                        for (int p = 0; p < WIDTH; p++) mu[p] = 1.5f * mu[p] - 0.5f * mu[p] * mu[p] * mu[p];
-#pragma omp simd
-                    for (int p = 0; p < WIDTH; p++) {
-                        ca[p] *= 0.5f * (1.0f - mu[p]);
-                        cb[p] *= 0.5f * (1.0f + mu[p]);
+                        float m = confocal + adjust * (1.0f - confocal * confocal);
+                        for (int64_t it = 0; it < niter; it++) m = m * (1.5f - 0.5f * m * m);
+                        ca[p] *= 0.5f - 0.5f * m;
+                        cb[p] *= 0.5f + 0.5f * m;
                     }
                 }
             for (int64_t p = 0; p < np; p++) {

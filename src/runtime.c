@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <string.h>
 #include "gdft_align.h"
+#include "gdft_arena.h"
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 
 
 /* Reductions that turn per-item rows into per-group rows, such as per-function gradient rows into per-atom rows. */
@@ -20,6 +24,124 @@ void gdft_grouped_sum(float *out, int64_t groups, const int64_t *owners, const f
     }
 }
 
+/* Cache-tiled, register-blocked SGEMM (6x16) and SYRK kernels */
+
+static void pack_a_f32(int ta, int64_t mc, int64_t kc, const float *a, int64_t lda, float *dst) {
+    for (int64_t i = 0; i < mc; i += 6) {
+        const int64_t mr = mc - i < 6 ? mc - i : 6;
+        float *p_dst = dst + i * kc;
+        if (!ta) {
+            for (int64_t p = 0; p < kc; p++) {
+                int64_t r = 0;
+                for (; r < mr; r++) p_dst[p * 6 + r] = a[(i + r) * lda + p];
+                for (; r < 6; r++) p_dst[p * 6 + r] = 0.0f;
+            }
+        } else {
+            for (int64_t p = 0; p < kc; p++) {
+                const float *ap = a + p * lda + i;
+                int64_t r = 0;
+                for (; r < mr; r++) p_dst[p * 6 + r] = ap[r];
+                for (; r < 6; r++) p_dst[p * 6 + r] = 0.0f;
+            }
+        }
+    }
+}
+
+static void pack_b_f32(int tb, int64_t kc, int64_t nc, const float *b, int64_t ldb, float *dst) {
+    for (int64_t j = 0; j < nc; j += 16) {
+        const int64_t nr = nc - j < 16 ? nc - j : 16;
+        float *p_dst = dst + j * kc;
+        if (!tb) {
+            for (int64_t p = 0; p < kc; p++) {
+                const float *bp = b + p * ldb + j;
+                int64_t c = 0;
+                for (; c < nr; c++) p_dst[p * 16 + c] = bp[c];
+                for (; c < 16; c++) p_dst[p * 16 + c] = 0.0f;
+            }
+        } else {
+            for (int64_t p = 0; p < kc; p++) {
+                int64_t c = 0;
+                for (; c < nr; c++) p_dst[p * 16 + c] = b[(j + c) * ldb + p];
+                for (; c < 16; c++) p_dst[p * 16 + c] = 0.0f;
+            }
+        }
+    }
+}
+
+static inline void micro_6x16_f32(int64_t kc, float alpha, const float *restrict pa,
+                                  const float *restrict pb, float *c, int64_t ldc, int64_t mr, int64_t nr) {
+#if defined(__AVX2__) && defined(__FMA__)
+    __m256 c00 = _mm256_setzero_ps(), c01 = _mm256_setzero_ps();
+    __m256 c10 = _mm256_setzero_ps(), c11 = _mm256_setzero_ps();
+    __m256 c20 = _mm256_setzero_ps(), c21 = _mm256_setzero_ps();
+    __m256 c30 = _mm256_setzero_ps(), c31 = _mm256_setzero_ps();
+    __m256 c40 = _mm256_setzero_ps(), c41 = _mm256_setzero_ps();
+    __m256 c50 = _mm256_setzero_ps(), c51 = _mm256_setzero_ps();
+    for (int64_t p = 0; p < kc; p++) {
+        const __m256 b0 = _mm256_load_ps(pb + p * 16);
+        const __m256 b1 = _mm256_load_ps(pb + p * 16 + 8);
+        const float *ap = pa + p * 6;
+        __m256 a0 = _mm256_broadcast_ss(ap + 0);
+        c00 = _mm256_fmadd_ps(a0, b0, c00); c01 = _mm256_fmadd_ps(a0, b1, c01);
+        __m256 a1 = _mm256_broadcast_ss(ap + 1);
+        c10 = _mm256_fmadd_ps(a1, b0, c10); c11 = _mm256_fmadd_ps(a1, b1, c11);
+        __m256 a2 = _mm256_broadcast_ss(ap + 2);
+        c20 = _mm256_fmadd_ps(a2, b0, c20); c21 = _mm256_fmadd_ps(a2, b1, c21);
+        __m256 a3 = _mm256_broadcast_ss(ap + 3);
+        c30 = _mm256_fmadd_ps(a3, b0, c30); c31 = _mm256_fmadd_ps(a3, b1, c31);
+        __m256 a4 = _mm256_broadcast_ss(ap + 4);
+        c40 = _mm256_fmadd_ps(a4, b0, c40); c41 = _mm256_fmadd_ps(a4, b1, c41);
+        __m256 a5 = _mm256_broadcast_ss(ap + 5);
+        c50 = _mm256_fmadd_ps(a5, b0, c50); c51 = _mm256_fmadd_ps(a5, b1, c51);
+    }
+    const __m256 va = _mm256_set1_ps(alpha);
+    c00 = _mm256_mul_ps(c00, va); c01 = _mm256_mul_ps(c01, va);
+    c10 = _mm256_mul_ps(c10, va); c11 = _mm256_mul_ps(c11, va);
+    c20 = _mm256_mul_ps(c20, va); c21 = _mm256_mul_ps(c21, va);
+    c30 = _mm256_mul_ps(c30, va); c31 = _mm256_mul_ps(c31, va);
+    c40 = _mm256_mul_ps(c40, va); c41 = _mm256_mul_ps(c41, va);
+    c50 = _mm256_mul_ps(c50, va); c51 = _mm256_mul_ps(c51, va);
+    if (mr == 6 && nr == 16) {
+        _mm256_storeu_ps(c + 0 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 0 * ldc),     c00));
+        _mm256_storeu_ps(c + 0 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 0 * ldc + 8), c01));
+        _mm256_storeu_ps(c + 1 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 1 * ldc),     c10));
+        _mm256_storeu_ps(c + 1 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 1 * ldc + 8), c11));
+        _mm256_storeu_ps(c + 2 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 2 * ldc),     c20));
+        _mm256_storeu_ps(c + 2 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 2 * ldc + 8), c21));
+        _mm256_storeu_ps(c + 3 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 3 * ldc),     c30));
+        _mm256_storeu_ps(c + 3 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 3 * ldc + 8), c31));
+        _mm256_storeu_ps(c + 4 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 4 * ldc),     c40));
+        _mm256_storeu_ps(c + 4 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 4 * ldc + 8), c41));
+        _mm256_storeu_ps(c + 5 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 5 * ldc),     c50));
+        _mm256_storeu_ps(c + 5 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 5 * ldc + 8), c51));
+    } else {
+        float tmp[6][16] __attribute__((aligned(32)));
+        _mm256_store_ps(tmp[0], c00); _mm256_store_ps(tmp[0] + 8, c01);
+        _mm256_store_ps(tmp[1], c10); _mm256_store_ps(tmp[1] + 8, c11);
+        _mm256_store_ps(tmp[2], c20); _mm256_store_ps(tmp[2] + 8, c21);
+        _mm256_store_ps(tmp[3], c30); _mm256_store_ps(tmp[3] + 8, c31);
+        _mm256_store_ps(tmp[4], c40); _mm256_store_ps(tmp[4] + 8, c41);
+        _mm256_store_ps(tmp[5], c50); _mm256_store_ps(tmp[5] + 8, c51);
+        for (int64_t r = 0; r < mr; r++)
+            for (int64_t j = 0; j < nr; j++) c[r * ldc + j] += tmp[r][j];
+    }
+#else
+    float acc[6][16] __attribute__((aligned(64)));
+    memset(acc, 0, sizeof(acc));
+    for (int64_t p = 0; p < kc; p++) {
+        const float *restrict bp = pb + p * 16;
+        const float *restrict ap = pa + p * 6;
+        for (int r = 0; r < 6; r++) {
+            const float av = ap[r];
+#pragma omp simd
+            for (int j = 0; j < 16; j++) acc[r][j] += av * bp[j];
+        }
+    }
+    for (int64_t r = 0; r < mr; r++)
+        for (int64_t j = 0; j < nr; j++) c[r * ldc + j] += alpha * acc[r][j];
+#endif
+}
+
 void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
                 const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
     if (m <= 0 || n <= 0) return;
@@ -29,59 +151,71 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
         for (int64_t i = 0; i < m; i++)
             for (int64_t j = 0; j < n; j++) c[i * ldc + j] *= beta;
     }
-    if (k <= 0) return;
-    if (!ta && !tb) {
-        for (int64_t i = 0; i < m; i++) {
-            float *ci = c + i * ldc;
-            for (int64_t p = 0; p < k; p++) {
-                const float aip = alpha * a[i * lda + p];
-                const float *bp = b + p * ldb;
-#pragma omp simd
-                for (int64_t j = 0; j < n; j++) ci[j] += aip * bp[j];
-            }
-        }
-    } else if (!ta && tb) {
-        for (int64_t i = 0; i + 3 < m; i += 4) {
-            float *c0 = c + (i + 0) * ldc, *c1 = c + (i + 1) * ldc, *c2 = c + (i + 2) * ldc, *c3 = c + (i + 3) * ldc;
-            const float *a0 = a + (i + 0) * lda, *a1 = a + (i + 1) * lda, *a2 = a + (i + 2) * lda, *a3 = a + (i + 3) * lda;
-            for (int64_t j = 0; j < n; j++) {
-                const float *bj = b + j * ldb;
-                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
-#pragma omp simd reduction(+ : s0, s1, s2, s3)
-                for (int64_t p = 0; p < k; p++) {
-                    const float bp = bj[p];
-                    s0 += a0[p] * bp; s1 += a1[p] * bp; s2 += a2[p] * bp; s3 += a3[p] * bp;
+    if (k <= 0 || alpha == 0.0f) return;
+    enum { MC = 96, KC = 256, NC = 256 };
+    const gdft_mark mark = gdft_arena_mark();
+    float *pa = gdft_take((size_t)((MC + 6) * KC) * sizeof(float));
+    float *pb = gdft_take((size_t)(KC * (NC + 16)) * sizeof(float));
+    for (int64_t j0 = 0; j0 < n; j0 += NC) {
+        const int64_t nc = n - j0 < NC ? n - j0 : NC;
+        for (int64_t p0 = 0; p0 < k; p0 += KC) {
+            const int64_t kc = k - p0 < KC ? k - p0 : KC;
+            const float *b_blk = tb ? (b + j0 * ldb + p0) : (b + p0 * ldb + j0);
+            pack_b_f32(tb, kc, nc, b_blk, ldb, pb);
+            for (int64_t i0 = 0; i0 < m; i0 += MC) {
+                const int64_t mc = m - i0 < MC ? m - i0 : MC;
+                const float *a_blk = ta ? (a + p0 * lda + i0) : (a + i0 * lda + p0);
+                pack_a_f32(ta, mc, kc, a_blk, lda, pa);
+                for (int64_t j = 0; j < nc; j += 16) {
+                    const int64_t nr = nc - j < 16 ? nc - j : 16;
+                    const float *pb_j = pb + j * kc;
+                    for (int64_t i = 0; i < mc; i += 6) {
+                        const int64_t mr = mc - i < 6 ? mc - i : 6;
+                        micro_6x16_f32(kc, alpha, pa + i * kc, pb_j, c + (i0 + i) * ldc + (j0 + j), ldc, mr, nr);
+                    }
                 }
-                c0[j] += alpha * s0; c1[j] += alpha * s1; c2[j] += alpha * s2; c3[j] += alpha * s3;
             }
         }
-        for (int64_t i = (m & ~3LL); i < m; i++) {
-            float *ci = c + i * ldc;
-            const float *ai = a + i * lda;
-            for (int64_t j = 0; j < n; j++) {
-                const float *bj = b + j * ldb;
-                float s = 0.0f;
-#pragma omp simd reduction(+ : s)
-                for (int64_t p = 0; p < k; p++) s += ai[p] * bj[p];
-                ci[j] += alpha * s;
+    }
+    gdft_arena_free(mark);
+}
+
+void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const float *a, int64_t lda, float beta, float *c,
+                int64_t ldc) {
+    if (n <= 0) return;
+    enum { BLK = 64 };
+    float tmp[BLK * BLK];
+    for (int64_t i0 = 0; i0 < n; i0 += BLK) {
+        const int64_t bi = n - i0 < BLK ? n - i0 : BLK;
+        const float *ai = trans ? (a + i0) : (a + i0 * lda);
+        /* Diagonal block: compute into tmp and merge only the requested triangle. */
+        gdft_sgemm(trans, !trans, bi, bi, k, alpha, ai, lda, ai, lda, 0.0f, tmp, bi);
+        for (int64_t i = 0; i < bi; i++) {
+            const int64_t j_lo = upper ? i : 0;
+            const int64_t j_hi = upper ? bi : (i + 1);
+            float *ci = c + (i0 + i) * ldc + i0;
+            const float *ti = tmp + i * bi;
+            if (beta == 0.0f) {
+                for (int64_t j = j_lo; j < j_hi; j++) ci[j] = ti[j];
+            } else if (beta == 1.0f) {
+                for (int64_t j = j_lo; j < j_hi; j++) ci[j] += ti[j];
+            } else {
+                for (int64_t j = j_lo; j < j_hi; j++) ci[j] = beta * ci[j] + ti[j];
             }
         }
-    } else if (ta && !tb) {
-        for (int64_t p = 0; p < k; p++) {
-            const float *ap = a + p * lda, *bp = b + p * ldb;
-            for (int64_t i = 0; i < m; i++) {
-                const float api = alpha * ap[i];
-                float *ci = c + i * ldc;
-#pragma omp simd
-                for (int64_t j = 0; j < n; j++) ci[j] += api * bp[j];
+        /* Off-diagonal blocks in the requested triangle. */
+        if (upper) {
+            for (int64_t j0 = i0 + BLK; j0 < n; j0 += BLK) {
+                const int64_t bj = n - j0 < BLK ? n - j0 : BLK;
+                const float *aj = trans ? (a + j0) : (a + j0 * lda);
+                gdft_sgemm(trans, !trans, bi, bj, k, alpha, ai, lda, aj, lda, beta, c + i0 * ldc + j0, ldc);
+            }
+        } else {
+            for (int64_t j0 = 0; j0 < i0; j0 += BLK) {
+                const int64_t bj = n - j0 < BLK ? n - j0 : BLK;
+                const float *aj = trans ? (a + j0) : (a + j0 * lda);
+                gdft_sgemm(trans, !trans, bi, bj, k, alpha, ai, lda, aj, lda, beta, c + i0 * ldc + j0, ldc);
             }
         }
-    } else {
-        for (int64_t i = 0; i < m; i++)
-            for (int64_t j = 0; j < n; j++) {
-                float s = 0.0f;
-                for (int64_t p = 0; p < k; p++) s += a[p * lda + i] * b[j * ldb + p];
-                c[i * ldc + j] += alpha * s;
-            }
     }
 }
