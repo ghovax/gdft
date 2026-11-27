@@ -63,6 +63,8 @@ int gdft_ckpt_save(const gdft_ckpt *ck, const char *path);
 int gdft_ckpt_load(gdft_ckpt *ck, const char *path);
 const char *gdft_ckpt_strerror(int code);
 /* Gaussian formatted checkpoint; needs the wave function and shells. */
+/* radial normalization of one primitive of angular momentum l, the factor stored coefficients carry */
+double gdft_prim_norm(int l, double expn);
 int gdft_fchk_save(const gdft_ckpt *ck, const char *path);
 
 #ifdef __cplusplus

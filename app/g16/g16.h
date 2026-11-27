@@ -68,6 +68,14 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res);
 void g16_print_dexp(FILE *out, const char *label, double val);
 /* the occupied and virtual irreps irr of p */
 void g16_print_irreps(FILE *out, const gdft_prop *p, const int *irr);
+/* the job's basis of element z, or null */
+const gdft_elem *g16_elem(const gdft_job *job, int z);
+/* x as a Fortran D value with a leading zero and the given digits, such as -0.39D-08 */
+const char *g16_frac(double x, int digits, char *buf, size_t cap);
+
+/* basis.c: the blocks of GFInput and GFPrint, whichever the route asks for; shell coordinates are those of in */
+void g16_print_basis(FILE *out, const gjf_job *in, const gdft_job *job);
+
 /* spherical functions of the job's basis */
 int g16_nbas(const gjf_job *in, const gdft_job *job);
 /* the occupied and virtual irreps; nothing for a non-abelian group */

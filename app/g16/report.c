@@ -222,16 +222,12 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     if (!at) return;
     int *l = at + SHS, *nctr = l + SHS, nsh = 0, nbas = 0, nprim = 0, ncart = 0;
     for (int a = 0; a < in->natm; a++) {
-        for (int e = 0; e < job->nelem; e++) {
-            const gdft_elem *el = &job->elems[e];
-            if (el->z != in->z[a] || strcmp(el->basis, job->basis)) continue;
-            for (int s = 0; s < el->nshell && nsh < SHS; s++, nsh++) {
-                const gdft_sh *sh = &el->shs[s];
-                const int cart = (sh->l + 1) * (sh->l + 2) / 2;
-                at[nsh] = a, l[nsh] = sh->l, nctr[nsh] = sh->nctr;
-                nbas += sh->nctr * (2 * sh->l + 1), ncart += sh->nctr * cart, nprim += sh->nprim * cart;
-            }
-            break;
+        const gdft_elem *el = g16_elem(job, in->z[a]);
+        for (int s = 0; el && s < el->nshell && nsh < SHS; s++, nsh++) {
+            const gdft_sh *sh = &el->shs[s];
+            const int cart = (sh->l + 1) * (sh->l + 2) / 2;
+            at[nsh] = a, l[nsh] = sh->l, nctr[nsh] = sh->nctr;
+            nbas += sh->nctr * (2 * sh->l + 1), ncart += sh->nctr * cart, nprim += sh->nprim * cart;
         }
         /* the standard frame of the group found for this geometry */
         for (int i = 0; i < 3; i++) {
@@ -246,6 +242,7 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     for (int i = 0; i < 3 * in->natm; i++) now[i] = (float)in->xyz[i];
     if (in->level != GJF_TERSE) {
         fprintf(out, " Standard basis: %s (5D, 7F)\n", in->label);
+        g16_print_basis(out, in, job);
         if (!in->nosymm && !gdft_pg_find(in->natm, in->z, now, job->bl, GDFT_PG_TOL, &pg)) {
             for (int a = 0; a < in->natm; a++)
                 for (int i = 0; i < 3; i++) {
@@ -307,13 +304,12 @@ static const char *fortran_real(double x, char *buf, size_t cap) {
     return buf;
 }
 
-/* Fortran D format with a leading zero, such as 0.39D-08 */
-static const char *fortran_frac(double x, char *buf, size_t cap) {
+const char *g16_frac(double x, int digits, char *buf, size_t cap) {
     int exp = 0;
     double frac = fabs(x);
     if (frac > 0.0) exp = (int)floor(log10(frac)) + 1, frac /= pow(10.0, exp);
-    if (frac >= 0.995) frac /= 10.0, exp++;
-    snprintf(buf, cap, "%4.2fD%+03d", frac, exp);
+    if (frac >= 1.0 - 0.5 * pow(10.0, -digits)) frac /= 10.0, exp++;
+    snprintf(buf, cap, "%s%.*fD%+03d", x < 0.0 ? "-" : "", digits, frac, exp);
     return buf;
 }
 
@@ -366,7 +362,7 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     if (!p || p->ke == 0.0f) return;
     char conv[32];
     fprintf(out, "            NFock=%3d  Conv=%s     -V/T=%7.4f\n", res->iters,
-            fortran_frac(res->scf_rmsd, conv, sizeof(conv)), 1.0 - res->energy / p->ke);
+            g16_frac(res->scf_rmsd, 2, conv, sizeof(conv)), 1.0 - res->energy / p->ke);
     if (t->in->level != GJF_VERBOSE) return;
     g16_print_dexp(out, " KE=", p->ke);
     g16_print_dexp(out, " PE=", p->en);
