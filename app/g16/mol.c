@@ -1,4 +1,5 @@
 /* Elements, Cartesian geometry and molecule checks. */
+#include "gdft/gdft_pg.h"
 #include "parse.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -7,14 +8,7 @@
 
 #define MIN_DIST 0.2 /* bohr; closer nuclei are an input mistake */
 
-static const char *const SYMBOLS[] = {
-    "X",  "H",  "He", "Li", "Be", "B",  "C",  "N",  "O",  "F",  "Ne", "Na", "Mg", "Al", "Si", "P",  "S",  "Cl", "Ar",
-    "K",  "Ca", "Sc", "Ti", "V",  "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb",
-    "Sr", "Y",  "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I",  "Xe",
-};
-enum { NSYMBOL = sizeof(SYMBOLS) / sizeof(SYMBOLS[0]) };
-
-const char *g16_symbol(int z) { return z > 0 && z < NSYMBOL ? SYMBOLS[z] : SYMBOLS[0]; }
+const char *g16_symbol(int z) { return *gdft_pg_symbol(z) ? gdft_pg_symbol(z) : "X"; }
 
 /* Removes "(Iso=13,Fragment=1,...)" from an atom label: bookkeeping that no available job type reads. */
 static int atom_params(gjf_rd *rd, gjf_job *job, char *head) {
@@ -50,9 +44,9 @@ int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
         for (size_t i = len; head[i]; i++)
             if (!isdigit((unsigned char)head[i])) return gjf_fail(rd, "unknown atom label: %s", tok);
         head[len] = '\0';
-        for (z = 0; z < NSYMBOL && strcasecmp(head, SYMBOLS[z]); z++) {
-        }
-        if (z == NSYMBOL) return gjf_fail(rd, "unknown element: %s", tok);
+        /* z = 0, "X", names a dummy atom */
+        for (z = 0; strcasecmp(head, g16_symbol(z));)
+            if (!*gdft_pg_symbol(++z)) return gjf_fail(rd, "unknown element: %s", tok);
     }
     if (z != 0 && z != 1 && z != 6 && z != 7 && z != 8)
         return gjf_fail(rd, "no basis set for %s: only H, C, N and O are available", tok);

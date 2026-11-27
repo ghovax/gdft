@@ -1,0 +1,28 @@
+#pragma once
+/* Basis sets in Gaussian's general basis input format (.gbs files and Gen sections). Coefficients come out as the
+ * integral tables take them, for radially normalized primitives of a contraction of unit norm. */
+#include "../gdft_drv.h"
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { GDFT_GBS_MAXCTR = 128, GDFT_GBS_MAXPRIM = 64 };
+
+/* one block: its centers, followed by shells or by the name of a basis set */
+typedef struct {
+    int nctr, ctr[GDFT_GBS_MAXCTR]; /* atomic numbers, or atom numbers negated */
+    char set[64];                   /* empty when the block lists shells */
+    int nshell;
+    gdft_sh *shs; /* S and P of an SP shell one after the other; free with gdft_gbs_free */
+} gdft_gbs_block;
+
+/* Reads the block at *cur and moves past it. Returns 1 for a block, 0 at a blank line or the end of the text, which
+ * close a section, and -1 with a message in err. Lines of "!" comments and leading "****" are skipped. */
+int gdft_gbs_next(const char **cur, gdft_gbs_block *blk, char *err, size_t cap);
+void gdft_gbs_free(gdft_gbs_block *blk);
+
+#ifdef __cplusplus
+}
+#endif

@@ -65,6 +65,11 @@ gdft_trc_free();
 - `on_td`, `td_ctx`: callback after every excited-state iteration (`gdft_td_iter`: spin, subspace sizes, energies, largest residual elements).
 - `gdft_scf_orth_d` takes a final `edge` argument (2 values: smallest overlap eigenvalue kept, largest dropped), or null.
 
+## Basis sets (`include/gdft/gdft_gbs.h`)
+
+- `gdft_gbs_next` reads Gaussian general basis input one block at a time (centers, then shells or a basis set name) and returns coefficients as the integral tables take them; `gdft_gbs_free` releases the shells.
+- `basis/` ships STO-3G, def2SVP, 6-31G** and def2-universal-jkfit in that format, with their sources and licence in the file headers.
+
 ## Excited states
 
 - `gdft_job_run` with `GDFT_TDA` or `GDFT_RPA` computes `job.nstates` roots (0 means 3) of `job.mult` (singlets, triplets, or that many of each) and writes up to `res.state_cap` of them, ordered by energy, into the caller buffer `res.states`; each `gdft_state` holds the energy, multiplicity and leading orbital pairs (normalized to `sum(X^2) - sum(Y^2) = 1/2`).
