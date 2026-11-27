@@ -47,7 +47,14 @@ typedef struct {
     int nstep;  /* optimization steps printed */
     int ncycle; /* SCF cycles held back until the section that precedes them is printed */
     double energy[G16_MAXCYC], err[G16_MAXCYC];
+    FILE *tdlog; /* excited-state iterations, held back until the SCF is printed */
+    float *tdha; /* energies of the previous iteration */
 } g16_trace;
+
+/* tdlog.c */
+void g16_on_td(void *ctx, const gdft_td_iter *it);
+/* the orbital ranges of the excited states and the iterations held back */
+void g16_print_td_iters(g16_trace *t, const gdft_res *res);
 
 /* the opening lines of a log; ipath and opath are null for the standard streams */
 void g16_print_banner(FILE *out, const char *exe, const char *ipath, const char *opath, const char *scratch);

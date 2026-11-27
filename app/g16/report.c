@@ -240,27 +240,29 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     gdft_pg pg;
     float now[3 * GJF_MAXATM];
     for (int i = 0; i < 3 * in->natm; i++) now[i] = (float)in->xyz[i];
-    if (in->level != GJF_TERSE) {
+    const int shown = in->level != GJF_TERSE;
+    if (shown) {
         fprintf(out, " Standard basis: %s (5D, 7F)\n", in->label);
         g16_print_basis(out, in, job);
-        if (!in->nosymm && !gdft_pg_find(in->natm, in->z, now, job->bl, GDFT_PG_TOL, &pg)) {
-            for (int a = 0; a < in->natm; a++)
-                for (int i = 0; i < 3; i++) {
-                    float val = 0.0f;
-                    for (int k = 0; k < 3; k++) val += pg.rot[3 * i + k] * (now[3 * a + k] - pg.ctr[k]);
-                    std[3 * a + i] = val;
-                }
-            char name[GDFT_PG_ABEL][4];
-            int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], cnt[GDFT_PG_ABEL];
-            const int nirr = gdft_pg_irreps(&pg, name, chi);
-            for (int cart = 1; cart >= 0; cart--) {
-                if (gdft_pg_adapt(&pg, in->natm, in->z, std, GDFT_PG_TOL, nsh, at, l, nctr, cart, cnt)) break;
-                if (!cart)
-                    for (t->nadapt = 0; t->nadapt < nirr; t->nadapt++) t->adapted[t->nadapt] = cnt[t->nadapt];
-                for (int r = 0; r < nirr; r++)
-                    fprintf(out, " There are%6d symmetry adapted %sbasis functions of %-3s symmetry.\n", cnt[r],
-                            cart ? "cartesian " : "", name[r]);
+    }
+    /* the counts also serve the symmetry block of the initial guess, which #T prints too */
+    if (!in->nosymm && !gdft_pg_find(in->natm, in->z, now, job->bl, GDFT_PG_TOL, &pg)) {
+        for (int a = 0; a < in->natm; a++)
+            for (int i = 0; i < 3; i++) {
+                float val = 0.0f;
+                for (int k = 0; k < 3; k++) val += pg.rot[3 * i + k] * (now[3 * a + k] - pg.ctr[k]);
+                std[3 * a + i] = val;
             }
+        char name[GDFT_PG_ABEL][4];
+        int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], cnt[GDFT_PG_ABEL];
+        const int nirr = gdft_pg_irreps(&pg, name, chi);
+        for (int cart = 1; cart >= 0; cart--) {
+            if (gdft_pg_adapt(&pg, in->natm, in->z, std, GDFT_PG_TOL, nsh, at, l, nctr, cart, cnt)) break;
+            if (!cart)
+                for (t->nadapt = 0; t->nadapt < nirr; t->nadapt++) t->adapted[t->nadapt] = cnt[t->nadapt];
+            for (int r = 0; shown && r < nirr; r++)
+                fprintf(out, " There are%6d symmetry adapted %sbasis functions of %-3s symmetry.\n", cnt[r],
+                        cart ? "cartesian " : "", name[r]);
         }
     }
     fprintf(out, "%6d basis functions,%6d primitive gaussians,%6d cartesian basis functions\n", nbas, nprim, ncart);
@@ -314,6 +316,8 @@ const char *g16_frac(double x, int digits, char *buf, size_t cap) {
 }
 
 /* what is known before the iterations: the orthogonalization and the orbitals of the initial guess */
+static void print_guess(const g16_trace *t);
+
 static void print_overlap(const g16_trace *t, const gdft_job *job, const gdft_res *res) {
     FILE *out = t->out;
     const gdft_prop *p = t->prop;
@@ -331,7 +335,14 @@ static void print_overlap(const g16_trace *t, const gdft_job *job, const gdft_re
     }
     if (!nirr) fprintf(out, "%6d", (int)res->nmo);
     fprintf(out, "\n");
-    if (t->nstep <= 1 && nirr && p->guess && p->guess[0] >= 0) {
+    print_guess(t);
+}
+
+/* the orbital symmetries of the initial guess, which only the first geometry has */
+static void print_guess(const g16_trace *t) {
+    FILE *out = t->out;
+    const gdft_prop *p = t->prop;
+    if (t->nstep <= 1 && p && p->nirr && t->nadapt == p->nirr && p->guess && p->guess[0] >= 0) {
         fprintf(out, " Initial guess orbital symmetries:\n");
         g16_print_irreps(out, p, p->guess);
         fprintf(out, " The electronic state of the initial guess is 1-%s.\n", p->irr_name[0]);
@@ -347,6 +358,8 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
         print_overlap(t, job, res);
         fprintf(out, " Requested convergence on             energy=%s.\n", fortran_real(res->scf_etol, tol, sizeof(tol)) + 1);
         fprintf(out, " No special actions if energy rises.\n");
+    } else {
+        print_guess(t);
     }
     for (int i = 0; i < t->ncycle; i++) {
         char err[32];
@@ -485,6 +498,7 @@ void g16_on_step(void *ctx, const gdft_opt_step *s) {
         const gdft_res res = {.energy = s->energy, .states = (gdft_state *)s->states, .n_ex = s->n_ex,
                               .has_osc = s->has_osc, .prop = (gdft_prop *)t->prop};
         g16_link(t, 914);
+        g16_print_td_iters(t, s->res);
         g16_print_states(t->out, t->in, &res);
     }
     if (t->nstep == 1 && t->prop) g16_link(t, 601), g16_print_pop(t->out, t->in, t->prop, g16_nn_energy(t->in, s->xyz));

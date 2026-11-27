@@ -129,6 +129,20 @@ typedef struct {
 
 typedef void (*gdft_scf_hook)(void *ctx, int cycle, double energy, double diis_err);
 
+/* one iteration of the excited-state solver; the arrays are valid during the call */
+typedef struct {
+    int mult;                    /* 1 or 3 */
+    int iter;                    /* from 1 */
+    int64_t dim, nnew;           /* vectors in the subspace, of which this iteration applied nnew */
+    int64_t cap, npair;          /* largest subspace and orbital pairs */
+    int nroot;
+    const float *ha, *delta;     /* (nroot) excitation energies and largest residual elements */
+    float tol;                   /* delta at convergence */
+    int done;                    /* the iteration converged every root */
+} gdft_td_iter;
+
+typedef void (*gdft_td_hook)(void *ctx, const gdft_td_iter *it);
+
 /* excited states of a closed-shell reference: singlets, triplets, or nstates of each */
 typedef enum { GDFT_SINGLET = 0, GDFT_TRIPLET, GDFT_BOTH } gdft_mult;
 
@@ -163,6 +177,8 @@ typedef struct {
     int nosymm;             /* no symmetry labels */
     gdft_scf_hook on_scf;   /* called once per SCF iteration */
     void *scf_ctx;
+    gdft_td_hook on_td; /* called once per excited-state iteration */
+    void *td_ctx;
 } gdft_job;
 
 typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA } gdft_work;
