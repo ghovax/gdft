@@ -205,7 +205,7 @@ void block_density(const Blas *blas, const Evaluator *e, Density *s, const float
     memset(v->rho, 0, sizeof(float) * (size_t)np);
     memset(v->tau, 0, sizeof(float) * (size_t)np);
     for (int a = 0; a < 3; a++) memset(v->grad[a], 0, sizeof(float) * (size_t)np);
-    if (occupied && no > 0 && (level ? 3 : 1) * no < na) {
+    if (occupied && no > 0 && (level == GGA ? 4 : 1) * no < na) {
         for (int64_t i = 0; i < na; i++)
             memcpy(s->csub + i * no, occupied + e->fns[i] * no, (size_t)no * sizeof(float));
         for (int c = 0; c < ncomp; c++)

@@ -562,18 +562,23 @@ static double sym_maxima(const double *dm, int64_t cnt, int64_t n, const int64_t
                            double *out) {
     double max = 0.0;
     memset(out, 0, (size_t)(nshell * nshell) * sizeof(double));
-    for (int64_t m = 0; m < cnt; m++)
-        for (int64_t i = 0; i < nshell; i++)
-            for (int64_t j = 0; j < nshell; j++) {
-                double peak = 0.0;
+#pragma omp parallel for schedule(dynamic, 4) reduction(max : max) if (nshell >= 32)
+    for (int64_t i = 0; i < nshell; i++)
+        for (int64_t j = 0; j <= i; j++) {
+            double peak = 0.0;
+            for (int64_t m = 0; m < cnt; m++) {
+                const double *dm_m = dm + m * n * n;
                 for (int64_t a = offs[i]; a < offs[i + 1]; a++)
                     for (int64_t b = offs[j]; b < offs[j + 1]; b++) {
-                        const double v = fabs(dm[(m * n + a) * n + b]);
-                        peak = v > peak ? v : peak;
+                        const double v1 = fabs(dm_m[a * n + b]);
+                        const double v2 = fabs(dm_m[b * n + a]);
+                        if (v1 > peak) peak = v1;
+                        if (v2 > peak) peak = v2;
                     }
-                if (peak > out[i * nshell + j]) out[i * nshell + j] = out[j * nshell + i] = peak;
-                if (peak > max) max = peak;
             }
+            out[i * nshell + j] = out[j * nshell + i] = peak;
+            if (peak > max) max = peak;
+        }
     return max;
 }
 
@@ -583,10 +588,20 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
                     const double *dkt, int64_t nk, int64_t general, int64_t n, const int64_t *offs,
                     const double *schwarz, int64_t nshell, double tol, TABLES, double *half, int64_t nthreads) {
     const Densities data = {n, nj, nk, dj, dk, dkt, (int)general};
+    const Densities data_j = {n, nj, 0, dj, NULL, NULL, 0};
+    const Densities data_k = {n, 0, nk, NULL, dk, dkt, (int)general};
     const int64_t mats = nj + nk * (general ? 2 : 1), wid = mats * n * n;
     double *coul_bounds = scr(0, nshell * nshell), *ex_bounds = scr(1, nshell * nshell);
-    const double coul_peak = sym_maxima(dj, nj, n, offs, nshell, coul_bounds);
-    const double ex_peak = sym_maxima(dk, nk, n, offs, nshell, ex_bounds);
+    const double coul_peak = nj ? sym_maxima(dj, nj, n, offs, nshell, coul_bounds) : 0.0;
+    double ex_peak = 0.0;
+    if (nk) {
+        if (nk == nj && dk == dj) {
+            memcpy(ex_bounds, coul_bounds, (size_t)(nshell * nshell) * sizeof(double));
+            ex_peak = coul_peak;
+        } else {
+            ex_peak = sym_maxima(dk, nk, n, offs, nshell, ex_bounds);
+        }
+    }
     const double glob = coul_peak > ex_peak ? coul_peak : ex_peak;
     int64_t max = 1;
     BraKet *pairs = scr(2, ((nshell * (nshell + 1) / 2 + 1) * (int64_t)sizeof(BraKet) + 7) / 8);
@@ -608,10 +623,15 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
         }
     qsort(pairs, (size_t)npairs, sizeof(BraKet), by_braket_bound);
     double *parts = scr(3, nthreads * wid);
-    memset(parts, 0, (size_t)(nthreads * wid) * sizeof(double)); /* also covers threads that never start */
+    int actual_threads = 1;
 #pragma omp parallel num_threads(nthreads)
     {
+#ifdef _OPENMP
+#pragma omp single
+        actual_threads = omp_get_num_threads();
+#endif
         double *mine = parts + THREAD_ID() * wid;
+        memset(mine, 0, (size_t)wid * sizeof(double));
         double *blk = scr(4, max * max * max * max), *work = scr(5, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t first = npairs - 1; first >= 0; first--) {
@@ -619,20 +639,20 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
                 const double quartet = pairs[first].q * pairs[second].q;
                 if (quartet < tol || quartet * glob < tol) break;
                 int64_t i = pairs[first].i, j = pairs[first].j, k = pairs[second].i, l = pairs[second].j;
-                double peak = 0.0;
-#define RAISE(value) peak = (value) > peak ? (value) : peak
+                double j_peak = 0.0, k_peak = 0.0;
                 if (nj) {
-                    RAISE(coul_bounds[i * nshell + j]);
-                    RAISE(coul_bounds[k * nshell + l]);
+                    const double a = coul_bounds[i * nshell + j], b = coul_bounds[k * nshell + l];
+                    j_peak = a > b ? a : b;
                 }
                 if (nk) {
-                    RAISE(ex_bounds[i * nshell + k]);
-                    RAISE(ex_bounds[i * nshell + l]);
-                    RAISE(ex_bounds[j * nshell + k]);
-                    RAISE(ex_bounds[j * nshell + l]);
+                    const double a = ex_bounds[i * nshell + k], b = ex_bounds[i * nshell + l];
+                    const double c = ex_bounds[j * nshell + k], d = ex_bounds[j * nshell + l];
+                    const double m1 = a > b ? a : b, m2 = c > d ? c : d;
+                    k_peak = m1 > m2 ? m1 : m2;
                 }
-#undef RAISE
-                if (quartet * peak < tol) continue;
+                const int do_j = nj && (quartet * j_peak >= tol);
+                const int do_k = nk && (quartet * k_peak >= tol);
+                if (!do_j && !do_k) continue;
                 if (offs[k + 1] - offs[k] > offs[i + 1] - offs[i]) {
                     const int64_t a = i, b = j;
                     i = k, j = l, k = a, l = b;
@@ -648,14 +668,19 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
                 t.bra_fac = (i == j ? 0.5 : 1.0) * (k == l ? 1.0 : 2.0);
                 t.ket_fac = (k == l ? 0.5 : 1.0) * (i == j ? 1.0 : 2.0);
                 t.k_wt = !general && first == second ? 0.5 : 1.0;
-                dispatch(blk, &data, &t, mine);
+                if (do_j && do_k)
+                    dispatch(blk, &data, &t, mine);
+                else if (do_j)
+                    dispatch(blk, &data_j, &t, mine);
+                else
+                    dispatch(blk, &data_k, &t, mine + nj * n * n);
             }
         }
     }
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t t = 0; t < wid; t++) {
         double tot = 0.0;
-        for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * wid + t];
+        for (int64_t thr = 0; thr < actual_threads; thr++) tot += parts[thr * wid + t];
         half[t] = tot;
     }
 }
