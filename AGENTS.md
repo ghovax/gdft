@@ -1,8 +1,8 @@
 # `gdft`
 
-`gdft` is an extremely fast, composable density-functional library: a thin Python interface over a compiled C core, aiming at orders of magnitude less wall time than legacy Gaussian-style programs on the same job.
+`gdft` is an extremely fast, composable density-functional library: a compiled C11 core with thin front ends, aiming at orders of magnitude less wall time than legacy Gaussian-style programs on the same job.
 
-The shape of the code is in [docs/architecture.md](docs/architecture.md), the equations in [docs/numerics.md](docs/numerics.md), the reasoning behind the hot paths in [docs/performance.md](docs/performance.md), the oracles in [docs/validation.md](docs/validation.md), and the module signatures in [docs/api.md](docs/api.md). This file holds the rules a change has to satisfy, and nothing that those documents already state.
+The shape of the code, the numerics, the memory model and the validation are in [docs/architecture.md](docs/architecture.md), the reasoning behind the hot paths in [docs/performance.md](docs/performance.md), the public signatures in [docs/api.md](docs/api.md), and the Gaussian input front end in [docs/g16.md](docs/g16.md). This file holds the rules a change has to satisfy, and nothing that those documents already state.
 
 ## What the library must do
 
@@ -14,21 +14,21 @@ The shape of the code is in [docs/architecture.md](docs/architecture.md), the eq
 
 ## Rules for the code
 
-- **Numerics live in C.** Every loop over atoms, shell pairs, grid points, or trial vectors is a compiled kernel under `src/gdft/<package>/native/`. Python composes, validates, allocates, and reports; it never carries a hot loop. A calculation written in Python that runs on small systems and is slow on large ones is a defect, not a trade-off.
-- **Single precision, everywhere.** Library arrays, kernels, accumulations that a result depends on through a reduction, and Python-side buffers are `float32`. Three exceptions are permitted, and each carries a comment naming it: the `libcint` environment buffer, the `libxc` evaluation calls, and the double-precision metric factorization / 3-index triangular solve in `src/integrals/metric.c` and SCF fixed-point state in `src/drv/scf.c`. There is no second instantiation of a kernel for double, and no `dtype=np.float64` outside those boundaries and the comparison helpers of the test suite.
-- **No allocation in a hot path.** Scratch buffers come from `gdft_scratch.h`, temporaries from `gdft_arena.h`, and sizes come from the memory budget in `gdft.kernels.runtime`; a kernel that allocates per call is a bug.
-- **Kernels are pure.** They take pointers, shapes, and a thread count, they write into caller-provided memory, and they return a status. They never log, trace, print, or keep global mutable state; Python reports around them with `log.info(..., extra={"metadata": ...})`.
-- **One meaning per number.** Every tolerance, block size, and cut-off is a field of the packaged settings; a call site never invents a threshold of its own.
+- **Numerics live in C.** Every loop over atoms, shell pairs, grid points, or trial vectors is a compiled kernel under `src/`. Front ends and interfaces compose, validate, allocate, and report; they never carry a hot loop. A calculation written outside the kernels that runs on small systems and is slow on large ones is a defect, not a trade-off.
+- **Single precision, everywhere.** Library arrays, kernels, accumulations that a result depends on through a reduction, and caller-side buffers are `float32`. Three exceptions are permitted, and each carries a comment naming it: the `libcint` environment buffer, the `libxc` evaluation calls, and the double-precision metric factorization / 3-index triangular solve in `src/integrals/metric.c` and SCF fixed-point state in `src/drv/scf.c`. There is no second instantiation of a kernel for double, and no `dtype=np.float64` in Python scripts outside those boundaries and the comparison helpers of the test suite.
+- **No allocation in a hot path.** Scratch buffers come from `gdft_scratch.h`, temporaries from `gdft_arena.h`; a kernel that allocates per call is a bug.
+- **Kernels are pure.** They take pointers, shapes, and a thread count, they write into caller-provided memory, and they return a status. They never log, print, or keep global mutable state, and they trace only through the span tracer of `gdft_trc.h`; the caller reports around them.
+- **One meaning per number.** Every tolerance, block size, and cut-off is a named constant or a job field; a call site never invents a threshold of its own.
 - **Measure before and after.** A performance change carries the numbers that justify it, from the same tree, the same molecule, and the same preset. If an algorithmic rewrite makes a stage faster, prove it bit-identical or prove the difference is the accuracy the tolerance allows.
 - **Radical changes are in scope.** Rewriting an algorithm, replacing a solver, or changing a data layout is fair game when it is measured, verified against the oracle, and faster.
 
 ## Rules for the repository
 
 - **Names:** test functions and module-level helper functions use three or four words, no articles and no prepositions (`restricted_potential_matches_pyscf`, not `the_potential_of_a_restricted_density_matches`). File-private constants take a leading underscore; public constants do not.
-- **Quality gates before a commit:** `uv run ruff format <files>`, `uv run ruff check <files>`, then the tests that touch the change. Run `uv run pyright` for a change to a public signature, and `uv run pytest` for a change that reaches shared machinery.
+- **Quality gates before a commit:** a CMake build without new warnings, `uv run ruff format <files>` and `uv run ruff check <files>` for Python files, then the tests that touch the change. Run all of `ctest` for a change to a public signature or to shared machinery.
 - **Commits:** one logical unit per commit, explicit paths, a message that states why the change is right, and the trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Never `git add -A`, never push this repository.
 - **Documentation:** Markdown in this repository uses lists rather than long paragraphs, avoids the arrow character (write the relation in words or in parentheses), and does not wrap a sentence with an arbitrary line break. Measurements belong in the output of `benchmarks/`, not in prose.
-- **Benchmarks:** the case table in `benchmarks/cases.py` is data, so a new benchmark is a row. Any published ratio names the commit it came from, and a case whose reference number comes from a different tree is not a comparison.
+- **Benchmarks:** the case table in `benchmarks/mol_bench.c` is data, so a new benchmark is a row. Any published ratio names the commit it came from, and a case whose reference number comes from a different tree is not a comparison.
 
 ## How the work is run
 
