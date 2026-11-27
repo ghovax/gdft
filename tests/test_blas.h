@@ -1,22 +1,28 @@
 #pragma once
 #include "gdft_blas.h"
+#include <stdint.h>
 #include <stdlib.h>
 #ifdef __APPLE__
 #include <Accelerate/Accelerate.h>
 #define BLAS_INT long
 #else
 #include <cblas.h>
+/* GDFT_ILP64: link an OpenBLAS built with 64-bit integers */
+#ifdef GDFT_ILP64
+#define BLAS_INT int64_t
+#else
 #define BLAS_INT int
-void dsyevd_(const char *, const char *, const int *, double *, const int *, double *, double *,
-             const int *, int *, const int *, int *);
-void dpotrf_(const char *, const int *, double *, const int *, int *);
-void dtrtri_(const char *, const char *, const int *, double *, const int *, int *);
-void dgesv_(const int *, const int *, double *, const int *, int *, double *, const int *, int *);
-void sgetrf_(const int *, const int *, float *, const int *, int *, int *);
-void sgetrs_(const char *, const int *, const int *, const float *, const int *, const int *,
-             float *, const int *, int *);
-void ssyevd_(const char *, const char *, const int *, float *, const int *, float *, float *,
-             const int *, int *, const int *, int *);
+#endif
+void dsyevd_(const char *, const char *, const BLAS_INT *, double *, const BLAS_INT *, double *, double *,
+             const BLAS_INT *, BLAS_INT *, const BLAS_INT *, BLAS_INT *);
+void dpotrf_(const char *, const BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *);
+void dtrtri_(const char *, const char *, const BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *);
+void dgesv_(const BLAS_INT *, const BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *);
+void sgetrf_(const BLAS_INT *, const BLAS_INT *, float *, const BLAS_INT *, BLAS_INT *, BLAS_INT *);
+void sgetrs_(const char *, const BLAS_INT *, const BLAS_INT *, const float *, const BLAS_INT *, const BLAS_INT *,
+             float *, const BLAS_INT *, BLAS_INT *);
+void ssyevd_(const char *, const char *, const BLAS_INT *, float *, const BLAS_INT *, float *, float *,
+             const BLAS_INT *, BLAS_INT *, const BLAS_INT *, BLAS_INT *);
 #endif
 
 static void _dgemm(int order, int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
