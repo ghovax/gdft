@@ -89,8 +89,6 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
             int64_t td_nk = fs.hyb_x != 0.0 ? nv : 0;
             if (dfb) {
                 gdft_df_coul(&bl, dfb, &w->df.mf, n, w->df.pack, tr_sym, nv, NULL, tr_jk, nthreads);
-                /* exchange below overwrites the K block; without exchange it is read and must be zero */
-                if (!td_nk) memset(tr_jk + nv * nn, 0, (size_t)(nv * nn) * sizeof(double));
                 if (td_nk) {
                     /* T_b = C_occ (X_b C_virt^T), so the right factor is (n, nocc) */
                     for (int64_t b = 0; b < nv; b++)
@@ -108,19 +106,23 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
                 for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[b * nn + ii];
                 bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
                 bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_coul, nvirt);
-                /* K(T_b) at tr_jk + (nv + b) * nn; K(T_b^T) = K(T_b)^T */
-#pragma omp parallel for simd num_threads(nthreads) schedule(static)
-                for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[(nv + b) * nn + ii];
-                bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
-                bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_dir, nvirt);
                 float cx = (float)fs.hyb_x;
+                if (td_nk) {
+                    /* K(T_b) at tr_jk + (nv + b) * nn; K(T_b^T) = K(T_b)^T */
+#pragma omp parallel for simd num_threads(nthreads) schedule(static)
+                    for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[(nv + b) * nn + ii];
+                    bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
+                    bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_dir, nvirt);
+                    if (is_rpa) {
+                        bl.sgemm(101, 112, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
+                        bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_tr, nvirt);
+                    }
+                }
                 if (!is_rpa) {
-                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, -cx, mo_dir, 0.0f, NULL, 0.0f, NULL, img_p + v * dim);
+                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, td_nk ? -cx : 0.0f, td_nk ? mo_dir : NULL, 0.0f, NULL, 0.0f, NULL, img_p + v * dim);
                 } else {
-                    bl.sgemm(101, 112, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
-                    bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_tr, nvirt);
-                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 4.0f, mo_coul, -cx, mo_dir, -cx, mo_tr, 0.0f, NULL, img_p + v * dim);
-                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 0.0f, mo_coul, -cx, mo_dir, +cx, mo_tr, 0.0f, NULL, img_m + v * dim);
+                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 4.0f, mo_coul, td_nk ? -cx : 0.0f, td_nk ? mo_dir : NULL, td_nk ? -cx : 0.0f, td_nk ? mo_tr : NULL, 0.0f, NULL, img_p + v * dim);
+                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 0.0f, mo_coul, td_nk ? -cx : 0.0f, td_nk ? mo_dir : NULL, td_nk ? +cx : 0.0f, td_nk ? mo_tr : NULL, 0.0f, NULL, img_m + v * dim);
                 }
             }
         }

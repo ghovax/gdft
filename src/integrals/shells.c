@@ -993,7 +993,7 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
     const int64_t h0 = ao_sh[0], norb = ao_sh[1] - h0;
     const int64_t ax0 = aux_sh[0], naxsh = aux_sh[1] - ax0;
     const int64_t axao = offs[ax0], naux = offs[aux_sh[1]] - axao;
-    const int64_t wid = 3 * (norb + naxsh);
+    const int64_t wid = 3 * norb;
     double *parts = dscr_zero(0, nthreads * wid);
     double *qpair = scr(4, norb * norb), *qaux = scr(5, naxsh);
     if (wts) {
@@ -1019,61 +1019,75 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
     double max_aux = 0.0;
     for (int64_t k = 0; k < naxsh; k++)
         if (qaux[k] > max_aux) max_aux = qaux[k];
+    /* Sort active orbital pairs by descending bound; k-outer keeps wts[k0..k0+nk] cache-resident. */
+    braket_t *ord = scr(6, (norb * norb * (int64_t)sizeof(braket_t) + 7) / 8);
+    int64_t nact = 0;
+    for (int64_t p = 0; p < norb * norb; p++)
+        if (qpair[p] * max_aux >= tol) ord[nact++] = (braket_t){(float)qpair[p], (int32_t)p, 0};
+    qsort(ord, (size_t)nact, sizeof(braket_t), cmp_braket);
 #pragma omp parallel num_threads(nthreads)
     {
         double *mine = parts + (size_t)THREAD_ID() * (size_t)wid;
         double *blk = scr(1, 3 * max * max * max);
         float *loc = fscr(2, max * max * max);
         double *work = scr(3, wsize);
-/* A counting-down outer loop is not a canonical collapse form either, so the triangular pair is enumerated linearly in
- * the same order the nested form visits it: outer index descending, inner index ascending. */
 #pragma omp for schedule(dynamic, 1)
-        for (int64_t pair_idx = 0; pair_idx < norb * norb; pair_idx++) {
-            const int64_t i = norb - 1 - pair_idx / norb, j = pair_idx % norb;
-            const double pair = qpair[i * norb + j];
-            if (pair * max_aux < tol) continue;
-            const int64_t i0 = offs[h0 + i], ni = offs[h0 + i + 1] - i0;
-            const int64_t j0 = offs[h0 + j], nj = offs[h0 + j + 1] - j0;
-            int shells[3] = {(int)(h0 + i), (int)(h0 + j), 0};
-            for (int64_t k = 0; k < naxsh; k++) {
-                if (pair * qaux[k] < tol) continue;
-                const int64_t k0 = offs[ax0 + k] - axao;
-                const int64_t nk = offs[ax0 + k + 1] - offs[ax0 + k];
-                shells[2] = (int)(ax0 + k);
-                if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
-                /* Gather the weights in the integral block's layout (mu fastest) for one vector dot per axis. */
+        for (int64_t k = 0; k < naxsh; k++) {
+            const double qk = qaux[k];
+            const int64_t k0 = offs[ax0 + k] - axao;
+            const int64_t nk = offs[ax0 + k + 1] - offs[ax0 + k];
+            double aux_acc[3] = {0.0, 0.0, 0.0};
+            int shells[3] = {0, 0, (int)(ax0 + k)};
+            for (int64_t r = 0; r < nact; r++) {
+                if ((double)ord[r].q * qk < tol) break;
+                const int64_t pair_idx = ord[r].i, i = pair_idx / norb, j = pair_idx % norb;
+                const int64_t i0 = offs[h0 + i], ni = offs[h0 + i + 1] - i0;
+                const int64_t j0 = offs[h0 + j], nj = offs[h0 + j + 1] - j0;
                 const int64_t size = ni * nj * nk;
-                for (int64_t c = 0; c < nk; c++)
-                    for (int64_t b = 0; b < nj; b++) {
-                        float *restrict to = loc + (c * nj + b) * ni;
-                        if (wts) {
+                shells[0] = (int)(h0 + i), shells[1] = (int)(h0 + j);
+                if (wts) {
+                    /* Pre-gather from the cache-hot wts slice and screen this specific (i, j, k) before libcint. */
+                    float max_loc = 0.0f;
+                    for (int64_t c = 0; c < nk; c++)
+                        for (int64_t b = 0; b < nj; b++) {
+                            float *restrict to = loc + (c * nj + b) * ni;
                             const float *restrict from = wts + ((k0 + c) * nao + j0 + b) * nao + i0;
-                            memcpy(to, from, (size_t)ni * sizeof(float));
-                        } else {
+                            for (int64_t a = 0; a < ni; a++) {
+                                const float v = from[a];
+                                to[a] = v;
+                                const float av = fabsf(v);
+                                if (av > max_loc) max_loc = av;
+                            }
+                        }
+                    if ((double)schwarz[pair_idx] * (double)max_loc < tol) continue;
+                    if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
+                } else {
+                    if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
+                    for (int64_t c = 0; c < nk; c++)
+                        for (int64_t b = 0; b < nj; b++) {
+                            float *restrict to = loc + (c * nj + b) * ni;
                             const float scl = coeff[k0 + c];
                             const float *restrict from = dens + (j0 + b) * nao + i0;
 #pragma omp simd
                             for (int64_t a = 0; a < ni; a++) to[a] = scl * from[a];
                         }
-                    }
+                }
                 for (int axis = 0; axis < 3; axis++) {
                     const double *restrict vals = blk + axis * size;
                     double tot = 0.0;
 #pragma omp simd reduction(+ : tot)
                     for (int64_t t = 0; t < size; t++) tot += vals[t] * (double)loc[t];
                     mine[3 * i + axis] += tot;
-                    mine[3 * (norb + k) + axis] -= 2.0 * tot;
+                    aux_acc[axis] -= 2.0 * tot;
                 }
             }
+            for (int axis = 0; axis < 3; axis++) aux_rows[3 * k + axis] = (float)aux_acc[axis];
         }
     }
     for (int64_t t = 0; t < wid; t++) {
         double tot = 0.0;
         for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[(size_t)thr * (size_t)wid + t];
-        if (t < 3 * norb)
-            orb_rows[t] = (float)tot;
-        else
-            aux_rows[t - 3 * norb] = (float)tot;
+        orb_rows[t] = (float)tot;
     }
 }
 

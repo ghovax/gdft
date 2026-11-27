@@ -38,6 +38,10 @@ void gdft_becke(const float *points, const int64_t *owners, int64_t npoint, cons
         for (int64_t bat = 0; bat < (npoint + WIDTH - 1) / WIDTH; bat++) {
             const int64_t start = bat * WIDTH, np = npoint - start < WIDTH ? npoint - start : WIDTH;
             float px[WIDTH], py[WIDTH], pz[WIDTH];
+            const int64_t own0 = owners[start];
+            int same_own = 1;
+            for (int64_t p = 1; p < np; p++)
+                if (owners[start + p] != own0) { same_own = 0; break; }
             for (int64_t p = 0; p < WIDTH; p++) {
                 const int64_t q = start + (p < np ? p : 0);
                 px[p] = points[3 * q], py[p] = points[3 * q + 1], pz[p] = points[3 * q + 2];
@@ -53,10 +57,28 @@ void gdft_becke(const float *points, const int64_t *owners, int64_t npoint, cons
                 }
                 top[a] = 1.0f;
             }
-            for (int64_t a = 0; a < natom; a++)
+            /* Pair the nearest atom against all others first so distant atoms collapse immediately. */
+            int64_t seed = 0;
+            float best_r = dist[0];
+            for (int64_t a = 1; a < natom; a++)
+                if (dist[a * WIDTH] < best_r) { best_r = dist[a * WIDTH]; seed = a; }
+            for (int64_t b = 0; b < natom; b++) {
+                if (b == seed) continue;
+                const float inv = inv_dist[seed * natom + b], adjust = adjustment[seed * natom + b];
+                const float *restrict ra = dist + seed * WIDTH, *restrict rb = dist + b * WIDTH;
+                float *restrict ca = cell + seed * WIDTH, *restrict cb = cell + b * WIDTH;
+                if (niter == 3)
+                    bpair(ra, rb, ca, cb, inv, adjust, 3, &top[seed], &top[b]);
+                else
+                    bpair(ra, rb, ca, cb, inv, adjust, niter, &top[seed], &top[b]);
+            }
+            for (int64_t a = 0; a < natom; a++) {
+                if (a == seed) continue;
                 for (int64_t b = 0; b < a; b++) {
-                    /* cell products only shrink: once both are zero on every point, the pair changes nothing */
-                    if (top[a] == 0.0f && top[b] == 0.0f) continue;
+                    if (b == seed) continue;
+                    /* non-owner cells below 1e-10 cannot affect float32 tot = O(1) */
+                    const float cut = (same_own && a != own0 && b != own0) ? 1e-10f : 0.0f;
+                    if (top[a] <= cut && top[b] <= cut) continue;
                     const float inv = inv_dist[a * natom + b], adjust = adjustment[a * natom + b];
                     const float *restrict ra = dist + a * WIDTH, *restrict rb = dist + b * WIDTH;
                     float *restrict ca = cell + a * WIDTH, *restrict cb = cell + b * WIDTH;
@@ -65,6 +87,7 @@ void gdft_becke(const float *points, const int64_t *owners, int64_t npoint, cons
                     else
                         bpair(ra, rb, ca, cb, inv, adjust, niter, &top[a], &top[b]);
                 }
+            }
             for (int64_t p = 0; p < np; p++) {
                 float tot = 0.0f;
                 for (int64_t a = 0; a < natom; a++) tot += cell[a * WIDTH + p];

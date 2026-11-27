@@ -154,12 +154,12 @@ static const bench_case_t CASES[] = {
     {"indigo_sp_b3lyp",      "indigo",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, -875.037714670,0.0, 0.0},
     {"water_opt_hf",              "water",        NULL, 0, 1, "def2svp", FUNC_HF,    WK_OPT, 0, -75.961338440, 0.0, 0.0},
     {"water_opt_svwn_631gss",     "water",        NULL, 0, 1, "631gss",  FUNC_SVWN,  WK_OPT, 0, -75.852092550, 0.0, 0.0},
-    {"water_opt_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 0, -76.358315290, 0.0, 0.0},
+    {"water_opt_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -76.358315290, 0.0, 0.0},
     {"formaldehyde_opt_pbe",      "formaldehyde", NULL, 0, 1, "def2svp", FUNC_PBE,   WK_OPT, 0, -114.283403340, 0.0, 0.0},
     {"ammonium_opt_pbe0",         "ammonium",     NULL, 1, 1, "def2svp", FUNC_PBE0,  WK_OPT, 0, -56.788632830, 0.0, 0.0},
     {"methanol_opt_b3lyp_631gss", "methanol",     NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_OPT, 0, -115.721859670, 0.0, 0.0},
-    {"dimer_opt_pbe0",            "water_dimer",  NULL, 0, 1, "def2svp", FUNC_PBE0,  WK_OPT, 0, -152.565991330, 0.0, 0.0},
-    {"benzene_opt_pbe_631gss",    "benzene",      NULL, 0, 1, "631gss",  FUNC_PBE,   WK_OPT, 0, -231.938839580, 0.0, 0.0},
+    {"dimer_opt_pbe0",            "water_dimer",  NULL, 0, 1, "def2svp", FUNC_PBE0,  WK_OPT, 1, -152.565991330, 0.0, 0.0},
+    {"benzene_opt_pbe_631gss",    "benzene",      NULL, 0, 1, "631gss",  FUNC_PBE,   WK_OPT, 1, -231.938839580, 0.0, 0.0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 

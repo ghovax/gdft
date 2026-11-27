@@ -6,7 +6,7 @@
 
 /* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
  * capped, and the caps. */
-enum { NAO_SMALL = 64, NAO_MID = 150, TEAM_SMALL = 4, TEAM_MID = 8 };
+enum { NAO_SMALL = 48, NAO_MID = 96, TEAM_SMALL = 4, TEAM_MID = 8 };
 
 static int team_cap(int nthreads, int64_t nao) {
     const int cap = nao < NAO_SMALL ? TEAM_SMALL : nao < NAO_MID ? TEAM_MID : nthreads;

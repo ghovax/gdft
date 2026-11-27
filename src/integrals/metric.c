@@ -83,7 +83,8 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
         int good = !gdft_cholesky(blas, naux, low);
         for (size_t i = 0; good && i < n; i++) good = low[i * n + i] > sqrt(tol);
         if (good) {
-            for (size_t i = 0; i < n * n; i++) lowf[i] = (float)low[i];
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+            for (int64_t i = 0; i < naux * naux; i++) lowf[i] = (float)low[i];
             mf->low = low, mf->scl = scl, mf->lowf = lowf, mf->nfit = naux;
             return naux;
         }
@@ -118,7 +119,7 @@ void gdft_metfac_cf(const gdft_blas *blas, const gdft_metfac *mf, float *x, int6
         for (int64_t p = 0; p < n; p++) x[m * n + p] *= (float)mf->scl[p];
 }
 
-enum { TRSM_NB = 256 }; /* right-hand sides of one threaded triangular solve */
+enum { TRSM_NB = 128 }; /* right-hand sides of one threaded triangular solve */
 
 /* facs transform raw <- L^-1 D raw (naux, pairs), threads owning column blocks. The block is solved in double against
  * the double factor and narrowed back, an exception to the float32 rule: a float32 solve moved the energy of indigo
@@ -136,11 +137,36 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
         for (int64_t h0 = 0; h0 < pairs; h0 += TRSM_NB) {
             if (failed) continue;
             const int64_t wid = pairs - h0 < TRSM_NB ? pairs - h0 : TRSM_NB;
-            for (int64_t p = 0; p < n; p++)
-                for (int64_t e = 0; e < wid; e++) blk[p * wid + e] = mf->scl[p] * (double)raw[p * pairs + h0 + e];
-            blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
-            for (int64_t p = 0; p < n; p++)
-                for (int64_t e = 0; e < wid; e++) raw[p * pairs + h0 + e] = (float)blk[p * wid + e];
+            /* Skip AO pairs screened to zero by gdft_3c_pack: L^-1 * 0 = 0 identically. */
+            uint8_t nz[TRSM_NB];
+            memset(nz, 0, (size_t)wid);
+            for (int64_t p = 0; p < n; p++) {
+                const float *rp = raw + p * pairs + h0;
+                const double sp = mf->scl[p];
+                double *bp = blk + p * wid;
+                for (int64_t e = 0; e < wid; e++) {
+                    const float v = rp[e];
+                    if (v != 0.0f) nz[e] = 1;
+                    bp[e] = sp * (double)v;
+                }
+            }
+            int64_t act[TRSM_NB], na = 0;
+            for (int64_t e = 0; e < wid; e++)
+                if (nz[e]) act[na++] = e;
+            if (na == 0) continue;
+            if (na < wid) {
+                for (int64_t p = 0; p < n; p++) {
+                    const double *src = blk + p * wid;
+                    double *dst = blk + p * na;
+                    for (int64_t k = 0; k < na; k++) dst[k] = src[act[k]];
+                }
+            }
+            blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, na, 1.0, mf->low, n, blk, na);
+            for (int64_t p = 0; p < n; p++) {
+                float *rp = raw + p * pairs + h0;
+                const double *bp = blk + p * na;
+                for (int64_t k = 0; k < na; k++) rp[act[k]] = (float)bp[k];
+            }
         }
         free(blk);
     }

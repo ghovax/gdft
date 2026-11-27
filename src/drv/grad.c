@@ -16,13 +16,16 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     float *C_f = w->C_f, *D_f = w->D_f, *C_occ = w->C_occ, *dfb = w->dfb;
     int status = 0;
     float *W = calloc((size_t)nn, sizeof(float));
-    for (int64_t mu = 0; mu < n; mu++) {
-        for (int64_t nu = 0; nu < n; nu++) {
-            float s = 0.0f;
-            for (int64_t k = 0; k < m.nocc; k++)
-                s += 2.0f * (float)eps_d[k] * (float)C_d[mu * nmo + k] * (float)C_d[nu * nmo + k];
-            W[mu * n + nu] = s;
-        }
+    if (m.nocc > 0) {
+        float *C_eps = malloc((size_t)(n * m.nocc) * sizeof(float));
+        for (int64_t mu = 0; mu < n; mu++)
+            for (int64_t k = 0; k < m.nocc; k++) {
+                const float c = C_f[mu * nmo + k];
+                C_occ[mu * m.nocc + k] = c;
+                C_eps[mu * m.nocc + k] = 2.0f * (float)eps_d[k] * c;
+            }
+        bl.sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, m.nocc, 1.0f, C_eps, m.nocc, C_occ, m.nocc, 0.0f, W, n);
+        free(C_eps);
     }
     double *grad = calloc((size_t)(3 * m.natm), sizeof(double));
 

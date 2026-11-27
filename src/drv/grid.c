@@ -3,23 +3,22 @@
 #include "tabs.h"
 
 typedef struct {
-    uint64_t code;
-    int64_t idx;
+    uint32_t code;
+    int32_t idx;
 } morton_t;
 
-static uint64_t spread3(uint32_t a) {
-    uint64_t x = a & 0x1fffffULL;
-    x = (x | (x << 32)) & 0x1f00000000ffffULL;
-    x = (x | (x << 16)) & 0x1f0000ff0000ffULL;
-    x = (x | (x << 8)) & 0x100f00f00f00f00fULL;
-    x = (x | (x << 4)) & 0x10c30c30c30c30c3ULL;
-    x = (x | (x << 2)) & 0x1249249249249249ULL;
+static uint32_t spread3(uint32_t a) {
+    uint32_t x = a & 0x3ffu;
+    x = (x | (x << 16)) & 0x030000ffu;
+    x = (x | (x << 8)) & 0x0300f00fu;
+    x = (x | (x << 4)) & 0x030c30c3u;
+    x = (x | (x << 2)) & 0x09249249u;
     return x;
 }
 
-/* Stable least-significant-digit radix sort over the 63-bit Morton codes; returns whichever buffer holds the result. */
+/* Stable least-significant-digit radix sort over the 30-bit Morton codes; returns whichever buffer holds the result. */
 static morton_t *rsort(morton_t *items, morton_t *spare, int64_t cnt) {
-    enum { BITS = 11, BINS = 1 << BITS, PASSES = 6 };
+    enum { BITS = 10, BINS = 1 << BITS, PASSES = 3 };
     for (int pass = 0; pass < PASSES; pass++) {
         const int shift = pass * BITS;
         int64_t heads[BINS] = {0};
@@ -49,14 +48,27 @@ typedef struct {
 
 static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
     memset(g, 0, sizeof(*g));
-    int64_t max_pts = 0;
-    for (int a = 0; a < m->natm; a++) max_pts += (m->z[a] == 1 ? q->rad_h : q->rad_x) * q->nang;
-
-    float *raw_pts = malloc((size_t)(3 * max_pts) * sizeof(float));
-    float *raw_wts = malloc((size_t)max_pts * sizeof(float));
-    int64_t *raw_own = malloc((size_t)max_pts * sizeof(int64_t));
-    int64_t np_raw = 0;
     const double ln2 = log(2.0);
+    int64_t *atom_off = malloc((size_t)(m->natm + 1) * sizeof(int64_t));
+    atom_off[0] = 0;
+    for (int a = 0; a < m->natm; a++) {
+        int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
+        double ra = (double)bs_radius(m->z[a]);
+        double step = M_PI / (double)(nrad + 1);
+        int64_t cnt = 0;
+        for (int ir = 1; ir <= nrad; ir++) {
+            double node = cos(step * (double)ir);
+            double r = -pow(1.0 + node, 0.6) * log((1.0 - node) / 2.0) / ln2;
+            int use_tiny = (r < 0.12 * ra || r > 8.0 * ra);
+            int use_small = !use_tiny && (r < 0.30 * ra || r > 5.0 * ra);
+            cnt += use_tiny ? 6 : (use_small ? 26 : q->nang);
+        }
+        atom_off[a + 1] = atom_off[a] + cnt;
+    }
+    const int64_t np_raw = atom_off[m->natm];
+    float *raw_pts = malloc((size_t)(3 * np_raw) * sizeof(float));
+    float *raw_wts = malloc((size_t)np_raw * sizeof(float));
+    int64_t *raw_own = malloc((size_t)np_raw * sizeof(int64_t));
     /* Exact 26-point Lebedev (L=7) weights for core/far-tail radial pruning (reuses LEB_PTS[0..25]). */
     static const float LEB26_W[3] = {
         (float)(4.0 * M_PI / 21.0),
@@ -64,7 +76,9 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         (float)(4.0 * M_PI * 9.0 / 280.0)
     };
     static const float LEB6_W = (float)(4.0 * M_PI / 6.0);
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1)
     for (int a = 0; a < m->natm; a++) {
+        int64_t pos = atom_off[a];
         int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
         double ra = (double)bs_radius(m->z[a]);
         double step = M_PI / (double)(nrad + 1);
@@ -87,15 +101,16 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
                 float aw = use_tiny ? LEB6_W
                                     : (use_small ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
                                                  : rule[il][3]);
-                raw_pts[3 * np_raw + 0] = x;
-                raw_pts[3 * np_raw + 1] = y;
-                raw_pts[3 * np_raw + 2] = z;
-                raw_wts[np_raw] = (float)(wr * (double)aw);
-                raw_own[np_raw] = a;
-                np_raw++;
+                raw_pts[3 * pos + 0] = x;
+                raw_pts[3 * pos + 1] = y;
+                raw_pts[3 * pos + 2] = z;
+                raw_wts[pos] = (float)(wr * (double)aw);
+                raw_own[pos] = a;
+                pos++;
             }
         }
     }
+    free(atom_off);
 
     float *inv_dist = calloc((size_t)(m->natm * m->natm), sizeof(float));
     float *adjust = calloc((size_t)(m->natm * m->natm), sizeof(float));
@@ -143,20 +158,25 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     float scale[3];
     for (int k = 0; k < 3; k++) {
         float span = pmax[k] - pmin[k];
-        scale[k] = span > 1e-6f ? ((float)((1 << 21) - 1) / span) : 0.0f;
+        scale[k] = span > 1e-6f ? (1023.0f / span) : 0.0f;
     }
+#pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t i = 0; i < nkeep; i++) {
-        uint32_t ix = (uint32_t)((raw_pts[3 * i + 0] - pmin[0]) * scale[0]);
-        uint32_t iy = (uint32_t)((raw_pts[3 * i + 1] - pmin[1]) * scale[1]);
-        uint32_t iz = (uint32_t)((raw_pts[3 * i + 2] - pmin[2]) * scale[2]);
+        float fx = (raw_pts[3 * i + 0] - pmin[0]) * scale[0];
+        float fy = (raw_pts[3 * i + 1] - pmin[1]) * scale[1];
+        float fz = (raw_pts[3 * i + 2] - pmin[2]) * scale[2];
+        uint32_t ix = fx <= 0.0f ? 0u : fx >= 1023.0f ? 1023u : (uint32_t)fx;
+        uint32_t iy = fy <= 0.0f ? 0u : fy >= 1023.0f ? 1023u : (uint32_t)fy;
+        uint32_t iz = fz <= 0.0f ? 0u : fz >= 1023.0f ? 1023u : (uint32_t)fz;
         items[i].code = (spread3(ix) << 2) | (spread3(iy) << 1) | spread3(iz);
-        items[i].idx = i;
+        items[i].idx = (int32_t)i;
     }
     const morton_t *order = rsort(items, items + nkeep, nkeep);
 
     g->npoints = nkeep;
     g->points = malloc((size_t)(3 * nkeep) * sizeof(float));
     g->wts = malloc((size_t)nkeep * sizeof(float));
+#pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t i = 0; i < nkeep; i++) {
         int64_t src = order[i].idx;
         g->points[3 * i + 0] = raw_pts[3 * src + 0];
