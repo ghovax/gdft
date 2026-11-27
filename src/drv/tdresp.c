@@ -26,9 +26,9 @@ static int kern_chunk(const gdft_xcfxc *f, int64_t np, const float *rho, const f
             const float *src;
             float *dst;
             int wide;
-        } part[4] = {{vgrad, k->h0, 3}, {rr, k->rr, 3}, {rs, k->rs, 6}, {ss, k->ss, 6}};
-        for (int t = 0; t < 4; t++) {
-            if (!f->gga[c] && t != 1) continue;
+        } part[5] = {{vgrad, k->h0, 3}, {rr, k->rr, 3}, {rs, k->rs, 6}, {ss, k->ss, 6}, {vpot, k->v0, 2}};
+        for (int t = 0; t < 5; t++) {
+            if (!f->gga[c] && t != 1 && t != 4) continue;
             for (int a = 0; a < part[t].wide; a++)
                 for (int64_t p = 0; p < np; p++) {
                     const float val = part[t].src[p * part[t].wide + a];
@@ -43,11 +43,11 @@ static int kern_chunk(const gdft_xcfxc *f, int64_t np, const float *rho, const f
 /* kernel at spin densities rho (2, np) and gradients grad (2, 3, np) */
 int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, td_kern *k) {
     if (!k->h0) {
-        k->h0 = malloc((size_t)(18 * np) * sizeof(float));
+        k->h0 = malloc((size_t)(20 * np) * sizeof(float));
         if (!k->h0) return -1;
-        k->rr = k->h0 + 3 * np, k->rs = k->rr + 3 * np, k->ss = k->rs + 6 * np, k->np = np;
+        k->rr = k->h0 + 3 * np, k->rs = k->rr + 3 * np, k->ss = k->rs + 6 * np, k->v0 = k->ss + 6 * np, k->np = np;
     }
-    memset(k->h0, 0, (size_t)(18 * np) * sizeof(float));
+    memset(k->h0, 0, (size_t)(20 * np) * sizeof(float));
     float *work = malloc((size_t)(25 * XC_CHUNK) * sizeof(float));
     if (!work) return -1;
     float *pair = work + 20 * XC_CHUNK, *sigma = pair + 2 * XC_CHUNK;
@@ -240,8 +240,9 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
             gdft_mo_comb(len, dim, op->nthreads, op->gaps, x, 2.0f, j, -cx, k, 0.0f, NULL, 1.0f, f, sum + first * dim);
         } else {
             gdft_mo_comb(len, dim, op->nthreads, op->gaps, x, 4.0f, j, -cx, k, -cx, kt, 2.0f, f, sum + first * dim);
-            gdft_mo_comb(len, dim, op->nthreads, op->gaps, x, 0.0f, NULL, -cx, k, cx, kt, 0.0f, NULL,
-                         diff + first * dim);
+            if (diff)
+                gdft_mo_comb(len, dim, op->nthreads, op->gaps, x, 0.0f, NULL, -cx, k, cx, kt, 0.0f, NULL,
+                             diff + first * dim);
         }
     }
     return 0;

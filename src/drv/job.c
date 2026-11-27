@@ -61,6 +61,12 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         double *own = res->grad ? NULL : malloc((size_t)(3 * m.natm) * sizeof(double));
         if (own) res->grad = own;
         status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+        if (!status && job->root > 0) {
+            status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, !job->root_tda, res);
+            res->grad_max = 0.0;
+            for (int i = 0; i < 3 * m.natm; i++) res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
+            lap_stage(res->stage_ms, GDFT_ST_TD, &mark);
+        }
         if (!status && job->ck && res->grad) {
             if (gdft_ck_grad(job->ck, res->grad)) res->ck_fail++;
             gdft_ck_write(job, res);

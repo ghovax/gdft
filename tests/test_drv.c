@@ -181,6 +181,39 @@ static void functional_roots_cover_spins(const g16_func *f) {
     ASSERT_NEAR(low[1].ha, states[1].ha, 1e-6);
 }
 
+/* the excited-state gradient (total minus ground) against central differences of the excitation energy */
+static void root_gradient_matches_differences(const g16_func *f) {
+    load_water_input("# b3lyp/def2svp", 1);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 2);
+    job.scf_err = 2e-5;
+    double xyz[9], ground[9], root[9];
+    memcpy(xyz, job.xyz, sizeof(xyz));
+    job.xyz = xyz;
+    gdft_state st[3];
+    gdft_res a = {.grad = ground, .states = st, .state_cap = 3};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &a), 0);
+    job.root = 1;
+    gdft_res b = {.grad = root, .states = st, .state_cap = 3};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &b), 0);
+    ASSERT_NEAR(b.energy_root, b.energy + st[0].ha, 1e-8);
+    job.root = 0;
+    static const int COMP[3] = {1, 4, 5};
+    for (int k = 0; k < 3; k++) {
+        const int c = COMP[k];
+        const double keep = xyz[c];
+        double omega[2];
+        for (int s = 0; s < 2; s++) {
+            xyz[c] = keep + (s ? 5e-3 : -5e-3);
+            gdft_res e = {.states = st, .state_cap = 3};
+            ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &e), 0);
+            omega[s] = st[0].ha;
+        }
+        xyz[c] = keep;
+        ASSERT_NEAR(root[c] - ground[c], (omega[1] - omega[0]) / 1e-2, 2e-3);
+    }
+}
+
 /* spans of one thread either nest or follow each other */
 enum { MAX_EV = 1 << 17, MAX_DEPTH = 64 };
 
@@ -316,6 +349,7 @@ int main(void) {
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);
+    root_gradient_matches_differences(f);
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);
     trace_covers_modules(f, path);
