@@ -27,8 +27,8 @@ typedef struct {
 
 /* finds the group of in and moves in->xyz to the standard orientation, unless the route or checkpoint forbids it */
 int g16_frame_set(g16_frame *f, gjf_job *in, const gdft_blas *bl);
-/* vectors (natm, 3) back to the input orientation; positions take shift */
-void g16_frame_back(const g16_frame *f, int natm, const double *std, int shift, double *out);
+/* vectors (natm, 3) back to the input orientation; positions take shft */
+void g16_frame_back(const g16_frame *f, int natm, const double *std, int shft, double *out);
 
 enum { G16_MAXCYC = 512 };
 

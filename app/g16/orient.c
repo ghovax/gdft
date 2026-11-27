@@ -28,10 +28,10 @@ int g16_frame_set(g16_frame *f, gjf_job *in, const gdft_blas *bl) {
     return 0;
 }
 
-void g16_frame_back(const g16_frame *f, int natm, const double *std, int shift, double *out) {
+void g16_frame_back(const g16_frame *f, int natm, const double *std, int shft, double *out) {
     for (int a = 0; a < natm; a++) {
         const double *v = std + 3 * a;
         for (int k = 0; k < 3; k++)
-            out[3 * a + k] = f->rot[k] * v[0] + f->rot[3 + k] * v[1] + f->rot[6 + k] * v[2] + (shift ? f->ctr[k] : 0.0);
+            out[3 * a + k] = f->rot[k] * v[0] + f->rot[3 + k] * v[1] + f->rot[6 + k] * v[2] + (shft ? f->ctr[k] : 0.0);
     }
 }
