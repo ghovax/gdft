@@ -388,7 +388,7 @@ void gdft_pair_moms(const double *centers, SHELLS, const int64_t *first, const i
 
 /* output (pairs, 2 centers, 3): derivative moments contracted with the density and far-field potentials, whose
  * alpha components carry the 1/alpha! scaling of factorial-scaled moments. */
-void gdft_pair_mom_grad(const double *centers, const int64_t *ao_off, SHELLS, const int64_t *first,
+void gdft_pmom_grad(const double *centers, const int64_t *ao_off, SHELLS, const int64_t *first,
                                const int64_t *second, int64_t npairs, const double *expnd,
                                const int64_t *comp, int64_t cnt, int64_t order, const double *dens,
                                int64_t n, const double *vpot, const double *inv_fact, double *out,
@@ -498,13 +498,13 @@ void gdft_atom_extents(const double *min_val, const int64_t *momenta, const int6
 
 /* inverse_factor (n, n): inverse of the lower Cholesky factor of the metric; returns 0 on success, 1 when not positive
  * definite. */
-int gdft_metric_inv_chol(const Blas *blas, const double *metric, int64_t n, double *inv_fac) {
+int gdft_met_ichol(const Blas *blas, const double *metric, int64_t n, double *inv_fac) {
     const gdft_mark mark = gdft_arena_mark();
     double *work = gdft_take((size_t)(n * n) * sizeof(double));
     memcpy(work, metric, (size_t)(n * n) * sizeof(double));
     int failed = gdft_cholesky(blas, n, work) != 0 || gdft_invert_lower(blas, n, work) != 0;
     if (!failed) memcpy(inv_fac, work, (size_t)(n * n) * sizeof(double));
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return failed;
 }
 
@@ -590,7 +590,7 @@ void gdft_shell_moms(const int64_t *ao_off, SHELLS, int64_t nshell, const int64_
 
 /* output (functions, 3): derivative moments contracted with fitting coefficients and potentials, whose alpha
  * components carry the 1/alpha! scaling of factorial-scaled moments. */
-void gdft_sh_mom_grad(const int64_t *ao_off, SHELLS, int64_t nshell, const int64_t *comp,
+void gdft_sh_mgrad(const int64_t *ao_off, SHELLS, int64_t nshell, const int64_t *comp,
                                 int64_t cnt, int64_t order, const double *fitting, const double *vpot,
                                 const double *inv_fact, double *out, int64_t nthreads) {
     const double origin[3] = {0.0, 0.0, 0.0};
@@ -708,7 +708,7 @@ void gdft_sh_locs(const double *locs, const double *sh, int64_t items, const int
 }
 
 /* output[owners[item]] (+)= the local coefficients of every item shifted to new centers. */
-void gdft_sh_locs_into(const double *locs, const double *sh, const int64_t *owners, int64_t items,
+void gdft_sh_locsi(const double *locs, const double *sh, const int64_t *owners, int64_t items,
                             const int64_t *comp, const int64_t *diff, int64_t cnt,
                             int64_t acc, double *output, int64_t nthreads) {
     int32_t *terms = scr(9, (3 * cnt * cnt + 1) / 2);
@@ -744,7 +744,7 @@ void gdft_ctr_sh(const double *centers, const int64_t *first, const int64_t *sec
 }
 
 /* output (count, 3) = centers[first[item]] - second[item] */
-void gdft_ctr_sh_from(const double *centers, const int64_t *first, const double *second, int64_t cnt,
+void gdft_ctr_shf(const double *centers, const int64_t *first, const double *second, int64_t cnt,
                              double *out, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t item = 0; item < cnt; item++)

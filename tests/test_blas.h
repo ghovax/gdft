@@ -1,92 +1,110 @@
 #pragma once
 #include "gdft_blas.h"
+#include <stdlib.h>
 #ifdef __APPLE__
 #include <Accelerate/Accelerate.h>
+#define BLAS_INT long
 #else
 #include <cblas.h>
-void dsyevd_(const char *, const char *, const int64_t *, double *, const int64_t *, double *, double *,
-             const int64_t *, int64_t *, const int64_t *, int64_t *);
-void dpotrf_(const char *, const int64_t *, double *, const int64_t *, int64_t *);
-void dtrtri_(const char *, const char *, const int64_t *, double *, const int64_t *, int64_t *);
-void dgesv_(const int64_t *, const int64_t *, double *, const int64_t *, int64_t *, double *, const int64_t *,
-            int64_t *);
-void sgetrf_(const int64_t *, const int64_t *, float *, const int64_t *, int64_t *, int64_t *);
-void sgetrs_(const char *, const int64_t *, const int64_t *, const float *, const int64_t *, const int64_t *,
-             float *, const int64_t *, int64_t *);
-void ssyevd_(const char *, const char *, const int64_t *, float *, const int64_t *, float *, float *,
-             const int64_t *, int64_t *, const int64_t *, int64_t *);
+#define BLAS_INT int
+void dsyevd_(const char *, const char *, const int *, double *, const int *, double *, double *,
+             const int *, int *, const int *, int *);
+void dpotrf_(const char *, const int *, double *, const int *, int *);
+void dtrtri_(const char *, const char *, const int *, double *, const int *, int *);
+void dgesv_(const int *, const int *, double *, const int *, int *, double *, const int *, int *);
+void sgetrf_(const int *, const int *, float *, const int *, int *, int *);
+void sgetrs_(const char *, const int *, const int *, const float *, const int *, const int *,
+             float *, const int *, int *);
+void ssyevd_(const char *, const char *, const int *, float *, const int *, float *, float *,
+             const int *, int *, const int *, int *);
 #endif
 
-static void _dgemm(int ord, int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
+static void _dgemm(int order, int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
                    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
-    cblas_dgemm((enum CBLAS_ORDER)ord, (enum CBLAS_TRANSPOSE)ta, (enum CBLAS_TRANSPOSE)tb,
-                m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    cblas_dgemm((enum CBLAS_ORDER)order, (enum CBLAS_TRANSPOSE)ta, (enum CBLAS_TRANSPOSE)tb,
+                (BLAS_INT)m, (BLAS_INT)n, (BLAS_INT)k, alpha, a, (BLAS_INT)lda, b, (BLAS_INT)ldb, beta, c, (BLAS_INT)ldc);
 }
-static void _sgemm(int ord, int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
+static void _sgemm(int order, int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
                    const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
-    cblas_sgemm((enum CBLAS_ORDER)ord, (enum CBLAS_TRANSPOSE)ta, (enum CBLAS_TRANSPOSE)tb,
-                m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    cblas_sgemm((enum CBLAS_ORDER)order, (enum CBLAS_TRANSPOSE)ta, (enum CBLAS_TRANSPOSE)tb,
+                (BLAS_INT)m, (BLAS_INT)n, (BLAS_INT)k, alpha, a, (BLAS_INT)lda, b, (BLAS_INT)ldb, beta, c, (BLAS_INT)ldc);
 }
-static void _dsyrk(int ord, int uplo, int trans, int64_t n, int64_t k, double alpha,
+static void _dsyrk(int order, int uplo, int trans, int64_t n, int64_t k, double alpha,
                    const double *a, int64_t lda, double beta, double *c, int64_t ldc) {
-    cblas_dsyrk((enum CBLAS_ORDER)ord, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
-                n, k, alpha, a, lda, beta, c, ldc);
+    cblas_dsyrk((enum CBLAS_ORDER)order, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
+                (BLAS_INT)n, (BLAS_INT)k, alpha, a, (BLAS_INT)lda, beta, c, (BLAS_INT)ldc);
 }
-static void _ssyrk(int ord, int uplo, int trans, int64_t n, int64_t k, float alpha,
+static void _ssyrk(int order, int uplo, int trans, int64_t n, int64_t k, float alpha,
                    const float *a, int64_t lda, float beta, float *c, int64_t ldc) {
-    cblas_ssyrk((enum CBLAS_ORDER)ord, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
-                n, k, alpha, a, lda, beta, c, ldc);
+    cblas_ssyrk((enum CBLAS_ORDER)order, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
+                (BLAS_INT)n, (BLAS_INT)k, alpha, a, (BLAS_INT)lda, beta, c, (BLAS_INT)ldc);
 }
-static void _ssyr2k(int ord, int uplo, int trans, int64_t n, int64_t k, float alpha,
+static void _ssyr2k(int order, int uplo, int trans, int64_t n, int64_t k, float alpha,
                     const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
-    cblas_ssyr2k((enum CBLAS_ORDER)ord, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
-                 n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    cblas_ssyr2k((enum CBLAS_ORDER)order, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
+                 (BLAS_INT)n, (BLAS_INT)k, alpha, a, (BLAS_INT)lda, b, (BLAS_INT)ldb, beta, c, (BLAS_INT)ldc);
 }
 static void _dsyevd(const char *jobz, const char *uplo, const int64_t *n, double *a, const int64_t *lda, double *w,
                     double *work, const int64_t *lwork, int64_t *iwork, const int64_t *liwork, int64_t *info,
                     size_t jlen, size_t ulen) {
     (void)jlen; (void)ulen;
-    long ni = *n, ldai = *lda, lwi = *lwork, liwi = *liwork, inf = 0;
-    dsyevd_(jobz, uplo, &ni, a, &ldai, w, work, &lwi, (long *)iwork, &liwi, &inf);
+    BLAS_INT ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, lwi = (BLAS_INT)*lwork, liwi = (BLAS_INT)*liwork, inf = 0;
+    BLAS_INT *iw = malloc((size_t)(liwi > 0 ? liwi : 1) * sizeof(BLAS_INT));
+    dsyevd_(jobz, uplo, &ni, a, &ldai, w, work, &lwi, iw, &liwi, &inf);
+    if (liwi == -1) iwork[0] = (int64_t)iw[0];
+    free(iw);
     *info = inf;
 }
 static void _ssyevd(const char *jobz, const char *uplo, const int64_t *n, float *a, const int64_t *lda, float *w,
                     float *work, const int64_t *lwork, int64_t *iwork, const int64_t *liwork, int64_t *info,
                     size_t jlen, size_t ulen) {
     (void)jlen; (void)ulen;
-    long ni = *n, ldai = *lda, lwi = *lwork, liwi = *liwork, inf = 0;
-    ssyevd_(jobz, uplo, &ni, a, &ldai, w, work, &lwi, (long *)iwork, &liwi, &inf);
+    BLAS_INT ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, lwi = (BLAS_INT)*lwork, liwi = (BLAS_INT)*liwork, inf = 0;
+    BLAS_INT *iw = malloc((size_t)(liwi > 0 ? liwi : 1) * sizeof(BLAS_INT));
+    ssyevd_(jobz, uplo, &ni, a, &ldai, w, work, &lwi, iw, &liwi, &inf);
+    if (liwi == -1) iwork[0] = (int64_t)iw[0];
+    free(iw);
     *info = inf;
 }
 static void _dpotrf(const char *uplo, const int64_t *n, double *a, const int64_t *lda, int64_t *info, size_t ulen) {
     (void)ulen;
-    long ni = *n, ldai = *lda, inf = 0;
+    BLAS_INT ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, inf = 0;
     dpotrf_(uplo, &ni, a, &ldai, &inf);
     *info = inf;
 }
 static void _dtrtri(const char *uplo, const char *diag, const int64_t *n, double *a, const int64_t *lda, int64_t *info,
                     size_t ulen, size_t dlen) {
     (void)ulen; (void)dlen;
-    long ni = *n, ldai = *lda, inf = 0;
+    BLAS_INT ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, inf = 0;
     dtrtri_(uplo, diag, &ni, a, &ldai, &inf);
     *info = inf;
 }
 static void _dgesv(const int64_t *n, const int64_t *nrhs, double *a, const int64_t *lda, int64_t *ipiv,
                    double *b, const int64_t *ldb, int64_t *info) {
-    long ni = *n, nr = *nrhs, ldai = *lda, ldbi = *ldb, inf = 0;
-    dgesv_(&ni, &nr, a, &ldai, (long *)ipiv, b, &ldbi, &inf);
+    BLAS_INT ni = (BLAS_INT)*n, nr = (BLAS_INT)*nrhs, ldai = (BLAS_INT)*lda, ldbi = (BLAS_INT)*ldb, inf = 0;
+    BLAS_INT *ip = malloc((size_t)(ni > 0 ? ni : 1) * sizeof(BLAS_INT));
+    dgesv_(&ni, &nr, a, &ldai, ip, b, &ldbi, &inf);
+    for (BLAS_INT i = 0; i < ni; i++) ipiv[i] = ip[i];
+    free(ip);
     *info = inf;
 }
 static void _sgetrf(const int64_t *m, const int64_t *n, float *a, const int64_t *lda, int64_t *ipiv, int64_t *info) {
-    long mi = *m, ni = *n, ldai = *lda, inf = 0;
-    sgetrf_(&mi, &ni, a, &ldai, (long *)ipiv, &inf);
+    BLAS_INT mi = (BLAS_INT)*m, ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, inf = 0;
+    BLAS_INT k = mi < ni ? mi : ni;
+    BLAS_INT *ip = malloc((size_t)(k > 0 ? k : 1) * sizeof(BLAS_INT));
+    sgetrf_(&mi, &ni, a, &ldai, ip, &inf);
+    for (BLAS_INT i = 0; i < k; i++) ipiv[i] = ip[i];
+    free(ip);
     *info = inf;
 }
 static void _sgetrs(const char *trans, const int64_t *n, const int64_t *nrhs, const float *a, const int64_t *lda,
                     const int64_t *ipiv, float *b, const int64_t *ldb, int64_t *info, size_t tlen) {
     (void)tlen;
-    long ni = *n, nr = *nrhs, ldai = *lda, ldbi = *ldb, inf = 0;
-    sgetrs_(trans, &ni, &nr, a, &ldai, (long *)ipiv, b, &ldbi, &inf);
+    BLAS_INT ni = (BLAS_INT)*n, nr = (BLAS_INT)*nrhs, ldai = (BLAS_INT)*lda, ldbi = (BLAS_INT)*ldb, inf = 0;
+    BLAS_INT *ip = malloc((size_t)(ni > 0 ? ni : 1) * sizeof(BLAS_INT));
+    for (BLAS_INT i = 0; i < ni; i++) ip[i] = (BLAS_INT)ipiv[i];
+    sgetrs_(trans, &ni, &nr, (float *)a, &ldai, ip, b, &ldbi, &inf);
+    free(ip);
     *info = inf;
 }
 

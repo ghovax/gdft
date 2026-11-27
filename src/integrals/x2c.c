@@ -28,7 +28,7 @@ static void sym_power(const Blas *blas, int64_t n, const double *a, double expo,
             vecs[i * n + j] = 0.5 * (a[i * n + j] + a[j * n + i]);
     memset(out, 0, (size_t)(n * n) * sizeof(double));
     if (gdft_eigh(blas, n, vecs, vals)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return;
     }
     double *scaled = gdft_take((size_t)(n * n) * sizeof(double));
@@ -44,7 +44,7 @@ static void sym_power(const Blas *blas, int64_t n, const double *a, double expo,
         cnt++;
     }
     if (cnt) gemm(blas, 1, 0, n, n, cnt, scaled, n, kept, n, 0.0, out, n);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Rotate rows p and q of two row-major matrices by one Jacobi rotation. */
@@ -184,5 +184,5 @@ void gdft_x2c_ham(const Blas *blas, const double *ovlp, const double *kin, const
     gemm(blas, 0, 0, n, n, n, work, n, metric_fac, n, 0.0, folded, n);
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) out[i * n + j] = 0.5 * (folded[i * n + j] + folded[j * n + i]);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }

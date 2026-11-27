@@ -1,28 +1,44 @@
-/* exp, log, and cube root that inline into vectorized loops with every compiler (libm calls only vectorize where a
- * vector math library exists). About 2 ulp; arguments of gdft_log and gdft_cbrt must be positive and normal.
+/**
+ * @file gdft_vmath.h
+ * @brief Inlinable, vectorizable exp, log, and cube-root approximations in float64 and float32.
  *
- * The ``_f`` variants are the single-precision ones every float kernel should use: exp within 8e-8 relative, log within
- * 8e-6 absolute (subnormal arguments lose a few digits, as their input does), and the cube root within 2 ulp, measured
- * against the double reference over 1e-30 to 1e30. Against the double helpers they cost 0.60 versus 2.62 ns for exp,
- * 0.95 versus 1.67 ns for log, and 1.30 versus 5.60 ns for the cube root on one EPYC 7443 core, and the cube root is
- * 2.5 times faster than the libm cbrtf, which no compiler vectorizes. */
+ * The @c _f variants are single-precision kernels accurate to ~2 ulp (exp within 8e-8 relative,
+ * log within 8e-6 absolute). Arguments of gdft_log() and gdft_cbrt() must be positive and normal.
+ */
 #pragma once
 #include <stdint.h>
 #include <string.h>
 
+/**
+ * @brief Reinterpret a 64-bit unsigned integer bit pattern as a double.
+ * @param bits IEEE-754 binary64 bit pattern.
+ * @return Double-precision floating-point value.
+ */
 __attribute__((always_inline)) static inline double gdft_from_bits(uint64_t bits) {
     double val;
     memcpy(&val, &bits, sizeof(val));
     return val;
 }
 
+/**
+ * @brief Reinterpret a double-precision value as a 64-bit unsigned integer bit pattern.
+ * @param val Double-precision floating-point value.
+ * @return IEEE-754 binary64 bit pattern.
+ */
 __attribute__((always_inline)) static inline uint64_t gdft_to_bits(double val) {
     uint64_t bits;
     memcpy(&bits, &val, sizeof(bits));
     return bits;
 }
 
-/* exp(x) = 2^k exp(r) with |r| <= ln2/2; results below exp(-708) saturate there. */
+/**
+ * @brief Vectorizable double-precision exponential @c exp(x).
+ *
+ * Computes @c 2^k * exp(r) with @c |r| <= ln(2)/2; arguments outside [-708, 709] saturate.
+ *
+ * @param x Input exponent.
+ * @return Approximation to @c exp(x).
+ */
 __attribute__((always_inline)) static inline double gdft_exp(double x) {
     x = x < -708.0 ? -708.0 : (x > 709.0 ? 709.0 : x);
     const double k = __builtin_nearbyint(x * 1.44269504088896340736);
@@ -44,7 +60,11 @@ __attribute__((always_inline)) static inline double gdft_exp(double x) {
     return p * gdft_from_bits((uint64_t)(uint32_t)((int32_t)k + 1023) << 52);
 }
 
-/* log(x) = e ln2 + 2 atanh((m - 1)/(m + 1)) with m in [sqrt(1/2), sqrt(2)). */
+/**
+ * @brief Vectorizable double-precision natural logarithm @c log(x).
+ * @param x Positive normal double-precision argument.
+ * @return Approximation to @c ln(x).
+ */
 __attribute__((always_inline)) static inline double gdft_log(double x) {
     const uint64_t bits = gdft_to_bits(x);
     const uint64_t shifted = bits - 0x3fe6a09e667f3bcdULL + (1023ULL << 52);
@@ -65,26 +85,47 @@ __attribute__((always_inline)) static inline double gdft_log(double x) {
     return e * 6.93147180369123816490e-01 + (2.0 * f + (2.0 * f * s * p + e * 1.90821492927058770002e-10));
 }
 
-/* One Newton (Halley) step restores the digits lost in the exponent. */
+/**
+ * @brief Vectorizable double-precision cube root @c cbrt(val) with one Halley refinement step.
+ * @param val Positive normal double-precision argument.
+ * @return Approximation to @c val^(1/3).
+ */
 __attribute__((always_inline)) static inline double gdft_cbrt(double val) {
     const double estimate = gdft_exp((1.0 / 3.0) * gdft_log(val));
     const double cubed = estimate * estimate * estimate;
     return estimate * ((cubed + 2.0 * val) / (2.0 * cubed + val));
 }
 
+/**
+ * @brief Reinterpret a 32-bit unsigned integer bit pattern as a float.
+ * @param bits IEEE-754 binary32 bit pattern.
+ * @return Single-precision floating-point value.
+ */
 __attribute__((always_inline)) static inline float gdft_from_bits_f(uint32_t bits) {
     float val;
     memcpy(&val, &bits, sizeof(val));
     return val;
 }
 
+/**
+ * @brief Reinterpret a single-precision value as a 32-bit unsigned integer bit pattern.
+ * @param val Single-precision floating-point value.
+ * @return IEEE-754 binary32 bit pattern.
+ */
 __attribute__((always_inline)) static inline uint32_t gdft_to_bits_f(float val) {
     uint32_t bits;
     memcpy(&bits, &val, sizeof(bits));
     return bits;
 }
 
-/* exp(x) = 2^k exp(r) with |r| <= ln2/2 and k in [-126, 127]; arguments outside [-87, 88] saturate there. */
+/**
+ * @brief Vectorizable single-precision exponential @c exp(x) within 8e-8 relative error.
+ *
+ * Arguments outside [-87, 88] saturate at those bounds.
+ *
+ * @param x Input exponent.
+ * @return Approximation to @c exp(x).
+ */
 __attribute__((always_inline)) static inline float gdft_exp_f(float x) {
     x = x < -87.0f ? -87.0f : (x > 88.0f ? 88.0f : x);
     const float k = __builtin_nearbyintf(x * 1.4426950408889634f);
@@ -101,8 +142,14 @@ __attribute__((always_inline)) static inline float gdft_exp_f(float x) {
     return p * gdft_from_bits_f((uint32_t)((int32_t)k + 127) << 23);
 }
 
-/* log(x) = e ln2 + 2 atanh((m - 1)/(m + 1)) with m in [sqrt(1/2), sqrt(2)); a subnormal argument is scaled by 2^24
- * first, and its logarithm is corrected by 24 ln2. */
+/**
+ * @brief Vectorizable single-precision natural logarithm @c log(x) within 8e-6 absolute error.
+ *
+ * Subnormal positive inputs are rescaled by @c 2^24 before evaluation.
+ *
+ * @param x Positive single-precision argument.
+ * @return Approximation to @c ln(x).
+ */
 __attribute__((always_inline)) static inline float gdft_log_f(float x) {
     const int subnormal = x < 1.17549435e-38f;
     x = subnormal ? x * 1.6777216e7f : x;
@@ -122,8 +169,14 @@ __attribute__((always_inline)) static inline float gdft_log_f(float x) {
     return subnormal ? val - 1.6635532e1f : val;
 }
 
-/* Cube root by exponent splitting and one Newton step, without the exp and log whose division costs more: the exponent
- * is split by three, a degree-four polynomial covers cbrt(m) on [1, 2), and 2^(r/3) is a table of three constants. */
+/**
+ * @brief Vectorizable single-precision cube root @c cbrt(val) within 2 ulp.
+ *
+ * Uses exponent splitting, a degree-4 polynomial on [1, 2), and one Newton refinement step.
+ *
+ * @param val Positive single-precision argument.
+ * @return Approximation to @c val^(1/3).
+ */
 __attribute__((always_inline)) static inline float gdft_cbrt_f(float val) {
     const int subnormal = val < 1.17549435e-38f;
     val = subnormal ? val * 1.6777216e7f : val; /* 2^24, whose cube root is 256 */

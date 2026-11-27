@@ -60,7 +60,7 @@ int gdft_expand_occ(const Blas *blas, int64_t naux, int64_t n, int64_t o, const 
 
 
 /* Project overlap_first (npert, n, n) and fock_first (npert, n, n) into (o, o) and (o, v) MO blocks. */
-int gdft_proj_deriv_f(const Blas *blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_proj_d(const Blas *blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads,
                                const float *occ, const float *virt, const float *ovlp, const float *fock,
                                float *ovlp_oo, float *ovlp_ov, float *fock_oo, float *fock_ov) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
@@ -80,7 +80,7 @@ int gdft_proj_deriv_f(const Blas *blas, int64_t npert, int64_t n, int64_t o, int
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, n, 1.0F, half, n, occ, o, 0.0F, fock_oo + p * o * o, o);
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0F, half, n, virt, v, 0.0F, fock_ov + p * o * v, v);
         }
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
     }
     if (blas->set_threads) blas->set_threads(saved);
     return 0;
@@ -110,7 +110,7 @@ int gdft_krylov_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, float 
     }
     blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, m, dim, 1.0F, cands, dim, 0.0F, gram, m);
     if (gdft_eigh_f32(blas, m, gram, evals)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
     const float top = evals[m - 1] > 0.0F ? evals[m - 1] : 0.0F;
@@ -126,7 +126,7 @@ int gdft_krylov_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, float 
         }
     }
     if (keep == 0) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 0;
     }
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, m, 1.0F, scl, m, cands, dim, 0.0F, out, dim);
@@ -137,7 +137,7 @@ int gdft_krylov_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, float 
     /* Second Gram orthonormalization replaces an O(dim * keep^2) QR factorization. */
     blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, keep, dim, 1.0F, out, dim, 0.0F, gram, keep);
     if (gdft_eigh_f32(blas, keep, gram, evals)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
     int64_t final_keep = 0;
@@ -157,7 +157,7 @@ int gdft_krylov_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, float 
         memcpy(out, tmp, (size_t)(final_keep * dim) * sizeof(float));
     }
     *out_cnt = final_keep;
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -228,7 +228,7 @@ static inline float geom_norm_n(const float *a, int64_t n) {
 }
 
 /* Detect covalent bonds from atomic coordinates and covalent radii. Returns number of bonds. */
-int64_t gdft_geom_detect_bonds(int64_t n_atoms, const float *xyz, const float *rad, float bond_scl,
+int64_t gdft_geom_bonds(int64_t n_atoms, const float *xyz, const float *rad, float bond_scl,
                                int32_t *bond_left, int32_t *bond_right) {
     int64_t cnt = 0;
     for (int64_t left = 0; left < n_atoms; left++) {
@@ -251,7 +251,7 @@ int64_t gdft_geom_detect_bonds(int64_t n_atoms, const float *xyz, const float *r
 }
 
 /* Evaluate internal coordinates: specs (n_int, 5) = [kind, a0, a1, a2, a3]. */
-void gdft_geom_eval_q(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t *specs,
+void gdft_geom_q(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t *specs,
                                   float *vals) {
     (void)n_atoms;
     for (int64_t i = 0; i < n_int; i++) {
@@ -293,7 +293,7 @@ void gdft_geom_eval_q(int64_t n_atoms, const float *xyz, int64_t n_int, const in
 }
 
 /* Signed difference target - current, wrapping dihedral angles (kind == 2) into (-pi, pi]. */
-void gdft_geom_q_diff(int64_t n_int, const int32_t *specs, const float *tgt, const float *cur,
+void gdft_geom_dq(int64_t n_int, const int32_t *specs, const float *tgt, const float *cur,
                                      float *delta) {
     const float two_pi = 2.0f * GDFT_GEOM_PI;
     for (int64_t i = 0; i < n_int; i++) {
@@ -308,7 +308,7 @@ void gdft_geom_q_diff(int64_t n_int, const int32_t *specs, const float *tgt, con
 }
 
 /* Compute exact analytic Wilson B-matrix (n_int, 3 * n_atoms). */
-void gdft_geom_wilson_mat(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t *specs, float *B) {
+void gdft_geom_bmat(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t *specs, float *B) {
     const int64_t n_dof = 3 * n_atoms;
     memset(B, 0, (size_t)(n_int * n_dof) * sizeof(float));
     for (int64_t i = 0; i < n_int; i++) {
@@ -447,7 +447,7 @@ static void geom_pinv_tall(int64_t p, int64_t q, float *W, float rcond, float *M
             for (int64_t c = 0; c < p; c++) out[c] += vr * uj[c];
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Moore-Penrose pseudoinverse of row-major A (m, n) -> A_pinv (n, m). */
@@ -467,12 +467,12 @@ int gdft_geom_pinv(int64_t m, int64_t n, const float *A, float rcond, float *A_p
         for (int64_t i = 0; i < m; i++)
             for (int64_t j = 0; j < n; j++) A_pinv[j * m + i] = AT_pinv[i * n + j];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Iterative Newton-Raphson back-transformation of delta_internal into Cartesian coords (n_atoms, 3). */
-int gdft_geom_back_xform(const Blas *blas, int64_t n_atoms, float *xyz, int64_t n_int, const int32_t *specs,
+int gdft_geom_bxf(const Blas *blas, int64_t n_atoms, float *xyz, int64_t n_int, const int32_t *specs,
                              const float *delta_int, int max_iter, float tol, float rcond) {
     const int64_t n_dof = 3 * n_atoms;
     const gdft_mark mark = gdft_arena_mark();
@@ -483,24 +483,24 @@ int gdft_geom_back_xform(const Blas *blas, int64_t n_atoms, float *xyz, int64_t 
     float *B_pinv = gdft_take((size_t)(n_dof * n_int) * sizeof(float));
     float *step = gdft_take((size_t)n_dof * sizeof(float));
 
-    gdft_geom_eval_q(n_atoms, xyz, n_int, specs, tgt);
+    gdft_geom_q(n_atoms, xyz, n_int, specs, tgt);
     for (int64_t i = 0; i < n_int; i++) tgt[i] += delta_int[i];
 
     for (int iter = 0; iter < max_iter; iter++) {
-        gdft_geom_eval_q(n_atoms, xyz, n_int, specs, cur_q);
-        gdft_geom_q_diff(n_int, specs, tgt, cur_q, res);
+        gdft_geom_q(n_atoms, xyz, n_int, specs, cur_q);
+        gdft_geom_dq(n_int, specs, tgt, cur_q, res);
         if (geom_norm_n(res, n_int) <= tol) break;
-        gdft_geom_wilson_mat(n_atoms, xyz, n_int, specs, B);
+        gdft_geom_bmat(n_atoms, xyz, n_int, specs, B);
         gdft_geom_pinv(n_int, n_dof, B, rcond, B_pinv);
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_dof, 1, n_int, 1.0f, B_pinv, n_int, res, 1, 0.0f, step, 1);
         for (int64_t k = 0; k < n_dof; k++) xyz[k] += step[k];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Compute tangent-space projector I - B^+ B (n_dof, n_dof) and constraint residual (n_int,). */
-int gdft_geom_constr_proj(const Blas *blas, int64_t n_atoms, const float *xyz, int64_t n_int,
+int gdft_geom_cproj(const Blas *blas, int64_t n_atoms, const float *xyz, int64_t n_int,
                                    const int32_t *specs, const float *tgts, float rcond, float *projector,
                                    float *res) {
     const int64_t n_dof = 3 * n_atoms;
@@ -513,18 +513,18 @@ int gdft_geom_constr_proj(const Blas *blas, int64_t n_atoms, const float *xyz, i
     float *B_pinv = gdft_take((size_t)(n_dof * n_int) * sizeof(float));
     float *cur_q = gdft_take((size_t)n_int * sizeof(float));
 
-    gdft_geom_wilson_mat(n_atoms, xyz, n_int, specs, B);
+    gdft_geom_bmat(n_atoms, xyz, n_int, specs, B);
     gdft_geom_pinv(n_int, n_dof, B, rcond, B_pinv);
-    gdft_geom_eval_q(n_atoms, xyz, n_int, specs, cur_q);
-    gdft_geom_q_diff(n_int, specs, tgts, cur_q, res);
+    gdft_geom_q(n_atoms, xyz, n_int, specs, cur_q);
+    gdft_geom_dq(n_int, specs, tgts, cur_q, res);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_dof, n_dof, n_int, -1.0f, B_pinv, n_int, B, n_dof, 1.0f, projector,
                 n_dof);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Apply safeguarded BFGS update to inv_hess and return trust-radius-clamped projected step. */
-int gdft_geom_proj_bfgs(const Blas *blas, int64_t n_dof, float *inv_hess, const float *projector,
+int gdft_geom_pbfgs(const Blas *blas, int64_t n_dof, float *inv_hess, const float *projector,
                                     const float *pos, const float *proj_grad, const float *prev_pos,
                                     const float *prev_grad, int has_prev, float max_step_norm, float *dir) {
     const gdft_mark mark = gdft_arena_mark();
@@ -570,7 +570,7 @@ int gdft_geom_proj_bfgs(const Blas *blas, int64_t n_dof, float *inv_hess, const 
         const float scl = max_step_norm / norm;
         for (int64_t i = 0; i < n_dof; i++) dir[i] *= scl;
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -602,7 +602,7 @@ static float geom_solve_min_sh(int64_t cnt, const float *evals, const float *pgr
 }
 
 /* Baker P-RFO step: maximize along lowest mode, minimize along remaining modes, clamp to trust_radius. */
-int gdft_geom_prfo_step(const Blas *blas, int64_t n, const float *grad, const float *hess, float trust_rad,
+int gdft_geom_prfo(const Blas *blas, int64_t n, const float *grad, const float *hess, float trust_rad,
                         float *step) {
     if (n <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -616,7 +616,7 @@ int gdft_geom_prfo_step(const Blas *blas, int64_t n, const float *grad, const fl
 
     const int info = gdft_eigh_f32(blas, n, H, evals);
     if (info != 0) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return info;
     }
     /* H rows are eigenvectors: pgrad = H @ gradient. */
@@ -639,12 +639,12 @@ int gdft_geom_prfo_step(const Blas *blas, int64_t n, const float *grad, const fl
         const float scl = trust_rad / norm;
         for (int64_t k = 0; k < n; k++) step[k] *= scl;
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Bofill symmetric Hessian update preserving negative curvature. */
-void gdft_geom_bofill_update(int64_t n, const float *hess, const float *step, const float *grad_change,
+void gdft_geom_bofill(int64_t n, const float *hess, const float *step, const float *grad_change,
                              float *updated) {
     const gdft_mark mark = gdft_arena_mark();
     float *res = gdft_take((size_t)n * sizeof(float));
@@ -654,7 +654,7 @@ void gdft_geom_bofill_update(int64_t n, const float *hess, const float *step, co
     const float r2 = float_dot(res, res, n);
     if (s2 <= GDFT_GEOM_SMALL_NORM || r2 <= GDFT_GEOM_SMALL_NORM) {
         memcpy(updated, hess, (size_t)(n * n) * sizeof(float));
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return;
     }
     const float dot = float_dot(res, step, n);
@@ -673,7 +673,7 @@ void gdft_geom_bofill_update(int64_t n, const float *hess, const float *step, co
             updated[j * n + i] = val;
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 static float geom_irc_res(int64_t n, const float *evals, const float *pgrad, const float *pdisp, float sh,
@@ -687,7 +687,7 @@ static float geom_irc_res(int64_t n, const float *evals, const float *pgrad, con
 }
 
 /* Gonzalez-Schlegel hypersphere-constrained Newton step (H - lambda I) dq = -g. */
-int gdft_geom_irc_step(const Blas *blas, int64_t n, const float *grad, const float *hess,
+int gdft_geom_irc(const Blas *blas, int64_t n, const float *grad, const float *hess,
                                    const float *displacement, float rad, float *step) {
     if (n <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -702,7 +702,7 @@ int gdft_geom_irc_step(const Blas *blas, int64_t n, const float *grad, const flo
 
     const int info = gdft_eigh_f32(blas, n, H, evals);
     if (info != 0) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return info;
     }
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, 1, n, 1.0f, H, n, grad, 1, 0.0f, pgrad, 1);
@@ -728,12 +728,12 @@ int gdft_geom_irc_step(const Blas *blas, int64_t n, const float *grad, const flo
 
     for (int64_t k = 0; k < n; k++) s_modes[k] = -(pgrad[k] + sh * pdisp[k]) / (evals[k] - sh);
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n, 1, n, 1.0f, H, n, s_modes, 1, 0.0f, step, 1);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Compute orthonormal complement basis (n_dof, n_dof - n_rigid) of orthonormal rigid rows (n_rigid, n_dof). */
-int gdft_geom_int_basis(const Blas *blas, int64_t n_dof, int64_t n_rigid, const float *rigid, float *basis) {
+int gdft_geom_ibasis(const Blas *blas, int64_t n_dof, int64_t n_rigid, const float *rigid, float *basis) {
     const int64_t n_int = n_dof - n_rigid;
     if (n_int <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -743,18 +743,18 @@ int gdft_geom_int_basis(const Blas *blas, int64_t n_dof, int64_t n_rigid, const 
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n_dof, n_dof, n_rigid, 1.0f, rigid, n_dof, rigid, n_dof, 0.0f, P, n_dof);
     const int info = gdft_eigh_f32(blas, n_dof, P, evals);
     if (info != 0) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return info;
     }
     /* First n_int rows of P are eigenvectors with eigenvalue ~0; store as columns of basis (n_dof, n_int). */
     for (int64_t i = 0; i < n_dof; i++)
         for (int64_t j = 0; j < n_int; j++) basis[i * n_int + j] = P[j * n_dof + i];
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Project Cartesian Hessian (n_dof, n_dof) into internal basis (n_dof, n_int): basis^T @ H @ basis. */
-int gdft_geom_proj_hess(const Blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
+int gdft_geom_phess(const Blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
                                        const float *hess, float *int_hess) {
     if (n_int <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -762,12 +762,12 @@ int gdft_geom_proj_hess(const Blas *blas, int64_t n_dof, int64_t n_int, const fl
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_dof, n_int, n_dof, 1.0f, hess, n_dof, basis, n_int, 0.0f, HB, n_int);
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n_int, n_int, n_dof, 1.0f, basis, n_int, HB, n_int, 0.0f, int_hess,
                 n_int);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Compute lowest mass-weighted internal eigenvalue and corresponding unit mode in mass-weighted coords. */
-int gdft_geom_min_mode(const Blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
+int gdft_geom_minm(const Blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
                                const float *sqrt_masses, const float *hess, float *lowest_eval,
                                float *lowest_mode) {
     if (n_int <= 0) return 0;
@@ -780,7 +780,7 @@ int gdft_geom_min_mode(const Blas *blas, int64_t n_dof, int64_t n_int, const flo
         const float inv_si = 1.0f / sqrt_masses[i];
         for (int64_t j = 0; j < n_dof; j++) H_mw[i * n_dof + j] = hess[i * n_dof + j] * inv_si / sqrt_masses[j];
     }
-    gdft_geom_proj_hess(blas, n_dof, n_int, basis, H_mw, H_int);
+    gdft_geom_phess(blas, n_dof, n_int, basis, H_mw, H_int);
     for (int64_t i = 0; i < n_int; i++)
         for (int64_t j = 0; j < i; j++) {
             const float avg = 0.5f * (H_int[i * n_int + j] + H_int[j * n_int + i]);
@@ -789,7 +789,7 @@ int gdft_geom_min_mode(const Blas *blas, int64_t n_dof, int64_t n_int, const flo
         }
     const int info = gdft_eigh_f32(blas, n_int, H_int, evals);
     if (info != 0) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return info;
     }
     *lowest_eval = evals[0];
@@ -801,12 +801,12 @@ int gdft_geom_min_mode(const Blas *blas, int64_t n_dof, int64_t n_int, const flo
             for (int64_t i = 0; i < n_dof; i++) lowest_mode[i] *= inv;
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Compute CI-NEB forces on all n_images - 2 interior images; returns max |force| in *max_force. */
-void gdft_geom_neb_frc(int64_t n_images, int64_t n_dof, const float *xyz, const float *e,
+void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float *xyz, const float *e,
                           const float *gradients, float spring_constant, int64_t climb_idx, float *frc,
                           float *max_frc) {
     const gdft_mark mark = gdft_arena_mark();
@@ -867,7 +867,7 @@ void gdft_geom_neb_frc(int64_t n_images, int64_t n_dof, const float *xyz, const 
         }
     }
     *max_frc = max_abs;
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Redistribute interior images uniformly by cumulative Cartesian arc length in-place. */
@@ -890,7 +890,7 @@ void gdft_geom_reparam(int64_t n_images, int64_t n_dof, float *xyz) {
     }
     const float tot = lengths[n_images - 1];
     if (tot <= GDFT_GEOM_VECTOR_FLOOR) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return;
     }
 
@@ -908,11 +908,11 @@ void gdft_geom_reparam(int64_t n_images, int64_t n_dof, float *xyz) {
         for (int64_t k = 0; k < n_dof; k++) dst[k] = (1.0f - frac) * s0[k] + frac * s1[k];
     }
     memcpy(xyz, updated, (size_t)(n_images * n_dof) * sizeof(float));
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Apply clamped force displacements to interior band images coords[1 .. n_images - 2]. */
-void gdft_geom_neb_step(int64_t n_images, int64_t n_dof, float *xyz, const float *frc, float step_size,
+void gdft_geom_nebs(int64_t n_images, int64_t n_dof, float *xyz, const float *frc, float step_size,
                                 float max_disp) {
     for (int64_t idx = 1; idx < n_images - 1; idx++) {
         const float *f = frc + (idx - 1) * n_dof;
@@ -925,7 +925,7 @@ void gdft_geom_neb_step(int64_t n_images, int64_t n_dof, float *xyz, const float
 }
 
 /* Relax a newly grown GSM node perpendicular to the chord direction. */
-void gdft_geom_gsm_perp(int64_t n_dof, const float *new_node, const float *dir,
+void gdft_geom_perp(int64_t n_dof, const float *new_node, const float *dir,
                                       const float *grad, float step_size, float max_disp, float *out_node) {
     const gdft_mark mark = gdft_arena_mark();
     float *tangent = gdft_take((size_t)n_dof * sizeof(float));
@@ -945,5 +945,5 @@ void gdft_geom_gsm_perp(int64_t n_dof, const float *new_node, const float *dir,
     const float disp_norm = step_size * p_norm;
     const float scl = (disp_norm > max_disp && disp_norm > 0.0f) ? (max_disp / p_norm) : step_size;
     for (int64_t k = 0; k < n_dof; k++) out_node[k] = new_node[k] + scl * perp[k];
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }

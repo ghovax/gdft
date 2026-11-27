@@ -178,7 +178,7 @@ void gdft_coul_frc(const float *points, const float *expn, const float *first, c
             fill_row(&c, i, &row);
             const float a = first[i], b = second[i];
             float tot[3] = {0.0f, 0.0f, 0.0f};
-#pragma omp simd reduction(+ : total[:3])
+#pragma omp simd reduction(+ : tot[:3])
             for (int64_t j = 0; j < n; j++) {
                 const float inverse = row.inv[j], cube = inverse * inverse * inverse;
                 const float scl = -(a * second[j] + first[j] * b) * row.shape[j] * cube;
@@ -188,7 +188,7 @@ void gdft_coul_frc(const float *points, const float *expn, const float *first, c
             for (int axis = 0; axis < 3; axis++) out[3 * i + axis] = tot[axis];
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 void gdft_dl_frc(const float *points, const float *normals, const float *expn, const float *first,
@@ -205,7 +205,7 @@ void gdft_dl_frc(const float *points, const float *normals, const float *expn, c
             const float *const own = normals + 3 * i;
             const float a = first[i], b = second[i];
             float tot[3] = {0.0f, 0.0f, 0.0f};
-#pragma omp simd reduction(+ : total[:3])
+#pragma omp simd reduction(+ : tot[:3])
             for (int64_t j = 0; j < n; j++) {
                 const float inverse = row.inv[j], cube = inverse * inverse * inverse;
                 const float phi = row.shape[j] * cube;
@@ -225,7 +225,7 @@ void gdft_dl_frc(const float *points, const float *normals, const float *expn, c
             for (int axis = 0; axis < 3; axis++) out[3 * i + axis] = tot[axis];
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Second nuclear derivatives of a^T S b and a^T D b. */
@@ -265,7 +265,7 @@ void gdft_coul_hess(const float *points, const float *expn, const int64_t *owner
         }
     }
     add_parts(partial, size, nthreads, out);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* a^T (d2D) b into output[A][B][a][b]. */
@@ -313,7 +313,7 @@ void gdft_dl_hess(const float *points, const float *normals, const float *expn, 
         }
     }
     add_parts(partial, size, nthreads, out);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Factorization of the surface-operator system and its repeated solves, on LAPACK sgetrf and sgetrs. */
@@ -411,7 +411,7 @@ void gdft_nuc_v1(const float *points, const float *expn, const int64_t *owners,
 }
 
 /* sum_g q_g d2v_nuc/dR_A dR_B into output[A][B][a][b] */
-void gdft_nuc_v_hess(const float *points, const float *expn, const int64_t *owners,
+void gdft_nuc_vh(const float *points, const float *expn, const int64_t *owners,
                                     const float *ctrs, const float *chgs, const float *wts, int64_t npoint,
                                     int64_t natom, int nthreads, float *out) {
     const int64_t size = natom * natom * 9;
@@ -441,7 +441,7 @@ void gdft_nuc_v_hess(const float *points, const float *expn, const int64_t *owne
         }
     }
     add_parts(partial, size, nthreads, out);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* The smeared Coulomb operator S and the double-layer operator D. */
@@ -468,7 +468,7 @@ void gdft_coul_op(const float *points, const float *expn, const float *sw, int64
         }
         out[i] = exponent * diag / sw[i];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 void gdft_dl_op(const float *points, const float *normals, const float *expn,
@@ -495,7 +495,7 @@ void gdft_dl_op(const float *points, const float *normals, const float *expn,
             out[i] = -expn[i] * diag / (2.0f * rad[i]);
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Error-function tables of the pair geometry: erf and exp(-x^2) at the interpolation points. */
@@ -672,7 +672,7 @@ void gdft_sw_hess(const float *points, const int64_t *owners, const float *ctrs,
         }
     }
     add_parts(partial, size, nthreads, out);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Assembly of the continuum system and reaction operators, and their action on surface charges. */
@@ -687,7 +687,7 @@ void gdft_pcm_system(const Blas *blas, int64_t n, const float *coul, const float
         for (int64_t j = 0; j < n; j++) weighted[i * n + j] = areas[i] * coul[i * n + j];
     memcpy(out, coul, (size_t)(n * n) * sizeof(float));
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -scl, dl, n, weighted, n, 1.0f, out, n);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* R = -scale (1 - D a / 2 pi) into a row-major (n, n) output: one pass, no temporary. */
@@ -700,7 +700,7 @@ void gdft_pcm_rxn(int64_t n, const float *dl, const float *areas, float scl, flo
 
 /* Overwrite the (count, n) row-major surface charges with -scale (v - D (a ∘ v) / 2 pi), or with
  * -scale (v - a ∘ (D^T v) / 2 pi) when transposed is set, in one sgemm and without NumPy temporaries. */
-void gdft_pcm_rxn_apply(const Blas *blas, int64_t n, int64_t count, const float *dl,
+void gdft_pcm_apply(const Blas *blas, int64_t n, int64_t count, const float *dl,
                              const float *areas, float scl, int64_t trans, float *vals) {
     const gdft_mark mark = gdft_arena_mark();
     float *weighted = gdft_take((size_t)(n * count) * sizeof(float));
@@ -721,7 +721,7 @@ void gdft_pcm_rxn_apply(const Blas *blas, int64_t n, int64_t count, const float 
             const float scaled = trans ? areas[i] * prod[idx] : prod[idx];
             vals[idx] = -scl * (vals[idx] - scaled / denom);
         }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* y = alpha M x + beta y for a row-major (n, n) matrix and one vector, with M transposed when requested. */
@@ -768,7 +768,7 @@ void gdft_coul_vec(const float *points, const float *expn, const int64_t *owners
                 out[row_idx * n + i] += own[row_idx];
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* (dD/dR) v when transposed is 0 (output indexed by row), (dD^T/dR) v otherwise (indexed by column). */
@@ -814,5 +814,5 @@ void gdft_dl_vec(const float *points, const float *normals, const float *expn, c
                 out[row_idx * n + i] += own[row_idx];
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }

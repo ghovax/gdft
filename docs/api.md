@@ -1,13 +1,23 @@
-# Public C API
+# `libgdft` Public C API (`include/gdft.h`)
 
-All public symbols are declared in `include/gdft.h` with `gdft_` prefixes and standard C11/stdint types (`int64_t`, `float`, `double`, `void *`).
+All exported symbols live in `include/gdft.h` with `gdft_` prefixes and standard C11/`<stdint.h>` types (`int64_t`, `float`, `double`, `void *`).
 
-## Naming Conventions
+## Identifier Conventions
 
-- `nao`, `naux`, `nocc`, `nvirt`, `natom`, `nsh`, `npts`, `nspin`, `nch`, `nthreads`: standard dimension and thread counts
-- `dm`, `mo`, `ovlp`, `fock`, `grad`, `hess`, `xyz`, `tol`, `evals`, `res`, `occ`: compact physical and linear-algebra quantities
-- `_f` / `_d` suffixes denote `float` (FP32) and `double` (FP64) variants where both precisions exist (for example `gdft_scf_diag_f`, `gdft_scf_diag_d`).
+| Token | Meaning |
+| --- | --- |
+| `nao`, `naux`, `nocc`, `nvirt` | Atomic orbitals, auxiliary functions, occupied/virtual orbitals |
+| `natom`, `nsh`, `npts`, `nspin`, `nch` | Atoms, shells, grid points, spin channels, response channels |
+| `nprim`, `prim0`, `nctr`, `c0`, `nfn`, `fn0` | Primitive/contraction counts and offsets |
+| `dm`, `mo`, `ovlp`, `fock`, `evals`, `occ` | Density, MO coefficients, overlap, Fock, eigenvalues, occupations |
+| `xyz`, `grad`, `hess`, `vpot`, `res`, `sol` | Coordinates, gradient, Hessian, potential, residual, solution |
+| `tol`, `flr`, `niter`, `nthreads` | Tolerance, floor, iteration count, OpenMP thread count |
+| `_f` / `_d` | Single-precision (`float`) vs double-precision (`double`) kernel variants |
 
-## BLAS/LAPACK ABI
+## `Blas` ABI Contract (`include/gdft/gdft_blas.h`)
 
-Functions accepting `const void *blas` expect a pointer to `Blas` (`include/gdft/gdft_blas.h`) populated with ILP64 CBLAS (`dgemm`, `sgemm`, `dsyrk`, `ssyrk`, `ssyr2k`) and Fortran LAPACK (`dsyevd`, `ssyevd`, `dpotrf`, `dtrtri`, `dgesv`, `sgetrf`, `sgetrs`) entry points.
+Functions taking `const void *blas` expect a pointer to `Blas` populated with ILP64 (`int64_t` integer arguments) CBLAS and Fortran LAPACK entry points:
+
+- **CBLAS**: `dgemm`, `sgemm`, `dsyrk`, `ssyrk`, `ssyr2k` (row-major `ROW_MAJOR = 101`, `NO_TRANS = 111`, `TRANS = 112`, `UPPER = 121`, `LOWER = 122`)
+- **LAPACK**: `dsyevd`, `ssyevd`, `dpotrf`, `dtrtri`, `dgesv`, `sgetrf`, `sgetrs`
+- **Optional threading hooks**: `set_threads`, `get_threads` (may be `NULL` when caller manages BLAS threads externally)

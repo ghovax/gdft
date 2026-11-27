@@ -1,35 +1,56 @@
-/* Per-thread stack allocator for hot paths: take a mark, take buffers, release the mark. Chunks are kept after a
- * release, so only the first (or a larger) use reaches the system allocator. Buffers are 64-byte aligned and
- * uninitialized; do not free them. */
+/**
+ * @file gdft_arena.h
+ * @brief Per-thread stack arena allocator for hot paths.
+ *
+ * Take a mark with gdft_arena_mark(), allocate 64-byte aligned uninitialized buffers
+ * with gdft_take() or gdft_take_zeros(), and release the mark with gdft_arena_free().
+ * Chunks are retained across releases; never pass returned pointers to free().
+ */
 #pragma once
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
+/** @brief Maximum number of chunks in a per-thread arena. */
 enum { GDFT_ARENA_CHUNKS = 64 };
 
+/** @brief Per-thread arena chunk table and bump-allocation cursor. */
 typedef struct {
-    char *chunks[GDFT_ARENA_CHUNKS];
-    size_t sizes[GDFT_ARENA_CHUNKS];
-    size_t used;
-    int cur;
+    char *chunks[GDFT_ARENA_CHUNKS]; /**< Base pointers of allocated 64-byte aligned chunks. */
+    size_t sizes[GDFT_ARENA_CHUNKS]; /**< Byte capacities of each allocated chunk. */
+    size_t used;                     /**< Bytes currently consumed in the active chunk. */
+    int cur;                         /**< Index of the active chunk in chunks[]. */
 } gdft_arena_state;
 
+/** @brief Saved position in the per-thread arena for scoped bulk release. */
 typedef struct {
-    size_t used;
-    int chunk;
+    size_t used; /**< Saved byte offset in the active chunk. */
+    int chunk;   /**< Saved active chunk index. */
 } gdft_mark;
 
-/* one arena per thread and library: the weak definitions of all translation units merge */
+/** @brief Thread-local arena state merged weakly across translation units. */
 __attribute__((weak, visibility("hidden"))) _Thread_local gdft_arena_state gdft_arena;
 
+/**
+ * @brief Capture the current allocation mark of the thread-local arena.
+ * @return Mark representing the current arena high-water state.
+ */
 static inline gdft_mark gdft_arena_mark(void) { return (gdft_mark){gdft_arena.used, gdft_arena.cur}; }
 
-static inline void gdft_arena_release(gdft_mark mark) {
+/**
+ * @brief Restore the thread-local arena to a previously captured mark.
+ * @param mark Mark previously returned by gdft_arena_mark().
+ */
+static inline void gdft_arena_free(gdft_mark mark) {
     gdft_arena.used = mark.used;
     gdft_arena.cur = mark.chunk;
 }
 
+/**
+ * @brief Allocate a 64-byte aligned, uninitialized buffer from the thread-local arena.
+ * @param bytes Number of bytes requested (rounded up to a 64-byte multiple).
+ * @return Pointer to 64-byte aligned memory; aborts on allocation failure or chunk exhaustion.
+ */
 static inline void *gdft_take(size_t bytes) {
     gdft_arena_state *arena = &gdft_arena;
     bytes = (bytes + 63) & ~(size_t)63;
@@ -52,4 +73,9 @@ static inline void *gdft_take(size_t bytes) {
     return buf;
 }
 
+/**
+ * @brief Allocate a 64-byte aligned, zero-initialized buffer from the thread-local arena.
+ * @param bytes Number of bytes to allocate and zero.
+ * @return Pointer to zeroed 64-byte aligned memory.
+ */
 static inline void *gdft_take_zeros(size_t bytes) { return memset(gdft_take(bytes), 0, bytes); }

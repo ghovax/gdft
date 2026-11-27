@@ -1,9 +1,23 @@
-/* Row-major dense linear algebra on top of the LAPACK pointers of Blas. Each returns 0 on success. */
+/**
+ * @file gdft_linalg.h
+ * @brief Row-major dense linear algebra wrappers over the LAPACK pointers in Blas.
+ */
 #pragma once
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 
-/* Symmetric a (n, n) -> eigenvalues ascending in w; eigenvectors overwrite a as ROWS (a[k] is vector k). */
+/**
+ * @brief Diagonalize a symmetric double-precision matrix in place.
+ *
+ * Computes ascending eigenvalues in @p w and overwrites @p a with eigenvectors stored as rows
+ * (row @c k of @p a holds eigenvector @c k).
+ *
+ * @param blas BLAS/LAPACK dispatch table.
+ * @param n    Matrix dimension (@p n x @p n).
+ * @param a    Symmetric matrix (@p n, @p n), overwritten with row-wise eigenvectors.
+ * @param w    Output eigenvalues (@p n,) in ascending order.
+ * @return 0 on success, or non-zero LAPACK info code on failure.
+ */
 static inline int gdft_eigh(const Blas *blas, int64_t n, double *a, double *w) {
     const int64_t query = -1;
     int64_t info = 0, integer_size = 0;
@@ -15,11 +29,21 @@ static inline int gdft_eigh(const Blas *blas, int64_t n, double *a, double *w) {
     double *work = gdft_take((size_t)len * sizeof(double));
     int64_t *integers = gdft_take((size_t)integer_size * sizeof(int64_t));
     blas->dsyevd("V", "U", &n, a, &n, w, work, &len, integers, &integer_size, &info, 1, 1);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return (int)info;
 }
 
-/* Single-precision twin: symmetric a (n, n) -> eigenvalues ascending in w; eigenvectors overwrite a as ROWS. */
+/**
+ * @brief Diagonalize a symmetric single-precision matrix in place.
+ *
+ * Computes ascending eigenvalues in @p w and overwrites @p a with eigenvectors stored as rows.
+ *
+ * @param blas BLAS/LAPACK dispatch table.
+ * @param n    Matrix dimension (@p n x @p n).
+ * @param a    Symmetric matrix (@p n, @p n), overwritten with row-wise eigenvectors.
+ * @param w    Output eigenvalues (@p n,) in ascending order.
+ * @return 0 on success, or non-zero LAPACK info code on failure.
+ */
 static inline int gdft_eigh_f32(const Blas *blas, int64_t n, float *a, float *w) {
     const int64_t query = -1;
     int64_t info = 0, integer_size = 0;
@@ -31,11 +55,20 @@ static inline int gdft_eigh_f32(const Blas *blas, int64_t n, float *a, float *w)
     float *work = gdft_take((size_t)len * sizeof(float));
     int64_t *integers = gdft_take((size_t)integer_size * sizeof(int64_t));
     blas->ssyevd("V", "U", &n, a, &n, w, work, &len, integers, &integer_size, &info, 1, 1);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return (int)info;
 }
 
-/* a = L L^T: L overwrites the lower triangle, the strict upper triangle is zeroed. */
+/**
+ * @brief Compute Cholesky factorization @c a = L * L^T in place.
+ *
+ * The lower triangle receives @c L and the strict upper triangle is zeroed.
+ *
+ * @param blas BLAS/LAPACK dispatch table.
+ * @param n    Matrix dimension (@p n x @p n).
+ * @param a    Symmetric positive-definite matrix (@p n, @p n), overwritten with @c L.
+ * @return 0 on success, or non-zero LAPACK info code if not positive definite.
+ */
 static inline int gdft_cholesky(const Blas *blas, int64_t n, double *a) {
     int64_t info = 0;
     blas->dpotrf("U", &n, a, &n, &info, 1); /* column-major upper = row-major lower */
@@ -44,14 +77,29 @@ static inline int gdft_cholesky(const Blas *blas, int64_t n, double *a) {
     return (int)info;
 }
 
-/* Invert a lower-triangular row-major matrix in place. */
+/**
+ * @brief Invert a lower-triangular row-major double-precision matrix in place.
+ * @param blas BLAS/LAPACK dispatch table.
+ * @param n    Matrix dimension (@p n x @p n).
+ * @param a    Lower-triangular matrix (@p n, @p n), overwritten with its inverse.
+ * @return 0 on success, or non-zero LAPACK info code on failure.
+ */
 static inline int gdft_invert_lower(const Blas *blas, int64_t n, double *a) {
     int64_t info = 0;
     blas->dtrtri("U", "N", &n, a, &n, &info, 1, 1);
     return (int)info;
 }
 
-/* Solve a x = b for x; a (n, n) is destroyed; b (nrhs, n) holds one right-hand side per ROW and receives x. */
+/**
+ * @brief Solve the linear system @c a * x = b for @c x in place.
+ *
+ * @param blas BLAS/LAPACK dispatch table.
+ * @param n    System dimension (@p n x @p n).
+ * @param nrhs Number of right-hand sides (rows of @p b).
+ * @param a    Coefficient matrix (@p n, @p n), destroyed on exit.
+ * @param b    Right-hand sides (@p nrhs, @p n), overwritten with solutions @c x.
+ * @return 0 on success, or non-zero LAPACK info code on singular matrix.
+ */
 static inline int gdft_solve(const Blas *blas, int64_t n, int64_t nrhs, double *a, double *b) {
     int64_t info = 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -63,6 +111,6 @@ static inline int gdft_solve(const Blas *blas, int64_t n, int64_t nrhs, double *
             a[j * n + i] = swap;
         }
     blas->dgesv(&n, &nrhs, a, &n, pivots, b, &n, &info);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return (int)info;
 }

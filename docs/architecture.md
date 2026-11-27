@@ -1,28 +1,39 @@
-# Architecture
+# `gdft` Architecture, Numerics, and Performance
 
-`gdft` compiles into a single shared library (`libgdft`) with one public header (`include/gdft.h`) and zero runtime dependencies outside C11, `libm`, OpenMP, and a caller-supplied `Blas` table (`include/gdft/gdft_blas.h`).
+`gdft` compiles into a single shared C11 library (`libgdft`) with one public header (`include/gdft.h`) and zero external runtime dependencies beyond `libm`, OpenMP, and a caller-supplied `Blas` table (`include/gdft/gdft_blas.h`).
 
-## Source Modules (`src/`)
+## Module Map (`src/`)
 
-- `runtime.c`: Thread-local arena, scratch allocator, and grouped reductions
-- `basis.c`: GTO basis screening and grid evaluation
-- `chem.c`: Dispersion (D3/D4, three-body), gCP, Lindh model Hessian, symmetry
-- `integrals/shells.c`: `libcint` shell-loop drivers for 1e, 2e, 3c, and nuclear derivatives
-- `integrals/contract.c`: Coulomb/exchange contractions and metric inverse factors
-- `integrals/df_hess.c`: Density-fitted analytic second derivatives
-- `integrals/fmm.c`: Fast multipole tree traversal and harmonic translations
-- `integrals/ecp.c`: Effective core potential integrals and derivatives
-- `integrals/x2c.c`: Scalar X2C relativistic transform
-- `integrals/becke.c`: Becke atomic grid partitioning
-- `xc.c`: Grid quadrature, LDA/GGA/MGGA kernels, VV10, nuclear XC Hessian, and TD-DFT kernel contractions
-- `scf.c`: Orthogonalization, diagonalization, density assembly, orbital gradient, DIIS, ROKS, level shift
-- `pcm.c`: PCM cavity surface switching, operators, forces, and Hessians
-- `nddo.c`: NDDO/PM7 semiempirical integrals, Fock, SCF, DIIS, gradients, and stability
-- `analysis.c`: Moments, population charges, NMR shielding, polarizability, vibrations, thermochemistry, stability
-- `excited.c`: Block-Davidson TDA/RPA solver, MO exchange, excited-state gradients
-- `geom.c`: Krylov CPKS solver, Hessian projection, internal coordinates, IRC/GSM/NEB steps
+| Module | Scope |
+| --- | --- |
+| `runtime.c` | Thread-local arena (`gdft_arena_mark`/`gdft_take`/`gdft_arena_free`), scratch allocator (`gdft_scr`), grouped reductions |
+| `basis.c` | GTO basis plan construction, grid screening, and contracted basis evaluation |
+| `chem.c` | D3/D4/three-body dispersion, gCP, Lindh model Hessian, point-group symmetry operations |
+| `integrals/shells.c` | `libcint` shell-loop drivers (1e, 2e, 3c, Schwarz-screened 3c derivatives, nuclear/charge potentials) |
+| `integrals/contract.c` | Coulomb/exchange contractions, packed triangle unpacking, Cholesky/eigen metric inverse factors |
+| `integrals/df_hess.c` | Density-fitted analytic second derivatives (2- and 3-center channels, metric response) |
+| `integrals/fmm.c` | Fast multipole octree traversal, interaction lists, harmonic translations, multipole fields |
+| `integrals/ecp.c` | Effective core potential radial/angular integrals, gradients, and Hessians |
+| `integrals/x2c.c` | Scalar X2C relativistic decoupling transform |
+| `integrals/becke.c` | Becke atomic grid partitioning weights |
+| `xc.c` | Molecular grid quadrature, Slater/PW92/PBE/VV10 kernels, XC nuclear Hessian, TD-DFT response contractions |
+| `scf.c` | Orthogonalization, diagonalization, density build, orbital gradient, Pulay DIIS, ROKS, level shifting |
+| `pcm.c` | PCM cavity switching, single/double-layer operators, linear solve, nuclear forces and Hessians |
+| `nddo.c` | NDDO/PM7 semiempirical integrals, multipoles, Fock assembly, DIIS, SCF, gradients, stability |
+| `analysis.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
+| `excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |
+| `geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
 
-## Memory and ABI Discipline
+## Numerics and Memory Model
 
-- Hot-path temporaries come from `gdft_arena.h` (`gdft_arena_mark`, `gdft_take`, `gdft_arena_release`) and `gdft_scratch.h`.
-- Kernels are pure functions taking caller-allocated buffers, dimensions, a `Blas *` table where BLAS/LAPACK is needed, and a thread count, returning `0` on success.
+- **Single precision by default**: Density, Fock, XC grid, response, and geometry arrays use `float` (`float32`). Double precision (`double`) is confined to `libcint` tables, `libxc` evaluations, metric factorizations, and tight SCF (`gdft_scf_*_d`).
+- **Atomic units**: All coordinates, energies, gradients, and Hessians are in Bohr and Hartree.
+- **LAPACK layout**: `gdft_linalg.h` wraps row-major symmetric eigendecomposition (`ssyevd`/`dsyevd`) using the lower triangle and returning eigenvectors as rows.
+- **Zero hot-path `malloc`**: All kernel temporaries come from `gdft_arena.h` or caller-owned buffers (`gdft_scr`), keeping kernels pure, thread-safe, and free of global mutable state.
+
+## Performance and Validation
+
+- **Batched & screened kernels**: MO exchange (`excited.c`), Krylov/Davidson subspaces (`geom.c`, `excited.c`), and DF-Hessian channels (`integrals/df_hess.c`) batch contractions for cache locality; Schwarz bounds screen 3-center derivative blocks.
+- **Parallel validation & benchmarking**:
+  - Run all CTest executables in parallel: `ctest --test-dir build --output-on-failure -j`
+  - Run the parallel C kernel benchmark: `./build/gdft_bench` (`--quick` default, `--full` on compute nodes).

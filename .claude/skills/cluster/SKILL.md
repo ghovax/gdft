@@ -1,21 +1,22 @@
 ---
 name: cluster
 description: >
-  Access, benchmark, and compile gdft on the YCU Shimazaki Group Slurm cluster (Dual AMD EPYC 7443 compute nodes),
-  and run fair baseline comparisons against the system default Gaussian 16 installation. Use when syncing code to
-  the cluster, compiling native x86_64/AVX2 kernels, profiling on high-core CPUs, or comparing gdft against Gaussian.
+  Access, build, benchmark, and test libgdft on the YCU Shimazaki Group Slurm cluster (Dual AMD EPYC 7443 compute
+  nodes), and run fair baseline comparisons against the system default Gaussian 16 installation. Use when syncing code
+  to the cluster, compiling native x86_64/AVX2 CMake targets, running CTest/gdft_bench on high-core CPUs, or comparing
+  against Gaussian.
 ---
 
-# Cluster access and benchmarking
+# Cluster Access and C Benchmarking
 
-Use this guide when running `gdft` benchmarks, kernel builds, or Gaussian 16 comparisons on the YCU Shimazaki Group Slurm cluster.
+Use this guide when building `libgdft`, running `ctest`, running `gdft_bench`, or comparing against Gaussian 16 on the YCU Shimazaki Group Slurm cluster.
 
-## Safety and etiquette
+## Safety and Etiquette
 
 - This is a shared university cluster managed by a sysadmin; never run destructive commands, kill other users' jobs, or modify system files.
 - Keep concurrent jobs bounded (at most 5-10 short jobs at a time) and target idle partitions/nodes (`sinfo` before submitting).
 - Never send email or contact external users.
-- Keep all `gdft` scratch/benchmark workspaces inside `/tmp/gdft-giovanni/` (never touch unrelated research project directories under `~/projects/`).
+- Keep all scratch/benchmark workspaces inside `/tmp` on compute nodes (`mktemp -d /tmp/gdft-XXXXXX`) and clean up when done.
 
 ## Connection
 
@@ -24,46 +25,48 @@ SSH keys are configured with passphrases in macOS Keychain (`ssh -o BatchMode=ye
 | Location | Host | Command |
 | --- | --- | --- |
 | On campus (direct) | `163.212.114.10` (`dell-01`) | `ssh -o BatchMode=yes giovanni@163.212.114.10` |
-| Off campus (through the FortiClient VPN and a jump host) | `163.212.114.10` (`dell-01`), reached through the jump host `orion.yokohama-cu.ac.jp` | Connect the FortiClient VPN, then `ssh -J n265805b@orion.yokohama-cu.ac.jp giovanni@163.212.114.10` |
+| Off campus (through FortiClient VPN + jump host) | `163.212.114.10` (`dell-01`) via `orion.yokohama-cu.ac.jp` | Connect FortiClient VPN, then `ssh -J n265805b@orion.yokohama-cu.ac.jp giovanni@163.212.114.10` |
 
-## Hardware topology
+## Hardware Topology
 
 | Node class | Hostnames / Partitions | CPU | Cores / RAM | SIMD |
 | --- | --- | --- | --- | --- |
-| Login node | `dell-01` | Dual-socket Intel Xeon Gold 5220R (24 cores per socket) | 48 physical (96 logical) | AVX-512, AVX2, FMA |
-| Compute nodes | `r6525-01`..`r6525-09` (`r01`..`r09`) | Dual-socket AMD EPYC 7443 (Milan / Zen 3, 24 cores per socket, 256 MiB L3 across 8 CCDs) | 48 physical (`ThreadsPerCore=1`), 190 GB RAM | AVX2, FMA3, BMI2 (no AVX-512) |
+| Login node | `dell-01` | Dual-socket Intel Xeon Gold 5220R (24 cores/socket) | 48 physical (96 logical) | AVX-512, AVX2, FMA |
+| Compute nodes | `r6525-01`..`r6525-09` (`r01`..`r09`) | Dual-socket AMD EPYC 7443 (Milan / Zen 3, 24 cores/socket, 256 MiB L3 across 8 CCDs) | 48 physical (`ThreadsPerCore=1`), 190 GB RAM | AVX2, FMA3, BMI2 (no AVX-512) |
 
-Important: **always compile native kernels and run benchmarks on a compute node** (via `srun` or `sbatch`), never on `dell-01`, because `dell-01` is Intel Xeon (AVX-512) while compute nodes are AMD EPYC Zen 3 (AVX2 only).
+Important: **always compile (`-march=native`) and benchmark on a compute node** via `srun` or `sbatch`, never on `dell-01`, because `dell-01` is Intel Xeon (AVX-512) while compute nodes are AMD EPYC Zen 3 (AVX2 only).
 
-## Syncing and running `gdft`
+## Streaming, Building, and Benchmarking `libgdft`
 
-1. Sync source code from the local repo to `/tmp/gdft-giovanni/`:
-   ```bash
-   rsync -az --delete --exclude='.git' --exclude='.venv' --exclude='.claude/worktrees' \
-     --exclude='.pytest_cache' --exclude='.ruff_cache' --exclude='.hypothesis' \
-     --exclude='__pycache__' --exclude='dist' --exclude='*.so' --exclude='*.dylib' \
-     ./ giovanni@163.212.114.10:/tmp/gdft-giovanni/
-   ```
-2. Check idle partitions before running:
-   ```bash
+1. Check idle partitions before running:
+   ```sh
    ssh -o BatchMode=yes giovanni@163.212.114.10 "sinfo -o '%P %a %l %D %C %m %N'"
    ```
-3. Note `/tmp` is local per node. Stream source into a fresh compute-node temp directory (`mktemp -d /tmp/gdft-XXXXXX`) via `tar | srun` so `~` is never touched:
-   ```bash
-   srun -p r07 -n 1 -c 16 --mem=32G -t 15 bash -c '
-     export PATH=$HOME/.local/bin:$PATH
-     cd /tmp/gdft-giovanni
-     uv run python -m gdft.workflows.kernel_compilation
-     uv run python benchmarks/pipeline.py
-   '
+2. Stream the clean C tree from macOS (stripping AppleDouble `._*` metadata and `.git`/`build`) directly into a compute-node `/tmp` directory, build with CMake, run `ctest -j`, and run `gdft_bench --full`:
+   ```sh
+   COPYFILE_DISABLE=1 tar --no-xattrs --exclude='.git' --exclude='.venv' --exclude='build' --exclude='._*' -czf - . | \
+     ssh -o BatchMode=yes giovanni@163.212.114.10 "srun -p r05 -n 1 -c 32 --mem=64G -t 15 bash -c '
+       set -euo pipefail
+       WORK=\$(mktemp -d /tmp/gdft-XXXXXX)
+       trap \"rm -rf \$WORK\" EXIT
+       tar xzf - -C \"\$WORK\"
+       cd \"\$WORK\"
+       cmake -B build -DCMAKE_BUILD_TYPE=Release
+       cmake --build build -j
+       OMP_WAIT_POLICY=PASSIVE OPENBLAS_NUM_THREADS=4 ctest --test-dir build --output-on-failure -j
+       OMP_WAIT_POLICY=PASSIVE OPENBLAS_NUM_THREADS=4 ./build/gdft_bench --full
+     '"
    ```
-4. Use `/tmp` on compute nodes for high-speed local scratch (`GDFT_CACHE=/tmp/gdft-cache-$SLURM_JOB_ID`) to avoid NFS latency on `/nas3`.
 
-## Fair comparison against default Gaussian 16
+## EPYC 7443 Threading Discipline
 
-The user's `~/.bashrc` sources `/nas3/home/giovanni/library/g16/profile.sh` on line 1, which selects a custom rebuilt Gaussian 16 binary. To compare `gdft` fairly against the **default system Gaussian 16** (`/opt/g16`), bypass `~/.bashrc` and explicitly load `/opt/g16`:
+- Always set `OMP_WAIT_POLICY=PASSIVE` and cap `OPENBLAS_NUM_THREADS=4` when running `ctest -j` or parallel `gdft_bench` processes so OpenBLAS and `libgomp` do not spin-wait thrash across EPYC CCDs.
 
-```bash
+## Fair Comparison Against Default Gaussian 16
+
+The user's `~/.bashrc` sources `/nas3/home/giovanni/library/g16/profile.sh` on line 1, which selects a custom Gaussian 16 build. To compare against the **default system Gaussian 16** (`/opt/g16`), bypass `~/.bashrc` and explicitly load `/opt/g16`:
+
+```sh
 env -i HOME="$HOME" USER="$USER" PATH="/usr/local/bin:/usr/bin:/bin" \
   bash --noprofile --norc -c '
     export g16root=/opt
@@ -76,9 +79,4 @@ env -i HOME="$HOME" USER="$USER" PATH="/usr/local/bin:/usr/bin:/bin" \
   '
 ```
 
-Verify `which g16` prints `/opt/g16/g16` (not `/nas3/home/giovanni/library/g16/bin/g16`). Match core counts (`%nprocshared=N` vs Slurm `-c N`), memory, basis set, functional, grid, and SCF/Opt tolerances when comparing wall-clock times.
-
-## EPYC 7443 Threading & `qcint` Best Practices
-
-- `python -m gdft.kernels.build` automatically selects SIMD-vectorized **`qcint` v6.1.3** (`-march=native`, AVX2+FMA3 on EPYC 7443) on `x86_64` hosts and builds `libxc` with native flags.
-- Always run with `OMP_WAIT_POLICY=PASSIVE NUMBA_THREADING_LAYER=workqueue NUMBA_NUM_THREADS=16 OPENBLAS_NUM_THREADS=4` (on 16-core allocations) to prevent OpenBLAS + libgomp spin-wait thrashing across EPYC CCDs.
+Verify `which g16` prints `/opt/g16/g16`, and match core counts (`%nprocshared=N` vs Slurm `-c N`), memory, basis set, functional, grid, and convergence tolerances.

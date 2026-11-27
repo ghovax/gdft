@@ -4,18 +4,20 @@
 
 ## Layout
 
-- `CMakeLists.txt`: CMake build for `libgdft`, `ctest` targets, and `gdft_bench`
-- `include/gdft.h`: Unified public C API header
-- `include/gdft/`: Internal allocator, arena, BLAS/LAPACK ABI, SIMD, and threading headers
-- `src/`: Domain-consolidated C11 kernels (`basis.c`, `chem.c`, `scf.c`, `xc.c`, `pcm.c`, `nddo.c`, `analysis.c`, `excited.c`, `geom.c`, `runtime.c`, `integrals/*.c`)
-- `tests/`: Pure C test suite (`ctest`)
-- `benchmarks/`: Pure C kernel benchmark (`gdft_bench`) and reference geometries
+- [CMakeLists.txt](CMakeLists.txt): CMake build for `libgdft`, `ctest` targets, and `gdft_bench`
+- [include/gdft.h](include/gdft.h): Unified public C11 API header
+- [include/gdft/](include/gdft/): Internal arena, scratch, BLAS/LAPACK ABI, SIMD, and threading headers
+- [src/](src/): Consolidated C11 domain modules (`basis.c`, `chem.c`, `scf.c`, `xc.c`, `pcm.c`, `nddo.c`, `analysis.c`, `excited.c`, `geom.c`, `runtime.c`, `integrals/*.c`)
+- [tests/](tests/): Pure C test suite (`ctest`)
+- [benchmarks/](benchmarks/): Parallel C benchmark runner (`bench.c`), reference metrics (`baseline.json`), and geometries (`molecules/*.xyz`)
+- [docs/architecture.md](docs/architecture.md): Design, numerics, memory model, performance, and validation
+- [docs/api.md](docs/api.md): Public C ABI, naming conventions, and `Blas` table contract
 
-## Build and Test
+## Build, Test, and Benchmark
 
 ```sh
 cmake -B build
 cmake --build build -j
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -j
 ./build/gdft_bench
 ```

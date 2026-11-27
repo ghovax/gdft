@@ -43,21 +43,21 @@ typedef struct gdft_basis_plan {
 } gdft_basis_plan;
 
 /* The plan interface Python marshals (see gdft.basis.evaluation). */
-gdft_basis_plan *gdft_basis_plan_create(const gdft_basis *record, int order, int comp0);
-void gdft_basis_plan_destroy(gdft_basis_plan *plan);
-int64_t gdft_basis_plan_scr(gdft_basis_plan *plan, const float *points, int64_t npoint);
-const int64_t *gdft_basis_plan_shells(const gdft_basis_plan *plan);
-const int64_t *gdft_basis_plan_fns(const gdft_basis_plan *plan);
-int64_t gdft_basis_max_atom(const gdft_basis_plan *plan);
-int gdft_basis_plan_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width, int nthreads,
+gdft_basis_plan *gdft_bas_new(const gdft_basis *record, int order, int comp0);
+void gdft_bas_free(gdft_basis_plan *plan);
+int64_t gdft_bas_scr(gdft_basis_plan *plan, const float *points, int64_t npoint);
+const int64_t *gdft_bas_sh(const gdft_basis_plan *plan);
+const int64_t *gdft_bas_fn(const gdft_basis_plan *plan);
+int64_t gdft_bas_maxatm(const gdft_basis_plan *plan);
+int gdft_bas_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width, int nthreads,
                              float *out);
-int gdft_basis_plan_proj(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width,
+int gdft_bas_proj(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width,
                             const int64_t *splits, int nspin, const float *gradient, const float *hessian,
                             const float *weights, const float *axis_targets, int second, int nthreads, float *out);
 
 static inline float basis_dot(const float *restrict a, const float *restrict b, int64_t n) {
     float tot = 0.0f;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
     for (int64_t k = 0; k < n; k++) tot += a[k] * b[k];
     return tot;
 }
@@ -181,7 +181,7 @@ typedef struct {
  * BasisLayout's plan cache, so the allocations here are setup cost, not a hot path: one benzene frequency job builds
  * two plans and hits the cache forty times. The screening buffers and the term regrouping it owns are reused by every
  * block. */
-gdft_basis_plan *gdft_basis_plan_create(const gdft_basis *record, int order, int comp0) {
+gdft_basis_plan *gdft_bas_new(const gdft_basis *record, int order, int comp0) {
     if (order < 0 || order > BASIS_MAX_ORDER - 1) return NULL;
     gdft_basis_plan *plan = calloc(1, sizeof(gdft_basis_plan));
     if (!plan) return NULL;
@@ -201,7 +201,7 @@ gdft_basis_plan *gdft_basis_plan_create(const gdft_basis *record, int order, int
     return plan;
 }
 
-void gdft_basis_plan_destroy(gdft_basis_plan *plan) {
+void gdft_bas_free(gdft_basis_plan *plan) {
     if (!plan) return;
     free(plan->shells);
     free(plan->fns);
@@ -210,7 +210,7 @@ void gdft_basis_plan_destroy(gdft_basis_plan *plan) {
 
 /* Active shells and compact function rows of one block: a shell survives when alpha_min d^2 <= cutoff, with d the
  * distance from its center to the block's bounding sphere. Returns the active function count. */
-int64_t gdft_basis_plan_scr(gdft_basis_plan *plan, const float *points, int64_t npoint) {
+int64_t gdft_bas_scr(gdft_basis_plan *plan, const float *points, int64_t npoint) {
     const gdft_basis *b = &plan->basis;
     if (npoint < 1) {
         plan->nactive = plan->nact_sh = plan->widest_atom = 0;
@@ -262,11 +262,11 @@ int64_t gdft_basis_plan_scr(gdft_basis_plan *plan, const float *points, int64_t 
     return nactive;
 }
 
-const int64_t *gdft_basis_plan_shells(const gdft_basis_plan *plan) { return plan->shells; }
+const int64_t *gdft_bas_sh(const gdft_basis_plan *plan) { return plan->shells; }
 
-const int64_t *gdft_basis_plan_fns(const gdft_basis_plan *plan) { return plan->fns; }
+const int64_t *gdft_bas_fn(const gdft_basis_plan *plan) { return plan->fns; }
 
-int64_t gdft_basis_max_atom(const gdft_basis_plan *plan) { return plan->widest_atom; }
+int64_t gdft_bas_maxatm(const gdft_basis_plan *plan) { return plan->widest_atom; }
 
 /* The batch loop is the parallel axis, so a call with a handful of batches gains nothing from the workers and pays
  * for waking the pool; the caller passes the resolved machine count unconditionally and this loop decides. */
@@ -299,7 +299,7 @@ static void eval_worker(void *context, int thr) {
 }
 
 /* out: (ncomponent, nactive, npoint) over the compact rows of the last screening. */
-int gdft_basis_plan_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width, int nthreads,
+int gdft_bas_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width, int nthreads,
                              float *out) {
     int64_t bat = width < 1 ? 1 : (width > BASIS_CHUNK ? BASIS_CHUNK : width);
     Job job = {.plan = plan, .points = points, .npoint = npoint, .wid = bat, .nact_sh = plan->nact_sh,
@@ -352,7 +352,7 @@ static void proj_worker(void *context, int thr) {
                                 } else {
                                     const float *restrict w = job->wts + (spin * 3 + axis) * npoint + first;
                                     float tot = 0.0f;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
                                     for (int64_t p = 0; p < np; p++) tot += v[p] * h[p] * w[p];
                                     rows[pair * na + f] += tot;
                                 }
@@ -399,7 +399,7 @@ static void basis_reduce(float *restrict out, const float *parts, int64_t cnt, i
     }
 }
 
-int gdft_basis_plan_proj(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width,
+int gdft_bas_proj(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width,
                             const int64_t *splits, int nspin, const float *gradient, const float *hessian,
                             const float *weights, const float *axis_targets, int second, int nthreads, float *out) {
     const int64_t cnt = (second ? 6 : 3) * plan->nactive;
