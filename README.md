@@ -9,7 +9,7 @@
 - [include/gdft/](include/gdft/): Internal arena, scratch, BLAS/LAPACK ABI, SIMD, and threading headers
 - [src/](src/): Consolidated C11 domain modules (`basis.c`, `chem.c`, `scf.c`, `xc.c`, `pcm.c`, `nddo.c`, `analysis.c`, `excited.c`, `geom.c`, `runtime.c`, `integrals/*.c`)
 - [tests/](tests/): Pure C test suite (`ctest`)
-- [benchmarks/](benchmarks/): Parallel C benchmark runner (`bench.c`), reference metrics (`baseline.json`), and geometries (`molecules/*.xyz`)
+- [benchmarks/](benchmarks/): Parallel C microbenchmarks (`bench.c`), full-molecule Gaussian 16 comparison driver (`mol_bench.c`), and geometries (`molecules/*.xyz`)
 - [docs/architecture.md](docs/architecture.md): Design, numerics, memory model, performance, and validation
 - [docs/api.md](docs/api.md): Public C ABI, naming conventions, and `Blas` table contract
 
