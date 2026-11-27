@@ -12,7 +12,7 @@ static const double TD_SCREEN = 1e-10;
 typedef struct {
     float *p_oo, *p_vv, *unrel, *sym, *asym;           /* densities */
     float *v_unrel, *v_sym, *v_asym, *v_d3, *v_resp;   /* response potentials */
-    float *resp, *diff, *weighted, *fock;
+    float *resp, *diff, *weighted, *eps; /* eps: orbital energies, o occupied then v virtual */
     float *half_o, *half_v, *rhs, *z, *r, *p, *ap, *lx, *ly, *lz, *wide_x, *wide_y;
     float *f_unrel, *f_sym, *f_resp, *vpot_third; /* (5, np) grid fields; potentials of the third derivative */
     double *coul_in, *coul, *coeff;
@@ -138,25 +138,6 @@ static int solve_z(td_op *op, zbuf *b) {
         if (state) return state != 2;
     }
     return 1;
-}
-
-/* AO Fock matrix of the canonical orbitals, S C eps C^T S */
-static int ao_fock(const td_op *op, float *fock) {
-    const gdft_mol *m = op->m;
-    const int64_t n = op->n, nmo = op->w->nmo;
-    const int64_t shs[2] = {0, m->nbas};
-    double *wide = calloc((size_t)(n * n), sizeof(double));
-    float *ovlp = malloc((size_t)(n * n) * sizeof(float)), *sc = malloc((size_t)(2 * n * nmo) * sizeof(float));
-    if (!wide || !ovlp || !sc) return free(wide), free(ovlp), free(sc), -1;
-    gdft_int_mat(op->job->ci->ovlp, 0, gdft_query_work(op->job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env),
-                 wide, m->ao_offs, shs, shs, 0, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, op->nthreads);
-    for (int64_t e = 0; e < n * n; e++) ovlp[e] = (float)wide[e];
-    gemm(op, 0, 0, n, nmo, n, 1.0f, ovlp, op->w->C_f, 0.0f, sc);
-    for (int64_t i = 0; i < n; i++)
-        for (int64_t k = 0; k < nmo; k++) sc[n * nmo + i * nmo + k] = sc[i * nmo + k] * (float)op->w->eps[k];
-    gemm(op, 0, 1, n, n, nmo, 1.0f, sc + n * nmo, sc, 0.0f, fock);
-    free(wide), free(ovlp), free(sc);
-    return 0;
 }
 
 /* the metric root R with R R^T = V^-1 as a dense (naux, nfit) matrix; owned is set when it was built here */
@@ -336,9 +317,8 @@ static int relax_dens(td_op *op, zbuf *b, const float *x, const float *y, int tr
                 b->v_unrel[e] += vxc[e], b->v_sym[e] += vxc[nn + e], b->v_d3[e] = vxc[2 * nn + e];
         free(both);
     }
-    if (!status) status = ao_fock(op, b->fock);
     if (!status)
-        status = gdft_exg_zrhs(bl, n, o, v, nthreads, b->fock, op->occ, op->virt, b->p_oo, b->p_vv, x, y, b->v_unrel,
+        status = gdft_exg_zrhs(bl, n, o, v, nthreads, op->occ, op->virt, b->p_oo, b->p_vv, x, y, b->v_unrel,
                                b->v_d3, b->v_sym, b->v_asym, b->half_o, b->half_v, b->rhs);
     if (!status) status = solve_z(op, b);
     if (!status) status = gdft_exg_zdm(bl, n, o, v, nthreads, op->occ, op->virt, b->z, b->unrel, b->resp, b->diff);
@@ -370,7 +350,8 @@ static int relax_dens(td_op *op, zbuf *b, const float *x, const float *y, int tr
     }
     if (!status) {
         memset(b->weighted, 0, (size_t)nn * sizeof(float));
-        status = gdft_exg_w(bl, n, o, v, nthreads, b->fock, op->occ, op->virt, b->z, b->half_o, b->half_v, b->v_resp,
+        status = gdft_exg_w(bl, n, o, v, nthreads, b->eps, op->occ, op->virt, b->p_oo, b->p_vv, b->z, b->half_o,
+                            b->half_v, b->v_resp,
                             b->weighted);
     }
     free(half), free(work), free(fields), free(vxc);
@@ -384,7 +365,7 @@ int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, 
     if (!op->w->dfb) return -1;
     const int64_t n = op->n, o = op->o, v = op->v, nn = n * n, dim = o * v, np = op->job->func->is_dft ? op->np : 0;
     const int64_t naux = op->w->df.mf.naux;
-    const int64_t total = 14 * nn + o * o + v * v + n * o + n * v + 5 * dim + 5 * n * o + 20 * np;
+    const int64_t total = 13 * nn + o * o + v * v + n * o + n * v + 5 * dim + 5 * n * o + 20 * np + o + v;
     float *store = calloc((size_t)total, sizeof(float));
     zbuf b = {0};
     b.coul_in = malloc((size_t)(3 * nn) * sizeof(double));
@@ -394,8 +375,8 @@ int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, 
     int status = !store || !b.coul_in || !b.coul || !b.coeff || !part;
     if (!status) {
         float *cur = store;
-        float **mats[] = {&b.unrel,  &b.sym,  &b.asym,   &b.v_unrel, &b.v_sym,    &b.v_asym, &b.v_d3,
-                          &b.v_resp, &b.resp, &b.diff,   &b.weighted, &b.fock};
+        float **mats[] = {&b.unrel,  &b.sym,  &b.asym, &b.v_unrel,  &b.v_sym, &b.v_asym, &b.v_d3,
+                          &b.v_resp, &b.resp, &b.diff, &b.weighted};
         for (size_t i = 0; i < sizeof(mats) / sizeof(mats[0]); i++) *mats[i] = take(&cur, nn);
         b.p_oo = take(&cur, o * o), b.p_vv = take(&cur, v * v);
         b.half_o = take(&cur, n * o), b.half_v = take(&cur, n * v);
@@ -405,6 +386,8 @@ int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, 
         b.wide_x = take(&cur, n * o), b.wide_y = take(&cur, n * o);
         b.f_unrel = take(&cur, 5 * np), b.f_sym = take(&cur, 5 * np), b.f_resp = take(&cur, 5 * np);
         b.vpot_third = take(&cur, 5 * np);
+        b.eps = take(&cur, o + v);
+        for (int64_t p = 0; p < o + v; p++) b.eps[p] = (float)op->w->eps[p];
         status = relax_dens(op, &b, x, y, triplet);
     }
     if (!status) status = gdft_grad_1e(op->job, op->m, b.diff, b.weighted, op->nthreads, part);

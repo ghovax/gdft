@@ -132,13 +132,12 @@ int gdft_exg_chblk(const void * blas, int64_t n, int64_t o, int64_t v, int nthre
 /**
  * @brief Assemble the right-hand side of the Z-vector (CPKS) equation for excited-state gradients.
  *
- * Combines Fock-weighted unrelaxed density contractions, Fock-transformed transition potentials, and third-derivative XC terms into the occupied-virtual Z-vector RHS.
+ * Combines the response potential of the unrelaxed density, the transition potentials and the third-derivative XC term into the occupied-virtual Z-vector RHS. The canonical Fock terms vanish from it.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
  * @param[in] nthreads Number of OpenMP/BLAS threads.
- * @param[in] fock Ground-state AO Fock matrix, shape `(n, n)`.
  * @param[in] occ Occupied MO coefficients, shape `(n, o)`.
  * @param[in] virt Virtual MO coefficients, shape `(n, v)`.
  * @param[in] p_oo Occupied-occupied unrelaxed difference block, shape `(o, o)`.
@@ -154,7 +153,7 @@ int gdft_exg_chblk(const void * blas, int64_t n, int64_t o, int64_t v, int nthre
  * @param[out] rhs Z-vector right-hand side in MO space, shape `(o, v)`.
  * @return 0 on success.
  */
-int gdft_exg_zrhs(const void * blas, int64_t n, int64_t o, int64_t v, int nthreads, const float * fock, const float * occ, const float * virt, const float * p_oo, const float * p_vv, const float * exc, const float * deexc, const float * vpot_unrel, const float * d3exc, const float * vpot_sym, const float * vpot_asym, float * half_occ, float * half_virt, float * rhs);
+int gdft_exg_zrhs(const void * blas, int64_t n, int64_t o, int64_t v, int nthreads, const float * occ, const float * virt, const float * p_oo, const float * p_vv, const float * exc, const float * deexc, const float * vpot_unrel, const float * d3exc, const float * vpot_sym, const float * vpot_asym, float * half_occ, float * half_virt, float * rhs);
 /**
  * @brief Transform Z-vector orbital rotation amplitudes @f$ Z_{ia} @f$ into AO relaxed density matrices.
  *
@@ -176,15 +175,17 @@ int gdft_exg_zdm(const void * blas, int64_t n, int64_t o, int64_t v, int nthread
 /**
  * @brief Assemble the excited-state energy-weighted difference density matrix @f$ W @f$ in AO basis.
  *
- * Combines `half_occ`, `half_virt`, Z-vector Fock contractions, and @f$ H^+[P_Z] @f$ (`vpot_resp`) into the Pulay energy-weighted density matrix @f$ W @f$.
+ * Combines `half_occ`, `half_virt`, the orbital-energy terms of the unrelaxed blocks and of @f$ Z @f$, and @f$ H^+[P_Z] @f$ (`vpot_resp`) into the Pulay energy-weighted density matrix @f$ W @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
  * @param[in] nthreads Number of BLAS threads.
- * @param[in] fock Ground-state AO Fock matrix, shape `(n, n)`.
+ * @param[in] eps Canonical orbital energies, the @p o occupied then the @p v virtual ones, length `o + v`.
  * @param[in] occ Occupied MO coefficients, shape `(n, o)`.
  * @param[in] virt Virtual MO coefficients, shape `(n, v)`.
+ * @param[in] p_oo Occupied-occupied unrelaxed difference block, shape `(o, o)`.
+ * @param[in] p_vv Virtual-virtual unrelaxed difference block, shape `(v, v)`.
  * @param[in] rot Solved Z-vector amplitudes @f$ Z @f$, shape `(o, v)`.
  * @param[in] half_occ Half-transformed occupied intermediate from `gdft_exg_zrhs`, shape `(n, o)`.
  * @param[in] half_virt Half-transformed virtual intermediate from `gdft_exg_zrhs`, shape `(n, v)`.
@@ -192,7 +193,7 @@ int gdft_exg_zdm(const void * blas, int64_t n, int64_t o, int64_t v, int nthread
  * @param[out] ew Energy-weighted difference density matrix @f$ W @f$ in AO basis, shape `(n, n)`.
  * @return 0 on success.
  */
-int gdft_exg_w(const void * blas, int64_t n, int64_t o, int64_t v, int nthreads, const float * fock, const float * occ, const float * virt, const float * rot, const float * half_occ, const float * half_virt, const float * vpot_resp, float * ew);
+int gdft_exg_w(const void * blas, int64_t n, int64_t o, int64_t v, int nthreads, const float * eps, const float * occ, const float * virt, const float * p_oo, const float * p_vv, const float * rot, const float * half_occ, const float * half_virt, const float * vpot_resp, float * ew);
 /**
  * @brief Contract one-electron core and overlap derivatives with excited-state difference densities.
  *

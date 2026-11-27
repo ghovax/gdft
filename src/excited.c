@@ -511,9 +511,10 @@ int gdft_exg_chblk(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int n
     return 0;
 }
 
-/* Assemble half_occ (n, o), half_virt (n, v), and Z-vector RHS (o, v) for one spin channel. */
+/* Assemble half_occ (n, o), half_virt (n, v), and Z-vector RHS (o, v) for one spin channel. The canonical Fock
+ * matrix is diagonal in the molecular orbitals, so its terms vanish from the right-hand side and enter gdft_exg_w. */
 int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
-                           const float *fock, const float *occ, const float *virt,
+                           const float *occ, const float *virt,
                            const float *p_oo, const float *p_vv, const float *exc, const float *deexc,
                            const float *vpot_unrel, const float *d3exc,
                            const float *vpot_sym, const float *vpot_asym,
@@ -530,7 +531,6 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
     float *vpot_sum = gdft_take((size_t)n2 * sizeof(float));
     float *tmp_no = gdft_take((size_t)(n * o) * sizeof(float));
     float *tmp_nv = gdft_take((size_t)(n * v) * sizeof(float));
-    float *tmp_ov = gdft_take((size_t)ov * sizeof(float));
 
 #pragma omp parallel num_threads(nthreads)
 {
@@ -550,27 +550,22 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
         }
 }
 
-    /* half_occ = fock @ occ @ p_oo + vpot_sum @ occ + 0.5 * vpot_sym @ virt @ xp^T + 0.5 * vpot_asym @ virt @ xm^T */
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, fock, n, occ, o, 0.0F, tmp_no, o);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0F, tmp_no, o, p_oo, o, 0.0F, half_occ, o);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, vpot_sum, n, occ, o, 1.0F, half_occ, o);
+    /* half_occ = vpot_sum @ occ + 0.5 * vpot_sym @ virt @ xp^T + 0.5 * vpot_asym @ virt @ xm^T */
+    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, vpot_sum, n, occ, o, 0.0F, half_occ, o);
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, o, v, 1.0F, virt, v, xp, v, 0.0F, tmp_no, o);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 0.5F, vpot_sym, n, tmp_no, o, 1.0F, half_occ, o);
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, o, v, 1.0F, virt, v, xm, v, 0.0F, tmp_no, o);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 0.5F, vpot_asym, n, tmp_no, o, 1.0F, half_occ, o);
 
-    /* half_virt = fock @ virt @ p_vv + 0.5 * vpot_sym @ occ @ xp - 0.5 * vpot_asym @ occ @ xm */
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0F, fock, n, virt, v, 0.0F, tmp_nv, v);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, v, 1.0F, tmp_nv, v, p_vv, v, 0.0F, half_virt, v);
+    /* half_virt = 0.5 * vpot_sym @ occ @ xp - 0.5 * vpot_asym @ occ @ xm */
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0F, occ, o, xp, v, 0.0F, tmp_nv, v);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 0.5F, vpot_sym, n, tmp_nv, v, 1.0F, half_virt, v);
+    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 0.5F, vpot_sym, n, tmp_nv, v, 0.0F, half_virt, v);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0F, occ, o, xm, v, 0.0F, tmp_nv, v);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, -0.5F, vpot_asym, n, tmp_nv, v, 1.0F, half_virt, v);
 
     /* rhs (o, v) = -(half_occ^T @ virt - occ^T @ half_virt) = occ^T @ half_virt - half_occ^T @ virt */
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0F, occ, o, half_virt, v, 0.0F, rhs, v);
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, -1.0F, half_occ, o, virt, v, 1.0F, rhs, v);
-    (void)tmp_ov;
 
     gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
@@ -615,10 +610,12 @@ int gdft_exg_zdm(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nth
     return 0;
 }
 
-/* Accumulate (+=) one spin channel's contribution into energy_weighted (n, n). */
+/* Accumulate (+=) one spin channel's contribution into energy_weighted (n, n). eps holds the o occupied and v virtual
+ * orbital energies, which are the whole canonical Fock matrix in the molecular orbitals. */
 int gdft_exg_w(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
-                                  const float *fock, const float *occ, const float *virt, const float *rot,
-                                  const float *half_occ, const float *half_virt, const float *vpot_resp,
+                                  const float *eps, const float *occ, const float *virt, const float *p_oo,
+                                  const float *p_vv, const float *rot, const float *half_occ,
+                                  const float *half_virt, const float *vpot_resp,
                                   float *ew) {
     GDFT_SPAN_FN("excited");
     GDFT_SPAN_N("n", n);
@@ -637,16 +634,14 @@ int gdft_exg_w(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthre
     float *tmp_nn = gdft_take((size_t)n2 * sizeof(float));
 
     memcpy(tot_occ, half_occ, (size_t)(n * o) * sizeof(float));
-    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, o, v, 1.0F, virt, v, rot, v, 0.0F, tmp_no, o);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, fock, n, tmp_no, o, 1.0F, tot_occ, o);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, vpot_resp, n, occ, o, 1.0F, tot_occ, o);
 
     memcpy(tot_virt, half_virt, (size_t)(n * v) * sizeof(float));
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0F, occ, o, rot, v, 0.0F, tmp_nv, v);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0F, fock, n, tmp_nv, v, 1.0F, tot_virt, v);
 
     /* w_oo = 0.5 * (occ^T @ tot_occ + tot_occ^T @ occ) */
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0F, occ, o, tot_occ, o, 0.0F, w_oo, o);
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t j = 0; j < o; j++) w_oo[i * o + j] += eps[i] * p_oo[i * o + j];
     for (int64_t i = 0; i < o; i++) {
         for (int64_t j = i; j < o; j++) {
             const float avg = 0.5F * (w_oo[i * o + j] + w_oo[j * o + i]);
@@ -657,6 +652,8 @@ int gdft_exg_w(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthre
 
     /* w_vv = 0.5 * (virt^T @ tot_virt + tot_virt^T @ virt) */
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1.0F, virt, v, tot_virt, v, 0.0F, w_vv, v);
+    for (int64_t i = 0; i < v; i++)
+        for (int64_t j = 0; j < v; j++) w_vv[i * v + j] += eps[o + i] * p_vv[i * v + j];
     for (int64_t i = 0; i < v; i++) {
         for (int64_t j = i; j < v; j++) {
             const float avg = 0.5F * (w_vv[i * v + j] + w_vv[j * v + i]);
@@ -667,6 +664,8 @@ int gdft_exg_w(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthre
 
     /* w_ov = occ^T @ tot_virt */
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0F, occ, o, tot_virt, v, 0.0F, w_ov, v);
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t a = 0; a < v; a++) w_ov[i * v + a] += eps[i] * rot[i * v + a];
 
     /* energy_weighted += occ @ w_oo @ occ^T + virt @ w_vv @ virt^T + (occ @ w_ov @ virt^T + h.c.) */
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0F, occ, o, w_oo, o, 0.0F, tmp_no, o);
