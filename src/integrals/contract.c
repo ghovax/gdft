@@ -563,6 +563,59 @@ void gdft_unpack_ff(const float *pack, int64_t cnt, int64_t size, float *out, in
 }
 }
 
+typedef float quad_t __attribute__((vector_size(16), aligned(4)));
+
+static inline void trans_quad(const quad_t *in, quad_t *out) {
+    const quad_t a = __builtin_shufflevector(in[0], in[1], 0, 4, 1, 5), b = __builtin_shufflevector(in[0], in[1], 2, 6, 3, 7);
+    const quad_t c = __builtin_shufflevector(in[2], in[3], 0, 4, 1, 5), d = __builtin_shufflevector(in[2], in[3], 2, 6, 3, 7);
+    out[0] = __builtin_shufflevector(a, c, 0, 1, 4, 5), out[1] = __builtin_shufflevector(a, c, 2, 3, 6, 7);
+    out[2] = __builtin_shufflevector(b, d, 0, 1, 4, 5), out[3] = __builtin_shufflevector(b, d, 2, 3, 6, 7);
+}
+
+/* tiles (i, j) and (j, i) are read before either is written, so that out may be a */
+static inline void symz_tile(int64_t n, const float *a, float alpha, float beta, int add, float *out, int64_t i,
+                             int64_t j) {
+    quad_t x[4], y[4], xt[4], yt[4];
+    for (int r = 0; r < 4; r++) {
+        memcpy(x + r, a + (i + r) * n + j, sizeof(quad_t));
+        memcpy(y + r, a + (j + r) * n + i, sizeof(quad_t));
+    }
+    trans_quad(x, xt);
+    trans_quad(y, yt);
+    for (int r = 0; r < 4; r++) {
+        quad_t u = alpha * (x[r] + beta * yt[r]), v = alpha * (y[r] + beta * xt[r]), old;
+        float *upper = out + (i + r) * n + j, *lower = out + (j + r) * n + i;
+        if (add) memcpy(&old, upper, sizeof(old)), u += old;
+        if (add && i != j) memcpy(&old, lower, sizeof(old)), v += old;
+        memcpy(upper, &u, sizeof(u));
+        if (i != j) memcpy(lower, &v, sizeof(v));
+    }
+}
+
+void gdft_symz(int64_t n, const float *a, float alpha, float beta, int add, float *out, int nthreads) {
+    GDFT_SPAN_FN("linalg");
+    GDFT_SPAN_N("n", n);
+    const int64_t whole = n - n % 4;
+#pragma omp parallel num_threads(nthreads)
+    {
+        GDFT_SPAN_WORK("linalg");
+#pragma omp for schedule(dynamic, 1) nowait
+        for (int64_t top = 0; top < whole; top += TILE)
+            for (int64_t left = 0; left <= top; left += TILE)
+                for (int64_t i = top; i < top + TILE && i < whole; i += 4)
+                    for (int64_t j = left; j < left + TILE && j <= i; j += 4)
+                        symz_tile(n, a, alpha, beta, add, out, i, j);
+    }
+    for (int64_t i = whole; i < n; i++)
+        for (int64_t j = 0; j <= i; j++) {
+            const float x = a[i * n + j], y = a[j * n + i];
+            const float u = alpha * (x + beta * y) + (add ? out[i * n + j] : 0.0f);
+            const float v = alpha * (y + beta * x) + (add ? out[j * n + i] : 0.0f);
+            out[i * n + j] = u;
+            if (i != j) out[j * n + i] = v;
+        }
+}
+
 /* K_ij = sum_kl (ik|jl) D_kl */
 void gdft_ex_tensor(const double *eri, const double *dens, int64_t n, double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");

@@ -8,6 +8,7 @@
 #include <math.h>
 #include "gdft_blas.h"
 #include "gdft_common.h"
+#include "gdft_contract.h"
 #include "gdft_scratch.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
@@ -578,16 +579,7 @@ void gdft_cosx_acc(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act,
 void gdft_cosx_sym(int64_t nspin, int64_t n, float *out) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
-    for (int64_t s = 0; s < nspin; s++) {
-        float *m = out + s * n * n;
-        for (int64_t i = 0; i < n; i++) {
-            m[i * n + i] *= 0.5f;
-            for (int64_t j = 0; j < i; j++) {
-                const float val = 0.25f * (m[i * n + j] + m[j * n + i]);
-                m[i * n + j] = m[j * n + i] = val;
-            }
-        }
-    }
+    for (int64_t s = 0; s < nspin; s++) gdft_symz(n, out + s * n * n, 0.25f, 1.0f, 0, out + s * n * n, 1);
 }
 
 int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs, int64_t nshell,

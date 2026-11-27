@@ -45,8 +45,7 @@ static void trans_dens(const td_op *op, const float *amp, float sign, float *lef
     const int64_t n = op->n, o = op->o, v = op->v;
     gemm(op, 0, 1, n, o, v, 1.0f, op->virt, amp, 0.0f, left);
     gemm(op, 0, 1, n, n, o, 1.0f, op->occ, left, 0.0f, half);
-    for (int64_t i = 0; i < n; i++)
-        for (int64_t j = 0; j < n; j++) m[i * n + j] = half[i * n + j] + sign * half[j * n + i];
+    gdft_symz(n, half, 1.0f, sign, 0, m, op->nthreads);
 }
 
 /* out += cx-scaled K(left right^T), plus its transpose times mirror (0 for none) */
@@ -54,8 +53,8 @@ static int add_ex(const td_op *op, const float *left, const float *right, float 
                         double *work, float *out) {
     const int64_t n = op->n;
     if (gdft_df_tk(op->job->bl, op->w->dfb, op->w->df.nfit, n, left, op->o, right, 1, 1, work, op->nthreads)) return -1;
-    for (int64_t i = 0; i < n; i++)
-        for (int64_t j = 0; j < n; j++) out[i * n + j] += scale * (float)(work[i * n + j] + mirror * work[j * n + i]);
+    for (int64_t e = 0; e < n * n; e++) op->tmp[e] = (float)work[e];
+    gdft_symz(n, op->tmp, scale, mirror, 1, out, op->nthreads);
     return 0;
 }
 

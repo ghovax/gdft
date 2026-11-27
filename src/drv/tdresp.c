@@ -233,9 +233,8 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
         if (with_j || !op->w->dfb)
             for (int64_t c = 0; c < len; c++) {
                 bl->sgemm(101, 111, 111, n, n, o, 1.0f, op->occ, o, op->left + c * o * n, n, 0.0f, op->tmp, n);
-                for (int64_t i = 0; i < n; i++)
-                    for (int64_t j = 0; j < n; j++)
-                        op->sym[c * nn + i * n + j] = 0.5 * ((double)op->tmp[i * n + j] + (double)op->tmp[j * n + i]);
+                gdft_symz(n, op->tmp, 0.5f, 1.0f, 0, op->tmp + nn, op->nthreads);
+                for (int64_t e = 0; e < nn; e++) op->sym[c * nn + e] = op->tmp[nn + e];
             }
         if ((with_j || with_k) && two_elec(op, len, with_j, with_k)) return -1;
         if (with_xc) {
