@@ -34,8 +34,9 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (res->td_unconv)
         return fprintf(out, " Excited state iterations did not converge.\n Error termination request processed by link 914.\n"), -1;
     /* an optimization prints its states with every step */
-    if (in->exc && in->work != GJF_OPT) g16_link(log, 914), g16_print_states(out, in, res);
-    if (in->work != GJF_OPT && !res->scf_unconv && res->prop)
+    if (in->exc && in->work != GJF_OPT)
+        g16_link(log, 914), g16_print_td_iters(log, res), g16_print_states(out, in, res);
+    if (in->work != GJF_OPT && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
     if (in->work != GJF_OPT) return 0;
@@ -111,6 +112,8 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     res.prop = &prop;
     log->prop = &prop, log->nn = g16_nn_energy(in, in->xyz);
     if (in->exc) {
+        log->tdlog = tmpfile();
+        job.on_td = g16_on_td, job.td_ctx = log;
         res.state_cap = in->spin == GDFT_BOTH ? 2 * in->nstates : in->nstates;
         res.states = calloc((size_t)res.state_cap, sizeof(*res.states));
         if (!res.states) {
@@ -136,6 +139,8 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     free(res.states);
     g16_print_times(out, (double)(clock() - c0) / CLOCKS_PER_SEC, wall_sec() - t0);
 done:
+    if (log->tdlog) fclose(log->tdlog);
+    free(log->tdha);
     free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);
     free(grad), free(fin), free(log);
     g16_func_close(func);

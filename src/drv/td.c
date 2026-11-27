@@ -83,12 +83,13 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     float *q = malloc((size_t)(4 * gcap * cap) * sizeof(float));
     float *work = malloc((size_t)(2 * gcap * dim) * sizeof(float));
     int8_t *pending = malloc((size_t)gcap);
+    float *delta = malloc((size_t)gcap * sizeof(float));
     out->energy = malloc((size_t)ns * sizeof(float));
     out->plus = malloc((size_t)(ns * dim) * sizeof(float));
     out->minus = paired ? malloc((size_t)(ns * dim) * sizeof(float)) : NULL;
     int status = -1;
     if (!basis || !img || (paired && !imgm) || !energy || !coeff || !vecs || !resid || !corr || !q || !work ||
-        !pending || !out->energy || !out->plus || (paired && !out->minus))
+        !pending || !delta || !out->energy || !out->plus || (paired && !out->minus))
         goto done;
     int64_t size = guess_vecs(op, track, gcap, basis), fresh = 0;
     if (!size) goto done;
@@ -96,7 +97,8 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     float *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     float *c_plus = coeff, *c_minus = coeff + cap * gcap;
     for (int it = 0; it < TD_MAXIT; it++) {
-        if (size > fresh && td_apply(op, size - fresh, basis + fresh * dim, triplet, paired, img + fresh * dim,
+        const int64_t nnew = size - fresh;
+        if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim,
                                      paired ? imgm + fresh * dim : NULL))
             goto done;
         fresh = size;
@@ -109,6 +111,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
         for (int64_t s = 0; s < ns; s++) {
             float worst = gdft_scf_max_f(dim, res_p + s * dim);
             if (paired) worst = fmaxf(worst, gdft_scf_max_f(dim, res_m + s * dim));
+            delta[s] = worst;
             pending[s] = worst > TD_RESID;
             open += pending[s];
         }
@@ -126,6 +129,12 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
             }
             pending[s] = worst > TD_PROBE && energy[s] - (float)sqrt(norm) < energy[ns - 1];
             probe += pending[s];
+        }
+        if (op->job->on_td) {
+            const gdft_td_iter info = {.mult = triplet ? 3 : 1, .iter = it + 1, .dim = size, .nnew = nnew, .cap = cap,
+                                       .npair = dim, .nroot = (int)ns, .ha = energy, .delta = delta, .tol = TD_RESID,
+                                       .done = !open && !probe};
+            op->job->on_td(op->job->td_ctx, &info);
         }
         if ((!open && !probe) || size >= dim) break;
         int64_t ncorr = 0, nadd = 0;
@@ -158,7 +167,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     status = 0;
 done:
     free(basis), free(img), free(imgm), free(energy), free(coeff), free(vecs), free(resid), free(corr), free(q);
-    free(work), free(pending);
+    free(work), free(pending), free(delta);
     return status;
 }
 

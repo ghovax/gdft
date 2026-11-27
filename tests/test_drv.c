@@ -369,6 +369,17 @@ static void front_end_restarts(const char *dir) {
     remove(scratch);
     ASSERT_TRUE(run_input_text("# hf geom=allcheck\n\n", scratch, log, sizeof(log)) != 0);
     ASSERT_TRUE(strstr(log, "cannot read checkpoint") != NULL);
+    /* an energy of an unconverged SCF keeps its population analysis; excited states list their iterations */
+    snprintf(text, sizeof(text), "# hf/sto-3g scf=(maxcycle=1)\n\n%s", MOL);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_TRUE(strstr(log, "Convergence criterion not met") && strstr(log, "Population analysis"));
+    snprintf(text, sizeof(text), "#t hf/sto-3g\n\n%s", MOL);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_TRUE(strstr(log, "Initial guess orbital symmetries:") && !strstr(log, "NBasis="));
+    snprintf(text, sizeof(text), "# cis hf/sto-3g\n\n%s", MOL);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_TRUE(strstr(log, "Range of M.O.s used for correlation:     1     7\n NBasis=     7 NAE=     5"));
+    ASSERT_TRUE(strstr(log, "Iteration     1 Dimension") && strstr(log, "Convergence achieved on expansion vectors."));
     remove(chk), remove(other), remove(scratch);
 }
 
