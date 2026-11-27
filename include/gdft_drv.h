@@ -68,11 +68,21 @@ typedef struct {
     void (*opt_del)(void **opt);
 } gdft_cint;
 
+/* second derivatives through spin-polarized libxc objects: component c adds wt[c] times its vxc and fxc, which are
+ * xc_lda_vxc and xc_lda_fxc, or their gga forms where gga[c] is set */
+typedef struct {
+    int cnt;
+    const float *wt;
+    const int *gga;
+    void *const *handle, *const *vxc, *const *fxc;
+} gdft_xcfxc;
+
 typedef struct {
     int is_dft;
     int level; /* 0 = LDA, 1 = GGA */
     double hyb_x;
     gdft_xcfun xc;
+    gdft_xcfxc fxc; /* the same functional for the response of excited states; needed by is_dft jobs with them */
 } gdft_func;
 
 /* molecule tables a caller-supplied backend sees */
@@ -102,6 +112,9 @@ typedef struct {
 
 typedef void (*gdft_scf_hook)(void *ctx, int cycle, double energy, double diis_err);
 
+/* excited states of a closed-shell reference: singlets, triplets, or nstates of each */
+typedef enum { GDFT_SINGLET = 0, GDFT_TRIPLET, GDFT_BOTH } gdft_mult;
+
 typedef struct {
     const gdft_blas *bl;
     const gdft_cint *ci;
@@ -125,6 +138,8 @@ typedef struct {
     const gdft_ckpt *guess; /* SCF starting density of the same molecule and basis; null means atomic densities */
     gdft_ckpt *ck;          /* receives the wave function and optimizer state */
     const char *ck_path;    /* when set, ck is saved here after every SCF, gradient and optimization step */
+    int nstates;            /* excited states per multiplicity; 0 means GDFT_NSTATES */
+    gdft_mult mult;         /* spin of the excited states */
     gdft_scf_hook on_scf;   /* called once per SCF iteration */
     void *scf_ctx;
 } gdft_job;
@@ -144,7 +159,8 @@ enum {
     GDFT_ST_COUNT
 };
 
-#define GDFT_NROOT 5
+/* excited states computed when the job names no number */
+#define GDFT_NSTATES 3
 /* orbital pairs listed per excited state: those with |coefficient| above GDFT_EXC_CUT */
 #define GDFT_NCONT 50
 #define GDFT_EXC_CUT 0.1f
@@ -155,6 +171,17 @@ typedef struct {
     int32_t deexc;    /* 0 for X, 1 for Y */
     float coeff;
 } gdft_excont;
+
+/* one excited state; moments are zero for triplets */
+typedef struct {
+    double ha;              /* excitation energy */
+    int mult;               /* 1 or 3 */
+    float dip[3];           /* <0|r|n>, length gauge (atomic units) */
+    float vel[3];           /* <0|nabla|n>, velocity gauge */
+    float osc, oscv;        /* oscillator strength, length and velocity gauge */
+    int ncont;
+    gdft_excont cont[GDFT_NCONT];
+} gdft_state;
 
 /* gdft_opt_run thresholds on the largest and root mean square Cartesian force and displacement (atomic units) */
 #define GDFT_OPT_FMAX 4.5e-4f
@@ -172,15 +199,11 @@ typedef struct {
     double energy;
     double grad_max;
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
-    double ex_ha[GDFT_NROOT];
-    int n_ex;
-    int has_osc; /* transition moments and strengths below are filled (cint table has r) */
-    float ex_dip[GDFT_NROOT][3];  /* <0|r|n>, length gauge (atomic units) */
-    float ex_vel[GDFT_NROOT][3];  /* <0|nabla|n>, velocity gauge */
-    float ex_osc[GDFT_NROOT];     /* oscillator strength, length gauge */
-    float ex_oscv[GDFT_NROOT];    /* oscillator strength, velocity gauge */
-    int ex_ncont[GDFT_NROOT];
-    gdft_excont ex_cont[GDFT_NROOT][GDFT_NCONT];
+    gdft_state *states; /* optional caller buffer of state_cap excited states, ordered by energy */
+    int state_cap;
+    int n_ex;           /* states written */
+    int has_osc;        /* transition moments and strengths are filled (cint table has r) */
+    int td_unconv;      /* excited roots left above the residual limit */
     int iters;                 /* SCF iterations, summed over steps by gdft_opt_run */
     int scf_unconv;            /* SCF runs that stopped at the iteration limit, summed by gdft_opt_run */
     int steps, converged;      /* gdft_opt_run */

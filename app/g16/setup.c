@@ -27,8 +27,32 @@ struct g16_func {
     int64_t kinds[2];
     float wts[2];
     void *handles[2], *fns[2];
+    /* spin-polarized objects for the second derivatives of excited states */
+    int npol;
+    xc_func_type pol[2];
+    int gga[2];
+    float pol_wts[2];
+    void *pol_handles[2], *vxc[2], *fxc[2];
     gdft_func func;
 };
+
+static int open_response(g16_func *f, gjf_func id) {
+    const int lda = id == GJF_SVWN5, hybrid = id == GJF_B3LYP;
+    const int ids[2] = {lda ? XC_LDA_X : hybrid ? XC_HYB_GGA_XC_B3LYP : XC_GGA_X_PBE,
+                        lda ? XC_LDA_C_VWN : XC_GGA_C_PBE};
+    const int cnt = hybrid ? 1 : 2;
+    for (int i = 0; i < cnt; i++) {
+        if (xc_func_init(&f->pol[i], ids[i], XC_POLARIZED)) return -1;
+        f->npol = i + 1;
+        f->gga[i] = !lda;
+        f->pol_wts[i] = id == GJF_PBE0 && i == 0 ? 0.75f : 1.0f;
+        f->pol_handles[i] = &f->pol[i];
+        f->vxc[i] = lda ? (void *)xc_lda_vxc : (void *)xc_gga_vxc;
+        f->fxc[i] = lda ? (void *)xc_lda_fxc : (void *)xc_gga_fxc;
+    }
+    f->func.fxc = (gdft_xcfxc){cnt, f->pol_wts, f->gga, f->pol_handles, f->vxc, f->fxc};
+    return 0;
+}
 
 /* the same functional definitions the molecular benchmark validates */
 g16_func *g16_func_open(gjf_func id) {
@@ -62,12 +86,14 @@ g16_func *g16_func_open(gjf_func id) {
     }
     for (int i = 0; i < f->nxc; i++) f->handles[i] = &f->xc[i];
     f->func.xc = (gdft_xcfun){cnt, f->kinds, f->wts, f->handles, f->fns};
+    if (open_response(f, id)) return g16_func_close(f), NULL;
     return f;
 }
 
 void g16_func_close(g16_func *f) {
     if (!f) return;
     for (int i = 0; i < f->nxc; i++) xc_func_end(&f->xc[i]);
+    for (int i = 0; i < f->npol; i++) xc_func_end(&f->pol[i]);
     free(f);
 }
 
@@ -97,5 +123,6 @@ void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthre
         .basis = in->basis, .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
         .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .scf_err = in->tight ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
+        .nstates = in->nstates, .mult = (gdft_mult)in->spin,
     };
 }

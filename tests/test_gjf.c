@@ -36,6 +36,11 @@ static void route_options_parse(void) {
     ASSERT_EQ(job.work, GJF_TD);
     ASSERT_EQ(job.nstates, 4);
     ASSERT_TRUE(!strcmp(job.basis, "631gss"));
+    ASSERT_EQ(job.spin, 0);
+    ASSERT_EQ(parse_text("# b3lyp td=(50-50,nstates=12)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_TD && job.func == GJF_B3LYP && job.nstates == 12 && job.spin == 2);
+    ASSERT_EQ(parse_text("# pbepbe tda=triplets\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_TDA && job.spin == 1);
     ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.func, GJF_HF);
     ASSERT_TRUE(!strcmp(job.basis, "sto3g"));
@@ -107,8 +112,8 @@ static void unsupported_input_fails(void) {
         "# 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",             "#\n\nt\n\n0 2\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nHe 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(triplets)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# hf/6-31g**\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# b3lyp td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf/6-31g**\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
     };

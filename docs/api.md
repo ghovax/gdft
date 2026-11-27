@@ -62,7 +62,9 @@ gdft_trc_free();
 
 ## Excited states
 
-- `gdft_job_run` with `GDFT_TDA` or `GDFT_RPA` fills `ex_ha` and the leading orbital pairs `ex_cont` (normalized to `sum(X^2) - sum(Y^2) = 1/2`).
-- With `gdft_cint.r` set to `int1e_r_sph`, it also fills `ex_dip` (`<0|r|n>`), `ex_vel` (`<0|nabla|n>`), `ex_osc`, `ex_oscv` and sets `has_osc`.
+- `gdft_job_run` with `GDFT_TDA` or `GDFT_RPA` computes `job.nstates` roots (0 means 3) of `job.mult` (singlets, triplets, or that many of each) and writes up to `res.state_cap` of them, ordered by energy, into the caller buffer `res.states`; each `gdft_state` holds the energy, multiplicity and leading orbital pairs (normalized to `sum(X^2) - sum(Y^2) = 1/2`).
+- DFT functionals need `gdft_func.fxc`: spin-polarized libxc objects with their `vxc` and `fxc` entries.
+- `res.td_unconv` counts roots left above the residual limit.
+- With `gdft_cint.r` set to `int1e_r_sph`, each state also gets `dip` (`<0|r|n>`), `vel` (`<0|nabla|n>`), `osc`, `oscv`, and `has_osc` is set.
 - `gdft_exg_tmom` is the kernel behind the moments: `X + Y` amplitudes for the length gauge, `X - Y` for the velocity gauge.
 - A wave function that did not converge is reported in `res.scf_unconv`, and no gradient, excited state or further optimization step is derived from it.

@@ -23,7 +23,7 @@ static const struct {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, td, tda, cis, nstates, pure;
+    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, pure;
 } route_t;
 
 /* the value of "maxcycle=n" */
@@ -90,8 +90,12 @@ static int geom_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
 static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, route_t *r) {
     for (int i = 0; i < nopt; i++) {
         if (!strncasecmp(opt[i], "nstates=", 8)) {
-            if (!gjf_int(opt[i] + 8, &r->nstates) || r->nstates < 1 || r->nstates > 5)
-                return gjf_fail(rd, "%s: NStates must be between 1 and 5", key);
+            if (!gjf_int(opt[i] + 8, &r->nstates) || r->nstates < 1)
+                return gjf_fail(rd, "%s: NStates must be positive", key);
+        } else if (!strcasecmp(opt[i], "triplets") || !strcasecmp(opt[i], "triplet")) {
+            r->spin = 1;
+        } else if (!strcasecmp(opt[i], "50-50")) {
+            r->spin = 2;
         } else if (strncasecmp(opt[i], "root=", 5) && strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
@@ -206,9 +210,8 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
     job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : (r.tda || r.cis) ? GJF_TDA : r.td ? GJF_TD : GJF_SP;
     job->nstates = r.nstates ? r.nstates : 3;
+    job->spin = r.spin;
     if (!strcmp(job->basis, "631gss") && !r.pure)
         return gjf_fail(rd, "Cartesian (6D) d functions, the default of this basis set, are not available: add 5D");
-    if (exc && job->func != GJF_HF)
-        return gjf_fail(rd, "excited states need HF: the exchange-correlation kernel is not available");
     return 0;
 }

@@ -316,14 +316,16 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     gdft_cint ci = cint_table();
     func_setup_t fs;
     init_func(c->func, &fs);
-    const gdft_job job = {
+    gdft_job job = {
         .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
         .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
         .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
         .chk = getenv("GDFT_GRADCHK") ? &gdft_exact_ref : NULL, .nthreads = nthreads,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
-    gdft_res res = {.grad = grad};
+    gdft_state *states = calloc(5, sizeof(*states));
+    gdft_res res = {.grad = grad, .states = states, .state_cap = 5};
+    job.nstates = 5;
     const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_TD_TDA ? GDFT_TDA : c->work == WK_TD_RPA ? GDFT_RPA : GDFT_SP;
     const int status = c->work == WK_OPT
                            ? gdft_opt_run(&job, fin, getenv("GDFT_OPT_TRACE") ? print_trace : NULL, (void *)c->name, &res)
@@ -331,7 +333,8 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     out->elapsed_ms = (now_sec() - t0) * 1e3;
     out->energy = res.energy, out->grad_max = res.grad_max, out->natm = natm, out->iters = res.iters;
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;
-    for (int s = 0; s < res.n_ex; s++) out->ex_ev[s] = res.ex_ha[s] * 27.211386245988;
+    for (int s = 0; s < res.n_ex && s < 5; s++) out->ex_ev[s] = res.states[s].ha * 27.211386245988;
+    free(states);
     if (natm <= MAXATM)
         for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->xyz_ang[i] = fin[i] / BOHR_ANG;
     if (!job.ref && job.chk && c->work == WK_FORCE)

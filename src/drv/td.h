@@ -1,0 +1,33 @@
+/* Shared state of the excited-state drivers. */
+#pragma once
+#include "priv.h"
+
+/* spin-resolved first and second XC derivatives on the grid, array-major */
+typedef struct {
+    int64_t np;
+    float *h0, *rr, *rs, *ss; /* (3, np), (3, np), (6, np), (6, np) */
+} td_kern;
+
+/* the response operator of one closed-shell wave function; buffers hold cap vectors */
+typedef struct {
+    const gdft_wfn *w;
+    const gdft_job *job;
+    const gdft_mol *m;
+    const gdft_grid *grid;
+    int64_t n, o, v, np, nc, cap;
+    int nthreads;
+    float hyb;
+    float *occ, *virt, *gaps;
+    td_kern kern;
+    float *rho, *ground; /* (2, np), (2, 3, np) */
+    float *map[2];       /* singlet and triplet kernel maps (np, nc, nc) */
+    float *left, *right, *xcout, *tmp, *mo;
+    double *sym, *coul, *ex;
+} td_op;
+
+int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, td_kern *k);
+void td_kern_free(td_kern *k);
+int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+               int64_t cap);
+void td_op_free(td_op *op);
+int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired, float *sum, float *diff);
