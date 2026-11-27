@@ -734,6 +734,36 @@ int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads,
 }
 
 /* Accumulate (+=) density-fitted Coulomb three-center (naux, n, n) and metric (naux, naux) weights. */
+/* Coulomb weights of an excited gradient from the fit coefficients of the ground density (c_g), the difference
+ * density (c_d) and the symmetric transition density (c_t, null for triplets); both outputs accumulate */
+void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const float *c_g, const float *c_d, const float *c_t,
+                   const float *dens, const float *diff, const float *sym_trans, float *three_ctr, float *metric) {
+    GDFT_SPAN_FN("excited");
+    const int64_t n2 = n * n;
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN_WORK("excited");
+#pragma omp for schedule(static) nowait
+        for (int64_t p = 0; p < naux; p++) {
+            const float gp = c_g[p], dp = c_d[p];
+            const float tp = c_t ? c_t[p] : 0.0F;
+            float *restrict m_row = metric + p * naux;
+            for (int64_t q = 0; q < naux; q++) {
+                float mv = gp * c_d[q] + dp * c_g[q];
+                if (c_t) mv += tp * c_t[q];
+                m_row[q] += mv;
+            }
+            float *restrict tc_p = three_ctr + p * n2;
+#pragma omp simd
+            for (int64_t k = 0; k < n2; k++) {
+                float tv = gp * diff[k] + dp * dens[k];
+                if (c_t) tv += tp * sym_trans[k];
+                tc_p[k] += tv;
+            }
+        }
+}
+}
+
 int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
                                          const float *facs, const float *inv_root,
                                          const float *dens, const float *diff, const float *sym_trans,
@@ -762,29 +792,7 @@ int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, 
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, 1, nfit, 1.0F, inv_root, nfit, tmp, 1, 0.0F, c_t, 1);
     }
 
-#pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("excited");
-#pragma omp for schedule(static) nowait
-        for (int64_t p = 0; p < naux; p++) {
-            const float gp = c_g[p], dp = c_d[p];
-            const float tp = c_t ? c_t[p] : 0.0F;
-            float *restrict m_row = metric + p * naux;
-            for (int64_t q = 0; q < naux; q++) {
-                float mv = gp * c_d[q] + dp * c_g[q];
-                if (c_t) mv += tp * c_t[q];
-                m_row[q] += mv;
-            }
-            float *restrict tc_p = three_ctr + p * n2;
-#pragma omp simd
-            for (int64_t k = 0; k < n2; k++) {
-                float tv = gp * diff[k] + dp * dens[k];
-                if (sym_trans) tv += tp * sym_trans[k];
-                tc_p[k] += tv;
-            }
-        }
-}
-
+    gdft_exg_jwts(naux, n, nthreads, c_g, c_d, c_t, dens, diff, sym_trans, three_ctr, metric);
     gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
     return 0;
@@ -868,7 +876,8 @@ static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int6
     gdft_arena_free(mark);
 }
 
-/* Accumulate (+=) density-fitted exact-exchange weights for one spin channel. */
+/* Accumulate (+=) density-fitted exact-exchange weights for one spin channel. The like-amplitude terms contract the
+ * occupied-occupied block against the block of the back-transformed amplitudes, (ij|ab) X_ia X_jb. */
 int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v,
                                           int nthreads, float xfrac,
                                           const float *facs, const float *inv_root,
@@ -934,14 +943,14 @@ int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, i
         if (blas->set_threads) blas->set_threads(nthreads);
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, o, v, 1.0F, virt, v, exc, v, 0.0F, exc_virt, o);
         exg_dfk_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
-                                    occ, o, exc_virt, o, occ, o, exc_virt, o,
+                                    occ, o, occ, o, exc_virt, o, exc_virt, o,
                                     -xfrac, three_ctr, metric);
         if (has_deexc) {
             float *deexc_virt = gdft_take((size_t)no * sizeof(float));
             if (blas->set_threads) blas->set_threads(nthreads);
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, o, v, 1.0F, virt, v, deexc, v, 0.0F, deexc_virt, o);
             exg_dfk_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
-                                        occ, o, deexc_virt, o, occ, o, deexc_virt, o,
+                                        occ, o, occ, o, deexc_virt, o, deexc_virt, o,
                                         -xfrac, three_ctr, metric);
             exg_dfk_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
                                         exc_virt, o, occ, o, occ, o, deexc_virt, o,
