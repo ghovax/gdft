@@ -19,6 +19,8 @@ static const double REF_TOL = 1e-4;
 static gjf_job in;
 
 /* stretched and bent water, far enough from the minimum for several optimization steps */
+static char ERR[256];
+
 static void load_water_input(const char *route, int distorted) {
     static const double NEAR[9] = {0, 0, 0.1173, 0, 0.7572, -0.4692, 0, -0.7572, -0.4692};
     static const double FAR[9] = {0, 0, 0.20, 0, 0.95, -0.50, 0.10, -0.70, -0.60};
@@ -34,7 +36,7 @@ static void load_water_input(const char *route, int distorted) {
 static void scf_limit_stops(const g16_func *f) {
     load_water_input("# b3lyp/def2svp scf=maxcycle=3", 0);
     gdft_job job;
-    g16_job_init(&job, &in, f, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
     gdft_res res = {0};
     ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
     ASSERT_EQ(res.iters, 3);
@@ -56,7 +58,7 @@ static void count_scf_cycles(void *ctx, int cycle, double energy, double err) {
 static void guess_read_converges(const g16_func *f, const char *path) {
     load_water_input("# b3lyp/def2svp", 0);
     gdft_job job;
-    g16_job_init(&job, &in, f, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
     gdft_ckpt ck = {0}, back = {0};
     cycles_t seen = {0};
     job.ck = &ck, job.ck_path = path, job.on_scf = count_scf_cycles, job.scf_ctx = &seen;
@@ -83,7 +85,7 @@ static void guess_read_converges(const g16_func *f, const char *path) {
 static void restart_matches_optimization(const g16_func *f, const char *path) {
     load_water_input("# opt b3lyp/def2svp", 1);
     gdft_job job;
-    g16_job_init(&job, &in, f, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
     double full[9], part[9], rest[9];
     gdft_res whole = {0};
     ASSERT_EQ(gdft_opt_run(&job, full, NULL, NULL, &whole), 0);
@@ -127,7 +129,7 @@ static void exc_states_carry_strengths(void) {
     if (!hf) return;
     load_water_input("# td hf/def2svp", 0);
     gdft_job job;
-    g16_job_init(&job, &in, hf, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 2, ERR, sizeof(ERR)), 0);
     static const double TDA_F[3] = {0.0228, 0.0, 0.1040}, RPA_F[3] = {0.0236, 0.0, 0.0979};
     for (int rpa = 0; rpa < 2; rpa++) {
         gdft_state states[3];
@@ -163,7 +165,7 @@ static void exc_states_carry_strengths(void) {
 static void functional_roots_cover_spins(const g16_func *f) {
     load_water_input("# b3lyp/def2svp td=(50-50,nstates=3)", 0);
     gdft_job job;
-    g16_job_init(&job, &in, f, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
     static const double EV[6] = {6.9285, 7.6062, 8.9270, 9.0366, 9.5256, 9.8779};
     static const int MULT[6] = {3, 1, 3, 3, 1, 1};
     gdft_state states[6];
@@ -189,7 +191,7 @@ static void functional_roots_cover_spins(const g16_func *f) {
 static void root_grad_matches_differences(const g16_func *f) {
     load_water_input("# b3lyp/def2svp", 1);
     gdft_job job;
-    g16_job_init(&job, &in, f, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
     job.scf_err = 2e-5;
     double xyz[9], ground[9], root[9];
     memcpy(xyz, job.xyz, sizeof(xyz));
@@ -225,7 +227,7 @@ static void exc_state_optimizes(void) {
     if (!hf) return;
     load_water_input("# opt hf/sto-3g td", 0);
     gdft_job job;
-    g16_job_init(&job, &in, hf, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 2, ERR, sizeof(ERR)), 0);
     ASSERT_EQ(job.root, 1);
     double grad[9], xyz[9];
     gdft_state st[3];
@@ -263,7 +265,7 @@ static void trace_covers_modules(const g16_func *f, const char *path) {
 #ifndef GDFT_NO_TRACE
     load_water_input("# b3lyp/def2svp", 0);
     gdft_job job;
-    g16_job_init(&job, &in, f, 4);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 4, ERR, sizeof(ERR)), 0);
     gdft_ckpt ck = {0};
     job.ck = &ck, job.ck_path = path;
     ASSERT_EQ(gdft_trc_start(0, 0), 0);
@@ -369,6 +371,9 @@ static void front_end_restarts(const char *dir) {
     remove(scratch);
     ASSERT_TRUE(run_input_text("# hf geom=allcheck\n\n", scratch, log, sizeof(log)) != 0);
     ASSERT_TRUE(strstr(log, "cannot read checkpoint") != NULL);
+    snprintf(text, sizeof(text), "# hf/def2svp\n\nt\n\n0 1\nKr 0 0 0\nXe 0 0 3\n\n");
+    ASSERT_TRUE(run_input_text(text, scratch, log, sizeof(log)) != 0);
+    ASSERT_TRUE(strstr(log, "Atomic number out of range for def2SVP basis set."));
     /* an energy of an unconverged SCF keeps its population analysis; excited states list their iterations */
     snprintf(text, sizeof(text), "# hf/sto-3g scf=(maxcycle=1)\n\n%s", MOL);
     ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
@@ -387,7 +392,7 @@ static void front_end_restarts(const char *dir) {
 static void std_frame_matches_gaussian(const g16_func *f) {
     load_water_input("# b3lyp/def2svp", 1);
     gdft_job job;
-    g16_job_init(&job, &in, f, 1);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 1, ERR, sizeof(ERR)), 0);
     /* water in the xy plane, oxygen away from the origin along x */
     static const float XYZ[9] = {1.0f, 2.0f, 0.5f, -0.10823f, 3.43090f, 0.5f, -0.10823f, 0.56910f, 0.5f};
     static const int Z[3] = {8, 1, 1};
@@ -404,6 +409,25 @@ static void std_frame_matches_gaussian(const g16_func *f) {
         ASSERT_NEAR(std[0], 0.0f, 1e-4f);
         ASSERT_TRUE(a ? std[2] < 0.0f : std[2] > 0.0f);
     }
+}
+
+/* an atom with f functions and a filled d shell: both the integrals and the exchange-correlation grid */
+static void heavy_atoms_match_reference(const g16_func *f) {
+    /* PySCF with the same fitting basis; its B3LYP on grid level 5 */
+    static const float REF[2] = {-1777.561391f, -1779.185437f}, TOL[2] = {3e-4f, 2e-3f};
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    const char *cur = "# hf/def2svp\n\nzn\n\n0 1\nZn 0 0 0\n\n";
+    ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+    for (int dft = 0; dft < 2; dft++) {
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, dft ? f : hf, 2, ERR, sizeof(ERR)), 0);
+        gdft_res res = {0};
+        ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+        printf("Zn %s: %.6f\n", dft ? "B3LYP" : "HF", res.energy);
+        ASSERT_NEAR((float)res.energy, REF[dft], TOL[dft]);
+    }
+    g16_func_close(hf);
 }
 
 /* the built-in second derivatives against libxc over densities, polarizations and reduced gradients */
@@ -486,7 +510,7 @@ static void keep_first_coords(void *ctx, const gdft_opt_step *s) {
 static void opt_coords_match_geometry(const g16_func *f) {
     load_water_input("# opt b3lyp/def2svp", 1);
     gdft_job job;
-    g16_job_init(&job, &in, f, 2);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
     job.opt_maxit = 1;
     gdft_coord crd[3];
     float q[3] = {0.0f, 0.0f, 0.0f}, seen[3] = {0.0f, 0.0f, 0.0f};
@@ -511,6 +535,7 @@ int main(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
     if (!f) return EXIT_FAILURE;
     std_frame_matches_gaussian(f);
+    heavy_atoms_match_reference(f);
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);

@@ -48,8 +48,7 @@ int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
         for (z = 0; strcasecmp(head, g16_symbol(z));)
             if (!*gdft_pg_symbol(++z)) return gjf_fail(rd, "unknown element: %s", tok);
     }
-    if (z != 0 && z != 1 && z != 6 && z != 7 && z != 8)
-        return gjf_fail(rd, "no basis set for %s: only H, C, N and O are available", tok);
+    if (z != 0 && !*gdft_pg_symbol(z)) return gjf_fail(rd, "unknown element: %s", tok);
     return z;
 }
 

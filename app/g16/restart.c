@@ -24,8 +24,7 @@ static int take_mol(gjf_job *in, const gdft_ckpt *src, char *err, size_t cap) {
     const double *xyz = in->opt_restart ? src->opt.at : src->xyz;
     for (int a = 0; a < in->natm; a++) {
         const int z = src->z[a];
-        if (z != 1 && z != 6 && z != 7 && z != 8)
-            return snprintf(err, cap, "the checkpoint holds an element without a basis set"), -1;
+        if (!*gdft_pg_symbol(z)) return snprintf(err, cap, "the checkpoint holds an unknown element"), -1;
         in->z[a] = z;
     }
     memcpy(in->xyz, xyz, (size_t)(3 * in->natm) * sizeof(double));
