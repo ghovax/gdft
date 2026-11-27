@@ -38,7 +38,12 @@ typedef struct {
     const g16_frame *frame;
     const gdft_blas *bl;
     const gdft_prop *prop; /* of the geometry just computed */
+    const gdft_job *job;
+    const char *exe;   /* of this binary, which the link lines of #P name */
     double nn;
+    int link;          /* link entered last, 0 for none */
+    double wall, cpu;  /* when it was entered */
+    int nadapt, adapted[8]; /* spherical functions of every irrep */
     int nstep;  /* optimization steps printed */
     int ncycle; /* SCF cycles held back until the section that precedes them is printed */
     double energy[G16_MAXCYC], err[G16_MAXCYC];
@@ -46,14 +51,23 @@ typedef struct {
 
 /* the opening lines of a log; ipath and opath are null for the standard streams */
 void g16_print_banner(FILE *out, const char *exe, const char *ipath, const char *opath, const char *scratch);
-void g16_print_header(FILE *out, const gjf_job *in);
+/* with #P, closes the link entered last and enters next; 0 only closes */
+void g16_link(g16_trace *t, int next);
+/* Link 0 lines, route, title and molecule specification, before the geometry is reoriented */
+void g16_print_header(g16_trace *t);
 /* geometry, basis and electron count */
-void g16_print_system(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job);
+void g16_print_system(g16_trace *t, const gdft_job *job);
+/* Hill-order formula such as C2H6O; ones writes single counts too */
+void g16_formula(const gjf_job *in, int ones, char *buf, size_t cap);
 /* both orientations, symmetry and rotational constants of coordinates xyz in the computing frame */
 void g16_print_geom(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_blas *bl, const double *xyz);
 void g16_print_forces(FILE *out, const gjf_job *in, const g16_frame *f, const double *grad);
-/* held cycles, then "SCF Done" */
-void g16_print_scf(g16_trace *t, double energy, int iters, int unconv);
+/* the orthogonalization and guess lines, held cycles, then "SCF Done" and its summary */
+void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res);
+/* label and a Fortran D value with twelve decimals */
+void g16_print_dexp(FILE *out, const char *label, double val);
+/* the occupied and virtual irreps irr of p */
+void g16_print_irreps(FILE *out, const gdft_prop *p, const int *irr);
 /* spherical functions of the job's basis */
 int g16_nbas(const gjf_job *in, const gdft_job *job);
 /* the occupied and virtual irreps; nothing for a non-abelian group */
@@ -83,5 +97,9 @@ int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t
 /* the unnamed checkpoint of this run, in GAUSS_SCRDIR or the working directory */
 void g16_scratch_path(char *out, size_t cap);
 
-/* run.c: one step; scratch names the checkpoint used when the step has no %chk */
-int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads);
+/* archive.c: the archive entry and quotation of a finished step; xyz is the last geometry in the computing frame.
+ * 0 or -1 */
+int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz);
+
+/* run.c: one step; scratch names the checkpoint used when the step has no %chk, exe this binary */
+int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads);

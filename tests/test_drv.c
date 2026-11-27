@@ -310,7 +310,7 @@ static int run_input_text(const char *text, const char *scratch, char *log, size
     char err[512];
     int status = 0, got;
     while (!status && (got = gjf_next(&cur, &in, err, sizeof(err))) != 0)
-        status = got < 0 ? -1 : g16_run(out, &in, scratch, 2);
+        status = got < 0 ? -1 : g16_run(out, &in, scratch, "/opt/gdft/g16", 2);
     rewind(out);
     const size_t n = fread(log, 1, cap - 1, out);
     log[n] = '\0';
@@ -335,12 +335,17 @@ static void front_end_restarts(const char *dir) {
     ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
     ASSERT_NEAR(last_scf_energy(log), HF_WATER, ENERGY_TOL);
     ASSERT_TRUE(strstr(log, "Cycle   1") && strstr(log, "DIIS: error=") && strstr(log, "Input orientation"));
+    ASSERT_TRUE(strstr(log, "(Enter /opt/gdft/l101.exe)") && strstr(log, "Leave Link  601"));
+    ASSERT_TRUE(strstr(log, " Symbolic Z-matrix:\n Charge =  0 Multiplicity = 1\n O "));
+    ASSERT_TRUE(strstr(log, " NBasis=    24 RedAO= T") && strstr(log, "Initial guess orbital symmetries:"));
+    ASSERT_TRUE(strstr(log, "NFock=") && strstr(log, " 1\\1\\GINC-") && strstr(log, "\\@"));
     ASSERT_EQ(access(chk, F_OK), 0);
 
     snprintf(text, sizeof(text), "%%oldchk=%s\n%%chk=%s\n#t hf/def2svp geom=allcheck guess=read force\n\n", chk, other);
     ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
     ASSERT_NEAR(last_scf_energy(log), HF_WATER, ENERGY_TOL);
     ASSERT_TRUE(!strstr(log, "Input orientation") && !strstr(log, "Cycle") && strstr(log, "Forces"));
+    ASSERT_TRUE(!strstr(log, "Leave Link") && !strstr(log, "Symbolic Z-matrix") && strstr(log, "\\Force\\"));
     ASSERT_EQ(access(other, F_OK), 0);
 
     snprintf(text, sizeof(text), "%%chk=%s\n# b3lyp/def2svp geom=check\n\nnew title\n\n0 1\n\n", chk);

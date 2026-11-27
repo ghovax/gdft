@@ -6,10 +6,10 @@
 #define DEBYE 2.541746473f
 #define BOHR_PER_ANG 1.8897261246f
 
-static void print_irr(FILE *out, const gdft_prop *p, int first, int cnt, const char *label) {
+static void print_irr(FILE *out, const gdft_prop *p, const int *irr, int cnt, const char *label) {
     for (int i = 0; i < cnt; i++) {
         if (i % 10 == 0) fprintf(out, "%s       %-10s", i ? "\n" : "", i ? "" : label);
-        const int r = p->irr[first + i];
+        const int r = irr[i];
         char name[8];
         snprintf(name, sizeof(name), "(%s)", r >= 0 ? p->irr_name[r] : "?A");
         fprintf(out, "%s%s", i % 10 ? " " : "", name);
@@ -87,7 +87,7 @@ static void print_moms(FILE *out, const gjf_job *in, const gdft_prop *p) {
 }
 
 /* Fortran D format with twelve decimals, as in 9.189533762935D+00 */
-static void print_dexp(FILE *out, const char *label, double val) {
+void g16_print_dexp(FILE *out, const char *label, double val) {
     char buf[40];
     snprintf(buf, sizeof(buf), "%19.12E", val);
     char *e = strchr(buf, 'E');
@@ -98,8 +98,12 @@ static void print_dexp(FILE *out, const char *label, double val) {
 void g16_print_orbsym(FILE *out, const gdft_prop *p) {
     if (!p->nirr) return;
     fprintf(out, " Orbital symmetries:\n");
-    print_irr(out, p, 0, p->nocc, "Occupied");
-    print_irr(out, p, p->nocc, p->nmo - p->nocc, "Virtual");
+    g16_print_irreps(out, p, p->irr);
+}
+
+void g16_print_irreps(FILE *out, const gdft_prop *p, const int *irr) {
+    print_irr(out, p, irr, p->nocc, "Occupied");
+    print_irr(out, p, irr + p->nocc, p->nmo - p->nocc, "Virtual");
 }
 
 void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn) {
@@ -126,13 +130,13 @@ void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn) 
     print_chg(out, in, p);
     print_moms(out, in, p);
     if (in->level == GJF_TERSE) return;
-    print_dexp(out, " N-N=", nn);
-    print_dexp(out, " E-N=", p->en);
-    print_dexp(out, "  KE=", p->ke);
+    g16_print_dexp(out, " N-N=", nn);
+    g16_print_dexp(out, " E-N=", p->en);
+    g16_print_dexp(out, "  KE=", p->ke);
     fprintf(out, "\n");
     for (int r = 0; r < p->nirr; r++) {
         fprintf(out, " Symmetry %-4s", p->irr_name[r]);
-        print_dexp(out, " KE=", p->sym_ke[r]);
+        g16_print_dexp(out, " KE=", p->sym_ke[r]);
         fprintf(out, "\n");
     }
 }

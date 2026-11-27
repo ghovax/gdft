@@ -16,7 +16,7 @@ int main(void) {
         -0.1, -0.2,  0.4
     };
     double X[9] = {0};
-    int64_t m = gdft_scf_orth_d(&bl, 3, S, 1e-8, X);
+    int64_t m = gdft_scf_orth_d(&bl, 3, S, 1e-8, X, NULL);
     ASSERT_EQ(m, 3);
 
     /* Verify X^T S X == I */

@@ -29,6 +29,9 @@ typedef struct {
     int nosymm;
     int scf_maxit, opt_maxit; /* 0 when the route sets none */
     int charge, mult, natm;
+    int zmatrix;     /* the molecule is a Z-matrix */
+    const char *mol; /* its lines in the input text, which outlives the job; null when read from a checkpoint */
+    size_t mol_len;
     int z[GJF_MAXATM];
     double xyz[3 * GJF_MAXATM]; /* bohr */
 } gjf_job;

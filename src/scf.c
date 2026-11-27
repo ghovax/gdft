@@ -236,7 +236,8 @@ int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const float *ovlp, flo
     return m;
 }
 
-int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, double tol, double *out) {
+int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, double tol, double *out,
+                        double *edge) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -251,6 +252,8 @@ int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, do
     for (int64_t k = 0; k < n; k++) {
         if (w[k] > tol) m++;
     }
+    /* the eigenvalues ascend */
+    if (edge) edge[0] = m ? w[n - m] : 0.0, edge[1] = m < n ? w[n - m - 1] : -1.0;
     int64_t col = 0;
     for (int64_t k = 0; k < n; k++) {
         if (!(w[k] > tol)) continue;
