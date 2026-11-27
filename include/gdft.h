@@ -4037,6 +4037,61 @@ void gdft_xc_rvec(const float * first, const float * rr, const float * rs, const
  */
 float gdft_xc_vv10(const float * x, const float * density, const float * omega, const float * kappa, int64_t n, int nthreads);
 
+/**
+ * @brief Compute single-precision row-major general matrix multiplication inside `libgdft`.
+ *
+ * Evaluates @f$ C \leftarrow \alpha\,\mathrm{op}(A)\,\mathrm{op}(B) + \beta C @f$ in
+ * single precision using SIMD-vectorized loops compiled with native target flags.
+ *
+ * @param[in] ta Transpose flag for @p a (`0` for @f$ A @f$, nonzero for @f$ A^T @f$).
+ * @param[in] tb Transpose flag for @p b (`0` for @f$ B @f$, nonzero for @f$ B^T @f$).
+ * @param[in] m Number of rows of @p c and @f$ \mathrm{op}(A) @f$.
+ * @param[in] n Number of columns of @p c and @f$ \mathrm{op}(B) @f$.
+ * @param[in] k Shared inner contraction dimension.
+ * @param[in] alpha Scalar multiplier on @f$ \mathrm{op}(A)\,\mathrm{op}(B) @f$.
+ * @param[in] a Input matrix `a` in row-major order.
+ * @param[in] lda Leading dimension (row stride) of @p a.
+ * @param[in] b Input matrix `b` in row-major order.
+ * @param[in] ldb Leading dimension (row stride) of @p b.
+ * @param[in] beta Scalar multiplier on existing entries of @p c.
+ * @param[in,out] c Output matrix `c` of shape `(m, n)` with row stride @p ldc.
+ * @param[in] ldc Leading dimension (row stride) of @p c.
+ */
+void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
+                const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc);
+
+/**
+ * @brief Accumulate two-electron ERI nuclear gradient forces into @p grad.
+ *
+ * Computes the integral-derivative Coulomb and exact-exchange contribution
+ * @f$ \nabla_{R_A} E_{2e} = -2 \sum_{\mu\nu\lambda\sigma} \bigl(\tfrac{1}{2} D_{\mu\nu} D_{\lambda\sigma}
+ * - \tfrac{c_x}{4} D_{\mu\lambda} D_{\nu\sigma}\bigr) (\nabla_{\mu} \mu \nu | \lambda \sigma) @f$
+ * in parallel with Schwarz and shell-pair density screening.
+ *
+ * @param[in] fn Opaque pointer to `libcint` gradient kernel (`int2e_ip1_sph`).
+ * @param[in] opt Opaque `CINTOpt` handle from `int2e_ip1_optimizer`, or `0`.
+ * @param[in] wsize Required `libcint` scratch length in `double` words from `gdft_query_work`.
+ * @param[in] dens Symmetrized AO density matrix @f$ D @f$ of shape `(n, n)`.
+ * @param[in] hyb_x Exact Hartree-Fock exchange mixing fraction @f$ c_x @f$ (`0.0` for pure DFT).
+ * @param[in] n Number of AO basis functions.
+ * @param[in] offs Shell-to-AO offset array of length `nbas + 1`.
+ * @param[in] sh_atm Shell-to-atom index map of length `nshell`.
+ * @param[in] schwarz Symmetric Schwarz upper-bound matrix of shape `(nshell, nshell)`.
+ * @param[in] nshell Number of AO shells.
+ * @param[in] tol Schwarz-density screening threshold.
+ * @param[in] atm `libcint` atom table (`natm * 6` ints).
+ * @param[in] natm Number of atoms.
+ * @param[in] bas `libcint` basis shell table (`nbas * 8` ints).
+ * @param[in] nbas Total number of shells in @p bas.
+ * @param[in] env `libcint` environment buffer of `double` parameters.
+ * @param[in,out] grad Accumulated nuclear gradient array of shape `(natm, 3)` in Hartree/bohr.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ */
+void gdft_2e_grad(int64_t fn, int64_t opt, int64_t wsize, const double *dens, double hyb_x, int64_t n,
+                  const int64_t *offs, const int64_t *sh_atm, const double *schwarz, int64_t nshell, double tol,
+                  const int *atm, int64_t natm, const int *bas, int64_t nbas, const double *env,
+                  double *grad, int64_t nthreads);
+
 #ifdef __cplusplus
 }
 #endif
