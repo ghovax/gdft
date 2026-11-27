@@ -79,7 +79,10 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     }
 
     gdft_job job;
-    g16_job_init(&job, in, func, nthreads);
+    if (g16_job_init(&job, in, func, nthreads, err, sizeof(err))) {
+        fprintf(out, " %s\n", err);
+        goto done;
+    }
     g16_frame frame;
     /* the job reads in->xyz, so orienting it here orients the whole calculation */
     if (g16_frame_set(&frame, in, job.bl)) goto done;

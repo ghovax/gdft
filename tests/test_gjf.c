@@ -115,7 +115,7 @@ static void unsupported_input_fails(void) {
         "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# uhf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",             "#\n\nt\n\n0 2\nH 0 0 0\n",
-        "#\n\nt\n\n0 1\nHe 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
+        "#\n\nt\n\n0 1\nQq 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf/6-31g**\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",

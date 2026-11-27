@@ -1,13 +1,13 @@
 /* libcint, libxc, BLAS and basis tables of a molecular job. */
 #include "g16.h"
 #include "test_blas.h"
-#include "basis_data.h"
-#include "aux_data.h"
+#include "gdft/gdft_gbs.h"
 #include "cint.h"
 #include "cint_funcs.h"
 #include "xc.h"
 #include "xc_funcs.h"
 #include <stdlib.h>
+#include <string.h>
 
 extern CINTIntegralFunction int2e_ip1_sph, int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph;
 extern void int2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
@@ -108,7 +108,55 @@ const char *g16_method(gjf_func id) {
     return NAMES[id];
 }
 
-void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthreads) {
+/* a shipped basis set, every element of its file read once per process */
+enum { SET_MAXZ = 55 };
+typedef struct {
+    const char *key, *file;
+    int nelem;
+    gdft_elem elems[SET_MAXZ];
+} libset;
+
+static libset SETS[] = {
+    {"sto3g", "sto-3g.gbs"}, {"def2svp", "def2svp.gbs"}, {"631gss", "6-31gss.gbs"}, {"jkfit", "def2-universal-jkfit.gbs"}};
+
+static char *file_text(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    const long size = fseek(fp, 0, SEEK_END) ? -1 : ftell(fp);
+    char *text = size >= 0 && !fseek(fp, 0, SEEK_SET) ? calloc((size_t)size + 1, 1) : NULL;
+    if (text && fread(text, 1, (size_t)size, fp) != (size_t)size) free(text), text = NULL;
+    fclose(fp);
+    return text;
+}
+
+/* the set named key, or null with its path in err when the file cannot be read */
+static const libset *load_set(const char *key, char *err, size_t cap) {
+    libset *set = SETS;
+    while (set < SETS + sizeof(SETS) / sizeof(SETS[0]) && strcmp(set->key, key)) set++;
+    if (set == SETS + sizeof(SETS) / sizeof(SETS[0])) return snprintf(err, cap, "unknown basis set %s", key), NULL;
+    if (set->nelem) return set;
+    char path[G16_PATH];
+    snprintf(path, sizeof(path), "%s/%s", G16_BASIS_DIR, set->file);
+    char *text = file_text(path);
+    if (!text) return snprintf(err, cap, "cannot read the basis set file %s", path), NULL;
+    const char *cur = text;
+    gdft_gbs_block blk;
+    int got;
+    /* the shells stay allocated for the life of the process */
+    while ((got = gdft_gbs_next(&cur, &blk, err, cap)) == 1 && set->nelem < SET_MAXZ)
+        set->elems[set->nelem++] = (gdft_elem){blk.ctr[0], set->key, blk.nshell, blk.shs};
+    free(text);
+    if (got) return set->nelem = 0, NULL;
+    return set;
+}
+
+static int holds_elem(const gdft_elem *elems, int nelem, int z) {
+    for (int e = 0; e < nelem; e++)
+        if (elems[e].z == z) return 1;
+    return 0;
+}
+
+int g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
     static gdft_blas bl;
     static gdft_cint ci;
     bl = test_blas();
@@ -126,13 +174,19 @@ void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthre
         .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
         .opt_del = (void (*)(void **))CINTdel_optimizer,
     };
+    const libset *orb = load_set(in->basis, err, cap), *fit = orb ? load_set("jkfit", err, cap) : NULL;
+    if (!orb || !fit) return -1;
+    for (int a = 0; a < in->natm; a++)
+        if (!holds_elem(orb->elems, orb->nelem, in->z[a]) || !holds_elem(fit->elems, fit->nelem, in->z[a]))
+            return snprintf(err, cap, "Atomic number out of range for %s basis set.", in->label), -1;
     *job = (gdft_job){
         .bl = &bl, .ci = &ci, .func = &f->func, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
-        .basis = in->basis, .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
-        .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .scf_err = in->tight ? SCF_TIGHT_ERR : 0.0,
+        .basis = in->basis, .elems = orb->elems, .nelem = orb->nelem, .aux = fit->elems, .naux = fit->nelem,
+        .scf_err = in->tight ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin,
         .root = in->work == GJF_FORCE || in->work == GJF_OPT ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm,
     };
+    return 0;
 }
