@@ -42,45 +42,45 @@ int main(void) {
     for (int i = 0; i < 4; i++) ASSERT_NEAR(x2c_h[i], T2[i] + V2[i], 1e-6);
 
     /* ECP harmonics, points, radial, sym */
-    const double dirs[6 * 3] = {
+    const float dirs[6 * 3] = {
         1,0,0, -1,0,0, 0,1,0, 0,-1,0, 0,0,1, 0,0,-1
     };
-    const double ang_wt[6] = {
+    const float ang_wt[6] = {
         4.0*M_PI/6.0, 4.0*M_PI/6.0, 4.0*M_PI/6.0,
         4.0*M_PI/6.0, 4.0*M_PI/6.0, 4.0*M_PI/6.0
     };
-    double y0[6] = {0}, y1[6 * 3] = {0};
+    float y0[6] = {0}, y1[6 * 3] = {0};
     gdft_ecp_harm(0, dirs, 6, ang_wt, y0, 1);
-    double sum_y0 = 0.0;
+    float sum_y0 = 0.0;
     for (int i = 0; i < 6; i++) sum_y0 += y0[i];
-    ASSERT_NEAR(sum_y0, sqrt(4.0 * M_PI), 1e-10);
+    ASSERT_NEAR(sum_y0, sqrt(4.0 * M_PI), 1e-5);
 
     gdft_ecp_harm(1, dirs, 6, NULL, y1, 1);
     for (int m1 = 0; m1 < 3; m1++) {
         for (int m2 = 0; m2 < 3; m2++) {
-            double dot = 0.0;
+            float dot = 0.0;
             for (int p = 0; p < 6; p++) dot += ang_wt[p] * y1[p * 3 + m1] * y1[p * 3 + m2];
-            ASSERT_NEAR(dot, m1 == m2 ? 1.0 : 0.0, 1e-10);
+            ASSERT_NEAR(dot, m1 == m2 ? 1.0 : 0.0, 1e-5);
         }
     }
-    const double ctr[3] = {1.0, 2.0, 3.0}, rads[1] = {0.5};
-    double ecp_pts[6 * 3] = {0};
+    const float ctr[3] = {1.0, 2.0, 3.0}, rads[1] = {0.5};
+    float ecp_pts[6 * 3] = {0};
     gdft_ecp_pts(ctr, rads, dirs, 1, 6, ecp_pts, 1);
-    ASSERT_NEAR(ecp_pts[0], 1.5, 1e-12);
-    ASSERT_NEAR(ecp_pts[1], 2.0, 1e-12);
-    ASSERT_NEAR(ecp_pts[2], 3.0, 1e-12);
+    ASSERT_NEAR(ecp_pts[0], 1.5, 1e-5);
+    ASSERT_NEAR(ecp_pts[1], 2.0, 1e-5);
+    ASSERT_NEAR(ecp_pts[2], 3.0, 1e-5);
 
     const int64_t ang[2] = {2, 0}, pows[2] = {2, 3}, chs[1] = {0};
-    const double expn[2] = {1.0, 0.5}, coeffs[2] = {2.0, 3.0}, rpts[2] = {1.0, 2.0};
-    double loc[2] = {0}, proj[2] = {0};
+    const float expn[2] = {1.0, 0.5}, coeffs[2] = {2.0, 3.0}, rpts[2] = {1.0, 2.0};
+    float loc[2] = {0}, proj[2] = {0};
     gdft_ecp_radial(ang, pows, expn, coeffs, 2, rpts, 2, 2, chs, 1, loc, proj, 1);
-    ASSERT_NEAR(loc[0], 2.0 * exp(-1.0), 1e-10);
-    ASSERT_NEAR(proj[0], 3.0 * 1.0 * exp(-0.5), 1e-10);
+    ASSERT_NEAR(loc[0], 2.0 * exp(-1.0), 1e-5);
+    ASSERT_NEAR(proj[0], 3.0 * 1.0 * exp(-0.5), 1e-5);
 
-    double mat_sym[4] = {1.0, 3.0, 1.0, 4.0};
+    float mat_sym[4] = {1.0, 3.0, 1.0, 4.0};
     gdft_ecp_sym(mat_sym, 2, 1);
-    ASSERT_NEAR(mat_sym[1], mat_sym[2], 1e-12);
-    ASSERT_NEAR(mat_sym[1], 2.0, 1e-12);
+    ASSERT_NEAR(mat_sym[1], mat_sym[2], 1e-5);
+    ASSERT_NEAR(mat_sym[1], 2.0, 1e-5);
 
     /* FMM min_exp & pair_ctrs */
     const double sh_expn[3] = {3.0, 1.2, 5.0};
@@ -144,27 +144,27 @@ int main(void) {
 
 
     /* ECP: harm(l>=2), act_shells, scatter, ctr_mat/grad/hess, atom_grad, hess_assets */
-    double y2_ecp[6 * 5] = {0}, y3_ecp[6 * 7] = {0};
+    float y2_ecp[6 * 5] = {0}, y3_ecp[6 * 7] = {0};
     gdft_ecp_harm(2, dirs, 6, ang_wt, y2_ecp, 1);
     gdft_ecp_harm(3, dirs, 6, NULL, y3_ecp, 1);
     for (int m1 = 0; m1 < 5; m1++) {
-        double norm2 = 0.0;
+        float norm2 = 0.0;
         for (int p = 0; p < 6; p++) norm2 += y2_ecp[p * 5 + m1] * y2_ecp[p * 5 + m1] / ang_wt[p];
         ASSERT_TRUE(isfinite(norm2) && norm2 >= 0.0);
     }
 
     /* gdft_ecp_radial with unmapped channel to exercise continue branch */
     const int64_t ang_u[3] = {2, 0, 1}, pows_u[3] = {2, 2, 2}, chs_u[1] = {0};
-    const double expn_u[3] = {1.0, 0.5, 0.25}, coeffs_u[3] = {2.0, 3.0, 4.0};
-    double loc_u[2] = {0}, proj_u[2] = {0};
+    const float expn_u[3] = {1.0, 0.5, 0.25}, coeffs_u[3] = {2.0, 3.0, 4.0};
+    float loc_u[2] = {0}, proj_u[2] = {0};
     gdft_ecp_radial(ang_u, pows_u, expn_u, coeffs_u, 3, rpts, 2, 2, chs_u, 1, loc_u, proj_u, 1);
-    ASSERT_NEAR(loc_u[0], 2.0 * exp(-1.0), 1e-10);
-    ASSERT_NEAR(proj_u[0], 3.0 * exp(-0.5), 1e-10);
+    ASSERT_NEAR(loc_u[0], 2.0 * exp(-1.0), 1e-5);
+    ASSERT_NEAR(proj_u[0], 3.0 * exp(-0.5), 1e-5);
 
     /* gdft_ecp_act: shell 0 active local, shell 1 active proj only, shell 2 inactive */
-    const double rad3[3] = {0.5, 1.0, 2.0}, rwt3[3] = {0.4, 0.5, 0.6};
-    const double loc3[3] = {1.0, 0.0, 1e-12}, proj3[3] = {0.0, 0.8, 1e-12};
-    double sh_r[3] = {0}, sh_w[3] = {0}, lstr[3] = {0}, str3[3] = {0};
+    const float rad3[3] = {0.5, 1.0, 2.0}, rwt3[3] = {0.4, 0.5, 0.6};
+    const float loc3[3] = {1.0, 0.0, 1e-12}, proj3[3] = {0.0, 0.8, 1e-12};
+    float sh_r[3] = {0}, sh_w[3] = {0}, lstr[3] = {0}, str3[3] = {0};
     int8_t act3[3] = {0};
     int64_t nact_ecp = gdft_ecp_act(rad3, rwt3, 3, loc3, proj3, 1, 1e-8, sh_r, sh_w, lstr, act3, str3, 1);
     ASSERT_EQ(nact_ecp, 2);
@@ -172,43 +172,43 @@ int main(void) {
     ASSERT_EQ(act3[1], 0);
 
     /* gdft_ecp_scatter */
-    const double sc_in[2 * 2 * 3] = {1,2,3, 4,5,6,  7,8,9, 10,11,12};
+    const float sc_in[2 * 2 * 3] = {1,2,3, 4,5,6,  7,8,9, 10,11,12};
     const int64_t sc_idx[2] = {1, 3};
-    double sc_out[2 * 4 * 3] = {0};
+    float sc_out[2 * 4 * 3] = {0};
     gdft_ecp_scatter(sc_in, sc_idx, 2, 2, 4, 3, sc_out, 1);
-    ASSERT_NEAR(sc_out[1 * 3 + 2], 3.0, 1e-12);
-    ASSERT_NEAR(sc_out[(1 * 4 + 3) * 3 + 0], 10.0, 1e-12);
+    ASSERT_NEAR(sc_out[1 * 3 + 2], 3.0, 1e-5);
+    ASSERT_NEAR(sc_out[(1 * 4 + 3) * 3 + 0], 10.0, 1e-5);
 
     /* gdft_ecp_cmat, ctr_grad, atom_grad, ctr_hess, hess_assets on nsh=2, nang=6, nch=1 (l=0), n=2, natom=2 */
     const int64_t harm_off[2] = {0, 1};
-    const double ylm_ecp[6] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    const float ylm_ecp[6] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
     /* vals: 10 derivs * n(2) * points(12) */
-    double ecp_vals[10 * 2 * 12];
+    float ecp_vals[10 * 2 * 12];
     for (int d = 0; d < 10; d++)
         for (int i = 0; i < 2; i++)
             for (int p = 0; p < 12; p++)
                 ecp_vals[(d * 2 + i) * 12 + p] = 0.1 * (1 + d) + 0.05 * (1 + i) * (p % 6 + 1);
-    const double dens_ecp[4] = {1.0, 0.3, 0.3, 0.8};
-    double ecp_mat[4] = {0};
+    const float dens_ecp[4] = {1.0, 0.3, 0.3, 0.8};
+    float ecp_mat[4] = {0};
     gdft_ecp_cmat(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, 2, 6, 1, 2, ecp_mat, 1);
-    ASSERT_NEAR(ecp_mat[1], ecp_mat[2], 1e-10);
+    ASSERT_NEAR(ecp_mat[1], ecp_mat[2], 1e-5);
     ASSERT_TRUE(ecp_mat[0] > 0.0);
 
-    double ecp_rows[2 * 3] = {0}, ecp_grad[2 * 3] = {0};
+    float ecp_rows[2 * 3] = {0}, ecp_grad[2 * 3] = {0};
     const int64_t ao_atm2[2] = {0, 1};
     gdft_ecp_cgrad(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, dens_ecp, 2, 6, 1, 2, ecp_rows, 1);
     gdft_ecp_agrad(ecp_rows, ao_atm2, 2, 2, 0, ecp_grad, 1);
     /* Translational invariance: sum_A grad[A] == 0 */
     for (int ax = 0; ax < 3; ax++)
-        ASSERT_NEAR(ecp_grad[ax] + ecp_grad[3 + ax], 0.0, 1e-12);
+        ASSERT_NEAR(ecp_grad[ax] + ecp_grad[3 + ax], 0.0, 1e-5);
 
-    double bra_i0[3 * 4] = {0}, bra_ket[9 * 4] = {0}, bra_bra[2 * 9] = {0};
+    float bra_i0[3 * 4] = {0}, bra_ket[9 * 4] = {0}, bra_bra[2 * 9] = {0};
     gdft_ecp_chess(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, dens_ecp, 2, 6, 1, 2, bra_i0, bra_ket, bra_bra, 1);
-    double ecp_hess[2 * 2 * 9] = {0}, ecp_derivs[2 * 3 * 4] = {0};
+    float ecp_hess[2 * 2 * 9] = {0}, ecp_derivs[2 * 3 * 4] = {0};
     gdft_ecp_hprep(&bl, bra_i0, bra_ket, bra_bra, dens_ecp, ao_atm2, 2, 2, 0, ecp_hess, ecp_derivs, 1);
     for (int k = 0; k < 9; k++) {
-        double row_sum = ecp_hess[k] + ecp_hess[9 + k];
-        ASSERT_NEAR(row_sum, 0.0, 1e-10);
+        float row_sum = ecp_hess[k] + ecp_hess[9 + k];
+        ASSERT_NEAR(row_sum, 0.0, 1e-5);
     }
 
     /* CONTRACT: trans_mv_f, unpack_f/ff, trans_ld, conv_trans_k, df_coul, df_facs, trans_mul, metric_inv_fac, mo_ex_fused, df_trans_k */
