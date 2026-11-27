@@ -1700,3 +1700,75 @@ void gdft_shell_maxima(const double *dm, const int64_t *offs, int64_t cnt, int64
                 out[(item * nshell + i) * nshell + j] = peak;
             }
 }
+
+/* Two-electron ERI nuclear gradient contribution using libcint int2e_ip1_sph.
+ * grad (natm, 3) is accumulated with -2 * sum (d/dR_i) [1/2 D_ij D_kl (ij|kl) - 1/4 hyb_x D_ik D_jl (ij|kl)]. */
+void gdft_2e_grad(int64_t fn, int64_t opt, int64_t wsize, const double *dens, double hyb_x, int64_t n,
+                  const int64_t *offs, const int64_t *sh_atm, const double *schwarz, int64_t nshell, double tol,
+                  TABLES, double *grad, int64_t nthreads) {
+    const int64_t max = max_shell(offs, nbas);
+    double *dsh = scr(0, nshell * nshell);
+    sym_maxima(dens, 1, n, offs, nshell, dsh);
+    double *parts = scr_zeroed(1, nthreads * natm * 3);
+#pragma omp parallel num_threads(nthreads)
+    {
+        double *mine = parts + THREAD_ID() * natm * 3;
+        double *blk = scr(2, 3 * max * max * max * max), *work = scr(3, wsize);
+#pragma omp for schedule(dynamic, 1) collapse(2)
+        for (int64_t i = 0; i < nshell; i++)
+            for (int64_t j = 0; j < nshell; j++) {
+                const double bij = schwarz[i * nshell + j];
+                if (bij < 1e-11) continue;
+                const int64_t atom = sh_atm[i];
+                const int64_t i0 = offs[i], ni = offs[i + 1] - i0;
+                const int64_t j0 = offs[j], nj = offs[j + 1] - j0;
+                const double dij = dsh[i * nshell + j];
+                for (int64_t k = 0; k < nshell; k++) {
+                    const int64_t k0 = offs[k], nk = offs[k + 1] - k0;
+                    const double dik = dsh[i * nshell + k], djk = dsh[j * nshell + k];
+                    for (int64_t l = 0; l <= k; l++) {
+                        const double q = bij * schwarz[k * nshell + l];
+                        if (q < 1e-10) continue;
+                        double peak = dij > dsh[k * nshell + l] ? dij : dsh[k * nshell + l];
+                        if (hyb_x != 0.0) {
+                            if (dik > peak) peak = dik;
+                            if (djk > peak) peak = djk;
+                            if (dsh[i * nshell + l] > peak) peak = dsh[i * nshell + l];
+                            if (dsh[j * nshell + l] > peak) peak = dsh[j * nshell + l];
+                        }
+                        if (q * peak < tol) continue;
+                        const int64_t l0 = offs[l], nl = offs[l + 1] - l0;
+                        int shells[4] = {(int)i, (int)j, (int)k, (int)l};
+                        if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
+                        const double mir = (k != l) ? 2.0 : 1.0;
+                        const int64_t sz = ni * nj * nk * nl;
+                        for (int ax = 0; ax < 3; ax++) {
+                            double tot = 0.0;
+                            const double *v = blk + ax * sz;
+                            for (int64_t d = 0; d < nl; d++)
+                                for (int64_t c = 0; c < nk; c++)
+                                    for (int64_t b = 0; b < nj; b++)
+                                        for (int64_t a = 0; a < ni; a++) {
+                                            const double val = v[((d * nk + c) * nj + b) * ni + a];
+                                            double wt = mir * dens[(i0 + a) * n + (j0 + b)] *
+                                                        dens[(k0 + c) * n + (l0 + d)];
+                                            if (hyb_x != 0.0) {
+                                                double xwt = dens[(i0 + a) * n + (k0 + c)] *
+                                                             dens[(j0 + b) * n + (l0 + d)];
+                                                if (k != l)
+                                                    xwt += dens[(i0 + a) * n + (l0 + d)] *
+                                                           dens[(j0 + b) * n + (k0 + c)];
+                                                wt -= 0.5 * hyb_x * xwt;
+                                            }
+                                            tot += val * wt;
+                                        }
+                            mine[3 * atom + ax] -= 2.0 * tot;
+                        }
+                    }
+                }
+            }
+    }
+    for (int64_t thr = 0; thr < nthreads; thr++)
+        for (int64_t t = 0; t < natm * 3; t++)
+            grad[t] += parts[thr * natm * 3 + t];
+}

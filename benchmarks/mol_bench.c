@@ -890,94 +890,12 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
                 grad[3 * a + ax] += (double)ngrad[3 * a + ax];
         free(ngrad);
 
-        /* 2e gradient via int2e_ip1_sph (OpenMP + optimizer + density screening) */
+        /* 2e gradient via libgdft core kernel gdft_2e_grad */
         int64_t wip2e = gdft_query_work((int64_t)int2e_ip1_sph, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
         CINTOpt *opt_ip1 = NULL;
         extern void int2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
         int2e_ip1_optimizer(&opt_ip1, m.atm, m.natm, m.bas, m.nbas, m.env);
-        int max_sh = 1;
-        for (int s = 0; s < m.nbas; s++) {
-            int ns = (int)(m.ao_offs[s + 1] - m.ao_offs[s]);
-            if (ns > max_sh) max_sh = ns;
-        }
-        double *dsh_max = calloc((size_t)(m.nbas * m.nbas), sizeof(double));
-        for (int i = 0; i < m.nbas; i++) {
-            for (int j = 0; j < m.nbas; j++) {
-                double pk = 0.0;
-                for (int64_t a = m.ao_offs[i]; a < m.ao_offs[i + 1]; a++)
-                    for (int64_t b = m.ao_offs[j]; b < m.ao_offs[j + 1]; b++) {
-                        double av = fabs(D_d[a * n + b]);
-                        if (av > pk) pk = av;
-                    }
-                dsh_max[i * m.nbas + j] = pk;
-            }
-        }
-        double *g_parts = calloc((size_t)(nthreads * 3 * m.natm), sizeof(double));
-        #pragma omp parallel num_threads(nthreads)
-        {
-            int tid = 0;
-            #ifdef _OPENMP
-            tid = omp_get_thread_num();
-            #endif
-            double *g_loc = g_parts + (size_t)tid * (size_t)(3 * m.natm);
-            double *blk2e = malloc((size_t)(3 * max_sh * max_sh * max_sh * max_sh) * sizeof(double));
-            double *wrk2e = malloc((size_t)(wip2e > 0 ? wip2e : 1) * sizeof(double));
-            #pragma omp for schedule(dynamic, 1) collapse(2)
-            for (int i = 0; i < m.nbas; i++) {
-                for (int j = 0; j < m.nbas; j++) {
-                    double bij = schwarz[i * m.nbas + j];
-                    if (bij < 1e-11) continue;
-                    int64_t a_atom = m.sh_atm[i];
-                    int64_t i0 = m.ao_offs[i], ni = m.ao_offs[i + 1] - i0;
-                    int64_t j0 = m.ao_offs[j], nj = m.ao_offs[j + 1] - j0;
-                    double dij = dsh_max[i * m.nbas + j];
-                    for (int k = 0; k < m.nbas; k++) {
-                        int64_t k0 = m.ao_offs[k], nk = m.ao_offs[k + 1] - k0;
-                        double dik = dsh_max[i * m.nbas + k], djk = dsh_max[j * m.nbas + k];
-                        for (int l = 0; l <= k; l++) {
-                            double q = bij * schwarz[k * m.nbas + l];
-                            if (q < 1e-10) continue;
-                            double pk = dij > dsh_max[k * m.nbas + l] ? dij : dsh_max[k * m.nbas + l];
-                            if (fs.hyb_x != 0.0) {
-                                if (dik > pk) pk = dik;
-                                if (djk > pk) pk = djk;
-                                if (dsh_max[i * m.nbas + l] > pk) pk = dsh_max[i * m.nbas + l];
-                                if (dsh_max[j * m.nbas + l] > pk) pk = dsh_max[j * m.nbas + l];
-                            }
-                            if (q * pk < 1e-9) continue;
-                            int64_t l0 = m.ao_offs[l], nl = m.ao_offs[l + 1] - l0;
-                            int shls[4] = {i, j, k, l};
-                            if (!int2e_ip1_sph(blk2e, NULL, shls, m.atm, m.natm, m.bas, m.nbas, m.env, opt_ip1, wrk2e)) continue;
-                            double mir = (k != l) ? 2.0 : 1.0;
-                            int64_t sz = ni * nj * nk * nl;
-                            for (int ax = 0; ax < 3; ax++) {
-                                double tot = 0.0;
-                                const double *v = blk2e + ax * sz;
-                                for (int64_t d = 0; d < nl; d++)
-                                    for (int64_t c = 0; c < nk; c++)
-                                        for (int64_t b = 0; b < nj; b++)
-                                            for (int64_t a = 0; a < ni; a++) {
-                                                double val = v[((d * nk + c) * nj + b) * ni + a];
-                                                double wt = mir * D_d[(i0 + a) * n + (j0 + b)] * D_d[(k0 + c) * n + (l0 + d)];
-                                                if (fs.hyb_x != 0.0) {
-                                                    double xwt = D_d[(i0 + a) * n + (k0 + c)] * D_d[(j0 + b) * n + (l0 + d)];
-                                                    if (k != l) xwt += D_d[(i0 + a) * n + (l0 + d)] * D_d[(j0 + b) * n + (k0 + c)];
-                                                    wt -= 0.5 * fs.hyb_x * xwt;
-                                                }
-                                                tot += val * wt;
-                                            }
-                                g_loc[3 * a_atom + ax] -= 2.0 * tot;
-                            }
-                        }
-                    }
-                }
-            }
-            free(blk2e); free(wrk2e);
-        }
-        for (int t = 0; t < nthreads; t++)
-            for (int i = 0; i < 3 * m.natm; i++)
-                grad[i] += g_parts[t * 3 * m.natm + i];
-        free(g_parts); free(dsh_max);
+        gdft_2e_grad((int64_t)int2e_ip1_sph, (int64_t)opt_ip1, wip2e, D_d, fs.hyb_x, n, m.ao_offs, m.sh_atm, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, grad, nthreads);
         if (opt_ip1) CINTdel_optimizer(&opt_ip1);
 
         /* XC gradient */
