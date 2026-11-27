@@ -44,7 +44,7 @@ static inline void widen(const float *src, int64_t off, int64_t cnt, double *out
     const float *restrict vals = src + off;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < cnt; k++) out[k] = (double)vals[k];
 }
@@ -67,7 +67,7 @@ static inline void mul_f_add(const gdft_blas *blas, int64_t m, int64_t n, int64_
 static inline void narrow(const double *src, int64_t cnt, float *out, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < cnt; k++) out[k] = (float)src[k];
 }
@@ -120,7 +120,7 @@ static void pack_dens(const double *dens, int64_t cnt, int64_t n, double *pack, 
     const int64_t pairs = n * (n + 1) / 2;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t m = 0; m < cnt; m++)
             for (int64_t i = 0; i < n; i++) {
@@ -260,7 +260,7 @@ static void stream_facs(const gdft_blas *blas, const float *stor, int64_t naux, 
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #ifdef _OPENMP
         const int64_t thrs = omp_get_num_threads();
 #else
@@ -329,7 +329,7 @@ static void stream_facs(const gdft_blas *blas, const float *stor, int64_t naux, 
     if (coul) {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 8) collapse(2) nowait
             for (int64_t m = 0; m < cnt; m++)
                 for (int64_t i = 0; i < n; i++)
@@ -450,7 +450,7 @@ static inline int thr_idx(void) {
  * order stay double for the CPKS solve. Factors (naux, o, o) and (naux, o, v), trial (count, o, v).
  * Direct right operand: bvv (naux, v, v), or built from full (naux, n, n) with virtual (n, v).
  * Outputs (count, o, v), overwritten. */
-#define FUSED_EX(T, NAME, GEMM)                                                                                      int NAME(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count,                                        const T *boo, const T *bov, const T *trial, const T *bvv,                       const T *full, const T *virt_, int64_t chunk, int nthreads, double *direct, double *trans) { GDFT_SPAN_FN("ints");              const int saved = blas->get_threads ? blas->get_threads() : 0;                                                         if (blas->set_threads) blas->set_threads(1);                                                                           const size_t size = (size_t)(count * o * v);                                                                           const int64_t batch_cap = count < TRIAL_BATCH ? count : TRIAL_BATCH;                                                   int failed = 0;                                                                                                        double *direct_parts = gdft_scr(0, (size_t)nthreads * size * sizeof(double));                                      double *tparts = gdft_scr(1, (size_t)nthreads * size * sizeof(double));                                  T *trial_ov = gdft_scr(7, (size_t)(o * count * v) * sizeof(T));                                                    T *trial_vo = gdft_scr(8, (size_t)(v * count * o) * sizeof(T));                                                    if (!direct_parts || !tparts || !trial_ov || !trial_vo) {                                                        if (blas->set_threads) blas->set_threads(saved);                                                                       return 1;                                                                                                          }                                                                                                                      memset(direct_parts, 0, (size_t)nthreads * size * sizeof(double));                                                     memset(tparts, 0, (size_t)nthreads * size * sizeof(double));                                                 _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN(gdft_wk, "omp", __func__); _Pragma("omp for schedule(static) nowait") for (int64_t c = 0; c < count; c++) {                                                                                      const T *tc = trial + c * o * v;                                                                                       for (int64_t i = 0; i < o; i++) {                                                                                          memcpy(trial_ov + (i * count + c) * v, tc + i * v, (size_t)v * sizeof(T));                                             for (int64_t a = 0; a < v; a++) trial_vo[(a * count + c) * o + i] = tc[i * v + a];                                 }                                                                                                                  } }                                                                                                                      _Pragma("omp parallel num_threads(nthreads) reduction(| : failed)")                                                    { GDFT_SPAN(gdft_wk, "omp", __func__);                                                                                                                          double *direct_rows = direct_parts + (size_t)thr_idx() * size;                                                    double *trows = tparts + (size_t)thr_idx() * size;                                            T *direct_half = gdft_scr(2, (size_t)(batch_cap * o * chunk * v) * sizeof(T));                                     T *thalf = gdft_scr(3, (size_t)(batch_cap * o * chunk * o) * sizeof(T));                                 T *direct_part = gdft_scr(4, (size_t)(batch_cap * o * v) * sizeof(T));                                             T *tpart = gdft_scr(5, (size_t)(batch_cap * o * v) * sizeof(T));                                         T *tmp_ov = gdft_scr(9, (size_t)(o * batch_cap * v) * sizeof(T));                                                  T *tmp_oo = gdft_scr(10, (size_t)(o * batch_cap * o) * sizeof(T));                                                 T *built = bvv ? NULL : gdft_scr(6, (size_t)(chunk * v * v + n * v) * sizeof(T));                      T *half = built ? built + chunk * v * v : NULL;                                                                        failed = !direct_half || !thalf || !direct_part || !tpart || !tmp_ov || !tmp_oo ||                          (!bvv && !built);                                                                                 _Pragma("omp for schedule(dynamic, 1)")                                                                                for (int64_t start = 0; start < naux; start += chunk) {                                                                    if (failed) continue;                                                                                                  const int64_t nb = naux - start < chunk ? naux - start : chunk;                                                        const T *right = bvv ? bvv + start * v * v : built;                                            if (!bvv)                                                                                                      for (int64_t p = 0; p < nb; p++) {                                                                                         GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1, full + (start + p) * n * n, n, virt_, v,                                0, half, v);                                                                                                      GEMM(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1, virt_, v, half, v, 0, built + p * v * v, v);                      }                                                                                                                  for (int64_t c0 = 0; c0 < count; c0 += batch_cap) {                                                                        const int64_t cb = count - c0 < batch_cap ? count - c0 : batch_cap;                                                    for (int64_t p = 0; p < nb; p++) {                                                                                         GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, o, cb * v, o, 1, boo + (start + p) * o * o,                               o, trial_ov + c0 * v, count * v, 0, tmp_ov, cb * v);                                                              GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, o, cb * o, v, 1, bov + (start + p) * o * v,                                v, trial_vo + c0 * o, count * o, 0, tmp_oo, cb * o);                                                              for (int64_t c = 0; c < cb; c++)                                                                                           for (int64_t i = 0; i < o; i++) {                                                                                          memcpy(direct_half + ((c * o + i) * nb + p) * v, tmp_ov + (i * cb + c) * v,                                                   (size_t)v * sizeof(T));                                                                                         memcpy(thalf + ((c * o + i) * nb + p) * o, tmp_oo + (i * cb + c) * o,                                               (size_t)o * sizeof(T));                                                                                     }                                                                                                              }                                                                                                                      GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, cb * o, v, nb * v, 1, direct_half, nb * v, right, v, 0,                                 direct_part, v);                                                                                                  GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, cb * o, v, nb * o, 1, thalf, nb * o,                                          bov + start * o * v, v, 0, tpart, v);                                                      double *d_out = direct_rows + c0 * o * v;                                                                              double *t_out = trows + c0 * o * v;                                                                          _Pragma("omp simd")                                                                                                    for (int64_t e = 0; e < cb * o * v; e++) {                                                                                 d_out[e] += (double)direct_part[e];                                                                                    t_out[e] += (double)tpart[e];                                                                            }                                                                                                                  }                                                                                                                  }                                                                                                                  }                                                                                                                      if (!failed) {                                                                                                             reduce(direct, direct_parts, (int64_t)size, nthreads);                                                                 reduce(trans, tparts, (int64_t)size, nthreads);                                                     }                                                                                                                      if (blas->set_threads) blas->set_threads(saved);                                                                       return failed;                                                                                                     }
+#define FUSED_EX(T, NAME, GEMM)                                                                                      int NAME(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count,                                        const T *boo, const T *bov, const T *trial, const T *bvv,                       const T *full, const T *virt_, int64_t chunk, int nthreads, double *direct, double *trans) { GDFT_SPAN_FN("ints");              const int saved = blas->get_threads ? blas->get_threads() : 0;                                                         if (blas->set_threads) blas->set_threads(1);                                                                           const size_t size = (size_t)(count * o * v);                                                                           const int64_t batch_cap = count < TRIAL_BATCH ? count : TRIAL_BATCH;                                                   int failed = 0;                                                                                                        double *direct_parts = gdft_scr(0, (size_t)nthreads * size * sizeof(double));                                      double *tparts = gdft_scr(1, (size_t)nthreads * size * sizeof(double));                                  T *trial_ov = gdft_scr(7, (size_t)(o * count * v) * sizeof(T));                                                    T *trial_vo = gdft_scr(8, (size_t)(v * count * o) * sizeof(T));                                                    if (!direct_parts || !tparts || !trial_ov || !trial_vo) {                                                        if (blas->set_threads) blas->set_threads(saved);                                                                       return 1;                                                                                                          }                                                                                                                      memset(direct_parts, 0, (size_t)nthreads * size * sizeof(double));                                                     memset(tparts, 0, (size_t)nthreads * size * sizeof(double));                                                 _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN_WORK("ints"); _Pragma("omp for schedule(static) nowait") for (int64_t c = 0; c < count; c++) {                                                                                      const T *tc = trial + c * o * v;                                                                                       for (int64_t i = 0; i < o; i++) {                                                                                          memcpy(trial_ov + (i * count + c) * v, tc + i * v, (size_t)v * sizeof(T));                                             for (int64_t a = 0; a < v; a++) trial_vo[(a * count + c) * o + i] = tc[i * v + a];                                 }                                                                                                                  } }                                                                                                                      _Pragma("omp parallel num_threads(nthreads) reduction(| : failed)")                                                    { GDFT_SPAN_WORK("ints");                                                                                                                          double *direct_rows = direct_parts + (size_t)thr_idx() * size;                                                    double *trows = tparts + (size_t)thr_idx() * size;                                            T *direct_half = gdft_scr(2, (size_t)(batch_cap * o * chunk * v) * sizeof(T));                                     T *thalf = gdft_scr(3, (size_t)(batch_cap * o * chunk * o) * sizeof(T));                                 T *direct_part = gdft_scr(4, (size_t)(batch_cap * o * v) * sizeof(T));                                             T *tpart = gdft_scr(5, (size_t)(batch_cap * o * v) * sizeof(T));                                         T *tmp_ov = gdft_scr(9, (size_t)(o * batch_cap * v) * sizeof(T));                                                  T *tmp_oo = gdft_scr(10, (size_t)(o * batch_cap * o) * sizeof(T));                                                 T *built = bvv ? NULL : gdft_scr(6, (size_t)(chunk * v * v + n * v) * sizeof(T));                      T *half = built ? built + chunk * v * v : NULL;                                                                        failed = !direct_half || !thalf || !direct_part || !tpart || !tmp_ov || !tmp_oo ||                          (!bvv && !built);                                                                                 _Pragma("omp for schedule(dynamic, 1)")                                                                                for (int64_t start = 0; start < naux; start += chunk) {                                                                    if (failed) continue;                                                                                                  const int64_t nb = naux - start < chunk ? naux - start : chunk;                                                        const T *right = bvv ? bvv + start * v * v : built;                                            if (!bvv)                                                                                                      for (int64_t p = 0; p < nb; p++) {                                                                                         GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1, full + (start + p) * n * n, n, virt_, v,                                0, half, v);                                                                                                      GEMM(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1, virt_, v, half, v, 0, built + p * v * v, v);                      }                                                                                                                  for (int64_t c0 = 0; c0 < count; c0 += batch_cap) {                                                                        const int64_t cb = count - c0 < batch_cap ? count - c0 : batch_cap;                                                    for (int64_t p = 0; p < nb; p++) {                                                                                         GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, o, cb * v, o, 1, boo + (start + p) * o * o,                               o, trial_ov + c0 * v, count * v, 0, tmp_ov, cb * v);                                                              GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, o, cb * o, v, 1, bov + (start + p) * o * v,                                v, trial_vo + c0 * o, count * o, 0, tmp_oo, cb * o);                                                              for (int64_t c = 0; c < cb; c++)                                                                                           for (int64_t i = 0; i < o; i++) {                                                                                          memcpy(direct_half + ((c * o + i) * nb + p) * v, tmp_ov + (i * cb + c) * v,                                                   (size_t)v * sizeof(T));                                                                                         memcpy(thalf + ((c * o + i) * nb + p) * o, tmp_oo + (i * cb + c) * o,                                               (size_t)o * sizeof(T));                                                                                     }                                                                                                              }                                                                                                                      GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, cb * o, v, nb * v, 1, direct_half, nb * v, right, v, 0,                                 direct_part, v);                                                                                                  GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, cb * o, v, nb * o, 1, thalf, nb * o,                                          bov + start * o * v, v, 0, tpart, v);                                                      double *d_out = direct_rows + c0 * o * v;                                                                              double *t_out = trows + c0 * o * v;                                                                          _Pragma("omp simd")                                                                                                    for (int64_t e = 0; e < cb * o * v; e++) {                                                                                 d_out[e] += (double)direct_part[e];                                                                                    t_out[e] += (double)tpart[e];                                                                            }                                                                                                                  }                                                                                                                  }                                                                                                                  }                                                                                                                      if (!failed) {                                                                                                             reduce(direct, direct_parts, (int64_t)size, nthreads);                                                                 reduce(trans, tparts, (int64_t)size, nthreads);                                                     }                                                                                                                      if (blas->set_threads) blas->set_threads(saved);                                                                       return failed;                                                                                                     }
 
 FUSED_EX(float, gdft_mo_exf, blas->sgemm)
 
@@ -478,7 +478,7 @@ enum { TILE = 32 };
     /* y_r = sum_c M_rc v_c */                                                                                         \
     void gdft_mv_##SUFFIX(const T *mat, const double *vec, int64_t rows, int64_t cols, double *out,      \
                               int64_t nthreads) {                                                                        \
-        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN(gdft_wk, "omp", __func__); _Pragma("omp for schedule(static) nowait") for (int64_t r = 0; r < rows; r++) {                                                                           \
+        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN_WORK("ints"); _Pragma("omp for schedule(static) nowait") for (int64_t r = 0; r < rows; r++) {                                                                           \
             const T *restrict row = mat + r * cols;                                                              \
             double tot = 0.0;                                                                                        \
             _Pragma("omp simd reduction(+ : tot)")                                                                   \
@@ -489,7 +489,7 @@ enum { TILE = 32 };
     /* y_c = sum_r M_rc v_r, private column blocks, four rows per pass */                                              \
     void gdft_trans_mv_##SUFFIX(const T *mat, const double *vec, int64_t rows, int64_t cols,         \
                                          int64_t blk, double *output, int64_t nthreads) {                                \
-        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN(gdft_wk, "omp", __func__); _Pragma("omp for schedule(dynamic, 1) nowait") for (int64_t h0 = 0; h0 < cols; h0 += blk) {                                                     \
+        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN_WORK("ints"); _Pragma("omp for schedule(dynamic, 1) nowait") for (int64_t h0 = 0; h0 < cols; h0 += blk) {                                                     \
             const int64_t wid = cols - h0 < blk ? cols - h0 : blk;                                   \
             double *restrict out = output + h0;                                                                     \
             memset(out, 0, (size_t)wid * sizeof(double));                                                            \
@@ -513,7 +513,7 @@ enum { TILE = 32 };
     /* Row-major lower triangles (tril order) to full symmetric matrices, mirrored tile by tile. */                    \
     void gdft_unpack_##SUFFIX(const double *pack, int64_t cnt, int64_t size, T *out, int64_t nthreads) { GDFT_SPAN_FN("ints");            \
         const int64_t pairs = size * (size + 1) / 2;                                                                   \
-        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN(gdft_wk, "omp", __func__); _Pragma("omp for schedule(static) nowait") for (int64_t m = 0; m < cnt; m++) {                                                                          \
+        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN_WORK("ints"); _Pragma("omp for schedule(static) nowait") for (int64_t m = 0; m < cnt; m++) {                                                                          \
             T *restrict full = out + m * size * size;                                                               \
             for (int64_t row = 0; row < size; row++) {                                                                 \
                 const double *restrict src = pack + m * pairs + row * (row + 1) / 2;                              \
@@ -531,7 +531,7 @@ enum { TILE = 32 };
     }                                                                                                                  \
     /* (a, b, c) -> (b, a, c) */                                                                                       \
     void gdft_trans_ld_##SUFFIX(const T *vals, int64_t a, int64_t b, int64_t c, T *out, int64_t nthreads) {  \
-        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN(gdft_wk, "omp", __func__); _Pragma("omp for schedule(static) collapse(2) nowait") for (int64_t j = 0; j < b; j++)                                                                                \
+        _Pragma("omp parallel num_threads(nthreads)") { GDFT_SPAN_WORK("ints"); _Pragma("omp for schedule(static) collapse(2) nowait") for (int64_t j = 0; j < b; j++)                                                                                \
             for (int64_t i = 0; i < a; i++)                                                                            \
                 memcpy(out + (j * a + i) * c, vals + (i * b + j) * c, (size_t)c * sizeof(T)); }                     \
     }
@@ -544,7 +544,7 @@ void gdft_unpack_ff(const float *pack, int64_t cnt, int64_t size, float *out, in
     const int64_t pairs = size * (size + 1) / 2;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t m = 0; m < cnt; m++) {
             float *restrict full = out + m * size * size;
@@ -569,7 +569,7 @@ void gdft_ex_tensor(const double *eri, const double *dens, int64_t n, double *ou
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = 0; j < n; j++) {
@@ -612,7 +612,7 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
     int failed = 0;
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         float *shr = gdft_scr(1, (size_t)(n * blk * k) * sizeof(float));
         float *half = gdft_scr(2, (size_t)(n * blk * k) * sizeof(float));
         float *flat = gdft_scr(4, (size_t)(n * blk * k) * sizeof(float));
@@ -632,7 +632,7 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
     if (!failed) {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
             for (int64_t e = 0; e < wid; e++) {
                 float tot = 0.0f;
@@ -659,7 +659,7 @@ int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf
     if (!g) return 1;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < nfit; k++) {
             const float *restrict b = facs + k * nn;
@@ -680,7 +680,7 @@ int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf
     } else {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
             for (int64_t p = 0; p < naux; p++) {
                 double tot = 0.0;
@@ -691,7 +691,7 @@ int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf
     }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < naux; p++)
             for (int64_t q = 0; q < naux; q++) metric[p * naux + q] = (double)(coeff[p] * coeff[q]);
@@ -707,7 +707,7 @@ int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf
     int failed = 0;
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         float *half = gdft_scr(13, (size_t)(WTS_NB * n * no) * sizeof(float));
         failed = !half;
 #pragma omp for schedule(static)
@@ -728,14 +728,14 @@ int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf
     mul_f(blas, 0, 1, naux, naux, oo, d, oo, d, oo, 0.0f, mm, naux);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t e = 0; e < naux * naux; e++) metric[e] -= 0.5 * (double)hyb_x * (double)mm[e];
 }
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         float *half = gdft_scr(13, (size_t)(n * no) * sizeof(float));
         failed = !half;
 #pragma omp for schedule(static)

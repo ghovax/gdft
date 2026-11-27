@@ -50,7 +50,7 @@ void gdft_q_deriv1(int64_t fn, int64_t opt, double *elec, double *ops,
     double *parts = dscr_zero(0, nthreads * wid);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *h0 = parts + THREAD_ID() * wid, *operator = h0 + wid1;
         double *vals = scr(1, 3 * widest * max * max), *work = scr(2, wsize);
 #pragma omp for schedule(dynamic, 1) collapse(2)
@@ -118,7 +118,7 @@ void gdft_chg_hess(int64_t same_fn, int64_t cross_fn, double *hess, const int64_
     double *parts = dscr_zero(4, nthreads * wid);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *mine = parts + THREAD_ID() * wid;
         double *same = scr(5, 9 * widest * max * max), *cross = scr(6, 9 * widest * max * max);
         double *work = scr(7, wsize);
@@ -189,7 +189,7 @@ void gdft_chg_vpot(int64_t fn, int64_t opt, float *out, int64_t cbeg, int64_t co
     const int64_t wsize = grid_work(fn, widest, grp, atm, natm, bas, nbas, env);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *vals = scr(0, widest * max * max), *work = scr(1, wsize);
 #pragma omp for schedule(dynamic, 1) collapse(2)
         for (int64_t pair = 0; pair < npairs; pair++)
@@ -225,7 +225,7 @@ void gdft_chg_grad(int64_t fn, int64_t opt, double *fn_rows, double *prow,
     double *parts = dscr_zero(2, nthreads * wid);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *rows = parts + THREAD_ID() * wid, *pt = rows + 3 * n;
         double *vals = scr(3, 3 * widest * max * max), *work = scr(4, wsize);
         double *loc = scr(5, 3 * widest);
@@ -302,7 +302,7 @@ void gdft_trans_dens(const double *left, const double *right, int64_t cnt, int64
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t c = 0; c < cnt; c++)
             for (int64_t i = 0; i < n; i++)
@@ -328,7 +328,7 @@ void gdft_grid_vpot(int64_t fn, int64_t opt, double *out, const int64_t *offs,
     const int64_t wsize = grid_work(fn, pts, env, atm, natm, bas, nbas, env);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(0, pts * max * max), *work = scr(1, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t pair = 0; pair < npairs; pair++) {
@@ -358,7 +358,7 @@ void gdft_grid_ctr(int64_t fn, int64_t opt, double *out, const int64_t *offs,
     double *parts = dscr_zero(2, nthreads * wid);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *mine = parts + THREAD_ID() * wid;
         double *blk = scr(3, pts * max * max), *work = scr(4, wsize);
 #pragma omp for schedule(dynamic, 1)
@@ -397,7 +397,7 @@ void gdft_grid_grad(int64_t fn, int64_t opt, double *out, const int64_t *offs,
     const int64_t wsize = grid_work(fn, pts, env, atm, natm, bas, nbas, env);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(5, 3 * pts * max * max), *work = scr(6, wsize), *pair = scr(7, pts);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t i = ao_sh[0]; i < ao_sh[1]; i++) {
@@ -435,7 +435,7 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     const int64_t bra0 = offs[brash[0]], ket0 = offs[ketsh[0]];
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(0, comp * max * max), *work = scr(1, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t i = brash[1] - 1; i >= brash[0]; i--) {
@@ -465,7 +465,7 @@ void gdft_metric_gcoeff(const double *deriv, const double *coeff, int64_t naux,
     GDFT_SPAN_N("naux", naux);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t p = 0; p < naux; p++)
             for (int64_t axis = 0; axis < 3; axis++) {
@@ -484,7 +484,7 @@ void gdft_metric_grad(const double *deriv, const double *wts, int64_t naux, doub
     GDFT_SPAN_N("naux", naux);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t p = 0; p < naux; p++)
             for (int axis = 0; axis < 3; axis++)
@@ -505,7 +505,7 @@ void gdft_nuc_grad(int64_t fn, int64_t opt, int64_t wsize, float *out, const int
     double *parts = dscr_zero(0, nthreads * natm * 3);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *mine = parts + THREAD_ID() * natm * 3;
         double *blk = scr(1, 3 * max * max), *work = scr(2, wsize), *loc = scr(3, npar);
         memcpy(loc, env, (size_t)npar * sizeof(double));
@@ -550,7 +550,7 @@ void gdft_schwarz(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     const int64_t max = max_sh(offs, nbas);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(0, max * max * max * max), *work = scr(1, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t pair = npairs - 1; pair >= 0; pair--) {
@@ -670,7 +670,7 @@ int64_t gdft_act_pairs(const float *dens, const int64_t *offs, int64_t n, const 
     float *peaks = fscr(1, cnt);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 4) nowait
         for (int64_t pair = 0; pair < cnt; pair++) {
             const int64_t i = h0[pair], j = h1[pair];
@@ -707,7 +707,7 @@ void gdft_pack_rows(const float *mats, int64_t cnt, int64_t n, const int64_t *ao
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t m = 0; m < cnt; m++) {
             const float *restrict mat = mats + m * n * n;
@@ -746,7 +746,7 @@ void gdft_scatter_rows(const float *pack, int64_t cnt, int64_t rows, const int64
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t m = 0; m < cnt; m++) {
             float *restrict mat = out + m * n * n;
@@ -770,7 +770,7 @@ void gdft_3c_blks(int64_t fn, int64_t opt, int64_t wsize, double *out,
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *work = scr(0, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t grp = 0; grp < ngrp; grp++)
@@ -792,7 +792,7 @@ void gdft_3c_blk_grad(int64_t fn, int64_t opt, int64_t wsize, double *out,
     const int64_t max = max_sh(offs, nbas);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(1, 3 * max * max * max), *work = scr(2, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t grp = 0; grp < ngrp; grp++)
@@ -830,7 +830,7 @@ void gdft_3c_wts(int64_t fn, int64_t opt, int64_t wsize, double *out,
     const int64_t max = max_sh(offs, nbas), origin = offs[aux_sh[0]];
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(3, max * max * max), *work = scr(4, wsize);
         double *tot = scr(5, max * max);
 #pragma omp for schedule(dynamic, 1)
@@ -867,7 +867,7 @@ void gdft_3c_full(int64_t fn, int64_t opt, int64_t wsize, float *out, const int6
     const int64_t max = max_sh(offs, nbas), origin = offs[aux_sh[0]];
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(0, comp * max * max * max), *work = scr(1, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t pair = npairs - 1; pair >= 0; pair--) {
@@ -916,7 +916,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
         if (qaux[k] > max_aux) max_aux = qaux[k];
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(2, comp * max * max * max), *work = scr(3, wsize);
 /* The inner bound is loop invariant so the pair can be collapsed: an inner start of ``i`` is not a canonical form and
  * makes the whole translation unit fail to compile with OpenMP, which silently serializes every kernel of this library. */
@@ -957,7 +957,7 @@ void gdft_3c_mirror(float *out, int64_t comp, int64_t n, int64_t naux, int64_t t
     const int64_t blks = taxis ? 9 : comp;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t c = 0; c < blks; c++)
             for (int64_t i = 0; i < n; i++) {
@@ -987,7 +987,7 @@ void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out,
     qsort(ord, (size_t)npairs, sizeof(braket_t), cmp_braket);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = scr(4, max * max * max), *work = scr(5, wsize);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t k = ax0; k < ax1; k++) {
@@ -1038,7 +1038,7 @@ static void dens_pair_max(const float *dens, const int64_t *offs, int64_t nshell
                                 int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1) collapse(2) nowait
         for (int64_t i = 0; i < nshell; i++)
             for (int64_t j = 0; j < nshell; j++) {
@@ -1061,7 +1061,7 @@ static void wt_qpair(const float *wts, const int64_t *offs, int64_t h0, int64_t 
                                int64_t nao, const float *schwarz, double *qpair, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t i = 0; i < norb; i++)
             for (int64_t j = i; j < norb; j++) {
@@ -1136,7 +1136,7 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
     qsort(ord, (size_t)nact, sizeof(braket_t), cmp_braket);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *mine = parts + (size_t)THREAD_ID() * (size_t)wid;
         double *blk = scr(1, 3 * max * max * max);
         float *loc = fscr(2, max * max * max);

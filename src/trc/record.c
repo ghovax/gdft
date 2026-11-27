@@ -1,5 +1,6 @@
 /* Recording side of the tracer: one preallocated buffer per thread, written without locks by its owner. */
 #include "trc.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -11,6 +12,7 @@ enum { MIN_SLOTS = 16, SPARE_SLOTS = 4 };
 static const int64_t DEF_CAP = 1 << 17;
 
 int gdft_trc_flag;
+_Thread_local const char *gdft_trc_cat, *gdft_trc_name;
 gdft_trc_state gdft_trc_g;
 
 /* the slot a thread took in the current generation */
@@ -18,6 +20,34 @@ static _Thread_local struct {
     unsigned gen;
     int slot;
 } mine;
+
+/* worker span names, kept for the life of the process because recorded events point at them */
+enum { WORK_NAMES = 512, WORK_LEN = 96 };
+static struct {
+    const char *key;
+    char text[WORK_LEN];
+} works[WORK_NAMES];
+static int nwork, work_lock;
+
+const char *gdft_trc_work(const char *name) {
+    const int seen = __atomic_load_n(&nwork, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < seen; i++)
+        if (works[i].key == name) return works[i].text;
+    while (__atomic_exchange_n(&work_lock, 1, __ATOMIC_ACQUIRE)) continue;
+    int i = 0;
+    while (i < nwork && works[i].key != name) i++;
+    const char *text = name;
+    if (i < WORK_NAMES) {
+        if (i == nwork) {
+            works[i].key = name;
+            snprintf(works[i].text, WORK_LEN, "%s/work", name);
+            __atomic_store_n(&nwork, i + 1, __ATOMIC_RELEASE);
+        }
+        text = works[i].text;
+    }
+    __atomic_store_n(&work_lock, 0, __ATOMIC_RELEASE);
+    return text;
+}
 
 double gdft_trc_now(void) {
     struct timespec ts;

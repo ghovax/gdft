@@ -63,7 +63,7 @@ static inline double now_sec(void) {
 
 static inline void lap_stage(double *ms, int stage, double *mark) {
     double now = now_sec();
-    GDFT_INTERVAL("stage", gdft_stage_name(stage), *mark, now);
+    GDFT_INTERVAL("drv", gdft_stage_name(stage), *mark, now);
     ms[stage] += (now - *mark) * 1e3;
     *mark = now;
 }

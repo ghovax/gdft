@@ -80,7 +80,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     static const float LEB6_W = (float)(4.0 * M_PI / 6.0);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("drv");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int a = 0; a < m->natm; a++) {
             int64_t pos = atom_off[a];
@@ -168,7 +168,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("drv");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < nkeep; i++) {
             float fx = (raw_pts[3 * i + 0] - pmin[0]) * scl[0];
@@ -188,7 +188,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     g->wts = malloc((size_t)nkeep * sizeof(float));
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("drv");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < nkeep; i++) {
             int64_t src = order[i].idx;

@@ -27,6 +27,8 @@ Functions taking `const void *blas` expect a pointer to `gdft_blas` populated wi
 - Tracing is off until the caller starts it through the C API; there is no environment variable and `g16` has no switch for it.
 - `gdft_trc_start(nslot, cap)` preallocates per-thread buffers (0 selects the defaults), `gdft_trc_stop()` ends recording and `gdft_trc_free()` releases the buffers.
 - `gdft_trc_events(visit, ctx)` hands each recorded event to the caller as a plain struct.
+- Categories name the module of the code (`drv`, `scf`, `ints`, `xc`, `excited`, `linalg` and so on); driver stages sit in `drv`.
+- A team of more than one thread records one `<name>/work` span per thread in the category of its parent; a serial region records none.
 - `gdft_trc_stats(from, out, cap)` aggregates count, total and self time per span name.
 - `gdft_trc_json(sink, ctx)` serializes Chrome trace-event JSON, loadable by Perfetto, into a caller write callback; `gdft_trc_file(path)` is the file convenience.
 - `gdft_trc_dropped()` counts events lost to full buffers.

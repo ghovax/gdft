@@ -56,9 +56,12 @@ typedef void (*wrk_fn)(void *ctx, int thread);
 static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     if (nthreads < 1) nthreads = 1;
     int started = nthreads;
+    const char *cat = gdft_trc_cat ? gdft_trc_cat : "runtime";
+    const char *name = gdft_trc_on() && nthreads > 1 ? gdft_trc_work(gdft_trc_name ? gdft_trc_name : __func__) : 0;
+    (void)cat, (void)name;
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN(gdft_wk, cat, omp_get_num_threads() > 1 ? name : 0);
 #pragma omp single
         started = omp_get_num_threads();
         wrk(ctx, omp_get_thread_num());
@@ -77,6 +80,8 @@ typedef struct {
     pthread_cond_t done;   /**< Condition variable signaling completion to the caller thread. */
     wrk_fn wrk;      /**< Active worker callback for the current generation. */
     void *ctx;         /**< Active context pointer for the current generation. */
+    const char *cat;   /**< Trace category of the span that launched the generation. */
+    const char *name;  /**< Trace name of its worker spans, null when not recording. */
     uint64_t generation;   /**< Monotonic dispatch counter incremented per parallel_run(). */
     int wanted;            /**< Number of threads participating in the current generation. */
     int running;           /**< Number of worker threads still executing the current generation. */
@@ -104,9 +109,11 @@ static void *gdft_serve(void *arg) {
         if (thr >= pool->wanted) continue;
         const wrk_fn wrk = pool->wrk;
         void *ctx = pool->ctx;
+        const char *cat = pool->cat, *name = pool->name;
+        (void)cat, (void)name;
         pthread_mutex_unlock(&pool->lock);
         { /* the span ends before the caller can see this worker as done */
-            GDFT_SPAN(sp, "pool", "pool_wrk");
+            GDFT_SPAN(sp, cat, name);
             wrk(ctx, thr);
         }
         pthread_mutex_lock(&pool->lock);
@@ -153,13 +160,17 @@ static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     }
     pool->wrk = wrk;
     pool->ctx = ctx;
+    const char *cat = gdft_trc_cat ? gdft_trc_cat : "runtime";
+    const char *name = gdft_trc_on() && pool->started > 0 ? gdft_trc_work(gdft_trc_name ? gdft_trc_name : __func__) : 0;
+    (void)cat, (void)name;
+    pool->cat = cat, pool->name = name;
     pool->wanted = nthreads <= pool->started + 1 ? nthreads : pool->started + 1;
     pool->running = pool->wanted - 1;
     pool->generation++;
     pthread_cond_broadcast(&pool->start);
     pthread_mutex_unlock(&pool->lock);
     {
-        GDFT_SPAN(sp, "pool", "pool_wrk");
+        GDFT_SPAN(sp, cat, name);
         wrk(ctx, 0);
     }
     pthread_mutex_lock(&pool->lock);

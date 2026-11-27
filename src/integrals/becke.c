@@ -35,7 +35,7 @@ void gdft_becke(const float *pts, const int64_t *own, int64_t npt, const float *
     GDFT_SPAN_N("natom", natom);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         float *dist = fscr(0, natom * WIDTH);
         float *cell = fscr(1, natom * WIDTH);
         float *top = fscr(2, natom); /* largest cell product of each atom over the batch */

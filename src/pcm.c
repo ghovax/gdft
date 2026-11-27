@@ -175,7 +175,7 @@ void gdft_coul_frc(const float *pts, const float *expn, const float *h0, const f
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
@@ -204,7 +204,7 @@ void gdft_dl_frc(const float *pts, const float *nrms, const float *expn, const f
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
@@ -250,7 +250,7 @@ void gdft_coul_hess(const float *pts, const float *expn, const int64_t *owners, 
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = partial + (int64_t)thr_idx() * size;
 #pragma omp for schedule(static)
@@ -293,7 +293,7 @@ void gdft_dl_hess(const float *pts, const float *nrms, const float *expn, const 
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = partial + (int64_t)thr_idx() * size;
 #pragma omp for schedule(static)
@@ -380,7 +380,7 @@ void gdft_nuc_vpot(const float *pts, const float *expn, const float *ctrs, const
     const int threads __attribute__((unused)) = fork_thrs(npt * natom, nthreads);
 #pragma omp parallel num_threads(threads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < npt; p++) {
             float tot = 0.0f;
@@ -426,7 +426,7 @@ void gdft_nuc_v1(const float *pts, const float *expn, const int64_t *own,
     const int threads __attribute__((unused)) = fork_thrs(npt * natom, nthreads);
 #pragma omp parallel num_threads(threads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < npt; p++) {
             const int64_t owner = own[p];
@@ -460,7 +460,7 @@ void gdft_nuc_vh(const float *pts, const float *expn, const int64_t *owners,
     const int threads __attribute__((unused)) = fork_thrs(npt * natom, nthreads);
 #pragma omp parallel num_threads(threads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < npt; p++) {
             float *own = partial + (int64_t)thr_idx() * size;
@@ -500,7 +500,7 @@ void gdft_coul_op(const float *pts, const float *alpha, const float *sw, int64_t
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < n; i++) {
             float *restrict out = output + i * n;
@@ -531,7 +531,7 @@ void gdft_dl_op(const float *pts, const float *nrms, const float *expn,
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
@@ -580,7 +580,7 @@ void gdft_swig_sw(const float *pts, const int64_t *own, const float *ctrs, const
     const int threads __attribute__((unused)) = fork_thrs(npt * natom, nthreads);
 #pragma omp parallel num_threads(threads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < npt; p++) {
             float val = 1.0f;
@@ -617,7 +617,7 @@ void gdft_iswig_sw(const float *pts, const int64_t *own, const float *ctrs, cons
     const int threads __attribute__((unused)) = fork_thrs(npt * natom, nthreads);
 #pragma omp parallel num_threads(threads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < npt; p++) {
             float val = 1.0f;
@@ -679,7 +679,7 @@ void gdft_switch_deriv(const float *pts, const int64_t *own, const float *ctrs,
     const int threads __attribute__((unused)) = fork_thrs(npt * natom, nthreads);
 #pragma omp parallel num_threads(threads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < npt; p++) {
             const int64_t owner = own[p];
@@ -710,7 +710,7 @@ void gdft_sw_hess(const float *pts, const int64_t *owners, const float *ctrs, co
     const int threads __attribute__((unused)) = fork_thrs(npt * natom, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         float *own = partial + (int64_t)thr_idx() * size;
         float *slopes = gdft_take((size_t)(3 * natom) * sizeof(float)); /* grad ln F of this point */
 #pragma omp for schedule(static)
@@ -836,7 +836,7 @@ void gdft_coul_vec(const float *pts, const float *expn, const int64_t *owners, c
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = loc + (int64_t)thr_idx() * wid;
 #pragma omp for schedule(static)
@@ -880,7 +880,7 @@ void gdft_dl_vec(const float *pts, const float *nrms, const float *expn, const i
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = loc + (int64_t)thr_idx() * wid;
 #pragma omp for schedule(static)
