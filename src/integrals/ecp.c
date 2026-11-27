@@ -99,10 +99,10 @@ void gdft_ecp_cgrad(const gdft_blas *blas, const double *vals, const double *ang
         if (act[shell])
             for (int64_t i = 0; i < n; i++)
                 for (int64_t g = 0; g < nang; g++) {
-                    const double weighted_dens = scl * ang_wt[g] * ctr[g * n + i];
+                    const double wtd_dm_fn = scl * ang_wt[g] * ctr[g * n + i];
                     for (int64_t axis = 0; axis < 3; axis++)
                         rows[3 * i + axis] -=
-                            2.0 * vals[((1 + axis) * n + i) * points + base + g] * weighted_dens;
+                            2.0 * vals[((1 + axis) * n + i) * points + base + g] * wtd_dm_fn;
                 }
         for (int64_t ch = 0; ch < nch; ch++) {
             const double strength = str[shell * nch + ch] * rad_wt[shell];

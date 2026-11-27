@@ -12,12 +12,12 @@
 #include <string.h>
 
 /** @brief Maximum number of chunks in a per-thread arena. */
-enum { GDFT_ARENA_CHUNKS = 64 };
+enum { GDFT_NCHUNK = 64 };
 
 /** @brief Per-thread arena chunk table and bump-allocation cursor. */
 typedef struct {
-    char *chunks[GDFT_ARENA_CHUNKS]; /**< Base pointers of allocated 64-byte aligned chunks. */
-    size_t sizes[GDFT_ARENA_CHUNKS]; /**< Byte capacities of each allocated chunk. */
+    char *chunks[GDFT_NCHUNK]; /**< Base pointers of allocated 64-byte aligned chunks. */
+    size_t sizes[GDFT_NCHUNK]; /**< Byte capacities of each allocated chunk. */
     size_t used;                     /**< Bytes currently consumed in the active chunk. */
     int cur;                         /**< Index of the active chunk in chunks[]. */
 } gdft_arena_state;
@@ -65,7 +65,7 @@ static inline void *gdft_take(size_t bytes) {
             arena->sizes[arena->cur] = size;
             break;
         }
-        if (++arena->cur == GDFT_ARENA_CHUNKS) abort();
+        if (++arena->cur == GDFT_NCHUNK) abort();
         arena->used = 0;
     }
     void *buf = arena->chunks[arena->cur] + arena->used;

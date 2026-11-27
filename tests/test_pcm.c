@@ -183,5 +183,5 @@ int main(void) {
         for (int b = 0; b < 3; b++)
             ASSERT_NEAR(sw_h[a * 3 + b] + sw_h[9 + a * 3 + b] + sw_h[18 + a * 3 + b] + sw_h[27 + a * 3 + b], 0.0f, 1e-5);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

@@ -52,7 +52,7 @@ static double fit_energy(int *atm, int *bas, double *env, const int64_t *offs, c
     return e;
 }
 
-static void check_fit_grad(const gdft_blas *bl, int *atm, int *bas, double *env) {
+static void chk_fit_grad(const gdft_blas *bl, int *atm, int *bas, double *env) {
     enum { N = 6, NX = 3, NO = 2 };
     const int64_t offs[8] = {0, 1, 4, 5, 6, 7, 8, 9}, ao_sh[2] = {0, 4}, aux_sh[2] = {4, 7};
     int64_t sh0[10], sh1[10];
@@ -365,6 +365,6 @@ int main(void) {
     gdft_3c_grad((int64_t)int3c2e_ip1_sph, 0, w3ip1, offs, ao_sh, aux_sh, NULL, cw_f, dens_f, n, schw_f, 1e-12, orb_r, aux_r, atm, natm, bas, nbas_all, env, 1);
     ASSERT_TRUE(isfinite(out3_full[0]) && isfinite(out3_pack[0]) && isfinite(orb_r[0]));
 
-    check_fit_grad(&bl, atm, bas, env);
-    return _gdft_test_failures ? 1 : 0;
+    chk_fit_grad(&bl, atm, bas, env);
+    return _gdft_nfail ? 1 : 0;
 }

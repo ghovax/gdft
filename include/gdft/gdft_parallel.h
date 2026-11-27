@@ -65,7 +65,7 @@ static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
 }
 #else
 /** @brief Maximum number of threads supported by the persistent pthread pool. */
-enum { GDFT_POOL_LIMIT = 256 };
+enum { GDFT_MAXPOOL = 256 };
 
 /** @brief Persistent pthread worker-pool synchronization state. */
 typedef struct {
@@ -126,7 +126,7 @@ static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
                                   PTHREAD_COND_INITIALIZER};
     }
     const int req = nthreads > 1 ? nthreads : 1;
-    if (nthreads > GDFT_POOL_LIMIT) nthreads = GDFT_POOL_LIMIT;
+    if (nthreads > GDFT_MAXPOOL) nthreads = GDFT_MAXPOOL;
     if (nthreads <= 1 || pthread_mutex_trylock(&pool->busy)) {
         /* Serial, nested, or rejected: this thread takes every stripe index itself, in order. */
         for (int thr = 0; thr < req; thr++) worker(context, thr);

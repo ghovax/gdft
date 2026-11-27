@@ -385,7 +385,7 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
             }
         }
     }
-    if (!failed) float_reduce(res, parts, (int64_t)size, nthreads);
+    if (!failed) freduce(res, parts, (int64_t)size, nthreads);
     if (blas->set_threads) blas->set_threads(saved);
     return failed;
 }
@@ -652,7 +652,7 @@ int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads,
             }
         }
     }
-    float_reduce(grad, parts, gsize, nthreads);
+    freduce(grad, parts, gsize, nthreads);
     gdft_arena_free(mark);
     return 0;
 }
@@ -706,7 +706,7 @@ int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, 
     return 0;
 }
 
-static void exgrad_df_ex_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
+static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
                                         const float *facs, const float *inv_root,
                                         const float *b0, int64_t wb0, const float *k0, int64_t wk0,
                                         const float *b1, int64_t wb1, const float *k1, int64_t wk1,
@@ -835,17 +835,17 @@ int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, i
         float *exc_virt = gdft_take((size_t)no * sizeof(float));
         if (blas->set_threads) blas->set_threads(nthreads);
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, o, v, 1.0F, virt, v, exc, v, 0.0F, exc_virt, o);
-        exgrad_df_ex_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
+        exg_dfk_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
                                     occ, o, exc_virt, o, occ, o, exc_virt, o,
                                     -xfrac, three_center, metric);
         if (has_deexc) {
             float *deexc_virt = gdft_take((size_t)no * sizeof(float));
             if (blas->set_threads) blas->set_threads(nthreads);
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, o, v, 1.0F, virt, v, deexc, v, 0.0F, deexc_virt, o);
-            exgrad_df_ex_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
+            exg_dfk_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
                                         occ, o, deexc_virt, o, occ, o, deexc_virt, o,
                                         -xfrac, three_center, metric);
-            exgrad_df_ex_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
+            exg_dfk_pair(blas, nfit, naux, n, nthreads, facs, inv_root,
                                         exc_virt, o, occ, o, occ, o, deexc_virt, o,
                                         -2.0F * xfrac, three_center, metric);
         }
@@ -856,7 +856,7 @@ int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, i
     return 0;
 }
 
-static int exgrad_spin_flip_solve(const gdft_blas *blas, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads,
+static int exg_sf_solve(const gdft_blas *blas, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads,
                                   float xfrac, const float *t4, const float *alpha_e, const float *beta_e,
                                   float *out_e, float *out_amps) {
     const int64_t dim = o_a * v_b;
@@ -926,7 +926,7 @@ int gdft_exg_sfconv(const gdft_blas *blas, int64_t n, int64_t o_a, int64_t v_b, 
                     t4 + i * o_a * vv, vv);
     }
     if (blas->set_threads) blas->set_threads(nthreads);
-    const int info = exgrad_spin_flip_solve(blas, o_a, v_b, cnt, nthreads, xfrac, t4, alpha_e, beta_e,
+    const int info = exg_sf_solve(blas, o_a, v_b, cnt, nthreads, xfrac, t4, alpha_e, beta_e,
                                             out_e, out_amps);
     gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
@@ -966,7 +966,7 @@ int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, i
     }
     if (blas->set_threads) blas->set_threads(nthreads);
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, oo, vv, naux, 1.0F, alpha_blk, oo, beta_blk, vv, 0.0F, t4, vv);
-    const int info = exgrad_spin_flip_solve(blas, o_a, v_b, cnt, nthreads, xfrac, t4, alpha_e, beta_e,
+    const int info = exg_sf_solve(blas, o_a, v_b, cnt, nthreads, xfrac, t4, alpha_e, beta_e,
                                             out_e, out_amps);
     gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
@@ -1005,11 +1005,11 @@ int gdft_exg_nacdm(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int n
 
 /* Contract symmetric transition density with bra core derivative and nuclear attraction derivative for one atom. */
 int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t *ao_atm,
-                                      const float *sym_trans, const float *core_deriv_bra, const float *nuc_deriv,
+                                      const float *sym_trans, const float *core_dbra, const float *nuc_deriv,
                                       float *out_atom_3) {
     const int64_t n2 = n * n;
     for (int axis = 0; axis < 3; axis++) {
-        const float *cb = core_deriv_bra + axis * n2;
+        const float *cb = core_dbra + axis * n2;
         const float *nd = nuc_deriv + axis * n2;
         float acc = 0.0F;
         for (int64_t i = 0; i < n; i++) {

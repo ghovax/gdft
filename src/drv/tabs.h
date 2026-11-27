@@ -209,7 +209,7 @@ static const float LEB_PTS[194][4] = {
     {-0.8360360155f, -0.5251185724f, -0.1590417105f, 0.0694951575f},
 };
 
-static inline float bragg_slater_bohr(int z) {
+static inline float bs_radius(int z) {
     switch (z) {
         case 1: return 0.35f * 1.8897261246f;
         case 6: return 0.70f * 1.8897261246f;

@@ -103,5 +103,5 @@ int main(void) {
     }
 
     gdft_bas_free(plan);
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

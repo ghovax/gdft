@@ -402,11 +402,11 @@ int gdft_chem_caxes(int64_t natom, const float * xyz, const void * blas, float d
  * @param[in] nums Atomic numbers, length `natom`.
  * @param[in] rot 3x3 Cartesian transformation matrix, row-major.
  * @param[in] tol Maximum allowed atomic position mismatch in bohr.
- * @param[out] permutation_out Atom mapping permutation array, length `natom`.
+ * @param[out] perm_out Atom mapping permutation array, length `natom`.
  * @param[out] rmsd_out Optional root-mean-square deviation in bohr, or `NULL`.
  * @return 0 if valid symmetry operation, `1` if any atom fails to match within `tol`, or `-1` on invalid arguments.
  */
-int gdft_chem_mop(int64_t natom, const float * xyz, const int64_t * nums, const float * rot, float tol, int64_t * permutation_out, float * rmsd_out);
+int gdft_chem_mop(int64_t natom, const float * xyz, const int64_t * nums, const float * rot, float tol, int64_t * perm_out, float * rmsd_out);
 /**
  * @brief Apply an affine Cartesian transformation @f$ \mathbf{r}' = R \mathbf{r} + \mathbf{s} @f$ to atomic coordinates.
  * @param[in] natom Number of atoms.
@@ -864,18 +864,18 @@ int gdft_exg_nacdm(const void * blas, int64_t n, int64_t o, int64_t v, int nthre
 /**
  * @brief Compute one atom's non-adiabatic coupling vector contribution from one-electron derivatives.
  *
- * Contracts @p sym_trans with nuclear attraction derivatives @p nuc_deriv and bra core-Hamiltonian derivatives @p core_deriv_bra (on @p atom) and divides by @f$ \Delta E @f$.
+ * Contracts @p sym_trans with nuclear attraction derivatives @p nuc_deriv and bra core-Hamiltonian derivatives @p core_dbra (on @p atom) and divides by @f$ \Delta E @f$.
  * @param[in] n Number of AO basis functions.
  * @param[in] atom Target atom index.
  * @param[in] e_gap Energy gap @f$ E_J - E_I @f$ in Hartree.
  * @param[in] ao_atm Atom owner index for each AO function, length `n`.
  * @param[in] sym_trans Symmetrized AO transition density, shape `(n, n)`.
- * @param[in] core_deriv_bra Bra-derivative core Hamiltonian integrals, shape `(3, n, n)`.
+ * @param[in] core_dbra Bra-derivative core Hamiltonian integrals, shape `(3, n, n)`.
  * @param[in] nuc_deriv Nuclear-attraction derivative integrals for `atom`, shape `(3, n, n)`.
  * @param[out] out_atom_3 Atomic non-adiabatic coupling vector @f$ d_{IJ}^{(A)} @f$ in bohr@f$^{-1}@f$, length 3.
  * @return 0 on success.
  */
-int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t * ao_atm, const float * sym_trans, const float * core_deriv_bra, const float * nuc_deriv, float * out_atom_3);
+int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t * ao_atm, const float * sym_trans, const float * core_dbra, const float * nuc_deriv, float * out_atom_3);
 /**
  * @brief Transform AO density-fitting factors into MO blocks @f$ B^{\text{oo}}, B^{\text{ov}}, B^{\text{vv}} @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).

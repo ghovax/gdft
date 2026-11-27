@@ -4,7 +4,7 @@
 #include <string.h>
 #include <math.h>
 
-static void mock_custom_xc(int64_t np, int64_t nspin, const float *rho, const float *sigma, const float *tau,
+static void mock_cxc(int64_t np, int64_t nspin, const float *rho, const float *sigma, const float *tau,
                            float *exc, float *vr, float *vs, float *vt) {
     (void)sigma;
     for (int64_t i = 0; i < np; i++) {
@@ -139,7 +139,7 @@ int main(void) {
 
     const int64_t cb_kinds[4] = {1, 2, 3, 8};
     const float cb_wts[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    void *const cb_fns[4] = {(void *)mock_lda_xc, (void *)mock_gga_xc, (void *)mock_mgga_xc, (void *)mock_custom_xc};
+    void *const cb_fns[4] = {(void *)mock_lda_xc, (void *)mock_gga_xc, (void *)mock_mgga_xc, (void *)mock_cxc};
     gdft_xcfun cb_xc = {4, cb_kinds, cb_wts, (void *const[4]){NULL, NULL, NULL, NULL}, cb_fns};
     gdft_xc_eval(&cb_xc, 1, 2, rho, sigma, tau2, exc2, vr2, vs2, vt2, 1);
     ASSERT_TRUE(vt2[0] != 0.0f);
@@ -261,5 +261,5 @@ int main(void) {
     float proj2[6 * 2] = {0};
     ASSERT_EQ(gdft_basis_proj(&basis, pts_t, 4, 2, 2, 1, sh2, 2, 2, axes2, 1, pgrad, pgrad, pwts, NULL, 1, proj2), 0);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

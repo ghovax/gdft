@@ -196,13 +196,13 @@ int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t di
 /* Consolidated geometry path, internal-coordinate, Wilson B-matrix, P-RFO, IRC, and NEB/GSM kernels. */
 
 
-#define GDFT_GEOM_VECTOR_FLOOR 1.0e-12f
-#define GDFT_GEOM_LINEAR_COSINE_LIMIT 0.999999f
-#define GDFT_GEOM_SMALL_NORM 1.0e-14f
-#define GDFT_GEOM_SECULAR_TOL 1.0e-12f
-#define GDFT_GEOM_SHIFT_OFFSET 1.0e-6f
-#define GDFT_GEOM_MIN_SHIFT -1.0e8f
-#define GDFT_GEOM_SECULAR_ITERS 80
+#define GEOM_VFLR 1.0e-12f
+#define GEOM_LINCOS 0.999999f
+#define GEOM_TINY 1.0e-14f
+#define GEOM_SEC_TOL 1.0e-12f
+#define GEOM_SHIFT_OFF 1.0e-6f
+#define GEOM_MINSHIFT -1.0e8f
+#define GEOM_SEC_NITER 80
 #define GDFT_GEOM_PI 3.14159265358979323846f
 
 static inline float geom_clampf(float x, float lo, float hi) {
@@ -224,7 +224,7 @@ static inline float geom_norm3(const float *a) {
 }
 
 static inline float geom_norm_n(const float *a, int64_t n) {
-    return sqrtf(float_dot(a, a, n));
+    return sqrtf(fdot(a, a, n));
 }
 
 /* Detect covalent bonds from atomic coordinates and covalent radii. Returns number of bonds. */
@@ -268,7 +268,7 @@ void gdft_geom_q(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t
             const float *b = xyz + 3 * s[3];
             const float left[3] = {a[0] - c[0], a[1] - c[1], a[2] - c[2]};
             const float right[3] = {b[0] - c[0], b[1] - c[1], b[2] - c[2]};
-            const float denom = fmaxf(geom_norm3(left) * geom_norm3(right), GDFT_GEOM_VECTOR_FLOOR);
+            const float denom = fmaxf(geom_norm3(left) * geom_norm3(right), GEOM_VFLR);
             const float cosine = geom_clampf(geom_dot3(left, right) / denom, -1.0f, 1.0f);
             vals[i] = acosf(cosine);
         } else {
@@ -283,7 +283,7 @@ void gdft_geom_q(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t
             geom_cross3(b1, b2, n1);
             geom_cross3(b2, b3, n2);
             geom_cross3(n1, n2, n1xn2);
-            const float norm2 = fmaxf(geom_norm3(b2), GDFT_GEOM_VECTOR_FLOOR);
+            const float norm2 = fmaxf(geom_norm3(b2), GEOM_VFLR);
             const float u2[3] = {b2[0] / norm2, b2[1] / norm2, b2[2] / norm2};
             const float sine = geom_dot3(n1xn2, u2);
             const float cosine = geom_dot3(n1, n2);
@@ -320,7 +320,7 @@ void gdft_geom_bmat(int64_t n_atoms, const float *xyz, int64_t n_int, const int3
             const float *a = xyz + 3 * a_idx;
             const float *b = xyz + 3 * b_idx;
             const float d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
-            const float norm = fmaxf(geom_norm3(d), GDFT_GEOM_VECTOR_FLOOR);
+            const float norm = fmaxf(geom_norm3(d), GEOM_VFLR);
             for (int k = 0; k < 3; k++) {
                 const float u = d[k] / norm;
                 row[3 * a_idx + k] += u;
@@ -333,12 +333,12 @@ void gdft_geom_bmat(int64_t n_atoms, const float *xyz, int64_t n_int, const int3
             const float *b = xyz + 3 * b_idx;
             const float left[3] = {a[0] - c[0], a[1] - c[1], a[2] - c[2]};
             const float right[3] = {b[0] - c[0], b[1] - c[1], b[2] - c[2]};
-            const float nl = fmaxf(geom_norm3(left), GDFT_GEOM_VECTOR_FLOOR);
-            const float nr = fmaxf(geom_norm3(right), GDFT_GEOM_VECTOR_FLOOR);
+            const float nl = fmaxf(geom_norm3(left), GEOM_VFLR);
+            const float nr = fmaxf(geom_norm3(right), GEOM_VFLR);
             const float ul[3] = {left[0] / nl, left[1] / nl, left[2] / nl};
             const float ur[3] = {right[0] / nr, right[1] / nr, right[2] / nr};
-            const float cosine = geom_clampf(geom_dot3(ul, ur), -GDFT_GEOM_LINEAR_COSINE_LIMIT, GDFT_GEOM_LINEAR_COSINE_LIMIT);
-            const float sine = sqrtf(fmaxf(1.0f - cosine * cosine, GDFT_GEOM_VECTOR_FLOOR));
+            const float cosine = geom_clampf(geom_dot3(ul, ur), -GEOM_LINCOS, GEOM_LINCOS);
+            const float sine = sqrtf(fmaxf(1.0f - cosine * cosine, GEOM_VFLR));
             for (int k = 0; k < 3; k++) {
                 const float gf = (cosine * ul[k] - ur[k]) / (nl * sine);
                 const float gt = (cosine * ur[k] - ul[k]) / (nr * sine);
@@ -358,10 +358,10 @@ void gdft_geom_bmat(int64_t n_atoms, const float *xyz, int64_t n_int, const int3
             float n1[3], n2[3];
             geom_cross3(b1, b2, n1);
             geom_cross3(b2, b3, n2);
-            const float norm2 = fmaxf(geom_norm3(b2), GDFT_GEOM_VECTOR_FLOOR);
+            const float norm2 = fmaxf(geom_norm3(b2), GEOM_VFLR);
             const float norm2_sq = norm2 * norm2;
-            const float ns1 = fmaxf(geom_dot3(n1, n1), GDFT_GEOM_VECTOR_FLOOR);
-            const float ns2 = fmaxf(geom_dot3(n2, n2), GDFT_GEOM_VECTOR_FLOOR);
+            const float ns1 = fmaxf(geom_dot3(n1, n1), GEOM_VFLR);
+            const float ns2 = fmaxf(geom_dot3(n2, n2), GEOM_VFLR);
             const float f1 = geom_dot3(b1, b2) / norm2_sq;
             const float f2 = geom_dot3(b3, b2) / norm2_sq;
             for (int k = 0; k < 3; k++) {
@@ -396,9 +396,9 @@ static void geom_pinv_tall(int64_t p, int64_t q, float *W, float rcond, float *M
             for (int64_t j = i + 1; j < q; j++) {
                 float *wj = WT + j * p;
                 float *vj = V + j * q;
-                const float alpha = float_dot(wi, wi, p);
-                const float beta = float_dot(wj, wj, p);
-                const float gamma = float_dot(wi, wj, p);
+                const float alpha = fdot(wi, wi, p);
+                const float beta = fdot(wj, wj, p);
+                const float gamma = fdot(wi, wj, p);
                 const float denom = sqrtf(alpha * beta);
                 if (denom <= 0.0f || fabsf(gamma) <= conv_tol * denom) continue;
                 conv = 0;
@@ -580,8 +580,8 @@ int gdft_geom_pbfgs(const gdft_blas *blas, int64_t n_dof, float *inv_hess, const
             s[i] = pos[i] - prev_pos[i];
             y[i] = proj_grad[i] - prev_grad[i];
         }
-        const float curv = float_dot(s, y, n_dof);
-        if (curv > GDFT_GEOM_VECTOR_FLOOR) {
+        const float curv = fdot(s, y, n_dof);
+        if (curv > GEOM_VFLR) {
             const float rho = 1.0f / curv;
             float *fac = gdft_take_zeros((size_t)(n_dof * n_dof) * sizeof(float));
             float *tmp = gdft_take((size_t)(n_dof * n_dof) * sizeof(float));
@@ -607,7 +607,7 @@ int gdft_geom_pbfgs(const gdft_blas *blas, int64_t n_dof, float *inv_hess, const
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_dof, 1, n_dof, 1.0f, inv_hess, n_dof, proj_grad, 1, 0.0f, hg, 1);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_dof, 1, n_dof, -1.0f, projector, n_dof, hg, 1, 0.0f, dir, 1);
 
-    if (float_dot(dir, proj_grad, n_dof) >= 0.0f) {
+    if (fdot(dir, proj_grad, n_dof) >= 0.0f) {
         for (int64_t i = 0; i < n_dof; i++) dir[i] = -proj_grad[i];
     }
     const float norm = geom_norm_n(dir, n_dof);
@@ -619,7 +619,7 @@ int gdft_geom_pbfgs(const gdft_blas *blas, int64_t n_dof, float *inv_hess, const
     return 0;
 }
 
-static float geom_secular_val(int64_t cnt, const float *evals, const float *pgrad, float sh) {
+static float geom_secular(int64_t cnt, const float *evals, const float *pgrad, float sh) {
     float tot = sh;
     for (int64_t k = 0; k < cnt; k++) {
         const float g = pgrad[k];
@@ -628,20 +628,20 @@ static float geom_secular_val(int64_t cnt, const float *evals, const float *pgra
     return tot;
 }
 
-static float geom_solve_min_sh(int64_t cnt, const float *evals, const float *pgrad) {
-    const float g2 = float_dot(pgrad, pgrad, cnt);
-    const float upper = (evals[0] < 0.0f ? evals[0] : 0.0f) - GDFT_GEOM_SECULAR_TOL;
-    if (g2 <= GDFT_GEOM_SMALL_NORM) return upper;
+static float geom_min_shift(int64_t cnt, const float *evals, const float *pgrad) {
+    const float g2 = fdot(pgrad, pgrad, cnt);
+    const float upper = (evals[0] < 0.0f ? evals[0] : 0.0f) - GEOM_SEC_TOL;
+    if (g2 <= GEOM_TINY) return upper;
     float lower = upper - 1.0f;
-    while (geom_secular_val(cnt, evals, pgrad, lower) > 0.0f && lower > GDFT_GEOM_MIN_SHIFT) lower *= 4.0f;
+    while (geom_secular(cnt, evals, pgrad, lower) > 0.0f && lower > GEOM_MINSHIFT) lower *= 4.0f;
     float left = lower, right = upper;
-    for (int iter = 0; iter < GDFT_GEOM_SECULAR_ITERS; iter++) {
+    for (int iter = 0; iter < GEOM_SEC_NITER; iter++) {
         const float mid = 0.5f * (left + right);
-        if (geom_secular_val(cnt, evals, pgrad, mid) > 0.0f)
+        if (geom_secular(cnt, evals, pgrad, mid) > 0.0f)
             right = mid;
         else
             left = mid;
-        if (fabsf(right - left) < GDFT_GEOM_SECULAR_TOL) break;
+        if (fabsf(right - left) < GEOM_SEC_TOL) break;
     }
     return 0.5f * (left + right);
 }
@@ -671,10 +671,10 @@ int gdft_geom_prfo(const gdft_blas *blas, int64_t n, const float *grad, const fl
     const float lg = pgrad[0];
     const float upper_sh = 0.5f * (lowest + sqrtf(lowest * lowest + 4.0f * lg * lg));
     const float denom = lowest - upper_sh;
-    s_modes[0] = fabsf(denom) > GDFT_GEOM_SMALL_NORM ? (-lg / denom) : 0.0f;
+    s_modes[0] = fabsf(denom) > GEOM_TINY ? (-lg / denom) : 0.0f;
 
     if (n > 1) {
-        const float lower_sh = geom_solve_min_sh(n - 1, evals + 1, pgrad + 1);
+        const float lower_sh = geom_min_shift(n - 1, evals + 1, pgrad + 1);
         for (int64_t k = 1; k < n; k++) s_modes[k] = -pgrad[k] / (evals[k] - lower_sh);
     }
     /* step = H^T @ s_modes */
@@ -693,18 +693,18 @@ void gdft_geom_bofill(int64_t n, const float *hess, const float *step, const flo
                              float *updated) {
     const gdft_mark mark = gdft_arena_mark();
     float *res = gdft_take((size_t)n * sizeof(float));
-    for (int64_t i = 0; i < n; i++) res[i] = grad_change[i] - float_dot(hess + i * n, step, n);
+    for (int64_t i = 0; i < n; i++) res[i] = grad_change[i] - fdot(hess + i * n, step, n);
 
-    const float s2 = float_dot(step, step, n);
-    const float r2 = float_dot(res, res, n);
-    if (s2 <= GDFT_GEOM_SMALL_NORM || r2 <= GDFT_GEOM_SMALL_NORM) {
+    const float s2 = fdot(step, step, n);
+    const float r2 = fdot(res, res, n);
+    if (s2 <= GEOM_TINY || r2 <= GEOM_TINY) {
         memcpy(updated, hess, (size_t)(n * n) * sizeof(float));
         gdft_arena_free(mark);
         return;
     }
-    const float dot = float_dot(res, step, n);
+    const float dot = fdot(res, step, n);
     const float phi = (dot * dot) / (s2 * r2);
-    const float inv_dot = fabsf(dot) > GDFT_GEOM_SMALL_NORM ? (1.0f / dot) : 0.0f;
+    const float inv_dot = fabsf(dot) > GEOM_TINY ? (1.0f / dot) : 0.0f;
     const float inv_s2 = 1.0f / s2;
     const float dot_over_s2 = dot * inv_s2;
 
@@ -753,20 +753,20 @@ int gdft_geom_irc(const gdft_blas *blas, int64_t n, const float *grad, const flo
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, 1, n, 1.0f, H, n, grad, 1, 0.0f, pgrad, 1);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, 1, n, 1.0f, H, n, displacement, 1, 0.0f, pdisp, 1);
 
-    const float upper = evals[0] - GDFT_GEOM_SHIFT_OFFSET;
+    const float upper = evals[0] - GEOM_SHIFT_OFF;
     float lower = upper - 1.0f;
-    while (geom_irc_res(n, evals, pgrad, pdisp, lower, rad) > 0.0f && lower > GDFT_GEOM_MIN_SHIFT) lower *= 4.0f;
+    while (geom_irc_res(n, evals, pgrad, pdisp, lower, rad) > 0.0f && lower > GEOM_MINSHIFT) lower *= 4.0f;
 
     float sh = upper;
     if (geom_irc_res(n, evals, pgrad, pdisp, upper, rad) > 0.0f) {
         float left = lower, right = upper;
-        for (int iter = 0; iter < GDFT_GEOM_SECULAR_ITERS; iter++) {
+        for (int iter = 0; iter < GEOM_SEC_NITER; iter++) {
             const float mid = 0.5f * (left + right);
             if (geom_irc_res(n, evals, pgrad, pdisp, mid, rad) > 0.0f)
                 right = mid;
             else
                 left = mid;
-            if (fabsf(right - left) < GDFT_GEOM_SECULAR_TOL) break;
+            if (fabsf(right - left) < GEOM_SEC_TOL) break;
         }
         sh = 0.5f * (left + right);
     }
@@ -888,7 +888,7 @@ void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float *xyz, const flo
             }
         }
         const float t_norm = geom_norm_n(tangent, n_dof);
-        if (t_norm > GDFT_GEOM_VECTOR_FLOOR) {
+        if (t_norm > GEOM_VFLR) {
             const float inv = 1.0f / t_norm;
             for (int64_t k = 0; k < n_dof; k++) tangent[k] *= inv;
         } else {
@@ -896,7 +896,7 @@ void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float *xyz, const flo
         }
 
         const float *grad = gradients + idx * n_dof;
-        const float par = -float_dot(grad, tangent, n_dof);
+        const float par = -fdot(grad, tangent, n_dof);
         float *out = frc + (idx - 1) * n_dof;
         if (idx == climb_idx) {
             for (int64_t k = 0; k < n_dof; k++) out[k] = -grad[k] - 2.0f * par * tangent[k];
@@ -934,7 +934,7 @@ void gdft_geom_reparam(int64_t n_images, int64_t n_dof, float *xyz) {
         lengths[i] = lengths[i - 1] + sqrtf(sq);
     }
     const float tot = lengths[n_images - 1];
-    if (tot <= GDFT_GEOM_VECTOR_FLOOR) {
+    if (tot <= GEOM_VFLR) {
         gdft_arena_free(mark);
         return;
     }
@@ -946,7 +946,7 @@ void gdft_geom_reparam(int64_t n_images, int64_t n_dof, float *xyz) {
         int64_t seg = 0;
         while (seg < n_images - 2 && lengths[seg + 1] < tgt) seg++;
         const float span = lengths[seg + 1] - lengths[seg];
-        const float frac = span > GDFT_GEOM_VECTOR_FLOOR ? ((tgt - lengths[seg]) / span) : 0.0f;
+        const float frac = span > GEOM_VFLR ? ((tgt - lengths[seg]) / span) : 0.0f;
         const float *s0 = xyz + seg * n_dof;
         const float *s1 = xyz + (seg + 1) * n_dof;
         float *dst = updated + i * n_dof;
@@ -977,13 +977,13 @@ void gdft_geom_perp(int64_t n_dof, const float *new_node, const float *dir,
     float *perp = gdft_take((size_t)n_dof * sizeof(float));
 
     const float d_norm = geom_norm_n(dir, n_dof);
-    if (d_norm > GDFT_GEOM_VECTOR_FLOOR) {
+    if (d_norm > GEOM_VFLR) {
         const float inv = 1.0f / d_norm;
         for (int64_t k = 0; k < n_dof; k++) tangent[k] = dir[k] * inv;
     } else {
         memset(tangent, 0, (size_t)n_dof * sizeof(float));
     }
-    const float g_par = float_dot(grad, tangent, n_dof);
+    const float g_par = fdot(grad, tangent, n_dof);
     for (int64_t k = 0; k < n_dof; k++) perp[k] = -grad[k] + g_par * tangent[k];
 
     const float p_norm = geom_norm_n(perp, n_dof);

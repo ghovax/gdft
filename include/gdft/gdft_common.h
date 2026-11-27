@@ -27,7 +27,7 @@
  * One fixed @p slot is assigned per call site of a translation unit; never freed.
  * Aborts if memory is exhausted.
  *
- * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param slot Fixed scratch slot index in [0, GDFT_NSCR).
  * @param cnt  Minimum number of double elements required.
  * @return 64-byte aligned pointer to at least @p cnt doubles.
  */
@@ -39,11 +39,11 @@ static inline void *scr(int slot, int64_t cnt) {
 
 /**
  * @brief Return a persistent per-thread scratch buffer of @p cnt floats.
- * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param slot Fixed scratch slot index in [0, GDFT_NSCR).
  * @param cnt  Minimum number of float elements required.
  * @return 64-byte aligned pointer to at least @p cnt floats.
  */
-static inline void *float_scr(int slot, int64_t cnt) {
+static inline void *fscr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(float));
     if (!pointer) abort();
     return pointer;
@@ -51,11 +51,11 @@ static inline void *float_scr(int slot, int64_t cnt) {
 
 /**
  * @brief Return a persistent per-thread scratch buffer of @p cnt int64_t indices.
- * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param slot Fixed scratch slot index in [0, GDFT_NSCR).
  * @param cnt  Minimum number of int64_t elements required.
  * @return 64-byte aligned pointer to at least @p cnt int64_t values.
  */
-static inline void *int_scr(int slot, int64_t cnt) {
+static inline void *iscr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(int64_t));
     if (!pointer) abort();
     return pointer;
@@ -63,12 +63,12 @@ static inline void *int_scr(int slot, int64_t cnt) {
 
 /**
  * @brief Return a zero-initialized per-thread scratch buffer of @p cnt floats.
- * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param slot Fixed scratch slot index in [0, GDFT_NSCR).
  * @param cnt  Number of float elements to allocate and zero.
  * @return 64-byte aligned pointer to @p cnt zeroed floats.
  */
-static inline void *float_scr_zeroed(int slot, int64_t cnt) {
-    void *pointer = float_scr(slot, cnt);
+static inline void *fscr_zero(int slot, int64_t cnt) {
+    void *pointer = fscr(slot, cnt);
     memset(pointer, 0, (size_t)(cnt > 0 ? cnt : 1) * sizeof(float));
     return pointer;
 }
@@ -80,7 +80,7 @@ static inline void *float_scr_zeroed(int slot, int64_t cnt) {
  * @param cnt      Number of elements per thread buffer.
  * @param nthreads Number of thread buffers to reduce.
  */
-static inline void float_reduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
+static inline void freduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t t = 0; t < cnt; t++) {
         float tot = 0.0f;
@@ -96,7 +96,7 @@ static inline void float_reduce(float *restrict out, const float *parts, int64_t
  * @param n Vector length.
  * @return Dot product sum_k a[k] * b[k].
  */
-static inline float float_dot(const float *restrict a, const float *restrict b, int64_t n) {
+static inline float fdot(const float *restrict a, const float *restrict b, int64_t n) {
     float tot = 0.0f;
 #pragma omp simd reduction(+ : tot)
     for (int64_t k = 0; k < n; k++) tot += a[k] * b[k];
@@ -105,11 +105,11 @@ static inline float float_dot(const float *restrict a, const float *restrict b, 
 
 /**
  * @brief Return a zero-initialized per-thread scratch buffer of @p cnt doubles.
- * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param slot Fixed scratch slot index in [0, GDFT_NSCR).
  * @param cnt  Number of double elements to allocate and zero.
  * @return 64-byte aligned pointer to @p cnt zeroed doubles.
  */
-static inline void *scr_zeroed(int slot, int64_t cnt) {
+static inline void *dscr_zero(int slot, int64_t cnt) {
     void *pointer = scr(slot, cnt);
     memset(pointer, 0, (size_t)(cnt > 0 ? cnt : 1) * sizeof(double));
     return pointer;

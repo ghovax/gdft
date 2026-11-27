@@ -30,7 +30,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     memcpy(xyz, job->xyz, (size_t)dof * sizeof(double));
     for (int i = 0; i < dof; i++) pos[i] = (float)xyz[i];
     for (int a = 0; a < natm; a++)
-        rad[a] = (float)(BOHR_PER_ANG * (job->z[a] == 1 ? 0.31 : job->z[a] == 6 ? 0.76 : job->z[a] == 7 ? 0.71 : 0.66));
+        rad[a] = (float)(BOHR_ANG * (job->z[a] == 1 ? 0.31 : job->z[a] == 6 ? 0.76 : job->z[a] == 7 ? 0.71 : 0.66));
     gdft_geom_hinv(natm, pos, rad, 1.3f, 0.45f, 0.15f, 0.03f, 1e-6f, inv);
     gdft_warm warm = {NULL, 0};
     float trust = 0.3f;

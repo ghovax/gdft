@@ -291,5 +291,5 @@ int main(void) {
     ASSERT_EQ(gdft_mo_comb(2, 3, 1, c_gaps, c_blk, 0.0f, NULL, 0.0f, NULL, 0.0f, NULL, 0.0f, NULL, c_out), 0);
     ASSERT_NEAR(c_out[0], 1.0f, 1e-6);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

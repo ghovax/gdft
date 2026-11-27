@@ -260,16 +260,16 @@ void gdft_inter_lvls(const double sep[3][LANES], const int64_t *comp, const int6
                                 sep[2][w] * sep[2][w]);
         power[w] = inv[w];
     }
-    double double_factorial = 1.0;
+    double dfact = 1.0;
     for (int64_t lvl = 0; lvl <= max; lvl++) {
-        const double scl = (lvl & 1 ? -1.0 : 1.0) * double_factorial;
+        const double scl = (lvl & 1 ? -1.0 : 1.0) * dfact;
         double *restrict out = lvls + lvl * cnt * LANES;
 #pragma omp simd
         for (int w = 0; w < LANES; w++) {
             out[w] = scl * power[w];
             power[w] *= inv[w] * inv[w];
         }
-        double_factorial *= (double)(2 * lvl + 1);
+        dfact *= (double)(2 * lvl + 1);
     }
     for (int64_t component = 1; component < cnt; component++) {
         const int64_t axis = ld[component], lowered = lo[3 * component + axis];

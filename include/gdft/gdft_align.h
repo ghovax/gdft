@@ -11,15 +11,15 @@
 /** @brief Alignment constants for cache lines and 256-bit AVX float vectors. */
 enum {
     GDFT_CACHE_LINE = 64,      /**< Size of a CPU cache line in bytes. */
-    GDFT_FLOATS_PER_LINE = 16  /**< Number of float32 elements per 64-byte cache line. */
+    GDFT_FLINE = 16  /**< Number of float32 elements per 64-byte cache line. */
 };
 
 /**
  * @brief Round a row width in floats up to a whole number of cache lines.
  * @param wid Unpadded row width in float32 elements.
- * @return Padded row width in float32 elements (multiple of GDFT_FLOATS_PER_LINE).
+ * @return Padded row width in float32 elements (multiple of GDFT_FLINE).
  */
-static inline size_t gdft_rows(size_t wid) { return (wid + GDFT_FLOATS_PER_LINE - 1) & ~(size_t)(GDFT_FLOATS_PER_LINE - 1); }
+static inline size_t gdft_rows(size_t wid) { return (wid + GDFT_FLINE - 1) & ~(size_t)(GDFT_FLINE - 1); }
 
 /**
  * @def GDFT_ALIGNED(pointer, bytes)

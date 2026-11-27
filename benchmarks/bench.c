@@ -85,7 +85,7 @@ static void bench_scf(const gdft_blas *bl, int64_t n, int iters) {
     free(occ_idx); free(occ_wt); free(fac);
 }
 
-static void bench_df_and_mo(const gdft_blas *bl, int64_t nao, int64_t naux, int64_t nocc, int64_t nvirt) {
+static void bench_df_mo(const gdft_blas *bl, int64_t nao, int64_t naux, int64_t nocc, int64_t nvirt) {
     double *metric = calloc((size_t)(naux * naux), sizeof(double));
     float *fac = calloc((size_t)(naux * naux), sizeof(float));
     for (int64_t i = 0; i < naux; i++) {
@@ -125,7 +125,7 @@ static void bench_df_and_mo(const gdft_blas *bl, int64_t nao, int64_t naux, int6
     free(b_oo); free(b_ov); free(b_vv); free(trial); free(dir); free(tr);
 }
 
-static void bench_molecule(const char *label, const char *xyz_path) {
+static void bench_mol(const char *label, const char *xyz_path) {
     float *xyz = NULL;
     int64_t natom = 0;
     if (load_xyz(xyz_path, &xyz, &natom) != 0) {
@@ -167,9 +167,9 @@ int main(int argc, char **argv) {
         if (pid == 0) {
             gdft_blas bl = test_blas();
             if (case_id == 0) bench_scf(&bl, full ? 256 : 128, full ? 25 : 10);
-            else if (case_id == 1) bench_df_and_mo(&bl, full ? 120 : 64, full ? 320 : 160, full ? 30 : 16, full ? 90 : 48);
-            else if (case_id == 2) bench_molecule("indigo", "benchmarks/molecules/indigo.xyz");
-            else bench_molecule("zinc_acetylacetonate", "benchmarks/molecules/zinc_acetylacetonate.xyz");
+            else if (case_id == 1) bench_df_mo(&bl, full ? 120 : 64, full ? 320 : 160, full ? 30 : 16, full ? 90 : 48);
+            else if (case_id == 2) bench_mol("indigo", "benchmarks/molecules/indigo.xyz");
+            else bench_mol("zinc_acetylacetonate", "benchmarks/molecules/zinc_acetylacetonate.xyz");
             _exit(0);
         }
         if (pid > 0) pids[nproc++] = pid;

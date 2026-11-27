@@ -68,7 +68,7 @@ int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const 
     return 0;
 }
 
-static void add_uniq_axis(const float *vec, float len, float degenerate_len, int64_t max_axes,
+static void add_axis(const float *vec, float len, float degenerate_len, int64_t max_axes,
                                float *axes_out, int64_t *naxes) {
     if (len <= degenerate_len || *naxes >= max_axes) return;
     const float inv = 1.0f / len;
@@ -115,7 +115,7 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
             r[1] = vy;
             r[2] = vz;
             nrad++;
-            add_uniq_axis(r, len, degenerate_len, max_axes, axes_out, &naxes);
+            add_axis(r, len, degenerate_len, max_axes, axes_out, &naxes);
         }
     }
     for (int64_t i = 0; i < nrad; i++) {
@@ -123,7 +123,7 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
             float c[3];
             vec_cross3(radial + i * 3, radial + j * 3, c);
             const float len = sqrtf(vec_dot3(c, c));
-            add_uniq_axis(c, len, degenerate_len, max_axes, axes_out, &naxes);
+            add_axis(c, len, degenerate_len, max_axes, axes_out, &naxes);
         }
     }
     if (blas) {
@@ -132,7 +132,7 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
             for (int k = 0; k < 3; k++) {
                 const float *ax = inertia_axes + k * 3;
                 const float len = sqrtf(vec_dot3(ax, ax));
-                add_uniq_axis(ax, len, degenerate_len, max_axes, axes_out, &naxes);
+                add_axis(ax, len, degenerate_len, max_axes, axes_out, &naxes);
             }
         }
     }
@@ -142,8 +142,8 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
 }
 
 int gdft_chem_mop(int64_t natom, const float *xyz, const int64_t *nums, const float *rot,
-                              float tol, int64_t *permutation_out, float *rmsd_out) {
-    if (natom <= 0 || !xyz || !nums || !rot || !permutation_out) return -1;
+                              float tol, int64_t *perm_out, float *rmsd_out) {
+    if (natom <= 0 || !xyz || !nums || !rot || !perm_out) return -1;
     const gdft_mark mark = gdft_arena_mark();
     uint8_t *used = gdft_take_zeros((size_t)natom);
     const float tol2 = tol * tol;
@@ -172,7 +172,7 @@ int gdft_chem_mop(int64_t natom, const float *xyz, const int64_t *nums, const fl
             return 0;
         }
         used[best] = 1;
-        permutation_out[i] = best;
+        perm_out[i] = best;
         sum_d2 += (double)best_d2;
     }
     if (rmsd_out) *rmsd_out = sqrtf((float)(sum_d2 / (double)natom));
@@ -792,7 +792,7 @@ int gdft_3body(int64_t n, const float *x, const float *distances, const float *c
         for (int64_t k = 0; k < n; k++) slope_t[i * n + k] = slope[k * n + i];
     }
     job_t job = {n,    shr, slope_t, distances,    c6,    slope, radii, scale, radius_scale,
-               alpha, scr_zeroed(1, nthreads * stride), stride, 0};
+               alpha, dscr_zero(1, nthreads * stride), stride, 0};
     parallel_run(nthreads, worker, &job);
     *e = 0.0f;
     memset(grad, 0, (size_t)(3 * n) * sizeof(float));

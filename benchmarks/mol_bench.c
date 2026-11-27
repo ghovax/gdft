@@ -170,7 +170,7 @@ static int elem_z(const char *sym) {
     return 0;
 }
 
-static const char *mol_xyz_text(const char *mol_name, char *buf, size_t cap) {
+static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
     if (strcmp(mol_name, "water") == 0) return XYZ_WATER;
     if (strcmp(mol_name, "ammonium") == 0) return XYZ_AMMONIUM;
     if (strcmp(mol_name, "water_dimer") == 0) return XYZ_DIMER;
@@ -236,14 +236,14 @@ static void free_func(func_setup_t *fs) {
     for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->funcs[i]);
 }
 
-#define BENCH_MAX_ATOMS 64
-#define BOHR_PER_ANG 1.8897261246257702
+#define MAXATM 64
+#define BOHR_ANG 1.8897261246257702
 
 typedef struct {
     double energy;
     double grad_max;
-    double grad[3 * BENCH_MAX_ATOMS];
-    double coords_ang[3 * BENCH_MAX_ATOMS];
+    double grad[3 * MAXATM];
+    double coords_ang[3 * MAXATM];
     int natm;
     int steps;
     int converged;
@@ -274,7 +274,7 @@ static gdft_cint cint_table(void) {
 /* parses an xyz block into nuclear charges and bohr coordinates; caller frees both */
 static int parse_xyz(const bench_case_t *c, int *natm, int **z, double **xyz) {
     char fbuf[8192];
-    const char *p = c->xyz_inline ? c->xyz_inline : mol_xyz_text(c->mol_name, fbuf, sizeof(fbuf));
+    const char *p = c->xyz_inline ? c->xyz_inline : xyz_text(c->mol_name, fbuf, sizeof(fbuf));
     if (!p || sscanf(p, "%d", natm) != 1 || *natm <= 0) return -1;
     for (int k = 0; k < 2; k++) {
         p = strchr(p, '\n');
@@ -290,7 +290,7 @@ static int parse_xyz(const bench_case_t *c, int *natm, int **z, double **xyz) {
         if (sscanf(p, "%15s %lf %lf %lf%n", sym, r, r + 1, r + 2, &used) != 4) return -1;
         p += used;
         (*z)[a] = elem_z(sym);
-        for (int x = 0; x < 3; x++) r[x] *= BOHR_PER_ANG;
+        for (int x = 0; x < 3; x++) r[x] *= BOHR_ANG;
     }
     return 0;
 }
@@ -326,8 +326,8 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     out->energy = res.energy, out->grad_max = res.grad_max, out->natm = natm, out->iters = res.iters;
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;
     for (int s = 0; s < res.n_ex; s++) out->ex_ev[s] = res.ex_ha[s] * 27.211386245988;
-    if (natm <= BENCH_MAX_ATOMS)
-        for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->coords_ang[i] = fin[i] / BOHR_PER_ANG;
+    if (natm <= MAXATM)
+        for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->coords_ang[i] = fin[i] / BOHR_ANG;
     if (job.df && job.gradchk && c->work == WK_FORCE)
         fprintf(stderr, "[gradchk] %s max|df-exact|=%.2e\n", c->name, res.gradchk_err);
     if (getenv("GDFT_PROFILE")) {
@@ -343,7 +343,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
 /* Steps, convergence and final structure of a Gaussian optimization. */
 typedef struct {
     int natm, steps, converged;
-    double coords_ang[3 * BENCH_MAX_ATOMS];
+    double coords_ang[3 * MAXATM];
 } g16_opt_t;
 
 /* Largest difference between the interatomic distances of two structures, independent of orientation. */
@@ -390,7 +390,7 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
     *g16_e = 0.0; *g16_ms = 0.0;
     if (access("/opt/g16/g16", X_OK) != 0) return -1;
     char fbuf[8192];
-    const char *txt = c->xyz_inline ? c->xyz_inline : mol_xyz_text(c->mol_name, fbuf, sizeof(fbuf));
+    const char *txt = c->xyz_inline ? c->xyz_inline : xyz_text(c->mol_name, fbuf, sizeof(fbuf));
     if (!txt) return -1;
     const char *p = strchr(txt, '\n'); if (!p) return -1; p++;
     p = strchr(p, '\n'); if (!p) return -1; p++;
@@ -439,7 +439,7 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
                 if (!fgets(line, sizeof(line), lp)) break;
             int natm = 0, center, number, type;
             double x, y, w;
-            while (natm < BENCH_MAX_ATOMS && fgets(line, sizeof(line), lp) &&
+            while (natm < MAXATM && fgets(line, sizeof(line), lp) &&
                    sscanf(line, "%d %d %d %lf %lf %lf", &center, &number, &type, &x, &y, &w) == 6) {
                 opt->coords_ang[3 * natm] = x;
                 opt->coords_ang[3 * natm + 1] = y;
