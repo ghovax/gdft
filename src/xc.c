@@ -177,10 +177,12 @@ void blk_dm(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi,
     memset(v->tau, 0, sizeof(float) * (size_t)np);
     for (int a = 0; a < 3; a++) memset(v->grad[a], 0, sizeof(float) * (size_t)np);
     if (occupied && no > 0 && (level == GGA ? 4 : 1) * no < na) {
-        for (int64_t i = 0; i < na; i++)
-            memcpy(s->csub + i * no, occupied + e->fns[i] * no, (size_t)no * sizeof(float));
+        const float *cmat = na == n ? occupied : s->csub;
+        if (na != n)
+            for (int64_t i = 0; i < na; i++)
+                memcpy(s->csub + i * no, occupied + e->fns[i] * no, (size_t)no * sizeof(float));
         for (int c = 0; c < ncomp; c++)
-            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0f, s->csub, no, phi + c * na * np, np, 0.0f,
+            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0f, cmat, no, phi + c * na * np, np, 0.0f,
                         s->psi + c * no * np, np);
         for (int64_t i = 0; i < no; i++) {
             const float *restrict psi = s->psi + i * np;
@@ -193,8 +195,9 @@ void blk_dm(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi,
         }
         return;
     }
-    xc_gather(d, n, e->fns, na, s->dsub);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->dsub, na, phi, np, 0.0f, s->x, np);
+    const float *dmat = na == n ? d : s->dsub;
+    if (na != n) xc_gather(d, n, e->fns, na, s->dsub);
+    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, dmat, na, phi, np, 0.0f, s->x, np);
     for (int64_t i = 0; i < na; i++) {
         const float *restrict xr = s->x + i * np;
         const float *restrict value = phi + i * np;
@@ -216,7 +219,7 @@ void blk_dm(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi,
     if (level != MGGA) return;
     for (int b = 1; b <= 3; b++) {
         const float *deriv = phi + b * na * np;
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->dsub, na, deriv, np, 0.0f, s->x, np);
+        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, dmat, na, deriv, np, 0.0f, s->x, np);
         for (int64_t i = 0; i < na; i++) {
             const float *restrict xr = s->x + i * np;
             const float *restrict g = deriv + i * np;
@@ -1542,7 +1545,9 @@ static void vpot_blk(const gdft_blas *blas, const eval_t *e, const float *phi, i
             SIMD for (int64_t p = 0; p < np; p++) zr[p] = 0.5f * w->v0[p] * v[p];
         }
     }
-    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, phi, np, z, np, 0.0f, vsub, na);
+    float *out = na == n ? tgt : vsub;
+    const float beta0 = na == n ? 1.0f : 0.0f;
+    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, phi, np, z, np, beta0, out, na);
     if (level == MGGA)
         for (int b = 1; b <= 3; b++) {
             const float *deriv = phi + b * na * np;
@@ -1551,11 +1556,20 @@ static void vpot_blk(const gdft_blas *blas, const eval_t *e, const float *phi, i
                 const float *restrict g = deriv + i * np;
                 SIMD for (int64_t p = 0; p < np; p++) zr[p] = 0.25f * w->vt[p] * g[p];
             }
-            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, deriv, np, z, np, 1.0f, vsub, na);
+            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, deriv, np, z, np, 1.0f, out, na);
         }
-    for (int64_t i = 0; i < na; i++) {
-        float *row = tgt + e->fns[i] * n;
-        for (int64_t j = 0; j < na; j++) row[e->fns[j]] += vsub[i * na + j];
+    if (na == n) return;
+    int64_t r0 = 0;
+    while (r0 < na) {
+        int64_t r1 = r0 + 1;
+        while (r1 < na && e->fns[r1] == e->fns[r1 - 1] + 1) r1++;
+        const int64_t fn0 = e->fns[r0], len = r1 - r0;
+        for (int64_t i = 0; i < na; i++) {
+            float *restrict dst = tgt + e->fns[i] * n + fn0;
+            const float *restrict src = vsub + i * na + r0;
+            SIMD for (int64_t k = 0; k < len; k++) dst[k] += src[k];
+        }
+        r0 = r1;
     }
 }
 

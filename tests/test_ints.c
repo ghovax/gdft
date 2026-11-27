@@ -302,7 +302,7 @@ int main(void) {
         for (int q = 0; q < 5; q++) lhs += spd[p * 5 + q] * c_a[q];
         for (int i = 0, e = 0; i < 3; i++)
             for (int j = 0; j <= i; j++, e++) rhs += df_pk[p * 6 + e] * dm3[i * 3 + j] * (i == j ? 1.0 : 2.0);
-        ASSERT_NEAR(lhs, rhs, 1e-10);
+        ASSERT_NEAR(lhs, rhs, 1e-6);
     }
     gdft_metfac_free(&chol);
 

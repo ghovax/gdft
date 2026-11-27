@@ -1,5 +1,104 @@
 /* Restricted SCF with incremental or fitted J and K, DIIS and an optional XC term. */
 #include "priv.h"
+#include "gdft_linalg.h"
+
+enum { SCF_DIIS_MAX = 8 };
+
+/* Pulay commutator E = X^T (F D S - S D F) X in double (permitted SCF fixed-point exception). When D = L L^T
+ * (it > 0), factoring through L (n, nocc) cuts the work to 8 n^2 nocc double FLOPs while avoiding float32
+ * amplification by ||X||_2^2 = 1 / lambda_min(S). */
+static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t nocc, int use_occ,
+                         const double *F, const double *D, const double *C, const double *X, const double *SX,
+                         double *T1, double *T2, double *M, double *L, double *A, double *B, double *err) {
+    if (use_occ && nocc > 0 && 4 * nocc < 3 * n) {
+        const double s2 = sqrt(2.0);
+        for (int64_t r = 0; r < n; r++)
+            for (int64_t k = 0; k < nocc; k++) L[r * nocc + k] = s2 * C[r * nmo + k];
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nocc, n, 1.0, F, n, L, nocc, 0.0, T1, nocc);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nocc, n, 1.0, X, nmo, T1, nocc, 0.0, B, nocc);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nocc, n, 1.0, SX, nmo, L, nocc, 0.0, A, nocc);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nmo, nocc, 1.0, B, nocc, A, nocc, 0.0, M, nmo);
+    } else {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F, n, X, nmo, 0.0, T1, nmo);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, D, n, SX, nmo, 0.0, T2, nmo);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, T1, nmo, T2, nmo, 0.0, M, nmo);
+    }
+    double max_err = 0.0;
+    for (int64_t p = 0; p < nmo; p++)
+        for (int64_t q = 0; q < nmo; q++) {
+            const double v = M[p * nmo + q] - M[q * nmo + p];
+            err[p * nmo + q] = v;
+            const double av = fabs(v);
+            if (av > max_err) max_err = av;
+        }
+    return max_err;
+}
+
+/* Equilibrated double-precision Pulay DIIS solve (permitted SCF fixed-point exception); drops the oldest vector if
+ * the augmented Gram matrix becomes nearly singular. */
+static void scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double *const *es, double *F_out) {
+    if (cnt <= 1) {
+        memcpy(F_out, fs[0], (size_t)nf * sizeof(double));
+        return;
+    }
+    double gram[SCF_DIIS_MAX][SCF_DIIS_MAX];
+    for (int i = 0; i < cnt; i++) {
+        for (int j = 0; j <= i; j++) {
+            double tot = 0.0;
+            const double *ei = es[i], *ej = es[j];
+#pragma omp simd reduction(+ : tot)
+            for (int64_t k = 0; k < ne; k++) tot += ei[k] * ej[k];
+            gram[i][j] = gram[j][i] = tot;
+        }
+    }
+    for (int start = 0; start < cnt - 1; start++) {
+        const int m = cnt - start, dim = m + 1;
+        double scale = 0.0;
+        for (int i = 0; i < m; i++)
+            if (gram[start + i][start + i] > scale) scale = gram[start + i][start + i];
+        if (!(scale > 0.0)) break;
+        double a[SCF_DIIS_MAX + 1][SCF_DIIS_MAX + 1], rhs[SCF_DIIS_MAX + 1];
+        for (int i = 0; i < m; i++) {
+            for (int j = 0; j < m; j++) a[i][j] = gram[start + i][start + j] / scale;
+            a[i][m] = a[m][i] = -1.0;
+            rhs[i] = 0.0;
+        }
+        a[m][m] = 0.0;
+        rhs[m] = -1.0;
+        int ok = 1;
+        for (int k = 0; k < dim; k++) {
+            int piv = k;
+            double best = fabs(a[k][k]);
+            for (int r = k + 1; r < dim; r++)
+                if (fabs(a[r][k]) > best) { best = fabs(a[r][k]); piv = r; }
+            if (!(best > 1e-14)) { ok = 0; break; }
+            if (piv != k) {
+                for (int c = k; c < dim; c++) { double t = a[k][c]; a[k][c] = a[piv][c]; a[piv][c] = t; }
+                double t = rhs[k]; rhs[k] = rhs[piv]; rhs[piv] = t;
+            }
+            const double inv = 1.0 / a[k][k];
+            for (int r = k + 1; r < dim; r++) {
+                const double f = a[r][k] * inv;
+                for (int c = k + 1; c < dim; c++) a[r][c] -= f * a[k][c];
+                rhs[r] -= f * rhs[k];
+            }
+        }
+        if (!ok) continue;
+        double c[SCF_DIIS_MAX + 1];
+        for (int k = dim - 1; k >= 0; k--) {
+            double s = rhs[k];
+            for (int j = k + 1; j < dim; j++) s -= a[k][j] * c[j];
+            c[k] = s / a[k][k];
+        }
+        for (int64_t e = 0; e < nf; e++) {
+            double tot = 0.0;
+            for (int i = 0; i < m; i++) tot += c[i] * fs[start + i][e];
+            F_out[e] = tot;
+        }
+        return;
+    }
+    memcpy(F_out, fs[cnt - 1], (size_t)nf * sizeof(double));
+}
 
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
                  gdft_res *res, double *mark) {
@@ -51,14 +150,18 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *F_d = calloc((size_t)nn, sizeof(double));
     int64_t nmo = gdft_scf_orth_d(&bl, n, S_d, 1e-7, X_d);
 
-    float *S_f = malloc((size_t)nn * sizeof(float));
-    float *X_f = malloc((size_t)(n * nmo) * sizeof(float));
-    float *H_f = malloc((size_t)nn * sizeof(float));
+    double *SX_d = malloc((size_t)(n * nmo) * sizeof(double));
+    double *T1_d = malloc((size_t)(n * nmo) * sizeof(double));
+    double *T2_d = malloc((size_t)(n * nmo) * sizeof(double));
+    double *M_d = malloc((size_t)(nmo * nmo) * sizeof(double));
+    double *L_d = malloc((size_t)(n * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
+    double *A_d = malloc((size_t)(nmo * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
+    double *B_d = malloc((size_t)(nmo * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
+    bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, S_d, n, X_d, nmo, 0.0, SX_d, nmo);
+
     float *C_f = calloc((size_t)(n * nmo), sizeof(float));
     float *D_f = calloc((size_t)nn, sizeof(float));
     float *vxc_f = calloc((size_t)nn, sizeof(float));
-    for (int64_t i = 0; i < nn; i++) { S_f[i] = (float)S_d[i]; H_f[i] = (float)H_d[i]; }
-    for (int64_t i = 0; i < n * nmo; i++) X_f[i] = (float)X_d[i];
 
     int64_t *occ_idx = malloc((size_t)m.nocc * sizeof(int64_t));
     double *occ_wt_d = malloc((size_t)m.nocc * sizeof(double));
@@ -76,18 +179,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     else if (gdft_sad_guess(&m, job, D_d))
         status = -1;
 
-    enum { DIIS_MAX = 8 };
-    float *diis_f[DIIS_MAX], *diis_e[DIIS_MAX];
-    for (int i = 0; i < DIIS_MAX; i++) {
-        diis_f[i] = malloc((size_t)nn * sizeof(float));
-        diis_e[i] = malloc((size_t)nn * sizeof(float));
+    /* SCF fixed-point state (Fock, Pulay commutator, DIIS history) stays in double (permitted AGENTS.md exception):
+     * float32 V+J cancellation, ||X||_2^2 noise amplification in X^T(FDS-SDF)X, and ill-conditioned DIIS B-matrices
+     * added 1-4 SCF iterations while saving < 0.2% of wall time. */
+    double *diis_f[SCF_DIIS_MAX], *diis_e[SCF_DIIS_MAX];
+    for (int i = 0; i < SCF_DIIS_MAX; i++) {
+        diis_f[i] = malloc((size_t)nn * sizeof(double));
+        diis_e[i] = malloc((size_t)(nmo * nmo) * sizeof(double));
     }
-    /* The Fock matrix, the DIIS error and history are float32. The wide ones left are forced by measurement against a
-     * tightly converged reference: H, J, K and D enter the energy (float32 H shifts it by 2e-5 Eh, a float32 density
-     * by 2e-5 Eh with 12% more iterations, float32 trace accumulation by 2e-4 Eh), J and K also arrive wide from their
-     * kernels, and a float32 diagonalization near convergence triples the iteration count. */
-    float *err_f = calloc((size_t)nn, sizeof(float));
-    int diis_cnt = 0;
+    double *err_d = calloc((size_t)(nmo * nmo), sizeof(double));
+    int diis_cnt = 0, crs_diis = 0;
 
     double e_prev = 0.0, e_tot = 0.0;
     int max_it = 60, it = 0;
@@ -99,37 +200,35 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const int64_t nfit = dctx.nfit;
     float *df_occ = NULL;
     int64_t df_no = m.nocc;
-    if (dfb) {
-        /* occupied factor of the guess density: D = L L^T */
+    if (dfb && fs.hyb_x != 0.0) {
+        /* occupied factor of the guess density: D = L L^T (only needed when exact exchange runs) */
         double *vec = malloc((size_t)nn * sizeof(double)), *val = malloc((size_t)n * sizeof(double));
-        double *eye = calloc((size_t)nn, sizeof(double));
-        for (int64_t i = 0; i < n; i++) eye[i * n + i] = 1.0;
-        gdft_scf_diag_d(&bl, 1, n, n, D_d, eye, vec, val);
+        memcpy(vec, D_d, (size_t)nn * sizeof(double));
+        gdft_eigh(&bl, n, vec, val);
         df_no = 0;
         for (int64_t k = 0; k < n; k++)
             if (val[k] > 1e-8) df_no++;
         df_occ = malloc((size_t)(n * (df_no > m.nocc ? df_no : m.nocc)) * sizeof(float));
         for (int64_t k = 0, c1 = 0; k < n; k++) {
             if (!(val[k] > 1e-8)) continue;
-            for (int64_t r = 0; r < n; r++) df_occ[r * df_no + c1] = (float)(vec[r * n + k] * sqrt(val[k]));
+            const double sv = sqrt(val[k]);
+            for (int64_t r = 0; r < n; r++) df_occ[r * df_no + c1] = (float)(vec[k * n + r] * sv);
             c1++;
         }
-        free(vec); free(val); free(eye);
+        free(vec); free(val);
     }
     lap_stage(res->stage_ms, GDFT_ST_SETUP, mark);
-    /* A cold start integrates XC on the coarse quadrature until the DIIS error falls below cerr, then stays on the
-     * full one; convergence is only ever accepted there, so the result is that of the full quadrature. */
-    const double cerr = 1e-2, dtol = job->scf_err > 0.0 ? job->scf_err : 2e-4;
+    /* A cold start on larger bases integrates XC on the coarse quadrature until max_err <= cerr, then switches without
+     * wiping DIIS to 1 (avoiding an undamped Roothaan overshoot) and evicts coarse vectors once two fine ones exist. */
+    const double cerr = 3e-2, dtol = job->scf_err > 0.0 ? job->scf_err : 2e-4;
     gdft_grid cg = {0};
-    int crs = fs.is_dft && cold;
+    int crs = fs.is_dft && cold && n >= 96;
     if (crs) gdft_grid_cinit(&cg, &m, fs.level > 0, nthreads);
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
-    float *F_f = malloc((size_t)nn * sizeof(float)), *eps_f = malloc((size_t)n * sizeof(float));
-    int fdiag = 0; /* the current orbitals come from a float32 diagonalization */
     for (it = 0; !status && it < max_it; it++) {
         int64_t nk_need = fs.hyb_x != 0.0 ? 1 : 0;
         if (dfb) {
-            if (it > 0) {
+            if (nk_need && it > 0) {
                 df_no = m.nocc;
                 for (int64_t r = 0; r < n; r++)
                     for (int64_t k = 0; k < df_no; k++) df_occ[r * df_no + k] = (float)(sqrt(2.0) * C_d[r * nmo + k]);
@@ -160,53 +259,52 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0;
         for (int64_t i = 0; i < nn; i++) {
             double jv = jk_d[i], kv = jk_d[nn + i];
-            F_f[i] = H_f[i] + (float)jv - 0.5f * (float)fs.hyb_x * (float)kv + vxc_f[i];
+            F_d[i] = H_d[i] + jv - 0.5 * fs.hyb_x * kv + (double)vxc_f[i];
             tr_h += D_d[i] * H_d[i];
             tr_j += D_d[i] * jv;
             tr_k += D_d[i] * kv;
         }
         e_tot = tr_h + 0.5 * tr_j - 0.25 * fs.hyb_x * tr_k + exc_val + enuc;
 
-        gdft_scf_grad_f(&bl, 1, n, nmo, F_f, D_f, S_f, X_f, err_f);
-        double max_err = 0.0;
-        for (int64_t i = 0; i < nmo * nmo; i++) {
-            double v = fabsf(err_f[i]);
-            if (v > max_err) max_err = v;
-        }
+        const double max_err = scf_grad_d(&bl, n, nmo, m.nocc, it > 0, F_d, D_d, C_d, X_d, SX_d,
+                                          T1_d, T2_d, M_d, L_d, A_d, B_d, err_d);
         double e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
-        if (it >= 2 && !crs && !fdiag && fabs(e_tot - e_prev) < e_tol && max_err < dtol) { it++; break; }
+        if (it >= 2 && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) { it++; break; }
         /* energies of the two quadratures are not comparable */
         e_prev = crs ? 0.0 : e_tot;
         const int swc = crs && (max_err <= cerr || it >= max_it / 2);
 
-        if (diis_cnt == DIIS_MAX) {
-            float *tf = diis_f[0], *te = diis_e[0];
-            for (int s = 0; s < DIIS_MAX - 1; s++) { diis_f[s] = diis_f[s + 1]; diis_e[s] = diis_e[s + 1]; }
-            diis_f[DIIS_MAX - 1] = tf; diis_e[DIIS_MAX - 1] = te;
+        if (diis_cnt == SCF_DIIS_MAX) {
+            double *tf = diis_f[0], *te = diis_e[0];
+            for (int s = 0; s < SCF_DIIS_MAX - 1; s++) { diis_f[s] = diis_f[s + 1]; diis_e[s] = diis_e[s + 1]; }
+            diis_f[SCF_DIIS_MAX - 1] = tf; diis_e[SCF_DIIS_MAX - 1] = te;
+            if (crs_diis > 0) crs_diis--;
         } else {
             diis_cnt++;
         }
         const int slot = diis_cnt - 1;
-        memcpy(diis_f[slot], F_f, (size_t)nn * sizeof(float));
-        memcpy(diis_e[slot], err_f, (size_t)(nmo * nmo) * sizeof(float));
-        gdft_scf_diis_f(&bl, diis_cnt, nn, nmo * nmo, (const float *const *)diis_f, (const float *const *)diis_e, F_f);
+        memcpy(diis_f[slot], F_d, (size_t)nn * sizeof(double));
+        memcpy(diis_e[slot], err_d, (size_t)(nmo * nmo) * sizeof(double));
+        if (crs) crs_diis = diis_cnt;
+        if (!crs && crs_diis > 0 && diis_cnt - crs_diis >= 2) {
+            /* once two fine-grid vectors exist, evict the coarse history without dropping to a Roothaan step */
+            const int drop = crs_diis;
+            double *sf[SCF_DIIS_MAX], *se[SCF_DIIS_MAX];
+            for (int s = 0; s < SCF_DIIS_MAX; s++) sf[s] = diis_f[s], se[s] = diis_e[s];
+            for (int s = 0; s < SCF_DIIS_MAX; s++) {
+                diis_f[s] = sf[(s + drop) % SCF_DIIS_MAX];
+                diis_e[s] = se[(s + drop) % SCF_DIIS_MAX];
+            }
+            diis_cnt -= drop;
+            crs_diis = 0;
+        }
+        scf_diis_d(diis_cnt, nn, nmo * nmo, diis_f, diis_e, F_d);
 
         if (swc) {
-            /* the extrapolation above still uses the history; no later one mixes the two quadratures */
             crs = 0;
-            diis_cnt = 0;
         }
 
-        /* early float32 diagonalization raised iteration counts without consistent gain; keep double */
-        fdiag = 0;
-        if (fdiag) {
-            gdft_scf_diag_f(&bl, 1, n, nmo, F_f, X_f, C_f, eps_f);
-            for (int64_t i = 0; i < n * nmo; i++) C_d[i] = (double)C_f[i];
-            for (int64_t i = 0; i < nmo; i++) eps_d[i] = (double)eps_f[i];
-        } else {
-            for (int64_t i = 0; i < nn; i++) F_d[i] = F_f[i];
-            gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
-        }
+        gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
         gdft_scf_dens_d(&bl, n, nmo, m.nocc, C_d, occ_idx, occ_wt_d, fac_d, D_d);
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
     }
@@ -224,15 +322,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         memcpy(warm->dens, D_d, (size_t)nn * sizeof(double));
     }
 
-    for (int i = 0; i < DIIS_MAX; i++) {
+    for (int i = 0; i < SCF_DIIS_MAX; i++) {
         free(diis_f[i]);
         free(diis_e[i]);
     }
-    free(err_f); free(F_f); free(eps_f);
+    free(err_d);
+    free(SX_d); free(T1_d); free(T2_d); free(M_d); free(L_d); free(A_d); free(B_d);
     if (cg.points) gdft_grid_free(&cg);
     free(S_d); free(T_d); free(V_d); free(H_d);
     free(X_d); free(F_d);
-    free(S_f); free(X_f); free(H_f); free(vxc_f);
+    free(vxc_f);
     free(occ_idx); free(occ_wt_d); free(fac_d);
     free(jk_d); free(df_occ);
     *w = (gdft_wfn){n, nmo, C_d, eps_d, D_d, schwarz, C_f, D_f, C_occ, dfb, ref, tabs, dctx};

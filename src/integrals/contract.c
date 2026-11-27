@@ -182,14 +182,29 @@ static void expand_rows(const float *blk, int64_t size, int64_t stride, int64_t 
     int64_t p = 0;
     for (; p + 4 <= size; p += 4) {
         const double w0 = g[p], w1 = g[p + 1], w2 = g[p + 2], w3 = g[p + 3];
+#if defined(__AVX2__) && defined(__FMA__)
+        const __m256d vw0 = _mm256_set1_pd(w0), vw1 = _mm256_set1_pd(w1),
+                      vw2 = _mm256_set1_pd(w2), vw3 = _mm256_set1_pd(w3);
+#endif
         for (int64_t i = r0; i < r1; i++) {
             const int64_t pair = i * (i + 1) / 2;
             const float *restrict a = blk + p * stride + (full ? i * n : pair), *restrict b = a + stride,
                                   *restrict c = b + stride, *restrict e = c + stride;
             double *restrict out = own + pair - base;
+            int64_t k = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+            for (; k + 4 <= i + 1; k += 4) {
+                __m256d o = _mm256_loadu_pd(out + k);
+                o = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(a + k)), vw0, o);
+                o = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(b + k)), vw1, o);
+                o = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(c + k)), vw2, o);
+                o = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(e + k)), vw3, o);
+                _mm256_storeu_pd(out + k, o);
+            }
+#endif
 #pragma omp simd
-            for (int64_t k = 0; k <= i; k++)
-                out[k] += w0 * (double)a[k] + w1 * (double)b[k] + w2 * (double)c[k] + w3 * (double)e[k];
+            for (int64_t t = k; t <= i; t++)
+                out[t] += w0 * (double)a[t] + w1 * (double)b[t] + w2 * (double)c[t] + w3 * (double)e[t];
         }
     }
     for (; p < size; p++)
@@ -236,17 +251,19 @@ static void stream_facs(const gdft_blas *blas, const float *storage, int64_t nau
         const int64_t base = r0 * (r0 + 1) / 2, wid = r1 * (r1 + 1) / 2 - base;
         double *own = coul ? dscr_zero(2, cnt * wid) : NULL;
         double *g = scr(3, cnt * rows);
-        float *copy = cnt > 1 ? fscr(4, rows * wid) : NULL;
+        float *copy = cnt > 1 && full ? fscr(4, rows * wid) : NULL;
         float *prod = cnt > 1 ? fscr(5, cnt * (wid > rows ? wid : rows)) : NULL;
         float *wts = cnt > 1 ? fscr(6, cnt * rows) : NULL;
         for (int64_t start = 0, turn = 0; start < naux; start += rows, turn++) {
             const int64_t size = naux - start < rows ? naux - start : rows;
             const float *blk = storage + start * stride;
-            if (cnt > 1)
+            const float *bsrc = full ? copy : blk + base;
+            const int64_t bld = full ? wid : stride;
+            if (cnt > 1 && full)
                 for (int64_t p = 0; p < size; p++)
                     for (int64_t i = r0; i < r1; i++)
                         memcpy(copy + p * wid + i * (i + 1) / 2 - base,
-                               blk + p * stride + (full ? i * n : i * (i + 1) / 2), (size_t)(i + 1) * sizeof(float));
+                               blk + p * stride + i * n, (size_t)(i + 1) * sizeof(float));
             if (proj) {
                 double *buf = partials + (turn & 1) * nthreads * cnt * rows;
                 double *mine = buf + thr * cnt * rows;
@@ -254,7 +271,7 @@ static void stream_facs(const gdft_blas *blas, const float *storage, int64_t nau
                     proj_rows(blk, size, stride, n, full, r0, r1, dm, mine);
                 } else {
                     if (wid)
-                        mul_f(blas, 0, 1, cnt, size, wid, nar + base, pairs, copy, wid, 0.0f, prod,
+                        mul_f(blas, 0, 1, cnt, size, wid, nar + base, pairs, bsrc, bld, 0.0f, prod,
                                    size);
                     for (int64_t m = 0; m < cnt; m++)
                         for (int64_t p = 0; p < size; p++)
@@ -277,7 +294,7 @@ static void stream_facs(const gdft_blas *blas, const float *storage, int64_t nau
                 expand_rows(blk, size, stride, n, full, r0, r1, g, own);
             } else {
                 for (int64_t e = 0; e < cnt * size; e++) wts[e] = (float)g[e];
-                mul_f(blas, 0, 0, cnt, wid, size, wts, size, copy, wid, 0.0f, prod, wid);
+                mul_f(blas, 0, 0, cnt, wid, size, wts, size, bsrc, bld, 0.0f, prod, wid);
 #pragma omp simd
                 for (int64_t e = 0; e < cnt * wid; e++) own[e] += (double)prod[e];
             }
@@ -330,15 +347,12 @@ void gdft_df_coul(const gdft_blas *blas, const float *storage, const gdft_metfac
     pack_dens(dm, cnt, n, compact, nthreads);
     double *proj = scr(7, cnt * rows);
     if (pack) {
-        for (int64_t m = 0; m < cnt; m++)
-            stream_facs(blas, storage, rows, stride, n, 0, compact + m * pairs, 1, proj + m * rows, 1, NULL, nthreads);
+        stream_facs(blas, storage, rows, stride, n, 0, compact, cnt, proj, 1, NULL, nthreads);
         if (mf->low)
             gdft_metfac_solve(blas, mf, proj, cnt);
         else
             apply_imet(blas, mf->rm12, naux, nfit, cnt, proj, nthreads);
-        for (int64_t m = 0; coul && m < cnt; m++)
-            stream_facs(blas, storage, rows, stride, n, 0, compact + m * pairs, 1, proj + m * rows, 0,
-                        coul + m * n * n, nthreads);
+        if (coul) stream_facs(blas, storage, rows, stride, n, 0, compact, cnt, proj, 0, coul, nthreads);
     } else {
         stream_facs(blas, storage, rows, stride, n, 1, compact, cnt, proj, 1, coul, nthreads);
     }
@@ -558,10 +572,9 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
     {
         float *shr = gdft_scr(1, (size_t)(n * blk * k) * sizeof(float));
         float *half = gdft_scr(2, (size_t)(n * blk * k) * sizeof(float));
-        float *prod = gdft_scr(3, (size_t)nn * sizeof(float));
         float *flat = gdft_scr(4, (size_t)(n * blk * k) * sizeof(float));
         float *mine = parts + THREAD_ID() * wid;
-        failed = !shr || !half || !prod || !flat;
+        failed = !shr || !half || !flat;
 #pragma omp for schedule(static, 1)
         for (int64_t start = 0; start < nfit; start += blk) {
             if (failed) continue;
@@ -569,10 +582,7 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
             blk_half(blas, facs + start * nn, size, n, left, k, flat, shr);
             for (int64_t c = 0; c < cnt; c++) {
                 blk_half(blas, facs + start * nn, size, n, right + c * n * k, k, flat, half);
-                mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 0.0f, prod, n);
-                float *restrict acc = mine + c * nn;
-#pragma omp simd
-                for (int64_t e = 0; e < nn; e++) acc[e] += prod[e];
+                mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 1.0f, mine + c * nn, n);
             }
         }
     }
