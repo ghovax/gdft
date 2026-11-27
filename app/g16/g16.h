@@ -110,6 +110,8 @@ void g16_print_berny(FILE *out, int full, const gdft_opt_step *step);
 /* restart.c: reads what the step takes from its checkpoint `path` or %oldchk into in and src; 0 or -1 with a
  * message in err */
 int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t cap);
+/* whether the checkpoint holds exactly the shells of job, which two Gen sections of one name need not */
+int g16_same_shells(const gjf_job *in, const gdft_job *job, const gdft_ckpt *src);
 /* the unnamed checkpoint of this run, in GAUSS_SCRDIR or the working directory */
 void g16_scratch_path(char *out, size_t cap);
 

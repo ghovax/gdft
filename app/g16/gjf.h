@@ -33,9 +33,14 @@ typedef struct {
     int zmatrix;     /* the molecule is a Z-matrix */
     const char *mol; /* its lines in the input text, which outlives the job; null when read from a checkpoint */
     size_t mol_len;
+    int connectivity;  /* Geom=Connectivity: a table follows the molecule */
+    const char *gen;   /* the general basis input of Gen, closed by a blank line; null otherwise */
     int z[GJF_MAXATM];
     double xyz[3 * GJF_MAXATM]; /* bohr */
 } gjf_job;
+
+/* library name of a basis set the route can name, or null */
+const char *gjf_basis_key(const char *name);
 
 /* element symbol of atomic number z, "X" outside the table */
 const char *g16_symbol(int z);

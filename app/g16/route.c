@@ -19,7 +19,14 @@ static const struct {
     {"def2svp", "def2svp", "def2SVP"},
     {"6-31g**", "631gss", "6-31G(d,p)"},
     {"6-31g(d,p)", "631gss", "6-31G(d,p)"},
+    {"gen", "gen", "Gen"},
 };
+
+const char *gjf_basis_key(const char *name) {
+    for (size_t i = 0; i < sizeof(BASES) / sizeof(BASES[0]); i++)
+        if (!strcasecmp(name, BASES[i].name)) return BASES[i].basis;
+    return NULL;
+}
 
 /* what the route has named so far */
 typedef struct {
@@ -80,7 +87,9 @@ static int geom_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->geom = GJF_GEOM_ALL;
         else if (!strcasecmp(opt[i], "check") || !strcasecmp(opt[i], "checkpoint"))
             job->geom = job->geom == GJF_GEOM_ALL ? GJF_GEOM_ALL : GJF_GEOM_CHECK;
-        else if (strcasecmp(opt[i], "connectivity"))
+        else if (!strcasecmp(opt[i], "connectivity"))
+            job->connectivity = 1;
+        else
             return gjf_fail(rd, "unsupported Geom option: %s", opt[i]);
     }
     return 0;

@@ -1,5 +1,6 @@
 /* What a step reads from a checkpoint, and where the unnamed one lives. */
 #include "g16.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -33,6 +34,22 @@ static int take_mol(gjf_job *in, const gdft_ckpt *src, char *err, size_t cap) {
         snprintf(in->title, sizeof(in->title), "%s", src->title);
     }
     return gjf_check(in, err, cap);
+}
+
+int g16_same_shells(const gjf_job *in, const gdft_job *job, const gdft_ckpt *src) {
+    int s = 0, p = 0;
+    for (int a = 0; a < in->natm; a++) {
+        const gdft_elem *el = g16_elem(job, in->z[a]);
+        for (int k = 0; el && k < el->nshell; k++, s++) {
+            const gdft_sh *sh = &el->shs[k];
+            if (s >= src->nshell || src->sh_atom[s] != a || src->sh_l[s] != sh->l || src->sh_nprim[s] != sh->nprim) return 0;
+            for (int i = 0; i < sh->nprim; i++, p++)
+                if (fabs(src->expn[p] - sh->expn[i]) > 1e-6 * sh->expn[i] ||
+                    fabs(src->coeffs[p] - sh->coeffs[i]) > 1e-6 * fabs(sh->coeffs[i]))
+                    return 0;
+        }
+    }
+    return s == src->nshell;
 }
 
 int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t cap) {

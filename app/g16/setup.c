@@ -150,9 +150,73 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
     return set;
 }
 
-static int holds_elem(const gdft_elem *elems, int nelem, int z) {
+static const gdft_elem *set_elem(const gdft_elem *elems, int nelem, int z) {
     for (int e = 0; e < nelem; e++)
-        if (elems[e].z == z) return 1;
+        if (elems[e].z == z) return &elems[e];
+    return NULL;
+}
+
+/* the elements of one Gen section; blocks own the shells it lists itself */
+enum { GEN_MAXBLK = 256 };
+static struct {
+    int nblk, nelem;
+    gdft_gbs_block blks[GEN_MAXBLK];
+    gdft_elem elems[SET_MAXZ];
+} GEN;
+
+static void gen_free(void) {
+    for (int b = 0; b < GEN.nblk; b++) gdft_gbs_free(&GEN.blks[b]);
+    GEN.nblk = GEN.nelem = 0;
+}
+
+/* Marks with block b the atoms its centers name; owner holds one block per atom, -1 for none. */
+static int claim_atoms(const gjf_job *in, int b, int *owner, char *err, size_t cap) {
+    const gdft_gbs_block *blk = &GEN.blks[b];
+    for (int c = 0; c < blk->nctr; c++) {
+        const int ctr = blk->ctr[c];
+        if (ctr < 0 && -ctr > in->natm) return snprintf(err, cap, "Gen names atom %d of %d", -ctr, in->natm), -1;
+        for (int a = 0; a < in->natm; a++) {
+            if (ctr > 0 ? in->z[a] != ctr : a != -ctr - 1) continue;
+            if (owner[a] >= 0)
+                return snprintf(err, cap, "Gen gives a basis set to atom %d twice", a + 1), -1;
+            owner[a] = b;
+        }
+    }
+    return 0;
+}
+
+/* The elements of the Gen section of in, named "gen"; 0 or -1 with a message. */
+static int gen_load(const gjf_job *in, char *err, size_t cap) {
+    gen_free();
+    int owner[GJF_MAXATM];
+    for (int a = 0; a < in->natm; a++) owner[a] = -1;
+    const char *cur = in->gen;
+    int got = 0;
+    while (cur && GEN.nblk < GEN_MAXBLK && (got = gdft_gbs_next(&cur, &GEN.blks[GEN.nblk], err, cap)) == 1)
+        if (claim_atoms(in, GEN.nblk++, owner, err, cap)) return -1;
+    if (got) return got < 0 ? -1 : (snprintf(err, cap, "Gen has more than %d blocks", GEN_MAXBLK), -1);
+    for (int a = 0; a < in->natm; a++) {
+        const int z = in->z[a], b = owner[a];
+        if (b < 0) return snprintf(err, cap, "Gen gives atom %d no basis set", a + 1), -1;
+        int first = 0;
+        while (in->z[first] != z) first++;
+        if (owner[first] != b)
+            return snprintf(err, cap, "different basis sets for atoms of one element are not supported"), -1;
+        if (first != a) continue;
+        const gdft_gbs_block *blk = &GEN.blks[b];
+        gdft_elem elem = {z, "gen", blk->nshell, blk->shs};
+        if (blk->set[0]) {
+            const char *key = gjf_basis_key(blk->set);
+            if (!key || !strcmp(key, "gen")) return snprintf(err, cap, "unknown basis set in Gen: %s", blk->set), -1;
+            const libset *set = load_set(key, err, cap);
+            if (!set) return -1;
+            const gdft_elem *found = set_elem(set->elems, set->nelem, z);
+            if (!found) return snprintf(err, cap, "Atomic number out of range for %s basis set.", blk->set), -1;
+            elem.nshell = found->nshell, elem.shs = found->shs;
+        }
+        if (GEN.nelem == SET_MAXZ) return snprintf(err, cap, "Gen covers too many elements"), -1;
+        GEN.elems[GEN.nelem++] = elem;
+    }
     return 0;
 }
 
@@ -174,14 +238,23 @@ int g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthrea
         .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
         .opt_del = (void (*)(void **))CINTdel_optimizer,
     };
-    const libset *orb = load_set(in->basis, err, cap), *fit = orb ? load_set("jkfit", err, cap) : NULL;
-    if (!orb || !fit) return -1;
+    const libset *fit = load_set("jkfit", err, cap), *orb = NULL;
+    const gdft_elem *elems = GEN.elems;
+    int nelem = 0;
+    if (!fit) return -1;
+    if (!strcmp(in->basis, "gen")) {
+        if (gen_load(in, err, cap)) return -1;
+        nelem = GEN.nelem;
+    } else {
+        if (!(orb = load_set(in->basis, err, cap))) return -1;
+        elems = orb->elems, nelem = orb->nelem;
+    }
     for (int a = 0; a < in->natm; a++)
-        if (!holds_elem(orb->elems, orb->nelem, in->z[a]) || !holds_elem(fit->elems, fit->nelem, in->z[a]))
+        if (!set_elem(elems, nelem, in->z[a]) || !set_elem(fit->elems, fit->nelem, in->z[a]))
             return snprintf(err, cap, "Atomic number out of range for %s basis set.", in->label), -1;
     *job = (gdft_job){
         .bl = &bl, .ci = &ci, .func = &f->func, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
-        .basis = in->basis, .elems = orb->elems, .nelem = orb->nelem, .aux = fit->elems, .naux = fit->nelem,
+        .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
         .scf_err = in->tight ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin,
