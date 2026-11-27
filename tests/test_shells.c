@@ -6,12 +6,98 @@
 #include "cint.h"
 #include "cint_funcs.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Symbols present in libcint.dylib not in cint_funcs.h */
 extern CINTIntegralFunction int1e_grids_sph;
 extern CINTIntegralFunction int3c2e_sph;
 extern CINTIntegralFunction int2c2e_sph;
+
+/* fitted two-electron energy at fixed density, solved in double */
+static double fit_energy(int *atm, int *bas, double *env, const int64_t *offs, const double *dm, double hyb,
+                         const int64_t *sh0, const int64_t *sh1, const float *ones) {
+    enum { N = 6, NX = 3 };
+    const int64_t aux_sh[2] = {4, 7};
+    double v[NX * NX] = {0}, b[NX][N * N], x[NX][N * N], e = 0.0;
+    float raw[NX * 21] = {0};
+    const int64_t w2 = gdft_query_work((int64_t)int2c2e_sph, 2, atm, 3, bas, 7, env);
+    const int64_t w3 = gdft_query_work((int64_t)int3c2e_sph, 3, atm, 3, bas, 7, env);
+    gdft_int_mat((int64_t)int2c2e_sph, 0, w2, v, offs, aux_sh, aux_sh, 1, 1, NX, NX, atm, 3, bas, 7, env, 1);
+    gdft_3c_pack((int64_t)int3c2e_sph, 0, w3, raw, offs, sh0, sh1, 10, aux_sh, 21, ones, ones, 0.0, atm, 3, bas, 7, env, 1);
+    for (int p = 0; p < NX; p++)
+        for (int i = 0; i < N; i++)
+            for (int j = 0; j < N; j++) {
+                const int hi = i > j ? i : j, lo = i > j ? j : i;
+                x[p][i * N + j] = b[p][i * N + j] = raw[p * 21 + hi * (hi + 1) / 2 + lo];
+            }
+    for (int k = 0; k < NX; k++)
+        for (int r = 0; r < NX; r++) {
+            if (r == k) continue;
+            const double f = v[r * NX + k] / v[k * NX + k];
+            for (int c = 0; c < NX; c++) v[r * NX + c] -= f * v[k * NX + c];
+            for (int t = 0; t < N * N; t++) x[r][t] -= f * x[k][t];
+        }
+    for (int k = 0; k < NX; k++)
+        for (int t = 0; t < N * N; t++) x[k][t] /= v[k * NX + k];
+    for (int p = 0; p < NX; p++) {
+        double gp = 0.0, xp = 0.0;
+        for (int t = 0; t < N * N; t++) gp += b[p][t] * dm[t], xp += x[p][t] * dm[t];
+        e += 0.5 * gp * xp;
+        for (int m = 0; m < N; m++)
+            for (int l = 0; l < N; l++)
+                for (int nu = 0; nu < N; nu++)
+                    for (int s = 0; s < N; s++) e -= 0.25 * hyb * dm[m * N + l] * dm[nu * N + s] * b[p][m * N + nu] * x[p][l * N + s];
+    }
+    return e;
+}
+
+static void check_fit_grad(const Blas *bl, int *atm, int *bas, double *env) {
+    enum { N = 6, NX = 3, NO = 2 };
+    const int64_t offs[8] = {0, 1, 4, 5, 6, 7, 8, 9}, ao_sh[2] = {0, 4}, aux_sh[2] = {4, 7};
+    int64_t sh0[10], sh1[10];
+    gdft_shell_pairs(0, 4, sh0, sh1);
+    float ones[16], occ[N * NO], dens[N * N], raw[NX * 21] = {0}, rm12[NX * NX] = {0}, facs[NX * N * N];
+    double dm[N * N], met[NX * NX], v[NX * NX] = {0}, der[3 * NX * NX] = {0}, mrows[NX * 3], grad[9] = {0};
+    for (int i = 0; i < 16; i++) ones[i] = 1.0f;
+    for (int i = 0; i < N * NO; i++) occ[i] = (float)(0.3 * sin(1.0 + 1.7 * i));
+    for (int i = 0; i < N; i++)
+        for (int j = 0; j < N; j++) {
+            dm[i * N + j] = (double)occ[i * NO] * occ[j * NO] + (double)occ[i * NO + 1] * occ[j * NO + 1];
+            dens[i * N + j] = (float)dm[i * N + j];
+        }
+    const double hyb = 0.4;
+    const int64_t w2 = gdft_query_work((int64_t)int2c2e_sph, 2, atm, 3, bas, 7, env);
+    const int64_t w3 = gdft_query_work((int64_t)int3c2e_sph, 3, atm, 3, bas, 7, env);
+    gdft_int_mat((int64_t)int2c2e_sph, 0, w2, v, offs, aux_sh, aux_sh, 1, 1, NX, NX, atm, 3, bas, 7, env, 1);
+    gdft_3c_pack((int64_t)int3c2e_sph, 0, w3, raw, offs, sh0, sh1, 10, aux_sh, 21, ones, ones, 0.0, atm, 3, bas, 7, env, 1);
+    const int64_t kept = llabs((long long)gdft_met_ifac(bl, v, NX, 1e-12, rm12, 1));
+    ASSERT_TRUE(kept == NX);
+    gdft_df_facs(bl, raw, rm12, NX, kept, N, facs, 1);
+    float coeff[NX], wts[NX * N * N], orb[4 * 3] = {0}, aux[NX * 3] = {0};
+    ASSERT_TRUE(!gdft_df_gwts(bl, facs, rm12, NX, kept, N, dens, occ, NO, (float)hyb, coeff, wts, met, 1));
+    const int64_t w3d = gdft_query_work((int64_t)int3c2e_ip1_sph, 3, atm, 3, bas, 7, env);
+    gdft_3c_grad((int64_t)int3c2e_ip1_sph, 0, w3d, offs, ao_sh, aux_sh, wts, NULL, NULL, N, ones, 0.0, orb, aux, atm, 3, bas, 7, env, 1);
+    const int64_t w2d = gdft_query_work((int64_t)int2c2e_ip1_sph, 2, atm, 3, bas, 7, env);
+    gdft_int_mat((int64_t)int2c2e_ip1_sph, 0, w2d, der, offs, aux_sh, aux_sh, 0, 3, NX, NX, atm, 3, bas, 7, env, 1);
+    gdft_metric_grad(der, met, NX, mrows, 1);
+    const int sh_at[4] = {0, 0, 1, 2};
+    for (int k = 0; k < 3; k++) {
+        for (int s = 0; s < 4; s++) grad[3 * sh_at[s] + k] -= 2.0 * orb[3 * s + k];
+        for (int p = 0; p < NX; p++) grad[3 * p + k] += mrows[3 * p + k] - aux[3 * p + k];
+    }
+    for (int a = 0; a < 3; a++)
+        for (int k = 0; k < 3; k++) {
+            double *x = env + atm[a * ATM_SLOTS + PTR_COORD] + k;
+            const double at = *x, h = 1e-4;
+            *x = at + h;
+            const double up = fit_energy(atm, bas, env, offs, dm, hyb, sh0, sh1, ones);
+            *x = at - h;
+            const double dn = fit_energy(atm, bas, env, offs, dm, hyb, sh0, sh1, ones);
+            *x = at;
+            ASSERT_NEAR(grad[3 * a + k], (up - dn) / (2.0 * h), 2e-5);
+        }
+}
 
 int main(void) {
     Blas bl = test_blas();
@@ -279,5 +365,6 @@ int main(void) {
     gdft_3c_grad((int64_t)int3c2e_ip1_sph, 0, w3ip1, offs, ao_sh, aux_sh, NULL, cw_f, dens_f, n, schw_f, 1e-12, orb_r, aux_r, atm, natm, bas, nbas_all, env, 1);
     ASSERT_TRUE(isfinite(out3_full[0]) && isfinite(out3_pack[0]) && isfinite(orb_r[0]));
 
+    check_fit_grad(&bl, atm, bas, env);
     return _gdft_test_failures ? 1 : 0;
 }

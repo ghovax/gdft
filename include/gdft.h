@@ -1508,6 +1508,63 @@ void gdft_trans_ld_f(const float * vals, int64_t a, int64_t b, int64_t c, float 
  */
 int gdft_df_tk(const void * blas, const float * facs, int64_t nfit, int64_t n, const float * left, int64_t k, const float * right, int64_t cnt, int64_t blk, double * out, int64_t nthreads);
 
+/**
+ * @brief Weights of the density-fitted Coulomb and exchange nuclear gradient.
+ *
+ * The derivative of the fitted two-electron energy is @f$ \sum_P W_{P\mu\nu} \partial(P|\mu\nu) - \tfrac12 \sum_{PQ} M_{PQ} \partial V_{PQ} @f$.
+ * Contract @p wts with `gdft_3c_grad` and @p met with `gdft_metric_grad`.
+ * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] facs Fitting factors from `gdft_df_facs`, shape `(nfit, n, n)`.
+ * @param[in] rm12 Metric factor from `gdft_met_ifac`, shape `(naux, nfit)`.
+ * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
+ * @param[in] occ Occupied factor @f$ L @f$ with @f$ D = L L^\top @f$, shape `(n, no)`; unused when @p hyb_x is zero.
+ * @param[in] hyb_x Exact-exchange fraction.
+ * @param[out] coeff Fitting coefficients, length `naux`.
+ * @param[out] wts Three-center weights, shape `(naux, n, n)`; unused when @p hyb_x is zero (pass @p coeff and @p dens to `gdft_3c_grad`).
+ * @param[out] met Two-center weights @f$ M @f$, shape `(naux, naux)`.
+ * @return 0 on success, 1 if scratch allocation fails.
+ */
+int gdft_df_gwts(const void * blas, const float * facs, const float * rm12, int64_t naux, int64_t nfit, int64_t n, const float * dens, const float * occ, int64_t no, float hyb_x, float * coeff, float * wts, double * met, int64_t nthreads);
+
+/* integrals/fit.c */
+/**
+ * @brief Zeroed, 2 MiB-aligned buffer for large tensors, first touched in parallel; release with `free`.
+ * @param[in] bytes Requested size.
+ * @return The buffer, or NULL when allocation fails.
+ */
+void *gdft_big_alloc(size_t bytes);
+
+/**
+ * @brief Build the fitted factors of a molecule: metric, three-center integrals, inverse root and transform.
+ *
+ * Auxiliary shells follow the orbital shells in @p bas, and @p offs continues through them (`nbas + 1` entries).
+ * @param[in] fn2 libcint two-center integral; @p w2 its work size.
+ * @param[in] fn3 libcint three-center integral; @p opt3 and @p w3 its optimizer and work size.
+ * @param[in] norb Number of orbital shells.
+ * @param[in] schwarz Orbital shell-pair Schwarz bounds, shape `(norb, norb)`.
+ * @param[in] tol Three-center screening threshold.
+ * @param[in] met_tol Relative eigenvalue cutoff of the metric.
+ * @param[out] rm12 Metric factor, caller-allocated `(naux, naux)`.
+ * @param[out] facs Fitting factors, caller-allocated `(naux, n, n)`; the first `nfit` slices are written.
+ * @return Number of fitting modes `nfit`, 0 on failure.
+ */
+int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3, const int64_t * offs, int64_t norb, const double * schwarz, double tol, double met_tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, float * rm12, float * facs, int64_t nthreads);
+
+/**
+ * @brief Add the fitted Coulomb and exchange nuclear gradient.
+ *
+ * @param[in] fn3 Three-center first-derivative integral (`int3c2e_ip1_sph`); @p opt3, @p w3 its optimizer and work size.
+ * @param[in] fn2 Two-center first-derivative integral (`int2c2e_ip1_sph`); @p w2 its work size.
+ * @param[in] facs,rm12,nfit Output of `gdft_df_make`.
+ * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
+ * @param[in] occ Occupied factor @f$ L @f$ with @f$ D = L L^\top @f$, shape `(n, no)`.
+ * @param[in] hyb_x Exact-exchange fraction.
+ * @param[in] tol Derivative screening threshold.
+ * @param[in,out] grad Nuclear gradient, shape `(natm, 3)`, accumulated.
+ * @return 0 on success, 1 on allocation failure.
+ */
+int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float * facs, const float * rm12, int64_t nfit, const int64_t * offs, int64_t norb, const double * schwarz, const double * dens, const float * occ, int64_t no, double hyb_x, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * grad, int64_t nthreads);
+
 /* integrals/df_hess.c */
 /**
  * @brief Accumulate one auxiliary block of density-fitted Coulomb derivative terms for the Hessian.
