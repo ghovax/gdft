@@ -92,11 +92,11 @@ void g16_print_scf(g16_trace *t, double energy, int iters, int unconv) {
 }
 
 /* one of the two "Ground to excited state" tables */
-/* the moments of the singlet states; triplets list zeros, as Gaussian does */
-static void print_moms(FILE *out, const char *name, int vel, const gdft_res *res) {
+/* the moments of the singlet states; triplets list zeros, as Gaussian does. Gaussian prints the moments of the
+ * derivative operators with the opposite sign of <0|O|n>. */
+static void print_dips(FILE *out, const char *name, int vel, const gdft_res *res) {
     fprintf(out, " Ground to excited state transition %s dipole moments (Au):\n", name);
     fprintf(out, "       state          X           Y           Z        Dip. S.      Osc.\n");
-    /* Gaussian prints the velocity moments with the opposite sign of <0|nabla|n> */
     const float sign = vel ? -1.0f : 1.0f;
     for (int s = 0; s < res->n_ex; s++) {
         const gdft_state *st = &res->states[s];
@@ -106,17 +106,61 @@ static void print_moms(FILE *out, const char *name, int vel, const gdft_res *res
     }
 }
 
+static void print_row(FILE *out, int state, const float *vals, int cnt, float sign) {
+    fprintf(out, "%10d%15.4f", state, sign * vals[0]);
+    for (int k = 1; k < cnt; k++) fprintf(out, "%12.4f", sign * vals[k]);
+}
+
+static void print_rot(FILE *out, const gdft_res *res, int vel) {
+    fprintf(out, " Rotatory Strengths (R) in cgs (10**-40 erg-esu-cm/Gauss)\n");
+    fprintf(out, vel ? "       state          XX          YY          ZZ    R(velocity)    E-M Angle\n"
+                     : "       state          XX          YY          ZZ     R(length)\n");
+    for (int s = 0; s < res->n_ex; s++) {
+        const gdft_state *st = &res->states[s];
+        const float *r = vel ? st->rot_vel : st->rot_len;
+        const float row[4] = {r[0], r[1], r[2], (r[0] + r[1] + r[2]) / 3.0f};
+        print_row(out, s + 1, row, 4, 1.0f);
+        if (vel) fprintf(out, "%12.2f", st->em_angle);
+        fprintf(out, "\n");
+    }
+}
+
+static void print_moms(FILE *out, const gdft_res *res) {
+    print_dips(out, "electric", 0, res);
+    print_dips(out, "velocity", 1, res);
+    fprintf(out, " Ground to excited state transition magnetic dipole moments (Au):\n");
+    fprintf(out, "       state          X           Y           Z\n");
+    for (int s = 0; s < res->n_ex; s++) print_row(out, s + 1, res->states[s].mag, 3, -1.0f), fprintf(out, "\n");
+    fprintf(out, " Ground to excited state transition velocity quadrupole moments (Au):\n");
+    fprintf(out, "       state          XX          YY          ZZ          XY          XZ          YZ\n");
+    for (int s = 0; s < res->n_ex; s++) print_row(out, s + 1, res->states[s].quad, 6, -1.0f), fprintf(out, "\n");
+    fprintf(out, " <0|del|b> * <b|rxdel|0> + <0|del|b> * <b|delr+rdel|0>\n");
+    print_rot(out, res, 1);
+    fprintf(out, " 1/2[<0|r|b>*<b|rxdel|0> + (<0|rxdel|b>*<b|r|0>)*]\n");
+    print_rot(out, res, 0);
+    fprintf(out, "  1/2[<0|del|b>*<b|r|0> + (<0|r|b>*<b|del|0>)*] (Au)\n");
+    fprintf(out, "       state          X           Y           Z        Dip. S.   Osc.(frdel)\n");
+    for (int s = 0; s < res->n_ex; s++) {
+        const gdft_state *st = &res->states[s];
+        float row[5];
+        for (int k = 0; k < 3; k++) row[k] = -st->dip[k] * st->vel[k];
+        row[3] = -(row[0] + row[1] + row[2]);
+        row[4] = (2.0f / 3.0f) * row[3];
+        print_row(out, s + 1, row, 5, 1.0f);
+        fprintf(out, "\n");
+    }
+}
+
 void g16_print_states(FILE *out, const gjf_job *in, const gdft_res *res) {
     if (res->has_osc) {
         fprintf(out, "\n");
-        print_moms(out, "electric", 0, res);
-        print_moms(out, "velocity", 1, res);
+        print_moms(out, res);
     }
     fprintf(out, "\n Excitation energies and oscillator strengths:\n \n");
     for (int s = 0; s < res->n_ex; s++) {
         const gdft_state *st = &res->states[s];
         const double ev = st->ha * HARTREE_EV;
-        fprintf(out, " Excited State %3d:      %s-?Sym    %.4f eV %7.2f nm", s + 1, st->mult == 3 ? "Triplet" : "Singlet",
+        fprintf(out, " Excited State %3d:      %s-%-6s %.4f eV %7.2f nm", s + 1, st->mult == 3 ? "Triplet" : "Singlet", st->sym,
                 ev, EV_NM / ev);
         if (res->has_osc) fprintf(out, "  f=%.4f", st->osc);
         fprintf(out, "  <S**2>=%.3f\n", st->mult == 3 ? 2.0 : 0.0);

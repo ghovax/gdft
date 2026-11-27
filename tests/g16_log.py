@@ -129,6 +129,29 @@ def main():
                 < 1e-5
             )
             print(name, "states", [(s["energy"], s["oscillator"]) for s in states])
+        # state labels of trans-diazene (C2h) obey the dipole selection rules, and every moment table is written
+        diazene = "N 0 0.0 0.625\nN 0 0.0 -0.625\nH 0 0.96 0.96\nH 0 -0.96 -0.96\n"
+        job, log = parsed(
+            "exsym", f"# hf/def2svp td=(nstates=6)\n\nsym\n\n0 1\n{diazene}\n"
+        )
+        labels = re.findall(r"Singlet-(\S+) +[\d.]+ eV +[\d.]+ nm +f=([\d.]+)", log)
+        assert len(labels) == 6 and {x for x, _ in labels} <= {
+            "AG",
+            "BG",
+            "AU",
+            "BU",
+        }, labels
+        assert all(float(f) == 0 for x, f in labels if x.endswith("G")), labels
+        assert any(float(f) > 0 for x, f in labels if x.endswith("U")), labels
+        for title in ("magnetic dipole", "velocity quadrupole"):
+            assert f"transition {title} moments (Au):" in log
+        assert log.count("Rotatory Strengths (R) in cgs") == 2
+        assert [s.get("symmetry") for s in job["excitations"]][:1] in (
+            [None],
+            [labels[0][0]],
+            [f"Singlet-{labels[0][0]}"],
+        )
+
         # Force and Opt on an excited state: the marked state is the root, and the geometry moves on its surface
         job, log = parsed("exforce", f"# b3lyp/def2svp force td=(root=2)\n\n{MOL}")
         assert len(job["excitations"]) == 3 and len(job["forces"]) == 1

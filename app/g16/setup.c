@@ -112,6 +112,7 @@ void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthre
         .iprinv = (int64_t)int1e_iprinv_sph, .eri = (int64_t)int2e_sph, .iperi = (int64_t)int2e_ip1_sph,
         .eri2c = (int64_t)int2c2e_sph, .eri3c = (int64_t)int3c2e_sph, .iperi2c = (int64_t)int2c2e_ip1_sph,
         .iperi3c = (int64_t)int3c2e_ip1_sph, .r = (int64_t)int1e_r_sph,
+        .irp = (int64_t)int1e_irp_sph, .rxp = (int64_t)int1e_cg_irxp_sph,
         .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,
         .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
         .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,

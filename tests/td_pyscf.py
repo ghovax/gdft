@@ -1,6 +1,7 @@
 """Compare g16 excited states, transition moments and oscillator strengths with PySCF (density fitted, same basis).
 
-Singlets of HF and of the four functionals, triplets, 50-50, many roots and benzene. The two codes differ in the
+Singlets of HF and of the four functionals, triplets, 50-50, many roots and benzene; magnetic dipoles, velocity
+quadrupoles and rotatory strengths of a chiral molecule; root gradients. The two codes differ in the
 molecular grid (energies of DFT cases), and otherwise only in the print precision of the log.
 
 Run as: uv run --no-project --with pyscf python tests/td_pyscf.py build/g16 [--no-benzene]
@@ -32,6 +33,8 @@ MOLECULES = {
     "water": "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n",
     "methane": METHANE,
     "benzene": BENZENE,
+    # no mirror plane, so the rotatory strengths do not vanish
+    "peroxide": "O 0.0 0.7375 -0.0528\nO 0.0 -0.7375 -0.0528\nH 0.8190 0.8170 0.4226\nH -0.8190 -0.8170 0.4226\n",
 }
 # gdft route method and the libxc definition PySCF evaluates; None is Hartree-Fock
 FUNCTIONALS = {
@@ -54,6 +57,15 @@ CASES = [
 # log precision is four decimals. DFT energies also carry the error of the gdft grid (pruned 50/75 radial shells),
 # up to 3e-4 hartree in orbital energies; a denser unpruned gdft grid matches PySCF to 1e-4 eV on water B3LYP
 TOL_EV_HF, TOL_EV_DFT, TOL_MOMENT, TOL_STRENGTH = 5e-4, 1.5e-2, 3e-3, 2e-3
+# rotatory strengths (absolute in 1e-40 cgs, plus relative) and excited gradients (hartree/bohr); the PySCF gradient uses exact integrals, so the
+# difference includes the density fitting of g16
+TOL_ROT, TOL_GRAD = (0.05, 0.01), 1e-3
+ROT_CGS = 235.7218
+# method, TD or TDA, spin option of the root gradients of water
+GRADS = [
+    *((f, k, "") for f in FUNCTIONALS for k in ("tda", "td")),
+    *((f, "td", "triplets") for f in FUNCTIONALS),
+]
 
 
 def run_front_end(binary, folder, name, route, atoms):
@@ -75,7 +87,7 @@ def run_front_end(binary, folder, name, route, atoms):
     return states, tables
 
 
-def degenerate_groups(energies):
+def degen_grps(energies):
     groups = [[0]]
     for i in range(1, len(energies)):
         if energies[i] - energies[groups[-1][0]] < 1e-2:
@@ -123,7 +135,7 @@ def compare(mf, kind, spin, count, states, tables):
             strength_v = td.oscillator_strength(gauge="velocity")
         else:
             length = velocity = strength = strength_v = np.zeros(len(ref))
-        for group in degenerate_groups(ref):
+        for group in degen_grps(ref):
             if group[-1] >= count:
                 break
             at = [rows[g] for g in group]
@@ -140,6 +152,86 @@ def compare(mf, kind, spin, count, states, tables):
                 ),
             )
     return worst
+
+
+def log_table(log, title, count):
+    block = log.split(title)[1].splitlines()[1 : 1 + count]
+    return np.array([[float(x) for x in line.split()[1:]] for line in block])
+
+
+def compare_chiral(binary, folder, cache, method):
+    """Largest differences of magnetic dipoles, velocity quadrupoles and both rotatory strengths."""
+    count, atoms = 4, MOLECULES["peroxide"]
+    run_front_end(
+        binary, folder, "peroxide", f"{method}/def2svp td=(nstates={count})", atoms
+    )
+    log = (folder / "peroxide.log").read_text()
+    mag = log_table(log, "transition magnetic dipole moments (Au):\n", count)
+    quad = log_table(log, "transition velocity quadrupole moments (Au):\n", count)
+    rot = [
+        log_table(log.split("Rotatory Strengths (R) in cgs")[i], "state", count)[:, 3]
+        for i in (1, 2)
+    ]
+    mf = reference(cache, "peroxide", method)
+    td = tdscf.TDDFT(mf)
+    td.nstates, td.conv_tol = count + 4, 1e-7
+    td.kernel()
+    mol, nocc = mf.mol, mf.mol.nelectron // 2
+    charges = mol.atom_charges()
+    with mol.with_common_orig(charges @ mol.atom_coords() / charges.sum()):
+        irp = mol.intor("int1e_irp", comp=9).reshape(3, 3, mol.nao, mol.nao)
+    occ, virt = mf.mo_coeff[:, :nocc], mf.mo_coeff[:, nocc:]
+    pairs = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]
+    ref_quad = np.array(
+        [
+            [
+                2 * np.sum(occ.T @ (irp[a, b] + irp[b, a]) @ virt * (x - y))
+                for a, b in pairs
+            ]
+            for x, y in td.xy[:count]
+        ]
+    )
+    dip = td.transition_dipole()[:count]
+    vel = td.transition_velocity_dipole()[:count]
+    ref_mag = td.transition_magnetic_dipole()[:count]
+    length = -ROT_CGS * np.sum(dip * ref_mag, axis=1)
+    velocity = -ROT_CGS * np.sum(vel * ref_mag, axis=1) / td.e[:count]
+    # rotatory entries are excess over the tolerance, so anything above zero fails
+    excess = [
+        (np.abs(got - ref) - TOL_ROT[0] - TOL_ROT[1] * np.abs(ref)).max()
+        for got, ref in zip(rot, (velocity, length))
+    ]
+    return np.array(
+        [
+            np.abs(np.abs(mag) - np.abs(ref_mag)).max(),
+            np.abs(np.abs(quad) - np.abs(ref_quad)).max(),
+            *(np.abs(got - ref).max() for got, ref in zip(rot, (velocity, length))),
+            *excess,
+        ]
+    ), (rot, velocity, length)
+
+
+def compare_grad(binary, folder, cache, method, kind, spin):
+    """Largest difference of the root 1 gradient of water."""
+    opts = ",".join(filter(None, (spin, "root=1")))
+    run_front_end(
+        binary,
+        folder,
+        "water",
+        f"{method}/def2svp force {kind}=({opts})",
+        MOLECULES["water"],
+    )
+    log = (folder / "water.log").read_text()
+    block = log.split("Forces (Hartrees/Bohr)")[1].splitlines()[3:6]
+    forces = np.array([[float(x) for x in line.split()[2:5]] for line in block])
+    mf = reference(cache, "water", method).undo_df()
+    mf.kernel()
+    td = (tdscf.TDA if kind == "tda" else tdscf.TDDFT)(mf)
+    td.singlet = spin != "triplets"
+    td.nstates, td.conv_tol = 5, 1e-8
+    td.kernel()
+    grad = td.nuc_grad_method()
+    return np.abs(forces + grad.kernel(state=1)).max()
 
 
 def main():
@@ -170,6 +262,26 @@ def main():
                 f" {'' if ok else 'FAIL'}",
                 flush=True,
             )
+        for method in FUNCTIONALS:
+            worst, detail = compare_chiral(binary, Path(tmp), cache, method)
+            ok = worst[:2].max() < TOL_MOMENT and worst[4:].max() <= 0
+            failed += [] if ok else [f"rotatory {method}"]
+            print(
+                f"peroxide {method:8s} magnetic {worst[0]:.1e} quadrupole {worst[1]:.1e} R(vel) {worst[2]:.1e}"
+                f" R(len) {worst[3]:.1e} {'' if ok else 'FAIL'}",
+                flush=True,
+            )
+            if not ok:
+                print(detail)
+        for method, kind, spin in GRADS:
+            label = f"gradient {method} {kind} {spin or 'singlets'}"
+            try:
+                worst = compare_grad(binary, Path(tmp), cache, method, kind, spin)
+            except NotImplementedError as err:
+                print(f"{label}: no PySCF reference ({err})")
+                continue
+            failed += [] if worst < TOL_GRAD else [label]
+            print(f"{label}: {worst:.1e}", flush=True)
     assert not failed, failed
     print("ok")
 
