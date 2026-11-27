@@ -1,6 +1,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "gdft_align.h"
 #include "gdft_arena.h"
 #if defined(__AVX2__) && defined(__FMA__)
@@ -142,9 +145,8 @@ static inline void micro_6x16_f32(int64_t kc, float alpha, const float *restrict
 #endif
 }
 
-void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
-                const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
-    if (m <= 0 || n <= 0) return;
+static void sgemm_slice(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha, const float *a, int64_t lda,
+                        const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
     if (beta == 0.0f) {
         for (int64_t i = 0; i < m; i++) memset(c + i * ldc, 0, (size_t)n * sizeof(float));
     } else if (beta != 1.0f) {
@@ -152,7 +154,7 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
             for (int64_t j = 0; j < n; j++) c[i * ldc + j] *= beta;
     }
     if (k <= 0 || alpha == 0.0f) return;
-    enum { MC = 96, KC = 256, NC = 256 };
+    enum { MC = 96, KC = 256, NC = 1024 };
     const gdft_mark mark = gdft_arena_mark();
     float *pa = gdft_take((size_t)((MC + 6) * KC) * sizeof(float));
     float *pb = gdft_take((size_t)(KC * (NC + 16)) * sizeof(float));
@@ -180,12 +182,54 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
     gdft_arena_free(mark);
 }
 
+/* a team pays off only above this many multiply-adds per thread */
+enum { THREAD_FLOPS = 1 << 19 };
+
+void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
+                const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
+    if (m <= 0 || n <= 0) return;
+    int team = 1;
+#ifdef _OPENMP
+    if (!omp_in_parallel()) {
+        const double share = (double)m * (double)n * (double)(k > 0 ? k : 0) / THREAD_FLOPS;
+        const int most = omp_get_max_threads();
+        team = share < most ? (int)share : most;
+    }
+#endif
+    if (team < 2) {
+        sgemm_slice(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+        return;
+    }
+    /* each thread owns whole register tiles of the longer output side */
+    const int rows = m >= n;
+    const int64_t len = rows ? m : n, tile = rows ? 6 : 16, tiles = (len + tile - 1) / tile;
+#pragma omp parallel num_threads(team)
+    {
+#ifdef _OPENMP
+        const int64_t id = omp_get_thread_num(), cnt = omp_get_num_threads();
+#else
+        const int64_t id = 0, cnt = 1;
+#endif
+        const int64_t lo = tiles * id / cnt * tile;
+        int64_t hi = tiles * (id + 1) / cnt * tile;
+        if (hi > len) hi = len;
+        if (hi > lo) {
+            if (rows)
+                sgemm_slice(ta, tb, hi - lo, n, k, alpha, ta ? a + lo : a + lo * lda, lda, b, ldb, beta,
+                            c + lo * ldc, ldc);
+            else
+                sgemm_slice(ta, tb, m, hi - lo, k, alpha, a, lda, tb ? b + lo * ldb : b + lo, ldb, beta, c + lo, ldc);
+        }
+    }
+}
+
 void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const float *a, int64_t lda, float beta, float *c,
                 int64_t ldc) {
     if (n <= 0) return;
     enum { BLK = 64 };
-    float tmp[BLK * BLK];
+#pragma omp parallel for schedule(dynamic, 1) if (!omp_in_parallel() && (double)n * (double)n * (double)k > 2.0 * THREAD_FLOPS)
     for (int64_t i0 = 0; i0 < n; i0 += BLK) {
+        float tmp[BLK * BLK];
         const int64_t bi = n - i0 < BLK ? n - i0 : BLK;
         const float *ai = trans ? (a + i0) : (a + i0 * lda);
         /* Diagonal block: compute into tmp and merge only the requested triangle. */

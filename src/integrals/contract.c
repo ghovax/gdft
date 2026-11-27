@@ -327,7 +327,18 @@ void gdft_df_facs(const Blas *blas, const float *storage, const float *rm12, int
                          int64_t nfit, int64_t n, float *facs, int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
     float *df = scr(8, nfit * pairs);
-    mul_f(blas, 1, 0, nfit, pairs, naux, rm12, nfit, storage, pairs, 0.0f, df, pairs);
+    /* a Cholesky factor is upper triangular, so each column block stops at its last nonzero row */
+    enum { COLS = 256 };
+    for (int64_t k0 = 0; k0 < nfit; k0 += COLS) {
+        const int64_t kb = nfit - k0 < COLS ? nfit - k0 : COLS;
+        int64_t last = naux;
+        for (int zero = 1; last > 0; last--) {
+            for (int64_t k = k0; k < k0 + kb; k++)
+                if (rm12[(last - 1) * nfit + k] != 0.0f) zero = 0;
+            if (!zero) break;
+        }
+        mul_f(blas, 1, 0, kb, pairs, last, rm12 + k0, nfit, storage, pairs, 0.0f, df + k0 * pairs, pairs);
+    }
     gdft_unpack_ff(df, nfit, n, facs, nthreads);
 }
 
