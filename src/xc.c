@@ -67,9 +67,6 @@ INTERNAL int dens_scr(dens_t *s, int64_t n);
 
 /* Functional component table, its kernels, and pointwise evaluation. */
 
-enum { XC_LDA = 1, XC_GGA, XC_MGGA, XC_SLATER, XC_PW92, XC_PBE_X, XC_PBE_C, XC_CUSTOM, XC_B3LYP };
-
-
 typedef struct {
     float lda_ex, wigner, fermi, gamma, beta_over_gamma, curv, two_four_thirds;
 } const_t;
@@ -475,12 +472,12 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
     for (int64_t c = 0; c < xc->cnt; c++) {
         const float w = xc->wt[c];
         switch (xc->kind[c]) {
-        case XC_SLATER: slater(k, nspin, np, w, rho, exc, vr); continue;
-        case XC_PW92: pw92(k, nspin, np, w, rho, exc, vr); continue;
-        case XC_PBE_X: pbe_x(k, nspin, np, w, rho, sigma, exc, vr, vs); continue;
-        case XC_PBE_C: pbe_c(k, nspin, np, w, rho, sigma, exc, vr, vs); continue;
-        case XC_CUSTOM: ((custom_fn)xc->fn[c])(np, nspin, rho, sigma, tau, exc, vr, vs, vt); continue;
-        case XC_B3LYP:
+        case GDFT_XC_SLATER: slater(k, nspin, np, w, rho, exc, vr); continue;
+        case GDFT_XC_PW92: pw92(k, nspin, np, w, rho, exc, vr); continue;
+        case GDFT_XC_PBE_X: pbe_x(k, nspin, np, w, rho, sigma, exc, vr, vs); continue;
+        case GDFT_XC_PBE_C: pbe_c(k, nspin, np, w, rho, sigma, exc, vr, vs); continue;
+        case GDFT_XC_CUSTOM: ((custom_fn)xc->fn[c])(np, nspin, rho, sigma, tau, exc, vr, vs, vt); continue;
+        case GDFT_XC_B3LYP:
             if (nspin == 1) {
                 b3lyp(k, np, w, rho, sigma, exc, vr, vs);
                 continue;
@@ -497,9 +494,9 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
             break;
         }
         switch (xc->kind[c]) {
-        case XC_LDA: ((lda_fn)xc->fn[c])(xc->handle[c], (size_t)np, wide_rho, wide_e, wide_r); break;
-        case XC_GGA:
-        case XC_B3LYP:
+        case GDFT_XC_LDA: ((lda_fn)xc->fn[c])(xc->handle[c], (size_t)np, wide_rho, wide_e, wide_r); break;
+        case GDFT_XC_GGA:
+        case GDFT_XC_B3LYP:
             ((gga_fn)xc->fn[c])(xc->handle[c], (size_t)np, wide_rho, wide_sigma, wide_e, wide_r, wide_s);
             for (int64_t i = 0; i < np * nsigma; i++) vs[i] += w * (float)wide_s[i];
             break;

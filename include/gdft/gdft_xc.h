@@ -252,6 +252,28 @@ int gdft_xc_integrate(const void * basis, const void * grid, const void * blas, 
  */
 int gdft_xc_resp(const void * basis, const void * grid, const void * blas, int gga, int64_t nchan, const float *const * occ, const int64_t * no, int64_t count, const float *const * left, const float * kernel, int nthreads, int64_t batch, float *const * out);
 /**
+ * @brief Add the spin-resolved first and second derivatives of one built-in functional.
+ *
+ * Inputs and outputs are array-major with the arrays @p stride apart: @p rho (a, b), @p sigma (aa, ab, bb), @p v0
+ * (a, b), @p h0 the sigma derivatives (aa, ab, bb), @p rr (aa, ab, bb), @p rs (six, density first) and @p ss (six,
+ * upper triangle by rows), in the order of libxc. Points of total density below 1e-8 add nothing.
+ * @param[in] kind `GDFT_XC_SLATER`, `GDFT_XC_PBE_X`, `GDFT_XC_PBE_C` or `GDFT_XC_B3LYP` (without exact exchange).
+ * @param[in] wt Weight of the component.
+ * @param[in] np Number of points.
+ * @param[in] rho Spin densities.
+ * @param[in] sigma Gradient invariants.
+ * @param[in] stride Distance between arrays.
+ * @param[in,out] v0 Density derivatives.
+ * @param[in,out] h0 Gradient-invariant derivatives.
+ * @param[in,out] rr Second density derivatives.
+ * @param[in,out] rs Mixed second derivatives.
+ * @param[in,out] ss Second gradient-invariant derivatives.
+ * @param[in] nthreads Number of worker threads.
+ * @return 0 on success, or -1 for a kind without a built-in kernel.
+ */
+int gdft_xc_fxc(int kind, float wt, int64_t np, const float *rho, const float *sigma, int64_t stride, float *v0,
+                float *h0, float *rr, float *rs, float *ss, int nthreads);
+/**
  * @brief Apply a pointwise kernel map: `out[u][p] = sum_v map[(u * dim + v) * mstride + p] * in[v][p]`.
  * @param[in] dim Number of input and output components.
  * @param[in] np Number of points.

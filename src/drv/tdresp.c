@@ -12,36 +12,39 @@ void td_kern_free(td_kern *k) {
 }
 
 /* one libxc chunk: spin-resolved derivatives summed over the components, point-major in libxc, array-major here */
-static int kern_chunk(const gdft_xcfxc *f, int64_t np, const float *rho, const float *sigma, float *work, int64_t h0,
-                      td_kern *k) {
+static int kern_chunk(const gdft_xcfxc *f, int c, int64_t np, const float *rho, const float *sigma, float *work,
+                      int64_t h0, td_kern *k) {
     float *vpot = work, *vgrad = vpot + 2 * XC_CHUNK, *rr = vgrad + 3 * XC_CHUNK, *rs = rr + 3 * XC_CHUNK;
     float *ss = rs + 6 * XC_CHUNK;
-    for (int c = 0; c < f->cnt; c++) {
-        memset(work, 0, (size_t)(20 * XC_CHUNK) * sizeof(float));
-        if (gdft_xc_kernel(f->handle[c], f->gga[c], np, rho, f->gga[c] ? sigma : NULL, f->vxc[c], f->fxc[c], vpot, vgrad,
-                           rr, rs, ss))
-            return -1;
-        const float wt = f->wt[c];
-        const struct {
-            const float *src;
-            float *dst;
-            int wide;
-        } part[5] = {{vgrad, k->h0, 3}, {rr, k->rr, 3}, {rs, k->rs, 6}, {ss, k->ss, 6}, {vpot, k->v0, 2}};
-        for (int t = 0; t < 5; t++) {
-            if (!f->gga[c] && t != 1 && t != 4) continue;
-            for (int a = 0; a < part[t].wide; a++)
-                for (int64_t p = 0; p < np; p++) {
-                    const float val = part[t].src[p * part[t].wide + a];
-                    if (isfinite(val) && rho[2 * p] + rho[2 * p + 1] >= KERN_CUT)
-                        part[t].dst[a * k->np + h0 + p] += wt * val;
-                }
+    const int gga = f->kind[c] == GDFT_XC_GGA;
+    memset(work, 0, (size_t)(20 * XC_CHUNK) * sizeof(float));
+    if (gdft_xc_kernel(f->handle[c], gga, np, rho, gga ? sigma : NULL, f->vxc[c], f->fxc[c], vpot, vgrad, rr, rs, ss))
+        return -1;
+    const float wt = f->wt[c];
+    const struct {
+        const float *src;
+        float *dst;
+        int wide;
+    } part[5] = {{vgrad, k->h0, 3}, {rr, k->rr, 3}, {rs, k->rs, 6}, {ss, k->ss, 6}, {vpot, k->v0, 2}};
+    for (int t = 0; t < 5; t++) {
+        if (!gga && t != 1 && t != 4) continue;
+        for (int a = 0; a < part[t].wide; a++) {
+            const float *restrict src = part[t].src + a;
+            float *restrict dst = part[t].dst + a * k->np + h0;
+            const int wide = part[t].wide;
+#pragma omp simd
+            for (int64_t p = 0; p < np; p++) {
+                const float val = src[p * wide];
+                const int keep = fabsf(val) <= 3.4e38f && rho[2 * p] + rho[2 * p + 1] >= KERN_CUT;
+                dst[p] += keep ? wt * val : 0.0f;
+            }
         }
     }
     return 0;
 }
 
 /* kernel at spin densities rho (2, np) and gradients grad (2, 3, np) */
-int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, td_kern *k) {
+int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, int nthreads, td_kern *k) {
     if (!k->h0) {
         k->h0 = malloc((size_t)(20 * np) * sizeof(float));
         if (!k->h0) return -1;
@@ -49,24 +52,40 @@ int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float 
     }
     memset(k->h0, 0, (size_t)(20 * np) * sizeof(float));
     float *work = malloc((size_t)(25 * XC_CHUNK) * sizeof(float));
-    if (!work) return -1;
-    float *pair = work + 20 * XC_CHUNK, *sigma = pair + 2 * XC_CHUNK;
-    int status = 0;
-    for (int64_t h0 = 0; h0 < np && !status; h0 += XC_CHUNK) {
-        const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
-        for (int64_t p = 0; p < len; p++) {
-            float aa = 0.0f, ab = 0.0f, bb = 0.0f;
+    float *dens = malloc((size_t)(5 * np) * sizeof(float));
+    int status = !work || !dens;
+    float *sigma = status ? NULL : dens + 2 * np;
+    if (!status) {
+        for (int64_t e = 0; e < 2 * np; e++) dens[e] = rho[e] > 0.0f ? rho[e] : 0.0f;
+        static const int SPIN[3][2] = {{0, 0}, {0, 1}, {1, 1}};
+        for (int pair = 0; pair < 3; pair++) {
+            float *restrict out = sigma + pair * np;
+            memset(out, 0, (size_t)np * sizeof(float));
             for (int x = 0; x < 3; x++) {
-                const float ga = grad[x * np + h0 + p], gb = grad[(3 + x) * np + h0 + p];
-                aa += ga * ga, ab += ga * gb, bb += gb * gb;
+                const float *restrict a = grad + (SPIN[pair][0] * 3 + x) * np;
+                const float *restrict b = grad + (SPIN[pair][1] * 3 + x) * np;
+#pragma omp simd
+                for (int64_t p = 0; p < np; p++) out[p] += a[p] * b[p];
             }
-            sigma[3 * p] = aa, sigma[3 * p + 1] = ab, sigma[3 * p + 2] = bb;
-            for (int s = 0; s < 2; s++) pair[2 * p + s] = rho[s * np + h0 + p] > 0.0f ? rho[s * np + h0 + p] : 0.0f;
         }
-        status = kern_chunk(f, len, pair, sigma, work, h0, k);
     }
-    free(work);
-    return status;
+    for (int c = 0; c < f->cnt && !status; c++) {
+        if (f->kind[c] != GDFT_XC_LDA && f->kind[c] != GDFT_XC_GGA) {
+            status = gdft_xc_fxc(f->kind[c], f->wt[c], np, dens, sigma, np, k->v0, k->h0, k->rr, k->rs, k->ss, nthreads);
+            continue;
+        }
+        float *pair = work + 20 * XC_CHUNK, *inv = pair + 2 * XC_CHUNK;
+        for (int64_t h0 = 0; h0 < np && !status; h0 += XC_CHUNK) {
+            const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
+            for (int64_t p = 0; p < len; p++) {
+                for (int s = 0; s < 2; s++) pair[2 * p + s] = dens[s * np + h0 + p];
+                for (int s = 0; s < 3; s++) inv[3 * p + s] = sigma[s * np + h0 + p];
+            }
+            status = kern_chunk(f, c, len, pair, inv, work, h0, k);
+        }
+    }
+    free(work), free(dens);
+    return status ? -1 : 0;
 }
 
 /* map (nc, nc, np) from a change of (density, gradient) to (potential, vector), read off unit changes */
@@ -114,7 +133,7 @@ static int kernel_setup(td_op *op) {
                 for (int x = 0; x < 3 && op->nc > 1; x++)
                     op->ground[(s * 3 + x) * np + p] = 0.5f * fields[(1 + x) * np + p];
             }
-        status = td_kern_make(&op->job->func->fxc, np, op->rho, op->ground, &op->kern);
+        status = td_kern_make(&op->job->func->fxc, np, op->rho, op->ground, op->nthreads, &op->kern);
     }
     if (!status) status = build_map(op, 1.0f, op->map[0]) || build_map(op, -1.0f, op->map[1]);
     free(fields);

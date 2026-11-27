@@ -26,7 +26,7 @@ typedef struct {
     double *sym, *coul, *ex;
 } td_op;
 
-int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, td_kern *k);
+int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, int nthreads, td_kern *k);
 void td_kern_free(td_kern *k);
 int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
                int64_t cap);
