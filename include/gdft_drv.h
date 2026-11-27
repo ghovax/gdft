@@ -64,6 +64,8 @@ typedef struct {
     int64_t ovlp, kin, nuc, ipovlp, ipkin, ipnuc, iprinv;
     int64_t eri, iperi, eri2c, eri3c, iperi2c, iperi3c;
     int64_t r; /* dipole integrals <i|r|j> (int1e_r_sph); 0 leaves transition moments and strengths uncomputed */
+    int64_t irp, rxp; /* <i|r nabla|j> (int1e_irp_sph) and <i|r x nabla|j> (int1e_cg_irxp_sph); 0 leaves the
+                       * quadrupoles, magnetic moments and rotatory strengths zero */
     gdft_optfn opt_eri, opt_iperi, opt_eri3c, opt_iperi3c;
     void (*opt_del)(void **opt);
 } gdft_cint;
@@ -181,6 +183,13 @@ typedef struct {
     int mult;               /* 1 or 3 */
     float dip[3];           /* <0|r|n>, length gauge (atomic units) */
     float vel[3];           /* <0|nabla|n>, velocity gauge */
+    float mag[3];           /* <0|r x nabla|n>, about the center of nuclear charge */
+    float quad[6];          /* <0|r_a nabla_b + r_b nabla_a|n>: xx, yy, zz, xy, xz, yz */
+    /* rotatory strengths in 1e-40 erg esu cm / gauss; each entry is three times one Cartesian term, so that the
+     * strength is their mean */
+    float rot_len[3], rot_vel[3];
+    float em_angle;         /* degrees between the velocity and magnetic moments; 90 when either vanishes */
+    char sym[8];            /* irrep of the abelian point group, or "?Sym" */
     float osc, oscv;        /* oscillator strength, length and velocity gauge */
     int ncont;
     gdft_excont cont[GDFT_NCONT];

@@ -1,6 +1,7 @@
 /* Block Davidson for singlet and triplet TDA and TD roots of a closed-shell wave function, their transition moments,
  * oscillator strengths and leading orbital pairs. */
 #include "td.h"
+#include <stdio.h>
 
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
  * convergence (strengths need tighter roots than energies, which are second order in the residual). Extra tracked
@@ -180,35 +181,90 @@ done:
     return status;
 }
 
-/* transition dipoles and oscillator strengths of the singlet states */
-static void state_moments(const td_op *op, int paired, const td_roots *r, gdft_state *const *states) {
+/* rotatory strength of one a.u. of <0|r|n> . <0|r x nabla|n> / 2 in 1e-40 erg esu cm / gauss */
+static const float ROT_CGS = 235.7218f;
+
+/* <0|O|n> for the three components of an AO operator: X+Y amplitudes for hermitian ones, X-Y for the others */
+static int contract3(const td_op *op, const float *ints, int trans, int64_t cnt, const float *amps, float *out) {
+    return gdft_exg_tmom(op->job->bl, op->n, op->o, op->v, cnt, op->nthreads, op->occ, op->virt, ints, trans, amps,
+                         (float)M_SQRT2, out);
+}
+
+static void state_stren(gdft_state *st) {
+    float len2 = 0.0f, vel2 = 0.0f, mag2 = 0.0f, dot = 0.0f;
+    const float w = (float)st->ha;
+    for (int k = 0; k < 3; k++) {
+        len2 += st->dip[k] * st->dip[k];
+        vel2 += st->vel[k] * st->vel[k];
+        mag2 += st->mag[k] * st->mag[k];
+        dot += st->vel[k] * st->mag[k];
+        st->rot_len[k] = 3.0f * ROT_CGS * st->dip[k] * st->mag[k];
+        st->rot_vel[k] = w > 0.0f ? 3.0f * ROT_CGS * st->vel[k] * st->mag[k] / w : 0.0f;
+    }
+    st->osc = (2.0f / 3.0f) * w * len2;
+    st->oscv = w > 0.0f ? (2.0f / 3.0f) * vel2 / w : 0.0f;
+    const float norm = sqrtf(vel2 * mag2);
+    const float cosine = norm > 1e-8f ? fmaxf(-1.0f, fminf(1.0f, dot / norm)) : 0.0f;
+    st->em_angle = acosf(cosine) * (float)(180.0 / M_PI);
+}
+
+/* transition moments of the singlet states, with the origin at the center of nuclear charge */
+static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *states) {
     const gdft_job *job = op->job;
     const gdft_mol *m = op->m;
     if (!job->ci->r || !r->cnt) return;
-    const int64_t n = op->n, o = op->o, v = op->v, cnt = r->cnt;
-    float *dip = vector_ints(job->ci->r, m, m->env, 3, op->nthreads);
-    float *nabla = vector_ints(job->ci->ipovlp, m, m->env, 3, op->nthreads);
-    float *mom = malloc((size_t)(6 * cnt) * sizeof(float));
-    const float scl = (float)M_SQRT2;
+    const int64_t n = op->n, nn = n * n, cnt = r->cnt;
+    const int chiral = job->ci->irp && job->ci->rxp;
+    double *env = malloc((size_t)m->env_len * sizeof(double));
+    if (!env) return;
+    memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
+    double total = 0.0, ctr[3] = {0.0, 0.0, 0.0};
+    for (int a = 0; a < m->natm; a++) {
+        total += m->z[a];
+        for (int k = 0; k < 3; k++) ctr[k] += m->z[a] * m->xyz_d[3 * a + k];
+    }
+    /* libcint reads the common origin at env[1..3] */
+    for (int k = 0; k < 3; k++) env[1 + k] = ctr[k] / total;
+    float *dip = vector_ints(job->ci->r, m, env, 3, op->nthreads);
+    float *nabla = vector_ints(job->ci->ipovlp, m, env, 3, op->nthreads);
+    float *rxp = chiral ? vector_ints(job->ci->rxp, m, env, 3, op->nthreads) : NULL;
+    float *irp = chiral ? vector_ints(job->ci->irp, m, env, 9, op->nthreads) : NULL;
+    float *sym = malloc((size_t)(6 * nn) * sizeof(float));
+    float *mom = calloc((size_t)(15 * cnt), sizeof(float));
     const float *minus = r->minus ? r->minus : r->plus;
-    (void)paired;
-    if (dip && nabla && mom &&
-        !gdft_exg_tmom(job->bl, n, o, v, cnt, op->nthreads, op->occ, op->virt, dip, 0, r->plus, scl, mom) &&
-        /* <i|nabla a> is the transpose of the bra derivative <nabla i|a> */
-        !gdft_exg_tmom(job->bl, n, o, v, cnt, op->nthreads, op->occ, op->virt, nabla, 1, minus, scl, mom + 3 * cnt))
-        for (int64_t s = 0; s < cnt; s++) {
-            gdft_state *st = states[s];
-            if (!st) continue;
-            float len2 = 0.0f, vel2 = 0.0f;
-            for (int k = 0; k < 3; k++) {
-                st->dip[k] = mom[3 * s + k], st->vel[k] = mom[3 * (cnt + s) + k];
-                len2 += st->dip[k] * st->dip[k];
-                vel2 += st->vel[k] * st->vel[k];
-            }
-            st->osc = (2.0f / 3.0f) * (float)st->ha * len2;
-            st->oscv = st->ha > 0.0 ? (2.0f / 3.0f) * vel2 / (float)st->ha : 0.0f;
+    int ok = dip && nabla && sym && mom && (!chiral || (rxp && irp));
+    /* <i|nabla a> is the transpose of the bra derivative <nabla i|a> */
+    ok = ok && !contract3(op, dip, 0, cnt, r->plus, mom) && !contract3(op, nabla, 1, cnt, minus, mom + 3 * cnt);
+    if (ok && chiral) {
+        static const int PAIR[6][2] = {{0, 0}, {1, 1}, {2, 2}, {0, 1}, {0, 2}, {1, 2}};
+        for (int c = 0; c < 6; c++) {
+            const float *ab = irp + (3 * PAIR[c][0] + PAIR[c][1]) * nn, *ba = irp + (3 * PAIR[c][1] + PAIR[c][0]) * nn;
+            for (int64_t e = 0; e < nn; e++) sym[c * nn + e] = ab[e] + ba[e];
         }
-    free(dip), free(nabla), free(mom);
+        ok = !contract3(op, rxp, 0, cnt, minus, mom + 6 * cnt) && !contract3(op, sym, 0, cnt, minus, mom + 9 * cnt) &&
+             !contract3(op, sym + 3 * nn, 0, cnt, minus, mom + 12 * cnt);
+    }
+    for (int64_t s = 0; s < cnt && ok; s++) {
+        gdft_state *st = states[s];
+        if (!st) continue;
+        for (int k = 0; k < 3; k++) {
+            st->dip[k] = mom[3 * s + k], st->vel[k] = mom[3 * (cnt + s) + k];
+            st->mag[k] = mom[3 * (2 * cnt + s) + k];
+            st->quad[k] = mom[3 * (3 * cnt + s) + k], st->quad[3 + k] = mom[3 * (4 * cnt + s) + k];
+        }
+        state_stren(st);
+    }
+    free(env), free(dip), free(nabla), free(rxp), free(irp), free(sym), free(mom);
+}
+
+static void state_lbls(const td_op *op, const td_roots *r, gdft_state *const *states) {
+    char (*names)[8] = calloc((size_t)(r->cnt ? r->cnt : 1), sizeof(*names));
+    if (!names) return;
+    if (r->cnt && !gdft_sym_lbls(op->m, op->job->bl, op->occ, op->virt, op->o, op->v, r->cnt, r->plus, op->nthreads,
+                                   names))
+        for (int64_t s = 0; s < r->cnt; s++)
+            if (states[s]) memcpy(states[s]->sym, names[s], sizeof(*names));
+    free(names);
 }
 
 /* gradient of the root's excitation energy, added to the ground-state gradient already in res->grad */
@@ -249,6 +305,8 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
             if (!res->states || kept >= res->state_cap) continue;
             gdft_state *st = &res->states[kept++];
             memset(st, 0, sizeof(*st));
+            st->em_angle = 90.0f;
+            snprintf(st->sym, sizeof(st->sym), "?Sym");
             st->ha = (double)roots[mult].energy[r];
             st->mult = mult ? 3 : 1;
             slot[mult * total + r] = st;
@@ -258,7 +316,8 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
             res->n_ex = (int)kept;
             res->td_unconv = roots[0].unconv + roots[1].unconv;
             res->has_osc = job->ci->r != 0;
-            state_moments(&op, paired, &roots[0], slot);
+            state_moms(&op, &roots[0], slot);
+            for (int mult = 0; mult < 2; mult++) state_lbls(&op, &roots[mult], slot + mult * total);
         }
         free(slot);
     }

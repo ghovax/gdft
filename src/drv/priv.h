@@ -88,5 +88,8 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
 int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gdft_wfn *w, double energy);
 int gdft_ck_grad(gdft_ckpt *ck, const double *grad);
 void gdft_ck_write(const gdft_job *job, gdft_res *res);
+/* irrep labels (cnt, 8) of the transition densities with amplitudes (cnt, o v) */
+int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const float *occ, const float *virt, int64_t o, int64_t v,
+                    int64_t cnt, const float *amps, int nthreads, char (*labels)[8]);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
                 gdft_res *res);
