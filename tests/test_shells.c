@@ -71,7 +71,7 @@ static void check_fit_grad(const Blas *bl, int *atm, int *bas, double *env) {
     const int64_t w3 = gdft_query_work((int64_t)int3c2e_sph, 3, atm, 3, bas, 7, env);
     gdft_int_mat((int64_t)int2c2e_sph, 0, w2, v, offs, aux_sh, aux_sh, 1, 1, NX, NX, atm, 3, bas, 7, env, 1);
     gdft_3c_pack((int64_t)int3c2e_sph, 0, w3, raw, offs, sh0, sh1, 10, aux_sh, 21, ones, ones, 0.0, atm, 3, bas, 7, env, 1);
-    const int64_t kept = llabs((long long)gdft_met_ifac(bl, v, NX, 1e-12, rm12, 1));
+    const int64_t kept = gdft_met_ifac(bl, v, NX, 1e-12, rm12, 1);
     ASSERT_TRUE(kept == NX);
     gdft_df_facs(bl, raw, rm12, NX, kept, N, facs, 1);
     float coeff[NX], wts[NX * N * N], orb[4 * 3] = {0}, aux[NX * 3] = {0};

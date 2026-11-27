@@ -19,7 +19,7 @@ int main(void) {
     const double metric[4] = {2.0, 0.5, 0.5, 2.0};
     float fac[4] = {0};
     int64_t kept = gdft_met_ifac(&bl, metric, 2, 1e-10, fac, 1);
-    ASSERT_EQ(kept, -2);
+    ASSERT_EQ(kept, 2);
 
     /* Becke weights for 2 symmetric atoms */
     const float pts[6] = {0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f};

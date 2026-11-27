@@ -31,7 +31,7 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
         }
         gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
                      env, nthreads);
-        kept = llabs((long long)gdft_met_ifac(blas, met, naux, met_tol, rm12, nthreads));
+        kept = gdft_met_ifac(blas, met, naux, met_tol, rm12, nthreads);
         if (kept > 0) gdft_df_facs(blas, raw, rm12, naux, kept, n, facs, nthreads);
     }
     free(met), free(sh0), free(sh1), free(pair_q), free(aux_q), free(raw);

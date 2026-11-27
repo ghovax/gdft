@@ -409,20 +409,17 @@ void gdft_trans_mul(const Blas *blas, const float *r, const float *x, int64_t na
     mul_f(blas, 1, 0, nfit, m, naux, r, nfit, x, m, 0.0f, out, m);
 }
 
-/* metric (n, n) symmetric wide -> inverse square root factor, contiguous in factor[n * n], columns returned (or
- * negated when the Cholesky route was taken: factor = L^-T, upper triangular). Returns 0 on failure.
+/* metric (n, n) symmetric wide -> inverse square root factor, contiguous in factor[n * kept], columns returned. Returns
+ * 0 on failure.
  *
- * The metric arrives in double because libcint wrote it there, and it is consumed in double: the Coulomb metric of a
- * real auxiliary basis has a condition number of order 1e7, so narrowing it to float32 before the factorization costs
- * 3.3e-3 relative on V^-1/2 and 1.5e-6 on J (measured on water def2-universal-jkfit), while the float32 factor it
- * produces costs 1.1e-9. Storage stays single precision; only this once-per-molecule factorization reads wide.
+ * The metric arrives in double because libcint wrote it there, and it is consumed in double: its condition number is of
+ * order 1e7, so only this once-per-molecule factorization reads wide and the factor stays float32.
  *
- * The factorization is Jacobi-equilibrated: with d_i = V_ii^(-1/2) the matrix D V D has a spectrum of order one, so the
- * float32 metric neither loses its small eigenvectors below an absolute cutoff nor pushes its large ones against the
- * float32 range, and the rejection threshold is *relative* to the largest magnitude eigenvalue of that equilibrated
- * matrix. d_i is folded back into the factor, so callers still see V^(-1/2). The eigensolver and the Cholesky routine
- * are the double LAPACK entries of gdft_linalg.h (the kernels' BLAS struct exposes no single-precision variants); the
- * metric, the equilibrating scale, and the factor stay float32. */
+ * The factorization is Jacobi-equilibrated: with d_i = V_ii^(-1/2) the matrix D V D has a spectrum of order one, and the
+ * rejection threshold is relative to its largest magnitude eigenvalue. d_i is folded back into the factor.
+ *
+ * The eigendecomposition is used even when a Cholesky factorization succeeds: the float32 explicit inverse of the
+ * triangular factor made fitted energies jump by up to 6e-4 Eh between neighboring geometries of benzene. */
 int64_t gdft_met_ifac(const Blas *blas, const double *metric, int64_t n, double tol, float *fac,
                                    int64_t nthreads) {
     (void)nthreads;
@@ -447,19 +444,6 @@ int64_t gdft_met_ifac(const Blas *blas, const double *metric, int64_t n, double 
         }
     for (int64_t i = 0; i < n; i++)
         scl[i] = 1.0 / sqrt(metric[i * n + i]);
-    for (int64_t i = 0; i < n; i++)
-        for (int64_t j = 0; j < n; j++) work[i * n + j] = scl[i] * metric[i * n + j] * scl[j];
-    if (!gdft_cholesky(blas, n, work)) {
-        double min_val = INFINITY;
-        for (int64_t i = 0; i < n; i++)
-            if (work[i * n + i] < min_val) min_val = work[i * n + i];
-        if (min_val > 1.0e-3 && !gdft_invert_lower(blas, n, work)) {
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < n; j++) fac[i * n + j] = j >= i ? (float)(scl[i] * work[j * n + i]) : 0.0f;
-            gdft_arena_free(mark);
-            return -n;
-        }
-    }
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) work[i * n + j] = scl[i] * metric[i * n + j] * scl[j];
     int64_t kept = 0;
