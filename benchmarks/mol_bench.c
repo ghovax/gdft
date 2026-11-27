@@ -375,6 +375,7 @@ static void build_grid(const MolSystem *m, int cache_ord, int nthreads, MolGrid 
         (float)(4.0 * M_PI * 4.0 / 105.0),
         (float)(4.0 * M_PI * 9.0 / 280.0)
     };
+    static const float LEB6_W = (float)(4.0 * M_PI / 6.0);
     for (int a = 0; a < m->natm; a++) {
         int nrad = (m->z[a] == 1) ? 50 : 75;
         double ra = (double)bragg_slater_bohr(m->z[a]);
@@ -387,14 +388,16 @@ static void build_grid(const MolSystem *m, int cache_ord, int nthreads, MolGrid 
             double dr = step * sin(ang) * pow(1.0 + node, 0.6) / ln2 *
                         (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
             double wr = r * r * dr;
-            int use_small = (r < 0.25 * ra || r > 6.0 * ra);
-            int nang = use_small ? 26 : LEB_N;
+            int use_tiny = (r < 0.12 * ra || r > 8.0 * ra);
+            int use_small = !use_tiny && (r < 0.30 * ra || r > 5.0 * ra);
+            int nang = use_tiny ? 6 : (use_small ? 26 : LEB_N);
             for (int il = 0; il < nang; il++) {
                 float x = m->coords_f[3 * a + 0] + (float)r * LEB_PTS[il][0];
                 float y = m->coords_f[3 * a + 1] + (float)r * LEB_PTS[il][1];
                 float z = m->coords_f[3 * a + 2] + (float)r * LEB_PTS[il][2];
-                float aw = use_small ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
-                                     : LEB_PTS[il][3];
+                float aw = use_tiny ? LEB6_W
+                                    : (use_small ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
+                                                 : LEB_PTS[il][3]);
                 raw_pts[3 * np_raw + 0] = x;
                 raw_pts[3 * np_raw + 1] = y;
                 raw_pts[3 * np_raw + 2] = z;
@@ -785,8 +788,9 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
             memcpy(dD_d, D_d, (size_t)nn * sizeof(double));
         }
         int64_t nk_need = fs.hyb_x != 0.0 ? 1 : 0;
+        double jk_tol = fs.is_dft ? 1e-8 : 1e-9;
         memset(half_jk, 0, (size_t)((nk_need ? 2 : 1) * nn) * sizeof(double));
-        gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, dD_d, 1, nk_need ? dD_d : NULL, nk_need ? dD_d : NULL, nk_need, 0, n, m.ao_offs, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, half_jk, nthreads);
+        gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, dD_d, 1, nk_need ? dD_d : NULL, nk_need ? dD_d : NULL, nk_need, 0, n, m.ao_offs, schwarz, m.nbas, jk_tol, m.atm, m.natm, m.bas, m.nbas, m.env, half_jk, nthreads);
         gdft_sym_halves(half_jk, nk_need ? 2 : 1, n, jk_d, nthreads);
         if (use_inc) {
             for (int64_t i = 0; i < (nk_need ? 2 * nn : nn); i++) jk_d[i] += jk_prev_d[i];
@@ -1018,10 +1022,13 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
                         }
                     for (int64_t ii = 0; ii < nn; ii++) ts[ii] = 0.5 * (td[ii] + tdt[ii]);
                 }
-                memset(tr_half, 0, (size_t)(3 * nv * nn) * sizeof(double));
-                gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, tr_sym, nv, tr_d, tr_dt, nv, 1, n, m.ao_offs, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, tr_half, nthreads);
+                int64_t td_nk = fs.hyb_x != 0.0 ? nv : 0;
+                double td_tol = fs.is_dft ? 1e-8 : 1e-9;
+                memset(tr_half, 0, (size_t)((nv + 2 * td_nk) * nn) * sizeof(double));
+                gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, tr_sym, nv, td_nk ? tr_d : NULL, td_nk ? tr_dt : NULL, td_nk, 1, n, m.ao_offs, schwarz, m.nbas, td_tol, m.atm, m.natm, m.bas, m.nbas, m.env, tr_half, nthreads);
                 gdft_sym_halves(tr_half, nv, n, tr_jk, nthreads);
-                gdft_trans_comb(tr_half + nv * nn, nv, n, tr_jk + nv * nn, nthreads);
+                if (td_nk) gdft_trans_comb(tr_half + nv * nn, nv, n, tr_jk + nv * nn, nthreads);
+                else memset(tr_jk + nv * nn, 0, (size_t)(2 * nv * nn) * sizeof(double));
                 for (int64_t b = 0; b < nv; b++) {
                     int64_t v = done_eval + b;
                     const float *vec = basis + v * dim;
