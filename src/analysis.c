@@ -18,9 +18,7 @@ static void trans_f32(int64_t rows, int64_t cols, const float *src, float *dst) 
     }
 }
 
-/* =========================================================================
- * 1. Stability & Second-Order SCF
- * ========================================================================= */
+/* 1. Stability & Second-Order SCF */
 
 /* Compute exp(K) for an (n, n) real skew-symmetric matrix K using scaling and squaring with [6/6] Pade. */
 int gdft_skew_exp(const Blas *blas, int64_t n, const float *k_mat, float *out) {
@@ -251,9 +249,7 @@ int gdft_sub_diag(const Blas *blas, int64_t n, int64_t m, const float *blk, cons
     return 0;
 }
 
-/* =========================================================================
- * 2. Molecular Properties
- * ========================================================================= */
+/* 2. Molecular Properties */
 
 void gdft_dip(int64_t natom, int64_t nao, const float *zeff, const float *xyz,
                                  const float *pos, const float *dens, float *out_dip) {
@@ -442,9 +438,7 @@ int gdft_chelpg(const Blas *blas, int64_t natom, int64_t npts, const float *inv_
     return 0;
 }
 
-/* =========================================================================
- * 3. Spectroscopy: Vibrations, Thermochemistry, Polarizability, Magnetic
- * ========================================================================= */
+/* 3. Spectroscopy: Vibrations, Thermochemistry, Polarizability, Magnetic */
 
 int gdft_rigid_modes(const Blas *blas, int64_t natom, const float *masses, const float *xyz,
                                 float rank_tol, float *out_basis, int64_t *out_rank) {

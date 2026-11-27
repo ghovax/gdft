@@ -143,7 +143,7 @@ int main(void) {
     ASSERT_EQ(gdft_df_mhess(2, 2, 1, aux_atm, same, mixed, wts2, mhess), 0);
 
 
-    /* ================= ECP: harm(l>=2), act_shells, scatter, ctr_mat/grad/hess, atom_grad, hess_assets ================= */
+    /* ECP: harm(l>=2), act_shells, scatter, ctr_mat/grad/hess, atom_grad, hess_assets */
     double y2_ecp[6 * 5] = {0}, y3_ecp[6 * 7] = {0};
     gdft_ecp_harm(2, dirs, 6, ang_wt, y2_ecp, 1);
     gdft_ecp_harm(3, dirs, 6, NULL, y3_ecp, 1);
@@ -211,7 +211,7 @@ int main(void) {
         ASSERT_NEAR(row_sum, 0.0, 1e-10);
     }
 
-    /* ================= CONTRACT: trans_mv_f, unpack_f/ff, trans_ld, conv_trans_k, df_coul, df_facs, trans_mul, metric_inv_fac, mo_ex_fused, df_trans_k ================= */
+    /* CONTRACT: trans_mv_f, unpack_f/ff, trans_ld, conv_trans_k, df_coul, df_facs, trans_mul, metric_inv_fac, mo_ex_fused, df_trans_k */
     double y3f[3] = {0};
     gdft_trans_mv_f(Af, x2, 2, 3, 2, y3f, 1);
     for (int i = 0; i < 3; i++) ASSERT_NEAR(y3f[i], y3[i], 1e-5);
@@ -300,7 +300,7 @@ int main(void) {
     ASSERT_EQ(gdft_mo_exf(&bl, 4, 2, 3, 5, 2, oo_f, ov_f, tr_f, vv_f, full_f, virt_f, 2, 1, dir_ex, tr_ex), 0);
     ASSERT_TRUE(isfinite(dir_ex[0]) && isfinite(tr_ex[0]));
 
-    /* ================= DF_HESS: coul_blk, ch_acc, ch_deriv, j_deriv, ex_gram, hess2 ================= */
+    /* DF_HESS: coul_blk, ch_acc, ch_deriv, j_deriv, ex_gram, hess2 */
     const int64_t n_df = 3, o_df = 2, nb_df = 4, naux_df = 4, nfit_df = 4, natom_df = 2;
     const int64_t owners4[4] = {0, 0, 1, 1}, fn_atm3[3] = {0, 0, 1}, aux_atm4[4] = {0, 0, 1, 1};
     float df_first[3 * 4 * 9], df_cblk[4 * 6], df_d3[9], df_occ[6], df_coeff4[4];
@@ -358,7 +358,7 @@ int main(void) {
         ASSERT_NEAR(sum_b, 0.0, 1e-6);
     }
 
-    /* ================= FMM: axis_tbls, inter_lists, inter_lvls/tensor, pair_moms/grad, near/far, translations ================= */
+    /* FMM: axis_tbls, inter_lists, inter_lvls/tensor, pair_moms/grad, near/far, translations */
     double ax_tbl[3 * 2 * 2 * 2] = {0};
     const double fc_ax[3] = {0, 0, 0}, sc_ax[3] = {1, 0, 0}, ex_ax[3] = {0.5, 0, 0};
     gdft_axis_tbls(fc_ax, sc_ax, ex_ax, 1.0, 1.0, 1, 1, 1, ax_tbl);
