@@ -44,6 +44,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     for (int a = 0; a < natm; a++) {
         const gdft_elem *eb = find_elem(job, m->z[a]);
         if (!eb) return -1;
+        for (int s = 0; s < eb->nshell; s++)
+            if (eb->shs[s].l > XC_LMAX) return -1;
         nbas += eb->nshell;
         for (int s = 0; s < eb->nshell; s++) {
             const gdft_sh *sh = &eb->shs[s];

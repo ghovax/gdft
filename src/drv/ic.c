@@ -12,10 +12,17 @@ static const float REOPEN_COS = -0.866f;  /* cos 150 degrees */
 static const float SIN_MIN = 0.1f;      /* a torsion needs both of its angles away from linearity */
 static const float PLAN_SUM = 6.1f;     /* angle sum in radians above which a three-fold center is planar */
 
+/* covalent radii in angstrom up to xenon: Cordero et al., Dalton Trans. 2008, 2832 */
 static float cov_rad(int z) {
-    static const float ang[19] = {0.7f,  0.31f, 0.28f, 1.28f, 0.96f, 0.84f, 0.76f, 0.71f, 0.66f, 0.57f,
-                                   0.58f, 1.66f, 1.41f, 1.21f, 1.11f, 1.07f, 1.05f, 1.02f, 1.06f};
-    return 1.8897261246257702f * (z > 0 && z < 19 ? ang[z] : 1.4f);
+    static const float ang[55] = {
+        0.7f,  0.31f, 0.28f, 1.28f, 0.96f, 0.84f, 0.76f, 0.71f, 0.66f, 0.57f,
+        0.58f, 1.66f, 1.41f, 1.21f, 1.11f, 1.07f, 1.05f, 1.02f, 1.06f,
+        2.03f, 1.76f, 1.70f, 1.60f, 1.53f, 1.39f, 1.50f, 1.42f, 1.38f,
+        1.24f, 1.32f, 1.22f, 1.22f, 1.20f, 1.19f, 1.20f, 1.20f, 1.16f,
+        2.20f, 1.95f, 1.90f, 1.75f, 1.64f, 1.54f, 1.47f, 1.46f, 1.42f,
+        1.39f, 1.45f, 1.44f, 1.42f, 1.39f, 1.39f, 1.38f, 1.39f, 1.40f,
+    };
+    return 1.8897261246257702f * (z > 0 && z < 55 ? ang[z] : 1.4f);
 }
 
 static void sub3(const float *a, const float *b, float *o) {

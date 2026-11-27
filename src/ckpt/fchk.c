@@ -1,6 +1,7 @@
 /* Gaussian formatted checkpoint. Spherical functions are reordered from libcint's m = -l..l to Gaussian's
  * 0, +1, -1, +2, -2 order; p functions are x, y, z in both. */
 #include "../../include/gdft/gdft_ckpt.h"
+#include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <stdio.h>
@@ -80,11 +81,10 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     for (int a = 0; a < natm; a++) re[a] = c->z[a];
     put_reals(fp, "Nuclear charges", re, natm);
     put_reals(fp, "Current cartesian coordinates", c->xyz, 3 * natm);
-    /* the most abundant isotopes of the elements the library has bases for */
+    /* the most abundant isotopes */
     for (int a = 0; a < natm; a++) {
-        const int z = c->z[a];
-        li[a] = z == 1 ? 1 : 2 * z;
-        re[a] = z == 1 ? 1.00782504 : z == 6 ? 12.0 : z == 7 ? 14.003074 : z == 8 ? 15.99491464 : 2.0 * z;
+        re[a] = gdft_pg_mass(c->z[a]);
+        li[a] = lround(re[a]);
     }
     put_ints(fp, "Integer atomic weights", li, natm);
     put_reals(fp, "Real atomic weights", re, natm);
