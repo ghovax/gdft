@@ -1082,6 +1082,22 @@ int gdft_geom_pinv(int64_t m, int64_t n, const float * A, float rcond, float * A
  */
 int gdft_geom_bxf(const void * blas, int64_t n_atoms, float * xyz, int64_t n_int, const int32_t * specs, const float * delta_int, int max_iter, float tol, float rcond);
 /**
+ * @brief Build a model initial inverse Hessian for a geometry minimization.
+ *
+ * Returns @f$ (B^\top k B + \sigma I)^+ @f$ over the bonds found within @p bond_scl and the angles between them.
+ * @param[in] n_atoms Number of atoms.
+ * @param[in] xyz Nuclear coordinates in bohr, shape `(n_atoms, 3)`.
+ * @param[in] rad Covalent radii in bohr, length `n_atoms`.
+ * @param[in] bond_scl Bond detection factor on the sum of covalent radii.
+ * @param[in] k_bond Stretch force constant in Hartree per bohr squared.
+ * @param[in] k_angle Bend force constant in Hartree per radian squared.
+ * @param[in] shift Diagonal stiffness @f$ \sigma @f$ for motions the model leaves free.
+ * @param[in] rcond Relative singular-value cutoff of the pseudoinverse.
+ * @param[out] inv_hess Inverse Hessian, shape `(3 * n_atoms, 3 * n_atoms)`.
+ * @return 0 on success.
+ */
+int gdft_geom_hinv(int64_t n_atoms, const float * xyz, const float * rad, float bond_scl, float k_bond, float k_angle, float shift, float rcond, float * inv_hess);
+/**
  * @brief Build the Cartesian constraint tangent-space projector @f$ P = I - B^+ B @f$ and constraint residual.
  * @param[in] blas Pointer to the `Blas` dispatch table.
  * @param[in] n_atoms Number of atoms.
