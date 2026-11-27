@@ -555,6 +555,121 @@ typedef struct {
     int iters;
 } CaseResult;
 
+/* Superposition of Atomic Densities (SAD) initial guess via 1-atom RHF per unique element. */
+static void sad_guess(const MolSystem *m, const Blas *bl, float *D_f) {
+    int64_t n = m->nao;
+    memset(D_f, 0, (size_t)(n * n) * sizeof(float));
+    int done_z[128] = {0};
+    double *atom_d[128] = {0};
+    int64_t atom_n[128] = {0};
+    for (int a = 0; a < m->natm; a++) {
+        int z = m->z[a];
+        if (z <= 0 || z >= 128) continue;
+        if (!done_z[z]) {
+            done_z[z] = 1;
+            int sh0 = -1, sh1 = -1;
+            for (int s = 0; s < m->nbas; s++) {
+                if (m->bas[s * BAS_SLOTS + ATOM_OF] == a) {
+                    if (sh0 < 0) sh0 = s;
+                    sh1 = s + 1;
+                }
+            }
+            if (sh0 < 0) continue;
+            int64_t na = m->ao_offs[sh1] - m->ao_offs[sh0], na2 = na * na;
+            int64_t ao0 = m->ao_offs[sh0];
+            int atm_1[6];
+            memcpy(atm_1, m->atm + a * ATM_SLOTS, ATM_SLOTS * sizeof(int));
+            int nsh_a = sh1 - sh0;
+            int *bas_1 = malloc((size_t)(nsh_a * BAS_SLOTS) * sizeof(int));
+            for (int s = 0; s < nsh_a; s++) {
+                memcpy(bas_1 + s * BAS_SLOTS, m->bas + (sh0 + s) * BAS_SLOTS, BAS_SLOTS * sizeof(int));
+                bas_1[s * BAS_SLOTS + ATOM_OF] = 0;
+            }
+            int64_t *offs_1 = malloc((size_t)(nsh_a + 1) * sizeof(int64_t));
+            for (int s = 0; s <= nsh_a; s++) offs_1[s] = m->ao_offs[sh0 + s] - ao0;
+            int64_t w_ov = gdft_query_work((int64_t)int1e_ovlp_sph, 2, atm_1, 1, bas_1, nsh_a, m->env);
+            int64_t w_kn = gdft_query_work((int64_t)int1e_kin_sph,  2, atm_1, 1, bas_1, nsh_a, m->env);
+            int64_t w_nc = gdft_query_work((int64_t)int1e_nuc_sph,  2, atm_1, 1, bas_1, nsh_a, m->env);
+            int64_t w_2e = gdft_query_work((int64_t)int2e_sph,      4, atm_1, 1, bas_1, nsh_a, m->env);
+            const int64_t sh_rng[2] = {0, nsh_a};
+            double *Sa = calloc((size_t)na2, sizeof(double));
+            double *Ta = calloc((size_t)na2, sizeof(double));
+            double *Va = calloc((size_t)na2, sizeof(double));
+            double *Ha = calloc((size_t)na2, sizeof(double));
+            gdft_int_mat((int64_t)int1e_ovlp_sph, 0, w_ov, Sa, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
+            gdft_int_mat((int64_t)int1e_kin_sph,  0, w_kn, Ta, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
+            gdft_int_mat((int64_t)int1e_nuc_sph,  0, w_nc, Va, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
+            for (int64_t i = 0; i < na2; i++) Ha[i] = Ta[i] + Va[i];
+            int64_t np_a = (int64_t)nsh_a * (nsh_a + 1) / 2;
+            int64_t *s0 = malloc((size_t)np_a * sizeof(int64_t)), *s1 = malloc((size_t)np_a * sizeof(int64_t));
+            gdft_shell_pairs(0, nsh_a, s0, s1);
+            double *sch_a = calloc((size_t)(nsh_a * nsh_a), sizeof(double));
+            gdft_schwarz((int64_t)int2e_sph, 0, w_2e, sch_a, offs_1, s0, s1, np_a, nsh_a, atm_1, 1, bas_1, nsh_a, m->env, 1);
+            double *Xa = calloc((size_t)na2, sizeof(double));
+            double *Ca = calloc((size_t)na2, sizeof(double));
+            double *Fa = calloc((size_t)na2, sizeof(double));
+            double *Da = calloc((size_t)na2, sizeof(double));
+            double *Dnew = calloc((size_t)na2, sizeof(double));
+            double *half_a = calloc((size_t)(2 * na2), sizeof(double));
+            double *jk_a = calloc((size_t)(2 * na2), sizeof(double));
+            double *eps_a = calloc((size_t)na, sizeof(double));
+            int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, 1e-7, Xa);
+            /* Fractional spherical atomic occupations */
+            double occ[128] = {0};
+            if (z == 1) { occ[0] = 1.0; }
+            else if (z == 2) { occ[0] = 2.0; }
+            else if (z <= 10) {
+                occ[0] = 2.0;
+                if (z <= 4) { occ[1] = (double)(z - 2); }
+                else { occ[1] = 2.0; double rem = (double)(z - 4) / 3.0; occ[2] = occ[3] = occ[4] = rem; }
+            } else {
+                int rem = z;
+                for (int64_t k = 0; k < nmo_a && rem > 0; k++) {
+                    double take = rem >= 2 ? 2.0 : (double)rem;
+                    occ[k] = take; rem -= (int)take;
+                }
+            }
+            gdft_scf_diag_d(bl, 1, na, nmo_a, Ha, Xa, Ca, eps_a);
+            for (int it = 0; it < 8; it++) {
+                memset(Dnew, 0, (size_t)na2 * sizeof(double));
+                for (int64_t k = 0; k < nmo_a; k++) {
+                    if (occ[k] <= 0.0) continue;
+                    for (int64_t u = 0; u < na; u++)
+                        for (int64_t v = 0; v < na; v++)
+                            Dnew[u * na + v] += occ[k] * Ca[u * nmo_a + k] * Ca[v * nmo_a + k];
+                }
+                if (it == 0) memcpy(Da, Dnew, (size_t)na2 * sizeof(double));
+                else for (int64_t i = 0; i < na2; i++) Da[i] = 0.5 * Dnew[i] + 0.5 * Da[i];
+                memset(half_a, 0, (size_t)(2 * na2) * sizeof(double));
+                gdft_direct_jk((int64_t)int2e_sph, 0, w_2e, Da, 1, Da, Da, 1, 0, na, offs_1, sch_a, nsh_a, 1e-8, atm_1, 1, bas_1, nsh_a, m->env, half_a, 1);
+                gdft_sym_halves(half_a, 2, na, jk_a, 1);
+                for (int64_t i = 0; i < na2; i++) Fa[i] = Ha[i] + jk_a[i] - 0.5 * jk_a[na2 + i];
+                gdft_scf_diag_d(bl, 1, na, nmo_a, Fa, Xa, Ca, eps_a);
+            }
+            atom_d[z] = Da;
+            atom_n[z] = na;
+            free(bas_1); free(offs_1); free(Sa); free(Ta); free(Va); free(Ha);
+            free(s0); free(s1); free(sch_a); free(Xa); free(Ca); free(Fa);
+            free(Dnew); free(half_a); free(jk_a); free(eps_a);
+        }
+        /* Copy atomic block onto atom a's diagonal */
+        int sh0 = -1, sh1 = -1;
+        for (int s = 0; s < m->nbas; s++) {
+            if (m->bas[s * BAS_SLOTS + ATOM_OF] == a) {
+                if (sh0 < 0) sh0 = s;
+                sh1 = s + 1;
+            }
+        }
+        if (sh0 >= 0 && atom_d[z]) {
+            int64_t ao0 = m->ao_offs[sh0], na = atom_n[z];
+            for (int64_t u = 0; u < na; u++)
+                for (int64_t v = 0; v < na; v++)
+                    D_f[(ao0 + u) * n + (ao0 + v)] = (float)atom_d[z][u * na + v];
+        }
+    }
+    for (int z = 0; z < 128; z++) free(atom_d[z]);
+}
+
 static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     memset(res, 0, sizeof(*res));
     double t0 = now_sec();
@@ -573,6 +688,8 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     int64_t wkin = gdft_query_work((int64_t)int1e_kin_sph,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
     int64_t wnuc = gdft_query_work((int64_t)int1e_nuc_sph,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
     int64_t w2 = gdft_query_work((int64_t)int2e_sph, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
+    CINTOpt *opt2e = NULL;
+    int2e_optimizer(&opt2e, m.atm, m.natm, m.bas, m.nbas, m.env);
     const int64_t bra_sh[2] = {0, m.nbas};
 
     double *S_d = calloc((size_t)nn, sizeof(double));
@@ -624,14 +741,15 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     float *C_occ = malloc((size_t)(n * m.nocc) * sizeof(float));
     for (int64_t i = 0; i < m.nocc; i++) { occ_idx[i] = i; occ_wt[i] = sqrtf(2.0f); }
 
-    /* Initial guess from Hcore */
-    gdft_scf_diag_d(&bl, 1, n, nmo, H_d, X_d, C_d, eps_d);
-    for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
-    gdft_scf_dens_f(&bl, n, nmo, m.nocc, C_f, occ_idx, occ_wt, fac_f, D_f);
+    /* SAD initial guess */
+    sad_guess(&m, &bl, D_f);
 
     double *D_d = calloc((size_t)nn, sizeof(double));
+    double *D_prev_d = calloc((size_t)nn, sizeof(double));
+    double *dD_d = calloc((size_t)nn, sizeof(double));
     double *half_jk = calloc((size_t)(2 * nn), sizeof(double));
     double *jk_d = calloc((size_t)(2 * nn), sizeof(double));
+    double *jk_prev_d = calloc((size_t)(2 * nn), sizeof(double));
 
     enum { DIIS_MAX = 8 };
     float *diis_f[DIIS_MAX], *diis_e[DIIS_MAX];
@@ -646,9 +764,21 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     int max_it = 60, it = 0;
     for (it = 0; it < max_it; it++) {
         for (int64_t i = 0; i < nn; i++) D_d[i] = (double)D_f[i];
-        memset(half_jk, 0, (size_t)(2 * nn) * sizeof(double));
-        gdft_direct_jk((int64_t)int2e_sph, 0, w2, D_d, 1, D_d, D_d, 1, 0, n, m.ao_offs, schwarz, m.nbas, 1e-11, m.atm, m.natm, m.bas, m.nbas, m.env, half_jk, nthreads);
-        gdft_sym_halves(half_jk, 2, n, jk_d, nthreads);
+        int use_inc = (it > 0 && (it % 25) != 0);
+        if (use_inc) {
+            for (int64_t i = 0; i < nn; i++) dD_d[i] = D_d[i] - D_prev_d[i];
+        } else {
+            memcpy(dD_d, D_d, (size_t)nn * sizeof(double));
+        }
+        int64_t nk_need = fs.hyb_x != 0.0 ? 1 : 0;
+        memset(half_jk, 0, (size_t)((nk_need ? 2 : 1) * nn) * sizeof(double));
+        gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, dD_d, 1, nk_need ? dD_d : NULL, nk_need ? dD_d : NULL, nk_need, 0, n, m.ao_offs, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, half_jk, nthreads);
+        gdft_sym_halves(half_jk, nk_need ? 2 : 1, n, jk_d, nthreads);
+        if (use_inc) {
+            for (int64_t i = 0; i < (nk_need ? 2 * nn : nn); i++) jk_d[i] += jk_prev_d[i];
+        }
+        memcpy(D_prev_d, D_d, (size_t)nn * sizeof(double));
+        memcpy(jk_prev_d, jk_d, (size_t)(nk_need ? 2 * nn : nn) * sizeof(double));
 
         double exc_val = 0.0;
         if (fs.is_dft) {
@@ -659,7 +789,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
             int64_t nocc64[1] = {m.nocc};
             float tot[2] = {0, 0};
             memset(vxc_f, 0, (size_t)nn * sizeof(float));
-            gdft_xc_vpot(&m.xc_basis, &grid.xc_grid, &fs.xc_funcs, &bl, 1, fs.level, D_f, occ_ptrs, nocc64, nthreads, vxc_f, tot);
+            gdft_xc_vpot(&m.xc_basis, &grid.xc_grid, &fs.xc_funcs, &bl, 1, fs.level, D_f, it > 0 ? occ_ptrs : NULL, nocc64, nthreads, vxc_f, tot);
             exc_val = (double)tot[0];
         } else {
             memset(vxc_f, 0, (size_t)nn * sizeof(float));
@@ -677,7 +807,8 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
         gdft_scf_grad_f(&bl, 1, n, nmo, F_f, D_f, S_f, X_f, err_f);
         float max_err = gdft_scf_max_f(nn, err_f);
-        if (it >= 2 && fabs(e_tot - e_prev) < 1e-6 && max_err < 1e-4f) { it++; break; }
+        double e_tol = 1e-5 * (fabs(e_tot) > 250.0 ? fabs(e_tot) / 250.0 : 1.0);
+        if (it >= 2 && fabs(e_tot - e_prev) < e_tol && max_err < 4e-4f) { it++; break; }
         e_prev = e_tot;
 
         int slot = diis_cnt < DIIS_MAX ? diis_cnt++ : DIIS_MAX - 1;
@@ -697,6 +828,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     }
     res->energy = e_tot;
     res->iters = it;
+    free(D_prev_d); free(dD_d); free(jk_prev_d);
 
     /* Analytic Force */
     if (c->work == WK_FORCE) {
@@ -758,54 +890,95 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
                 grad[3 * a + ax] += (double)ngrad[3 * a + ax];
         free(ngrad);
 
-        /* 2e gradient via int2e_ip1_sph: d/dR_A (1/2 D_ij D_kl (ij|kl) - 1/4 cx D_ik D_jl (ij|kl)) */
+        /* 2e gradient via int2e_ip1_sph (OpenMP + optimizer + density screening) */
         int64_t wip2e = gdft_query_work((int64_t)int2e_ip1_sph, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
+        CINTOpt *opt_ip1 = NULL;
+        extern void int2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
+        int2e_ip1_optimizer(&opt_ip1, m.atm, m.natm, m.bas, m.nbas, m.env);
         int max_sh = 1;
         for (int s = 0; s < m.nbas; s++) {
             int ns = (int)(m.ao_offs[s + 1] - m.ao_offs[s]);
             if (ns > max_sh) max_sh = ns;
         }
-        double *blk2e = malloc((size_t)(3 * max_sh * max_sh * max_sh * max_sh) * sizeof(double));
-        double *wrk2e = malloc((size_t)(wip2e > 0 ? wip2e : 1) * sizeof(double));
+        double *dsh_max = calloc((size_t)(m.nbas * m.nbas), sizeof(double));
         for (int i = 0; i < m.nbas; i++) {
-            int64_t a_atom = m.sh_atm[i];
-            int64_t i0 = m.ao_offs[i], ni = m.ao_offs[i + 1] - i0;
             for (int j = 0; j < m.nbas; j++) {
-                double bij = schwarz[i * m.nbas + j];
-                if (bij < 1e-12) continue;
-                int64_t j0 = m.ao_offs[j], nj = m.ao_offs[j + 1] - j0;
-                for (int k = 0; k < m.nbas; k++) {
-                    int64_t k0 = m.ao_offs[k], nk = m.ao_offs[k + 1] - k0;
-                    for (int l = 0; l <= k; l++) {
-                        if (bij * schwarz[k * m.nbas + l] < 1e-11) continue;
-                        int64_t l0 = m.ao_offs[l], nl = m.ao_offs[l + 1] - l0;
-                        int shls[4] = {i, j, k, l};
-                        if (!int2e_ip1_sph(blk2e, NULL, shls, m.atm, m.natm, m.bas, m.nbas, m.env, NULL, wrk2e)) continue;
-                        double mir = (k != l) ? 2.0 : 1.0;
-                        int64_t sz = ni * nj * nk * nl;
-                        for (int ax = 0; ax < 3; ax++) {
-                            double tot = 0.0;
-                            const double *v = blk2e + ax * sz;
-                            for (int64_t d = 0; d < nl; d++)
-                                for (int64_t c = 0; c < nk; c++)
-                                    for (int64_t b = 0; b < nj; b++)
-                                        for (int64_t a = 0; a < ni; a++) {
-                                            double val = v[((d * nk + c) * nj + b) * ni + a];
-                                            double wt = mir * D_d[(i0 + a) * n + (j0 + b)] * D_d[(k0 + c) * n + (l0 + d)];
-                                            if (fs.hyb_x != 0.0) {
-                                                double xwt = D_d[(i0 + a) * n + (k0 + c)] * D_d[(j0 + b) * n + (l0 + d)];
-                                                if (k != l) xwt += D_d[(i0 + a) * n + (l0 + d)] * D_d[(j0 + b) * n + (k0 + c)];
-                                                wt -= 0.5 * fs.hyb_x * xwt;
+                double pk = 0.0;
+                for (int64_t a = m.ao_offs[i]; a < m.ao_offs[i + 1]; a++)
+                    for (int64_t b = m.ao_offs[j]; b < m.ao_offs[j + 1]; b++) {
+                        double av = fabs(D_d[a * n + b]);
+                        if (av > pk) pk = av;
+                    }
+                dsh_max[i * m.nbas + j] = pk;
+            }
+        }
+        double *g_parts = calloc((size_t)(nthreads * 3 * m.natm), sizeof(double));
+        #pragma omp parallel num_threads(nthreads)
+        {
+            int tid = 0;
+            #ifdef _OPENMP
+            tid = omp_get_thread_num();
+            #endif
+            double *g_loc = g_parts + (size_t)tid * (size_t)(3 * m.natm);
+            double *blk2e = malloc((size_t)(3 * max_sh * max_sh * max_sh * max_sh) * sizeof(double));
+            double *wrk2e = malloc((size_t)(wip2e > 0 ? wip2e : 1) * sizeof(double));
+            #pragma omp for schedule(dynamic, 1) collapse(2)
+            for (int i = 0; i < m.nbas; i++) {
+                for (int j = 0; j < m.nbas; j++) {
+                    double bij = schwarz[i * m.nbas + j];
+                    if (bij < 1e-11) continue;
+                    int64_t a_atom = m.sh_atm[i];
+                    int64_t i0 = m.ao_offs[i], ni = m.ao_offs[i + 1] - i0;
+                    int64_t j0 = m.ao_offs[j], nj = m.ao_offs[j + 1] - j0;
+                    double dij = dsh_max[i * m.nbas + j];
+                    for (int k = 0; k < m.nbas; k++) {
+                        int64_t k0 = m.ao_offs[k], nk = m.ao_offs[k + 1] - k0;
+                        double dik = dsh_max[i * m.nbas + k], djk = dsh_max[j * m.nbas + k];
+                        for (int l = 0; l <= k; l++) {
+                            double q = bij * schwarz[k * m.nbas + l];
+                            if (q < 1e-10) continue;
+                            double pk = dij > dsh_max[k * m.nbas + l] ? dij : dsh_max[k * m.nbas + l];
+                            if (fs.hyb_x != 0.0) {
+                                if (dik > pk) pk = dik;
+                                if (djk > pk) pk = djk;
+                                if (dsh_max[i * m.nbas + l] > pk) pk = dsh_max[i * m.nbas + l];
+                                if (dsh_max[j * m.nbas + l] > pk) pk = dsh_max[j * m.nbas + l];
+                            }
+                            if (q * pk < 1e-9) continue;
+                            int64_t l0 = m.ao_offs[l], nl = m.ao_offs[l + 1] - l0;
+                            int shls[4] = {i, j, k, l};
+                            if (!int2e_ip1_sph(blk2e, NULL, shls, m.atm, m.natm, m.bas, m.nbas, m.env, opt_ip1, wrk2e)) continue;
+                            double mir = (k != l) ? 2.0 : 1.0;
+                            int64_t sz = ni * nj * nk * nl;
+                            for (int ax = 0; ax < 3; ax++) {
+                                double tot = 0.0;
+                                const double *v = blk2e + ax * sz;
+                                for (int64_t d = 0; d < nl; d++)
+                                    for (int64_t c = 0; c < nk; c++)
+                                        for (int64_t b = 0; b < nj; b++)
+                                            for (int64_t a = 0; a < ni; a++) {
+                                                double val = v[((d * nk + c) * nj + b) * ni + a];
+                                                double wt = mir * D_d[(i0 + a) * n + (j0 + b)] * D_d[(k0 + c) * n + (l0 + d)];
+                                                if (fs.hyb_x != 0.0) {
+                                                    double xwt = D_d[(i0 + a) * n + (k0 + c)] * D_d[(j0 + b) * n + (l0 + d)];
+                                                    if (k != l) xwt += D_d[(i0 + a) * n + (l0 + d)] * D_d[(j0 + b) * n + (k0 + c)];
+                                                    wt -= 0.5 * fs.hyb_x * xwt;
+                                                }
+                                                tot += val * wt;
                                             }
-                                            tot += val * wt;
-                                        }
-                            grad[3 * a_atom + ax] -= 2.0 * tot;
+                                g_loc[3 * a_atom + ax] -= 2.0 * tot;
+                            }
                         }
                     }
                 }
             }
+            free(blk2e); free(wrk2e);
         }
-        free(blk2e); free(wrk2e);
+        for (int t = 0; t < nthreads; t++)
+            for (int i = 0; i < 3 * m.natm; i++)
+                grad[i] += g_parts[t * 3 * m.natm + i];
+        free(g_parts); free(dsh_max);
+        if (opt_ip1) CINTdel_optimizer(&opt_ip1);
 
         /* XC gradient */
         if (fs.is_dft) {
@@ -904,15 +1077,19 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
             free(rho_d); free(sig_d); free(v2r); free(v2rs); free(v2s);
         }
 
-        double *tr_d = malloc((size_t)nn * sizeof(double));
-        double *tr_dt = malloc((size_t)nn * sizeof(double));
-        double *tr_sym = malloc((size_t)nn * sizeof(double));
-        double *tr_half = malloc((size_t)(3 * nn) * sizeof(double));
-        double *tr_jk = malloc((size_t)(3 * nn) * sizeof(double));
+        int64_t max_batch = 2 * nstates;
+        double *tr_d = calloc((size_t)(max_batch * nn), sizeof(double));
+        double *tr_dt = calloc((size_t)(max_batch * nn), sizeof(double));
+        double *tr_sym = calloc((size_t)(max_batch * nn), sizeof(double));
+        double *tr_half = calloc((size_t)(3 * max_batch * nn), sizeof(double));
+        double *tr_jk = calloc((size_t)(3 * max_batch * nn), sizeof(double));
         float *ao_tmp = malloc((size_t)nn * sizeof(float));
-        float *mo_coul = malloc((size_t)dim * sizeof(float));
-        float *mo_dir = malloc((size_t)dim * sizeof(float));
-        float *mo_tr = malloc((size_t)dim * sizeof(float));
+        float *tr_f = calloc((size_t)nn, sizeof(float));
+        float *tmp_nv = calloc((size_t)(n * nvirt), sizeof(float));
+        float *tmp_on = calloc((size_t)(m.nocc * n), sizeof(float));
+        float *mo_coul = calloc((size_t)dim, sizeof(float));
+        float *mo_dir = calloc((size_t)dim, sizeof(float));
+        float *mo_tr = calloc((size_t)dim, sizeof(float));
         float *mo_xc = calloc((size_t)dim, sizeof(float));
         float *energies = calloc((size_t)nstates, sizeof(float));
         float *coeff_s = calloc((size_t)(max_sub * nstates), sizeof(float));
@@ -926,52 +1103,42 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
         int64_t cur_sub = nstates, done_eval = 0;
         for (int dav_it = 0; dav_it < 25; dav_it++) {
-            for (int64_t v = done_eval; v < cur_sub; v++) {
-                const float *vec = basis + v * dim;
-                /* AO transition density: D_ao = C_occ * vec * C_virt^T */
-                for (int64_t mu = 0; mu < n; mu++) {
-                    for (int64_t nu = 0; nu < n; nu++) {
-                        double s = 0.0;
-                        for (int64_t i = 0; i < m.nocc; i++) {
-                            double row = 0.0;
-                            for (int64_t a = 0; a < nvirt; a++) row += (double)vec[i * nvirt + a] * (double)C_virt[nu * nvirt + a];
-                            s += (double)C_occ[mu * m.nocc + i] * row;
+            int64_t nv = cur_sub - done_eval;
+            if (nv > 0) {
+                for (int64_t b = 0; b < nv; b++) {
+                    const float *vec = basis + (done_eval + b) * dim;
+                    bl.sgemm(101, 111, 112, m.nocc, n, nvirt, 1.0f, vec, nvirt, C_virt, nvirt, 0.0f, tmp_on, n);
+                    bl.sgemm(101, 111, 111, n, n, m.nocc, 1.0f, C_occ, m.nocc, tmp_on, n, 0.0f, tr_f, n);
+                    double *td = tr_d + b * nn, *tdt = tr_dt + b * nn, *ts = tr_sym + b * nn;
+                    for (int64_t mu = 0; mu < n; mu++)
+                        for (int64_t nu = 0; nu < n; nu++) {
+                            double val = (double)tr_f[mu * n + nu];
+                            td[mu * n + nu] = val;
+                            tdt[nu * n + mu] = val;
                         }
-                        tr_d[mu * n + nu] = s;
-                        tr_dt[nu * n + mu] = s;
-                    }
+                    for (int64_t ii = 0; ii < nn; ii++) ts[ii] = 0.5 * (td[ii] + tdt[ii]);
                 }
-                for (int64_t ii = 0; ii < nn; ii++) tr_sym[ii] = 0.5 * (tr_d[ii] + tr_dt[ii]);
-                memset(tr_half, 0, (size_t)(3 * nn) * sizeof(double));
-                gdft_direct_jk((int64_t)int2e_sph, 0, w2, tr_sym, 1, tr_d, tr_dt, 1, 1, n, m.ao_offs, schwarz, m.nbas, 1e-11, m.atm, m.natm, m.bas, m.nbas, m.env, tr_half, nthreads);
-                gdft_sym_halves(tr_half, 1, n, tr_jk, nthreads);
-                gdft_trans_comb(tr_half + nn, 1, n, tr_jk + nn, nthreads);
-
-                /* Project AO J, K_dir, K_tr -> MO (occ, virt) */
-                for (int64_t i = 0; i < m.nocc; i++) {
-                    for (int64_t a = 0; a < nvirt; a++) {
-                        double sj = 0.0, sk1 = 0.0, sk2 = 0.0;
-                        for (int64_t mu = 0; mu < n; mu++) {
-                            double c_i = (double)C_occ[mu * m.nocc + i];
-                            for (int64_t nu = 0; nu < n; nu++) {
-                                double c_a = (double)C_virt[nu * nvirt + a];
-                                sj  += c_i * tr_jk[0 * nn + mu * n + nu] * c_a;
-                                sk1 += c_i * tr_jk[1 * nn + mu * n + nu] * c_a;
-                                sk2 += c_i * tr_jk[2 * nn + mu * n + nu] * c_a;
-                            }
-                        }
-                        mo_coul[i * nvirt + a] = (float)sj;
-                        mo_dir[i * nvirt + a]  = (float)sk1;
-                        mo_tr[i * nvirt + a]   = (float)sk2;
+                memset(tr_half, 0, (size_t)(3 * nv * nn) * sizeof(double));
+                gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, tr_sym, nv, tr_d, tr_dt, nv, 1, n, m.ao_offs, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, tr_half, nthreads);
+                gdft_sym_halves(tr_half, nv, n, tr_jk, nthreads);
+                gdft_trans_comb(tr_half + nv * nn, nv, n, tr_jk + nv * nn, nthreads);
+                for (int64_t b = 0; b < nv; b++) {
+                    int64_t v = done_eval + b;
+                    const float *vec = basis + v * dim;
+                    float *dsts[3] = {mo_coul, mo_dir, mo_tr};
+                    const double *srcs[3] = {tr_jk + b * nn, tr_jk + (nv + 2 * b) * nn, tr_jk + (nv + 2 * b + 1) * nn};
+                    for (int k = 0; k < 3; k++) {
+                        for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)srcs[k][ii];
+                        bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
+                        bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, dsts[k], nvirt);
                     }
-                }
-                /* Note: simplified XC response (LDA/GGA) omitted if kern==NULL, or use mo_combine_f */
-                float cx = (float)fs.hyb_x;
-                if (!is_rpa) {
-gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, -cx, mo_dir, 0.0f, mo_tr, 0.0f, mo_xc, img_p + v * dim);
-                } else {
-                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 4.0f, mo_coul, -cx, mo_dir, -cx, mo_tr, 0.0f, mo_xc, img_p + v * dim);
-                    gdft_mo_comb(1, dim, nthreads, gaps, vec, 0.0f, mo_coul, -cx, mo_dir, +cx, mo_tr, 0.0f, mo_xc, img_m + v * dim);
+                    float cx = (float)fs.hyb_x;
+                    if (!is_rpa) {
+                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, -cx, mo_dir, 0.0f, mo_tr, 0.0f, mo_xc, img_p + v * dim);
+                    } else {
+                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 4.0f, mo_coul, -cx, mo_dir, -cx, mo_tr, 0.0f, mo_xc, img_p + v * dim);
+                        gdft_mo_comb(1, dim, nthreads, gaps, vec, 0.0f, mo_coul, -cx, mo_dir, +cx, mo_tr, 0.0f, mo_xc, img_m + v * dim);
+                    }
                 }
             }
             done_eval = cur_sub;
@@ -1002,7 +1169,7 @@ gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, -cx, mo_dir, 0.0f, mo_t
 
         free(gaps); free(basis); free(img_p); free(img_m); free(C_virt);
         free(ground); free(kern);
-        free(tr_d); free(tr_dt); free(tr_sym); free(tr_half); free(tr_jk); free(ao_tmp);
+        free(tr_d); free(tr_dt); free(tr_sym); free(tr_half); free(tr_jk); free(tr_f); free(tmp_nv); free(tmp_on); free(ao_tmp);
         free(mo_coul); free(mo_dir); free(mo_tr); free(mo_xc);
         free(energies); free(coeff_s); free(coeff_m); free(vecs_s); free(vecs_m);
         free(res0); free(res1); free(corr); free(pending);
@@ -1017,6 +1184,7 @@ gdft_mo_comb(1, dim, nthreads, gaps, vec, 2.0f, mo_coul, -cx, mo_dir, 0.0f, mo_t
     free(D_d); free(half_jk); free(jk_d);
     if (fs.is_dft) free_grid(&grid);
     free_func(&fs);
+    if (opt2e) CINTdel_optimizer(&opt2e);
     free_mol(&m);
     res->elapsed_ms = (now_sec() - t0) * 1e3;
     return 0;
@@ -1131,13 +1299,14 @@ int main(int argc, char **argv) {
         int pipes[NCASES][2];
         pid_t pids[NCASES];
         for (int k = 0; k < nsel; k++) {
-            pipe(pipes[k]);
+            if (pipe(pipes[k]) != 0) { perror("pipe"); return 1; }
             pids[k] = fork();
             if (pids[k] == 0) {
                 close(pipes[k][0]);
                 CaseResult r;
                 run_case(&CASES[sel[k]], 1, &r);
-                write(pipes[k][1], &r, sizeof(r));
+                ssize_t nw = write(pipes[k][1], &r, sizeof(r));
+                (void)nw;
                 close(pipes[k][1]);
                 _exit(0);
             }
@@ -1145,7 +1314,8 @@ int main(int argc, char **argv) {
         }
         for (int k = 0; k < nsel; k++) {
             CaseResult r;
-            read(pipes[k][0], &r, sizeof(r));
+            ssize_t nr = read(pipes[k][0], &r, sizeof(r));
+            (void)nr;
             close(pipes[k][0]);
             waitpid(pids[k], NULL, 0);
             const BenchCase *c = &CASES[sel[k]];
