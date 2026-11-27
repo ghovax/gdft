@@ -67,8 +67,15 @@ def main():
         )
         assert job["evaluations"][-1]["forces"] == 0
 
-        job, _ = parsed("opt", f"# opt hf/sto-3g\n\n{BENT}")
+        job, log = parsed("opt", f"# opt hf/sto-3g\n\n{BENT}")
+        # the parameter tables and the quadratic model of every step
+        names = [row["definition"] for row in job["internal_coordinates"]]
+        assert names == ["R(1,2)", "R(1,3)", "A(2,1,3)"], names
+        assert log.index("Initial Parameters") < log.index("Input orientation")
+        assert log.count("   Optimized Parameters   !") == 1
         steps = job["optimization_history"]
+        assert all(len(step["eigenvalues"]) == 3 for step in steps), steps
+        assert log.count("Predicted change in Energy=") == len(steps)
         assert (
             len(steps) > 2
             and steps[-1]["completed"]
@@ -82,8 +89,9 @@ def main():
         assert len(frames) == 2 * (len(steps) + 1), frames
         assert sum("standard" in f.lower() for f in frames) == len(steps) + 1, frames
 
-        job, _ = parsed("stopped", f"# opt=maxcycle=1 hf/sto-3g\n\n{BENT}", ok=False)
+        job, log = parsed("stopped", f"# opt=maxcycle=1 hf/sto-3g\n\n{BENT}", ok=False)
         assert job["optimization_history"][-1]["stopped"]
+        assert "! Non-Optimized Parameters !" in log
 
         # As Gaussian: the energy of an unconverged SCF ends normally, anything derived from it is an error. The parser
         # counts both as failed, as it does for Gaussian's own logs.

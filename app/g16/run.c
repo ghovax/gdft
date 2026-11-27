@@ -38,11 +38,9 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (in->work == GJF_FORCE) g16_print_forces(out, in, log->frame, res->grad);
     if (in->work != GJF_OPT) return 0;
     if (!res->converged) {
-        fprintf(out, " Optimization stopped.\n    -- Number of steps exceeded,  NStep=%4d\n", res->steps);
         fprintf(out, " Error termination request processed by link 9999.\n");
         return -1;
     }
-    fprintf(out, " Optimization completed.\n    -- Stationary point found.\n");
     if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);
     if (res->prop) g16_print_pop(out, in, res->prop, g16_nn_energy(in, fin));
     return 0;
@@ -111,6 +109,10 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
             fprintf(out, " Not enough memory to run at all.\n");
             goto done;
         }
+    }
+    if (in->work == GJF_OPT && in->level != GJF_TERSE && g16_print_start(out, &job)) {
+        fprintf(out, " Not enough memory to run at all.\n");
+        goto done;
     }
     g16_print_system(out, in, &frame, &job);
     fflush(out);

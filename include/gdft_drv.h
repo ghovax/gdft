@@ -259,6 +259,31 @@ typedef struct {
     double stage_ms[GDFT_ST_COUNT]; /* accumulated; zeroed by gdft_job_run and gdft_opt_run */
 } gdft_res;
 
+/* coordinates of the optimizer: lengths in bohr, angles in radians. A linear bend comes in two components, zero when
+ * the three atoms are collinear. */
+enum { GDFT_IC_BOND, GDFT_IC_ANGLE, GDFT_IC_LIN, GDFT_IC_TORS, GDFT_IC_CART };
+
+typedef struct {
+    int kind;
+    int at[4]; /* atoms; GDFT_IC_CART holds the atom and the axis */
+} gdft_coord;
+
+/* the quadratic model behind one step */
+typedef struct {
+    int nq, neig, nbx;
+    const gdft_coord *crd;
+    const float *q, *grad, *dq; /* (nq): values at the geometry evaluated, dE/dq and the step taken */
+    const float *hess;          /* (nq, nq) model Hessian after the update */
+    const float *eig;           /* (neig) eigenvalues of the Hessian within the non-redundant space, ascending */
+    /* (nbx) per back-transformation iteration: RMS change of the Cartesians and RMS residual of the coordinates */
+    const float *bx_cart, *bx_int;
+    float lambda;     /* rational-function shift; 0 when the plain gradient step was taken */
+    float trust;      /* radius the step was held to */
+    float scale;      /* factor applied to a step beyond the radius, 1 otherwise */
+    float pred;       /* predicted energy change of this step */
+    float de, depred; /* energy change since the previous step and its prediction; zero on the first */
+} gdft_opt_model;
+
 /* one finished optimization step; the arrays are valid during the call */
 typedef struct {
     int step, maxstep, iters, scf_unconv;
@@ -268,6 +293,8 @@ typedef struct {
     const gdft_state *states; /* excited states of this geometry when job->root is set */
     float fmax, frms, dmax, drms;
     const double *xyz, *grad; /* (natm, 3): geometry evaluated and its gradient, null when the SCF did not converge */
+    int converged;
+    const gdft_opt_model *model; /* null when the SCF did not converge */
 } gdft_opt_step;
 
 typedef void (*gdft_opt_trace)(void *ctx, const gdft_opt_step *step);
@@ -276,6 +303,9 @@ typedef void (*gdft_opt_trace)(void *ctx, const gdft_opt_step *step);
 /* label of a stage_ms entry */
 const char *gdft_stage_name(int stage);
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
+/* The coordinates gdft_opt_run starts from (those of job->ck when restarting) and their values at the starting
+ * geometry. Returns their number, filling crd and q only when it fits cap, or -1. */
+int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q);
 /* BFGS minimization from job->xyz; the final structure goes to xyz_out (bohr). */
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res);
 

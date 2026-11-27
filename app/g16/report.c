@@ -12,7 +12,6 @@
 #define HARTREE_EV 27.211386245988
 #define EV_NM 1239.841984
 
-static const char *const GRAD_RULE = " GradGradGradGradGradGradGradGradGradGradGradGradGradGradGradGradGradGrad";
 
 /* text between two rules of dashes as wide as it, wrapped at 70 columns */
 static void print_boxed(FILE *out, const char *text) {
@@ -356,10 +355,6 @@ void g16_on_cycle(void *ctx, int cycle, double energy, double err) {
     t->energy[cycle - 1] = energy, t->err[cycle - 1] = err, t->ncycle = cycle;
 }
 
-static void print_check(FILE *out, const char *name, double value, double limit) {
-    fprintf(out, " %-20s%13.6f%13.6f     %s\n", name, value, limit, value < limit ? "YES" : "NO ");
-}
-
 void g16_on_step(void *ctx, const gdft_opt_step *s) {
     g16_trace *t = ctx;
     /* the first geometry of a run is already printed ahead of the basis */
@@ -373,13 +368,7 @@ void g16_on_step(void *ctx, const gdft_opt_step *s) {
     }
     if (t->nstep == 1 && t->prop) g16_print_pop(t->out, t->in, t->prop, g16_nn_energy(t->in, s->xyz));
     g16_print_forces(t->out, t->in, t->frame, s->grad);
-    fprintf(t->out, "\n%s\n Step number %3d out of a maximum of %4d\n", GRAD_RULE, s->step, s->maxstep);
-    fprintf(t->out, "         Item               Value     Threshold  Converged?\n");
-    print_check(t->out, "Maximum Force", s->fmax, GDFT_OPT_FMAX);
-    print_check(t->out, "RMS     Force", s->frms, GDFT_OPT_FRMS);
-    print_check(t->out, "Maximum Displacement", s->dmax, GDFT_OPT_DMAX);
-    print_check(t->out, "RMS     Displacement", s->drms, GDFT_OPT_DRMS);
-    fprintf(t->out, "%s\n\n", GRAD_RULE);
+    g16_print_berny(t->out, t->in->level != GJF_TERSE, s);
     fflush(t->out);
 }
 
