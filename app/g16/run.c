@@ -34,7 +34,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         return fprintf(out, " Excited state iterations did not converge.\n Error termination request processed by link 914.\n"), -1;
     /* an optimization prints its states with every step */
     if (in->exc && in->work != GJF_OPT) g16_print_states(out, in, res);
-    if (in->work == GJF_FORCE) g16_print_forces(out, in, res->grad);
+    if (in->work == GJF_FORCE) g16_print_forces(out, in, log->frame, res->grad);
     if (in->work != GJF_OPT) return 0;
     if (!res->converged) {
         fprintf(out, " Optimization stopped.\n    -- Number of steps exceeded,  NStep=%4d\n", res->steps);
@@ -42,7 +42,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         return -1;
     }
     fprintf(out, " Optimization completed.\n    -- Stationary point found.\n");
-    if (in->level != GJF_TERSE) g16_print_geom(out, in, fin);
+    if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);
     return 0;
 }
 
@@ -70,6 +70,9 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
 
     gdft_job job;
     g16_job_init(&job, in, func, nthreads);
+    g16_frame frame;
+    /* the job reads in->xyz, so orienting it here orients the whole calculation */
+    if (g16_frame_set(&frame, in, job.bl)) goto done;
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
     snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func));
     snprintf(ck.label, sizeof(ck.label), "%s", in->label);
@@ -83,7 +86,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     job.ck = &ck, job.ck_path = path;
     log = calloc(1, sizeof(*log));
     if (!log) goto done;
-    log->out = out, log->in = in;
+    log->out = out, log->in = in, log->frame = &frame, log->bl = job.bl;
     if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
 
     gdft_res res = {.grad = grad};
@@ -95,7 +98,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
             goto done;
         }
     }
-    g16_print_system(out, in);
+    g16_print_system(out, in, &frame, &job);
     fflush(out);
     status = report_result(log, run_driver(in, &job, log, fin, &res), &res, fin);
     if (res.ck_fail && in->chk[0]) {

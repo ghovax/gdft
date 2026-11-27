@@ -145,6 +145,7 @@ typedef struct {
     int root;               /* excited state (from 1, in energy order) whose gradient GDFT_FORCE and gdft_opt_run
                              * take; 0 takes the ground state */
     int root_tda;           /* the root is a Tamm-Dancoff state */
+    int nosymm;             /* no symmetry labels */
     gdft_scf_hook on_scf;   /* called once per SCF iteration */
     void *scf_ctx;
 } gdft_job;

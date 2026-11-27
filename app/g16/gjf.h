@@ -26,11 +26,15 @@ typedef struct {
     int spin; /* excited states: 0 singlets, 1 triplets, 2 both */
     int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
     int root; /* excited state of interest, from 1 */
+    int nosymm;
     int scf_maxit, opt_maxit; /* 0 when the route sets none */
     int charge, mult, natm;
     int z[GJF_MAXATM];
     double xyz[3 * GJF_MAXATM]; /* bohr */
 } gjf_job;
+
+/* element symbol of atomic number z, "X" outside the table */
+const char *g16_symbol(int z);
 
 /* Parses the step starting at *cur and moves *cur past it. Returns 1 for a job, 0 at the end of the input and -1
  * with a message in err. Anything the drivers cannot honor is an error, never silently dropped. */

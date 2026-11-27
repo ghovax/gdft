@@ -1,5 +1,6 @@
 /* Molecular drivers on water through the g16 tables: limits, checkpoint restart, traces and the front end. */
 #include "g16.h"
+#include "gdft/gdft_pg.h"
 #include "test.h"
 #include <math.h>
 #include <string.h>
@@ -360,12 +361,36 @@ static void front_end_restarts(const char *dir) {
     remove(chk), remove(other), remove(scratch);
 }
 
+/* a shifted, tilted water returns to Gaussian's standard orientation with its group and counts */
+static void std_frame_matches_gaussian(const g16_func *f) {
+    load_water_input("# b3lyp/def2svp", 1);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 1);
+    /* water in the xy plane, oxygen away from the origin along x */
+    static const float XYZ[9] = {1.0f, 2.0f, 0.5f, -0.10823f, 3.43090f, 0.5f, -0.10823f, 0.56910f, 0.5f};
+    static const int Z[3] = {8, 1, 1};
+    gdft_pg pg;
+    ASSERT_EQ(gdft_pg_find(3, Z, XYZ, job.bl, GDFT_PG_TOL, &pg), 0);
+    ASSERT_TRUE(!strcmp(pg.name, "C2V") && !strcmp(pg.abel, "C2V") && !strcmp(pg.conc, "C2"));
+    ASSERT_TRUE(!strcmp(pg.frame, "C2V[C2(O),SGV(H2)]"));
+    ASSERT_EQ(pg.nop, 4);
+    ASSERT_EQ(pg.dof, 2);
+    for (int a = 0; a < 3; a++) {
+        float std[3] = {0};
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) std[i] += pg.rot[3 * i + k] * (XYZ[3 * a + k] - pg.ctr[k]);
+        ASSERT_NEAR(std[0], 0.0f, 1e-4f);
+        ASSERT_TRUE(a ? std[2] < 0.0f : std[2] > 0.0f);
+    }
+}
+
 int main(void) {
     char dir[] = "/tmp/gdft_drv_XXXXXX", path[64];
     if (!mkdtemp(dir)) return EXIT_FAILURE;
     snprintf(path, sizeof(path), "%s/t.chk", dir);
     g16_func *f = g16_func_open(GJF_B3LYP);
     if (!f) return EXIT_FAILURE;
+    std_frame_matches_gaussian(f);
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);

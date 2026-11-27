@@ -9,6 +9,7 @@
 | `runtime.c` | Thread-local arena (`gdft_arena_mark`/`gdft_take`/`gdft_arena_free`), scratch allocator (`gdft_scr`), grouped reductions |
 | `basis.c` | GTO basis plan construction, grid screening, and contracted basis evaluation |
 | `chem.c` | D3/D4/three-body dispersion, gCP, Lindh model Hessian, point-group symmetry operations |
+| `pgroup.c` | Point group, standard orientation, framework group, irreps, symmetry adapted function counts, rotational constants |
 | `integrals/shells.c` | `libcint` shell-loop drivers (1e, 2e, 3c, Schwarz-screened 3c derivatives, nuclear/charge potentials) |
 | `integrals/contract.c` | Coulomb/exchange contractions, packed triangle unpacking, metric inverse factors |
 | `integrals/metric.c` | Equilibrated double-precision Cholesky metric factorization and triangular solves |

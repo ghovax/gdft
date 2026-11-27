@@ -1,6 +1,7 @@
 /* Gaussian 16 layout of the log sections; only computed quantities are printed. */
 #include "g16.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -38,18 +39,9 @@ void g16_print_header(FILE *out, const gjf_job *in) {
     fprintf(out, " Charge =%3d Multiplicity =%2d\n", in->charge, in->mult);
 }
 
-void g16_print_system(FILE *out, const gjf_job *in) {
-    if (in->level != GJF_TERSE) g16_print_geom(out, in, in->xyz);
-    int nelec = -in->charge;
-    for (int a = 0; a < in->natm; a++) nelec += in->z[a];
-    fprintf(out, " Standard basis: %s (5D, 7F)\n", in->label);
-    fprintf(out, "%6d alpha electrons%9d beta electrons\n", nelec / 2, nelec / 2);
-    fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", nuclear_repulsion(in));
-}
-
-void g16_print_geom(FILE *out, const gjf_job *in, const double *xyz) {
+static void print_table(FILE *out, const gjf_job *in, const char *title, const double *xyz) {
     static const char *rule = " ---------------------------------------------------------------------";
-    fprintf(out, "                          Input orientation:                          \n%s\n", rule);
+    fprintf(out, "                         %s orientation:                          \n%s\n", title, rule);
     fprintf(out, " Center     Atomic      Atomic             Coordinates (Angstroms)\n");
     fprintf(out, " Number     Number       Type             X           Y           Z\n%s\n", rule);
     for (int a = 0; a < in->natm; a++)
@@ -58,13 +50,153 @@ void g16_print_geom(FILE *out, const gjf_job *in, const double *xyz) {
     fprintf(out, "%s\n", rule);
 }
 
-void g16_print_forces(FILE *out, const gjf_job *in, const double *grad) {
+/* lower triangle in blocks of five columns */
+static void print_dists(FILE *out, const gjf_job *in, const double *xyz) {
+    fprintf(out, "                    Distance matrix (angstroms):\n");
+    for (int first = 0; first < in->natm; first += 5) {
+        fprintf(out, "%21d", first + 1);
+        for (int b = first + 1; b < first + 5 && b < in->natm; b++) fprintf(out, "%11d", b + 1);
+        fprintf(out, "\n");
+        for (int a = first; a < in->natm; a++) {
+            fprintf(out, "%6d  %-2s", a + 1, g16_symbol(in->z[a]));
+            for (int b = first; b < first + 5 && b <= a; b++) {
+                double r2 = 0.0;
+                for (int k = 0; k < 3; k++) r2 += pow(xyz[3 * a + k] - xyz[3 * b + k], 2);
+                fprintf(out, "%11.6f", sqrt(r2) / BOHR_ANG);
+            }
+            fprintf(out, "\n");
+        }
+    }
+}
+
+/* Hill order, as in "C2H6O" */
+static void print_stoich(FILE *out, const gjf_job *in) {
+    int cnt[128] = {0}, carbon = 0;
+    for (int a = 0; a < in->natm; a++) cnt[in->z[a]]++, carbon |= in->z[a] == 6;
+    fprintf(out, " Stoichiometry    ");
+    if (carbon) {
+        const int lead[2] = {6, 1};
+        for (int k = 0; k < 2; k++) {
+            if (cnt[lead[k]]) fprintf(out, "%s", g16_symbol(lead[k]));
+            if (cnt[lead[k]] > 1) fprintf(out, "%d", cnt[lead[k]]);
+            cnt[lead[k]] = 0;
+        }
+    }
+    for (;;) {
+        int best = 0;
+        for (int z = 1; z < 128; z++)
+            if (cnt[z] && (!best || strcmp(g16_symbol(z), g16_symbol(best)) < 0)) best = z;
+        if (!best) break;
+        fprintf(out, "%s", g16_symbol(best));
+        if (cnt[best] > 1) fprintf(out, "%d", cnt[best]);
+        cnt[best] = 0;
+    }
+    if (in->charge) fprintf(out, "(%d%c)", abs(in->charge), in->charge > 0 ? '+' : '-');
+    if (in->mult > 1) fprintf(out, "(%d)", in->mult);
+    fprintf(out, "\n");
+}
+
+void g16_print_geom(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_blas *bl, const double *xyz) {
+    const int full = in->level != GJF_TERSE;
+    double given[3 * GJF_MAXATM];
+    g16_frame_back(f, in->natm, xyz, 1, given);
+    float now[3 * GJF_MAXATM], ghz[3] = {0.0f, 0.0f, 0.0f};
+    for (int i = 0; i < 3 * in->natm; i++) now[i] = (float)xyz[i];
+    gdft_pg pg;
+    if (gdft_pg_find(in->natm, in->z, now, bl, GDFT_PG_TOL, &pg)) pg = f->pg;
+    if (full) print_table(out, in, "Input", given);
+    print_dists(out, in, given);
+    if (in->nosymm) {
+        fprintf(out, " Symmetry turned off by external request.\n");
+        if (full) print_stoich(out, in);
+        fprintf(out, " Framework group  C1[X]\n Deg. of freedom%6d\n", in->natm > 2 ? 3 * in->natm - 6 : 1);
+        if (full) fprintf(out, "%-34s%-8sNOp%4d\n", " Full point group", "C1", 1);
+    } else {
+        if (full) print_stoich(out, in);
+        fprintf(out, " Framework group  %s\n Deg. of freedom%6d\n", pg.frame, pg.dof);
+        if (full) {
+            fprintf(out, "%-34s%-8sNOp%4d\n", " Full point group", pg.name, pg.nop);
+            fprintf(out, "%-34s%-8sNOp%4d\n", " Largest Abelian subgroup", pg.abel, pg.nabel);
+            fprintf(out, "%-34s%-8sNOp%4d\n", " Largest concise Abelian subgroup", pg.conc, pg.nconc);
+        }
+        print_table(out, in, "Standard", xyz);
+    }
+    if (!gdft_pg_rotc(in->natm, in->z, now, bl, ghz))
+        fprintf(out, " Rotational constants (GHZ):%20.7f%20.7f%20.7f\n", ghz[0], ghz[1], ghz[2]);
+}
+
+/* basis function counts, with the symmetry adapted ones of every irrep */
+static void print_basis(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job) {
+    enum { SHELLS = 64 * GJF_MAXATM };
+    int *at = malloc(3 * SHELLS * sizeof(int));
+    float std[3 * GJF_MAXATM];
+    if (!at) return;
+    int *l = at + SHELLS, *nctr = l + SHELLS, nsh = 0, nbas = 0, nprim = 0, ncart = 0;
+    for (int a = 0; a < in->natm; a++) {
+        for (int e = 0; e < job->nelem; e++) {
+            const gdft_elem *el = &job->elems[e];
+            if (el->z != in->z[a] || strcmp(el->basis, job->basis)) continue;
+            for (int s = 0; s < el->nshell && nsh < SHELLS; s++, nsh++) {
+                const gdft_sh *sh = &el->shs[s];
+                const int cart = (sh->l + 1) * (sh->l + 2) / 2;
+                at[nsh] = a, l[nsh] = sh->l, nctr[nsh] = sh->nctr;
+                nbas += sh->nctr * (2 * sh->l + 1), ncart += sh->nctr * cart, nprim += sh->nprim * cart;
+            }
+            break;
+        }
+        /* the standard frame of the group found for this geometry */
+        for (int i = 0; i < 3; i++) {
+            float val = 0.0f;
+            for (int k = 0; k < 3; k++) val += f->pg.rot[3 * i + k] * ((float)in->xyz[3 * a + k] - f->pg.ctr[k]);
+            std[3 * a + i] = val;
+        }
+    }
+    /* the group of oriented coordinates may sit at another origin than the input one */
+    gdft_pg pg;
+    float now[3 * GJF_MAXATM];
+    for (int i = 0; i < 3 * in->natm; i++) now[i] = (float)in->xyz[i];
+    if (in->level != GJF_TERSE) {
+        fprintf(out, " Standard basis: %s (5D, 7F)\n", in->label);
+        if (!in->nosymm && !gdft_pg_find(in->natm, in->z, now, job->bl, GDFT_PG_TOL, &pg)) {
+            for (int a = 0; a < in->natm; a++)
+                for (int i = 0; i < 3; i++) {
+                    float val = 0.0f;
+                    for (int k = 0; k < 3; k++) val += pg.rot[3 * i + k] * (now[3 * a + k] - pg.ctr[k]);
+                    std[3 * a + i] = val;
+                }
+            char name[GDFT_PG_ABEL][4];
+            int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], cnt[GDFT_PG_ABEL];
+            const int nirr = gdft_pg_irreps(&pg, name, chi);
+            for (int cart = 1; cart >= 0; cart--) {
+                if (gdft_pg_adapt(&pg, in->natm, in->z, std, GDFT_PG_TOL, nsh, at, l, nctr, cart, cnt)) break;
+                for (int r = 0; r < nirr; r++)
+                    fprintf(out, " There are%6d symmetry adapted %sbasis functions of %-3s symmetry.\n", cnt[r],
+                            cart ? "cartesian " : "", name[r]);
+            }
+        }
+    }
+    fprintf(out, "%6d basis functions,%6d primitive gaussians,%6d cartesian basis functions\n", nbas, nprim, ncart);
+    free(at);
+}
+
+void g16_print_system(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job) {
+    g16_print_geom(out, in, f, job->bl, in->xyz);
+    print_basis(out, in, f, job);
+    int nelec = -in->charge;
+    for (int a = 0; a < in->natm; a++) nelec += in->z[a];
+    fprintf(out, "%6d alpha electrons%9d beta electrons\n", nelec / 2, nelec / 2);
+    fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", nuclear_repulsion(in));
+}
+
+void g16_print_forces(FILE *out, const gjf_job *in, const g16_frame *f, const double *grad) {
     static const char *rule = " -------------------------------------------------------------------";
+    double given[3 * GJF_MAXATM];
+    g16_frame_back(f, in->natm, grad, 0, given);
     fprintf(out, "%s\n Center     Atomic                   Forces (Hartrees/Bohr)\n", rule);
     fprintf(out, " Number     Number              X              Y              Z\n%s\n", rule);
     double big = 0.0, sum = 0.0;
     for (int a = 0; a < in->natm; a++) {
-        const double *g = grad + 3 * a;
+        const double *g = given + 3 * a;
         fprintf(out, "%7d%9d       %15.9f%15.9f%15.9f\n", a + 1, in->z[a], -g[0], -g[1], -g[2]);
         for (int k = 0; k < 3; k++) big = fmax(big, fabs(g[k])), sum += g[k] * g[k];
     }
@@ -195,7 +327,7 @@ static void print_check(FILE *out, const char *name, double value, double limit)
 void g16_on_step(void *ctx, const gdft_opt_step *s) {
     g16_trace *t = ctx;
     /* the first geometry of a run is already printed ahead of the basis */
-    if (t->nstep++ && t->in->level != GJF_TERSE) g16_print_geom(t->out, t->in, s->xyz);
+    if (t->nstep++) g16_print_geom(t->out, t->in, t->frame, t->bl, s->xyz);
     g16_print_scf(t, s->energy, s->iters, s->scf_unconv);
     if (s->scf_unconv) return;
     if (t->in->exc) {
@@ -203,7 +335,7 @@ void g16_on_step(void *ctx, const gdft_opt_step *s) {
                               .has_osc = s->has_osc};
         g16_print_states(t->out, t->in, &res);
     }
-    g16_print_forces(t->out, t->in, s->grad);
+    g16_print_forces(t->out, t->in, t->frame, s->grad);
     fprintf(t->out, "\n%s\n Step number %3d out of a maximum of %4d\n", GRAD_RULE, s->step, s->maxstep);
     fprintf(t->out, "         Item               Value     Threshold  Converged?\n");
     print_check(t->out, "Maximum Force", s->fmax, GDFT_OPT_FMAX);

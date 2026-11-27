@@ -23,7 +23,7 @@ static const struct {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, root, pure;
+    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, root, pure, nosymm;
 } route_t;
 
 /* the value of "maxcycle=n" */
@@ -147,6 +147,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     }
     if (!strcasecmp(key, "symmetry") || !strcasecmp(key, "symm")) {
         if (nopt != 1 || strcasecmp(opt[0], "none")) return gjf_fail(rd, "only Symmetry=None is supported");
+        r->nosymm = 1;
         return 0;
     }
     if (!strcasecmp(key, "int") || !strcasecmp(key, "integral")) {
@@ -165,8 +166,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "sp")) return r->sp = 1, 0;
     if (!strcasecmp(key, "force")) return r->force = 1, 0;
     if (!strcasecmp(key, "5d")) return r->pure = 1, 0;
-    if (!strcasecmp(key, "7f") || !strcasecmp(key, "nosymm") || !strcasecmp(key, "nosymmetry") ||
-        !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit"))
+    if (!strcasecmp(key, "nosymm") || !strcasecmp(key, "nosymmetry")) return r->nosymm = 1, 0;
+    if (!strcasecmp(key, "7f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit"))
         return 0;
     return gjf_fail(rd, "unsupported keyword: %s", tok);
 }
@@ -218,6 +219,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     job->root = exc ? (r.root ? r.root : 1) : 0;
     if (job->root > job->nstates * (r.spin == 2 ? 2 : 1)) return gjf_fail(rd, "Root is above the states asked for");
     if (r.spin == 2 && (r.force || r.opt)) return gjf_fail(rd, "Force and Opt of a state need one spin, not 50-50");
+    job->nosymm = r.nosymm;
     if (!strcmp(job->basis, "631gss") && !r.pure)
         return gjf_fail(rd, "Cartesian (6D) d functions, the default of this basis set, are not available: add 5D");
     return 0;
