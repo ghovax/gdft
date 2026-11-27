@@ -1039,32 +1039,62 @@ int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t *ao_atm,
 int gdft_mo_facs(const Blas *blas, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads,
                             const float *storage, const float *occ, const float *virt,
                             float *b_oo, float *b_ov, float *b_vv) {
+    if (naux <= 0 || n <= 0) return 0;
+    const int need_o = (b_oo != NULL || b_ov != NULL);
+    const int need_v = (b_vv != NULL);
+    if (!need_o && !need_v) return 0;
+    const int64_t m = (need_o ? o : 0) + (need_v ? v : 0);
+    const gdft_mark outer = gdft_arena_mark();
+    float *c_all = NULL;
+    if (need_o && need_v) {
+        c_all = gdft_take((size_t)(n * m) * sizeof(float));
+        for (int64_t i = 0; i < n; i++) {
+            memcpy(c_all + i * m, occ + i * o, (size_t)o * sizeof(float));
+            memcpy(c_all + i * m + o, virt + i * v, (size_t)v * sizeof(float));
+        }
+    }
+    const float *c_ptr = (need_o && need_v) ? c_all : (need_o ? occ : virt);
+    enum { P_BLK = 8 };
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
     {
         const gdft_mark mark = gdft_arena_mark();
-        float *half_o = gdft_take((size_t)(o * n) * sizeof(float));
-        float *half_v = b_vv ? gdft_take((size_t)(v * n) * sizeof(float)) : NULL;
-#pragma omp for schedule(static)
-        for (int64_t p = 0; p < naux; p++) {
-            const float *bp = storage + p * n * n;
-            /* half_o (o, n) = occ^T (o, n) @ bp (n, n) */
-            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0F, occ, o, bp, n, 0.0F, half_o, n);
-            if (b_oo)
-                blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, n, 1.0F, half_o, n, occ, o, 0.0F,
-                            b_oo + p * o * o, o);
-            if (b_ov)
-                blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0F, half_o, n, virt, v, 0.0F,
-                            b_ov + p * o * v, v);
-            if (b_vv) {
-                blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, n, n, 1.0F, virt, v, bp, n, 0.0F, half_v, n);
-                blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, v, n, 1.0F, half_v, n, virt, v, 0.0F,
-                            b_vv + p * v * v, v);
+        float *half = gdft_take((size_t)(P_BLK * n * m) * sizeof(float));
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t p0 = 0; p0 < naux; p0 += P_BLK) {
+            const int64_t nb = naux - p0 < P_BLK ? naux - p0 : P_BLK;
+            /* Batch nb symmetric B_p (nb*n, n) @ c_ptr (n, m) in one GEMM to read storage once. */
+            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, m, n, 1.0F, storage + p0 * n * n, n, c_ptr, m,
+                        0.0F, half, m);
+            for (int64_t k = 0; k < nb; k++) {
+                const int64_t p = p0 + k;
+                const float *hp = half + k * n * m;
+                if (need_o && need_v) {
+                    if (b_oo)
+                        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0F, occ, o, hp, m, 0.0F,
+                                    b_oo + p * o * o, o);
+                    if (b_ov)
+                        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0F, occ, o, hp + o, m, 0.0F,
+                                    b_ov + p * o * v, v);
+                    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1.0F, virt, v, hp + o, m, 0.0F,
+                                b_vv + p * v * v, v);
+                } else if (need_o) {
+                    if (b_oo)
+                        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0F, occ, o, hp, o, 0.0F,
+                                    b_oo + p * o * o, o);
+                    if (b_ov)
+                        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0F, hp, o, virt, v, 0.0F,
+                                    b_ov + p * o * v, v);
+                } else {
+                    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1.0F, virt, v, hp, v, 0.0F,
+                                b_vv + p * v * v, v);
+                }
             }
         }
         gdft_arena_free(mark);
     }
+    gdft_arena_free(outer);
     if (blas->set_threads) blas->set_threads(saved);
     return 0;
 }

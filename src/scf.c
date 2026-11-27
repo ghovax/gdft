@@ -11,6 +11,9 @@
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 
+void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha,
+                const float *a, int64_t lda, float beta, float *c, int64_t ldc);
+
 
 /* Density-fitted exchange K = sum_P (B_P C)(B_P C)^T. Each thread writes B_P C straight into column blocks of an
  * (n x chunk*o) buffer and finishes every chunk with one symmetric rank-k update; no transposes. Threads accumulate
@@ -251,8 +254,6 @@ int gdft_scf_diag_f(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const
     const gdft_mark mark = gdft_arena_mark();
     float *tmp = gdft_take((size_t)(n * m) * sizeof(float));
     float *f_orth = gdft_take((size_t)(m * m) * sizeof(float));
-    double *f_d = gdft_take((size_t)(m * m) * sizeof(double));
-    double *e_d = gdft_take((size_t)m * sizeof(double));
     for (int64_t s = 0; s < nspin; s++) {
         const float *fs = fock + s * n * n;
         float *cs = coeff + s * n * m;
@@ -260,20 +261,15 @@ int gdft_scf_diag_f(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, fs, n, x, m, 0.0f, tmp, m);
         blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0f, x, m, tmp, m, 0.0f, f_orth, m);
         for (int64_t i = 0; i < m; i++) {
-            f_d[i * m + i] = (double)f_orth[i * m + i];
             for (int64_t j = 0; j < i; j++) {
-                const double avg = 0.5 * ((double)f_orth[i * m + j] + (double)f_orth[j * m + i]);
-                f_d[i * m + j] = f_d[j * m + i] = avg;
+                const float avg = 0.5f * (f_orth[i * m + j] + f_orth[j * m + i]);
+                f_orth[i * m + j] = f_orth[j * m + i] = avg;
             }
         }
-        const int info = gdft_eigh(blas, m, f_d, e_d);
+        const int info = gdft_eigh_f32(blas, m, f_orth, es);
         if (info != 0) {
             gdft_arena_free(mark);
             return info;
-        }
-        for (int64_t i = 0; i < m; i++) {
-            es[i] = (float)e_d[i];
-            for (int64_t j = 0; j < m; j++) f_orth[i * m + j] = (float)f_d[i * m + j];
         }
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0f, x, m, f_orth, m, 0.0f, cs, m);
     }
@@ -292,7 +288,12 @@ void gdft_scf_dens_f(const Blas *blas, int64_t n, int64_t m, int64_t occ_cnt, co
         float *fi = fac + i * occ_cnt;
         for (int64_t k = 0; k < occ_cnt; k++) fi[k] = ci[occ_idx[k]] * occ_wts[k];
     }
+#ifndef __APPLE__
+    (void)blas;
+    gdft_ssyrk(0, 0, n, occ_cnt, 1.0f, fac, occ_cnt, 0.0f, dens, n);
+#else
     blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0f, fac, occ_cnt, 0.0f, dens, n);
+#endif
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < i; j++) dens[j * n + i] = dens[i * n + j];
     }
@@ -301,25 +302,25 @@ void gdft_scf_dens_f(const Blas *blas, int64_t n, int64_t m, int64_t occ_cnt, co
 void gdft_scf_grad_f(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const float *fock,
                                  const float *dm, const float *ovlp, const float *x, float *error) {
     const gdft_mark mark = gdft_arena_mark();
-    float *tmp1 = gdft_take((size_t)(n * n) * sizeof(float));
-    float *comm = gdft_take((size_t)(n * n) * sizeof(float));
-    float *tmp2 = gdft_take((size_t)(n * m) * sizeof(float));
+    float *sx = gdft_take((size_t)(n * m) * sizeof(float));
+    float *dsx = gdft_take((size_t)(n * m) * sizeof(float));
+    float *fdsx = gdft_take((size_t)(n * m) * sizeof(float));
+    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, ovlp, n, x, m, 0.0f, sx, m);
     for (int64_t s = 0; s < nspin; s++) {
         const float *fs = fock + s * n * n;
         const float *ds = dm + s * n * n;
         float *es = error + s * m * m;
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, fs, n, ds, n, 0.0f, tmp1, n);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, tmp1, n, ovlp, n, 0.0f, comm, n);
-        for (int64_t i = 0; i < n; i++) {
-            comm[i * n + i] = 0.0f;
+        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, ds, n, sx, m, 0.0f, dsx, m);
+        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, fs, n, dsx, m, 0.0f, fdsx, m);
+        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0f, x, m, fdsx, m, 0.0f, es, m);
+        for (int64_t i = 0; i < m; i++) {
+            es[i * m + i] = 0.0f;
             for (int64_t j = 0; j < i; j++) {
-                const float diff = comm[i * n + j] - comm[j * n + i];
-                comm[i * n + j] = diff;
-                comm[j * n + i] = -diff;
+                const float diff = es[i * m + j] - es[j * m + i];
+                es[i * m + j] = diff;
+                es[j * m + i] = -diff;
             }
         }
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, comm, n, x, m, 0.0f, tmp2, m);
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0f, x, m, tmp2, m, 0.0f, es, m);
     }
     gdft_arena_free(mark);
 }
@@ -614,25 +615,25 @@ int gdft_scf_diag_d(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const
 void gdft_scf_grad_d(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
                                  const double *dm, const double *ovlp, const double *x, double *error) {
     const gdft_mark mark = gdft_arena_mark();
-    double *tmp1 = gdft_take((size_t)(n * n) * sizeof(double));
-    double *comm = gdft_take((size_t)(n * n) * sizeof(double));
-    double *tmp2 = gdft_take((size_t)(n * m) * sizeof(double));
+    double *sx = gdft_take((size_t)(n * m) * sizeof(double));
+    double *dsx = gdft_take((size_t)(n * m) * sizeof(double));
+    double *fdsx = gdft_take((size_t)(n * m) * sizeof(double));
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, ovlp, n, x, m, 0.0, sx, m);
     for (int64_t s = 0; s < nspin; s++) {
         const double *f_d = fock + s * n * n;
         const double *d_d = dm + s * n * n;
         double *es = error + s * m * m;
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, f_d, n, d_d, n, 0.0, tmp1, n);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, tmp1, n, ovlp, n, 0.0, comm, n);
-        for (int64_t i = 0; i < n; i++) {
-            comm[i * n + i] = 0.0;
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, d_d, n, sx, m, 0.0, dsx, m);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, f_d, n, dsx, m, 0.0, fdsx, m);
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, x, m, fdsx, m, 0.0, es, m);
+        for (int64_t i = 0; i < m; i++) {
+            es[i * m + i] = 0.0;
             for (int64_t j = 0; j < i; j++) {
-                const double diff = comm[i * n + j] - comm[j * n + i];
-                comm[i * n + j] = diff;
-                comm[j * n + i] = -diff;
+                const double diff = es[i * m + j] - es[j * m + i];
+                es[i * m + j] = diff;
+                es[j * m + i] = -diff;
             }
         }
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, comm, n, x, m, 0.0, tmp2, m);
-        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, x, m, tmp2, m, 0.0, es, m);
     }
     gdft_arena_free(mark);
 }
