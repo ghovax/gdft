@@ -1,0 +1,36 @@
+/* Reader of the Gaussian input format (.gjf, .com), restricted to what the molecular drivers can run. */
+#pragma once
+#include <stddef.h>
+
+enum { GJF_MAXATM = 512, GJF_TEXT = 1024 };
+
+typedef enum { GJF_HF = 0, GJF_SVWN5, GJF_PBE, GJF_B3LYP, GJF_PBE0 } gjf_func;
+typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA } gjf_work;
+typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
+/* where the molecule comes from: the input, the checkpoint (Geom=Check), or the checkpoint together with title,
+ * charge and multiplicity (Geom=AllCheck, Opt=Restart) */
+typedef enum { GJF_GEOM_INPUT = 0, GJF_GEOM_CHECK, GJF_GEOM_ALL } gjf_geom;
+
+typedef struct {
+    int nproc; /* 0 when the input sets none */
+    char route[GJF_TEXT], title[GJF_TEXT];
+    char chk[GJF_TEXT], oldchk[GJF_TEXT]; /* empty when not named */
+    char link0[GJF_TEXT];                 /* Link 0 lines as written, one per line */
+    gjf_func func;
+    const char *basis; /* library name: "sto3g", "def2svp" or "631gss" */
+    const char *label; /* Gaussian name of the basis */
+    gjf_work work;
+    gjf_level level;
+    gjf_geom geom;
+    int nstates, tight, guess_read, opt_restart;
+    int scf_maxit, opt_maxit; /* 0 when the route sets none */
+    int charge, mult, natm;
+    int z[GJF_MAXATM];
+    double xyz[3 * GJF_MAXATM]; /* bohr */
+} gjf_job;
+
+/* Parses the step starting at *cur and moves *cur past it. Returns 1 for a job, 0 at the end of the input and -1
+ * with a message in err. Anything the drivers cannot honor is an error, never silently dropped. */
+int gjf_next(const char **cur, gjf_job *job, char *err, size_t cap);
+/* Charge, multiplicity and distance checks of a molecule taken from a checkpoint; 0 or -1 with a message. */
+int gjf_check(const gjf_job *job, char *err, size_t cap);

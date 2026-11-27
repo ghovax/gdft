@@ -1,0 +1,214 @@
+/* The route section: methods, basis sets, job types and their options. */
+#include "parse.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+static const struct {
+    const char *name;
+    gjf_func func;
+} METHODS[] = {
+    {"hf", GJF_HF}, {"svwn5", GJF_SVWN5}, {"pbepbe", GJF_PBE}, {"b3lyp", GJF_B3LYP}, {"pbe1pbe", GJF_PBE0},
+};
+
+static const struct {
+    const char *name, *basis, *label;
+} BASES[] = {
+    {"sto-3g", "sto3g", "STO-3G"},
+    {"def2svp", "def2svp", "def2SVP"},
+    {"6-31g**", "631gss", "6-31G(d,p)"},
+    {"6-31g(d,p)", "631gss", "6-31G(d,p)"},
+};
+
+/* what the route has named so far */
+typedef struct {
+    int method, basis, sp, force, opt, td, tda, cis, nstates, pure;
+} route_t;
+
+/* the value of "maxcycle=n" */
+static int cycle_limit(gjf_rd *rd, const char *opt, int *out) {
+    const char *eq = strchr(opt, '=');
+    if (!eq || !gjf_int(eq + 1, out) || *out < 1) return gjf_fail(rd, "MaxCycle needs a positive number: %s", opt);
+    return 0;
+}
+
+/* Restart and MaxCycle are honored. Keywords that change only the path are accepted; anything that would change the result
+ * is an error. */
+static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
+    static const char *const PATH[] = {"calcfc",    "gdiis",     "gediis",  "rfo", "noeigentest",
+                                       "cartesian", "redundant", "maxstep", NULL};
+    static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
+    char key[TOK_CAP];
+    for (int i = 0; i < nopt; i++) {
+        gjf_key(opt[i], key, sizeof(key));
+        if (!strcasecmp(opt[i], "restart")) {
+            job->opt_restart = 1;
+        } else if (gjf_listed(key, LIMIT)) {
+            if (cycle_limit(rd, opt[i], &job->opt_maxit)) return -1;
+        } else if (!gjf_listed(key, PATH)) {
+            return gjf_fail(rd, "unsupported Opt option: %s", opt[i]);
+        }
+    }
+    return 0;
+}
+
+static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
+    static const char *const PATH[] = {"xqc", "yqc", "qc", "diis", "direct", NULL};
+    static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
+    char key[TOK_CAP];
+    for (int i = 0; i < nopt; i++) {
+        gjf_key(opt[i], key, sizeof(key));
+        int digits = 0;
+        if (!strcasecmp(opt[i], "tight")) {
+            job->tight = 1;
+        } else if (!strcasecmp(opt[i], "verytight") ||
+                   (!strcasecmp(key, "conver") && gjf_int(opt[i] + 7, &digits) && digits >= 6)) {
+            job->tight = 1; /* the tightest threshold available */
+        } else if (gjf_listed(key, LIMIT)) {
+            if (cycle_limit(rd, opt[i], &job->scf_maxit)) return -1;
+        } else if (!gjf_listed(key, PATH)) {
+            return gjf_fail(rd, "unsupported SCF option: %s", opt[i]);
+        }
+    }
+    return 0;
+}
+
+static int geom_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
+    for (int i = 0; i < nopt; i++) {
+        if (!strcasecmp(opt[i], "allcheck"))
+            job->geom = GJF_GEOM_ALL;
+        else if (!strcasecmp(opt[i], "check") || !strcasecmp(opt[i], "checkpoint"))
+            job->geom = job->geom == GJF_GEOM_ALL ? GJF_GEOM_ALL : GJF_GEOM_CHECK;
+        else if (strcasecmp(opt[i], "connectivity"))
+            return gjf_fail(rd, "unsupported Geom option: %s", opt[i]);
+    }
+    return 0;
+}
+
+/* TD, TDA and CIS options */
+static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, route_t *r) {
+    for (int i = 0; i < nopt; i++) {
+        if (!strncasecmp(opt[i], "nstates=", 8)) {
+            if (!gjf_int(opt[i] + 8, &r->nstates) || r->nstates < 1 || r->nstates > 5)
+                return gjf_fail(rd, "%s: NStates must be between 1 and 5", key);
+        } else if (strncasecmp(opt[i], "root=", 5) && strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
+            return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
+        }
+    }
+    return 0;
+}
+
+static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
+    for (size_t i = 0; i < sizeof(BASES) / sizeof(BASES[0]); i++)
+        if (!strcasecmp(tok, BASES[i].name)) {
+            if (r->basis >= 0) return gjf_fail(rd, "more than one basis set in the route");
+            r->basis = (int)i;
+            return 0;
+        }
+    const char *name = (*tok == 'r' || *tok == 'R') ? tok + 1 : tok;
+    for (size_t i = 0; i < sizeof(METHODS) / sizeof(METHODS[0]); i++)
+        if (!strcasecmp(tok, METHODS[i].name) || !strcasecmp(name, METHODS[i].name)) {
+            if (r->method >= 0) return gjf_fail(rd, "more than one method in the route");
+            r->method = (int)i;
+            return 0;
+        }
+
+    /* key, key=value, key=(a,b) or key(a,b) */
+    const size_t klen = strcspn(tok, "=(");
+    char key[TOK_CAP], val[TOK_CAP] = "", opt[MAXTOK][TOK_CAP];
+    snprintf(key, sizeof(key), "%.*s", (int)klen, tok);
+    const char *rest = tok + klen + (tok[klen] == '=');
+    snprintf(val, sizeof(val), "%s", rest);
+    size_t vlen = strlen(val);
+    if (val[0] == '(' && vlen > 1 && val[vlen - 1] == ')') {
+        val[vlen - 1] = '\0';
+        memmove(val, val + 1, vlen - 1);
+    }
+    const int nopt = gjf_split(val, ", ", opt);
+    if (nopt < 0) return gjf_fail(rd, "malformed options: %s", tok);
+
+    if (!strcasecmp(key, "td")) return r->td = 1, exc_opts(rd, key, opt, nopt, r);
+    if (!strcasecmp(key, "tda")) return r->tda = 1, exc_opts(rd, key, opt, nopt, r);
+    if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);
+    if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
+    if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
+    if (!strcasecmp(key, "geom")) return geom_opts(rd, job, opt, nopt);
+    if (!strcasecmp(key, "guess")) {
+        if (nopt != 1 || strcasecmp(opt[0], "read")) return gjf_fail(rd, "only Guess=Read is supported: %s", tok);
+        job->guess_read = 1;
+        return 0;
+    }
+    if (!strcasecmp(key, "symmetry") || !strcasecmp(key, "symm")) {
+        if (nopt != 1 || strcasecmp(opt[0], "none")) return gjf_fail(rd, "only Symmetry=None is supported");
+        return 0;
+    }
+    if (!strcasecmp(key, "int") || !strcasecmp(key, "integral")) {
+        for (int i = 0; i < nopt; i++) {
+            const char *o = opt[i];
+            if (strncasecmp(o, "grid", 4) && strcasecmp(o, "ultrafine") && strcasecmp(o, "superfine") &&
+                strcasecmp(o, "fine"))
+                return gjf_fail(rd, "unsupported Integral option: %s", o);
+        }
+        return 0;
+    }
+    /* optional output and resource keywords */
+    static const char *const EXTRA[] = {"pop", "gfinput", "gfprint", "maxdisk", "test", "notest", NULL};
+    if (gjf_listed(key, EXTRA)) return 0;
+    if (nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
+    if (!strcasecmp(key, "sp")) return r->sp = 1, 0;
+    if (!strcasecmp(key, "force")) return r->force = 1, 0;
+    if (!strcasecmp(key, "5d")) return r->pure = 1, 0;
+    if (!strcasecmp(key, "7f") || !strcasecmp(key, "nosymm") || !strcasecmp(key, "nosymmetry") ||
+        !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit"))
+        return 0;
+    return gjf_fail(rd, "unsupported keyword: %s", tok);
+}
+
+int gjf_route(gjf_rd *rd, gjf_job *job) {
+    /* drop the "#", "#p", "#n" or "#t" marker and the blanks around "=" and before "(" */
+    char in[GJF_TEXT], out[GJF_TEXT];
+    snprintf(in, sizeof(in), "%s", job->route + 1);
+    char *s = in;
+    job->level = GJF_NORMAL;
+    if (*s && strchr("pPnNtT", *s) && (!s[1] || isspace((unsigned char)s[1]))) {
+        job->level = strchr("pP", *s) ? GJF_VERBOSE : strchr("tT", *s) ? GJF_TERSE : GJF_NORMAL;
+        s++;
+    }
+    size_t len = 0;
+    for (; *s; s++) {
+        if (isspace((unsigned char)*s)) {
+            const char *n = s;
+            while (isspace((unsigned char)*n)) n++;
+            if (*n == '=' || *n == '(' || (len && out[len - 1] == '=')) continue;
+        }
+        out[len++] = *s;
+    }
+    out[len] = '\0';
+
+    char tok[MAXTOK][TOK_CAP];
+    const int ntok = gjf_split(out, " \t/,", tok);
+    if (ntok < 0) return gjf_fail(rd, "malformed route section");
+    route_t r = {.method = -1, .basis = -1};
+    for (int i = 0; i < ntok; i++)
+        if (keyword(rd, tok[i], job, &r)) return -1;
+
+    const int exc = r.td || r.tda || r.cis;
+    if (r.sp + r.force + r.opt + exc > 1)
+        return gjf_fail(rd, "one job type per step: SP, Force, Opt or TD/TDA/CIS (excited gradients are not available)");
+    job->func = r.method >= 0 ? METHODS[r.method].func : GJF_HF;
+    if (r.cis) {
+        if (r.method >= 0 || r.td || r.tda) return gjf_fail(rd, "CIS takes no other method or excited-state keyword");
+        job->func = GJF_HF;
+    }
+    job->basis = BASES[r.basis >= 0 ? r.basis : 0].basis;
+    job->label = BASES[r.basis >= 0 ? r.basis : 0].label;
+    if (job->opt_restart) job->geom = GJF_GEOM_ALL;
+    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : (r.tda || r.cis) ? GJF_TDA : r.td ? GJF_TD : GJF_SP;
+    job->nstates = r.nstates ? r.nstates : 3;
+    if (!strcmp(job->basis, "631gss") && !r.pure)
+        return gjf_fail(rd, "Cartesian (6D) d functions, the default of this basis set, are not available: add 5D");
+    if (exc && job->func != GJF_HF)
+        return gjf_fail(rd, "excited states need HF: the exchange-correlation kernel is not available");
+    return 0;
+}

@@ -1,0 +1,53 @@
+/* What a step reads from a checkpoint, and where the unnamed one lives. */
+#include "g16.h"
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+void g16_scratch_path(char *out, size_t cap) {
+    const char *dir = getenv("GAUSS_SCRDIR");
+    const int named = dir && *dir;
+    snprintf(out, cap, "%s%sGau-%ld.chk", named ? dir : "", named ? "/" : "", (long)getpid());
+}
+
+/* same atoms and basis, so that the stored density is a density of this calculation */
+static int same_bas(const gjf_job *in, const gdft_ckpt *src) {
+    if (!src->dens || src->natm != in->natm || strcmp(src->basis, in->basis)) return 0;
+    for (int a = 0; a < in->natm; a++)
+        if (src->z[a] != in->z[a]) return 0;
+    return 1;
+}
+
+static int take_mol(gjf_job *in, const gdft_ckpt *src, char *err, size_t cap) {
+    if (src->natm > GJF_MAXATM) return snprintf(err, cap, "the checkpoint holds too many atoms"), -1;
+    in->natm = src->natm;
+    const double *xyz = in->opt_restart ? src->opt.at : src->xyz;
+    for (int a = 0; a < in->natm; a++) {
+        const int z = src->z[a];
+        if (z != 1 && z != 6 && z != 7 && z != 8)
+            return snprintf(err, cap, "the checkpoint holds an element without a basis set"), -1;
+        in->z[a] = z;
+    }
+    memcpy(in->xyz, xyz, (size_t)(3 * in->natm) * sizeof(double));
+    if (in->geom == GJF_GEOM_ALL) {
+        in->charge = src->charge, in->mult = src->mult;
+        snprintf(in->title, sizeof(in->title), "%s", src->title);
+    }
+    return gjf_check(in, err, cap);
+}
+
+int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t cap) {
+    if (in->geom == GJF_GEOM_INPUT && !in->guess_read) return 0;
+    const char *from = in->oldchk[0] ? in->oldchk : path;
+    const int bad = gdft_ckpt_load(src, from);
+    if (bad) return snprintf(err, cap, "cannot read checkpoint %.200s: %s", from, gdft_ckpt_strerror(bad)), -1;
+    if (in->opt_restart && !src->opt.nq) return snprintf(err, cap, "the checkpoint holds no optimization to restart"), -1;
+    if (in->geom != GJF_GEOM_INPUT && take_mol(in, src, err, cap)) return -1;
+    if (in->opt_restart && (strcmp(src->method, g16_method(in->func)) || !same_bas(in, src) || src->charge != in->charge))
+        return snprintf(err, cap, "Opt=Restart needs the method, basis and charge of the stopped optimization (%s/%s)",
+                        src->method, src->label),
+               -1;
+    if (in->guess_read && !same_bas(in, src))
+        return snprintf(err, cap, "Guess=Read needs the same atoms and basis set as the checkpoint"), -1;
+    return 0;
+}

@@ -1,0 +1,99 @@
+/* Execution of one input step. */
+#include "g16.h"
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static double wall_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
+}
+
+/* job type of the formatted checkpoint */
+static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP"};
+
+static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
+    if (in->work == GJF_OPT) return gdft_opt_run(job, fin, g16_on_step, log, res);
+    const gdft_work work = in->work == GJF_FORCE ? GDFT_FORCE
+                           : in->work == GJF_TD  ? GDFT_RPA
+                           : in->work == GJF_TDA ? GDFT_TDA
+                                                 : GDFT_SP;
+    return gdft_job_run(job, work, NULL, res);
+}
+
+static int report_result(g16_trace *log, int status, const gdft_res *res, const double *fin) {
+    FILE *out = log->out;
+    const gjf_job *in = log->in;
+    if (status) return fprintf(out, " The calculation failed.\n"), status;
+    if (in->work != GJF_OPT) g16_print_scf(log, res->energy, res->iters, res->scf_unconv);
+    /* as Gaussian: an energy is reported with the warning line alone, anything derived from it is an error */
+    if (res->scf_unconv && in->work != GJF_SP) return g16_print_scf_error(out), -1;
+    if (in->work == GJF_FORCE) g16_print_forces(out, in, res->grad);
+    if (in->work == GJF_TD || in->work == GJF_TDA) g16_print_states(out, in, res);
+    if (in->work != GJF_OPT) return 0;
+    if (!res->converged) {
+        fprintf(out, " Optimization stopped.\n    -- Number of steps exceeded,  NStep=%4d\n", res->steps);
+        fprintf(out, " Error termination request processed by link 9999.\n");
+        return -1;
+    }
+    fprintf(out, " Optimization completed.\n    -- Stationary point found.\n");
+    if (in->level != GJF_TERSE) g16_print_geom(out, in, fin);
+    return 0;
+}
+
+int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
+    const double t0 = wall_sec();
+    const clock_t c0 = clock();
+    const char *path = in->chk[0] ? in->chk : scratch;
+    gdft_ckpt src = {0}, ck = {0};
+    char err[512] = "";
+    if (g16_restart(in, path, &src, err, sizeof(err))) {
+        fprintf(out, " %s\n", err);
+        gdft_ckpt_free(&src);
+        return -1;
+    }
+    g16_print_header(out, in);
+    g16_func *func = g16_func_open(in->func);
+    const size_t dof = 3 * (size_t)in->natm;
+    double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
+    int status = -1;
+    g16_trace *log = NULL;
+    if (!func || !grad || !fin) {
+        fprintf(out, " Not enough memory to run at all.\n");
+        goto done;
+    }
+
+    gdft_job job;
+    g16_job_init(&job, in, func, nthreads);
+    snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
+    snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func));
+    snprintf(ck.label, sizeof(ck.label), "%s", in->label);
+    snprintf(ck.jobtype, sizeof(ck.jobtype), "%s", JOB_TYPES[in->work]);
+    if (in->opt_restart) {
+        ck.opt = src.opt;
+        memset(&src.opt, 0, sizeof(src.opt));
+    }
+    job.guess = in->guess_read || in->opt_restart ? &src : NULL;
+    job.opt_restart = in->opt_restart;
+    job.ck = &ck, job.ck_path = path;
+    log = calloc(1, sizeof(*log));
+    if (!log) goto done;
+    log->out = out, log->in = in;
+    if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
+
+    gdft_res res = {.grad = grad};
+    g16_print_system(out, in);
+    fflush(out);
+    status = report_result(log, run_driver(in, &job, log, fin, &res), &res, fin);
+    if (res.ck_fail && in->chk[0]) {
+        fprintf(out, " FileIO operation on non-existent file.\n");
+        status = -1;
+    }
+    g16_print_times(out, (double)(clock() - c0) / CLOCKS_PER_SEC, wall_sec() - t0);
+done:
+    free(grad), free(fin), free(log);
+    g16_func_close(func);
+    gdft_ckpt_free(&src), gdft_ckpt_free(&ck);
+    return status;
+}
