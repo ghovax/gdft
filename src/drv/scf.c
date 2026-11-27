@@ -197,8 +197,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt = 0;
         }
 
-        /* far from convergence float32 orbitals are as good as double ones */
-        fdiag = max_err > cerr;
+        /* early float32 diagonalization raised iteration counts without consistent gain; keep double */
+        fdiag = 0;
         if (fdiag) {
             gdft_scf_diag_f(&bl, 1, n, nmo, F_f, X_f, C_f, eps_f);
             for (int64_t i = 0; i < n * nmo; i++) C_d[i] = (double)C_f[i];

@@ -10,7 +10,8 @@
 | `basis.c` | GTO basis plan construction, grid screening, and contracted basis evaluation |
 | `chem.c` | D3/D4/three-body dispersion, gCP, Lindh model Hessian, point-group symmetry operations |
 | `integrals/shells.c` | `libcint` shell-loop drivers (1e, 2e, 3c, Schwarz-screened 3c derivatives, nuclear/charge potentials) |
-| `integrals/contract.c` | Coulomb/exchange contractions, packed triangle unpacking, Cholesky/eigen metric inverse factors |
+| `integrals/contract.c` | Coulomb/exchange contractions, packed triangle unpacking, metric inverse factors |
+| `integrals/metric.c` | Equilibrated double-precision Cholesky metric factorization and triangular solves |
 | `integrals/df_hess.c` | Density-fitted analytic second derivatives (2- and 3-center channels, metric response) |
 | `integrals/fmm.c` | Fast multipole octree traversal, interaction lists, harmonic translations, multipole fields |
 | `integrals/ecp.c` | Effective core potential radial/angular integrals, gradients, and Hessians |
@@ -23,7 +24,7 @@
 | `analysis.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
 | `excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |
 | `geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
-| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, SAD guess, SCF, density fitting, gradients, TDA/RPA, optimizer; libcint and libxc arrive as function pointers |
+| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, SAD guess, SCF, density fitting, gradients, TDA/RPA, redundant-internal-coordinate optimizer (`ic.c`, `opt.c`); libcint and libxc arrive as function pointers |
 
 ## Numerics and Memory Model
 
