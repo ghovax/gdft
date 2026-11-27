@@ -201,7 +201,7 @@ static void trace_covers_modules(const g16_func *f, const char *path) {
         if (depth < MAX_DEPTH) ends[depth++] = e->ts + e->dur;
     }
     ASSERT_EQ(bad, 0);
-    static const char *const WANT[] = {"drv", "stage", "ints", "xc", "scf", "linalg", "excited", "omp", "ckpt"};
+    static const char *const WANT[] = {"drv", "ints", "xc", "scf", "linalg", "excited", "ckpt"};
     for (size_t w = 0; w < sizeof(WANT) / sizeof(WANT[0]); w++) {
         int64_t k = 0;
         while (k < l.n && strcmp(l.ev[k].cat, WANT[w])) k++;

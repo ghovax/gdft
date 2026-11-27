@@ -26,7 +26,7 @@ int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, con
     int failed = 0;
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("geom");
         float *half = gdft_scr(0, (size_t)(n * o) * sizeof(float));
         failed = !half;
 #pragma omp for schedule(static)
@@ -51,7 +51,7 @@ int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, c
     int failed = 0;
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("geom");
         float *half = gdft_scr(1, (size_t)(n * o) * sizeof(float));
         failed = !half;
 #pragma omp for schedule(static)
@@ -78,7 +78,7 @@ int gdft_proj_d(const gdft_blas *blas, int64_t npert, int64_t n, int64_t o, int6
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("geom");
         const gdft_mark mark = gdft_arena_mark();
         float *half = gdft_take((size_t)(o * n) * sizeof(float));
 #pragma omp for schedule(static)
@@ -189,7 +189,7 @@ int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t di
     }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("geom");
 #pragma omp for schedule(static) nowait
         for (int64_t c = 0; c < cnt; c++) {
             const float *restrict row = res + c * dim;

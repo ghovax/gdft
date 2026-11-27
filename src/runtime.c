@@ -273,7 +273,7 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
     const int64_t len = rows ? m : n, tile = rows ? MR : NR, tiles = (len + tile - 1) / tile;
 #pragma omp parallel num_threads(team)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("runtime");
 #ifdef _OPENMP
         const int64_t id = omp_get_thread_num(), cnt = omp_get_num_threads();
 #else
@@ -298,7 +298,7 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const f
     enum { BLK = 64 };
 #pragma omp parallel if (!omp_in_parallel() && (double)n * (double)n * (double)k > 2.0 * THREAD_FLOPS)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("runtime");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t i0 = 0; i0 < n; i0 += BLK) {
             float tmp[BLK * BLK];

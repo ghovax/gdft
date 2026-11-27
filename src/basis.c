@@ -403,7 +403,7 @@ static void proj_wrk(void *ctx, int thr) {
 static void bas_reduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("basis");
 #pragma omp for schedule(static) nowait
         for (int64_t t = 0; t < cnt; t++) {
             float tot = 0.0f;

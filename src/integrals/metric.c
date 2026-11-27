@@ -85,7 +85,7 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
         for (size_t i = 0; i < n; i++) scl[i] = 1.0 / sqrt(metric[i * n + i]);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
             for (int64_t i = 0; i < naux; i++)
                 for (int64_t j = 0; j < naux; j++) low[i * naux + j] = scl[i] * metric[i * naux + j] * scl[j];
@@ -95,7 +95,7 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
         if (good) {
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
                 for (int64_t i = 0; i < naux * naux; i++) lowf[i] = (float)low[i];
 }
@@ -147,7 +147,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     int failed = 0;
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *blk = malloc((size_t)(n * TRSM_NB) * sizeof(double));
         failed = !blk;
 #pragma omp for schedule(dynamic, 1)
@@ -198,7 +198,7 @@ static void colsolve(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, fl
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t h0 = 0; h0 < m; h0 += TRSM_NB) {
             const int64_t wid = m - h0 < TRSM_NB ? m - h0 : TRSM_NB;
@@ -214,7 +214,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
     colsolve(blas, mf, m, x, nthreads);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < mf->naux; p++) {
             const float s = (float)mf->scl[p];

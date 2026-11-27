@@ -82,7 +82,7 @@ void gdft_min_exp(const double *expn, const int64_t *prim0,
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t sh = 0; sh < nshell; sh++) {
             const double *vals = expn + prim0[sh];
@@ -100,7 +100,7 @@ void gdft_pair_ctrs(const double *ctrs, const int64_t *h0, const int64_t *h1, in
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair];
@@ -121,7 +121,7 @@ void gdft_pair_chgs(const double *moms, const int64_t *h0, const int64_t *h1, in
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 16) nowait
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair];
@@ -147,7 +147,7 @@ void gdft_pair_field(const double *moms, const int64_t *h0, const int64_t *h1, i
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 16) nowait
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair];
@@ -169,7 +169,7 @@ void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *h0,
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t grp = 0; grp < ngrp; grp++)
             for (int64_t pos = bnds[grp]; pos < bnds[grp + 1]; pos++) {
@@ -196,7 +196,7 @@ void gdft_near_field(const double *blks, const int64_t *blk0, const int64_t *h0,
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t grp = 0; grp < ngrp; grp++) {
             const int64_t start = bnds[grp];
@@ -334,7 +334,7 @@ void gdft_inter_tensor(const double *seps, int64_t items, int64_t max, const int
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *levels = scr(0, (max + 1) * cnt * LANES);
 #pragma omp for schedule(static)
         for (int64_t start = 0; start < items; start += LANES) {
@@ -358,7 +358,7 @@ void gdft_pair_moms(const double *ctrs, SHS, const int64_t *h0, const int64_t *h
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 4)
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair], l = lmom[s], m = lmom[t];
@@ -437,7 +437,7 @@ void gdft_pmom_grad(const double *ctrs, const int64_t *ao_off, SHS, const int64_
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 4) nowait
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair], l = lmom[s], m = lmom[t];
@@ -521,7 +521,7 @@ void gdft_pair_scr(const double *ctrs, const double *min_val, const int64_t *lmo
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair];
@@ -581,7 +581,7 @@ void gdft_gather_proj(const double *moms, const double *vpot, const int64_t *ato
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < cnt; p++)
             out[p] = dot(moms + p * comp, vpot + atoms[p] * comp, comp);
@@ -594,7 +594,7 @@ void gdft_sym_stack(const double *half, int64_t cnt, int64_t n, double *out, int
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t c = 0; c < cnt; c++)
             for (int64_t i = 0; i < n; i++)
@@ -627,7 +627,7 @@ void gdft_sh_moms(const int64_t *ao_off, SHS, int64_t nshell, const int64_t *com
     const double origin[3] = {0.0, 0.0, 0.0};
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t sh = 0; sh < nshell; sh++) {
             const int64_t l = lmom[sh], nc = cart_cnt(l), ns = 2 * l + 1;
@@ -673,7 +673,7 @@ void gdft_sh_mgrad(const int64_t *ao_off, SHS, int64_t nshell, const int64_t *co
     const double origin[3] = {0.0, 0.0, 0.0};
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t sh = 0; sh < nshell; sh++) {
             const int64_t l = lmom[sh], nc = cart_cnt(l), ns = 2 * l + 1;
@@ -756,7 +756,7 @@ void gdft_grp_moms(const double *moms, const double *sh, const int64_t *own, int
     double *shft = scr(1, items * cnt);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *axis_powers = scr(2, 3 * cnt), *powers = scr(3, cnt);
 #pragma omp for schedule(static)
         for (int64_t item = 0; item < items; item++) {
@@ -779,7 +779,7 @@ void gdft_sh_locs(const double *locs, const double *sh, int64_t items, const int
     const int64_t nterms = sh_terms(diff, cnt, terms);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *axis_powers = scr(5, 3 * cnt), *powers = scr(6, cnt);
 #pragma omp for schedule(static)
         for (int64_t item = 0; item < items; item++) {
@@ -802,7 +802,7 @@ void gdft_sh_locsi(const double *locs, const double *sh, const int64_t *own, int
     double *shft = scr(10, items * cnt);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *axis_powers = scr(11, 3 * cnt), *powers = scr(5, cnt);
 #pragma omp for schedule(static)
         for (int64_t item = 0; item < items; item++) {
@@ -827,7 +827,7 @@ void gdft_ctr_sh(const double *ctrs, const int64_t *h0, const int64_t *h1, int64
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t item = 0; item < cnt; item++)
             for (int64_t axis = 0; axis < 3; axis++)
@@ -841,7 +841,7 @@ void gdft_ctr_shf(const double *ctrs, const int64_t *h0, const double *h1, int64
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t item = 0; item < cnt; item++)
             for (int64_t axis = 0; axis < 3; axis++)
@@ -858,7 +858,7 @@ void gdft_trans_far(const int64_t *bnds, int64_t ntgt, const int64_t *srcs, cons
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
         double *levels = scr(7, (max + 1) * tensor_cnt * LANES), *moms = scr(8, cnt * LANES);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t tgt = 0; tgt < ntgt; tgt++) {

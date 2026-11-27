@@ -147,7 +147,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
                 double *td = tr_d + b * nn, *tdt = tr_dt + b * nn, *ts = tr_sym + b * nn;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("linalg");
 #pragma omp for schedule(static) nowait
                     for (int64_t mu = 0; mu < n; mu++)
                         for (int64_t nu = 0; nu < n; nu++) {
@@ -158,7 +158,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
 }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("linalg");
 #pragma omp for simd schedule(static) nowait
                     for (int64_t ii = 0; ii < nn; ii++) ts[ii] = 0.5 * (td[ii] + tdt[ii]);
 }
@@ -181,7 +181,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
                 /* J(T_b) at tr_jk + b * nn */
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("linalg");
 #pragma omp for simd schedule(static) nowait
                     for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[b * nn + ii];
 }
@@ -192,7 +192,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
                     /* K(T_b) at tr_jk + (nv + b) * nn; K(T_b^T) = K(T_b)^T */
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("linalg");
 #pragma omp for simd schedule(static) nowait
                         for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[(nv + b) * nn + ii];
 }

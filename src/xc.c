@@ -1482,7 +1482,7 @@ static void finish(const nuc_job_t *job, const float *tot, int nthreads, float *
     }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("xc");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t spin = 0; spin < nspin; spin++)
             for (int64_t x = 0; x < count; x++) {
@@ -1935,7 +1935,7 @@ int gdft_xc_resp(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_bl
         const int64_t start = job.r.off[c], len = job.r.off[c + 1] - start;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("xc");
 #pragma omp for schedule(static) nowait
             for (int64_t i = 0; i < len; i++) {
                 float sum = 0.0f;

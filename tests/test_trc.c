@@ -1,3 +1,4 @@
+#include "gdft/gdft_parallel.h"
 #include "gdft.h"
 #include "test.h"
 #include <string.h>
@@ -140,6 +141,32 @@ static void json_reaches_sinks(void) {
     gdft_trc_free();
 }
 
+static void idle_work(void *ctx, int thr) {
+    (void)ctx, (void)thr;
+    usleep(100);
+}
+
+static void launch_two_regions(void) {
+    GDFT_SPAN(outer, "test", "launch");
+    parallel_run(1, idle_work, NULL);
+    parallel_run(2, idle_work, NULL);
+}
+
+/* workers carry the category and name of their parent, and a team of one records nothing */
+static void workers_inherit_parent(void) {
+#ifndef GDFT_NO_TRACE
+    ASSERT_EQ(gdft_trc_start(0, 0), 0);
+    launch_two_regions();
+    gdft_trc_stop();
+    gdft_trc_stat stats[4];
+    ASSERT_EQ(gdft_trc_stats(0.0, stats, 4), 2);
+    const gdft_trc_stat *work = !strcmp(stats[0].name, "launch") ? &stats[1] : &stats[0];
+    ASSERT_TRUE(!strcmp(work->name, "launch/work") && !strcmp(work->cat, "test"));
+    ASSERT_EQ(work->cnt, 2);
+    gdft_trc_free();
+#endif
+}
+
 static void full_buffers_drop(void) {
 #ifndef GDFT_NO_TRACE
     ASSERT_EQ(gdft_trc_start(1, 4), 0);
@@ -158,5 +185,6 @@ int main(void) {
     events_reach_visitor();
     json_reaches_sinks();
     full_buffers_drop();
+    workers_inherit_parent();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

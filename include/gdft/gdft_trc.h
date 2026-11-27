@@ -5,6 +5,9 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +60,10 @@ void gdft_trc_count(const char *name, double val);
 void gdft_trc_mem(int kind, size_t bytes);
 
 extern int gdft_trc_flag; /* recording; read through gdft_trc_on */
+/* category and name of the innermost open span of this thread, which the workers it launches inherit */
+extern _Thread_local const char *gdft_trc_cat, *gdft_trc_name;
+/* the lasting "<name>/work" string of a worker span */
+const char *gdft_trc_work(const char *name);
 
 static inline int gdft_trc_on(void) {
     return __builtin_expect(__atomic_load_n(&gdft_trc_flag, __ATOMIC_RELAXED), 0);
@@ -68,6 +75,7 @@ typedef struct {
     int narg;
     const char *key[GDFT_TRC_NARG];
     double val[GDFT_TRC_NARG];
+    const char *up_cat, *up_name; /* the span around this one */
 } gdft_scope;
 
 void gdft_scope_push(const gdft_scope *s);
@@ -75,7 +83,11 @@ void gdft_scope_push(const gdft_scope *s);
 static inline gdft_scope gdft_scope_open(const char *cat, const char *name) {
     gdft_scope s;
     s.name = 0, s.narg = 0;
-    if (gdft_trc_on()) s.name = name, s.cat = cat, s.t0 = gdft_trc_now();
+    if (gdft_trc_on() && name) {
+        s.name = name, s.cat = cat, s.t0 = gdft_trc_now();
+        s.up_cat = gdft_trc_cat, s.up_name = gdft_trc_name;
+        gdft_trc_cat = cat, gdft_trc_name = name;
+    }
     return s;
 }
 
@@ -84,7 +96,10 @@ static inline void gdft_scope_arg(gdft_scope *s, const char *key, double val) {
 }
 
 static inline void gdft_scope_close(gdft_scope *s) {
-    if (__builtin_expect(s->name != 0, 0)) gdft_scope_push(s);
+    if (__builtin_expect(s->name != 0, 0)) {
+        gdft_trc_cat = s->up_cat, gdft_trc_name = s->up_name;
+        gdft_scope_push(s);
+    }
 }
 
 #ifndef GDFT_NO_TRACE
@@ -103,6 +118,13 @@ static inline void gdft_scope_close(gdft_scope *s) {
 #define GDFT_INTERVAL(cat, name, t0, t1) ((void)0)
 #endif
 #define GDFT_SPAN_FN(cat) GDFT_SPAN(gdft_sp, cat, __func__)
+/* one worker's share of a parallel region, recorded only when the team really has more than one thread */
+#ifdef _OPENMP
+#define GDFT_SPAN_WORK(cat) \
+    GDFT_SPAN(gdft_wk, cat, gdft_trc_on() && omp_get_num_threads() > 1 ? gdft_trc_work(__func__) : 0)
+#else
+#define GDFT_SPAN_WORK(cat) ((void)0)
+#endif
 #define GDFT_SPAN_N(key, val) GDFT_SPAN_ARG(gdft_sp, key, val)
 
 #ifdef __cplusplus

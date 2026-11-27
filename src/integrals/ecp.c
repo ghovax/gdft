@@ -166,7 +166,7 @@ void gdft_ecp_harm(int64_t l, const double *dirs, int64_t cnt, const double *ang
         const double val = 0.5 / sqrt(M_PI);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
             for (int64_t pt = 0; pt < cnt; pt++)
                 out[pt] = ang_wt ? val * ang_wt[pt] : val;
@@ -183,7 +183,7 @@ void gdft_ecp_harm(int64_t l, const double *dirs, int64_t cnt, const double *ang
     norms[0] = pref;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t pt = 0; pt < cnt; pt++) {
             double z = dirs[3 * pt + 2];
@@ -432,7 +432,7 @@ void gdft_ecp_sym(double *mat, int64_t n, int64_t nthreads) {
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = i + 1; j < n; j++) {
@@ -454,13 +454,13 @@ void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const double *ex
     GDFT_SPAN_N("npts", npts);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t pt = 0; pt < npts; pt++) loc[pt] = 0.0;
 }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t idx = 0; idx < nch * npts; idx++) proj[idx] = 0.0;
 }
@@ -479,7 +479,7 @@ void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const double *ex
         }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
             for (int64_t pt = 0; pt < npts; pt++) {
                 const double dist = rad[pt], squared = dist * dist;
@@ -522,7 +522,7 @@ void gdft_ecp_pts(const double *ctr, const double *rad, const double *dirs, int6
     GDFT_SPAN_N("nsh", nsh);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t sh = 0; sh < nsh; sh++)
             for (int64_t pt = 0; pt < nang; pt++)
@@ -539,7 +539,7 @@ void gdft_ecp_scatter(const double *vals, const int64_t *idx, int64_t ord_cnt, i
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
         for (int64_t ord = 0; ord < ord_cnt; ord++)
             for (int64_t row = 0; row < sel; row++)

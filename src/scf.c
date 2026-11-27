@@ -42,7 +42,7 @@ static inline int thr_idx(void) {
         if (!parts) return 1;                                                                                          \
         memset(parts, 0, (size_t)nthreads * (size_t)(n * n) * sizeof(double));                                          \
         _Pragma("omp parallel num_threads(nthreads) reduction(| : failed)")                                            \
-        { GDFT_SPAN(gdft_wk, "omp", __func__);                                                                                                              \
+        { GDFT_SPAN_WORK("scf");                                                                                                              \
             T *half = gdft_scr(0, (size_t)(n * chunk * o) * sizeof(T));                                            \
             T *part = gdft_scr(1, (size_t)(n * n) * sizeof(T));                                                    \
             T *flat = gdft_scr(2, (size_t)(n * chunk * o) * sizeof(T));                                            \
@@ -87,7 +87,7 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
     int failed = 0;
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("scf");
         double *part = gdft_scr(0, (size_t)ROWS * COLS * sizeof(double));
         failed = !part;
 #pragma omp for schedule(dynamic, 1)
@@ -480,7 +480,7 @@ float gdft_scf_max_f(int64_t cnt, const float *a) {
     float best = 0.0f;
 #pragma omp parallel if (cnt > 4096)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("scf");
 #pragma omp for reduction(max : best) nowait
         for (int64_t i = 0; i < cnt; i++) {
             const float v = fabsf(a[i]);
@@ -494,7 +494,7 @@ double gdft_scf_tr_f(int64_t cnt, const float *a, const float *b) {
     double sum = 0.0;
 #pragma omp parallel if (cnt > 4096)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("scf");
 #pragma omp for reduction(+ : sum) nowait
         for (int64_t i = 0; i < cnt; i++) sum += (double)a[i] * (double)b[i];
 }

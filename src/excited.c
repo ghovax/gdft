@@ -121,7 +121,7 @@ int gdft_dav_tda(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, 
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, blk, dim, size, 1.0F, coeff, blk, image, dim, 0.0F, res, dim);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < blk; k++) {
             const float e = energies[k];
@@ -169,7 +169,7 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
             float *restrict dst = out + row * dim;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
                 for (int64_t j = 0; j < dim; j++) {
                     float d = gaps[j] - e;
@@ -190,7 +190,7 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
         double np = 0.0, nm = 0.0;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for reduction(+ : np, nm) schedule(static) nowait
             for (int64_t j = 0; j < dim; j++) {
                 np += (double)rp[j] * (double)rp[j];
@@ -206,7 +206,7 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
         float *restrict dst_m = keep_m ? out + (row++) * dim : NULL;
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
             for (int64_t j = 0; j < dim; j++) {
                 const float g = gaps[j];
@@ -292,7 +292,7 @@ int gdft_dav_rpa(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, 
 
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < blk; k++) {
             float *restrict p = plus + k * dim;
@@ -372,7 +372,7 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
     memset(parts, 0, (size_t)nthreads * size * sizeof(float));
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t c = 0; c < cnt; c++) {
             const float *tc = trial + c * x * y;
@@ -456,7 +456,7 @@ int gdft_exg_chblk(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int n
 
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < ov; k++) {
             xp[k] = exc[k] + deexc[k];
@@ -483,7 +483,7 @@ int gdft_exg_chblk(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int n
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0F, tmp_nv, v, virt, v, 0.0F, tmp_nn, n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < n; i++) {
             for (int64_t j = 0; j < n; j++) {
@@ -497,7 +497,7 @@ int gdft_exg_chblk(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int n
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0F, tmp_nv, v, virt, v, 0.0F, tmp_nn, n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < n; i++) {
             for (int64_t j = 0; j < n; j++) {
@@ -534,7 +534,7 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
 
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < ov; k++) {
             xp[k] = exc[k] + deexc[k];
@@ -543,7 +543,7 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
 }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < n2; k++) {
             vpot_sum[k] = vpot_unrel[k] + d3exc[k];
@@ -599,7 +599,7 @@ int gdft_exg_zdm(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nth
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0F, tmp_nv, v, virt, v, 0.0F, tmp_nn, n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < n; i++) {
             for (int64_t j = 0; j < n; j++) {
@@ -679,7 +679,7 @@ int gdft_exg_w(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthre
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0F, tmp_nv, v, virt, v, 0.0F, tmp_nn, n);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < n; i++) {
             for (int64_t j = 0; j < n; j++) {
@@ -708,7 +708,7 @@ int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads,
 
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
         const int tid = THREAD_ID();
         float *loc = parts + tid * gsize;
 #pragma omp for schedule(static)
@@ -764,7 +764,7 @@ int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, 
 
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < naux; p++) {
             const float gp = c_g[p], dp = c_d[p];
@@ -817,7 +817,7 @@ static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int6
         if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
             for (int64_t p = 0; p < nfit; p++) {
                 blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, wb, wk, n, 1.0F, bs[side], wb, half + p * n * wk, wk, 0.0F,
@@ -846,7 +846,7 @@ static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int6
         if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
         {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
             const gdft_mark tmark = gdft_arena_mark();
             float *blk = gdft_take((size_t)n2 * sizeof(float));
 #pragma omp for schedule(static)
@@ -896,7 +896,7 @@ int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, i
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t p = 0; p < nfit; p++) {
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, diff, n, half_occ + p * no, o, 0.0F,
@@ -913,7 +913,7 @@ int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, i
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
         const gdft_mark tmark = gdft_arena_mark();
         float *pw = gdft_take((size_t)n2 * sizeof(float));
 #pragma omp for schedule(static)
@@ -965,7 +965,7 @@ static int exg_sf_solve(const gdft_blas *blas, int64_t o_a, int64_t v_b, int64_t
 
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < o_a; i++) {
             for (int64_t a = 0; a < v_b; a++) {
@@ -983,7 +983,7 @@ static int exg_sf_solve(const gdft_blas *blas, int64_t o_a, int64_t v_b, int64_t
 }
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t r = 0; r < dim; r++) {
             for (int64_t c = r + 1; c < dim; c++) {
@@ -1022,7 +1022,7 @@ int gdft_exg_sfconv(const gdft_blas *blas, int64_t n, int64_t o_a, int64_t v_b, 
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t mn = 0; mn < n2; mn++) {
             blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v_b, v_b, n, 1.0F, beta_virt, v_b, t1 + mn * n * v_b, v_b, 0.0F,
@@ -1034,7 +1034,7 @@ int gdft_exg_sfconv(const gdft_blas *blas, int64_t n, int64_t o_a, int64_t v_b, 
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < o_a; i++) {
             blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o_a, vv, n, 1.0F, alpha_occ, o_a, t3 + i * n * vv, vv, 0.0F,
@@ -1068,7 +1068,7 @@ int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, i
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
         const gdft_mark tmark = gdft_arena_mark();
         float *tmp_on = gdft_take((size_t)(o_a * n) * sizeof(float));
         float *tmp_vn = gdft_take((size_t)(v_b * n) * sizeof(float));
@@ -1186,7 +1186,7 @@ int gdft_mo_facs(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int6
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
     {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
         const gdft_mark mark = gdft_arena_mark();
         float *half = gdft_take((size_t)(P_BLK * n * m) * sizeof(float));
 #pragma omp for schedule(dynamic, 1)
@@ -1266,7 +1266,7 @@ int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const float *gaps, cons
     GDFT_SPAN_N("dim", dim);
 #pragma omp parallel num_threads(nthreads)
 {
-    GDFT_SPAN(gdft_wk, "omp", __func__);
+    GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t c = 0; c < cnt; c++) {
             const float *restrict b = blk + c * dim;
