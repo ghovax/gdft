@@ -1490,22 +1490,23 @@ void gdft_trans_ld_d(const double * vals, int64_t a, int64_t b, int64_t c, doubl
  */
 void gdft_trans_ld_f(const float * vals, int64_t a, int64_t b, int64_t c, float * out, int64_t nthreads);
 /**
- * @brief Compute density-fitted exchange for non-symmetric transition products @f$ T_c = L R_c^\top @f$.
+ * @brief Density-fitted exchange for non-symmetric transition products @f$ T_c = L R_c^\top @f$.
  *
- * Evaluates @f$ K_c = \sum_P (B_P L)(B_P R_c)^\top @f$ in double precision from stored float32 fitting factors @p facs.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
- * @param[in] facs Stored float32 fitting factors @f$ B_P @f$, shape `(nfit, n, n)` row-major.
+ * Evaluates @f$ K_c = \sum_P (B_P L)(B_P R_c)^\top @f$ with float32 products and a double running sum.
+ * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] facs Fitting factors @f$ B_P @f$, shape `(nfit, n, n)`, each symmetric.
  * @param[in] nfit Number of fitting modes.
  * @param[in] n Number of AO basis functions.
- * @param[in] left Left factor matrix @f$ L @f$, shape `(n, k)` row-major.
+ * @param[in] left Left factor @f$ L @f$, shape `(n, k)`.
  * @param[in] k Inner contraction dimension.
- * @param[in] right Stack of right factor matrices @f$ R_c @f$, shape `(cnt, n, k)` row-major.
- * @param[in] cnt Number of right-hand factor matrices.
- * @param[in] blk Auxiliary fitting block size.
- * @param[out] out Output transition exchange matrices, shape `(cnt, n, n)` row-major.
- * @param[in] nthreads Number of OpenMP/BLAS threads.
+ * @param[in] right Right factors @f$ R_c @f$, shape `(cnt, n, k)`.
+ * @param[in] cnt Number of right factors.
+ * @param[in] blk Auxiliary block size per worker.
+ * @param[out] out Transition exchange matrices, shape `(cnt, n, n)`.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @return 0 on success, 1 if scratch allocation fails.
  */
-void gdft_df_tk(const void * blas, const float * facs, int64_t nfit, int64_t n, const double * left, int64_t k, const double * right, int64_t cnt, int64_t blk, double * out, int64_t nthreads);
+int gdft_df_tk(const void * blas, const float * facs, int64_t nfit, int64_t n, const float * left, int64_t k, const float * right, int64_t cnt, int64_t blk, double * out, int64_t nthreads);
 
 /* integrals/df_hess.c */
 /**
