@@ -241,5 +241,20 @@ int main(void) {
     const float gsm_zero[3] = {0, 0, 0};
     gdft_geom_perp(3, gsm_node, gsm_zero, gsm_grad, 0.1f, 10.0f, gsm_out);
 
+    /* 15. gdft_geom_hinv: a rigid translation is free in the model, so only the shift stiffens it */
+    const float h2o[9] = {0.0f, 0.0f, 0.22f, 0.0f, 1.43f, -0.89f, 0.0f, -1.43f, -0.89f};
+    const float h2o_rad[3] = {1.25f, 0.59f, 0.59f};
+    float hinv[81] = {0};
+    ASSERT_EQ(gdft_geom_hinv(3, h2o, h2o_rad, 1.3f, 0.45f, 0.15f, 0.03f, 1e-6f, hinv), 0);
+    float quad = 0.0f;
+    for (int i = 0; i < 9; i++) {
+        for (int j = 0; j < 9; j++) {
+            ASSERT_NEAR(hinv[i * 9 + j], hinv[j * 9 + i], 1e-3);
+            if (i % 3 == 0 && j % 3 == 0) quad += hinv[i * 9 + j] / 3.0f;
+        }
+        ASSERT_TRUE(hinv[i * 9 + i] > 0.0f);
+    }
+    ASSERT_NEAR(quad, 1.0f / 0.03f, 0.05);
+
     return _gdft_test_failures ? 1 : 0;
 }

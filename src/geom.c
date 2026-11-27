@@ -471,6 +471,51 @@ int gdft_geom_pinv(int64_t m, int64_t n, const float *A, float rcond, float *A_p
     return 0;
 }
 
+/* Initial inverse Hessian of a minimization from a stretch and bend force-constant model:
+ * pinv(B^T k B + shift I) over the bonds detected within bond_scl and the angles between them. */
+int gdft_geom_hinv(int64_t n_atoms, const float *xyz, const float *rad, float bond_scl, float k_bond,
+                   float k_angle, float shift, float rcond, float *inv_hess) {
+    const int64_t n_dof = 3 * n_atoms, max_bond = n_atoms * (n_atoms - 1) / 2;
+    const gdft_mark mark = gdft_arena_mark();
+    int32_t *left = gdft_take((size_t)(max_bond + 1) * sizeof(int32_t));
+    int32_t *right = gdft_take((size_t)(max_bond + 1) * sizeof(int32_t));
+    const int64_t n_bond = gdft_geom_bonds(n_atoms, xyz, rad, bond_scl, left, right);
+    int32_t *specs = gdft_take_zeros((size_t)(5 * (n_bond + n_bond * (n_bond - 1) / 2 + 1)) * sizeof(int32_t));
+    int64_t n_int = 0;
+    for (int64_t b = 0; b < n_bond; b++, n_int++) {
+        specs[5 * n_int + 1] = left[b];
+        specs[5 * n_int + 2] = right[b];
+    }
+    for (int64_t p = 0; p < n_bond; p++)
+        for (int64_t q = p + 1; q < n_bond; q++) {
+            const int32_t a = left[p], b = right[p], c = left[q], d = right[q];
+            const int32_t vertex = (a == c || a == d) ? a : (b == c || b == d) ? b : -1;
+            if (vertex < 0) continue;
+            int32_t *s = specs + 5 * n_int++;
+            s[0] = 1;
+            s[1] = a == vertex ? b : a;
+            s[2] = vertex;
+            s[3] = c == vertex ? d : c;
+        }
+    float *bmat = gdft_take((size_t)(n_int * n_dof + 1) * sizeof(float));
+    float *hess = gdft_take_zeros((size_t)(n_dof * n_dof) * sizeof(float));
+    gdft_geom_bmat(n_atoms, xyz, n_int, specs, bmat);
+    for (int64_t k = 0; k < n_int; k++) {
+        const float force = specs[5 * k] == 0 ? k_bond : k_angle;
+        const float *row = bmat + k * n_dof;
+        for (int64_t i = 0; i < n_dof; i++) {
+            const float scaled = force * row[i];
+            float *out = hess + i * n_dof;
+#pragma omp simd
+            for (int64_t j = 0; j < n_dof; j++) out[j] += scaled * row[j];
+        }
+    }
+    for (int64_t i = 0; i < n_dof; i++) hess[i * n_dof + i] += shift;
+    const int status = gdft_geom_pinv(n_dof, n_dof, hess, rcond, inv_hess);
+    gdft_arena_free(mark);
+    return status;
+}
+
 /* Iterative Newton-Raphson back-transformation of delta_internal into Cartesian coords (n_atoms, 3). */
 int gdft_geom_bxf(const Blas *blas, int64_t n_atoms, float *xyz, int64_t n_int, const int32_t *specs,
                              const float *delta_int, int max_iter, float tol, float rcond) {
