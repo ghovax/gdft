@@ -1,6 +1,7 @@
 #include "gdft.h"
 #include "test_blas.h"
 #include "basis_data.h"
+#include "aux_data.h"
 #include "cint.h"
 #include "cint_funcs.h"
 #include "xc.h"
@@ -17,6 +18,32 @@
 #endif
 
 extern CINTIntegralFunction int2e_ip1_sph;
+extern CINTIntegralFunction int2c2e_sph, int3c2e_sph;
+extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
+
+/* optional methods, toggled by --feat a,b or swept on and off by --matrix a,b */
+enum { FT_DF = 1u << 0 };
+static const struct { const char *name; unsigned bit; const char *what; } FEATS[] = {
+    {"df", FT_DF, "density-fitted J and K"},
+};
+enum { NFEAT = sizeof(FEATS) / sizeof(FEATS[0]) };
+static unsigned feats = 0;
+
+static int feat_mask(const char *list, unsigned *mask) {
+    for (const char *s = list; *s;) {
+        const size_t len = strcspn(s, ",");
+        int k = 0;
+        while (k < NFEAT && !(strlen(FEATS[k].name) == len && !strncmp(s, FEATS[k].name, len))) k++;
+        if (k == NFEAT) {
+            fprintf(stderr, "unknown feature in '%s'; known:\n", list);
+            for (k = 0; k < NFEAT; k++) fprintf(stderr, "  %-6s %s\n", FEATS[k].name, FEATS[k].what);
+            return -1;
+        }
+        *mask |= FEATS[k].bit;
+        s += len + (s[len] == ',');
+    }
+    return 0;
+}
 
 static double now_sec(void) {
     struct timespec ts;
@@ -58,7 +85,7 @@ typedef struct {
     int64_t cache_ord;
 } XcGrid;
 
-typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA } Workload;
+typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT } Workload;
 typedef enum { FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0 } FuncId;
 
 typedef struct {
@@ -99,6 +126,22 @@ static const char *XYZ_DIMER =
     "H 2.140000 0.000000 0.469200\n"
     "H 3.657000 0.000000 0.469200\n";
 
+static const char *XYZ_FORMALDEHYDE =
+    "4\nformaldehyde\n"
+    "C 0.000000  0.000000 -0.529000\n"
+    "O 0.000000  0.000000  0.676000\n"
+    "H 0.000000  0.935000 -1.115000\n"
+    "H 0.000000 -0.935000 -1.115000\n";
+
+static const char *XYZ_METHANOL =
+    "6\nmethanol\n"
+    "C -0.046000  0.663000  0.000000\n"
+    "O -0.046000 -0.758000  0.000000\n"
+    "H -1.087000  0.976000  0.000000\n"
+    "H  0.440000  1.072000  0.890000\n"
+    "H  0.440000  1.072000 -0.890000\n"
+    "H  0.860000 -1.058000  0.000000\n";
+
 static const char *XYZ_BENZENE =
     "12\nbenzene\n"
     "C  1.39500000  0.00000000 0.0\n"
@@ -135,7 +178,15 @@ static const BenchCase CASES[] = {
     {"benzene_force_b3lyp",  "benzene",    NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_FORCE,  0, -232.253097534,0.0, 0.0},
     {"benzene_td_tda_b3lyp", "benzene",    NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_TD_TDA, 0, -232.253097534,0.0, 0.0},
     {"benzene_td_rpa_b3lyp", "benzene",    NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_TD_RPA, 0, -232.253097534,0.0, 0.0},
-    {"indigo_sp_b3lyp",      "indigo",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, -875.664916992,0.0, 0.0},
+    {"indigo_sp_b3lyp",      "indigo",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, -875.037714670,0.0, 0.0},
+    {"water_opt_hf",              "water",        NULL, 0, 1, "def2svp", FUNC_HF,    WK_OPT, 0, -75.961338440, 0.0, 0.0},
+    {"water_opt_svwn_631gss",     "water",        NULL, 0, 1, "631gss",  FUNC_SVWN,  WK_OPT, 0, -75.852092550, 0.0, 0.0},
+    {"water_opt_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 0, -76.358315290, 0.0, 0.0},
+    {"formaldehyde_opt_pbe",      "formaldehyde", NULL, 0, 1, "def2svp", FUNC_PBE,   WK_OPT, 0, -114.283403340, 0.0, 0.0},
+    {"ammonium_opt_pbe0",         "ammonium",     NULL, 1, 1, "def2svp", FUNC_PBE0,  WK_OPT, 0, -56.788632830, 0.0, 0.0},
+    {"methanol_opt_b3lyp_631gss", "methanol",     NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_OPT, 0, -115.721859670, 0.0, 0.0},
+    {"dimer_opt_pbe0",            "water_dimer",  NULL, 0, 1, "def2svp", FUNC_PBE0,  WK_OPT, 0, -152.565991330, 0.0, 0.0},
+    {"benzene_opt_pbe_631gss",    "benzene",      NULL, 0, 1, "631gss",  FUNC_PBE,   WK_OPT, 0, -231.938839580, 0.0, 0.0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -159,6 +210,8 @@ static const char *mol_xyz_text(const char *mol_name, char *buf, size_t cap) {
     if (strcmp(mol_name, "ammonium") == 0) return XYZ_AMMONIUM;
     if (strcmp(mol_name, "water_dimer") == 0) return XYZ_DIMER;
     if (strcmp(mol_name, "benzene") == 0) return XYZ_BENZENE;
+    if (strcmp(mol_name, "formaldehyde") == 0) return XYZ_FORMALDEHYDE;
+    if (strcmp(mol_name, "methanol") == 0) return XYZ_METHANOL;
     char path[512];
     snprintf(path, sizeof(path), "benchmarks/molecules/%s.xyz", mol_name);
     FILE *fp = fopen(path, "r");
@@ -562,9 +615,22 @@ static void free_func(FuncSetup *fs) {
     for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->funcs[i]);
 }
 
+#define BENCH_MAX_ATOMS 64
+
+/* Density carried from one geometry to the next as the SCF starting guess. */
+typedef struct {
+    double *dens;
+    int64_t size;
+} WarmStart;
+
 typedef struct {
     double energy;
     double grad_max;
+    double grad[3 * BENCH_MAX_ATOMS];
+    double coords_ang[3 * BENCH_MAX_ATOMS];
+    int natm;
+    int steps;
+    int converged;
     double ex_ev[5];
     int n_ex;
     double elapsed_ms;
@@ -686,9 +752,86 @@ static void sad_guess(const MolSystem *m, const Blas *bl, double *D_d) {
     for (int z = 0; z < 128; z++) free(atom_d[z]);
 }
 
-static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
+/* Wall time per stage of one process, printed per case when GDFT_PROFILE is set. */
+enum { ST_GRID, ST_SETUP, ST_JK, ST_XC, ST_LINALG, ST_GRAD1, ST_GRAD2, ST_GRADXC, ST_TD, ST_COUNT };
+static const char *const STAGE_NAMES[ST_COUNT] = {"grid", "setup", "jk", "xc", "linalg", "grad1e", "grad2e", "gradxc", "td"};
+static double stage_ms[ST_COUNT];
+
+static void lap_stage(int stage, double *mark) {
+    double now = now_sec();
+    stage_ms[stage] += (now - *mark) * 1e3;
+    *mark = now;
+}
+
+/* density-fitting factors B (nfit, n, n) over the jkfit auxiliary basis */
+static float *df_build(const MolSystem *m, const Blas *bl, const double *schwarz, int nthreads, int64_t *nfit) {
+    const BenchElemBasis *eb[128] = {0};
+    int64_t nsh = m->nbas, nprim = 0, env_len = PTR_ENV_START;
+    for (size_t k = 0; k < sizeof(AUX_BASES) / sizeof(AUX_BASES[0]); k++) eb[AUX_BASES[k].z] = &AUX_BASES[k];
+    for (int a = 0; a < m->natm; a++) {
+        if (!eb[m->z[a]]) return NULL;
+        nsh += eb[m->z[a]]->nshell;
+        for (int s = 0; s < eb[m->z[a]]->nshell; s++) nprim += eb[m->z[a]]->shells[s].nprim;
+    }
+    for (int s = 0; s < m->nbas; s++) {
+        const int *b = m->bas + s * BAS_SLOTS;
+        const int64_t end = b[PTR_COEFF] + b[NPRIM_OF] * b[NCTR_OF];
+        if (end > env_len) env_len = end;
+    }
+    double *env = calloc((size_t)(env_len + 2 * nprim), sizeof(double));
+    int *bas = calloc((size_t)(nsh * BAS_SLOTS), sizeof(int));
+    int64_t *offs = calloc((size_t)(nsh + 1), sizeof(int64_t));
+    memcpy(env, m->env, (size_t)env_len * sizeof(double));
+    memcpy(bas, m->bas, (size_t)(m->nbas * BAS_SLOTS) * sizeof(int));
+    memcpy(offs, m->ao_offs, (size_t)m->nbas * sizeof(int64_t));
+    offs[m->nbas] = m->nao;
+    int64_t sh = m->nbas;
+    for (int a = 0; a < m->natm; a++)
+        for (int s = 0; s < eb[m->z[a]]->nshell; s++, sh++) {
+            const BenchShell *x = &eb[m->z[a]]->shells[s];
+            int *b = bas + sh * BAS_SLOTS;
+            b[ATOM_OF] = a, b[ANG_OF] = x->l, b[NPRIM_OF] = x->nprim, b[NCTR_OF] = 1;
+            b[PTR_EXP] = (int)env_len;
+            for (int i = 0; i < x->nprim; i++) env[env_len++] = x->exps[i];
+            b[PTR_COEFF] = (int)env_len;
+            for (int i = 0; i < x->nprim; i++) env[env_len++] = x->coeffs[i];
+            offs[sh + 1] = offs[sh] + 2 * x->l + 1;
+        }
+    const int64_t n = m->nao, naux = offs[nsh] - n, stride = n * (n + 1) / 2, aux_sh[2] = {m->nbas, nsh};
+    double *met = calloc((size_t)(naux * naux), sizeof(double));
+    const int64_t w2c = gdft_query_work((int64_t)int2c2e_sph, 2, (int *)m->atm, m->natm, bas, nsh, env);
+    gdft_int_mat((int64_t)int2c2e_sph, 0, w2c, met, offs, aux_sh, aux_sh, 1, 1, naux, naux, (int *)m->atm, m->natm, bas, nsh, env, nthreads);
+    const int64_t npairs = (int64_t)m->nbas * (m->nbas + 1) / 2;
+    int64_t *sh0 = malloc((size_t)npairs * sizeof(int64_t)), *sh1 = malloc((size_t)npairs * sizeof(int64_t));
+    gdft_shell_pairs(0, m->nbas, sh0, sh1);
+    float *pair_q = malloc((size_t)npairs * sizeof(float)), *aux_q = malloc((size_t)(nsh - m->nbas) * sizeof(float));
+    for (int64_t p = 0; p < npairs; p++) pair_q[p] = (float)schwarz[sh0[p] * m->nbas + sh1[p]];
+    for (int64_t s = m->nbas; s < nsh; s++) {
+        double peak = 0.0;
+        for (int64_t f = offs[s] - n; f < offs[s + 1] - n; f++)
+            if (met[f * naux + f] > peak) peak = met[f * naux + f];
+        aux_q[s - m->nbas] = (float)sqrt(peak);
+    }
+    float *raw = calloc((size_t)(naux * stride), sizeof(float));
+    CINTOpt *opt = NULL;
+    int3c2e_optimizer(&opt, (int *)m->atm, m->natm, bas, nsh, env);
+    const int64_t w3c = gdft_query_work((int64_t)int3c2e_sph, 3, (int *)m->atm, m->natm, bas, nsh, env);
+    gdft_3c_pack((int64_t)int3c2e_sph, (int64_t)opt, w3c, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, 1e-10, (int *)m->atm, m->natm, bas, nsh, env, nthreads);
+    CINTdel_optimizer(&opt);
+    float *rm12 = calloc((size_t)(naux * naux), sizeof(float)), *facs = NULL;
+    const int64_t kept = llabs(gdft_met_ifac(bl, met, naux, 1e-10, rm12, nthreads));
+    if (kept > 0) {
+        facs = malloc((size_t)(kept * n * n) * sizeof(float));
+        gdft_df_facs(bl, raw, rm12, naux, kept, n, facs, nthreads);
+    }
+    *nfit = kept;
+    free(env); free(bas); free(offs); free(met); free(sh0); free(sh1); free(pair_q); free(aux_q); free(raw); free(rm12);
+    return facs;
+}
+
+static int run_case(const BenchCase *c, int nthreads, CaseResult *res, WarmStart *warm) {
     memset(res, 0, sizeof(*res));
-    double t0 = now_sec();
+    double t0 = now_sec(), mark = t0;
     Blas bl = test_blas();
     MolSystem m;
     if (build_mol(c, &m) != 0) return -1;
@@ -701,6 +844,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
         int cache_ord = (fs.level > 0 || c->work == WK_FORCE) ? 1 : 0;
         build_grid(&m, cache_ord, nthreads, &grid);
     }
+    lap_stage(ST_GRID, &mark);
 
     int64_t n = m.nao, nn = n * n;
     int64_t w1 = gdft_query_work((int64_t)int1e_ovlp_sph, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
@@ -766,8 +910,11 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     double *jk_d = calloc((size_t)(2 * nn), sizeof(double));
     double *jk_prev_d = calloc((size_t)(2 * nn), sizeof(double));
 
-    /* SAD initial guess */
-    sad_guess(&m, &bl, D_d);
+    /* SAD initial guess, or the converged density of the previous geometry */
+    if (warm && warm->dens && warm->size == nn)
+        memcpy(D_d, warm->dens, (size_t)nn * sizeof(double));
+    else
+        sad_guess(&m, &bl, D_d);
 
     enum { DIIS_MAX = 8 };
     double *diis_f[DIIS_MAX], *diis_e[DIIS_MAX];
@@ -780,24 +927,57 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
     double e_prev = 0.0, e_tot = 0.0;
     int max_it = 60, it = 0;
+    int64_t nfit = 0;
+    float *dfb = (feats & FT_DF) ? df_build(&m, &bl, schwarz, nthreads, &nfit) : NULL;
+    float *df_occ = NULL;
+    int64_t df_no = m.nocc;
+    if (dfb) {
+        /* occupied factor of the guess density: D = L L^T */
+        double *vec = malloc((size_t)nn * sizeof(double)), *val = malloc((size_t)n * sizeof(double));
+        double *eye = calloc((size_t)nn, sizeof(double));
+        for (int64_t i = 0; i < n; i++) eye[i * n + i] = 1.0;
+        gdft_scf_diag_d(&bl, 1, n, n, D_d, eye, vec, val);
+        df_no = 0;
+        for (int64_t k = 0; k < n; k++)
+            if (val[k] > 1e-8) df_no++;
+        df_occ = malloc((size_t)(n * (df_no > m.nocc ? df_no : m.nocc)) * sizeof(float));
+        for (int64_t k = 0, c1 = 0; k < n; k++) {
+            if (!(val[k] > 1e-8)) continue;
+            for (int64_t r = 0; r < n; r++) df_occ[r * df_no + c1] = (float)(vec[r * n + k] * sqrt(val[k]));
+            c1++;
+        }
+        free(vec); free(val); free(eye);
+    }
+    lap_stage(ST_SETUP, &mark);
     for (it = 0; it < max_it; it++) {
-        int use_inc = (it > 0 && (it % 25) != 0);
-        if (use_inc) {
-            for (int64_t i = 0; i < nn; i++) dD_d[i] = D_d[i] - D_prev_d[i];
-        } else {
-            memcpy(dD_d, D_d, (size_t)nn * sizeof(double));
-        }
         int64_t nk_need = fs.hyb_x != 0.0 ? 1 : 0;
-        double jk_tol = fs.is_dft ? 1e-8 : 1e-9;
-        memset(half_jk, 0, (size_t)((nk_need ? 2 : 1) * nn) * sizeof(double));
-        gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, dD_d, 1, nk_need ? dD_d : NULL, nk_need ? dD_d : NULL, nk_need, 0, n, m.ao_offs, schwarz, m.nbas, jk_tol, m.atm, m.natm, m.bas, m.nbas, m.env, half_jk, nthreads);
-        gdft_sym_halves(half_jk, nk_need ? 2 : 1, n, jk_d, nthreads);
-        if (use_inc) {
-            for (int64_t i = 0; i < (nk_need ? 2 * nn : nn); i++) jk_d[i] += jk_prev_d[i];
-        }
-        memcpy(D_prev_d, D_d, (size_t)nn * sizeof(double));
-        memcpy(jk_prev_d, jk_d, (size_t)(nk_need ? 2 * nn : nn) * sizeof(double));
+        if (dfb) {
+            if (it > 0) {
+                df_no = m.nocc;
+                for (int64_t r = 0; r < n; r++)
+                    for (int64_t k = 0; k < df_no; k++) df_occ[r * df_no + k] = (float)(sqrt(2.0) * C_d[r * nmo + k]);
+            }
+            gdft_df_coul(&bl, dfb, nfit, n, 0, NULL, 0, nfit, D_d, 1, NULL, jk_d, nthreads);
+            if (nk_need) gdft_df_ex_f(&bl, nfit, n, df_no, dfb, df_occ, 32, nthreads, jk_d + nn);
+        } else {
+            int use_inc = (it > 0 && (it % 25) != 0);
+            if (use_inc) {
+                for (int64_t i = 0; i < nn; i++) dD_d[i] = D_d[i] - D_prev_d[i];
+            } else {
+                memcpy(dD_d, D_d, (size_t)nn * sizeof(double));
+            }
+            double jk_tol = fs.is_dft ? 1e-8 : 1e-9;
+            memset(half_jk, 0, (size_t)((nk_need ? 2 : 1) * nn) * sizeof(double));
+            gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, dD_d, 1, nk_need ? dD_d : NULL, nk_need ? dD_d : NULL, nk_need, 0, n, m.ao_offs, schwarz, m.nbas, jk_tol, m.atm, m.natm, m.bas, m.nbas, m.env, half_jk, nthreads);
+            gdft_sym_halves(half_jk, nk_need ? 2 : 1, n, jk_d, nthreads);
+            if (use_inc) {
+                for (int64_t i = 0; i < (nk_need ? 2 * nn : nn); i++) jk_d[i] += jk_prev_d[i];
+            }
+            memcpy(D_prev_d, D_d, (size_t)nn * sizeof(double));
+            memcpy(jk_prev_d, jk_d, (size_t)(nk_need ? 2 * nn : nn) * sizeof(double));
 
+        }
+        lap_stage(ST_JK, &mark);
         double exc_val = 0.0;
         if (fs.is_dft) {
             for (int64_t i = 0; i < nn; i++) D_f[i] = (float)D_d[i];
@@ -814,6 +994,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
             memset(vxc_f, 0, (size_t)nn * sizeof(float));
         }
 
+        lap_stage(ST_XC, &mark);
         double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0;
         for (int64_t i = 0; i < nn; i++) {
             double jv = jk_d[i], kv = jk_d[nn + i];
@@ -846,11 +1027,22 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
         gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
         gdft_scf_dens_d(&bl, n, nmo, m.nocc, C_d, occ_idx, occ_wt_d, fac_d, D_d);
+        lap_stage(ST_LINALG, &mark);
     }
+    lap_stage(ST_LINALG, &mark);
     for (int64_t i = 0; i < nn; i++) D_f[i] = (float)D_d[i];
     for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
     res->energy = e_tot;
     res->iters = it;
+    res->natm = m.natm;
+    if (warm) {
+        if (warm->size != nn) {
+            free(warm->dens);
+            warm->dens = malloc((size_t)nn * sizeof(double));
+            warm->size = nn;
+        }
+        memcpy(warm->dens, D_d, (size_t)nn * sizeof(double));
+    }
     free(D_prev_d); free(dD_d); free(jk_prev_d);
 
     /* Analytic Force */
@@ -912,6 +1104,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
                 grad[3 * a + ax] += (double)ngrad[3 * a + ax];
         free(ngrad);
 
+        lap_stage(ST_GRAD1, &mark);
         /* 2e gradient via libgdft core kernel gdft_2e_grad */
         int64_t wip2e = gdft_query_work((int64_t)int2e_ip1_sph, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
         CINTOpt *opt_ip1 = NULL;
@@ -920,6 +1113,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
         gdft_2e_grad((int64_t)int2e_ip1_sph, (int64_t)opt_ip1, wip2e, D_d, fs.hyb_x, n, m.ao_offs, m.sh_atm, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, grad, nthreads);
         if (opt_ip1) CINTdel_optimizer(&opt_ip1);
 
+        lap_stage(ST_GRAD2, &mark);
         /* XC gradient */
         if (fs.is_dft) {
             for (int64_t r = 0; r < n; r++)
@@ -936,12 +1130,14 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
             free(xgrad);
         }
 
+        lap_stage(ST_GRADXC, &mark);
         double gmax = 0.0;
         for (int i = 0; i < 3 * m.natm; i++) {
             double ag = fabs(grad[i]);
             if (ag > gmax) gmax = ag;
         }
         res->grad_max = gmax;
+        if (m.natm <= BENCH_MAX_ATOMS) memcpy(res->grad, grad, (size_t)(3 * m.natm) * sizeof(double));
         free(grad); free(W_d);
     }
 
@@ -982,6 +1178,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
 
         int64_t max_batch = 2 * nstates;
+        float *df_right = dfb ? malloc((size_t)(max_batch * n * m.nocc) * sizeof(float)) : NULL;
         double *tr_d = calloc((size_t)(max_batch * nn), sizeof(double));
         double *tr_dt = calloc((size_t)(max_batch * nn), sizeof(double));
         double *tr_sym = calloc((size_t)(max_batch * nn), sizeof(double));
@@ -1023,12 +1220,23 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
                     for (int64_t ii = 0; ii < nn; ii++) ts[ii] = 0.5 * (td[ii] + tdt[ii]);
                 }
                 int64_t td_nk = fs.hyb_x != 0.0 ? nv : 0;
-                double td_tol = fs.is_dft ? 1e-8 : 1e-9;
-                memset(tr_half, 0, (size_t)((nv + 2 * td_nk) * nn) * sizeof(double));
-                gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, tr_sym, nv, td_nk ? tr_d : NULL, td_nk ? tr_dt : NULL, td_nk, 1, n, m.ao_offs, schwarz, m.nbas, td_tol, m.atm, m.natm, m.bas, m.nbas, m.env, tr_half, nthreads);
-                gdft_sym_halves(tr_half, nv, n, tr_jk, nthreads);
-                if (td_nk) gdft_trans_comb(tr_half + nv * nn, nv, n, tr_jk + nv * nn, nthreads);
-                else memset(tr_jk + nv * nn, 0, (size_t)(2 * nv * nn) * sizeof(double));
+                if (dfb) {
+                    gdft_df_coul(&bl, dfb, nfit, n, 0, NULL, 0, nfit, tr_sym, nv, NULL, tr_jk, nthreads);
+                    memset(tr_jk + nv * nn, 0, (size_t)(2 * nv * nn) * sizeof(double));
+                    if (td_nk) {
+                        /* T_b = C_occ (X_b C_virt^T), so the right factor is (n, nocc) */
+                        for (int64_t b = 0; b < nv; b++)
+                            bl.sgemm(101, 111, 112, n, m.nocc, nvirt, 1.0f, C_virt, nvirt, basis + (done_eval + b) * dim, nvirt, 0.0f, df_right + b * n * m.nocc, m.nocc);
+                        gdft_df_tk(&bl, dfb, nfit, n, C_occ, m.nocc, df_right, nv, 32, tr_jk + nv * nn, nthreads);
+                    }
+                } else {
+                    double td_tol = fs.is_dft ? 1e-8 : 1e-9;
+                    memset(tr_half, 0, (size_t)((nv + 2 * td_nk) * nn) * sizeof(double));
+                    gdft_direct_jk((int64_t)int2e_sph, (int64_t)opt2e, w2, tr_sym, nv, td_nk ? tr_d : NULL, td_nk ? tr_dt : NULL, td_nk, 1, n, m.ao_offs, schwarz, m.nbas, td_tol, m.atm, m.natm, m.bas, m.nbas, m.env, tr_half, nthreads);
+                    gdft_sym_halves(tr_half, nv, n, tr_jk, nthreads);
+                    if (td_nk) gdft_trans_comb(tr_half + nv * nn, nv, n, tr_jk + nv * nn, nthreads);
+                    else memset(tr_jk + nv * nn, 0, (size_t)(2 * nv * nn) * sizeof(double));
+                }
                 for (int64_t b = 0; b < nv; b++) {
                     int64_t v = done_eval + b;
                     const float *vec = basis + v * dim;
@@ -1079,11 +1287,12 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
         free(gaps); free(basis); free(img_p); free(img_m); free(C_virt);
         free(tr_d); free(tr_dt); free(tr_sym); free(tr_half); free(tr_jk); free(tr_f); free(tmp_nv); free(tmp_on); free(ao_tmp);
-        free(mo_coul); free(mo_dir); free(mo_tr); free(mo_xc);
+        free(mo_coul); free(mo_dir); free(mo_tr); free(mo_xc); free(df_right);
         free(energies); free(coeff_s); free(coeff_m); free(vecs_s); free(vecs_m);
         free(res0); free(res1); free(corr); free(pending);
     }
 
+    if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) lap_stage(ST_TD, &mark);
     for (int i = 0; i < DIIS_MAX; i++) { free(diis_f[i]); free(diis_e[i]); }
     free(err_d);
     free(S_d); free(T_d); free(V_d); free(H_d); free(schwarz);
@@ -1091,12 +1300,143 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     free(S_f); free(X_f); free(H_f); free(C_f); free(D_f); free(vxc_f);
     free(occ_idx); free(occ_wt_d); free(fac_d); free(C_occ);
     free(D_d); free(half_jk); free(jk_d);
+    free(dfb); free(df_occ);
     if (fs.is_dft) free_grid(&grid);
     free_func(&fs);
     if (opt2e) CINTdel_optimizer(&opt2e);
     free_mol(&m);
     res->elapsed_ms = (now_sec() - t0) * 1e3;
     return 0;
+}
+
+#define BOHR_PER_ANG 1.8897261246257702
+
+/* Projector onto internal motions, P = I - R^T R over the orthonormal rigid-body modes R. */
+static void rigid_proj(const Blas *bl, int natm, const float *xyz, float *proj) {
+    int dof = 3 * natm;
+    float mass[BENCH_MAX_ATOMS], modes[6 * 3 * BENCH_MAX_ATOMS];
+    for (int a = 0; a < natm; a++) mass[a] = 1.0f;
+    int64_t rank = 0;
+    gdft_rigid_modes(bl, natm, mass, xyz, 1e-4f, modes, &rank);
+    memset(proj, 0, (size_t)(dof * dof) * sizeof(float));
+    bl->sgemm(101, 112, 111, dof, dof, rank, -1.0f, modes, dof, modes, dof, 0.0f, proj, dof);
+    for (int i = 0; i < dof; i++) proj[i * dof + i] += 1.0f;
+}
+
+/* BFGS minimisation on analytic gradients, stopping at Gaussian's default force and displacement thresholds. */
+static int run_opt(const BenchCase *c, int nthreads, CaseResult *res) {
+    double t0 = now_sec();
+    char fbuf[8192], sym[BENCH_MAX_ATOMS][4];
+    const char *p = c->xyz_inline ? c->xyz_inline : mol_xyz_text(c->mol_name, fbuf, sizeof(fbuf));
+    int natm = 0, z[BENCH_MAX_ATOMS];
+    if (!p || sscanf(p, "%d", &natm) != 1 || natm <= 0 || natm > BENCH_MAX_ATOMS) return -1;
+    p = strchr(strchr(p, '\n') + 1, '\n') + 1;
+    double xyz[3 * BENCH_MAX_ATOMS];
+    for (int a = 0; a < natm; a++) {
+        int used = 0;
+        if (sscanf(p, "%3s %lf %lf %lf%n", sym[a], &xyz[3 * a], &xyz[3 * a + 1], &xyz[3 * a + 2], &used) != 4) return -1;
+        p += used;
+        z[a] = elem_z(sym[a]);
+        for (int x = 0; x < 3; x++) xyz[3 * a + x] *= BOHR_PER_ANG;
+    }
+    int dof = 3 * natm;
+    Blas bl = test_blas();
+    float pos[3 * BENCH_MAX_ATOMS], prev_pos[3 * BENCH_MAX_ATOMS], grad[3 * BENCH_MAX_ATOMS];
+    float prev_grad[3 * BENCH_MAX_ATOMS], step[3 * BENCH_MAX_ATOMS];
+    float *inv = malloc((size_t)(dof * dof) * sizeof(float));
+    float *proj = malloc((size_t)(dof * dof) * sizeof(float));
+    for (int i = 0; i < dof; i++) pos[i] = (float)xyz[i];
+    float rad[BENCH_MAX_ATOMS];
+    for (int a = 0; a < natm; a++)
+        rad[a] = (float)(BOHR_PER_ANG * (z[a] == 1 ? 0.31 : z[a] == 6 ? 0.76 : z[a] == 7 ? 0.71 : 0.66));
+    gdft_geom_hinv(natm, pos, rad, 1.3f, 0.45f, 0.15f, 0.03f, 1e-6f, inv);
+    WarmStart warm = {NULL, 0};
+    float trust = 0.3f;
+    double e_last = 0.0;
+    int total_scf = 0, converged = 0, nstep = 0, status = 0;
+    for (nstep = 1; nstep <= 100; nstep++) {
+        char geom[8192];
+        int len = snprintf(geom, sizeof(geom), "%d\nstep\n", natm);
+        for (int a = 0; a < natm; a++)
+            len += snprintf(geom + len, sizeof(geom) - (size_t)len, "%s %.12f %.12f %.12f\n", sym[a],
+                            xyz[3 * a] / BOHR_PER_ANG, xyz[3 * a + 1] / BOHR_PER_ANG, xyz[3 * a + 2] / BOHR_PER_ANG);
+        BenchCase point = *c;
+        point.xyz_inline = geom;
+        point.work = WK_FORCE;
+        if (run_case(&point, nthreads, res, &warm) != 0) { status = -1; break; }
+        total_scf += res->iters;
+        for (int i = 0; i < dof; i++) pos[i] = (float)xyz[i];
+        rigid_proj(&bl, natm, pos, proj);
+        double fmax = 0.0, frms = 0.0, dmax = 0.0, drms = 0.0;
+        for (int i = 0; i < dof; i++) {
+            double g = 0.0;
+            for (int j = 0; j < dof; j++) g += proj[i * dof + j] * res->grad[j];
+            grad[i] = (float)g;
+            fmax = fabs(g) > fmax ? fabs(g) : fmax;
+            frms += g * g / dof;
+        }
+        if (nstep > 1) trust = res->energy > e_last + 5e-5 ? 0.5f * trust : fminf(0.3f, 1.5f * trust);
+        e_last = res->energy;
+        gdft_geom_pbfgs(&bl, dof, inv, proj, pos, grad, prev_pos, prev_grad, nstep > 1, trust, step);
+        for (int i = 0; i < dof; i++) {
+            dmax = fabs(step[i]) > dmax ? fabs(step[i]) : dmax;
+            drms += (double)step[i] * step[i] / dof;
+        }
+        if (getenv("GDFT_OPT_TRACE"))
+            fprintf(stderr, "[opt] %s step %d E=%.8f fmax=%.2e dmax=%.2e scf=%d\n", c->name, nstep, res->energy, fmax,
+                    dmax, res->iters);
+        if (fmax < 4.5e-4 && sqrt(frms) < 3.0e-4 && dmax < 1.8e-3 && sqrt(drms) < 1.2e-3) { converged = 1; break; }
+        memcpy(prev_pos, pos, (size_t)dof * sizeof(float));
+        memcpy(prev_grad, grad, (size_t)dof * sizeof(float));
+        for (int i = 0; i < dof; i++) xyz[i] += step[i];
+    }
+    for (int i = 0; i < dof; i++) res->coords_ang[i] = (double)pos[i] / BOHR_PER_ANG;
+    res->steps = nstep > 100 ? 100 : nstep;
+    res->converged = converged;
+    res->iters = total_scf;
+    res->elapsed_ms = (now_sec() - t0) * 1e3;
+    free(inv); free(proj); free(warm.dens);
+    return status;
+}
+
+static int run_job(const BenchCase *c, int nthreads, CaseResult *res) {
+    memset(stage_ms, 0, sizeof(stage_ms));
+    int status = c->work == WK_OPT ? run_opt(c, nthreads, res) : run_case(c, nthreads, res, NULL);
+    if (getenv("GDFT_PROFILE")) {
+        fprintf(stderr, "[prof] %s total=%.1f", c->name, res->elapsed_ms);
+        for (int s = 0; s < ST_COUNT; s++) fprintf(stderr, " %s=%.1f", STAGE_NAMES[s], stage_ms[s]);
+        fprintf(stderr, "\n");
+    }
+    return status;
+}
+
+/* Steps, convergence and final structure of a Gaussian optimization. */
+typedef struct {
+    int natm, steps, converged;
+    double coords_ang[3 * BENCH_MAX_ATOMS];
+} G16Opt;
+
+/* Largest difference between the interatomic distances of two structures, independent of orientation. */
+static double dist_gap(int natm, const double *a, const double *b) {
+    double worst = 0.0;
+    for (int i = 0; i < natm; i++)
+        for (int j = 0; j < i; j++) {
+            double ra = 0.0, rb = 0.0;
+            for (int x = 0; x < 3; x++) {
+                ra += (a[3 * i + x] - a[3 * j + x]) * (a[3 * i + x] - a[3 * j + x]);
+                rb += (b[3 * i + x] - b[3 * j + x]) * (b[3 * i + x] - b[3 * j + x]);
+            }
+            double gap = fabs(sqrt(ra) - sqrt(rb));
+            worst = gap > worst ? gap : worst;
+        }
+    return worst;
+}
+
+static void print_opt(const CaseResult *r, const G16Opt *g) {
+    printf(" steps=%d conv=%d", r->steps, r->converged);
+    if (g->natm == r->natm)
+        printf(" g16_steps=%d g16_conv=%d max_dr=%.4fA", g->steps, g->converged,
+               dist_gap(r->natm, r->coords_ang, g->coords_ang));
 }
 
 static const char *g16_method(FuncId f) {
@@ -1116,7 +1456,7 @@ static const char *g16_basis(const char *b) {
     return "STO-3G";
 }
 
-static int run_g16_case(const BenchCase *c, int nthreads, double *g16_e, double *g16_ms) {
+static int run_g16_case(const BenchCase *c, int nthreads, double *g16_e, double *g16_ms, G16Opt *opt) {
     *g16_e = 0.0; *g16_ms = 0.0;
     if (access("/opt/g16/g16", X_OK) != 0) return -1;
     char fbuf[8192];
@@ -1132,10 +1472,13 @@ static int run_g16_case(const BenchCase *c, int nthreads, double *g16_e, double 
     if (!fp) return -1;
     const char *wk = "";
     if (c->work == WK_FORCE) wk = "Force";
+    else if (c->work == WK_OPT) wk = "Opt";
     else if (c->work == WK_TD_TDA) wk = "TD=(NStates=5) TDA";
     else if (c->work == WK_TD_RPA) wk = "TD=(NStates=5)";
-    fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s Int=(FineGrid,Acc2E=12)\n\n%s\n\n%d %d\n%s\n",
-            nthreads, g16_method(c->func), g16_basis(c->basis), wk, c->name, c->charge, c->mult, p);
+    const char *route = getenv("GDFT_G16_ROUTE") ? getenv("GDFT_G16_ROUTE") : "Int=(FineGrid,Acc2E=12)";
+    const char *program = getenv("GDFT_G16_CMD") ? getenv("GDFT_G16_CMD") : "/opt/g16/g16";
+    fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
+            nthreads, g16_method(c->func), g16_basis(c->basis), wk, route, c->name, c->charge, c->mult, p);
     fclose(fp);
 
     double t0 = now_sec();
@@ -1145,8 +1488,8 @@ static int run_g16_case(const BenchCase *c, int nthreads, double *g16_e, double 
         snprintf(cmd, sizeof(cmd),
                  "env -i PATH=/usr/bin:/bin HOME=\"$HOME\" g16root=/opt "
                  "/bin/bash -c 'export GAUSS_SCRDIR=/tmp/gdft_g16_scr_$$; mkdir -p \"$GAUSS_SCRDIR\"; "
-                 "source /opt/g16/bsd/g16.profile && /opt/g16/g16 %s %s; rm -rf \"$GAUSS_SCRDIR\"'",
-                 gjf, logf);
+                 "source /opt/g16/bsd/g16.profile && %s %s %s; rm -rf \"$GAUSS_SCRDIR\"'",
+                 program, gjf, logf);
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
@@ -1159,6 +1502,23 @@ static int run_g16_case(const BenchCase *c, int nthreads, double *g16_e, double 
     char line[512];
     int found = 0;
     while (fgets(line, sizeof(line), lp)) {
+        if (opt && strstr(line, "Step number")) opt->steps++;
+        if (opt && strstr(line, "Stationary point found")) opt->converged = 1;
+        if (opt && (strstr(line, "Input orientation:") || strstr(line, "Standard orientation:"))) {
+            for (int k = 0; k < 4; k++)
+                if (!fgets(line, sizeof(line), lp)) break;
+            int natm = 0, center, number, type;
+            double x, y, w;
+            while (natm < BENCH_MAX_ATOMS && fgets(line, sizeof(line), lp) &&
+                   sscanf(line, "%d %d %d %lf %lf %lf", &center, &number, &type, &x, &y, &w) == 6) {
+                opt->coords_ang[3 * natm] = x;
+                opt->coords_ang[3 * natm + 1] = y;
+                opt->coords_ang[3 * natm + 2] = w;
+                natm++;
+            }
+            opt->natm = natm;
+            continue;
+        }
         char *sd = strstr(line, "SCF Done:");
         if (sd) {
             char *eq = strchr(sd, '=');
@@ -1170,7 +1530,8 @@ static int run_g16_case(const BenchCase *c, int nthreads, double *g16_e, double 
 }
 
 int main(int argc, char **argv) {
-    int run_all = 0, use_g16 = 0, parallel = 0;
+    int run_all = 0, use_g16 = 0;
+    unsigned swept = 0;
     const char *only_case = NULL;
     int nthreads = 4;
 #ifdef _OPENMP
@@ -1181,7 +1542,8 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--all") == 0) run_all = 1;
         else if (strcmp(argv[i], "--quick") == 0) run_all = 0;
         else if (strcmp(argv[i], "--g16") == 0) use_g16 = 1;
-        else if (strcmp(argv[i], "--parallel") == 0) parallel = 1;
+        else if (strcmp(argv[i], "--feat") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &feats)) return 2; }
+        else if (strcmp(argv[i], "--matrix") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &swept)) return 2; }
         else if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) only_case = argv[++i];
         else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) nthreads = atoi(argv[++i]);
     }
@@ -1190,6 +1552,9 @@ int main(int argc, char **argv) {
         use_g16 = 0;
     }
 
+#ifdef _OPENMP
+    omp_set_num_threads(nthreads);
+#endif
     int sel[NCASES], nsel = 0;
     for (int i = 0; i < NCASES; i++) {
         if (only_case) {
@@ -1204,59 +1569,39 @@ int main(int argc, char **argv) {
     printf("-----------------------+----------------+----------------+-----------+----------+----------+---------+------\n");
     fflush(stdout);
 
-    if (parallel && nsel > 1) {
-        int pipes[NCASES][2];
-        pid_t pids[NCASES];
-        for (int k = 0; k < nsel; k++) {
-            if (pipe(pipes[k]) != 0) { perror("pipe"); return 1; }
-            pids[k] = fork();
-            if (pids[k] == 0) {
-                close(pipes[k][0]);
-                CaseResult r;
-                run_case(&CASES[sel[k]], 1, &r);
-                ssize_t nw = write(pipes[k][1], &r, sizeof(r));
-                (void)nw;
-                close(pipes[k][1]);
-                _exit(0);
-            }
-            close(pipes[k][1]);
+    /* every subset of the swept features on top of the fixed ones */
+    const unsigned fixed = feats;
+    unsigned sub = 0;
+    do {
+        feats = fixed | sub;
+        if (fixed | swept) {
+            printf("-- features:");
+            for (int f = 0; f < NFEAT; f++)
+                if (feats & FEATS[f].bit) printf(" %s", FEATS[f].name);
+            printf(feats ? "\n" : " none\n");
         }
-        for (int k = 0; k < nsel; k++) {
-            CaseResult r;
-            ssize_t nr = read(pipes[k][0], &r, sizeof(r));
-            (void)nr;
-            close(pipes[k][0]);
-            waitpid(pids[k], NULL, 0);
-            const BenchCase *c = &CASES[sel[k]];
-            double ref_e = c->ref_energy, g_ms = 0.0;
-            if (use_g16) { double ge = 0.0; if (run_g16_case(c, nthreads, &ge, &g_ms) == 0) ref_e = ge; }
-            double de = fabs(r.energy - ref_e);
-            double sp = g_ms > 0.0 ? g_ms / r.elapsed_ms : 0.0;
-            printf("%-22s | %14.8f | %14.8f | %9.2e | %8.2f | %8.2f | %6.2fx | it=%d",
-                   c->name, r.energy, ref_e, de, r.elapsed_ms, g_ms, sp, r.iters);
-            if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
-            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
-            printf("\n");
-        }
-    } else {
         for (int k = 0; k < nsel; k++) {
             const BenchCase *c = &CASES[sel[k]];
             CaseResult r;
-            if (run_case(c, nthreads, &r) != 0) {
+            if (run_job(c, nthreads, &r) != 0) {
                 printf("%-22s | FAILED\n", c->name);
                 continue;
             }
             double ref_e = c->ref_energy, g_ms = 0.0;
-            if (use_g16) { double ge = 0.0; if (run_g16_case(c, nthreads, &ge, &g_ms) == 0) ref_e = ge; }
-            double de = fabs(r.energy - ref_e);
-            double sp = g_ms > 0.0 ? g_ms / r.elapsed_ms : 0.0;
-            printf("%-22s | %14.8f | %14.8f | %9.2e | %8.2f | %8.2f | %6.2fx | it=%d",
-                   c->name, r.energy, ref_e, de, r.elapsed_ms, g_ms, sp, r.iters);
+            G16Opt go = {0};
+            if (use_g16) {
+                double ge = 0.0;
+                if (run_g16_case(c, nthreads, &ge, &g_ms, &go) == 0) ref_e = ge;
+            }
+            printf("%-22s | %14.8f | %14.8f | %9.2e | %8.2f | %8.2f | %6.2fx | it=%d", c->name, r.energy, ref_e,
+                   fabs(r.energy - ref_e), r.elapsed_ms, g_ms, g_ms > 0.0 ? g_ms / r.elapsed_ms : 0.0, r.iters);
             if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
+            if (c->work == WK_OPT) print_opt(&r, &go);
             if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
             printf("\n");
             fflush(stdout);
         }
-    }
+        sub = (sub - swept) & swept;
+    } while (sub);
     return 0;
 }
