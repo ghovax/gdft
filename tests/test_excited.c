@@ -23,7 +23,67 @@ static void transition_moms_match(void) {
     ASSERT_EQ(gdft_exg_tmom(&blas, 2, 0, 1, 2, 1, occ, virt, ints, 0, amps, 2.0f, out), 1);
 }
 
+/* Unit orbitals and three fitting functions: the weights are homogeneous in the integrals, so their contraction with
+ * the three-center tensor t and with the metric V both equal the exchange energy written with four-index integrals,
+ * whose like-amplitude terms are (ij|ab) and not (ia|jb) */
+static void exchange_weights_contract(void) {
+    enum { N = 4, O = 2, V = 2, NX = 3 };
+    const gdft_blas bl = test_blas();
+    const float root[NX * NX] = {1.0f, 0.0f, 0.0f, 0.3f, 0.8f, 0.0f, -0.2f, 0.1f, 0.6f};
+    float t[NX][N][N], facs[NX][N][N] = {{{0}}}, occ[N * O] = {0}, virt[N * V] = {0};
+    for (int p = 0; p < NX; p++)
+        for (int i = 0; i < N; i++)
+            for (int j = 0; j < N; j++)
+                t[p][i][j] = sinf((float)(7 * p + 3 * (i < j ? i : j) + (i < j ? j : i) * (i < j ? j : i)) + 0.4f);
+    for (int q = 0; q < NX; q++)
+        for (int p = 0; p < NX; p++)
+            for (int e = 0; e < N * N; e++) (&facs[q][0][0])[e] += root[p * NX + q] * (&t[p][0][0])[e];
+    for (int i = 0; i < O; i++) occ[i * O + i] = 1.0f;
+    for (int a = 0; a < V; a++) virt[(O + a) * V + a] = 1.0f;
+    /* V = (R R^T)^-1 by Gauss-Jordan */
+    double work[NX][2 * NX] = {{0}};
+    for (int p = 0; p < NX; p++) {
+        for (int q = 0; q < NX; q++)
+            for (int k = 0; k < NX; k++) work[p][q] += (double)root[p * NX + k] * root[q * NX + k];
+        work[p][NX + p] = 1.0;
+    }
+    for (int c = 0; c < NX; c++)
+        for (int r = 0; r < NX; r++) {
+            const double scl = r == c ? 1.0 / work[c][c] : work[r][c] / work[c][c];
+            for (int k = 2 * NX - 1; k >= 0; k--) work[r][k] = r == c ? work[r][k] * scl : work[r][k] - scl * work[c][k];
+        }
+    const float x[O * V] = {0.7f, -0.2f, 0.4f, 0.5f}, y[O * V] = {0.1f, 0.3f, -0.4f, 0.2f}, zero[N * N] = {0};
+    const float frac = 0.25f;
+    for (int paired = 0; paired < 2; paired++) {
+        double expect = 0.0;
+        for (int i = 0; i < O; i++)
+            for (int j = 0; j < O; j++)
+                for (int a = 0; a < V; a++)
+                    for (int b = 0; b < V; b++) {
+                        double like = 0.0, cross = 0.0;
+                        for (int q = 0; q < NX; q++) {
+                            like += (double)facs[q][i][j] * facs[q][O + a][O + b];
+                            cross += (double)facs[q][O + a][j] * facs[q][i][O + b];
+                        }
+                        expect += like * x[i * V + a] * x[j * V + b];
+                        if (paired)
+                            expect += like * y[i * V + a] * y[j * V + b] + 2.0 * cross * x[i * V + a] * y[j * V + b];
+                    }
+        expect *= -2.0 * frac;
+        float three[NX * N * N] = {0}, metric[NX * NX] = {0};
+        ASSERT_EQ(gdft_exg_dfk(&bl, NX, NX, N, O, V, 1, frac, &facs[0][0][0], root, occ, virt, zero, x, y, paired,
+                               three, metric), 0);
+        double on_three = 0.0, on_metric = 0.0;
+        for (int e = 0; e < NX * N * N; e++) on_three += (double)three[e] * (&t[0][0][0])[e];
+        for (int p = 0; p < NX; p++)
+            for (int q = 0; q < NX; q++) on_metric += (double)metric[p * NX + q] * work[p][NX + q];
+        ASSERT_NEAR(on_three, expect, 1e-5 * (1.0 + fabs(expect)));
+        ASSERT_NEAR(on_metric, expect, 1e-5 * (1.0 + fabs(expect)));
+    }
+}
+
 int main(void) {
+    exchange_weights_contract();
     transition_moms_match();
     gdft_blas bl = test_blas();
     /* Davidson orthonormalization */
