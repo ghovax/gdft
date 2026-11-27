@@ -379,20 +379,35 @@ typedef struct {
 static inline __attribute__((always_inline)) void exchange_slice(
     const int ni, const double *restrict v, int64_t n, const double *d, const double *dt, double *a, int64_t i0,
     int64_t j, int64_t k, int64_t l, double wt, double dbra, double dket) {
-    const double to_k = wt * d[j * n + l], to_l = wt * dket * d[j * n + k];
-    double *row_k = a + k * n + i0;
-    double *row_l = a + l * n + i0;
-    const double *restrict from_l = dt + l * n + i0, *restrict from_k = dt + k * n + i0;
-    double sum_k = 0.0, sum_l = 0.0;
+    const double to_k = wt * d[j * n + l];
+    double *restrict row_k = a + k * n + i0;
+    const double *restrict from_l = dt + l * n + i0;
+    /* dket is the shell-level ket degeneracy: k != l inside one shell pair must not count both halves. */
+    if (dket != 0) {
+        const double to_l = wt * dket * d[j * n + k];
+        double *restrict row_l = a + l * n + i0;
+        const double *restrict from_k = dt + k * n + i0;
+        double sum_k = 0.0, sum_l = 0.0;
 #pragma omp simd reduction(+ : sum_k, sum_l)
-    for (int p = 0; p < ni; p++) {
-        row_k[p] += to_k * v[p];
-        row_l[p] += to_l * v[p];
-        sum_k += v[p] * from_l[p];
-        sum_l += v[p] * from_k[p];
+        for (int p = 0; p < ni; p++) {
+            const double vp = v[p];
+            row_k[p] += to_k * vp;
+            row_l[p] += to_l * vp;
+            sum_k += vp * from_l[p];
+            sum_l += vp * from_k[p];
+        }
+        a[k * n + j] += wt * dbra * sum_k;
+        a[l * n + j] += wt * dbra * dket * sum_l;
+    } else {
+        double sum_k = 0.0;
+#pragma omp simd reduction(+ : sum_k)
+        for (int p = 0; p < ni; p++) {
+            const double vp = v[p];
+            row_k[p] += to_k * vp;
+            sum_k += vp * from_l[p];
+        }
+        a[k * n + j] += wt * dbra * sum_k;
     }
-    a[k * n + j] += wt * dbra * sum_k;
-    a[l * n + j] += wt * dbra * dket * sum_l;
 }
 
 typedef struct {
@@ -405,6 +420,104 @@ static inline __attribute__((always_inline)) void contract(const int ni, const d
                                                            const Densities *data, const Quartet *t, double *restrict acc) {
     const int64_t n = data->n, nn = n * n;
     double *const coul = acc, *const ex = acc + data->nj * nn, *const mir = ex + data->nk * nn;
+    /* Scalar fast path for (s s | s s) quartets. */
+    if (ni == 1 && t->nj == 1 && t->nk == 1 && t->nl == 1 && data->nj == 1 && !data->general) {
+        const double v = blk[0];
+        const int64_t i = t->i0, j = t->j0, k = t->k0, l = t->l0;
+        const double *dj = data->dj;
+        coul[j * n + i] += t->bra_fac * dj[k * n + l] * v;
+        coul[l * n + k] += t->other * t->ket_fac * dj[j * n + i] * v;
+        if (data->nk == 1) {
+            const double *dk = data->dk;
+            const double wv = t->k_wt * v;
+            ex[k * n + i] += wv * dk[j * n + l];
+            ex[k * n + j] += t->dbra * wv * dk[l * n + i];
+            if (k != l) {
+                ex[l * n + i] += wv * dk[j * n + k];
+                ex[l * n + j] += t->dbra * wv * dk[k * n + i];
+            }
+        }
+        return;
+    }
+    /* Fast path: pure-DFT single Coulomb density (nj == 1, nk == 0). */
+    if (data->nj == 1 && data->nk == 0) {
+        const double *dens = data->dj;
+        for (int64_t d = 0; d < t->nl; d++)
+            for (int64_t c = 0; c < t->nk; c++) {
+                const int64_t k = t->k0 + c, l = t->l0 + d;
+                const double scl = t->bra_fac * dens[k * n + l];
+                double l_acc = 0.0;
+                for (int64_t b = 0; b < t->nj; b++) {
+                    const double *restrict v = blk + ((d * t->nk + c) * t->nj + b) * ni;
+                    const int64_t j = t->j0 + b;
+                    double *restrict row = coul + j * n + t->i0;
+                    const double *restrict from = dens + j * n + t->i0;
+                    double sum = 0.0;
+#pragma omp simd reduction(+ : sum)
+                    for (int p = 0; p < ni; p++) {
+                        const double vp = v[p];
+                        row[p] += scl * vp;
+                        sum += vp * from[p];
+                    }
+                    l_acc += sum;
+                }
+                coul[l * n + k] += t->other * t->ket_fac * l_acc;
+            }
+        return;
+    }
+    /* Fast path: closed-shell hybrid RKS/RHF (nj == 1, nk == 1, !general) — fuse J and K in one pass over v[p]. */
+    if (data->nj == 1 && data->nk == 1 && !data->general) {
+        const double *dj = data->dj, *dk = data->dk;
+        const double k_wt = t->k_wt, dbra = t->dbra;
+        for (int64_t d = 0; d < t->nl; d++)
+            for (int64_t c = 0; c < t->nk; c++) {
+                const int64_t k = t->k0 + c, l = t->l0 + d;
+                const double j_scl = t->bra_fac * dj[k * n + l];
+                const double *restrict from_l = dk + l * n + t->i0;
+                const double *restrict from_k = dk + k * n + t->i0;
+                double *restrict row_k = ex + k * n + t->i0;
+                double *restrict row_l = ex + l * n + t->i0;
+                double j_kl = 0.0;
+                for (int64_t b = 0; b < t->nj; b++) {
+                    const double *restrict v = blk + ((d * t->nk + c) * t->nj + b) * ni;
+                    const int64_t j = t->j0 + b;
+                    double *restrict j_row = coul + j * n + t->i0;
+                    const double *restrict j_from = dj + j * n + t->i0;
+                    const double to_k = k_wt * dk[j * n + l];
+                    if (t->dket != 0) {
+                        const double to_l = k_wt * dk[j * n + k];
+                        double j_sum = 0.0, sum_k = 0.0, sum_l = 0.0;
+#pragma omp simd reduction(+ : j_sum, sum_k, sum_l)
+                        for (int p = 0; p < ni; p++) {
+                            const double vp = v[p];
+                            j_row[p] += j_scl * vp;
+                            j_sum += vp * j_from[p];
+                            row_k[p] += to_k * vp;
+                            row_l[p] += to_l * vp;
+                            sum_k += vp * from_l[p];
+                            sum_l += vp * from_k[p];
+                        }
+                        j_kl += j_sum;
+                        ex[k * n + j] += k_wt * dbra * sum_k;
+                        ex[l * n + j] += k_wt * dbra * sum_l;
+                    } else {
+                        double j_sum = 0.0, sum_k = 0.0;
+#pragma omp simd reduction(+ : j_sum, sum_k)
+                        for (int p = 0; p < ni; p++) {
+                            const double vp = v[p];
+                            j_row[p] += j_scl * vp;
+                            j_sum += vp * j_from[p];
+                            row_k[p] += to_k * vp;
+                            sum_k += vp * from_l[p];
+                        }
+                        j_kl += j_sum;
+                        ex[k * n + j] += k_wt * dbra * sum_k;
+                    }
+                }
+                coul[l * n + k] += t->other * t->ket_fac * j_kl;
+            }
+        return;
+    }
     for (int64_t d = 0; d < t->nl; d++)
         for (int64_t c = 0; c < t->nk; c++)
             for (int64_t b = 0; b < t->nj; b++) {
@@ -1701,74 +1814,166 @@ void gdft_shell_maxima(const double *dm, const int64_t *offs, int64_t cnt, int64
             }
 }
 
-/* Two-electron ERI nuclear gradient contribution using libcint int2e_ip1_sph.
- * grad (natm, 3) is accumulated with -2 * sum (d/dR_i) [1/2 D_ij D_kl (ij|kl) - 1/4 hyb_x D_ik D_jl (ij|kl)]. */
+/* Evaluate one int2e_ip1_sph shell quartet (s0, s1 | s2, s3) contracted against the 8-fold symmetric
+ * two-particle density matrix scaled by `fac`, accumulating into grad[a_s0] and subtracting from grad[skip_atom]. */
+static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, int64_t s2, int64_t s3,
+                               double fac, double hyb_x, int64_t n, const int64_t *offs, const double *dens,
+                               double *blk, double *work, TABLES, double *mine, int64_t atom, int64_t skip_atom) {
+    int shells[4] = {(int)s0, (int)s1, (int)s2, (int)s3};
+    if (!INTEGRAL(fn, blk, shells, env, opt, work)) return;
+    const int64_t i0 = offs[s0], ni = offs[s0 + 1] - i0;
+    const int64_t j0 = offs[s1], nj = offs[s1 + 1] - j0;
+    const int64_t k0 = offs[s2], nk = offs[s2 + 1] - k0;
+    const int64_t l0 = offs[s3], nl = offs[s3 + 1] - l0;
+    const int64_t sz = ni * nj * nk * nl;
+    const double *v0_base = blk, *v1_base = blk + sz, *v2_base = blk + 2 * sz;
+    const double c_half = 0.5 * fac;
+    const double x_oct = -0.125 * fac * hyb_x;
+    double t0 = 0.0, t1 = 0.0, t2 = 0.0;
+    for (int64_t d = 0; d < nl; d++) {
+        const int64_t ld = l0 + d;
+        const double *restrict d_ld = dens + ld * n + i0;
+        for (int64_t c = 0; c < nk; c++) {
+            const int64_t kc = k0 + c;
+            const double *restrict d_kc = dens + kc * n + i0;
+            const double c_scl = c_half * dens[kc * n + ld];
+            for (int64_t b = 0; b < nj; b++) {
+                const int64_t jb = j0 + b;
+                const double *restrict d_jb = dens + jb * n + i0;
+                const int64_t base = ((d * nk + c) * nj + b) * ni;
+                const double *restrict v0 = v0_base + base;
+                const double *restrict v1 = v1_base + base;
+                const double *restrict v2 = v2_base + base;
+                if (hyb_x == 0.0) {
+#pragma omp simd reduction(+ : t0, t1, t2)
+                    for (int64_t a = 0; a < ni; a++) {
+                        const double wt = c_scl * d_jb[a];
+                        t0 += v0[a] * wt;
+                        t1 += v1[a] * wt;
+                        t2 += v2[a] * wt;
+                    }
+                } else {
+                    const double x1 = x_oct * dens[jb * n + ld];
+                    const double x2 = x_oct * dens[jb * n + kc];
+#pragma omp simd reduction(+ : t0, t1, t2)
+                    for (int64_t a = 0; a < ni; a++) {
+                        const double wt = c_scl * d_jb[a] + x1 * d_kc[a] + x2 * d_ld[a];
+                        t0 += v0[a] * wt;
+                        t1 += v1[a] * wt;
+                        t2 += v2[a] * wt;
+                    }
+                }
+            }
+        }
+    }
+    mine[3 * atom + 0] -= t0;
+    mine[3 * atom + 1] -= t1;
+    mine[3 * atom + 2] -= t2;
+    mine[3 * skip_atom + 0] += t0;
+    mine[3 * skip_atom + 1] += t1;
+    mine[3 * skip_atom + 2] += t2;
+}
+
+/* Two-electron ERI nuclear gradient contribution using 8-fold shell quartet symmetry and translational invariance.
+ * grad (natm, 3) is accumulated with -d/dR [1/2 D_ij D_kl (ij|kl) - 1/4 hyb_x D_ik D_jl (ij|kl)]. */
 void gdft_2e_grad(int64_t fn, int64_t opt, int64_t wsize, const double *dens, double hyb_x, int64_t n,
                   const int64_t *offs, const int64_t *sh_atm, const double *schwarz, int64_t nshell, double tol,
                   TABLES, double *grad, int64_t nthreads) {
     const int64_t max = max_shell(offs, nbas);
-    double *dsh = scr(0, nshell * nshell);
-    sym_maxima(dens, 1, n, offs, nshell, dsh);
+    const gdft_mark mark = gdft_arena_mark();
+    double *dsh = gdft_take((size_t)(nshell * nshell) * sizeof(double));
+    const double dmax = sym_maxima(dens, 1, n, offs, nshell, dsh);
+    const double max_w = (4.0 + 2.0 * fabs(hyb_x)) * dmax * dmax;
+    int64_t npairs = 0;
+    BraKet *pairs = gdft_take((size_t)(nshell * (nshell + 1) / 2 + 1) * sizeof(BraKet));
+    double max_q = 0.0;
+    for (int64_t i = 0; i < nshell; i++)
+        for (int64_t j = 0; j <= i; j++)
+            if (schwarz[i * nshell + j] > max_q) max_q = schwarz[i * nshell + j];
+    for (int64_t i = 0; i < nshell; i++)
+        for (int64_t j = 0; j <= i; j++) {
+            const double q = schwarz[i * nshell + j];
+            if (q * max_q < 1e-10 || q * max_q * max_w < tol) continue;
+            pairs[npairs++] = (BraKet){q, (int32_t)i, (int32_t)j};
+        }
+    qsort(pairs, (size_t)npairs, sizeof(BraKet), by_braket_bound);
     double *parts = scr_zeroed(1, nthreads * natm * 3);
 #pragma omp parallel num_threads(nthreads)
     {
         double *mine = parts + THREAD_ID() * natm * 3;
         double *blk = scr(2, 3 * max * max * max * max), *work = scr(3, wsize);
-#pragma omp for schedule(dynamic, 1) collapse(2)
-        for (int64_t i = 0; i < nshell; i++)
-            for (int64_t j = 0; j < nshell; j++) {
-                const double bij = schwarz[i * nshell + j];
-                if (bij < 1e-11) continue;
-                const int64_t atom = sh_atm[i];
-                const int64_t i0 = offs[i], ni = offs[i + 1] - i0;
-                const int64_t j0 = offs[j], nj = offs[j + 1] - j0;
-                const double dij = dsh[i * nshell + j];
-                for (int64_t k = 0; k < nshell; k++) {
-                    const int64_t k0 = offs[k], nk = offs[k + 1] - k0;
-                    const double dik = dsh[i * nshell + k], djk = dsh[j * nshell + k];
-                    for (int64_t l = 0; l <= k; l++) {
-                        const double q = bij * schwarz[k * nshell + l];
-                        if (q < 1e-10) continue;
-                        double peak = dij > dsh[k * nshell + l] ? dij : dsh[k * nshell + l];
-                        if (hyb_x != 0.0) {
-                            if (dik > peak) peak = dik;
-                            if (djk > peak) peak = djk;
-                            if (dsh[i * nshell + l] > peak) peak = dsh[i * nshell + l];
-                            if (dsh[j * nshell + l] > peak) peak = dsh[j * nshell + l];
-                        }
-                        if (q * peak < tol) continue;
-                        const int64_t l0 = offs[l], nl = offs[l + 1] - l0;
-                        int shells[4] = {(int)i, (int)j, (int)k, (int)l};
-                        if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
-                        const double mir = (k != l) ? 2.0 : 1.0;
-                        const int64_t sz = ni * nj * nk * nl;
-                        for (int ax = 0; ax < 3; ax++) {
-                            double tot = 0.0;
-                            const double *v = blk + ax * sz;
-                            for (int64_t d = 0; d < nl; d++)
-                                for (int64_t c = 0; c < nk; c++)
-                                    for (int64_t b = 0; b < nj; b++)
-                                        for (int64_t a = 0; a < ni; a++) {
-                                            const double val = v[((d * nk + c) * nj + b) * ni + a];
-                                            double wt = mir * dens[(i0 + a) * n + (j0 + b)] *
-                                                        dens[(k0 + c) * n + (l0 + d)];
-                                            if (hyb_x != 0.0) {
-                                                double xwt = dens[(i0 + a) * n + (k0 + c)] *
-                                                             dens[(j0 + b) * n + (l0 + d)];
-                                                if (k != l)
-                                                    xwt += dens[(i0 + a) * n + (l0 + d)] *
-                                                           dens[(j0 + b) * n + (k0 + c)];
-                                                wt -= 0.5 * hyb_x * xwt;
-                                            }
-                                            tot += val * wt;
-                                        }
-                            mine[3 * atom + ax] -= 2.0 * tot;
-                        }
-                    }
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t first = npairs - 1; first >= 0; first--) {
+            const int64_t i = pairs[first].i, j = pairs[first].j;
+            const double bij = pairs[first].q;
+            const double dij = dsh[i * nshell + j];
+            const int64_t a0 = sh_atm[i], a1 = sh_atm[j];
+            const double m_bra = (i == j) ? 1.0 : 2.0;
+            for (int64_t second = 0; second <= first; second++) {
+                const double q = bij * pairs[second].q;
+                if (q < 1e-10 || q * max_w < tol) break;
+                const int64_t k = pairs[second].i, l = pairs[second].j;
+                const int64_t a2 = sh_atm[k], a3 = sh_atm[l];
+                /* 1-center quartet: gradient is identically zero by translational invariance. */
+                if (a0 == a1 && a0 == a2 && a0 == a3) continue;
+                const double m_ket = (k == l) ? 1.0 : 2.0;
+                const double m_bk = (first == second) ? 1.0 : 2.0;
+                const double mult = m_bra * m_ket * m_bk;
+                double wbound = 0.5 * mult * dij * dsh[k * nshell + l];
+                if (hyb_x != 0.0) {
+                    wbound += 0.125 * mult * fabs(hyb_x) *
+                              (dsh[i * nshell + k] * dsh[j * nshell + l] +
+                               dsh[i * nshell + l] * dsh[j * nshell + k]);
+                }
+                if (q * wbound < tol) continue;
+                /* Choose skip_atom as the most frequent atom in {a0, a1, a2, a3} to minimize int2e_ip1 calls. */
+                const int64_t atms[4] = {a0, a1, a2, a3};
+                int64_t skip_atom = a3;
+                int best_cnt = 0;
+                for (int s = 0; s < 4; s++) {
+                    int cnt = 0;
+                    for (int t = 0; t < 4; t++) cnt += (atms[t] == atms[s]);
+                    if (cnt > best_cnt) { best_cnt = cnt; skip_atom = atms[s]; }
+                }
+                /* Special case: bra == ket (i == k && j == l, i != j) -> a0 == a2, a1 == a3, skip_atom == a0.
+                 * Slots 1 and 3 are identical (j, i | i, j), so evaluate once with 2 * mult. */
+                if (first == second) {
+                    if (a1 != skip_atom)
+                        grad2e_eval(fn, opt, j, i, k, l, 2.0 * mult, hyb_x, n, offs, dens, blk, work,
+                                    atm, natm, bas, nbas, env, mine, a1, skip_atom);
+                    continue;
+                }
+                /* Bra slots (0 and 1): if i == j, slot 0 == slot 1 -> one call with 2 * mult. */
+                if (i == j) {
+                    if (a0 != skip_atom)
+                        grad2e_eval(fn, opt, i, j, k, l, 2.0 * mult, hyb_x, n, offs, dens, blk, work,
+                                    atm, natm, bas, nbas, env, mine, a0, skip_atom);
+                } else {
+                    if (a0 != skip_atom)
+                        grad2e_eval(fn, opt, i, j, k, l, mult, hyb_x, n, offs, dens, blk, work,
+                                    atm, natm, bas, nbas, env, mine, a0, skip_atom);
+                    if (a1 != skip_atom)
+                        grad2e_eval(fn, opt, j, i, k, l, mult, hyb_x, n, offs, dens, blk, work,
+                                    atm, natm, bas, nbas, env, mine, a1, skip_atom);
+                }
+                /* Ket slots (2 and 3): if k == l, slot 2 == slot 3 -> one call with 2 * mult. */
+                if (k == l) {
+                    if (a2 != skip_atom)
+                        grad2e_eval(fn, opt, k, l, i, j, 2.0 * mult, hyb_x, n, offs, dens, blk, work,
+                                    atm, natm, bas, nbas, env, mine, a2, skip_atom);
+                } else {
+                    if (a2 != skip_atom)
+                        grad2e_eval(fn, opt, k, l, i, j, mult, hyb_x, n, offs, dens, blk, work,
+                                    atm, natm, bas, nbas, env, mine, a2, skip_atom);
+                    if (a3 != skip_atom)
+                        grad2e_eval(fn, opt, l, k, i, j, mult, hyb_x, n, offs, dens, blk, work,
+                                    atm, natm, bas, nbas, env, mine, a3, skip_atom);
                 }
             }
+    }
     }
     for (int64_t thr = 0; thr < nthreads; thr++)
         for (int64_t t = 0; t < natm * 3; t++)
             grad[t] += parts[thr * natm * 3 + t];
+    gdft_arena_free(mark);
 }

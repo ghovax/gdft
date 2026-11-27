@@ -227,10 +227,19 @@ void block_density(const Blas *blas, const Evaluator *e, Density *s, const float
     for (int64_t i = 0; i < na; i++) {
         const float *restrict xr = s->x + i * np;
         const float *restrict value = phi + i * np;
-        SIMD for (int64_t p = 0; p < np; p++) v->rho[p] += value[p] * xr[p];
-        for (int a = 0; a < ncomp - 1; a++) {
-            const float *restrict g = phi + ((a + 1) * na + i) * np;
-            SIMD for (int64_t p = 0; p < np; p++) v->grad[a][p] += 2.0f * g[p] * xr[p];
+        if (level) {
+            const float *restrict gx = phi + (na + i) * np;
+            const float *restrict gy = gx + na * np;
+            const float *restrict gz = gy + na * np;
+            SIMD for (int64_t p = 0; p < np; p++) {
+                const float xrp = xr[p], two_xrp = 2.0f * xrp;
+                v->rho[p] += value[p] * xrp;
+                v->grad[0][p] += gx[p] * two_xrp;
+                v->grad[1][p] += gy[p] * two_xrp;
+                v->grad[2][p] += gz[p] * two_xrp;
+            }
+        } else {
+            SIMD for (int64_t p = 0; p < np; p++) v->rho[p] += value[p] * xr[p];
         }
     }
     if (level != MGGA) return;
@@ -478,9 +487,7 @@ static void eval_functional(const Functionals *xc, const Constants *k, int64_t n
     memset(vr, 0, sizeof(float) * (size_t)(np * nspin));
     memset(vs, 0, sizeof(float) * (size_t)(np * nsigma));
     memset(vt, 0, sizeof(float) * (size_t)(np * nspin));
-    for (int64_t i = 0; i < np * nspin; i++) wide_rho[i] = rho[i];
-    for (int64_t i = 0; i < np * nsigma; i++) wide_sigma[i] = sigma ? sigma[i] : 0.0;
-    for (int64_t i = 0; tau && i < np * nspin; i++) wide_tau[i] = tau[i];
+    int widened = 0;
     for (int64_t c = 0; c < xc->cnt; c++) {
         const float w = xc->wt[c];
         switch (xc->kind[c]) {
@@ -489,6 +496,16 @@ static void eval_functional(const Functionals *xc, const Constants *k, int64_t n
         case XC_PBE_X: pbe_x(k, nspin, np, w, rho, sigma, exc, vr, vs); continue;
         case XC_PBE_C: pbe_c(k, nspin, np, w, rho, sigma, exc, vr, vs); continue;
         case XC_CUSTOM: ((custom_fn)xc->fn[c])(np, nspin, rho, sigma, tau, exc, vr, vs, vt); continue;
+        default:
+            if (!widened) {
+                for (int64_t i = 0; i < np * nspin; i++) wide_rho[i] = rho[i];
+                for (int64_t i = 0; i < np * nsigma; i++) wide_sigma[i] = sigma ? sigma[i] : 0.0;
+                for (int64_t i = 0; tau && i < np * nspin; i++) wide_tau[i] = tau[i];
+                widened = 1;
+            }
+            break;
+        }
+        switch (xc->kind[c]) {
         case XC_LDA: ((lda_fn)xc->fn[c])(xc->handle[c], (size_t)np, wide_rho, wide_e, wide_r); break;
         case XC_GGA:
             ((gga_fn)xc->fn[c])(xc->handle[c], (size_t)np, wide_rho, wide_sigma, wide_e, wide_r, wide_s);
@@ -904,14 +921,14 @@ Constants consts(void) {
 
 __attribute__((always_inline)) static inline void pw92_branch(float r, float amp, float alpha, float c1, float c2, float c3, float c4,
                                float *energy, float *deriv) {
-    const float h = sqrt(r), th = r * h, r2 = r * r;
+    const float h = sqrtf(r), th = r * h, r2 = r * r;
     const float poly = 2.0f * amp * (c1 * h + c2 * r + c3 * th + c4 * r2);
     const float dpoly = 2.0f * amp * (0.5f * c1 / h + c2 + 1.5f * c3 * h + 2.0f * c4 * r);
     /* The argument is a unit plus a small term, so the single-precision logarithm would lose the term's leading digits
      * to its absolute error; this one call site keeps the double helper on purpose. */
     const float logarithm = (float)gdft_log(1.0f + 1.0f / poly);
-    *energy = -2.0 * amp * (1.0 + alpha * r) * logarithm;
-    *deriv = -2.0 * amp * alpha * logarithm +
+    *energy = -2.0f * amp * (1.0f + alpha * r) * logarithm;
+    *deriv = -2.0f * amp * alpha * logarithm +
                   2.0f * amp * (1.0f + alpha * r) * dpoly / (poly * (poly + 1.0f));
 }
 
@@ -1122,7 +1139,7 @@ void pbe_c(const Constants *k, int64_t nspin, int64_t np, float weight, const fl
             const float rad = k->wigner / c;
             float local, dlocal;
             pw92_branch(rad, PW92_PARA, &local, &dlocal);
-            const float scr = sqrt(4.0f * k->fermi * c / PI);
+            const float scr = sqrtf(4.0f * k->fermi * c / PI);
             const float denom = 2.0f * scr * density, inverse = 1.0f / (denom * denom);
             const float t2 = sigma[p] > 0.0f ? reduced_grad(sigma[p] * inverse) : 0.0f;
             const Enhancement enh = pbe_correlation(k, k->beta_over_gamma * t2,
@@ -1150,7 +1167,7 @@ void pbe_c(const Constants *k, int64_t nspin, int64_t np, float weight, const fl
         const float cp = gdft_cbrt_f(1.0f + z), cm = gdft_cbrt_f(1.0f - z);
         const float phi = 0.5f * (cp * cp + cm * cm), dphi = KERN_THIRD * (1.0f / cp - 1.0f / cm);
         const float phi3 = phi * phi * phi;
-        const float scr = sqrt(4.0f * k->fermi * c / PI);
+        const float scr = sqrtf(4.0f * k->fermi * c / PI);
         const float denom = 2.0f * phi * scr * tot, inverse = 1.0f / (denom * denom);
         const float t2 = gradient > 0.0f ? reduced_grad(gradient * inverse) : 0.0f, gp = k->gamma * phi3;
         const Enhancement enh = pbe_correlation(k, k->beta_over_gamma * t2, pbe_expm1(-local / gp), gp);
@@ -1477,14 +1494,15 @@ static void vpot_blk(const Blas *blas, const Evaluator *e, const float *phi, int
     for (int64_t i = 0; i < na; i++) {
         float *restrict zr = z + i * np;
         const float *restrict v = phi + i * np;
-        SIMD for (int64_t p = 0; p < np; p++) zr[p] = 0.5f * w->v0[p] * v[p];
         if (level) {
-            const float *restrict g = phi + (na + i) * np;
-            SIMD for (int64_t p = 0; p < np; p++) {
-                float tot = zr[p];
-                for (int a = 0; a < 3; a++) tot += w->vg[a][p] * g[a * na * np + p];
-                zr[p] = tot;
-            }
+            const float *restrict gx = phi + (na + i) * np;
+            const float *restrict gy = gx + na * np;
+            const float *restrict gz = gy + na * np;
+            const float *restrict w0 = w->v0, *restrict wx = w->vg[0], *restrict wy = w->vg[1], *restrict wz = w->vg[2];
+            SIMD for (int64_t p = 0; p < np; p++)
+                zr[p] = 0.5f * w0[p] * v[p] + wx[p] * gx[p] + wy[p] * gy[p] + wz[p] * gz[p];
+        } else {
+            SIMD for (int64_t p = 0; p < np; p++) zr[p] = 0.5f * w->v0[p] * v[p];
         }
     }
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, phi, np, z, np, 0.0f, vsub, na);
@@ -2015,7 +2033,10 @@ void evaluate_block(const Basis *b, const float *xyz, int64_t np, int order, flo
                 const float alpha = b->exps[b->prim0[s] + i];
                 if (alpha * nearest > b->exp_cut) continue;
                 float e[CHUNK] __attribute__((aligned(64)));
-                SIMD for (int64_t p = 0; p < np; p++) e[p] = exp(-alpha * r2[p]);
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const float arg = -alpha * r2[p];
+                    e[p] = arg < -87.0f ? 0.0f : gdft_exp_f(arg);
+                }
                 for (int64_t c = 0; c < ncontraction; c++) {
                     float fac = b->coeffs[b->c0[s] + c * nprim + i];
                     for (int q = 0; q <= order; q++) {

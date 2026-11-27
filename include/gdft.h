@@ -4061,6 +4061,26 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
                 const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc);
 
 /**
+ * @brief Compute single-precision row-major symmetric rank-k update inside `libgdft`.
+ *
+ * Evaluates @f$ C \leftarrow \alpha\,\mathrm{op}(A)\,\mathrm{op}(A)^T + \beta C @f$ updating
+ * only the triangle selected by @p upper.
+ *
+ * @param[in] upper Nonzero to update the upper triangle of @p c; `0` for the lower triangle.
+ * @param[in] trans Transpose flag (`0` for @f$ A A^T @f$, nonzero for @f$ A^T A @f$).
+ * @param[in] n Dimension of the symmetric matrix @p c.
+ * @param[in] k Inner contraction dimension.
+ * @param[in] alpha Scalar multiplier on @f$ \mathrm{op}(A)\,\mathrm{op}(A)^T @f$.
+ * @param[in] a Input matrix `a` in row-major order.
+ * @param[in] lda Leading dimension (row stride) of @p a.
+ * @param[in] beta Scalar multiplier on existing entries of @p c.
+ * @param[in,out] c Output symmetric matrix `c` of shape `(n, n)` with row stride @p ldc.
+ * @param[in] ldc Leading dimension (row stride) of @p c.
+ */
+void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha,
+                const float *a, int64_t lda, float beta, float *c, int64_t ldc);
+
+/**
  * @brief Accumulate two-electron ERI nuclear gradient forces into @p grad.
  *
  * Computes the integral-derivative Coulomb and exact-exchange contribution
