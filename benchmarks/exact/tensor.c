@@ -25,9 +25,9 @@ typedef struct {
     double *bounds; /* shell maxima: coulomb first, second, exchange first, second */
 } wts_t;
 
-pair_t *sorted_pairs(const double *schwarz, int64_t nshell, int symmetric, int64_t *count);
+pair_t *sorted_pairs(const double *schwarz, int64_t nshell, int sym, int64_t *count);
 /* Transposes the first factors (the caller passes them untransposed) and computes the shell maxima. */
-void prep_wts(wts_t *w, const int64_t *offsets, int64_t nthreads);
+void prep_wts(wts_t *w, const int64_t *offs, int64_t nthreads);
 
 static inline double wt_bound(const wts_t *w, int64_t i, int64_t j, int64_t k, int64_t l, double mirror) {
     const int64_t ns = w->nshell, s = ns * ns, nc = w->ncj, ne = w->nck;
@@ -95,16 +95,16 @@ void prep_wts(wts_t *w, const int64_t *offs, int64_t nthreads) {
     w->k1 = trans(w->k1, w->nck, w->n, 3, nthreads);
     const int64_t s = w->nshell * w->nshell, nc = w->ncj, ne = w->nck;
     w->bounds = scr(1, 2 * (nc + ne) * s);
-    gdft_shell_maxima(w->j1, offs, nc, w->nshell, w->n, w->bounds, nthreads);
-    gdft_shell_maxima(w->j2, offs, nc, w->nshell, w->n, w->bounds + nc * s, nthreads);
-    gdft_shell_maxima(w->k1, offs, ne, w->nshell, w->n, w->bounds + 2 * nc * s, nthreads);
-    gdft_shell_maxima(w->k2, offs, ne, w->nshell, w->n, w->bounds + (2 * nc + ne) * s, nthreads);
+    gdft_sh_max(w->j1, offs, nc, w->nshell, w->n, w->bounds, nthreads);
+    gdft_sh_max(w->j2, offs, nc, w->nshell, w->n, w->bounds + nc * s, nthreads);
+    gdft_sh_max(w->k1, offs, ne, w->nshell, w->n, w->bounds + 2 * nc * s, nthreads);
+    gdft_sh_max(w->k2, offs, ne, w->nshell, w->n, w->bounds + (2 * nc + ne) * s, nthreads);
 }
 
 /* libcint workspace query and shell-block maxima. */
 
 /* output[item][row_shell][column_shell] = max |densities| over the block. */
-void gdft_shell_maxima(const double *dm, const int64_t *offs, int64_t cnt, int64_t nshell, int64_t n,
+void gdft_sh_max(const double *dens, const int64_t *offs, int64_t cnt, int64_t nshell, int64_t n,
                        double *out, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(dynamic, 4) collapse(2)
     for (int64_t item = 0; item < cnt; item++)
@@ -112,7 +112,7 @@ void gdft_shell_maxima(const double *dm, const int64_t *offs, int64_t cnt, int64
             for (int64_t j = 0; j < nshell; j++) {
                 double peak = 0.0;
                 for (int64_t a = offs[i]; a < offs[i + 1]; a++) {
-                    const double *restrict row = dm + (item * n + a) * n;
+                    const double *restrict row = dens + (item * n + a) * n;
 #pragma omp simd reduction(max : peak)
                     for (int64_t b = offs[j]; b < offs[j + 1]; b++) {
                         const double v = fabs(row[b]);
@@ -130,15 +130,15 @@ void gdft_eri_dfock(int64_t fn, int64_t opt, int64_t wsize, double *coul_out,
                                      const double *dens, const double *ex_dens, int64_t spins,
                                      const double *schwarz, int64_t nshell, double tol, int64_t n,
                                      int64_t atoms, TABLES, int64_t nthreads) {
-    const int64_t max = max_shell(offs, nbas), matrices = 3 * (1 + spins), wid = matrices * n * n;
+    const int64_t max = max_sh(offs, nbas), mats = 3 * (1 + spins), wid = mats * n * n;
     int64_t npairs;
     pair_t *pairs = sorted_pairs(schwarz, nshell, 1, &npairs);
     const gdft_mark mark = gdft_arena_mark();
     double *parts = gdft_take((size_t)(nthreads * wid) * sizeof(double));
     int64_t *at0 = gdft_take((size_t)(atoms + 1) * sizeof(int64_t)); /* shells are ordered by atom */
-    for (int64_t atom = 0, shell = 0; atom <= atoms; atom++) {
-        while (shell < nshell && bas[8 * shell] < atom) shell++;
-        at0[atom] = shell;
+    for (int64_t atom = 0, sh = 0; atom <= atoms; atom++) {
+        while (sh < nshell && bas[8 * sh] < atom) sh++;
+        at0[atom] = sh;
     }
     for (int64_t atom = 0; atom < atoms; atom++) {
         memset(parts, 0, (size_t)(nthreads * wid) * sizeof(double));
@@ -156,8 +156,8 @@ void gdft_eri_dfock(int64_t fn, int64_t opt, int64_t wsize, double *coul_out,
                         const int64_t k = pairs[p].k, l = pairs[p].l;
                         const int64_t k0 = offs[k], nk = offs[k + 1] - k0;
                         const int64_t l0 = offs[l], nl = offs[l + 1] - l0;
-                        int shells[4] = {(int)i, (int)j, (int)k, (int)l};
-                        if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
+                        int shs[4] = {(int)i, (int)j, (int)k, (int)l};
+                        if (!INTG(fn, blk, shs, env, opt, work)) continue;
                         const int dist = k != l;
                         const double mirror = dist ? 2.0 : 1.0;
                         const int64_t size = ni * nj * nk * nl;
@@ -209,7 +209,7 @@ void gdft_eri_dfock(int64_t fn, int64_t opt, int64_t wsize, double *coul_out,
                 }
         }
 #pragma omp parallel for num_threads(nthreads) schedule(static)
-        for (int64_t m = 0; m < matrices; m++) {
+        for (int64_t m = 0; m < mats; m++) {
             double *tgt = m < 3 ? coul_out + (atom * 3 + m) * n * n
                                    : ex_out + ((((m - 3) / 3) * atoms + atom) * 3 + (m - 3) % 3) * n * n;
             for (int64_t r = 0; r < n; r++)
@@ -230,7 +230,7 @@ void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                              int64_t ncj, const double *ck1, const double *ck2,
                              const double *ckwt, int64_t nck, const double *schwarz, int64_t nshell,
                              double tol, int64_t n, TABLES, int64_t nthreads) {
-    const int64_t max = max_shell(offs, nbas);
+    const int64_t max = max_sh(offs, nbas);
     gdft_mark mark = gdft_arena_mark();
     wts_t w = {cj1, cj2, cjwt, ck1, ck2, ckwt,
                  ncj, nck, n, nshell, NULL};
@@ -265,8 +265,8 @@ void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                     const double mirror = k != l ? 1.0 : 0.0;
                     if (bra * pairs[p].q * wt_bound(&w, i, j, k, l, mirror) < 0.1 * tol) continue;
                     const int64_t k0 = offs[k], nk = offs[k + 1] - k0, l0 = offs[l], nl = offs[l + 1] - l0;
-                    int shells[4] = {(int)i, (int)j, (int)k, (int)l};
-                    if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
+                    int shs[4] = {(int)i, (int)j, (int)k, (int)l};
+                    if (!INTG(fn, blk, shs, env, opt, work)) continue;
                     const int64_t size = ni * nj * nk * nl;
                     for (int64_t d = 0; d < nl; d++)
                         for (int64_t c = 0; c < nk; c++)
@@ -294,7 +294,7 @@ void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                             int64_t ncj, const double *ck1, const double *ck2,
                             const double *ckwt, int64_t nck, const double *schwarz, int64_t nshell,
                             double tol, int64_t n, int64_t atoms, double fwt, TABLES, int64_t nthreads) {
-    const int64_t max = max_shell(offs, nbas), wid = atoms * atoms * 9;
+    const int64_t max = max_sh(offs, nbas), wid = atoms * atoms * 9;
     gdft_mark mark = gdft_arena_mark();
     wts_t w = {cj1, cj2, cjwt, ck1, ck2, ckwt,
                  ncj, nck, n, nshell, NULL};
@@ -327,8 +327,8 @@ void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                     const int64_t k = pairs[p].k, l = pairs[p].l;
                     if (bra * pairs[p].q * wt_bound(&w, i, j, k, l, 1.0) < 0.1 * tol) continue;
                     const int64_t k0 = offs[k], nk = offs[k + 1] - k0, l0 = offs[l], nl = offs[l + 1] - l0;
-                    int shells[4] = {(int)i, (int)j, (int)k, (int)l};
-                    if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
+                    int shs[4] = {(int)i, (int)j, (int)k, (int)l};
+                    if (!INTG(fn, blk, shs, env, opt, work)) continue;
                     const double mirror = ket_sym && k != l ? 2.0 : 1.0;
                     const int64_t size = ni * nj * nk * nl;
                     const int64_t tgt = sh_atm[pos2 == 1 ? j : pos2 == 2 ? k : i];
@@ -360,7 +360,7 @@ void gdft_eri(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t
                              const int64_t *sh0, const int64_t *sh1, int64_t npairs,
                              const double *schwarz, int64_t nshell, double tol, int64_t n, TABLES,
                              int64_t nthreads) {
-    const int64_t max = max_shell(offs, nbas);
+    const int64_t max = max_sh(offs, nbas);
 #pragma omp parallel num_threads(nthreads)
     {
         double *blk = scr(2, max * max * max * max), *work = scr(3, wsize);
@@ -372,8 +372,8 @@ void gdft_eri(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t
                 const int64_t k = sh0[ket], l = sh1[ket];
                 if (schwarz[i * nshell + j] * schwarz[k * nshell + l] < tol) continue;
                 const int64_t k0 = offs[k], nk = offs[k + 1] - k0, l0 = offs[l], nl = offs[l + 1] - l0;
-                int shells[4] = {(int)i, (int)j, (int)k, (int)l};
-                if (!INTEGRAL(fn, blk, shells, env, opt, work)) continue;
+                int shs[4] = {(int)i, (int)j, (int)k, (int)l};
+                if (!INTG(fn, blk, shs, env, opt, work)) continue;
                 for (int64_t d = 0; d < nl; d++)
                     for (int64_t c = 0; c < nk; c++)
                         for (int64_t b = 0; b < nj; b++)

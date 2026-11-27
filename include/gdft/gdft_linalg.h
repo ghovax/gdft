@@ -5,6 +5,7 @@
 #pragma once
 #include "gdft_arena.h"
 #include "gdft_blas.h"
+#include "gdft_trc.h"
 
 /**
  * @brief Diagonalize a symmetric double-precision matrix in place.
@@ -19,6 +20,8 @@
  * @return 0 on success, or non-zero LAPACK info code on failure.
  */
 static inline int gdft_eigh(const gdft_blas *blas, int64_t n, double *a, double *w) {
+    GDFT_SPAN_FN("linalg");
+    GDFT_SPAN_N("n", n);
     const int64_t query = -1;
     int64_t info = 0, integer_size = 0;
     double size = 0.0;
@@ -45,6 +48,8 @@ static inline int gdft_eigh(const gdft_blas *blas, int64_t n, double *a, double 
  * @return 0 on success, or non-zero LAPACK info code on failure.
  */
 static inline int gdft_eigh_f32(const gdft_blas *blas, int64_t n, float *a, float *w) {
+    GDFT_SPAN_FN("linalg");
+    GDFT_SPAN_N("n", n);
     const int64_t query = -1;
     int64_t info = 0, integer_size = 0;
     float size = 0.0f;
@@ -69,7 +74,9 @@ static inline int gdft_eigh_f32(const gdft_blas *blas, int64_t n, float *a, floa
  * @param a    Symmetric positive-definite matrix (@p n, @p n), overwritten with @c L.
  * @return 0 on success, or non-zero LAPACK info code if not positive definite.
  */
-static inline int gdft_cholesky(const gdft_blas *blas, int64_t n, double *a) {
+static inline int gdft_chol(const gdft_blas *blas, int64_t n, double *a) {
+    GDFT_SPAN_FN("linalg");
+    GDFT_SPAN_N("n", n);
     int64_t info = 0;
     blas->dpotrf("U", &n, a, &n, &info, 1); /* column-major upper = row-major lower */
     for (int64_t i = 0; i < n; i++)
@@ -84,7 +91,9 @@ static inline int gdft_cholesky(const gdft_blas *blas, int64_t n, double *a) {
  * @param a    Lower-triangular matrix (@p n, @p n), overwritten with its inverse.
  * @return 0 on success, or non-zero LAPACK info code on failure.
  */
-static inline int gdft_invert_lower(const gdft_blas *blas, int64_t n, double *a) {
+static inline int gdft_inv_lower(const gdft_blas *blas, int64_t n, double *a) {
+    GDFT_SPAN_FN("linalg");
+    GDFT_SPAN_N("n", n);
     int64_t info = 0;
     blas->dtrtri("U", "N", &n, a, &n, &info, 1, 1);
     return (int)info;
@@ -101,6 +110,8 @@ static inline int gdft_invert_lower(const gdft_blas *blas, int64_t n, double *a)
  * @return 0 on success, or non-zero LAPACK info code on singular matrix.
  */
 static inline int gdft_solve(const gdft_blas *blas, int64_t n, int64_t nrhs, double *a, double *b) {
+    GDFT_SPAN_FN("linalg");
+    GDFT_SPAN_N("n", n);
     int64_t info = 0;
     const gdft_mark mark = gdft_arena_mark();
     int64_t *pivots = gdft_take((size_t)n * sizeof(int64_t));

@@ -5,6 +5,7 @@
  * Keeps worker stacks and thread-local gdft_scratch buffers alive across calls.
  */
 #pragma once
+#include "gdft_trc.h"
 #include <stdint.h>
 #ifdef _OPENMP
 #include <omp.h>
@@ -18,7 +19,7 @@
  * @param context Caller-provided shared context pointer.
  * @param thread  Zero-based worker thread index.
  */
-typedef void (*worker_fn)(void *context, int thread);
+typedef void (*wrk_fn)(void *ctx, int thread);
 
 /**
  * @def FOR_EACH(index, counter, count)
@@ -27,8 +28,8 @@ typedef void (*worker_fn)(void *context, int thread);
  * @param counter Shared atomic int64_t counter initialized to 0.
  * @param count   Total number of work items.
  */
-#define FOR_EACH(index, counter, count) \
-    for (int64_t index; (index = __atomic_fetch_add(&(counter), 1, __ATOMIC_RELAXED)) < (count);)
+#define FOR_EACH(idx, counter, count) \
+    for (int64_t idx; (idx = __atomic_fetch_add(&(counter), 1, __ATOMIC_RELAXED)) < (count);)
 
 /**
  * @def FOR_EACH_STRIPED(index, count, thread, nthreads)
@@ -38,8 +39,8 @@ typedef void (*worker_fn)(void *context, int thread);
  * @param thread   Current worker thread index.
  * @param nthreads Total number of worker threads.
  */
-#define FOR_EACH_STRIPED(index, count, thread, nthreads) \
-    for (int64_t index = (thread); (index) < (count); (index) += (nthreads))
+#define FOR_EACH_STRIPED(idx, count, thread, nthreads) \
+    for (int64_t idx = (thread); (idx) < (count); (idx) += (nthreads))
 
 #ifdef _OPENMP
 /**
@@ -52,16 +53,17 @@ typedef void (*worker_fn)(void *context, int thread);
  * @param worker   Worker function to invoke per thread.
  * @param context  Opaque context pointer forwarded to @p worker.
  */
-static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
+static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     if (nthreads < 1) nthreads = 1;
     int started = nthreads;
 #pragma omp parallel num_threads(nthreads)
     {
+    GDFT_SPAN(gdft_wk, "omp", __func__);
 #pragma omp single
         started = omp_get_num_threads();
-        worker(context, omp_get_thread_num());
+        wrk(ctx, omp_get_thread_num());
     }
-    for (int thr = started; thr < nthreads; thr++) worker(context, thr);
+    for (int thr = started; thr < nthreads; thr++) wrk(ctx, thr);
 }
 #else
 /** @brief Maximum number of threads supported by the persistent pthread pool. */
@@ -73,8 +75,8 @@ typedef struct {
     pthread_mutex_t lock;  /**< Protects generation counter, worker pointer, and active count. */
     pthread_cond_t start;  /**< Condition variable signaling new work to idle workers. */
     pthread_cond_t done;   /**< Condition variable signaling completion to the caller thread. */
-    worker_fn worker;      /**< Active worker callback for the current generation. */
-    void *context;         /**< Active context pointer for the current generation. */
+    wrk_fn wrk;      /**< Active worker callback for the current generation. */
+    void *ctx;         /**< Active context pointer for the current generation. */
     uint64_t generation;   /**< Monotonic dispatch counter incremented per parallel_run(). */
     int wanted;            /**< Number of threads participating in the current generation. */
     int running;           /**< Number of worker threads still executing the current generation. */
@@ -91,8 +93,8 @@ __attribute__((weak, visibility("hidden"))) gdft_pool_state gdft_pool = {
  * @param argument Worker thread index cast to void *.
  * @return Always returns NULL (never exits normally).
  */
-static void *gdft_serve(void *argument) {
-    const int thr = (int)(intptr_t)argument;
+static void *gdft_serve(void *arg) {
+    const int thr = (int)(intptr_t)arg;
     gdft_pool_state *pool = &gdft_pool;
     uint64_t seen = 0;
     pthread_mutex_lock(&pool->lock);
@@ -100,10 +102,13 @@ static void *gdft_serve(void *argument) {
         while (pool->generation == seen) pthread_cond_wait(&pool->start, &pool->lock);
         seen = pool->generation;
         if (thr >= pool->wanted) continue;
-        const worker_fn worker = pool->worker;
-        void *context = pool->context;
+        const wrk_fn wrk = pool->wrk;
+        void *ctx = pool->ctx;
         pthread_mutex_unlock(&pool->lock);
-        worker(context, thr);
+        { /* the span ends before the caller can see this worker as done */
+            GDFT_SPAN(sp, "pool", "pool_wrk");
+            wrk(ctx, thr);
+        }
         pthread_mutex_lock(&pool->lock);
         if (--pool->running == 0) pthread_cond_signal(&pool->done);
     }
@@ -119,7 +124,7 @@ static void *gdft_serve(void *argument) {
  * @param worker   Worker function to invoke per thread.
  * @param context  Opaque context pointer forwarded to @p worker.
  */
-static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
+static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     gdft_pool_state *pool = &gdft_pool;
     if (pool->owner && pool->owner != getpid()) { /* a forked child has none of the threads */
         *pool = (gdft_pool_state){PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
@@ -129,37 +134,40 @@ static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
     if (nthreads > GDFT_MAXPOOL) nthreads = GDFT_MAXPOOL;
     if (nthreads <= 1 || pthread_mutex_trylock(&pool->busy)) {
         /* Serial, nested, or rejected: this thread takes every stripe index itself, in order. */
-        for (int thr = 0; thr < req; thr++) worker(context, thr);
+        for (int thr = 0; thr < req; thr++) wrk(ctx, thr);
         return;
     }
     pool->owner = getpid();
     pthread_mutex_lock(&pool->lock);
     if (pool->started < nthreads - 1) {
-        pthread_attr_t attributes;
-        pthread_attr_init(&attributes);
-        pthread_attr_setstacksize(&attributes, (size_t)16 << 20);
-        pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+        pthread_attr_t attrs;
+        pthread_attr_init(&attrs);
+        pthread_attr_setstacksize(&attrs, (size_t)16 << 20);
+        pthread_attr_setdetachstate(&attrs, PTHREAD_CREATE_DETACHED);
         while (pool->started < nthreads - 1) {
             pthread_t handle;
-            if (pthread_create(&handle, &attributes, gdft_serve, (void *)(intptr_t)(pool->started + 1))) break;
+            if (pthread_create(&handle, &attrs, gdft_serve, (void *)(intptr_t)(pool->started + 1))) break;
             pool->started++;
         }
-        pthread_attr_destroy(&attributes);
+        pthread_attr_destroy(&attrs);
     }
-    pool->worker = worker;
-    pool->context = context;
+    pool->wrk = wrk;
+    pool->ctx = ctx;
     pool->wanted = nthreads <= pool->started + 1 ? nthreads : pool->started + 1;
     pool->running = pool->wanted - 1;
     pool->generation++;
     pthread_cond_broadcast(&pool->start);
     pthread_mutex_unlock(&pool->lock);
-    worker(context, 0);
+    {
+        GDFT_SPAN(sp, "pool", "pool_wrk");
+        wrk(ctx, 0);
+    }
     pthread_mutex_lock(&pool->lock);
     while (pool->running) pthread_cond_wait(&pool->done, &pool->lock);
     const int used = pool->wanted;
     pthread_mutex_unlock(&pool->lock);
     pthread_mutex_unlock(&pool->busy);
     /* A pool smaller than requested leaves stripes unvisited; run them here so no work is dropped. */
-    for (int thr = used; thr < req; thr++) worker(context, thr);
+    for (int thr = used; thr < req; thr++) wrk(ctx, thr);
 }
 #endif

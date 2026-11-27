@@ -3,6 +3,7 @@
 #define _DEFAULT_SOURCE
 #endif
 #include <sys/mman.h>
+#include "../include/gdft/gdft_trc.h"
 #endif
 #include <stdlib.h>
 #include <stddef.h>
@@ -22,13 +23,14 @@
 
 
 /* Accumulate rows (items, width) into output (groups, width) by the owner of each row, zeroing the output first. */
-void gdft_grouped_sum(float *out, int64_t groups, const int64_t *owners, const float *rows, int64_t items,
+void gdft_grp_sum(float *out, int64_t grps, const int64_t *own, const float *rows, int64_t items,
                       int64_t wid) {
-    memset(out, 0, (size_t)(groups * wid) * sizeof(float));
+    GDFT_SPAN_FN("runtime");
+    memset(out, 0, (size_t)(grps * wid) * sizeof(float));
     for (int64_t item = 0; item < items; item++) {
-        const int64_t group = owners[item];
+        const int64_t grp = own[item];
         const float *restrict src = rows + item * wid;
-        float *restrict tgt = out + group * wid;
+        float *restrict tgt = out + grp * wid;
 #pragma omp simd
         for (int64_t col = 0; col < wid; col++) tgt[col] += src[col];
     }
@@ -160,8 +162,8 @@ static inline void micro_4x24_f32(int64_t kc, float alpha, int store, const floa
     }
     if (alpha != 1.0f) {
         const __m256 va = _mm256_set1_ps(alpha);
-#define SCALE(r) c##r##0 = _mm256_mul_ps(c##r##0, va), c##r##1 = _mm256_mul_ps(c##r##1, va), c##r##2 = _mm256_mul_ps(c##r##2, va);
-        EACH_ROW(SCALE)
+#define SCL(r) c##r##0 = _mm256_mul_ps(c##r##0, va), c##r##1 = _mm256_mul_ps(c##r##1, va), c##r##2 = _mm256_mul_ps(c##r##2, va);
+        EACH_ROW(SCL)
     }
     float tile[MR][NR] __attribute__((aligned(32)));
     if (mr == MR && nr == NR) {
@@ -183,7 +185,7 @@ static inline void micro_4x24_f32(int64_t kc, float alpha, int store, const floa
 #undef ZERO
 #undef ROW_FMA
 #undef STEP
-#undef SCALE
+#undef SCL
 #undef PUT
 #undef SPILL
 #else
@@ -271,6 +273,7 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
     const int64_t len = rows ? m : n, tile = rows ? MR : NR, tiles = (len + tile - 1) / tile;
 #pragma omp parallel num_threads(team)
     {
+    GDFT_SPAN(gdft_wk, "omp", __func__);
 #ifdef _OPENMP
         const int64_t id = omp_get_thread_num(), cnt = omp_get_num_threads();
 #else
@@ -293,41 +296,45 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const f
                 int64_t ldc) {
     if (n <= 0) return;
     enum { BLK = 64 };
-#pragma omp parallel for schedule(dynamic, 1) if (!omp_in_parallel() && (double)n * (double)n * (double)k > 2.0 * THREAD_FLOPS)
-    for (int64_t i0 = 0; i0 < n; i0 += BLK) {
-        float tmp[BLK * BLK];
-        const int64_t bi = n - i0 < BLK ? n - i0 : BLK;
-        const float *ai = trans ? (a + i0) : (a + i0 * lda);
-        /* Diagonal block: compute into tmp and merge only the requested triangle. */
-        gdft_sgemm(trans, !trans, bi, bi, k, alpha, ai, lda, ai, lda, 0.0f, tmp, bi);
-        for (int64_t i = 0; i < bi; i++) {
-            const int64_t j_lo = upper ? i : 0;
-            const int64_t j_hi = upper ? bi : (i + 1);
-            float *ci = c + (i0 + i) * ldc + i0;
-            const float *ti = tmp + i * bi;
-            if (beta == 0.0f) {
-                for (int64_t j = j_lo; j < j_hi; j++) ci[j] = ti[j];
-            } else if (beta == 1.0f) {
-                for (int64_t j = j_lo; j < j_hi; j++) ci[j] += ti[j];
+#pragma omp parallel if (!omp_in_parallel() && (double)n * (double)n * (double)k > 2.0 * THREAD_FLOPS)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(dynamic, 1) nowait
+        for (int64_t i0 = 0; i0 < n; i0 += BLK) {
+            float tmp[BLK * BLK];
+            const int64_t bi = n - i0 < BLK ? n - i0 : BLK;
+            const float *ai = trans ? (a + i0) : (a + i0 * lda);
+            /* Diagonal block: compute into tmp and merge only the requested triangle. */
+            gdft_sgemm(trans, !trans, bi, bi, k, alpha, ai, lda, ai, lda, 0.0f, tmp, bi);
+            for (int64_t i = 0; i < bi; i++) {
+                const int64_t j_lo = upper ? i : 0;
+                const int64_t j_hi = upper ? bi : (i + 1);
+                float *ci = c + (i0 + i) * ldc + i0;
+                const float *ti = tmp + i * bi;
+                if (beta == 0.0f) {
+                    for (int64_t j = j_lo; j < j_hi; j++) ci[j] = ti[j];
+                } else if (beta == 1.0f) {
+                    for (int64_t j = j_lo; j < j_hi; j++) ci[j] += ti[j];
+                } else {
+                    for (int64_t j = j_lo; j < j_hi; j++) ci[j] = beta * ci[j] + ti[j];
+                }
+            }
+            /* Off-diagonal blocks in the requested triangle. */
+            if (upper) {
+                for (int64_t j0 = i0 + BLK; j0 < n; j0 += BLK) {
+                    const int64_t bj = n - j0 < BLK ? n - j0 : BLK;
+                    const float *aj = trans ? (a + j0) : (a + j0 * lda);
+                    gdft_sgemm(trans, !trans, bi, bj, k, alpha, ai, lda, aj, lda, beta, c + i0 * ldc + j0, ldc);
+                }
             } else {
-                for (int64_t j = j_lo; j < j_hi; j++) ci[j] = beta * ci[j] + ti[j];
+                for (int64_t j0 = 0; j0 < i0; j0 += BLK) {
+                    const int64_t bj = n - j0 < BLK ? n - j0 : BLK;
+                    const float *aj = trans ? (a + j0) : (a + j0 * lda);
+                    gdft_sgemm(trans, !trans, bi, bj, k, alpha, ai, lda, aj, lda, beta, c + i0 * ldc + j0, ldc);
+                }
             }
         }
-        /* Off-diagonal blocks in the requested triangle. */
-        if (upper) {
-            for (int64_t j0 = i0 + BLK; j0 < n; j0 += BLK) {
-                const int64_t bj = n - j0 < BLK ? n - j0 : BLK;
-                const float *aj = trans ? (a + j0) : (a + j0 * lda);
-                gdft_sgemm(trans, !trans, bi, bj, k, alpha, ai, lda, aj, lda, beta, c + i0 * ldc + j0, ldc);
-            }
-        } else {
-            for (int64_t j0 = 0; j0 < i0; j0 += BLK) {
-                const int64_t bj = n - j0 < BLK ? n - j0 : BLK;
-                const float *aj = trans ? (a + j0) : (a + j0 * lda);
-                gdft_sgemm(trans, !trans, bi, bj, k, alpha, ai, lda, aj, lda, beta, c + i0 * ldc + j0, ldc);
-            }
-        }
-    }
+}
 }
 
 /* Freed big buffers are kept per calling thread, as gdft_scr keeps scratch, so repeated jobs and optimization steps
@@ -343,6 +350,7 @@ typedef struct {
 static _Thread_local slot_t slots[NSLOT];
 
 void *gdft_big_alloc(size_t bytes) {
+    GDFT_MEM(GDFT_MEM_BIG, bytes);
     const size_t page = (size_t)1 << 21, align = bytes >= page ? page : 64;
     const size_t size = ((bytes ? bytes : 1) + align - 1) & ~(align - 1);
     slot_t *best = NULL, *spare = NULL;

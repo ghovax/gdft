@@ -66,9 +66,9 @@ __attribute__((always_inline)) static inline float gdft_log_f(float x) {
     const int subnormal = x < 1.17549435e-38f;
     x = subnormal ? x * 1.6777216e7f : x;
     const uint32_t bits = gdft_to_bits_f(x);
-    const uint32_t shifted = bits - 0x3f3504f3u + (127u << 23);
-    const int32_t expo = (int32_t)(shifted >> 23) - 127;
-    const float m = gdft_from_bits_f(bits - ((uint32_t)(int64_t)expo << 23));
+    const uint32_t shft = bits - 0x3f3504f3u + (127u << 23);
+    const int32_t expn = (int32_t)(shft >> 23) - 127;
+    const float m = gdft_from_bits_f(bits - ((uint32_t)(int64_t)expn << 23));
     const float f = (m - 1.0f) / (m + 1.0f), squared = f * f;
     float p = 1.0f / 15.0f;
     p = __builtin_fmaf(p, squared, 1.0f / 13.0f);
@@ -77,7 +77,7 @@ __attribute__((always_inline)) static inline float gdft_log_f(float x) {
     p = __builtin_fmaf(p, squared, 1.0f / 7.0f);
     p = __builtin_fmaf(p, squared, 1.0f / 5.0f);
     p = __builtin_fmaf(p, squared, 1.0f / 3.0f);
-    const float val = __builtin_fmaf((float)expo, 6.93147180369123816490e-01f, 2.0f * f + 2.0f * f * squared * p);
+    const float val = __builtin_fmaf((float)expn, 6.93147180369123816490e-01f, 2.0f * f + 2.0f * f * squared * p);
     return subnormal ? val - 1.6635532e1f : val;
 }
 
@@ -115,9 +115,9 @@ __attribute__((always_inline)) static inline float gdft_cbrt_f(float val) {
     const int subnormal = val < 1.17549435e-38f;
     val = subnormal ? val * 1.6777216e7f : val; /* 2^24, whose cube root is 256 */
     const uint32_t bits = gdft_to_bits_f(val);
-    const int32_t expo = (int32_t)(bits >> 23) - 127;
-    const int32_t quotient = expo >= 0 ? expo / 3 : -((-expo + 2) / 3);
-    const int32_t rest = expo - 3 * quotient;
+    const int32_t expn = (int32_t)(bits >> 23) - 127;
+    const int32_t quotient = expn >= 0 ? expn / 3 : -((-expn + 2) / 3);
+    const int32_t rest = expn - 3 * quotient;
     const float m = gdft_from_bits_f((bits & 0x807fffffu) | (127u << 23));
     float p = -1.018009265e-02f;
     p = __builtin_fmaf(p, m, 8.337199228e-02f);
@@ -125,7 +125,7 @@ __attribute__((always_inline)) static inline float gdft_cbrt_f(float val) {
     p = __builtin_fmaf(p, m, 7.115675455e-01f);
     p = __builtin_fmaf(p, m, 5.094611874e-01f);
     const float scl = rest == 0 ? 1.0f : (rest == 1 ? 1.2599210498948732f : 1.5874010519681994f);
-    const float estimate = p * scl * gdft_from_bits_f((uint32_t)(quotient + 127) << 23);
-    const float root = (2.0f * estimate + val / (estimate * estimate)) * (1.0f / 3.0f);
+    const float est = p * scl * gdft_from_bits_f((uint32_t)(quotient + 127) << 23);
+    const float root = (2.0f * est + val / (est * est)) * (1.0f / 3.0f);
     return subnormal ? root * 3.90625e-3f : root; /* /256 */
 }

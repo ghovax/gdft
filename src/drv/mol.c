@@ -1,6 +1,6 @@
 /* Molecule setup: libcint tables and the XC basis view of a geometry in a given basis. */
 #include "priv.h"
-#include "tabs.h"
+#include "tbls.h"
 
 static const gdft_elem *find_elem(const gdft_job *job, int z) {
     for (int i = 0; i < job->nelem; i++)
@@ -10,10 +10,10 @@ static const gdft_elem *find_elem(const gdft_job *job, int z) {
 
 void gdft_mol_free(gdft_mol *m) {
     free(m->atm); free(m->bas); free(m->z); free(m->env);
-    free(m->coords_d); free(m->coords_f);
+    free(m->xyz_d); free(m->xyz_f);
     free(m->ao_offs); free(m->ao_sh); free(m->sh_atm);
-    free(m->ctrs); free(m->exps); free(m->coeffs); free(m->min_exp);
-    free(m->atoms); free(m->momenta); free(m->prim0); free(m->nprim);
+    free(m->ctrs); free(m->expn); free(m->coeffs); free(m->min_exp);
+    free(m->atoms); free(m->lmom); free(m->prim0); free(m->nprim);
     free(m->c0); free(m->nctr); free(m->fn0); free(m->nfn);
 }
 
@@ -23,8 +23,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     if (natm <= 0) return -1;
     m->natm = natm;
     m->z = calloc((size_t)natm, sizeof(int));
-    m->coords_d = calloc((size_t)(3 * natm), sizeof(double));
-    m->coords_f = calloc((size_t)(3 * natm), sizeof(float));
+    m->xyz_d = calloc((size_t)(3 * natm), sizeof(double));
+    m->xyz_f = calloc((size_t)(3 * natm), sizeof(float));
     m->atm = calloc((size_t)(natm * ATM_SLOTS), sizeof(int));
 
     int total_z = 0;
@@ -34,8 +34,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
         total_z += job->z[a];
     }
     for (int i = 0; i < 3 * natm; i++) {
-        m->coords_d[i] = job->xyz[i];
-        m->coords_f[i] = (float)job->xyz[i];
+        m->xyz_d[i] = job->xyz[i];
+        m->xyz_f[i] = (float)job->xyz[i];
     }
     m->nelec = total_z - job->charge;
     m->nocc = m->nelec / 2;
@@ -46,7 +46,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
         if (!eb) return -1;
         nbas += eb->nshell;
         for (int s = 0; s < eb->nshell; s++) {
-            const gdft_shell *sh = &eb->shells[s];
+            const gdft_sh *sh = &eb->shs[s];
             nprim_tot += sh->nprim;
             ncoeff_tot += sh->nprim * sh->nctr;
             nao += sh->nctr * (2 * sh->l + 1);
@@ -61,9 +61,9 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     for (int a = 0; a < natm; a++) {
         m->atm[a * ATM_SLOTS + CHARGE_OF] = m->z[a];
         m->atm[a * ATM_SLOTS + PTR_COORD] = off;
-        m->env[off++] = m->coords_d[3 * a + 0];
-        m->env[off++] = m->coords_d[3 * a + 1];
-        m->env[off++] = m->coords_d[3 * a + 2];
+        m->env[off++] = m->xyz_d[3 * a + 0];
+        m->env[off++] = m->xyz_d[3 * a + 1];
+        m->env[off++] = m->xyz_d[3 * a + 2];
     }
 
     m->ao_offs = calloc((size_t)(nbas + 1), sizeof(int64_t));
@@ -71,12 +71,12 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->sh_atm = calloc((size_t)nbas, sizeof(int64_t));
     m->ctrs = calloc((size_t)(3 * nbas), sizeof(float));
     m->atoms = calloc((size_t)nbas, sizeof(int64_t));
-    m->momenta = calloc((size_t)nbas, sizeof(int64_t));
+    m->lmom = calloc((size_t)nbas, sizeof(int64_t));
     m->prim0 = calloc((size_t)nbas, sizeof(int64_t));
     m->nprim = calloc((size_t)nbas, sizeof(int64_t));
     m->c0 = calloc((size_t)nbas, sizeof(int64_t));
     m->nctr = calloc((size_t)nbas, sizeof(int64_t));
-    m->exps = calloc((size_t)nprim_tot, sizeof(float));
+    m->expn = calloc((size_t)nprim_tot, sizeof(float));
     m->coeffs = calloc((size_t)ncoeff_tot, sizeof(float));
     m->min_exp = calloc((size_t)nbas, sizeof(float));
     m->fn0 = calloc((size_t)nbas, sizeof(int64_t));
@@ -86,7 +86,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     for (int a = 0; a < natm; a++) {
         const gdft_elem *eb = find_elem(job, m->z[a]);
         for (int s = 0; s < eb->nshell; s++) {
-            const gdft_shell *sh = &eb->shells[s];
+            const gdft_sh *sh = &eb->shs[s];
             m->bas[sh_idx * BAS_SLOTS + ATOM_OF] = a;
             m->bas[sh_idx * BAS_SLOTS + ANG_OF] = sh->l;
             m->bas[sh_idx * BAS_SLOTS + NPRIM_OF] = sh->nprim;
@@ -94,9 +94,9 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
             m->bas[sh_idx * BAS_SLOTS + PTR_EXP] = off;
             float min_e = 1e30f;
             for (int i = 0; i < sh->nprim; i++) {
-                m->env[off++] = sh->exps[i];
-                m->exps[p_off + i] = (float)sh->exps[i];
-                if ((float)sh->exps[i] < min_e) min_e = (float)sh->exps[i];
+                m->env[off++] = sh->expn[i];
+                m->expn[p_off + i] = (float)sh->expn[i];
+                if ((float)sh->expn[i] < min_e) min_e = (float)sh->expn[i];
             }
             m->bas[sh_idx * BAS_SLOTS + PTR_COEFF] = off;
             for (int i = 0; i < sh->nprim * sh->nctr; i++) {
@@ -107,11 +107,11 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
             m->ao_offs[sh_idx] = ao_cur;
             for (int f = 0; f < nf; f++) m->ao_sh[ao_cur + f] = sh_idx;
             m->sh_atm[sh_idx] = a;
-            m->ctrs[3 * sh_idx + 0] = m->coords_f[3 * a + 0];
-            m->ctrs[3 * sh_idx + 1] = m->coords_f[3 * a + 1];
-            m->ctrs[3 * sh_idx + 2] = m->coords_f[3 * a + 2];
+            m->ctrs[3 * sh_idx + 0] = m->xyz_f[3 * a + 0];
+            m->ctrs[3 * sh_idx + 1] = m->xyz_f[3 * a + 1];
+            m->ctrs[3 * sh_idx + 2] = m->xyz_f[3 * a + 2];
             m->atoms[sh_idx] = a;
-            m->momenta[sh_idx] = sh->l;
+            m->lmom[sh_idx] = sh->l;
             m->prim0[sh_idx] = p_off;
             m->nprim[sh_idx] = sh->nprim;
             m->c0[sh_idx] = c_off;
@@ -129,8 +129,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->ao_offs[nbas] = ao_cur;
     m->env_len = off;
     m->xc_basis = (gdft_xcbas){
-        m->ctrs, m->atoms, m->momenta, m->prim0, m->nprim, m->c0, m->nctr,
-        m->exps, m->coeffs, m->min_exp, m->fn0, m->nfn,
+        m->ctrs, m->atoms, m->lmom, m->prim0, m->nprim, m->c0, m->nctr,
+        m->expn, m->coeffs, m->min_exp, m->fn0, m->nfn,
         XC_NMONO, XC_MPOW, XC_ROW_OFFS, XC_TERM0, XC_TERM_C, XC_TERM_MONO, XC_TERM_NR,
         nbas, nao, XC_NMONOMIAL, 30.0f
     };

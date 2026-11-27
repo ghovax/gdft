@@ -9,6 +9,7 @@
 #include "gdft_parallel.h"
 #include "gdft_vmath.h"
 #include "gdft_align.h"
+#include "../include/gdft/gdft_trc.h"
 
 /* Types, limits, and small helpers shared by every unit of the library.
  *
@@ -35,17 +36,17 @@ static inline int64_t comp_cnt(int order) { return (order + 1) * (order + 2) * (
 
 typedef struct {
     float *phi, *mono;
-    int64_t *fns, *shells, *geometric; /* geometric: functions of the screened shells */
+    int64_t *fns, *shs, *geom; /* geometric: functions of the screened shells */
 } eval_t;
 
-INTERNAL int64_t screen_block(const gdft_xcbas *b, const float *xyz, int64_t np, int64_t *functions, int64_t *shells,
-                              int64_t *nshells);
+INTERNAL int64_t scr_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int64_t *fns, int64_t *shs,
+                              int64_t *nshell);
 INTERNAL void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, float *restrict phi,
-                             int64_t cs, int64_t fs, const int64_t *shells, int64_t nact_sh,
-                             float *restrict monomials);
+                             int64_t cs, int64_t fs, const int64_t *shs, int64_t nact_sh,
+                             float *restrict monos);
 INTERNAL int eval_scr(eval_t *e, const gdft_xcbas *b, int order);
-INTERNAL void blk_pts(const gdft_xcgrid *g, int64_t block, float *xyz, int64_t *np);
-INTERNAL const float *blk_bas(const gdft_xcbas *b, const gdft_xcgrid *g, eval_t *e, int64_t block, int order, int64_t *na,
+INTERNAL void blk_pts(const gdft_xcgrid *g, int64_t blk, float *xyz, int64_t *np);
+INTERNAL const float *blk_bas(const gdft_xcbas *b, const gdft_xcgrid *g, eval_t *e, int64_t blk, int order, int64_t *na,
                                    int64_t *np);
 
 /* Densities of one block. */
@@ -58,10 +59,10 @@ typedef struct {
     float rho[CHUNK], grad[3][CHUNK], tau[CHUNK];
 } vals_t __attribute__((aligned(64)));
 
-INTERNAL void xc_gather(const float *d, int64_t n, const int64_t *functions, int64_t na, float *out);
-INTERNAL void blk_dm(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi, int64_t n, int64_t na,
-                            int64_t np, int level, const float *d, const float *occupied, int64_t no, vals_t *v);
-INTERNAL int dm_scr(dens_t *s, int64_t n);
+INTERNAL void xc_gather(const float *d, int64_t n, const int64_t *fns, int64_t na, float *out);
+INTERNAL void blk_dens(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi, int64_t n, int64_t na,
+                            int64_t np, int level, const float *d, const float *occ, int64_t no, vals_t *v);
+INTERNAL int dens_scr(dens_t *s, int64_t n);
 
 
 /* Functional component table, its kernels, and pointwise evaluation. */
@@ -78,15 +79,15 @@ typedef struct {
 } deriv_t;
 
 INTERNAL const_t consts(void);
-INTERNAL void slater(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho,
+INTERNAL void slater(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho,
                      float *restrict exc, float *restrict vr);
-INTERNAL void pw92(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho,
+INTERNAL void pw92(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho,
                    float *restrict exc, float *restrict vr);
-INTERNAL void pbe_x(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho,
+INTERNAL void pbe_x(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho,
                     const float *sigma, float *restrict exc, float *restrict vr, float *restrict vs);
-INTERNAL void pbe_c(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho,
+INTERNAL void pbe_c(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho,
                     const float *sigma, float *restrict exc, float *restrict vr, float *restrict vs);
-INTERNAL void b3lyp(const const_t *k, int64_t np, float weight, const float *rho, const float *sigma,
+INTERNAL void b3lyp(const const_t *k, int64_t np, float wt, const float *rho, const float *sigma,
                     float *restrict exc, float *restrict vr, float *restrict vs);
 INTERNAL void blk_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, int level, int64_t np,
                                const vals_t *v, deriv_t *d);
@@ -100,7 +101,7 @@ typedef struct {
 
 INTERNAL void blk_wts(int64_t nspin, int64_t spin, int level, int64_t np, const float *w, const deriv_t *d,
                             const vals_t *v, wtd_t *out);
-INTERNAL void field_wts(const float *fields, int64_t npoint, int64_t h0, int level, int64_t np, const float *w,
+INTERNAL void field_wts(const float *fields, int64_t npt, int64_t h0, int level, int64_t np, const float *w,
                             wtd_t *out);
 
 /* Arguments shared by the grid passes and the BLAS thread discipline around them. */
@@ -113,7 +114,7 @@ typedef struct {
     const gdft_blas *blas;
     const_t k;
     int64_t nmat;
-    int lvl;
+    int level;
     const float *dens, *fields;
     const float *const *occ;
     const int64_t *nocc;
@@ -127,19 +128,20 @@ typedef struct {
     int failed;
 } pass_t;
 
-INTERNAL void run_pass(pass_t *job, int nthreads, worker_fn worker);
+INTERNAL void run_pass(pass_t *job, int nthreads, wrk_fn wrk);
 
 /* Small dense helpers for the nuclear Hessian. */
 
 /* out[i, f, p] = sum_k values[k, f, p] weights[i, k, p] over the leading ncomp components. */
-void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, const float *weights, int64_t nitem,
+void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, const float *wts, int64_t nitem,
                      float *out) {
+    GDFT_SPAN_FN("xc");
     for (int64_t i = 0; i < nitem; i++)
         for (int64_t f = 0; f < nf; f++) {
             float *restrict tgt = out + (i * nf + f) * np;
             for (int64_t k = 0; k < ncomp; k++) {
                 const float *restrict v = vals + (k * nf + f) * np;
-                const float *restrict w = weights + (i * ncomp + k) * np;
+                const float *restrict w = wts + (i * ncomp + k) * np;
                 if (k == 0) {
                     SIMD for (int64_t p = 0; p < np; p++) tgt[p] = v[p] * w[p];
                 } else {
@@ -152,6 +154,9 @@ void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, c
 /* target[ix_(indices, indices)] += block for every matrix of a stack. */
 void gdft_xc_sadd(float *tgt, int64_t n, const int64_t *idx, int64_t m, const float *blk,
                          int64_t count) {
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("n", n);
+    GDFT_SPAN_N("count", count);
     for (int64_t c = 0; c < count; c++)
         for (int64_t i = 0; i < m; i++) {
             float *row = tgt + (c * n + idx[i]) * n;
@@ -162,25 +167,25 @@ void gdft_xc_sadd(float *tgt, int64_t n, const int64_t *idx, int64_t m, const fl
 
 /* Densities, gradients, and kinetic-energy densities, per block and on the whole grid. */
 
-void xc_gather(const float *d, int64_t n, const int64_t *functions, int64_t na, float *out) {
+void xc_gather(const float *d, int64_t n, const int64_t *fns, int64_t na, float *out) {
     for (int64_t i = 0; i < na; i++) {
-        const float *row = d + functions[i] * n;
-        for (int64_t j = 0; j < na; j++) out[i * na + j] = row[functions[j]];
+        const float *row = d + fns[i] * n;
+        for (int64_t j = 0; j < na; j++) out[i * na + j] = row[fns[j]];
     }
 }
 
 /* rho, gradient, and tau of one symmetric density from basis values, in orbital space when that is cheaper. */
-void blk_dm(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi, int64_t n, int64_t na,
-                          int64_t np, int level, const float *d, const float *occupied, int64_t no, vals_t *v) {
+void blk_dens(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi, int64_t n, int64_t na,
+                          int64_t np, int level, const float *d, const float *occ, int64_t no, vals_t *v) {
     const int ncomp = level ? 4 : 1;
     memset(v->rho, 0, sizeof(float) * (size_t)np);
     memset(v->tau, 0, sizeof(float) * (size_t)np);
     for (int a = 0; a < 3; a++) memset(v->grad[a], 0, sizeof(float) * (size_t)np);
-    if (occupied && no > 0 && (level == GGA ? 4 : 1) * no < na) {
-        const float *cmat = na == n ? occupied : s->csub;
+    if (occ && no > 0 && (level == GGA ? 4 : 1) * no < na) {
+        const float *cmat = na == n ? occ : s->csub;
         if (na != n)
             for (int64_t i = 0; i < na; i++)
-                memcpy(s->csub + i * no, occupied + e->fns[i] * no, (size_t)no * sizeof(float));
+                memcpy(s->csub + i * no, occ + e->fns[i] * no, (size_t)no * sizeof(float));
         for (int c = 0; c < ncomp; c++)
             blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0f, cmat, no, phi + c * na * np, np, 0.0f,
                         s->psi + c * no * np, np);
@@ -228,7 +233,7 @@ void blk_dm(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi,
     }
 }
 
-int dm_scr(dens_t *s, int64_t n) {
+int dens_scr(dens_t *s, int64_t n) {
     s->dsub = fscr(8, n * n);
     s->csub = fscr(9, n * n);
     s->x = fscr(10, n * CHUNK);
@@ -236,41 +241,42 @@ int dm_scr(dens_t *s, int64_t n) {
     return s->dsub && s->csub && s->x && s->psi;
 }
 
-static void dm_worker(void *context, int thr) {
+static void dens_wrk(void *ctx, int thr) {
     (void)thr;
-    pass_t *job = context;
+    pass_t *job = ctx;
     const gdft_xcgrid *grid = job->grid;
-    const int64_t n = job->basis->nfunction, npoint = grid->blks[grid->nblocks];
-    const int level = job->lvl, order = level ? 1 : 0;
+    const int64_t n = job->basis->nao, npt = grid->blks[grid->nblk];
+    const int level = job->level, order = level ? 1 : 0;
     eval_t e;
     dens_t s;
-    if (!eval_scr(&e, job->basis, order) || !dm_scr(&s, n)) {
+    if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n)) {
         job->failed = 1;
         return;
     }
-    FOR_EACH_STRIPED(block, grid->nblocks, thr, job->thrs) {
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->thrs) {
         int64_t na, np;
-        const float *phi = blk_bas(job->basis, grid, &e, block, order, &na, &np);
+        const float *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
         if (!phi) continue;
-        const int64_t h0 = grid->blks[block];
+        const int64_t h0 = grid->blks[blk];
         vals_t v;
         for (int64_t m = 0; m < job->nmat; m++) {
-            blk_dm(job->blas, &e, &s, phi, n, na, np, level, job->dens + m * n * n, NULL, 0, &v);
-            float *out = job->out + m * 5 * npoint;
+            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + m * n * n, NULL, 0, &v);
+            float *out = job->out + m * 5 * npt;
             memcpy(out + h0, v.rho, (size_t)np * sizeof(float));
-            for (int a = 0; a < 3; a++) memcpy(out + (a + 1) * npoint + h0, v.grad[a], (size_t)np * sizeof(float));
-            memcpy(out + 4 * npoint + h0, v.tau, (size_t)np * sizeof(float));
+            for (int a = 0; a < 3; a++) memcpy(out + (a + 1) * npt + h0, v.grad[a], (size_t)np * sizeof(float));
+            memcpy(out + 4 * npt + h0, v.tau, (size_t)np * sizeof(float));
         }
     }
 }
 
 /* Densities, gradients, and kinetic-energy densities of symmetric matrices: output (nmat, 5, npoint). */
 int gdft_xc_dens(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nmat, int level,
-                      const float *density, int nthreads, float *output) {
-    memset(output, 0, (size_t)(nmat * 5 * grid->blks[grid->nblocks]) * sizeof(float));
-    pass_t job = {.basis = basis, .grid = grid, .blas = blas, .nmat = nmat, .lvl = level, .dens = density,
+                      const float *dens, int nthreads, float *output) {
+    GDFT_SPAN_FN("xc");
+    memset(output, 0, (size_t)(nmat * 5 * grid->blks[grid->nblk]) * sizeof(float));
+    pass_t job = {.basis = basis, .grid = grid, .blas = blas, .nmat = nmat, .level = level, .dens = dens,
                 .out = output};
-    run_pass(&job, nthreads, dm_worker);
+    run_pass(&job, nthreads, dens_wrk);
     return job.failed;
 }
 
@@ -278,9 +284,9 @@ int gdft_xc_dens(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_bl
 
 typedef struct {
     const gdft_xcbas *b;
-    const float *points; /* (3, npoint) */
-    int64_t npoint, wid, nact_sh, nactive;
-    const int64_t *shells;
+    const float *pts; /* (3, npoint) */
+    int64_t npt, wid, nact_sh, nact;
+    const int64_t *shs;
     int ord;
     float *out;
     /* projections */
@@ -293,76 +299,78 @@ typedef struct {
     int failed;
 } direct_job_t;
 
-static void direct_points(const direct_job_t *job, int64_t batch, float *xyz, int64_t *h0, int64_t *np) {
+static void direct_pts(const direct_job_t *job, int64_t batch, float *xyz, int64_t *h0, int64_t *np) {
     *h0 = batch * job->wid;
-    *np = job->npoint - *h0 < job->wid ? job->npoint - *h0 : job->wid;
-    for (int a = 0; a < 3; a++) memcpy(xyz + a * CHUNK, job->points + a * job->npoint + *h0, (size_t)*np * sizeof(float));
+    *np = job->npt - *h0 < job->wid ? job->npt - *h0 : job->wid;
+    for (int a = 0; a < 3; a++) memcpy(xyz + a * CHUNK, job->pts + a * job->npt + *h0, (size_t)*np * sizeof(float));
 }
 
-static void eval_worker(void *context, int thr) {
+static void eval_wrk(void *ctx, int thr) {
     (void)thr;
-    direct_job_t *job = context;
+    direct_job_t *job = ctx;
     const gdft_xcbas *b = job->b;
-    float *monomials = fscr(0, b->nmonomial * CHUNK);
-    if (!monomials) {
+    float *monos = fscr(0, b->nmono_tot * CHUNK);
+    if (!monos) {
         job->failed = 1;
         return;
     }
-    const int64_t nbatch = (job->npoint + job->wid - 1) / job->wid;
+    const int64_t nbatch = (job->npt + job->wid - 1) / job->wid;
     FOR_EACH(batch, job->next, nbatch) {
         float xyz[3 * CHUNK] __attribute__((aligned(64)));
         int64_t h0, np;
-        direct_points(job, batch, xyz, &h0, &np);
-        eval_blk(b, xyz, np, job->ord, job->out + h0, job->nactive * job->npoint, job->npoint, job->shells,
-                       job->nact_sh, monomials);
+        direct_pts(job, batch, xyz, &h0, &np);
+        eval_blk(b, xyz, np, job->ord, job->out + h0, job->nact * job->npt, job->npt, job->shs,
+                       job->nact_sh, monos);
     }
 }
 
 /* out: (ncomp, nactive, npoint); points: (3, npoint). */
-int gdft_basis_eval(const gdft_xcbas *b, const float *points, int64_t npoint, int64_t width, int order,
-                        const int64_t *shells, int64_t nact_sh, int64_t nactive, int nthreads, float *out) {
-    direct_job_t job = {.b = b, .points = points, .npoint = npoint, .wid = width < CHUNK ? width : CHUNK,
-                     .nact_sh = nact_sh, .nactive = nactive, .shells = shells, .ord = order, .out = out};
-    parallel_run(nthreads, eval_worker, &job);
+int gdft_xc_bas_eval(const gdft_xcbas *b, const float *pts, int64_t npt, int64_t width, int order,
+                        const int64_t *shs, int64_t nact_sh, int64_t nact, int nthreads, float *out) {
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("npt", npt);
+    direct_job_t job = {.b = b, .pts = pts, .npt = npt, .wid = width < CHUNK ? width : CHUNK,
+                     .nact_sh = nact_sh, .nact = nact, .shs = shs, .ord = order, .out = out};
+    parallel_run(nthreads, eval_wrk, &job);
     return job.failed;
 }
 
 /* Rows of one atom's shells are evaluated into a private buffer and contracted at once. */
-static void proj_worker_gen(direct_job_t *job, int thr, int h1) {
+static void proj_wrk_gen(direct_job_t *job, int thr, int h1) {
     const gdft_xcbas *b = job->b;
     const int order = job->ord;
-    const int64_t ncomp = comp_cnt(order), nrow = h1 ? 6 : 3, na = job->nactive, npoint = job->npoint;
+    const int64_t ncomp = comp_cnt(order), nrow = h1 ? 6 : 3, na = job->nact, npt = job->npt;
     int64_t most = 0;
     for (int64_t k = 0; k < job->nact_sh;) {
-        int64_t end = k, count = 0, atom = b->atoms[job->shells[k]];
-        while (end < job->nact_sh && b->atoms[job->shells[end]] == atom) count += b->nfn[job->shells[end++]];
+        int64_t end = k, count = 0, atom = b->atoms[job->shs[k]];
+        while (end < job->nact_sh && b->atoms[job->shs[end]] == atom) count += b->nfn[job->shs[end++]];
         if (count > most) most = count;
         k = end;
     }
     float *rows = job->parts + (size_t)thr * nrow * na;
     float *phi = fscr(1, ncomp * most * CHUNK);
-    float *monomials = fscr(0, b->nmonomial * CHUNK);
-    if (!phi || !monomials) {
+    float *monos = fscr(0, b->nmono_tot * CHUNK);
+    if (!phi || !monos) {
         job->failed = 1;
         return;
     }
     const int has_axis = job->axis_tgts != NULL;
-    const int64_t nbatch = (npoint + job->wid - 1) / job->wid;
+    const int64_t nbatch = (npt + job->wid - 1) / job->wid;
     FOR_EACH_STRIPED(batch, nbatch, thr, job->thrs) {
         float xyz[3 * CHUNK] __attribute__((aligned(64)));
         int64_t h0, np;
-        direct_points(job, batch, xyz, &h0, &np);
+        direct_pts(job, batch, xyz, &h0, &np);
         int64_t base = 0;
         for (int64_t k = 0; k < job->nact_sh;) {
-            int64_t end = k, count = 0, atom = b->atoms[job->shells[k]];
-            while (end < job->nact_sh && b->atoms[job->shells[end]] == atom)
-                count += b->nfn[job->shells[end++]];
-            eval_blk(b, xyz, np, order, phi, count * CHUNK, CHUNK, job->shells + k, end - k, monomials);
+            int64_t end = k, count = 0, atom = b->atoms[job->shs[k]];
+            while (end < job->nact_sh && b->atoms[job->shs[end]] == atom)
+                count += b->nfn[job->shs[end++]];
+            eval_blk(b, xyz, np, order, phi, count * CHUNK, CHUNK, job->shs + k, end - k, monos);
             for (int64_t local = 0; local < count; local++) {
                 const int64_t f = base + local;
                 for (int64_t spin = 0; spin < job->nspin; spin++) {
-                    const float *a = job->grad + (spin * na + f) * npoint + h0;
-                    const float *h = job->hess ? job->hess + (spin * na + f) * npoint + h0 : NULL;
+                    const float *a = job->grad + (spin * na + f) * npt + h0;
+                    const float *h = job->hess ? job->hess + (spin * na + f) * npt + h0 : NULL;
                     for (int64_t comp = h1 ? 4 : 1; comp < ncomp; comp++) {
                         const float *restrict v = phi + (comp * count + local) * CHUNK;
                         if (h1) {
@@ -373,7 +381,7 @@ static void proj_worker_gen(direct_job_t *job, int thr, int h1) {
                                 if (axis < 0) {
                                     rows[pair * na + f] += fdot(v, a, np);
                                 } else {
-                                    const float *restrict w = job->wts + (spin * 3 + axis) * npoint + h0;
+                                    const float *restrict w = job->wts + (spin * 3 + axis) * npt + h0;
                                     float tot = 0.0f;
 #pragma omp simd reduction(+ : tot)
                                     for (int64_t p = 0; p < np; p++) tot += v[p] * h[p] * w[p];
@@ -387,8 +395,8 @@ static void proj_worker_gen(direct_job_t *job, int thr, int h1) {
                             rows[axis * na + f] += fdot(v, a, np);
                             continue;
                         }
-                        const float *restrict wo = job->wts + (spin * 3 + other) * npoint + h0;
-                        const float *restrict wa = job->wts + (spin * 3 + axis) * npoint + h0;
+                        const float *restrict wo = job->wts + (spin * 3 + other) * npt + h0;
+                        const float *restrict wa = job->wts + (spin * 3 + axis) * npt + h0;
                         float along = 0.0f, across = 0.0f;
 #pragma omp simd reduction(+ : along, across)
                         for (int64_t p = 0; p < np; p++) {
@@ -397,8 +405,8 @@ static void proj_worker_gen(direct_job_t *job, int thr, int h1) {
                             across += tgt * wa[p];
                         }
                         if (has_axis) {
-                            along += fdot(v, job->axis_tgts + ((spin * 3 + other) * na + f) * npoint + h0, np);
-                            across += fdot(v, job->axis_tgts + ((spin * 3 + axis) * na + f) * npoint + h0, np);
+                            along += fdot(v, job->axis_tgts + ((spin * 3 + other) * na + f) * npt + h0, np);
+                            across += fdot(v, job->axis_tgts + ((spin * 3 + axis) * na + f) * npt + h0, np);
                         }
                         rows[axis * na + f] += along;
                         if (other != axis) rows[other * na + f] += across;
@@ -411,24 +419,26 @@ static void proj_worker_gen(direct_job_t *job, int thr, int h1) {
     }
 }
 
-static void proj1_worker(void *context, int thr) { proj_worker_gen(context, thr, 0); }
-static void proj2_worker(void *context, int thr) { proj_worker_gen(context, thr, 1); }
+static void proj1_wrk(void *ctx, int thr) { proj_wrk_gen(ctx, thr, 0); }
+static void proj2_wrk(void *ctx, int thr) { proj_wrk_gen(ctx, thr, 1); }
 
 /* second = 0: rows (3, nactive) of first (and, order 2, second) derivative sums;
  * second = 1: rows (6, nactive) of second (and, order 3, third) derivative sums. */
-int gdft_basis_proj(const gdft_xcbas *b, const float *points, int64_t npoint, int64_t width, int order, int h1,
-                       const int64_t *shells, int64_t nact_sh, int64_t nactive, const int64_t *axes,
-                       int64_t nspin, const float *gradient, const float *hessian, const float *weights,
-                       const float *axis_targets, int nthreads, float *out) {
-    const int64_t count = (h1 ? 6 : 3) * nactive;
+int gdft_xc_bas_proj(const gdft_xcbas *b, const float *pts, int64_t npt, int64_t width, int order, int h1,
+                       const int64_t *shs, int64_t nact_sh, int64_t nact, const int64_t *axes,
+                       int64_t nspin, const float *grad, const float *hess, const float *wts,
+                       const float *axis_tgts, int nthreads, float *out) {
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("npt", npt);
+    const int64_t count = (h1 ? 6 : 3) * nact;
     float *parts = fscr(2, nthreads * count);
     if (!parts) return 1;
     memset(parts, 0, (size_t)(nthreads * count) * sizeof(float));
-    direct_job_t job = {.b = b, .points = points, .npoint = npoint, .wid = width < CHUNK ? width : CHUNK,
-                     .nact_sh = nact_sh, .nactive = nactive, .shells = shells, .ord = order,
-                     .axes = axes, .nspin = nspin, .grad = gradient, .hess = hessian, .wts = weights,
-                     .axis_tgts = axis_targets, .parts = parts, .thrs = nthreads};
-    parallel_run(nthreads, h1 ? proj2_worker : proj1_worker, &job);
+    direct_job_t job = {.b = b, .pts = pts, .npt = npt, .wid = width < CHUNK ? width : CHUNK,
+                     .nact_sh = nact_sh, .nact = nact, .shs = shs, .ord = order,
+                     .axes = axes, .nspin = nspin, .grad = grad, .hess = hess, .wts = wts,
+                     .axis_tgts = axis_tgts, .parts = parts, .thrs = nthreads};
+    parallel_run(nthreads, h1 ? proj2_wrk : proj1_wrk, &job);
     freduce(out, parts, count, nthreads);
     return job.failed;
 }
@@ -517,9 +527,9 @@ typedef struct {
     int64_t next;
 } func_job_t;
 
-static void xcfun_worker(void *context, int thr) {
+static void xcfun_wrk(void *ctx, int thr) {
     (void)thr;
-    func_job_t *job = context;
+    func_job_t *job = ctx;
     const int64_t nspin = job->nspin, nsigma = nspin == 1 ? 1 : 3;
     FOR_EACH(chunk, job->next, (job->np + CHUNK - 1) / CHUNK) {
         const int64_t h0 = chunk * CHUNK, np = job->np - h0 < CHUNK ? job->np - h0 : CHUNK;
@@ -532,8 +542,9 @@ static void xcfun_worker(void *context, int thr) {
 /* Functional values on a whole grid, point-major. */
 void gdft_xc_eval(const gdft_xcfun *xc, int64_t nspin, int64_t np, const float *rho, const float *sigma,
                       const float *tau, float *exc, float *vr, float *vs, float *vt, int nthreads) {
+    GDFT_SPAN_FN("xc");
     func_job_t job = {xc, consts(), nspin, np, rho, sigma, tau, exc, vr, vs, vt, 0};
-    parallel_run(np > 4 * CHUNK ? nthreads : 1, xcfun_worker, &job);
+    parallel_run(np > 4 * CHUNK ? nthreads : 1, xcfun_wrk, &job);
 }
 
 /* Spin-resolved first and second derivatives of one libxc component on np points, in libxc's polarized layout:
@@ -541,36 +552,37 @@ void gdft_xc_eval(const gdft_xcfun *xc, int64_t nspin, int64_t np, const float *
  * derivative (np, 3), density-gradient derivative (np, 6), and gradient second derivative (np, 6) out. The caller
  * zeroes what a level does not fill. The wide array below is the only double staging, forced by libxc's ABI. */
 int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, const float *sigma,
-                   const void *vxc_fn, const void *fxc_fn, float *potential, float *grad_deriv,
+                   const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv,
                    float *d2rho, float *drho_dsig,
                    float *d2sig) {
-    const size_t points = (size_t)np;
-    double *wide = gdft_scr(2, points * 29 * sizeof(double));
+    GDFT_SPAN_FN("xc");
+    const size_t pts = (size_t)np;
+    double *wide = gdft_scr(2, pts * 29 * sizeof(double));
     if (!wide) return 1;
-    double *wide_rho = wide, *wide_sigma = wide_rho + 2 * points;
-    double *wide_vpot = wide_sigma + 3 * points, *wide_grad = wide_vpot + 2 * points;
-    double *wsec = wide_grad + 3 * points, *wide_cross = wsec + 3 * points;
-    double *wgsec = wide_cross + 6 * points;
-    for (size_t i = 0; i < 2 * points; i++) wide_rho[i] = rho[i];
-    for (size_t i = 0; i < 3 * points; i++) wide_sigma[i] = sigma ? sigma[i] : 0.0;
+    double *wide_rho = wide, *wide_sigma = wide_rho + 2 * pts;
+    double *wide_vpot = wide_sigma + 3 * pts, *wide_grad = wide_vpot + 2 * pts;
+    double *wsec = wide_grad + 3 * pts, *wide_cross = wsec + 3 * pts;
+    double *wgsec = wide_cross + 6 * pts;
+    for (size_t i = 0; i < 2 * pts; i++) wide_rho[i] = rho[i];
+    for (size_t i = 0; i < 3 * pts; i++) wide_sigma[i] = sigma ? sigma[i] : 0.0;
     if (gga) {
-        ((gga_vxc_fn)vxc_fn)(handle, points, wide_rho, wide_sigma, wide_vpot, wide_grad);
-        ((gga_fxc_fn)fxc_fn)(handle, points, wide_rho, wide_sigma, wsec, wide_cross, wgsec);
-        for (size_t i = 0; i < 3 * points; i++) grad_deriv[i] = (float)wide_grad[i];
-        for (size_t i = 0; i < 6 * points; i++) drho_dsig[i] = (float)wide_cross[i];
-        for (size_t i = 0; i < 6 * points; i++) d2sig[i] = (float)wgsec[i];
+        ((gga_vxc_fn)vxc_fn)(handle, pts, wide_rho, wide_sigma, wide_vpot, wide_grad);
+        ((gga_fxc_fn)fxc_fn)(handle, pts, wide_rho, wide_sigma, wsec, wide_cross, wgsec);
+        for (size_t i = 0; i < 3 * pts; i++) grad_deriv[i] = (float)wide_grad[i];
+        for (size_t i = 0; i < 6 * pts; i++) drho_dsig[i] = (float)wide_cross[i];
+        for (size_t i = 0; i < 6 * pts; i++) d2sig[i] = (float)wgsec[i];
     } else {
-        ((lda_fxc_fn)fxc_fn)(handle, points, wide_rho, wsec);
+        ((lda_fxc_fn)fxc_fn)(handle, pts, wide_rho, wsec);
     }
-    for (size_t i = 0; i < 2 * points; i++) potential[i] = (float)wide_vpot[i];
-    for (size_t i = 0; i < 3 * points; i++) d2rho[i] = (float)wsec[i];
+    for (size_t i = 0; i < 2 * pts; i++) vpot[i] = (float)wide_vpot[i];
+    for (size_t i = 0; i < 3 * pts; i++) d2rho[i] = (float)wsec[i];
     /* A second derivative of an LDA or GGA grows like a power of the inverse density, so on the far points of a grid
      * (total density near 1e-30) it overflows single precision and the pointwise map becomes infinite or NaN. Those
      * points carry no weight in any quadrature, and the potential pass skips blocks below this same floor, so the
      * derivatives there are zeroed rather than left to poison sums whose weights are zero. */
-    for (size_t p = 0; p < points; p++)
+    for (size_t p = 0; p < pts; p++)
         if (rho[2 * p] + rho[2 * p + 1] < 1.0e-12f) {
-            potential[2 * p] = potential[2 * p + 1] = 0.0f;
+            vpot[2 * p] = vpot[2 * p + 1] = 0.0f;
             for (int c = 0; c < 3; c++)
                 d2rho[3 * p + c] = grad_deriv[3 * p + c] = 0.0f;
             for (int c = 0; c < 6; c++) {
@@ -638,86 +650,88 @@ static void grad_blk(const gdft_blas *blas, const eval_t *e, const dens_t *s, co
     for (int64_t i = 0; i < na; i++) {
         float *out = rows + 3 * e->fns[i];
         const float *restrict hr = h + i * np;
-        float weighted[3][CHUNK] __attribute__((aligned(64)));
+        float wtd[3][CHUNK] __attribute__((aligned(64)));
         for (int b = 0; b < 3; b++) {
-            SIMD for (int64_t p = 0; p < np; p++) weighted[b][p] = w->vg[b][p] * hr[p];
+            SIMD for (int64_t p = 0; p < np; p++) wtd[b][p] = w->vg[b][p] * hr[p];
             if (level == MGGA) {
                 const float *restrict ur = u + (b * na + i) * np;
-                SIMD for (int64_t p = 0; p < np; p++) weighted[b][p] += 0.5f * w->vt[p] * ur[p];
+                SIMD for (int64_t p = 0; p < np; p++) wtd[b][p] += 0.5f * w->vt[p] * ur[p];
             }
         }
         for (int a = 0; a < 3; a++)
-            for (int b = 0; b < 3; b++) out[a] += fdot(phi + (GRAD_PAIR[a][b] * na + i) * np, weighted[b], np);
+            for (int b = 0; b < 3; b++) out[a] += fdot(phi + (GRAD_PAIR[a][b] * na + i) * np, wtd[b], np);
     }
 }
 
 /* With a functional (job->xc): rows of its energy at the nmat spin densities. Otherwise rows of nmat terms, each a
  * density and the fields it is projected with. */
-static void grad_worker(void *context, int thr) {
-    pass_t *job = context;
+static void grad_wrk(void *ctx, int thr) {
+    pass_t *job = ctx;
     const gdft_xcgrid *grid = job->grid;
-    const int64_t n = job->basis->nfunction, n2 = n * n, npoint = grid->blks[grid->nblocks];
-    const int level = job->lvl, order = level ? 2 : 1;
+    const int64_t n = job->basis->nao, n2 = n * n, npt = grid->blks[grid->nblk];
+    const int level = job->level, order = level ? 2 : 1;
     float *mine = job->parts + (size_t)thr * job->stride;
     eval_t e;
     dens_t s;
     float *z = fscr(0, 6 * n * CHUNK);
-    if (!eval_scr(&e, job->basis, order) || !dm_scr(&s, n) || !z) {
+    if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n) || !z) {
         job->failed = 1;
         return;
     }
     float *t = z + n * CHUNK, *h = z + 2 * n * CHUNK, *u = z + 3 * n * CHUNK;
-    FOR_EACH_STRIPED(block, grid->nblocks, thr, job->thrs) {
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->thrs) {
         int64_t na, np;
-        const float *phi = blk_bas(job->basis, grid, &e, block, order, &na, &np);
+        const float *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
         if (!phi) continue;
-        const int64_t h0 = grid->blks[block];
+        const int64_t h0 = grid->blks[blk];
         const float *w = grid->wts + h0;
         vals_t v[2];
         deriv_t d;
         if (job->xc) {
             for (int64_t spin = 0; spin < job->nmat; spin++)
-                blk_dm(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
+                blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
                               job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0,
                               &v[spin]);
             blk_xcfun(job->xc, &job->k, job->nmat, level, np, v, &d);
         }
         for (int64_t m = 0; m < job->nmat; m++) {
-            wtd_t weighted;
+            wtd_t wtd;
             if (job->xc)
-                blk_wts(job->nmat, m, level, np, w, &d, v, &weighted);
+                blk_wts(job->nmat, m, level, np, w, &d, v, &wtd);
             else
-                field_wts(job->fields + m * 5 * npoint, npoint, h0, level, np, w, &weighted);
+                field_wts(job->fields + m * 5 * npt, npt, h0, level, np, w, &wtd);
             xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
-            grad_blk(job->blas, &e, &s, phi, na, np, level, &weighted, z, t, h, u, mine);
+            grad_blk(job->blas, &e, &s, phi, na, np, level, &wtd, z, t, h, u, mine);
         }
     }
 }
 
 static int run_grad(pass_t *job, int nthreads, float *rows) {
-    const int64_t count = job->basis->nfunction * 3;
+    const int64_t count = job->basis->nao * 3;
     job->parts = fscr(1, nthreads * count);
     job->stride = count;
     if (!job->parts) return 1;
     memset(job->parts, 0, (size_t)(nthreads * count) * sizeof(float));
-    run_pass(job, nthreads, grad_worker);
+    run_pass(job, nthreads, grad_wrk);
     freduce(rows, job->parts, count, nthreads);
     return job->failed;
 }
 
 /* Nuclear-gradient rows (n, 3) of the XC energy without grid-weight derivatives. */
 int gdft_xc_grad(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_xcfun *xc, const gdft_blas *blas, int64_t nspin,
-                     int level, const float *density, const float *const *occupied, const int64_t *nocc, int nthreads,
+                     int level, const float *dens, const float *const *occ_ptrs, const int64_t *nocc, int nthreads,
                      float *rows) {
-    pass_t job = {.basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .lvl = level,
-                .dens = density, .occ = occupied, .nocc = nocc};
+    GDFT_SPAN_FN("xc");
+    pass_t job = {.basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level,
+                .dens = dens, .occ = occ_ptrs, .nocc = nocc};
     return run_grad(&job, nthreads, rows);
 }
 
 /* The same projection of nterm pairs of densities (nterm, n, n) and fields (nterm, 5, npoint). */
 int gdft_xc_gfld(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nterm, int level,
-                            const float *density, const float *fields, int nthreads, float *rows) {
-    pass_t job = {.basis = basis, .grid = grid, .blas = blas, .nmat = nterm, .lvl = level, .dens = density,
+                            const float *dens, const float *fields, int nthreads, float *rows) {
+    GDFT_SPAN_FN("xc");
+    pass_t job = {.basis = basis, .grid = grid, .blas = blas, .nmat = nterm, .level = level, .dens = dens,
                 .fields = fields};
     return run_grad(&job, nthreads, rows);
 }
@@ -727,19 +741,19 @@ int gdft_xc_gfld(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_bl
  * works on that list, whether it reads the values from the cache or evaluates them. */
 
 int eval_scr(eval_t *e, const gdft_xcbas *b, int order) {
-    e->phi = fscr(4, comp_cnt(order) * b->nfunction * CHUNK);
-    e->mono = fscr(5, b->nmonomial * CHUNK);
-    e->fns = (int64_t *)iscr(6, b->nfunction);
-    e->shells = (int64_t *)iscr(7, b->nshell);
-    e->geometric = (int64_t *)iscr(12, b->nfunction);
-    return e->phi && e->mono && e->fns && e->shells && e->geometric;
+    e->phi = fscr(4, comp_cnt(order) * b->nao * CHUNK);
+    e->mono = fscr(5, b->nmono_tot * CHUNK);
+    e->fns = (int64_t *)iscr(6, b->nao);
+    e->shs = (int64_t *)iscr(7, b->nshell);
+    e->geom = (int64_t *)iscr(12, b->nao);
+    return e->phi && e->mono && e->fns && e->shs && e->geom;
 }
 
 void blk_pts(const gdft_xcgrid *g, int64_t blk, float *xyz, int64_t *np) {
     const int64_t h0 = g->blks[blk];
     *np = g->blks[blk + 1] - h0;
     for (int64_t p = 0; p < *np; p++)
-        for (int a = 0; a < 3; a++) xyz[a * CHUNK + p] = g->points[3 * (h0 + p) + a];
+        for (int a = 0; a < 3; a++) xyz[a * CHUNK + p] = g->pts[3 * (h0 + p) + a];
 }
 
 /* Move the kept rows of every component of phi (ncomp, from, np) to the front: (ncomp, to, np), kept a subsequence of
@@ -757,15 +771,15 @@ static void pack_idx(float *phi, int ncomp, const int64_t *eval, int64_t from, c
 /* Evaluate one block into out (ncomp, kept, np), going through the wider geometric list when it differs. */
 static void eval_kept(const gdft_xcbas *b, const gdft_xcgrid *g, eval_t *e, int64_t blk, int order, float *out) {
     float xyz[3 * CHUNK] __attribute__((aligned(64)));
-    int64_t np, nshells = 0;
+    int64_t np, nshell = 0;
     blk_pts(g, blk, xyz, &np);
     const int64_t kept = g->act[blk];
-    const int64_t geometric = screen_block(b, xyz, np, e->geometric, e->shells, &nshells);
-    float *tgt = geometric == kept ? out : e->phi;
-    eval_blk(b, xyz, np, order, tgt, geometric * np, np, e->shells, nshells, e->mono);
-    if (geometric == kept) return;
+    const int64_t geom = scr_blk(b, xyz, np, e->geom, e->shs, &nshell);
+    float *tgt = geom == kept ? out : e->phi;
+    eval_blk(b, xyz, np, order, tgt, geom * np, np, e->shs, nshell, e->mono);
+    if (geom == kept) return;
     const int ncomp = (int)comp_cnt(order);
-    pack_idx(tgt, ncomp, e->geometric, geometric, e->fns, kept, np);
+    pack_idx(tgt, ncomp, e->geom, geom, e->fns, kept, np);
     if (out != tgt) memcpy(out, tgt, (size_t)(ncomp * kept * np) * sizeof(float));
 }
 
@@ -791,33 +805,34 @@ typedef struct {
     int failed;
 } grid_job_t;
 
-static void scr_worker(void *context, int thr) {
+static void scr_wrk(void *ctx, int thr) {
     (void)thr;
-    grid_job_t *job = context;
+    grid_job_t *job = ctx;
     const gdft_xcbas *b = job->b;
     eval_t e;
     if (!eval_scr(&e, b, 0)) {
         job->failed = 1;
         return;
     }
-    FOR_EACH(block, job->next, job->g->nblocks) {
+    FOR_EACH(blk, job->next, job->g->nblk) {
         float xyz[3 * CHUNK];
         int64_t np;
-        blk_pts(job->g, block, xyz, &np);
-        job->act[block] = screen_block(b, xyz, np, e.fns, e.shells, NULL);
+        blk_pts(job->g, blk, xyz, &np);
+        job->act[blk] = scr_blk(b, xyz, np, e.fns, e.shs, NULL);
     }
 }
 
 /* Geometric screening: the function count of the shells reaching every block. */
-int gdft_xc_scr(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads, int64_t *active) {
-    grid_job_t job = {.b = b, .g = g, .act = active};
-    parallel_run(nthreads, scr_worker, &job);
+int gdft_xc_scr(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads, int64_t *act) {
+    GDFT_SPAN_FN("xc");
+    grid_job_t job = {.b = b, .g = g, .act = act};
+    parallel_run(nthreads, scr_wrk, &job);
     return job.failed;
 }
 
-static void select_worker(void *context, int thr) {
+static void select_wrk(void *ctx, int thr) {
     (void)thr;
-    grid_job_t *job = context;
+    grid_job_t *job = ctx;
     const gdft_xcbas *b = job->b;
     const gdft_xcgrid *g = job->g;
     const int order = g->cache_ord > 0 ? 1 : 0;
@@ -827,13 +842,13 @@ static void select_worker(void *context, int thr) {
         job->failed = 1;
         return;
     }
-    FOR_EACH(block, job->next, g->nblocks) {
+    FOR_EACH(blk, job->next, g->nblk) {
         float xyz[3 * CHUNK] __attribute__((aligned(64)));
-        int64_t np, nshells = 0, kept = 0;
-        blk_pts(g, block, xyz, &np);
-        const int64_t na = screen_block(b, xyz, np, e.geometric, e.shells, &nshells);
-        if (na) eval_blk(b, xyz, np, order, e.phi, na * np, np, e.shells, nshells, e.mono);
-        int64_t *list = job->fns + g->starts[block];
+        int64_t np, nshell = 0, kept = 0;
+        blk_pts(g, blk, xyz, &np);
+        const int64_t na = scr_blk(b, xyz, np, e.geom, e.shs, &nshell);
+        if (na) eval_blk(b, xyz, np, order, e.phi, na * np, np, e.shs, nshell, e.mono);
+        int64_t *list = job->fns + g->starts[blk];
         for (int64_t i = 0; i < na; i++) {
             float max = 0.0f;
             for (int c = 0; c < ncomp; c++) {
@@ -841,23 +856,24 @@ static void select_worker(void *context, int thr) {
 #pragma omp simd reduction(max : max)
                 for (int64_t p = 0; p < np; p++) max = fabsf(v[p]) > max ? fabsf(v[p]) : max;
             }
-            if (max > job->cut) list[kept++] = e.geometric[i];
+            if (max > job->cut) list[kept++] = e.geom[i];
         }
-        job->act[block] = kept;
+        job->act[blk] = kept;
     }
 }
 
 /* Keep, per block, the functions whose value or gradient exceeds cutoff somewhere: functions (sum of geometric counts,
  * each block's list at g->starts[block]) and their counts in active. */
-int gdft_xc_select(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads, float cutoff, int64_t *functions, int64_t *active) {
-    grid_job_t job = {.b = b, .g = g, .act = active, .fns = functions, .cut = cutoff};
-    parallel_run(nthreads, select_worker, &job);
+int gdft_xc_select(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads, float cut, int64_t *fns, int64_t *act) {
+    GDFT_SPAN_FN("xc");
+    grid_job_t job = {.b = b, .g = g, .act = act, .fns = fns, .cut = cut};
+    parallel_run(nthreads, select_wrk, &job);
     return job.failed;
 }
 
-static void fill_worker(void *context, int thr) {
+static void fill_wrk(void *ctx, int thr) {
     (void)thr;
-    grid_job_t *job = context;
+    grid_job_t *job = ctx;
     const gdft_xcbas *b = job->b;
     const gdft_xcgrid *g = job->g;
     eval_t e;
@@ -865,16 +881,17 @@ static void fill_worker(void *context, int thr) {
         job->failed = 1;
         return;
     }
-    FOR_EACH(block, job->next, g->nblocks) {
-        if (g->offs[block] < 0 || !g->act[block]) continue;
-        memcpy(e.fns, g->fns + g->starts[block], (size_t)g->act[block] * sizeof(int64_t));
-        eval_kept(b, g, &e, block, (int)g->cache_ord, g->cache + g->offs[block]);
+    FOR_EACH(blk, job->next, g->nblk) {
+        if (g->offs[blk] < 0 || !g->act[blk]) continue;
+        memcpy(e.fns, g->fns + g->starts[blk], (size_t)g->act[blk] * sizeof(int64_t));
+        eval_kept(b, g, &e, blk, (int)g->cache_ord, g->cache + g->offs[blk]);
     }
 }
 
 int gdft_xc_cache(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads) {
+    GDFT_SPAN_FN("xc");
     grid_job_t job = {.b = b, .g = g};
-    parallel_run(nthreads, fill_worker, &job);
+    parallel_run(nthreads, fill_wrk, &job);
     return job.failed;
 }
 
@@ -883,7 +900,7 @@ int gdft_xc_cache(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads) {
 #define PI 3.14159265358979323846f
 #define FLOOR 1.0e-15f
 
-static const float KERN_THIRD = 1.0f / 3.0f, F32X4_KTHIRD = 4.0f / 3.0f;
+static const float KERNEL_THIRD = 1.0f / 3.0f, F32X4_KTHIRD = 4.0f / 3.0f;
 
 const_t consts(void) {
     const_t c;
@@ -934,15 +951,15 @@ __attribute__((always_inline)) static inline void pw92_spin(const const_t *k, in
         pw92_branch(r, PW92P_FERRO, &e1, &d1);
         pw92_branch(r, PW92P_STIFF, &a, &da);
     }
-    const float curvature = mod ? k->curv : PW92_CURV;
+    const float curv = mod ? k->curv : PW92_CURV;
     const float stiff = -a, dstiffness = -da;
     const float plus = 1.0f + z, minus = 1.0f - z, cp = gdft_cbrt_f(plus), cm = gdft_cbrt_f(minus);
     const float f = (plus * cp + minus * cm - 2.0f) / k->two_four_thirds;
     const float df = F32X4_KTHIRD * (cp - cm) / k->two_four_thirds;
     const float z3 = z * z * z, z4 = z3 * z, diff = e1 - e0;
-    *energy = e0 + stiff * f * (1.0f - z4) / curvature + diff * f * z4;
-    *dr = d0 + dstiffness * f * (1.0f - z4) / curvature + (d1 - d0) * f * z4;
-    *dz = stiff * (df * (1.0f - z4) - 4.0f * f * z3) / curvature + diff * (df * z4 + 4.0f * f * z3);
+    *energy = e0 + stiff * f * (1.0f - z4) / curv + diff * f * z4;
+    *dr = d0 + dstiffness * f * (1.0f - z4) / curv + (d1 - d0) * f * z4;
+    *dz = stiff * (df * (1.0f - z4) - 4.0f * f * z3) / curv + diff * (df * z4 + 4.0f * f * z3);
 }
 
 /* The sigma derivative is a ratio whose denominator, the gradient invariant, goes subnormal on the far tail of a grid
@@ -956,10 +973,10 @@ __attribute__((always_inline)) static inline void pw92_spin(const const_t *k, in
  * grid (density near 1e-15) that scale underflows before the gradient does, so the reciprocal alone reaches infinity in
  * single precision and the products of it become not-a-number. The enhancement is saturated far below this cap, and the
  * cap keeps every ratio that follows finite; a zero gradient stays exactly zero. */
-#define REDUCED_MAX 1.0e30f
+#define RED_MAX 1.0e30f
 
-__attribute__((always_inline)) static inline float reduced_grad(float product) {
-    return product < REDUCED_MAX ? product : REDUCED_MAX;
+__attribute__((always_inline)) static inline float red_grad(float product) {
+    return product < RED_MAX ? product : RED_MAX;
 }
 
 /* exp(x) - 1 by its series near zero, where the subtraction loses the leading digits: the correlation variable below
@@ -1001,7 +1018,7 @@ __attribute__((always_inline)) static inline enh_t pbe_corr(const const_t *k, fl
     return out;
 }
 
-void slater(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho, float *restrict exc,
+void slater(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho, float *restrict exc,
                    float *restrict vr) {
     /* The coefficient is loaded once: a member access inside the loop body keeps the vectorizer from proving the
      * loop is a pure pointwise map. */
@@ -1010,8 +1027,8 @@ void slater(const const_t *k, int64_t nspin, int64_t np, float weight, const flo
         SIMD for (int64_t p = 0; p < np; p++) {
             const int on = rho[p] >= FLOOR;
             const float e = on ? coeff * gdft_cbrt_f(on ? rho[p] : 1.0f) : 0.0f;
-            exc[p] += weight * e;
-            vr[p] += weight * F32X4_KTHIRD * e;
+            exc[p] += wt * e;
+            vr[p] += wt * F32X4_KTHIRD * e;
         }
         return;
     }
@@ -1020,35 +1037,35 @@ void slater(const const_t *k, int64_t nspin, int64_t np, float weight, const flo
         const int on = total >= FLOOR, ona = a >= FLOOR, onb = b >= FLOOR;
         const float ea = on && ona ? coeff * gdft_cbrt_f(ona ? 2.0f * a : 1.0f) : 0.0f;
         const float eb = on && onb ? coeff * gdft_cbrt_f(onb ? 2.0f * b : 1.0f) : 0.0f;
-        exc[p] += on ? weight * (a * ea + b * eb) / (on ? total : 1.0f) : 0.0f;
-        vr[2 * p] += weight * F32X4_KTHIRD * ea;
-        vr[2 * p + 1] += weight * F32X4_KTHIRD * eb;
+        exc[p] += on ? wt * (a * ea + b * eb) / (on ? total : 1.0f) : 0.0f;
+        vr[2 * p] += wt * F32X4_KTHIRD * ea;
+        vr[2 * p + 1] += wt * F32X4_KTHIRD * eb;
     }
 }
 
-void pw92(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho, float *restrict exc,
+void pw92(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho, float *restrict exc,
                  float *restrict vr) {
     if (nspin == 1) {
         SIMD for (int64_t p = 0; p < np; p++) {
             const int on = rho[p] >= FLOOR;
-            const float w = on ? weight : 0.0f, rad = k->wigner / gdft_cbrt_f(on ? rho[p] : 1.0f);
+            const float w = on ? wt : 0.0f, rad = k->wigner / gdft_cbrt_f(on ? rho[p] : 1.0f);
             float e, d;
             pw92_branch(rad, PW92P_PARA, &e, &d);
             exc[p] += w * e;
-            vr[p] += w * (e - KERN_THIRD * rad * d);
+            vr[p] += w * (e - KERNEL_THIRD * rad * d);
         }
         return;
     }
     SIMD for (int64_t p = 0; p < np; p++) {
         const float a = rho[2 * p], b = rho[2 * p + 1], total = a + b;
         const int on = total >= FLOOR;
-        const float w = on ? weight : 0.0f, safe = on ? total : 1.0f;
+        const float w = on ? wt : 0.0f, safe = on ? total : 1.0f;
         float z = (a - b) / safe;
         z = z > 0.999999999999f ? 0.999999999999f : (z < -0.999999999999f ? -0.999999999999f : z);
         const float rad = k->wigner / gdft_cbrt_f(safe);
         float e, dr, dz;
         pw92_spin(k, 0, rad, z, &e, &dr, &dz);
-        const float com = e - KERN_THIRD * rad * dr;
+        const float com = e - KERNEL_THIRD * rad * dr;
         exc[p] += w * e;
         vr[2 * p] += w * (com + (1.0f - z) * dz);
         vr[2 * p + 1] += w * (com - (1.0f + z) * dz);
@@ -1056,27 +1073,27 @@ void pw92(const const_t *k, int64_t nspin, int64_t np, float weight, const float
 }
 
 /* Exchange of one spin from its density and gradient invariant: energy per electron, potential, sigma derivative. */
-__attribute__((always_inline)) static inline void pbe_x_spin(const const_t *k, float density, float sigma, float *e, float *vr, float *vs) {
-    const int on = density >= FLOOR;
-    const float doubled = on ? 2.0f * density : 1.0f, c = gdft_cbrt_f(doubled);
-    const float denom = 2.0f * k->fermi * c * doubled, inverse = 1.0f / (denom * denom);
-    const float s2 = sigma > 0.0f ? reduced_grad(4.0f * sigma * inverse) : 0.0f;
+__attribute__((always_inline)) static inline void pbe_x_spin(const const_t *k, float dens, float sigma, float *e, float *vr, float *vs) {
+    const int on = dens >= FLOOR;
+    const float doubled = on ? 2.0f * dens : 1.0f, c = gdft_cbrt_f(doubled);
+    const float denom = 2.0f * k->fermi * c * doubled, inv = 1.0f / (denom * denom);
+    const float s2 = sigma > 0.0f ? red_grad(4.0f * sigma * inv) : 0.0f;
     const float d = KAPPA + BETA_X * s2, r = 1.0f / d;
     const float f = 1.0f + KAPPA - KAPPA * KAPPA * r, dfs = KAPPA * KAPPA * BETA_X * s2 * r * r;
     const float local = k->lda_ex * c, energy = local * f;
     *e = on ? energy : 0.0f;
     *vr = on ? F32X4_KTHIRD * energy - (8.0f / 3.0f) * local * dfs : 0.0f;
-    *vs = on && sigma > 0.0f ? density * local * dfs / (sigma > GRAD_FLR ? sigma : GRAD_FLR) : 0.0f;
+    *vs = on && sigma > 0.0f ? dens * local * dfs / (sigma > GRAD_FLR ? sigma : GRAD_FLR) : 0.0f;
 }
 
-void pbe_x(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho, const float *sigma,
+void pbe_x(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho, const float *sigma,
                   float *restrict exc, float *restrict vr, float *restrict vs) {
     if (nspin == 1) {
         SIMD for (int64_t p = 0; p < np; p++) {
             const int on = rho[p] >= FLOOR;
-            const float w = on ? weight : 0.0f, density = on ? rho[p] : 1.0f, c = gdft_cbrt_f(density);
-            const float denom = 2.0f * k->fermi * c * density, inverse = 1.0f / (denom * denom);
-            const float s2 = sigma[p] > 0.0f ? reduced_grad(sigma[p] * inverse) : 0.0f;
+            const float w = on ? wt : 0.0f, dens = on ? rho[p] : 1.0f, c = gdft_cbrt_f(dens);
+            const float denom = 2.0f * k->fermi * c * dens, inv = 1.0f / (denom * denom);
+            const float s2 = sigma[p] > 0.0f ? red_grad(sigma[p] * inv) : 0.0f;
             const float d = KAPPA + BETA_X * s2, r = 1.0f / d;
             /* The derivative products are formed against s2 and divided by sigma at the end, so neither df nor the
              * reciprocal scale has to be finite on its own. */
@@ -1084,14 +1101,14 @@ void pbe_x(const const_t *k, int64_t nspin, int64_t np, float weight, const floa
             const float local = k->lda_ex * c, energy = local * f;
             exc[p] += w * energy;
             vr[p] += w * (F32X4_KTHIRD * energy - (8.0f / 3.0f) * local * dfs);
-            vs[p] += sigma[p] > 0.0f ? w * density * local * dfs / (sigma[p] > GRAD_FLR ? sigma[p] : GRAD_FLR) : 0.0f;
+            vs[p] += sigma[p] > 0.0f ? w * dens * local * dfs / (sigma[p] > GRAD_FLR ? sigma[p] : GRAD_FLR) : 0.0f;
         }
         return;
     }
     SIMD for (int64_t p = 0; p < np; p++) {
         const float a = rho[2 * p], b = rho[2 * p + 1], total = a + b;
         const int on = total >= FLOOR;
-        const float w = on ? weight : 0.0f;
+        const float w = on ? wt : 0.0f;
         float ea, pa, sa, eb, pb, sb;
         pbe_x_spin(k, a, sigma[3 * p], &ea, &pa, &sa);
         pbe_x_spin(k, b, sigma[3 * p + 2], &eb, &pb, &sb);
@@ -1103,18 +1120,18 @@ void pbe_x(const const_t *k, int64_t nspin, int64_t np, float weight, const floa
     }
 }
 
-void pbe_c(const const_t *k, int64_t nspin, int64_t np, float weight, const float *rho, const float *sigma,
+void pbe_c(const const_t *k, int64_t nspin, int64_t np, float wt, const float *rho, const float *sigma,
                   float *restrict exc, float *restrict vr, float *restrict vs) {
     if (nspin == 1) {
         SIMD for (int64_t p = 0; p < np; p++) {
             const int on = rho[p] >= FLOOR;
-            const float w = on ? weight : 0.0f, density = on ? rho[p] : 1.0f, c = gdft_cbrt_f(density);
+            const float w = on ? wt : 0.0f, dens = on ? rho[p] : 1.0f, c = gdft_cbrt_f(dens);
             const float rad = k->wigner / c;
             float local, dlocal;
             pw92_branch(rad, PW92_PARA, &local, &dlocal);
             const float scr = sqrtf(4.0f * k->fermi * c / PI);
-            const float denom = 2.0f * scr * density, inverse = 1.0f / (denom * denom);
-            const float t2 = sigma[p] > 0.0f ? reduced_grad(sigma[p] * inverse) : 0.0f;
+            const float denom = 2.0f * scr * dens, inv = 1.0f / (denom * denom);
+            const float t2 = sigma[p] > 0.0f ? red_grad(sigma[p] * inv) : 0.0f;
             const enh_t enh = pbe_corr(k, k->beta_over_gamma * t2,
                                                             pbe_expm1(-local / k->gamma), k->gamma);
             const float scl = 1.0f / (1.0f + enh.val);
@@ -1122,27 +1139,27 @@ void pbe_c(const const_t *k, int64_t nspin, int64_t np, float weight, const floa
             const float dh_dt = k->gamma * enh.slp * scl;
             const float dh_dr = k->gamma * enh.e * scl * dlocal, energy = local + h;
             exc[p] += w * energy;
-            vr[p] += w * (energy - KERN_THIRD * rad * (dlocal + dh_dr) - (7.0f / 3.0f) * t2 * dh_dt);
-            vs[p] += sigma[p] > 0.0f ? w * density * dh_dt * t2 / (sigma[p] > GRAD_FLR ? sigma[p] : GRAD_FLR) : 0.0f;
+            vr[p] += w * (energy - KERNEL_THIRD * rad * (dlocal + dh_dr) - (7.0f / 3.0f) * t2 * dh_dt);
+            vs[p] += sigma[p] > 0.0f ? w * dens * dh_dt * t2 / (sigma[p] > GRAD_FLR ? sigma[p] : GRAD_FLR) : 0.0f;
         }
         return;
     }
     SIMD for (int64_t p = 0; p < np; p++) {
         const float alpha = rho[2 * p], beta = rho[2 * p + 1], sum = alpha + beta;
         const int on = sum >= FLOOR;
-        const float w = on ? weight : 0.0f, tot = on ? sum : 1.0f;
-        const float gradient = sigma[3 * p] + 2.0f * sigma[3 * p + 1] + sigma[3 * p + 2];
+        const float w = on ? wt : 0.0f, tot = on ? sum : 1.0f;
+        const float grad = sigma[3 * p] + 2.0f * sigma[3 * p + 1] + sigma[3 * p + 2];
         float z = (alpha - beta) / tot;
         z = z > 0.999999999999f ? 0.999999999999f : (z < -0.999999999999f ? -0.999999999999f : z);
         const float c = gdft_cbrt_f(tot), rad = k->wigner / c;
         float local, dlocal, dz_local;
         pw92_spin(k, 1, rad, z, &local, &dlocal, &dz_local);
         const float cp = gdft_cbrt_f(1.0f + z), cm = gdft_cbrt_f(1.0f - z);
-        const float phi = 0.5f * (cp * cp + cm * cm), dphi = KERN_THIRD * (1.0f / cp - 1.0f / cm);
+        const float phi = 0.5f * (cp * cp + cm * cm), dphi = KERNEL_THIRD * (1.0f / cp - 1.0f / cm);
         const float phi3 = phi * phi * phi;
         const float scr = sqrtf(4.0f * k->fermi * c / PI);
-        const float denom = 2.0f * phi * scr * tot, inverse = 1.0f / (denom * denom);
-        const float t2 = gradient > 0.0f ? reduced_grad(gradient * inverse) : 0.0f, gp = k->gamma * phi3;
+        const float denom = 2.0f * phi * scr * tot, inv = 1.0f / (denom * denom);
+        const float t2 = grad > 0.0f ? red_grad(grad * inv) : 0.0f, gp = k->gamma * phi3;
         const enh_t enh = pbe_corr(k, k->beta_over_gamma * t2, pbe_expm1(-local / gp), gp);
         const float scl = 1.0f / (1.0f + enh.val);
         const float h = gp * gdft_log1p_f(enh.val);
@@ -1154,9 +1171,9 @@ void pbe_c(const const_t *k, int64_t nspin, int64_t np, float weight, const floa
         const float dh_dphi = 3.0f * h / phi - 3.0f * local * dh_de / phi - 2.0f * t2 * dh_dt / phi;
         const float dh_dz = dh_de * dz_local + dh_dphi * dphi;
         const float energy = local + h;
-        const float com = energy - KERN_THIRD * rad * (dlocal + dh_dr) - (7.0f / 3.0f) * t2 * dh_dt;
+        const float com = energy - KERNEL_THIRD * rad * (dlocal + dh_dr) - (7.0f / 3.0f) * t2 * dh_dt;
         const float dz = dz_local + dh_dz,
-                    s = gradient > 0.0f ? w * tot * dh_dt * t2 / (gradient > GRAD_FLR ? gradient : GRAD_FLR) : 0.0f;
+                    s = grad > 0.0f ? w * tot * dh_dt * t2 / (grad > GRAD_FLR ? grad : GRAD_FLR) : 0.0f;
         exc[p] += w * energy;
         vr[2 * p] += w * (com + (1.0f - z) * dz);
         vr[2 * p + 1] += w * (com - (1.0f + z) * dz);
@@ -1182,14 +1199,14 @@ void pbe_c(const const_t *k, int64_t nspin, int64_t np, float weight, const floa
 #define LYP_D 0.349f
 #define LYP_CF 2.871234000f /* 3/10 (3 pi^2)^(2/3) */
 
-void b3lyp(const const_t *k, int64_t np, float weight, const float *rho, const float *sigma, float *restrict exc,
+void b3lyp(const const_t *k, int64_t np, float wt, const float *rho, const float *sigma, float *restrict exc,
            float *restrict vr, float *restrict vs) {
     const float lda = k->lda_ex, wigner = k->wigner;
     const float xx0 = VWN_X0 * VWN_X0 + VWN_B * VWN_X0 + VWN_C, mx = VWN_B * VWN_X0 / xx0;
     const float bx = VWN_B + 2.0f * VWN_X0;
     SIMD for (int64_t p = 0; p < np; p++) {
         const int on = rho[p] >= FLOOR;
-        const float w = on ? weight : 0.0f, n = on ? rho[p] : 1.0f, sg = sigma[p] > 0.0f ? sigma[p] : 0.0f;
+        const float w = on ? wt : 0.0f, n = on ? rho[p] : 1.0f, sg = sigma[p] > 0.0f ? sigma[p] : 0.0f;
         const float c = gdft_cbrt_f(n);
 
         const float es = lda * c;
@@ -1221,8 +1238,8 @@ void b3lyp(const const_t *k, int64_t np, float weight, const float *rho, const f
         const float r2 = rn * rn, r4 = r2 * r2, s = ok ? sg * r4 * r4 : 0.0f;
         const float pd = (3.0f + 7.0f * dl) * (1.0f / 72.0f), wl = LYP_CF - s * pd;
         const float el = -LYP_A * q0 - LYP_A * LYP_B * g * wl;
-        const float vl = -LYP_A * (q0 + LYP_D * r * q0 * q0 * KERN_THIRD) -
-                           LYP_A * LYP_B * g * (wl * (1.0f + dl * KERN_THIRD) +
+        const float vl = -LYP_A * (q0 + LYP_D * r * q0 * q0 * KERNEL_THIRD) -
+                           LYP_A * LYP_B * g * (wl * (1.0f + dl * KERNEL_THIRD) +
                                                    s * (1.0f / 216.0f) * (24.0f + 56.0f * dl +
                                                                           7.0f * rn * (LYP_C + LYP_D * q * q)));
         const float sl = LYP_A * LYP_B * g * r4 * rn * pd;
@@ -1245,7 +1262,7 @@ typedef struct {
     int64_t natom, nspin;
     const int64_t *atoms;           /* (nfunction,) */
     const float *h0, *map;       /* (nspin, nc, npoint), (npoint, d, d) */
-    int64_t potentials, basis, pair, diag, resp, size; /* offsets into a part, and its size */
+    int64_t vpots, basis, pair, diag, resp, size; /* offsets into a part, and its size */
 } nuc_job_t;
 
 /* Second derivative pair index of (a, b), and the third derivative component of a pair and an axis. */
@@ -1253,18 +1270,18 @@ static const int NUC_PAIR[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
 static const int NUC_THIRD[6][3] = {{10, 11, 12}, {11, 13, 14}, {12, 14, 15}, {13, 16, 17}, {14, 17, 18}, {15, 18, 19}};
 
 typedef struct {
-    float *loc, *c, *t, *dt, *curv, *u, *dc, *prod, *z, *rho, *change, *pot;
+    float *loc, *c, *t, *dt, *curv, *u, *dc, *prod, *z, *rho, *change, *vpot;
 } nuc_scr_t;
 
-static void scatter_square(const int64_t *functions, int64_t na, int64_t n, const float *blk, float *tgt) {
+static void scatter_square(const int64_t *fns, int64_t na, int64_t n, const float *blk, float *tgt) {
     for (int64_t i = 0; i < na; i++) {
-        float *row = tgt + functions[i] * n;
-        for (int64_t j = 0; j < na; j++) row[functions[j]] += blk[i * na + j];
+        float *row = tgt + fns[i] * n;
+        for (int64_t j = 0; j < na; j++) row[fns[j]] += blk[i * na + j];
     }
 }
 
 /* out[mu, p] = sum_{k < nk} w[k][p] phi[k][mu][p] */
-static void weighted_sum(int nk, int64_t na, int64_t np, const float *const *w, const float *const *phi, float *out) {
+static void wtd_sum(int nk, int64_t na, int64_t np, const float *const *w, const float *const *phi, float *out) {
     for (int64_t i = 0; i < na; i++) {
         float *restrict r = out + i * np;
         for (int k = 0; k < nk; k++) {
@@ -1278,49 +1295,49 @@ static void weighted_sum(int nk, int64_t na, int64_t np, const float *const *w, 
 }
 /* All terms of one density channel on one block; its density changes go to s->rho (3 natom, nc, CHUNK). */
 static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int64_t spin, const float *phi,
-                       int64_t na, int64_t np, const float *weights, const float *h0, float *mine) {
+                       int64_t na, int64_t np, const float *wts, const float *h0, float *mine) {
     const gdft_blas *blas = job->pass.blas;
-    const int gga = job->pass.lvl;
-    const int64_t n = job->pass.basis->nfunction, natom = job->natom, area = na * np;
-    const int64_t npoint = job->pass.grid->blks[job->pass.grid->nblocks];
-    const int64_t *functions = e->fns, *atoms = job->atoms;
+    const int gga = job->pass.level;
+    const int64_t n = job->pass.basis->nao, natom = job->natom, area = na * np;
+    const int64_t npt = job->pass.grid->blks[job->pass.grid->nblk];
+    const int64_t *fns = e->fns, *atoms = job->atoms;
     float wv[CHUNK] __attribute__((aligned(64))), wg[3][CHUNK] __attribute__((aligned(64)));
     memset(wg, 0, sizeof(wg));
-    SIMD for (int64_t p = 0; p < np; p++) wv[p] = weights[p] * h0[p];
+    SIMD for (int64_t p = 0; p < np; p++) wv[p] = wts[p] * h0[p];
     for (int a = 0; gga && a < 3; a++)
-        SIMD for (int64_t p = 0; p < np; p++) wg[a][p] = weights[p] * h0[(a + 1) * npoint + p];
-    xc_gather(job->pass.dens + spin * n * n, n, functions, na, s->loc);
+        SIMD for (int64_t p = 0; p < np; p++) wg[a][p] = wts[p] * h0[(a + 1) * npt + p];
+    xc_gather(job->pass.dens + spin * n * n, n, fns, na, s->loc);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->loc, na, phi, np, 0.0f, s->c, np);
     const float *val_wts[4] = {wv, wg[0], wg[1], wg[2]};
     const float *val_rows[4] = {phi, phi + area, phi + 2 * area, phi + 3 * area};
-    weighted_sum(gga ? 4 : 1, na, np, val_wts, val_rows, s->t);
+    wtd_sum(gga ? 4 : 1, na, np, val_wts, val_rows, s->t);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->loc, na, s->t, np, 0.0f, s->dt, np);
     for (int a = 0; a < 3; a++) {
         const float *deriv = phi + (a + 1) * area;
-        float *curvature = s->curv + a * area;
+        float *curv = s->curv + a * area;
         if (gga) {
             const float *w[3] = {wg[0], wg[1], wg[2]};
             const float *rows[3] = {phi + (4 + NUC_PAIR[a][0]) * area, phi + (4 + NUC_PAIR[a][1]) * area,
                                     phi + (4 + NUC_PAIR[a][2]) * area};
-            weighted_sum(3, na, np, w, rows, curvature);
+            wtd_sum(3, na, np, w, rows, curv);
         } else {
-            memset(curvature, 0, (size_t)area * sizeof(float));
+            memset(curv, 0, (size_t)area * sizeof(float));
         }
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, deriv, np, s->t, np, 0.0f, s->prod, na);
         if (gga)
-            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, curvature, np, phi, np, 1.0f, s->prod, na);
-        scatter_square(functions, na, n, s->prod, mine + job->basis + (spin * 3 + a) * n * n);
+            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, curv, np, phi, np, 1.0f, s->prod, na);
+        scatter_square(fns, na, n, s->prod, mine + job->basis + (spin * 3 + a) * n * n);
         float *u = s->u + a * area;
         for (int64_t i = 0; i < na; i++) {
             float *restrict r = u + i * np;
-            const float *restrict d = deriv + i * np, *restrict k = curvature + i * np;
+            const float *restrict d = deriv + i * np, *restrict k = curv + i * np;
             SIMD for (int64_t p = 0; p < np; p++) r[p] = wv[p] * d[p] + k[p];
         }
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->loc, na, deriv, np, 0.0f,
                     s->dc + a * area, np);
     }
     /* same-function second derivatives */
-    float *diagonal = mine + job->diag;
+    float *diag_out = mine + job->diag;
     for (int pair = 0; pair < 6; pair++)
         for (int64_t i = 0; i < na; i++) {
             float sum = fdot(phi + (4 + pair) * area + i * np, s->dt + i * np, np);
@@ -1332,7 +1349,7 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
                 for (int64_t p = 0; p < np; p++) tot += h2[p] * w[p] * c[p];
                 sum += tot;
             }
-            diagonal[functions[i] * 6 + pair] += sum;
+            diag_out[fns[i] * 6 + pair] += sum;
         }
     /* pair term: M^ab = d_a phi u_b^T + K_a d_b phi^T, and P[A, B, a, b] = P[B, A, b, a] */
     float *pair = mine + job->pair;
@@ -1345,9 +1362,9 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
                             phi + (b + 1) * area, np, 1.0f, s->prod, na);
             for (int64_t i = 0; i < na; i++) {
                 const float *restrict m = s->prod + i * na, *restrict d = s->loc + i * na;
-                const int64_t atom = atoms[functions[i]];
+                const int64_t atom = atoms[fns[i]];
                 for (int64_t j = 0; j < na; j++) {
-                    const int64_t other = atoms[functions[j]];
+                    const int64_t other = atoms[fns[j]];
                     const float term = 2.0f * d[j] * m[j];
                     pair[((atom * natom + other) * 3 + a) * 3 + b] += term;
                     if (a != b) pair[((other * natom + atom) * 3 + b) * 3 + a] += term;
@@ -1360,15 +1377,15 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
     memset(rho, 0, (size_t)(3 * natom * nc * CHUNK) * sizeof(float));
     for (int a = 0; a < 3; a++)
         for (int64_t i = 0; i < na; i++) {
-            float *restrict out = rho + (atoms[functions[i]] * 3 + a) * nc * CHUNK;
+            float *restrict out = rho + (atoms[fns[i]] * 3 + a) * nc * CHUNK;
             const float *restrict d = phi + (a + 1) * area + i * np, *restrict c = s->c + i * np;
             SIMD for (int64_t p = 0; p < np; p++) out[p] -= 2.0f * d[p] * c[p];
             for (int b = 0; gga && b < 3; b++) {
-                float *restrict gradient = out + (b + 1) * CHUNK;
+                float *restrict grad = out + (b + 1) * CHUNK;
                 const float *restrict h1 = phi + (4 + NUC_PAIR[a][b]) * area + i * np;
                 const float *restrict ctr = s->dc + b * area + i * np;
                 SIMD for (int64_t p = 0; p < np; p++)
-                    gradient[p] -= 2.0f * (h1[p] * c[p] + d[p] * ctr[p]);
+                    grad[p] -= 2.0f * (h1[p] * c[p] + d[p] * ctr[p]);
             }
         }
 }
@@ -1376,49 +1393,49 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
 /* The potential responses of one block: apply the pointwise map to the density changes, add the response Hessian, and
  * accumulate M_x (the potential derivative is M_x + M_x^T) for every coordinate with a change on this block. */
 static void respond(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, const float *phi, int64_t na,
-                    int64_t np, const float *map, const float *weights, float *mine) {
+                    int64_t np, const float *map, const float *wts, float *mine) {
     const gdft_blas *blas = job->pass.blas;
-    const int nc = job->pass.lvl ? 4 : 1;
-    const int64_t n = job->pass.basis->nfunction, nspin = job->nspin, count = 3 * job->natom, area = na * np;
+    const int nc = job->pass.level ? 4 : 1;
+    const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom, area = na * np;
     const int64_t dim = nspin * nc, stride = nc * CHUNK;
     const float scl = nspin == 1 ? 0.5f : 1.0f;
     for (int64_t x = 0; x < count; x++)
         for (int64_t u = 0; u < dim; u++) {
-            float *restrict out = s->pot + ((u / nc) * count + x) * stride + (u % nc) * CHUNK;
+            float *restrict out = s->vpot + ((u / nc) * count + x) * stride + (u % nc) * CHUNK;
             memset(out, 0, CHUNK * sizeof(float));
             for (int64_t v = 0; v < dim; v++) {
                 const float *restrict in = s->rho + ((v / nc) * count + x) * stride + (v % nc) * CHUNK;
                 const float *restrict slab = map + (u * dim + v) * CHUNK;
                 SIMD for (int64_t p = 0; p < np; p++) out[p] += scl * slab[p] * in[p];
             }
-            SIMD for (int64_t p = 0; p < np; p++) out[p] *= weights[p];
+            SIMD for (int64_t p = 0; p < np; p++) out[p] *= wts[p];
         }
     for (int64_t spin = 0; spin < nspin; spin++)
-        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, count, count, stride, 1.0f, s->pot + spin * count * stride, stride,
+        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, count, count, stride, 1.0f, s->vpot + spin * count * stride, stride,
                     s->rho + spin * count * stride, stride, 1.0f, mine + job->resp, count);
     for (int64_t spin = 0; spin < nspin; spin++)
         for (int64_t x = 0; x < count; x++) {
-            const float *pot = s->pot + (spin * count + x) * stride;
+            const float *vpot = s->vpot + (spin * count + x) * stride;
             float half[CHUNK] __attribute__((aligned(64)));
             int nonzero = 0;
             for (int k = 0; k < nc; k++)
-                for (int64_t p = 0; p < np; p++) nonzero |= pot[k * CHUNK + p] != 0.0f;
+                for (int64_t p = 0; p < np; p++) nonzero |= vpot[k * CHUNK + p] != 0.0f;
             if (!nonzero) continue;
-            SIMD for (int64_t p = 0; p < np; p++) half[p] = 0.5f * pot[p];
-            const float *w[4] = {half, pot + CHUNK, pot + 2 * CHUNK, pot + 3 * CHUNK};
+            SIMD for (int64_t p = 0; p < np; p++) half[p] = 0.5f * vpot[p];
+            const float *w[4] = {half, vpot + CHUNK, vpot + 2 * CHUNK, vpot + 3 * CHUNK};
             const float *rows[4] = {phi, phi + area, phi + 2 * area, phi + 3 * area};
-            weighted_sum(nc, na, np, w, rows, s->z);
+            wtd_sum(nc, na, np, w, rows, s->z);
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, s->z, np, phi, np, 0.0f, s->prod, na);
-            scatter_square(e->fns, na, n, s->prod, mine + job->potentials + (spin * count + x) * n * n);
+            scatter_square(e->fns, na, n, s->prod, mine + job->vpots + (spin * count + x) * n * n);
         }
 }
 
-static void nuc_worker(void *context, int thr) {
-    nuc_job_t *job = context;
+static void nuc_wrk(void *ctx, int thr) {
+    nuc_job_t *job = ctx;
     const gdft_xcgrid *grid = job->pass.grid;
-    const int gga = job->pass.lvl, order = gga ? 3 : 2, nc = gga ? 4 : 1;
-    const int64_t n = job->pass.basis->nfunction, nspin = job->nspin, count = 3 * job->natom, dim = nspin * nc;
-    const int64_t npoint = grid->blks[grid->nblocks];
+    const int gga = job->pass.level, order = gga ? 3 : 2, nc = gga ? 4 : 1;
+    const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom, dim = nspin * nc;
+    const int64_t npt = grid->blks[grid->nblk];
     float *mine = job->pass.parts + (size_t)thr * job->pass.stride;
     eval_t e;
     nuc_scr_t s;
@@ -1430,54 +1447,58 @@ static void nuc_worker(void *context, int thr) {
     s.loc = base, s.prod = s.loc + n * n, s.c = s.prod + n * n, s.t = s.c + n * CHUNK;
     s.dt = s.t + n * CHUNK, s.curv = s.dt + n * CHUNK, s.u = s.curv + 3 * n * CHUNK;
     s.dc = s.u + 3 * n * CHUNK, s.z = s.dc + 3 * n * CHUNK;
-    s.rho = s.z + n * CHUNK, s.pot = s.rho + nspin * count * nc * CHUNK;
-    float *map = s.pot + nspin * count * nc * CHUNK;
-    FOR_EACH_STRIPED(block, grid->nblocks, thr, job->pass.thrs) {
+    s.rho = s.z + n * CHUNK, s.vpot = s.rho + nspin * count * nc * CHUNK;
+    float *map = s.vpot + nspin * count * nc * CHUNK;
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
         int64_t na, np;
-        const float *phi = blk_bas(job->pass.basis, grid, &e, block, order, &na, &np);
+        const float *phi = blk_bas(job->pass.basis, grid, &e, blk, order, &na, &np);
         if (!phi) continue;
-        const int64_t h0 = grid->blks[block];
-        const float *weights = grid->wts + h0;
+        const int64_t h0 = grid->blks[blk];
+        const float *wts = grid->wts + h0;
         for (int64_t spin = 0; spin < nspin; spin++)
-            spin_terms(job, &e, &s, spin, phi, na, np, weights, job->h0 + spin * nc * npoint + h0, mine);
+            spin_terms(job, &e, &s, spin, phi, na, np, wts, job->h0 + spin * nc * npt + h0, mine);
         memset(map, 0, (size_t)(dim * dim * CHUNK) * sizeof(float));
         for (int64_t p = 0; p < np; p++)
             for (int64_t uv = 0; uv < dim * dim; uv++) map[uv * CHUNK + p] = job->map[(h0 + p) * dim * dim + uv];
-        respond(job, &e, &s, phi, na, np, map, weights, mine);
+        respond(job, &e, &s, phi, na, np, map, wts, mine);
     }
 }
 
 /* Assemble the Hessian (natom, natom, 3, 3) and the potential derivatives (nspin, 3 natom, n, n) from the sums. */
-static void finish(const nuc_job_t *job, const float *tot, int nthreads, float *hessian, float *vpot) {
-    const int64_t n = job->pass.basis->nfunction, natom = job->natom, nspin = job->nspin, count = 3 * natom;
-    const float *response = tot + job->resp, *pair = tot + job->pair, *diagonal = tot + job->diag;
+static void finish(const nuc_job_t *job, const float *tot, int nthreads, float *hess, float *vpot) {
+    const int64_t n = job->pass.basis->nao, natom = job->natom, nspin = job->nspin, count = 3 * natom;
+    const float *resp_part = tot + job->resp, *pair = tot + job->pair, *diag_part = tot + job->diag;
     for (int64_t A = 0; A < natom; A++)
         for (int64_t B = 0; B < natom; B++)
             for (int a = 0; a < 3; a++)
                 for (int b = 0; b < 3; b++)
-                    hessian[((A * natom + B) * 3 + a) * 3 + b] =
-                        pair[((A * natom + B) * 3 + a) * 3 + b] + response[(3 * A + a) * count + 3 * B + b];
+                    hess[((A * natom + B) * 3 + a) * 3 + b] =
+                        pair[((A * natom + B) * 3 + a) * 3 + b] + resp_part[(3 * A + a) * count + 3 * B + b];
     for (int64_t mu = 0; mu < n; mu++) {
         const int64_t A = job->atoms[mu];
         for (int a = 0; a < 3; a++)
             for (int b = 0; b < 3; b++)
-                hessian[((A * natom + A) * 3 + a) * 3 + b] += 2.0f * diagonal[mu * 6 + NUC_PAIR[a][b]];
+                hess[((A * natom + A) * 3 + a) * 3 + b] += 2.0f * diag_part[mu * 6 + NUC_PAIR[a][b]];
     }
-#pragma omp parallel for num_threads(nthreads) schedule(static) collapse(2)
-    for (int64_t spin = 0; spin < nspin; spin++)
-        for (int64_t x = 0; x < count; x++) {
-            const float *m = tot + job->potentials + (spin * count + x) * n * n;
-            const float *basis = tot + job->basis + (spin * 3 + x % 3) * n * n;
-            float *out = vpot + (spin * count + x) * n * n;
-            const int64_t atom = x / 3;
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < n; j++) {
-                    float value = m[i * n + j] + m[j * n + i];
-                    if (job->atoms[i] == atom) value -= basis[i * n + j];
-                    if (job->atoms[j] == atom) value -= basis[j * n + i];
-                    out[i * n + j] = value;
-                }
-        }
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) collapse(2) nowait
+        for (int64_t spin = 0; spin < nspin; spin++)
+            for (int64_t x = 0; x < count; x++) {
+                const float *m = tot + job->vpots + (spin * count + x) * n * n;
+                const float *basis = tot + job->basis + (spin * 3 + x % 3) * n * n;
+                float *out = vpot + (spin * count + x) * n * n;
+                const int64_t atom = x / 3;
+                for (int64_t i = 0; i < n; i++)
+                    for (int64_t j = 0; j < n; j++) {
+                        float value = m[i * n + j] + m[j * n + i];
+                        if (job->atoms[i] == atom) value -= basis[i * n + j];
+                        if (job->atoms[j] == atom) value -= basis[j * n + i];
+                        out[i * n + j] = value;
+                    }
+            }
+}
 }
 
 /* Floats of one worker's private sums, which bounds the worker count a memory budget allows. */
@@ -1489,12 +1510,14 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin) {
  * map of density changes (closed shell: alpha changes to alpha potentials). hessian: (natom, natom, 3, 3);
  * potentials: (nspin, 3 natom, n, n). */
 int gdft_xc_nuc(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nspin, int gga, int64_t natom,
-                    const int64_t *atoms, const float *density, const float *h0, const float *map, int nthreads,
-                    float *hessian, float *vpot) {
-    const int64_t n = basis->nfunction, size = gdft_xc_nsz(n, natom, nspin);
-    nuc_job_t job = {.pass = {.basis = basis, .grid = grid, .blas = blas, .lvl = gga, .dens = density},
+                    const int64_t *atoms, const float *dens, const float *h0, const float *map, int nthreads,
+                    float *hess, float *vpot) {
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("natom", natom);
+    const int64_t n = basis->nao, size = gdft_xc_nsz(n, natom, nspin);
+    nuc_job_t job = {.pass = {.basis = basis, .grid = grid, .blas = blas, .level = gga, .dens = dens},
                       .natom = natom, .nspin = nspin, .atoms = atoms, .h0 = h0, .map = map};
-    job.potentials = 0;
+    job.vpots = 0;
     job.basis = nspin * 3 * natom * n * n;
     job.pair = job.basis + nspin * 3 * n * n;
     job.diag = job.pair + 9 * natom * natom;
@@ -1505,16 +1528,16 @@ int gdft_xc_nuc(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_bla
     memset(parts, 0, (size_t)(nthreads * size) * sizeof(float));
     job.pass.parts = parts;
     job.pass.stride = size;
-    run_pass(&job.pass, nthreads, nuc_worker);
+    run_pass(&job.pass, nthreads, nuc_wrk);
     if (job.pass.failed) return 1;
     freduce(tot, parts, size, nthreads);
-    finish(&job, tot, nthreads, hessian, vpot);
+    finish(&job, tot, nthreads, hess, vpot);
     return 0;
 }
 
 /* Run one grid pass with single-threaded BLAS inside each worker. */
 
-void run_pass(pass_t *job, int nthreads, worker_fn worker) {
+void run_pass(pass_t *job, int nthreads, wrk_fn wrk) {
     const gdft_blas *blas = job->blas;
     job->thrs = nthreads;
     int threads = 0;
@@ -1522,7 +1545,7 @@ void run_pass(pass_t *job, int nthreads, worker_fn worker) {
         threads = blas->get_threads();
         blas->set_threads(1);
     }
-    parallel_run(nthreads, worker, job);
+    parallel_run(nthreads, wrk, job);
     if (blas->get_threads) blas->set_threads(threads);
 }
 
@@ -1582,29 +1605,29 @@ static void sym_sum(float *out, int64_t n) {
         }
 }
 
-static void vpot_worker(void *context, int thr) {
-    pass_t *job = context;
+static void vpot_wrk(void *ctx, int thr) {
+    pass_t *job = ctx;
     const gdft_xcgrid *grid = job->grid;
-    const int64_t n = job->basis->nfunction, n2 = n * n, nspin = job->nmat;
-    const int level = job->lvl, order = level ? 1 : 0;
+    const int64_t n = job->basis->nao, n2 = n * n, nspin = job->nmat;
+    const int level = job->level, order = level ? 1 : 0;
     float *mine = job->parts + (size_t)thr * job->stride;
     float energy = 0.0f, electrons = 0.0f;
     eval_t e;
     dens_t s;
     float *z = fscr(0, n * CHUNK);
     float *vsub = fscr(1, n2);
-    if (!eval_scr(&e, job->basis, order) || !dm_scr(&s, n) || !z || !vsub) {
+    if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n) || !z || !vsub) {
         job->failed = 1;
         return;
     }
-    FOR_EACH_STRIPED(block, grid->nblocks, thr, job->thrs) {
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->thrs) {
         int64_t na, np;
-        const float *phi = blk_bas(job->basis, grid, &e, block, order, &na, &np);
+        const float *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
         if (!phi) continue;
-        const float *w = grid->wts + grid->blks[block];
+        const float *w = grid->wts + grid->blks[blk];
         vals_t v[2];
         for (int64_t spin = 0; spin < nspin; spin++)
-            blk_dm(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
+            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
                           job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, &v[spin]);
         float max = 0.0f;
         for (int64_t p = 0; p < np; p++) {
@@ -1620,9 +1643,9 @@ static void vpot_worker(void *context, int thr) {
             electrons += w[p] * t;
         }
         for (int64_t spin = 0; spin < nspin; spin++) {
-            wtd_t weighted;
-            blk_wts(nspin, spin, level, np, w, &d, v, &weighted);
-            vpot_blk(job->blas, &e, phi, n, na, np, level, &weighted, z, vsub, mine + spin * n2);
+            wtd_t wtd;
+            blk_wts(nspin, spin, level, np, w, &d, v, &wtd);
+            vpot_blk(job->blas, &e, phi, n, na, np, level, &wtd, z, vsub, mine + spin * n2);
         }
     }
     job->sums[8 * thr] = energy;
@@ -1632,20 +1655,21 @@ static void vpot_worker(void *context, int thr) {
 /* Restricted (nspin 1) or unrestricted (nspin 2) potential.
  * density: (nspin, n, n); occupied[s]: (n, nocc[s]) or NULL. potential: (nspin, n, n); totals: {energy, electrons}. */
 int gdft_xc_vpot(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_xcfun *xc, const gdft_blas *blas, int64_t nspin,
-                      int level, const float *density, const float *const *occupied, const int64_t *nocc,
-                      int nthreads, float *potential, float *tot) {
-    const int64_t n = basis->nfunction, n2 = n * n;
+                      int level, const float *dens, const float *const *occ_ptrs, const int64_t *nocc,
+                      int nthreads, float *vpot, float *tot) {
+    GDFT_SPAN_FN("xc");
+    const int64_t n = basis->nao, n2 = n * n;
     float *parts = fscr(2, nthreads * nspin * n2);
     float sums[8 * nthreads];
     memset(sums, 0, sizeof(sums));
-    pass_t job = {.basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .lvl = level,
-                .dens = density, .occ = occupied, .nocc = nocc, .parts = parts, .sums = sums,
+    pass_t job = {.basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level,
+                .dens = dens, .occ = occ_ptrs, .nocc = nocc, .parts = parts, .sums = sums,
                 .stride = nspin * n2, .failed = !parts};
     if (!job.failed) memset(parts, 0, (size_t)(nthreads * nspin * n2) * sizeof(float));
-    if (!job.failed) run_pass(&job, nthreads, vpot_worker);
+    if (!job.failed) run_pass(&job, nthreads, vpot_wrk);
     if (!job.failed) {
-        freduce(potential, parts, nspin * n2, nthreads);
-        for (int64_t spin = 0; spin < nspin; spin++) sym_sum(potential + spin * n2, n);
+        freduce(vpot, parts, nspin * n2, nthreads);
+        for (int64_t spin = 0; spin < nspin; spin++) sym_sum(vpot + spin * n2, n);
         tot[0] = tot[1] = 0.0f;
         for (int t = 0; t < nthreads; t++) {
             tot[0] += sums[8 * t];
@@ -1655,11 +1679,11 @@ int gdft_xc_vpot(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_xc
     return job.failed;
 }
 
-static void integ_worker(void *context, int thr) {
-    pass_t *job = context;
+static void integ_wrk(void *ctx, int thr) {
+    pass_t *job = ctx;
     const gdft_xcgrid *grid = job->grid;
-    const int64_t n = job->basis->nfunction, n2 = n * n, npoint = grid->blks[grid->nblocks];
-    const int level = job->lvl, order = level ? 1 : 0;
+    const int64_t n = job->basis->nao, n2 = n * n, npt = grid->blks[grid->nblk];
+    const int level = job->level, order = level ? 1 : 0;
     float *mine = job->parts + (size_t)thr * job->stride;
     eval_t e;
     float *z = fscr(0, n * CHUNK);
@@ -1668,15 +1692,15 @@ static void integ_worker(void *context, int thr) {
         job->failed = 1;
         return;
     }
-    FOR_EACH_STRIPED(block, grid->nblocks, thr, job->thrs) {
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->thrs) {
         int64_t na, np;
-        const float *phi = blk_bas(job->basis, grid, &e, block, order, &na, &np);
+        const float *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
         if (!phi) continue;
-        const int64_t h0 = grid->blks[block];
+        const int64_t h0 = grid->blks[blk];
         for (int64_t m = 0; m < job->nmat; m++) {
-            wtd_t weighted;
-            field_wts(job->fields + m * 5 * npoint, npoint, h0, level, np, grid->wts + h0, &weighted);
-            vpot_blk(job->blas, &e, phi, n, na, np, level, &weighted, z, vsub, mine + m * n2);
+            wtd_t wtd;
+            field_wts(job->fields + m * 5 * npt, npt, h0, level, np, grid->wts + h0, &wtd);
+            vpot_blk(job->blas, &e, phi, n, na, np, level, &wtd, z, vsub, mine + m * n2);
         }
     }
 }
@@ -1684,13 +1708,14 @@ static void integ_worker(void *context, int thr) {
 /* Matrices sum_p w_p [v0 phi phi + vg . grad(phi phi) + vt/2 grad phi . grad phi] of fields (nmat, 5, npoint). */
 int gdft_xc_integrate(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nmat, int level,
                       const float *fields, int nthreads, float *out) {
-    const int64_t n = basis->nfunction, n2 = n * n;
+    GDFT_SPAN_FN("xc");
+    const int64_t n = basis->nao, n2 = n * n;
     float *parts = fscr(2, nthreads * nmat * n2);
     if (!parts) return 1;
     memset(parts, 0, (size_t)(nthreads * nmat * n2) * sizeof(float));
-    pass_t job = {.basis = basis, .grid = grid, .blas = blas, .nmat = nmat, .lvl = level, .fields = fields,
+    pass_t job = {.basis = basis, .grid = grid, .blas = blas, .nmat = nmat, .level = level, .fields = fields,
                 .parts = parts, .stride = nmat * n2};
-    run_pass(&job, nthreads, integ_worker);
+    run_pass(&job, nthreads, integ_wrk);
     freduce(out, parts, nmat * n2, nthreads);
     for (int64_t m = 0; m < nmat; m++) sym_sum(out + m * n2, n);
     return job.failed;
@@ -1706,7 +1731,7 @@ int gdft_xc_integrate(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gd
 
 typedef struct {
     const int64_t *no;
-    int64_t cnt, nchannel, most, bat;
+    int64_t cnt, nchan, most, bat;
     const float *const *occ, *const *left;
     const float *kernel;
     int64_t off[3];
@@ -1739,7 +1764,7 @@ static void occ_dens(int ncomp, int64_t o, int64_t np, const float *a, const flo
 }
 
 /* d[k][p] += sum_mu d_k phi_mu[p] m_mu[p] for the three gradient components. */
-static void bas_grad_dm(int64_t na, int64_t np, const float *phi, const float *m, float *d) {
+static void bas_grad_dens(int64_t na, int64_t np, const float *phi, const float *m, float *d) {
     float *restrict dx = d + CHUNK, *restrict dy = d + 2 * CHUNK, *restrict dz = d + 3 * CHUNK;
     for (int64_t i = 0; i < na; i++) {
         const float *restrict r = m + i * np;
@@ -1771,7 +1796,7 @@ static void occ_wts(int ncomp, int64_t o, int64_t np, const float *s, const floa
 }
 
 /* z_mu = sum_k s_k d_k phi_mu */
-static void basis_wts(int64_t na, int64_t np, const float *s, const float *phi, float *z) {
+static void bas_wts(int64_t na, int64_t np, const float *s, const float *phi, float *z) {
     const float *restrict sx = s + CHUNK, *restrict sy = s + 2 * CHUNK, *restrict sz = s + 3 * CHUNK;
     for (int64_t i = 0; i < na; i++) {
         float *restrict out = z + i * np;
@@ -1781,41 +1806,41 @@ static void basis_wts(int64_t na, int64_t np, const float *s, const float *phi, 
     }
 }
 
-static void resp_worker(void *context, int thr) {
-    resp_job_t *job = context;
+static void resp_wrk(void *ctx, int thr) {
+    resp_job_t *job = ctx;
     const gdft_xcbas *b = job->pass.basis;
     const gdft_xcgrid *grid = job->pass.grid;
     const gdft_blas *blas = job->pass.blas;
-    const int gga = job->pass.lvl;
+    const int gga = job->pass.level;
     const resp_t *r = &job->r;
-    const int64_t nchannel = r->nchannel, count = r->cnt, most = r->most, batch = r->bat;
-    const int64_t n = b->nfunction, nc = gga ? 4 : 1, dim = nc * nchannel, rows = batch * most;
+    const int64_t nchan = r->nchan, count = r->cnt, most = r->most, batch = r->bat;
+    const int64_t n = b->nao, nc = gga ? 4 : 1, dim = nc * nchan, rows = batch * most;
     const int64_t stride = gdft_rows(n); /* padded basis-function width */
-    const int64_t *no = r->no, *offset = r->off;
+    const int64_t *no = r->no, *offs = r->off;
     float *mine = (float *)job->pass.parts + (size_t)thr * job->pass.stride;
     eval_t e;
-    const int64_t work = most * n + nchannel * nc * most * CHUNK + 2 * rows * stride + rows * CHUNK + n * CHUNK +
-                         2 * nchannel * nc * batch * CHUNK + dim * dim * CHUNK + CHUNK;
+    const int64_t work = most * n + nchan * nc * most * CHUNK + 2 * rows * stride + rows * CHUNK + n * CHUNK +
+                         2 * nchan * nc * batch * CHUNK + dim * dim * CHUNK + CHUNK;
     float *base = fscr(0, work);
     if (!eval_scr(&e, b, gga) || !base) {
         job->pass.failed = 1;
         return;
     }
-    float *csub = base, *psi = csub + most * n, *lsub = psi + nchannel * nc * most * CHUNK;
+    float *csub = base, *psi = csub + most * n, *lsub = psi + nchan * nc * most * CHUNK;
     float *rsub = lsub + rows * stride, *a = rsub + rows * stride, *m = a + rows * CHUNK;
-    float *drho = m + n * CHUNK, *pot = drho + nchannel * nc * batch * CHUNK;
-    float *map = pot + nchannel * nc * batch * CHUNK, *w = map + dim * dim * CHUNK;
-    FOR_EACH_STRIPED(block, grid->nblocks, thr, job->pass.thrs) {
+    float *drho = m + n * CHUNK, *vpot = drho + nchan * nc * batch * CHUNK;
+    float *map = vpot + nchan * nc * batch * CHUNK, *w = map + dim * dim * CHUNK;
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
         int64_t na, np;
-        const float *phi = blk_bas(b, grid, &e, block, gga, &na, &np);
+        const float *phi = blk_bas(b, grid, &e, blk, gga, &na, &np);
         if (!phi) continue;
-        const int64_t h0 = grid->blks[block];
+        const int64_t h0 = grid->blks[blk];
         for (int64_t p = 0; p < np; p++) w[p] = grid->wts[h0 + p];
         for (int64_t p = 0; p < np; p++) {
-            const float *point = r->kernel + (h0 + p) * dim * dim;
-            for (int64_t uv = 0; uv < dim * dim; uv++) map[uv * CHUNK + p] = point[uv];
+            const float *pt = r->kernel + (h0 + p) * dim * dim;
+            for (int64_t uv = 0; uv < dim * dim; uv++) map[uv * CHUNK + p] = pt[uv];
         }
-        for (int64_t c = 0; c < nchannel; c++) {
+        for (int64_t c = 0; c < nchan; c++) {
             const int64_t o = no[c];
             if (o == 0) continue;
             for (int64_t i = 0; i < na; i++)
@@ -1826,8 +1851,8 @@ static void resp_worker(void *context, int thr) {
         }
         for (int64_t t0 = 0; t0 < count; t0 += batch) {
             const int64_t span = count - t0 < batch ? count - t0 : batch;
-            memset(drho, 0, (size_t)(nchannel * nc * span * CHUNK) * sizeof(float));
-            for (int64_t c = 0; c < nchannel; c++) {
+            memset(drho, 0, (size_t)(nchan * nc * span * CHUNK) * sizeof(float));
+            for (int64_t c = 0; c < nchan; c++) {
                 const int64_t o = no[c], mrows = span * o;
                 if (o == 0) continue;
                 const float *ps = psi + c * nc * most * CHUNK;
@@ -1843,12 +1868,12 @@ static void resp_worker(void *context, int thr) {
                     if (!gga) continue;
                     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, na, np, o, 1.0f, lsub + t * o * stride, stride, ps, CHUNK,
                                 0.0f, m, np);
-                    bas_grad_dm(na, np, phi, m, d);
+                    bas_grad_dens(na, np, phi, m, d);
                 }
             }
             for (int64_t t = 0; t < span; t++)
                 for (int64_t u = 0; u < dim; u++) {
-                    float *restrict out = pot + ((u / nc) * span + t) * nc * CHUNK + (u % nc) * CHUNK;
+                    float *restrict out = vpot + ((u / nc) * span + t) * nc * CHUNK + (u % nc) * CHUNK;
                     memset(out, 0, (size_t)np * sizeof(float));
                     for (int64_t v = 0; v < dim; v++) {
                         const float *restrict in = drho + ((v / nc) * span + t) * nc * CHUNK + (v % nc) * CHUNK;
@@ -1858,21 +1883,21 @@ static void resp_worker(void *context, int thr) {
                     const float half = u % nc == 0 ? 0.5f : 1.0f;
                     SIMD for (int64_t p = 0; p < np; p++) out[p] *= half * w[p];
                 }
-            for (int64_t c = 0; c < nchannel; c++) {
+            for (int64_t c = 0; c < nchan; c++) {
                 const int64_t o = no[c], mrows = span * o;
                 if (o == 0) continue;
                 const float *ps = psi + c * nc * most * CHUNK;
                 for (int64_t t = 0; t < span; t++)
-                    occ_wts((int)nc, o, np, pot + (c * span + t) * nc * CHUNK, ps, a + t * o * CHUNK);
+                    occ_wts((int)nc, o, np, vpot + (c * span + t) * nc * CHUNK, ps, a + t * o * CHUNK);
                 blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np, 1.0f, a, CHUNK, phi, np, 0.0f, rsub, stride);
                 if (gga)
                     for (int64_t t = 0; t < span; t++) {
-                        basis_wts(na, np, pot + (c * span + t) * nc * CHUNK, phi, m);
+                        bas_wts(na, np, vpot + (c * span + t) * nc * CHUNK, phi, m);
                         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, o, na, np, 1.0f, ps, CHUNK, m, np, 1.0f,
                                     rsub + t * o * stride, stride);
                     }
                 for (int64_t x = 0; x < mrows; x++) {
-                    float *row = mine + offset[c] + (t0 * o + x) * n;
+                    float *row = mine + offs[c] + (t0 * o + x) * n;
                     for (int64_t j = 0; j < na; j++) row[e.fns[j]] += rsub[x * stride + j];
                 }
             }
@@ -1886,32 +1911,38 @@ static void resp_worker(void *context, int thr) {
  * kernel: (npoint, nc * nchannel, nc * nchannel), nc = 4 (GGA) or 1; maps (drho, dgrad) of all channels to the
  * (potential, vector) of all channels. Weights are applied here, the potential halved; batch is the number of trial
  * vectors streamed together. */
-int gdft_xc_resp(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int gga, int64_t nchannel,
-                     const float *const *occupied, const int64_t *no, int64_t count, const float *const *left,
+int gdft_xc_resp(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int gga, int64_t nchan,
+                     const float *const *occ_ptrs, const int64_t *no, int64_t count, const float *const *left,
                      const float *kernel, int nthreads, int64_t batch, float *const *out) {
-    const int64_t n = basis->nfunction;
-    resp_job_t job = {.pass = {.basis = basis, .grid = grid, .blas = blas, .lvl = gga},
-                       .r = {.no = no, .cnt = count, .nchannel = nchannel, .occ = occupied, .left = left,
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("count", count);
+    const int64_t n = basis->nao;
+    resp_job_t job = {.pass = {.basis = basis, .grid = grid, .blas = blas, .level = gga},
+                       .r = {.no = no, .cnt = count, .nchan = nchan, .occ = occ_ptrs, .left = left,
                              .kernel = kernel, .bat = batch > 0 && batch < count ? batch : count}};
-    for (int64_t c = 0; c < nchannel; c++) {
+    for (int64_t c = 0; c < nchan; c++) {
         job.r.off[c + 1] = job.r.off[c] + count * no[c] * n;
         if (no[c] > job.r.most) job.r.most = no[c];
     }
-    const int64_t tot = job.r.off[nchannel];
+    const int64_t tot = job.r.off[nchan];
     job.pass.parts = fscr(1, nthreads * tot);
     job.pass.stride = tot;
     if (!job.pass.parts) return 1;
     memset(job.pass.parts, 0, (size_t)(nthreads * tot) * sizeof(float));
-    run_pass(&job.pass, nthreads, resp_worker);
+    run_pass(&job.pass, nthreads, resp_wrk);
     const float *part = (const float *)job.pass.parts;
-    for (int64_t c = 0; c < nchannel; c++) {
-        const int64_t start = job.r.off[c], length = job.r.off[c + 1] - start;
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-        for (int64_t i = 0; i < length; i++) {
-            float sum = 0.0f;
-            for (int t = 0; t < nthreads; t++) sum += part[t * tot + start + i];
-            out[c][i] = sum;
-        }
+    for (int64_t c = 0; c < nchan; c++) {
+        const int64_t start = job.r.off[c], len = job.r.off[c + 1] - start;
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) nowait
+            for (int64_t i = 0; i < len; i++) {
+                float sum = 0.0f;
+                for (int t = 0; t < nthreads; t++) sum += part[t * tot + start + i];
+                out[c][i] = sum;
+            }
+}
     }
     return job.pass.failed;
 }
@@ -1928,9 +1959,9 @@ typedef struct {
     int64_t next;
 } vec_job_t;
 
-static void vecs_worker(void *context, int thr) {
+static void vecs_wrk(void *ctx, int thr) {
     (void)thr;
-    vec_job_t *job = context;
+    vec_job_t *job = ctx;
     const int64_t np = job->np, count = job->cnt, nbatch = (np + CHUNK - 1) / CHUNK;
     const int rhf = job->nin == 1;
     const float sign = job->sign;
@@ -1995,18 +2026,20 @@ static void vecs_worker(void *context, int thr) {
  * with beta = sign * alpha, alpha outputs only. */
 void gdft_xc_rvec(const float *h0, const float *rr, const float *rs, const float *ss,
                               const float *ground, int64_t nin, int64_t count, int64_t np, float sign,
-                              const float *rho, const float *gradient, int nthreads, float *potential,
-                              float *vector) {
-    vec_job_t job = {h0, rr, rs, ss, ground, rho, gradient, potential, vector, count, np, nin, sign, 0};
-    parallel_run(count * np > 4 * CHUNK ? nthreads : 1, vecs_worker, &job);
+                              const float *rho, const float *grad, int nthreads, float *vpot,
+                              float *vec) {
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("count", count);
+    vec_job_t job = {h0, rr, rs, ss, ground, rho, grad, vpot, vec, count, np, nin, sign, 0};
+    parallel_run(count * np > 4 * CHUNK ? nthreads : 1, vecs_wrk, &job);
 }
 
 /* Shell screening and evaluation of contracted spherical Gaussians and their derivatives. */
 
 /* Shells whose bounding-sphere distance passes the exponent cutoff; returns the active function count. */
-int64_t screen_block(const gdft_xcbas *b, const float *xyz, int64_t np, int64_t *functions, int64_t *shells,
-                            int64_t *nshells) {
-    float ctr[3] = {0, 0, 0}, radius = 0.0f;
+int64_t scr_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int64_t *fns, int64_t *shs,
+                            int64_t *nshell) {
+    float ctr[3] = {0, 0, 0}, rad = 0.0f;
     for (int64_t p = 0; p < np; p++)
         for (int a = 0; a < 3; a++) ctr[a] += xyz[a * CHUNK + p];
     for (int a = 0; a < 3; a++) ctr[a] /= (float)np;
@@ -2016,43 +2049,43 @@ int64_t screen_block(const gdft_xcbas *b, const float *xyz, int64_t np, int64_t 
             float d = xyz[a * CHUNK + p] - ctr[a];
             r2 += d * d;
         }
-        if (r2 > radius) radius = r2;
+        if (r2 > rad) rad = r2;
     }
-    radius = sqrtf(radius);
-    int64_t nact_sh = 0, nactive = 0;
+    rad = sqrtf(rad);
+    int64_t nact_sh = 0, nact = 0;
     for (int64_t s = 0; s < b->nshell; s++) {
         float r2 = 0.0f;
         for (int a = 0; a < 3; a++) {
             float d = b->ctrs[3 * s + a] - ctr[a];
             r2 += d * d;
         }
-        float gap = sqrtf(r2) - radius;
+        float gap = sqrtf(r2) - rad;
         if (gap < 0) gap = 0;
         if (b->min_exp[s] * gap * gap <= b->exp_cut) {
-            shells[nact_sh++] = s;
-            for (int64_t f = 0; f < b->nfn[s]; f++) functions[nactive++] = b->fn0[s] + f;
+            shs[nact_sh++] = s;
+            for (int64_t f = 0; f < b->nfn[s]; f++) fns[nact++] = b->fn0[s] + f;
         }
     }
-    if (nshells) *nshells = nact_sh;
-    return nactive;
+    if (nshell) *nshell = nact_sh;
+    return nact;
 }
 
 /* Evaluate screened shells into phi[component * cs + function * fs + point], np <= CHUNK points.
  * monomials: (nmonomial, CHUNK) scratch. */
 void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, float *restrict phi, int64_t cs,
-                           int64_t fs, const int64_t *shells, int64_t nact_sh, float *restrict monomials) {
+                           int64_t fs, const int64_t *shs, int64_t nact_sh, float *restrict monos) {
     float rel[3][CHUNK] __attribute__((aligned(64)));
     float r2[CHUNK] __attribute__((aligned(64)));
     float powers[3][MAX_POWER][CHUNK] __attribute__((aligned(64)));
     int64_t col = 0;
-    for (int64_t group = 0; group < nact_sh;) {
-        int64_t atom = b->atoms[shells[group]], end = group + 1, highest = b->momenta[shells[group]];
-        while (end < nact_sh && b->atoms[shells[end]] == atom) {
-            if (b->momenta[shells[end]] > highest) highest = b->momenta[shells[end]];
+    for (int64_t grp = 0; grp < nact_sh;) {
+        int64_t atom = b->atoms[shs[grp]], end = grp + 1, highest = b->lmom[shs[grp]];
+        while (end < nact_sh && b->atoms[shs[end]] == atom) {
+            if (b->lmom[shs[end]] > highest) highest = b->lmom[shs[end]];
             end++;
         }
         for (int a = 0; a < 3; a++) {
-            const float c = b->ctrs[3 * shells[group] + a];
+            const float c = b->ctrs[3 * shs[grp] + a];
             SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = xyz[a * CHUNK + p] - c;
         }
         SIMD for (int64_t p = 0; p < np; p++)
@@ -2061,9 +2094,9 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
          * term loops below need no zero-times-infinity guard. */
         for (int a = 0; a < 3; a++)
             SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = r2[p] > 1.0e6f ? 0.0f : rel[a][p];
-        float nearest = r2[0];
+        float near = r2[0];
         for (int64_t p = 1; p < np; p++)
-            if (r2[p] < nearest) nearest = r2[p];
+            if (r2[p] < near) near = r2[p];
         const int64_t top = highest + order;
         for (int a = 0; a < 3; a++) {
             SIMD for (int64_t p = 0; p < np; p++) powers[a][0][p] = 1.0f;
@@ -2074,25 +2107,25 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
         for (int64_t m = 0; m < nmono; m++) {
             const int64_t *pw = b->mpow + 3 * m;
             SIMD for (int64_t p = 0; p < np; p++)
-                monomials[m * CHUNK + p] = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
+                monos[m * CHUNK + p] = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
         }
-        for (int64_t k = group; k < end; k++) {
-            const int64_t s = shells[k], l = b->momenta[s], nsph = 2 * l + 1;
+        for (int64_t k = grp; k < end; k++) {
+            const int64_t s = shs[k], l = b->lmom[s], nsph = 2 * l + 1;
             const int64_t nprim = b->nprim[s], row0 = b->row_offs[l];
             const int64_t nrows = (comp_cnt(order)) * nsph;
-            const int64_t ncontraction = b->nctr[s];
-            float radial[ncontraction][MAX_ORDER][CHUNK] __attribute__((aligned(64)));
-            for (int64_t c = 0; c < ncontraction; c++)
+            const int64_t ncon = b->nctr[s];
+            float radial[ncon][MAX_ORDER][CHUNK] __attribute__((aligned(64)));
+            for (int64_t c = 0; c < ncon; c++)
                 for (int q = 0; q <= order; q++) memset(radial[c][q], 0, (size_t)np * sizeof(float));
             for (int64_t i = 0; i < nprim; i++) {
-                const float alpha = b->exps[b->prim0[s] + i];
-                if (alpha * nearest > b->exp_cut) continue;
+                const float alpha = b->expn[b->prim0[s] + i];
+                if (alpha * near > b->exp_cut) continue;
                 float e[CHUNK] __attribute__((aligned(64)));
                 SIMD for (int64_t p = 0; p < np; p++) {
                     const float arg = -alpha * r2[p];
                     e[p] = arg < -87.0f ? 0.0f : gdft_exp_f(arg);
                 }
-                for (int64_t c = 0; c < ncontraction; c++) {
+                for (int64_t c = 0; c < ncon; c++) {
                     float fac = b->coeffs[b->c0[s] + c * nprim + i];
                     for (int q = 0; q <= order; q++) {
                         SIMD for (int64_t p = 0; p < np; p++) radial[c][q][p] += fac * e[p];
@@ -2100,7 +2133,7 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
                     }
                 }
             }
-            for (int64_t c = 0; c < ncontraction; c++) {
+            for (int64_t c = 0; c < ncon; c++) {
                 for (int64_t row = 0; row < nrows; row++) {
                     const int64_t comp = row / nsph, f = col + c * nsph + row % nsph;
                     float *restrict out = phi + comp * cs + f * fs;
@@ -2111,7 +2144,7 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
                     }
                     for (int64_t t = h0; t < last; t++) {
                         const float w = b->term_c[t];
-                        const float *restrict m = monomials + b->term_mono[t] * CHUNK;
+                        const float *restrict m = monos + b->term_mono[t] * CHUNK;
                         const float *restrict rr = radial[c][b->term_nr[t]];
                         if (t == h0) {
                             SIMD for (int64_t p = 0; p < np; p++) out[p] = w * m[p] * rr[p];
@@ -2121,9 +2154,9 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
                     }
                 }
             }
-            col += ncontraction * nsph;
+            col += ncon * nsph;
         }
-        group = end;
+        grp = end;
     }
 }
 
@@ -2140,7 +2173,7 @@ typedef struct {
 static float pair_row(const pair_job_t *job, int64_t h0) {
     const int64_t n = job->n;
     const float *x = job->x;
-    const float *density = job->dens, *omega = job->omega, *kappa = job->kappa;
+    const float *dens = job->dens, *omega = job->omega, *kappa = job->kappa;
     const float origin[3] = {x[h0], x[n + h0], x[2 * n + h0]}, of = omega[h0], kf = kappa[h0];
     float partial = 0.0f;
 #pragma omp simd reduction(+ : partial)
@@ -2151,29 +2184,31 @@ static float pair_row(const pair_job_t *job, int64_t h0) {
             r2 += d * d;
         }
         const float a = of * r2 + kf, b = omega[h1] * r2 + kappa[h1];
-        partial += density[h1] * (-1.5f / (a * b * (a + b)));
+        partial += dens[h1] * (-1.5f / (a * b * (a + b)));
     }
-    return density[h0] * (partial + 0.5f * density[h0] * (-0.75f / (kf * kf * kf)));
+    return dens[h0] * (partial + 0.5f * dens[h0] * (-0.75f / (kf * kf * kf)));
 }
 
-static void pair_worker(void *context, int thr) {
-    pair_job_t *job = context;
+static void pair_wrk(void *ctx, int thr) {
+    pair_job_t *job = ctx;
     float tot = 0.0f;
     /* Rows i and n-1-i together keep the triangular work balanced. */
-    FOR_EACH_STRIPED(index, (job->n + 1) / 2, thr, job->thrs) {
-        tot += pair_row(job, index);
-        if (job->n - 1 - index != index) tot += pair_row(job, job->n - 1 - index);
+    FOR_EACH_STRIPED(idx, (job->n + 1) / 2, thr, job->thrs) {
+        tot += pair_row(job, idx);
+        if (job->n - 1 - idx != idx) tot += pair_row(job, job->n - 1 - idx);
     }
     job->sums[8 * thr] = tot;
 }
 
 /* 1/2 sum_ij (w rho)_i (w rho)_j Phi_ij of the VV10 kernel. */
-float gdft_xc_vv10(const float *x, const float *density, const float *omega, const float *kappa, int64_t n,
+float gdft_xc_vv10(const float *x, const float *dens, const float *omega, const float *kappa, int64_t n,
                     int nthreads) {
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("n", n);
     float sums[8 * nthreads];
     memset(sums, 0, sizeof(sums));
-    pair_job_t job = {x, density, omega, kappa, n, sums, 0, nthreads};
-    parallel_run(nthreads, pair_worker, &job);
+    pair_job_t job = {x, dens, omega, kappa, n, sums, 0, nthreads};
+    parallel_run(nthreads, pair_wrk, &job);
     float tot = 0.0f;
     for (int t = 0; t < nthreads; t++) tot += sums[8 * t];
     return tot;
@@ -2199,17 +2234,17 @@ void blk_wts(int64_t nspin, int64_t spin, int level, int64_t np, const float *w,
 }
 
 /* Fields (5, npoint) = value, gradient, tau coefficients; multiplied by the quadrature weights. */
-void field_wts(const float *fields, int64_t npoint, int64_t h0, int level, int64_t np, const float *w,
+void field_wts(const float *fields, int64_t npt, int64_t h0, int level, int64_t np, const float *w,
                           wtd_t *out) {
     SIMD for (int64_t p = 0; p < np; p++) out->v0[p] = w[p] * fields[h0 + p];
     for (int a = 0; a < 3; a++) {
         if (level)
-            SIMD for (int64_t p = 0; p < np; p++) out->vg[a][p] = w[p] * fields[(a + 1) * npoint + h0 + p];
+            SIMD for (int64_t p = 0; p < np; p++) out->vg[a][p] = w[p] * fields[(a + 1) * npt + h0 + p];
         else
             memset(out->vg[a], 0, sizeof(float) * (size_t)np);
     }
     if (level == MGGA)
-        SIMD for (int64_t p = 0; p < np; p++) out->vt[p] = w[p] * fields[4 * npoint + h0 + p];
+        SIMD for (int64_t p = 0; p < np; p++) out->vt[p] = w[p] * fields[4 * npt + h0 + p];
     else
         memset(out->vt, 0, sizeof(float) * (size_t)np);
 }

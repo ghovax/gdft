@@ -1,6 +1,7 @@
 /* Becke-partitioned atom-centred quadrature, Morton-ordered and blocked. */
 #include "priv.h"
-#include "tabs.h"
+#include "tbls.h"
+#include "../../include/gdft/gdft_trc.h"
 
 typedef struct {
     uint32_t code;
@@ -20,15 +21,15 @@ static uint32_t spread3(uint32_t a) {
 static morton_t *rsort(morton_t *items, morton_t *spare, int64_t cnt) {
     enum { BITS = 10, BINS = 1 << BITS, PASSES = 3 };
     for (int pass = 0; pass < PASSES; pass++) {
-        const int shift = pass * BITS;
+        const int shft = pass * BITS;
         int64_t heads[BINS] = {0};
-        for (int64_t i = 0; i < cnt; i++) heads[(items[i].code >> shift) & (BINS - 1)]++;
+        for (int64_t i = 0; i < cnt; i++) heads[(items[i].code >> shft) & (BINS - 1)]++;
         for (int64_t bin = 0, at = 0; bin < BINS; bin++) {
             const int64_t held = heads[bin];
             heads[bin] = at;
             at += held;
         }
-        for (int64_t i = 0; i < cnt; i++) spare[heads[(items[i].code >> shift) & (BINS - 1)]++] = items[i];
+        for (int64_t i = 0; i < cnt; i++) spare[heads[(items[i].code >> shft) & (BINS - 1)]++] = items[i];
         morton_t *swap = items;
         items = spare, spare = swap;
     }
@@ -36,7 +37,7 @@ static morton_t *rsort(morton_t *items, morton_t *spare, int64_t cnt) {
 }
 
 void gdft_grid_free(gdft_grid *g) {
-    free(g->points); free(g->wts); free(g->cache);
+    free(g->pts); free(g->wts); free(g->cache);
     free(g->blks); free(g->act); free(g->fns); free(g->starts); free(g->offs);
 }
 
@@ -47,13 +48,14 @@ typedef struct {
 } qgrid_t;
 
 static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
+    GDFT_SPAN_FN("drv");
     memset(g, 0, sizeof(*g));
     const double ln2 = log(2.0);
     int64_t *atom_off = malloc((size_t)(m->natm + 1) * sizeof(int64_t));
     atom_off[0] = 0;
     for (int a = 0; a < m->natm; a++) {
         int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
-        double ra = (double)bs_radius(m->z[a]);
+        double ra = (double)bs_rad(m->z[a]);
         double step = M_PI / (double)(nrad + 1);
         int64_t cnt = 0;
         for (int ir = 1; ir <= nrad; ir++) {
@@ -76,54 +78,58 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         (float)(4.0 * M_PI * 9.0 / 280.0)
     };
     static const float LEB6_W = (float)(4.0 * M_PI / 6.0);
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1)
-    for (int a = 0; a < m->natm; a++) {
-        int64_t pos = atom_off[a];
-        int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
-        double ra = (double)bs_radius(m->z[a]);
-        double step = M_PI / (double)(nrad + 1);
-        for (int ir = 1; ir <= nrad; ir++) {
-            double ang = step * (double)ir;
-            double node = cos(ang);
-            double logt = log((1.0 - node) / 2.0);
-            double r = -pow(1.0 + node, 0.6) * logt / ln2;
-            double dr = step * sin(ang) * pow(1.0 + node, 0.6) / ln2 *
-                        (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
-            double wr = r * r * dr;
-            int use_tiny = (r < 0.12 * ra || r > 8.0 * ra);
-            int use_small = !use_tiny && (r < 0.30 * ra || r > 5.0 * ra);
-            int nang = use_tiny ? 6 : (use_small ? 26 : q->nang);
-            const float (*rule)[4] = use_tiny || use_small ? LEB_PTS : q->ang;
-            for (int il = 0; il < nang; il++) {
-                float x = m->coords_f[3 * a + 0] + (float)r * rule[il][0];
-                float y = m->coords_f[3 * a + 1] + (float)r * rule[il][1];
-                float z = m->coords_f[3 * a + 2] + (float)r * rule[il][2];
-                float aw = use_tiny ? LEB6_W
-                                    : (use_small ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
-                                                 : rule[il][3]);
-                raw_pts[3 * pos + 0] = x;
-                raw_pts[3 * pos + 1] = y;
-                raw_pts[3 * pos + 2] = z;
-                raw_wts[pos] = (float)(wr * (double)aw);
-                raw_own[pos] = a;
-                pos++;
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(dynamic, 1) nowait
+        for (int a = 0; a < m->natm; a++) {
+            int64_t pos = atom_off[a];
+            int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
+            double ra = (double)bs_rad(m->z[a]);
+            double step = M_PI / (double)(nrad + 1);
+            for (int ir = 1; ir <= nrad; ir++) {
+                double ang = step * (double)ir;
+                double node = cos(ang);
+                double logt = log((1.0 - node) / 2.0);
+                double r = -pow(1.0 + node, 0.6) * logt / ln2;
+                double dr = step * sin(ang) * pow(1.0 + node, 0.6) / ln2 *
+                            (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
+                double wr = r * r * dr;
+                int use_tiny = (r < 0.12 * ra || r > 8.0 * ra);
+                int use_small = !use_tiny && (r < 0.30 * ra || r > 5.0 * ra);
+                int nang = use_tiny ? 6 : (use_small ? 26 : q->nang);
+                const float (*rule)[4] = use_tiny || use_small ? LEB_PTS : q->ang;
+                for (int il = 0; il < nang; il++) {
+                    float x = m->xyz_f[3 * a + 0] + (float)r * rule[il][0];
+                    float y = m->xyz_f[3 * a + 1] + (float)r * rule[il][1];
+                    float z = m->xyz_f[3 * a + 2] + (float)r * rule[il][2];
+                    float aw = use_tiny ? LEB6_W
+                                        : (use_small ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
+                                                     : rule[il][3]);
+                    raw_pts[3 * pos + 0] = x;
+                    raw_pts[3 * pos + 1] = y;
+                    raw_pts[3 * pos + 2] = z;
+                    raw_wts[pos] = (float)(wr * (double)aw);
+                    raw_own[pos] = a;
+                    pos++;
+                }
             }
         }
-    }
+}
     free(atom_off);
 
     float *inv_dist = calloc((size_t)(m->natm * m->natm), sizeof(float));
     float *adjust = calloc((size_t)(m->natm * m->natm), sizeof(float));
     for (int a = 0; a < m->natm; a++) {
-        float ra = bs_radius(m->z[a]);
+        float ra = bs_rad(m->z[a]);
         for (int b = 0; b < m->natm; b++) {
             if (a == b) continue;
-            float dx = m->coords_f[3 * a + 0] - m->coords_f[3 * b + 0];
-            float dy = m->coords_f[3 * a + 1] - m->coords_f[3 * b + 1];
-            float dz = m->coords_f[3 * a + 2] - m->coords_f[3 * b + 2];
+            float dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
+            float dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
+            float dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
             float d = sqrtf(dx * dx + dy * dy + dz * dz);
             inv_dist[a * m->natm + b] = d > 1e-12f ? 1.0f / d : 0.0f;
-            float rb = bs_radius(m->z[b]);
+            float rb = bs_rad(m->z[b]);
             float chi = ra / rb;
             float u = (chi - 1.0f) / (chi + 1.0f);
             float aab = u / (u * u - 1.0f);
@@ -133,7 +139,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         }
     }
     float *becke_w = malloc((size_t)np_raw * sizeof(float));
-    gdft_becke(raw_pts, raw_own, np_raw, m->coords_f, m->natm, inv_dist, adjust, 3, becke_w, nthreads);
+    gdft_becke(raw_pts, raw_own, np_raw, m->xyz_f, m->natm, inv_dist, adjust, 3, becke_w, nthreads);
     free(inv_dist); free(adjust);
 
     int64_t nkeep = 0;
@@ -155,56 +161,64 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     free(becke_w); free(raw_own);
 
     morton_t *items = malloc((size_t)(2 * nkeep) * sizeof(morton_t));
-    float scale[3];
+    float scl[3];
     for (int k = 0; k < 3; k++) {
         float span = pmax[k] - pmin[k];
-        scale[k] = span > 1e-6f ? (1023.0f / span) : 0.0f;
+        scl[k] = span > 1e-6f ? (1023.0f / span) : 0.0f;
     }
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-    for (int64_t i = 0; i < nkeep; i++) {
-        float fx = (raw_pts[3 * i + 0] - pmin[0]) * scale[0];
-        float fy = (raw_pts[3 * i + 1] - pmin[1]) * scale[1];
-        float fz = (raw_pts[3 * i + 2] - pmin[2]) * scale[2];
-        uint32_t ix = fx <= 0.0f ? 0u : fx >= 1023.0f ? 1023u : (uint32_t)fx;
-        uint32_t iy = fy <= 0.0f ? 0u : fy >= 1023.0f ? 1023u : (uint32_t)fy;
-        uint32_t iz = fz <= 0.0f ? 0u : fz >= 1023.0f ? 1023u : (uint32_t)fz;
-        items[i].code = (spread3(ix) << 2) | (spread3(iy) << 1) | spread3(iz);
-        items[i].idx = (int32_t)i;
-    }
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) nowait
+        for (int64_t i = 0; i < nkeep; i++) {
+            float fx = (raw_pts[3 * i + 0] - pmin[0]) * scl[0];
+            float fy = (raw_pts[3 * i + 1] - pmin[1]) * scl[1];
+            float fz = (raw_pts[3 * i + 2] - pmin[2]) * scl[2];
+            uint32_t ix = fx <= 0.0f ? 0u : fx >= 1023.0f ? 1023u : (uint32_t)fx;
+            uint32_t iy = fy <= 0.0f ? 0u : fy >= 1023.0f ? 1023u : (uint32_t)fy;
+            uint32_t iz = fz <= 0.0f ? 0u : fz >= 1023.0f ? 1023u : (uint32_t)fz;
+            items[i].code = (spread3(ix) << 2) | (spread3(iy) << 1) | spread3(iz);
+            items[i].idx = (int32_t)i;
+        }
+}
     const morton_t *order = rsort(items, items + nkeep, nkeep);
 
-    g->npoints = nkeep;
-    g->points = malloc((size_t)(3 * nkeep) * sizeof(float));
+    g->npt = nkeep;
+    g->pts = malloc((size_t)(3 * nkeep) * sizeof(float));
     g->wts = malloc((size_t)nkeep * sizeof(float));
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-    for (int64_t i = 0; i < nkeep; i++) {
-        int64_t src = order[i].idx;
-        g->points[3 * i + 0] = raw_pts[3 * src + 0];
-        g->points[3 * i + 1] = raw_pts[3 * src + 1];
-        g->points[3 * i + 2] = raw_pts[3 * src + 2];
-        g->wts[i] = raw_wts[src];
-    }
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) nowait
+        for (int64_t i = 0; i < nkeep; i++) {
+            int64_t src = order[i].idx;
+            g->pts[3 * i + 0] = raw_pts[3 * src + 0];
+            g->pts[3 * i + 1] = raw_pts[3 * src + 1];
+            g->pts[3 * i + 2] = raw_pts[3 * src + 2];
+            g->wts[i] = raw_wts[src];
+        }
+}
     free(items); free(raw_pts); free(raw_wts);
 
     const int64_t CHUNK = 256;
-    g->nblocks = (nkeep + CHUNK - 1) / CHUNK;
-    g->blks = malloc((size_t)(g->nblocks + 1) * sizeof(int64_t));
-    for (int64_t b = 0; b < g->nblocks; b++) g->blks[b] = b * CHUNK;
-    g->blks[g->nblocks] = nkeep;
+    g->nblk = (nkeep + CHUNK - 1) / CHUNK;
+    g->blks = malloc((size_t)(g->nblk + 1) * sizeof(int64_t));
+    for (int64_t b = 0; b < g->nblk; b++) g->blks[b] = b * CHUNK;
+    g->blks[g->nblk] = nkeep;
 
-    g->act = calloc((size_t)g->nblocks, sizeof(int64_t));
-    g->starts = calloc((size_t)g->nblocks, sizeof(int64_t));
-    g->offs = malloc((size_t)g->nblocks * sizeof(int64_t));
-    for (int64_t b = 0; b < g->nblocks; b++) g->starts[b] = b * m->nao;
-    int64_t *tmp_fns = malloc((size_t)(g->nblocks * m->nao) * sizeof(int64_t));
-    g->xc_grid = (gdft_xcgrid){g->nblocks, g->blks, g->points, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord};
+    g->act = calloc((size_t)g->nblk, sizeof(int64_t));
+    g->starts = calloc((size_t)g->nblk, sizeof(int64_t));
+    g->offs = malloc((size_t)g->nblk * sizeof(int64_t));
+    for (int64_t b = 0; b < g->nblk; b++) g->starts[b] = b * m->nao;
+    int64_t *tmp_fns = malloc((size_t)(g->nblk * m->nao) * sizeof(int64_t));
+    g->xc_grid = (gdft_xcgrid){g->nblk, g->blks, g->pts, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord};
     gdft_xc_select(&m->xc_basis, &g->xc_grid, nthreads, 1e-10f, tmp_fns, g->act);
 
     int64_t tot_fns = 0;
-    for (int64_t b = 0; b < g->nblocks; b++) tot_fns += g->act[b];
+    for (int64_t b = 0; b < g->nblk; b++) tot_fns += g->act[b];
     g->fns = malloc((size_t)(tot_fns > 0 ? tot_fns : 1) * sizeof(int64_t));
     int64_t cur = 0, cache_elems = 0;
-    for (int64_t b = 0; b < g->nblocks; b++) {
+    for (int64_t b = 0; b < g->nblk; b++) {
         g->starts[b] = cur;
         if (g->act[b] > 0) memcpy(g->fns + cur, tmp_fns + b * m->nao, (size_t)g->act[b] * sizeof(int64_t));
         cur += g->act[b];

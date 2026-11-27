@@ -13,13 +13,13 @@ extern const gdft_ref gdft_exact_ref;
  * @brief Compute the maximum absolute density-matrix entry per AO shell pair.
  * @param[in] dm Stack of density matrices, shape `(count, n, n)` row-major.
  * @param[in] offsets AO function offset per shell, length `nshell + 1`.
- * @param[in] count Number of density matrices in `dm`.
+ * @param[in] count Number of density matrices in `dens`.
  * @param[in] nshell Number of AO shells.
  * @param[in] n Total number of AO basis functions.
  * @param[out] output Maximum absolute value per shell pair, shape `(count, nshell, nshell)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_shell_maxima(const double * dm, const int64_t * offsets, int64_t count, int64_t nshell, int64_t n, double * output, int64_t nthreads);
+void gdft_sh_max(const double * dens, const int64_t * offs, int64_t count, int64_t nshell, int64_t n, double * output, int64_t nthreads);
 /**
  * @brief Evaluate integral-direct 4-center Coulomb (@f$ J @f$) and/or exchange (@f$ K @f$) matrices via libcint.
  *
@@ -117,7 +117,7 @@ void gdft_eri_dfock(int64_t fn, int64_t opt, int64_t wsize, double * coul_out, d
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const double * jd1, const double * jd2, const double * jcw, int64_t ncoulomb, const double * kd1, const double * kd2, const double * kxw, int64_t nexchange, const double * schwarz, int64_t nshell, double tol, int64_t n, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
+void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const double * jd1, const double * jd2, const double * jcw, int64_t ncoul, const double * kd1, const double * kd2, const double * kxw, int64_t nex, const double * schwarz, int64_t nshell, double tol, int64_t n, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
 /**
  * @brief Compute integral-direct 4-center two-electron nuclear Hessian via libcint.
  * @param[in] fn libcint 4-center second-derivative ERI function ID.
@@ -149,7 +149,7 @@ void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double * out, const i
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const int64_t * sh_atm, int64_t pos1, int64_t ket_sym, const double * jd1, const double * jd2, const double * jcw, int64_t ncoulomb, const double * kd1, const double * kd2, const double * kxw, int64_t nexchange, const double * schwarz, int64_t nshell, double tol, int64_t n, int64_t atoms, double family_wt, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
+void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const int64_t * sh_atm, int64_t pos1, int64_t ket_sym, const double * jd1, const double * jd2, const double * jcw, int64_t ncoul, const double * kd1, const double * kd2, const double * kxw, int64_t nex, const double * schwarz, int64_t nshell, double tol, int64_t n, int64_t atoms, double family_wt, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
 /**
  * @brief Assemble the full 4-center AO ERI tensor @f$ (\mu\nu|\lambda\sigma) @f$ in core via libcint.
  * @param[in] fn libcint 4-center ERI function identifier.

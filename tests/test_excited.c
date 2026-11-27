@@ -4,10 +4,30 @@
 #include <math.h>
 #include <string.h>
 
+/* two basis functions, one occupied and one virtual orbital: the moment is the weighted off-diagonal element */
+static void transition_moms_match(void) {
+    const gdft_blas blas = test_blas();
+    const float occ[2] = {1.0f, 0.0f}, virt[2] = {0.0f, 1.0f};
+    float ints[12], out[6];
+    for (int k = 0; k < 3; k++) {
+        ints[4 * k] = 9.0f, ints[4 * k + 1] = 1.0f + k, ints[4 * k + 2] = -(2.0f + k), ints[4 * k + 3] = 9.0f;
+    }
+    const float amps[2] = {1.0f, -0.5f};
+    ASSERT_EQ(gdft_exg_tmom(&blas, 2, 1, 1, 2, 1, occ, virt, ints, 0, amps, 2.0f, out), 0);
+    for (int k = 0; k < 3; k++) {
+        ASSERT_NEAR(out[k], 2.0f * (1.0f + k), 1e-6);
+        ASSERT_NEAR(out[3 + k], -1.0f * (1.0f + k), 1e-6);
+    }
+    ASSERT_EQ(gdft_exg_tmom(&blas, 2, 1, 1, 2, 1, occ, virt, ints, 1, amps, 2.0f, out), 0);
+    for (int k = 0; k < 3; k++) ASSERT_NEAR(out[k], -2.0f * (2.0f + k), 1e-6);
+    ASSERT_EQ(gdft_exg_tmom(&blas, 2, 0, 1, 2, 1, occ, virt, ints, 0, amps, 2.0f, out), 1);
+}
+
 int main(void) {
+    transition_moms_match();
     gdft_blas bl = test_blas();
-    /* 1. Davidson orthonormalization */
-    const float basis0[2 * 4] = {
+    /* Davidson orthonormalization */
+    const float bas0[2 * 4] = {
         1.0f, 0.0f, 0.0f, 0.0f,
         0.0f, 1.0f, 0.0f, 0.0f
     };
@@ -17,14 +37,14 @@ int main(void) {
     };
     float orth_out[2 * 4] = {0};
     int64_t out_cnt = 0;
-    ASSERT_EQ(gdft_dav_orth(&bl, 2, 2, 4, 1, 1e-5f, dirs, basis0, orth_out, &out_cnt), 0);
+    ASSERT_EQ(gdft_dav_orth(&bl, 2, 2, 4, 1, 1e-5f, dirs, bas0, orth_out, &out_cnt), 0);
     ASSERT_EQ(out_cnt, 1);
     ASSERT_NEAR(orth_out[0], 0.0f, 1e-6);
     ASSERT_NEAR(orth_out[1], 0.0f, 1e-6);
     ASSERT_NEAR(fabsf(orth_out[2]), 1.0f, 1e-6);
     ASSERT_NEAR(orth_out[3], 0.0f, 1e-6);
 
-    /* 2. TDA Ritz on 3x3 symmetric matrix with full 3-vector basis */
+    /* TDA Ritz on 3x3 symmetric matrix with full 3-vector basis */
     const float A[9] = {
         2.0f, 0.3f, 0.1f,
         0.3f, 4.0f, 0.2f,
@@ -47,7 +67,7 @@ int main(void) {
         ASSERT_NEAR(av, evals[0] * vecs[i], 1e-5);
     }
 
-    /* 3. Davidson correction */
+    /* Davidson correction */
     const float energies[2] = {1.5f, 3.0f};
     const int8_t pending[2] = {1, 0};
     const float gaps[4] = {2.0f, 3.5f, 5.0f, 7.0f};
@@ -59,7 +79,7 @@ int main(void) {
     ASSERT_NEAR(corr[0], 0.2f / (2.0f - 1.5f), 1e-6);
     ASSERT_NEAR(corr[1], -0.4f / (3.5f - 1.5f), 1e-6);
 
-    /* 4. RPA Ritz on 2x2 diagonal (A+B)=diag(4,9), (A-B)=diag(1,4) -> omega = sqrt(4*1)=2, sqrt(9*4)=6 */
+    /* RPA Ritz on 2x2 diagonal (A+B)=diag(4,9), (A-B)=diag(1,4) -> omega = sqrt(4*1)=2, sqrt(9*4)=6 */
     const float id2[4] = {1.0f, 0.0f, 0.0f, 1.0f};
     const float apb[4] = {4.0f, 0.0f, 0.0f, 9.0f};
     const float amb[4] = {1.0f, 0.0f, 0.0f, 4.0f};
@@ -68,21 +88,21 @@ int main(void) {
     ASSERT_NEAR(rpa_e[0], 2.0f, 1e-5);
     ASSERT_NEAR(rpa_e[1], 6.0f, 1e-5);
 
-    /* 5. MO build_facs + mo_coul: naux=2, n=2, o=1, v=1 */
-    const float storage[2 * 4] = {
+    /* MO build_facs + mo_coul: naux=2, n=2, o=1, v=1 */
+    const float stor[2 * 4] = {
         1.0f, 0.2f, 0.2f, 0.5f,
         0.3f, 0.4f, 0.4f, 0.8f
     };
     const float occ[2] = {0.8f, 0.6f};
     const float virt[2] = {-0.6f, 0.8f};
     float b_oo[2] = {0}, b_ov[2] = {0}, b_vv[2] = {0};
-    ASSERT_EQ(gdft_mo_facs(&bl, 2, 2, 1, 1, 1, storage, occ, virt, b_oo, b_ov, b_vv), 0);
+    ASSERT_EQ(gdft_mo_facs(&bl, 2, 2, 1, 1, 1, stor, occ, virt, b_oo, b_ov, b_vv), 0);
     for (int P = 0; P < 2; P++) {
         float exp_oo = 0.0f, exp_ov = 0.0f;
         for (int u = 0; u < 2; u++)
             for (int w = 0; w < 2; w++) {
-                exp_oo += occ[u] * storage[P * 4 + u * 2 + w] * occ[w];
-                exp_ov += occ[u] * storage[P * 4 + u * 2 + w] * virt[w];
+                exp_oo += occ[u] * stor[P * 4 + u * 2 + w] * occ[w];
+                exp_ov += occ[u] * stor[P * 4 + u * 2 + w] * virt[w];
             }
         ASSERT_NEAR(b_oo[P], exp_oo, 1e-5);
         ASSERT_NEAR(b_ov[P], exp_ov, 1e-5);
@@ -98,18 +118,18 @@ int main(void) {
     ASSERT_NEAR(out_a_buf[0], expected_coul, 1e-5);
 
 
-    /* 6. Extra dav_orth edge cases: m=0, k=0, all dependent, zero dir */
-    ASSERT_EQ(gdft_dav_orth(&bl, 0, 2, 4, 1, 1e-5f, dirs, basis0, orth_out, &out_cnt), 0);
+    /* Extra dav_orth edge cases: m=0, k=0, all dependent, zero dir */
+    ASSERT_EQ(gdft_dav_orth(&bl, 0, 2, 4, 1, 1e-5f, dirs, bas0, orth_out, &out_cnt), 0);
     ASSERT_EQ(out_cnt, 0);
     const float dirs_k0[2 * 3] = {3.0f, 0.0f, 0.0f,  0.0f, 4.0f, 0.0f};
     float orth_k0[2 * 3] = {0};
     ASSERT_EQ(gdft_dav_orth(&bl, 2, 0, 3, 1, 1e-5f, dirs_k0, NULL, orth_k0, &out_cnt), 0);
     ASSERT_EQ(out_cnt, 2);
     const float dirs_dep[4] = {1.0f, 0.0f, 0.0f, 0.0f};
-    ASSERT_EQ(gdft_dav_orth(&bl, 1, 2, 4, 1, 1e-5f, dirs_dep, basis0, orth_out, &out_cnt), 0);
+    ASSERT_EQ(gdft_dav_orth(&bl, 1, 2, 4, 1, 1e-5f, dirs_dep, bas0, orth_out, &out_cnt), 0);
     ASSERT_EQ(out_cnt, 0);
 
-    /* 7. dav_corr: all converged, floor clamping, and paired RPA */
+    /* dav_corr: all converged, floor clamping, and paired RPA */
     const int8_t none_pend[2] = {0, 0};
     ASSERT_EQ(gdft_dav_corr(2, 4, 0, 1, 0.1f, energies, none_pend, gaps, r0, NULL, corr, &corr_cnt), 0);
     ASSERT_EQ(corr_cnt, 0);
@@ -131,13 +151,13 @@ int main(void) {
     ASSERT_EQ(gdft_dav_corr(3, 2, 1, 1, 0.1f, p_en, p_pend, p_gaps, rp_in, rm_in, p_corr, &corr_cnt), 0);
     ASSERT_EQ(corr_cnt, 4);
 
-    /* 8. dav_rpa_ritz error paths: non-PD A-B and non-PD A+B */
+    /* dav_rpa_ritz error paths: non-PD A-B and non-PD A+B */
     const float neg_amb[4] = {-1.0f, 0.0f, 0.0f, 4.0f};
     const float neg_apb[4] = {-1.0f, 0.0f, 0.0f, 4.0f};
     ASSERT_EQ(gdft_dav_rpa(&bl, 2, 2, 2, 1, id2, apb, neg_amb, rpa_e, pc, mc, pl, mn, rp, rm), 1);
     ASSERT_EQ(gdft_dav_rpa(&bl, 2, 2, 2, 1, id2, neg_apb, amb, rpa_e, pc, mc, pl, mn, rp, rm), 2);
 
-    /* 9. gdft_mo_ex: cnt=0, right!=NULL (trans=0,1, chunked), full!=NULL */
+    /* gdft_mo_ex: cnt=0, right!=NULL (trans=0,1, chunked), full!=NULL */
     float ex_res[2 * 2 * 2] = {0};
     ASSERT_EQ(gdft_mo_ex(&bl, 3, 1, 2, 2, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, 2, 2, 1, ex_res), 0);
     const float left_ex[3 * 1 * 2] = {
@@ -191,7 +211,7 @@ int main(void) {
         ASSERT_NEAR(ex_res_full[a], ref, 1e-5);
     }
 
-    /* 10. exgrad_ch_blk_f, zvec_rhs_f, zvec_dm_f, w_f, 1e_f */
+    /* exgrad_ch_blk_f, zvec_rhs_f, zvec_dm_f, w_f, 1e_f */
     const float eg_occ[3 * 1] = {1.0f, 0.0f, 0.0f};
     const float eg_virt[3 * 2] = {0.0f, 0.0f,  1.0f, 0.0f,  0.0f, 1.0f};
     const float eg_exc[1 * 2] = {0.6f, -0.2f};
@@ -206,10 +226,10 @@ int main(void) {
     ASSERT_NEAR(asym_tr[1 * 3 + 0], -0.5f, 1e-6);
 
     const float eg_fock[9] = {1.0f, 0.1f, 0.0f,  0.1f, 2.0f, 0.0f,  0.0f, 0.0f, 3.0f};
-    const float eg_pot[9] = {0.2f, 0.0f, 0.0f,  0.0f, 0.3f, 0.0f,  0.0f, 0.0f, 0.4f};
+    const float eg_vpot[9] = {0.2f, 0.0f, 0.0f,  0.0f, 0.3f, 0.0f,  0.0f, 0.0f, 0.4f};
     float half_o[3] = {0}, half_v[6] = {0}, zv_rhs[2] = {0};
-    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 0, 2, 1, eg_fock, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_pot, eg_pot, eg_pot, eg_pot, half_o, half_v, zv_rhs), 0);
-    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 1, 2, 1, eg_fock, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_pot, eg_pot, eg_pot, eg_pot, half_o, half_v, zv_rhs), 0);
+    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 0, 2, 1, eg_fock, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_vpot, eg_vpot, eg_vpot, eg_vpot, half_o, half_v, zv_rhs), 0);
+    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 1, 2, 1, eg_fock, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_vpot, eg_vpot, eg_vpot, eg_vpot, half_o, half_v, zv_rhs), 0);
 
     const float rot[2] = {0.1f, -0.2f};
     float resp_ao[9] = {0}, diff_ao[9] = {0};
@@ -219,8 +239,8 @@ int main(void) {
     ASSERT_NEAR(diff_ao[0 * 3 + 1], unrel[0 * 3 + 1] + 0.1f, 1e-6);
 
     float ew[9] = {0};
-    ASSERT_EQ(gdft_exg_w(&bl, 3, 0, 2, 1, eg_fock, eg_occ, eg_virt, rot, half_o, half_v, eg_pot, ew), 0);
-    ASSERT_EQ(gdft_exg_w(&bl, 3, 1, 2, 1, eg_fock, eg_occ, eg_virt, rot, half_o, half_v, eg_pot, ew), 0);
+    ASSERT_EQ(gdft_exg_w(&bl, 3, 0, 2, 1, eg_fock, eg_occ, eg_virt, rot, half_o, half_v, eg_vpot, ew), 0);
+    ASSERT_EQ(gdft_exg_w(&bl, 3, 1, 2, 1, eg_fock, eg_occ, eg_virt, rot, half_o, half_v, eg_vpot, ew), 0);
     ASSERT_NEAR(ew[0 * 3 + 1], ew[1 * 3 + 0], 1e-6);
 
     const int64_t ao_atm3[3] = {0, 0, 1};
@@ -230,23 +250,23 @@ int main(void) {
     ASSERT_EQ(gdft_exg_1e(3, 2, 1, core_d, ovlp_d, diff_ao, ew, ao_atm3, grad_1e), 0);
     ASSERT_NEAR(grad_1e[0], -2.0f * diff_ao[0] + 1.0f * ew[0], 1e-5);
 
-    /* 11. exgrad_df_j_wt_f & exgrad_df_k_f */
+    /* exgrad_df_j_wt_f & exgrad_df_k_f */
     const float df_facs[2 * 9] = {
         1,0,0, 0,1,0, 0,0,1,
         0,1,0, 1,0,0, 0,0,0.5f
     };
     const float inv_root[4] = {1, 0, 0, 1};
-    float tc_j[2 * 9] = {0}, met_j[4] = {0};
-    ASSERT_EQ(gdft_exg_dfjw(&bl, 2, 2, 3, 1, df_facs, inv_root, eg_fock, diff_ao, sym_tr, tc_j, met_j), 0);
-    ASSERT_EQ(gdft_exg_dfjw(&bl, 2, 2, 3, 1, df_facs, inv_root, eg_fock, diff_ao, NULL, tc_j, met_j), 0);
-    ASSERT_TRUE(met_j[0] != 0.0f);
+    float tc_j[2 * 9] = {0}, metric_j[4] = {0};
+    ASSERT_EQ(gdft_exg_dfjw(&bl, 2, 2, 3, 1, df_facs, inv_root, eg_fock, diff_ao, sym_tr, tc_j, metric_j), 0);
+    ASSERT_EQ(gdft_exg_dfjw(&bl, 2, 2, 3, 1, df_facs, inv_root, eg_fock, diff_ao, NULL, tc_j, metric_j), 0);
+    ASSERT_TRUE(metric_j[0] != 0.0f);
 
-    float tc_k[2 * 9] = {0}, met_k[4] = {0};
-    ASSERT_EQ(gdft_exg_dfk(&bl, 2, 2, 3, 0, 2, 1, 0.25f, df_facs, inv_root, eg_occ, eg_virt, diff_ao, eg_exc, eg_deexc, 1, tc_k, met_k), 0);
-    ASSERT_EQ(gdft_exg_dfk(&bl, 2, 2, 3, 1, 2, 1, 0.25f, df_facs, inv_root, eg_occ, eg_virt, diff_ao, eg_exc, eg_deexc, 1, tc_k, met_k), 0);
-    ASSERT_EQ(gdft_exg_dfk(&bl, 2, 2, 3, 1, 0, 1, 0.25f, df_facs, inv_root, eg_occ, eg_virt, diff_ao, eg_exc, eg_deexc, 0, tc_k, met_k), 0);
+    float tc_k[2 * 9] = {0}, metric_k[4] = {0};
+    ASSERT_EQ(gdft_exg_dfk(&bl, 2, 2, 3, 0, 2, 1, 0.25f, df_facs, inv_root, eg_occ, eg_virt, diff_ao, eg_exc, eg_deexc, 1, tc_k, metric_k), 0);
+    ASSERT_EQ(gdft_exg_dfk(&bl, 2, 2, 3, 1, 2, 1, 0.25f, df_facs, inv_root, eg_occ, eg_virt, diff_ao, eg_exc, eg_deexc, 1, tc_k, metric_k), 0);
+    ASSERT_EQ(gdft_exg_dfk(&bl, 2, 2, 3, 1, 0, 1, 0.25f, df_facs, inv_root, eg_occ, eg_virt, diff_ao, eg_exc, eg_deexc, 0, tc_k, metric_k), 0);
 
-    /* 12. Spin-flip conv & df (n=2, o_a=1, v_b=2, cnt=2) */
+    /* Spin-flip conv & df (n=2, o_a=1, v_b=2, cnt=2) */
     const float sf_facs[2 * 4] = {1.0f, 0.2f, 0.2f, 0.5f,  0.3f, 0.4f, 0.4f, 0.8f};
     float sf_eri[16] = {0};
     for (int i = 0; i < 2; i++)
@@ -265,7 +285,7 @@ int main(void) {
     ASSERT_NEAR(sf_e1[0], sf_e2[0], 1e-5);
     ASSERT_NEAR(sf_e1[1], sf_e2[1], 1e-5);
 
-    /* 13. NAC DM & atom contraction */
+    /* NAC DM & atom contraction */
     float nac_sym[9] = {0}, nac_out[3] = {0};
     ASSERT_EQ(gdft_exg_nacdm(&bl, 3, 0, 2, 1, eg_occ, eg_virt, eg_exc, eg_deexc, nac_sym), 0);
     ASSERT_EQ(gdft_exg_nacdm(&bl, 3, 1, 2, 1, eg_occ, eg_virt, eg_exc, eg_deexc, nac_sym), 0);
@@ -273,7 +293,7 @@ int main(void) {
     ASSERT_EQ(gdft_exg_nacatm(3, 0, 2.0f, ao_atm3, nac_sym, core_d, ovlp_d, nac_out), 0);
     ASSERT_TRUE(isfinite(nac_out[0]));
 
-    /* 14. mo_coul_f with out_b and 2 channels, plus mo_combine_f */
+    /* mo_coul_f with out_b and 2 channels, plus mo_combine_f */
     const int64_t m2[2] = {1, 1};
     const float *b2[2] = {b_ov, b_oo};
     const float *tr2[2] = {trial, trial};

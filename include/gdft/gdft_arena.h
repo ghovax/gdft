@@ -7,6 +7,7 @@
  * Chunks are retained across releases; never pass returned pointers to free().
  */
 #pragma once
+#include "gdft_trc.h"
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,7 @@ static inline void *gdft_take(size_t bytes) {
             if (posix_memalign(&chunk, 64, size)) abort();
             arena->chunks[arena->cur] = chunk;
             arena->sizes[arena->cur] = size;
+            GDFT_MEM(GDFT_MEM_ARENA, size);
             break;
         }
         if (++arena->cur == GDFT_NCHUNK) abort();

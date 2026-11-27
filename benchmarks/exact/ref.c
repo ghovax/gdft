@@ -4,7 +4,7 @@
 #include "exact.h"
 
 typedef struct {
-    gdft_tabs t;
+    gdft_tbls t;
     const gdft_cint *ci;
     const double *schwarz;
     void *opt;
@@ -14,7 +14,7 @@ typedef struct {
     int64_t half_len;
 } ref_t;
 
-static void *ref_open(const gdft_tabs *t, const gdft_cint *ci, const double *schwarz, int is_dft, int nthreads) {
+static void *ref_open(const gdft_tbls *t, const gdft_cint *ci, const double *schwarz, int is_dft, int nthreads) {
     ref_t *r = calloc(1, sizeof(*r));
     if (!r) return NULL;
     const int64_t nn = t->n * t->n;
@@ -39,7 +39,7 @@ static double *half_buf(ref_t *r, int64_t len) {
 
 static void direct_jk(const ref_t *r, const double *dj, int64_t nj, const double *dk, const double *dkt, int64_t nk,
                       int general, double *half) {
-    const gdft_tabs *t = &r->t;
+    const gdft_tbls *t = &r->t;
     gdft_direct_jk(r->ci->eri, (int64_t)r->opt, r->wsize, dj, nj, dk, dkt, nk, general, t->n, t->ao_offs, r->schwarz,
                    t->nbas, r->is_dft ? 1e-8 : 1e-9, t->atm, t->natm, t->bas, t->nbas, t->env, half, r->nthreads);
 }
@@ -74,7 +74,7 @@ static void ref_resp(void *state, const double *sym, const double *tr, const dou
 /* adds the two-electron gradient; tight drops the libcint optimizer and screens harder, for use as a check */
 static void ref_grad(void *state, const double *dens, double hyb_x, int tight, double *grad) {
     ref_t *r = state;
-    const gdft_tabs *t = &r->t;
+    const gdft_tbls *t = &r->t;
     const gdft_cint *ci = r->ci;
     const int64_t wsize = gdft_query_work(ci->iperi, 4, t->atm, t->natm, t->bas, t->nbas, t->env);
     void *opt = NULL;

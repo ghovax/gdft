@@ -62,7 +62,7 @@ void gdft_metfac_free(gdft_metfac *mf);
 /** @brief x (cnt, naux) <- x V^-1 (Cholesky factors only). */
 void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt);
 /** @brief x (cnt, naux) <- R x in float32 (Cholesky factors only). */
-void gdft_metfac_cf(const gdft_blas *blas, const gdft_metfac *mf, float *x, int64_t cnt);
+void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, int64_t cnt);
 /** @brief x (naux, m) <- R x in place (Cholesky factors only). */
 void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads);
 /** @brief facs (nfit, n, n) = R^T raw; the Cholesky path overwrites raw (naux, pairs). Returns 0 on success. */

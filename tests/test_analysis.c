@@ -114,7 +114,7 @@ int main(void) {
     /* CHELPG charge fitting: 2 atoms at (-1,0,0), (1,0,0) with exact q=(0.5,-0.5) */
     const float gpts[4 * 3] = {-3,0,0, 3,0,0, 0,2,0, 0,0,2};
     const float a_pos[2 * 3] = {-1,0,0, 1,0,0};
-    float inv_dist[4 * 2] = {0}, tgt_pot[4] = {0}, q_chelpg[2] = {0};
+    float inv_dist[4 * 2] = {0}, tgt_vpot[4] = {0}, q_chelpg[2] = {0};
     for (int p = 0; p < 4; p++) {
         for (int a = 0; a < 2; a++) {
             float dx = gpts[3 * p] - a_pos[3 * a];
@@ -122,9 +122,9 @@ int main(void) {
             float dz = gpts[3 * p + 2] - a_pos[3 * a + 2];
             inv_dist[p * 2 + a] = 1.0f / sqrtf(dx * dx + dy * dy + dz * dz);
         }
-        tgt_pot[p] = 0.5f * inv_dist[p * 2 + 0] - 0.5f * inv_dist[p * 2 + 1];
+        tgt_vpot[p] = 0.5f * inv_dist[p * 2 + 0] - 0.5f * inv_dist[p * 2 + 1];
     }
-    ASSERT_EQ(gdft_chelpg(&bl, 2, 4, inv_dist, tgt_pot, 0.0f, q_chelpg), 0);
+    ASSERT_EQ(gdft_chelpg(&bl, 2, 4, inv_dist, tgt_vpot, 0.0f, q_chelpg), 0);
     ASSERT_NEAR(q_chelpg[0], 0.5f, 1e-4);
     ASSERT_NEAR(q_chelpg[1], -0.5f, 1e-4);
 
@@ -180,8 +180,8 @@ int main(void) {
     };
     const float dip_d[6 * 3] = {1,0,0, 0,0,0, 0,0,0, -1,0,0, 0,0,0, 0,0,0};
     float w_out[6] = {0}, m_out[36] = {0}, zpe_out = 0.0f, ir_out[6] = {0};
-    ASSERT_EQ(gdft_harmonic(&bl, 2, masses2, hess2, rig2, 6, dip_d, 100.0f, 1e-3f, 2.0f, w_out, m_out, &zpe_out, ir_out), 0);
-    ASSERT_EQ(gdft_harmonic(&bl, 2, masses2, hess2, rig2, rr2, dip_d, 100.0f, 1e-3f, 2.0f, w_out, m_out, &zpe_out, ir_out), 0);
+    ASSERT_EQ(gdft_harm(&bl, 2, masses2, hess2, rig2, 6, dip_d, 100.0f, 1e-3f, 2.0f, w_out, m_out, &zpe_out, ir_out), 0);
+    ASSERT_EQ(gdft_harm(&bl, 2, masses2, hess2, rig2, rr2, dip_d, 100.0f, 1e-3f, 2.0f, w_out, m_out, &zpe_out, ir_out), 0);
     ASSERT_NEAR(w_out[0], 100.0f * sqrtf(2.0f), 1e-3);
     ASSERT_TRUE(ir_out[0] > 0.0f);
 
@@ -206,8 +206,8 @@ int main(void) {
 
     const float amp_mag[3] = {0.2f, -0.3f, 0.4f};
     float dmag[3 * 4] = {0};
-    gdft_nmr_dm(&bl, 0, 1, 1, 1.0f, o1, v1, op3, amp_mag, dmag);
-    gdft_nmr_dm(&bl, 2, 1, 1, 1.0f, o1, v1, op3, amp_mag, dmag);
+    gdft_nmr_dens(&bl, 0, 1, 1, 1.0f, o1, v1, op3, amp_mag, dmag);
+    gdft_nmr_dens(&bl, 2, 1, 1, 1.0f, o1, v1, op3, amp_mag, dmag);
     const float dia_int[9 * 4] = {
         1,0,0,1, 0,0,0,0, 0,0,0,0,
         0,0,0,0, 1,0,0,1, 0,0,0,0,

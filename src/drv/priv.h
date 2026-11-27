@@ -1,6 +1,7 @@
 /* Shared state of the molecular drivers. */
 #pragma once
 #include "../../include/gdft.h"
+#include "../../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -17,19 +18,19 @@ enum { ATOM_OF = 0, ANG_OF = 1, NPRIM_OF = 2, NCTR_OF = 3, PTR_EXP = 5, PTR_COEF
 typedef struct {
     int natm, nbas, nao, nelec, nocc;
     int *atm, *bas, *z;
-    double *env, *coords_d;
-    float *coords_f;
+    double *env, *xyz_d;
+    float *xyz_f;
     int env_len;
     int64_t *ao_offs, *ao_sh, *sh_atm;
     /* gdft_xcbas storage */
-    float *ctrs, *exps, *coeffs, *min_exp;
-    int64_t *atoms, *momenta, *prim0, *nprim, *c0, *nctr, *fn0, *nfn;
+    float *ctrs, *expn, *coeffs, *min_exp;
+    int64_t *atoms, *lmom, *prim0, *nprim, *c0, *nctr, *fn0, *nfn;
     gdft_xcbas xc_basis;
 } gdft_mol;
 
 typedef struct {
-    int64_t npoints, nblocks;
-    float *points, *wts, *cache;
+    int64_t npt, nblk;
+    float *pts, *wts, *cache;
     int64_t *blks, *act, *fns, *starts, *offs;
     gdft_xcgrid xc_grid;
 } gdft_grid;
@@ -50,7 +51,7 @@ typedef struct {
     double *C, *eps, *D, *schwarz;
     float *C_f, *D_f, *C_occ, *dfb;
     void *ref; /* backend state, when the job carries one */
-    gdft_tabs tabs;
+    gdft_tbls tbls;
     gdft_dfit df;
 } gdft_wfn;
 
@@ -62,6 +63,7 @@ static inline double now_sec(void) {
 
 static inline void lap_stage(double *ms, int stage, double *mark) {
     double now = now_sec();
+    GDFT_INTERVAL("stage", gdft_stage_name(stage), *mark, now);
     ms[stage] += (now - *mark) * 1e3;
     *mark = now;
 }
@@ -82,4 +84,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);
 int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_res *res,
                   double *mark);
+/* checkpoint contents from a converged or interrupted SCF, its gradient, and the save after them */
+int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gdft_wfn *w, double energy);
+int gdft_ck_grad(gdft_ckpt *ck, const double *grad);
+void gdft_ck_write(const gdft_job *job, gdft_res *res);
 void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int is_rpa, gdft_res *res);

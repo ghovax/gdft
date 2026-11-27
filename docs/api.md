@@ -9,7 +9,7 @@ All exported symbols live in `include/gdft.h` with `gdft_` prefixes and standard
 | `nao`, `naux`, `nocc`, `nvirt` | Atomic orbitals, auxiliary functions, occupied/virtual orbitals |
 | `natom`, `nsh`, `npts`, `nspin`, `nch` | Atoms, shells, grid points, spin channels, response channels |
 | `nprim`, `prim0`, `nctr`, `c0`, `nfn`, `fn0` | Primitive/contraction counts and offsets |
-| `dm`, `mo`, `ovlp`, `fock`, `evals`, `occ` | Density, MO coefficients, overlap, Fock, eigenvalues, occupations |
+| `dens`, `mo`, `ovlp`, `fock`, `evals`, `occ` | Density, MO coefficients, overlap, Fock, eigenvalues, occupations |
 | `xyz`, `grad`, `hess`, `vpot`, `res`, `sol` | Coordinates, gradient, Hessian, potential, residual, solution |
 | `tol`, `flr`, `niter`, `nthreads` | Tolerance, floor, iteration count, OpenMP thread count |
 | `_f` / `_d` | Single-precision (`float`) vs double-precision (`double`) kernel variants |
@@ -21,3 +21,46 @@ Functions taking `const void *blas` expect a pointer to `gdft_blas` populated wi
 - **CBLAS**: `dgemm`, `sgemm`, `dsyrk`, `ssyrk`, `ssyr2k` (row-major `ROW_MAJOR = 101`, `NO_TRANS = 111`, `TRANS = 112`, `UPPER = 121`, `LOWER = 122`)
 - **LAPACK**: `dsyevd`, `ssyevd`, `dpotrf`, `dtrtri`, `dgesv`, `sgetrf`, `sgetrs`
 - **Optional threading hooks**: `set_threads`, `get_threads` (may be `NULL` when caller manages BLAS threads externally)
+
+## Tracing (`include/gdft/gdft_trc.h`)
+
+- Tracing is off until the caller starts it through the C API; there is no environment variable and `g16` has no switch for it.
+- `gdft_trc_start(nslot, cap)` preallocates per-thread buffers (0 selects the defaults), `gdft_trc_stop()` ends recording and `gdft_trc_free()` releases the buffers.
+- `gdft_trc_events(visit, ctx)` hands each recorded event to the caller as a plain struct.
+- `gdft_trc_stats(from, out, cap)` aggregates count, total and self time per span name.
+- `gdft_trc_json(sink, ctx)` serializes Chrome trace-event JSON, loadable by Perfetto, into a caller write callback; `gdft_trc_file(path)` is the file convenience.
+- `gdft_trc_dropped()` counts events lost to full buffers.
+- Call `events`, `stats`, `json`, `file`, `start` and `free` only while no other thread is inside the library.
+- The tracer is the one piece of process-wide mutable state; kernels otherwise stay pure.
+- `-DGDFT_TRACE=OFF` compiles the spans out.
+- `gdft_mol_bench --trace out.json` and `gdft_bench --trace prefix` record a benchmark run.
+
+```c
+gdft_trc_start(0, 0);
+gdft_job_run(&job, GDFT_SP, NULL, &res);
+gdft_trc_stop();
+gdft_trc_file("run.json");
+gdft_trc_free();
+```
+
+## Checkpoints (`include/gdft/gdft_ckpt.h`)
+
+- `gdft_ckpt_save` writes a versioned, checksummed binary file through a temporary file and a rename; it does not call `fsync`.
+- `gdft_ckpt_load` fills a zeroed or previously loaded `gdft_ckpt`; `gdft_ckpt_free` releases it.
+- `gdft_fchk_save` writes the Gaussian formatted checkpoint; `build/formchk in.chk [out.fchk]` is the command line form.
+- Errors are `GDFT_CK_*` codes with text from `gdft_ckpt_strerror`.
+
+## Driver job fields (`include/gdft_drv.h`)
+
+- `scf_maxit`, `opt_maxit`: cycle and step limits, 0 for the defaults; the step limit counts per run.
+- `guess`: checkpoint whose density starts the SCF.
+- `ck`, `ck_path`: checkpoint filled and written after each SCF, gradient and optimization step; failures are counted in `res.ck_fail`.
+- `opt_restart`: resume the optimizer state held in `ck`.
+- `on_scf`, `scf_ctx`: callback after every SCF cycle.
+
+## Excited states
+
+- `gdft_job_run` with `GDFT_TDA` or `GDFT_RPA` fills `ex_ha` and the leading orbital pairs `ex_cont` (normalized to `sum(X^2) - sum(Y^2) = 1/2`).
+- With `gdft_cint.r` set to `int1e_r_sph`, it also fills `ex_dip` (`<0|r|n>`), `ex_vel` (`<0|nabla|n>`), `ex_osc`, `ex_oscv` and sets `has_osc`.
+- `gdft_exg_tmom` is the kernel behind the moments: `X + Y` amplitudes for the length gauge, `X - Y` for the velocity gauge.
+- A wave function that did not converge is reported in `res.scf_unconv`, and no gradient, excited state or further optimization step is derived from it.

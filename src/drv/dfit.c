@@ -17,7 +17,7 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
     for (int a = 0; a < m->natm; a++) {
         if (!eb[m->z[a]]) return NULL;
         nsh += eb[m->z[a]]->nshell;
-        for (int s = 0; s < eb[m->z[a]]->nshell; s++) nprim += eb[m->z[a]]->shells[s].nprim;
+        for (int s = 0; s < eb[m->z[a]]->nshell; s++) nprim += eb[m->z[a]]->shs[s].nprim;
     }
     for (int s = 0; s < m->nbas; s++) {
         const int *b = m->bas + s * BAS_SLOTS;
@@ -34,11 +34,11 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
     int64_t sh = m->nbas;
     for (int a = 0; a < m->natm; a++)
         for (int s = 0; s < eb[m->z[a]]->nshell; s++, sh++) {
-            const gdft_shell *x = &eb[m->z[a]]->shells[s];
+            const gdft_sh *x = &eb[m->z[a]]->shs[s];
             int *b = bas + sh * BAS_SLOTS;
             b[ATOM_OF] = a, b[ANG_OF] = x->l, b[NPRIM_OF] = x->nprim, b[NCTR_OF] = 1;
             b[PTR_EXP] = (int)env_len;
-            for (int i = 0; i < x->nprim; i++) env[env_len++] = x->exps[i];
+            for (int i = 0; i < x->nprim; i++) env[env_len++] = x->expn[i];
             b[PTR_COEFF] = (int)env_len;
             for (int i = 0; i < x->nprim; i++) env[env_len++] = x->coeffs[i];
             offs[sh + 1] = offs[sh] + 2 * x->l + 1;

@@ -1,6 +1,6 @@
 # `gdft` Architecture, Numerics, and Performance
 
-`gdft` compiles into a single shared C11 library (`libgdft`) with one public header (`include/gdft.h`) and zero external runtime dependencies beyond `libm`, OpenMP, and a caller-supplied `gdft_blas` table (`include/gdft/gdft_blas.h`).
+`gdft` compiles into a single shared C11 library (`libgdft`) with one umbrella header (`include/gdft.h`, per-module headers under `include/gdft/`) and zero external runtime dependencies beyond `libm`, OpenMP, and a caller-supplied `gdft_blas` table (`include/gdft/gdft_blas.h`).
 
 ## Module Map (`src/`)
 
@@ -12,7 +12,7 @@
 | `integrals/shells.c` | `libcint` shell-loop drivers (1e, 2e, 3c, Schwarz-screened 3c derivatives, nuclear/charge potentials) |
 | `integrals/contract.c` | Coulomb/exchange contractions, packed triangle unpacking, metric inverse factors |
 | `integrals/metric.c` | Equilibrated double-precision Cholesky metric factorization and triangular solves |
-| `integrals/df_hess.c` | Density-fitted analytic second derivatives (2- and 3-center channels, metric response) |
+| `integrals/dfhess.c` | Density-fitted analytic second derivatives (2- and 3-center channels, metric response) |
 | `integrals/fmm.c` | Fast multipole octree traversal, interaction lists, harmonic translations, multipole fields |
 | `integrals/ecp.c` | Effective core potential radial/angular integrals, gradients, and Hessians |
 | `integrals/x2c.c` | Scalar X2C relativistic decoupling transform |
@@ -21,7 +21,10 @@
 | `scf.c` | Orthogonalization, diagonalization, density build, orbital gradient, Pulay DIIS, ROKS, level shifting |
 | `pcm.c` | PCM cavity switching, single/double-layer operators, linear solve, nuclear forces and Hessians |
 | `nddo.c` | NDDO/PM7 semiempirical integrals, multipoles, Fock assembly, DIIS, SCF, gradients, stability |
-| `analysis.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
+| `analysis/{props,vib,stab}.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
+| `trc/` | Opt-in span and counter tracer with Perfetto JSON export |
+| `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint |
+| `drv/` | Molecular drivers: SCF, gradient, optimization, TD, checkpoint state |
 | `excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |
 | `geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
 | `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, SAD guess, SCF, density fitting, gradients, TDA/RPA, redundant-internal-coordinate optimizer (`ic.c`, `opt.c`); libcint and libxc arrive as function pointers |
@@ -35,7 +38,7 @@
 
 ## Performance and Validation
 
-- **Batched & screened kernels**: MO exchange (`excited.c`), Krylov/Davidson subspaces (`geom.c`, `excited.c`), and DF-Hessian channels (`integrals/df_hess.c`) batch contractions for cache locality; Schwarz bounds screen 3-center derivative blocks.
+- **Batched & screened kernels**: MO exchange (`excited.c`), Krylov/Davidson subspaces (`geom.c`, `excited.c`), and DF-Hessian channels (`integrals/dfhess.c`) batch contractions for cache locality; Schwarz bounds screen 3-center derivative blocks.
 - **Parallel validation & benchmarking**:
   - Run all CTest executables in parallel: `ctest --test-dir build --output-on-failure -j`
   - Run the parallel C kernel benchmark: `./build/gdft_bench` (`--quick` default, `--full` on compute nodes).

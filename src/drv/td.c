@@ -1,5 +1,74 @@
-/* Davidson TDA and RPA roots of a converged restricted wave function (no XC kernel term). */
+/* Davidson TDA and RPA roots of a converged restricted wave function (no XC kernel term), their transition
+ * moments, oscillator strengths and leading orbital pairs. */
 #include "priv.h"
+#include "../../include/gdft/gdft_trc.h"
+
+/* Davidson limits: subspace vectors per root, iterations and largest residual element at convergence. Strengths need
+ * tighter roots than energies, which are second order in the residual. */
+enum { TD_SUBSPACE = 16, TD_MAXIT = 40 };
+static const float TD_RESID = 2e-5f;
+
+/* AO integrals of a vector operator in float32 for the moment kernel; the libcint buffer is double */
+static float *vector_ints(int64_t fn, const gdft_mol *m, int nthreads) {
+    const int64_t n = m->nao, len = 3 * n * n;
+    const int64_t shs[2] = {0, m->nbas};
+    const int64_t wsize = gdft_query_work(fn, 2, m->atm, m->natm, m->bas, m->nbas, m->env);
+    double *wide = calloc((size_t)len, sizeof(double));
+    float *out = malloc((size_t)len * sizeof(float));
+    if (wide && out) {
+        gdft_int_mat(fn, 0, wsize, wide, m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas,
+                     m->env, nthreads);
+        for (int64_t i = 0; i < len; i++) out[i] = (float)wide[i];
+    } else {
+        free(out);
+        out = NULL;
+    }
+    free(wide);
+    return out;
+}
+
+/* orbital pairs above the cut, X first and Y second, in orbital order */
+static void list_pairs(int64_t o, int64_t v, const float *sum, const float *diff, gdft_excont *out, int *count) {
+    *count = 0;
+    for (int deexc = 0; deexc < (diff ? 2 : 1); deexc++)
+        for (int64_t k = 0; k < o * v && *count < GDFT_NCONT; k++) {
+            /* X = (plus + minus) / 2 and Y = (plus - minus) / 2; TDA has X only */
+            const float amp = !diff ? sum[k] : 0.5f * (deexc ? sum[k] - diff[k] : sum[k] + diff[k]);
+            const float c = amp * (float)M_SQRT1_2;
+            if (fabsf(c) > GDFT_EXC_CUT)
+                out[(*count)++] = (gdft_excont){(int32_t)(k / v), (int32_t)(o + k % v), deexc, c};
+        }
+}
+
+/* plus = X + Y and minus = X - Y of every state; minus is null for TDA */
+static void state_properties(const gdft_job *job, const gdft_mol *m, const float *occ, const float *virt, int64_t nvir,
+                             const float *plus, const float *minus, gdft_res *res) {
+    const int64_t n = m->nao, o = m->nocc, dim = o * nvir, cnt = res->n_ex;
+    for (int64_t s = 0; s < cnt; s++)
+        list_pairs(o, nvir, plus + s * dim, minus ? minus + s * dim : NULL, res->ex_cont[s], &res->ex_ncont[s]);
+    if (!job->ci->r || !cnt) return;
+    float *dip = vector_ints(job->ci->r, m, job->nthreads);
+    float *nabla = vector_ints(job->ci->ipovlp, m, job->nthreads);
+    const float scl = (float)M_SQRT2;
+    if (dip && nabla &&
+        !gdft_exg_tmom(job->bl, n, o, nvir, cnt, job->nthreads, occ, virt, dip, 0, plus, scl, res->ex_dip[0]) &&
+        /* <i|nabla a> is the transpose of the bra derivative <nabla i|a> */
+        !gdft_exg_tmom(job->bl, n, o, nvir, cnt, job->nthreads, occ, virt, nabla, 1, minus ? minus : plus, scl,
+                       res->ex_vel[0])) {
+        res->has_osc = 1;
+        for (int64_t s = 0; s < cnt; s++) {
+            float len2 = 0.0f, vel2 = 0.0f;
+            for (int k = 0; k < 3; k++) {
+                len2 += res->ex_dip[s][k] * res->ex_dip[s][k];
+                vel2 += res->ex_vel[s][k] * res->ex_vel[s][k];
+            }
+            const float omega = (float)res->ex_ha[s];
+            res->ex_osc[s] = (2.0f / 3.0f) * omega * len2;
+            res->ex_oscv[s] = omega > 0.0f ? (2.0f / 3.0f) * vel2 / omega : 0.0f;
+        }
+    }
+    free(dip), free(nabla);
+}
 
 void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int is_rpa, gdft_res *res) {
     const gdft_mol m = *mp;
@@ -13,7 +82,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
     int64_t nvirt = nmo - m.nocc;
     int64_t dim = m.nocc * nvirt;
     int64_t nstates = dim < GDFT_NROOT ? dim : GDFT_NROOT;
-    int64_t max_sub = nstates * 6;
+    int64_t max_sub = nstates * TD_SUBSPACE;
     if (max_sub > dim) max_sub = dim;
 
     float *gaps = malloc((size_t)dim * sizeof(float));
@@ -68,7 +137,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
     int8_t *pending = malloc((size_t)nstates);
 
     int64_t cur_sub = nstates, done_eval = 0;
-    for (int dav_it = 0; dav_it < 25; dav_it++) {
+    for (int dav_it = 0; dav_it < TD_MAXIT; dav_it++) {
         int64_t nv = cur_sub - done_eval;
         if (nv > 0) {
             for (int64_t b = 0; b < nv; b++) {
@@ -76,15 +145,23 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
                 bl.sgemm(101, 111, 112, m.nocc, n, nvirt, 1.0f, vec, nvirt, C_virt, nvirt, 0.0f, tmp_on, n);
                 bl.sgemm(101, 111, 111, n, n, m.nocc, 1.0f, C_occ, m.nocc, tmp_on, n, 0.0f, tr_f, n);
                 double *td = tr_d + b * nn, *tdt = tr_dt + b * nn, *ts = tr_sym + b * nn;
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-                for (int64_t mu = 0; mu < n; mu++)
-                    for (int64_t nu = 0; nu < n; nu++) {
-                        double val = (double)tr_f[mu * n + nu];
-                        td[mu * n + nu] = val;
-                        tdt[nu * n + mu] = val;
-                    }
-#pragma omp parallel for simd num_threads(nthreads) schedule(static)
-                for (int64_t ii = 0; ii < nn; ii++) ts[ii] = 0.5 * (td[ii] + tdt[ii]);
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) nowait
+                    for (int64_t mu = 0; mu < n; mu++)
+                        for (int64_t nu = 0; nu < n; nu++) {
+                            double val = (double)tr_f[mu * n + nu];
+                            td[mu * n + nu] = val;
+                            tdt[nu * n + mu] = val;
+                        }
+}
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for simd schedule(static) nowait
+                    for (int64_t ii = 0; ii < nn; ii++) ts[ii] = 0.5 * (td[ii] + tdt[ii]);
+}
             }
             int64_t td_nk = fs.hyb_x != 0.0 ? nv : 0;
             if (dfb) {
@@ -102,15 +179,23 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
                 int64_t v = done_eval + b;
                 const float *vec = basis + v * dim;
                 /* J(T_b) at tr_jk + b * nn */
-#pragma omp parallel for simd num_threads(nthreads) schedule(static)
-                for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[b * nn + ii];
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for simd schedule(static) nowait
+                    for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[b * nn + ii];
+}
                 bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
                 bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_coul, nvirt);
                 float cx = (float)fs.hyb_x;
                 if (td_nk) {
                     /* K(T_b) at tr_jk + (nv + b) * nn; K(T_b^T) = K(T_b)^T */
-#pragma omp parallel for simd num_threads(nthreads) schedule(static)
-                    for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[(nv + b) * nn + ii];
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for simd schedule(static) nowait
+                        for (int64_t ii = 0; ii < nn; ii++) tr_f[ii] = (float)tr_jk[(nv + b) * nn + ii];
+}
                     bl.sgemm(101, 111, 111, n, nvirt, n, 1.0f, tr_f, n, C_virt, nvirt, 0.0f, tmp_nv, nvirt);
                     bl.sgemm(101, 112, 111, m.nocc, nvirt, n, 1.0f, C_occ, m.nocc, tmp_nv, nvirt, 0.0f, mo_dir, nvirt);
                     if (is_rpa) {
@@ -136,7 +221,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
         int all_conv = 1;
         for (int64_t s = 0; s < nstates; s++) {
             float rn = gdft_scf_max_f(dim, res0 + s * dim);
-            pending[s] = rn > 1e-4f ? 1 : 0;
+            pending[s] = rn > TD_RESID ? 1 : 0;
             if (pending[s]) all_conv = 0;
         }
         if (all_conv || cur_sub >= max_sub) break;
@@ -151,6 +236,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
     }
     res->n_ex = (int)nstates;
     for (int s = 0; s < res->n_ex; s++) res->ex_ha[s] = (double)energies[s];
+    state_properties(job, &m, C_occ, C_virt, nvirt, vecs_s, is_rpa ? vecs_m : NULL, res);
 
     free(gaps); free(basis); free(img_p); free(img_m); free(C_virt);
     free(tr_d); free(tr_dt); free(tr_sym); free(tr_jk); free(tr_f); free(tmp_nv); free(tmp_on); free(ao_tmp);

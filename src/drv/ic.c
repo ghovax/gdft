@@ -162,8 +162,8 @@ int gdft_ic_init(int natm, const int *z, const float *x, gdft_ic **out) {
     return l.n;
 }
 
-static void put(float *row, int atom, float scale, const float *v) {
-    for (int k = 0; k < 3; k++) row[3 * atom + k] += scale * v[k];
+static void put(float *row, int atom, float scl, const float *v) {
+    for (int k = 0; k < 3; k++) row[3 * atom + k] += scl * v[k];
 }
 
 void gdft_ic_bmat(const gdft_ic *ic, int nq, int natm, const float *x, float *q, float *b) {

@@ -5,9 +5,9 @@
 ## Layout
 
 - [CMakeLists.txt](CMakeLists.txt): CMake build for `libgdft`, `ctest` targets, and `gdft_bench`
-- [include/gdft.h](include/gdft.h): Unified public C11 API header
-- [include/gdft/](include/gdft/): Internal arena, scratch, BLAS/LAPACK ABI, SIMD, and threading headers
-- [src/](src/): Consolidated C11 domain modules (`basis.c`, `chem.c`, `scf.c`, `xc.c`, `pcm.c`, `nddo.c`, `analysis.c`, `excited.c`, `geom.c`, `runtime.c`, `integrals/*.c`)
+- [include/gdft.h](include/gdft.h): Umbrella public C11 API header
+- [include/gdft/](include/gdft/): Per-module public headers, and internal arena, scratch, BLAS/LAPACK ABI, SIMD, and threading headers
+- [src/](src/): Consolidated C11 domain modules (`basis.c`, `chem.c`, `scf.c`, `xc.c`, `pcm.c`, `nddo.c`, `excited.c`, `geom.c`, `runtime.c`, `analysis/`, `integrals/`, `drv/`, `trc/`, `ckpt/`)
 - [tests/](tests/): Pure C test suite (`ctest`)
 - [benchmarks/](benchmarks/): Parallel C microbenchmarks (`bench.c`), full-molecule Gaussian 16 comparison driver (`mol_bench.c`), and geometries (`molecules/*.xyz`)
 - [docs/architecture.md](docs/architecture.md): Design, numerics, memory model, performance, and validation

@@ -37,15 +37,15 @@ typedef struct {
     int64_t i0, j0, k0, l0, ni, nj, nk, nl;
     double dbra, dket, other; /* other: bra and ket pairs differ */
     double bra_fac, ket_fac, k_wt;
-} quartet_t;
+} qrt_t;
 
 /* J and K are accumulated in fixed point with this scale: integer sums are associative, so the result does not depend
  * on which thread took which quartet. A quartet contributes in double and is converted once; the 128-bit sums cannot
  * overflow and resolve 6e-14. */
-#define FIX_SCALE 17592186044416.0 /* 2^44 */
+#define FIX_SCL 17592186044416.0 /* 2^44 */
 __extension__ typedef __int128 fix_t;
 
-static inline void fix_add(fix_t *restrict to, double val) { *to += (fix_t)llrint(val * FIX_SCALE); }
+static inline void fix_add(fix_t *restrict to, double val) { *to += (fix_t)llrint(val * FIX_SCL); }
 
 /* add a (rows, cols) tile into the (n, n) accumulator at (row0, col0) */
 static inline void scatter(fix_t *restrict acc, int64_t n, int64_t row0, int64_t col0, const double *restrict tile,
@@ -71,7 +71,7 @@ static inline __attribute__((always_inline)) void fold(const int has_j, const in
                                                                const double *restrict blk, int64_t n,
                                                                const double *dj, fix_t *restrict coul,
                                                                const double *dk, const double *dkt,
-                                                               fix_t *restrict ex, const quartet_t *t) {
+                                                               fix_t *restrict ex, const qrt_t *t) {
     const int64_t ni = t->ni, nj = t->nj, nk = t->nk, nl = t->nl, nij = ni * nj;
     const int64_t jsz = has_j ? 2 * nij + nk * nl : 0;
     const int64_t ksz = has_k ? 2 * (nj * nl + nj * nk + nl * ni + nk * ni) : 0;
@@ -139,20 +139,20 @@ static inline __attribute__((always_inline)) void fold(const int has_j, const in
 }
 
 static void fold_jk(const double *blk, int64_t n, const double *dj, fix_t *coul, const double *dk,
-                      const double *dkt, fix_t *ex, const quartet_t *t) {
+                      const double *dkt, fix_t *ex, const qrt_t *t) {
     fold(1, 1, blk, n, dj, coul, dk, dkt, ex, t);
 }
 
-static void fold_j(const double *blk, int64_t n, const double *dj, fix_t *coul, const quartet_t *t) {
+static void fold_j(const double *blk, int64_t n, const double *dj, fix_t *coul, const qrt_t *t) {
     fold(1, 0, blk, n, dj, coul, NULL, NULL, NULL, t);
 }
 
 static void fold_k(const double *blk, int64_t n, const double *dk, const double *dkt, fix_t *ex,
-                    const quartet_t *t) {
+                    const qrt_t *t) {
     fold(0, 1, blk, n, NULL, NULL, dk, dkt, ex, t);
 }
 
-static void dispatch(const double *blk, const dset_t *data, const quartet_t *t, fix_t *acc) {
+static void dispatch(const double *blk, const dset_t *data, const qrt_t *t, fix_t *acc) {
     const int64_t n = data->n, nn = n * n;
     fix_t *const coul = acc, *const ex = acc + data->nj * nn, *const mir = ex + data->nk * nn;
     /* Scalar fast path for (s s | s s) quartets. */
@@ -189,7 +189,7 @@ static void dispatch(const double *blk, const dset_t *data, const quartet_t *t, 
 }
 
 /* Symmetrized shell maxima over a stack of matrices. */
-static double sym_maxima(const double *dm, int64_t cnt, int64_t n, const int64_t *offs, int64_t nshell,
+static double sym_max(const double *dens, int64_t cnt, int64_t n, const int64_t *offs, int64_t nshell,
                            double *out) {
     double max = 0.0;
     memset(out, 0, (size_t)(nshell * nshell) * sizeof(double));
@@ -198,11 +198,11 @@ static double sym_maxima(const double *dm, int64_t cnt, int64_t n, const int64_t
         for (int64_t j = 0; j <= i; j++) {
             double peak = 0.0;
             for (int64_t m = 0; m < cnt; m++) {
-                const double *dm_m = dm + m * n * n;
+                const double *dens_m = dens + m * n * n;
                 for (int64_t a = offs[i]; a < offs[i + 1]; a++)
                     for (int64_t b = offs[j]; b < offs[j + 1]; b++) {
-                        const double v1 = fabs(dm_m[a * n + b]);
-                        const double v2 = fabs(dm_m[b * n + a]);
+                        const double v1 = fabs(dens_m[a * n + b]);
+                        const double v2 = fabs(dens_m[b * n + a]);
                         if (v1 > peak) peak = v1;
                         if (v2 > peak) peak = v2;
                     }
@@ -223,14 +223,14 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
     const dset_t data_k = {n, 0, nk, NULL, dk, dkt, (int)general};
     const int64_t mats = nj + nk * (general ? 2 : 1), wid = mats * n * n;
     double *bj = scr(0, nshell * nshell), *bk = scr(1, nshell * nshell);
-    const double jmax = nj ? sym_maxima(dj, nj, n, offs, nshell, bj) : 0.0;
+    const double jmax = nj ? sym_max(dj, nj, n, offs, nshell, bj) : 0.0;
     double kmax = 0.0;
     if (nk) {
         if (nk == nj && dk == dj) {
             memcpy(bk, bj, (size_t)(nshell * nshell) * sizeof(double));
             kmax = jmax;
         } else {
-            kmax = sym_maxima(dk, nk, n, offs, nshell, bk);
+            kmax = sym_max(dk, nk, n, offs, nshell, bk);
         }
     }
     const double glob = jmax > kmax ? jmax : kmax;
@@ -267,8 +267,8 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
 #pragma omp for schedule(dynamic, 1)
         for (int64_t h0 = npairs - 1; h0 >= 0; h0--) {
             for (int64_t h1 = 0; h1 <= h0; h1++) {
-                const double quartet = pairs[h0].q * pairs[h1].q;
-                if (quartet < tol || quartet * glob < tol) break;
+                const double qrt = pairs[h0].q * pairs[h1].q;
+                if (qrt < tol || qrt * glob < tol) break;
                 int64_t i = pairs[h0].i, j = pairs[h0].j, k = pairs[h1].i, l = pairs[h1].j;
                 double j_peak = 0.0, k_peak = 0.0;
                 if (nj) {
@@ -281,17 +281,17 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
                     const double m1 = a > b ? a : b, m2 = c > d ? c : d;
                     k_peak = m1 > m2 ? m1 : m2;
                 }
-                const int do_j = nj && (quartet * j_peak >= tol);
-                const int do_k = nk && (quartet * k_peak >= tol);
+                const int do_j = nj && (qrt * j_peak >= tol);
+                const int do_k = nk && (qrt * k_peak >= tol);
                 if (!do_j && !do_k) continue;
                 if (offs[k + 1] - offs[k] > offs[i + 1] - offs[i]) {
                     const int64_t a = i, b = j;
                     i = k, j = l, k = a, l = b;
                 }
-                int shells[4] = {(int)i, (int)j, (int)k, (int)l};
-                if (!INTEGRAL(fn, blk, shells, env, opt, work))
+                int shs[4] = {(int)i, (int)j, (int)k, (int)l};
+                if (!INTG(fn, blk, shs, env, opt, work))
                     continue;
-                quartet_t t;
+                qrt_t t;
                 t.i0 = offs[i], t.j0 = offs[j], t.k0 = offs[k], t.l0 = offs[l];
                 t.ni = offs[i + 1] - t.i0, t.nj = offs[j + 1] - t.j0;
                 t.nk = offs[k + 1] - t.k0, t.nl = offs[l + 1] - t.l0;
@@ -312,7 +312,7 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
     for (int64_t t = 0; t < wid; t++) {
         fix_t tot = 0;
         for (int64_t thr = 0; thr < nt; thr++) tot += parts[thr * wid + t];
-        half[t] = (double)tot * (1.0 / FIX_SCALE);
+        half[t] = (double)tot * (1.0 / FIX_SCL);
     }
 }
 
@@ -388,8 +388,8 @@ static inline __attribute__((always_inline)) void grad2e_sum(const int64_t ni, i
 static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, int64_t s2, int64_t s3,
                                double fac, double hyb_x, int64_t n, const int64_t *offs, const double *dens,
                                double *blk, double *work, TABLES, double *mine, int64_t atom, int64_t skip) {
-    int shells[4] = {(int)s0, (int)s1, (int)s2, (int)s3};
-    if (!INTEGRAL(fn, blk, shells, env, opt, work)) return;
+    int shs[4] = {(int)s0, (int)s1, (int)s2, (int)s3};
+    if (!INTG(fn, blk, shs, env, opt, work)) return;
     const int64_t i0 = offs[s0], ni = offs[s0 + 1] - i0;
     const int64_t j0 = offs[s1], nj = offs[s1 + 1] - j0;
     const int64_t k0 = offs[s2], nk = offs[s2 + 1] - k0;
@@ -421,10 +421,10 @@ static inline void grad2e_eval(int64_t fn, int64_t opt, int64_t s0, int64_t s1, 
 void gdft_2e_grad(int64_t fn, int64_t opt, int64_t wsize, const double *dens, double hyb_x, int64_t n,
                   const int64_t *offs, const int64_t *sh_atm, const double *schwarz, int64_t nshell, double tol,
                   TABLES, double *grad, int64_t nthreads) {
-    const int64_t max = max_shell(offs, nbas);
+    const int64_t max = max_sh(offs, nbas);
     const gdft_mark mark = gdft_arena_mark();
     double *dsh = gdft_take((size_t)(nshell * nshell) * sizeof(double));
-    const double dmax = sym_maxima(dens, 1, n, offs, nshell, dsh);
+    const double dmax = sym_max(dens, 1, n, offs, nshell, dsh);
     const double max_w = (4.0 + 2.0 * fabs(hyb_x)) * dmax * dmax;
     int64_t npairs = 0;
     braket_t *pairs = gdft_take((size_t)(nshell * (nshell + 1) / 2 + 1) * sizeof(braket_t));

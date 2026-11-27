@@ -1,6 +1,7 @@
 #include <math.h>
 #include "gdft_common.h"
 #include "gdft_linalg.h"
+#include "../../include/gdft/gdft_trc.h"
 
 
 /* Spin-free one-electron X2C core Hamiltonian from the S, T, V, and pVp matrices.
@@ -19,7 +20,7 @@ static void gemm(const gdft_blas *blas, int trans_a, int trans_b, int64_t m, int
 }
 
 /* out (n, n) = M^exponent for the symmetric part of a, dropping eigenvectors with eigenvalue <= threshold. */
-static void sym_power(const gdft_blas *blas, int64_t n, const double *a, double expo, double tol,
+static void sym_power(const gdft_blas *blas, int64_t n, const double *a, double expn, double tol,
                             double *out) {
     const gdft_mark mark = gdft_arena_mark();
     double *vecs = gdft_take((size_t)(n * n) * sizeof(double)), *vals = gdft_take((size_t)n * sizeof(double));
@@ -36,7 +37,7 @@ static void sym_power(const gdft_blas *blas, int64_t n, const double *a, double 
     int64_t cnt = 0;
     for (int64_t i = 0; i < n; i++) {
         if (!(vals[i] > tol)) continue;
-        const double scl = pow(vals[i], expo);
+        const double scl = pow(vals[i], expn);
         for (int64_t k = 0; k < n; k++) {
             scaled[cnt * n + k] = scl * vecs[i * n + k];
             kept[cnt * n + k] = vecs[i * n + k];
@@ -48,7 +49,7 @@ static void sym_power(const gdft_blas *blas, int64_t n, const double *a, double 
 }
 
 /* Rotate rows p and q of two row-major matrices by one Jacobi rotation. */
-static void rotate_rows(double *h0, double *h1, double *left, double *right, int64_t n, double cosine,
+static void rot_rows(double *h0, double *h1, double *left, double *right, int64_t n, double cosine,
                         double sine) {
     for (int64_t k = 0; k < n; k++) {
         const double a = h0[k], b = h1[k];
@@ -79,10 +80,10 @@ static void jacobi_svd(const double *a, int64_t n, double *at, double *vt, doubl
                 if (off > max) max = off;
                 if (off <= 1.0e-16) continue;
                 const double zeta = (beta - alpha) / (2.0 * gamma);
-                const double tangent =
+                const double tang =
                     (zeta >= 0.0 ? 1.0 : -1.0) / (fabs(zeta) + sqrt(1.0 + zeta * zeta));
-                const double cosine = 1.0 / sqrt(1.0 + tangent * tangent), sine = cosine * tangent;
-                rotate_rows(x, y, vt + p * n, vt + q * n, n, cosine, sine);
+                const double cosine = 1.0 / sqrt(1.0 + tang * tang), sine = cosine * tang;
+                rot_rows(x, y, vt + p * n, vt + q * n, n, cosine, sine);
             }
         if (max <= 1.0e-16) break;
     }
@@ -93,6 +94,8 @@ static void jacobi_svd(const double *a, int64_t n, double *at, double *vt, doubl
 void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, const double *nuc,
                           const double *rel_vpot, int64_t n, double light_speed, double tol,
                           double *out, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    GDFT_SPAN_N("n", n);
     (void)nthreads;
     const int64_t m = 2 * n;
     const double fac = 1.0 / (2.0 * light_speed * light_speed);
@@ -103,11 +106,11 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
     sym_power(blas, n, ovlp, -0.5, tol, ovlp_inv_root);
     sym_power(blas, n, kin, -0.5, tol, kin_inv_root);
     for (int64_t i = 0; i < n * n; i++) kin_inv_root[i] *= kin_scl;
-    double *met_isq = gdft_take_zeros((size_t)(m * m) * sizeof(double));
+    double *metric_isq = gdft_take_zeros((size_t)(m * m) * sizeof(double));
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) {
-            met_isq[i * m + j] = ovlp_inv_root[i * n + j];
-            met_isq[(n + i) * m + n + j] = kin_inv_root[i * n + j];
+            metric_isq[i * m + j] = ovlp_inv_root[i * n + j];
+            metric_isq[(n + i) * m + n + j] = kin_inv_root[i * n + j];
         }
     double *dirac = gdft_take_zeros((size_t)(m * m) * sizeof(double));
     for (int64_t i = 0; i < n; i++)
@@ -119,15 +122,15 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
         }
     double *work = gdft_take((size_t)(m * m) * sizeof(double));
     double *xform = gdft_take((size_t)(m * m) * sizeof(double));
-    gemm(blas, 1, 0, m, m, m, met_isq, m, dirac, m, 0.0, work, m);
-    gemm(blas, 0, 0, m, m, m, work, m, met_isq, m, 0.0, xform, m);
+    gemm(blas, 1, 0, m, m, m, metric_isq, m, dirac, m, 0.0, work, m);
+    gemm(blas, 0, 0, m, m, m, work, m, metric_isq, m, 0.0, xform, m);
     for (int64_t i = 0; i < m; i++)
         for (int64_t j = 0; j < m; j++)
             work[i * m + j] = 0.5 * (xform[i * m + j] + xform[j * m + i]);
     double *vals = gdft_take((size_t)m * sizeof(double));
     double *orbs = gdft_take((size_t)(m * m) * sizeof(double));
     gdft_eigh(blas, m, work, vals); /* work now holds the eigenvectors as rows */
-    gemm(blas, 0, 1, m, m, m, met_isq, m, work, m, 0.0, orbs, m);
+    gemm(blas, 0, 1, m, m, m, metric_isq, m, work, m, 0.0, orbs, m);
     /* Large and small blocks of the orbital matrix: C_L = orbitals[:n, n:], C_S = orbitals[n:, n:]. */
     double *large = gdft_take((size_t)(n * n) * sizeof(double));
     double *small = gdft_take((size_t)(n * n) * sizeof(double));

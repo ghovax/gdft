@@ -6,6 +6,7 @@
 #include "gdft_common.h"
 #include "gdft_parallel.h"
 #include "gdft_vmath.h"
+#include "../include/gdft/gdft_trc.h"
 
 /* Flattened basis, compiled evaluation plan, and the point-block evaluators of the basis library. */
 
@@ -19,44 +20,44 @@
 /* The record laid out by BasisLayout.record; every array is owned by the caller and outlives the plan. */
 typedef struct {
     const float *ctrs; /* (nshell, 3) */
-    const int64_t *atoms, *momenta;
+    const int64_t *atoms, *lmom;
     const int64_t *prim0, *nprim, *c0, *nctr;
-    const float *exps, *coeffs, *min_exp;
+    const float *expn, *coeffs, *min_exp;
     const int64_t *fn0, *nfn;
     const int64_t *nmono, *mpow, *row_offs, *term0;
     const float *term_c;
     const int64_t *term_mono, *term_nr;
-    int64_t nshell, nfunction, nmonomial;
+    int64_t nshell, nao, nmono_tot;
     float exp_cut;
-} gdft_basis;
+} gdft_bas;
 
 /* Screening buffers, derivative order, and the per-atom row bound, all resolved once per layout and order. */
-typedef struct gdft_basis_plan {
-    gdft_basis basis;
+typedef struct gdft_bas_plan {
+    gdft_bas basis;
     int ord;
     int cmp0; /* lowest derivative component the caller consumes; rows below it are skipped */
-    int64_t ncomponent;
+    int64_t ncomp;
     int64_t terminal; /* batch width floor: BAS_CHUNK */
-    int64_t *shells; /* (nshell,) active shell indices of the last screening */
+    int64_t *shs; /* (nshell,) active shell indices of the last screening */
     int64_t *fns; /* (nfunction,) global index of every compact row of the last screening */
-    int64_t nact_sh, nactive;
+    int64_t nact_sh, nact;
     int64_t widest_atom; /* most functions of one atom among the shells of the last screening */
-} gdft_basis_plan;
+} gdft_bas_plan;
 
 /* The plan interface Python marshals (see gdft.basis.evaluation). */
-gdft_basis_plan *gdft_bas_new(const gdft_basis *record, int order, int comp0);
-void gdft_bas_free(gdft_basis_plan *plan);
-int64_t gdft_bas_scr(gdft_basis_plan *plan, const float *points, int64_t npoint);
-const int64_t *gdft_bas_sh(const gdft_basis_plan *plan);
-const int64_t *gdft_bas_fn(const gdft_basis_plan *plan);
-int64_t gdft_bas_maxatm(const gdft_basis_plan *plan);
-int gdft_bas_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width, int nthreads,
+gdft_bas_plan *gdft_bas_new(const gdft_bas *record, int order, int comp0);
+void gdft_bas_free(gdft_bas_plan *plan);
+int64_t gdft_bas_scr(gdft_bas_plan *plan, const float *pts, int64_t npt);
+const int64_t *gdft_bas_sh(const gdft_bas_plan *plan);
+const int64_t *gdft_bas_fn(const gdft_bas_plan *plan);
+int64_t gdft_bas_maxatm(const gdft_bas_plan *plan);
+int gdft_bas_eval(gdft_bas_plan *plan, const float *pts, int64_t npt, int64_t width, int nthreads,
                              float *out);
-int gdft_bas_proj(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width,
-                            const int64_t *splits, int nspin, const float *gradient, const float *hessian,
-                            const float *weights, const float *axis_targets, int h1, int nthreads, float *out);
+int gdft_bas_proj(gdft_bas_plan *plan, const float *pts, int64_t npt, int64_t width,
+                            const int64_t *splits, int nspin, const float *grad, const float *hess,
+                            const float *wts, const float *axis_tgts, int h1, int nthreads, float *out);
 
-static inline float basis_dot(const float *restrict a, const float *restrict b, int64_t n) {
+static inline float bas_dot(const float *restrict a, const float *restrict b, int64_t n) {
     float tot = 0.0f;
 #pragma omp simd reduction(+ : tot)
     for (int64_t k = 0; k < n; k++) tot += a[k] * b[k];
@@ -65,29 +66,29 @@ static inline float basis_dot(const float *restrict a, const float *restrict b, 
 
 static inline int64_t bas_ncomp(int order) { return (int64_t)(order + 1) * (order + 2) * (order + 3) / 6; }
 
-static void bas_eval_blk(const gdft_basis *b, const float *xyz, int64_t np, int order, int comp0,
-                                 float *restrict phi, int64_t cs, int64_t fs, const int64_t *shells,
+static void bas_eval_blk(const gdft_bas *b, const float *xyz, int64_t np, int order, int comp0,
+                                 float *restrict phi, int64_t cs, int64_t fs, const int64_t *shs,
                                  int64_t nact_sh, float *restrict mono) {
     float rel[3][BAS_CHUNK] __attribute__((aligned(64)));
     float r2[BAS_CHUNK] __attribute__((aligned(64)));
     float powers[3][BAS_MAXPOW][BAS_CHUNK] __attribute__((aligned(64)));
     int64_t col = 0;
-    for (int64_t group = 0; group < nact_sh;) {
-        const int64_t atom = b->atoms[shells[group]];
-        int64_t end = group + 1, highest = b->momenta[shells[group]];
-        while (end < nact_sh && b->atoms[shells[end]] == atom) {
-            if (b->momenta[shells[end]] > highest) highest = b->momenta[shells[end]];
+    for (int64_t grp = 0; grp < nact_sh;) {
+        const int64_t atom = b->atoms[shs[grp]];
+        int64_t end = grp + 1, highest = b->lmom[shs[grp]];
+        while (end < nact_sh && b->atoms[shs[end]] == atom) {
+            if (b->lmom[shs[end]] > highest) highest = b->lmom[shs[end]];
             end++;
         }
         for (int a = 0; a < 3; a++) {
-            const float c = b->ctrs[3 * shells[group] + a];
+            const float c = b->ctrs[3 * shs[grp] + a];
             SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = xyz[a * BAS_CHUNK + p] - c;
         }
         SIMD for (int64_t p = 0; p < np; p++)
             r2[p] = rel[0][p] * rel[0][p] + rel[1][p] * rel[1][p] + rel[2][p] * rel[2][p];
-        float nearest = r2[0];
+        float near = r2[0];
         for (int64_t p = 1; p < np; p++)
-            if (r2[p] < nearest) nearest = r2[p];
+            if (r2[p] < near) near = r2[p];
         const int64_t top = highest + order;
         for (int a = 0; a < 3; a++) {
             SIMD for (int64_t p = 0; p < np; p++) powers[a][0][p] = 1.0f;
@@ -100,22 +101,22 @@ static void bas_eval_blk(const gdft_basis *b, const float *xyz, int64_t np, int 
             SIMD for (int64_t p = 0; p < np; p++)
                 mono[m * BAS_CHUNK + p] = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
         }
-        for (int64_t k = group; k < end; k++) {
-            const int64_t s = shells[k], l = b->momenta[s], nsph = 2 * l + 1;
+        for (int64_t k = grp; k < end; k++) {
+            const int64_t s = shs[k], l = b->lmom[s], nsph = 2 * l + 1;
             const int64_t nprim = b->nprim[s], row0 = b->row_offs[l];
-            const int64_t nrows = bas_ncomp(order) * nsph, ncontraction = b->nctr[s];
-            float radial[ncontraction][BAS_MAXORD][BAS_CHUNK] __attribute__((aligned(64)));
-            for (int64_t c = 0; c < ncontraction; c++)
+            const int64_t nrows = bas_ncomp(order) * nsph, ncon = b->nctr[s];
+            float radial[ncon][BAS_MAXORD][BAS_CHUNK] __attribute__((aligned(64)));
+            for (int64_t c = 0; c < ncon; c++)
                 for (int q = 0; q <= order; q++) memset(radial[c][q], 0, (size_t)np * sizeof(float));
             for (int64_t i = 0; i < nprim; i++) {
-                const float alpha = b->exps[b->prim0[s] + i];
-                if (alpha * nearest > b->exp_cut) continue;
+                const float alpha = b->expn[b->prim0[s] + i];
+                if (alpha * near > b->exp_cut) continue;
                 float e[BAS_CHUNK] __attribute__((aligned(64)));
                 SIMD for (int64_t p = 0; p < np; p++) {
                     const float arg = -alpha * r2[p];
                     e[p] = arg < -87.0f ? 0.0f : gdft_exp_f(arg);
                 }
-                for (int64_t c = 0; c < ncontraction; c++) {
+                for (int64_t c = 0; c < ncon; c++) {
                     float fac = b->coeffs[b->c0[s] + c * nprim + i];
                     for (int q = 0; q <= order; q++) {
                         SIMD for (int64_t p = 0; p < np; p++) radial[c][q][p] += fac * e[p];
@@ -128,7 +129,7 @@ static void bas_eval_blk(const gdft_basis *b, const float *xyz, int64_t np, int 
                     }
                 }
             }
-            for (int64_t c = 0; c < ncontraction; c++) {
+            for (int64_t c = 0; c < ncon; c++) {
                 for (int64_t row = 0; row < nrows; row++) {
                     const int64_t comp = row / nsph, f = col + c * nsph + row % nsph;
                     if (comp < comp0) continue;
@@ -158,9 +159,9 @@ static void bas_eval_blk(const gdft_basis *b, const float *xyz, int64_t np, int 
 
                 }
             }
-            col += ncontraction * nsph;
+            col += ncon * nsph;
         }
-        group = end;
+        grp = end;
     }
 }
 
@@ -168,9 +169,9 @@ static void bas_eval_blk(const gdft_basis *b, const float *xyz, int64_t np, int 
  * projections. One plan per layout, derivative order, and cutoff; screening and the batch loop stay in C. */
 
 typedef struct {
-    gdft_basis_plan *plan;
-    const float *points; /* (npoint, 3) */
-    int64_t npoint, wid, nact_sh, nactive, ncomp;
+    gdft_bas_plan *plan;
+    const float *pts; /* (npoint, 3) */
+    int64_t npt, wid, nact_sh, nact, ncomp;
     float *out;
     /* projections */
     int h1, nspin;
@@ -185,19 +186,20 @@ typedef struct {
  * BasisLayout's plan cache, so the allocations here are setup cost, not a hot path: one benzene frequency job builds
  * two plans and hits the cache forty times. The screening buffers and the term regrouping it owns are reused by every
  * block. */
-gdft_basis_plan *gdft_bas_new(const gdft_basis *record, int order, int comp0) {
+gdft_bas_plan *gdft_bas_new(const gdft_bas *record, int order, int comp0) {
+    GDFT_SPAN_FN("basis");
     if (order < 0 || order > BAS_MAXORD - 1) return NULL;
-    gdft_basis_plan *plan = calloc(1, sizeof(gdft_basis_plan));
+    gdft_bas_plan *plan = calloc(1, sizeof(gdft_bas_plan));
     if (!plan) return NULL;
     plan->basis = *record;
     plan->ord = order;
     plan->cmp0 = comp0 < 0 ? 0 : comp0;
-    plan->ncomponent = bas_ncomp(order);
+    plan->ncomp = bas_ncomp(order);
     plan->terminal = BAS_CHUNK;
-    plan->shells = malloc((size_t)(record->nshell > 0 ? record->nshell : 1) * sizeof(int64_t));
-    plan->fns = malloc((size_t)(record->nfunction > 0 ? record->nfunction : 1) * sizeof(int64_t));
-    if (!plan->shells || !plan->fns) {
-        free(plan->shells);
+    plan->shs = malloc((size_t)(record->nshell > 0 ? record->nshell : 1) * sizeof(int64_t));
+    plan->fns = malloc((size_t)(record->nao > 0 ? record->nao : 1) * sizeof(int64_t));
+    if (!plan->shs || !plan->fns) {
+        free(plan->shs);
         free(plan->fns);
         free(plan);
         return NULL;
@@ -205,36 +207,38 @@ gdft_basis_plan *gdft_bas_new(const gdft_basis *record, int order, int comp0) {
     return plan;
 }
 
-void gdft_bas_free(gdft_basis_plan *plan) {
+void gdft_bas_free(gdft_bas_plan *plan) {
     if (!plan) return;
-    free(plan->shells);
+    free(plan->shs);
     free(plan->fns);
     free(plan);
 }
 
 /* Active shells and compact function rows of one block: a shell survives when alpha_min d^2 <= cutoff, with d the
  * distance from its center to the block's bounding sphere. Returns the active function count. */
-int64_t gdft_bas_scr(gdft_basis_plan *plan, const float *points, int64_t npoint) {
-    const gdft_basis *b = &plan->basis;
-    if (npoint < 1) {
-        plan->nactive = plan->nact_sh = plan->widest_atom = 0;
+int64_t gdft_bas_scr(gdft_bas_plan *plan, const float *pts, int64_t npt) {
+    GDFT_SPAN_FN("basis");
+    GDFT_SPAN_N("npt", npt);
+    const gdft_bas *b = &plan->basis;
+    if (npt < 1) {
+        plan->nact = plan->nact_sh = plan->widest_atom = 0;
         return 0;
     }
     float ctr[3] = {0.0f, 0.0f, 0.0f};
-    for (int64_t q = 0; q < npoint; q++)
-        for (int a = 0; a < 3; a++) ctr[a] += points[3 * q + a];
-    for (int a = 0; a < 3; a++) ctr[a] /= (float)npoint;
-    float radius2 = 0.0f;
-    for (int64_t q = 0; q < npoint; q++) {
+    for (int64_t q = 0; q < npt; q++)
+        for (int a = 0; a < 3; a++) ctr[a] += pts[3 * q + a];
+    for (int a = 0; a < 3; a++) ctr[a] /= (float)npt;
+    float rad2 = 0.0f;
+    for (int64_t q = 0; q < npt; q++) {
         float d2 = 0.0f;
         for (int a = 0; a < 3; a++) {
-            const float d = points[3 * q + a] - ctr[a];
+            const float d = pts[3 * q + a] - ctr[a];
             d2 += d * d;
         }
-        if (d2 > radius2) radius2 = d2;
+        if (d2 > rad2) rad2 = d2;
     }
-    const float rad = sqrtf(radius2);
-    int64_t nact_sh = 0, nactive = 0, widest = 0;
+    const float rad = sqrtf(rad2);
+    int64_t nact_sh = 0, nact = 0, widest = 0;
     for (int64_t s = 0; s < b->nshell; s++) {
         float r2 = 0.0f;
         for (int a = 0; a < 3; a++) {
@@ -244,33 +248,33 @@ int64_t gdft_bas_scr(gdft_basis_plan *plan, const float *points, int64_t npoint)
         float gap = sqrtf(r2) - rad;
         if (gap < 0.0f) gap = 0.0f;
         if (b->min_exp[s] * gap * gap > b->exp_cut) continue;
-        plan->shells[nact_sh++] = s;
+        plan->shs[nact_sh++] = s;
         if (b->nfn[s] > widest) widest = b->nfn[s];
-        for (int64_t f = 0; f < b->nfn[s]; f++) plan->fns[nactive++] = b->fn0[s] + f;
+        for (int64_t f = 0; f < b->nfn[s]; f++) plan->fns[nact++] = b->fn0[s] + f;
     }
     /* the projection buffers one atom's shells, so the widest atom sets their size */
     int64_t most = 0;
     for (int64_t k = 0; k < nact_sh;) {
         int64_t end = k, count = 0;
-        const int64_t atom = b->atoms[plan->shells[k]];
-        while (end < nact_sh && b->atoms[plan->shells[end]] == atom) {
-            count += b->nfn[plan->shells[end]];
+        const int64_t atom = b->atoms[plan->shs[k]];
+        while (end < nact_sh && b->atoms[plan->shs[end]] == atom) {
+            count += b->nfn[plan->shs[end]];
             end++;
         }
         if (count > most) most = count;
         k = end;
     }
-    plan->nactive = nactive;
+    plan->nact = nact;
     plan->nact_sh = nact_sh;
     plan->widest_atom = most;
-    return nactive;
+    return nact;
 }
 
-const int64_t *gdft_bas_sh(const gdft_basis_plan *plan) { return plan->shells; }
+const int64_t *gdft_bas_sh(const gdft_bas_plan *plan) { return plan->shs; }
 
-const int64_t *gdft_bas_fn(const gdft_basis_plan *plan) { return plan->fns; }
+const int64_t *gdft_bas_fn(const gdft_bas_plan *plan) { return plan->fns; }
 
-int64_t gdft_bas_maxatm(const gdft_basis_plan *plan) { return plan->widest_atom; }
+int64_t gdft_bas_maxatm(const gdft_bas_plan *plan) { return plan->widest_atom; }
 
 /* The batch loop is the parallel axis, so a call with a handful of batches gains nothing from the workers and pays
  * for waking the pool; the caller passes the resolved machine count unconditionally and this loop decides. */
@@ -278,72 +282,74 @@ static int nthr_use(int64_t nbatch, int nthreads) {
     return nbatch > BAS_MINBAT && nthreads > 1 ? nthreads : 1;
 }
 
-static void bat_points(const job_t *job, int64_t bat, float *xyz, int64_t *h0, int64_t *np) {
+static void bat_pts(const job_t *job, int64_t bat, float *xyz, int64_t *h0, int64_t *np) {
     const int64_t start = bat * job->wid;
     *h0 = start;
-    *np = job->npoint - start < job->wid ? job->npoint - start : job->wid;
-    const float *restrict src = job->points + 3 * start;
+    *np = job->npt - start < job->wid ? job->npt - start : job->wid;
+    const float *restrict src = job->pts + 3 * start;
     for (int a = 0; a < 3; a++)
         for (int64_t p = 0; p < *np; p++) xyz[a * BAS_CHUNK + p] = src[3 * p + a];
 }
 
-static void eval_worker(void *context, int thr) {
+static void eval_wrk(void *ctx, int thr) {
     (void)thr;
-    job_t *job = context;
-    const gdft_basis_plan *plan = job->plan;
-    float *mono = scr(0, plan->basis.nmonomial * BAS_CHUNK);
-    const int64_t nbatch = (job->npoint + job->wid - 1) / job->wid;
+    job_t *job = ctx;
+    const gdft_bas_plan *plan = job->plan;
+    float *mono = scr(0, plan->basis.nmono_tot * BAS_CHUNK);
+    const int64_t nbatch = (job->npt + job->wid - 1) / job->wid;
     FOR_EACH(batch, job->next, nbatch) {
         float xyz[3 * BAS_CHUNK] __attribute__((aligned(64)));
         int64_t h0, np;
-        bat_points(job, batch, xyz, &h0, &np);
-        bas_eval_blk(&plan->basis, xyz, np, plan->ord, 0, job->out + h0, job->nactive * job->npoint,
-                            job->npoint, plan->shells, job->nact_sh, mono);
+        bat_pts(job, batch, xyz, &h0, &np);
+        bas_eval_blk(&plan->basis, xyz, np, plan->ord, 0, job->out + h0, job->nact * job->npt,
+                            job->npt, plan->shs, job->nact_sh, mono);
     }
 }
 
 /* out: (ncomponent, nactive, npoint) over the compact rows of the last screening. */
-int gdft_bas_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width, int nthreads,
+int gdft_bas_eval(gdft_bas_plan *plan, const float *pts, int64_t npt, int64_t width, int nthreads,
                              float *out) {
+    GDFT_SPAN_FN("basis");
+    GDFT_SPAN_N("npt", npt);
     int64_t bat = width < 1 ? 1 : (width > BAS_CHUNK ? BAS_CHUNK : width);
-    job_t job = {.plan = plan, .points = points, .npoint = npoint, .wid = bat, .nact_sh = plan->nact_sh,
-               .nactive = plan->nactive, .out = out, .next = 0, .failed = 0};
-    parallel_run(nthreads, eval_worker, &job);
+    job_t job = {.plan = plan, .pts = pts, .npt = npt, .wid = bat, .nact_sh = plan->nact_sh,
+               .nact = plan->nact, .out = out, .next = 0, .failed = 0};
+    parallel_run(nthreads, eval_wrk, &job);
     return job.failed;
 }
 
 /* Rows of one atom's shells are evaluated into a private buffer and contracted at once. */
-static void proj_worker(void *context, int thr) {
-    job_t *job = context;
-    const gdft_basis_plan *plan = job->plan;
-    const gdft_basis *b = &plan->basis;
+static void proj_wrk(void *ctx, int thr) {
+    job_t *job = ctx;
+    const gdft_bas_plan *plan = job->plan;
+    const gdft_bas *b = &plan->basis;
     const int order = plan->ord;
-    const int64_t ncomp = plan->ncomponent, nrow = job->h1 ? 6 : 3;
-    const int64_t na = job->nactive, npoint = job->npoint, most = plan->widest_atom;
+    const int64_t ncomp = plan->ncomp, nrow = job->h1 ? 6 : 3;
+    const int64_t na = job->nact, npt = job->npt, most = plan->widest_atom;
     float *rows = job->parts + (size_t)thr * nrow * na;
     float *phi = scr(1, ncomp * most * BAS_CHUNK);
-    float *mono = scr(0, b->nmonomial * BAS_CHUNK);
+    float *mono = scr(0, b->nmono_tot * BAS_CHUNK);
     const int has_axis = job->axis_tgts != NULL;
-    const int64_t nbatch = (npoint + job->wid - 1) / job->wid;
+    const int64_t nbatch = (npt + job->wid - 1) / job->wid;
     FOR_EACH(batch, job->next, nbatch) {
         float xyz[3 * BAS_CHUNK] __attribute__((aligned(64)));
         int64_t h0, np;
-        bat_points(job, batch, xyz, &h0, &np);
+        bat_pts(job, batch, xyz, &h0, &np);
         int64_t base = 0;
         for (int64_t k = 0; k < job->nact_sh;) {
             int64_t end = k, count = 0;
-            const int64_t atom = b->atoms[plan->shells[k]];
-            while (end < job->nact_sh && b->atoms[plan->shells[end]] == atom) {
-                count += b->nfn[plan->shells[end]];
+            const int64_t atom = b->atoms[plan->shs[k]];
+            while (end < job->nact_sh && b->atoms[plan->shs[end]] == atom) {
+                count += b->nfn[plan->shs[end]];
                 end++;
             }
             bas_eval_blk(b, xyz, np, order, plan->cmp0, phi, count * BAS_CHUNK, BAS_CHUNK,
-                                 plan->shells + k, end - k, mono);
+                                 plan->shs + k, end - k, mono);
             for (int64_t loc = 0; loc < count; loc++) {
                 const int64_t f = base + loc;
                 for (int64_t spin = 0; spin < job->nspin; spin++) {
-                    const float *a = job->grad + (spin * na + f) * npoint + h0;
-                    const float *h = job->hess ? job->hess + (spin * na + f) * npoint + h0 : NULL;
+                    const float *a = job->grad + (spin * na + f) * npt + h0;
+                    const float *h = job->hess ? job->hess + (spin * na + f) * npt + h0 : NULL;
                     for (int64_t comp = plan->cmp0; comp < ncomp; comp++) {
                         const float *restrict v = phi + (comp * count + loc) * BAS_CHUNK;
                         if (job->h1) {
@@ -352,9 +358,9 @@ static void proj_worker(void *context, int thr) {
                                 if (pair < 0) break;
                                 const int64_t axis = job->splits[(comp * 3 + row) * 2 + 1];
                                 if (axis < 0) {
-                                    rows[pair * na + f] += basis_dot(v, a, np);
+                                    rows[pair * na + f] += bas_dot(v, a, np);
                                 } else {
-                                    const float *restrict w = job->wts + (spin * 3 + axis) * npoint + h0;
+                                    const float *restrict w = job->wts + (spin * 3 + axis) * npt + h0;
                                     float tot = 0.0f;
 #pragma omp simd reduction(+ : tot)
                                     for (int64_t p = 0; p < np; p++) tot += v[p] * h[p] * w[p];
@@ -365,11 +371,11 @@ static void proj_worker(void *context, int thr) {
                         }
                         const int64_t axis = job->splits[2 * comp], other = job->splits[2 * comp + 1];
                         if (other < 0) {
-                            rows[axis * na + f] += basis_dot(v, a, np);
+                            rows[axis * na + f] += bas_dot(v, a, np);
                             continue;
                         }
-                        const float *restrict wo = job->wts + (spin * 3 + other) * npoint + h0;
-                        const float *restrict wa = job->wts + (spin * 3 + axis) * npoint + h0;
+                        const float *restrict wo = job->wts + (spin * 3 + other) * npt + h0;
+                        const float *restrict wa = job->wts + (spin * 3 + axis) * npt + h0;
                         float along = 0.0f, across = 0.0f;
 #pragma omp simd reduction(+ : along, across)
                         for (int64_t p = 0; p < np; p++) {
@@ -378,8 +384,8 @@ static void proj_worker(void *context, int thr) {
                             across += tgt * wa[p];
                         }
                         if (has_axis) {
-                            along += basis_dot(v, job->axis_tgts + ((spin * 3 + other) * na + f) * npoint + h0, np);
-                            across += basis_dot(v, job->axis_tgts + ((spin * 3 + axis) * na + f) * npoint + h0, np);
+                            along += bas_dot(v, job->axis_tgts + ((spin * 3 + other) * na + f) * npt + h0, np);
+                            across += bas_dot(v, job->axis_tgts + ((spin * 3 + axis) * na + f) * npt + h0, np);
                         }
                         rows[axis * na + f] += along;
                         if (other != axis) rows[other * na + f] += across;
@@ -395,27 +401,33 @@ static void proj_worker(void *context, int thr) {
 /* second = 0: rows (3, nactive) of first (and, order 2, second) derivative sums;
  * second = 1: rows (6, nactive) of second (and, order 3, third) derivative sums. */
 static void bas_reduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-    for (int64_t t = 0; t < cnt; t++) {
-        float tot = 0.0f;
-        for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
-        out[t] = tot;
-    }
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) nowait
+        for (int64_t t = 0; t < cnt; t++) {
+            float tot = 0.0f;
+            for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
+            out[t] = tot;
+        }
+}
 }
 
-int gdft_bas_proj(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width,
-                            const int64_t *splits, int nspin, const float *gradient, const float *hessian,
-                            const float *weights, const float *axis_targets, int h1, int nthreads, float *out) {
-    const int64_t cnt = (h1 ? 6 : 3) * plan->nactive;
+int gdft_bas_proj(gdft_bas_plan *plan, const float *pts, int64_t npt, int64_t width,
+                            const int64_t *splits, int nspin, const float *grad, const float *hess,
+                            const float *wts, const float *axis_tgts, int h1, int nthreads, float *out) {
+    GDFT_SPAN_FN("basis");
+    GDFT_SPAN_N("npt", npt);
+    const int64_t cnt = (h1 ? 6 : 3) * plan->nact;
     const int64_t bat = width < 1 ? 1 : (width > BAS_CHUNK ? BAS_CHUNK : width);
-    const int thrs = nthr_use((npoint + bat - 1) / bat, nthreads);
+    const int thrs = nthr_use((npt + bat - 1) / bat, nthreads);
     float *parts = scr(2, (int64_t)thrs * cnt);
     memset(parts, 0, (size_t)((int64_t)thrs * cnt) * sizeof(float));
-    job_t job = {.plan = plan, .points = points, .npoint = npoint, .wid = bat,
-               .nact_sh = plan->nact_sh, .nactive = plan->nactive, .ncomp = plan->ncomponent,
-               .h1 = h1, .nspin = nspin, .grad = gradient, .hess = hessian, .wts = weights,
-               .axis_tgts = axis_targets, .splits = splits, .parts = parts, .next = 0, .failed = 0};
-    parallel_run(thrs, proj_worker, &job);
+    job_t job = {.plan = plan, .pts = pts, .npt = npt, .wid = bat,
+               .nact_sh = plan->nact_sh, .nact = plan->nact, .ncomp = plan->ncomp,
+               .h1 = h1, .nspin = nspin, .grad = grad, .hess = hess, .wts = wts,
+               .axis_tgts = axis_tgts, .splits = splits, .parts = parts, .next = 0, .failed = 0};
+    parallel_run(thrs, proj_wrk, &job);
     bas_reduce(out, parts, cnt, thrs);
     return job.failed;
 }

@@ -3,6 +3,7 @@
  * @brief Helpers shared by the C libraries: scratch buffers, dot products, thread IDs, and reductions.
  */
 #pragma once
+#include "gdft_trc.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -81,12 +82,16 @@ static inline void *fscr_zero(int slot, int64_t cnt) {
  * @param nthreads Number of thread buffers to reduce.
  */
 static inline void freduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-    for (int64_t t = 0; t < cnt; t++) {
-        float tot = 0.0f;
-        for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
-        out[t] = tot;
-    }
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) nowait
+        for (int64_t t = 0; t < cnt; t++) {
+            float tot = 0.0f;
+            for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
+            out[t] = tot;
+        }
+}
 }
 
 /**
@@ -137,10 +142,14 @@ static inline double dot(const double *restrict a, const double *restrict b, int
  * @param nthreads Number of thread buffers to reduce.
  */
 static inline void reduce(double *restrict out, const double *parts, int64_t cnt, int64_t nthreads) {
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-    for (int64_t t = 0; t < cnt; t++) {
-        double tot = 0.0;
-        for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
-        out[t] = tot;
-    }
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN(gdft_wk, "omp", __func__);
+#pragma omp for schedule(static) nowait
+        for (int64_t t = 0; t < cnt; t++) {
+            double tot = 0.0;
+            for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
+            out[t] = tot;
+        }
+}
 }
