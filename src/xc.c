@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../include/gdft_drv.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_parallel.h"
@@ -25,33 +26,10 @@
 
 enum { LDA = 0, GGA = 1, MGGA = 2 }; /* quadrature level */
 
-typedef struct {
-    const float *ctrs;       /* (nshell, 3) */
-    const int64_t *atoms;        /* (nshell,) */
-    const int64_t *momenta;      /* (nshell,) */
-    const int64_t *prim0, *nprim, *c0, *nctr;
-    const float *exps, *coeffs, *min_exp;
-    const int64_t *fn0, *nfn;
-    const int64_t *nmono, *mpow, *row_offs, *term0;
-    const float *term_c;
-    const int64_t *term_mono, *term_nr;
-    int64_t nshell, nfunction, nmonomial;
-    float exp_cut;
-} Basis;
+typedef gdft_xcbas Basis;
 
 /* Block layout shared by every pass: grid blocks, their points, and an optional basis-value cache. */
-typedef struct {
-    int64_t nblocks;
-    const int64_t *blks;  /* (nblocks + 1,) point boundaries */
-    const float *points;   /* (npoint, 3) */
-    const float *wts;  /* (npoint,) */
-    const int64_t *act;  /* (nblocks,) function count, from gdft_xc_select */
-    const int64_t *fns; /* function lists of all blocks, block b at starts[b] */
-    const int64_t *starts;    /* (nblocks,) */
-    const int64_t *offs; /* (nblocks,) offset into cache, or -1 */
-    float *cache;
-    int64_t cache_ord;
-} Grid;
+typedef gdft_xcgrid Grid;
 
 static inline int64_t comp_cnt(int order) { return (order + 1) * (order + 2) * (order + 3) / 6; }
 
@@ -92,13 +70,7 @@ INTERNAL int density_scratch(Density *s, int64_t n);
 
 enum { XC_LDA = 1, XC_GGA, XC_MGGA, XC_SLATER, XC_PW92, XC_PBE_X, XC_PBE_C, XC_CUSTOM };
 
-typedef struct {
-    int64_t cnt;
-    const int64_t *kind; /* XC_* */
-    const float *wt;
-    void *const *handle;
-    void *const *fn; /* exc_vxc entry (libxc) or callback (custom) */
-} Functionals;
+typedef gdft_xcfun Functionals;
 
 typedef struct {
     float lda_ex, wigner, fermi, gamma, beta_over_gamma, curv, two_four_thirds;

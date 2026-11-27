@@ -23,6 +23,7 @@
 | `analysis.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
 | `excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |
 | `geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
+| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, SAD guess, SCF, density fitting, gradients, TDA/RPA, optimizer; libcint and libxc arrive as function pointers |
 
 ## Numerics and Memory Model
 
