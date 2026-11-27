@@ -110,12 +110,15 @@ int main(void) {
 
     const int64_t bra_sh[2] = {0, nbas_orb}, aux_sh[2] = {nbas_orb, nbas_all};
     double S[36] = {0}, T[36] = {0}, V[36] = {0}, ipS[3 * 36] = {0}, met[9] = {0};
+    int64_t wkin = gdft_query_work((int64_t)int1e_kin_sph, 2, atm, natm, bas, nbas_orb, env);
+    int64_t wnuc1 = gdft_query_work((int64_t)int1e_nuc_sph, 2, atm, natm, bas, nbas_orb, env);
+    int64_t w2c0 = gdft_query_work((int64_t)int2c2e_sph, 2, atm, natm, bas, nbas_all, env);
     gdft_int_mat((int64_t)int1e_ovlp_sph, 0, w1, S, offs, bra_sh, bra_sh, 1, 1, n, n, atm, natm, bas, nbas_orb, env, 1);
-    gdft_int_mat((int64_t)int1e_kin_sph, 0, w1, T, offs, bra_sh, bra_sh, 1, 1, n, n, atm, natm, bas, nbas_orb, env, 1);
-    gdft_int_mat((int64_t)int1e_nuc_sph, 0, w1, V, offs, bra_sh, bra_sh, 1, 1, n, n, atm, natm, bas, nbas_orb, env, 1);
+    gdft_int_mat((int64_t)int1e_kin_sph, 0, wkin, T, offs, bra_sh, bra_sh, 1, 1, n, n, atm, natm, bas, nbas_orb, env, 1);
+    gdft_int_mat((int64_t)int1e_nuc_sph, 0, wnuc1, V, offs, bra_sh, bra_sh, 1, 1, n, n, atm, natm, bas, nbas_orb, env, 1);
     int64_t wip = gdft_query_work((int64_t)int1e_ipovlp_sph, 2, atm, natm, bas, nbas_orb, env);
     gdft_int_mat((int64_t)int1e_ipovlp_sph, 0, wip, ipS, offs, bra_sh, bra_sh, 0, 3, n, n, atm, natm, bas, nbas_orb, env, 1);
-    gdft_int_mat((int64_t)int2c2e_sph, 0, w1, met, offs, aux_sh, aux_sh, 1, 1, naux, naux, atm, natm, bas, nbas_all, env, 1);
+    gdft_int_mat((int64_t)int2c2e_sph, 0, w2c0, met, offs, aux_sh, aux_sh, 1, 1, naux, naux, atm, natm, bas, nbas_all, env, 1);
     for (int i = 0; i < n; i++) {
         if (i > 0) ASSERT_NEAR(S[i * n + i], 1.0, 1e-10);
         for (int j = 0; j < n; j++) ASSERT_NEAR(S[i * n + j], S[j * n + i], 1e-12);
