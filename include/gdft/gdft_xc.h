@@ -196,7 +196,7 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin);
  * @param[in] atoms Atom owner index for each AO function, length `n`.
  * @param[in] density AO density matrices, shape `(nspin, n, n)`.
  * @param[in] h0 First-derivative XC potential/density intermediates on the grid.
- * @param[in] map Second-derivative XC kernel mapping table on the grid.
+ * @param[in] map Second-derivative kernel map, shape `(nspin * nc, nspin * nc, npoint)`.
  * @param[in] nthreads Number of worker threads.
  * @param[in,out] hessian Nuclear XC Hessian in Hartree/bohr@f$^2@f$ accumulated in place, shape `(natom, natom, 3, 3)`.
  * @param[out] vpot Nuclear-derivative XC Fock matrices, shape `(nspin, 3 * natom, n, n)`.
@@ -244,13 +244,23 @@ int gdft_xc_integrate(const void * basis, const void * grid, const void * blas, 
  * @param[in] no Occupied MO counts per channel, length `nchannel`.
  * @param[in] count Number of trial/response vectors.
  * @param[in] left Array of `nchannel` pointers to trial MO/AO matrices.
- * @param[in] kernel Pre-evaluated XC second-derivative kernel data on the grid.
+ * @param[in] kernel Second-derivative kernel map, shape `(nc * nchannel, nc * nchannel, npoint)`.
  * @param[in] nthreads Number of worker threads.
  * @param[in] batch Trial vector batch size.
  * @param[out] out Array of `nchannel` pointers to output MO-space XC response contractions.
  * @return 0 on success, or non-zero if a worker failed.
  */
 int gdft_xc_resp(const void * basis, const void * grid, const void * blas, int gga, int64_t nchan, const float *const * occ, const int64_t * no, int64_t count, const float *const * left, const float * kernel, int nthreads, int64_t batch, float *const * out);
+/**
+ * @brief Apply a pointwise kernel map: `out[u][p] = sum_v map[(u * dim + v) * mstride + p] * in[v][p]`.
+ * @param[in] dim Number of input and output components.
+ * @param[in] np Number of points.
+ * @param[in] map Kernel map, `dim * dim` arrays `mstride` elements apart.
+ * @param[in] mstride Distance between the arrays of the map.
+ * @param[in] in `dim` input arrays of `np` values.
+ * @param[out] out `dim` output arrays of `np` values, distinct from the inputs.
+ */
+void gdft_xc_map(int64_t dim, int64_t np, const float *map, int64_t mstride, const float *const *in, float *const *out);
 /**
  * @brief Evaluate XC response potential and gradient vector on grid points from first-order densities.
  * @param[in] h0 First-derivative XC potential intermediates on the grid.

@@ -27,15 +27,11 @@ static float *take(float **cur, int64_t cnt) {
 /* potential fields (5, np) of density fields (5, np) through a kernel map */
 static void map_fields(const td_op *op, const float *map, const float *restrict in, float *restrict out) {
     const int64_t np = op->np, nc = op->nc;
-    memset(out, 0, (size_t)(5 * np) * sizeof(float));
-    for (int64_t a = 0; a < nc; a++)
-        for (int64_t b = 0; b < nc; b++) {
-            const float *restrict x = in + b * np;
-            float *restrict y = out + a * np;
-            const int64_t stride = nc * nc, at = a * nc + b;
-#pragma omp simd
-            for (int64_t p = 0; p < np; p++) y[p] += map[p * stride + at] * x[p];
-        }
+    const float *from[4];
+    float *to[4];
+    for (int64_t a = 0; a < nc; a++) from[a] = in + a * np, to[a] = out + a * np;
+    gdft_xc_map(nc, np, map, np, from, to);
+    memset(out + nc * np, 0, (size_t)((5 - nc) * np) * sizeof(float));
 }
 
 /* out = a op(b)' for row-major float matrices */
