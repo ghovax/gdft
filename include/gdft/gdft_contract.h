@@ -229,6 +229,19 @@ void gdft_trans_ld_d(const double * vals, int64_t a, int64_t b, int64_t c, doubl
  */
 void gdft_trans_ld_f(const float * vals, int64_t a, int64_t b, int64_t c, float * out, int64_t nthreads);
 /**
+ * @brief Weighted sum of a square matrix and its transpose, @f$ O = \alpha (A + \beta A^\top) @f$.
+ *
+ * Mirrored 4 x 4 tiles are transposed in registers, so neither operand is walked with a stride of @p n.
+ * @param[in] n Matrix dimension.
+ * @param[in] a Input, shape `(n, n)`.
+ * @param[in] alpha Overall weight.
+ * @param[in] beta Weight of the transpose.
+ * @param[in] add Nonzero accumulates into @p out, which then must not alias @p a.
+ * @param[in,out] out Result, shape `(n, n)`; may be @p a when @p add is zero.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ */
+void gdft_symz(int64_t n, const float *a, float alpha, float beta, int add, float *out, int nthreads);
+/**
  * @brief Density-fitted exchange for non-symmetric transition products @f$ T_c = L R_c^\top @f$.
  *
  * Evaluates @f$ K_c = \sum_P (B_P L)(B_P R_c)^\top @f$ with float32 products and a double running sum.

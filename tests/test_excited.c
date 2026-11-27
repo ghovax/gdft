@@ -82,9 +82,31 @@ static void exchange_weights_contract(void) {
     }
 }
 
+static int symmetrized_tiles_match_loops(void) {
+    const int64_t dims[] = {1, 3, 4, 7, 64, 65, 131};
+    int bad = 0;
+    for (int d = 0; d < 7; d++) {
+        const int64_t n = dims[d], nn = n * n;
+        float *a = malloc((size_t)nn * sizeof(float)), *out = malloc((size_t)nn * sizeof(float));
+        float *inplace = malloc((size_t)nn * sizeof(float));
+        for (int64_t e = 0; e < nn; e++) a[e] = (float)((e * 37) % 101) / 16.0f, out[e] = (float)(e % 5);
+        memcpy(inplace, a, (size_t)nn * sizeof(float));
+        gdft_symz(n, a, 0.5f, -1.0f, 1, out, 2);
+        gdft_symz(n, inplace, 0.25f, 1.0f, 0, inplace, 2);
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t j = 0; j < n; j++) {
+                const float acc = (float)((i * n + j) % 5) + 0.5f * (a[i * n + j] - a[j * n + i]);
+                bad += out[i * n + j] != acc || inplace[i * n + j] != 0.25f * (a[i * n + j] + a[j * n + i]);
+            }
+        free(a), free(out), free(inplace);
+    }
+    return bad;
+}
+
 int main(void) {
     exchange_weights_contract();
     transition_moms_match();
+    ASSERT_EQ(symmetrized_tiles_match_loops(), 0);
     gdft_blas bl = test_blas();
     /* Davidson orthonormalization */
     const float bas0[2 * 4] = {

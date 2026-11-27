@@ -6,6 +6,7 @@
 #include "../include/gdft_drv.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
+#include "gdft_contract.h"
 #include "gdft_parallel.h"
 #include "gdft_vmath.h"
 #include "gdft_align.h"
@@ -1621,15 +1622,6 @@ static void vpot_blk(const gdft_blas *blas, const eval_t *e, const float *phi, i
     if (na != n) scatter_square(e->fns, na, n, vsub, tgt);
 }
 
-static void sym_sum(float *out, int64_t n) {
-    for (int64_t i = 0; i < n; i++)
-        for (int64_t j = 0; j <= i; j++) {
-            const float sum = out[i * n + j] + out[j * n + i];
-            out[i * n + j] = sum;
-            out[j * n + i] = sum;
-        }
-}
-
 static void vpot_wrk(void *ctx, int thr) {
     pass_t *job = ctx;
     const gdft_xcgrid *grid = job->grid;
@@ -1694,7 +1686,8 @@ int gdft_xc_vpot(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_xc
     if (!job.failed) run_pass(&job, nthreads, vpot_wrk);
     if (!job.failed) {
         freduce(vpot, parts, nspin * n2, nthreads);
-        for (int64_t spin = 0; spin < nspin; spin++) sym_sum(vpot + spin * n2, n);
+        for (int64_t spin = 0; spin < nspin; spin++)
+            gdft_symz(n, vpot + spin * n2, 1.0f, 1.0f, 0, vpot + spin * n2, nthreads);
         tot[0] = tot[1] = 0.0f;
         for (int t = 0; t < nthreads; t++) {
             tot[0] += sums[8 * t];
@@ -1742,7 +1735,7 @@ int gdft_xc_integrate(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gd
                 .parts = parts, .stride = nmat * n2};
     run_pass(&job, nthreads, integ_wrk);
     freduce(out, parts, nmat * n2, nthreads);
-    for (int64_t m = 0; m < nmat; m++) sym_sum(out + m * n2, n);
+    for (int64_t m = 0; m < nmat; m++) gdft_symz(n, out + m * n2, 1.0f, 1.0f, 0, out + m * n2, nthreads);
     return job.failed;
 }
 

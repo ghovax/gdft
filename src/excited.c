@@ -10,6 +10,7 @@
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
+#include "gdft_contract.h"
 #include "gdft_linalg.h"
 #include "gdft_scratch.h"
 
@@ -481,30 +482,12 @@ int gdft_exg_chblk(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int n
     /* sym_tr = occ @ xp @ virt^T + h.c. */
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0F, occ, o, xp, v, 0.0F, tmp_nv, v);
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0F, tmp_nv, v, virt, v, 0.0F, tmp_nn, n);
-#pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("excited");
-#pragma omp for schedule(static) nowait
-        for (int64_t i = 0; i < n; i++) {
-            for (int64_t j = 0; j < n; j++) {
-                sym_tr[i * n + j] = tmp_nn[i * n + j] + tmp_nn[j * n + i];
-            }
-        }
-}
+    gdft_symz(n, tmp_nn, 1.0F, 1.0F, 0, sym_tr, nthreads);
 
     /* asym_tr = occ @ xm @ virt^T - h.c. */
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0F, occ, o, xm, v, 0.0F, tmp_nv, v);
     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0F, tmp_nv, v, virt, v, 0.0F, tmp_nn, n);
-#pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("excited");
-#pragma omp for schedule(static) nowait
-        for (int64_t i = 0; i < n; i++) {
-            for (int64_t j = 0; j < n; j++) {
-                asym_tr[i * n + j] = tmp_nn[i * n + j] - tmp_nn[j * n + i];
-            }
-        }
-}
+    gdft_symz(n, tmp_nn, 1.0F, -1.0F, 0, asym_tr, nthreads);
 
     gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
@@ -642,25 +625,13 @@ int gdft_exg_w(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthre
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0F, occ, o, tot_occ, o, 0.0F, w_oo, o);
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++) w_oo[i * o + j] += eps[i] * p_oo[i * o + j];
-    for (int64_t i = 0; i < o; i++) {
-        for (int64_t j = i; j < o; j++) {
-            const float avg = 0.5F * (w_oo[i * o + j] + w_oo[j * o + i]);
-            w_oo[i * o + j] = avg;
-            w_oo[j * o + i] = avg;
-        }
-    }
+    gdft_symz(o, w_oo, 0.5F, 1.0F, 0, w_oo, nthreads);
 
     /* w_vv = 0.5 * (virt^T @ tot_virt + tot_virt^T @ virt) */
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1.0F, virt, v, tot_virt, v, 0.0F, w_vv, v);
     for (int64_t i = 0; i < v; i++)
         for (int64_t j = 0; j < v; j++) w_vv[i * v + j] += eps[o + i] * p_vv[i * v + j];
-    for (int64_t i = 0; i < v; i++) {
-        for (int64_t j = i; j < v; j++) {
-            const float avg = 0.5F * (w_vv[i * v + j] + w_vv[j * v + i]);
-            w_vv[i * v + j] = avg;
-            w_vv[j * v + i] = avg;
-        }
-    }
+    gdft_symz(v, w_vv, 0.5F, 1.0F, 0, w_vv, nthreads);
 
     /* w_ov = occ^T @ tot_virt */
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0F, occ, o, tot_virt, v, 0.0F, w_ov, v);
@@ -989,18 +960,7 @@ static int exg_sf_solve(const gdft_blas *blas, int64_t o_a, int64_t v_b, int64_t
             }
         }
 }
-#pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("excited");
-#pragma omp for schedule(static) nowait
-        for (int64_t r = 0; r < dim; r++) {
-            for (int64_t c = r + 1; c < dim; c++) {
-                const float avg = 0.5F * (mat[r * dim + c] + mat[c * dim + r]);
-                mat[r * dim + c] = avg;
-                mat[c * dim + r] = avg;
-            }
-        }
-}
+    gdft_symz(dim, mat, 0.5F, 1.0F, 0, mat, nthreads);
     const int info = gdft_eigh_f32(blas, dim, mat, evals);
     if (info == 0) {
         memcpy(out_e, evals, (size_t)cnt * sizeof(float));
