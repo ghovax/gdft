@@ -90,13 +90,17 @@ void gdft_ecp_cgrad(const gdft_blas *blas, const float *vals, const float *ang_w
         gdft_ecp_gemm(blas, 1, 0, nang, n, n, orbs, pts, dens, n, 0.0f, ctr, n);
         const float scl = loc_str[sh] * rad_wt[sh];
         if (act[sh])
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t g = 0; g < nang; g++) {
-                    const float wtd_dens_fn = scl * ang_wt[g] * ctr[g * n + i];
-                    for (int64_t axis = 0; axis < 3; axis++)
-                        rows[3 * i + axis] -=
-                            2.0f * vals[((1 + axis) * n + i) * pts + base + g] * wtd_dens_fn;
+            for (int64_t i = 0; i < n; i++) {
+                /* the contracted row of function i, gathered once for the three contiguous dot products */
+                float *restrict row = fscr(4, nang);
+                for (int64_t g = 0; g < nang; g++) row[g] = scl * ang_wt[g] * ctr[g * n + i];
+                for (int64_t axis = 0; axis < 3; axis++) {
+                    const float *restrict d = vals + ((1 + axis) * n + i) * pts + base;
+                    float tot = 0.0f;
+                    for (int64_t g = 0; g < nang; g++) tot += d[g] * row[g];
+                    rows[3 * i + axis] -= 2.0f * tot;
                 }
+            }
         for (int64_t ch = 0; ch < nch; ch++) {
             const float stren = str[sh * nch + ch] * rad_wt[sh];
             if (stren == 0.0f) continue;
