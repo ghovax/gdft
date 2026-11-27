@@ -82,7 +82,7 @@ static int third_fields(td_op *op, const float *f_sym, float sign, float *pot) {
             rho[e] = moved > 0.0f ? moved : 0.0f;
         }
         for (int64_t e = 0; e < 6 * np; e++) ground[e] = op->ground[e] + h * in_grad[e];
-        status = td_kern_make(&op->job->func->fxc, np, rho, ground, &kern);
+        status = td_kern_make(&op->job->func->fxc, np, rho, ground, op->nthreads, &kern);
         if (status) break;
         /* average of the two spin outputs, central difference, and the factor of one half twice over */
         const float wt = (float)dir * 0.5f / (2.0f * XC3_STEP) * 0.25f;

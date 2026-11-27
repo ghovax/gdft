@@ -30,27 +30,33 @@ struct g16_func {
     /* spin-polarized objects for the second derivatives of excited states */
     int npol;
     xc_func_type pol[2];
-    int gga[2];
     float pol_wts[2];
     void *pol_handles[2], *vxc[2], *fxc[2];
+    int fxc_kind[2];
     gdft_func func;
 };
 
+/* second derivatives follow the first: built-in kernels where gdft has the functional, libxc otherwise */
 static int open_resp(g16_func *f, gjf_func id) {
-    const int lda = id == GJF_SVWN5, hybrid = id == GJF_B3LYP;
-    const int ids[2] = {lda ? XC_LDA_X : hybrid ? XC_HYB_GGA_XC_B3LYP : XC_GGA_X_PBE,
-                        lda ? XC_LDA_C_VWN : XC_GGA_C_PBE};
-    const int cnt = hybrid ? 1 : 2;
-    for (int i = 0; i < cnt; i++) {
-        if (xc_func_init(&f->pol[i], ids[i], XC_POLARIZED)) return -1;
-        f->npol = i + 1;
-        f->gga[i] = !lda;
-        f->pol_wts[i] = id == GJF_PBE0 && i == 0 ? 0.75f : 1.0f;
-        f->pol_handles[i] = &f->pol[i];
-        f->vxc[i] = lda ? (void *)xc_lda_vxc : (void *)xc_gga_vxc;
-        f->fxc[i] = lda ? (void *)xc_lda_fxc : (void *)xc_gga_fxc;
+    int cnt = 2;
+    f->pol_wts[0] = f->pol_wts[1] = 1.0f;
+    if (id == GJF_B3LYP) {
+        cnt = 1, f->fxc_kind[0] = GDFT_XC_B3LYP;
+    } else if (id != GJF_SVWN5) {
+        f->fxc_kind[0] = GDFT_XC_PBE_X, f->fxc_kind[1] = GDFT_XC_PBE_C;
+        f->pol_wts[0] = id == GJF_PBE0 ? 0.75f : 1.0f;
+    } else {
+        const int ids[2] = {XC_LDA_X, XC_LDA_C_VWN};
+        for (int i = 0; i < cnt; i++) {
+            if (xc_func_init(&f->pol[i], ids[i], XC_POLARIZED)) return -1;
+            f->npol = i + 1;
+            f->fxc_kind[i] = GDFT_XC_LDA;
+            f->pol_handles[i] = &f->pol[i];
+            f->vxc[i] = (void *)xc_lda_vxc;
+            f->fxc[i] = (void *)xc_lda_fxc;
+        }
     }
-    f->func.fxc = (gdft_xcfxc){cnt, f->pol_wts, f->gga, f->pol_handles, f->vxc, f->fxc};
+    f->func.fxc = (gdft_xcfxc){cnt, f->pol_wts, f->fxc_kind, f->pol_handles, f->vxc, f->fxc};
     return 0;
 }
 
@@ -67,20 +73,20 @@ g16_func *g16_func_open(gjf_func id) {
         f->nxc = 1;
         if (xc_func_init(&f->xc[1], XC_LDA_C_VWN, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
         f->nxc = cnt = 2;
-        f->kinds[0] = f->kinds[1] = 1; /* LDA through libxc */
+        f->kinds[0] = f->kinds[1] = GDFT_XC_LDA;
         f->wts[0] = f->wts[1] = 1.0f;
         f->fns[0] = f->fns[1] = (void *)xc_lda_exc_vxc;
     } else if (id == GJF_B3LYP) {
         if (xc_func_init(&f->xc[0], XC_HYB_GGA_XC_B3LYP, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
         f->nxc = 1;
         f->func.hyb_x = xc_hyb_exx_coef(&f->xc[0]);
-        f->kinds[0] = 9;
+        f->kinds[0] = GDFT_XC_B3LYP;
         f->wts[0] = 1.0f;
         f->fns[0] = (void *)xc_gga_exc_vxc;
     } else { /* built-in PBE exchange and correlation */
         cnt = 2;
         f->func.hyb_x = id == GJF_PBE0 ? 0.25 : 0.0;
-        f->kinds[0] = 6, f->kinds[1] = 7;
+        f->kinds[0] = GDFT_XC_PBE_X, f->kinds[1] = GDFT_XC_PBE_C;
         f->wts[0] = id == GJF_PBE0 ? 0.75f : 1.0f;
         f->wts[1] = 1.0f;
     }

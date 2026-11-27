@@ -19,6 +19,7 @@
 | `integrals/x2c.c` | Scalar X2C relativistic decoupling transform |
 | `integrals/becke.c` | Becke atomic grid partitioning weights |
 | `xc.c` | Molecular grid quadrature, Slater/PW92/PBE/VV10 kernels, XC nuclear Hessian, TD-DFT response contractions |
+| `xcfxc.c` | Spin-resolved first and second derivatives of the built-in Slater, PBE and B3LYP kernels, vectorized over points |
 | `scf.c` | Orthogonalization, diagonalization, density build, orbital gradient, Pulay DIIS, ROKS, level shifting |
 | `pcm.c` | PCM cavity switching, single/double-layer operators, linear solve, nuclear forces and Hessians |
 | `nddo.c` | NDDO/PM7 semiempirical integrals, multipoles, Fock assembly, DIIS, SCF, gradients, stability |

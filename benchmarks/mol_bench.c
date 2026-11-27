@@ -207,25 +207,25 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->func.level = 0; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
         xc_func_init(&fs->xcf[0], 1, XC_UNPOLARIZED); /* XC_LDA_X */
         xc_func_init(&fs->xcf[1], 7, XC_UNPOLARIZED); /* XC_LDA_C_VWN */
-        fs->kinds[0] = fs->kinds[1] = 1; /* XC_LDA */
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_LDA;
         fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_lda_exc_vxc;
     } else if (fid == FUNC_PBE) {
         fs->func.level = 1; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 0;
-        fs->kinds[0] = 6; /* XC_PBE_X (built-in SIMD) */
-        fs->kinds[1] = 7; /* XC_PBE_C (built-in SIMD) */
+        fs->kinds[0] = GDFT_XC_PBE_X; /* built-in SIMD */
+        fs->kinds[1] = GDFT_XC_PBE_C;
         fs->wts[0] = fs->wts[1] = 1.0f;
     } else if (fid == FUNC_B3LYP) {
         fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
         xc_func_init(&fs->xcf[0], 402, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_B3LYP */
         fs->func.hyb_x = xc_hyb_exx_coef(&fs->xcf[0]);
-        fs->kinds[0] = 9; /* XC_B3LYP: built-in SIMD when restricted, libxc through the entry below otherwise */
+        fs->kinds[0] = GDFT_XC_B3LYP; /* built-in SIMD when restricted, libxc through the entry below otherwise */
         fs->wts[0] = 1.0f;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else { /* FUNC_PBE0 */
         fs->func.level = 1; fs->func.hyb_x = 0.25; fs->cnt = 2; fs->n_libxc = 0;
-        fs->kinds[0] = 6; /* 0.75 * XC_PBE_X */
-        fs->kinds[1] = 7; /* 1.00 * XC_PBE_C */
+        fs->kinds[0] = GDFT_XC_PBE_X; /* weighted 0.75 */
+        fs->kinds[1] = GDFT_XC_PBE_C;
         fs->wts[0] = 0.75f;
         fs->wts[1] = 1.0f;
     }

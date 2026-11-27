@@ -57,6 +57,19 @@ typedef struct {
     const gdft_sh *shs;
 } gdft_elem;
 
+/* functional component kinds: libxc by rung, the built-in kernels, and a caller callback */
+enum {
+    GDFT_XC_LDA = 1,
+    GDFT_XC_GGA,
+    GDFT_XC_MGGA,
+    GDFT_XC_SLATER,
+    GDFT_XC_PW92,
+    GDFT_XC_PBE_X,
+    GDFT_XC_PBE_C,
+    GDFT_XC_CUSTOM,
+    GDFT_XC_B3LYP
+};
+
 /* libcint entry points; integrals are passed as integer addresses like the kernels take them */
 typedef void (*gdft_optfn)(void **opt, int *atm, int natm, int *bas, int nbas, double *env);
 
@@ -71,12 +84,13 @@ typedef struct {
     void (*opt_del)(void **opt);
 } gdft_cint;
 
-/* second derivatives through spin-polarized libxc objects: component c adds wt[c] times its vxc and fxc, which are
- * xc_lda_vxc and xc_lda_fxc, or their gga forms where gga[c] is set */
+/* second derivatives: component c adds wt[c] times its derivatives. Kinds GDFT_XC_SLATER, GDFT_XC_PBE_X,
+ * GDFT_XC_PBE_C and GDFT_XC_B3LYP are built in and take no further entries; GDFT_XC_LDA and GDFT_XC_GGA go through a
+ * spin-polarized libxc object with its xc_lda_vxc and xc_lda_fxc, or their gga forms */
 typedef struct {
     int cnt;
     const float *wt;
-    const int *gga;
+    const int *kind;
     void *const *handle, *const *vxc, *const *fxc;
 } gdft_xcfxc;
 

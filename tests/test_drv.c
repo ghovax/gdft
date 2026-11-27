@@ -1,7 +1,10 @@
 /* Molecular drivers on water through the g16 tables: limits, checkpoint restart, traces and the front end. */
 #include "g16.h"
 #include "gdft/gdft_pg.h"
+#include "gdft/gdft_xc.h"
 #include "test.h"
+#include "xc.h"
+#include "xc_funcs.h"
 #include <math.h>
 #include <string.h>
 #include <unistd.h>
@@ -384,7 +387,79 @@ static void std_frame_matches_gaussian(const g16_func *f) {
     }
 }
 
+/* the built-in second derivatives against libxc over densities, polarizations and reduced gradients */
+static void builtin_derivatives_match_libxc(void) {
+    enum { NN = 6, NZ = 4, NS = 5, NP = NN * NZ * NS };
+    static const double DENS[NN] = {1e-5, 1e-3, 0.05, 0.3, 1.0, 8.0}, ZETA[NZ] = {0.0, 0.3, -0.7, 0.95};
+    /* libxc loses digits at exactly zero gradient, so its comparison starts just above */
+    static const double RED[NS] = {1e-4, 0.1, 0.7, 2.0, 6.0};
+    static double rho[2 * NP], sigma[3 * NP], ref[20 * NP], part[20 * NP];
+    static float frho[2 * NP], fsigma[3 * NP], got[20 * NP];
+    for (int p = 0; p < NP; p++) {
+        const double n = DENS[p / (NZ * NS)], z = ZETA[p / NS % NZ];
+        const double scl = RED[p % NS] * 2.0 * 3.09366775 * cbrt(n) * n;
+        const double a = 0.5 * n * (1.0 + z), b = n - a, ga = scl * a / n, gb = scl * b / n;
+        rho[2 * p] = a, rho[2 * p + 1] = b;
+        sigma[3 * p] = ga * ga, sigma[3 * p + 1] = 0.8 * ga * gb, sigma[3 * p + 2] = gb * gb;
+        for (int s = 0; s < 2; s++) frho[s * NP + p] = (float)rho[2 * p + s], rho[2 * p + s] = frho[s * NP + p];
+        for (int s = 0; s < 3; s++) fsigma[s * NP + p] = (float)sigma[3 * p + s], sigma[3 * p + s] = fsigma[s * NP + p];
+    }
+    static const int KIND[4] = {GDFT_XC_SLATER, GDFT_XC_PBE_X, GDFT_XC_PBE_C, GDFT_XC_B3LYP};
+    static const int ID[4] = {XC_LDA_X, XC_GGA_X_PBE, XC_GGA_C_PBE, XC_HYB_GGA_XC_B3LYP};
+    /* arrays of vrho, vsigma, v2rho2, v2rhosigma and v2sigma2 */
+    static const int WIDE[5] = {2, 3, 3, 6, 6};
+    for (int k = 0; k < 4; k++) {
+        xc_func_type fn;
+        ASSERT_EQ(xc_func_init(&fn, ID[k], XC_POLARIZED), 0);
+        memset(part, 0, sizeof(part));
+        double *vr = part, *vs = vr + 2 * NP, *rr = vs + 3 * NP, *rs = rr + 3 * NP, *ss = rs + 6 * NP;
+        if (k == 0) {
+            xc_lda_vxc(&fn, NP, rho, vr);
+            xc_lda_fxc(&fn, NP, rho, rr);
+        } else {
+            xc_gga_vxc(&fn, NP, rho, sigma, vr, vs);
+            xc_gga_fxc(&fn, NP, rho, sigma, rr, rs, ss);
+        }
+        xc_func_end(&fn);
+        memset(got, 0, sizeof(got));
+        ASSERT_EQ(gdft_xc_fxc(KIND[k], 1.0f, NP, frho, fsigma, NP, got, got + 2 * NP, got + 5 * NP, got + 8 * NP,
+                              got + 14 * NP, 2), 0);
+        double worst[5] = {0};
+        int at[5] = {0}, comp[5] = {0};
+        for (int t = 0, first = 0; t < 5; first += WIDE[t], t++)
+            for (int p = 0; p < NP; p++) {
+                double norm = 0.0;
+                for (int c = 0; c < WIDE[t]; c++) norm = fmax(norm, fabs(part[first * NP + p * WIDE[t] + c]));
+                for (int c = 0; c < WIDE[t]; c++) {
+                    const double want = part[first * NP + p * WIDE[t] + c], have = got[(first + c) * NP + p];
+                    /* error against the largest derivative of the same order at the point */
+                    const double err = fabs(have - want) / (norm + 1e-12);
+                    if (!(err <= worst[t])) worst[t] = err, at[t] = p, comp[t] = c;
+                    ref[(first + c) * NP + p] = want;
+                }
+            }
+        for (int t = 0; t < 5; t++) {
+            const int first = t == 0 ? 0 : t == 1 ? 2 : t == 2 ? 5 : t == 3 ? 8 : 14, p = at[t];
+            if (!(worst[t] < 2e-3))
+                printf("kind %d order %d comp %d worst %.2e at n %.1e z %.2f s %.1f: %.6e vs %.6e\n", KIND[k], t,
+                       comp[t], worst[t], DENS[p / 20], ZETA[p / 5 % 4], RED[p % 5],
+                       got[(first + comp[t]) * NP + p], ref[(first + comp[t]) * NP + p]);
+            ASSERT_TRUE(worst[t] < 2e-3);
+        }
+    }
+}
+
+/* zero gradient is the limit of small gradients, which the series of the Becke enhancement must reach */
+static void zero_gradient_stays_continuous(void) {
+    const float rho[2 * 2] = {0.03f, 0.03f, 0.02f, 0.02f}, sigma[3 * 2] = {0.0f, 1e-12f, 0.0f, 0.0f, 0.0f, 1e-12f};
+    float got[20 * 2] = {0};
+    ASSERT_EQ(gdft_xc_fxc(GDFT_XC_B3LYP, 1.0f, 2, rho, sigma, 2, got, got + 4, got + 10, got + 16, got + 28, 1), 0);
+    for (int e = 0; e < 20; e++) ASSERT_NEAR(got[2 * e], got[2 * e + 1], 1e-4 * (1.0 + fabsf(got[2 * e])));
+}
+
 int main(void) {
+    builtin_derivatives_match_libxc();
+    zero_gradient_stays_continuous();
     char dir[] = "/tmp/gdft_drv_XXXXXX", path[64];
     if (!mkdtemp(dir)) return EXIT_FAILURE;
     snprintf(path, sizeof(path), "%s/t.chk", dir);

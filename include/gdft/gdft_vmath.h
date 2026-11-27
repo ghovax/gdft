@@ -104,6 +104,24 @@ __attribute__((always_inline)) static inline float gdft_log1p_f(float x) {
 }
 
 /**
+ * @brief Vectorizable single-precision arc tangent of a non-negative argument within 3 ulp.
+ *
+ * @param x Non-negative argument.
+ * @return Approximation to @c atan(x).
+ */
+__attribute__((always_inline)) static inline float gdft_atan_f(float x) {
+    const int far = x > 2.4142135f, mid = x > 0.41421357f;
+    const float base = far ? 1.5707963f : (mid ? 0.7853982f : 0.0f);
+    const float t = far ? -1.0f / (x > 0.5f ? x : 0.5f) : (mid ? (x - 1.0f) / (x + 1.0f) : x);
+    const float z = t * t;
+    float p = 8.05374449538e-2f;
+    p = __builtin_fmaf(p, z, -1.38776856032e-1f);
+    p = __builtin_fmaf(p, z, 1.99777106478e-1f);
+    p = __builtin_fmaf(p, z, -3.33329491539e-1f);
+    return base + __builtin_fmaf(p * z, t, t);
+}
+
+/**
  * @brief Vectorizable single-precision cube root @c cbrt(val) within 2 ulp.
  *
  * Uses exponent splitting, a degree-4 polynomial on [1, 2), and one Newton refinement step.
