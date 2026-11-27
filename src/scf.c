@@ -104,7 +104,7 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
 
 
 
-static int solve_pulay(const gdft_blas *blas, int64_t cnt, double *ovlp, double *coeff) {
+static int pulay_solve(const gdft_blas *blas, int64_t cnt, double *ovlp, double *coeff) {
     const int64_t n = cnt + 1;
     const gdft_mark mark = gdft_arena_mark();
     double *system = gdft_take_zeros((size_t)(n * n) * sizeof(double));
@@ -155,7 +155,7 @@ int gdft_scf_diis_f(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
             ovlp[i * cnt + j] = ovlp[j * cnt + i] = sum;
         }
     }
-    const int info = solve_pulay(blas, cnt, ovlp, coeff);
+    const int info = pulay_solve(blas, cnt, ovlp, coeff);
     if (info != 0) {
         gdft_arena_free(mark);
         return info;
@@ -182,7 +182,7 @@ int gdft_scf_diis_d(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
             ovlp[i * cnt + j] = ovlp[j * cnt + i] = val;
         }
     }
-    const int info = solve_pulay(blas, cnt, ovlp, coeff);
+    const int info = pulay_solve(blas, cnt, ovlp, coeff);
     if (info != 0) {
         gdft_arena_free(mark);
         return info;

@@ -19,5 +19,5 @@ int main(void) {
     ASSERT_TRUE(buf != NULL);
     buf[0] = 42.0f;
     gdft_arena_free(m);
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

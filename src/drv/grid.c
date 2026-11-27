@@ -46,7 +46,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
     static const float LEB6_W = (float)(4.0 * M_PI / 6.0);
     for (int a = 0; a < m->natm; a++) {
         int nrad = (m->z[a] == 1) ? 50 : 75;
-        double ra = (double)bragg_slater_bohr(m->z[a]);
+        double ra = (double)bs_radius(m->z[a]);
         double step = M_PI / (double)(nrad + 1);
         for (int ir = 1; ir <= nrad; ir++) {
             double ang = step * (double)ir;
@@ -79,7 +79,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
     float *inv_dist = calloc((size_t)(m->natm * m->natm), sizeof(float));
     float *adjust = calloc((size_t)(m->natm * m->natm), sizeof(float));
     for (int a = 0; a < m->natm; a++) {
-        float ra = bragg_slater_bohr(m->z[a]);
+        float ra = bs_radius(m->z[a]);
         for (int b = 0; b < m->natm; b++) {
             if (a == b) continue;
             float dx = m->coords_f[3 * a + 0] - m->coords_f[3 * b + 0];
@@ -87,7 +87,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
             float dz = m->coords_f[3 * a + 2] - m->coords_f[3 * b + 2];
             float d = sqrtf(dx * dx + dy * dy + dz * dz);
             inv_dist[a * m->natm + b] = d > 1e-12f ? 1.0f / d : 0.0f;
-            float rb = bragg_slater_bohr(m->z[b]);
+            float rb = bs_radius(m->z[b]);
             float chi = ra / rb;
             float u = (chi - 1.0f) / (chi + 1.0f);
             float aab = u / (u * u - 1.0f);

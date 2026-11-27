@@ -309,5 +309,5 @@ int main(void) {
     gdft_pm7_run(&model4_uhf, coords4, NULL, 1, sum4, d4, c4, oe4, f4, dip4, g4, &conv4, &niter4);
     ASSERT_TRUE(isfinite(sum4[0]) && niter4 > 0);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

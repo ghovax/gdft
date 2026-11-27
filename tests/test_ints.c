@@ -529,6 +529,6 @@ int main(void) {
     gdft_trans_far(tf_bnds, 1, tf_srcs, node_m, sh_ctrs, sh_ctrs, comp10, lo10, ld10, 10, 2, sum_idx, parity4, 4, node_l, 1);
     ASSERT_NEAR(node_l[0], 1.0, 1e-12);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }
 

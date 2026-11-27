@@ -217,7 +217,7 @@ static void stream_facs(const gdft_blas *blas, const float *storage, int64_t nau
     double *partials = scr(0, 2 * nthreads * cnt * rows);
     float *nar = NULL;
     if (cnt > 1 && proj) {
-        nar = float_scr(1, cnt * pairs);
+        nar = fscr(1, cnt * pairs);
         narrow(dm, cnt * pairs, nar, nthreads);
     }
     const int saved = blas->get_threads ? blas->get_threads() : 0;
@@ -232,11 +232,11 @@ static void stream_facs(const gdft_blas *blas, const float *storage, int64_t nau
         const int64_t thr = THREAD_ID();
         const int64_t r0 = first_row(n, thr, thrs), r1 = first_row(n, thr + 1, thrs);
         const int64_t base = r0 * (r0 + 1) / 2, wid = r1 * (r1 + 1) / 2 - base;
-        double *own = coul ? scr_zeroed(2, cnt * wid) : NULL;
+        double *own = coul ? dscr_zero(2, cnt * wid) : NULL;
         double *g = scr(3, cnt * rows);
-        float *copy = cnt > 1 ? float_scr(4, rows * wid) : NULL;
-        float *prod = cnt > 1 ? float_scr(5, cnt * (wid > rows ? wid : rows)) : NULL;
-        float *wts = cnt > 1 ? float_scr(6, cnt * rows) : NULL;
+        float *copy = cnt > 1 ? fscr(4, rows * wid) : NULL;
+        float *prod = cnt > 1 ? fscr(5, cnt * (wid > rows ? wid : rows)) : NULL;
+        float *wts = cnt > 1 ? fscr(6, cnt * rows) : NULL;
         for (int64_t start = 0, turn = 0; start < naux; start += rows, turn++) {
             const int64_t size = naux - start < rows ? naux - start : rows;
             const float *blk = storage + start * stride;
@@ -298,7 +298,7 @@ static void stream_facs(const gdft_blas *blas, const float *storage, int64_t nau
 /* x (count, naux) <- x R R^T = x V^-1 with R (naux, nfit) float32. The projections are the cross-block accumulator and
  * stay float64, so a single density runs the two matvecs straight into it and a density stack narrows once, multiplies
  * in float32, and widens the result back. */
-static void apply_inv_metric(const gdft_blas *blas, const float *r, int64_t naux, int64_t nfit, int64_t cnt,
+static void apply_imet(const gdft_blas *blas, const float *r, int64_t naux, int64_t nfit, int64_t cnt,
                                  double *x, int64_t nthreads) {
     double *half = scr(4, cnt * nfit);
     if (cnt == 1) {
@@ -328,7 +328,7 @@ void gdft_df_coul(const gdft_blas *blas, const float *storage, int64_t naux, int
     double *proj = scr(7, cnt * rows);
     if (pack) {
         stream_facs(blas, storage, rows, stride, n, 0, compact, cnt, proj, 1, NULL, nthreads);
-        apply_inv_metric(blas, rm12, roots, nfit, cnt, proj, nthreads);
+        apply_imet(blas, rm12, roots, nfit, cnt, proj, nthreads);
         if (coul)
             stream_facs(blas, storage, rows, stride, n, 0, compact, cnt, proj, 0, coul, nthreads);
     } else {
@@ -340,7 +340,7 @@ void gdft_df_coul(const gdft_blas *blas, const float *storage, int64_t naux, int
     } else if (cnt == 1) {
         gdft_mv_f(rm12, proj, roots, nfit, coeffs_out, nthreads);
     } else {
-        float *wide = float_scr(13, cnt * roots), *narrow_proj = float_scr(14, cnt * rows);
+        float *wide = fscr(13, cnt * roots), *narrow_proj = fscr(14, cnt * rows);
         narrow(proj, cnt * rows, narrow_proj, nthreads);
         mul_f(blas, 0, 1, cnt, roots, nfit, narrow_proj, nfit, rm12, nfit, 0.0f, wide, roots);
         for (int64_t k = 0; k < cnt * roots; k++) coeffs_out[k] = (double)wide[k];
@@ -470,7 +470,7 @@ int64_t gdft_met_ifac(const gdft_blas *blas, const double *metric, int64_t n, do
 
 enum { TILE = 32 };
 
-#define CONTRACTIONS(T, SUFFIX)                                                                                        \
+#define NCTR_KIND(T, SUFFIX)                                                                                        \
     /* y_r = sum_c M_rc v_c */                                                                                         \
     void gdft_mv_##SUFFIX(const T *mat, const double *vec, int64_t rows, int64_t cols, double *out,      \
                               int64_t nthreads) {                                                                        \
@@ -536,8 +536,8 @@ enum { TILE = 32 };
                 memcpy(out + (j * a + i) * c, vals + (i * b + j) * c, (size_t)c * sizeof(T));                     \
     }
 
-CONTRACTIONS(double, d)
-CONTRACTIONS(float, f)
+NCTR_KIND(double, d)
+NCTR_KIND(float, f)
 
 /* Row-major lower float32 triangles (tril order) to full symmetric float32 matrices, mirrored tile by tile. */
 void gdft_unpack_ff(const float *pack, int64_t cnt, int64_t size, float *out, int64_t nthreads) {

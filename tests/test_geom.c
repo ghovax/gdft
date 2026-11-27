@@ -256,5 +256,5 @@ int main(void) {
     }
     ASSERT_NEAR(quad, 1.0f / 0.03f, 0.05);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

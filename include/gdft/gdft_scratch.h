@@ -10,23 +10,23 @@
 #include <stdlib.h>
 
 /** @brief Number of per-thread persistent scratch slots available per translation unit. */
-enum { GDFT_SCRATCH_SLOTS = 16 };
+enum { GDFT_NSCR = 16 };
 
 /**
  * @brief Obtain a 64-byte aligned per-thread scratch buffer of at least @p bytes.
  *
  * Aborts if @p slot is out of range. Returned memory persists across calls and must not be freed.
  *
- * @param slot  Fixed slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param slot  Fixed slot index in [0, GDFT_NSCR).
  * @param bytes Minimum required buffer size in bytes.
  * @return Pointer to 64-byte aligned buffer, or NULL if posix_memalign() fails.
  */
 static inline void *gdft_scr(int slot, size_t bytes) {
-    static _Thread_local void *buffers[GDFT_SCRATCH_SLOTS];
-    static _Thread_local size_t sizes[GDFT_SCRATCH_SLOTS];
+    static _Thread_local void *buffers[GDFT_NSCR];
+    static _Thread_local size_t sizes[GDFT_NSCR];
     /* A slot is a fixed index chosen per call site, never a loop or a formula: one past the array silently wrote over
      * the neighbouring thread-local and corrupted the next buffers of that thread. */
-    if ((unsigned)slot >= (unsigned)GDFT_SCRATCH_SLOTS) abort();
+    if ((unsigned)slot >= (unsigned)GDFT_NSCR) abort();
     if (bytes > sizes[slot]) {
         free(buffers[slot]);
         buffers[slot] = NULL;

@@ -9,8 +9,8 @@ void gdft_becke(const float *points, const int64_t *owners, int64_t npoint, cons
     enum { WIDTH = 64 };
 #pragma omp parallel num_threads(nthreads)
     {
-        float *dist = float_scr(0, natom * WIDTH);
-        float *cell = float_scr(1, natom * WIDTH);
+        float *dist = fscr(0, natom * WIDTH);
+        float *cell = fscr(1, natom * WIDTH);
 #pragma omp for schedule(dynamic, 4)
         for (int64_t bat = 0; bat < (npoint + WIDTH - 1) / WIDTH; bat++) {
             const int64_t start = bat * WIDTH, np = npoint - start < WIDTH ? npoint - start : WIDTH;

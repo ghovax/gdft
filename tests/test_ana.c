@@ -217,5 +217,5 @@ int main(void) {
     gdft_nmr_contract(2, 1.0f, dia_int, dens_id, op3, dmag, nmr_t);
     ASSERT_NEAR(nmr_t[0], 2.0f - 0.5f * (op3[0]*dmag[0] + op3[1]*dmag[2] + op3[2]*dmag[1] + op3[3]*dmag[3]), 1e-5);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

@@ -163,5 +163,5 @@ int main(void) {
     gdft_scf_sspin_f(0, 4, sum_dummy, sum_dummy);
     ASSERT_NEAR(sum_dummy[0], 1.0f, 1e-6);
 
-    return _gdft_test_failures ? 1 : 0;
+    return _gdft_nfail ? 1 : 0;
 }

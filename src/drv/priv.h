@@ -12,7 +12,7 @@ enum { ATM_SLOTS = 6, BAS_SLOTS = 8, PTR_ENV_START = 20 };
 enum { CHARGE_OF = 0, PTR_COORD = 1 };
 enum { ATOM_OF = 0, ANG_OF = 1, NPRIM_OF = 2, NCTR_OF = 3, PTR_EXP = 5, PTR_COEFF = 6 };
 
-#define BOHR_PER_ANG 1.8897261246257702
+#define BOHR_ANG 1.8897261246257702
 
 typedef struct {
     int natm, nbas, nao, nelec, nocc;
