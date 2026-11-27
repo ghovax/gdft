@@ -14,9 +14,9 @@ All exported symbols live in `include/gdft.h` with `gdft_` prefixes and standard
 | `tol`, `flr`, `niter`, `nthreads` | Tolerance, floor, iteration count, OpenMP thread count |
 | `_f` / `_d` | Single-precision (`float`) vs double-precision (`double`) kernel variants |
 
-## `Blas` ABI Contract (`include/gdft/gdft_blas.h`)
+## `gdft_blas` ABI Contract (`include/gdft/gdft_blas.h`)
 
-Functions taking `const void *blas` expect a pointer to `Blas` populated with ILP64 (`int64_t` integer arguments) CBLAS and Fortran LAPACK entry points:
+Functions taking `const void *blas` expect a pointer to `gdft_blas` populated with ILP64 (`int64_t` integer arguments) CBLAS and Fortran LAPACK entry points:
 
 - **CBLAS**: `dgemm`, `sgemm`, `dsyrk`, `ssyrk`, `ssyr2k` (row-major `ROW_MAJOR = 101`, `NO_TRANS = 111`, `TRANS = 112`, `UPPER = 121`, `LOWER = 122`)
 - **LAPACK**: `dsyevd`, `ssyevd`, `dpotrf`, `dtrtri`, `dgesv`, `sgetrf`, `sgetrs`

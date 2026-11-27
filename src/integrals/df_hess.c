@@ -32,7 +32,7 @@ static void trans_blk(const float *restrict src, float *restrict dst, int64_t ro
 
 /* Contract first-derivative Coulomb terms for one auxiliary block [b0, b0 + nb), using translational invariance
  * second[axis, mu, nu, p] = -(first[axis, mu, nu, p] + first[axis, nu, mu, p]) without an int3c2e_ip2 pass. */
-int gdft_df_jblk(const Blas *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0,
+int gdft_df_jblk(const gdft_blas *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0,
                               int nthreads, const float *first, const float *second_unused, const float *dens,
                               const float *coeff, const int64_t *owners, float *proj, float *df_orb,
                               float *df_aux, float *aux_coul) {
@@ -88,7 +88,7 @@ int gdft_df_jblk(const Blas *blas, int64_t n, int64_t nb, int64_t naux, int64_t 
  * first, second: (3, n, n, nb); occupied: (n, o); fitted_block: (nb, n, o);
  * owners: (nb,); function_atoms: (n,);
  * half: (3, naux, n, o); aux_pairs: (3, naux, o, o); orbital_part: (3, n, n); atom_part: (natom, 3, n, n). */
-int gdft_df_chacc(const Blas *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom,
+int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom,
                                    int64_t b0, int nthreads, const float *first, const float *second_unused,
                                    const float *occ, const float *df_blk, const int64_t *owners,
                                    const int64_t *function_atoms, float *half, float *aux_pairs, float *orb_part,
@@ -193,7 +193,7 @@ int gdft_df_chacc(const Blas *blas, int64_t n, int64_t o, int64_t nb, int64_t na
 }
 
 /* Assemble dK/dR_x for one spin channel from atom_part, orbital_part, metric, and fitted. */
-int gdft_df_chd(const Blas *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads,
+int gdft_df_chd(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads,
                                     const float *metric, const float *df, const float *atom_part,
                                     const float *orb_part, const int64_t *function_atoms,
                                     const int64_t *aux_atm, float *out) {
@@ -286,7 +286,7 @@ int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_
 }
 
 /* Assemble dJ/dR_x (3*natom, n, n) and the Coulomb fitting-response Gram matrix (natom, natom, 3, 3). */
-int gdft_df_jd(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads,
+int gdft_df_jd(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads,
                                     const float *rm12, const float *facs, const float *metric_deriv,
                                     const float *coeff, const float *df_orb,
                                     const float *df_aux, const float *projected,
@@ -377,7 +377,7 @@ int gdft_df_jd(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t 
 /* run_end from channel.c */
 
 /* metric (3, naux, naux), vectors (naux, k), output (3 natom, naux, k) overwritten with V^x v. */
-int gdft_df_mresp(const Blas *blas, int64_t naux, int64_t k, int64_t natom, int nthreads,
+int gdft_df_mresp(const gdft_blas *blas, int64_t naux, int64_t k, int64_t natom, int nthreads,
                                 const float *metric, const float *vecs, const int64_t *atoms, float *out) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(nthreads);
@@ -402,7 +402,7 @@ int gdft_df_mresp(const Blas *blas, int64_t naux, int64_t k, int64_t natom, int 
 
 /* root (naux, nfit), metric (3, naux, naux), half (3, naux, n, o), pairs (3, naux, o, o), coefficients (naux, o, o),
  * occupied (n, o), gram (3 natom, 3 natom) overwritten with sum_ij f^x_ij . f^y_ij. */
-int gdft_df_gram(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
+int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
                               int64_t block, int nthreads, const float *root, const float *metric, const float *half,
                               const float *pairs, const float *coeff, const float *occ,
                               const int64_t *aux_atm, const int64_t *function_atoms, float *gram) {
@@ -500,10 +500,10 @@ typedef struct {
     const int64_t *range_atoms, *range_starts, *range_stops;
     const float *wts, *same, *pair, *mixed, *aux;
     double *parts;
-} Context;
+} ctx_t;
 
 /* Add scale * value into component c of the (3, 3) block of two atoms of one thread's accumulator. */
-static void add_val(const Context *context, double *tgt, int64_t first, int64_t second, int64_t c, double scl,
+static void add_val(const ctx_t *context, double *tgt, int64_t first, int64_t second, int64_t c, double scl,
                       double val) {
     if (val == 0.0) return;
     tgt[(first * context->atom_cnt + second) * COMPONENTS + c] += scl * val;
@@ -542,7 +542,7 @@ static double col_dot(const float *restrict a, const float *restrict b, int64_t 
 }
 
 /* One work item: component c of the rows of one atom mu. */
-static void item(Context *context, double *mine, int64_t c, int64_t mu) {
+static void item(ctx_t *context, double *mine, int64_t c, int64_t mu) {
     const int64_t size = context->size, block = context->blk;
     const int64_t plane = size * size * block;
     const float *wt = context->wts + mu * size * block; /* (nu, P) */
@@ -583,7 +583,7 @@ static void item(Context *context, double *mine, int64_t c, int64_t mu) {
 }
 
 static void worker(void *argument, int thr) {
-    Context *context = argument;
+    ctx_t *context = argument;
     const int64_t wid = context->atom_cnt * context->atom_cnt * COMPONENTS;
     double *mine = context->parts + (int64_t)thr * wid;
     const int64_t tot = COMPONENTS * context->size; /* (component, row) work items */
@@ -602,7 +602,7 @@ int gdft_df_hess2(int64_t size, int64_t block, int64_t atom_count, int64_t range
     double *tot = scr(0, wid);
     if (!parts || !tot) return 1;
     memset(parts, 0, (size_t)nthreads * (size_t)wid * sizeof(double));
-    Context context = {size,         block,       atom_count,  range_count, nthreads,     function_atoms,
+    ctx_t context = {size,         block,       atom_count,  range_count, nthreads,     function_atoms,
                        range_atoms,  range_starts, range_stops, weights,     same,         pair,
                        mixed,        auxiliary,    parts};
     parallel_run(nthreads, worker, &context);

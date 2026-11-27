@@ -38,7 +38,7 @@ static int load_xyz(const char *path, float **xyz_out, int64_t *natom_out) {
     return 0;
 }
 
-static void bench_scf(const Blas *bl, int64_t n, int iters) {
+static void bench_scf(const gdft_blas *bl, int64_t n, int iters) {
     double *S = calloc((size_t)(n * n), sizeof(double));
     double *F = calloc((size_t)(n * n), sizeof(double));
     double *X = calloc((size_t)(n * n), sizeof(double));
@@ -85,7 +85,7 @@ static void bench_scf(const Blas *bl, int64_t n, int iters) {
     free(occ_idx); free(occ_wt); free(fac);
 }
 
-static void bench_df_and_mo(const Blas *bl, int64_t nao, int64_t naux, int64_t nocc, int64_t nvirt) {
+static void bench_df_and_mo(const gdft_blas *bl, int64_t nao, int64_t naux, int64_t nocc, int64_t nvirt) {
     double *metric = calloc((size_t)(naux * naux), sizeof(double));
     float *fac = calloc((size_t)(naux * naux), sizeof(float));
     for (int64_t i = 0; i < naux; i++) {
@@ -165,7 +165,7 @@ int main(int argc, char **argv) {
     for (int case_id = 0; case_id < 4; case_id++) {
         pid_t pid = fork();
         if (pid == 0) {
-            Blas bl = test_blas();
+            gdft_blas bl = test_blas();
             if (case_id == 0) bench_scf(&bl, full ? 256 : 128, full ? 25 : 10);
             else if (case_id == 1) bench_df_and_mo(&bl, full ? 120 : 64, full ? 320 : 160, full ? 30 : 16, full ? 90 : 48);
             else if (case_id == 2) bench_molecule("indigo", "benchmarks/molecules/indigo.xyz");

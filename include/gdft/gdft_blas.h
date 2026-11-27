@@ -38,4 +38,4 @@ typedef struct {
                    const int64_t *, int64_t *, const int64_t *, int64_t *, size_t, size_t); /**< ILP64 LAPACK single-precision symmetric eigensolver (divide-and-conquer). */
     void (*ssyr2k)(int, int, int, int64_t, int64_t, float, const float *, int64_t, const float *, int64_t, float, float *,
                    int64_t); /**< CBLAS single-precision symmetric rank-2k update. */
-} Blas;
+} gdft_blas;

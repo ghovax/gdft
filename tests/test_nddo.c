@@ -7,7 +7,7 @@
 typedef struct {
     int64_t mpoles, slots;
     const float *wts, *pos, *rad, *coeffs;
-} NddoBasis;
+} bas_t;
 typedef struct {
     int64_t atom_cnt, wid;
     const int64_t *nums, *offs, *cnts, *prin_nums, *coul_bal, *light_ovlp,
@@ -17,47 +17,47 @@ typedef struct {
         *corr_exps, *gto_corr_amps, *gto_corr_exps,
         *gto_corr_ctrs, *disp_coeffs, *disp_rad, *disp_elec,
         *sat_coeffs, *covalent_rad, *bond_tol, *diff_forms;
-    NddoBasis basis[3];
-} NddoAtoms;
-typedef struct { float feather_cut, feather_steep, ovlp_cut; } NddoPairSettings;
+    bas_t basis[3];
+} atoms_t;
+typedef struct { float feather_cut, feather_steep, ovlp_cut; } pair_set_t;
 typedef struct {
     float sextic_coeff, gen_scl, gen_expo, gto_cut, contact_scl, contact_limit, contact_rat;
-} NddoCoreConsts;
-typedef struct { float steep, rad_scl, e_scl, cut; } NddoDispConsts;
+} core_const_t;
+typedef struct { float steep, rad_scl, e_scl, cut; } disp_const_t;
 typedef struct {
     float donor_dist, acc_cut, mid_dist, asym_tol, mid_steep,
         contact_dist, contact_steep, range_dist, range_steep, oxygen_pair_amp,
         oxygen_pair_expo, oxygen_pair_dist, tet_ang, tet_tor, trigonal_ang,
         pyr_tor_span, pyr_ang_span, deriv_step;
-} NddoBondConsts;
+} bond_const_t;
 typedef struct {
     int64_t atom_cnt;
     const float *scales;
     const int64_t *trigonal_nbrs, *terminal, *pyr, *paired, *donors;
     const float *rad;
-} NddoSites;
+} sites_t;
 typedef struct {
     int64_t max_iter, diis_space, diis_start, stab_tries, dense_dim, max_sub, dav_iter;
     float e_tol, err_tol, damping, hess_step, asym, stab_tol, eval_tol, ang, precond_flr;
-} NddoScfSettings;
+} scf_set_t;
 typedef struct {
-    const NddoAtoms *atoms;
-    const NddoSites *sites;
-    const NddoPairSettings *pairs;
-    const NddoCoreConsts *core;
-    const NddoDispConsts *disp;
-    const NddoBondConsts *bonds;
-    const NddoScfSettings *scf;
-    const Blas *blas;
+    const atoms_t *atoms;
+    const sites_t *sites;
+    const pair_set_t *pairs;
+    const core_const_t *core;
+    const disp_const_t *disp;
+    const bond_const_t *bonds;
+    const scf_set_t *scf;
+    const gdft_blas *blas;
     const float *e_1c;
     const float *hybrid_dips;
     const float *masses;
     const int64_t *trans;
     int64_t chg, spins, occ[2];
-} NddoModel;
+} model_t;
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
 
     /* 1. Local frame transformation: s (width=1), sp (width=4), spd (width=9) */
     const float disp[3] = {1.0f, 2.0f, -2.0f};
@@ -113,7 +113,7 @@ int main(void) {
     /* Basis[0..2] for 2 atoms, mpoles=1, slots=1, wid=1 */
     const float bwts2[2] = {1.0f, 1.0f}, bpos2[2 * 3] = {0}, brad2[2] = {1.0f, 1.0f}, bcoef2[2] = {1.0f, 1.0f};
 
-    NddoAtoms atoms2 = {0};
+    atoms_t atoms2 = {0};
     atoms2.atom_cnt = 2; atoms2.wid = 1;
     atoms2.nums = nums2; atoms2.offs = offs2; atoms2.cnts = cnts2;
     atoms2.prin_nums = prin2; atoms2.coul_bal = zeros2; atoms2.light_ovlp = ones2;
@@ -133,19 +133,19 @@ int main(void) {
         atoms2.basis[m].rad = brad2; atoms2.basis[m].coeffs = bcoef2;
     }
 
-    const NddoPairSettings ps = {20.0f, 2.0f, 30.0f};
-    const NddoCoreConsts cc = {0.0f, 0.2f, 1.0f, 20.0f, 1e-4f, 10.0f, 0.3f};
-    const NddoDispConsts dc = {20.0f, 1.0f, 1.0f, 100.0f};
-    const NddoBondConsts bc = {2.5f, 8.0f, 5.0f, 0.5f, 4.0f, 2.0f, 4.0f, 7.0f, 2.0f, 0.1f, 1.0f, 5.0f, 1.9f, 1.0f, 2.09f, 0.5f, 0.5f, 1e-3f};
+    const pair_set_t ps = {20.0f, 2.0f, 30.0f};
+    const core_const_t cc = {0.0f, 0.2f, 1.0f, 20.0f, 1e-4f, 10.0f, 0.3f};
+    const disp_const_t dc = {20.0f, 1.0f, 1.0f, 100.0f};
+    const bond_const_t bc = {2.5f, 8.0f, 5.0f, 0.5f, 4.0f, 2.0f, 4.0f, 7.0f, 2.0f, 0.1f, 1.0f, 5.0f, 1.9f, 1.0f, 2.09f, 0.5f, 0.5f, 1e-3f};
     const float sc_z2[2] = {0.0f, 0.0f};
-    const NddoSites sites2 = {2, sc_z2, zeros2, zeros2, zeros2, zeros2, zeros2, brad2};
-    NddoScfSettings scf_s = {40, 4, 1, 1, 100, 10, 10, 1e-6f, 1e-4f, 0.2f, 1e-3f, 1e-3f, 1e-4f, 1e-6f, 0.1f, 1e-3f};
+    const sites_t sites2 = {2, sc_z2, zeros2, zeros2, zeros2, zeros2, zeros2, brad2};
+    scf_set_t scf_s = {40, 4, 1, 1, 100, 10, 10, 1e-6f, 1e-4f, 0.2f, 1e-3f, 1e-3f, 1e-4f, 1e-6f, 0.1f, 1e-3f};
     const float e_1c2[2] = {-0.45f, -0.45f};
     const float hdips2[2 * 1 * 1 * 3] = {0};
     const float masses2[2] = {1.0f, 1.0f};
     const int64_t trans2[2] = {0, 0};
 
-    NddoModel model2 = {&atoms2, &sites2, &ps, &cc, &dc, &bc, &scf_s, &bl, e_1c2, hdips2, masses2, trans2, 0, 1, {1, 0}};
+    model_t model2 = {&atoms2, &sites2, &ps, &cc, &dc, &bc, &scf_s, &bl, e_1c2, hdips2, masses2, trans2, 0, 1, {1, 0}};
 
     float H2[4] = {0.0f, -0.35f, -0.35f, 0.0f};
     gdft_pm7_1c(&model2, H2);
@@ -227,7 +227,7 @@ int main(void) {
         }
     }
 
-    NddoAtoms atoms4 = {0};
+    atoms_t atoms4 = {0};
     atoms4.atom_cnt = 4; atoms4.wid = 4;
     atoms4.nums = nums4; atoms4.offs = offs4; atoms4.cnts = cnts4;
     atoms4.prin_nums = prin4; atoms4.coul_bal = cbal4; atoms4.light_ovlp = lov4;
@@ -252,7 +252,7 @@ int main(void) {
     const int64_t hb_trig5[5] = {0, 2, 0, 2, 0}, hb_term5[5] = {0, 0, 0, 0, 0}, hb_pyr5[5] = {0, 0, 0, 0, 0}, hb_pair5[5] = {0, 1, 0, 1, 0};
     const int64_t hb_don5[5] = {0, 0, 1, 0, 1};
     const float hb_rad5[5] = {1.5f, 1.5f, 0.6f, 1.5f, 0.6f};
-    const NddoSites sites5 = {5, hb_scales5, hb_trig5, hb_term5, hb_pyr5, hb_pair5, hb_don5, hb_rad5};
+    const sites_t sites5 = {5, hb_scales5, hb_trig5, hb_term5, hb_pyr5, hb_pair5, hb_don5, hb_rad5};
     const float coords5[15] = {
         -1.5f,  2.0f, 0.0f,
          0.0f,  0.0f, 0.0f,
@@ -270,7 +270,7 @@ int main(void) {
     const int64_t hb_trig[4] = {0, 0, 0, 0}, hb_term[4] = {0, 0, 0, 0}, hb_pyr[4] = {0, 0, 0, 0}, hb_pair[4] = {0, 0, 0, 0};
     const int64_t hb_don[4] = {0, 1, 0, 1};
     const float hb_rad[4] = {1.5f, 0.5f, 1.5f, 0.5f};
-    const NddoSites sites4 = {4, hb_scales, hb_trig, hb_term, hb_pyr, hb_pair, hb_don, hb_rad};
+    const sites_t sites4 = {4, hb_scales, hb_trig, hb_term, hb_pyr, hb_pair, hb_don, hb_rad};
     const float coords4[12] = {
         0.0f, 0.0f, 0.0f,
         1.8f, 0.0f, 0.0f,
@@ -295,8 +295,8 @@ int main(void) {
     const float hdips4[4 * 4 * 4 * 3] = {0};
     const float masses4[4] = {16.0f, 1.0f, 16.0f, 1.0f};
     const int64_t trans4[4] = {0, 0, 0, 0};
-    NddoScfSettings scf_dav = {40, 4, 1, 1, 2, 10, 10, 1e-5f, 1e-3f, 0.2f, 1e-3f, 1e-3f, 1e-4f, 1e-6f, 0.1f, 1e-3f};
-    NddoModel model4_rhf = {&atoms4, &sites4, &ps, &cc, &dc, &bc, &scf_dav, &bl, e_1c4, hdips4, masses4, trans4, 0, 1, {5, 0}};
+    scf_set_t scf_dav = {40, 4, 1, 1, 2, 10, 10, 1e-5f, 1e-3f, 0.2f, 1e-3f, 1e-3f, 1e-4f, 1e-6f, 0.1f, 1e-3f};
+    model_t model4_rhf = {&atoms4, &sites4, &ps, &cc, &dc, &bc, &scf_dav, &bl, e_1c4, hdips4, masses4, trans4, 0, 1, {5, 0}};
     float sum4[5] = {0}, d4[200] = {0}, c4[200] = {0}, oe4[20] = {0}, f4[200] = {0}, dip4[3] = {0}, g4[12] = {0}, rot4[200] = {0};
     int64_t conv4 = 0, niter4 = 0;
     gdft_pm7_run(&model4_rhf, coords4, NULL, 1, sum4, d4, c4, oe4, f4, dip4, g4, &conv4, &niter4);
@@ -305,7 +305,7 @@ int main(void) {
     ASSERT_TRUE(isfinite(curv4));
 
     /* UHF (spins=2) */
-    NddoModel model4_uhf = {&atoms4, &sites4, &ps, &cc, &dc, &bc, &scf_dav, &bl, e_1c4, hdips4, masses4, trans4, 1, 2, {5, 4}};
+    model_t model4_uhf = {&atoms4, &sites4, &ps, &cc, &dc, &bc, &scf_dav, &bl, e_1c4, hdips4, masses4, trans4, 1, 2, {5, 4}};
     gdft_pm7_run(&model4_uhf, coords4, NULL, 1, sum4, d4, c4, oe4, f4, dip4, g4, &conv4, &niter4);
     ASSERT_TRUE(isfinite(sum4[0]) && niter4 > 0);
 

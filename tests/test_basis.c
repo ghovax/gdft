@@ -14,7 +14,7 @@ typedef struct {
     const int64_t *term_mono, *term_nr;
     int64_t nshell, nfunction, nmonomial;
     float exp_cut;
-} BasisRec;
+} bas_rec_t;
 
 int main(void) {
     /* 2 s-shells on 2 atoms: atom 0 at (0,0,0) alpha=1.0, atom 1 at (2,0,0) alpha=0.5 */
@@ -39,7 +39,7 @@ int main(void) {
     const int64_t term_mono[4] = {0, 1, 2, 3};
     const int64_t term_nr[4] = {0, 1, 1, 1};
 
-    BasisRec rec = {
+    bas_rec_t rec = {
         ctrs, atoms, momenta, prim0, nprim, c0, nctr,
         exps, coeffs, min_exp, fn0, nfn, nmono, mpow,
         row_offs, term0, term_c, term_mono, term_nr,

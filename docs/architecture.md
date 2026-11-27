@@ -1,6 +1,6 @@
 # `gdft` Architecture, Numerics, and Performance
 
-`gdft` compiles into a single shared C11 library (`libgdft`) with one public header (`include/gdft.h`) and zero external runtime dependencies beyond `libm`, OpenMP, and a caller-supplied `Blas` table (`include/gdft/gdft_blas.h`).
+`gdft` compiles into a single shared C11 library (`libgdft`) with one public header (`include/gdft.h`) and zero external runtime dependencies beyond `libm`, OpenMP, and a caller-supplied `gdft_blas` table (`include/gdft/gdft_blas.h`).
 
 ## Module Map (`src/`)
 

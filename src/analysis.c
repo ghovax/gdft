@@ -21,7 +21,7 @@ static void trans_f32(int64_t rows, int64_t cols, const float *src, float *dst) 
 /* 1. Stability & Second-Order SCF */
 
 /* Compute exp(K) for an (n, n) real skew-symmetric matrix K using scaling and squaring with [6/6] Pade. */
-int gdft_skew_exp(const Blas *blas, int64_t n, const float *k_mat, float *out) {
+int gdft_skew_exp(const gdft_blas *blas, int64_t n, const float *k_mat, float *out) {
     if (n <= 0) return 0;
     if (n == 1) {
         out[0] = 1.0F;
@@ -111,7 +111,7 @@ int gdft_skew_exp(const Blas *blas, int64_t n, const float *k_mat, float *out) {
 }
 
 /* One Davidson Ritz-projection and preconditioned orthogonalized-correction step for stability analysis. */
-int gdft_dav_step(const Blas *blas, int64_t k, int64_t dim, const float *basis, const float *prods,
+int gdft_dav_step(const gdft_blas *blas, int64_t k, int64_t dim, const float *basis, const float *prods,
                                 const float *diag, float precond_flr, float tol, float *out_curv,
                                 float *out_lowest, float *out_cand, float *out_corr_norm, int *out_conv) {
     *out_conv = 0;
@@ -214,7 +214,7 @@ int gdft_cg_step(int64_t dim, const float *dir_in, const float *prod, const floa
 }
 
 /* Diagonalize (m, m) symmetric projection block^T @ fock @ block and return rotated (n, m) orbitals. */
-int gdft_sub_diag(const Blas *blas, int64_t n, int64_t m, const float *blk, const float *fock,
+int gdft_sub_diag(const gdft_blas *blas, int64_t n, int64_t m, const float *blk, const float *fock,
                                 float *out_blk, float *out_evals) {
     if (n <= 0 || m <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -286,7 +286,7 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const float 
     gdft_arena_free(mark);
 }
 
-int gdft_lowdin_q(const Blas *blas, int64_t natom, int64_t nao, const int64_t *ao_atm,
+int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64_t *ao_atm,
                                  const float *zeff, const float *dens, const float *ovlp,
                                  float *q_out) {
     if (nao <= 0) return 0;
@@ -334,7 +334,7 @@ int gdft_lowdin_q(const Blas *blas, int64_t natom, int64_t nao, const int64_t *a
     return 0;
 }
 
-void gdft_stock_q(const Blas *blas, int64_t natom, int64_t ngrid, int64_t nidx, int64_t nao,
+void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t nidx, int64_t nao,
                                        const int64_t *idx, const float *vals, const float *grid_points,
                                        const float *grid_wts, const float *dens, const float *xyz,
                                        const float *zeff, const float *decays, float wt_flr,
@@ -403,7 +403,7 @@ void gdft_stock_q(const Blas *blas, int64_t natom, int64_t ngrid, int64_t nidx, 
     gdft_arena_free(mark);
 }
 
-int gdft_chelpg(const Blas *blas, int64_t natom, int64_t npts, const float *inv_dist,
+int gdft_chelpg(const gdft_blas *blas, int64_t natom, int64_t npts, const float *inv_dist,
                                const float *tgt_pot, float tot_chg, float *q_out) {
     const int64_t m = natom + 1;
     const gdft_mark mark = gdft_arena_mark();
@@ -440,7 +440,7 @@ int gdft_chelpg(const Blas *blas, int64_t natom, int64_t npts, const float *inv_
 
 /* 3. Spectroscopy: Vibrations, Thermochemistry, Polarizability, Magnetic */
 
-int gdft_rigid_modes(const Blas *blas, int64_t natom, const float *masses, const float *xyz,
+int gdft_rigid_modes(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz,
                                 float rank_tol, float *out_basis, int64_t *out_rank) {
     const int64_t ncoord = 3 * natom;
     const gdft_mark mark = gdft_arena_mark();
@@ -504,7 +504,7 @@ int gdft_rigid_modes(const Blas *blas, int64_t natom, const float *masses, const
     return 0;
 }
 
-int gdft_harmonic(const Blas *blas, int64_t natom, const float *masses, const float *hess,
+int gdft_harmonic(const gdft_blas *blas, int64_t natom, const float *masses, const float *hess,
                                     const float *rigid, int64_t rigid_rank, const float *dip_derivs,
                                     float wnum_fac, float wnum_e_val, float ir_fac,
                                     float *out_wnums, float *out_modes, float *out_zpe, float *out_ir) {
@@ -632,7 +632,7 @@ int gdft_harmonic(const Blas *blas, int64_t natom, const float *masses, const fl
     return 0;
 }
 
-int gdft_rot_terms(const Blas *blas, int64_t natom, const float *masses, const float *xyz,
+int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz,
                                    double temperature, int64_t symmetry_num, double lin_tol, double *out_e,
                                    double *out_ent) {
     if (natom <= 1) {
@@ -739,7 +739,7 @@ void gdft_vib_terms(int64_t nmodes, const float *wnums, double temperature,
 }
 
 /* Compute (3, nocc * nvirt) occupied-virtual projections for 3 Cartesian components of a (3, nao, nao) operator. */
-void gdft_ana_mov3(const Blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, const float *occ,
+void gdft_ana_mov3(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, const float *occ,
                                const float *virt, const float *op_ao, float *out_ov) {
     if (nao <= 0 || nocc <= 0 || nvirt <= 0) return;
     const gdft_mark mark = gdft_arena_mark();
@@ -756,7 +756,7 @@ void gdft_ana_mov3(const Blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, c
 }
 
 /* Symmetrize a 3x3 tensor and return isotropic average and anisotropy (polarizability or shielding). */
-int gdft_tensor_inv(const Blas *blas, float *tensor, float *out_iso, float *out_aniso,
+int gdft_tensor_inv(const gdft_blas *blas, float *tensor, float *out_iso, float *out_aniso,
                                     int is_shielding) {
     double sym[9];
     double evals[3];
@@ -811,7 +811,7 @@ void gdft_bpcg_step(int64_t dim, const float *precond, const float *mat_dir, flo
 }
 
 /* Accumulate GIAO magnetic perturbed density from one spin channel. */
-void gdft_nmr_dm(const Blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, float fac,
+void gdft_nmr_dm(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, float fac,
                                     const float *occ, const float *virt, const float *ovlp_mag, const float *amp,
                                     float *out_dens_mag) {
     if (nao <= 0 || nocc <= 0 || nvirt <= 0) return;

@@ -5,7 +5,7 @@
 typedef struct {
     uint64_t code;
     int64_t idx;
-} MortonItem;
+} morton_t;
 
 static uint64_t split_by_3(uint32_t a) {
     uint64_t x = a & 0x1fffffULL;
@@ -18,7 +18,7 @@ static uint64_t split_by_3(uint32_t a) {
 }
 
 static int cmp_morton(const void *a, const void *b) {
-    uint64_t ca = ((const MortonItem *)a)->code, cb = ((const MortonItem *)b)->code;
+    uint64_t ca = ((const morton_t *)a)->code, cb = ((const morton_t *)b)->code;
     return (ca > cb) - (ca < cb);
 }
 
@@ -118,7 +118,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
     }
     free(becke_w); free(raw_own);
 
-    MortonItem *items = malloc((size_t)nkeep * sizeof(MortonItem));
+    morton_t *items = malloc((size_t)nkeep * sizeof(morton_t));
     float scale[3];
     for (int k = 0; k < 3; k++) {
         float span = pmax[k] - pmin[k];
@@ -131,7 +131,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
         items[i].code = (split_by_3(ix) << 2) | (split_by_3(iy) << 1) | split_by_3(iz);
         items[i].idx = i;
     }
-    qsort(items, (size_t)nkeep, sizeof(MortonItem), cmp_morton);
+    qsort(items, (size_t)nkeep, sizeof(morton_t), cmp_morton);
 
     g->npoints = nkeep;
     g->points = malloc((size_t)(3 * nkeep) * sizeof(float));

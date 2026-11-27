@@ -4,7 +4,7 @@
 #include <string.h>
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     /* 1. Switching functions (SWIG & ISWIG) + finite-difference gradient check */
     const float ctrs[6] = {0.0f, 0.0f, 0.0f, 2.5f, 0.0f, 0.0f};
     const float inner_rad[2] = {1.5f, 1.5f};

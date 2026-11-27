@@ -32,7 +32,7 @@ static inline int thr_idx(void) {
 
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
 #define EXCHANGE(T, SUFFIX, GEMM, SYRK)                                                                                \
-    int gdft_df_ex_##SUFFIX(const Blas *blas, int64_t naux, int64_t n, int64_t o, const T *facs,          \
+    int gdft_df_ex_##SUFFIX(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const T *facs,          \
                                       const T *c, int64_t chunk, int nthreads, double *ex) {                     \
         const int saved = blas->get_threads ? blas->get_threads() : 0;                                                 \
         if (blas->set_threads) blas->set_threads(1);                                                                   \
@@ -74,7 +74,7 @@ EXCHANGE(float, f, blas->sgemm, blas->ssyrk)
 enum { ROWS = 128, COLUMNS = 384 };
 
 /* r (n, n) upper triangular, x (n, m) overwritten. */
-int gdft_tri_tmul(const Blas *blas, int64_t n, int64_t m, const double *r, int nthreads,
+int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, int nthreads,
                                        double *x) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
@@ -104,7 +104,7 @@ int gdft_tri_tmul(const Blas *blas, int64_t n, int64_t m, const double *r, int n
 
 
 
-static int solve_pulay(const Blas *blas, int64_t cnt, double *ovlp, double *coeff) {
+static int solve_pulay(const gdft_blas *blas, int64_t cnt, double *ovlp, double *coeff) {
     const int64_t n = cnt + 1;
     const gdft_mark mark = gdft_arena_mark();
     double *system = gdft_take_zeros((size_t)(n * n) * sizeof(double));
@@ -141,7 +141,7 @@ static int solve_pulay(const Blas *blas, int64_t cnt, double *ovlp, double *coef
     return 0;
 }
 
-int gdft_scf_diis_f(const Blas *blas, int64_t cnt, int64_t vec_len, int64_t err_len,
+int gdft_scf_diis_f(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t err_len,
                                 const float *const *vecs, const float *const *errors, float *out) {
     const gdft_mark mark = gdft_arena_mark();
     double *ovlp = gdft_take((size_t)(cnt * cnt) * sizeof(double));
@@ -170,7 +170,7 @@ int gdft_scf_diis_f(const Blas *blas, int64_t cnt, int64_t vec_len, int64_t err_
     return 0;
 }
 
-int gdft_scf_diis_d(const Blas *blas, int64_t cnt, int64_t vec_len, int64_t err_len,
+int gdft_scf_diis_d(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t err_len,
                                 const double *const *vecs, const double *const *errors, double *out) {
     const gdft_mark mark = gdft_arena_mark();
     double *ovlp = gdft_take((size_t)(cnt * cnt) * sizeof(double));
@@ -198,7 +198,7 @@ int gdft_scf_diis_d(const Blas *blas, int64_t cnt, int64_t vec_len, int64_t err_
 }
 
 
-int64_t gdft_scf_orth_f(const Blas *blas, int64_t n, const float *ovlp, float tol, float *out) {
+int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const float *ovlp, float tol, float *out) {
     const gdft_mark mark = gdft_arena_mark();
     double *a = gdft_take((size_t)(n * n) * sizeof(double));
     double *w = gdft_take((size_t)n * sizeof(double));
@@ -224,7 +224,7 @@ int64_t gdft_scf_orth_f(const Blas *blas, int64_t n, const float *ovlp, float to
     return m;
 }
 
-int64_t gdft_scf_orth_d(const Blas *blas, int64_t n, const double *ovlp, double tol, double *out) {
+int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, double tol, double *out) {
     const gdft_mark mark = gdft_arena_mark();
     double *a = gdft_take((size_t)(n * n) * sizeof(double));
     double *w = gdft_take((size_t)n * sizeof(double));
@@ -249,7 +249,7 @@ int64_t gdft_scf_orth_d(const Blas *blas, int64_t n, const double *ovlp, double 
     return m;
 }
 
-int gdft_scf_diag_f(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const float *fock,
+int gdft_scf_diag_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const float *fock,
                            const float *x, float *coeff, float *evals) {
     const gdft_mark mark = gdft_arena_mark();
     float *tmp = gdft_take((size_t)(n * m) * sizeof(float));
@@ -277,7 +277,7 @@ int gdft_scf_diag_f(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const
     return 0;
 }
 
-void gdft_scf_dens_f(const Blas *blas, int64_t n, int64_t m, int64_t occ_cnt, const float *c,
+void gdft_scf_dens_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cnt, const float *c,
                         const int64_t *occ_idx, const float *occ_wts, float *fac, float *dens) {
     if (occ_cnt <= 0) {
         memset(dens, 0, (size_t)(n * n) * sizeof(float));
@@ -299,7 +299,7 @@ void gdft_scf_dens_f(const Blas *blas, int64_t n, int64_t m, int64_t occ_cnt, co
     }
 }
 
-void gdft_scf_grad_f(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const float *fock,
+void gdft_scf_grad_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const float *fock,
                                  const float *dm, const float *ovlp, const float *x, float *error) {
     const gdft_mark mark = gdft_arena_mark();
     float *sx = gdft_take((size_t)(n * m) * sizeof(float));
@@ -325,7 +325,7 @@ void gdft_scf_grad_f(const Blas *blas, int64_t nspin, int64_t n, int64_t m, cons
     gdft_arena_free(mark);
 }
 
-void gdft_scf_lsh_f(const Blas *blas, int64_t nch, int64_t n, const float *fock, const float *dm,
+void gdft_scf_lsh_f(const gdft_blas *blas, int64_t nch, int64_t n, const float *fock, const float *dm,
                             const float *ovlp, float sh, float occ, float *out) {
     const gdft_mark mark = gdft_arena_mark();
     float *tmp = gdft_take((size_t)(n * n) * sizeof(float));
@@ -342,7 +342,7 @@ void gdft_scf_lsh_f(const Blas *blas, int64_t nch, int64_t n, const float *fock,
     gdft_arena_free(mark);
 }
 
-int gdft_scf_oocc_f(const Blas *blas, int64_t n, int64_t m, int64_t occ, const float *c,
+int gdft_scf_oocc_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ, const float *c,
                                   const float *ovlp, float *out) {
     if (occ <= 0) {
         memcpy(out, c, (size_t)(n * m) * sizeof(float));
@@ -384,7 +384,7 @@ int gdft_scf_oocc_f(const Blas *blas, int64_t n, int64_t m, int64_t occ, const f
     return 0;
 }
 
-void gdft_scf_roks_f(const Blas *blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop,
+void gdft_scf_roks_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop,
                           const float *fock_a, const float *fock_b, const float *orbs, const float *ovlp,
                           const float *x, float *effective_atomic, float *error) {
     const gdft_mark mark = gdft_arena_mark();
@@ -478,7 +478,7 @@ void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const float *a, float *out) {
 }
 
 
-void gdft_cosx_vecs(const Blas *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts,
+void gdft_cosx_vecs(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts,
                          const float *dm, const int64_t *idx, const float *vals, const float *df,
                          float *vecs) {
     const gdft_mark mark = gdft_arena_mark();
@@ -500,7 +500,7 @@ void gdft_cosx_vecs(const Blas *blas, int64_t nspin, int64_t n, int64_t act, int
     gdft_arena_free(mark);
 }
 
-void gdft_cosx_acc(const Blas *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts,
+void gdft_cosx_acc(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts,
                             const int64_t *idx, const float *vals, const float *df_basis,
                             const float *wts, const float *ctr, float *out) {
     const gdft_mark mark = gdft_arena_mark();
@@ -584,7 +584,7 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs,
     return kept;
 }
 
-int gdft_scf_diag_d(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
+int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
                            const double *x, double *coeff, double *evals) {
     const gdft_mark mark = gdft_arena_mark();
     double *tmp = gdft_take((size_t)(n * m) * sizeof(double));
@@ -612,7 +612,7 @@ int gdft_scf_diag_d(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const
     return 0;
 }
 
-void gdft_scf_grad_d(const Blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
+void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
                                  const double *dm, const double *ovlp, const double *x, double *error) {
     const gdft_mark mark = gdft_arena_mark();
     double *sx = gdft_take((size_t)(n * m) * sizeof(double));
@@ -638,7 +638,7 @@ void gdft_scf_grad_d(const Blas *blas, int64_t nspin, int64_t n, int64_t m, cons
     gdft_arena_free(mark);
 }
 
-void gdft_scf_dens_d(const Blas *blas, int64_t n, int64_t m, int64_t occ_cnt, const double *c,
+void gdft_scf_dens_d(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cnt, const double *c,
                         const int64_t *occ_idx, const double *occ_wts, double *fac, double *dens) {
     if (occ_cnt <= 0) {
         memset(dens, 0, (size_t)(n * n) * sizeof(double));

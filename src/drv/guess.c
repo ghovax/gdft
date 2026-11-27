@@ -1,7 +1,7 @@
 #include "priv.h"
 
 /* Superposition of Atomic Densities (SAD) initial guess via 1-atom RHF per unique element. */
-void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const Blas *bl, double *D_d) {
+void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl, double *D_d) {
     int64_t n = m->nao;
     memset(D_d, 0, (size_t)(n * n) * sizeof(double));
     int done_z[128] = {0};

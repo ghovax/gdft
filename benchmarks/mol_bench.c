@@ -57,16 +57,8 @@ static double now_sec(void) {
     return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
 
-typedef struct {
-    int64_t cnt;
-    const int64_t *kind;
-    const float *wt;
-    void *const *handle;
-    void *const *fn;
-} XcFuncs;
-
-typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT } Workload;
-typedef enum { FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0 } FuncId;
+typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT } work_t;
+typedef enum { FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0 } func_id_t;
 
 typedef struct {
     const char *name;
@@ -75,13 +67,13 @@ typedef struct {
     int charge;
     int mult;
     const char *basis; /* "sto3g", "def2svp", "631gss" */
-    FuncId func;
-    Workload work;
+    func_id_t func;
+    work_t work;
     int quick;
     double ref_energy;
     double ref_grad_max;
     double ref_ex_ev;
-} BenchCase;
+} bench_case_t;
 
 static const char *XYZ_WATER =
     "3\nwater\n"
@@ -137,7 +129,7 @@ static const char *XYZ_BENZENE =
     "C  0.69750000 -1.20810544 0.0\n"
     "H  1.24000000 -2.14774300 0.0\n";
 
-static const BenchCase CASES[] = {
+static const bench_case_t CASES[] = {
     {"water_sp_hf",          "water",      NULL, 0, 1, "def2svp", FUNC_HF,    WK_SP,     1, -75.960983276, 0.0, 0.0},
     {"water_sp_svwn",        "water",      NULL, 0, 1, "def2svp", FUNC_SVWN,  WK_SP,     1, -75.795181274, 0.0, 0.0},
     {"water_sp_pbe",         "water",      NULL, 0, 1, "def2svp", FUNC_PBE,   WK_SP,     1, -76.271980286, 0.0, 0.0},
@@ -204,9 +196,9 @@ typedef struct {
     void *handles[2];
     void *fns[2];
     gdft_func func;
-} FuncSetup;
+} func_setup_t;
 
-static void init_func(FuncId fid, FuncSetup *fs) {
+static void init_func(func_id_t fid, func_setup_t *fs) {
     memset(fs, 0, sizeof(*fs));
     if (fid == FUNC_HF) { fs->func.hyb_x = 1.0; return; }
     fs->func.is_dft = 1;
@@ -240,7 +232,7 @@ static void init_func(FuncId fid, FuncSetup *fs) {
     fs->func.xc = (gdft_xcfun){fs->cnt, fs->kinds, fs->wts, fs->handles, fs->fns};
 }
 
-static void free_func(FuncSetup *fs) {
+static void free_func(func_setup_t *fs) {
     for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->funcs[i]);
 }
 
@@ -259,11 +251,11 @@ typedef struct {
     int n_ex;
     double elapsed_ms;
     int iters;
-} CaseResult;
+} case_res_t;
 
 static const char *const STAGE_NAMES[GDFT_ST_COUNT] = {"grid", "setup", "jk", "xc", "linalg", "grad1e", "grad2e", "gradxc", "td"};
 
-typedef void CintOptFn(CINTOpt **, int *, int, int *, int, double *);
+typedef void cint_opt_fn(CINTOpt **, int *, int, int *, int, double *);
 
 static gdft_cint cint_table(void) {
     return (gdft_cint){
@@ -272,15 +264,15 @@ static gdft_cint cint_table(void) {
         .iprinv = (int64_t)int1e_iprinv_sph, .eri = (int64_t)int2e_sph, .iperi = (int64_t)int2e_ip1_sph,
         .eri2c = (int64_t)int2c2e_sph, .eri3c = (int64_t)int3c2e_sph, .iperi2c = (int64_t)int2c2e_ip1_sph,
         .iperi3c = (int64_t)int3c2e_ip1_sph,
-        .opt_eri = (gdft_optfn)(CintOptFn *)int2e_optimizer, .opt_iperi = (gdft_optfn)(CintOptFn *)int2e_ip1_optimizer,
-        .opt_eri3c = (gdft_optfn)(CintOptFn *)int3c2e_optimizer,
-        .opt_iperi3c = (gdft_optfn)(CintOptFn *)int3c2e_ip1_optimizer,
+        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer, .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
+        .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,
+        .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
         .opt_del = (void (*)(void **))CINTdel_optimizer,
     };
 }
 
 /* parses an xyz block into nuclear charges and bohr coordinates; caller frees both */
-static int parse_xyz(const BenchCase *c, int *natm, int **z, double **xyz) {
+static int parse_xyz(const bench_case_t *c, int *natm, int **z, double **xyz) {
     char fbuf[8192];
     const char *p = c->xyz_inline ? c->xyz_inline : mol_xyz_text(c->mol_name, fbuf, sizeof(fbuf));
     if (!p || sscanf(p, "%d", natm) != 1 || *natm <= 0) return -1;
@@ -308,15 +300,15 @@ static void print_trace(void *ctx, int step, double energy, double fmax, double 
             iters);
 }
 
-static int run_job(const BenchCase *c, int nthreads, CaseResult *out) {
+static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     memset(out, 0, sizeof(*out));
     const double t0 = now_sec();
     int natm = 0, *z = NULL;
     double *xyz = NULL;
     if (parse_xyz(c, &natm, &z, &xyz)) return free(z), free(xyz), -1;
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     gdft_cint ci = cint_table();
-    FuncSetup fs;
+    func_setup_t fs;
     init_func(c->func, &fs);
     const gdft_job job = {
         .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
@@ -352,7 +344,7 @@ static int run_job(const BenchCase *c, int nthreads, CaseResult *out) {
 typedef struct {
     int natm, steps, converged;
     double coords_ang[3 * BENCH_MAX_ATOMS];
-} G16Opt;
+} g16_opt_t;
 
 /* Largest difference between the interatomic distances of two structures, independent of orientation. */
 static double dist_gap(int natm, const double *a, const double *b) {
@@ -370,14 +362,14 @@ static double dist_gap(int natm, const double *a, const double *b) {
     return worst;
 }
 
-static void print_opt(const CaseResult *r, const G16Opt *g) {
+static void print_opt(const case_res_t *r, const g16_opt_t *g) {
     printf(" steps=%d conv=%d", r->steps, r->converged);
     if (g->natm == r->natm)
         printf(" g16_steps=%d g16_conv=%d max_dr=%.4fA", g->steps, g->converged,
                dist_gap(r->natm, r->coords_ang, g->coords_ang));
 }
 
-static const char *g16_method(FuncId f) {
+static const char *g16_method(func_id_t f) {
     switch (f) {
         case FUNC_HF: return "HF";
         case FUNC_SVWN: return "SVWN5";
@@ -394,7 +386,7 @@ static const char *g16_basis(const char *b) {
     return "STO-3G";
 }
 
-static int run_g16_case(const BenchCase *c, int nthreads, double *g16_e, double *g16_ms, G16Opt *opt) {
+static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, double *g16_ms, g16_opt_t *opt) {
     *g16_e = 0.0; *g16_ms = 0.0;
     if (access("/opt/g16/g16", X_OK) != 0) return -1;
     char fbuf[8192];
@@ -519,14 +511,14 @@ int main(int argc, char **argv) {
             printf(feats ? "\n" : " none\n");
         }
         for (int k = 0; k < nsel; k++) {
-            const BenchCase *c = &CASES[sel[k]];
-            CaseResult r;
+            const bench_case_t *c = &CASES[sel[k]];
+            case_res_t r;
             if (run_job(c, nthreads, &r) != 0) {
                 printf("%-22s | FAILED\n", c->name);
                 continue;
             }
             double ref_e = c->ref_energy, g_ms = 0.0;
-            G16Opt go = {0};
+            g16_opt_t go = {0};
             if (use_g16) {
                 double ge = 0.0;
                 if (run_g16_case(c, nthreads, &ge, &g_ms, &go) == 0) ref_e = ge;

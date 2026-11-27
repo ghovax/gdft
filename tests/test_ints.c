@@ -5,7 +5,7 @@
 #include <string.h>
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     /* Unpack symmetric packed -> full */
     const double packed[3] = {1.0, 2.0, 3.0};
     double unp[4] = {0};

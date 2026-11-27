@@ -7,7 +7,7 @@
  * layout, and the center matrix, gradient, and Hessian contractions. */
 
 /* c (m, n) = op(a) op(b), row-major, alpha = 1 and beta = 0. */
-static inline void gdft_ecp_gemm(const Blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+static inline void gdft_ecp_gemm(const gdft_blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
                                  const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
                                  int64_t ldc) {
     blas->dgemm(ROW_MAJOR, trans_a ? TRANS : NO_TRANS, trans_b ? TRANS : NO_TRANS, m, n, k, 1.0, a, lda, b, ldb,
@@ -45,7 +45,7 @@ void gdft_ecp_scatter(const double *values, const int64_t *indices, int64_t orde
                       int64_t points, double *output, int64_t nthreads);
 
 /* matrix (n, n) += the quadrature ECP matrix of one center. */
-void gdft_ecp_cmat(const Blas *blas, const double *values, const double *ang_wt,
+void gdft_ecp_cmat(const gdft_blas *blas, const double *values, const double *ang_wt,
                             const double *loc_str, const int8_t *active, const double *rad_wt,
                             const double *str, const double *ylm, const int64_t *harm_off,
                             int64_t harm_ld, int64_t nsh, int64_t nang,
@@ -55,14 +55,14 @@ void gdft_ecp_cmat(const Blas *blas, const double *values, const double *ang_wt,
 void gdft_ecp_sym(double *matrix, int64_t n, int64_t nthreads);
 
 /* rows (n, 3) -= the bra derivative rows of one center; density (n, n) and weighted harmonics as above. */
-void gdft_ecp_cgrad(const Blas *blas, const double *values, const double *ang_wt,
+void gdft_ecp_cgrad(const gdft_blas *blas, const double *values, const double *ang_wt,
                               const double *loc_str, const int8_t *active, const double *rad_wt,
                               const double *str, const double *ylm, const int64_t *harm_off,
                               int64_t harm_ld, const double *density, int64_t nsh,
                               int64_t nang, int64_t nch, int64_t n, double *rows, int64_t nthreads);
 
 /* first_bra (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center, with second derivatives. */
-void gdft_ecp_chess(const Blas *blas, const double *values, const double *ang_wt,
+void gdft_ecp_chess(const gdft_blas *blas, const double *values, const double *ang_wt,
                              const double *loc_str, const int8_t *active, const double *rad_wt,
                              const double *str, const double *ylm, const int64_t *harm_off,
                              int64_t harm_ld, const double *density, int64_t nsh,
@@ -74,14 +74,14 @@ void gdft_ecp_agrad(const double *rows, const int64_t *ao_atm, int64_t n, int64_
                             int64_t center_atom, double *grad, int64_t nthreads);
 
 /* hessian (atoms, atoms, 3, 3) and derivatives (atoms, 3, n, n) += one center's explicit Hessian and AO derivatives. */
-void gdft_ecp_hprep(const Blas *blas, const double *first_bra, const double *bra_ket, const double *bra_bra,
+void gdft_ecp_hprep(const gdft_blas *blas, const double *first_bra, const double *bra_ket, const double *bra_bra,
                              const double *density, const int64_t *ao_atm, int64_t n, int64_t natom,
                              int64_t center_atom, double *hessian, double *derivatives, int64_t nthreads);
 
 /* Quadrature ECP gradient of one center: bra derivative rows and their atom compression. */
 
 /* rows (n, 3) -= 2 sum_g d[axis][i][g] * (density D / d orbitals)[g][i] for the local and projected terms. */
-void gdft_ecp_cgrad(const Blas *blas, const double *vals, const double *ang_wt,
+void gdft_ecp_cgrad(const gdft_blas *blas, const double *vals, const double *ang_wt,
                               const double *loc_str, const int8_t *act, const double *rad_wt,
                               const double *str, const double *ylm, const int64_t *harm_off,
                               int64_t harm_ld, const double *dens, int64_t nsh,
@@ -207,7 +207,7 @@ enum { DERIV1 = 4, DERIV2 = 10 };
 static const int64_t SECOND_PAIRS[3][3] = {{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};
 
 /* first_bra (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center; values holds 10 derivative components. */
-void gdft_ecp_chess(const Blas *blas, const double *vals, const double *ang_wt,
+void gdft_ecp_chess(const gdft_blas *blas, const double *vals, const double *ang_wt,
                              const double *loc_str, const int8_t *act, const double *rad_wt,
                              const double *str, const double *ylm, const int64_t *harm_off,
                              int64_t harm_ld, const double *dens, int64_t nsh,
@@ -294,7 +294,7 @@ void gdft_ecp_chess(const Blas *blas, const double *vals, const double *ang_wt,
 }
 
 /* hessian (atoms, atoms, 3, 3) and derivatives (atoms, 3, n, n) += one center's contribution. */
-void gdft_ecp_hprep(const Blas *blas, const double *first_bra, const double *bra_ket, const double *bra_bra,
+void gdft_ecp_hprep(const gdft_blas *blas, const double *first_bra, const double *bra_ket, const double *bra_bra,
                              const double *dens, const int64_t *ao_atm, int64_t n, int64_t natom,
                              int64_t ctr_atom, double *hess, double *derivs, int64_t nthreads) {
     (void)blas;
@@ -365,7 +365,7 @@ void gdft_ecp_hprep(const Blas *blas, const double *first_bra, const double *bra
 /* Quadrature ECP matrix of one center. */
 
 /* matrix (n, n) += sum over active radial shells of the local potential and the projected channels. */
-void gdft_ecp_cmat(const Blas *blas, const double *vals, const double *ang_wt,
+void gdft_ecp_cmat(const gdft_blas *blas, const double *vals, const double *ang_wt,
                             const double *loc_str, const int8_t *act, const double *rad_wt,
                             const double *str, const double *ylm, const int64_t *harm_off,
                             int64_t harm_ld, int64_t nsh, int64_t nang,

@@ -24,7 +24,7 @@ static inline void vec_cross3(const float *a, const float *b, float *out) {
     out[2] = a[0] * b[1] - a[1] * b[0];
 }
 
-int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const Blas *blas,
+int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const gdft_blas *blas,
                            float *ctr_out, float *evals_out, float *axes_out) {
     if (natom <= 0 || !xyz || !blas || !ctr_out || !evals_out || !axes_out) return -1;
     double cx = 0.0, cy = 0.0, cz = 0.0, total_mass = 0.0;
@@ -86,7 +86,7 @@ static void add_uniq_axis(const float *vec, float len, float degenerate_len, int
     (*naxes)++;
 }
 
-int gdft_chem_caxes(int64_t natom, const float *xyz, const Blas *blas, float degenerate_len,
+int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, float degenerate_len,
                              int64_t max_axes, float *axes_out, int64_t *naxes_out) {
     if (natom <= 0 || !xyz || !axes_out || !naxes_out) return -1;
     const gdft_mark mark = gdft_arena_mark();
@@ -710,10 +710,10 @@ typedef struct {
     float scl, rad_scl, alpha;
     float *parts; /* (nthreads, stride): energy sum, (3, n) gradient, (n,) dE/dCN */
     int64_t stride, next;
-} Job;
+} job_t;
 
 /* All triples (i, j, k > j). */
-static void pair_row(const Job *job, int64_t i, int64_t j, float *e, float *restrict grad,
+static void pair_row(const job_t *job, int64_t i, int64_t j, float *e, float *restrict grad,
                      float *restrict dcn) {
     const int64_t n = job->n;
     const float *x = job->x, *ri = job->dists + i * n, *rj = job->dists + j * n;
@@ -772,7 +772,7 @@ static void pair_row(const Job *job, int64_t i, int64_t j, float *e, float *rest
 }
 
 static void worker(void *context, int thr) {
-    Job *job = context;
+    job_t *job = context;
     const int64_t n = job->n;
     float *e = job->parts + (size_t)thr * job->stride;
     FOR_EACH(i, job->next, n - 2) {
@@ -791,7 +791,7 @@ int gdft_3body(int64_t n, const float *x, const float *distances, const float *c
         for (int a = 0; a < 3; a++) shr[a * n + i] = x[3 * i + a];
         for (int64_t k = 0; k < n; k++) slope_t[i * n + k] = slope[k * n + i];
     }
-    Job job = {n,    shr, slope_t, distances,    c6,    slope, radii, scale, radius_scale,
+    job_t job = {n,    shr, slope_t, distances,    c6,    slope, radii, scale, radius_scale,
                alpha, scr_zeroed(1, nthreads * stride), stride, 0};
     parallel_run(nthreads, worker, &job);
     *e = 0.0f;

@@ -7,7 +7,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const gdft_func fs = *job->func;
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
-    Blas bl = *job->bl;
+    gdft_blas bl = *job->bl;
     gdft_grid grid = {0};
     if (gp) grid = *gp;
     int status = 0;

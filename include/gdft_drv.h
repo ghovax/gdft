@@ -74,7 +74,7 @@ typedef struct {
 } gdft_func;
 
 typedef struct {
-    const Blas *bl;
+    const gdft_blas *bl;
     const gdft_cint *ci;
     const gdft_func *func;
     int natm;

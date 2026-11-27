@@ -14,7 +14,7 @@ extern "C" {
  * @brief Compute the matrix exponential @f$ \exp(K) @f$ of a real matrix via scaling and squaring.
  *
  * Uses a degree-13 Padé approximant @f$ R_{13}(B) = (V - U)^{-1}(V + U) @f$ on @f$ B = 2^{-s} K @f$ with @f$ \|B\|_1 \le 0.25 @f$, followed by @f$ s @f$ repeated squarings.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`, `sgesv`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`, `sgesv`).
  * @param[in] n Matrix dimension.
  * @param[in] k_mat Input square matrix @f$ K @f$ (typically skew-symmetric orbital rotation generator), shape `(n, n)` row-major.
  * @param[out] out Output matrix exponential @f$ \exp(K) @f$, shape `(n, n)` row-major.
@@ -25,7 +25,7 @@ int gdft_skew_exp(const void * blas, int64_t n, const float * k_mat, float * out
  * @brief Perform one subspace projection and preconditioned Davidson update step.
  *
  * Projects the operator onto the current Krylov basis @f$ H_{\text{sub}} = B A B^\top @f$, diagonalizes @f$ H_{\text{sub}} @f$ for the lowest Ritz value/vector, computes the residual @f$ r = (A - \lambda_0 I) x_0 @f$, and applies the diagonal Jacobi-Davidson preconditioner @f$ \delta_i = -r_i / \max(|d_i - \lambda_0|, \text{precond\_flr}) @f$ orthogonalized against @p basis.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] k Current subspace dimension.
  * @param[in] dim Full vector dimension.
  * @param[in] basis Orthonormal subspace basis vectors as rows, shape `(k, dim)` row-major.
@@ -62,7 +62,7 @@ int gdft_cg_step(int64_t dim, const float * dir_in, const float * prod, const fl
  * @brief Diagonalize the Fock matrix within an orbital subspace.
  *
  * Forms @f$ F_{\text{sub}} = C_{\text{blk}}^\top F C_{\text{blk}} @f$, symmetrizes and diagonalizes it via `gdft_eigh`, and rotates the subspace orbitals @f$ C_{\text{out}} = C_{\text{blk}} U @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n Number of AO basis functions (rows of `blk`).
  * @param[in] m Subspace dimension (columns of `blk`).
  * @param[in] blk Input orbital subspace block, shape `(n, m)` row-major.
@@ -102,7 +102,7 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t * ao_atm, const float
  * @brief Compute Löwdin symmetric-orthogonalized atomic partial charges.
  *
  * Forms @f$ S^{1/2} @f$ via eigendecomposition of @p ovlp and evaluates @f$ q_A = Z_A - \sum_{\mu \in A} (S^{1/2} D S^{1/2})_{\mu\mu} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] natom Number of atoms.
  * @param[in] nao Number of AO basis functions.
  * @param[in] ao_atm Atom owner index for each AO function, length `nao`.
@@ -117,7 +117,7 @@ int gdft_lowdin_q(const void * blas, int64_t natom, int64_t nao, const int64_t *
  * @brief Compute Stockholder (Hirshfeld-like) atomic partial charges on a quadrature grid.
  *
  * Evaluates electron density @f$ \rho(\mathbf{r}_g) @f$ on the active AO subset, partitions it by exponential promolecular weights @f$ w_A(\mathbf{r}_g) \propto Z_A \exp(-\alpha_A |\mathbf{r}_g - \mathbf{R}_A|) @f$, normalizes total integrated electrons to @p elec_tgt, and returns @f$ q_A = Z_A - N_A @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] natom Number of atoms.
  * @param[in] ngrid Number of quadrature grid points.
  * @param[in] nidx Number of active AO basis functions in this block.
@@ -139,7 +139,7 @@ void gdft_stock_q(const void * blas, int64_t natom, int64_t ngrid, int64_t nidx,
  * @brief Fit CHELPG electrostatic-potential-derived atomic charges with total-charge constraint.
  *
  * Solves the constrained least-squares system @f$ \begin{bmatrix} A^\top A & \mathbf{1} \\ \mathbf{1}^\top & 0 \end{bmatrix} \begin{bmatrix} \mathbf{q} \\ \lambda \end{bmatrix} = \begin{bmatrix} A^\top \mathbf{V} \\ Q_{\text{tot}} \end{bmatrix} @f$ where @f$ A_{p, A} = 1 / |\mathbf{r}_p - \mathbf{R}_A| @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] natom Number of atoms.
  * @param[in] npts Number of ESP grid points.
  * @param[in] inv_dist Matrix of inverse distances @f$ 1/r_{pA} @f$ in bohr@f$^{-1}@f$, shape `(npts, natom)` row-major.
@@ -153,7 +153,7 @@ int gdft_chelpg(const void * blas, int64_t natom, int64_t npts, const float * in
  * @brief Construct an orthonormal basis for the rigid-body translation and rotation modes.
  *
  * Builds mass-weighted translation and rotation vectors around the center of mass, diagonalizes their @f$ 6 \times 6 @f$ Gram matrix, and retains modes with eigenvalue exceeding @p rank_tol.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] natom Number of atoms.
  * @param[in] masses Atomic masses in Daltons, length `natom`.
  * @param[in] xyz Nuclear coordinates in bohr, shape `(natom, 3)` row-major.
@@ -167,7 +167,7 @@ int gdft_rigid_modes(const void * blas, int64_t natom, const float * masses, con
  * @brief Perform harmonic vibrational frequency analysis from the Cartesian Hessian.
  *
  * Mass-weights the Hessian @f$ H_{ij} / \sqrt{m_i m_j} @f$, projects out the rigid-body modes via @f$ P = I - R^\top R @f$, diagonalizes in the @f$ 3N - r @f$ internal space, converts eigenvalues to wavenumbers @f$ \tilde{\nu}_m = \operatorname{sgn}(\lambda_m)\sqrt{|\lambda_m|}\,\text{wnum\_fac} @f$, and optionally computes normal modes and IR intensities.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] natom Number of atoms.
  * @param[in] masses Atomic masses in Daltons, length `natom`.
  * @param[in] hess Cartesian nuclear Hessian in Hartree/bohr@f$^2@f$, shape `(3 * natom, 3 * natom)` row-major.
@@ -188,7 +188,7 @@ int gdft_harmonic(const void * blas, int64_t natom, const float * masses, const 
  * @brief Compute rigid-rotor rotational thermal energy and entropy contributions.
  *
  * Diagonalizes the molecular inertia tensor in SI units, detects linear vs nonlinear geometry using @p lin_tol, and evaluates @f$ E_{\text{rot}} @f$ and @f$ S_{\text{rot}} @f$ in Hartree and Hartree/K.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] natom Number of atoms.
  * @param[in] masses Atomic masses in Daltons, length `natom`.
  * @param[in] xyz Nuclear coordinates in bohr, shape `(natom, 3)` row-major.
@@ -218,7 +218,7 @@ void gdft_vib_terms(int64_t nmodes, const float * wnums, double temperature, dou
  * @brief Transform a 3-component AO operator into the occupied-virtual MO basis.
  *
  * Computes @f$ O^{\text{MO}}_{a} = C_{\text{occ}}^\top O^{\text{AO}}_{a} C_{\text{virt}} @f$ for each Cartesian component @f$ a \in \{0, 1, 2\} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nao Number of AO basis functions.
  * @param[in] nocc Number of occupied MOs.
  * @param[in] nvirt Number of virtual MOs.
@@ -232,7 +232,7 @@ void gdft_ana_mov3(const void * blas, int64_t nao, int64_t nocc, int64_t nvirt, 
  * @brief Compute isotropic average and anisotropy invariants of a 3x3 property tensor.
  *
  * Symmetrizes @p tensor, computes @f$ \sigma_{\text{iso}} = \tfrac{1}{3}\operatorname{Tr}(\sigma_{\text{sym}}) @f$, diagonalizes @f$ \sigma_{\text{sym}} @f$, and computes either shielding anisotropy @f$ \lambda_2 - \tfrac{1}{2}(\lambda_0 + \lambda_1) @f$ (`is_shielding != 0`) or von Mises anisotropy (`is_shielding == 0`).
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in,out] tensor 3x3 tensor (row-major); overwritten with its symmetric part when `is_shielding == 0`.
  * @param[out] out_iso Isotropic scalar invariant @f$ \tfrac{1}{3}\operatorname{Tr}(T) @f$.
  * @param[out] out_aniso Anisotropy invariant.
@@ -258,7 +258,7 @@ void gdft_bpcg_step(int64_t dim, const float * precond, const float * mat_dir, f
  * @brief Accumulate the GIAO magnetic-field first-order density matrix in the AO basis.
  *
  * Evaluates @f$ D^B_a \mathrel{+}= \text{fac} \cdot (C_{\text{occ}} U_a C_{\text{virt}}^\top - C_{\text{virt}} U_a^\top C_{\text{occ}}^\top - \tfrac{1}{2} C_{\text{occ}} S^B_{a,\text{oo}} C_{\text{occ}}^\top) @f$ for each field axis @f$ a \in \{0, 1, 2\} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nao Number of AO basis functions.
  * @param[in] nocc Number of occupied MOs.
  * @param[in] nvirt Number of virtual MOs.
@@ -372,7 +372,7 @@ int gdft_bas_proj(void * plan, const float * points, int64_t npoint, int64_t wid
  * @param[in] natom Number of atoms.
  * @param[in] xyz Nuclear coordinates in bohr, shape `(natom, 3)` row-major.
  * @param[in] masses Optional atomic weights/masses of length `natom`, or `NULL` for unit weights.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[out] ctr_out Center of mass (or geometric centroid if `masses == NULL`), length 3.
  * @param[out] evals_out Principal moments of inertia in ascending order, length 3.
  * @param[out] axes_out Principal axis eigenvectors as rows, shape `(3, 3)` row-major.
@@ -385,7 +385,7 @@ int gdft_chem_iaxes(int64_t natom, const float * xyz, const float * masses, cons
  * Collects normalized radial atom vectors, pairwise cross products, and principal inertia axes, deduplicating antiparallel/collinear directions within @p degenerate_len.
  * @param[in] natom Number of atoms.
  * @param[in] xyz Nuclear coordinates in bohr, shape `(natom, 3)` row-major.
- * @param[in] blas Optional `Blas` dispatch table to include principal inertia axes, or `NULL`.
+ * @param[in] blas Optional `gdft_blas` dispatch table to include principal inertia axes, or `NULL`.
  * @param[in] degenerate_len Minimum vector norm / cross-product tolerance for non-degeneracy.
  * @param[in] max_axes Maximum capacity of `axes_out` (number of 3-vectors).
  * @param[out] axes_out Unique unit candidate axes, shape `(max_axes, 3)` row-major.
@@ -562,7 +562,7 @@ int gdft_3body(int64_t n, const float * x, const float * distances, const float 
  * @brief Orthonormalize candidate Davidson trial vectors against an existing basis.
  *
  * Normalizes @p dirs, projects out @p basis twice (classical Gram-Schmidt reorthogonalization), diagonalizes the residual Gram matrix, and keeps linear-independent vectors with eigenvalue @f$ > \text{tol}^2 @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`, `dsyevd`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`, `dsyevd`).
  * @param[in] m Number of candidate vectors.
  * @param[in] k Number of existing orthonormal basis vectors.
  * @param[in] dim Vector dimension.
@@ -579,7 +579,7 @@ int gdft_dav_orth(const void * blas, int64_t m, int64_t k, int64_t dim, int nthr
  * @brief Solve the Tamm-Dancoff (Hermitian) Davidson subspace problem and form residuals.
  *
  * Projects @f$ H_{\text{sub}} = B (A B^\top) @f$, diagonalizes for the lowest @p blk Ritz pairs @f$ (\omega_k, X_k) @f$, and computes residuals @f$ R_k = A X_k - \omega_k X_k @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`, `dsyevd`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`, `dsyevd`).
  * @param[in] size Current Davidson subspace dimension.
  * @param[in] dim Full excitation vector dimension.
  * @param[in] blk Number of lowest excited states requested.
@@ -616,7 +616,7 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
  * @brief Solve the non-Hermitian Casida TDDFT/RPA Davidson subspace problem.
  *
  * Forms the reduced @f$ (A+B) @f$ and @f$ (A-B) @f$ matrices, Cholesky/eigen-factorizes @f$ (A-B) = L L^\top @f$, diagonalizes @f$ L^\top (A+B) L @f$ for positive excitation energies @f$ \omega_k @f$, and reconstructs @f$ X+Y @f$, @f$ X-Y @f$, and residuals.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] size Current subspace dimension.
  * @param[in] dim Excitation vector dimension.
  * @param[in] blk Number of lowest excited states requested.
@@ -638,7 +638,7 @@ int gdft_dav_rpa(const void * blas, int64_t size, int64_t dim, int64_t blk, int 
  * @brief Contract MO-space density-fitting factors with trial vectors for TDDFT/CPKS exchange.
  *
  * Evaluates @f$ \text{res}_{c, i, v} = \sum_{P, x, y} \text{left}_{P, i, x} \text{op}(\text{trial}_c)_{x, y} \text{right}_{P, y, v} @f$ in auxiliary chunks.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] naux Number of auxiliary fitting modes.
  * @param[in] o Output row dimension (e.g. occupied MOs).
  * @param[in] x First trial dimension.
@@ -662,7 +662,7 @@ int gdft_mo_ex(const void * blas, int64_t naux, int64_t o, int64_t x, int64_t y,
  * @brief Build unrelaxed excited-state density blocks and symmetric/antisymmetric transition densities.
  *
  * From TDA/RPA amplitudes @f$ X @f$ (`exc`) and @f$ Y @f$ (`deexc`), computes @f$ P_{oo} @f$, @f$ P_{vv} @f$, and transforms unrelaxed difference @f$ P_{\Delta} @f$, symmetric @f$ T_{\text{sym}} @f$, and antisymmetric @f$ T_{\text{asym}} @f$ matrices to AO basis.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
@@ -683,7 +683,7 @@ int gdft_exg_chblk(const void * blas, int64_t n, int64_t o, int64_t v, int nthre
  * @brief Assemble the right-hand side of the Z-vector (CPKS) equation for excited-state gradients.
  *
  * Combines Fock-weighted unrelaxed density contractions, Fock-transformed transition potentials, and third-derivative XC terms into the occupied-virtual Z-vector RHS.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
@@ -709,7 +709,7 @@ int gdft_exg_zrhs(const void * blas, int64_t n, int64_t o, int64_t v, int nthrea
  * @brief Transform Z-vector orbital rotation amplitudes @f$ Z_{ia} @f$ into AO relaxed density matrices.
  *
  * Computes @f$ P_Z = C_{\text{occ}} Z C_{\text{virt}}^\top + C_{\text{virt}} Z^\top C_{\text{occ}}^\top @f$ (`resp_ao`) and @f$ P_{\text{tot}} = P_{\text{unrel}} + P_Z @f$ (`diff`).
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
@@ -727,7 +727,7 @@ int gdft_exg_zdm(const void * blas, int64_t n, int64_t o, int64_t v, int nthread
  * @brief Assemble the excited-state energy-weighted difference density matrix @f$ W @f$ in AO basis.
  *
  * Combines `half_occ`, `half_virt`, Z-vector Fock contractions, and @f$ H^+[P_Z] @f$ (`pot_resp`) into the Pulay energy-weighted density matrix @f$ W @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
@@ -763,7 +763,7 @@ int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads, const float * core_deri
  * @brief Compute density-fitted Coulomb 3-center and 2-center metric contraction weights for excited-state gradients.
  *
  * Contracts @p facs and @p inv_root with ground-state density @p dens, relaxed difference density @p diff, and optional @p sym_trans to produce auxiliary fitting weights.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nfit Number of orthonormalized fitting modes.
  * @param[in] naux Number of auxiliary functions.
  * @param[in] n Number of AO basis functions.
@@ -780,7 +780,7 @@ int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads, const float * core_deri
 int gdft_exg_dfjw(const void * blas, int64_t nfit, int64_t naux, int64_t n, int nthreads, const float * facs, const float * inv_root, const float * dens, const float * diff, const float * sym_trans, float * three_center, float * metric);
 /**
  * @brief Compute density-fitted exact-exchange 3-center and 2-center metric weights for excited-state gradients.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nfit Number of orthonormalized fitting modes.
  * @param[in] naux Number of auxiliary functions.
  * @param[in] n Number of AO basis functions.
@@ -805,7 +805,7 @@ int gdft_exg_dfk(const void * blas, int64_t nfit, int64_t naux, int64_t n, int64
  * @brief Solve spin-flip TDA excited states using a conventional 4-index AO ERI tensor.
  *
  * Transforms @p eri to @f$ (i_\alpha j_\alpha | a_\beta b_\beta) @f$, builds the spin-flip exchange-only matrix, diagonalizes it, and returns lowest @p cnt excitation energies and amplitudes.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n Number of AO basis functions.
  * @param[in] o_a Number of alpha occupied MOs.
  * @param[in] v_b Number of beta virtual MOs.
@@ -826,7 +826,7 @@ int gdft_exg_sfconv(const void * blas, int64_t n, int64_t o_a, int64_t v_b, int6
  * @brief Solve spin-flip TDA excited states using density-fitted 3-center factors.
  *
  * Contracts @p facs into @f$ B^{\alpha\alpha} @f$ and @f$ B^{\beta\beta} @f$, forms the spin-flip TDA matrix, diagonalizes it, and returns lowest @p cnt excitation energies and amplitudes.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] naux Number of fitting modes.
  * @param[in] n Number of AO basis functions.
  * @param[in] o_a Number of alpha occupied MOs.
@@ -848,7 +848,7 @@ int gdft_exg_sfdf(const void * blas, int64_t naux, int64_t n, int64_t o_a, int64
  * @brief Accumulate the symmetrized transition density between two excited states for NACME.
  *
  * Adds @f$ \tfrac{1}{2} C_{\text{virt}} (X_1^\top X_2 + X_2^\top X_1) C_{\text{virt}}^\top - \tfrac{1}{2} C_{\text{occ}} (X_1 X_2^\top + X_2 X_1^\top) C_{\text{occ}}^\top @f$ into @p sym_trans.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
@@ -878,7 +878,7 @@ int gdft_exg_nacdm(const void * blas, int64_t n, int64_t o, int64_t v, int nthre
 int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t * ao_atm, const float * sym_trans, const float * core_deriv_bra, const float * nuc_deriv, float * out_atom_3);
 /**
  * @brief Transform AO density-fitting factors into MO blocks @f$ B^{\text{oo}}, B^{\text{ov}}, B^{\text{vv}} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] naux Number of fitting modes.
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
@@ -897,7 +897,7 @@ int gdft_mo_facs(const void * blas, int64_t naux, int64_t n, int64_t o, int64_t 
  * @brief Compute density-fitted MO-space Coulomb contractions across one or more spin channels.
  *
  * Forms auxiliary fitting coefficients @f$ \gamma_{P, c} = \sum_s B_{\text{in}, s} T_{s, c}^\top @f$ and expands @f$ \text{out}_{a, s} = \text{wt} \cdot \gamma^\top B_{a, s} @f$ (and optionally @p out_b).
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] naux Number of fitting modes.
  * @param[in] cnt Number of trial vectors.
  * @param[in] nchannel Number of spin channels.
@@ -940,7 +940,7 @@ int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const float * gaps, con
 /* geom.c */
 /**
  * @brief Project AO density-fitting factors onto occupied MOs: @f$ B^{\text{occ}}_{P, \mu i} = \sum_\nu B_{P, \mu\nu} C_{\nu i} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] naux Number of fitting modes.
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
@@ -953,7 +953,7 @@ int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const float * gaps, con
 int gdft_proj_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const float * facs, const float * c, int nthreads, float * out);
 /**
  * @brief Expand occupied-projected response weights back into AO space.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] naux Number of fitting modes.
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
@@ -967,7 +967,7 @@ int gdft_proj_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const f
 int gdft_expand_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const float * d, const float * c, float scl, int nthreads, float * wts);
 /**
  * @brief Project AO overlap and Fock derivative matrices into OO and OV MO blocks for CPSCF.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] npert Number of perturbations (e.g. `3 * natom`).
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
@@ -986,7 +986,7 @@ int gdft_expand_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const
 int gdft_proj_d(const void * blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads, const float * occ, const float * virt, const float * ovlp, const float * fock, float * ovlp_oo, float * ovlp_ov, float * fock_oo, float * fock_ov);
 /**
  * @brief Orthonormalize candidate Krylov vectors for linear-response / CPSCF solvers.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] m Number of candidate vectors.
  * @param[in] k Number of existing basis vectors.
  * @param[in] dim Vector dimension.
@@ -1001,7 +1001,7 @@ int gdft_proj_d(const void * blas, int64_t npert, int64_t n, int64_t o, int64_t 
 int gdft_krylov_orth(const void * blas, int64_t m, int64_t k, int64_t dim, float dir_flr, float rank_flr, float * cands, const float * basis, float * out, int64_t * out_cnt);
 /**
  * @brief Compute Krylov linear-system residuals @f$ r_c = \text{proj}_c - \sum_k \text{coeff}_{k, c} \text{prod}_k @f$ and weighted norms.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] cnt Number of right-hand sides / systems.
  * @param[in] size Current Krylov subspace size.
  * @param[in] dim Vector dimension.
@@ -1071,7 +1071,7 @@ int gdft_geom_pinv(int64_t m, int64_t n, const float * A, float rcond, float * A
  * @brief Back-transform an internal-coordinate step @f$ \Delta q @f$ to Cartesian coordinates iteratively.
  *
  * Solves @f$ \Delta \mathbf{x} = B^+ (q_{\text{tgt}} - q(\mathbf{x})) @f$ iteratively until @f$ \|\Delta q\|_\infty \le \text{tol} @f$ or @p max_iter.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n_atoms Number of atoms.
  * @param[in,out] xyz Cartesian coordinates in bohr updated in place, shape `(n_atoms, 3)`.
  * @param[in] n_int Number of internal coordinates.
@@ -1101,7 +1101,7 @@ int gdft_geom_bxf(const void * blas, int64_t n_atoms, float * xyz, int64_t n_int
 int gdft_geom_hinv(int64_t n_atoms, const float * xyz, const float * rad, float bond_scl, float k_bond, float k_angle, float shift, float rcond, float * inv_hess);
 /**
  * @brief Build the Cartesian constraint tangent-space projector @f$ P = I - B^+ B @f$ and constraint residual.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n_atoms Number of atoms.
  * @param[in] xyz Nuclear coordinates in bohr, shape `(n_atoms, 3)`.
  * @param[in] n_int Number of constrained internal coordinates.
@@ -1115,7 +1115,7 @@ int gdft_geom_hinv(int64_t n_atoms, const float * xyz, const float * rad, float 
 int gdft_geom_cproj(const void * blas, int64_t n_atoms, const float * xyz, int64_t n_int, const int32_t * specs, const float * tgts, float rcond, float * projector, float * res);
 /**
  * @brief Update the projected inverse Hessian (BFGS) and compute a trust-capped optimization step.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n_dof Number of Cartesian degrees of freedom (`3 * n_atoms`).
  * @param[in,out] inv_hess Projected inverse Hessian updated in place, shape `(n_dof, n_dof)`.
  * @param[in] projector Constraint tangent-space projector @f$ P @f$, shape `(n_dof, n_dof)`.
@@ -1133,7 +1133,7 @@ int gdft_geom_pbfgs(const void * blas, int64_t n_dof, float * inv_hess, const fl
  * @brief Compute a Partitioned Rational Function Optimization (P-RFO) transition-state search step.
  *
  * Diagonalizes the Hessian, maximizes along the lowest mode with RFO shift @f$ \lambda_p @f$, minimizes along all higher modes with shift @f$ \lambda_n @f$, and scales the step to @p trust_rad if needed.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n Number of internal degrees of freedom.
  * @param[in] grad Internal gradient vector, length `n`.
  * @param[in] hess Internal Hessian matrix, shape `(n, n)`.
@@ -1157,7 +1157,7 @@ void gdft_geom_bofill(int64_t n, const float * hess, const float * step, const f
  * @brief Compute a Gonzales-Schlegel intrinsic reaction coordinate (IRC) constrained step.
  *
  * Solves the constrained trust-radius quadratic subproblem on the hypersphere of radius @p rad around the pivot point.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n Number of mass-weighted degrees of freedom.
  * @param[in] grad Mass-weighted gradient vector, length `n`.
  * @param[in] hess Mass-weighted Hessian matrix, shape `(n, n)`.
@@ -1171,7 +1171,7 @@ int gdft_geom_irc(const void * blas, int64_t n, const float * grad, const float 
  * @brief Construct an orthonormal internal-space basis orthogonal to rigid-body modes.
  *
  * Diagonalizes @f$ P = R^\top R @f$ and retains the `n_dof - n_rigid` eigenvectors with smallest eigenvalues.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n_dof Number of Cartesian degrees of freedom (`3 * n_atoms`).
  * @param[in] n_rigid Number of rigid-body translation/rotation modes.
  * @param[in] rigid Orthonormal rigid-body mode vectors as rows, shape `(n_rigid, n_dof)`.
@@ -1181,7 +1181,7 @@ int gdft_geom_irc(const void * blas, int64_t n, const float * grad, const float 
 int gdft_geom_ibasis(const void * blas, int64_t n_dof, int64_t n_rigid, const float * rigid, float * basis);
 /**
  * @brief Project a Cartesian Hessian into an orthonormal internal-space basis: @f$ H_{\text{int}} = B^\top H B @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n_dof Number of Cartesian degrees of freedom.
  * @param[in] n_int Number of internal modes.
  * @param[in] basis Orthonormal internal-space basis columns, shape `(n_dof, n_int)`.
@@ -1192,7 +1192,7 @@ int gdft_geom_ibasis(const void * blas, int64_t n_dof, int64_t n_rigid, const fl
 int gdft_geom_phess(const void * blas, int64_t n_dof, int64_t n_int, const float * basis, const float * hess, float * int_hess);
 /**
  * @brief Find the lowest mass-weighted internal Hessian eigenvalue and corresponding Cartesian mode.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n_dof Number of Cartesian degrees of freedom.
  * @param[in] n_int Number of internal modes.
  * @param[in] basis Orthonormal internal-space basis columns, shape `(n_dof, n_int)`.
@@ -1356,7 +1356,7 @@ void gdft_ex_tensor(const double * eri, const double * density, int64_t n, doubl
  * @brief Build Coulomb matrices @f$ J_c @f$ for a stack of density matrices from an in-core 4-center ERI tensor.
  *
  * Computes @f$ J_{c, \mu\nu} = \sum_{\lambda\sigma} (\mu\nu|\lambda\sigma) D_{c, \lambda\sigma} @f$ via `dgemm`.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] eri Four-center ERI tensor, shape `(n * n, n * n)` row-major.
  * @param[in] dm Stack of density matrices, shape `(cnt, n, n)` row-major.
  * @param[in] cnt Number of density matrices.
@@ -1379,7 +1379,7 @@ void gdft_conv_coul(const void * blas, const double * eri, const double * dm, in
 void gdft_conv_k(const double * eri, const double * dm, int64_t cnt, int64_t n, double * out, int64_t nthreads);
 /**
  * @brief Build exchange matrices for non-symmetric transition products @f$ T_c = L R_c^\top @f$ from an in-core ERI tensor.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] eri Four-center ERI tensor, shape `(n, n, n, n)` row-major.
  * @param[in] left Left factor matrix @f$ L @f$, shape `(n, k)` row-major.
  * @param[in] right Stack of right factor matrices @f$ R_c @f$, shape `(cnt, n, k)` row-major.
@@ -1394,7 +1394,7 @@ void gdft_conv_tk(const void * blas, const double * eri, const double * left, co
  * @brief Compute density-fitted Coulomb fitting coefficients and @f$ J @f$ matrices for a density stack.
  *
  * Supports both full orthogonalized factor storage `(nfit, n, n)` and packed raw 3-center storage `(naux, n*(n+1)/2)` with metric inverse @f$ V^{-1} = R R^\top @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] storage Stored float32 3-center integrals or orthogonalized fitting factors.
  * @param[in] naux Number of auxiliary functions (or `nfit` for full storage).
  * @param[in] n Number of AO basis functions.
@@ -1413,7 +1413,7 @@ void gdft_df_coul(const void * blas, const float * storage, int64_t naux, int64_
  * @brief Transform packed 3-center integrals into unpacked orthogonalized density-fitting factors.
  *
  * Computes @f$ B_{k, \mu\nu} = \sum_P R_{Pk} (P|\mu\nu) @f$ via `sgemm` and unpacks lower triangles to full symmetric `(nfit, n, n)` tensors.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] storage Packed lower-triangular 3-center integrals @f$ (P|\mu\nu) @f$, shape `(naux, n*(n+1)/2)`.
  * @param[in] rm12 Metric inverse square-root factor @f$ R @f$, shape `(naux, nfit)` row-major.
  * @param[in] naux Number of auxiliary functions.
@@ -1427,7 +1427,7 @@ void gdft_df_facs(const void * blas, const float * storage, const float * rm12, 
  * @brief Compute direct and transposed MO-basis exchange contractions in single precision with double accumulation.
  *
  * Evaluates @f$ D_{c, ia} = \sum_{P, j, b} B^{\text{oo}}_{P, ij} T_{c, jb} B^{\text{vv}}_{P, ba} @f$ and @f$ X_{c, ia} = \sum_{P, j, b} B^{\text{ov}}_{P, ib} T^\top_{c, bj} B^{\text{ov}}_{P, ja} @f$ in auxiliary chunks.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] naux Number of auxiliary fitting modes.
  * @param[in] o Number of occupied MOs.
  * @param[in] v Number of virtual MOs.
@@ -1448,7 +1448,7 @@ void gdft_df_facs(const void * blas, const float * storage, const float * rm12, 
 int gdft_mo_exf(const void * blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count, const float * occupied_occupied, const float * occupied_virtual, const float * trial, const float * virtual_virtual, const float * full, const float * virtual_, int64_t chunk, int nthreads, double * direct, double * transposed);
 /**
  * @brief Compute single-precision transposed matrix product @f$ \text{out} = r^\top x @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] r Left matrix @f$ r @f$, shape `(naux, nfit)` row-major.
  * @param[in] x Right matrix @f$ x @f$, shape `(naux, m)` row-major.
  * @param[in] naux Shared inner dimension.
@@ -1462,7 +1462,7 @@ void gdft_trans_mul(const void * blas, const float * r, const float * x, int64_t
  * @brief Factorize the symmetric Coulomb metric @f$ V @f$ into a float32 inverse square-root factor @f$ R @f$.
  *
  * Applies Jacobi equilibration @f$ d_i = V_{ii}^{-1/2} @f$, takes the eigendecomposition and drops eigenvalues @f$ \le \text{tol} \cdot \lambda_{\max} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] metric Symmetric positive-(semi)definite Coulomb metric @f$ V @f$ in double precision, shape `(n, n)` row-major.
  * @param[in] n Number of auxiliary basis functions.
  * @param[in] tol Relative eigenvalue cutoff threshold for linear dependence.
@@ -1495,7 +1495,7 @@ void gdft_trans_ld_f(const float * vals, int64_t a, int64_t b, int64_t c, float 
  * @brief Density-fitted exchange for non-symmetric transition products @f$ T_c = L R_c^\top @f$.
  *
  * Evaluates @f$ K_c = \sum_P (B_P L)(B_P R_c)^\top @f$ with float32 products and a double running sum.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] facs Fitting factors @f$ B_P @f$, shape `(nfit, n, n)`, each symmetric.
  * @param[in] nfit Number of fitting modes.
  * @param[in] n Number of AO basis functions.
@@ -1515,7 +1515,7 @@ int gdft_df_tk(const void * blas, const float * facs, int64_t nfit, int64_t n, c
  *
  * The derivative of the fitted two-electron energy is @f$ \sum_P W_{P\mu\nu} \partial(P|\mu\nu) - \tfrac12 \sum_{PQ} M_{PQ} \partial V_{PQ} @f$.
  * Contract @p wts with `gdft_3c_grad` and @p met with `gdft_metric_grad`.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] facs Fitting factors from `gdft_df_facs`, shape `(nfit, n, n)`.
  * @param[in] rm12 Metric factor from `gdft_met_ifac`, shape `(naux, nfit)`.
  * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
@@ -1572,7 +1572,7 @@ int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64
  * @brief Accumulate one auxiliary block of density-fitted Coulomb derivative terms for the Hessian.
  *
  * Contracts the 3-center integral first derivatives @f$ (\nabla \mu\nu | P) @f$ with density and fitting coefficients, exploiting translational invariance @f$ (\mu\nu | \nabla P) = -(\nabla \mu\nu | P) - (\mu \nabla\nu | P) @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n Number of AO basis functions.
  * @param[in] nb Number of auxiliary functions in this block `[b0, b0 + nb)`.
  * @param[in] naux Total number of auxiliary functions.
@@ -1595,7 +1595,7 @@ int gdft_df_jblk(const void * blas, int64_t n, int64_t nb, int64_t naux, int64_t
  * @brief Accumulate one auxiliary block of density-fitted exchange derivative intermediates.
  *
  * Contracts @f$ (\partial_x \mu\nu | P) @f$ with occupied MO coefficients @f$ C_{\mu i} @f$ and Cholesky/fitted factors @f$ B_{P \mu i} @f$ into half-transformed intermediates, auxiliary-pair tensors, and orbital/atom exchange gradient parts.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs in this spin channel.
  * @param[in] nb Number of auxiliary functions in this block `[b0, b0 + nb)`.
@@ -1620,7 +1620,7 @@ int gdft_df_chacc(const void * blas, int64_t n, int64_t o, int64_t nb, int64_t n
  * @brief Assemble the nuclear exchange-matrix derivative @f$ \partial K / \partial R_{Ax} @f$ for one spin channel.
  *
  * Combines `atom_part`, `orb_part` for functions on atom @f$ A @f$, and the auxiliary metric-derivative contraction @f$ (\partial_x V_{PQ}) B_{Q\mu i} @f$, then symmetrizes the resulting AO matrix.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] naux Total number of auxiliary functions.
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs in this spin channel.
@@ -1655,7 +1655,7 @@ int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t * aux
  * @brief Assemble nuclear Coulomb derivatives @f$ \partial J / \partial R_{Ax} @f$ and the Coulomb fitting-response Gram matrix.
  *
  * Forms the auxiliary response vectors @f$ R_{Ax, P} @f$, transforms by @f$ V^{-1/2} @f$ (`rm12`), updates @p coul_out via @f$ B \cdot R @f$, subtracts symmetrized AO projections, and computes @f$ G_{Ax, By} = \sum_k \tilde{R}_{Ax, k} \tilde{R}_{By, k} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] naux Number of auxiliary functions.
  * @param[in] nfit Number of orthonormalized fitting modes (columns of `rm12`).
  * @param[in] n Number of AO basis functions.
@@ -1680,7 +1680,7 @@ int gdft_df_jd(const void * blas, int64_t naux, int64_t nfit, int64_t n, int64_t
  * @brief Apply the nuclear derivative of the auxiliary metric @f$ V^x @f$ to a block of vectors.
  *
  * Computes @f$ (V^{Ax} v)_P = -\delta_{P \in A} (D_x v)_P - \sum_{Q \in A} D_x[Q, P] v_Q @f$ for all atoms @f$ A @f$ and Cartesian axes @f$ x @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] naux Number of auxiliary functions.
  * @param[in] k Number of columns in @p vecs.
  * @param[in] natom Number of atoms.
@@ -1696,7 +1696,7 @@ int gdft_df_mresp(const void * blas, int64_t naux, int64_t k, int64_t natom, int
  * @brief Compute the exchange fitting-response Gram matrix @f$ G_{Ax, By} = \sum_{ij} \mathbf{f}^{Ax}_{ij} \cdot \mathbf{f}^{By}_{ij} @f$.
  *
  * Evaluates occupied-pair fitting responses in blocks of size @p block along @f$ i @f$ without materializing the full @f$ (3 N_{\text{at}}, N_{\text{fit}}, o, o) @f$ tensor, accumulating @f$ G = F F^\top @f$ via `ssyrk`.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] naux Number of auxiliary functions.
  * @param[in] nfit Number of orthonormalized fitting modes.
  * @param[in] n Number of AO basis functions.
@@ -1822,7 +1822,7 @@ void gdft_ecp_scatter(const double * values, const int64_t * indices, int64_t or
  * @brief Accumulate one ECP center's quadrature contribution into the AO core Hamiltonian.
  *
  * Integrates local @f$ w_s U_{\text{loc}}(r_s) \sum_g w_g \chi_\mu \chi_\nu @f$ and projected @f$ w_s U_\ell(r_s) \sum_m (\sum_g w_g \chi_\mu Y_{\ell m})(\sum_{g'} w_{g'} \chi_\nu Y_{\ell m}) @f$ terms into @p matrix.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] values AO basis values at quadrature points, shape `(n, nsh * nang)` row-major.
  * @param[in] ang_wt Angular quadrature weights, length `nang`.
  * @param[in] loc_str Active-shell local ECP strengths @f$ U_{\text{loc}}(r_s) @f$, length `nsh`.
@@ -1853,7 +1853,7 @@ void gdft_ecp_sym(double * matrix, int64_t n, int64_t nthreads);
  * @brief Accumulate bra-derivative ECP quadrature gradient rows for one center.
  *
  * Computes @f$ \text{rows}_{\mu, x} \mathrel{-}= 2 \sum_{s, g} (\partial_x \chi_\mu) [w_s U_{\text{loc}} w_g (\chi^\top D)_g + \sum_{\ell m} w_s U_\ell (D Y_{\ell m}) Y_{\ell m}] @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] values AO values and first derivatives `(phi, d_x, d_y, d_z)`, shape `(4, n, nsh * nang)`.
  * @param[in] ang_wt Angular quadrature weights, length `nang`.
  * @param[in] loc_str Active-shell local ECP strengths, length `nsh`.
@@ -1876,7 +1876,7 @@ void gdft_ecp_cgrad(const void * blas, const double * values, const double * ang
  * @brief Evaluate first- and second-derivative AO ECP quadrature intermediates for one center.
  *
  * Computes @f$ \langle \partial_x \chi_\mu | U_{\text{ECP}} | \chi_\nu \rangle @f$ (`first_bra`), @f$ \langle \partial_x \chi_\mu | U_{\text{ECP}} | \partial_y \chi_\nu \rangle @f$ (`bra_ket`), and density-contracted diagonal second derivatives (`bra_bra`).
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] values AO values, first derivatives, and second derivatives (10 components), shape `(10, n, nsh * nang)`.
  * @param[in] ang_wt Angular quadrature weights, length `nang`.
  * @param[in] loc_str Active-shell local ECP strengths, length `nsh`.
@@ -1914,7 +1914,7 @@ void gdft_ecp_agrad(const double * rows, const int64_t * ao_atm, int64_t n, int6
  * @brief Assemble one ECP center's nuclear Hessian and AO first-derivative matrices.
  *
  * Maps off-center `bra_bra` and density-weighted `bra_ket` terms into `hessian` and symmetrized off-center `first_bra` into `derivatives`, recovering the ECP center's rows and columns by translational invariance.
- * @param[in] blas Pointer to the `Blas` dispatch table (unused).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (unused).
  * @param[in] first_bra First-bra ECP derivative matrices from `gdft_ecp_chess`, shape `(3, n, n)`.
  * @param[in] bra_ket Mixed bra-ket second-derivative matrices from `gdft_ecp_chess`, shape `(3, 3, n, n)`.
  * @param[in] bra_bra Density-contracted bra-bra second-derivative rows from `gdft_ecp_chess`, shape `(n, 9)`.
@@ -2165,7 +2165,7 @@ void gdft_pair_scr(const double * centers, const double * min_val, const int64_t
 void gdft_atom_extents(const double * min_val, const int64_t * momenta, const int64_t * sh_atm, int64_t nshells, double logarithm, int64_t natoms, double * extents, int64_t nthreads);
 /**
  * @brief Compute the inverse Cholesky factor @f$ L^{-\top} @f$ of a symmetric positive-definite metric matrix.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dpotrf`, `dtrtri`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dpotrf`, `dtrtri`).
  * @param[in] metric Symmetric positive-definite metric matrix, shape `(n, n)` row-major.
  * @param[in] n Matrix dimension.
  * @param[out] inv_fac Upper-triangular inverse Cholesky factor @f$ L^{-\top} @f$, shape `(n, n)` row-major.
@@ -2861,7 +2861,7 @@ int64_t gdft_act_pairs(const float * dens, const int64_t * offs, int64_t n, cons
 void gdft_pack_rows(const float * mats, int64_t cnt, int64_t n, const int64_t * ao0, const int64_t * ao1, const float * off_diag, int64_t rows, float * pack, int64_t nthreads);
 /**
  * @brief Contract packed AO-pair densities with 3-center surface integrals to evaluate electrostatic potentials.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] pack Packed AO-pair densities, shape `(cnt, rows)` float32.
  * @param[in] cnt Number of density matrices.
  * @param[in] ints 3-center AO-pair vs surface-point integrals, shape `(rows, points)` float32.
@@ -2874,7 +2874,7 @@ void gdft_pack_rows(const float * mats, int64_t cnt, int64_t n, const int64_t * 
 void gdft_surf_vpot(const void * blas, const float * pack, int64_t cnt, const float * ints, int64_t rows, int64_t points, int64_t start, int64_t tot, float * out);
 /**
  * @brief Contract surface weights/charges with 3-center surface integrals into packed AO-pair rows.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] wts Surface charge/weight vectors, shape `(cnt, tot)` float32.
  * @param[in] cnt Number of charge vectors.
  * @param[in] tot Total number of surface points.
@@ -3084,7 +3084,7 @@ int64_t gdft_query_work(int64_t fn, int64_t ctrs, int * atm, int64_t natm, int *
  * @brief Construct the spin-free one-electron X2C (exact two-component) core Hamiltonian.
  *
  * Solves the modified Dirac equation in the kinetically balanced basis, extracts the decoupling matrix @f$ X = C_S C_L^+ @f$ via one-sided Jacobi SVD of @f$ C_L @f$, builds the folded metric @f$ \tilde{S} = S + (2c^2)^{-1} X^\top T X @f$ and renormalization factor @f$ R = S^{-1/2} (S^{1/2} \tilde{S}^{-1} S^{1/2})^{1/2} S^{1/2} @f$, and returns the symmetrized scalar-relativistic Hamiltonian @f$ H_{\text{X2C}} = R^\top (V + T X + X^\top T + X^\top (\tfrac{1}{4c^2} W - T) X) R @f$ in Hartree.
- * @param[in] blas Pointer to the `Blas` dispatch table providing `dgemm` and `dsyevd` (via `gdft_eigh`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table providing `dgemm` and `dsyevd` (via `gdft_eigh`).
  * @param[in] ovlp AO overlap matrix @f$ S @f$, shape `(n, n)` row-major symmetric.
  * @param[in] kin AO non-relativistic kinetic energy matrix @f$ T @f$ in Hartree, shape `(n, n)` row-major symmetric.
  * @param[in] nuc AO nuclear-electron attraction potential matrix @f$ V @f$ in Hartree, shape `(n, n)` row-major symmetric.
@@ -3291,7 +3291,7 @@ void gdft_coul_hess(const float * points, const float * expn, const int64_t * ow
 void gdft_dl_hess(const float * points, const float * normals, const float * expn, const int64_t * owners, const float * first, const float * second, int64_t n, int64_t natom, int nthreads, float * out);
 /**
  * @brief Compute the LU factorization of the PCM system matrix via `sgetrf`.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgetrf`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgetrf`).
  * @param[in] n Number of cavity surface points (matrix dimension).
  * @param[in] mat PCM system matrix, shape `(n, n)` row-major.
  * @param[out] facs LU factors overwritten in place, shape `(n, n)`.
@@ -3301,7 +3301,7 @@ void gdft_dl_hess(const float * points, const float * normals, const float * exp
 int gdft_pcm_fac(const void * blas, int64_t n, const float * mat, float * facs, int64_t * pivots);
 /**
  * @brief Solve a linear system using LU factors from `gdft_pcm_fac` via `sgetrs`.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgetrs`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgetrs`).
  * @param[in] n Matrix dimension.
  * @param[in] count Number of right-hand side columns.
  * @param[in] facs LU factors from `gdft_pcm_fac`, shape `(n, n)`.
@@ -3461,7 +3461,7 @@ void gdft_switch_deriv(const float * points, const int64_t * owners, const float
 void gdft_sw_hess(const float * points, const int64_t * owners, const float * ctrs, const float * weighted, const float * ratios, const float * curv, int64_t npoint, int64_t natom, int nthreads, float * out);
 /**
  * @brief Assemble the IEF-PCM system matrix @f$ K = S - \text{scl} \cdot D A S @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of cavity surface points.
  * @param[in] coul Single-layer Coulomb matrix @f$ S @f$, shape `(n, n)`.
  * @param[in] dl Double-layer matrix @f$ D @f$, shape `(n, n)`.
@@ -3481,7 +3481,7 @@ void gdft_pcm_system(const void * blas, int64_t n, const float * coul, const flo
 void gdft_pcm_rxn(int64_t n, const float * dl, const float * areas, float scl, float * out);
 /**
  * @brief Apply the IEF-PCM reaction operator @f$ R @f$ (or @f$ R^\top @f$) in place to surface potential/charge vectors.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of cavity surface points.
  * @param[in] count Number of vectors (rows of `vals`).
  * @param[in] dl Double-layer matrix @f$ D @f$, shape `(n, n)`.
@@ -3493,7 +3493,7 @@ void gdft_pcm_rxn(int64_t n, const float * dl, const float * areas, float scl, f
 void gdft_pcm_apply(const void * blas, int64_t n, int64_t count, const float * dl, const float * areas, float scl, int64_t trans, float * vals);
 /**
  * @brief Compute matrix-vector product @f$ \text{out} = \alpha \operatorname{op}(\text{mat}) \text{vec} + \beta \text{out} @f$ via `sgemm`.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Matrix dimension.
  * @param[in] mat Square matrix, shape `(n, n)` row-major.
  * @param[in] vec Input vector, length `n`.
@@ -3549,7 +3549,7 @@ void gdft_grouped_sum(float * out, int64_t groups, const int64_t * owners, const
  * @brief Build the density-fitted Hartree-Fock exchange matrix @f$ K @f$ in single precision with double accumulation.
  *
  * Computes @f$ K_{\mu\nu} = \sum_P (B_P C_{\text{occ}})(B_P C_{\text{occ}})^\top @f$ in auxiliary chunks using `sgemm` and `ssyrk`, accumulating in double precision.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`, `ssyrk`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`, `ssyrk`).
  * @param[in] naux Number of fitting modes.
  * @param[in] n Number of AO basis functions.
  * @param[in] o Number of occupied MOs.
@@ -3565,7 +3565,7 @@ int gdft_df_ex_f(const void * blas, int64_t naux, int64_t n, int64_t o, const fl
  * @brief Apply an upper-triangular transpose @f$ R^\top @f$ in place to a double-precision matrix @f$ X @f$.
  *
  * Overwrites @f$ X \leftarrow R^\top X @f$ in column blocks without extra full-matrix allocation.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] n Number of rows of `r` and `x`.
  * @param[in] m Number of columns of `x`.
  * @param[in] r Upper-triangular matrix @f$ R @f$, shape `(n, n)` row-major.
@@ -3578,7 +3578,7 @@ int gdft_tri_tmul(const void * blas, int64_t n, int64_t m, const double * r, int
  * @brief Compute a Pulay DIIS extrapolated vector in single precision.
  *
  * Builds the error-vector Gram matrix @f$ B_{ij} = \mathbf{e}_i \cdot \mathbf{e}_j @f$ in double precision, solves the augmented Pulay equations @f$ \sum_j B_{ij} c_j - \lambda = 0 @f$, @f$ \sum_j c_j = 1 @f$, and returns @f$ \sum_i c_i \mathbf{v}_i @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgesv`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgesv`).
  * @param[in] cnt Number of DIIS history vectors.
  * @param[in] vec_len Length of each state vector (e.g. `n * n`).
  * @param[in] err_len Length of each error vector.
@@ -3592,7 +3592,7 @@ int gdft_scf_diis_f(const void * blas, int64_t cnt, int64_t vec_len, int64_t err
  * @brief Compute a Pulay DIIS extrapolated vector in double precision.
  *
  * Builds the error-vector Gram matrix @f$ B_{ij} = \mathbf{e}_i \cdot \mathbf{e}_j @f$, solves the augmented Pulay equations, and returns @f$ \sum_i c_i \mathbf{v}_i @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgesv`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgesv`).
  * @param[in] cnt Number of DIIS history vectors.
  * @param[in] vec_len Length of each state vector.
  * @param[in] err_len Length of each error vector.
@@ -3606,7 +3606,7 @@ int gdft_scf_diis_d(const void * blas, int64_t cnt, int64_t vec_len, int64_t err
  * @brief Construct the canonical orthogonalization matrix @f$ X = U s^{-1/2} @f$ in single precision.
  *
  * Diagonalizes the symmetric overlap matrix @p ovlp in double precision, retains eigenvalues @f$ s_k > \text{tol} @f$, and writes @f$ X_{j k} = U_{j k} s_k^{-1/2} @f$ as float32.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dsyevd`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dsyevd`).
  * @param[in] n Number of AO basis functions.
  * @param[in] ovlp Symmetric AO overlap matrix @f$ S @f$, shape `(n, n)` row-major.
  * @param[in] tol Eigenvalue cutoff for dropping linearly dependent canonical orbitals.
@@ -3618,7 +3618,7 @@ int64_t gdft_scf_orth_f(const void * blas, int64_t n, const float * ovlp, float 
  * @brief Construct the canonical orthogonalization matrix @f$ X = U s^{-1/2} @f$ in double precision.
  *
  * Diagonalizes @p ovlp, retains eigenvalues @f$ s_k > \text{tol} @f$, and writes @f$ X_{j k} = U_{j k} s_k^{-1/2} @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dsyevd`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dsyevd`).
  * @param[in] n Number of AO basis functions.
  * @param[in] ovlp Symmetric AO overlap matrix @f$ S @f$, shape `(n, n)` row-major.
  * @param[in] tol Eigenvalue cutoff for dropping linearly dependent canonical orbitals.
@@ -3630,7 +3630,7 @@ int64_t gdft_scf_orth_d(const void * blas, int64_t n, const double * ovlp, doubl
  * @brief Solve the generalized Roothaan-Hall eigenvalue problem @f$ F C = S C \varepsilon @f$ via orthogonalizer @f$ X @f$ in float32.
  *
  * Transforms @f$ F' = X^\top F X @f$, diagonalizes @f$ F' @f$ in double precision, and back-transforms @f$ C = X U @f$ for each spin channel.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`, `dsyevd`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`, `dsyevd`).
  * @param[in] nspin Number of spin channels (1 for RHF/RKS, 2 for UHF/UKS).
  * @param[in] n Number of AO basis functions.
  * @param[in] m Number of orthogonalized MO basis functions.
@@ -3643,7 +3643,7 @@ int64_t gdft_scf_orth_d(const void * blas, int64_t n, const double * ovlp, doubl
 int gdft_scf_diag_f(const void * blas, int64_t nspin, int64_t n, int64_t m, const float * fock, const float * x, float * coeff, float * evals);
 /**
  * @brief Build a weighted AO density matrix @f$ D = \sum_{k \in \text{occ}} w_k^2 C_{\cdot k} C_{\cdot k}^\top @f$ in float32.
- * @param[in] blas Pointer to the `Blas` dispatch table (`ssyrk`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`ssyrk`).
  * @param[in] n Number of AO basis functions.
  * @param[in] m Number of MOs (columns of `c`).
  * @param[in] occ_cnt Number of occupied orbitals listed in `occ_idx`.
@@ -3656,7 +3656,7 @@ int gdft_scf_diag_f(const void * blas, int64_t nspin, int64_t n, int64_t m, cons
 void gdft_scf_dens_f(const void * blas, int64_t n, int64_t m, int64_t occ_cnt, const float * c, const int64_t * occ_idx, const float * occ_wts, float * fac, float * dens);
 /**
  * @brief Compute the orbital gradient / DIIS error matrix @f$ X^\top (F D S - S D F) X @f$ in float32.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nspin Number of spin channels.
  * @param[in] n Number of AO basis functions.
  * @param[in] m Number of orthogonalized orbitals.
@@ -3671,7 +3671,7 @@ void gdft_scf_grad_f(const void * blas, int64_t nspin, int64_t n, int64_t m, con
  * @brief Apply virtual-orbital level shifting to AO Fock matrices in float32.
  *
  * Computes @f$ F_{\text{shifted}} = F + \sigma (S - S D S / \text{occ}) @f$ for each spin channel.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nch Number of spin channels.
  * @param[in] n Number of AO basis functions.
  * @param[in] fock Input AO Fock matrices in Hartree, shape `(nch, n, n)` row-major.
@@ -3686,7 +3686,7 @@ void gdft_scf_lsh_f(const void * blas, int64_t nch, int64_t n, const float * foc
  * @brief Symmetrically orthonormalize the occupied MO block under the AO overlap metric @f$ S @f$.
  *
  * Computes @f$ C_{\text{occ}}' = C_{\text{occ}} (C_{\text{occ}}^\top S C_{\text{occ}})^{-1/2} @f$ and copies virtual orbitals unchanged.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`, `dsyevd`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`, `dsyevd`).
  * @param[in] n Number of AO basis functions.
  * @param[in] m Total number of MOs.
  * @param[in] occ Number of leading occupied orbitals to orthonormalize.
@@ -3700,7 +3700,7 @@ int gdft_scf_oocc_f(const void * blas, int64_t n, int64_t m, int64_t occ, const 
  * @brief Construct the Guest-Saunders ROKS effective AO Fock matrix and MO gradient.
  *
  * Assembles the unified MO Fock matrix from @f$ \alpha @f$ and @f$ \beta @f$ Fock matrices across doubly-occupied, singly-occupied, and virtual blocks, transforms back to AO basis, and projects the antisymmetric gradient into the orthogonal basis.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] n Number of AO basis functions.
  * @param[in] m Number of MOs.
  * @param[in] closed Number of doubly occupied orbitals.
@@ -3741,7 +3741,7 @@ void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const float * a, float * out);
  * @brief Form half-contracted COSX grid vectors @f$ D \phi(g) @f$ and @f$ D B(g) @f$ for one grid batch.
  *
  * Contracts each spin density matrix with active AO grid values @p vals and fitted/exchange basis @p df at @p npts quadrature points.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nspin Number of spin channels.
  * @param[in] n Total number of AO basis functions.
  * @param[in] act Number of active AO basis functions in this grid batch.
@@ -3755,7 +3755,7 @@ void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const float * a, float * out);
 void gdft_cosx_vecs(const void * blas, int64_t nspin, int64_t n, int64_t act, int64_t npts, const float * dm, const int64_t * idx, const float * vals, const float * df, float * vecs);
 /**
  * @brief Accumulate weighted COSX grid contractions into the spin exchange matrices @f$ K_s @f$.
- * @param[in] blas Pointer to the `Blas` dispatch table (`sgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] nspin Number of spin channels.
  * @param[in] n Total number of AO basis functions.
  * @param[in] act Number of active AO basis functions in this grid batch.
@@ -3799,7 +3799,7 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float * vecs
  * @brief Solve the generalized Roothaan-Hall eigenvalue problem @f$ F C = S C \varepsilon @f$ via orthogonalizer @f$ X @f$ in float64.
  *
  * Transforms @f$ F' = X^\top F X @f$, symmetrizes and diagonalizes @f$ F' @f$, and back-transforms @f$ C = X U @f$ for each spin channel.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`, `dsyevd`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`, `dsyevd`).
  * @param[in] nspin Number of spin channels.
  * @param[in] n Number of AO basis functions.
  * @param[in] m Number of orthogonalized MOs.
@@ -3812,7 +3812,7 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float * vecs
 int gdft_scf_diag_d(const void * blas, int64_t nspin, int64_t n, int64_t m, const double * fock, const double * x, double * coeff, double * evals);
 /**
  * @brief Compute the orbital gradient / DIIS error matrix @f$ X^\top (F D S - S D F) X @f$ in float64.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dgemm`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] nspin Number of spin channels.
  * @param[in] n Number of AO basis functions.
  * @param[in] m Number of orthogonalized orbitals.
@@ -3825,7 +3825,7 @@ int gdft_scf_diag_d(const void * blas, int64_t nspin, int64_t n, int64_t m, cons
 void gdft_scf_grad_d(const void * blas, int64_t nspin, int64_t n, int64_t m, const double * fock, const double * dm, const double * ovlp, const double * x, double * error);
 /**
  * @brief Build a weighted AO density matrix @f$ D = \sum_{k \in \text{occ}} w_k^2 C_{\cdot k} C_{\cdot k}^\top @f$ in float64.
- * @param[in] blas Pointer to the `Blas` dispatch table (`dsyrk`).
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dsyrk`).
  * @param[in] n Number of AO basis functions.
  * @param[in] m Number of MOs.
  * @param[in] occ_cnt Number of occupied orbitals listed in `occ_idx`.
@@ -3869,7 +3869,7 @@ void gdft_xc_sadd(float * tgt, int64_t n, const int64_t * idx, int64_t m, const 
  * Streams over grid blocks in parallel, evaluates active AOs, and contracts with @p density up to derivative @p level (0=LDA, 1=GGA, 2=meta-GGA).
  * @param[in] basis Pointer to the `Basis` descriptor.
  * @param[in] grid Pointer to the `Grid` descriptor.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] nmat Number of density matrices (1 or 2).
  * @param[in] level XC derivative level (0=LDA, 1=GGA, 2=meta-GGA).
  * @param[in] density AO density matrices, shape `(nmat, n, n)` row-major.
@@ -3954,7 +3954,7 @@ int gdft_xc_kernel(const void * handle, int gga, int64_t np, const float * rho, 
  * @param[in] basis Pointer to the `Basis` descriptor.
  * @param[in] grid Pointer to the `Grid` descriptor.
  * @param[in] xc Pointer to the `Functionals` libxc descriptor.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] nspin Number of spin channels (1 or 2).
  * @param[in] level XC derivative level (0=LDA, 1=GGA, 2=meta-GGA).
  * @param[in] density AO density matrices, shape `(nspin, n, n)`.
@@ -3969,7 +3969,7 @@ int gdft_xc_grad(const void * basis, const void * grid, const void * xc, const v
  * @brief Compute the XC nuclear gradient contribution for a given set of grid-integrated scalar/vector fields.
  * @param[in] basis Pointer to the `Basis` descriptor.
  * @param[in] grid Pointer to the `Grid` descriptor.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] nterm Number of field terms.
  * @param[in] level XC derivative level.
  * @param[in] density AO density matrices.
@@ -4019,7 +4019,7 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin);
  * @brief Evaluate nuclear-displacement XC Hessian and Fock-derivative (`vpot`) contributions on the grid.
  * @param[in] basis Pointer to the `Basis` descriptor.
  * @param[in] grid Pointer to the `Grid` descriptor.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] nspin Number of spin channels.
  * @param[in] gga Non-zero for GGA; 0 for LDA.
  * @param[in] natom Number of atoms.
@@ -4038,7 +4038,7 @@ int gdft_xc_nuc(const void * basis, const void * grid, const void * blas, int64_
  * @param[in] basis Pointer to the `Basis` descriptor.
  * @param[in] grid Pointer to the `Grid` descriptor.
  * @param[in] xc Pointer to the `Functionals` libxc descriptor.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] nspin Number of spin channels (1 or 2).
  * @param[in] level XC derivative level (0=LDA, 1=GGA, 2=meta-GGA).
  * @param[in] density AO density matrices, shape `(nspin, n, n)`.
@@ -4054,7 +4054,7 @@ int gdft_xc_vpot(const void * basis, const void * grid, const void * xc, const v
  * @brief Integrate arbitrary grid-evaluated scalar/gradient fields into symmetric AO matrices.
  * @param[in] basis Pointer to the `Basis` descriptor.
  * @param[in] grid Pointer to the `Grid` descriptor.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] nmat Number of matrices/fields.
  * @param[in] level XC derivative level (0=LDA, 1=GGA, 2=meta-GGA).
  * @param[in] fields Grid field values, shape `(nmat, 5, npoint)`.
@@ -4067,7 +4067,7 @@ int gdft_xc_integrate(const void * basis, const void * grid, const void * blas, 
  * @brief Compute the TDDFT/CPSCF XC response kernel contraction in MO space on the grid.
  * @param[in] basis Pointer to the `Basis` descriptor.
  * @param[in] grid Pointer to the `Grid` descriptor.
- * @param[in] blas Pointer to the `Blas` dispatch table.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] gga Non-zero for GGA response; 0 for LDA.
  * @param[in] nchannel Number of spin channels.
  * @param[in] occupied Array of `nchannel` pointers to occupied MO coefficients.

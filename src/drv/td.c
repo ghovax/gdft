@@ -6,7 +6,7 @@ void gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, int
     const gdft_func fs = *job->func;
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
-    Blas bl = *job->bl;
+    gdft_blas bl = *job->bl;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n, w2 = w->w2, nfit = w->df.nfit;
     double *eps_d = w->eps, *schwarz = w->schwarz;
     float *C_f = w->C_f, *C_occ = w->C_occ, *dfb = w->dfb;

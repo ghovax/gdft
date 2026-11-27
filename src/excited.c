@@ -17,7 +17,7 @@
 
 
 /* Orthonormalize directions (m, dim) against basis (k, dim) and each other in two rounds. */
-int gdft_dav_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, int nthreads, float tol,
+int gdft_dav_orth(const gdft_blas *blas, int64_t m, int64_t k, int64_t dim, int nthreads, float tol,
                               const float *dirs, const float *basis, float *out, int64_t *out_cnt) {
     *out_cnt = 0;
     if (m <= 0 || dim <= 0) return 0;
@@ -93,7 +93,7 @@ int gdft_dav_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, int nthre
 }
 
 /* Rayleigh-Ritz for Tamm-Dancoff: A X = w X. */
-int gdft_dav_tda(const Blas *blas, int64_t size, int64_t dim, int64_t blk, int nthreads,
+int gdft_dav_tda(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, int nthreads,
                            const float *basis, const float *image, float *energies, float *coeff, float *vecs,
                            float *res) {
     const gdft_mark mark = gdft_arena_mark();
@@ -202,7 +202,7 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
 /* Rayleigh-Ritz for paired RPA: (A+B)x+ = w x-, (A-B)x- = w x+.
  * basis: (size, dim); img_sum: V(A+B) (size, dim); img_diff: V(A-B) (size, dim).
  * Returns 1 if A-B is not positive definite, 2 if A+B is not positive definite, 3 on LAPACK failure. */
-int gdft_dav_rpa(const Blas *blas, int64_t size, int64_t dim, int64_t blk, int nthreads,
+int gdft_dav_rpa(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, int nthreads,
                            const float *basis, const float *img_sum, const float *img_diff,
                            float *e, float *plus_coeff, float *minus_coeff,
                            float *plus, float *minus, float *res_plus, float *res_minus) {
@@ -318,7 +318,7 @@ static inline int thr_idx(void) {
 /* left: (naux, o, x); trial: (count, x', y') used as x-by-y (transposed when trial_transposed);
  * right: (naux, y, v), or, when full != NULL, built on the fly as virtual^T full_P virtual with full (naux, n, n).
  * result: (count, o, v), overwritten. */
-int gdft_mo_ex(const Blas *blas, int64_t naux, int64_t o, int64_t x, int64_t y, int64_t v, int64_t cnt,
+int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_t y, int64_t v, int64_t cnt,
                        const float *left, const float *trial, int trial_trans, const float *right,
                        const float *full, const float *virt_, int64_t n, int64_t chunk, int nthreads,
                        float *res) {
@@ -394,7 +394,7 @@ int gdft_mo_ex(const Blas *blas, int64_t naux, int64_t o, int64_t x, int64_t y, 
 
 
 /* Build per-spin unrelaxed MO blocks, unrelaxed AO difference density, and symmetric/antisymmetric transition densities. */
-int gdft_exg_chblk(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_exg_chblk(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
                                  const float *occ, const float *virt, const float *exc, const float *deexc,
                                  float *p_oo, float *p_vv, float *unrel, float *sym_tr, float *asym_tr) {
     const int64_t n2 = n * n;
@@ -462,7 +462,7 @@ int gdft_exg_chblk(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthrea
 }
 
 /* Assemble half_occ (n, o), half_virt (n, v), and Z-vector RHS (o, v) for one spin channel. */
-int gdft_exg_zrhs(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
                            const float *fock, const float *occ, const float *virt,
                            const float *p_oo, const float *p_vv, const float *exc, const float *deexc,
                            const float *pot_unrel, const float *third_deriv,
@@ -518,7 +518,7 @@ int gdft_exg_zrhs(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthread
 }
 
 /* Build response_ao (n, n) = occ @ rot @ virt^T + h.c. and diff (n, n) = unrel + response_ao. */
-int gdft_exg_zdm(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_exg_zdm(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
                                   const float *occ, const float *virt, const float *rot, const float *unrel,
                                   float *resp_ao, float *diff) {
     const int64_t n2 = n * n;
@@ -550,7 +550,7 @@ int gdft_exg_zdm(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthreads
 }
 
 /* Accumulate (+=) one spin channel's contribution into energy_weighted (n, n). */
-int gdft_exg_w(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_exg_w(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
                                   const float *fock, const float *occ, const float *virt, const float *rot,
                                   const float *half_occ, const float *half_virt, const float *pot_resp,
                                   float *ew) {
@@ -658,7 +658,7 @@ int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads,
 }
 
 /* Accumulate (+=) density-fitted Coulomb three-center (naux, n, n) and metric (naux, naux) weights. */
-int gdft_exg_dfjw(const Blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
+int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
                                          const float *facs, const float *inv_root,
                                          const float *dens, const float *diff, const float *sym_trans,
                                          float *three_center, float *metric) {
@@ -706,7 +706,7 @@ int gdft_exg_dfjw(const Blas *blas, int64_t nfit, int64_t naux, int64_t n, int n
     return 0;
 }
 
-static void exgrad_df_ex_pair(const Blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
+static void exgrad_df_ex_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
                                         const float *facs, const float *inv_root,
                                         const float *b0, int64_t wb0, const float *k0, int64_t wk0,
                                         const float *b1, int64_t wb1, const float *k1, int64_t wk1,
@@ -780,7 +780,7 @@ static void exgrad_df_ex_pair(const Blas *blas, int64_t nfit, int64_t naux, int6
 }
 
 /* Accumulate (+=) density-fitted exact-exchange weights for one spin channel. */
-int gdft_exg_dfk(const Blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v,
+int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v,
                                           int nthreads, float xfrac,
                                           const float *facs, const float *inv_root,
                                           const float *occ, const float *virt, const float *diff,
@@ -856,7 +856,7 @@ int gdft_exg_dfk(const Blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_
     return 0;
 }
 
-static int exgrad_spin_flip_solve(const Blas *blas, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads,
+static int exgrad_spin_flip_solve(const gdft_blas *blas, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads,
                                   float xfrac, const float *t4, const float *alpha_e, const float *beta_e,
                                   float *out_e, float *out_amps) {
     const int64_t dim = o_a * v_b;
@@ -897,7 +897,7 @@ static int exgrad_spin_flip_solve(const Blas *blas, int64_t o_a, int64_t v_b, in
 }
 
 /* Spin-flip Tamm-Dancoff excitations from conventional 4-index ERIs. */
-int gdft_exg_sfconv(const Blas *blas, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads,
+int gdft_exg_sfconv(const gdft_blas *blas, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads,
                                  float xfrac, const float *eri, const float *alpha_occ,
                                  const float *beta_virt, const float *alpha_e, const float *beta_e,
                                  float *out_e, float *out_amps) {
@@ -934,7 +934,7 @@ int gdft_exg_sfconv(const Blas *blas, int64_t n, int64_t o_a, int64_t v_b, int64
 }
 
 /* Spin-flip Tamm-Dancoff excitations from density-fitted 3-center factors. */
-int gdft_exg_sfdf(const Blas *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt,
+int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt,
                                    int nthreads, float xfrac, const float *facs,
                                    const float *alpha_occ, const float *beta_virt,
                                    const float *alpha_e, const float *beta_e,
@@ -974,7 +974,7 @@ int gdft_exg_sfdf(const Blas *blas, int64_t naux, int64_t n, int64_t o_a, int64_
 }
 
 /* Accumulate (+=) symmetrized state-to-state transition density for one spin channel. */
-int gdft_exg_nacdm(const Blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_exg_nacdm(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
                                          const float *occ, const float *virt,
                                          const float *amp1, const float *amp2, float *sym_trans) {
     if (o == 0 || v == 0) return 0;
@@ -1036,7 +1036,7 @@ int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t *ao_atm,
 
 /* Project AO density-fitting factors (naux, n, n) into (B_oo, B_ov, B_vv) in parallel over p.
  * b_vv may be NULL if virtual_virtual is not cached. */
-int gdft_mo_facs(const Blas *blas, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_mo_facs(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads,
                             const float *storage, const float *occ, const float *virt,
                             float *b_oo, float *b_ov, float *b_vv) {
     if (naux <= 0 || n <= 0) return 0;
@@ -1102,7 +1102,7 @@ int gdft_mo_facs(const Blas *blas, int64_t naux, int64_t n, int64_t o, int64_t v
 /* Compute MO-space Coulomb response for 1 or 2 spin channels:
  * fit = sum_s B_in[s] (naux, m_in[s]) @ T[s]^T (m_in[s], count)
  * out_a[s] = weight * fit^T @ B_out_a[s], and optionally out_b[s] = weight * fit^T @ B_out_b[s]. */
-int gdft_mo_coul(const Blas *blas, int64_t naux, int64_t cnt, int nchannel, float wt, int nthreads,
+int gdft_mo_coul(const gdft_blas *blas, int64_t naux, int64_t cnt, int nchannel, float wt, int nthreads,
                       const int64_t *m_in, const float *const *b_in, const float *const *trials,
                       const int64_t *m_a, const float *const *b_a, float *const *out_a,
                       const int64_t *m_b, const float *const *b_b, float *const *out_b) {
