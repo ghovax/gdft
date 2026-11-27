@@ -1,3 +1,10 @@
+#ifdef __linux__
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#include <sys/mman.h>
+#endif
+#include <stdlib.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -273,4 +280,17 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const f
             }
         }
     }
+}
+
+void *gdft_big_alloc(size_t bytes) {
+    const size_t page = (size_t)1 << 21, size = (bytes / page + 1) * page;
+    void *mem = NULL;
+    if (posix_memalign(&mem, page, size)) return NULL;
+#ifdef __linux__
+    madvise(mem, size, MADV_HUGEPAGE);
+#endif
+    char *p = mem;
+#pragma omp parallel for schedule(static)
+    for (int64_t at = 0; at < (int64_t)(size / page); at++) memset(p + (size_t)at * page, 0, page);
+    return mem;
 }

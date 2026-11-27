@@ -52,6 +52,11 @@ static inline void mul_f(const Blas *blas, int trans_a, int trans_b, int64_t m, 
     blas->sgemm(ROW_MAJOR, trans_a ? TRANS : NO_TRANS, trans_b ? TRANS : NO_TRANS, m, n, k, 1.0f, a, lda, b,
                 ldb, beta, c, ldc);
 }
+/* c += alpha a b^T */
+static inline void mul_f_add(const Blas *blas, int64_t m, int64_t n, int64_t k, float alpha, const float *a,
+                             int64_t lda, const float *b, int64_t ldb, float *c, int64_t ldc) {
+    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, m, n, k, alpha, a, lda, b, ldb, 1.0f, c, ldc);
+}
 
 /* Copy count doubles into float32. */
 static inline void narrow(const double *src, int64_t cnt, float *out, int64_t nthreads) {
@@ -635,3 +640,71 @@ int gdft_df_tk(const Blas *blas, const float *facs, int64_t nfit, int64_t n, con
     return failed;
 }
 
+/* fitted derivative weights: dE = sum_P W_P . d(P|..) - 1/2 sum_PQ M_PQ dV_PQ */
+int gdft_df_gwts(const Blas *blas, const float *facs, const float *rm12, int64_t naux, int64_t nfit, int64_t n,
+                 const float *dens, const float *occ, int64_t no, float hyb_x, float *coeff, float *wts, double *met,
+                 int64_t nthreads) {
+    const int64_t nn = n * n, oo = hyb_x != 0.0f ? no * no : 0;
+    double *g = gdft_scr(9, (size_t)nfit * sizeof(double));
+    if (!g) return 1;
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t k = 0; k < nfit; k++) {
+        const float *restrict b = facs + k * nn;
+        double tot = 0.0;
+#pragma omp simd reduction(+ : tot)
+        for (int64_t e = 0; e < nn; e++) tot += (double)b[e] * (double)dens[e];
+        g[k] = tot;
+    }
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t p = 0; p < naux; p++) {
+        double tot = 0.0;
+        for (int64_t k = 0; k < nfit; k++) tot += (double)rm12[p * nfit + k] * g[k];
+        coeff[p] = (float)tot;
+    }
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t p = 0; p < naux; p++)
+        for (int64_t q = 0; q < naux; q++) met[p * naux + q] = (double)coeff[p] * (double)coeff[q];
+    if (!oo) return 0;
+    float *x = gdft_scr(10, (size_t)(nfit * oo) * sizeof(float));
+    float *d = gdft_scr(11, (size_t)(naux * oo) * sizeof(float));
+    float *mm = gdft_scr(12, (size_t)(naux * naux) * sizeof(float));
+    if (!x || !d || !mm) return 1;
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads) blas->set_threads(1);
+    int failed = 0;
+#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+    {
+        float *half = gdft_scr(13, (size_t)(n * no) * sizeof(float));
+        failed = !half;
+#pragma omp for schedule(static)
+        for (int64_t k = 0; k < nfit; k++) {
+            if (failed) continue;
+            mul_f(blas, 0, 0, n, no, n, facs + k * nn, n, occ, no, 0.0f, half, no);
+            mul_f(blas, 1, 0, no, no, n, occ, no, half, no, 0.0f, x + k * oo, no);
+        }
+    }
+    if (blas->set_threads) blas->set_threads(saved);
+    if (failed) return 1;
+    mul_f(blas, 0, 0, naux, oo, nfit, rm12, nfit, x, oo, 0.0f, d, oo);
+    mul_f(blas, 0, 1, naux, naux, oo, d, oo, d, oo, 0.0f, mm, naux);
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t e = 0; e < naux * naux; e++) met[e] -= 0.5 * (double)hyb_x * (double)mm[e];
+    if (blas->set_threads) blas->set_threads(1);
+#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+    {
+        float *half = gdft_scr(13, (size_t)(n * no) * sizeof(float));
+        failed = !half;
+#pragma omp for schedule(static)
+        for (int64_t p = 0; p < naux; p++) {
+            if (failed) continue;
+            float *restrict w = wts + p * nn;
+            const float c = coeff[p];
+#pragma omp simd
+            for (int64_t e = 0; e < nn; e++) w[e] = c * dens[e];
+            mul_f(blas, 0, 0, n, no, no, occ, no, d + p * oo, no, 0.0f, half, no);
+            mul_f_add(blas, n, n, no, -0.5f * hyb_x, half, no, occ, no, w, n);
+        }
+    }
+    if (blas->set_threads) blas->set_threads(saved);
+    return failed;
+}

@@ -19,6 +19,8 @@
 
 extern CINTIntegralFunction int2e_ip1_sph;
 extern CINTIntegralFunction int2c2e_sph, int3c2e_sph;
+extern void int3c2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
+extern CINTIntegralFunction int2c2e_ip1_sph;
 extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 
 /* optional methods, toggled by --feat a,b or swept on and off by --matrix a,b */
@@ -764,7 +766,20 @@ static void lap_stage(int stage, double *mark) {
 }
 
 /* density-fitting factors B (nfit, n, n) over the jkfit auxiliary basis */
-static float *df_build(const MolSystem *m, const Blas *bl, const double *schwarz, int nthreads, int64_t *nfit) {
+/* fitting data the gradient needs after the SCF */
+typedef struct {
+    float *facs, *rm12;
+    double *env;
+    int *bas;
+    int64_t *offs, naux, nfit, nsh;
+} DfCtx;
+
+static void df_free(DfCtx *d) {
+    free(d->facs), free(d->rm12), free(d->env), free(d->bas), free(d->offs);
+    memset(d, 0, sizeof(*d));
+}
+
+static float *df_build(const MolSystem *m, const Blas *bl, const double *schwarz, int nthreads, DfCtx *ctx) {
     const BenchElemBasis *eb[128] = {0};
     int64_t nsh = m->nbas, nprim = 0, env_len = PTR_ENV_START;
     for (size_t k = 0; k < sizeof(AUX_BASES) / sizeof(AUX_BASES[0]); k++) eb[AUX_BASES[k].z] = &AUX_BASES[k];
@@ -797,36 +812,33 @@ static float *df_build(const MolSystem *m, const Blas *bl, const double *schwarz
             for (int i = 0; i < x->nprim; i++) env[env_len++] = x->coeffs[i];
             offs[sh + 1] = offs[sh] + 2 * x->l + 1;
         }
-    const int64_t n = m->nao, naux = offs[nsh] - n, stride = n * (n + 1) / 2, aux_sh[2] = {m->nbas, nsh};
-    double *met = calloc((size_t)(naux * naux), sizeof(double));
-    const int64_t w2c = gdft_query_work((int64_t)int2c2e_sph, 2, (int *)m->atm, m->natm, bas, nsh, env);
-    gdft_int_mat((int64_t)int2c2e_sph, 0, w2c, met, offs, aux_sh, aux_sh, 1, 1, naux, naux, (int *)m->atm, m->natm, bas, nsh, env, nthreads);
-    const int64_t npairs = (int64_t)m->nbas * (m->nbas + 1) / 2;
-    int64_t *sh0 = malloc((size_t)npairs * sizeof(int64_t)), *sh1 = malloc((size_t)npairs * sizeof(int64_t));
-    gdft_shell_pairs(0, m->nbas, sh0, sh1);
-    float *pair_q = malloc((size_t)npairs * sizeof(float)), *aux_q = malloc((size_t)(nsh - m->nbas) * sizeof(float));
-    for (int64_t p = 0; p < npairs; p++) pair_q[p] = (float)schwarz[sh0[p] * m->nbas + sh1[p]];
-    for (int64_t s = m->nbas; s < nsh; s++) {
-        double peak = 0.0;
-        for (int64_t f = offs[s] - n; f < offs[s + 1] - n; f++)
-            if (met[f * naux + f] > peak) peak = met[f * naux + f];
-        aux_q[s - m->nbas] = (float)sqrt(peak);
-    }
-    float *raw = calloc((size_t)(naux * stride), sizeof(float));
+    const int64_t n = m->nao, naux = offs[nsh] - n;
+    float *rm12 = calloc((size_t)(naux * naux), sizeof(float));
+    float *facs = gdft_big_alloc((size_t)(naux * n * n) * sizeof(float));
     CINTOpt *opt = NULL;
     int3c2e_optimizer(&opt, (int *)m->atm, m->natm, bas, nsh, env);
-    const int64_t w3c = gdft_query_work((int64_t)int3c2e_sph, 3, (int *)m->atm, m->natm, bas, nsh, env);
-    gdft_3c_pack((int64_t)int3c2e_sph, (int64_t)opt, w3c, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, 1e-10, (int *)m->atm, m->natm, bas, nsh, env, nthreads);
+    const int64_t w2 = gdft_query_work((int64_t)int2c2e_sph, 2, (int *)m->atm, m->natm, bas, nsh, env);
+    const int64_t w3 = gdft_query_work((int64_t)int3c2e_sph, 3, (int *)m->atm, m->natm, bas, nsh, env);
+    const int64_t kept = gdft_df_make(bl, (int64_t)int2c2e_sph, w2, (int64_t)int3c2e_sph, (int64_t)opt, w3, offs, m->nbas,
+                                      schwarz, 1e-10, 1e-10, (int *)m->atm, m->natm, bas, nsh, env, rm12, facs, nthreads);
     CINTdel_optimizer(&opt);
-    float *rm12 = calloc((size_t)(naux * naux), sizeof(float)), *facs = NULL;
-    const int64_t kept = llabs(gdft_met_ifac(bl, met, naux, 1e-10, rm12, nthreads));
-    if (kept > 0) {
-        facs = malloc((size_t)(kept * n * n) * sizeof(float));
-        gdft_df_facs(bl, raw, rm12, naux, kept, n, facs, nthreads);
-    }
-    *nfit = kept;
-    free(env); free(bas); free(offs); free(met); free(sh0); free(sh1); free(pair_q); free(aux_q); free(raw); free(rm12);
+    if (kept <= 0) free(facs), facs = NULL;
+    *ctx = (DfCtx){facs, rm12, env, bas, offs, naux, kept, nsh};
     return facs;
+}
+
+/* adds the fitted two-electron gradient; occ holds L with D = L L^T */
+static int df_grad(const MolSystem *m, const Blas *bl, const DfCtx *d, const double *schwarz, const double *dens,
+                   const float *occ, int64_t no, double hyb_x, int nthreads, double *grad) {
+    CINTOpt *opt = NULL;
+    int3c2e_ip1_optimizer(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const int64_t w3 = gdft_query_work((int64_t)int3c2e_ip1_sph, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const int64_t w2 = gdft_query_work((int64_t)int2c2e_ip1_sph, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const int bad = gdft_df_grad(bl, (int64_t)int3c2e_ip1_sph, (int64_t)opt, w3, (int64_t)int2c2e_ip1_sph, w2, d->facs,
+                                 d->rm12, d->nfit, d->offs, m->nbas, schwarz, dens, occ, no, hyb_x, 1e-10, (int *)m->atm,
+                                 m->natm, d->bas, d->nsh, d->env, grad, nthreads);
+    CINTdel_optimizer(&opt);
+    return bad;
 }
 
 static int run_case(const BenchCase *c, int nthreads, CaseResult *res, WarmStart *warm) {
@@ -927,8 +939,9 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res, WarmStart
 
     double e_prev = 0.0, e_tot = 0.0;
     int max_it = 60, it = 0;
-    int64_t nfit = 0;
-    float *dfb = (feats & FT_DF) ? df_build(&m, &bl, schwarz, nthreads, &nfit) : NULL;
+    DfCtx dctx = {0};
+    float *dfb = (feats & FT_DF) ? df_build(&m, &bl, schwarz, nthreads, &dctx) : NULL;
+    const int64_t nfit = dctx.nfit;
     float *df_occ = NULL;
     int64_t df_no = m.nocc;
     if (dfb) {
@@ -1105,6 +1118,22 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res, WarmStart
         free(ngrad);
 
         lap_stage(ST_GRAD1, &mark);
+        if (dfb) {
+            float *occ_l = malloc((size_t)(n * m.nocc) * sizeof(float));
+            for (int64_t r = 0; r < n; r++)
+                for (int64_t k = 0; k < m.nocc; k++) occ_l[r * m.nocc + k] = (float)(sqrt(2.0) * C_d[r * nmo + k]);
+            double *two = calloc((size_t)(3 * m.natm), sizeof(double));
+            if (df_grad(&m, &bl, &dctx, schwarz, D_d, occ_l, m.nocc, fs.hyb_x, nthreads, two)) fprintf(stderr, "df_grad failed\n");
+            if (getenv("GDFT_GRADCHK")) {
+                double *ref = calloc((size_t)(3 * m.natm), sizeof(double)), worst = 0.0;
+                gdft_2e_grad((int64_t)int2e_ip1_sph, 0, gdft_query_work((int64_t)int2e_ip1_sph, 4, m.atm, m.natm, m.bas, m.nbas, m.env), D_d, fs.hyb_x, n, m.ao_offs, m.sh_atm, schwarz, m.nbas, 1e-11, m.atm, m.natm, m.bas, m.nbas, m.env, ref, nthreads);
+                for (int i = 0; i < 3 * m.natm; i++) worst = fmax(worst, fabs(ref[i] - two[i]));
+                fprintf(stderr, "[gradchk] %s max|df-exact|=%.2e\n", c->name, worst);
+                free(ref);
+            }
+            for (int i = 0; i < 3 * m.natm; i++) grad[i] += two[i];
+            free(two); free(occ_l);
+        } else {
         /* 2e gradient via libgdft core kernel gdft_2e_grad */
         int64_t wip2e = gdft_query_work((int64_t)int2e_ip1_sph, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
         CINTOpt *opt_ip1 = NULL;
@@ -1113,6 +1142,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res, WarmStart
         gdft_2e_grad((int64_t)int2e_ip1_sph, (int64_t)opt_ip1, wip2e, D_d, fs.hyb_x, n, m.ao_offs, m.sh_atm, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, grad, nthreads);
         if (opt_ip1) CINTdel_optimizer(&opt_ip1);
 
+        }
         lap_stage(ST_GRAD2, &mark);
         /* XC gradient */
         if (fs.is_dft) {
@@ -1300,7 +1330,7 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res, WarmStart
     free(S_f); free(X_f); free(H_f); free(C_f); free(D_f); free(vxc_f);
     free(occ_idx); free(occ_wt_d); free(fac_d); free(C_occ);
     free(D_d); free(half_jk); free(jk_d);
-    free(dfb); free(df_occ);
+    free(df_occ); df_free(&dctx);
     if (fs.is_dft) free_grid(&grid);
     free_func(&fs);
     if (opt2e) CINTdel_optimizer(&opt2e);
