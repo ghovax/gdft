@@ -448,6 +448,46 @@ static void heavy_atoms_match_reference(const g16_func *f) {
     g16_func_close(hf);
 }
 
+/* HBr with the LANL2DZ valence basis and potential on bromine, through Gen and the potential input */
+static void potential_matches_reference(void) {
+    /* PySCF RHF with def2-universal-jkfit fitting */
+    static const float ENERGY = -13.512114f, GRAD[3] = {0.0016951f, 0.0033901f, 0.0245783f};
+    static const char *const INPUT =
+        "# hf/genecp\n\nhbr\n\n0 1\nH 0 0 0\nBr 0.1 0.2 1.45\n\n"
+        "H 0\nS 3 1.00\n13.010701 0.019682158\n1.9622572 0.13796524\n0.44453796 0.47831935\n"
+        "S 1 1.00\n0.12194962 1.0\nP 1 1.00\n0.8 1.0\n****\n"
+        "Br 0\nS 2 1.00\n1.159 -3.0378769\n0.7107 3.3703735\nS 1 1.00\n0.1905 1.0\n"
+        "P 2 1.00\n2.691 -0.11898\n0.4446 1.0424471\nP 1 1.00\n0.1377 1.0\n****\n\n"
+        "Br 0\nBr-ECP 3 28\n"
+        "f\n4\n1 213.6143969 -28.0\n2 41.058538 -134.9268852\n2 8.7086530 -41.9271913\n2 2.6074661 -5.9336420\n"
+        "s-f\n4\n0 54.1980682 3.0\n1 32.9053558 27.3430642\n2 13.6744890 118.8028847\n2 3.0341152 43.4354876\n"
+        "p-f\n5\n0 54.2563340 5.0\n1 26.0095593 25.0504252\n2 28.2012995 92.6157463\n2 9.4341061 95.8249016\n"
+        "2 2.5321764 26.2684983\n"
+        "d-f\n5\n0 87.6328721 3.0\n1 61.7373377 22.5533557\n2 32.4385104 178.1241988\n2 8.7537199 76.9924162\n"
+        "2 1.6633189 9.4818270\n\n";
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    const char *cur = INPUT;
+    ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 2, ERR, sizeof(ERR)), 0);
+    ASSERT_TRUE(in.ncore[0] == 0 && in.ncore[1] == 28);
+    gdft_ckpt ck = {0};
+    job.ck = &ck;
+    double grad[6];
+    gdft_res res = {.grad = grad};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+    printf("HBr potential: %.6f, gradient %.6f %.6f %.6f\n", res.energy, grad[3], grad[4], grad[5]);
+    ASSERT_NEAR((float)res.energy, ENERGY, 5e-5f);
+    for (int k = 0; k < 3; k++) {
+        ASSERT_NEAR((float)grad[3 + k], GRAD[k], 5e-5f);
+        ASSERT_NEAR((float)grad[k], -GRAD[k], 5e-5f);
+    }
+    ASSERT_TRUE(ck.ncore && ck.ncore[0] == 0 && ck.ncore[1] == 28);
+    gdft_ckpt_free(&ck);
+    g16_func_close(hf);
+}
+
 /* the built-in second derivatives against libxc over densities, polarizations and reduced gradients */
 static void builtin_derivatives_match_libxc(void) {
     enum { NN = 6, NZ = 4, NS = 5, NP = NN * NZ * NS };
@@ -554,6 +594,7 @@ int main(void) {
     if (!f) return EXIT_FAILURE;
     std_frame_matches_gaussian(f);
     heavy_atoms_match_reference(f);
+    potential_matches_reference();
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);

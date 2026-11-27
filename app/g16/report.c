@@ -28,7 +28,7 @@ double g16_nn_energy(const gjf_job *in, const double *xyz) {
         for (int b = 0; b < a; b++) {
             double r2 = 0.0;
             for (int k = 0; k < 3; k++) r2 += pow(xyz[3 * a + k] - xyz[3 * b + k], 2);
-            e += in->z[a] * in->z[b] / sqrt(r2);
+            e += (in->z[a] - in->ncore[a]) * (in->z[b] - in->ncore[b]) / sqrt(r2);
         }
     return e;
 }
@@ -280,7 +280,7 @@ void g16_print_system(g16_trace *t, const gdft_job *job) {
     g16_link(t, 301);
     print_basis(t, job);
     int nelec = -in->charge;
-    for (int a = 0; a < in->natm; a++) nelec += in->z[a];
+    for (int a = 0; a < in->natm; a++) nelec += in->z[a] - in->ncore[a];
     fprintf(out, "%6d alpha electrons%9d beta electrons\n", nelec / 2, nelec / 2);
     fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", g16_nn_energy(in, in->xyz));
 }

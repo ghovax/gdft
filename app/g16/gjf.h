@@ -35,7 +35,10 @@ typedef struct {
     size_t mol_len;
     int connectivity;  /* Geom=Connectivity: a table follows the molecule */
     const char *gen;   /* the general basis input of Gen, closed by a blank line; null otherwise */
+    int pseudo;        /* potentials follow Gen: GenECP or Pseudo=Read */
+    const char *ecp;   /* that input, closed by a blank line; null otherwise */
     int z[GJF_MAXATM];
+    int ncore[GJF_MAXATM]; /* core electrons the potentials replace, set by the job setup */
     double xyz[3 * GJF_MAXATM]; /* bohr */
 } gjf_job;
 

@@ -30,7 +30,7 @@ static void print_chg(FILE *out, const gjf_job *in, const gdft_prop *p) {
     for (int a = 0; a < in->natm; a++) {
         float pop = 0.0f;
         for (int b = 0; b < in->natm; b++) pop += p->cond[a * in->natm + b];
-        q[a] = heavy[a] = (float)in->z[a] - pop;
+        q[a] = heavy[a] = (float)(in->z[a] - in->ncore[a]) - pop;
         total += q[a];
     }
     fprintf(out, " Mulliken charges:\n%16d\n", 1);
