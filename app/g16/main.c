@@ -149,11 +149,9 @@ int main(int argc, char **argv) {
     g16_scratch_path(scratch, sizeof(scratch));
     remove(scratch); /* a leftover of an earlier process with the same id */
 
-    fprintf(out, " Entering g16 (gdft): a Gaussian-compatible front end of libgdft. This is not Gaussian.\n");
     char err[512] = "", exe[PATH_MAX];
     if (!realpath(argv[0], exe)) snprintf(exe, sizeof(exe), "%s", argv[0]);
-    if (argc > 1) fprintf(out, " Input=%s\n Output=%s\n", ipath, opath);
-    fprintf(out, " Initial command:\n %s\n", exe);
+    g16_print_banner(out, exe, argc > 1 ? ipath : NULL, argc > 1 ? opath : NULL, scratch);
     int status = run_steps(out, text, scratch, exe, err, sizeof(err));
     if (status) {
         if (err[0]) fprintf(out, " QPErr --- A syntax error was detected in the input line.\n %s\n", err);

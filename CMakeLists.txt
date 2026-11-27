@@ -141,6 +141,12 @@ endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     # job setup, checkpoint reuse and step execution, shared by the g16 binary and the driver test
     add_library(gdft_app STATIC app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c)
+    set(G16_GEN "${CMAKE_CURRENT_BINARY_DIR}/gen")
+    add_custom_target(g16_build_id BYPRODUCTS "${G16_GEN}/build_id.h"
+        COMMAND ${CMAKE_COMMAND} "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${G16_GEN}/build_id.h"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_id.cmake")
+    add_dependencies(gdft_app g16_build_id)
+    target_include_directories(gdft_app PRIVATE "${G16_GEN}")
     target_include_directories(gdft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CINT_INC}" "${XC_INC}"
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks")
     target_link_libraries(gdft_app PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")

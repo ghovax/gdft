@@ -58,6 +58,14 @@ static void trace_covers_link_steps(void) {
     ASSERT_EQ(count_of(json, "\"gdft_job_run\""), 2);
 }
 
+static void banner_names_gdft_build(void) {
+    read_text("plain.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, " Entering Gaussian System, Link 0=") == plain);
+    ASSERT_TRUE(strstr(plain, "-scrdir=") != NULL && strstr(plain, " Entering Link 1 = ") != NULL);
+    ASSERT_EQ(count_of(plain, " Gaussian 16:  gdft-"), 1);
+    ASSERT_TRUE(strstr(plain, "This is not Gaussian") == NULL && strstr(plain, "Copyright") == NULL);
+}
+
 static void trace_survives_error_termination(void) {
     write_text("b.gjf", "# hf sto-3g scf=(maxcycle=1) force\n\nwater\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
     ASSERT_EQ(run_g16("--trace=v.json b.gjf b.log"), 1);
@@ -114,6 +122,7 @@ int main(int argc, char **argv) {
     if (argc < 2 || !mkdtemp(dir) || chdir(dir)) return EXIT_FAILURE;
     bin = argv[1];
     trace_covers_link_steps();
+    banner_names_gdft_build();
     trace_survives_error_termination();
     trace_write_failure_fails();
     bad_options_fail();
