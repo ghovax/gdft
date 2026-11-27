@@ -11,7 +11,7 @@
 - [tests/](tests/): Pure C test suite (`ctest`)
 - [benchmarks/](benchmarks/): Parallel C microbenchmarks (`bench.c`), full-molecule Gaussian 16 comparison driver (`mol_bench.c`), and geometries (`molecules/*.xyz`)
 - [docs/architecture.md](docs/architecture.md): Design, numerics, memory model, performance, and validation
-- [docs/api.md](docs/api.md): Public C ABI, naming conventions, and `Blas` table contract
+- [docs/api.md](docs/api.md): Public C ABI, naming conventions, and `gdft_blas` table contract
 
 ## Build, Test, and Benchmark
 

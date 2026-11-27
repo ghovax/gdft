@@ -15,7 +15,7 @@
 
 
 /* out[P] = C^T B_P C, factors (naux, n, n), C (n, o), out (naux, o, o). */
-int gdft_proj_occ(const Blas *blas, int64_t naux, int64_t n, int64_t o, const float *facs,
+int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const float *facs,
                           const float *c, int nthreads, float *out) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
@@ -36,7 +36,7 @@ int gdft_proj_occ(const Blas *blas, int64_t naux, int64_t n, int64_t o, const fl
 }
 
 /* weights[Q] += scale C d_Q C^T, d (naux, o, o), weights (naux, n, n). */
-int gdft_expand_occ(const Blas *blas, int64_t naux, int64_t n, int64_t o, const float *d, const float *c,
+int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const float *d, const float *c,
                          float scl, int nthreads, float *wts) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
@@ -60,7 +60,7 @@ int gdft_expand_occ(const Blas *blas, int64_t naux, int64_t n, int64_t o, const 
 
 
 /* Project overlap_first (npert, n, n) and fock_first (npert, n, n) into (o, o) and (o, v) MO blocks. */
-int gdft_proj_d(const Blas *blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads,
+int gdft_proj_d(const gdft_blas *blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads,
                                const float *occ, const float *virt, const float *ovlp, const float *fock,
                                float *ovlp_oo, float *ovlp_ov, float *fock_oo, float *fock_ov) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
@@ -91,7 +91,7 @@ int gdft_proj_d(const Blas *blas, int64_t npert, int64_t n, int64_t o, int64_t v
 
 /* Project candidates (m, dim) orthogonal to basis (k, dim) twice, then orthonormalize via Gram eigendecomposition.
  * Writes up to m orthonormal rows into out (m, dim) and sets *out_count. candidates may be modified in place. */
-int gdft_krylov_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, float dir_flr, float rank_flr,
+int gdft_krylov_orth(const gdft_blas *blas, int64_t m, int64_t k, int64_t dim, float dir_flr, float rank_flr,
                             float *cands, const float *basis, float *out, int64_t *out_cnt) {
     *out_cnt = 0;
     if (m <= 0 || dim <= 0) return 0;
@@ -163,7 +163,7 @@ int gdft_krylov_orth(const Blas *blas, int64_t m, int64_t k, int64_t dim, float 
 
 /* Compute residual = projected - coefficients^T @ product and weighted Euclidean row norms.
  * projected: (count, dim); coefficients: (size, count); product: (size, dim); weight: (dim,) or NULL. */
-int gdft_krylov_res(const Blas *blas, int64_t cnt, int64_t size, int64_t dim, int nthreads,
+int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t dim, int nthreads,
                          const float *proj, const float *coeff, const float *prod, const float *wt,
                          float *res, float *norms) {
     memcpy(res, proj, (size_t)(cnt * dim) * sizeof(float));
@@ -517,7 +517,7 @@ int gdft_geom_hinv(int64_t n_atoms, const float *xyz, const float *rad, float bo
 }
 
 /* Iterative Newton-Raphson back-transformation of delta_internal into Cartesian coords (n_atoms, 3). */
-int gdft_geom_bxf(const Blas *blas, int64_t n_atoms, float *xyz, int64_t n_int, const int32_t *specs,
+int gdft_geom_bxf(const gdft_blas *blas, int64_t n_atoms, float *xyz, int64_t n_int, const int32_t *specs,
                              const float *delta_int, int max_iter, float tol, float rcond) {
     const int64_t n_dof = 3 * n_atoms;
     const gdft_mark mark = gdft_arena_mark();
@@ -545,7 +545,7 @@ int gdft_geom_bxf(const Blas *blas, int64_t n_atoms, float *xyz, int64_t n_int, 
 }
 
 /* Compute tangent-space projector I - B^+ B (n_dof, n_dof) and constraint residual (n_int,). */
-int gdft_geom_cproj(const Blas *blas, int64_t n_atoms, const float *xyz, int64_t n_int,
+int gdft_geom_cproj(const gdft_blas *blas, int64_t n_atoms, const float *xyz, int64_t n_int,
                                    const int32_t *specs, const float *tgts, float rcond, float *projector,
                                    float *res) {
     const int64_t n_dof = 3 * n_atoms;
@@ -569,7 +569,7 @@ int gdft_geom_cproj(const Blas *blas, int64_t n_atoms, const float *xyz, int64_t
 }
 
 /* Apply safeguarded BFGS update to inv_hess and return trust-radius-clamped projected step. */
-int gdft_geom_pbfgs(const Blas *blas, int64_t n_dof, float *inv_hess, const float *projector,
+int gdft_geom_pbfgs(const gdft_blas *blas, int64_t n_dof, float *inv_hess, const float *projector,
                                     const float *pos, const float *proj_grad, const float *prev_pos,
                                     const float *prev_grad, int has_prev, float max_step_norm, float *dir) {
     const gdft_mark mark = gdft_arena_mark();
@@ -647,7 +647,7 @@ static float geom_solve_min_sh(int64_t cnt, const float *evals, const float *pgr
 }
 
 /* Baker P-RFO step: maximize along lowest mode, minimize along remaining modes, clamp to trust_radius. */
-int gdft_geom_prfo(const Blas *blas, int64_t n, const float *grad, const float *hess, float trust_rad,
+int gdft_geom_prfo(const gdft_blas *blas, int64_t n, const float *grad, const float *hess, float trust_rad,
                         float *step) {
     if (n <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -732,7 +732,7 @@ static float geom_irc_res(int64_t n, const float *evals, const float *pgrad, con
 }
 
 /* Gonzalez-Schlegel hypersphere-constrained Newton step (H - lambda I) dq = -g. */
-int gdft_geom_irc(const Blas *blas, int64_t n, const float *grad, const float *hess,
+int gdft_geom_irc(const gdft_blas *blas, int64_t n, const float *grad, const float *hess,
                                    const float *displacement, float rad, float *step) {
     if (n <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -778,7 +778,7 @@ int gdft_geom_irc(const Blas *blas, int64_t n, const float *grad, const float *h
 }
 
 /* Compute orthonormal complement basis (n_dof, n_dof - n_rigid) of orthonormal rigid rows (n_rigid, n_dof). */
-int gdft_geom_ibasis(const Blas *blas, int64_t n_dof, int64_t n_rigid, const float *rigid, float *basis) {
+int gdft_geom_ibasis(const gdft_blas *blas, int64_t n_dof, int64_t n_rigid, const float *rigid, float *basis) {
     const int64_t n_int = n_dof - n_rigid;
     if (n_int <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -799,7 +799,7 @@ int gdft_geom_ibasis(const Blas *blas, int64_t n_dof, int64_t n_rigid, const flo
 }
 
 /* Project Cartesian Hessian (n_dof, n_dof) into internal basis (n_dof, n_int): basis^T @ H @ basis. */
-int gdft_geom_phess(const Blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
+int gdft_geom_phess(const gdft_blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
                                        const float *hess, float *int_hess) {
     if (n_int <= 0) return 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -812,7 +812,7 @@ int gdft_geom_phess(const Blas *blas, int64_t n_dof, int64_t n_int, const float 
 }
 
 /* Compute lowest mass-weighted internal eigenvalue and corresponding unit mode in mass-weighted coords. */
-int gdft_geom_minm(const Blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
+int gdft_geom_minm(const gdft_blas *blas, int64_t n_dof, int64_t n_int, const float *basis,
                                const float *sqrt_masses, const float *hess, float *lowest_eval,
                                float *lowest_mode) {
     if (n_int <= 0) return 0;

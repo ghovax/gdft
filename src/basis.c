@@ -179,7 +179,7 @@ typedef struct {
     float *parts;
     int64_t next;
     int failed;
-} Job;
+} job_t;
 
 /* Built once per (layout, derivative order, cutoff, lowest component) and kept for the life of the process by
  * BasisLayout's plan cache, so the allocations here are setup cost, not a hot path: one benzene frequency job builds
@@ -278,7 +278,7 @@ static int usable_thr_cnt(int64_t nbatch, int nthreads) {
     return nbatch > BASIS_MIN_BATS && nthreads > 1 ? nthreads : 1;
 }
 
-static void bat_points(const Job *job, int64_t bat, float *xyz, int64_t *first, int64_t *np) {
+static void bat_points(const job_t *job, int64_t bat, float *xyz, int64_t *first, int64_t *np) {
     const int64_t start = bat * job->wid;
     *first = start;
     *np = job->npoint - start < job->wid ? job->npoint - start : job->wid;
@@ -289,7 +289,7 @@ static void bat_points(const Job *job, int64_t bat, float *xyz, int64_t *first, 
 
 static void eval_worker(void *context, int thr) {
     (void)thr;
-    Job *job = context;
+    job_t *job = context;
     const gdft_basis_plan *plan = job->plan;
     float *mono = scr(0, plan->basis.nmonomial * BASIS_CHUNK);
     const int64_t nbatch = (job->npoint + job->wid - 1) / job->wid;
@@ -306,7 +306,7 @@ static void eval_worker(void *context, int thr) {
 int gdft_bas_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, int64_t width, int nthreads,
                              float *out) {
     int64_t bat = width < 1 ? 1 : (width > BASIS_CHUNK ? BASIS_CHUNK : width);
-    Job job = {.plan = plan, .points = points, .npoint = npoint, .wid = bat, .nact_sh = plan->nact_sh,
+    job_t job = {.plan = plan, .points = points, .npoint = npoint, .wid = bat, .nact_sh = plan->nact_sh,
                .nactive = plan->nactive, .out = out, .next = 0, .failed = 0};
     parallel_run(nthreads, eval_worker, &job);
     return job.failed;
@@ -314,7 +314,7 @@ int gdft_bas_eval(gdft_basis_plan *plan, const float *points, int64_t npoint, in
 
 /* Rows of one atom's shells are evaluated into a private buffer and contracted at once. */
 static void proj_worker(void *context, int thr) {
-    Job *job = context;
+    job_t *job = context;
     const gdft_basis_plan *plan = job->plan;
     const gdft_basis *b = &plan->basis;
     const int order = plan->ord;
@@ -411,7 +411,7 @@ int gdft_bas_proj(gdft_basis_plan *plan, const float *points, int64_t npoint, in
     const int thrs = usable_thr_cnt((npoint + bat - 1) / bat, nthreads);
     float *parts = scr(2, (int64_t)thrs * cnt);
     memset(parts, 0, (size_t)((int64_t)thrs * cnt) * sizeof(float));
-    Job job = {.plan = plan, .points = points, .npoint = npoint, .wid = bat,
+    job_t job = {.plan = plan, .points = points, .npoint = npoint, .wid = bat,
                .nact_sh = plan->nact_sh, .nactive = plan->nactive, .ncomp = plan->ncomponent,
                .second = second, .nspin = nspin, .grad = gradient, .hess = hessian, .wts = weights,
                .axis_tgts = axis_targets, .splits = splits, .parts = parts, .next = 0, .failed = 0};

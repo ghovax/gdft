@@ -2,7 +2,7 @@
 #include "priv.h"
 
 /* Projector onto internal motions, P = I - R^T R over the orthonormal rigid-body modes R. */
-static void rigid_proj(const Blas *bl, int natm, const float *xyz, float *proj) {
+static void rigid_proj(const gdft_blas *bl, int natm, const float *xyz, float *proj) {
     int dof = 3 * natm;
     float *mass = malloc((size_t)natm * sizeof(float)), *modes = malloc((size_t)(6 * dof) * sizeof(float));
     for (int a = 0; a < natm; a++) mass[a] = 1.0f;
@@ -20,7 +20,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     double *g_user = res->grad;
     memset(res, 0, sizeof(*res));
     res->grad = g_user;
-    const Blas *bl = job->bl;
+    const gdft_blas *bl = job->bl;
     double *xyz = malloc((size_t)dof * sizeof(double)), *g_cart = calloc((size_t)dof, sizeof(double));
     float *vec = malloc((size_t)(5 * dof) * sizeof(float));
     float *pos = vec, *prev_pos = vec + dof, *grad = vec + 2 * dof, *prev_grad = vec + 3 * dof, *step = vec + 4 * dof;

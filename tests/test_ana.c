@@ -4,7 +4,7 @@
 #include <math.h>
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     /* Krylov orthonormalization */
     const float basis[2 * 3] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
     float cands[2 * 3] = {1.0f, 1.0f, 2.0f, 2.0f, 0.0f, 0.0f};

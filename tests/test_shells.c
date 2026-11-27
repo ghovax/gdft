@@ -52,7 +52,7 @@ static double fit_energy(int *atm, int *bas, double *env, const int64_t *offs, c
     return e;
 }
 
-static void check_fit_grad(const Blas *bl, int *atm, int *bas, double *env) {
+static void check_fit_grad(const gdft_blas *bl, int *atm, int *bas, double *env) {
     enum { N = 6, NX = 3, NO = 2 };
     const int64_t offs[8] = {0, 1, 4, 5, 6, 7, 8, 9}, ao_sh[2] = {0, 4}, aux_sh[2] = {4, 7};
     int64_t sh0[10], sh1[10];
@@ -100,7 +100,7 @@ static void check_fit_grad(const Blas *bl, int *atm, int *bas, double *env) {
 }
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
 
     /* H2O minimal GTO basis (4 orb shells -> 6 AOs) + 3 aux s-shells (3 aux AOs) */
     const int natm = 3, nbas_orb = 4, nbas_all = 7;

@@ -42,20 +42,20 @@ void gdft_shell_maxima(const double *dm, const int64_t *offsets, int64_t count, 
 typedef struct {
     double q;
     int32_t k, l;
-} Pair;
+} pair_t;
 
 typedef struct {
     const double *coul_first, *coul_second, *coul_wts;
     const double *ex_first, *ex_second, *ex_wts;
     int64_t ncoulomb, nexchange, n, nshell;
     double *bounds; /* shell maxima: coulomb first, second, exchange first, second */
-} Weights;
+} wts_t;
 
-Pair *sorted_pairs(const double *schwarz, int64_t nshell, int symmetric, int64_t *count);
+pair_t *sorted_pairs(const double *schwarz, int64_t nshell, int symmetric, int64_t *count);
 /* Transposes the first factors (the caller passes them untransposed) and computes the shell maxima. */
-void prepare_weights(Weights *w, const int64_t *offsets, int64_t nthreads);
+void prepare_weights(wts_t *w, const int64_t *offsets, int64_t nthreads);
 
-static inline double wt_bound(const Weights *w, int64_t i, int64_t j, int64_t k, int64_t l, double mirror) {
+static inline double wt_bound(const wts_t *w, int64_t i, int64_t j, int64_t k, int64_t l, double mirror) {
     const int64_t ns = w->nshell, s = ns * ns, nc = w->ncoulomb, ne = w->nexchange;
     double bound = 0.0;
     for (int64_t c = 0; c < nc; c++) /* first factors are stored transposed */
@@ -68,7 +68,7 @@ static inline double wt_bound(const Weights *w, int64_t i, int64_t j, int64_t k,
     return bound;
 }
 
-static inline void wt_vec(const Weights *w, double *restrict out, int64_t i0, int64_t ni, int64_t j, int64_t k,
+static inline void wt_vec(const wts_t *w, double *restrict out, int64_t i0, int64_t ni, int64_t j, int64_t k,
                                  int64_t l, double mirror) {
     const int64_t n = w->n;
 #pragma omp simd
@@ -359,10 +359,10 @@ void gdft_chg_grad(int64_t fn, int64_t opt, double *fn_rows, double *point_rows,
 typedef struct {
     double q;
     int32_t i, j;
-} BraKet;
+} braket_t;
 
 static int by_braket_bound(const void *a, const void *b) {
-    const BraKet *x = a, *y = b;
+    const braket_t *x = a, *y = b;
     if (x->q != y->q) return x->q < y->q ? 1 : -1;
     return x->i != y->i ? x->i - y->i : x->j - y->j;
 }
@@ -373,7 +373,7 @@ typedef struct {
     const double *dk;   /* (nk, n, n) exchange densities */
     const double *dkt;  /* their transposes (same pointer when symmetric) */
     int general;        /* exchange densities are not symmetric: two accumulators per density */
-} Densities;
+} dens_set_t;
 
 /* Half exchange updates of one (l, k, j) slice: a[c n + r] receives K_rc. */
 /* ni is a literal after inlining: plain loops unroll fully, while a simd reduction over three or five lanes spills
@@ -414,10 +414,10 @@ typedef struct {
     int64_t i0, j0, k0, l0, ni, nj, nk, nl;
     double dbra, dket, other; /* other: bra and ket pairs differ */
     double bra_fac, ket_fac, k_wt;
-} Quartet;
+} quartet_t;
 
 static inline __attribute__((always_inline)) void contract(const int ni, const double *restrict blk,
-                                                           const Densities *data, const Quartet *t, double *restrict acc) {
+                                                           const dens_set_t *data, const quartet_t *t, double *restrict acc) {
     const int64_t n = data->n, nn = n * n;
     double *const coul = acc, *const ex = acc + data->nj * nn, *const mir = ex + data->nk * nn;
     /* Scalar fast path for (s s | s s) quartets. */
@@ -543,7 +543,7 @@ static inline __attribute__((always_inline)) void contract(const int ni, const d
             }
 }
 
-static void dispatch(const double *blk, const Densities *data, const Quartet *t, double *acc) {
+static void dispatch(const double *blk, const dens_set_t *data, const quartet_t *t, double *acc) {
     switch (t->ni) {
     case 1: contract(1, blk, data, t, acc); break;
     case 3: contract(3, blk, data, t, acc); break;
@@ -583,9 +583,9 @@ static double sym_maxima(const double *dm, int64_t cnt, int64_t n, const int64_t
 void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, int64_t nj, const double *dk,
                     const double *dkt, int64_t nk, int64_t general, int64_t n, const int64_t *offs,
                     const double *schwarz, int64_t nshell, double tol, TABLES, double *half, int64_t nthreads) {
-    const Densities data = {n, nj, nk, dj, dk, dkt, (int)general};
-    const Densities data_j = {n, nj, 0, dj, NULL, NULL, 0};
-    const Densities data_k = {n, 0, nk, NULL, dk, dkt, (int)general};
+    const dens_set_t data = {n, nj, nk, dj, dk, dkt, (int)general};
+    const dens_set_t data_j = {n, nj, 0, dj, NULL, NULL, 0};
+    const dens_set_t data_k = {n, 0, nk, NULL, dk, dkt, (int)general};
     const int64_t mats = nj + nk * (general ? 2 : 1), wid = mats * n * n;
     double *coul_bounds = scr(0, nshell * nshell), *ex_bounds = scr(1, nshell * nshell);
     const double coul_peak = nj ? sym_maxima(dj, nj, n, offs, nshell, coul_bounds) : 0.0;
@@ -600,7 +600,7 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
     }
     const double glob = coul_peak > ex_peak ? coul_peak : ex_peak;
     int64_t max = 1;
-    BraKet *pairs = scr(2, ((nshell * (nshell + 1) / 2 + 1) * (int64_t)sizeof(BraKet) + 7) / 8);
+    braket_t *pairs = scr(2, ((nshell * (nshell + 1) / 2 + 1) * (int64_t)sizeof(braket_t) + 7) / 8);
     int64_t npairs = 0;
     double max_q = 0.0;
     for (int64_t i = 0; i < nshell; i++) {
@@ -615,9 +615,9 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
             const double q = schwarz[i * nshell + j];
             if (q * max_q < tol || q * max_q * glob < tol) continue;
             const int swap = offs[j + 1] - offs[j] > offs[i + 1] - offs[i];
-            pairs[npairs++] = (BraKet){q, (int32_t)(swap ? j : i), (int32_t)(swap ? i : j)};
+            pairs[npairs++] = (braket_t){q, (int32_t)(swap ? j : i), (int32_t)(swap ? i : j)};
         }
-    qsort(pairs, (size_t)npairs, sizeof(BraKet), by_braket_bound);
+    qsort(pairs, (size_t)npairs, sizeof(braket_t), by_braket_bound);
     double *parts = scr(3, nthreads * wid);
     int actual_threads = 1;
 #pragma omp parallel num_threads(nthreads)
@@ -656,7 +656,7 @@ void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double *dj, in
                 int shells[4] = {(int)i, (int)j, (int)k, (int)l};
                 if (!INTEGRAL(fn, blk, shells, env, opt, work))
                     continue;
-                Quartet t;
+                quartet_t t;
                 t.i0 = offs[i], t.j0 = offs[j], t.k0 = offs[k], t.l0 = offs[l];
                 t.ni = offs[i + 1] - t.i0, t.nj = offs[j + 1] - t.j0;
                 t.nk = offs[k + 1] - t.k0, t.nl = offs[l + 1] - t.l0;
@@ -738,7 +738,7 @@ void gdft_eri_dfock(int64_t fn, int64_t opt, int64_t wsize, double *coul_out,
                                      int64_t atoms, TABLES, int64_t nthreads) {
     const int64_t max = max_shell(offs, nbas), matrices = 3 * (1 + spins), wid = matrices * n * n;
     int64_t npairs;
-    Pair *pairs = sorted_pairs(schwarz, nshell, 1, &npairs);
+    pair_t *pairs = sorted_pairs(schwarz, nshell, 1, &npairs);
     const gdft_mark mark = gdft_arena_mark();
     double *parts = gdft_take((size_t)(nthreads * wid) * sizeof(double));
     int64_t *atom_starts = gdft_take((size_t)(atoms + 1) * sizeof(int64_t)); /* shells are ordered by atom */
@@ -1037,7 +1037,7 @@ void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                              double tol, int64_t n, TABLES, int64_t nthreads) {
     const int64_t max = max_shell(offs, nbas);
     gdft_mark mark = gdft_arena_mark();
-    Weights w = {coulomb_first, coulomb_second, coulomb_weights, exchange_first, exchange_second, exchange_weights,
+    wts_t w = {coulomb_first, coulomb_second, coulomb_weights, exchange_first, exchange_second, exchange_weights,
                  ncoulomb, nexchange, n, nshell, NULL};
     prepare_weights(&w, offs, nthreads);
     const int64_t s = nshell * nshell;
@@ -1049,9 +1049,9 @@ void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
     if (2 * (ncoulomb + nexchange) * s) memcpy(wb, w.bounds, (size_t)(2 * (ncoulomb + nexchange) * s) * sizeof(double));
     w.coul_first = c1; w.ex_first = e1; w.bounds = wb;
     int64_t npairs;
-    Pair *pairs_scr = sorted_pairs(schwarz, nshell, 1, &npairs);
-    Pair *pairs = gdft_take(npairs * sizeof(Pair));
-    if (npairs) memcpy(pairs, pairs_scr, (size_t)npairs * sizeof(Pair));
+    pair_t *pairs_scr = sorted_pairs(schwarz, nshell, 1, &npairs);
+    pair_t *pairs = gdft_take(npairs * sizeof(pair_t));
+    if (npairs) memcpy(pairs, pairs_scr, (size_t)npairs * sizeof(pair_t));
     double *parts = scr_zeroed(0, nthreads * nshell * 3);
 #pragma omp parallel num_threads(nthreads)
     {
@@ -1101,7 +1101,7 @@ void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                             double tol, int64_t n, int64_t atoms, double family_wt, TABLES, int64_t nthreads) {
     const int64_t max = max_shell(offs, nbas), wid = atoms * atoms * 9;
     gdft_mark mark = gdft_arena_mark();
-    Weights w = {coulomb_first, coulomb_second, coulomb_weights, exchange_first, exchange_second, exchange_weights,
+    wts_t w = {coulomb_first, coulomb_second, coulomb_weights, exchange_first, exchange_second, exchange_weights,
                  ncoulomb, nexchange, n, nshell, NULL};
     prepare_weights(&w, offs, nthreads);
     const int64_t s = nshell * nshell;
@@ -1113,9 +1113,9 @@ void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
     if (2 * (ncoulomb + nexchange) * s) memcpy(wb, w.bounds, (size_t)(2 * (ncoulomb + nexchange) * s) * sizeof(double));
     w.coul_first = c1; w.ex_first = e1; w.bounds = wb;
     int64_t npairs;
-    Pair *pairs_scr = sorted_pairs(schwarz, nshell, (int)ket_sym, &npairs);
-    Pair *pairs = gdft_take(npairs * sizeof(Pair));
-    if (npairs) memcpy(pairs, pairs_scr, (size_t)npairs * sizeof(Pair));
+    pair_t *pairs_scr = sorted_pairs(schwarz, nshell, (int)ket_sym, &npairs);
+    pair_t *pairs = gdft_take(npairs * sizeof(pair_t));
+    if (npairs) memcpy(pairs, pairs_scr, (size_t)npairs * sizeof(pair_t));
     double *parts = scr_zeroed(0, nthreads * wid);
 #pragma omp parallel num_threads(nthreads)
     {
@@ -1359,7 +1359,7 @@ void gdft_pack_rows(const float *mats, int64_t cnt, int64_t n, const int64_t *ao
 }
 
 /* output[m][start + g] = sum_r packed[m][r] integrals[r][g] */
-void gdft_surf_vpot(const Blas *blas, const float *pack, int64_t cnt, const float *ints,
+void gdft_surf_vpot(const gdft_blas *blas, const float *pack, int64_t cnt, const float *ints,
                              int64_t rows, int64_t points, int64_t start, int64_t tot, float *out) {
     if (cnt && rows && points)
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, points, rows, 1.0f, pack, rows, ints, points, 0.0f,
@@ -1367,7 +1367,7 @@ void gdft_surf_vpot(const Blas *blas, const float *pack, int64_t cnt, const floa
 }
 
 /* packed[m][r] (= or +=) sum_g weights[m][start + g] integrals[r][g] */
-void gdft_surf_rows(const Blas *blas, const float *wts, int64_t cnt, int64_t tot, int64_t start,
+void gdft_surf_rows(const gdft_blas *blas, const float *wts, int64_t cnt, int64_t tot, int64_t start,
                        const float *ints, int64_t rows, int64_t points, int64_t acc, float *pack) {
     if (!acc) memset(pack, 0, (size_t)(cnt * rows) * sizeof(float));
     if (cnt && rows && points)
@@ -1775,18 +1775,18 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
 }
 
 static int by_pair_bound(const void *a, const void *b) {
-    const double x = ((const Pair *)a)->q, y = ((const Pair *)b)->q;
+    const double x = ((const pair_t *)a)->q, y = ((const pair_t *)b)->q;
     return x < y ? 1 : x > y ? -1 : 0;
 }
 
 /* Ket shell pairs sorted by descending Schwarz factor, so a screened loop can stop early. */
-Pair *sorted_pairs(const double *schwarz, int64_t nshell, int sym, int64_t *cnt) {
-    Pair *pairs = scr(0, (nshell * nshell * (int64_t)sizeof(Pair) + 7) / 8);
+pair_t *sorted_pairs(const double *schwarz, int64_t nshell, int sym, int64_t *cnt) {
+    pair_t *pairs = scr(0, (nshell * nshell * (int64_t)sizeof(pair_t) + 7) / 8);
     int64_t used = 0;
     for (int64_t k = 0; k < nshell; k++)
         for (int64_t l = 0; l < (sym ? k + 1 : nshell); l++)
-            pairs[used++] = (Pair){schwarz[k * nshell + l], (int32_t)k, (int32_t)l};
-    qsort(pairs, (size_t)used, sizeof(Pair), by_pair_bound);
+            pairs[used++] = (pair_t){schwarz[k * nshell + l], (int32_t)k, (int32_t)l};
+    qsort(pairs, (size_t)used, sizeof(pair_t), by_pair_bound);
     *cnt = used;
     return pairs;
 }
@@ -1801,7 +1801,7 @@ static const double *trans(const double *mats, int64_t cnt, int64_t n, int slot,
     return out;
 }
 
-void prepare_weights(Weights *w, const int64_t *offs, int64_t nthreads) {
+void prepare_weights(wts_t *w, const int64_t *offs, int64_t nthreads) {
     w->coul_first = trans(w->coul_first, w->ncoulomb, w->n, 2, nthreads);
     w->ex_first = trans(w->ex_first, w->nexchange, w->n, 3, nthreads);
     const int64_t s = w->nshell * w->nshell, nc = w->ncoulomb, ne = w->nexchange;
@@ -1933,7 +1933,7 @@ void gdft_2e_grad(int64_t fn, int64_t opt, int64_t wsize, const double *dens, do
     const double dmax = sym_maxima(dens, 1, n, offs, nshell, dsh);
     const double max_w = (4.0 + 2.0 * fabs(hyb_x)) * dmax * dmax;
     int64_t npairs = 0;
-    BraKet *pairs = gdft_take((size_t)(nshell * (nshell + 1) / 2 + 1) * sizeof(BraKet));
+    braket_t *pairs = gdft_take((size_t)(nshell * (nshell + 1) / 2 + 1) * sizeof(braket_t));
     double max_q = 0.0;
     for (int64_t i = 0; i < nshell; i++)
         for (int64_t j = 0; j <= i; j++)
@@ -1942,9 +1942,9 @@ void gdft_2e_grad(int64_t fn, int64_t opt, int64_t wsize, const double *dens, do
         for (int64_t j = 0; j <= i; j++) {
             const double q = schwarz[i * nshell + j];
             if (q * max_q < 1e-10 || q * max_q * max_w < tol) continue;
-            pairs[npairs++] = (BraKet){q, (int32_t)i, (int32_t)j};
+            pairs[npairs++] = (braket_t){q, (int32_t)i, (int32_t)j};
         }
-    qsort(pairs, (size_t)npairs, sizeof(BraKet), by_braket_bound);
+    qsort(pairs, (size_t)npairs, sizeof(braket_t), by_braket_bound);
     double *parts = scr_zeroed(1, nthreads * natm * 3);
 #pragma omp parallel num_threads(nthreads)
     {

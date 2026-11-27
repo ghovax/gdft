@@ -124,8 +124,8 @@ static void _sgetrs(const char *trans, const int64_t *n, const int64_t *nrhs, co
     *info = inf;
 }
 
-static inline Blas test_blas(void) {
-    return (Blas){
+static inline gdft_blas test_blas(void) {
+    return (gdft_blas){
         .dgemm = _dgemm, .sgemm = _sgemm, .set_threads = NULL, .get_threads = NULL,
         .dsyrk = _dsyrk, .ssyrk = _ssyrk, .dsyevd = _dsyevd, .dpotrf = _dpotrf,
         .dtrtri = _dtrtri, .dgesv = _dgesv, .sgetrf = _sgetrf, .sgetrs = _sgetrs,

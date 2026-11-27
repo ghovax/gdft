@@ -92,9 +92,9 @@ static inline __attribute__((always_inline)) void smooth_shape(float xi, float r
 typedef struct {
     int64_t cnt;
     const float *x, *y, *z, *expo, *square;
-} Cloud;
+} cloud_t;
 
-static inline Cloud cloud_take(const float *points, const float *expn, int64_t count) {
+static inline cloud_t cloud_take(const float *points, const float *expn, int64_t count) {
     float *storage = gdft_take((size_t)(5 * count) * sizeof(float));
     float *const xyz[3] = {storage, storage + count, storage + 2 * count};
     float *const exponent = storage + 3 * count, *const square = storage + 4 * count;
@@ -104,24 +104,24 @@ static inline Cloud cloud_take(const float *points, const float *expn, int64_t c
         exponent[i] = expn[i];
         square[i] = expn[i] * expn[i];
     }
-    return (Cloud){count, xyz[0], xyz[1], xyz[2], exponent, square};
+    return (cloud_t){count, xyz[0], xyz[1], xyz[2], exponent, square};
 }
 
 /* Separations, distances, inverses, exponents, and shapes of one point against all points, taken from the arena. */
 typedef struct {
     float *dx, *dy, *dz, *r, *inv, *xi, *shape, *slp;
-} Row;
+} row_t;
 
-static inline Row row_take(int64_t count) {
+static inline row_t row_take(int64_t count) {
     float *storage = gdft_take((size_t)(8 * count) * sizeof(float));
-    Row row = {storage,       storage + count,     storage + 2 * count, storage + 3 * count,
+    row_t row = {storage,       storage + count,     storage + 2 * count, storage + 3 * count,
                storage + 4 * count, storage + 5 * count, storage + 6 * count, storage + 7 * count};
     return row;
 }
 
 /* Fill the separation point[i] - point[j], the distance, the pair exponent, and the smeared-Gaussian shape and slope of
  * every column; the diagonal is left with zero inverse and shape, so it contributes nothing. */
-static inline void fill_row(const Cloud *c, int64_t i, Row *row) {
+static inline void fill_row(const cloud_t *c, int64_t i, row_t *row) {
     const int64_t n = c->cnt;
     const float x = c->x[i], y = c->y[i], z = c->z[i], exponent = c->expo[i], square = c->square[i];
 #pragma omp simd
@@ -141,16 +141,16 @@ static inline void fill_row(const Cloud *c, int64_t i, Row *row) {
 /* The normals in structure-of-arrays form, taken from the arena; the caller releases the mark. */
 typedef struct {
     const float *x, *y, *z;
-} Field;
+} field_t;
 
-static inline Field field_take(const float *vecs, int64_t count) {
+static inline field_t field_take(const float *vecs, int64_t count) {
     float *storage = gdft_take((size_t)(3 * count) * sizeof(float));
     float *const xyz[3] = {storage, storage + count, storage + 2 * count};
     for (int64_t i = 0; i < count; i++) {
         const float *vec = vecs + 3 * i;
         for (int axis = 0; axis < 3; axis++) xyz[axis][i] = vec[axis];
     }
-    return (Field){xyz[0], xyz[1], xyz[2]};
+    return (field_t){xyz[0], xyz[1], xyz[2]};
 }
 
 /* Add per-thread (natom, natom, 3, 3) accumulators into the output. */
@@ -168,11 +168,11 @@ static inline void add_parts(const float *partial, int64_t size, int nthreads, f
 void gdft_coul_frc(const float *points, const float *expn, const float *first, const float *second,
                          int64_t n, int nthreads, float *out) {
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-        Row row = row_take(n);
+        row_t row = row_take(n);
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
@@ -194,11 +194,11 @@ void gdft_coul_frc(const float *points, const float *expn, const float *first, c
 void gdft_dl_frc(const float *points, const float *normals, const float *expn, const float *first,
                               const float *second, int64_t n, int nthreads, float *out) {
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-        Row row = row_take(n);
+        row_t row = row_take(n);
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
@@ -235,12 +235,12 @@ void gdft_coul_hess(const float *points, const float *expn, const int64_t *owner
                          const float *second, int64_t n, int64_t natom, int nthreads, float *out) {
     const int64_t size = natom * natom * 9;
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     float *partial = gdft_take_zeros((size_t)(nthreads * size) * sizeof(float));
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-        Row row = row_take(n);
+        row_t row = row_take(n);
         float *own = partial + (int64_t)thr_idx() * size;
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
@@ -274,12 +274,12 @@ void gdft_dl_hess(const float *points, const float *normals, const float *expn, 
                               float *out) {
     const int64_t size = natom * natom * 9;
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     float *partial = gdft_take_zeros((size_t)(nthreads * size) * sizeof(float));
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-        Row row = row_take(n);
+        row_t row = row_take(n);
         float *own = partial + (int64_t)thr_idx() * size;
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
@@ -321,7 +321,7 @@ void gdft_dl_hess(const float *points, const float *normals, const float *expn, 
 /* Factor the row-major (n, n) matrix into factors and pivots. LAPACK reads a row-major buffer as its transpose, so
  * the stored factorization is that of matrix^T and gdft_pcm_solve asks for the transposed solve to get
  * matrix x = b. Returns the LAPACK info flag, positive when the matrix is singular. */
-int gdft_pcm_fac(const Blas *blas, int64_t n, const float *mat, float *facs, int64_t *pivots) {
+int gdft_pcm_fac(const gdft_blas *blas, int64_t n, const float *mat, float *facs, int64_t *pivots) {
     memcpy(facs, mat, (size_t)(n * n) * sizeof(float));
     int64_t info = 0;
     blas->sgetrf(&n, &n, facs, &n, pivots, &info);
@@ -331,7 +331,7 @@ int gdft_pcm_fac(const Blas *blas, int64_t n, const float *mat, float *facs, int
 /* Overwrite the (count, n) row-major right-hand sides of matrix x = right, or of matrix^T x = right when transposed
  * is set, with the solution. Row-major rows of n floats are the column-major stack of nrhs = count with ldb = n, so
  * the block goes to LAPACK unchanged, and every right-hand side rides in one threaded call. */
-int gdft_pcm_solve(const Blas *blas, int64_t n, int64_t count, const float *facs, const int64_t *pivots,
+int gdft_pcm_solve(const gdft_blas *blas, int64_t n, int64_t count, const float *facs, const int64_t *pivots,
                    float *right, int64_t trans) {
     const char side = trans ? 'N' : 'T';
     int64_t info = 0;
@@ -449,7 +449,7 @@ void gdft_nuc_vh(const float *points, const float *expn, const int64_t *owners,
 void gdft_coul_op(const float *points, const float *expn, const float *sw, int64_t n,
                            int nthreads, float *output) {
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     const float diag = sqrtf(2.0f / (float)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel for num_threads(threads) schedule(static)
@@ -474,12 +474,12 @@ void gdft_coul_op(const float *points, const float *expn, const float *sw, int64
 void gdft_dl_op(const float *points, const float *normals, const float *expn,
                                 const float *rad, int64_t n, int nthreads, float *output) {
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     const float diag = sqrtf(2.0f / (float)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-        Row row = row_take(n);
+        row_t row = row_take(n);
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
@@ -679,7 +679,7 @@ void gdft_sw_hess(const float *points, const int64_t *owners, const float *ctrs,
 
 /* K = S - scale (D ∘ a) S into a row-major (n, n) output. Scaling the areas into the columns of D and scaling them
  * into the rows of S are the same product, and the second keeps S in place: one copy, one sgemm, no second matrix. */
-void gdft_pcm_system(const Blas *blas, int64_t n, const float *coul, const float *dl, const float *areas,
+void gdft_pcm_system(const gdft_blas *blas, int64_t n, const float *coul, const float *dl, const float *areas,
                      float scl, float *out) {
     const gdft_mark mark = gdft_arena_mark();
     float *weighted = gdft_take((size_t)(n * n) * sizeof(float));
@@ -700,7 +700,7 @@ void gdft_pcm_rxn(int64_t n, const float *dl, const float *areas, float scl, flo
 
 /* Overwrite the (count, n) row-major surface charges with -scale (v - D (a ∘ v) / 2 pi), or with
  * -scale (v - a ∘ (D^T v) / 2 pi) when transposed is set, in one sgemm and without NumPy temporaries. */
-void gdft_pcm_apply(const Blas *blas, int64_t n, int64_t count, const float *dl,
+void gdft_pcm_apply(const gdft_blas *blas, int64_t n, int64_t count, const float *dl,
                              const float *areas, float scl, int64_t trans, float *vals) {
     const gdft_mark mark = gdft_arena_mark();
     float *weighted = gdft_take((size_t)(n * count) * sizeof(float));
@@ -725,7 +725,7 @@ void gdft_pcm_apply(const Blas *blas, int64_t n, int64_t count, const float *dl,
 }
 
 /* y = alpha M x + beta y for a row-major (n, n) matrix and one vector, with M transposed when requested. */
-void gdft_pcm_mul(const Blas *blas, int64_t n, const float *mat, const float *vec, float alpha, float beta,
+void gdft_pcm_mul(const gdft_blas *blas, int64_t n, const float *mat, const float *vec, float alpha, float beta,
                        int64_t trans, float *out) {
     blas->sgemm(ROW_MAJOR, trans ? TRANS : NO_TRANS, NO_TRANS, n, 1, n, alpha, mat, n, vec, 1, beta, out,
                 1);
@@ -738,12 +738,12 @@ void gdft_coul_vec(const float *points, const float *expn, const int64_t *owners
                          int64_t n, int64_t natom, int nthreads, float *out) {
     const int64_t wid = 3 * natom;
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     float *loc = gdft_take_zeros((size_t)(nthreads * wid) * sizeof(float));
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-        Row row = row_take(n);
+        row_t row = row_take(n);
         float *own = loc + (int64_t)thr_idx() * wid;
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {
@@ -777,13 +777,13 @@ void gdft_dl_vec(const float *points, const float *normals, const float *expn, c
                               float *out) {
     const int64_t wid = 3 * natom;
     const gdft_mark mark = gdft_arena_mark();
-    const Cloud c = cloud_take(points, expn, n);
+    const cloud_t c = cloud_take(points, expn, n);
     float *loc = gdft_take_zeros((size_t)(nthreads * wid) * sizeof(float));
     const float sign = trans ? -1.0f : 1.0f; /* separation r_row - r_column */
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
-        Row row = row_take(n);
+        row_t row = row_take(n);
         float *own = loc + (int64_t)thr_idx() * wid;
 #pragma omp for schedule(static)
         for (int64_t i = 0; i < n; i++) {

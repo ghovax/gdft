@@ -190,9 +190,9 @@ void gdft_near_field(const double *blks, const int64_t *blk0, const int64_t *fir
 typedef struct {
     const double *ctrs, *rad;
     const int64_t *children, *starts, *stops, *ord;
-} Tree;
+} tree_t;
 
-static int is_leaf(const Tree *tree, int64_t node) {
+static int is_leaf(const tree_t *tree, int64_t node) {
     for (int c = 0; c < 8; c++)
         if (tree->children[8 * node + c] >= 0) return 0;
     return 1;
@@ -205,8 +205,8 @@ void gdft_inter_lists(const double *src_ctrs, const double *src_rad, const int64
                             const int64_t *tgt_starts, const int64_t *tgt_stops, const int64_t *tgt_ord,
                             double opening_ang, int64_t *far_srcs, int64_t *far_tgts, int64_t *near_srcs,
                             int64_t *near_tgts, int64_t *cnts) {
-    const Tree src = {src_ctrs, src_rad, src_children, src_starts, src_stops, src_ord};
-    const Tree tgt = {tgt_ctrs, tgt_rad, tgt_children, tgt_starts, tgt_stops, tgt_ord};
+    const tree_t src = {src_ctrs, src_rad, src_children, src_starts, src_stops, src_ord};
+    const tree_t tgt = {tgt_ctrs, tgt_rad, tgt_children, tgt_starts, tgt_stops, tgt_ord};
     /* Depth-first: each split adds at most 7 pairs per level of either tree, far below this bound for octrees. */
     enum { CAPACITY = 4096 };
     int64_t depth = 0, far = 0, near = 0;
@@ -498,7 +498,7 @@ void gdft_atom_extents(const double *min_val, const int64_t *momenta, const int6
 
 /* inverse_factor (n, n): inverse of the lower Cholesky factor of the metric; returns 0 on success, 1 when not positive
  * definite. */
-int gdft_met_ichol(const Blas *blas, const double *metric, int64_t n, double *inv_fac) {
+int gdft_met_ichol(const gdft_blas *blas, const double *metric, int64_t n, double *inv_fac) {
     const gdft_mark mark = gdft_arena_mark();
     double *work = gdft_take((size_t)(n * n) * sizeof(double));
     memcpy(work, metric, (size_t)(n * n) * sizeof(double));

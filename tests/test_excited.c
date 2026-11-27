@@ -5,7 +5,7 @@
 #include <string.h>
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     /* 1. Davidson orthonormalization */
     const float basis0[2 * 4] = {
         1.0f, 0.0f, 0.0f, 0.0f,

@@ -5,7 +5,7 @@
 #include <string.h>
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     /* 1. Krylov orth & residual */
     const float b0[3] = {1.0f, 0.0f, 0.0f};
     float cands[6] = {1.0f, 1.0f, 0.0f,  0.5f, 0.0f, 0.0f};

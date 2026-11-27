@@ -7,7 +7,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     const gdft_func fs = *job->func;
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
-    Blas bl = *job->bl;
+    gdft_blas bl = *job->bl;
     gdft_grid grid = {0};
     if (gp) grid = *gp;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;

@@ -4,40 +4,6 @@
 #include <string.h>
 #include <math.h>
 
-typedef struct {
-    int64_t cnt;
-    const int64_t *kind;
-    const float *wt;
-    void *const *handle;
-    void *const *fn;
-} XcFuncs;
-
-typedef struct {
-    const float *ctrs;
-    const int64_t *atoms, *momenta;
-    const int64_t *prim0, *nprim, *c0, *nctr;
-    const float *exps, *coeffs, *min_exp;
-    const int64_t *fn0, *nfn;
-    const int64_t *nmono, *mpow, *row_offs, *term0;
-    const float *term_c;
-    const int64_t *term_mono, *term_nr;
-    int64_t nshell, nfunction, nmonomial;
-    float exp_cut;
-} XcBasis;
-
-typedef struct {
-    int64_t nblocks;
-    const int64_t *blks;
-    const float *points;
-    const float *wts;
-    const int64_t *act;
-    const int64_t *fns;
-    const int64_t *starts;
-    const int64_t *offs;
-    float *cache;
-    int64_t cache_ord;
-} XcGrid;
-
 static void mock_custom_xc(int64_t np, int64_t nspin, const float *rho, const float *sigma, const float *tau,
                            float *exc, float *vr, float *vs, float *vt) {
     (void)sigma;
@@ -113,7 +79,7 @@ int main(void) {
     float exc[2] = {0}, vr[2] = {0}, vs[2] = {0};
 
     /* Slater exact check: exc = -3/4 * (3/pi)^(1/3) * rho^(1/3), vr = 4/3 * exc */
-    XcFuncs slater = {1, &kinds[0], fwt, nulls, nulls};
+    gdft_xcfun slater = {1, &kinds[0], fwt, nulls, nulls};
     float dummy_s[2]={0}, dummy_vs[2]={0}, dummy_vt[2]={0};
     gdft_xc_eval(&slater, 1, 2, rho, dummy_s, dummy_s, exc, vr, dummy_vs, dummy_vt, 1);
     const double cx = -0.75 * pow(3.0 / M_PI, 1.0 / 3.0);
@@ -126,7 +92,7 @@ int main(void) {
     /* Finite-difference check on PW92, PBE_X, PBE_C: d(rho*exc)/d(rho) == vr */
     const float h = 1e-4f;
     for (int f = 1; f < 4; f++) {
-        XcFuncs func = {1, &kinds[f], fwt, nulls, nulls};
+        gdft_xcfun func = {1, &kinds[f], fwt, nulls, nulls};
         float e0[2] = {0}, v0[2] = {0}, s0[2] = {0};
         float vt0[2]={0};
         gdft_xc_eval(&func, 1, 2, rho, sigma, dummy_s, e0, v0, s0, vt0, 1);
@@ -160,21 +126,21 @@ int main(void) {
     ASSERT_NEAR(vpot[0], rr[0] * r_in[0], 1e-5);
     ASSERT_NEAR(vpot[1], rr[1] * r_in[1], 1e-5);
 
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
 
     /* Unrestricted gdft_xc_eval (nspin=2) for Slater, PW92, PBE_X, PBE_C + custom/LDA/GGA/MGGA */
     const float rho2[6] = {0.2f, 0.1f,  0.5f, 0.3f,  0.05f, 0.05f};
     const float sig2[9] = {0.02f, 0.01f, 0.01f,  0.05f, 0.02f, 0.03f,  0.005f, 0.002f, 0.005f};
     const float tau2[6] = {0.1f, 0.05f,  0.2f, 0.1f,  0.02f, 0.02f};
     float exc2[3] = {0}, vr2[6] = {0}, vs2[9] = {0}, vt2[6] = {0};
-    XcFuncs pbe2 = {4, kinds, (const float[4]){1.0f, 1.0f, 1.0f, 1.0f}, (void *const[4]){NULL, NULL, NULL, NULL}, (void *const[4]){NULL, NULL, NULL, NULL}};
+    gdft_xcfun pbe2 = {4, kinds, (const float[4]){1.0f, 1.0f, 1.0f, 1.0f}, (void *const[4]){NULL, NULL, NULL, NULL}, (void *const[4]){NULL, NULL, NULL, NULL}};
     gdft_xc_eval(&pbe2, 2, 3, rho2, sig2, tau2, exc2, vr2, vs2, vt2, 1);
     ASSERT_TRUE(exc2[0] < 0.0f && vr2[0] < 0.0f && vs2[0] != 0.0f);
 
     const int64_t cb_kinds[4] = {1, 2, 3, 8};
     const float cb_wts[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     void *const cb_fns[4] = {(void *)mock_lda_xc, (void *)mock_gga_xc, (void *)mock_mgga_xc, (void *)mock_custom_xc};
-    XcFuncs cb_xc = {4, cb_kinds, cb_wts, (void *const[4]){NULL, NULL, NULL, NULL}, cb_fns};
+    gdft_xcfun cb_xc = {4, cb_kinds, cb_wts, (void *const[4]){NULL, NULL, NULL, NULL}, cb_fns};
     gdft_xc_eval(&cb_xc, 1, 2, rho, sigma, tau2, exc2, vr2, vs2, vt2, 1);
     ASSERT_TRUE(vt2[0] != 0.0f);
 
@@ -201,7 +167,7 @@ int main(void) {
     const int64_t b_ro[2] = {0, 1}, b_t0[21] = {0,1,2,3,4,5,6,7,8,9,10,10,10,10,10,10,10,10,10,10,10};
     const float b_tc[10] = {1,1,1,1,1,1,1,1,1,1};
     const int64_t b_tm[10] = {0,1,2,3,4,5,6,7,8,9}, b_tnr[10] = {0,1,1,1,2,2,2,2,2,2};
-    XcBasis basis = {b_ctrs, b_atoms, b_mom, b_p0, b_np, b_c0, b_nc, b_exp, b_coef, b_mexp, b_fn0, b_nfn,
+    gdft_xcbas basis = {b_ctrs, b_atoms, b_mom, b_p0, b_np, b_c0, b_nc, b_exp, b_coef, b_mexp, b_fn0, b_nfn,
                      b_nmono, b_mpow, b_ro, b_t0, b_tc, b_tm, b_tnr, 2, 2, 10, 30.0f};
 
     const int64_t g_blks[3] = {0, 2, 4};
@@ -209,7 +175,7 @@ int main(void) {
     const float g_wts[4] = {0.5f, 0.5f, 0.5f, 0.5f};
     int64_t g_act[2] = {0}, g_fns[8] = {0}, g_starts[2] = {0, 2};
     int64_t g_offs[2] = {-1, -1};
-    XcGrid grid = {2, g_blks, g_pts, g_wts, g_act, g_fns, g_starts, g_offs, NULL, 1};
+    gdft_xcgrid grid = {2, g_blks, g_pts, g_wts, g_act, g_fns, g_starts, g_offs, NULL, 1};
 
     ASSERT_EQ(gdft_xc_scr(&basis, &grid, 1, g_act), 0);
     ASSERT_EQ(g_act[0], 2);

@@ -5,7 +5,7 @@
 #include <string.h>
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     /* 3-body dispersion */
     const float x[3 * 3] = {0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f};
     const float dist[9] = {0.0f, 3.0f, 3.0f, 3.0f, 0.0f, 4.24264f, 3.0f, 4.24264f, 0.0f};

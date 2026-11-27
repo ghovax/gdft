@@ -21,7 +21,7 @@ typedef struct {
     float *coords_f;
     int env_len;
     int64_t *ao_offs, *ao_sh, *sh_atm;
-    /* XcBasis storage */
+    /* gdft_xcbas storage */
     float *ctrs, *exps, *coeffs, *min_exp;
     int64_t *atoms, *momenta, *prim0, *nprim, *c0, *nctr, *fn0, *nfn;
     gdft_xcbas xc_basis;
@@ -67,7 +67,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job);
 void gdft_mol_free(gdft_mol *m);
 void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
 void gdft_grid_free(gdft_grid *g);
-void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const Blas *bl, double *D_d);
+void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
                    const double *dens, const float *occ, int64_t no, double *grad);

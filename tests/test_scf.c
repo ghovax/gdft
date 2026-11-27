@@ -3,7 +3,7 @@
 #include "test_blas.h"
 
 int main(void) {
-    Blas bl = test_blas();
+    gdft_blas bl = test_blas();
     /* Symmetric positive definite overlap S (3x3) and Fock F (3x3) */
     const double S[9] = {
         1.0, 0.2, 0.05,

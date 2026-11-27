@@ -12,14 +12,14 @@
 
 
 /* c (m, n) = alpha op(a) op(b) + beta c, row-major (op is the transpose when the flag is set). */
-static void gemm(const Blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, const double *a,
+static void gemm(const gdft_blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, const double *a,
                  int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
     blas->dgemm(ROW_MAJOR, trans_a ? TRANS : NO_TRANS, trans_b ? TRANS : NO_TRANS, m, n, k, 1.0, a, lda, b, ldb,
                 beta, c, ldc);
 }
 
 /* out (n, n) = M^exponent for the symmetric part of a, dropping eigenvectors with eigenvalue <= threshold. */
-static void sym_power(const Blas *blas, int64_t n, const double *a, double expo, double tol,
+static void sym_power(const gdft_blas *blas, int64_t n, const double *a, double expo, double tol,
                             double *out) {
     const gdft_mark mark = gdft_arena_mark();
     double *vecs = gdft_take((size_t)(n * n) * sizeof(double)), *vals = gdft_take((size_t)n * sizeof(double));
@@ -90,7 +90,7 @@ static void jacobi_svd(const double *a, int64_t n, double *at, double *vt, doubl
 }
 
 /* output (n, n): the scalar-relativistic one-electron core Hamiltonian. */
-void gdft_x2c_ham(const Blas *blas, const double *ovlp, const double *kin, const double *nuc,
+void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, const double *nuc,
                           const double *rel_vpot, int64_t n, double light_speed, double tol,
                           double *out, int64_t nthreads) {
     (void)nthreads;
