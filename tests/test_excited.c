@@ -226,10 +226,11 @@ int main(void) {
     ASSERT_NEAR(asym_tr[1 * 3 + 0], -0.5f, 1e-6);
 
     const float eg_fock[9] = {1.0f, 0.1f, 0.0f,  0.1f, 2.0f, 0.0f,  0.0f, 0.0f, 3.0f};
+    const float eg_eps[3] = {1.0f, 2.0f, 3.0f};
     const float eg_vpot[9] = {0.2f, 0.0f, 0.0f,  0.0f, 0.3f, 0.0f,  0.0f, 0.0f, 0.4f};
     float half_o[3] = {0}, half_v[6] = {0}, zv_rhs[2] = {0};
-    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 0, 2, 1, eg_fock, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_vpot, eg_vpot, eg_vpot, eg_vpot, half_o, half_v, zv_rhs), 0);
-    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 1, 2, 1, eg_fock, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_vpot, eg_vpot, eg_vpot, eg_vpot, half_o, half_v, zv_rhs), 0);
+    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 0, 2, 1, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_vpot, eg_vpot, eg_vpot, eg_vpot, half_o, half_v, zv_rhs), 0);
+    ASSERT_EQ(gdft_exg_zrhs(&bl, 3, 1, 2, 1, eg_occ, eg_virt, p_oo, p_vv, eg_exc, eg_deexc, eg_vpot, eg_vpot, eg_vpot, eg_vpot, half_o, half_v, zv_rhs), 0);
 
     const float rot[2] = {0.1f, -0.2f};
     float resp_ao[9] = {0}, diff_ao[9] = {0};
@@ -239,9 +240,14 @@ int main(void) {
     ASSERT_NEAR(diff_ao[0 * 3 + 1], unrel[0 * 3 + 1] + 0.1f, 1e-6);
 
     float ew[9] = {0};
-    ASSERT_EQ(gdft_exg_w(&bl, 3, 0, 2, 1, eg_fock, eg_occ, eg_virt, rot, half_o, half_v, eg_vpot, ew), 0);
-    ASSERT_EQ(gdft_exg_w(&bl, 3, 1, 2, 1, eg_fock, eg_occ, eg_virt, rot, half_o, half_v, eg_vpot, ew), 0);
+    ASSERT_EQ(gdft_exg_w(&bl, 3, 0, 2, 1, eg_eps, eg_occ, eg_virt, p_oo, p_vv, rot, half_o, half_v, eg_vpot, ew), 0);
+    ASSERT_EQ(gdft_exg_w(&bl, 3, 1, 2, 1, eg_eps, eg_occ, eg_virt, p_oo, p_vv, rot, half_o, half_v, eg_vpot, ew), 0);
     ASSERT_NEAR(ew[0 * 3 + 1], ew[1 * 3 + 0], 1e-6);
+    /* unit orbitals, no potentials: the occupied block of W is the orbital energy times the unrelaxed block */
+    const float none[9] = {0}, p_one[1] = {2.0f}, p_two[4] = {0}, z_none[2] = {0};
+    float ew_eps[9] = {0};
+    ASSERT_EQ(gdft_exg_w(&bl, 3, 1, 2, 1, eg_eps, eg_occ, eg_virt, p_one, p_two, z_none, none, none, none, ew_eps), 0);
+    ASSERT_NEAR(ew_eps[0], 2.0f, 1e-6);
 
     const int64_t ao_atm3[3] = {0, 0, 1};
     float core_d[3 * 9] = {0}, ovlp_d[3 * 9] = {0}, grad_1e[2 * 3] = {0};
