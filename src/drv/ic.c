@@ -105,7 +105,7 @@ int gdft_ic_init(int natm, const int *z, const float *x, gdft_ic **out) {
     }
     for (int a = 0; !bad && a < natm; a++)
         for (int b = a + 1; b < natm; b++)
-            if (adj[a * natm + b]) bad |= push(&l, IC_BOND, a, b, 0, 0, adj[a * natm + b] == 2, NULL);
+            if (adj[a * natm + b]) bad |= push(&l, GDFT_IC_BOND, a, b, 0, 0, adj[a * natm + b] == 2, NULL);
     for (int v = 0; !bad && v < natm; v++) {
         int cnt = 0;
         for (int a = 0; a < natm; a++)
@@ -118,7 +118,7 @@ int gdft_ic_init(int natm, const int *z, const float *x, gdft_ic **out) {
                 const float cs = ang_cos(x, a, v, c);
                 sum += acosf(cs);
                 if (cs > LIN_COS) {
-                    bad |= push(&l, IC_ANGLE, a, v, c, 0, weak, NULL);
+                    bad |= push(&l, GDFT_IC_ANGLE, a, v, c, 0, weak, NULL);
                     continue;
                 }
                 float axis[3], e1[3], e2[3], probe[3] = {0.0f, 0.0f, 0.0f};
@@ -130,12 +130,12 @@ int gdft_ic_init(int natm, const int *z, const float *x, gdft_ic **out) {
                 probe[small] = 1.0f;
                 cross3(axis, probe, e1), unit3(e1);
                 cross3(axis, e1, e2), unit3(e2);
-                bad |= push(&l, IC_LIN, a, v, c, 0, weak, e1);
-                bad |= push(&l, IC_LIN, a, v, c, 0, weak, e2);
+                bad |= push(&l, GDFT_IC_LIN, a, v, c, 0, weak, e1);
+                bad |= push(&l, GDFT_IC_LIN, a, v, c, 0, weak, e2);
             }
         /* a planar three-fold center has no torsion of its own for the out-of-plane motion */
         if (cnt == 3 && sum > PLAN_SUM && fabsf(ang_cos(x, nbr[0], nbr[1], nbr[2])) < 0.99f)
-            bad |= push(&l, IC_TORS, v, nbr[0], nbr[1], nbr[2], 0, NULL);
+            bad |= push(&l, GDFT_IC_TORS, v, nbr[0], nbr[1], nbr[2], 0, NULL);
     }
     for (int b = 0; !bad && b < natm; b++)
         for (int c = b + 1; c < natm; c++) {
@@ -149,7 +149,7 @@ int gdft_ic_init(int natm, const int *z, const float *x, gdft_ic **out) {
                     const float c2 = ang_cos(x, b, c, d);
                     if (sqrtf(1.0f - c2 * c2) < SIN_MIN) continue;
                     const int weak = adj[a * natm + b] == 2 || adj[b * natm + c] == 2 || adj[c * natm + d] == 2;
-                    bad |= push(&l, IC_TORS, a, b, c, d, weak, NULL);
+                    bad |= push(&l, GDFT_IC_TORS, a, b, c, d, weak, NULL);
                 }
             }
         }
@@ -173,16 +173,16 @@ void gdft_ic_bmat(const gdft_ic *ic, int nq, int natm, const float *x, float *q,
         const gdft_ic *c = &ic[i];
         const int *at = c->at;
         float *row = b ? b + (size_t)i * (size_t)dof : NULL;
-        if (c->kind == IC_BOND) {
+        if (c->kind == GDFT_IC_BOND) {
             float u[3];
             sub3(x + 3 * at[0], x + 3 * at[1], u);
             q[i] = unit3(u);
             if (row) put(row, at[0], 1.0f, u), put(row, at[1], -1.0f, u);
-        } else if (c->kind != IC_TORS) {
+        } else if (c->kind != GDFT_IC_TORS) {
             float u[3], w[3], da[3], dc[3];
             sub3(x + 3 * at[0], x + 3 * at[1], u), sub3(x + 3 * at[2], x + 3 * at[1], w);
             const float ru = unit3(u), rw = unit3(w);
-            if (c->kind == IC_ANGLE) {
+            if (c->kind == GDFT_IC_ANGLE) {
                 float cs = dot3(u, w);
                 cs = cs > 1.0f ? 1.0f : cs < -1.0f ? -1.0f : cs;
                 const float sn = sqrtf(1.0f - cs * cs) > 1e-8f ? sqrtf(1.0f - cs * cs) : 1e-8f;
@@ -218,22 +218,22 @@ void gdft_ic_bmat(const gdft_ic *ic, int nq, int natm, const float *x, float *q,
 void gdft_ic_dq(const gdft_ic *ic, int nq, const float *qa, const float *qb, float *d) {
     for (int i = 0; i < nq; i++) {
         float v = qa[i] - qb[i];
-        if (ic[i].kind == IC_TORS) v -= 2.0f * PI_F * floorf((v + PI_F) / (2.0f * PI_F));
+        if (ic[i].kind == GDFT_IC_TORS) v -= 2.0f * PI_F * floorf((v + PI_F) / (2.0f * PI_F));
         d[i] = v;
     }
 }
 
 int gdft_ic_stale(const gdft_ic *ic, int nq, const float *x) {
     for (int i = 0; i < nq; i++) {
-        if (ic[i].kind != IC_ANGLE && ic[i].kind != IC_LIN) continue;
+        if (ic[i].kind != GDFT_IC_ANGLE && ic[i].kind != GDFT_IC_LIN) continue;
         const float cs = ang_cos(x, ic[i].at[0], ic[i].at[1], ic[i].at[2]);
-        if (ic[i].kind == IC_ANGLE ? cs < LIN_COS : cs > REOPEN_COS) return 1;
+        if (ic[i].kind == GDFT_IC_ANGLE ? cs < LIN_COS : cs > REOPEN_COS) return 1;
     }
     return 0;
 }
 
 float gdft_ic_fc(const gdft_ic *c) {
-    if (c->kind == IC_BOND) return c->weak ? 0.05f : 0.5f;
-    if (c->kind == IC_TORS) return c->weak ? 0.01f : 0.05f;
+    if (c->kind == GDFT_IC_BOND) return c->weak ? 0.05f : 0.5f;
+    if (c->kind == GDFT_IC_TORS) return c->weak ? 0.01f : 0.05f;
     return c->weak ? 0.04f : 0.2f;
 }

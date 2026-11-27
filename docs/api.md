@@ -67,6 +67,7 @@ gdft_trc_free();
 - DFT functionals need `gdft_func.fxc`: per component a kind and weight; `GDFT_XC_SLATER`, `GDFT_XC_PBE_X`, `GDFT_XC_PBE_C` and `GDFT_XC_B3LYP` use the built-in `gdft_xc_fxc`, `GDFT_XC_LDA` and `GDFT_XC_GGA` a spin-polarized libxc object with its `vxc` and `fxc` entries.
 - `res.td_unconv` counts roots left above the residual limit.
 - With `job.root = N` (and `job.root_tda` for Tamm-Dancoff), `GDFT_FORCE` returns the total gradient of excited state N in `res.grad` and its total energy in `res.energy_root`, and `gdft_opt_run` minimizes that energy; both need a fitted (not reference) two-electron backend.
+- `gdft_opt_coords` lists the coordinates and starting values an optimization will use; every `gdft_opt_step` carries the quadratic model behind it (`gdft_opt_model`: coordinates, internal gradient, step, Hessian, its eigenvalues, the rational-function shift and the back-transformation residuals) and whether it converged.
 - With `gdft_cint.r` set to `int1e_r_sph`, each state also gets `dip` (`<0|r|n>`), `vel` (`<0|nabla|n>`), `osc`, `oscv`, and `has_osc` is set.
 - `gdft_exg_tmom` is the kernel behind the moments: `X + Y` amplitudes for the length gauge, `X - Y` for the velocity gauge.
 - A wave function that did not converge is reported in `res.scf_unconv`, and no gradient, excited state or further optimization step is derived from it.

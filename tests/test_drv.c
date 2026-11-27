@@ -457,6 +457,32 @@ static void zero_gradient_stays_continuous(void) {
     for (int e = 0; e < 20; e++) ASSERT_NEAR(got[2 * e], got[2 * e + 1], 1e-4 * (1.0 + fabsf(got[2 * e])));
 }
 
+/* the coordinates a front end lists are the ones the optimizer reports with its first step */
+static void keep_first_coords(void *ctx, const gdft_opt_step *s) {
+    float *q = ctx;
+    if (s->step != 1 || !s->model) return;
+    for (int i = 0; i < s->model->nq && i < 3; i++) q[i] = s->model->q[i];
+}
+
+static void opt_coords_match_geometry(const g16_func *f) {
+    load_water_input("# opt b3lyp/def2svp", 1);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 2);
+    job.opt_maxit = 1;
+    gdft_coord crd[3];
+    float q[3] = {0.0f, 0.0f, 0.0f}, seen[3] = {0.0f, 0.0f, 0.0f};
+    ASSERT_EQ(gdft_opt_coords(&job, 0, NULL, NULL), 3);
+    ASSERT_EQ(gdft_opt_coords(&job, 3, crd, q), 3);
+    ASSERT_EQ(crd[0].kind, GDFT_IC_BOND);
+    ASSERT_EQ(crd[2].kind, GDFT_IC_ANGLE);
+    ASSERT_EQ(crd[2].at[1], 0);
+    ASSERT_NEAR(q[0], 1.180042f * 1.889726f, 1e-4);
+    double xyz[9];
+    gdft_res res = {0};
+    ASSERT_EQ(gdft_opt_run(&job, xyz, keep_first_coords, seen, &res), 0);
+    for (int i = 0; i < 3; i++) ASSERT_NEAR(seen[i], q[i], 0.0);
+}
+
 int main(void) {
     builtin_derivatives_match_libxc();
     zero_gradient_stays_continuous();
@@ -471,6 +497,7 @@ int main(void) {
     functional_roots_cover_spins(f);
     root_grad_matches_differences(f);
     exc_state_optimizes();
+    opt_coords_match_geometry(f);
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);
     trace_covers_modules(f, path);

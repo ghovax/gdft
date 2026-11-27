@@ -70,6 +70,13 @@ void g16_print_end(FILE *out, int failed, const char *exe);
 void g16_on_cycle(void *ctx, int cycle, double energy, double err);
 void g16_on_step(void *ctx, const gdft_opt_step *step);
 
+/* berny.c: the optimizer's blocks */
+/* the table of initial parameters of the job's optimization; 0 or -1 */
+int g16_print_start(FILE *out, const gdft_job *job);
+/* the block of one step: quadratic model, step and convergence tests, closed by the final table; full prints the
+ * model and the tables */
+void g16_print_berny(FILE *out, int full, const gdft_opt_step *step);
+
 /* restart.c: reads what the step takes from its checkpoint `path` or %oldchk into in and src; 0 or -1 with a
  * message in err */
 int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t cap);
