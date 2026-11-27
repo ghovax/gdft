@@ -34,164 +34,212 @@ void gdft_grouped_sum(float *out, int64_t groups, const int64_t *owners, const f
     }
 }
 
-/* Cache-tiled, register-blocked SGEMM (6x16) and SYRK kernels */
+/* Cache-tiled, register-blocked SGEMM (4x24) and SYRK kernels */
 
-static void pack_a_f32(int ta, int64_t mc, int64_t kc, const float *a, int64_t lda, float *dst) {
-    for (int64_t i = 0; i < mc; i += 6) {
-        const int64_t mr = mc - i < 6 ? mc - i : 6;
-        float *p_dst = dst + i * kc;
-        if (mr == 6 && ta) {
-            for (int64_t p = 0; p < kc; p++) memcpy(p_dst + p * 6, a + p * lda + i, 6 * sizeof(float));
-        } else if (mr == 6) {
-            const float *restrict r0 = a + i * lda, *restrict r1 = r0 + lda, *restrict r2 = r1 + lda;
-            const float *restrict r3 = r2 + lda, *restrict r4 = r3 + lda, *restrict r5 = r4 + lda;
-            for (int64_t p = 0; p < kc; p++) {
-                float *restrict to = p_dst + p * 6;
-                to[0] = r0[p], to[1] = r1[p], to[2] = r2[p], to[3] = r3[p], to[4] = r4[p], to[5] = r5[p];
-            }
-        } else if (!ta) {
-            for (int64_t p = 0; p < kc; p++) {
-                int64_t r = 0;
-                for (; r < mr; r++) p_dst[p * 6 + r] = a[(i + r) * lda + p];
-                for (; r < 6; r++) p_dst[p * 6 + r] = 0.0f;
-            }
-        } else {
-            for (int64_t p = 0; p < kc; p++) {
-                const float *ap = a + p * lda + i;
-                int64_t r = 0;
-                for (; r < mr; r++) p_dst[p * 6 + r] = ap[r];
-                for (; r < 6; r++) p_dst[p * 6 + r] = 0.0f;
-            }
-        }
-    }
-}
+/* MR x NR register tile; KC x NC floats of packed B (384 KiB) stay inside a 512 KiB private L2. */
+enum { MR = 4, NR = 24, MC = 96, KC = 256, NC = 384, PREF = 8 };
 
-static void pack_b_f32(int tb, int64_t kc, int64_t nc, const float *b, int64_t ldb, float *dst) {
-    for (int64_t j = 0; j < nc; j += 16) {
-        const int64_t nr = nc - j < 16 ? nc - j : 16;
-        float *p_dst = dst + j * kc;
-        if (nr == 16 && !tb) {
-            for (int64_t p = 0; p < kc; p++) memcpy(p_dst + p * 16, b + p * ldb + j, 16 * sizeof(float));
-        } else if (!tb) {
-            for (int64_t p = 0; p < kc; p++) {
-                const float *bp = b + p * ldb + j;
-                int64_t c = 0;
-                for (; c < nr; c++) p_dst[p * 16 + c] = bp[c];
-                for (; c < 16; c++) p_dst[p * 16 + c] = 0.0f;
-            }
-        } else {
-            for (int64_t p = 0; p < kc; p++) {
-                int64_t c = 0;
-                for (; c < nr; c++) p_dst[p * 16 + c] = b[(j + c) * ldb + p];
-                for (; c < 16; c++) p_dst[p * 16 + c] = 0.0f;
-            }
-        }
-    }
-}
-
-static inline void micro_6x16_f32(int64_t kc, float alpha, const float *restrict pa,
-                                  const float *restrict pb, float *c, int64_t ldc, int64_t mr, int64_t nr) {
 #if defined(__AVX2__) && defined(__FMA__)
-    __m256 c00 = _mm256_setzero_ps(), c01 = _mm256_setzero_ps();
-    __m256 c10 = _mm256_setzero_ps(), c11 = _mm256_setzero_ps();
-    __m256 c20 = _mm256_setzero_ps(), c21 = _mm256_setzero_ps();
-    __m256 c30 = _mm256_setzero_ps(), c31 = _mm256_setzero_ps();
-    __m256 c40 = _mm256_setzero_ps(), c41 = _mm256_setzero_ps();
-    __m256 c50 = _mm256_setzero_ps(), c51 = _mm256_setzero_ps();
-    for (int64_t p = 0; p < kc; p++) {
-        const __m256 b0 = _mm256_load_ps(pb + p * 16);
-        const __m256 b1 = _mm256_load_ps(pb + p * 16 + 8);
-        const float *ap = pa + p * 6;
-        __m256 a0 = _mm256_broadcast_ss(ap + 0);
-        c00 = _mm256_fmadd_ps(a0, b0, c00); c01 = _mm256_fmadd_ps(a0, b1, c01);
-        __m256 a1 = _mm256_broadcast_ss(ap + 1);
-        c10 = _mm256_fmadd_ps(a1, b0, c10); c11 = _mm256_fmadd_ps(a1, b1, c11);
-        __m256 a2 = _mm256_broadcast_ss(ap + 2);
-        c20 = _mm256_fmadd_ps(a2, b0, c20); c21 = _mm256_fmadd_ps(a2, b1, c21);
-        __m256 a3 = _mm256_broadcast_ss(ap + 3);
-        c30 = _mm256_fmadd_ps(a3, b0, c30); c31 = _mm256_fmadd_ps(a3, b1, c31);
-        __m256 a4 = _mm256_broadcast_ss(ap + 4);
-        c40 = _mm256_fmadd_ps(a4, b0, c40); c41 = _mm256_fmadd_ps(a4, b1, c41);
-        __m256 a5 = _mm256_broadcast_ss(ap + 5);
-        c50 = _mm256_fmadd_ps(a5, b0, c50); c51 = _mm256_fmadd_ps(a5, b1, c51);
+/* four rows of eight into eight columns of four */
+static inline void trans_4x8(const float *r0, const float *r1, const float *r2, const float *r3, float *to) {
+    const __m256 v0 = _mm256_loadu_ps(r0), v1 = _mm256_loadu_ps(r1), v2 = _mm256_loadu_ps(r2), v3 = _mm256_loadu_ps(r3);
+    const __m256 t0 = _mm256_unpacklo_ps(v0, v1), t1 = _mm256_unpackhi_ps(v0, v1);
+    const __m256 t2 = _mm256_unpacklo_ps(v2, v3), t3 = _mm256_unpackhi_ps(v2, v3);
+    const __m256 u0 = _mm256_shuffle_ps(t0, t2, 0x44), u1 = _mm256_shuffle_ps(t0, t2, 0xEE);
+    const __m256 u2 = _mm256_shuffle_ps(t1, t3, 0x44), u3 = _mm256_shuffle_ps(t1, t3, 0xEE);
+    _mm256_storeu_ps(to + 0, _mm256_permute2f128_ps(u0, u1, 0x20));
+    _mm256_storeu_ps(to + 8, _mm256_permute2f128_ps(u2, u3, 0x20));
+    _mm256_storeu_ps(to + 16, _mm256_permute2f128_ps(u0, u1, 0x31));
+    _mm256_storeu_ps(to + 24, _mm256_permute2f128_ps(u2, u3, 0x31));
+}
+
+/* eight rows of eight, transposed, into output rows spaced step apart */
+static inline void trans_8x8(const float *from, int64_t ld, float *to, int64_t step) {
+    __m256 v[8], t[8], u[8];
+    for (int i = 0; i < 8; i++) v[i] = _mm256_loadu_ps(from + i * ld);
+    for (int i = 0; i < 4; i++) {
+        t[2 * i] = _mm256_unpacklo_ps(v[2 * i], v[2 * i + 1]);
+        t[2 * i + 1] = _mm256_unpackhi_ps(v[2 * i], v[2 * i + 1]);
     }
-    const __m256 va = _mm256_set1_ps(alpha);
-    c00 = _mm256_mul_ps(c00, va); c01 = _mm256_mul_ps(c01, va);
-    c10 = _mm256_mul_ps(c10, va); c11 = _mm256_mul_ps(c11, va);
-    c20 = _mm256_mul_ps(c20, va); c21 = _mm256_mul_ps(c21, va);
-    c30 = _mm256_mul_ps(c30, va); c31 = _mm256_mul_ps(c31, va);
-    c40 = _mm256_mul_ps(c40, va); c41 = _mm256_mul_ps(c41, va);
-    c50 = _mm256_mul_ps(c50, va); c51 = _mm256_mul_ps(c51, va);
-    if (mr == 6 && nr == 16) {
-        _mm256_storeu_ps(c + 0 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 0 * ldc),     c00));
-        _mm256_storeu_ps(c + 0 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 0 * ldc + 8), c01));
-        _mm256_storeu_ps(c + 1 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 1 * ldc),     c10));
-        _mm256_storeu_ps(c + 1 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 1 * ldc + 8), c11));
-        _mm256_storeu_ps(c + 2 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 2 * ldc),     c20));
-        _mm256_storeu_ps(c + 2 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 2 * ldc + 8), c21));
-        _mm256_storeu_ps(c + 3 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 3 * ldc),     c30));
-        _mm256_storeu_ps(c + 3 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 3 * ldc + 8), c31));
-        _mm256_storeu_ps(c + 4 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 4 * ldc),     c40));
-        _mm256_storeu_ps(c + 4 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 4 * ldc + 8), c41));
-        _mm256_storeu_ps(c + 5 * ldc,     _mm256_add_ps(_mm256_loadu_ps(c + 5 * ldc),     c50));
-        _mm256_storeu_ps(c + 5 * ldc + 8, _mm256_add_ps(_mm256_loadu_ps(c + 5 * ldc + 8), c51));
-    } else {
-        float tmp[6][16] __attribute__((aligned(32)));
-        _mm256_store_ps(tmp[0], c00); _mm256_store_ps(tmp[0] + 8, c01);
-        _mm256_store_ps(tmp[1], c10); _mm256_store_ps(tmp[1] + 8, c11);
-        _mm256_store_ps(tmp[2], c20); _mm256_store_ps(tmp[2] + 8, c21);
-        _mm256_store_ps(tmp[3], c30); _mm256_store_ps(tmp[3] + 8, c31);
-        _mm256_store_ps(tmp[4], c40); _mm256_store_ps(tmp[4] + 8, c41);
-        _mm256_store_ps(tmp[5], c50); _mm256_store_ps(tmp[5] + 8, c51);
-        for (int64_t r = 0; r < mr; r++)
-            for (int64_t j = 0; j < nr; j++) c[r * ldc + j] += tmp[r][j];
+    for (int i = 0; i < 2; i++) {
+        u[4 * i] = _mm256_shuffle_ps(t[4 * i], t[4 * i + 2], 0x44);
+        u[4 * i + 1] = _mm256_shuffle_ps(t[4 * i], t[4 * i + 2], 0xEE);
+        u[4 * i + 2] = _mm256_shuffle_ps(t[4 * i + 1], t[4 * i + 3], 0x44);
+        u[4 * i + 3] = _mm256_shuffle_ps(t[4 * i + 1], t[4 * i + 3], 0xEE);
     }
+    for (int i = 0; i < 4; i++) {
+        _mm256_storeu_ps(to + i * step, _mm256_permute2f128_ps(u[i], u[i + 4], 0x20));
+        _mm256_storeu_ps(to + (i + 4) * step, _mm256_permute2f128_ps(u[i], u[i + 4], 0x31));
+    }
+}
+#endif
+
+static void pack_a_f32(int ta, int64_t mc, int64_t kc, const float *restrict a, int64_t lda, float *restrict dst) {
+    for (int64_t i = 0; i < mc; i += MR) {
+        const int64_t mr = mc - i < MR ? mc - i : MR;
+        float *restrict out = dst + i * kc;
+        if (mr == MR && ta) {
+            for (int64_t p = 0; p < kc; p++) memcpy(out + p * MR, a + p * lda + i, MR * sizeof(float));
+        } else if (mr == MR) {
+            const float *r0 = a + i * lda, *r1 = r0 + lda, *r2 = r1 + lda, *r3 = r2 + lda;
+            int64_t p = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+            for (; p + 8 <= kc; p += 8) trans_4x8(r0 + p, r1 + p, r2 + p, r3 + p, out + p * MR);
+#endif
+            for (; p < kc; p++)
+                out[p * MR] = r0[p], out[p * MR + 1] = r1[p], out[p * MR + 2] = r2[p], out[p * MR + 3] = r3[p];
+        } else {
+            for (int64_t p = 0; p < kc; p++) {
+                int64_t r = 0;
+                for (; r < mr; r++) out[p * MR + r] = ta ? a[p * lda + i + r] : a[(i + r) * lda + p];
+                for (; r < MR; r++) out[p * MR + r] = 0.0f;
+            }
+        }
+    }
+}
+
+static void pack_b_f32(int tb, int64_t kc, int64_t nc, const float *restrict b, int64_t ldb, float *restrict dst) {
+    for (int64_t j = 0; j < nc; j += NR) {
+        const int64_t nr = nc - j < NR ? nc - j : NR;
+        float *restrict out = dst + j * kc;
+        int64_t p = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+        if (nr == NR && !tb) {
+            for (; p < kc; p++) {
+                const float *from = b + p * ldb + j;
+                _mm_prefetch((const char *)(from + PREF * ldb), _MM_HINT_T0);
+                const __m256 v0 = _mm256_loadu_ps(from), v1 = _mm256_loadu_ps(from + 8), v2 = _mm256_loadu_ps(from + 16);
+                _mm256_store_ps(out + p * NR, v0);
+                _mm256_store_ps(out + p * NR + 8, v1);
+                _mm256_store_ps(out + p * NR + 16, v2);
+            }
+        } else if (nr == NR) {
+            for (; p + 8 <= kc; p += 8)
+                for (int64_t c = 0; c < NR; c += 8) trans_8x8(b + (j + c) * ldb + p, ldb, out + p * NR + c, NR);
+        }
+#endif
+        for (; p < kc; p++) {
+            int64_t c = 0;
+            for (; c < nr; c++) out[p * NR + c] = tb ? b[(j + c) * ldb + p] : b[p * ldb + j + c];
+            for (; c < NR; c++) out[p * NR + c] = 0.0f;
+        }
+    }
+}
+
+/* c = alpha pa pb (store) or c += alpha pa pb over one register tile, mr x nr of it written. */
+static inline void micro_4x24_f32(int64_t kc, float alpha, int store, const float *restrict pa,
+                                  const float *restrict pb, float *restrict c, int64_t ldc, int64_t mr, int64_t nr) {
+#if defined(__AVX2__) && defined(__FMA__)
+#define EACH_ROW(X) X(0) X(1) X(2) X(3)
+#define ZERO(r) __m256 c##r##0 = _mm256_setzero_ps(), c##r##1 = c##r##0, c##r##2 = c##r##0;
+#define ROW_FMA(r)                                                                                                     \
+    a = _mm256_broadcast_ss(ap + r);                                                                                   \
+    c##r##0 = _mm256_fmadd_ps(a, b0, c##r##0);                                                                         \
+    c##r##1 = _mm256_fmadd_ps(a, b1, c##r##1);                                                                         \
+    c##r##2 = _mm256_fmadd_ps(a, b2, c##r##2);
+#define STEP(q)                                                                                                        \
+    {                                                                                                                  \
+        const __m256 b0 = _mm256_load_ps(bp + (q) * NR), b1 = _mm256_load_ps(bp + (q) * NR + 8),                       \
+                     b2 = _mm256_load_ps(bp + (q) * NR + 16);                                                          \
+        const float *ap = pa + (p + (q)) * MR;                                                                         \
+        __m256 a;                                                                                                      \
+        EACH_ROW(ROW_FMA)                                                                                              \
+    }
+    EACH_ROW(ZERO)
+    int64_t p = 0;
+    for (; p + 4 <= kc; p += 4) {
+        const float *bp = pb + p * NR;
+        _mm_prefetch((const char *)(bp + PREF * NR), _MM_HINT_T0);
+        _mm_prefetch((const char *)(bp + PREF * NR + 2 * NR), _MM_HINT_T0);
+        _mm_prefetch((const char *)(pa + (p + 4 * PREF) * MR), _MM_HINT_T0);
+        STEP(0) STEP(1) STEP(2) STEP(3)
+    }
+    for (; p < kc; p++) {
+        const float *bp = pb + p * NR;
+        STEP(0)
+    }
+    if (alpha != 1.0f) {
+        const __m256 va = _mm256_set1_ps(alpha);
+#define SCALE(r) c##r##0 = _mm256_mul_ps(c##r##0, va), c##r##1 = _mm256_mul_ps(c##r##1, va), c##r##2 = _mm256_mul_ps(c##r##2, va);
+        EACH_ROW(SCALE)
+    }
+    float tile[MR][NR] __attribute__((aligned(32)));
+    if (mr == MR && nr == NR) {
+#define PUT(r)                                                                                                         \
+    if (!store) {                                                                                                      \
+        c##r##0 = _mm256_add_ps(c##r##0, _mm256_loadu_ps(c + r * ldc));                                                \
+        c##r##1 = _mm256_add_ps(c##r##1, _mm256_loadu_ps(c + r * ldc + 8));                                            \
+        c##r##2 = _mm256_add_ps(c##r##2, _mm256_loadu_ps(c + r * ldc + 16));                                           \
+    }                                                                                                                  \
+    _mm256_storeu_ps(c + r * ldc, c##r##0);                                                                            \
+    _mm256_storeu_ps(c + r * ldc + 8, c##r##1);                                                                        \
+    _mm256_storeu_ps(c + r * ldc + 16, c##r##2);
+        EACH_ROW(PUT)
+        return;
+    }
+#define SPILL(r) _mm256_store_ps(tile[r], c##r##0), _mm256_store_ps(tile[r] + 8, c##r##1), _mm256_store_ps(tile[r] + 16, c##r##2);
+    EACH_ROW(SPILL)
+#undef EACH_ROW
+#undef ZERO
+#undef ROW_FMA
+#undef STEP
+#undef SCALE
+#undef PUT
+#undef SPILL
 #else
-    float acc[6][16] __attribute__((aligned(64)));
-    memset(acc, 0, sizeof(acc));
+    float tile[MR][NR] __attribute__((aligned(64)));
+    memset(tile, 0, sizeof(tile));
     for (int64_t p = 0; p < kc; p++) {
-        const float *restrict bp = pb + p * 16;
-        const float *restrict ap = pa + p * 6;
-        for (int r = 0; r < 6; r++) {
+        const float *restrict bp = pb + p * NR;
+        const float *restrict ap = pa + p * MR;
+        for (int r = 0; r < MR; r++) {
             const float av = ap[r];
 #pragma omp simd
-            for (int j = 0; j < 16; j++) acc[r][j] += av * bp[j];
+            for (int j = 0; j < NR; j++) tile[r][j] += av * bp[j];
         }
     }
-    for (int64_t r = 0; r < mr; r++)
-        for (int64_t j = 0; j < nr; j++) c[r * ldc + j] += alpha * acc[r][j];
+    if (alpha != 1.0f)
+        for (int r = 0; r < MR; r++)
+            for (int j = 0; j < NR; j++) tile[r][j] *= alpha;
 #endif
+    for (int64_t r = 0; r < mr; r++) {
+        float *restrict row = c + r * ldc;
+        if (store)
+            for (int64_t j = 0; j < nr; j++) row[j] = tile[r][j];
+        else
+            for (int64_t j = 0; j < nr; j++) row[j] += tile[r][j];
+    }
 }
 
-static void sgemm_slice(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha, const float *a, int64_t lda,
-                        const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
-    if (beta == 0.0f) {
+static void sgemm_slice(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha, const float *restrict a,
+                        int64_t lda, const float *restrict b, int64_t ldb, float beta, float *restrict c, int64_t ldc) {
+    const int empty = k <= 0 || alpha == 0.0f;
+    /* with beta zero the first K block writes c, so it is never cleared or read */
+    if (beta == 0.0f && empty) {
         for (int64_t i = 0; i < m; i++) memset(c + i * ldc, 0, (size_t)n * sizeof(float));
-    } else if (beta != 1.0f) {
+    } else if (beta != 0.0f && beta != 1.0f) {
         for (int64_t i = 0; i < m; i++)
             for (int64_t j = 0; j < n; j++) c[i * ldc + j] *= beta;
     }
-    if (k <= 0 || alpha == 0.0f) return;
-    enum { MC = 96, KC = 256, NC = 1024 };
+    if (empty) return;
     const gdft_mark mark = gdft_arena_mark();
-    float *pa = gdft_take((size_t)((MC + 6) * KC) * sizeof(float));
-    float *pb = gdft_take((size_t)(KC * (NC + 16)) * sizeof(float));
+    float *pa = gdft_take((size_t)((MC + MR) * KC) * sizeof(float));
+    float *pb = gdft_take((size_t)(KC * (NC + NR)) * sizeof(float));
     for (int64_t j0 = 0; j0 < n; j0 += NC) {
         const int64_t nc = n - j0 < NC ? n - j0 : NC;
         for (int64_t p0 = 0; p0 < k; p0 += KC) {
             const int64_t kc = k - p0 < KC ? k - p0 : KC;
-            const float *b_blk = tb ? (b + j0 * ldb + p0) : (b + p0 * ldb + j0);
-            pack_b_f32(tb, kc, nc, b_blk, ldb, pb);
+            const int store = beta == 0.0f && p0 == 0;
+            pack_b_f32(tb, kc, nc, tb ? b + j0 * ldb + p0 : b + p0 * ldb + j0, ldb, pb);
             for (int64_t i0 = 0; i0 < m; i0 += MC) {
                 const int64_t mc = m - i0 < MC ? m - i0 : MC;
-                const float *a_blk = ta ? (a + p0 * lda + i0) : (a + i0 * lda + p0);
-                pack_a_f32(ta, mc, kc, a_blk, lda, pa);
-                for (int64_t j = 0; j < nc; j += 16) {
-                    const int64_t nr = nc - j < 16 ? nc - j : 16;
-                    const float *pb_j = pb + j * kc;
-                    for (int64_t i = 0; i < mc; i += 6) {
-                        const int64_t mr = mc - i < 6 ? mc - i : 6;
-                        micro_6x16_f32(kc, alpha, pa + i * kc, pb_j, c + (i0 + i) * ldc + (j0 + j), ldc, mr, nr);
+                pack_a_f32(ta, mc, kc, ta ? a + p0 * lda + i0 : a + i0 * lda + p0, lda, pa);
+                for (int64_t j = 0; j < nc; j += NR) {
+                    const int64_t nr = nc - j < NR ? nc - j : NR;
+                    for (int64_t i = 0; i < mc; i += MR) {
+                        const int64_t mr = mc - i < MR ? mc - i : MR;
+                        micro_4x24_f32(kc, alpha, store, pa + i * kc, pb + j * kc, c + (i0 + i) * ldc + (j0 + j), ldc,
+                                       mr, nr);
                     }
                 }
             }
@@ -220,7 +268,7 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
     }
     /* each thread owns whole register tiles of the longer output side */
     const int rows = m >= n;
-    const int64_t len = rows ? m : n, tile = rows ? 6 : 16, tiles = (len + tile - 1) / tile;
+    const int64_t len = rows ? m : n, tile = rows ? MR : NR, tiles = (len + tile - 1) / tile;
 #pragma omp parallel num_threads(team)
     {
 #ifdef _OPENMP
@@ -282,15 +330,51 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const f
     }
 }
 
+/* Freed big buffers are kept per calling thread, as gdft_scr keeps scratch, so repeated jobs and optimization steps
+ * reuse mapped pages instead of faulting them in again. */
+enum { NSLOT = 8 };
+
+typedef struct {
+    void *mem;
+    size_t size;
+    int busy;
+} slot_t;
+
+static _Thread_local slot_t slots[NSLOT];
+
 void *gdft_big_alloc(size_t bytes) {
-    const size_t page = (size_t)1 << 21, size = (bytes / page + 1) * page;
+    const size_t page = (size_t)1 << 21, align = bytes >= page ? page : 64;
+    const size_t size = ((bytes ? bytes : 1) + align - 1) & ~(align - 1);
+    slot_t *best = NULL, *spare = NULL;
+    for (int s = 0; s < NSLOT; s++) {
+        slot_t *slot = &slots[s];
+        if (slot->busy) continue;
+        if (slot->mem && slot->size >= size && slot->size / 2 <= size && (!best || slot->size < best->size))
+            best = slot;
+        if (!spare || (spare->mem && !slot->mem)) spare = slot;
+    }
+    if (best) {
+        best->busy = 1;
+        return best->mem;
+    }
     void *mem = NULL;
-    if (posix_memalign(&mem, page, size)) return NULL;
+    if (posix_memalign(&mem, align, size)) return NULL;
 #ifdef __linux__
-    madvise(mem, size, MADV_HUGEPAGE);
+    if (size >= page) madvise(mem, size, MADV_HUGEPAGE);
 #endif
-    char *p = mem;
-#pragma omp parallel for schedule(static)
-    for (int64_t at = 0; at < (int64_t)(size / page); at++) memset(p + (size_t)at * page, 0, page);
+    if (spare) {
+        free(spare->mem);
+        *spare = (slot_t){mem, size, 1};
+    }
     return mem;
+}
+
+void gdft_big_free(void *mem) {
+    if (!mem) return;
+    for (int s = 0; s < NSLOT; s++)
+        if (slots[s].mem == mem) {
+            slots[s].busy = 0;
+            return;
+        }
+    free(mem);
 }

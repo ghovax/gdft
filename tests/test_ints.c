@@ -202,10 +202,10 @@ int main(void) {
     for (int ax = 0; ax < 3; ax++)
         ASSERT_NEAR(ecp_grad[ax] + ecp_grad[3 + ax], 0.0, 1e-12);
 
-    double first_bra[3 * 4] = {0}, bra_ket[9 * 4] = {0}, bra_bra[2 * 9] = {0};
-    gdft_ecp_chess(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, dens_ecp, 2, 6, 1, 2, first_bra, bra_ket, bra_bra, 1);
+    double bra_i0[3 * 4] = {0}, bra_ket[9 * 4] = {0}, bra_bra[2 * 9] = {0};
+    gdft_ecp_chess(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, dens_ecp, 2, 6, 1, 2, bra_i0, bra_ket, bra_bra, 1);
     double ecp_hess[2 * 2 * 9] = {0}, ecp_derivs[2 * 3 * 4] = {0};
-    gdft_ecp_hprep(&bl, first_bra, bra_ket, bra_bra, dens_ecp, ao_atm2, 2, 2, 0, ecp_hess, ecp_derivs, 1);
+    gdft_ecp_hprep(&bl, bra_i0, bra_ket, bra_bra, dens_ecp, ao_atm2, 2, 2, 0, ecp_hess, ecp_derivs, 1);
     for (int k = 0; k < 9; k++) {
         double row_sum = ecp_hess[k] + ecp_hess[9 + k];
         ASSERT_NEAR(row_sum, 0.0, 1e-10);
@@ -271,15 +271,40 @@ int main(void) {
     };
     double c_pk1[5] = {0}, j_pk1[9] = {0}, c_pk2[10] = {0}, j_pk2[18] = {0};
     double c_fl1[5] = {0}, j_fl1[9] = {0}, c_fl2[10] = {0}, j_fl2[18] = {0};
-    gdft_df_coul(&bl, df_pk, naux5, n_orb, 1, rm12_5, naux5, nfit, dm3, 1, c_pk1, j_pk1, 1);
-    gdft_df_coul(&bl, df_pk, naux5, n_orb, 1, rm12_5, naux5, nfit, dm3, 2, c_pk2, j_pk2, 1);
-    gdft_df_coul(&bl, facs_out, nfit, n_orb, 0, rm12_5, naux5, nfit, dm3, 1, c_fl1, j_fl1, 1);
-    gdft_df_coul(&bl, facs_out, nfit, n_orb, 0, rm12_5, naux5, nfit, dm3, 2, c_fl2, j_fl2, 1);
+    const gdft_metfac eig = {.naux = naux5, .nfit = nfit, .rm12 = rm12_5};
+    gdft_df_coul(&bl, df_pk, &eig, n_orb, 1, dm3, 1, c_pk1, j_pk1, 1);
+    gdft_df_coul(&bl, df_pk, &eig, n_orb, 1, dm3, 2, c_pk2, j_pk2, 1);
+    gdft_df_coul(&bl, facs_out, &eig, n_orb, 0, dm3, 1, c_fl1, j_fl1, 1);
+    gdft_df_coul(&bl, facs_out, &eig, n_orb, 0, dm3, 2, c_fl2, j_fl2, 1);
     for (int i = 0; i < 9; i++) {
         ASSERT_NEAR(j_pk1[i], j_fl1[i], 1e-4);
         ASSERT_NEAR(j_pk1[i], j_pk2[i], 1e-4);
         ASSERT_NEAR(j_fl1[i], j_fl2[i], 1e-4);
     }
+
+    /* Cholesky factor of a definite metric: V c = (P|D), and packed and orthogonalized storage give one J */
+    double spd[25] = {0};
+    for (int i = 0; i < 5; i++) spd[i * 5 + i] = 2.0 + 0.5 * i;
+    for (int i = 0; i < 4; i++) spd[i * 5 + i + 1] = spd[(i + 1) * 5 + i] = 0.4;
+    gdft_metfac chol;
+    ASSERT_EQ(gdft_metfac_init(&bl, spd, naux5, 1e-10, &chol, 1), 5);
+    ASSERT_TRUE(chol.low != NULL);
+    float raw_ch[5 * 6], facs_ch[5 * 9];
+    memcpy(raw_ch, df_pk, sizeof(raw_ch));
+    ASSERT_EQ(gdft_metfac_facs(&bl, &chol, raw_ch, n_orb, facs_ch, 1), 0);
+    double c_a[10] = {0}, j_a[18] = {0}, c_b[10] = {0}, j_b[18] = {0};
+    gdft_df_coul(&bl, df_pk, &chol, n_orb, 1, dm3, 2, c_a, j_a, 1);
+    gdft_df_coul(&bl, facs_ch, &chol, n_orb, 0, dm3, 2, c_b, j_b, 1);
+    for (int i = 0; i < 18; i++) ASSERT_NEAR(j_a[i], j_b[i], 1e-5);
+    for (int i = 0; i < 10; i++) ASSERT_NEAR(c_a[i], c_b[i], 1e-5);
+    for (int p = 0; p < 5; p++) {
+        double lhs = 0.0, rhs = 0.0;
+        for (int q = 0; q < 5; q++) lhs += spd[p * 5 + q] * c_a[q];
+        for (int i = 0, e = 0; i < 3; i++)
+            for (int j = 0; j <= i; j++, e++) rhs += df_pk[p * 6 + e] * dm3[i * 3 + j] * (i == j ? 1.0 : 2.0);
+        ASSERT_NEAR(lhs, rhs, 1e-10);
+    }
+    gdft_metfac_free(&chol);
 
     /* gdft_df_tk against the explicit sum over fitting modes */
     const float l32[6] = {1,0, 0,1, 0.5f,0.5f};
@@ -317,18 +342,20 @@ int main(void) {
     /* DF_HESS: coul_blk, ch_acc, ch_deriv, j_deriv, ex_gram, hess2 */
     const int64_t n_df = 3, o_df = 2, nb_df = 4, naux_df = 4, nfit_df = 4, natom_df = 2;
     const int64_t owners4[4] = {0, 0, 1, 1}, fn_atm3[3] = {0, 0, 1}, aux_atm4[4] = {0, 0, 1, 1};
-    float df_first[3 * 4 * 9], df_cblk[4 * 6], df_d3[9], df_occ[6], df_coeff4[4];
-    for (int i = 0; i < 3 * 4 * 9; i++) df_first[i] = 0.05f * ((i % 7) + 1);
+    float df0[3 * 4 * 9], df_cblk[4 * 6], df_d3[9], df_occ[6], df_coeff4[4];
+    for (int i = 0; i < 3 * 4 * 9; i++) df0[i] = 0.05f * ((i % 7) + 1);
     for (int i = 0; i < 4 * 6; i++) df_cblk[i] = 0.1f * ((i % 5) + 1);
     for (int i = 0; i < 9; i++) df_d3[i] = (i % 4 == 0) ? 1.0f : 0.2f;
     for (int i = 0; i < 6; i++) df_occ[i] = (i % 3 == 0) ? 1.0f : 0.1f;
     for (int i = 0; i < 4; i++) df_coeff4[i] = 0.25f * (i + 1);
 
-    float proj_df[4 * 6] = {0}, df_orb[3 * 9] = {0}, df_aux[6 * 9] = {0}, aux_coul[4] = {0};
-    ASSERT_EQ(gdft_df_jblk(&bl, n_df, nb_df, naux_df, natom_df, 0, 1, df_first, NULL, df_d3, df_coeff4, owners4, proj_df, df_orb, df_aux, aux_coul), 0);
+    /* (3, n, n), (3 n, naux), (3, naux) and (3 natom, n, n) */
+    float proj_df[3 * 9] = {0}, df_orb[3 * 3 * 4] = {0}, df_aux[3 * 4] = {0}, aux_coul[3 * 2 * 9] = {0};
+    ASSERT_EQ(gdft_df_jblk(&bl, n_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_d3, df_coeff4, owners4, proj_df, df_orb, df_aux, aux_coul), 0);
 
-    float half_df[4 * 6] = {0}, aux_pairs[4 * 4] = {0}, ch_orb[3 * 9] = {0}, ch_atom[6 * 9] = {0};
-    ASSERT_EQ(gdft_df_chacc(&bl, n_df, o_df, nb_df, naux_df, natom_df, 0, 1, df_first, NULL, df_occ, df_cblk, owners4, fn_atm3, half_df, aux_pairs, ch_orb, ch_atom), 0);
+    /* (3, naux, n, o) and (3, naux, o, o) */
+    float half_df[3 * 4 * 6] = {0}, aux_pairs[3 * 4 * 4] = {0}, ch_orb[3 * 9] = {0}, ch_atom[6 * 9] = {0};
+    ASSERT_EQ(gdft_df_chacc(&bl, n_df, o_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_occ, df_cblk, owners4, fn_atm3, half_df, aux_pairs, ch_orb, ch_atom), 0);
 
     float mderiv4[3 * 16];
     for (int i = 0; i < 3 * 16; i++) mderiv4[i] = 0.03f * ((i % 5) - 2);

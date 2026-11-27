@@ -7,7 +7,7 @@ typedef struct {
     int64_t idx;
 } morton_t;
 
-static uint64_t split_by_3(uint32_t a) {
+static uint64_t spread3(uint32_t a) {
     uint64_t x = a & 0x1fffffULL;
     x = (x | (x << 32)) & 0x1f00000000ffffULL;
     x = (x | (x << 16)) & 0x1f0000ff0000ffULL;
@@ -17,9 +17,23 @@ static uint64_t split_by_3(uint32_t a) {
     return x;
 }
 
-static int cmp_morton(const void *a, const void *b) {
-    uint64_t ca = ((const morton_t *)a)->code, cb = ((const morton_t *)b)->code;
-    return (ca > cb) - (ca < cb);
+/* Stable least-significant-digit radix sort over the 63-bit Morton codes; returns whichever buffer holds the result. */
+static morton_t *rsort(morton_t *items, morton_t *spare, int64_t cnt) {
+    enum { BITS = 11, BINS = 1 << BITS, PASSES = 6 };
+    for (int pass = 0; pass < PASSES; pass++) {
+        const int shift = pass * BITS;
+        int64_t heads[BINS] = {0};
+        for (int64_t i = 0; i < cnt; i++) heads[(items[i].code >> shift) & (BINS - 1)]++;
+        for (int64_t bin = 0, at = 0; bin < BINS; bin++) {
+            const int64_t held = heads[bin];
+            heads[bin] = at;
+            at += held;
+        }
+        for (int64_t i = 0; i < cnt; i++) spare[heads[(items[i].code >> shift) & (BINS - 1)]++] = items[i];
+        morton_t *swap = items;
+        items = spare, spare = swap;
+    }
+    return items;
 }
 
 void gdft_grid_free(gdft_grid *g) {
@@ -27,10 +41,16 @@ void gdft_grid_free(gdft_grid *g) {
     free(g->blks); free(g->act); free(g->fns); free(g->starts); free(g->offs);
 }
 
-void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads) {
+/* radial node counts of hydrogen and of heavier atoms, and the angular rule of the unpruned shells */
+typedef struct {
+    int rad_h, rad_x, nang;
+    const float (*ang)[4];
+} qgrid_t;
+
+static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
     memset(g, 0, sizeof(*g));
     int64_t max_pts = 0;
-    for (int a = 0; a < m->natm; a++) max_pts += (m->z[a] == 1 ? 50 : 75) * LEB_N;
+    for (int a = 0; a < m->natm; a++) max_pts += (m->z[a] == 1 ? q->rad_h : q->rad_x) * q->nang;
 
     float *raw_pts = malloc((size_t)(3 * max_pts) * sizeof(float));
     float *raw_wts = malloc((size_t)max_pts * sizeof(float));
@@ -45,7 +65,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
     };
     static const float LEB6_W = (float)(4.0 * M_PI / 6.0);
     for (int a = 0; a < m->natm; a++) {
-        int nrad = (m->z[a] == 1) ? 50 : 75;
+        int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
         double ra = (double)bs_radius(m->z[a]);
         double step = M_PI / (double)(nrad + 1);
         for (int ir = 1; ir <= nrad; ir++) {
@@ -58,14 +78,15 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
             double wr = r * r * dr;
             int use_tiny = (r < 0.12 * ra || r > 8.0 * ra);
             int use_small = !use_tiny && (r < 0.30 * ra || r > 5.0 * ra);
-            int nang = use_tiny ? 6 : (use_small ? 26 : LEB_N);
+            int nang = use_tiny ? 6 : (use_small ? 26 : q->nang);
+            const float (*rule)[4] = use_tiny || use_small ? LEB_PTS : q->ang;
             for (int il = 0; il < nang; il++) {
-                float x = m->coords_f[3 * a + 0] + (float)r * LEB_PTS[il][0];
-                float y = m->coords_f[3 * a + 1] + (float)r * LEB_PTS[il][1];
-                float z = m->coords_f[3 * a + 2] + (float)r * LEB_PTS[il][2];
+                float x = m->coords_f[3 * a + 0] + (float)r * rule[il][0];
+                float y = m->coords_f[3 * a + 1] + (float)r * rule[il][1];
+                float z = m->coords_f[3 * a + 2] + (float)r * rule[il][2];
                 float aw = use_tiny ? LEB6_W
                                     : (use_small ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
-                                                 : LEB_PTS[il][3]);
+                                                 : rule[il][3]);
                 raw_pts[3 * np_raw + 0] = x;
                 raw_pts[3 * np_raw + 1] = y;
                 raw_pts[3 * np_raw + 2] = z;
@@ -118,7 +139,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
     }
     free(becke_w); free(raw_own);
 
-    morton_t *items = malloc((size_t)nkeep * sizeof(morton_t));
+    morton_t *items = malloc((size_t)(2 * nkeep) * sizeof(morton_t));
     float scale[3];
     for (int k = 0; k < 3; k++) {
         float span = pmax[k] - pmin[k];
@@ -128,16 +149,16 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
         uint32_t ix = (uint32_t)((raw_pts[3 * i + 0] - pmin[0]) * scale[0]);
         uint32_t iy = (uint32_t)((raw_pts[3 * i + 1] - pmin[1]) * scale[1]);
         uint32_t iz = (uint32_t)((raw_pts[3 * i + 2] - pmin[2]) * scale[2]);
-        items[i].code = (split_by_3(ix) << 2) | (split_by_3(iy) << 1) | split_by_3(iz);
+        items[i].code = (spread3(ix) << 2) | (spread3(iy) << 1) | spread3(iz);
         items[i].idx = i;
     }
-    qsort(items, (size_t)nkeep, sizeof(morton_t), cmp_morton);
+    const morton_t *order = rsort(items, items + nkeep, nkeep);
 
     g->npoints = nkeep;
     g->points = malloc((size_t)(3 * nkeep) * sizeof(float));
     g->wts = malloc((size_t)nkeep * sizeof(float));
     for (int64_t i = 0; i < nkeep; i++) {
-        int64_t src = items[i].idx;
+        int64_t src = order[i].idx;
         g->points[3 * i + 0] = raw_pts[3 * src + 0];
         g->points[3 * i + 1] = raw_pts[3 * src + 1];
         g->points[3 * i + 2] = raw_pts[3 * src + 2];
@@ -176,4 +197,14 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
     g->cache = malloc((size_t)(cache_elems > 0 ? cache_elems : 1) * sizeof(float));
     g->xc_grid.cache = g->cache;
     gdft_xc_cache(&m->xc_basis, &g->xc_grid, nthreads);
+}
+
+void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads) {
+    const qgrid_t fine = {50, 75, LEB_N, LEB_PTS};
+    mkgrid(g, m, &fine, cache_ord, nthreads);
+}
+
+void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads) {
+    const qgrid_t coarse = {35, 35, LEBC_N, LEBC};
+    mkgrid(g, m, &coarse, cache_ord, nthreads);
 }

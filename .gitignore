@@ -15,3 +15,5 @@ trace.json
 docs/_build/
 benchmarks/*.json
 .oracle/
+
+.DS_Store

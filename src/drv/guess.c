@@ -1,7 +1,16 @@
 #include "priv.h"
 
 /* Superposition of Atomic Densities (SAD) initial guess via 1-atom RHF per unique element. */
-void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl, double *D_d) {
+int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
+    const gdft_cint *ci = job->ci;
+    const gdft_blas *bl = job->bl;
+    /* the atomic Fock matrices are fitted, with exchange, whatever the molecule's functional is */
+    gdft_func hf = *job->func;
+    hf.hyb_x = 1.0;
+    gdft_job atom_job = *job;
+    atom_job.func = &hf;
+    atom_job.nthreads = 1;
+    int status = 0;
     int64_t n = m->nao;
     memset(D_d, 0, (size_t)(n * n) * sizeof(double));
     int done_z[128] = {0};
@@ -35,7 +44,6 @@ void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl,
             int64_t w_ov = gdft_query_work(ci->ovlp, 2, atm_1, 1, bas_1, nsh_a, m->env);
             int64_t w_kn = gdft_query_work(ci->kin,  2, atm_1, 1, bas_1, nsh_a, m->env);
             int64_t w_nc = gdft_query_work(ci->nuc,  2, atm_1, 1, bas_1, nsh_a, m->env);
-            int64_t w_2e = gdft_query_work(ci->eri,      4, atm_1, 1, bas_1, nsh_a, m->env);
             const int64_t sh_rng[2] = {0, nsh_a};
             double *Sa = calloc((size_t)na2, sizeof(double));
             double *Ta = calloc((size_t)na2, sizeof(double));
@@ -49,13 +57,19 @@ void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl,
             int64_t *s0 = malloc((size_t)np_a * sizeof(int64_t)), *s1 = malloc((size_t)np_a * sizeof(int64_t));
             gdft_shell_pairs(0, nsh_a, s0, s1);
             double *sch_a = calloc((size_t)(nsh_a * nsh_a), sizeof(double));
+            const int64_t w_2e = gdft_query_work(ci->eri, 4, atm_1, 1, bas_1, nsh_a, m->env);
             gdft_schwarz(ci->eri, 0, w_2e, sch_a, offs_1, s0, s1, np_a, nsh_a, atm_1, 1, bas_1, nsh_a, m->env, 1);
+            const gdft_mol am = {.natm = 1, .nbas = nsh_a, .nao = (int)na, .atm = atm_1, .bas = bas_1, .z = &z,
+                                 .env = m->env, .env_len = m->env_len, .ao_offs = offs_1};
+            gdft_dfit fit = {0};
+            if (!gdft_dfit_init(&fit, &atom_job, &am, sch_a)) status = -1;
             double *Xa = calloc((size_t)na2, sizeof(double));
             double *Ca = calloc((size_t)na2, sizeof(double));
             double *Fa = calloc((size_t)na2, sizeof(double));
             double *Da = calloc((size_t)na2, sizeof(double));
             double *Dnew = calloc((size_t)na2, sizeof(double));
-            double *half_a = calloc((size_t)(2 * na2), sizeof(double));
+            float *occ_f = malloc((size_t)na2 * sizeof(float));
+            double *k_new = calloc((size_t)na2, sizeof(double));
             double *jk_a = calloc((size_t)(2 * na2), sizeof(double));
             double *eps_a = calloc((size_t)na, sizeof(double));
             int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, 1e-7, Xa);
@@ -75,7 +89,7 @@ void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl,
                 }
             }
             gdft_scf_diag_d(bl, 1, na, nmo_a, Ha, Xa, Ca, eps_a);
-            for (int it = 0; it < 8; it++) {
+            for (int it = 0; !status && it < 8; it++) {
                 memset(Dnew, 0, (size_t)na2 * sizeof(double));
                 for (int64_t k = 0; k < nmo_a; k++) {
                     if (occ[k] <= 0.0) continue;
@@ -85,9 +99,17 @@ void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl,
                 }
                 if (it == 0) memcpy(Da, Dnew, (size_t)na2 * sizeof(double));
                 else for (int64_t i = 0; i < na2; i++) Da[i] = 0.5 * Dnew[i] + 0.5 * Da[i];
-                memset(half_a, 0, (size_t)(2 * na2) * sizeof(double));
-                gdft_direct_jk(ci->eri, 0, w_2e, Da, 1, Da, Da, 1, 0, na, offs_1, sch_a, nsh_a, 1e-8, atm_1, 1, bas_1, nsh_a, m->env, half_a, 1);
-                gdft_sym_halves(half_a, 2, na, jk_a, 1);
+                /* Dnew = L L^T over the occupied orbitals; K is linear, so it is damped like the density */
+                int64_t no = 0;
+                for (int64_t k = 0; k < nmo_a; k++) no += occ[k] > 0.0;
+                for (int64_t k = 0, c = 0; k < nmo_a; k++) {
+                    if (occ[k] <= 0.0) continue;
+                    for (int64_t u = 0; u < na; u++) occ_f[u * no + c] = (float)(sqrt(occ[k]) * Ca[u * nmo_a + k]);
+                    c++;
+                }
+                gdft_df_coul(bl, fit.store, &fit.mf, na, fit.pack, Da, 1, NULL, jk_a, 1);
+                gdft_df_ex_f(bl, fit.nfit, na, no, fit.store, occ_f, 32, 1, k_new);
+                for (int64_t i = 0; i < na2; i++) jk_a[na2 + i] = it ? 0.5 * k_new[i] + 0.5 * jk_a[na2 + i] : k_new[i];
                 for (int64_t i = 0; i < na2; i++) Fa[i] = Ha[i] + jk_a[i] - 0.5 * jk_a[na2 + i];
                 gdft_scf_diag_d(bl, 1, na, nmo_a, Fa, Xa, Ca, eps_a);
             }
@@ -95,7 +117,8 @@ void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl,
             atom_n[z] = na;
             free(bas_1); free(offs_1); free(Sa); free(Ta); free(Va); free(Ha);
             free(s0); free(s1); free(sch_a); free(Xa); free(Ca); free(Fa);
-            free(Dnew); free(half_a); free(jk_a); free(eps_a);
+            free(Dnew); free(jk_a); free(eps_a); free(occ_f); free(k_new);
+            gdft_dfit_free(&fit);
         }
         /* Copy atomic block onto atom a's diagonal */
         int sh0 = -1, sh1 = -1;
@@ -113,4 +136,5 @@ void gdft_sad_guess(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl,
         }
     }
     for (int z = 0; z < 128; z++) free(atom_d[z]);
+    return status;
 }

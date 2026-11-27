@@ -354,22 +354,22 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
         float *half = gdft_scr(0, (size_t)(bat_cap * o * chunk * y) * sizeof(float));
         float *tmp = gdft_scr(1, (size_t)(o * bat_cap * y) * sizeof(float));
         float *built = full ? gdft_scr(2, (size_t)(chunk * y * v) * sizeof(float)) : NULL;
-        float *first = full ? gdft_scr(3, (size_t)(n * v) * sizeof(float)) : NULL;
+        float *h0 = full ? gdft_scr(3, (size_t)(n * v) * sizeof(float)) : NULL;
         float *mine = parts + (size_t)thr_idx() * size;
-        failed = !half || !tmp || (full && (!built || !first));
-        int first_chunk = 1;
+        failed = !half || !tmp || (full && (!built || !h0));
+        int chk0 = 1;
         _Pragma("omp for schedule(dynamic, 1)")
         for (int64_t start = 0; start < naux; start += chunk) {
             if (failed) continue;
             const int64_t nb = naux - start < chunk ? naux - start : chunk;
             const float *r = right ? right + start * y * v : built;
-            const float beta = first_chunk ? 0.0f : 1.0f;
-            first_chunk = 0;
+            const float beta = chk0 ? 0.0f : 1.0f;
+            chk0 = 0;
             if (full)
                 for (int64_t p = 0; p < nb; p++) {
                     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1, full + (start + p) * n * n, n, virt_, v,
-                                0, first, v);
-                    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1, virt_, v, first, v, 0, built + p * v * v, v);
+                                0, h0, v);
+                    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1, virt_, v, h0, v, 0, built + p * v * v, v);
                 }
             for (int64_t c0 = 0; c0 < cnt; c0 += bat_cap) {
                 const int64_t cb = cnt - c0 < bat_cap ? cnt - c0 : bat_cap;
@@ -465,7 +465,7 @@ int gdft_exg_chblk(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int n
 int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nthreads,
                            const float *fock, const float *occ, const float *virt,
                            const float *p_oo, const float *p_vv, const float *exc, const float *deexc,
-                           const float *pot_unrel, const float *third_deriv,
+                           const float *pot_unrel, const float *d3exc,
                            const float *pot_sym, const float *pot_asym,
                            float *half_occ, float *half_virt, float *rhs) {
     if (o == 0 || v == 0) return 0;
@@ -487,7 +487,7 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
     }
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t k = 0; k < n2; k++) {
-        pot_sum[k] = pot_unrel[k] + third_deriv[k];
+        pot_sum[k] = pot_unrel[k] + d3exc[k];
     }
 
     /* half_occ = fock @ occ @ p_oo + pot_sum @ occ + 0.5 * pot_sym @ virt @ xp^T + 0.5 * pot_asym @ virt @ xm^T */
@@ -1035,7 +1035,7 @@ int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t *ao_atm,
 
 
 /* Project AO density-fitting factors (naux, n, n) into (B_oo, B_ov, B_vv) in parallel over p.
- * b_vv may be NULL if virtual_virtual is not cached. */
+ * b_vv may be NULL if bvv is not cached. */
 int gdft_mo_facs(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads,
                             const float *storage, const float *occ, const float *virt,
                             float *b_oo, float *b_ov, float *b_vv) {

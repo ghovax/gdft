@@ -852,7 +852,7 @@ int gdft_geom_minm(const gdft_blas *blas, int64_t n_dof, int64_t n_int, const fl
 
 /* Compute CI-NEB forces on all n_images - 2 interior images; returns max |force| in *max_force. */
 void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float *xyz, const float *e,
-                          const float *gradients, float spring_constant, int64_t climb_idx, float *frc,
+                          const float *gradients, float k_spr, int64_t climb_idx, float *frc,
                           float *max_frc) {
     const gdft_mark mark = gdft_arena_mark();
     float *tangent = gdft_take((size_t)n_dof * sizeof(float));
@@ -903,7 +903,7 @@ void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float *xyz, const flo
         } else {
             const float f_len = geom_norm_n(forward, n_dof);
             const float b_len = geom_norm_n(backward, n_dof);
-            const float spring = spring_constant * (f_len - b_len);
+            const float spring = k_spr * (f_len - b_len);
             for (int64_t k = 0; k < n_dof; k++) out[k] = -grad[k] + (spring - par) * tangent[k];
         }
         for (int64_t k = 0; k < n_dof; k++) {

@@ -357,12 +357,12 @@ int gdft_bas_eval(void * plan, const float * points, int64_t npoint, int64_t wid
  * @param[in] hessian Optional orbital-grid second-derivative target array of shape `(nspin, nactive, npoint)`, or `NULL`.
  * @param[in] weights Grid GGA gradient weights of shape `(nspin, 3, npoint)`.
  * @param[in] axis_targets Optional axis-resolved target array of shape `(nspin, 3, nactive, npoint)`, or `NULL`.
- * @param[in] second Non-zero to accumulate 6 symmetric second-derivative rows; 0 for 3 first-derivative rows.
+ * @param[in] h1 Non-zero to accumulate 6 symmetric second-derivative rows; 0 for 3 first-derivative rows.
  * @param[in] nthreads Number of worker threads.
- * @param[out] out Reduced projection output of shape `(3, nactive)` if `second == 0`, or `(6, nactive)` otherwise.
+ * @param[out] out Reduced projection output of shape `(3, nactive)` if `h1 == 0`, or `(6, nactive)` otherwise.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_bas_proj(void * plan, const float * points, int64_t npoint, int64_t width, const int64_t * splits, int nspin, const float * gradient, const float * hessian, const float * weights, const float * axis_targets, int second, int nthreads, float * out);
+int gdft_bas_proj(void * plan, const float * points, int64_t npoint, int64_t width, const int64_t * splits, int nspin, const float * gradient, const float * hessian, const float * weights, const float * axis_targets, int h1, int nthreads, float * out);
 
 /* chem.c */
 /**
@@ -382,17 +382,17 @@ int gdft_chem_iaxes(int64_t natom, const float * xyz, const float * masses, cons
 /**
  * @brief Generate candidate symmetry rotation/reflection axes from molecular geometry.
  *
- * Collects normalized radial atom vectors, pairwise cross products, and principal inertia axes, deduplicating antiparallel/collinear directions within @p degenerate_len.
+ * Collects normalized radial atom vectors, pairwise cross products, and principal inertia axes, deduplicating antiparallel/collinear directions within @p deg_len.
  * @param[in] natom Number of atoms.
  * @param[in] xyz Nuclear coordinates in bohr, shape `(natom, 3)` row-major.
  * @param[in] blas Optional `gdft_blas` dispatch table to include principal inertia axes, or `NULL`.
- * @param[in] degenerate_len Minimum vector norm / cross-product tolerance for non-degeneracy.
+ * @param[in] deg_len Minimum vector norm / cross-product tolerance for non-degeneracy.
  * @param[in] max_axes Maximum capacity of `axes_out` (number of 3-vectors).
  * @param[out] axes_out Unique unit candidate axes, shape `(max_axes, 3)` row-major.
  * @param[out] naxes_out Number of unique candidate axes written.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_caxes(int64_t natom, const float * xyz, const void * blas, float degenerate_len, int64_t max_axes, float * axes_out, int64_t * naxes_out);
+int gdft_chem_caxes(int64_t natom, const float * xyz, const void * blas, float deg_len, int64_t max_axes, float * axes_out, int64_t * naxes_out);
 /**
  * @brief Verify whether a 3x3 orthogonal transformation is a molecular symmetry operation.
  *
@@ -480,7 +480,7 @@ int gdft_chem_pexp(int64_t cnt, const int64_t * label, const float * sign, const
  * @param[in] natom Number of atoms.
  * @param[in] nums Atomic numbers, length `natom`.
  * @param[in] xyz Nuclear coordinates in bohr, shape `(natom, 3)` row-major.
- * @param[in] stretch_constant Bond-stretch force constant in atomic units.
+ * @param[in] k_str Bond-stretch force constant in atomic units.
  * @param[in] bend_constant Angle-bend force constant in atomic units.
  * @param[in] tor_constant Torsion force constant in atomic units.
  * @param[in] expn 3x3 row-pair exponential decay table @f$ \alpha @f$ in bohr@f$^{-2}@f$.
@@ -491,7 +491,7 @@ int gdft_chem_pexp(int64_t cnt, const int64_t * label, const float * sign, const
  * @param[out] hess_out Model Cartesian Hessian in Hartree/bohr@f$^2@f$, shape `(3 * natom, 3 * natom)` row-major.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_mhess(int64_t natom, const int64_t * nums, const float * xyz, float stretch_constant, float bend_constant, float tor_constant, const float * expn, const float * ref_dists, float term_tol, float bend_min_sine, float tor_min_sine, float * hess_out);
+int gdft_chem_mhess(int64_t natom, const int64_t * nums, const float * xyz, float k_str, float bend_constant, float tor_constant, const float * expn, const float * ref_dists, float term_tol, float bend_min_sine, float tor_min_sine, float * hess_out);
 /**
  * @brief Evaluate the error function @f$ \operatorname{erf}(x) @f$ elementwise in single precision.
  * @param[in] vals Input values, length `cnt`.
@@ -696,7 +696,7 @@ int gdft_exg_chblk(const void * blas, int64_t n, int64_t o, int64_t v, int nthre
  * @param[in] exc Excitation amplitudes @f$ X @f$, shape `(o, v)`.
  * @param[in] deexc De-excitation amplitudes @f$ Y @f$, shape `(o, v)`.
  * @param[in] pot_unrel AO Fock-like response potential of `unrel`, shape `(n, n)`.
- * @param[in] third_deriv Third-derivative XC contribution in AO basis, shape `(n, n)`.
+ * @param[in] d3exc Third-derivative XC contribution in AO basis, shape `(n, n)`.
  * @param[in] pot_sym AO response potential of symmetric transition density, shape `(n, n)`.
  * @param[in] pot_asym AO response potential of antisymmetric transition density, shape `(n, n)`.
  * @param[out] half_occ Half-transformed occupied potential intermediate, shape `(n, o)`.
@@ -704,7 +704,7 @@ int gdft_exg_chblk(const void * blas, int64_t n, int64_t o, int64_t v, int nthre
  * @param[out] rhs Z-vector right-hand side in MO space, shape `(o, v)`.
  * @return 0 on success.
  */
-int gdft_exg_zrhs(const void * blas, int64_t n, int64_t o, int64_t v, int nthreads, const float * fock, const float * occ, const float * virt, const float * p_oo, const float * p_vv, const float * exc, const float * deexc, const float * pot_unrel, const float * third_deriv, const float * pot_sym, const float * pot_asym, float * half_occ, float * half_virt, float * rhs);
+int gdft_exg_zrhs(const void * blas, int64_t n, int64_t o, int64_t v, int nthreads, const float * fock, const float * occ, const float * virt, const float * p_oo, const float * p_vv, const float * exc, const float * deexc, const float * pot_unrel, const float * d3exc, const float * pot_sym, const float * pot_asym, float * half_occ, float * half_virt, float * rhs);
 /**
  * @brief Transform Z-vector orbital rotation amplitudes @f$ Z_{ia} @f$ into AO relaxed density matrices.
  *
@@ -1212,12 +1212,12 @@ int gdft_geom_minm(const void * blas, int64_t n_dof, int64_t n_int, const float 
  * @param[in] xyz Image geometries in bohr, shape `(n_images, n_dof)`.
  * @param[in] e Image energies in Hartree, length `n_images`.
  * @param[in] gradients True Cartesian gradients @f$ \nabla E @f$ in Hartree/bohr, shape `(n_images, n_dof)`.
- * @param[in] spring_constant NEB spring constant @f$ k @f$ in Hartree/bohr@f$^2@f$.
+ * @param[in] k_spr NEB spring constant @f$ k @f$ in Hartree/bohr@f$^2@f$.
  * @param[in] climb_idx Index of climbing image (or `< 0` to disable climbing image).
  * @param[out] frc NEB forces on interior images, shape `(n_images - 2, n_dof)`.
  * @param[out] max_frc Maximum absolute NEB force component across all interior images.
  */
-void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float * xyz, const float * e, const float * gradients, float spring_constant, int64_t climb_idx, float * frc, float * max_frc);
+void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float * xyz, const float * e, const float * gradients, float k_spr, int64_t climb_idx, float * frc, float * max_frc);
 /**
  * @brief Redistribute NEB interior images uniformly by arc length along the piecewise-linear path.
  * @param[in] n_images Total number of band images.
@@ -1393,22 +1393,19 @@ void gdft_conv_tk(const void * blas, const double * eri, const double * left, co
 /**
  * @brief Compute density-fitted Coulomb fitting coefficients and @f$ J @f$ matrices for a density stack.
  *
- * Supports both full orthogonalized factor storage `(nfit, n, n)` and packed raw 3-center storage `(naux, n*(n+1)/2)` with metric inverse @f$ V^{-1} = R R^\top @f$.
+ * Supports both full orthogonalized factor storage `(nfit, n, n)` and packed raw 3-center storage `(naux, n*(n+1)/2)`, which is contracted with @f$ V^{-1} @f$ of the metric factor.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table.
  * @param[in] storage Stored float32 3-center integrals or orthogonalized fitting factors.
- * @param[in] naux Number of auxiliary functions (or `nfit` for full storage).
+ * @param[in] mf Metric factor from `gdft_metfac_init` (`naux`, `nfit`); full storage uses only `nfit` unless @p coeffs_out is set.
  * @param[in] n Number of AO basis functions.
  * @param[in] pack Non-zero if `storage` is packed raw 3-center integrals; 0 if full orthogonalized factors.
- * @param[in] rm12 Metric inverse square root @f$ R @f$ such that @f$ R R^\top = V^{-1} @f$, shape `(roots, nfit)`, used when `pack != 0`.
- * @param[in] roots Row count of `rm12` (auxiliary count for packed storage).
- * @param[in] nfit Column count of `rm12` (fitting mode count).
  * @param[in] dm Stack of AO density matrices, shape `(cnt, n, n)` row-major.
  * @param[in] cnt Number of density matrices.
- * @param[out] coeffs_out Optional output fitting coefficients, shape `(cnt, rows)`, or `NULL`.
+ * @param[out] coeffs_out Optional output fitting coefficients, shape `(cnt, naux)`, or `NULL`.
  * @param[out] coul Optional output Coulomb matrices @f$ J_c @f$, shape `(cnt, n, n)` row-major, or `NULL`.
  * @param[in] nthreads Number of OpenMP/BLAS threads.
  */
-void gdft_df_coul(const void * blas, const float * storage, int64_t naux, int64_t n, int64_t pack, const float * rm12, int64_t roots, int64_t nfit, const double * dm, int64_t cnt, double * coeffs_out, double * coul, int64_t nthreads);
+void gdft_df_coul(const void * blas, const float * storage, const gdft_metfac * mf, int64_t n, int64_t pack, const double * dm, int64_t cnt, double * coeffs_out, double * coul, int64_t nthreads);
 /**
  * @brief Transform packed 3-center integrals into unpacked orthogonalized density-fitting factors.
  *
@@ -1433,19 +1430,19 @@ void gdft_df_facs(const void * blas, const float * storage, const float * rm12, 
  * @param[in] v Number of virtual MOs.
  * @param[in] n Number of AO basis functions.
  * @param[in] count Number of trial vectors.
- * @param[in] occupied_occupied Occupied-occupied fitting factors @f$ B^{\text{oo}} @f$, shape `(naux, o, o)`.
- * @param[in] occupied_virtual Occupied-virtual fitting factors @f$ B^{\text{ov}} @f$, shape `(naux, o, v)`.
+ * @param[in] boo Occupied-occupied fitting factors @f$ B^{\text{oo}} @f$, shape `(naux, o, o)`.
+ * @param[in] bov Occupied-virtual fitting factors @f$ B^{\text{ov}} @f$, shape `(naux, o, v)`.
  * @param[in] trial Trial vectors @f$ T @f$, shape `(count, o, v)` row-major.
- * @param[in] virtual_virtual Optional virtual-virtual fitting factors @f$ B^{\text{vv}} @f$, shape `(naux, v, v)`, or `NULL` to build from `full`.
- * @param[in] full Full AO fitting factors @f$ B @f$, shape `(naux, n, n)`, used if `virtual_virtual == NULL`.
- * @param[in] virtual_ Virtual MO coefficients, shape `(n, v)` row-major, used if `virtual_virtual == NULL`.
+ * @param[in] bvv Optional virtual-virtual fitting factors @f$ B^{\text{vv}} @f$, shape `(naux, v, v)`, or `NULL` to build from `full`.
+ * @param[in] full Full AO fitting factors @f$ B @f$, shape `(naux, n, n)`, used if `bvv == NULL`.
+ * @param[in] virtual_ Virtual MO coefficients, shape `(n, v)` row-major, used if `bvv == NULL`.
  * @param[in] chunk Auxiliary block size per worker.
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] direct Direct exchange contraction output, shape `(count, o, v)` in double precision.
  * @param[out] transposed Transposed exchange contraction output, shape `(count, o, v)` in double precision.
  * @return 0 on success, or non-zero if scratch allocation fails.
  */
-int gdft_mo_exf(const void * blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count, const float * occupied_occupied, const float * occupied_virtual, const float * trial, const float * virtual_virtual, const float * full, const float * virtual_, int64_t chunk, int nthreads, double * direct, double * transposed);
+int gdft_mo_exf(const void * blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count, const float * boo, const float * bov, const float * trial, const float * bvv, const float * full, const float * virtual_, int64_t chunk, int nthreads, double * direct, double * transposed);
 /**
  * @brief Compute single-precision transposed matrix product @f$ \text{out} = r^\top x @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -1517,7 +1514,7 @@ int gdft_df_tk(const void * blas, const float * facs, int64_t nfit, int64_t n, c
  * Contract @p wts with `gdft_3c_grad` and @p met with `gdft_metric_grad`.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
  * @param[in] facs Fitting factors from `gdft_df_facs`, shape `(nfit, n, n)`.
- * @param[in] rm12 Metric factor from `gdft_met_ifac`, shape `(naux, nfit)`.
+ * @param[in] mf Metric factor from `gdft_metfac_init`.
  * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
  * @param[in] occ Occupied factor @f$ L @f$ with @f$ D = L L^\top @f$, shape `(n, no)`; unused when @p hyb_x is zero.
  * @param[in] hyb_x Exact-exchange fraction.
@@ -1526,15 +1523,20 @@ int gdft_df_tk(const void * blas, const float * facs, int64_t nfit, int64_t n, c
  * @param[out] met Two-center weights @f$ M @f$, shape `(naux, naux)`.
  * @return 0 on success, 1 if scratch allocation fails.
  */
-int gdft_df_gwts(const void * blas, const float * facs, const float * rm12, int64_t naux, int64_t nfit, int64_t n, const float * dens, const float * occ, int64_t no, float hyb_x, float * coeff, float * wts, double * met, int64_t nthreads);
+int gdft_df_gwts(const void * blas, const float * facs, const gdft_metfac * mf, int64_t n, const float * dens, const float * occ, int64_t no, float hyb_x, float * coeff, float * wts, double * met, int64_t nthreads);
 
 /* integrals/fit.c */
 /**
- * @brief Zeroed, 2 MiB-aligned buffer for large tensors, first touched in parallel; release with `free`.
+ * @brief Uninitialized buffer for large tensors, 2 MiB-aligned from that size on; release with `gdft_big_free`.
  * @param[in] bytes Requested size.
  * @return The buffer, or NULL when allocation fails.
  */
 void *gdft_big_alloc(size_t bytes);
+/**
+ * @brief Return a `gdft_big_alloc` buffer to the calling thread's cache.
+ * @param[in] mem Buffer from `gdft_big_alloc` on the same thread, or NULL.
+ */
+void gdft_big_free(void *mem);
 
 /**
  * @brief Build the fitted factors of a molecule: metric, three-center integrals, inverse root and transform.
@@ -1546,18 +1548,19 @@ void *gdft_big_alloc(size_t bytes);
  * @param[in] schwarz Orbital shell-pair Schwarz bounds, shape `(norb, norb)`.
  * @param[in] tol Three-center screening threshold.
  * @param[in] met_tol Relative eigenvalue cutoff of the metric.
- * @param[out] rm12 Metric factor, caller-allocated `(naux, naux)`.
- * @param[out] facs Fitting factors, caller-allocated `(naux, n, n)`; the first `nfit` slices are written.
+ * @param[in] pack Non-zero keeps the packed raw integrals (no exact exchange); 0 builds the factors.
+ * @param[out] mf Metric factor; release with `gdft_metfac_free`.
+ * @param[out] store Fitting factors `(nfit, n, n)`, or raw integrals `(naux, n*(n+1)/2)` when @p pack is set; release with `gdft_big_free`.
  * @return Number of fitting modes `nfit`, 0 on failure.
  */
-int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3, const int64_t * offs, int64_t norb, const double * schwarz, double tol, double met_tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, float * rm12, float * facs, int64_t nthreads);
+int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3, const int64_t * offs, int64_t norb, const double * schwarz, double tol, double met_tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t pack, gdft_metfac * mf, float ** store, int64_t nthreads);
 
 /**
  * @brief Add the fitted Coulomb and exchange nuclear gradient.
  *
  * @param[in] fn3 Three-center first-derivative integral (`int3c2e_ip1_sph`); @p opt3, @p w3 its optimizer and work size.
  * @param[in] fn2 Two-center first-derivative integral (`int2c2e_ip1_sph`); @p w2 its work size.
- * @param[in] facs,rm12,nfit Output of `gdft_df_make`.
+ * @param[in] store,mf,pack Output and layout of `gdft_df_make`; packed storage requires @p hyb_x zero.
  * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
  * @param[in] occ Occupied factor @f$ L @f$ with @f$ D = L L^\top @f$, shape `(n, no)`.
  * @param[in] hyb_x Exact-exchange fraction.
@@ -1565,7 +1568,7 @@ int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, in
  * @param[in,out] grad Nuclear gradient, shape `(natm, 3)`, accumulated.
  * @return 0 on success, 1 on allocation failure.
  */
-int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float * facs, const float * rm12, int64_t nfit, const int64_t * offs, int64_t norb, const double * schwarz, const double * dens, const float * occ, int64_t no, double hyb_x, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * grad, int64_t nthreads);
+int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float * store, const gdft_metfac * mf, int64_t pack, const int64_t * offs, int64_t norb, const double * schwarz, const double * dens, const float * occ, int64_t no, double hyb_x, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * grad, int64_t nthreads);
 
 /* integrals/df_hess.c */
 /**
@@ -1579,8 +1582,8 @@ int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64
  * @param[in] natom Number of atoms.
  * @param[in] b0 Starting global auxiliary index of this block.
  * @param[in] nthreads Number of OpenMP/BLAS threads.
- * @param[in] first First-derivative 3-center integrals @f$ (\partial_x \mu\nu | P) @f$, shape `(3, n, n, nb)` row-major.
- * @param[in] second_unused Unused parameter retained for interface symmetry (may be `NULL`).
+ * @param[in] h0 First-derivative 3-center integrals @f$ (\partial_x \mu\nu | P) @f$, shape `(3, n, n, nb)` row-major.
+ * @param[in] unused1 Unused parameter retained for interface symmetry (may be `NULL`).
  * @param[in] dens Symmetric AO density matrix @f$ D_{\mu\nu} @f$, shape `(n, n)` row-major.
  * @param[in] coeff Coulomb fitting coefficients @f$ c_P @f$ for this block, length `nb`.
  * @param[in] owners Atom owner index for each auxiliary function in the block, length `nb`.
@@ -1590,7 +1593,7 @@ int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64
  * @param[in,out] aux_coul Atom-resolved auxiliary Coulomb derivative matrices, shape `(natom, 3, n, n)`.
  * @return 0 on success.
  */
-int gdft_df_jblk(const void * blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const float * first, const float * second_unused, const float * dens, const float * coeff, const int64_t * owners, float * proj, float * df_orb, float * df_aux, float * aux_coul);
+int gdft_df_jblk(const void * blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const float * h0, const float * unused1, const float * dens, const float * coeff, const int64_t * owners, float * proj, float * df_orb, float * df_aux, float * aux_coul);
 /**
  * @brief Accumulate one auxiliary block of density-fitted exchange derivative intermediates.
  *
@@ -1603,19 +1606,19 @@ int gdft_df_jblk(const void * blas, int64_t n, int64_t nb, int64_t naux, int64_t
  * @param[in] natom Number of atoms.
  * @param[in] b0 Starting global auxiliary index of this block.
  * @param[in] nthreads Number of OpenMP/BLAS threads.
- * @param[in] first First-derivative 3-center integrals, shape `(3, n, n, nb)` row-major.
- * @param[in] second_unused Unused parameter retained for interface symmetry (may be `NULL`).
+ * @param[in] h0 First-derivative 3-center integrals, shape `(3, n, n, nb)` row-major.
+ * @param[in] unused1 Unused parameter retained for interface symmetry (may be `NULL`).
  * @param[in] occ Occupied MO coefficients @f$ C_{\mu i} @f$, shape `(n, o)` row-major.
  * @param[in] df_blk Fitted 3-center block @f$ B_{P\mu i} @f$, shape `(nb, n, o)` row-major.
  * @param[in] owners Atom owner index for each auxiliary function in the block, length `nb`.
- * @param[in] function_atoms Atom owner index for each AO basis function, length `n`.
+ * @param[in] fn_atm Atom owner index for each AO basis function, length `n`.
  * @param[out] half Half-transformed derivative integrals, shape `(3, naux, n, o)`.
  * @param[out] aux_pairs Occupied-pair derivative integrals, shape `(3, naux, o, o)`.
  * @param[in,out] orb_part Accumulated AO-orbital exchange derivative contribution, shape `(3, n, n)`.
  * @param[in,out] atom_part Accumulated atom-resolved exchange derivative contribution, shape `(natom, 3, n, n)`.
  * @return 0 on success.
  */
-int gdft_df_chacc(const void * blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const float * first, const float * second_unused, const float * occ, const float * df_blk, const int64_t * owners, const int64_t * function_atoms, float * half, float * aux_pairs, float * orb_part, float * atom_part);
+int gdft_df_chacc(const void * blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const float * h0, const float * unused1, const float * occ, const float * df_blk, const int64_t * owners, const int64_t * fn_atm, float * half, float * aux_pairs, float * orb_part, float * atom_part);
 /**
  * @brief Assemble the nuclear exchange-matrix derivative @f$ \partial K / \partial R_{Ax} @f$ for one spin channel.
  *
@@ -1630,12 +1633,12 @@ int gdft_df_chacc(const void * blas, int64_t n, int64_t o, int64_t nb, int64_t n
  * @param[in] df Fitted 3-center tensor @f$ B_{P\mu i} @f$, shape `(naux, n, o)`.
  * @param[in] atom_part Atom-resolved exchange derivative part, shape `(natom, 3, n, n)`.
  * @param[in] orb_part Orbital-resolved exchange derivative part, shape `(3, n, n)`.
- * @param[in] function_atoms Atom owner index for each AO function, length `n`.
+ * @param[in] fn_atm Atom owner index for each AO function, length `n`.
  * @param[in] aux_atm Atom owner index for each auxiliary function, length `naux`.
  * @param[out] out Assembled symmetric exchange derivatives @f$ \partial K / \partial R_{Ax} @f$, shape `(natom, 3, n, n)`.
  * @return 0 on success.
  */
-int gdft_df_chd(const void * blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads, const float * metric, const float * df, const float * atom_part, const float * orb_part, const int64_t * function_atoms, const int64_t * aux_atm, float * out);
+int gdft_df_chd(const void * blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads, const float * metric, const float * df, const float * atom_part, const float * orb_part, const int64_t * fn_atm, const int64_t * aux_atm, float * out);
 /**
  * @brief Accumulate two-center auxiliary metric second-derivative contributions into the nuclear Hessian.
  *
@@ -1669,13 +1672,13 @@ int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t * aux
  * @param[in] df_aux Auxiliary Coulomb derivative sums from `gdft_df_jblk`, shape `(3, naux)`.
  * @param[in] projected AO-projected Coulomb derivatives, shape `(3, n, n)`.
  * @param[in] aux_coul Auxiliary Coulomb derivative contribution, shape `(natom, 3, n, n)`.
- * @param[in] function_atoms Atom owner index for each AO function, length `n`.
+ * @param[in] fn_atm Atom owner index for each AO function, length `n`.
  * @param[in] aux_atm Atom owner index for each auxiliary function, length `naux`.
  * @param[out] coul_out Assembled Coulomb derivative matrices @f$ \partial J / \partial R_{Ax} @f$, shape `(natom, 3, n, n)`.
  * @param[out] gram_out Coulomb fitting-response Gram matrix, shape `(natom, natom, 3, 3)` row-major.
  * @return 0 on success.
  */
-int gdft_df_jd(const void * blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads, const float * rm12, const float * facs, const float * metric_deriv, const float * coeff, const float * df_orb, const float * df_aux, const float * projected, const float * aux_coul, const int64_t * function_atoms, const int64_t * aux_atm, float * coul_out, double * gram_out);
+int gdft_df_jd(const void * blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads, const float * rm12, const float * facs, const float * metric_deriv, const float * coeff, const float * df_orb, const float * df_aux, const float * projected, const float * aux_coul, const int64_t * fn_atm, const int64_t * aux_atm, float * coul_out, double * gram_out);
 /**
  * @brief Apply the nuclear derivative of the auxiliary metric @f$ V^x @f$ to a block of vectors.
  *
@@ -1711,11 +1714,11 @@ int gdft_df_mresp(const void * blas, int64_t naux, int64_t k, int64_t natom, int
  * @param[in] coeff Occupied-pair fitting coefficients @f$ c_{P ij} @f$, shape `(naux, o, o)`.
  * @param[in] occ Occupied MO coefficients @f$ C_{\mu i} @f$, shape `(n, o)`.
  * @param[in] aux_atm Atom owner index for each auxiliary function, length `naux`.
- * @param[in] function_atoms Atom owner index for each AO function, length `n`.
+ * @param[in] fn_atm Atom owner index for each AO function, length `n`.
  * @param[out] gram Symmetric exchange fitting-response Gram matrix, shape `(3 * natom, 3 * natom)` row-major.
  * @return 0 on success, or `1` if temporary allocation fails.
  */
-int gdft_df_gram(const void * blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom, int64_t block, int nthreads, const float * root, const float * metric, const float * half, const float * pairs, const float * coeff, const float * occ, const int64_t * aux_atm, const int64_t * function_atoms, float * gram);
+int gdft_df_gram(const void * blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom, int64_t block, int nthreads, const float * root, const float * metric, const float * half, const float * pairs, const float * coeff, const float * occ, const int64_t * aux_atm, const int64_t * fn_atm, float * gram);
 /**
  * @brief Accumulate 3-center and 2-center density-fitted second-derivative contributions into the nuclear Hessian.
  *
@@ -1725,7 +1728,7 @@ int gdft_df_gram(const void * blas, int64_t naux, int64_t nfit, int64_t n, int64
  * @param[in] atom_count Number of atoms.
  * @param[in] range_count Number of contiguous atom-owned basis ranges.
  * @param[in] nthreads Number of worker threads.
- * @param[in] function_atoms Atom owner index per function, length `size`.
+ * @param[in] fn_atm Atom owner index per function, length `size`.
  * @param[in] range_atoms Atom index per range, length `range_count`.
  * @param[in] range_starts Start function index per range, length `range_count`.
  * @param[in] range_stops Exclusive stop function index per range, length `range_count`.
@@ -1737,21 +1740,21 @@ int gdft_df_gram(const void * blas, int64_t naux, int64_t nfit, int64_t n, int64
  * @param[in,out] hess Nuclear Hessian in Hartree/bohr@f$^2@f$ accumulated in place, shape `(atom_count, atom_count, 3, 3)`.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_df_hess2(int64_t size, int64_t block, int64_t atom_count, int64_t range_count, int nthreads, const int64_t * function_atoms, const int64_t * range_atoms, const int64_t * range_starts, const int64_t * range_stops, const float * weights, const float * same, const float * pair, const float * mixed, const float * auxiliary, double * hess);
+int gdft_df_hess2(int64_t size, int64_t block, int64_t atom_count, int64_t range_count, int nthreads, const int64_t * fn_atm, const int64_t * range_atoms, const int64_t * range_starts, const int64_t * range_stops, const float * weights, const float * same, const float * pair, const float * mixed, const float * auxiliary, double * hess);
 
 /* integrals/ecp.c */
 /**
  * @brief Evaluate real spherical harmonics @f$ Y_{\ell m}(\hat{\mathbf{r}}) @f$ without Condon-Shortley phase.
  *
  * Computes @f$ Y_{\ell m} @f$ for @f$ m = -\ell, \dots, +\ell @f$ on unit direction vectors @p dirs using associated Legendre recurrences, optionally scaled by quadrature weights @p ang_wt.
- * @param[in] angular_momentum Angular momentum quantum number @f$ \ell \in [0, 20] @f$.
+ * @param[in] ang_mom Angular momentum quantum number @f$ \ell \in [0, 20] @f$.
  * @param[in] dirs Unit direction vectors on the sphere, shape `(count, 3)` row-major.
  * @param[in] count Number of angular quadrature points.
  * @param[in] ang_wt Optional angular quadrature weights of length `count`, or `NULL` for unscaled harmonics.
- * @param[out] output Real spherical harmonic values, shape `(count, 2 * angular_momentum + 1)` row-major.
+ * @param[out] output Real spherical harmonic values, shape `(count, 2 * ang_mom + 1)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ecp_harm(int64_t angular_momentum, const double * dirs, int64_t count, const double * ang_wt, double * output, int64_t nthreads);
+void gdft_ecp_harm(int64_t ang_mom, const double * dirs, int64_t count, const double * ang_wt, double * output, int64_t nthreads);
 /**
  * @brief Generate 3D Cartesian quadrature points for active radial shells around an ECP center.
  *
@@ -1875,7 +1878,7 @@ void gdft_ecp_cgrad(const void * blas, const double * values, const double * ang
 /**
  * @brief Evaluate first- and second-derivative AO ECP quadrature intermediates for one center.
  *
- * Computes @f$ \langle \partial_x \chi_\mu | U_{\text{ECP}} | \chi_\nu \rangle @f$ (`first_bra`), @f$ \langle \partial_x \chi_\mu | U_{\text{ECP}} | \partial_y \chi_\nu \rangle @f$ (`bra_ket`), and density-contracted diagonal second derivatives (`bra_bra`).
+ * Computes @f$ \langle \partial_x \chi_\mu | U_{\text{ECP}} | \chi_\nu \rangle @f$ (`bra_i0`), @f$ \langle \partial_x \chi_\mu | U_{\text{ECP}} | \partial_y \chi_\nu \rangle @f$ (`bra_ket`), and density-contracted diagonal second derivatives (`bra_bra`).
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
  * @param[in] values AO values, first derivatives, and second derivatives (10 components), shape `(10, n, nsh * nang)`.
  * @param[in] ang_wt Angular quadrature weights, length `nang`.
@@ -1891,12 +1894,12 @@ void gdft_ecp_cgrad(const void * blas, const double * values, const double * ang
  * @param[in] nang Number of angular points per shell.
  * @param[in] nch Number of projected angular channels.
  * @param[in] n Number of AO basis functions.
- * @param[out] first_bra First-bra ECP derivative matrices, shape `(3, n, n)` row-major.
+ * @param[out] bra_i0 First-bra ECP derivative matrices, shape `(3, n, n)` row-major.
  * @param[out] bra_ket Mixed bra-ket ECP second-derivative matrices, shape `(3, 3, n, n)` row-major.
  * @param[out] bra_bra Density-contracted bra-bra second-derivative rows, shape `(n, 9)` row-major.
  * @param[in] nthreads Thread count parameter (unused).
  */
-void gdft_ecp_chess(const void * blas, const double * values, const double * ang_wt, const double * loc_str, const int8_t * active, const double * rad_wt, const double * str, const double * ylm, const int64_t * harm_off, int64_t harm_ld, const double * density, int64_t nsh, int64_t nang, int64_t nch, int64_t n, double * first_bra, double * bra_ket, double * bra_bra, int64_t nthreads);
+void gdft_ecp_chess(const void * blas, const double * values, const double * ang_wt, const double * loc_str, const int8_t * active, const double * rad_wt, const double * str, const double * ylm, const int64_t * harm_off, int64_t harm_ld, const double * density, int64_t nsh, int64_t nang, int64_t nch, int64_t n, double * bra_i0, double * bra_ket, double * bra_bra, int64_t nthreads);
 /**
  * @brief Reduce per-AO ECP gradient rows into atomic Cartesian forces using translational invariance.
  *
@@ -1913,9 +1916,9 @@ void gdft_ecp_agrad(const double * rows, const int64_t * ao_atm, int64_t n, int6
 /**
  * @brief Assemble one ECP center's nuclear Hessian and AO first-derivative matrices.
  *
- * Maps off-center `bra_bra` and density-weighted `bra_ket` terms into `hessian` and symmetrized off-center `first_bra` into `derivatives`, recovering the ECP center's rows and columns by translational invariance.
+ * Maps off-center `bra_bra` and density-weighted `bra_ket` terms into `hessian` and symmetrized off-center `bra_i0` into `derivatives`, recovering the ECP center's rows and columns by translational invariance.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (unused).
- * @param[in] first_bra First-bra ECP derivative matrices from `gdft_ecp_chess`, shape `(3, n, n)`.
+ * @param[in] bra_i0 First-bra ECP derivative matrices from `gdft_ecp_chess`, shape `(3, n, n)`.
  * @param[in] bra_ket Mixed bra-ket second-derivative matrices from `gdft_ecp_chess`, shape `(3, 3, n, n)`.
  * @param[in] bra_bra Density-contracted bra-bra second-derivative rows from `gdft_ecp_chess`, shape `(n, 9)`.
  * @param[in] density AO density matrix @f$ D_{\mu\nu} @f$, shape `(n, n)` row-major.
@@ -1927,22 +1930,22 @@ void gdft_ecp_agrad(const double * rows, const int64_t * ao_atm, int64_t n, int6
  * @param[in,out] derivatives AO ECP first-derivative matrices accumulated in place, shape `(natom, 3, n, n)`.
  * @param[in] nthreads Thread count parameter (unused).
  */
-void gdft_ecp_hprep(const void * blas, const double * first_bra, const double * bra_ket, const double * bra_bra, const double * density, const int64_t * ao_atm, int64_t n, int64_t natom, int64_t center_atom, double * hessian, double * derivatives, int64_t nthreads);
+void gdft_ecp_hprep(const void * blas, const double * bra_i0, const double * bra_ket, const double * bra_bra, const double * density, const int64_t * ao_atm, int64_t n, int64_t natom, int64_t center_atom, double * hessian, double * derivatives, int64_t nthreads);
 
 /* integrals/fmm.c */
 /**
  * @brief Compute 1D Obara-Saika multipole integral recurrence tables along all three Cartesian axes.
- * @param[in] first_center Bra Gaussian center coordinates in bohr, length 3.
- * @param[in] second_center Ket Gaussian center coordinates in bohr, length 3.
+ * @param[in] cen0 Bra Gaussian center coordinates in bohr, length 3.
+ * @param[in] cen1 Ket Gaussian center coordinates in bohr, length 3.
  * @param[in] expnd Multipole expansion center coordinates in bohr, length 3.
- * @param[in] first_exponent Bra primitive Gaussian exponent in bohr@f$^{-2}@f$.
- * @param[in] second_exponent Ket primitive Gaussian exponent in bohr@f$^{-2}@f$.
- * @param[in] first_power Maximum bra Cartesian angular momentum.
- * @param[in] second_power Maximum ket Cartesian angular momentum.
+ * @param[in] expn0 Bra primitive Gaussian exponent in bohr@f$^{-2}@f$.
+ * @param[in] expn1 Ket primitive Gaussian exponent in bohr@f$^{-2}@f$.
+ * @param[in] pw0 Maximum bra Cartesian angular momentum.
+ * @param[in] pw1 Maximum ket Cartesian angular momentum.
  * @param[in] order Maximum multipole order.
- * @param[out] tables 1D recurrence tables, shape `(3, order + 1, first_power + 1, second_power + 1)`.
+ * @param[out] tables 1D recurrence tables, shape `(3, order + 1, pw0 + 1, pw1 + 1)`.
  */
-void gdft_axis_tbls(const double * first_center, const double * second_center, const double * expnd, double first_exponent, double second_exponent, int64_t first_power, int64_t second_power, int64_t order, double * tables);
+void gdft_axis_tbls(const double * cen0, const double * cen1, const double * expnd, double expn0, double expn1, int64_t pw0, int64_t pw1, int64_t order, double * tables);
 /**
  * @brief Evaluate 8-lane SIMD McMurchie-Davidson @f$ 1/r @f$ interaction tensor recurrence levels.
  * @param[in] separation Vectorized 3D separation vectors @f$ \mathbf{R}_{\text{tgt}} - \mathbf{R}_{\text{src}} @f$, shape `(3, 8)`.
@@ -1969,19 +1972,19 @@ void gdft_min_exp(const double * expn, const int64_t * prim0, const int64_t * np
  *
  * Evaluates @f$ \mathbf{P}_{st} = (\alpha_s \mathbf{R}_s + \alpha_t \mathbf{R}_t) / (\alpha_s + \alpha_t) @f$.
  * @param[in] centers Shell center coordinates in bohr, shape `(nshells, 3)`.
- * @param[in] first First shell index of each pair, length `npairs`.
- * @param[in] second Second shell index of each pair, length `npairs`.
+ * @param[in] h0 First shell index of each pair, length `npairs`.
+ * @param[in] h1 Second shell index of each pair, length `npairs`.
  * @param[in] npairs Number of shell pairs.
  * @param[in] min_val Minimum exponent per shell from `gdft_min_exp`, length `nshells`.
  * @param[out] out Pair expansion centers in bohr, shape `(npairs, 3)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_ctrs(const double * centers, const int64_t * first, const int64_t * second, int64_t npairs, const double * min_val, double * out, int64_t nthreads);
+void gdft_pair_ctrs(const double * centers, const int64_t * h0, const int64_t * h1, int64_t npairs, const double * min_val, double * out, int64_t nthreads);
 /**
  * @brief Contract shell-pair multipole moments with the AO density matrix to form pair multipole charges.
  * @param[in] moms Shell-pair AO multipole moments, shape `(npairs, max, max, cnt)`.
- * @param[in] first First shell index of each pair, length `npairs`.
- * @param[in] second Second shell index of each pair, length `npairs`.
+ * @param[in] h0 First shell index of each pair, length `npairs`.
+ * @param[in] h1 Second shell index of each pair, length `npairs`.
  * @param[in] npairs Number of shell pairs.
  * @param[in] offs AO function offset per shell, length `nshells + 1`.
  * @param[in] dens AO density matrix, shape `(n, n)`.
@@ -1991,12 +1994,12 @@ void gdft_pair_ctrs(const double * centers, const int64_t * first, const int64_t
  * @param[out] output Contracted pair multipole charges, shape `(npairs, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_chgs(const double * moms, const int64_t * first, const int64_t * second, int64_t npairs, const int64_t * offs, const double * dens, int64_t n, int64_t max, int64_t cnt, double * output, int64_t nthreads);
+void gdft_pair_chgs(const double * moms, const int64_t * h0, const int64_t * h1, int64_t npairs, const int64_t * offs, const double * dens, int64_t n, int64_t max, int64_t cnt, double * output, int64_t nthreads);
 /**
  * @brief Contract local FMM potentials with shell-pair multipole moments into the AO Coulomb matrix.
  * @param[in] moms Shell-pair AO multipole moments, shape `(npairs, max, max, cnt)`.
- * @param[in] first First shell index of each pair, length `npairs`.
- * @param[in] second Second shell index of each pair, length `npairs`.
+ * @param[in] h0 First shell index of each pair, length `npairs`.
+ * @param[in] h1 Second shell index of each pair, length `npairs`.
  * @param[in] npairs Number of shell pairs.
  * @param[in] offs AO function offset per shell, length `nshells + 1`.
  * @param[in] vpot Local multipole potentials at pair centers, shape `(npairs, cnt)`.
@@ -2006,13 +2009,13 @@ void gdft_pair_chgs(const double * moms, const int64_t * first, const int64_t * 
  * @param[in] cnt Number of multipole components per pair.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_field(const double * moms, const int64_t * first, const int64_t * second, int64_t npairs, const int64_t * offs, const double * vpot, double * half, int64_t n, int64_t max, int64_t cnt, int64_t nthreads);
+void gdft_pair_field(const double * moms, const int64_t * h0, const int64_t * h1, int64_t npairs, const int64_t * offs, const double * vpot, double * half, int64_t n, int64_t max, int64_t cnt, int64_t nthreads);
 /**
  * @brief Project AO density onto near-field auxiliary blocks by shell-pair group.
  * @param[in] blks Precomputed near-field auxiliary 3-center integral blocks.
  * @param[in] blk0 Starting offset of each group in `blks`, length `ngroups`.
- * @param[in] first First shell index per pair.
- * @param[in] second Second shell index per pair.
+ * @param[in] h0 First shell index per pair.
+ * @param[in] h1 Second shell index per pair.
  * @param[in] aux Auxiliary function count per group.
  * @param[in] order Pair ordering index per group.
  * @param[in] bnds Group pair bounds, length `ngroups + 1`.
@@ -2024,13 +2027,13 @@ void gdft_pair_field(const double * moms, const int64_t * first, const int64_t *
  * @param[out] out Projected auxiliary coefficients.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_near_proj(const double * blks, const int64_t * blk0, const int64_t * first, const int64_t * second, const int64_t * aux, const int64_t * order, const int64_t * bnds, int64_t ngroups, const int64_t * offs, int64_t origin, const double * dens, int64_t n, double * out, int64_t nthreads);
+void gdft_near_proj(const double * blks, const int64_t * blk0, const int64_t * h0, const int64_t * h1, const int64_t * aux, const int64_t * order, const int64_t * bnds, int64_t ngroups, const int64_t * offs, int64_t origin, const double * dens, int64_t n, double * out, int64_t nthreads);
 /**
  * @brief Expand near-field auxiliary fitting coefficients back into the AO Coulomb matrix.
  * @param[in] blks Precomputed near-field auxiliary 3-center integral blocks.
  * @param[in] blk0 Starting offset of each group in `blks`, length `ngroups`.
- * @param[in] first First shell index per pair.
- * @param[in] second Second shell index per pair.
+ * @param[in] h0 First shell index per pair.
+ * @param[in] h1 Second shell index per pair.
  * @param[in] aux Auxiliary function count per group.
  * @param[in] bnds Group pair bounds, length `ngroups + 1`.
  * @param[in] ngroups Number of near-field groups.
@@ -2041,7 +2044,7 @@ void gdft_near_proj(const double * blks, const int64_t * blk0, const int64_t * f
  * @param[in] n Number of AO basis functions.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_near_field(const double * blks, const int64_t * blk0, const int64_t * first, const int64_t * second, const int64_t * aux, const int64_t * bnds, int64_t ngroups, const int64_t * offs, int64_t origin, const double * coeff, double * half, int64_t n, int64_t nthreads);
+void gdft_near_field(const double * blks, const int64_t * blk0, const int64_t * h0, const int64_t * h1, const int64_t * aux, const int64_t * bnds, int64_t ngroups, const int64_t * offs, int64_t origin, const double * coeff, double * half, int64_t n, int64_t nthreads);
 /**
  * @brief Traverse dual FMM octrees to build far-field (M2L) and near-field interaction lists.
  *
@@ -2093,8 +2096,8 @@ void gdft_inter_tensor(const double * seps, int64_t items, int64_t max, const in
  * @param[in] powers Cartesian monomial power table.
  * @param[in] max_cart Maximum Cartesian shell size.
  * @param[in] max_sph Maximum spherical shell size.
- * @param[in] first First shell index per pair, length `npairs`.
- * @param[in] second Second shell index per pair, length `npairs`.
+ * @param[in] h0 First shell index per pair, length `npairs`.
+ * @param[in] h1 Second shell index per pair, length `npairs`.
  * @param[in] npairs Number of shell pairs.
  * @param[in] expnd Pair expansion centers in bohr, shape `(npairs, 3)`.
  * @param[in] comp Multipole component multi-indices, shape `(cnt, 3)`.
@@ -2105,7 +2108,7 @@ void gdft_inter_tensor(const double * seps, int64_t items, int64_t max, const in
  * @param[out] output Shell-pair multipole integrals, shape `(npairs, max, max, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_moms(const double * centers, const int64_t * momenta, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, const int64_t * first, const int64_t * second, int64_t npairs, const double * expnd, const int64_t * comp, int64_t cnt, int64_t order, int64_t max, const double * inv_fact, double * output, int64_t nthreads);
+void gdft_pair_moms(const double * centers, const int64_t * momenta, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, const int64_t * h0, const int64_t * h1, int64_t npairs, const double * expnd, const int64_t * comp, int64_t cnt, int64_t order, int64_t max, const double * inv_fact, double * output, int64_t nthreads);
 /**
  * @brief Compute nuclear gradient contributions from shell-pair multipole moments and local FMM fields.
  * @param[in] centers Shell center coordinates in bohr.
@@ -2121,8 +2124,8 @@ void gdft_pair_moms(const double * centers, const int64_t * momenta, const int64
  * @param[in] powers Cartesian monomial power table.
  * @param[in] max_cart Maximum Cartesian shell size.
  * @param[in] max_sph Maximum spherical shell size.
- * @param[in] first First shell index per pair.
- * @param[in] second Second shell index per pair.
+ * @param[in] h0 First shell index per pair.
+ * @param[in] h1 Second shell index per pair.
  * @param[in] npairs Number of shell pairs.
  * @param[in] expnd Pair expansion centers in bohr, shape `(npairs, 3)`.
  * @param[in] comp Multipole component multi-indices, shape `(cnt, 3)`.
@@ -2135,14 +2138,14 @@ void gdft_pair_moms(const double * centers, const int64_t * momenta, const int64
  * @param[out] out Per-AO nuclear gradient rows, shape `(n, 3)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pmom_grad(const double * centers, const int64_t * ao_off, const int64_t * momenta, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, const int64_t * first, const int64_t * second, int64_t npairs, const double * expnd, const int64_t * comp, int64_t cnt, int64_t order, const double * dens, int64_t n, const double * vpot, const double * inv_fact, double * out, int64_t nthreads);
+void gdft_pmom_grad(const double * centers, const int64_t * ao_off, const int64_t * momenta, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, const int64_t * h0, const int64_t * h1, int64_t npairs, const double * expnd, const int64_t * comp, int64_t cnt, int64_t order, const double * dens, int64_t n, const double * vpot, const double * inv_fact, double * out, int64_t nthreads);
 /**
  * @brief Screen shell pairs by Gaussian overlap extent and compute pair bounding extents.
  * @param[in] centers Shell center coordinates in bohr.
  * @param[in] min_val Minimum exponent per shell.
  * @param[in] momenta Angular momentum per shell.
- * @param[in] first First shell index per pair, length `npairs`.
- * @param[in] second Second shell index per pair, length `npairs`.
+ * @param[in] h0 First shell index per pair, length `npairs`.
+ * @param[in] h1 Second shell index per pair, length `npairs`.
  * @param[in] npairs Number of shell pairs.
  * @param[in] pair_tol Overlap screening threshold.
  * @param[in] logarithm Logarithm of extent threshold.
@@ -2150,7 +2153,7 @@ void gdft_pmom_grad(const double * centers, const int64_t * ao_off, const int64_
  * @param[out] extents Computed spatial extent per pair in bohr, length `npairs`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_scr(const double * centers, const double * min_val, const int64_t * momenta, const int64_t * first, const int64_t * second, int64_t npairs, double pair_tol, double logarithm, int8_t * keep, double * extents, int64_t nthreads);
+void gdft_pair_scr(const double * centers, const double * min_val, const int64_t * momenta, const int64_t * h0, const int64_t * h1, int64_t npairs, double pair_tol, double logarithm, int8_t * keep, double * extents, int64_t nthreads);
 /**
  * @brief Compute the maximum Gaussian basis extent per atom.
  * @param[in] min_val Minimum exponent per shell, length `nshells`.
@@ -2305,23 +2308,23 @@ void gdft_sh_locsi(const double * locs, const double * sh, const int64_t * owner
 /**
  * @brief Compute pairwise center shift vectors @f$ \mathbf{c}_{\text{first}[i]} - \mathbf{c}_{\text{second}[i]} @f$.
  * @param[in] centers Center coordinates in bohr, shape `(ncenters, 3)`.
- * @param[in] first First center indices, length `cnt`.
- * @param[in] second Second center indices, length `cnt`.
+ * @param[in] h0 First center indices, length `cnt`.
+ * @param[in] h1 Second center indices, length `cnt`.
  * @param[in] cnt Number of pairs.
  * @param[out] out Shift vectors in bohr, shape `(cnt, 3)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ctr_sh(const double * centers, const int64_t * first, const int64_t * second, int64_t cnt, double * out, int64_t nthreads);
+void gdft_ctr_sh(const double * centers, const int64_t * h0, const int64_t * h1, int64_t cnt, double * out, int64_t nthreads);
 /**
  * @brief Compute center shift vectors @f$ \mathbf{c}_{\text{first}[i]} - \text{second}_i @f$ against explicit target vectors.
  * @param[in] centers Source center coordinates in bohr, shape `(ncenters, 3)`.
- * @param[in] first Source center indices, length `cnt`.
- * @param[in] second Explicit target coordinates in bohr, shape `(cnt, 3)`.
+ * @param[in] h0 Source center indices, length `cnt`.
+ * @param[in] h1 Explicit target coordinates in bohr, shape `(cnt, 3)`.
  * @param[in] cnt Number of pairs.
  * @param[out] out Shift vectors in bohr, shape `(cnt, 3)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ctr_shf(const double * centers, const int64_t * first, const double * second, int64_t cnt, double * out, int64_t nthreads);
+void gdft_ctr_shf(const double * centers, const int64_t * h0, const double * h1, int64_t cnt, double * out, int64_t nthreads);
 /**
  * @brief Perform FMM far-field multipole-to-local (M2L) translations across the interaction list.
  * @param[in] bnds CSR-like interaction list bounds per target node, length `ntargets + 1`.
@@ -2344,17 +2347,6 @@ void gdft_ctr_shf(const double * centers, const int64_t * first, const double * 
 void gdft_trans_far(const int64_t * bnds, int64_t ntargets, const int64_t * srcs, const double * node_moms, const double * src_ctrs, const double * tgt_ctrs, const int64_t * tensor_comps, const int64_t * lo, const int64_t * ld, int64_t tensor_cnt, int64_t max, const int64_t * sum_idx, const double * parity, int64_t cnt, double * node_locs, int64_t nthreads);
 
 /* integrals/shells.c */
-/**
- * @brief Compute the maximum absolute density-matrix entry per AO shell pair.
- * @param[in] dm Stack of density matrices, shape `(count, n, n)` row-major.
- * @param[in] offsets AO function offset per shell, length `nshell + 1`.
- * @param[in] count Number of density matrices in `dm`.
- * @param[in] nshell Number of AO shells.
- * @param[in] n Total number of AO basis functions.
- * @param[out] output Maximum absolute value per shell pair, shape `(count, nshell, nshell)` row-major.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_shell_maxima(const double * dm, const int64_t * offsets, int64_t count, int64_t nshell, int64_t n, double * output, int64_t nthreads);
 /**
  * @brief Evaluate first nuclear derivatives of Gaussian-charge / point-charge 3-center integrals via libcint.
  * @param[in] fn libcint 3-center integral function identifier.
@@ -2416,7 +2408,7 @@ void gdft_chg_hess(int64_t same_fn, int64_t cross_fn, double * hess, const int64
  * @param[in] fn libcint 3-center integral function identifier.
  * @param[in] opt libcint optimizer handle (or `0`).
  * @param[out] out Packed AO-pair vs point-charge integral matrix, shape `(total_rows, cols)` float32.
- * @param[in] first_col Starting column offset in `out`.
+ * @param[in] col_i0 Starting column offset in `out`.
  * @param[in] cols Total column stride of `out`.
  * @param[in] row_off Packed row offset per shell pair, length `npairs`.
  * @param[in] offs AO function offset per shell.
@@ -2434,7 +2426,7 @@ void gdft_chg_hess(int64_t same_fn, int64_t cross_fn, double * hess, const int64
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_chg_vpot(int64_t fn, int64_t opt, float * out, int64_t first_col, int64_t cols, const int64_t * row_off, const int64_t * offs, const int64_t * sh0, const int64_t * sh1, int64_t npairs, const int64_t * blks, int64_t nblocks, double * grp, int64_t len, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
+void gdft_chg_vpot(int64_t fn, int64_t opt, float * out, int64_t col_i0, int64_t cols, const int64_t * row_off, const int64_t * offs, const int64_t * sh0, const int64_t * sh1, int64_t npairs, const int64_t * blks, int64_t nblocks, double * grp, int64_t len, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
 /**
  * @brief Compute AO-function and point-charge gradient rows from 3-center derivative integrals via libcint.
  * @param[in] fn libcint 3-center first-derivative integral function ID.
@@ -2462,42 +2454,6 @@ void gdft_chg_vpot(int64_t fn, int64_t opt, float * out, int64_t first_col, int6
  */
 void gdft_chg_grad(int64_t fn, int64_t opt, double * fn_rows, double * point_rows, const int64_t * offs, const int64_t * sh0, const int64_t * sh1, int64_t npairs, const int64_t * blks, int64_t nblocks, double * grp, int64_t len, const double * dens, const double * chgs, int64_t n, int64_t tot_points, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
 /**
- * @brief Evaluate integral-direct 4-center Coulomb (@f$ J @f$) and/or exchange (@f$ K @f$) matrices via libcint.
- *
- * Uses Schwarz quartet screening @f$ Q_{ij} Q_{kl} \max(|D|) > \text{tol} @f$ and 8-fold permutation symmetry without storing ERIs.
- * @param[in] fn libcint 4-center ERI function identifier.
- * @param[in] opt libcint optimizer handle.
- * @param[in] wsize Per-thread libcint work buffer size in doubles.
- * @param[in] dj Density matrices for Coulomb builds, shape `(nj, n, n)` (or `NULL` if `nj == 0`).
- * @param[in] nj Number of Coulomb density matrices.
- * @param[in] dk Density (or left transition) matrices for exchange builds, shape `(nk, n, n)`.
- * @param[in] dkt Transposed density matrices for non-symmetric exchange (`general != 0`), shape `(nk, n, n)`, or `NULL`.
- * @param[in] nk Number of exchange density matrices.
- * @param[in] general Non-zero for non-symmetric transition density exchange; 0 for symmetric densities.
- * @param[in] n Number of AO basis functions.
- * @param[in] offs AO function offset per shell, length `nshell + 1`.
- * @param[in] schwarz Shell-pair Schwarz upper bounds @f$ \sqrt{(\mu\nu|\mu\nu)} @f$, shape `(nshell, nshell)`.
- * @param[in] nshell Number of AO shells.
- * @param[in] tol Schwarz integral screening threshold.
- * @param[in] atm libcint `atm` table.
- * @param[in] natm Number of entries in `atm`.
- * @param[in] bas libcint `bas` table.
- * @param[in] nbas Number of entries in `bas`.
- * @param[in] env libcint `env` buffer.
- * @param[out] half Unsymmetrized output @f$ J @f$ and @f$ K @f$ half-matrices, shape `(nj + nk*(general?2:1), n, n)`.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_direct_jk(int64_t fn, int64_t opt, int64_t wsize, const double * dj, int64_t nj, const double * dk, const double * dkt, int64_t nk, int64_t general, int64_t n, const int64_t * offs, const double * schwarz, int64_t nshell, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * half, int64_t nthreads);
-/**
- * @brief Symmetrize a stack of half-contracted Fock matrices: @f$ \text{out} = \text{half} + \text{half}^\top @f$.
- * @param[in] half Unsymmetrized square matrices, shape `(cnt, n, n)` row-major.
- * @param[in] cnt Number of matrices.
- * @param[in] n Matrix dimension.
- * @param[out] out Symmetrized matrices, shape `(cnt, n, n)` row-major.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_sym_halves(const double * half, int64_t cnt, int64_t n, double * out, int64_t nthreads);
-/**
  * @brief Sum a stack of square double-precision matrices into a single matrix.
  * @param[in] mats Input matrices, shape `(cnt, n, n)` row-major.
  * @param[in] cnt Number of matrices to sum.
@@ -2517,39 +2473,6 @@ void gdft_sum_mats(const double * mats, int64_t cnt, int64_t n, double * tot);
  * @param[in] nthreads Number of OpenMP worker threads.
  */
 void gdft_trans_dens(const double * left, const double * right, int64_t cnt, int64_t n, int64_t k, double * transitions, double * trans, int64_t nthreads);
-/**
- * @brief Combine direct and transposed exchange halves: @f$ \text{out}_c = \text{half}_c^\top + \text{half}_{\text{cnt}+c} @f$.
- * @param[in] half Stacked direct and transposed exchange halves, shape `(2 * cnt, n, n)`.
- * @param[in] cnt Number of transition exchange matrices.
- * @param[in] n Matrix dimension.
- * @param[out] out Combined transition exchange matrices, shape `(cnt, n, n)`.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_trans_comb(const double * half, int64_t cnt, int64_t n, double * out, int64_t nthreads);
-/**
- * @brief Compute integral-direct nuclear derivatives @f$ \partial J / \partial R_{Ax} @f$ and @f$ \partial K / \partial R_{Ax} @f$ via libcint.
- * @param[in] fn libcint 4-center first-derivative ERI function ID.
- * @param[in] opt libcint optimizer handle.
- * @param[in] wsize Per-thread libcint work buffer size in doubles.
- * @param[out] coul_out Optional nuclear Coulomb derivative matrices @f$ \partial J / \partial R_{Ax} @f$, shape `(atoms, 3, n, n)`, or `NULL`.
- * @param[out] ex_out Optional nuclear exchange derivative matrices @f$ \partial K / \partial R_{Ax} @f$, shape `(spins, atoms, 3, n, n)`, or `NULL`.
- * @param[in] offs AO function offset per shell.
- * @param[in] dens Total AO density matrix for Coulomb, shape `(n, n)`.
- * @param[in] ex_dens Spin-resolved AO density matrices for exchange, shape `(spins, n, n)`.
- * @param[in] spins Number of spin channels.
- * @param[in] schwarz Shell-pair Schwarz bounds, shape `(nshell, nshell)`.
- * @param[in] nshell Number of AO shells.
- * @param[in] tol Schwarz screening threshold.
- * @param[in] n Number of AO basis functions.
- * @param[in] atoms Number of atoms.
- * @param[in] atm libcint `atm` table.
- * @param[in] natm Number of entries in `atm`.
- * @param[in] bas libcint `bas` table.
- * @param[in] nbas Number of entries in `bas`.
- * @param[in] env libcint `env` buffer.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_eri_dfock(int64_t fn, int64_t opt, int64_t wsize, double * coul_out, double * ex_out, const int64_t * offs, const double * dens, const double * ex_dens, int64_t spins, const double * schwarz, int64_t nshell, double tol, int64_t n, int64_t atoms, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
 /**
  * @brief Evaluate 3-center AO-grid electrostatic potential integrals @f$ \langle \mu | |\mathbf{r} - \mathbf{r}_g|^{-1} | \nu \rangle @f$ via libcint.
  * @param[in] fn libcint integral function identifier.
@@ -2669,67 +2592,6 @@ void gdft_metric_grad(const double * deriv, const double * wts, int64_t naux, do
  */
 void gdft_nuc_grad(int64_t fn, int64_t opt, int64_t wsize, float * out, const int64_t * offs, const float * dens, const int64_t * ao_sh, int64_t n, int64_t nparameters, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
 /**
- * @brief Compute integral-direct 4-center two-electron nuclear gradient via libcint.
- *
- * Contracts 4-center ERI first derivatives with Coulomb and exchange density-matrix pairs using Schwarz screening.
- * @param[in] fn libcint 4-center first-derivative ERI function ID.
- * @param[in] opt libcint optimizer handle.
- * @param[in] wsize Per-thread libcint work buffer size in doubles.
- * @param[out] out Two-electron nuclear gradient in Hartree/bohr, shape `(natm, 3)`.
- * @param[in] offs AO function offset per shell.
- * @param[in] coulomb_first First Coulomb density matrices, shape `(ncoulomb, n, n)`.
- * @param[in] coulomb_second Second Coulomb density matrices, shape `(ncoulomb, n, n)`.
- * @param[in] coulomb_weights Scalar prefactors per Coulomb pair, length `ncoulomb`.
- * @param[in] ncoulomb Number of Coulomb density pairs.
- * @param[in] exchange_first First exchange density matrices, shape `(nexchange, n, n)`.
- * @param[in] exchange_second Second exchange density matrices, shape `(nexchange, n, n)`.
- * @param[in] exchange_weights Scalar prefactors per exchange pair, length `nexchange`.
- * @param[in] nexchange Number of exchange density pairs.
- * @param[in] schwarz Shell-pair Schwarz bounds, shape `(nshell, nshell)`.
- * @param[in] nshell Number of AO shells.
- * @param[in] tol Schwarz screening threshold.
- * @param[in] n Number of AO basis functions.
- * @param[in] atm libcint `atm` table.
- * @param[in] natm Number of entries in `atm`.
- * @param[in] bas libcint `bas` table.
- * @param[in] nbas Number of entries in `bas`.
- * @param[in] env libcint `env` buffer.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const double * coulomb_first, const double * coulomb_second, const double * coulomb_weights, int64_t ncoulomb, const double * exchange_first, const double * exchange_second, const double * exchange_weights, int64_t nexchange, const double * schwarz, int64_t nshell, double tol, int64_t n, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
-/**
- * @brief Compute integral-direct 4-center two-electron nuclear Hessian via libcint.
- * @param[in] fn libcint 4-center second-derivative ERI function ID.
- * @param[in] opt libcint optimizer handle.
- * @param[in] wsize Per-thread libcint work buffer size in doubles.
- * @param[out] out Two-electron nuclear Hessian in Hartree/bohr@f$^2@f$ accumulated in place, shape `(atoms, atoms, 3, 3)`.
- * @param[in] offs AO function offset per shell.
- * @param[in] sh_atm Atom owner index per AO shell, length `nshell`.
- * @param[in] second_pos Center index of the second derivative operator in the quartet.
- * @param[in] ket_sym Non-zero if ket shell pair symmetry can be exploited.
- * @param[in] coulomb_first First Coulomb density matrices, shape `(ncoulomb, n, n)`.
- * @param[in] coulomb_second Second Coulomb density matrices, shape `(ncoulomb, n, n)`.
- * @param[in] coulomb_weights Scalar prefactors per Coulomb pair, length `ncoulomb`.
- * @param[in] ncoulomb Number of Coulomb density pairs.
- * @param[in] exchange_first First exchange density matrices, shape `(nexchange, n, n)`.
- * @param[in] exchange_second Second exchange density matrices, shape `(nexchange, n, n)`.
- * @param[in] exchange_weights Scalar prefactors per exchange pair, length `nexchange`.
- * @param[in] nexchange Number of exchange density pairs.
- * @param[in] schwarz Shell-pair Schwarz bounds, shape `(nshell, nshell)`.
- * @param[in] nshell Number of AO shells.
- * @param[in] tol Schwarz screening threshold.
- * @param[in] n Number of AO basis functions.
- * @param[in] atoms Number of molecular atoms.
- * @param[in] family_wt Weight multiplier for this second-derivative integral family.
- * @param[in] atm libcint `atm` table.
- * @param[in] natm Number of entries in `atm`.
- * @param[in] bas libcint `bas` table.
- * @param[in] nbas Number of entries in `bas`.
- * @param[in] env libcint `env` buffer.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const int64_t * sh_atm, int64_t second_pos, int64_t ket_sym, const double * coulomb_first, const double * coulomb_second, const double * coulomb_weights, int64_t ncoulomb, const double * exchange_first, const double * exchange_second, const double * exchange_weights, int64_t nexchange, const double * schwarz, int64_t nshell, double tol, int64_t n, int64_t atoms, double family_wt, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
-/**
  * @brief Compute shell-pair Schwarz integral bounds @f$ Q_{ij} = \sqrt{\max_{a \in i, b \in j} (ab|ab)} @f$ via libcint.
  * @param[in] fn libcint 4-center ERI function identifier.
  * @param[in] opt libcint optimizer handle.
@@ -2749,46 +2611,24 @@ void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double * out, const i
  */
 void gdft_schwarz(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const int64_t * sh0, const int64_t * sh1, int64_t npairs, int64_t nshell, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
 /**
- * @brief Assemble the full 4-center AO ERI tensor @f$ (\mu\nu|\lambda\sigma) @f$ in core via libcint.
- * @param[in] fn libcint 4-center ERI function identifier.
- * @param[in] opt libcint optimizer handle.
- * @param[in] wsize Per-thread libcint work buffer size in doubles.
- * @param[out] out Four-center ERI tensor in chemist's notation, shape `(n, n, n, n)` row-major.
- * @param[in] offs AO function offset per shell.
- * @param[in] sh0 First shell index per unique pair, length `npairs`.
- * @param[in] sh1 Second shell index per unique pair, length `npairs`.
- * @param[in] npairs Number of unique shell pairs.
- * @param[in] schwarz Shell-pair Schwarz bounds, shape `(nshell, nshell)`.
- * @param[in] nshell Number of AO shells.
- * @param[in] tol Schwarz screening threshold.
- * @param[in] n Number of AO basis functions.
- * @param[in] atm libcint `atm` table.
- * @param[in] natm Number of entries in `atm`.
- * @param[in] bas libcint `bas` table.
- * @param[in] nbas Number of entries in `bas`.
- * @param[in] env libcint `env` buffer.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_eri(int64_t fn, int64_t opt, int64_t wsize, double * out, const int64_t * offs, const int64_t * sh0, const int64_t * sh1, int64_t npairs, const double * schwarz, int64_t nshell, double tol, int64_t n, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
-/**
  * @brief Generate upper-triangular shell-pair index lists `(i <= j)` for a range `[start, stop)`.
  * @param[in] start Inclusive starting shell index.
  * @param[in] stop Exclusive stopping shell index.
- * @param[out] first First shell index @f$ i @f$ of each pair.
- * @param[out] second Second shell index @f$ j @f$ of each pair.
+ * @param[out] h0 First shell index @f$ i @f$ of each pair.
+ * @param[out] h1 Second shell index @f$ j @f$ of each pair.
  */
-void gdft_shell_pairs(int64_t start, int64_t stop, int64_t * first, int64_t * second);
+void gdft_shell_pairs(int64_t start, int64_t stop, int64_t * h0, int64_t * h1);
 /**
  * @brief Compute prefix-sum starting offsets for contiguous 3-shell integral blocks.
  * @param[in] offs AO function offset per shell.
- * @param[in] first First shell index per block, length `cnt`.
- * @param[in] second Second shell index per block, length `cnt`.
- * @param[in] third Third shell index per block, length `cnt`.
+ * @param[in] h0 First shell index per block, length `cnt`.
+ * @param[in] h1 Second shell index per block, length `cnt`.
+ * @param[in] h2 Third shell index per block, length `cnt`.
  * @param[in] cnt Number of 3-shell blocks.
  * @param[out] starts Prefix-sum element offsets, length `cnt + 1`.
  * @return Total number of elements across all `cnt` blocks (`starts[cnt]`).
  */
-int64_t gdft_blk_starts(const int64_t * offs, const int64_t * first, const int64_t * second, const int64_t * third, int64_t cnt, int64_t * starts);
+int64_t gdft_blk_starts(const int64_t * offs, const int64_t * h0, const int64_t * h1, const int64_t * h2, int64_t cnt, int64_t * starts);
 /**
  * @brief Populate libcint `atm`/`bas`/`env` entries for blocks of Gaussian-smeared point charges.
  * @param[in] base Base libcint `env` array to copy.
@@ -2808,8 +2648,8 @@ void gdft_chg_params(const double * base, int64_t len, const double * points, in
  * @param[in] offs AO function offset per shell.
  * @param[in] shells Number of AO shells.
  * @param[in] tol Overlap exponent screening cutoff.
- * @param[out] first Surviving first shell indices.
- * @param[out] second Surviving second shell indices.
+ * @param[out] h0 Surviving first shell indices.
+ * @param[out] h1 Surviving second shell indices.
  * @param[out] row_off Packed AO-pair row offsets, length `npairs`.
  * @param[in] atm libcint `atm` table.
  * @param[in] natm Number of entries in `atm`.
@@ -2818,34 +2658,34 @@ void gdft_chg_params(const double * base, int64_t len, const double * points, in
  * @param[in] env libcint `env` buffer.
  * @return Number of surviving shell pairs.
  */
-int64_t gdft_scr_pairs(const int64_t * offs, int64_t shells, double tol, int64_t * first, int64_t * second, int64_t * row_off, int * atm, int64_t natm, int * bas, int64_t nbas, double * env);
+int64_t gdft_scr_pairs(const int64_t * offs, int64_t shells, double tol, int64_t * h0, int64_t * h1, int64_t * row_off, int * atm, int64_t natm, int * bas, int64_t nbas, double * env);
 /**
  * @brief Expand surviving shell pairs into flat AO index pairs `(ao0, ao1)` and off-diagonal symmetry multipliers.
  * @param[in] offs AO function offset per shell.
- * @param[in] first First shell index per pair, length `npairs`.
- * @param[in] second Second shell index per pair, length `npairs`.
+ * @param[in] h0 First shell index per pair, length `npairs`.
+ * @param[in] h1 Second shell index per pair, length `npairs`.
  * @param[in] npairs Number of shell pairs.
  * @param[out] ao0 First AO index per flat row.
  * @param[out] ao1 Second AO index per flat row.
  * @param[out] off_diag Symmetry factor (`2.0f` if `ao0 != ao1`, `1.0f` on diagonal) per flat row.
  */
-void gdft_row_fns(const int64_t * offs, const int64_t * first, const int64_t * second, int64_t npairs, int64_t * ao0, int64_t * ao1, float * off_diag);
+void gdft_row_fns(const int64_t * offs, const int64_t * h0, const int64_t * h1, int64_t npairs, int64_t * ao0, int64_t * ao1, float * off_diag);
 /**
  * @brief Filter shell pairs against density-matrix block maxima above @p tol.
  * @param[in] dens AO density matrix, shape `(n, n)` float32.
  * @param[in] offs AO function offset per shell.
  * @param[in] n Number of AO basis functions.
- * @param[in] first Candidate first shell indices, length `npairs`.
- * @param[in] second Candidate second shell indices, length `npairs`.
+ * @param[in] h0 Candidate first shell indices, length `npairs`.
+ * @param[in] h1 Candidate second shell indices, length `npairs`.
  * @param[in] npairs Number of candidate shell pairs.
  * @param[in] tol Density-matrix magnitude screening threshold.
- * @param[out] kept_first Surviving first shell indices.
- * @param[out] kept_second Surviving second shell indices.
+ * @param[out] kp0 Surviving first shell indices.
+ * @param[out] kp1 Surviving second shell indices.
  * @param[out] row_off Packed AO-pair row offsets for surviving pairs.
  * @param[in] nthreads Number of OpenMP worker threads.
  * @return Number of surviving active shell pairs.
  */
-int64_t gdft_act_pairs(const float * dens, const int64_t * offs, int64_t n, const int64_t * first, const int64_t * second, int64_t npairs, double tol, int64_t * kept_first, int64_t * kept_second, int64_t * row_off, int64_t nthreads);
+int64_t gdft_act_pairs(const float * dens, const int64_t * offs, int64_t n, const int64_t * h0, const int64_t * h1, int64_t npairs, double tol, int64_t * kp0, int64_t * kp1, int64_t * row_off, int64_t nthreads);
 /**
  * @brief Pack AO matrices into symmetry-weighted flat pair vectors for surface/grid contraction.
  * @param[in] mats Input square AO matrices, shape `(cnt, n, n)` float32.
@@ -3172,14 +3012,14 @@ void gdft_pair_grad(const void * atoms, const void * settings, const void * cons
  * @param[out] summary Scalar summary array (energy in Hartree at index 0, etc.).
  * @param[out] densities Converged AO density matrices, shape `(spins, norb, norb)`.
  * @param[out] coefficients Converged MO coefficients, shape `(spins, norb, norb)`.
- * @param[out] orbital_energies MO eigenvalues in Hartree, shape `(spins, norb)`.
+ * @param[out] mo_eps MO eigenvalues in Hartree, shape `(spins, norb)`.
  * @param[out] fock Converged AO Fock matrices, shape `(spins, norb, norb)`.
  * @param[out] dip Molecular dipole moment in atomic units, length 3.
  * @param[out] grad Optional nuclear gradient in Hartree/bohr, shape `(natom, 3)`, or `NULL`.
  * @param[out] converged Convergence flag (`1` if converged, `0` otherwise).
  * @param[out] iterations Number of SCF iterations performed.
  */
-void gdft_pm7_run(const void * model, const float * coordinates, const float * restart, int nthreads, float * summary, float * densities, float * coefficients, float * orbital_energies, float * fock, float * dip, float * grad, int64_t * converged, int64_t * iterations);
+void gdft_pm7_run(const void * model, const float * coordinates, const float * restart, int nthreads, float * summary, float * densities, float * coefficients, float * mo_eps, float * fock, float * dip, float * grad, int64_t * converged, int64_t * iterations);
 /**
  * @brief Compute the PM7 semi-numerical Cartesian nuclear Hessian.
  * @param[in] model Pointer to the PM7 `Model` struct.
@@ -3194,13 +3034,13 @@ void gdft_pm7_hess(const void * model, const float * coordinates, const float * 
  * @param[in] model Pointer to the PM7 `Model` struct.
  * @param[in] coordinates Nuclear coordinates in bohr, shape `(natom, 3)`.
  * @param[in] coefficients Current MO coefficients, shape `(spins, norb, norb)`.
- * @param[in] orbital_energies Current MO eigenvalues in Hartree, shape `(spins, norb)`.
+ * @param[in] mo_eps Current MO eigenvalues in Hartree, shape `(spins, norb)`.
  * @param[in] angle Orbital rotation angle in radians.
  * @param[in] nthreads Number of worker threads.
  * @param[out] rotated Rotated MO coefficients, shape `(spins, norb, norb)`.
  * @return Lowest stability Hessian eigenvalue (curvature) in Hartree.
  */
-float gdft_pm7_lrot(const void * model, const float * coordinates, const float * coefficients, const float * orbital_energies, float angle, int nthreads, float * rotated);
+float gdft_pm7_lrot(const void * model, const float * coordinates, const float * coefficients, const float * mo_eps, float angle, int nthreads, float * rotated);
 /**
  * @brief Assemble the PM7 Fock matrix from core, repulsion, and density matrices.
  * @param[in] model Pointer to the PM7 `Model` struct.
@@ -3243,52 +3083,52 @@ void gdft_loc_frame(const float * displacement, float distance, int64_t width, c
  * Evaluates @f$ \mathbf{F}_i = \sum_j (q^{(1)}_i q^{(2)}_j + q^{(2)}_i q^{(1)}_j) \nabla_i G_{ij} @f$ for Gaussian-smeared PCM surface tesserae.
  * @param[in] points Cavity surface tesserae coordinates in bohr, shape `(n, 3)` row-major.
  * @param[in] expn Gaussian smearing exponents @f$ \zeta_i @f$ in bohr@f$^{-1}@f$, length `n`.
- * @param[in] first First surface charge/potential vector @f$ q^{(1)} @f$, length `n`.
- * @param[in] second Second surface charge/potential vector @f$ q^{(2)} @f$, length `n`.
+ * @param[in] h0 First surface charge/potential vector @f$ q^{(1)} @f$, length `n`.
+ * @param[in] h1 Second surface charge/potential vector @f$ q^{(2)} @f$, length `n`.
  * @param[in] n Number of cavity surface points.
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Per-point force vectors, shape `(n, 3)` row-major.
  */
-void gdft_coul_frc(const float * points, const float * expn, const float * first, const float * second, int64_t n, int nthreads, float * out);
+void gdft_coul_frc(const float * points, const float * expn, const float * h0, const float * h1, int64_t n, int nthreads, float * out);
 /**
  * @brief Compute per-point PCM double-layer forces between surface charges and dipoles.
  * @param[in] points Cavity surface tesserae coordinates in bohr, shape `(n, 3)` row-major.
  * @param[in] normals Outward unit surface normal vectors, shape `(n, 3)` row-major.
  * @param[in] expn Gaussian smearing exponents, length `n`.
- * @param[in] first First surface vector, length `n`.
- * @param[in] second Second surface vector, length `n`.
+ * @param[in] h0 First surface vector, length `n`.
+ * @param[in] h1 Second surface vector, length `n`.
  * @param[in] n Number of cavity surface points.
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Per-point double-layer force vectors, shape `(n, 3)` row-major.
  */
-void gdft_dl_frc(const float * points, const float * normals, const float * expn, const float * first, const float * second, int64_t n, int nthreads, float * out);
+void gdft_dl_frc(const float * points, const float * normals, const float * expn, const float * h0, const float * h1, int64_t n, int nthreads, float * out);
 /**
  * @brief Accumulate second-derivative PCM Coulomb operator contributions into the nuclear Hessian.
  * @param[in] points Cavity surface coordinates in bohr, shape `(n, 3)`.
  * @param[in] expn Gaussian smearing exponents, length `n`.
  * @param[in] owners Parent atom index for each surface point, length `n`.
- * @param[in] first First surface charge vector, length `n`.
- * @param[in] second Second surface charge vector, length `n`.
+ * @param[in] h0 First surface charge vector, length `n`.
+ * @param[in] h1 Second surface charge vector, length `n`.
  * @param[in] n Number of cavity surface points.
  * @param[in] natom Number of atoms.
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[in,out] out Nuclear Hessian accumulated in place, shape `(natom, natom, 3, 3)`.
  */
-void gdft_coul_hess(const float * points, const float * expn, const int64_t * owners, const float * first, const float * second, int64_t n, int64_t natom, int nthreads, float * out);
+void gdft_coul_hess(const float * points, const float * expn, const int64_t * owners, const float * h0, const float * h1, int64_t n, int64_t natom, int nthreads, float * out);
 /**
  * @brief Accumulate second-derivative PCM double-layer operator contributions into the nuclear Hessian.
  * @param[in] points Cavity surface coordinates in bohr, shape `(n, 3)`.
  * @param[in] normals Outward unit surface normal vectors, shape `(n, 3)`.
  * @param[in] expn Gaussian smearing exponents, length `n`.
  * @param[in] owners Parent atom index for each surface point, length `n`.
- * @param[in] first First surface vector, length `n`.
- * @param[in] second Second surface vector, length `n`.
+ * @param[in] h0 First surface vector, length `n`.
+ * @param[in] h1 Second surface vector, length `n`.
  * @param[in] n Number of cavity surface points.
  * @param[in] natom Number of atoms.
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[in,out] out Nuclear Hessian accumulated in place, shape `(natom, natom, 3, 3)`.
  */
-void gdft_dl_hess(const float * points, const float * normals, const float * expn, const int64_t * owners, const float * first, const float * second, int64_t n, int64_t natom, int nthreads, float * out);
+void gdft_dl_hess(const float * points, const float * normals, const float * expn, const int64_t * owners, const float * h0, const float * h1, int64_t n, int64_t natom, int nthreads, float * out);
 /**
  * @brief Compute the LU factorization of the PCM system matrix via `sgetrf`.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgetrf`).
@@ -3710,10 +3550,10 @@ int gdft_scf_oocc_f(const void * blas, int64_t n, int64_t m, int64_t occ, const 
  * @param[in] orbs Current MO coefficients, shape `(n, m)` row-major.
  * @param[in] ovlp AO overlap matrix @f$ S @f$, shape `(n, n)` row-major.
  * @param[in] x Canonical orthogonalizer @f$ X @f$, shape `(n, m)` row-major.
- * @param[out] effective_atomic Symmetrized ROKS effective AO Fock matrix, shape `(n, n)` row-major.
+ * @param[out] z_eff Symmetrized ROKS effective AO Fock matrix, shape `(n, n)` row-major.
  * @param[out] error ROKS orbital gradient in the orthogonal basis, shape `(m, m)` row-major.
  */
-void gdft_scf_roks_f(const void * blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop, const float * fock_a, const float * fock_b, const float * orbs, const float * ovlp, const float * x, float * effective_atomic, float * error);
+void gdft_scf_roks_f(const void * blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop, const float * fock_a, const float * fock_b, const float * orbs, const float * ovlp, const float * x, float * z_eff, float * error);
 /**
  * @brief Return the maximum absolute value @f$ \max_i |a_i| @f$ of a float32 array.
  * @param[in] cnt Number of elements.
@@ -3790,11 +3630,11 @@ void gdft_cosx_sym(int64_t nspin, int64_t n, float * out);
  * @param[in] sh1 Second shell index of each candidate pair, length `npairs`.
  * @param[in] pair_bounds Precomputed shell-pair upper bounds, length `npairs`.
  * @param[in] tol Screening cutoff threshold.
- * @param[out] kept_first Surviving first shell indices, length at most `npairs`.
- * @param[out] kept_second Surviving second shell indices, length at most `npairs`.
+ * @param[out] kp0 Surviving first shell indices, length at most `npairs`.
+ * @param[out] kp1 Surviving second shell indices, length at most `npairs`.
  * @return Number of surviving shell pairs.
  */
-int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float * vecs, int64_t nshells, const int64_t * fn_shells, int64_t npairs, const int64_t * sh0, const int64_t * sh1, const float * pair_bounds, float tol, int64_t * kept_first, int64_t * kept_second);
+int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float * vecs, int64_t nshells, const int64_t * fn_shells, int64_t npairs, const int64_t * sh0, const int64_t * sh1, const float * pair_bounds, float tol, int64_t * kp0, int64_t * kp1);
 /**
  * @brief Solve the generalized Roothaan-Hall eigenvalue problem @f$ F C = S C \varepsilon @f$ via orthogonalizer @f$ X @f$ in float64.
  *
@@ -3900,7 +3740,7 @@ int gdft_basis_eval(const void * b, const float * points, int64_t npoint, int64_
  * @param[in] npoint Number of grid points.
  * @param[in] width Preferred point batch width.
  * @param[in] order Maximum Cartesian derivative order.
- * @param[in] second Non-zero to accumulate 6 second-derivative rows; 0 for 3 first-derivative rows.
+ * @param[in] h1 Non-zero to accumulate 6 second-derivative rows; 0 for 3 first-derivative rows.
  * @param[in] shells Active shell indices, length `nact_sh`.
  * @param[in] nact_sh Number of active shells.
  * @param[in] nactive Number of active AO functions.
@@ -3914,7 +3754,7 @@ int gdft_basis_eval(const void * b, const float * points, int64_t npoint, int64_
  * @param[out] out Reduced projection output, shape `(3, nactive)` or `(6, nactive)`.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_basis_proj(const void * b, const float * points, int64_t npoint, int64_t width, int order, int second, const int64_t * shells, int64_t nact_sh, int64_t nactive, const int64_t * axes, int64_t nspin, const float * gradient, const float * hessian, const float * weights, const float * axis_targets, int nthreads, float * out);
+int gdft_basis_proj(const void * b, const float * points, int64_t npoint, int64_t width, int order, int h1, const int64_t * shells, int64_t nact_sh, int64_t nactive, const int64_t * axes, int64_t nspin, const float * gradient, const float * hessian, const float * weights, const float * axis_targets, int nthreads, float * out);
 /**
  * @brief Evaluate exchange-correlation energy density and functional derivatives via libxc.
  * @param[in] xc Pointer to the `Functionals` libxc descriptor.
@@ -3943,12 +3783,12 @@ void gdft_xc_eval(const void * xc, int64_t nspin, int64_t np, const float * rho,
  * @param[in] fxc_fn Function pointer to `xc_lda_fxc` or `xc_gga_fxc`.
  * @param[out] potential First density derivative @f$ v_\rho @f$, shape `(2, np)`.
  * @param[out] grad_deriv First gradient derivative @f$ v_\sigma @f$, shape `(3, np)` (if `gga != 0`).
- * @param[out] dens_second_deriv Second density derivative @f$ f_{\rho\rho} @f$, shape `(3, np)`.
- * @param[out] dens_grad_deriv Mixed density-gradient derivative @f$ f_{\rho\sigma} @f$, shape `(6, np)` (if `gga != 0`).
- * @param[out] grad_second_deriv Second gradient derivative @f$ f_{\sigma\sigma} @f$, shape `(6, np)` (if `gga != 0`).
+ * @param[out] d2rho Second density derivative @f$ f_{\rho\rho} @f$, shape `(3, np)`.
+ * @param[out] drho_dsig Mixed density-gradient derivative @f$ f_{\rho\sigma} @f$, shape `(6, np)` (if `gga != 0`).
+ * @param[out] d2sig Second gradient derivative @f$ f_{\sigma\sigma} @f$, shape `(6, np)` (if `gga != 0`).
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_xc_kernel(const void * handle, int gga, int64_t np, const float * rho, const float * sigma, const void * vxc_fn, const void * fxc_fn, float * potential, float * grad_deriv, float * dens_second_deriv, float * dens_grad_deriv, float * grad_second_deriv);
+int gdft_xc_kernel(const void * handle, int gga, int64_t np, const float * rho, const float * sigma, const void * vxc_fn, const void * fxc_fn, float * potential, float * grad_deriv, float * d2rho, float * drho_dsig, float * d2sig);
 /**
  * @brief Compute the XC nuclear gradient contribution by integrating on the molecular grid.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -4025,14 +3865,14 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin);
  * @param[in] natom Number of atoms.
  * @param[in] atoms Atom owner index for each AO function, length `n`.
  * @param[in] density AO density matrices, shape `(nspin, n, n)`.
- * @param[in] first First-derivative XC potential/density intermediates on the grid.
+ * @param[in] h0 First-derivative XC potential/density intermediates on the grid.
  * @param[in] map Second-derivative XC kernel mapping table on the grid.
  * @param[in] nthreads Number of worker threads.
  * @param[in,out] hessian Nuclear XC Hessian in Hartree/bohr@f$^2@f$ accumulated in place, shape `(natom, natom, 3, 3)`.
  * @param[out] vpot Nuclear-derivative XC Fock matrices, shape `(nspin, 3 * natom, n, n)`.
  * @return 0 on success, or non-zero if a worker or allocation failed.
  */
-int gdft_xc_nuc(const void * basis, const void * grid, const void * blas, int64_t nspin, int gga, int64_t natom, const int64_t * atoms, const float * density, const float * first, const float * map, int nthreads, float * hessian, float * vpot);
+int gdft_xc_nuc(const void * basis, const void * grid, const void * blas, int64_t nspin, int gga, int64_t natom, const int64_t * atoms, const float * density, const float * h0, const float * map, int nthreads, float * hessian, float * vpot);
 /**
  * @brief Integrate the AO exchange-correlation potential matrix @f$ V^{\text{XC}} @f$ and total XC energy.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -4083,7 +3923,7 @@ int gdft_xc_integrate(const void * basis, const void * grid, const void * blas, 
 int gdft_xc_resp(const void * basis, const void * grid, const void * blas, int gga, int64_t nchannel, const float *const * occupied, const int64_t * no, int64_t count, const float *const * left, const float * kernel, int nthreads, int64_t batch, float *const * out);
 /**
  * @brief Evaluate XC response potential and gradient vector on grid points from first-order densities.
- * @param[in] first First-derivative XC potential intermediates on the grid.
+ * @param[in] h0 First-derivative XC potential intermediates on the grid.
  * @param[in] rr Second density derivative @f$ f_{\rho\rho} @f$ on the grid.
  * @param[in] rs Mixed density-gradient derivative @f$ f_{\rho\sigma} @f$ on the grid.
  * @param[in] ss Second gradient derivative @f$ f_{\sigma\sigma} @f$ on the grid.
@@ -4098,7 +3938,7 @@ int gdft_xc_resp(const void * basis, const void * grid, const void * blas, int g
  * @param[out] potential Output perturbed scalar XC potential @f$ \delta v_\rho @f$ on the grid.
  * @param[out] vector Output perturbed GGA vector potential @f$ \delta \mathbf{v}_{\nabla\rho} @f$ on the grid.
  */
-void gdft_xc_rvec(const float * first, const float * rr, const float * rs, const float * ss, const float * ground, int64_t nin, int64_t count, int64_t np, float sign, const float * rho, const float * gradient, int nthreads, float * potential, float * vector);
+void gdft_xc_rvec(const float * h0, const float * rr, const float * rs, const float * ss, const float * ground, int64_t nin, int64_t count, int64_t np, float sign, const float * rho, const float * gradient, int nthreads, float * potential, float * vector);
 /**
  * @brief Evaluate the VV10 non-local van der Waals correlation energy on a quadrature grid.
  *
@@ -4156,37 +3996,6 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
 void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha,
                 const float *a, int64_t lda, float beta, float *c, int64_t ldc);
 
-/**
- * @brief Accumulate two-electron ERI nuclear gradient forces into @p grad.
- *
- * Computes the integral-derivative Coulomb and exact-exchange contribution
- * @f$ \nabla_{R_A} E_{2e} = -2 \sum_{\mu\nu\lambda\sigma} \bigl(\tfrac{1}{2} D_{\mu\nu} D_{\lambda\sigma}
- * - \tfrac{c_x}{4} D_{\mu\lambda} D_{\nu\sigma}\bigr) (\nabla_{\mu} \mu \nu | \lambda \sigma) @f$
- * in parallel with Schwarz and shell-pair density screening.
- *
- * @param[in] fn Opaque pointer to `libcint` gradient kernel (`int2e_ip1_sph`).
- * @param[in] opt Opaque `CINTOpt` handle from `int2e_ip1_optimizer`, or `0`.
- * @param[in] wsize Required `libcint` scratch length in `double` words from `gdft_query_work`.
- * @param[in] dens Symmetrized AO density matrix @f$ D @f$ of shape `(n, n)`.
- * @param[in] hyb_x Exact Hartree-Fock exchange mixing fraction @f$ c_x @f$ (`0.0` for pure DFT).
- * @param[in] n Number of AO basis functions.
- * @param[in] offs Shell-to-AO offset array of length `nbas + 1`.
- * @param[in] sh_atm Shell-to-atom index map of length `nshell`.
- * @param[in] schwarz Symmetric Schwarz upper-bound matrix of shape `(nshell, nshell)`.
- * @param[in] nshell Number of AO shells.
- * @param[in] tol Schwarz-density screening threshold.
- * @param[in] atm `libcint` atom table (`natm * 6` ints).
- * @param[in] natm Number of atoms.
- * @param[in] bas `libcint` basis shell table (`nbas * 8` ints).
- * @param[in] nbas Total number of shells in @p bas.
- * @param[in] env `libcint` environment buffer of `double` parameters.
- * @param[in,out] grad Accumulated nuclear gradient array of shape `(natm, 3)` in Hartree/bohr.
- * @param[in] nthreads Number of OpenMP worker threads.
- */
-void gdft_2e_grad(int64_t fn, int64_t opt, int64_t wsize, const double *dens, double hyb_x, int64_t n,
-                  const int64_t *offs, const int64_t *sh_atm, const double *schwarz, int64_t nshell, double tol,
-                  const int *atm, int64_t natm, const int *bas, int64_t nbas, const double *env,
-                  double *grad, int64_t nthreads);
 
 #ifdef __cplusplus
 }

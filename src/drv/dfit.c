@@ -2,7 +2,9 @@
 #include "priv.h"
 
 void gdft_dfit_free(gdft_dfit *d) {
-    free(d->facs), free(d->rm12), free(d->env), free(d->bas), free(d->offs);
+    gdft_big_free(d->store);
+    gdft_metfac_free(&d->mf);
+    free(d->env), free(d->bas), free(d->offs);
     memset(d, 0, sizeof(*d));
 }
 
@@ -42,18 +44,18 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
             offs[sh + 1] = offs[sh] + 2 * x->l + 1;
         }
     const int64_t n = m->nao, naux = offs[nsh] - n;
-    float *rm12 = calloc((size_t)(naux * naux), sizeof(float));
-    float *facs = gdft_big_alloc((size_t)(naux * n * n) * sizeof(float));
+    const int pack = job->func->hyb_x == 0.0;
+    float *store = NULL;
+    gdft_metfac mf = {0};
     void *opt = NULL;
     ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, nsh, env);
     const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
     const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
     const int64_t kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
-                                      schwarz, 1e-10, 1e-10, (int *)m->atm, m->natm, bas, nsh, env, rm12, facs, nthreads);
+                                      schwarz, 1e-10, 1e-10, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
     ci->opt_del(&opt);
-    if (kept <= 0) free(facs), facs = NULL;
-    *ctx = (gdft_dfit){facs, rm12, env, bas, offs, naux, kept, nsh};
-    return facs;
+    *ctx = (gdft_dfit){store, pack, mf, env, bas, offs, naux, kept, nsh};
+    return store;
 }
 
 /* adds the fitted two-electron gradient; occ holds L with D = L L^T */
@@ -66,8 +68,8 @@ int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, c
     ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
-    const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->facs,
-                                 d->rm12, d->nfit, d->offs, m->nbas, schwarz, dens, occ, no, hyb_x, 1e-10, (int *)m->atm,
+    const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->store,
+                                 &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, hyb_x, 1e-10, (int *)m->atm,
                                  m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
     return bad;

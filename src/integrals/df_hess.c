@@ -33,23 +33,23 @@ static void trans_blk(const float *restrict src, float *restrict dst, int64_t ro
 /* Contract first-derivative Coulomb terms for one auxiliary block [b0, b0 + nb), using translational invariance
  * second[axis, mu, nu, p] = -(first[axis, mu, nu, p] + first[axis, nu, mu, p]) without an int3c2e_ip2 pass. */
 int gdft_df_jblk(const gdft_blas *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0,
-                              int nthreads, const float *first, const float *second_unused, const float *dens,
+                              int nthreads, const float *h0, const float *unused1, const float *dens,
                               const float *coeff, const int64_t *owners, float *proj, float *df_orb,
                               float *df_aux, float *aux_coul) {
-    (void)second_unused;
+    (void)unused1;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(nthreads);
     const int64_t nn = n * n;
     const gdft_mark mark = gdft_arena_mark();
     float *c_blk = gdft_take((size_t)(3 * nn) * sizeof(float));
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 3 * nn, 1, nb, 1.0F, first, nb, coeff, 1, 0.0F, c_blk, 1);
+    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 3 * nn, 1, nb, 1.0F, h0, nb, coeff, 1, 0.0F, c_blk, 1);
     for (int64_t i = 0; i < 3 * nn; i++) proj[i] += c_blk[i];
     if (blas->set_threads) blas->set_threads(1);
 #pragma omp parallel for num_threads(nthreads) schedule(static) collapse(2)
     for (int64_t axis = 0; axis < 3; axis++)
         for (int64_t mu = 0; mu < n; mu++)
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, nb, n, 1.0F, dens + mu * n, n,
-                        first + (axis * nn + mu * n) * nb, nb, 0.0F, df_orb + (axis * n + mu) * naux + b0,
+                        h0 + (axis * nn + mu * n) * nb, nb, 0.0F, df_orb + (axis * n + mu) * naux + b0,
                         naux);
     /* Since density is symmetric, sum_{mu, nu} density[mu, nu] * second[mu, nu, p] = -2 * sum_mu fitted_orbital[mu, p]. */
     for (int64_t axis = 0; axis < 3; axis++) {
@@ -67,7 +67,7 @@ int gdft_df_jblk(const gdft_blas *blas, int64_t n, int64_t nb, int64_t naux, int
             if (owners[begin] != atom) continue;
             for (int64_t axis = 0; axis < 3; axis++) {
                 float *dst = aux_coul + (atom * 3 + axis) * nn;
-                const float *f_ax = first + axis * nn * nb + begin;
+                const float *f_ax = h0 + axis * nn * nb + begin;
                 for (int64_t mu = 0; mu < n; mu++)
                     for (int64_t nu = 0; nu < n; nu++) {
                         const float *restrict s1 = f_ax + (mu * n + nu) * nb;
@@ -86,20 +86,20 @@ int gdft_df_jblk(const gdft_blas *blas, int64_t n, int64_t nb, int64_t naux, int
 
 /* Contract one block [b0, b0 + nb) of first-derivative integrals into one spin channel's exchange accumulators.
  * first, second: (3, n, n, nb); occupied: (n, o); fitted_block: (nb, n, o);
- * owners: (nb,); function_atoms: (n,);
+ * owners: (nb,); fn_atm: (n,);
  * half: (3, naux, n, o); aux_pairs: (3, naux, o, o); orbital_part: (3, n, n); atom_part: (natom, 3, n, n). */
 int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom,
-                                   int64_t b0, int nthreads, const float *first, const float *second_unused,
+                                   int64_t b0, int nthreads, const float *h0, const float *unused1,
                                    const float *occ, const float *df_blk, const int64_t *owners,
-                                   const int64_t *function_atoms, float *half, float *aux_pairs, float *orb_part,
+                                   const int64_t *fn_atm, float *half, float *aux_pairs, float *orb_part,
                                    float *atom_part) {
-    (void)second_unused;
+    (void)unused1;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     const gdft_mark mark = gdft_arena_mark();
     const int64_t nn = n * n, no = n * o, oo = o * o;
     float *expanded = gdft_take((size_t)(nb * nn) * sizeof(float));
-    float *trans_first = gdft_take((size_t)(nb * nn) * sizeof(float));
-    float *trans_second = gdft_take((size_t)(nb * nn) * sizeof(float));
+    float *trn0 = gdft_take((size_t)(nb * nn) * sizeof(float));
+    float *trn1 = gdft_take((size_t)(nb * nn) * sizeof(float));
     float *proj = gdft_take((size_t)(nb * no) * sizeof(float));
     float *df_pack = gdft_take((size_t)(nb * no) * sizeof(float));
     float *half_pack = gdft_take((size_t)(nb * no) * sizeof(float));
@@ -119,11 +119,11 @@ int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64
     }
 
     for (int64_t axis = 0; axis < 3; axis++) {
-        trans_blk(first + axis * nn * nb, trans_first, nn, nb, nthreads);
+        trans_blk(h0 + axis * nn * nb, trn0, nn, nb, nthreads);
 #pragma omp parallel for num_threads(nthreads) schedule(static)
         for (int64_t p = 0; p < nb; p++) {
-            const float *restrict src = trans_first + p * nn;
-            float *restrict dst = trans_second + p * nn;
+            const float *restrict src = trn0 + p * nn;
+            float *restrict dst = trn1 + p * nn;
             for (int64_t mu = 0; mu < n; mu++)
                 for (int64_t nu = 0; nu < n; nu++) dst[mu * n + nu] = -(src[mu * n + nu] + src[nu * n + mu]);
         }
@@ -134,9 +134,9 @@ int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64
         for (int64_t p = 0; p < nb; p++) {
             float *hp = half_axis + p * no;
             float *pp = proj + p * no;
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, trans_first + p * nn, n, occ, o, 0.0F, hp,
+            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, trn0 + p * nn, n, occ, o, 0.0F, hp,
                         o);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, trans_second + p * nn, n, occ, o, 0.0F, pp,
+            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, trn1 + p * nn, n, occ, o, 0.0F, pp,
                         o);
             blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0F, occ, o, pp, o, 0.0F, pairs_axis + p * oo, o);
         }
@@ -154,13 +154,13 @@ int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64
             const gdft_mark amark = gdft_arena_mark();
             float *dst = atom_part + (atom * 3 + axis) * nn;
             for (int64_t begin = 0, end; begin < n; begin = end) {
-                end = run_end(function_atoms, begin, n);
-                if (function_atoms[begin] != atom) continue;
+                end = run_end(fn_atm, begin, n);
+                if (fn_atm[begin] != atom) continue;
                 const int64_t cnt = end - begin;
                 float *apack = gdft_take((size_t)(nb * cnt * n) * sizeof(float));
                 float *bpack = gdft_take((size_t)(nb * cnt * n) * sizeof(float));
                 for (int64_t p = 0; p < nb; p++) {
-                    memcpy(apack + p * cnt * n, trans_first + p * nn + begin * n,
+                    memcpy(apack + p * cnt * n, trn0 + p * nn + begin * n,
                            (size_t)(cnt * n) * sizeof(float));
                     memcpy(bpack + p * cnt * n, expanded + p * nn + begin * n,
                            (size_t)(cnt * n) * sizeof(float));
@@ -195,7 +195,7 @@ int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64
 /* Assemble dK/dR_x for one spin channel from atom_part, orbital_part, metric, and fitted. */
 int gdft_df_chd(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads,
                                     const float *metric, const float *df, const float *atom_part,
-                                    const float *orb_part, const int64_t *function_atoms,
+                                    const float *orb_part, const int64_t *fn_atm,
                                     const int64_t *aux_atm, float *out) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     const gdft_mark mark = gdft_arena_mark();
@@ -209,7 +209,7 @@ int gdft_df_chd(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int64
             float *dst = out + (atom * 3 + axis) * nn;
             const float *orb = orb_part + axis * nn;
             for (int64_t mu = 0; mu < n; mu++) {
-                if (function_atoms[mu] != atom) continue;
+                if (fn_atm[mu] != atom) continue;
                 for (int64_t nu = 0; nu < n; nu++) dst[mu * n + nu] -= orb[mu * n + nu];
             }
         }
@@ -290,7 +290,7 @@ int gdft_df_jd(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int
                                     const float *rm12, const float *facs, const float *metric_deriv,
                                     const float *coeff, const float *df_orb,
                                     const float *df_aux, const float *projected,
-                                    const float *aux_coul, const int64_t *function_atoms,
+                                    const float *aux_coul, const int64_t *fn_atm,
                                     const int64_t *aux_atm, float *coul_out, double *gram_out) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(nthreads);
@@ -304,7 +304,7 @@ int gdft_df_jd(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int
     /* Orbital and auxiliary contributions to responses (natom, 3, naux). */
     for (int64_t axis = 0; axis < 3; axis++) {
         for (int64_t mu = 0; mu < n; mu++) {
-            const int64_t atom = function_atoms[mu];
+            const int64_t atom = fn_atm[mu];
             float *dst = resp + (atom * 3 + axis) * naux;
             const float *src = df_orb + (axis * n + mu) * naux;
 #pragma omp simd
@@ -340,7 +340,7 @@ int gdft_df_jd(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int
             float *dst = coul_out + (atom * 3 + axis) * nn;
             const float *proj = projected + axis * nn;
             for (int64_t mu = 0; mu < n; mu++) {
-                if (function_atoms[mu] != atom) continue;
+                if (fn_atm[mu] != atom) continue;
                 for (int64_t nu = 0; nu < n; nu++) {
                     const float val = proj[mu * n + nu];
                     dst[mu * n + nu] -= val;
@@ -405,19 +405,19 @@ int gdft_df_mresp(const gdft_blas *blas, int64_t naux, int64_t k, int64_t natom,
 int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
                               int64_t block, int nthreads, const float *root, const float *metric, const float *half,
                               const float *pairs, const float *coeff, const float *occ,
-                              const int64_t *aux_atm, const int64_t *function_atoms, float *gram) {
+                              const int64_t *aux_atm, const int64_t *fn_atm, float *gram) {
     const int64_t nx = 3 * natom, widest = (block < o ? block : o) * o;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
-    float *rotated_metric = malloc((size_t)(3 * nfit * naux) * sizeof(float));
+    float *rmet = malloc((size_t)(3 * nfit * naux) * sizeof(float));
     float *rotated_half = malloc((size_t)(3 * nfit * n * o) * sizeof(float));
     float *weights = malloc((size_t)(3 * naux * widest) * sizeof(float));
     float *df = malloc((size_t)(nx * nfit * widest) * sizeof(float));
-    const int failed = !rotated_metric || !rotated_half || !weights || !df;
+    const int failed = !rmet || !rotated_half || !weights || !df;
     if (!failed) {
         if (blas->set_threads) blas->set_threads(nthreads);
         for (int64_t axis = 0; axis < 3; axis++) {
             blas->sgemm(ROW_MAJOR, TRANS, TRANS, nfit, naux, naux, 1.0F, root, nfit, metric + axis * naux * naux, naux,
-                        0.0F, rotated_metric + axis * nfit * naux, naux);
+                        0.0F, rmet + axis * nfit * naux, naux);
             blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, n * o, naux, 1.0F, root, nfit, half + axis * naux * n * o,
                         n * o, 0.0F, rotated_half + axis * nfit * n * o, n * o);
         }
@@ -445,12 +445,12 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
                     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, np, end - begin, 1.0F, root + begin * nfit, nfit,
                                 weights + axis * naux * np + begin * np, np, 1.0F, f, np);
                     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, np, end - begin, 1.0F,
-                                rotated_metric + axis * nfit * naux + begin, naux,
+                                rmet + axis * nfit * naux + begin, naux,
                                 coeff + begin * o * o + start * o, o * o, 1.0F, f, np);
                 }
                 for (int64_t begin = 0, end; begin < n; begin = end) {
-                    end = run_end(function_atoms, begin, n);
-                    if (function_atoms[begin] != atom) continue;
+                    end = run_end(fn_atm, begin, n);
+                    if (fn_atm[begin] != atom) continue;
                     for (int64_t q = 0; q < nfit; q++) {
                         const float *h = rotated_half + axis * nfit * n * o + q * n * o + begin * o;
                         blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, o, end - begin, -1.0F,
@@ -467,7 +467,7 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
             for (int64_t j = 0; j < i; j++) gram[j * nx + i] = gram[i * nx + j];
         if (blas->set_threads) blas->set_threads(saved);
     }
-    free(rotated_metric);
+    free(rmet);
     free(rotated_half);
     free(weights);
     free(df);
@@ -503,10 +503,10 @@ typedef struct {
 } ctx_t;
 
 /* Add scale * value into component c of the (3, 3) block of two atoms of one thread's accumulator. */
-static void add_val(const ctx_t *context, double *tgt, int64_t first, int64_t second, int64_t c, double scl,
+static void add_val(const ctx_t *context, double *tgt, int64_t h0, int64_t h1, int64_t c, double scl,
                       double val) {
     if (val == 0.0) return;
-    tgt[(first * context->atom_cnt + second) * COMPONENTS + c] += scl * val;
+    tgt[(h0 * context->atom_cnt + h1) * COMPONENTS + c] += scl * val;
 }
 
 /* Sum a * b over count elements: float segments chained in double. */
@@ -592,7 +592,7 @@ static void worker(void *argument, int thr) {
 }
 
 int gdft_df_hess2(int64_t size, int64_t block, int64_t atom_count, int64_t range_count, int nthreads,
-                               const int64_t *function_atoms, const int64_t *range_atoms, const int64_t *range_starts,
+                               const int64_t *fn_atm, const int64_t *range_atoms, const int64_t *range_starts,
                                const int64_t *range_stops, const float *weights, const float *same, const float *pair,
                                const float *mixed, const float *auxiliary, double *hess) {
     const int64_t wid = atom_count * atom_count * COMPONENTS;
@@ -602,7 +602,7 @@ int gdft_df_hess2(int64_t size, int64_t block, int64_t atom_count, int64_t range
     double *tot = scr(0, wid);
     if (!parts || !tot) return 1;
     memset(parts, 0, (size_t)nthreads * (size_t)wid * sizeof(double));
-    ctx_t context = {size,         block,       atom_count,  range_count, nthreads,     function_atoms,
+    ctx_t context = {size,         block,       atom_count,  range_count, nthreads,     fn_atm,
                        range_atoms,  range_starts, range_stops, weights,     same,         pair,
                        mixed,        auxiliary,    parts};
     parallel_run(nthreads, worker, &context);

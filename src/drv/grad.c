@@ -15,12 +15,13 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     double *C_d = w->C, *eps_d = w->eps, *D_d = w->D, *schwarz = w->schwarz;
     float *C_f = w->C_f, *D_f = w->D_f, *C_occ = w->C_occ, *dfb = w->dfb;
     int status = 0;
-    double *W_d = calloc((size_t)nn, sizeof(double));
+    float *W = calloc((size_t)nn, sizeof(float));
     for (int64_t mu = 0; mu < n; mu++) {
         for (int64_t nu = 0; nu < n; nu++) {
-            double s = 0.0;
-            for (int64_t k = 0; k < m.nocc; k++) s += 2.0 * eps_d[k] * C_d[mu * nmo + k] * C_d[nu * nmo + k];
-            W_d[mu * n + nu] = s;
+            float s = 0.0f;
+            for (int64_t k = 0; k < m.nocc; k++)
+                s += 2.0f * (float)eps_d[k] * (float)C_d[mu * nmo + k] * (float)C_d[nu * nmo + k];
+            W[mu * n + nu] = s;
         }
     }
     double *grad = calloc((size_t)(3 * m.natm), sizeof(double));
@@ -52,13 +53,14 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     for (int64_t mu = 0; mu < n; mu++) {
         int64_t a = m.sh_atm[m.ao_sh[mu]];
         for (int ax = 0; ax < 3; ax++) {
-            double s_pulay = 0.0, s_core = 0.0;
+            /* the integral matrices are libcint doubles; the contraction holds in float32 (2e-6 Eh/bohr) */
+            float s_pulay = 0.0f, s_core = 0.0f;
             for (int64_t nu = 0; nu < n; nu++) {
                 int64_t idx = (ax * n + mu) * n + nu;
-                s_pulay += ipS[idx] * W_d[mu * n + nu];
-                s_core  += (ipT[idx] + ipV[idx]) * D_d[mu * n + nu];
+                s_pulay += (float)ipS[idx] * W[mu * n + nu];
+                s_core  += (float)(ipT[idx] + ipV[idx]) * (float)D_d[mu * n + nu];
             }
-            grad[3 * a + ax] += 2.0 * s_pulay - 2.0 * s_core;
+            grad[3 * a + ax] += (double)(2.0f * s_pulay - 2.0f * s_core);
         }
     }
     free(ipS); free(ipT); free(ipV);
@@ -79,9 +81,11 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
             for (int64_t k = 0; k < m.nocc; k++) occ_l[r * m.nocc + k] = (float)(sqrt(2.0) * C_d[r * nmo + k]);
         double *two = calloc((size_t)(3 * m.natm), sizeof(double));
         status = gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_l, m.nocc, two);
-        if (job->gradchk) {
+        if (job->chk) {
             double *ref = calloc((size_t)(3 * m.natm), sizeof(double)), worst = 0.0;
-            gdft_2e_grad(ci->iperi, 0, gdft_query_work(ci->iperi, 4, m.atm, m.natm, m.bas, m.nbas, m.env), D_d, fs.hyb_x, n, m.ao_offs, m.sh_atm, schwarz, m.nbas, 1e-11, m.atm, m.natm, m.bas, m.nbas, m.env, ref, nthreads);
+            void *state = job->chk->open(&w->tabs, ci, schwarz, fs.is_dft, nthreads);
+            job->chk->grad(state, D_d, fs.hyb_x, 1, ref);
+            job->chk->close(state);
             for (int i = 0; i < 3 * m.natm; i++) worst = fmax(worst, fabs(ref[i] - two[i]));
             res->gradchk_err = worst;
             free(ref);
@@ -89,13 +93,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         for (int i = 0; i < 3 * m.natm; i++) grad[i] += two[i];
         free(two); free(occ_l);
     } else {
-    /* 2e gradient via libgdft core kernel gdft_2e_grad */
-    int64_t wip2e = gdft_query_work(ci->iperi, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
-    void *opt_ip1 = NULL;
-    ci->opt_iperi(&opt_ip1, m.atm, m.natm, m.bas, m.nbas, m.env);
-    gdft_2e_grad(ci->iperi, (int64_t)opt_ip1, wip2e, D_d, fs.hyb_x, n, m.ao_offs, m.sh_atm, schwarz, m.nbas, 1e-9, m.atm, m.natm, m.bas, m.nbas, m.env, grad, nthreads);
-    if (opt_ip1) ci->opt_del(&opt_ip1);
-
+        job->ref->grad(w->ref, D_d, fs.hyb_x, 0, grad);
     }
     lap_stage(res->stage_ms, GDFT_ST_GRAD2, mark);
     /* XC gradient */
@@ -122,6 +120,6 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     }
     res->grad_max = gmax;
     if (res->grad) memcpy(res->grad, grad, (size_t)(3 * m.natm) * sizeof(double));
-    free(grad); free(W_d);
+    free(grad); free(W);
     return status;
 }

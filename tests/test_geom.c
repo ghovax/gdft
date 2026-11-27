@@ -19,7 +19,7 @@ int main(void) {
     const float proj[6] = {1.0f, 0.0f, 0.0f,  0.0f, 2.0f, 0.0f};
     const float coeff[4] = {1.0f, 0.0f, 0.0f, 1.0f};
     const float prod[2 * 3] = {1.0f, 0.0f, 0.0f,  0.0f, 2.0f, 0.0f};
-    const float wt[2] = {1.0f, 2.0f};
+    const float wt[3] = {1.0f, 2.0f, 1.0f};
     float res[2 * 3] = {0}, norms[2] = {0};
     ASSERT_EQ(gdft_krylov_res(&bl, 2, 2, 3, 1, proj, coeff, prod, wt, res, norms), 0);
     ASSERT_NEAR(norms[0], 0.0f, 1e-6);

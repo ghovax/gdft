@@ -44,15 +44,18 @@ static inline int thr_idx(void) {
         {                                                                                                              \
             T *half = gdft_scr(0, (size_t)(n * chunk * o) * sizeof(T));                                            \
             T *part = gdft_scr(1, (size_t)(n * n) * sizeof(T));                                                    \
+            T *flat = gdft_scr(2, (size_t)(n * chunk * o) * sizeof(T));                                            \
             double *mine = parts + (size_t)thr_idx() * (size_t)(n * n);                                            \
-            failed = !half || !part;                                                                                   \
+            failed = !half || !part || !flat;                                                                                   \
             _Pragma("omp for schedule(static, 1)")                                                                    \
             for (int64_t start = 0; start < naux; start += chunk) {                                                    \
                 if (failed) continue;                                                                                  \
                 const int64_t nb = naux - start < chunk ? naux - start : chunk;                                        \
+                /* one product over the contiguous block packs c once; then reorder (p, mu, i) to (mu, p, i) */      \
+                GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1, facs + start * n * n, n, c, o, 0, flat, o);      \
                 for (int64_t p = 0; p < nb; p++)                                                                       \
-                    GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1, facs + (start + p) * n * n, n, c, o, 0,          \
-                         half + p * o, nb * o);                                                                         \
+                    for (int64_t mu = 0; mu < n; mu++)                                                                 \
+                        memcpy(half + mu * nb * o + p * o, flat + (p * n + mu) * o, (size_t)o * sizeof(T));            \
                 SYRK(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o, 1, half, nb * o, 0, part, n);                              \
                 for (int64_t i = 0; i < n; i++)                                                                        \
                     for (int64_t j = 0; j <= i; j++) mine[i * n + j] += (double)part[i * n + j];                       \
@@ -84,15 +87,15 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
         double *part = gdft_scr(0, (size_t)ROWS * COLUMNS * sizeof(double));
         failed = !part;
 #pragma omp for schedule(dynamic, 1)
-        for (int64_t first = 0; first < m; first += COLUMNS) {
+        for (int64_t h0 = 0; h0 < m; h0 += COLUMNS) {
             if (failed) continue;
-            const int64_t wid = m - first < COLUMNS ? m - first : COLUMNS;
+            const int64_t wid = m - h0 < COLUMNS ? m - h0 : COLUMNS;
             for (int64_t blk = (n - 1) / ROWS; blk >= 0; blk--) {
                 const int64_t start = blk * ROWS, rows = n - start < ROWS ? n - start : ROWS;
-                blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, rows, wid, start + rows, 1.0, r + start, n, x + first, m, 0.0,
+                blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, rows, wid, start + rows, 1.0, r + start, n, x + h0, m, 0.0,
                             part, wid);
                 for (int64_t i = 0; i < rows; i++)
-                    memcpy(x + (start + i) * m + first, part + i * wid, (size_t)wid * sizeof(double));
+                    memcpy(x + (start + i) * m + h0, part + i * wid, (size_t)wid * sizeof(double));
             }
         }
     }
@@ -386,7 +389,7 @@ int gdft_scf_oocc_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ, co
 
 void gdft_scf_roks_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop,
                           const float *fock_a, const float *fock_b, const float *orbs, const float *ovlp,
-                          const float *x, float *effective_atomic, float *error) {
+                          const float *x, float *z_eff, float *error) {
     const gdft_mark mark = gdft_arena_mark();
     float *tmp = gdft_take((size_t)(n * m) * sizeof(float));
     float *fa_mo = gdft_take((size_t)(m * m) * sizeof(float));
@@ -419,11 +422,11 @@ void gdft_scf_roks_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t closed
 
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, ovlp, n, orbs, m, 0.0f, sc, m);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, m, 1.0f, sc, m, eff_mo, m, 0.0f, tmp_nm, m);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, m, 1.0f, tmp_nm, m, sc, m, 0.0f, effective_atomic, n);
+    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, m, 1.0f, tmp_nm, m, sc, m, 0.0f, z_eff, n);
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < i; j++) {
-            const float avg = 0.5f * (effective_atomic[i * n + j] + effective_atomic[j * n + i]);
-            effective_atomic[i * n + j] = effective_atomic[j * n + i] = avg;
+            const float avg = 0.5f * (z_eff[i * n + j] + z_eff[j * n + i]);
+            z_eff[i * n + j] = z_eff[j * n + i] = avg;
         }
     }
 
@@ -551,7 +554,7 @@ void gdft_cosx_sym(int64_t nspin, int64_t n, float *out) {
 int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs, int64_t nshells,
                                const int64_t *fn_shells, int64_t npairs, const int64_t *sh0,
                                const int64_t *sh1, const float *pair_bounds, float tol,
-                               int64_t *kept_first, int64_t *kept_second) {
+                               int64_t *kp0, int64_t *kp1) {
     const gdft_mark mark = gdft_arena_mark();
     float *max = gdft_take_zeros((size_t)nshells * sizeof(float));
     const int64_t stride = n * npts;
@@ -575,8 +578,8 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs,
         const float lj = max[j];
         const float b = pair_bounds[i * nshells + j] * (li > lj ? li : lj);
         if (b >= tol) {
-            kept_first[kept] = i;
-            kept_second[kept] = j;
+            kp0[kept] = i;
+            kp1[kept] = j;
             kept++;
         }
     }
