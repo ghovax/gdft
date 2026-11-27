@@ -570,6 +570,8 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
 
     int64_t n = m.nao, nn = n * n;
     int64_t w1 = gdft_query_work((int64_t)int1e_ovlp_sph, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+    int64_t wkin = gdft_query_work((int64_t)int1e_kin_sph,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
+    int64_t wnuc = gdft_query_work((int64_t)int1e_nuc_sph,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
     int64_t w2 = gdft_query_work((int64_t)int2e_sph, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
     const int64_t bra_sh[2] = {0, m.nbas};
 
@@ -578,8 +580,8 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
     double *V_d = calloc((size_t)nn, sizeof(double));
     double *H_d = calloc((size_t)nn, sizeof(double));
     gdft_int_mat((int64_t)int1e_ovlp_sph, 0, w1, S_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
-    gdft_int_mat((int64_t)int1e_kin_sph,  0, w1, T_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
-    gdft_int_mat((int64_t)int1e_nuc_sph,  0, w1, V_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
+    gdft_int_mat((int64_t)int1e_kin_sph,  0, wkin, T_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
+    gdft_int_mat((int64_t)int1e_nuc_sph,  0, wnuc, V_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     for (int64_t i = 0; i < nn; i++) H_d[i] = T_d[i] + V_d[i];
 
     double enuc = 0.0;
@@ -845,9 +847,9 @@ static int run_case(const BenchCase *c, int nthreads, CaseResult *res) {
                 gaps[i * nvirt + a] = (float)(eps_d[m.nocc + a] - eps_d[i]);
 
         /* Build initial guess from smallest orbital energy gaps */
-        float *basis = calloc((size_t)((max_sub + nstates) * dim), sizeof(float));
-        float *img_p = calloc((size_t)((max_sub + nstates) * dim), sizeof(float));
-        float *img_m = calloc((size_t)((max_sub + nstates) * dim), sizeof(float));
+        float *basis = calloc((size_t)((max_sub + 2 * nstates) * dim), sizeof(float));
+        float *img_p = calloc((size_t)((max_sub + 2 * nstates) * dim), sizeof(float));
+        float *img_m = calloc((size_t)((max_sub + 2 * nstates) * dim), sizeof(float));
         int64_t *used = calloc((size_t)dim, sizeof(int64_t));
         for (int64_t s = 0; s < nstates; s++) {
             int64_t best = -1;
