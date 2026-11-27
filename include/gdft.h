@@ -1459,14 +1459,14 @@ void gdft_trans_mul(const void * blas, const float * r, const float * x, int64_t
 /**
  * @brief Factorize the symmetric Coulomb metric @f$ V @f$ into a float32 inverse square-root factor @f$ R @f$.
  *
- * Applies Jacobi equilibration @f$ d_i = V_{ii}^{-1/2} @f$, attempts Cholesky factorization (returning negated column count with @f$ R = L^{-\top} @f$) or falls back to eigendecomposition dropping eigenvalues @f$ \le \text{tol} \cdot \lambda_{\max} @f$.
+ * Applies Jacobi equilibration @f$ d_i = V_{ii}^{-1/2} @f$, takes the eigendecomposition and drops eigenvalues @f$ \le \text{tol} \cdot \lambda_{\max} @f$.
  * @param[in] blas Pointer to the `Blas` dispatch table.
  * @param[in] metric Symmetric positive-(semi)definite Coulomb metric @f$ V @f$ in double precision, shape `(n, n)` row-major.
  * @param[in] n Number of auxiliary basis functions.
  * @param[in] tol Relative eigenvalue cutoff threshold for linear dependence.
  * @param[out] fac Output float32 factor @f$ R @f$ such that @f$ R R^\top \approx V^{-1} @f$, shape `(n, nfit)` row-major.
  * @param[in] nthreads Thread count parameter (unused).
- * @return Number of retained fitting columns `nfit` (negated if Cholesky route was used), or `0` on failure.
+ * @return Number of retained fitting columns `nfit`, or `0` on failure.
  */
 int64_t gdft_met_ifac(const void * blas, const double * metric, int64_t n, double tol, float * fac, int64_t nthreads);
 /**
