@@ -37,6 +37,8 @@ typedef struct {
     const gjf_job *in;
     const g16_frame *frame;
     const gdft_blas *bl;
+    const gdft_prop *prop; /* of the geometry just computed */
+    double nn;
     int nstep;  /* optimization steps printed */
     int ncycle; /* SCF cycles held back until the section that precedes them is printed */
     double energy[G16_MAXCYC], err[G16_MAXCYC];
@@ -50,6 +52,13 @@ void g16_print_geom(FILE *out, const gjf_job *in, const g16_frame *f, const gdft
 void g16_print_forces(FILE *out, const gjf_job *in, const g16_frame *f, const double *grad);
 /* held cycles, then "SCF Done" */
 void g16_print_scf(g16_trace *t, double energy, int iters, int unconv);
+/* spherical functions of the job's basis */
+int g16_nbas(const gjf_job *in, const gdft_job *job);
+/* the occupied and virtual irreps; nothing for a non-abelian group */
+void g16_print_orbsym(FILE *out, const gdft_prop *p);
+/* nn is the nuclear repulsion energy */
+void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn);
+double g16_nn_energy(const gjf_job *in, const double *xyz);
 void g16_print_states(FILE *out, const gjf_job *in, const gdft_res *res);
 /* the block that ends a job needing more than the energy of an unconverged SCF */
 void g16_print_scf_error(FILE *out);

@@ -34,6 +34,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         return fprintf(out, " Excited state iterations did not converge.\n Error termination request processed by link 914.\n"), -1;
     /* an optimization prints its states with every step */
     if (in->exc && in->work != GJF_OPT) g16_print_states(out, in, res);
+    if (in->work != GJF_OPT && !res->scf_unconv && res->prop) g16_print_pop(out, in, res->prop, log->nn);
     if (in->work == GJF_FORCE) g16_print_forces(out, in, log->frame, res->grad);
     if (in->work != GJF_OPT) return 0;
     if (!res->converged) {
@@ -43,6 +44,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     }
     fprintf(out, " Optimization completed.\n    -- Stationary point found.\n");
     if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);
+    if (res->prop) g16_print_pop(out, in, res->prop, g16_nn_energy(in, fin));
     return 0;
 }
 
@@ -63,6 +65,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
     int status = -1;
     g16_trace *log = NULL;
+    gdft_prop prop = {0};
     if (!func || !grad || !fin) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
@@ -90,6 +93,17 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
 
     gdft_res res = {.grad = grad};
+    /* orbitals never outnumber the functions */
+    prop.cap = g16_nbas(in, &job);
+    prop.eps = malloc((size_t)prop.cap * sizeof(*prop.eps));
+    prop.irr = malloc((size_t)prop.cap * sizeof(*prop.irr));
+    prop.cond = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop.cond));
+    if (!prop.eps || !prop.irr || !prop.cond) {
+        fprintf(out, " Not enough memory to run at all.\n");
+        goto done;
+    }
+    res.prop = &prop;
+    log->prop = &prop, log->nn = g16_nn_energy(in, in->xyz);
     if (in->exc) {
         res.state_cap = in->spin == GDFT_BOTH ? 2 * in->nstates : in->nstates;
         res.states = calloc((size_t)res.state_cap, sizeof(*res.states));
@@ -108,6 +122,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     free(res.states);
     g16_print_times(out, (double)(clock() - c0) / CLOCKS_PER_SEC, wall_sec() - t0);
 done:
+    free(prop.eps), free(prop.irr), free(prop.cond);
     free(grad), free(fin), free(log);
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);

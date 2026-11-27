@@ -301,10 +301,11 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     const int natm = job->natm, dof = 3 * natm;
     if (natm <= 0) return -1;
     double *g_user = res->grad;
+    gdft_prop *prop = res->prop;
     gdft_state *states = res->states;
     const int state_cap = res->state_cap;
     memset(res, 0, sizeof(*res));
-    res->grad = g_user;
+    res->grad = g_user, res->prop = prop;
     res->states = states, res->state_cap = state_cap;
     float *vec = calloc((size_t)(4 * dof), sizeof(float));
     float *xyz = vec, *next = vec + dof, *g_proj = vec + 2 * dof, *g_cart = vec + 3 * dof;
@@ -339,7 +340,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         gdft_job pt = *job;
         pt.xyz = at;
         if (nstep > 1 && fmax < TIGHT_FMAX) pt.scf_err = TIGHT_ERR;
-        gdft_res one = {.grad = got, .states = states, .state_cap = state_cap};
+        gdft_res one = {.grad = got, .states = states, .state_cap = state_cap, .prop = res->prop};
         if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0) {
             status = -1;
             break;

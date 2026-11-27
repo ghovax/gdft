@@ -77,7 +77,7 @@ static void link_steps_separate(void) {
 
 static void editor_styles_parse(void) {
     ASSERT_EQ(parse_text("\xEF\xBB\xBF%CPU=0-3\n%NoSave\n#P Opt=(CalcFC,MaxCycle=200) B3LYP/def2SVP SCF=(XQC,Tight)\n"
-                         "# Int=UltraFine Pop=Full\n\nt\n\n0 1\n h(Fragment=1) 0 0 0\n H(Fragment=1) 0 0 .74\n"),
+                         "# Int=UltraFine Pop\n\nt\n\n0 1\n h(Fragment=1) 0 0 0\n H(Fragment=1) 0 0 .74\n"),
               1);
     ASSERT_EQ(job.nproc, 4);
     ASSERT_EQ(job.work, GJF_OPT);
@@ -118,6 +118,7 @@ static void unsupported_input_fails(void) {
         "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf/6-31g**\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
     };
     for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {

@@ -64,6 +64,7 @@ typedef struct {
     int64_t ovlp, kin, nuc, ipovlp, ipkin, ipnuc, iprinv;
     int64_t eri, iperi, eri2c, eri3c, iperi2c, iperi3c;
     int64_t r; /* dipole integrals <i|r|j> (int1e_r_sph); 0 leaves transition moments and strengths uncomputed */
+    int64_t rr, rrr, rrrr; /* <i|r r|j> and higher (int1e_rr_sph, ...) for the moments; 0 stops at that rank */
     int64_t irp, rxp; /* <i|r nabla|j> (int1e_irp_sph) and <i|r x nabla|j> (int1e_cg_irxp_sph); 0 leaves the
                        * quadrupoles, magnetic moments and rotatory strengths zero */
     gdft_optfn opt_eri, opt_iperi, opt_eri3c, opt_iperi3c;
@@ -208,11 +209,29 @@ typedef struct {
     int64_t size;
 } gdft_warm;
 
+/* moments of ranks one to four in Gaussian's order */
+#define GDFT_NMOM 34
+
+/* properties of the ground state; the caller gives the buffers */
+typedef struct {
+    float *eps;  /* orbital energies (cap,) */
+    int *irr;    /* irrep of every orbital (cap,), -1 without one */
+    float *cond; /* Mulliken overlap populations condensed to atoms (natm, natm) */
+    int cap, nmo, nocc;
+    int nirr; /* irreps of the abelian group; 0 without orbital symmetries */
+    char irr_name[8][4];
+    float sym_ke[8];       /* kinetic energy of the occupied orbitals of every irrep */
+    float ke, en;          /* kinetic and electron-nuclear energy */
+    float r2;              /* electronic spatial extent */
+    float mom[GDFT_NMOM]; /* nuclear minus electronic moments about the coordinate origin, atomic units */
+} gdft_prop;
+
 typedef struct {
     double energy;
     double grad_max;
     double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
+    gdft_prop *prop;    /* optional ground-state properties */
     gdft_state *states; /* optional caller buffer of state_cap excited states, ordered by energy */
     int state_cap;
     int n_ex;           /* states written */

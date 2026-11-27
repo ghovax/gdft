@@ -160,6 +160,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     /* optional output and resource keywords */
+    if (!strcasecmp(key, "pop") && nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
     static const char *const EXTRA[] = {"pop", "gfinput", "gfprint", "maxdisk", "test", "notest", NULL};
     if (gjf_listed(key, EXTRA)) return 0;
     if (nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);

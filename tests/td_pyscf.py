@@ -61,6 +61,9 @@ TOL_EV_HF, TOL_EV_DFT, TOL_MOMENT, TOL_STRENGTH = 5e-4, 1.5e-2, 3e-3, 2e-3
 # difference includes the density fitting of g16
 TOL_ROT, TOL_GRAD = (0.05, 0.01), 1e-3
 ROT_CGS = 235.7218
+DEBYE, BOHR = 2.541746473, 0.529177210903
+# orbital energies, charges, relative moments, <R**2> and energy terms; DFT (False) carries the grid error
+TOL_POP = {True: (3e-4, 3e-4, 1e-3, 1e-4, 1e-4), False: (2e-3, 1e-3, 3e-3, 3e-4, 3e-4)}
 # method, TD or TDA, spin option of the root gradients of water
 GRADS = [
     *((f, k, "") for f in FUNCTIONALS for k in ("tda", "td")),
@@ -68,11 +71,15 @@ GRADS = [
 ]
 
 
-def run_front_end(binary, folder, name, route, atoms):
+def run_front_end_log(binary, folder, name, route, atoms):
     (folder / f"{name}.gjf").write_text(f"# {route}\n\n{name}\n\n0 1\n{atoms}\n")
     env = {**os.environ, "GAUSS_SCRDIR": str(folder)}
     subprocess.run([binary, f"{name}.gjf"], check=True, cwd=folder, env=env)
-    log = (folder / f"{name}.log").read_text()
+    return (folder / f"{name}.log").read_text()
+
+
+def run_front_end(binary, folder, name, route, atoms):
+    log = run_front_end_log(binary, folder, name, route, atoms)
     states = re.findall(
         r"Excited State +\d+: +(\w+)-\S+ +([\d.]+) eV +[\d.]+ nm +f=([\d.]+)", log
     )
@@ -238,6 +245,68 @@ def compare_grad(binary, folder, cache, method, kind, spin):
     return np.abs(forces + grad.kernel(state=1)).max()
 
 
+def population_matches_pyscf_reference(binary, folder, cache, name, method):
+    """Largest differences of orbital energies, Mulliken charges, multipoles, <R**2> and energy terms."""
+    log = run_front_end_log(
+        binary, folder, name, f"{method}/def2svp nosymm", MOLECULES[name]
+    )
+    mf = reference(cache, name, method)
+    mol, dm = mf.mol, mf.make_rdm1()
+    eps = np.array(
+        [
+            float(x)
+            for line in re.findall(r"eigenvalues --(.*)", log)
+            for x in line.split()
+        ]
+    )
+    block = log.split(" Mulliken charges:\n")[1].splitlines()[1 : 1 + mol.natm]
+    charges = np.array([float(line.split()[2]) for line in block])
+    pop = np.sum(dm * mol.intor("int1e_ovlp"), axis=1)
+    ref_charges = mol.atom_charges() - np.array(
+        [pop[a:b].sum() for a, b in mol.aoslice_by_atom()[:, 2:]]
+    )
+    xyz, nuclei, n = mol.atom_coords(), mol.atom_charges(), mol.nao
+    with mol.with_common_orig((0, 0, 0)):
+        ops = [
+            mol.intor(op, comp=3**rank).reshape(*(3,) * rank, n, n)
+            for rank, op in enumerate(
+                ("int1e_r", "int1e_rr", "int1e_rrr", "int1e_rrrr"), 1
+            )
+        ]
+    moms = log.split("Dipole moment (field-independent")[1].split(" N-N=")[0]
+    moms = moms.split("Traceless")[0] + moms[moms.index("Octapole") :]
+    entries = re.findall(r"\b([XYZ]{1,4})= *(-?[\d.]+)", moms)
+    assert len(entries) == 34, len(entries)
+    off_mom = 0.0
+    for label, value in entries:
+        idx = tuple("XYZ".index(c) for c in label)
+        ref = nuclei @ np.prod(xyz[:, idx], axis=1) - np.sum(
+            dm * ops[len(idx) - 1][idx]
+        )
+        ref *= DEBYE * BOHR ** (len(idx) - 1)
+        off_mom = max(off_mom, abs(float(value) - ref) / max(1.0, abs(ref)))
+    r2 = float(re.search(r"<R\*\*2>= *([\d.]+)", log)[1])
+    ref_r2 = sum(np.sum(dm * ops[1][k, k]) for k in range(3))
+    terms = [
+        float(x.replace("D", "E"))
+        for x in re.search(r"N-N= *(\S+) E-N= *(\S+)  KE= *(\S+)", log).groups()
+    ]
+    ref_terms = [
+        mol.energy_nuc(),
+        np.sum(dm * mol.intor("int1e_nuc")),
+        np.sum(dm * mol.intor("int1e_kin")),
+    ]
+    return np.array(
+        [
+            np.abs(eps - mf.mo_energy).max(),
+            np.abs(charges - ref_charges).max(),
+            off_mom,
+            abs(r2 - ref_r2) / ref_r2,
+            max(abs(a / b - 1) for a, b in zip(terms, ref_terms)),
+        ]
+    )
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit("usage: python tests/td_pyscf.py <g16 binary> [--no-benzene]")
@@ -264,6 +333,21 @@ def main():
             print(
                 f"{name:8s} {route:38s} eV {worst[0]:.1e} strength {worst[1]:.1e} f {worst[2]:.1e} fv {worst[3]:.1e}"
                 f" {'' if ok else 'FAIL'}",
+                flush=True,
+            )
+        for name, method in (
+            ("water", "hf"),
+            ("peroxide", "hf"),
+            ("peroxide", "b3lyp"),
+        ):
+            worst = population_matches_pyscf_reference(
+                binary, Path(tmp), cache, name, method
+            )
+            ok = (worst < TOL_POP[method == "hf"]).all()
+            failed += [] if ok else [f"population {name} {method}"]
+            print(
+                f"{name} {method} population: eps {worst[0]:.1e} charge {worst[1]:.1e} moment {worst[2]:.1e}"
+                f" R2 {worst[3]:.1e} terms {worst[4]:.1e} {'' if ok else 'FAIL'}",
                 flush=True,
             )
         for method in FUNCTIONALS:
