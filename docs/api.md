@@ -24,7 +24,7 @@ Functions taking `const void *blas` expect a pointer to `gdft_blas` populated wi
 
 ## Tracing (`include/gdft/gdft_trc.h`)
 
-- Tracing is off until the caller starts it through the C API; there is no environment variable and `g16` has no switch for it.
+- Tracing is off until the caller starts it through the C API; there is no environment variable; `g16` starts it only for its `--trace` option.
 - `gdft_trc_start(nslot, cap)` preallocates per-thread buffers (0 selects the defaults), `gdft_trc_stop()` ends recording and `gdft_trc_free()` releases the buffers.
 - `gdft_trc_events(visit, ctx)` hands each recorded event to the caller as a plain struct.
 - Categories name the module of the code (`drv`, `scf`, `ints`, `xc`, `excited`, `linalg` and so on); driver stages sit in `drv`.
@@ -35,6 +35,7 @@ Functions taking `const void *blas` expect a pointer to `gdft_blas` populated wi
 - Call `events`, `stats`, `json`, `file`, `start` and `free` only while no other thread is inside the library.
 - The tracer is the one piece of process-wide mutable state; kernels otherwise stay pure.
 - `-DGDFT_TRACE=OFF` compiles the spans out.
+- `g16 --trace=out.json job.gjf` records a front end run (see [g16.md](g16.md)).
 - `gdft_mol_bench --trace out.json` and `gdft_bench --trace prefix` record a benchmark run.
 
 ```c

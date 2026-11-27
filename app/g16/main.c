@@ -1,6 +1,7 @@
 /* g16: runs Gaussian input files on libgdft and writes a Gaussian-style log.
- * Usage: g16 job.gjf [job.log], or g16 < job.gjf > job.log */
+ * Usage: g16 [--trace=file.json] job.gjf [job.log], or g16 [--trace=file.json] < job.gjf > job.log */
 #include "g16.h"
+#include "gdft/gdft_trc.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,11 +72,34 @@ static int run_steps(FILE *out, const char *text, const char *scratch, const cha
     return status;
 }
 
-int main(int argc, char **argv) {
-    if (argc > 3 || (argc > 1 && argv[1][0] == '-')) {
-        fprintf(stderr, "usage: g16 input.gjf [output.log]\n       g16 < input.gjf > output.log\n");
-        return 2;
+static int usage(void) {
+    fprintf(stderr, "usage: g16 [--trace=file.json] input.gjf [output.log]\n"
+                    "       g16 [--trace=file.json] < input.gjf > output.log\n");
+    return 2;
+}
+
+/* takes "--trace=file" or "--trace file" out of the arguments; -1 when the file is missing */
+static int take_trace(int *argc, char **argv, const char **path) {
+    int kept = 1;
+    for (int i = 1; i < *argc; i++) {
+        if (!strncmp(argv[i], "--trace=", 8)) {
+            *path = argv[i] + 8;
+        } else if (!strcmp(argv[i], "--trace")) {
+            if (++i >= *argc) return -1;
+            *path = argv[i];
+        } else {
+            argv[kept++] = argv[i];
+            continue;
+        }
+        if (!**path) return -1;
     }
+    *argc = kept;
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *trace = NULL;
+    if (take_trace(&argc, argv, &trace) || argc > 3 || (argc > 1 && argv[1][0] == '-')) return usage();
     FILE *in = stdin, *out = stdout;
     char ipath[G16_PATH] = "", opath[G16_PATH] = "", scratch[G16_PATH];
     if (argc > 1 && !(in = open_input(argv[1], ipath, sizeof(ipath)))) {
@@ -93,11 +117,20 @@ int main(int argc, char **argv) {
             snprintf(opath, sizeof(opath), "%s", argv[2]);
         else
             log_name(ipath, opath, sizeof(opath));
+        if (trace && (!strcmp(trace, ipath) || !strcmp(trace, opath))) {
+            free(text);
+            return usage();
+        }
         if (!strcmp(opath, ipath) || !(out = fopen(opath, "w"))) {
             fprintf(stderr, "g16: cannot write output file %s\n", opath);
             free(text);
             return 1;
         }
+    }
+    if (trace && gdft_trc_start(0, 0)) {
+        fprintf(stderr, "g16: cannot start the trace\n");
+        free(text);
+        return 1;
     }
     g16_scratch_path(scratch, sizeof(scratch));
     remove(scratch); /* a leftover of an earlier process with the same id */
@@ -116,5 +149,11 @@ int main(int argc, char **argv) {
     }
     free(text);
     if (out != stdout && fclose(out)) status = -1;
+    if (trace) {
+        /* written after a failed run too, which is when it is wanted most */
+        gdft_trc_stop();
+        if (gdft_trc_file(trace)) fprintf(stderr, "g16: cannot write trace file %s\n", trace), status = -1;
+        gdft_trc_free();
+    }
     return status ? 1 : 0;
 }
