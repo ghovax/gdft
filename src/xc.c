@@ -1277,6 +1277,9 @@ typedef struct {
     float *loc, *c, *t, *dt, *curv, *u, *dc, *prod, *z, *rho, *change, *vpot;
 } nuc_scr_t;
 
+/* components of two spin channels at gradient level, the largest kernel map */
+enum { MAP_DIM = 8 };
+
 static void scatter_square(const int64_t *fns, int64_t na, int64_t n, const float *blk, float *tgt) {
     for (int64_t i = 0; i < na; i++) {
         float *row = tgt + fns[i] * n;
@@ -1394,26 +1397,40 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
         }
 }
 
+void gdft_xc_map(int64_t dim, int64_t np, const float *map, int64_t mstride, const float *const *in,
+                 float *const *out) {
+    for (int64_t u = 0; u < dim; u++) {
+        float *restrict y = out[u];
+        memset(y, 0, (size_t)np * sizeof(float));
+        for (int64_t v = 0; v < dim; v++) {
+            const float *restrict x = in[v], *restrict slab = map + (u * dim + v) * mstride;
+            SIMD for (int64_t p = 0; p < np; p++) y[p] += slab[p] * x[p];
+        }
+    }
+}
+
 /* The potential responses of one block: apply the pointwise map to the density changes, add the response Hessian, and
  * accumulate M_x (the potential derivative is M_x + M_x^T) for every coordinate with a change on this block. */
 static void respond(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, const float *phi, int64_t na,
-                    int64_t np, const float *map, const float *wts, float *mine) {
+                    int64_t np, const float *map, int64_t mstride, const float *wts, float *mine) {
     const gdft_blas *blas = job->pass.blas;
     const int nc = job->pass.level ? 4 : 1;
     const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom, area = na * np;
     const int64_t dim = nspin * nc, stride = nc * CHUNK;
     const float scl = nspin == 1 ? 0.5f : 1.0f;
-    for (int64_t x = 0; x < count; x++)
+    for (int64_t x = 0; x < count; x++) {
+        const float *in[MAP_DIM];
+        float *out[MAP_DIM];
         for (int64_t u = 0; u < dim; u++) {
-            float *restrict out = s->vpot + ((u / nc) * count + x) * stride + (u % nc) * CHUNK;
-            memset(out, 0, CHUNK * sizeof(float));
-            for (int64_t v = 0; v < dim; v++) {
-                const float *restrict in = s->rho + ((v / nc) * count + x) * stride + (v % nc) * CHUNK;
-                const float *restrict slab = map + (u * dim + v) * CHUNK;
-                SIMD for (int64_t p = 0; p < np; p++) out[p] += scl * slab[p] * in[p];
-            }
-            SIMD for (int64_t p = 0; p < np; p++) out[p] *= wts[p];
+            const int64_t at = ((u / nc) * count + x) * stride + (u % nc) * CHUNK;
+            in[u] = s->rho + at, out[u] = s->vpot + at;
         }
+        gdft_xc_map(dim, np, map, mstride, in, out);
+        for (int64_t u = 0; u < dim; u++) {
+            float *restrict y = out[u];
+            SIMD for (int64_t p = 0; p < np; p++) y[p] *= scl * wts[p];
+        }
+    }
     for (int64_t spin = 0; spin < nspin; spin++)
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, count, count, stride, 1.0f, s->vpot + spin * count * stride, stride,
                     s->rho + spin * count * stride, stride, 1.0f, mine + job->resp, count);
@@ -1438,12 +1455,12 @@ static void nuc_wrk(void *ctx, int thr) {
     nuc_job_t *job = ctx;
     const gdft_xcgrid *grid = job->pass.grid;
     const int gga = job->pass.level, order = gga ? 3 : 2, nc = gga ? 4 : 1;
-    const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom, dim = nspin * nc;
+    const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom;
     const int64_t npt = grid->blks[grid->nblk];
     float *mine = job->pass.parts + (size_t)thr * job->pass.stride;
     eval_t e;
     nuc_scr_t s;
-    float *base = fscr(0, 2 * n * n + 13 * n * CHUNK + 2 * nspin * count * nc * CHUNK + dim * dim * CHUNK);
+    float *base = fscr(0, 2 * n * n + 13 * n * CHUNK + 2 * nspin * count * nc * CHUNK);
     if (!eval_scr(&e, job->pass.basis, order) || !base) {
         job->pass.failed = 1;
         return;
@@ -1452,7 +1469,6 @@ static void nuc_wrk(void *ctx, int thr) {
     s.dt = s.t + n * CHUNK, s.curv = s.dt + n * CHUNK, s.u = s.curv + 3 * n * CHUNK;
     s.dc = s.u + 3 * n * CHUNK, s.z = s.dc + 3 * n * CHUNK;
     s.rho = s.z + n * CHUNK, s.vpot = s.rho + nspin * count * nc * CHUNK;
-    float *map = s.vpot + nspin * count * nc * CHUNK;
     FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
         int64_t na, np;
         const float *phi = blk_bas(job->pass.basis, grid, &e, blk, order, &na, &np);
@@ -1461,10 +1477,7 @@ static void nuc_wrk(void *ctx, int thr) {
         const float *wts = grid->wts + h0;
         for (int64_t spin = 0; spin < nspin; spin++)
             spin_terms(job, &e, &s, spin, phi, na, np, wts, job->h0 + spin * nc * npt + h0, mine);
-        memset(map, 0, (size_t)(dim * dim * CHUNK) * sizeof(float));
-        for (int64_t p = 0; p < np; p++)
-            for (int64_t uv = 0; uv < dim * dim; uv++) map[uv * CHUNK + p] = job->map[(h0 + p) * dim * dim + uv];
-        respond(job, &e, &s, phi, na, np, map, wts, mine);
+        respond(job, &e, &s, phi, na, np, job->map + h0, npt, wts, mine);
     }
 }
 
@@ -1510,7 +1523,7 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin) {
     return nspin * 3 * natom * n * n + nspin * 3 * n * n + 9 * natom * natom + 6 * n + 9 * natom * natom;
 }
 
-/* first: (nspin, nc, npoint) dF/drho and dF/dgrad per spin; map: (npoint, nspin * nc, nspin * nc) second-derivative
+/* first: (nspin, nc, npoint) dF/drho and dF/dgrad per spin; map: (nspin * nc, nspin * nc, npoint) second-derivative
  * map of density changes (closed shell: alpha changes to alpha potentials). hessian: (natom, natom, 3, 3);
  * potentials: (nspin, 3 natom, n, n). */
 int gdft_xc_nuc(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nspin, int gga, int64_t natom,
@@ -1824,7 +1837,7 @@ static void resp_wrk(void *ctx, int thr) {
     float *mine = (float *)job->pass.parts + (size_t)thr * job->pass.stride;
     eval_t e;
     const int64_t work = most * n + nchan * nc * most * CHUNK + 2 * rows * stride + rows * CHUNK + n * CHUNK +
-                         2 * nchan * nc * batch * CHUNK + dim * dim * CHUNK + CHUNK;
+                         2 * nchan * nc * batch * CHUNK + CHUNK;
     float *base = fscr(0, work);
     if (!eval_scr(&e, b, gga) || !base) {
         job->pass.failed = 1;
@@ -1833,17 +1846,14 @@ static void resp_wrk(void *ctx, int thr) {
     float *csub = base, *psi = csub + most * n, *lsub = psi + nchan * nc * most * CHUNK;
     float *rsub = lsub + rows * stride, *a = rsub + rows * stride, *m = a + rows * CHUNK;
     float *drho = m + n * CHUNK, *vpot = drho + nchan * nc * batch * CHUNK;
-    float *map = vpot + nchan * nc * batch * CHUNK, *w = map + dim * dim * CHUNK;
+    float *w = vpot + nchan * nc * batch * CHUNK;
+    const int64_t npt = grid->blks[grid->nblk];
     FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
         int64_t na, np;
         const float *phi = blk_bas(b, grid, &e, blk, gga, &na, &np);
         if (!phi) continue;
         const int64_t h0 = grid->blks[blk];
         for (int64_t p = 0; p < np; p++) w[p] = grid->wts[h0 + p];
-        for (int64_t p = 0; p < np; p++) {
-            const float *pt = r->kernel + (h0 + p) * dim * dim;
-            for (int64_t uv = 0; uv < dim * dim; uv++) map[uv * CHUNK + p] = pt[uv];
-        }
         for (int64_t c = 0; c < nchan; c++) {
             const int64_t o = no[c];
             if (o == 0) continue;
@@ -1875,18 +1885,20 @@ static void resp_wrk(void *ctx, int thr) {
                     bas_grad_dens(na, np, phi, m, d);
                 }
             }
-            for (int64_t t = 0; t < span; t++)
+            for (int64_t t = 0; t < span; t++) {
+                const float *in[MAP_DIM];
+                float *out[MAP_DIM];
                 for (int64_t u = 0; u < dim; u++) {
-                    float *restrict out = vpot + ((u / nc) * span + t) * nc * CHUNK + (u % nc) * CHUNK;
-                    memset(out, 0, (size_t)np * sizeof(float));
-                    for (int64_t v = 0; v < dim; v++) {
-                        const float *restrict in = drho + ((v / nc) * span + t) * nc * CHUNK + (v % nc) * CHUNK;
-                        const float *restrict slab = map + (u * dim + v) * CHUNK;
-                        SIMD for (int64_t p = 0; p < np; p++) out[p] += slab[p] * in[p];
-                    }
-                    const float half = u % nc == 0 ? 0.5f : 1.0f;
-                    SIMD for (int64_t p = 0; p < np; p++) out[p] *= half * w[p];
+                    const int64_t at = ((u / nc) * span + t) * nc * CHUNK + (u % nc) * CHUNK;
+                    in[u] = drho + at, out[u] = vpot + at;
                 }
+                gdft_xc_map(dim, np, r->kernel + h0, npt, in, out);
+                for (int64_t u = 0; u < dim; u++) {
+                    float *restrict y = out[u];
+                    const float half = u % nc == 0 ? 0.5f : 1.0f;
+                    SIMD for (int64_t p = 0; p < np; p++) y[p] *= half * w[p];
+                }
+            }
             for (int64_t c = 0; c < nchan; c++) {
                 const int64_t o = no[c], mrows = span * o;
                 if (o == 0) continue;
@@ -1912,7 +1924,7 @@ static void resp_wrk(void *ctx, int thr) {
 /* Linear response in the occupied-AO space.
  * For channel c: occupied[c] (n, no[c]), left[c] (count * no[c], n) holds b C_v^T, output[c] (count * no[c], n)
  * receives sum_p (2 s0 psi + s_a psi_a) phi + s_a psi phi_a (to be contracted with C_v by the caller).
- * kernel: (npoint, nc * nchannel, nc * nchannel), nc = 4 (GGA) or 1; maps (drho, dgrad) of all channels to the
+ * kernel: (nc * nchannel, nc * nchannel, npoint), nc = 4 (GGA) or 1, at most two channels; maps (drho, dgrad) of all channels to the
  * (potential, vector) of all channels. Weights are applied here, the potential halved; batch is the number of trial
  * vectors streamed together. */
 int gdft_xc_resp(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int gga, int64_t nchan,

@@ -51,7 +51,22 @@ static void mock_gga_fxc(const void *h, size_t np, const double *rho, const doub
     }
 }
 
+/* two components over two points: row u of the map weights input component v */
+static void kernel_map_applies(void) {
+    const float map[2 * 2 * 2] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+    const float first[2] = {1.0f, 1.0f}, second[2] = {10.0f, 100.0f};
+    const float *in[2] = {first, second};
+    float a[2] = {-1.0f, -1.0f}, b[2] = {-1.0f, -1.0f};
+    float *out[2] = {a, b};
+    gdft_xc_map(2, 2, map, 2, in, out);
+    ASSERT_NEAR(a[0], 31.0f, 1e-6);
+    ASSERT_NEAR(a[1], 402.0f, 1e-6);
+    ASSERT_NEAR(b[0], 75.0f, 1e-6);
+    ASSERT_NEAR(b[1], 806.0f, 1e-6);
+}
+
 int main(void) {
+    kernel_map_applies();
     const float vals[4] = {1.0f, 2.0f, 3.0f, 4.0f};
     const float wts[4] = {0.5f, 0.5f, 2.0f, 2.0f};
     float out[2] = {0};

@@ -69,7 +69,7 @@ int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float 
     return status;
 }
 
-/* map (np, nc, nc) from a change of (density, gradient) to (potential, vector), read off unit changes */
+/* map (nc, nc, np) from a change of (density, gradient) to (potential, vector), read off unit changes */
 static int build_map(const td_op *op, float sign, float *map) {
     const int64_t np = op->np, nc = op->nc;
     if (nc == 1) {
@@ -85,11 +85,12 @@ static int build_map(const td_op *op, float sign, float *map) {
     }
     gdft_xc_rvec(op->kern.h0, op->kern.rr, op->kern.rs, op->kern.ss, op->ground, 1, 4, np, sign, rho, grad,
                  op->nthreads, vpot, vec);
-    for (int64_t p = 0; p < np; p++)
-        for (int v = 0; v < 4; v++) {
-            map[(p * 4 + 0) * 4 + v] = vpot[v * np + p];
-            for (int x = 0; x < 3; x++) map[(p * 4 + 1 + x) * 4 + v] = vec[(v * 3 + x) * np + p];
-        }
+    /* row u of the map is the potential component, column v the unit change */
+    for (int v = 0; v < 4; v++) {
+        memcpy(map + v * np, vpot + v * np, (size_t)np * sizeof(float));
+        for (int x = 0; x < 3; x++)
+            memcpy(map + ((1 + x) * 4 + v) * np, vec + (v * 3 + x) * np, (size_t)np * sizeof(float));
+    }
     free(unit);
     return 0;
 }

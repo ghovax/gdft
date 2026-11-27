@@ -21,7 +21,7 @@ typedef struct {
     float *occ, *virt, *gaps;
     td_kern kern;
     float *rho, *ground; /* (2, np), (2, 3, np) */
-    float *map[2];       /* singlet and triplet kernel maps (np, nc, nc) */
+    float *map[2];       /* singlet and triplet kernel maps (nc, nc, np) */
     float *left, *right, *xcout, *tmp, *mo;
     double *sym, *coul, *ex;
 } td_op;
