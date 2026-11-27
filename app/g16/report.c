@@ -242,7 +242,10 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     for (int i = 0; i < 3 * in->natm; i++) now[i] = (float)in->xyz[i];
     const int shown = in->level != GJF_TERSE;
     if (shown) {
-        fprintf(out, " Standard basis: %s (5D, 7F)\n", in->label);
+        if (!strcmp(in->basis, "gen"))
+            fprintf(out, " General basis read from cards:  (5D, 7F)\n");
+        else
+            fprintf(out, " Standard basis: %s (5D, 7F)\n", in->label);
         g16_print_basis(out, in, job);
     }
     /* the counts also serve the symmetry block of the initial guess, which #T prints too */

@@ -110,6 +110,17 @@ static void restart_keywords_parse(void) {
     ASSERT_EQ(job.natm, 2);
 }
 
+static void gen_section_follows(void) {
+    ASSERT_EQ(parse_text("# hf/gen geom=connectivity\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n1 2 1.0\n2\n\n"
+                         "H 0\nSTO-3G\n****\n\n"),
+              1);
+    ASSERT_TRUE(!strcmp(job.basis, "gen") && job.gen && !strncmp(job.gen, "H 0\n", 4));
+    ASSERT_EQ(parse_text("# hf/gen\n\nzm\n\n0 1\nH\nH 1 r\n\nr=0.74\n\nH 0\nSTO-3G\n****\n\n"), 1);
+    ASSERT_TRUE(job.gen && !strncmp(job.gen, "H 0\n", 4));
+    ASSERT_EQ(parse_text("# hf/gen\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n"), -1);
+    ASSERT_TRUE(!strcmp(gjf_basis_key("6-31G**"), "631gss") && !gjf_basis_key("cc-pvdz"));
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# uhf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -136,6 +147,7 @@ int main(void) {
     link_steps_separate();
     editor_styles_parse();
     restart_keywords_parse();
+    gen_section_follows();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

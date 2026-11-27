@@ -83,6 +83,10 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
         fprintf(out, " %s\n", err);
         goto done;
     }
+    if (!strcmp(in->basis, "gen") && (in->guess_read || in->opt_restart) && !g16_same_shells(in, &job, &src)) {
+        fprintf(out, " Guess=Read and Opt=Restart need the basis set of the checkpoint\n");
+        goto done;
+    }
     g16_frame frame;
     /* the job reads in->xyz, so orienting it here orients the whole calculation */
     if (g16_frame_set(&frame, in, job.bl)) goto done;

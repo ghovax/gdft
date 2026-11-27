@@ -374,6 +374,24 @@ static void front_end_restarts(const char *dir) {
     snprintf(text, sizeof(text), "# hf/def2svp\n\nt\n\n0 1\nKr 0 0 0\nXe 0 0 3\n\n");
     ASSERT_TRUE(run_input_text(text, scratch, log, sizeof(log)) != 0);
     ASSERT_TRUE(strstr(log, "Atomic number out of range for def2SVP basis set."));
+    /* Gen: a named set, own shells, an SP shell and atom numbers give the energy of the same functions */
+    snprintf(text, sizeof(text), "# hf/sto-3g\n\n%s", MOL);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    const double sto = last_scf_energy(log);
+    snprintf(text, sizeof(text),
+             "# hf/gen gfinput\n\n%sO 0\nS 3\n 130.7093200 0.15432897\n 23.8088610 0.53532814\n 6.4436083 0.44463454\n"
+             "SP 3\n 5.0331513 -0.09996723 0.15591627\n 1.1695961 0.39951283 0.60768372\n 0.3803890 0.70011547 0.39195739\n"
+             "****\n2 3 0\nsto-3g\n****\n\n",
+             MOL);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_NEAR(last_scf_energy(log), sto, ENERGY_TOL);
+    ASSERT_TRUE(strstr(log, "General basis read from cards:  (5D, 7F)") && strstr(log, " SP  3 1.00"));
+    snprintf(text, sizeof(text), "# hf/gen\n\n%sO 0\nsto-3g\n****\n\n", MOL);
+    ASSERT_TRUE(run_input_text(text, scratch, log, sizeof(log)) != 0);
+    ASSERT_TRUE(strstr(log, "Gen gives atom 2 no basis set"));
+    snprintf(text, sizeof(text), "# hf/gen\n\n%sO H 0\nsto-3g\n****\n3 0\nsto-3g\n****\n\n", MOL);
+    ASSERT_TRUE(run_input_text(text, scratch, log, sizeof(log)) != 0);
+    ASSERT_TRUE(strstr(log, "atom 3 twice"));
     /* an energy of an unconverged SCF keeps its population analysis; excited states list their iterations */
     snprintf(text, sizeof(text), "# hf/sto-3g scf=(maxcycle=1)\n\n%s", MOL);
     ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);

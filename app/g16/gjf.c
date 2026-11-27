@@ -33,6 +33,18 @@ static int read_mol(gjf_rd *rd, gjf_job *job) {
     return gjf_check(job, rd->err, rd->cap);
 }
 
+/* the general basis section, after the connectivity table when the route asks for one */
+static int read_gen(gjf_rd *rd, gjf_job *job) {
+    char line[LINE_CAP];
+    while (job->connectivity && job->geom == GJF_GEOM_INPUT && gjf_line(rd, line) && !gjf_blank(line)) {
+    }
+    job->gen = rd->p;
+    int ended = 0;
+    while (gjf_line(rd, line) && !gjf_blank(line)) ended = !strncmp(gjf_trim(line), "****", 4);
+    if (!ended) return gjf_fail(rd, "Gen needs a basis set section ending in **** after the molecule");
+    return 0;
+}
+
 static int read_step(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP];
     int have = gjf_line(rd, line);
@@ -55,7 +67,9 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
     if (job->geom != GJF_GEOM_ALL && read_header(rd, job)) return -1;
     if (job->geom == GJF_GEOM_INPUT && read_mol(rd, job)) return -1;
 
-    /* what follows the molecule, such as a connectivity table, or what the checkpoint replaces, is not used */
+    if (!strcmp(job->basis, "gen") && read_gen(rd, job)) return -1;
+
+    /* what remains, such as a connectivity table or a molecule the checkpoint replaces, is not used */
     while (gjf_line(rd, line)) {
     }
     return 1;
