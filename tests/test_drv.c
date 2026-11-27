@@ -1,0 +1,298 @@
+/* Molecular drivers on water through the g16 tables: limits, checkpoint restart, traces and the front end. */
+#include "g16.h"
+#include "test.h"
+#include <math.h>
+#include <string.h>
+#include <unistd.h>
+
+#define ANG 1.8897261246257702
+
+static const double B3LYP_WATER = -76.358142840, HF_WATER = -75.960928765;
+static const double ENERGY_TOL = 5e-6;
+/* the references were converged to a tighter SCF threshold than these runs */
+static const double REF_TOL = 1e-4;
+
+static gjf_job in;
+
+/* stretched and bent water, far enough from the minimum for several optimization steps */
+static void load_water_input(const char *route, int distorted) {
+    static const double NEAR[9] = {0, 0, 0.1173, 0, 0.7572, -0.4692, 0, -0.7572, -0.4692};
+    static const double FAR[9] = {0, 0, 0.20, 0, 0.95, -0.50, 0.10, -0.70, -0.60};
+    char text[1024];
+    const double *r = distorted ? FAR : NEAR;
+    snprintf(text, sizeof(text), "%s\n\nwater\n\n0 1\nO %f %f %f\nH %f %f %f\nH %f %f %f\n\n", route, r[0], r[1],
+             r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+    const char *cur = text;
+    char err[256];
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+}
+
+static void scf_limit_stops(const g16_func *f) {
+    load_water_input("# b3lyp/def2svp scf=maxcycle=3", 0);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 2);
+    gdft_res res = {0};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+    ASSERT_EQ(res.iters, 3);
+    ASSERT_EQ(res.scf_unconv, 1);
+}
+
+typedef struct {
+    int calls;
+    double last;
+} cycles_t;
+
+static void count_scf_cycles(void *ctx, int cycle, double energy, double err) {
+    cycles_t *c = ctx;
+    (void)err;
+    ASSERT_EQ(cycle, c->calls + 1);
+    c->calls = cycle, c->last = energy;
+}
+
+static void guess_read_converges(const g16_func *f, const char *path) {
+    load_water_input("# b3lyp/def2svp", 0);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 2);
+    gdft_ckpt ck = {0}, back = {0};
+    cycles_t seen = {0};
+    job.ck = &ck, job.ck_path = path, job.on_scf = count_scf_cycles, job.scf_ctx = &seen;
+    double grad[9];
+    gdft_res cold = {.grad = grad};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &cold), 0);
+    ASSERT_NEAR(cold.energy, B3LYP_WATER, REF_TOL);
+    ASSERT_EQ(seen.calls, cold.iters);
+    ASSERT_NEAR(seen.last, cold.energy, 0.0);
+    ASSERT_EQ(cold.ck_fail, 0);
+    ASSERT_EQ(gdft_ckpt_load(&back, path), GDFT_CK_OK);
+    ASSERT_EQ(back.natm, 3);
+    ASSERT_TRUE(back.grad && !memcmp(back.grad, grad, sizeof(grad)));
+    job.ck = NULL, job.ck_path = NULL, job.on_scf = NULL, job.guess = &back;
+    gdft_res warm = {0};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &warm), 0);
+    ASSERT_NEAR(warm.energy, cold.energy, ENERGY_TOL);
+    ASSERT_TRUE(warm.iters < cold.iters);
+    ASSERT_EQ(warm.scf_unconv, 0);
+    gdft_ckpt_free(&ck), gdft_ckpt_free(&back);
+}
+
+/* an optimization stopped after one step and resumed from the file ends where the uninterrupted one does */
+static void restart_matches_optimization(const g16_func *f, const char *path) {
+    load_water_input("# opt b3lyp/def2svp", 1);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 2);
+    double full[9], part[9], rest[9];
+    gdft_res whole = {0};
+    ASSERT_EQ(gdft_opt_run(&job, full, NULL, NULL, &whole), 0);
+    ASSERT_TRUE(whole.converged);
+    ASSERT_TRUE(whole.steps > 2);
+
+    gdft_ckpt ck = {0}, back = {0};
+    job.ck = &ck, job.ck_path = path, job.opt_maxit = 2;
+    gdft_res first = {0};
+    ASSERT_EQ(gdft_opt_run(&job, part, NULL, NULL, &first), 0);
+    ASSERT_EQ(first.steps, 2);
+    ASSERT_TRUE(!first.converged);
+    ASSERT_EQ(gdft_ckpt_load(&back, path), GDFT_CK_OK);
+    ASSERT_EQ(back.opt.nstep, 2);
+    ASSERT_TRUE(back.opt.nq > 0 && back.opt.internals);
+
+    gdft_ckpt resumed = {0};
+    resumed.opt = back.opt;
+    memset(&back.opt, 0, sizeof(back.opt));
+    job.ck = &resumed, job.opt_maxit = 0, job.opt_restart = 1, job.guess = &back;
+    gdft_res second = {0};
+    ASSERT_EQ(gdft_opt_run(&job, rest, NULL, NULL, &second), 0);
+    ASSERT_TRUE(second.converged);
+    ASSERT_EQ(second.steps, whole.steps);
+    ASSERT_NEAR(second.energy, whole.energy, ENERGY_TOL);
+    for (int i = 0; i < 9; i++) ASSERT_NEAR(rest[i], full[i], 2e-3);
+    printf("restart: steps %d/%d, dE %.2e\n", second.steps, whole.steps, second.energy - whole.energy);
+
+    /* a restart without stored state is an error */
+    gdft_ckpt blank = {0};
+    job.ck = &blank;
+    gdft_res none = {0};
+    ASSERT_TRUE(gdft_opt_run(&job, rest, NULL, NULL, &none) != 0);
+    gdft_ckpt_free(&ck), gdft_ckpt_free(&back), gdft_ckpt_free(&resumed), gdft_ckpt_free(&blank);
+}
+
+/* water HF/def2SVP; the strengths agree with PySCF (tests/td_pyscf.py) */
+static void exc_states_carry_strengths(void) {
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    if (!hf) return;
+    load_water_input("# td hf/def2svp", 0);
+    gdft_job job;
+    g16_job_init(&job, &in, hf, 2);
+    static const double TDA_F[3] = {0.0228, 0.0, 0.1040}, RPA_F[3] = {0.0236, 0.0, 0.0979};
+    for (int rpa = 0; rpa < 2; rpa++) {
+        gdft_res res = {0};
+        ASSERT_EQ(gdft_job_run(&job, rpa ? GDFT_RPA : GDFT_TDA, NULL, &res), 0);
+        ASSERT_TRUE(res.has_osc);
+        for (int s = 0; s < 3; s++) {
+            ASSERT_NEAR(res.ex_osc[s], rpa ? RPA_F[s] : TDA_F[s], 5e-4);
+            double len2 = 0.0, norm = 0.0;
+            for (int k = 0; k < 3; k++) len2 += res.ex_dip[s][k] * res.ex_dip[s][k];
+            ASSERT_NEAR(res.ex_osc[s], 2.0 / 3.0 * res.ex_ha[s] * len2, 1e-6);
+            ASSERT_TRUE(res.ex_ncont[s] > 0);
+            for (int k = 0; k < res.ex_ncont[s]; k++) {
+                const gdft_excont *c = &res.ex_cont[s][k];
+                ASSERT_TRUE(c->occ < 5 && c->virt >= 5 && (rpa || !c->deexc) && fabsf(c->coeff) > GDFT_EXC_CUT);
+                norm += (c->deexc ? -1.0 : 1.0) * c->coeff * c->coeff;
+            }
+            ASSERT_TRUE(norm > 0.4 && norm < 0.501);
+        }
+    }
+    /* without dipole integrals the energies stay and the strengths are not claimed */
+    gdft_cint bare = *job.ci;
+    bare.r = 0;
+    job.ci = &bare;
+    gdft_res res = {0};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_TDA, NULL, &res), 0);
+    ASSERT_TRUE(!res.has_osc && res.n_ex > 0);
+    g16_func_close(hf);
+}
+
+/* spans of one thread either nest or follow each other */
+enum { MAX_EV = 1 << 17, MAX_DEPTH = 64 };
+
+typedef struct {
+    gdft_trc_ev *ev;
+    int64_t n;
+} list_t;
+
+static int keep_spans(void *ctx, const gdft_trc_ev *ev) {
+    list_t *l = ctx;
+    if (ev->kind == GDFT_TRC_SPAN && l->n < MAX_EV) l->ev[l->n++] = *ev;
+    return 0;
+}
+
+static int order_by_thread(const void *a, const void *b) {
+    const gdft_trc_ev *x = a, *y = b;
+    if (x->tid != y->tid) return x->tid - y->tid;
+    if (x->ts != y->ts) return x->ts < y->ts ? -1 : 1;
+    return x->dur > y->dur ? -1 : x->dur < y->dur;
+}
+
+static void trace_covers_modules(const g16_func *f, const char *path) {
+#ifndef GDFT_NO_TRACE
+    load_water_input("# b3lyp/def2svp", 0);
+    gdft_job job;
+    g16_job_init(&job, &in, f, 4);
+    gdft_ckpt ck = {0};
+    job.ck = &ck, job.ck_path = path;
+    ASSERT_EQ(gdft_trc_start(0, 0), 0);
+    double grad[9], xyz[9];
+    gdft_res res = {.grad = grad};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_TDA, NULL, &res), 0);
+    ASSERT_EQ(gdft_opt_run(&job, xyz, NULL, NULL, &res), 0);
+    gdft_trc_stop();
+    ASSERT_EQ(gdft_trc_dropped(), 0);
+    list_t l = {malloc(MAX_EV * sizeof(gdft_trc_ev)), 0};
+    gdft_trc_events(keep_spans, &l);
+    qsort(l.ev, (size_t)l.n, sizeof(*l.ev), order_by_thread);
+    int bad = 0, depth = 0;
+    double ends[MAX_DEPTH];
+    for (int64_t i = 0; i < l.n; i++) {
+        const gdft_trc_ev *e = &l.ev[i];
+        if (i && e->tid != l.ev[i - 1].tid) depth = 0;
+        while (depth && e->ts >= ends[depth - 1]) depth--;
+        if (depth && e->ts + e->dur > ends[depth - 1] + 1e-9) bad++;
+        if (depth < MAX_DEPTH) ends[depth++] = e->ts + e->dur;
+    }
+    ASSERT_EQ(bad, 0);
+    static const char *const WANT[] = {"drv", "stage", "ints", "xc", "scf", "linalg", "excited", "omp", "ckpt"};
+    for (size_t w = 0; w < sizeof(WANT) / sizeof(WANT[0]); w++) {
+        int64_t k = 0;
+        while (k < l.n && strcmp(l.ev[k].cat, WANT[w])) k++;
+        if (k == l.n) fprintf(stderr, "no span of category %s\n", WANT[w]);
+        ASSERT_TRUE(k < l.n);
+    }
+    printf("trace: %lld spans\n", (long long)l.n);
+    free(l.ev);
+    gdft_trc_free();
+    gdft_ckpt_free(&ck);
+#else
+    (void)f, (void)path;
+#endif
+}
+
+/* whole input steps through the front end, reading what earlier ones wrote */
+static int run_input_text(const char *text, const char *scratch, char *log, size_t cap) {
+    FILE *out = tmpfile();
+    if (!out) return -1;
+    const char *cur = text;
+    char err[512];
+    int status = 0, got;
+    while (!status && (got = gjf_next(&cur, &in, err, sizeof(err))) != 0)
+        status = got < 0 ? -1 : g16_run(out, &in, scratch, 2);
+    rewind(out);
+    const size_t n = fread(log, 1, cap - 1, out);
+    log[n] = '\0';
+    fclose(out);
+    return status;
+}
+
+static double last_scf_energy(const char *log) {
+    const char *at = NULL, *p = log;
+    while ((p = strstr(p, "SCF Done:"))) at = p, p++;
+    return at ? strtod(strchr(at, '=') + 1, NULL) : 0.0;
+}
+
+static void front_end_restarts(const char *dir) {
+    static char log[1 << 16];
+    char text[2048], scratch[512], chk[512], other[512];
+    snprintf(scratch, sizeof(scratch), "%s/scratch.chk", dir);
+    snprintf(chk, sizeof(chk), "%s/a.chk", dir);
+    snprintf(other, sizeof(other), "%s/b.chk", dir);
+    static const char *MOL = "water\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n";
+    snprintf(text, sizeof(text), "%%chk=%s/a\n#p hf/def2svp\n\n%s", dir, MOL);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_NEAR(last_scf_energy(log), HF_WATER, ENERGY_TOL);
+    ASSERT_TRUE(strstr(log, "Cycle   1") && strstr(log, "DIIS: error=") && strstr(log, "Input orientation"));
+    ASSERT_EQ(access(chk, F_OK), 0);
+
+    snprintf(text, sizeof(text), "%%oldchk=%s\n%%chk=%s\n#t hf/def2svp geom=allcheck guess=read force\n\n", chk, other);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_NEAR(last_scf_energy(log), HF_WATER, ENERGY_TOL);
+    ASSERT_TRUE(!strstr(log, "Input orientation") && !strstr(log, "Cycle") && strstr(log, "Forces"));
+    ASSERT_EQ(access(other, F_OK), 0);
+
+    snprintf(text, sizeof(text), "%%chk=%s\n# b3lyp/def2svp geom=check\n\nnew title\n\n0 1\n\n", chk);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_NEAR(last_scf_energy(log), B3LYP_WATER, REF_TOL);
+    ASSERT_TRUE(strstr(log, "new title") != NULL);
+
+    /* unnamed checkpoint shared by the steps of one run */
+    snprintf(text, sizeof(text), "# opt=maxcycle=1 hf/sto-3g\n\n%s", MOL);
+    ASSERT_TRUE(run_input_text(text, scratch, log, sizeof(log)) != 0);
+    ASSERT_TRUE(strstr(log, "Number of steps exceeded,  NStep=   1") != NULL);
+    ASSERT_EQ(access(scratch, F_OK), 0);
+    ASSERT_EQ(run_input_text("# opt=restart hf/sto-3g\n\n", scratch, log, sizeof(log)), 0);
+    ASSERT_TRUE(strstr(log, "Stationary point found"));
+    ASSERT_TRUE(run_input_text("# opt=restart b3lyp/sto-3g\n\n", scratch, log, sizeof(log)) != 0);
+    ASSERT_TRUE(run_input_text("# sp hf/def2svp guess=read geom=allcheck\n\n", scratch, log, sizeof(log)) != 0);
+    ASSERT_TRUE(strstr(log, "same atoms and basis") != NULL);
+    remove(scratch);
+    ASSERT_TRUE(run_input_text("# hf geom=allcheck\n\n", scratch, log, sizeof(log)) != 0);
+    ASSERT_TRUE(strstr(log, "cannot read checkpoint") != NULL);
+    remove(chk), remove(other), remove(scratch);
+}
+
+int main(void) {
+    char dir[] = "/tmp/gdft_drv_XXXXXX", path[64];
+    if (!mkdtemp(dir)) return EXIT_FAILURE;
+    snprintf(path, sizeof(path), "%s/t.chk", dir);
+    g16_func *f = g16_func_open(GJF_B3LYP);
+    if (!f) return EXIT_FAILURE;
+    scf_limit_stops(f);
+    exc_states_carry_strengths();
+    guess_read_converges(f, path);
+    restart_matches_optimization(f, path);
+    trace_covers_modules(f, path);
+    front_end_restarts(dir);
+    g16_func_close(f);
+    remove(path);
+    rmdir(dir);
+    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+}

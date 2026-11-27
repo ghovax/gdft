@@ -1,0 +1,136 @@
+"""Check g16 logs with runflow, an external parser of Gaussian output, which is not a dependency of this repository.
+
+Run as: RUNFLOW_SRC=/path/to/runflow/src uv run --no-project --with numpy --with pint python tests/g16_log.py build/g16
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # the parser's tree stays untouched
+
+MOL = "water\n\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n"
+BENT = "water\n\n0 1\nO 0.0 0.0 0.20\nH 0.0 0.95 -0.50\nH 0.10 -0.70 -0.60\n\n"
+HF_ENERGY = -75.960928765
+
+
+def run_g16_step(binary, folder, name, text):
+    (folder / f"{name}.gjf").write_text(text)
+    done = subprocess.run(
+        [binary, f"{name}.gjf"], check=False, cwd=folder, capture_output=True, text=True
+    )
+    return done.returncode, folder / f"{name}.log"
+
+
+def main():
+    source = os.environ.get("RUNFLOW_SRC")
+    if not source or len(sys.argv) != 2:
+        sys.exit(
+            "usage: RUNFLOW_SRC=<runflow/src> python tests/g16_log.py <g16 binary>"
+        )
+    sys.path.insert(0, source)
+    binary = str(Path(sys.argv[1]).resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        os.environ["RUNFLOW_CACHE"] = str(folder / "cache")
+        os.environ["GAUSS_SCRDIR"] = tmp
+        from runflow.results import read_gaussian
+
+        def parsed(name, text, ok=True, complete=None):
+            code, log = run_g16_step(binary, folder, name, text)
+            assert (code == 0) == ok, (name, code, log.read_text())
+            result = read_gaussian(log)
+            state = result["status"]["state"]
+            print(
+                name,
+                state,
+                [round(e["energy"], 9) for e in result["jobs"][0]["evaluations"]][-2:],
+            )
+            assert state == (
+                "complete" if (ok if complete is None else complete) else "failed"
+            ), (name, state)
+            return result["jobs"][0], log.read_text()
+
+        job, _ = parsed("sp", f"# hf/def2svp\n\n{MOL}")
+        assert abs(job["evaluations"][-1]["energy"] - HF_ENERGY) < 1e-6
+        assert job["geometries"][0]["atomic_numbers"] == [8, 1, 1]
+        assert abs(job["geometries"][0]["vectors"][1][1] - 0.7572) < 1e-6
+        assert len(job["scf_history"]) == 1
+
+        job, _ = parsed("force", f"#p hf/def2svp force\n\n{MOL}")
+        forces = job["forces"][-1]["vectors"]
+        assert len(forces) == 3 and all(
+            abs(sum(f[k] for f in forces)) < 1e-4 for k in range(3)
+        )
+        assert job["evaluations"][-1]["forces"] == 0
+
+        job, _ = parsed("opt", f"# opt hf/sto-3g\n\n{BENT}")
+        steps = job["optimization_history"]
+        assert (
+            len(steps) > 2
+            and steps[-1]["completed"]
+            and len(job["forces"]) == len(steps)
+        )
+        assert len(steps[-1]["checks"]) == 4 and all(
+            c["passed"] for c in steps[-1]["checks"]
+        )
+        assert len(job["geometries"]) == len(steps) + 1
+
+        job, _ = parsed("stopped", f"# opt=maxcycle=1 hf/sto-3g\n\n{BENT}", ok=False)
+        assert job["optimization_history"][-1]["stopped"]
+
+        # As Gaussian: the energy of an unconverged SCF ends normally, anything derived from it is an error. The parser
+        # counts both as failed, as it does for Gaussian's own logs.
+        for name, route, ok in (
+            ("loose", "hf/sto-3g", True),
+            ("garbage", "hf/sto-3g force", False),
+        ):
+            _, log = parsed(
+                name, f"# {route} scf=maxcycle=2\n\n{MOL}", ok=ok, complete=False
+            )
+            assert ">>>>>>>>>> Convergence criterion not met." in log
+            assert ("SCF has not converged." in log) == (not ok)
+        parsed("syntax", f"# hf/sto-3g foo\n\n{MOL}", ok=False)
+
+        for name, route, total, strengths in (
+            ("cis", "cis/def2svp", "CIS/TDA", (0.0228, 0.0, 0.1040)),
+            ("td", "td hf/def2svp", "TD-HF/TD-DFT", (0.0236, 0.0, 0.0979)),
+        ):
+            job, log = parsed(name, f"# {route}\n\n{MOL}")
+            states = job["excitations"]
+            assert [s["state"] for s in states] == [1, 2, 3], states
+            for state, expected in zip(states, strengths, strict=True):
+                assert (
+                    abs(state["oscillator"] - expected) < 2e-4
+                    and state["spin_squared"] == 0.0
+                ), state
+                assert (
+                    state["configurations"]
+                    and state["configurations"][0]["occupied"] <= 5
+                )
+                assert abs(state["length"]["oscillator"] - state["oscillator"]) < 1e-4
+                assert state["velocity"]["oscillator"] >= 0.0
+                # Gaussian's sign convention: length and velocity moments of one state oppose each other
+                assert all(
+                    state["length"][k] * state["velocity"][k] <= 1e-6 for k in "xyz"
+                ), state
+            energy = float(
+                re.search(rf"Total Energy, E\({total}\) = +(-[\d.]+)", log)[1]
+            )
+            assert (
+                abs(
+                    energy
+                    - job["evaluations"][-1]["energy"]
+                    - states[0]["energy"] / 27.211386245988
+                )
+                < 1e-5
+            )
+            print(name, "states", [(s["energy"], s["oscillator"]) for s in states])
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

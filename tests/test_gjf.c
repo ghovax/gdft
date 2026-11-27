@@ -1,0 +1,130 @@
+#include "gjf.h"
+#include "test.h"
+#include <string.h>
+
+#define ANG 1.8897261246257702
+
+static gjf_job job;
+static char err[256];
+
+static int parse_text(const char *text) {
+    const char *cur = text;
+    return gjf_next(&cur, &job, err, sizeof(err));
+}
+
+static double atom_dist(int a, int b) {
+    double r2 = 0.0;
+    for (int k = 0; k < 3; k++) r2 += pow(job.xyz[3 * a + k] - job.xyz[3 * b + k], 2);
+    return sqrt(r2) / ANG;
+}
+
+static void cartesian_input_parses(void) {
+    ASSERT_EQ(parse_text("%nprocshared=4\r\n%mem=1GB\r\n#p RB3LYP/def2SVP Force ! note\r\n\r\nt\r\n\r\n0,1\r\n"
+                         "O,0.,0.,0.1173\r\n1 0 0.7572 -0.4692\r\nH 0 -0.7572 -0.4692\r\n\r\n"),
+              1);
+    ASSERT_EQ(job.nproc, 4);
+    ASSERT_EQ(job.func, GJF_B3LYP);
+    ASSERT_EQ(job.work, GJF_FORCE);
+    ASSERT_EQ(job.natm, 3);
+    ASSERT_EQ(job.z[1], 1);
+    ASSERT_NEAR(job.xyz[2], 0.1173 * ANG, 1e-10);
+    ASSERT_TRUE(!strcmp(job.basis, "def2svp"));
+}
+
+static void route_options_parse(void) {
+    ASSERT_EQ(parse_text("# hf 6-31g(d,p) 5d\n td = (nstates=4,\n singlets)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.work, GJF_TD);
+    ASSERT_EQ(job.nstates, 4);
+    ASSERT_TRUE(!strcmp(job.basis, "631gss"));
+    ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_HF);
+    ASSERT_TRUE(!strcmp(job.basis, "sto3g"));
+}
+
+static void zmatrix_geom_matches(void) {
+    /* hydrogen peroxide with variables, then a dummy atom with literals */
+    ASSERT_EQ(parse_text("# opt\n\nt\n\n0 1\nO1\nO2 O1 roo\nH1 O1 roh O2 aoo\nH2 O2 roh O1 aoo H1 d\n"
+                         "Variables:\nroo=1.45\nroh 0.97\naoo=100.\n\nConstants:\nd=115.\n\n"),
+              1);
+    ASSERT_EQ(job.natm, 4);
+    ASSERT_NEAR(atom_dist(0, 1), 1.45, 1e-9);
+    ASSERT_NEAR(atom_dist(2, 0), 0.97, 1e-9);
+    ASSERT_NEAR(atom_dist(3, 1), 0.97, 1e-9);
+    const double c = cos(100.0 * 0.017453292519943295), s = sin(100.0 * 0.017453292519943295);
+    const double dz = 1.45 - 2 * 0.97 * c, perp = 0.97 * s;
+    const double hh = dz * dz + 2 * perp * perp * (1.0 - cos(115.0 * 0.017453292519943295));
+    ASSERT_NEAR(atom_dist(2, 3), sqrt(hh), 1e-9);
+    ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nX\nH 1 0.5\nH 1 0.5 2 180.\n"), 1);
+    ASSERT_EQ(job.natm, 2);
+    ASSERT_NEAR(atom_dist(0, 1), 1.0, 1e-9);
+}
+
+static void link_steps_separate(void) {
+    const char *cur = "# sp\n\na\n\n0 1\nH 0 0 0\nH 0 0 .7\n\n--Link1--\n# force\n\nb\n\n0 1\nH 0 0 0\nH 0 0 .8\n\n";
+    ASSERT_EQ(gjf_next(&cur, &job, err, sizeof(err)), 1);
+    ASSERT_EQ(job.work, GJF_SP);
+    ASSERT_EQ(gjf_next(&cur, &job, err, sizeof(err)), 1);
+    ASSERT_EQ(job.work, GJF_FORCE);
+    ASSERT_EQ(gjf_next(&cur, &job, err, sizeof(err)), 0);
+}
+
+static void editor_styles_parse(void) {
+    ASSERT_EQ(parse_text("\xEF\xBB\xBF%CPU=0-3\n%NoSave\n#P Opt=(CalcFC,MaxCycle=200) B3LYP/def2SVP SCF=(XQC,Tight)\n"
+                         "# Int=UltraFine Pop=Full\n\nt\n\n0 1\n h(Iso=2,Fragment=1) 0 0 0\n H(Iso=2) 0 0 .74\n"),
+              1);
+    ASSERT_EQ(job.nproc, 4);
+    ASSERT_EQ(job.work, GJF_OPT);
+    ASSERT_EQ(job.tight, 1);
+    ASSERT_EQ(job.natm, 2);
+    ASSERT_EQ(job.opt_maxit, 200);
+    ASSERT_EQ(job.level, GJF_VERBOSE);
+}
+
+static void restart_keywords_parse(void) {
+    ASSERT_EQ(parse_text("%chk=dir.v2/run\n%oldchk=prev.chk\n#T opt=(restart,maxcycle=7) hf/sto-3g scf=(maxcycle=99)\n\n"),
+              1);
+    ASSERT_TRUE(!strcmp(job.chk, "dir.v2/run.chk") && !strcmp(job.oldchk, "prev.chk"));
+    ASSERT_EQ(job.opt_restart, 1);
+    ASSERT_EQ(job.geom, GJF_GEOM_ALL);
+    ASSERT_EQ(job.opt_maxit, 7);
+    ASSERT_EQ(job.scf_maxit, 99);
+    ASSERT_EQ(job.level, GJF_TERSE);
+    ASSERT_EQ(job.natm, 0);
+    ASSERT_EQ(parse_text("# hf geom=(checkpoint,connectivity) guess=read\n\nt\n\n1 1\n\n"), 1);
+    ASSERT_EQ(job.geom, GJF_GEOM_CHECK);
+    ASSERT_EQ(job.guess_read, 1);
+    ASSERT_EQ(job.charge, 1);
+    ASSERT_EQ(job.level, GJF_NORMAL);
+    ASSERT_EQ(parse_text("# hf guess(read)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n"), 1);
+    ASSERT_EQ(job.guess_read, 1);
+    ASSERT_EQ(job.natm, 2);
+}
+
+static void unsupported_input_fails(void) {
+    static const char *const BAD[] = {
+        "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# uhf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",             "#\n\nt\n\n0 2\nH 0 0 0\n",
+        "#\n\nt\n\n0 1\nHe 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
+        "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(triplets)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf/6-31g**\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# b3lyp td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+    };
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
+        ASSERT_EQ(parse_text(BAD[i]), -1);
+        ASSERT_TRUE(err[0]);
+    }
+}
+
+int main(void) {
+    cartesian_input_parses();
+    route_options_parse();
+    zmatrix_geom_matches();
+    link_steps_separate();
+    editor_styles_parse();
+    restart_keywords_parse();
+    unsupported_input_fails();
+    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+}

@@ -1,0 +1,106 @@
+/* Elements, Cartesian geometry and molecule checks. */
+#include "parse.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+#define MIN_DIST 0.2 /* bohr; closer nuclei are an input mistake */
+
+static const char *const SYMBOLS[] = {
+    "X",  "H",  "He", "Li", "Be", "B",  "C",  "N",  "O",  "F",  "Ne", "Na", "Mg", "Al", "Si", "P",  "S",  "Cl", "Ar",
+    "K",  "Ca", "Sc", "Ti", "V",  "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb",
+    "Sr", "Y",  "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I",  "Xe",
+};
+enum { NSYMBOL = sizeof(SYMBOLS) / sizeof(SYMBOLS[0]) };
+
+/* Removes "(Iso=13,Fragment=1,...)" from an atom label: bookkeeping that no available job type reads. */
+static int atom_params(gjf_rd *rd, gjf_job *job, char *head) {
+    static const char *const INERT[] = {"iso", "fragment", "pdbname", "pdbatom", "resname", "resnum", NULL};
+    char *open = strchr(head, '('), *close = open ? strrchr(open, ')') : NULL;
+    if (!open) return 0;
+    if (!close) return gjf_fail(rd, "malformed atom parameters: %s", head);
+    char in[TOK_CAP], opt[MAXTOK][TOK_CAP], key[TOK_CAP];
+    snprintf(in, sizeof(in), "%.*s", (int)(close - open - 1), open + 1);
+    const int n = gjf_split(in, ", ", opt);
+    if (n < 0) return gjf_fail(rd, "malformed atom parameters: %s", head);
+    for (int i = 0; i < n; i++)
+        if (!gjf_listed(gjf_key(opt[i], key, sizeof(key)), INERT))
+            return gjf_fail(rd, "unsupported atom parameter: %s", opt[i]);
+    memmove(open, close + 1, strlen(close + 1) + 1);
+    return 0;
+}
+
+/* Element of a label such as "C", "6", "C12" or "C-CT--0.1". */
+int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
+    char head[TOK_CAP];
+    snprintf(head, sizeof(head), "%s", tok);
+    if (atom_params(rd, job, head)) return -1;
+    char *dash = strchr(head, '-');
+    if (dash) {
+        if (strncasecmp(dash, "-Bq", 3) == 0) return gjf_fail(rd, "ghost atoms are not supported: %s", tok);
+        *dash = '\0'; /* molecular mechanics type and charge have no effect on these methods */
+    }
+    int z;
+    if (!gjf_int(head, &z)) {
+        size_t len = 0;
+        while (isalpha((unsigned char)head[len])) len++;
+        for (size_t i = len; head[i]; i++)
+            if (!isdigit((unsigned char)head[i])) return gjf_fail(rd, "unknown atom label: %s", tok);
+        head[len] = '\0';
+        for (z = 0; z < NSYMBOL && strcasecmp(head, SYMBOLS[z]); z++) {
+        }
+        if (z == NSYMBOL) return gjf_fail(rd, "unknown element: %s", tok);
+    }
+    if (z != 0 && z != 1 && z != 6 && z != 7 && z != 8)
+        return gjf_fail(rd, "no basis set for %s: only H, C, N and O are available", tok);
+    return z;
+}
+
+int gjf_addat(gjf_rd *rd, gjf_job *job, int z, const double *r_ang) {
+    if (z == 0) return 0;
+    if (job->natm == GJF_MAXATM) return gjf_fail(rd, "more than %d atoms", GJF_MAXATM);
+    for (int k = 0; k < 3; k++) job->xyz[3 * job->natm + k] = r_ang[k] * BOHR_ANG;
+    job->z[job->natm++] = z;
+    return 0;
+}
+
+int gjf_cart(gjf_rd *rd, gjf_job *job, char *line) {
+    char tok[MAXTOK][TOK_CAP];
+    do {
+        const int ntok = gjf_split(line, " \t,", tok);
+        if (ntok != 4 && ntok != 5) return gjf_fail(rd, "expected an element and three coordinates: %s", gjf_trim(line));
+        const int z = gjf_elem(rd, job, tok[0]);
+        if (z < 0) return -1;
+        if (ntok == 5) {
+            int frozen;
+            if (!gjf_int(tok[1], &frozen) || (frozen != 0 && frozen != -1))
+                return gjf_fail(rd, "unsupported coordinate fields: %s", gjf_trim(line));
+            if (frozen && job->work == GJF_OPT) return gjf_fail(rd, "frozen atoms are not supported in Opt");
+        }
+        double r[3];
+        for (int k = 0; k < 3; k++)
+            if (!gjf_num(tok[ntok - 3 + k], &r[k])) return gjf_fail(rd, "bad coordinate: %s", tok[ntok - 3 + k]);
+        if (gjf_addat(rd, job, z, r)) return -1;
+    } while (gjf_line(rd, line) && !gjf_blank(line));
+    return 0;
+}
+
+int gjf_check(const gjf_job *job, char *err, size_t cap) {
+    gjf_rd at = {"", err, cap}, *rd = &at;
+    if (job->natm <= 0 || job->natm > GJF_MAXATM) return gjf_fail(rd, "no atoms in the molecule specification");
+    int nelec = -job->charge;
+    for (int a = 0; a < job->natm; a++) nelec += job->z[a];
+    if (job->mult != 1) return gjf_fail(rd, "only closed-shell singlets are supported, not multiplicity %d", job->mult);
+    if (nelec < 2 || nelec % 2) return gjf_fail(rd, "%d electrons cannot form a closed-shell singlet", nelec);
+    for (int a = 0; a < job->natm; a++)
+        for (int b = 0; b < a; b++) {
+            double r2 = 0.0;
+            for (int k = 0; k < 3; k++) {
+                const double d = job->xyz[3 * a + k] - job->xyz[3 * b + k];
+                r2 += d * d;
+            }
+            if (r2 < MIN_DIST * MIN_DIST) return gjf_fail(rd, "small interatomic distance: atoms %d and %d", b + 1, a + 1);
+        }
+    return 0;
+}

@@ -1,0 +1,101 @@
+/* libcint, libxc, BLAS and basis tables of a molecular job. */
+#include "g16.h"
+#include "test_blas.h"
+#include "basis_data.h"
+#include "aux_data.h"
+#include "cint.h"
+#include "cint_funcs.h"
+#include "xc.h"
+#include "xc_funcs.h"
+#include <stdlib.h>
+
+extern CINTIntegralFunction int2e_ip1_sph, int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph;
+extern void int2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
+extern void int3c2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
+extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
+
+_Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EXP == 5 && PTR_COEFF == 6,
+               "libcint layout differs from src/drv/priv.h");
+
+static const double SCF_TIGHT_ERR = 5e-5;
+
+typedef void cint_opt_fn(CINTOpt **, int *, int, int *, int, double *);
+
+struct g16_func {
+    int nxc;
+    xc_func_type xc[2];
+    int64_t kinds[2];
+    float wts[2];
+    void *handles[2], *fns[2];
+    gdft_func func;
+};
+
+/* the same functional definitions the molecular benchmark validates */
+g16_func *g16_func_open(gjf_func id) {
+    g16_func *f = calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    if (id == GJF_HF) return f->func.hyb_x = 1.0, f;
+    int cnt = 1;
+    f->func.is_dft = 1;
+    f->func.level = id == GJF_SVWN5 ? 0 : 1;
+    if (id == GJF_SVWN5) {
+        if (xc_func_init(&f->xc[0], XC_LDA_X, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
+        f->nxc = 1;
+        if (xc_func_init(&f->xc[1], XC_LDA_C_VWN, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
+        f->nxc = cnt = 2;
+        f->kinds[0] = f->kinds[1] = 1; /* LDA through libxc */
+        f->wts[0] = f->wts[1] = 1.0f;
+        f->fns[0] = f->fns[1] = (void *)xc_lda_exc_vxc;
+    } else if (id == GJF_B3LYP) {
+        if (xc_func_init(&f->xc[0], XC_HYB_GGA_XC_B3LYP, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
+        f->nxc = 1;
+        f->func.hyb_x = xc_hyb_exx_coef(&f->xc[0]);
+        f->kinds[0] = 9;
+        f->wts[0] = 1.0f;
+        f->fns[0] = (void *)xc_gga_exc_vxc;
+    } else { /* built-in PBE exchange and correlation */
+        cnt = 2;
+        f->func.hyb_x = id == GJF_PBE0 ? 0.25 : 0.0;
+        f->kinds[0] = 6, f->kinds[1] = 7;
+        f->wts[0] = id == GJF_PBE0 ? 0.75f : 1.0f;
+        f->wts[1] = 1.0f;
+    }
+    for (int i = 0; i < f->nxc; i++) f->handles[i] = &f->xc[i];
+    f->func.xc = (gdft_xcfun){cnt, f->kinds, f->wts, f->handles, f->fns};
+    return f;
+}
+
+void g16_func_close(g16_func *f) {
+    if (!f) return;
+    for (int i = 0; i < f->nxc; i++) xc_func_end(&f->xc[i]);
+    free(f);
+}
+
+const char *g16_method(gjf_func id) {
+    static const char *const NAMES[] = {"RHF", "RSVWN5", "RPBEPBE", "RB3LYP", "RPBE1PBE"};
+    return NAMES[id];
+}
+
+void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthreads) {
+    static gdft_blas bl;
+    static gdft_cint ci;
+    bl = test_blas();
+    ci = (gdft_cint){
+        .ovlp = (int64_t)int1e_ovlp_sph, .kin = (int64_t)int1e_kin_sph, .nuc = (int64_t)int1e_nuc_sph,
+        .ipovlp = (int64_t)int1e_ipovlp_sph, .ipkin = (int64_t)int1e_ipkin_sph, .ipnuc = (int64_t)int1e_ipnuc_sph,
+        .iprinv = (int64_t)int1e_iprinv_sph, .eri = (int64_t)int2e_sph, .iperi = (int64_t)int2e_ip1_sph,
+        .eri2c = (int64_t)int2c2e_sph, .eri3c = (int64_t)int3c2e_sph, .iperi2c = (int64_t)int2c2e_ip1_sph,
+        .iperi3c = (int64_t)int3c2e_ip1_sph, .r = (int64_t)int1e_r_sph,
+        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,
+        .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
+        .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,
+        .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
+        .opt_del = (void (*)(void **))CINTdel_optimizer,
+    };
+    *job = (gdft_job){
+        .bl = &bl, .ci = &ci, .func = &f->func, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
+        .basis = in->basis, .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
+        .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .scf_err = in->tight ? SCF_TIGHT_ERR : 0.0,
+        .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
+    };
+}

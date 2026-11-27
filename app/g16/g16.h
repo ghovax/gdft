@@ -1,0 +1,54 @@
+/* Shared declarations of the g16 front end. */
+#pragma once
+#include "gdft.h"
+#include "gjf.h"
+#include <stdio.h>
+
+enum { G16_PATH = 4096 };
+
+/* libxc handles and the functional table built on them */
+typedef struct g16_func g16_func;
+
+/* setup.c: the molecular job of one input step with the library's basis, fitting and integral tables */
+g16_func *g16_func_open(gjf_func id);
+void g16_func_close(g16_func *f);
+/* tables of job point into static storage and f; in must outlive the job */
+void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthreads);
+/* Gaussian name of a restricted method, such as RB3LYP */
+const char *g16_method(gjf_func id);
+
+/* report.c */
+enum { G16_MAXCYC = 512 };
+
+typedef struct {
+    FILE *out;
+    const gjf_job *in;
+    int nstep;  /* optimization steps printed */
+    int ncycle; /* SCF cycles held back until the section that precedes them is printed */
+    double energy[G16_MAXCYC], err[G16_MAXCYC];
+} g16_trace;
+
+void g16_print_header(FILE *out, const gjf_job *in);
+/* geometry, basis and electron count */
+void g16_print_system(FILE *out, const gjf_job *in);
+void g16_print_geom(FILE *out, const gjf_job *in, const double *xyz);
+void g16_print_forces(FILE *out, const gjf_job *in, const double *grad);
+/* held cycles, then "SCF Done" */
+void g16_print_scf(g16_trace *t, double energy, int iters, int unconv);
+void g16_print_states(FILE *out, const gjf_job *in, const gdft_res *res);
+/* the block that ends a job needing more than the energy of an unconverged SCF */
+void g16_print_scf_error(FILE *out);
+void g16_print_times(FILE *out, double cpu, double wall);
+/* the termination line; exe names the program in an error */
+void g16_print_end(FILE *out, int failed, const char *exe);
+void g16_on_cycle(void *ctx, int cycle, double energy, double err);
+void g16_on_step(void *ctx, const gdft_opt_step *step);
+
+/* restart.c: reads what the step takes from its checkpoint `path` or %oldchk into in and src; 0 or -1 with a
+ * message in err */
+int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t cap);
+/* the unnamed checkpoint of this run, in GAUSS_SCRDIR or the working directory */
+void g16_scratch_path(char *out, size_t cap);
+
+/* run.c: one step; scratch names the checkpoint used when the step has no %chk */
+int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads);

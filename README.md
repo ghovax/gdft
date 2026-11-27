@@ -12,6 +12,9 @@
 - [benchmarks/](benchmarks/): Parallel C microbenchmarks (`bench.c`), full-molecule Gaussian 16 comparison driver (`mol_bench.c`), and geometries (`molecules/*.xyz`)
 - [docs/architecture.md](docs/architecture.md): Design, numerics, memory model, performance, and validation
 - [docs/api.md](docs/api.md): Public C ABI, naming conventions, and `gdft_blas` table contract
+- [app/g16/](app/g16/): `g16`, a Gaussian input front end built as `build/g16`
+- [app/formchk/](app/formchk/): `formchk`, converting a checkpoint to the Gaussian formatted form
+- [docs/g16.md](docs/g16.md): Supported Gaussian input features and differences from Gaussian
 
 ## Build, Test, and Benchmark
 
