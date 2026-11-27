@@ -33,7 +33,16 @@ static void pack_a_f32(int ta, int64_t mc, int64_t kc, const float *a, int64_t l
     for (int64_t i = 0; i < mc; i += 6) {
         const int64_t mr = mc - i < 6 ? mc - i : 6;
         float *p_dst = dst + i * kc;
-        if (!ta) {
+        if (mr == 6 && ta) {
+            for (int64_t p = 0; p < kc; p++) memcpy(p_dst + p * 6, a + p * lda + i, 6 * sizeof(float));
+        } else if (mr == 6) {
+            const float *restrict r0 = a + i * lda, *restrict r1 = r0 + lda, *restrict r2 = r1 + lda;
+            const float *restrict r3 = r2 + lda, *restrict r4 = r3 + lda, *restrict r5 = r4 + lda;
+            for (int64_t p = 0; p < kc; p++) {
+                float *restrict to = p_dst + p * 6;
+                to[0] = r0[p], to[1] = r1[p], to[2] = r2[p], to[3] = r3[p], to[4] = r4[p], to[5] = r5[p];
+            }
+        } else if (!ta) {
             for (int64_t p = 0; p < kc; p++) {
                 int64_t r = 0;
                 for (; r < mr; r++) p_dst[p * 6 + r] = a[(i + r) * lda + p];
@@ -54,7 +63,9 @@ static void pack_b_f32(int tb, int64_t kc, int64_t nc, const float *b, int64_t l
     for (int64_t j = 0; j < nc; j += 16) {
         const int64_t nr = nc - j < 16 ? nc - j : 16;
         float *p_dst = dst + j * kc;
-        if (!tb) {
+        if (nr == 16 && !tb) {
+            for (int64_t p = 0; p < kc; p++) memcpy(p_dst + p * 16, b + p * ldb + j, 16 * sizeof(float));
+        } else if (!tb) {
             for (int64_t p = 0; p < kc; p++) {
                 const float *bp = b + p * ldb + j;
                 int64_t c = 0;
