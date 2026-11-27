@@ -299,7 +299,8 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, flo
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res) {
     GDFT_SPAN_FN("drv");
     const int natm = job->natm, dof = 3 * natm;
-    if (natm <= 0) return -1;
+    /* excited-state optimization is not available */
+    if (natm <= 0 || job->root > 0) return -1;
     double *g_user = res->grad;
     memset(res, 0, sizeof(*res));
     res->grad = g_user;

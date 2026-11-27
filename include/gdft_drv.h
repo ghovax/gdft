@@ -140,6 +140,9 @@ typedef struct {
     const char *ck_path;    /* when set, ck is saved here after every SCF, gradient and optimization step */
     int nstates;            /* excited states per multiplicity; 0 means GDFT_NSTATES */
     gdft_mult mult;         /* spin of the excited states */
+    int root;               /* excited state (from 1, in energy order) whose gradient GDFT_FORCE takes; 0 takes the
+                             * ground state; gdft_opt_run does not support it */
+    int root_tda;           /* the root is a Tamm-Dancoff state */
     gdft_scf_hook on_scf;   /* called once per SCF iteration */
     void *scf_ctx;
 } gdft_job;
@@ -198,6 +201,7 @@ typedef struct {
 typedef struct {
     double energy;
     double grad_max;
+    double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
     gdft_state *states; /* optional caller buffer of state_cap excited states, ordered by energy */
     int state_cap;

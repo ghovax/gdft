@@ -211,11 +211,25 @@ static void state_moments(const td_op *op, int paired, const td_roots *r, gdft_s
     free(dip), free(nabla), free(mom);
 }
 
+/* gradient of the root's excitation energy, added to the ground-state gradient already in res->grad */
+static int root_gradient(td_op *op, int paired, const td_roots *r, int64_t at, int triplet, gdft_res *res) {
+    const int64_t dim = op->o * op->v;
+    float *x = malloc((size_t)(2 * dim) * sizeof(float));
+    if (!x) return -1;
+    float *y = x + dim;
+    const float *plus = r->plus + at * dim, *minus = paired ? r->minus + at * dim : plus;
+    for (int64_t k = 0; k < dim; k++) x[k] = 0.5f * (plus[k] + minus[k]), y[k] = 0.5f * (plus[k] - minus[k]);
+    const int status = td_gradient(op, x, y, triplet, paired, res->grad);
+    free(x);
+    return status;
+}
+
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
                 gdft_res *res) {
     GDFT_SPAN_FN("drv");
     const int64_t o = m->nocc, v = w->nmo - m->nocc, dim = o * v;
-    const int64_t want = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
+    int64_t want = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
+    if (job->root > want) want = job->root;
     td_op op;
     td_roots roots[2] = {{0}, {0}};
     int status = dim > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP) : -1;
@@ -247,6 +261,21 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
             state_moments(&op, paired, &roots[0], slot);
         }
         free(slot);
+    }
+    if (!status && job->root > 0) {
+        /* the root counts through both multiplicities in energy order */
+        int64_t at[2] = {0, 0}, total = roots[0].cnt + roots[1].cnt;
+        int mult = 0;
+        status = job->root > total;
+        for (int s = 0; s < job->root && !status; s++) {
+            mult = at[0] >= roots[0].cnt || (at[1] < roots[1].cnt && roots[1].energy[at[1]] < roots[0].energy[at[0]]);
+            at[mult]++;
+        }
+        if (!status) {
+            res->energy_root = res->energy + (double)roots[mult].energy[at[mult] - 1];
+            if (res->grad && !res->td_unconv)
+                status = root_gradient(&op, paired, &roots[mult], at[mult] - 1, mult, res);
+        }
     }
     for (int mult = 0; mult < 2; mult++) free(roots[mult].energy), free(roots[mult].plus), free(roots[mult].minus);
     if (dim > 0) td_op_free(&op);

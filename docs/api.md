@@ -65,6 +65,7 @@ gdft_trc_free();
 - `gdft_job_run` with `GDFT_TDA` or `GDFT_RPA` computes `job.nstates` roots (0 means 3) of `job.mult` (singlets, triplets, or that many of each) and writes up to `res.state_cap` of them, ordered by energy, into the caller buffer `res.states`; each `gdft_state` holds the energy, multiplicity and leading orbital pairs (normalized to `sum(X^2) - sum(Y^2) = 1/2`).
 - DFT functionals need `gdft_func.fxc`: spin-polarized libxc objects with their `vxc` and `fxc` entries.
 - `res.td_unconv` counts roots left above the residual limit.
+- With `job.root = N` (and `job.root_tda` for Tamm-Dancoff), `GDFT_FORCE` returns the total gradient of excited state N in `res.grad` and its total energy in `res.energy_root`; it needs a fitted (not reference) two-electron backend, and `gdft_opt_run` rejects a root.
 - With `gdft_cint.r` set to `int1e_r_sph`, each state also gets `dip` (`<0|r|n>`), `vel` (`<0|nabla|n>`), `osc`, `oscv`, and `has_osc` is set.
 - `gdft_exg_tmom` is the kernel behind the moments: `X + Y` amplitudes for the length gauge, `X - Y` for the velocity gauge.
 - A wave function that did not converge is reported in `res.scf_unconv`, and no gradient, excited state or further optimization step is derived from it.
