@@ -191,7 +191,7 @@ static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
 typedef struct {
     int cnt;
     int n_libxc;
-    xc_func_type funcs[2];
+    xc_func_type xcf[2];
     int64_t kinds[2];
     float wts[2];
     void *handles[2];
@@ -205,8 +205,8 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
     fs->func.is_dft = 1;
     if (fid == FUNC_SVWN) {
         fs->func.level = 0; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
-        xc_func_init(&fs->funcs[0], 1, XC_UNPOLARIZED); /* XC_LDA_X */
-        xc_func_init(&fs->funcs[1], 7, XC_UNPOLARIZED); /* XC_LDA_C_VWN */
+        xc_func_init(&fs->xcf[0], 1, XC_UNPOLARIZED); /* XC_LDA_X */
+        xc_func_init(&fs->xcf[1], 7, XC_UNPOLARIZED); /* XC_LDA_C_VWN */
         fs->kinds[0] = fs->kinds[1] = 1; /* XC_LDA */
         fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_lda_exc_vxc;
@@ -217,8 +217,8 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->wts[0] = fs->wts[1] = 1.0f;
     } else if (fid == FUNC_B3LYP) {
         fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
-        xc_func_init(&fs->funcs[0], 402, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_B3LYP */
-        fs->func.hyb_x = xc_hyb_exx_coef(&fs->funcs[0]);
+        xc_func_init(&fs->xcf[0], 402, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_B3LYP */
+        fs->func.hyb_x = xc_hyb_exx_coef(&fs->xcf[0]);
         fs->kinds[0] = 9; /* XC_B3LYP: built-in SIMD when restricted, libxc through the entry below otherwise */
         fs->wts[0] = 1.0f;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
@@ -229,12 +229,12 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->wts[0] = 0.75f;
         fs->wts[1] = 1.0f;
     }
-    for (int i = 0; i < fs->n_libxc; i++) fs->handles[i] = &fs->funcs[i];
+    for (int i = 0; i < fs->n_libxc; i++) fs->handles[i] = &fs->xcf[i];
     fs->func.xc = (gdft_xcfun){fs->cnt, fs->kinds, fs->wts, fs->handles, fs->fns};
 }
 
 static void free_func(func_setup_t *fs) {
-    for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->funcs[i]);
+    for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->xcf[i]);
 }
 
 #define MAXATM 64
@@ -244,7 +244,7 @@ typedef struct {
     double energy;
     double grad_max;
     double grad[3 * MAXATM];
-    double coords_ang[3 * MAXATM];
+    double xyz_ang[3 * MAXATM];
     int natm;
     int steps;
     int converged;
@@ -264,7 +264,7 @@ static gdft_cint cint_table(void) {
         .ipovlp = (int64_t)int1e_ipovlp_sph, .ipkin = (int64_t)int1e_ipkin_sph, .ipnuc = (int64_t)int1e_ipnuc_sph,
         .iprinv = (int64_t)int1e_iprinv_sph, .eri = (int64_t)int2e_sph, .iperi = (int64_t)int2e_ip1_sph,
         .eri2c = (int64_t)int2c2e_sph, .eri3c = (int64_t)int3c2e_sph, .iperi2c = (int64_t)int2c2e_ip1_sph,
-        .iperi3c = (int64_t)int3c2e_ip1_sph,
+        .iperi3c = (int64_t)int3c2e_ip1_sph, .r = (int64_t)int1e_r_sph,
         .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer, .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
         .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,
         .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
@@ -296,7 +296,12 @@ static int parse_xyz(const bench_case_t *c, int *natm, int **z, double **xyz) {
     return 0;
 }
 
-static void print_trace(void *ctx, int step, double energy, double fmax, double dmax, int iters) {
+static void print_trace(void *ctx, const gdft_opt_step *s) {
+    const int step = s->step;
+    const double energy = s->energy;
+    const double fmax = s->fmax;
+    const double dmax = s->dmax;
+    const int iters = s->iters;
     fprintf(stderr, "[opt] %s step %d E=%.8f fmax=%.2e dmax=%.2e scf=%d\n", (const char *)ctx, step, energy, fmax, dmax,
             iters);
 }
@@ -328,7 +333,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;
     for (int s = 0; s < res.n_ex; s++) out->ex_ev[s] = res.ex_ha[s] * 27.211386245988;
     if (natm <= MAXATM)
-        for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->coords_ang[i] = fin[i] / BOHR_ANG;
+        for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->xyz_ang[i] = fin[i] / BOHR_ANG;
     if (!job.ref && job.chk && c->work == WK_FORCE)
         fprintf(stderr, "[gradchk] %s max|df-exact|=%.2e\n", c->name, res.gradchk_err);
     if (getenv("GDFT_PROFILE")) {
@@ -344,7 +349,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
 /* Steps, convergence and final structure of a Gaussian optimization. */
 typedef struct {
     int natm, steps, converged;
-    double coords_ang[3 * MAXATM];
+    double xyz_ang[3 * MAXATM];
 } g16_opt_t;
 
 /* Largest difference between the interatomic distances of two structures, independent of orientation. */
@@ -367,7 +372,7 @@ static void print_opt(const case_res_t *r, const g16_opt_t *g) {
     printf(" steps=%d conv=%d", r->steps, r->converged);
     if (g->natm == r->natm)
         printf(" g16_steps=%d g16_conv=%d max_dr=%.4fA", g->steps, g->converged,
-               dist_gap(r->natm, r->coords_ang, g->coords_ang));
+               dist_gap(r->natm, r->xyz_ang, g->xyz_ang));
 }
 
 static const char *g16_method(func_id_t f) {
@@ -381,7 +386,7 @@ static const char *g16_method(func_id_t f) {
     return "B3LYP";
 }
 
-static const char *g16_basis(const char *b) {
+static const char *g16_bas(const char *b) {
     if (strcmp(b, "def2svp") == 0) return "def2SVP";
     if (strcmp(b, "631gss") == 0) return "6-31G**";
     return "STO-3G";
@@ -409,7 +414,7 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
     const char *route = getenv("GDFT_G16_ROUTE") ? getenv("GDFT_G16_ROUTE") : ""; /* Gaussian defaults */
     const char *program = getenv("GDFT_G16_CMD") ? getenv("GDFT_G16_CMD") : "/opt/g16/g16";
     fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
-            nthreads, g16_method(c->func), g16_basis(c->basis), wk, route, c->name, c->charge, c->mult, p);
+            nthreads, g16_method(c->func), g16_bas(c->basis), wk, route, c->name, c->charge, c->mult, p);
     fclose(fp);
 
     double t0 = now_sec();
@@ -438,13 +443,13 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
         if (opt && (strstr(line, "Input orientation:") || strstr(line, "Standard orientation:"))) {
             for (int k = 0; k < 4; k++)
                 if (!fgets(line, sizeof(line), lp)) break;
-            int natm = 0, center, number, type;
+            int natm = 0, ctr, number, type;
             double x, y, w;
             while (natm < MAXATM && fgets(line, sizeof(line), lp) &&
-                   sscanf(line, "%d %d %d %lf %lf %lf", &center, &number, &type, &x, &y, &w) == 6) {
-                opt->coords_ang[3 * natm] = x;
-                opt->coords_ang[3 * natm + 1] = y;
-                opt->coords_ang[3 * natm + 2] = w;
+                   sscanf(line, "%d %d %d %lf %lf %lf", &ctr, &number, &type, &x, &y, &w) == 6) {
+                opt->xyz_ang[3 * natm] = x;
+                opt->xyz_ang[3 * natm + 1] = y;
+                opt->xyz_ang[3 * natm + 2] = w;
                 natm++;
             }
             opt->natm = natm;
@@ -463,7 +468,7 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
 int main(int argc, char **argv) {
     int run_all = 0, use_g16 = 0;
     unsigned swept = 0;
-    const char *only_case = NULL;
+    const char *only_case = NULL, *trace_path = NULL;
     int nthreads = 4;
 #ifdef _OPENMP
     nthreads = omp_get_max_threads();
@@ -476,6 +481,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--feat") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &feats)) return 2; }
         else if (strcmp(argv[i], "--matrix") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &swept)) return 2; }
         else if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) only_case = argv[++i];
+        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
         else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) nthreads = atoi(argv[++i]);
     }
     if (use_g16 && access("/opt/g16/g16", X_OK) != 0) {
@@ -499,6 +505,11 @@ int main(int argc, char **argv) {
            "case", "gdft_E", use_g16 ? "g16_E" : "ref_E", "|dE|", "gdft_ms", "g16_ms", "speedup");
     printf("-----------------------+----------------+----------------+-----------+----------+----------+---------+------\n");
     fflush(stdout);
+
+    if (trace_path && gdft_trc_start(0, 0)) {
+        fprintf(stderr, "cannot start the tracer\n");
+        return 2;
+    }
 
     /* every subset of the swept features on top of the fixed ones */
     const unsigned fixed = feats;
@@ -534,5 +545,13 @@ int main(int argc, char **argv) {
         }
         sub = (sub - swept) & swept;
     } while (sub);
+    if (trace_path) {
+        gdft_trc_stop();
+        const int bad = gdft_trc_file(trace_path);
+        fprintf(stderr, "trace: %s, %lld events dropped\n", bad ? "write failed" : trace_path,
+                (long long)gdft_trc_dropped());
+        gdft_trc_free();
+        if (bad) return 1;
+    }
     return 0;
 }

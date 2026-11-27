@@ -1,0 +1,110 @@
+/* Opt-in tracer. Spans and counters go to per-thread preallocated buffers; nothing is recorded until gdft_trc_start.
+ * This is the one process-wide mutable state of the library. Start, stop, export and free require that no other thread
+ * is inside a traced call. Names, categories and argument keys must outlive the trace (string literals, __func__).
+ * Compile with GDFT_NO_TRACE (CMake -DGDFT_TRACE=OFF) to remove every span from the library. */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { GDFT_TRC_NARG = 3 };
+enum { GDFT_TRC_SPAN, GDFT_TRC_COUNT };
+/* allocation counters, cumulative bytes since the start of the trace */
+enum { GDFT_MEM_ARENA, GDFT_MEM_SCR, GDFT_MEM_BIG, GDFT_MEM_KINDS };
+
+typedef struct {
+    const char *name, *cat;
+    double ts, dur; /* seconds on CLOCK_MONOTONIC */
+    int tid, kind;  /* recording slot, GDFT_TRC_SPAN or GDFT_TRC_COUNT */
+    int narg;
+    const char *key[GDFT_TRC_NARG];
+    double val[GDFT_TRC_NARG]; /* val[0] is the value of a counter */
+} gdft_trc_ev;
+
+/* one (category, name) pair summed over all threads; self excludes spans nested inside on the same thread */
+typedef struct {
+    const char *name, *cat;
+    int64_t cnt;
+    double total, self; /* seconds */
+} gdft_trc_stat;
+
+/* serialized bytes leave through this; non-zero aborts the export */
+typedef int (*gdft_trc_sink)(void *ctx, const void *data, size_t len);
+typedef int (*gdft_trc_visit)(void *ctx, const gdft_trc_ev *ev);
+
+/* Preallocates nslot buffers of cap events each (0 selects the defaults) and starts recording; 0 on success. */
+int gdft_trc_start(int nslot, int64_t cap);
+void gdft_trc_stop(void); /* recorded events stay readable */
+void gdft_trc_free(void);
+double gdft_trc_now(void);
+int64_t gdft_trc_dropped(void); /* events lost to full buffers or more threads than slots */
+/* Recorded events, thread by thread in recording order; returns the first non-zero value of the visitor. */
+int gdft_trc_events(gdft_trc_visit fn, void *ctx);
+/* Fills up to cap rows over spans starting at or after `from`, largest total first; returns the number of distinct
+ * pairs, negative on failure. */
+int64_t gdft_trc_stats(double from, gdft_trc_stat *out, int64_t cap);
+/* Chrome Trace Event Format JSON, readable by Perfetto and chrome://tracing; 0 on success. */
+int gdft_trc_json(gdft_trc_sink fn, void *ctx);
+/* gdft_trc_json into a file. */
+int gdft_trc_file(const char *path);
+
+/* span over an interval the caller timed with gdft_trc_now's clock */
+void gdft_trc_span(const char *cat, const char *name, double t0, double t1);
+void gdft_trc_count(const char *name, double val);
+void gdft_trc_mem(int kind, size_t bytes);
+
+extern int gdft_trc_flag; /* recording; read through gdft_trc_on */
+
+static inline int gdft_trc_on(void) {
+    return __builtin_expect(__atomic_load_n(&gdft_trc_flag, __ATOMIC_RELAXED), 0);
+}
+
+typedef struct {
+    const char *name, *cat; /* name is null while tracing is off */
+    double t0;
+    int narg;
+    const char *key[GDFT_TRC_NARG];
+    double val[GDFT_TRC_NARG];
+} gdft_scope;
+
+void gdft_scope_push(const gdft_scope *s);
+
+static inline gdft_scope gdft_scope_open(const char *cat, const char *name) {
+    gdft_scope s;
+    s.name = 0, s.narg = 0;
+    if (gdft_trc_on()) s.name = name, s.cat = cat, s.t0 = gdft_trc_now();
+    return s;
+}
+
+static inline void gdft_scope_arg(gdft_scope *s, const char *key, double val) {
+    if (__builtin_expect(s->name != 0, 0) && s->narg < GDFT_TRC_NARG) s->key[s->narg] = key, s->val[s->narg++] = val;
+}
+
+static inline void gdft_scope_close(gdft_scope *s) {
+    if (__builtin_expect(s->name != 0, 0)) gdft_scope_push(s);
+}
+
+#ifndef GDFT_NO_TRACE
+/* a span from this line to the end of the enclosing block, closed on every exit path */
+#define GDFT_SPAN(var, cat, name) \
+    __attribute__((cleanup(gdft_scope_close), unused)) gdft_scope var = gdft_scope_open(cat, name)
+#define GDFT_SPAN_ARG(var, key, val) gdft_scope_arg(&var, key, (double)(val))
+#define GDFT_COUNTER(name, val) (gdft_trc_on() ? gdft_trc_count(name, val) : (void)0)
+#define GDFT_MEM(kind, bytes) (gdft_trc_on() ? gdft_trc_mem(kind, bytes) : (void)0)
+#define GDFT_INTERVAL(cat, name, t0, t1) (gdft_trc_on() ? gdft_trc_span(cat, name, t0, t1) : (void)0)
+#else
+#define GDFT_SPAN(var, cat, name) ((void)0)
+#define GDFT_SPAN_ARG(var, key, val) ((void)0)
+#define GDFT_COUNTER(name, val) ((void)0)
+#define GDFT_MEM(kind, bytes) ((void)0)
+#define GDFT_INTERVAL(cat, name, t0, t1) ((void)0)
+#endif
+#define GDFT_SPAN_FN(cat) GDFT_SPAN(gdft_sp, cat, __func__)
+#define GDFT_SPAN_N(key, val) GDFT_SPAN_ARG(gdft_sp, key, val)
+
+#ifdef __cplusplus
+}
+#endif

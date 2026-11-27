@@ -324,7 +324,7 @@ static const float LEBC[110][4] = {
     {0.0000000000f, -0.4783690288f, -0.8781589106f, 0.1218309174f},
 };
 
-static inline float bs_radius(int z) {
+static inline float bs_rad(int z) {
     switch (z) {
         case 1: return 0.35f * 1.8897261246f;
         case 6: return 0.70f * 1.8897261246f;

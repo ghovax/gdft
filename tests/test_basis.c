@@ -5,14 +5,14 @@
 
 typedef struct {
     const float *ctrs;
-    const int64_t *atoms, *momenta;
+    const int64_t *atoms, *lmom;
     const int64_t *prim0, *nprim, *c0, *nctr;
-    const float *exps, *coeffs, *min_exp;
+    const float *expn, *coeffs, *min_exp;
     const int64_t *fn0, *nfn;
     const int64_t *nmono, *mpow, *row_offs, *term0;
     const float *term_c;
     const int64_t *term_mono, *term_nr;
-    int64_t nshell, nfunction, nmonomial;
+    int64_t nshell, nao, nmono_tot;
     float exp_cut;
 } bas_rec_t;
 
@@ -20,12 +20,12 @@ int main(void) {
     /* 2 s-shells on 2 atoms: atom 0 at (0,0,0) alpha=1.0, atom 1 at (2,0,0) alpha=0.5 */
     const float ctrs[6] = {0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f};
     const int64_t atoms[2] = {0, 1};
-    const int64_t momenta[2] = {0, 0};
+    const int64_t lmom[2] = {0, 0};
     const int64_t prim0[2] = {0, 1};
     const int64_t nprim[2] = {1, 1};
     const int64_t c0[2] = {0, 1};
     const int64_t nctr[2] = {1, 1};
-    const float exps[2] = {1.0f, 0.5f};
+    const float expn[2] = {1.0f, 0.5f};
     const float coeffs[2] = {1.0f, 1.0f};
     const float min_exp[2] = {1.0f, 0.5f};
     const int64_t fn0[2] = {0, 1};
@@ -40,8 +40,8 @@ int main(void) {
     const int64_t term_nr[4] = {0, 1, 1, 1};
 
     bas_rec_t rec = {
-        ctrs, atoms, momenta, prim0, nprim, c0, nctr,
-        exps, coeffs, min_exp, fn0, nfn, nmono, mpow,
+        ctrs, atoms, lmom, prim0, nprim, c0, nctr,
+        expn, coeffs, min_exp, fn0, nfn, nmono, mpow,
         row_offs, term0, term_c, term_mono, term_nr,
         2, 2, 4, 30.0f
     };
@@ -71,10 +71,10 @@ int main(void) {
             float dy = pts[3 * p + 1] - ctrs[3 * s + 1];
             float dz = pts[3 * p + 2] - ctrs[3 * s + 2];
             float r2 = dx * dx + dy * dy + dz * dz;
-            float val = expf(-exps[s] * r2);
-            float dvx = -2.0f * exps[s] * dx * val;
-            float dvy = -2.0f * exps[s] * dy * val;
-            float dvz = -2.0f * exps[s] * dz * val;
+            float val = expf(-expn[s] * r2);
+            float dvx = -2.0f * expn[s] * dx * val;
+            float dvy = -2.0f * expn[s] * dy * val;
+            float dvz = -2.0f * expn[s] * dz * val;
             ASSERT_NEAR(out[(0 * 2 + s) * 3 + p], val, 1e-6);
             ASSERT_NEAR(out[(1 * 2 + s) * 3 + p], dvx, 1e-6);
             ASSERT_NEAR(out[(2 * 2 + s) * 3 + p], dvy, 1e-6);
@@ -97,7 +97,7 @@ int main(void) {
             float dx = pts[3 * p + 0] - ctrs[3 * s + 0];
             float dy = pts[3 * p + 1] - ctrs[3 * s + 1];
             float dz = pts[3 * p + 2] - ctrs[3 * s + 2];
-            float val = expf(-exps[s] * (dx * dx + dy * dy + dz * dz));
+            float val = expf(-expn[s] * (dx * dx + dy * dy + dz * dz));
             
         }
     }

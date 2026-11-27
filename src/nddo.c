@@ -7,6 +7,7 @@
 #include "gdft_arena.h"
 #include "gdft_parallel.h"
 #include "gdft_scratch.h"
+#include "../include/gdft/gdft_trc.h"
 
 /* Shared types of the PM7 NDDO kernels. Atomic units; conventions follow MOPAC (see the Python modules). */
 #ifndef GDFT_NDDO_H
@@ -22,9 +23,9 @@ static inline int nddo_thrs(int64_t atom_count, int nthreads) {
     return atom_count < PAR_NATM ? 1 : nthreads;
 }
 
-static const int MOMENTA[9] __attribute__((unused)) = {0, 1, 1, 1, 2, 2, 2, 2, 2};
-static const int PROJECTIONS[9] __attribute__((unused)) = {0, 1, -1, 0, 2, 1, 0, -1, -2};
-static const int SHELL_STARTS[4] __attribute__((unused)) = {0, 1, 4, 9};
+static const int LMOM[9] __attribute__((unused)) = {0, 1, 1, 1, 2, 2, 2, 2, 2};
+static const int PROJS[9] __attribute__((unused)) = {0, 1, -1, 0, 2, 1, 0, -1, -2};
+static const int SH_STARTS[4] __attribute__((unused)) = {0, 1, 4, 9};
 
 typedef struct {
     int64_t mpoles, slots;
@@ -35,11 +36,11 @@ typedef struct {
     int64_t atom_cnt, wid;
     const int64_t *nums, *offs, *cnts, *prin_nums, *coul_bal, *light_ovlp,
         *full_core_attr, *pair_quad, *sat_bonds;
-    const float *core_chgs, *slater_exps, *resonances, *core_rad, *one_center, *gto_amps,
-        *gto_exps, *gto_ctrs, *pair_exps, *pair_scales, *corr_amps,
-        *corr_exps, *gto_corr_amps, *gto_corr_exps,
+    const float *core_chgs, *slater_expn, *resons, *core_rad, *one_ctr, *gto_amps,
+        *gto_expn, *gto_ctrs, *pair_expn, *pair_scls, *corr_amps,
+        *corr_expn, *gto_corr_amps, *gto_corr_expn,
         *gto_corr_ctrs, *disp_coeffs, *disp_rad, *disp_elec,
-        *sat_coeffs, *covalent_rad, *bond_tol, *diff_forms;
+        *sat_coeffs, *cov_rad, *bond_tol, *diff_forms;
     bas_t basis[3]; /* s-p repulsion, s-p attraction, spd */
 } atoms_t;
 
@@ -48,7 +49,7 @@ typedef struct {
 } pair_set_t;
 
 typedef struct {
-    float sextic_coeff, gen_scl, gen_expo, gto_cut, contact_scl, contact_limit,
+    float sextic_coeff, gen_scl, gen_expn, gto_cut, contact_scl, contact_limit,
         contact_rat;
 } core_const_t;
 
@@ -67,9 +68,9 @@ typedef struct {
 
 typedef struct {
     int ns, np, wid;
-    float dist, monopole;
-    float transform[WIDTH][WIDTH];
-    float resonance[WIDTH2];            /* [ns][np] */
+    float dist, monop;
+    float xform[WIDTH][WIDTH];
+    float reson[WIDTH2];            /* [ns][np] */
     float attr_src[WIDTH2];   /* [ns][ns] */
     float attr_prt[WIDTH2];   /* [np][np] */
     float tensor[WIDTH2 * WIDTH2];     /* [ns][ns][np][np] */
@@ -81,26 +82,26 @@ static inline int64_t pair_idx(int64_t natom, int64_t src, int64_t prt) {
 
 void prepare(const atoms_t *atoms, prep_t *prepared, int slot);
 void ctr_rep(const chg_t *source, const chg_t *partner, int ns, int np, int stride_ns,
-                                 int stride_np, int skip_source, int skip_partner, float distance, float *tensor,
-                                 float *slope);
-void core_int(const chg_t *charges, float toward_core, float core_radius, float distance, float *out,
-                      float *slope);
-float expand_prod(const chg_t *charges, int a, int b, const float *interaction);
+                                 int stride_np, int skip_source, int skip_partner, float dist, float *tensor,
+                                 float *slp);
+void core_int(const chg_t *charges, float toward_core, float core_rad, float dist, float *out,
+                      float *slp);
+float expand_prod(const chg_t *charges, int a, int b, const float *inter);
 void local_overlap(const int64_t *pr_src, const int64_t *prin_pt,
-                          const float *exp_src, const float *exps_prt, int ns, int np,
-                          float distance, int highest, float *out, float *slope);
-void local_frame(const float *displacement, float distance, int width, const float *forms,
-                        float transform[WIDTH][WIDTH]);
-void local_pair(const atoms_t *atoms, const prep_t *prepared, const pair_set_t *settings, int64_t source,
-                       int64_t partner, const float *displacement, pair_t *pair, pair_t *slope);
-void rotate_index(float *data, int outer, int n, int inner, const float transform[WIDTH][WIDTH],
+                          const float *exp_src, const float *expn_prt, int ns, int np,
+                          float dist, int highest, float *out, float *slp);
+void local_frame(const float *disp, float dist, int width, const float *forms,
+                        float xform[WIDTH][WIDTH]);
+void local_pair(const atoms_t *atoms, const prep_t *prepared, const pair_set_t *cfg, int64_t source,
+                       int64_t partner, const float *disp, pair_t *pair, pair_t *slp);
+void rot_idx(float *data, int outer, int n, int inner, const float xform[WIDTH][WIDTH],
                          int trans);
 void pair_to_mol(pair_t *pair);
-void pair_offsets(const atoms_t *atoms, int64_t *offsets);
-void nddo_gather(const float *matrix, int64_t norb, int64_t row, int64_t column, int rows, int columns,
+void pair_offs(const atoms_t *atoms, int64_t *offs);
+void nddo_gather(const float *mat, int64_t norb, int64_t row, int64_t col, int rows, int cols,
                    float *out);
-float pair_crep(const atoms_t *atoms, const core_const_t *constants, int64_t source, int64_t partner,
-                                  float distance, float monopole, float mono_slp, float *slope);
+float pair_crep(const atoms_t *atoms, const core_const_t *csts, int64_t source, int64_t partner,
+                                  float dist, float monop, float mono_slp, float *slp);
 
 #endif
 
@@ -115,30 +116,30 @@ typedef struct {
 typedef struct {
     float donor_dist, acc_cut, mid_dist, asym_tol, mid_steep,
         contact_dist, contact_steep, range_dist, range_steep, o2_amp,
-        o2_expo, o2_dist, tet_ang, tet_tor, trigonal_ang,
+        o2_expn, o2_dist, tet_ang, tet_tor, trigonal_ang,
         pyr_tor_span, pyr_ang_span, deriv_step;
 } bond_const_t;
 
 typedef struct {
     int64_t atom_cnt;
-    const float *scales;
+    const float *scls;
     const int64_t *trigonal_nbrs, *terminal, *pyr, *paired, *donors;
     const float *rad;
 } sites_t;
 
-float gdft_disp(const atoms_t *atoms, const disp_const_t *constants, const float *coordinates,
-                       float *gradient);
-float gdft_hbonds(const sites_t *sites, const bond_const_t *constants, const float *coordinates,
-                           float *gradient);
-void gdft_pair_ints(const atoms_t *atoms, const pair_set_t *settings, const float *coordinates, int nthreads,
-                         float *core_matrix, float *repulsion, float *monopoles);
-void gdft_coul_ex(const atoms_t *atoms, const float *total, const float *spin, const float *repulsion,
+float gdft_disp(const atoms_t *atoms, const disp_const_t *csts, const float *xyz,
+                       float *grad);
+float gdft_hbonds(const sites_t *sites, const bond_const_t *csts, const float *xyz,
+                           float *grad);
+void gdft_pair_ints(const atoms_t *atoms, const pair_set_t *cfg, const float *xyz, int nthreads,
+                         float *core_mat, float *rep, float *monops);
+void gdft_coul_ex(const atoms_t *atoms, const float *total, const float *spin, const float *rep,
                            int64_t sets, int nthreads, float *output);
-float gdft_core_rep(const atoms_t *atoms, const core_const_t *constants, const float *coordinates,
-                           const float *monopoles);
-void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *settings, const core_const_t *constants,
-                        const float *coordinates, const float *total, const float *spin, int64_t spins,
-                        float spin_weight, int nthreads, float *gradient);
+float gdft_core_rep(const atoms_t *atoms, const core_const_t *csts, const float *xyz,
+                           const float *monops);
+void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *cfg, const core_const_t *csts,
+                        const float *xyz, const float *total, const float *spin, int64_t spins,
+                        float spin_wt, int nthreads, float *grad);
 #endif
 
 
@@ -149,7 +150,7 @@ void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *settings, const core
 typedef struct {
     int64_t max_iter, diis_space, diis_start, stab_tries, dense_dim, max_sub,
         dav_iter;
-    float e_tol, err_tol, damping, hess_step, asym, stab_tol,
+    float e_tol, err_tol, damp, hess_step, asym, stab_tol,
         eval_tol, ang, precond_flr;
 } scf_set_t;
 
@@ -173,8 +174,8 @@ typedef struct {
 typedef struct {
     int64_t atom_cnt, orb_cnt;
     int nthreads;
-    const float *coords;
-    float *mat, *rep, *monopoles;
+    const float *xyz;
+    float *mat, *rep, *monops;
     float core_rep, disp, hbonds;
 } geom_t;
 
@@ -190,25 +191,25 @@ typedef struct {
 } diis_t;
 
 /* The buffers of diis_alloc, geom_build, and state_alloc live in the arena until the caller's mark. */
-void diis_alloc(diis_t *diis, int64_t capacity, int64_t size);
-void diis_push(diis_t *diis, const float *vector, const float *error);
+void diis_alloc(diis_t *diis, int64_t cap, int64_t size);
+void diis_push(diis_t *diis, const float *vec, const float *error);
 void diis_xtrap(const gdft_blas *blas, const diis_t *diis, float *output);
 
-void geom_build(const model_t *model, const float *coordinates, int nthreads, geom_t *geometry);
+void geom_build(const model_t *model, const float *xyz, int nthreads, geom_t *geom);
 void state_alloc(const model_t *model, state_t *state);
 
 /* Converge from `densities`, then follow negative orbital-rotation curvatures down to a minimum. */
-void scf_run(const model_t *model, const geom_t *geometry, const float *densities, int64_t stab_tries,
+void scf_run(const model_t *model, const geom_t *geom, const float *dens, int64_t stab_tries,
              state_t *state);
-void scf_init_dm(const model_t *model, float *densities);
-void fock_matrices(const model_t *model, const geom_t *geometry, const float *densities, float *fock);
-void orb_dms(const model_t *model, const float *vectors, float *densities);
-void tot_grad(const model_t *model, const float *coordinates, const float *densities, int nthreads,
-                    float *gradient);
+void scf_init_dens(const model_t *model, float *dens);
+void fock_mats(const model_t *model, const geom_t *geom, const float *dens, float *fock);
+void orb_dens(const model_t *model, const float *vecs, float *dens);
+void tot_grad(const model_t *model, const float *xyz, const float *dens, int nthreads,
+                    float *grad);
 
 /* Lowest eigenpair of the orbital-rotation Hessian and the orbitals rotated by `angle` along it (rows). */
-float low_rot(const model_t *model, const geom_t *geometry, const float *vectors,
-                       const float *mo_eps, float angle, float *rotated);
+float low_rot(const model_t *model, const geom_t *geom, const float *vecs,
+                       const float *mo_eps, float angle, float *rot);
 
 static inline void mul(const gdft_blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
                             const float *a, const float *b, float *c) {
@@ -231,98 +232,99 @@ static inline float dot_prod(const float *a, const float *b, int64_t n) {
 
 /* PM7 core-core repulsion (MOPAC ccrep). */
 
-static float core_gto(const atoms_t *atoms, int64_t atom, float chg_prod, float distance, int extra_terms,
-                            float cutoff, float *slp) {
+static float core_gto(const atoms_t *atoms, int64_t atom, float chg_prod, float dist, int extra_terms,
+                            float cut, float *slp) {
     float total = 0.0f;
     for (int term = -1; term < extra_terms; term++) {
-        const int64_t index = 4 * atom + (term > 0 ? term : 0);
-        const float off = distance - atoms->gto_ctrs[index];
-        const float argument = atoms->gto_exps[index] * off * off;
-        if (argument <= cutoff) {
-            const float value = chg_prod / distance * atoms->gto_amps[index] * expf(-argument);
+        const int64_t idx = 4 * atom + (term > 0 ? term : 0);
+        const float off = dist - atoms->gto_ctrs[idx];
+        const float arg = atoms->gto_expn[idx] * off * off;
+        if (arg <= cut) {
+            const float value = chg_prod / dist * atoms->gto_amps[idx] * expf(-arg);
             total += value;
-            *slp -= value * (1.0f / distance + 2.0f * atoms->gto_exps[index] * off);
+            *slp -= value * (1.0f / dist + 2.0f * atoms->gto_expn[idx] * off);
         }
     }
     return total;
 }
 
 /* Core-core repulsion of one pair; slope receives its derivative in the distance when given. */
-float pair_crep(const atoms_t *atoms, const core_const_t *constants, int64_t src, int64_t prt,
-                          float distance, float monopole, float monopole_slp, float *slp) {
+float pair_crep(const atoms_t *atoms, const core_const_t *csts, int64_t src, int64_t prt,
+                          float dist, float monop, float monop_slp, float *slp) {
     const float chg_prod = atoms->core_chgs[src] * atoms->core_chgs[prt];
-    const float nuc = chg_prod * monopole, nuclear_slope = chg_prod * monopole_slp;
+    const float nuc = chg_prod * monop, nuclear_slp = chg_prod * monop_slp;
     const int64_t pair = src * atoms->atom_cnt + prt;
-    const int gen = atoms->pair_scales[pair] == 0.0f;
-    float e, derivative;
+    const int gen = atoms->pair_scls[pair] == 0.0f;
+    float e, deriv;
     if (gen) {
-        const float screening = constants->gen_scl * expf(-constants->gen_expo * distance);
-        const float scr = screening * nuc;
+        const float screen = csts->gen_scl * expf(-csts->gen_expn * dist);
+        const float scr = screen * nuc;
         e = fabsf(scr) + nuc;
-        derivative = copysignf(1.0f, scr) * screening * (nuclear_slope - constants->gen_expo * nuc) +
-                     nuclear_slope;
+        deriv = copysignf(1.0f, scr) * screen * (nuclear_slp - csts->gen_expn * nuc) +
+                     nuclear_slp;
     } else {
-        const float square = distance * distance;
-        const int quadratic = atoms->pair_quad[pair] != 0;
+        const float square = dist * dist;
+        const int quad = atoms->pair_quad[pair] != 0;
         const float decay =
-            quadratic ? square : distance + constants->sextic_coeff * square * square * square;
+            quad ? square : dist + csts->sextic_coeff * square * square * square;
         const float decay_slp =
-            quadratic ? 2.0f * distance : 1.0f + 6.0f * constants->sextic_coeff * square * square * distance;
-        const float off = distance - atoms->gto_corr_ctrs[pair];
-        const float screening = 2.0f * atoms->pair_scales[pair] * expf(-atoms->pair_exps[pair] * decay);
+            quad ? 2.0f * dist : 1.0f + 6.0f * csts->sextic_coeff * square * square * dist;
+        const float off = dist - atoms->gto_corr_ctrs[pair];
+        const float screen = 2.0f * atoms->pair_scls[pair] * expf(-atoms->pair_expn[pair] * decay);
         const float corr =
-            atoms->corr_amps[pair] * expf(-atoms->corr_exps[pair] * distance);
+            atoms->corr_amps[pair] * expf(-atoms->corr_expn[pair] * dist);
         const float gto = atoms->gto_corr_amps[pair] *
-                               expf(-atoms->gto_corr_exps[pair] * off * off);
-        const float fac = 1.0f + screening + corr + gto;
-        const float fac_slp = -screening * atoms->pair_exps[pair] * decay_slp -
-                                   corr * atoms->corr_exps[pair] -
-                                   gto * 2.0f * atoms->gto_corr_exps[pair] * off;
+                               expf(-atoms->gto_corr_expn[pair] * off * off);
+        const float fac = 1.0f + screen + corr + gto;
+        const float fac_slp = -screen * atoms->pair_expn[pair] * decay_slp -
+                                   corr * atoms->corr_expn[pair] -
+                                   gto * 2.0f * atoms->gto_corr_expn[pair] * off;
         e = nuc * fac;
-        derivative = nuclear_slope * fac + nuc * fac_slp;
+        deriv = nuclear_slp * fac + nuc * fac_slp;
     }
     const int extra_terms = gen ? 4 : 0;
-    e += core_gto(atoms, src, chg_prod, distance, extra_terms, constants->gto_cut,
-                             &derivative);
-    e += core_gto(atoms, prt, chg_prod, distance, extra_terms, constants->gto_cut,
-                             &derivative);
+    e += core_gto(atoms, src, chg_prod, dist, extra_terms, csts->gto_cut,
+                             &deriv);
+    e += core_gto(atoms, prt, chg_prod, dist, extra_terms, csts->gto_cut,
+                             &deriv);
     const float rat =
-        distance / (powf(atoms->nums[src], 0.3333f) + powf(atoms->nums[prt], 0.3333f));
-    if (rat < constants->contact_rat) {
+        dist / (powf(atoms->nums[src], 0.3333f) + powf(atoms->nums[prt], 0.3333f));
+    if (rat < csts->contact_rat) {
         const float square = rat * rat, h3 = square * square;
-        const float contact = constants->contact_scl / (h3 * h3 * h3);
-        e += contact < constants->contact_limit ? contact : constants->contact_limit;
-        if (contact < constants->contact_limit) derivative -= 12.0f * contact / distance;
+        const float contact = csts->contact_scl / (h3 * h3 * h3);
+        e += contact < csts->contact_limit ? contact : csts->contact_limit;
+        if (contact < csts->contact_limit) deriv -= 12.0f * contact / dist;
     }
-    if (slp) *slp = derivative;
+    if (slp) *slp = deriv;
     return e;
 }
 
-float gdft_core_rep(const atoms_t *atoms, const core_const_t *constants, const float *coordinates,
-                           const float *monopoles) {
+float gdft_core_rep(const atoms_t *atoms, const core_const_t *csts, const float *xyz,
+                           const float *monops) {
+    GDFT_SPAN_FN("nddo");
     float e = 0.0f;
     for (int64_t src = 0; src < atoms->atom_cnt; src++)
         for (int64_t prt = src + 1; prt < atoms->atom_cnt; prt++) {
             float square = 0.0f;
             for (int axis = 0; axis < 3; axis++) {
-                const float d = coordinates[3 * prt + axis] - coordinates[3 * src + axis];
+                const float d = xyz[3 * prt + axis] - xyz[3 * src + axis];
                 square += d * d;
             }
-            e += pair_crep(atoms, constants, src, prt, sqrtf(square),
-                                          monopoles[src * atoms->atom_cnt + prt], 0.0f, NULL);
+            e += pair_crep(atoms, csts, src, prt, sqrtf(square),
+                                          monops[src * atoms->atom_cnt + prt], 0.0f, NULL);
         }
     return e;
 }
 
 /* Pulay DIIS: extrapolate the stored vectors with the coefficients minimizing the error subject to unit sum. */
 
-void diis_alloc(diis_t *diis, int64_t capacity, int64_t size) {
-    diis->cap = capacity;
+void diis_alloc(diis_t *diis, int64_t cap_vecs, int64_t size) {
+    diis->cap = cap_vecs;
     diis->size = size;
     diis->cnt = diis->next = 0;
-    diis->vecs = gdft_take((size_t)(capacity * size) * sizeof(float));
-    diis->errors = gdft_take((size_t)(capacity * size) * sizeof(float));
-    diis->ovlp = gdft_take_zeros((size_t)(capacity * capacity) * sizeof(float));
+    diis->vecs = gdft_take((size_t)(cap_vecs * size) * sizeof(float));
+    diis->errors = gdft_take((size_t)(cap_vecs * size) * sizeof(float));
+    diis->ovlp = gdft_take_zeros((size_t)(cap_vecs * cap_vecs) * sizeof(float));
 }
 
 void diis_push(diis_t *diis, const float *vec, const float *error) {
@@ -343,7 +345,7 @@ void diis_xtrap(const gdft_blas *blas, const diis_t *diis, float *output) {
     const gdft_mark mark = gdft_arena_mark();
     float *system = gdft_take_zeros((size_t)(n * n) * sizeof(float));
     float *vals = gdft_take((size_t)n * sizeof(float));
-    float *coefficients = gdft_take_zeros((size_t)count * sizeof(float));
+    float *coeffs = gdft_take_zeros((size_t)count * sizeof(float));
     float scl = 0.0f;
     for (int64_t i = 0; i < count; i++)
         for (int64_t j = 0; j < count; j++) {
@@ -362,11 +364,11 @@ void diis_xtrap(const gdft_blas *blas, const diis_t *diis, float *output) {
     for (int64_t k = 0; k < n; k++) {
         if (fabsf(vals[k]) <= 1.0e-6f * max) continue;
         const float proj = -system[k * n + count] / vals[k]; /* right-hand side (0, ..., -1) */
-        for (int64_t i = 0; i < count; i++) coefficients[i] += proj * system[k * n + i];
+        for (int64_t i = 0; i < count; i++) coeffs[i] += proj * system[k * n + i];
     }
     memset(output, 0, (size_t)size * sizeof(float));
     for (int64_t i = 0; i < count; i++) {
-        const float wt = coefficients[i], *restrict vec = diis->vecs + i * size;
+        const float wt = coeffs[i], *restrict vec = diis->vecs + i * size;
         for (int64_t e = 0; e < size; e++) output[e] += wt * vec[e];
     }
     gdft_arena_free(mark);
@@ -374,8 +376,9 @@ void diis_xtrap(const gdft_blas *blas, const diis_t *diis, float *output) {
 
 /* PM7 pairwise dispersion and its gradient. */
 
-float gdft_disp(const atoms_t *atoms, const disp_const_t *constants, const float *coordinates,
+float gdft_disp(const atoms_t *atoms, const disp_const_t *csts, const float *xyz,
                        float *grad) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = atoms->atom_cnt;
     const gdft_mark mark = gdft_arena_mark();
     int64_t *bonds = gdft_take_zeros((size_t)natom * sizeof(int64_t));
@@ -384,11 +387,11 @@ float gdft_disp(const atoms_t *atoms, const disp_const_t *constants, const float
         for (int64_t prt = 0; prt < src; prt++) {
             float square = 0.0f;
             for (int axis = 0; axis < 3; axis++) {
-                const float d = coordinates[3 * src + axis] - coordinates[3 * prt + axis];
+                const float d = xyz[3 * src + axis] - xyz[3 * prt + axis];
                 square += d * d;
             }
             const float limit = atoms->bond_tol[src * natom + prt] *
-                                 (atoms->covalent_rad[src] + atoms->covalent_rad[prt]);
+                                 (atoms->cov_rad[src] + atoms->cov_rad[prt]);
             if (square < limit * limit && (bonds[src] > bonds[prt] ? bonds[src] : bonds[prt]) < 15) {
                 bonds[src]++;
                 bonds[prt]++;
@@ -405,27 +408,27 @@ float gdft_disp(const atoms_t *atoms, const disp_const_t *constants, const float
         if (h0 == 0.0f) continue;
         for (int64_t prt = src + 1; prt < natom; prt++) {
             const float h1 = zeff[prt];
-            float displacement[3], square = 0.0f;
+            float disp[3], square = 0.0f;
             for (int axis = 0; axis < 3; axis++) {
-                displacement[axis] = coordinates[3 * prt + axis] - coordinates[3 * src + axis];
-                square += displacement[axis] * displacement[axis];
+                disp[axis] = xyz[3 * prt + axis] - xyz[3 * src + axis];
+                square += disp[axis] * disp[axis];
             }
-            const float distance = sqrtf(square);
-            if (h1 == 0.0f || distance >= constants->cut) continue;
+            const float dist = sqrtf(square);
+            if (h1 == 0.0f || dist >= csts->cut) continue;
             const float es = atoms->disp_elec[src], ep = atoms->disp_elec[prt];
             const float coeff = 2.0f * powf(h0 * h0 * (h1 * h1) * es * ep, 1.0f / 3.0f) /
                                        (powf(h0 * (ep * ep), 1.0f / 3.0f) + powf(h1 * (es * es), 1.0f / 3.0f));
             const float rs = atoms->disp_rad[src], rp = atoms->disp_rad[prt];
             const float ref =
-                constants->rad_scl * 2.0f * (rs * rs * rs + rp * rp * rp) / (rs * rs + rp * rp);
-            const float damping = 1.0f / (1.0f + expf(-constants->steep * (distance / ref - 1.0f)));
-            const float damping_slp = constants->steep / ref * damping * (1.0f - damping);
+                csts->rad_scl * 2.0f * (rs * rs * rs + rp * rp * rp) / (rs * rs + rp * rp);
+            const float damp = 1.0f / (1.0f + expf(-csts->steep * (dist / ref - 1.0f)));
+            const float damp_slp = csts->steep / ref * damp * (1.0f - damp);
             const float sixth = square * square * square;
-            e += -constants->e_scl * coeff * damping / sixth;
-            const float slp = -constants->e_scl * coeff *
-                                 (damping_slp / sixth - 6.0f * damping / (sixth * distance));
+            e += -csts->e_scl * coeff * damp / sixth;
+            const float slp = -csts->e_scl * coeff *
+                                 (damp_slp / sixth - 6.0f * damp / (sixth * dist));
             for (int axis = 0; axis < 3; axis++) {
-                const float frc = slp / distance * displacement[axis];
+                const float frc = slp / dist * disp[axis];
                 grad[3 * prt + axis] += frc;
                 grad[3 * src + axis] -= frc;
             }
@@ -437,7 +440,7 @@ float gdft_disp(const atoms_t *atoms, const disp_const_t *constants, const float
 
 /* PM7 entry points: single points, gradients, dipoles, and the finite-difference Hessian. */
 
-void tot_grad(const model_t *model, const float *coordinates, const float *densities, int nthreads,
+void tot_grad(const model_t *model, const float *xyz, const float *dens, int nthreads,
                     float *grad) {
     const int64_t natom = model->atoms->atom_cnt, norb = model->atoms->offs[natom], square = norb * norb;
     nthreads = nddo_thrs(natom, nthreads);
@@ -446,26 +449,26 @@ void tot_grad(const model_t *model, const float *coordinates, const float *densi
     float *spin = gdft_take((size_t)(model->spins * square) * sizeof(float));
     float *term = gdft_take((size_t)(3 * natom) * sizeof(float));
     for (int64_t i = 0; i < square; i++)
-        total[i] = model->spins == 1 ? densities[i] : densities[i] + densities[square + i];
-    for (int64_t i = 0; i < model->spins * square; i++) spin[i] = model->spins == 1 ? 0.5f * densities[i] : densities[i];
-    gdft_pair_grad(model->atoms, model->pairs, model->core, coordinates, total, spin, model->spins,
+        total[i] = model->spins == 1 ? dens[i] : dens[i] + dens[square + i];
+    for (int64_t i = 0; i < model->spins * square; i++) spin[i] = model->spins == 1 ? 0.5f * dens[i] : dens[i];
+    gdft_pair_grad(model->atoms, model->pairs, model->core, xyz, total, spin, model->spins,
                        model->spins == 1 ? 2.0f : 1.0f, nthreads, grad);
-    gdft_disp(model->atoms, model->disp, coordinates, term);
+    gdft_disp(model->atoms, model->disp, xyz, term);
     for (int64_t i = 0; i < 3 * natom; i++) grad[i] += term[i];
-    gdft_hbonds(model->sites, model->bonds, coordinates, term);
+    gdft_hbonds(model->sites, model->bonds, xyz, term);
     for (int64_t i = 0; i < 3 * natom; i++) grad[i] += term[i];
     gdft_arena_free(mark);
 }
 
 /* Net atomic charges plus every atom's hybridization dipole; ions are taken about their center of mass (MOPAC). */
-static void dip_mom(const model_t *model, const float *coordinates, const float *densities, float *dip) {
+static void dip_mom(const model_t *model, const float *xyz, const float *dens, float *dip) {
     const atoms_t *atoms = model->atoms;
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom], width = atoms->wid;
     float ctr[3] = {0.0f, 0.0f, 0.0f}, mass = 0.0f;
     if (model->chg) {
         for (int64_t atom = 0; atom < natom; atom++) {
             mass += model->masses[atom];
-            for (int axis = 0; axis < 3; axis++) ctr[axis] += model->masses[atom] * coordinates[3 * atom + axis];
+            for (int axis = 0; axis < 3; axis++) ctr[axis] += model->masses[atom] * xyz[3 * atom + axis];
         }
         for (int axis = 0; axis < 3; axis++) ctr[axis] /= mass;
     }
@@ -475,144 +478,150 @@ static void dip_mom(const model_t *model, const float *coordinates, const float 
         float charge = atoms->core_chgs[atom];
         for (int64_t a = 0; a < count; a++)
             for (int64_t b = 0; b < count; b++) {
-                float dens = densities[(start + a) * norb + start + b];
-                if (model->spins == 2) dens += densities[norb * norb + (start + a) * norb + start + b];
-                if (a == b) charge -= dens;
+                float total = dens[(start + a) * norb + start + b];
+                if (model->spins == 2) total += dens[norb * norb + (start + a) * norb + start + b];
+                if (a == b) charge -= total;
                 for (int axis = 0; axis < 3; axis++)
-                    dip[axis] -= dens * model->hybrid_dips[((atom * width + a) * width + b) * 3 + axis];
+                    dip[axis] -= total * model->hybrid_dips[((atom * width + a) * width + b) * 3 + axis];
             }
-        for (int axis = 0; axis < 3; axis++) dip[axis] += charge * (coordinates[3 * atom + axis] - ctr[axis]);
+        for (int axis = 0; axis < 3; axis++) dip[axis] += charge * (xyz[3 * atom + axis] - ctr[axis]);
     }
 }
 
 /* One single point. `restart` may be NULL (atomic-population guess); `gradient` may be NULL. Coefficients are returned
  * with orbitals as columns. summary = {energy, electronic, core repulsion, dispersion, hydrogen bonds}. */
-void gdft_pm7_run(const model_t *model, const float *coordinates, const float *restart, int nthreads, float *summary,
-                  float *densities, float *coefficients, float *mo_eps, float *fock, float *dip,
-                  float *grad, int64_t *converged, int64_t *iterations) {
+void gdft_pm7_run(const model_t *model, const float *xyz, const float *restart, int nthreads, float *summary,
+                  float *dens, float *coeffs, float *mo_eps, float *fock, float *dip,
+                  float *grad, int64_t *converged, int64_t *iters) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = model->atoms->atom_cnt, norb = model->atoms->offs[natom], square = norb * norb;
     const size_t size = (size_t)(model->spins * square) * sizeof(float);
     nthreads = nddo_thrs(natom, nthreads);
     const gdft_mark mark = gdft_arena_mark();
-    geom_t geometry;
-    geom_build(model, coordinates, nthreads, &geometry);
+    geom_t geom;
+    geom_build(model, xyz, nthreads, &geom);
     state_t state;
     state_alloc(model, &state);
     float *init = gdft_take(size);
     if (restart)
         memcpy(init, restart, size);
     else
-        scf_init_dm(model, init);
-    scf_run(model, &geometry, init, model->scf->stab_tries, &state);
+        scf_init_dens(model, init);
+    scf_run(model, &geom, init, model->scf->stab_tries, &state);
     summary[0] = state.energy;
     summary[1] = state.elec;
-    summary[2] = geometry.core_rep;
-    summary[3] = geometry.disp;
-    summary[4] = geometry.hbonds;
-    memcpy(densities, state.dens, size);
+    summary[2] = geom.core_rep;
+    summary[3] = geom.disp;
+    summary[4] = geom.hbonds;
+    memcpy(dens, state.dens, size);
     memcpy(fock, state.fock, size);
     memcpy(mo_eps, state.orb_e, (size_t)(model->spins * norb) * sizeof(float));
     for (int64_t s = 0; s < model->spins; s++)
         for (int64_t i = 0; i < norb; i++)
             for (int64_t k = 0; k < norb; k++)
-                coefficients[s * square + i * norb + k] = state.vecs[s * square + k * norb + i];
-    dip_mom(model, coordinates, state.dens, dip);
-    if (grad) tot_grad(model, coordinates, state.dens, nthreads, grad);
+                coeffs[s * square + i * norb + k] = state.vecs[s * square + k * norb + i];
+    dip_mom(model, xyz, state.dens, dip);
+    if (grad) tot_grad(model, xyz, state.dens, nthreads, grad);
     *converged = state.conv;
-    *iterations = state.niter;
+    *iters = state.niter;
     gdft_arena_free(mark);
 }
 
 typedef struct {
     const model_t *model;
-    const float *coords, *dens;
+    const float *xyz, *dens;
     float *hess;
     int64_t next;
 } hess_task_t;
 
-static void hess_worker(void *context, int thr) {
+static void hess_wrk(void *ctx, int thr) {
     (void)thr;
-    hess_task_t *task = context;
+    hess_task_t *task = ctx;
     const model_t *model = task->model;
-    const int64_t natom = model->atoms->atom_cnt, dimension = 3 * natom;
+    const int64_t natom = model->atoms->atom_cnt, dim = 3 * natom;
     const float step = model->scf->hess_step;
     const gdft_mark mark = gdft_arena_mark();
-    float *shifted = gdft_take((size_t)dimension * sizeof(float));
-    float *forward = gdft_take((size_t)dimension * sizeof(float));
-    float *backward = gdft_take((size_t)dimension * sizeof(float));
+    float *shft = gdft_take((size_t)dim * sizeof(float));
+    float *forward = gdft_take((size_t)dim * sizeof(float));
+    float *backward = gdft_take((size_t)dim * sizeof(float));
     state_t state;
     state_alloc(model, &state);
-    FOR_EACH(index, task->next, dimension) {
+    FOR_EACH(idx, task->next, dim) {
         for (int side = 0; side < 2; side++) {
-            memcpy(shifted, task->coords, (size_t)dimension * sizeof(float));
-            shifted[index] += side ? -step : step;
-            const gdft_mark displaced = gdft_arena_mark();
-            geom_t geometry;
-            geom_build(model, shifted, 1, &geometry);
-            scf_run(model, &geometry, task->dens, 0, &state);
-            tot_grad(model, shifted, state.dens, 1, side ? backward : forward);
-            gdft_arena_free(displaced);
+            memcpy(shft, task->xyz, (size_t)dim * sizeof(float));
+            shft[idx] += side ? -step : step;
+            const gdft_mark disp = gdft_arena_mark();
+            geom_t geom;
+            geom_build(model, shft, 1, &geom);
+            scf_run(model, &geom, task->dens, 0, &state);
+            tot_grad(model, shft, state.dens, 1, side ? backward : forward);
+            gdft_arena_free(disp);
         }
-        for (int64_t k = 0; k < dimension; k++)
-            task->hess[index * dimension + k] = (forward[k] - backward[k]) / (2.0f * step);
+        for (int64_t k = 0; k < dim; k++)
+            task->hess[idx * dim + k] = (forward[k] - backward[k]) / (2.0f * step);
     }
     gdft_arena_free(mark);
 }
 
 /* Symmetrized central differences of the gradient; each displacement restarts from the stable base densities, so it
  * needs no stability analysis. Displacements run in parallel, each single-threaded. */
-void gdft_pm7_hess(const model_t *model, const float *coordinates, const float *densities, int nthreads,
-                      float *hessian) {
-    const int64_t dimension = 3 * model->atoms->atom_cnt;
+void gdft_pm7_hess(const model_t *model, const float *xyz, const float *dens, int nthreads,
+                      float *hess) {
+    GDFT_SPAN_FN("nddo");
+    const int64_t dim = 3 * model->atoms->atom_cnt;
     const int blas_thrs = model->blas->get_threads ? model->blas->get_threads() : 0;
     if (nthreads > 1 && model->blas->set_threads) model->blas->set_threads(1);
-    hess_task_t task = {model, coordinates, densities, hessian, 0};
-    parallel_run(nthreads, hess_worker, &task);
+    hess_task_t task = {model, xyz, dens, hess, 0};
+    parallel_run(nthreads, hess_wrk, &task);
     if (nthreads > 1 && model->blas->set_threads) model->blas->set_threads(blas_thrs);
-    for (int64_t i = 0; i < dimension; i++)
+    for (int64_t i = 0; i < dim; i++)
         for (int64_t j = 0; j < i; j++)
-            hessian[i * dimension + j] = hessian[j * dimension + i] =
-                0.5f * (hessian[i * dimension + j] + hessian[j * dimension + i]);
+            hess[i * dim + j] = hess[j * dim + i] =
+                0.5f * (hess[i * dim + j] + hess[j * dim + i]);
 }
 
 /* Lowest orbital-rotation curvature of a converged state (coefficients with orbitals as columns) and the
  * coefficients rotated by `angle` along its eigenvector. */
-float gdft_pm7_lrot(const model_t *model, const float *coordinates, const float *coefficients,
-                                const float *mo_eps, float angle, int nthreads, float *rotated) {
+float gdft_pm7_lrot(const model_t *model, const float *xyz, const float *coeffs,
+                                const float *mo_eps, float angle, int nthreads, float *rot) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = model->atoms->atom_cnt, norb = model->atoms->offs[natom], square = norb * norb;
     const size_t size = (size_t)(model->spins * square) * sizeof(float);
     nthreads = nddo_thrs(natom, nthreads);
     const gdft_mark mark = gdft_arena_mark();
-    float *vectors = gdft_take(size), *turned = gdft_take(size);
+    float *vecs = gdft_take(size), *turned = gdft_take(size);
     for (int64_t s = 0; s < model->spins; s++)
         for (int64_t i = 0; i < norb; i++)
-            for (int64_t k = 0; k < norb; k++) vectors[s * square + k * norb + i] = coefficients[s * square + i * norb + k];
-    geom_t geometry;
-    geom_build(model, coordinates, nthreads, &geometry);
-    const float curv = low_rot(model, &geometry, vectors, mo_eps, angle, turned);
+            for (int64_t k = 0; k < norb; k++) vecs[s * square + k * norb + i] = coeffs[s * square + i * norb + k];
+    geom_t geom;
+    geom_build(model, xyz, nthreads, &geom);
+    const float curv = low_rot(model, &geom, vecs, mo_eps, angle, turned);
     for (int64_t s = 0; s < model->spins; s++)
         for (int64_t i = 0; i < norb; i++)
-            for (int64_t k = 0; k < norb; k++) rotated[s * square + i * norb + k] = turned[s * square + k * norb + i];
+            for (int64_t k = 0; k < norb; k++) rot[s * square + i * norb + k] = turned[s * square + k * norb + i];
     gdft_arena_free(mark);
     return curv;
 }
 
 /* G[total, spin] plus the core Hamiltonian for every spin density (closed shells store the total). */
-void gdft_pm7_fock(const model_t *model, const float *matrix, const float *repulsion, const float *densities,
+void gdft_pm7_fock(const model_t *model, const float *mat, const float *rep, const float *dens,
                    int nthreads, float *fock) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = model->atoms->atom_cnt, norb = model->atoms->offs[natom];
-    geom_t geometry = {natom, norb, nthreads, NULL, (float *)matrix, (float *)repulsion, NULL, 0.0f, 0.0f, 0.0f};
-    fock_matrices(model, &geometry, densities, fock);
+    geom_t geom = {natom, norb, nthreads, NULL, (float *)mat, (float *)rep, NULL, 0.0f, 0.0f, 0.0f};
+    fock_mats(model, &geom, dens, fock);
 }
 
-void gdft_pm7_grad(const model_t *model, const float *coordinates, const float *densities, int nthreads,
+void gdft_pm7_grad(const model_t *model, const float *xyz, const float *dens, int nthreads,
                        float *grad) {
-    tot_grad(model, coordinates, densities, nthreads, grad);
+    GDFT_SPAN_FN("nddo");
+    tot_grad(model, xyz, dens, nthreads, grad);
 }
 
-void gdft_pm7_1c(const model_t *model, float *matrix) {
+void gdft_pm7_1c(const model_t *model, float *mat) {
+    GDFT_SPAN_FN("nddo");
     const int64_t norb = model->atoms->offs[model->atoms->atom_cnt];
-    for (int64_t i = 0; i < norb; i++) matrix[i * norb + i] += model->e_1c[i];
+    for (int64_t i = 0; i < norb; i++) mat[i * norb + i] += model->e_1c[i];
 }
 
 /* Coulomb and exchange contraction of the one- and two-center integrals. */
@@ -731,10 +740,10 @@ static void fock_dispatch(int ns, int np, const float *w, int64_t sets, const fl
 #undef CASE
 }
 
-void nddo_gather(const float *matrix, int64_t norb, int64_t row, int64_t col, int rows, int cols,
+void nddo_gather(const float *mat, int64_t norb, int64_t row, int64_t col, int rows, int cols,
                    float *out) {
     for (int a = 0; a < rows; a++)
-        memcpy(out + a * cols, matrix + (row + a) * norb + col, (size_t)cols * sizeof(float));
+        memcpy(out + a * cols, mat + (row + a) * norb + col, (size_t)cols * sizeof(float));
 }
 
 typedef struct {
@@ -742,35 +751,35 @@ typedef struct {
     const float *spin, *rep, *pack;
     const int64_t *offs;
     int64_t sets;
-    float *out, *accumulators, *buffers;
+    float *out, *accs, *bufs;
     int64_t next;
 } fock_task_t;
 
-static void fock_worker(void *context, int thr) {
-    fock_task_t *task = context;
+static void fock_wrk(void *ctx, int thr) {
+    fock_task_t *task = ctx;
     const atoms_t *atoms = task->atoms;
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom], width = atoms->wid, sets = task->sets;
     const int64_t square = norb * norb, stride = natom * sets * WIDTH2;
     const float *packed = task->pack, *spin = task->spin;
-    float *acc = task->accumulators + (size_t)thr * stride;
-    float *cross = task->buffers + (size_t)thr * 2 * sets * WIDTH2, *ex = cross + sets * WIDTH2;
+    float *acc = task->accs + (size_t)thr * stride;
+    float *cross = task->bufs + (size_t)thr * 2 * sets * WIDTH2, *ex = cross + sets * WIDTH2;
     FOR_EACH(source, task->next, natom) {
         const int ns = (int)atoms->cnts[source];
         const int64_t h0 = atoms->offs[source];
-        const float *restrict one = atoms->one_center + (size_t)source * width * width * width * width;
+        const float *restrict one = atoms->one_ctr + (size_t)source * width * width * width * width;
         for (int64_t set = 0; set < sets; set++) {
             const float *restrict dens = packed + (source * sets + set) * WIDTH2;
             float *restrict out = acc + (source * sets + set) * WIDTH2;
             for (int a = 0; a < ns; a++)
                 for (int b = 0; b < ns; b++) {
-                    float coul = 0.0f, exchanged = 0.0f;
+                    float coul = 0.0f, swp = 0.0f;
                     for (int c = 0; c < ns; c++)
                         for (int d = 0; d < ns; d++) {
                             coul += one[((a * width + b) * width + c) * width + d] * dens[c * ns + d];
-                            exchanged += one[((a * width + c) * width + b) * width + d] *
+                            swp += one[((a * width + c) * width + b) * width + d] *
                                          spin[set * square + (h0 + c) * norb + h0 + d];
                         }
-                    out[a * ns + b] += coul - exchanged;
+                    out[a * ns + b] += coul - swp;
                 }
         }
         for (int64_t prt = source + 1; prt < natom; prt++) {
@@ -793,26 +802,27 @@ static void fock_worker(void *context, int thr) {
 }
 
 /* output_s = G[total_s, spin_s] for `sets` symmetric density pairs at once. */
-void gdft_coul_ex(const atoms_t *atoms, const float *total, const float *spin, const float *repulsion,
+void gdft_coul_ex(const atoms_t *atoms, const float *total, const float *spin, const float *rep,
                            int64_t sets, int nthreads, float *output) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom], npair = natom * (natom - 1) / 2;
     const int64_t square = norb * norb, stride = natom * sets * WIDTH2;
     nthreads = nddo_thrs(natom, nthreads);
     /* one block: packed diagonal totals, per-thread accumulators and cross/exchange buffers; the pair offsets are
      * int64 indices, so they come from their own slot rather than from the float block. */
     const size_t len = (size_t)(stride + nthreads * (stride + 2 * sets * WIDTH2));
-    float *memory = gdft_scr(0, len * sizeof(float));
-    int64_t *offsets = gdft_scr(1, (size_t)(npair + 1) * sizeof(int64_t));
-    pair_offsets(atoms, offsets);
-    float *packed = memory, *acc = packed + stride, *buffers = acc + nthreads * stride;
+    float *mem = gdft_scr(0, len * sizeof(float));
+    int64_t *offs = gdft_scr(1, (size_t)(npair + 1) * sizeof(int64_t));
+    pair_offs(atoms, offs);
+    float *packed = mem, *acc = packed + stride, *bufs = acc + nthreads * stride;
     memset(output, 0, (size_t)(sets * square) * sizeof(float));
     memset(acc, 0, (size_t)(nthreads * stride) * sizeof(float));
     for (int64_t atom = 0; atom < natom; atom++)
         for (int64_t set = 0; set < sets; set++)
             nddo_gather(total + set * square, norb, atoms->offs[atom], atoms->offs[atom], (int)atoms->cnts[atom],
                    (int)atoms->cnts[atom], packed + (atom * sets + set) * WIDTH2);
-    fock_task_t task = {atoms, spin, repulsion, packed, offsets, sets, output, acc, buffers, 0};
-    parallel_run(nthreads, fock_worker, &task);
+    fock_task_t task = {atoms, spin, rep, packed, offs, sets, output, acc, bufs, 0};
+    parallel_run(nthreads, fock_wrk, &task);
     for (int64_t atom = 0; atom < natom; atom++) {
         const int count = (int)atoms->cnts[atom];
         const int64_t h0 = atoms->offs[atom];
@@ -846,14 +856,14 @@ typedef struct {
     float turn[2][WIDTH][WIDTH];
 } gen_t;
 
-static void gen_build(const float *forms, gen_t *generators) {
-    memset(generators, 0, sizeof *generators);
+static void gen_build(const float *forms, gen_t *gens) {
+    memset(gens, 0, sizeof *gens);
     for (int dir = 0; dir < 2; dir++) {
         float axes[3][3] = {{0.0f}};
         axes[dir][2] = 1.0f;
         axes[2][dir] = -1.0f;
         for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++) generators->turn[dir][1 + i][1 + j] = axes[i][j];
+            for (int j = 0; j < 3; j++) gens->turn[dir][1 + i][1 + j] = axes[i][j];
         for (int n = 0; n < 5; n++)
             for (int m = 0; m < 5; m++) {
                 float total = 0.0f;
@@ -864,7 +874,7 @@ static void gen_build(const float *forms, gen_t *generators) {
                             change += axes[i][k] * forms[9 * n + 3 * k + j] + forms[9 * n + 3 * i + k] * axes[j][k];
                         total += forms[9 * m + 3 * i + j] * change;
                     }
-                generators->turn[dir][4 + m][4 + n] = total;
+                gens->turn[dir][4 + m][4 + n] = total;
             }
     }
 }
@@ -872,29 +882,29 @@ static void gen_build(const float *forms, gen_t *generators) {
 static void loc_dens(const pair_t *pair, int64_t spins, dens_set_t *loc) {
     if (pair->wid == 1) return;
     const int ns = pair->ns, np = pair->np;
-    rotate_index(loc->total_source, 1, ns, ns, pair->transform, 1);
-    rotate_index(loc->total_source, ns, ns, 1, pair->transform, 1);
-    rotate_index(loc->total_partner, 1, np, np, pair->transform, 1);
-    rotate_index(loc->total_partner, np, np, 1, pair->transform, 1);
-    rotate_index(loc->total_cross, 1, ns, np, pair->transform, 1);
-    rotate_index(loc->total_cross, ns, np, 1, pair->transform, 1);
+    rot_idx(loc->total_source, 1, ns, ns, pair->xform, 1);
+    rot_idx(loc->total_source, ns, ns, 1, pair->xform, 1);
+    rot_idx(loc->total_partner, 1, np, np, pair->xform, 1);
+    rot_idx(loc->total_partner, np, np, 1, pair->xform, 1);
+    rot_idx(loc->total_cross, 1, ns, np, pair->xform, 1);
+    rot_idx(loc->total_cross, ns, np, 1, pair->xform, 1);
     for (int64_t spin = 0; spin < spins; spin++) {
-        rotate_index(loc->cross[spin], 1, ns, np, pair->transform, 1);
-        rotate_index(loc->cross[spin], ns, np, 1, pair->transform, 1);
+        rot_idx(loc->cross[spin], 1, ns, np, pair->xform, 1);
+        rot_idx(loc->cross[spin], ns, np, 1, pair->xform, 1);
     }
 }
 
 /* Contract one set of pair integrals with the local densities. gradient, when given, receives the derivative of the
  * contraction with respect to every density block, which the perpendicular components need. */
-static float ctr_pair(const pair_t *pair, const dens_set_t *loc, int64_t spins, float spin_weight,
+static float ctr_pair(const pair_t *pair, const dens_set_t *loc, int64_t spins, float spin_wt,
                            dens_set_t *grad) {
     const int ns = pair->ns, np = pair->np;
     float e = 0.0f;
-    for (int i = 0; i < ns * np; i++) e += 2.0f * loc->total_cross[i] * pair->resonance[i];
+    for (int i = 0; i < ns * np; i++) e += 2.0f * loc->total_cross[i] * pair->reson[i];
     for (int i = 0; i < ns * ns; i++) e += loc->total_source[i] * pair->attr_src[i];
     for (int i = 0; i < np * np; i++) e += loc->total_partner[i] * pair->attr_prt[i];
     if (grad) {
-        for (int i = 0; i < ns * np; i++) grad->total_cross[i] = 2.0f * pair->resonance[i];
+        for (int i = 0; i < ns * np; i++) grad->total_cross[i] = 2.0f * pair->reson[i];
         for (int i = 0; i < ns * ns; i++) grad->total_source[i] = pair->attr_src[i];
         for (int i = 0; i < np * np; i++) grad->total_partner[i] = pair->attr_prt[i];
         for (int64_t spin = 0; spin < spins; spin++) memset(grad->cross[spin], 0, sizeof grad->cross[spin]);
@@ -919,23 +929,23 @@ static float ctr_pair(const pair_t *pair, const dens_set_t *loc, int64_t spins, 
                     _Pragma("omp simd reduction(+ : value)")
                     for (int d = 0; d < np; d++) value += blk[c * np + d] * loc->cross[spin][b * np + d];
                     ex += loc->cross[spin][a * np + c] * value;
-                    if (grad) grad->cross[spin][a * np + c] -= 2.0f * spin_weight * value;
+                    if (grad) grad->cross[spin][a * np + c] -= 2.0f * spin_wt * value;
                 }
-                e -= spin_weight * ex;
+                e -= spin_wt * ex;
             }
         }
     return e;
 }
 
 /* sum gradient[a c] (K_row^T X + X K_column)[a c] */
-static float turned_ctr(const float *grad, const float *matrix, int rows, int cols,
+static float turned_ctr(const float *grad, const float *mat, int rows, int cols,
                                 const float row_turn[WIDTH][WIDTH], const float col_turn[WIDTH][WIDTH]) {
     float total = 0.0f;
     for (int a = 0; a < rows; a++)
         for (int c = 0; c < cols; c++) {
             float change = 0.0f;
-            for (int k = 0; k < rows; k++) change += row_turn[k][a] * matrix[k * cols + c];
-            for (int k = 0; k < cols; k++) change += matrix[a * cols + k] * col_turn[k][c];
+            for (int k = 0; k < rows; k++) change += row_turn[k][a] * mat[k * cols + c];
+            for (int k = 0; k < cols; k++) change += mat[a * cols + k] * col_turn[k][c];
             total += grad[a * cols + c] * change;
         }
     return total;
@@ -944,32 +954,32 @@ static float turned_ctr(const float *grad, const float *matrix, int rows, int co
 typedef struct {
     const atoms_t *atoms;
     const prep_t *prepared;
-    const pair_set_t *settings;
-    const core_const_t *constants;
-    const gen_t *generators;
-    const float *coords, *tot, *spin;
+    const pair_set_t *cfg;
+    const core_const_t *csts;
+    const gen_t *gens;
+    const float *xyz, *tot, *spin;
     int64_t spins;
     float spin_wt, *partial;
     int64_t next;
 } grad_task_t;
 
-static void grad_worker(void *context, int thr) {
-    grad_task_t *task = context;
+static void grad_wrk(void *ctx, int thr) {
+    grad_task_t *task = ctx;
     const atoms_t *atoms = task->atoms;
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom], spins = task->spins;
     float *own = task->partial + (size_t)thr * natom * 3;
-    pair_t pair, slope;
-    dens_set_t loc, derivative;
+    pair_t pair, slp;
+    dens_set_t loc, deriv;
     FOR_EACH(source, task->next, natom) {
         const int ns = (int)atoms->cnts[source];
         const int64_t h0 = atoms->offs[source];
         for (int64_t prt = source + 1; prt < natom; prt++) {
             const int np = (int)atoms->cnts[prt];
             const int64_t h1 = atoms->offs[prt];
-            float displacement[3];
+            float disp[3];
             for (int axis = 0; axis < 3; axis++)
-                displacement[axis] = task->coords[3 * prt + axis] - task->coords[3 * source + axis];
-            local_pair(atoms, task->prepared, task->settings, source, prt, displacement, &pair, &slope);
+                disp[axis] = task->xyz[3 * prt + axis] - task->xyz[3 * source + axis];
+            local_pair(atoms, task->prepared, task->cfg, source, prt, disp, &pair, &slp);
             nddo_gather(task->tot, norb, h0, h0, ns, ns, loc.total_source);
             nddo_gather(task->tot, norb, h1, h1, np, np, loc.total_partner);
             nddo_gather(task->tot, norb, h0, h1, ns, np, loc.total_cross);
@@ -977,23 +987,23 @@ static void grad_worker(void *context, int thr) {
                 nddo_gather(task->spin + s * norb * norb, norb, h0, h1, ns, np, loc.cross[s]);
             loc_dens(&pair, spins, &loc);
             float core_slp;
-            pair_crep(atoms, task->constants, source, prt, pair.dist, pair.monopole, slope.monopole,
+            pair_crep(atoms, task->csts, source, prt, pair.dist, pair.monop, slp.monop,
                                 &core_slp);
-            const float radial = ctr_pair(&slope, &loc, spins, task->spin_wt, NULL) + core_slp;
+            const float radial = ctr_pair(&slp, &loc, spins, task->spin_wt, NULL) + core_slp;
             float frc[3];
-            for (int axis = 0; axis < 3; axis++) frc[axis] = radial * displacement[axis] / pair.dist;
+            for (int axis = 0; axis < 3; axis++) frc[axis] = radial * disp[axis] / pair.dist;
             if (pair.wid > 1) {
-                ctr_pair(&pair, &loc, spins, task->spin_wt, &derivative);
+                ctr_pair(&pair, &loc, spins, task->spin_wt, &deriv);
                 for (int dir = 0; dir < 2; dir++) {
-                    const float(*turn)[WIDTH] = task->generators->turn[dir];
+                    const float(*turn)[WIDTH] = task->gens->turn[dir];
                     float change =
-                        turned_ctr(derivative.total_source, loc.total_source, ns, ns, turn, turn) +
-                        turned_ctr(derivative.total_partner, loc.total_partner, np, np, turn, turn) +
-                        turned_ctr(derivative.total_cross, loc.total_cross, ns, np, turn, turn);
+                        turned_ctr(deriv.total_source, loc.total_source, ns, ns, turn, turn) +
+                        turned_ctr(deriv.total_partner, loc.total_partner, np, np, turn, turn) +
+                        turned_ctr(deriv.total_cross, loc.total_cross, ns, np, turn, turn);
                     for (int64_t s = 0; s < spins; s++)
-                        change += turned_ctr(derivative.cross[s], loc.cross[s], ns, np, turn, turn);
+                        change += turned_ctr(deriv.cross[s], loc.cross[s], ns, np, turn, turn);
                     for (int axis = 0; axis < 3; axis++)
-                        frc[axis] += change / pair.dist * pair.transform[1 + axis][1 + dir];
+                        frc[axis] += change / pair.dist * pair.xform[1 + axis][1 + dir];
                 }
             }
             for (int axis = 0; axis < 3; axis++) {
@@ -1004,21 +1014,22 @@ static void grad_worker(void *context, int thr) {
     }
 }
 
-void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *settings, const core_const_t *constants,
-                        const float *coordinates, const float *total, const float *spin, int64_t spins,
-                        float spin_weight, int nthreads, float *grad) {
+void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *cfg, const core_const_t *csts,
+                        const float *xyz, const float *total, const float *spin, int64_t spins,
+                        float spin_wt, int nthreads, float *grad) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = atoms->atom_cnt;
     nthreads = nddo_thrs(natom, nthreads);
     prep_t prepared;
     prepare(atoms, &prepared, 1);
-    gen_t generators;
-    gen_build(atoms->diff_forms, &generators);
+    gen_t gens;
+    gen_build(atoms->diff_forms, &gens);
     const size_t bytes = (size_t)(nthreads * natom * 3) * sizeof(float);
     float *partial = gdft_scr(0, bytes);
     memset(partial, 0, bytes);
-    grad_task_t task = {atoms, &prepared, settings, constants,   &generators, coordinates,
-                         total, spin,      spins,    spin_weight, partial,     0};
-    parallel_run(nthreads, grad_worker, &task);
+    grad_task_t task = {atoms, &prepared, cfg, csts,   &gens, xyz,
+                         total, spin,      spins,    spin_wt, partial,     0};
+    parallel_run(nthreads, grad_wrk, &task);
     for (int64_t i = 0; i < 3 * natom; i++) {
         grad[i] = 0.0f;
         for (int t = 0; t < nthreads; t++) grad[i] += partial[(size_t)t * natom * 3 + i];
@@ -1028,7 +1039,7 @@ void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *settings, const core
 /* PM7 hydrogen-bond correction (MOPAC EH_plus) and its gradient. */
 
 typedef struct {
-    int64_t donor, acc, hydrogen, att[2][3], cnts[2], excluded;
+    int64_t donor, acc, hyd, att[2][3], cnts[2], excluded;
 } bond_t;
 
 static float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -1063,9 +1074,9 @@ static float tor(const float *x, int64_t h0, int64_t h1, int64_t h2, int64_t h3)
     diff(x, h0, h2, end);
     const float along_start = dot3(start, axis), along_end = dot3(end, axis);
     for (int i = 0; i < 3; i++) start[i] -= along_start * axis[i], end[i] -= along_end * axis[i];
-    const float start_len = sqrtf(dot3(start, start)), end_length = sqrtf(dot3(end, end));
-    if (start_len < 1.0e-6f || end_length < 1.0e-6f) return 0.0f;
-    const float turn = clip_acos(dot3(start, end) / (start_len * end_length));
+    const float start_len = sqrtf(dot3(start, start)), end_len = sqrtf(dot3(end, end));
+    if (start_len < 1.0e-6f || end_len < 1.0e-6f) return 0.0f;
+    const float turn = clip_acos(dot3(start, end) / (start_len * end_len));
     if (turn < 4.0e-4f) return 0.0f;
     float cross[3];
     for (int i = 0; i < 3; i++)
@@ -1092,7 +1103,7 @@ static int bonded(const float *x, const sites_t *sites, int64_t atom, int64_t ct
 }
 
 /* Bonded atoms in atom order, keeping at most the four nearest. */
-static int64_t nearest_nbrs(const float *x, const sites_t *sites, int64_t ctr, int64_t *found) {
+static int64_t near_nbrs(const float *x, const sites_t *sites, int64_t ctr, int64_t *found) {
     int64_t count = 0;
     for (int64_t atom = 0; atom < sites->atom_cnt; atom++) {
         if (!bonded(x, sites, atom, ctr)) continue;
@@ -1111,29 +1122,29 @@ static int64_t nearest_nbrs(const float *x, const sites_t *sites, int64_t ctr, i
     return count;
 }
 
-static int64_t far_cand(const float *x, const int64_t *cands, int64_t count, int64_t hydrogen,
+static int64_t far_cand(const float *x, const int64_t *cands, int64_t count, int64_t hyd,
                                   const int64_t *taken, int64_t taken_cnt) {
     int64_t chosen = -1;
     float longest = -1.0f;
     for (int64_t slot = 0; slot < count; slot++) {
         const int64_t atom = cands[slot];
         if (contains(taken, taken_cnt, atom)) continue;
-        const float len = atom_dist(x, atom, hydrogen);
+        const float len = atom_dist(x, atom, hyd);
         if (len > longest) chosen = atom, longest = len;
     }
     return chosen;
 }
 
-static void att_atoms(const float *x, const sites_t *sites, int64_t heavy, int64_t hydrogen,
+static void att_atoms(const float *x, const sites_t *sites, int64_t heavy, int64_t hyd,
                            const int64_t *nbrs, int64_t count, int64_t *scr, int64_t *chosen) {
     chosen[0] = chosen[1] = chosen[2] = -1;
     const int64_t own =
-        atom_dist(x, heavy, hydrogen) < sites->rad[heavy] + sites->rad[hydrogen] ? hydrogen : heavy;
+        atom_dist(x, heavy, hyd) < sites->rad[heavy] + sites->rad[hyd] ? hyd : heavy;
     if (count >= 3) {
         for (int slot = 0; slot < 3; slot++)
-            chosen[slot] = far_cand(x, nbrs, count, hydrogen, chosen, slot);
+            chosen[slot] = far_cand(x, nbrs, count, hyd, chosen, slot);
     } else if (count == 2) {
-        chosen[0] = far_cand(x, nbrs, count, hydrogen, chosen, 0);
+        chosen[0] = far_cand(x, nbrs, count, hyd, chosen, 0);
         chosen[1] = nbrs[1] != chosen[0] ? nbrs[1] : nbrs[0];
         chosen[2] = own;
     } else if (count == 1) {
@@ -1141,7 +1152,7 @@ static void att_atoms(const float *x, const sites_t *sites, int64_t heavy, int64
         int64_t h1 = 0;
         for (int64_t atom = 0; atom < sites->atom_cnt; atom++)
             if (bonded(x, sites, atom, nbrs[0])) scr[h1++] = atom;
-        chosen[1] = far_cand(x, scr, h1, hydrogen, chosen, 0);
+        chosen[1] = far_cand(x, scr, h1, hyd, chosen, 0);
         chosen[2] = own;
     } else {
         chosen[0] = chosen[1] = chosen[2] = own;
@@ -1151,52 +1162,52 @@ static void att_atoms(const float *x, const sites_t *sites, int64_t heavy, int64
 }
 
 /* Whether `acceptor` accepts a bond from the donor `heavy` through `hydrogen`. */
-static int accepts(const float *x, const sites_t *sites, const bond_const_t *constants, int64_t heavy, int64_t hydrogen,
-                   int64_t acceptor) {
-    return sites->scales[acceptor] != 0.0f && acceptor != heavy &&
-           atom_dist(x, acceptor, heavy) < constants->acc_cut &&
-           bond_ang(x, acceptor, hydrogen, heavy) > 0.5f * M_PI;
+static int accepts(const float *x, const sites_t *sites, const bond_const_t *csts, int64_t heavy, int64_t hyd,
+                   int64_t acc) {
+    return sites->scls[acc] != 0.0f && acc != heavy &&
+           atom_dist(x, acc, heavy) < csts->acc_cut &&
+           bond_ang(x, acc, hyd, heavy) > 0.5f * M_PI;
 }
 
 /* Every hydrogen bond of a geometry, in MOPAC's order, in the arena. */
-static bond_t *find_bonds(const float *x, const sites_t *sites, const bond_const_t *constants, int64_t *bond_cnt) {
+static bond_t *find_bonds(const float *x, const sites_t *sites, const bond_const_t *csts, int64_t *bond_cnt) {
     const int64_t natom = sites->atom_cnt;
-    int64_t *hydrogens = gdft_take((size_t)natom * sizeof(int64_t));
+    int64_t *hyds = gdft_take((size_t)natom * sizeof(int64_t));
     int64_t *used = gdft_take_zeros((size_t)natom * sizeof(int64_t));
     int64_t *scr = gdft_take((size_t)natom * sizeof(int64_t));
     int64_t donors = 0;
     for (int64_t heavy = 0; heavy < natom; heavy++) {
-        if (sites->scales[heavy] == 0.0f) continue;
+        if (sites->scls[heavy] == 0.0f) continue;
         for (int64_t atom = 0; atom < natom; atom++)
-            if (sites->donors[atom] && !used[atom] && atom_dist(x, heavy, atom) < constants->donor_dist) {
-                hydrogens[donors++] = atom;
+            if (sites->donors[atom] && !used[atom] && atom_dist(x, heavy, atom) < csts->donor_dist) {
+                hyds[donors++] = atom;
                 used[atom] = 1;
             }
     }
-    int64_t count = 0, capacity = 0; /* candidates including repeats bound the number of bonds */
+    int64_t count = 0, cap = 0; /* candidates including repeats bound the number of bonds */
     for (int64_t heavy = 0; heavy < natom; heavy++) {
-        if (sites->scales[heavy] == 0.0f) continue;
+        if (sites->scls[heavy] == 0.0f) continue;
         for (int64_t h = 0; h < donors; h++) {
-            if (atom_dist(x, heavy, hydrogens[h]) >= constants->donor_dist) continue;
-            for (int64_t acceptor = 0; acceptor < natom; acceptor++)
-                capacity += accepts(x, sites, constants, heavy, hydrogens[h], acceptor);
+            if (atom_dist(x, heavy, hyds[h]) >= csts->donor_dist) continue;
+            for (int64_t acc_val = 0; acc_val < natom; acc_val++)
+                cap += accepts(x, sites, csts, heavy, hyds[h], acc_val);
         }
     }
-    bond_t *bonds = gdft_take((size_t)capacity * sizeof(bond_t));
+    bond_t *bonds = gdft_take((size_t)cap * sizeof(bond_t));
     for (int64_t heavy = 0; heavy < natom; heavy++) {
-        if (sites->scales[heavy] == 0.0f) continue;
+        if (sites->scls[heavy] == 0.0f) continue;
         for (int64_t h = 0; h < donors; h++) {
-            const int64_t hydrogen = hydrogens[h];
-            if (atom_dist(x, heavy, hydrogen) >= constants->donor_dist) continue;
-            for (int64_t acceptor = 0; acceptor < natom; acceptor++) {
-                if (!accepts(x, sites, constants, heavy, hydrogen, acceptor)) continue;
+            const int64_t hyd = hyds[h];
+            if (atom_dist(x, heavy, hyd) >= csts->donor_dist) continue;
+            for (int64_t acc_val = 0; acc_val < natom; acc_val++) {
+                if (!accepts(x, sites, csts, heavy, hyd, acc_val)) continue;
                 int repeated = 0;
                 for (int64_t i = 0; i < count && !repeated; i++)
-                    repeated = bonds[i].hydrogen == hydrogen &&
-                               ((bonds[i].donor == heavy && bonds[i].acc == acceptor) ||
-                                (bonds[i].donor == acceptor && bonds[i].acc == heavy));
+                    repeated = bonds[i].hyd == hyd &&
+                               ((bonds[i].donor == heavy && bonds[i].acc == acc_val) ||
+                                (bonds[i].donor == acc_val && bonds[i].acc == heavy));
                 if (repeated) continue;
-                bonds[count].donor = heavy, bonds[count].hydrogen = hydrogen, bonds[count].acc = acceptor;
+                bonds[count].donor = heavy, bonds[count].hyd = hyd, bonds[count].acc = acc_val;
                 count++;
             }
         }
@@ -1206,15 +1217,15 @@ static bond_t *find_bonds(const float *x, const sites_t *sites, const bond_const
         const int64_t heavies[2] = {bond->donor, bond->acc};
         int64_t found[2][8], found_count[2];
         for (int side = 0; side < 2; side++) {
-            found_count[side] = nearest_nbrs(x, sites, heavies[side], found[side]);
+            found_count[side] = near_nbrs(x, sites, heavies[side], found[side]);
             bond->cnts[side] = found_count[side];
-            att_atoms(x, sites, heavies[side], bond->hydrogen, found[side], found_count[side], scr,
+            att_atoms(x, sites, heavies[side], bond->hyd, found[side], found_count[side], scr,
                            bond->att[side]);
         }
         bond->excluded = 0;
         for (int64_t slot = 0; slot < found_count[0]; slot++) {
             const int64_t atom = found[0][slot];
-            if (atom == bond->acc || (atom != bond->hydrogen && contains(found[1], found_count[1], atom)))
+            if (atom == bond->acc || (atom != bond->hyd && contains(found[1], found_count[1], atom)))
                 bond->excluded = 1;
         }
     }
@@ -1222,112 +1233,113 @@ static bond_t *find_bonds(const float *x, const sites_t *sites, const bond_const
     return bonds;
 }
 
-static void env_fac(const float *x, const sites_t *sites, const bond_const_t *constants, int64_t heavy,
-                               int64_t hydrogen, const int64_t *attached, int64_t count, float *angular,
+static void env_fac(const float *x, const sites_t *sites, const bond_const_t *csts, int64_t heavy,
+                               int64_t hyd, const int64_t *attached, int64_t count, float *ang,
                                float *tor_out) {
     const int64_t anchor = attached[0], partner = attached[1], outer = attached[2];
-    float sh = constants->tet_ang, alternative = constants->tet_ang;
-    float tor_sh = constants->tet_tor, pyramid = 0.0f;
+    float sh = csts->tet_ang, alt = csts->tet_ang;
+    float tor_sh = csts->tet_tor, pyramid = 0.0f;
     int terminal = 0;
     if (count == sites->trigonal_nbrs[heavy]) {
         tor_sh = 0.0f;
         if (sites->terminal[heavy]) {
-            sh = M_PI, alternative = constants->trigonal_ang, terminal = 1;
+            sh = M_PI, alt = csts->trigonal_ang, terminal = 1;
         } else {
-            sh = alternative = constants->trigonal_ang;
+            sh = alt = csts->trigonal_ang;
         }
     } else if (sites->pyr[heavy]) {
         pyramid = refl(wrapped(tor(x, partner, anchor, heavy, outer)));
         const float degrees = fabsf(pyramid) * 180.0f / M_PI;
-        const float fraction = (constants->tet_tor * 180.0f / M_PI - degrees) /
-                                (constants->tet_tor * 180.0f / M_PI);
-        tor_sh += fraction * constants->pyr_tor_span;
-        sh = alternative = sh - fraction * constants->pyr_ang_span;
+        const float fraction = (csts->tet_tor * 180.0f / M_PI - degrees) /
+                                (csts->tet_tor * 180.0f / M_PI);
+        tor_sh += fraction * csts->pyr_tor_span;
+        sh = alt = sh - fraction * csts->pyr_ang_span;
     }
-    const float bend = bond_ang(x, anchor, heavy, hydrogen);
-    const float h0 = cosf(sh - bend), h1 = cosf(alternative - bend);
-    *angular = h0 > h1 ? h0 : h1;
-    float corr = wrapped(tor(x, partner, anchor, heavy, hydrogen));
+    const float bend = bond_ang(x, anchor, heavy, hyd);
+    const float h0 = cosf(sh - bend), h1 = cosf(alt - bend);
+    *ang = h0 > h1 ? h0 : h1;
+    float corr = wrapped(tor(x, partner, anchor, heavy, hyd));
     if (!terminal || fabsf(corr) > 0.5f * M_PI) corr = refl(corr);
-    float torsional;
+    float tors;
     if (pyramid < 0.0f) {
-        torsional = cosf(wrapped(tor_sh - corr));
+        tors = cosf(wrapped(tor_sh - corr));
     } else if (pyramid > 0.0f) {
-        torsional = cosf(wrapped(-tor_sh - corr));
+        tors = cosf(wrapped(-tor_sh - corr));
     } else {
         const float a = cosf(wrapped(tor_sh - corr)), b = cosf(wrapped(-tor_sh - corr));
-        torsional = a > b ? a : b;
+        tors = a > b ? a : b;
     }
-    if (terminal && atom_dist(x, hydrogen, heavy) > atom_dist(x, hydrogen, anchor)) torsional = 0.0f;
-    if (outer == partner || outer == hydrogen) torsional = 1.0f;
-    *tor_out = torsional;
+    if (terminal && atom_dist(x, hyd, heavy) > atom_dist(x, hyd, anchor)) tors = 0.0f;
+    if (outer == partner || outer == hyd) tors = 1.0f;
+    *tor_out = tors;
 }
 
-static float fermi_sw(float value, float steepness) { return 1.0f / (1.0f + expf(-steepness * (value - 1.0f))); }
+static float fermi_sw(float value, float steep) { return 1.0f / (1.0f + expf(-steep * (value - 1.0f))); }
 
-static float bond_e(const float *x, const sites_t *sites, const bond_const_t *constants, const bond_t *bond) {
+static float bond_e(const float *x, const sites_t *sites, const bond_const_t *csts, const bond_t *bond) {
     if (bond->excluded) return 0.0f;
-    const int64_t hydrogen = bond->hydrogen, donor = bond->donor, acceptor = bond->acc;
-    const float lin = -cosf(bond_ang(x, donor, hydrogen, acceptor));
+    const int64_t hyd = bond->hyd, donor = bond->donor, acc_val = bond->acc;
+    const float lin = -cosf(bond_ang(x, donor, hyd, acc_val));
     if (lin <= 0.0f) return 0.0f;
     float fit = 1.0f;
     for (int side = 0; side < 2; side++) {
-        float angular, torsional;
-        env_fac(x, sites, constants, side ? acceptor : donor, hydrogen, bond->att[side],
-                           bond->cnts[side], &angular, &torsional);
-        if (angular <= 0.0f || (side == 0 && torsional < 0.0f)) return 0.0f;
-        fit *= angular * fabsf(torsional);
+        float ang, tors;
+        env_fac(x, sites, csts, side ? acc_val : donor, hyd, bond->att[side],
+                           bond->cnts[side], &ang, &tors);
+        if (ang <= 0.0f || (side == 0 && tors < 0.0f)) return 0.0f;
+        fit *= ang * fabsf(tors);
     }
-    const float scl = 0.5f * (sites->scales[donor] + sites->scales[acceptor]);
-    const float donor_len = atom_dist(x, hydrogen, donor);
-    const float acc_len = atom_dist(x, hydrogen, acceptor);
-    const float nearest = donor_len < acc_len ? donor_len : acc_len;
+    const float scl = 0.5f * (sites->scls[donor] + sites->scls[acc_val]);
+    const float donor_len = atom_dist(x, hyd, donor);
+    const float acc_len = atom_dist(x, hyd, acc_val);
+    const float near = donor_len < acc_len ? donor_len : acc_len;
     const float longest = donor_len < acc_len ? acc_len : donor_len;
-    float damping = 1.0f;
-    if (longest - nearest > constants->asym_tol)
-        damping = 1.0f - fermi_sw(nearest / constants->mid_dist, constants->mid_steep);
-    const float sep = atom_dist(x, donor, acceptor);
-    damping *= fermi_sw(sep / constants->contact_dist, constants->contact_steep);
-    damping *= 1.0f - fermi_sw(sep / constants->range_dist, constants->range_steep);
+    float damp = 1.0f;
+    if (longest - near > csts->asym_tol)
+        damp = 1.0f - fermi_sw(near / csts->mid_dist, csts->mid_steep);
+    const float sep = atom_dist(x, donor, acc_val);
+    damp *= fermi_sw(sep / csts->contact_dist, csts->contact_steep);
+    damp *= 1.0f - fermi_sw(sep / csts->range_dist, csts->range_steep);
     const float square = lin * lin;
-    float e = scl / (sep * sep) * square * (1.0f - (1.0f - fit) * (1.0f - fit)) * damping;
-    if (sites->paired[donor] && sites->paired[acceptor]) {
-        float excess = sep - constants->o2_dist;
+    float e = scl / (sep * sep) * square * (1.0f - (1.0f - fit) * (1.0f - fit)) * damp;
+    if (sites->paired[donor] && sites->paired[acc_val]) {
+        float excess = sep - csts->o2_dist;
         if (excess < 0.0f) excess = 0.0f;
-        e += constants->o2_amp * expf(-constants->o2_expo * excess * excess) * square *
+        e += csts->o2_amp * expf(-csts->o2_expn * excess * excess) * square *
                   square;
     }
     return e;
 }
 
 /* Energy and the gradient of every bond at fixed topology (central differences of the involved atoms). */
-float gdft_hbonds(const sites_t *sites, const bond_const_t *constants, const float *coordinates,
+float gdft_hbonds(const sites_t *sites, const bond_const_t *csts, const float *xyz,
                            float *grad) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = sites->atom_cnt;
     int64_t count;
     const gdft_mark mark = gdft_arena_mark();
-    bond_t *bonds = find_bonds(coordinates, sites, constants, &count);
-    float *shifted = gdft_take((size_t)(3 * natom) * sizeof(float));
-    memcpy(shifted, coordinates, (size_t)(3 * natom) * sizeof(float));
+    bond_t *bonds = find_bonds(xyz, sites, csts, &count);
+    float *shft = gdft_take((size_t)(3 * natom) * sizeof(float));
+    memcpy(shft, xyz, (size_t)(3 * natom) * sizeof(float));
     memset(grad, 0, (size_t)(3 * natom) * sizeof(float));
-    const float step = constants->deriv_step;
+    const float step = csts->deriv_step;
     float e = 0.0f;
     for (int64_t b = 0; b < count; b++) {
         const bond_t *bond = &bonds[b];
-        e += bond_e(coordinates, sites, constants, bond);
-        const int64_t inv[9] = {bond->donor,          bond->acc,       bond->hydrogen,
+        e += bond_e(xyz, sites, csts, bond);
+        const int64_t inv[9] = {bond->donor,          bond->acc,       bond->hyd,
                                      bond->att[0][0], bond->att[0][1], bond->att[0][2],
                                      bond->att[1][0], bond->att[1][1], bond->att[1][2]};
-        for (int index = 0; index < 9; index++) {
-            const int64_t atom = inv[index];
-            if (contains(inv, index, atom)) continue;
+        for (int idx = 0; idx < 9; idx++) {
+            const int64_t atom = inv[idx];
+            if (contains(inv, idx, atom)) continue;
             for (int axis = 0; axis < 3; axis++) {
-                const float origin = shifted[3 * atom + axis];
-                shifted[3 * atom + axis] = origin + step;
-                const float forward = bond_e(shifted, sites, constants, bond);
-                shifted[3 * atom + axis] = origin + step - 2.0f * step;
-                const float backward = bond_e(shifted, sites, constants, bond);
-                shifted[3 * atom + axis] = origin;
+                const float origin = shft[3 * atom + axis];
+                shft[3 * atom + axis] = origin + step;
+                const float forward = bond_e(shft, sites, csts, bond);
+                shft[3 * atom + axis] = origin + step - 2.0f * step;
+                const float backward = bond_e(shft, sites, csts, bond);
+                shft[3 * atom + axis] = origin;
                 grad[3 * atom + axis] += (forward - backward) / (2.0f * step);
             }
         }
@@ -1338,79 +1350,80 @@ float gdft_hbonds(const sites_t *sites, const bond_const_t *constants, const flo
 
 /* Core Hamiltonian and molecular-frame repulsion blocks of every atom pair. */
 
-void pair_offsets(const atoms_t *atoms, int64_t *offsets) {
-    int64_t total = 0, index = 0;
+void pair_offs(const atoms_t *atoms, int64_t *offs) {
+    int64_t total = 0, idx = 0;
     for (int64_t src = 0; src < atoms->atom_cnt; src++)
         for (int64_t prt = src + 1; prt < atoms->atom_cnt; prt++) {
-            offsets[index++] = total;
+            offs[idx++] = total;
             total += atoms->cnts[src] * atoms->cnts[src] * atoms->cnts[prt] * atoms->cnts[prt];
         }
-    offsets[index] = total;
+    offs[idx] = total;
 }
 
 typedef struct {
     const atoms_t *atoms;
     const prep_t *prepared;
-    const pair_set_t *settings;
-    const float *coords;
-    float *core_mat, *rep, *monopoles, *diag;
+    const pair_set_t *cfg;
+    const float *xyz;
+    float *core_mat, *rep, *monops, *diag;
     const int64_t *offs;
     int64_t next;
 } int_task_t;
 
-static void int_worker(void *context, int thr) {
-    int_task_t *task = context;
+static void int_wrk(void *ctx, int thr) {
+    int_task_t *task = ctx;
     const atoms_t *atoms = task->atoms;
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom];
-    float *diagonal = task->diag + (size_t)thr * natom * WIDTH2;
+    float *diag_thr = task->diag + (size_t)thr * natom * WIDTH2;
     pair_t pair;
     FOR_EACH(source, task->next, natom) {
         for (int64_t prt = source + 1; prt < natom; prt++) {
-            float displacement[3];
+            float disp[3];
             for (int axis = 0; axis < 3; axis++)
-                displacement[axis] = task->coords[3 * prt + axis] - task->coords[3 * source + axis];
-            local_pair(atoms, task->prepared, task->settings, source, prt, displacement, &pair, NULL);
+                disp[axis] = task->xyz[3 * prt + axis] - task->xyz[3 * source + axis];
+            local_pair(atoms, task->prepared, task->cfg, source, prt, disp, &pair, NULL);
             pair_to_mol(&pair);
             const int ns = pair.ns, np = pair.np;
             const int64_t h0 = atoms->offs[source], h1 = atoms->offs[prt];
             memcpy(task->rep + task->offs[pair_idx(natom, source, prt)], pair.tensor,
                    (size_t)(ns * ns * np * np) * sizeof(float));
-            task->monopoles[source * natom + prt] = task->monopoles[prt * natom + source] = pair.monopole;
-            for (int a = 0; a < ns * ns; a++) diagonal[source * WIDTH2 + a] += pair.attr_src[a];
-            for (int c = 0; c < np * np; c++) diagonal[prt * WIDTH2 + c] += pair.attr_prt[c];
+            task->monops[source * natom + prt] = task->monops[prt * natom + source] = pair.monop;
+            for (int a = 0; a < ns * ns; a++) diag_thr[source * WIDTH2 + a] += pair.attr_src[a];
+            for (int c = 0; c < np * np; c++) diag_thr[prt * WIDTH2 + c] += pair.attr_prt[c];
             for (int a = 0; a < ns; a++)
                 for (int c = 0; c < np; c++)
                     task->core_mat[(h0 + a) * norb + h1 + c] =
-                        task->core_mat[(h1 + c) * norb + h0 + a] = pair.resonance[a * np + c];
+                        task->core_mat[(h1 + c) * norb + h0 + a] = pair.reson[a * np + c];
         }
     }
 }
 
 /* core_matrix, packed repulsion ([ns][ns][np][np] per source < partner pair), and core monopoles. */
-void gdft_pair_ints(const atoms_t *atoms, const pair_set_t *settings, const float *coordinates, int nthreads,
-                         float *core_matrix, float *repulsion, float *monopoles) {
+void gdft_pair_ints(const atoms_t *atoms, const pair_set_t *cfg, const float *xyz, int nthreads,
+                         float *core_mat, float *rep, float *monops) {
+    GDFT_SPAN_FN("nddo");
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom], npair = natom * (natom - 1) / 2;
     nthreads = nddo_thrs(natom, nthreads);
-    int64_t *offsets = gdft_scr(0, (size_t)(npair + 1) * sizeof(int64_t));
-    pair_offsets(atoms, offsets);
+    int64_t *offs = gdft_scr(0, (size_t)(npair + 1) * sizeof(int64_t));
+    pair_offs(atoms, offs);
     prep_t prepared;
     prepare(atoms, &prepared, 2);
-    memset(core_matrix, 0, (size_t)(norb * norb) * sizeof(float));
-    memset(monopoles, 0, (size_t)(natom * natom) * sizeof(float));
+    memset(core_mat, 0, (size_t)(norb * norb) * sizeof(float));
+    memset(monops, 0, (size_t)(natom * natom) * sizeof(float));
     const size_t bytes = (size_t)(nthreads * natom * WIDTH2) * sizeof(float);
-    float *diagonals = gdft_scr(1, bytes);
-    memset(diagonals, 0, bytes);
-    int_task_t task = {atoms,     &prepared, settings, coordinates, core_matrix, repulsion,
-                         monopoles, diagonals, offsets,  0};
-    parallel_run(nthreads, int_worker, &task);
+    float *diags = gdft_scr(1, bytes);
+    memset(diags, 0, bytes);
+    int_task_t task = {atoms,     &prepared, cfg, xyz, core_mat, rep,
+                         monops, diags, offs,  0};
+    parallel_run(nthreads, int_wrk, &task);
     for (int64_t atom = 0; atom < natom; atom++) {
         const int64_t h0 = atoms->offs[atom];
         const int count = (int)atoms->cnts[atom];
         for (int t = 0; t < nthreads; t++) {
-            const float *diagonal = diagonals + (size_t)t * natom * WIDTH2 + atom * WIDTH2;
+            const float *diag = diags + (size_t)t * natom * WIDTH2 + atom * WIDTH2;
             for (int a = 0; a < count; a++)
                 for (int b = 0; b < count; b++)
-                    core_matrix[(h0 + a) * norb + h0 + b] += diagonal[a * count + b];
+                    core_mat[(h0 + a) * norb + h0 + b] += diag[a * count + b];
         }
     }
 }
@@ -1429,8 +1442,8 @@ void prepare(const atoms_t *atoms, prep_t *prepared, int slot) {
                                   (size_t)(nm + 1 + WIDTH2 + 1 + width * width * nm) * sizeof(int64_t) +
                                   (size_t)((width * width * nm + 1) & ~(int64_t)1) * sizeof(float));
     }
-    char *memory = gdft_scr(slot, bytes + 64);
-#define CARVE(type, count) (type *)(memory += (size_t)(count) * sizeof(type), memory - (size_t)(count) * sizeof(type))
+    char *mem = gdft_scr(slot, bytes + 64);
+#define CARVE(type, count) (type *)(mem += (size_t)(count) * sizeof(type), mem - (size_t)(count) * sizeof(type))
     for (int m = 0; m < 3; m++) {
         const bas_t *basis = &atoms->basis[m];
         const int64_t nm = basis->mpoles, slots = basis->slots, total = (nm * slots + 3) & ~(int64_t)3;
@@ -1487,8 +1500,8 @@ void prepare(const atoms_t *atoms, prep_t *prepared, int slot) {
 /* Klopman-Ohno interaction of two atoms' multipoles, the partner centred at distance on z, and its derivative in
  * that distance when derive is set. The source charges of a multipole accumulate into one row over the partner's
  * (padded) charges, which is then summed per multipole. */
-static inline __attribute__((always_inline)) void mpole_rows(const chg_t *src, const chg_t *prt,
-                                                                float distance, float *restrict out,
+static inline __attribute__((always_inline)) void mom_rows(const chg_t *src, const chg_t *prt,
+                                                                float dist, float *restrict out,
                                                                 float *restrict slp, const int derive) {
     const int64_t nk = src->mpoles, nl = prt->mpoles, nj = prt->padded;
     _Alignas(64) float buf[512], steep[512];
@@ -1496,7 +1509,7 @@ static inline __attribute__((always_inline)) void mpole_rows(const chg_t *src, c
         _Pragma("omp simd")
         for (int64_t j = 0; j < nj; j++) buf[j] = steep[j] = 0.0f;
         for (int64_t i = src->h0[k]; i < src->h0[k + 1]; i++) {
-            const float x = src->x[i], y = src->y[i], z = src->z[i] - distance, w = src->w[i],
+            const float x = src->x[i], y = src->y[i], z = src->z[i] - dist, w = src->w[i],
                          rho = src->rho[i];
             _Pragma("omp simd")
             for (int64_t j = 0; j < nj; j++) {
@@ -1560,24 +1573,24 @@ static void ctr_prods(const chg_t *src, const chg_t *prt, int ns, int np, int st
 }
 
 void ctr_rep(const chg_t *src, const chg_t *prt, int ns, int np, int stride_ns,
-                          int stride_np, int skip_src, int skip_prt, float distance, float *tensor,
+                          int stride_np, int skip_src, int skip_prt, float dist, float *tensor,
                           float *slp) {
     float inter[64 * 64], change[64 * 64];
     if (slp) {
-        mpole_rows(src, prt, distance, inter, change, 1);
+        mom_rows(src, prt, dist, inter, change, 1);
         ctr_prods(src, prt, ns, np, stride_ns, stride_np, skip_src, skip_prt, change, slp);
     } else {
-        mpole_rows(src, prt, distance, inter, NULL, 0);
+        mom_rows(src, prt, dist, inter, NULL, 0);
     }
     ctr_prods(src, prt, ns, np, stride_ns, stride_np, skip_src, skip_prt, inter, tensor);
 }
 
-void core_int(const chg_t *charges, float toward_core, float core_rad, float distance, float *out,
+void core_int(const chg_t *charges, float toward_core, float core_rad, float dist, float *out,
                       float *slp) {
     for (int64_t k = 0; k < charges->mpoles; k++) {
         float total = 0.0f, change = 0.0f;
         for (int64_t i = charges->h0[k]; i < charges->h0[k + 1]; i++) {
-            const float z = toward_core * charges->z[i] - distance, rad = charges->rho[i] + core_rad;
+            const float z = toward_core * charges->z[i] - dist, rad = charges->rho[i] + core_rad;
             const float square =
                 charges->x[i] * charges->x[i] + charges->y[i] * charges->y[i] + z * z + rad * rad;
             const float term = charges->w[i] / sqrtf(square);
@@ -1602,61 +1615,61 @@ float expand_prod(const chg_t *charges, int a, int b, const float *inter) {
 enum { RADIAL = 20 };
 #define INLINE static inline __attribute__((always_inline))
 
-static float FACTORIAL[24];
+static float FACT[24];
 __attribute__((constructor)) static void fill_fact(void) {
-    FACTORIAL[0] = 1.0f;
-    for (int i = 1; i < 24; i++) FACTORIAL[i] = FACTORIAL[i - 1] * i;
+    FACT[0] = 1.0f;
+    for (int i = 1; i < 24; i++) FACT[i] = FACT[i - 1] * i;
 }
 
-INLINE float binomial(int total, int chosen) { return FACTORIAL[total] / (FACTORIAL[chosen] * FACTORIAL[total - chosen]); }
+INLINE float binomial(int total, int chosen) { return FACT[total] / (FACT[chosen] * FACT[total - chosen]); }
 
-static float ipow(float base, int expo) {
+static float ipow(float base, int expn) {
     float res = 1.0f;
-    for (int i = 0; i < expo; i++) res *= base;
+    for (int i = 0; i < expn; i++) res *= base;
     return res;
 }
 
-static int series_terms(float magnitude, int highest) {
-    if (magnitude > 3.0f) return 0;
-    if (magnitude > 2.0f) return highest <= 10 ? 0 : 15;
-    if (magnitude > 1.0f) return highest <= 7 ? 0 : 12;
-    if (magnitude > 0.5f) return highest <= 5 ? 0 : 7;
+static int series_terms(float mag, int highest) {
+    if (mag > 3.0f) return 0;
+    if (mag > 2.0f) return highest <= 10 ? 0 : 15;
+    if (mag > 1.0f) return highest <= 7 ? 0 : 12;
+    if (mag > 0.5f) return highest <= 5 ? 0 : 7;
     return 6;
 }
 
-static void ang_ints(float argument, int highest, float *out) {
-    const float magnitude = fabsf(argument);
-    const int terms = series_terms(magnitude, highest);
+static void ang_ints(float arg, int highest, float *out) {
+    const float mag = fabsf(arg);
+    const int terms = series_terms(mag, highest);
     if (terms == 0) {
-        const float growing = expf(argument);
-        out[0] = (growing - 1.0f / growing) / argument;
+        const float growing = expf(arg);
+        out[0] = (growing - 1.0f / growing) / arg;
         for (int ord = 1; ord <= GEN_ORD + 1; ord++)
-            out[ord] = (ord * out[ord - 1] + (ord % 2 ? -1.0f : 1.0f) * growing - 1.0f / growing) / argument;
+            out[ord] = (ord * out[ord - 1] + (ord % 2 ? -1.0f : 1.0f) * growing - 1.0f / growing) / arg;
         return;
     }
     for (int ord = 0; ord <= GEN_ORD + 1; ord++) {
-        if (magnitude <= 1.0e-6f) {
+        if (mag <= 1.0e-6f) {
             out[ord] = 2.0f * ((ord + 1) % 2) / (ord + 1.0f);
             continue;
         }
         float total = 0.0f, power = 1.0f;
         for (int term = 0; term <= terms; term++) {
-            total += power * (2.0f * ((term + ord + 1) % 2)) / (FACTORIAL[term] * (term + ord + 1));
-            power *= -argument;
+            total += power * (2.0f * ((term + ord + 1) % 2)) / (FACT[term] * (term + ord + 1));
+            power *= -arg;
         }
         out[ord] = total;
     }
 }
 
-static float legendre_cf(int momentum, int proj, int ord) {
-    return sqrtf(FACTORIAL[momentum - proj] / FACTORIAL[momentum + proj]) * (1.0f - 2.0f * (ord % 2)) *
-           FACTORIAL[2 * momentum - 2 * ord] /
-           (ipow(2.0f, momentum) * FACTORIAL[ord] * FACTORIAL[momentum - ord] *
-            FACTORIAL[momentum - 2 * ord - proj]);
+static float legendre_coeff(int lmom, int proj, int ord) {
+    return sqrtf(FACT[lmom - proj] / FACT[lmom + proj]) * (1.0f - 2.0f * (ord % 2)) *
+           FACT[2 * lmom - 2 * ord] /
+           (ipow(2.0f, lmom) * FACT[ord] * FACT[lmom - ord] *
+            FACT[lmom - 2 * ord - proj]);
 }
 
 static float rad_ang_sum(int radial_src, int radial_prt, int polar_src, int polar_prt,
-                                 int proj, const float *radial, const float *angular) {
+                                 int proj, const float *radial, const float *ang) {
     float total = 0.0f;
     for (int h0 = 0; h0 <= radial_src; h0++)
         for (int h1 = 0; h1 <= radial_prt; h1++) {
@@ -1671,7 +1684,7 @@ static float rad_ang_sum(int radial_src, int radial_prt, int polar_src, int pola
                             const int radial_ord =
                                 radial_src + radial_prt - h0 - h1 + h2 + h3 + 2 * fifth;
                             total += wt * radial[radial_ord] *
-                                     angular[h0 + h1 + h2 + h3 + 2 * sixth];
+                                     ang[h0 + h1 + h2 + h3 + 2 * sixth];
                         }
                 }
         }
@@ -1681,63 +1694,63 @@ static float rad_ang_sum(int radial_src, int radial_prt, int polar_src, int pola
 /* Local-frame overlap matrix of two atoms and, when slope is given, its derivative in the distance. The auxiliary
  * integrals obey dA_n/dp = -A_{n+1} and dB_n/dq = -B_{n+1}, so the derivative is the same sum one order higher. */
 void local_overlap(const int64_t *prin_src, const int64_t *prin_prt,
-                          const float *exps_src, const float *exps_prt, int ns, int np,
-                          float distance, int highest, float *out, float *slp) {
+                          const float *expn_src, const float *expn_prt, int ns, int np,
+                          float dist, int highest, float *out, float *slp) {
     memset(out, 0, (size_t)(ns * np) * sizeof(float));
     if (slp) memset(slp, 0, (size_t)(ns * np) * sizeof(float));
-    const int shells_src = ns == 1 ? 1 : (ns == 4 ? 2 : 3), sh_pt = np == 1 ? 1 : (np == 4 ? 2 : 3);
-    for (int ls = 0; ls < shells_src; ls++)
+    const int shs_src = ns == 1 ? 1 : (ns == 4 ? 2 : 3), sh_pt = np == 1 ? 1 : (np == 4 ? 2 : 3);
+    for (int ls = 0; ls < shs_src; ls++)
         for (int lp = 0; lp < sh_pt; lp++) {
             const int n_src = prin_src[ls] > ls + 1 ? (int)prin_src[ls] : ls + 1;
             const int n_prt = prin_prt[lp] > lp + 1 ? (int)prin_prt[lp] : lp + 1;
-            const float zs = exps_src[ls], zp = exps_prt[lp];
-            const float mean = (zs + zp) * distance * 0.5f;
-            float radial[RADIAL], angular[GEN_ORD + 2];
-            radial[0] = expf(-mean) / mean;
-            for (int ord = 1; ord < RADIAL; ord++) radial[ord] = ord / mean * radial[ord - 1] + radial[0];
-            ang_ints((zs - zp) * distance * 0.5f, highest, angular);
-            const float norm = sqrtf(zs * zp / (FACTORIAL[2 * n_src] * FACTORIAL[2 * n_prt]) *
+            const float zs = expn_src[ls], zp = expn_prt[lp];
+            const float avg = (zs + zp) * dist * 0.5f;
+            float radial[RADIAL], ang[GEN_ORD + 2];
+            radial[0] = expf(-avg) / avg;
+            for (int ord = 1; ord < RADIAL; ord++) radial[ord] = ord / avg * radial[ord - 1] + radial[0];
+            ang_ints((zs - zp) * dist * 0.5f, highest, ang);
+            const float norm = sqrtf(zs * zp / (FACT[2 * n_src] * FACT[2 * n_prt]) *
                                               ((2 * ls + 1) * (2 * lp + 1)));
-            const float scl = norm * ipow(distance, n_src + n_prt + 1) *
+            const float scl = norm * ipow(dist, n_src + n_prt + 1) *
                                  ipow(zs, n_src) * ipow(zp, n_prt);
             const int lowest = ls < lp ? ls : lp;
-            float value[3], derivative[3];
+            float value[3], deriv[3];
             for (int m = 0; m <= lowest; m++) {
                 float total = 0.0f, higher = 0.0f;
                 for (int s = 0; s <= ls - m; s += 2)
                     for (int p = 0; p <= lp - m; p += 2) {
-                        const float wt = legendre_cf(ls, m, s / 2) * legendre_cf(lp, m, p / 2);
+                        const float wt = legendre_coeff(ls, m, s / 2) * legendre_coeff(lp, m, p / 2);
                         const int h0 = n_src - ls + s, h1 = n_prt - lp + p;
                         const int h2 = ls - m - s, h3 = lp - m - p;
-                        total += wt * rad_ang_sum(h0, h1, h2, h3, m, radial, angular);
+                        total += wt * rad_ang_sum(h0, h1, h2, h3, m, radial, ang);
                         if (slp)
                             higher -= wt * 0.5f *
                                       ((zs + zp) * rad_ang_sum(h0, h1, h2, h3, m, radial + 1,
-                                                                      angular) +
+                                                                      ang) +
                                        (zs - zp) * rad_ang_sum(h0, h1, h2, h3, m, radial,
-                                                                      angular + 1));
+                                                                      ang + 1));
                     }
                 const float fac = 0.5f * scl * (1.0f - 2.0f * ((lp - m) % 2));
                 value[m] = fac * total;
-                derivative[m] = fac * (higher + total * (n_src + n_prt + 1) / distance);
+                deriv[m] = fac * (higher + total * (n_src + n_prt + 1) / dist);
             }
-            for (int row = SHELL_STARTS[ls]; row < SHELL_STARTS[ls + 1]; row++)
-                for (int col = SHELL_STARTS[lp]; col < SHELL_STARTS[lp + 1]; col++)
-                    if (PROJECTIONS[row] == PROJECTIONS[col]) {
-                        out[row * np + col] = value[abs(PROJECTIONS[row])];
-                        if (slp) slp[row * np + col] = derivative[abs(PROJECTIONS[row])];
+            for (int row = SH_STARTS[ls]; row < SH_STARTS[ls + 1]; row++)
+                for (int col = SH_STARTS[lp]; col < SH_STARTS[lp + 1]; col++)
+                    if (PROJS[row] == PROJS[col]) {
+                        out[row * np + col] = value[abs(PROJS[row])];
+                        if (slp) slp[row * np + col] = deriv[abs(PROJS[row])];
                     }
         }
 }
 
 /* transform[width][width] with molecular orbital a = sum_k T_ak local orbital k. */
-void local_frame(const float *displacement, float distance, int width, const float *forms,
-                        float transform[WIDTH][WIDTH]) {
-    memset(transform, 0, sizeof(float) * WIDTH * WIDTH);
-    transform[0][0] = 1.0f;
+void local_frame(const float *disp, float dist, int width, const float *forms,
+                        float xform[WIDTH][WIDTH]) {
+    memset(xform, 0, sizeof(float) * WIDTH * WIDTH);
+    xform[0][0] = 1.0f;
     if (width == 1) return;
     float bond[3], h0[3], axes[3][3];
-    for (int axis = 0; axis < 3; axis++) bond[axis] = displacement[axis] / distance;
+    for (int axis = 0; axis < 3; axis++) bond[axis] = disp[axis] / dist;
     int min_val = 0;
     for (int axis = 1; axis < 3; axis++)
         if (fabsf(bond[axis]) < fabsf(bond[min_val])) min_val = axis;
@@ -1752,23 +1765,23 @@ void local_frame(const float *displacement, float distance, int width, const flo
         axes[axis][2] = bond[axis];
     }
     for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) transform[1 + i][1 + j] = axes[i][j];
+        for (int j = 0; j < 3; j++) xform[1 + i][1 + j] = axes[i][j];
     if (width <= 4) return;
     for (int n = 0; n < 5; n++) {
         const float *form = forms + 9 * n;
-        float prod[3][3], rotated[3][3];
+        float prod[3][3], rot[3][3];
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
                 prod[i][j] = axes[i][0] * form[j] + axes[i][1] * form[3 + j] + axes[i][2] * form[6 + j];
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
-                rotated[i][j] =
+                rot[i][j] =
                     prod[i][0] * axes[j][0] + prod[i][1] * axes[j][1] + prod[i][2] * axes[j][2];
         for (int m = 0; m < 5; m++) {
             float total = 0.0f;
             for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++) total += forms[9 * m + 3 * i + j] * rotated[i][j];
-            transform[4 + m][4 + n] = total;
+                for (int j = 0; j < 3; j++) total += forms[9 * m + 3 * i + j] * rot[i][j];
+            xform[4 + m][4 + n] = total;
         }
     }
 }
@@ -1776,7 +1789,7 @@ void local_frame(const float *displacement, float distance, int width, const flo
 /* Resonance, core attraction, repulsion, and core monopole of one atom pair in its local frame. */
 
 /* Core attraction of one atom's orbital products and, when slope is given, its derivative in the distance. */
-static void loc_attr(const atoms_t *atoms, const prep_t *prepared, int64_t atom, int64_t core, float distance,
+static void loc_attr(const atoms_t *atoms, const prep_t *prepared, int64_t atom, int64_t core, float dist,
                              float toward_core, float wt, float wt_slp, float *attr, float *slp) {
     const int count = (int)atoms->cnts[atom];
     const int act = atoms->full_core_attr[atom] ? count : 1;
@@ -1787,7 +1800,7 @@ static void loc_attr(const atoms_t *atoms, const prep_t *prepared, int64_t atom,
     if (slp) memset(slp, 0, (size_t)(count * count) * sizeof(float));
     if (count > 4) {
         const chg_t *c = &prepared->model[2][atom];
-        core_int(c, toward_core, core_rad, distance, inter, steep);
+        core_int(c, toward_core, core_rad, dist, inter, steep);
         for (int a = 0; a < count; a++)
             for (int b = 0; b < count; b++) {
                 attr[a * count + b] = expand_prod(c, a, b, inter);
@@ -1796,7 +1809,7 @@ static void loc_attr(const atoms_t *atoms, const prep_t *prepared, int64_t atom,
     }
     const int sharp = act < 4 ? act : 4;
     const chg_t *c = &prepared->model[1][atom];
-    core_int(c, toward_core, core_rad, distance, inter, steep);
+    core_int(c, toward_core, core_rad, dist, inter, steep);
     for (int a = 0; a < sharp; a++)
         for (int b = 0; b < sharp; b++) {
             attr[a * count + b] = expand_prod(c, a, b, inter);
@@ -1805,24 +1818,24 @@ static void loc_attr(const atoms_t *atoms, const prep_t *prepared, int64_t atom,
     if (slp) {
         for (int a = 0; a < count * count; a++) slp[a] = wt_slp * attr[a] + wt * slp[a];
         for (int a = 0; a < act; a++)
-            slp[a * count + a] -= wt_slp / distance + (1.0f - wt) / (distance * distance);
+            slp[a * count + a] -= wt_slp / dist + (1.0f - wt) / (dist * dist);
         for (int a = 0; a < count * count; a++) slp[a] *= charge;
     }
     for (int a = 0; a < count * count; a++) attr[a] *= wt;
-    for (int a = 0; a < act; a++) attr[a * count + a] += (1.0f - wt) / distance;
+    for (int a = 0; a < act; a++) attr[a * count + a] += (1.0f - wt) / dist;
     for (int a = 0; a < count * count; a++) attr[a] *= charge;
 }
 
-static void shell_range(int count, int momentum, int *start, int *stop) {
-    *start = SHELL_STARTS[momentum];
-    const int end = SHELL_STARTS[momentum + 1] < count ? SHELL_STARTS[momentum + 1] : count;
+static void sh_range(int count, int lmom, int *start, int *stop) {
+    *start = SH_STARTS[lmom];
+    const int end = SH_STARTS[lmom + 1] < count ? SH_STARTS[lmom + 1] : count;
     *stop = end > *start ? end : *start;
 }
 
-static void coul_shifted(float *tensor, int ns, int np, int bra_momentum, int ket_momentum) {
+static void coul_shft(float *tensor, int ns, int np, int bra_lmom, int ket_lmom) {
     int bra0, bra1, ket0, ket1;
-    shell_range(ns, bra_momentum, &bra0, &bra1);
-    shell_range(np, ket_momentum, &ket0, &ket1);
+    sh_range(ns, bra_lmom, &bra0, &bra1);
+    sh_range(np, ket_lmom, &ket0, &ket1);
     const int size = (bra1 - bra0) * (ket1 - ket0);
     if (size == 0) return;
     float total = 0.0f;
@@ -1833,9 +1846,9 @@ static void coul_shifted(float *tensor, int ns, int np, int bra_momentum, int ke
         for (int c = ket0; c < ket1; c++) tensor[((a * ns + a) * np + c) * np + c] += sh;
 }
 
-static void attr_shifted(float *attr, int count, int momentum) {
+static void attr_shft(float *attr, int count, int lmom) {
     int start, stop;
-    shell_range(count, momentum, &start, &stop);
+    sh_range(count, lmom, &start, &stop);
     const int size = stop - start;
     if (size == 0) return;
     float trace = 0.0f;
@@ -1848,55 +1861,55 @@ static void bal_terms(const atoms_t *atoms, int64_t src, int64_t prt, pair_t *pa
     const int ns = pair->ns, np = pair->np;
     if (atoms->coul_bal[src]) {
         if (np > 1) {
-            coul_shifted(pair->tensor, ns, np, 2, 1);
-            attr_shifted(pair->attr_src, ns, 1);
+            coul_shft(pair->tensor, ns, np, 2, 1);
+            attr_shft(pair->attr_src, ns, 1);
         }
-        coul_shifted(pair->tensor, ns, np, 2, 0);
-        attr_shifted(pair->attr_src, ns, 2);
+        coul_shft(pair->tensor, ns, np, 2, 0);
+        attr_shft(pair->attr_src, ns, 2);
     }
     if (atoms->coul_bal[prt]) {
-        if (atoms->coul_bal[src]) coul_shifted(pair->tensor, ns, np, 2, 2);
+        if (atoms->coul_bal[src]) coul_shft(pair->tensor, ns, np, 2, 2);
         if (ns > 1) {
-            coul_shifted(pair->tensor, ns, np, 1, 2);
-            attr_shifted(pair->attr_prt, np, 1);
+            coul_shft(pair->tensor, ns, np, 1, 2);
+            attr_shft(pair->attr_prt, np, 1);
         }
-        coul_shifted(pair->tensor, ns, np, 0, 2);
-        attr_shifted(pair->attr_prt, np, 2);
+        coul_shft(pair->tensor, ns, np, 0, 2);
+        attr_shft(pair->attr_prt, np, 2);
     }
 }
 
 /* Every integral of one pair in its local frame; slope, when given, receives their derivatives in the distance. */
-void local_pair(const atoms_t *atoms, const prep_t *prepared, const pair_set_t *settings, int64_t src,
-                int64_t prt, const float *displacement, pair_t *pair, pair_t *slp) {
-    const float distance = sqrtf(displacement[0] * displacement[0] + displacement[1] * displacement[1] +
-                                 displacement[2] * displacement[2]);
+void local_pair(const atoms_t *atoms, const prep_t *prepared, const pair_set_t *cfg, int64_t src,
+                int64_t prt, const float *disp, pair_t *pair, pair_t *slp) {
+    const float dst = sqrtf(disp[0] * disp[0] + disp[1] * disp[1] +
+                                 disp[2] * disp[2]);
     const int ns = (int)atoms->cnts[src], np = (int)atoms->cnts[prt];
-    pair->ns = ns, pair->np = np, pair->dist = distance, pair->wid = ns > np ? ns : np;
-    local_frame(displacement, distance, pair->wid, atoms->diff_forms, pair->transform);
-    if (slp) slp->ns = ns, slp->np = np, slp->dist = distance, slp->wid = pair->wid;
+    pair->ns = ns, pair->np = np, pair->dist = dst, pair->wid = ns > np ? ns : np;
+    local_frame(disp, dst, pair->wid, atoms->diff_forms, pair->xform);
+    if (slp) slp->ns = ns, slp->np = np, slp->dist = dst, slp->wid = pair->wid;
 
     int highest = GEN_ORD;
     if (atoms->light_ovlp[src] && atoms->light_ovlp[prt])
         highest = (int)(atoms->prin_nums[3 * src] + atoms->prin_nums[3 * prt]);
-    memset(pair->resonance, 0, (size_t)(ns * np) * sizeof(float));
-    if (slp) memset(slp->resonance, 0, (size_t)(ns * np) * sizeof(float));
-    if (distance < settings->ovlp_cut) {
+    memset(pair->reson, 0, (size_t)(ns * np) * sizeof(float));
+    if (slp) memset(slp->reson, 0, (size_t)(ns * np) * sizeof(float));
+    if (dst < cfg->ovlp_cut) {
         local_overlap(atoms->prin_nums + 3 * src, atoms->prin_nums + 3 * prt,
-                      atoms->slater_exps + 3 * src, atoms->slater_exps + 3 * prt, ns, np, distance,
-                      highest, pair->resonance, slp ? slp->resonance : NULL);
+                      atoms->slater_expn + 3 * src, atoms->slater_expn + 3 * prt, ns, np, dst,
+                      highest, pair->reson, slp ? slp->reson : NULL);
         for (int a = 0; a < ns; a++)
             for (int c = 0; c < np; c++) {
-                const float strength = 0.5f * (atoms->resonances[3 * src + MOMENTA[a]] +
-                                               atoms->resonances[3 * prt + MOMENTA[c]]);
-                pair->resonance[a * np + c] *= strength;
-                if (slp) slp->resonance[a * np + c] *= strength;
+                const float stren = 0.5f * (atoms->resons[3 * src + LMOM[a]] +
+                                               atoms->resons[3 * prt + LMOM[c]]);
+                pair->reson[a * np + c] *= stren;
+                if (slp) slp->reson[a * np + c] *= stren;
             }
     }
 
-    const float off = distance - settings->feather_cut;
-    const float decay = off < 0.0f ? expf(-off * off * settings->feather_steep) : 1.0f;
+    const float off = dst - cfg->feather_cut;
+    const float decay = off < 0.0f ? expf(-off * off * cfg->feather_steep) : 1.0f;
     const float wt = off < 0.0f ? 1.0f - decay : 0.0f;
-    const float wt_slp = off < 0.0f ? 2.0f * settings->feather_steep * off * decay : 0.0f;
+    const float wt_slp = off < 0.0f ? 2.0f * cfg->feather_steep * off * decay : 0.0f;
     const int size = ns * ns * np * np;
     const int sharp_src = ns < 4 ? ns : 4, sharp_partner = np < 4 ? np : 4;
     float *const change = slp ? slp->tensor : NULL;
@@ -1904,56 +1917,56 @@ void local_pair(const atoms_t *atoms, const prep_t *prepared, const pair_set_t *
     if (slp) memset(change, 0, (size_t)size * sizeof(float));
     if (pair->wid > 4)
         ctr_rep(&prepared->model[2][src], &prepared->model[2][prt], ns, np, ns, np, sharp_src,
-                             sharp_partner, distance, pair->tensor, change);
+                             sharp_partner, dst, pair->tensor, change);
     ctr_rep(&prepared->model[0][src], &prepared->model[0][prt], sharp_src, sharp_partner, ns, np,
-                         0, 0, distance, pair->tensor, change);
-    const float point = (1.0f - wt) / distance;
-    const float point_slp = -wt_slp / distance - (1.0f - wt) / (distance * distance);
+                         0, 0, dst, pair->tensor, change);
+    const float pt = (1.0f - wt) / dst;
+    const float pt_slp = -wt_slp / dst - (1.0f - wt) / (dst * dst);
     if (slp)
         for (int i = 0; i < size; i++) change[i] = wt_slp * pair->tensor[i] + wt * change[i];
     for (int i = 0; i < size; i++) pair->tensor[i] *= wt;
     for (int a = 0; a < ns; a++)
         for (int c = 0; c < np; c++) {
-            const int index = ((a * ns + a) * np + c) * np + c;
-            pair->tensor[index] += point;
-            if (slp) change[index] += point_slp;
+            const int idx = ((a * ns + a) * np + c) * np + c;
+            pair->tensor[idx] += pt;
+            if (slp) change[idx] += pt_slp;
         }
 
-    loc_attr(atoms, prepared, src, prt, distance, 1.0f, wt, wt_slp, pair->attr_src,
+    loc_attr(atoms, prepared, src, prt, dst, 1.0f, wt, wt_slp, pair->attr_src,
                      slp ? slp->attr_src : NULL);
-    loc_attr(atoms, prepared, prt, src, distance, -1.0f, wt, wt_slp,
+    loc_attr(atoms, prepared, prt, src, dst, -1.0f, wt, wt_slp,
                      pair->attr_prt, slp ? slp->attr_prt : NULL);
     /* the shifts are linear in the integrals, so they apply to the derivatives unchanged */
     bal_terms(atoms, src, prt, pair);
     if (slp) bal_terms(atoms, src, prt, slp);
 
     const float rad = atoms->core_rad[src] + atoms->core_rad[prt];
-    const float square = distance * distance + rad * rad, inverse = 1.0f / sqrtf(square);
-    pair->monopole = wt * inverse + point;
-    if (slp) slp->monopole = wt_slp * inverse - wt * distance * inverse / square + point_slp;
+    const float square = dst * dst + rad * rad, inv = 1.0f / sqrtf(square);
+    pair->monop = wt * inv + pt;
+    if (slp) slp->monop = wt_slp * inv - wt * dst * inv / square + pt_slp;
 }
 
 /* Rotations between the local and molecular frames, block diagonal in the s, p, and d shells. */
 
 /* data[outer][n][inner]: x_a <- sum_k T[a][k] x_k (forward) or sum_k T[k][a] x_k (transposed) within each shell. */
-void rotate_index(float *data, int outer, int n, int inner, const float transform[WIDTH][WIDTH],
+void rot_idx(float *data, int outer, int n, int inner, const float xform[WIDTH][WIDTH],
                          int trans) {
-    for (int shell = 1; shell < 3; shell++) {
-        const int start = SHELL_STARTS[shell], size = SHELL_STARTS[shell + 1] - start;
+    for (int sh = 1; sh < 3; sh++) {
+        const int start = SH_STARTS[sh], size = SH_STARTS[sh + 1] - start;
         if (n <= start) return;
-        float matrix[5][5], scr[5 * 729];
+        float mat[5][5], scr[5 * 729];
         for (int a = 0; a < size; a++)
             for (int k = 0; k < size; k++)
-                matrix[a][k] = trans ? transform[start + k][start + a] : transform[start + a][start + k];
+                mat[a][k] = trans ? xform[start + k][start + a] : xform[start + a][start + k];
         for (int o = 0; o < outer; o++) {
             float *blk = data + (size_t)(o * n + start) * inner;
             memcpy(scr, blk, (size_t)(size * inner) * sizeof(float));
             for (int a = 0; a < size; a++) {
                 float *restrict out = blk + a * inner;
-                const float h0 = matrix[a][0];
+                const float h0 = mat[a][0];
                 for (int i = 0; i < inner; i++) out[i] = h0 * scr[i];
                 for (int k = 1; k < size; k++) {
-                    const float fac = matrix[a][k];
+                    const float fac = mat[a][k];
                     const float *restrict in = scr + k * inner;
                     for (int i = 0; i < inner; i++) out[i] += fac * in[i];
                 }
@@ -1965,27 +1978,28 @@ void rotate_index(float *data, int outer, int n, int inner, const float transfor
 void pair_to_mol(pair_t *pair) {
     const int ns = pair->ns, np = pair->np;
     if (pair->wid == 1) return;
-    rotate_index(pair->resonance, 1, ns, np, pair->transform, 0);
-    rotate_index(pair->resonance, ns, np, 1, pair->transform, 0);
-    rotate_index(pair->attr_src, 1, ns, ns, pair->transform, 0);
-    rotate_index(pair->attr_src, ns, ns, 1, pair->transform, 0);
-    rotate_index(pair->attr_prt, 1, np, np, pair->transform, 0);
-    rotate_index(pair->attr_prt, np, np, 1, pair->transform, 0);
-    rotate_index(pair->tensor, 1, ns, ns * np * np, pair->transform, 0);
-    rotate_index(pair->tensor, ns, ns, np * np, pair->transform, 0);
-    rotate_index(pair->tensor, ns * ns, np, np, pair->transform, 0);
-    rotate_index(pair->tensor, ns * ns * np, np, 1, pair->transform, 0);
+    rot_idx(pair->reson, 1, ns, np, pair->xform, 0);
+    rot_idx(pair->reson, ns, np, 1, pair->xform, 0);
+    rot_idx(pair->attr_src, 1, ns, ns, pair->xform, 0);
+    rot_idx(pair->attr_src, ns, ns, 1, pair->xform, 0);
+    rot_idx(pair->attr_prt, 1, np, np, pair->xform, 0);
+    rot_idx(pair->attr_prt, np, np, 1, pair->xform, 0);
+    rot_idx(pair->tensor, 1, ns, ns * np * np, pair->xform, 0);
+    rot_idx(pair->tensor, ns, ns, np * np, pair->xform, 0);
+    rot_idx(pair->tensor, ns * ns, np, np, pair->xform, 0);
+    rot_idx(pair->tensor, ns * ns * np, np, 1, pair->xform, 0);
 }
 
-void gdft_loc_frame(const float *displacement, float distance, int64_t width, const float *forms, float *out) {
+void gdft_loc_frame(const float *disp, float dist, int64_t width, const float *forms, float *out) {
+    GDFT_SPAN_FN("nddo");
     float xform[WIDTH][WIDTH];
-    local_frame(displacement, distance, (int)width, forms, xform);
+    local_frame(disp, dist, (int)width, forms, xform);
     for (int64_t a = 0; a < width; a++) memcpy(out + a * width, xform[a], (size_t)width * sizeof(float));
 }
 
 /* The NDDO self-consistent field: DIIS with initial damping, then the descent along unstable orbital rotations. */
 
-void geom_build(const model_t *model, const float *coordinates, int nthreads, geom_t *geometry) {
+void geom_build(const model_t *model, const float *xyz_at, int nthreads, geom_t *geom) {
     const atoms_t *atoms = model->atoms;
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom];
     nthreads = nddo_thrs(natom, nthreads);
@@ -1993,21 +2007,21 @@ void geom_build(const model_t *model, const float *coordinates, int nthreads, ge
     for (int64_t src = 0; src < natom; src++)
         for (int64_t prt = src + 1; prt < natom; prt++)
             len += atoms->cnts[src] * atoms->cnts[src] * atoms->cnts[prt] * atoms->cnts[prt];
-    geometry->atom_cnt = natom;
-    geometry->orb_cnt = norb;
-    geometry->nthreads = nthreads;
-    geometry->coords = coordinates;
-    geometry->mat = gdft_take((size_t)(norb * norb) * sizeof(float));
-    geometry->rep = gdft_take((size_t)(len + 1) * sizeof(float));
-    geometry->monopoles = gdft_take((size_t)(natom * natom) * sizeof(float));
-    gdft_pair_ints(atoms, model->pairs, coordinates, nthreads, geometry->mat, geometry->rep,
-                        geometry->monopoles);
-    for (int64_t i = 0; i < norb; i++) geometry->mat[i * norb + i] += model->e_1c[i];
+    geom->atom_cnt = natom;
+    geom->orb_cnt = norb;
+    geom->nthreads = nthreads;
+    geom->xyz = xyz_at;
+    geom->mat = gdft_take((size_t)(norb * norb) * sizeof(float));
+    geom->rep = gdft_take((size_t)(len + 1) * sizeof(float));
+    geom->monops = gdft_take((size_t)(natom * natom) * sizeof(float));
+    gdft_pair_ints(atoms, model->pairs, xyz_at, nthreads, geom->mat, geom->rep,
+                        geom->monops);
+    for (int64_t i = 0; i < norb; i++) geom->mat[i * norb + i] += model->e_1c[i];
     const gdft_mark mark = gdft_arena_mark();
     float *scr = gdft_take((size_t)(3 * natom) * sizeof(float));
-    geometry->core_rep = gdft_core_rep(atoms, model->core, coordinates, geometry->monopoles);
-    geometry->disp = gdft_disp(atoms, model->disp, coordinates, scr);
-    geometry->hbonds = gdft_hbonds(model->sites, model->bonds, coordinates, scr);
+    geom->core_rep = gdft_core_rep(atoms, model->core, xyz_at, geom->monops);
+    geom->disp = gdft_disp(atoms, model->disp, xyz_at, scr);
+    geom->hbonds = gdft_hbonds(model->sites, model->bonds, xyz_at, scr);
     gdft_arena_free(mark);
 }
 
@@ -2020,37 +2034,37 @@ void state_alloc(const model_t *model, state_t *state) {
 }
 
 /* Closed-shell channels store the total density; every spin sees half of it. */
-void fock_matrices(const model_t *model, const geom_t *geometry, const float *densities, float *fock) {
-    const int64_t norb = geometry->orb_cnt, square = norb * norb, spins = model->spins;
+void fock_mats(const model_t *model, const geom_t *geom, const float *dens, float *fock) {
+    const int64_t norb = geom->orb_cnt, square = norb * norb, spins = model->spins;
     const gdft_mark mark = gdft_arena_mark();
     float *total = gdft_take((size_t)(spins * square) * sizeof(float));
     float *spin = gdft_take((size_t)(spins * square) * sizeof(float));
-    for (int64_t i = 0; i < square; i++) total[i] = spins == 1 ? densities[i] : densities[i] + densities[square + i];
+    for (int64_t i = 0; i < square; i++) total[i] = spins == 1 ? dens[i] : dens[i] + dens[square + i];
     if (spins == 2) memcpy(total + square, total, (size_t)square * sizeof(float));
-    for (int64_t i = 0; i < spins * square; i++) spin[i] = spins == 1 ? 0.5f * densities[i] : densities[i];
-    gdft_coul_ex(model->atoms, total, spin, geometry->rep, spins, geometry->nthreads, fock);
+    for (int64_t i = 0; i < spins * square; i++) spin[i] = spins == 1 ? 0.5f * dens[i] : dens[i];
+    gdft_coul_ex(model->atoms, total, spin, geom->rep, spins, geom->nthreads, fock);
     for (int64_t s = 0; s < spins; s++)
-        for (int64_t i = 0; i < square; i++) fock[s * square + i] += geometry->mat[i];
+        for (int64_t i = 0; i < square; i++) fock[s * square + i] += geom->mat[i];
     gdft_arena_free(mark);
 }
 
 /* P = (2 for closed shells) V_occ^T V_occ with one orbital per row of V. */
-void orb_dms(const model_t *model, const float *vectors, float *densities) {
+void orb_dens(const model_t *model, const float *vecs, float *dens) {
     const int64_t norb = model->atoms->offs[model->atoms->atom_cnt], square = norb * norb;
     for (int64_t s = 0; s < model->spins; s++) {
-        float *dens = densities + s * square;
-        memset(dens, 0, (size_t)square * sizeof(float));
+        float *spin = dens + s * square;
+        memset(spin, 0, (size_t)square * sizeof(float));
         if (model->occ[s] == 0) continue;
         model->blas->ssyrk(ROW_MAJOR, UPPER, TRANS, norb, model->occ[s], model->spins == 1 ? 2.0f : 1.0f,
-                           vectors + s * square, norb, 0.0f, dens, norb);
+                           vecs + s * square, norb, 0.0f, spin, norb);
         for (int64_t i = 0; i < norb; i++)
-            for (int64_t j = 0; j < i; j++) dens[i * norb + j] = dens[j * norb + i];
+            for (int64_t j = 0; j < i; j++) spin[i * norb + j] = spin[j * norb + i];
     }
 }
 
 /* MOPAC's diagonal atomic populations (moldat), shared between the spins; an unrestricted singlet alternates factors
  * across orbitals to break the spin symmetry (MOPAC iter). */
-void scf_init_dm(const model_t *model, float *densities) {
+void scf_init_dens(const model_t *model, float *dens) {
     const atoms_t *atoms = model->atoms;
     const int64_t norb = atoms->offs[atoms->atom_cnt];
     const float sh =model->chg / norb;
@@ -2074,52 +2088,52 @@ void scf_init_dm(const model_t *model, float *densities) {
                 for (int i = 1; i < 4; i++) pops[start + i] = rem / 3;
         }
     }
-    memset(densities, 0, (size_t)(model->spins * norb * norb) * sizeof(float));
+    memset(dens, 0, (size_t)(model->spins * norb * norb) * sizeof(float));
     const float alpha =model->occ[0], beta =model->occ[1];
     for (int64_t i = 0; i < norb; i++) {
         if (model->spins == 1) {
-            densities[i * norb + i] = pops[i];
+            dens[i * norb + i] = pops[i];
             continue;
         }
         const float up = alpha + beta > 0.0f ? alpha / (alpha + beta) : 0.5f;
         const float down = alpha + beta > 0.0f ? beta / (alpha + beta) : 0.5f;
         const float fac = alpha == beta ? (i % 2 == 0 ? model->scf->asym : 1.0f / model->scf->asym) : 1.0f;
         const float pattern = norb % 2 == 0 ? fac : 1.0f / fac;
-        densities[i * norb + i] = pops[i] * up * fac;
-        densities[norb * norb + i * norb + i] = pops[i] * down / pattern;
+        dens[i * norb + i] = pops[i] * up * fac;
+        dens[norb * norb + i * norb + i] = pops[i] * down / pattern;
     }
     gdft_arena_free(mark);
 }
 
-static void diag(const model_t *model, int64_t norb, const float *fock, float *vectors, float *energies) {
+static void diag(const model_t *model, int64_t norb, const float *fock, float *vecs, float *energies) {
     for (int64_t s = 0; s < model->spins; s++) {
-        memcpy(vectors + s * norb * norb, fock + s * norb * norb, (size_t)(norb * norb) * sizeof(float));
-        gdft_eigh_f32(model->blas, norb, vectors + s * norb * norb, energies + s * norb);
+        memcpy(vecs + s * norb * norb, fock + s * norb * norb, (size_t)(norb * norb) * sizeof(float));
+        gdft_eigh_f32(model->blas, norb, vecs + s * norb * norb, energies + s * norb);
     }
 }
 
-static void converge(const model_t *model, const geom_t *geometry, const float *init, state_t *state) {
-    const scf_set_t *settings = model->scf;
-    const int64_t norb = geometry->orb_cnt, square = norb * norb, size = model->spins * square;
+static void converge(const model_t *model, const geom_t *geom, const float *init, state_t *state) {
+    const scf_set_t *cfg = model->scf;
+    const int64_t norb = geom->orb_cnt, square = norb * norb, size = model->spins * square;
     const gdft_mark mark = gdft_arena_mark();
     diis_t diis;
-    diis_alloc(&diis, settings->diis_space, size);
+    diis_alloc(&diis, cfg->diis_space, size);
     float *error = gdft_take((size_t)size * sizeof(float));
     float *prod = gdft_take((size_t)square * sizeof(float));
     float *zeff = gdft_take((size_t)size * sizeof(float));
-    float *updated = gdft_take((size_t)size * sizeof(float));
+    float *upd = gdft_take((size_t)size * sizeof(float));
     memcpy(state->dens, init, (size_t)size * sizeof(float));
-    const float constant = geometry->core_rep + geometry->disp + geometry->hbonds;
+    const float cst = geom->core_rep + geom->disp + geom->hbonds;
     float prev = 0.0f;
     state->conv = 0;
     state->elec = 0.0f;
     int64_t iter = 0;
-    for (; iter < settings->max_iter; iter++) {
-        fock_matrices(model, geometry, state->dens, state->fock);
-        float electronic = 0.0f, largest = 0.0f;
+    for (; iter < cfg->max_iter; iter++) {
+        fock_mats(model, geom, state->dens, state->fock);
+        float elec_sum = 0.0f, largest = 0.0f;
         for (int64_t s = 0; s < model->spins; s++) {
             const float *dens = state->dens + s * square, *fock = state->fock + s * square;
-            electronic += dot_prod(dens, geometry->mat, square) + dot_prod(dens, fock, square);
+            elec_sum += dot_prod(dens, geom->mat, square) + dot_prod(dens, fock, square);
             /* the Pulay commutator FP - PF of symmetric F and P */
             mul(model->blas, 0, 0, norb, norb, norb, fock, dens, prod);
             for (int64_t i = 0; i < norb; i++)
@@ -2129,34 +2143,34 @@ static void converge(const model_t *model, const geom_t *geometry, const float *
                     if (fabsf(value) > largest) largest = fabsf(value);
                 }
         }
-        state->elec = 0.5f * electronic;
-        const float e = state->elec + constant;
-        if (iter > 0 && fabsf(e - prev) < settings->e_tol &&
-            largest < settings->err_tol) {
+        state->elec = 0.5f * elec_sum;
+        const float e = state->elec + cst;
+        if (iter > 0 && fabsf(e - prev) < cfg->e_tol &&
+            largest < cfg->err_tol) {
             state->conv = 1;
             diag(model, norb, state->fock, state->vecs, state->orb_e);
             break;
         }
         diis_push(&diis, state->fock, error);
         const float *tgt = state->fock;
-        if (iter >= settings->diis_start) {
+        if (iter >= cfg->diis_start) {
             diis_xtrap(model->blas, &diis, zeff);
             tgt = zeff;
         }
         diag(model, norb, tgt, state->vecs, state->orb_e);
-        orb_dms(model, state->vecs, updated);
-        const float wt = iter < settings->diis_start ? settings->damping : 1.0f;
+        orb_dens(model, state->vecs, upd);
+        const float wt = iter < cfg->diis_start ? cfg->damp : 1.0f;
         for (int64_t i = 0; i < size; i++)
-            state->dens[i] = wt * updated[i] + (1.0f - wt) * state->dens[i];
+            state->dens[i] = wt * upd[i] + (1.0f - wt) * state->dens[i];
         prev = e;
     }
-    state->energy = state->elec + constant;
-    state->niter = iter < settings->max_iter ? iter + 1 : iter;
+    state->energy = state->elec + cst;
+    state->niter = iter < cfg->max_iter ? iter + 1 : iter;
     gdft_arena_free(mark);
 }
 
-static void state_copy(const model_t *model, const geom_t *geometry, const state_t *src, state_t *tgt) {
-    const int64_t norb = geometry->orb_cnt;
+static void state_copy(const model_t *model, const geom_t *geom, const state_t *src, state_t *tgt) {
+    const int64_t norb = geom->orb_cnt;
     const size_t size = (size_t)(model->spins * norb * norb) * sizeof(float);
     tgt->energy = src->energy;
     tgt->elec = src->elec;
@@ -2168,24 +2182,24 @@ static void state_copy(const model_t *model, const geom_t *geometry, const state
     memcpy(tgt->orb_e, src->orb_e, (size_t)(model->spins * norb) * sizeof(float));
 }
 
-void scf_run(const model_t *model, const geom_t *geometry, const float *densities, int64_t stab_tries,
+void scf_run(const model_t *model, const geom_t *geom, const float *dens, int64_t stab_tries,
              state_t *state) {
-    converge(model, geometry, densities, state);
+    converge(model, geom, dens, state);
     if (stab_tries == 0) return;
-    const int64_t size = model->spins * geometry->orb_cnt * geometry->orb_cnt;
+    const int64_t size = model->spins * geom->orb_cnt * geom->orb_cnt;
     const gdft_mark mark = gdft_arena_mark();
-    float *rotated = gdft_take((size_t)size * sizeof(float));
+    float *rot = gdft_take((size_t)size * sizeof(float));
     float *start = gdft_take((size_t)size * sizeof(float));
     state_t cand;
     state_alloc(model, &cand);
     for (int64_t attempt = 0; attempt < stab_tries && state->conv; attempt++) {
-        const float curv = low_rot(model, geometry, state->vecs, state->orb_e,
-                                                 model->scf->ang, rotated);
+        const float curv = low_rot(model, geom, state->vecs, state->orb_e,
+                                                 model->scf->ang, rot);
         if (curv >= -model->scf->stab_tol) break;
-        orb_dms(model, rotated, start);
-        converge(model, geometry, start, &cand);
+        orb_dens(model, rot, start);
+        converge(model, geom, start, &cand);
         if (!cand.conv || cand.energy >= state->energy) break;
-        state_copy(model, geometry, &cand, state);
+        state_copy(model, geom, &cand, state);
     }
     gdft_arena_free(mark);
 }
@@ -2222,12 +2236,12 @@ static void hess_prods(const space_t *space, const float *trials, int64_t count,
     for (int64_t k = 0; k < count; k++) {
         const float *trial = trials + k * space->dim;
         for (int64_t s = 0; s < spins; s++) {
-            const int64_t occupied = model->occ[s], virtuals = norb - occupied;
+            const int64_t nocc = model->occ[s], virts = norb - nocc;
             const float *orbs = space->vecs + s * square;
             float *out = change + (k * spins + s) * square;
             if (ch_size(space, s) > 0) {
-                mul(model->blas, 1, 0, norb, occupied, virtuals, orbs + occupied * norb, trial, half);
-                mul(model->blas, 0, 0, norb, norb, occupied, half, orbs, full);
+                mul(model->blas, 1, 0, norb, nocc, virts, orbs + nocc * norb, trial, half);
+                mul(model->blas, 0, 0, norb, norb, nocc, half, orbs, full);
                 for (int64_t i = 0; i < norb; i++)
                     for (int64_t j = 0; j < norb; j++) out[i * norb + j] = full[i * norb + j] + full[j * norb + i];
             }
@@ -2244,15 +2258,15 @@ static void hess_prods(const space_t *space, const float *trials, int64_t count,
         const float *trial = trials + k * space->dim;
         float *prod = prods + k * space->dim;
         for (int64_t s = 0; s < spins; s++) {
-            const int64_t occupied = model->occ[s], virtuals = norb - occupied;
+            const int64_t nocc = model->occ[s], virts = norb - nocc;
             const float *orbs = space->vecs + s * square, *energies = space->e + s * norb;
             if (ch_size(space, s) > 0) {
-                mul(model->blas, 0, 0, virtuals, norb, norb, orbs + occupied * norb,
+                mul(model->blas, 0, 0, virts, norb, norb, orbs + nocc * norb,
                          resp + (k * spins + s) * square, half);
-                mul(model->blas, 0, 1, virtuals, occupied, norb, half, orbs, prod);
-                for (int64_t a = 0; a < virtuals; a++)
-                    for (int64_t i = 0; i < occupied; i++)
-                        prod[a * occupied + i] += (energies[occupied + a] - energies[i]) * trial[a * occupied + i];
+                mul(model->blas, 0, 1, virts, nocc, norb, half, orbs, prod);
+                for (int64_t a = 0; a < virts; a++)
+                    for (int64_t i = 0; i < nocc; i++)
+                        prod[a * nocc + i] += (energies[nocc + a] - energies[i]) * trial[a * nocc + i];
             }
             trial += ch_size(space, s);
             prod += ch_size(space, s);
@@ -2265,16 +2279,16 @@ static float eig_lowest(const space_t *space, float *lowest) {
     const int64_t n = space->dim;
     const gdft_mark mark = gdft_arena_mark();
     float *identity = gdft_take_zeros((size_t)(n * n) * sizeof(float));
-    float *matrix = gdft_take((size_t)(n * n) * sizeof(float));
+    float *mat = gdft_take((size_t)(n * n) * sizeof(float));
     float *vals = gdft_take((size_t)n * sizeof(float));
     for (int64_t i = 0; i < n; i++) identity[i * n + i] = 1.0f;
-    hess_prods(space, identity, n, matrix);
+    hess_prods(space, identity, n, mat);
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < i; j++)
-            matrix[i * n + j] = matrix[j * n + i] = 0.5f * (matrix[i * n + j] + matrix[j * n + i]);
-    gdft_eigh_f32(space->model->blas, n, matrix, vals);
+            mat[i * n + j] = mat[j * n + i] = 0.5f * (mat[i * n + j] + mat[j * n + i]);
+    gdft_eigh_f32(space->model->blas, n, mat, vals);
     const float curv = vals[0];
-    memcpy(lowest, matrix, (size_t)n * sizeof(float));
+    memcpy(lowest, mat, (size_t)n * sizeof(float));
     gdft_arena_free(mark);
     return curv;
 }
@@ -2286,24 +2300,24 @@ static void normalize(float *vec, int64_t n) {
 
 static float dav_lowest(const space_t *space, float *lowest) {
     const model_t *model = space->model;
-    const scf_set_t *settings = model->scf;
+    const scf_set_t *cfg = model->scf;
     const int64_t n = space->dim, norb = space->norb;
     const int64_t seeds = n < 4 ? n : 4;
-    const int64_t capacity = settings->max_sub > seeds ? settings->max_sub : seeds;
+    const int64_t cap = cfg->max_sub > seeds ? cfg->max_sub : seeds;
     const gdft_mark mark = gdft_arena_mark();
-    float *diagonal = gdft_take((size_t)n * sizeof(float));
+    float *diag = gdft_take((size_t)n * sizeof(float));
     int64_t off = 0;
     for (int64_t s = 0; s < model->spins; s++) {
-        const int64_t occupied = model->occ[s];
+        const int64_t nocc = model->occ[s];
         const float *energies = space->e + s * norb;
-        for (int64_t a = 0; a < norb - occupied; a++)
-            for (int64_t i = 0; i < occupied; i++) diagonal[off++] = energies[occupied + a] - energies[i];
+        for (int64_t a = 0; a < norb - nocc; a++)
+            for (int64_t i = 0; i < nocc; i++) diag[off++] = energies[nocc + a] - energies[i];
     }
-    float *basis = gdft_take_zeros((size_t)(capacity * n) * sizeof(float));
-    float *prods = gdft_take((size_t)(capacity * n) * sizeof(float));
-    float *proj = gdft_take((size_t)(capacity * capacity) * sizeof(float));
-    float *square = gdft_take((size_t)(capacity * capacity) * sizeof(float));
-    float *vals = gdft_take((size_t)capacity * sizeof(float));
+    float *basis = gdft_take_zeros((size_t)(cap * n) * sizeof(float));
+    float *prods = gdft_take((size_t)(cap * n) * sizeof(float));
+    float *proj = gdft_take((size_t)(cap * cap) * sizeof(float));
+    float *square = gdft_take((size_t)(cap * cap) * sizeof(float));
+    float *vals = gdft_take((size_t)cap * sizeof(float));
     float *res = gdft_take((size_t)n * sizeof(float));
     int64_t chosen[4];
     float curv = 0.0f;
@@ -2312,33 +2326,33 @@ static float dav_lowest(const space_t *space, float *lowest) {
         for (int64_t i = 0; i < n; i++) {
             int used = 0;
             for (int64_t k = 0; k < seed; k++) used |= chosen[k] == i;
-            if (!used && (best < 0 || diagonal[i] < diagonal[best])) best = i;
+            if (!used && (best < 0 || diag[i] < diag[best])) best = i;
         }
         chosen[seed] = best;
         basis[seed * n + best] = 1.0f;
     }
     int64_t count = seeds, known = seeds; /* `known` rows of `projected` still to fill start at count - known */
     hess_prods(space, basis, seeds, prods);
-    curv = diagonal[chosen[0]];
+    curv = diag[chosen[0]];
     memcpy(lowest, basis, (size_t)n * sizeof(float));
-    for (int64_t iter = 0; iter < settings->dav_iter; iter++) {
+    for (int64_t iter = 0; iter < cfg->dav_iter; iter++) {
         for (int64_t i = count - known; i < count; i++)
             for (int64_t j = 0; j <= i; j++)
-                proj[i * capacity + j] = proj[j * capacity + i] =
+                proj[i * cap + j] = proj[j * cap + i] =
                     0.5f * (dot_prod(basis + i * n, prods + j * n, n) +
                            dot_prod(basis + j * n, prods + i * n, n));
         for (int64_t i = 0; i < count; i++)
-            memcpy(square + i * count, proj + i * capacity, (size_t)count * sizeof(float));
+            memcpy(square + i * count, proj + i * cap, (size_t)count * sizeof(float));
         gdft_eigh_f32(model->blas, count, square, vals);
         curv = vals[0];
         mul(model->blas, 0, 0, 1, n, count, square, basis, lowest);
         mul(model->blas, 0, 0, 1, n, count, square, prods, res);
         for (int64_t i = 0; i < n; i++) res[i] -= curv * lowest[i];
-        if (sqrtf(dot_prod(res, res, n)) <= settings->eval_tol) break;
+        if (sqrtf(dot_prod(res, res, n)) <= cfg->eval_tol) break;
         for (int64_t i = 0; i < n; i++) {
-            const float sh = diagonal[i] - curv;
+            const float sh = diag[i] - curv;
             const float denom =
-                fabsf(sh) > settings->precond_flr ? sh : copysign(settings->precond_flr, sh);
+                fabsf(sh) > cfg->precond_flr ? sh : copysign(cfg->precond_flr, sh);
             res[i] = -res[i] / denom;
         }
         for (int64_t k = 0; k < count; k++) {
@@ -2346,8 +2360,8 @@ static float dav_lowest(const space_t *space, float *lowest) {
             for (int64_t i = 0; i < n; i++) res[i] -= overlap * basis[k * n + i];
         }
         const float norm = sqrtf(dot_prod(res, res, n));
-        if (norm <= settings->eval_tol) break;
-        if (count >= settings->max_sub) {
+        if (norm <= cfg->eval_tol) break;
+        if (count >= cfg->max_sub) {
             memcpy(basis, lowest, (size_t)n * sizeof(float));
             normalize(basis, n);
             hess_prods(space, basis, 1, prods);
@@ -2365,11 +2379,11 @@ static float dav_lowest(const space_t *space, float *lowest) {
 }
 
 /* exp(K) by scaling and squaring of the Taylor series. */
-static void exponential(const gdft_blas *blas, int64_t n, const float *generator, float *res) {
+static void expn(const gdft_blas *blas, int64_t n, const float *gen, float *res) {
     float norm = 0.0f;
     for (int64_t i = 0; i < n; i++) {
         float row = 0.0f;
-        for (int64_t j = 0; j < n; j++) row += fabsf(generator[i * n + j]);
+        for (int64_t j = 0; j < n; j++) row += fabsf(gen[i * n + j]);
         if (row > norm) norm = row;
     }
     int squarings = 0;
@@ -2379,7 +2393,7 @@ static void exponential(const gdft_blas *blas, int64_t n, const float *generator
     float *scl = gdft_take((size_t)(n * n) * sizeof(float));
     float *term = gdft_take_zeros((size_t)(n * n) * sizeof(float));
     float *next = gdft_take((size_t)(n * n) * sizeof(float));
-    for (int64_t i = 0; i < n * n; i++) scl[i] = fac * generator[i];
+    for (int64_t i = 0; i < n * n; i++) scl[i] = fac * gen[i];
     memset(res, 0, (size_t)(n * n) * sizeof(float));
     for (int64_t i = 0; i < n; i++) res[i * n + i] = term[i * n + i] = 1.0f;
     for (int ord = 1; ord <= 14; ord++) {
@@ -2396,32 +2410,32 @@ static void exponential(const gdft_blas *blas, int64_t n, const float *generator
     gdft_arena_free(mark);
 }
 
-float low_rot(const model_t *model, const geom_t *geometry, const float *vectors,
-                       const float *mo_eps, float angle, float *rotated) {
-    space_t space = {model, geometry, vectors, mo_eps, geometry->orb_cnt, 0};
+float low_rot(const model_t *model, const geom_t *geom, const float *vecs,
+                       const float *mo_eps, float angle, float *rot_val) {
+    space_t space = {model, geom, vecs, mo_eps, geom->orb_cnt, 0};
     const int64_t norb = space.norb, square = norb * norb;
     for (int64_t s = 0; s < model->spins; s++) space.dim += ch_size(&space, s);
-    memcpy(rotated, vectors, (size_t)(model->spins * square) * sizeof(float));
+    memcpy(rot_val, vecs, (size_t)(model->spins * square) * sizeof(float));
     if (space.dim == 0) return 0.0f;
     const gdft_mark mark = gdft_arena_mark();
     float *lowest = gdft_take((size_t)space.dim * sizeof(float));
     const float curv = space.dim <= model->scf->dense_dim ? eig_lowest(&space, lowest)
                                                                            : dav_lowest(&space, lowest);
-    float *generator = gdft_take((size_t)square * sizeof(float));
+    float *gen = gdft_take((size_t)square * sizeof(float));
     float *rot = gdft_take((size_t)square * sizeof(float));
     const float *blk = lowest;
     for (int64_t s = 0; s < model->spins; s++) {
-        const int64_t occupied = model->occ[s], virtuals = norb - occupied;
-        memset(generator, 0, (size_t)square * sizeof(float));
-        for (int64_t a = 0; a < virtuals; a++)
-            for (int64_t i = 0; i < occupied; i++) {
-                generator[(occupied + a) * norb + i] = angle * blk[a * occupied + i];
-                generator[i * norb + occupied + a] = -angle * blk[a * occupied + i];
+        const int64_t nocc = model->occ[s], virts = norb - nocc;
+        memset(gen, 0, (size_t)square * sizeof(float));
+        for (int64_t a = 0; a < virts; a++)
+            for (int64_t i = 0; i < nocc; i++) {
+                gen[(nocc + a) * norb + i] = angle * blk[a * nocc + i];
+                gen[i * norb + nocc + a] = -angle * blk[a * nocc + i];
             }
-        exponential(model->blas, norb, generator, rot);
+        expn(model->blas, norb, gen, rot);
         /* columns rotate as C exp(K), so rows rotate as exp(K)^T V */
-        mul(model->blas, 1, 0, norb, norb, norb, rot, vectors + s * square, rotated + s * square);
-        blk += virtuals * occupied;
+        mul(model->blas, 1, 0, norb, norb, norb, rot, vecs + s * square, rot_val + s * square);
+        blk += virts * nocc;
     }
     gdft_arena_free(mark);
     return curv;

@@ -55,7 +55,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             for (int64_t i = 0; i < na2; i++) Ha[i] = Ta[i] + Va[i];
             int64_t np_a = (int64_t)nsh_a * (nsh_a + 1) / 2;
             int64_t *s0 = malloc((size_t)np_a * sizeof(int64_t)), *s1 = malloc((size_t)np_a * sizeof(int64_t));
-            gdft_shell_pairs(0, nsh_a, s0, s1);
+            gdft_sh_pairs(0, nsh_a, s0, s1);
             double *sch_a = calloc((size_t)(nsh_a * nsh_a), sizeof(double));
             const int64_t w_2e = gdft_query_work(ci->eri, 4, atm_1, 1, bas_1, nsh_a, m->env);
             gdft_schwarz(ci->eri, 0, w_2e, sch_a, offs_1, s0, s1, np_a, nsh_a, atm_1, 1, bas_1, nsh_a, m->env, 1);

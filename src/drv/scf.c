@@ -10,6 +10,7 @@ enum { SCF_DIIS_MAX = 8 };
 static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t nocc, int use_occ,
                          const double *F, const double *D, const double *C, const double *X, const double *SX,
                          double *T1, double *T2, double *M, double *L, double *A, double *B, double *err) {
+    GDFT_SPAN_FN("drv");
     if (use_occ && nocc > 0 && 4 * nocc < 3 * n) {
         const double s2 = sqrt(2.0);
         for (int64_t r = 0; r < n; r++)
@@ -37,6 +38,7 @@ static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t no
 /* Equilibrated double-precision Pulay DIIS solve (permitted SCF fixed-point exception); drops the oldest vector if
  * the augmented Gram matrix becomes nearly singular. */
 static void scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double *const *es, double *F_out) {
+    GDFT_SPAN_FN("drv");
     if (cnt <= 1) {
         memcpy(F_out, fs[0], (size_t)nf * sizeof(double));
         return;
@@ -53,13 +55,13 @@ static void scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, doubl
     }
     for (int start = 0; start < cnt - 1; start++) {
         const int m = cnt - start, dim = m + 1;
-        double scale = 0.0;
+        double scl = 0.0;
         for (int i = 0; i < m; i++)
-            if (gram[start + i][start + i] > scale) scale = gram[start + i][start + i];
-        if (!(scale > 0.0)) break;
+            if (gram[start + i][start + i] > scl) scl = gram[start + i][start + i];
+        if (!(scl > 0.0)) break;
         double a[SCF_DIIS_MAX + 1][SCF_DIIS_MAX + 1], rhs[SCF_DIIS_MAX + 1];
         for (int i = 0; i < m; i++) {
-            for (int j = 0; j < m; j++) a[i][j] = gram[start + i][start + j] / scale;
+            for (int j = 0; j < m; j++) a[i][j] = gram[start + i][start + j] / scl;
             a[i][m] = a[m][i] = -1.0;
             rhs[i] = 0.0;
         }
@@ -110,6 +112,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_grid grid = {0};
     if (gp) grid = *gp;
     int status = 0;
+    const double run0 = *mark;
     int64_t n = m.nao, nn = n * n;
     int64_t w1 = gdft_query_work(ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
     int64_t wkin = gdft_query_work(ci->kin,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
@@ -129,9 +132,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double enuc = 0.0;
     for (int a = 0; a < m.natm; a++) {
         for (int b = a + 1; b < m.natm; b++) {
-            double dx = m.coords_d[3 * a + 0] - m.coords_d[3 * b + 0];
-            double dy = m.coords_d[3 * a + 1] - m.coords_d[3 * b + 1];
-            double dz = m.coords_d[3 * a + 2] - m.coords_d[3 * b + 2];
+            double dx = m.xyz_d[3 * a + 0] - m.xyz_d[3 * b + 0];
+            double dy = m.xyz_d[3 * a + 1] - m.xyz_d[3 * b + 1];
+            double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
             enuc += (double)(m.z[a] * m.z[b]) / sqrt(dx * dx + dy * dy + dz * dz);
         }
     }
@@ -139,7 +142,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int64_t npairs = (int64_t)m.nbas * (m.nbas + 1) / 2;
     int64_t *sh0 = malloc((size_t)npairs * sizeof(int64_t));
     int64_t *sh1 = malloc((size_t)npairs * sizeof(int64_t));
-    gdft_shell_pairs(0, m.nbas, sh0, sh1);
+    gdft_sh_pairs(0, m.nbas, sh0, sh1);
     double *schwarz = calloc((size_t)m.nbas * m.nbas, sizeof(double));
     gdft_schwarz(ci->eri, 0, w2, schwarz, m.ao_offs, sh0, sh1, npairs, m.nbas, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     free(sh0); free(sh1);
@@ -173,9 +176,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *jk_d = calloc((size_t)(2 * nn), sizeof(double));
 
     /* SAD initial guess, or the converged density of the previous geometry */
-    const int cold = !(warm && warm->dens && warm->size == nn);
-    if (!cold)
+    const int carried = warm && warm->dens && warm->size == nn;
+    const int guessed = !carried && job->guess && job->guess->dens;
+    const int cold = !carried && !guessed;
+    if (carried)
         memcpy(D_d, warm->dens, (size_t)nn * sizeof(double));
+    else if (guessed && job->guess->nao != n)
+        status = -1;
+    else if (guessed)
+        for (int64_t i = 0; i < nn; i++) D_d[i] = (double)job->guess->dens[i];
     else if (gdft_sad_guess(&m, job, D_d))
         status = -1;
 
@@ -191,11 +200,13 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int diis_cnt = 0, crs_diis = 0;
 
     double e_prev = 0.0, e_tot = 0.0;
-    int max_it = 60, it = 0;
+    int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT, it = 0, done = 0;
+    /* the coarse quadrature never outlasts half the default limit, however large the limit is */
+    const int crs_last = (max_it < GDFT_SCF_MAXIT ? max_it : GDFT_SCF_MAXIT) / 2;
     gdft_dfit dctx = {0};
     float *dfb = !job->ref ? gdft_dfit_init(&dctx, job, &m, schwarz) : NULL;
-    const gdft_tabs tabs = {m.natm, m.nbas, n, m.atm, m.bas, m.env, m.ao_offs, m.sh_atm};
-    void *ref = job->ref ? job->ref->open(&tabs, ci, schwarz, fs.is_dft, nthreads) : NULL;
+    const gdft_tbls tbls = {m.natm, m.nbas, n, m.atm, m.bas, m.env, m.ao_offs, m.sh_atm};
+    void *ref = job->ref ? job->ref->open(&tbls, ci, schwarz, fs.is_dft, nthreads) : NULL;
     if (!dfb && !ref) status = -1;
     const int64_t nfit = dctx.nfit;
     float *df_occ = NULL;
@@ -226,6 +237,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     if (crs) gdft_grid_cinit(&cg, &m, fs.level > 0, nthreads);
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     for (it = 0; !status && it < max_it; it++) {
+        const double iter0 = *mark;
         int64_t nk_need = fs.hyb_x != 0.0 ? 1 : 0;
         if (dfb) {
             if (nk_need && it > 0) {
@@ -268,11 +280,19 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
         const double max_err = scf_grad_d(&bl, n, nmo, m.nocc, it > 0, F_d, D_d, C_d, X_d, SX_d,
                                           T1_d, T2_d, M_d, L_d, A_d, B_d, err_d);
+        GDFT_COUNTER("scf_energy", e_tot);
+        GDFT_COUNTER("scf_error", max_err);
+        if (job->on_scf) job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
         double e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
-        if (it >= 2 && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) { it++; break; }
+        if (it >= 2 && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
+            lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
+            GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
+            it++, done = 1;
+            break;
+        }
         /* energies of the two quadratures are not comparable */
         e_prev = crs ? 0.0 : e_tot;
-        const int swc = crs && (max_err <= cerr || it >= max_it / 2);
+        const int swc = crs && (max_err <= cerr || it >= crs_last);
 
         if (diis_cnt == SCF_DIIS_MAX) {
             double *tf = diis_f[0], *te = diis_e[0];
@@ -307,12 +327,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
         gdft_scf_dens_d(&bl, n, nmo, m.nocc, C_d, occ_idx, occ_wt_d, fac_d, D_d);
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
+        GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
     }
     lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
     for (int64_t i = 0; i < nn; i++) D_f[i] = (float)D_d[i];
     for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
     res->energy = e_tot;
     res->iters = it;
+    res->scf_unconv = !status && !done;
     if (warm) {
         if (warm->size != nn) {
             free(warm->dens);
@@ -328,13 +350,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     }
     free(err_d);
     free(SX_d); free(T1_d); free(T2_d); free(M_d); free(L_d); free(A_d); free(B_d);
-    if (cg.points) gdft_grid_free(&cg);
+    if (cg.pts) gdft_grid_free(&cg);
     free(S_d); free(T_d); free(V_d); free(H_d);
     free(X_d); free(F_d);
     free(vxc_f);
     free(occ_idx); free(occ_wt_d); free(fac_d);
     free(jk_d); free(df_occ);
-    *w = (gdft_wfn){n, nmo, C_d, eps_d, D_d, schwarz, C_f, D_f, C_occ, dfb, ref, tabs, dctx};
+    *w = (gdft_wfn){n, nmo, C_d, eps_d, D_d, schwarz, C_f, D_f, C_occ, dfb, ref, tbls, dctx};
+    /* spans the stage laps, which the clock of this function does not enclose */
+    GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;
 }
 

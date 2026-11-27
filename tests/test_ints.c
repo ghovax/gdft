@@ -18,17 +18,17 @@ int main(void) {
     /* Metric inverse factor on SPD 2x2 */
     const double metric[4] = {2.0, 0.5, 0.5, 2.0};
     float fac[4] = {0};
-    int64_t kept = gdft_met_ifac(&bl, metric, 2, 1e-10, fac, 1);
+    int64_t kept = gdft_metric_ifac(&bl, metric, 2, 1e-10, fac, 1);
     ASSERT_EQ(kept, 2);
 
     /* Becke weights for 2 symmetric atoms */
     const float pts[6] = {0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f};
-    const int64_t owners[2] = {0, 1};
+    const int64_t own[2] = {0, 1};
     const float atoms[6] = {0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f};
     const float inv_d[4] = {0.0f, 0.5f, 0.5f, 0.0f};
     const float adj[4] = {0};
     float w_out[2] = {0};
-    gdft_becke(pts, owners, 2, atoms, 2, inv_d, adj, 3, w_out, 1);
+    gdft_becke(pts, own, 2, atoms, 2, inv_d, adj, 3, w_out, 1);
     ASSERT_NEAR(w_out[0], 1.0f, 1e-5);
     ASSERT_NEAR(w_out[1], 1.0f, 1e-5);
 
@@ -65,15 +65,15 @@ int main(void) {
     }
     const double ctr[3] = {1.0, 2.0, 3.0}, rads[1] = {0.5};
     double ecp_pts[6 * 3] = {0};
-    gdft_ecp_points(ctr, rads, dirs, 1, 6, ecp_pts, 1);
+    gdft_ecp_pts(ctr, rads, dirs, 1, 6, ecp_pts, 1);
     ASSERT_NEAR(ecp_pts[0], 1.5, 1e-12);
     ASSERT_NEAR(ecp_pts[1], 2.0, 1e-12);
     ASSERT_NEAR(ecp_pts[2], 3.0, 1e-12);
 
     const int64_t ang[2] = {2, 0}, pows[2] = {2, 3}, chs[1] = {0};
-    const double exps[2] = {1.0, 0.5}, coeffs[2] = {2.0, 3.0}, rpts[2] = {1.0, 2.0};
+    const double expn[2] = {1.0, 0.5}, coeffs[2] = {2.0, 3.0}, rpts[2] = {1.0, 2.0};
     double loc[2] = {0}, proj[2] = {0};
-    gdft_ecp_radial(ang, pows, exps, coeffs, 2, rpts, 2, 2, chs, 1, loc, proj, 1);
+    gdft_ecp_radial(ang, pows, expn, coeffs, 2, rpts, 2, 2, chs, 1, loc, proj, 1);
     ASSERT_NEAR(loc[0], 2.0 * exp(-1.0), 1e-10);
     ASSERT_NEAR(proj[0], 3.0 * 1.0 * exp(-0.5), 1e-10);
 
@@ -83,10 +83,10 @@ int main(void) {
     ASSERT_NEAR(mat_sym[1], 2.0, 1e-12);
 
     /* FMM min_exp & pair_ctrs */
-    const double sh_exps[3] = {3.0, 1.2, 5.0};
+    const double sh_expn[3] = {3.0, 1.2, 5.0};
     const int64_t p0[2] = {0, 2}, np[2] = {2, 1};
     double min_e[2] = {0};
-    gdft_min_exp(sh_exps, p0, np, 2, min_e, 1);
+    gdft_min_exp(sh_expn, p0, np, 2, min_e, 1);
     ASSERT_NEAR(min_e[0], 1.2, 1e-12);
     ASSERT_NEAR(min_e[1], 5.0, 1e-12);
 
@@ -115,11 +115,11 @@ int main(void) {
     /* ERI (2x2x2x2) = I_4 in (pq, rs) */
     double eri[16] = {0};
     for (int i = 0; i < 4; i++) eri[i * 4 + i] = 1.0;
-    const double dm2[4] = {1.0, 2.0, 2.0, 3.0};
+    const double dens2[4] = {1.0, 2.0, 2.0, 3.0};
     double j_out[4] = {0}, k_out[4] = {0};
-    gdft_conv_coul(&bl, eri, dm2, 1, 2, j_out, 1);
-    gdft_conv_k(eri, dm2, 1, 2, k_out, 1);
-    for (int i = 0; i < 4; i++) ASSERT_NEAR(j_out[i], dm2[i], 1e-12);
+    gdft_conv_coul(&bl, eri, dens2, 1, 2, j_out, 1);
+    gdft_conv_k(eri, dens2, 1, 2, k_out, 1);
+    for (int i = 0; i < 4; i++) ASSERT_NEAR(j_out[i], dens2[i], 1e-12);
     ASSERT_NEAR(k_out[0], 4.0, 1e-12); ASSERT_NEAR(k_out[1], 0.0, 1e-12);
     ASSERT_NEAR(k_out[2], 0.0, 1e-12); ASSERT_NEAR(k_out[3], 4.0, 1e-12);
 
@@ -155,9 +155,9 @@ int main(void) {
 
     /* gdft_ecp_radial with unmapped channel to exercise continue branch */
     const int64_t ang_u[3] = {2, 0, 1}, pows_u[3] = {2, 2, 2}, chs_u[1] = {0};
-    const double exps_u[3] = {1.0, 0.5, 0.25}, coeffs_u[3] = {2.0, 3.0, 4.0};
+    const double expn_u[3] = {1.0, 0.5, 0.25}, coeffs_u[3] = {2.0, 3.0, 4.0};
     double loc_u[2] = {0}, proj_u[2] = {0};
-    gdft_ecp_radial(ang_u, pows_u, exps_u, coeffs_u, 3, rpts, 2, 2, chs_u, 1, loc_u, proj_u, 1);
+    gdft_ecp_radial(ang_u, pows_u, expn_u, coeffs_u, 3, rpts, 2, 2, chs_u, 1, loc_u, proj_u, 1);
     ASSERT_NEAR(loc_u[0], 2.0 * exp(-1.0), 1e-10);
     ASSERT_NEAR(proj_u[0], 3.0 * exp(-0.5), 1e-10);
 
@@ -241,7 +241,7 @@ int main(void) {
     gdft_conv_tk(&bl, eri, lk2, rk2, 2, 2, 2, tk_out, 1);
     ASSERT_NEAR(tk_out[0], 4.0, 1e-12);
 
-    /* gdft_met_ifac: 5x5 SPD + 1 near-zero mode */
+    /* gdft_metric_ifac: 5x5 SPD + 1 near-zero mode */
     double metric5[25] = {0};
     for (int i = 0; i < 4; i++) metric5[i * 5 + i] = 2.0 + 0.5 * i;
     metric5[0 * 5 + 1] = metric5[1 * 5 + 0] = 0.2;
@@ -249,7 +249,7 @@ int main(void) {
     metric5[4 * 5 + 4] = 1.0;
     metric5[3 * 5 + 4] = metric5[4 * 5 + 3] = 1.0;
     float rm12_5[5 * 5] = {0};
-    int64_t nfit = gdft_met_ifac(&bl, metric5, 5, 1e-8, rm12_5, 1);
+    int64_t nfit = gdft_metric_ifac(&bl, metric5, 5, 1e-8, rm12_5, 1);
     ASSERT_EQ(nfit, 4);
 
     /* gdft_df_facs & gdft_trans_mul & gdft_df_coul (pack=0 and pack=1, cnt=1 and cnt=2) */
@@ -265,17 +265,17 @@ int main(void) {
     gdft_trans_mul(&bl, rm12_5, x_tm, naux5, nfit, 2, tm_out, 1);
     ASSERT_TRUE(isfinite(tm_out[0]));
 
-    const double dm3[2 * 9] = {
+    const double dens3[2 * 9] = {
         1, 0.2, 0.1,  0.2, 1, 0.3,  0.1, 0.3, 1,
         0.5, 0.1, 0,  0.1, 0.5, 0.2, 0, 0.2, 0.5
     };
     double c_pk1[5] = {0}, j_pk1[9] = {0}, c_pk2[10] = {0}, j_pk2[18] = {0};
     double c_fl1[5] = {0}, j_fl1[9] = {0}, c_fl2[10] = {0}, j_fl2[18] = {0};
     const gdft_metfac eig = {.naux = naux5, .nfit = nfit, .rm12 = rm12_5};
-    gdft_df_coul(&bl, df_pk, &eig, n_orb, 1, dm3, 1, c_pk1, j_pk1, 1);
-    gdft_df_coul(&bl, df_pk, &eig, n_orb, 1, dm3, 2, c_pk2, j_pk2, 1);
-    gdft_df_coul(&bl, facs_out, &eig, n_orb, 0, dm3, 1, c_fl1, j_fl1, 1);
-    gdft_df_coul(&bl, facs_out, &eig, n_orb, 0, dm3, 2, c_fl2, j_fl2, 1);
+    gdft_df_coul(&bl, df_pk, &eig, n_orb, 1, dens3, 1, c_pk1, j_pk1, 1);
+    gdft_df_coul(&bl, df_pk, &eig, n_orb, 1, dens3, 2, c_pk2, j_pk2, 1);
+    gdft_df_coul(&bl, facs_out, &eig, n_orb, 0, dens3, 1, c_fl1, j_fl1, 1);
+    gdft_df_coul(&bl, facs_out, &eig, n_orb, 0, dens3, 2, c_fl2, j_fl2, 1);
     for (int i = 0; i < 9; i++) {
         ASSERT_NEAR(j_pk1[i], j_fl1[i], 1e-4);
         ASSERT_NEAR(j_pk1[i], j_pk2[i], 1e-4);
@@ -293,15 +293,15 @@ int main(void) {
     memcpy(raw_ch, df_pk, sizeof(raw_ch));
     ASSERT_EQ(gdft_metfac_facs(&bl, &chol, raw_ch, n_orb, facs_ch, 1), 0);
     double c_a[10] = {0}, j_a[18] = {0}, c_b[10] = {0}, j_b[18] = {0};
-    gdft_df_coul(&bl, df_pk, &chol, n_orb, 1, dm3, 2, c_a, j_a, 1);
-    gdft_df_coul(&bl, facs_ch, &chol, n_orb, 0, dm3, 2, c_b, j_b, 1);
+    gdft_df_coul(&bl, df_pk, &chol, n_orb, 1, dens3, 2, c_a, j_a, 1);
+    gdft_df_coul(&bl, facs_ch, &chol, n_orb, 0, dens3, 2, c_b, j_b, 1);
     for (int i = 0; i < 18; i++) ASSERT_NEAR(j_a[i], j_b[i], 1e-5);
     for (int i = 0; i < 10; i++) ASSERT_NEAR(c_a[i], c_b[i], 1e-5);
     for (int p = 0; p < 5; p++) {
         double lhs = 0.0, rhs = 0.0;
         for (int q = 0; q < 5; q++) lhs += spd[p * 5 + q] * c_a[q];
         for (int i = 0, e = 0; i < 3; i++)
-            for (int j = 0; j <= i; j++, e++) rhs += df_pk[p * 6 + e] * dm3[i * 3 + j] * (i == j ? 1.0 : 2.0);
+            for (int j = 0; j <= i; j++, e++) rhs += df_pk[p * 6 + e] * dens3[i * 3 + j] * (i == j ? 1.0 : 2.0);
         ASSERT_NEAR(lhs, rhs, 1e-6);
     }
     gdft_metfac_free(&chol);
@@ -341,7 +341,7 @@ int main(void) {
 
     /* DF_HESS: coul_blk, ch_acc, ch_deriv, j_deriv, ex_gram, hess2 */
     const int64_t n_df = 3, o_df = 2, nb_df = 4, naux_df = 4, nfit_df = 4, natom_df = 2;
-    const int64_t owners4[4] = {0, 0, 1, 1}, fn_atm3[3] = {0, 0, 1}, aux_atm4[4] = {0, 0, 1, 1};
+    const int64_t own4[4] = {0, 0, 1, 1}, fn_atm3[3] = {0, 0, 1}, aux_atm4[4] = {0, 0, 1, 1};
     float df0[3 * 4 * 9], df_cblk[4 * 6], df_d3[9], df_occ[6], df_coeff4[4];
     for (int i = 0; i < 3 * 4 * 9; i++) df0[i] = 0.05f * ((i % 7) + 1);
     for (int i = 0; i < 4 * 6; i++) df_cblk[i] = 0.1f * ((i % 5) + 1);
@@ -351,11 +351,11 @@ int main(void) {
 
     /* (3, n, n), (3 n, naux), (3, naux) and (3 natom, n, n) */
     float proj_df[3 * 9] = {0}, df_orb[3 * 3 * 4] = {0}, df_aux[3 * 4] = {0}, aux_coul[3 * 2 * 9] = {0};
-    ASSERT_EQ(gdft_df_jblk(&bl, n_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_d3, df_coeff4, owners4, proj_df, df_orb, df_aux, aux_coul), 0);
+    ASSERT_EQ(gdft_df_jblk(&bl, n_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_d3, df_coeff4, own4, proj_df, df_orb, df_aux, aux_coul), 0);
 
     /* (3, naux, n, o) and (3, naux, o, o) */
     float half_df[3 * 4 * 6] = {0}, aux_pairs[3 * 4 * 4] = {0}, ch_orb[3 * 9] = {0}, ch_atom[6 * 9] = {0};
-    ASSERT_EQ(gdft_df_chacc(&bl, n_df, o_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_occ, df_cblk, owners4, fn_atm3, half_df, aux_pairs, ch_orb, ch_atom), 0);
+    ASSERT_EQ(gdft_df_chacc(&bl, n_df, o_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_occ, df_cblk, own4, fn_atm3, half_df, aux_pairs, ch_orb, ch_atom), 0);
 
     float mderiv4[3 * 16];
     for (int i = 0; i < 3 * 16; i++) mderiv4[i] = 0.03f * ((i % 5) - 2);
@@ -444,7 +444,7 @@ int main(void) {
     /* pair_moms, pair_mom_grad, pair_chgs, pair_field, pair_scr, atom_extents, shell_moms, sh_mom_grad */
     const double sh_ctrs[6] = {0,0,0, 2,0,0};
     const int64_t sh_ao[3] = {0, 1, 4}, sh_mom[2] = {0, 1}, sh_p0[2] = {0, 2}, sh_np[2] = {2, 2}, sh_nc[2] = {1, 1}, sh_c0[2] = {0, 2};
-    const double sh_e[4] = {1.5, 0.5, 1.2, 0.4}, sh_cf[4] = {0.6, 0.4, 0.7, 0.3};
+    const double sh_e[4] = {1.5, 0.5, 1.2, 0.4}, sh_coeff[4] = {0.6, 0.4, 0.7, 0.3};
     double xform[2 * 3 * 3] = {0};
     xform[0] = 1.0;
     xform[(1 * 3 + 0) * 3 + 0] = 1.0;
@@ -458,7 +458,7 @@ int main(void) {
     const double expnd_p[6] = {0,0,0, 1,0,0};
     const double inv_f4[4] = {1.0, 1.0, 1.0, 1.0};
     double pmoms[2 * 3 * 3 * 4] = {0};
-    gdft_pair_moms(sh_ctrs, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_cf, xform, powers, 3, 3, p_f, p_s, 2, expnd_p, comp10, 4, 1, 3, inv_f4, pmoms, 1);
+    gdft_pair_moms(sh_ctrs, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_coeff, xform, powers, 3, 3, p_f, p_s, 2, expnd_p, comp10, 4, 1, 3, inv_f4, pmoms, 1);
     ASSERT_TRUE(pmoms[0] > 0.0);
 
     const double dens4[16] = {
@@ -470,7 +470,7 @@ int main(void) {
     double pchgs[2 * 4] = {0}, vpot_p[2 * 4] = {1,0,0,0, 1,0.1,0,0}, pfield_half[16] = {0}, pmgrad[2 * 2 * 3] = {0};
     gdft_pair_chgs(pmoms, p_f, p_s, 2, sh_ao, dens4, 4, 3, 4, pchgs, 1);
     gdft_pair_field(pmoms, p_f, p_s, 2, sh_ao, vpot_p, pfield_half, 4, 3, 4, 1);
-    gdft_pmom_grad(sh_ctrs, sh_ao, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_cf, xform, powers, 3, 3, p_f, p_s, 2, expnd_p, comp10, 4, 1, dens4, 4, vpot_p, inv_f4, pmgrad, 1);
+    gdft_pmom_grad(sh_ctrs, sh_ao, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_coeff, xform, powers, 3, 3, p_f, p_s, 2, expnd_p, comp10, 4, 1, dens4, 4, vpot_p, inv_f4, pmgrad, 1);
     ASSERT_TRUE(pchgs[0] > 0.0 && pfield_half[0] > 0.0);
 
     /* pair_scr & atom_extents */
@@ -493,8 +493,8 @@ int main(void) {
     ASSERT_TRUE(nf_proj[0] > 0.0 && nf_half[0] > 0.0);
 
     /* metric_inv_chol, atom_srcs, gather_proj, sym_stack, group_rows */
-    double met2[4] = {4.0, 0.0, 0.0, 4.0}, inv_ch[4] = {0};
-    ASSERT_EQ(gdft_met_ichol(&bl, met2, 2, inv_ch), 0);
+    double metric2[4] = {4.0, 0.0, 0.0, 4.0}, inv_ch[4] = {0};
+    ASSERT_EQ(gdft_metric_ichol(&bl, metric2, 2, inv_ch), 0);
     ASSERT_NEAR(inv_ch[0], 0.5, 1e-10);
     const double c_as[4] = {1.0, 2.0, 0.5, 1.5}, m_as[4 * 4] = {1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0};
     const int64_t atms4[4] = {0, 0, 1, 1};
@@ -509,14 +509,14 @@ int main(void) {
     gdft_sym_stack(half_st, 1, 2, sym_st, 1);
     ASSERT_NEAR(sym_st[1], 2.0, 1e-12);
     ASSERT_NEAR(sym_st[2], 2.0, 1e-12);
-    gdft_group_rows(m_as, atms4, 4, 4, 2, grp_out, 1);
+    gdft_grp_rows(m_as, atms4, 4, 4, 2, grp_out, 1);
     ASSERT_NEAR(grp_out[0], 2.0, 1e-12);
 
     /* shell_moms, sh_mom_grad */
     double smoms[4 * 4] = {0}, smgrad[4 * 3] = {0};
     const double fit4[4] = {1, 1, 1, 1}, vpot4[4 * 4] = {1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0};
-    gdft_shell_moms(sh_ao, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_cf, xform, powers, 3, 3, 2, comp10, 4, 1, inv_f4, smoms, 1);
-    gdft_sh_mgrad(sh_ao, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_cf, xform, powers, 3, 3, 2, comp10, 4, 1, fit4, vpot4, inv_f4, smgrad, 1);
+    gdft_sh_moms(sh_ao, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_coeff, xform, powers, 3, 3, 2, comp10, 4, 1, inv_f4, smoms, 1);
+    gdft_sh_mgrad(sh_ao, sh_mom, sh_p0, sh_np, sh_nc, sh_c0, sh_e, sh_coeff, xform, powers, 3, 3, 2, comp10, 4, 1, fit4, vpot4, inv_f4, smgrad, 1);
     ASSERT_TRUE(smoms[0] > 0.0);
 
     /* sh_moms, sh_locs, sh_locs_into, ctr_sh, ctr_sh_from, trans_far */
@@ -530,7 +530,7 @@ int main(void) {
     const double m_in[8] = {1.0, 0.0, 0.0, 0.0,  2.0, 1.0, 0.0, 0.0};
     const int64_t own2[2] = {0, 0};
     double m_out[4] = {0}, l_out[8] = {0}, li_out[4] = {0};
-    gdft_sh_moms(m_in, sh_v, own2, 2, comp10, diff4, 4, m_out, 1);
+    gdft_grp_moms(m_in, sh_v, own2, 2, comp10, diff4, 4, m_out, 1);
     ASSERT_NEAR(m_out[0], 3.0, 1e-12);
     ASSERT_NEAR(m_out[1], 2.0, 1e-12);
     gdft_sh_locs(m_in, sh_v, 2, comp10, diff4, 4, l_out, 1);

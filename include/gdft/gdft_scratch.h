@@ -6,6 +6,7 @@
  * buffer of a function so hot paths avoid malloc and page faults after first use.
  */
 #pragma once
+#include "gdft_trc.h"
 #include <stddef.h>
 #include <stdlib.h>
 
@@ -22,17 +23,18 @@ enum { GDFT_NSCR = 16 };
  * @return Pointer to 64-byte aligned buffer, or NULL if posix_memalign() fails.
  */
 static inline void *gdft_scr(int slot, size_t bytes) {
-    static _Thread_local void *buffers[GDFT_NSCR];
+    static _Thread_local void *bufs[GDFT_NSCR];
     static _Thread_local size_t sizes[GDFT_NSCR];
     /* A slot is a fixed index chosen per call site, never a loop or a formula: one past the array silently wrote over
      * the neighbouring thread-local and corrupted the next buffers of that thread. */
     if ((unsigned)slot >= (unsigned)GDFT_NSCR) abort();
     if (bytes > sizes[slot]) {
-        free(buffers[slot]);
-        buffers[slot] = NULL;
+        free(bufs[slot]);
+        bufs[slot] = NULL;
         sizes[slot] = 0;
-        if (posix_memalign(&buffers[slot], 64, bytes)) return NULL;
+        if (posix_memalign(&bufs[slot], 64, bytes)) return NULL;
         sizes[slot] = bytes;
+        GDFT_MEM(GDFT_MEM_SCR, bytes);
     }
-    return buffers[slot];
+    return bufs[slot];
 }

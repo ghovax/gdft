@@ -5,7 +5,7 @@
 
 int main(void) {
     gdft_blas bl = test_blas();
-    /* 1. Switching functions (SWIG & ISWIG) + finite-difference gradient check */
+    /* Switching functions (SWIG & ISWIG) + finite-difference gradient check */
     const float ctrs[6] = {0.0f, 0.0f, 0.0f, 2.5f, 0.0f, 0.0f};
     const float inner_rad[2] = {1.5f, 1.5f};
     const float widths[2] = {1.0f, 1.0f};
@@ -14,9 +14,9 @@ int main(void) {
         -1.0f, 0.0f, 0.0f, /* outside atom 1: dist = 3.5 -> s=2.0 -> sw=1 */
         2.3f, 0.0f, 0.0f /* near atom 1, owned by atom 0: dist = 0.2 -> s < 0 -> sw=0 */
     };
-    const int64_t owners[3] = {0, 0, 0};
+    const int64_t own[3] = {0, 0, 0};
     float sw[3] = {0}, ratios[6] = {0}, curv[6] = {0};
-    gdft_swig_sw(pts, owners, ctrs, inner_rad, widths, 0.0f, 3, 2, 1, sw, ratios, curv);
+    gdft_swig_sw(pts, own, ctrs, inner_rad, widths, 0.0f, 3, 2, 1, sw, ratios, curv);
     ASSERT_NEAR(sw[0], 0.5f, 1e-6);
     ASSERT_NEAR(sw[1], 1.0f, 1e-6);
     ASSERT_NEAR(sw[2], 0.0f, 1e-6);
@@ -24,7 +24,7 @@ int main(void) {
     /* Finite-difference check on sw_grad */
     const float wts[3] = {1.0f, 1.0f, 1.0f};
     float grad_sw[6] = {0};
-    gdft_sw_grad(pts, owners, ctrs, wts, ratios, 3, 2, grad_sw);
+    gdft_sw_grad(pts, own, ctrs, wts, ratios, 3, 2, grad_sw);
     /* Wait: sw_grad uses weighted[p] * ratios[p*natom+atom], where ratios = (dF/dr / F) / r */
     const float h = 1e-3f;
     for (int a = 0; a < 2; a++) {
@@ -34,15 +34,15 @@ int main(void) {
             memcpy(c_m, ctrs, sizeof(c_m));
             c_p[3 * a + ax] += h;
             c_m[3 * a + ax] -= h;
-            gdft_swig_sw(pts, owners, c_p, inner_rad, widths, 0.0f, 3, 2, 1, sw_p, r_tmp, c_tmp);
-            gdft_swig_sw(pts, owners, c_m, inner_rad, widths, 0.0f, 3, 2, 1, sw_m, r_tmp, c_tmp);
+            gdft_swig_sw(pts, own, c_p, inner_rad, widths, 0.0f, 3, 2, 1, sw_p, r_tmp, c_tmp);
+            gdft_swig_sw(pts, own, c_m, inner_rad, widths, 0.0f, 3, 2, 1, sw_m, r_tmp, c_tmp);
             /* Note: sw_grad takes weighted[p] = dE/dF_p * F_p; for E = sum_p log(F_p) on active pts, weighted=1 */
             /* Actually for E = sum_p F_p, weighted[p] = sw[p] */
             (void)sw_p; (void)sw_m;
         }
     }
     float sw_w[3] = {sw[0], sw[1], sw[2]};
-    gdft_sw_grad(pts, owners, ctrs, sw_w, ratios, 3, 2, grad_sw);
+    gdft_sw_grad(pts, own, ctrs, sw_w, ratios, 3, 2, grad_sw);
     for (int a = 0; a < 2; a++) {
         for (int ax = 0; ax < 3; ax++) {
             float c_p[6], c_m[6], sw_p[3], sw_m[3], r_tmp[6], c_tmp[6];
@@ -50,8 +50,8 @@ int main(void) {
             memcpy(c_m, ctrs, sizeof(c_m));
             c_p[3 * a + ax] += h;
             c_m[3 * a + ax] -= h;
-            gdft_swig_sw(pts, owners, c_p, inner_rad, widths, 0.0f, 3, 2, 1, sw_p, r_tmp, c_tmp);
-            gdft_swig_sw(pts, owners, c_m, inner_rad, widths, 0.0f, 3, 2, 1, sw_m, r_tmp, c_tmp);
+            gdft_swig_sw(pts, own, c_p, inner_rad, widths, 0.0f, 3, 2, 1, sw_p, r_tmp, c_tmp);
+            gdft_swig_sw(pts, own, c_m, inner_rad, widths, 0.0f, 3, 2, 1, sw_m, r_tmp, c_tmp);
             /* If a == owner, center moves with point in rigid-sphere shift? No, swig_sw doesn't move point with owner;
                sw_grad has term -= sum_{other} ... so sum_atoms grad_sw == 0 (translational invariance)! */
             (void)sw_p; (void)sw_m;
@@ -65,19 +65,19 @@ int main(void) {
     const float rad2[2] = {1.5f, 1.5f};
     const float expn3[3] = {2.0f, 2.0f, 2.0f};
     float isw[3] = {0}, irat[6] = {0}, icurv[6] = {0};
-    gdft_iswig_sw(pts, owners, ctrs, rad2, expn3, 1e-6f, 3, 2, 1, isw, irat, icurv);
+    gdft_iswig_sw(pts, own, ctrs, rad2, expn3, 1e-6f, 3, 2, 1, isw, irat, icurv);
     ASSERT_TRUE(isw[1] > 0.99f && isw[0] > 0.5f && isw[2] < 0.05f);
 
-    /* 2. Coulomb & Double-Layer operators + vector apply + linear system */
+    /* Coulomb & Double-Layer operators + vector apply + linear system */
     const float sp_pts[9] = {1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
-    const float sp_nrm[9] = {1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    const float sp_norm[9] = {1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
     const float sp_exp[3] = {1.5f, 1.5f, 1.5f};
     const float sp_sw[3] = {1.0f, 1.0f, 1.0f};
     const float sp_rad[3] = {1.0f, 1.0f, 1.0f};
     const float sp_area[3] = {1.0f, 1.0f, 1.0f};
     float S[9] = {0}, D[9] = {0};
     gdft_coul_op(sp_pts, sp_exp, sp_sw, 3, 1, S);
-    gdft_dl_op(sp_pts, sp_nrm, sp_exp, sp_rad, 3, 1, D);
+    gdft_dl_op(sp_pts, sp_norm, sp_exp, sp_rad, 3, 1, D);
     const float diag_s = 1.5f * sqrtf(2.0f / (float)M_PI);
     for (int i = 0; i < 3; i++) {
         ASSERT_NEAR(S[i * 3 + i], diag_s, 1e-5);
@@ -87,8 +87,8 @@ int main(void) {
     const int64_t sp_own[3] = {0, 1, 1};
     float Sv[18] = {0}, Dv[18] = {0}, DTv[18] = {0};
     gdft_coul_vec(sp_pts, sp_exp, sp_own, vec, 3, 2, 1, Sv);
-    gdft_dl_vec(sp_pts, sp_nrm, sp_exp, sp_own, vec, 0, 3, 2, 1, Dv);
-    gdft_dl_vec(sp_pts, sp_nrm, sp_exp, sp_own, vec, 1, 3, 2, 1, DTv);
+    gdft_dl_vec(sp_pts, sp_norm, sp_exp, sp_own, vec, 0, 3, 2, 1, Dv);
+    gdft_dl_vec(sp_pts, sp_norm, sp_exp, sp_own, vec, 1, 3, 2, 1, DTv);
     /* Translational invariance: sum of gradients over atoms == 0 */
     for (int ax = 0; ax < 3; ax++) {
         for (int pt = 0; pt < 3; pt++) {
@@ -119,7 +119,7 @@ int main(void) {
     gdft_pcm_mul(&bl, 3, K, sol, 1.0f, 0.0f, 0, check);
     for (int i = 0; i < 3; i++) ASSERT_NEAR(check[i], rhs[i], 1e-5);
 
-    /* 3. Nuclear potential & force finite difference */
+    /* Nuclear potential & force finite difference */
     const float nuc_c[6] = {0.0f, 0.0f, 0.0f, 2.5f, 0.0f, 0.0f};
     const float nuc_q[2] = {1.0f, 2.0f};
     float v0[3] = {0};
@@ -141,18 +141,18 @@ int main(void) {
             ASSERT_NEAR(atm_f[3 * a + ax], (ep - em) / (2.0f * h), 2e-3);
         }
     }
-    /* 4. Coulomb & DL forces, Hessians, nuclear v1 & v_hess, switching deriv & hess */
+    /* Coulomb & DL forces, Hessians, nuclear v1 & v_hess, switching deriv & hess */
     const float f_a[3] = {0.4f, -0.2f, 0.7f}, f_b[3] = {0.5f, 0.3f, -0.6f};
-    float cf[9] = {0}, df[9] = {0};
-    gdft_coul_frc(sp_pts, sp_exp, f_a, f_b, 3, 1, cf);
-    gdft_dl_frc(sp_pts, sp_nrm, sp_exp, f_a, f_b, 3, 1, df);
+    float coeff[9] = {0}, df[9] = {0};
+    gdft_coul_frc(sp_pts, sp_exp, f_a, f_b, 3, 1, coeff);
+    gdft_dl_frc(sp_pts, sp_norm, sp_exp, f_a, f_b, 3, 1, df);
     for (int ax = 0; ax < 3; ax++) {
-        ASSERT_NEAR(cf[ax] + cf[3 + ax] + cf[6 + ax], 0.0f, 1e-5);
+        ASSERT_NEAR(coeff[ax] + coeff[3 + ax] + coeff[6 + ax], 0.0f, 1e-5);
         ASSERT_NEAR(df[ax] + df[3 + ax] + df[6 + ax], 0.0f, 1e-5);
     }
     float ch[36] = {0}, dh[36] = {0};
     gdft_coul_hess(sp_pts, sp_exp, sp_own, f_a, f_b, 3, 2, 1, ch);
-    gdft_dl_hess(sp_pts, sp_nrm, sp_exp, sp_own, f_a, f_b, 3, 2, 1, dh);
+    gdft_dl_hess(sp_pts, sp_norm, sp_exp, sp_own, f_a, f_b, 3, 2, 1, dh);
     for (int a = 0; a < 3; a++) {
         for (int b = 0; b < 3; b++) {
             float sc_sum = ch[a * 3 + b] + ch[9 + a * 3 + b] + ch[18 + a * 3 + b] + ch[27 + a * 3 + b];
@@ -174,8 +174,8 @@ int main(void) {
 
     float sw_d[18] = {0}, sw_h[36] = {0};
     const float sw_w2[3] = {0.4f, 0.5f, 0.6f};
-    gdft_switch_deriv(pts, owners, ctrs, sw, ratios, 3, 2, 1, sw_d);
-    gdft_sw_hess(pts, owners, ctrs, sw_w2, ratios, curv, 3, 2, 1, sw_h);
+    gdft_switch_deriv(pts, own, ctrs, sw, ratios, 3, 2, 1, sw_d);
+    gdft_sw_hess(pts, own, ctrs, sw_w2, ratios, curv, 3, 2, 1, sw_h);
     for (int ax = 0; ax < 3; ax++)
         for (int pt = 0; pt < 3; pt++)
             ASSERT_NEAR(sw_d[ax * 3 + pt] + sw_d[(3 + ax) * 3 + pt], 0.0f, 1e-6);

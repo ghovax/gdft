@@ -10,10 +10,10 @@ int main(void) {
     const float x[3 * 3] = {0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f};
     const float dist[9] = {0.0f, 3.0f, 3.0f, 3.0f, 0.0f, 4.24264f, 3.0f, 4.24264f, 0.0f};
     const float c6[9] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-    const float slope[9] = {0};
+    const float slp[9] = {0};
     const float radii[9] = {1.0f, 2.0f, 2.0f, 2.0f, 1.0f, 2.0f, 2.0f, 2.0f, 1.0f};
     float e = 0.0f, grad[9] = {0}, dcn[3] = {0};
-    ASSERT_EQ(gdft_3body(3, x, dist, c6, slope, radii, 1.0f, 1.0f, 16.0f, 1, &e, grad, dcn), 0);
+    ASSERT_EQ(gdft_3body(3, x, dist, c6, slp, radii, 1.0f, 1.0f, 16.0f, 1, &e, grad, dcn), 0);
     ASSERT_TRUE(e > 0.0f);
 
     /* gdft_erf */
@@ -59,7 +59,7 @@ int main(void) {
     for (int ax = 0; ax < 3; ax++)
         ASSERT_NEAR(mhess[0 * 6 + ax] + mhess[0 * 6 + 3 + ax], 0.0f, 1e-6);
 
-    /* Symmetry: inertia_axes, match_op, pair_map / reduce / expand on H2O-like C2v */
+    /* Symmetry: inert_axes, match_op, pair_map / reduce / expand on H2O-like C2v */
     const int64_t h2o_z[3] = {8, 1, 1};
     const float h2o_m[3] = {16.0f, 1.0f, 1.0f};
     const float h2o_x[9] = {0.0f, 0.0f, 0.0f,  1.0f, 1.0f, 0.0f,  -1.0f, 1.0f, 0.0f};
@@ -90,8 +90,8 @@ int main(void) {
     ASSERT_EQ(gdft_chem_caxes(3, h2o_x, &bl, 1e-4f, 32, cand_axes, &naxes), 0);
     ASSERT_TRUE(naxes >= 3);
     for (int64_t k = 0; k < naxes; k++) {
-        float nrm2 = cand_axes[k * 3] * cand_axes[k * 3] + cand_axes[k * 3 + 1] * cand_axes[k * 3 + 1] + cand_axes[k * 3 + 2] * cand_axes[k * 3 + 2];
-        ASSERT_NEAR(nrm2, 1.0f, 1e-5);
+        float norm2 = cand_axes[k * 3] * cand_axes[k * 3] + cand_axes[k * 3 + 1] * cand_axes[k * 3 + 1] + cand_axes[k * 3 + 2] * cand_axes[k * 3 + 2];
+        ASSERT_NEAR(norm2, 1.0f, 1e-5);
     }
     float xform_out[9] = {0};
     const float sh3[3] = {1.0f, -2.0f, 0.5f};

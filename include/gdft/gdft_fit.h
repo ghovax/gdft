@@ -1,0 +1,57 @@
+/* Kernels of src/integrals/fit.c. */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "../gdft_drv.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Uninitialized buffer for large tensors, 2 MiB-aligned from that size on; release with `gdft_big_free`.
+ * @param[in] bytes Requested size.
+ * @return The buffer, or NULL when allocation fails.
+ */
+void *gdft_big_alloc(size_t bytes);
+/**
+ * @brief Return a `gdft_big_alloc` buffer to the calling thread's cache.
+ * @param[in] mem Buffer from `gdft_big_alloc` on the same thread, or NULL.
+ */
+void gdft_big_free(void *mem);
+
+/**
+ * @brief Build the fitted factors of a molecule: metric, three-center integrals, inverse root and transform.
+ *
+ * Auxiliary shells follow the orbital shells in @p bas, and @p offs continues through them (`nbas + 1` entries).
+ * @param[in] fn2 libcint two-center integral; @p w2 its work size.
+ * @param[in] fn3 libcint three-center integral; @p opt3 and @p w3 its optimizer and work size.
+ * @param[in] norb Number of orbital shells.
+ * @param[in] schwarz Orbital shell-pair Schwarz bounds, shape `(norb, norb)`.
+ * @param[in] tol Three-center screening threshold.
+ * @param[in] metric_tol Relative eigenvalue cutoff of the metric.
+ * @param[in] pack Non-zero keeps the packed raw integrals (no exact exchange); 0 builds the factors.
+ * @param[out] mf Metric factor; release with `gdft_metfac_free`.
+ * @param[out] store Fitting factors `(nfit, n, n)`, or raw integrals `(naux, n*(n+1)/2)` when @p pack is set; release with `gdft_big_free`.
+ * @return Number of fitting modes `nfit`, 0 on failure.
+ */
+int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3, const int64_t * offs, int64_t norb, const double * schwarz, double tol, double metric_tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t pack, gdft_metfac * mf, float ** store, int64_t nthreads);
+
+/**
+ * @brief Add the fitted Coulomb and exchange nuclear gradient.
+ *
+ * @param[in] fn3 Three-center first-derivative integral (`int3c2e_ip1_sph`); @p opt3, @p w3 its optimizer and work size.
+ * @param[in] fn2 Two-center first-derivative integral (`int2c2e_ip1_sph`); @p w2 its work size.
+ * @param[in] store,mf,pack Output and layout of `gdft_df_make`; packed storage requires @p hyb_x zero.
+ * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
+ * @param[in] occ Occupied factor @f$ L @f$ with @f$ D = L L^\top @f$, shape `(n, no)`.
+ * @param[in] hyb_x Exact-exchange fraction.
+ * @param[in] tol Derivative screening threshold.
+ * @param[in,out] grad Nuclear gradient, shape `(natm, 3)`, accumulated.
+ * @return 0 on success, 1 on allocation failure.
+ */
+int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float * store, const gdft_metfac * mf, int64_t pack, const int64_t * offs, int64_t norb, const double * schwarz, const double * dens, const float * occ, int64_t no, double hyb_x, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * grad, int64_t nthreads);
+
+#ifdef __cplusplus
+}
+#endif

@@ -6,7 +6,7 @@
 
 int main(void) {
     gdft_blas bl = test_blas();
-    /* 1. Krylov orth & residual */
+    /* Krylov orth & residual */
     const float b0[3] = {1.0f, 0.0f, 0.0f};
     float cands[6] = {1.0f, 1.0f, 0.0f,  0.5f, 0.0f, 0.0f};
     float kout[6] = {0};
@@ -25,7 +25,7 @@ int main(void) {
     ASSERT_NEAR(norms[0], 0.0f, 1e-6);
     ASSERT_NEAR(norms[1], 0.0f, 1e-6);
 
-    /* 2. Internal coordinates: eval_q, q_diff (dihedral wrap), wilson_mat vs FD */
+    /* Internal coordinates: eval_q, q_diff (dihedral wrap), wilson_mat vs FD */
     const float xyz[12] = {
         0.0f, 0.0f, 0.0f,
         1.5f, 0.0f, 0.0f,
@@ -64,13 +64,13 @@ int main(void) {
             ASSERT_NEAR(B[ic * 12 + dof], (qp[ic] - qm[ic]) / (2.0f * h), 2e-3);
     }
 
-    /* 3. Bond detection */
+    /* Bond detection */
     const float rad[4] = {0.7f, 0.7f, 0.7f, 0.7f};
     int32_t bl_l[6] = {0}, bl_r[6] = {0};
     int64_t nb = gdft_geom_bonds(4, xyz, rad, 1.3f, bl_l, bl_r);
     ASSERT_EQ(nb, 3);
 
-    /* 4. Projected BFGS: descent direction and step norm cap */
+    /* Projected BFGS: descent direction and step norm cap */
     float inv_h[9] = {1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f};
     const float P[9] = {1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 0.0f};
     const float pos[3] = {1.0f, 2.0f, 0.0f};
@@ -82,7 +82,7 @@ int main(void) {
     ASSERT_NEAR(dnorm, 0.5f, 1e-5);
     ASSERT_TRUE(dir[0] * pgrad[0] + dir[1] * pgrad[1] < 0.0f);
 
-    /* 5. NEB reparam & step, IRC step */
+    /* NEB reparam & step, IRC step */
     float path[3 * 2] = {0.0f, 0.0f,  0.2f, 0.0f,  2.0f, 0.0f};
     gdft_geom_reparam(3, 2, path);
     ASSERT_NEAR(path[2], 1.0f, 1e-5);
@@ -101,7 +101,7 @@ int main(void) {
     ASSERT_TRUE(snorm <= 0.1f + 1e-5f);
 
 
-    /* 6. gdft_proj_occ, gdft_expand_occ, gdft_proj_d */
+    /* gdft_proj_occ, gdft_expand_occ, gdft_proj_d */
     const float g_facs[2 * 9] = {
         1,0,0, 0,2,0, 0,0,3,
         0,1,0, 1,0,0, 0,0,1
@@ -120,7 +120,7 @@ int main(void) {
     ASSERT_NEAR(o_oo[0], 1.0f, 1e-6);
     ASSERT_NEAR(f_ov[0], 0.0f, 1e-6);
 
-    /* 7. krylov_orth edge cases & krylov_res with wt=NULL */
+    /* krylov_orth edge cases & krylov_res with wt=NULL */
     ASSERT_EQ(gdft_krylov_orth(&bl, 0, 1, 3, 1e-6f, 1e-6f, cands, b0, kout, &kcnt), 0);
     float c_k0[6] = {1,0,0, 0,1,0};
     ASSERT_EQ(gdft_krylov_orth(&bl, 2, 0, 3, 1e-6f, 1e-6f, c_k0, NULL, kout, &kcnt), 0);
@@ -131,7 +131,7 @@ int main(void) {
     ASSERT_EQ(gdft_krylov_res(&bl, 2, 2, 3, 1, proj, coeff, prod, NULL, res, norms), 0);
     ASSERT_NEAR(norms[0], 0.0f, 1e-6);
 
-    /* 8. gdft_geom_pinv (tall, wide, rank-deficient, empty) */
+    /* gdft_geom_pinv (tall, wide, rank-deficient, empty) */
     float pinv_out[6] = {0};
     ASSERT_EQ(gdft_geom_pinv(0, 3, NULL, 1e-6f, pinv_out), 0);
     const float A_tall[3 * 2] = {1,0, 0,2, 0,0};
@@ -146,7 +146,7 @@ int main(void) {
     float pinv_rk[4] = {0};
     ASSERT_EQ(gdft_geom_pinv(2, 2, A_rank, 1e-4f, pinv_rk), 0);
 
-    /* 9. gdft_geom_bxf & gdft_geom_cproj */
+    /* gdft_geom_bxf & gdft_geom_cproj */
     float bx_xyz[12];
     memcpy(bx_xyz, xyz, sizeof(bx_xyz));
     const float d_int[3] = {0.1f, 0.0f, 0.0f};
@@ -160,7 +160,7 @@ int main(void) {
     ASSERT_EQ(gdft_geom_cproj(&bl, 4, xyz, 3, specs, q, 1e-6f, c_proj, c_res), 0);
     ASSERT_NEAR(c_res[0], 0.0f, 1e-6);
 
-    /* 10. gdft_geom_pbfgs with has_prev=1 (pos curvature, neg curvature, bad inv_hess) */
+    /* gdft_geom_pbfgs with has_prev=1 (pos curvature, neg curvature, bad inv_hess) */
     const float prev_p[3] = {0.5f, 1.5f, 0.0f};
     const float prev_g[3] = {0.1f, 0.2f, 0.0f};
     ASSERT_EQ(gdft_geom_pbfgs(&bl, 3, inv_h, P, pos, pgrad, prev_p, prev_g, 1, 0.5f, dir), 0);
@@ -169,7 +169,7 @@ int main(void) {
     ASSERT_EQ(gdft_geom_pbfgs(&bl, 3, bad_h, P, pos, pgrad, NULL, NULL, 0, 0.5f, dir), 0);
     ASSERT_TRUE(dir[0] * pgrad[0] + dir[1] * pgrad[1] < 0.0f);
 
-    /* 11. gdft_geom_prfo & gdft_geom_bofill */
+    /* gdft_geom_prfo & gdft_geom_bofill */
     float prfo_s[3] = {0};
     ASSERT_EQ(gdft_geom_prfo(&bl, 0, pgrad, inv_h, 0.5f, prfo_s), 0);
     const float sad_h[9] = {-2.0f,0,0, 0,3.0f,0, 0,0,5.0f};
@@ -187,13 +187,13 @@ int main(void) {
     gdft_geom_bofill(3, sad_h, bof_s, bof_dg, bof_out);
     ASSERT_NEAR(bof_out[1], bof_out[3], 1e-6);
 
-    /* 12. gdft_geom_irc bisection & n<=0 */
+    /* gdft_geom_irc bisection & n<=0 */
     ASSERT_EQ(gdft_geom_irc(&bl, 0, irc_g, irc_h, irc_d, 0.1f, irc_s), 0);
     const float big_g[2] = {10.0f, 5.0f};
     ASSERT_EQ(gdft_geom_irc(&bl, 2, big_g, irc_h, irc_d, 0.05f, irc_s), 0);
     ASSERT_NEAR(sqrtf(irc_s[0]*irc_s[0]+irc_s[1]*irc_s[1]), 0.05f, 1e-4);
 
-    /* 13. gdft_geom_ibasis, proj_hess, min_mode */
+    /* gdft_geom_ibasis, proj_hess, min_mode */
     const float rig[2 * 4] = {1,0,0,0, 0,1,0,0};
     float ibas[4 * 2] = {0};
     ASSERT_EQ(gdft_geom_ibasis(&bl, 4, 4, rig, ibas), 0);
@@ -215,7 +215,7 @@ int main(void) {
     ASSERT_EQ(gdft_geom_minm(&bl, 4, 2, ibas, sq_m4, H4, &low_ev, low_md), 0);
     ASSERT_NEAR(low_ev, 2.0f, 1e-4);
 
-    /* 14. gdft_geom_nebf, reparam (n<3 & zero len), gsm_perp */
+    /* gdft_geom_nebf, reparam (n<3 & zero len), gsm_perp */
     const float neb_xyz[5 * 2] = {0,0, 1,0, 2,0, 3,0, 4,0};
     const float neb_e[5] = {0.0f, 0.5f, 1.0f, 0.4f, 0.1f};
     const float neb_g[5 * 2] = {0,0, 0.1f,0.2f, 0.3f,0.4f, -0.2f,0.1f, 0,0};
@@ -241,7 +241,7 @@ int main(void) {
     const float gsm_zero[3] = {0, 0, 0};
     gdft_geom_perp(3, gsm_node, gsm_zero, gsm_grad, 0.1f, 10.0f, gsm_out);
 
-    /* 15. gdft_geom_hinv: a rigid translation is free in the model, so only the shift stiffens it */
+    /* gdft_geom_hinv: a rigid translation is free in the model, so only the shift stiffens it */
     const float h2o[9] = {0.0f, 0.0f, 0.22f, 0.0f, 1.43f, -0.89f, 0.0f, -1.43f, -0.89f};
     const float h2o_rad[3] = {1.25f, 0.59f, 0.59f};
     float hinv[81] = {0};

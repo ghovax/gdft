@@ -1,5 +1,6 @@
 /* One molecular calculation: setup, SCF, then forces or excited states. */
 #include "priv.h"
+#include "../../include/gdft/gdft_trc.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -8,12 +9,19 @@
  * capped, and the caps. */
 enum { NAO_SMALL = 48, NAO_MID = 96, TEAM_SMALL = 4, TEAM_MID = 8 };
 
+const char *gdft_stage_name(int stage) {
+    static const char *const NAMES[GDFT_ST_COUNT] = {"grid",   "setup",  "jk",     "xc", "linalg",
+                                                     "grad1e", "grad2e", "gradxc", "td"};
+    return stage >= 0 && stage < GDFT_ST_COUNT ? NAMES[stage] : "";
+}
+
 static int team_cap(int nthreads, int64_t nao) {
     const int cap = nao < NAO_SMALL ? TEAM_SMALL : nao < NAO_MID ? TEAM_MID : nthreads;
     return nthreads < cap ? nthreads : cap;
 }
 
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
+    GDFT_SPAN_FN("drv");
     double *grad = res->grad;
     memset(res, 0, sizeof(*res));
     res->grad = grad;
@@ -38,7 +46,25 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 
     gdft_wfn w;
     int status = gdft_scf_run(&w, job, &m, fs->is_dft ? &grid : NULL, warm, res, &mark);
-    if (!status && work == GDFT_FORCE) status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+    if (!status && job->ck) {
+        if (gdft_ck_fill(job->ck, job, &m, &w, res->energy)) res->ck_fail++;
+        gdft_ck_write(job, res);
+        lap_stage(res->stage_ms, GDFT_ST_SETUP, &mark);
+    }
+    /* nothing is derived from a wave function that did not converge */
+    if (!status && res->scf_unconv) work = GDFT_SP;
+    if (!status && work == GDFT_FORCE) {
+        /* the checkpoint keeps the gradient even when the caller gave no buffer for it */
+        double *own = res->grad ? NULL : malloc((size_t)(3 * m.natm) * sizeof(double));
+        if (own) res->grad = own;
+        status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+        if (!status && job->ck && res->grad) {
+            if (gdft_ck_grad(job->ck, res->grad)) res->ck_fail++;
+            gdft_ck_write(job, res);
+            lap_stage(res->stage_ms, GDFT_ST_GRADXC, &mark);
+        }
+        if (own) free(own), res->grad = NULL;
+    }
     if (!status && (work == GDFT_TDA || work == GDFT_RPA)) {
         gdft_td_run(&w, job, &m, work == GDFT_RPA, res);
         lap_stage(res->stage_ms, GDFT_ST_TD, &mark);

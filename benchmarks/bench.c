@@ -93,10 +93,10 @@ static void bench_df_mo(const gdft_blas *bl, int64_t nao, int64_t naux, int64_t 
         if (i + 1 < naux) metric[i * naux + i + 1] = metric[(i + 1) * naux + i] = 0.2;
     }
     double t0 = now_sec();
-    int64_t rank = gdft_met_ifac(bl, metric, naux, 1e-10, fac, 1);
+    int64_t rank = gdft_metric_ifac(bl, metric, naux, 1e-10, fac, 1);
     double t1 = now_sec();
 
-    float *storage = calloc((size_t)(naux * nao * nao), sizeof(float));
+    float *stor = calloc((size_t)(naux * nao * nao), sizeof(float));
     float *occ = calloc((size_t)(nao * nocc), sizeof(float));
     float *virt = calloc((size_t)(nao * nvirt), sizeof(float));
     float *b_oo = calloc((size_t)(naux * nocc * nocc), sizeof(float));
@@ -105,7 +105,7 @@ static void bench_df_mo(const gdft_blas *bl, int64_t nao, int64_t naux, int64_t 
     for (int64_t i = 0; i < nocc; i++) occ[i * nocc + i] = 1.0f;
     for (int64_t i = 0; i < nvirt; i++) virt[(nocc + i) * nvirt + i] = 1.0f;
     double t2 = now_sec();
-    gdft_mo_facs(bl, naux, nao, nocc, nvirt, 1, storage, occ, virt, b_oo, b_ov, b_vv);
+    gdft_mo_facs(bl, naux, nao, nocc, nvirt, 1, stor, occ, virt, b_oo, b_ov, b_vv);
     double t3 = now_sec();
 
     int64_t ntrial = 4, dim = nocc * nvirt;
@@ -114,14 +114,14 @@ static void bench_df_mo(const gdft_blas *bl, int64_t nao, int64_t naux, int64_t 
     double *tr = calloc((size_t)(ntrial * dim), sizeof(double));
     for (int64_t i = 0; i < ntrial * dim; i++) trial[i] = 0.01f;
     double t4 = now_sec();
-    gdft_mo_exf(bl, naux, nocc, nvirt, nao, ntrial, b_oo, b_ov, trial, b_vv, storage, virt, 16, 1, dir, tr);
+    gdft_mo_exf(bl, naux, nocc, nvirt, nao, ntrial, b_oo, b_ov, trial, b_vv, stor, virt, 16, 1, dir, tr);
     double t5 = now_sec();
 
     printf("[df/mo] nao=%lld naux=%lld nocc=%lld nvirt=%lld (rank=%lld): metric_inv=%.3f ms | build_facs=%.3f ms | mo_ex_fused=%.3f ms\n",
            (long long)nao, (long long)naux, (long long)nocc, (long long)nvirt, (long long)rank,
            (t1 - t0) * 1e3, (t3 - t2) * 1e3, (t5 - t4) * 1e3);
     fflush(stdout);
-    free(metric); free(fac); free(storage); free(occ); free(virt);
+    free(metric); free(fac); free(stor); free(occ); free(virt);
     free(b_oo); free(b_ov); free(b_vv); free(trial); free(dir); free(tr);
 }
 
@@ -135,29 +135,34 @@ static void bench_mol(const char *label, const char *xyz_path) {
     }
     float *dist = calloc((size_t)(natom * natom), sizeof(float));
     float *c6 = calloc((size_t)(natom * natom), sizeof(float));
-    float *slope = calloc((size_t)(natom * natom), sizeof(float));
-    float *radii = calloc((size_t)natom, sizeof(float));
+    float *slp = calloc((size_t)(natom * natom), sizeof(float));
+    float *radii = calloc((size_t)(natom * natom), sizeof(float));
     float *grad = calloc((size_t)(3 * natom), sizeof(float));
     float *dcn = calloc((size_t)natom, sizeof(float));
     float energy = 0.0f;
     for (int64_t i = 0; i < natom; i++) {
-        radii[i] = 2.0f;
         for (int64_t j = 0; j < natom; j++) {
             float dx = xyz[3 * i] - xyz[3 * j], dy = xyz[3 * i + 1] - xyz[3 * j + 1], dz = xyz[3 * i + 2] - xyz[3 * j + 2];
             dist[i * natom + j] = sqrtf(dx * dx + dy * dy + dz * dz);
             c6[i * natom + j] = 12.0f;
+            radii[i * natom + j] = 2.0f;
         }
     }
     double t0 = now_sec();
-    gdft_3body(natom, xyz, dist, c6, slope, radii, 1.0f, 1.0f, 16.0f, 1, &energy, grad, dcn);
+    gdft_3body(natom, xyz, dist, c6, slp, radii, 1.0f, 1.0f, 16.0f, 1, &energy, grad, dcn);
     double t1 = now_sec();
     printf("[mol] %s (natom=%lld): three_body=%.3f ms (E=%.6f Eh)\n", label, (long long)natom, (t1 - t0) * 1e3, energy);
     fflush(stdout);
-    free(xyz); free(dist); free(c6); free(slope); free(radii); free(grad); free(dcn);
+    free(xyz); free(dist); free(c6); free(slp); free(radii); free(grad); free(dcn);
 }
 
 int main(int argc, char **argv) {
-    int full = (argc > 1 && strcmp(argv[1], "--full") == 0);
+    int full = 0;
+    const char *trace_path = NULL; /* each case writes <path>.<case>.json */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--full") == 0) full = 1;
+        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
+    }
     printf("=== libgdft C benchmark (%s, parallel) ===\n", full ? "full" : "quick");
     fflush(stdout);
     pid_t pids[4];
@@ -166,10 +171,17 @@ int main(int argc, char **argv) {
         pid_t pid = fork();
         if (pid == 0) {
             gdft_blas bl = test_blas();
+            if (trace_path && gdft_trc_start(0, 0)) _exit(1);
             if (case_id == 0) bench_scf(&bl, full ? 256 : 128, full ? 25 : 10);
             else if (case_id == 1) bench_df_mo(&bl, full ? 120 : 64, full ? 320 : 160, full ? 30 : 16, full ? 90 : 48);
             else if (case_id == 2) bench_mol("indigo", "benchmarks/molecules/indigo.xyz");
             else bench_mol("zinc_acetylacetonate", "benchmarks/molecules/zinc_acetylacetonate.xyz");
+            if (trace_path) {
+                char path[1024];
+                snprintf(path, sizeof(path), "%s.%d.json", trace_path, case_id);
+                gdft_trc_stop();
+                if (gdft_trc_file(path)) _exit(1);
+            }
             _exit(0);
         }
         if (pid > 0) pids[nproc++] = pid;

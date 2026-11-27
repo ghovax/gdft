@@ -3,6 +3,7 @@
 
 int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_res *res,
                   double *mark) {
+    const double run0 = *mark;
     const gdft_mol m = *mp;
     const gdft_func fs = *job->func;
     const gdft_cint *ci = job->ci;
@@ -32,9 +33,9 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     /* Nuclear repulsion gradient */
     for (int a = 0; a < m.natm; a++) {
         for (int b = a + 1; b < m.natm; b++) {
-            double dx = m.coords_d[3 * a + 0] - m.coords_d[3 * b + 0];
-            double dy = m.coords_d[3 * a + 1] - m.coords_d[3 * b + 1];
-            double dz = m.coords_d[3 * a + 2] - m.coords_d[3 * b + 2];
+            double dx = m.xyz_d[3 * a + 0] - m.xyz_d[3 * b + 0];
+            double dy = m.xyz_d[3 * a + 1] - m.xyz_d[3 * b + 1];
+            double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
             double r2 = dx * dx + dy * dy + dz * dz;
             double r3 = r2 * sqrt(r2);
             double zza = (double)(m.z[a] * m.z[b]) / r3;
@@ -86,7 +87,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         status = gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_l, m.nocc, two);
         if (job->chk) {
             double *ref = calloc((size_t)(3 * m.natm), sizeof(double)), worst = 0.0;
-            void *state = job->chk->open(&w->tabs, ci, schwarz, fs.is_dft, nthreads);
+            void *state = job->chk->open(&w->tbls, ci, schwarz, fs.is_dft, nthreads);
             job->chk->grad(state, D_d, fs.hyb_x, 1, ref);
             job->chk->close(state);
             for (int i = 0; i < 3 * m.natm; i++) worst = fmax(worst, fabs(ref[i] - two[i]));
@@ -124,5 +125,6 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     res->grad_max = gmax;
     if (res->grad) memcpy(res->grad, grad, (size_t)(3 * m.natm) * sizeof(double));
     free(grad); free(W);
+    GDFT_INTERVAL("drv", "gdft_grad_run", run0, *mark);
     return status;
 }
