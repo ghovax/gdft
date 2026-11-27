@@ -28,9 +28,9 @@ _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EX
                "libcint layout differs from src/drv/priv.h");
 
 /* optional methods, toggled by --feat a,b or swept on and off by --matrix a,b */
-enum { FT_DF = 1u << 0 };
+enum { FT_EXACT = 1u << 0 };
 static const struct { const char *name; unsigned bit; const char *what; } FEATS[] = {
-    {"df", FT_DF, "density-fitted J and K"},
+    {"exact", FT_EXACT, "four-center J and K instead of density fitting"},
 };
 enum { NFEAT = sizeof(FEATS) / sizeof(FEATS[0]) };
 static unsigned feats = 0;
@@ -313,7 +313,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     const gdft_job job = {
         .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
         .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
-        .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .df = (feats & FT_DF) != 0,
+        .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .exact = (feats & FT_EXACT) != 0,
         .gradchk = getenv("GDFT_GRADCHK") != NULL, .nthreads = nthreads,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
@@ -328,7 +328,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     for (int s = 0; s < res.n_ex; s++) out->ex_ev[s] = res.ex_ha[s] * 27.211386245988;
     if (natm <= MAXATM)
         for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->coords_ang[i] = fin[i] / BOHR_ANG;
-    if (job.df && job.gradchk && c->work == WK_FORCE)
+    if (!job.exact && job.gradchk && c->work == WK_FORCE)
         fprintf(stderr, "[gradchk] %s max|df-exact|=%.2e\n", c->name, res.gradchk_err);
     if (getenv("GDFT_PROFILE")) {
         fprintf(stderr, "[prof] %s total=%.1f", c->name, out->elapsed_ms);

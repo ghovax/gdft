@@ -84,9 +84,9 @@ typedef struct {
     const char *basis;
     const gdft_elem *elems;
     int nelem;
-    const gdft_elem *aux; /* fitting basis, needed when df is set */
+    const gdft_elem *aux; /* fitting basis, needed unless exact is set */
     int naux;
-    int df;      /* density-fitted J and K */
+    int exact;   /* four-center J and K; the default (0) is density-fitted */
     int gradchk; /* also compare the fitted two-electron gradient with the exact one */
     int nthreads;
 } gdft_job;
