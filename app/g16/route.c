@@ -23,7 +23,7 @@ static const struct {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, pure;
+    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, root, pure;
 } route_t;
 
 /* the value of "maxcycle=n" */
@@ -96,7 +96,9 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
             r->spin = 1;
         } else if (!strcasecmp(opt[i], "50-50")) {
             r->spin = 2;
-        } else if (strncasecmp(opt[i], "root=", 5) && strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
+        } else if (!strncasecmp(opt[i], "root=", 5)) {
+            if (!gjf_int(opt[i] + 5, &r->root) || r->root < 1) return gjf_fail(rd, "%s: Root must be positive", key);
+        } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
     }
@@ -198,8 +200,9 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
         if (keyword(rd, tok[i], job, &r)) return -1;
 
     const int exc = r.td || r.tda || r.cis;
-    if (r.sp + r.force + r.opt + exc > 1)
-        return gjf_fail(rd, "one job type per step: SP, Force, Opt or TD/TDA/CIS (excited gradients are not available)");
+    /* Force and Opt combine with an excited-state method, which then names the state they act on */
+    if (r.sp + r.force + r.opt > 1 || r.td + r.tda + r.cis > 1)
+        return gjf_fail(rd, "one job type and one excited-state method per step");
     job->func = r.method >= 0 ? METHODS[r.method].func : GJF_HF;
     if (r.cis) {
         if (r.method >= 0 || r.td || r.tda) return gjf_fail(rd, "CIS takes no other method or excited-state keyword");
@@ -208,9 +211,13 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     job->basis = BASES[r.basis >= 0 ? r.basis : 0].basis;
     job->label = BASES[r.basis >= 0 ? r.basis : 0].label;
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
-    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : (r.tda || r.cis) ? GJF_TDA : r.td ? GJF_TD : GJF_SP;
+    job->exc = (r.tda || r.cis) ? 2 : r.td ? 1 : 0;
+    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
     job->nstates = r.nstates ? r.nstates : 3;
     job->spin = r.spin;
+    job->root = exc ? (r.root ? r.root : 1) : 0;
+    if (job->root > job->nstates * (r.spin == 2 ? 2 : 1)) return gjf_fail(rd, "Root is above the states asked for");
+    if (r.spin == 2 && (r.force || r.opt)) return gjf_fail(rd, "Force and Opt of a state need one spin, not 50-50");
     if (!strcmp(job->basis, "631gss") && !r.pure)
         return gjf_fail(rd, "Cartesian (6D) d functions, the default of this basis set, are not available: add 5D");
     return 0;

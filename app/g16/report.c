@@ -124,9 +124,9 @@ void g16_print_states(FILE *out, const gjf_job *in, const gdft_res *res) {
             const gdft_excont *c = &st->cont[k];
             fprintf(out, "%8d %s%3d%16.5f\n", c->occ + 1, c->deexc ? "<-" : "->", c->virt + 1, c->coeff);
         }
-        if (!s) {
+        if (s == in->root - 1) {
             fprintf(out, " This state for optimization and/or second-order correction.\n");
-            fprintf(out, " Total Energy, E(%s) = %15.10f    \n", in->work == GJF_TD ? "TD-HF/TD-DFT" : "CIS/TDA",
+            fprintf(out, " Total Energy, E(%s) = %15.10f    \n", in->exc == 1 ? "TD-HF/TD-DFT" : "CIS/TDA",
                     res->energy + st->ha);
         }
         fprintf(out, " \n");
@@ -154,6 +154,11 @@ void g16_on_step(void *ctx, const gdft_opt_step *s) {
     if (t->nstep++ && t->in->level != GJF_TERSE) g16_print_geom(t->out, t->in, s->xyz);
     g16_print_scf(t, s->energy, s->iters, s->scf_unconv);
     if (s->scf_unconv) return;
+    if (t->in->exc) {
+        const gdft_res res = {.energy = s->energy, .states = (gdft_state *)s->states, .n_ex = s->n_ex,
+                              .has_osc = s->has_osc};
+        g16_print_states(t->out, t->in, &res);
+    }
     g16_print_forces(t->out, t->in, s->grad);
     fprintf(t->out, "\n%s\n Step number %3d out of a maximum of %4d\n", GRAD_RULE, s->step, s->maxstep);
     fprintf(t->out, "         Item               Value     Threshold  Converged?\n");

@@ -41,6 +41,8 @@ static void route_options_parse(void) {
     ASSERT_TRUE(job.work == GJF_TD && job.func == GJF_B3LYP && job.nstates == 12 && job.spin == 2);
     ASSERT_EQ(parse_text("# pbepbe tda=triplets\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_TDA && job.spin == 1);
+    ASSERT_EQ(parse_text("# opt td=(root=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_OPT && job.exc == 1 && job.root == 2);
     ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.func, GJF_HF);
     ASSERT_TRUE(!strcmp(job.basis, "sto3g"));
@@ -108,7 +110,7 @@ static void restart_keywords_parse(void) {
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# uhf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",             "#\n\nt\n\n0 2\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nHe 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",

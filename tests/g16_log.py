@@ -129,6 +129,18 @@ def main():
                 < 1e-5
             )
             print(name, "states", [(s["energy"], s["oscillator"]) for s in states])
+        # Force and Opt on an excited state: the marked state is the root, and the geometry moves on its surface
+        job, log = parsed("exforce", f"# b3lyp/def2svp force td=(root=2)\n\n{MOL}")
+        assert len(job["excitations"]) == 3 and len(job["forces"]) == 1
+        marked = log.split("This state for optimization")[0].rsplit("Excited State", 1)[
+            1
+        ]
+        assert marked.lstrip().startswith("2:"), marked
+        job, log = parsed("exopt", f"# opt hf/sto-3g td\n\n{MOL}")
+        steps = job["optimization_history"]
+        assert steps[-1]["completed"] and log.count("Total Energy, E(TD-HF") == len(
+            steps
+        )
     print("ok")
 
 
