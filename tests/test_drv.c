@@ -331,13 +331,16 @@ static void front_end_restarts(const char *dir) {
     snprintf(chk, sizeof(chk), "%s/a.chk", dir);
     snprintf(other, sizeof(other), "%s/b.chk", dir);
     static const char *MOL = "water\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n";
-    snprintf(text, sizeof(text), "%%chk=%s/a\n#p hf/def2svp\n\n%s", dir, MOL);
+    snprintf(text, sizeof(text), "%%chk=%s/a\n#p hf/def2svp gfinput gfprint\n\n%s", dir, MOL);
     ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
     ASSERT_NEAR(last_scf_energy(log), HF_WATER, ENERGY_TOL);
     ASSERT_TRUE(strstr(log, "Cycle   1") && strstr(log, "DIIS: error=") && strstr(log, "Input orientation"));
     ASSERT_TRUE(strstr(log, "(Enter /opt/gdft/l101.exe)") && strstr(log, "Leave Link  601"));
     ASSERT_TRUE(strstr(log, " Symbolic Z-matrix:\n Charge =  0 Multiplicity = 1\n O "));
     ASSERT_TRUE(strstr(log, " NBasis=    24 RedAO= T") && strstr(log, "Initial guess orbital symmetries:"));
+    ASSERT_TRUE(strstr(log, "general basis input (Overlap normalization):\n      1 0\n S    5 1.00") ||
+                strstr(log, "general basis input (Overlap normalization):\n      1 0\n S   5 1.00"));
+    ASSERT_TRUE(strstr(log, " AO basis set (Overlap normalization):\n Atom O1       Shell     1 S   5     bf    1 -     1"));
     ASSERT_TRUE(strstr(log, "NFock=") && strstr(log, " 1\\1\\GINC-") && strstr(log, "\\@"));
     ASSERT_EQ(access(chk, F_OK), 0);
 

@@ -71,6 +71,21 @@ def main():
         assert abs(job["geometries"][0]["vectors"][1][1] - 0.7572) < 1e-6
         assert len(job["scf_history"]) == 1
 
+        # general basis input reads back: O has S, SP and each H one S shell, S and P sharing their exponents
+        job, log = parsed("gfin", f"# hf/sto-3g gfinput gfprint\n\n{MOL}")
+        shells = job["basis"]["shells"]
+        assert [(s["atom"], s["shell"]) for s in shells] == [
+            (1, "S"),
+            (1, "SP"),
+            (2, "S"),
+            (3, "S"),
+        ], shells
+        assert all(s["complete"] for s in shells)
+        assert abs(shells[0]["coefficients"][0][0] - 0.1543289673) < 1e-6
+        assert abs(shells[1]["coefficients"][0][0] + 0.0999672292) < 1e-6
+        assert abs(shells[1]["coefficients"][0][1] - 0.1559162750) < 1e-6
+        assert log.count("AO basis set (Overlap normalization):") == 1
+
         job, _ = parsed("force", f"#p hf/def2svp force\n\n{MOL}")
         forces = job["forces"][-1]["vectors"]
         assert len(forces) == 3 and all(

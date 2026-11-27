@@ -27,6 +27,7 @@ typedef struct {
     int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
     int root; /* excited state of interest, from 1 */
     int nosymm;
+    int gfinput, gfprint; /* print the basis as general basis input, and shell by shell */
     int scf_maxit, opt_maxit; /* 0 when the route sets none */
     int charge, mult, natm;
     int zmatrix;     /* the molecule is a Z-matrix */

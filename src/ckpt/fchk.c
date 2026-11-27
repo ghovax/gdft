@@ -24,8 +24,7 @@ static void put_reals(FILE *fp, const char *name, const double *v, long n) {
     for (long i = 0; i < n; i++) fprintf(fp, "%16.8E%s", v[i], i % 5 == 4 || i == n - 1 ? "\n" : "");
 }
 
-/* radial normalization of one primitive, the factor the stored coefficients carry */
-static double prim_norm(int l, double a) {
+double gdft_prim_norm(int l, double a) {
     return sqrt(pow(2.0, 2 * l + 3) * tgamma(l + 2.0) * pow(2.0 * a, l + 1.5) / (tgamma(2.0 * l + 3.0) * sqrt(PI_D)));
 }
 
@@ -103,7 +102,7 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     put_ints(fp, "Shell to atom map", li, nsh);
     put_reals(fp, "Primitive exponents", c->expn, npr);
     for (long s = 0, p = 0; s < nsh; s++)
-        for (int k = 0; k < c->sh_nprim[s]; k++, p++) re[p] = c->coeffs[p] / prim_norm(c->sh_l[s], c->expn[p]);
+        for (int k = 0; k < c->sh_nprim[s]; k++, p++) re[p] = c->coeffs[p] / gdft_prim_norm(c->sh_l[s], c->expn[p]);
     put_reals(fp, "Contraction coefficients", re, npr);
     for (int s = 0; s < nsh; s++)
         for (int k = 0; k < 3; k++) re[3 * s + k] = c->xyz[3 * c->sh_atom[s] + k];
