@@ -233,36 +233,6 @@ static int two_elec_grad(td_op *op, const zbuf *b, const float *x, const float *
     return status ? -1 : 0;
 }
 
-/* one-electron and nuclear-attraction derivatives of the relaxed and energy-weighted densities */
-static int one_elec_grad(const td_op *op, const zbuf *b, float *grad) {
-    const gdft_mol *m = op->m;
-    const gdft_cint *ci = op->job->ci;
-    const int64_t n = op->n, nn = n * n;
-    const int64_t shs[2] = {0, m->nbas}, fns[3] = {ci->ipovlp, ci->ipkin, ci->ipnuc};
-    double *wide = malloc((size_t)(3 * nn) * sizeof(double));
-    float *core = calloc((size_t)(6 * nn), sizeof(float)), *part = calloc((size_t)(3 * m->natm), sizeof(float));
-    int64_t *atom = malloc((size_t)n * sizeof(int64_t));
-    int status = !wide || !core || !part || !atom;
-    if (!status) {
-        float *ovlp = core + 3 * nn;
-        for (int t = 0; t < 3; t++) {
-            memset(wide, 0, (size_t)(3 * nn) * sizeof(double));
-            gdft_int_mat(fns[t], 0, gdft_query_work(fns[t], 2, m->atm, m->natm, m->bas, m->nbas, m->env), wide,
-                         m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, op->nthreads);
-            float *out = t ? core : ovlp;
-            for (int64_t e = 0; e < 3 * nn; e++) out[e] += (float)wide[e];
-        }
-        for (int64_t mu = 0; mu < n; mu++) atom[mu] = m->sh_atm[m->ao_sh[mu]];
-        status = gdft_exg_1e(n, m->natm, op->nthreads, core, ovlp, b->diff, b->weighted, atom, part);
-        for (int e = 0; e < 3 * m->natm; e++) grad[e] += part[e];
-        gdft_nuc_grad(ci->iprinv, 0, gdft_query_work(ci->iprinv, 2, m->atm, m->natm, m->bas, m->nbas, m->env), part,
-                      m->ao_offs, b->diff, shs, n, m->env_len, m->atm, m->natm, m->bas, m->nbas, m->env, op->nthreads);
-        for (int e = 0; e < 3 * m->natm; e++) grad[e] += part[e];
-    }
-    free(wide), free(core), free(part), free(atom);
-    return status ? -1 : 0;
-}
-
 /* fixed-grid XC derivative: the relaxed density in the ground potential, the ground density in the response and third
  * derivative potentials, and the transition density in its response potential */
 static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
@@ -437,7 +407,7 @@ int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, 
         b.vpot_third = take(&cur, 5 * np);
         status = relax_dens(op, &b, x, y, triplet);
     }
-    if (!status) status = one_elec_grad(op, &b, part);
+    if (!status) status = gdft_grad_1e(op->job, op->m, b.diff, b.weighted, op->nthreads, part);
     if (!status) status = two_elec_grad(op, &b, x, y, triplet, paired, part);
     if (!status && op->job->func->is_dft) status = xc_grad_part(op, &b, triplet, part);
     if (!status)

@@ -82,6 +82,10 @@ void gdft_dfit_free(gdft_dfit *d);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
                  gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);
+/* derivatives of the one-electron energy of a density and of the overlap weighted by wdens, added into grad
+ * (natm, 3) */
+int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, const float *wdens, int nthreads,
+                 float *grad);
 int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_res *res,
                   double *mark);
 /* checkpoint contents from a converged or interrupted SCF, its gradient, and the save after them */
