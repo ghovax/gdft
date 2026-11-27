@@ -47,6 +47,19 @@ typedef struct {
     const float (*ang)[4];
 } qgrid_t;
 
+/* radial nodes by period: the core of a heavier atom needs more of them */
+static int rad_count(const qgrid_t *q, int z) {
+    if (z == 1) return q->rad_h;
+    return q->rad_x + (z > 18 ? q->rad_x * 4 / 5 : z > 10 ? q->rad_x / 2 : 0);
+}
+
+/* Shells near the nucleus and far out carry little angular structure and take the 6 or 26 point rules. From
+ * potassium on, d shells reach into both regions, so every shell takes the full rule. */
+static void prune(int z, double r, double ra, int *tiny, int *small) {
+    *tiny = z <= 18 && (r < 0.12 * ra || r > 8.0 * ra);
+    *small = z <= 18 && !*tiny && (r < 0.30 * ra || r > 5.0 * ra);
+}
+
 static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
     GDFT_SPAN_FN("drv");
     memset(g, 0, sizeof(*g));
@@ -54,15 +67,15 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     int64_t *atom_off = malloc((size_t)(m->natm + 1) * sizeof(int64_t));
     atom_off[0] = 0;
     for (int a = 0; a < m->natm; a++) {
-        int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
+        int nrad = rad_count(q, m->z[a]);
         double ra = (double)bs_rad(m->z[a]);
         double step = M_PI / (double)(nrad + 1);
         int64_t cnt = 0;
         for (int ir = 1; ir <= nrad; ir++) {
             double node = cos(step * (double)ir);
             double r = -pow(1.0 + node, 0.6) * log((1.0 - node) / 2.0) / ln2;
-            int use_tiny = (r < 0.12 * ra || r > 8.0 * ra);
-            int use_small = !use_tiny && (r < 0.30 * ra || r > 5.0 * ra);
+            int use_tiny, use_small;
+            prune(m->z[a], r, ra, &use_tiny, &use_small);
             cnt += use_tiny ? 6 : (use_small ? 26 : q->nang);
         }
         atom_off[a + 1] = atom_off[a] + cnt;
@@ -84,7 +97,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
 #pragma omp for schedule(dynamic, 1) nowait
         for (int a = 0; a < m->natm; a++) {
             int64_t pos = atom_off[a];
-            int nrad = (m->z[a] == 1) ? q->rad_h : q->rad_x;
+            int nrad = rad_count(q, m->z[a]);
             double ra = (double)bs_rad(m->z[a]);
             double step = M_PI / (double)(nrad + 1);
             for (int ir = 1; ir <= nrad; ir++) {
@@ -95,8 +108,8 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
                 double dr = step * sin(ang) * pow(1.0 + node, 0.6) / ln2 *
                             (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
                 double wr = r * r * dr;
-                int use_tiny = (r < 0.12 * ra || r > 8.0 * ra);
-                int use_small = !use_tiny && (r < 0.30 * ra || r > 5.0 * ra);
+                int use_tiny, use_small;
+                prune(m->z[a], r, ra, &use_tiny, &use_small);
                 int nang = use_tiny ? 6 : (use_small ? 26 : q->nang);
                 const float (*rule)[4] = use_tiny || use_small ? LEB_PTS : q->ang;
                 for (int il = 0; il < nang; il++) {
