@@ -93,12 +93,12 @@ int gdft_skew_exp(const Blas *blas, int64_t n, const float *k_mat, float *out) {
     int64_t info = 0;
     blas->sgetrf(&n, &n, q_t, &n, ipiv, &info);
     if (info != 0) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return (int)info;
     }
     blas->sgetrs("N", &n, &n, q_t, &n, ipiv, p_t, &n, &info, 1);
     if (info != 0) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return (int)info;
     }
     trans_f32(n, n, p_t, out);
@@ -108,7 +108,7 @@ int gdft_skew_exp(const Blas *blas, int64_t n, const float *k_mat, float *out) {
         memcpy(out, tmp, nn * sizeof(float));
     }
 
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -137,7 +137,7 @@ int gdft_dav_step(const Blas *blas, int64_t k, int64_t dim, const float *basis, 
         }
     }
     if (gdft_eigh(blas, k, proj_d, evals_d)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
 
@@ -156,7 +156,7 @@ int gdft_dav_step(const Blas *blas, int64_t k, int64_t dim, const float *basis, 
     }
     if (sqrt(res_sq) <= (double)tol) {
         *out_conv = 1;
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 0;
     }
 
@@ -181,7 +181,7 @@ int gdft_dav_step(const Blas *blas, int64_t k, int64_t dim, const float *basis, 
         for (int64_t j = 0; j < dim; j++) out_cand[j] *= inv;
     }
 
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -236,7 +236,7 @@ int gdft_sub_diag(const Blas *blas, int64_t n, int64_t m, const float *blk, cons
         }
     }
     if (gdft_eigh(blas, m, f_sub_d, evals_d)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
     for (int64_t i = 0; i < m; i++) out_evals[i] = (float)evals_d[i];
@@ -247,7 +247,7 @@ int gdft_sub_diag(const Blas *blas, int64_t n, int64_t m, const float *blk, cons
         }
     }
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, m, 1.0F, blk, m, vecs, m, 0.0F, out_blk, m);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -287,7 +287,7 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const float 
     for (int64_t a = 0; a < natom; a++) {
         q_out[a] = zeff[a] - (float)atom_pop[a];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 int gdft_lowdin_q(const Blas *blas, int64_t natom, int64_t nao, const int64_t *ao_atm,
@@ -306,7 +306,7 @@ int gdft_lowdin_q(const Blas *blas, int64_t natom, int64_t nao, const int64_t *a
 
     for (size_t idx = 0; idx < nn; idx++) s_d[idx] = (double)ovlp[idx];
     if (gdft_eigh(blas, nao, s_d, evals_d)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
     /* s_d rows are eigenvectors; build v (cols) and v_scaled (cols * sqrt(eval)) */
@@ -334,7 +334,7 @@ int gdft_lowdin_q(const Blas *blas, int64_t natom, int64_t nao, const int64_t *a
     for (int64_t a = 0; a < natom; a++) {
         q_out[a] = zeff[a] - (float)atom_pop[a];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -404,7 +404,7 @@ void gdft_stock_q(const Blas *blas, int64_t natom, int64_t ngrid, int64_t nidx, 
     for (int64_t a = 0; a < natom; a++) {
         q_out[a] = zeff[a] - (float)(pops[a] * scl);
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 int gdft_chelpg(const Blas *blas, int64_t natom, int64_t npts, const float *inv_dist,
@@ -434,11 +434,11 @@ int gdft_chelpg(const Blas *blas, int64_t natom, int64_t npts, const float *inv_
     rhs[natom] = (double)tot_chg;
 
     if (gdft_solve(blas, m, 1, sys, rhs)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
     for (int64_t i = 0; i < natom; i++) q_out[i] = (float)rhs[i];
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -488,7 +488,7 @@ int gdft_rigid_modes(const Blas *blas, int64_t natom, const float *masses, const
 
     blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 6, 6, ncoord, 1.0, motions, ncoord, motions, ncoord, 0.0, gram, 6);
     if (gdft_eigh(blas, 6, gram, evals)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
 
@@ -506,7 +506,7 @@ int gdft_rigid_modes(const Blas *blas, int64_t natom, const float *masses, const
         rank++;
     }
     *out_rank = rank;
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -556,7 +556,7 @@ int gdft_harmonic(const Blas *blas, int64_t natom, const float *masses, const fl
         }
     }
     if (gdft_eigh(blas, ncoord, proj, p_evals)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
     for (int64_t m = 0; m < nmodes; m++) {
@@ -578,7 +578,7 @@ int gdft_harmonic(const Blas *blas, int64_t natom, const float *masses, const fl
         }
     }
     if (gdft_eigh(blas, nmodes, h_int_d, evals_d)) {
-        gdft_arena_release(mark);
+        gdft_arena_free(mark);
         return 1;
     }
 
@@ -634,7 +634,7 @@ int gdft_harmonic(const Blas *blas, int64_t natom, const float *masses, const fl
         }
     }
 
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -745,7 +745,7 @@ void gdft_vib_terms(int64_t nmodes, const float *wnums, double temperature,
 }
 
 /* Compute (3, nocc * nvirt) occupied-virtual projections for 3 Cartesian components of a (3, nao, nao) operator. */
-void gdft_ana_mo_ov_3comp(const Blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, const float *occ,
+void gdft_ana_mov3(const Blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, const float *occ,
                                const float *virt, const float *op_ao, float *out_ov) {
     if (nao <= 0 || nocc <= 0 || nvirt <= 0) return;
     const gdft_mark mark = gdft_arena_mark();
@@ -758,7 +758,7 @@ void gdft_ana_mo_ov_3comp(const Blas *blas, int64_t nao, int64_t nocc, int64_t n
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nocc, nvirt, nao, 1.0F, half, nao, virt, nvirt, 0.0F,
                     out_ov + axis * stride_ov, nvirt);
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Symmetrize a 3x3 tensor and return isotropic average and anisotropy (polarizability or shielding). */
@@ -850,7 +850,7 @@ void gdft_nmr_dm(const Blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, flo
             }
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Contract diamagnetic (3, 3, nao, nao) and paramagnetic (3, nao, nao) integrals into (3, 3) shielding tensor. */

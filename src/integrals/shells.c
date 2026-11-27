@@ -1,4 +1,5 @@
 #include <math.h>
+#include "gdft_arena.h"
 #include "gdft_common.h"
 #include "gdft_blas.h"
 
@@ -328,7 +329,7 @@ void gdft_chg_grad(int64_t fn, int64_t opt, double *fn_rows, double *point_rows,
                                 const double *restrict v = vals + axis * size + (c * ni + a) * points;
                                 double *restrict to = loc + axis * points;
                                 double tot = 0.0;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
                                 for (int64_t p = 0; p < points; p++) {
                                     const double val = wt * v[p];
                                     tot += val * q[p];
@@ -596,7 +597,7 @@ void gdft_trans_comb(const double *half, int64_t cnt, int64_t n, double *out, in
 
 /* dJ/dR (atoms, 3, n, n) and dK^s/dR (spins, atoms, 3, n, n) at fixed symmetric densities. Each thread accumulates
  * half matrices H whose symmetrization H + H^T is the derivative. */
-void gdft_eri_fock_deriv(int64_t fn, int64_t opt, int64_t wsize, double *coul_out,
+void gdft_eri_dfock(int64_t fn, int64_t opt, int64_t wsize, double *coul_out,
                                      double *ex_out, const int64_t *offs,
                                      const double *dens, const double *ex_dens, int64_t spins,
                                      const double *schwarz, int64_t nshell, double tol, int64_t n,
@@ -604,8 +605,9 @@ void gdft_eri_fock_deriv(int64_t fn, int64_t opt, int64_t wsize, double *coul_ou
     const int64_t max = max_shell(offs, nbas), matrices = 3 * (1 + spins), wid = matrices * n * n;
     int64_t npairs;
     Pair *pairs = sorted_pairs(schwarz, nshell, 1, &npairs);
-    double *parts = scr(0, nthreads * wid);
-    int64_t *atom_starts = scr(3, atoms + 1); /* shells are ordered by atom */
+    const gdft_mark mark = gdft_arena_mark();
+    double *parts = gdft_take((size_t)(nthreads * wid) * sizeof(double));
+    int64_t *atom_starts = gdft_take((size_t)(atoms + 1) * sizeof(int64_t)); /* shells are ordered by atom */
     for (int64_t atom = 0, shell = 0; atom <= atoms; atom++) {
         while (shell < nshell && bas[8 * shell] < atom) shell++;
         atom_starts[atom] = shell;
@@ -691,6 +693,7 @@ void gdft_eri_fock_deriv(int64_t fn, int64_t opt, int64_t wsize, double *coul_ou
                 }
         }
     }
+    gdft_arena_free(mark);
 }
 
 /* Point potentials of shell pairs and their contractions. */
@@ -826,7 +829,7 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
 }
 
 /* output (naux, 3): sum_Q derivative[axis][P][Q] c_P c_Q, the metric weights of one coefficient vector. */
-void gdft_metric_grad_coeff(const double *deriv, const double *coeff, int64_t naux,
+void gdft_met_gcoeff(const double *deriv, const double *coeff, int64_t naux,
                                        double *out, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static) collapse(2)
     for (int64_t p = 0; p < naux; p++)
@@ -899,11 +902,22 @@ void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                              const double *exchange_weights, int64_t nexchange, const double *schwarz, int64_t nshell,
                              double tol, int64_t n, TABLES, int64_t nthreads) {
     const int64_t max = max_shell(offs, nbas);
+    gdft_mark mark = gdft_arena_mark();
     Weights w = {coulomb_first, coulomb_second, coulomb_weights, exchange_first, exchange_second, exchange_weights,
                  ncoulomb, nexchange, n, nshell, NULL};
     prepare_weights(&w, offs, nthreads);
+    const int64_t s = nshell * nshell;
+    double *c1 = gdft_take(ncoulomb * n * n * sizeof(double));
+    double *e1 = gdft_take(nexchange * n * n * sizeof(double));
+    double *wb = gdft_take(2 * (ncoulomb + nexchange) * s * sizeof(double));
+    if (ncoulomb * n * n) memcpy(c1, w.coul_first, (size_t)(ncoulomb * n * n) * sizeof(double));
+    if (nexchange * n * n) memcpy(e1, w.ex_first, (size_t)(nexchange * n * n) * sizeof(double));
+    if (2 * (ncoulomb + nexchange) * s) memcpy(wb, w.bounds, (size_t)(2 * (ncoulomb + nexchange) * s) * sizeof(double));
+    w.coul_first = c1; w.ex_first = e1; w.bounds = wb;
     int64_t npairs;
-    Pair *pairs = sorted_pairs(schwarz, nshell, 1, &npairs);
+    Pair *pairs_scr = sorted_pairs(schwarz, nshell, 1, &npairs);
+    Pair *pairs = gdft_take(npairs * sizeof(Pair));
+    if (npairs) memcpy(pairs, pairs_scr, (size_t)npairs * sizeof(Pair));
     double *parts = scr_zeroed(0, nthreads * nshell * 3);
 #pragma omp parallel num_threads(nthreads)
     {
@@ -938,6 +952,7 @@ void gdft_rep_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
             }
     }
     reduce(out, parts, nshell * 3, nthreads);
+    gdft_arena_free(mark);
 }
 
 /* Four-center second-derivative integrals contracted with densities. */
@@ -951,11 +966,22 @@ void gdft_rep_hess(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
                             const double *exchange_weights, int64_t nexchange, const double *schwarz, int64_t nshell,
                             double tol, int64_t n, int64_t atoms, double family_wt, TABLES, int64_t nthreads) {
     const int64_t max = max_shell(offs, nbas), wid = atoms * atoms * 9;
+    gdft_mark mark = gdft_arena_mark();
     Weights w = {coulomb_first, coulomb_second, coulomb_weights, exchange_first, exchange_second, exchange_weights,
                  ncoulomb, nexchange, n, nshell, NULL};
     prepare_weights(&w, offs, nthreads);
+    const int64_t s = nshell * nshell;
+    double *c1 = gdft_take(ncoulomb * n * n * sizeof(double));
+    double *e1 = gdft_take(nexchange * n * n * sizeof(double));
+    double *wb = gdft_take(2 * (ncoulomb + nexchange) * s * sizeof(double));
+    if (ncoulomb * n * n) memcpy(c1, w.coul_first, (size_t)(ncoulomb * n * n) * sizeof(double));
+    if (nexchange * n * n) memcpy(e1, w.ex_first, (size_t)(nexchange * n * n) * sizeof(double));
+    if (2 * (ncoulomb + nexchange) * s) memcpy(wb, w.bounds, (size_t)(2 * (ncoulomb + nexchange) * s) * sizeof(double));
+    w.coul_first = c1; w.ex_first = e1; w.bounds = wb;
     int64_t npairs;
-    Pair *pairs = sorted_pairs(schwarz, nshell, (int)ket_sym, &npairs);
+    Pair *pairs_scr = sorted_pairs(schwarz, nshell, (int)ket_sym, &npairs);
+    Pair *pairs = gdft_take(npairs * sizeof(Pair));
+    if (npairs) memcpy(pairs, pairs_scr, (size_t)npairs * sizeof(Pair));
     double *parts = scr_zeroed(0, nthreads * wid);
 #pragma omp parallel num_threads(nthreads)
     {
@@ -1586,7 +1612,7 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
                 for (int axis = 0; axis < 3; axis++) {
                     const double *restrict vals = blk + axis * size;
                     double tot = 0.0;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
                     for (int64_t t = 0; t < size; t++) tot += vals[t] * (double)loc[t];
                     mine[3 * i + axis] += tot;
                     mine[3 * (norb + k) + axis] -= 2.0 * tot;

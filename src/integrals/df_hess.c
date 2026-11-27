@@ -32,7 +32,7 @@ static void trans_blk(const float *restrict src, float *restrict dst, int64_t ro
 
 /* Contract first-derivative Coulomb terms for one auxiliary block [b0, b0 + nb), using translational invariance
  * second[axis, mu, nu, p] = -(first[axis, mu, nu, p] + first[axis, nu, mu, p]) without an int3c2e_ip2 pass. */
-int gdft_df_coul_blk(const Blas *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0,
+int gdft_df_jblk(const Blas *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0,
                               int nthreads, const float *first, const float *second_unused, const float *dens,
                               const float *coeff, const int64_t *owners, float *proj, float *df_orb,
                               float *df_aux, float *aux_coul) {
@@ -79,7 +79,7 @@ int gdft_df_coul_blk(const Blas *blas, int64_t n, int64_t nb, int64_t naux, int6
             }
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
     return 0;
 }
@@ -88,7 +88,7 @@ int gdft_df_coul_blk(const Blas *blas, int64_t n, int64_t nb, int64_t naux, int6
  * first, second: (3, n, n, nb); occupied: (n, o); fitted_block: (nb, n, o);
  * owners: (nb,); function_atoms: (n,);
  * half: (3, naux, n, o); aux_pairs: (3, naux, o, o); orbital_part: (3, n, n); atom_part: (natom, 3, n, n). */
-int gdft_df_ch_acc(const Blas *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom,
+int gdft_df_chacc(const Blas *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom,
                                    int64_t b0, int nthreads, const float *first, const float *second_unused,
                                    const float *occ, const float *df_blk, const int64_t *owners,
                                    const int64_t *function_atoms, float *half, float *aux_pairs, float *orb_part,
@@ -184,16 +184,16 @@ int gdft_df_ch_acc(const Blas *blas, int64_t n, int64_t o, int64_t nb, int64_t n
                 blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, cnt * o, -1.0F, ppack, cnt * o, fpack, cnt * o,
                             1.0F, dst, n);
             }
-            gdft_arena_release(amark);
+            gdft_arena_free(amark);
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
     return 0;
 }
 
 /* Assemble dK/dR_x for one spin channel from atom_part, orbital_part, metric, and fitted. */
-int gdft_df_ch_deriv(const Blas *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads,
+int gdft_df_chd(const Blas *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads,
                                     const float *metric, const float *df, const float *atom_part,
                                     const float *orb_part, const int64_t *function_atoms,
                                     const int64_t *aux_atm, float *out) {
@@ -240,13 +240,13 @@ int gdft_df_ch_deriv(const Blas *blas, int64_t naux, int64_t n, int64_t o, int64
             }
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
     return 0;
 }
 
 /* Accumulate -1/2 sum_{PQ} V^{xy}_{PQ} M_{PQ} into double hessian (natom, natom, 3, 3). */
-int gdft_df_metric_hess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_atm,
+int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_atm,
                                const float *same, const float *mixed, const float *weights, double *hess) {
     const int64_t wid = natom * natom * 9;
     const gdft_mark mark = gdft_arena_mark();
@@ -281,12 +281,12 @@ int gdft_df_metric_hess(int64_t naux, int64_t natom, int nthreads, const int64_t
         const double *src = parts + (int64_t)t * wid;
         for (int64_t i = 0; i < wid; i++) hess[i] += src[i];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
 /* Assemble dJ/dR_x (3*natom, n, n) and the Coulomb fitting-response Gram matrix (natom, natom, 3, 3). */
-int gdft_df_j_deriv(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads,
+int gdft_df_jd(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads,
                                     const float *rm12, const float *facs, const float *metric_deriv,
                                     const float *coeff, const float *df_orb,
                                     const float *df_aux, const float *projected,
@@ -359,7 +359,7 @@ int gdft_df_j_deriv(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int
             gram_out[((aj * natom + ai) * 3 + xj) * 3 + xi] = val;
         }
 
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     if (blas->set_threads) blas->set_threads(saved);
     return 0;
 }
@@ -377,7 +377,7 @@ int gdft_df_j_deriv(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int
 /* run_end from channel.c */
 
 /* metric (3, naux, naux), vectors (naux, k), output (3 natom, naux, k) overwritten with V^x v. */
-int gdft_df_metric_resp(const Blas *blas, int64_t naux, int64_t k, int64_t natom, int nthreads,
+int gdft_df_mresp(const Blas *blas, int64_t naux, int64_t k, int64_t natom, int nthreads,
                                 const float *metric, const float *vecs, const int64_t *atoms, float *out) {
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(nthreads);
@@ -402,7 +402,7 @@ int gdft_df_metric_resp(const Blas *blas, int64_t naux, int64_t k, int64_t natom
 
 /* root (naux, nfit), metric (3, naux, naux), half (3, naux, n, o), pairs (3, naux, o, o), coefficients (naux, o, o),
  * occupied (n, o), gram (3 natom, 3 natom) overwritten with sum_ij f^x_ij . f^y_ij. */
-int gdft_df_ex_gram(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
+int gdft_df_gram(const Blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
                               int64_t block, int nthreads, const float *root, const float *metric, const float *half,
                               const float *pairs, const float *coeff, const float *occ,
                               const int64_t *aux_atm, const int64_t *function_atoms, float *gram) {

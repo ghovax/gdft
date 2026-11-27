@@ -18,6 +18,6 @@ int main(void) {
     float *buf = (float *)gdft_take(16 * sizeof(float));
     ASSERT_TRUE(buf != NULL);
     buf[0] = 42.0f;
-    gdft_arena_release(m);
+    gdft_arena_free(m);
     return _gdft_test_failures ? 1 : 0;
 }

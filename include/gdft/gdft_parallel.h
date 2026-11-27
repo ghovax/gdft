@@ -1,5 +1,9 @@
-/* A worker-per-thread region with dynamic scheduling: OpenMP when the compiler has it, otherwise a persistent pthread
- * pool, so worker threads keep their stacks and gdft_scratch buffers from one call to the next. */
+/**
+ * @file gdft_parallel.h
+ * @brief Thread-parallel work dispatch using OpenMP or a persistent pthread worker pool.
+ *
+ * Keeps worker stacks and thread-local gdft_scratch buffers alive across calls.
+ */
 #pragma once
 #include <stdint.h>
 #ifdef _OPENMP
@@ -9,21 +13,45 @@
 #include <unistd.h>
 #endif
 
+/**
+ * @brief Worker callback invoked by parallel_run().
+ * @param context Caller-provided shared context pointer.
+ * @param thread  Zero-based worker thread index.
+ */
 typedef void (*worker_fn)(void *context, int thread);
 
-/* Dynamic scheduling shared by both back ends: counter is a shared int64_t starting at zero. Items are handed out in
- * completion order, so a worker sees a different set from run to run. */
+/**
+ * @def FOR_EACH(index, counter, count)
+ * @brief Dynamic atomic work-stealing loop shared by OpenMP and pthread backends.
+ * @param index   Loop variable name (declared as int64_t).
+ * @param counter Shared atomic int64_t counter initialized to 0.
+ * @param count   Total number of work items.
+ */
 #define FOR_EACH(index, counter, count) \
     for (int64_t index; (index = __atomic_fetch_add(&(counter), 1, __ATOMIC_RELAXED)) < (count);)
 
-/* Static cyclic partition: worker `thread` of `nthreads` takes items thread, thread + nthreads, and so on. Each worker's
- * set of items is fixed by the thread count alone, so a running sum it keeps repeats bit for bit between runs. Use this
- * instead of FOR_EACH wherever the worker accumulates into a per-thread buffer that is later reduced, and FOR_EACH
- * wherever item costs vary enough that the imbalance would cost more than the reproducibility is worth. */
+/**
+ * @def FOR_EACH_STRIPED(index, count, thread, nthreads)
+ * @brief Deterministic static cyclic loop over @p count items for bit-reproducible reductions.
+ * @param index    Loop variable name (declared as int64_t).
+ * @param count    Total number of work items.
+ * @param thread   Current worker thread index.
+ * @param nthreads Total number of worker threads.
+ */
 #define FOR_EACH_STRIPED(index, count, thread, nthreads) \
     for (int64_t index = (thread); (index) < (count); (index) += (nthreads))
 
 #ifdef _OPENMP
+/**
+ * @brief Execute @p worker in parallel across @p nthreads threads.
+ *
+ * If OpenMP caps the team size below @p nthreads, remaining stripe indices are
+ * executed sequentially on the calling thread so no striped work is dropped.
+ *
+ * @param nthreads Requested number of threads.
+ * @param worker   Worker function to invoke per thread.
+ * @param context  Opaque context pointer forwarded to @p worker.
+ */
 static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
     if (nthreads < 1) nthreads = 1;
     int started = nthreads;
@@ -33,27 +61,36 @@ static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
         started = omp_get_num_threads();
         worker(context, omp_get_thread_num());
     }
-    /* A runtime that refuses one of the requested threads must still visit every stripe, so the missing indices run
-     * here in order rather than being dropped. */
     for (int thr = started; thr < nthreads; thr++) worker(context, thr);
 }
 #else
+/** @brief Maximum number of threads supported by the persistent pthread pool. */
 enum { GDFT_POOL_LIMIT = 256 };
 
+/** @brief Persistent pthread worker-pool synchronization state. */
 typedef struct {
-    pthread_mutex_t busy, lock; /* busy is held by the dispatching thread */
-    pthread_cond_t start, done;
-    worker_fn worker;
-    void *context;
-    uint64_t generation;
-    int wanted, running, started;
-    pid_t owner;
+    pthread_mutex_t busy;  /**< Serializes top-level parallel_run() invocations. */
+    pthread_mutex_t lock;  /**< Protects generation counter, worker pointer, and active count. */
+    pthread_cond_t start;  /**< Condition variable signaling new work to idle workers. */
+    pthread_cond_t done;   /**< Condition variable signaling completion to the caller thread. */
+    worker_fn worker;      /**< Active worker callback for the current generation. */
+    void *context;         /**< Active context pointer for the current generation. */
+    uint64_t generation;   /**< Monotonic dispatch counter incremented per parallel_run(). */
+    int wanted;            /**< Number of threads participating in the current generation. */
+    int running;           /**< Number of worker threads still executing the current generation. */
+    int started;           /**< Number of persistent background threads spawned so far. */
+    pid_t owner;           /**< PID that created the pool, used to detect fork(). */
 } gdft_pool_state;
 
-/* One pool per library: the weak definitions of all translation units merge. */
+/** @brief Shared persistent pthread pool merged weakly across translation units. */
 __attribute__((weak, visibility("hidden"))) gdft_pool_state gdft_pool = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
 
+/**
+ * @brief Entry point for persistent pthread pool worker threads.
+ * @param argument Worker thread index cast to void *.
+ * @return Always returns NULL (never exits normally).
+ */
 static void *gdft_serve(void *argument) {
     const int thr = (int)(intptr_t)argument;
     gdft_pool_state *pool = &gdft_pool;
@@ -73,8 +110,15 @@ static void *gdft_serve(void *argument) {
     return 0;
 }
 
-/* Runs worker(context, t) for t < nthreads; a nested or concurrent call runs worker(context, 0) alone, which covers
- * all of the work of a FOR_EACH loop. */
+/**
+ * @brief Execute @p worker in parallel across @p nthreads threads.
+ *
+ * A nested or concurrent call falls back to running @p worker sequentially on the calling thread.
+ *
+ * @param nthreads Requested number of threads.
+ * @param worker   Worker function to invoke per thread.
+ * @param context  Opaque context pointer forwarded to @p worker.
+ */
 static inline void parallel_run(int nthreads, worker_fn worker, void *context) {
     gdft_pool_state *pool = &gdft_pool;
     if (pool->owner && pool->owner != getpid()) { /* a forked child has none of the threads */

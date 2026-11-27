@@ -369,7 +369,7 @@ void diis_extrapolate(const Blas *blas, const Diis *diis, float *output) {
         const float wt = coefficients[i], *restrict vec = diis->vecs + i * size;
         for (int64_t e = 0; e < size; e++) output[e] += wt * vec[e];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* PM7 pairwise dispersion and its gradient. */
@@ -431,7 +431,7 @@ float gdft_disp(const Atoms *atoms, const DispersionConstants *constants, const 
             }
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return e;
 }
 
@@ -454,7 +454,7 @@ void total_gradient(const Model *model, const float *coordinates, const float *d
     for (int64_t i = 0; i < 3 * natom; i++) grad[i] += term[i];
     gdft_hbonds(model->sites, model->bonds, coordinates, term);
     for (int64_t i = 0; i < 3 * natom; i++) grad[i] += term[i];
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Net atomic charges plus every atom's hybridization dipole; ions are taken about their center of mass (MOPAC). */
@@ -520,7 +520,7 @@ void gdft_pm7_run(const Model *model, const float *coordinates, const float *res
     if (grad) total_gradient(model, coordinates, state.dens, nthreads, grad);
     *converged = state.conv;
     *iterations = state.niter;
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 typedef struct {
@@ -551,12 +551,12 @@ static void hess_worker(void *context, int thr) {
             geometry_build(model, shifted, 1, &geometry);
             scf_run(model, &geometry, task->dens, 0, &state);
             total_gradient(model, shifted, state.dens, 1, side ? backward : forward);
-            gdft_arena_release(displaced);
+            gdft_arena_free(displaced);
         }
         for (int64_t k = 0; k < dimension; k++)
             task->hess[index * dimension + k] = (forward[k] - backward[k]) / (2.0f * step);
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Symmetrized central differences of the gradient; each displacement restarts from the stable base densities, so it
@@ -577,7 +577,7 @@ void gdft_pm7_hess(const Model *model, const float *coordinates, const float *de
 
 /* Lowest orbital-rotation curvature of a converged state (coefficients with orbitals as columns) and the
  * coefficients rotated by `angle` along its eigenvector. */
-float gdft_pm7_lowest_rot(const Model *model, const float *coordinates, const float *coefficients,
+float gdft_pm7_lrot(const Model *model, const float *coordinates, const float *coefficients,
                                 const float *orbital_energies, float angle, int nthreads, float *rotated) {
     const int64_t natom = model->atoms->atom_cnt, norb = model->atoms->offs[natom], square = norb * norb;
     const size_t size = (size_t)(model->spins * square) * sizeof(float);
@@ -593,7 +593,7 @@ float gdft_pm7_lowest_rot(const Model *model, const float *coordinates, const fl
     for (int64_t s = 0; s < model->spins; s++)
         for (int64_t i = 0; i < norb; i++)
             for (int64_t k = 0; k < norb; k++) rotated[s * square + i * norb + k] = turned[s * square + k * norb + i];
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return curv;
 }
 
@@ -610,7 +610,7 @@ void gdft_pm7_grad(const Model *model, const float *coordinates, const float *de
     total_gradient(model, coordinates, densities, nthreads, grad);
 }
 
-void gdft_pm7_add_1c(const Model *model, float *matrix) {
+void gdft_pm7_1c(const Model *model, float *matrix) {
     const int64_t norb = model->atoms->offs[model->atoms->atom_cnt];
     for (int64_t i = 0; i < norb; i++) matrix[i * norb + i] += model->e_1c[i];
 }
@@ -1332,7 +1332,7 @@ float gdft_hbonds(const Sites *sites, const BondConstants *constants, const floa
             }
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return e;
 }
 
@@ -2008,7 +2008,7 @@ void geometry_build(const Model *model, const float *coordinates, int nthreads, 
     geometry->core_rep = gdft_core_rep(atoms, model->core, coordinates, geometry->monopoles);
     geometry->disp = gdft_disp(atoms, model->disp, coordinates, scr);
     geometry->hbonds = gdft_hbonds(model->sites, model->bonds, coordinates, scr);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 void state_allocate(const Model *model, State *state) {
@@ -2031,7 +2031,7 @@ void fock_matrices(const Model *model, const Geometry *geometry, const float *de
     gdft_coul_ex(model->atoms, total, spin, geometry->rep, spins, geometry->nthreads, fock);
     for (int64_t s = 0; s < spins; s++)
         for (int64_t i = 0; i < square; i++) fock[s * square + i] += geometry->mat[i];
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* P = (2 for closed shells) V_occ^T V_occ with one orbital per row of V. */
@@ -2088,7 +2088,7 @@ void scf_init_dens(const Model *model, float *densities) {
         densities[i * norb + i] = pops[i] * up * fac;
         densities[norb * norb + i * norb + i] = pops[i] * down / pattern;
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 static void diag(const Model *model, int64_t norb, const float *fock, float *vectors, float *energies) {
@@ -2152,7 +2152,7 @@ static void converge(const Model *model, const Geometry *geometry, const float *
     }
     state->energy = state->elec + constant;
     state->niter = iter < settings->max_iter ? iter + 1 : iter;
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 static void state_copy(const Model *model, const Geometry *geometry, const State *src, State *tgt) {
@@ -2187,7 +2187,7 @@ void scf_run(const Model *model, const Geometry *geometry, const float *densitie
         if (!cand.conv || cand.energy >= state->energy) break;
         state_copy(model, geometry, &cand, state);
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 /* Stability of SCF solutions under real orbital rotations.
@@ -2258,7 +2258,7 @@ static void hess_prods(const Space *space, const float *trials, int64_t count, f
             prod += ch_size(space, s);
         }
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 static float dense_lowest(const Space *space, float *lowest) {
@@ -2275,7 +2275,7 @@ static float dense_lowest(const Space *space, float *lowest) {
     gdft_eigh_f32(space->model->blas, n, matrix, vals);
     const float curv = vals[0];
     memcpy(lowest, matrix, (size_t)n * sizeof(float));
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return curv;
 }
 
@@ -2360,7 +2360,7 @@ static float dav_lowest(const Space *space, float *lowest) {
         known = 1;
     }
     normalize(lowest, n);
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return curv;
 }
 
@@ -2393,7 +2393,7 @@ static void exponential(const Blas *blas, int64_t n, const float *generator, flo
         mul(blas, 0, 0, n, n, n, res, res, next);
         memcpy(res, next, (size_t)(n * n) * sizeof(float));
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
 }
 
 float lowest_rotation(const Model *model, const Geometry *geometry, const float *vectors,
@@ -2423,6 +2423,6 @@ float lowest_rotation(const Model *model, const Geometry *geometry, const float 
         mul(model->blas, 1, 0, norb, norb, norb, rot, vectors + s * square, rotated + s * square);
         blk += virtuals * occupied;
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return curv;
 }

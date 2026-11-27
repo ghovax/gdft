@@ -179,7 +179,7 @@ void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, c
 }
 
 /* target[ix_(indices, indices)] += block for every matrix of a stack. */
-void gdft_xc_scatter_add(float *tgt, int64_t n, const int64_t *idx, int64_t m, const float *blk,
+void gdft_xc_sadd(float *tgt, int64_t n, const int64_t *idx, int64_t m, const float *blk,
                          int64_t count) {
     for (int64_t c = 0; c < count; c++)
         for (int64_t i = 0; i < m; i++) {
@@ -392,7 +392,7 @@ static void proj_worker_gen(DirectJob *job, int thr, int second) {
                                 } else {
                                     const float *restrict w = job->wts + (spin * 3 + axis) * npoint + first;
                                     float tot = 0.0;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
                                     for (int64_t p = 0; p < np; p++) tot += v[p] * h[p] * w[p];
                                     rows[pair * na + f] += tot;
                                 }
@@ -716,7 +716,7 @@ int gdft_xc_grad(const Basis *basis, const Grid *grid, const Functionals *xc, co
 }
 
 /* The same projection of nterm pairs of densities (nterm, n, n) and fields (nterm, 5, npoint). */
-int gdft_xc_grad_fields(const Basis *basis, const Grid *grid, const Blas *blas, int64_t nterm, int level,
+int gdft_xc_gfld(const Basis *basis, const Grid *grid, const Blas *blas, int64_t nterm, int level,
                             const float *density, const float *fields, int nthreads, float *rows) {
     Pass job = {.basis = basis, .grid = grid, .blas = blas, .nmat = nterm, .lvl = level, .dens = density,
                 .fields = fields};
@@ -839,7 +839,7 @@ static void select_worker(void *context, int thr) {
             float max = 0.0f;
             for (int c = 0; c < ncomp; c++) {
                 const float *restrict v = e.phi + (c * na + i) * np;
-#pragma omp simd reduction(max : largest)
+#pragma omp simd reduction(max : max)
                 for (int64_t p = 0; p < np; p++) max = fabsf(v[p]) > max ? fabsf(v[p]) : max;
             }
             if (max > job->cut) list[kept++] = e.geometric[i];
@@ -1271,7 +1271,7 @@ static void spin_terms(const NuclearJob *job, const Evaluator *e, NuclearScratch
             for (int k = 0; gga && k < 3; k++) {
                 const float *restrict third = phi + NUC_THIRD[pair][k] * area + i * np, *restrict w = wg[k];
                 float tot = 0.0f;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
                 for (int64_t p = 0; p < np; p++) tot += third[p] * w[p] * c[p];
                 sum += tot;
             }
@@ -1424,7 +1424,7 @@ static void finish(const NuclearJob *job, const float *tot, int nthreads, float 
 }
 
 /* Floats of one worker's private sums, which bounds the worker count a memory budget allows. */
-int64_t gdft_xc_nuc_size(int64_t n, int64_t natom, int64_t nspin) {
+int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin) {
     return nspin * 3 * natom * n * n + nspin * 3 * n * n + 9 * natom * natom + 6 * n + 9 * natom * natom;
 }
 
@@ -1434,7 +1434,7 @@ int64_t gdft_xc_nuc_size(int64_t n, int64_t natom, int64_t nspin) {
 int gdft_xc_nuc(const Basis *basis, const Grid *grid, const Blas *blas, int64_t nspin, int gga, int64_t natom,
                     const int64_t *atoms, const float *density, const float *first, const float *map, int nthreads,
                     float *hessian, float *vpot) {
-    const int64_t n = basis->nfunction, size = gdft_xc_nuc_size(n, natom, nspin);
+    const int64_t n = basis->nfunction, size = gdft_xc_nsz(n, natom, nspin);
     NuclearJob job = {.pass = {.basis = basis, .grid = grid, .blas = blas, .lvl = gga, .dens = density},
                       .natom = natom, .nspin = nspin, .atoms = atoms, .first = first, .map = map};
     job.potentials = 0;
@@ -1924,7 +1924,7 @@ static void vecs_worker(void *context, int thr) {
 
 /* GGA response potentials and gradient vectors. nin = 2: independent alpha and beta changes; nin = 1: closed shell
  * with beta = sign * alpha, alpha outputs only. */
-void gdft_xc_resp_vecs(const float *first, const float *rr, const float *rs, const float *ss,
+void gdft_xc_rvec(const float *first, const float *rr, const float *rs, const float *ss,
                               const float *ground, int64_t nin, int64_t count, int64_t np, float sign,
                               const float *rho, const float *gradient, int nthreads, float *potential,
                               float *vector) {

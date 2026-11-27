@@ -24,7 +24,7 @@ static inline void vec_cross3(const float *a, const float *b, float *out) {
     out[2] = a[0] * b[1] - a[1] * b[0];
 }
 
-int gdft_chem_inertia_axes(int64_t natom, const float *xyz, const float *masses, const Blas *blas,
+int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const Blas *blas,
                            float *ctr_out, float *evals_out, float *axes_out) {
     if (natom <= 0 || !xyz || !blas || !ctr_out || !evals_out || !axes_out) return -1;
     double cx = 0.0, cy = 0.0, cz = 0.0, total_mass = 0.0;
@@ -86,7 +86,7 @@ static void add_uniq_axis(const float *vec, float len, float degenerate_len, int
     (*naxes)++;
 }
 
-int gdft_chem_cand_axes(int64_t natom, const float *xyz, const Blas *blas, float degenerate_len,
+int gdft_chem_caxes(int64_t natom, const float *xyz, const Blas *blas, float degenerate_len,
                              int64_t max_axes, float *axes_out, int64_t *naxes_out) {
     if (natom <= 0 || !xyz || !axes_out || !naxes_out) return -1;
     const gdft_mark mark = gdft_arena_mark();
@@ -128,7 +128,7 @@ int gdft_chem_cand_axes(int64_t natom, const float *xyz, const Blas *blas, float
     }
     if (blas) {
         float ctr[3], evals[3], inertia_axes[9];
-        if (gdft_chem_inertia_axes(natom, xyz, NULL, blas, ctr, evals, inertia_axes) == 0) {
+        if (gdft_chem_iaxes(natom, xyz, NULL, blas, ctr, evals, inertia_axes) == 0) {
             for (int k = 0; k < 3; k++) {
                 const float *ax = inertia_axes + k * 3;
                 const float len = sqrtf(vec_dot3(ax, ax));
@@ -137,11 +137,11 @@ int gdft_chem_cand_axes(int64_t natom, const float *xyz, const Blas *blas, float
         }
     }
     *naxes_out = naxes;
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
-int gdft_chem_match_op(int64_t natom, const float *xyz, const int64_t *nums, const float *rot,
+int gdft_chem_mop(int64_t natom, const float *xyz, const int64_t *nums, const float *rot,
                               float tol, int64_t *permutation_out, float *rmsd_out) {
     if (natom <= 0 || !xyz || !nums || !rot || !permutation_out) return -1;
     const gdft_mark mark = gdft_arena_mark();
@@ -168,7 +168,7 @@ int gdft_chem_match_op(int64_t natom, const float *xyz, const int64_t *nums, con
             }
         }
         if (best < 0 || best_d2 > tol2 || used[best]) {
-            gdft_arena_release(mark);
+            gdft_arena_free(mark);
             return 0;
         }
         used[best] = 1;
@@ -176,11 +176,11 @@ int gdft_chem_match_op(int64_t natom, const float *xyz, const int64_t *nums, con
         sum_d2 += (double)best_d2;
     }
     if (rmsd_out) *rmsd_out = sqrtf((float)(sum_d2 / (double)natom));
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 1;
 }
 
-int gdft_chem_xform_xyz(int64_t natom, const float *xyz, const float *rot, const float *sh,
+int gdft_chem_xform(int64_t natom, const float *xyz, const float *rot, const float *sh,
                                float *out) {
     if (natom < 0 || !xyz || !rot || !out) return -1;
     const float sx = sh ? sh[0] : 0.0f;
@@ -195,7 +195,7 @@ int gdft_chem_xform_xyz(int64_t natom, const float *xyz, const float *rot, const
     return 0;
 }
 
-int gdft_chem_disp_map(int64_t natom, int64_t nops, const int64_t *permutations, const float *rots,
+int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *permutations, const float *rots,
                                int64_t *rep_out, int64_t *nrep_out, int64_t *slot_out, float *sign_out,
                                int64_t *op_out) {
     if (natom <= 0 || nops <= 0 || !permutations || !rots || !rep_out || !nrep_out || !slot_out ||
@@ -275,11 +275,11 @@ int gdft_chem_disp_map(int64_t natom, int64_t nops, const int64_t *permutations,
         op_out[tgt] = img_op[k];
         chosen[tgt] = 1;
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
-int gdft_chem_pair_map(int64_t natom, int64_t nops, const int64_t *permutations, const float *rots,
+int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t *permutations, const float *rots,
                        int64_t *label_out, float *sign_out, int64_t *rep_out, int64_t *nrep_out) {
     if (natom <= 0 || nops <= 0 || !permutations || !rots || !label_out || !sign_out || !rep_out ||
         !nrep_out)
@@ -359,11 +359,11 @@ int gdft_chem_pair_map(int64_t natom, int64_t nops, const int64_t *permutations,
         }
     }
     *nrep_out = nrep;
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
-int gdft_chem_pair_reduce(int64_t cnt, int64_t nrep, const int64_t *label, const float *sign, const float *mat,
+int gdft_chem_pred(int64_t cnt, int64_t nrep, const int64_t *label, const float *sign, const float *mat,
                           float *unique_out) {
     if (cnt <= 0 || nrep <= 0 || !label || !sign || !mat || !unique_out) return -1;
     const gdft_mark mark = gdft_arena_mark();
@@ -381,11 +381,11 @@ int gdft_chem_pair_reduce(int64_t cnt, int64_t nrep, const int64_t *label, const
     for (int64_t k = 0; k < nrep; k++) {
         if (cnts[k] > 0) unique_out[k] /= (float)cnts[k];
     }
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
-int gdft_chem_pair_expand(int64_t cnt, const int64_t *label, const float *sign, const float *unique,
+int gdft_chem_pexp(int64_t cnt, const int64_t *label, const float *sign, const float *unique,
                           float *mat_out) {
     if (cnt <= 0 || !label || !sign || !unique || !mat_out) return -1;
     int64_t p = 0;
@@ -473,7 +473,7 @@ static inline void tor_vecs(const float *pi, const float *pj, const float *pk, c
     }
 }
 
-int gdft_chem_model_hess(int64_t natom, const int64_t *nums, const float *xyz, float stretch_constant,
+int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float stretch_constant,
                             float bend_constant, float tor_constant, const float *expn,
                             const float *ref_dists, float term_tol, float bend_min_sine,
                             float tor_min_sine, float *hess_out) {
@@ -591,7 +591,7 @@ int gdft_chem_model_hess(int64_t natom, const int64_t *nums, const float *xyz, f
         }
     }
 
-    gdft_arena_release(mark);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -726,7 +726,7 @@ static void pair_row(const Job *job, int64_t i, int64_t j, float *e, float *rest
     const float sij = si[j], sji = sj[i];
     const float xi[3] = {x[i], x[n + i], x[2 * n + i]}, xj[3] = {x[j], x[n + j], x[2 * n + j]};
     float tot = 0.0f, to_i = 0.0f, to_j = 0.0f, gi[3] = {0.0f, 0.0f, 0.0f}, gj[3] = {0.0f, 0.0f, 0.0f};
-#pragma omp simd reduction(+ : total, to_i, to_j, gi[:3], gj[:3])
+#pragma omp simd reduction(+ : tot, to_i, to_j, gi[:3], gj[:3])
     for (int64_t k = j + 1; k < n; k++) {
         const float cjk = cj[k], cki = ci[k], product_c = cij * cjk * cki;
         const int on = product_c > 0.0f;

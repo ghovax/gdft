@@ -1,4 +1,7 @@
-/* Helpers shared by the C libraries: scratch buffers, dot product, thread index and per-thread reduction. */
+/**
+ * @file gdft_common.h
+ * @brief Helpers shared by the C libraries: scratch buffers, dot products, thread IDs, and reductions.
+ */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -6,6 +9,11 @@
 #include <string.h>
 
 #include "gdft_scratch.h"
+
+/**
+ * @def THREAD_ID()
+ * @brief Current OpenMP thread index, or 0 when compiled without OpenMP.
+ */
 #ifdef _OPENMP
 #include <omp.h>
 #define THREAD_ID() omp_get_thread_num()
@@ -13,35 +21,65 @@
 #define THREAD_ID() 0
 #endif
 
-/* Per-thread scratch of count doubles that persists across calls (see gdft_scratch.h): one slot per call site of a
- * source file, never freed. Aborts when memory is exhausted. */
+/**
+ * @brief Return a persistent per-thread scratch buffer of @p cnt doubles.
+ *
+ * One fixed @p slot is assigned per call site of a translation unit; never freed.
+ * Aborts if memory is exhausted.
+ *
+ * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param cnt  Minimum number of double elements required.
+ * @return 64-byte aligned pointer to at least @p cnt doubles.
+ */
 static inline void *scr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(double));
     if (!pointer) abort();
     return pointer;
 }
 
-/* The same persistent per-thread scratch as `scratch`, sized in floats for a single-precision kernel. */
+/**
+ * @brief Return a persistent per-thread scratch buffer of @p cnt floats.
+ * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param cnt  Minimum number of float elements required.
+ * @return 64-byte aligned pointer to at least @p cnt floats.
+ */
 static inline void *float_scr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(float));
     if (!pointer) abort();
     return pointer;
 }
 
-/* The same persistent scratch for an index array, which holds int64 counts and never a float. */
+/**
+ * @brief Return a persistent per-thread scratch buffer of @p cnt int64_t indices.
+ * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param cnt  Minimum number of int64_t elements required.
+ * @return 64-byte aligned pointer to at least @p cnt int64_t values.
+ */
 static inline void *int_scr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(int64_t));
     if (!pointer) abort();
     return pointer;
 }
 
+/**
+ * @brief Return a zero-initialized per-thread scratch buffer of @p cnt floats.
+ * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param cnt  Number of float elements to allocate and zero.
+ * @return 64-byte aligned pointer to @p cnt zeroed floats.
+ */
 static inline void *float_scr_zeroed(int slot, int64_t cnt) {
     void *pointer = float_scr(slot, cnt);
     memset(pointer, 0, (size_t)(cnt > 0 ? cnt : 1) * sizeof(float));
     return pointer;
 }
 
-/* Sum per-thread single-precision accumulators parts[thread][count] into output[count]. */
+/**
+ * @brief Sum per-thread single-precision accumulators @p parts[thread][cnt] into @p out[cnt].
+ * @param out      Output array of length @p cnt.
+ * @param parts    Per-thread partial sums of shape (@p nthreads, @p cnt).
+ * @param cnt      Number of elements per thread buffer.
+ * @param nthreads Number of thread buffers to reduce.
+ */
 static inline void float_reduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t t = 0; t < cnt; t++) {
@@ -51,27 +89,53 @@ static inline void float_reduce(float *restrict out, const float *parts, int64_t
     }
 }
 
+/**
+ * @brief Compute single-precision SIMD dot product of two vectors of length @p n.
+ * @param a First input vector of length @p n.
+ * @param b Second input vector of length @p n.
+ * @param n Vector length.
+ * @return Dot product sum_k a[k] * b[k].
+ */
 static inline float float_dot(const float *restrict a, const float *restrict b, int64_t n) {
     float tot = 0.0f;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
     for (int64_t k = 0; k < n; k++) tot += a[k] * b[k];
     return tot;
 }
 
+/**
+ * @brief Return a zero-initialized per-thread scratch buffer of @p cnt doubles.
+ * @param slot Fixed scratch slot index in [0, GDFT_SCRATCH_SLOTS).
+ * @param cnt  Number of double elements to allocate and zero.
+ * @return 64-byte aligned pointer to @p cnt zeroed doubles.
+ */
 static inline void *scr_zeroed(int slot, int64_t cnt) {
     void *pointer = scr(slot, cnt);
     memset(pointer, 0, (size_t)(cnt > 0 ? cnt : 1) * sizeof(double));
     return pointer;
 }
 
+/**
+ * @brief Compute double-precision SIMD dot product of two vectors of length @p n.
+ * @param a First input vector of length @p n.
+ * @param b Second input vector of length @p n.
+ * @param n Vector length.
+ * @return Dot product sum_k a[k] * b[k].
+ */
 static inline double dot(const double *restrict a, const double *restrict b, int64_t n) {
     double tot = 0.0;
-#pragma omp simd reduction(+ : total)
+#pragma omp simd reduction(+ : tot)
     for (int64_t k = 0; k < n; k++) tot += a[k] * b[k];
     return tot;
 }
 
-/* Sum per-thread accumulators parts[thread][count] into output[count]. */
+/**
+ * @brief Sum per-thread double-precision accumulators @p parts[thread][cnt] into @p out[cnt].
+ * @param out      Output array of length @p cnt.
+ * @param parts    Per-thread partial sums of shape (@p nthreads, @p cnt).
+ * @param cnt      Number of elements per thread buffer.
+ * @param nthreads Number of thread buffers to reduce.
+ */
 static inline void reduce(double *restrict out, const double *parts, int64_t cnt, int64_t nthreads) {
 #pragma omp parallel for num_threads(nthreads) schedule(static)
     for (int64_t t = 0; t < cnt; t++) {
