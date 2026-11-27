@@ -32,8 +32,9 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     /* roots that did not converge are not reported as results */
     if (res->td_unconv)
         return fprintf(out, " Excited state iterations did not converge.\n Error termination request processed by link 914.\n"), -1;
+    /* an optimization prints its states with every step */
+    if (in->exc && in->work != GJF_OPT) g16_print_states(out, in, res);
     if (in->work == GJF_FORCE) g16_print_forces(out, in, res->grad);
-    if (in->work == GJF_TD || in->work == GJF_TDA) g16_print_states(out, in, res);
     if (in->work != GJF_OPT) return 0;
     if (!res->converged) {
         fprintf(out, " Optimization stopped.\n    -- Number of steps exceeded,  NStep=%4d\n", res->steps);
@@ -86,7 +87,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
 
     gdft_res res = {.grad = grad};
-    if (in->work == GJF_TD || in->work == GJF_TDA) {
+    if (in->exc) {
         res.state_cap = in->spin == GDFT_BOTH ? 2 * in->nstates : in->nstates;
         res.states = calloc((size_t)res.state_cap, sizeof(*res.states));
         if (!res.states) {

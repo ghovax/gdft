@@ -214,6 +214,26 @@ static void root_gradient_matches_differences(const g16_func *f) {
     }
 }
 
+/* water HF/STO-3G on its first excited singlet: the optimization lowers the state energy to a stationary point */
+static void excited_state_optimizes(void) {
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    if (!hf) return;
+    load_water_input("# opt hf/sto-3g td", 0);
+    gdft_job job;
+    g16_job_init(&job, &in, hf, 2);
+    ASSERT_EQ(job.root, 1);
+    double grad[9], xyz[9];
+    gdft_state st[3];
+    gdft_res res = {.grad = grad, .states = st, .state_cap = 3};
+    ASSERT_EQ(gdft_opt_run(&job, xyz, NULL, NULL, &res), 0);
+    ASSERT_TRUE(res.converged);
+    ASSERT_NEAR(res.energy_root, res.energy + st[0].ha, 1e-8);
+    ASSERT_NEAR(res.energy_root, -74.64875, 1e-3);
+    ASSERT_TRUE(res.grad_max < 1e-3);
+    g16_func_close(hf);
+}
+
 /* spans of one thread either nest or follow each other */
 enum { MAX_EV = 1 << 17, MAX_DEPTH = 64 };
 
@@ -350,6 +370,7 @@ int main(void) {
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);
     root_gradient_matches_differences(f);
+    excited_state_optimizes();
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);
     trace_covers_modules(f, path);

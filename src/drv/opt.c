@@ -299,11 +299,13 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, flo
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res) {
     GDFT_SPAN_FN("drv");
     const int natm = job->natm, dof = 3 * natm;
-    /* excited-state optimization is not available */
-    if (natm <= 0 || job->root > 0) return -1;
+    if (natm <= 0) return -1;
     double *g_user = res->grad;
+    gdft_state *states = res->states;
+    const int state_cap = res->state_cap;
     memset(res, 0, sizeof(*res));
     res->grad = g_user;
+    res->states = states, res->state_cap = state_cap;
     float *vec = calloc((size_t)(4 * dof), sizeof(float));
     float *xyz = vec, *next = vec + dof, *g_proj = vec + 2 * dof, *g_cart = vec + 3 * dof;
     /* the job interface takes the geometry and returns the gradient and energy in double */
@@ -337,7 +339,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         gdft_job pt = *job;
         pt.xyz = at;
         if (nstep > 1 && fmax < TIGHT_FMAX) pt.scf_err = TIGHT_ERR;
-        gdft_res one = {.grad = got};
+        gdft_res one = {.grad = got, .states = states, .state_cap = state_cap};
         if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0) {
             status = -1;
             break;
@@ -359,7 +361,13 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         res->scf_unconv += one.scf_unconv;
         for (int s = 0; s < GDFT_ST_COUNT; s++) res->stage_ms[s] += one.stage_ms[s];
         res->energy = one.energy;
+        res->energy_root = one.energy_root;
+        res->n_ex = one.n_ex, res->has_osc = one.has_osc, res->td_unconv = one.td_unconv;
         res->grad_max = one.grad_max;
+        /* there is no gradient of a root that did not converge */
+        if (one.td_unconv) break;
+        /* the quantity minimized: the root when one is named */
+        const double value = job->root > 0 ? one.energy_root : one.energy;
         rigid_proj(natm, xyz, proj);
         matmul(dof, dof, 1, proj, g_cart, g_proj);
         float frms = 0.0f;
@@ -369,13 +377,13 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             frms += g_proj[i] * g_proj[i] / dof;
         }
         if (nstep > 1 && pred < -1e-5f) {
-            const float ratio = (float)(one.energy - e_last) / pred;
+            const float ratio = (float)(value - e_last) / pred;
             if (ratio < 0.25f)
                 trust = 0.5f * trust > TRUST_MIN ? 0.5f * trust : TRUST_MIN;
             else if (ratio > 0.75f && clamped)
                 trust = 1.5f * trust < TRUST_MAX ? 1.5f * trust : TRUST_MAX;
         }
-        e_last = one.energy;
+        e_last = value;
         if (m.ic && gdft_ic_stale(m.ic, m.nq, xyz)) {
             mdl_init(&m, job, xyz, 1);
             update = 0;
@@ -390,7 +398,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         }
         if (trace) {
             const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .iters = one.iters,
-                                        .scf_unconv = one.scf_unconv, .energy = res->energy, .fmax = fmax,
+                                        .scf_unconv = one.scf_unconv, .energy = res->energy, .energy_root = res->energy_root,
+                                        .n_ex = one.n_ex, .has_osc = one.has_osc, .states = states, .fmax = fmax,
                                         .frms = sqrtf(frms), .dmax = dmax, .drms = sqrtf(drms), .xyz = last, .grad = got};
             trace(ctx, &info);
         }
