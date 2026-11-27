@@ -93,8 +93,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double e_prev = 0.0, e_tot = 0.0;
     int max_it = 60, it = 0;
     gdft_dfit dctx = {0};
-    float *dfb = job->df ? gdft_dfit_init(&dctx, job, &m, schwarz) : NULL;
-    if (job->df && !dfb) status = -1;
+    float *dfb = !job->exact ? gdft_dfit_init(&dctx, job, &m, schwarz) : NULL;
+    if (!job->exact && !dfb) status = -1;
     const int64_t nfit = dctx.nfit;
     float *df_occ = NULL;
     int64_t df_no = m.nocc;
