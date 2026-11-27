@@ -85,9 +85,13 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
     if (!status) {
         p->ke = trace_of(w->D_f, kin, nn), p->en = trace_of(w->D_f, nuc, nn);
         memset(p->cond, 0, (size_t)natm * natm * sizeof(float));
-        for (int64_t i = 0; i < n; i++) {
-            float *row = p->cond + m->sh_atm[m->ao_sh[i]] * natm;
-            for (int64_t j = 0; j < n; j++) row[m->sh_atm[m->ao_sh[j]]] += w->D_f[i * n + j] * ovlp[i * n + j];
+        /* the functions of an atom are consecutive, so every row condenses by contiguous dot products */
+        for (int64_t j0 = 0, j1; j0 < n; j0 = j1) {
+            const int atom = m->sh_atm[m->ao_sh[j0]];
+            for (j1 = j0 + 1; j1 < n && m->sh_atm[m->ao_sh[j1]] == atom;) j1++;
+            for (int64_t i = 0; i < n; i++)
+                p->cond[m->sh_atm[m->ao_sh[i]] * natm + atom] +=
+                    trace_of(w->D_f + i * n + j0, ovlp + i * n + j0, j1 - j0);
         }
         status = moms(w, job, m, p);
     }
