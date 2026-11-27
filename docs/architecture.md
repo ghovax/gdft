@@ -25,10 +25,9 @@
 | `analysis/{props,vib,stab}.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
 | `trc/` | Opt-in span and counter tracer with Perfetto JSON export |
 | `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint |
-| `drv/` | Molecular drivers: SCF, gradient, optimization, TD, checkpoint state |
 | `excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |
 | `geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
-| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, SAD guess, SCF, density fitting, gradients, TDA/RPA, redundant-internal-coordinate optimizer (`ic.c`, `opt.c`); libcint and libxc arrive as function pointers |
+| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, SAD guess, SCF, density fitting, gradients, TDA/RPA and excited gradients, redundant-internal-coordinate optimizer (`ic.c`, `opt.c`), checkpoint state; libcint and libxc arrive as function pointers |
 
 ## Numerics and Memory Model
 
