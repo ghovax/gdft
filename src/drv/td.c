@@ -13,25 +13,6 @@ static const float TD_PROBE = 2e-3f;
 static const float TD_GUESS_TIE = 1e-4f;
 static const float TD_ORTH = 1e-5f;
 
-/* AO integrals of a vector operator in float32 for the moment kernel; the libcint buffer is double */
-static float *vec_ints(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads) {
-    const int64_t n = m->nao, len = (int64_t)comp * n * n;
-    const int64_t shs[2] = {0, m->nbas};
-    const int64_t wsize = gdft_query_work(fn, 2, m->atm, m->natm, m->bas, m->nbas, env);
-    double *wide = calloc((size_t)len, sizeof(double));
-    float *out = malloc((size_t)len * sizeof(float));
-    if (wide && out) {
-        gdft_int_mat(fn, 0, wsize, wide, m->ao_offs, shs, shs, 0, comp, n, n, m->atm, m->natm, m->bas, m->nbas, env,
-                     nthreads);
-        for (int64_t i = 0; i < len; i++) out[i] = (float)wide[i];
-    } else {
-        free(out);
-        out = NULL;
-    }
-    free(wide);
-    return out;
-}
-
 /* orbital pairs above the cut, X first and Y second, in orbital order */
 static void list_pairs(int64_t o, int64_t v, const float *sum, const float *diff, gdft_state *state) {
     state->ncont = 0;
@@ -225,10 +206,10 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
     }
     /* libcint reads the common origin at env[1..3] */
     for (int k = 0; k < 3; k++) env[1 + k] = ctr[k] / total;
-    float *dip = vec_ints(job->ci->r, m, env, 3, op->nthreads);
-    float *nabla = vec_ints(job->ci->ipovlp, m, env, 3, op->nthreads);
-    float *rxp = chiral ? vec_ints(job->ci->rxp, m, env, 3, op->nthreads) : NULL;
-    float *irp = chiral ? vec_ints(job->ci->irp, m, env, 9, op->nthreads) : NULL;
+    float *dip = gdft_vec_ints(job->ci->r, m, env, 3, op->nthreads);
+    float *nabla = gdft_vec_ints(job->ci->ipovlp, m, env, 3, op->nthreads);
+    float *rxp = chiral ? gdft_vec_ints(job->ci->rxp, m, env, 3, op->nthreads) : NULL;
+    float *irp = chiral ? gdft_vec_ints(job->ci->irp, m, env, 9, op->nthreads) : NULL;
     float *sym = malloc((size_t)(6 * nn) * sizeof(float));
     float *mom = calloc((size_t)(15 * cnt), sizeof(float));
     const float *minus = r->minus ? r->minus : r->plus;

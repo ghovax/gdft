@@ -89,6 +89,12 @@ int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gd
 int gdft_ck_grad(gdft_ckpt *ck, const double *grad);
 void gdft_ck_write(const gdft_job *job, gdft_res *res);
 /* irrep labels (cnt, 8) of the transition densities with amplitudes (cnt, o v) */
+/* AO integrals of an operator with comp components in float32; env is the libcint environment */
+float *gdft_vec_ints(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads);
+int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_prop *p);
+/* irreps of the first cnt orbitals of c (nao, nmo) into prop */
+int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const float *c, int64_t nmo, int64_t cnt, int nthreads,
+                  gdft_prop *prop);
 int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const float *occ, const float *virt, int64_t o, int64_t v,
                     int64_t cnt, const float *amps, int nthreads, char (*labels)[8]);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,

@@ -23,10 +23,11 @@ static int team_cap(int nthreads, int64_t nao) {
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
     GDFT_SPAN_FN("drv");
     double *grad = res->grad;
+    gdft_prop *prop = res->prop;
     gdft_state *states = res->states;
     const int state_cap = res->state_cap;
     memset(res, 0, sizeof(*res));
-    res->grad = grad;
+    res->grad = grad, res->prop = prop;
     res->states = states, res->state_cap = state_cap;
     double mark = now_sec();
     gdft_mol m;
@@ -54,6 +55,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         gdft_ck_write(job, res);
         lap_stage(res->stage_ms, GDFT_ST_SETUP, &mark);
     }
+    if (!status && res->prop) status = gdft_prop_run(&w, job, &m, res->prop);
     /* nothing is derived from a wave function that did not converge */
     if (!status && res->scf_unconv) work = GDFT_SP;
     if (!status && work == GDFT_FORCE) {

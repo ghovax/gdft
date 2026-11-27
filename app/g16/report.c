@@ -20,12 +20,12 @@ static void print_boxed(FILE *out, const char *text) {
     fprintf(out, " %.*s\n", width, dashes);
 }
 
-static double nuclear_repulsion(const gjf_job *in) {
+double g16_nn_energy(const gjf_job *in, const double *xyz) {
     double e = 0.0;
     for (int a = 0; a < in->natm; a++)
         for (int b = 0; b < a; b++) {
             double r2 = 0.0;
-            for (int k = 0; k < 3; k++) r2 += pow(in->xyz[3 * a + k] - in->xyz[3 * b + k], 2);
+            for (int k = 0; k < 3; k++) r2 += pow(xyz[3 * a + k] - xyz[3 * b + k], 2);
             e += in->z[a] * in->z[b] / sqrt(r2);
         }
     return e;
@@ -125,6 +125,17 @@ void g16_print_geom(FILE *out, const gjf_job *in, const g16_frame *f, const gdft
         fprintf(out, " Rotational constants (GHZ):%20.7f%20.7f%20.7f\n", ghz[0], ghz[1], ghz[2]);
 }
 
+int g16_nbas(const gjf_job *in, const gdft_job *job) {
+    int nbas = 0;
+    for (int a = 0; a < in->natm; a++)
+        for (int e = 0; e < job->nelem; e++) {
+            const gdft_elem *el = &job->elems[e];
+            if (el->z != in->z[a] || strcmp(el->basis, job->basis)) continue;
+            for (int s = 0; s < el->nshell; s++) nbas += (2 * el->shs[s].l + 1) * el->shs[s].nctr;
+        }
+    return nbas;
+}
+
 /* basis function counts, with the symmetry adapted ones of every irrep */
 static void print_basis(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job) {
     enum { SHELLS = 64 * GJF_MAXATM };
@@ -185,13 +196,14 @@ void g16_print_system(FILE *out, const gjf_job *in, const g16_frame *f, const gd
     int nelec = -in->charge;
     for (int a = 0; a < in->natm; a++) nelec += in->z[a];
     fprintf(out, "%6d alpha electrons%9d beta electrons\n", nelec / 2, nelec / 2);
-    fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", nuclear_repulsion(in));
+    fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", g16_nn_energy(in, in->xyz));
 }
 
 void g16_print_forces(FILE *out, const gjf_job *in, const g16_frame *f, const double *grad) {
     static const char *rule = " -------------------------------------------------------------------";
     double given[3 * GJF_MAXATM];
     g16_frame_back(f, in->natm, grad, 0, given);
+    if (!in->nosymm) fprintf(out, " ***** Axes restored to original set *****\n");
     fprintf(out, "%s\n Center     Atomic                   Forces (Hartrees/Bohr)\n", rule);
     fprintf(out, " Number     Number              X              Y              Z\n%s\n", rule);
     double big = 0.0, sum = 0.0;
@@ -284,6 +296,10 @@ static void print_moms(FILE *out, const gdft_res *res) {
 }
 
 void g16_print_states(FILE *out, const gjf_job *in, const gdft_res *res) {
+    if (res->prop && res->prop->nirr) {
+        fprintf(out, " Making orbital integer symmetry assigments:\n");
+        g16_print_orbsym(out, res->prop);
+    }
     if (res->has_osc) {
         fprintf(out, "\n");
         print_moms(out, res);
@@ -332,9 +348,10 @@ void g16_on_step(void *ctx, const gdft_opt_step *s) {
     if (s->scf_unconv) return;
     if (t->in->exc) {
         const gdft_res res = {.energy = s->energy, .states = (gdft_state *)s->states, .n_ex = s->n_ex,
-                              .has_osc = s->has_osc};
+                              .has_osc = s->has_osc, .prop = (gdft_prop *)t->prop};
         g16_print_states(t->out, t->in, &res);
     }
+    if (t->nstep == 1 && t->prop) g16_print_pop(t->out, t->in, t->prop, g16_nn_energy(t->in, s->xyz));
     g16_print_forces(t->out, t->in, t->frame, s->grad);
     fprintf(t->out, "\n%s\n Step number %3d out of a maximum of %4d\n", GRAD_RULE, s->step, s->maxstep);
     fprintf(t->out, "         Item               Value     Threshold  Converged?\n");
