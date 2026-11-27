@@ -151,7 +151,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *C_d = calloc((size_t)nn, sizeof(double));
     double *eps_d = calloc((size_t)n, sizeof(double));
     double *F_d = calloc((size_t)nn, sizeof(double));
-    int64_t nmo = gdft_scf_orth_d(&bl, n, S_d, 1e-7, X_d);
+    double edge[2] = {0.0, -1.0};
+    int64_t nmo = gdft_scf_orth_d(&bl, n, S_d, 1e-7, X_d, edge);
 
     double *SX_d = malloc((size_t)(n * nmo) * sizeof(double));
     double *T1_d = malloc((size_t)(n * nmo) * sizeof(double));
@@ -199,7 +200,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *err_d = calloc((size_t)(nmo * nmo), sizeof(double));
     int diis_cnt = 0, crs_diis = 0;
 
-    double e_prev = 0.0, e_tot = 0.0;
+    double e_prev = 0.0, e_tot = 0.0, rmsd = 0.0, e_tol = 0.0;
+    double *last_d = malloc((size_t)nn * sizeof(double));
     int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT, it = 0, done = 0;
     /* the coarse quadrature never outlasts half the default limit, however large the limit is */
     const int crs_last = (max_it < GDFT_SCF_MAXIT ? max_it : GDFT_SCF_MAXIT) / 2;
@@ -283,7 +285,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         GDFT_COUNTER("scf_energy", e_tot);
         GDFT_COUNTER("scf_error", max_err);
         if (job->on_scf) job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
-        double e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
+        e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
         if (it >= 2 && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
             lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
             GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
@@ -325,7 +327,20 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
 
         gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
+        memcpy(last_d, D_d, (size_t)nn * sizeof(double));
         gdft_scf_dens_d(&bl, n, nmo, m.nocc, C_d, occ_idx, occ_wt_d, fac_d, D_d);
+        double moved = 0.0;
+#pragma omp simd reduction(+ : moved)
+        for (int64_t i = 0; i < nn; i++) moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);
+        rmsd = sqrt(moved / (double)nn);
+        gdft_prop *prop = res->prop;
+        if (it == 0 && prop && prop->guess && !job->nosymm) {
+            for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
+            gdft_prop first = *prop;
+            first.irr = prop->guess, first.nirr = 0;
+            status = gdft_sym_orbs(&m, job->bl, C_f, nmo, nmo < prop->cap ? nmo : prop->cap, nthreads, &first);
+            if (!first.nirr) prop->guess[0] = -1;
+        }
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
         GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
     }
@@ -335,6 +350,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     res->energy = e_tot;
     res->iters = it;
     res->scf_unconv = !status && !done;
+    res->nmo = nmo, res->s_kept = edge[0], res->s_dropped = edge[1];
+    res->scf_rmsd = rmsd, res->scf_etol = e_tol;
     if (warm) {
         if (warm->size != nn) {
             free(warm->dens);
@@ -348,7 +365,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         free(diis_f[i]);
         free(diis_e[i]);
     }
-    free(err_d);
+    free(err_d), free(last_d);
     free(SX_d); free(T1_d); free(T2_d); free(M_d); free(L_d); free(A_d); free(B_d);
     if (cg.pts) gdft_grid_free(&cg);
     free(S_d); free(T_d); free(V_d); free(H_d);

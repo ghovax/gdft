@@ -23,19 +23,21 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
 }
 
 static int report_result(g16_trace *log, int status, const gdft_res *res, const double *fin) {
+    const gdft_job *job = log->job;
     FILE *out = log->out;
     const gjf_job *in = log->in;
     if (status) return fprintf(out, " The calculation failed.\n"), status;
-    if (in->work != GJF_OPT) g16_print_scf(log, res->energy, res->iters, res->scf_unconv);
+    if (in->work != GJF_OPT) g16_print_scf(log, job, res);
     /* as Gaussian: an energy is reported with the warning line alone, anything derived from it is an error */
     if (res->scf_unconv && in->work != GJF_SP) return g16_print_scf_error(out), -1;
     /* roots that did not converge are not reported as results */
     if (res->td_unconv)
         return fprintf(out, " Excited state iterations did not converge.\n Error termination request processed by link 914.\n"), -1;
     /* an optimization prints its states with every step */
-    if (in->exc && in->work != GJF_OPT) g16_print_states(out, in, res);
-    if (in->work != GJF_OPT && !res->scf_unconv && res->prop) g16_print_pop(out, in, res->prop, log->nn);
-    if (in->work == GJF_FORCE) g16_print_forces(out, in, log->frame, res->grad);
+    if (in->exc && in->work != GJF_OPT) g16_link(log, 914), g16_print_states(out, in, res);
+    if (in->work != GJF_OPT && !res->scf_unconv && res->prop)
+        g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
+    if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
     if (in->work != GJF_OPT) return 0;
     if (!res->converged) {
         fprintf(out, " Error termination request processed by link 9999.\n");
@@ -46,7 +48,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     return 0;
 }
 
-int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
+int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads) {
     const double t0 = wall_sec();
     const clock_t c0 = clock();
     const char *path = in->chk[0] ? in->chk : scratch;
@@ -57,12 +59,18 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
         gdft_ckpt_free(&src);
         return -1;
     }
-    g16_print_header(out, in);
+    g16_trace *log = calloc(1, sizeof(*log));
+    if (!log) {
+        gdft_ckpt_free(&src);
+        return -1;
+    }
+    log->out = out, log->in = in, log->exe = exe;
+    g16_link(log, 1);
+    g16_print_header(log);
     g16_func *func = g16_func_open(in->func);
     const size_t dof = 3 * (size_t)in->natm;
     double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
     int status = -1;
-    g16_trace *log = NULL;
     gdft_prop prop = {0};
     if (!func || !grad || !fin) {
         fprintf(out, " Not enough memory to run at all.\n");
@@ -85,9 +93,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     job.guess = in->guess_read || in->opt_restart ? &src : NULL;
     job.opt_restart = in->opt_restart;
     job.ck = &ck, job.ck_path = path;
-    log = calloc(1, sizeof(*log));
-    if (!log) goto done;
-    log->out = out, log->in = in, log->frame = &frame, log->bl = job.bl;
+    log->frame = &frame, log->bl = job.bl, log->job = &job;
     if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
 
     gdft_res res = {.grad = grad};
@@ -95,8 +101,10 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     prop.cap = g16_nbas(in, &job);
     prop.eps = malloc((size_t)prop.cap * sizeof(*prop.eps));
     prop.irr = malloc((size_t)prop.cap * sizeof(*prop.irr));
+    prop.guess = malloc((size_t)prop.cap * sizeof(*prop.guess));
     prop.cond = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop.cond));
-    if (!prop.eps || !prop.irr || !prop.cond) {
+    if (prop.guess) prop.guess[0] = -1;
+    if (!prop.eps || !prop.irr || !prop.guess || !prop.cond) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
     }
@@ -114,9 +122,13 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
     }
-    g16_print_system(out, in, &frame, &job);
+    g16_print_system(log, &job);
     fflush(out);
     status = report_result(log, run_driver(in, &job, log, fin, &res), &res, fin);
+    if (!status) {
+        g16_link(log, 9999);
+        status = g16_print_archive(log, &res, in->work == GJF_OPT ? fin : in->xyz);
+    }
     if (res.ck_fail && in->chk[0]) {
         fprintf(out, " FileIO operation on non-existent file.\n");
         status = -1;
@@ -124,7 +136,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, int nthreads) {
     free(res.states);
     g16_print_times(out, (double)(clock() - c0) / CLOCKS_PER_SEC, wall_sec() - t0);
 done:
-    free(prop.eps), free(prop.irr), free(prop.cond);
+    free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);
     free(grad), free(fin), free(log);
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);

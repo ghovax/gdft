@@ -445,6 +445,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             res->energy = one.energy, res->scf_unconv += 1, total_scf += one.iters;
             if (trace) {
                 const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .iters = one.iters, .scf_unconv = 1,
+                                            .res = &one,
                                             .energy = one.energy, .xyz = last};
                 trace(ctx, &info);
             }
@@ -458,6 +459,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         for (int s = 0; s < GDFT_ST_COUNT; s++) res->stage_ms[s] += one.stage_ms[s];
         res->energy = one.energy;
         res->energy_root = one.energy_root;
+        res->nmo = one.nmo, res->s_kept = one.s_kept, res->s_dropped = one.s_dropped;
+        res->scf_rmsd = one.scf_rmsd, res->scf_etol = one.scf_etol;
         res->n_ex = one.n_ex, res->has_osc = one.has_osc, res->td_unconv = one.td_unconv;
         res->grad_max = one.grad_max;
         /* there is no gradient of a root that did not converge */
@@ -500,7 +503,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                                           .bx_int = m.bx_int, .lambda = m.lambda, .trust = trust, .scale = m.scale,
                                           .pred = m.pred, .de = de, .depred = depred};
             const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .converged = converged, .model = &model,
-                                        .iters = one.iters, .scf_unconv = one.scf_unconv, .energy = res->energy, .energy_root = res->energy_root,
+                                        .res = &one, .iters = one.iters, .scf_unconv = one.scf_unconv, .energy = res->energy, .energy_root = res->energy_root,
                                         .n_ex = one.n_ex, .has_osc = one.has_osc, .states = states, .fmax = fmax,
                                         .frms = sqrtf(frms), .dmax = dmax, .drms = sqrtf(drms), .xyz = last, .grad = got};
             trace(ctx, &info);

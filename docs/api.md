@@ -60,6 +60,9 @@ gdft_trc_free();
 - `ck`, `ck_path`: checkpoint filled and written after each SCF, gradient and optimization step; failures are counted in `res.ck_fail`.
 - `opt_restart`: resume the optimizer state held in `ck`.
 - `on_scf`, `scf_ctx`: callback after every SCF cycle.
+- `gdft_prop.guess`: optional buffer that receives the irrep of every orbital of the initial guess.
+- `gdft_res`: `nmo`, `s_kept` and `s_dropped` describe the removal of linear dependencies, `scf_rmsd` and `scf_etol` the SCF convergence; every `gdft_opt_step` points to the result of its geometry.
+- `gdft_scf_orth_d` takes a final `edge` argument (2 values: smallest overlap eigenvalue kept, largest dropped), or null.
 
 ## Excited states
 

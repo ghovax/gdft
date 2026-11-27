@@ -74,6 +74,7 @@ int gdft_scf_diis_d(const void * blas, int64_t cnt, int64_t vec_len, int64_t err
  * @param[in] ovlp Symmetric AO overlap matrix @f$ S @f$, shape `(n, n)` row-major.
  * @param[in] tol Eigenvalue cutoff for dropping linearly dependent canonical orbitals.
  * @param[out] out Canonical orthogonalizer @f$ X @f$, shape `(n, m)` row-major where `m` is the returned rank.
+ * @param[out] edge Optional: smallest eigenvalue kept and largest eigenvalue dropped, -1 when none is.
  * @return Number of retained orthogonal orbitals `m`, or `-1` if eigendecomposition fails.
  */
 int64_t gdft_scf_orth_f(const void * blas, int64_t n, const float * ovlp, float tol, float * out);
@@ -88,7 +89,7 @@ int64_t gdft_scf_orth_f(const void * blas, int64_t n, const float * ovlp, float 
  * @param[out] out Canonical orthogonalizer @f$ X @f$, shape `(n, m)` row-major where `m` is the returned rank.
  * @return Number of retained orthogonal orbitals `m`, or `-1` if eigendecomposition fails.
  */
-int64_t gdft_scf_orth_d(const void * blas, int64_t n, const double * ovlp, double tol, double * out);
+int64_t gdft_scf_orth_d(const void * blas, int64_t n, const double * ovlp, double tol, double * out, double * edge);
 /**
  * @brief Solve the generalized Roothaan-Hall eigenvalue problem @f$ F C = S C \varepsilon @f$ via orthogonalizer @f$ X @f$ in float32.
  *

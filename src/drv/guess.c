@@ -72,7 +72,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             double *k_new = calloc((size_t)na2, sizeof(double));
             double *jk_a = calloc((size_t)(2 * na2), sizeof(double));
             double *eps_a = calloc((size_t)na, sizeof(double));
-            int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, 1e-7, Xa);
+            int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, 1e-7, Xa, NULL);
             /* Fractional spherical atomic occupations */
             double occ[128] = {0};
             if (z == 1) { occ[0] = 1.0; }

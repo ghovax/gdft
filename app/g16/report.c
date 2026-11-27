@@ -50,12 +50,67 @@ void g16_print_banner(FILE *out, const char *exe, const char *ipath, const char 
     fprintf(out, "%s\n Gaussian 16:  %s %s\n                %s \n%s\n", rule, G16_BUILD, G16_BUILD_DATE, date, rule);
 }
 
-void g16_print_header(FILE *out, const gjf_job *in) {
+/* a coordinate as Gaussian echoes it: four decimals with the trailing zeros blanked */
+static void print_echo(FILE *out, double x) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%10.4f", fabs(x) < 5e-5 ? 0.0 : x);
+    for (size_t k = strlen(buf); k > 1 && buf[k - 1] == '0'; k--) buf[k - 1] = ' ';
+    fprintf(out, "%s", buf);
+}
+
+/* the molecule specification: Z-matrices as written, Cartesians in angstrom */
+static void print_spec(FILE *out, const gjf_job *in) {
+    if (!in->zmatrix) {
+        for (int a = 0; a < in->natm; a++) {
+            fprintf(out, " %-2s%16s", g16_symbol(in->z[a]), "");
+            for (int k = 0; k < 3; k++) print_echo(out, in->xyz[3 * a + k] / BOHR_ANG);
+            fprintf(out, "\n");
+        }
+    } else {
+        size_t len = in->mol_len;
+        while (len && strchr(" \t\r\n", in->mol[len - 1])) len--;
+        for (const char *s = in->mol; s < in->mol + len; s += strcspn(s, "\n") + 1) {
+            size_t width = strcspn(s, "\r\n");
+            if (s + width > in->mol + len) width = (size_t)(in->mol + len - s);
+            fprintf(out, " %.*s\n", (int)width, s);
+        }
+    }
+    fprintf(out, " \n");
+}
+
+void g16_link(g16_trace *t, int next) {
+    if (t->in->level != GJF_VERBOSE) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const double wall = (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec, cpu = (double)clock() / CLOCKS_PER_SEC;
+    if (t->link) {
+        char date[64] = "";
+        const time_t now = time(NULL);
+        struct tm tm;
+        if (localtime_r(&now, &tm)) strftime(date, sizeof(date), "%a %b %e %H:%M:%S %Y", &tm);
+        fprintf(t->out, " Leave Link %4d at %s, cpu:%18.1f elap:%18.1f\n", t->link, date, cpu - t->cpu, wall - t->wall);
+    }
+    const int first = !t->link;
+    t->link = next, t->wall = wall, t->cpu = cpu;
+    /* link 1 is the one the banner announced */
+    if (first || !next) return;
+    const char *slash = strrchr(t->exe, '/');
+    const int dir = slash ? (int)(slash - t->exe + 1) : 0;
+    fprintf(t->out, " (Enter %.*sl%d.exe)\n", dir, t->exe, next);
+}
+
+void g16_print_header(g16_trace *t) {
+    FILE *out = t->out;
+    const gjf_job *in = t->in;
     for (const char *s = in->link0; *s; s += strcspn(s, "\n") + 1) fprintf(out, " %.*s\n", (int)strcspn(s, "\n"), s);
     if (in->nproc) fprintf(out, " Will use up to %4d processors via shared memory.\n", in->nproc);
     print_boxed(out, in->route);
+    g16_link(t, 101);
     if (in->geom != GJF_GEOM_ALL) print_boxed(out, in->title);
+    const int echo = in->geom == GJF_GEOM_INPUT && in->mol;
+    if (echo) fprintf(out, " Symbolic Z-matrix:\n");
     fprintf(out, " Charge =%3d Multiplicity =%2d\n", in->charge, in->mult);
+    if (echo) print_spec(out, in);
 }
 
 static void print_table(FILE *out, const gjf_job *in, const char *title, const double *xyz) {
@@ -88,31 +143,31 @@ static void print_dists(FILE *out, const gjf_job *in, const double *xyz) {
     }
 }
 
-/* Hill order, as in "C2H6O" */
-static void print_stoich(FILE *out, const gjf_job *in) {
+void g16_formula(const gjf_job *in, int ones, char *buf, size_t cap) {
     int cnt[128] = {0}, carbon = 0;
-    for (int a = 0; a < in->natm; a++) cnt[in->z[a]]++, carbon |= in->z[a] == 6;
-    fprintf(out, " Stoichiometry    ");
-    if (carbon) {
-        const int lead[2] = {6, 1};
-        for (int k = 0; k < 2; k++) {
-            if (cnt[lead[k]]) fprintf(out, "%s", g16_symbol(lead[k]));
-            if (cnt[lead[k]] > 1) fprintf(out, "%d", cnt[lead[k]]);
-            cnt[lead[k]] = 0;
-        }
-    }
-    for (;;) {
-        int best = 0;
-        for (int z = 1; z < 128; z++)
+    for (int i = 0; i < in->natm; i++) cnt[in->z[i]]++, carbon |= in->z[i] == 6;
+    size_t at = 0;
+    buf[0] = '\0';
+    for (int lead = carbon ? 0 : 2; at < cap;) {
+        int best = lead == 0 ? 6 : lead == 1 ? 1 : 0;
+        for (int z = 1; z < 128 && lead >= 2; z++)
             if (cnt[z] && (!best || strcmp(g16_symbol(z), g16_symbol(best)) < 0)) best = z;
-        if (!best) break;
-        fprintf(out, "%s", g16_symbol(best));
-        if (cnt[best] > 1) fprintf(out, "%d", cnt[best]);
+        if (lead >= 2 && !best) break;
+        lead += lead < 2;
+        if (!cnt[best]) continue;
+        at += (size_t)snprintf(buf + at, cap - at, "%s", g16_symbol(best));
+        if ((cnt[best] > 1 || ones) && at < cap) at += (size_t)snprintf(buf + at, cap - at, "%d", cnt[best]);
         cnt[best] = 0;
     }
-    if (in->charge) fprintf(out, "(%d%c)", abs(in->charge), in->charge > 0 ? '+' : '-');
-    if (in->mult > 1) fprintf(out, "(%d)", in->mult);
-    fprintf(out, "\n");
+    if (in->charge && at < cap)
+        at += (size_t)snprintf(buf + at, cap - at, "(%d%c)", abs(in->charge), in->charge > 0 ? '+' : '-');
+    if (in->mult > 1 && at < cap) snprintf(buf + at, cap - at, "(%d)", in->mult);
+}
+
+static void print_stoich(FILE *out, const gjf_job *in) {
+    char formula[256];
+    g16_formula(in, 0, formula, sizeof(formula));
+    fprintf(out, " Stoichiometry    %s\n", formula);
 }
 
 void g16_print_geom(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_blas *bl, const double *xyz) {
@@ -156,7 +211,11 @@ int g16_nbas(const gjf_job *in, const gdft_job *job) {
 }
 
 /* basis function counts, with the symmetry adapted ones of every irrep */
-static void print_basis(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job) {
+static void print_basis(g16_trace *t, const gdft_job *job) {
+    FILE *out = t->out;
+    const gjf_job *in = t->in;
+    const g16_frame *f = t->frame;
+    t->nadapt = 0;
     enum { SHS = 64 * GJF_MAXATM };
     int *at = malloc(3 * SHS * sizeof(int));
     float std[3 * GJF_MAXATM];
@@ -199,6 +258,8 @@ static void print_basis(FILE *out, const gjf_job *in, const g16_frame *f, const 
             const int nirr = gdft_pg_irreps(&pg, name, chi);
             for (int cart = 1; cart >= 0; cart--) {
                 if (gdft_pg_adapt(&pg, in->natm, in->z, std, GDFT_PG_TOL, nsh, at, l, nctr, cart, cnt)) break;
+                if (!cart)
+                    for (t->nadapt = 0; t->nadapt < nirr; t->nadapt++) t->adapted[t->nadapt] = cnt[t->nadapt];
                 for (int r = 0; r < nirr; r++)
                     fprintf(out, " There are%6d symmetry adapted %sbasis functions of %-3s symmetry.\n", cnt[r],
                             cart ? "cartesian " : "", name[r]);
@@ -209,9 +270,13 @@ static void print_basis(FILE *out, const gjf_job *in, const g16_frame *f, const 
     free(at);
 }
 
-void g16_print_system(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job) {
-    g16_print_geom(out, in, f, job->bl, in->xyz);
-    print_basis(out, in, f, job);
+void g16_print_system(g16_trace *t, const gdft_job *job) {
+    FILE *out = t->out;
+    const gjf_job *in = t->in;
+    g16_link(t, 202);
+    g16_print_geom(out, in, t->frame, job->bl, in->xyz);
+    g16_link(t, 301);
+    print_basis(t, job);
     int nelec = -in->charge;
     for (int a = 0; a < in->natm; a++) nelec += in->z[a];
     fprintf(out, "%6d alpha electrons%9d beta electrons\n", nelec / 2, nelec / 2);
@@ -242,16 +307,71 @@ static const char *fortran_real(double x, char *buf, size_t cap) {
     return buf;
 }
 
-void g16_print_scf(g16_trace *t, double energy, int iters, int unconv) {
+/* Fortran D format with a leading zero, such as 0.39D-08 */
+static const char *fortran_frac(double x, char *buf, size_t cap) {
+    int exp = 0;
+    double frac = fabs(x);
+    if (frac > 0.0) exp = (int)floor(log10(frac)) + 1, frac /= pow(10.0, exp);
+    if (frac >= 0.995) frac /= 10.0, exp++;
+    snprintf(buf, cap, "%4.2fD%+03d", frac, exp);
+    return buf;
+}
+
+/* what is known before the iterations: the orthogonalization and the orbitals of the initial guess */
+static void print_overlap(const g16_trace *t, const gdft_job *job, const gdft_res *res) {
+    FILE *out = t->out;
+    const gdft_prop *p = t->prop;
+    const int nbas = g16_nbas(t->in, job), nirr = p && p->nirr && t->nadapt == p->nirr ? p->nirr : 0;
+    char kept[32], dropped[32];
+    fprintf(out, " NBasis=%6d RedAO= T EigKep=%10s  NBF=", nbas, fortran_real(res->s_kept, kept, sizeof(kept)));
+    for (int r = 0; r < nirr; r++) fprintf(out, "%6d", t->adapted[r]);
+    if (!nirr) fprintf(out, "%6d", nbas);
+    fprintf(out, "\n NBsUse=%6d 1.00D-07 EigRej=%10s NBFU=", (int)res->nmo,
+            fortran_real(res->s_dropped, dropped, sizeof(dropped)));
+    for (int r = 0; r < nirr; r++) {
+        int used = 0;
+        for (int i = 0; i < p->nmo; i++) used += p->irr[i] == r;
+        fprintf(out, "%6d", used);
+    }
+    if (!nirr) fprintf(out, "%6d", (int)res->nmo);
+    fprintf(out, "\n");
+    if (t->nstep <= 1 && nirr && p->guess && p->guess[0] >= 0) {
+        fprintf(out, " Initial guess orbital symmetries:\n");
+        g16_print_irreps(out, p, p->guess);
+        fprintf(out, " The electronic state of the initial guess is 1-%s.\n", p->irr_name[0]);
+    }
+}
+
+void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
+    FILE *out = t->out;
+    const int full = t->in->level != GJF_TERSE;
+    g16_link(t, 502);
+    if (full) {
+        char tol[32];
+        print_overlap(t, job, res);
+        fprintf(out, " Requested convergence on             energy=%s.\n", fortran_real(res->scf_etol, tol, sizeof(tol)) + 1);
+        fprintf(out, " No special actions if energy rises.\n");
+    }
     for (int i = 0; i < t->ncycle; i++) {
         char err[32];
-        fprintf(t->out, "\n Cycle %3d  Pass 1:\n E=%18.13f\n", i + 1, t->energy[i]);
-        if (i) fprintf(t->out, "     Delta-E=%22.12f\n", t->energy[i] - t->energy[i - 1]);
-        fprintf(t->out, " DIIS: error=%s at cycle %3d\n", fortran_real(t->err[i], err, sizeof(err)), i + 1);
+        fprintf(out, "\n Cycle %3d  Pass 1:\n E=%18.13f\n", i + 1, t->energy[i]);
+        if (i) fprintf(out, "     Delta-E=%22.12f\n", t->energy[i] - t->energy[i - 1]);
+        fprintf(out, " DIIS: error=%s at cycle %3d\n", fortran_real(t->err[i], err, sizeof(err)), i + 1);
     }
     t->ncycle = 0;
-    if (unconv) fprintf(t->out, " >>>>>>>>>> Convergence criterion not met.\n");
-    fprintf(t->out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n", g16_method(t->in->func), energy, iters);
+    if (res->scf_unconv) fprintf(out, " >>>>>>>>>> Convergence criterion not met.\n");
+    fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n", g16_method(t->in->func), res->energy,
+            res->iters);
+    const gdft_prop *p = t->prop;
+    if (!p || p->ke == 0.0f) return;
+    char conv[32];
+    fprintf(out, "            NFock=%3d  Conv=%s     -V/T=%7.4f\n", res->iters,
+            fortran_frac(res->scf_rmsd, conv, sizeof(conv)), 1.0 - res->energy / p->ke);
+    if (t->in->level != GJF_VERBOSE) return;
+    g16_print_dexp(out, " KE=", p->ke);
+    g16_print_dexp(out, " PE=", p->en);
+    g16_print_dexp(out, " EE=", res->energy - p->ke - p->en - t->nn);
+    fprintf(out, "\n");
 }
 
 /* one of the two "Ground to excited state" tables */
@@ -358,16 +478,23 @@ void g16_on_cycle(void *ctx, int cycle, double energy, double err) {
 void g16_on_step(void *ctx, const gdft_opt_step *s) {
     g16_trace *t = ctx;
     /* the first geometry of a run is already printed ahead of the basis */
-    if (t->nstep++) g16_print_geom(t->out, t->in, t->frame, t->bl, s->xyz);
-    g16_print_scf(t, s->energy, s->iters, s->scf_unconv);
+    if (t->nstep++) {
+        g16_link(t, 202);
+        g16_print_geom(t->out, t->in, t->frame, t->bl, s->xyz);
+        t->nn = g16_nn_energy(t->in, s->xyz);
+    }
+    g16_print_scf(t, t->job, s->res);
     if (s->scf_unconv) return;
     if (t->in->exc) {
         const gdft_res res = {.energy = s->energy, .states = (gdft_state *)s->states, .n_ex = s->n_ex,
                               .has_osc = s->has_osc, .prop = (gdft_prop *)t->prop};
+        g16_link(t, 914);
         g16_print_states(t->out, t->in, &res);
     }
-    if (t->nstep == 1 && t->prop) g16_print_pop(t->out, t->in, t->prop, g16_nn_energy(t->in, s->xyz));
+    if (t->nstep == 1 && t->prop) g16_link(t, 601), g16_print_pop(t->out, t->in, t->prop, g16_nn_energy(t->in, s->xyz));
+    g16_link(t, 716);
     g16_print_forces(t->out, t->in, t->frame, s->grad);
+    g16_link(t, 103);
     g16_print_berny(t->out, t->in->level != GJF_TERSE, s);
     fflush(t->out);
 }

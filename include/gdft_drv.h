@@ -232,7 +232,8 @@ typedef struct {
     int *irr;    /* irrep of every orbital (cap,), -1 without one */
     float *cond; /* Mulliken overlap populations condensed to atoms (natm, natm) */
     int cap, nmo, nocc;
-    int nirr; /* irreps of the abelian group; 0 without orbital symmetries */
+    int *guess; /* optional (cap,): irrep of every orbital of the initial guess, filled when nirr is set */
+    int nirr;   /* irreps of the abelian group; 0 without orbital symmetries */
     char irr_name[8][4];
     float sym_ke[8];       /* kinetic energy of the occupied orbitals of every irrep */
     float ke, en;          /* kinetic and electron-nuclear energy */
@@ -253,6 +254,10 @@ typedef struct {
     int td_unconv;      /* excited roots left above the residual limit */
     int iters;                 /* SCF iterations, summed over steps by gdft_opt_run */
     int scf_unconv;            /* SCF runs that stopped at the iteration limit, summed by gdft_opt_run */
+    int64_t nmo;               /* orbitals left after the removal of linear dependencies */
+    double s_kept, s_dropped;  /* smallest overlap eigenvalue kept, largest dropped or -1 */
+    double scf_rmsd;           /* RMS change of the density in the last diagonalization */
+    double scf_etol;           /* energy change the SCF converged to */
     int steps, converged;      /* gdft_opt_run */
     int ck_fail;               /* checkpoint writes that failed */
     double gradchk_err;        /* max |fitted - exact| when job->gradchk is set */
@@ -295,6 +300,7 @@ typedef struct {
     const double *xyz, *grad; /* (natm, 3): geometry evaluated and its gradient, null when the SCF did not converge */
     int converged;
     const gdft_opt_model *model; /* null when the SCF did not converge */
+    const gdft_res *res;         /* the result of this geometry */
 } gdft_opt_step;
 
 typedef void (*gdft_opt_trace)(void *ctx, const gdft_opt_step *step);

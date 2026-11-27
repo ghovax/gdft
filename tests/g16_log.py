@@ -54,7 +54,18 @@ def main():
             ), (name, state)
             return result["jobs"][0], log.read_text()
 
-        job, _ = parsed("sp", f"# hf/def2svp\n\n{MOL}")
+        job, log = parsed("sp", f"# hf/def2svp\n\n{MOL}")
+        entry = job["archive"]
+        assert (entry["job_type"], entry["method"], entry["basis"]) == (
+            "SP",
+            "RHF",
+            "def2SVP",
+        ), entry
+        assert entry["properties"]["PG"].startswith("C02V"), entry
+        assert abs(entry["properties"]["HF"] - HF_ENERGY) < 1e-6
+        assert abs(job["scf_history"][0]["virial_ratio"] - 2.0) < 0.05
+        assert abs(job["overlap_minimum"] - 0.0376) < 1e-3
+        assert "NATURE IS PLEASED WITH SIMPLICITY." in log
         assert abs(job["evaluations"][-1]["energy"] - HF_ENERGY) < 1e-6
         assert job["geometries"][0]["atomic_numbers"] == [8, 1, 1]
         assert abs(job["geometries"][0]["vectors"][1][1] - 0.7572) < 1e-6

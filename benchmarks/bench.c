@@ -65,7 +65,7 @@ static void bench_scf(const gdft_blas *bl, int64_t n, int iters) {
         }
     }
     double t0 = now_sec();
-    int64_t m = gdft_scf_orth_d(bl, n, S, 1e-8, X);
+    int64_t m = gdft_scf_orth_d(bl, n, S, 1e-8, X, NULL);
     double t1 = now_sec();
     for (int it = 0; it < iters; it++) gdft_scf_diag_d(bl, 1, n, m, F, X, C, E);
     double t2 = now_sec();

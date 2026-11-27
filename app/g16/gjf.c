@@ -25,9 +25,11 @@ static int read_header(gjf_rd *rd, gjf_job *job) {
 
 static int read_mol(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
+    job->mol = rd->p;
     if (!gjf_line(rd, line) || gjf_blank(line)) return gjf_fail(rd, "missing molecule specification");
-    const int ntok = gjf_split(line, " \t,", tok);
-    if (ntok == 1 ? gjf_zmat(rd, job, line) : gjf_cart(rd, job, line)) return -1;
+    job->zmatrix = gjf_split(line, " \t,", tok) == 1;
+    if (job->zmatrix ? gjf_zmat(rd, job, line) : gjf_cart(rd, job, line)) return -1;
+    job->mol_len = (size_t)(rd->p - job->mol);
     return gjf_check(job, rd->err, rd->cap);
 }
 
