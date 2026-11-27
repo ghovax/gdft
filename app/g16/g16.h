@@ -44,6 +44,8 @@ typedef struct {
     double energy[G16_MAXCYC], err[G16_MAXCYC];
 } g16_trace;
 
+/* the opening lines of a log; ipath and opath are null for the standard streams */
+void g16_print_banner(FILE *out, const char *exe, const char *ipath, const char *opath, const char *scratch);
 void g16_print_header(FILE *out, const gjf_job *in);
 /* geometry, basis and electron count */
 void g16_print_system(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job);

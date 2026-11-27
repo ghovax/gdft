@@ -1,5 +1,8 @@
 /* Gaussian 16 layout of the log sections; only computed quantities are printed. */
 #include "g16.h"
+#include "build_id.h"
+#include <unistd.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +32,23 @@ double g16_nn_energy(const gjf_job *in, const double *xyz) {
             e += in->z[a] * in->z[b] / sqrt(r2);
         }
     return e;
+}
+
+void g16_print_banner(FILE *out, const char *exe, const char *ipath, const char *opath, const char *scratch) {
+    char in[PATH_MAX] = "-", dir[PATH_MAX] = ".", full[PATH_MAX], date[32] = "";
+    if (ipath && !realpath(ipath, in)) snprintf(in, sizeof(in), "%s", ipath);
+    const char *slash = strrchr(scratch, '/');
+    if (slash) snprintf(dir, sizeof(dir), "%.*s", (int)(slash - scratch), scratch);
+    if (!realpath(dir, full)) snprintf(full, sizeof(full), "%s", dir);
+    const time_t now = time(NULL);
+    struct tm tm;
+    if (localtime_r(&now, &tm)) strftime(date, sizeof(date), "%e-%b-%Y", &tm);
+    fprintf(out, " Entering Gaussian System, Link 0=%s\n", exe);
+    if (ipath) fprintf(out, " Input=%s\n Output=%s\n", ipath, opath);
+    fprintf(out, " Initial command:\n %s \"%s\" -scrdir=\"%s/\"\n", exe, in, full);
+    fprintf(out, " Entering Link 1 = %s PID=%10ld.\n  \n", exe, (long)getpid());
+    static const char *rule = " ******************************************";
+    fprintf(out, "%s\n Gaussian 16:  %s %s\n                %s \n%s\n", rule, G16_BUILD, G16_BUILD_DATE, date, rule);
 }
 
 void g16_print_header(FILE *out, const gjf_job *in) {
