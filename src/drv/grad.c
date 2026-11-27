@@ -1,6 +1,37 @@
 /* Analytic nuclear gradient of a converged restricted wave function. */
 #include "priv.h"
 
+int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, const float *wdens, int nthreads,
+                 float *grad) {
+    const gdft_cint *ci = job->ci;
+    const int64_t n = m->nao, nn = n * n, shs[2] = {0, m->nbas}, fns[3] = {ci->ipovlp, ci->ipkin, ci->ipnuc};
+    /* the integrals are libcint doubles; kinetic and attraction are summed before the contraction in float32 */
+    double *wide = malloc((size_t)(9 * nn) * sizeof(double));
+    float *core = calloc((size_t)(6 * nn), sizeof(float)), *part = calloc((size_t)(3 * m->natm), sizeof(float));
+    int64_t *atom = malloc((size_t)n * sizeof(int64_t));
+    int status = !wide || !core || !part || !atom;
+    if (!status) {
+        float *ovlp = core + 3 * nn;
+        memset(wide, 0, (size_t)(9 * nn) * sizeof(double));
+        for (int t = 0; t < 3; t++)
+            gdft_int_mat(fns[t], 0, gdft_query_work(fns[t], 2, m->atm, m->natm, m->bas, m->nbas, m->env),
+                         wide + t * 3 * nn, m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas, m->env,
+                         nthreads);
+        for (int64_t e = 0; e < 3 * nn; e++) {
+            ovlp[e] = (float)wide[e];
+            core[e] = (float)(wide[3 * nn + e] + wide[6 * nn + e]);
+        }
+        for (int64_t mu = 0; mu < n; mu++) atom[mu] = m->sh_atm[m->ao_sh[mu]];
+        status = gdft_exg_1e(n, m->natm, nthreads, core, ovlp, dens, wdens, atom, part);
+        for (int e = 0; e < 3 * m->natm; e++) grad[e] += part[e];
+        gdft_nuc_grad(ci->iprinv, 0, gdft_query_work(ci->iprinv, 2, m->atm, m->natm, m->bas, m->nbas, m->env), part,
+                      m->ao_offs, dens, shs, n, m->env_len, m->atm, m->natm, m->bas, m->nbas, m->env, nthreads);
+        for (int e = 0; e < 3 * m->natm; e++) grad[e] += part[e];
+    }
+    free(wide), free(core), free(part), free(atom);
+    return status ? -1 : 0;
+}
+
 int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_res *res,
                   double *mark) {
     const double run0 = *mark;
@@ -44,39 +75,10 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         }
     }
 
-    /* 1e Pulay + Kinetic + Nuclear attraction */
-    double *ipS = calloc((size_t)(3 * nn), sizeof(double));
-    double *ipT = calloc((size_t)(3 * nn), sizeof(double));
-    double *ipV = calloc((size_t)(3 * nn), sizeof(double));
-    int64_t wip1 = gdft_query_work(ci->ipovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
-    int64_t wip2 = gdft_query_work(ci->ipkin,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
-    int64_t wip3 = gdft_query_work(ci->ipnuc,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
-    gdft_int_mat(ci->ipovlp, 0, wip1, ipS, m.ao_offs, bra_sh, bra_sh, 0, 3, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
-    gdft_int_mat(ci->ipkin,  0, wip2, ipT, m.ao_offs, bra_sh, bra_sh, 0, 3, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
-    gdft_int_mat(ci->ipnuc,  0, wip3, ipV, m.ao_offs, bra_sh, bra_sh, 0, 3, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
-    for (int64_t mu = 0; mu < n; mu++) {
-        int64_t a = m.sh_atm[m.ao_sh[mu]];
-        for (int ax = 0; ax < 3; ax++) {
-            /* the integral matrices are libcint doubles; the contraction holds in float32 (2e-6 Eh/bohr) */
-            float s_pulay = 0.0f, s_core = 0.0f;
-            for (int64_t nu = 0; nu < n; nu++) {
-                int64_t idx = (ax * n + mu) * n + nu;
-                s_pulay += (float)ipS[idx] * W[mu * n + nu];
-                s_core  += (float)(ipT[idx] + ipV[idx]) * (float)D_d[mu * n + nu];
-            }
-            grad[3 * a + ax] += (double)(2.0f * s_pulay - 2.0f * s_core);
-        }
-    }
-    free(ipS); free(ipT); free(ipV);
-
-    float *ngrad = calloc((size_t)(3 * m.natm), sizeof(float));
-    int64_t wip_rinv = gdft_query_work(ci->iprinv, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
-   
-    gdft_nuc_grad(ci->iprinv, 0, wip_rinv, ngrad, m.ao_offs, D_f, bra_sh, n, m.env_len, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
-    for (int a = 0; a < m.natm; a++)
-        for (int ax = 0; ax < 3; ax++)
-            grad[3 * a + ax] += (double)ngrad[3 * a + ax];
-    free(ngrad);
+    float *one = calloc((size_t)(3 * m.natm), sizeof(float));
+    status = !W || !grad || !one || gdft_grad_1e(job, &m, D_f, W, nthreads, one);
+    for (int e = 0; !status && e < 3 * m.natm; e++) grad[e] += (double)one[e];
+    free(one);
 
     lap_stage(res->stage_ms, GDFT_ST_GRAD1, mark);
     if (dfb) {
@@ -84,7 +86,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         for (int64_t r = 0; r < n; r++)
             for (int64_t k = 0; k < m.nocc; k++) occ_l[r * m.nocc + k] = (float)(sqrt(2.0) * C_d[r * nmo + k]);
         double *two = calloc((size_t)(3 * m.natm), sizeof(double));
-        status = gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_l, m.nocc, two);
+        status |= gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_l, m.nocc, two);
         if (job->chk) {
             double *ref = calloc((size_t)(3 * m.natm), sizeof(double)), worst = 0.0;
             void *state = job->chk->open(&w->tbls, ci, schwarz, fs.is_dft, nthreads);
