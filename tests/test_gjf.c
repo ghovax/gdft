@@ -77,7 +77,7 @@ static void link_steps_separate(void) {
 
 static void editor_styles_parse(void) {
     ASSERT_EQ(parse_text("\xEF\xBB\xBF%CPU=0-3\n%NoSave\n#P Opt=(CalcFC,MaxCycle=200) B3LYP/def2SVP SCF=(XQC,Tight)\n"
-                         "# Int=UltraFine Pop=Full\n\nt\n\n0 1\n h(Iso=2,Fragment=1) 0 0 0\n H(Iso=2) 0 0 .74\n"),
+                         "# Int=UltraFine Pop=Full\n\nt\n\n0 1\n h(Fragment=1) 0 0 0\n H(Fragment=1) 0 0 .74\n"),
               1);
     ASSERT_EQ(job.nproc, 4);
     ASSERT_EQ(job.work, GJF_OPT);
@@ -85,6 +85,7 @@ static void editor_styles_parse(void) {
     ASSERT_EQ(job.natm, 2);
     ASSERT_EQ(job.opt_maxit, 200);
     ASSERT_EQ(job.level, GJF_VERBOSE);
+    ASSERT_EQ(parse_text("# hf sto-3g\n\nt\n\n0 1\nH(Iso=2) 0 0 0\nH 0 0 .74\n"), -1);
 }
 
 static void restart_keywords_parse(void) {

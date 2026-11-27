@@ -19,6 +19,7 @@
 #include "gdft/gdft_x2c.h"
 #include "gdft/gdft_nddo.h"
 #include "gdft/gdft_pcm.h"
+#include "gdft/gdft_pg.h"
 #include "gdft/gdft_runtime.h"
 #include "gdft/gdft_scf.h"
 #include "gdft/gdft_xc.h"

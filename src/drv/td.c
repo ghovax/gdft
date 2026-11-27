@@ -317,7 +317,7 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
             res->td_unconv = roots[0].unconv + roots[1].unconv;
             res->has_osc = job->ci->r != 0;
             state_moms(&op, &roots[0], slot);
-            for (int mult = 0; mult < 2; mult++) state_lbls(&op, &roots[mult], slot + mult * total);
+            for (int mult = 0; mult < 2 && !job->nosymm; mult++) state_lbls(&op, &roots[mult], slot + mult * total);
         }
         free(slot);
     }

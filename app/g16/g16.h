@@ -1,6 +1,7 @@
 /* Shared declarations of the g16 front end. */
 #pragma once
 #include "gdft.h"
+#include "gdft/gdft_pg.h"
 #include "gjf.h"
 #include <stdio.h>
 
@@ -18,11 +19,24 @@ void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthre
 const char *g16_method(gjf_func id);
 
 /* report.c */
+/* the point group and the map from input to standard coordinates: std = rot (input - ctr) */
+typedef struct {
+    gdft_pg pg;
+    double rot[9], ctr[3];
+} g16_frame;
+
+/* finds the group of in and moves in->xyz to the standard orientation, unless the route or checkpoint forbids it */
+int g16_frame_set(g16_frame *f, gjf_job *in, const gdft_blas *bl);
+/* vectors (natm, 3) back to the input orientation; positions take shift */
+void g16_frame_back(const g16_frame *f, int natm, const double *std, int shift, double *out);
+
 enum { G16_MAXCYC = 512 };
 
 typedef struct {
     FILE *out;
     const gjf_job *in;
+    const g16_frame *frame;
+    const gdft_blas *bl;
     int nstep;  /* optimization steps printed */
     int ncycle; /* SCF cycles held back until the section that precedes them is printed */
     double energy[G16_MAXCYC], err[G16_MAXCYC];
@@ -30,9 +44,10 @@ typedef struct {
 
 void g16_print_header(FILE *out, const gjf_job *in);
 /* geometry, basis and electron count */
-void g16_print_system(FILE *out, const gjf_job *in);
-void g16_print_geom(FILE *out, const gjf_job *in, const double *xyz);
-void g16_print_forces(FILE *out, const gjf_job *in, const double *grad);
+void g16_print_system(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_job *job);
+/* both orientations, symmetry and rotational constants of coordinates xyz in the computing frame */
+void g16_print_geom(FILE *out, const gjf_job *in, const g16_frame *f, const gdft_blas *bl, const double *xyz);
+void g16_print_forces(FILE *out, const gjf_job *in, const g16_frame *f, const double *grad);
 /* held cycles, then "SCF Done" */
 void g16_print_scf(g16_trace *t, double energy, int iters, int unconv);
 void g16_print_states(FILE *out, const gjf_job *in, const gdft_res *res);

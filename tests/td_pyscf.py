@@ -163,7 +163,11 @@ def compare_chiral(binary, folder, cache, method):
     """Largest differences of magnetic dipoles, velocity quadrupoles and both rotatory strengths."""
     count, atoms = 4, MOLECULES["peroxide"]
     run_front_end(
-        binary, folder, "peroxide", f"{method}/def2svp td=(nstates={count})", atoms
+        binary,
+        folder,
+        "peroxide",
+        f"{method}/def2svp td=(nstates={count}) nosymm",
+        atoms,
     )
     log = (folder / "peroxide.log").read_text()
     mag = log_table(log, "transition magnetic dipole moments (Au):\n", count)

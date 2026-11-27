@@ -14,9 +14,11 @@ static const char *const SYMBOLS[] = {
 };
 enum { NSYMBOL = sizeof(SYMBOLS) / sizeof(SYMBOLS[0]) };
 
+const char *g16_symbol(int z) { return z > 0 && z < NSYMBOL ? SYMBOLS[z] : SYMBOLS[0]; }
+
 /* Removes "(Iso=13,Fragment=1,...)" from an atom label: bookkeeping that no available job type reads. */
 static int atom_params(gjf_rd *rd, gjf_job *job, char *head) {
-    static const char *const INERT[] = {"iso", "fragment", "pdbname", "pdbatom", "resname", "resnum", NULL};
+    static const char *const INERT[] = {"fragment", "pdbname", "pdbatom", "resname", "resnum", NULL};
     char *open = strchr(head, '('), *close = open ? strrchr(open, ')') : NULL;
     if (!open) return 0;
     if (!close) return gjf_fail(rd, "malformed atom parameters: %s", head);

@@ -126,5 +126,6 @@ void g16_job_init(gdft_job *job, const gjf_job *in, const g16_func *f, int nthre
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin,
         .root = in->work == GJF_FORCE || in->work == GJF_OPT ? in->root : 0, .root_tda = in->exc == 2,
+        .nosymm = in->nosymm,
     };
 }

@@ -77,7 +77,10 @@ def main():
         assert len(steps[-1]["checks"]) == 4 and all(
             c["passed"] for c in steps[-1]["checks"]
         )
-        assert len(job["geometries"]) == len(steps) + 1
+        # every geometry is printed in the input and the standard orientation
+        frames = [g["frame"] for g in job["geometries"]]
+        assert len(frames) == 2 * (len(steps) + 1), frames
+        assert sum("standard" in f.lower() for f in frames) == len(steps) + 1, frames
 
         job, _ = parsed("stopped", f"# opt=maxcycle=1 hf/sto-3g\n\n{BENT}", ok=False)
         assert job["optimization_history"][-1]["stopped"]
