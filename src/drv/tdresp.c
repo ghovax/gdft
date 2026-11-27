@@ -169,7 +169,7 @@ static void ao_to_mo(const td_op *op, const double *mat, int trans, float *out) 
 }
 
 /* J of the symmetric parts into op->coul and K of the products (left = C_occ, right) into op->ex */
-static int two_electron(td_op *op, int64_t cnt, int with_j, int with_k) {
+static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
     const gdft_wfn *w = op->w;
     const gdft_blas *bl = op->job->bl;
     const int64_t n = op->n, o = op->o, nn = n * n;
@@ -217,7 +217,7 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
                     for (int64_t j = 0; j < n; j++)
                         op->sym[c * nn + i * n + j] = 0.5 * ((double)op->tmp[i * n + j] + (double)op->tmp[j * n + i]);
             }
-        if ((with_j || with_k) && two_electron(op, len, with_j, with_k)) return -1;
+        if ((with_j || with_k) && two_elec(op, len, with_j, with_k)) return -1;
         if (with_xc) {
             const float *occ[1] = {op->occ}, *left[1] = {op->left};
             float *out[1] = {op->xcout};
