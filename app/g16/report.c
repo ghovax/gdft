@@ -479,13 +479,22 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     if (res->scf_unconv) fprintf(out, " >>>>>>>>>> Convergence criterion not met.\n");
     if (res->e_corr != 0.0)
         fprintf(out, " E(%s) = %15.10f  E_corr = %13.10f\n", g16_method(t->in->func, t->in->unres), res->energy, res->e_corr);
+    const int is_post = (t->in->func == GJF_CCSDT || t->in->func == GJF_CCSD || t->in->func == GJF_MP3 ||
+                         t->in->func == GJF_MP4 || t->in->func == GJF_MP4SDQ || t->in->func == GJF_CISD ||
+                         t->in->func == GJF_QCISD || t->in->func == GJF_QCISDT);
     if (t->in->func == GJF_MP2)
         fprintf(out, " E2 = %15.10f EUMP2 = %18.10f\n", res->e_corr, res->energy);
+    else if (t->in->func == GJF_MP3)
+        fprintf(out, " E3 = %15.10f EUMP3 = %18.10f\n", res->e_corr, res->energy);
+    else if (t->in->func == GJF_MP4 || t->in->func == GJF_MP4SDQ)
+        fprintf(out, " E4(SDQ)= %15.10f UMP4(SDQ)= %18.10f\n", res->e_corr, res->energy);
     else if (t->in->func == GJF_CCSDT)
         fprintf(out, " CCSD(T)= %18.10f\n", res->energy);
+    else if (t->in->func == GJF_CCSD || t->in->func == GJF_CISD || t->in->func == GJF_QCISD || t->in->func == GJF_QCISDT)
+        fprintf(out, " Wavefunction amplitudes converged. E(Corr)= %18.10f\n", res->energy);
     fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n",
-            t->in->func == GJF_CCSDT ? (t->in->unres ? "UHF" : "RHF") : g16_method(t->in->func, t->in->unres),
-            t->in->func == GJF_CCSDT ? (res->energy - res->e_corr) : res->energy, res->iters);
+            is_post ? (t->in->rohf ? "ROHF" : t->in->unres ? "UHF" : "RHF") : g16_method(t->in->func, t->in->rohf ? 2 : t->in->unres),
+            is_post ? (res->energy - res->e_corr) : res->energy, res->iters);
     const gdft_prop *p = t->prop;
     const int props = p && p->ke != 0.0f;
     if (props) {
