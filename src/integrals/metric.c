@@ -156,26 +156,25 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
             if (failed) continue;
             const int64_t wid = pairs - h0 < TRSM_NB ? pairs - h0 : TRSM_NB;
             /* Skip AO pairs screened to zero by gdft_3c_pack: L^-1 * 0 = 0 identically. */
-            uint8_t nz[TRSM_NB];
-            memset(nz, 0, (size_t)wid);
+            const double *restrict scl = mf->scl;
+            unsigned char col_nz[TRSM_NB];
+            memset(col_nz, 0, (size_t)wid);
             for (int64_t p = 0; p < n; p++) {
                 const float *restrict rp = raw + p * pairs + h0;
+                const double sp = scl[p];
+                double *restrict bp = blk + p * wid;
 #pragma omp simd
-                for (int64_t e = 0; e < wid; e++) nz[e] |= (uint8_t)(rp[e] != 0.0f);
-            }
-            int64_t act[TRSM_NB], na = 0;
-            for (int64_t e = 0; e < wid; e++)
-                if (nz[e]) act[na++] = e;
-            if (na == 0) continue;
-            const double *restrict scl = mf->scl;
-            if (na == wid) {
-                for (int64_t p = 0; p < n; p++) {
-                    const float *restrict rp = raw + p * pairs + h0;
-                    const double sp = scl[p];
-                    double *restrict bp = blk + p * wid;
-#pragma omp simd
-                    for (int64_t e = 0; e < wid; e++) bp[e] = sp * (double)rp[e];
+                for (int64_t e = 0; e < wid; e++) {
+                    const float v = rp[e];
+                    col_nz[e] |= (unsigned char)(v != 0.0f);
+                    bp[e] = sp * (double)v;
                 }
+            }
+            int nz_idx[TRSM_NB], n_nz = 0;
+            for (int64_t e = 0; e < wid; e++)
+                if (col_nz[e]) nz_idx[n_nz++] = (int)e;
+            if (!n_nz) continue;
+            if (n_nz == wid) {
                 blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
                 for (int64_t p = 0; p < n; p++) {
                     float *restrict rp = raw + p * pairs + h0;
@@ -185,16 +184,15 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 }
             } else {
                 for (int64_t p = 0; p < n; p++) {
-                    const float *restrict rp = raw + p * pairs + h0;
-                    const double sp = scl[p];
-                    double *restrict bp = blk + p * na;
-                    for (int64_t k = 0; k < na; k++) bp[k] = sp * (double)rp[act[k]];
+                    const double *src = blk + p * wid;
+                    double *dst = blk + p * n_nz;
+                    for (int k = 0; k < n_nz; k++) dst[k] = src[nz_idx[k]];
                 }
-                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, na, 1.0, mf->low, n, blk, na);
+                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, n_nz, 1.0, mf->low, n, blk, n_nz);
                 for (int64_t p = 0; p < n; p++) {
-                    float *restrict rp = raw + p * pairs + h0;
-                    const double *restrict bp = blk + p * na;
-                    for (int64_t k = 0; k < na; k++) rp[act[k]] = (float)bp[k];
+                    float *rp = raw + p * pairs + h0;
+                    const double *bp = blk + p * n_nz;
+                    for (int k = 0; k < n_nz; k++) rp[nz_idx[k]] = (float)bp[k];
                 }
             }
         }

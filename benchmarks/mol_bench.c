@@ -424,17 +424,6 @@ static int parse_xyz(const bench_case_t *c, int *natm, int **z, double **xyz) {
     return 0;
 }
 
-static void print_scf_trace(void *ctx, int it, double e, double err) {
-    printf("  [scf] case=%s it=%d E=%.8f err=%.2e\n", (const char *)ctx, it, e, err);
-    fflush(stdout);
-}
-
-static void print_trace(void *ctx, const gdft_opt_step *s) {
-    printf("  [opt] case=%s step=%d E=%.8f fmax=%.2e dmax=%.2e scf=%d\n",
-           (const char *)ctx, s->step, s->energy, s->fmax, s->dmax, s->iters);
-    fflush(stdout);
-}
-
 
 typedef struct {
     gdft_elem elems[128];
@@ -506,12 +495,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         .post_hf = c->post_hf, .cas_elec = c->cas_elec, .cas_orb = c->cas_orb,
         .nddo = c->nddo, .prop_flags = c->prop_flags, .comp = c->comp, .scrf_mode = c->scrf_mode,
         .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
-        .on_scf = print_scf_trace,
-        .scf_ctx = (void *)c->name,
     };
-    printf("[start] case=%s mol=%s basis=%s natm=%d charge=%d mult=%d threads=%d\n",
-           c->name, c->mol_name, c->basis, natm, c->charge, c->mult, nthreads);
-    fflush(stdout);
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
     double *hess = c->work == WK_FREQ ? calloc((size_t)(9 * natm * natm), sizeof(double)) : NULL;
     double *dipd = c->work == WK_FREQ ? calloc((size_t)(9 * natm), sizeof(double)) : NULL;
@@ -527,7 +511,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     const double chg_q[2] = {0.5, -0.5};
     if (strcmp(c->name, "water_charge_hf") == 0) { job.nchg = 2; job.chg_xyz = chg_xyz; job.chg_q = chg_q; }
     const int status = c->work == WK_OPT
-                           ? gdft_opt_run(&job, fin, print_trace, (void *)c->name, &res)
+                           ? gdft_opt_run(&job, fin, NULL, NULL, &res)
                            : (c->work == WK_BOMD || c->work == WK_ADMP)
                                  ? gdft_md_run(&job, c->work == WK_ADMP, 0, 4, 0.2, 200.0, NULL, NULL, NULL, fin, &res)
                                  : c->work == WK_PBC
@@ -555,12 +539,11 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     return status;
 }
 
-static void print_opt(const case_res_t *r) {
-    printf(" steps=%d conv=%d", r->steps, r->converged);
+static int trc_stdout_sink(void *ctx, const void *data, size_t len) {
+    return fwrite(data, 1, len, (FILE *)ctx) == len ? 0 : -1;
 }
 
 int main(int argc, char **argv) {
-    int run_all = 0;
     unsigned swept = 0;
     const char *only_case = NULL, *trace_path = NULL;
     int nthreads = 4;
@@ -569,9 +552,7 @@ int main(int argc, char **argv) {
     if (nthreads > 8) nthreads = 8;
 #endif
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--all") == 0) run_all = 1;
-        else if (strcmp(argv[i], "--quick") == 0) run_all = 0;
-        else if (strcmp(argv[i], "--feat") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &feats)) return 2; }
+        if (strcmp(argv[i], "--feat") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &feats)) return 2; }
         else if (strcmp(argv[i], "--matrix") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &swept)) return 2; }
         else if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) only_case = argv[++i];
         else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
@@ -584,61 +565,46 @@ int main(int argc, char **argv) {
     for (int i = 0; i < NCASES; i++) {
         if (only_case) {
             if (strstr(CASES[i].name, only_case)) sel[nsel++] = i;
-        } else if (run_all || CASES[i].quick) {
+        } else {
             sel[nsel++] = i;
         }
     }
 
-    /* every subset of the swept features on top of the fixed ones */
+    if (gdft_trc_start(nthreads + 8, 1 << 21)) return 2;
     const unsigned fixed = feats;
     unsigned sub = 0;
     do {
         feats = fixed | sub;
-        if (fixed | swept) {
-            printf("[features]");
-            for (int f = 0; f < NFEAT; f++)
-                if (feats & FEATS[f].bit) printf(" %s", FEATS[f].name);
-            printf(feats ? "\n" : " none\n");
-            fflush(stdout);
-        }
         for (int k = 0; k < nsel; k++) {
             const bench_case_t *c = &CASES[sel[k]];
-            char tfile[4096] = "";
-            if (trace_path) {
-                snprintf(tfile, sizeof(tfile), "%s.%s.json", trace_path, c->name);
-                if (gdft_trc_stream(tfile)) {
-                    fprintf(stderr, "cannot stream trace %s\n", tfile);
-                    return 2;
-                }
-            }
+            const double t0 = gdft_trc_now();
             case_res_t r;
             const int rc = run_job(c, nthreads, &r);
-            if (trace_path) {
-                gdft_trc_stop();
-                printf("  [trace_file] case=%s path=%s dropped=%lld\n",
-                       c->name, tfile, (long long)gdft_trc_dropped());
-                gdft_trc_free();
+            const double t1 = gdft_trc_now();
+            gdft_trc_span("bench", c->name, t0, t1);
+            gdft_trc_count("bench_rc", (double)rc);
+            if (rc == 0) {
+                gdft_trc_count("bench_e", r.energy);
+                gdft_trc_count("bench_ref_e", c->ref_energy);
+                gdft_trc_count("bench_de", fabs(r.energy - c->ref_energy));
+                gdft_trc_count("bench_it", (double)r.iters);
+                if (c->work == WK_FORCE) gdft_trc_count("bench_gmax", r.grad_max);
+                if (c->work == WK_OPT) {
+                    gdft_trc_count("bench_steps", (double)r.steps);
+                    gdft_trc_count("bench_conv", (double)r.converged);
+                }
+                if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) gdft_trc_count("bench_ex1", r.ex_ev[0]);
             }
-            if (rc != 0) {
-                printf("[done] case=%s rc=%d status=FAILED\n", c->name, rc);
-                fflush(stdout);
-                continue;
-            }
-            printf("  [stages] case=%s total_ms=%.2f", c->name, r.elapsed_ms);
-            for (int s = 0; s < GDFT_ST_COUNT; s++) {
-                if (r.stage_ms[s] > 0.0) printf(" %s=%.2f", STAGE_NAMES[s], r.stage_ms[s]);
-            }
-            printf("\n");
-            printf("[done] case=%s rc=0 gdft_E=%.8f ref_E=%.8f dE=%.2e ms=%.2f it=%d",
-                   c->name, r.energy, c->ref_energy, fabs(r.energy - c->ref_energy), r.elapsed_ms, r.iters);
-            if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
-            if (c->work == WK_OPT) print_opt(&r);
-            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
-            printf("\n");
-            fflush(stdout);
         }
         sub = (sub - swept) & swept;
     } while (sub);
+    gdft_trc_stop();
+    if (trace_path) {
+        if (gdft_trc_file(trace_path)) return 2;
+    } else {
+        if (gdft_trc_json(trc_stdout_sink, stdout)) return 2;
+    }
+    gdft_trc_free();
 
     return 0;
 }
