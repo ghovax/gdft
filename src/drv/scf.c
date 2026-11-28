@@ -194,8 +194,20 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const int carried = warm && warm->dens && warm->size == ns * nn;
     const int guessed = !carried && job->guess && job->guess->dens;
     const int cold = !carried && !guessed;
-    if (carried)
+    if (carried) {
         memcpy(D_d, warm->dens, (size_t)(ns * nn) * sizeof(double));
+        const double inv_occ = 1.0 / occ;
+        double *P1 = jk_d, *P2 = jk_d + nn, *P3 = F_d;
+        for (int s = 0; s < ns; s++) {
+            double *Ds = D_d + s * nn;
+            bl.dgemm(101, 111, 111, n, n, n, inv_occ, Ds, n, S_d, n, 0.0, P1, n);
+            bl.dgemm(101, 111, 111, n, n, n, inv_occ, P1, n, Ds, n, 0.0, P2, n);
+            bl.dgemm(101, 111, 111, n, n, n, 1.0, P1, n, P2, n, 0.0, P3, n);
+            for (int64_t i = 0; i < nn; i++) Ds[i] = occ * (3.0 * P2[i] - 2.0 * P3[i]);
+        }
+        memset(jk_d, 0, (size_t)(2 * nn) * sizeof(double));
+        memset(F_d, 0, (size_t)nn * sizeof(double));
+    }
     else if (guessed && job->guess->nao != n)
         status = -1;
     else if (guessed)
