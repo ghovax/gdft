@@ -102,7 +102,7 @@ const char *gjf_basis_key(const char *name) {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, stab, irc, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
+    int method, basis, sp, force, opt, stab, irc, scan, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
     int full;
 } route_t;
 
@@ -126,6 +126,12 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->opt_restart = 1;
         } else if (!strcasecmp(opt[i], "ts")) {
             job->opt_ts = 1;
+        } else if (!strcasecmp(opt[i], "qst2")) {
+            job->opt_ts = 2;
+        } else if (!strcasecmp(opt[i], "qst3")) {
+            job->opt_ts = 3;
+        } else if (!strcasecmp(opt[i], "modredundant")) {
+            job->scan_mode = 2;
         } else if (!strcasecmp(opt[i], "calcfc")) {
             if (job->opt_calcfc < 1) job->opt_calcfc = 1;
         } else if (!strcasecmp(opt[i], "calcall")) {
@@ -251,6 +257,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     const int ro = !strncasecmp(tok, "ro", 2);
     const int flag = ro ? -2 : (*tok == 'u' || *tok == 'U' ? 1 : *tok == 'r' || *tok == 'R' ? -1 : 0);
     const char *name = ro ? tok + 2 : flag ? tok + 1 : tok;
+    if (r->method < 0 || strcasecmp(tok, "scan"))
     for (size_t i = 0; i < sizeof(METHODS) / sizeof(METHODS[0]); i++)
         if (!strcasecmp(tok, METHODS[i].name) || !strcasecmp(name, METHODS[i].name)) {
             if (r->method >= 0) return gjf_fail(rd, "more than one method in the route");
@@ -293,6 +300,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
+    if (!nopt && !strcasecmp(key, "scan")) return r->scan = 1, job->scan_mode = 1, 0;
     if (!strcasecmp(key, "irc")) {
         r->irc = 1;
         for (int i = 0; i < nopt; i++) {
@@ -408,7 +416,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
 
     const int exc = r.td || r.tda || r.cis;
     /* Force and Opt combine with an excited-state method, which then names the state they act on */
-    if (r.sp + r.force + r.opt + r.stab + r.irc > 1 || r.td + r.tda + r.cis > 1)
+    if (r.sp + r.force + r.opt + r.stab + r.irc + r.scan > 1 || r.td + r.tda + r.cis > 1)
         return gjf_fail(rd, "one job type and one excited-state method per step");
     if (r.freq && r.force) return gjf_fail(rd, "Force and Freq cannot be combined");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
@@ -426,7 +434,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (job->pseudo && strcmp(job->basis, "gen")) return gjf_fail(rd, "Pseudo=Read needs a general basis: use GenECP");
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
     job->exc = (r.tda || r.cis) ? 2 : r.td ? 1 : 0;
-    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : r.irc ? GJF_IRC : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
+    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : r.irc ? GJF_IRC : r.scan ? GJF_SCAN_JOB : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
     job->nstates = r.nstates ? r.nstates : 3;
     job->spin = r.spin;
     job->full = r.full;

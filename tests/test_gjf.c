@@ -289,6 +289,26 @@ static void test_posthf_parse(void) {
     ASSERT_EQ(job.func, GJF_B2PLYP);
 }
 
+
+/* Verify Opt=QST2, Opt=QST3, Scan, and Opt=ModRedundant parsing. */
+static void test_qst_scan_parse(void) {
+    ASSERT_EQ(parse_text(
+        "# HF/STO-3G Opt=QST2\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n"), 1);
+    ASSERT_EQ(job.opt_ts, 2);
+    ASSERT_EQ(parse_text(
+        "# HF/STO-3G Opt=QST3\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n\nts\n\n0 1\nH 0 0 0\nH 0 0 1.0\n"), 1);
+    ASSERT_EQ(job.opt_ts, 3);
+    ASSERT_EQ(parse_text("# HF/STO-3G Scan\n\ns\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\nB 1 2 S 3 0.1\n"), 1);
+    ASSERT_EQ(job.work, GJF_SCAN_JOB);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(job.mods[0].kind, 'B');
+    ASSERT_EQ(job.mods[0].nsteps, 3);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nB 1 2 S 2 0.05\n"), 1);
+    ASSERT_EQ(job.work, GJF_OPT);
+    ASSERT_EQ(job.scan_mode, 2);
+    ASSERT_EQ(job.nmods, 1);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -335,6 +355,7 @@ int main(void) {
     test_disp_parse();
     test_rsh_parse();
     test_posthf_parse();
+    test_qst_scan_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
