@@ -212,7 +212,7 @@ typedef struct {
     void *td_ctx;
 } gdft_job;
 
-typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA, GDFT_FREQ } gdft_work;
+typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA, GDFT_FREQ, GDFT_STAB, GDFT_STAB_OPT } gdft_work;
 
 enum {
     GDFT_ST_GRID,
@@ -307,6 +307,8 @@ typedef struct {
     double energy;
     double s2, s2a; /* <S**2> of an unrestricted determinant, and with the first contaminant annihilated */
     double grad_max;
+    double stab_eig;      /* lowest orbital stability Hessian eigenvalue when GDFT_STAB* ran */
+    int stab_unstable;  /* 1 if an instability was found, 2 if RHF->UHF */
     double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
     gdft_prop *prop;    /* optional ground-state properties */
