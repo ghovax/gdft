@@ -101,6 +101,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 }
 
     int diis_cnt = 0;
+    float prev_r = 1e9f;
     double ec = 0.0;
     const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3 : CC_MAXIT;
     const int linear = (kind >= 2); /* QCISD, CISD, MP3, MP4 omit quadratic/cubic T1^2 terms */
@@ -333,7 +334,15 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         memcpy(d_x[slot] + o * v, t2, (size_t)(o2 * v2) * sizeof(float));
         memcpy(d_e[slot], r1, (size_t)(o * v) * sizeof(float));
         memcpy(d_e[slot] + o * v, r2, (size_t)(o2 * v2) * sizeof(float));
-        if (diis_cnt >= 2) {
+        if (it >= 2 && max_r > 2.5f * prev_r) {
+            diis_cnt = 1;
+            memcpy(d_x[0], t1, (size_t)(o * v) * sizeof(float));
+            memcpy(d_x[0] + o * v, t2, (size_t)(o2 * v2) * sizeof(float));
+            memcpy(d_e[0], r1, (size_t)(o * v) * sizeof(float));
+            memcpy(d_e[0] + o * v, r2, (size_t)(o2 * v2) * sizeof(float));
+            for (int64_t k = 0; k < o * v; k++) t1[k] -= 0.5f * r1[k];
+            for (int64_t k = 0; k < o2 * v2; k++) t2[k] -= 0.5f * r2[k];
+        } else if (diis_cnt >= 2) {
             const gdft_mark dmark = gdft_arena_mark();
             float *tmp_x = gdft_take((size_t)namp * sizeof(float));
             cc_diis(diis_cnt, namp, d_x, d_e, tmp_x);
@@ -341,6 +350,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
             memcpy(t2, tmp_x + o * v, (size_t)(o2 * v2) * sizeof(float));
             gdft_arena_free(dmark);
         }
+        prev_r = max_r;
 
         ec = 0.0;
         for (int64_t i = 0; i < o; i++)
