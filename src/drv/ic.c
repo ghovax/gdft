@@ -240,7 +240,7 @@ int gdft_ic_stale(const gdft_ic *ic, int nq, const float *x) {
 }
 
 float gdft_ic_fc(const gdft_ic *c) {
-    if (c->kind == GDFT_IC_BOND) return c->weak ? 0.05f : 0.5f;
-    if (c->kind == GDFT_IC_TORS) return c->weak ? 0.01f : 0.05f;
-    return c->weak ? 0.04f : 0.2f;
+    if (c->kind == GDFT_IC_BOND) return c->weak ? 0.015f : 0.5f;
+    if (c->kind == GDFT_IC_TORS) return c->weak ? 0.003f : 0.05f;
+    return c->weak ? 0.015f : 0.2f;
 }

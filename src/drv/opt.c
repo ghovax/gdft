@@ -11,7 +11,7 @@
 
 enum { BXF_ITERS = 30 };
 
-static const float TRUST0 = 0.3f, TRUST_MIN = 0.01f, TRUST_MAX = 0.5f;
+static const float TRUST0 = 0.3f, TRUST_MIN = 0.01f, TRUST_MAX = 0.8f;
 static const float TIGHT_FMAX = 2e-3f, TIGHT_ERR = 5e-5f; /* near the minimum the SCF noise limits the steps */
 static const float RANK_CUT = 1e-5f;                          /* relative eigenvalue cut of the pseudo-inverses */
 /* a stiffer fill swamps the lowest root of the augmented matrix in single precision (dimer: 47 steps against 18) */

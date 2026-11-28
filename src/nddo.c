@@ -355,12 +355,13 @@ void diis_xtrap(const gdft_blas *blas, const diis_t *diis, float *output) {
     if (!(scl > 0.0f)) scl = 1.0f;
     for (int64_t i = 0; i < count; i++) {
         for (int64_t j = 0; j < count; j++) system[i * n + j] = diis->ovlp[i * diis->cap + j] / scl;
-        system[i * n + i] += 1e-5f;
+
         system[i * n + count] = system[count * n + i] = -1.0f;
     }
     double *sys_d = gdft_take((size_t)(n * n) * sizeof(double));
     double *val_d = gdft_take((size_t)n * sizeof(double));
     for (int64_t i = 0; i < n * n; i++) sys_d[i] = (double)system[i];
+    for (int64_t i = 0; i < count; i++) sys_d[i * n + i] += 1e-9;
     gdft_eigh(blas, n, sys_d, val_d);
     double maxd = 0.0;
     for (int64_t k = 0; k < n; k++)
@@ -2170,16 +2171,17 @@ static void converge(const model_t *model, const geom_t *geom, const float *init
             diag(model, norb, state->fock, state->vecs, state->orb_e);
             break;
         }
+        if (iter == 1 && fabsf(e - prev) > 1.0f) diis.cnt = diis.next = 0;
         diis_push(&diis, state->fock, error);
         const float *tgt = state->fock;
-        if (iter >= cfg->diis_start) {
+        if (diis.cnt >= 2) {
             diis_xtrap(model->blas, &diis, zeff);
             tgt = zeff;
         }
         diag(model, norb, tgt, state->vecs, state->orb_e);
         orb_dens(model, state->vecs, upd);
-        if (iter >= 8 && largest > 1.5f * prev_err) diis.cnt = 0;
-        const float wt = (iter < cfg->diis_start || (iter > 0 && e > prev + 0.02f)) ? cfg->damp : 1.0f;
+        if (iter >= 6 && largest > 1.5f * prev_err) diis.cnt = 0;
+        const float wt = (iter > 0 && e > prev + 0.02f) ? cfg->damp : 1.0f;
         for (int64_t i = 0; i < size; i++)
             state->dens[i] = wt * upd[i] + (1.0f - wt) * state->dens[i];
         prev = e; prev_err = largest;
