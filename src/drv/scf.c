@@ -210,6 +210,120 @@ static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *d
     }
 }
 
+
+/* Standard spherical/Cartesian GTO normalization factor used by libcint PTR_COEFF. */
+static double x2c_gto_norm(int l, double a) {
+    double fac = 1.0;
+    for (int k = 1; k <= 2 * l + 1; k += 2) fac *= (double)k;
+    return sqrt(pow(2.0 * a, l + 1.5) * pow(2.0, l + 1.5) / (fac * sqrt(M_PI)));
+}
+
+/* Evaluate X2C/DKH2 core Hamiltonian in the decontracted primitive basis and recontract to AO basis. */
+static int rel_ham_uncontr(const gdft_mol *m, const gdft_cint *ci, const gdft_blas *bl, int rel,
+                           const double *S_d, const double *T_d, const double *V_d, double *H_d, int nthreads) {
+    const int64_t n = m->nao, nn = n * n;
+    int max_u = 0;
+    for (int s = 0; s < m->nbas; s++) max_u += m->bas[s * 8 + 2];
+    int *ubas = malloc((size_t)(max_u * 8) * sizeof(int));
+    int64_t *uoffs = malloc((size_t)(max_u + 1) * sizeof(int64_t));
+    double *uenv = malloc((size_t)(m->env_len + max_u) * sizeof(double));
+    if (!ubas || !uoffs || !uenv) { free(ubas), free(uoffs), free(uenv); return -1; }
+    memcpy(uenv, m->env, (size_t)m->env_len * sizeof(double));
+
+    int unbas = 0, env_cur = (int)m->env_len;
+    int64_t nu = 0;
+    /* First pass: collect unique (atom, l, exp) primitive shells */
+    int *prim_map = malloc((size_t)max_u * sizeof(int));
+    if (!prim_map) { free(ubas), free(uoffs), free(uenv); return -1; }
+    int pidx = 0;
+    for (int s = 0; s < m->nbas; s++) {
+        const int atm = m->bas[s * 8 + 0], l = m->bas[s * 8 + 1], np = m->bas[s * 8 + 2], pexp = m->bas[s * 8 + 5];
+        for (int p = 0; p < np; p++) {
+            const double ex = m->env[pexp + p];
+            int found = -1;
+            for (int u = 0; u < unbas; u++) {
+                if (ubas[u * 8 + 0] == atm && ubas[u * 8 + 1] == l &&
+                    fabs(uenv[ubas[u * 8 + 5]] - ex) <= 1e-10 * (1.0 + fabs(ex))) {
+                    found = u; break;
+                }
+            }
+            if (found < 0) {
+                found = unbas++;
+                ubas[found * 8 + 0] = atm;
+                ubas[found * 8 + 1] = l;
+                ubas[found * 8 + 2] = 1;
+                ubas[found * 8 + 3] = 1;
+                ubas[found * 8 + 4] = 0;
+                ubas[found * 8 + 5] = pexp + p;
+                ubas[found * 8 + 6] = env_cur;
+                ubas[found * 8 + 7] = 0;
+                uenv[env_cur++] = x2c_gto_norm(l, ex);
+                uoffs[found] = nu;
+                nu += 2 * l + 1;
+            }
+            prim_map[pidx++] = found;
+        }
+    }
+    uoffs[unbas] = nu;
+
+    /* Build contraction matrix C_u (nu, n) */
+    double *C_u = calloc((size_t)(nu * n), sizeof(double));
+    double *S_u = calloc((size_t)(nu * nu), sizeof(double));
+    double *T_u = calloc((size_t)(nu * nu), sizeof(double));
+    double *V_u = calloc((size_t)(nu * nu), sizeof(double));
+    double *W_u = calloc((size_t)(nu * nu), sizeof(double));
+    double *H_u = calloc((size_t)(nu * nu), sizeof(double));
+    double *tmp = malloc((size_t)(nu * n) * sizeof(double));
+    if (!C_u || !S_u || !T_u || !V_u || !W_u || !H_u || !tmp) {
+        free(ubas), free(uoffs), free(uenv), free(prim_map);
+        free(C_u), free(S_u), free(T_u), free(V_u), free(W_u), free(H_u), free(tmp);
+        return -1;
+    }
+    pidx = 0;
+    for (int s = 0; s < m->nbas; s++) {
+        const int l = m->bas[s * 8 + 1], np = m->bas[s * 8 + 2], nc = m->bas[s * 8 + 3];
+        const int pexp = m->bas[s * 8 + 5], pcoeff = m->bas[s * 8 + 6];
+        const int64_t nao_sh = 2 * l + 1;
+        const int64_t cao0 = m->ao_offs[s];
+        for (int p = 0; p < np; p++) {
+            const int u = prim_map[pidx++];
+            const double gn = x2c_gto_norm(l, m->env[pexp + p]);
+            const int64_t uao0 = uoffs[u];
+            for (int c = 0; c < nc; c++) {
+                const double w = m->env[pcoeff + c * np + p] / gn;
+                for (int m_i = 0; m_i < nao_sh; m_i++)
+                    C_u[(uao0 + m_i) * n + (cao0 + c * nao_sh + m_i)] += w;
+            }
+        }
+    }
+
+    const int64_t sh_u[2] = {0, unbas};
+    int64_t ws = gdft_query_work(ci->ovlp, 2, m->atm, m->natm, ubas, unbas, uenv);
+    int64_t wt = gdft_query_work(ci->kin,  2, m->atm, m->natm, ubas, unbas, uenv);
+    int64_t wv = gdft_query_work(ci->nuc,  2, m->atm, m->natm, ubas, unbas, uenv);
+    int64_t ww = gdft_query_work(ci->pnucp,2, m->atm, m->natm, ubas, unbas, uenv);
+    gdft_int_mat(ci->ovlp, 0, ws, S_u, uoffs, sh_u, sh_u, 1, 1, nu, nu, m->atm, m->natm, ubas, unbas, uenv, nthreads);
+    gdft_int_mat(ci->kin,  0, wt, T_u, uoffs, sh_u, sh_u, 1, 1, nu, nu, m->atm, m->natm, ubas, unbas, uenv, nthreads);
+    gdft_int_mat(ci->nuc,  0, wv, V_u, uoffs, sh_u, sh_u, 1, 1, nu, nu, m->atm, m->natm, ubas, unbas, uenv, nthreads);
+    gdft_int_mat(ci->pnucp,0, ww, W_u, uoffs, sh_u, sh_u, 1, 1, nu, nu, m->atm, m->natm, ubas, unbas, uenv, nthreads);
+
+    if (rel == 2) gdft_dkh2_ham(bl, S_u, T_u, V_u, W_u, nu, 137.035999084, 1e-8, H_u, nthreads);
+    else          gdft_x2c_ham(bl, S_u, T_u, V_u, W_u, nu, 137.035999084, 1e-8, H_u, nthreads);
+
+    /* H_d = C_u^T * H_u * C_u */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nu, n, nu, 1.0, H_u, nu, C_u, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, nu, 1.0, C_u, n, tmp, n, 0.0, H_d, n);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < i; j++) {
+            const double v = 0.5 * (H_d[i * n + j] + H_d[j * n + i]);
+            H_d[i * n + j] = H_d[j * n + i] = v;
+        }
+    (void)S_d; (void)T_d; (void)V_d; (void)nn;
+    free(ubas), free(uoffs), free(uenv), free(prim_map);
+    free(C_u), free(S_u), free(T_u), free(V_u), free(W_u), free(H_u), free(tmp);
+    return 0;
+}
+
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
                  gdft_res *res, double *mark) {
     const gdft_mol m = *mp;
@@ -259,16 +373,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         free(cenv), free(cd);
     }
     if (job->rel > 0 && ci->pnucp) {
-        int64_t wpvp = gdft_query_work(ci->pnucp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
-        double *W_d = calloc((size_t)nn, sizeof(double));
-        if (!W_d) status = -1;
-        else {
-            gdft_int_mat(ci->pnucp, 0, wpvp, W_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas,
-                         m.env, nthreads);
-            if (job->rel == 2) gdft_dkh2_ham(&bl, S_d, T_d, V_d, W_d, n, 137.035999084, 1e-7, H_d, nthreads);
-            else gdft_x2c_ham(&bl, S_d, T_d, V_d, W_d, n, 137.035999084, 1e-7, H_d, nthreads);
-            free(W_d);
-        }
+        status |= rel_ham_uncontr(&m, ci, &bl, job->rel, S_d, T_d, V_d, H_d, nthreads);
     } else {
         for (int64_t i = 0; i < nn; i++) H_d[i] = T_d[i] + V_d[i];
     }
@@ -575,7 +680,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         memcpy(diis_dh[slot], D_d, (size_t)(ns_fock * nn) * sizeof(double));
         diis_etot[slot] = e_tot;
         if (crs) crs_diis = diis_cnt;
-        if (!crs && crs_diis > 0 && diis_cnt - crs_diis >= 2) {
+        if (!crs && crs_diis > 0 && diis_cnt - crs_diis >= 2 && max_err > 0.05) {
             /* once two fine-grid vectors exist, evict the coarse history without dropping to a Roothaan step */
             const int drop = crs_diis;
             double *sf[SCF_DIIS_MAX], *se[SCF_DIIS_MAX], *sd[SCF_DIIS_MAX], sv[SCF_DIIS_MAX];
