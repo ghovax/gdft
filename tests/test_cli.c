@@ -17,7 +17,7 @@ static char *run_mem(const char *gjf, int expect_rc) {
     return buf;
 }
 
-static void check_normal_end(const char *route, const char *geom) {
+static void run_ok(const char *route, const char *geom) {
     char inp[2048];
     snprintf(inp, sizeof(inp), "%s\n\ntest\n\n%s\n", route, geom);
     char *s = run_mem(inp, 0);
@@ -56,7 +56,7 @@ static void t_bas_mat(void) {
     for (size_t i = 0; i < sizeof(B) / sizeof(B[0]); i++)
         for (size_t j = 0; j < sizeof(G) / sizeof(G[0]); j++) {
             snprintf(rt, sizeof(rt), "# HF/%s", B[i]);
-            check_normal_end(rt, G[j]);
+            run_ok(rt, G[j]);
         }
 }
 
@@ -80,7 +80,7 @@ static void t_xc_mat(void) {
     for (size_t i = 0; i < sizeof(F) / sizeof(F[0]); i++)
         for (size_t j = 0; j < sizeof(G) / sizeof(G[0]); j++) {
             snprintf(rt, sizeof(rt), "# %s/STO-3G", F[i]);
-            check_normal_end(rt, G[j]);
+            run_ok(rt, G[j]);
         }
 }
 
@@ -96,8 +96,8 @@ static void t_row2_mol(void) {
         "0 1\nC 0 0 0.67\nC 0 0 -0.67\nH 0 0.92 1.24\nH 0 -0.92 1.24\nH 0 0.92 -1.24\nH 0 -0.92 -1.24\n"
     };
     for (size_t j = 0; j < sizeof(G) / sizeof(G[0]); j++) {
-        check_normal_end("# PBEPBE/STO-3G", G[j]);
-        check_normal_end("# B3LYP/STO-3G Force", G[j]);
+        run_ok("# PBEPBE/STO-3G", G[j]);
+        run_ok("# B3LYP/STO-3G Force", G[j]);
     }
 }
 
@@ -115,9 +115,9 @@ static void t_spin_ions(void) {
         "1 2\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47\n"
     };
     for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
-        check_normal_end("# UHF/STO-3G", CASES[i]);
-        check_normal_end("# PBEPBE/STO-3G", CASES[i]);
-        check_normal_end("# ROHF/STO-3G", CASES[i]);
+        run_ok("# UHF/STO-3G", CASES[i]);
+        run_ok("# PBEPBE/STO-3G", CASES[i]);
+        run_ok("# ROHF/STO-3G", CASES[i]);
     }
 }
 
@@ -138,13 +138,13 @@ static void t_scf_stress(void) {
         "-1 1\nC 0 0 0\nN 0 0 1.17\n"
     };
     for (size_t i = 0; i < sizeof(STRESS) / sizeof(STRESS[0]); i++) {
-        check_normal_end("# PBEPBE/STO-3G", STRESS[i]);
-        check_normal_end("# B3LYP/STO-3G", STRESS[i]);
-        check_normal_end("# PBEPBE/STO-3G SCF=Fermi", STRESS[i]);
+        run_ok("# PBEPBE/STO-3G", STRESS[i]);
+        run_ok("# B3LYP/STO-3G", STRESS[i]);
+        run_ok("# PBEPBE/STO-3G SCF=Fermi", STRESS[i]);
     }
-    check_normal_end("# UHF/STO-3G Guess=Mix", "0 1\nH 0 0 0\nH 0 0 2.5\n");
-    check_normal_end("# PBEPBE/STO-3G SCF=(QC,Fermi=0.005) Integral=Grid=UltraFine", "0 1\nH 0 0 0\nH 0 0 0.74\n");
-    check_normal_end("# PBEPBE/STO-3G Integral=Grid=SuperFine", "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47\n");
+    run_ok("# UHF/STO-3G Guess=Mix", "0 1\nH 0 0 0\nH 0 0 2.5\n");
+    run_ok("# PBEPBE/STO-3G SCF=(QC,Fermi=0.005) Integral=Grid=UltraFine", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# PBEPBE/STO-3G Integral=Grid=SuperFine", "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47\n");
 }
 
 static void t_nddo_wide(void) {
@@ -161,17 +161,17 @@ static void t_nddo_wide(void) {
     for (size_t i = 0; i < sizeof(M) / sizeof(M[0]); i++)
         for (size_t j = 0; j < sizeof(G) / sizeof(G[0]); j++) {
             snprintf(rt, sizeof(rt), "# %s", M[i]);
-            check_normal_end(rt, G[j]);
+            run_ok(rt, G[j]);
         }
     /* PM7 sulfur/halogen + Force + Opt + Freq */
-    check_normal_end("# PM7", "0 1\nS 0 0 0.10\nH 0 0.96 -0.92\nH 0 -0.96 -0.92\n");
-    check_normal_end("# PM7 Force", "0 1\nH 0 0 0\nCl 0 0 1.27\n");
-    check_normal_end("# PM7 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
-    check_normal_end("# PM6 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
-    check_normal_end("# AM1 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
-    check_normal_end("# MNDO Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
-    check_normal_end("# PM7 Freq", "0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n");
-    check_normal_end("# PM7",
+    run_ok("# PM7", "0 1\nS 0 0 0.10\nH 0 0.96 -0.92\nH 0 -0.96 -0.92\n");
+    run_ok("# PM7 Force", "0 1\nH 0 0 0\nCl 0 0 1.27\n");
+    run_ok("# PM7 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
+    run_ok("# PM6 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
+    run_ok("# AM1 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
+    run_ok("# MNDO Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
+    run_ok("# PM7 Freq", "0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n");
+    run_ok("# PM7",
         "0 1\nS 0.000 0.000 1.186\nC 0.000 1.239 -0.025\nC 0.000 0.713 -1.298\n"
         "C 0.000 -0.713 -1.298\nC 0.000 -1.239 -0.025\nH 0.000 2.283 0.246\n"
         "H 0.000 1.320 -2.193\nH 0.000 -1.320 -2.193\nH 0.000 -2.283 0.246\n");
@@ -186,17 +186,17 @@ static void t_posthf_opt(void) {
         "# B3LYP/STO-3G TD(NStates=2)", "# PBEPBE/STO-3G TD(Triplets,NStates=2)"
     };
     for (size_t i = 0; i < sizeof(POST) / sizeof(POST[0]); i++) {
-        check_normal_end(POST[i], "0 1\nH 0 0 0\nH 0 0 0.74\n");
-        check_normal_end(POST[i], "0 1\nLi 0 0 0\nH 0 0 1.595\n");
+        run_ok(POST[i], "0 1\nH 0 0 0\nH 0 0 0.74\n");
+        run_ok(POST[i], "0 1\nLi 0 0 0\nH 0 0 1.595\n");
     }
     /* Geometry optimization stress cases (far-from-equilibrium geometries) */
-    check_normal_end("# HF/STO-3G Opt", "0 1\nO 0 0 0\nH 0 0.95 0.08\nH 0 -0.95 0.08\n");
-    check_normal_end("# PBEPBE/STO-3G Opt", "0 1\nN 0 0 0\nH 0 1.0 0\nH 0.866 -0.5 0\nH -0.866 -0.5 0.05\n");
-    check_normal_end("# B3LYP/STO-3G Opt", "0 1\nC 0 0 0\nO 0 0 1.35\nH 0 0.94 -0.58\nH 0 -0.94 -0.58\n");
-    check_normal_end("# HF/STO-3G Freq", "0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n");
-    check_normal_end("# HF/STO-3G Opt=(TS,CalcFC,NoEigenTest)",
+    run_ok("# HF/STO-3G Opt", "0 1\nO 0 0 0\nH 0 0.95 0.08\nH 0 -0.95 0.08\n");
+    run_ok("# PBEPBE/STO-3G Opt", "0 1\nN 0 0 0\nH 0 1.0 0\nH 0.866 -0.5 0\nH -0.866 -0.5 0.05\n");
+    run_ok("# B3LYP/STO-3G Opt", "0 1\nC 0 0 0\nO 0 0 1.35\nH 0 0.94 -0.58\nH 0 -0.94 -0.58\n");
+    run_ok("# HF/STO-3G Freq", "0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n");
+    run_ok("# HF/STO-3G Opt=(TS,CalcFC,NoEigenTest)",
         "0 1\nN 0 0 0\nH 0 1.00 0\nH 0.866 -0.50 0\nH -0.866 -0.50 0.02\n");
-    check_normal_end("# HF/STO-3G IRC=(MaxPoints=4,StepSize=10)",
+    run_ok("# HF/STO-3G IRC=(MaxPoints=4,StepSize=10)",
         "0 1\nN 0 0 0\nH 0 1.01 0\nH 0.875 -0.505 0\nH -0.875 -0.505 0\n");
 }
 
@@ -210,7 +210,7 @@ static void t_solv_prop(void) {
         "# HF/STO-3G NMR=GIAO Pop=NBO"
     };
     const char *h2o = "0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n";
-    for (size_t i = 0; i < sizeof(SOLV) / sizeof(SOLV[0]); i++) check_normal_end(SOLV[i], h2o);
+    for (size_t i = 0; i < sizeof(SOLV) / sizeof(SOLV[0]); i++) run_ok(SOLV[i], h2o);
 
     char *s1 = run_mem("# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n", 0);
     ASSERT_TRUE(s1 && strstr(s1, "instability") != NULL);

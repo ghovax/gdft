@@ -223,7 +223,7 @@ static void q_diff(const mdl_t *m, const float *a, const float *b, float *d) {
 
 static void bfgs(mdl_t *m) {
     const int nq = m->nq;
-    float *s = malloc((size_t)(3 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq;
+    float *s = calloc((size_t)(3 * nq), sizeof(float)), *y = s + nq, *hs = y + nq;
     q_diff(m, m->q, m->q_prev, s);
     float ys = 0.0f, shs = 0.0f;
     for (int i = 0; i < nq; i++) y[i] = m->g[i] - m->g_prev[i];
@@ -522,7 +522,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     float trust = TRUST0, pred = 0.0f, fmax = 1.0f;
     double e_last = 0.0, e_best = 1e30;
     double *at_best = malloc((size_t)dof * sizeof(double));
-    int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0;
+    int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0, n_reject = 0;
     const int maxit = job->opt_maxit > 0 ? job->opt_maxit : GDFT_OPT_MAXIT;
     gdft_ckopt *keep = job->ck ? &job->ck->opt : NULL;
     if (job->opt_restart) {
@@ -623,7 +623,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             else if (ratio > 0.75f && clamped)
                 trust = 1.5f * trust < TRUST_MAX ? 1.5f * trust : TRUST_MAX;
         }
-        const int reject = (!job->opt_ts && nstep > 1 && value > e_best + 5e-4 && at_best != NULL);
+        const int reject = (!job->opt_ts && nstep > 1 && n_reject < 2 && value > e_best + 5e-3 && at_best != NULL);
+        if (reject) n_reject++; else n_reject = 0;
         if (!job->opt_ts && value < e_best) {
             e_best = value;
             if (at_best) memcpy(at_best, at, (size_t)dof * sizeof(double));

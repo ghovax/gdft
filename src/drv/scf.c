@@ -333,7 +333,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *T2_d = malloc((size_t)(n * nmo) * sizeof(double));
     double *M_d = malloc((size_t)(nmo * nmo) * sizeof(double));
     double *L_d = malloc((size_t)(n * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
-    double *A_d = malloc((size_t)(nmo * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
+    double *A_d = malloc((size_t)(nmo * nmo) * sizeof(double));
     double *B_d = malloc((size_t)(nmo * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
     bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, S_d, n, X_d, nmo, 0.0, SX_d, nmo);
 

@@ -39,3 +39,11 @@ The shape of the code, the numerics, the memory model and the validation are in 
 - **No nesting.** Sub-agents do not spawn sub-agents; the coordinator owns the fan-out, so the number of moving parts stays visible in one place.
 - **The cluster measures, the laptop does not.** Benchmarks, timings, and any run longer than a toy case go to the compute nodes through the cluster skill. The development machine is a laptop with a thermal budget; a long local run is a defect in the process, not a shortcut.
 - **Sub-agents report numbers, not intentions.** Each report states the commits it made, the measurements before and after with the tree they came from, what is still red, and every file it changed.
+
+## Development preferences
+
+- **Python-driven workflow:** run all repository searches, reads, edits, builds, and checks through minified Python scripts via `uv run python` rather than shell utilities (`grep`, `sed`, `cat`, `ls`, `find`).
+- **In-memory tests only:** tests never write `.chk` or temporary files to disk or invoke shell cleanup (`rm`), and benchmark/test geometries live inline in code rather than an external `molecules/` directory.
+- **Compact C-style naming:** test cases and helper functions use compact C-style technical names (three to four words, no articles or prepositions).
+- **Anti-oscillation and stress coverage:** iterative solvers (SCF, NDDO, geometry optimization, TS, IRC, CC) guard against oscillation with state-of-the-art damping/backtracking/DIIS safeguards, exercised by broad adversarial stress tests.
+- **Sanitizers and optimization:** verify changes with ASan/static analysis (keeping auxiliary build directories such as `build_asan/` in `.gitignore`) and optimize newly added or edited hot paths before finalizing.
