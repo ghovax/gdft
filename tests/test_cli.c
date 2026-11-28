@@ -271,6 +271,28 @@ static void test_nddo_rel(void) {
     remove("rel.gjf"), remove("rel.log");
 }
 
+/* Verify GD3 and GD3BJ lower energy relative to bare DFT and run force/opt cleanly. */
+static void test_disp_run(void) {
+    write_text("d0.gjf", "# b3lyp/sto-3g\n\nh2o\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
+    write_text("d1.gjf", "# b3lyp/sto-3g empiricaldispersion=gd3 force\n\nh2o\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
+    write_text("d2.gjf", "# b3lyp/sto-3g empiricaldispersion=gd3bj opt\n\nh2o\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
+    ASSERT_EQ(run_g16("d0.gjf d0.log"), 0);
+    ASSERT_EQ(run_g16("d1.gjf d1.log"), 0);
+    ASSERT_EQ(run_g16("d2.gjf d2.log"), 0);
+    double e0 = 0.0, e1 = 0.0;
+    read_text("d0.log", plain, sizeof(plain));
+    const char *s0 = strstr(plain, "SCF Done:");
+    if (s0) sscanf(strchr(s0, '=') + 1, "%lf", &e0);
+    read_text("d1.log", plain, sizeof(plain));
+    const char *s1 = strstr(plain, "SCF Done:");
+    if (s1) sscanf(strchr(s1, '=') + 1, "%lf", &e1);
+    ASSERT_TRUE(e1 < e0 - 1e-4);
+    ASSERT_TRUE(strstr(plain, "Forces (Hartrees/Bohr)") != NULL);
+    read_text("d2.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "Optimization completed.") != NULL);
+    remove("d0.gjf"), remove("d0.log"), remove("d1.gjf"), remove("d1.log"), remove("d2.gjf"), remove("d2.log");
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -304,6 +326,7 @@ int main(int argc, char **argv) {
     test_stab_opt();
     test_ts_irc();
     test_nddo_rel();
+    test_disp_run();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

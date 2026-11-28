@@ -330,6 +330,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "pop") && nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
     static const char *const EXTRA[] = {"pop", "maxdisk", "test", "notest", NULL};
     if (gjf_listed(key, EXTRA)) return 0;
+    if (!strcasecmp(key, "empiricaldispersion")) {
+        if (nopt != 1) return gjf_fail(rd, "EmpiricalDispersion needs one option: %s", tok);
+        if (!strcasecmp(opt[0], "gd3")) return job->disp = 1, 0;
+        if (!strcasecmp(opt[0], "gd3bj")) return job->disp = 2, 0;
+        return gjf_fail(rd, "unsupported EmpiricalDispersion option: %s", opt[0]);
+    }
     if (nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
     if (!strcasecmp(key, "gfinput")) return job->gfinput = 1, 0;
     if (!strcasecmp(key, "gfprint")) return job->gfprint = 1, 0;
@@ -338,6 +344,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "5d")) return r->pure = 1, 0;
     if (!strcasecmp(key, "6d")) return r->cart = 1, 0;
     if (!strcasecmp(key, "nosymm") || !strcasecmp(key, "nosymmetry")) return r->nosymm = 1, 0;
+    if (!strcasecmp(key, "gd3")) return job->disp = 1, 0;
+    if (!strcasecmp(key, "gd3bj")) return job->disp = 2, 0;
     if (!strcasecmp(key, "7f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit"))
         return 0;
     return gjf_fail(rd, "unsupported keyword: %s", tok);

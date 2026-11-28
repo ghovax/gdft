@@ -431,6 +431,12 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm, .rel = in->rel, .nddo = in->func >= GJF_PM7 ? (int)(in->func - GJF_PM7 + 1) : 0,
+        .disp = in->disp, .disp_s6 = 1.0,
+        .disp_s8 = in->disp == 2 ? (in->func == GJF_PBE ? 0.7875 : in->func == GJF_PBE0 ? 1.2177 : in->func == GJF_BLYP ? 2.6996 : in->func == GJF_BP86 ? 3.2822 : in->func == GJF_TPSS ? 1.9435 : in->func == GJF_TPSSH ? 2.2382 : 1.9889)
+                                 : (in->func == GJF_PBE ? 0.722 : in->func == GJF_PBE0 ? 0.928 : in->func == GJF_BLYP ? 1.682 : in->func == GJF_BP86 ? 1.683 : 1.703),
+        .disp_a1 = in->disp == 2 ? (in->func == GJF_PBE ? 0.4289 : in->func == GJF_PBE0 ? 0.4145 : in->func == GJF_BLYP ? 0.4298 : in->func == GJF_BP86 ? 0.3946 : in->func == GJF_TPSS ? 0.4535 : in->func == GJF_TPSSH ? 0.4529 : 0.3981)
+                                 : (in->func == GJF_PBE ? 1.217 : in->func == GJF_PBE0 ? 1.287 : in->func == GJF_BLYP ? 1.094 : in->func == GJF_BP86 ? 1.139 : 1.261),
+        .disp_a2 = in->disp == 2 ? (in->func == GJF_PBE ? 4.4407 : in->func == GJF_PBE0 ? 4.8593 : in->func == GJF_BLYP ? 4.2359 : in->func == GJF_BP86 ? 4.8516 : in->func == GJF_TPSS ? 4.4752 : in->func == GJF_TPSSH ? 4.6550 : 4.4211) : 0.0,
         .eps = in->solvent ? in->solvent->eps : 0.0, .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0, .cpcm = in->cpcm,
         .smd = in->smd, .smd_aq = in->solvent && !strcmp(in->solvent->name, "water"),
         .smd_a = in->solvent ? in->solvent->alpha : 0.0, .smd_b = in->solvent ? in->solvent->beta : 0.0,
