@@ -137,11 +137,11 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
         free(coords), free(en);
         return st;
     }
-    if (in->work == GJF_OPT) return gdft_opt_run(job, fin, g16_on_step, log, res);
+    if (in->work == GJF_OPT) return gdft_opt_run(job, fin, log ? g16_on_step : NULL, log, res);
     if (in->work == GJF_IRC) {
         irc_ctx_t ic = {.log = log};
-        const int st = gdft_irc_run(job, in->irc_dir, in->irc_maxpoints, in->irc_stepsize, on_irc_pt, &ic, fin, res);
-        if (!st) {
+        const int st = gdft_irc_run(job, in->irc_dir, in->irc_maxpoints, in->irc_stepsize, log ? on_irc_pt : NULL, &ic, fin, res);
+        if (!st && log) {
             FILE *out = log->out;
             fprintf(out, " Summary of reaction path following\n");
             fprintf(out, " ---------------------------------------------------------------------\n");
@@ -446,5 +446,113 @@ int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len) {
     fclose(out);
     if (out_buf) *out_buf = buf; else free(buf);
     if (out_len) *out_len = len;
+    return status;
+}
+
+int g16_gjf_parse_str(const char *gjf_text, gjf_job *out, char *err, size_t cap) {
+    if (!gjf_text || !out) return -1;
+    const char *cur = gjf_text;
+    char ebuf[512] = "";
+    const int got = gjf_next(&cur, out, ebuf, sizeof(ebuf));
+    if (got <= 0) {
+        if (err && cap) snprintf(err, cap, "%s", ebuf[0] ? ebuf : "empty input");
+        return -1;
+    }
+    return 0;
+}
+
+void g16_res_free(gdft_res *res) {
+    if (!res) return;
+    free(res->grad);
+    free(res->states);
+    free(res->spec);
+    if (res->prop) {
+        free(res->prop->eps); free(res->prop->irr); free(res->prop->guess); free(res->prop->cond);
+        free(res->prop->eps_b); free(res->prop->irr_b); free(res->prop->guess_b); free(res->prop->spin);
+        free(res->prop);
+    }
+    if (res->freq) {
+        free(res->freq->hess); free(res->freq->dipd); free(res->freq->polard);
+        free(res->freq);
+    }
+    memset(res, 0, sizeof(*res));
+}
+
+int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char *err, size_t cap) {
+    if (!in || !res) return -1;
+    memset(res, 0, sizeof(*res));
+    g16_func *func = g16_func_open(in->func);
+    if (!func) {
+        if (err && cap) snprintf(err, cap, "unsupported functional");
+        return -1;
+    }
+    const size_t dof = 3 * (size_t)in->natm;
+    double *grad = calloc(dof ? dof : 1, sizeof(double));
+    double *fin = calloc(dof ? dof : 1, sizeof(double));
+    if (!grad || !fin) {
+        free(grad); free(fin); g16_func_close(func);
+        return -1;
+    }
+    gdft_job job;
+    char ebuf[512] = "";
+    if (g16_job_init(&job, in, func, nthreads > 0 ? nthreads : 1, ebuf, sizeof(ebuf))) {
+        if (err && cap) snprintf(err, cap, "%s", ebuf);
+        free(grad); free(fin); g16_func_close(func);
+        return -1;
+    }
+    g16_frame frame;
+    if (in->opt_ts >= 2 || in->nchg > 0) in->nosymm = 1;
+    if (g16_frame_set(&frame, in, job.bl)) {
+        free(grad); free(fin); g16_func_close(func);
+        return -1;
+    }
+    gdft_prop *prop = calloc(1, sizeof(*prop));
+    gdft_freq *freq = NULL;
+    gdft_spec *spec = in->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
+    if (!prop || (in->prop_flags && !spec)) {
+        free(prop); free(spec); free(grad); free(fin); g16_func_close(func);
+        return -1;
+    }
+    prop->cap = g16_nbas(in, &job);
+    prop->eps = malloc((size_t)prop->cap * sizeof(*prop->eps));
+    prop->irr = malloc((size_t)prop->cap * sizeof(*prop->irr));
+    prop->guess = malloc((size_t)prop->cap * sizeof(*prop->guess));
+    prop->cond = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop->cond));
+    prop->eps_b = malloc((size_t)prop->cap * sizeof(*prop->eps_b));
+    prop->irr_b = malloc((size_t)prop->cap * sizeof(*prop->irr_b));
+    prop->guess_b = malloc((size_t)prop->cap * sizeof(*prop->guess_b));
+    prop->spin = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop->spin));
+    if (prop->guess) prop->guess[0] = -1;
+    if (prop->guess_b) prop->guess_b[0] = -1;
+    res->grad = grad; res->prop = prop; res->spec = spec;
+    if (in->freq && in->work != GJF_OPT) {
+        const int want_raman = (in->raman > 0 || (in->raman == 0 && in->func == GJF_HF)) && !in->exc;
+        freq = calloc(1, sizeof(*freq));
+        if (freq) {
+            freq->hess = malloc(dof * dof * sizeof(double));
+            freq->dipd = malloc(3 * dof * sizeof(double));
+            freq->polard = want_raman ? malloc(dof * 9 * sizeof(double)) : NULL;
+        }
+        res->freq = freq;
+    }
+    if (in->exc) {
+        res->state_cap = in->spin == GDFT_BOTH ? 2 * in->nstates : in->nstates;
+        res->states = calloc((size_t)res->state_cap, sizeof(*res->states));
+    }
+    int status = run_driver(in, &job, NULL, fin, res);
+    if (!status && out_xyz) {
+        const double *src_xyz = (in->work == GJF_OPT || in->work == GJF_IRC) ? fin : in->xyz;
+        g16_frame_back(&frame, in->natm, src_xyz, 1, out_xyz);
+    }
+    if (!status && (in->work == GJF_FORCE || in->work == GJF_OPT)) {
+        double *g_bak = malloc(dof * sizeof(double));
+        if (g_bak) {
+            g16_frame_back(&frame, in->natm, res->grad, 0, g_bak);
+            memcpy(res->grad, g_bak, dof * sizeof(double));
+            free(g_bak);
+        }
+    }
+    free(fin);
+    g16_func_close(func);
     return status;
 }
