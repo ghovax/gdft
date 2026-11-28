@@ -66,6 +66,8 @@ static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
     [GJF_B3P86]     = {"B3P86",     1, 1, 0, {XC_HYB_GGA_XC_B3P86, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
     [GJF_O3LYP]     = {"O3LYP",     1, 1, 0, {XC_HYB_GGA_XC_O3LYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
     [GJF_BHANDHLYP] = {"BHandHLYP", 1, 1, 0, {XC_HYB_GGA_XC_BHANDHLYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_CAM_B3LYP] = {"CAM-B3LYP", 1, 1, 0, {XC_HYB_GGA_XC_CAM_B3LYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_WB97XD]    = {"wB97XD",    1, 1, 0, {XC_HYB_GGA_XC_WB97X_D, 0},   {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
     [GJF_TPSS]      = {"TPSS",      2, 2, 0, {XC_MGGA_X_TPSS, XC_MGGA_C_TPSS}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
     [GJF_SCAN]      = {"SCAN",      2, 2, 0, {XC_MGGA_X_SCAN, XC_MGGA_C_SCAN}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
     [GJF_M06L]      = {"M06L",      2, 2, 0, {XC_MGGA_X_M06_L, XC_MGGA_C_M06_L}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
@@ -135,8 +137,12 @@ g16_func *g16_func_open(gjf_func id) {
             f->nxc = i + 1;
             f->handles[i] = &f->xc[i];
             f->fns[i] = xc_eval_fn(sp->level);
-            if (f->xc[i].info->family & (XC_FAMILY_HYB_GGA | XC_FAMILY_HYB_MGGA))
-                f->func.hyb_x += (double)sp->wt[i] * xc_hyb_exx_coef(&f->xc[i]);
+            if (f->xc[i].info->family & (XC_FAMILY_HYB_GGA | XC_FAMILY_HYB_MGGA)) {
+                double om = 0.0, al = 0.0, be = 0.0;
+                xc_hyb_cam_coef(&f->xc[i], &om, &al, &be);
+                if (om > 0.0) f->func.omega = om, f->func.hyb_x += (double)sp->wt[i] * (al + be), f->func.hyb_lr += (double)sp->wt[i] * (-be);
+                else f->func.hyb_x += (double)sp->wt[i] * xc_hyb_exx_coef(&f->xc[i]);
+            }
         }
     }
     f->func.xc = (gdft_xcfun){sp->cnt, f->kinds, f->wts, f->handles, f->fns};
@@ -431,7 +437,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm, .rel = in->rel, .nddo = in->func >= GJF_PM7 ? (int)(in->func - GJF_PM7 + 1) : 0,
-        .disp = in->disp, .disp_s6 = 1.0,
+        .disp = in->disp ? in->disp : (in->func == GJF_WB97XD ? 1 : 0), .disp_s6 = 1.0,
         .disp_s8 = in->disp == 2 ? (in->func == GJF_PBE ? 0.7875 : in->func == GJF_PBE0 ? 1.2177 : in->func == GJF_BLYP ? 2.6996 : in->func == GJF_BP86 ? 3.2822 : in->func == GJF_TPSS ? 1.9435 : in->func == GJF_TPSSH ? 2.2382 : 1.9889)
                                  : (in->func == GJF_PBE ? 0.722 : in->func == GJF_PBE0 ? 0.928 : in->func == GJF_BLYP ? 1.682 : in->func == GJF_BP86 ? 1.683 : 1.703),
         .disp_a1 = in->disp == 2 ? (in->func == GJF_PBE ? 0.4289 : in->func == GJF_PBE0 ? 0.4145 : in->func == GJF_BLYP ? 0.4298 : in->func == GJF_BP86 ? 0.3946 : in->func == GJF_TPSS ? 0.4535 : in->func == GJF_TPSSH ? 0.4529 : 0.3981)

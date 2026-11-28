@@ -8,7 +8,7 @@ void gdft_dfit_free(gdft_dfit *d) {
     memset(d, 0, sizeof(*d));
 }
 
-float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
+float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
     const gdft_elem *eb[128] = {0};
@@ -28,6 +28,7 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
     int *bas = calloc((size_t)(nsh * BAS_SLOTS), sizeof(int));
     int64_t *offs = calloc((size_t)(nsh + 1), sizeof(int64_t));
     memcpy(env, m->env, (size_t)env_len * sizeof(double));
+    if (omega > 0.0) env[8] = omega;
     memcpy(bas, m->bas, (size_t)(m->nbas * BAS_SLOTS) * sizeof(int));
     memcpy(offs, m->ao_offs, (size_t)m->nbas * sizeof(int64_t));
     offs[m->nbas] = m->nao;
@@ -44,7 +45,7 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
             offs[sh + 1] = offs[sh] + gdft_nfn(x->l, 0);
         }
     const int64_t n = m->nao, naux = offs[nsh] - n;
-    const int pack = job->func->hyb_x == 0.0;
+    const int pack = omega > 0.0 ? 0 : (job->func->hyb_x == 0.0);
     float *store = NULL;
     gdft_metfac mf = {0};
     void *opt = NULL;
@@ -56,6 +57,10 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
     ci->opt_del(&opt);
     *ctx = (gdft_dfit){store, pack, mf, env, bas, offs, naux, kept, nsh};
     return store;
+}
+
+float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
+    return gdft_dfit_init_omega(ctx, job, m, schwarz, 0.0);
 }
 
 /* adds the fitted two-electron gradient of the total density; occ holds L_s with D_s = L_s L_s^T of nset orbital
@@ -74,5 +79,24 @@ int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, c
                                  &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, nset, hyb_x, 1e-10, (int *)m->atm,
                                  m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
+    return bad;
+}
+
+int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
+                      const float *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad) {
+    const gdft_cint *ci = job->ci;
+    const double hyb_x = (double)nset * hyb_lr;
+    const int nthreads = job->nthreads;
+    double *zero_d = calloc((size_t)(m->nao * m->nao), sizeof(double));
+    if (!zero_d) return -1;
+    void *opt = NULL;
+    ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->store,
+                                 &d->mf, d->pack, d->offs, m->nbas, schwarz, zero_d, occ, no, nset, hyb_x, 1e-10,
+                                 (int *)m->atm, m->natm, d->bas, d->nsh, d->env, grad, nthreads);
+    ci->opt_del(&opt);
+    free(zero_d);
     return bad;
 }

@@ -15,6 +15,7 @@ static const struct {
     {"blyp", GJF_BLYP},       {"bp86", GJF_BP86},       {"olyp", GJF_OLYP},      {"pw91pw91", GJF_PW91},
     {"b3lyp", GJF_B3LYP},     {"pbe1pbe", GJF_PBE0},    {"pbe0", GJF_PBE0},      {"b3pw91", GJF_B3PW91},
     {"b3p86", GJF_B3P86},     {"o3lyp", GJF_O3LYP},     {"bhandhlyp", GJF_BHANDHLYP},
+    {"cam-b3lyp", GJF_CAM_B3LYP}, {"camb3lyp", GJF_CAM_B3LYP}, {"wb97xd", GJF_WB97XD}, {"wb97x-d", GJF_WB97XD},
     {"bhahlyp", GJF_BHANDHLYP}, {"tpss", GJF_TPSS},     {"scan", GJF_SCAN},      {"m06l", GJF_M06L},
     {"tpssh", GJF_TPSSH},     {"m06", GJF_M06},         {"m062x", GJF_M062X},    {"m06-2x", GJF_M062X},
     {"pm7", GJF_PM7},         {"pm6", GJF_PM6},         {"am1", GJF_AM1},          {"mndo", GJF_MNDO},

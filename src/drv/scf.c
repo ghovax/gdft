@@ -294,8 +294,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT, it = 0, done = 0;
     /* the coarse quadrature never outlasts half the default limit, however large the limit is */
     const int crs_last = (max_it < GDFT_SCF_MAXIT ? max_it : GDFT_SCF_MAXIT) / 2;
-    gdft_dfit dctx = {0};
+    gdft_dfit dctx = {0}, dctx_lr = {0};
     float *dfb = !job->ref ? gdft_dfit_init(&dctx, job, &m, schwarz) : NULL;
+    float *dfb_lr = (!job->ref && fs.hyb_lr != 0.0 && fs.omega > 0.0)
+                        ? gdft_dfit_init_omega(&dctx_lr, job, &m, schwarz, fs.omega) : NULL;
     const gdft_tbls tbls = {m.natm, m.nbas, n, m.atm, m.bas, m.env, m.ao_offs, m.sh_atm};
     void *ref = job->ref ? job->ref->open(&tbls, ci, schwarz, fs.is_dft, nthreads) : NULL;
     if (!dfb && !ref) status = -1;
@@ -306,11 +308,12 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         v_solv = malloc((size_t)nn * sizeof(double));
         if (!solv || !v_solv) status = -1;
     }
-    const int64_t nfit = dctx.nfit;
+    const int64_t nfit = dctx.nfit, nfit_lr = dctx_lr.nfit;
+    double *jk_lr = dfb_lr ? calloc((size_t)(ns * nn), sizeof(double)) : NULL;
     /* occupied factors L_s of the densities, one set after the other */
     float *df_occ = NULL;
     int64_t df_no[2] = {nel[0], nel[1]}, df_at[2] = {0, n * n};
-    if (dfb && fs.hyb_x != 0.0) {
+    if (dfb && (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0)) {
         /* those of the guess: D_s = L_s L_s^T (only needed when exact exchange runs) */
         double *vec = malloc((size_t)nn * sizeof(double)), *val = malloc((size_t)n * sizeof(double));
         df_occ = malloc((size_t)(ns * nn) * sizeof(float));
@@ -340,7 +343,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     for (it = 0; !status && it < max_it; it++) {
         const double iter0 = *mark;
-        int64_t nk_need = fs.hyb_x != 0.0 ? 1 : 0;
+        int64_t nk_need = (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0) ? 1 : 0;
         if (ns == 2)
             for (int64_t i = 0; i < nn; i++) Dt_d[i] = D_d[i] + D_d[nn + i];
         if (dfb) {
@@ -353,10 +356,17 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                             df_occ[df_at[s] + r * nel[s] + k] = (float)(sqrt(occ) * C_d[s * nn + r * nmo + k]);
                 }
                 double *ex = jk_d + (1 + s) * nn;
-                if (df_no[s])
+                if (df_no[s] && fs.hyb_x != 0.0)
                     status |= gdft_df_ex_f(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], 32, nthreads, ex);
                 else
                     memset(ex, 0, (size_t)nn * sizeof(double));
+                if (jk_lr && dfb_lr) {
+                    double *exl = jk_lr + s * nn;
+                    if (df_no[s])
+                        status |= gdft_df_ex_f(&bl, nfit_lr, n, df_no[s], dfb_lr, df_occ + df_at[s], 32, nthreads, exl);
+                    else
+                        memset(exl, 0, (size_t)nn * sizeof(double));
+                }
             }
         } else {
             job->ref->fock(ref, it, (int)nk_need, D_d, jk_d);
@@ -383,16 +393,18 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (solv) status |= gdft_solv_fock(solv, &m, Dt_d, v_solv, &e_solv);
         /* K[D] of a restricted job is the exchange of both spins, so half of it acts on each */
         const double kfac = (ns == 1 ? 0.5 : 1.0) * fs.hyb_x;
-        double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0;
+        const double kfac_lr = (ns == 1 ? 0.5 : 1.0) * fs.hyb_lr;
+        double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0, tr_klr = 0.0;
         for (int s = 0; s < ns; s++)
             for (int64_t i = 0; i < nn; i++) {
-                double jv = jk_d[i], kv = jk_d[(1 + s) * nn + i];
-                F_d[s * nn + i] = H_d[i] + jv - kfac * kv + (double)vxc_f[s * nn + i] + (solv ? v_solv[i] : 0.0);
+                double jv = jk_d[i], kv = jk_d[(1 + s) * nn + i], klv = jk_lr ? jk_lr[s * nn + i] : 0.0;
+                F_d[s * nn + i] = H_d[i] + jv - kfac * kv - kfac_lr * klv + (double)vxc_f[s * nn + i] + (solv ? v_solv[i] : 0.0);
                 tr_h += D_d[s * nn + i] * H_d[i];
                 tr_j += D_d[s * nn + i] * jv;
                 tr_k += D_d[s * nn + i] * kv;
+                tr_klr += D_d[s * nn + i] * klv;
             }
-        e_tot = tr_h + 0.5 * tr_j - 0.5 * kfac * tr_k + exc_val + enuc + e_solv;
+        e_tot = tr_h + 0.5 * tr_j - 0.5 * kfac * tr_k - 0.5 * kfac_lr * tr_klr + exc_val + enuc + e_solv;
 
         double max_err = 0.0;
         if (rohf) {
@@ -593,8 +605,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         status = gdft_solv_fock(solv, &m, Dt_d, v_solv, &e_solv);
     }
     free(v_solv);
-    free(jk_d); free(df_occ);
-    *w = (gdft_wfn){n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, solv, tbls, dctx};
+    free(jk_d); free(jk_lr); free(df_occ);
+    *w = (gdft_wfn){n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, solv, tbls, dctx, dctx_lr};
     /* spans the stage laps, which the clock of this function does not enclose */
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;
@@ -604,7 +616,7 @@ void gdft_wfn_free(gdft_wfn *w, const gdft_job *job) {
     if (w->Ds != w->D) free(w->Ds);
     free(w->C); free(w->eps); free(w->D); free(w->schwarz);
     free(w->C_f); free(w->D_f); free(w->Ds_f); free(w->C_occ);
-    gdft_dfit_free(&w->df);
+    gdft_dfit_free(&w->df); gdft_dfit_free(&w->df_lr);
     gdft_solv_close(w->solv);
     if (w->ref) job->ref->close(w->ref);
 }

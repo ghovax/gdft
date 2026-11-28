@@ -116,6 +116,7 @@ typedef struct {
     double hyb_x;
     gdft_xcfun xc;
     gdft_xcfxc fxc; /* the same functional for the response of excited states; needed by is_dft jobs with them */
+    double hyb_lr, omega;
 } gdft_func;
 
 /* molecule tables a caller-supplied backend sees */
