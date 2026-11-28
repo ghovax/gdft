@@ -395,9 +395,10 @@ static double dist_gap(int natm, const double *a, const double *b) {
 }
 
 static void print_opt(const case_res_t *r, const g16_opt_t *g) {
-    printf(" steps=%d conv=%d", r->steps, r->converged);
+    printf(", %d opt steps (%s)", r->steps, r->converged ? "converged" : "unconverged");
     if (g->natm == r->natm)
-        printf(" g16_steps=%d g16_conv=%d max_dr=%.4fA", g->steps, g->converged,
+        printf("; G16: %d steps (%s), $\\Delta r_{\\max} = %.4f$ Å",
+               g->steps, g->converged ? "converged" : "unconverged",
                dist_gap(r->natm, r->xyz_ang, g->xyz_ang));
 }
 
@@ -690,15 +691,15 @@ int main(int argc, char **argv) {
             fmt_sci_tex(fabs(r.energy - ref_e), de_col, sizeof(de_col));
             if (g_ok) snprintf(g_col, sizeof(g_col), "%.3f (**%.2f**)", g_ms / 1e3, g_ms / r.elapsed_ms);
             if (s_ok) snprintf(s_col, sizeof(s_col), "%.3f (**%.2f**)", s_ms / 1e3, s_ms / r.elapsed_ms);
-            else if (s_running) snprintf(s_col, sizeof(s_col), "running");
+            else if (s_running) snprintf(s_col, sizeof(s_col), "—");
             else if (has_stk) snprintf(s_col, sizeof(s_col), "timeout");
             printf("| %-28s | %-22s | %10.4f | %*s |",
                    case_col, wf, r.elapsed_ms / 1e3, opt_w, g_col);
             if (has_stk) printf(" %*s |", stk_w, s_col);
-            printf(" %22s | it=%d", de_col, r.iters);
-            if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
+            printf(" %22s | %d SCF iters", de_col, r.iters);
+            if (c->work == WK_FORCE) printf(", $g_{\\max} = %.5f$ Ha/$a_0$", r.grad_max);
             if (c->work == WK_OPT) print_opt(&r, &go);
-            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
+            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(", $S_1 = %.3f$ eV", r.ex_ev[0]);
             printf(" |\n");
             fflush(stdout);
         }
