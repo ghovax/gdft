@@ -102,7 +102,7 @@ const char *gjf_basis_key(const char *name) {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, stab, irc, scan, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
+    int method, basis, sp, force, opt, stab, irc, scan, bomd, admp, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
     int full;
 } route_t;
 
@@ -337,6 +337,22 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             if (METHODS[i].func == GJF_CCSDT) r->method = (int)i;
         return 0;
     }
+    if (!strcasecmp(key, "bomd") || !strcasecmp(key, "admp")) {
+        if (!strcasecmp(key, "bomd")) r->bomd = 1;
+        else r->admp = 1;
+        for (int i = 0; i < nopt; i++) {
+            int iv = 0; double dv = 0.0;
+            if (!strcasecmp(opt[i], "nvt")) job->md_nvt = 1;
+            else if (!strcasecmp(opt[i], "nve")) job->md_nvt = 0;
+            else if (!strcasecmp(opt[i], "readvelocity")) job->md_readv = 1;
+            else if (!strncasecmp(opt[i], "maxpoints=", 10) && gjf_int(opt[i] + 10, &iv) && iv > 0) job->md_maxpt = iv;
+            else if (!strncasecmp(opt[i], "stepsize=", 9) && gjf_num(opt[i] + 9, &dv) && dv > 0.0) job->md_step = dv;
+            else if (!strncasecmp(opt[i], "temperature=", 12) && gjf_num(opt[i] + 12, &dv) && dv >= 0.0) job->md_temp = dv;
+            else if (!strncasecmp(opt[i], "temp=", 5) && gjf_num(opt[i] + 5, &dv) && dv >= 0.0) job->md_temp = dv;
+            else return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
+        }
+        return 0;
+    }
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
     if (!nopt && !strcasecmp(key, "scan")) return r->scan = 1, job->scan_mode = 1, 0;
     if (!strcasecmp(key, "irc")) {
@@ -471,7 +487,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
 
     const int exc = r.td || r.tda || r.cis;
     /* Force and Opt combine with an excited-state method, which then names the state they act on */
-    if (r.sp + r.force + r.opt + r.stab + r.irc + r.scan > 1 || r.td + r.tda + r.cis > 1)
+    if (r.sp + r.force + r.opt + r.stab + r.irc + r.scan + r.bomd + r.admp > 1 || r.td + r.tda + r.cis > 1)
         return gjf_fail(rd, "one job type and one excited-state method per step");
     if (r.freq && r.force) return gjf_fail(rd, "Force and Freq cannot be combined");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
@@ -489,7 +505,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (job->pseudo && strcmp(job->basis, "gen")) return gjf_fail(rd, "Pseudo=Read needs a general basis: use GenECP");
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
     job->exc = (r.tda || r.cis) ? 2 : r.td ? 1 : 0;
-    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : r.irc ? GJF_IRC : r.scan ? GJF_SCAN_JOB : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
+    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : r.irc ? GJF_IRC : r.scan ? GJF_SCAN_JOB : r.bomd ? GJF_BOMD : r.admp ? GJF_ADMP : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
     job->nstates = r.nstates ? r.nstates : 3;
     job->spin = r.spin;
     job->full = r.full;

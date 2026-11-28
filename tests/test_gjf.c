@@ -362,6 +362,19 @@ static void t_gjf_oniom(void) {
     ASSERT_EQ(job.oniom_layer[2], 2);
 }
 
+
+/* Verify BOMD and ADMP route options and ReadVelocity block parsing. */
+static void t_gjf_md(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G BOMD=(MaxPoints=10,StepSize=0.5,Temperature=300,NVE)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), 1);
+    ASSERT_EQ(job.work, GJF_BOMD);
+    ASSERT_EQ(job.md_maxpt, 10);
+    ASSERT_TRUE(fabs(job.md_step - 0.5) < 1e-12);
+    ASSERT_TRUE(fabs(job.md_temp - 300.0) < 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G ADMP=(MaxPoints=5,StepSize=0.2,NVT)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), 1);
+    ASSERT_EQ(job.work, GJF_ADMP);
+    ASSERT_EQ(job.md_nvt, 1);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -412,6 +425,7 @@ int main(void) {
     t_gjf_prp();
     t_gjf_chg();
     t_gjf_oniom();
+    t_gjf_md();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -119,6 +119,17 @@ static int read_charges(gjf_rd *rd, gjf_job *job) {
     return 0;
 }
 
+static int read_vel(gjf_rd *rd, gjf_job *job) {
+    char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
+    for (int a = 0; a < job->natm; a++) {
+        if (!gjf_line(rd, line) || gjf_split(line, " \t,", tok) != 3)
+            return gjf_fail(rd, "ReadVelocity expects vx vy vz for every atom");
+        for (int c = 0; c < 3; c++)
+            if (!gjf_num(tok[c], &job->md_vel[3 * a + c])) return gjf_fail(rd, "bad velocity");
+    }
+    return 0;
+}
+
 static int read_gen(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP];
     while (job->connectivity && job->geom == GJF_GEOM_INPUT && gjf_line(rd, line) && !gjf_blank(line)) {
@@ -160,6 +171,7 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
     if (job->opt_ts == 3 && read_extra_mol(rd, job, job->xyz3)) return -1;
     if (job->scan_mode > 0 && read_modred(rd, job)) return -1;
     if (job->charge_flag == 1 && read_charges(rd, job)) return -1;
+    if (job->md_readv && read_vel(rd, job)) return -1;
 
     const int is_gen = !strcmp(job->basis, "gen");
     if (is_gen && read_gen(rd, job)) return -1;

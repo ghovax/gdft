@@ -11,7 +11,7 @@ typedef enum {
     GJF_B2PLYP, GJF_B2PLYPD3, GJF_MP2, GJF_CCSD, GJF_CCSDT, GJF_CASSCF, GJF_MRCI,
     GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X, GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO, GJF_FUNC_COUNT
 } gjf_func;
-typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC, GJF_SCAN_JOB } gjf_work;
+typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC, GJF_SCAN_JOB, GJF_BOMD, GJF_ADMP } gjf_work;
 typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
 /* where the molecule comes from: the input, the checkpoint (Geom=Check), or the checkpoint together with title,
  * charge and multiplicity (Geom=AllCheck, Opt=Restart) */
@@ -76,6 +76,8 @@ typedef struct {
     const char *oniom_basis[3];
     int oniom_layer[GJF_MAXATM], oniom_link_host[GJF_MAXATM], oniom_link_z[GJF_MAXATM];
     double oniom_link_scale[GJF_MAXATM];
+    int md_maxpt, md_nvt, md_readv;
+    double md_step, md_temp, md_vel[3 * GJF_MAXATM];
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */
