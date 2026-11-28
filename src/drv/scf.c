@@ -278,7 +278,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
     int64_t *occ_idx = malloc((size_t)m.nocc * sizeof(int64_t));
     double *occ_wt_d = malloc((size_t)m.nocc * sizeof(double));
-    double *fac_d = malloc((size_t)(n * m.nocc) * sizeof(double));
+    double *fac_d = malloc((size_t)(n * (job->scf_fermi > 0.0 ? nmo : m.nocc)) * sizeof(double));
     float *C_occ = malloc((size_t)(ns * n * m.nocc) * sizeof(float));
     for (int64_t i = 0; i < m.nocc; i++) { occ_idx[i] = i; occ_wt_d[i] = sqrt(occ); }
     const float *occ_ptrs[2] = {C_occ, C_occ + n * m.nocc};
