@@ -1,6 +1,8 @@
 /* The route section: methods, basis sets, job types and their options. */
 #include "parse.h"
 #include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -31,7 +33,7 @@ const char *gjf_basis_key(const char *name) {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, root, pure, cart, nosymm;
+    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
 } route_t;
 
 /* the value of "maxcycle=n" */
@@ -79,6 +81,21 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             return gjf_fail(rd, "unsupported SCF option: %s", opt[i]);
         }
     }
+    return 0;
+}
+
+/* Raman activities need polarizability derivatives, so only their omission is accepted */
+static int freq_opts(gjf_rd *rd, char opt[][TOK_CAP], int nopt) {
+    for (int i = 0; i < nopt; i++)
+        if (strcasecmp(opt[i], "noraman")) return gjf_fail(rd, "unsupported Freq option: %s", opt[i]);
+    return 0;
+}
+
+/* the value of Temperature= and Pressure= */
+static int positive(gjf_rd *rd, const char *tok, const char *val, double *out) {
+    char *end = NULL;
+    *out = strtod(val, &end);
+    if (!*val || *end || !(*out > 0.0) || !isfinite(*out)) return gjf_fail(rd, "a positive number is needed: %s", tok);
     return 0;
 }
 
@@ -151,6 +168,9 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
+    if (!strcasecmp(key, "freq")) return r->freq = 1, freq_opts(rd, opt, nopt);
+    if (!strcasecmp(key, "temperature")) return positive(rd, tok, val, &job->temp);
+    if (!strcasecmp(key, "pressure")) return positive(rd, tok, val, &job->press);
     if (!strcasecmp(key, "geom")) return geom_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "pseudo")) {
         if (nopt != 1 || strcasecmp(opt[0], "read")) return gjf_fail(rd, "only Pseudo=Read is supported: %s", tok);
@@ -225,6 +245,11 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     /* Force and Opt combine with an excited-state method, which then names the state they act on */
     if (r.sp + r.force + r.opt > 1 || r.td + r.tda + r.cis > 1)
         return gjf_fail(rd, "one job type and one excited-state method per step");
+    if (r.freq && (r.force || exc)) return gjf_fail(rd, "Freq is available for ground states, alone or after Opt");
+    if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
+    job->freq = r.freq;
+    if (!(job->temp > 0.0)) job->temp = 298.15;
+    if (!(job->press > 0.0)) job->press = 1.0;
     job->func = r.method >= 0 ? METHODS[r.method].func : GJF_HF;
     if (r.cis) {
         if ((r.method >= 0 && METHODS[r.method].func != GJF_HF) || r.td || r.tda) return gjf_fail(rd, "CIS takes no other method or excited-state keyword");

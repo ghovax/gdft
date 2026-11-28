@@ -74,6 +74,48 @@ static void add_group(entry_t *e, const char *frame) {
     }
 }
 
+void g16_block_back(const g16_frame *f, const double *std, double *out) {
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            double sum = 0.0;
+            for (int k = 0; k < 3; k++)
+                for (int l = 0; l < 3; l++) sum += f->rot[3 * k + i] * std[3 * k + l] * f->rot[3 * l + j];
+            out[3 * i + j] = sum;
+        }
+}
+
+/* "ZeroPoint", "Thermal", "DipoleDeriv" and "Polar" of a harmonic analysis, in the input orientation */
+static void add_response(entry_t *e, const g16_trace *t, const gdft_res *res) {
+    double turned[9];
+    add(e, "\\DipoleDeriv=");
+    for (int a = 0; a < t->in->natm; a++) {
+        g16_block_back(t->frame, res->freq->dipd + 9 * a, turned);
+        for (int k = 0; k < 9; k++) add(e, "%s", a || k ? "," : ""), add_num(e, turned[k], 7);
+    }
+    g16_block_back(t->frame, res->freq->polar, turned);
+    static const int LOWER[6] = {0, 3, 4, 6, 7, 8};
+    add(e, "\\Polar=");
+    for (int k = 0; k < 6; k++) add(e, "%s", k ? "," : ""), add_num(e, turned[LOWER[k]], 7);
+}
+
+/* force constants by rows of the lower triangle, then the gradient */
+static void add_derivs(entry_t *e, const g16_trace *t, const gdft_res *res) {
+    const int natm = t->in->natm, nx = 3 * natm;
+    add(e, "\\NImag=%d\\\\", t->nimag);
+    for (int i = 0; i < nx; i++)
+        for (int j = 0; j <= i; j++) {
+            double block[9], turned[9];
+            for (int a = 0; a < 3; a++)
+                for (int b = 0; b < 3; b++) block[3 * a + b] = res->freq->hess[(i / 3 * 3 + a) * nx + j / 3 * 3 + b];
+            g16_block_back(t->frame, block, turned);
+            add(e, "%s", i ? "," : ""), add_num(e, turned[3 * (i % 3) + j % 3], 8);
+        }
+    double grad[3 * GJF_MAXATM];
+    g16_frame_back(t->frame, natm, res->grad, 0, grad);
+    add(e, "\\\\");
+    for (int i = 0; i < nx; i++) add(e, "%s", i ? "," : ""), add_num(e, grad[i], 8);
+}
+
 /* the map of frame f applied to the rows and columns of a symmetric tensor */
 static void tensor_back(const g16_frame *f, const float *std, double *out) {
     const int at[3][3] = {{0, 3, 4}, {3, 1, 5}, {4, 5, 2}}; /* order XX, YY, ZZ, XY, XZ, YZ */
@@ -102,10 +144,17 @@ static void add_properties(entry_t *e, const g16_trace *t, const gdft_res *res) 
         add_num(e, res->s2a, 6);
     }
     add(e, "\\RMSD=%.3e", res->scf_rmsd);
-    if (in->work == GJF_FORCE || in->work == GJF_OPT) {
+    const int freq = in->freq && res->freq;
+    if (in->work == GJF_FORCE || in->work == GJF_OPT || freq) {
         double sum = 0.0;
         for (int i = 0; i < 3 * in->natm; i++) sum += res->grad[i] * res->grad[i];
         add(e, "\\RMSF=%.3e", sqrt(sum / (3 * in->natm)));
+    }
+    if (freq) {
+        add(e, "\\ZeroPoint=");
+        add_num(e, t->zpe, 7);
+        add(e, "\\Thermal=");
+        add_num(e, t->thermal, 7);
     }
     if (in->exc) return;
     const double dip[3] = {p->mom[0], p->mom[1], p->mom[2]};
@@ -113,6 +162,7 @@ static void add_properties(entry_t *e, const g16_trace *t, const gdft_res *res) 
     g16_frame_back(t->frame, 1, dip, 0, given);
     add(e, "\\Dipole=");
     for (int k = 0; k < 3; k++) add_num(e, given[k], 7), add(e, "%s", k < 2 ? "," : "");
+    if (freq) add_response(e, t, res);
     float traceless[6];
     const float avg = (p->mom[3] + p->mom[4] + p->mom[5]) / 3.0f;
     for (int k = 0; k < 6; k++) traceless[k] = p->mom[3 + k] - (k < 3 ? avg : 0.0f);
@@ -135,7 +185,10 @@ int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz
     struct tm tm;
     if (localtime_r(&now, &tm)) strftime(date, sizeof(date), "%e-%b-%Y", &tm);
     g16_formula(in, 1, formula, sizeof(formula));
-    const char *type = in->work == GJF_OPT ? "FOpt" : in->work == GJF_FORCE ? "Force" : "SP";
+    const char *type = in->work == GJF_OPT     ? "FOpt"
+                       : in->work == GJF_FORCE ? "Force"
+                       : in->freq              ? "Freq"
+                                               : "SP";
     char method[32];
     if (!in->exc)
         snprintf(method, sizeof(method), "%s", g16_method(in->func, in->unres));
@@ -171,7 +224,12 @@ int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz
         if (gdft_pg_find(in->natm, in->z, now_xyz, t->bl, GDFT_PG_TOL, &pg)) pg = t->frame->pg;
         add_group(&e, pg.frame);
     }
-    add(&e, "\\\\@");
+    if (in->freq && res->freq) {
+        add_derivs(&e, t, res);
+        add(&e, "\\\\\\@");
+    } else {
+        add(&e, "\\\\@");
+    }
     if (!e.failed) {
         for (size_t i = 0; i < e.len; i += WIDTH) fprintf(t->out, " %.*s\n", WIDTH, e.text + i);
         fprintf(t->out, "\n\n NATURE IS PLEASED WITH SIMPLICITY.\n\n                                   -- ISAAC NEWTON\n");

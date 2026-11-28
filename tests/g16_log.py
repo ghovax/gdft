@@ -222,6 +222,39 @@ def main():
         ):
             assert line in log, line
         print("uhf spin", entry["properties"]["S2"], entry["properties"]["S2A"])
+
+        # Opt Freq runs the frequencies as a second step at the optimized geometry
+        code, path = run_g16_step(
+            binary, folder, "freq", f"# opt freq hf/sto-3g\n\n{MOL}"
+        )
+        assert code == 0, path.read_text()
+        result = read_gaussian(path)
+        assert result["status"]["state"] == "complete", result["status"]
+        # the internal step shares the linked job of the optimization, as in a log of Gaussian
+        (job,) = result["jobs"]
+        assert job["optimization_history"][-1]["completed"]
+        waves = job["frequencies"]
+        assert len(waves) == len(job["ir_intensities"]) == 3 and min(waves) > 1000.0
+        thermo = job["thermochemistry"]
+        assert thermo["symmetry_number"] == 2 and thermo["temperature"] == 298.15
+        # half the sum of the wavenumbers, in hartree
+        assert abs(thermo["zero_point"] - 0.5 * sum(waves) * 4.5563353e-6) < 2e-6
+        assert thermo["gibbs"] < thermo["energy_zero_point"] < thermo["enthalpy"]
+        assert next(c["component"] for c in job["thermal_components"]) == "total"
+        first, last = job["archives"]
+        assert (first["job_type"], last["job_type"]) == ("FOpt", "Freq"), last
+        assert int(last["properties"]["NImag"]) == 0, last
+        assert job["hessians"], "force constants"
+        print("freq", waves, thermo["zero_point"], thermo["gibbs"])
+
+        # second derivatives of effective core potentials are not available
+        core = (
+            "# freq hf/genecp\n\nhbr\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\nBr H 0\nSTO-3G\n****\n\n"
+            "Br 0\nX 0 28\nl\n1\n2 1.0 0.0\n\n"
+        )
+        code, path = run_g16_step(binary, folder, "freqecp", core)
+        log = path.read_text()
+        assert code != 0 and "not available with effective core potentials" in log, log
     print("ok")
 
 

@@ -64,8 +64,16 @@ static int run_steps(FILE *out, const char *text, const char *scratch, const cha
 #endif
         err[0] = '\0';
         if (nsteps > 1) fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", nsteps);
+        const int then_freq = job->freq && job->work == GJF_OPT;
         status = g16_run(out, job, scratch, exe, nthreads);
         if (!status) g16_print_end(out, 0, exe);
+        /* Opt Freq: the frequencies are a step of their own at the optimized geometry of the checkpoint */
+        if (!status && then_freq) {
+            g16_freq_step(job);
+            fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", ++nsteps);
+            status = g16_run(out, job, scratch, exe, nthreads);
+            if (!status) g16_print_end(out, 0, exe);
+        }
     }
     if (!status && !nsteps) snprintf(err, cap, "the input is empty"), status = -1;
     free(job);

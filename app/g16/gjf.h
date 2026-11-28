@@ -29,6 +29,8 @@ typedef struct {
     int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
     int root; /* excited state of interest, from 1 */
     int nosymm;
+    int freq;           /* harmonic analysis, after the optimization when the work is one */
+    double temp, press; /* of the thermochemistry, kelvin and atmospheres */
     int cartd; /* Cartesian d functions: 6D, the default of 6-31G(d,p) */
     int gfinput, gfprint; /* print the basis as general basis input, and shell by shell */
     int scf_maxit, opt_maxit; /* 0 when the route sets none */

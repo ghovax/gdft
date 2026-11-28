@@ -50,6 +50,17 @@ static void route_options_parse(void) {
     ASSERT_TRUE(!strcmp(job.basis, "sto3g"));
 }
 
+static void freq_options_parse(void) {
+    ASSERT_EQ(parse_text("# hf freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.freq && job.work == GJF_SP);
+    ASSERT_NEAR(job.temp, 298.15, 1e-9);
+    ASSERT_NEAR(job.press, 1.0, 1e-9);
+    ASSERT_EQ(parse_text("# opt freq=noraman temperature=400 pressure=2\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.freq && job.work == GJF_OPT);
+    ASSERT_NEAR(job.temp, 400.0, 1e-9);
+    ASSERT_NEAR(job.press, 2.0, 1e-9);
+}
+
 static void zmatrix_geom_matches(void) {
     /* hydrogen peroxide with variables, then a dummy atom with literals */
     ASSERT_EQ(parse_text("# opt\n\nt\n\n0 1\nO1\nO2 O1 roo\nH1 O1 roh O2 aoo\nH2 O2 roh O1 aoo H1 d\n"
@@ -158,7 +169,9 @@ static void spin_kind_follows(void) {
 
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
-        "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
+        "# freq=raman\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# td freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
         "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 1\nH 0 0 0\n",
         "# rhf\n\nt\n\n0 2\nH 0 0 0\n",                    "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -180,6 +193,7 @@ static void unsupported_input_fails(void) {
 int main(void) {
     cartesian_input_parses();
     route_options_parse();
+    freq_options_parse();
     zmatrix_geom_matches();
     link_steps_separate();
     editor_styles_parse();

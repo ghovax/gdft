@@ -183,6 +183,14 @@ int gdft_rigid_modes(const void * blas, int64_t natom, const float * masses, con
  */
 int gdft_harm(const void * blas, int64_t natom, const float * masses, const float * hess, const float * rigid, int64_t rigid_rank, const float * dip_derivs, float wnum_fac, float wnum_e_val, float ir_fac, float * out_wnums, float * out_modes, float * out_zpe, float * out_ir);
 /**
+ * @brief Principal moments and axes of inertia about the center of mass.
+ *
+ * @param[out] moments Ascending principal moments in the units of mass times length squared of the inputs, length 3.
+ * @param[out] axes Their unit axes as rows, shape `(3, 3)`.
+ * @return 0 on success, or `1` if the eigendecomposition fails.
+ */
+int gdft_inertia(const void * blas, int64_t natom, const float * masses, const float * xyz, double * moments, double * axes);
+/**
  * @brief Compute rigid-rotor rotational thermal energy and entropy contributions.
  *
  * Diagonalizes the molecular inertia tensor in SI units, detects linear vs nonlinear geometry using @p lin_tol, and evaluates @f$ E_{\text{rot}} @f$ and @f$ S_{\text{rot}} @f$ in Hartree and Hartree/K.

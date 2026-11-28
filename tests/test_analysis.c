@@ -111,6 +111,15 @@ int main(void) {
     ASSERT_EQ(gdft_rot_terms(&bl, 3, m3, xyz3, 298.15, 2, 1e-6, &rot_e, &rot_s), 0);
     ASSERT_TRUE(rot_e > 0.0 && rot_s > 0.0);
 
+    /* two unit masses a bohr either side of the centre: one vanishing moment along their line, two of 2 */
+    const float line[6] = {-1.0f, 0, 0, 1.0f, 0, 0};
+    double moments[3] = {0.0}, axes[9] = {0.0};
+    ASSERT_EQ(gdft_inertia(&bl, 2, masses2, line, moments, axes), 0);
+    ASSERT_NEAR(moments[0], 0.0, 1e-6);
+    ASSERT_NEAR(moments[1], 2.0, 1e-6);
+    ASSERT_NEAR(moments[2], 2.0, 1e-6);
+    ASSERT_NEAR(fabs(axes[0]), 1.0, 1e-6);
+
     /* CHELPG charge fitting: 2 atoms at (-1,0,0), (1,0,0) with exact q=(0.5,-0.5) */
     const float gpts[4 * 3] = {-3,0,0, 3,0,0, 0,2,0, 0,0,2};
     const float a_pos[2 * 3] = {-1,0,0, 1,0,0};
