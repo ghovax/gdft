@@ -360,7 +360,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .smult = in->mult, .unres = in->unres, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
         .cartd = in->cartd, .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
         /* a gradient or second derivative needs a tighter density than an energy */
-        .scf_err = in->tight || in->work == GJF_FORCE || in->freq ? SCF_TIGHT_ERR : 0.0,
+        .scf_err = in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = in->work == GJF_FORCE || in->work == GJF_OPT ? in->root : 0, .root_tda = in->exc == 2,

@@ -1625,13 +1625,33 @@ static void vpot_blk(const gdft_blas *blas, const eval_t *e, const float *phi, i
     if (na != n) scatter_square(e->fns, na, n, vsub, tgt);
 }
 
+/* Pairwise float32 accumulation of block values: part[k] holds the sum of 2^k blocks while bit k of count is set, so the
+ * rounding grows with the logarithm of the block count; a running sum over a molecular grid drifts by up to 1e-3. */
+typedef struct {
+    float part[40];
+    uint64_t count;
+} pair_sum;
+
+static inline void pair_add(pair_sum *s, float val) {
+    int k = 0;
+    for (; s->count >> k & 1u; k++) val += s->part[k];
+    s->part[k] = val, s->count++;
+}
+
+static inline float pair_total(const pair_sum *s) {
+    float val = 0.0f;
+    for (int k = 0; k < 40; k++)
+        if (s->count >> k & 1u) val += s->part[k];
+    return val;
+}
+
 static void vpot_wrk(void *ctx, int thr) {
     pass_t *job = ctx;
     const gdft_xcgrid *grid = job->grid;
     const int64_t n = job->basis->nao, n2 = n * n, nspin = job->nmat;
     const int level = job->level, order = level ? 1 : 0;
     float *mine = job->parts + (size_t)thr * job->stride;
-    float energy = 0.0f, electrons = 0.0f;
+    pair_sum energy = {.count = 0}, electrons = {.count = 0};
     eval_t e;
     dens_t s;
     float *z = fscr(0, n * CHUNK);
@@ -1657,19 +1677,21 @@ static void vpot_wrk(void *ctx, int thr) {
         if (max < 1e-12f) continue;
         deriv_t d;
         blk_xcfun(job->xc, &job->k, nspin, level, np, v, &d);
+        float blk_e = 0.0f, blk_n = 0.0f;
         for (int64_t p = 0; p < np; p++) {
             const float t = v[0].rho[p] + (nspin == 2 ? v[1].rho[p] : 0.0f);
-            energy += w[p] * t * d.exc[p];
-            electrons += w[p] * t;
+            blk_e += w[p] * t * d.exc[p];
+            blk_n += w[p] * t;
         }
+        pair_add(&energy, blk_e), pair_add(&electrons, blk_n);
         for (int64_t spin = 0; spin < nspin; spin++) {
             wtd_t wtd;
             blk_wts(nspin, spin, level, np, w, &d, v, &wtd);
             vpot_blk(job->blas, &e, phi, n, na, np, level, &wtd, z, vsub, mine + spin * n2);
         }
     }
-    job->sums[8 * thr] = energy;
-    job->sums[8 * thr + 1] = electrons;
+    job->sums[8 * thr] = pair_total(&energy);
+    job->sums[8 * thr + 1] = pair_total(&electrons);
 }
 
 /* Restricted (nspin 1) or unrestricted (nspin 2) potential.
