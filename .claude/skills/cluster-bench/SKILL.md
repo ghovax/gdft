@@ -1,5 +1,5 @@
 ---
-name: cluster
+name: cluster-bench
 description: >
   Access, build, benchmark, and test libgdft on the YCU Shimazaki Group Slurm cluster (Dual AMD EPYC 7443 compute
   nodes), and run fair baseline comparisons against the system default Gaussian 16 installation. Use when syncing code
