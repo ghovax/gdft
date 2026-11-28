@@ -58,7 +58,7 @@ static double now_sec(void) {
     return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
 
-typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT, WK_FREQ, WK_STAB } work_t;
+typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT, WK_FREQ, WK_STAB, WK_BOMD, WK_ADMP, WK_PBC } work_t;
 typedef enum {
     FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0,
     FUNC_BLYP, FUNC_BP86, FUNC_TPSS, FUNC_M062X, FUNC_CAM_B3LYP, FUNC_WB97XD, FUNC_B2PLYP,
@@ -169,6 +169,10 @@ static const bench_case_t CASES[] = {
     {"li_bilayer_pbe_gd3bj",      "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -770.0000,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
     {"li_bilayer_force_gd3bj",    "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_FORCE,  1, -770.0000,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
     {"fe_coronene_pbe",           "fe_coronene",  NULL, 2, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -2160.0000,  0.0, 0.0},
+    {"water_charge_hf",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -74.9675,    0.0, 0.0},
+    {"h2_bomd_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_BOMD,   1, -1.1167,     0.0, 0.0},
+    {"h2_admp_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_ADMP,   1, -1.1167,     0.0, 0.0},
+    {"h2_pbc_gamma",              "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_PBC,    1, -1.3184,     0.0, 0.0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -180,6 +184,7 @@ static int elem_z(const char *sym) {
 
 static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
     if (strcmp(mol_name, "water") == 0) return XYZ_WATER;
+    if (strcmp(mol_name, "h2") == 0) return "2\nh2\nH 0 0 0\nH 0 0 0.74\n";
     if (strcmp(mol_name, "ammonium") == 0) return XYZ_AMMONIUM;
     if (strcmp(mol_name, "water_dimer") == 0) return XYZ_DIMER;
     if (strcmp(mol_name, "benzene") == 0) return XYZ_BENZENE;
@@ -454,9 +459,18 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     gdft_res res = {.grad = grad, .freq = c->work == WK_FREQ ? &freq : NULL, .spec = spec, .states = states, .state_cap = 5};
     job.nstates = 5;
     const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_FREQ ? GDFT_FREQ : c->work == WK_TD_TDA ? GDFT_TDA : c->work == WK_TD_RPA ? GDFT_RPA : c->work == WK_STAB ? GDFT_STAB : GDFT_SP;
+    const double pbc_tv[9] = {0.0, 0.0, 2.0 * BOHR_ANG, 0, 0, 0, 0, 0, 0};
+    if (c->work == WK_PBC) { job.n_tv = 1; job.pbc_nk = 1; memcpy(job.tv, pbc_tv, sizeof(pbc_tv)); }
+    const double chg_xyz[6] = {2.0 * BOHR_ANG, 0, 0, -2.0 * BOHR_ANG, 1.0 * BOHR_ANG, 0};
+    const double chg_q[2] = {0.5, -0.5};
+    if (strcmp(c->name, "water_charge_hf") == 0) { job.nchg = 2; job.chg_xyz = chg_xyz; job.chg_q = chg_q; }
     const int status = c->work == WK_OPT
                            ? gdft_opt_run(&job, fin, getenv("GDFT_OPT_TRACE") ? print_trace : NULL, (void *)c->name, &res)
-                           : gdft_job_run(&job, work, NULL, &res);
+                           : (c->work == WK_BOMD || c->work == WK_ADMP)
+                                 ? gdft_md_run(&job, c->work == WK_ADMP, 0, 4, 0.2, 200.0, NULL, NULL, NULL, fin, &res)
+                                 : c->work == WK_PBC
+                                       ? gdft_pbc_run(&job, GDFT_SP, &res)
+                                       : gdft_job_run(&job, work, NULL, &res);
     out->elapsed_ms = (now_sec() - t0) * 1e3;
     out->energy = res.energy, out->grad_max = res.grad_max, out->natm = natm, out->iters = res.iters;
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;

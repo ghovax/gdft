@@ -48,14 +48,6 @@ static double ic_angle(const double *x, int a, int b, int c, double *g, int dof)
     return th;
 }
 
-static void cross3(const double *a, const double *b, double *c) {
-    c[0] = a[1] * b[2] - a[2] * b[1];
-    c[1] = a[2] * b[0] - a[0] * b[2];
-    c[2] = a[0] * b[1] - a[1] * b[0];
-}
-
-static double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-
 static double ic_dihedral(const double *x, int a, int b, int c, int d, double *g, int dof) {
     double b1[3], b2[3], b3[3], n1[3], n2[3], m1[3];
     for (int k = 0; k < 3; k++) {

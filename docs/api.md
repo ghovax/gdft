@@ -88,3 +88,10 @@ gdft_trc_free();
 - With `gdft_cint.r` set to `int1e_r_sph`, each state also gets `dip` (`<0|r|n>`), `vel` (`<0|nabla|n>`), `osc`, `oscv`, and `has_osc` is set.
 - `gdft_exg_tmom` is the kernel behind the moments: `X + Y` amplitudes for the length gauge, `X - Y` for the velocity gauge.
 - A wave function that did not converge is reported in `res.scf_unconv`, and no gradient, excited state or further optimization step is derived from it.
+
+## Phase 2 and Phase 3 Drivers
+
+- `gdft_scan_run(job, coords_out, e_out, xyz_out, res)` runs rigid (`scan_mode=1`) or relaxed (`scan_mode=2`) internal-coordinate scans defined in `job->mods`.
+- `gdft_oniom_run(job, spec, work, opt, xyz_out, res)` evaluates 2-layer or 3-layer subtractive ONIOM energies, Jacobian-projected gradients, `EmbedCharge` polarization, and BFGS optimization.
+- `gdft_md_run(job, admp, nvt, maxpoints, stepsize_fs, temp_k, vel_in, trace, ctx, xyz_out, res)` propagates Born-Oppenheimer MD (`admp=0`) or McWeeny-purified ADMP (`admp=1`).
+- `gdft_pbc_run(job, work, res)` solves Gamma-point and Monkhorst-Pack k-point periodic GTO SCF and finite-difference forces using `job->tv` and `job->pbc_nk`.

@@ -477,8 +477,13 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     if (res->scf_unconv) fprintf(out, " >>>>>>>>>> Convergence criterion not met.\n");
     if (res->e_corr != 0.0)
         fprintf(out, " E(%s) = %15.10f  E_corr = %13.10f\n", g16_method(t->in->func, t->in->unres), res->energy, res->e_corr);
-    fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n", g16_method(t->in->func, t->in->unres),
-            res->energy, res->iters);
+    if (t->in->func == GJF_MP2)
+        fprintf(out, " E2 = %15.10f EUMP2 = %18.10f\n", res->e_corr, res->energy);
+    else if (t->in->func == GJF_CCSDT)
+        fprintf(out, " CCSD(T)= %18.10f\n", res->energy);
+    fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n",
+            t->in->func == GJF_CCSDT ? (t->in->unres ? "UHF" : "RHF") : g16_method(t->in->func, t->in->unres),
+            t->in->func == GJF_CCSDT ? (res->energy - res->e_corr) : res->energy, res->iters);
     const gdft_prop *p = t->prop;
     const int props = p && p->ke != 0.0f;
     if (props) {
