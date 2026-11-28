@@ -37,6 +37,13 @@ static void on_irc_pt(void *ctx, const gdft_irc_pt *pt) {
 }
 
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
+    if (in->oniom_layers > 0) {
+        char err[256] = "";
+        const gdft_work w = in->work == GJF_FORCE ? GDFT_FORCE : GDFT_SP;
+        const int st = g16_oniom_run(in, job, w, in->work == GJF_OPT, fin, res, err, sizeof(err));
+        if (st == 0) fprintf(log->out, " ONIOM: extrapolated energy = %16.10f\n", res->energy);
+        return st;
+    }
     if (in->work == GJF_SCAN_JOB || (in->work == GJF_OPT && in->scan_mode == 2 && in->nmods > 0)) {
         const int npts = in->nmods > 0 ? in->mods[0].nsteps + 1 : 1;
         double *coords = calloc((size_t)npts, sizeof(double));
@@ -91,7 +98,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     /* an optimization prints its states with every step */
     if (in->exc && in->work != GJF_OPT)
         g16_link(log, 914), g16_print_td_iters(log, res), g16_print_states(out, in, res);
-    if (in->work != GJF_OPT && !job->nddo && res->prop)
+    if (in->work != GJF_OPT && !job->nddo && !in->oniom_layers && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
     if (in->work == GJF_STAB) {

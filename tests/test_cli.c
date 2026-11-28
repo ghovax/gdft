@@ -487,6 +487,60 @@ static void t_chg_ref(void) {
     ASSERT_TRUE(strstr(s, "Normal termination") != NULL);
 }
 
+
+/* Verify 2-layer, 3-layer, EmbedCharge, Force, and Opt ONIOM runs. */
+static void t_oniom_ref(void) {
+    char s[65536];
+    /* Ethane C-C split: CH3(H) - CH3(L) with H link atom capping C2->C1 */
+    write_text("a.gjf",
+        "#P ONIOM(HF/STO-3G:PM7) Force\n\noniom2\n\n0 1\n"
+        "C  0.000  0.000  0.000 H\n"
+        "H  0.000  1.010 -0.380 H\n"
+        "H  0.875 -0.505 -0.380 H\n"
+        "H -0.875 -0.505 -0.380 H\n"
+        "C  0.000  0.000  1.530 L H 1\n"
+        "H  0.000 -1.010  1.910 L\n"
+        "H -0.875  0.505  1.910 L\n"
+        "H  0.875  0.505  1.910 L\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "ONIOM: extrapolated energy") != NULL &&
+                strstr(s, "Normal termination") != NULL);
+
+    /* 2-layer ONIOM with EmbedCharge on H2O dimer */
+    write_text("a.gjf",
+        "#P ONIOM(HF/STO-3G:PM7)=EmbedCharge\n\noniom_emb\n\n0 1\n"
+        "O 0.000 0.000 0.000 H\nH 0.000 0.757 0.586 H\nH 0.000 -0.757 0.586 H\n"
+        "O 2.900 0.000 0.000 L\nH 3.500 0.757 0.000 L\nH 3.500 -0.757 0.000 L\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "ONIOM: extrapolated energy") != NULL &&
+                strstr(s, "Normal termination") != NULL);
+
+    /* 2-layer ONIOM Opt on ethane */
+    write_text("a.gjf",
+        "#P ONIOM(HF/STO-3G:PM7) Opt\n\noniom_opt\n\n0 1\n"
+        "C  0.000  0.000  0.000 H\n"
+        "H  0.000  1.010 -0.380 H\n"
+        "H  0.875 -0.505 -0.380 H\n"
+        "H -0.875 -0.505 -0.380 H\n"
+        "C  0.000  0.000  1.530 L H 1\n"
+        "H  0.000 -1.010  1.910 L\n"
+        "H -0.875  0.505  1.910 L\n"
+        "H  0.875  0.505  1.910 L\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "ONIOM: extrapolated energy") != NULL &&
+                strstr(s, "Normal termination") != NULL);
+
+    /* 3-layer ONIOM(HF/STO-3G:PM7:AM1) */
+    write_text("a.gjf",
+        "#P ONIOM(HF/STO-3G:PM7:AM1)\n\noniom3\n\n0 1\n"
+        "O 0.000 0.000 0.000 H\nH 0.000 0.757 0.586 H\nH 0.000 -0.757 0.586 H\n"
+        "O 2.900 0.000 0.000 M\nH 3.500 0.757 0.000 M\nH 3.500 -0.757 0.000 M\n"
+        "O 5.800 0.000 0.000 L\nH 6.400 0.757 0.000 L\nH 6.400 -0.757 0.000 L\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "ONIOM: extrapolated energy") != NULL &&
+                strstr(s, "Normal termination") != NULL);
+}
+
 static void t_cli_opt(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -527,6 +581,7 @@ int main(int argc, char **argv) {
     t_props();
     t_div_sys();
     t_chg_ref();
+    t_oniom_ref();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

@@ -435,6 +435,24 @@ typedef void (*gdft_irc_trace)(void *ctx, const gdft_irc_pt *pt);
 int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
                  double *xyz_out, gdft_res *res);
 /* Run rigid or relaxed PES scan along internal coordinate(s); writes coords_out and e_out (len >= nsteps + 1). */
+
+/* Multi-scale 2-layer or 3-layer ONIOM specification and driver. */
+typedef struct {
+    int nlayers; /* 2 or 3 */
+    int embed;   /* 1 for electrostatic embedding of Low-layer charges into High layer */
+    const gdft_func *funcs[3];
+    const char *bases[3];
+    const gdft_elem *elems[3];
+    int nelems[3];
+    int nddo[3];
+    const int *layer;          /* (natm) 0=High, 1=Medium, 2=Low */
+    const int *link_host;      /* (natm) 0-based host atom index for link cap, or -1 */
+    const int *link_z;         /* (natm) atomic number of link cap (default 1 = H) */
+    const double *link_scale;  /* (natm) link bond scale factor g (default 0.723886) */
+} gdft_oniom_spec;
+
+int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *spec, gdft_work work, int opt, double *xyz_out, gdft_res *res);
+
 int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double *xyz_out, gdft_res *res);
 
 #ifdef __cplusplus

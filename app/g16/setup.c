@@ -467,3 +467,23 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     };
     return 0;
 }
+
+int g16_oniom_run(const gjf_job *in, const gdft_job *job, gdft_work work, int opt, double *fin, gdft_res *res, char *err, size_t cap) {
+    gdft_oniom_spec sp = {.nlayers = in->oniom_layers, .embed = in->oniom_embed, .layer = in->oniom_layer,
+                          .link_host = in->oniom_link_host, .link_z = in->oniom_link_z, .link_scale = in->oniom_link_scale};
+    g16_func *fs[3] = {0};
+    for (int l = 0; l < in->oniom_layers; l++) {
+        fs[l] = g16_func_open(in->oniom_func[l]);
+        if (!fs[l]) { for (int k = 0; k < l; k++) g16_func_close(fs[k]); return -1; }
+        sp.funcs[l] = (in->unres || in->rohf) ? &fs[l]->ufunc : &fs[l]->func;
+        sp.bases[l] = in->oniom_basis[l];
+        sp.nddo[l] = (in->oniom_func[l] >= GJF_PM7 && in->oniom_func[l] <= GJF_MNDO) ? (int)(in->oniom_func[l] - GJF_PM7 + 1) : 0;
+        const libset *orb = load_set(sp.bases[l], err, cap);
+        if (!orb) { for (int k = 0; k <= l; k++) g16_func_close(fs[k]); return -1; }
+        sp.elems[l] = orb->elems;
+        sp.nelems[l] = orb->nelem;
+    }
+    const int st = gdft_oniom_run(job, &sp, work, opt, fin, res);
+    for (int l = 0; l < in->oniom_layers; l++) g16_func_close(fs[l]);
+    return st;
+}
