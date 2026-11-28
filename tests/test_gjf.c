@@ -167,8 +167,27 @@ static void spin_kind_follows(void) {
     }
 }
 
+static void solvent_keywords_select_model(void) {
+    static const char *const ROUTE[] = {"# hf scrf", "# hf SCRF=CPCM", "# hf scrf=(iefpcm,solvent=Acetonitrile)",
+                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)"};
+    static const char *const NAME[] = {"water", "water", "acetonitrile", "n,n-dimethylformamide"};
+    static const int CPCM[] = {0, 1, 0, 1};
+    for (int i = 0; i < 4; i++) {
+        char text[160];
+        snprintf(text, sizeof(text), "%s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n", ROUTE[i]);
+        ASSERT_EQ(parse_text(text), 1);
+        ASSERT_TRUE(job.solvent == gjf_solvent_find(NAME[i]));
+        ASSERT_EQ(job.cpcm, CPCM[i]);
+    }
+    ASSERT_TRUE(gjf_solvent_find("Cyclo Hexane") == gjf_solvent_find("cyclohexane"));
+    ASSERT_EQ(parse_text("# hf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n"), 1);
+    ASSERT_TRUE(!job.solvent);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
+        "# scrf=smd\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# td scrf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",    "# freq scrf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq=raman\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# td freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
@@ -202,6 +221,7 @@ int main(void) {
     potential_section_follows();
     function_kind_follows();
     spin_kind_follows();
+    solvent_keywords_select_model();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

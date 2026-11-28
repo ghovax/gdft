@@ -103,7 +103,7 @@ foreach(tname test_runtime test_scf test_xc test_ints test_analysis test_chem te
 endforeach()
 
 # Gaussian input reader of the g16 front end; its test needs neither libcint nor libxc
-add_library(gdft_gjf STATIC app/g16/gjf.c app/g16/lex.c app/g16/link0.c app/g16/route.c app/g16/mol.c app/g16/zmat.c)
+add_library(gdft_gjf STATIC app/g16/gjf.c app/g16/lex.c app/g16/link0.c app/g16/route.c app/g16/mol.c app/g16/zmat.c app/g16/solvent.c)
 target_include_directories(gdft_gjf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/app/g16")
 target_link_libraries(gdft_gjf PUBLIC gdft m)
 add_executable(formchk "app/formchk/main.c")
