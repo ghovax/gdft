@@ -616,6 +616,29 @@ static void hessian_matches_reference(void) {
     }
 }
 
+/* minimal bases leave these atoms without virtual orbitals, so no response exists */
+static void lone_atom_hessian_vanishes(void) {
+    static const char *INPUT[2] = {"# hf/sto-3g\n\nhe\n\n0 1\nHe 0 0 0\n\n", "# uhf/sto-3g\n\nh\n\n0 2\nH 0 0 0\n\n"};
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    for (int k = 0; k < 2 && f; k++) {
+        const char *cur = INPUT[k];
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 1, ERR, sizeof(ERR)), 0);
+        double hess[9], dipd[9], grad[3];
+        gdft_freq freq = {.hess = hess, .dipd = dipd};
+        gdft_res res = {.grad = grad, .freq = &freq};
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+        for (int e = 0; e < 9; e++) {
+            ASSERT_NEAR(hess[e], 0.0, 1e-4);
+            ASSERT_NEAR(dipd[e], 0.0, 1e-4);
+            ASSERT_NEAR(freq.polar[e], 0.0, 1e-6);
+        }
+    }
+    g16_func_close(f);
+}
+
 /* the third derivatives of the basis functions, which GGA Hessians need, against differences of the second ones */
 static void third_derivatives_match_differences(void) {
     static const char *INPUT[2] = {"# hf/def2svp nosymm\n\nzinc hydride\n\n0 1\nZn 0 0 0\nH 0 0.80 1.30\nH 0.1 -0.80 1.30\n\n",
@@ -778,6 +801,7 @@ int main(void) {
     cartesian_functions_match_reference();
     third_derivatives_match_differences();
     hessian_matches_reference();
+    lone_atom_hessian_vanishes();
     unrestricted_matches_reference();
     scf_limit_stops(f);
     exc_states_carry_strengths();
