@@ -86,22 +86,20 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             double *jk_a = calloc((size_t)(2 * na2), sizeof(double));
             double *eps_a = calloc((size_t)na, sizeof(double));
             int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, 1e-7, Xa, NULL);
-            /* Fractional spherical atomic occupations */
-            double occ[128] = {0};
-            if (!m->ecp[a] && z == 1) { occ[0] = 1.0; }
-            else if (!m->ecp[a] && z == 2) { occ[0] = 2.0; }
-            else if (!m->ecp[a] && z <= 10) {
-                occ[0] = 2.0;
-                if (z <= 4) { occ[1] = (double)(z - 2); }
-                else { occ[1] = 2.0; double rem = (double)(z - 4) / 3.0; occ[2] = occ[3] = occ[4] = rem; }
-            } else {
-                int rem = nel;
-                for (int64_t k = 0; k < nmo_a && rem > 0; k++) {
-                    double take = rem >= 2 ? 2.0 : (double)rem;
-                    occ[k] = take; rem -= (int)take;
-                }
-            }
             gdft_scf_diag_d(bl, 1, na, nmo_a, Ha, Xa, Ca, eps_a);
+            /* Fractional spherical atomic occupations grouped by degenerate atomic shells */
+            double occ[128] = {0};
+            double rem = (double)nel;
+            for (int64_t k = 0; k < nmo_a && rem > 1e-12;) {
+                int64_t k1 = k + 1;
+                while (k1 < nmo_a && fabs(eps_a[k1] - eps_a[k]) < 1e-3) k1++;
+                const int64_t deg = k1 - k;
+                const double cap = 2.0 * (double)deg;
+                const double take = rem >= cap ? cap : rem;
+                for (int64_t j = k; j < k1; j++) occ[j] = take / (double)deg;
+                rem -= take;
+                k = k1;
+            }
             for (int it = 0; !status && it < 8; it++) {
                 memset(Dnew, 0, (size_t)na2 * sizeof(double));
                 for (int64_t k = 0; k < nmo_a; k++) {
@@ -121,7 +119,8 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
                     c++;
                 }
                 gdft_df_coul(bl, fit.store, &fit.mf, na, fit.pack, Da, 1, NULL, jk_a, 1);
-                gdft_df_ex_f(bl, fit.nfit, na, no, fit.store, occ_f, 32, 1, k_new);
+                if (no > 0) gdft_df_ex_f(bl, fit.nfit, na, no, fit.store, occ_f, 32, 1, k_new);
+                else memset(k_new, 0, (size_t)(na * na) * sizeof(float));
                 for (int64_t i = 0; i < na2; i++) jk_a[na2 + i] = it ? 0.5 * k_new[i] + 0.5 * jk_a[na2 + i] : k_new[i];
                 for (int64_t i = 0; i < na2; i++) Fa[i] = Ha[i] + jk_a[i] - 0.5 * jk_a[na2 + i];
                 gdft_scf_diag_d(bl, 1, na, nmo_a, Fa, Xa, Ca, eps_a);

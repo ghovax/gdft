@@ -69,10 +69,11 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
     }
 
     /* 3. Pairwise dispersion energy and direct + CN-chain derivatives */
-    const float s6 = (float)(job->disp_s6 > 0.0 ? job->disp_s6 : 1.0);
-    const float s8 = (float)job->disp_s8;
-    const float a1 = (float)job->disp_a1, a2 = (float)job->disp_a2;
     const int bj = job->disp == 2;
+    const float s6 = (float)(job->disp_s6 > 0.0 ? job->disp_s6 : 1.0);
+    const float s8 = (float)(job->disp_s8 != 0.0 ? job->disp_s8 : (bj ? 0.7875 : 0.722));
+    const float a1 = (float)(job->disp_a1 > 0.0 ? job->disp_a1 : (bj ? 0.4289 : 1.217));
+    const float a2 = (float)(job->disp_a2 > 0.0 ? job->disp_a2 : (bj ? 4.4407 : 0.0));
     double e_tot = 0.0;
 
     for (int a = 0; a < natm; a++) {

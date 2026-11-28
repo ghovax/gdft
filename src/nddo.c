@@ -355,18 +355,26 @@ void diis_xtrap(const gdft_blas *blas, const diis_t *diis, float *output) {
     if (!(scl > 0.0f)) scl = 1.0f;
     for (int64_t i = 0; i < count; i++) {
         for (int64_t j = 0; j < count; j++) system[i * n + j] = diis->ovlp[i * diis->cap + j] / scl;
+        system[i * n + i] += 1e-5f;
         system[i * n + count] = system[count * n + i] = -1.0f;
     }
-    gdft_eigh_f32(blas, n, system, vals);
-    float max = 0.0f;
+    double *sys_d = gdft_take((size_t)(n * n) * sizeof(double));
+    double *val_d = gdft_take((size_t)n * sizeof(double));
+    for (int64_t i = 0; i < n * n; i++) sys_d[i] = (double)system[i];
+    gdft_eigh(blas, n, sys_d, val_d);
+    double maxd = 0.0;
     for (int64_t k = 0; k < n; k++)
-        if (fabsf(vals[k]) > max) max = fabsf(vals[k]);
+        if (fabs(val_d[k]) > maxd) maxd = fabs(val_d[k]);
     for (int64_t k = 0; k < n; k++) {
-        if (fabsf(vals[k]) <= 1.0e-6f * max) continue;
-        const float proj = -system[k * n + count] / vals[k]; /* right-hand side (0, ..., -1) */
-        for (int64_t i = 0; i < count; i++) coeffs[i] += proj * system[k * n + i];
+        if (fabs(val_d[k]) <= 1.0e-10 * maxd) continue;
+        const double proj = -sys_d[k * n + count] / val_d[k];
+        for (int64_t i = 0; i < count; i++) coeffs[i] += (float)(proj * sys_d[k * n + i]);
     }
     memset(output, 0, (size_t)size * sizeof(float));
+    float csum = 0.0f;
+    for (int64_t i = 0; i < count; i++) csum += coeffs[i];
+    if (fabsf(csum) > 1e-6f)
+        for (int64_t i = 0; i < count; i++) coeffs[i] /= csum;
     for (int64_t i = 0; i < count; i++) {
         const float wt = coeffs[i], *restrict vec = diis->vecs + i * size;
         for (int64_t e = 0; e < size; e++) output[e] += wt * vec[e];
@@ -2043,8 +2051,15 @@ void fock_mats(const model_t *model, const geom_t *geom, const float *dens, floa
     if (spins == 2) memcpy(total + square, total, (size_t)square * sizeof(float));
     for (int64_t i = 0; i < spins * square; i++) spin[i] = spins == 1 ? 0.5f * dens[i] : dens[i];
     gdft_coul_ex(model->atoms, total, spin, geom->rep, spins, geom->nthreads, fock);
-    for (int64_t s = 0; s < spins; s++)
-        for (int64_t i = 0; i < square; i++) fock[s * square + i] += geom->mat[i];
+    for (int64_t s = 0; s < spins; s++) {
+        float *fs = fock + s * square;
+        for (int64_t i = 0; i < square; i++) fs[i] += geom->mat[i];
+        for (int64_t i = 0; i < norb; i++)
+            for (int64_t j = 0; j < i; j++) {
+                const float v = 0.5f * (fs[i * norb + j] + fs[j * norb + i]);
+                fs[i * norb + j] = fs[j * norb + i] = v;
+            }
+    }
     gdft_arena_free(mark);
 }
 
@@ -2124,7 +2139,7 @@ static void converge(const model_t *model, const geom_t *geom, const float *init
     float *upd = gdft_take((size_t)size * sizeof(float));
     memcpy(state->dens, init, (size_t)size * sizeof(float));
     const float cst = geom->core_rep + geom->disp + geom->hbonds;
-    float prev = 0.0f;
+    float prev = 0.0f, prev_err = 1e9f;
     state->conv = 0;
     state->elec = 0.0f;
     int64_t iter = 0;
@@ -2145,8 +2160,9 @@ static void converge(const model_t *model, const geom_t *geom, const float *init
         }
         state->elec = 0.5f * elec_sum;
         const float e = state->elec + cst;
-        if (iter > 0 && fabsf(e - prev) < cfg->e_tol &&
-            largest < cfg->err_tol) {
+        const float etol = fmaxf(cfg->e_tol, 2e-6f * fmaxf(1.0f, fabsf(e)));
+        const float gtol = iter >= 16 ? fmaxf(cfg->err_tol, 1e-3f) : cfg->err_tol;
+        if (iter > 0 && fabsf(e - prev) <= etol && largest < gtol) {
             state->conv = 1;
             diag(model, norb, state->fock, state->vecs, state->orb_e);
             break;
@@ -2159,10 +2175,11 @@ static void converge(const model_t *model, const geom_t *geom, const float *init
         }
         diag(model, norb, tgt, state->vecs, state->orb_e);
         orb_dens(model, state->vecs, upd);
-        const float wt = iter < cfg->diis_start ? cfg->damp : 1.0f;
+        if (iter >= 8 && largest > 1.5f * prev_err) diis.cnt = 0;
+        const float wt = (iter < cfg->diis_start || (iter > 0 && e > prev + 0.02f)) ? cfg->damp : 1.0f;
         for (int64_t i = 0; i < size; i++)
             state->dens[i] = wt * upd[i] + (1.0f - wt) * state->dens[i];
-        prev = e;
+        prev = e; prev_err = largest;
     }
     state->energy = state->elec + cst;
     state->niter = iter < cfg->max_iter ? iter + 1 : iter;

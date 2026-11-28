@@ -35,6 +35,7 @@ static inline int thr_idx(void) {
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
 int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const float *facs,
                  const float *c, int64_t chunk, int nthreads, double *ex) {
+    if (n <= 0 || o <= 0 || naux <= 0) { if (n > 0) memset(ex, 0, (size_t)(n * n) * sizeof(double)); return 0; }
     GDFT_SPAN_FN("scf");
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
