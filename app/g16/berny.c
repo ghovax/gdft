@@ -13,7 +13,7 @@ static const char *const RULE = " GradGradGradGradGradGradGradGradGradGradGradGr
 static const char *const DASHES = " --------------------------------------------------------------------------------";
 
 typedef struct {
-    char name[16], def[48];
+    char name[16], def[64];
 } label_t;
 
 /* names are numbered per coordinate type, as R1, R2, A1 */
