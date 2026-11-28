@@ -132,17 +132,14 @@ if(CINT_INC AND CINT_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shel
     add_test(NAME test_shells COMMAND test_shells)
 endif()
 
-add_executable(gdft_bench "benchmarks/bench.c")
-target_include_directories(gdft_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
-target_link_libraries(gdft_bench PRIVATE gdft m ${GDFT_BLAS_LIBS})
-target_compile_options(gdft_bench PRIVATE ${GDFT_KERNEL_FLAGS})
 find_path(XC_INC xc.h HINTS "$ENV{HOME}/.cache/gdft/kernels/include" "/tmp/gdft-cache-zen3/include")
 find_library(XC_LIB xc HINTS "$ENV{HOME}/.cache/gdft/kernels/lib" "/tmp/gdft-cache-zen3/lib")
-if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/mol_bench.c")
-    add_executable(gdft_mol_bench "benchmarks/mol_bench.c")
-    target_include_directories(gdft_mol_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
-    target_link_libraries(gdft_mol_bench PRIVATE gdft_exact gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
-    target_compile_options(gdft_mol_bench PRIVATE ${GDFT_KERNEL_FLAGS})
+if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mol.c")
+    add_executable(test_mol "tests/test_mol.c")
+    target_include_directories(test_mol PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks" "${CINT_INC}" "${XC_INC}")
+    target_link_libraries(test_mol PRIVATE gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
+    target_compile_options(test_mol PRIVATE ${GDFT_KERNEL_FLAGS})
+    add_test(NAME test_mol COMMAND test_mol)
 endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     # job setup, checkpoint reuse and step execution, shared by the g16 binary and the driver test
@@ -160,6 +157,26 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     target_link_libraries(gdft_app PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
     target_compile_options(gdft_app PRIVATE ${GDFT_KERNEL_FLAGS})
+    add_library(gdft_g16_lib SHARED app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c app/g16/berny.c app/g16/archive.c app/g16/basis.c app/g16/tdlog.c app/g16/mixed.c app/g16/freq.c)
+    set_target_properties(gdft_g16_lib PROPERTIES OUTPUT_NAME gdft_g16)
+    add_dependencies(gdft_g16_lib g16_build_id)
+    target_include_directories(gdft_g16_lib PRIVATE "${G16_GEN}" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
+    target_compile_definitions(gdft_g16_lib PRIVATE G16_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
+    target_link_libraries(gdft_g16_lib PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
+    target_compile_options(gdft_g16_lib PRIVATE ${GDFT_KERNEL_FLAGS})
+    find_program(GDFT_PYTHON python3)
+    if(GDFT_PYTHON)
+      add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_ffi.py"
+        COMMAND "${GDFT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_gen.py"
+        DEPENDS
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/app/g16/g16.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_gen.py"
+        COMMENT "Generating Python FFI bindings (python/gdft/_ffi.py)"
+      )
+      add_custom_target(gdft_python_ffi ALL DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_ffi.py")
+    endif()
     add_executable(gdft_g16 "app/g16/main.c")
     set_target_properties(gdft_g16 PROPERTIES OUTPUT_NAME g16)
     target_link_libraries(gdft_g16 PRIVATE gdft_app)

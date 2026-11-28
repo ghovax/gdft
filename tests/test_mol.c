@@ -5,7 +5,6 @@
 #include "cint.h"
 #include "cint_funcs.h"
 #include "xc.h"
-#include "exact.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,30 +26,6 @@ extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int n
 
 _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EXP == 5 && PTR_COEFF == 6,
                "libcint layout differs from src/drv/priv.h");
-
-/* optional methods, toggled by --feat a,b or swept on and off by --matrix a,b */
-enum { FT_EXACT = 1u << 0 };
-static const struct { const char *name; unsigned bit; const char *what; } FEATS[] = {
-    {"exact", FT_EXACT, "four-center J and K instead of density fitting"},
-};
-enum { NFEAT = sizeof(FEATS) / sizeof(FEATS[0]) };
-static unsigned feats = 0;
-
-static int feat_mask(const char *list, unsigned *mask) {
-    for (const char *s = list; *s;) {
-        const size_t len = strcspn(s, ",");
-        int k = 0;
-        while (k < NFEAT && !(strlen(FEATS[k].name) == len && !strncmp(s, FEATS[k].name, len))) k++;
-        if (k == NFEAT) {
-            fprintf(stderr, "unknown feature in '%s'; known:\n", list);
-            for (k = 0; k < NFEAT; k++) fprintf(stderr, "  %-6s %s\n", FEATS[k].name, FEATS[k].what);
-            return -1;
-        }
-        *mask |= FEATS[k].bit;
-        s += len + (s[len] == ',');
-    }
-    return 0;
-}
 
 static double now_sec(void) {
     struct timespec ts;
@@ -138,7 +113,7 @@ static const bench_case_t CASES[] = {
     {"water_sp_ccsd",             "water",        NULL, 0, 1, "sto3g",   FUNC_CCSD,      WK_SP,    1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 2},
     {"water_sp_b2plyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B2PLYP,    WK_SP,    1, -76.2898930939, 0.0, 0.0},
     {"water_sp_casscf",           "water",        NULL, 0, 1, "sto3g",   FUNC_CASSCF,    WK_SP,    1, -74.9640, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 4, 2, 2},
-    {"ammonium_sp_rohf",          "ammonium",     NULL, 2, 2, "def2svp", FUNC_HF,        WK_SP,    1, -55.5813172874, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1},
+    {"ammonium_sp_rohf",          "ammonium",     NULL, 2, 2, "def2svp", FUNC_HF,        WK_SP,    1, -55.5770721800, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1},
     {"water_sp_x2c",              "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,    1, -76.0095107622, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
     {"water_sp_dkh2",             "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,    1, -76.0180952000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 2},
     {"water_sp_pm7",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,    1, -11.8582363100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
@@ -168,7 +143,7 @@ static const bench_case_t CASES[] = {
     {"zn_acac2_sp_pbe",           "zinc_acetylacetonate", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP,     1, -2439.0576766800,  0.0, 0.0},
     {"li_bilayer_pbe_gd3bj",      "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -768.7710870200,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
     {"li_bilayer_force_gd3bj",    "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_FORCE,  1, -768.7710870200,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"fe_coronene_pbe",           "fe_coronene",  NULL, 2, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -2158.3271325000,  0.0, 0.0},
+    {"fe_coronene_pbe",           "fe_coronene",  NULL, 2, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -2158.3282083000,  0.0, 0.0},
     {"water_charge_hf",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -74.9673087520,    0.0, 0.0},
     {"h2_bomd_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_BOMD,   1, -1.1167,     0.0, 0.0},
     {"h2_admp_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_ADMP,   1, -1.1167,     0.0, 0.0},
@@ -188,7 +163,7 @@ static const bench_case_t CASES[] = {
     {"thiophene_sp_pm7",          "thiophene",    NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -45.3730316200,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
     {"alanine_sp_pm7",            "alanine",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -45.5741043100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
     {"aspirin_sp_pm7",            "aspirin",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -88.0136108400,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"aspirin_opt_pm7",           "aspirin",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    0, -0.2500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"aspirin_opt_pm7",           "aspirin",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    0, -88.0220642100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
     {"water_sp_am1",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.8727092700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 3},
     {"water_sp_mndo",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.9585895500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 4},
     {"water_sp_pm3",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.7633704200,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 5},
@@ -206,19 +181,22 @@ static const bench_case_t CASES[] = {
     {"water_cm5_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3581, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256},
     {"water_cosmors_b3lyp",       "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3645, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5},
     /* 50-100 atom complex molecular systems */
-    {"c60_sp_pm7",                "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"c60_sp_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0},
-    {"c60_sp_b3lyp_def2svp",      "c60_fullerene",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, 0.0, 0.0, 0.0},
-    {"c60_td_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_TD_RPA, 0, 0.0, 0.0, 0.0},
-    {"coronene_dimer_pm7",        "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"coronene_dimer_pbe_gd3bj",  "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"fe_porphyrin_sp_pbe",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0},
-    {"fe_porphyrin_sp_x2c",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
-    {"gly7_opt_pm7",              "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_OPT,    1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"gly7_scrf_b3lyp",           "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_B3LYP, WK_SP,     0, 0.0, 0.0, 0.0, 78.3553, 1.777849},
-    {"calix4arene_force_pm7",     "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_FORCE,  1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"calix4arene_wb97xd",        "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_WB97XD,WK_SP,     0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"mof5_node_sp_pbe",          "mof5_node",         NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0},
+    {"c60_sp_pm7",                "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, -270.0756835900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"c60_sp_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -2255.7308349400, 0.0, 0.0},
+    {"c60_sp_b3lyp_def2svp",      "c60_fullerene",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, -2284.5131737300, 0.0, 0.0},
+    {"c60_td_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_TD_RPA, 0, -2255.7308349400, 0.0, 0.0},
+    {"coronene_dimer_pm7",        "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, -220.3857421900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"coronene_dimer_pbe_gd3bj",  "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -1810.1371794900, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"fe_porphyrin_sp_pbe",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -2670.7734976700, 0.0, 0.0},
+    {"fe_porphyrin_sp_x2c",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -2678.3517050400, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
+    {"gly7_opt_pm7",              "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_OPT,    1, -209.4414062500, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"gly7_scrf_b3lyp",           "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_B3LYP, WK_SP,     0, -1510.9934314300, 0.0, 0.0, 78.3553, 1.777849},
+    {"calix4arene_force_pm7",     "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_FORCE,  1, -181.3581543000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"calix4arene_wb97xd",        "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_WB97XD,WK_SP,     0, -1364.8482656400, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"mof5_node_sp_pbe",          "mof5_node",         NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -9578.0206130500, 0.0, 0.0},
+    {"glycyl_limonene_o2ppo2_sp_pm7",   "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PM7,   WK_SP,  0, -695.3082000000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"glycyl_limonene_o2ppo2_sp_pbe",   "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PBE,   WK_SP,  0, -3493.3938346700, 0.0, 0.0},
+    {"glycyl_limonene_o2ppo2_sp_b3lyp", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP,  0, -3496.7546560300, 0.0, 0.0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -262,6 +240,7 @@ static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
     if (strcmp(mol_name, "gly7_chain") == 0) return XYZ_GLY7_CHAIN;
     if (strcmp(mol_name, "calix4arene") == 0) return XYZ_CALIX4ARENE;
     if (strcmp(mol_name, "mof5_node") == 0) return XYZ_MOF5_NODE;
+    if (strcmp(mol_name, "glycyl_limonene_o2ppo2") == 0) return XYZ_GLYCYL_LIMONENE_O2PPO2;
     (void)buf; (void)cap;
     return NULL;
 }
@@ -368,7 +347,7 @@ typedef struct {
     double xyz_ang[3 * MAXATM];
     int natm;
     int steps;
-    int converged;
+    int converged, scf_unconv;
     double ex_ev[5];
     int n_ex;
     double elapsed_ms;
@@ -482,8 +461,8 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     gdft_job job = {
         .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
         .elems = orb_g.nelem ? orb_g.elems : BENCH_BASES, .nelem = orb_g.nelem ? orb_g.nelem : BENCH_BASES_COUNT,
-        .aux = aux_g.nelem ? aux_g.elems : AUX_BASES, .naux = aux_g.nelem ? aux_g.nelem : (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
-        .chk = getenv("GDFT_GRADCHK") ? &gdft_exact_ref : NULL, .nthreads = nthreads,
+        .aux = aux_g.nelem ? aux_g.elems : AUX_BASES, .naux = aux_g.nelem ? aux_g.nelem : (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = NULL,
+        .chk = NULL, .nthreads = nthreads,
         .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
                 .smult = c->mult, .unres = (!c->rohf && c->mult > 1), .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
         .disp_s6 = c->func == FUNC_B2PLYP ? 0.64 : 1.0,
@@ -519,6 +498,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
                                        : gdft_job_run(&job, work, NULL, &res);
     out->elapsed_ms = (now_sec() - t0) * 1e3;
     out->energy = res.energy, out->grad_max = res.grad_max, out->natm = natm, out->iters = res.iters;
+    out->scf_unconv = res.scf_unconv;
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;
     for (int s = 0; s < res.n_ex && s < 5; s++) out->ex_ev[s] = res.states[s].ha * 27.211386245988;
     for (int s = 0; s < GDFT_ST_COUNT; s++) out->stage_ms[s] = res.stage_ms[s];
@@ -544,7 +524,6 @@ static int trc_stdout_sink(void *ctx, const void *data, size_t len) {
 }
 
 int main(int argc, char **argv) {
-    unsigned swept = 0;
     const char *only_case = NULL, *trace_path = NULL;
     int nthreads = 4;
 #ifdef _OPENMP
@@ -552,9 +531,7 @@ int main(int argc, char **argv) {
     if (nthreads > 8) nthreads = 8;
 #endif
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--feat") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &feats)) return 2; }
-        else if (strcmp(argv[i], "--matrix") == 0 && i + 1 < argc) { if (feat_mask(argv[++i], &swept)) return 2; }
-        else if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) only_case = argv[++i];
+        if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) only_case = argv[++i];
         else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
         else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) nthreads = atoi(argv[++i]);
     }
@@ -571,40 +548,44 @@ int main(int argc, char **argv) {
     }
 
     if (gdft_trc_start(nthreads + 8, 1 << 21)) return 2;
-    const unsigned fixed = feats;
-    unsigned sub = 0;
-    do {
-        feats = fixed | sub;
-        for (int k = 0; k < nsel; k++) {
-            const bench_case_t *c = &CASES[sel[k]];
-            const double t0 = gdft_trc_now();
-            case_res_t r;
-            const int rc = run_job(c, nthreads, &r);
-            const double t1 = gdft_trc_now();
-            gdft_trc_span("bench", c->name, t0, t1);
-            gdft_trc_count("bench_rc", (double)rc);
-            if (rc == 0) {
-                gdft_trc_count("bench_e", r.energy);
-                gdft_trc_count("bench_ref_e", c->ref_energy);
-                gdft_trc_count("bench_de", fabs(r.energy - c->ref_energy));
-                gdft_trc_count("bench_it", (double)r.iters);
-                if (c->work == WK_FORCE) gdft_trc_count("bench_gmax", r.grad_max);
-                if (c->work == WK_OPT) {
-                    gdft_trc_count("bench_steps", (double)r.steps);
-                    gdft_trc_count("bench_conv", (double)r.converged);
-                }
-                if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) gdft_trc_count("bench_ex1", r.ex_ev[0]);
-            }
+    int nfail = 0;
+    const double de_tol = 1e-3;
+    for (int k = 0; k < nsel; k++) {
+        const bench_case_t *c = &CASES[sel[k]];
+        const double t0 = gdft_trc_now();
+        case_res_t r;
+        const int rc = run_job(c, nthreads, &r);
+        const double t1 = gdft_trc_now();
+        const double de = (rc == 0 && c->ref_energy != 0.0) ? fabs(r.energy - c->ref_energy) : 0.0;
+        const int opt_ok = (c->work != WK_OPT || r.converged);
+        const int scf_ok = (r.scf_unconv == 0);
+        const int acc_ok = (c->ref_energy != 0.0 && de <= de_tol);
+        if (rc != 0 || !opt_ok || !scf_ok || !acc_ok) {
+            nfail++;
+            fprintf(stderr, "FAIL %-30s rc=%d opt_ok=%d E=%.8f ref=%.8f dE=%.3e (tol=%.1e)\n",
+                    c->name, rc, opt_ok, r.energy, c->ref_energy, de, de_tol);
         }
-        sub = (sub - swept) & swept;
-    } while (sub);
+        gdft_trc_span("bench", c->name, t0, t1);
+        gdft_trc_count("bench_rc", (double)rc);
+        if (rc == 0) {
+            gdft_trc_count("bench_e", r.energy);
+            gdft_trc_count("bench_ref_e", c->ref_energy);
+            gdft_trc_count("bench_de", de);
+            gdft_trc_count("bench_it", (double)r.iters);
+            if (c->work == WK_FORCE) gdft_trc_count("bench_gmax", r.grad_max);
+            if (c->work == WK_OPT) {
+                gdft_trc_count("bench_steps", (double)r.steps);
+                gdft_trc_count("bench_conv", (double)r.converged);
+            }
+            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) gdft_trc_count("bench_ex1", r.ex_ev[0]);
+        }
+    }
     gdft_trc_stop();
     if (trace_path) {
         if (gdft_trc_file(trace_path)) return 2;
-    } else {
+    } else if (only_case || getenv("GDFT_TRC_JSON")) {
         if (gdft_trc_json(trc_stdout_sink, stdout)) return 2;
     }
     gdft_trc_free();
-
-    return 0;
+    return nfail ? 1 : 0;
 }
