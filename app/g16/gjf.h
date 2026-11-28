@@ -2,7 +2,8 @@
 #pragma once
 #include <stddef.h>
 
-enum { GJF_MAXATM = 512, GJF_TEXT = 1024 };
+enum { GJF_MAXATM = 512, GJF_TEXT = 1024, GJF_MAXMOD = 16 };
+typedef struct { int kind; int atm[4]; int nsteps; double step; } gjf_mod;
 
 typedef enum {
     GJF_HF = 0, GJF_SVWN5, GJF_PBE, GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91,
@@ -10,7 +11,7 @@ typedef enum {
     GJF_B2PLYP, GJF_B2PLYPD3, GJF_MP2, GJF_CCSD, GJF_CCSDT, GJF_CASSCF, GJF_MRCI,
     GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X, GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO, GJF_FUNC_COUNT
 } gjf_func;
-typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC } gjf_work;
+typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC, GJF_SCAN_JOB } gjf_work;
 typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
 /* where the molecule comes from: the input, the checkpoint (Geom=Check), or the checkpoint together with title,
  * charge and multiplicity (Geom=AllCheck, Opt=Restart) */
@@ -67,7 +68,9 @@ typedef struct {
     const char *ecp;   /* that input, closed by a blank line; null otherwise */
     int z[GJF_MAXATM];
     int ncore[GJF_MAXATM]; /* core electrons the potentials replace, set by the job setup */
-    double xyz[3 * GJF_MAXATM]; /* bohr */
+    double xyz[3 * GJF_MAXATM], xyz2[3 * GJF_MAXATM], xyz3[3 * GJF_MAXATM]; /* bohr */
+    gjf_mod mods[GJF_MAXMOD];
+    int nmods, scan_mode;
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */

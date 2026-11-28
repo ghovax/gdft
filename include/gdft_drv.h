@@ -163,6 +163,14 @@ typedef void (*gdft_td_hook)(void *ctx, const gdft_td_iter *it);
 /* excited states of a closed-shell reference: singlets, triplets, or nstates of each */
 typedef enum { GDFT_SINGLET = 0, GDFT_TRIPLET, GDFT_BOTH } gdft_mult;
 
+/* redundant internal coordinate or scan specification */
+typedef struct {
+    int kind;    /* 'B': bond (2), 'A': angle (3), 'D': dihedral (4), 'F': freeze */
+    int atm[4];  /* 0-based atom indices */
+    int nsteps;  /* >0 for scan, 0 for freeze */
+    double step; /* bohr for bond, radians for angle/dihedral */
+} gdft_mod;
+
 typedef struct {
     const gdft_blas *bl;
     const gdft_cint *ci;
@@ -189,6 +197,9 @@ typedef struct {
     int opt_maxit;          /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
     int opt_restart;        /* continue gdft_opt_run from the optimizer state held in ck */
     int opt_ts;             /* 1 for saddle-point (TS) search via partitioned RFO */
+    const double *qst_xyz2, *qst_xyz3; /* optional reactant/product/TS guess geometries for QST2/QST3 */
+    const gdft_mod *mods;
+    int nmods, scan_mode; /* 0: none, 1: rigid scan, 2: relaxed Opt=ModRedundant scan */
     int opt_calcfc;         /* 1: analytic Hessian at step 1, 2: at every optimization step */
     int guess_mix;          /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
     const int *guess_alter; /* (n_alter, 3) triples (spin, a, b) of 0-based MO indices to swap */
@@ -401,6 +412,8 @@ typedef void (*gdft_irc_trace)(void *ctx, const gdft_irc_pt *pt);
 /* Mass-weighted IRC path following from a transition state (dir: 1 forward, -1 reverse, 0 both). */
 int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
                  double *xyz_out, gdft_res *res);
+/* Run rigid or relaxed PES scan along internal coordinate(s); writes coords_out and e_out (len >= nsteps + 1). */
+int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double *xyz_out, gdft_res *res);
 
 #ifdef __cplusplus
 }

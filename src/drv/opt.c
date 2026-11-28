@@ -495,6 +495,28 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     double *at = wide, *got = wide + dof, *last = wide + 2 * dof;
     float *proj = malloc((size_t)(dof * dof) * sizeof(float));
     for (int i = 0; i < dof; i++) at[i] = job->xyz[i], xyz[i] = (float)job->xyz[i];
+    if (!job->opt_restart && job->opt_ts == 2 && job->qst_xyz2) {
+        /* LST/QST2 synchronous transit: scan t in (0,1) along reactant->product to locate TS guess */
+        static const double TS_T[5] = {0.2, 0.35, 0.5, 0.65, 0.8};
+        double e_best = -1e30, t_best = 0.5;
+        double *qpt = malloc((size_t)dof * sizeof(double));
+        if (qpt) {
+            for (int k = 0; k < 5; k++) {
+                const double t = TS_T[k];
+                for (int i = 0; i < dof; i++) qpt[i] = (1.0 - t) * job->xyz[i] + t * job->qst_xyz2[i];
+                gdft_job qp = *job;
+                qp.xyz = qpt;
+                gdft_res qr = {0};
+                if (gdft_job_run(&qp, GDFT_SP, NULL, &qr) == 0 && !qr.scf_unconv && qr.energy > e_best)
+                    e_best = qr.energy, t_best = t;
+            }
+            for (int i = 0; i < dof; i++)
+                at[i] = (1.0 - t_best) * job->xyz[i] + t_best * job->qst_xyz2[i], xyz[i] = (float)at[i];
+            free(qpt);
+        }
+    } else if (!job->opt_restart && job->opt_ts == 3 && job->qst_xyz3) {
+        for (int i = 0; i < dof; i++) at[i] = job->qst_xyz3[i], xyz[i] = (float)at[i];
+    }
     mdl_t m = {.bl = job->bl, .natm = natm, .dof = dof};
     gdft_warm warm = {NULL, 0};
     float trust = TRUST0, pred = 0.0f, fmax = 1.0f;

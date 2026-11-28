@@ -1,6 +1,7 @@
 /* One step of the input: Link 0, route, title, charge and multiplicity, then the molecule. */
 #include "parse.h"
 #include <stdio.h>
+#include <ctype.h>
 #include <string.h>
 #include <strings.h>
 
@@ -59,6 +60,47 @@ static int read_alter(gjf_rd *rd, gjf_job *job, int skip_conn) {
     return 0;
 }
 
+static int read_extra_mol(gjf_rd *rd, gjf_job *job, double *xyz_out) {
+    gjf_job tmp = {0};
+    if (read_header(rd, &tmp) || read_mol(rd, &tmp)) return -1;
+    if (tmp.natm != job->natm) return gjf_fail(rd, "QST molecule atom count mismatch");
+    for (int i = 0; i < job->natm; i++)
+        if (tmp.z[i] != job->z[i]) return gjf_fail(rd, "QST molecule element mismatch");
+    memcpy(xyz_out, tmp.xyz, (size_t)(3 * job->natm) * sizeof(double));
+    return 0;
+}
+
+static int read_modred(gjf_rd *rd, gjf_job *job) {
+    char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
+    while (gjf_line(rd, line) && !gjf_blank(line)) {
+        const int n = gjf_split(line, " \t", tok);
+        if (n < 3) continue;
+        const char k = (char)toupper((unsigned char)tok[0][0]);
+        if (k != 'B' && k != 'A' && k != 'D') continue;
+        const int nat = k == 'B' ? 2 : k == 'A' ? 3 : 4;
+        if (n < 1 + nat || job->nmods >= GJF_MAXMOD) continue;
+        gjf_mod m = {.kind = k};
+        int ok = 1;
+        for (int i = 0; i < nat; i++) {
+            int idx = 0;
+            if (!gjf_int(tok[1 + i], &idx) || idx < 1 || idx > job->natm) ok = 0;
+            m.atm[i] = idx - 1;
+        }
+        if (!ok) return gjf_fail(rd, "ModRedundant atom index out of range");
+        int pos = 1 + nat;
+        if (pos < n && toupper((unsigned char)tok[pos][0]) == 'S') {
+            int ns = 0;
+            double st = 0.0;
+            if (pos + 2 >= n || !gjf_int(tok[pos + 1], &ns) || ns < 1 || !gjf_num(tok[pos + 2], &st))
+                return gjf_fail(rd, "ModRedundant S requires nsteps and stepsize");
+            m.nsteps = ns;
+            m.step = (k == 'B') ? st * BOHR_ANG : st * (3.14159265358979323846 / 180.0);
+        }
+        job->mods[job->nmods++] = m;
+    }
+    return 0;
+}
+
 static int read_gen(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP];
     while (job->connectivity && job->geom == GJF_GEOM_INPUT && gjf_line(rd, line) && !gjf_blank(line)) {
@@ -96,6 +138,9 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
 
     if (job->geom != GJF_GEOM_ALL && read_header(rd, job)) return -1;
     if (job->geom == GJF_GEOM_INPUT && read_mol(rd, job)) return -1;
+    if (job->opt_ts >= 2 && read_extra_mol(rd, job, job->xyz2)) return -1;
+    if (job->opt_ts == 3 && read_extra_mol(rd, job, job->xyz3)) return -1;
+    if (job->scan_mode > 0 && read_modred(rd, job)) return -1;
 
     const int is_gen = !strcmp(job->basis, "gen");
     if (is_gen && read_gen(rd, job)) return -1;

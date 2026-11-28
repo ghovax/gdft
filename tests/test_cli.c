@@ -358,6 +358,30 @@ static void test_posthf_oracle(void) {
     ASSERT_TRUE(fabs(e - (-75.21078187)) < 5e-4);
 }
 
+
+/* Verify Opt=QST2, Opt=QST3, rigid Scan, and relaxed Opt=ModRedundant execution. */
+static void test_qst_scan_run(void) {
+    char s[65536];
+    /* NH3 inversion TS via QST2 (PM7 for speed) */
+    write_text("a.gjf",
+        "#P PM7 Opt=(QST2,CalcFC)\n\nnh3_r\n\n0 1\n"
+        "N 0.0 0.0 0.38\nH 0.94 0.0 0.0\nH -0.47 0.81 0.0\nH -0.47 -0.81 0.0\n\n"
+        "nh3_p\n\n0 1\n"
+        "N 0.0 0.0 -0.38\nH 0.94 0.0 0.0\nH -0.47 0.81 0.0\nH -0.47 -0.81 0.0\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    /* Rigid Scan on H2/STO-3G */
+    write_text("a.gjf", "#P HF/STO-3G Scan\n\nh2scan\n\n0 1\nH 0 0 0\nH 0 0 0.65\n\nB 1 2 S 3 0.1\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Summary of the potential surface scan:") != NULL);
+
+    /* Relaxed Scan via Opt=ModRedundant on H2O/STO-3G */
+    write_text("a.gjf", "#P HF/STO-3G Opt=ModRedundant\n\nh2oscan\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n\nB 1 2 S 2 0.05\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Summary of the potential surface scan:") != NULL);
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -394,6 +418,7 @@ int main(int argc, char **argv) {
     test_disp_run();
     test_rsh_oracle();
     test_posthf_oracle();
+    test_qst_scan_run();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

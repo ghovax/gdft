@@ -11,7 +11,7 @@ static double wall_sec(void) {
 }
 
 /* job type of the formatted checkpoint */
-static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC"};
+static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC", "Scan"};
 
 typedef struct {
     g16_trace *log;
@@ -36,6 +36,21 @@ static void on_irc_pt(void *ctx, const gdft_irc_pt *pt) {
 }
 
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
+    if (in->work == GJF_SCAN_JOB || (in->work == GJF_OPT && in->scan_mode == 2 && in->nmods > 0)) {
+        const int npts = in->nmods > 0 ? in->mods[0].nsteps + 1 : 1;
+        double *coords = calloc((size_t)npts, sizeof(double));
+        double *en = calloc((size_t)npts, sizeof(double));
+        if (!coords || !en) { free(coords), free(en); return -1; }
+        const int st = gdft_scan_run(job, coords, en, fin, res);
+        if (st == 0) {
+            fprintf(log->out, " Summary of the potential surface scan:\n");
+            fprintf(log->out, "   Step        Coord              Energy\n");
+            for (int i = 0; i < npts; i++)
+                fprintf(log->out, " %5d   %12.6f   %18.10f\n", i + 1, coords[i], en[i]);
+        }
+        free(coords), free(en);
+        return st;
+    }
     if (in->work == GJF_OPT) return gdft_opt_run(job, fin, g16_on_step, log, res);
     if (in->work == GJF_IRC) {
         irc_ctx_t ic = {.log = log};
@@ -153,6 +168,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     }
     g16_frame frame;
     /* the job reads in->xyz, so orienting it here orients the whole calculation */
+    if (in->opt_ts >= 2) in->nosymm = 1;
     if (g16_frame_set(&frame, in, job.bl)) goto done;
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
     snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func, in->rohf ? 2 : in->unres));
