@@ -652,7 +652,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (solv) GDFT_COUNTER("scf_esolv", e_solv);
         if (job->on_scf) job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
         e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
-        if (it >= 2 && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
+        if (it >= (carried ? 1 : 2) && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
             lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
             GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
             it++, done = 1;
