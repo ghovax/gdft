@@ -66,6 +66,7 @@ gdft_trc_free();
 - `on_scf`, `scf_ctx`: callback after every SCF cycle.
 - `gdft_prop.guess`: optional buffer that receives the irrep of every orbital of the initial guess.
 - `gdft_res`: `nmo`, `s_kept` and `s_dropped` describe the removal of linear dependencies, `scf_rmsd` and `scf_etol` the SCF convergence; every `gdft_opt_step` points to the result of its geometry.
+- `GDFT_FREQ` needs `res.freq` and `res.grad` and returns the gradient, the Hessian `freq->hess` (3 natm, 3 natm), the dipole derivatives `freq->dipd` (3 natm, 3) and the static polarizability, all in atomic units; restricted and unrestricted Hartree-Fock, LDA and GGA, including hybrids. Meta-GGA functionals, effective core potentials, excited states and a reference potential are rejected. The density fitting is differentiated with the energy; the quadrature points are held fixed and translational invariance sets the blocks of one atom.
 - `on_td`, `td_ctx`: callback after every excited-state iteration (`gdft_td_iter`: spin, subspace sizes, energies, largest residual elements).
 - `gdft_scf_orth_d` takes a final `edge` argument (2 values: smallest overlap eigenvalue kept, largest dropped), or null.
 

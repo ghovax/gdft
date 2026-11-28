@@ -116,5 +116,6 @@ int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const float *c, int64_
                   gdft_prop *prop);
 int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const float *occ, const float *virt, int64_t o, int64_t v,
                     int64_t cnt, const float *amps, int nthreads, char (*labels)[8]);
+int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
                 gdft_res *res);
