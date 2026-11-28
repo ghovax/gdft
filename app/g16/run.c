@@ -15,7 +15,8 @@ static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP"};
 
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
     if (in->work == GJF_OPT) return gdft_opt_run(job, fin, g16_on_step, log, res);
-    const gdft_work work = in->work == GJF_FORCE ? GDFT_FORCE
+    const gdft_work work = in->freq               ? GDFT_FREQ
+                           : in->work == GJF_FORCE ? GDFT_FORCE
                            : in->work == GJF_TD  ? GDFT_RPA
                            : in->work == GJF_TDA ? GDFT_TDA
                                                  : GDFT_SP;
@@ -39,6 +40,8 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (in->work != GJF_OPT && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
+    if (in->freq && in->work != GJF_OPT) g16_link(log, 716), status = g16_print_freq(log, res, in->xyz);
+    if (status) return fprintf(out, " The calculation failed.\n"), status;
     if (in->work != GJF_OPT) return 0;
     if (!res->converged) {
         fprintf(out, " Error termination request processed by link 9999.\n");
@@ -47,6 +50,18 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);
     if (res->prop) g16_print_pop(out, in, res->prop, g16_nn_energy(in, fin));
     return 0;
+}
+
+void g16_freq_step(gjf_job *in) {
+    const char *spin = in->unres ? "U" : "R";
+    static const char *const NAMES[] = {"HF", "SVWN5", "PBEPBE", "B3LYP", "PBE1PBE"};
+    snprintf(in->route, sizeof(in->route), "#%s Geom=AllCheck Guess=TCheck GenChk %s%s/%s%s Freq",
+             in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T" : "N", spin, NAMES[in->func], in->label,
+             in->nosymm ? " NoSymm" : "");
+    in->link0[0] = '\0';
+    in->work = GJF_SP;
+    in->geom = GJF_GEOM_ALL;
+    in->guess_read = 1, in->opt_restart = 0;
 }
 
 int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads) {
@@ -73,6 +88,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
     int status = -1;
     gdft_prop prop = {0};
+    gdft_freq freq = {0};
     if (!func || !grad || !fin) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
@@ -93,7 +109,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
     snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func, in->unres));
     snprintf(ck.label, sizeof(ck.label), "%s", in->label);
-    snprintf(ck.jobtype, sizeof(ck.jobtype), "%s", JOB_TYPES[in->work]);
+    snprintf(ck.jobtype, sizeof(ck.jobtype), "%s", in->freq && in->work != GJF_OPT ? "Freq" : JOB_TYPES[in->work]);
     if (in->opt_restart) {
         ck.opt = src.opt;
         memset(&src.opt, 0, sizeof(src.opt));
@@ -126,6 +142,15 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
         goto done;
     }
     res.prop = &prop;
+    if (in->freq && in->work != GJF_OPT) {
+        freq.hess = malloc(dof * dof * sizeof(double));
+        freq.dipd = malloc(3 * dof * sizeof(double));
+        if (!freq.hess || !freq.dipd) {
+            fprintf(out, " Not enough memory to run at all.\n");
+            goto done;
+        }
+        res.freq = &freq;
+    }
     log->prop = &prop, log->nn = g16_nn_energy(in, in->xyz);
     if (in->exc) {
         log->tdlog = tmpfile();
@@ -159,7 +184,7 @@ done:
     free(log->tdha);
     free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);
     free(prop.eps_b), free(prop.irr_b), free(prop.guess_b), free(prop.spin);
-    free(grad), free(fin), free(log);
+    free(grad), free(fin), free(log), free(freq.hess), free(freq.dipd);
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);
     return status;

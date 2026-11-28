@@ -327,6 +327,9 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
                 return snprintf(err, cap, "Cartesian d functions with f functions are not available: add 5D"), -1;
         nelec += in->z[a] - in->ncore[a];
     }
+    for (int a = 0; in->freq && a < in->natm; a++)
+        if (in->ncore[a])
+            return snprintf(err, cap, "Analytic frequencies are not available with effective core potentials."), -1;
     /* the potentials may leave a different parity than the nuclei did */
     const int unpaired = in->mult - 1;
     if (nelec < 1 || unpaired > nelec || (nelec - unpaired) % 2)

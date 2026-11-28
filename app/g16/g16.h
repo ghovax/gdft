@@ -57,6 +57,8 @@ typedef struct {
     double energy[G16_MAXCYC], err[G16_MAXCYC];
     FILE *tdlog; /* excited-state iterations, held back until the SCF is printed */
     float *tdha; /* energies of the previous iteration */
+    int nimag;
+    double zpe, thermal; /* corrections of the harmonic analysis, hartree */
 } g16_trace;
 
 /* tdlog.c */
@@ -128,6 +130,14 @@ void g16_scratch_path(char *out, size_t cap);
 /* archive.c: the archive entry and quotation of a finished step; xyz is the last geometry in the computing frame.
  * 0 or -1 */
 int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz);
+/* the symmetric tensor or per-atom block turned into the input orientation: out = rot^T in rot, all (3, 3) */
+void g16_block_back(const g16_frame *f, const double *std, double *out);
+
+/* freq.c: harmonic analysis, thermochemistry, forces and force constants of res; xyz is the geometry in the computing
+ * frame. 0 or -1 */
+int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz);
+/* turns the finished optimization in into the frequency step that follows it */
+void g16_freq_step(gjf_job *in);
 
 /* run.c: one step; scratch names the checkpoint used when the step has no %chk, exe this binary */
 int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads);

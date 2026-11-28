@@ -204,6 +204,32 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
     return 0;
 }
 
+int gdft_inertia(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz, double *moments,
+                 double *axes) {
+    GDFT_SPAN_FN("analysis");
+    double tot_mass = 0.0;
+    double com[3] = {0.0, 0.0, 0.0};
+    for (int64_t a = 0; a < natom; a++) {
+        const double m = (double)masses[a];
+        tot_mass += m;
+        for (int k = 0; k < 3; k++) com[k] += m * (double)xyz[a * 3 + k];
+    }
+    for (int k = 0; k < 3; k++) com[k] /= tot_mass;
+    double inert[9] = {0.0};
+    for (int64_t a = 0; a < natom; a++) {
+        const double m = (double)masses[a];
+        double r[3], r2 = 0.0;
+        for (int k = 0; k < 3; k++) r[k] = (double)xyz[a * 3 + k] - com[k], r2 += r[k] * r[k];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++) inert[i * 3 + j] += m * ((i == j ? r2 : 0.0) - r[i] * r[j]);
+    }
+    if (gdft_eigh(blas, 3, inert, moments)) return 1;
+    for (int i = 0; i < 3; i++)
+        if (moments[i] < 0.0) moments[i] = 0.0;
+    memcpy(axes, inert, sizeof(inert));
+    return 0;
+}
+
 int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz,
                                    double temp, int64_t sym_num, double lin_tol, double *out_e,
                                    double *out_ent) {
@@ -221,36 +247,8 @@ int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const float *masses, co
     const double kg_per_da = 1.66053906660e-27;
     const double m_per_bohr = 5.29177210903e-11;
 
-    double tot_mass = 0.0;
-    double com[3] = {0.0, 0.0, 0.0};
-    for (int64_t a = 0; a < natom; a++) {
-        const double m = (double)masses[a];
-        tot_mass += m;
-        com[0] += m * (double)xyz[a * 3 + 0];
-        com[1] += m * (double)xyz[a * 3 + 1];
-        com[2] += m * (double)xyz[a * 3 + 2];
-    }
-    com[0] /= tot_mass;
-    com[1] /= tot_mass;
-    com[2] /= tot_mass;
-
-    double inert[9] = {0.0};
-    for (int64_t a = 0; a < natom; a++) {
-        const double m = (double)masses[a];
-        const double r[3] = {(double)xyz[a * 3 + 0] - com[0], (double)xyz[a * 3 + 1] - com[1],
-                             (double)xyz[a * 3 + 2] - com[2]};
-        const double r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-        for (int i = 0; i < 3; i++) {
-            for (int j = 0; j < 3; j++) {
-                inert[i * 3 + j] += m * ((i == j ? r2 : 0.0) - r[i] * r[j]);
-            }
-        }
-    }
-    double prin[3] = {0.0};
-    if (gdft_eigh(blas, 3, inert, prin)) return 1;
-    for (int i = 0; i < 3; i++) {
-        if (prin[i] < 0.0) prin[i] = 0.0;
-    }
+    double prin[3], axes[9];
+    if (gdft_inertia(blas, natom, masses, xyz, prin, axes)) return 1;
 
     const double inert_scl = kg_per_da * (m_per_bohr * m_per_bohr);
     const double fac = 8.0 * M_PI * M_PI * kb_j * temp / (h_js * h_js);
