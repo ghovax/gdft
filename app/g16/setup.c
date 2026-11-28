@@ -132,15 +132,19 @@ const char *g16_method(gjf_func id, int unres) {
 }
 
 /* a shipped basis set, every element of its file read once per process */
-enum { SET_MAXZ = 55 };
+enum { SET_MAXZ = 118 };
 typedef struct {
-    const char *key, *file;
+    const char *key, *file, *ecp_file;
     int nelem;
     gdft_elem elems[SET_MAXZ];
+    gdft_gbs_eblock eblks[SET_MAXZ];
 } libset;
 
 static libset SETS[] = {
-    {"sto3g", "sto-3g.gbs"}, {"def2svp", "def2svp.gbs"}, {"631gs", "6-31gss.gbs"}, {"631gss", "6-31gss.gbs"}, {"jkfit", "def2-universal-jkfit.gbs"}};
+    {"sto3g", "sto-3g.gbs", NULL}, {"def2svp", "def2svp.gbs", NULL},
+    {"631gs", "6-31gss.gbs", NULL}, {"631gss", "6-31gss.gbs", NULL},
+    {"sdd", "sdd.gbs", "sdd.ecp"}, {"lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp"},
+    {"jkfit", "def2-universal-jkfit.gbs", NULL}};
 
 static char *file_text(const char *path) {
     FILE *fp = fopen(path, "rb");
@@ -173,6 +177,20 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
     }
     free(text);
     if (got) return set->nelem = 0, NULL;
+    if (set->ecp_file) {
+        snprintf(path, sizeof(path), "%s/%s", G16_BASIS_DIR, set->ecp_file);
+        char *etext = file_text(path);
+        if (!etext) return snprintf(err, cap, "cannot read the ECP file %s", path), set->nelem = 0, NULL;
+        const char *ecur = etext;
+        int neb = 0;
+        while ((got = gdft_gbs_enext(&ecur, &set->eblks[neb], err, cap)) == 1 && neb < SET_MAXZ) {
+            const gdft_gbs_eblock *eb = &set->eblks[neb++];
+            for (int e = 0; e < set->nelem; e++)
+                if (set->elems[e].z == eb->ctr[0]) set->elems[e].ecp = &eb->ecp;
+        }
+        free(etext);
+        if (got) return set->nelem = 0, NULL;
+    }
     return set;
 }
 
