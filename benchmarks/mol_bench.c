@@ -395,10 +395,9 @@ static double dist_gap(int natm, const double *a, const double *b) {
 }
 
 static void print_opt(const case_res_t *r, const g16_opt_t *g) {
-    printf(", %d opt steps (%s)", r->steps, r->converged ? "converged" : "unconverged");
+    printf(" steps=%d conv=%d", r->steps, r->converged);
     if (g->natm == r->natm)
-        printf("; G16: %d steps (%s), $\\Delta r_{\\max} = %.4f$ Å",
-               g->steps, g->converged ? "converged" : "unconverged",
+        printf(" g16_steps=%d g16_conv=%d max_dr=%.4fA", g->steps, g->converged,
                dist_gap(r->natm, r->xyz_ang, g->xyz_ang));
 }
 
@@ -585,21 +584,16 @@ int main(int argc, char **argv) {
     const int has_stk = use_g16 && stk_bin && access(stk_bin, X_OK) == 0;
     const char *to_env = getenv("GDFT_G16_TIMEOUT_MS");
     const double cap_ms = to_env ? strtod(to_env, NULL) : 30000.0;
-    char opt_hdr[256], stk_hdr[256];
-    snprintf(opt_hdr, sizeof(opt_hdr), "%s (s, (speedup))", opt_bin);
-    if (has_stk) snprintf(stk_hdr, sizeof(stk_hdr), "%s (s, (speedup))", stk_bin);
-    int opt_w = (int)strlen(opt_hdr);
-    if (opt_w < 20) opt_w = 20;
-    int stk_w = has_stk ? (int)strlen(stk_hdr) : 0;
-    if (has_stk && stk_w < 20) stk_w = 20;
+    printf("| %-26s | %14s | %14s | %9s | %8s | %10s | %7s |",
+           "case", "gdft_E", use_g16 ? "g16_E" : "ref_E", "\\|dE\\|", "gdft_ms",
+           has_stk ? "g16_opt_ms" : "g16_ms", has_stk ? "opt_x" : "speedup");
+    if (has_stk) printf(" %10s | %7s |", "g16_stk_ms", "stk_x");
+    printf(" %-s |\n", "extra");
 
-    printf("| %-28s | %-22s | %10s | %*s |", "Case", "Workflow", "gdft (s)", opt_w, opt_hdr);
-    if (has_stk) printf(" %*s |", stk_w, stk_hdr);
-    printf(" %22s | %-s |\n", "$\\lvert \\Delta E \\rvert$ (Ha)", "Notes");
-
-    printf("| %-28s | %-22s | %10s | %*s |", ":---", ":---", "---:", opt_w, "---:");
-    if (has_stk) printf(" %*s |", stk_w, "---:");
-    printf(" %22s | %-s |\n", "---:", ":---");
+    printf("| %-26s | %14s | %14s | %9s | %8s | %10s | %7s |",
+           ":---", "---:", "---:", "---:", "---:", "---:", "---:");
+    if (has_stk) printf(" %10s | %7s |", "---:", "---:");
+    printf(" %-s |\n", ":---");
     fflush(stdout);
 
     /* every subset of the swept features on top of the fixed ones */
@@ -631,17 +625,13 @@ int main(int argc, char **argv) {
                 gdft_trc_free();
             }
             if (rc != 0) {
-                char case_col[64];
-                snprintf(case_col, sizeof(case_col), "`%s`", c->name);
-                printf("| %-28s | FAILED | | |", case_col);
-                if (has_stk) printf(" |");
-                printf(" | |\n");
+                printf("| %-26s | FAILED | | | | | |", c->name);
+                if (has_stk) printf(" | |");
+                printf(" |\n");
                 continue;
             }
-            char wf[64];
-            snprintf(wf, sizeof(wf), "%s/%s %s", g16_method(c->func), g16_bas(c->basis), work_name(c));
             double ref_e = c->ref_energy, g_ms = 0.0, s_ms = 0.0;
-            int g_ok = 0, s_ok = 0, s_running = 0;
+            int g_ok = 0, s_ok = 0;
             g16_opt_t go = {0};
             if (use_g16) {
                 g16_proc_t op = {0}, sp = {0};
@@ -678,28 +668,29 @@ int main(int argc, char **argv) {
                     } else {
                         kill(-sp.pid, SIGKILL);
                         waitpid(sp.pid, &st, 0);
-                        s_running = 1;
-                    }
+                                            }
                 }
                 if (sp_done == 1) {
                     double se = 0.0;
                     s_ok = (parse_g16_log(sp.logf, &se, NULL) == 0);
                 }
             }
-            char case_col[64], g_col[64] = "—", s_col[64] = "—", de_col[48];
-            snprintf(case_col, sizeof(case_col), "`%s`", c->name);
-            fmt_sci_tex(fabs(r.energy - ref_e), de_col, sizeof(de_col));
-            if (g_ok) snprintf(g_col, sizeof(g_col), "%.3f (**%.2f**)", g_ms / 1e3, g_ms / r.elapsed_ms);
-            if (s_ok) snprintf(s_col, sizeof(s_col), "%.3f (**%.2f**)", s_ms / 1e3, s_ms / r.elapsed_ms);
-            else if (s_running) snprintf(s_col, sizeof(s_col), "—");
-            else if (has_stk) snprintf(s_col, sizeof(s_col), "timeout");
-            printf("| %-28s | %-22s | %10.4f | %*s |",
-                   case_col, wf, r.elapsed_ms / 1e3, opt_w, g_col);
-            if (has_stk) printf(" %*s |", stk_w, s_col);
-            printf(" %22s | %d SCF iters", de_col, r.iters);
-            if (c->work == WK_FORCE) printf(", $g_{\\max} = %.5f$ Ha/$a_0$", r.grad_max);
+            char g_ms_col[32] = "—", g_sp_col[32] = "—", s_ms_col[32] = "—", s_sp_col[32] = "—";
+            if (g_ok) {
+                snprintf(g_ms_col, sizeof(g_ms_col), "%.2f", g_ms);
+                snprintf(g_sp_col, sizeof(g_sp_col), "%.2fx", g_ms / r.elapsed_ms);
+            }
+            if (s_ok) {
+                snprintf(s_ms_col, sizeof(s_ms_col), "%.2f", s_ms);
+                snprintf(s_sp_col, sizeof(s_sp_col), "%.2fx", s_ms / r.elapsed_ms);
+            }
+            printf("| %-26s | %14.8f | %14.8f | %9.2e | %8.2f | %10s | %7s |",
+                   c->name, r.energy, ref_e, fabs(r.energy - ref_e), r.elapsed_ms, g_ms_col, g_sp_col);
+            if (has_stk) printf(" %10s | %7s |", s_ms_col, s_sp_col);
+            printf(" it=%d", r.iters);
+            if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
             if (c->work == WK_OPT) print_opt(&r, &go);
-            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(", $S_1 = %.3f$ eV", r.ex_ev[0]);
+            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
             printf(" |\n");
             fflush(stdout);
         }
