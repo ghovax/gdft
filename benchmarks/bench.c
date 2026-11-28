@@ -181,10 +181,8 @@ int main(int argc, char **argv) {
             else if (case_id == 2) bench_mol("indigo", "benchmarks/molecules/indigo.xyz");
             else bench_mol("zinc_acetylacetonate", "benchmarks/molecules/zinc_acetylacetonate.xyz");
             if (trace_path) {
-                char path[1024];
-                snprintf(path, sizeof(path), "%s.%d.json", trace_path, case_id);
                 gdft_trc_stop();
-                if (gdft_trc_file(path)) _exit(1);
+                gdft_trc_free();
             }
             _exit(0);
         }
