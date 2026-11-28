@@ -263,12 +263,16 @@ static int core_relax(td_op *op, zbuf *b, double *work) {
     if (!status) {
         float *orb = store, *mult = orb + o * o, *half = mult + o * o, *dens = half + n * o;
         gemm(op, 1, 0, o, o, n, 1.0f, op->occ, b->half_o, 0.0f, orb);
-        for (int64_t c = 0; c < op->core; c++)
-            for (int64_t i = op->core; i < o; i++) {
-                const float v = (orb[c * o + i] - orb[i * o + c]) / (b->eps[i] - b->eps[c]);
-                mult[c * o + i] = v;
-                mult[i * o + c] = v;
-            }
+        for (int64_t c = 0; c < op->core; c++) {
+            const float ec = b->eps[c];
+            float *restrict mc = mult + c * o;
+            const float *restrict oc = orb + c * o;
+#pragma omp simd
+            for (int64_t i = op->core; i < o; i++)
+                mc[i] = (oc[i] - orb[i * o + c]) / (b->eps[i] - ec);
+            for (int64_t i = op->core; i < o; i++)
+                mult[i * o + c] = mc[i];
+        }
         for (int64_t e = 0; e < o * o; e++) b->p_oo[e] += mult[e];
         gemm(op, 0, 0, n, o, o, 1.0f, op->occ, mult, 0.0f, half);
         gemm(op, 0, 1, n, n, o, 1.0f, half, op->occ, 0.0f, dens);

@@ -102,16 +102,17 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
 
     /* Nuclear repulsion gradient */
     for (int a = 0; a < m.natm; a++) {
-        for (int b = a + 1; b < m.natm; b++) {
-            double dx = m.xyz_d[3 * a + 0] - m.xyz_d[3 * b + 0];
-            double dy = m.xyz_d[3 * a + 1] - m.xyz_d[3 * b + 1];
-            double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
-            double r2 = dx * dx + dy * dy + dz * dz;
-            double r3 = r2 * sqrt(r2);
-            double zza = (double)(m.zval[a] * m.zval[b]) / r3;
-            grad[3 * a + 0] -= zza * dx; grad[3 * a + 1] -= zza * dy; grad[3 * a + 2] -= zza * dz;
-            grad[3 * b + 0] += zza * dx; grad[3 * b + 1] += zza * dy; grad[3 * b + 2] += zza * dz;
+        const double ax = m.xyz_d[3 * a + 0], ay = m.xyz_d[3 * a + 1], az = m.xyz_d[3 * a + 2];
+        const double za = (double)m.zval[a];
+        double gx = 0.0, gy = 0.0, gz = 0.0;
+#pragma omp simd reduction(+ : gx, gy, gz)
+        for (int b = 0; b < m.natm; b++) {
+            const double dx = ax - m.xyz_d[3 * b + 0], dy = ay - m.xyz_d[3 * b + 1], dz = az - m.xyz_d[3 * b + 2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double inv_r3 = b != a ? (za * (double)m.zval[b]) / (r2 * sqrt(r2)) : 0.0;
+            gx -= inv_r3 * dx; gy -= inv_r3 * dy; gz -= inv_r3 * dz;
         }
+        grad[3 * a + 0] += gx; grad[3 * a + 1] += gy; grad[3 * a + 2] += gz;
         for (int k = 0; k < job->nchg; k++) {
             double dx = m.xyz_d[3 * a + 0] - job->chg_xyz[3 * k + 0];
             double dy = m.xyz_d[3 * a + 1] - job->chg_xyz[3 * k + 1];
