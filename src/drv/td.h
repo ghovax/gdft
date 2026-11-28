@@ -28,6 +28,8 @@ typedef struct {
 
 int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, int nthreads, td_kern *k);
 void td_kern_free(td_kern *k);
+int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, int nin, float sign, int nthreads,
+                float *map);
 int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
                int64_t cap);
 void td_op_free(td_op *op);

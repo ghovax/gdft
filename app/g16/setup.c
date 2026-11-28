@@ -281,6 +281,11 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
         .iperi3c = (int64_t)int3c2e_ip1_##kind, .r = (int64_t)int1e_r_##kind, .irp = (int64_t)int1e_irp_##kind,        \
         .rr = (int64_t)int1e_rr_##kind, .rrr = (int64_t)int1e_rrr_##kind, .rrrr = (int64_t)int1e_rrrr_##kind,          \
         .rxp = (int64_t)int1e_cg_irxp_##kind,                                                                          \
+        .ipkinip = (int64_t)int1e_ipkinip_##kind, .ipnucip = (int64_t)int1e_ipnucip_##kind,                            \
+        .ipovlpip = (int64_t)int1e_ipovlpip_##kind, .ipiprinv = (int64_t)int1e_ipiprinv_##kind,                        \
+        .iprinvip = (int64_t)int1e_iprinvip_##kind, .eri3c_ipip = (int64_t)int3c2e_ipip1_##kind,                       \
+        .eri3c_ipvip = (int64_t)int3c2e_ipvip1_##kind, .eri2c_ipip = (int64_t)int2c2e_ipip1_##kind,                    \
+        .eri2c_ipvip = (int64_t)int2c2e_ip1ip2_##kind,                                                                 \
         .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,                                                         \
         .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,                                                   \
         .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,                                                     \
@@ -296,6 +301,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     if (in->cartd) {
         ci.eri2c = (int64_t)g16_eri2c_mixed, ci.eri3c = (int64_t)g16_eri3c_mixed;
         ci.iperi2c = (int64_t)g16_iperi2c_mixed, ci.iperi3c = (int64_t)g16_iperi3c_mixed;
+        ci.eri3c_ipip = (int64_t)g16_eri3c_ipip_mixed, ci.eri3c_ipvip = (int64_t)g16_eri3c_ipvip_mixed;
+        ci.eri2c_ipip = (int64_t)g16_eri2c_ipip_mixed, ci.eri2c_ipvip = (int64_t)g16_eri2c_ipvip_mixed;
     }
     const libset *fit = load_set("jkfit", err, cap), *orb = NULL;
     const gdft_elem *elems = GEN.elems;

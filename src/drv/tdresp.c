@@ -88,28 +88,33 @@ int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float 
     return status ? -1 : 0;
 }
 
-/* map (nc, nc, np) from a change of (density, gradient) to (potential, vector), read off unit changes */
-static int build_map(const td_op *op, float sign, float *map) {
-    const int64_t np = op->np, nc = op->nc;
+/* map (nin nc, nin nc, np) from a change of (density, gradient) of every spin to (potential, vector), read off unit
+ * changes; one spin (nin 1) changes beta = sign * alpha */
+int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, int nin, float sign, int nthreads,
+                float *map) {
+    const int64_t dim = nin * nc;
     if (nc == 1) {
-        for (int64_t p = 0; p < np; p++) map[p] = op->kern.rr[p] + sign * op->kern.rr[np + p];
+        for (int64_t p = 0; p < np && nin == 1; p++) map[p] = k->rr[p] + sign * k->rr[np + p];
+        for (int s = 0; s < 2 && nin == 2; s++)
+            for (int t = 0; t < 2; t++) memcpy(map + (s * 2 + t) * np, k->rr + (s + t) * np, (size_t)np * sizeof(float));
         return 0;
     }
-    float *unit = calloc((size_t)(32 * np), sizeof(float));
+    float *unit = calloc((size_t)(8 * nin * dim * np), sizeof(float));
     if (!unit) return -1;
-    float *rho = unit, *grad = rho + 4 * np, *vpot = grad + 12 * np, *vec = vpot + 4 * np;
-    for (int64_t p = 0; p < np; p++) {
-        rho[p] = 1.0f;
-        for (int x = 0; x < 3; x++) grad[((1 + x) * 3 + x) * np + p] = 1.0f;
+    float *rho = unit, *grad = rho + nin * dim * np, *vpot = grad + 3 * nin * dim * np, *vec = vpot + nin * dim * np;
+    for (int64_t j = 0; j < dim; j++) {
+        const int64_t t = j / nc, q = j % nc;
+        float *one = q ? grad + ((t * dim + j) * 3 + q - 1) * np : rho + (t * dim + j) * np;
+        for (int64_t p = 0; p < np; p++) one[p] = 1.0f;
     }
-    gdft_xc_rvec(op->kern.h0, op->kern.rr, op->kern.rs, op->kern.ss, op->ground, 1, 4, np, sign, rho, grad,
-                 op->nthreads, vpot, vec);
-    /* row u of the map is the potential component, column v the unit change */
-    for (int v = 0; v < 4; v++) {
-        memcpy(map + v * np, vpot + v * np, (size_t)np * sizeof(float));
-        for (int x = 0; x < 3; x++)
-            memcpy(map + ((1 + x) * 4 + v) * np, vec + (v * 3 + x) * np, (size_t)np * sizeof(float));
-    }
+    gdft_xc_rvec(k->h0, k->rr, k->rs, k->ss, ground, nin, dim, np, sign, rho, grad, nthreads, vpot, vec);
+    /* row u of the map is the potential component, column j the unit change */
+    for (int64_t u = 0; u < dim; u++)
+        for (int64_t j = 0; j < dim; j++) {
+            const int64_t at = (u / nc) * dim + j;
+            const float *src = u % nc ? vec + (at * 3 + u % nc - 1) * np : vpot + at * np;
+            memcpy(map + (u * dim + j) * np, src, (size_t)np * sizeof(float));
+        }
     free(unit);
     return 0;
 }
@@ -135,7 +140,8 @@ static int kernel_setup(td_op *op) {
             }
         status = td_kern_make(&op->job->func->fxc, np, op->rho, op->ground, op->nthreads, &op->kern);
     }
-    if (!status) status = build_map(op, 1.0f, op->map[0]) || build_map(op, -1.0f, op->map[1]);
+    for (int t = 0; t < 2 && !status; t++)
+        status = td_kern_map(&op->kern, op->ground, np, op->nc, 1, t ? -1.0f : 1.0f, op->nthreads, op->map[t]);
     free(fields);
     return status ? -1 : 0;
 }

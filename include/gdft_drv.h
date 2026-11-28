@@ -93,6 +93,9 @@ typedef struct {
     int64_t rr, rrr, rrrr; /* <i|r r|j> and higher (int1e_rr_sph, ...) for the moments; 0 stops at that rank */
     int64_t irp, rxp; /* <i|r nabla|j> (int1e_irp_sph) and <i|r x nabla|j> (int1e_cg_irxp_sph); 0 leaves the
                        * quadrupoles, magnetic moments and rotatory strengths zero */
+    /* second derivatives of GDFT_FREQ: int1e_ipkinip, _ipnucip, _ipovlpip, _ipiprinv, _iprinvip, int3c2e_ipip1,
+     * _ipvip1, int2c2e_ipip1, _ip1ip2; zero without frequencies */
+    int64_t ipkinip, ipnucip, ipovlpip, ipiprinv, iprinvip, eri3c_ipip, eri3c_ipvip, eri2c_ipip, eri2c_ipvip;
     gdft_optfn opt_eri, opt_iperi, opt_eri3c, opt_iperi3c;
     void (*opt_del)(void **opt);
 } gdft_cint;
@@ -198,7 +201,7 @@ typedef struct {
     void *td_ctx;
 } gdft_job;
 
-typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA } gdft_work;
+typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA, GDFT_FREQ } gdft_work;
 
 enum {
     GDFT_ST_GRID,
@@ -281,6 +284,13 @@ typedef struct {
     float mom[GDFT_NMOM]; /* nuclear minus electronic moments about the coordinate origin, atomic units */
 } gdft_prop;
 
+/* analytic second derivatives of GDFT_FREQ in atomic units, in caller buffers */
+typedef struct {
+    double *hess; /* (3 natm, 3 natm) */
+    double *dipd; /* dipole derivatives (3 natm, 3): coordinate, then dipole component */
+    double polar[9];
+} gdft_freq;
+
 typedef struct {
     double energy;
     double s2, s2a; /* <S**2> of an unrestricted determinant, and with the first contaminant annihilated */
@@ -288,6 +298,7 @@ typedef struct {
     double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
     gdft_prop *prop;    /* optional ground-state properties */
+    gdft_freq *freq;    /* required by GDFT_FREQ, which also fills grad */
     gdft_state *states; /* optional caller buffer of state_cap excited states, ordered by energy */
     int state_cap;
     int n_ex;           /* states written */

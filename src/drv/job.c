@@ -25,15 +25,24 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     double *grad = res->grad;
     gdft_prop *prop = res->prop;
     gdft_state *states = res->states;
+    gdft_freq *freq = res->freq;
     const int state_cap = res->state_cap;
     memset(res, 0, sizeof(*res));
-    res->grad = grad, res->prop = prop;
+    res->grad = grad, res->prop = prop, res->freq = freq;
     res->states = states, res->state_cap = state_cap;
     /* excited states and the replacing backends are restricted */
     if (job->unres && (work == GDFT_TDA || work == GDFT_RPA || job->root > 0 || job->ref || job->chk)) return -1;
+    /* second derivatives: fitted LDA, GGA and hybrids over all-electron atoms */
+    if (work == GDFT_FREQ && (!freq || !job->ci->ipkinip || !job->ci->r || !job->ci->irp || job->root > 0 || job->ref ||
+                              job->chk || job->func->level > 1))
+        return -1;
     double mark = now_sec();
     gdft_mol m;
     if (gdft_mol_init(&m, job) != 0) {
+        gdft_mol_free(&m);
+        return -1;
+    }
+    if (work == GDFT_FREQ && m.necp) {
         gdft_mol_free(&m);
         return -1;
     }
@@ -47,7 +56,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 #endif
     const gdft_func *fs = job->func;
     gdft_grid grid = {0};
-    if (fs->is_dft) gdft_grid_init(&grid, &m, (fs->level > 0 || work == GDFT_FORCE) ? 1 : 0, job->nthreads);
+    if (fs->is_dft) gdft_grid_init(&grid, &m, (fs->level > 0 || work == GDFT_FORCE || work == GDFT_FREQ) ? 1 : 0, job->nthreads);
     lap_stage(res->stage_ms, GDFT_ST_GRID, &mark);
 
     gdft_wfn w;
@@ -60,7 +69,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     if (!status && res->prop) status = gdft_prop_run(&w, job, &m, res->prop);
     /* nothing is derived from a wave function that did not converge */
     if (!status && res->scf_unconv) work = GDFT_SP;
-    if (!status && work == GDFT_FORCE) {
+    if (!status && (work == GDFT_FORCE || work == GDFT_FREQ)) {
         /* the checkpoint keeps the gradient even when the caller gave no buffer for it */
         double *own = res->grad ? NULL : malloc((size_t)(3 * m.natm) * sizeof(double));
         if (own) res->grad = own;
@@ -78,6 +87,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         }
         if (own) free(own), res->grad = NULL;
     }
+    if (!status && work == GDFT_FREQ) status = gdft_hess_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
     if (!status && (work == GDFT_TDA || work == GDFT_RPA)) {
         status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_RPA, res);
         lap_stage(res->stage_ms, GDFT_ST_TD, &mark);

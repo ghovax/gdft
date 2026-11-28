@@ -63,8 +63,13 @@ static int aux_pair(CINTIntegralFunction *fn, int comp, double *out, int *dims, 
     }
 
 extern CINTIntegralFunction int2c2e_cart, int3c2e_cart, int2c2e_ip1_cart, int3c2e_ip1_cart;
+extern CINTIntegralFunction int3c2e_ipip1_cart, int3c2e_ipvip1_cart, int2c2e_ipip1_cart, int2c2e_ip1ip2_cart;
 
 MIXED(g16_eri2c_mixed, aux_pair, int2c2e_cart, 1)
 MIXED(g16_eri3c_mixed, aux_ket, int3c2e_cart, 1)
 MIXED(g16_iperi2c_mixed, aux_pair, int2c2e_ip1_cart, 3)
 MIXED(g16_iperi3c_mixed, aux_ket, int3c2e_ip1_cart, 3)
+MIXED(g16_eri3c_ipip_mixed, aux_ket, int3c2e_ipip1_cart, 9)
+MIXED(g16_eri3c_ipvip_mixed, aux_ket, int3c2e_ipvip1_cart, 9)
+MIXED(g16_eri2c_ipip_mixed, aux_pair, int2c2e_ipip1_cart, 9)
+MIXED(g16_eri2c_ipvip_mixed, aux_pair, int2c2e_ip1ip2_cart, 9)

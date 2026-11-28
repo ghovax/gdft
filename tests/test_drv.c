@@ -552,6 +552,70 @@ static void cartesian_functions_match_reference(void) {
     g16_func_close(hf);
 }
 
+/* the analytic second derivatives, dipole derivatives and polarizability of a closed shell and a doublet */
+static void hessian_matches_reference(void) {
+    /* PySCF density-fitted analytic Hessians, with finite differences for the dipole moment */
+    static const char *INPUT[2] = {"# hf/def2svp nosymm\n\nwater\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.05 -0.7 -0.46\n\n",
+                                   "# ub3lyp/def2svp nosymm\n\nnh2\n\n0 2\nN 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n"};
+    static const gjf_func FUNC[2] = {GJF_HF, GJF_B3LYP};
+    static const float HESS[2][81] = {
+     {
+      -0.012041f, -0.035474f, -0.032037f, -0.011205f, 0.002936f, 0.001317f, 0.023246f, 0.032539f, 0.030720f,
+      -0.035474f, 0.841024f, 0.131451f, -0.000085f, -0.367650f, 0.278118f, 0.035559f, -0.473374f, -0.409569f,
+      -0.032037f, 0.131451f, 0.600786f, 0.003657f, 0.210486f, -0.255959f, 0.028380f, -0.341937f, -0.344827f,
+      -0.011205f, -0.000085f, 0.003657f, 0.008295f, -0.002859f, -0.001772f, 0.002909f, 0.002944f, -0.001885f,
+      0.002936f, -0.367650f, 0.210486f, -0.002859f, 0.406940f, -0.244906f, -0.000077f, -0.039290f, 0.034420f,
+      0.001317f, 0.278118f, -0.255959f, -0.001772f, -0.244906f, 0.237497f, 0.000455f, -0.033212f, 0.018463f,
+      0.023246f, 0.035559f, 0.028380f, 0.002909f, -0.000077f, 0.000455f, -0.026156f, -0.035482f, -0.028835f,
+      0.032539f, -0.473374f, -0.341937f, 0.002944f, -0.039290f, -0.033212f, -0.035482f, 0.512664f, 0.375149f,
+      0.030720f, -0.409569f, -0.344827f, -0.001885f, 0.034420f, 0.018463f, -0.028835f, 0.375149f, 0.326364f},
+     {
+      -0.017163f, -0.036604f, 0.031939f, 0.011772f, 0.004300f, -0.001787f, 0.005394f, 0.032302f, -0.030153f,
+      -0.036604f, 0.577288f, 0.010597f, -0.000015f, -0.294074f, -0.237542f, 0.036617f, -0.283214f, 0.226930f,
+      0.031939f, 0.010597f, 0.382259f, -0.005131f, -0.184038f, -0.194071f, -0.026809f, 0.173426f, -0.188187f,
+      0.011772f, -0.000015f, -0.005131f, -0.009981f, -0.003745f, 0.002572f, -0.001792f, 0.003761f, 0.002560f,
+      0.004300f, -0.294074f, -0.184038f, -0.003745f, 0.321365f, 0.210694f, -0.000554f, -0.027292f, -0.026657f,
+      -0.001787f, -0.237542f, -0.194071f, 0.002572f, 0.210694f, 0.184753f, -0.000784f, 0.026848f, 0.009318f,
+      0.005394f, 0.036617f, -0.026809f, -0.001792f, -0.000554f, -0.000784f, -0.003603f, -0.036063f, 0.027594f,
+      0.032302f, -0.283214f, 0.173426f, 0.003761f, -0.027292f, 0.026848f, -0.036063f, 0.310506f, -0.200273f,
+      -0.030153f, 0.226930f, -0.188187f, 0.002560f, -0.026657f, 0.009318f, 0.027594f, -0.200273f, 0.178870f}};
+    static const float DIPD[2][27] = {
+     {
+      -0.76144f, -0.00586f, -0.01427f, -0.00710f, -0.55549f, -0.00125f, -0.01331f, -0.02899f, -0.44187f,
+      0.37646f, -0.00085f, 0.00601f, 0.00230f, 0.27665f, 0.02592f, 0.00357f, 0.09648f, 0.22212f, 0.38499f,
+      0.00671f, 0.00826f, 0.00479f, 0.27885f, -0.02467f, 0.00974f, -0.06749f, 0.21975f},
+     {
+      -0.62887f, -0.02994f, 0.04506f, -0.02970f, -0.15548f, 0.00281f, 0.04524f, -0.00011f, -0.07348f, 0.31683f,
+      0.00009f, -0.01599f, 0.00639f, 0.07727f, -0.10741f, -0.01111f, -0.18552f, 0.03659f, 0.31204f, 0.02985f,
+      -0.02907f, 0.02331f, 0.07821f, 0.10460f, -0.03413f, 0.18563f, 0.03689f}};
+    static const float POLAR[2][9] = {
+     {
+      2.9973f, -0.1026f, -0.0728f, -0.1026f, 6.3010f, -0.2664f, -0.0728f, -0.2664f, 4.8262f},
+     {
+      5.2880f, -0.2656f, 0.1612f, -0.2656f, 9.4788f, -0.0232f, 0.1612f, -0.0232f, 7.2400f}};
+    static const float HTOL[2] = {1e-4f, 4e-4f}, DTOL[2] = {1e-4f, 2e-3f}, PTOL[2] = {5e-4f, 1e-2f};
+    for (int k = 0; k < 2; k++) {
+        g16_func *f = g16_func_open(FUNC[k]);
+        ASSERT_TRUE(f != NULL);
+        const char *cur = INPUT[k];
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+        job.scf_err = 1e-5;
+        double hess[81], dipd[27], grad[9];
+        gdft_freq freq = {.hess = hess, .dipd = dipd};
+        gdft_res res = {.freq = &freq, .grad = grad};
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+        float worst[3] = {0.0f, 0.0f, 0.0f};
+        for (int i = 0; i < 81; i++) worst[0] = fmaxf(worst[0], fabsf((float)hess[i] - HESS[k][i]));
+        for (int i = 0; i < 27; i++) worst[1] = fmaxf(worst[1], fabsf((float)dipd[i] - DIPD[k][i]));
+        for (int i = 0; i < 9; i++) worst[2] = fmaxf(worst[2], fabsf((float)freq.polar[i] - POLAR[k][i]));
+        printf("Hessian %d: %.1e, dipole derivatives %.1e, polarizability %.1e\n", k, worst[0], worst[1], worst[2]);
+        ASSERT_TRUE(worst[0] < HTOL[k] && worst[1] < DTOL[k] && worst[2] < PTOL[k]);
+        g16_func_close(f);
+    }
+}
+
 /* the third derivatives of the basis functions, which GGA Hessians need, against differences of the second ones */
 static void third_derivatives_match_differences(void) {
     static const char *INPUT[2] = {"# hf/def2svp nosymm\n\nzinc hydride\n\n0 1\nZn 0 0 0\nH 0 0.80 1.30\nH 0.1 -0.80 1.30\n\n",
@@ -713,6 +777,7 @@ int main(void) {
     potential_matches_reference();
     cartesian_functions_match_reference();
     third_derivatives_match_differences();
+    hessian_matches_reference();
     unrestricted_matches_reference();
     scf_limit_stops(f);
     exc_states_carry_strengths();
