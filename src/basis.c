@@ -95,7 +95,7 @@ static void bas_eval_blk(const gdft_bas *b, const float *xyz, int64_t np, int or
             for (int64_t n = 1; n <= top; n++)
                 SIMD for (int64_t p = 0; p < np; p++) powers[a][n][p] = powers[a][n - 1][p] * rel[a][p];
         }
-        const int64_t nmono = b->nmono[highest];
+        const int64_t nmono = b->nmono[highest] < bas_ncomp((int)top) ? b->nmono[highest] : bas_ncomp((int)top);
         for (int64_t m = 0; m < nmono; m++) {
             const int64_t *pw = b->mpow + 3 * m;
             SIMD for (int64_t p = 0; p < np; p++)

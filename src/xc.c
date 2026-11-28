@@ -2098,7 +2098,8 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
             for (int64_t n = 1; n <= top; n++)
                 SIMD for (int64_t p = 0; p < np; p++) powers[a][n][p] = powers[a][n - 1][p] * rel[a][p];
         }
-        const int64_t nmono = b->nmono[highest];
+        /* monomials are sorted by degree: only those up to top exist in powers */
+        const int64_t nmono = b->nmono[highest] < comp_cnt((int)top) ? b->nmono[highest] : comp_cnt((int)top);
         for (int64_t m = 0; m < nmono; m++) {
             const int64_t *pw = b->mpow + 3 * m;
             SIMD for (int64_t p = 0; p < np; p++)
