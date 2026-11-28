@@ -72,6 +72,10 @@ typedef struct {
     gjf_mod mods[GJF_MAXMOD];
     int nmods, scan_mode, prop_flags, charge_flag, nchg;
     double chg_xyz[3 * GJF_MAXCHG], chg_q[GJF_MAXCHG];
+    int oniom_layers, oniom_embed, oniom_func[3];
+    const char *oniom_basis[3];
+    int oniom_layer[GJF_MAXATM], oniom_link_host[GJF_MAXATM], oniom_link_z[GJF_MAXATM];
+    double oniom_link_scale[GJF_MAXATM];
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */

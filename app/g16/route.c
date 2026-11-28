@@ -284,6 +284,40 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     const int nopt = gjf_split(val, ", ", opt);
     if (nopt < 0) return gjf_fail(rd, "malformed options: %s", tok);
 
+    if (!strcasecmp(key, "oniom")) {
+        if (r->method >= 0) return gjf_fail(rd, "more than one method in the route");
+        /* Parse ONIOM(High:Low) or ONIOM(High:Med:Low), optionally followed by =EmbedCharge */
+        char inner[TOK_CAP], *rp = strchr(tok, ')');
+        if (tok[klen] != '(' || !rp) return gjf_fail(rd, "ONIOM needs (High:Low): %s", tok);
+        snprintf(inner, sizeof(inner), "%.*s", (int)(rp - (tok + klen + 1)), tok + klen + 1);
+        if (rp[1] == '=') {
+            if (!strcasecmp(rp + 2, "embedcharge")) job->oniom_embed = 1;
+            else return gjf_fail(rd, "unsupported ONIOM option: %s", rp + 2);
+        }
+        char layers[MAXTOK][TOK_CAP];
+        const int nl = gjf_split(inner, ":", layers);
+        if (nl != 2 && nl != 3) return gjf_fail(rd, "ONIOM requires 2 or 3 layers: %s", tok);
+        job->oniom_layers = nl;
+        for (int l = 0; l < nl; l++) {
+            char mb[MAXTOK][TOK_CAP];
+            const int nm = gjf_split(layers[l], "/", mb);
+            if (nm < 1 || nm > 2) return gjf_fail(rd, "ONIOM layer needs method[/basis]: %s", layers[l]);
+            int mf = -1, bf = 0;
+            for (size_t i = 0; i < sizeof(METHODS) / sizeof(METHODS[0]); i++)
+                if (!strcasecmp(mb[0], METHODS[i].name)) mf = (int)i;
+            if (mf < 0) return gjf_fail(rd, "unknown ONIOM method: %s", mb[0]);
+            if (nm == 2) {
+                bf = -1;
+                for (size_t i = 0; i < sizeof(BASES) / sizeof(BASES[0]); i++)
+                    if (!strcasecmp(mb[1], BASES[i].name)) bf = (int)i;
+                if (bf < 0) return gjf_fail(rd, "unknown ONIOM basis: %s", mb[1]);
+            }
+            job->oniom_func[l] = METHODS[mf].func;
+            job->oniom_basis[l] = BASES[bf].basis;
+            if (l == 0) r->method = mf, r->basis = bf;
+        }
+        return 0;
+    }
     if (!strcasecmp(key, "td")) return r->td = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "tda")) return r->tda = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);

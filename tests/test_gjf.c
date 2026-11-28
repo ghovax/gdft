@@ -345,6 +345,23 @@ static void t_gjf_chg(void) {
     ASSERT_TRUE(fabs(job.chg_q[1] - (-0.5)) < 1e-12);
 }
 
+
+/* Verify 2-layer and 3-layer ONIOM route and geometry layer/link-atom parsing. */
+static void t_gjf_oniom(void) {
+    ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G:PM7)=EmbedCharge\n\nt\n\n0 1\nO 0 0 0 H\nH 0 0.757 0.586 H\nH 0 -0.757 0.586 L H 1\n"), 1);
+    ASSERT_EQ(job.oniom_layers, 2);
+    ASSERT_EQ(job.oniom_embed, 1);
+    ASSERT_EQ(job.oniom_func[0], GJF_HF);
+    ASSERT_EQ(job.oniom_func[1], GJF_PM7);
+    ASSERT_EQ(job.oniom_layer[0], 0);
+    ASSERT_EQ(job.oniom_layer[2], 1);
+    ASSERT_EQ(job.oniom_link_host[2], 0);
+    ASSERT_EQ(parse_text("# ONIOM(B3LYP/6-31G:HF/STO-3G:PM7)\n\nt\n\n0 1\nC 0 0 0 H\nC 1.5 0 0 M H 1\nC 3.0 0 0 L H 2\n"), 1);
+    ASSERT_EQ(job.oniom_layers, 3);
+    ASSERT_EQ(job.oniom_layer[1], 1);
+    ASSERT_EQ(job.oniom_layer[2], 2);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -394,6 +411,7 @@ int main(void) {
     t_gjf_qst();
     t_gjf_prp();
     t_gjf_chg();
+    t_gjf_oniom();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
