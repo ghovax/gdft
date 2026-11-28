@@ -395,6 +395,22 @@ static void t_gjf_p4a(void) {
     ASSERT_EQ(strcmp(job.oldchk, "old.chk"), 0);
 }
 
+/* Verify ReadIsotopes, Anharmonic, FCHT, NAC, Conical, Counterpoise, Fragment, and External parsing. */
+static void t_gjf_p4b(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(ReadIsotopes,Anharmonic,FCHT) NAC Counterpoise=2\n\nt\n\n0 1 0 1 0 1\nH(Fragment=1) 0 0 0\nH(Fragment=2) 0 0 0.74\n\n298.15 1.0\n2.014\n1.008\n"), 1);
+    ASSERT_EQ(job.freq_isotopes, 1);
+    ASSERT_EQ(job.freq_anharm, 1);
+    ASSERT_EQ(job.freq_fc, 2);
+    ASSERT_EQ(job.nac, 1);
+    ASSERT_EQ(job.counterpoise, 2);
+    ASSERT_EQ(job.frag_idx[0], 1);
+    ASSERT_EQ(job.frag_idx[1], 2);
+    ASSERT_TRUE(fabs(job.iso_mass[0] - 2.014) < 1e-6);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=Conical External=myext.sh\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), 1);
+    ASSERT_EQ(job.opt_conical, 1);
+    ASSERT_EQ(strcmp(job.external_cmd, "myext.sh"), 0);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -448,6 +464,7 @@ int main(void) {
     t_gjf_md();
     t_gjf_pbc();
     t_gjf_p4a();
+    t_gjf_p4b();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

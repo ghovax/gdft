@@ -81,6 +81,10 @@ typedef struct {
     double md_step, md_temp, md_vel[3 * GJF_MAXATM];
     int n_tv, pbc_nk;
     double tv[9];
+    int freq_isotopes, freq_anharm, freq_fc, nac, opt_conical, counterpoise, frag_count;
+    double iso_mass[GJF_MAXATM];
+    int frag_idx[GJF_MAXATM], frag_chg[16], frag_mult[16];
+    char external_cmd[GJF_TEXT];
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */

@@ -138,6 +138,7 @@ void g16_block_back(const g16_frame *f, const double *std, double *out);
 /* freq.c: harmonic analysis, thermochemistry, forces and force constants of res; xyz is the geometry in the computing
  * frame. 0 or -1 */
 int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz);
+int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, const double *xyz);
 /* turns the finished optimization in into the frequency step that follows it */
 void g16_freq_step(gjf_job *in);
 

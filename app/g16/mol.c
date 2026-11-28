@@ -20,9 +20,17 @@ static int atom_params(gjf_rd *rd, gjf_job *job, char *head) {
     snprintf(in, sizeof(in), "%.*s", (int)(close - open - 1), open + 1);
     const int n = gjf_split(in, ", ", opt);
     if (n < 0) return gjf_fail(rd, "malformed atom parameters: %s", head);
-    for (int i = 0; i < n; i++)
-        if (!gjf_listed(gjf_key(opt[i], key, sizeof(key)), INERT))
+    for (int i = 0; i < n; i++) {
+        gjf_key(opt[i], key, sizeof(key));
+        if (!strcasecmp(key, "fragment") && strchr(opt[i], '=')) {
+            int fid = 0;
+            if (!gjf_int(strchr(opt[i], '=') + 1, &fid) || fid < 1)
+                return gjf_fail(rd, "bad Fragment index: %s", opt[i]);
+            job->frag_idx[job->natm] = fid;
+        } else if (!gjf_listed(key, INERT)) {
             return gjf_fail(rd, "unsupported atom parameter: %s", opt[i]);
+        }
+    }
     memmove(open, close + 1, strlen(close + 1) + 1);
     return 0;
 }

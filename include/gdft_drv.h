@@ -198,7 +198,9 @@ typedef struct {
     double scf_fermi, efield[3];          /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
     int opt_maxit;          /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
     int opt_restart;        /* continue gdft_opt_run from the optimizer state held in ck */
-    int opt_ts;             /* 1 for saddle-point (TS) search via partitioned RFO */
+    int opt_ts, opt_conical;/* 1 for saddle-point (TS), opt_conical for CI seam */
+    int nac;                /* compute nonadiabatic coupling vector into res->nac_vec */
+    const int *ghost;       /* optional (natm,) 0/1 ghost flags for Counterpoise */
     const double *qst_xyz2, *qst_xyz3; /* optional reactant/product/TS guess geometries for QST2/QST3 */
     const gdft_mod *mods;
     int nmods, scan_mode; /* 0: none, 1: rigid scan, 2: relaxed Opt=ModRedundant scan */
@@ -354,6 +356,7 @@ typedef struct {
     int stab_unstable;  /* 1 if an instability was found, 2 if RHF->UHF */
     double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
+    double *nac_vec; /* optional caller buffer (natm, 3), filled by gdft_nac_run */
     gdft_prop *prop;    /* optional ground-state properties */
     gdft_freq *freq;
     gdft_spec *spec;
@@ -423,6 +426,12 @@ const char *gdft_stage_name(int stage);
 /* the van der Waals radius in angstrom that scales the solvation sphere of an element up to Kr, else 0 */
 double gdft_solv_radius(int z);
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
+int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, const float *wnum, int nmode,
+                  const float *masses, double *anharm_wnum, double *anharm_zpe);
+int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const float *masses, const float *xyz_gs,
+                  const float *xyz_ex, const float *modes_gs, const float *modes_ex, const float *wnum_ex,
+                  double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int);
+int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij);
 /* The coordinates gdft_opt_run starts from (those of job->ck when restarting) and their values at the starting
  * geometry. Returns their number, filling crd and q only when it fits cap, or -1. */
 int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q);

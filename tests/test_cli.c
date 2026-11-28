@@ -602,6 +602,18 @@ static void t_cli_opt(void) {
     ASSERT_EQ(run_g16("- < a.gjf > s.log"), 0);
 }
 
+/* Verify ReadIsotopes frequency shift and Boys-Bernardi Counterpoise BSSE via CLI. */
+static void t_p4_grp2(void) {
+    char s[65536];
+    write_text("a.gjf", "# HF/STO-3G Freq=ReadIsotopes\n\nD2\n\n0 1\nH 0 0 0\nH 0 0 0.712\n\n298.15 1.0\n2.014102\n2.014102\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "mass   2.01410") != NULL);
+    write_text("b.gjf", "# HF/STO-3G Counterpoise=2\n\nHe2\n\n0 1 0 1 0 1\nHe(Fragment=1) 0 0 0\nHe(Fragment=2) 0 0 2.5\n");
+    ASSERT_EQ(run_g16("b.gjf"), 0);
+    ASSERT_TRUE(read_text("b.log", s, sizeof(s)) > 0 && strstr(s, "Counterpoise corrected energy") != NULL);
+    ASSERT_TRUE(strstr(s, "BSSE energy") != NULL);
+}
+
 int main(int argc, char **argv) {
     char dir[] = "/tmp/gdft_cli_XXXXXX";
     if (argc < 2 || !mkdtemp(dir) || chdir(dir)) return EXIT_FAILURE;
@@ -631,6 +643,7 @@ int main(int argc, char **argv) {
     t_md_run();
     t_pbc_run();
     t_p4_scf_fld();
+    t_p4_grp2();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
