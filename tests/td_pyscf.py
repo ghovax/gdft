@@ -64,6 +64,10 @@ ROT_CGS = 235.7218
 DEBYE, BOHR = 2.541746473, 0.529177210903
 # orbital energies, charges, relative moments, <R**2> and energy terms; DFT (False) carries the grid error
 TOL_POP = {True: (3e-4, 3e-4, 1e-3, 1e-4, 1e-4), False: (2e-3, 1e-3, 3e-3, 3e-4, 3e-4)}
+# hydrogen sulfide freezes five of its nine occupied orbitals; the shift of a root gradient from the full window to the
+# frozen one is small, and fitting errors cancel in it
+SULFIDE = "S 0.0 0.0 0.0\nH 0.0 0.97 0.93\nH 0.1 -1.0 0.85\n"
+SULFIDE_CORE, FD_STEP, TOL_WINDOW = 5, 2e-3, 6e-6
 # method, TD or TDA, spin option of the root gradients of water
 GRADS = [
     *((f, k, "") for f in FUNCTIONALS for k in ("tda", "td")),
@@ -245,6 +249,43 @@ def compare_grad(binary, folder, cache, method, kind, spin):
     return np.abs(forces + grad.kernel(state=1)).max()
 
 
+def frozen_window_matches_differences(binary, folder):
+    """Largest error of the frozen-core shift of a root gradient against PySCF central differences."""
+    forces = []
+    for opts in ("root=1", "full,root=1"):
+        run_front_end(
+            binary, folder, "sulfide", f"cis=({opts})/def2svp force nosymm", SULFIDE
+        )
+        log = (folder / "sulfide.log").read_text()
+        block = log.split("Forces (Hartrees/Bohr)")[1].splitlines()[3:6]
+        forces.append([[float(x) for x in line.split()[2:5]] for line in block])
+    mol = gto.M(atom=SULFIDE, basis="def2svp", verbose=0)
+    xyz = mol.atom_coords()
+
+    def energies(moved):
+        mf = scf.RHF(mol.set_geom_(moved, unit="Bohr", inplace=False))
+        mf.conv_tol = 1e-11
+        mf.kernel()
+        roots = []
+        for core in (SULFIDE_CORE, None):
+            td = tdscf.TDA(mf)
+            td.frozen, td.nstates, td.conv_tol = core, 4, 1e-9
+            td.kernel()
+            roots.append(mf.e_tot + td.e[0])
+        return np.array(roots)
+
+    ref = np.zeros((2, mol.natm, 3))
+    for atom in range(mol.natm):
+        for axis in range(3):
+            step = np.zeros_like(xyz)
+            step[atom, axis] = FD_STEP
+            ref[:, atom, axis] = (energies(xyz - step) - energies(xyz + step)) / (
+                2 * FD_STEP
+            )
+    got = np.array(forces)
+    return np.abs((got[0] - got[1]) - (ref[0] - ref[1])).max()
+
+
 def population_matches_pyscf_reference(binary, folder, cache, name, method):
     """Largest differences of orbital energies, Mulliken charges, multipoles, <R**2> and energy terms."""
     log = run_front_end_log(
@@ -370,6 +411,9 @@ def main():
                 continue
             failed += [] if worst < TOL_GRAD else [label]
             print(f"{label}: {worst:.1e}", flush=True)
+        worst = frozen_window_matches_differences(binary, Path(tmp))
+        failed += [] if worst < TOL_WINDOW else ["frozen window gradient"]
+        print(f"frozen window gradient: {worst:.1e}", flush=True)
     assert not failed, failed
     print("ok")
 
