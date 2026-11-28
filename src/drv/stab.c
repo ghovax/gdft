@@ -282,7 +282,9 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
     double eig = 0.0;
     int utype = 0;
     int64_t dim = (m->nel[0] * (w->nmo - m->nel[0])) + (m->nspin == 2 ? m->nel[1] * (w->nmo - m->nel[1]) : 0);
-    float *vec = malloc((size_t)(dim > 0 ? dim : 1) * sizeof(float));
+    /* RHF -> UHF switches nspin from 1 to 2 and doubles the orbital-rotation dimension */
+    const int64_t cap = m->nspin == 1 ? 2 * dim : dim;
+    float *vec = malloc((size_t)(cap > 0 ? cap : 1) * sizeof(float));
     if (!vec) return -1;
     int status = check_once(w, job, m, grid, &eig, &utype, vec, &dim);
     res->stab_eig = eig, res->stab_unstable = utype;
