@@ -5,7 +5,7 @@
 #include <string.h>
 
 /* two basis functions, one occupied and one virtual orbital: the moment is the weighted off-diagonal element */
-static void transition_moms_match(void) {
+static void t_exc_mom(void) {
     const gdft_blas blas = test_blas();
     const float occ[2] = {1.0f, 0.0f}, virt[2] = {0.0f, 1.0f};
     float ints[12], out[6];
@@ -26,7 +26,7 @@ static void transition_moms_match(void) {
 /* Unit orbitals and three fitting functions: the weights are homogeneous in the integrals, so their contraction with
  * the three-center tensor t and with the metric V both equal the exchange energy written with four-index integrals,
  * whose like-amplitude terms are (ij|ab) and not (ia|jb) */
-static void exchange_weights_contract(void) {
+static void t_exc_kwt(void) {
     enum { N = 4, O = 2, V = 2, NX = 3 };
     const gdft_blas bl = test_blas();
     const float root[NX * NX] = {1.0f, 0.0f, 0.0f, 0.3f, 0.8f, 0.0f, -0.2f, 0.1f, 0.6f};
@@ -104,8 +104,8 @@ static int symmetrized_tiles_match_loops(void) {
 }
 
 int main(void) {
-    exchange_weights_contract();
-    transition_moms_match();
+    t_exc_kwt();
+    t_exc_mom();
     ASSERT_EQ(symmetrized_tiles_match_loops(), 0);
     gdft_blas bl = test_blas();
     /* Davidson orthonormalization */

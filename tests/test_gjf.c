@@ -18,7 +18,8 @@ static double atom_dist(int a, int b) {
     return sqrt(r2) / ANG;
 }
 
-static void cartesian_input_parses(void) {
+/* Verify Cartesian geometry and charge/multiplicity parsing. */
+static void t_gjf_cart(void) {
     ASSERT_EQ(parse_text("%nprocshared=4\r\n%mem=1GB\r\n#p RB3LYP/def2SVP Force ! note\r\n\r\nt\r\n\r\n0,1\r\n"
                          "O,0.,0.,0.1173\r\n1 0 0.7572 -0.4692\r\nH 0 -0.7572 -0.4692\r\n\r\n"),
               1);
@@ -31,7 +32,8 @@ static void cartesian_input_parses(void) {
     ASSERT_TRUE(!strcmp(job.basis, "def2svp"));
 }
 
-static void route_options_parse(void) {
+/* Verify route keyword normalization and option splitting. */
+static void t_gjf_rte(void) {
     ASSERT_EQ(parse_text("# hf cis sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(parse_text("# b3lyp cis sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# hf 6-31g(d,p) 5d\n td = (nstates=4,\n singlets)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -50,7 +52,8 @@ static void route_options_parse(void) {
     ASSERT_TRUE(!strcmp(job.basis, "sto3g"));
 }
 
-static void freq_options_parse(void) {
+/* Verify Freq, Raman, and thermochemistry option parsing. */
+static void t_gjf_frq(void) {
     ASSERT_EQ(parse_text("# hf freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.freq && job.work == GJF_SP);
     ASSERT_NEAR(job.temp, 298.15, 1e-9);
@@ -61,7 +64,8 @@ static void freq_options_parse(void) {
     ASSERT_NEAR(job.press, 2.0, 1e-9);
 }
 
-static void zmatrix_geom_matches(void) {
+/* Verify Z-matrix geometry converts to expected Cartesians. */
+static void t_gjf_zmat(void) {
     /* hydrogen peroxide with variables, then a dummy atom with literals */
     ASSERT_EQ(parse_text("# opt\n\nt\n\n0 1\nO1\nO2 O1 roo\nH1 O1 roh O2 aoo\nH2 O2 roh O1 aoo H1 d\n"
                          "Variables:\nroo=1.45\nroh 0.97\naoo=100.\n\nConstants:\nd=115.\n\n"),
@@ -79,7 +83,8 @@ static void zmatrix_geom_matches(void) {
     ASSERT_NEAR(atom_dist(0, 1), 1.0, 1e-9);
 }
 
-static void link_steps_separate(void) {
+/* Verify Link1 multi-step inputs separate cleanly. */
+static void t_gjf_lnk(void) {
     const char *cur = "# sp\n\na\n\n0 1\nH 0 0 0\nH 0 0 .7\n\n--Link1--\n# force\n\nb\n\n0 1\nH 0 0 0\nH 0 0 .8\n\n";
     ASSERT_EQ(gjf_next(&cur, &job, err, sizeof(err)), 1);
     ASSERT_EQ(job.work, GJF_SP);
@@ -88,7 +93,8 @@ static void link_steps_separate(void) {
     ASSERT_EQ(gjf_next(&cur, &job, err, sizeof(err)), 0);
 }
 
-static void editor_styles_parse(void) {
+/* Verify CRLF, BOM, and tab-delimited inputs parse. */
+static void t_gjf_crlf(void) {
     ASSERT_EQ(parse_text("\xEF\xBB\xBF%CPU=0-3\n%NoSave\n#P Opt=(CalcFC,MaxCycle=200) B3LYP/def2SVP SCF=(XQC,Tight)\n"
                          "# Int=UltraFine Pop\n\nt\n\n0 1\n h(Fragment=1) 0 0 0\n H(Fragment=1) 0 0 .74\n"),
               1);
@@ -101,7 +107,8 @@ static void editor_styles_parse(void) {
     ASSERT_EQ(parse_text("# hf sto-3g\n\nt\n\n0 1\nH(Iso=2) 0 0 0\nH 0 0 .74\n"), -1);
 }
 
-static void restart_keywords_parse(void) {
+/* Verify Opt=Restart and Geom=Check/AllCheck parsing. */
+static void t_gjf_rst(void) {
     ASSERT_EQ(parse_text("%chk=dir.v2/run\n%oldchk=prev.chk\n#T opt=(restart,maxcycle=7) hf/sto-3g scf=(maxcycle=99)\n\n"),
               1);
     ASSERT_TRUE(!strcmp(job.chk, "dir.v2/run.chk") && !strcmp(job.oldchk, "prev.chk"));
@@ -121,7 +128,8 @@ static void restart_keywords_parse(void) {
     ASSERT_EQ(job.natm, 2);
 }
 
-static void gen_section_follows(void) {
+/* Verify Gen basis section parsing after molecule block. */
+static void t_gjf_gen(void) {
     ASSERT_EQ(parse_text("# hf/gen geom=connectivity\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n1 2 1.0\n2\n\n"
                          "H 0\nSTO-3G\n****\n\n"),
               1);
@@ -132,7 +140,8 @@ static void gen_section_follows(void) {
     ASSERT_TRUE(!strcmp(gjf_basis_key("6-31G**"), "631gss") && !strcmp(gjf_basis_key("cc-pvdz"), "ccpvdz") && !gjf_basis_key("not-a-basis"));
 }
 
-static void potential_section_follows(void) {
+/* Verify GenECP effective core potential section parsing. */
+static void t_gjf_ecp(void) {
     ASSERT_EQ(parse_text("# hf/genecp\n\nt\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\nBr H 0\nSTO-3G\n****\n\nBr 0\nX 0 28\nl\n1\n"
                          "1 1.0 1.0\n\n"),
               1);
@@ -144,7 +153,8 @@ static void potential_section_follows(void) {
     ASSERT_EQ(parse_text("# hf/def2svp pseudo=read\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n"), -1);
 }
 
-static void function_kind_follows(void) {
+/* Verify method/functional enum mapping from route tokens. */
+static void t_gjf_fn(void) {
     static const char *const ROUTE[] = {"# hf/6-31g**", "# hf/6-31g** 5d", "# hf/sto-3g 6d", "# hf/def2svp", "# hf/gen"};
     static const int CARTD[] = {1, 0, 1, 0, 0};
     for (int i = 0; i < 5; i++) {
@@ -156,7 +166,7 @@ static void function_kind_follows(void) {
 }
 
 /* an open shell is unrestricted without a prefix, and U asks for it in a singlet */
-static void spin_kind_follows(void) {
+static void t_gjf_spn(void) {
     static const char *const ROUTE[] = {"# hf", "# uhf", "# rhf", "# ub3lyp", "# b3lyp"};
     static const int MULT[] = {1, 1, 1, 1, 3}, UNRES[] = {0, 1, 0, 1, 1};
     for (int i = 0; i < 5; i++) {
@@ -167,7 +177,8 @@ static void spin_kind_follows(void) {
     }
 }
 
-static void solvent_keywords_select_model(void) {
+/* Verify SCRF PCM/CPCM/SMD and solvent name parsing. */
+static void t_gjf_slv(void) {
     static const char *const ROUTE[] = {"# hf scrf", "# hf SCRF=CPCM", "# hf scrf=(iefpcm,solvent=Acetonitrile)",
                                         "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd", "# b3lyp/sdd", "# hf/lanl2dz", "# b3lyp/6-311+g(d,p)", "# b3lyp/def2-tzvp", "# hf/cc-pvdz"};
     static const char *const NAME[] = {"water", "water", "acetonitrile", "n,n-dimethylformamide"};
@@ -185,7 +196,7 @@ static void solvent_keywords_select_model(void) {
 }
 
 /* Verify Guess=Mix, Guess=Alter pair parsing, and def2-SVP alias resolution. */
-static void test_guess_mix_alter(void) {
+static void t_gjf_mix(void) {
     ASSERT_EQ(parse_text("# hf guess=mix sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.0\n"), 1);
     ASSERT_TRUE(job.guess_mix && job.unres);
     ASSERT_EQ(parse_text("# rhf/sto-3g guess=alter\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n1 2\n\n"), 1);
@@ -198,7 +209,7 @@ static void test_guess_mix_alter(void) {
 }
 
 /* Verify route parsing of GGA, global hybrid, and meta-GGA functionals. */
-static void test_dft_xc_parse(void) {
+static void t_gjf_xc(void) {
     static const char *const NAME[] = {"BLYP", "BP86", "OLYP", "PW91PW91", "B3PW91", "B3P86",
                                        "O3LYP", "BHandHLYP", "TPSS", "SCAN", "M06L", "TPSSh", "M06", "M06-2X"};
     static const gjf_func ID[] = {GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91, GJF_B3PW91, GJF_B3P86,
@@ -212,7 +223,7 @@ static void test_dft_xc_parse(void) {
 }
 
 /* Verify RO-prefixed HF and DFT method parsing for open-shell systems. */
-static void test_rohf_parse(void) {
+static void t_gjf_ro(void) {
     ASSERT_EQ(parse_text("# rohf/def2-svp\n\nt\n\n1 2\nO 0 0 0\nH 0 0 1\nH 0 1 0\n"), 1);
     ASSERT_TRUE(job.rohf && !job.unres && job.func == GJF_HF);
     ASSERT_EQ(parse_text("# rob3lyp/sto-3g\n\nt\n\n0 3\nO 0 0 0\nO 0 0 1.2\n"), 1);
@@ -220,7 +231,7 @@ static void test_rohf_parse(void) {
 }
 
 /* Verify Stable and Stable=Opt route keyword parsing. */
-static void test_stab_parse(void) {
+static void t_gjf_stb(void) {
     ASSERT_EQ(parse_text("# rhf/sto-3g stable\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.5\n"), 1);
     ASSERT_TRUE(job.work == GJF_STAB && !job.stab_opt);
     ASSERT_EQ(parse_text("# rhf/sto-3g stable=opt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.5\n"), 1);
@@ -228,7 +239,7 @@ static void test_stab_parse(void) {
 }
 
 /* Verify Opt=(TS,CalcFC) and IRC option parsing (direction, maxpoints, stepsize). */
-static void test_ts_irc_parse(void) {
+static void t_gjf_ts(void) {
     ASSERT_EQ(parse_text("# hf/sto-3g opt=(ts,calcfc)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_OPT && job.opt_ts && job.opt_calcfc == 1);
     ASSERT_EQ(parse_text("# hf/sto-3g irc=(forward,maxpoints=6,stepsize=12)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -237,7 +248,7 @@ static void test_ts_irc_parse(void) {
 }
 
 /* Verify NDDO semiempirical methods and Integral=X2C/DKH2 parsing. */
-static void test_nddo_rel_parse(void) {
+static void t_gjf_rel(void) {
     static const char *const MTH[] = {"PM7", "PM6", "AM1", "MNDO"};
     static const gjf_func ID[] = {GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO};
     for (int i = 0; i < 4; i++) {
@@ -253,7 +264,7 @@ static void test_nddo_rel_parse(void) {
 }
 
 /* Verify EmpiricalDispersion=GD3/GD3BJ and standalone GD3/GD3BJ route parsing. */
-static void test_disp_parse(void) {
+static void t_gjf_dsp(void) {
     ASSERT_EQ(parse_text("# b3lyp/def2-svp empiricaldispersion=gd3\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.disp, 1);
     ASSERT_EQ(parse_text("# pbe/def2-svp empiricaldispersion=gd3bj\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -263,7 +274,7 @@ static void test_disp_parse(void) {
 }
 
 /* Verify CAM-B3LYP and wB97XD route keyword parsing. */
-static void test_rsh_parse(void) {
+static void t_gjf_rsh(void) {
     ASSERT_EQ(parse_text("# cam-b3lyp/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.func, GJF_CAM_B3LYP);
     ASSERT_EQ(parse_text("# wb97xd/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -272,7 +283,7 @@ static void test_rsh_parse(void) {
 
 
 /* Verify Post-HF and double-hybrid route keywords parse correctly. */
-static void test_posthf_parse(void) {
+static void t_gjf_phf(void) {
     ASSERT_EQ(parse_text("# MP2/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.func, GJF_MP2);
     ASSERT_EQ(parse_text("# CCSD/6-31G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -291,7 +302,7 @@ static void test_posthf_parse(void) {
 
 
 /* Verify Opt=QST2, Opt=QST3, Scan, and Opt=ModRedundant parsing. */
-static void test_qst_scan_parse(void) {
+static void t_gjf_qst(void) {
     ASSERT_EQ(parse_text(
         "# HF/STO-3G Opt=QST2\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n"), 1);
     ASSERT_EQ(job.opt_ts, 2);
@@ -311,7 +322,7 @@ static void test_qst_scan_parse(void) {
 
 
 /* Verify NMR, EPR, Freq=VCD, Freq=ROA, and Pop=NBO route parsing. */
-static void test_props_parse(void) {
+static void t_gjf_prp(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G NMR=GIAO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.prop_flags, 1);
     ASSERT_EQ(parse_text("# UHF/STO-3G EPR\n\nt\n\n0 2\nH 0 0 0\n"), 1);
@@ -324,7 +335,8 @@ static void test_props_parse(void) {
     ASSERT_EQ(job.prop_flags, 16);
 }
 
-static void unsupported_input_fails(void) {
+/* Verify malformed or unsupported GJF inputs fail cleanly. */
+static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
 "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -349,29 +361,29 @@ static void unsupported_input_fails(void) {
 }
 
 int main(void) {
-    cartesian_input_parses();
-    route_options_parse();
-    freq_options_parse();
-    zmatrix_geom_matches();
-    link_steps_separate();
-    editor_styles_parse();
-    restart_keywords_parse();
-    gen_section_follows();
-    potential_section_follows();
-    function_kind_follows();
-    spin_kind_follows();
-    solvent_keywords_select_model();
-    test_guess_mix_alter();
-    test_dft_xc_parse();
-    test_rohf_parse();
-    test_stab_parse();
-    test_ts_irc_parse();
-    test_nddo_rel_parse();
-    test_disp_parse();
-    test_rsh_parse();
-    test_posthf_parse();
-    test_qst_scan_parse();
-    test_props_parse();
-    unsupported_input_fails();
+    t_gjf_cart();
+    t_gjf_rte();
+    t_gjf_frq();
+    t_gjf_zmat();
+    t_gjf_lnk();
+    t_gjf_crlf();
+    t_gjf_rst();
+    t_gjf_gen();
+    t_gjf_ecp();
+    t_gjf_fn();
+    t_gjf_spn();
+    t_gjf_slv();
+    t_gjf_mix();
+    t_gjf_xc();
+    t_gjf_ro();
+    t_gjf_stb();
+    t_gjf_ts();
+    t_gjf_rel();
+    t_gjf_dsp();
+    t_gjf_rsh();
+    t_gjf_phf();
+    t_gjf_qst();
+    t_gjf_prp();
+    t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -124,7 +124,7 @@ static void restart_matches_optimization(const g16_func *f, const char *path) {
 }
 
 /* water HF/def2SVP; the strengths agree with PySCF (tests/td_pyscf.py) */
-static void exc_states_carry_strengths(void) {
+static void t_drv_td(void) {
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     if (!hf) return;
@@ -231,7 +231,7 @@ static void root_grad_matches_differences(const g16_func *f, int most, const cha
 }
 
 /* water HF/STO-3G on its first excited singlet: the optimization lowers the state energy to a stationary point */
-static void exc_state_optimizes(void) {
+static void t_drv_opt(void) {
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     if (!hf) return;
@@ -463,7 +463,7 @@ static void heavy_atoms_match_reference(const g16_func *f) {
 }
 
 /* HBr with the LANL2DZ valence basis and potential on bromine, through Gen and the potential input */
-static void potential_matches_reference(void) {
+static void t_drv_pot(void) {
     /* PySCF RHF with def2-universal-jkfit fitting */
     static const float ENERGY = -13.512114f, GRAD[3] = {0.0016951f, 0.0033901f, 0.0245783f};
     static const char *const INPUT =
@@ -503,7 +503,7 @@ static void potential_matches_reference(void) {
 }
 
 /* distorted NH2 in def2SVP, a doublet */
-static void unrestricted_matches_reference(void) {
+static void t_drv_uhf(void) {
     /* PySCF UHF and UKS (B3LYP) with def2-universal-jkfit fitting */
     static const float ENERGY[2] = {-55.517511f, -55.830072f}, SQR[2] = {0.757552f, 0.752631f};
     static const float GRAD[2][9] = {{0.0000167f, 0.0035716f, 0.0029748f, -0.0001028f, -0.0020597f, -0.0028714f,
@@ -541,7 +541,7 @@ static void unrestricted_matches_reference(void) {
 }
 
 /* H2S in 6-31G(d,p), whose d functions are Cartesian */
-static void cartesian_functions_match_reference(void) {
+static void t_drv_cart(void) {
     /* PySCF RHF with Cartesian orbitals and def2-universal-jkfit fitting */
     static const float ENERGY = -398.674677f;
     static const float GRAD[9] = {-0.0007955f, 0.0014767f, -0.0133657f, 0.0002656f, 0.0010614f,
@@ -566,7 +566,7 @@ static void cartesian_functions_match_reference(void) {
 }
 
 /* the analytic second derivatives, dipole derivatives and polarizability of a closed shell and a doublet */
-static void hessian_matches_reference(void) {
+static void t_drv_hess(void) {
     /* PySCF density-fitted analytic Hessians, with finite differences for the dipole moment */
     static const char *INPUT[2] = {"# hf/def2svp nosymm\n\nwater\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.05 -0.7 -0.46\n\n",
                                    "# ub3lyp/def2svp nosymm\n\nnh2\n\n0 2\nN 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n"};
@@ -631,7 +631,7 @@ static void hessian_matches_reference(void) {
 
 /* the fitting response of a ring resolves the near-null directions of the metric: coefficients of the Coulomb fit
  * from a float32 product put these elements 2e-3 away from PySCF */
-static void ring_hessian_matches_reference(void) {
+static void t_drv_ring(void) {
     static const char *INPUT =
         "# hf/sto-3g nosymm\n\nbenzene\n\n0 1\n"
         "C 1.395000 0.000000 0\n"
@@ -666,7 +666,7 @@ static void ring_hessian_matches_reference(void) {
 }
 
 /* IEFPCM and CPCM energies and gradients of water and the amidogen radical, density-fitted PySCF with the same cavity */
-static void solvated_energies_match_reference(void) {
+static void t_drv_solv(void) {
     static const char *INPUT[4] = {
         "# hf/sto-3g nosymm scf=tight scrf\n\nw\n\n0 1\nO 0 0 .1173\nH 0 .7572 -.4692\nH 0 -.7572 -.4692\n\n",
         "# hf/sto-3g nosymm scf=tight scrf=cpcm\n\nw\n\n0 1\nO 0 0 .1173\nH 0 .7572 -.4692\nH 0 -.7572 -.4692\n\n",
@@ -697,7 +697,7 @@ static void solvated_energies_match_reference(void) {
 }
 
 /* minimal bases leave these atoms without virtual orbitals, so no response exists */
-static void lone_atom_hessian_vanishes(void) {
+static void t_drv_atom(void) {
     static const char *INPUT[2] = {"# hf/sto-3g\n\nhe\n\n0 1\nHe 0 0 0\n\n", "# uhf/sto-3g\n\nh\n\n0 2\nH 0 0 0\n\n"};
     g16_func *f = g16_func_open(GJF_HF);
     ASSERT_TRUE(f != NULL);
@@ -720,7 +720,7 @@ static void lone_atom_hessian_vanishes(void) {
 }
 
 /* the third derivatives of the basis functions, which GGA Hessians need, against differences of the second ones */
-static void third_derivatives_match_differences(void) {
+static void t_drv_d3xc(void) {
     static const char *INPUT[2] = {"# hf/def2svp nosymm\n\nzinc hydride\n\n0 1\nZn 0 0 0\nH 0 0.80 1.30\nH 0.1 -0.80 1.30\n\n",
                                    "# hf/6-31g** nosymm\n\nwater\n\n0 1\nO 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n"};
     /* the third derivative that differentiating second derivative d along axis a gives */
@@ -772,7 +772,7 @@ static void third_derivatives_match_differences(void) {
 }
 
 /* the built-in second derivatives against libxc over densities, polarizations and reduced gradients */
-static void builtin_derivatives_match_libxc(void) {
+static void t_drv_bxc(void) {
     enum { NN = 6, NZ = 4, NS = 5, NP = NN * NZ * NS };
     static const double DENS[NN] = {1e-5, 1e-3, 0.05, 0.3, 1.0, 8.0}, ZETA[NZ] = {0.0, 0.3, -0.7, 0.95};
     /* libxc loses digits at exactly zero gradient, so its comparison starts just above */
@@ -834,7 +834,7 @@ static void builtin_derivatives_match_libxc(void) {
 }
 
 /* zero gradient is the limit of small gradients, which the series of the Becke enhancement must reach */
-static void zero_gradient_stays_continuous(void) {
+static void t_drv_zgrad(void) {
     const float rho[2 * 2] = {0.03f, 0.03f, 0.02f, 0.02f}, sigma[3 * 2] = {0.0f, 1e-12f, 0.0f, 0.0f, 0.0f, 1e-12f};
     float got[20 * 2] = {0};
     ASSERT_EQ(gdft_xc_fxc(GDFT_XC_B3LYP, 1.0f, 2, rho, sigma, 2, got, got + 4, got + 10, got + 16, got + 28, 1), 0);
@@ -868,8 +868,8 @@ static void opt_coords_match_geometry(const g16_func *f) {
 }
 
 int main(void) {
-    builtin_derivatives_match_libxc();
-    zero_gradient_stays_continuous();
+    t_drv_bxc();
+    t_drv_zgrad();
     char dir[] = "/tmp/gdft_drv_XXXXXX", path[64];
     if (!mkdtemp(dir)) return EXIT_FAILURE;
     snprintf(path, sizeof(path), "%s/t.chk", dir);
@@ -877,23 +877,23 @@ int main(void) {
     if (!f) return EXIT_FAILURE;
     std_frame_matches_gaussian(f);
     heavy_atoms_match_reference(f);
-    potential_matches_reference();
-    cartesian_functions_match_reference();
-    third_derivatives_match_differences();
-    hessian_matches_reference();
-    ring_hessian_matches_reference();
-    solvated_energies_match_reference();
-    lone_atom_hessian_vanishes();
-    unrestricted_matches_reference();
+    t_drv_pot();
+    t_drv_cart();
+    t_drv_d3xc();
+    t_drv_hess();
+    t_drv_ring();
+    t_drv_solv();
+    t_drv_atom();
+    t_drv_uhf();
     scf_limit_stops(f);
-    exc_states_carry_strengths();
+    t_drv_td();
     functional_roots_cover_spins(f);
     root_grad_matches_differences(f, 3, "B3LYP");
     g16_func *plain = g16_func_open(GJF_HF);
     if (!plain) return EXIT_FAILURE;
     root_grad_matches_differences(plain, 4, "HF");
     g16_func_close(plain);
-    exc_state_optimizes();
+    t_drv_opt();
     opt_coords_match_geometry(f);
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);

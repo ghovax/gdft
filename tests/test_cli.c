@@ -38,7 +38,8 @@ static int run_g16(const char *args) {
 
 static char json[1 << 22], plain[1 << 20], traced[1 << 20];
 
-static void trace_covers_link_steps(void) {
+/* Verify JSON trace covers link steps and wall timings. */
+static void t_cli_trc(void) {
     char two[512];
     snprintf(two, sizeof(two), "%s--Link1--\n%s", STEP, STEP);
     write_text("a.gjf", two);
@@ -58,7 +59,8 @@ static void trace_covers_link_steps(void) {
     ASSERT_EQ(count_of(json, "\"gdft_job_run\""), 2);
 }
 
-static void banner_names_gdft_build(void) {
+/* Verify g16 output banner names gdft build version. */
+static void t_cli_bnr(void) {
     read_text("plain.log", plain, sizeof(plain));
     ASSERT_TRUE(strstr(plain, " Entering Gaussian System, Link 0=") == plain);
     ASSERT_TRUE(strstr(plain, "-scrdir=") != NULL && strstr(plain, " Entering Link 1 = ") != NULL);
@@ -66,14 +68,16 @@ static void banner_names_gdft_build(void) {
     ASSERT_TRUE(strstr(plain, "This is not Gaussian") == NULL && strstr(plain, "Copyright") == NULL);
 }
 
-static void trace_survives_error_termination(void) {
+/* Verify JSON trace flushes cleanly on error termination. */
+static void t_cli_err(void) {
     write_text("b.gjf", "# hf sto-3g scf=(maxcycle=1) force\n\nwater\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
     ASSERT_EQ(run_g16("--trace=v.json b.gjf b.log"), 1);
     ASSERT_TRUE(read_text("v.json", json, sizeof(json)) > 0);
     ASSERT_TRUE(strstr(json, "\"gdft_job_run\"") != NULL);
 }
 
-static void trace_write_failure_fails(void) {
+/* Verify unwritable trace path returns CLI failure. */
+static void t_cli_iof(void) {
     ASSERT_EQ(run_g16("--trace=/nonexistent/t.json a.gjf a.log 2> e.txt"), 1);
     ASSERT_TRUE(read_text("e.txt", plain, sizeof(plain)) > 0);
     ASSERT_TRUE(strstr(plain, "trace") != NULL);
@@ -82,7 +86,7 @@ static void trace_write_failure_fails(void) {
 }
 
 /* the message of a rejected command line names its fault */
-static void bad_options_fail(void) {
+static void t_cli_bad(void) {
     static const char *const CASES[][2] = {{"--trace=a.gjf a.gjf a.log", "overwrite"},
                                            {"--trace", "missing"},
                                            {"--trace= a.gjf", "missing"},
@@ -103,7 +107,7 @@ static void bad_options_fail(void) {
 }
 
 /* Run end-to-end HF single points across STO-nG, Pople, def2, and cc-pV*Z bases. */
-static void test_bas_run(void) {
+static void t_bas_run(void) {
     static const char *const BAS[] = {"STO-2G", "STO-3G", "STO-4G", "STO-6G", "3-21G", "6-31G*", "6-31G**",
                                       "6-311G*", "6-311++G(2d,2p)", "def2-SVP", "def2-TZVP", "def2-QZVPD",
                                       "cc-pVDZ", "cc-pVQZ", "aug-cc-pVDZ", "aug-cc-pVQZ"};
@@ -120,7 +124,7 @@ static void test_bas_run(void) {
 }
 
 /* Verify Guess=Mix breaks spin symmetry on stretched UHF H2 (<S**2> > 0.5). */
-static void test_guess_mix(void) {
+static void t_guess_mix(void) {
     write_text("mix.gjf", "# uhf/sto-3g guess=mix\n\nh2 stretched\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
     ASSERT_EQ(run_g16("mix.gjf mix.log"), 0);
     read_text("mix.log", plain, sizeof(plain));
@@ -134,7 +138,7 @@ static void test_guess_mix(void) {
 }
 
 /* Verify Guess=Alter orbital swapping runs cleanly on stretched UHF H2. */
-static void test_guess_alter(void) {
+static void t_guess_alt(void) {
     write_text("alt.gjf", "# uhf/sto-3g guess=alter\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n1 2\n\n\n");
     ASSERT_EQ(run_g16("alt.gjf alt.log"), 0);
     read_text("alt.log", plain, sizeof(plain));
@@ -143,7 +147,7 @@ static void test_guess_alter(void) {
 }
 
 /* Verify GGA, hybrid, and meta-GGA SCF energies against PySCF oracle values. */
-static void test_xc_oracle(void) {
+static void t_xc_ref(void) {
     static const char *const XC[] = {"BLYP", "BP86", "B3PW91", "BHandHLYP", "TPSS", "SCAN", "TPSSh", "M06-2X"};
     static const double REF[] = {-76.336531, -76.358529, -76.332088, -76.317725,
                                  -76.360063, -76.326515, -76.353133, -76.323134};
@@ -172,7 +176,7 @@ static void test_xc_oracle(void) {
 }
 
 /* Verify ROHF/ROB3LYP/ROPBEPBE energies and forces against PySCF. */
-static void test_rohf_oracle(void) {
+static void t_rohf_ref(void) {
     static const char *const MTH[] = {"ROHF", "ROB3LYP", "ROPBEPBE"};
     static const double REF[] = {-75.557654, -75.900208, -75.815542};
     for (size_t i = 0; i < 3; i++) {
@@ -198,7 +202,7 @@ static void test_rohf_oracle(void) {
 }
 
 /* Verify Stable detects RHF->UHF instability and Stable=Opt lowers energy. */
-static void test_stab_opt(void) {
+static void t_stab_opt(void) {
     write_text("st1.gjf", "# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
     ASSERT_EQ(run_g16("st1.gjf st1.log"), 0);
     read_text("st1.log", plain, sizeof(plain));
@@ -219,7 +223,7 @@ static void test_stab_opt(void) {
 }
 
 /* Verify Opt=(TS,CalcFC) saddle search and bidirectional IRC on NH3 inversion. */
-static void test_ts_irc(void) {
+static void t_ts_irc(void) {
     write_text("ts.gjf",
                "# hf/sto-3g opt=(ts,calcfc)\n\nnh3 ts\n\n0 1\n"
                "N 0 0 0.05\nH 1.0 0 0\nH -0.5 0.866025 0\nH -0.5 -0.866025 0\n\n");
@@ -237,7 +241,7 @@ static void test_ts_irc(void) {
 }
 
 /* Verify PM7/PM6/AM1/MNDO optimization and X2C/DKH2 relativistic SCF. */
-static void test_nddo_rel(void) {
+static void t_nddo_rel(void) {
     static const char *const MTH[] = {"PM7", "PM6", "AM1", "MNDO"};
     for (int i = 0; i < 4; i++) {
         char buf[192];
@@ -273,7 +277,7 @@ static void test_nddo_rel(void) {
 }
 
 /* Verify GD3 and GD3BJ lower energy relative to bare DFT and run force/opt cleanly. */
-static void test_disp_run(void) {
+static void t_disp_run(void) {
     write_text("d0.gjf", "# b3lyp/sto-3g\n\nh2o\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
     write_text("d1.gjf", "# b3lyp/sto-3g empiricaldispersion=gd3 force\n\nh2o\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
     write_text("d2.gjf", "# b3lyp/sto-3g empiricaldispersion=gd3bj opt\n\nh2o\n\n0 1\nO 0 0 .12\nH 0 .76 -.47\nH 0 -.76 -.47\n\n");
@@ -295,7 +299,7 @@ static void test_disp_run(void) {
 }
 
 /* Verify CAM-B3LYP and wB97XD SCF energies and forces run cleanly against PySCF. */
-static void test_rsh_oracle(void) {
+static void t_rsh_ref(void) {
     write_text("cam.gjf",
                "# cam-b3lyp/def2-svp force nosymm scf=tight\n\nh2o\n\n0 1\n"
                "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n");
@@ -318,7 +322,7 @@ static void test_rsh_oracle(void) {
 
 
 /* Verify MP2, CCSD, CCSD(T), CASSCF, MRCI, and B2PLYP against PySCF reference values. */
-static void test_posthf_oracle(void) {
+static void t_posthf(void) {
     char s[65536];
     double e = 0.0;
     write_text("a.gjf", "#P MP2/STO-3G\n\nmp2\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
@@ -360,7 +364,7 @@ static void test_posthf_oracle(void) {
 
 
 /* Verify Opt=QST2, Opt=QST3, rigid Scan, and relaxed Opt=ModRedundant execution. */
-static void test_qst_scan_run(void) {
+static void t_qst_scan(void) {
     char s[65536];
     /* NH3 inversion TS via QST2 (PM7 for speed) */
     write_text("a.gjf",
@@ -384,7 +388,7 @@ static void test_qst_scan_run(void) {
 
 
 /* Verify NMR=GIAO, EPR, Freq=VCD, Freq=ROA, and Pop=NBO execution and output. */
-static void test_props_run(void) {
+static void t_props(void) {
     char s[65536];
     write_text("a.gjf", "#P HF/STO-3G NMR=GIAO\n\nnmr\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
     ASSERT_EQ(run_g16("a.gjf"), 0);
@@ -408,7 +412,8 @@ static void test_props_run(void) {
                 strstr(s, "Lewis Bonds: 2") != NULL);
 }
 
-static void option_places_parse(void) {
+/* Verify CLI option placement and stdin/dash-file handling. */
+static void t_cli_opt(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
     ASSERT_TRUE(access("t.json", F_OK) == 0 && access("a.log", F_OK) == 0);
@@ -427,25 +432,25 @@ int main(int argc, char **argv) {
     char dir[] = "/tmp/gdft_cli_XXXXXX";
     if (argc < 2 || !mkdtemp(dir) || chdir(dir)) return EXIT_FAILURE;
     bin = argv[1];
-    trace_covers_link_steps();
-    banner_names_gdft_build();
-    trace_survives_error_termination();
-    trace_write_failure_fails();
-    bad_options_fail();
-    option_places_parse();
-    test_bas_run();
-    test_guess_mix();
-    test_guess_alter();
-    test_xc_oracle();
-    test_rohf_oracle();
-    test_stab_opt();
-    test_ts_irc();
-    test_nddo_rel();
-    test_disp_run();
-    test_rsh_oracle();
-    test_posthf_oracle();
-    test_qst_scan_run();
-    test_props_run();
+    t_cli_trc();
+    t_cli_bnr();
+    t_cli_err();
+    t_cli_iof();
+    t_cli_bad();
+    t_cli_opt();
+    t_bas_run();
+    t_guess_mix();
+    t_guess_alt();
+    t_xc_ref();
+    t_rohf_ref();
+    t_stab_opt();
+    t_ts_irc();
+    t_nddo_rel();
+    t_disp_run();
+    t_rsh_ref();
+    t_posthf();
+    t_qst_scan();
+    t_props();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
