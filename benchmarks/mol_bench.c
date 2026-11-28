@@ -436,9 +436,16 @@ static const char *work_name(const bench_case_t *c) {
     }
 }
 
-static int run_g16_bin(const char *program, const char *tag, const bench_case_t *c, int nthreads, double *g16_e,
-                       double *g16_ms, g16_opt_t *opt) {
-    *g16_e = 0.0; *g16_ms = 0.0;
+typedef struct {
+    pid_t pid;
+    double t0;
+    char gjf[256];
+    char logf[256];
+} g16_proc_t;
+
+static int start_g16_bin(const char *program, const char *tag, const bench_case_t *c, int nthreads, g16_proc_t *proc) {
+    memset(proc, 0, sizeof(*proc));
+    proc->pid = -1;
     if (!program || access(program, X_OK) != 0) return -1;
     char fbuf[8192];
     const char *txt = c->xyz_inline ? c->xyz_inline : xyz_text(c->mol_name, fbuf, sizeof(fbuf));
@@ -446,10 +453,9 @@ static int run_g16_bin(const char *program, const char *tag, const bench_case_t 
     const char *p = strchr(txt, '\n'); if (!p) return -1; p++;
     p = strchr(p, '\n'); if (!p) return -1; p++;
 
-    char gjf[256], logf[256];
-    snprintf(gjf, sizeof(gjf), "/tmp/gdft_%s_%s.gjf", tag, c->name);
-    snprintf(logf, sizeof(logf), "/tmp/gdft_%s_%s.log", tag, c->name);
-    FILE *fp = fopen(gjf, "w");
+    snprintf(proc->gjf, sizeof(proc->gjf), "/tmp/gdft_%s_%s.gjf", tag, c->name);
+    snprintf(proc->logf, sizeof(proc->logf), "/tmp/gdft_%s_%s.log", tag, c->name);
+    FILE *fp = fopen(proc->gjf, "w");
     if (!fp) return -1;
     char wk[192] = "";
     if (c->work == WK_FORCE) snprintf(wk, sizeof(wk), "Force");
@@ -460,13 +466,11 @@ static int run_g16_bin(const char *program, const char *tag, const bench_case_t 
     if (c->root > 0) snprintf(wk + strlen(wk), sizeof(wk) - strlen(wk), " TD=(NStates=3,Root=%d)", c->root);
     if (c->eps > 1.0) snprintf(wk + strlen(wk), sizeof(wk) - strlen(wk), " SCRF=(Solvent=Water)");
     const char *route = getenv("GDFT_G16_ROUTE") ? getenv("GDFT_G16_ROUTE") : ""; /* Gaussian defaults */
-        fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
+    fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
             nthreads, g16_method(c->func), g16_bas(c->basis), wk, route, c->name, c->charge, c->mult, p);
     fclose(fp);
 
-    const char *to_env = getenv("GDFT_G16_TIMEOUT_MS");
-    const double cap_ms = to_env ? strtod(to_env, NULL) : 30000.0;
-    double t0 = now_sec();
+    proc->t0 = now_sec();
     pid_t pid = fork();
     if (pid == 0) {
         setpgid(0, 0);
@@ -475,24 +479,17 @@ static int run_g16_bin(const char *program, const char *tag, const bench_case_t 
                  "env -i PATH=/usr/bin:/bin HOME=\"$HOME\" g16root=/opt "
                  "/bin/bash -c 'export GAUSS_SCRDIR=/tmp/gdft_g16_scr_$$; mkdir -p \"$GAUSS_SCRDIR\"; "
                  "source /opt/g16/bsd/g16.profile && %s %s %s; rm -rf \"$GAUSS_SCRDIR\"'",
-                 program, gjf, logf);
+                 program, proc->gjf, proc->logf);
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
-    int st = 0, timed_out = 0;
-    while (waitpid(pid, &st, WNOHANG) == 0) {
-        if ((now_sec() - t0) * 1e3 > cap_ms) {
-            kill(-pid, SIGKILL);
-            waitpid(pid, &st, 0);
-            timed_out = 1;
-            break;
-        }
-        struct timespec slp = {0, 5000000L};
-        nanosleep(&slp, NULL);
-    }
-    *g16_ms = (now_sec() - t0) * 1e3;
-    if (timed_out) return -1;
+    if (pid < 0) return -1;
+    proc->pid = pid;
+    return 0;
+}
 
+static int parse_g16_log(const char *logf, double *g16_e, g16_opt_t *opt) {
+    *g16_e = 0.0;
     FILE *lp = fopen(logf, "r");
     if (!lp) return -1;
     char line[512];
@@ -544,8 +541,12 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
         else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) nthreads = atoi(argv[++i]);
     }
-    const char *opt_bin = getenv("GDFT_G16_CMD") ? getenv("GDFT_G16_CMD") : "/opt/g16/g16";
+    const char *reb_bin = "<cluster-home>/library/g16/bin/g16";
+    const char *opt_bin = getenv("GDFT_G16_CMD");
+    if (!opt_bin) opt_bin = (access(reb_bin, X_OK) == 0) ? reb_bin : "/opt/g16/g16";
     const char *stk_bin = getenv("GDFT_G16_STOCK");
+    if (!stk_bin && strcmp(opt_bin, "/opt/g16/g16") != 0 && access("/opt/g16/g16", X_OK) == 0)
+        stk_bin = "/opt/g16/g16";
     if (use_g16 && access(opt_bin, X_OK) != 0) {
         fprintf(stderr, "[g16] %s not found; falling back to embedded reference energies.\n", opt_bin);
         use_g16 = 0;
@@ -564,6 +565,8 @@ int main(int argc, char **argv) {
     }
 
     const int has_stk = use_g16 && stk_bin && access(stk_bin, X_OK) == 0;
+    const char *to_env = getenv("GDFT_G16_TIMEOUT_MS");
+    const double cap_ms = to_env ? strtod(to_env, NULL) : 30000.0;
     char opt_hdr[256], stk_hdr[256];
     snprintf(opt_hdr, sizeof(opt_hdr), "%s (s)", opt_bin);
     if (has_stk) snprintf(stk_hdr, sizeof(stk_hdr), "%s (s)", stk_bin);
@@ -618,19 +621,55 @@ int main(int argc, char **argv) {
             char wf[64];
             snprintf(wf, sizeof(wf), "%s/%s %s", g16_method(c->func), g16_bas(c->basis), work_name(c));
             double ref_e = c->ref_energy, g_ms = 0.0, s_ms = 0.0;
-            int g_ok = 0, s_ok = 0;
+            int g_ok = 0, s_ok = 0, s_running = 0;
             g16_opt_t go = {0};
             if (use_g16) {
-                double ge = 0.0;
-                if (run_g16_bin(opt_bin, "opt", c, nthreads, &ge, &g_ms, &go) == 0) ref_e = ge, g_ok = 1;
-                if (has_stk) {
+                g16_proc_t op = {0}, sp = {0};
+                const int op_started = (start_g16_bin(opt_bin, "opt", c, nthreads, &op) == 0);
+                const int sp_started = has_stk && (start_g16_bin(stk_bin, "stk", c, nthreads, &sp) == 0);
+                int op_done = !op_started, sp_done = !sp_started, st = 0;
+                while (!op_done) {
+                    if (waitpid(op.pid, &st, WNOHANG) != 0) {
+                        g_ms = (now_sec() - op.t0) * 1e3;
+                        op_done = 1;
+                    } else if ((now_sec() - op.t0) * 1e3 > cap_ms) {
+                        kill(-op.pid, SIGKILL);
+                        waitpid(op.pid, &st, 0);
+                        g_ms = (now_sec() - op.t0) * 1e3;
+                        op_done = 2;
+                    }
+                    if (!sp_done && waitpid(sp.pid, &st, WNOHANG) != 0) {
+                        s_ms = (now_sec() - sp.t0) * 1e3;
+                        sp_done = 1;
+                    }
+                    if (!op_done) {
+                        struct timespec slp = {0, 5000000L};
+                        nanosleep(&slp, NULL);
+                    }
+                }
+                if (op_done == 1) {
+                    double ge = 0.0;
+                    if (parse_g16_log(op.logf, &ge, &go) == 0) ref_e = ge, g_ok = 1;
+                }
+                if (sp_started && !sp_done) {
+                    if (waitpid(sp.pid, &st, WNOHANG) != 0) {
+                        s_ms = (now_sec() - sp.t0) * 1e3;
+                        sp_done = 1;
+                    } else {
+                        kill(-sp.pid, SIGKILL);
+                        waitpid(sp.pid, &st, 0);
+                        s_running = 1;
+                    }
+                }
+                if (sp_done == 1) {
                     double se = 0.0;
-                    s_ok = run_g16_bin(stk_bin, "stk", c, nthreads, &se, &s_ms, NULL) == 0;
+                    s_ok = (parse_g16_log(sp.logf, &se, NULL) == 0);
                 }
             }
             char g_col[48] = "—", s_col[48] = "—";
             if (g_ok) snprintf(g_col, sizeof(g_col), "%.3f (%.2f)", g_ms / 1e3, g_ms / r.elapsed_ms);
             if (s_ok) snprintf(s_col, sizeof(s_col), "%.3f (%.2f)", s_ms / 1e3, s_ms / r.elapsed_ms);
+            else if (s_running) snprintf(s_col, sizeof(s_col), "running");
             else if (has_stk) snprintf(s_col, sizeof(s_col), "timeout");
             printf("| %-26s | %-22s | %10.4f | %*s |",
                    c->name, wf, r.elapsed_ms / 1e3, opt_w, g_col);
