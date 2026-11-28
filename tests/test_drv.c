@@ -617,6 +617,42 @@ static void hessian_matches_reference(void) {
     }
 }
 
+/* the fitting response of a ring resolves the near-null directions of the metric: coefficients of the Coulomb fit
+ * from a float32 product put these elements 2e-3 away from PySCF */
+static void ring_hessian_matches_reference(void) {
+    static const char *INPUT =
+        "# hf/sto-3g nosymm\n\nbenzene\n\n0 1\n"
+        "C 1.395000 0.000000 0\n"
+        "C 0.697500 1.208105 0\n"
+        "C -0.697500 1.208105 0\n"
+        "C -1.395000 0.000000 0\n"
+        "C -0.697500 -1.208105 0\n"
+        "C 0.697500 -1.208105 0\n"
+        "H 2.480000 0.000000 0\n"
+        "H 1.240000 2.147743 0\n"
+        "H -1.240000 2.147743 0\n"
+        "H -2.480000 0.000000 0\n"
+        "H -1.240000 -2.147743 0\n"
+        "H 1.240000 -2.147743 0\n"
+        "\n";
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    const char *cur = INPUT;
+    ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    static double hess[36 * 36];
+    double dipd[108], grad[36];
+    gdft_freq freq = {.hess = hess, .dipd = dipd};
+    gdft_res res = {.grad = grad, .freq = &freq};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+    /* diagonal elements of the carbons, density-fitted PySCF */
+    ASSERT_NEAR(hess[3 * 36 + 3], 0.853726, 5e-4);
+    ASSERT_NEAR(hess[6 * 36 + 6], 0.853726, 5e-4);
+    ASSERT_NEAR(hess[0], 1.010811, 5e-4);
+    g16_func_close(f);
+}
+
 /* minimal bases leave these atoms without virtual orbitals, so no response exists */
 static void lone_atom_hessian_vanishes(void) {
     static const char *INPUT[2] = {"# hf/sto-3g\n\nhe\n\n0 1\nHe 0 0 0\n\n", "# uhf/sto-3g\n\nh\n\n0 2\nH 0 0 0\n\n"};
@@ -802,6 +838,7 @@ int main(void) {
     cartesian_functions_match_reference();
     third_derivatives_match_differences();
     hessian_matches_reference();
+    ring_hessian_matches_reference();
     lone_atom_hessian_vanishes();
     unrestricted_matches_reference();
     scf_limit_stops(f);
