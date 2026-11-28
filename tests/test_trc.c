@@ -180,7 +180,31 @@ static void full_buffers_drop(void) {
 #endif
 }
 
+static void stream_flushes_valid_json(void) {
+#ifndef GDFT_NO_TRACE
+    char spath[] = "/tmp/gdft_trc_stream_XXXXXX";
+    const int sfd = mkstemp(spath);
+    ASSERT_TRUE(sfd >= 0);
+    close(sfd);
+    ASSERT_EQ(gdft_trc_stream(spath), 0);
+    GDFT_COUNTER("scf_energy", -75.0);
+    ASSERT_EQ(gdft_trc_flush(), 0);
+    FILE *sfp = fopen(spath, "rb");
+    ASSERT_TRUE(sfp != NULL);
+    char sbuf[4096];
+    const size_t sn = fread(sbuf, 1, sizeof(sbuf) - 1, sfp);
+    fclose(sfp);
+    sbuf[sn] = '\0';
+    ASSERT_TRUE(strstr(sbuf, "\"scf_energy\"") && strstr(sbuf, "\"otherData\""));
+    GDFT_COUNTER("opt_fmax", 1e-4);
+    gdft_trc_stop();
+    gdft_trc_free();
+    remove(spath);
+#endif
+}
+
 int main(void) {
+    stream_flushes_valid_json();
     stopped_tracer_records();
     events_reach_visitor();
     json_reaches_sinks();

@@ -181,7 +181,13 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         gdft_ck_write(job, res);
         lap_stage(res->stage_ms, GDFT_ST_SETUP, &mark);
     }
-    if (!status && res->prop) status = gdft_prop_run(&w, job, &m, res->prop);
+    if (!status && res->prop) {
+        status = gdft_prop_run(&w, job, &m, res->prop);
+        if (!status) {
+            const float *mm = res->prop->mom;
+            GDFT_COUNTER("dipole_debye", sqrt((double)mm[0] * mm[0] + (double)mm[1] * mm[1] + (double)mm[2] * mm[2]) * 2.541746);
+        }
+    }
     /* nothing is derived from a wave function that did not converge */
     if (!status && res->scf_unconv) work = GDFT_SP;
     if (!status && (work == GDFT_FORCE || work == GDFT_FREQ)) {
@@ -200,6 +206,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             for (int i = 0; i < 3 * m.natm; i++) res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
             lap_stage(res->stage_ms, GDFT_ST_TD, &mark);
         }
+        GDFT_COUNTER("grad_max", res->grad_max);
         if (!status && job->ck && res->grad) {
             if (gdft_ck_grad(job->ck, res->grad)) res->ck_fail++;
             gdft_ck_write(job, res);
@@ -219,6 +226,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_RPA, res);
         lap_stage(res->stage_ms, GDFT_ST_TD, &mark);
     }
+    gdft_trc_flush();
     gdft_wfn_free(&w, job);
     if (fs->is_dft) gdft_grid_free(&grid);
     gdft_mol_free(&m);

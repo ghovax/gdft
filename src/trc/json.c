@@ -61,17 +61,44 @@ static int write_event(void *ctx, const gdft_trc_ev *ev) {
     return o->bad;
 }
 
+int gdft_trc_json_header(gdft_trc_sink fn, void *ctx) {
+    out_t o = {.fn = fn, .ctx = ctx};
+    emit_text(&o, "{\"traceEvents\":[\n{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":%d,\"args\":{\"name\":\"gdft\"}}",
+              (int)getpid());
+    drain_chunk(&o);
+    return o.bad;
+}
+
+int gdft_trc_json_thread(gdft_trc_sink fn, void *ctx, int tid) {
+    out_t o = {.fn = fn, .ctx = ctx};
+    emit_text(&o, ",\n{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":%d,\"tid\":%d,\"args\":{\"name\":\"thread %d\"}}",
+              (int)getpid(), tid, tid);
+    drain_chunk(&o);
+    return o.bad;
+}
+
+int gdft_trc_json_event(gdft_trc_sink fn, void *ctx, const gdft_trc_ev *ev) {
+    out_t o = {.fn = fn, .ctx = ctx};
+    write_event(&o, ev);
+    drain_chunk(&o);
+    return o.bad;
+}
+
+int gdft_trc_json_footer(gdft_trc_sink fn, void *ctx, int64_t dropped) {
+    out_t o = {.fn = fn, .ctx = ctx};
+    emit_text(&o, "\n],\n\"displayTimeUnit\":\"ms\",\n\"otherData\":{\"dropped\":%" PRId64 "}}\n", dropped);
+    drain_chunk(&o);
+    return o.bad;
+}
+
 int gdft_trc_json(gdft_trc_sink fn, void *ctx) {
     out_t o = {.fn = fn, .ctx = ctx};
     const gdft_trc_state *g = &gdft_trc_g;
-    emit_text(&o, "{\"traceEvents\":[\n{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":%d,\"args\":{\"name\":\"gdft\"}}",
-              (int)getpid());
+    if (gdft_trc_json_header(fn, ctx)) return -1;
     for (int s = 0; s < g->nslot; s++)
-        if (g->bufs[s].n)
-            emit_text(&o, ",\n{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":%d,\"tid\":%d,\"args\":{\"name\":\"thread %d\"}}",
-                      (int)getpid(), s, s);
+        if (g->bufs[s].n && gdft_trc_json_thread(fn, ctx, s)) return -1;
     gdft_trc_events(write_event, &o);
-    emit_text(&o, "\n],\n\"displayTimeUnit\":\"ms\",\n\"otherData\":{\"dropped\":%" PRId64 "}}\n", gdft_trc_dropped());
     drain_chunk(&o);
-    return o.bad;
+    if (o.bad) return -1;
+    return gdft_trc_json_footer(fn, ctx, gdft_trc_dropped());
 }

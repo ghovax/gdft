@@ -53,6 +53,9 @@ int64_t gdft_trc_stats(double from, gdft_trc_stat *out, int64_t cap);
 int gdft_trc_json(gdft_trc_sink fn, void *ctx);
 /* gdft_trc_json into a file. */
 int gdft_trc_file(const char *path);
+/* Stream Chrome Trace Event Format JSON incrementally to path; every gdft_trc_flush leaves a valid JSON file. */
+int gdft_trc_stream(const char *path);
+int gdft_trc_flush(void);
 
 /* span over an interval the caller timed with gdft_trc_now's clock */
 void gdft_trc_span(const char *cat, const char *name, double t0, double t1);

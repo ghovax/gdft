@@ -130,6 +130,13 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
             pending[s] = worst > TD_PROBE && energy[s] - (float)sqrt(norm) < energy[ns - 1];
             probe += pending[s];
         }
+        {
+            double max_res = 0.0;
+            for (int64_t s = 0; s < ns; s++) max_res = fmax(max_res, (double)gdft_scf_max_f(dim, res_p + s * dim));
+            if (ns > 0) GDFT_COUNTER("td_root1_ev", (double)energy[0] * 27.211386245988);
+            GDFT_COUNTER("td_max_resid", max_res);
+            gdft_trc_flush();
+        }
         if (op->job->on_td) {
             const gdft_td_iter info = {.mult = triplet ? 3 : 1, .iter = it + 1, .dim = size, .nnew = nnew, .cap = cap,
                                        .npair = dim, .nroot = (int)ns, .ha = energy, .delta = delta, .tol = TD_RESID,

@@ -171,7 +171,11 @@ int main(int argc, char **argv) {
         pid_t pid = fork();
         if (pid == 0) {
             gdft_blas bl = test_blas();
-            if (trace_path && gdft_trc_start(0, 0)) _exit(1);
+            char path[512] = "";
+            if (trace_path) {
+                snprintf(path, sizeof(path), "%s.%d.json", trace_path, case_id);
+                if (gdft_trc_stream(path)) _exit(1);
+            }
             if (case_id == 0) bench_scf(&bl, full ? 256 : 128, full ? 25 : 10);
             else if (case_id == 1) bench_df_mo(&bl, full ? 120 : 64, full ? 320 : 160, full ? 30 : 16, full ? 90 : 48);
             else if (case_id == 2) bench_mol("indigo", "benchmarks/molecules/indigo.xyz");
