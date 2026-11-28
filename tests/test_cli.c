@@ -382,6 +382,32 @@ static void test_qst_scan_run(void) {
     ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Summary of the potential surface scan:") != NULL);
 }
 
+
+/* Verify NMR=GIAO, EPR, Freq=VCD, Freq=ROA, and Pop=NBO execution and output. */
+static void test_props_run(void) {
+    char s[65536];
+    write_text("a.gjf", "#P HF/STO-3G NMR=GIAO\n\nnmr\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "SCF GIAO Magnetic shielding tensor") != NULL);
+
+    write_text("a.gjf", "#P UHF/STO-3G EPR\n\nepr\n\n0 2\nH 0 0 0\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Isotropic Fermi Contact Couplings") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G Freq=VCD\n\nvcd\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "VCD Rotational Strengths") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G Freq=ROA\n\nroa\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "ROA Circular Intensity Differences") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G Pop=NBO\n\nnbo\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Natural Charge") != NULL &&
+                strstr(s, "Lewis Bonds: 2") != NULL);
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -419,6 +445,7 @@ int main(int argc, char **argv) {
     test_rsh_oracle();
     test_posthf_oracle();
     test_qst_scan_run();
+    test_props_run();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

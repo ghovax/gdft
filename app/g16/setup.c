@@ -359,6 +359,9 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
         .iperi3c = (int64_t)int3c2e_ip1_##kind, .r = (int64_t)int1e_r_##kind, .irp = (int64_t)int1e_irp_##kind,        \
         .rr = (int64_t)int1e_rr_##kind, .rrr = (int64_t)int1e_rrr_##kind, .rrrr = (int64_t)int1e_rrrr_##kind,          \
         .rxp = (int64_t)int1e_cg_irxp_##kind,                                                                          \
+        .giao_irjxp = (int64_t)int1e_giao_irjxp_##kind, .giao_a11 = (int64_t)int1e_giao_a11part_##kind,               \
+        .prinvxp = (int64_t)int1e_prinvxp_##kind, .igovlp = (int64_t)int1e_igovlp_##kind,                              \
+        .igkin = (int64_t)int1e_igkin_##kind, .ignuc = (int64_t)int1e_ignuc_##kind,                                    \
         .ipkinip = (int64_t)int1e_ipkinip_##kind, .ipnucip = (int64_t)int1e_ipnucip_##kind,                            \
         .ipovlpip = (int64_t)int1e_ipovlpip_##kind, .ipiprinv = (int64_t)int1e_ipiprinv_##kind,                        \
         .iprinvip = (int64_t)int1e_iprinvip_##kind, .eri3c_ipip = (int64_t)int3c2e_ipip1_##kind,                       \
@@ -443,7 +446,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .opt_ts = in->opt_ts, .opt_calcfc = in->opt_calcfc,
         .qst_xyz2 = in->opt_ts >= 2 ? in->xyz2 : NULL,
         .qst_xyz3 = in->opt_ts == 3 ? in->xyz3 : NULL,
-        .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL, .nmods = in->nmods, .scan_mode = in->scan_mode,
+        .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL, .nmods = in->nmods, .scan_mode = in->scan_mode, .prop_flags = in->prop_flags,
         .guess_mix = in->guess_mix, .guess_alter = in->n_alter ? &in->alter[0][0] : NULL, .n_alter = in->n_alter,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,

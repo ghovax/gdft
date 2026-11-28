@@ -70,7 +70,7 @@ typedef struct {
     int ncore[GJF_MAXATM]; /* core electrons the potentials replace, set by the job setup */
     double xyz[3 * GJF_MAXATM], xyz2[3 * GJF_MAXATM], xyz3[3 * GJF_MAXATM]; /* bohr */
     gjf_mod mods[GJF_MAXMOD];
-    int nmods, scan_mode;
+    int nmods, scan_mode, prop_flags;
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */

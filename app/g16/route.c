@@ -170,6 +170,10 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     for (int i = 0; i < nopt; i++) {
         if (!strcasecmp(opt[i], "raman"))
             job->raman = 1;
+        else if (!strcasecmp(opt[i], "vcd"))
+            job->prop_flags |= 4;
+        else if (!strcasecmp(opt[i], "roa"))
+            job->prop_flags |= 8;
         else if (!strcasecmp(opt[i], "noraman"))
             job->raman = -1;
         else
@@ -362,7 +366,19 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     /* optional output and resource keywords */
-    if (!strcasecmp(key, "pop") && nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
+    if (!strcasecmp(key, "nmr")) {
+        for (int i = 0; i < nopt; i++)
+            if (strcasecmp(opt[i], "giao")) return gjf_fail(rd, "unsupported NMR option: %s", opt[i]);
+        return job->prop_flags |= 1, 0;
+    }
+    if (!strcasecmp(key, "epr")) return job->prop_flags |= 2, 0;
+    if (!strcasecmp(key, "nbo")) return job->prop_flags |= 16, 0;
+    if (!strcasecmp(key, "pop")) {
+        for (int i = 0; i < nopt; i++)
+            if (!strcasecmp(opt[i], "nbo")) job->prop_flags |= 16;
+            else return gjf_fail(rd, "unsupported Pop option: %s", opt[i]);
+        return 0;
+    }
     static const char *const EXTRA[] = {"pop", "maxdisk", "test", "notest", NULL};
     if (gjf_listed(key, EXTRA)) return 0;
     if (!strcasecmp(key, "empiricaldispersion")) {

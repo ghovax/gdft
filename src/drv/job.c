@@ -144,9 +144,10 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     gdft_prop *prop = res->prop;
     gdft_state *states = res->states;
     gdft_freq *freq = res->freq;
+    gdft_spec *spec = res->spec;
     const int state_cap = res->state_cap;
     memset(res, 0, sizeof(*res));
-    res->grad = grad, res->prop = prop, res->freq = freq;
+    res->grad = grad, res->prop = prop, res->freq = freq, res->spec = spec;
     res->states = states, res->state_cap = state_cap;
     if (job->nddo > 0) return gdft_nddo_run(job, work, res);
     /* excited states and the replacing backends are restricted */
@@ -291,6 +292,13 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     }
     if (!status && (work == GDFT_STAB || work == GDFT_STAB_OPT))
         status = gdft_stab_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_STAB_OPT, res, &mark);
+    if (!status && job->prop_flags && res->spec) {
+        if ((job->prop_flags & GDFT_PROP_NMR) && !status) status = gdft_nmr_run(&w, job, &m, res->spec);
+        if ((job->prop_flags & GDFT_PROP_EPR) && !status) status = gdft_epr_run(&w, job, &m, res->spec);
+        if ((job->prop_flags & (GDFT_PROP_VCD | GDFT_PROP_ROA)) && res->freq && !status)
+            status = gdft_vcd_roa_run(&w, job, &m, res->freq, res->spec);
+        if ((job->prop_flags & GDFT_PROP_NBO) && !status) status = gdft_nbo_run(&w, job, &m, res->spec);
+    }
     gdft_trc_flush();
     gdft_wfn_free(&w, job);
     if (fs->is_dft) gdft_grid_free(&grid);
