@@ -9,7 +9,7 @@ void gdft_dfit_free(gdft_dfit *d) {
     memset(d, 0, sizeof(*d));
 }
 
-float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
+static float *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack) {
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
     const gdft_elem *eb[128] = {0};
@@ -46,7 +46,7 @@ float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol 
             offs[sh + 1] = offs[sh] + gdft_nfn(x->l, 0);
         }
     const int64_t n = m->nao, naux = offs[nsh] - n;
-    const int pack = omega > 0.0 ? 0 : (job->func->hyb_x == 0.0);
+    const int pack = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
     float *store = NULL;
     gdft_metfac mf = {0};
     void *opt = NULL;
@@ -60,8 +60,16 @@ float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol 
     return store;
 }
 
+float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
+    return dfit_init_impl(ctx, job, m, schwarz, omega, 0);
+}
+
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
-    return gdft_dfit_init_omega(ctx, job, m, schwarz, 0.0);
+    return dfit_init_impl(ctx, job, m, schwarz, 0.0, 0);
+}
+
+float *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
+    return dfit_init_impl(ctx, job, m, schwarz, 0.0, 1);
 }
 
 /* adds the fitted two-electron gradient of the total density; occ holds L_s with D_s = L_s L_s^T of nset orbital

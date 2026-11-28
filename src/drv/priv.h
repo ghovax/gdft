@@ -144,6 +144,7 @@ void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads
 void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord, int nthreads);
 /* smaller quadrature (35 radial, 110 angular) for the iterations far from convergence */
 void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
+void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads);
 void gdft_grid_free(gdft_grid *g);
 /* add the potentials of the atoms of m to the core Hamiltonian mat (nao, nao), and their derivative contracted with
  * the total density to grad (natm, 3); 0, or -1 when out of memory */
@@ -151,6 +152,7 @@ int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *ma
 int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, float *grad);
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
+float *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega);
 int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
                       const float *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad);
@@ -174,6 +176,8 @@ double gdft_smd_radius(int z, double alpha);
 int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
                  gdft_res *res, double *mark);
+int gdft_scf_run_ex(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
+                    int allow_cosx, gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);
 /* derivatives of the one-electron energy of a density and of the overlap weighted by wdens, added into grad
  * (natm, 3) */
@@ -212,3 +216,18 @@ int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const float *occ, cons
 int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
                 gdft_res *res);
+
+typedef struct {
+    int64_t n, npair;
+    int has_high_l;
+    float *qmat;
+    void *pairs;
+} gdft_cosx;
+
+int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
+                   const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
+                   const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads);
+void gdft_cosx_free(gdft_cosx *cx);
+int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
+                 const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
+                 const float *D_f, int nthreads, double *ex);
