@@ -34,6 +34,31 @@ static int read_mol(gjf_rd *rd, gjf_job *job) {
 }
 
 /* the general basis section, after the connectivity table when the route asks for one */
+static int read_alter(gjf_rd *rd, gjf_job *job, int skip_conn) {
+    char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
+    if (skip_conn)
+        while (job->connectivity && job->geom == GJF_GEOM_INPUT && gjf_line(rd, line) && !gjf_blank(line)) {
+        }
+    const int nsec = job->unres ? 2 : 1;
+    for (int s = 0; s < nsec; s++) {
+        while (gjf_line(rd, line) && !gjf_blank(line)) {
+            const int nt = gjf_split(line, " \t,", tok);
+            if (nt < 0 || (nt % 2)) return gjf_fail(rd, "Guess=Alter expects pairs of orbital indices");
+            for (int i = 0; i < nt; i += 2) {
+                int a, b;
+                if (!gjf_int(tok[i], &a) || !gjf_int(tok[i + 1], &b) || a < 1 || b < 1)
+                    return gjf_fail(rd, "Guess=Alter orbital indices must be positive integers");
+                if (job->n_alter >= 64) return gjf_fail(rd, "too many Guess=Alter pairs");
+                job->alter[job->n_alter][0] = s;
+                job->alter[job->n_alter][1] = a - 1;
+                job->alter[job->n_alter][2] = b - 1;
+                job->n_alter++;
+            }
+        }
+    }
+    return 0;
+}
+
 static int read_gen(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP];
     while (job->connectivity && job->geom == GJF_GEOM_INPUT && gjf_line(rd, line) && !gjf_blank(line)) {
@@ -72,7 +97,9 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
     if (job->geom != GJF_GEOM_ALL && read_header(rd, job)) return -1;
     if (job->geom == GJF_GEOM_INPUT && read_mol(rd, job)) return -1;
 
-    if (!strcmp(job->basis, "gen") && read_gen(rd, job)) return -1;
+    const int is_gen = !strcmp(job->basis, "gen");
+    if (is_gen && read_gen(rd, job)) return -1;
+    if (job->guess_alter && read_alter(rd, job, !is_gen)) return -1;
 
     /* what remains, such as a connectivity table or a molecule the checkpoint replaces, is not used */
     while (gjf_line(rd, line)) {

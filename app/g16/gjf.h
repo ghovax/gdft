@@ -33,7 +33,8 @@ typedef struct {
     gjf_work work;
     gjf_level level;
     gjf_geom geom;
-    int nstates, tight, guess_read, opt_restart;
+    int nstates, tight, guess_read, guess_mix, guess_alter, n_alter, opt_restart;
+    int alter[64][3];
     int spin; /* excited states: 0 singlets, 1 triplets, 2 both */
     int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
     int root; /* excited state of interest, from 1 */

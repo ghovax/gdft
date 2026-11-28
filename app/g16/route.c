@@ -19,6 +19,7 @@ static const struct {
 } BASES[] = {
     {"sto-3g", "sto3g", "STO-3G"},
     {"def2svp", "def2svp", "def2SVP"},
+    {"def2-svp", "def2svp", "Def2SVP"},
     {"6-31g*", "631gs", "6-31G(d)"},
     {"6-31g(d)", "631gs", "6-31G(d)"},
     {"6-31g**", "631gss", "6-31G(d,p)"},
@@ -263,8 +264,13 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     if (!strcasecmp(key, "guess")) {
-        if (nopt != 1 || strcasecmp(opt[0], "read")) return gjf_fail(rd, "only Guess=Read is supported: %s", tok);
-        job->guess_read = 1;
+        if (!nopt) return gjf_fail(rd, "Guess needs an option: %s", tok);
+        for (int i = 0; i < nopt; i++) {
+            if (!strcasecmp(opt[i], "read")) job->guess_read = 1;
+            else if (!strcasecmp(opt[i], "mix")) job->guess_mix = 1;
+            else if (!strcasecmp(opt[i], "alter")) job->guess_alter = 1;
+            else return gjf_fail(rd, "unsupported Guess option: %s", opt[i]);
+        }
         return 0;
     }
     if (!strcasecmp(key, "symmetry") || !strcasecmp(key, "symm")) {
@@ -353,6 +359,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     job->root = exc ? (r.root ? r.root : 1) : 0;
     if (job->root > job->nstates * (r.spin == 2 ? 2 : 1)) return gjf_fail(rd, "Root is above the states asked for");
     if (r.spin == 2 && (r.force || r.opt || r.freq)) return gjf_fail(rd, "Force, Opt, and Freq of a state need one spin, not 50-50");
+    if (job->guess_mix && job->spin_flag < 0) return gjf_fail(rd, "Guess=Mix requires an unrestricted wavefunction");
     job->nosymm = r.nosymm;
     if (r.pure && r.cart) return gjf_fail(rd, "5D and 6D exclude each other");
     /* Pople's polarized sets are Cartesian unless the route says otherwise */

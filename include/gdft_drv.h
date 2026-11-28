@@ -186,6 +186,9 @@ typedef struct {
     int scf_maxit;          /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
     int opt_maxit;          /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
     int opt_restart;        /* continue gdft_opt_run from the optimizer state held in ck */
+    int guess_mix;          /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
+    const int *guess_alter; /* (n_alter, 3) triples (spin, a, b) of 0-based MO indices to swap */
+    int n_alter;
     const gdft_ckpt *guess; /* SCF starting density of the same molecule and basis; null means atomic densities */
     gdft_ckpt *ck;          /* receives the wave function and optimizer state */
     const char *ck_path;    /* when set, ck is saved here after every SCF, gradient and optimization step */

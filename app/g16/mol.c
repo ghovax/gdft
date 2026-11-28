@@ -91,7 +91,7 @@ int gjf_check(gjf_job *job, char *err, size_t cap) {
         return gjf_fail(rd, "The combination of multiplicity %d and %d electrons is impossible.", job->mult, nelec);
     if (unpaired && job->spin_flag < 0)
         return gjf_fail(rd, "restricted open-shell calculations (ROHF) are not available");
-    job->unres = unpaired || job->spin_flag > 0;
+    job->unres = unpaired || job->spin_flag > 0 || job->guess_mix;
     if (job->unres && job->exc) return gjf_fail(rd, "excited states need a closed-shell restricted reference");
     for (int a = 0; a < job->natm; a++)
         for (int b = 0; b < a; b++) {
