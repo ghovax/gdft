@@ -169,7 +169,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     }
     g16_frame frame;
     /* the job reads in->xyz, so orienting it here orients the whole calculation */
-    if (in->opt_ts >= 2) in->nosymm = 1;
+    if (in->opt_ts >= 2 || in->nchg > 0) in->nosymm = 1;
     if (g16_frame_set(&frame, in, job.bl)) goto done;
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
     snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func, in->rohf ? 2 : in->unres));

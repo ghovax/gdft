@@ -101,6 +101,24 @@ static int read_modred(gjf_rd *rd, gjf_job *job) {
     return 0;
 }
 
+static int read_charges(gjf_rd *rd, gjf_job *job) {
+    char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
+    while (gjf_line(rd, line) && !gjf_blank(line)) {
+        const int n = gjf_split(line, " \t,", tok);
+        if (n != 4) return gjf_fail(rd, "Charge expects x y z q per line");
+        if (job->nchg >= GJF_MAXCHG) return gjf_fail(rd, "too many external point charges");
+        double x = 0, y = 0, z = 0, q = 0;
+        if (!gjf_num(tok[0], &x) || !gjf_num(tok[1], &y) || !gjf_num(tok[2], &z) || !gjf_num(tok[3], &q))
+            return gjf_fail(rd, "malformed point charge");
+        const int k = job->nchg++;
+        job->chg_xyz[3 * k + 0] = x * BOHR_ANG;
+        job->chg_xyz[3 * k + 1] = y * BOHR_ANG;
+        job->chg_xyz[3 * k + 2] = z * BOHR_ANG;
+        job->chg_q[k] = q;
+    }
+    return 0;
+}
+
 static int read_gen(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP];
     while (job->connectivity && job->geom == GJF_GEOM_INPUT && gjf_line(rd, line) && !gjf_blank(line)) {
@@ -141,6 +159,7 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
     if (job->opt_ts >= 2 && read_extra_mol(rd, job, job->xyz2)) return -1;
     if (job->opt_ts == 3 && read_extra_mol(rd, job, job->xyz3)) return -1;
     if (job->scan_mode > 0 && read_modred(rd, job)) return -1;
+    if (job->charge_flag == 1 && read_charges(rd, job)) return -1;
 
     const int is_gen = !strcmp(job->basis, "gen");
     if (is_gen && read_gen(rd, job)) return -1;

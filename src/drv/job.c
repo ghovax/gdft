@@ -145,9 +145,10 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     gdft_state *states = res->states;
     gdft_freq *freq = res->freq;
     gdft_spec *spec = res->spec;
+    double *chg_grad = res->chg_grad;
     const int state_cap = res->state_cap;
     memset(res, 0, sizeof(*res));
-    res->grad = grad, res->prop = prop, res->freq = freq, res->spec = spec;
+    res->grad = grad, res->prop = prop, res->freq = freq, res->spec = spec, res->chg_grad = chg_grad;
     res->states = states, res->state_cap = state_cap;
     if (job->nddo > 0) return gdft_nddo_run(job, work, res);
     /* excited states and the replacing backends are restricted */

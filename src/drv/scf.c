@@ -172,6 +172,26 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_int_mat(ci->ovlp, 0, w1, S_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     gdft_int_mat(ci->kin,  0, wkin, T_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     gdft_int_mat(ci->nuc,  0, wnuc, V_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
+    if (job->nchg > 0 && ci->rinv) {
+        double *cenv = malloc((size_t)m.env_len * sizeof(double));
+        double *cd = malloc((size_t)nn * sizeof(double));
+        if (!cenv || !cd) status = -1;
+        else {
+            memcpy(cenv, m.env, (size_t)m.env_len * sizeof(double));
+            const int64_t wr = gdft_query_work(ci->rinv, 2, m.atm, m.natm, m.bas, m.nbas, cenv);
+            for (int k = 0; k < job->nchg; k++) {
+                cenv[4] = job->chg_xyz[3 * k + 0];
+                cenv[5] = job->chg_xyz[3 * k + 1];
+                cenv[6] = job->chg_xyz[3 * k + 2];
+                memset(cd, 0, (size_t)nn * sizeof(double));
+                gdft_int_mat(ci->rinv, 0, wr, cd, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n,
+                             m.atm, m.natm, m.bas, m.nbas, cenv, nthreads);
+                const double qk = job->chg_q[k];
+                for (int64_t i = 0; i < nn; i++) V_d[i] -= qk * cd[i];
+            }
+        }
+        free(cenv), free(cd);
+    }
     if (job->rel > 0 && ci->pnucp) {
         int64_t wpvp = gdft_query_work(ci->pnucp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
         double *W_d = calloc((size_t)nn, sizeof(double));
@@ -200,6 +220,12 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             double dy = m.xyz_d[3 * a + 1] - m.xyz_d[3 * b + 1];
             double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
             enuc += (double)(m.zval[a] * m.zval[b]) / sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        for (int k = 0; k < job->nchg; k++) {
+            double dx = m.xyz_d[3 * a + 0] - job->chg_xyz[3 * k + 0];
+            double dy = m.xyz_d[3 * a + 1] - job->chg_xyz[3 * k + 1];
+            double dz = m.xyz_d[3 * a + 2] - job->chg_xyz[3 * k + 2];
+            enuc += (double)m.zval[a] * job->chg_q[k] / sqrt(dx * dx + dy * dy + dz * dz);
         }
     }
 
