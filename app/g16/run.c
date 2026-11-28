@@ -42,7 +42,68 @@ static void on_md(void *ctx, const gdft_md_pt *pt) {
             pt->step, pt->time_fs, pt->e_pot, pt->e_kin, pt->e_tot, pt->temp_k);
 }
 
+static int run_external(const gjf_job *in, FILE *out, gdft_res *res) {
+    FILE *ein = fopen("Gau.EIn", "w");
+    if (!ein) return -1;
+    const int deriv = in->work == GJF_FORCE ? 1 : 0;
+    fprintf(ein, "%d %d %d %d\n", in->natm, deriv, in->charge, in->mult);
+    for (int a = 0; a < in->natm; a++)
+        fprintf(ein, "%d %.12f %.12f %.12f 0.0\n", in->z[a], in->xyz[3 * a], in->xyz[3 * a + 1], in->xyz[3 * a + 2]);
+    fclose(ein);
+    char cmd[2 * GJF_TEXT];
+    snprintf(cmd, sizeof(cmd), "%s Gau.EIn Gau.EOu", in->external_cmd);
+    if (system(cmd) != 0) return -1;
+    FILE *eou = fopen("Gau.EOu", "r");
+    if (!eou) return -1;
+    double d1 = 0, d2 = 0, d3 = 0;
+    if (fscanf(eou, "%lf %lf %lf %lf", &res->energy, &d1, &d2, &d3) < 1) { fclose(eou); return -1; }
+    if (deriv && res->grad)
+        for (int a = 0; a < 3 * in->natm; a++)
+            if (fscanf(eou, "%lf", &res->grad[a]) != 1) break;
+    fclose(eou);
+    fprintf(out, " External energy = %16.10f Hartree\n", res->energy);
+    return 0;
+}
+
+static int run_counterpoise(const gjf_job *in, const gdft_job *job, FILE *out, gdft_res *res) {
+    const int nf = in->counterpoise;
+    int ghost[GJF_MAXATM] = {0};
+    double e_dimer = 0.0, bsse = 0.0;
+    if (gdft_job_run(job, GDFT_SP, NULL, res) != 0) return -1;
+    e_dimer = res->energy;
+    for (int f = 1; f <= nf; f++) {
+        int nat_f = 0, z_f[GJF_MAXATM];
+        double xyz_f[3 * GJF_MAXATM];
+        for (int a = 0; a < in->natm; a++) {
+            const int in_f = (in->frag_idx[a] ? in->frag_idx[a] : (a % nf) + 1) == f;
+            ghost[a] = !in_f;
+            if (in_f) {
+                z_f[nat_f] = in->z[a];
+                memcpy(&xyz_f[3 * nat_f], &in->xyz[3 * a], 3 * sizeof(double));
+                nat_f++;
+            }
+        }
+        gdft_job j_cp = *job, j_mono = *job;
+        j_cp.ghost = ghost;
+        j_cp.charge = (f - 1 < 16) ? in->frag_chg[f - 1] : 0;
+        j_cp.smult = (f - 1 < 16 && in->frag_mult[f - 1] > 0) ? in->frag_mult[f - 1] : 1;
+        j_mono.natm = nat_f; j_mono.z = z_f; j_mono.xyz = xyz_f;
+        j_mono.charge = j_cp.charge; j_mono.smult = j_cp.smult;
+        gdft_res r_cp = {0}, r_mono = {0};
+        if (nat_f == 0 || gdft_job_run(&j_cp, GDFT_SP, NULL, &r_cp) != 0 ||
+            gdft_job_run(&j_mono, GDFT_SP, NULL, &r_mono) != 0)
+            return -1;
+        bsse += r_mono.energy - r_cp.energy;
+    }
+    res->energy = e_dimer + bsse;
+    fprintf(out, " Counterpoise corrected energy = %18.12f\n", res->energy);
+    fprintf(out, " BSSE energy                   = %18.12f\n", bsse);
+    return 0;
+}
+
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
+    if (in->external_cmd[0]) return run_external(in, log->out, res);
+    if (in->counterpoise > 1) return run_counterpoise(in, job, log->out, res);
     if (in->n_tv > 0) {
         const gdft_work w = in->work == GJF_FORCE ? GDFT_FORCE : GDFT_SP;
         const int st = gdft_pbc_run(job, w, res);
@@ -125,7 +186,22 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         else if (res->stab_unstable == 1) fprintf(out, " The wavefunction has an internal instability.\n");
         else fprintf(out, " The wavefunction is stable under the perturbations considered.\n");
     }
-    if (in->freq && in->work != GJF_OPT) g16_link(log, 716), status = g16_print_freq(log, res, in->xyz);
+    if (in->nac) {
+        double *nv = calloc((size_t)(3 * in->natm), sizeof(double)), de = 0.0;
+        const int si = in->root > 0 ? in->root : 1, sj = si - 1;
+        if (nv && gdft_nac_run(job, si, sj, nv, &de) == 0) {
+            fprintf(out, " Nonadiabatic coupling vector (%d <-> %d, dE=%.6f Ha):\n", sj, si, de);
+            for (int a = 0; a < in->natm; a++)
+                fprintf(out, " %4d %3d  %12.6f  %12.6f  %12.6f\n",
+                        a + 1, in->z[a], nv[3 * a], nv[3 * a + 1], nv[3 * a + 2]);
+        }
+        free(nv);
+    }
+    if (in->freq && in->work != GJF_OPT) {
+        g16_link(log, 716);
+        status = g16_print_freq(log, res, in->xyz);
+        if (!status) status = g16_print_vib_ext(log, job, res, in->xyz);
+    }
     if (status) return fprintf(out, " The calculation failed.\n"), status;
     if (in->work == GJF_IRC) {
         if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);

@@ -581,8 +581,27 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         res->grad_max = one.grad_max;
         /* there is no gradient of a root that did not converge */
         if (one.td_unconv) break;
-        /* the quantity minimized: the root when one is named */
-        const double value = job->root > 0 ? one.energy_root : one.energy;
+        double value = job->root > 0 ? one.energy_root : one.energy;
+        if (job->opt_conical) {
+            const int hi = job->root > 1 ? job->root : 1, lo = hi - 1;
+            double *glo = calloc((size_t)dof, sizeof(double));
+            if (glo) {
+                gdft_job jlo = pt; jlo.root = lo;
+                gdft_res rlo = {.grad = glo, .states = states, .state_cap = state_cap};
+                if (gdft_job_run(&jlo, GDFT_FORCE, &warm, &rlo) == 0) {
+                    const double elo = lo > 0 ? rlo.energy_root : rlo.energy;
+                    const double de_ci = value - elo, ad = fabs(de_ci), sig = 3.5, alp = 0.02;
+                    value = 0.5 * (value + elo) + sig * (de_ci * de_ci) / (ad + alp);
+                    const double sgn = de_ci >= 0.0 ? 1.0 : -1.0;
+                    const double df = sig * sgn * (ad * (ad + 2.0 * alp)) / ((ad + alp) * (ad + alp));
+                    for (int i = 0; i < dof; i++) {
+                        got[i] = 0.5 * (got[i] + glo[i]) + df * (got[i] - glo[i]);
+                        g_cart[i] = (float)got[i];
+                    }
+                }
+                free(glo);
+            }
+        }
         rigid_proj(natm, xyz, proj);
         matmul(dof, dof, 1, proj, g_cart, g_proj);
         float frms = 0.0f;

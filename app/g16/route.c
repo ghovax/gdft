@@ -126,6 +126,8 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->opt_restart = 1;
         } else if (!strcasecmp(opt[i], "ts")) {
             job->opt_ts = 1;
+        } else if (!strcasecmp(opt[i], "conical") || !strcasecmp(opt[i], "ci")) {
+            job->opt_conical = 1;
         } else if (!strcasecmp(opt[i], "qst2")) {
             job->opt_ts = 2;
         } else if (!strcasecmp(opt[i], "qst3")) {
@@ -182,6 +184,16 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->prop_flags |= 8;
         else if (!strcasecmp(opt[i], "noraman"))
             job->raman = -1;
+        else if (!strcasecmp(opt[i], "readisotopes") || !strcasecmp(opt[i], "readiso"))
+            job->freq_isotopes = 1;
+        else if (!strcasecmp(opt[i], "anharmonic") || !strcasecmp(opt[i], "anharm"))
+            job->freq_anharm = 1;
+        else if (!strcasecmp(opt[i], "fc"))
+            job->freq_fc = 1;
+        else if (!strcasecmp(opt[i], "fcht"))
+            job->freq_fc = 2;
+        else if (!strcasecmp(opt[i], "ht"))
+            job->freq_fc = 3;
         else
             return gjf_fail(rd, "unsupported Freq option: %s", opt[i]);
     }
@@ -368,6 +380,30 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             else if (!strncasecmp(opt[i], "temp=", 5) && gjf_num(opt[i] + 5, &dv) && dv >= 0.0) job->md_temp = dv;
             else return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
+        return 0;
+    }
+    if (!strcasecmp(key, "nac")) {
+        job->nac = 1;
+        if (!job->exc) job->exc = 1;
+        return 0;
+    }
+    if (!strcasecmp(key, "counterpoise")) {
+        int nc = 2;
+        if (nopt > 0 && (!gjf_int(opt[0], &nc) || nc < 2))
+            return gjf_fail(rd, "Counterpoise requires integer >= 2: %s", tok);
+        job->counterpoise = nc;
+        if (job->frag_count < nc) job->frag_count = nc;
+        return 0;
+    }
+    if (!strcasecmp(key, "fragment")) {
+        int nf = 2;
+        if (nopt > 0 && (!gjf_int(opt[0], &nf) || nf < 1 || nf > 16))
+            return gjf_fail(rd, "Fragment requires 1..16: %s", tok);
+        job->frag_count = nf;
+        return 0;
+    }
+    if (!strcasecmp(key, "external")) {
+        snprintf(job->external_cmd, sizeof(job->external_cmd), "%s", val[0] ? val : "external.sh");
         return 0;
     }
     if (!strcasecmp(key, "pbc")) {

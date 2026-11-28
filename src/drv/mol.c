@@ -38,7 +38,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
         if (!eb) return -1;
         m->ecp[a] = eb->ecp;
         m->necp += eb->ecp != NULL;
-        m->zval[a] = m->z[a] - (eb->ecp ? eb->ecp->ncore : 0);
+        m->zval[a] = (job->ghost && job->ghost[a]) ? 0 : (m->z[a] - (eb->ecp ? eb->ecp->ncore : 0));
         if (m->zval[a] < 0) return -1;
         total_z += m->zval[a];
     }

@@ -18,9 +18,17 @@ static int read_header(gjf_rd *rd, gjf_job *job) {
         have = gjf_raw(rd, line);
     }
     if (!len) return gjf_fail(rd, "missing title section");
-    if (!gjf_line(rd, line) || gjf_split(line, " \t,", tok) != 2 || !gjf_int(tok[0], &job->charge) ||
-        !gjf_int(tok[1], &job->mult))
+    if (!gjf_line(rd, line)) return gjf_fail(rd, "expected the charge and multiplicity line after the title");
+    const int ncm = gjf_split(line, " \t,", tok);
+    if (ncm < 2 || (ncm % 2) || !gjf_int(tok[0], &job->charge) || !gjf_int(tok[1], &job->mult))
         return gjf_fail(rd, "expected the charge and multiplicity line after the title");
+    if (ncm > 2) {
+        const int nf = (ncm - 2) / 2;
+        if (job->frag_count < nf) job->frag_count = nf;
+        for (int f = 0; f < nf && f < 16; f++)
+            if (!gjf_int(tok[2 + 2 * f], &job->frag_chg[f]) || !gjf_int(tok[3 + 2 * f], &job->frag_mult[f]))
+                return gjf_fail(rd, "bad fragment charge/multiplicity");
+    }
     return 0;
 }
 
@@ -175,6 +183,20 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
 
     const int is_gen = !strcmp(job->basis, "gen");
     if (is_gen && read_gen(rd, job)) return -1;
+    if (job->freq_isotopes) {
+        if (gjf_line(rd, line) && !gjf_blank(line)) {
+            char itok[MAXTOK][TOK_CAP];
+            const int nt = gjf_split(line, " \t,", itok);
+            double tv = 0.0, pv = 0.0;
+            if (nt >= 1 && gjf_num(itok[0], &tv) && tv > 0.0) job->temp = tv;
+            if (nt >= 2 && gjf_num(itok[1], &pv) && pv > 0.0) job->press = pv;
+            for (int a = 0; a < job->natm; a++) {
+                if (!gjf_line(rd, line) || gjf_blank(line)) break;
+                double mv = 0.0;
+                if (gjf_num(gjf_trim(line), &mv) && mv > 0.0) job->iso_mass[a] = mv;
+            }
+        }
+    }
     if (job->guess_alter && read_alter(rd, job, !is_gen)) return -1;
 
     /* what remains, such as a connectivity table or a molecule the checkpoint replaces, is not used */

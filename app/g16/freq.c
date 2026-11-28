@@ -47,7 +47,8 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
     v->ir = calloc((size_t)nx, sizeof(float));
     if (!v->mass || !v->xyz || !v->hess || !v->dipd || !v->rigid || !v->wnum || !v->low || !v->modes || !v->ir)
         return -1;
-    for (int a = 0; a < natm; a++) v->mass[a] = gdft_pg_mass(in->z[a]);
+    for (int a = 0; a < natm; a++)
+        v->mass[a] = in->iso_mass[a] > 0.0 ? (float)in->iso_mass[a] : gdft_pg_mass(in->z[a]);
     for (int i = 0; i < nx; i++) v->xyz[i] = (float)xyz[i];
     for (int i = 0; i < nx * nx; i++) v->hess[i] = (float)res->freq->hess[i];
     for (int i = 0; i < 3 * nx; i++) v->dipd[i] = (float)res->freq->dipd[i];
@@ -461,4 +462,37 @@ int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz) {
     }
     vib_free(&v);
     return status;
+}
+
+int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, const double *xyz) {
+    const gjf_job *in = t->in;
+    if (!in->freq_anharm && !in->freq_fc) return 0;
+    vib_t v;
+    if (analyse(&v, t, res, xyz)) return vib_free(&v), -1;
+    FILE *out = t->out;
+    if (in->freq_anharm && v.nmode > 0) {
+        double *aw = calloc((size_t)v.nmode, sizeof(double)), azpe = 0.0;
+        if (aw && gdft_vpt2_run(job, res->freq->hess, v.modes, v.wnum, v.nmode, v.mass, aw, &azpe) == 0) {
+            fprintf(out, "\n Anharmonic Frequencies (cm**-1):\n");
+            for (int k = 0; k < v.nmode; k++)
+                fprintf(out, "   Mode %4d:   Harm = %10.4f   Anharm = %10.4f\n", k + 1, v.wnum[k], aw[k]);
+            fprintf(out, " Anharmonic Zero-Point Energy = %12.4f cm**-1\n", azpe);
+        }
+        free(aw);
+    }
+    if (in->freq_fc && v.nmode > 0) {
+        double *hr = calloc((size_t)v.nmode, sizeof(double)), *bw = calloc((size_t)v.nmode, sizeof(double)),
+               *bi = calloc((size_t)v.nmode, sizeof(double));
+        if (hr && bw && bi &&
+            gdft_fcht_run(t->bl, v.natm, v.nmode, v.mass, v.xyz, v.xyz, v.modes, v.modes, v.wnum,
+                          0.1, in->freq_fc, hr, bw, bi) == 0) {
+            fprintf(out, "\n Franck-Condon / Herzberg-Teller Vibronic Spectrum:\n");
+            for (int k = 0; k < v.nmode; k++)
+                fprintf(out, "   Mode %4d:   Wnum = %10.2f   HR = %8.4f   Int = %10.4f\n",
+                        k + 1, bw[k], hr[k], bi[k]);
+        }
+        free(hr); free(bw); free(bi);
+    }
+    vib_free(&v);
+    return 0;
 }
