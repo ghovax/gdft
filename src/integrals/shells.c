@@ -923,7 +923,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
 #pragma omp parallel num_threads(nthreads)
     {
     GDFT_SPAN_WORK("ints");
-        double *blk = scr(2, comp * max * max * max), *work = scr(3, wsize);
+        double *blk = scr(2, comp * max * max * (max < 4 ? 4 : max)), *work = scr(3, wsize);
 /* The inner bound is loop invariant so the pair can be collapsed: an inner start of ``i`` is not a canonical form and
  * makes the whole translation unit fail to compile with OpenMP, which silently serializes every kernel of this library. */
 #pragma omp for schedule(dynamic, 1) collapse(2)

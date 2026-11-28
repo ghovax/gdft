@@ -503,7 +503,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         diis_dh[i] = malloc((size_t)(ns * nn) * sizeof(double));
     }
     double *err_d = calloc((size_t)(ns * nmo * nmo), sizeof(double));
-    int diis_cnt = 0, crs_diis = 0, used_fermi = 0;
+    int diis_cnt = 0, crs_diis = 0, used_fermi = 0, used_damp = 0;
 
     double e_prev = 0.0, e_tot = 0.0, e_best = 1e30, rmsd = 0.0, e_tol = 0.0, gap_cur = 1.0;
     double *last_d = malloc((size_t)(ns * nn) * sizeof(double));
@@ -570,11 +570,28 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (dfb) {
             gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
             for (int s = 0; nk_need && s < ns; s++) {
-                if (it > 0) {
+                if (it > 0 && !used_damp && !used_fermi) {
                     df_no[s] = nel[s];
                     for (int64_t r = 0; r < n; r++)
                         for (int64_t k = 0; k < nel[s]; k++)
                             df_occ[df_at[s] + r * nel[s] + k] = (float)(sqrt(occ) * C_d[s * nn + r * nmo + k]);
+                } else if (it > 0) {
+                    const gdft_mark dmark = gdft_arena_mark();
+                    double *vec = gdft_take((size_t)nn * sizeof(double)), *val = gdft_take((size_t)n * sizeof(double));
+                    if (vec && val) {
+                        memcpy(vec, D_d + s * nn, (size_t)nn * sizeof(double));
+                        gdft_eigh(&bl, n, vec, val);
+                        df_no[s] = 0;
+                        for (int64_t k = 0; k < n; k++)
+                            if (val[k] > 1e-8) df_no[s]++;
+                        for (int64_t k = 0, c1 = 0; k < n; k++) {
+                            if (!(val[k] > 1e-8)) continue;
+                            const double sv = sqrt(val[k]);
+                            for (int64_t r = 0; r < n; r++) df_occ[df_at[s] + r * df_no[s] + c1] = (float)(vec[k * n + r] * sv);
+                            c1++;
+                        }
+                    }
+                    gdft_arena_free(dmark);
                 }
                 double *ex = jk_d + (1 + s) * nn;
                 if (df_no[s] && fs.hyb_x != 0.0)
@@ -602,7 +619,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     for (int64_t col = 0; col < nel[s]; col++)
                         C_occ[s * n * m.nocc + r * nel[s] + col] = (float)(sqrt(occ) * C_d[s * nn + r * nmo + col]);
             /* a spin without electrons has no orbitals to evaluate the density from */
-            const int by_occ = it > 0 && nel[ns - 1] > 0 && !used_fermi;
+            const int by_occ = it > 0 && nel[ns - 1] > 0 && !used_fermi && !used_damp;
             float tot[2] = {0, 0};
             status |= gdft_xc_vpot(&m.xc_basis, crs ? &cg.xc_grid : &grid.xc_grid, &fs.xc, &bl, ns, fs.level, Ds_f,
                                    by_occ ? occ_ptrs : NULL, nel, nthreads, vxc_f, tot);
@@ -616,15 +633,23 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const double kfac = (ns == 1 ? 0.5 : 1.0) * fs.hyb_x;
         const double kfac_lr = (ns == 1 ? 0.5 : 1.0) * fs.hyb_lr;
         double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0, tr_klr = 0.0;
-        for (int s = 0; s < ns; s++)
+        for (int s = 0; s < ns; s++) {
+            double *restrict Fs = F_d + s * nn;
+            const double *restrict Ds = D_d + s * nn;
+            const double *restrict Ks = jk_d + (1 + s) * nn;
+            const double *restrict Kls = jk_lr ? jk_lr + s * nn : NULL;
+            const float *restrict Vs = vxc_f + s * nn;
+            _Pragma("omp simd reduction(+ : tr_h, tr_j, tr_k, tr_klr)")
             for (int64_t i = 0; i < nn; i++) {
-                double jv = jk_d[i], kv = jk_d[(1 + s) * nn + i], klv = jk_lr ? jk_lr[s * nn + i] : 0.0;
-                F_d[s * nn + i] = H_d[i] + jv - kfac * kv - kfac_lr * klv + (double)vxc_f[s * nn + i] + (solv ? v_solv[i] : 0.0);
-                tr_h += D_d[s * nn + i] * H_d[i];
-                tr_j += D_d[s * nn + i] * jv;
-                tr_k += D_d[s * nn + i] * kv;
-                tr_klr += D_d[s * nn + i] * klv;
+                const double jv = jk_d[i], kv = Ks[i], klv = Kls ? Kls[i] : 0.0;
+                const double dv = Ds[i], hv = H_d[i];
+                Fs[i] = hv + jv - kfac * kv - kfac_lr * klv + (double)Vs[i] + (solv ? v_solv[i] : 0.0);
+                tr_h += dv * hv;
+                tr_j += dv * jv;
+                tr_k += dv * kv;
+                tr_klr += dv * klv;
             }
+        }
         e_tot = tr_h + 0.5 * tr_j - 0.5 * kfac * tr_k - 0.5 * kfac_lr * tr_klr + exc_val + enuc + e_solv;
 
         double max_err = 0.0;
@@ -640,7 +665,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         } else {
             for (int s = 0; s < ns; s++) {
                 /* the commutator of one spin is half that of a closed shell, which the criterion is set for */
-                const double one = (double)ns * scf_grad_d(&bl, n, nmo, nel[s], occ, it > 0 && !used_fermi, F_d + s * nn, D_d + s * nn,
+                const double one = (double)ns * scf_grad_d(&bl, n, nmo, nel[s], occ, it > 0 && !used_fermi && !used_damp, F_d + s * nn, D_d + s * nn,
                                                            C_d + s * nn, X_d, SX_d, T1_d, T2_d, M_d, L_d, A_d, B_d,
                                                            err_d + s * nmo * nmo);
                 max_err = one > max_err ? one : max_err;
@@ -651,7 +676,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (it > 0 && !crs) GDFT_COUNTER("scf_de", e_tot - e_prev);
         if (solv) GDFT_COUNTER("scf_esolv", e_solv);
         if (job->on_scf) job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
-        e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
+        const double e_scale = fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0;
+        e_tol = ((fs.is_dft && max_err < 0.25 * dtol) ? 3e-6 : 1e-6) * e_scale;
         if (it >= (carried ? 1 : 2) && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
             lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
             GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
@@ -741,9 +767,11 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     /* Quadratically convergent orbital-rotation Newton-Raphson step */
                     bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_d + s * nn, n, C_d + s * nn, nmo, 0.0, T1_d, nmo);
                     bl.dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C_d + s * nn, nmo, T1_d, nmo, 0.0, T2_d, nmo);
-                    float *kf = calloc((size_t)(nmo * nmo), sizeof(float));
-                    float *rot = calloc((size_t)(nmo * nmo), sizeof(float));
+                    const gdft_mark qmark = gdft_arena_mark();
+                    float *kf = gdft_take((size_t)(nmo * nmo) * sizeof(float));
+                    float *rot = gdft_take((size_t)(nmo * nmo) * sizeof(float));
                     if (kf && rot) {
+                        memset(kf, 0, (size_t)(nmo * nmo) * sizeof(float));
                         for (int64_t i = 0; i < nel[s]; i++)
                             for (int64_t a = nel[s]; a < nmo; a++) {
                                 const double gap = fmax(eps_d[s * n + a] - eps_d[s * n + i], 0.25);
@@ -757,7 +785,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                             memcpy(C_d + s * nn, T1_d, (size_t)(n * nmo) * sizeof(double));
                         }
                     }
-                    free(kf), free(rot);
+                    gdft_arena_free(qmark);
                 } else {
                     gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
                 }
@@ -773,8 +801,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                         for (int64_t k = 0; k < nmo; k++) sum += 1.0 / (1.0 + exp((eps_d[s * n + k] - mu) / sig));
                         if (sum < (double)nel[s]) lo = mu; else hi = mu;
                     }
-                    double *focc = calloc((size_t)nmo, sizeof(double));
-                    int64_t *all_idx = malloc((size_t)nmo * sizeof(int64_t));
+                    const gdft_mark fmark = gdft_arena_mark();
+                    double *focc = gdft_take((size_t)nmo * sizeof(double));
+                    int64_t *all_idx = gdft_take((size_t)nmo * sizeof(int64_t));
+                    if (focc) memset(focc, 0, (size_t)nmo * sizeof(double));
                     if (focc && all_idx) {
                         for (int64_t k = 0; k < nmo; k++) {
                             all_idx[k] = k;
@@ -782,7 +812,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                         }
                         gdft_scf_dens_d(&bl, n, nmo, nmo, C_d + s * nn, all_idx, focc, fac_d, D_d + s * nn);
                     }
-                    free(focc), free(all_idx);
+                    gdft_arena_free(fmark);
                 } else {
                     used_fermi = 0;
                     gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
@@ -822,6 +852,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
         if (damp_d && !job->guess_mix && !job->n_alter) {
             for (int64_t i = 0; i < ns * nn; i++) D_d[i] = 0.5 * D_d[i] + 0.5 * last_d[i];
+            used_damp = 1;
+        } else {
+            used_damp = 0;
         }
         double moved = 0.0;
 #pragma omp simd reduction(+ : moved)
