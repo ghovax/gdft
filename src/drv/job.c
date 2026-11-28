@@ -37,7 +37,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                               job->chk || job->func->level > 1))
         return -1;
     /* a continuum reaches the ground state and its gradient */
-    if (job->eps > 1.0 && (work == GDFT_TDA || work == GDFT_RPA || work == GDFT_FREQ || job->root > 0)) return -1;
+    if (job->eps > 1.0 && (work == GDFT_FREQ || job->root > 0)) return -1;
     double mark = now_sec();
     gdft_mol m;
     if (gdft_mol_init(&m, job) != 0) {

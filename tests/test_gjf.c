@@ -187,7 +187,7 @@ static void solvent_keywords_select_model(void) {
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=smd\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# td scrf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",    "# freq scrf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+"# freq scrf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq=raman\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# td freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",

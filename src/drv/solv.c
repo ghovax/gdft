@@ -20,12 +20,12 @@ double gdft_solv_radius(int z) { return z >= 1 && z <= 36 ? (double)UFF_RADII[z 
 struct gdft_solv {
     int64_t n, nsh, natm, np, block;
     int cpcm, nthreads;
-    float scl; /* (eps - 1) / eps for the conductor, (eps - 1) / (eps + 1) otherwise */
+    float scl, scl_inf; /* static and optical (eps - 1) / eps (CPCM) or (eps - 1) / (eps + 1) (IEFPCM) */
     const gdft_blas *bl;
     const gdft_cint *ci;
     float *pts, *nrms, *expn, *rad, *areas, *sw, *ratios, *curv, *diag_slope, *area_slope;
-    float *ctrs, *chg, *coul, *dl, *lu;
-    int64_t *own, *piv, *offs, *aux_sh;
+    float *ctrs, *chg, *coul, *dl, *lu, *lu_inf;
+    int64_t *own, *piv, *piv_inf, *offs, *aux_sh;
     int *atm, *bas;
     double *env, *vnuc, *volt, *charges;
     float *ints; /* (n, n, np) when kept */
@@ -40,7 +40,7 @@ void gdft_solv_close(struct gdft_solv *s) {
     if (s->opt) s->ci->opt_del(&s->opt);
     free(s->pts), free(s->nrms), free(s->expn), free(s->rad), free(s->areas), free(s->sw), free(s->ratios);
     free(s->curv), free(s->diag_slope), free(s->area_slope), free(s->ctrs), free(s->chg), free(s->coul), free(s->dl);
-    free(s->lu), free(s->own), free(s->piv), free(s->offs), free(s->atm), free(s->bas), free(s->env), free(s->vnuc);
+    free(s->lu), free(s->lu_inf), free(s->own), free(s->piv), free(s->piv_inf), free(s->offs), free(s->atm), free(s->bas), free(s->env), free(s->vnuc);
     free(s->volt), free(s->charges), free(s->ints), free(s->ones);
     free(s->volt_f), free(s->chg_f), free(s->back), free(s->work);
     free(s);
@@ -170,9 +170,10 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
     struct gdft_solv *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     const int natm = m->natm;
-    const double eps = job->eps;
+    const double eps = job->eps, eps_inf = job->eps_inf > 0.0 ? job->eps_inf : eps;
     s->n = m->nao, s->natm = natm, s->nthreads = job->nthreads, s->bl = job->bl, s->ci = job->ci, s->cpcm = job->cpcm;
     s->scl = (float)((eps - 1.0) / (s->cpcm ? eps : eps + 1.0));
+    s->scl_inf = (float)((eps_inf - 1.0) / (s->cpcm ? eps_inf : eps_inf + 1.0));
     s->ctrs = malloc((size_t)(3 * natm) * sizeof(float)), s->chg = malloc((size_t)natm * sizeof(float));
     int status = !s->ctrs || !s->chg;
     for (int a = 0; a < natm && !status; a++) {
@@ -213,21 +214,26 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
 
 /* apparent surface charges of a surface potential: -scl S^-1 v for the conductor, otherwise the symmetrized
  * K^-1 R v of the integral equation */
-static int respond(const struct gdft_solv *s, const float *volt, float *charges) {
+static int respond_with(const struct gdft_solv *s, float scl, const float *lu, const int64_t *piv, const float *volt,
+                        float *charges) {
     const int64_t np = s->np;
     if (s->cpcm) {
-        for (int64_t p = 0; p < np; p++) charges[p] = -s->scl * volt[p];
-        return gdft_pcm_solve(s->bl, np, 1, s->lu, s->piv, charges, 0);
+        for (int64_t p = 0; p < np; p++) charges[p] = -scl * volt[p];
+        return gdft_pcm_solve(s->bl, np, 1, lu, piv, charges, 0);
     }
     float *back = s->back;
     memcpy(charges, volt, (size_t)np * sizeof(float));
-    gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, s->scl, 0, charges);
+    gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, scl, 0, charges);
     memcpy(back, volt, (size_t)np * sizeof(float));
-    int status = gdft_pcm_solve(s->bl, np, 1, s->lu, s->piv, charges, 0);
-    status |= gdft_pcm_solve(s->bl, np, 1, s->lu, s->piv, back, 1);
-    gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, s->scl, 1, back);
+    int status = gdft_pcm_solve(s->bl, np, 1, lu, piv, charges, 0);
+    status |= gdft_pcm_solve(s->bl, np, 1, lu, piv, back, 1);
+    gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, scl, 1, back);
     for (int64_t p = 0; p < np; p++) charges[p] = 0.5f * (charges[p] + back[p]);
     return status ? -1 : 0;
+}
+
+static int respond(const struct gdft_solv *s, const float *volt, float *charges) {
+    return respond_with(s, s->scl, s->lu, s->piv, volt, charges);
 }
 
 /* The surface potential, charges and Fock contribution belong to the SCF fixed point and accumulate in double, the
@@ -270,6 +276,63 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
         }
     }
     return status ? -1 : 0;
+}
+
+/* non-equilibrium linear-response solvation potential added into pot (cnt, n, n) for symmetric transition densities */
+int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot) {
+    GDFT_SPAN_FN("drv");
+    const int64_t n = s->n, nn = n * n, np = s->np;
+    if (!s->cpcm && !s->lu_inf) {
+        float *sys = malloc((size_t)(np * np) * sizeof(float));
+        s->lu_inf = malloc((size_t)(np * np) * sizeof(float));
+        s->piv_inf = malloc((size_t)np * sizeof(int64_t));
+        if (!sys || !s->lu_inf || !s->piv_inf) {
+            free(sys), free(s->lu_inf), free(s->piv_inf);
+            s->lu_inf = NULL, s->piv_inf = NULL;
+            return -1;
+        }
+        gdft_pcm_system(s->bl, np, s->coul, s->dl, s->areas, s->scl_inf / (2.0f * (float)M_PI), sys);
+        const int fail = gdft_pcm_fac(s->bl, np, sys, s->lu_inf, s->piv_inf);
+        free(sys);
+        if (fail) return -1;
+    }
+    const float *lu = s->cpcm ? s->lu : s->lu_inf;
+    const int64_t *piv = s->cpcm ? s->piv : s->piv_inf;
+    float *work = s->work, *volt = s->volt_f, *chg = s->chg_f;
+    for (int64_t c = 0; c < cnt; c++) {
+        const double *dmat = dens + c * nn;
+        double *out = pot + c * nn;
+        memset(s->volt, 0, (size_t)np * sizeof(double));
+        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
+            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
+            const float *ints = s->ints;
+            if (!ints) surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
+            double *restrict vp = s->volt + p0;
+#pragma omp parallel for num_threads(s->nthreads) reduction(+ : vp[:nb])
+            for (int64_t e = 0; e < nn; e++) {
+                const double d = dmat[e];
+                const float *restrict row = ints + e * nb;
+                for (int64_t p = 0; p < nb; p++) vp[p] -= d * (double)row[p];
+            }
+        }
+        for (int64_t p = 0; p < np; p++) volt[p] = (float)s->volt[p];
+        if (respond_with(s, s->scl_inf, lu, piv, volt, chg)) return -1;
+        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
+            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
+            const float *ints = s->ints;
+            if (!ints) surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
+            const float *restrict q = chg + p0;
+#pragma omp parallel for num_threads(s->nthreads)
+            for (int64_t e = 0; e < nn; e++) {
+                const float *restrict row = ints + e * nb;
+                double acc = 0.0;
+#pragma omp simd reduction(+ : acc)
+                for (int64_t p = 0; p < nb; p++) acc += (double)(row[p] * q[p]);
+                out[e] -= acc;
+            }
+        }
+    }
+    return 0;
 }
 
 /* derivative of the surface integrals: basis functions and points, contracted with the density and the charges */
