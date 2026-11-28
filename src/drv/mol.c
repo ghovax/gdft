@@ -53,13 +53,13 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     for (int a = 0; a < natm; a++) {
         const gdft_elem *eb = find_elem(job, m->z[a]);
         for (int s = 0; s < eb->nshell; s++)
-            if (eb->shs[s].l > XC_LMAX) return -1;
+            if (eb->shs[s].l > (job->cartd ? 2 : XC_LMAX)) return -1;
         nbas += eb->nshell;
         for (int s = 0; s < eb->nshell; s++) {
             const gdft_sh *sh = &eb->shs[s];
             nprim_tot += sh->nprim;
             ncoeff_tot += sh->nprim * sh->nctr;
-            nao += sh->nctr * (2 * sh->l + 1);
+            nao += sh->nctr * gdft_nfn(sh->l, job->cartd);
         }
     }
     m->nbas = nbas;
@@ -113,7 +113,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
                 m->env[off++] = sh->coeffs[i];
                 m->coeffs[c_off + i] = (float)sh->coeffs[i];
             }
-            int nf = sh->nctr * (2 * sh->l + 1);
+            int nf = sh->nctr * gdft_nfn(sh->l, job->cartd);
             m->ao_offs[sh_idx] = ao_cur;
             for (int f = 0; f < nf; f++) m->ao_sh[ao_cur + f] = sh_idx;
             m->sh_atm[sh_idx] = a;
@@ -142,7 +142,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
         m->ctrs, m->atoms, m->lmom, m->prim0, m->nprim, m->c0, m->nctr,
         m->expn, m->coeffs, m->min_exp, m->fn0, m->nfn,
         XC_NMONO, XC_MPOW, XC_ROW_OFFS, XC_TERM0, XC_TERM_C, XC_TERM_MONO, XC_TERM_NR,
-        nbas, nao, XC_NMONOMIAL, 30.0f
+        nbas, nao, XC_NMONOMIAL, 30.0f, job->cartd ? XC_CARTD : 0
     };
     return 0;
 }

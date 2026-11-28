@@ -10,6 +10,7 @@
 #include <string.h>
 
 extern CINTIntegralFunction int2e_ip1_sph, int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph;
+extern CINTIntegralFunction int2e_ip1_cart, int2c2e_cart, int3c2e_cart, int2c2e_ip1_cart;
 extern void int2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 extern void int3c2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
@@ -249,24 +250,33 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
     return 0;
 }
 
+/* libcint's integrals over spherical or Cartesian functions; the optimizers serve both */
+#define CINT_TBL(kind)                                                                                                 \
+    {                                                                                                                  \
+        .ovlp = (int64_t)int1e_ovlp_##kind, .kin = (int64_t)int1e_kin_##kind, .nuc = (int64_t)int1e_nuc_##kind,        \
+        .ipovlp = (int64_t)int1e_ipovlp_##kind, .ipkin = (int64_t)int1e_ipkin_##kind,                                  \
+        .ipnuc = (int64_t)int1e_ipnuc_##kind, .iprinv = (int64_t)int1e_iprinv_##kind,                                  \
+        .eri = (int64_t)int2e_##kind, .iperi = (int64_t)int2e_ip1_##kind, .eri2c = (int64_t)int2c2e_##kind,            \
+        .eri3c = (int64_t)int3c2e_##kind, .iperi2c = (int64_t)int2c2e_ip1_##kind,                                      \
+        .iperi3c = (int64_t)int3c2e_ip1_##kind, .r = (int64_t)int1e_r_##kind, .irp = (int64_t)int1e_irp_##kind,        \
+        .rr = (int64_t)int1e_rr_##kind, .rrr = (int64_t)int1e_rrr_##kind, .rrrr = (int64_t)int1e_rrrr_##kind,          \
+        .rxp = (int64_t)int1e_cg_irxp_##kind,                                                                          \
+        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,                                                         \
+        .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,                                                   \
+        .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,                                                     \
+        .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,                                               \
+        .opt_del = (void (*)(void **))CINTdel_optimizer,                                                               \
+    }
+
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
     static gdft_blas bl;
     static gdft_cint ci;
     bl = test_blas();
-    ci = (gdft_cint){
-        .ovlp = (int64_t)int1e_ovlp_sph, .kin = (int64_t)int1e_kin_sph, .nuc = (int64_t)int1e_nuc_sph,
-        .ipovlp = (int64_t)int1e_ipovlp_sph, .ipkin = (int64_t)int1e_ipkin_sph, .ipnuc = (int64_t)int1e_ipnuc_sph,
-        .iprinv = (int64_t)int1e_iprinv_sph, .eri = (int64_t)int2e_sph, .iperi = (int64_t)int2e_ip1_sph,
-        .eri2c = (int64_t)int2c2e_sph, .eri3c = (int64_t)int3c2e_sph, .iperi2c = (int64_t)int2c2e_ip1_sph,
-        .iperi3c = (int64_t)int3c2e_ip1_sph, .r = (int64_t)int1e_r_sph,
-        .irp = (int64_t)int1e_irp_sph, .rr = (int64_t)int1e_rr_sph, .rrr = (int64_t)int1e_rrr_sph,
-        .rrrr = (int64_t)int1e_rrrr_sph, .rxp = (int64_t)int1e_cg_irxp_sph,
-        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,
-        .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
-        .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,
-        .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
-        .opt_del = (void (*)(void **))CINTdel_optimizer,
-    };
+    ci = in->cartd ? (gdft_cint)CINT_TBL(cart) : (gdft_cint)CINT_TBL(sph);
+    if (in->cartd) {
+        ci.eri2c = (int64_t)g16_eri2c_mixed, ci.eri3c = (int64_t)g16_eri3c_mixed;
+        ci.iperi2c = (int64_t)g16_iperi2c_mixed, ci.iperi3c = (int64_t)g16_iperi3c_mixed;
+    }
     const libset *fit = load_set("jkfit", err, cap), *orb = NULL;
     const gdft_elem *elems = GEN.elems;
     int nelem = 0;
@@ -285,13 +295,16 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         /* beyond krypton the fitting sets cover the valence left by a potential of at least FIT_NCORE electrons */
         if (!el || !set_elem(fit->elems, fit->nelem, in->z[a]) || (in->z[a] > FIT_ZMAX && in->ncore[a] < FIT_NCORE))
             return snprintf(err, cap, "Atomic number out of range for %s basis set.", in->label), -1;
+        for (int s = 0; in->cartd && s < el->nshell; s++)
+            if (el->shs[s].l > 2)
+                return snprintf(err, cap, "Cartesian d functions with f functions are not available: add 5D"), -1;
         nelec += in->z[a] - in->ncore[a];
     }
     if (nelec < 2 || nelec % 2)
         return snprintf(err, cap, "%d electrons cannot form a closed-shell singlet", nelec), -1;
     *job = (gdft_job){
         .bl = &bl, .ci = &ci, .func = &f->func, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
-        .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
+        .cartd = in->cartd, .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
         .scf_err = in->tight ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin,

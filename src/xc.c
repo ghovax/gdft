@@ -2105,8 +2105,9 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
                 monos[m * CHUNK + p] = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
         }
         for (int64_t k = grp; k < end; k++) {
-            const int64_t s = shs[k], l = b->lmom[s], nsph = 2 * l + 1;
-            const int64_t nprim = b->nprim[s], row0 = b->row_offs[l];
+            const int64_t s = shs[k], l = b->lmom[s], cart = l == 2 && b->cartd;
+            const int64_t nsph = cart ? 6 : 2 * l + 1;
+            const int64_t nprim = b->nprim[s], row0 = b->row_offs[cart ? b->cartd : l];
             const int64_t nrows = (comp_cnt(order)) * nsph;
             const int64_t ncon = b->nctr[s];
             float radial[ncon][MAX_ORDER][CHUNK] __attribute__((aligned(64)));

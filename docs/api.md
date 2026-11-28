@@ -56,6 +56,7 @@ gdft_trc_free();
 ## Driver job fields (`include/gdft_drv.h`)
 
 - `gdft_elem.ecp`: a semilocal effective core potential (`gdft_ecp`: core electrons, local angular momentum and terms in `float`) that replaces core electrons of the element, or null; its matrix enters the core Hamiltonian and its derivative the gradients. `gdft_ckpt.ncore` records the replaced electrons.
+- `cartd`: six Cartesian functions per d shell (libcint's convention). The orbital shells then stop at d, and `gdft_cint` holds the Cartesian integrals with fitting entries (`eri2c`, `eri3c`, `iperi2c`, `iperi3c`) that take Cartesian orbital and spherical fitting shells. `gdft_xcbas.cartd` selects the Cartesian rows of the XC tables, `gdft_nfn` counts the functions of a shell, and `gdft_ckpt.cartd` records the choice.
 - `scf_maxit`, `opt_maxit`: cycle and step limits, 0 for the defaults; the step limit counts per run.
 - `guess`: checkpoint whose density starts the SCF.
 - `ck`, `ck_path`: checkpoint filled and written after each SCF, gradient and optimization step; failures are counted in `res.ck_fail`.

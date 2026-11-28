@@ -133,15 +133,26 @@ static void potential_section_follows(void) {
     ASSERT_EQ(parse_text("# hf/def2svp pseudo=read\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n"), -1);
 }
 
+static void function_kind_follows(void) {
+    static const char *const ROUTE[] = {"# hf/6-31g**", "# hf/6-31g** 5d", "# hf/sto-3g 6d", "# hf/def2svp", "# hf/gen"};
+    static const int CARTD[] = {1, 0, 1, 0, 0};
+    for (int i = 0; i < 5; i++) {
+        char text[128];
+        snprintf(text, sizeof(text), "%s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nH 0\nSTO-3G\n****\n\n", ROUTE[i]);
+        ASSERT_EQ(parse_text(text), 1);
+        ASSERT_EQ(job.cartd, CARTD[i]);
+    }
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# uhf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",             "#\n\nt\n\n0 2\nH 0 0 0\n",
+        "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 2\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nQq 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# hf/6-31g**\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# 10f\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -161,6 +172,7 @@ int main(void) {
     restart_keywords_parse();
     gen_section_follows();
     potential_section_follows();
+    function_kind_follows();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

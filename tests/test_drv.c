@@ -488,6 +488,31 @@ static void potential_matches_reference(void) {
     g16_func_close(hf);
 }
 
+/* H2S in 6-31G(d,p), whose d functions are Cartesian */
+static void cartesian_functions_match_reference(void) {
+    /* PySCF RHF with Cartesian orbitals and def2-universal-jkfit fitting */
+    static const float ENERGY = -398.674677f;
+    static const float GRAD[9] = {-0.0007955f, 0.0014767f, -0.0133657f, 0.0002656f, 0.0010614f,
+                                  0.0059676f,  0.0005299f, -0.0025381f, 0.0073981f};
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    const char *cur = "# hf/6-31g** scf=tight\n\nh2s\n\n0 1\nS 0 0 0\nH 0 0.96 0.93\nH 0.1 -0.96 0.93\n\n";
+    ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 2, ERR, sizeof(ERR)), 0);
+    gdft_ckpt ck = {0};
+    job.ck = &ck;
+    double grad[9];
+    gdft_res res = {.grad = grad};
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+    ASSERT_EQ(res.nmo, 29);
+    ASSERT_NEAR((float)res.energy, ENERGY, 1e-4f);
+    for (int k = 0; k < 9; k++) ASSERT_NEAR((float)grad[k], GRAD[k], 5e-5f);
+    ASSERT_TRUE(ck.cartd && ck.nao == 29);
+    gdft_ckpt_free(&ck);
+    g16_func_close(hf);
+}
+
 /* the built-in second derivatives against libxc over densities, polarizations and reduced gradients */
 static void builtin_derivatives_match_libxc(void) {
     enum { NN = 6, NZ = 4, NS = 5, NP = NN * NZ * NS };
@@ -595,6 +620,7 @@ int main(void) {
     std_frame_matches_gaussian(f);
     heavy_atoms_match_reference(f);
     potential_matches_reference();
+    cartesian_functions_match_reference();
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);

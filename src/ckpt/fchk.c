@@ -3,13 +3,14 @@
 #include "../../include/gdft/gdft_ckpt.h"
 #include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
+#include "../../include/gdft_drv.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 static const double PI_D = 3.14159265358979323846;
 /* shell type of the format: l, negated for spherical d and above */
-static int sh_type(int l) { return l < 2 ? l : -l; }
+static int sh_type(int l, int cart) { return l < 2 || cart ? l : -l; }
 
 static void put_int(FILE *fp, const char *name, long v) { fprintf(fp, "%-40s   I     %12ld\n", name, v); }
 
@@ -29,14 +30,19 @@ double gdft_prim_norm(int l, double a) {
     return sqrt(pow(2.0, 2 * l + 3) * tgamma(l + 2.0) * pow(2.0 * a, l + 1.5) / (tgamma(2.0 * l + 3.0) * sqrt(PI_D)));
 }
 
-/* order[i] is the library function that the format lists i-th */
-static void fn_order(const gdft_ckpt *c, long *order) {
+/* order[i] is the library function that the format lists i-th, and scale[f] turns a coefficient of library function f
+ * into one of a normalized function: Cartesian d functions of libcint carry no angular normalization */
+static void fn_order(const gdft_ckpt *c, long *order, double *scale) {
+    /* XX, YY, ZZ, XY, XZ, YZ of the format in libcint's xx, xy, xz, yy, yz, zz, and their squared norms over pi */
+    static const int CART[6] = {0, 3, 5, 1, 2, 4};
+    static const double NORM[6] = {4.0 / 5.0, 4.0 / 5.0, 4.0 / 5.0, 4.0 / 15.0, 4.0 / 15.0, 4.0 / 15.0};
     long first = 0;
     for (int s = 0; s < c->nshell; s++) {
-        const int l = c->sh_l[s], nf = 2 * l + 1;
+        const int l = c->sh_l[s], cart = l == 2 && c->cartd, nf = gdft_nfn(l, cart);
         for (int i = 0; i < nf; i++) {
             const int m = (i + 1) / 2 * (i % 2 ? 1 : -1);
-            order[first + i] = first + (l < 2 ? i : l + m);
+            order[first + i] = first + (cart ? CART[i] : l < 2 ? i : l + m);
+            scale[order[first + i]] = cart ? sqrt(NORM[i] * PI_D) : 1.0;
         }
         first += nf;
     }
@@ -49,7 +55,7 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     const long ntri = nao * (nao + 1) / 2;
     long nfn = 0, nelec = -c->charge, lmax = 0, kmax = 0;
     for (int s = 0; s < nsh; s++) {
-        nfn += 2 * c->sh_l[s] + 1;
+        nfn += gdft_nfn(c->sh_l[s], c->sh_l[s] == 2 && c->cartd);
         lmax = c->sh_l[s] > lmax ? c->sh_l[s] : lmax;
         kmax = c->sh_nprim[s] > kmax ? c->sh_nprim[s] : kmax;
     }
@@ -62,10 +68,10 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     if (3 * natm > nreal) nreal = 3 * natm;
     if (npr > nreal) nreal = npr;
     long *li = malloc((size_t)nlong * sizeof(long)), *order = malloc((size_t)nao * sizeof(long));
-    double *re = malloc((size_t)nreal * sizeof(double));
-    FILE *fp = li && order && re ? fopen(path, "w") : NULL;
-    if (!fp) return free(li), free(order), free(re), GDFT_CK_EWRITE;
-    fn_order(c, order);
+    double *re = malloc((size_t)nreal * sizeof(double)), *scale = malloc((size_t)nao * sizeof(double));
+    FILE *fp = li && order && re && scale ? fopen(path, "w") : NULL;
+    if (!fp) return free(li), free(order), free(re), free(scale), GDFT_CK_EWRITE;
+    fn_order(c, order, scale);
 
     fprintf(fp, "%.72s\n%-10.10s%-30.30s%30.30s\n", c->title, c->jobtype, c->method, c->label);
     put_int(fp, "Number of atoms", natm);
@@ -90,11 +96,11 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     put_reals(fp, "Real atomic weights", re, natm);
     put_int(fp, "Number of contracted shells", nsh);
     put_int(fp, "Number of primitive shells", npr);
-    put_int(fp, "Pure/Cartesian d shells", 0);
+    put_int(fp, "Pure/Cartesian d shells", c->cartd ? 1 : 0);
     put_int(fp, "Pure/Cartesian f shells", 0);
     put_int(fp, "Highest angular momentum", lmax);
     put_int(fp, "Largest degree of contraction", kmax);
-    for (int s = 0; s < nsh; s++) li[s] = sh_type(c->sh_l[s]);
+    for (int s = 0; s < nsh; s++) li[s] = sh_type(c->sh_l[s], c->sh_l[s] == 2 && c->cartd);
     put_ints(fp, "Shell types", li, nsh);
     for (int s = 0; s < nsh; s++) li[s] = c->sh_nprim[s];
     put_ints(fp, "Number of primitives per shell", li, nsh);
@@ -112,13 +118,13 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     for (long k = 0; k < nmo; k++) re[k] = c->eps[k];
     put_reals(fp, "Alpha Orbital Energies", re, nmo);
     for (long k = 0; k < nmo; k++)
-        for (long i = 0; i < nao; i++) re[k * nao + i] = c->mo[order[i] * nmo + k];
+        for (long i = 0; i < nao; i++) re[k * nao + i] = scale[order[i]] * c->mo[order[i] * nmo + k];
     put_reals(fp, "Alpha MO coefficients", re, nao * nmo);
     for (long i = 0, t = 0; i < nao; i++)
-        for (long j = 0; j <= i; j++, t++) re[t] = c->dens[order[i] * nao + order[j]];
+        for (long j = 0; j <= i; j++, t++) re[t] = scale[order[i]] * scale[order[j]] * c->dens[order[i] * nao + order[j]];
     put_reals(fp, "Total SCF Density", re, ntri);
     if (c->grad) put_reals(fp, "Cartesian Gradient", c->grad, 3 * natm);
     const int bad = ferror(fp) | fclose(fp);
-    free(li), free(order), free(re);
+    free(li), free(order), free(re), free(scale);
     return bad ? GDFT_CK_EWRITE : GDFT_CK_OK;
 }

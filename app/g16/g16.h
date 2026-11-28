@@ -20,6 +20,11 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
 /* Gaussian name of a restricted method, such as RB3LYP */
 const char *g16_method(gjf_func id);
 
+/* mixed.c: fitting integrals of Cartesian orbital and spherical fitting shells, in libcint's calling convention */
+typedef int g16_intg_fn(double *out, int *dims, int *shls, int *atm, int natm, int *bas, int nbas, double *env,
+                        void *opt, double *cache);
+g16_intg_fn g16_eri2c_mixed, g16_eri3c_mixed, g16_iperi2c_mixed, g16_iperi3c_mixed;
+
 /* report.c */
 /* the point group and the map from input to standard coordinates: std = rot (input - ctr) */
 typedef struct {

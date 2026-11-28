@@ -205,7 +205,7 @@ int g16_nbas(const gjf_job *in, const gdft_job *job) {
         for (int e = 0; e < job->nelem; e++) {
             const gdft_elem *el = &job->elems[e];
             if (el->z != in->z[a] || strcmp(el->basis, job->basis)) continue;
-            for (int s = 0; s < el->nshell; s++) nbas += (2 * el->shs[s].l + 1) * el->shs[s].nctr;
+            for (int s = 0; s < el->nshell; s++) nbas += gdft_nfn(el->shs[s].l, el->shs[s].l == 2 && in->cartd) * el->shs[s].nctr;
         }
     return nbas;
 }
@@ -227,7 +227,7 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
             const gdft_sh *sh = &el->shs[s];
             const int cart = (sh->l + 1) * (sh->l + 2) / 2;
             at[nsh] = a, l[nsh] = sh->l, nctr[nsh] = sh->nctr;
-            nbas += sh->nctr * (2 * sh->l + 1), ncart += sh->nctr * cart, nprim += sh->nprim * cart;
+            nbas += sh->nctr * gdft_nfn(sh->l, sh->l == 2 && in->cartd), ncart += sh->nctr * cart, nprim += sh->nprim * cart;
         }
         /* the standard frame of the group found for this geometry */
         for (int i = 0; i < 3; i++) {
@@ -243,9 +243,9 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     const int shown = in->level != GJF_TERSE;
     if (shown) {
         if (!strcmp(in->basis, "gen"))
-            fprintf(out, " General basis read from cards:  (5D, 7F)\n");
+            fprintf(out, " General basis read from cards:  (%s, 7F)\n", in->cartd ? "6D" : "5D");
         else
-            fprintf(out, " Standard basis: %s (5D, 7F)\n", in->label);
+            fprintf(out, " Standard basis: %s (%s, 7F)\n", in->label, in->cartd ? "6D" : "5D");
         g16_print_basis(out, in, job);
     }
     /* the counts also serve the symmetry block of the initial guess, which #T prints too */
@@ -260,7 +260,8 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
         int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], cnt[GDFT_PG_ABEL];
         const int nirr = gdft_pg_irreps(&pg, name, chi);
         for (int cart = 1; cart >= 0; cart--) {
-            if (gdft_pg_adapt(&pg, in->natm, in->z, std, GDFT_PG_TOL, nsh, at, l, nctr, cart, cnt)) break;
+            /* with Cartesian d shells, none above d, both counts are Cartesian */
+            if (gdft_pg_adapt(&pg, in->natm, in->z, std, GDFT_PG_TOL, nsh, at, l, nctr, cart || in->cartd, cnt)) break;
             if (!cart)
                 for (t->nadapt = 0; t->nadapt < nirr; t->nadapt++) t->adapted[t->nadapt] = cnt[t->nadapt];
             for (int r = 0; shown && r < nirr; r++)
