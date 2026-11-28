@@ -102,7 +102,7 @@ static void mode_label(const g16_trace *t, const vib_t *v, const float *mode, ch
         got[op] = dot > 0.0 ? 1 : -1;
     }
     for (int r = 0; r < nirr; r++)
-        if (!memcmp(got, chi[r], (size_t)nirr * sizeof(int))) snprintf(out, cap, "%s", names[r]);
+        if (!memcmp(got, chi[r], (size_t)nirr * sizeof(int))) snprintf(out, cap, "%.3s", names[r]);
 }
 
 static void print_modes(const g16_trace *t, const vib_t *v) {
