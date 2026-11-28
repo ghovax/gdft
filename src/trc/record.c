@@ -57,6 +57,7 @@ double gdft_trc_now(void) {
 
 void gdft_trc_free(void) {
     __atomic_store_n(&gdft_trc_flag, 0, __ATOMIC_RELEASE);
+    gdft_trc_stream_close();
     gdft_trc_state *g = &gdft_trc_g;
     for (int s = 0; s < g->nslot; s++) free(g->bufs[s].ev);
     free(g->bufs);
@@ -88,7 +89,10 @@ int gdft_trc_start(int nslot, int64_t cap) {
     return 0;
 }
 
-void gdft_trc_stop(void) { __atomic_store_n(&gdft_trc_flag, 0, __ATOMIC_RELEASE); }
+void gdft_trc_stop(void) {
+    __atomic_store_n(&gdft_trc_flag, 0, __ATOMIC_RELEASE);
+    gdft_trc_stream_close();
+}
 
 int64_t gdft_trc_dropped(void) { return __atomic_load_n(&gdft_trc_g.lost, __ATOMIC_RELAXED); }
 

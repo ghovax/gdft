@@ -337,6 +337,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
         GDFT_COUNTER("scf_energy", e_tot);
         GDFT_COUNTER("scf_error", max_err);
+        if (it > 0 && !crs) GDFT_COUNTER("scf_delta_e", e_tot - e_prev);
         if (job->on_scf) job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
         e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
         if (it >= 2 && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
@@ -405,6 +406,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 #pragma omp simd reduction(+ : moved)
         for (int64_t i = 0; i < ns * nn; i++) moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);
         rmsd = sqrt(moved / (double)(ns * nn));
+        GDFT_COUNTER("scf_rmsd", rmsd);
         gdft_prop *prop = res->prop;
         for (int s = 0; it == 0 && !status && s < ns; s++) {
             int *guess = prop ? s ? prop->guess_b : prop->guess : NULL;
@@ -417,6 +419,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
         GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
+        gdft_trc_flush();
     }
     lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
     if (ns == 2)
@@ -433,6 +436,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         status = !ovlp || gdft_spin_sqr(&bl, ovlp, n, nmo, C_f, C_f + n * nmo, nel[0], nel[1], &res->s2, &res->s2a);
         free(ovlp);
     }
+    if (!status && ns == 2) GDFT_COUNTER("scf_s2", res->s2);
     res->energy = e_tot;
     res->iters = it;
     res->scf_unconv = !status && !done;

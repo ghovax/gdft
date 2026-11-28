@@ -149,10 +149,10 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    if (trace && gdft_trc_start(0, 0)) {
-        fprintf(stderr, "g16: cannot start the trace\n");
-        free(text);
-        return 1;
+    int trc_err = 0;
+    if (trace && gdft_trc_stream(trace)) {
+        fprintf(stderr, "g16: cannot write trace file %s\n", trace);
+        trc_err = 1;
     }
     g16_scratch_path(scratch, sizeof(scratch));
     remove(scratch); /* a leftover of an earlier process with the same id */
@@ -169,11 +169,10 @@ int main(int argc, char **argv) {
     }
     free(text);
     if (out != stdout && fclose(out)) status = -1;
-    if (trace) {
-        /* written after a failed run too, which is when it is wanted most */
+    if (trace && !trc_err) {
+        /* flushed and closed after a failed run too, which is when it is wanted most */
         gdft_trc_stop();
-        if (gdft_trc_file(trace)) fprintf(stderr, "g16: cannot write trace file %s\n", trace), status = -1;
         gdft_trc_free();
     }
-    return status ? 1 : 0;
+    return (status || trc_err) ? 1 : 0;
 }

@@ -509,6 +509,13 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             }
         }
         converged = fmax < GDFT_OPT_FMAX && sqrtf(frms) < GDFT_OPT_FRMS && dmax < GDFT_OPT_DMAX && sqrtf(drms) < GDFT_OPT_DRMS;
+        GDFT_COUNTER("opt_energy", value);
+        GDFT_COUNTER("opt_fmax", (double)fmax);
+        GDFT_COUNTER("opt_frms", (double)sqrtf(frms));
+        GDFT_COUNTER("opt_dmax", (double)dmax);
+        GDFT_COUNTER("opt_drms", (double)sqrtf(drms));
+        GDFT_COUNTER("opt_trust", (double)trust);
+        gdft_trc_flush();
         if (trace) {
             const gdft_opt_model model = {.nq = m.nq, .neig = m.neig, .nbx = m.nbx, .crd = m.crd, .q = m.q, .grad = m.g,
                                           .dq = m.dq, .hess = m.hess, .eig = m.eig, .bx_cart = m.bx_cart,

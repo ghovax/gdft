@@ -546,21 +546,20 @@ int main(int argc, char **argv) {
         }
         for (int k = 0; k < nsel; k++) {
             const bench_case_t *c = &CASES[sel[k]];
-            if (trace_path && gdft_trc_start(0, 0)) {
-                fprintf(stderr, "cannot start the tracer\n");
-                return 2;
+            char tfile[4096] = "";
+            if (trace_path) {
+                snprintf(tfile, sizeof(tfile), "%s.%s.json", trace_path, c->name);
+                if (gdft_trc_stream(tfile)) {
+                    fprintf(stderr, "cannot stream trace %s\n", tfile);
+                    return 2;
+                }
             }
             case_res_t r;
             const int rc = run_job(c, nthreads, &r);
             if (trace_path) {
-                char tfile[4096];
-                snprintf(tfile, sizeof(tfile), "%s.%s.json", trace_path, c->name);
                 gdft_trc_stop();
-                const int bad = gdft_trc_file(tfile);
-                fprintf(stderr, "trace: %s, %lld events dropped\n", bad ? "write failed" : tfile,
-                        (long long)gdft_trc_dropped());
+                fprintf(stderr, "trace: %s, %lld events dropped\n", tfile, (long long)gdft_trc_dropped());
                 gdft_trc_free();
-                if (bad) return 1;
             }
             if (rc != 0) {
                 printf("%-22s | FAILED\n", c->name);
