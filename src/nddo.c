@@ -2141,12 +2141,14 @@ static void converge(const model_t *model, const geom_t *geom, const float *init
     float *prod = gdft_take((size_t)square * sizeof(float));
     float *zeff = gdft_take((size_t)size * sizeof(float));
     float *upd = gdft_take((size_t)size * sizeof(float));
+    float *fprev = gdft_take((size_t)size * sizeof(float));
     memcpy(state->dens, init, (size_t)size * sizeof(float));
     const float cst = geom->core_rep + geom->disp + geom->hbonds;
     float prev = 0.0f, prev_err = 1e9f;
     state->conv = 0;
     state->elec = 0.0f;
     int64_t iter = 0;
+    int high_err = 0;
     for (; iter < cfg->max_iter; iter++) {
         fock_mats(model, geom, state->dens, state->fock);
         float elec_sum = 0.0f, largest = 0.0f;
@@ -2165,25 +2167,31 @@ static void converge(const model_t *model, const geom_t *geom, const float *init
         state->elec = 0.5f * elec_sum;
         const float e = state->elec + cst;
         const float etol = fmaxf(cfg->e_tol, 2e-6f * fmaxf(1.0f, fabsf(e)));
-        const float gtol = iter >= 16 ? fmaxf(cfg->err_tol, 1e-3f) : cfg->err_tol;
-        if (iter > 0 && fabsf(e - prev) <= etol && largest < gtol) {
+        const float gtol = iter >= 40 ? fmaxf(cfg->err_tol, 3e-4f) : cfg->err_tol;
+        if (iter > 0 && largest < 0.08f && fabsf(e - prev) <= etol && largest < gtol) {
             state->conv = 1;
             diag(model, norb, state->fock, state->vecs, state->orb_e);
             break;
         }
-        if (iter == 1 && fabsf(e - prev) > 1.0f) diis.cnt = diis.next = 0;
-        diis_push(&diis, state->fock, error);
-        const float *tgt = state->fock;
-        if (diis.cnt >= 2) {
+        const int bad = (iter > 0 && (e > prev + 0.05f || (iter >= 2 && largest > 1.5f * prev_err)));
+        if (bad && iter >= 2) high_err = 1;
+        const float dcut = high_err ? 0.08f : 0.52f;
+        if (bad) diis.cnt = diis.next = 0;
+        if (iter > 0 && (bad || largest > dcut)) {
+            const float fwt = bad ? 0.15f : 0.35f;
+            for (int64_t i = 0; i < size; i++) zeff[i] = fwt * state->fock[i] + (1.0f - fwt) * fprev[i];
+            memcpy(fprev, zeff, (size_t)size * sizeof(float));
+        } else {
+            memcpy(fprev, state->fock, (size_t)size * sizeof(float));
+        }
+        if (iter == 0 || !bad) diis_push(&diis, fprev, error);
+        const float *tgt = fprev;
+        if (diis.cnt >= 2 && !bad && largest < dcut) {
             diis_xtrap(model->blas, &diis, zeff);
             tgt = zeff;
         }
         diag(model, norb, tgt, state->vecs, state->orb_e);
-        orb_dens(model, state->vecs, upd);
-        if (iter >= 6 && largest > 1.5f * prev_err) diis.cnt = 0;
-        const float wt = (iter > 0 && e > prev + 0.02f) ? cfg->damp : 1.0f;
-        for (int64_t i = 0; i < size; i++)
-            state->dens[i] = wt * upd[i] + (1.0f - wt) * state->dens[i];
+        orb_dens(model, state->vecs, state->dens);
         prev = e; prev_err = largest;
     }
     state->energy = state->elec + cst;

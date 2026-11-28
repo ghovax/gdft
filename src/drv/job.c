@@ -1,9 +1,6 @@
 /* One molecular calculation: setup, SCF, then forces or excited states. */
 #include "priv.h"
 #include "../../include/gdft/gdft_trc.h"
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 
 /* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
  * capped, and the caps. */
@@ -48,7 +45,7 @@ static int polar_fd(const gdft_job *job, double *polard) {
             gdft_wfn w = {0};
             gdft_res dr = {0};
             double mark = now_sec(), dp[9] = {0.0};
-            status = gdft_scf_run(&w, &dj, &m, fs->is_dft ? &grid : NULL, NULL, &dr, &mark);
+            status = gdft_scf_run(&w, &dj, &m, fs->is_dft ? &grid : NULL, NULL, 0, &dr, &mark);
             if (!status && dr.scf_unconv) status = -1;
             if (!status) status = gdft_cphf_polar(&w, &dj, &m, fs->is_dft ? &grid : NULL, dp);
             for (int e = 0; e < 9 && !status; e++) polard[q * 9 + e] += (double)dir * dp[e] / (2.0 * FD_STEP);
@@ -106,7 +103,7 @@ static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, 
             }
             double mark = now_sec();
             memcpy(wbuf, w0->D, wlen * sizeof(double));
-            if (!status) status = gdft_scf_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, &warm, &dr, &mark);
+            if (!status) status = gdft_scf_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, &warm, 0, &dr, &mark);
             if (!status && dr.scf_unconv) status = -1;
             if (!status) status = gdft_prop_run(&dw, &dj, &dm, &dp);
             if (!status) status = gdft_grad_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, &dr, &mark);
@@ -168,11 +165,6 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     gdft_job capped = *job;
     capped.nthreads = team_cap(job->nthreads, m.nao);
     job = &capped;
-#ifdef _OPENMP
-    /* regions without an explicit team size follow the same cap */
-    const int saved = omp_get_max_threads();
-    omp_set_num_threads(capped.nthreads > 0 ? capped.nthreads : saved);
-#endif
     const gdft_func *fs = job->func;
     gdft_grid grid = {0};
     if (fs->is_dft) gdft_grid_init(&grid, &m, (fs->level > 0 || work == GDFT_FORCE || work == GDFT_FREQ) ? 1 : 0, job->nthreads);
@@ -180,7 +172,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 
     gdft_wfn w;
     const int allow_cosx = (work == GDFT_SP || work == GDFT_STAB) && !job->post_hf && !job->prop_flags;
-    int status = gdft_scf_run_ex(&w, job, &m, fs->is_dft ? &grid : NULL, warm, allow_cosx, res, &mark);
+    int status = gdft_scf_run(&w, job, &m, fs->is_dft ? &grid : NULL, warm, allow_cosx, res, &mark);
     if (!status && job->smd) {
         double e_cds = 0.0;
         status = gdft_smd_cds(job, &m, &e_cds, NULL);
@@ -317,8 +309,5 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     gdft_wfn_free(&w, job);
     if (fs->is_dft) gdft_grid_free(&grid);
     gdft_mol_free(&m);
-#ifdef _OPENMP
-    omp_set_num_threads(saved);
-#endif
     return status;
 }

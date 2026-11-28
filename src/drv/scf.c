@@ -324,13 +324,10 @@ static int rel_ham_uncontr(const gdft_mol *m, const gdft_cint *ci, const gdft_bl
     return 0;
 }
 
-int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
-                 gdft_res *res, double *mark) {
-    return gdft_scf_run_ex(w, job, mp, gp, warm, 0, res, mark);
-}
+static const double _COSX_DFK_WORK_MIN = 3.0e7;
 
-int gdft_scf_run_ex(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
-                    int allow_cosx, gdft_res *res, double *mark) {
+int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
+                 int allow_cosx, gdft_res *res, double *mark) {
     const gdft_mol m = *mp;
     const gdft_func fs = *job->func;
     const gdft_cint *ci = job->ci;
@@ -520,7 +517,8 @@ int gdft_scf_run_ex(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const 
         if ((z >= 21 && z <= 30) || (z >= 39 && z <= 48) || (z >= 57 && z <= 80) || z >= 89) { has_tm = 1; break; }
     }
     const int crs_last = max_it > 16 ? 10 : max_it / 2;
-    const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && n >= 400);
+    const double dfk_work = (double)n * (double)n * (double)(m.nel[0] > 0 ? m.nel[0] : 1);
+    const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && dfk_work >= _COSX_DFK_WORK_MIN);
     gdft_dfit dctx = {0}, dctx_lr = {0};
     float *dfb = !job->ref ? (use_cosx ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = {0};

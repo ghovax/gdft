@@ -347,7 +347,7 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
         gdft_wfn_free(w, &cur_job);
         gdft_warm warm = {.dens = warm_buf, .size = next_ns * nn};
         status = gdft_scf_run(w, &cur_job, &cur_m, cur_job.func->is_dft ? (own_m ? &cur_grid : grid) : NULL, &warm,
-                              res, mark);
+                              0, res, mark);
         free(warm_buf);
         if (!status && !res->scf_unconv)
             status = check_once(w, &cur_job, &cur_m, own_m ? &cur_grid : grid, &eig, &utype, vec, &dim);

@@ -32,18 +32,13 @@ static const int _COSX_CART[3][6][3] = {
 
 /* Flat index for (ax, ay, az) with ax+ay+az <= 4: 0..34 */
 static const int _OS_OFF[5] = {0, 1, 4, 10, 20};
-static int _OS_IDX[5][5][5];
-static int _OS_INIT = 0;
-
-static void init_os_idx(void) {
-    if (_OS_INIT) return;
-    int idx = 0;
-    for (int atot = 0; atot <= 4; atot++)
-        for (int ax = atot; ax >= 0; ax--)
-            for (int ay = atot - ax; ay >= 0; ay--)
-                _OS_IDX[ax][ay][atot - ax - ay] = idx++;
-    _OS_INIT = 1;
-}
+static const int _OS_IDX[5][5][5] = {
+    {{0,3,9,19,34}, {2,8,18,33,0}, {7,17,32,0,0}, {16,31,0,0,0}, {30,0,0,0,0}},
+    {{1,6,15,29,0}, {5,14,28,0,0}, {13,27,0,0,0}, {26,0,0,0,0}, {0,0,0,0,0}},
+    {{4,12,25,0,0}, {11,24,0,0,0}, {23,0,0,0,0}, {0,0,0,0,0}, {0,0,0,0,0}},
+    {{10,22,0,0,0}, {21,0,0,0,0}, {0,0,0,0,0}, {0,0,0,0,0}, {0,0,0,0,0}},
+    {{20,0,0,0,0}, {0,0,0,0,0}, {0,0,0,0,0}, {0,0,0,0,0}, {0,0,0,0,0}}
+};
 
 typedef struct {
     float p, inv_p, Px, Py, Pz, PAx, PAy, PAz, fac;
@@ -420,7 +415,6 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
                    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
                    const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads) {
     GDFT_SPAN_FN("ints");
-    init_os_idx();
     memset(cx, 0, sizeof(*cx));
     const int64_t n = xcbas->nao, nn = n * n;
     cx->n = n;
@@ -650,7 +644,6 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                  const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
                  const float *D_f, int nthreads, double *ex) {
     GDFT_SPAN_FN("scf");
-    init_os_idx();
     const int64_t n = cx->n, nn = n * n;
     const cosx_pair_t *pairs = (const cosx_pair_t *)cx->pairs;
     const int64_t npair = cx->npair;

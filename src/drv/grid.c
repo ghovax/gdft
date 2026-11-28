@@ -144,7 +144,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
             float d = sqrtf(dx * dx + dy * dy + dz * dz);
             inv_dist[a * m->natm + b] = d > 1e-12f ? 1.0f / d : 0.0f;
             float rb = bs_rad(m->z[b]);
-            float chi = ra / rb;
+            float chi = sqrtf(ra / rb);
             float u = (chi - 1.0f) / (chi + 1.0f);
             float aab = u / (u * u - 1.0f);
             if (aab > 0.5f) aab = 0.5f;
