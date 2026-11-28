@@ -415,6 +415,37 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
             gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
         }
+        if (it == 0 && !carried && (job->n_alter > 0 || job->guess_mix)) {
+            int dirty[2] = {0, 0};
+            for (int k = 0; k < job->n_alter && job->guess_alter; k++) {
+                const int s = job->guess_alter[3 * k], a = job->guess_alter[3 * k + 1], b = job->guess_alter[3 * k + 2];
+                if (s >= 0 && s < ns && a >= 0 && a < nmo && b >= 0 && b < nmo && a != b) {
+                    double *Cs = C_d + s * nn, *es = eps_d + s * n;
+                    for (int64_t r = 0; r < n; r++) {
+                        double t = Cs[r * nmo + a]; Cs[r * nmo + a] = Cs[r * nmo + b]; Cs[r * nmo + b] = t;
+                    }
+                    double te = es[a]; es[a] = es[b]; es[b] = te;
+                    dirty[s] = 1;
+                }
+            }
+            if (job->guess_mix && ns == 2 && nel[0] > 0 && nel[0] < nmo && nel[1] > 0 && nel[1] < nmo) {
+                const double c = 0.70710678118654752440;
+                for (int s = 0; s < 2; s++) {
+                    const int64_t h = nel[s] - 1, l = nel[s];
+                    const double st = s == 0 ? c : -c;
+                    double *Cs = C_d + s * nn;
+                    for (int64_t r = 0; r < n; r++) {
+                        double ch = Cs[r * nmo + h], cl = Cs[r * nmo + l];
+                        Cs[r * nmo + h] = c * ch + st * cl;
+                        Cs[r * nmo + l] = -st * ch + c * cl;
+                    }
+                    dirty[s] = 1;
+                }
+            }
+            for (int s = 0; s < ns; s++)
+                if (dirty[s]) gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+            if (dirty[0] || dirty[1]) diis_cnt = 0;
+        }
         double moved = 0.0;
 #pragma omp simd reduction(+ : moved)
         for (int64_t i = 0; i < ns * nn; i++) moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);

@@ -102,6 +102,42 @@ static void bad_options_fail(void) {
     ASSERT_EQ(run_g16("--help a.gjf > o.txt"), 0);
 }
 
+static void built_basis_sets_run(void) {
+    static const char *const BAS[] = {"STO-3G", "STO-6G", "3-21G", "6-31G*", "6-31G**", "6-311G*",
+                                      "def2-SVP", "def2-TZVP", "cc-pVDZ", "aug-cc-pVDZ"};
+    for (size_t i = 0; i < sizeof(BAS) / sizeof(BAS[0]); i++) {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "# hf/%s\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n", BAS[i]);
+        write_text("bas.gjf", buf);
+        ASSERT_EQ(run_g16("bas.gjf bas.log"), 0);
+        read_text("bas.log", plain, sizeof(plain));
+        ASSERT_TRUE(strstr(plain, "SCF Done:") != NULL);
+        ASSERT_TRUE(strstr(plain, "Normal termination") != NULL);
+    }
+    remove("bas.gjf"), remove("bas.log");
+}
+
+static void guess_mix_breaks_symmetry(void) {
+    write_text("mix.gjf", "# uhf/sto-3g guess=mix\n\nh2 stretched\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
+    ASSERT_EQ(run_g16("mix.gjf mix.log"), 0);
+    read_text("mix.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "Normal termination") != NULL);
+    const char *s2 = strstr(plain, "<S**2>=");
+    ASSERT_TRUE(s2 != NULL);
+    double s2val = 0.0;
+    if (s2) sscanf(s2, "<S**2>= %lf", &s2val);
+    ASSERT_TRUE(s2val > 0.5);
+    remove("mix.gjf"), remove("mix.log");
+}
+
+static void guess_alter_swaps_orbitals(void) {
+    write_text("alt.gjf", "# uhf/sto-3g guess=alter\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n1 2\n\n\n");
+    ASSERT_EQ(run_g16("alt.gjf alt.log"), 0);
+    read_text("alt.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "Normal termination") != NULL);
+    remove("alt.gjf"), remove("alt.log");
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -127,6 +163,9 @@ int main(int argc, char **argv) {
     trace_write_failure_fails();
     bad_options_fail();
     option_places_parse();
+    built_basis_sets_run();
+    guess_mix_breaks_symmetry();
+    guess_alter_swaps_orbitals();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

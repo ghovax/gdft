@@ -184,13 +184,25 @@ static void solvent_keywords_select_model(void) {
     ASSERT_TRUE(!job.solvent);
 }
 
+static void guess_mix_alter_parse(void) {
+    ASSERT_EQ(parse_text("# hf guess=mix sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.0\n"), 1);
+    ASSERT_TRUE(job.guess_mix && job.unres);
+    ASSERT_EQ(parse_text("# rhf/sto-3g guess=alter\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n1 2\n\n"), 1);
+    ASSERT_TRUE(job.guess_alter && job.n_alter == 1);
+    ASSERT_TRUE(job.alter[0][0] == 0 && job.alter[0][1] == 0 && job.alter[0][2] == 1);
+    ASSERT_EQ(parse_text("# uhf/sto-3g guess=alter\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n1 2\n\n1 2\n\n"), 1);
+    ASSERT_TRUE(job.guess_alter && job.n_alter == 2 && job.alter[1][0] == 1);
+    ASSERT_EQ(parse_text("# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(!strcmp(job.basis, "def2svp"));
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
 "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   
         "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
-        "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/not-a-basis\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf/not-a-basis\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 1\nH 0 0 0\n",
         "# rhf\n\nt\n\n0 2\nH 0 0 0\n",                    "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "#\n\nt\n\n0 4\nH 0 0 0\n",
@@ -198,7 +210,7 @@ static void unsupported_input_fails(void) {
         "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 10f\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# rhf guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
     };
@@ -221,6 +233,7 @@ int main(void) {
     function_kind_follows();
     spin_kind_follows();
     solvent_keywords_select_model();
+    guess_mix_alter_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
