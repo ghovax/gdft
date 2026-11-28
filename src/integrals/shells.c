@@ -3,6 +3,12 @@
 #include "gdft_common.h"
 #include "gdft_blas.h"
 #include "shells.h"
+#include "cint3c.h"
+
+static inline int is_sph_3c(const int *bas, const int64_t *offs, int64_t s) {
+    const int l = bas[s * 8 + 1], nc = bas[s * 8 + 3];
+    return l <= 1 || (offs[s + 1] - offs[s]) == (int64_t)nc * (2 * l + 1);
+}
 #include "../../include/gdft/gdft_trc.h"
 
 /* Helpers of the point-grid and Gaussian-charge potential drivers (int1e_grids family). The libcint grid blocks
@@ -928,11 +934,56 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
                 if ((double)qij * (double)max_aux < tol) continue;
                 const int64_t i0 = offs[i] - origin, ni = offs[i + 1] - offs[i];
                 const int64_t j0 = offs[j] - origin, nj = offs[j + 1] - offs[j];
-                for (int64_t k = ax0; k < aux_sh[1]; k++) {
+                const int li_d = bas[i * 8 + 1], lj_d = bas[j * 8 + 1];
+                const int pair_ok = (comp == 1 || comp == 3) && li_d <= 2 && lj_d <= 2 &&
+                                    bas[i * 8 + 3] == 1 && bas[j * 8 + 3] == 1 &&
+                                    is_sph_3c(bas, offs, i) && is_sph_3c(bas, offs, j);
+                gdft_3c_prim_t pbuf[64];
+                gdft_3c_pair_t pair;
+                if (pair_ok && bas[i * 8 + 2] * bas[j * 8 + 2] <= 64) {
+                    gdft_3c_pair_init(&pair, (int)i, (int)j, atm, bas, env, pbuf);
+                } else {
+                    pair.li = -1;
+                }
+                const int64_t ax1 = aux_sh[1];
+                int64_t k = ax0;
+                if (pair.li >= 0 && tol == 0.0) {
+                    for (; k + 4 <= ax1; k += 4) {
+                        if (bas[k * 8 + 1] != 0 || bas[(k + 1) * 8 + 1] != 0 || bas[(k + 2) * 8 + 1] != 0 ||
+                            bas[(k + 3) * 8 + 1] != 0 || bas[k * 8 + 2] != 1 || bas[(k + 1) * 8 + 2] != 1 ||
+                            bas[(k + 2) * 8 + 2] != 1 || bas[(k + 3) * 8 + 2] != 1 || bas[k * 8 + 3] != 1 ||
+                            bas[(k + 1) * 8 + 3] != 1 || bas[(k + 2) * 8 + 3] != 1 || bas[(k + 3) * 8 + 3] != 1)
+                            break;
+                        const int sk4[4] = {(int)k, (int)(k + 1), (int)(k + 2), (int)(k + 3)};
+                        const int64_t k0 = offs[k] - axao;
+                        const int64_t ssz = comp * ni * nj;
+                        gdft_int3c2e_pcm4(blk, blk + ssz, blk + 2 * ssz, blk + 3 * ssz, &pair, sk4, comp == 3, atm, bas,
+                                          env);
+                        for (int l = 0; l < 4; l++) {
+                            const double *restrict cblk = blk + l * ssz;
+                            for (int64_t c = 0; c < comp; c++) {
+                                float *restrict c_out = out + ((c * n + i0) * n + j0) * naux + (k0 + l);
+                                const double *restrict cb = cblk + c * nj * ni;
+                                for (int64_t a = 0; a < ni; a++)
+                                    for (int64_t b = 0; b < nj; b++)
+                                        c_out[(a * n + b) * naux] = (float)cb[b * ni + a];
+                            }
+                        }
+                    }
+                }
+                for (; k < ax1; k++) {
                     if ((double)qij * (double)qaux[k - ax0] < tol) continue;
                     const int64_t k0 = offs[k] - axao, nk = offs[k + 1] - offs[k];
                     int shs[3] = {(int)i, (int)j, (int)k};
-                    if (!INTG(fn, blk, shs, env, opt, work)) continue;
+                    const int lk_d = bas[k * 8 + 1];
+                    int nz_int = 0;
+                    if (pair.li >= 0 && lk_d <= 4 && bas[k * 8 + 3] == 1 && is_sph_3c(bas, offs, k)) {
+                        nz_int = comp == 1 ? gdft_int3c2e_pair_sph(blk, &pair, (int)k, atm, bas, env)
+                                           : gdft_int3c2e_pair_ip1_sph(blk, &pair, (int)k, atm, bas, env);
+                    } else {
+                        nz_int = INTG(fn, blk, shs, env, opt, work);
+                    }
+                    if (!nz_int) continue;
                     const int64_t nji = nj * ni;
                     if (nk == 1) {
                         for (int64_t c = 0; c < comp; c++) {
