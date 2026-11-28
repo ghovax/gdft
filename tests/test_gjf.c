@@ -216,6 +216,13 @@ static void rohf_prefix_parses(void) {
     ASSERT_TRUE(job.rohf && !job.unres && job.func == GJF_B3LYP);
 }
 
+static void stable_options_parse(void) {
+    ASSERT_EQ(parse_text("# rhf/sto-3g stable\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.5\n"), 1);
+    ASSERT_TRUE(job.work == GJF_STAB && !job.stab_opt);
+    ASSERT_EQ(parse_text("# rhf/sto-3g stable=opt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.5\n"), 1);
+    ASSERT_TRUE(job.work == GJF_STAB && job.stab_opt);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -256,6 +263,7 @@ int main(void) {
     guess_mix_alter_parse();
     dft_functionals_parse();
     rohf_prefix_parses();
+    stable_options_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

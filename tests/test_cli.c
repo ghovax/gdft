@@ -191,6 +191,26 @@ static void rohf_matches_pyscf_oracle(void) {
     remove("ro.gjf"), remove("ro.log");
 }
 
+static void stability_detects_and_optimizes(void) {
+    write_text("st1.gjf", "# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
+    ASSERT_EQ(run_g16("st1.gjf st1.log"), 0);
+    read_text("st1.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "RHF->UHF instability") != NULL);
+    write_text("st2.gjf", "# rhf/sto-3g stable=opt\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
+    ASSERT_EQ(run_g16("st2.gjf st2.log"), 0);
+    read_text("st2.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "is stable") != NULL);
+    const char *sc = strstr(plain, "SCF Done:");
+    ASSERT_TRUE(sc != NULL);
+    double e = 0.0;
+    if (sc) {
+        const char *eq = strchr(sc, '=');
+        if (eq) sscanf(eq + 1, "%lf", &e);
+    }
+    ASSERT_TRUE(e < -0.90);
+    remove("st1.gjf"), remove("st1.log"), remove("st2.gjf"), remove("st2.log");
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -221,6 +241,7 @@ int main(int argc, char **argv) {
     guess_alter_swaps_orbitals();
     xc_functionals_match_oracle();
     rohf_matches_pyscf_oracle();
+    stability_detects_and_optimizes();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

@@ -89,7 +89,7 @@ const char *gjf_basis_key(const char *name) {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
+    int method, basis, sp, force, opt, stab, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
     int full;
 } route_t;
 
@@ -259,6 +259,14 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
+    if (!strcasecmp(key, "stable")) {
+        r->stab = 1;
+        for (int i = 0; i < nopt; i++) {
+            if (!strcasecmp(opt[i], "opt")) job->stab_opt = 1;
+            else return gjf_fail(rd, "unsupported Stable option: %s", opt[i]);
+        }
+        return 0;
+    }
     if (!strcasecmp(key, "freq")) return r->freq = 1, freq_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "scrf")) return scrf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "temperature")) return positive(rd, tok, val, &job->temp);
@@ -340,7 +348,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
 
     const int exc = r.td || r.tda || r.cis;
     /* Force and Opt combine with an excited-state method, which then names the state they act on */
-    if (r.sp + r.force + r.opt > 1 || r.td + r.tda + r.cis > 1)
+    if (r.sp + r.force + r.opt + r.stab > 1 || r.td + r.tda + r.cis > 1)
         return gjf_fail(rd, "one job type and one excited-state method per step");
     if (r.freq && r.force) return gjf_fail(rd, "Force and Freq cannot be combined");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
@@ -358,7 +366,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (job->pseudo && strcmp(job->basis, "gen")) return gjf_fail(rd, "Pseudo=Read needs a general basis: use GenECP");
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
     job->exc = (r.tda || r.cis) ? 2 : r.td ? 1 : 0;
-    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
+    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
     job->nstates = r.nstates ? r.nstates : 3;
     job->spin = r.spin;
     job->full = r.full;

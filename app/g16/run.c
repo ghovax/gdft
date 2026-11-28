@@ -11,15 +11,16 @@ static double wall_sec(void) {
 }
 
 /* job type of the formatted checkpoint */
-static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP"};
+static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP"};
 
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
     if (in->work == GJF_OPT) return gdft_opt_run(job, fin, g16_on_step, log, res);
     const gdft_work work = in->freq               ? GDFT_FREQ
                            : in->work == GJF_FORCE ? GDFT_FORCE
-                           : in->work == GJF_TD  ? GDFT_RPA
-                           : in->work == GJF_TDA ? GDFT_TDA
-                                                 : GDFT_SP;
+                           : in->work == GJF_STAB  ? (in->stab_opt ? GDFT_STAB_OPT : GDFT_STAB)
+                           : in->work == GJF_TD    ? GDFT_RPA
+                           : in->work == GJF_TDA   ? GDFT_TDA
+                                                   : GDFT_SP;
     return gdft_job_run(job, work, NULL, res);
 }
 
@@ -40,6 +41,13 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (in->work != GJF_OPT && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
+    if (in->work == GJF_STAB) {
+        g16_link(log, 902);
+        fprintf(out, " Lowest stability eigenvalue: %12.6f Hartree\n", res->stab_eig);
+        if (res->stab_unstable == 2) fprintf(out, " The wavefunction has an RHF->UHF instability.\n");
+        else if (res->stab_unstable == 1) fprintf(out, " The wavefunction has an internal instability.\n");
+        else fprintf(out, " The wavefunction is stable under the perturbations considered.\n");
+    }
     if (in->freq && in->work != GJF_OPT) g16_link(log, 716), status = g16_print_freq(log, res, in->xyz);
     if (status) return fprintf(out, " The calculation failed.\n"), status;
     if (in->work != GJF_OPT) return 0;

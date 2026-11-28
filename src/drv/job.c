@@ -233,6 +233,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_RPA, res);
         lap_stage(res->stage_ms, GDFT_ST_TD, &mark);
     }
+    if (!status && (work == GDFT_STAB || work == GDFT_STAB_OPT))
+        status = gdft_stab_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_STAB_OPT, res, &mark);
     gdft_trc_flush();
     gdft_wfn_free(&w, job);
     if (fs->is_dft) gdft_grid_free(&grid);
