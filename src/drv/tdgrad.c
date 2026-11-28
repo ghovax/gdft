@@ -116,6 +116,7 @@ static void add_scaled(float *out, float scale, const double *in, int64_t cnt) {
 static int solve_z(td_op *op, zbuf *b) {
     GDFT_SPAN_FN("excited");
     const int64_t dim = op->o * op->v;
+    op->static_resp = 1;
     float *z = b->z, *r = b->r, *p = b->p, *ap = b->ap;
     double goal = 0.0, rz = 0.0;
     for (int64_t k = 0; k < dim; k++) {
@@ -128,10 +129,11 @@ static int solve_z(td_op *op, zbuf *b) {
     const float tgt = Z_RESID * (float)sqrt(goal);
     float rho = (float)rz;
     for (int it = 0; it < Z_MAXIT; it++) {
-        if (td_apply(op, 1, p, 0, 1, ap, NULL)) return -1;
+        if (td_apply(op, 1, p, 0, 1, ap, NULL)) return op->static_resp = 0, -1;
         const int state = gdft_cg_step(dim, p, ap, op->gaps, rho, tgt, z, r, p, &rho);
-        if (state) return state != 2;
+        if (state) return op->static_resp = 0, state != 2;
     }
+    op->static_resp = 0;
     return 1;
 }
 
@@ -311,6 +313,7 @@ static int relax_dens(td_op *op, zbuf *b, const float *x, const float *y, int tr
             b->coul_in[2 * nn + e] = b->sym[e];
         }
         coulomb(op, 3, b->coul_in, b->coeff, b->coul);
+        if (op->w->solv && (gdft_solv_resp(op->w->solv, op->m, 1, b->coul_in + nn, b->coul + nn, 0) || (!triplet && gdft_solv_resp(op->w->solv, op->m, 1, b->coul_in + 2 * nn, b->coul + 2 * nn, 1)))) return free(half), free(work), free(fields), free(vxc), -1;
         memset(b->v_unrel, 0, (size_t)nn * sizeof(float));
         memset(b->v_sym, 0, (size_t)nn * sizeof(float));
         memset(b->v_asym, 0, (size_t)nn * sizeof(float));
@@ -370,6 +373,7 @@ static int relax_dens(td_op *op, zbuf *b, const float *x, const float *y, int tr
         if (!status) {
             for (int64_t e = 0; e < nn; e++) b->coul_in[e] = b->resp[e];
             coulomb(op, 1, b->coul_in, coeff_resp, b->coul);
+            if (op->w->solv && gdft_solv_resp(op->w->solv, op->m, 1, b->coul_in, b->coul, 0)) status = -1;
             for (int64_t p = 0; p < naux; p++) b->coeff[naux + p] += coeff_resp[p];
             memset(b->v_resp, 0, (size_t)nn * sizeof(float));
             add_scaled(b->v_resp, 2.0f, b->coul, nn);
@@ -434,6 +438,7 @@ int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, 
     if (!status) status = gdft_grad_1e(op->job, op->m, b.diff, b.weighted, op->nthreads, part);
     if (!status) status = two_elec_grad(op, &b, x, y, triplet, paired, part);
     if (!status && op->job->func->is_dft) status = xc_grad_part(op, &b, triplet, part);
+    if (!status && op->w->solv) status = gdft_solv_grad_resp(op->w->solv, op->m, op->w->D_f, b.diff, b.sym, triplet, grad);
     if (!status)
         for (int e = 0; e < 3 * op->m->natm; e++) grad[e] += (double)part[e];
     free(store), free(b.coul_in), free(b.coul), free(b.coeff), free(part);

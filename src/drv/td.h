@@ -17,6 +17,7 @@ typedef struct {
     const gdft_grid *grid;
     int64_t n, o, v, np, nc, cap;
     int64_t core; /* lowest orbitals of occ without amplitudes, set for a frozen-core gradient */
+    int static_resp;
     int nthreads;
     float hyb;
     float *occ, *virt, *gaps;
