@@ -520,7 +520,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     mdl_t m = {.bl = job->bl, .natm = natm, .dof = dof};
     gdft_warm warm = {NULL, 0};
     float trust = TRUST0, pred = 0.0f, fmax = 1.0f;
-    double e_last = 0.0;
+    double e_last = 0.0, e_best = 1e30;
+    double *at_best = malloc((size_t)dof * sizeof(double));
     int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0;
     const int maxit = job->opt_maxit > 0 ? job->opt_maxit : GDFT_OPT_MAXIT;
     gdft_ckopt *keep = job->ck ? &job->ck->opt : NULL;
@@ -537,6 +538,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         mdl_init(&m, job, xyz, 1);
     }
     memcpy(last, at, (size_t)dof * sizeof(double));
+    if (at_best) memcpy(at_best, at, (size_t)dof * sizeof(double));
     for (nstep = done + 1; !status && nstep <= done + maxit; nstep++) {
         GDFT_SPAN(sp, "drv", "opt_step");
         GDFT_SPAN_ARG(sp, "step", nstep);
@@ -621,6 +623,15 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             else if (ratio > 0.75f && clamped)
                 trust = 1.5f * trust < TRUST_MAX ? 1.5f * trust : TRUST_MAX;
         }
+        const int reject = (!job->opt_ts && nstep > 1 && value > e_best + 5e-4 && at_best != NULL);
+        if (!job->opt_ts && value < e_best) {
+            e_best = value;
+            if (at_best) memcpy(at_best, at, (size_t)dof * sizeof(double));
+        }
+        if (reject) {
+            trust = 0.35f * trust > TRUST_MIN ? 0.35f * trust : TRUST_MIN;
+            update = 0;
+        }
         e_last = value;
         if (m.ic && gdft_ic_stale(m.ic, m.nq, xyz)) {
             mdl_init(&m, job, xyz, 1);
@@ -631,7 +642,12 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             update = 0;
         }
         free(h_cart), free(dipd);
-        pred = mdl_step(&m, xyz, g_proj, update, job->opt_ts, trust, next, &clamped);
+        if (reject) {
+            for (int i = 0; i < dof; i++) next[i] = 0.5f * (xyz[i] + (float)at_best[i]);
+            pred = 0.0f; clamped = 1;
+        } else {
+            pred = mdl_step(&m, xyz, g_proj, update, job->opt_ts, trust, next, &clamped);
+        }
         update = 1;
         const int nf = m.ic ? m.nq : dof;
         const float *fv = m.ic ? m.pg : g_proj;
@@ -688,6 +704,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         }
         if (converged) break;
     }
+    free(at_best);
     memcpy(xyz_out, last, (size_t)dof * sizeof(double));
     if (g_user) memcpy(g_user, got, (size_t)dof * sizeof(double));
     res->steps = nstep > done + maxit ? done + maxit : nstep;
