@@ -112,6 +112,7 @@ static int potential(cphf_t *c, int64_t cnt, const float *const *rot, float *con
                 return -1;
         }
         gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, c->sym, len, NULL, c->coul, nth);
+        if (w->solv && gdft_solv_resp(w->solv, c->m, len, c->sym, c->coul, 0)) return -1;
         if (c->job->func->is_dft) {
             const float *occ[2], *left[2];
             float *xc[2];
@@ -461,5 +462,42 @@ int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     free(rhs), free(sol), free(res), free(hess), free(dip), free(irp), free(over);
     cphf_free(&c);
     gdft_skel_free(&sk);
+    return status ? -1 : 0;
+}
+
+int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar) {
+    GDFT_SPAN_FN("drv");
+    cphf_t c;
+    if (cphf_init(&c, w, job, m, grid)) return -1;
+    const gdft_blas *bl = job->bl;
+    const int64_t dim = c.dim;
+    const int ns = m->nspin;
+    const double wgt = ns == 1 ? 2.0 : 1.0;
+    float *rhs = calloc((size_t)(3 * dim + 1), sizeof(float));
+    float *sol = malloc((size_t)(3 * dim + 1) * sizeof(float));
+    float *res = malloc((size_t)(3 * dim + 1) * sizeof(float));
+    float *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
+    float *over = calloc(9, sizeof(float));
+    int status = !rhs || !sol || !res || !dip || !over;
+    for (int s = 0; s < ns && !status; s++) {
+        const int64_t o = c.no[s], v = c.nv[s];
+        float *mo = malloc((size_t)(3 * o * v + 1) * sizeof(float));
+        status = !mo;
+        if (!status) {
+            to_mo(&c, s, 3, dip, c.virt[s], v, mo);
+            for (int a = 0; a < 3; a++)
+                memcpy(rhs + a * dim + c.off[s], mo + a * o * v, (size_t)(o * v) * sizeof(float));
+        }
+        free(mo);
+    }
+    if (!status) status = solve(&c, 3, rhs, sol, res);
+    for (int e = 0; e < 9; e++) polar[e] = 0.0;
+    if (!status && dim) {
+        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0f, rhs, dim, sol, dim, 0.0f, over, 3);
+        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0f, sol, dim, res, dim, 1.0f, over, 3);
+        for (int e = 0; e < 9; e++) polar[e] = 2.0 * wgt * (double)over[e];
+    }
+    free(rhs), free(sol), free(res), free(dip), free(over);
+    cphf_free(&c);
     return status ? -1 : 0;
 }

@@ -279,10 +279,10 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
 }
 
 /* non-equilibrium linear-response solvation potential added into pot (cnt, n, n) for symmetric transition densities */
-int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot) {
+int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot, int noneq) {
     GDFT_SPAN_FN("drv");
     const int64_t n = s->n, nn = n * n, np = s->np;
-    if (!s->cpcm && !s->lu_inf) {
+    if (noneq && !s->cpcm && !s->lu_inf) {
         float *sys = malloc((size_t)(np * np) * sizeof(float));
         s->lu_inf = malloc((size_t)(np * np) * sizeof(float));
         s->piv_inf = malloc((size_t)np * sizeof(int64_t));
@@ -296,8 +296,9 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
         free(sys);
         if (fail) return -1;
     }
-    const float *lu = s->cpcm ? s->lu : s->lu_inf;
-    const int64_t *piv = s->cpcm ? s->piv : s->piv_inf;
+    const float scl = noneq ? s->scl_inf : s->scl;
+    const float *lu = (s->cpcm || !noneq) ? s->lu : s->lu_inf;
+    const int64_t *piv = (s->cpcm || !noneq) ? s->piv : s->piv_inf;
     float *work = s->work, *volt = s->volt_f, *chg = s->chg_f;
     for (int64_t c = 0; c < cnt; c++) {
         const double *dmat = dens + c * nn;
@@ -316,7 +317,7 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
             }
         }
         for (int64_t p = 0; p < np; p++) volt[p] = (float)s->volt[p];
-        if (respond_with(s, s->scl_inf, lu, piv, volt, chg)) return -1;
+        if (respond_with(s, scl, lu, piv, volt, chg)) return -1;
         for (int64_t p0 = 0; p0 < np; p0 += s->block) {
             const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
             const float *ints = s->ints;

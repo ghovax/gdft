@@ -338,9 +338,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
                 return snprintf(err, cap, "Cartesian d functions with f functions are not available: add 5D"), -1;
         nelec += in->z[a] - in->ncore[a];
     }
-    for (int a = 0; in->freq && a < in->natm; a++)
-        if (in->ncore[a])
-            return snprintf(err, cap, "Analytic frequencies are not available with effective core potentials."), -1;
+
     in->nfrozen = 0;
     for (int a = 0; in->exc && !in->full && a < in->natm; a++) {
         /* a potential has already taken part of the core, or more */
@@ -366,7 +364,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .scf_err = in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
-        .root = in->work == GJF_FORCE || in->work == GJF_OPT ? in->root : 0, .root_tda = in->exc == 2,
+        .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm,
         .eps = in->solvent ? in->solvent->eps : 0.0, .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0, .cpcm = in->cpcm,
     };

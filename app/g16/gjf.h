@@ -40,6 +40,7 @@ typedef struct {
     int nfrozen; /* core orbitals left out of the excited states, set by the job setup */
     int nosymm;
     int freq;           /* harmonic analysis, after the optimization when the work is one */
+    int raman;          /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */
     const gjf_solvent *solvent; /* SCRF; null in the gas phase */
     int cpcm;                   /* conductor-like response */

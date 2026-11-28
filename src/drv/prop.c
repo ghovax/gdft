@@ -114,7 +114,7 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
     int status = ovlp && kin && nuc && occ_kin ? 0 : -1;
     if (!status) {
         p->ke = trace_of(w->D_f, kin, nn), p->en = trace_of(w->D_f, nuc, nn);
-        condense(m, w->D_f, ovlp, p->cond);
+        if (p->cond) condense(m, w->D_f, ovlp, p->cond);
         status = moms(w, job, m, p);
     }
     if (!status && !job->nosymm) status = gdft_sym_orbs(m, job->bl, w->C_f, nmo, p->nmo, job->nthreads, p);
