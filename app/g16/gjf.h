@@ -7,6 +7,7 @@ enum { GJF_MAXATM = 512, GJF_TEXT = 1024 };
 typedef enum {
     GJF_HF = 0, GJF_SVWN5, GJF_PBE, GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91,
     GJF_B3LYP, GJF_PBE0, GJF_B3PW91, GJF_B3P86, GJF_O3LYP, GJF_BHANDHLYP, GJF_CAM_B3LYP, GJF_WB97XD,
+    GJF_B2PLYP, GJF_B2PLYPD3, GJF_MP2, GJF_CCSD, GJF_CCSDT, GJF_CASSCF, GJF_MRCI,
     GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X, GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO, GJF_FUNC_COUNT
 } gjf_func;
 typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC } gjf_work;
@@ -47,7 +48,7 @@ typedef struct {
     int root; /* excited state of interest, from 1 */
     int full; /* excited states correlate every electron: the Full option */
     int nfrozen; /* core orbitals left out of the excited states, set by the job setup */
-    int nosymm, rel, disp;
+    int nosymm, rel, disp, cas_elec, cas_orb;
     int freq;           /* harmonic analysis, after the optimization when the work is one */
     int raman;          /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */

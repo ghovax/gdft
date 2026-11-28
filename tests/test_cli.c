@@ -316,6 +316,48 @@ static void test_rsh_oracle(void) {
     remove("cam.gjf"), remove("cam.log"), remove("wb.gjf"), remove("wb.log");
 }
 
+
+/* Verify MP2, CCSD, CCSD(T), CASSCF, MRCI, and B2PLYP against PySCF reference values. */
+static void test_posthf_oracle(void) {
+    char s[65536];
+    double e = 0.0;
+    write_text("a.gjf", "#P MP2/STO-3G\n\nmp2\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RMP2) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RMP2) =") + 9, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-74.99852758)) < 1e-4);
+
+    write_text("a.gjf", "#P CCSD/6-31G\n\nccsd\n\n0 1\nH 0 0 0\nH 0 0 0.74\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RCCSD) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RCCSD) =") + 10, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-1.15163957)) < 1e-4);
+
+    write_text("a.gjf", "#P CCSD(T)/STO-3G\n\nccsdt\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RCCSD(T)) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RCCSD(T)) =") + 13, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-75.012388)) < 2e-4);
+
+    write_text("a.gjf", "#P CASSCF(2,2)/6-31G\n\ncas\n\n0 1\nH 0 0 0\nH 0 0 0.74\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RCASSCF) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RCASSCF) =") + 12, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-1.14623442)) < 3e-4);
+
+    write_text("a.gjf", "#P MRCI/STO-3G\n\nmrci\n\n0 1\nLi 0 0 0\nH 0 0 1.6\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RMRCI) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RMRCI) =") + 10, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-7.88231099)) < 2e-4);
+
+    write_text("a.gjf", "#P B2PLYP/STO-3G\n\nb2\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RB2PLYP) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RB2PLYP) =") + 12, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-75.21078187)) < 5e-4);
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -351,6 +393,7 @@ int main(int argc, char **argv) {
     test_nddo_rel();
     test_disp_run();
     test_rsh_oracle();
+    test_posthf_oracle();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

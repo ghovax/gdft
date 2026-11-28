@@ -270,6 +270,25 @@ static void test_rsh_parse(void) {
     ASSERT_EQ(job.func, GJF_WB97XD);
 }
 
+
+/* Verify Post-HF and double-hybrid route keywords parse correctly. */
+static void test_posthf_parse(void) {
+    ASSERT_EQ(parse_text("# MP2/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_MP2);
+    ASSERT_EQ(parse_text("# CCSD/6-31G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_CCSD);
+    ASSERT_EQ(parse_text("# CCSD(T)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_CCSDT);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/6-31G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_CASSCF);
+    ASSERT_EQ(job.cas_elec, 2);
+    ASSERT_EQ(job.cas_orb, 2);
+    ASSERT_EQ(parse_text("# MRCI/STO-3G\n\nt\n\n0 1\nLi 0 0 0\nH 0 0 1.6\n"), 1);
+    ASSERT_EQ(job.func, GJF_MRCI);
+    ASSERT_EQ(parse_text("# B2PLYP/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_B2PLYP);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -315,6 +334,7 @@ int main(void) {
     test_nddo_rel_parse();
     test_disp_parse();
     test_rsh_parse();
+    test_posthf_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

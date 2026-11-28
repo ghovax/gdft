@@ -116,7 +116,7 @@ typedef struct {
     double hyb_x;
     gdft_xcfun xc;
     gdft_xcfxc fxc; /* the same functional for the response of excited states; needed by is_dft jobs with them */
-    double hyb_lr, omega;
+    double hyb_lr, omega, mp2_wt;
 } gdft_func;
 
 /* molecule tables a caller-supplied backend sees */
@@ -207,6 +207,8 @@ typedef struct {
     int nddo;               /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO */
     int disp;               /* 0: none, 1: GD3, 2: GD3BJ */
     double disp_s6, disp_s8, disp_a1, disp_a2;
+    int post_hf;            /* 0: none, 1: MP2, 2: CCSD, 3: CCSD(T), 4: CASSCF, 5: MRCI */
+    int cas_elec, cas_orb;
     double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm;               /* conductor-like response instead of the integral-equation one */
@@ -311,7 +313,7 @@ typedef struct {
 } gdft_freq;
 
 typedef struct {
-    double energy;
+    double energy, e_corr;
     double s2, s2a; /* <S**2> of an unrestricted determinant, and with the first contaminant annihilated */
     double grad_max;
     double stab_eig;      /* lowest orbital stability Hessian eigenvalue when GDFT_STAB* ran */

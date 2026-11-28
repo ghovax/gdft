@@ -129,6 +129,9 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
 int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int opt, gdft_res *res, double *mark);
 int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
+int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr);
+int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int triples, double *e_corr);
+int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr);
 /* irreps of the first cnt orbitals of c (nao, nmo) into prop */
 int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const float *c, int64_t nmo, int64_t cnt, int nthreads,
                   gdft_prop *prop);
