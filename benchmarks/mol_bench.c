@@ -436,6 +436,23 @@ static const char *work_name(const bench_case_t *c) {
     }
 }
 
+static void fmt_sci_tex(double v, char *buf, size_t n) {
+    if (v == 0.0) {
+        snprintf(buf, n, "$0$");
+        return;
+    }
+    char raw[32];
+    snprintf(raw, sizeof(raw), "%.2e", v);
+    char *ep = strchr(raw, 'e');
+    if (!ep) {
+        snprintf(buf, n, "$%s$", raw);
+        return;
+    }
+    *ep = '\0';
+    const int exp = atoi(ep + 1);
+    snprintf(buf, n, "$%s \\times 10^{%d}$", raw, exp);
+}
+
 typedef struct {
     pid_t pid;
     double t0;
@@ -568,20 +585,20 @@ int main(int argc, char **argv) {
     const char *to_env = getenv("GDFT_G16_TIMEOUT_MS");
     const double cap_ms = to_env ? strtod(to_env, NULL) : 30000.0;
     char opt_hdr[256], stk_hdr[256];
-    snprintf(opt_hdr, sizeof(opt_hdr), "%s (s)", opt_bin);
-    if (has_stk) snprintf(stk_hdr, sizeof(stk_hdr), "%s (s)", stk_bin);
+    snprintf(opt_hdr, sizeof(opt_hdr), "%s (s, (speedup))", opt_bin);
+    if (has_stk) snprintf(stk_hdr, sizeof(stk_hdr), "%s (s, (speedup))", stk_bin);
     int opt_w = (int)strlen(opt_hdr);
-    if (opt_w < 18) opt_w = 18;
+    if (opt_w < 20) opt_w = 20;
     int stk_w = has_stk ? (int)strlen(stk_hdr) : 0;
-    if (has_stk && stk_w < 18) stk_w = 18;
+    if (has_stk && stk_w < 20) stk_w = 20;
 
-    printf("| %-26s | %-22s | %10s | %*s |", "Case", "Workflow", "gdft (s)", opt_w, opt_hdr);
+    printf("| %-28s | %-22s | %10s | %*s |", "Case", "Workflow", "gdft (s)", opt_w, opt_hdr);
     if (has_stk) printf(" %*s |", stk_w, stk_hdr);
-    printf(" %11s | %-s |\n", "\\|dE\\| (Ha)", "Notes");
+    printf(" %22s | %-s |\n", "$|\\Delta E|$ (Ha)", "Notes");
 
-    printf("| %-26s | %-22s | %10s | %*s |", ":---", ":---", "---:", opt_w, "---:");
+    printf("| %-28s | %-22s | %10s | %*s |", ":---", ":---", "---:", opt_w, "---:");
     if (has_stk) printf(" %*s |", stk_w, "---:");
-    printf(" %11s | %-s |\n", "---:", ":---");
+    printf(" %22s | %-s |\n", "---:", ":---");
     fflush(stdout);
 
     /* every subset of the swept features on top of the fixed ones */
@@ -613,7 +630,9 @@ int main(int argc, char **argv) {
                 gdft_trc_free();
             }
             if (rc != 0) {
-                printf("| %-26s | FAILED | | |", c->name);
+                char case_col[64];
+                snprintf(case_col, sizeof(case_col), "`%s`", c->name);
+                printf("| %-28s | FAILED | | |", case_col);
                 if (has_stk) printf(" |");
                 printf(" | |\n");
                 continue;
@@ -666,15 +685,17 @@ int main(int argc, char **argv) {
                     s_ok = (parse_g16_log(sp.logf, &se, NULL) == 0);
                 }
             }
-            char g_col[48] = "—", s_col[48] = "—";
-            if (g_ok) snprintf(g_col, sizeof(g_col), "%.3f (%.2f)", g_ms / 1e3, g_ms / r.elapsed_ms);
-            if (s_ok) snprintf(s_col, sizeof(s_col), "%.3f (%.2f)", s_ms / 1e3, s_ms / r.elapsed_ms);
+            char case_col[64], g_col[64] = "—", s_col[64] = "—", de_col[48];
+            snprintf(case_col, sizeof(case_col), "`%s`", c->name);
+            fmt_sci_tex(fabs(r.energy - ref_e), de_col, sizeof(de_col));
+            if (g_ok) snprintf(g_col, sizeof(g_col), "%.3f (**%.2f**)", g_ms / 1e3, g_ms / r.elapsed_ms);
+            if (s_ok) snprintf(s_col, sizeof(s_col), "%.3f (**%.2f**)", s_ms / 1e3, s_ms / r.elapsed_ms);
             else if (s_running) snprintf(s_col, sizeof(s_col), "running");
             else if (has_stk) snprintf(s_col, sizeof(s_col), "timeout");
-            printf("| %-26s | %-22s | %10.4f | %*s |",
-                   c->name, wf, r.elapsed_ms / 1e3, opt_w, g_col);
+            printf("| %-28s | %-22s | %10.4f | %*s |",
+                   case_col, wf, r.elapsed_ms / 1e3, opt_w, g_col);
             if (has_stk) printf(" %*s |", stk_w, s_col);
-            printf(" %11.2e | it=%d", fabs(r.energy - ref_e), r.iters);
+            printf(" %22s | it=%d", de_col, r.iters);
             if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
             if (c->work == WK_OPT) print_opt(&r, &go);
             if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
