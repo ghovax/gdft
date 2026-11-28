@@ -75,6 +75,18 @@ static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
     [GJF_CCSDT]     = {"CCSD(T)",   0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
     [GJF_CASSCF]    = {"CASSCF",    0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
     [GJF_MRCI]      = {"MRCI",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_MP3]       = {"MP3",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_MP4]       = {"MP4",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_MP4SDQ]    = {"MP4(SDQ)",  0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_CISD]      = {"CISD",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_QCISD]     = {"QCISD",     0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_QCISDT]    = {"QCISD(T)",  0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_EOMCCSD]   = {"EOMCCSD",   0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_SACCI]     = {"SAC-CI",    0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_G3]        = {"G3",        0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_G4]        = {"G4",        0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_CBSQB3]    = {"CBS-QB3",   0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_W1U]       = {"W1U",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
     [GJF_TPSS]      = {"TPSS",      2, 2, 0, {XC_MGGA_X_TPSS, XC_MGGA_C_TPSS}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
     [GJF_SCAN]      = {"SCAN",      2, 2, 0, {XC_MGGA_X_SCAN, XC_MGGA_C_SCAN}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
     [GJF_M06L]      = {"M06L",      2, 2, 0, {XC_MGGA_X_M06_L, XC_MGGA_C_M06_L}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
@@ -85,6 +97,11 @@ static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
     [GJF_PM6]       = {"PM6",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
     [GJF_AM1]       = {"AM1",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
     [GJF_MNDO]      = {"MNDO",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_PM3]       = {"PM3",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_ZINDO]     = {"ZINDO",     0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_INDO]      = {"INDO",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_CNDO]      = {"CNDO",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_DFTB]      = {"DFTB",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
 };
 
 static void *xc_eval_fn(int level) {
@@ -131,7 +148,7 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
 g16_func *g16_func_open(gjf_func id) {
     g16_func *f = calloc(1, sizeof(*f));
     if (!f) return NULL;
-    if (id == GJF_HF || id >= GJF_PM7) return f->func.hyb_x = (id == GJF_HF || id >= GJF_MP2) ? 1.0 : 0.0, f->ufunc = f->func, f;
+    if (id == GJF_HF || (id >= GJF_MP2 && id <= GJF_W1U) || id >= GJF_PM7) return f->func.hyb_x = (id >= GJF_PM7) ? 0.0 : 1.0, f->ufunc = f->func, f;
     const func_spec_t *sp = &FUNC_SPECS[id];
     f->func.is_dft = 1;
     f->func.level = sp->level;
@@ -453,7 +470,12 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .guess_mix = in->guess_mix, .guess_alter = in->n_alter ? &in->alter[0][0] : NULL, .n_alter = in->n_alter,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
-        .nosymm = in->nosymm, .rel = in->rel, .nddo = (in->func >= GJF_PM7 && in->func <= GJF_MNDO) ? (int)(in->func - GJF_PM7 + 1) : 0, .post_hf = in->func >= GJF_MP2 ? (int)(in->func - GJF_MP2 + 1) : 0, .cas_elec = in->cas_elec, .cas_orb = in->cas_orb,
+        .nosymm = in->nosymm, .rel = in->rel,
+        .nddo = (in->func >= GJF_PM7 && in->func <= GJF_DFTB) ? (int)(in->func - GJF_PM7 + 1) : 0,
+        .comp = (in->func >= GJF_G3 && in->func <= GJF_W1U) ? (int)(in->func - GJF_G3 + 1) : 0,
+        .post_hf = (in->func >= GJF_MP2 && in->func <= GJF_MRCI) ? (int)(in->func - GJF_MP2 + 1) :
+                   (in->func >= GJF_MP3 && in->func <= GJF_SACCI) ? (int)(in->func - GJF_MP3 + 6) : 0,
+        .cas_elec = in->cas_elec, .cas_orb = in->cas_orb,
         .disp = in->disp ? in->disp : (in->func == GJF_WB97XD ? 1 : in->func == GJF_B2PLYPD3 ? 2 : 0),
         .disp_s6 = (in->func == GJF_B2PLYP || in->func == GJF_B2PLYPD3) ? 0.64 : 1.0,
         .disp_s8 = in->disp == 2 ? (in->func == GJF_PBE ? 0.7875 : in->func == GJF_PBE0 ? 1.2177 : in->func == GJF_BLYP ? 2.6996 : in->func == GJF_BP86 ? 3.2822 : in->func == GJF_TPSS ? 1.9435 : in->func == GJF_TPSSH ? 2.2382 : 1.9889)

@@ -614,6 +614,20 @@ static void t_p4_grp2(void) {
     ASSERT_TRUE(strstr(s, "BSSE energy") != NULL);
 }
 
+/* Verify MP3, MP4, CISD, QCISD(T), EOMCCSD, G3, CBS-QB3, PM3, and DFTB via CLI. */
+static void t_p4_grp3(void) {
+    char s[65536];
+    static const char *const R[] = {"# MP3/STO-3G", "# MP4/STO-3G", "# CISD/STO-3G", "# QCISD(T)/STO-3G",
+                                    "# EOMCCSD/STO-3G", "# G3", "# CBS-QB3", "# PM3", "# ZINDO", "# DFTB"};
+    char inp[256];
+    for (size_t i = 0; i < sizeof(R) / sizeof(R[0]); i++) {
+        snprintf(inp, sizeof(inp), "%s\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", R[i]);
+        write_text("a.gjf", inp);
+        ASSERT_EQ(run_g16("a.gjf"), 0);
+        ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+    }
+}
+
 int main(int argc, char **argv) {
     char dir[] = "/tmp/gdft_cli_XXXXXX";
     if (argc < 2 || !mkdtemp(dir) || chdir(dir)) return EXIT_FAILURE;
@@ -644,6 +658,7 @@ int main(int argc, char **argv) {
     t_pbc_run();
     t_p4_scf_fld();
     t_p4_grp2();
+    t_p4_grp3();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

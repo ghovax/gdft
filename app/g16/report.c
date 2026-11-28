@@ -160,11 +160,13 @@ static void print_functional(FILE *out, int func) {
         int code;
         const char *dft, *name;
         double hfx, dfx[4];
-    } FUNC[] = {[GJF_HF] = {0, "F", "Ex=HF Corr=None", 1.0, {1.0, 1.0, 1.0, 1.0}},
+    } FUNC[GJF_FUNC_COUNT] = {
+                [GJF_HF] = {0, "F", "Ex=HF Corr=None", 1.0, {1.0, 1.0, 1.0, 1.0}},
                 [GJF_SVWN5] = {201, "T", "Ex=S Corr=VWN5", 0.0, {1.0, 1.0, 1.0, 1.0}},
                 [GJF_PBE] = {1009, "T", "Ex=PBE Corr=PBE", 0.0, {1.0, 1.0, 1.0, 1.0}},
                 [GJF_B3LYP] = {402, "T", "Ex+Corr=B3LYP", 0.2, {0.8, 0.72, 1.0, 0.81}},
                 [GJF_PBE0] = {1009, "T", "Ex+Corr=PBE1PBE", 0.25, {0.75, 0.75, 1.0, 1.0}}};
+    if (func < 0 || func >= GJF_FUNC_COUNT || !FUNC[func].dft) func = GJF_HF;
     fprintf(out, " IExCor=%5d DFT=%s %s ExCW=0 ScaHFX=%10.6f\n", FUNC[func].code, FUNC[func].dft, FUNC[func].name,
             FUNC[func].hfx);
     fprintf(out, " ScaDFX=");

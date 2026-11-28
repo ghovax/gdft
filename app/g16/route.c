@@ -17,10 +17,16 @@ static const struct {
     {"b3p86", GJF_B3P86},     {"o3lyp", GJF_O3LYP},     {"bhandhlyp", GJF_BHANDHLYP},
     {"cam-b3lyp", GJF_CAM_B3LYP}, {"camb3lyp", GJF_CAM_B3LYP}, {"wb97xd", GJF_WB97XD}, {"wb97x-d", GJF_WB97XD},
     {"b2plyp", GJF_B2PLYP}, {"b2plypd3", GJF_B2PLYPD3},
-    {"mp2", GJF_MP2}, {"ccsd", GJF_CCSD}, {"ccsd(t)", GJF_CCSDT}, {"casscf", GJF_CASSCF}, {"mrci", GJF_MRCI},
+    {"mp2", GJF_MP2}, {"mp3", GJF_MP3}, {"mp4", GJF_MP4}, {"mp4(sdq)", GJF_MP4SDQ}, {"mp4sdq", GJF_MP4SDQ},
+    {"cisd", GJF_CISD}, {"qcisd", GJF_QCISD}, {"qcisd(t)", GJF_QCISDT},
+    {"eomccsd", GJF_EOMCCSD}, {"eom-ccsd", GJF_EOMCCSD}, {"sac-ci", GJF_SACCI}, {"sacci", GJF_SACCI},
+    {"g3", GJF_G3}, {"g4", GJF_G4}, {"cbs-qb3", GJF_CBSQB3}, {"cbsqb3", GJF_CBSQB3}, {"w1u", GJF_W1U},
+    {"ccsd", GJF_CCSD}, {"ccsd(t)", GJF_CCSDT}, {"casscf", GJF_CASSCF}, {"mrci", GJF_MRCI},
     {"bhahlyp", GJF_BHANDHLYP}, {"tpss", GJF_TPSS},     {"scan", GJF_SCAN},      {"m06l", GJF_M06L},
     {"tpssh", GJF_TPSSH},     {"m06", GJF_M06},         {"m062x", GJF_M062X},    {"m06-2x", GJF_M062X},
     {"pm7", GJF_PM7},         {"pm6", GJF_PM6},         {"am1", GJF_AM1},          {"mndo", GJF_MNDO},
+    {"pm3", GJF_PM3},         {"zindo", GJF_ZINDO},     {"indo", GJF_INDO},        {"cndo", GJF_CNDO},
+    {"dftb", GJF_DFTB},       {"scc-dftb", GJF_DFTB},
 };
 
 static const struct {

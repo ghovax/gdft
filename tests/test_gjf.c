@@ -411,6 +411,18 @@ static void t_gjf_p4b(void) {
     ASSERT_EQ(strcmp(job.external_cmd, "myext.sh"), 0);
 }
 
+/* Verify MP3, MP4, CISD, QCISD(T), EOMCCSD, SAC-CI, G3, G4, CBS-QB3, W1U, PM3, ZINDO, DFTB parsing. */
+static void t_gjf_p4c(void) {
+    static const char *const M[] = {"MP3/STO-3G", "MP4/STO-3G", "MP4(SDQ)/STO-3G", "CISD/STO-3G", "QCISD/STO-3G",
+                                    "QCISD(T)/STO-3G", "EOMCCSD/STO-3G", "SAC-CI/STO-3G", "G3", "G4", "CBS-QB3", "W1U",
+                                    "PM3", "ZINDO", "INDO", "CNDO", "DFTB"};
+    char buf[128];
+    for (size_t i = 0; i < sizeof(M) / sizeof(M[0]); i++) {
+        snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", M[i]);
+        ASSERT_EQ(parse_text(buf), 1);
+    }
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -465,6 +477,7 @@ int main(void) {
     t_gjf_pbc();
     t_gjf_p4a();
     t_gjf_p4b();
+    t_gjf_p4c();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

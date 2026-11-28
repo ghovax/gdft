@@ -150,6 +150,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     memset(res, 0, sizeof(*res));
     res->grad = grad, res->prop = prop, res->freq = freq, res->spec = spec, res->chg_grad = chg_grad;
     res->states = states, res->state_cap = state_cap;
+    if (job->comp > 0) return gdft_comp_run(job, job->comp, res);
     if (job->nddo > 0) return gdft_nddo_run(job, work, res);
     /* excited states and the replacing backends are restricted */
     if (job->unres && (work == GDFT_TDA || work == GDFT_RPA || job->root > 0 || job->ref || job->chk)) return -1;
@@ -218,6 +219,14 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         } else if (job->post_hf == 4 || job->post_hf == 5) {
             status = gdft_cas_run(&w, job, &m, job->post_hf == 5, &e_post, &e_corr);
             res->e_corr = e_post - e_hf;
+        } else if (job->post_hf >= 6 && job->post_hf <= 11) {
+            static const int MAP[6] = {5, 7, 6, 4, 2, 3}; /* MP3, MP4, MP4SDQ, CISD, QCISD, QCISD(T) */
+            status = gdft_posthf_cc(&w, job, &m, MAP[job->post_hf - 6], &e_corr);
+            e_post = e_hf + e_corr;
+            res->e_corr = e_corr;
+        } else if (job->post_hf == 12 || job->post_hf == 13) {
+            status = gdft_eomcc_run(&w, job, &m, job->post_hf == 13, res);
+            e_post = res->energy;
         }
         if (!status) res->energy = e_post;
     }
