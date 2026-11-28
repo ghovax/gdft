@@ -171,6 +171,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 
     gdft_wfn w;
     int status = gdft_scf_run(&w, job, &m, fs->is_dft ? &grid : NULL, warm, res, &mark);
+    if (!status && job->smd) {
+        double e_cds = 0.0;
+        status = gdft_smd_cds(job, &m, &e_cds, NULL);
+        if (!status) res->smd_cds = e_cds, res->energy += e_cds;
+    }
     if (!status && job->ck) {
         if (gdft_ck_fill(job->ck, job, &m, &w, res->energy)) res->ck_fail++;
         gdft_ck_write(job, res);
@@ -184,6 +189,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         double *own = res->grad ? NULL : malloc((size_t)(3 * m.natm) * sizeof(double));
         if (own) res->grad = own;
         status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+        if (!status && job->smd && res->grad) {
+            status = gdft_smd_cds(job, &m, NULL, res->grad);
+            res->grad_max = 0.0;
+            for (int i = 0; i < 3 * m.natm; i++) res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
+        }
         if (!status && job->root > 0) {
             status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, !job->root_tda, res);
             res->grad_max = 0.0;

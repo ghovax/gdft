@@ -115,6 +115,8 @@ static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->cpcm = 0;
         } else if (!strcasecmp(opt[i], "cpcm")) {
             job->cpcm = 1;
+        } else if (!strcasecmp(opt[i], "smd")) {
+            job->smd = 1, job->cpcm = 0;
         } else if (!strncasecmp(opt[i], "solvent=", 8)) {
             snprintf(name, sizeof(name), "%s", opt[i] + 8);
             /* a name such as 1,2-DiChloroEthane was split at its comma */
