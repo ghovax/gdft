@@ -166,9 +166,10 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_job *job, const gdft
     f->coul = malloc((size_t)naux * sizeof(float));
     f->metric = malloc((size_t)(3 * naux * naux) * sizeof(float));
     f->aux_atm = malloc((size_t)naux * sizeof(int64_t));
-    float *proj = malloc((size_t)nfit * sizeof(float)), *unit = calloc((size_t)(naux * naux), sizeof(float));
+    float *unit = calloc((size_t)(naux * naux), sizeof(float));
+    double *fitc = malloc((size_t)naux * sizeof(double));
     double *wide = calloc((size_t)(3 * naux * naux), sizeof(double));
-    int status = !f->facs || !f->root || !f->coul || !f->metric || !f->aux_atm || !proj || !unit || !wide;
+    int status = !f->facs || !f->root || !f->coul || !f->metric || !f->aux_atm || !unit || !fitc || !wide;
     if (!status && d->pack) {
         const int64_t len = naux * (n * (n + 1) / 2);
         float *raw = malloc((size_t)len * sizeof(float));
@@ -188,8 +189,11 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_job *job, const gdft
         } else {
             memcpy(f->root, d->mf.rm12, (size_t)(naux * nfit) * sizeof(float));
         }
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, nn, 1.0f, f->facs, nn, w->D_f, 1, 0.0f, proj, 1);
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, 1, nfit, 1.0f, f->root, nfit, proj, 1, 0.0f, f->coul, 1);
+        /* The Coulomb coefficients come from the metric solve of the SCF, in double by that exception to the float32
+         * rule: a float32 product left errors along the near-null directions of the metric, which the derivative
+         * response amplified to 25 cm-1 in benzene. */
+        gdft_df_coul(bl, w->dfb, &d->mf, n, d->pack, w->D, 1, fitc, NULL, job->nthreads);
+        for (int64_t p = 0; p < naux; p++) f->coul[p] = (float)fitc[p];
         for (int64_t sh = m->nbas; sh < d->nsh; sh++)
             for (int64_t p = d->offs[sh]; p < d->offs[sh + 1]; p++) f->aux_atm[p - n] = d->bas[sh * BAS_SLOTS + ATOM_OF];
         const int64_t shs[2] = {m->nbas, d->nsh};
@@ -198,7 +202,7 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_job *job, const gdft
                      d->nsh, d->env, job->nthreads);
         for (int64_t e = 0; e < 3 * naux * naux; e++) f->metric[e] = (float)wide[e];
     }
-    free(proj), free(unit), free(wide);
+    free(fitc), free(unit), free(wide);
     return status ? -1 : 0;
 }
 
