@@ -96,6 +96,7 @@ typedef struct {
     /* second derivatives of GDFT_FREQ: int1e_ipkinip, _ipnucip, _ipovlpip, _ipiprinv, _iprinvip, int3c2e_ipip1,
      * _ipvip1, int2c2e_ipip1, _ip1ip2; zero without frequencies */
     int64_t ipkinip, ipnucip, ipovlpip, ipiprinv, iprinvip, eri3c_ipip, eri3c_ipvip, eri2c_ipip, eri2c_ipvip;
+    int64_t giao_irjxp, giao_a11, prinvxp, igovlp, igkin, ignuc;
     gdft_optfn opt_eri, opt_iperi, opt_eri3c, opt_iperi3c;
     void (*opt_del)(void **opt);
 } gdft_cint;
@@ -200,6 +201,7 @@ typedef struct {
     const double *qst_xyz2, *qst_xyz3; /* optional reactant/product/TS guess geometries for QST2/QST3 */
     const gdft_mod *mods;
     int nmods, scan_mode; /* 0: none, 1: rigid scan, 2: relaxed Opt=ModRedundant scan */
+    int prop_flags;       /* bitmask of GDFT_PROP_NMR/EPR/VCD/ROA/NBO */
     int opt_calcfc;         /* 1: analytic Hessian at step 1, 2: at every optimization step */
     int guess_mix;          /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
     const int *guess_alter; /* (n_alter, 3) triples (spin, a, b) of 0-based MO indices to swap */
@@ -315,6 +317,22 @@ typedef struct {
     float mom[GDFT_NMOM]; /* nuclear minus electronic moments about the coordinate origin, atomic units */
 } gdft_prop;
 
+/* magnetic, chiroptical, and NBO property bitmask and output buffers */
+enum { GDFT_PROP_NMR = 1, GDFT_PROP_EPR = 2, GDFT_PROP_VCD = 4, GDFT_PROP_ROA = 8, GDFT_PROP_NBO = 16 };
+typedef struct {
+    double nmr_iso[512];   /* GIAO isotropic shielding (ppm) per atom */
+    double nmr_aniso[512]; /* shielding anisotropy (ppm) per atom */
+    double epr_aiso[512];  /* Fermi contact A_iso (MHz) per atom */
+    double epr_dg[3];      /* principal g-tensor shifts (ppm) */
+    double vcd_r[1536];    /* VCD rotational strengths (1e-44 esu^2 cm^2) per mode */
+    double roa_cid[1536];  /* ROA Delta_z intensity per mode */
+    double nbo_chg[512];   /* NAO/NBO atomic charges */
+    int nbo_nbond;         /* number of 2-center Lewis bonds found */
+    int nbo_b_atm[1024];   /* (nbo_nbond, 2) bonded atom pairs */
+    double nbo_b_occ[512]; /* bond occupancies */
+    double nbo_e2_max;     /* largest E(2) donor-acceptor interaction (kcal/mol) */
+} gdft_spec;
+
 /* analytic second derivatives of GDFT_FREQ in atomic units, in caller buffers */
 typedef struct {
     double *hess;   /* (3 natm, 3 natm) */
@@ -332,7 +350,8 @@ typedef struct {
     double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
     gdft_prop *prop;    /* optional ground-state properties */
-    gdft_freq *freq;    /* required by GDFT_FREQ, which also fills grad */
+    gdft_freq *freq;
+    gdft_spec *spec;    /* required by GDFT_FREQ, which also fills grad */
     gdft_state *states; /* optional caller buffer of state_cap excited states, ordered by energy */
     int state_cap;
     int n_ex;           /* states written */

@@ -309,6 +309,21 @@ static void test_qst_scan_parse(void) {
     ASSERT_EQ(job.nmods, 1);
 }
 
+
+/* Verify NMR, EPR, Freq=VCD, Freq=ROA, and Pop=NBO route parsing. */
+static void test_props_parse(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR=GIAO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.prop_flags, 1);
+    ASSERT_EQ(parse_text("# UHF/STO-3G EPR\n\nt\n\n0 2\nH 0 0 0\n"), 1);
+    ASSERT_EQ(job.prop_flags, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=VCD\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.prop_flags, 4);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=ROA\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.prop_flags, 8);
+    ASSERT_EQ(parse_text("# HF/STO-3G Pop=NBO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.prop_flags, 16);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -356,6 +371,7 @@ int main(void) {
     test_rsh_parse();
     test_posthf_parse();
     test_qst_scan_parse();
+    test_props_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

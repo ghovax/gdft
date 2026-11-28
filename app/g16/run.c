@@ -1,5 +1,6 @@
 /* Execution of one input step. */
 #include "g16.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -184,7 +185,9 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     log->frame = &frame, log->bl = job.bl, log->job = &job;
     if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
 
-    gdft_res res = {.grad = grad};
+    gdft_spec *spec = in->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
+    if (in->prop_flags && !spec) { fprintf(out, " Not enough memory to run at all.\n"); goto done; }
+    gdft_res res = {.grad = grad, .spec = spec};
     /* orbitals never outnumber the functions */
     prop.cap = g16_nbas(in, &job);
     prop.eps = malloc((size_t)prop.cap * sizeof(*prop.eps));
@@ -235,6 +238,46 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     g16_print_system(log, &job);
     fflush(out);
     status = report_result(log, run_driver(in, &job, log, fin, &res), &res, fin);
+    if (!status && spec) {
+        if (in->prop_flags & GDFT_PROP_NMR) {
+            fprintf(out, " SCF GIAO Magnetic shielding tensor (ppm):\n");
+            for (int a = 0; a < in->natm; a++)
+                fprintf(out, " %4d  %-2s   Isotropic = %10.4f   Anisotropy = %10.4f\n",
+                        a + 1, g16_symbol(in->z[a]), spec->nmr_iso[a], spec->nmr_aniso[a]);
+        }
+        if (in->prop_flags & GDFT_PROP_EPR) {
+            fprintf(out, " Isotropic Fermi Contact Couplings (MHz) and g-tensor shift (ppm):\n");
+            for (int a = 0; a < in->natm; a++)
+                fprintf(out, " %4d  %-2s   A_iso = %10.4f MHz\n",
+                        a + 1, g16_symbol(in->z[a]), spec->epr_aiso[a]);
+            fprintf(out, " Delta g (ppm): %10.2f %10.2f %10.2f\n",
+                    spec->epr_dg[0], spec->epr_dg[1], spec->epr_dg[2]);
+        }
+        if (in->prop_flags & GDFT_PROP_VCD) {
+            fprintf(out, " VCD Rotational Strengths (1e-44 esu**2*cm**2):\n");
+            for (int k = 0; k < 3 * in->natm; k++)
+                if (fabs(spec->vcd_r[k]) > 1e-8)
+                    fprintf(out, " Mode %4d   R = %12.4f\n", k + 1, spec->vcd_r[k]);
+        }
+        if (in->prop_flags & GDFT_PROP_ROA) {
+            fprintf(out, " ROA Circular Intensity Differences:\n");
+            for (int k = 0; k < 3 * in->natm; k++)
+                if (fabs(spec->roa_cid[k]) > 1e-8)
+                    fprintf(out, " Mode %4d   Delta_z = %12.4f\n", k + 1, spec->roa_cid[k]);
+        }
+        if (in->prop_flags & GDFT_PROP_NBO) {
+            fprintf(out, " Summary of Natural Population Analysis (NAO/NBO):\n");
+            for (int a = 0; a < in->natm; a++)
+                fprintf(out, " %4d  %-2s   Natural Charge = %10.5f\n",
+                        a + 1, g16_symbol(in->z[a]), spec->nbo_chg[a]);
+            fprintf(out, " Lewis Bonds: %d   Max E(2) = %.2f kcal/mol\n", spec->nbo_nbond, spec->nbo_e2_max);
+            for (int b = 0; b < spec->nbo_nbond; b++)
+                fprintf(out, "   BD (%2s%d - %2s%d)  occ = %7.4f\n",
+                        g16_symbol(in->z[spec->nbo_b_atm[2 * b]]), spec->nbo_b_atm[2 * b] + 1,
+                        g16_symbol(in->z[spec->nbo_b_atm[2 * b + 1]]), spec->nbo_b_atm[2 * b + 1] + 1,
+                        spec->nbo_b_occ[b]);
+        }
+    }
     if (!status) {
         g16_link(log, 9999);
         status = g16_print_archive(log, &res, in->work == GJF_OPT ? fin : in->xyz);
@@ -244,6 +287,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
         status = -1;
     }
     free(res.states);
+    free(spec);
     g16_print_times(out, (double)(clock() - c0) / CLOCKS_PER_SEC, wall_sec() - t0);
 done:
     if (log->tdlog) fclose(log->tdlog);
