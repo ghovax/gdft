@@ -53,11 +53,12 @@ static int rad_count(const qgrid_t *q, int z) {
     return q->rad_x + (z > 18 ? q->rad_x * 4 / 5 : z > 10 ? q->rad_x / 2 : 0);
 }
 
-/* Shells near the nucleus and far out carry little angular structure and take the 6 or 26 point rules. From
+/* Shells near the nucleus and far out carry little angular structure and take the 6 or 26 point rules; pruning the
+ * tail closer than 8 radii moved excitation energies by up to 8 meV. From
  * potassium on, d shells reach into both regions, so every shell takes the full rule. */
 static void prune(int z, double r, double ra, int *tiny, int *small) {
-    *tiny = z <= 18 && (r < 0.12 * ra || r > 8.0 * ra);
-    *small = z <= 18 && !*tiny && (r < 0.30 * ra || r > 5.0 * ra);
+    *tiny = z <= 18 && (r < 0.12 * ra || r > 12.0 * ra);
+    *small = z <= 18 && !*tiny && (r < 0.30 * ra || r > 8.0 * ra);
 }
 
 static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
