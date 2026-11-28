@@ -375,6 +375,15 @@ static void t_gjf_md(void) {
     ASSERT_EQ(job.md_nvt, 1);
 }
 
+
+/* Verify PBC route option and Tv lattice translation vector parsing. */
+static void t_gjf_pbc(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NKPoint=4)\n\npbc\n\n0 1\nH 0 0 0\nH 0 0 0.74\nTv 0 0 2.0\n"), 1);
+    ASSERT_EQ(job.n_tv, 1);
+    ASSERT_EQ(job.pbc_nk, 4);
+    ASSERT_EQ(job.natm, 2);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -426,6 +435,7 @@ int main(void) {
     t_gjf_chg();
     t_gjf_oniom();
     t_gjf_md();
+    t_gjf_pbc();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

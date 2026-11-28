@@ -65,6 +65,17 @@ int gjf_cart(gjf_rd *rd, gjf_job *job, char *line) {
     do {
         const int ntok = gjf_split(line, " \t,", tok);
         if (ntok < 4) return gjf_fail(rd, "expected an element and three coordinates: %s", gjf_trim(line));
+        if (!strcasecmp(tok[0], "tv")) {
+            if (ntok != 4) return gjf_fail(rd, "Tv requires x y z translation vector");
+            if (job->n_tv >= 3) return gjf_fail(rd, "at most 3 Tv lattice vectors are supported");
+            for (int k = 0; k < 3; k++) {
+                double v = 0.0;
+                if (!gjf_num(tok[1 + k], &v)) return gjf_fail(rd, "bad Tv coordinate: %s", tok[1 + k]);
+                job->tv[3 * job->n_tv + k] = v * BOHR_ANG;
+            }
+            job->n_tv++;
+            continue;
+        }
         const int z = gjf_elem(rd, job, tok[0]);
         if (z < 0) return -1;
         int coord_start = 1, layer = 0, link_host = -1, link_z = 1;

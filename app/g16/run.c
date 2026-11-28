@@ -43,6 +43,12 @@ static void on_md(void *ctx, const gdft_md_pt *pt) {
 }
 
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
+    if (in->n_tv > 0) {
+        const gdft_work w = in->work == GJF_FORCE ? GDFT_FORCE : GDFT_SP;
+        const int st = gdft_pbc_run(job, w, res);
+        if (st == 0) fprintf(log->out, " PBC: unit-cell energy = %16.10f  (nk=%d)\n", res->energy, job->pbc_nk);
+        return st;
+    }
     if (in->work == GJF_BOMD || in->work == GJF_ADMP) {
         fprintf(log->out, " Summary of %s trajectory:\n", in->work == GJF_ADMP ? "ADMP" : "BOMD");
         return gdft_md_run(job, in->work == GJF_ADMP, in->md_nvt, in->md_maxpt, in->md_step, in->md_temp,

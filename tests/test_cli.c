@@ -556,6 +556,21 @@ static void t_md_run(void) {
                 strstr(s, "TRJ-Step    5") != NULL && strstr(s, "Normal termination") != NULL);
 }
 
+
+/* Verify Gamma-point and k-point PBC SCF runs on a 1D H2 chain. */
+static void t_pbc_run(void) {
+    char s[65536];
+    write_text("a.gjf", "#P HF/STO-3G PBC(NKPoint=1)\n\npbc_g\n\n0 1\nH 0 0 0\nH 0 0 0.74\nTv 0 0 2.0\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "PBC: unit-cell energy") != NULL &&
+                strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G PBC(NKPoint=4) Force\n\npbc_k4\n\n0 1\nH 0 0 0\nH 0 0 0.74\nTv 0 0 2.0\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "(nk=4)") != NULL &&
+                strstr(s, "Normal termination") != NULL);
+}
+
 static void t_cli_opt(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -598,6 +613,7 @@ int main(int argc, char **argv) {
     t_chg_ref();
     t_oniom_ref();
     t_md_run();
+    t_pbc_run();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
