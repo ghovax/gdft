@@ -190,6 +190,8 @@ static int apply(cphf_t *c, int64_t cnt, const float *x, float *out) {
 static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *res) {
     const gdft_blas *bl = c->job->bl;
     const int64_t dim = c->dim;
+    /* without virtual orbitals nothing rotates */
+    if (!dim) return 0;
     int64_t cap = (int64_t)(KRYLOV_BYTES / (8.0 * (double)(dim + 1)));
     if (cap < 2 * cnt) cap = 2 * cnt;
     if (cap > cnt * CPHF_MAXIT) cap = cnt * CPHF_MAXIT;
@@ -283,7 +285,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
 static void to_mo(const cphf_t *c, int s, int64_t cnt, const float *mats, const float *right, int64_t cols, float *out) {
     const gdft_blas *bl = c->job->bl;
     const int64_t n = c->n, o = c->no[s];
-    for (int64_t k = 0; k < cnt && o; k++) {
+    for (int64_t k = 0; k < cnt && o && cols; k++) {
         bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0f, c->occ[s], o, mats + k * n * n, n, 0.0f, c->tmp, n);
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, cols, n, 1.0f, c->tmp, n, right, cols, 0.0f, out + k * o * cols,
                   cols);
