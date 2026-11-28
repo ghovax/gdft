@@ -217,7 +217,7 @@ void blk_dens(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *ph
     memset(v->rho, 0, sizeof(float) * (size_t)np);
     memset(v->tau, 0, sizeof(float) * (size_t)np);
     for (int a = 0; a < 3; a++) memset(v->grad[a], 0, sizeof(float) * (size_t)np);
-    if (occ && no > 0 && (level == GGA ? 4 : 1) * no < na) {
+    if (occ && no > 0 && (level == GGA ? 8 : 2) * no < na) {
         const float *cmat = na == n ? occ : s->csub;
         if (na != n) occ_rows(e->fns, na, no, occ, s->csub);
         for (int c = 0; c < ncomp; c++)
