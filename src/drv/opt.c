@@ -616,7 +616,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 else if (ratio > 0.5f && ratio < 1.5f && clamped)
                     trust = 1.3f * trust < TRUST_MAX ? 1.3f * trust : TRUST_MAX;
             }
-        } else if (nstep > 1 && pred < -1e-5f) {
+        } else if (nstep > 1 && pred < (job->nddo ? -5e-4f : -1e-5f)) {
             const float ratio = (float)(value - e_last) / pred;
             if (ratio < 0.25f)
                 trust = 0.5f * trust > TRUST_MIN ? 0.5f * trust : TRUST_MIN;

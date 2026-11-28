@@ -21,7 +21,10 @@ int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, cons
             ovlp[e] = (float)wide[e];
             core[e] = (float)(wide[3 * nn + e] + wide[6 * nn + e]);
         }
-        for (int64_t mu = 0; mu < n; mu++) atom[mu] = m->sh_atm[m->ao_sh[mu]];
+        const int64_t *restrict ao_sh = m->ao_sh, *restrict sh_atm = m->sh_atm;
+        int64_t *restrict at = atom;
+#pragma omp simd
+        for (int64_t mu = 0; mu < n; mu++) at[mu] = sh_atm[ao_sh[mu]];
         status = gdft_exg_1e(n, m->natm, nthreads, core, ovlp, dens, wdens, atom, part);
         for (int e = 0; e < 3 * m->natm; e++) grad[e] += part[e];
         gdft_nuc_grad(ci->iprinv, 0, gdft_query_work(ci->iprinv, 2, m->atm, m->natm, m->bas, m->nbas, m->env), part,
@@ -167,6 +170,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     if (w->solv && !status) status = gdft_solv_grad(w->solv, &m, D_f, grad);
     lap_stage(res->stage_ms, GDFT_ST_GRADXC, mark);
     double gmax = 0.0;
+#pragma omp simd reduction(max : gmax)
     for (int i = 0; i < 3 * m.natm; i++) {
         double ag = fabs(grad[i]);
         if (ag > gmax) gmax = ag;

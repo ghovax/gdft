@@ -59,7 +59,6 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (failed) continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
-            /* one product over the contiguous block packs c once; then reorder (p, mu, i) to (mu, p, i) */
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1.0f, facs + start * n * n, n, c, o, 0.0f, flat, o);
             const int64_t nbo = nb * o;
             for (int64_t p = 0; p < nb; p++) {
@@ -72,7 +71,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                     for (int64_t i = 0; i < o; i++) dst[i] = src[i];
                 }
             }
-            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nbo, 1.0f, half, nbo, half, nbo, 0.0f, part, n);
+            blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nbo, 1.0f, half, nbo, 0.0f, part, n);
             for (int64_t i = 0; i < n; i++) {
                 double *restrict mi = mine + i * n;
                 const float *restrict pi = part + i * n;

@@ -478,7 +478,10 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
     float *core = calloc((size_t)(nx * nn), sizeof(float));
     int status = !s->hess || !s->fock || !s->ovlp || !s->fn_atm || !core;
     if (!status) {
-        for (int64_t mu = 0; mu < n; mu++) s->fn_atm[mu] = m->sh_atm[m->ao_sh[mu]];
+        const int64_t *restrict ao_sh = m->ao_sh, *restrict sh_atm = m->sh_atm;
+        int64_t *restrict fn_atm = s->fn_atm;
+#pragma omp simd
+        for (int64_t mu = 0; mu < n; mu++) fn_atm[mu] = sh_atm[ao_sh[mu]];
         nuc_repulsion(m, s->hess);
         status = one_elec(s, w, job, m, core);
     }

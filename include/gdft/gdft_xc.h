@@ -251,6 +251,7 @@ int gdft_xc_integrate(const void * basis, const void * grid, const void * blas, 
  * @return 0 on success, or non-zero if a worker failed.
  */
 int gdft_xc_resp(const void * basis, const void * grid, const void * blas, int gga, int64_t nchan, const float *const * occ, const int64_t * no, int64_t count, const float *const * left, const float * kernel, int nthreads, int64_t batch, float *const * out);
+int gdft_xc_resp_ao(const void * basis, const void * grid, const void * blas, int gga, int64_t count, const double * sym, const float * kernel, int nthreads, int64_t batch, double * out);
 /**
  * @brief Add the spin-resolved first and second derivatives of one built-in functional.
  *

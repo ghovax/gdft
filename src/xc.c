@@ -1973,6 +1973,157 @@ int gdft_xc_resp(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_bl
     return job.pass.failed;
 }
 
+/* AO-basis closed-shell linear response for symmetric transition densities sym (count, n, n). */
+typedef struct {
+    const float *sym, *kernel;
+    int64_t cnt, bat;
+} resp_ao_t;
+
+typedef struct {
+    pass_t pass;
+    resp_ao_t r;
+} resp_ao_job_t;
+
+static void resp_ao_wrk(void *ctx, int thr) {
+    resp_ao_job_t *job = ctx;
+    const gdft_xcbas *b = job->pass.basis;
+    const gdft_xcgrid *grid = job->pass.grid;
+    const gdft_blas *blas = job->pass.blas;
+    const int gga = job->pass.level;
+    const resp_ao_t *r = &job->r;
+    const int64_t count = r->cnt, batch = r->bat, n = b->nao, nn = n * n, nc = gga ? 4 : 1;
+    const int64_t stride = gdft_rows(n);
+    float *mine = (float *)job->pass.parts + (size_t)thr * job->pass.stride;
+    memset(mine, 0, (size_t)job->pass.stride * sizeof(float));
+    eval_t e;
+    const int64_t max_sub = b->nao;
+    const int64_t alen = batch * max_sub * CHUNK;
+    const int64_t work = batch * stride * stride + 2 * alen + 2 * nc * batch * CHUNK + CHUNK;
+    float *base = fscr(0, work);
+    if (!eval_scr(&e, b, gga) || !base) {
+        job->pass.failed = 1;
+        return;
+    }
+    float *psub = base;
+    float *a = psub + batch * stride * stride;
+    float *z = a + alen;
+    float *drho = z + alen;
+    float *vpot = drho + nc * batch * CHUNK;
+    float *w = vpot + nc * batch * CHUNK;
+    const int64_t npt = grid->blks[grid->nblk];
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
+        int64_t na, np;
+        const float *phi = blk_bas(b, grid, &e, blk, gga, &na, &np);
+        if (!phi) continue;
+        const int64_t h0 = grid->blks[blk];
+        for (int64_t p = 0; p < np; p++) w[p] = grid->wts[h0 + p];
+        for (int64_t t0 = 0; t0 < count; t0 += batch) {
+            const int64_t span = count - t0 < batch ? count - t0 : batch;
+            const int64_t mrows = span * na;
+            for (int64_t t = 0; t < span; t++) {
+                const float *st = r->sym + (t0 + t) * nn;
+                float *dt = psub + t * na * na;
+                for (int64_t i = 0; i < na; i++)
+                    gather_cols(e.fns, na, st + e.fns[i] * n, dt + i * na);
+            }
+            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mrows, np, na, 1.0f, psub, na, phi, np, 0.0f, a, np);
+            for (int64_t t = 0; t < span; t++) {
+                float *restrict d0 = drho + t * nc * CHUNK;
+                memset(d0, 0, (size_t)(nc * CHUNK) * sizeof(float));
+                const float *at = a + t * na * np;
+                for (int64_t mu = 0; mu < na; mu++) {
+                    const float *restrict am = at + mu * np;
+                    const float *restrict pm = phi + mu * np;
+                    SIMD for (int64_t p = 0; p < np; p++) d0[p] += am[p] * pm[p];
+                }
+                if (gga) {
+                    for (int64_t k = 1; k < 4; k++) {
+                        float *restrict dk = d0 + k * CHUNK;
+                        const float *phik = phi + k * na * np;
+                        for (int64_t mu = 0; mu < na; mu++) {
+                            const float *restrict am = at + mu * np;
+                            const float *restrict pk = phik + mu * np;
+                            SIMD for (int64_t p = 0; p < np; p++) dk[p] += 2.0f * am[p] * pk[p];
+                        }
+                    }
+                }
+            }
+            for (int64_t t = 0; t < span; t++) {
+                const float *in[MAP_DIM];
+                float *out[MAP_DIM];
+                for (int64_t u = 0; u < nc; u++) {
+                    const int64_t at = t * nc * CHUNK + u * CHUNK;
+                    in[u] = drho + at, out[u] = vpot + at;
+                }
+                gdft_xc_map(nc, np, r->kernel + h0, npt, in, out);
+                for (int64_t u = 0; u < nc; u++) {
+                    float *restrict y = out[u];
+                    const float half = u == 0 ? 0.5f : 1.0f;
+                    SIMD for (int64_t p = 0; p < np; p++) y[p] *= half * w[p];
+                }
+            }
+            for (int64_t t = 0; t < span; t++) {
+                const float *restrict v0 = vpot + t * nc * CHUNK;
+                float *zt = z + t * na * np;
+                for (int64_t mu = 0; mu < na; mu++) {
+                    float *restrict zm = zt + mu * np;
+                    const float *restrict pm = phi + mu * np;
+                    SIMD for (int64_t p = 0; p < np; p++) zm[p] = v0[p] * pm[p];
+                }
+                if (gga) {
+                    for (int64_t k = 1; k < 4; k++) {
+                        const float *restrict vk = v0 + k * CHUNK;
+                        const float *phik = phi + k * na * np;
+                        for (int64_t mu = 0; mu < na; mu++) {
+                            float *restrict zm = zt + mu * np;
+                            const float *restrict pk = phik + mu * np;
+                            SIMD for (int64_t p = 0; p < np; p++) zm[p] += vk[p] * pk[p];
+                        }
+                    }
+                }
+            }
+            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np, 1.0f, z, np, phi, np, 0.0f, psub, na);
+            for (int64_t t = 0; t < span; t++)
+                scatter_square(e.fns, na, n, psub + t * na * na, mine + (t0 + t) * nn);
+        }
+    }
+}
+
+int gdft_xc_resp_ao(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int gga,
+                    int64_t count, const double *sym, const float *kernel, int nthreads, int64_t batch, double *out) {
+    GDFT_SPAN_FN("xc");
+    GDFT_SPAN_N("count", count);
+    const int64_t n = basis->nao, nn = n * n, tot = count * nn;
+    float *sym_f = fscr(2, tot);
+    if (!sym_f) return 1;
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t i = 0; i < tot; i++) sym_f[i] = (float)sym[i];
+    resp_ao_job_t job = {.pass = {.basis = basis, .grid = grid, .blas = blas, .level = gga},
+                         .r = {.sym = sym_f, .kernel = kernel, .cnt = count,
+                               .bat = batch > 0 && batch < count ? batch : count}};
+    job.pass.parts = fscr(1, nthreads * tot);
+    job.pass.stride = tot;
+    if (!job.pass.parts) return 1;
+    run_pass(&job.pass, nthreads, resp_ao_wrk);
+    const float *part = (const float *)job.pass.parts;
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t i = 0; i < tot; i++) {
+        float sum = 0.0f;
+        for (int t = 0; t < nthreads; t++) sum += part[t * tot + i];
+        sym_f[i] = sum;
+    }
+#pragma omp parallel for num_threads(nthreads) schedule(static)
+    for (int64_t ci = 0; ci < count * n; ci++) {
+        const int64_t c = ci / n, i = ci % n;
+        const float *restrict s = sym_f + c * nn;
+        const float *restrict si = s + i * n;
+        double *restrict oi = out + c * nn + i * n;
+#pragma omp simd
+        for (int64_t j = 0; j < n; j++) oi[j] = (double)(si[j] + s[j * n + i]);
+    }
+    return job.pass.failed;
+}
+
 /* Pointwise GGA response potentials and gradient vectors. */
 
 typedef struct {

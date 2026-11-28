@@ -1,8 +1,9 @@
 /* Linear response of a converged closed-shell wave function: the XC kernel on the grid, and the Coulomb, exchange and
  * XC products that excited states and their gradients share. */
 #include "td.h"
+#include "gdft_arena.h"
 
-enum { XC_CHUNK = 4096, RESP_BATCH = 32, TK_BATCH = 32 };
+enum { XC_CHUNK = 4096, RESP_BATCH = 4, TK_BATCH = 32 };
 /* densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
 static const float KERN_CUT = 1e-8f;
 
@@ -244,7 +245,8 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
                 for (int64_t e = 0; e < nn; e++) op->sym[c * nn + e] = op->tmp[nn + e];
             }
         if ((with_j || with_k) && two_elec(op, len, with_j, with_k)) return -1;
-        if (with_xc) {
+        const int ao_xc = with_xc && with_j && !triplet;
+        if (with_xc && !ao_xc) {
             const float *occ[1] = {op->occ}, *left[1] = {op->left};
             float *out[1] = {op->xcout};
             const int64_t no[1] = {o};
@@ -252,6 +254,16 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
                              op->map[triplet], op->nthreads, RESP_BATCH, out))
                 return -1;
             bl->sgemm(101, 111, 111, len * o, v, n, 1.0f, op->xcout, n, op->virt, v, 0.0f, xc, v);
+        } else if (ao_xc) {
+            const gdft_mark tmark = gdft_arena_mark();
+            double *xcao = gdft_take((size_t)(len * nn) * sizeof(double));
+            if (gdft_xc_resp_ao(&op->m->xc_basis, &op->grid->xc_grid, bl, op->nc > 1, len, op->sym,
+                                op->map[triplet], op->nthreads, RESP_BATCH, xcao)) {
+                gdft_arena_free(tmark);
+                return -1;
+            }
+            for (int64_t e = 0; e < len * nn; e++) op->coul[e] += 0.5 * xcao[e];
+            gdft_arena_free(tmark);
         }
         for (int64_t c = 0; c < len; c++) {
             if (with_j) ao_to_mo(op, op->coul + c * nn, 0, coul + c * dim);
@@ -261,7 +273,7 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
             }
         }
         const float cx = op->hyb, *j = with_j ? coul : NULL, *k = with_k ? dir : NULL, *kt = with_k ? tr : NULL;
-        const float *f = with_xc ? xc : NULL;
+        const float *f = (with_xc && !ao_xc) ? xc : NULL;
         if (!paired) {
             gdft_mo_comb(len, dim, op->nthreads, op->gaps, x, 2.0f, j, -cx, k, 0.0f, NULL, 1.0f, f, sum + first * dim);
         } else {

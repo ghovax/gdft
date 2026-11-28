@@ -709,8 +709,13 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
                     }
                     for (int nb = 0; nb < lj; nb++) {
                         for (int na = 0; na <= na_max - nb - 1; na++) {
+                            double *restrict idst = I[x][na][nb + 1];
+                            const double *restrict is1 = I[x][na + 1][nb];
+                            const double *restrict is0 = I[x][na][nb];
+                            const double abx = AB[x];
+#pragma omp simd
                             for (int nc = 0; nc <= lk; nc++)
-                                I[x][na][nb + 1][nc] = I[x][na + 1][nb][nc] + AB[x] * I[x][na][nb][nc];
+                                idst[nc] = is1[nc] + abx * is0[nc];
                         }
                     }
                 }

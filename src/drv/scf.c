@@ -723,14 +723,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (!crs && e_tot < e_best) e_best = e_tot;
         const int e_jump = (it >= 1 && !crs && e_tot > e_prev + 0.1);
         const int osc = (it >= 3 && ((max_err > 2.0 && max_err > 1.5 * prev_err) || (!crs && e_tot > e_best + 2.0)));
+        const int tm_stall = (has_tm && max_err > 0.5 && it >= 2 && (!crs && (e_tot > e_best + 1e-3 || max_err > 1.05 * prev_err)));
         prev_err = max_err;
-        if (osc) {
-            scf_ediis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, diis_etot, F_d);
-            diis_cnt = 1;
-            memcpy(diis_f[0], F_d, (size_t)(ns_fock * nn) * sizeof(double));
-            memcpy(diis_dh[0], D_d, (size_t)(ns_fock * nn) * sizeof(double));
-            diis_etot[0] = e_tot;
-        } else if (e_jump) {
+        if (osc || e_jump || tm_stall) {
             scf_ediis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, diis_etot, F_d);
         } else {
             scf_diis_d(diis_cnt, ns_fock * nn, ns_fock * nmo * nmo, diis_f, diis_e, F_d);
