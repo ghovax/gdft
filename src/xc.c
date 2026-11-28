@@ -193,7 +193,11 @@ static inline void add_cols(const int64_t *fns, int64_t na, const float *src, fl
 
 /* out[i] = occ[fns[i]] for rows of no occupied coefficients */
 static inline void occ_rows(const int64_t *fns, int64_t na, int64_t no, const float *occ, float *out) {
-    for (int64_t i = 0; i < na; i++) memcpy(out + i * no, occ + fns[i] * no, (size_t)no * sizeof(float));
+    for (int64_t i = 0; i < na; i++) {
+        const float *restrict src = occ + fns[i] * no;
+        float *restrict dst = out + i * no;
+        SIMD for (int64_t k = 0; k < no; k++) dst[k] = src[k];
+    }
 }
 
 static void scatter_square(const int64_t *fns, int64_t na, int64_t n, const float *blk, float *tgt) {

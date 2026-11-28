@@ -933,14 +933,28 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
                     const int64_t k0 = offs[k] - axao, nk = offs[k + 1] - offs[k];
                     int shs[3] = {(int)i, (int)j, (int)k};
                     if (!INTG(fn, blk, shs, env, opt, work)) continue;
-                    for (int64_t c = 0; c < comp; c++)
-                        for (int64_t a = 0; a < ni; a++)
-                            for (int64_t b = 0; b < nj; b++) {
-                                float *restrict dst = out + ((c * n + i0 + a) * n + j0 + b) * naux + k0;
-                                const double *restrict src = blk + (c * nk * nj + b) * ni + a;
+                    const int64_t nji = nj * ni;
+                    if (nk == 1) {
+                        for (int64_t c = 0; c < comp; c++) {
+                            float *restrict c_out = out + ((c * n + i0) * n + j0) * naux + k0;
+                            const double *restrict c_blk = blk + c * nji;
+                            for (int64_t a = 0; a < ni; a++)
+                                for (int64_t b = 0; b < nj; b++)
+                                    c_out[(a * n + b) * naux] = (float)c_blk[b * ni + a];
+                        }
+                    } else {
+                        for (int64_t c = 0; c < comp; c++) {
+                            float *restrict c_out = out + ((c * n + i0) * n + j0) * naux + k0;
+                            const double *restrict c_blk = blk + c * nk * nji;
+                            for (int64_t a = 0; a < ni; a++)
+                                for (int64_t b = 0; b < nj; b++) {
+                                    float *restrict dst = c_out + (a * n + b) * naux;
+                                    const double *restrict src = c_blk + b * ni + a;
 #pragma omp simd
-                                for (int64_t z = 0; z < nk; z++) dst[z] = (float)src[z * nj * ni];
-                            }
+                                    for (int64_t z = 0; z < nk; z++) dst[z] = (float)src[z * nji];
+                                }
+                        }
+                    }
                 }
             }
     }
@@ -1162,11 +1176,12 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
                         for (int64_t b = 0; b < nj; b++) {
                             float *restrict to = loc + (c * nj + b) * ni;
                             const float *restrict from = wts + ((k0 + c) * nao + j0 + b) * nao + i0;
+#pragma omp simd reduction(max : max_loc)
                             for (int64_t a = 0; a < ni; a++) {
                                 const float v = from[a];
                                 to[a] = v;
                                 const float av = fabsf(v);
-                                if (av > max_loc) max_loc = av;
+                                max_loc = av > max_loc ? av : max_loc;
                             }
                         }
                     if ((double)schwarz[pair_idx] * (double)max_loc < tol) continue;
@@ -1182,13 +1197,25 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
                             for (int64_t a = 0; a < ni; a++) to[a] = scl * from[a];
                         }
                 }
-                for (int axis = 0; axis < 3; axis++) {
-                    const double *restrict vals = blk + axis * size;
-                    double tot = 0.0;
-#pragma omp simd reduction(+ : tot)
-                    for (int64_t t = 0; t < size; t++) tot += vals[t] * (double)loc[t];
-                    mine[3 * i + axis] += tot;
-                    aux_acc[axis] -= 2.0 * tot;
+                {
+                    const double *restrict v0 = blk;
+                    const double *restrict v1 = blk + size;
+                    const double *restrict v2 = blk + 2 * size;
+                    const float *restrict lp = loc;
+                    double t0 = 0.0, t1 = 0.0, t2 = 0.0;
+#pragma omp simd reduction(+ : t0, t1, t2)
+                    for (int64_t t = 0; t < size; t++) {
+                        const double lv = (double)lp[t];
+                        t0 += v0[t] * lv;
+                        t1 += v1[t] * lv;
+                        t2 += v2[t] * lv;
+                    }
+                    mine[3 * i + 0] += t0;
+                    mine[3 * i + 1] += t1;
+                    mine[3 * i + 2] += t2;
+                    aux_acc[0] -= 2.0 * t0;
+                    aux_acc[1] -= 2.0 * t1;
+                    aux_acc[2] -= 2.0 * t2;
                 }
             }
             for (int axis = 0; axis < 3; axis++) aux_rows[3 * k + axis] = (float)aux_acc[axis];

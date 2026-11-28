@@ -42,22 +42,34 @@ static inline int thr_idx(void) {
         double *parts = gdft_scr(3, (size_t)nthreads * (size_t)(n * n) * sizeof(double));                            \
         if (!parts) return 1;                                                                                          \
         memset(parts, 0, (size_t)nthreads * (size_t)(n * n) * sizeof(double));                                          \
+        int64_t eff_chunk = chunk;                                                                                     \
+        while (eff_chunk > 8 && (2 * (size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(T) > (256u << 10) ||          \
+               (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))                                   \
+            eff_chunk >>= 1;                                                                                           \
         _Pragma("omp parallel num_threads(nthreads) reduction(| : failed)")                                            \
         { GDFT_SPAN_WORK("scf");                                                                                                              \
-            T *half = gdft_scr(0, (size_t)(n * chunk * o) * sizeof(T));                                            \
+            T *half = gdft_scr(0, (size_t)(n * eff_chunk * o) * sizeof(T));                                        \
             T *part = gdft_scr(1, (size_t)(n * n) * sizeof(T));                                                    \
-            T *flat = gdft_scr(2, (size_t)(n * chunk * o) * sizeof(T));                                            \
+            T *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(T));                                        \
             double *mine = parts + (size_t)thr_idx() * (size_t)(n * n);                                            \
             failed = !half || !part || !flat;                                                                                   \
-            _Pragma("omp for schedule(static, 1)")                                                                    \
-            for (int64_t start = 0; start < naux; start += chunk) {                                                    \
+            _Pragma("omp for schedule(dynamic, 1)")                                                                    \
+            for (int64_t start = 0; start < naux; start += eff_chunk) {                                                \
                 if (failed) continue;                                                                                  \
-                const int64_t nb = naux - start < chunk ? naux - start : chunk;                                        \
+                const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;                                \
                 /* one product over the contiguous block packs c once; then reorder (p, mu, i) to (mu, p, i) */      \
                 GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1, facs + start * n * n, n, c, o, 0, flat, o);      \
-                for (int64_t p = 0; p < nb; p++)                                                                       \
-                    for (int64_t mu = 0; mu < n; mu++)                                                                 \
-                        memcpy(half + mu * nb * o + p * o, flat + (p * n + mu) * o, (size_t)o * sizeof(T));            \
+                const int64_t nbo = nb * o;                                                                            \
+                for (int64_t p = 0; p < nb; p++) {                                                                     \
+                    const T *restrict fbase = flat + p * n * o;                                                        \
+                    T *restrict hbase = half + p * o;                                                                  \
+                    for (int64_t mu = 0; mu < n; mu++) {                                                               \
+                        const T *restrict src = fbase + mu * o;                                                        \
+                        T *restrict dst = hbase + mu * nbo;                                                            \
+                        _Pragma("omp simd")                                                                            \
+                        for (int64_t i = 0; i < o; i++) dst[i] = src[i];                                               \
+                    }                                                                                                  \
+                }                                                                                                      \
                 SYRK(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o, 1, half, nb * o, 0, part, n);                              \
                 for (int64_t i = 0; i < n; i++)                                                                        \
                     for (int64_t j = 0; j <= i; j++) mine[i * n + j] += (double)part[i * n + j];                       \

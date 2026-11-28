@@ -11,6 +11,7 @@
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_linalg.h"
+#include "gdft_scratch.h"
 
 void gdft_unpack_ff(const float *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
 void gdft_df_facs(const gdft_blas *blas, const float *stor, const float *rm12, int64_t naux, int64_t nfit,
@@ -148,7 +149,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
     {
     GDFT_SPAN_WORK("ints");
-        double *blk = malloc((size_t)(n * TRSM_NB) * sizeof(double));
+        double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
         failed = !blk;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t h0 = 0; h0 < pairs; h0 += TRSM_NB) {
@@ -158,34 +159,45 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
             uint8_t nz[TRSM_NB];
             memset(nz, 0, (size_t)wid);
             for (int64_t p = 0; p < n; p++) {
-                const float *rp = raw + p * pairs + h0;
-                const double sp = mf->scl[p];
-                double *bp = blk + p * wid;
-                for (int64_t e = 0; e < wid; e++) {
-                    const float v = rp[e];
-                    if (v != 0.0f) nz[e] = 1;
-                    bp[e] = sp * (double)v;
-                }
+                const float *restrict rp = raw + p * pairs + h0;
+#pragma omp simd
+                for (int64_t e = 0; e < wid; e++) nz[e] |= (uint8_t)(rp[e] != 0.0f);
             }
             int64_t act[TRSM_NB], na = 0;
             for (int64_t e = 0; e < wid; e++)
                 if (nz[e]) act[na++] = e;
             if (na == 0) continue;
-            if (na < wid) {
+            const double *restrict scl = mf->scl;
+            if (na == wid) {
                 for (int64_t p = 0; p < n; p++) {
-                    const double *src = blk + p * wid;
-                    double *dst = blk + p * na;
-                    for (int64_t k = 0; k < na; k++) dst[k] = src[act[k]];
+                    const float *restrict rp = raw + p * pairs + h0;
+                    const double sp = scl[p];
+                    double *restrict bp = blk + p * wid;
+#pragma omp simd
+                    for (int64_t e = 0; e < wid; e++) bp[e] = sp * (double)rp[e];
+                }
+                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
+                for (int64_t p = 0; p < n; p++) {
+                    float *restrict rp = raw + p * pairs + h0;
+                    const double *restrict bp = blk + p * wid;
+#pragma omp simd
+                    for (int64_t e = 0; e < wid; e++) rp[e] = (float)bp[e];
+                }
+            } else {
+                for (int64_t p = 0; p < n; p++) {
+                    const float *restrict rp = raw + p * pairs + h0;
+                    const double sp = scl[p];
+                    double *restrict bp = blk + p * na;
+                    for (int64_t k = 0; k < na; k++) bp[k] = sp * (double)rp[act[k]];
+                }
+                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, na, 1.0, mf->low, n, blk, na);
+                for (int64_t p = 0; p < n; p++) {
+                    float *restrict rp = raw + p * pairs + h0;
+                    const double *restrict bp = blk + p * na;
+                    for (int64_t k = 0; k < na; k++) rp[act[k]] = (float)bp[k];
                 }
             }
-            blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, na, 1.0, mf->low, n, blk, na);
-            for (int64_t p = 0; p < n; p++) {
-                float *rp = raw + p * pairs + h0;
-                const double *bp = blk + p * na;
-                for (int64_t k = 0; k < na; k++) rp[act[k]] = (float)bp[k];
-            }
         }
-        free(blk);
     }
     if (blas->set_threads) blas->set_threads(saved);
     return failed;
