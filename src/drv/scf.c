@@ -206,6 +206,21 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     } else {
         for (int64_t i = 0; i < nn; i++) H_d[i] = T_d[i] + V_d[i];
     }
+    if ((job->efield[0] != 0.0 || job->efield[1] != 0.0 || job->efield[2] != 0.0) && ci->r) {
+        double *eenv = malloc((size_t)m.env_len * sizeof(double));
+        if (eenv) {
+            memcpy(eenv, m.env, (size_t)m.env_len * sizeof(double));
+            eenv[1] = eenv[2] = eenv[3] = 0.0;
+            float *rmat = gdft_vec_ints(ci->r, &m, eenv, 3, nthreads);
+            if (rmat) {
+                for (int c = 0; c < 3; c++)
+                    if (job->efield[c] != 0.0)
+                        for (int64_t i = 0; i < nn; i++) H_d[i] += job->efield[c] * (double)rmat[c * nn + i];
+                free(rmat);
+            }
+            free(eenv);
+        }
+    }
     if (m.necp) {
         float *core = calloc((size_t)nn, sizeof(float));
         status = !core || gdft_ecp_add(&m, &bl, nthreads, core);
@@ -227,6 +242,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             double dz = m.xyz_d[3 * a + 2] - job->chg_xyz[3 * k + 2];
             enuc += (double)m.zval[a] * job->chg_q[k] / sqrt(dx * dx + dy * dy + dz * dz);
         }
+        enuc -= (double)m.zval[a] * (job->efield[0] * m.xyz_d[3 * a + 0] +
+                                     job->efield[1] * m.xyz_d[3 * a + 1] +
+                                     job->efield[2] * m.xyz_d[3 * a + 2]);
     }
 
     int64_t npairs = (int64_t)m.nbas * (m.nbas + 1) / 2;
@@ -528,8 +546,53 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     bl.dgemm(101, 111, 111, n, n, n, -shift / occ, T1_d, n, S_d, n, 1.0, F_d + s * nn, n);
                     for (int64_t i = 0; i < nn; i++) F_d[s * nn + i] += shift * S_d[i];
                 }
-                gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
-                gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+                const int use_qc = it > 0 && (job->scf_qc == 2 || (job->scf_qc == 1 && it >= max_it / 2 && max_err > 1e-3));
+                if (use_qc) {
+                    /* Quadratically convergent orbital-rotation Newton-Raphson step */
+                    bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_d + s * nn, n, C_d + s * nn, nmo, 0.0, T1_d, nmo);
+                    bl.dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C_d + s * nn, nmo, T1_d, nmo, 0.0, T2_d, nmo);
+                    float *kf = calloc((size_t)(nmo * nmo), sizeof(float));
+                    float *rot = calloc((size_t)(nmo * nmo), sizeof(float));
+                    if (kf && rot) {
+                        for (int64_t i = 0; i < nel[s]; i++)
+                            for (int64_t a = nel[s]; a < nmo; a++) {
+                                const double gap = fmax(eps_d[s * n + a] - eps_d[s * n + i], 0.25);
+                                const double step = fmax(fmin(-T2_d[i * nmo + a] / gap, 0.3), -0.3);
+                                kf[i * nmo + a] = (float)(-step);
+                                kf[a * nmo + i] = (float)step;
+                            }
+                        if (!gdft_skew_exp(&bl, nmo, kf, rot)) {
+                            for (int64_t i = 0; i < nmo * nmo; i++) T2_d[i] = (double)rot[i];
+                            bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, C_d + s * nn, nmo, T2_d, nmo, 0.0, T1_d, nmo);
+                            memcpy(C_d + s * nn, T1_d, (size_t)(n * nmo) * sizeof(double));
+                        }
+                    }
+                    free(kf), free(rot);
+                } else {
+                    gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
+                }
+                if (job->scf_fermi > 0.0 && nel[s] > 0) {
+                    const double sig = job->scf_fermi;
+                    double lo = eps_d[s * n] - 10.0 * sig, hi = eps_d[s * n + nmo - 1] + 10.0 * sig, mu = 0.0;
+                    for (int bi = 0; bi < 50; bi++) {
+                        mu = 0.5 * (lo + hi);
+                        double sum = 0.0;
+                        for (int64_t k = 0; k < nmo; k++) sum += 1.0 / (1.0 + exp((eps_d[s * n + k] - mu) / sig));
+                        if (sum < (double)nel[s]) lo = mu; else hi = mu;
+                    }
+                    double *focc = calloc((size_t)nmo, sizeof(double));
+                    int64_t *all_idx = malloc((size_t)nmo * sizeof(int64_t));
+                    if (focc && all_idx) {
+                        for (int64_t k = 0; k < nmo; k++) {
+                            all_idx[k] = k;
+                            focc[k] = sqrt(occ / (1.0 + exp((eps_d[s * n + k] - mu) / sig)));
+                        }
+                        gdft_scf_dens_d(&bl, n, nmo, nmo, C_d + s * nn, all_idx, focc, fac_d, D_d + s * nn);
+                    }
+                    free(focc), free(all_idx);
+                } else {
+                    gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+                }
             }
         }
         if (it == 0 && !carried && (job->n_alter > 0 || job->guess_mix)) {

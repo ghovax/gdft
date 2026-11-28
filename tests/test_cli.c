@@ -571,6 +571,22 @@ static void t_pbc_run(void) {
                 strstr(s, "Normal termination") != NULL);
 }
 
+
+/* Verify Field=Z+50 against PySCF and SCF=QC, SCF=Fermi, Integral=Grid=UltraFine. */
+static void t_p4_scf_fld(void) {
+    char s[65536];
+    double e = 0.0;
+    write_text("a.gjf", "#P HF/STO-3G NoSymm Field=Z+50\n\nfld\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RHF) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RHF) =") + 8, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-74.9663678341)) < 1e-4);
+
+    write_text("a.gjf", "#P PBEPBE/STO-3G SCF=(QC,Fermi=0.005) Integral=Grid=UltraFine\n\nqc\n\n0 1\nH 0 0 0\nH 0 0 0.74\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+}
+
 static void t_cli_opt(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -614,6 +630,7 @@ int main(int argc, char **argv) {
     t_oniom_ref();
     t_md_run();
     t_pbc_run();
+    t_p4_scf_fld();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

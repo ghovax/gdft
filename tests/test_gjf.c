@@ -384,6 +384,17 @@ static void t_gjf_pbc(void) {
     ASSERT_EQ(job.natm, 2);
 }
 
+
+/* Verify SCF=QC/XQC/Fermi, Integral=Grid, %OldChk/%Rwf, and Field route parsing. */
+static void t_gjf_p4a(void) {
+    ASSERT_EQ(parse_text("%OldChk=old.chk\n%Rwf=my.rwf\n# HF/STO-3G SCF=(QC,Fermi=0.01) Integral=Grid=UltraFine Field=Z+50\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), 1);
+    ASSERT_EQ(job.scf_qc, 2);
+    ASSERT_TRUE(fabs(job.scf_fermi - 0.01) < 1e-12);
+    ASSERT_EQ(job.grid_lvl, 3);
+    ASSERT_TRUE(fabs(job.efield[2] - 0.005) < 1e-12);
+    ASSERT_EQ(strcmp(job.oldchk, "old.chk"), 0);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -436,6 +447,7 @@ int main(void) {
     t_gjf_oniom();
     t_gjf_md();
     t_gjf_pbc();
+    t_gjf_p4a();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

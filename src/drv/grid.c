@@ -256,3 +256,10 @@ void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthread
     const qgrid_t coarse = {35, 35, LEBC_N, LEBC};
     mkgrid(g, m, &coarse, cache_ord, nthreads);
 }
+
+void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord, int nthreads) {
+    if (lvl == 1) { const qgrid_t c = {35, 35, LEBC_N, LEBC}; mkgrid(g, m, &c, cache_ord, nthreads); return; }
+    if (lvl == 3) { const qgrid_t uf = {99, 99, LEB_N, LEB_PTS}; mkgrid(g, m, &uf, cache_ord, nthreads); return; }
+    if (lvl == 4) { const qgrid_t sf = {150, 175, LEB_N, LEB_PTS}; mkgrid(g, m, &sf, cache_ord, nthreads); return; }
+    gdft_grid_init(g, m, cache_ord, nthreads);
+}

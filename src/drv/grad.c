@@ -123,6 +123,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
                 res->chg_grad[3 * k + 2] += zqk * dz;
             }
         }
+        for (int c = 0; c < 3; c++) grad[3 * a + c] -= (double)m.zval[a] * job->efield[c];
     }
 
     float *one = calloc((size_t)(3 * m.natm), sizeof(float));

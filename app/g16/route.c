@@ -146,13 +146,19 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
 }
 
 static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
-    static const char *const PATH[] = {"xqc", "yqc", "qc", "diis", "direct", NULL};
+    static const char *const PATH[] = {"xqc", "yqc", "qc", "diis", "direct", "fermi", NULL};
     static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
     char key[TOK_CAP];
     for (int i = 0; i < nopt; i++) {
         gjf_key(opt[i], key, sizeof(key));
         int digits = 0;
-        if (!strcasecmp(opt[i], "tight")) {
+        if (!strcasecmp(opt[i], "qc")) { job->scf_qc = 2; }
+        else if (!strcasecmp(opt[i], "xqc") || !strcasecmp(opt[i], "yqc")) { job->scf_qc = 1; }
+        else if (!strcasecmp(key, "fermi")) {
+            double fv = 0.005;
+            if (strchr(opt[i], '=')) gjf_num(strchr(opt[i], '=') + 1, &fv);
+            job->scf_fermi = fv;
+        } else if (!strcasecmp(opt[i], "tight")) {
             job->tight = 1;
         } else if (!strcasecmp(opt[i], "verytight") ||
                    (!strcasecmp(key, "conver") && gjf_int(opt[i] + 7, &digits) && digits >= 6)) {
@@ -321,6 +327,17 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "td")) return r->td = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "tda")) return r->tda = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);
+    if (!strcasecmp(key, "field")) {
+        for (int i = 0; i < nopt; i++) {
+            const char *o = opt[i];
+            const char ax = (char)toupper((unsigned char)o[0]);
+            int val = 0;
+            if ((ax == 'X' || ax == 'Y' || ax == 'Z') && (o[1] == '+' || o[1] == '-') && gjf_int(o + 1, &val))
+                job->efield[ax - 'X'] = (double)val * 0.0001;
+            else return gjf_fail(rd, "unsupported Field option: %s", o);
+        }
+        return 0;
+    }
     if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "casscf")) {
         if (r->method >= 0) return gjf_fail(rd, "more than one method in the route");
@@ -418,9 +435,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             const char *o = opt[i];
             if (!strcasecmp(o, "x2c")) job->rel = 1;
             else if (!strcasecmp(o, "dkh2") || !strcasecmp(o, "dkh")) job->rel = 2;
-            else if (strncasecmp(o, "grid", 4) && strcasecmp(o, "ultrafine") && strcasecmp(o, "superfine") &&
-                     strcasecmp(o, "fine"))
-                return gjf_fail(rd, "unsupported Integral option: %s", o);
+            else if (!strcasecmp(o, "fine") || !strcasecmp(o, "grid=fine")) job->grid_lvl = 2;
+            else if (!strcasecmp(o, "ultrafine") || !strcasecmp(o, "grid=ultrafine")) job->grid_lvl = 3;
+            else if (!strcasecmp(o, "superfine") || !strcasecmp(o, "grid=superfine")) job->grid_lvl = 4;
+            else if (!strcasecmp(o, "sg1") || !strcasecmp(o, "grid=sg1") || !strcasecmp(o, "grid=coarse")) job->grid_lvl = 1;
+            else if (!strncasecmp(o, "grid", 4)) { /* fallback */ }
+            else return gjf_fail(rd, "unsupported Integral option: %s", o);
         }
         return 0;
     }
