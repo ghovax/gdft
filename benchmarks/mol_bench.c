@@ -594,7 +594,7 @@ int main(int argc, char **argv) {
 
     printf("| %-28s | %-22s | %10s | %*s |", "Case", "Workflow", "gdft (s)", opt_w, opt_hdr);
     if (has_stk) printf(" %*s |", stk_w, stk_hdr);
-    printf(" %22s | %-s |\n", "$|\\Delta E|$ (Ha)", "Notes");
+    printf(" %22s | %-s |\n", "$\\lvert \\Delta E \\rvert$ (Ha)", "Notes");
 
     printf("| %-28s | %-22s | %10s | %*s |", ":---", ":---", "---:", opt_w, "---:");
     if (has_stk) printf(" %*s |", stk_w, "---:");
