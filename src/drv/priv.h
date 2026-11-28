@@ -190,7 +190,7 @@ void gdft_ck_write(const gdft_job *job, gdft_res *res);
 float *gdft_vec_ints(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads);
 int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_prop *p);
 int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int opt, gdft_res *res, double *mark);
-int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_res *res);
+int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
                  const float *store, const float *C, float *bpq);

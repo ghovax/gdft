@@ -404,6 +404,11 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *last_d = malloc((size_t)(ns * nn) * sizeof(double));
     int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT, it = 0, done = 0;
     /* the coarse quadrature never outlasts half the default limit, however large the limit is */
+    int has_tm = 0;
+    for (int a = 0; a < m.natm; a++) {
+        const int z = m.zval[a];
+        if ((z >= 21 && z <= 30) || (z >= 39 && z <= 48) || (z >= 57 && z <= 80) || z >= 89) { has_tm = 1; break; }
+    }
     const int crs_last = max_it > 16 ? 10 : max_it / 2;
     gdft_dfit dctx = {0}, dctx_lr = {0};
     float *dfb = !job->ref ? gdft_dfit_init(&dctx, job, &m, schwarz) : NULL;
@@ -552,6 +557,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         e_prev = crs ? 0.0 : e_tot;
         const int swc = crs && (max_err <= cerr || it >= crs_last);
 
+        if (rohf && it == 1 && diis_cnt == 1) diis_cnt = 0;
         if (diis_cnt == SCF_DIIS_MAX) {
             double *tf = diis_f[0], *te = diis_e[0], *td = diis_dh[0];
             for (int s = 0; s < SCF_DIIS_MAX - 1; s++) {
@@ -604,7 +610,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             e_best = 1e30;
         }
 
-        const int damp_d = (it >= 2 && (e_jump || osc || (!rohf && gap_cur < 0.015 && max_err > 1e-2)));
+        const int damp_d = ((it >= 1 && has_tm && max_err > 0.25) || (it >= 2 && (e_jump || osc || (!rohf && gap_cur < 0.015 && max_err > 1e-2))));
         const double shift = (!rohf && (osc || (it >= 12 && max_err > 0.5))) ? 0.35 : 0.0;
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
@@ -652,7 +658,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 }
                 const double g_s = (nel[s] > 0 && nel[s] < nmo) ? (eps_d[s * n + nel[s]] - eps_d[s * n + nel[s] - 1]) : 1.0;
                 if (s == 0 || g_s < gap_cur) gap_cur = g_s;
-                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : (!rohf && (used_fermi || ((g_s < 0.05 || it >= 12) && max_err > 1e-3))) ? 0.01 : 0.0;
+                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : (!rohf && (used_fermi || ((g_s < 0.05 || it >= 8) && max_err > 1e-3))) ? 0.01 : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
                     used_fermi = 1;
                     double lo = eps_d[s * n] - 10.0 * sig, hi = eps_d[s * n + nmo - 1] + 10.0 * sig, mu = 0.0;

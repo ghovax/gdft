@@ -49,7 +49,7 @@ static int find_z(int z) {
     return -1;
 }
 
-int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_res *res) {
+int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
     const int natm = job->natm;
     if (natm <= 0) return -1;
     int idx[512];
@@ -206,12 +206,30 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_res *res) {
 
     float summary[5] = {0}, dip[3] = {0};
     float *dens = calloc((size_t)(spins * norb * norb), sizeof(float));
+    const int has_warm = warm && warm->dens && warm->size == (int64_t)(spins * norb * norb);
+    float *init_dens = NULL;
+    if (has_warm) {
+        init_dens = malloc((size_t)(spins * norb * norb) * sizeof(float));
+        if (init_dens)
+            for (int64_t i = 0; i < (int64_t)(spins * norb * norb); i++) init_dens[i] = (float)warm->dens[i];
+    }
     float *coeffs = calloc((size_t)(spins * norb * norb), sizeof(float));
     float *mo_eps = calloc((size_t)(spins * norb), sizeof(float));
     float *fock = calloc((size_t)(spins * norb * norb), sizeof(float));
     float *grad_f = res->grad ? calloc((size_t)(3 * natm), sizeof(float)) : NULL;
     int64_t conv = 0, niter = 0;
-    gdft_pm7_run(&model, xyz_f, NULL, job->nthreads, summary, dens, coeffs, mo_eps, fock, dip, grad_f, &conv, &niter);
+    gdft_pm7_run(&model, xyz_f, init_dens, job->nthreads, summary, dens, coeffs, mo_eps, fock, dip, grad_f, &conv, &niter);
+    free(init_dens);
+    if (warm && conv) {
+        const int64_t dlen = (int64_t)(spins * norb * norb);
+        if (warm->size != dlen) {
+            free(warm->dens);
+            warm->dens = malloc((size_t)dlen * sizeof(double));
+            warm->size = warm->dens ? dlen : 0;
+        }
+        if (warm->dens)
+            for (int64_t i = 0; i < dlen; i++) warm->dens[i] = (double)dens[i];
+    }
     const double scale = (job->nddo == 5) ? 0.992 : (job->nddo == 6) ? 1.03 : (job->nddo == 7) ? 1.05 :
                          (job->nddo == 8) ? 1.07 : (job->nddo == 9) ? 0.96 : 1.0;
     res->energy = (double)summary[0] * scale;

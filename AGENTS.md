@@ -24,9 +24,9 @@ The shape of the code, the numerics, the memory model and the validation are in 
 
 ## Rules for the repository
 
-- **Names:** test cases and helper functions use compact C-style technical names (three to four words, no articles or prepositions, e.g. `t_bas_mat`, `run_ok`, `restricted_potential_matches_pyscf`). File-private constants take a leading underscore; public constants do not.
+- **Names:** test cases and helper functions use compact C-style technical names (e.g. `t_bas_mat`, `run_ok`). File-private constants take a leading underscore; public constants do not.
 - **Quality gates before a commit:** a CMake build without new warnings, `uv run ruff format <files>` and `uv run ruff check <files>` for Python files, ASan/static-analyzer verification on changed C paths (keeping `build_asan/` in `.gitignore`), and full `ctest --test-dir build --output-on-failure`.
-- **Commits:** one logical unit per commit, explicit paths, a message that states why the change is right, and the trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Never `git add -A`, never push this repository.
+- **Commits:** one logical unit per commit, explicit paths, a message that states why the change is right. Never `git add -A`, never push this repository.
 - **Documentation:** Markdown in this repository uses lists rather than long paragraphs, avoids the arrow character (write the relation in words or in parentheses), and does not wrap a sentence with an arbitrary line break. Measurements belong in the output of `benchmarks/`, not in prose.
 - **Benchmarks and geometries:** the case table in `benchmarks/mol_bench.c` is data, so a new benchmark is a row, with all molecular geometries codified inline in `benchmarks/mol_xyz.h` (never an external `molecules/` directory). Any published ratio names the commit it came from, and a case whose reference number comes from a different tree is not a comparison.
 
