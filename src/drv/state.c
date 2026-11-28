@@ -31,7 +31,16 @@ int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gd
     ck->cartd = job->cartd ? malloc(sizeof(*ck->cartd)) : NULL;
     if (job->cartd && !ck->cartd) return -1;
     if (ck->cartd) *ck->cartd = 1;
-    ck->natm = natm, ck->charge = job->charge, ck->mult = 1, ck->energy = energy;
+    ck->natm = natm, ck->charge = job->charge, ck->mult = job->smult > 1 ? job->smult : 1, ck->energy = energy;
+    /* the beta records are present only for an unrestricted wave function */
+    free(ck->mo_b), free(ck->eps_b), free(ck->spin_dens);
+    ck->mo_b = ck->eps_b = ck->spin_dens = NULL;
+    if (m->nspin == 2) {
+        if (FIT(ck->mo_b, n * nmo) || FIT(ck->eps_b, nmo) || FIT(ck->spin_dens, n * n)) return -1;
+        memcpy(ck->mo_b, w->C_f + n * nmo, (size_t)(n * nmo) * sizeof(float));
+        for (int64_t k = 0; k < nmo; k++) ck->eps_b[k] = (float)w->eps[n + k];
+        for (int64_t i = 0; i < n * n; i++) ck->spin_dens[i] = w->Ds_f[i] - w->Ds_f[n * n + i];
+    }
     ck->nao = (int32_t)n, ck->nmo = (int32_t)nmo, ck->nshell = nshell, ck->nprim = nprim;
     snprintf(ck->basis, sizeof(ck->basis), "%s", job->basis);
     for (int a = 0; a < natm; a++) ck->z[a] = job->z[a], ck->ncore[a] = job->z[a] - m->zval[a];

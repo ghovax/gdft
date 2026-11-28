@@ -698,58 +698,15 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
     return failed;
 }
 
-/* fitted derivative weights: dE = sum_P W_P . d(P|..) - 1/2 sum_PQ M_PQ dV_PQ */
 enum { WTS_NB = 32 }; /* fitting functions half-transformed by one product */
 
-int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf, int64_t n, const float *dens,
-                 const float *occ, int64_t no, float hyb_x, float *coeff, float *wts, double *metric, int64_t nthreads) {
-    GDFT_SPAN_FN("ints");
-    GDFT_SPAN_N("n", n);
-    const int64_t naux = mf->naux, nfit = mf->nfit;
+/* exchange of one orbital set, D_s = occ occ^T: M loses hyb_x / 2 d d^T and W_P loses hyb_x / 2 occ d_P occ^T; the
+ * first set also writes the Coulomb part c_P D of the weights */
+static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf, int64_t n, const float *dens,
+                   const float *occ, int64_t no, float hyb_x, int64_t first, const float *coeff, float *wts,
+                   double *metric, int64_t nthreads) {
+    const int64_t naux = mf->naux, nfit = mf->nfit, nn = n * n, oo = no * no;
     const float *rm12 = mf->rm12;
-    const int64_t nn = n * n, oo = hyb_x != 0.0f ? no * no : 0;
-    float *g = gdft_scr(9, (size_t)nfit * sizeof(float));
-    if (!g) return 1;
-#pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
-        for (int64_t k = 0; k < nfit; k++) {
-            const float *restrict b = facs + k * nn;
-            /* float32 lanes per row; the scalar over the rows is wider */
-            double tot = 0.0;
-            for (int64_t i = 0; i < n; i++) {
-                float row = 0.0f;
-#pragma omp simd reduction(+ : row)
-                for (int64_t j = 0; j < n; j++) row += b[i * n + j] * dens[i * n + j];
-                tot += (double)row;
-            }
-            g[k] = (float)tot;
-        }
-}
-    if (mf->low) {
-        memcpy(coeff, g, (size_t)naux * sizeof(float));
-        gdft_metfac_coeff(blas, mf, coeff, 1);
-    } else {
-#pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
-            for (int64_t p = 0; p < naux; p++) {
-                double tot = 0.0;
-                for (int64_t k = 0; k < nfit; k++) tot += (double)rm12[p * nfit + k] * g[k];
-                coeff[p] = (float)tot;
-            }
-}
-    }
-#pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
-        for (int64_t p = 0; p < naux; p++)
-            for (int64_t q = 0; q < naux; q++) metric[p * naux + q] = (double)(coeff[p] * coeff[q]);
-}
-    if (!oo) return 0;
     float *x = gdft_scr(10, (size_t)(nfit * oo) * sizeof(float));
     /* the Cholesky back-substitution runs in place of x */
     float *d = mf->low ? x : gdft_scr(11, (size_t)(naux * oo) * sizeof(float));
@@ -797,11 +754,73 @@ int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf
             float *restrict w = wts + p * nn;
             const float c = coeff[p];
 #pragma omp simd
-            for (int64_t e = 0; e < nn; e++) w[e] = c * dens[e];
+            for (int64_t e = 0; first && e < nn; e++) w[e] = c * dens[e];
             mul_f(blas, 0, 0, n, no, no, occ, no, d + p * oo, no, 0.0f, half, no);
             mul_f_add(blas, n, n, no, -0.5f * hyb_x, half, no, occ, no, w, n);
         }
     }
     if (blas->set_threads) blas->set_threads(saved);
     return failed;
+}
+
+/* fitted derivative weights: dE = sum_P W_P . d(P|..) - 1/2 sum_PQ M_PQ dV_PQ */
+
+int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf, int64_t n, const float *dens,
+                 const float *const *occ, const int64_t *no, int64_t nset, float hyb_x, float *coeff, float *wts,
+                 double *metric, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    GDFT_SPAN_N("n", n);
+    const int64_t naux = mf->naux, nfit = mf->nfit;
+    const float *rm12 = mf->rm12;
+    const int64_t nn = n * n;
+    int64_t most = 0;
+    for (int64_t s = 0; hyb_x != 0.0f && s < nset; s++) most = no[s] > most ? no[s] : most;
+    float *g = gdft_scr(9, (size_t)nfit * sizeof(float));
+    if (!g) return 1;
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN_WORK("ints");
+#pragma omp for schedule(static) nowait
+        for (int64_t k = 0; k < nfit; k++) {
+            const float *restrict b = facs + k * nn;
+            /* float32 lanes per row; the scalar over the rows is wider */
+            double tot = 0.0;
+            for (int64_t i = 0; i < n; i++) {
+                float row = 0.0f;
+#pragma omp simd reduction(+ : row)
+                for (int64_t j = 0; j < n; j++) row += b[i * n + j] * dens[i * n + j];
+                tot += (double)row;
+            }
+            g[k] = (float)tot;
+        }
+}
+    if (mf->low) {
+        memcpy(coeff, g, (size_t)naux * sizeof(float));
+        gdft_metfac_coeff(blas, mf, coeff, 1);
+    } else {
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN_WORK("ints");
+#pragma omp for schedule(static) nowait
+            for (int64_t p = 0; p < naux; p++) {
+                double tot = 0.0;
+                for (int64_t k = 0; k < nfit; k++) tot += (double)rm12[p * nfit + k] * g[k];
+                coeff[p] = (float)tot;
+            }
+}
+    }
+#pragma omp parallel num_threads(nthreads)
+{
+    GDFT_SPAN_WORK("ints");
+#pragma omp for schedule(static) nowait
+        for (int64_t p = 0; p < naux; p++)
+            for (int64_t q = 0; q < naux; q++) metric[p * naux + q] = (double)(coeff[p] * coeff[q]);
+}
+    /* the exchange of every orbital set adds to both weights */
+    for (int64_t s = 0, first = 1; most && s < nset; s++) {
+        if (!no[s]) continue;
+        if (set_wts(blas, facs, mf, n, dens, occ[s], no[s], hyb_x, first, coeff, wts, metric, nthreads)) return 1;
+        first = 0;
+    }
+    return 0;
 }

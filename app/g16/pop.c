@@ -17,25 +17,57 @@ static void print_irr(FILE *out, const gdft_prop *p, const int *irr, int cnt, co
     if (cnt) fprintf(out, "\n");
 }
 
-static void print_eigs(FILE *out, const gdft_prop *p, int first, int cnt, const char *kind) {
+static void print_eigs(FILE *out, const char *spin, const float *eps, int cnt, const char *kind) {
     for (int i = 0; i < cnt; i++) {
-        if (i % 5 == 0) fprintf(out, "%s Alpha %5s eigenvalues -- ", i ? "\n" : "", kind);
-        fprintf(out, "%10.5f", p->eps[first + i]);
+        if (i % 5 == 0) fprintf(out, "%s%s %5s eigenvalues -- ", i ? "\n" : "", spin, kind);
+        fprintf(out, "%10.5f", eps[i]);
     }
     if (cnt) fprintf(out, "\n");
 }
 
-static void print_chg(FILE *out, const gjf_job *in, const gdft_prop *p) {
-    float q[GJF_MAXATM], heavy[GJF_MAXATM], total = 0.0f;
-    for (int a = 0; a < in->natm; a++) {
-        float pop = 0.0f;
-        for (int b = 0; b < in->natm; b++) pop += p->cond[a * in->natm + b];
-        q[a] = heavy[a] = (float)(in->z[a] - in->ncore[a]) - pop;
-        total += q[a];
+/* a (natm, natm) matrix in blocks of six columns */
+static void print_atoms(FILE *out, const gjf_job *in, const float *mat) {
+    for (int first = 0; first < in->natm; first += 6) {
+        fprintf(out, "%16d", first + 1);
+        for (int b = first + 1; b < first + 6 && b < in->natm; b++) fprintf(out, "%11d", b + 1);
+        fprintf(out, "\n");
+        for (int a = 0; a < in->natm; a++) {
+            fprintf(out, "%6d  %-2s", a + 1, g16_symbol(in->z[a]));
+            for (int b = first; b < first + 6 && b < in->natm; b++) fprintf(out, "%11.6f", mat[a * in->natm + b]);
+            fprintf(out, "\n");
+        }
     }
-    fprintf(out, " Mulliken charges:\n%16d\n", 1);
-    for (int a = 0; a < in->natm; a++) fprintf(out, "%6d  %-2s%11.6f\n", a + 1, g16_symbol(in->z[a]), q[a]);
-    fprintf(out, " Sum of Mulliken charges =%10.5f\n", total);
+}
+
+/* one atom per line, the charge and for two spins its spin density */
+static void print_cols(FILE *out, const gjf_job *in, float (*val)[GJF_MAXATM], int ncol, int heavy) {
+    fprintf(out, "%16d", 1);
+    if (ncol == 2) fprintf(out, "%11d", 2);
+    fprintf(out, "\n");
+    for (int a = 0; a < in->natm; a++) {
+        if (heavy && in->z[a] == 1) continue;
+        fprintf(out, "%6d  %-2s", a + 1, g16_symbol(in->z[a]));
+        for (int k = 0; k < ncol; k++) fprintf(out, "%11.6f", val[k][a]);
+        fprintf(out, "\n");
+    }
+}
+
+static void print_chg(FILE *out, const gjf_job *in, const gdft_prop *p) {
+    float q[2][GJF_MAXATM], total[2] = {0.0f, 0.0f};
+    const int ncol = p->nspin == 2 ? 2 : 1;
+    const char *what = ncol == 2 ? "Mulliken charges and spin densities" : "Mulliken charges";
+    for (int a = 0; a < in->natm; a++) {
+        float pop = 0.0f, spin = 0.0f;
+        for (int b = 0; b < in->natm; b++) pop += p->cond[a * in->natm + b];
+        for (int b = 0; ncol == 2 && b < in->natm; b++) spin += p->spin[a * in->natm + b];
+        q[0][a] = (float)(in->z[a] - in->ncore[a]) - pop, q[1][a] = spin;
+        total[0] += q[0][a], total[1] += spin;
+    }
+    fprintf(out, " %s:\n", what);
+    print_cols(out, in, q, ncol, 0);
+    fprintf(out, " Sum of Mulliken charges =%10.5f", total[0]);
+    if (ncol == 2) fprintf(out, "%10.5f", total[1]);
+    fprintf(out, "\n");
     /* every hydrogen joins its nearest heavy atom */
     for (int a = 0; a < in->natm; a++) {
         if (in->z[a] != 1) continue;
@@ -46,11 +78,10 @@ static void print_chg(FILE *out, const gjf_job *in, const gdft_prop *p) {
             for (int k = 0; k < 3; k++) r2 += pow(in->xyz[3 * a + k] - in->xyz[3 * b + k], 2);
             if (in->z[b] > 1 && (near < 0 || r2 < best)) near = b, best = r2;
         }
-        if (near >= 0) heavy[near] += q[a], heavy[a] = 0.0f;
+        for (int k = 0; near >= 0 && k < ncol; k++) q[k][near] += q[k][a], q[k][a] = 0.0f;
     }
-    fprintf(out, " Mulliken charges with hydrogens summed into heavy atoms:\n%16d\n", 1);
-    for (int a = 0; a < in->natm; a++)
-        if (in->z[a] > 1) fprintf(out, "%6d  %-2s%11.6f\n", a + 1, g16_symbol(in->z[a]), heavy[a]);
+    fprintf(out, " %s with hydrogens summed into heavy atoms:\n", what);
+    print_cols(out, in, q, ncol, 1);
 }
 
 /* "XX=      value" entries, per_line to a line */
@@ -98,34 +129,57 @@ void g16_print_dexp(FILE *out, const char *label, double val) {
 void g16_print_orbsym(FILE *out, const gdft_prop *p) {
     if (!p->nirr) return;
     fprintf(out, " Orbital symmetries:\n");
-    g16_print_irreps(out, p, p->irr);
+    g16_print_irreps(out, p, p->irr, p->nspin == 2 ? p->irr_b : NULL);
 }
 
-void g16_print_irreps(FILE *out, const gdft_prop *p, const int *irr) {
-    print_irr(out, p, irr, p->nocc, "Occupied");
-    print_irr(out, p, irr + p->nocc, p->nmo - p->nocc, "Virtual");
+static void print_set(FILE *out, const gdft_prop *p, const int *irr, int nocc) {
+    print_irr(out, p, irr, nocc, "Occupied");
+    print_irr(out, p, irr + nocc, p->nmo - nocc, "Virtual");
+}
+
+void g16_print_irreps(FILE *out, const gdft_prop *p, const int *irr, const int *irr_b) {
+    if (irr_b) fprintf(out, " Alpha Orbitals:\n");
+    print_set(out, p, irr, p->nocc);
+    if (!irr_b) return;
+    fprintf(out, " Beta  Orbitals:\n");
+    print_set(out, p, irr_b, p->nbeta);
+}
+
+int g16_state_irr(const gdft_prop *p, const int *irr, const int *irr_b) {
+    /* doubly occupied orbitals are totally symmetric together */
+    int state = 0;
+    if (!irr_b) return state;
+    for (int i = 0; i < p->nocc && i < p->nmo; i++) {
+        if (irr[i] < 0) return -1;
+        state = p->prod[state][irr[i]];
+    }
+    for (int i = 0; i < p->nbeta && i < p->nmo; i++) {
+        if (irr_b[i] < 0) return -1;
+        state = p->prod[state][irr_b[i]];
+    }
+    return state;
 }
 
 void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn) {
     static const char *rule = " **********************************************************************";
-    const int nocc = p->nocc, nvir = p->nmo - p->nocc;
+    const int unres = p->nspin == 2;
     fprintf(out, "\n%s\n\n            Population analysis using the SCF Density.\n\n%s\n\n", rule, rule);
     if (p->nirr) {
         g16_print_orbsym(out, p);
-        fprintf(out, " The electronic state is 1-%s.\n", p->irr_name[0]);
+        const int state = g16_state_irr(p, p->irr, unres ? p->irr_b : NULL);
+        if (state >= 0) fprintf(out, " The electronic state is %d-%s.\n", in->mult, p->irr_name[state]);
     }
-    print_eigs(out, p, 0, nocc, " occ.");
-    print_eigs(out, p, nocc, nvir, "virt.");
+    print_eigs(out, " Alpha", p->eps, p->nocc, " occ.");
+    print_eigs(out, " Alpha", p->eps + p->nocc, p->nmo - p->nocc, "virt.");
+    if (unres) {
+        print_eigs(out, "  Beta", p->eps_b, p->nbeta, " occ.");
+        print_eigs(out, "  Beta", p->eps_b + p->nbeta, p->nmo - p->nbeta, "virt.");
+    }
     fprintf(out, "          Condensed to atoms (all electrons):\n");
-    for (int first = 0; first < in->natm && in->level != GJF_TERSE; first += 6) {
-        fprintf(out, "%16d", first + 1);
-        for (int b = first + 1; b < first + 6 && b < in->natm; b++) fprintf(out, "%11d", b + 1);
-        fprintf(out, "\n");
-        for (int a = 0; a < in->natm; a++) {
-            fprintf(out, "%6d  %-2s", a + 1, g16_symbol(in->z[a]));
-            for (int b = first; b < first + 6 && b < in->natm; b++) fprintf(out, "%11.6f", p->cond[a * in->natm + b]);
-            fprintf(out, "\n");
-        }
+    if (in->level != GJF_TERSE) print_atoms(out, in, p->cond);
+    if (unres && in->level != GJF_TERSE) {
+        fprintf(out, "          Atomic-Atomic Spin Densities.\n");
+        print_atoms(out, in, p->spin);
     }
     print_chg(out, in, p);
     print_moms(out, in, p);

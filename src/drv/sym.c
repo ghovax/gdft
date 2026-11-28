@@ -86,6 +86,14 @@ int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const float *c, int64_
         bl->sgemm(101, 112, 111, nmo, s.np, m->nao, 1.0f, c, nmo, s.phi, s.np, 0.0f, val, s.np);
         prop->nirr = s.nirr;
         for (int r = 0; r < s.nirr; r++) memcpy(prop->irr_name[r], s.names[r], sizeof(prop->irr_name[r]));
+        /* characters multiply under every operation */
+        for (int a = 0; a < s.nirr; a++)
+            for (int b = 0; b < s.nirr; b++)
+                for (int r = 0; r < s.nirr; r++) {
+                    int same = 1;
+                    for (int op = 0; op < s.nirr; op++) same &= s.chi[r][op] == s.chi[a][op] * s.chi[b][op];
+                    if (same) prop->prod[a][b] = (unsigned char)r;
+                }
         for (int64_t i = 0; i < cnt; i++) prop->irr[i] = irrep_of(&s, val + i * s.np);
     }
     free(val), free(s.phi);

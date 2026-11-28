@@ -29,6 +29,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     memset(res, 0, sizeof(*res));
     res->grad = grad, res->prop = prop;
     res->states = states, res->state_cap = state_cap;
+    /* excited states and the replacing backends are restricted */
+    if (job->unres && (work == GDFT_TDA || work == GDFT_RPA || job->root > 0 || job->ref || job->chk)) return -1;
     double mark = now_sec();
     gdft_mol m;
     if (gdft_mol_init(&m, job) != 0) {

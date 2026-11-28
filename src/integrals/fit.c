@@ -57,7 +57,8 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
 
 int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float *store,
                  const gdft_metfac *mf, int64_t pack, const int64_t *offs, int64_t norb, const double *schwarz,
-                 const double *dens, const float *occ, int64_t no, double hyb_x, double tol, int *atm, int64_t natm,
+                 const double *dens, const float *const *occ, const int64_t *no, int64_t nset, double hyb_x,
+                 double tol, int *atm, int64_t natm,
                  int *bas, int64_t nbas, double *env, double *grad, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nbas", nbas);
@@ -84,7 +85,7 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
             for (int64_t p = 0; p < naux; p++)
                 for (int64_t q = 0; q < naux; q++) metric[p * naux + q] = (double)(coeff[p] * coeff[q]);
         } else {
-            bad = gdft_df_gwts(blas, store, mf, n, dens_f, occ, no, (float)hyb_x, coeff, wts, metric, nthreads);
+            bad = gdft_df_gwts(blas, store, mf, n, dens_f, occ, no, nset, (float)hyb_x, coeff, wts, metric, nthreads);
         }
     }
     if (!bad) {

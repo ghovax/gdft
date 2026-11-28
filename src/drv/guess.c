@@ -56,7 +56,9 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             const int nel = m->zval[a];
             if (m->ecp[a]) {
                 gdft_job one = atom_job;
-                one.natm = 1, one.z = &z, one.xyz = m->xyz_d + 3 * a, one.charge = 0;
+                /* only the tables and the potential are used, so the charge just makes any valence a closed shell */
+                one.natm = 1, one.z = &z, one.xyz = m->xyz_d + 3 * a, one.charge = m->zval[a] % 2;
+                one.smult = 0, one.unres = 0;
                 gdft_mol core = {0};
                 float *pot = calloc((size_t)na2, sizeof(float));
                 if (!pot || gdft_mol_init(&core, &one) || gdft_ecp_add(&core, bl, 1, pot)) status = -1;

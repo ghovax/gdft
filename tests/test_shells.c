@@ -76,7 +76,10 @@ static void chk_fit_grad(const gdft_blas *bl, int *atm, int *bas, double *env) {
     ASSERT_TRUE(kept == NX);
     gdft_df_facs(bl, raw, rm12, NX, kept, N, facs, 1);
     float coeff[NX], wts[NX * N * N], orb[4 * 3] = {0}, aux[NX * 3] = {0};
-    ASSERT_TRUE(!gdft_df_gwts(bl, facs, &(const gdft_metfac){.naux = NX, .nfit = kept, .rm12 = rm12}, N, dens_f, occ, NO, (float)hyb, coeff, wts, metric, 1));
+    const float *const sets[1] = {occ};
+    const int64_t nset_occ[1] = {NO};
+    ASSERT_TRUE(!gdft_df_gwts(bl, facs, &(const gdft_metfac){.naux = NX, .nfit = kept, .rm12 = rm12}, N, dens_f, sets,
+                              nset_occ, 1, (float)hyb, coeff, wts, metric, 1));
     const int64_t w3d = gdft_query_work((int64_t)int3c2e_ip1_sph, 3, atm, 3, bas, 7, env);
     gdft_3c_grad((int64_t)int3c2e_ip1_sph, 0, w3d, offs, ao_sh, aux_sh, wts, NULL, NULL, N, ones, 0.0, orb, aux, atm, 3, bas, 7, env, 1);
     const int64_t w2d = gdft_query_work((int64_t)int2c2e_ip1_sph, 2, atm, 3, bas, 7, env);

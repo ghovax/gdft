@@ -74,6 +74,9 @@ static int list_arrays(gdft_ckpt *c, field_t *f) {
     ARRAY("mo", c->mo, nao * nmo, 1);
     ARRAY("eps", c->eps, nmo, 1);
     ARRAY("dens", c->dens, nao * nao, 1);
+    ARRAY("mob", c->mo_b, nao * nmo, 0);
+    ARRAY("epsb", c->eps_b, nmo, 0);
+    ARRAY("sdens", c->spin_dens, nao * nao, 0);
     ARRAY("grad", c->grad, 3 * natm, 0);
     ARRAY("shatom", c->sh_atom, nsh, 1);
     ARRAY("shl", c->sh_l, nsh, 1);
@@ -102,6 +105,7 @@ void gdft_ckopt_free(gdft_ckopt *o) {
 
 void gdft_ckpt_free(gdft_ckpt *c) {
     free(c->z), free(c->ncore), free(c->cartd), free(c->xyz), free(c->mo), free(c->eps), free(c->dens), free(c->grad);
+    free(c->mo_b), free(c->eps_b), free(c->spin_dens);
     free(c->sh_atom), free(c->sh_l), free(c->sh_nprim), free(c->expn), free(c->coeffs);
     gdft_ckopt_free(&c->opt);
     memset(c, 0, sizeof(*c));

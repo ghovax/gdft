@@ -91,7 +91,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     /* the job reads in->xyz, so orienting it here orients the whole calculation */
     if (g16_frame_set(&frame, in, job.bl)) goto done;
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
-    snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func));
+    snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func, in->unres));
     snprintf(ck.label, sizeof(ck.label), "%s", in->label);
     snprintf(ck.jobtype, sizeof(ck.jobtype), "%s", JOB_TYPES[in->work]);
     if (in->opt_restart) {
@@ -113,6 +113,15 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     prop.cond = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop.cond));
     if (prop.guess) prop.guess[0] = -1;
     if (!prop.eps || !prop.irr || !prop.guess || !prop.cond) {
+        fprintf(out, " Not enough memory to run at all.\n");
+        goto done;
+    }
+    prop.eps_b = malloc((size_t)prop.cap * sizeof(*prop.eps_b));
+    prop.irr_b = malloc((size_t)prop.cap * sizeof(*prop.irr_b));
+    prop.guess_b = malloc((size_t)prop.cap * sizeof(*prop.guess_b));
+    prop.spin = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop.spin));
+    if (prop.guess_b) prop.guess_b[0] = -1;
+    if (!prop.eps_b || !prop.irr_b || !prop.guess_b || !prop.spin) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
     }
@@ -149,6 +158,7 @@ done:
     if (log->tdlog) fclose(log->tdlog);
     free(log->tdha);
     free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);
+    free(prop.eps_b), free(prop.irr_b), free(prop.guess_b), free(prop.spin);
     free(grad), free(fin), free(log);
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);

@@ -78,8 +78,9 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     put_int(fp, "Charge", c->charge);
     put_int(fp, "Multiplicity", c->mult);
     put_int(fp, "Number of electrons", nelec);
-    put_int(fp, "Number of alpha electrons", nelec / 2);
-    put_int(fp, "Number of beta electrons", nelec / 2);
+    const long unpaired = c->mult > 1 ? c->mult - 1 : 0;
+    put_int(fp, "Number of alpha electrons", (nelec + unpaired) / 2);
+    put_int(fp, "Number of beta electrons", (nelec - unpaired) / 2);
     put_int(fp, "Number of basis functions", nao);
     put_int(fp, "Number of independent functions", nmo);
     for (int a = 0; a < natm; a++) li[a] = c->z[a];
@@ -115,14 +116,29 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     put_reals(fp, "Coordinates of each shell", re, 3 * nsh);
     put_real(fp, "SCF Energy", c->energy);
     put_real(fp, "Total Energy", c->energy);
-    for (long k = 0; k < nmo; k++) re[k] = c->eps[k];
-    put_reals(fp, "Alpha Orbital Energies", re, nmo);
-    for (long k = 0; k < nmo; k++)
-        for (long i = 0; i < nao; i++) re[k * nao + i] = scale[order[i]] * c->mo[order[i] * nmo + k];
-    put_reals(fp, "Alpha MO coefficients", re, nao * nmo);
-    for (long i = 0, t = 0; i < nao; i++)
-        for (long j = 0; j <= i; j++, t++) re[t] = scale[order[i]] * scale[order[j]] * c->dens[order[i] * nao + order[j]];
-    put_reals(fp, "Total SCF Density", re, ntri);
+    const float *const eps[2] = {c->eps, c->eps_b}, *const mo[2] = {c->mo, c->mo_b};
+    const float *const dens[2] = {c->dens, c->spin_dens};
+    static const char *const SPIN[2] = {"Alpha", "Beta"};
+    static const char *const DENS[2] = {"Total SCF Density", "Spin SCF Density"};
+    const int nspin = c->mo_b && c->eps_b && c->spin_dens ? 2 : 1;
+    char name[48];
+    for (int s = 0; s < nspin; s++) {
+        for (long k = 0; k < nmo; k++) re[k] = eps[s][k];
+        snprintf(name, sizeof(name), "%s Orbital Energies", SPIN[s]);
+        put_reals(fp, name, re, nmo);
+    }
+    for (int s = 0; s < nspin; s++) {
+        for (long k = 0; k < nmo; k++)
+            for (long i = 0; i < nao; i++) re[k * nao + i] = scale[order[i]] * mo[s][order[i] * nmo + k];
+        snprintf(name, sizeof(name), "%s MO coefficients", SPIN[s]);
+        put_reals(fp, name, re, nao * nmo);
+    }
+    for (int s = 0; s < nspin; s++) {
+        for (long i = 0, t = 0; i < nao; i++)
+            for (long j = 0; j <= i; j++, t++)
+                re[t] = scale[order[i]] * scale[order[j]] * dens[s][order[i] * nao + order[j]];
+        put_reals(fp, DENS[s], re, ntri);
+    }
     if (c->grad) put_reals(fp, "Cartesian Gradient", c->grad, 3 * natm);
     const int bad = ferror(fp) | fclose(fp);
     free(li), free(order), free(re), free(scale);

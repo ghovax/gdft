@@ -282,7 +282,7 @@ void g16_print_system(g16_trace *t, const gdft_job *job) {
     print_basis(t, job);
     int nelec = -in->charge;
     for (int a = 0; a < in->natm; a++) nelec += in->z[a] - in->ncore[a];
-    fprintf(out, "%6d alpha electrons%9d beta electrons\n", nelec / 2, nelec / 2);
+    fprintf(out, "%6d alpha electrons%9d beta electrons\n", (nelec + in->mult - 1) / 2, (nelec - in->mult + 1) / 2);
     fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", g16_nn_energy(in, in->xyz));
 }
 
@@ -348,8 +348,12 @@ static void print_guess(const g16_trace *t) {
     const gdft_prop *p = t->prop;
     if (t->nstep <= 1 && p && p->nirr && t->nadapt == p->nirr && p->guess && p->guess[0] >= 0) {
         fprintf(out, " Initial guess orbital symmetries:\n");
-        g16_print_irreps(out, p, p->guess);
-        fprintf(out, " The electronic state of the initial guess is 1-%s.\n", p->irr_name[0]);
+        const int unres = t->in->unres && p->guess_b && p->guess_b[0] >= 0;
+        if (t->in->unres && !unres) return;
+        g16_print_irreps(out, p, p->guess, unres ? p->guess_b : NULL);
+        const int state = g16_state_irr(p, p->guess, unres ? p->guess_b : NULL);
+        if (state >= 0)
+            fprintf(out, " The electronic state of the initial guess is %d-%s.\n", t->in->mult, p->irr_name[state]);
     }
 }
 
@@ -373,18 +377,32 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     }
     t->ncycle = 0;
     if (res->scf_unconv) fprintf(out, " >>>>>>>>>> Convergence criterion not met.\n");
-    fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n", g16_method(t->in->func), res->energy,
-            res->iters);
+    fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n", g16_method(t->in->func, t->in->unres),
+            res->energy, res->iters);
     const gdft_prop *p = t->prop;
-    if (!p || p->ke == 0.0f) return;
-    char conv[32];
-    fprintf(out, "            NFock=%3d  Conv=%s     -V/T=%7.4f\n", res->iters,
-            g16_frac(res->scf_rmsd, 2, conv, sizeof(conv)), 1.0 - res->energy / p->ke);
-    if (t->in->level != GJF_VERBOSE) return;
-    g16_print_dexp(out, " KE=", p->ke);
-    g16_print_dexp(out, " PE=", p->en);
-    g16_print_dexp(out, " EE=", res->energy - p->ke - p->en - t->nn);
-    fprintf(out, "\n");
+    const int props = p && p->ke != 0.0f;
+    if (props) {
+        char conv[32];
+        fprintf(out, "            NFock=%3d  Conv=%s     -V/T=%7.4f\n", res->iters,
+                g16_frac(res->scf_rmsd, 2, conv, sizeof(conv)), 1.0 - res->energy / p->ke);
+    }
+    if (t->in->unres) {
+        /* the orbitals are real, so <Sx>, <Sy> and <L.S> vanish */
+        const double sz = 0.5 * (t->in->mult - 1);
+        fprintf(out, " <Sx>= 0.0000 <Sy>= 0.0000 <Sz>=%7.4f <S**2>=%7.4f S=%7.4f\n", sz, res->s2,
+                sqrt(res->s2 + 0.25) - 0.5);
+        fprintf(out, " <L.S>= 0.000000000000E+00\n");
+    }
+    if (props && t->in->level == GJF_VERBOSE) {
+        g16_print_dexp(out, " KE=", p->ke);
+        g16_print_dexp(out, " PE=", p->en);
+        g16_print_dexp(out, " EE=", res->energy - p->ke - p->en - t->nn);
+        fprintf(out, "\n");
+    }
+    if (t->in->unres) {
+        fprintf(out, " Annihilation of the first spin contaminant:\n");
+        fprintf(out, " S**2 before annihilation%11.4f,   after%11.4f\n", res->s2, res->s2a);
+    }
 }
 
 /* one of the two "Ground to excited state" tables */
