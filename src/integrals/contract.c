@@ -754,7 +754,7 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
             float *restrict w = wts + p * nn;
             const float c = coeff[p];
 #pragma omp simd
-            for (int64_t e = 0; first && e < nn; e++) w[e] = c * dens[e];
+            for (int64_t e = 0; e < (first ? nn : 0); e++) w[e] = c * dens[e];
             mul_f(blas, 0, 0, n, no, no, occ, no, d + p * oo, no, 0.0f, half, no);
             mul_f_add(blas, n, n, no, -0.5f * hyb_x, half, no, occ, no, w, n);
         }
