@@ -83,107 +83,7 @@ typedef struct {
     int disp, rohf, rel, post_hf, cas_elec, cas_orb, nddo, prop_flags;
 } bench_case_t;
 
-static const char *XYZ_WATER =
-    "3\nwater\n"
-    "O 0.0 0.0 0.1173\n"
-    "H 0.0 0.7572 -0.4692\n"
-    "H 0.0 -0.7572 -0.4692\n";
-
-static const char *XYZ_AMMONIUM =
-    "5\nammonium\n"
-    "N 0.000000 0.000000 0.000000\n"
-    "H 0.630000 0.630000 0.630000\n"
-    "H -0.630000 -0.630000 0.630000\n"
-    "H -0.630000 0.630000 -0.630000\n"
-    "H 0.630000 -0.630000 -0.630000\n";
-
-static const char *XYZ_DIMER =
-    "6\nwater dimer\n"
-    "O 0.000000 0.000000 0.117300\n"
-    "H 0.000000 0.757200 -0.469200\n"
-    "H 0.000000 -0.757200 -0.469200\n"
-    "O 2.900000 0.000000 -0.117300\n"
-    "H 2.140000 0.000000 0.469200\n"
-    "H 3.657000 0.000000 0.469200\n";
-
-static const char *XYZ_FORMALDEHYDE =
-    "4\nformaldehyde\n"
-    "C 0.000000  0.000000 -0.529000\n"
-    "O 0.000000  0.000000  0.676000\n"
-    "H 0.000000  0.935000 -1.115000\n"
-    "H 0.000000 -0.935000 -1.115000\n";
-
-static const char *XYZ_METHANOL =
-    "6\nmethanol\n"
-    "C -0.046000  0.663000  0.000000\n"
-    "O -0.046000 -0.758000  0.000000\n"
-    "H -1.087000  0.976000  0.000000\n"
-    "H  0.440000  1.072000  0.890000\n"
-    "H  0.440000  1.072000 -0.890000\n"
-    "H  0.860000 -1.058000  0.000000\n";
-
-
-static const char *XYZ_CH4 =
-    "5\nmethane\n"
-    "C  0.000000  0.000000  0.000000\n"
-    "H  0.629118  0.629118  0.629118\n"
-    "H -0.629118 -0.629118  0.629118\n"
-    "H -0.629118  0.629118 -0.629118\n"
-    "H  0.629118 -0.629118 -0.629118\n";
-
-static const char *XYZ_NH3 =
-    "4\nammonia\n"
-    "N  0.000000  0.000000  0.116000\n"
-    "H  0.000000  0.939000 -0.271000\n"
-    "H  0.813000 -0.469500 -0.271000\n"
-    "H -0.813000 -0.469500 -0.271000\n";
-
-static const char *XYZ_C2H4 =
-    "6\nethene\n"
-    "C  0.000000  0.000000  0.665000\n"
-    "C  0.000000  0.000000 -0.665000\n"
-    "H  0.000000  0.923000  1.239000\n"
-    "H  0.000000 -0.923000  1.239000\n"
-    "H  0.000000  0.923000 -1.239000\n"
-    "H  0.000000 -0.923000 -1.239000\n";
-
-static const char *XYZ_CO =
-    "2\ncarbon monoxide\n"
-    "C  0.000000  0.000000 -0.646000\n"
-    "O  0.000000  0.000000  0.484000\n";
-
-static const char *XYZ_HCN =
-    "3\nhydrogen cyanide\n"
-    "H  0.000000  0.000000 -1.564000\n"
-    "C  0.000000  0.000000 -0.499000\n"
-    "N  0.000000  0.000000  0.654000\n";
-
-static const char *XYZ_CH3 =
-    "4\nmethyl radical\n"
-    "C  0.000000  0.000000  0.000000\n"
-    "H  1.079000  0.000000  0.000000\n"
-    "H -0.539500  0.934400  0.000000\n"
-    "H -0.539500 -0.934400  0.000000\n";
-
-static const char *XYZ_O2 =
-    "2\ndioxygen triplet\n"
-    "O  0.000000  0.000000  0.604000\n"
-    "O  0.000000  0.000000 -0.604000\n";
-
-static const char *XYZ_BENZENE =
-    "12\nbenzene\n"
-    "C  1.39500000  0.00000000 0.0\n"
-    "H  2.48000000  0.00000000 0.0\n"
-    "C  0.69750000  1.20810544 0.0\n"
-    "H  1.24000000  2.14774300 0.0\n"
-    "C -0.69750000  1.20810544 0.0\n"
-    "H -1.24000000  2.14774300 0.0\n"
-    "C -1.39500000  0.00000000 0.0\n"
-    "H -2.48000000  0.00000000 0.0\n"
-    "C -0.69750000 -1.20810544 0.0\n"
-    "H -1.24000000 -2.14774300 0.0\n"
-    "C  0.69750000 -1.20810544 0.0\n"
-    "H  1.24000000 -2.14774300 0.0\n";
+#include "mol_xyz.h"
 
 static const bench_case_t CASES[] = {
     {"water_sp_hf",          "water",      NULL, 0, 1, "def2svp", FUNC_HF,    WK_SP,     1, -75.960983276, 0.0, 0.0},
@@ -255,14 +155,26 @@ static const bench_case_t CASES[] = {
     {"ch3_sp_uhf_epr",            "ch3",          NULL, 0, 2, "sto3g",   FUNC_HF,        WK_SP,    1, -39.0700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
     {"o2_sp_rohf",                "o2",           NULL, 0, 3, "def2svp", FUNC_HF,        WK_SP,    1, -149.6000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1},
     {"nh3_nbo_hf",                "nh3",          NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,    1, -55.4500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16},
+    {"bf3_sp_b3lyp",              "bf3",          NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -324.2000,   0.0, 0.0},
+    {"sif4_sp_pbe0",              "sif4",         NULL, 0, 1, "def2svp", FUNC_PBE0,      WK_SP,     1, -688.8000,   0.0, 0.0},
+    {"so2_force_pbe_gd3bj",       "so2",          NULL, 0, 1, "def2svp", FUNC_PBE,       WK_FORCE,  1, -548.2000,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"ch2cl2_sp_mp2",             "ch2cl2",       NULL, 0, 1, "def2svp", FUNC_MP2,       WK_SP,     1, -959.0000,   0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1},
+    {"ticl4_sp_pbe",              "ticl4",        NULL, 0, 1, "def2svp", FUNC_PBE,       WK_SP,     1, -2689.0000,  0.0, 0.0},
+    {"br2_sp_x2c",                "br2",          NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,     1, -5145.0000,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
+    {"thiophene_sp_cam_b3lyp",    "thiophene",    NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP,     1, -552.7000,   0.0, 0.0},
+    {"thiophene_td_b3lyp",        "thiophene",    NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_TD_RPA, 1, -552.8000,   0.0, 0.0},
+    {"alanine_sp_wb97xd",         "alanine",      NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_SP,     1, -323.6000,   0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"aspirin_sp_b3lyp_gd3",      "aspirin",      NULL, 0, 1, "sto3g",   FUNC_B3LYP,     WK_SP,     1, -640.0000,   0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"zn_acac2_sp_pbe",           "zinc_acetylacetonate", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP,     1, -2450.0000,  0.0, 0.0},
+    {"li_bilayer_pbe_gd3bj",      "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -770.0000,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"li_bilayer_force_gd3bj",    "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_FORCE,  1, -770.0000,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"fe_coronene_pbe",           "fe_coronene",  NULL, 2, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -2160.0000,  0.0, 0.0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
 static int elem_z(const char *sym) {
-    if (strcmp(sym, "H") == 0) return 1;
-    if (strcmp(sym, "C") == 0) return 6;
-    if (strcmp(sym, "N") == 0) return 7;
-    if (strcmp(sym, "O") == 0) return 8;
+    for (int z = 1; *gdft_pg_symbol(z); z++)
+        if (strcasecmp(sym, gdft_pg_symbol(z)) == 0) return z;
     return 0;
 }
 
@@ -280,6 +192,17 @@ static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
     if (strcmp(mol_name, "hcn") == 0) return XYZ_HCN;
     if (strcmp(mol_name, "ch3") == 0) return XYZ_CH3;
     if (strcmp(mol_name, "o2") == 0) return XYZ_O2;
+    if (strcmp(mol_name, "bf3") == 0) return XYZ_BF3;
+    if (strcmp(mol_name, "sif4") == 0) return XYZ_SIF4;
+    if (strcmp(mol_name, "so2") == 0) return XYZ_SO2;
+    if (strcmp(mol_name, "ch2cl2") == 0) return XYZ_CH2CL2;
+    if (strcmp(mol_name, "ticl4") == 0) return XYZ_TICL4;
+    if (strcmp(mol_name, "br2") == 0) return XYZ_BR2;
+    if (strcmp(mol_name, "thiophene") == 0) return XYZ_THIOPHENE;
+    if (strcmp(mol_name, "alanine") == 0) return XYZ_ALANINE;
+    if (strcmp(mol_name, "aspirin") == 0) return XYZ_ASPIRIN;
+    if (strcmp(mol_name, "fe_coronene") == 0) return XYZ_FE_CORONENE;
+    if (strcmp(mol_name, "li_bilayer") == 0) return XYZ_LI_BILAYER;
     char path[512];
     snprintf(path, sizeof(path), "benchmarks/molecules/%s.xyz", mol_name);
     FILE *fp = fopen(path, "r");

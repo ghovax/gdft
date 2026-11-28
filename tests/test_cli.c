@@ -440,6 +440,38 @@ static void t_div_sys(void) {
     write_text("a.gjf", "#P ROHF/STO-3G\n\no2\n\n0 3\nO 0 0 0.604\nO 0 0 -0.604\n");
     ASSERT_EQ(run_g16("a.gjf"), 0);
     ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P B3LYP/STO-3G\n\nbf3\n\n0 1\nB 0 0 0\nF 1.307 0 0\nF -0.6535 1.1319 0\nF -0.6535 -1.1319 0\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P PBEPBE/STO-3G EmpiricalDispersion=GD3BJ\n\nso2\n\n0 1\nS 0 0 0.365\nO 0 1.238 -0.365\nO 0 -1.238 -0.365\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G NMR=GIAO\n\nch2cl2\n\n0 1\nC 0 0 0.757\nH 0 0.892 1.380\nH 0 -0.892 1.380\nCl 1.471 0 -0.228\nCl -1.471 0 -0.228\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "SCF GIAO Magnetic shielding tensor") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G Pop=NBO\n\nsih4\n\n0 1\nSi 0 0 0\nH 0.854 0.854 0.854\nH -0.854 -0.854 0.854\nH -0.854 0.854 -0.854\nH 0.854 -0.854 -0.854\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Lewis Bonds: 4") != NULL);
+
+    write_text("a.gjf", "#P PBEPBE/STO-3G\n\nticl4\n\n0 1\nTi 0 0 0\nCl 1.253 1.253 1.253\nCl -1.253 -1.253 1.253\nCl -1.253 1.253 -1.253\nCl 1.253 -1.253 -1.253\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G Integral=X2C\n\nbr2\n\n0 1\nBr 0 0 1.14\nBr 0 0 -1.14\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P CAM-B3LYP/STO-3G\n\nthiophene\n\n0 1\nS 0 0 1.189\nC 0 1.237 -0.015\nC 0 0.713 -1.281\nC 0 -0.713 -1.281\nC 0 -1.237 -0.015\nH 0 2.275 0.278\nH 0 1.318 -2.177\nH 0 -1.318 -2.177\nH 0 -2.275 0.278\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P PBEPBE/STO-3G EmpiricalDispersion=GD3BJ\n\nli_bilayer\n\n1 1\nLi 0.0000 0.0000 0.0000\nC 1.4200 -1.2298 -1.7000\nC 0.7100 0.0000 -1.7000\nC -0.7100 0.0000 -1.7000\nC -1.4200 -1.2298 -1.7000\nC -0.7100 -2.4595 -1.7000\nC 0.7100 -2.4595 -1.7000\nC 1.4200 1.2298 -1.7000\nC 0.7100 2.4595 -1.7000\nC -0.7100 2.4595 -1.7000\nC -1.4200 1.2298 -1.7000\nH 2.5100 -1.2298 -1.7000\nH -2.5100 -1.2298 -1.7000\nH -1.2550 -3.4035 -1.7000\nH 1.2550 -3.4035 -1.7000\nH 2.5100 1.2298 -1.7000\nH 1.2550 3.4035 -1.7000\nH -1.2550 3.4035 -1.7000\nH -2.5100 1.2298 -1.7000\nC 1.4200 -1.2298 1.7000\nC 0.7100 0.0000 1.7000\nC -0.7100 0.0000 1.7000\nC -1.4200 -1.2298 1.7000\nC -0.7100 -2.4595 1.7000\nC 0.7100 -2.4595 1.7000\nC 1.4200 1.2298 1.7000\nC 0.7100 2.4595 1.7000\nC -0.7100 2.4595 1.7000\nC -1.4200 1.2298 1.7000\nH 2.5100 -1.2298 1.7000\nH -2.5100 -1.2298 1.7000\nH -1.2550 -3.4035 1.7000\nH 1.2550 -3.4035 1.7000\nH 2.5100 1.2298 1.7000\nH 1.2550 3.4035 1.7000\nH -1.2550 3.4035 1.7000\nH -2.5100 1.2298 1.7000\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
 }
 
 static void t_cli_opt(void) {
