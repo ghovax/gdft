@@ -362,6 +362,8 @@ typedef void (*gdft_opt_trace)(void *ctx, const gdft_opt_step *step);
 /* Single point, forces or excited states; returns 0 on success. */
 /* label of a stage_ms entry */
 const char *gdft_stage_name(int stage);
+/* the van der Waals radius in angstrom that scales the solvation sphere of an element up to Kr, else 0 */
+double gdft_solv_radius(int z);
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 /* The coordinates gdft_opt_run starts from (those of job->ck when restarting) and their values at the starting
  * geometry. Returns their number, filling crd and q only when it fits cap, or -1. */

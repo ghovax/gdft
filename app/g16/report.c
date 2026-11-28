@@ -100,6 +100,78 @@ void g16_link(g16_trace *t, int next) {
     fprintf(t->out, " (Enter %.*sl%d.exe)\n", dir, t->exe, next);
 }
 
+/* the most abundant isotope of the elements Gaussian logs on this machine describe: mass number, mass, twice the
+ * nuclear spin, quadrupole moment in fm^2 and magnetic moment in nuclear magnetons */
+typedef struct {
+    int z, a;
+    double mass;
+    int spin;
+    double quad, mag;
+} isotope;
+
+static const isotope ISOTOPES[] = {
+    {1, 1, 1.0078250, 1, 0.0, 2.792846},    {2, 4, 4.0026032, 0, 0.0, 0.0},
+    {6, 12, 12.0, 0, 0.0, 0.0},             {7, 14, 14.0030740, 2, 2.044, 0.403761},
+    {8, 16, 15.9949146, 0, 0.0, 0.0},       {35, 79, 78.9183361, 3, 31.3, 2.106399},
+};
+
+static const isotope *find_isotope(int z) {
+    for (size_t i = 0; i < sizeof(ISOTOPES) / sizeof(ISOTOPES[0]); i++)
+        if (ISOTOPES[i].z == z) return &ISOTOPES[i];
+    return NULL;
+}
+
+/* the atom counts and the nuclear table of #p, omitted for elements without data */
+static void print_nuclei(FILE *out, const gjf_job *in) {
+    static const char *const NAME[] = {"IAtWgt=", "AtmWgt=", "NucSpn=", "AtZEff=", "NQMom=", "NMagM=", "AtZNuc="};
+    fprintf(out, " NAtoms=%7d NQM=%9d NQMF=%8d NMMI=%7d NMMIF=%7d\n", in->natm, in->natm, 0, 0, 0);
+    fprintf(out, "                NMic=       0 NMicF=      0.\n");
+    for (int a = 0; a < in->natm; a++)
+        if (!find_isotope(in->z[a])) return;
+    fprintf(out, "                    Isotopes and Nuclear Properties:\n");
+    fprintf(out, " (Nuclear quadrupole moments (NQMom) in fm**2, nuclear magnetic moments (NMagM)\n");
+    fprintf(out, "  in nuclear magnetons)\n\n");
+    for (int at = 0; at < in->natm; at += 10) {
+        const int end = in->natm < at + 10 ? in->natm : at + 10;
+        fprintf(out, "  Atom");
+        for (int a = at; a < end; a++) fprintf(out, a == at ? "%10d" : "%12d", a + 1);
+        fprintf(out, "\n");
+        for (int row = 0; row < 7; row++) {
+            fprintf(out, " %-7s", NAME[row]);
+            for (int a = at; a < end; a++) {
+                const isotope *s = find_isotope(in->z[a]);
+                if (row == 0 || row == 2)
+                    fprintf(out, "%12d", row ? s->spin : s->a);
+                else
+                    fprintf(out, "%12.7f", row == 1   ? s->mass
+                                          : row == 3 ? -0.0
+                                          : row == 4 ? s->quad
+                                          : row == 5 ? s->mag
+                                                     : (double)in->z[a]);
+            }
+            fprintf(out, "\n");
+        }
+    }
+}
+
+/* the functional codes and scalings Gaussian prints for the supported methods */
+static void print_functional(FILE *out, int func) {
+    static const struct {
+        int code;
+        const char *dft, *name;
+        double hfx, dfx[4];
+    } FUNC[] = {[GJF_HF] = {0, "F", "Ex=HF Corr=None", 1.0, {1.0, 1.0, 1.0, 1.0}},
+                [GJF_SVWN5] = {201, "T", "Ex=S Corr=VWN5", 0.0, {1.0, 1.0, 1.0, 1.0}},
+                [GJF_PBE] = {1009, "T", "Ex=PBE Corr=PBE", 0.0, {1.0, 1.0, 1.0, 1.0}},
+                [GJF_B3LYP] = {402, "T", "Ex+Corr=B3LYP", 0.2, {0.8, 0.72, 1.0, 0.81}},
+                [GJF_PBE0] = {1009, "T", "Ex+Corr=PBE1PBE", 0.25, {0.75, 0.75, 1.0, 1.0}}};
+    fprintf(out, " IExCor=%5d DFT=%s %s ExCW=0 ScaHFX=%10.6f\n", FUNC[func].code, FUNC[func].dft, FUNC[func].name,
+            FUNC[func].hfx);
+    fprintf(out, " ScaDFX=");
+    for (int i = 0; i < 4; i++) fprintf(out, "%10.6f", FUNC[func].dfx[i]);
+    fprintf(out, " ScalE2=  1.000000  1.000000\n");
+}
+
 void g16_print_header(g16_trace *t) {
     FILE *out = t->out;
     const gjf_job *in = t->in;
@@ -112,6 +184,7 @@ void g16_print_header(g16_trace *t) {
     if (echo) fprintf(out, " Symbolic Z-matrix:\n");
     fprintf(out, " Charge =%3d Multiplicity =%2d\n", in->charge, in->mult);
     if (echo) print_spec(out, in);
+    if (in->level == GJF_VERBOSE && in->natm > 0 && in->geom == GJF_GEOM_INPUT) print_nuclei(out, in);
 }
 
 static void print_table(FILE *out, const gjf_job *in, const char *title, const double *xyz) {
@@ -274,18 +347,26 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     free(at);
 }
 
+/* the block of the continuum model with its spheres, in the computing frame and angstrom */
 static void print_solvent(FILE *out, const gjf_job *in) {
     static const char *rule = " ------------------------------------------------------------------------------";
     const gjf_solvent *s = in->solvent;
     fprintf(out, "%s\n Polarizable Continuum Model (PCM)\n =================================\n", rule);
-    if (!in->cpcm) fprintf(out, " Model                : PCM.\n");
+    fprintf(out, " Model                : %s.\n", in->cpcm ? "C-PCM" : "PCM");
     fprintf(out, " Atomic radii         : UFF (Universal Force Field).\n");
     fprintf(out, " Polarization charges : Total charges.\n Charge compensation  : None.\n");
-    fprintf(out, " Solution method      : Matrix inversion.\n");
+    fprintf(out, " Solution method      : On-the-fly selection.\n");
     fprintf(out, " Cavity type          : Scaled VdW (van der Waals Surface) (Alpha=1.100).\n");
     /* names are listed in lower case; Gaussian capitalizes them */
     fprintf(out, " Solvent              : %c%s, Eps=%11.6f Eps(inf)=%11.6f\n%s\n", toupper((unsigned char)s->name[0]),
             s->name + 1, s->eps, s->index * s->index, rule);
+    fprintf(out, " Spheres list:\n");
+    fprintf(out, " ISph  on   Nord     Re0    Alpha      Xe            Ye            Ze\n");
+    for (int a = 0; a < in->natm; a++)
+        fprintf(out, "%5d   %-2s%6d%10.4f%7.3f%14.6f%14.6f%14.6f\n", a + 1, g16_symbol(in->z[a]), a + 1,
+                gdft_solv_radius(in->z[a]), 1.1, in->xyz[3 * a] / BOHR_ANG, in->xyz[3 * a + 1] / BOHR_ANG,
+                in->xyz[3 * a + 2] / BOHR_ANG);
+    fprintf(out, "%s\n", rule);
 }
 
 void g16_print_system(g16_trace *t, const gdft_job *job) {
@@ -299,6 +380,7 @@ void g16_print_system(g16_trace *t, const gdft_job *job) {
     for (int a = 0; a < in->natm; a++) nelec += in->z[a] - in->ncore[a];
     fprintf(out, "%6d alpha electrons%9d beta electrons\n", (nelec + in->mult - 1) / 2, (nelec - in->mult + 1) / 2);
     fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", g16_nn_energy(in, in->xyz));
+    print_functional(out, in->func);
     if (in->solvent) print_solvent(out, in);
 }
 

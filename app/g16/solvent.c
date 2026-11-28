@@ -180,7 +180,7 @@ static const gjf_solvent SOLVENTS[] = {
     {"tributylphosphate", 8.1781, 1.4224},
     {"trichloroethene", 3.422, 1.4773},
     {"triethylamine", 2.3832, 1.401},
-    {"water", 78.3553, 1.3328},
+    {"water", 78.3553, 1.33336},
     {"xylene (mixture)", 2.3879, 1.4995},
     {"Z-1,2-dichloroethene", 9.2, 1.449},
 };
