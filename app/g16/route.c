@@ -17,6 +17,7 @@ static const struct {
     {"b3p86", GJF_B3P86},     {"o3lyp", GJF_O3LYP},     {"bhandhlyp", GJF_BHANDHLYP},
     {"bhahlyp", GJF_BHANDHLYP}, {"tpss", GJF_TPSS},     {"scan", GJF_SCAN},      {"m06l", GJF_M06L},
     {"tpssh", GJF_TPSSH},     {"m06", GJF_M06},         {"m062x", GJF_M062X},    {"m06-2x", GJF_M062X},
+    {"pm7", GJF_PM7},         {"pm6", GJF_PM6},         {"am1", GJF_AM1},          {"mndo", GJF_MNDO},
 };
 
 static const struct {
@@ -317,8 +318,10 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "int") || !strcasecmp(key, "integral")) {
         for (int i = 0; i < nopt; i++) {
             const char *o = opt[i];
-            if (strncasecmp(o, "grid", 4) && strcasecmp(o, "ultrafine") && strcasecmp(o, "superfine") &&
-                strcasecmp(o, "fine"))
+            if (!strcasecmp(o, "x2c")) job->rel = 1;
+            else if (!strcasecmp(o, "dkh2") || !strcasecmp(o, "dkh")) job->rel = 2;
+            else if (strncasecmp(o, "grid", 4) && strcasecmp(o, "ultrafine") && strcasecmp(o, "superfine") &&
+                     strcasecmp(o, "fine"))
                 return gjf_fail(rd, "unsupported Integral option: %s", o);
         }
         return 0;

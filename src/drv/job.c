@@ -148,6 +148,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     memset(res, 0, sizeof(*res));
     res->grad = grad, res->prop = prop, res->freq = freq;
     res->states = states, res->state_cap = state_cap;
+    if (job->nddo > 0) return gdft_nddo_run(job, work, res);
     /* excited states and the replacing backends are restricted */
     if (job->unres && (work == GDFT_TDA || work == GDFT_RPA || job->root > 0 || job->ref || job->chk)) return -1;
     /* second derivatives: fitted LDA, GGA and hybrids over all-electron atoms */

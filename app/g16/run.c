@@ -75,7 +75,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     /* an optimization prints its states with every step */
     if (in->exc && in->work != GJF_OPT)
         g16_link(log, 914), g16_print_td_iters(log, res), g16_print_states(out, in, res);
-    if (in->work != GJF_OPT && res->prop)
+    if (in->work != GJF_OPT && !job->nddo && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
     if (in->work == GJF_STAB) {

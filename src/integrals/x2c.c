@@ -189,3 +189,81 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
         for (int64_t j = 0; j < n; j++) out[i * n + j] = 0.5 * (folded[i * n + j] + folded[j * n + i]);
     gdft_arena_free(mark);
 }
+
+/* Spin-free second-order Douglas-Kroll-Hess (DKH2) one-electron core Hamiltonian. */
+void gdft_dkh2_ham(const void *blas_ptr, const double *ovlp, const double *kin, const double *nuc,
+                   const double *rel_vpot, int64_t n, double light_speed, double tol, double *out, int64_t nthreads) {
+    (void)nthreads;
+    if (n <= 0) return;
+    const gdft_blas *blas = blas_ptr;
+    const size_t nn = (size_t)(n * n);
+    double *smh = malloc(nn * sizeof(double)), *sph = malloc(nn * sizeof(double));
+    double *t_o = malloc(nn * sizeof(double)), *v_o = malloc(nn * sizeof(double));
+    double *w_o = malloc(nn * sizeof(double)), *h_o = malloc(nn * sizeof(double));
+    double *tmp = malloc(nn * sizeof(double)), *cp = malloc(nn * sizeof(double));
+    double *va = malloc(nn * sizeof(double)), *wr = malloc(nn * sizeof(double));
+    double *vt = malloc(nn * sizeof(double)), *wt = malloc(nn * sizeof(double));
+    double *qva = malloc(nn * sizeof(double)), *qwr = malloc(nn * sizeof(double));
+    double *eig = malloc((size_t)n * sizeof(double)), *ep = malloc((size_t)n * sizeof(double));
+    double *ap = malloc((size_t)n * sizeof(double)), *rp = malloc((size_t)n * sizeof(double));
+    double *q = malloc((size_t)n * sizeof(double)), *qi = malloc((size_t)n * sizeof(double));
+    if (!smh || !sph || !t_o || !v_o || !w_o || !h_o || !tmp || !cp || !va || !wr || !vt || !wt || !qva || !qwr ||
+        !eig || !ep || !ap || !rp || !q || !qi) {
+        free(smh), free(sph), free(t_o), free(v_o), free(w_o), free(h_o), free(tmp), free(cp), free(va), free(wr),
+            free(vt), free(wt), free(qva), free(qwr), free(eig), free(ep), free(ap), free(rp), free(q), free(qi);
+        return;
+    }
+    sym_power(blas, n, ovlp, -0.5, tol, smh);
+    sym_power(blas, n, ovlp, 0.5, tol, sph);
+    gemm(blas, 0, 0, n, n, n, kin, n, smh, n, 0.0, tmp, n);
+    gemm(blas, 1, 0, n, n, n, smh, n, tmp, n, 0.0, t_o, n);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j <= i; j++) {
+            const double v = 0.5 * (t_o[i * n + j] + t_o[j * n + i]);
+            t_o[i * n + j] = t_o[j * n + i] = v;
+        }
+    gdft_eigh(blas, n, t_o, eig); /* rows of t_o are momentum eigenvectors */
+    gemm(blas, 0, 1, n, n, n, smh, n, t_o, n, 0.0, cp, n);
+    gemm(blas, 0, 0, n, n, n, nuc, n, cp, n, 0.0, tmp, n);
+    gemm(blas, 1, 0, n, n, n, cp, n, tmp, n, 0.0, v_o, n);
+    gemm(blas, 0, 0, n, n, n, rel_vpot, n, cp, n, 0.0, tmp, n);
+    gemm(blas, 1, 0, n, n, n, cp, n, tmp, n, 0.0, w_o, n);
+
+    const double c2 = light_speed * light_speed, c4 = c2 * c2;
+    for (int64_t i = 0; i < n; i++) {
+        const double p2 = eig[i] > 0.0 ? 2.0 * eig[i] : 0.0;
+        ep[i] = sqrt(c4 + p2 * c2);
+        ap[i] = sqrt((ep[i] + c2) / (2.0 * ep[i]));
+        rp[i] = light_speed / (ep[i] + c2);
+        q[i] = (p2 * rp[i] * rp[i]) / (ap[i] * ap[i]);
+        qi[i] = q[i] > 1e-18 ? 1.0 / q[i] : 0.0;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            const double vaij = ap[i] * v_o[i * n + j] * ap[j];
+            const double wrij = rp[i] * w_o[i * n + j] * rp[j];
+            const double inv_de = 1.0 / (ep[i] + ep[j]);
+            va[i * n + j] = vaij;
+            wr[i * n + j] = wrij;
+            vt[i * n + j] = vaij * inv_de;
+            wt[i * n + j] = wrij * inv_de;
+            qva[i * n + j] = q[i] * vaij;
+            qwr[i * n + j] = qi[i] * wrij;
+            h_o[i * n + j] = (i == j ? ep[i] - c2 : 0.0) + vaij + wrij;
+        }
+    }
+    gemm(blas, 0, 0, n, n, n, vt, n, qva, n, 0.0, tmp, n);
+    for (size_t i = 0; i < nn; i++) h_o[i] -= 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+    gemm(blas, 0, 0, n, n, n, wt, n, qwr, n, 0.0, tmp, n);
+    for (size_t i = 0; i < nn; i++) h_o[i] -= 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+    gemm(blas, 0, 0, n, n, n, vt, n, wr, n, 0.0, tmp, n);
+    for (size_t i = 0; i < nn; i++) h_o[i] += 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+    gemm(blas, 0, 0, n, n, n, wt, n, va, n, 0.0, tmp, n);
+    for (size_t i = 0; i < nn; i++) h_o[i] += 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+
+    gemm(blas, 0, 0, n, n, n, t_o, n, sph, n, 0.0, tmp, n); /* U * S^{1/2} */
+    gemm(blas, 0, 0, n, n, n, h_o, n, tmp, n, 0.0, w_o, n);
+    gemm(blas, 1, 0, n, n, n, tmp, n, w_o, n, 0.0, out, n);
+    free(smh), free(sph), free(t_o), free(v_o), free(w_o), free(h_o), free(tmp), free(cp), free(va), free(wr),
+        free(vt), free(wt), free(qva), free(qwr), free(eig), free(ep), free(ap), free(rp), free(q), free(qi);
+}

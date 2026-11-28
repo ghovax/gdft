@@ -2,6 +2,7 @@
  * unrestricted job, or the doubly occupied orbitals of a restricted one. */
 #include "priv.h"
 #include "gdft_linalg.h"
+#include "gdft_x2c.h"
 
 enum { SCF_DIIS_MAX = 8 };
 
@@ -171,7 +172,20 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_int_mat(ci->ovlp, 0, w1, S_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     gdft_int_mat(ci->kin,  0, wkin, T_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
     gdft_int_mat(ci->nuc,  0, wnuc, V_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nthreads);
-    for (int64_t i = 0; i < nn; i++) H_d[i] = T_d[i] + V_d[i];
+    if (job->rel > 0 && ci->pnucp) {
+        int64_t wpvp = gdft_query_work(ci->pnucp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+        double *W_d = calloc((size_t)nn, sizeof(double));
+        if (!W_d) status = -1;
+        else {
+            gdft_int_mat(ci->pnucp, 0, wpvp, W_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas,
+                         m.env, nthreads);
+            if (job->rel == 2) gdft_dkh2_ham(&bl, S_d, T_d, V_d, W_d, n, 137.035999084, 1e-7, H_d, nthreads);
+            else gdft_x2c_ham(&bl, S_d, T_d, V_d, W_d, n, 137.035999084, 1e-7, H_d, nthreads);
+            free(W_d);
+        }
+    } else {
+        for (int64_t i = 0; i < nn; i++) H_d[i] = T_d[i] + V_d[i];
+    }
     if (m.necp) {
         float *core = calloc((size_t)nn, sizeof(float));
         status = !core || gdft_ecp_add(&m, &bl, nthreads, core);

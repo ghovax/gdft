@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern CINTIntegralFunction int2e_ip1_sph, int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph;
+extern CINTIntegralFunction int2e_ip1_sph, int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph, int1e_pnucp_sph, int1e_pnucp_cart;
 extern CINTIntegralFunction int2e_ip1_cart, int2c2e_cart, int3c2e_cart, int2c2e_ip1_cart;
 extern void int2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 extern void int3c2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
@@ -72,6 +72,10 @@ static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
     [GJF_TPSSH]     = {"TPSSh",     2, 1, 0, {XC_HYB_MGGA_XC_TPSSH, 0}, {GDFT_XC_MGGA, 0}, {1.0f, 0.0f}, 0.0},
     [GJF_M06]       = {"M06",       2, 2, 0, {XC_HYB_MGGA_X_M06, XC_MGGA_C_M06}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
     [GJF_M062X]     = {"M062X",     2, 2, 0, {XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_PM7]       = {"PM7",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_PM6]       = {"PM6",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_AM1]       = {"AM1",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_MNDO]      = {"MNDO",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
 };
 
 static void *xc_eval_fn(int level) {
@@ -118,7 +122,7 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
 g16_func *g16_func_open(gjf_func id) {
     g16_func *f = calloc(1, sizeof(*f));
     if (!f) return NULL;
-    if (id == GJF_HF) return f->func.hyb_x = 1.0, f->ufunc = f->func, f;
+    if (id == GJF_HF || id >= GJF_PM7) return f->func.hyb_x = id == GJF_HF ? 1.0 : 0.0, f->ufunc = f->func, f;
     const func_spec_t *sp = &FUNC_SPECS[id];
     f->func.is_dft = 1;
     f->func.level = sp->level;
@@ -333,7 +337,7 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
 /* libcint's integrals over spherical or Cartesian functions; the optimizers serve both */
 #define CINT_TBL(kind)                                                                                                 \
     {                                                                                                                  \
-        .ovlp = (int64_t)int1e_ovlp_##kind, .kin = (int64_t)int1e_kin_##kind, .nuc = (int64_t)int1e_nuc_##kind,        \
+        .ovlp = (int64_t)int1e_ovlp_##kind, .kin = (int64_t)int1e_kin_##kind, .nuc = (int64_t)int1e_nuc_##kind, .pnucp = (int64_t)int1e_pnucp_##kind,        \
         .ipovlp = (int64_t)int1e_ipovlp_##kind, .ipkin = (int64_t)int1e_ipkin_##kind,                                  \
         .ipnuc = (int64_t)int1e_ipnuc_##kind, .iprinv = (int64_t)int1e_iprinv_##kind,                                  \
         .eri = (int64_t)int2e_##kind, .iperi = (int64_t)int2e_ip1_##kind, .eri2c = (int64_t)int2c2e_##kind,            \
@@ -426,7 +430,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .guess_mix = in->guess_mix, .guess_alter = in->n_alter ? &in->alter[0][0] : NULL, .n_alter = in->n_alter,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
-        .nosymm = in->nosymm,
+        .nosymm = in->nosymm, .rel = in->rel, .nddo = in->func >= GJF_PM7 ? (int)(in->func - GJF_PM7 + 1) : 0,
         .eps = in->solvent ? in->solvent->eps : 0.0, .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0, .cpcm = in->cpcm,
         .smd = in->smd, .smd_aq = in->solvent && !strcmp(in->solvent->name, "water"),
         .smd_a = in->solvent ? in->solvent->alpha : 0.0, .smd_b = in->solvent ? in->solvent->beta : 0.0,

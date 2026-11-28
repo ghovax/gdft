@@ -228,6 +228,41 @@ static void ts_and_irc_follow_path(void) {
     remove("ts.gjf"), remove("ts.log"), remove("irc.gjf"), remove("irc.log");
 }
 
+static void nddo_and_rel_run(void) {
+    static const char *const MTH[] = {"PM7", "PM6", "AM1", "MNDO"};
+    for (int i = 0; i < 4; i++) {
+        char buf[192];
+        snprintf(buf, sizeof(buf),
+                 "# %s opt\n\nh2o\n\n0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47\n\n", MTH[i]);
+        write_text("nd.gjf", buf);
+        ASSERT_EQ(run_g16("nd.gjf nd.log"), 0);
+        read_text("nd.log", plain, sizeof(plain));
+        ASSERT_TRUE(strstr(plain, "Optimization completed.") != NULL);
+        ASSERT_TRUE(strstr(plain, "Normal termination") != NULL);
+    }
+    remove("nd.gjf"), remove("nd.log");
+
+    static const char *const REL[] = {"X2C", "DKH2"};
+    for (int i = 0; i < 2; i++) {
+        char buf[192];
+        snprintf(buf, sizeof(buf),
+                 "# hf/def2-svp integral=%s scf=tight\n\nh2o\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n",
+                 REL[i]);
+        write_text("rel.gjf", buf);
+        ASSERT_EQ(run_g16("rel.gjf rel.log"), 0);
+        read_text("rel.log", plain, sizeof(plain));
+        const char *sc = strstr(plain, "SCF Done:");
+        ASSERT_TRUE(sc != NULL);
+        double e = 0.0;
+        if (sc) {
+            const char *eq = strchr(sc, '=');
+            if (eq) sscanf(eq + 1, "%lf", &e);
+        }
+        ASSERT_NEAR(e, -76.0152, 5e-4);
+    }
+    remove("rel.gjf"), remove("rel.log");
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -260,6 +295,7 @@ int main(int argc, char **argv) {
     rohf_matches_pyscf_oracle();
     stability_detects_and_optimizes();
     ts_and_irc_follow_path();
+    nddo_and_rel_run();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
