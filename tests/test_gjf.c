@@ -169,7 +169,7 @@ static void spin_kind_follows(void) {
 
 static void solvent_keywords_select_model(void) {
     static const char *const ROUTE[] = {"# hf scrf", "# hf SCRF=CPCM", "# hf scrf=(iefpcm,solvent=Acetonitrile)",
-                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd"};
+                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd", "# b3lyp/sdd", "# hf/lanl2dz"};
     static const char *const NAME[] = {"water", "water", "acetonitrile", "n,n-dimethylformamide"};
     static const int CPCM[] = {0, 1, 0, 1};
     for (int i = 0; i < 4; i++) {

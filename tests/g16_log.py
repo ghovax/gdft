@@ -325,6 +325,17 @@ def main():
             "smdtol", f"# hf/sto-3g scrf=(smd,solvent=toluene) force\n\n{MOL}"
         )
         assert len(job["forces"]) == 1
+        hbr = "hbr\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\n"
+        job, _ = parsed("sdd", f"# b3lyp/sdd force\n\n{hbr}")
+        assert (
+            len(job["forces"]) == 1
+            and abs(job["evaluations"][-1]["energy"] + 13.9706) < 1e-3
+        )
+        job, _ = parsed("lanl2dz", f"# hf/lanl2dz freq\n\n{hbr}")
+        assert (
+            len(job["frequencies"]) == 1
+            and abs(job["evaluations"][-1]["energy"] + 13.4970) < 1e-3
+        )
         from runflow.checkpoints import read_fchk_records, read_gaussian_checkpoint
 
         fchk_bin = Path(binary).parent / "formchk"
