@@ -19,8 +19,10 @@
 #endif
 
 extern CINTIntegralFunction int2e_ip1_sph;
-extern CINTIntegralFunction int2c2e_sph, int3c2e_sph;
-extern CINTIntegralFunction int2c2e_ip1_sph;
+extern CINTIntegralFunction int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph;
+extern CINTIntegralFunction int1e_irp_sph, int1e_ipkinip_sph, int1e_ipnucip_sph, int1e_ipovlpip_sph;
+extern CINTIntegralFunction int1e_ipiprinv_sph, int1e_iprinvip_sph;
+extern CINTIntegralFunction int3c2e_ipip1_sph, int3c2e_ipvip1_sph, int2c2e_ipip1_sph, int2c2e_ip1ip2_sph;
 extern void int2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 extern void int3c2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
@@ -58,7 +60,7 @@ static double now_sec(void) {
     return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
 
-typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT } work_t;
+typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT, WK_FREQ } work_t;
 typedef enum { FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0 } func_id_t;
 
 typedef struct {
@@ -74,6 +76,8 @@ typedef struct {
     double ref_energy;
     double ref_grad_max;
     double ref_ex_ev;
+    double eps, eps_inf;
+    int nfrozen, root;
 } bench_case_t;
 
 static const char *XYZ_WATER =
@@ -160,6 +164,14 @@ static const bench_case_t CASES[] = {
     {"methanol_opt_b3lyp_631gss", "methanol",     NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_OPT, 0, -115.721859670, 0.0, 0.0},
     {"dimer_opt_pbe0",            "water_dimer",  NULL, 0, 1, "def2svp", FUNC_PBE0,  WK_OPT, 1, -152.565991330, 0.0, 0.0},
     {"benzene_opt_pbe_631gss",    "benzene",      NULL, 0, 1, "631gss",  FUNC_PBE,   WK_OPT, 1, -231.938839580, 0.0, 0.0},
+    {"water_freq_b3lyp",          "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FREQ,   1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 0, 0},
+    {"water_pcm_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
+    {"water_pcm_td_b3lyp",        "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
+    {"water_pcm_freq_b3lyp",      "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FREQ,   1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
+    {"water_td_force_b3lyp",      "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE,  1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 1},
+    {"water_fc_td_b3lyp",         "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0},
+    {"formaldehyde_pcm_opt_b3lyp","formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT,    1, -114.42100000, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
+    {"formaldehyde_td_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT,    1, -114.27000000, 0.0, 0.0, 0.0, 0.0, 2, 1},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -264,7 +276,12 @@ static gdft_cint cint_table(void) {
         .ipovlp = (int64_t)int1e_ipovlp_sph, .ipkin = (int64_t)int1e_ipkin_sph, .ipnuc = (int64_t)int1e_ipnuc_sph,
         .iprinv = (int64_t)int1e_iprinv_sph, .eri = (int64_t)int2e_sph, .iperi = (int64_t)int2e_ip1_sph,
         .eri2c = (int64_t)int2c2e_sph, .eri3c = (int64_t)int3c2e_sph, .iperi2c = (int64_t)int2c2e_ip1_sph,
-        .iperi3c = (int64_t)int3c2e_ip1_sph, .r = (int64_t)int1e_r_sph,
+        .iperi3c = (int64_t)int3c2e_ip1_sph, .r = (int64_t)int1e_r_sph, .irp = (int64_t)int1e_irp_sph,
+        .ipkinip = (int64_t)int1e_ipkinip_sph, .ipnucip = (int64_t)int1e_ipnucip_sph,
+        .ipovlpip = (int64_t)int1e_ipovlpip_sph, .ipiprinv = (int64_t)int1e_ipiprinv_sph,
+        .iprinvip = (int64_t)int1e_iprinvip_sph, .eri3c_ipip = (int64_t)int3c2e_ipip1_sph,
+        .eri3c_ipvip = (int64_t)int3c2e_ipvip1_sph, .eri2c_ipip = (int64_t)int2c2e_ipip1_sph,
+        .eri2c_ipvip = (int64_t)int2c2e_ip1ip2_sph,
         .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer, .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
         .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,
         .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
@@ -321,12 +338,17 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
         .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
         .chk = getenv("GDFT_GRADCHK") ? &gdft_exact_ref : NULL, .nthreads = nthreads,
+        .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
+        .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
+    double *hess = c->work == WK_FREQ ? calloc((size_t)(9 * natm * natm), sizeof(double)) : NULL;
+    double *dipd = c->work == WK_FREQ ? calloc((size_t)(9 * natm), sizeof(double)) : NULL;
+    gdft_freq freq = {.hess = hess, .dipd = dipd};
     gdft_state *states = calloc(5, sizeof(*states));
-    gdft_res res = {.grad = grad, .states = states, .state_cap = 5};
+    gdft_res res = {.grad = grad, .freq = c->work == WK_FREQ ? &freq : NULL, .states = states, .state_cap = 5};
     job.nstates = 5;
-    const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_TD_TDA ? GDFT_TDA : c->work == WK_TD_RPA ? GDFT_RPA : GDFT_SP;
+    const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_FREQ ? GDFT_FREQ : c->work == WK_TD_TDA ? GDFT_TDA : c->work == WK_TD_RPA ? GDFT_RPA : GDFT_SP;
     const int status = c->work == WK_OPT
                            ? gdft_opt_run(&job, fin, getenv("GDFT_OPT_TRACE") ? print_trace : NULL, (void *)c->name, &res)
                            : gdft_job_run(&job, work, NULL, &res);
@@ -345,7 +367,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         fprintf(stderr, "\n");
     }
     free_func(&fs);
-    free(grad), free(fin), free(z), free(xyz);
+    free(grad), free(fin), free(hess), free(dipd), free(z), free(xyz);
     return status;
 }
 
