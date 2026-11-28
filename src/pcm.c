@@ -336,10 +336,86 @@ void gdft_dl_hess(const float *pts, const float *nrms, const float *expn, const 
 /* Factor the row-major (n, n) matrix into factors and pivots. LAPACK reads a row-major buffer as its transpose, so
  * the stored factorization is that of matrix^T and gdft_pcm_solve asks for the transposed solve to get
  * matrix x = b. Returns the LAPACK info flag, positive when the matrix is singular. */
+static int sgetrf_blocked(const gdft_blas *blas, int64_t n, float *restrict a, int64_t *restrict ipiv) {
+    enum { NB = 64, COL_MAJOR = 102, SIDE_LEFT = 141, LOWER = 122, NO_TRANS = 111, UNIT = 132 };
+    int info = 0;
+    for (int64_t k0 = 0; k0 < n; k0 += NB) {
+        const int64_t kb = n - k0 < NB ? n - k0 : NB;
+        const int64_t k1 = k0 + kb;
+        for (int64_t j = k0; j < k1; j++) {
+            float *restrict col = a + j * n;
+            int64_t piv = j;
+            float best = fabsf(col[j]);
+            for (int64_t i = j + 1; i < n; i++) {
+                const float v = fabsf(col[i]);
+                if (v > best) {
+                    best = v;
+                    piv = i;
+                }
+            }
+            ipiv[j] = piv + 1; /* 1-based LAPACK pivot index */
+            if (col[piv] == 0.0f) {
+                if (info == 0) info = (int)(j + 1);
+                continue;
+            }
+            if (piv != j) {
+                for (int64_t c = k0; c < k1; c++) {
+                    float *restrict cc = a + c * n;
+                    const float tmp = cc[j];
+                    cc[j] = cc[piv];
+                    cc[piv] = tmp;
+                }
+            }
+            const float inv = 1.0f / col[j];
+            for (int64_t i = j + 1; i < n; i++) col[i] *= inv;
+            for (int64_t c = j + 1; c < k1; c++) {
+                float *restrict cc = a + c * n;
+                const float u = cc[j];
+                if (u != 0.0f) {
+#pragma omp simd
+                    for (int64_t i = j + 1; i < n; i++) cc[i] -= u * col[i];
+                }
+            }
+        }
+        /* Apply panel row swaps to columns [0, k0) and [k1, n) */
+        for (int64_t j = k0; j < k1; j++) {
+            const int64_t piv = ipiv[j] - 1;
+            if (piv == j) continue;
+            for (int64_t c = 0; c < k0; c++) {
+                float *restrict cc = a + c * n;
+                const float tmp = cc[j];
+                cc[j] = cc[piv];
+                cc[piv] = tmp;
+            }
+            for (int64_t c = k1; c < n; c++) {
+                float *restrict cc = a + c * n;
+                const float tmp = cc[j];
+                cc[j] = cc[piv];
+                cc[piv] = tmp;
+            }
+        }
+        const int64_t rem = n - k1;
+        if (rem > 0) {
+            blas->strsm(COL_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, UNIT, kb, rem, 1.0f,
+                        a + k0 * n + k0, n, a + k1 * n + k0, n);
+            blas->sgemm(COL_MAJOR, NO_TRANS, NO_TRANS, rem, rem, kb, -1.0f,
+                        a + k0 * n + k1, n, a + k1 * n + k0, n, 1.0f, a + k1 * n + k1, n);
+        }
+    }
+    return info;
+}
+
 int gdft_pcm_fac(const gdft_blas *blas, int64_t n, const float *mat, float *facs, int64_t *pivots) {
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("n", n);
     memcpy(facs, mat, (size_t)(n * n) * sizeof(float));
+    if (n <= 1024 && blas->strsm && blas->sgemm) {
+        const int saved = blas->get_threads ? blas->get_threads() : 0;
+        if (blas->set_threads) blas->set_threads(1);
+        const int rc = sgetrf_blocked(blas, n, facs, pivots);
+        if (blas->set_threads) blas->set_threads(saved);
+        return rc;
+    }
     int64_t info = 0;
     blas->sgetrf(&n, &n, facs, &n, pivots, &info);
     return (int)info;

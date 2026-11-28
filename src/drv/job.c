@@ -76,6 +76,10 @@ static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, 
         status = gdft_cphf_polar(w0, job, m0, g0, out->polar);
     else
         for (int e = 0; e < 9; e++) out->polar[e] = 0.0;
+    const size_t wlen = (size_t)m0->nspin * (size_t)m0->nao * (size_t)m0->nao;
+    double *wbuf = malloc(wlen * sizeof(double));
+    if (!wbuf) return free(dxyz), free(dgrad), -1;
+    gdft_warm warm = {.dens = wbuf, .size = (int64_t)wlen};
     for (int q = 0; q < nx && !status; q++) {
         const double x0 = dxyz[q];
         for (int dir = -1; dir <= 1 && !status; dir += 2) {
@@ -101,7 +105,8 @@ static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, 
                 if (!dr.states) status = -1;
             }
             double mark = now_sec();
-            if (!status) status = gdft_scf_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, NULL, &dr, &mark);
+            memcpy(wbuf, w0->D, wlen * sizeof(double));
+            if (!status) status = gdft_scf_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, &warm, &dr, &mark);
             if (!status && dr.scf_unconv) status = -1;
             if (!status) status = gdft_prop_run(&dw, &dj, &dm, &dp);
             if (!status) status = gdft_grad_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, &dr, &mark);
@@ -128,6 +133,7 @@ static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, 
             const double sym = 0.5 * (out->hess[i * nx + j] + out->hess[j * nx + i]);
             out->hess[i * nx + j] = out->hess[j * nx + i] = sym;
         }
+    free(wbuf);
     free(dxyz), free(dgrad);
     return status;
 }
