@@ -157,11 +157,9 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
     const double q0 = targets[0];
     gdft_warm warm = {NULL, 0};
 
-    double *hinv = NULL, *s = NULL, *y = NULL, *gp = NULL, *xp = NULL;
+    double *hinv = NULL, *gp = NULL, *xp = NULL;
     if (job->scan_mode == 2) {
         hinv = calloc((size_t)(dof * dof), sizeof(double));
-        s = calloc((size_t)dof, sizeof(double));
-        y = calloc((size_t)dof, sizeof(double));
         gp = calloc((size_t)dof, sizeof(double));
         xp = calloc((size_t)dof, sizeof(double));
     }
@@ -202,39 +200,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 for (int i = 0; i < dof; i++)
                     if (fabs(g[i]) > gmax) gmax = fabs(g[i]);
                 if (gmax < 5e-4) break;
-                if (it > 0) {
-                    double sy = 0.0, yhy = 0.0;
-                    for (int i = 0; i < dof; i++) s[i] = x[i] - xp[i], y[i] = g[i] - gp[i], sy += s[i] * y[i];
-                    if (sy > 1e-10) {
-                        for (int i = 0; i < dof; i++) {
-                            double hy = 0.0;
-                            for (int j = 0; j < dof; j++) hy += hinv[i * dof + j] * y[j];
-                            yhy += y[i] * hy;
-                        }
-                        const double f1 = (sy + yhy) / (sy * sy);
-                        for (int i = 0; i < dof; i++) {
-                            double hy_i = 0.0;
-                            for (int j = 0; j < dof; j++) hy_i += hinv[i * dof + j] * y[j];
-                            for (int j = 0; j < dof; j++) {
-                                double hy_j = 0.0;
-                                for (int k = 0; k < dof; k++) hy_j += hinv[j * dof + k] * y[k];
-                                hinv[i * dof + j] += f1 * s[i] * s[j] - (hy_i * s[j] + s[i] * hy_j) / sy;
-                            }
-                        }
-                    }
-                }
-                memcpy(xp, x, (size_t)dof * sizeof(double));
-                memcpy(gp, g, (size_t)dof * sizeof(double));
-                double step_len = 0.0;
-                for (int i = 0; i < dof; i++) {
-                    double d = 0.0;
-                    for (int j = 0; j < dof; j++) d -= hinv[i * dof + j] * g[j];
-                    s[i] = d;
-                    step_len += d * d;
-                }
-                step_len = sqrt(step_len);
-                const double scale = step_len > 0.2 ? (0.2 / step_len) : 1.0;
-                for (int i = 0; i < dof; i++) x[i] += scale * s[i];
+                gdft_bfgs_step(dof, it == 0, x, xp, g, gp, hinv, 0.2);
             }
             if (status) break;
             coords_out[step] = eval_ic(x, scan_m, NULL, dof);
@@ -246,6 +212,6 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
     res->steps = npts;
     res->converged = (status == 0);
     free(x), free(g), free(gic), free(targets), free(warm.dens);
-    free(hinv), free(s), free(y), free(gp), free(xp);
+    free(hinv), free(gp), free(xp);
     return status;
 }

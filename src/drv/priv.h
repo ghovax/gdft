@@ -71,6 +71,60 @@ static inline void cross3(const double *a, const double *b, double *c) {
     c[2] = a[0] * b[1] - a[1] * b[0];
 }
 
+
+static inline double gdft_enuc(int natm, const int *zval, const double *xyz) {
+    double enuc = 0.0;
+    for (int a = 0; a < natm; a++)
+        for (int b = a + 1; b < natm; b++) {
+            const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
+            const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+            const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+            enuc += (double)(zval[a] * zval[b]) / sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    return enuc;
+}
+
+static inline void gdft_bfgs_step(int dof, int first, double *x, double *xp, const double *g, double *gp,
+                                  double *hinv, double max_step) {
+    double *s = malloc((size_t)dof * sizeof(double));
+    double *y = malloc((size_t)dof * sizeof(double));
+    if (!s || !y) { free(s), free(y); return; }
+    if (!first) {
+        double sy = 0.0, yhy = 0.0;
+        for (int i = 0; i < dof; i++) s[i] = x[i] - xp[i], y[i] = g[i] - gp[i], sy += s[i] * y[i];
+        if (sy > 1e-10) {
+            for (int i = 0; i < dof; i++) {
+                double hy = 0.0;
+                for (int j = 0; j < dof; j++) hy += hinv[i * dof + j] * y[j];
+                yhy += y[i] * hy;
+            }
+            const double f1 = (sy + yhy) / (sy * sy);
+            for (int i = 0; i < dof; i++) {
+                double hi = 0.0;
+                for (int j = 0; j < dof; j++) hi += hinv[i * dof + j] * y[j];
+                for (int j = 0; j < dof; j++) {
+                    double hj = 0.0;
+                    for (int k = 0; k < dof; k++) hj += hinv[j * dof + k] * y[k];
+                    hinv[i * dof + j] += f1 * s[i] * s[j] - (hi * s[j] + s[i] * hj) / sy;
+                }
+            }
+        }
+    }
+    memcpy(xp, x, (size_t)dof * sizeof(double));
+    memcpy(gp, g, (size_t)dof * sizeof(double));
+    double slen = 0.0;
+    for (int i = 0; i < dof; i++) {
+        double d = 0.0;
+        for (int j = 0; j < dof; j++) d -= hinv[i * dof + j] * g[j];
+        s[i] = d;
+        slen += d * d;
+    }
+    slen = sqrt(slen);
+    const double sc = slen > max_step ? (max_step / slen) : 1.0;
+    for (int i = 0; i < dof; i++) x[i] += sc * s[i];
+    free(s), free(y);
+}
+
 static inline double now_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -137,6 +191,8 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
 int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int opt, gdft_res *res, double *mark);
 int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
+void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
+                 const float *store, const float *C, float *bpq);
 int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr);
 int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int triples, double *e_corr);
 int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);

@@ -198,8 +198,6 @@ int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *sp, gdft_work wor
         double *hinv = calloc((size_t)(dof * dof), sizeof(double));
         double *xp = calloc((size_t)dof, sizeof(double));
         double *gp = calloc((size_t)dof, sizeof(double));
-        double *s = calloc((size_t)dof, sizeof(double));
-        double *y = calloc((size_t)dof, sizeof(double));
         for (int i = 0; i < dof; i++) hinv[i * dof + i] = 1.0;
         const int maxit = job->opt_maxit > 0 ? job->opt_maxit : 80;
         conv = 0;
@@ -209,41 +207,9 @@ int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *sp, gdft_work wor
             for (int i = 0; i < dof; i++)
                 if (fabs(g[i]) > gmax) gmax = fabs(g[i]);
             if (gmax < 4.5e-4) { conv = 1; break; }
-            if (steps > 1) {
-                double sy = 0.0, yhy = 0.0;
-                for (int i = 0; i < dof; i++) s[i] = x[i] - xp[i], y[i] = g[i] - gp[i], sy += s[i] * y[i];
-                if (sy > 1e-10) {
-                    for (int i = 0; i < dof; i++) {
-                        double hy = 0.0;
-                        for (int j = 0; j < dof; j++) hy += hinv[i * dof + j] * y[j];
-                        yhy += y[i] * hy;
-                    }
-                    const double f1 = (sy + yhy) / (sy * sy);
-                    for (int i = 0; i < dof; i++) {
-                        double hi = 0.0;
-                        for (int j = 0; j < dof; j++) hi += hinv[i * dof + j] * y[j];
-                        for (int j = 0; j < dof; j++) {
-                            double hj = 0.0;
-                            for (int k = 0; k < dof; k++) hj += hinv[j * dof + k] * y[k];
-                            hinv[i * dof + j] += f1 * s[i] * s[j] - (hi * s[j] + s[i] * hj) / sy;
-                        }
-                    }
-                }
-            }
-            memcpy(xp, x, (size_t)dof * sizeof(double));
-            memcpy(gp, g, (size_t)dof * sizeof(double));
-            double slen = 0.0;
-            for (int i = 0; i < dof; i++) {
-                double d = 0.0;
-                for (int j = 0; j < dof; j++) d -= hinv[i * dof + j] * g[j];
-                s[i] = d;
-                slen += d * d;
-            }
-            slen = sqrt(slen);
-            const double sc = slen > 0.15 ? (0.15 / slen) : 1.0;
-            for (int i = 0; i < dof; i++) x[i] += sc * s[i];
+            gdft_bfgs_step(dof, steps == 1, x, xp, g, gp, hinv, 0.15);
         }
-        free(hinv), free(xp), free(gp), free(s), free(y);
+        free(hinv), free(xp), free(gp);
     }
 
     res->energy = e;
