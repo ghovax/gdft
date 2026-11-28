@@ -53,7 +53,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
 }
 
 void g16_freq_step(gjf_job *in) {
-    const char *spin = in->unres ? "U" : "R";
+    const char *spin = in->rohf ? "RO" : in->unres ? "U" : "R";
     snprintf(in->route, sizeof(in->route), "#%s Geom=AllCheck Guess=TCheck GenChk %s%s/%s%s Freq",
              in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T" : "N", spin, g16_func_name(in->func), in->label,
              in->nosymm ? " NoSymm" : "");
@@ -106,7 +106,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     /* the job reads in->xyz, so orienting it here orients the whole calculation */
     if (g16_frame_set(&frame, in, job.bl)) goto done;
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
-    snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func, in->unres));
+    snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func, in->rohf ? 2 : in->unres));
     snprintf(ck.label, sizeof(ck.label), "%s", in->label);
     snprintf(ck.jobtype, sizeof(ck.jobtype), "%s", in->freq && in->work != GJF_OPT ? "Freq" : JOB_TYPES[in->work]);
     if (in->opt_restart) {

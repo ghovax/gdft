@@ -166,6 +166,31 @@ static void xc_functionals_match_oracle(void) {
     remove("xc.gjf"), remove("xc.log"), remove("uxc.gjf"), remove("uxc.log");
 }
 
+static void rohf_matches_pyscf_oracle(void) {
+    static const char *const MTH[] = {"ROHF", "ROB3LYP", "ROPBEPBE"};
+    static const double REF[] = {-75.557654, -75.900208, -75.815542};
+    for (size_t i = 0; i < 3; i++) {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "# %s/def2-svp force nosymm scf=tight\n\nh2o+\n\n1 2\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n",
+                 MTH[i]);
+        write_text("ro.gjf", buf);
+        ASSERT_EQ(run_g16("ro.gjf ro.log"), 0);
+        read_text("ro.log", plain, sizeof(plain));
+        ASSERT_TRUE(strstr(plain, "Normal termination") != NULL);
+        const char *sc = strstr(plain, "SCF Done:");
+        ASSERT_TRUE(sc != NULL);
+        double e = 0.0;
+        if (sc) {
+            const char *eq = strchr(sc, '=');
+            if (eq) sscanf(eq + 1, "%lf", &e);
+        }
+        ASSERT_NEAR(e, REF[i], 2e-5);
+        ASSERT_TRUE(strstr(plain, "Forces (Hartrees/Bohr)") != NULL);
+    }
+    remove("ro.gjf"), remove("ro.log");
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -195,6 +220,7 @@ int main(int argc, char **argv) {
     guess_mix_breaks_symmetry();
     guess_alter_swaps_orbitals();
     xc_functionals_match_oracle();
+    rohf_matches_pyscf_oracle();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

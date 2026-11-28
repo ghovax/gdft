@@ -209,12 +209,19 @@ static void dft_functionals_parse(void) {
     }
 }
 
+static void rohf_prefix_parses(void) {
+    ASSERT_EQ(parse_text("# rohf/def2-svp\n\nt\n\n1 2\nO 0 0 0\nH 0 0 1\nH 0 1 0\n"), 1);
+    ASSERT_TRUE(job.rohf && !job.unres && job.func == GJF_HF);
+    ASSERT_EQ(parse_text("# rob3lyp/sto-3g\n\nt\n\n0 3\nO 0 0 0\nO 0 0 1.2\n"), 1);
+    ASSERT_TRUE(job.rohf && !job.unres && job.func == GJF_B3LYP);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
 "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   
-        "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
+        "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf guess=mix\n\nt\n\n0 2\nH 0 0 0\n",
         "# hf/not-a-basis\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 1\nH 0 0 0\n",
         "# rhf\n\nt\n\n0 2\nH 0 0 0\n",                    "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -248,6 +255,7 @@ int main(void) {
     solvent_keywords_select_model();
     guess_mix_alter_parse();
     dft_functionals_parse();
+    rohf_prefix_parses();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

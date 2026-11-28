@@ -5,6 +5,46 @@
 
 enum { SCF_DIIS_MAX = 8 };
 
+/* Guest-Saunders effective Fock matrix in MO basis, transformed back to AO F_a, with MO commutator error. */
+static double rohf_fock_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t na, int64_t nb, double *Fa,
+                          const double *Fb, const double *C, const double *S, double *T1, double *T2, double *M,
+                          double *eps_a, double *eps_b, double *err) {
+    GDFT_SPAN_FN("drv");
+    const int64_t nn = n * n, mm = nmo * nmo;
+    /* T1 = Fa * C, T2 = C^T * Fa * C */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, Fa, n, C, nmo, 0.0, T1, nmo);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C, nmo, T1, nmo, 0.0, T2, nmo);
+    /* T1 = Fb * C, M = C^T * Fb * C */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, Fb, n, C, nmo, 0.0, T1, nmo);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C, nmo, T1, nmo, 0.0, M, nmo);
+    double max_err = 0.0;
+    for (int64_t p = 0; p < nmo; p++) {
+        eps_a[p] = T2[p * nmo + p];
+        eps_b[p] = M[p * nmo + p];
+        err[p * nmo + p] = 0.0;
+        const double vpp = 0.5 * (T2[p * nmo + p] + M[p * nmo + p]);
+        T2[p * nmo + p] = vpp;
+        for (int64_t q = p + 1; q < nmo; q++) {
+            const double fa = T2[p * nmo + q], fb = M[p * nmo + q], fc = 0.5 * (fa + fb);
+            double v = fc, e = 0.0;
+            if (p < nb && q >= nb && q < na) v = fb, e = fb;
+            else if (p >= nb && p < na && q >= na) v = fa, e = fa;
+            else if (p < nb && q >= na) v = fc, e = fc;
+            T2[p * nmo + q] = T2[q * nmo + p] = v;
+            err[p * nmo + q] = e;
+            err[q * nmo + p] = -e;
+            const double ae = fabs(e);
+            if (ae > max_err) max_err = ae;
+        }
+    }
+    /* Fa = (S * C) * F_eff * (S * C)^T */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, S, n, C, nmo, 0.0, T1, nmo);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, T1, nmo, T2, nmo, 0.0, M, nmo);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0, M, nmo, T1, nmo, 0.0, Fa, n);
+    (void)nn; (void)mm;
+    return max_err;
+}
+
 /* Pulay commutator E = X^T (F D S - S D F) X in double (permitted SCF fixed-point exception). When D = L L^T
  * (it > 0), factoring through L = sqrt(occ) C (n, nocc) cuts the work to 8 n^2 nocc double FLOPs while avoiding float32
  * amplification by ||X||_2^2 = 1 / lambda_min(S). */
@@ -115,7 +155,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int status = 0;
     const double run0 = *mark;
     int64_t n = m.nao, nn = n * n;
-    const int ns = m.nspin;
+    const int ns = m.nspin, rohf = job->rohf && ns == 2;
+    const int ns_fock = rohf ? 1 : ns;
     const double occ = ns == 1 ? 2.0 : 1.0; /* electrons per occupied orbital */
     int64_t w1 = gdft_query_work(ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
     int64_t wkin = gdft_query_work(ci->kin,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
@@ -340,12 +381,23 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         e_tot = tr_h + 0.5 * tr_j - 0.5 * kfac * tr_k + exc_val + enuc + e_solv;
 
         double max_err = 0.0;
-        for (int s = 0; s < ns; s++) {
-            /* the commutator of one spin is half that of a closed shell, which the criterion is set for */
-            const double one = (double)ns * scf_grad_d(&bl, n, nmo, nel[s], occ, it > 0, F_d + s * nn, D_d + s * nn,
-                                                       C_d + s * nn, X_d, SX_d, T1_d, T2_d, M_d, L_d, A_d, B_d,
-                                                       err_d + s * nmo * nmo);
-            max_err = one > max_err ? one : max_err;
+        if (rohf) {
+            if (it == 0) {
+                for (int64_t i = 0; i < nn; i++) F_d[i] = 0.5 * (F_d[i] + F_d[nn + i]);
+                max_err = 2.0 * scf_grad_d(&bl, n, nmo, nel[0], 1.0, 0, F_d, D_d, C_d, X_d, SX_d, T1_d, T2_d, M_d,
+                                             L_d, A_d, B_d, err_d);
+            } else {
+                max_err = 2.0 * rohf_fock_d(&bl, n, nmo, nel[0], nel[1], F_d, F_d + nn, C_d, S_d, T1_d, T2_d, M_d,
+                                            eps_d, eps_d + n, err_d);
+            }
+        } else {
+            for (int s = 0; s < ns; s++) {
+                /* the commutator of one spin is half that of a closed shell, which the criterion is set for */
+                const double one = (double)ns * scf_grad_d(&bl, n, nmo, nel[s], occ, it > 0, F_d + s * nn, D_d + s * nn,
+                                                           C_d + s * nn, X_d, SX_d, T1_d, T2_d, M_d, L_d, A_d, B_d,
+                                                           err_d + s * nmo * nmo);
+                max_err = one > max_err ? one : max_err;
+            }
         }
         GDFT_COUNTER("scf_e", e_tot);
         GDFT_COUNTER("scf_err", max_err);
@@ -372,8 +424,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt++;
         }
         const int slot = diis_cnt - 1;
-        memcpy(diis_f[slot], F_d, (size_t)(ns * nn) * sizeof(double));
-        memcpy(diis_e[slot], err_d, (size_t)(ns * nmo * nmo) * sizeof(double));
+        memcpy(diis_f[slot], F_d, (size_t)(ns_fock * nn) * sizeof(double));
+        memcpy(diis_e[slot], err_d, (size_t)(ns_fock * nmo * nmo) * sizeof(double));
         if (crs) crs_diis = diis_cnt;
         if (!crs && crs_diis > 0 && diis_cnt - crs_diis >= 2) {
             /* once two fine-grid vectors exist, evict the coarse history without dropping to a Roothaan step */
@@ -393,11 +445,11 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         prev_err = max_err;
         if (osc) {
             const int prev = diis_cnt > 1 ? diis_cnt - 2 : 0;
-            for (int64_t i = 0; i < ns * nn; i++) F_d[i] = 0.5 * F_d[i] + 0.5 * diis_f[prev][i];
+            for (int64_t i = 0; i < ns_fock * nn; i++) F_d[i] = 0.5 * F_d[i] + 0.5 * diis_f[prev][i];
             diis_cnt = 1;
-            memcpy(diis_f[0], F_d, (size_t)(ns * nn) * sizeof(double));
+            memcpy(diis_f[0], F_d, (size_t)(ns_fock * nn) * sizeof(double));
         } else {
-            scf_diis_d(diis_cnt, ns * nn, ns * nmo * nmo, diis_f, diis_e, F_d);
+            scf_diis_d(diis_cnt, ns_fock * nn, ns_fock * nmo * nmo, diis_f, diis_e, F_d);
         }
 
         if (swc) {
@@ -406,14 +458,27 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
         const double shift = (it >= 4 && max_err > 1e-2) ? 0.5 : (it >= 12) ? 0.25 : 0.0;
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
-        for (int s = 0; s < ns; s++) {
-            if (shift > 0.0 && nel[s] > 0) {
-                bl.dgemm(101, 111, 111, n, n, n, 1.0, S_d, n, D_d + s * nn, n, 0.0, T1_d, n);
-                bl.dgemm(101, 111, 111, n, n, n, -shift / occ, T1_d, n, S_d, n, 1.0, F_d + s * nn, n);
-                for (int64_t i = 0; i < nn; i++) F_d[s * nn + i] += shift * S_d[i];
+        if (rohf) {
+            if (shift > 0.0 && nel[0] > 0) {
+                bl.dgemm(101, 111, 111, n, n, n, 1.0, S_d, n, D_d, n, 0.0, T1_d, n);
+                bl.dgemm(101, 111, 111, n, n, n, -shift, T1_d, n, S_d, n, 1.0, F_d, n);
+                for (int64_t i = 0; i < nn; i++) F_d[i] += shift * S_d[i];
             }
-            gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
-            gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+            gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
+            memcpy(C_d + nn, C_d, (size_t)nn * sizeof(double));
+            memcpy(eps_d + n, eps_d, (size_t)n * sizeof(double));
+            for (int s = 0; s < 2; s++)
+                gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+        } else {
+            for (int s = 0; s < ns; s++) {
+                if (shift > 0.0 && nel[s] > 0) {
+                    bl.dgemm(101, 111, 111, n, n, n, 1.0, S_d, n, D_d + s * nn, n, 0.0, T1_d, n);
+                    bl.dgemm(101, 111, 111, n, n, n, -shift / occ, T1_d, n, S_d, n, 1.0, F_d + s * nn, n);
+                    for (int64_t i = 0; i < nn; i++) F_d[s * nn + i] += shift * S_d[i];
+                }
+                gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
+                gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+            }
         }
         if (it == 0 && !carried && (job->n_alter > 0 || job->guess_mix)) {
             int dirty[2] = {0, 0};

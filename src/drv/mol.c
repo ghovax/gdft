@@ -48,8 +48,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     }
     m->nelec = total_z - job->charge;
     const int unpaired = (job->smult > 1 ? job->smult : 1) - 1;
-    m->nspin = job->unres ? 2 : 1;
-    if (m->nelec < unpaired || (m->nelec - unpaired) % 2 || (unpaired && !job->unres)) return -1;
+    m->nspin = (job->unres || job->rohf) ? 2 : 1;
+    if (m->nelec < unpaired || (m->nelec - unpaired) % 2 || (unpaired && !job->unres && !job->rohf)) return -1;
     m->nel[0] = (m->nelec + unpaired) / 2, m->nel[1] = m->nelec - m->nel[0];
     m->nocc = m->nel[0];
 

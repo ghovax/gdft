@@ -172,6 +172,7 @@ typedef struct {
     int charge;
     int smult; /* spin multiplicity 2 S + 1; 0 means 1 */
     int unres; /* separate alpha and beta orbitals; needed when smult is above 1, without excited states or ref */
+    int rohf;  /* restricted open-shell: single MO set with nel[0] alpha and nel[1] beta occupied */
     int cartd; /* six Cartesian functions per d shell; the orbital shells then stop at d and ci holds Cartesian
                 * integrals, its fitting integrals taking Cartesian orbital and spherical fitting shells */
     const char *basis;

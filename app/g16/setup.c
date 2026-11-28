@@ -153,10 +153,11 @@ const char *g16_func_name(gjf_func id) {
 }
 
 const char *g16_method(gjf_func id, int unres) {
-    static char buf[2][GJF_FUNC_COUNT][24];
-    const int u = unres != 0;
-    if ((unsigned)id >= GJF_FUNC_COUNT) return u ? "UHF" : "RHF";
-    if (!buf[u][id][0]) snprintf(buf[u][id], sizeof(buf[u][id]), "%c%s", u ? 'U' : 'R', FUNC_SPECS[id].name);
+    static char buf[3][GJF_FUNC_COUNT][24];
+    const int u = unres == 2 ? 2 : unres != 0;
+    static const char *const PFX[3] = {"R", "U", "RO"};
+    if ((unsigned)id >= GJF_FUNC_COUNT) return u == 2 ? "ROHF" : u ? "UHF" : "RHF";
+    if (!buf[u][id][0]) snprintf(buf[u][id], sizeof(buf[u][id]), "%s%s", PFX[u], FUNC_SPECS[id].name);
     return buf[u][id];
 }
 
@@ -415,8 +416,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     for (int a = 0; in->solvent && !in->smd && a < in->natm; a++)
         if (in->z[a] > 36) return snprintf(err, cap, "Atomic number out of range for UFF radii."), -1;
     *job = (gdft_job){
-        .bl = &bl, .ci = &ci, .func = in->unres ? &f->ufunc : &f->func, 
-        .smult = in->mult, .unres = in->unres, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
+        .bl = &bl, .ci = &ci, .func = (in->unres || in->rohf) ? &f->ufunc : &f->func, 
+        .smult = in->mult, .unres = in->unres, .rohf = in->rohf, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
         .cartd = in->cartd, .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
         /* a gradient or second derivative needs a tighter density than an energy */
         .scf_err = in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,

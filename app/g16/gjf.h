@@ -30,8 +30,9 @@ typedef struct {
     char chk[GJF_TEXT], oldchk[GJF_TEXT]; /* empty when not named */
     char link0[GJF_TEXT];                 /* Link 0 lines as written, one per line */
     gjf_func func;
-    int spin_flag; /* method prefix: 1 U, -1 R, 0 none */
+    int spin_flag; /* method prefix: 1 U, -1 R, -2 RO, 0 none */
     int unres;     /* separate alpha and beta orbitals: U, or an open shell without a prefix */
+    int rohf;      /* restricted open-shell: RO prefix */
     const char *basis; /* library name: "sto3g", "def2svp" or "631gss" */
     const char *label; /* Gaussian name of the basis */
     gjf_work work;
