@@ -162,13 +162,13 @@ static void exc_states_carry_strengths(void) {
     g16_func_close(hf);
 }
 
-/* water B3LYP/def2SVP, singlets and triplets together; PySCF agrees within the grid error (tests/td_pyscf.py) */
+/* water B3LYP/def2SVP, singlets and triplets together, density-fitted PySCF on a dense grid */
 static void functional_roots_cover_spins(const g16_func *f) {
     load_water_input("# b3lyp/def2svp td=(50-50,nstates=3)", 0);
     gdft_job job;
     /* functional energies move with the thread count by more than the tolerance; the references are at one */
     ASSERT_EQ(g16_job_init(&job, &in, f, 1, ERR, sizeof(ERR)), 0);
-    static const double EV[6] = {6.9285, 7.6062, 8.9270, 9.0366, 9.5256, 9.8779};
+    static const double EV[6] = {6.9213, 7.5982, 8.9191, 9.0380, 9.5268, 9.8693};
     static const int MULT[6] = {3, 1, 3, 3, 1, 1};
     gdft_state states[6];
     gdft_res res = {.states = states, .state_cap = 6};

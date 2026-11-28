@@ -56,7 +56,7 @@ CASES = [
 ]
 # log precision is four decimals. DFT energies also carry the error of the gdft grid (pruned 50/75 radial shells),
 # up to 3e-4 hartree in orbital energies; a denser unpruned gdft grid matches PySCF to 1e-4 eV on water B3LYP
-TOL_EV_HF, TOL_EV_DFT, TOL_MOMENT, TOL_STRENGTH = 5e-4, 1.5e-2, 3e-3, 2e-3
+TOL_EV_HF, TOL_EV_DFT, TOL_MOMENT, TOL_STRENGTH = 5e-4, 2e-3, 3e-3, 2e-3
 # rotatory strengths (absolute in 1e-40 cgs, plus relative) and excited gradients (hartree/bohr); the PySCF gradient uses exact integrals, so the
 # difference includes the density fitting of g16
 TOL_ROT, TOL_GRAD = (0.05, 0.01), 1e-3
