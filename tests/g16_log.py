@@ -301,7 +301,7 @@ def main():
         )
         code, path = run_g16_step(binary, folder, "freqecp", core)
         log = path.read_text()
-        assert code != 0 and "not available with effective core potentials" in log, log
+        assert code == 0 and "Frequencies --" in log, log
     print("ok")
 
 

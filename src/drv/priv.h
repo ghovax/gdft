@@ -99,7 +99,8 @@ void gdft_dfit_free(gdft_dfit *d);
  * energy and, after that, the gradient (natm, 3) added to grad */
 struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m);
 int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *fock, double *energy);
-int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot);
+int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot, int noneq);
+int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar);
 int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const float *dens, double *grad);
 void gdft_solv_close(struct gdft_solv *s);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,

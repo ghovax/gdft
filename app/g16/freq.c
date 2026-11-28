@@ -21,12 +21,13 @@ static const double LOW_MODE = 893.0;
 
 typedef struct {
     int natm, nx, nmode, rank;
-    float *mass, *xyz, *hess, *dipd, *rigid, *wnum, *low, *modes, *ir;
+    float *mass, *xyz, *hess, *dipd, *rigid, *wnum, *low, *modes, *ir, *raman, *depol_p, *depol_u;
+    int has_raman;
 } vib_t;
 
 static void vib_free(vib_t *v) {
     free(v->mass), free(v->xyz), free(v->hess), free(v->dipd), free(v->rigid), free(v->wnum), free(v->low);
-    free(v->modes), free(v->ir);
+    free(v->modes), free(v->ir), free(v->raman), free(v->depol_p), free(v->depol_u);
 }
 
 static double wnum_factor(void) { return sqrt(HARTREE / (DALTON * BOHR * BOHR)) / (2.0 * M_PI * LIGHT); }
@@ -58,8 +59,33 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
     /* every motion for the list of low frequencies, then the vibrations alone */
     if (gdft_harm(t->bl, natm, v->mass, v->hess, v->rigid, 0, NULL, fac, energy, IR_FAC, v->low, NULL, &zpe, NULL))
         return -1;
-    return gdft_harm(t->bl, natm, v->mass, v->hess, v->rigid, rank, v->dipd, fac, energy, IR_FAC, v->wnum, v->modes,
-                     &zpe, v->ir);
+    if (gdft_harm(t->bl, natm, v->mass, v->hess, v->rigid, rank, v->dipd, fac, energy, IR_FAC, v->wnum, v->modes,
+                  &zpe, v->ir))
+        return -1;
+    if (res->freq->polard && v->nmode > 0) {
+        v->has_raman = 1;
+        v->raman = calloc((size_t)v->nmode, sizeof(float));
+        v->depol_p = calloc((size_t)v->nmode, sizeof(float));
+        v->depol_u = calloc((size_t)v->nmode, sizeof(float));
+        if (!v->raman || !v->depol_p || !v->depol_u) return -1;
+        const double a0 = BOHR * 1e10, a04 = a0 * a0 * a0 * a0;
+        for (int k = 0; k < v->nmode; k++) {
+            double p[9] = {0.0};
+            for (int i = 0; i < nx; i++) {
+                const double w = (double)v->modes[k * nx + i];
+                for (int e = 0; e < 9; e++) p[e] += res->freq->polard[i * 9 + e] * w;
+            }
+            const double alpha = (p[0] + p[4] + p[8]) / 3.0;
+            const double dxx = p[0] - p[4], dyy = p[4] - p[8], dzz = p[8] - p[0];
+            const double dxy = 0.5 * (p[1] + p[3]), dxz = 0.5 * (p[2] + p[6]), dyz = 0.5 * (p[5] + p[7]);
+            const double g2 = 0.5 * (dxx * dxx + dyy * dyy + dzz * dzz + 6.0 * (dxy * dxy + dxz * dxz + dyz * dyz));
+            const double a2 = 45.0 * alpha * alpha;
+            v->raman[k] = (float)((a2 + 7.0 * g2) * a04);
+            v->depol_p[k] = (float)(a2 + 4.0 * g2 > 0.0 ? 3.0 * g2 / (a2 + 4.0 * g2) : 0.0);
+            v->depol_u[k] = (float)(a2 + 7.0 * g2 > 0.0 ? 6.0 * g2 / (a2 + 7.0 * g2) : 0.0);
+        }
+    }
+    return 0;
 }
 
 /* irrep of one normal mode under the abelian group of the molecule, "?A" when it has none */
@@ -138,6 +164,14 @@ static void print_modes(const g16_trace *t, const vib_t *v) {
         }
         fprintf(out, "\n IR Inten    --");
         for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->ir[first + k]);
+        if (v->has_raman) {
+            fprintf(out, "\n Raman Activ --");
+            for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->raman[first + k]);
+            fprintf(out, "\n Depolar (P) --");
+            for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->depol_p[first + k]);
+            fprintf(out, "\n Depolar (U) --");
+            for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->depol_u[first + k]);
+        }
         fprintf(out, "\n  Atom  AN");
         for (int k = 0; k < n; k++) fprintf(out, "%s      X      Y      Z", k ? "  " : "");
         fprintf(out, "\n");

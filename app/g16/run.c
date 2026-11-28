@@ -143,9 +143,11 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     }
     res.prop = &prop;
     if (in->freq && in->work != GJF_OPT) {
+        const int want_raman = (in->raman > 0 || (in->raman == 0 && in->func == GJF_HF)) && !in->exc;
         freq.hess = malloc(dof * dof * sizeof(double));
         freq.dipd = malloc(3 * dof * sizeof(double));
-        if (!freq.hess || !freq.dipd) {
+        freq.polard = want_raman ? malloc(dof * 9 * sizeof(double)) : NULL;
+        if (!freq.hess || !freq.dipd || (want_raman && !freq.polard)) {
             fprintf(out, " Not enough memory to run at all.\n");
             goto done;
         }
@@ -184,7 +186,7 @@ done:
     free(log->tdha);
     free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);
     free(prop.eps_b), free(prop.irr_b), free(prop.guess_b), free(prop.spin);
-    free(grad), free(fin), free(log), free(freq.hess), free(freq.dipd);
+    free(grad), free(fin), free(log), free(freq.hess), free(freq.dipd), free(freq.polard);
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);
     return status;

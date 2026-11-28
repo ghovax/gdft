@@ -290,8 +290,9 @@ typedef struct {
 
 /* analytic second derivatives of GDFT_FREQ in atomic units, in caller buffers */
 typedef struct {
-    double *hess; /* (3 natm, 3 natm) */
-    double *dipd; /* dipole derivatives (3 natm, 3): coordinate, then dipole component */
+    double *hess;   /* (3 natm, 3 natm) */
+    double *dipd;   /* dipole derivatives (3 natm, 3): coordinate, then dipole component */
+    double *polard; /* optional (3 natm, 9) polarizability derivatives, or NULL */
     double polar[9];
 } gdft_freq;
 

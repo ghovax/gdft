@@ -87,10 +87,15 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     return 0;
 }
 
-/* Raman activities need polarizability derivatives, so only their omission is accepted */
-static int freq_opts(gjf_rd *rd, char opt[][TOK_CAP], int nopt) {
-    for (int i = 0; i < nopt; i++)
-        if (strcasecmp(opt[i], "noraman")) return gjf_fail(rd, "unsupported Freq option: %s", opt[i]);
+static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
+    for (int i = 0; i < nopt; i++) {
+        if (!strcasecmp(opt[i], "raman"))
+            job->raman = 1;
+        else if (!strcasecmp(opt[i], "noraman"))
+            job->raman = -1;
+        else
+            return gjf_fail(rd, "unsupported Freq option: %s", opt[i]);
+    }
     return 0;
 }
 
@@ -197,7 +202,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
-    if (!strcasecmp(key, "freq")) return r->freq = 1, freq_opts(rd, opt, nopt);
+    if (!strcasecmp(key, "freq")) return r->freq = 1, freq_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "scrf")) return scrf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "temperature")) return positive(rd, tok, val, &job->temp);
     if (!strcasecmp(key, "pressure")) return positive(rd, tok, val, &job->press);
@@ -275,10 +280,9 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     /* Force and Opt combine with an excited-state method, which then names the state they act on */
     if (r.sp + r.force + r.opt > 1 || r.td + r.tda + r.cis > 1)
         return gjf_fail(rd, "one job type and one excited-state method per step");
-    if (r.freq && (r.force || exc)) return gjf_fail(rd, "Freq is available for ground states, alone or after Opt");
+    if (r.freq && r.force) return gjf_fail(rd, "Force and Freq cannot be combined");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
-    if (job->solvent && r.freq) return gjf_fail(rd, "SCRF is not available with Freq");
-    if (job->solvent && exc && (r.force || r.opt)) return gjf_fail(rd, "SCRF with excited-state Force or Opt is not available");
+    if (job->solvent && exc && (r.force || r.opt || r.freq)) return gjf_fail(rd, "SCRF with excited-state Force, Opt, or Freq is not available");
     job->freq = r.freq;
     if (!(job->temp > 0.0)) job->temp = 298.15;
     if (!(job->press > 0.0)) job->press = 1.0;
@@ -299,7 +303,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     job->full = r.full;
     job->root = exc ? (r.root ? r.root : 1) : 0;
     if (job->root > job->nstates * (r.spin == 2 ? 2 : 1)) return gjf_fail(rd, "Root is above the states asked for");
-    if (r.spin == 2 && (r.force || r.opt)) return gjf_fail(rd, "Force and Opt of a state need one spin, not 50-50");
+    if (r.spin == 2 && (r.force || r.opt || r.freq)) return gjf_fail(rd, "Force, Opt, and Freq of a state need one spin, not 50-50");
     job->nosymm = r.nosymm;
     if (r.pure && r.cart) return gjf_fail(rd, "5D and 6D exclude each other");
     /* Pople's polarized sets are Cartesian unless the route says otherwise */
