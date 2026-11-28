@@ -94,7 +94,7 @@ static void print_shells(FILE *out, const gjf_job *in, const gdft_job *job) {
         char atom[16];
         snprintf(atom, sizeof(atom), "%s%d", g16_symbol(in->z[a]), a + 1);
         for (int s = 0; s < n; s++) {
-            const int nfn = list[s].p ? 4 : 2 * list[s].sh->l + 1;
+            const int nfn = list[s].p ? 4 : gdft_nfn(list[s].sh->l, list[s].sh->l == 2 && in->cartd);
             fprintf(out, " Atom %-9sShell%6d %-2s%3d     bf%5d -%6d", atom, ++num, shell_name(&list[s]),
                     list[s].sh->nprim, first, first + nfn - 1);
             for (int i = 0; i < 3; i++) fprintf(out, "%20.12f", in->xyz[3 * a + i]);

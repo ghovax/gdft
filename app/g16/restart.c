@@ -13,7 +13,7 @@ void g16_scratch_path(char *out, size_t cap) {
 
 /* same atoms and basis, so that the stored density is a density of this calculation */
 static int same_bas(const gjf_job *in, const gdft_ckpt *src) {
-    if (!src->dens || src->natm != in->natm || strcmp(src->basis, in->basis)) return 0;
+    if (!src->dens || src->natm != in->natm || strcmp(src->basis, in->basis) || !src->cartd != !in->cartd) return 0;
     for (int a = 0; a < in->natm; a++)
         if (src->z[a] != in->z[a]) return 0;
     return 1;

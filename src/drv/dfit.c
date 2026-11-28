@@ -41,7 +41,7 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
             for (int i = 0; i < x->nprim; i++) env[env_len++] = x->expn[i];
             b[PTR_COEFF] = (int)env_len;
             for (int i = 0; i < x->nprim; i++) env[env_len++] = x->coeffs[i];
-            offs[sh + 1] = offs[sh] + 2 * x->l + 1;
+            offs[sh + 1] = offs[sh] + gdft_nfn(x->l, 0);
         }
     const int64_t n = m->nao, naux = offs[nsh] - n;
     const int pack = job->func->hyb_x == 0.0;

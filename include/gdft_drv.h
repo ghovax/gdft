@@ -22,6 +22,7 @@ typedef struct {
     const int64_t *term_mono, *term_nr;
     int64_t nshell, nao, nmono_tot;
     float exp_cut;
+    int64_t cartd; /* row_offs entry of Cartesian d shells; 0 when d shells are spherical */
 } gdft_xcbas;
 
 typedef struct {
@@ -65,6 +66,9 @@ typedef struct {
     const gdft_sh *shs;
     const gdft_ecp *ecp; /* potential replacing core electrons; null for all electrons */
 } gdft_elem;
+
+/* functions of a shell of angular momentum l; cart counts the Cartesian monomials, else the spherical harmonics */
+static inline int gdft_nfn(int l, int cart) { return cart ? (l + 1) * (l + 2) / 2 : 2 * l + 1; }
 
 /* functional component kinds: libxc by rung, the built-in kernels, and a caller callback */
 enum {
@@ -163,6 +167,8 @@ typedef struct {
     const int *z;
     const double *xyz; /* bohr, (natm, 3) */
     int charge;
+    int cartd; /* six Cartesian functions per d shell; the orbital shells then stop at d and ci holds Cartesian
+                * integrals, its fitting integrals taking Cartesian orbital and spherical fitting shells */
     const char *basis;
     const gdft_elem *elems;
     int nelem;

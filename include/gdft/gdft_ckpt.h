@@ -43,6 +43,7 @@ typedef struct {
     int32_t *z;
     int32_t *ncore; /* per atom, core electrons replaced by a potential; null when none */
     double *xyz; /* (natm, 3) bohr */
+    int32_t *cartd; /* one set flag when d shells are Cartesian; else null */
     double energy;
     int32_t nao, nmo;
     float *mo;    /* (nao, nmo), orbitals as columns */

@@ -26,6 +26,11 @@ int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gd
         return -1;
     free(ck->grad);
     ck->grad = NULL;
+    /* the record is present only for Cartesian d shells */
+    free(ck->cartd);
+    ck->cartd = job->cartd ? malloc(sizeof(*ck->cartd)) : NULL;
+    if (job->cartd && !ck->cartd) return -1;
+    if (ck->cartd) *ck->cartd = 1;
     ck->natm = natm, ck->charge = job->charge, ck->mult = 1, ck->energy = energy;
     ck->nao = (int32_t)n, ck->nmo = (int32_t)nmo, ck->nshell = nshell, ck->nprim = nprim;
     snprintf(ck->basis, sizeof(ck->basis), "%s", job->basis);
