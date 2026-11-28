@@ -5,11 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SMD_SOLV_RAD 0.40
-#define SMD_TOKCAL 627.509451
+#define SOLV_R 0.40
+#define TO_KCAL 627.509451
 
 /* Mantina-Valero-Cramer-Truhlar (2010) / Bondi (1964) van der Waals radii in Angstrom for Z = 1..102 */
-static const double BONDI_RADII[102] = {
+static const double BONDI[102] = {
     1.20, 1.40, 1.82, 1.53, 1.92, 1.70, 1.55, 1.52, 1.47, 1.54, 2.27, 1.73, 1.84, 2.10, 1.80, 1.80, 1.75, 1.88, 2.75,
     2.31, 2.16, 1.87, 1.79, 1.89, 1.97, 1.94, 1.92, 1.84, 1.86, 2.10, 1.87, 2.11, 1.85, 1.90, 1.85, 2.02, 3.03, 2.49,
     2.19, 1.86, 2.07, 2.09, 2.09, 2.07, 1.95, 2.02, 2.03, 2.30, 1.93, 2.17, 2.06, 2.06, 1.98, 2.16, 3.43, 2.68, 2.40,
@@ -31,14 +31,14 @@ double gdft_smd_radius(int z, double alpha) {
         case 17: return 2.38;
         case 35: return 2.60;
         case 53: return 2.74;
-        default: return (z >= 1 && z <= 102) ? BONDI_RADII[z - 1] : 2.00;
+        default: return (z >= 1 && z <= 102) ? BONDI[z - 1] : 2.00;
     }
 }
 
-static void smd_sigma_tables(const gdft_job *job, double sigma[151], double hsigma[151], double *cssigm) {
+static void smd_tbl(const gdft_job *job, double sigma[151], double hsigma[151], double *cssigm) {
     memset(sigma, 0, 151 * sizeof(double));
     memset(hsigma, 0, 151 * sizeof(double));
-    if (job->smd_water) {
+    if (job->smd_aq) {
         sigma[1] = 48.69;
         sigma[6] = 129.74;
         sigma[9] = 38.18;
@@ -56,7 +56,7 @@ static void smd_sigma_tables(const gdft_job *job, double sigma[151], double hsig
         return;
     }
     const double n = job->eps_inf > 0.0 ? sqrt(job->eps_inf) : 1.0;
-    const double a = job->smd_alpha, b = job->smd_beta, g = job->smd_gamma, phi = job->smd_phi, psi = job->smd_psi;
+    const double a = job->smd_a, b = job->smd_b, g = job->smd_g, phi = job->smd_phi, psi = job->smd_psi;
     sigma[6] = 58.10 * n + 48.10 * a + 32.87 * b;
     sigma[7] = 32.62 * n;
     sigma[8] = -17.56 * n + 193.06 * a - 43.79 * b;
@@ -110,7 +110,7 @@ static double smd_rkk(int t1, int t2) {
     return (t1 >= 1 && t1 <= 11 && t2 >= 1 && t2 <= 11) ? TBL[t1 - 1][t2 - 1] : 0.0;
 }
 
-static void smd_cot_pair(int zi, int zj, double rij, double *val, double *deriv) {
+static void smd_cot(int zi, int zj, double rij, double *val, double *deriv) {
     *val = 0.0;
     *deriv = 0.0;
     const int ti = smd_type(zi), tj = smd_type(zj);
@@ -128,7 +128,7 @@ static void smd_cot_pair(int zi, int zj, double rij, double *val, double *deriv)
 }
 
 /* Compute atomic surface tensions sts[natm] and optionally dsts[(a * natm + i) * 3 + x] = d(sts[i]) / d(C[a, x]) */
-static void smd_tensions(int natm, const int *z, const double *c, const double sigma[151],
+static void smd_sts(int natm, const int *z, const double *c, const double sigma[151],
                          const double hsigma[151], double *sts, double *dsts) {
     const int nn = natm * natm;
     double *r = calloc((size_t)nn, sizeof(double));
@@ -152,7 +152,7 @@ static void smd_tensions(int natm, const int *z, const double *c, const double s
                 u[(i * natm + j) * 3 + 2] = dz / d, u[(j * natm + i) * 3 + 2] = -dz / d;
             }
             double cv, dv;
-            smd_cot_pair(z[i], z[j], d, &cv, &dv);
+            smd_cot(z[i], z[j], d, &cv, &dv);
             cot[i * natm + j] = cot[j * natm + i] = cv;
             dcot[i * natm + j] = dcot[j * natm + i] = dv;
         }
@@ -326,7 +326,7 @@ static int clip_segs(seg_t *segs, int nseg, double a, double b) {
 }
 
 /* Analytical SASA (Angstrom^2) and its nuclear derivatives datar[(a * natm + i) * 3 + x] via Gauss-Bonnet */
-static void sasa_sphere(int i, int natm, const double *c, const double *rad, double *area_i, double *datar) {
+static void sasa_sph(int i, int natm, const double *c, const double *rad, double *area_i, double *datar) {
     const double ri = rad[i];
     if (ri <= 0.0) {
         *area_i = 0.0;
@@ -402,7 +402,7 @@ static void sasa_sphere(int i, int natm, const double *c, const double *rad, dou
         cross3(u + 3 * m, e1 + 3 * m, e2 + 3 * m);
     }
     int narc = 0;
-    double full_cap_loss = 0.0;
+    double cap_loss = 0.0;
     for (int m = 0; m < nov; m++) {
         seg_t segs[128] = {{0.0, 2.0 * M_PI}};
         int nseg = 1;
@@ -458,7 +458,7 @@ static void sasa_sphere(int i, int natm, const double *c, const double *rad, dou
                 }
             }
             if (dp >= 2.0 * M_PI - 1e-10) {
-                full_cap_loss += 2.0 * M_PI * (1.0 - cj);
+                cap_loss += 2.0 * M_PI * (1.0 - cj);
                 continue;
             }
             if (narc < 8 * nov) {
@@ -476,7 +476,7 @@ static void sasa_sphere(int i, int natm, const double *c, const double *rad, dou
     }
     double omega = 0.0;
     if (narc == 0) {
-        omega = 4.0 * M_PI - full_cap_loss;
+        omega = 4.0 * M_PI - cap_loss;
         if (omega < 0.0) omega = 0.0;
     } else {
         int nloop = 0;
@@ -488,14 +488,14 @@ static void sasa_sphere(int i, int natm, const double *c, const double *rad, dou
                 arcs[cur].used = 1;
                 sum_g += arcs[cur].cj * (arcs[cur].phi1 - arcs[cur].phi0);
                 int best = -1;
-                double best_d2 = 1e30;
+                double bd2 = 1e30;
                 for (int b = 0; b < narc; b++) {
                     if (b == cur) continue;
                     const double dx = arcs[cur].p1[0] - arcs[b].p0[0];
                     const double dy = arcs[cur].p1[1] - arcs[b].p0[1];
                     const double dz = arcs[cur].p1[2] - arcs[b].p0[2];
                     const double d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < best_d2) best_d2 = d2, best = b;
+                    if (d2 < bd2) bd2 = d2, best = b;
                 }
                 if (best < 0) break;
                 double cr[3];
@@ -507,7 +507,7 @@ static void sasa_sphere(int i, int natm, const double *c, const double *rad, dou
             omega += 2.0 * M_PI - sum_g - sum_t;
             nloop++;
         }
-        omega -= full_cap_loss;
+        omega -= cap_loss;
         while (omega > 4.0 * M_PI + 1e-8) omega -= 4.0 * M_PI;
         if (omega < 0.0) omega = 0.0;
     }
@@ -531,20 +531,20 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
     for (int a = 0; a < natm; a++) {
         for (int x = 0; x < 3; x++) c[3 * a + x] = job->xyz[3 * a + x] * toangs;
         const int z = m->z[a];
-        rad[a] = (z >= 1 && z <= 102 ? BONDI_RADII[z - 1] : 2.00) + SMD_SOLV_RAD;
+        rad[a] = (z >= 1 && z <= 102 ? BONDI[z - 1] : 2.00) + SOLV_R;
     }
     double sigma[151], hsigma[151], cssigm = 0.0;
-    smd_sigma_tables(job, sigma, hsigma, &cssigm);
-    smd_tensions(natm, m->z, c, sigma, hsigma, sts, dsts);
+    smd_tbl(job, sigma, hsigma, &cssigm);
+    smd_sts(natm, m->z, c, sigma, hsigma, sts, dsts);
     double e_kcal = 0.0;
     for (int i = 0; i < natm; i++) {
         area[i] = 0.0;
-        sasa_sphere(i, natm, c, rad, &area[i], datar);
+        sasa_sph(i, natm, c, rad, &area[i], datar);
         e_kcal += area[i] * (sts[i] + cssigm) * 0.001;
     }
-    if (energy) *energy = e_kcal / SMD_TOKCAL;
+    if (energy) *energy = e_kcal / TO_KCAL;
     if (grad) {
-        const double scale = 0.001 / SMD_TOKCAL * toangs;
+        const double scale = 0.001 / TO_KCAL * toangs;
         for (int a = 0; a < natm; a++)
             for (int j = 0; j < natm; j++)
                 for (int x = 0; x < 3; x++)

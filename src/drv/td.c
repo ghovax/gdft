@@ -133,8 +133,9 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
         {
             double max_res = 0.0;
             for (int64_t s = 0; s < ns; s++) max_res = fmax(max_res, (double)gdft_scf_max_f(dim, res_p + s * dim));
-            if (ns > 0) GDFT_COUNTER("td_root1_ev", (double)energy[0] * 27.211386245988);
-            GDFT_COUNTER("td_max_resid", max_res);
+            if (ns > 0) GDFT_COUNTER("td_e1", (double)energy[0] * 27.211386245988);
+            GDFT_COUNTER("td_sub", (double)size);
+            GDFT_COUNTER("td_res", max_res);
             gdft_trc_flush();
         }
         if (op->job->on_td) {
