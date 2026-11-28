@@ -202,19 +202,21 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
     }
     fprintf(out, " Molecular mass: %11.5f amu.\n", total);
     double moments[3] = {0.0}, axes[9] = {0.0};
-    if (gdft_inertia(t->bl, natm, v->mass, v->xyz, moments, axes)) return -1;
-    fprintf(out, " Principal axes and moments of inertia in atomic units:\n"
-                 "                           1         2         3\n");
-    fprintf(out, "     Eigenvalues --  ");
-    for (int k = 0; k < 3; k++) {
-        /* a value too wide for its field prints as asterisks */
-        char buf[32];
-        if (snprintf(buf, sizeof(buf), "%10.5f", moments[k]) > 10) snprintf(buf, sizeof(buf), "**********");
-        fputs(buf, out);
+    if (natm > 1) {
+        if (gdft_inertia(t->bl, natm, v->mass, v->xyz, moments, axes)) return -1;
+        fprintf(out, " Principal axes and moments of inertia in atomic units:\n"
+                     "                           1         2         3\n");
+        fprintf(out, "     Eigenvalues --  ");
+        for (int k = 0; k < 3; k++) {
+            /* a value too wide for its field prints as asterisks */
+            char buf[32];
+            if (snprintf(buf, sizeof(buf), "%10.5f", moments[k]) > 10) snprintf(buf, sizeof(buf), "**********");
+            fputs(buf, out);
+        }
+        fputc('\n', out);
+        for (int k = 0; k < 3; k++)
+            fprintf(out, "           %c%19.5f%10.5f%10.5f\n", "XYZ"[k], axes[k], axes[3 + k], axes[6 + k]);
     }
-    fputc('\n', out);
-    for (int k = 0; k < 3; k++)
-        fprintf(out, "           %c%19.5f%10.5f%10.5f\n", "XYZ"[k], axes[k], axes[3 + k], axes[6 + k]);
     gdft_pg pg;
     if (gdft_pg_find(natm, in->z, v->xyz, t->bl, GDFT_PG_TOL, &pg)) return -1;
     const int linear = natm > 1 && moments[0] < LINEAR_TOL;
@@ -228,18 +230,15 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
     }
     if (natm > 1) {
         const int low = moments[1] - moments[0] < 1e-3 * moments[1], high = moments[2] - moments[1] < 1e-3 * moments[2];
-        if (linear)
-            fprintf(out, " This molecule is a linear molecule.\n");
-        else
-            fprintf(out, " This molecule is %s.\n",
-                    low && high ? "a spherical top"
-                    : low       ? "an oblate symmetric top"
-                    : high      ? "a prolate symmetric top"
-                                : "an asymmetric top");
+        fprintf(out, " This molecule is %s.\n",
+                low && high ? "a spherical top"
+                : low       ? "an oblate symmetric top"
+                : high      ? "a prolate symmetric top"
+                            : "an asymmetric top");
         fprintf(out, " Rotational symmetry number %2d.\n", sigma);
         if (linear) {
             fprintf(out, " Rotational temperature (Kelvin) %12.5f\n", theta[2]);
-            fprintf(out, " Rotational constant (GHZ):      %18.6f\n", ghz[2]);
+            fprintf(out, " Rotational constant (GHZ): %17.6f\n", ghz[2]);
         } else {
             fprintf(out, " Rotational temperatures (Kelvin)%13.5f%12.5f%12.5f\n", theta[0], theta[1], theta[2]);
             fprintf(out, " Rotational constants (GHZ):%18.5f%12.5f%12.5f\n", ghz[0], ghz[1], ghz[2]);

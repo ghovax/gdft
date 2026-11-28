@@ -140,7 +140,7 @@ typedef struct {
 } libset;
 
 static libset SETS[] = {
-    {"sto3g", "sto-3g.gbs"}, {"def2svp", "def2svp.gbs"}, {"631gss", "6-31gss.gbs"}, {"jkfit", "def2-universal-jkfit.gbs"}};
+    {"sto3g", "sto-3g.gbs"}, {"def2svp", "def2svp.gbs"}, {"631gs", "6-31gss.gbs"}, {"631gss", "6-31gss.gbs"}, {"jkfit", "def2-universal-jkfit.gbs"}};
 
 static char *file_text(const char *path) {
     FILE *fp = fopen(path, "rb");
@@ -166,8 +166,11 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
     gdft_gbs_block blk;
     int got;
     /* the shells stay allocated for the life of the process */
-    while ((got = gdft_gbs_next(&cur, &blk, err, cap)) == 1 && set->nelem < SET_MAXZ)
+    while ((got = gdft_gbs_next(&cur, &blk, err, cap)) == 1 && set->nelem < SET_MAXZ) {
+        if (!strcmp(set->key, "631gs") && blk.ctr[0] <= 2)
+            while (blk.nshell > 0 && blk.shs[blk.nshell - 1].l == 1) blk.nshell--;
         set->elems[set->nelem++] = (gdft_elem){blk.ctr[0], set->key, blk.nshell, blk.shs};
+    }
     free(text);
     if (got) return set->nelem = 0, NULL;
     return set;
