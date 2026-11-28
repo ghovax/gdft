@@ -351,7 +351,7 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
 /* libcint's integrals over spherical or Cartesian functions; the optimizers serve both */
 #define CINT_TBL(kind)                                                                                                 \
     {                                                                                                                  \
-        .ovlp = (int64_t)int1e_ovlp_##kind, .kin = (int64_t)int1e_kin_##kind, .nuc = (int64_t)int1e_nuc_##kind, .pnucp = (int64_t)int1e_pnucp_##kind,        \
+        .ovlp = (int64_t)int1e_ovlp_##kind, .kin = (int64_t)int1e_kin_##kind, .nuc = (int64_t)int1e_nuc_##kind, .rinv = (int64_t)int1e_rinv_##kind, .pnucp = (int64_t)int1e_pnucp_##kind,        \
         .ipovlp = (int64_t)int1e_ipovlp_##kind, .ipkin = (int64_t)int1e_ipkin_##kind,                                  \
         .ipnuc = (int64_t)int1e_ipnuc_##kind, .iprinv = (int64_t)int1e_iprinv_##kind,                                  \
         .eri = (int64_t)int2e_##kind, .iperi = (int64_t)int2e_ip1_##kind, .eri2c = (int64_t)int2c2e_##kind,            \
@@ -446,7 +446,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .opt_ts = in->opt_ts, .opt_calcfc = in->opt_calcfc,
         .qst_xyz2 = in->opt_ts >= 2 ? in->xyz2 : NULL,
         .qst_xyz3 = in->opt_ts == 3 ? in->xyz3 : NULL,
-        .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL, .nmods = in->nmods, .scan_mode = in->scan_mode, .prop_flags = in->prop_flags,
+        .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL, .nmods = in->nmods, .scan_mode = in->scan_mode, .prop_flags = in->prop_flags, .nchg = in->nchg,
+        .chg_xyz = in->nchg ? in->chg_xyz : NULL, .chg_q = in->nchg ? in->chg_q : NULL,
         .guess_mix = in->guess_mix, .guess_alter = in->n_alter ? &in->alter[0][0] : NULL, .n_alter = in->n_alter,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,

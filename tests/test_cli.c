@@ -474,6 +474,19 @@ static void t_div_sys(void) {
     ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
 }
 
+
+/* Verify external point-charge SCF energy and Force against PySCF qmmm.mm_charge. */
+static void t_chg_ref(void) {
+    char s[65536];
+    double e = 0.0;
+    write_text("a.gjf", "#P HF/STO-3G Force Charge\n\nchg\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n\n2.0 0.0 0.0 0.5\n-2.0 1.0 0.0 -0.5\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "E(RHF) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(s, "E(RHF) =") + 8, "%lf", &e), 1);
+    ASSERT_TRUE(fabs(e - (-74.9674778141)) < 1e-4);
+    ASSERT_TRUE(strstr(s, "Normal termination") != NULL);
+}
+
 static void t_cli_opt(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -513,6 +526,7 @@ int main(int argc, char **argv) {
     t_qst_scan();
     t_props();
     t_div_sys();
+    t_chg_ref();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

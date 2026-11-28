@@ -372,6 +372,11 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return job->prop_flags |= 1, 0;
     }
     if (!strcasecmp(key, "epr")) return job->prop_flags |= 2, 0;
+    if (!strcasecmp(key, "charge")) {
+        for (int i = 0; i < nopt; i++)
+            if (strcasecmp(opt[i], "check")) return gjf_fail(rd, "unsupported Charge option: %s", opt[i]);
+        return job->charge_flag = (nopt && !strcasecmp(opt[0], "check")) ? 2 : 1, 0;
+    }
     if (!strcasecmp(key, "nbo")) return job->prop_flags |= 16, 0;
     if (!strcasecmp(key, "pop")) {
         for (int i = 0; i < nopt; i++)

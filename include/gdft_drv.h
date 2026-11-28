@@ -87,7 +87,7 @@ enum {
 typedef void (*gdft_optfn)(void **opt, int *atm, int natm, int *bas, int nbas, double *env);
 
 typedef struct {
-    int64_t ovlp, kin, nuc, pnucp, ipovlp, ipkin, ipnuc, iprinv;
+    int64_t ovlp, kin, nuc, rinv, pnucp, ipovlp, ipkin, ipnuc, iprinv;
     int64_t eri, iperi, eri2c, eri3c, iperi2c, iperi3c;
     int64_t r; /* dipole integrals <i|r|j> (int1e_r_sph); 0 leaves transition moments and strengths uncomputed */
     int64_t rr, rrr, rrrr; /* <i|r r|j> and higher (int1e_rr_sph, ...) for the moments; 0 stops at that rank */
@@ -202,6 +202,8 @@ typedef struct {
     const gdft_mod *mods;
     int nmods, scan_mode; /* 0: none, 1: rigid scan, 2: relaxed Opt=ModRedundant scan */
     int prop_flags;       /* bitmask of GDFT_PROP_NMR/EPR/VCD/ROA/NBO */
+    int nchg;
+    const double *chg_xyz, *chg_q; /* external point charges: bohr (nchg, 3) and charge (nchg) */
     int opt_calcfc;         /* 1: analytic Hessian at step 1, 2: at every optimization step */
     int guess_mix;          /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
     const int *guess_alter; /* (n_alter, 3) triples (spin, a, b) of 0-based MO indices to swap */
@@ -351,7 +353,8 @@ typedef struct {
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
     gdft_prop *prop;    /* optional ground-state properties */
     gdft_freq *freq;
-    gdft_spec *spec;    /* required by GDFT_FREQ, which also fills grad */
+    gdft_spec *spec;
+    double *chg_grad;   /* optional (3 * nchg) gradient on external point charges */    /* required by GDFT_FREQ, which also fills grad */
     gdft_state *states; /* optional caller buffer of state_cap excited states, ordered by energy */
     int state_cap;
     int n_ex;           /* states written */

@@ -336,6 +336,15 @@ static void t_gjf_prp(void) {
 }
 
 /* Verify malformed or unsupported GJF inputs fail cleanly. */
+
+/* Verify external point-charge route keyword and x y z q block parsing. */
+static void t_gjf_chg(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G Charge\n\nt\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n\n2.0 0.0 0.0 0.5\n-2.0 1.0 0.0 -0.5\n"), 1);
+    ASSERT_EQ(job.nchg, 2);
+    ASSERT_TRUE(fabs(job.chg_q[0] - 0.5) < 1e-12);
+    ASSERT_TRUE(fabs(job.chg_q[1] - (-0.5)) < 1e-12);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -384,6 +393,7 @@ int main(void) {
     t_gjf_phf();
     t_gjf_qst();
     t_gjf_prp();
+    t_gjf_chg();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

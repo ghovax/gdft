@@ -28,6 +28,32 @@ int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, cons
                       m->ao_offs, dens, shs, n, m->env_len, m->atm, m->natm, m->bas, m->nbas, m->env, nthreads);
         for (int e = 0; e < 3 * m->natm; e++) grad[e] += part[e];
         status |= gdft_ecp_force(m, job->bl, dens, nthreads, grad);
+        if (job->nchg > 0 && ci->iprinv) {
+            double *cenv = malloc((size_t)m->env_len * sizeof(double));
+            double *cw = malloc((size_t)(3 * nn) * sizeof(double));
+            if (!cenv || !cw) status = -1;
+            else {
+                memcpy(cenv, m->env, (size_t)m->env_len * sizeof(double));
+                const int64_t wi = gdft_query_work(ci->iprinv, 2, m->atm, m->natm, m->bas, m->nbas, cenv);
+                for (int k = 0; k < job->nchg; k++) {
+                    cenv[4] = job->chg_xyz[3 * k + 0];
+                    cenv[5] = job->chg_xyz[3 * k + 1];
+                    cenv[6] = job->chg_xyz[3 * k + 2];
+                    memset(cw, 0, (size_t)(3 * nn) * sizeof(double));
+                    gdft_int_mat(ci->iprinv, 0, wi, cw, m->ao_offs, shs, shs, 0, 3, n, n,
+                                 m->atm, m->natm, m->bas, m->nbas, cenv, nthreads);
+                    const float qk = (float)job->chg_q[k];
+                    for (int c = 0; c < 3; c++)
+                        for (int64_t mu = 0; mu < n; mu++) {
+                            const int64_t a = atom[mu];
+                            float s = 0.0f;
+                            for (int64_t nu = 0; nu < n; nu++) s += dens[mu * n + nu] * (float)cw[c * nn + mu * n + nu];
+                            grad[3 * a + c] -= 2.0f * qk * s;
+                        }
+                }
+            }
+            free(cenv), free(cw);
+        }
     }
     free(wide), free(core), free(part), free(atom);
     return status ? -1 : 0;
@@ -82,6 +108,20 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
             double zza = (double)(m.zval[a] * m.zval[b]) / r3;
             grad[3 * a + 0] -= zza * dx; grad[3 * a + 1] -= zza * dy; grad[3 * a + 2] -= zza * dz;
             grad[3 * b + 0] += zza * dx; grad[3 * b + 1] += zza * dy; grad[3 * b + 2] += zza * dz;
+        }
+        for (int k = 0; k < job->nchg; k++) {
+            double dx = m.xyz_d[3 * a + 0] - job->chg_xyz[3 * k + 0];
+            double dy = m.xyz_d[3 * a + 1] - job->chg_xyz[3 * k + 1];
+            double dz = m.xyz_d[3 * a + 2] - job->chg_xyz[3 * k + 2];
+            double r2 = dx * dx + dy * dy + dz * dz;
+            double r3 = r2 * sqrt(r2);
+            double zqk = (double)m.zval[a] * job->chg_q[k] / r3;
+            grad[3 * a + 0] -= zqk * dx; grad[3 * a + 1] -= zqk * dy; grad[3 * a + 2] -= zqk * dz;
+            if (res->chg_grad) {
+                res->chg_grad[3 * k + 0] += zqk * dx;
+                res->chg_grad[3 * k + 1] += zqk * dy;
+                res->chg_grad[3 * k + 2] += zqk * dz;
+            }
         }
     }
 

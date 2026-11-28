@@ -2,7 +2,7 @@
 #pragma once
 #include <stddef.h>
 
-enum { GJF_MAXATM = 512, GJF_TEXT = 1024, GJF_MAXMOD = 16 };
+enum { GJF_MAXATM = 512, GJF_TEXT = 1024, GJF_MAXMOD = 16, GJF_MAXCHG = 256 };
 typedef struct { int kind; int atm[4]; int nsteps; double step; } gjf_mod;
 
 typedef enum {
@@ -70,7 +70,8 @@ typedef struct {
     int ncore[GJF_MAXATM]; /* core electrons the potentials replace, set by the job setup */
     double xyz[3 * GJF_MAXATM], xyz2[3 * GJF_MAXATM], xyz3[3 * GJF_MAXATM]; /* bohr */
     gjf_mod mods[GJF_MAXMOD];
-    int nmods, scan_mode, prop_flags;
+    int nmods, scan_mode, prop_flags, charge_flag, nchg;
+    double chg_xyz[3 * GJF_MAXCHG], chg_q[GJF_MAXCHG];
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */
