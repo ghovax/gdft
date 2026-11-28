@@ -188,7 +188,7 @@ static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=smd\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
 "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# td scrf freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   
         "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
         "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 1\nH 0 0 0\n",

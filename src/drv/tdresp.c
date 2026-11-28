@@ -216,7 +216,7 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         return 0;
     }
     if (with_j) gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, op->sym, cnt, NULL, op->coul, op->nthreads);
-    if (with_j && w->solv && gdft_solv_resp(w->solv, op->m, cnt, op->sym, op->coul, 1)) return -1;
+    if (with_j && w->solv && gdft_solv_resp(w->solv, op->m, cnt, op->sym, op->coul, !op->static_resp)) return -1;
     if (with_k)
         return gdft_df_tk(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads);
     return 0;

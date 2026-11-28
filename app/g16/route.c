@@ -282,7 +282,6 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
         return gjf_fail(rd, "one job type and one excited-state method per step");
     if (r.freq && r.force) return gjf_fail(rd, "Force and Freq cannot be combined");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
-    if (job->solvent && exc && (r.force || r.opt || r.freq)) return gjf_fail(rd, "SCRF with excited-state Force, Opt, or Freq is not available");
     job->freq = r.freq;
     if (!(job->temp > 0.0)) job->temp = 298.15;
     if (!(job->press > 0.0)) job->press = 1.0;

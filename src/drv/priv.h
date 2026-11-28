@@ -102,6 +102,7 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
 int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot, int noneq);
 int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar);
 int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const float *dens, double *grad);
+int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0, const float *diff, const float *sym, int triplet, double *grad);
 void gdft_solv_close(struct gdft_solv *s);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
                  gdft_res *res, double *mark);
