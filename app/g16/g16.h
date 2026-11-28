@@ -18,6 +18,7 @@ void g16_func_close(g16_func *f);
  * of the molecule is missing. */
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap);
 /* Gaussian name of a method with its spin prefix, such as RB3LYP or UHF */
+const char *g16_func_name(gjf_func id);
 const char *g16_method(gjf_func id, int unres);
 
 /* mixed.c: fitting integrals of Cartesian orbital and spherical fitting shells, in libcint's calling convention */

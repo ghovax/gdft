@@ -196,6 +196,19 @@ static void guess_mix_alter_parse(void) {
     ASSERT_TRUE(!strcmp(job.basis, "def2svp"));
 }
 
+static void dft_functionals_parse(void) {
+    static const char *const NAME[] = {"BLYP", "BP86", "OLYP", "PW91PW91", "B3PW91", "B3P86",
+                                       "O3LYP", "BHandHLYP", "TPSS", "SCAN", "M06L", "TPSSh", "M06", "M06-2X"};
+    static const gjf_func ID[] = {GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91, GJF_B3PW91, GJF_B3P86,
+                                  GJF_O3LYP, GJF_BHANDHLYP, GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X};
+    for (size_t i = 0; i < sizeof(NAME) / sizeof(NAME[0]); i++) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "# %s/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", NAME[i]);
+        ASSERT_EQ(parse_text(buf), 1);
+        ASSERT_EQ(job.func, ID[i]);
+    }
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -234,6 +247,7 @@ int main(void) {
     spin_kind_follows();
     solvent_keywords_select_model();
     guess_mix_alter_parse();
+    dft_functionals_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

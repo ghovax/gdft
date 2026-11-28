@@ -44,37 +44,70 @@ struct g16_func {
     gdft_func ufunc;
 };
 
+typedef struct {
+    const char *name;
+    int level, cnt, builtin;
+    int xc_id[2], kind[2];
+    float wt[2];
+    double hyb_x;
+} func_spec_t;
+
+static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
+    [GJF_HF]        = {"HF",        0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
+    [GJF_SVWN5]     = {"SVWN5",     0, 2, 0, {XC_LDA_X, XC_LDA_C_VWN}, {GDFT_XC_LDA, GDFT_XC_LDA}, {1.0f, 1.0f}, 0.0},
+    [GJF_PBE]       = {"PBEPBE",    1, 2, 1, {0, 0}, {GDFT_XC_PBE_X, GDFT_XC_PBE_C}, {1.0f, 1.0f}, 0.0},
+    [GJF_BLYP]      = {"BLYP",      1, 2, 0, {XC_GGA_X_B88, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_BP86]      = {"BP86",      1, 2, 0, {XC_GGA_X_B88, XC_GGA_C_P86}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_OLYP]      = {"OLYP",      1, 2, 0, {XC_GGA_X_OPTX, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_PW91]      = {"PW91PW91",  1, 2, 0, {XC_GGA_X_PW91, XC_GGA_C_PW91}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_B3LYP]     = {"B3LYP",     1, 1, 0, {XC_HYB_GGA_XC_B3LYP, 0}, {GDFT_XC_B3LYP, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_PBE0]      = {"PBE1PBE",   1, 2, 1, {0, 0}, {GDFT_XC_PBE_X, GDFT_XC_PBE_C}, {0.75f, 1.0f}, 0.25},
+    [GJF_B3PW91]    = {"B3PW91",    1, 1, 0, {XC_HYB_GGA_XC_B3PW91, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_B3P86]     = {"B3P86",     1, 1, 0, {XC_HYB_GGA_XC_B3P86, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_O3LYP]     = {"O3LYP",     1, 1, 0, {XC_HYB_GGA_XC_O3LYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_BHANDHLYP] = {"BHandHLYP", 1, 1, 0, {XC_HYB_GGA_XC_BHANDHLYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_TPSS]      = {"TPSS",      2, 2, 0, {XC_MGGA_X_TPSS, XC_MGGA_C_TPSS}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_SCAN]      = {"SCAN",      2, 2, 0, {XC_MGGA_X_SCAN, XC_MGGA_C_SCAN}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_M06L]      = {"M06L",      2, 2, 0, {XC_MGGA_X_M06_L, XC_MGGA_C_M06_L}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_TPSSH]     = {"TPSSh",     2, 1, 0, {XC_HYB_MGGA_XC_TPSSH, 0}, {GDFT_XC_MGGA, 0}, {1.0f, 0.0f}, 0.0},
+    [GJF_M06]       = {"M06",       2, 2, 0, {XC_HYB_MGGA_X_M06, XC_MGGA_C_M06}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
+    [GJF_M062X]     = {"M062X",     2, 2, 0, {XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
+};
+
+static void *xc_eval_fn(int level) {
+    return level == 0 ? (void *)xc_lda_exc_vxc : level == 1 ? (void *)xc_gga_exc_vxc : (void *)xc_mgga_exc_vxc;
+}
+
 /* second derivatives follow the first: built-in kernels where gdft has the functional, libxc otherwise */
-static int open_unres(g16_func *f, gjf_func id) {
-    const int ids[2] = {id == GJF_SVWN5 ? XC_LDA_X : XC_HYB_GGA_XC_B3LYP, XC_LDA_C_VWN};
-    const int cnt = id == GJF_SVWN5 ? 2 : id == GJF_B3LYP ? 1 : 0;
-    for (int i = 0; i < cnt; i++) {
-        if (xc_func_init(&f->up[i], ids[i], XC_POLARIZED)) return -1;
-        f->nup = i + 1;
-        f->up_handles[i] = &f->up[i];
+static int open_unres(g16_func *f, const func_spec_t *sp) {
+    if (!sp->builtin) {
+        for (int i = 0; i < sp->cnt; i++) {
+            if (xc_func_init(&f->up[i], sp->xc_id[i], XC_POLARIZED)) return -1;
+            f->nup = i + 1;
+            f->up_handles[i] = &f->up[i];
+        }
     }
     f->ufunc = f->func;
-    if (cnt) f->ufunc.xc.handle = f->up_handles;
+    if (f->nup) f->ufunc.xc.handle = f->up_handles;
     return 0;
 }
 
-static int open_resp(g16_func *f, gjf_func id) {
-    int cnt = 2;
-    f->pol_wts[0] = f->pol_wts[1] = 1.0f;
+static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
+    if (sp->level > 1) return f->func.fxc = (gdft_xcfxc){0}, 0;
+    int cnt = sp->cnt;
+    f->pol_wts[0] = sp->wt[0], f->pol_wts[1] = sp->wt[1];
     if (id == GJF_B3LYP) {
         cnt = 1, f->fxc_kind[0] = GDFT_XC_B3LYP;
-    } else if (id != GJF_SVWN5) {
+    } else if (sp->builtin) {
         f->fxc_kind[0] = GDFT_XC_PBE_X, f->fxc_kind[1] = GDFT_XC_PBE_C;
-        f->pol_wts[0] = id == GJF_PBE0 ? 0.75f : 1.0f;
     } else {
-        const int ids[2] = {XC_LDA_X, XC_LDA_C_VWN};
         for (int i = 0; i < cnt; i++) {
-            if (xc_func_init(&f->pol[i], ids[i], XC_POLARIZED)) return -1;
+            if (xc_func_init(&f->pol[i], sp->xc_id[i], XC_POLARIZED)) return -1;
             f->npol = i + 1;
-            f->fxc_kind[i] = GDFT_XC_LDA;
+            f->fxc_kind[i] = sp->level == 0 ? GDFT_XC_LDA : GDFT_XC_GGA;
             f->pol_handles[i] = &f->pol[i];
-            f->vxc[i] = (void *)xc_lda_vxc;
-            f->fxc[i] = (void *)xc_lda_fxc;
+            f->vxc[i] = sp->level == 0 ? (void *)xc_lda_vxc : (void *)xc_gga_vxc;
+            f->fxc[i] = sp->level == 0 ? (void *)xc_lda_fxc : (void *)xc_gga_fxc;
         }
     }
     f->func.fxc = (gdft_xcfxc){cnt, f->pol_wts, f->fxc_kind, f->pol_handles, f->vxc, f->fxc};
@@ -86,34 +119,24 @@ g16_func *g16_func_open(gjf_func id) {
     g16_func *f = calloc(1, sizeof(*f));
     if (!f) return NULL;
     if (id == GJF_HF) return f->func.hyb_x = 1.0, f->ufunc = f->func, f;
-    int cnt = 1;
+    const func_spec_t *sp = &FUNC_SPECS[id];
     f->func.is_dft = 1;
-    f->func.level = id == GJF_SVWN5 ? 0 : 1;
-    if (id == GJF_SVWN5) {
-        if (xc_func_init(&f->xc[0], XC_LDA_X, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
-        f->nxc = 1;
-        if (xc_func_init(&f->xc[1], XC_LDA_C_VWN, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
-        f->nxc = cnt = 2;
-        f->kinds[0] = f->kinds[1] = GDFT_XC_LDA;
-        f->wts[0] = f->wts[1] = 1.0f;
-        f->fns[0] = f->fns[1] = (void *)xc_lda_exc_vxc;
-    } else if (id == GJF_B3LYP) {
-        if (xc_func_init(&f->xc[0], XC_HYB_GGA_XC_B3LYP, XC_UNPOLARIZED)) return g16_func_close(f), NULL;
-        f->nxc = 1;
-        f->func.hyb_x = xc_hyb_exx_coef(&f->xc[0]);
-        f->kinds[0] = GDFT_XC_B3LYP;
-        f->wts[0] = 1.0f;
-        f->fns[0] = (void *)xc_gga_exc_vxc;
-    } else { /* built-in PBE exchange and correlation */
-        cnt = 2;
-        f->func.hyb_x = id == GJF_PBE0 ? 0.25 : 0.0;
-        f->kinds[0] = GDFT_XC_PBE_X, f->kinds[1] = GDFT_XC_PBE_C;
-        f->wts[0] = id == GJF_PBE0 ? 0.75f : 1.0f;
-        f->wts[1] = 1.0f;
+    f->func.level = sp->level;
+    f->func.hyb_x = sp->hyb_x;
+    for (int i = 0; i < sp->cnt; i++) {
+        f->kinds[i] = sp->kind[i];
+        f->wts[i] = sp->wt[i];
+        if (!sp->builtin) {
+            if (xc_func_init(&f->xc[i], sp->xc_id[i], XC_UNPOLARIZED)) return g16_func_close(f), NULL;
+            f->nxc = i + 1;
+            f->handles[i] = &f->xc[i];
+            f->fns[i] = xc_eval_fn(sp->level);
+            if (f->xc[i].info->family & (XC_FAMILY_HYB_GGA | XC_FAMILY_HYB_MGGA))
+                f->func.hyb_x += (double)sp->wt[i] * xc_hyb_exx_coef(&f->xc[i]);
+        }
     }
-    for (int i = 0; i < f->nxc; i++) f->handles[i] = &f->xc[i];
-    f->func.xc = (gdft_xcfun){cnt, f->kinds, f->wts, f->handles, f->fns};
-    if (open_resp(f, id) || open_unres(f, id)) return g16_func_close(f), NULL;
+    f->func.xc = (gdft_xcfun){sp->cnt, f->kinds, f->wts, f->handles, f->fns};
+    if (open_resp(f, id, sp) || open_unres(f, sp)) return g16_func_close(f), NULL;
     return f;
 }
 
@@ -125,10 +148,16 @@ void g16_func_close(g16_func *f) {
     free(f);
 }
 
+const char *g16_func_name(gjf_func id) {
+    return (unsigned)id < GJF_FUNC_COUNT ? FUNC_SPECS[id].name : "HF";
+}
+
 const char *g16_method(gjf_func id, int unres) {
-    static const char *const NAMES[2][5] = {{"RHF", "RSVWN5", "RPBEPBE", "RB3LYP", "RPBE1PBE"},
-                                            {"UHF", "USVWN5", "UPBEPBE", "UB3LYP", "UPBE1PBE"}};
-    return NAMES[unres != 0][id];
+    static char buf[2][GJF_FUNC_COUNT][24];
+    const int u = unres != 0;
+    if ((unsigned)id >= GJF_FUNC_COUNT) return u ? "UHF" : "RHF";
+    if (!buf[u][id][0]) snprintf(buf[u][id], sizeof(buf[u][id]), "%c%s", u ? 'U' : 'R', FUNC_SPECS[id].name);
+    return buf[u][id];
 }
 
 /* a shipped basis set, every element of its file read once per process */
@@ -342,6 +371,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         ci.eri3c_ipip = (int64_t)g16_eri3c_ipip_mixed, ci.eri3c_ipvip = (int64_t)g16_eri3c_ipvip_mixed;
         ci.eri2c_ipip = (int64_t)g16_eri2c_ipip_mixed, ci.eri2c_ipvip = (int64_t)g16_eri2c_ipvip_mixed;
     }
+    if (in->exc && f->func.is_dft && !f->func.fxc.cnt)
+        return snprintf(err, cap, "excited states are not supported for meta-GGA functionals"), -1;
     const libset *fit = load_set("jkfit", err, cap), *orb = NULL;
     const gdft_elem *elems = GEN.elems;
     int nelem = 0;

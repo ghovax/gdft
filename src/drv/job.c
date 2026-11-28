@@ -151,8 +151,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     /* excited states and the replacing backends are restricted */
     if (job->unres && (work == GDFT_TDA || work == GDFT_RPA || job->root > 0 || job->ref || job->chk)) return -1;
     /* second derivatives: fitted LDA, GGA and hybrids over all-electron atoms */
-    if (work == GDFT_FREQ && (!freq || !job->ci->ipkinip || !job->ci->r || !job->ci->irp || job->ref ||
-                              job->chk || job->func->level > 1))
+    if (work == GDFT_FREQ && (!freq || !job->ci->ipkinip || !job->ci->r || !job->ci->irp || job->ref || job->chk))
         return -1;
 
     double mark = now_sec();
@@ -222,7 +221,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         if (own) free(own), res->grad = NULL;
     }
     if (!status && work == GDFT_FREQ) {
-        if (job->eps > 1.0 || m.necp || job->root > 0)
+        if (job->eps > 1.0 || m.necp || job->root > 0 || job->func->level > 1)
             status = hess_fd(job, &w, &m, fs->is_dft ? &grid : NULL, res->freq);
         else {
             status = gdft_hess_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
