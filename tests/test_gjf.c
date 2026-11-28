@@ -423,6 +423,15 @@ static void t_gjf_p4c(void) {
     }
 }
 
+/* Verify SCRF modes, Pop=ChelpG/MK/Hirshfeld/CM5/AIM, Output=WFN/WFX/MOLDEN, and Cube/Density parsing. */
+static void t_gjf_p4d(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF=(COSMORS,Solvent=water) Pop=(ChelpG,CM5) Output=MOLDEN Cube=Density\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), 1);
+    ASSERT_EQ(job.scrf_mode, 5);
+    ASSERT_TRUE((job.prop_flags & (32 | 256)) == (32 | 256));
+    ASSERT_EQ(job.out_wfn, 3);
+    ASSERT_EQ(job.cube_kind, 1);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -478,6 +487,7 @@ int main(void) {
     t_gjf_p4a();
     t_gjf_p4b();
     t_gjf_p4c();
+    t_gjf_p4d();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

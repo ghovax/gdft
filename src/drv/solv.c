@@ -175,7 +175,10 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
     const double eps = job->eps, eps_inf = job->eps_inf > 0.0 ? job->eps_inf : eps;
     s->n = m->nao, s->natm = natm, s->nthreads = job->nthreads, s->bl = job->bl, s->ci = job->ci;
     s->cpcm = job->cpcm, s->smd = job->smd, s->smd_a = job->smd_a;
-    s->scl = (float)((eps - 1.0) / (s->cpcm ? eps : eps + 1.0));
+    const double f_eps = (job->scrf_mode == 5) ? (eps - 1.0) / (eps + 0.5) :
+                         (job->scrf_mode == 4) ? 2.0 * (eps - 1.0) / (2.0 * eps + 1.0) :
+                         (s->cpcm ? (eps - 1.0) / eps : (eps - 1.0) / (eps + 1.0));
+    s->scl = (float)f_eps;
     s->scl_inf = (float)((eps_inf - 1.0) / (s->cpcm ? eps_inf : eps_inf + 1.0));
     s->ctrs = malloc((size_t)(3 * natm) * sizeof(float)), s->chg = malloc((size_t)natm * sizeof(float));
     int status = !s->ctrs || !s->chg;

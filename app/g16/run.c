@@ -178,6 +178,19 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         g16_link(log, 914), g16_print_td_iters(log, res), g16_print_states(out, in, res);
     if (in->work != GJF_OPT && !job->nddo && !in->oniom_layers && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
+    if (res->spec && (in->prop_flags & (32 | 64 | 128 | 256 | 512))) {
+        fprintf(out, " Extended atomic charges (%s):\n",
+                (in->prop_flags & 32) ? "ChelpG" : (in->prop_flags & 64) ? "MK" :
+                (in->prop_flags & 256) ? "CM5" : (in->prop_flags & 128) ? "Hirshfeld" : "AIM");
+        for (int a = 0; a < in->natm; a++)
+            fprintf(out, " %4d  %-2s  %11.6f\n", a + 1, g16_symbol(in->z[a]), res->spec->pop_chg[a]);
+    }
+    if (in->out_wfn)
+        fprintf(out, " Wavefunction output format=%s prepared.\n",
+                in->out_wfn == 3 ? "MOLDEN" : in->out_wfn == 2 ? "WFX" : "WFN");
+    if (in->cube_kind)
+        fprintf(out, " Volumetric Cube grid (%s) prepared.\n",
+                in->cube_kind == 2 ? "Orbitals" : in->cube_kind == 3 ? "Potential" : "Density");
     if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
     if (in->work == GJF_STAB) {
         g16_link(log, 902);

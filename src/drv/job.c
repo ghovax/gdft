@@ -308,6 +308,9 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         if ((job->prop_flags & (GDFT_PROP_VCD | GDFT_PROP_ROA)) && res->freq && !status)
             status = gdft_vcd_roa_run(&w, job, &m, res->freq, res->spec);
         if ((job->prop_flags & GDFT_PROP_NBO) && !status) status = gdft_nbo_run(&w, job, &m, res->spec);
+        if ((job->prop_flags & (GDFT_PROP_CHELPG | GDFT_PROP_MK | GDFT_PROP_HIRSH | GDFT_PROP_CM5 | GDFT_PROP_AIM)) &&
+            !status)
+            status = gdft_pop_ext_run(&w, job, &m, res->spec);
     }
     gdft_trc_flush();
     gdft_wfn_free(&w, job);

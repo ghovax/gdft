@@ -232,7 +232,8 @@ typedef struct {
     int cas_elec, cas_orb;
     double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
-    int cpcm;               /* conductor-like response instead of the integral-equation one */
+    int cpcm, scrf_mode;    /* 0: IEFPCM/CPCM/SMD, 1: ExtIter, 2: SCIPCM, 3: IPCM, 4: Onsager, 5: COSMORS */
+    int out_wfn, cube_kind; /* Output=WFN/WFX/MOLDEN (1..3), Cube=Density/Orbitals/Potential (1..3) */
     int smd;                /* SMD continuum solvation (SMD-Coulomb radii + CDS non-electrostatic term) */
     int smd_aq;          /* aqueous SMD-CDS parameterization */
     double smd_a, smd_b, smd_g, smd_phi, smd_psi; /* SMD solvent descriptors */
@@ -326,7 +327,10 @@ typedef struct {
 } gdft_prop;
 
 /* magnetic, chiroptical, and NBO property bitmask and output buffers */
-enum { GDFT_PROP_NMR = 1, GDFT_PROP_EPR = 2, GDFT_PROP_VCD = 4, GDFT_PROP_ROA = 8, GDFT_PROP_NBO = 16 };
+enum {
+    GDFT_PROP_NMR = 1, GDFT_PROP_EPR = 2, GDFT_PROP_VCD = 4, GDFT_PROP_ROA = 8, GDFT_PROP_NBO = 16,
+    GDFT_PROP_CHELPG = 32, GDFT_PROP_MK = 64, GDFT_PROP_HIRSH = 128, GDFT_PROP_CM5 = 256, GDFT_PROP_AIM = 512
+};
 typedef struct {
     double nmr_iso[512];   /* GIAO isotropic shielding (ppm) per atom */
     double nmr_aniso[512]; /* shielding anisotropy (ppm) per atom */
@@ -335,6 +339,7 @@ typedef struct {
     double vcd_r[1536];    /* VCD rotational strengths (1e-44 esu^2 cm^2) per mode */
     double roa_cid[1536];  /* ROA Delta_z intensity per mode */
     double nbo_chg[512];   /* NAO/NBO atomic charges */
+    double pop_chg[512];   /* ChelpG, MK, Hirshfeld, CM5, or AIM atomic charges */
     int nbo_nbond;         /* number of 2-center Lewis bonds found */
     int nbo_b_atm[1024];   /* (nbo_nbond, 2) bonded atom pairs */
     double nbo_b_occ[512]; /* bond occupancies */
