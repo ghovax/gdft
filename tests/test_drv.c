@@ -1,4 +1,5 @@
 /* Molecular drivers on water through the g16 tables: limits, checkpoint restart, traces and the front end. */
+#include "../src/drv/priv.h"
 #include "g16.h"
 #include "gdft/gdft_pg.h"
 #include "gdft/gdft_xc.h"
@@ -551,6 +552,58 @@ static void cartesian_functions_match_reference(void) {
     g16_func_close(hf);
 }
 
+/* the third derivatives of the basis functions, which GGA Hessians need, against differences of the second ones */
+static void third_derivatives_match_differences(void) {
+    static const char *INPUT[2] = {"# hf/def2svp nosymm\n\nzinc hydride\n\n0 1\nZn 0 0 0\nH 0 0.80 1.30\nH 0.1 -0.80 1.30\n\n",
+                                   "# hf/6-31g** nosymm\n\nwater\n\n0 1\nO 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n"};
+    /* the third derivative that differentiating second derivative d along axis a gives */
+    static const int NEXT[6][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}, {3, 6, 7}, {4, 7, 8}, {5, 8, 9}};
+    enum { NP = 7, NAO = 64, ALL = 20 * NAO * NP, LOW = 10 * NAO * NP };
+    const float h = 2e-3f;
+    static float val[ALL], side[2][LOW];
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    for (int k = 0; k < 2; k++) {
+        const char *cur = INPUT[k];
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 1, ERR, sizeof(ERR)), 0);
+        gdft_mol m;
+        ASSERT_EQ(gdft_mol_init(&m, &job), 0);
+        ASSERT_TRUE(m.nao <= NAO && m.nbas <= NAO);
+        int64_t shs[NAO];
+        for (int s = 0; s < m.nbas; s++) shs[s] = s;
+        float pts[3 * NP], moved[3 * NP];
+        /* (3, point) */
+        for (int i = 0; i < 3 * NP; i++) pts[i] = 0.9f * sinf(1.7f * (float)i + 0.4f);
+        ASSERT_EQ(gdft_xc_bas_eval(&m.xc_basis, pts, NP, NP, 3, shs, m.nbas, m.nao, 1, val), 0);
+        const int stride = m.nao * NP;
+        float worst = 0.0f;
+        for (int a = 0; a < 3; a++) {
+            for (int dir = 0; dir < 2; dir++) {
+                memcpy(moved, pts, sizeof(pts));
+                for (int p = 0; p < NP; p++) moved[a * NP + p] += dir ? -h : h;
+                ASSERT_EQ(gdft_xc_bas_eval(&m.xc_basis, moved, NP, NP, 2, shs, m.nbas, m.nao, 1, side[dir]), 0);
+            }
+            for (int d = 0; d < 6; d++)
+                for (int mu = 0; mu < m.nao; mu++) {
+                    float norm = 1.0f, err = 0.0f;
+                    for (int p = 0; p < NP; p++) {
+                        const int at = mu * NP + p;
+                        const float want = val[(10 + NEXT[d][a]) * stride + at];
+                        const float have = (side[0][(4 + d) * stride + at] - side[1][(4 + d) * stride + at]) / (2.0f * h);
+                        norm = fmaxf(norm, fabsf(want)), err = fmaxf(err, fabsf(want - have));
+                    }
+                    worst = fmaxf(worst, err / norm);
+                }
+        }
+        printf("third derivatives, basis %d: worst %.2e\n", k, worst);
+        ASSERT_TRUE(worst < 3e-3f);
+        gdft_mol_free(&m);
+    }
+    g16_func_close(f);
+}
+
 /* the built-in second derivatives against libxc over densities, polarizations and reduced gradients */
 static void builtin_derivatives_match_libxc(void) {
     enum { NN = 6, NZ = 4, NS = 5, NP = NN * NZ * NS };
@@ -659,6 +712,7 @@ int main(void) {
     heavy_atoms_match_reference(f);
     potential_matches_reference();
     cartesian_functions_match_reference();
+    third_derivatives_match_differences();
     unrestricted_matches_reference();
     scf_limit_stops(f);
     exc_states_carry_strengths();
