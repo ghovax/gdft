@@ -531,10 +531,7 @@ int main(int argc, char **argv) {
     printf("-----------------------+----------------+----------------+-----------+----------+----------+---------+------\n");
     fflush(stdout);
 
-    if (trace_path && gdft_trc_start(0, 0)) {
-        fprintf(stderr, "cannot start the tracer\n");
-        return 2;
-    }
+
 
     /* every subset of the swept features on top of the fixed ones */
     const unsigned fixed = feats;
@@ -549,8 +546,23 @@ int main(int argc, char **argv) {
         }
         for (int k = 0; k < nsel; k++) {
             const bench_case_t *c = &CASES[sel[k]];
+            if (trace_path && gdft_trc_start(0, 0)) {
+                fprintf(stderr, "cannot start the tracer\n");
+                return 2;
+            }
             case_res_t r;
-            if (run_job(c, nthreads, &r) != 0) {
+            const int rc = run_job(c, nthreads, &r);
+            if (trace_path) {
+                char tfile[4096];
+                snprintf(tfile, sizeof(tfile), "%s.%s.json", trace_path, c->name);
+                gdft_trc_stop();
+                const int bad = gdft_trc_file(tfile);
+                fprintf(stderr, "trace: %s, %lld events dropped\n", bad ? "write failed" : tfile,
+                        (long long)gdft_trc_dropped());
+                gdft_trc_free();
+                if (bad) return 1;
+            }
+            if (rc != 0) {
                 printf("%-22s | FAILED\n", c->name);
                 continue;
             }
@@ -570,13 +582,6 @@ int main(int argc, char **argv) {
         }
         sub = (sub - swept) & swept;
     } while (sub);
-    if (trace_path) {
-        gdft_trc_stop();
-        const int bad = gdft_trc_file(trace_path);
-        fprintf(stderr, "trace: %s, %lld events dropped\n", bad ? "write failed" : trace_path,
-                (long long)gdft_trc_dropped());
-        gdft_trc_free();
-        if (bad) return 1;
-    }
+
     return 0;
 }
