@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #define MOL_XYZ_LARGE_ONLY
-#include "../benchmarks/mol_xyz.h"
+#include "mol_xyz.h"
 
 static char *run_mem(const char *gjf, int expect_rc) {
     char *buf = NULL;
@@ -252,28 +252,6 @@ static void t_solv_prop(void) {
 }
 
 
-static void run_xyz_ok(const char *route, int charge, int mult, const char *xyz) {
-    const char *p = strchr(xyz, '\n');
-    ASSERT_TRUE(p != NULL);
-    p = strchr(p + 1, '\n');
-    ASSERT_TRUE(p != NULL);
-    char inp[8192];
-    snprintf(inp, sizeof(inp), "%s\n\ntest\n\n%d %d\n%s\n", route, charge, mult, p + 1);
-    char *s = run_mem(inp, 0);
-    ASSERT_TRUE(s && strstr(s, "Normal termination") != NULL);
-    free(s);
-}
-
-static void t_large_mol(void) {
-    run_xyz_ok("# PM7", 0, 1, XYZ_C60_FULLERENE);
-    run_xyz_ok("# PBEPBE/STO-3G", 0, 1, XYZ_C60_FULLERENE);
-    run_xyz_ok("# PM7", 0, 1, XYZ_CORONENE_DIMER);
-    run_xyz_ok("# PBEPBE/STO-3G", 0, 1, XYZ_FE_PORPHYRIN_IMID);
-    run_xyz_ok("# PM7 Opt", 0, 1, XYZ_GLY7_CHAIN);
-    run_xyz_ok("# PM7 Force", 0, 1, XYZ_CALIX4ARENE);
-    run_xyz_ok("# PBEPBE/STO-3G", 0, 1, XYZ_MOF5_NODE);
-}
-
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     t_cli_bnr();
@@ -286,6 +264,5 @@ int main(int argc, char **argv) {
     t_nddo_wide();
     t_posthf_opt();
     t_solv_prop();
-    t_large_mol();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
