@@ -87,7 +87,7 @@ enum {
 typedef void (*gdft_optfn)(void **opt, int *atm, int natm, int *bas, int nbas, double *env);
 
 typedef struct {
-    int64_t ovlp, kin, nuc, ipovlp, ipkin, ipnuc, iprinv;
+    int64_t ovlp, kin, nuc, pnucp, ipovlp, ipkin, ipnuc, iprinv;
     int64_t eri, iperi, eri2c, eri3c, iperi2c, iperi3c;
     int64_t r; /* dipole integrals <i|r|j> (int1e_r_sph); 0 leaves transition moments and strengths uncomputed */
     int64_t rr, rrr, rrrr; /* <i|r r|j> and higher (int1e_rr_sph, ...) for the moments; 0 stops at that rank */
@@ -202,6 +202,8 @@ typedef struct {
                              * take; 0 takes the ground state */
     int root_tda;           /* the root is a Tamm-Dancoff state */
     int nosymm;             /* no symmetry labels */
+    int rel;                /* 0: non-relativistic, 1: X2C, 2: DKH2 */
+    int nddo;               /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO */
     double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm;               /* conductor-like response instead of the integral-equation one */

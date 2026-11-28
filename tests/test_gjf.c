@@ -231,6 +231,21 @@ static void ts_and_irc_parse(void) {
     ASSERT_NEAR(job.irc_stepsize, 0.12, 1e-9);
 }
 
+static void nddo_and_rel_parse(void) {
+    static const char *const MTH[] = {"PM7", "PM6", "AM1", "MNDO"};
+    static const gjf_func ID[] = {GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO};
+    for (int i = 0; i < 4; i++) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", MTH[i]);
+        ASSERT_EQ(parse_text(buf), 1);
+        ASSERT_EQ(job.func, ID[i]);
+    }
+    ASSERT_EQ(parse_text("# hf/def2-svp integral=x2c\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.rel, 1);
+    ASSERT_EQ(parse_text("# hf/def2-svp integral=dkh2\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.rel, 2);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -273,6 +288,7 @@ int main(void) {
     rohf_prefix_parses();
     stable_options_parse();
     ts_and_irc_parse();
+    nddo_and_rel_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
