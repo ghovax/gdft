@@ -15,6 +15,8 @@ static const float SWITCH_CUT = 1e-8f, WEIGHT_CUT = 1e-16f;
 /* surface integrals are kept in memory below this size and recomputed in blocks of it above */
 static const int64_t INT_BYTES = (int64_t)512 << 20;
 
+double gdft_solv_radius(int z) { return z >= 1 && z <= 36 ? (double)UFF_RADII[z - 1] : 0.0; }
+
 struct gdft_solv {
     int64_t n, nsh, natm, np, block;
     int cpcm, nthreads;

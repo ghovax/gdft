@@ -247,6 +247,53 @@ def main():
         assert job["hessians"], "force constants"
         print("freq", waves, thermo["zero_point"], thermo["gibbs"])
 
+        # the continuum reads back with its solvent, and #p carries the atom and nuclear tables
+        job, log = parsed(
+            "pcm", f"#p b3lyp/def2svp scrf=(solvent=acetonitrile)\n\n{MOL}"
+        )
+        assert job["solvent"]["pcm"], job["solvent"]
+        (solvent,) = job["solvent"]["parameters"]
+        assert (solvent["solvent"], solvent["epsilon"]) == ("Acetonitrile", 35.688)
+        assert abs(solvent["epsilon_infinity"] - 1.806874) < 1e-6
+        assert job["atom_count"] == 3 and job["exact_exchange"] == 0.2
+        assert [round(m, 4) for m in job["atomic_masses"]] == [15.9949, 1.0078, 1.0078]
+        job, log = parsed("water", f"# hf/sto-3g scrf force\n\n{MOL}")
+        assert (
+            abs(job["solvent"]["parameters"][0]["epsilon_infinity"] - 1.777849) < 1e-6
+        )
+        # Gaussian 16 gives -74.967398 with its own cavity; density fitting accounts for 8e-5
+        assert abs(job["evaluations"][-1]["energy"] + 74.967475) < 2e-5
+        assert len(job["forces"]) == 1 and job["exact_exchange"] == 1.0
+
+        # Cartesian d, general basis, effective core potentials and restarts parse completely
+        job, _ = parsed("d6", f"# hf/6-31g(d,p)\n\n{MOL}")
+        assert job["basis_count"] == 25 and job["archive"]["basis"] == "6-31G(d,p)"
+        shells = "O 0\nSTO-3G\n****\nH 0\nSTO-3G\n****\n\n"
+        job, _ = parsed("gen", f"# hf/gen\n\n{MOL}{shells}")
+        assert job["basis_count"] == 7 and job["archive"]["basis"] == "Gen"
+        ecp = "Br H 0\nSTO-3G\n****\n\nBr 0\nX 0 28\nl\n1\n2 1.0 0.0\n\n"
+        hbr = "hbr\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\n"
+        job, _ = parsed("genecp", f"# hf/genecp force\n\n{hbr}{ecp}")
+        assert job["electron_counts"] == [4, 4] and len(job["forces"]) == 1, job[
+            "electron_counts"
+        ]
+        assert job["archive"]["basis"] == "GenECP"
+        chk = "%chk=l.chk\n"
+        code, path = run_g16_step(
+            binary,
+            folder,
+            "link",
+            f"{chk}# hf/sto-3g\n\n{MOL}--Link1--\n{chk}# hf/sto-3g geom=allcheck guess=read force\n\n",
+        )
+        assert code == 0, path.read_text()
+        # both steps share the linked job, as in a log of Gaussian
+        (job,) = read_gaussian(path)["jobs"]
+        first, second = job["evaluations"][0], job["evaluations"][-1]
+        assert (
+            abs(first["energy"] - second["energy"]) < 2e-6 and len(job["forces"]) == 1
+        )
+        assert len(job["archives"]) == 2
+
         # second derivatives of effective core potentials are not available
         core = (
             "# freq hf/genecp\n\nhbr\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\nBr H 0\nSTO-3G\n****\n\n"
