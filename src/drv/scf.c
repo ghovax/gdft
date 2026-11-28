@@ -269,6 +269,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_grid cg = {0};
     int crs = fs.is_dft && cold && n >= 96;
     if (crs) gdft_grid_cinit(&cg, &m, fs.level > 0, nthreads);
+    double prev_err = 0.0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     for (it = 0; !status && it < max_it; it++) {
         const double iter0 = *mark;
@@ -372,8 +373,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt -= drop;
             crs_diis = 0;
         }
-        /* if DIIS is oscillating at large error, fall back to damped Fock + level shift and reset DIIS */
-        const int osc = it >= 6 && max_err > 0.1;
+        /* if DIIS is oscillating or jumping, fall back to damped Fock + level shift and reset DIIS */
+        const int osc = (it >= 1 && max_err > 0.5) || (it >= 6 && max_err > 0.1) ||
+                        (it >= 16 && max_err > 5e-4 && max_err > 1.1 * prev_err);
+        prev_err = max_err;
         if (osc) {
             const int prev = diis_cnt > 1 ? diis_cnt - 2 : 0;
             for (int64_t i = 0; i < ns * nn; i++) F_d[i] = 0.5 * F_d[i] + 0.5 * diis_f[prev][i];
@@ -387,7 +390,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             crs = 0;
         }
 
-        const double shift = (it >= 4 && max_err > 1e-2) ? 0.5 : (it >= 12 && max_err > 1e-3) ? 0.25 : 0.0;
+        const double shift = (it >= 4 && max_err > 1e-2) ? 0.5 : (it >= 12) ? 0.25 : 0.0;
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         for (int s = 0; s < ns; s++) {
             if (shift > 0.0 && nel[s] > 0) {
