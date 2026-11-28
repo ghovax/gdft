@@ -19,6 +19,8 @@ static const struct {
 } BASES[] = {
     {"sto-3g", "sto3g", "STO-3G"},
     {"def2svp", "def2svp", "def2SVP"},
+    {"6-31g*", "631gs", "6-31G(d)"},
+    {"6-31g(d)", "631gs", "6-31G(d)"},
     {"6-31g**", "631gss", "6-31G(d,p)"},
     {"6-31g(d,p)", "631gss", "6-31G(d,p)"},
     {"gen", "gen", "Gen"},
@@ -300,6 +302,6 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     job->nosymm = r.nosymm;
     if (r.pure && r.cart) return gjf_fail(rd, "5D and 6D exclude each other");
     /* Pople's polarized sets are Cartesian unless the route says otherwise */
-    job->cartd = r.cart || (!r.pure && !strcmp(job->basis, "631gss"));
+    job->cartd = r.cart || (!r.pure && (!strcmp(job->basis, "631gss") || !strcmp(job->basis, "631gs")));
     return 0;
 }
