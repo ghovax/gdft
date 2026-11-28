@@ -34,6 +34,7 @@ const char *gjf_basis_key(const char *name) {
 /* what the route has named so far */
 typedef struct {
     int method, basis, sp, force, opt, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
+    int full;
 } route_t;
 
 /* the value of "maxcycle=n" */
@@ -149,6 +150,8 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
             r->spin = 2;
         } else if (!strncasecmp(opt[i], "root=", 5)) {
             if (!gjf_int(opt[i] + 5, &r->root) || r->root < 1) return gjf_fail(rd, "%s: Root must be positive", key);
+        } else if (!strcasecmp(opt[i], "full") || !strcasecmp(opt[i], "fc")) {
+            r->full = !strcasecmp(opt[i], "full");
         } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
@@ -290,6 +293,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
     job->nstates = r.nstates ? r.nstates : 3;
     job->spin = r.spin;
+    job->full = r.full;
     job->root = exc ? (r.root ? r.root : 1) : 0;
     if (job->root > job->nstates * (r.spin == 2 ? 2 : 1)) return gjf_fail(rd, "Root is above the states asked for");
     if (r.spin == 2 && (r.force || r.opt)) return gjf_fail(rd, "Force and Opt of a state need one spin, not 50-50");

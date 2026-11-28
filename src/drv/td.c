@@ -14,7 +14,7 @@ static const float TD_GUESS_TIE = 1e-4f;
 static const float TD_ORTH = 1e-5f;
 
 /* orbital pairs above the cut, X first and Y second, in orbital order */
-static void list_pairs(int64_t o, int64_t v, const float *sum, const float *diff, gdft_state *state) {
+static void list_pairs(int64_t core, int64_t o, int64_t v, const float *sum, const float *diff, gdft_state *state) {
     state->ncont = 0;
     for (int deexc = 0; deexc < (diff ? 2 : 1); deexc++)
         for (int64_t k = 0; k < o * v && state->ncont < GDFT_NCONT; k++) {
@@ -22,7 +22,7 @@ static void list_pairs(int64_t o, int64_t v, const float *sum, const float *diff
             const float amp = !diff ? sum[k] : 0.5f * (deexc ? sum[k] - diff[k] : sum[k] + diff[k]);
             const float c = amp * (float)M_SQRT1_2;
             if (fabsf(c) > GDFT_EXC_CUT)
-                state->cont[state->ncont++] = (gdft_excont){(int32_t)(k / v), (int32_t)(o + k % v), deexc, c};
+                state->cont[state->ncont++] = (gdft_excont){(int32_t)(core + k / v), (int32_t)(core + o + k % v), deexc, c};
         }
 }
 
@@ -257,6 +257,24 @@ static void state_lbls(const td_op *op, const td_roots *r, gdft_state *const *st
     free(names);
 }
 
+/* the Z-vector and the densities of a frozen-core gradient span every occupied orbital, so the amplitudes are
+ * padded with empty core rows */
+static int core_grad(const td_op *op, const float *x, const float *y, int triplet, int paired, double *grad) {
+    const int64_t core = op->job->nfrozen, dim = (core + op->o) * op->v, at = core * op->v;
+    td_op full;
+    float *wide = calloc((size_t)(2 * dim), sizeof(float));
+    int status = !wide || td_op_init(&full, op->w, op->job, op->m, op->grid, op->cap, 0);
+    if (!status) {
+        full.core = core;
+        memcpy(wide + at, x, (size_t)(op->o * op->v) * sizeof(float));
+        memcpy(wide + dim + at, y, (size_t)(op->o * op->v) * sizeof(float));
+        status = td_grad(&full, wide, wide + dim, triplet, paired, grad);
+    }
+    if (wide) td_op_free(&full);
+    free(wide);
+    return status;
+}
+
 /* gradient of the root's excitation energy, added to the ground-state gradient already in res->grad */
 static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int triplet, gdft_res *res) {
     const int64_t dim = op->o * op->v;
@@ -265,7 +283,8 @@ static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int t
     float *y = x + dim;
     const float *plus = r->plus + at * dim, *minus = paired ? r->minus + at * dim : plus;
     for (int64_t k = 0; k < dim; k++) x[k] = 0.5f * (plus[k] + minus[k]), y[k] = 0.5f * (plus[k] - minus[k]);
-    const int status = td_grad(op, x, y, triplet, paired, res->grad);
+    const int status = op->job->nfrozen ? core_grad(op, x, y, triplet, paired, res->grad)
+                                        : td_grad(op, x, y, triplet, paired, res->grad);
     free(x);
     return status;
 }
@@ -273,12 +292,12 @@ static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int t
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
                 gdft_res *res) {
     GDFT_SPAN_FN("drv");
-    const int64_t o = m->nocc, v = w->nmo - m->nocc, dim = o * v;
+    const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc, dim = o * v;
     int64_t want = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
     if (job->root > want) want = job->root;
     td_op op;
     td_roots roots[2] = {{0}, {0}};
-    int status = dim > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP) : -1;
+    int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP, core) : -1;
     for (int mult = 0; mult < 2 && !status; mult++) {
         if (job->mult != GDFT_BOTH && (int)job->mult != mult) continue;
         status = davidson(&op, want, mult, paired, &roots[mult]);
@@ -300,7 +319,7 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
             st->ha = (double)roots[mult].energy[r];
             st->mult = mult ? 3 : 1;
             slot[mult * total + r] = st;
-            list_pairs(o, v, roots[mult].plus + r * dim, paired ? roots[mult].minus + r * dim : NULL, st);
+            list_pairs(core, o, v, roots[mult].plus + r * dim, paired ? roots[mult].minus + r * dim : NULL, st);
         }
         if (!status) {
             res->n_ex = (int)kept;
@@ -327,6 +346,6 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
         }
     }
     for (int mult = 0; mult < 2; mult++) free(roots[mult].energy), free(roots[mult].plus), free(roots[mult].minus);
-    if (dim > 0) td_op_free(&op);
+    if (core >= 0 && o > 0 && v > 0) td_op_free(&op);
     return status;
 }

@@ -293,6 +293,14 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
         .opt_del = (void (*)(void **))CINTdel_optimizer,                                                               \
     }
 
+/* orbitals of the noble-gas core that Gaussian's frozen-core default leaves out for element z */
+static int core_orbs(int z) {
+    static const int last[] = {2, 10, 18, 36, 54, 86}, orbs[] = {0, 1, 5, 9, 18, 27};
+    size_t row = 0;
+    while (row + 1 < sizeof(last) / sizeof(last[0]) && z > last[row]) row++;
+    return orbs[row];
+}
+
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
     static gdft_blas bl;
     static gdft_cint ci;
@@ -330,6 +338,14 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     for (int a = 0; in->freq && a < in->natm; a++)
         if (in->ncore[a])
             return snprintf(err, cap, "Analytic frequencies are not available with effective core potentials."), -1;
+    in->nfrozen = 0;
+    for (int a = 0; in->exc && !in->full && a < in->natm; a++) {
+        /* a potential has already taken part of the core, or more */
+        const int left = core_orbs(in->z[a]) - in->ncore[a] / 2;
+        in->nfrozen += left > 0 ? left : 0;
+    }
+    if (in->exc && in->nfrozen >= (nelec - (in->mult - 1)) / 2)
+        return snprintf(err, cap, "The frozen core leaves no occupied orbital: use Full."), -1;
     /* the potentials may leave a different parity than the nuclei did */
     const int unpaired = in->mult - 1;
     if (nelec < 1 || unpaired > nelec || (nelec - unpaired) % 2)
@@ -346,7 +362,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         /* a gradient or second derivative needs a tighter density than an energy */
         .scf_err = in->tight || in->work == GJF_FORCE || in->freq ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
-        .nstates = in->nstates, .mult = (gdft_mult)in->spin,
+        .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = in->work == GJF_FORCE || in->work == GJF_OPT ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm,
         .eps = in->solvent ? in->solvent->eps : 0.0, .cpcm = in->cpcm,

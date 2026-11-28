@@ -191,6 +191,7 @@ typedef struct {
     const char *ck_path;    /* when set, ck is saved here after every SCF, gradient and optimization step */
     int nstates;            /* excited states per multiplicity; 0 means GDFT_NSTATES */
     gdft_mult mult;         /* spin of the excited states */
+    int nfrozen;            /* lowest occupied orbitals that take no part in the excited states */
     int root;               /* excited state (from 1, in energy order) whose gradient GDFT_FORCE and gdft_opt_run
                              * take; 0 takes the ground state */
     int root_tda;           /* the root is a Tamm-Dancoff state */
