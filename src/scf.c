@@ -33,56 +33,55 @@ static inline int thr_idx(void) {
 }
 
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
-#define EX(T, SUFFIX, GEMM, SYRK)                                                                                \
-    int gdft_df_ex_##SUFFIX(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const T *facs,          \
-                                      const T *c, int64_t chunk, int nthreads, double *ex) { GDFT_SPAN_FN("scf");                     \
-        const int saved = blas->get_threads ? blas->get_threads() : 0;                                                 \
-        if (blas->set_threads) blas->set_threads(1);                                                                   \
-        int failed = 0;                                                                                                \
-        double *parts = gdft_scr(3, (size_t)nthreads * (size_t)(n * n) * sizeof(double));                            \
-        if (!parts) return 1;                                                                                          \
-        memset(parts, 0, (size_t)nthreads * (size_t)(n * n) * sizeof(double));                                          \
-        int64_t eff_chunk = chunk;                                                                                     \
-        while (eff_chunk > 8 && (2 * (size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(T) > (256u << 10) ||          \
-               (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))                                   \
-            eff_chunk >>= 1;                                                                                           \
-        _Pragma("omp parallel num_threads(nthreads) reduction(| : failed)")                                            \
-        { GDFT_SPAN_WORK("scf");                                                                                                              \
-            T *half = gdft_scr(0, (size_t)(n * eff_chunk * o) * sizeof(T));                                        \
-            T *part = gdft_scr(1, (size_t)(n * n) * sizeof(T));                                                    \
-            T *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(T));                                        \
-            double *mine = parts + (size_t)thr_idx() * (size_t)(n * n);                                            \
-            failed = !half || !part || !flat;                                                                                   \
-            _Pragma("omp for schedule(dynamic, 1)")                                                                    \
-            for (int64_t start = 0; start < naux; start += eff_chunk) {                                                \
-                if (failed) continue;                                                                                  \
-                const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;                                \
-                /* one product over the contiguous block packs c once; then reorder (p, mu, i) to (mu, p, i) */      \
-                GEMM(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1, facs + start * n * n, n, c, o, 0, flat, o);      \
-                const int64_t nbo = nb * o;                                                                            \
-                for (int64_t p = 0; p < nb; p++) {                                                                     \
-                    const T *restrict fbase = flat + p * n * o;                                                        \
-                    T *restrict hbase = half + p * o;                                                                  \
-                    for (int64_t mu = 0; mu < n; mu++) {                                                               \
-                        const T *restrict src = fbase + mu * o;                                                        \
-                        T *restrict dst = hbase + mu * nbo;                                                            \
-                        _Pragma("omp simd")                                                                            \
-                        for (int64_t i = 0; i < o; i++) dst[i] = src[i];                                               \
-                    }                                                                                                  \
-                }                                                                                                      \
-                SYRK(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o, 1, half, nb * o, 0, part, n);                              \
-                for (int64_t i = 0; i < n; i++)                                                                        \
-                    for (int64_t j = 0; j <= i; j++) mine[i * n + j] += (double)part[i * n + j];                       \
-            }                                                                                                          \
-        }                                                                                                              \
-        if (!failed) reduce(ex, parts, (int64_t)(n * n), nthreads);                                              \
-        for (int64_t i = 0; i < n; i++)                                                                                \
-            for (int64_t j = 0; j < i; j++) ex[j * n + i] = ex[i * n + j];                                 \
-        if (blas->set_threads) blas->set_threads(saved);                                                               \
-        return failed;                                                                                                 \
+int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const float *facs,
+                 const float *c, int64_t chunk, int nthreads, double *ex) {
+    GDFT_SPAN_FN("scf");
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads) blas->set_threads(1);
+    int failed = 0;
+    double *parts = gdft_scr(3, (size_t)nthreads * (size_t)(n * n) * sizeof(double));
+    if (!parts) return 1;
+    memset(parts, 0, (size_t)nthreads * (size_t)(n * n) * sizeof(double));
+    int64_t eff_chunk = chunk;
+    while (eff_chunk > 8 && (2 * (size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(float) > (256u << 10) ||
+           (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))
+        eff_chunk >>= 1;
+#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+    {
+        GDFT_SPAN_WORK("scf");
+        float *half = gdft_scr(0, (size_t)(n * eff_chunk * o) * sizeof(float));
+        float *part = gdft_scr(1, (size_t)(n * n) * sizeof(float));
+        float *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(float));
+        double *mine = parts + (size_t)thr_idx() * (size_t)(n * n);
+        failed = !half || !part || !flat;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t start = 0; start < naux; start += eff_chunk) {
+            if (failed) continue;
+            const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
+            /* one product over the contiguous block packs c once; then reorder (p, mu, i) to (mu, p, i) */
+            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1.0f, facs + start * n * n, n, c, o, 0.0f, flat, o);
+            const int64_t nbo = nb * o;
+            for (int64_t p = 0; p < nb; p++) {
+                const float *restrict fbase = flat + p * n * o;
+                float *restrict hbase = half + p * o;
+                for (int64_t mu = 0; mu < n; mu++) {
+                    const float *restrict src = fbase + mu * o;
+                    float *restrict dst = hbase + mu * nbo;
+#pragma omp simd
+                    for (int64_t i = 0; i < o; i++) dst[i] = src[i];
+                }
+            }
+            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nbo, 1.0f, half, nbo, half, nbo, 0.0f, part, n);
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j <= i; j++) mine[i * n + j] += (double)part[i * n + j];
+        }
     }
-
-EX(float, f, blas->sgemm, blas->ssyrk)
+    if (!failed) reduce(ex, parts, (int64_t)(n * n), nthreads);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < i; j++) ex[j * n + i] = ex[i * n + j];
+    if (blas->set_threads) blas->set_threads(saved);
+    return failed;
+}
 
 /* In-place X <- R^T X for upper-triangular R: parallel over column blocks, row blocks processed bottom-up so every
  * GEMM reads only rows not yet overwritten. Half the flops of a general product. */

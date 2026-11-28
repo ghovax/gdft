@@ -177,7 +177,9 @@ static inline int64_t run_end(const int64_t *fns, int64_t na, int64_t r0) {
 static inline void gather_cols(const int64_t *fns, int64_t na, const float *row, float *out) {
     for (int64_t r0 = 0, r1; r0 < na; r0 = r1) {
         r1 = run_end(fns, na, r0);
-        memcpy(out + r0, row + fns[r0], (size_t)(r1 - r0) * sizeof(float));
+        const float *restrict src = row + fns[r0];
+        float *restrict dst = out + r0;
+        SIMD for (int64_t k = 0; k < r1 - r0; k++) dst[k] = src[k];
     }
 }
 
