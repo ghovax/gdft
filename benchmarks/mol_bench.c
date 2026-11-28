@@ -543,9 +543,10 @@ int main(int argc, char **argv) {
         }
     }
 
-    printf("%-22s | %14s | %14s | %9s | %8s | %8s | %7s | extra\n",
-           "case", "gdft_E", use_g16 ? "g16_E" : "ref_E", "|dE|", "gdft_ms", "g16_ms", "speedup");
-    printf("-----------------------+----------------+----------------+-----------+----------+----------+---------+------\n");
+    printf("| %-26s | %14s | %14s | %9s | %8s | %8s | %7s | %-s |\n",
+           "case", "gdft_E", use_g16 ? "g16_E" : "ref_E", "\\|dE\\|", "gdft_ms", "g16_ms", "speedup", "extra");
+    printf("| %-26s | %14s | %14s | %9s | %8s | %8s | %7s | %-s |\n",
+           ":---", "---:", "---:", "---:", "---:", "---:", "---:", ":---");
     fflush(stdout);
 
 
@@ -579,7 +580,7 @@ int main(int argc, char **argv) {
                 gdft_trc_free();
             }
             if (rc != 0) {
-                printf("%-22s | FAILED\n", c->name);
+                printf("| %-26s | FAILED | | | | | | |\n", c->name);
                 continue;
             }
             double ref_e = c->ref_energy, g_ms = 0.0;
@@ -588,12 +589,12 @@ int main(int argc, char **argv) {
                 double ge = 0.0;
                 if (run_g16_case(c, nthreads, &ge, &g_ms, &go) == 0) ref_e = ge;
             }
-            printf("%-22s | %14.8f | %14.8f | %9.2e | %8.2f | %8.2f | %6.2fx | it=%d", c->name, r.energy, ref_e,
+            printf("| %-26s | %14.8f | %14.8f | %9.2e | %8.2f | %8.2f | %6.2fx | it=%d", c->name, r.energy, ref_e,
                    fabs(r.energy - ref_e), r.elapsed_ms, g_ms, g_ms > 0.0 ? g_ms / r.elapsed_ms : 0.0, r.iters);
             if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
             if (c->work == WK_OPT) print_opt(&r, &go);
             if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
-            printf("\n");
+            printf(" |\n");
             fflush(stdout);
         }
         sub = (sub - swept) & swept;
