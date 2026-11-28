@@ -435,7 +435,7 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int
     float len = 0.0f, down = 0.0f;
     for (int i = 0; i < nq; i++) len += s[i] * s[i], down += s[i] * pg[i];
     len = sqrtf(len);
-    if (down > 0.0f)
+    if (!ts && down > 0.0f)
         for (int i = 0; i < nq; i++) s[i] = -s[i];
     *clamped = len > trust;
     m->scale = len > trust ? trust / len : 1.0f;

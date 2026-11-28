@@ -157,6 +157,7 @@ static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *d
         for (int j = 0; j < i; j++) {
             double tr = 0.0;
             const double *fi = fs[i], *fj = fs[j], *di = ds[i], *dj = ds[j];
+            _Pragma("omp simd reduction(+:tr)")
             for (int64_t k = 0; k < nf; k++) tr += (fi[k] - fj[k]) * (di[k] - dj[k]);
             q[i][j] = q[j][i] = -0.5 * tr;
         }
@@ -191,11 +192,22 @@ static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *d
             const double t = (css - 1.0) / (double)(i + 1);
             if (i + 1 == cnt || u[i + 1] <= t) { theta = t; break; }
         }
-        for (int i = 0; i < cnt; i++) c[i] = c[i] - theta > 0.0 ? c[i] - theta : 0.0;
+        double dmax = 0.0;
+        for (int i = 0; i < cnt; i++) {
+            const double cn = c[i] - theta > 0.0 ? c[i] - theta : 0.0;
+            if (fabs(cn - c[i]) > dmax) dmax = fabs(cn - c[i]);
+            c[i] = cn;
+        }
+        if (dmax < 1e-8) break;
     }
     memset(F_out, 0, (size_t)nf * sizeof(double));
-    for (int i = 0; i < cnt; i++)
-        for (int64_t k = 0; k < nf; k++) F_out[k] += c[i] * fs[i][k];
+    for (int i = 0; i < cnt; i++) {
+        const double ci = c[i];
+        if (ci <= 1e-12) continue;
+        const double *restrict fi = fs[i];
+        _Pragma("omp simd")
+        for (int64_t k = 0; k < nf; k++) F_out[k] += ci * fi[k];
+    }
 }
 
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,

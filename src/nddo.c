@@ -2054,11 +2054,14 @@ void fock_mats(const model_t *model, const geom_t *geom, const float *dens, floa
     for (int64_t s = 0; s < spins; s++) {
         float *fs = fock + s * square;
         for (int64_t i = 0; i < square; i++) fs[i] += geom->mat[i];
-        for (int64_t i = 0; i < norb; i++)
-            for (int64_t j = 0; j < i; j++) {
-                const float v = 0.5f * (fs[i * norb + j] + fs[j * norb + i]);
-                fs[i * norb + j] = fs[j * norb + i] = v;
-            }
+        for (int64_t a = 0; a < model->atoms->atom_cnt; a++) {
+            const int64_t h0 = model->atoms->offs[a], cnt = model->atoms->cnts[a];
+            for (int64_t i = 0; i < cnt; i++)
+                for (int64_t j = 0; j < i; j++) {
+                    const float v = 0.5f * (fs[(h0 + i) * norb + h0 + j] + fs[(h0 + j) * norb + h0 + i]);
+                    fs[(h0 + i) * norb + h0 + j] = fs[(h0 + j) * norb + h0 + i] = v;
+                }
+        }
     }
     gdft_arena_free(mark);
 }
