@@ -179,7 +179,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     lap_stage(res->stage_ms, GDFT_ST_GRID, &mark);
 
     gdft_wfn w;
-    int status = gdft_scf_run(&w, job, &m, fs->is_dft ? &grid : NULL, warm, res, &mark);
+    const int allow_cosx = (work == GDFT_SP || work == GDFT_STAB) && !job->post_hf && !job->prop_flags;
+    int status = gdft_scf_run_ex(&w, job, &m, fs->is_dft ? &grid : NULL, warm, allow_cosx, res, &mark);
     if (!status && job->smd) {
         double e_cds = 0.0;
         status = gdft_smd_cds(job, &m, &e_cds, NULL);
