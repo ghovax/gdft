@@ -122,6 +122,54 @@ static const char *XYZ_METHANOL =
     "H  0.440000  1.072000 -0.890000\n"
     "H  0.860000 -1.058000  0.000000\n";
 
+
+static const char *XYZ_CH4 =
+    "5\nmethane\n"
+    "C  0.000000  0.000000  0.000000\n"
+    "H  0.629118  0.629118  0.629118\n"
+    "H -0.629118 -0.629118  0.629118\n"
+    "H -0.629118  0.629118 -0.629118\n"
+    "H  0.629118 -0.629118 -0.629118\n";
+
+static const char *XYZ_NH3 =
+    "4\nammonia\n"
+    "N  0.000000  0.000000  0.116000\n"
+    "H  0.000000  0.939000 -0.271000\n"
+    "H  0.813000 -0.469500 -0.271000\n"
+    "H -0.813000 -0.469500 -0.271000\n";
+
+static const char *XYZ_C2H4 =
+    "6\nethene\n"
+    "C  0.000000  0.000000  0.665000\n"
+    "C  0.000000  0.000000 -0.665000\n"
+    "H  0.000000  0.923000  1.239000\n"
+    "H  0.000000 -0.923000  1.239000\n"
+    "H  0.000000  0.923000 -1.239000\n"
+    "H  0.000000 -0.923000 -1.239000\n";
+
+static const char *XYZ_CO =
+    "2\ncarbon monoxide\n"
+    "C  0.000000  0.000000 -0.646000\n"
+    "O  0.000000  0.000000  0.484000\n";
+
+static const char *XYZ_HCN =
+    "3\nhydrogen cyanide\n"
+    "H  0.000000  0.000000 -1.564000\n"
+    "C  0.000000  0.000000 -0.499000\n"
+    "N  0.000000  0.000000  0.654000\n";
+
+static const char *XYZ_CH3 =
+    "4\nmethyl radical\n"
+    "C  0.000000  0.000000  0.000000\n"
+    "H  1.079000  0.000000  0.000000\n"
+    "H -0.539500  0.934400  0.000000\n"
+    "H -0.539500 -0.934400  0.000000\n";
+
+static const char *XYZ_O2 =
+    "2\ndioxygen triplet\n"
+    "O  0.000000  0.000000  0.604000\n"
+    "O  0.000000  0.000000 -0.604000\n";
+
 static const char *XYZ_BENZENE =
     "12\nbenzene\n"
     "C  1.39500000  0.00000000 0.0\n"
@@ -197,6 +245,16 @@ static const bench_case_t CASES[] = {
     {"water_sp_pm6",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM6,       WK_SP,    1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
     {"water_stab_hf",             "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_STAB,  1, -75.9609, 0.0, 0.0},
     {"water_nbo_hf",              "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,    1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16},
+    {"ch4_sp_b3lyp",              "ch4",          NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,    1, -40.4700,  0.0, 0.0},
+    {"nh3_sp_pbe0",               "nh3",          NULL, 0, 1, "def2svp", FUNC_PBE0,      WK_SP,    1, -56.4900,  0.0, 0.0},
+    {"c2h4_sp_wb97xd",            "c2h4",         NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_SP,    1, -78.5200,  0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"c2h4_force_pbe_gd3bj",      "c2h4",         NULL, 0, 1, "def2svp", FUNC_PBE,       WK_FORCE, 1, -78.4700,  0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"co_sp_cam_b3lyp",           "co",           NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP,    1, -113.2000, 0.0, 0.0},
+    {"hcn_sp_mp2",                "hcn",          NULL, 0, 1, "def2svp", FUNC_MP2,       WK_SP,    1, -93.1500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1},
+    {"hcn_sp_b2plyp",             "hcn",          NULL, 0, 1, "def2svp", FUNC_B2PLYP,    WK_SP,    1, -93.3400,  0.0, 0.0},
+    {"ch3_sp_uhf_epr",            "ch3",          NULL, 0, 2, "sto3g",   FUNC_HF,        WK_SP,    1, -39.0700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
+    {"o2_sp_rohf",                "o2",           NULL, 0, 3, "def2svp", FUNC_HF,        WK_SP,    1, -149.6000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1},
+    {"nh3_nbo_hf",                "nh3",          NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,    1, -55.4500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -215,6 +273,13 @@ static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
     if (strcmp(mol_name, "benzene") == 0) return XYZ_BENZENE;
     if (strcmp(mol_name, "formaldehyde") == 0) return XYZ_FORMALDEHYDE;
     if (strcmp(mol_name, "methanol") == 0) return XYZ_METHANOL;
+    if (strcmp(mol_name, "ch4") == 0) return XYZ_CH4;
+    if (strcmp(mol_name, "nh3") == 0) return XYZ_NH3;
+    if (strcmp(mol_name, "c2h4") == 0) return XYZ_C2H4;
+    if (strcmp(mol_name, "co") == 0) return XYZ_CO;
+    if (strcmp(mol_name, "hcn") == 0) return XYZ_HCN;
+    if (strcmp(mol_name, "ch3") == 0) return XYZ_CH3;
+    if (strcmp(mol_name, "o2") == 0) return XYZ_O2;
     char path[512];
     snprintf(path, sizeof(path), "benchmarks/molecules/%s.xyz", mol_name);
     FILE *fp = fopen(path, "r");
@@ -407,7 +472,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
         .chk = getenv("GDFT_GRADCHK") ? &gdft_exact_ref : NULL, .nthreads = nthreads,
         .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
-        .smult = c->mult, .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
+        .smult = c->mult, .unres = (!c->rohf && c->mult > 1), .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
         .post_hf = c->post_hf, .cas_elec = c->cas_elec, .cas_orb = c->cas_orb,
         .nddo = c->nddo, .prop_flags = c->prop_flags,
         .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
