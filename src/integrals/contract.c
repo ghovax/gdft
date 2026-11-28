@@ -563,27 +563,35 @@ void gdft_unpack_ff(const float *pack, int64_t cnt, int64_t size, float *out, in
 }
 }
 
-typedef float quad_t __attribute__((vector_size(16), aligned(4)));
+/* four floats at any alignment; <sys/types.h> takes the name quad_t */
+typedef float f32q_t __attribute__((vector_size(16), aligned(4)));
+#ifdef __clang__
+#define SHUFFLE(a, b, i, j, k, l) __builtin_shufflevector(a, b, i, j, k, l)
+#else
+/* GCC before 12 selects four lanes of a and b by one vector of int indices */
+typedef int f32q_mask_t __attribute__((vector_size(16)));
+#define SHUFFLE(a, b, i, j, k, l) __builtin_shuffle(a, b, (f32q_mask_t){i, j, k, l})
+#endif
 
-static inline void trans_quad(const quad_t *in, quad_t *out) {
-    const quad_t a = __builtin_shufflevector(in[0], in[1], 0, 4, 1, 5), b = __builtin_shufflevector(in[0], in[1], 2, 6, 3, 7);
-    const quad_t c = __builtin_shufflevector(in[2], in[3], 0, 4, 1, 5), d = __builtin_shufflevector(in[2], in[3], 2, 6, 3, 7);
-    out[0] = __builtin_shufflevector(a, c, 0, 1, 4, 5), out[1] = __builtin_shufflevector(a, c, 2, 3, 6, 7);
-    out[2] = __builtin_shufflevector(b, d, 0, 1, 4, 5), out[3] = __builtin_shufflevector(b, d, 2, 3, 6, 7);
+static inline void trans_quad(const f32q_t *in, f32q_t *out) {
+    const f32q_t a = SHUFFLE(in[0], in[1], 0, 4, 1, 5), b = SHUFFLE(in[0], in[1], 2, 6, 3, 7);
+    const f32q_t c = SHUFFLE(in[2], in[3], 0, 4, 1, 5), d = SHUFFLE(in[2], in[3], 2, 6, 3, 7);
+    out[0] = SHUFFLE(a, c, 0, 1, 4, 5), out[1] = SHUFFLE(a, c, 2, 3, 6, 7);
+    out[2] = SHUFFLE(b, d, 0, 1, 4, 5), out[3] = SHUFFLE(b, d, 2, 3, 6, 7);
 }
 
 /* tiles (i, j) and (j, i) are read before either is written, so that out may be a */
 static inline void symz_tile(int64_t n, const float *a, float alpha, float beta, int add, float *out, int64_t i,
                              int64_t j) {
-    quad_t x[4], y[4], xt[4], yt[4];
+    f32q_t x[4], y[4], xt[4], yt[4];
     for (int r = 0; r < 4; r++) {
-        memcpy(x + r, a + (i + r) * n + j, sizeof(quad_t));
-        memcpy(y + r, a + (j + r) * n + i, sizeof(quad_t));
+        memcpy(x + r, a + (i + r) * n + j, sizeof(f32q_t));
+        memcpy(y + r, a + (j + r) * n + i, sizeof(f32q_t));
     }
     trans_quad(x, xt);
     trans_quad(y, yt);
     for (int r = 0; r < 4; r++) {
-        quad_t u = alpha * (x[r] + beta * yt[r]), v = alpha * (y[r] + beta * xt[r]), old;
+        f32q_t u = alpha * (x[r] + beta * yt[r]), v = alpha * (y[r] + beta * xt[r]), old;
         float *upper = out + (i + r) * n + j, *lower = out + (j + r) * n + i;
         if (add) memcpy(&old, upper, sizeof(old)), u += old;
         if (add && i != j) memcpy(&old, lower, sizeof(old)), v += old;
