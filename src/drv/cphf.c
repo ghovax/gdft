@@ -147,6 +147,13 @@ static int potential(cphf_t *c, int64_t cnt, const float *const *rot, float *con
     return 0;
 }
 
+/* squared norm; the compiler splits the reduction over its vector lanes */
+static float norm2(const float *restrict x, int64_t n) {
+    float sum = 0.0f;
+    for (int64_t i = 0; i < n; i++) sum += x[i] * x[i];
+    return sum;
+}
+
 /* (A + B) x for occupied-virtual vectors x (cnt, dim) */
 static int apply(cphf_t *c, int64_t cnt, const float *x, float *out) {
     float *rot[2] = {NULL, NULL}, *pot[2] = {NULL, NULL};
@@ -207,9 +214,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
     for (int it = 0; it < CPHF_MAXIT && !done && !status; it++) {
         int64_t nact = 0;
         for (int64_t k = 0; k < cnt; k++) {
-            double norm = 0.0;
-            for (int64_t e = 0; e < dim; e++) norm += (double)left[k * dim + e] * left[k * dim + e];
-            if (sqrt(norm) <= CPHF_ERR) continue;
+            if (sqrtf(norm2(left + k * dim, dim)) <= CPHF_ERR) continue;
             for (int64_t e = 0; e < dim; e++) cand[nact * dim + e] = left[k * dim + e] / CPHF_ERR;
             nact++;
         }
@@ -262,9 +267,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         if (size)
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0f, coeff, size, basis, dim, 1.0f, sol, dim);
         for (int64_t k = 0; k < cnt; k++) {
-            double norm = 0.0;
-            for (int64_t e = 0; e < dim; e++) norm += (double)left[k * dim + e] * left[k * dim + e];
-            if (sqrt(norm) > 10.0 * CPHF_ERR) status = 1;
+            if (sqrtf(norm2(left + k * dim, dim)) > 10.0f * CPHF_ERR) status = 1;
             for (int64_t e = 0; e < dim; e++) {
                 sol[k * dim + e] /= scl[e];
                 res[k * dim + e] = left[k * dim + e] * scl[e];
@@ -377,16 +380,15 @@ int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         }
         free(weighted), free(sum);
     }
+    /* overlaps of the solutions with the right-hand sides and the residuals */
+    float *over = status ? NULL : calloc((size_t)(nx * nx + 3 * nx + 9), sizeof(float));
+    status |= !over;
     if (!status) {
-        for (int64_t x = 0; x < nx; x++)
-            for (int64_t y = 0; y < nx; y++) {
-                double a = 0.0, b = 0.0;
-                for (int64_t e = 0; e < dim; e++) {
-                    a += (double)rhs[x * dim + e] * sol[y * dim + e];
-                    b += (double)sol[x * dim + e] * res[y * dim + e];
-                }
-                hess[x * nx + y] -= 2.0 * wgt * (a + b);
-            }
+        if (dim) {
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, nx, dim, 1.0f, rhs, dim, sol, dim, 0.0f, over, nx);
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, nx, dim, 1.0f, sol, dim, res, dim, 1.0f, over, nx);
+        }
+        for (int64_t e = 0; e < nx * nx; e++) hess[e] -= 2.0 * wgt * (double)over[e];
         for (int64_t x = 0; x < nx; x++)
             for (int64_t y = 0; y < nx; y++)
                 hess[x * nx + y] += sk.hess[(((x / 3) * m->natm + y / 3) * 3 + x % 3) * 3 + y % 3];
@@ -414,13 +416,17 @@ int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     if (!status) {
         memset(out->dipd, 0, (size_t)(3 * nx) * sizeof(double));
         for (int64_t x = 0; x < nx; x++) out->dipd[3 * x + x % 3] = (double)m->zval[x / 3];
+        /* the density is symmetric, so its rows run along the rows of the integrals */
         for (int a = 0; a < 3; a++)
-            for (int b = 0; b < 3; b++)
-                for (int64_t mu = 0; mu < n; mu++) {
-                    double sum = 0.0;
-                    for (int64_t nu = 0; nu < n; nu++) sum += (double)w->D_f[mu * n + nu] * irp[(3 * b + a) * nn + nu * n + mu];
-                    out->dipd[3 * (3 * sk.fn_atm[mu] + a) + b] += 2.0 * sum;
+            for (int b = 0; b < 3; b++) {
+                float *restrict acc = c.tmp;
+                memset(acc, 0, (size_t)n * sizeof(float));
+                for (int64_t nu = 0; nu < n; nu++) {
+                    const float *restrict row = irp + (3 * b + a) * nn + nu * n, *restrict d = w->D_f + nu * n;
+                    for (int64_t mu = 0; mu < n; mu++) acc[mu] += d[mu] * row[mu];
                 }
+                for (int64_t mu = 0; mu < n; mu++) out->dipd[3 * (3 * sk.fn_atm[mu] + a) + b] += 2.0 * (double)acc[mu];
+            }
         for (int a = 0; a < 9; a++) out->polar[a] = 0.0;
     }
     for (int s = 0; s < ns && !status; s++) {
@@ -429,39 +435,28 @@ int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         status = !mo;
         if (status) break;
         to_mo(&c, s, 3, dip, c.all[s], nmo, mo);
-        for (int64_t x = 0; x < nx; x++) {
-            float *rot = part[s].rot + x * o * nmo;
+        for (int64_t x = 0; x < nx; x++)
             for (int64_t i = 0; i < o; i++)
-                memcpy(rot + i * nmo + o, sol + x * dim + c.off[s] + i * v, (size_t)v * sizeof(float));
-            for (int b = 0; b < 3; b++) {
-                double sum = 0.0;
-                for (int64_t e = 0; e < o * nmo; e++) sum += (double)rot[e] * mo[b * o * nmo + e];
-                out->dipd[3 * x + b] -= 2.0 * wgt * sum;
-            }
+                memcpy(part[s].rot + (x * o + i) * nmo + o, sol + x * dim + c.off[s] + i * v, (size_t)v * sizeof(float));
+        if (o) {
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, o * nmo, 1.0f, part[s].rot, o * nmo, mo, o * nmo, 0.0f, over, 3);
+            for (int64_t e = 0; e < 3 * nx; e++) out->dipd[e] -= 2.0 * wgt * (double)over[e];
         }
         free(mo);
     }
-    if (!status) {
-        for (int64_t x = 0; x < nx; x++)
-            for (int b = 0; b < 3; b++) {
-                double sum = 0.0;
-                for (int64_t e = 0; e < dim; e++) sum += (double)res[x * dim + e] * sol[(nx + b) * dim + e];
-                out->dipd[3 * x + b] -= 2.0 * wgt * sum;
-            }
-        for (int a = 0; a < 3; a++)
-            for (int b = 0; b < 3; b++) {
-                double sum = 0.0;
-                for (int64_t e = 0; e < dim; e++)
-                    sum += (double)rhs[(nx + a) * dim + e] * sol[(nx + b) * dim + e] +
-                           (double)sol[(nx + a) * dim + e] * res[(nx + b) * dim + e];
-                out->polar[3 * a + b] = 2.0 * wgt * sum;
-            }
+    if (!status && dim) {
+        const float *field = sol + nx * dim;
+        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, dim, 1.0f, res, dim, field, dim, 0.0f, over, 3);
+        for (int64_t e = 0; e < 3 * nx; e++) out->dipd[e] -= 2.0 * wgt * (double)over[e];
+        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0f, rhs + nx * dim, dim, field, dim, 0.0f, over, 3);
+        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0f, field, dim, res + nx * dim, dim, 1.0f, over, 3);
+        for (int e = 0; e < 9; e++) out->polar[e] = 2.0 * wgt * (double)over[e];
     }
     for (int s = 0; s < 2; s++) {
         free(part[s].soo), free(part[s].foo), free(part[s].poo), free(part[s].sov), free(part[s].fov), free(part[s].rot);
         free(pot[s]);
     }
-    free(rhs), free(sol), free(res), free(hess), free(dip), free(irp);
+    free(rhs), free(sol), free(res), free(hess), free(dip), free(irp), free(over);
     cphf_free(&c);
     gdft_skel_free(&sk);
     return status ? -1 : 0;
