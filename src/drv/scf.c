@@ -372,14 +372,29 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt -= drop;
             crs_diis = 0;
         }
-        scf_diis_d(diis_cnt, ns * nn, ns * nmo * nmo, diis_f, diis_e, F_d);
+        /* if DIIS is oscillating at large error, fall back to damped Fock + level shift and reset DIIS */
+        const int osc = it >= 6 && max_err > 0.1;
+        if (osc) {
+            const int prev = diis_cnt > 1 ? diis_cnt - 2 : 0;
+            for (int64_t i = 0; i < ns * nn; i++) F_d[i] = 0.5 * F_d[i] + 0.5 * diis_f[prev][i];
+            diis_cnt = 1;
+            memcpy(diis_f[0], F_d, (size_t)(ns * nn) * sizeof(double));
+        } else {
+            scf_diis_d(diis_cnt, ns * nn, ns * nmo * nmo, diis_f, diis_e, F_d);
+        }
 
         if (swc) {
             crs = 0;
         }
 
+        const double shift = (it >= 4 && max_err > 1e-2) ? 0.5 : (it >= 12 && max_err > 1e-3) ? 0.25 : 0.0;
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         for (int s = 0; s < ns; s++) {
+            if (shift > 0.0 && nel[s] > 0) {
+                bl.dgemm(101, 111, 111, n, n, n, 1.0, S_d, n, D_d + s * nn, n, 0.0, T1_d, n);
+                bl.dgemm(101, 111, 111, n, n, n, -shift / occ, T1_d, n, S_d, n, 1.0, F_d + s * nn, n);
+                for (int64_t i = 0; i < nn; i++) F_d[s * nn + i] += shift * S_d[i];
+            }
             gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
             gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
         }
