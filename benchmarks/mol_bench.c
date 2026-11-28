@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <signal.h>
 #include <unistd.h>
 #ifdef _OPENMP
 #include <omp.h>
@@ -431,20 +432,26 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
     snprintf(logf, sizeof(logf), "/tmp/gdft_g16_%s.log", c->name);
     FILE *fp = fopen(gjf, "w");
     if (!fp) return -1;
-    const char *wk = "";
-    if (c->work == WK_FORCE) wk = "Force";
-    else if (c->work == WK_OPT) wk = "Opt";
-    else if (c->work == WK_TD_TDA) wk = "TD=(NStates=5) TDA";
-    else if (c->work == WK_TD_RPA) wk = "TD=(NStates=5)";
+    char wk[192] = "";
+    if (c->work == WK_FORCE) snprintf(wk, sizeof(wk), "Force");
+    else if (c->work == WK_OPT) snprintf(wk, sizeof(wk), "Opt");
+    else if (c->work == WK_FREQ) snprintf(wk, sizeof(wk), "Freq");
+    else if (c->work == WK_TD_TDA) snprintf(wk, sizeof(wk), "TD=(NStates=5) TDA");
+    else if (c->work == WK_TD_RPA) snprintf(wk, sizeof(wk), "TD=(NStates=5)");
+    if (c->root > 0) snprintf(wk + strlen(wk), sizeof(wk) - strlen(wk), " TD=(NStates=3,Root=%d)", c->root);
+    if (c->eps > 1.0) snprintf(wk + strlen(wk), sizeof(wk) - strlen(wk), " SCRF=(Solvent=Water)");
     const char *route = getenv("GDFT_G16_ROUTE") ? getenv("GDFT_G16_ROUTE") : ""; /* Gaussian defaults */
     const char *program = getenv("GDFT_G16_CMD") ? getenv("GDFT_G16_CMD") : "/opt/g16/g16";
     fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
             nthreads, g16_method(c->func), g16_bas(c->basis), wk, route, c->name, c->charge, c->mult, p);
     fclose(fp);
 
+    const char *to_env = getenv("GDFT_G16_TIMEOUT_MS");
+    const double cap_ms = to_env ? strtod(to_env, NULL) : 30000.0;
     double t0 = now_sec();
     pid_t pid = fork();
     if (pid == 0) {
+        setpgid(0, 0);
         char cmd[1024];
         snprintf(cmd, sizeof(cmd),
                  "env -i PATH=/usr/bin:/bin HOME=\"$HOME\" g16root=/opt "
@@ -454,9 +461,19 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
-    int st = 0;
-    waitpid(pid, &st, 0);
+    int st = 0, timed_out = 0;
+    while (waitpid(pid, &st, WNOHANG) == 0) {
+        if ((now_sec() - t0) * 1e3 > cap_ms) {
+            kill(-pid, SIGKILL);
+            waitpid(pid, &st, 0);
+            timed_out = 1;
+            break;
+        }
+        struct timespec slp = {0, 5000000L};
+        nanosleep(&slp, NULL);
+    }
     *g16_ms = (now_sec() - t0) * 1e3;
+    if (timed_out) return -1;
 
     FILE *lp = fopen(logf, "r");
     if (!lp) return -1;
