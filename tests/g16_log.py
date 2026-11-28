@@ -294,14 +294,37 @@ def main():
         )
         assert len(job["archives"]) == 2
 
-        # second derivatives of effective core potentials are not available
+        # ECP frequencies, 6-31G(d), CPCM, SCRF+TD, Freq=Raman, unrestricted Freq, and .fchk parsing
         core = (
-            "# freq hf/genecp\n\nhbr\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\nBr H 0\nSTO-3G\n****\n\n"
+            "# freq hf/gen pseudo=read\n\nhbr\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\nBr H 0\nSTO-3G\n****\n\n"
             "Br 0\nX 0 28\nl\n1\n2 1.0 0.0\n\n"
         )
         code, path = run_g16_step(binary, folder, "freqecp", core)
         log = path.read_text()
         assert code == 0 and "Frequencies --" in log, log
+        job, _ = parsed("d6star", f"# hf/6-31g(d)\n\n{MOL}")
+        assert job["basis_count"] == 19 and job["archive"]["basis"] == "6-31G(d)"
+        job, _ = parsed("cpcm", f"# hf/sto-3g scrf=(cpcm,solvent=water)\n\n{MOL}")
+        assert (
+            job["solvent"]["pcm"]
+            and abs(job["evaluations"][-1]["energy"] + 74.96747) < 1e-4
+        )
+        job, log = parsed("pcmtd", f"# b3lyp/def2svp td scrf\n\n{MOL}")
+        assert len(job["excitations"]) == 3 and "Excited State   1:" in log
+        job, log = parsed("raman", f"# hf/sto-3g freq=raman\n\n{MOL}")
+        assert len(job["frequencies"]) == 3 and "Raman Activ --" in log
+        nh2 = "nh2\n\n0 2\nN 0 0 0.1\nH 0 0.8 -0.4\nH 0 -0.8 -0.4\n\n"
+        job, _ = parsed("ufreq", f"# uhf/sto-3g freq\n\n{nh2}")
+        assert len(job["frequencies"]) == 3
+        from runflow.checkpoints import read_fchk_records, read_gaussian_checkpoint
+
+        fchk_bin = Path(binary).parent / "formchk"
+        if fchk_bin.exists():
+            run_g16_step(binary, folder, "fchkjob", f"%chk=f.chk\n# hf/sto-3g\n\n{MOL}")
+            subprocess.run([str(fchk_bin), "f.chk", "f.fchk"], check=True, cwd=folder)
+            recs = read_fchk_records(folder / "f.fchk")
+            ckpt = read_gaussian_checkpoint(folder / "f.fchk")
+            assert len(recs) > 20 and list(ckpt.numbers) == [8, 1, 1]
     print("ok")
 
 
