@@ -252,14 +252,20 @@ void gdft_dkh2_ham(const void *blas_ptr, const double *ovlp, const double *kin, 
             h_o[i * n + j] = (i == j ? ep[i] - c2 : 0.0) + vaij + wrij;
         }
     }
+    const double *restrict tp = tmp;
+    double *restrict hp = h_o;
     gemm(blas, 0, 0, n, n, n, vt, n, qva, n, 0.0, tmp, n);
-    for (size_t i = 0; i < nn; i++) h_o[i] -= 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) hp[i * n + j] -= 0.5 * (tp[i * n + j] + tp[j * n + i]);
     gemm(blas, 0, 0, n, n, n, wt, n, qwr, n, 0.0, tmp, n);
-    for (size_t i = 0; i < nn; i++) h_o[i] -= 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) hp[i * n + j] -= 0.5 * (tp[i * n + j] + tp[j * n + i]);
     gemm(blas, 0, 0, n, n, n, vt, n, wr, n, 0.0, tmp, n);
-    for (size_t i = 0; i < nn; i++) h_o[i] += 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) hp[i * n + j] += 0.5 * (tp[i * n + j] + tp[j * n + i]);
     gemm(blas, 0, 0, n, n, n, wt, n, va, n, 0.0, tmp, n);
-    for (size_t i = 0; i < nn; i++) h_o[i] += 0.5 * (tmp[i] + tmp[(i % (size_t)n) * (size_t)n + (i / (size_t)n)]);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) hp[i * n + j] += 0.5 * (tp[i * n + j] + tp[j * n + i]);
 
     gemm(blas, 0, 0, n, n, n, t_o, n, sph, n, 0.0, tmp, n); /* U * S^{1/2} */
     gemm(blas, 0, 0, n, n, n, h_o, n, tmp, n, 0.0, w_o, n);

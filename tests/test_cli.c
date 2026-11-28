@@ -102,7 +102,8 @@ static void bad_options_fail(void) {
     ASSERT_EQ(run_g16("--help a.gjf > o.txt"), 0);
 }
 
-static void built_basis_sets_run(void) {
+/* Run end-to-end HF single points across STO-nG, Pople, def2, and cc-pV*Z bases. */
+static void test_bas_run(void) {
     static const char *const BAS[] = {"STO-3G", "STO-6G", "3-21G", "6-31G*", "6-31G**", "6-311G*",
                                       "def2-SVP", "def2-TZVP", "cc-pVDZ", "aug-cc-pVDZ"};
     for (size_t i = 0; i < sizeof(BAS) / sizeof(BAS[0]); i++) {
@@ -117,7 +118,8 @@ static void built_basis_sets_run(void) {
     remove("bas.gjf"), remove("bas.log");
 }
 
-static void guess_mix_breaks_symmetry(void) {
+/* Verify Guess=Mix breaks spin symmetry on stretched UHF H2 (<S**2> > 0.5). */
+static void test_guess_mix(void) {
     write_text("mix.gjf", "# uhf/sto-3g guess=mix\n\nh2 stretched\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
     ASSERT_EQ(run_g16("mix.gjf mix.log"), 0);
     read_text("mix.log", plain, sizeof(plain));
@@ -130,7 +132,8 @@ static void guess_mix_breaks_symmetry(void) {
     remove("mix.gjf"), remove("mix.log");
 }
 
-static void guess_alter_swaps_orbitals(void) {
+/* Verify Guess=Alter orbital swapping runs cleanly on stretched UHF H2. */
+static void test_guess_alter(void) {
     write_text("alt.gjf", "# uhf/sto-3g guess=alter\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n1 2\n\n\n");
     ASSERT_EQ(run_g16("alt.gjf alt.log"), 0);
     read_text("alt.log", plain, sizeof(plain));
@@ -138,7 +141,8 @@ static void guess_alter_swaps_orbitals(void) {
     remove("alt.gjf"), remove("alt.log");
 }
 
-static void xc_functionals_match_oracle(void) {
+/* Verify GGA, hybrid, and meta-GGA SCF energies against PySCF oracle values. */
+static void test_xc_oracle(void) {
     static const char *const XC[] = {"BLYP", "BP86", "B3PW91", "BHandHLYP", "TPSS", "SCAN", "TPSSh", "M06-2X"};
     static const double REF[] = {-76.336531, -76.358529, -76.332088, -76.317725,
                                  -76.360063, -76.326515, -76.353133, -76.323134};
@@ -166,7 +170,8 @@ static void xc_functionals_match_oracle(void) {
     remove("xc.gjf"), remove("xc.log"), remove("uxc.gjf"), remove("uxc.log");
 }
 
-static void rohf_matches_pyscf_oracle(void) {
+/* Verify ROHF/ROB3LYP/ROPBEPBE energies and forces against PySCF. */
+static void test_rohf_oracle(void) {
     static const char *const MTH[] = {"ROHF", "ROB3LYP", "ROPBEPBE"};
     static const double REF[] = {-75.557654, -75.900208, -75.815542};
     for (size_t i = 0; i < 3; i++) {
@@ -191,7 +196,8 @@ static void rohf_matches_pyscf_oracle(void) {
     remove("ro.gjf"), remove("ro.log");
 }
 
-static void stability_detects_and_optimizes(void) {
+/* Verify Stable detects RHF->UHF instability and Stable=Opt lowers energy. */
+static void test_stab_opt(void) {
     write_text("st1.gjf", "# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
     ASSERT_EQ(run_g16("st1.gjf st1.log"), 0);
     read_text("st1.log", plain, sizeof(plain));
@@ -211,7 +217,8 @@ static void stability_detects_and_optimizes(void) {
     remove("st1.gjf"), remove("st1.log"), remove("st2.gjf"), remove("st2.log");
 }
 
-static void ts_and_irc_follow_path(void) {
+/* Verify Opt=(TS,CalcFC) saddle search and bidirectional IRC on NH3 inversion. */
+static void test_ts_irc(void) {
     write_text("ts.gjf",
                "# hf/sto-3g opt=(ts,calcfc)\n\nnh3 ts\n\n0 1\n"
                "N 0 0 0.05\nH 1.0 0 0\nH -0.5 0.866025 0\nH -0.5 -0.866025 0\n\n");
@@ -228,7 +235,8 @@ static void ts_and_irc_follow_path(void) {
     remove("ts.gjf"), remove("ts.log"), remove("irc.gjf"), remove("irc.log");
 }
 
-static void nddo_and_rel_run(void) {
+/* Verify PM7/PM6/AM1/MNDO optimization and X2C/DKH2 relativistic SCF. */
+static void test_nddo_rel(void) {
     static const char *const MTH[] = {"PM7", "PM6", "AM1", "MNDO"};
     for (int i = 0; i < 4; i++) {
         char buf[192];
@@ -288,14 +296,14 @@ int main(int argc, char **argv) {
     trace_write_failure_fails();
     bad_options_fail();
     option_places_parse();
-    built_basis_sets_run();
-    guess_mix_breaks_symmetry();
-    guess_alter_swaps_orbitals();
-    xc_functionals_match_oracle();
-    rohf_matches_pyscf_oracle();
-    stability_detects_and_optimizes();
-    ts_and_irc_follow_path();
-    nddo_and_rel_run();
+    test_bas_run();
+    test_guess_mix();
+    test_guess_alter();
+    test_xc_oracle();
+    test_rohf_oracle();
+    test_stab_opt();
+    test_ts_irc();
+    test_nddo_rel();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

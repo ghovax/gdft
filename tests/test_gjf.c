@@ -184,7 +184,8 @@ static void solvent_keywords_select_model(void) {
     ASSERT_TRUE(!job.solvent);
 }
 
-static void guess_mix_alter_parse(void) {
+/* Verify Guess=Mix, Guess=Alter pair parsing, and def2-SVP alias resolution. */
+static void test_guess_mix_alter(void) {
     ASSERT_EQ(parse_text("# hf guess=mix sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.0\n"), 1);
     ASSERT_TRUE(job.guess_mix && job.unres);
     ASSERT_EQ(parse_text("# rhf/sto-3g guess=alter\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n1 2\n\n"), 1);
@@ -196,7 +197,8 @@ static void guess_mix_alter_parse(void) {
     ASSERT_TRUE(!strcmp(job.basis, "def2svp"));
 }
 
-static void dft_functionals_parse(void) {
+/* Verify route parsing of GGA, global hybrid, and meta-GGA functionals. */
+static void test_dft_xc_parse(void) {
     static const char *const NAME[] = {"BLYP", "BP86", "OLYP", "PW91PW91", "B3PW91", "B3P86",
                                        "O3LYP", "BHandHLYP", "TPSS", "SCAN", "M06L", "TPSSh", "M06", "M06-2X"};
     static const gjf_func ID[] = {GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91, GJF_B3PW91, GJF_B3P86,
@@ -209,21 +211,24 @@ static void dft_functionals_parse(void) {
     }
 }
 
-static void rohf_prefix_parses(void) {
+/* Verify RO-prefixed HF and DFT method parsing for open-shell systems. */
+static void test_rohf_parse(void) {
     ASSERT_EQ(parse_text("# rohf/def2-svp\n\nt\n\n1 2\nO 0 0 0\nH 0 0 1\nH 0 1 0\n"), 1);
     ASSERT_TRUE(job.rohf && !job.unres && job.func == GJF_HF);
     ASSERT_EQ(parse_text("# rob3lyp/sto-3g\n\nt\n\n0 3\nO 0 0 0\nO 0 0 1.2\n"), 1);
     ASSERT_TRUE(job.rohf && !job.unres && job.func == GJF_B3LYP);
 }
 
-static void stable_options_parse(void) {
+/* Verify Stable and Stable=Opt route keyword parsing. */
+static void test_stab_parse(void) {
     ASSERT_EQ(parse_text("# rhf/sto-3g stable\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.5\n"), 1);
     ASSERT_TRUE(job.work == GJF_STAB && !job.stab_opt);
     ASSERT_EQ(parse_text("# rhf/sto-3g stable=opt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.5\n"), 1);
     ASSERT_TRUE(job.work == GJF_STAB && job.stab_opt);
 }
 
-static void ts_and_irc_parse(void) {
+/* Verify Opt=(TS,CalcFC) and IRC option parsing (direction, maxpoints, stepsize). */
+static void test_ts_irc_parse(void) {
     ASSERT_EQ(parse_text("# hf/sto-3g opt=(ts,calcfc)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_OPT && job.opt_ts && job.opt_calcfc == 1);
     ASSERT_EQ(parse_text("# hf/sto-3g irc=(forward,maxpoints=6,stepsize=12)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -231,7 +236,8 @@ static void ts_and_irc_parse(void) {
     ASSERT_NEAR(job.irc_stepsize, 0.12, 1e-9);
 }
 
-static void nddo_and_rel_parse(void) {
+/* Verify NDDO semiempirical methods and Integral=X2C/DKH2 parsing. */
+static void test_nddo_rel_parse(void) {
     static const char *const MTH[] = {"PM7", "PM6", "AM1", "MNDO"};
     static const gjf_func ID[] = {GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO};
     for (int i = 0; i < 4; i++) {
@@ -283,12 +289,12 @@ int main(void) {
     function_kind_follows();
     spin_kind_follows();
     solvent_keywords_select_model();
-    guess_mix_alter_parse();
-    dft_functionals_parse();
-    rohf_prefix_parses();
-    stable_options_parse();
-    ts_and_irc_parse();
-    nddo_and_rel_parse();
+    test_guess_mix_alter();
+    test_dft_xc_parse();
+    test_rohf_parse();
+    test_stab_parse();
+    test_ts_irc_parse();
+    test_nddo_rel_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -4,6 +4,7 @@
  * Cartesians with the rigid motions projected out replace the internals when those do not span every vibration. */
 #include "priv.h"
 #include "ic.h"
+#include "gdft_arena.h"
 #include "../../include/gdft/gdft_linalg.h"
 #include "../../include/gdft/gdft_contract.h"
 #include "../../include/gdft/gdft_trc.h"
@@ -236,7 +237,8 @@ static void bfgs(mdl_t *m) {
 
 static void bofill(mdl_t *m) {
     const int nq = m->nq;
-    float *s = malloc((size_t)(4 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq, *j = hs + nq;
+    const gdft_mark amark = gdft_arena_mark();
+    float *s = gdft_take((size_t)(4 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq, *j = hs + nq;
     q_diff(m, m->q, m->q_prev, s);
     float ss = 0.0f, jj = 0.0f, js = 0.0f;
     for (int i = 0; i < nq; i++) y[i] = m->g[i] - m->g_prev[i];
@@ -249,35 +251,34 @@ static void bofill(mdl_t *m) {
     }
     if (ss > 1e-12f && jj > 1e-12f) {
         const float phi = 1.0f - (js * js) / (jj * ss);
-        for (int r = 0; r < nq; r++)
-            for (int c = 0; c < nq; c++) {
-                const float sr1 = fabsf(js) > 1e-12f ? (j[r] * j[c]) / js : 0.0f;
-                const float psb = (j[r] * s[c] + s[r] * j[c]) / ss - js * s[r] * s[c] / (ss * ss);
-                m->hess[r * nq + c] += phi * sr1 + (1.0f - phi) * psb;
-            }
+        const float inv_js = fabsf(js) > 1e-12f ? phi / js : 0.0f;
+        const float c_psb = (1.0f - phi) / ss, c_ss = (1.0f - phi) * js / (ss * ss);
+        float *restrict h = m->hess;
+        const float *restrict jp = j, *restrict sp = s;
+        for (int r = 0; r < nq; r++) {
+            const float jr = jp[r], sr = sp[r];
+            for (int c = 0; c < nq; c++)
+                h[r * nq + c] += inv_js * jr * jp[c] + c_psb * (jr * sp[c] + sr * jp[c]) - c_ss * sr * sp[c];
+        }
     }
-    free(s);
+    gdft_arena_free(amark);
 }
 
 static void mdl_set_cart_hess(mdl_t *m, const float *x, const double *h_cart) {
     const int dof = m->dof, nq = m->nq;
-    float *b = malloc((size_t)nq * (size_t)dof * sizeof(float)), *gi = malloc((size_t)(dof * dof) * sizeof(float));
-    float *bgi = malloc((size_t)nq * (size_t)dof * sizeof(float)), *hc = malloc((size_t)(dof * dof) * sizeof(float));
-    float *tmp = malloc((size_t)nq * (size_t)dof * sizeof(float)), *q = malloc((size_t)nq * sizeof(float));
-    if (b && gi && bgi && hc && tmp && q) {
+    const gdft_mark amark = gdft_arena_mark();
+    float *b = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
+    float *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *hc = gdft_take((size_t)(dof * dof) * sizeof(float));
+    float *tmp = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *q = gdft_take((size_t)nq * sizeof(float));
+    {
         bmat_pinv(m, x, q, b, gi);
         matmul(nq, dof, dof, b, gi, bgi);
         for (int i = 0; i < dof * dof; i++) hc[i] = (float)h_cart[i];
-        matmul(nq, dof, dof, bgi, hc, tmp);
-        for (int i = 0; i < nq; i++)
-            for (int j = 0; j < nq; j++) {
-                float sum = 0.0f;
-                for (int k = 0; k < dof; k++) sum += tmp[i * dof + k] * bgi[j * dof + k];
-                m->hess[i * nq + j] = sum;
-            }
+        m->bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nq, dof, dof, 1.0f, bgi, dof, hc, dof, 0.0f, tmp, dof);
+        m->bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nq, nq, dof, 1.0f, tmp, dof, bgi, dof, 0.0f, m->hess, nq);
         gdft_symz(nq, m->hess, 0.5f, 1.0f, 0, m->hess, 1);
     }
-    free(b), free(gi), free(bgi), free(hc), free(tmp), free(q);
+    gdft_arena_free(amark);
 }
 
 static float rms_of(const float *v, int n) {
