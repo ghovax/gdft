@@ -197,6 +197,7 @@ typedef struct {
     int root_tda;           /* the root is a Tamm-Dancoff state */
     int nosymm;             /* no symmetry labels */
     double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
+    double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm;               /* conductor-like response instead of the integral-equation one */
     gdft_scf_hook on_scf;   /* called once per SCF iteration */
     void *scf_ctx;

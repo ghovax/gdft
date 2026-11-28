@@ -368,7 +368,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = in->work == GJF_FORCE || in->work == GJF_OPT ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm,
-        .eps = in->solvent ? in->solvent->eps : 0.0, .cpcm = in->cpcm,
+        .eps = in->solvent ? in->solvent->eps : 0.0, .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0, .cpcm = in->cpcm,
     };
     return 0;
 }
