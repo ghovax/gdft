@@ -103,8 +103,13 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     for (int di = 0; di < 2 && !status; di++) {
         const int d = dirs[di];
         if ((dir > 0 && d < 0) || (dir < 0 && d > 0)) continue;
+        double *q_prev = malloc((size_t)dof * sizeof(double));
+        double *g_prev = calloc((size_t)dof, sizeof(double));
+        if (!q_prev || !g_prev) { free(q_prev), free(g_prev); status = -1; break; }
+        memcpy(q_prev, q0, (size_t)dof * sizeof(double));
         for (int i = 0; i < dof; i++) q[i] = q0[i] + (double)d * step * ts_vec[i];
-        double e_prev = res->energy;
+        double e_prev = res->energy, cur_step = step, arc = 0.0;
+        int has_prev = 0;
         for (int p = 1; p <= maxpts && !status; p++) {
             for (int i = 0; i < dof; i++) {
                 at[i] = q[i] / sqrt_m[i];
@@ -116,10 +121,18 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             status = gdft_job_run(&pt_job, GDFT_FORCE, &warm, &pt_res);
             if (status || pt_res.scf_unconv) { status = -1; break; }
             res->iters += pt_res.iters;
+            if (p > 1 && pt_res.energy > e_prev + 1e-5 && cur_step > 0.05 * step) {
+                /* Backtrack and halve step on curved-valley overshoot */
+                cur_step *= 0.5;
+                for (int i = 0; i < dof; i++) q[i] = q_prev[i] - cur_step * g_prev[i];
+                p--;
+                continue;
+            }
+            arc += cur_step;
             res->energy = pt_res.energy, res->grad_max = pt_res.grad_max;
             tot_pts++;
             if (trace) {
-                const gdft_irc_pt pt = {p, d, d > 0 ? 1 : 2, pt_res.energy, (double)d * (double)p * step, pt_res.grad_max, at};
+                const gdft_irc_pt pt = {p, d, d > 0 ? 1 : 2, pt_res.energy, (double)d * arc, pt_res.grad_max, at};
                 trace(ctx, &pt);
             }
             gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6f, rigid, &rank);
@@ -129,9 +142,24 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             for (int i = 0; i < dof; i++) gnorm += g_mw[i] * g_mw[i];
             gnorm = sqrt(gnorm);
             if (gnorm < IRC_GTOL || (p > 1 && pt_res.energy > e_prev + 1e-5)) break;
+            /* Bisector damping when gradient flips across valley wall (g . g_prev < 0) */
+            double gdot = 0.0, dir_n = 0.0;
+            for (int i = 0; i < dof; i++) g_mw[i] /= gnorm, gdot += g_mw[i] * g_prev[i];
+            if (has_prev && gdot < 0.0) {
+                for (int i = 0; i < dof; i++) {
+                    g_mw[i] += 0.5 * g_prev[i];
+                    dir_n += g_mw[i] * g_mw[i];
+                }
+                dir_n = sqrt(dir_n);
+                if (dir_n > 1e-12) for (int i = 0; i < dof; i++) g_mw[i] /= dir_n;
+            }
+            memcpy(q_prev, q, (size_t)dof * sizeof(double));
+            memcpy(g_prev, g_mw, (size_t)dof * sizeof(double));
+            has_prev = 1;
             e_prev = pt_res.energy;
-            for (int i = 0; i < dof; i++) q[i] -= step * g_mw[i] / gnorm;
+            for (int i = 0; i < dof; i++) q[i] -= cur_step * g_mw[i];
         }
+        free(q_prev), free(g_prev);
     }
     if (!status) {
         if (xyz_out) memcpy(xyz_out, at, (size_t)dof * sizeof(double));

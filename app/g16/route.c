@@ -11,7 +11,7 @@ static const struct {
     const char *name;
     gjf_func func;
 } METHODS[] = {
-    {"hf", GJF_HF},           {"svwn5", GJF_SVWN5},     {"pbepbe", GJF_PBE},     {"pbe", GJF_PBE},
+    {"hf", GJF_HF},           {"svwn", GJF_SVWN5},     {"svwn5", GJF_SVWN5},     {"pbepbe", GJF_PBE},     {"pbe", GJF_PBE},
     {"blyp", GJF_BLYP},       {"bp86", GJF_BP86},       {"olyp", GJF_OLYP},      {"pw91pw91", GJF_PW91},
     {"b3lyp", GJF_B3LYP},     {"pbe1pbe", GJF_PBE0},    {"pbe0", GJF_PBE0},      {"b3pw91", GJF_B3PW91},
     {"b3p86", GJF_B3P86},     {"o3lyp", GJF_O3LYP},     {"bhandhlyp", GJF_BHANDHLYP},
