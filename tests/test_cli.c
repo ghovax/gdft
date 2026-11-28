@@ -413,6 +413,35 @@ static void t_props(void) {
 }
 
 /* Verify CLI option placement and stdin/dash-file handling. */
+
+/* Verify diverse closed- and open-shell molecules across DFT, RSH, ROHF, EPR, NMR, and NBO. */
+static void t_div_sys(void) {
+    char s[65536];
+    write_text("a.gjf", "#P HF/STO-3G NMR=GIAO\n\nch4\n\n0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "SCF GIAO Magnetic shielding tensor") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G Pop=NBO\n\nnh3\n\n0 1\nN 0 0 0.116\nH 0 0.939 -0.271\nH 0.813 -0.470 -0.271\nH -0.813 -0.470 -0.271\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Lewis Bonds: 3") != NULL);
+
+    write_text("a.gjf", "#P CAM-B3LYP/STO-3G\n\nco\n\n0 1\nC 0 0 -0.646\nO 0 0 0.484\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P PBEPBE/STO-3G EmpiricalDispersion=GD3BJ\n\nc2h4\n\n0 1\nC 0 0 0.665\nC 0 0 -0.665\nH 0 0.923 1.239\nH 0 -0.923 1.239\nH 0 0.923 -1.239\nH 0 -0.923 -1.239\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P UHF/STO-3G EPR\n\nch3\n\n0 2\nC 0 0 0\nH 1.079 0 0\nH -0.540 0.934 0\nH -0.540 -0.934 0\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Isotropic Fermi Contact Couplings") != NULL);
+
+    write_text("a.gjf", "#P ROHF/STO-3G\n\no2\n\n0 3\nO 0 0 0.604\nO 0 0 -0.604\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Normal termination") != NULL);
+}
+
 static void t_cli_opt(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -451,6 +480,7 @@ int main(int argc, char **argv) {
     t_posthf();
     t_qst_scan();
     t_props();
+    t_div_sys();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
