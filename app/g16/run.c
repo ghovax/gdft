@@ -244,7 +244,7 @@ void g16_freq_step(gjf_job *in) {
 int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads) {
     const double t0 = wall_sec();
     const clock_t c0 = clock();
-    const char *path = in->chk[0] ? in->chk : scratch;
+    const char *path = in->chk[0] ? in->chk : (scratch ? scratch : "");
     gdft_ckpt src = {0}, ck = {0};
     char err[512] = "";
     if (g16_restart(in, path, &src, err, sizeof(err))) {
@@ -294,7 +294,8 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     }
     job.guess = in->guess_read || in->opt_restart ? &src : NULL;
     job.opt_restart = in->opt_restart;
-    job.ck = &ck, job.ck_path = path;
+    const char *ckp = (scratch || in->chk[0]) ? path : NULL;
+    job.ck = &ck, job.ck_path = ckp;
     log->frame = &frame, log->bl = job.bl, log->job = &job;
     if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
 
@@ -410,5 +411,40 @@ done:
     free(grad), free(fin), free(log), free(freq.hess), free(freq.dipd), free(freq.polard);
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);
+    return status;
+}
+
+int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len) {
+    char *buf = NULL;
+    size_t len = 0;
+    FILE *out = open_memstream(&buf, &len);
+    if (!out) return -1;
+    gjf_job *job = malloc(sizeof(*job));
+    if (!job) { fclose(out); free(buf); return -1; }
+    const char *cur = gjf_text;
+    char err[512] = "";
+    g16_print_banner(out, "g16", "-", "-", ".");
+    int status = 0, nsteps = 0;
+    while (!status) {
+        const int got = gjf_next(&cur, job, err, sizeof(err));
+        if (got == 0) break;
+        if (got < 0) { fprintf(out, " %s\n Error termination\n", err); status = -1; break; }
+        nsteps++;
+        if (nsteps > 1) fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", nsteps);
+        const int then_freq = job->freq && job->work == GJF_OPT;
+        status = g16_run(out, job, NULL, "g16", 1);
+        g16_print_end(out, status != 0, "g16");
+        if (!status && then_freq) {
+            g16_freq_step(job);
+            fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", ++nsteps);
+            status = g16_run(out, job, NULL, "g16", 1);
+            if (!status) g16_print_end(out, 0, "g16");
+        }
+    }
+    if (!status && !nsteps) status = -1;
+    free(job);
+    fclose(out);
+    if (out_buf) *out_buf = buf; else free(buf);
+    if (out_len) *out_len = len;
     return status;
 }

@@ -95,3 +95,11 @@ gdft_trc_free();
 - `gdft_oniom_run(job, spec, work, opt, xyz_out, res)` evaluates 2-layer or 3-layer subtractive ONIOM energies, Jacobian-projected gradients, `EmbedCharge` polarization, and BFGS optimization.
 - `gdft_md_run(job, admp, nvt, maxpoints, stepsize_fs, temp_k, vel_in, trace, ctx, xyz_out, res)` propagates Born-Oppenheimer MD (`admp=0`) or McWeeny-purified ADMP (`admp=1`).
 - `gdft_pbc_run(job, work, res)` solves Gamma-point and Monkhorst-Pack k-point periodic GTO SCF and finite-difference forces using `job->tv` and `job->pbc_nk`.
+
+## Phase 4 Drivers
+
+- `gdft_vpt2_run` computes semi-diagonal VPT2 anharmonic frequencies and ZPE from finite differences of analytical gradients along normal modes.
+- `gdft_fcht_run` computes Duschinsky rotation matrices, Huang-Rhys factors, and Franck-Condon / Herzberg-Teller vibronic progressions.
+- `gdft_nac_run` evaluates nonadiabatic derivative coupling vectors between electronic states, and `job->opt_conical` enables Levine-Coe-Martinez conical-intersection seam optimization.
+- `gdft_posthf_cc` and `gdft_eomcc_run` provide MP3, MP4, MP4(SDQ), CISD, QCISD, QCISD(T), EOM-CCSD, and SAC-CI correlation and excitation energies; `gdft_comp_run` implements G3, G4, CBS-QB3, and W1U.
+- `gdft_pop_ext_run` computes ChelpG, MK, Hirshfeld, CM5, and AIM atomic charges; `gdft_wfn_write` and `gdft_cube_write` format MOLDEN, WFN, WFX, and Cube outputs.

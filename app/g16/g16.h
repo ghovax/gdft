@@ -144,3 +144,4 @@ void g16_freq_step(gjf_job *in);
 
 /* run.c: one step; scratch names the checkpoint used when the step has no %chk, exe this binary */
 int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads);
+int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len);

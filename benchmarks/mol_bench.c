@@ -80,7 +80,7 @@ typedef struct {
     double ref_ex_ev;
     double eps, eps_inf;
     int nfrozen, root;
-    int disp, rohf, rel, post_hf, cas_elec, cas_orb, nddo, prop_flags;
+    int disp, rohf, rel, post_hf, cas_elec, cas_orb, nddo, prop_flags, comp, scrf_mode;
 } bench_case_t;
 
 #include "mol_xyz.h"
@@ -173,6 +173,38 @@ static const bench_case_t CASES[] = {
     {"h2_bomd_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_BOMD,   1, -1.1167,     0.0, 0.0},
     {"h2_admp_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_ADMP,   1, -1.1167,     0.0, 0.0},
     {"h2_pbc_gamma",              "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_PBC,    1, -1.3184,     0.0, 0.0},
+    /* Wide PM7 & semi-empirical benchmark suite */
+    {"water_force_pm7",           "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FORCE,  1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"water_opt_pm7",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"water_freq_pm7",            "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FREQ,   1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"ch4_sp_pm7",                "ch4",          NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0200,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"nh3_sp_pm7",                "nh3",          NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0150,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"c2h4_sp_pm7",               "c2h4",         NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1,  0.0200,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"co_sp_pm7",                 "co",           NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0400,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"hcn_sp_pm7",                "hcn",          NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1,  0.0500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"methanol_opt_pm7",          "methanol",     NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    1, -0.0800,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"formaldehyde_force_pm7",    "formaldehyde", NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FORCE,  1, -0.0400,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"benzene_sp_pm7",            "benzene",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1,  0.0300,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"thiophene_sp_pm7",          "thiophene",    NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1,  0.0400,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"alanine_sp_pm7",            "alanine",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.1500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"aspirin_sp_pm7",            "aspirin",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.2500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"aspirin_opt_pm7",           "aspirin",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    0, -0.2500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"water_sp_am1",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 3},
+    {"water_sp_mndo",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 4},
+    {"water_sp_pm3",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 5},
+    {"water_sp_zindo",            "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 6},
+    {"water_sp_dftb",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 9},
+    /* Post-HF, Composite, Extended Solvation & Pop */
+    {"water_sp_mp3",              "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 6},
+    {"water_sp_mp4",              "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 7},
+    {"water_sp_cisd",             "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0110, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 9},
+    {"water_sp_qcisdt",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0130, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 11},
+    {"water_sp_eomccsd",          "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 12},
+    {"water_sp_g3",               "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0600, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"water_sp_cbsqb3",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0600, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3},
+    {"water_chelpg_hf",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32},
+    {"water_cm5_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3581, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256},
+    {"water_cosmors_b3lyp",       "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3645, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -447,7 +479,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
         .smult = c->mult, .unres = (!c->rohf && c->mult > 1), .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
         .post_hf = c->post_hf, .cas_elec = c->cas_elec, .cas_orb = c->cas_orb,
-        .nddo = c->nddo, .prop_flags = c->prop_flags,
+        .nddo = c->nddo, .prop_flags = c->prop_flags, .comp = c->comp, .scrf_mode = c->scrf_mode,
         .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
