@@ -200,8 +200,8 @@ typedef struct {
     double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm;               /* conductor-like response instead of the integral-equation one */
     int smd;                /* SMD continuum solvation (SMD-Coulomb radii + CDS non-electrostatic term) */
-    int smd_water;          /* aqueous SMD-CDS parameterization */
-    double smd_alpha, smd_beta, smd_gamma, smd_phi, smd_psi; /* SMD solvent descriptors */
+    int smd_aq;          /* aqueous SMD-CDS parameterization */
+    double smd_a, smd_b, smd_g, smd_phi, smd_psi; /* SMD solvent descriptors */
     gdft_scf_hook on_scf;   /* called once per SCF iteration */
     void *scf_ctx;
     gdft_td_hook on_td; /* called once per excited-state iteration */

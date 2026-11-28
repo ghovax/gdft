@@ -17,8 +17,8 @@ typedef struct {
 
 extern gdft_trc_state gdft_trc_g;
 
-int gdft_trc_json_header(gdft_trc_sink fn, void *ctx);
-int gdft_trc_json_thread(gdft_trc_sink fn, void *ctx, int tid);
-int gdft_trc_json_event(gdft_trc_sink fn, void *ctx, const gdft_trc_ev *ev);
-int gdft_trc_json_footer(gdft_trc_sink fn, void *ctx, int64_t dropped);
-void gdft_trc_stream_close(void);
+int trc_hdr(gdft_trc_sink fn, void *ctx);
+int trc_thr(gdft_trc_sink fn, void *ctx, int tid);
+int trc_ev(gdft_trc_sink fn, void *ctx, const gdft_trc_ev *ev);
+int trc_ftr(gdft_trc_sink fn, void *ctx, int64_t dropped);
+void trc_end(void);

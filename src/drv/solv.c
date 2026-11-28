@@ -21,7 +21,7 @@ struct gdft_solv {
     int64_t n, nsh, natm, np, block;
     int cpcm, smd, nthreads;
     float scl, scl_inf; /* static and optical (eps - 1) / eps (CPCM) or (eps - 1) / (eps + 1) (IEFPCM) */
-    double smd_alpha;
+    double smd_a;
     const gdft_blas *bl;
     const gdft_cint *ci;
     float *pts, *nrms, *expn, *rad, *areas, *sw, *ratios, *curv, *diag_slope, *area_slope;
@@ -64,7 +64,7 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
             status = 1;
             break;
         }
-        radius[a] = s->smd ? (float)(gdft_smd_radius(z, s->smd_alpha) * BOHR_ANG)
+        radius[a] = s->smd ? (float)(gdft_smd_radius(z, s->smd_a) * BOHR_ANG)
                            : RADII_SCALE * UFF_RADII[z - 1] * (float)BOHR_ANG;
         width[a] = radius[a] * sqrtf(SWIG_POINTS / (float)LEB_N);
         const float ratio = radius[a] / width[a];
@@ -174,7 +174,7 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
     const int natm = m->natm;
     const double eps = job->eps, eps_inf = job->eps_inf > 0.0 ? job->eps_inf : eps;
     s->n = m->nao, s->natm = natm, s->nthreads = job->nthreads, s->bl = job->bl, s->ci = job->ci;
-    s->cpcm = job->cpcm, s->smd = job->smd, s->smd_alpha = job->smd_alpha;
+    s->cpcm = job->cpcm, s->smd = job->smd, s->smd_a = job->smd_a;
     s->scl = (float)((eps - 1.0) / (s->cpcm ? eps : eps + 1.0));
     s->scl_inf = (float)((eps_inf - 1.0) / (s->cpcm ? eps_inf : eps_inf + 1.0));
     s->ctrs = malloc((size_t)(3 * natm) * sizeof(float)), s->chg = malloc((size_t)natm * sizeof(float));

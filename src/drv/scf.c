@@ -335,9 +335,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                                                        err_d + s * nmo * nmo);
             max_err = one > max_err ? one : max_err;
         }
-        GDFT_COUNTER("scf_energy", e_tot);
-        GDFT_COUNTER("scf_error", max_err);
-        if (it > 0 && !crs) GDFT_COUNTER("scf_delta_e", e_tot - e_prev);
+        GDFT_COUNTER("scf_e", e_tot);
+        GDFT_COUNTER("scf_err", max_err);
+        if (it > 0 && !crs) GDFT_COUNTER("scf_de", e_tot - e_prev);
+        if (solv) GDFT_COUNTER("scf_esolv", e_solv);
         if (job->on_scf) job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
         e_tol = 1e-6 * (fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0);
         if (it >= 2 && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
@@ -406,7 +407,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 #pragma omp simd reduction(+ : moved)
         for (int64_t i = 0; i < ns * nn; i++) moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);
         rmsd = sqrt(moved / (double)(ns * nn));
-        GDFT_COUNTER("scf_rmsd", rmsd);
+        GDFT_COUNTER("scf_dp", rmsd);
+        GDFT_COUNTER("scf_shf", shift);
+        if (nel[0] > 0 && nel[0] < nmo) GDFT_COUNTER("scf_gap", eps_d[nel[0]] - eps_d[nel[0] - 1]);
         gdft_prop *prop = res->prop;
         for (int s = 0; it == 0 && !status && s < ns; s++) {
             int *guess = prop ? s ? prop->guess_b : prop->guess : NULL;

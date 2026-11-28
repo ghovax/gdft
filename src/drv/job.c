@@ -174,7 +174,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     if (!status && job->smd) {
         double e_cds = 0.0;
         status = gdft_smd_cds(job, &m, &e_cds, NULL);
-        if (!status) res->smd_cds = e_cds, res->energy += e_cds;
+        if (!status) { res->smd_cds = e_cds, res->energy += e_cds; GDFT_COUNTER("smd_cds", e_cds); }
     }
     if (!status && job->ck) {
         if (gdft_ck_fill(job->ck, job, &m, &w, res->energy)) res->ck_fail++;
@@ -185,7 +185,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         status = gdft_prop_run(&w, job, &m, res->prop);
         if (!status) {
             const float *mm = res->prop->mom;
-            GDFT_COUNTER("dipole_debye", sqrt((double)mm[0] * mm[0] + (double)mm[1] * mm[1] + (double)mm[2] * mm[2]) * 2.541746);
+            GDFT_COUNTER("dip", sqrt((double)mm[0] * mm[0] + (double)mm[1] * mm[1] + (double)mm[2] * mm[2]) * 2.541746);
         }
     }
     /* nothing is derived from a wave function that did not converge */
@@ -206,7 +206,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             for (int i = 0; i < 3 * m.natm; i++) res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
             lap_stage(res->stage_ms, GDFT_ST_TD, &mark);
         }
-        GDFT_COUNTER("grad_max", res->grad_max);
+        GDFT_COUNTER("g_max", res->grad_max);
+        { double gs = 0.0; for (int i = 0; i < 3 * m.natm; i++) gs += res->grad[i] * res->grad[i]; GDFT_COUNTER("g_rms", sqrt(gs / (3 * m.natm))); }
         if (!status && job->ck && res->grad) {
             if (gdft_ck_grad(job->ck, res->grad)) res->ck_fail++;
             gdft_ck_write(job, res);
@@ -220,6 +221,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         else {
             status = gdft_hess_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
             if (!status && res->freq->polard) status = polar_fd(job, res->freq->polard);
+            if (!status) { const double *pl = res->freq->polar; GDFT_COUNTER("polar", (pl[0] + pl[4] + pl[8]) / 3.0); }
         }
     }
     if (!status && (work == GDFT_TDA || work == GDFT_RPA)) {

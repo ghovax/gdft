@@ -394,9 +394,9 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm,
         .eps = in->solvent ? in->solvent->eps : 0.0, .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0, .cpcm = in->cpcm,
-        .smd = in->smd, .smd_water = in->solvent && !strcmp(in->solvent->name, "water"),
-        .smd_alpha = in->solvent ? in->solvent->alpha : 0.0, .smd_beta = in->solvent ? in->solvent->beta : 0.0,
-        .smd_gamma = in->solvent ? in->solvent->gamma : 0.0, .smd_phi = in->solvent ? in->solvent->phi : 0.0,
+        .smd = in->smd, .smd_aq = in->solvent && !strcmp(in->solvent->name, "water"),
+        .smd_a = in->solvent ? in->solvent->alpha : 0.0, .smd_b = in->solvent ? in->solvent->beta : 0.0,
+        .smd_g = in->solvent ? in->solvent->gamma : 0.0, .smd_phi = in->solvent ? in->solvent->phi : 0.0,
         .smd_psi = in->solvent ? in->solvent->psi : 0.0,
     };
     return 0;
