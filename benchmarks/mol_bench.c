@@ -205,6 +205,20 @@ static const bench_case_t CASES[] = {
     {"water_chelpg_hf",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32},
     {"water_cm5_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3581, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256},
     {"water_cosmors_b3lyp",       "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3645, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5},
+    /* 50-100 atom complex molecular systems */
+    {"c60_sp_pm7",                "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"c60_sp_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0},
+    {"c60_sp_b3lyp_def2svp",      "c60_fullerene",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, 0.0, 0.0, 0.0},
+    {"c60_td_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_TD_RPA, 0, 0.0, 0.0, 0.0},
+    {"coronene_dimer_pm7",        "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"coronene_dimer_pbe_gd3bj",  "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"fe_porphyrin_sp_pbe",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0},
+    {"fe_porphyrin_sp_x2c",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
+    {"gly7_opt_pm7",              "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_OPT,    1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"gly7_scrf_b3lyp",           "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_B3LYP, WK_SP,     0, 0.0, 0.0, 0.0, 78.3553, 1.777849},
+    {"calix4arene_force_pm7",     "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_FORCE,  1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"calix4arene_wb97xd",        "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_WB97XD,WK_SP,     0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"mof5_node_sp_pbe",          "mof5_node",         NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, 0.0, 0.0, 0.0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -242,6 +256,12 @@ static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
     if (strcmp(mol_name, "li_bilayer") == 0) return XYZ_LI_BILAYER;
     if (strcmp(mol_name, "indigo") == 0) return XYZ_INDIGO;
     if (strcmp(mol_name, "zinc_acetylacetonate") == 0) return XYZ_ZINC_ACETYLACETONATE;
+    if (strcmp(mol_name, "c60_fullerene") == 0) return XYZ_C60_FULLERENE;
+    if (strcmp(mol_name, "coronene_dimer") == 0) return XYZ_CORONENE_DIMER;
+    if (strcmp(mol_name, "fe_porphyrin_imid") == 0) return XYZ_FE_PORPHYRIN_IMID;
+    if (strcmp(mol_name, "gly7_chain") == 0) return XYZ_GLY7_CHAIN;
+    if (strcmp(mol_name, "calix4arene") == 0) return XYZ_CALIX4ARENE;
+    if (strcmp(mol_name, "mof5_node") == 0) return XYZ_MOF5_NODE;
     (void)buf; (void)cap;
     return NULL;
 }
@@ -338,7 +358,7 @@ static void free_func(func_setup_t *fs) {
     for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->xcf[i]);
 }
 
-#define MAXATM 64
+#define MAXATM 256
 #define BOHR_ANG 1.8897261246257702
 
 typedef struct {
@@ -353,6 +373,7 @@ typedef struct {
     int n_ex;
     double elapsed_ms;
     int iters;
+    double stage_ms[GDFT_ST_COUNT];
 } case_res_t;
 
 static const char *const STAGE_NAMES[GDFT_ST_COUNT] = {"grid", "setup", "jk", "xc", "linalg", "grad1e", "grad2e", "gradxc", "td"};
@@ -403,14 +424,15 @@ static int parse_xyz(const bench_case_t *c, int *natm, int **z, double **xyz) {
     return 0;
 }
 
+static void print_scf_trace(void *ctx, int it, double e, double err) {
+    printf("  [scf] case=%s it=%d E=%.8f err=%.2e\n", (const char *)ctx, it, e, err);
+    fflush(stdout);
+}
+
 static void print_trace(void *ctx, const gdft_opt_step *s) {
-    const int step = s->step;
-    const double energy = s->energy;
-    const double fmax = s->fmax;
-    const double dmax = s->dmax;
-    const int iters = s->iters;
-    fprintf(stderr, "[opt] %s step %d E=%.8f fmax=%.2e dmax=%.2e scf=%d\n", (const char *)ctx, step, energy, fmax, dmax,
-            iters);
+    printf("  [opt] case=%s step=%d E=%.8f fmax=%.2e dmax=%.2e scf=%d\n",
+           (const char *)ctx, s->step, s->energy, s->fmax, s->dmax, s->iters);
+    fflush(stdout);
 }
 
 
@@ -484,7 +506,12 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         .post_hf = c->post_hf, .cas_elec = c->cas_elec, .cas_orb = c->cas_orb,
         .nddo = c->nddo, .prop_flags = c->prop_flags, .comp = c->comp, .scrf_mode = c->scrf_mode,
         .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
+        .on_scf = print_scf_trace,
+        .scf_ctx = (void *)c->name,
     };
+    printf("[start] case=%s mol=%s basis=%s natm=%d charge=%d mult=%d threads=%d\n",
+           c->name, c->mol_name, c->basis, natm, c->charge, c->mult, nthreads);
+    fflush(stdout);
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
     double *hess = c->work == WK_FREQ ? calloc((size_t)(9 * natm * natm), sizeof(double)) : NULL;
     double *dipd = c->work == WK_FREQ ? calloc((size_t)(9 * natm), sizeof(double)) : NULL;
@@ -500,7 +527,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     const double chg_q[2] = {0.5, -0.5};
     if (strcmp(c->name, "water_charge_hf") == 0) { job.nchg = 2; job.chg_xyz = chg_xyz; job.chg_q = chg_q; }
     const int status = c->work == WK_OPT
-                           ? gdft_opt_run(&job, fin, getenv("GDFT_OPT_TRACE") ? print_trace : NULL, (void *)c->name, &res)
+                           ? gdft_opt_run(&job, fin, print_trace, (void *)c->name, &res)
                            : (c->work == WK_BOMD || c->work == WK_ADMP)
                                  ? gdft_md_run(&job, c->work == WK_ADMP, 0, 4, 0.2, 200.0, NULL, NULL, NULL, fin, &res)
                                  : c->work == WK_PBC
@@ -510,6 +537,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     out->energy = res.energy, out->grad_max = res.grad_max, out->natm = natm, out->iters = res.iters;
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;
     for (int s = 0; s < res.n_ex && s < 5; s++) out->ex_ev[s] = res.states[s].ha * 27.211386245988;
+    for (int s = 0; s < GDFT_ST_COUNT; s++) out->stage_ms[s] = res.stage_ms[s];
     free(states);
     free(spec);
     if (natm <= MAXATM)
@@ -561,22 +589,17 @@ int main(int argc, char **argv) {
         }
     }
 
-    printf("| %-26s | %14s | %14s | %9s | %8s | %-s |\n",
-           "case", "gdft_E", "ref_E", "\\|dE\\|", "gdft_ms", "extra");
-    printf("| %-26s | %14s | %14s | %9s | %8s | %-s |\n",
-           ":---", "---:", "---:", "---:", "---:", ":---");
-    fflush(stdout);
-
     /* every subset of the swept features on top of the fixed ones */
     const unsigned fixed = feats;
     unsigned sub = 0;
     do {
         feats = fixed | sub;
         if (fixed | swept) {
-            printf("-- features:");
+            printf("[features]");
             for (int f = 0; f < NFEAT; f++)
                 if (feats & FEATS[f].bit) printf(" %s", FEATS[f].name);
             printf(feats ? "\n" : " none\n");
+            fflush(stdout);
         }
         for (int k = 0; k < nsel; k++) {
             const bench_case_t *c = &CASES[sel[k]];
@@ -592,19 +615,26 @@ int main(int argc, char **argv) {
             const int rc = run_job(c, nthreads, &r);
             if (trace_path) {
                 gdft_trc_stop();
-                fprintf(stderr, "trace: %s, %lld events dropped\n", tfile, (long long)gdft_trc_dropped());
+                printf("  [trace_file] case=%s path=%s dropped=%lld\n",
+                       c->name, tfile, (long long)gdft_trc_dropped());
                 gdft_trc_free();
             }
             if (rc != 0) {
-                printf("| %-26s | FAILED | | | | |\n", c->name);
+                printf("[done] case=%s rc=%d status=FAILED\n", c->name, rc);
+                fflush(stdout);
                 continue;
             }
-            printf("| %-26s | %14.8f | %14.8f | %9.2e | %8.2f | it=%d",
+            printf("  [stages] case=%s total_ms=%.2f", c->name, r.elapsed_ms);
+            for (int s = 0; s < GDFT_ST_COUNT; s++) {
+                if (r.stage_ms[s] > 0.0) printf(" %s=%.2f", STAGE_NAMES[s], r.stage_ms[s]);
+            }
+            printf("\n");
+            printf("[done] case=%s rc=0 gdft_E=%.8f ref_E=%.8f dE=%.2e ms=%.2f it=%d",
                    c->name, r.energy, c->ref_energy, fabs(r.energy - c->ref_energy), r.elapsed_ms, r.iters);
             if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
             if (c->work == WK_OPT) print_opt(&r);
             if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
-            printf(" |\n");
+            printf("\n");
             fflush(stdout);
         }
         sub = (sub - swept) & swept;
