@@ -78,7 +78,8 @@ int gdft_pcm_fac(const void * blas, int64_t n, const float * mat, float * facs, 
  * @param[in] facs LU factors from `gdft_pcm_fac`, shape `(n, n)`.
  * @param[in] pivots Pivot indices from `gdft_pcm_fac`, length `n`.
  * @param[in,out] right Right-hand side matrix overwritten with solution, shape `(count, n)` or `(n, count)`.
- * @param[in] trans Non-zero to solve @f$ A x = b @f$ (`N`); 0 to solve transposed @f$ A^\top x = b @f$ (`T`).
+ * @param[in] trans 0 to solve @f$ A x = b @f$ of the row-major matrix given to `gdft_pcm_fac`; non-zero to solve
+ * @f$ A^\top x = b @f$.
  * @return 0 on success, or non-zero LAPACK error code.
  */
 int gdft_pcm_solve(const void * blas, int64_t n, int64_t count, const float * facs, const int64_t * pivots, float * right, int64_t trans);

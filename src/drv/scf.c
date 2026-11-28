@@ -232,6 +232,13 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const gdft_tbls tbls = {m.natm, m.nbas, n, m.atm, m.bas, m.env, m.ao_offs, m.sh_atm};
     void *ref = job->ref ? job->ref->open(&tbls, ci, schwarz, fs.is_dft, nthreads) : NULL;
     if (!dfb && !ref) status = -1;
+    struct gdft_solv *solv = NULL;
+    double *v_solv = NULL;
+    if (!status && job->eps > 1.0) {
+        solv = gdft_solv_open(job, &m);
+        v_solv = malloc((size_t)nn * sizeof(double));
+        if (!solv || !v_solv) status = -1;
+    }
     const int64_t nfit = dctx.nfit;
     /* occupied factors L_s of the densities, one set after the other */
     float *df_occ = NULL;
@@ -304,18 +311,20 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
 
         lap_stage(res->stage_ms, GDFT_ST_XC, mark);
+        double e_solv = 0.0;
+        if (solv) status |= gdft_solv_fock(solv, &m, Dt_d, v_solv, &e_solv);
         /* K[D] of a restricted job is the exchange of both spins, so half of it acts on each */
         const double kfac = (ns == 1 ? 0.5 : 1.0) * fs.hyb_x;
         double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0;
         for (int s = 0; s < ns; s++)
             for (int64_t i = 0; i < nn; i++) {
                 double jv = jk_d[i], kv = jk_d[(1 + s) * nn + i];
-                F_d[s * nn + i] = H_d[i] + jv - kfac * kv + (double)vxc_f[s * nn + i];
+                F_d[s * nn + i] = H_d[i] + jv - kfac * kv + (double)vxc_f[s * nn + i] + (solv ? v_solv[i] : 0.0);
                 tr_h += D_d[s * nn + i] * H_d[i];
                 tr_j += D_d[s * nn + i] * jv;
                 tr_k += D_d[s * nn + i] * kv;
             }
-        e_tot = tr_h + 0.5 * tr_j - 0.5 * kfac * tr_k + exc_val + enuc;
+        e_tot = tr_h + 0.5 * tr_j - 0.5 * kfac * tr_k + exc_val + enuc + e_solv;
 
         double max_err = 0.0;
         for (int s = 0; s < ns; s++) {
@@ -431,8 +440,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     free(X_d); free(F_d);
     free(vxc_f);
     free(occ_idx); free(occ_wt_d); free(fac_d);
+    /* the charges of the final density, which the gradient differentiates */
+    if (!status && solv) {
+        double e_solv = 0.0;
+        status = gdft_solv_fock(solv, &m, Dt_d, v_solv, &e_solv);
+    }
+    free(v_solv);
     free(jk_d); free(df_occ);
-    *w = (gdft_wfn){n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, tbls, dctx};
+    *w = (gdft_wfn){n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, solv, tbls, dctx};
     /* spans the stage laps, which the clock of this function does not enclose */
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;
@@ -443,5 +458,6 @@ void gdft_wfn_free(gdft_wfn *w, const gdft_job *job) {
     free(w->C); free(w->eps); free(w->D); free(w->schwarz);
     free(w->C_f); free(w->D_f); free(w->Ds_f); free(w->C_occ);
     gdft_dfit_free(&w->df);
+    gdft_solv_close(w->solv);
     if (w->ref) job->ref->close(w->ref);
 }
