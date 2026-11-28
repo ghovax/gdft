@@ -418,9 +418,28 @@ static const char *g16_bas(const char *b) {
     return "STO-3G";
 }
 
-static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, double *g16_ms, g16_opt_t *opt) {
+static const char *work_name(const bench_case_t *c) {
+    if (c->root > 0 && c->work == WK_OPT) return "TD+Opt";
+    if (c->root > 0 && c->work == WK_FORCE) return "TD Force";
+    if (c->eps > 1.0 && c->work == WK_OPT) return "SCRF+Opt";
+    if (c->eps > 1.0 && c->work == WK_FREQ) return "SCRF+Freq";
+    if (c->eps > 1.0 && (c->work == WK_TD_TDA || c->work == WK_TD_RPA)) return "SCRF+TD";
+    if (c->eps > 1.0) return "SCRF";
+    if (c->nfrozen > 0 && (c->work == WK_TD_TDA || c->work == WK_TD_RPA)) return "TD (FC)";
+    switch (c->work) {
+        case WK_FORCE: return "Force";
+        case WK_OPT: return "Opt";
+        case WK_FREQ: return "Freq";
+        case WK_TD_TDA: return "TDA";
+        case WK_TD_RPA: return "TD";
+        default: return "SP";
+    }
+}
+
+static int run_g16_bin(const char *program, const char *tag, const bench_case_t *c, int nthreads, double *g16_e,
+                       double *g16_ms, g16_opt_t *opt) {
     *g16_e = 0.0; *g16_ms = 0.0;
-    if (access("/opt/g16/g16", X_OK) != 0) return -1;
+    if (!program || access(program, X_OK) != 0) return -1;
     char fbuf[8192];
     const char *txt = c->xyz_inline ? c->xyz_inline : xyz_text(c->mol_name, fbuf, sizeof(fbuf));
     if (!txt) return -1;
@@ -428,8 +447,8 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
     p = strchr(p, '\n'); if (!p) return -1; p++;
 
     char gjf[256], logf[256];
-    snprintf(gjf, sizeof(gjf), "/tmp/gdft_g16_%s.gjf", c->name);
-    snprintf(logf, sizeof(logf), "/tmp/gdft_g16_%s.log", c->name);
+    snprintf(gjf, sizeof(gjf), "/tmp/gdft_%s_%s.gjf", tag, c->name);
+    snprintf(logf, sizeof(logf), "/tmp/gdft_%s_%s.log", tag, c->name);
     FILE *fp = fopen(gjf, "w");
     if (!fp) return -1;
     char wk[192] = "";
@@ -441,8 +460,7 @@ static int run_g16_case(const bench_case_t *c, int nthreads, double *g16_e, doub
     if (c->root > 0) snprintf(wk + strlen(wk), sizeof(wk) - strlen(wk), " TD=(NStates=3,Root=%d)", c->root);
     if (c->eps > 1.0) snprintf(wk + strlen(wk), sizeof(wk) - strlen(wk), " SCRF=(Solvent=Water)");
     const char *route = getenv("GDFT_G16_ROUTE") ? getenv("GDFT_G16_ROUTE") : ""; /* Gaussian defaults */
-    const char *program = getenv("GDFT_G16_CMD") ? getenv("GDFT_G16_CMD") : "/opt/g16/g16";
-    fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
+        fprintf(fp, "%%nprocshared=%d\n%%mem=4GB\n#p %s/%s 5D 7F %s %s\n\n%s\n\n%d %d\n%s\n",
             nthreads, g16_method(c->func), g16_bas(c->basis), wk, route, c->name, c->charge, c->mult, p);
     fclose(fp);
 
@@ -543,10 +561,14 @@ int main(int argc, char **argv) {
         }
     }
 
-    printf("| %-26s | %14s | %14s | %9s | %8s | %8s | %7s | %-s |\n",
-           "case", "gdft_E", use_g16 ? "g16_E" : "ref_E", "\\|dE\\|", "gdft_ms", "g16_ms", "speedup", "extra");
-    printf("| %-26s | %14s | %14s | %9s | %8s | %8s | %7s | %-s |\n",
-           ":---", "---:", "---:", "---:", "---:", "---:", "---:", ":---");
+    const char *opt_bin = getenv("GDFT_G16_CMD") ? getenv("GDFT_G16_CMD") : "/opt/g16/g16";
+    const char *stk_bin = getenv("GDFT_G16_STOCK");
+    const int has_stk = use_g16 && stk_bin && access(stk_bin, X_OK) == 0;
+    printf("| %-26s | %-22s | %10s | %12s | %12s | %16s | %18s | %11s | %-s |\n",
+           "Case", "Workflow", "gdft (ms)", "G16_OPT (ms)", "G16_STOCK (ms)", "Speedup vs OPT", "Speedup vs STOCK",
+           "\\|dE\\| (Ha)", "Notes");
+    printf("| %-26s | %-22s | %10s | %12s | %12s | %16s | %18s | %11s | %-s |\n",
+           ":---", ":---", "---:", "---:", "---:", "---:", "---:", "---:", ":---");
     fflush(stdout);
 
 
@@ -580,17 +602,28 @@ int main(int argc, char **argv) {
                 gdft_trc_free();
             }
             if (rc != 0) {
-                printf("| %-26s | FAILED | | | | | | |\n", c->name);
+                printf("| %-26s | FAILED | | | | | | | |\n", c->name);
                 continue;
             }
-            double ref_e = c->ref_energy, g_ms = 0.0;
+            char wf[64];
+            snprintf(wf, sizeof(wf), "%s/%s %s", g16_method(c->func), g16_bas(c->basis), work_name(c));
+            double ref_e = c->ref_energy, g_ms = 0.0, s_ms = 0.0;
+            int g_ok = 0, s_ok = 0;
             g16_opt_t go = {0};
             if (use_g16) {
                 double ge = 0.0;
-                if (run_g16_case(c, nthreads, &ge, &g_ms, &go) == 0) ref_e = ge;
+                if (run_g16_bin(opt_bin, "opt", c, nthreads, &ge, &g_ms, &go) == 0) ref_e = ge, g_ok = 1;
+                if (has_stk) {
+                    double se = 0.0;
+                    s_ok = run_g16_bin(stk_bin, "stk", c, nthreads, &se, &s_ms, NULL) == 0;
+                }
             }
-            printf("| %-26s | %14.8f | %14.8f | %9.2e | %8.2f | %8.2f | %6.2fx | it=%d", c->name, r.energy, ref_e,
-                   fabs(r.energy - ref_e), r.elapsed_ms, g_ms, g_ms > 0.0 ? g_ms / r.elapsed_ms : 0.0, r.iters);
+            char g_col[24] = "—", s_col[24] = "—", g_sp[24] = "—", s_sp[24] = "—";
+            if (g_ok) snprintf(g_col, sizeof(g_col), "%.2f", g_ms), snprintf(g_sp, sizeof(g_sp), "%.2fx", g_ms / r.elapsed_ms);
+            if (s_ok) snprintf(s_col, sizeof(s_col), "%.2f", s_ms), snprintf(s_sp, sizeof(s_sp), "%.2fx", s_ms / r.elapsed_ms);
+            else if (has_stk) snprintf(s_col, sizeof(s_col), "timeout");
+            printf("| %-26s | %-22s | %10.2f | %12s | %14s | %16s | %18s | %11.2e | it=%d",
+                   c->name, wf, r.elapsed_ms, g_col, s_col, g_sp, s_sp, fabs(r.energy - ref_e), r.iters);
             if (c->work == WK_FORCE) printf(" gmax=%.5f", r.grad_max);
             if (c->work == WK_OPT) print_opt(&r, &go);
             if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) printf(" ex1=%.3feV", r.ex_ev[0]);
