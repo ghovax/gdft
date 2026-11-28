@@ -379,20 +379,65 @@ static void print_trace(void *ctx, const gdft_opt_step *s) {
             iters);
 }
 
+
+typedef struct {
+    gdft_elem elems[128];
+    gdft_gbs_block blks[128];
+    int nelem, nblk;
+    char *text;
+} bench_gbs_t;
+
+static void bench_gbs_free(bench_gbs_t *g) {
+    for (int i = 0; i < g->nblk; i++) gdft_gbs_free(&g->blks[i]);
+    free(g->text);
+    memset(g, 0, sizeof(*g));
+}
+
+static int bench_gbs_load(const char *basis, bench_gbs_t *g) {
+    memset(g, 0, sizeof(*g));
+    const char *fn = strcmp(basis, "sto3g") == 0 ? "basis/sto-3g.gbs"
+                   : strcmp(basis, "631gss") == 0 ? "basis/6-31gss.gbs"
+                   : strcmp(basis, "def2svp") == 0 ? "basis/def2svp.gbs"
+                   : strcmp(basis, "jkfit") == 0 ? "basis/def2-universal-jkfit.gbs"
+                   : NULL;
+    if (!fn) return -1;
+    FILE *fp = fopen(fn, "rb");
+    if (!fp) return -1;
+    fseek(fp, 0, SEEK_END);
+    const long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    g->text = malloc((size_t)sz + 1);
+    if (!g->text || (long)fread(g->text, 1, (size_t)sz, fp) != sz) { fclose(fp); bench_gbs_free(g); return -1; }
+    fclose(fp);
+    g->text[sz] = '\0';
+    const char *cur = g->text;
+    char err[128];
+    int st;
+    while (g->nblk < 128 && (st = gdft_gbs_next(&cur, &g->blks[g->nblk], err, sizeof(err))) > 0) {
+        gdft_gbs_block *b = &g->blks[g->nblk++];
+        for (int k = 0; k < b->nctr && g->nelem < 128; k++)
+            g->elems[g->nelem++] = (gdft_elem){.z = b->ctr[k], .basis = basis, .nshell = b->nshell, .shs = b->shs};
+    }
+    return st < 0 ? (bench_gbs_free(g), -1) : 0;
+}
+
 static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     memset(out, 0, sizeof(*out));
     const double t0 = now_sec();
     int natm = 0, *z = NULL;
     double *xyz = NULL;
     if (parse_xyz(c, &natm, &z, &xyz)) return free(z), free(xyz), -1;
+    bench_gbs_t orb_g = {0}, aux_g = {0};
+    bench_gbs_load(c->basis, &orb_g);
+    bench_gbs_load("jkfit", &aux_g);
     gdft_blas bl = test_blas();
     gdft_cint ci = cint_table();
     func_setup_t fs;
     init_func(c->func, &fs);
     gdft_job job = {
         .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
-        .elems = BENCH_BASES, .nelem = BENCH_BASES_COUNT, .aux = AUX_BASES,
-        .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
+        .elems = orb_g.nelem ? orb_g.elems : BENCH_BASES, .nelem = orb_g.nelem ? orb_g.nelem : BENCH_BASES_COUNT,
+        .aux = aux_g.nelem ? aux_g.elems : AUX_BASES, .naux = aux_g.nelem ? aux_g.nelem : (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
         .chk = getenv("GDFT_GRADCHK") ? &gdft_exact_ref : NULL, .nthreads = nthreads,
         .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
         .smult = c->mult, .unres = (!c->rohf && c->mult > 1), .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
@@ -428,6 +473,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         fprintf(stderr, "\n");
     }
     free_func(&fs);
+    bench_gbs_free(&orb_g), bench_gbs_free(&aux_g);
     free(grad), free(fin), free(hess), free(dipd), free(z), free(xyz);
     return status;
 }
