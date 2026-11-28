@@ -19,8 +19,9 @@ double gdft_solv_radius(int z) { return z >= 1 && z <= 36 ? (double)UFF_RADII[z 
 
 struct gdft_solv {
     int64_t n, nsh, natm, np, block;
-    int cpcm, nthreads;
+    int cpcm, smd, nthreads;
     float scl, scl_inf; /* static and optical (eps - 1) / eps (CPCM) or (eps - 1) / (eps + 1) (IEFPCM) */
+    double smd_alpha;
     const gdft_blas *bl;
     const gdft_cint *ci;
     float *pts, *nrms, *expn, *rad, *areas, *sw, *ratios, *curv, *diag_slope, *area_slope;
@@ -59,11 +60,12 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     int status = !pts || !sw || !ratios || !curv || !own || !radius || !inner || !width;
     for (int a = 0; a < natm && !status; a++) {
         const int z = m->z[a];
-        if (z < 1 || z > 36) {
+        if (!s->smd && (z < 1 || z > 36)) {
             status = 1;
             break;
         }
-        radius[a] = RADII_SCALE * UFF_RADII[z - 1] * (float)BOHR_ANG;
+        radius[a] = s->smd ? (float)(gdft_smd_radius(z, s->smd_alpha) * BOHR_ANG)
+                           : RADII_SCALE * UFF_RADII[z - 1] * (float)BOHR_ANG;
         width[a] = radius[a] * sqrtf(SWIG_POINTS / (float)LEB_N);
         const float ratio = radius[a] / width[a];
         inner[a] = radius[a] - (0.5f + ratio - sqrtf(ratio * ratio - SWIG_OFFSET)) * width[a];
@@ -171,7 +173,8 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
     if (!s) return NULL;
     const int natm = m->natm;
     const double eps = job->eps, eps_inf = job->eps_inf > 0.0 ? job->eps_inf : eps;
-    s->n = m->nao, s->natm = natm, s->nthreads = job->nthreads, s->bl = job->bl, s->ci = job->ci, s->cpcm = job->cpcm;
+    s->n = m->nao, s->natm = natm, s->nthreads = job->nthreads, s->bl = job->bl, s->ci = job->ci;
+    s->cpcm = job->cpcm, s->smd = job->smd, s->smd_alpha = job->smd_alpha;
     s->scl = (float)((eps - 1.0) / (s->cpcm ? eps : eps + 1.0));
     s->scl_inf = (float)((eps_inf - 1.0) / (s->cpcm ? eps_inf : eps_inf + 1.0));
     s->ctrs = malloc((size_t)(3 * natm) * sizeof(float)), s->chg = malloc((size_t)natm * sizeof(float));

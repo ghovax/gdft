@@ -104,6 +104,8 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
 int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const float *dens, double *grad);
 int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0, const float *diff, const float *sym, int triplet, double *grad);
 void gdft_solv_close(struct gdft_solv *s);
+double gdft_smd_radius(int z, double alpha);
+int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
                  gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);

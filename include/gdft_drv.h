@@ -199,6 +199,9 @@ typedef struct {
     double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm;               /* conductor-like response instead of the integral-equation one */
+    int smd;                /* SMD continuum solvation (SMD-Coulomb radii + CDS non-electrostatic term) */
+    int smd_water;          /* aqueous SMD-CDS parameterization */
+    double smd_alpha, smd_beta, smd_gamma, smd_phi, smd_psi; /* SMD solvent descriptors */
     gdft_scf_hook on_scf;   /* called once per SCF iteration */
     void *scf_ctx;
     gdft_td_hook on_td; /* called once per excited-state iteration */
@@ -318,6 +321,7 @@ typedef struct {
     int steps, converged;      /* gdft_opt_run */
     int ck_fail;               /* checkpoint writes that failed */
     double gradchk_err;        /* max |fitted - exact| when job->gradchk is set */
+    double smd_cds;            /* SMD cavity-dispersion-solvent-structure energy in Hartree */
     double stage_ms[GDFT_ST_COUNT]; /* accumulated; zeroed by gdft_job_run and gdft_opt_run */
 } gdft_res;
 

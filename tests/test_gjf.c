@@ -169,7 +169,7 @@ static void spin_kind_follows(void) {
 
 static void solvent_keywords_select_model(void) {
     static const char *const ROUTE[] = {"# hf scrf", "# hf SCRF=CPCM", "# hf scrf=(iefpcm,solvent=Acetonitrile)",
-                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)"};
+                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd"};
     static const char *const NAME[] = {"water", "water", "acetonitrile", "n,n-dimethylformamide"};
     static const int CPCM[] = {0, 1, 0, 1};
     for (int i = 0; i < 4; i++) {
@@ -186,7 +186,7 @@ static void solvent_keywords_select_model(void) {
 
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
-        "# scrf=smd\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
 "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   
         "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",

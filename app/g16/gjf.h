@@ -14,6 +14,7 @@ typedef enum { GJF_GEOM_INPUT = 0, GJF_GEOM_CHECK, GJF_GEOM_ALL } gjf_geom;
 typedef struct {
     const char *name;
     double eps, index; /* static permittivity and refractive index */
+    double alpha, beta, gamma, phi, psi;
 } gjf_solvent;
 
 /* the solvent of a name such as CycloHexane or n,n-DimethylFormamide, or null */
@@ -43,7 +44,7 @@ typedef struct {
     int raman;          /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */
     const gjf_solvent *solvent; /* SCRF; null in the gas phase */
-    int cpcm;                   /* conductor-like response */
+    int cpcm, smd;              /* conductor-like response, or SMD model */
     int cartd; /* Cartesian d functions: 6D, the default of 6-31G(d,p) */
     int gfinput, gfprint; /* print the basis as general basis input, and shell by shell */
     int scf_maxit, opt_maxit; /* 0 when the route sets none */
