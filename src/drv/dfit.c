@@ -54,7 +54,7 @@ float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol 
     const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
     const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
     const int64_t kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
-                                      schwarz, 1e-10, 1e-10, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
+                                      schwarz, 1e-8, 1e-8, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
     ci->opt_del(&opt);
     *ctx = (gdft_dfit){store, pack, mf, env, bas, offs, naux, kept, nsh};
     return store;
