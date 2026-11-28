@@ -1,0 +1,493 @@
+/* Active-space FCI, CASSCF(n_elec, n_orb), and MR-CISD over CAS reference in float32. */
+#include "priv.h"
+#include "gdft_analysis.h"
+#include "gdft_arena.h"
+#include "gdft_linalg.h"
+
+enum { CAS_MAXORB = 12, CAS_MAXDET = 4096, CAS_MAXIT = 80 };
+
+static int popcnt32(uint32_t x) { return __builtin_popcount(x); }
+
+/* Generate all bitstrings of nbits with nset bits. */
+static int gen_strings(int nbits, int nset, uint32_t *out, int cap) {
+    int cnt = 0;
+    const uint32_t lim = 1u << nbits;
+    for (uint32_t s = 0; s < lim && cnt < cap; s++)
+        if (popcnt32(s) == nset) out[cnt++] = s;
+    return cnt;
+}
+
+/* Sign (-1)^k for removing bit pos from bitstring s. */
+static float slater_phase(uint32_t s, int pos) {
+    const uint32_t mask = (1u << pos) - 1u;
+    return (popcnt32(s & mask) & 1) ? -1.0f : 1.0f;
+}
+
+/* Slater-Condon matrix element <I | H | J> for determinants (ia, ib) and (ja, jb) over n_orb orbitals. */
+static float det_h_elem(uint32_t ia, uint32_t ib, uint32_t ja, uint32_t jb, int norb,
+                        const float *h1, const float *eri) {
+    #define ERI(p, q, r, s) eri[((int64_t)(p) * norb + (q)) * (norb * norb) + (int64_t)(r) * norb + (s)]
+    const uint32_t da = ia ^ ja, db = ib ^ jb;
+    const int na_diff = popcnt32(da) / 2, nb_diff = popcnt32(db) / 2;
+    const int ndiff = na_diff + nb_diff;
+    if (ndiff > 2) return 0.0f;
+
+    if (ndiff == 0) {
+        float val = 0.0f;
+        for (int p = 0; p < norb; p++) {
+            const int oa = (ia >> p) & 1, ob = (ib >> p) & 1;
+            if (oa) val += h1[p * norb + p];
+            if (ob) val += h1[p * norb + p];
+            if (oa && ob) val += ERI(p, p, p, p);
+            for (int q = p + 1; q < norb; q++) {
+                const int qa = (ia >> q) & 1, qb = (ib >> q) & 1;
+                if (oa && qa) val += ERI(p, p, q, q) - ERI(p, q, q, p);
+                if (ob && qb) val += ERI(p, p, q, q) - ERI(p, q, q, p);
+                if (oa && qb) val += ERI(p, p, q, q);
+                if (ob && qa) val += ERI(p, p, q, q);
+            }
+        }
+        return val;
+    }
+
+    if (ndiff == 1) {
+        const uint32_t src = na_diff ? ia : ib, dst = na_diff ? ja : jb;
+        const uint32_t other = na_diff ? ib : ia;
+        const int p = __builtin_ctz(src & ~dst), q = __builtin_ctz(dst & ~src);
+        const uint32_t common = src & dst;
+        float ph = slater_phase(src, p) * slater_phase(dst, q);
+        float val = h1[p * norb + q];
+        for (int r = 0; r < norb; r++) {
+            if ((common >> r) & 1) val += ERI(p, q, r, r) - ERI(p, r, r, q);
+            if ((other >> r) & 1) val += ERI(p, q, r, r);
+        }
+        return ph * val;
+    }
+
+    /* ndiff == 2 */
+    if (na_diff == 1 && nb_diff == 1) {
+        const int p = __builtin_ctz(ia & ~ja), r = __builtin_ctz(ja & ~ia);
+        const int q = __builtin_ctz(ib & ~jb), s = __builtin_ctz(jb & ~ib);
+        const float ph = slater_phase(ia, p) * slater_phase(ja, r) * slater_phase(ib, q) * slater_phase(jb, s);
+        return ph * ERI(p, r, q, s);
+    }
+    const uint32_t src = na_diff == 2 ? ia : ib, dst = na_diff == 2 ? ja : jb;
+    uint32_t rem_s = src & ~dst, rem_d = dst & ~src;
+    const int p = __builtin_ctz(rem_s); rem_s &= rem_s - 1;
+    const int q = __builtin_ctz(rem_s);
+    const int r = __builtin_ctz(rem_d); rem_d &= rem_d - 1;
+    const int s = __builtin_ctz(rem_d);
+    const float ph = slater_phase(src, p) * slater_phase(src ^ (1u << p), q) *
+                     slater_phase(dst, r) * slater_phase(dst ^ (1u << r), s);
+    return ph * (ERI(p, r, q, s) - ERI(p, s, q, r));
+    #undef ERI
+}
+
+/* Solve lowest root of CI Hamiltonian over dets (da[ndet], db[ndet]) using full eigh or Davidson. */
+static int solve_ci(const gdft_blas *bl, int ndet, const uint32_t *da, const uint32_t *db, int norb,
+                    const float *h1, const float *eri, float *e_out, float *c_out) {
+    if (ndet <= 0) return -1;
+    if (ndet == 1) {
+        *e_out = det_h_elem(da[0], db[0], da[0], db[0], norb, h1, eri);
+        c_out[0] = 1.0f;
+        return 0;
+    }
+    if (ndet <= 512) {
+        float *hmat = malloc((size_t)(ndet * ndet) * sizeof(float));
+        float *eval = malloc((size_t)ndet * sizeof(float));
+        if (!hmat || !eval) return free(hmat), free(eval), -1;
+        for (int i = 0; i < ndet; i++) {
+            hmat[i * ndet + i] = det_h_elem(da[i], db[i], da[i], db[i], norb, h1, eri);
+            for (int j = i + 1; j < ndet; j++) {
+                const float v = det_h_elem(da[i], db[i], da[j], db[j], norb, h1, eri);
+                hmat[i * ndet + j] = hmat[j * ndet + i] = v;
+            }
+        }
+        const int bad = gdft_eigh_f32(bl, ndet, hmat, eval);
+        if (!bad) {
+            *e_out = eval[0];
+            memcpy(c_out, hmat, (size_t)ndet * sizeof(float));
+        }
+        free(hmat), free(eval);
+        return bad ? -1 : 0;
+    }
+
+    /* Davidson for larger CI spaces */
+    const int maxk = ndet < 32 ? ndet : 32;
+    float *diag = malloc((size_t)ndet * sizeof(float));
+    float *basis = malloc((size_t)(maxk * ndet) * sizeof(float));
+    float *prods = malloc((size_t)(maxk * ndet) * sizeof(float));
+    float *cand = malloc((size_t)ndet * sizeof(float));
+    if (!diag || !basis || !prods || !cand) return free(diag), free(basis), free(prods), free(cand), -1;
+    int best = 0;
+    for (int i = 0; i < ndet; i++) {
+        diag[i] = det_h_elem(da[i], db[i], da[i], db[i], norb, h1, eri);
+        if (diag[i] < diag[best]) best = i;
+    }
+    memset(basis, 0, (size_t)ndet * sizeof(float));
+    basis[best] = 1.0f;
+    int conv = 0;
+    float curv = 0.0f, cnorm = 0.0f;
+    for (int k = 1; k <= maxk; k++) {
+        const float *b = basis + (k - 1) * ndet;
+        float *p = prods + (k - 1) * ndet;
+        memset(p, 0, (size_t)ndet * sizeof(float));
+        for (int i = 0; i < ndet; i++) {
+            const float bi = b[i];
+            p[i] += diag[i] * bi;
+            for (int j = i + 1; j < ndet; j++) {
+                const float hij = det_h_elem(da[i], db[i], da[j], db[j], norb, h1, eri);
+                if (hij != 0.0f) p[i] += hij * b[j], p[j] += hij * bi;
+            }
+        }
+        if (gdft_dav_step(bl, k, ndet, basis, prods, diag, 1e-3f, 1e-5f, &curv, c_out, cand, &cnorm, &conv)) {
+            free(diag), free(basis), free(prods), free(cand);
+            return -1;
+        }
+        if (conv || k == maxk || cnorm <= 1e-5f) break;
+        memcpy(basis + k * ndet, cand, (size_t)ndet * sizeof(float));
+    }
+    *e_out = curv;
+    free(diag), free(basis), free(prods), free(cand);
+    return 0;
+}
+
+/* Compute active-space 1-RDM rdm1 (ncas, ncas) and 2-RDM rdm2 (ncas^4) from CI vector c. */
+static void compute_rdm(int ndet, const uint32_t *da, const uint32_t *db, int ncas, const float *c,
+                        float *rdm1, float *rdm2) {
+    const int n2 = ncas * ncas;
+    memset(rdm1, 0, (size_t)n2 * sizeof(float));
+    memset(rdm2, 0, (size_t)(n2 * n2) * sizeof(float));
+    for (int i = 0; i < ndet; i++) {
+        const float ci = c[i];
+        if (fabsf(ci) < 1e-9f) continue;
+        for (int j = 0; j < ndet; j++) {
+            const float cij = ci * c[j];
+            if (fabsf(cij) < 1e-10f) continue;
+            const uint32_t d_a = da[i] ^ da[j], d_b = db[i] ^ db[j];
+            const int na = popcnt32(d_a) / 2, nb = popcnt32(d_b) / 2;
+            if (na + nb == 0) {
+                for (int p = 0; p < ncas; p++) {
+                    const int oa = (da[i] >> p) & 1, ob = (db[i] >> p) & 1;
+                    rdm1[p * ncas + p] += (float)(oa + ob) * cij;
+                    if (oa && ob) rdm2[((p * ncas + p) * ncas + p) * ncas + p] += 2.0f * cij;
+                    for (int q = p + 1; q < ncas; q++) {
+                        const int qa = (da[i] >> q) & 1, qb = (db[i] >> q) & 1;
+                        if (oa && qa) {
+                            rdm2[((p * ncas + p) * ncas + q) * ncas + q] += cij;
+                            rdm2[((q * ncas + q) * ncas + p) * ncas + p] += cij;
+                            rdm2[((p * ncas + q) * ncas + q) * ncas + p] -= cij;
+                            rdm2[((q * ncas + p) * ncas + p) * ncas + q] -= cij;
+                        }
+                        if (ob && qb) {
+                            rdm2[((p * ncas + p) * ncas + q) * ncas + q] += cij;
+                            rdm2[((q * ncas + q) * ncas + p) * ncas + p] += cij;
+                            rdm2[((p * ncas + q) * ncas + q) * ncas + p] -= cij;
+                            rdm2[((q * ncas + p) * ncas + p) * ncas + q] -= cij;
+                        }
+                        if (oa && qb) {
+                            rdm2[((p * ncas + p) * ncas + q) * ncas + q] += cij;
+                            rdm2[((q * ncas + q) * ncas + p) * ncas + p] += cij;
+                        }
+                        if (ob && qa) {
+                            rdm2[((p * ncas + p) * ncas + q) * ncas + q] += cij;
+                            rdm2[((q * ncas + q) * ncas + p) * ncas + p] += cij;
+                        }
+                    }
+                }
+            } else if (na + nb == 1) {
+                const uint32_t src = na ? da[i] : db[i], dst = na ? da[j] : db[j];
+                const uint32_t other = na ? db[i] : da[i];
+                const int p = __builtin_ctz(src & ~dst), q = __builtin_ctz(dst & ~src);
+                const float v = slater_phase(src, p) * slater_phase(dst, q) * cij;
+                rdm1[p * ncas + q] += v;
+                const uint32_t common = src & dst;
+                for (int r = 0; r < ncas; r++) {
+                    if ((common >> r) & 1) {
+                        rdm2[((p * ncas + q) * ncas + r) * ncas + r] += v;
+                        rdm2[((r * ncas + r) * ncas + p) * ncas + q] += v;
+                        rdm2[((p * ncas + r) * ncas + r) * ncas + q] -= v;
+                        rdm2[((r * ncas + q) * ncas + p) * ncas + r] -= v;
+                    }
+                    if ((other >> r) & 1) {
+                        rdm2[((p * ncas + q) * ncas + r) * ncas + r] += v;
+                        rdm2[((r * ncas + r) * ncas + p) * ncas + q] += v;
+                    }
+                }
+            } else if (na == 1 && nb == 1) {
+                const int p = __builtin_ctz(da[i] & ~da[j]), r = __builtin_ctz(da[j] & ~da[i]);
+                const int q = __builtin_ctz(db[i] & ~db[j]), s = __builtin_ctz(db[j] & ~db[i]);
+                const float v = slater_phase(da[i], p) * slater_phase(da[j], r) *
+                                slater_phase(db[i], q) * slater_phase(db[j], s) * cij;
+                rdm2[((p * ncas + r) * ncas + q) * ncas + s] += v;
+                rdm2[((q * ncas + s) * ncas + p) * ncas + r] += v;
+            } else if (na + nb == 2) {
+                const uint32_t src = na == 2 ? da[i] : db[i], dst = na == 2 ? da[j] : db[j];
+                uint32_t rs = src & ~dst, rd = dst & ~src;
+                const int p = __builtin_ctz(rs); rs &= rs - 1; const int q = __builtin_ctz(rs);
+                const int r = __builtin_ctz(rd); rd &= rd - 1; const int s = __builtin_ctz(rd);
+                const float v = slater_phase(src, p) * slater_phase(src ^ (1u << p), q) *
+                                slater_phase(dst, r) * slater_phase(dst ^ (1u << r), s) * cij;
+                rdm2[((p * ncas + r) * ncas + q) * ncas + s] += v;
+                rdm2[((q * ncas + s) * ncas + p) * ncas + r] += v;
+                rdm2[((p * ncas + s) * ncas + q) * ncas + r] -= v;
+                rdm2[((q * ncas + r) * ncas + p) * ncas + s] -= v;
+            }
+        }
+    }
+}
+
+int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr) {
+    if (!w->dfb || w->df.pack || m->nspin != 1) return -1;
+    const gdft_blas *bl = job->bl;
+    const gdft_cint *ci = job->ci;
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit, nn = n * n;
+    const int nelec_cas = job->cas_elec > 0 ? job->cas_elec : (m->nelec >= 2 ? 2 : m->nelec);
+    const int ncas = job->cas_orb > 0 ? job->cas_orb : (nmo >= 2 ? 2 : (int)nmo);
+    const int ncore = (m->nelec - nelec_cas) / 2;
+    const int na_cas = (nelec_cas + (job->smult > 1 ? job->smult - 1 : 0)) / 2;
+    const int nb_cas = nelec_cas - na_cas;
+    if (ncore < 0 || ncore + ncas > nmo || ncas > CAS_MAXORB || na_cas < 0 || nb_cas < 0 ||
+        na_cas > ncas || nb_cas > ncas)
+        return -1;
+
+    /* One-electron core Hamiltonian and nuclear repulsion */
+    const int64_t sh[2] = {0, m->nbas};
+    double *T_d = calloc((size_t)nn, sizeof(double)), *V_d = calloc((size_t)nn, sizeof(double));
+    float *H_ao = malloc((size_t)nn * sizeof(float)), *C = malloc((size_t)(n * nmo) * sizeof(float));
+    if (!T_d || !V_d || !H_ao || !C) return free(T_d), free(V_d), free(H_ao), free(C), -1;
+    gdft_int_mat(ci->kin, 0, gdft_query_work(ci->kin, 2, m->atm, m->natm, m->bas, m->nbas, m->env), T_d,
+                 m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+    gdft_int_mat(ci->nuc, 0, gdft_query_work(ci->nuc, 2, m->atm, m->natm, m->bas, m->nbas, m->env), V_d,
+                 m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+    for (int64_t i = 0; i < nn; i++) H_ao[i] = (float)(T_d[i] + V_d[i]);
+    free(T_d), free(V_d);
+    memcpy(C, w->C_f, (size_t)(n * nmo) * sizeof(float));
+
+    double enuc = 0.0;
+    for (int a = 0; a < m->natm; a++)
+        for (int b = a + 1; b < m->natm; b++) {
+            double dx = m->xyz_d[3 * a + 0] - m->xyz_d[3 * b + 0];
+            double dy = m->xyz_d[3 * a + 1] - m->xyz_d[3 * b + 1];
+            double dz = m->xyz_d[3 * a + 2] - m->xyz_d[3 * b + 2];
+            enuc += (double)(m->zval[a] * m->zval[b]) / sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+    /* Enumerate active-space determinants */
+    uint32_t astr[1 << 12], bstr[1 << 12];
+    const int nsa = gen_strings(ncas, na_cas, astr, 1 << 12);
+    const int nsb = gen_strings(ncas, nb_cas, bstr, 1 << 12);
+    const int ndet = nsa * nsb;
+    if (ndet > CAS_MAXDET) return free(H_ao), free(C), -1;
+    uint32_t *da = malloc((size_t)ndet * sizeof(uint32_t)), *db = malloc((size_t)ndet * sizeof(uint32_t));
+    float *c_ci = malloc((size_t)ndet * sizeof(float));
+    if (!da || !db || !c_ci) return free(H_ao), free(C), free(da), free(db), free(c_ci), -1;
+    for (int ia = 0; ia < nsa; ia++)
+        for (int ib = 0; ib < nsb; ib++) da[ia * nsb + ib] = astr[ia], db[ia * nsb + ib] = bstr[ib];
+
+    const int64_t mm = nmo * nmo, nc2 = (int64_t)ncas * ncas;
+    float *bpq = malloc((size_t)(nfit * mm) * sizeof(float));
+    float *eri_cas = malloc((size_t)(nc2 * nc2) * sizeof(float));
+    float *fcore = malloc((size_t)mm * sizeof(float)), *h_cas = malloc((size_t)nc2 * sizeof(float));
+    float *rdm1 = malloc((size_t)nc2 * sizeof(float)), *rdm2 = malloc((size_t)(nc2 * nc2) * sizeof(float));
+    float *D_ao = calloc((size_t)nn, sizeof(float)), *F_ao = malloc((size_t)nn * sizeof(float));
+    double *D_d = calloc((size_t)nn, sizeof(double)), *jk_d = calloc((size_t)(2 * nn), sizeof(double));
+    float *occ_c = malloc((size_t)(n * (ncore > 0 ? ncore : 1)) * sizeof(float));
+    float *tmp_mo = malloc((size_t)(n * nmo) * sizeof(float));
+    float *fgen = malloc((size_t)mm * sizeof(float)), *kmat = malloc((size_t)mm * sizeof(float));
+    float *rot = malloc((size_t)mm * sizeof(float)), *cnew = malloc((size_t)(n * nmo) * sizeof(float));
+    if (!bpq || !eri_cas || !fcore || !h_cas || !rdm1 || !rdm2 || !D_ao || !F_ao || !D_d || !jk_d || !occ_c ||
+        !tmp_mo || !fgen || !kmat || !rot || !cnew) {
+        free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
+            free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
+            free(fgen), free(kmat), free(rot), free(cnew);
+        return -1;
+    }
+
+    double e_cas = 0.0, e_best = 1e30;
+    float step_scale = 1.0f;
+    float *C_best = malloc((size_t)(n * nmo) * sizeof(float));
+    if (!C_best) {
+        free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
+            free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
+            free(fgen), free(kmat), free(rot), free(cnew);
+        return -1;
+    }
+    memcpy(C_best, C, (size_t)(n * nmo) * sizeof(float));
+    const int max_macro = mrci ? 1 : CAS_MAXIT;
+    for (int it = 0; it < max_macro; it++) {
+        /* 1. Core Fock operator and core energy */
+        double e_core = enuc;
+        if (ncore > 0) {
+            for (int64_t mu = 0; mu < n; mu++)
+                for (int64_t i = 0; i < ncore; i++) occ_c[mu * ncore + i] = C[mu * nmo + i];
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncore, 2.0f, occ_c, ncore, occ_c, ncore, 0.0f, D_ao, n);
+            for (int64_t i = 0; i < nn; i++) D_d[i] = (double)D_ao[i];
+            gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_d, job->nthreads);
+            gdft_df_ex_f(bl, nfit, n, ncore, w->dfb, occ_c, 32, job->nthreads, jk_d + nn);
+            for (int64_t i = 0; i < nn; i++) {
+                const float fval = H_ao[i] + (float)(jk_d[i] - jk_d[nn + i]);
+                F_ao[i] = fval;
+                e_core += 0.5 * (double)D_ao[i] * (double)(H_ao[i] + fval);
+            }
+        } else {
+            memcpy(F_ao, H_ao, (size_t)nn * sizeof(float));
+        }
+        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, F_ao, n, C, nmo, 0.0f, tmp_mo, nmo);
+        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, fcore, nmo);
+
+        /* 2. Active-space integrals */
+        for (int64_t P = 0; P < nfit; P++) {
+            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, w->dfb + P * nn, n, C, nmo, 0.0f, tmp_mo, nmo);
+            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, bpq + P * mm, nmo);
+        }
+        float *b_cas = malloc((size_t)(nfit * nc2) * sizeof(float));
+        if (!b_cas) break;
+        for (int64_t P = 0; P < nfit; P++)
+            for (int t = 0; t < ncas; t++)
+                for (int u = 0; u < ncas; u++)
+                    b_cas[(P * ncas + t) * ncas + u] = bpq[(P * nmo + ncore + t) * nmo + ncore + u];
+        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nc2, nc2, nfit, 1.0f, b_cas, nc2, b_cas, nc2, 0.0f, eri_cas, nc2);
+        free(b_cas);
+        for (int t = 0; t < ncas; t++)
+            for (int u = 0; u < ncas; u++) h_cas[t * ncas + u] = fcore[(ncore + t) * nmo + ncore + u];
+
+        /* 3. Solve CASCI */
+        float e_act = 0.0f;
+        if (solve_ci(bl, ndet, da, db, ncas, h_cas, eri_cas, &e_act, c_ci)) break;
+        e_cas = e_core + (double)e_act;
+        if (e_cas <= e_best + 1e-7) {
+            if (e_cas < e_best) {
+                e_best = e_cas;
+                memcpy(C_best, C, (size_t)(n * nmo) * sizeof(float));
+            }
+            if (it > 0 && step_scale < 2.0f) step_scale *= 1.15f;
+        } else {
+            step_scale *= 0.5f;
+            memcpy(C, C_best, (size_t)(n * nmo) * sizeof(float));
+            if (step_scale < 1e-3f) { e_cas = e_best; break; }
+            continue;
+        }
+        if (mrci || max_macro == 1) break;
+
+        /* 4. 1-RDM, 2-RDM, and orbital gradient via generalized Fock matrix */
+        compute_rdm(ndet, da, db, ncas, c_ci, rdm1, rdm2);
+        /* Build active density D_act in AO basis and J[D_act], K[D_act] */
+        memset(D_d, 0, (size_t)nn * sizeof(double));
+        float *d_cas_ao = calloc((size_t)nn, sizeof(float));
+        float *ca = malloc((size_t)(n * ncas) * sizeof(float)), *ct = malloc((size_t)(n * ncas) * sizeof(float));
+        for (int64_t mu = 0; mu < n; mu++)
+            for (int t = 0; t < ncas; t++) ca[mu * ncas + t] = C[mu * nmo + ncore + t];
+        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncas, ncas, 1.0f, ca, ncas, rdm1, ncas, 0.0f, ct, ncas);
+        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncas, 1.0f, ct, ncas, ca, ncas, 0.0f, d_cas_ao, n);
+        for (int64_t i = 0; i < nn; i++) D_d[i] = (double)d_cas_ao[i];
+        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_d, job->nthreads);
+        /* K[D_act]: eigendecompose rdm1 -> natural orbitals */
+        float *no_vec = malloc((size_t)nc2 * sizeof(float)), *no_occ = malloc((size_t)ncas * sizeof(float));
+        memcpy(no_vec, rdm1, (size_t)nc2 * sizeof(float));
+        gdft_eigh_f32(bl, ncas, no_vec, no_occ);
+        float *occ_a = calloc((size_t)(n * ncas), sizeof(float));
+        for (int t = 0; t < ncas; t++) {
+            const float wt = no_occ[t] > 0.0f ? sqrtf(no_occ[t]) : 0.0f;
+            for (int64_t mu = 0; mu < n; mu++) {
+                float s = 0.0f;
+                for (int u = 0; u < ncas; u++) s += ca[mu * ncas + u] * no_vec[t * ncas + u];
+                occ_a[mu * ncas + t] = wt * s;
+            }
+        }
+        gdft_df_ex_f(bl, nfit, n, ncas, w->dfb, occ_a, 32, job->nthreads, jk_d + nn);
+        for (int64_t i = 0; i < nn; i++) D_ao[i] = (float)(jk_d[i] - 0.5 * jk_d[nn + i]);
+        float *fact = malloc((size_t)mm * sizeof(float));
+        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, D_ao, n, C, nmo, 0.0f, tmp_mo, nmo);
+        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, fact, nmo);
+        free(d_cas_ao), free(ca), free(ct), free(no_vec), free(no_occ), free(occ_a);
+
+        memset(fgen, 0, (size_t)mm * sizeof(float));
+        /* Core rows: 2 * (fcore + fact) */
+        for (int i = 0; i < ncore; i++)
+            for (int64_t q = 0; q < nmo; q++) fgen[i * nmo + q] = 2.0f * (fcore[i * nmo + q] + fact[i * nmo + q]);
+        /* Active rows: sum_u rdm1[t,u]*fcore[u,q] + sum_uvw rdm2[t,u,v,w]*(q u | v w) */
+        for (int t = 0; t < ncas; t++) {
+            for (int64_t q = 0; q < nmo; q++) {
+                float s = 0.0f;
+                for (int u = 0; u < ncas; u++) s += rdm1[t * ncas + u] * fcore[(ncore + u) * nmo + q];
+                for (int u = 0; u < ncas; u++)
+                    for (int v = 0; v < ncas; v++)
+                        for (int w1 = 0; w1 < ncas; w1++) {
+                            const float g2 = rdm2[((t * ncas + u) * ncas + v) * ncas + w1];
+                            if (fabsf(g2) < 1e-8f) continue;
+                            float iq = 0.0f;
+                            for (int64_t P = 0; P < nfit; P++)
+                                iq += bpq[(P * nmo + q) * nmo + ncore + u] *
+                                      bpq[(P * nmo + ncore + v) * nmo + ncore + w1];
+                            s += g2 * iq;
+                        }
+                fgen[(ncore + t) * nmo + q] = s;
+            }
+        }
+        free(fact);
+
+        /* Orbital gradient g_pq = 2 * (fgen[p,q] - fgen[q,p]) */
+        memset(kmat, 0, (size_t)mm * sizeof(float));
+        float gmax = 0.0f;
+        for (int64_t p = 0; p < ncore + ncas; p++) {
+            const int64_t q0 = p < ncore ? ncore : ncore + ncas;
+            for (int64_t q = q0; q < nmo; q++) {
+                const float g = 2.0f * (fgen[p * nmo + q] - fgen[q * nmo + p]);
+                const float ag = fabsf(g);
+                if (ag > gmax) gmax = ag;
+                const float denom = fmaxf((float)(w->eps[q] - w->eps[p]) * 2.0f, 0.2f);
+                const float step = fmaxf(fminf(-step_scale * g / denom, 0.35f), -0.35f);
+                kmat[p * nmo + q] = -step;
+                kmat[q * nmo + p] = step;
+            }
+        }
+        if (gmax < 1e-4f) break;
+        if (gdft_skew_exp(bl, nmo, kmat, rot)) break;
+        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0f, C, nmo, rot, nmo, 0.0f, cnew, nmo);
+        memcpy(C, cnew, (size_t)(n * nmo) * sizeof(float));
+    }
+
+    /* MRCI: CISD over the CASCI space (for small active+external spaces) */
+    if (mrci && nmo <= CAS_MAXORB) {
+        const int n_occ = m->nel[0];
+        uint32_t *all_a = malloc((size_t)(1 << nmo) * sizeof(uint32_t));
+        uint32_t *all_b = malloc((size_t)(1 << nmo) * sizeof(uint32_t));
+        int na_all = gen_strings((int)nmo, n_occ, all_a, 1 << nmo);
+        int nb_all = gen_strings((int)nmo, n_occ, all_b, 1 << nmo);
+        const uint32_t core_mask = ncore > 0 ? ((1u << ncore) - 1u) : 0u;
+        const uint32_t virt_mask = (~0u << (ncore + ncas)) & ((1u << nmo) - 1u);
+        uint32_t *mr_a = malloc((size_t)CAS_MAXDET * sizeof(uint32_t));
+        uint32_t *mr_b = malloc((size_t)CAS_MAXDET * sizeof(uint32_t));
+        int nmr = 0;
+        if (all_a && all_b && mr_a && mr_b) {
+            for (int ia = 0; ia < na_all && nmr < CAS_MAXDET; ia++) {
+                const int ha = popcnt32(core_mask & ~all_a[ia]), pa = popcnt32(virt_mask & all_a[ia]);
+                if (ha > 2 || pa > 2) continue;
+                for (int ib = 0; ib < nb_all && nmr < CAS_MAXDET; ib++) {
+                    const int hb = popcnt32(core_mask & ~all_b[ib]), pb = popcnt32(virt_mask & all_b[ib]);
+                    if (ha + hb <= 2 && pa + pb <= 2) mr_a[nmr] = all_a[ia], mr_b[nmr] = all_b[ib], nmr++;
+                }
+            }
+            float *h_full = malloc((size_t)mm * sizeof(float)), *eri_full = malloc((size_t)(mm * mm) * sizeof(float));
+            float *c_mr = malloc((size_t)nmr * sizeof(float));
+            if (h_full && eri_full && c_mr) {
+                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, H_ao, n, C, nmo, 0.0f, tmp_mo, nmo);
+                bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, h_full, nmo);
+                bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, mm, mm, nfit, 1.0f, bpq, mm, bpq, mm, 0.0f, eri_full, mm);
+                float e_el = 0.0f;
+                if (!solve_ci(bl, nmr, mr_a, mr_b, (int)nmo, h_full, eri_full, &e_el, c_mr))
+                    e_cas = enuc + (double)e_el;
+            }
+            free(h_full), free(eri_full), free(c_mr);
+        }
+        free(all_a), free(all_b), free(mr_a), free(mr_b);
+    }
+
+    *e_tot = e_cas;
+    *e_corr = e_cas - w->eps[0] * 0.0; /* caller sets e_corr = e_cas - e_hf */
+    free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
+        free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
+        free(fgen), free(kmat), free(rot), free(cnew);
+    return 0;
+}

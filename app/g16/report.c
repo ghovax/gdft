@@ -475,6 +475,8 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     }
     t->ncycle = 0;
     if (res->scf_unconv) fprintf(out, " >>>>>>>>>> Convergence criterion not met.\n");
+    if (res->e_corr != 0.0)
+        fprintf(out, " E(%s) = %15.10f  E_corr = %13.10f\n", g16_method(t->in->func, t->in->unres), res->energy, res->e_corr);
     fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n", g16_method(t->in->func, t->in->unres),
             res->energy, res->iters);
     const gdft_prop *p = t->prop;
