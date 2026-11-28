@@ -193,7 +193,8 @@ static int next(const char **s) {
 }
 
 const gjf_solvent *gjf_solvent_find(const char *name) {
-    if (name && !strcasecmp(name, "dmso")) name = "dimethylsulfoxide";
+    if (!name) return NULL;
+    if (!strcasecmp(name, "dmso")) name = "dimethylsulfoxide";
     for (size_t i = 0; i < sizeof(SOLVENTS) / sizeof(SOLVENTS[0]); i++) {
         const char *a = SOLVENTS[i].name, *b = name;
         int x, y;

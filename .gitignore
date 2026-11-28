@@ -17,3 +17,4 @@ benchmarks/*.json
 .oracle/
 
 .DS_Store
+build_asan/
