@@ -5,20 +5,6 @@
 enum { CC_MAXIT = 80, CC_DIIS = 8 };
 static const float CC_TOL = 1e-6f;
 
-static void build_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
-                      const float *store, const float *C, float *bpq) {
-    const gdft_mark amark = gdft_arena_mark();
-    float *ca = gdft_take((size_t)(n * m) * sizeof(float));
-    float *tmp = gdft_take((size_t)(n * m) * sizeof(float));
-    for (int64_t mu = 0; mu < n; mu++)
-        for (int64_t p = 0; p < m; p++) ca[mu * m + p] = C[mu * nmo + core + p];
-    for (int64_t P = 0; P < nfit; P++) {
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, store + P * n * n, n, ca, m, 0.0f, tmp, m);
-        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0f, ca, m, tmp, m, 0.0f, bpq + P * m * m, m);
-    }
-    gdft_arena_free(amark);
-}
-
 static void cc_diis(int cnt, int64_t n, float *const *xs, float *const *es, float *x_out) {
     if (cnt <= 1) { memcpy(x_out, xs[0], (size_t)n * sizeof(float)); return; }
     double b[CC_DIIS + 1][CC_DIIS + 1], rhs[CC_DIIS + 1];
@@ -98,7 +84,7 @@ int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int
         return -1;
     }
 
-    build_bpq(bl, nfit, n, nmo, core, m, w->dfb, w->C_f, bpq);
+    gdft_df_bpq(bl, nfit, n, nmo, core, m, w->dfb, w->C_f, bpq);
     bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m2, m2, nfit, 1.0f, bpq, m2, bpq, m2, 0.0f, eri, m2);
     gdft_arena_free(amark);
 

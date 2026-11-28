@@ -1,3 +1,4 @@
+#include "gdft_arena.h"
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
 #include "priv.h"
 
@@ -99,4 +100,18 @@ int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m
     ci->opt_del(&opt);
     free(zero_d);
     return bad;
+}
+
+void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
+                 const float *store, const float *C, float *bpq) {
+    const gdft_mark amark = gdft_arena_mark();
+    float *ca = gdft_take((size_t)(n * m) * sizeof(float));
+    float *tmp = gdft_take((size_t)(n * m) * sizeof(float));
+    for (int64_t mu = 0; mu < n; mu++)
+        for (int64_t p = 0; p < m; p++) ca[mu * m + p] = C[mu * nmo + core + p];
+    for (int64_t P = 0; P < nfit; P++) {
+        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, store + P * n * n, n, ca, m, 0.0f, tmp, m);
+        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0f, ca, m, tmp, m, 0.0f, bpq + P * m * m, m);
+    }
+    gdft_arena_free(amark);
 }

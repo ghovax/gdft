@@ -264,14 +264,7 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
     free(T_d), free(V_d);
     memcpy(C, w->C_f, (size_t)(n * nmo) * sizeof(float));
 
-    double enuc = 0.0;
-    for (int a = 0; a < m->natm; a++)
-        for (int b = a + 1; b < m->natm; b++) {
-            double dx = m->xyz_d[3 * a + 0] - m->xyz_d[3 * b + 0];
-            double dy = m->xyz_d[3 * a + 1] - m->xyz_d[3 * b + 1];
-            double dz = m->xyz_d[3 * a + 2] - m->xyz_d[3 * b + 2];
-            enuc += (double)(m->zval[a] * m->zval[b]) / sqrt(dx * dx + dy * dy + dz * dz);
-        }
+    const double enuc = gdft_enuc(m->natm, m->zval, m->xyz_d);
 
     /* Enumerate active-space determinants */
     uint32_t astr[1 << 12], bstr[1 << 12];
@@ -337,10 +330,7 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
         bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, fcore, nmo);
 
         /* 2. Active-space integrals */
-        for (int64_t P = 0; P < nfit; P++) {
-            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, w->dfb + P * nn, n, C, nmo, 0.0f, tmp_mo, nmo);
-            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, bpq + P * mm, nmo);
-        }
+        gdft_df_bpq(bl, nfit, n, nmo, 0, nmo, w->dfb, C, bpq);
         float *b_cas = malloc((size_t)(nfit * nc2) * sizeof(float));
         if (!b_cas) break;
         for (int64_t P = 0; P < nfit; P++)
