@@ -60,7 +60,7 @@ typedef struct {
     void *ref; /* backend state, when the job carries one */
     struct gdft_solv *solv; /* continuum of the job, null in the gas phase */
     gdft_tbls tbls;
-    gdft_dfit df;
+    gdft_dfit df, df_lr;
 } gdft_wfn;
 
 static inline double now_sec(void) {
@@ -88,6 +88,9 @@ int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *ma
 int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, float *grad);
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
+float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega);
+int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
+                      const float *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad);
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
                    const double *dens, const float *const *occ, const int64_t *no, int nset, double *grad);
 /* <S**2> of the determinant of ca and cb (n, nmo) with na >= nb occupied orbitals under the overlap ovlp (n, n),

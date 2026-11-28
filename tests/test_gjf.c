@@ -262,6 +262,14 @@ static void test_disp_parse(void) {
     ASSERT_EQ(job.disp, 2);
 }
 
+/* Verify CAM-B3LYP and wB97XD route keyword parsing. */
+static void test_rsh_parse(void) {
+    ASSERT_EQ(parse_text("# cam-b3lyp/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_CAM_B3LYP);
+    ASSERT_EQ(parse_text("# wb97xd/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_WB97XD);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -306,6 +314,7 @@ int main(void) {
     test_ts_irc_parse();
     test_nddo_rel_parse();
     test_disp_parse();
+    test_rsh_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

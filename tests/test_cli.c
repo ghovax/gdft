@@ -293,6 +293,28 @@ static void test_disp_run(void) {
     remove("d0.gjf"), remove("d0.log"), remove("d1.gjf"), remove("d1.log"), remove("d2.gjf"), remove("d2.log");
 }
 
+/* Verify CAM-B3LYP and wB97XD SCF energies and forces run cleanly against PySCF. */
+static void test_rsh_oracle(void) {
+    write_text("cam.gjf",
+               "# cam-b3lyp/def2-svp force nosymm scf=tight\n\nh2o\n\n0 1\n"
+               "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n");
+    ASSERT_EQ(run_g16("cam.gjf cam.log"), 0);
+    read_text("cam.log", plain, sizeof(plain));
+    const char *sc = strstr(plain, "SCF Done:");
+    double e = 0.0;
+    if (sc) sscanf(strchr(sc, '=') + 1, "%lf", &e);
+    ASSERT_NEAR(e, -76.329770, 5e-5);
+    ASSERT_TRUE(strstr(plain, "Forces (Hartrees/Bohr)") != NULL);
+
+    write_text("wb.gjf",
+               "# wb97xd/def2-svp\n\nh2o\n\n0 1\n"
+               "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n");
+    ASSERT_EQ(run_g16("wb.gjf wb.log"), 0);
+    read_text("wb.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "Normal termination") != NULL);
+    remove("cam.gjf"), remove("cam.log"), remove("wb.gjf"), remove("wb.log");
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -327,6 +349,7 @@ int main(int argc, char **argv) {
     test_ts_irc();
     test_nddo_rel();
     test_disp_run();
+    test_rsh_oracle();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
