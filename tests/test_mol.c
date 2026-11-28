@@ -549,7 +549,7 @@ int main(int argc, char **argv) {
 
     if (gdft_trc_start(nthreads + 8, 1 << 21)) return 2;
     int nfail = 0;
-    const double de_tol = 1e-3;
+    const double de_tol = 1e-3, max_it_step = 65.0;
     for (int k = 0; k < nsel; k++) {
         const bench_case_t *c = &CASES[sel[k]];
         const double t0 = gdft_trc_now();
@@ -557,13 +557,15 @@ int main(int argc, char **argv) {
         const int rc = run_job(c, nthreads, &r);
         const double t1 = gdft_trc_now();
         const double de = (rc == 0 && c->ref_energy != 0.0) ? fabs(r.energy - c->ref_energy) : 0.0;
+        const double it_step = (c->work == WK_OPT && r.steps > 0) ? (double)r.iters / (double)r.steps : (double)r.iters;
         const int opt_ok = (c->work != WK_OPT || r.converged);
         const int scf_ok = (r.scf_unconv == 0);
         const int acc_ok = (c->ref_energy != 0.0 && de <= de_tol);
-        if (rc != 0 || !opt_ok || !scf_ok || !acc_ok) {
+        const int it_ok = (it_step <= max_it_step);
+        if (rc != 0 || !opt_ok || !scf_ok || !acc_ok || !it_ok) {
             nfail++;
-            fprintf(stderr, "FAIL %-30s rc=%d opt_ok=%d E=%.8f ref=%.8f dE=%.3e (tol=%.1e)\n",
-                    c->name, rc, opt_ok, r.energy, c->ref_energy, de, de_tol);
+            fprintf(stderr, "FAIL %-30s rc=%d opt_ok=%d it=%.1f E=%.8f ref=%.8f dE=%.3e (tol=%.1e)\n",
+                    c->name, rc, opt_ok, it_step, r.energy, c->ref_energy, de, de_tol);
         }
         gdft_trc_span("bench", c->name, t0, t1);
         gdft_trc_count("bench_rc", (double)rc);

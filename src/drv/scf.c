@@ -148,6 +148,71 @@ static void scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, doubl
     memcpy(F_out, fs[cnt - 1], (size_t)nf * sizeof(double));
 }
 
+/* Augmented-DIIS (Hu & Yang 2010) for transition metals; Energy-DIIS (Kudin-Scuseria-Cances 2002) otherwise. */
+static void scf_adiis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, double *F_out) {
+    if (cnt <= 1) { memcpy(F_out, fs[0], (size_t)nf * sizeof(double)); return; }
+    const int n = cnt - 1;
+    const double *fn = fs[n], *dn = ds[n];
+    double lin[SCF_DIIS_MAX] = {0}, q[SCF_DIIS_MAX][SCF_DIIS_MAX];
+    for (int i = 0; i < cnt; i++) {
+        double g = 0.0;
+        const double *di = ds[i];
+        _Pragma("omp simd reduction(+:g)")
+        for (int64_t k = 0; k < nf; k++) g += fn[k] * (di[k] - dn[k]);
+        lin[i] = g;
+        for (int j = 0; j < cnt; j++) {
+            double h = 0.0;
+            const double *fi = fs[i], *dj = ds[j];
+            _Pragma("omp simd reduction(+:h)")
+            for (int64_t k = 0; k < nf; k++) h += (fi[k] - fn[k]) * (dj[k] - dn[k]);
+            q[i][j] = h;
+        }
+    }
+    double qmax = 1e-6;
+    for (int i = 0; i < cnt; i++)
+        for (int j = 0; j < cnt; j++) {
+            q[i][j] = 0.5 * (q[i][j] + q[j][i]);
+            if (fabs(q[i][j]) > qmax) qmax = fabs(q[i][j]);
+        }
+    double c[SCF_DIIS_MAX] = {0};
+    c[n] = 1.0;
+    const double lr = 0.5 / (2.0 * cnt * qmax + 1.0);
+    for (int step = 0; step < 120; step++) {
+        double g[SCF_DIIS_MAX];
+        for (int i = 0; i < cnt; i++) {
+            g[i] = lin[i];
+            for (int j = 0; j < cnt; j++) g[i] += q[i][j] * c[j];
+        }
+        for (int i = 0; i < cnt; i++) c[i] -= lr * g[i];
+        double u[SCF_DIIS_MAX];
+        for (int i = 0; i < cnt; i++) u[i] = c[i];
+        for (int i = 0; i < cnt; i++)
+            for (int j = i + 1; j < cnt; j++)
+                if (u[j] > u[i]) { double t = u[i]; u[i] = u[j]; u[j] = t; }
+        double css = 0.0, theta = 0.0;
+        for (int i = 0; i < cnt; i++) {
+            css += u[i];
+            const double t = (css - 1.0) / (double)(i + 1);
+            if (i + 1 == cnt || u[i + 1] <= t) { theta = t; break; }
+        }
+        double dmax = 0.0;
+        for (int i = 0; i < cnt; i++) {
+            const double cn = c[i] - theta > 0.0 ? c[i] - theta : 0.0;
+            if (fabs(cn - c[i]) > dmax) dmax = fabs(cn - c[i]);
+            c[i] = cn;
+        }
+        if (dmax < 1e-8) break;
+    }
+    memset(F_out, 0, (size_t)nf * sizeof(double));
+    for (int i = 0; i < cnt; i++) {
+        const double ci = c[i];
+        if (ci <= 1e-12) continue;
+        const double *restrict fi = fs[i];
+        _Pragma("omp simd")
+        for (int64_t k = 0; k < nf; k++) F_out[k] += ci * fi[k];
+    }
+}
+
 /* Energy-DIIS (Kudin, Scuseria & Cances 2002): minimizes quadratic energy model on simplex c_i >= 0, sum c_i = 1. */
 static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, const double *es, double *F_out) {
     if (cnt <= 1) { memcpy(F_out, fs[0], (size_t)nf * sizeof(double)); return; }
@@ -171,7 +236,6 @@ static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *d
     int best = 0;
     for (int i = 1; i < cnt; i++) if (es[i] < es[best]) best = i;
     c[best] = 1.0;
-    /* Projected gradient on the probability simplex with shifted energies and Lipschitz step */
     const double lr = 0.5 / (2.0 * cnt * qmax + 1.0);
     for (int step = 0; step < 120; step++) {
         double g[SCF_DIIS_MAX];
@@ -180,7 +244,6 @@ static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *d
             for (int j = 0; j < cnt; j++) g[i] += 2.0 * q[i][j] * c[j];
         }
         for (int i = 0; i < cnt; i++) c[i] -= lr * g[i];
-        /* Euclidean projection onto simplex {c >= 0, sum c = 1} */
         double u[SCF_DIIS_MAX];
         for (int i = 0; i < cnt; i++) u[i] = c[i];
         for (int i = 0; i < cnt; i++)
@@ -743,7 +806,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int osc = (it >= 3 && ((max_err > 2.0 && max_err > 1.5 * prev_err) || (!crs && e_tot > e_best + 2.0)));
         const int tm_stall = (has_tm && max_err > 0.5 && it >= 2 && (!crs && (e_tot > e_best + 1e-3 || max_err > 1.05 * prev_err)));
         prev_err = max_err;
-        if (osc || e_jump || tm_stall) {
+        if (has_tm && (osc || e_jump || tm_stall || (it >= 1 && max_err > 0.25))) {
+            scf_adiis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, F_d);
+        } else if (osc || e_jump || tm_stall) {
             scf_ediis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, diis_etot, F_d);
         } else {
             scf_diis_d(diis_cnt, ns_fock * nn, ns_fock * nmo * nmo, diis_f, diis_e, F_d);
