@@ -44,13 +44,14 @@ int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, in
  * @param[in] fn2 Two-center first-derivative integral (`int2c2e_ip1_sph`); @p w2 its work size.
  * @param[in] store,mf,pack Output and layout of `gdft_df_make`; packed storage requires @p hyb_x zero.
  * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
- * @param[in] occ Occupied factor @f$ L @f$ with @f$ D = L L^\top @f$, shape `(n, no)`.
- * @param[in] hyb_x Exact-exchange fraction.
+ * @param[in] occ Occupied factors @f$ L_s @f$ of @p nset orbital sets, each of shape `(n, no[s])`.
+ * @param[in] hyb_x Factor of the exchange energy @f$ -\tfrac14 \sum_s \mathrm{tr}(D_s K[D_s]) @f$ with @f$ D_s = L_s L_s^\top @f$:
+ * the exact-exchange fraction for one set with @f$ D_1 = D @f$, twice that for the two spin densities.
  * @param[in] tol Derivative screening threshold.
  * @param[in,out] grad Nuclear gradient, shape `(natm, 3)`, accumulated.
  * @return 0 on success, 1 on allocation failure.
  */
-int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float * store, const gdft_metfac * mf, int64_t pack, const int64_t * offs, int64_t norb, const double * schwarz, const double * dens, const float * occ, int64_t no, double hyb_x, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * grad, int64_t nthreads);
+int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float * store, const gdft_metfac * mf, int64_t pack, const int64_t * offs, int64_t norb, const double * schwarz, const double * dens, const float * const * occ, const int64_t * no, int64_t nset, double hyb_x, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * grad, int64_t nthreads);
 
 #ifdef __cplusplus
 }

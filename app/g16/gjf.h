@@ -17,6 +17,8 @@ typedef struct {
     char chk[GJF_TEXT], oldchk[GJF_TEXT]; /* empty when not named */
     char link0[GJF_TEXT];                 /* Link 0 lines as written, one per line */
     gjf_func func;
+    int spin_flag; /* method prefix: 1 U, -1 R, 0 none */
+    int unres;     /* separate alpha and beta orbitals: U, or an open shell without a prefix */
     const char *basis; /* library name: "sto3g", "def2svp" or "631gss" */
     const char *label; /* Gaussian name of the basis */
     gjf_work work;
@@ -53,4 +55,4 @@ const char *g16_symbol(int z);
  * with a message in err. Anything the drivers cannot honor is an error, never silently dropped. */
 int gjf_next(const char **cur, gjf_job *job, char *err, size_t cap);
 /* Charge, multiplicity and distance checks of a molecule taken from a checkpoint; 0 or -1 with a message. */
-int gjf_check(const gjf_job *job, char *err, size_t cap);
+int gjf_check(gjf_job *job, char *err, size_t cap);

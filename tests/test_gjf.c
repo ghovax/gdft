@@ -144,11 +144,25 @@ static void function_kind_follows(void) {
     }
 }
 
+/* an open shell is unrestricted without a prefix, and U asks for it in a singlet */
+static void spin_kind_follows(void) {
+    static const char *const ROUTE[] = {"# hf", "# uhf", "# rhf", "# ub3lyp", "# b3lyp"};
+    static const int MULT[] = {1, 1, 1, 1, 3}, UNRES[] = {0, 1, 0, 1, 1};
+    for (int i = 0; i < 5; i++) {
+        char text[128];
+        snprintf(text, sizeof(text), "%s\n\nt\n\n0 %d\nH 0 0 0\nH 0 0 .74\n\n", ROUTE[i], MULT[i]);
+        ASSERT_EQ(parse_text(text), 1);
+        ASSERT_EQ(job.unres, UNRES[i]);
+    }
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
-        "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# uhf\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",           "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
         "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 2\nH 0 0 0\n",
+        "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 1\nH 0 0 0\n",
+        "# rhf\n\nt\n\n0 2\nH 0 0 0\n",                    "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "#\n\nt\n\n0 4\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nQq 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -173,6 +187,7 @@ int main(void) {
     gen_section_follows();
     potential_section_follows();
     function_kind_follows();
+    spin_kind_follows();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

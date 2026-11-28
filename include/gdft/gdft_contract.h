@@ -269,14 +269,14 @@ int gdft_df_tk(const void * blas, const float * facs, int64_t nfit, int64_t n, c
  * @param[in] facs Fitting factors from `gdft_df_facs`, shape `(nfit, n, n)`.
  * @param[in] mf Metric factor from `gdft_metfac_init`.
  * @param[in] dens AO density @f$ D @f$, shape `(n, n)`.
- * @param[in] occ Occupied factor @f$ L @f$ with @f$ D = L L^\top @f$, shape `(n, no)`; unused when @p hyb_x is zero.
- * @param[in] hyb_x Exact-exchange fraction.
+ * @param[in] occ Occupied factors @f$ L_s @f$ of @p nset orbital sets, each of shape `(n, no[s])`; unused when @p hyb_x is zero.
+ * @param[in] hyb_x Factor of the exchange energy @f$ -\tfrac14 \sum_s \mathrm{tr}(D_s K[D_s]) @f$ with @f$ D_s = L_s L_s^\top @f$.
  * @param[out] coeff Fitting coefficients, length `naux`.
  * @param[out] wts Three-center weights, shape `(naux, n, n)`; unused when @p hyb_x is zero (pass @p coeff and @p dens to `gdft_3c_grad`).
  * @param[out] met Two-center weights @f$ M @f$, shape `(naux, naux)`.
  * @return 0 on success, 1 if scratch allocation fails.
  */
-int gdft_df_gwts(const void * blas, const float * facs, const gdft_metfac * mf, int64_t n, const float * dens, const float * occ, int64_t no, float hyb_x, float * coeff, float * wts, double * metric, int64_t nthreads);
+int gdft_df_gwts(const void * blas, const float * facs, const gdft_metfac * mf, int64_t n, const float * dens, const float * const * occ, const int64_t * no, int64_t nset, float hyb_x, float * coeff, float * wts, double * metric, int64_t nthreads);
 
 #ifdef __cplusplus
 }

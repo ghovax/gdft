@@ -122,11 +122,13 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             r->basis = (int)i;
             return 0;
         }
-    const char *name = (*tok == 'r' || *tok == 'R') ? tok + 1 : tok;
+    const int flag = *tok == 'u' || *tok == 'U' ? 1 : *tok == 'r' || *tok == 'R' ? -1 : 0;
+    const char *name = flag ? tok + 1 : tok;
     for (size_t i = 0; i < sizeof(METHODS) / sizeof(METHODS[0]); i++)
         if (!strcasecmp(tok, METHODS[i].name) || !strcasecmp(name, METHODS[i].name)) {
             if (r->method >= 0) return gjf_fail(rd, "more than one method in the route");
             r->method = (int)i;
+            job->spin_flag = flag;
             return 0;
         }
 

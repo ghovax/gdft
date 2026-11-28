@@ -81,13 +81,18 @@ int gjf_cart(gjf_rd *rd, gjf_job *job, char *line) {
     return 0;
 }
 
-int gjf_check(const gjf_job *job, char *err, size_t cap) {
+int gjf_check(gjf_job *job, char *err, size_t cap) {
     gjf_rd at = {"", err, cap}, *rd = &at;
     if (job->natm <= 0 || job->natm > GJF_MAXATM) return gjf_fail(rd, "no atoms in the molecule specification");
     int nelec = -job->charge;
     for (int a = 0; a < job->natm; a++) nelec += job->z[a];
-    if (job->mult != 1) return gjf_fail(rd, "only closed-shell singlets are supported, not multiplicity %d", job->mult);
-    if (nelec < 2 || nelec % 2) return gjf_fail(rd, "%d electrons cannot form a closed-shell singlet", nelec);
+    const int unpaired = job->mult - 1;
+    if (nelec < 1 || unpaired < 0 || unpaired > nelec || (nelec - unpaired) % 2)
+        return gjf_fail(rd, "The combination of multiplicity %d and %d electrons is impossible.", job->mult, nelec);
+    if (unpaired && job->spin_flag < 0)
+        return gjf_fail(rd, "restricted open-shell calculations (ROHF) are not available");
+    job->unres = unpaired || job->spin_flag > 0;
+    if (job->unres && job->exc) return gjf_fail(rd, "excited states need a closed-shell restricted reference");
     for (int a = 0; a < job->natm; a++)
         for (int b = 0; b < a; b++) {
             double r2 = 0.0;

@@ -443,6 +443,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         if (one.scf_unconv) { /* no gradient, so the optimization ends at this geometry */
             memcpy(last, at, (size_t)dof * sizeof(double));
             res->energy = one.energy, res->scf_unconv += 1, total_scf += one.iters;
+                res->s2 = one.s2, res->s2a = one.s2a;
             if (trace) {
                 const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .iters = one.iters, .scf_unconv = 1,
                                             .res = &one,
@@ -458,6 +459,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         res->scf_unconv += one.scf_unconv;
         for (int s = 0; s < GDFT_ST_COUNT; s++) res->stage_ms[s] += one.stage_ms[s];
         res->energy = one.energy;
+        res->s2 = one.s2, res->s2a = one.s2a;
         res->energy_root = one.energy_root;
         res->nmo = one.nmo, res->s_kept = one.s_kept, res->s_dropped = one.s_dropped;
         res->scf_rmsd = one.scf_rmsd, res->scf_etol = one.scf_etol;

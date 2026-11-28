@@ -37,9 +37,27 @@ struct g16_func {
     void *pol_handles[2], *vxc[2], *fxc[2];
     int fxc_kind[2];
     gdft_func func;
+    /* the same functional over spin densities: spin-polarized libxc objects where libxc evaluates it */
+    int nup;
+    xc_func_type up[2];
+    void *up_handles[2];
+    gdft_func ufunc;
 };
 
 /* second derivatives follow the first: built-in kernels where gdft has the functional, libxc otherwise */
+static int open_unres(g16_func *f, gjf_func id) {
+    const int ids[2] = {id == GJF_SVWN5 ? XC_LDA_X : XC_HYB_GGA_XC_B3LYP, XC_LDA_C_VWN};
+    const int cnt = id == GJF_SVWN5 ? 2 : id == GJF_B3LYP ? 1 : 0;
+    for (int i = 0; i < cnt; i++) {
+        if (xc_func_init(&f->up[i], ids[i], XC_POLARIZED)) return -1;
+        f->nup = i + 1;
+        f->up_handles[i] = &f->up[i];
+    }
+    f->ufunc = f->func;
+    if (cnt) f->ufunc.xc.handle = f->up_handles;
+    return 0;
+}
+
 static int open_resp(g16_func *f, gjf_func id) {
     int cnt = 2;
     f->pol_wts[0] = f->pol_wts[1] = 1.0f;
@@ -67,7 +85,7 @@ static int open_resp(g16_func *f, gjf_func id) {
 g16_func *g16_func_open(gjf_func id) {
     g16_func *f = calloc(1, sizeof(*f));
     if (!f) return NULL;
-    if (id == GJF_HF) return f->func.hyb_x = 1.0, f;
+    if (id == GJF_HF) return f->func.hyb_x = 1.0, f->ufunc = f->func, f;
     int cnt = 1;
     f->func.is_dft = 1;
     f->func.level = id == GJF_SVWN5 ? 0 : 1;
@@ -95,7 +113,7 @@ g16_func *g16_func_open(gjf_func id) {
     }
     for (int i = 0; i < f->nxc; i++) f->handles[i] = &f->xc[i];
     f->func.xc = (gdft_xcfun){cnt, f->kinds, f->wts, f->handles, f->fns};
-    if (open_resp(f, id)) return g16_func_close(f), NULL;
+    if (open_resp(f, id) || open_unres(f, id)) return g16_func_close(f), NULL;
     return f;
 }
 
@@ -103,12 +121,14 @@ void g16_func_close(g16_func *f) {
     if (!f) return;
     for (int i = 0; i < f->nxc; i++) xc_func_end(&f->xc[i]);
     for (int i = 0; i < f->npol; i++) xc_func_end(&f->pol[i]);
+    for (int i = 0; i < f->nup; i++) xc_func_end(&f->up[i]);
     free(f);
 }
 
-const char *g16_method(gjf_func id) {
-    static const char *const NAMES[] = {"RHF", "RSVWN5", "RPBEPBE", "RB3LYP", "RPBE1PBE"};
-    return NAMES[id];
+const char *g16_method(gjf_func id, int unres) {
+    static const char *const NAMES[2][5] = {{"RHF", "RSVWN5", "RPBEPBE", "RB3LYP", "RPBE1PBE"},
+                                            {"UHF", "USVWN5", "UPBEPBE", "UB3LYP", "UPBE1PBE"}};
+    return NAMES[unres != 0][id];
 }
 
 /* a shipped basis set, every element of its file read once per process */
@@ -300,10 +320,15 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
                 return snprintf(err, cap, "Cartesian d functions with f functions are not available: add 5D"), -1;
         nelec += in->z[a] - in->ncore[a];
     }
-    if (nelec < 2 || nelec % 2)
-        return snprintf(err, cap, "%d electrons cannot form a closed-shell singlet", nelec), -1;
+    /* the potentials may leave a different parity than the nuclei did */
+    const int unpaired = in->mult - 1;
+    if (nelec < 1 || unpaired > nelec || (nelec - unpaired) % 2)
+        return snprintf(err, cap, "The combination of multiplicity %d and %d electrons is impossible.", in->mult,
+                        nelec),
+               -1;
     *job = (gdft_job){
-        .bl = &bl, .ci = &ci, .func = &f->func, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
+        .bl = &bl, .ci = &ci, .func = in->unres ? &f->ufunc : &f->func, 
+        .smult = in->mult, .unres = in->unres, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
         .cartd = in->cartd, .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
         .scf_err = in->tight ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,

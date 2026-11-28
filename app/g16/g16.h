@@ -17,8 +17,8 @@ void g16_func_close(g16_func *f);
  * files, and in takes the core electrons of its potentials; 0, or -1 with a message in err when a file or an element
  * of the molecule is missing. */
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap);
-/* Gaussian name of a restricted method, such as RB3LYP */
-const char *g16_method(gjf_func id);
+/* Gaussian name of a method with its spin prefix, such as RB3LYP or UHF */
+const char *g16_method(gjf_func id, int unres);
 
 /* mixed.c: fitting integrals of Cartesian orbital and spherical fitting shells, in libcint's calling convention */
 typedef int g16_intg_fn(double *out, int *dims, int *shls, int *atm, int natm, int *bas, int nbas, double *env,
@@ -80,8 +80,11 @@ void g16_print_forces(FILE *out, const gjf_job *in, const g16_frame *f, const do
 void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res);
 /* label and a Fortran D value with twelve decimals */
 void g16_print_dexp(FILE *out, const char *label, double val);
-/* the occupied and virtual irreps irr of p */
-void g16_print_irreps(FILE *out, const gdft_prop *p, const int *irr);
+/* the occupied and virtual irreps of one orbital set, or "Alpha Orbitals" and "Beta  Orbitals" blocks of irr and
+ * irr_b for an unrestricted p */
+void g16_print_irreps(FILE *out, const gdft_prop *p, const int *irr, const int *irr_b);
+/* irrep of the determinant of the occupied orbitals with irreps irr and irr_b, or -1 when one is unknown */
+int g16_state_irr(const gdft_prop *p, const int *irr, const int *irr_b);
 /* the job's basis of element z, or null */
 const gdft_elem *g16_elem(const gdft_job *job, int z);
 /* x as a Fortran D value with a leading zero and the given digits, such as -0.39D-08 */

@@ -488,6 +488,44 @@ static void potential_matches_reference(void) {
     g16_func_close(hf);
 }
 
+/* distorted NH2 in def2SVP, a doublet */
+static void unrestricted_matches_reference(void) {
+    /* PySCF UHF and UKS (B3LYP) with def2-universal-jkfit fitting */
+    static const float ENERGY[2] = {-55.517511f, -55.830072f}, SQR[2] = {0.757552f, 0.752631f};
+    static const float GRAD[2][9] = {{0.0000167f, 0.0035716f, 0.0029748f, -0.0001028f, -0.0020597f, -0.0028714f,
+                                      0.0000862f, -0.0015119f, -0.0001034f},
+                                     {0.0018599f, 0.0035391f, 0.0258120f, -0.0003332f, -0.0130912f, -0.0142772f,
+                                      -0.0015273f, 0.0095525f, -0.0115347f}};
+    static const char *const INPUT[2] = {"# hf/def2svp nosymm scf=tight\n\nnh2\n\n0 2\nN 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n",
+                                         "# ub3lyp/def2svp nosymm scf=tight\n\nnh2\n\n0 2\nN 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n"};
+    static const gjf_func FUNC[2] = {GJF_HF, GJF_B3LYP};
+    static const float TOL[2] = {5e-5f, 2e-4f};
+    for (int k = 0; k < 2; k++) {
+        g16_func *f = g16_func_open(FUNC[k]);
+        ASSERT_TRUE(f != NULL);
+        const char *cur = INPUT[k];
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+        gdft_ckpt ck = {0};
+        job.ck = &ck;
+        double grad[9];
+        gdft_res res = {.grad = grad};
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+        printf("NH2 spin: %.6f, <S**2> %.6f, annihilated %.6f\n", res.energy, res.s2, res.s2a);
+        ASSERT_NEAR((float)res.energy, ENERGY[k], TOL[k]);
+        ASSERT_NEAR((float)res.s2, SQR[k], 1e-4f);
+        ASSERT_NEAR((float)res.s2a, 0.75f, 1e-4f);
+        for (int i = 0; i < 9; i++) ASSERT_NEAR((float)grad[i], GRAD[k][i], TOL[k]);
+        ASSERT_TRUE(ck.mult == 2 && ck.mo_b && ck.eps_b && ck.spin_dens);
+        /* excited states are restricted */
+        gdft_res none = {0};
+        ASSERT_TRUE(gdft_job_run(&job, GDFT_TDA, NULL, &none) != 0);
+        gdft_ckpt_free(&ck);
+        g16_func_close(f);
+    }
+}
+
 /* H2S in 6-31G(d,p), whose d functions are Cartesian */
 static void cartesian_functions_match_reference(void) {
     /* PySCF RHF with Cartesian orbitals and def2-universal-jkfit fitting */
@@ -621,6 +659,7 @@ int main(void) {
     heavy_atoms_match_reference(f);
     potential_matches_reference();
     cartesian_functions_match_reference();
+    unrestricted_matches_reference();
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);

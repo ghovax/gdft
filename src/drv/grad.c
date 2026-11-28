@@ -1,4 +1,4 @@
-/* Analytic nuclear gradient of a converged restricted wave function. */
+/* Analytic nuclear gradient of a converged restricted or unrestricted wave function. */
 #include "priv.h"
 
 int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, const float *wdens, int nthreads,
@@ -47,19 +47,28 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     const int64_t bra_sh[2] = {0, m.nbas};
     double *C_d = w->C, *eps_d = w->eps, *D_d = w->D, *schwarz = w->schwarz;
     float *C_f = w->C_f, *D_f = w->D_f, *C_occ = w->C_occ, *dfb = w->dfb;
+    const int ns = m.nspin;
+    const double occ = ns == 1 ? 2.0 : 1.0; /* electrons per occupied orbital */
+    const int64_t nel[2] = {m.nel[0], m.nel[1]};
+    /* occupied orbitals of every set times the root of their occupation, one set after the other */
+    float *occ_l = malloc((size_t)(ns * n * m.nocc + 1) * sizeof(float));
+    const float *occ_ptrs[2] = {occ_l, occ_l + n * m.nocc};
     int status = 0;
     float *W = calloc((size_t)nn, sizeof(float));
-    if (m.nocc > 0) {
-        float *C_eps = malloc((size_t)(n * m.nocc) * sizeof(float));
+    float *C_eps = malloc((size_t)(n * m.nocc + 1) * sizeof(float));
+    for (int s = 0; s < ns && W && occ_l && C_eps; s++) {
+        float *one = occ_l + s * n * m.nocc;
         for (int64_t mu = 0; mu < n; mu++)
-            for (int64_t k = 0; k < m.nocc; k++) {
-                const float c = C_f[mu * nmo + k];
-                C_occ[mu * m.nocc + k] = c;
-                C_eps[mu * m.nocc + k] = 2.0f * (float)eps_d[k] * c;
+            for (int64_t k = 0; k < nel[s]; k++) {
+                const float c = C_f[(s * n + mu) * nmo + k];
+                C_occ[mu * nel[s] + k] = c;
+                C_eps[mu * nel[s] + k] = (float)(occ * eps_d[s * n + k]) * c;
+                one[mu * nel[s] + k] = (float)(sqrt(occ) * w->C[(s * n + mu) * nmo + k]);
             }
-        bl.sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, m.nocc, 1.0f, C_eps, m.nocc, C_occ, m.nocc, 0.0f, W, n);
-        free(C_eps);
+        if (nel[s])
+            bl.sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nel[s], 1.0f, C_eps, nel[s], C_occ, nel[s], 1.0f, W, n);
     }
+    free(C_eps);
     double *grad = calloc((size_t)(3 * m.natm), sizeof(double));
 
     /* Nuclear repulsion gradient */
@@ -77,17 +86,14 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     }
 
     float *one = calloc((size_t)(3 * m.natm), sizeof(float));
-    status = !W || !grad || !one || gdft_grad_1e(job, &m, D_f, W, nthreads, one);
+    status = !W || !occ_l || !grad || !one || gdft_grad_1e(job, &m, D_f, W, nthreads, one);
     for (int e = 0; !status && e < 3 * m.natm; e++) grad[e] += (double)one[e];
     free(one);
 
     lap_stage(res->stage_ms, GDFT_ST_GRAD1, mark);
     if (dfb) {
-        float *occ_l = malloc((size_t)(n * m.nocc) * sizeof(float));
-        for (int64_t r = 0; r < n; r++)
-            for (int64_t k = 0; k < m.nocc; k++) occ_l[r * m.nocc + k] = (float)(sqrt(2.0) * C_d[r * nmo + k]);
         double *two = calloc((size_t)(3 * m.natm), sizeof(double));
-        status |= gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_l, m.nocc, two);
+        status |= gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_ptrs, nel, ns, two);
         if (job->chk) {
             double *ref = calloc((size_t)(3 * m.natm), sizeof(double)), worst = 0.0;
             void *state = job->chk->open(&w->tbls, ci, schwarz, fs.is_dft, nthreads);
@@ -98,20 +104,16 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
             free(ref);
         }
         for (int i = 0; i < 3 * m.natm; i++) grad[i] += two[i];
-        free(two); free(occ_l);
+        free(two);
     } else {
-        job->ref->grad(w->ref, D_d, fs.hyb_x, 0, grad);
+        job->ref->grad(w->ref, D_d, fs.hyb_x, 0, grad); /* restricted only */
     }
     lap_stage(res->stage_ms, GDFT_ST_GRAD2, mark);
     /* XC gradient */
-    if (fs.is_dft) {
-        for (int64_t r = 0; r < n; r++)
-            for (int64_t col = 0; col < m.nocc; col++)
-                C_occ[r * m.nocc + col] = sqrtf(2.0f) * C_f[r * nmo + col];
-        const float *occ_ptrs[1] = {C_occ};
-        int64_t nocc64[1] = {m.nocc};
+    if (fs.is_dft && !status) {
         float *xgrad = calloc((size_t)(3 * n), sizeof(float));
-        gdft_xc_grad(&m.xc_basis, &grid.xc_grid, &fs.xc, &bl, 1, fs.level, D_f, occ_ptrs, nocc64, nthreads, xgrad);
+        status = !xgrad || gdft_xc_grad(&m.xc_basis, &grid.xc_grid, &fs.xc, &bl, ns, fs.level, w->Ds_f,
+                                        nel[ns - 1] ? occ_ptrs : NULL, nel, nthreads, xgrad);
         for (int64_t mu = 0; mu < n; mu++) {
             int64_t a = m.sh_atm[m.ao_sh[mu]];
             for (int ax = 0; ax < 3; ax++) grad[3 * a + ax] -= 2.0 * (double)xgrad[3 * mu + ax];
@@ -127,7 +129,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     }
     res->grad_max = gmax;
     if (res->grad) memcpy(res->grad, grad, (size_t)(3 * m.natm) * sizeof(double));
-    free(grad); free(W);
+    free(grad); free(W); free(occ_l);
     GDFT_INTERVAL("drv", "gdft_grad_run", run0, *mark);
     return status;
 }

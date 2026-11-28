@@ -167,6 +167,8 @@ typedef struct {
     const int *z;
     const double *xyz; /* bohr, (natm, 3) */
     int charge;
+    int smult; /* spin multiplicity 2 S + 1; 0 means 1 */
+    int unres; /* separate alpha and beta orbitals; needed when smult is above 1, without excited states or ref */
     int cartd; /* six Cartesian functions per d shell; the orbital shells then stop at d and ci holds Cartesian
                 * integrals, its fitting integrals taking Cartesian orbital and spherical fitting shells */
     const char *basis;
@@ -259,13 +261,20 @@ typedef struct {
 
 /* properties of the ground state; the caller gives the buffers */
 typedef struct {
-    float *eps;  /* orbital energies (cap,) */
+    float *eps;  /* orbital energies (cap,); alpha ones of an unrestricted job */
     int *irr;    /* irrep of every orbital (cap,), -1 without one */
     float *cond; /* Mulliken overlap populations condensed to atoms (natm, natm) */
     int cap, nmo, nocc;
     int *guess; /* optional (cap,): irrep of every orbital of the initial guess, filled when nirr is set */
     int nirr;   /* irreps of the abelian group; 0 without orbital symmetries */
     char irr_name[8][4];
+    unsigned char prod[8][8]; /* irrep of the product of two irreps */
+    /* unrestricted jobs need the next four; nocc counts the alpha electrons and nbeta equals it otherwise */
+    float *eps_b; /* (cap,) */
+    int *irr_b;   /* (cap,) */
+    int *guess_b; /* optional (cap,) */
+    float *spin;  /* alpha less beta overlap populations condensed to atoms (natm, natm) */
+    int nbeta, nspin;
     float sym_ke[8];       /* kinetic energy of the occupied orbitals of every irrep */
     float ke, en;          /* kinetic and electron-nuclear energy */
     float r2;              /* electronic spatial extent */
@@ -274,6 +283,7 @@ typedef struct {
 
 typedef struct {
     double energy;
+    double s2, s2a; /* <S**2> of an unrestricted determinant, and with the first contaminant annihilated */
     double grad_max;
     double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */

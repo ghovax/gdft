@@ -49,6 +49,10 @@ typedef struct {
     float *mo;    /* (nao, nmo), orbitals as columns */
     float *eps;   /* nmo */
     float *dens;  /* (nao, nao) total density */
+    /* the next three are present only for an unrestricted wave function, whose mo and eps above are the alpha ones */
+    float *mo_b;      /* (nao, nmo) */
+    float *eps_b;     /* nmo */
+    float *spin_dens; /* (nao, nao) alpha less beta density */
     double *grad; /* (natm, 3) or null */
     int32_t nshell, nprim;
     int32_t *sh_atom, *sh_l, *sh_nprim;

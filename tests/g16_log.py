@@ -201,6 +201,27 @@ def main():
         assert steps[-1]["completed"] and log.count("Total Energy, E(TD-HF") == len(
             steps
         )
+
+        # an open shell is unrestricted by default and reports its spin
+        doublet = (
+            "amidogen\n\n0 2\nN 0.0 0.0 0.14\nH 0.0 0.80 -0.49\nH 0.0 -0.80 -0.49\n\n"
+        )
+        job, log = parsed("uhf", f"#p hf/sto-3g opt\n\n{doublet}")
+        entry = job["archive"]
+        assert entry["method"] == "UHF", entry
+        assert abs(entry["properties"]["S2"] - 0.7585) < 2e-3, entry
+        assert abs(entry["properties"]["S2A"] - 0.75) < 1e-4, entry
+        assert entry["properties"]["State"] == "2-B1", entry
+        assert job["optimization_history"][-1]["completed"]
+        for line in (
+            " SCF Done:  E(UHF) =",
+            "S**2 before annihilation",
+            "  Beta  occ. eigenvalues -- ",
+            " Mulliken charges and spin densities:",
+            " The electronic state is 2-B1.",
+        ):
+            assert line in log, line
+        print("uhf spin", entry["properties"]["S2"], entry["properties"]["S2A"])
     print("ok")
 
 

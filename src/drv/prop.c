@@ -1,4 +1,4 @@
-/* One-electron properties of a closed-shell wave function: orbital energies and irreps, Mulliken populations, the
+/* One-electron properties of a wave function: orbital energies and irreps, Mulliken charge and spin populations, the
  * energy components and the Cartesian moments about the origin of the coordinates. */
 #include "priv.h"
 
@@ -71,11 +71,41 @@ static int moms(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_
     return status;
 }
 
+/* overlap populations of the density dens condensed to atoms */
+static void condense(const gdft_mol *m, const float *dens, const float *ovlp, float *cond) {
+    const int64_t n = m->nao;
+    const int natm = m->natm;
+    memset(cond, 0, (size_t)natm * natm * sizeof(float));
+    /* the functions of an atom are consecutive, so every row condenses by contiguous dot products */
+    for (int64_t j0 = 0, j1; j0 < n; j0 = j1) {
+        const int atom = m->sh_atm[m->ao_sh[j0]];
+        for (j1 = j0 + 1; j1 < n && m->sh_atm[m->ao_sh[j1]] == atom;) j1++;
+        for (int64_t i = 0; i < n; i++)
+            cond[m->sh_atm[m->ao_sh[i]] * natm + atom] += trace_of(dens + i * n + j0, ovlp + i * n + j0, j1 - j0);
+    }
+}
+
+/* orbital energies and irreps of both spins, and the spin populations */
+static int spin_props(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const float *ovlp, gdft_prop *p) {
+    const int64_t n = m->nao, nn = n * n, nmo = w->nmo;
+    float *diff = malloc((size_t)nn * sizeof(float));
+    if (!p->eps_b || !p->irr_b || !p->spin || !diff) return free(diff), -1;
+    for (int64_t i = 0; i < nn; i++) diff[i] = w->Ds_f[i] - w->Ds_f[nn + i];
+    condense(m, diff, ovlp, p->spin);
+    free(diff);
+    for (int i = 0; i < p->nmo; i++) p->eps_b[i] = (float)w->eps[n + i], p->irr_b[i] = -1;
+    if (job->nosymm) return 0;
+    gdft_prop beta = *p;
+    beta.irr = p->irr_b, beta.nirr = 0;
+    return gdft_sym_orbs(m, job->bl, w->C_f + n * nmo, nmo, p->nmo, job->nthreads, &beta);
+}
+
 int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_prop *p) {
     GDFT_SPAN_FN("drv");
     const int64_t n = m->nao, nn = n * n, nmo = w->nmo;
-    const int natm = m->natm;
-    p->nmo = (int)(nmo < p->cap ? nmo : p->cap), p->nocc = m->nocc, p->nirr = 0;
+    const int natm = m->natm, ns = m->nspin;
+    p->nmo = (int)(nmo < p->cap ? nmo : p->cap), p->nirr = 0;
+    p->nocc = m->nel[0], p->nbeta = m->nel[1], p->nspin = ns;
     for (int i = 0; i < p->nmo; i++) p->eps[i] = (float)w->eps[i], p->irr[i] = -1;
     float *ovlp = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
     float *kin = gdft_vec_ints(job->ci->kin, m, m->env, 1, job->nthreads);
@@ -84,27 +114,24 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
     int status = ovlp && kin && nuc && occ_kin ? 0 : -1;
     if (!status) {
         p->ke = trace_of(w->D_f, kin, nn), p->en = trace_of(w->D_f, nuc, nn);
-        memset(p->cond, 0, (size_t)natm * natm * sizeof(float));
-        /* the functions of an atom are consecutive, so every row condenses by contiguous dot products */
-        for (int64_t j0 = 0, j1; j0 < n; j0 = j1) {
-            const int atom = m->sh_atm[m->ao_sh[j0]];
-            for (j1 = j0 + 1; j1 < n && m->sh_atm[m->ao_sh[j1]] == atom;) j1++;
-            for (int64_t i = 0; i < n; i++)
-                p->cond[m->sh_atm[m->ao_sh[i]] * natm + atom] +=
-                    trace_of(w->D_f + i * n + j0, ovlp + i * n + j0, j1 - j0);
-        }
+        condense(m, w->D_f, ovlp, p->cond);
         status = moms(w, job, m, p);
     }
     if (!status && !job->nosymm) status = gdft_sym_orbs(m, job->bl, w->C_f, nmo, p->nmo, job->nthreads, p);
+    if (!status && ns == 2) status = spin_props(w, job, m, ovlp, p);
     if (!status) {
-        /* kinetic energy of the doubly occupied orbitals of every irrep */
+        /* kinetic energy of the occupied orbitals of every irrep, doubly occupied ones counting twice */
         memset(p->sym_ke, 0, sizeof(p->sym_ke));
-        if (p->nirr && m->nocc) {
-            job->bl->sgemm(101, 111, 111, n, m->nocc, n, 1.0f, kin, n, w->C_f, nmo, 0.0f, occ_kin, m->nocc);
-            for (int i = 0; i < m->nocc && i < p->nmo; i++) {
+        for (int s = 0; s < ns && p->nirr; s++) {
+            const int64_t no = m->nel[s];
+            const int *irr = s ? p->irr_b : p->irr;
+            const float *c = w->C_f + s * n * nmo;
+            if (!no) continue;
+            job->bl->sgemm(101, 111, 111, n, no, n, 1.0f, kin, n, c, nmo, 0.0f, occ_kin, no);
+            for (int i = 0; i < no && i < p->nmo; i++) {
                 float one = 0.0f;
-                for (int64_t r = 0; r < n; r++) one += w->C_f[r * nmo + i] * occ_kin[r * m->nocc + i];
-                if (p->irr[i] >= 0) p->sym_ke[p->irr[i]] += 2.0f * one;
+                for (int64_t r = 0; r < n; r++) one += c[r * nmo + i] * occ_kin[r * no + i];
+                if (irr[i] >= 0) p->sym_ke[irr[i]] += (ns == 1 ? 2.0f : 1.0f) * one;
             }
         }
     }

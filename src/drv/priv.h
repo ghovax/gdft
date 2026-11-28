@@ -16,7 +16,8 @@ enum { ATOM_OF = 0, ANG_OF = 1, NPRIM_OF = 2, NCTR_OF = 3, PTR_EXP = 5, PTR_COEF
 #define BOHR_ANG 1.8897261246257702
 
 typedef struct {
-    int natm, nbas, nao, nelec, nocc;
+    int natm, nbas, nao, nelec, nocc; /* nocc: occupied orbitals of the first spin */
+    int nspin, nel[2];                /* orbital sets, 1 when restricted, and the occupied orbitals of each */
     int *atm, *bas, *z;
     double *env, *xyz_d;
     float *xyz_f;
@@ -48,11 +49,14 @@ typedef struct {
     int64_t *offs, naux, nfit, nsh;
 } gdft_dfit;
 
-/* converged wave function and the integral data later stages reuse */
+/* converged wave function and the integral data later stages reuse: C (nspin, n, nmo), eps (nspin, nmo), the total
+ * density D (n, n) and the densities Ds (nspin, n, n) of the orbital sets */
 typedef struct {
     int64_t n, nmo;
     double *C, *eps, *D, *schwarz;
     float *C_f, *D_f, *C_occ, *dfb;
+    double *Ds;
+    float *Ds_f;
     void *ref; /* backend state, when the job carries one */
     gdft_tbls tbls;
     gdft_dfit df;
@@ -84,7 +88,11 @@ int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, in
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
-                   const double *dens, const float *occ, int64_t no, double *grad);
+                   const double *dens, const float *const *occ, const int64_t *no, int nset, double *grad);
+/* <S**2> of the determinant of ca and cb (n, nmo) with na >= nb occupied orbitals under the overlap ovlp (n, n),
+ * before and after annihilation of the next higher spin; 0 or -1 */
+int gdft_spin_sqr(const gdft_blas *bl, const float *ovlp, int64_t n, int64_t nmo, const float *ca, const float *cb,
+                  int64_t na, int64_t nb, double *s2, double *s2a);
 void gdft_dfit_free(gdft_dfit *d);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
                  gdft_res *res, double *mark);

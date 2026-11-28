@@ -1,20 +1,21 @@
-/* Restricted SCF with incremental or fitted J and K, DIIS and an optional XC term. */
+/* Restricted and unrestricted SCF with fitted J and K, DIIS and an optional XC term. An orbital set is one spin of an
+ * unrestricted job, or the doubly occupied orbitals of a restricted one. */
 #include "priv.h"
 #include "gdft_linalg.h"
 
 enum { SCF_DIIS_MAX = 8 };
 
 /* Pulay commutator E = X^T (F D S - S D F) X in double (permitted SCF fixed-point exception). When D = L L^T
- * (it > 0), factoring through L (n, nocc) cuts the work to 8 n^2 nocc double FLOPs while avoiding float32
+ * (it > 0), factoring through L = sqrt(occ) C (n, nocc) cuts the work to 8 n^2 nocc double FLOPs while avoiding float32
  * amplification by ||X||_2^2 = 1 / lambda_min(S). */
-static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t nocc, int use_occ,
+static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t nocc, double occ, int use_occ,
                          const double *F, const double *D, const double *C, const double *X, const double *SX,
                          double *T1, double *T2, double *M, double *L, double *A, double *B, double *err) {
     GDFT_SPAN_FN("drv");
     if (use_occ && nocc > 0 && 4 * nocc < 3 * n) {
-        const double s2 = sqrt(2.0);
+        const double wt = sqrt(occ);
         for (int64_t r = 0; r < n; r++)
-            for (int64_t k = 0; k < nocc; k++) L[r * nocc + k] = s2 * C[r * nmo + k];
+            for (int64_t k = 0; k < nocc; k++) L[r * nocc + k] = wt * C[r * nmo + k];
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nocc, n, 1.0, F, n, L, nocc, 0.0, T1, nocc);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nocc, n, 1.0, X, nmo, T1, nocc, 0.0, B, nocc);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nocc, n, 1.0, SX, nmo, L, nocc, 0.0, A, nocc);
@@ -114,6 +115,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int status = 0;
     const double run0 = *mark;
     int64_t n = m.nao, nn = n * n;
+    const int ns = m.nspin;
+    const double occ = ns == 1 ? 2.0 : 1.0; /* electrons per occupied orbital */
     int64_t w1 = gdft_query_work(ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
     int64_t wkin = gdft_query_work(ci->kin,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
     int64_t wnuc = gdft_query_work(ci->nuc,  2, m.atm, m.natm, m.bas, m.nbas, m.env);
@@ -154,9 +157,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     free(sh0); free(sh1);
 
     double *X_d = calloc((size_t)nn, sizeof(double));
-    double *C_d = calloc((size_t)nn, sizeof(double));
-    double *eps_d = calloc((size_t)n, sizeof(double));
-    double *F_d = calloc((size_t)nn, sizeof(double));
+    double *C_d = calloc((size_t)(ns * nn), sizeof(double));
+    double *eps_d = calloc((size_t)(ns * n), sizeof(double));
+    double *F_d = calloc((size_t)(ns * nn), sizeof(double));
     double edge[2] = {0.0, -1.0};
     int64_t nmo = gdft_scf_orth_d(&bl, n, S_d, 1e-7, X_d, edge);
 
@@ -169,45 +172,58 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *B_d = malloc((size_t)(nmo * (m.nocc > 0 ? m.nocc : 1)) * sizeof(double));
     bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, S_d, n, X_d, nmo, 0.0, SX_d, nmo);
 
-    float *C_f = calloc((size_t)(n * nmo), sizeof(float));
+    float *C_f = calloc((size_t)(ns * n * nmo), sizeof(float));
     float *D_f = calloc((size_t)nn, sizeof(float));
-    float *vxc_f = calloc((size_t)nn, sizeof(float));
+    float *Ds_f = calloc((size_t)(ns * nn), sizeof(float));
+    float *vxc_f = calloc((size_t)(ns * nn), sizeof(float));
 
     int64_t *occ_idx = malloc((size_t)m.nocc * sizeof(int64_t));
     double *occ_wt_d = malloc((size_t)m.nocc * sizeof(double));
     double *fac_d = malloc((size_t)(n * m.nocc) * sizeof(double));
-    float *C_occ = malloc((size_t)(n * m.nocc) * sizeof(float));
-    for (int64_t i = 0; i < m.nocc; i++) { occ_idx[i] = i; occ_wt_d[i] = sqrt(2.0); }
+    float *C_occ = malloc((size_t)(ns * n * m.nocc) * sizeof(float));
+    for (int64_t i = 0; i < m.nocc; i++) { occ_idx[i] = i; occ_wt_d[i] = sqrt(occ); }
+    const float *occ_ptrs[2] = {C_occ, C_occ + n * m.nocc};
+    const int64_t nel[2] = {m.nel[0], m.nel[1]};
 
-    double *D_d = calloc((size_t)nn, sizeof(double));
-    double *jk_d = calloc((size_t)(2 * nn), sizeof(double));
+    /* the densities of the orbital sets and, for two sets, their sum */
+    double *D_d = calloc((size_t)(ns * nn), sizeof(double));
+    double *Dt_d = ns == 1 ? D_d : calloc((size_t)nn, sizeof(double));
+    double *jk_d = calloc((size_t)((1 + ns) * nn), sizeof(double));
 
     /* SAD initial guess, or the converged density of the previous geometry */
-    const int carried = warm && warm->dens && warm->size == nn;
+    const int carried = warm && warm->dens && warm->size == ns * nn;
     const int guessed = !carried && job->guess && job->guess->dens;
     const int cold = !carried && !guessed;
     if (carried)
-        memcpy(D_d, warm->dens, (size_t)nn * sizeof(double));
+        memcpy(D_d, warm->dens, (size_t)(ns * nn) * sizeof(double));
     else if (guessed && job->guess->nao != n)
         status = -1;
     else if (guessed)
         for (int64_t i = 0; i < nn; i++) D_d[i] = (double)job->guess->dens[i];
     else if (gdft_sad_guess(&m, job, D_d))
         status = -1;
+    if (!carried && ns == 2) {
+        /* the guess is a total density; a checkpoint of two spins also holds their difference */
+        const float *diff = guessed && !status ? job->guess->spin_dens : NULL;
+        for (int64_t i = 0; i < nn; i++) {
+            const double total = D_d[i], half = diff ? (double)diff[i] : 0.0;
+            D_d[i] = 0.5 * (total + half), D_d[nn + i] = 0.5 * (total - half);
+        }
+    }
 
     /* SCF fixed-point state (Fock, Pulay commutator, DIIS history) stays in double (permitted AGENTS.md exception):
      * float32 V+J cancellation, ||X||_2^2 noise amplification in X^T(FDS-SDF)X, and ill-conditioned DIIS B-matrices
      * added 1-4 SCF iterations while saving < 0.2% of wall time. */
     double *diis_f[SCF_DIIS_MAX], *diis_e[SCF_DIIS_MAX];
     for (int i = 0; i < SCF_DIIS_MAX; i++) {
-        diis_f[i] = malloc((size_t)nn * sizeof(double));
-        diis_e[i] = malloc((size_t)(nmo * nmo) * sizeof(double));
+        diis_f[i] = malloc((size_t)(ns * nn) * sizeof(double));
+        diis_e[i] = malloc((size_t)(ns * nmo * nmo) * sizeof(double));
     }
-    double *err_d = calloc((size_t)(nmo * nmo), sizeof(double));
+    double *err_d = calloc((size_t)(ns * nmo * nmo), sizeof(double));
     int diis_cnt = 0, crs_diis = 0;
 
     double e_prev = 0.0, e_tot = 0.0, rmsd = 0.0, e_tol = 0.0;
-    double *last_d = malloc((size_t)nn * sizeof(double));
+    double *last_d = malloc((size_t)(ns * nn) * sizeof(double));
     int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT, it = 0, done = 0;
     /* the coarse quadrature never outlasts half the default limit, however large the limit is */
     const int crs_last = (max_it < GDFT_SCF_MAXIT ? max_it : GDFT_SCF_MAXIT) / 2;
@@ -217,22 +233,25 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     void *ref = job->ref ? job->ref->open(&tbls, ci, schwarz, fs.is_dft, nthreads) : NULL;
     if (!dfb && !ref) status = -1;
     const int64_t nfit = dctx.nfit;
+    /* occupied factors L_s of the densities, one set after the other */
     float *df_occ = NULL;
-    int64_t df_no = m.nocc;
+    int64_t df_no[2] = {nel[0], nel[1]}, df_at[2] = {0, n * n};
     if (dfb && fs.hyb_x != 0.0) {
-        /* occupied factor of the guess density: D = L L^T (only needed when exact exchange runs) */
+        /* those of the guess: D_s = L_s L_s^T (only needed when exact exchange runs) */
         double *vec = malloc((size_t)nn * sizeof(double)), *val = malloc((size_t)n * sizeof(double));
-        memcpy(vec, D_d, (size_t)nn * sizeof(double));
-        gdft_eigh(&bl, n, vec, val);
-        df_no = 0;
-        for (int64_t k = 0; k < n; k++)
-            if (val[k] > 1e-8) df_no++;
-        df_occ = malloc((size_t)(n * (df_no > m.nocc ? df_no : m.nocc)) * sizeof(float));
-        for (int64_t k = 0, c1 = 0; k < n; k++) {
-            if (!(val[k] > 1e-8)) continue;
-            const double sv = sqrt(val[k]);
-            for (int64_t r = 0; r < n; r++) df_occ[r * df_no + c1] = (float)(vec[k * n + r] * sv);
-            c1++;
+        df_occ = malloc((size_t)(ns * nn) * sizeof(float));
+        for (int s = 0; s < ns; s++) {
+            memcpy(vec, D_d + s * nn, (size_t)nn * sizeof(double));
+            gdft_eigh(&bl, n, vec, val);
+            df_no[s] = 0;
+            for (int64_t k = 0; k < n; k++)
+                if (val[k] > 1e-8) df_no[s]++;
+            for (int64_t k = 0, c1 = 0; k < n; k++) {
+                if (!(val[k] > 1e-8)) continue;
+                const double sv = sqrt(val[k]);
+                for (int64_t r = 0; r < n; r++) df_occ[df_at[s] + r * df_no[s] + c1] = (float)(vec[k * n + r] * sv);
+                c1++;
+            }
         }
         free(vec); free(val);
     }
@@ -247,47 +266,65 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     for (it = 0; !status && it < max_it; it++) {
         const double iter0 = *mark;
         int64_t nk_need = fs.hyb_x != 0.0 ? 1 : 0;
+        if (ns == 2)
+            for (int64_t i = 0; i < nn; i++) Dt_d[i] = D_d[i] + D_d[nn + i];
         if (dfb) {
-            if (nk_need && it > 0) {
-                df_no = m.nocc;
-                for (int64_t r = 0; r < n; r++)
-                    for (int64_t k = 0; k < df_no; k++) df_occ[r * df_no + k] = (float)(sqrt(2.0) * C_d[r * nmo + k]);
+            gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
+            for (int s = 0; nk_need && s < ns; s++) {
+                if (it > 0) {
+                    df_no[s] = nel[s];
+                    for (int64_t r = 0; r < n; r++)
+                        for (int64_t k = 0; k < nel[s]; k++)
+                            df_occ[df_at[s] + r * nel[s] + k] = (float)(sqrt(occ) * C_d[s * nn + r * nmo + k]);
+                }
+                double *ex = jk_d + (1 + s) * nn;
+                if (df_no[s])
+                    status |= gdft_df_ex_f(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], 32, nthreads, ex);
+                else
+                    memset(ex, 0, (size_t)nn * sizeof(double));
             }
-            gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, D_d, 1, NULL, jk_d, nthreads);
-            if (nk_need) gdft_df_ex_f(&bl, nfit, n, df_no, dfb, df_occ, 32, nthreads, jk_d + nn);
         } else {
             job->ref->fock(ref, it, (int)nk_need, D_d, jk_d);
         }
         lap_stage(res->stage_ms, GDFT_ST_JK, mark);
         double exc_val = 0.0;
-        for (int64_t i = 0; i < nn; i++) D_f[i] = (float)D_d[i];
+        for (int64_t i = 0; i < ns * nn; i++) Ds_f[i] = (float)D_d[i];
+        memset(vxc_f, 0, (size_t)(ns * nn) * sizeof(float));
         if (fs.is_dft) {
-            for (int64_t r = 0; r < n; r++)
-                for (int64_t col = 0; col < m.nocc; col++)
-                    C_occ[r * m.nocc + col] = (float)(sqrt(2.0) * C_d[r * nmo + col]);
-            const float *occ_ptrs[1] = {C_occ};
-            int64_t nocc64[1] = {m.nocc};
+            for (int s = 0; s < ns; s++)
+                for (int64_t r = 0; r < n; r++)
+                    for (int64_t col = 0; col < nel[s]; col++)
+                        C_occ[s * n * m.nocc + r * nel[s] + col] = (float)(sqrt(occ) * C_d[s * nn + r * nmo + col]);
+            /* a spin without electrons has no orbitals to evaluate the density from */
+            const int by_occ = it > 0 && nel[ns - 1] > 0;
             float tot[2] = {0, 0};
-            memset(vxc_f, 0, (size_t)nn * sizeof(float));
-            gdft_xc_vpot(&m.xc_basis, crs ? &cg.xc_grid : &grid.xc_grid, &fs.xc, &bl, 1, fs.level, D_f, it > 0 ? occ_ptrs : NULL, nocc64, nthreads, vxc_f, tot);
+            status |= gdft_xc_vpot(&m.xc_basis, crs ? &cg.xc_grid : &grid.xc_grid, &fs.xc, &bl, ns, fs.level, Ds_f,
+                                   by_occ ? occ_ptrs : NULL, nel, nthreads, vxc_f, tot);
             exc_val = (double)tot[0];
-        } else {
-            memset(vxc_f, 0, (size_t)nn * sizeof(float));
         }
 
         lap_stage(res->stage_ms, GDFT_ST_XC, mark);
+        /* K[D] of a restricted job is the exchange of both spins, so half of it acts on each */
+        const double kfac = (ns == 1 ? 0.5 : 1.0) * fs.hyb_x;
         double tr_h = 0.0, tr_j = 0.0, tr_k = 0.0;
-        for (int64_t i = 0; i < nn; i++) {
-            double jv = jk_d[i], kv = jk_d[nn + i];
-            F_d[i] = H_d[i] + jv - 0.5 * fs.hyb_x * kv + (double)vxc_f[i];
-            tr_h += D_d[i] * H_d[i];
-            tr_j += D_d[i] * jv;
-            tr_k += D_d[i] * kv;
-        }
-        e_tot = tr_h + 0.5 * tr_j - 0.25 * fs.hyb_x * tr_k + exc_val + enuc;
+        for (int s = 0; s < ns; s++)
+            for (int64_t i = 0; i < nn; i++) {
+                double jv = jk_d[i], kv = jk_d[(1 + s) * nn + i];
+                F_d[s * nn + i] = H_d[i] + jv - kfac * kv + (double)vxc_f[s * nn + i];
+                tr_h += D_d[s * nn + i] * H_d[i];
+                tr_j += D_d[s * nn + i] * jv;
+                tr_k += D_d[s * nn + i] * kv;
+            }
+        e_tot = tr_h + 0.5 * tr_j - 0.5 * kfac * tr_k + exc_val + enuc;
 
-        const double max_err = scf_grad_d(&bl, n, nmo, m.nocc, it > 0, F_d, D_d, C_d, X_d, SX_d,
-                                          T1_d, T2_d, M_d, L_d, A_d, B_d, err_d);
+        double max_err = 0.0;
+        for (int s = 0; s < ns; s++) {
+            /* the commutator of one spin is half that of a closed shell, which the criterion is set for */
+            const double one = (double)ns * scf_grad_d(&bl, n, nmo, nel[s], occ, it > 0, F_d + s * nn, D_d + s * nn,
+                                                       C_d + s * nn, X_d, SX_d, T1_d, T2_d, M_d, L_d, A_d, B_d,
+                                                       err_d + s * nmo * nmo);
+            max_err = one > max_err ? one : max_err;
+        }
         GDFT_COUNTER("scf_energy", e_tot);
         GDFT_COUNTER("scf_error", max_err);
         if (job->on_scf) job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
@@ -311,8 +348,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt++;
         }
         const int slot = diis_cnt - 1;
-        memcpy(diis_f[slot], F_d, (size_t)nn * sizeof(double));
-        memcpy(diis_e[slot], err_d, (size_t)(nmo * nmo) * sizeof(double));
+        memcpy(diis_f[slot], F_d, (size_t)(ns * nn) * sizeof(double));
+        memcpy(diis_e[slot], err_d, (size_t)(ns * nmo * nmo) * sizeof(double));
         if (crs) crs_diis = diis_cnt;
         if (!crs && crs_diis > 0 && diis_cnt - crs_diis >= 2) {
             /* once two fine-grid vectors exist, evict the coarse history without dropping to a Roothaan step */
@@ -326,45 +363,61 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt -= drop;
             crs_diis = 0;
         }
-        scf_diis_d(diis_cnt, nn, nmo * nmo, diis_f, diis_e, F_d);
+        scf_diis_d(diis_cnt, ns * nn, ns * nmo * nmo, diis_f, diis_e, F_d);
 
         if (swc) {
             crs = 0;
         }
 
-        gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
-        memcpy(last_d, D_d, (size_t)nn * sizeof(double));
-        gdft_scf_dens_d(&bl, n, nmo, m.nocc, C_d, occ_idx, occ_wt_d, fac_d, D_d);
+        memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
+        for (int s = 0; s < ns; s++) {
+            gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
+            gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
+        }
         double moved = 0.0;
 #pragma omp simd reduction(+ : moved)
-        for (int64_t i = 0; i < nn; i++) moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);
-        rmsd = sqrt(moved / (double)nn);
+        for (int64_t i = 0; i < ns * nn; i++) moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);
+        rmsd = sqrt(moved / (double)(ns * nn));
         gdft_prop *prop = res->prop;
-        if (it == 0 && prop && prop->guess && !job->nosymm) {
-            for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
+        for (int s = 0; it == 0 && !status && s < ns; s++) {
+            int *guess = prop ? s ? prop->guess_b : prop->guess : NULL;
+            if (!guess || job->nosymm) continue;
+            for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[s * nn + i];
             gdft_prop first = *prop;
-            first.irr = prop->guess, first.nirr = 0;
+            first.irr = guess, first.nirr = 0;
             status = gdft_sym_orbs(&m, job->bl, C_f, nmo, nmo < prop->cap ? nmo : prop->cap, nthreads, &first);
-            if (!first.nirr) prop->guess[0] = -1;
+            if (!first.nirr) guess[0] = -1;
         }
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
         GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
     }
     lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
-    for (int64_t i = 0; i < nn; i++) D_f[i] = (float)D_d[i];
-    for (int64_t i = 0; i < n * nmo; i++) C_f[i] = (float)C_d[i];
+    if (ns == 2)
+        for (int64_t i = 0; i < nn; i++) Dt_d[i] = D_d[i] + D_d[nn + i];
+    for (int64_t i = 0; i < nn; i++) D_f[i] = (float)Dt_d[i];
+    for (int64_t i = 0; i < ns * nn; i++) Ds_f[i] = (float)D_d[i];
+    /* orbitals (nspin, n, nmo): the sets of C_d start nn apart, those of C_f follow each other */
+    for (int s = 0; s < ns; s++)
+        for (int64_t i = 0; i < n * nmo; i++) C_f[s * n * nmo + i] = (float)C_d[s * nn + i];
+    res->s2 = res->s2a = 0.0;
+    if (!status && ns == 2) {
+        float *ovlp = malloc((size_t)nn * sizeof(float));
+        for (int64_t i = 0; ovlp && i < nn; i++) ovlp[i] = (float)S_d[i];
+        status = !ovlp || gdft_spin_sqr(&bl, ovlp, n, nmo, C_f, C_f + n * nmo, nel[0], nel[1], &res->s2, &res->s2a);
+        free(ovlp);
+    }
     res->energy = e_tot;
     res->iters = it;
     res->scf_unconv = !status && !done;
     res->nmo = nmo, res->s_kept = edge[0], res->s_dropped = edge[1];
     res->scf_rmsd = rmsd, res->scf_etol = e_tol;
     if (warm) {
-        if (warm->size != nn) {
+        if (warm->size != ns * nn) {
             free(warm->dens);
-            warm->dens = malloc((size_t)nn * sizeof(double));
-            warm->size = nn;
+            warm->dens = malloc((size_t)(ns * nn) * sizeof(double));
+            warm->size = ns * nn;
         }
-        memcpy(warm->dens, D_d, (size_t)nn * sizeof(double));
+        memcpy(warm->dens, D_d, (size_t)(ns * nn) * sizeof(double));
     }
 
     for (int i = 0; i < SCF_DIIS_MAX; i++) {
@@ -379,15 +432,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     free(vxc_f);
     free(occ_idx); free(occ_wt_d); free(fac_d);
     free(jk_d); free(df_occ);
-    *w = (gdft_wfn){n, nmo, C_d, eps_d, D_d, schwarz, C_f, D_f, C_occ, dfb, ref, tbls, dctx};
+    *w = (gdft_wfn){n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, tbls, dctx};
     /* spans the stage laps, which the clock of this function does not enclose */
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;
 }
 
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job) {
+    if (w->Ds != w->D) free(w->Ds);
     free(w->C); free(w->eps); free(w->D); free(w->schwarz);
-    free(w->C_f); free(w->D_f); free(w->C_occ);
+    free(w->C_f); free(w->D_f); free(w->Ds_f); free(w->C_occ);
     gdft_dfit_free(&w->df);
     if (w->ref) job->ref->close(w->ref);
 }

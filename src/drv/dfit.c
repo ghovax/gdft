@@ -58,18 +58,20 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
     return store;
 }
 
-/* adds the fitted two-electron gradient; occ holds L with D = L L^T */
+/* adds the fitted two-electron gradient of the total density; occ holds L_s with D_s = L_s L_s^T of nset orbital
+ * sets, D itself for one set and the two spin densities for two */
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
-                   const double *dens, const float *occ, int64_t no, double *grad) {
+                   const double *dens, const float *const *occ, const int64_t *no, int nset, double *grad) {
     const gdft_cint *ci = job->ci;
-    const double hyb_x = job->func->hyb_x;
+    /* the kernel takes hyb_x / 4 sum_s tr(D_s K_s), and unrestricted exchange is twice that */
+    const double hyb_x = (double)nset * job->func->hyb_x;
     const int nthreads = job->nthreads;
     void *opt = NULL;
     ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->store,
-                                 &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, hyb_x, 1e-10, (int *)m->atm,
+                                 &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, nset, hyb_x, 1e-10, (int *)m->atm,
                                  m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
     return bad;

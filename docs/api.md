@@ -50,12 +50,14 @@ gdft_trc_free();
 
 - `gdft_ckpt_save` writes a versioned, checksummed binary file through a temporary file and a rename; it does not call `fsync`.
 - `gdft_ckpt_load` fills a zeroed or previously loaded `gdft_ckpt`; `gdft_ckpt_free` releases it.
+- An unrestricted wave function adds `mo_b`, `eps_b` and `spin_dens`.
 - `gdft_fchk_save` writes the Gaussian formatted checkpoint; `build/formchk in.chk [out.fchk]` is the command line form.
 - Errors are `GDFT_CK_*` codes with text from `gdft_ckpt_strerror`.
 
 ## Driver job fields (`include/gdft_drv.h`)
 
 - `gdft_elem.ecp`: a semilocal effective core potential (`gdft_ecp`: core electrons, local angular momentum and terms in `float`) that replaces core electrons of the element, or null; its matrix enters the core Hamiltonian and its derivative the gradients. `gdft_ckpt.ncore` records the replaced electrons.
+- `smult`, `unres`: spin multiplicity (0 means 1) and separate alpha and beta orbitals, which an open shell needs; unrestricted jobs run energies, gradients and optimizations, not excited states or a `gdft_ref` backend. `gdft_func.xc` then holds spin-polarized libxc objects. `gdft_res.s2` and `s2a` are `<S**2>` before and after annihilation of the first contaminant, and `gdft_prop` needs `eps_b`, `irr_b` and `spin`.
 - `cartd`: six Cartesian functions per d shell (libcint's convention). The orbital shells then stop at d, and `gdft_cint` holds the Cartesian integrals with fitting entries (`eri2c`, `eri3c`, `iperi2c`, `iperi3c`) that take Cartesian orbital and spherical fitting shells. `gdft_xcbas.cartd` selects the Cartesian rows of the XC tables, `gdft_nfn` counts the functions of a shell, and `gdft_ckpt.cartd` records the choice.
 - `scf_maxit`, `opt_maxit`: cycle and step limits, 0 for the defaults; the step limit counts per run.
 - `guess`: checkpoint whose density starts the SCF.

@@ -91,9 +91,16 @@ static void tensor_back(const g16_frame *f, const float *std, double *out) {
 static void add_properties(entry_t *e, const g16_trace *t, const gdft_res *res) {
     const gjf_job *in = t->in;
     const gdft_prop *p = res->prop;
-    if (p->nirr) add(e, "\\State=1-%s", p->irr_name[0]);
+    const int state = p->nirr ? g16_state_irr(p, p->irr, in->unres ? p->irr_b : NULL) : -1;
+    if (state >= 0) add(e, "\\State=%d-%s", in->mult, p->irr_name[state]);
     add(e, "\\HF=");
     add_num(e, res->energy, 7);
+    if (in->unres) {
+        add(e, "\\S2=");
+        add_num(e, res->s2, 6);
+        add(e, "\\S2-1=0.\\S2A=");
+        add_num(e, res->s2a, 6);
+    }
     add(e, "\\RMSD=%.3e", res->scf_rmsd);
     if (in->work == GJF_FORCE || in->work == GJF_OPT) {
         double sum = 0.0;
@@ -131,14 +138,14 @@ int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz
     const char *type = in->work == GJF_OPT ? "FOpt" : in->work == GJF_FORCE ? "Force" : "SP";
     char method[32];
     if (!in->exc)
-        snprintf(method, sizeof(method), "%s", g16_method(in->func));
+        snprintf(method, sizeof(method), "%s", g16_method(in->func, in->unres));
     else {
         const char *kind = in->exc == 1 ? "TD" : in->func == GJF_HF ? "CIS" : "TDA";
         /* no orbitals are frozen, so no -FC follows */
         if (in->func == GJF_HF)
             snprintf(method, sizeof(method), "R%s", kind);
         else
-            snprintf(method, sizeof(method), "%s %s", g16_method(in->func), kind);
+            snprintf(method, sizeof(method), "%s %s", g16_method(in->func, 0), kind);
     }
     add(&e, "1\\1\\GINC-%s\\%s\\%s\\%s\\%s\\%s\\%s\\0\\\\%s\\\\%s\\\\%d,%d", host, type, method, in->label, formula, user,
         date + (date[0] == ' '), in->route, in->title, in->charge, in->mult);
