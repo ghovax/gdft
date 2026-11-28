@@ -24,11 +24,11 @@ The shape of the code, the numerics, the memory model and the validation are in 
 
 ## Rules for the repository
 
-- **Names:** test functions and module-level helper functions use three or four words, no articles and no prepositions (`restricted_potential_matches_pyscf`, not `the_potential_of_a_restricted_density_matches`). File-private constants take a leading underscore; public constants do not.
-- **Quality gates before a commit:** a CMake build without new warnings, `uv run ruff format <files>` and `uv run ruff check <files>` for Python files, then the tests that touch the change. Run all of `ctest` for a change to a public signature or to shared machinery.
+- **Names:** test cases and helper functions use compact C-style technical names (three to four words, no articles or prepositions, e.g. `t_bas_mat`, `run_ok`, `restricted_potential_matches_pyscf`). File-private constants take a leading underscore; public constants do not.
+- **Quality gates before a commit:** a CMake build without new warnings, `uv run ruff format <files>` and `uv run ruff check <files>` for Python files, ASan/static-analyzer verification on changed C paths (keeping `build_asan/` in `.gitignore`), and full `ctest --test-dir build --output-on-failure`.
 - **Commits:** one logical unit per commit, explicit paths, a message that states why the change is right, and the trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Never `git add -A`, never push this repository.
 - **Documentation:** Markdown in this repository uses lists rather than long paragraphs, avoids the arrow character (write the relation in words or in parentheses), and does not wrap a sentence with an arbitrary line break. Measurements belong in the output of `benchmarks/`, not in prose.
-- **Benchmarks:** the case table in `benchmarks/mol_bench.c` is data, so a new benchmark is a row. Any published ratio names the commit it came from, and a case whose reference number comes from a different tree is not a comparison.
+- **Benchmarks and geometries:** the case table in `benchmarks/mol_bench.c` is data, so a new benchmark is a row, with all molecular geometries codified inline in `benchmarks/mol_xyz.h` (never an external `molecules/` directory). Any published ratio names the commit it came from, and a case whose reference number comes from a different tree is not a comparison.
 
 ## How the work is run
 
@@ -37,13 +37,8 @@ The shape of the code, the numerics, the memory model and the validation are in 
 - **Briefs stand alone.** A sub-agent sees none of the conversation, so its brief carries the goal, the exact paths, the measured evidence that motivates the work, the acceptance gates with their reference values, the rules of this file, and the report it owes back. A brief that says "continue what we discussed" is useless.
 - **Peers are named.** Each brief lists the other running agents and their scopes, so a sub-agent can coordinate instead of colliding.
 - **No nesting.** Sub-agents do not spawn sub-agents; the coordinator owns the fan-out, so the number of moving parts stays visible in one place.
-- **The cluster measures, the laptop does not.** Benchmarks, timings, and any run longer than a toy case go to the compute nodes through the cluster skill. The development machine is a laptop with a thermal budget; a long local run is a defect in the process, not a shortcut.
+- **Python-driven workflow:** all repository searches, reads, edits, builds, and checks run through minified Python scripts via `uv run python` (`/python` skill) rather than raw shell utilities (`grep`, `sed`, `cat`, `ls`, `find`).
+- **In-memory tests and stress coverage:** tests run strictly in memory (never writing `.chk` or temporary files to disk or invoking shell `rm`), and iterative solvers (SCF, NDDO, geometry optimization, TS, IRC, CC) carry state-of-the-art anti-oscillation safeguards exercised by broad adversarial stress tests.
+- **Optimize edited paths:** performance-optimize newly added or edited hot paths before finalizing.
+- **The cluster measures, the laptop does not.** Benchmarks, timings, and Gaussian 16 comparisons run on the compute nodes through the unified `cluster` skill. The development machine is a laptop with a thermal budget; a long local run is a defect in the process, not a shortcut.
 - **Sub-agents report numbers, not intentions.** Each report states the commits it made, the measurements before and after with the tree they came from, what is still red, and every file it changed.
-
-## Development preferences
-
-- **Python-driven workflow:** run all repository searches, reads, edits, builds, and checks through minified Python scripts via `uv run python` rather than shell utilities (`grep`, `sed`, `cat`, `ls`, `find`).
-- **In-memory tests only:** tests never write `.chk` or temporary files to disk or invoke shell cleanup (`rm`), and benchmark/test geometries live inline in code rather than an external `molecules/` directory.
-- **Compact C-style naming:** test cases and helper functions use compact C-style technical names (three to four words, no articles or prepositions).
-- **Anti-oscillation and stress coverage:** iterative solvers (SCF, NDDO, geometry optimization, TS, IRC, CC) guard against oscillation with state-of-the-art damping/backtracking/DIIS safeguards, exercised by broad adversarial stress tests.
-- **Sanitizers and optimization:** verify changes with ASan/static analysis (keeping auxiliary build directories such as `build_asan/` in `.gitignore`) and optimize newly added or edited hot paths before finalizing.
