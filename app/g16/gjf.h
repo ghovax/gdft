@@ -9,7 +9,7 @@ typedef enum {
     GJF_B3LYP, GJF_PBE0, GJF_B3PW91, GJF_B3P86, GJF_O3LYP, GJF_BHANDHLYP,
     GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X, GJF_FUNC_COUNT
 } gjf_func;
-typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB } gjf_work;
+typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC } gjf_work;
 typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
 /* where the molecule comes from: the input, the checkpoint (Geom=Check), or the checkpoint together with title,
  * charge and multiplicity (Geom=AllCheck, Opt=Restart) */
@@ -38,7 +38,9 @@ typedef struct {
     gjf_work work;
     gjf_level level;
     gjf_geom geom;
-    int nstates, tight, guess_read, guess_mix, guess_alter, n_alter, opt_restart, stab_opt;
+    int nstates, tight, guess_read, guess_mix, guess_alter, n_alter, opt_restart, opt_ts, opt_calcfc, stab_opt;
+    int irc_dir, irc_maxpoints;
+    double irc_stepsize;
     int alter[64][3];
     int spin; /* excited states: 0 singlets, 1 triplets, 2 both */
     int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */

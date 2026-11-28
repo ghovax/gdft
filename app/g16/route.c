@@ -89,7 +89,7 @@ const char *gjf_basis_key(const char *name) {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, stab, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
+    int method, basis, sp, force, opt, stab, irc, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
     int full;
 } route_t;
 
@@ -103,7 +103,7 @@ static int cycle_limit(gjf_rd *rd, const char *opt, int *out) {
 /* Restart and MaxCycle are honored. Keywords that change only the path are accepted; anything that would change the result
  * is an error. */
 static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
-    static const char *const PATH[] = {"calcfc",    "gdiis",     "gediis",  "rfo", "noeigentest",
+    static const char *const PATH[] = {"gdiis",     "gediis",  "rfo", "noeigentest",
                                        "cartesian", "redundant", "maxstep", NULL};
     static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
     char key[TOK_CAP];
@@ -111,6 +111,12 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
         gjf_key(opt[i], key, sizeof(key));
         if (!strcasecmp(opt[i], "restart")) {
             job->opt_restart = 1;
+        } else if (!strcasecmp(opt[i], "ts")) {
+            job->opt_ts = 1;
+        } else if (!strcasecmp(opt[i], "calcfc")) {
+            if (job->opt_calcfc < 1) job->opt_calcfc = 1;
+        } else if (!strcasecmp(opt[i], "calcall")) {
+            job->opt_calcfc = 2;
         } else if (gjf_listed(key, LIMIT)) {
             if (cycle_limit(rd, opt[i], &job->opt_maxit)) return -1;
         } else if (!gjf_listed(key, PATH)) {
@@ -259,6 +265,22 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);
     if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
+    if (!strcasecmp(key, "irc")) {
+        r->irc = 1;
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            if (!strcasecmp(opt[i], "forward")) job->irc_dir = 1;
+            else if (!strcasecmp(opt[i], "reverse")) job->irc_dir = -1;
+            else if (!strcasecmp(opt[i], "both")) job->irc_dir = 0;
+            else if (!strcasecmp(opt[i], "calcfc")) { /* default */ }
+            else if (!strncasecmp(opt[i], "maxpoints=", 10) && gjf_int(opt[i] + 10, &val) && val > 0)
+                job->irc_maxpoints = val;
+            else if (!strncasecmp(opt[i], "stepsize=", 9) && gjf_int(opt[i] + 9, &val) && val > 0)
+                job->irc_stepsize = 0.01 * (double)val;
+            else return gjf_fail(rd, "unsupported IRC option: %s", opt[i]);
+        }
+        return 0;
+    }
     if (!strcasecmp(key, "stable")) {
         r->stab = 1;
         for (int i = 0; i < nopt; i++) {
@@ -348,7 +370,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
 
     const int exc = r.td || r.tda || r.cis;
     /* Force and Opt combine with an excited-state method, which then names the state they act on */
-    if (r.sp + r.force + r.opt + r.stab > 1 || r.td + r.tda + r.cis > 1)
+    if (r.sp + r.force + r.opt + r.stab + r.irc > 1 || r.td + r.tda + r.cis > 1)
         return gjf_fail(rd, "one job type and one excited-state method per step");
     if (r.freq && r.force) return gjf_fail(rd, "Force and Freq cannot be combined");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
@@ -366,7 +388,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (job->pseudo && strcmp(job->basis, "gen")) return gjf_fail(rd, "Pseudo=Read needs a general basis: use GenECP");
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
     job->exc = (r.tda || r.cis) ? 2 : r.td ? 1 : 0;
-    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
+    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : r.irc ? GJF_IRC : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
     job->nstates = r.nstates ? r.nstates : 3;
     job->spin = r.spin;
     job->full = r.full;

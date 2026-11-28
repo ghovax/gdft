@@ -223,6 +223,14 @@ static void stable_options_parse(void) {
     ASSERT_TRUE(job.work == GJF_STAB && job.stab_opt);
 }
 
+static void ts_and_irc_parse(void) {
+    ASSERT_EQ(parse_text("# hf/sto-3g opt=(ts,calcfc)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_OPT && job.opt_ts && job.opt_calcfc == 1);
+    ASSERT_EQ(parse_text("# hf/sto-3g irc=(forward,maxpoints=6,stepsize=12)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_IRC && job.irc_dir == 1 && job.irc_maxpoints == 6);
+    ASSERT_NEAR(job.irc_stepsize, 0.12, 1e-9);
+}
+
 static void unsupported_input_fails(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -264,6 +272,7 @@ int main(void) {
     dft_functionals_parse();
     rohf_prefix_parses();
     stable_options_parse();
+    ts_and_irc_parse();
     unsupported_input_fails();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

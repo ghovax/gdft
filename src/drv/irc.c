@@ -1,0 +1,143 @@
+/* Intrinsic reaction coordinate (IRC) path following in mass-weighted Cartesians. */
+#include "priv.h"
+#include "gdft_analysis.h"
+#include "gdft_pg.h"
+#include "gdft_linalg.h"
+
+static const double IRC_DEF_STEP = 0.10;
+static const double IRC_GTOL = 5e-4;
+enum { IRC_DEF_PTS = 10 };
+
+static void proj_mw(int natm, const float *rigid, int64_t rank, double *v) {
+    const int dof = 3 * natm;
+    for (int64_t r = 0; r < rank; r++) {
+        double dot = 0.0;
+        for (int i = 0; i < dof; i++) dot += (double)rigid[r * dof + i] * v[i];
+        for (int i = 0; i < dof; i++) v[i] -= dot * (double)rigid[r * dof + i];
+    }
+}
+
+int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
+                 double *xyz_out, gdft_res *res) {
+    GDFT_SPAN_FN("drv");
+    const int natm = job->natm, dof = 3 * natm;
+    if (natm <= 0) return -1;
+    const int maxpts = maxpoints > 0 ? maxpoints : IRC_DEF_PTS;
+    const double step = stepsize > 0.0 ? stepsize : IRC_DEF_STEP;
+    double *g_user = res->grad;
+    gdft_prop *prop = res->prop;
+    memset(res, 0, sizeof(*res));
+    res->grad = g_user, res->prop = prop;
+
+    float *masses = malloc((size_t)natm * sizeof(float));
+    float *xyz_f = malloc((size_t)dof * sizeof(float));
+    float *rigid = calloc((size_t)(6 * dof), sizeof(float));
+    double *sqrt_m = malloc((size_t)dof * sizeof(double));
+    double *q0 = malloc((size_t)dof * sizeof(double));
+    double *q = malloc((size_t)dof * sizeof(double));
+    double *at = malloc((size_t)dof * sizeof(double));
+    double *grad = malloc((size_t)dof * sizeof(double));
+    double *g_mw = malloc((size_t)dof * sizeof(double));
+    double *hess = calloc((size_t)(dof * dof), sizeof(double));
+    double *dipd = calloc((size_t)(3 * dof), sizeof(double));
+    double *evals = malloc((size_t)dof * sizeof(double));
+    double *ts_vec = malloc((size_t)dof * sizeof(double));
+    if (!masses || !xyz_f || !rigid || !sqrt_m || !q0 || !q || !at || !grad || !g_mw || !hess || !dipd || !evals ||
+        !ts_vec) {
+        free(masses), free(xyz_f), free(rigid), free(sqrt_m), free(q0), free(q), free(at), free(grad), free(g_mw),
+            free(hess), free(dipd), free(evals), free(ts_vec);
+        return -1;
+    }
+    for (int a = 0; a < natm; a++) {
+        masses[a] = gdft_pg_mass(job->z[a]);
+        const double sm = sqrt(masses[a] > 0.0f ? (double)masses[a] : 1.0);
+        for (int k = 0; k < 3; k++) {
+            const int i = 3 * a + k;
+            sqrt_m[i] = sm;
+            q0[i] = job->xyz[i] * sm;
+            xyz_f[i] = (float)job->xyz[i];
+        }
+    }
+    int64_t rank = 0;
+    gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6f, rigid, &rank);
+
+    gdft_warm warm = {NULL, 0};
+    gdft_freq freq_buf = {.hess = hess, .dipd = dipd};
+    gdft_res one = {.grad = grad, .freq = &freq_buf, .prop = prop};
+    int status = gdft_job_run(job, GDFT_FREQ, &warm, &one);
+    if (!status && one.scf_unconv) status = -1;
+    if (!status) {
+        res->energy = one.energy, res->s2 = one.s2, res->s2a = one.s2a;
+        res->nmo = one.nmo, res->s_kept = one.s_kept, res->s_dropped = one.s_dropped;
+        res->grad_max = one.grad_max, res->iters += one.iters;
+        if (trace) {
+            const gdft_irc_pt pt = {0, 0, 1, one.energy, 0.0, one.grad_max, job->xyz};
+            trace(ctx, &pt);
+        }
+        /* mass-weight Hessian and project rigid modes */
+        for (int i = 0; i < dof; i++)
+            for (int j = 0; j < dof; j++) hess[i * dof + j] /= sqrt_m[i] * sqrt_m[j];
+        for (int i = 0; i < dof; i++) proj_mw(natm, rigid, rank, hess + i * dof);
+        for (int j = 0; j < dof; j++) {
+            double col[1024];
+            if (dof <= 1024) {
+                for (int i = 0; i < dof; i++) col[i] = hess[i * dof + j];
+                proj_mw(natm, rigid, rank, col);
+                for (int i = 0; i < dof; i++) hess[i * dof + j] = col[i];
+            }
+        }
+        for (int i = 0; i < dof; i++)
+            for (int j = 0; j <= i; j++) {
+                const double v = 0.5 * (hess[i * dof + j] + hess[j * dof + i]);
+                hess[i * dof + j] = hess[j * dof + i] = v;
+            }
+        if (gdft_eigh(job->bl, dof, hess, evals)) status = -1;
+        else memcpy(ts_vec, hess, (size_t)dof * sizeof(double));
+    }
+
+    const int dirs[2] = {1, -1};
+    int tot_pts = 0;
+    for (int di = 0; di < 2 && !status; di++) {
+        const int d = dirs[di];
+        if ((dir > 0 && d < 0) || (dir < 0 && d > 0)) continue;
+        for (int i = 0; i < dof; i++) q[i] = q0[i] + (double)d * step * ts_vec[i];
+        double e_prev = res->energy;
+        for (int p = 1; p <= maxpts && !status; p++) {
+            for (int i = 0; i < dof; i++) {
+                at[i] = q[i] / sqrt_m[i];
+                xyz_f[i] = (float)at[i];
+            }
+            gdft_job pt_job = *job;
+            pt_job.xyz = at;
+            gdft_res pt_res = {.grad = grad, .prop = prop};
+            status = gdft_job_run(&pt_job, GDFT_FORCE, &warm, &pt_res);
+            if (status || pt_res.scf_unconv) { status = -1; break; }
+            res->iters += pt_res.iters;
+            res->energy = pt_res.energy, res->grad_max = pt_res.grad_max;
+            tot_pts++;
+            if (trace) {
+                const gdft_irc_pt pt = {p, d, d > 0 ? 1 : 2, pt_res.energy, (double)d * (double)p * step, pt_res.grad_max, at};
+                trace(ctx, &pt);
+            }
+            gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6f, rigid, &rank);
+            for (int i = 0; i < dof; i++) g_mw[i] = grad[i] / sqrt_m[i];
+            proj_mw(natm, rigid, rank, g_mw);
+            double gnorm = 0.0;
+            for (int i = 0; i < dof; i++) gnorm += g_mw[i] * g_mw[i];
+            gnorm = sqrt(gnorm);
+            if (gnorm < IRC_GTOL || (p > 1 && pt_res.energy > e_prev + 1e-5)) break;
+            e_prev = pt_res.energy;
+            for (int i = 0; i < dof; i++) q[i] -= step * g_mw[i] / gnorm;
+        }
+    }
+    if (!status) {
+        if (xyz_out) memcpy(xyz_out, at, (size_t)dof * sizeof(double));
+        if (g_user) memcpy(g_user, grad, (size_t)dof * sizeof(double));
+        res->steps = tot_pts;
+        res->converged = 1;
+    }
+    free(warm.dens);
+    free(masses), free(xyz_f), free(rigid), free(sqrt_m), free(q0), free(q), free(at), free(grad), free(g_mw),
+        free(hess), free(dipd), free(evals), free(ts_vec);
+    return status;
+}

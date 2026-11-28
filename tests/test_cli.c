@@ -195,7 +195,7 @@ static void stability_detects_and_optimizes(void) {
     write_text("st1.gjf", "# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
     ASSERT_EQ(run_g16("st1.gjf st1.log"), 0);
     read_text("st1.log", plain, sizeof(plain));
-    ASSERT_TRUE(strstr(plain, "RHF->UHF instability") != NULL);
+    ASSERT_TRUE(strstr(plain, "RHF -> UHF instability") != NULL);
     write_text("st2.gjf", "# rhf/sto-3g stable=opt\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n\n");
     ASSERT_EQ(run_g16("st2.gjf st2.log"), 0);
     read_text("st2.log", plain, sizeof(plain));
@@ -209,6 +209,23 @@ static void stability_detects_and_optimizes(void) {
     }
     ASSERT_TRUE(e < -0.90);
     remove("st1.gjf"), remove("st1.log"), remove("st2.gjf"), remove("st2.log");
+}
+
+static void ts_and_irc_follow_path(void) {
+    write_text("ts.gjf",
+               "# hf/sto-3g opt=(ts,calcfc)\n\nnh3 ts\n\n0 1\n"
+               "N 0 0 0.05\nH 1.0 0 0\nH -0.5 0.866025 0\nH -0.5 -0.866025 0\n\n");
+    ASSERT_EQ(run_g16("ts.gjf ts.log"), 0);
+    read_text("ts.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "Optimization completed.") != NULL);
+    write_text("irc.gjf",
+               "# hf/sto-3g irc=(both,maxpoints=2,stepsize=15)\n\nnh3 irc\n\n0 1\n"
+               "N 0 0 0\nH 1.012 0 0\nH -0.506 0.876418 0\nH -0.506 -0.876418 0\n\n");
+    ASSERT_EQ(run_g16("irc.gjf irc.log"), 0);
+    read_text("irc.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "Summary of reaction path following") != NULL);
+    ASSERT_TRUE(strstr(plain, "Reaction path calculation complete.") != NULL);
+    remove("ts.gjf"), remove("ts.log"), remove("irc.gjf"), remove("irc.log");
 }
 
 static void option_places_parse(void) {
@@ -242,6 +259,7 @@ int main(int argc, char **argv) {
     xc_functionals_match_oracle();
     rohf_matches_pyscf_oracle();
     stability_detects_and_optimizes();
+    ts_and_irc_follow_path();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
