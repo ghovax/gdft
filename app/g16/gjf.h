@@ -47,7 +47,7 @@ typedef struct {
     int root; /* excited state of interest, from 1 */
     int full; /* excited states correlate every electron: the Full option */
     int nfrozen; /* core orbitals left out of the excited states, set by the job setup */
-    int nosymm, rel;
+    int nosymm, rel, disp;
     int freq;           /* harmonic analysis, after the optimization when the work is one */
     int raman;          /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */

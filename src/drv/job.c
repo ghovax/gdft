@@ -182,6 +182,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         status = gdft_smd_cds(job, &m, &e_cds, NULL);
         if (!status) { res->smd_cds = e_cds, res->energy += e_cds; GDFT_COUNTER("smd_cds", e_cds); }
     }
+    if (!status && job->disp) {
+        double e_disp = 0.0;
+        status = gdft_disp_d3(job, &m, &e_disp, NULL);
+        if (!status) res->energy += e_disp;
+    }
     if (!status && job->ck) {
         if (gdft_ck_fill(job->ck, job, &m, &w, res->energy)) res->ck_fail++;
         gdft_ck_write(job, res);
@@ -206,6 +211,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             res->grad_max = 0.0;
             for (int i = 0; i < 3 * m.natm; i++) res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
         }
+        if (!status && job->disp && res->grad) {
+            status = gdft_disp_d3(job, &m, NULL, res->grad);
+            res->grad_max = 0.0;
+            for (int i = 0; i < 3 * m.natm; i++) res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
+        }
         if (!status && job->root > 0) {
             status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, !job->root_tda, res);
             res->grad_max = 0.0;
@@ -222,7 +232,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         if (own) free(own), res->grad = NULL;
     }
     if (!status && work == GDFT_FREQ) {
-        if (job->eps > 1.0 || m.necp || job->root > 0 || job->func->level > 1)
+        if (job->eps > 1.0 || m.necp || job->root > 0 || job->func->level > 1 || job->disp > 0)
             status = hess_fd(job, &w, &m, fs->is_dft ? &grid : NULL, res->freq);
         else {
             status = gdft_hess_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);

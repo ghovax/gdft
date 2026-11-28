@@ -204,6 +204,8 @@ typedef struct {
     int nosymm;             /* no symmetry labels */
     int rel;                /* 0: non-relativistic, 1: X2C, 2: DKH2 */
     int nddo;               /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO */
+    int disp;               /* 0: none, 1: GD3, 2: GD3BJ */
+    double disp_s6, disp_s8, disp_a1, disp_a2;
     double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm;               /* conductor-like response instead of the integral-equation one */
