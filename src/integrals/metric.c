@@ -136,7 +136,7 @@ void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, i
         for (int64_t p = 0; p < n; p++) x[m * n + p] *= (float)mf->scl[p];
 }
 
-enum { TRSM_NB = 64 }; /* right-hand sides of one threaded triangular solve */
+enum { TRSM_NB = 256 }; /* right-hand sides of one threaded triangular solve */
 
 /* facs transform raw <- L^-1 D raw (naux, pairs), threads owning column blocks. The block is solved in double against
  * the double factor and narrowed back, an exception to the float32 rule: a float32 solve moved the energy of indigo

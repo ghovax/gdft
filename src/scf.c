@@ -73,8 +73,12 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                 }
             }
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nbo, 1.0f, half, nbo, half, nbo, 0.0f, part, n);
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j <= i; j++) mine[i * n + j] += (double)part[i * n + j];
+            for (int64_t i = 0; i < n; i++) {
+                double *restrict mi = mine + i * n;
+                const float *restrict pi = part + i * n;
+#pragma omp simd
+                for (int64_t j = 0; j <= i; j++) mi[j] += (double)pi[j];
+            }
         }
     }
     if (!failed) reduce(ex, parts, (int64_t)(n * n), nthreads);
