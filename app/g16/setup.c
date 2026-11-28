@@ -181,16 +181,16 @@ typedef struct {
 } libset;
 
 static libset SETS[] = {
-    {"sto3g", "sto-3g.gbs", NULL}, {"sto6g", "sto-6g.gbs", NULL}, {"321g", "3-21g.gbs", NULL},
+    {"sto2g", "sto-2g.gbs", NULL}, {"sto3g", "sto-3g.gbs", NULL}, {"sto4g", "sto-4g.gbs", NULL}, {"sto6g", "sto-6g.gbs", NULL}, {"321g", "3-21g.gbs", NULL},
     {"631g", "6-31g.gbs", NULL}, {"631pg", "6-31pg.gbs", NULL}, {"631pgs", "6-31pgs.gbs", NULL},
     {"631pgss", "6-31pgss.gbs", NULL}, {"631ppgss", "6-31ppgss.gbs", NULL},
     {"6311g", "6-311g.gbs", NULL}, {"6311gs", "6-311gs.gbs", NULL}, {"6311gss", "6-311gss.gbs", NULL},
-    {"6311pgs", "6-311pgs.gbs", NULL}, {"6311pgss", "6-311pgss.gbs", NULL}, {"6311ppgss", "6-311ppgss.gbs", NULL},
+    {"6311pgs", "6-311pgs.gbs", NULL}, {"6311pgss", "6-311pgss.gbs", NULL}, {"6311ppgss", "6-311ppgss.gbs", NULL}, {"6311ppg2d2p", "6-311ppg2d2p.gbs", NULL},
     {"def2svpd", "def2svpd.gbs", NULL}, {"def2tzvp", "def2tzvp.gbs", NULL}, {"def2tzvpd", "def2tzvpd.gbs", NULL},
     {"def2tzvpp", "def2tzvpp.gbs", NULL}, {"def2tzvppd", "def2tzvppd.gbs", NULL},
-    {"def2qzvp", "def2qzvp.gbs", NULL}, {"def2qzvpp", "def2qzvpp.gbs", NULL},
+    {"def2qzvp", "def2qzvp.gbs", NULL}, {"def2qzvpp", "def2qzvpp.gbs", NULL}, {"def2qzvpd", "def2qzvpd.gbs", NULL},
     {"ccpvdz", "cc-pvdz.gbs", NULL}, {"ccpvtz", "cc-pvtz.gbs", NULL},
-    {"augccpvdz", "aug-cc-pvdz.gbs", NULL}, {"augccpvtz", "aug-cc-pvtz.gbs", NULL}, {"def2svp", "def2svp.gbs", NULL},
+    {"augccpvdz", "aug-cc-pvdz.gbs", NULL}, {"augccpvtz", "aug-cc-pvtz.gbs", NULL}, {"ccpvqz", "cc-pvqz.gbs", NULL}, {"augccpvqz", "aug-cc-pvqz.gbs", NULL}, {"def2svp", "def2svp.gbs", NULL},
     {"631gs", "6-31gss.gbs", NULL}, {"631gss", "6-31gss.gbs", NULL},
     {"sdd", "sdd.gbs", "sdd.ecp"}, {"lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp"},
     {"jkfit", "def2-universal-jkfit.gbs", NULL}};

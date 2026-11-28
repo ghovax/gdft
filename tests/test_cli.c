@@ -104,8 +104,9 @@ static void bad_options_fail(void) {
 
 /* Run end-to-end HF single points across STO-nG, Pople, def2, and cc-pV*Z bases. */
 static void test_bas_run(void) {
-    static const char *const BAS[] = {"STO-3G", "STO-6G", "3-21G", "6-31G*", "6-31G**", "6-311G*",
-                                      "def2-SVP", "def2-TZVP", "cc-pVDZ", "aug-cc-pVDZ"};
+    static const char *const BAS[] = {"STO-2G", "STO-3G", "STO-4G", "STO-6G", "3-21G", "6-31G*", "6-31G**",
+                                      "6-311G*", "6-311++G(2d,2p)", "def2-SVP", "def2-TZVP", "def2-QZVPD",
+                                      "cc-pVDZ", "cc-pVQZ", "aug-cc-pVDZ", "aug-cc-pVQZ"};
     for (size_t i = 0; i < sizeof(BAS) / sizeof(BAS[0]); i++) {
         char buf[256];
         snprintf(buf, sizeof(buf), "# hf/%s\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n", BAS[i]);
