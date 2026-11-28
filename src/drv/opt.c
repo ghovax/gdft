@@ -234,6 +234,52 @@ static void bfgs(mdl_t *m) {
     free(s);
 }
 
+static void bofill(mdl_t *m) {
+    const int nq = m->nq;
+    float *s = malloc((size_t)(4 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq, *j = hs + nq;
+    q_diff(m, m->q, m->q_prev, s);
+    float ss = 0.0f, jj = 0.0f, js = 0.0f;
+    for (int i = 0; i < nq; i++) y[i] = m->g[i] - m->g_prev[i];
+    matmul(nq, nq, 1, m->hess, s, hs);
+    for (int i = 0; i < nq; i++) {
+        j[i] = y[i] - hs[i];
+        ss += s[i] * s[i];
+        jj += j[i] * j[i];
+        js += j[i] * s[i];
+    }
+    if (ss > 1e-12f && jj > 1e-12f) {
+        const float phi = 1.0f - (js * js) / (jj * ss);
+        for (int r = 0; r < nq; r++)
+            for (int c = 0; c < nq; c++) {
+                const float sr1 = fabsf(js) > 1e-12f ? (j[r] * j[c]) / js : 0.0f;
+                const float psb = (j[r] * s[c] + s[r] * j[c]) / ss - js * s[r] * s[c] / (ss * ss);
+                m->hess[r * nq + c] += phi * sr1 + (1.0f - phi) * psb;
+            }
+    }
+    free(s);
+}
+
+static void mdl_set_cart_hess(mdl_t *m, const float *x, const double *h_cart) {
+    const int dof = m->dof, nq = m->nq;
+    float *b = malloc((size_t)nq * (size_t)dof * sizeof(float)), *gi = malloc((size_t)(dof * dof) * sizeof(float));
+    float *bgi = malloc((size_t)nq * (size_t)dof * sizeof(float)), *hc = malloc((size_t)(dof * dof) * sizeof(float));
+    float *tmp = malloc((size_t)nq * (size_t)dof * sizeof(float)), *q = malloc((size_t)nq * sizeof(float));
+    if (b && gi && bgi && hc && tmp && q) {
+        bmat_pinv(m, x, q, b, gi);
+        matmul(nq, dof, dof, b, gi, bgi);
+        for (int i = 0; i < dof * dof; i++) hc[i] = (float)h_cart[i];
+        matmul(nq, dof, dof, bgi, hc, tmp);
+        for (int i = 0; i < nq; i++)
+            for (int j = 0; j < nq; j++) {
+                float sum = 0.0f;
+                for (int k = 0; k < dof; k++) sum += tmp[i * dof + k] * bgi[j * dof + k];
+                m->hess[i * nq + j] = sum;
+            }
+        gdft_symz(nq, m->hess, 0.5f, 1.0f, 0, m->hess, 1);
+    }
+    free(b), free(gi), free(bgi), free(hc), free(tmp), free(q);
+}
+
 static float rms_of(const float *v, int n) {
     float sum = 0.0f;
     for (int i = 0; i < n; i++) sum += v[i] * v[i];
@@ -308,7 +354,7 @@ static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
 
 /* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
  * change the quadratic model predicts. */
-static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float trust, float *next,
+static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int ts, float trust, float *next,
                          int *clamped) {
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
@@ -326,7 +372,7 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, flo
             for (int k = 0; k < dof; k++) tot += bgi[i * dof + k] * b[j * dof + k];
             proj[i * nq + j] = tot;
         }
-    if (update) bfgs(m);
+    if (update) { if (ts) bofill(m); else bfgs(m); }
     matmul(nq, nq, nq, proj, m->hess, tmp);
     matmul(nq, nq, nq, tmp, proj, curv);
     float rank = 0.0f;
@@ -337,15 +383,53 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, flo
         for (int j = 0; j < nq; j++) curv[i * nq + j] += FILL_CURV * ((i == j ? 1.0f : 0.0f) - proj[i * nq + j]);
     matmul(nq, nq, 1, proj, m->g, pg);
     memcpy(m->pg, pg, (size_t)nq * sizeof(float));
-    for (int i = 0; i < nq; i++) {
-        for (int j = 0; j < nq; j++) aug[i * na + j] = 0.5f * (curv[i * nq + j] + curv[j * nq + i]);
-        aug[i * na + nq] = aug[nq * na + i] = pg[i];
+    if (ts && nq > 1) {
+        gdft_symz(nq, curv, 0.5f, 1.0f, 0, curv, 1);
+        float *eval = malloc((size_t)nq * sizeof(float)), *gv = malloc((size_t)nq * sizeof(float));
+        float *sk = calloc((size_t)nq, sizeof(float)), *aug_m = calloc((size_t)(nq * nq), sizeof(float));
+        if (eval && gv && sk && aug_m && !gdft_eigh_f32(m->bl, nq, curv, eval)) {
+            for (int k = 0; k < nq; k++) {
+                float dot = 0.0f;
+                for (int i = 0; i < nq; i++) dot += curv[k * nq + i] * pg[i];
+                gv[k] = dot;
+            }
+            /* mode 0: maximize */
+            const float mu_p = 0.5f * (eval[0] + sqrtf(eval[0] * eval[0] + 4.0f * gv[0] * gv[0]));
+            const float denom_p = mu_p - eval[0];
+            sk[0] = denom_p > 1e-3f ? gv[0] / denom_p : (eval[0] < 0.0f ? -gv[0] / eval[0] : gv[0] / 0.1f);
+            if (fabsf(sk[0]) > trust) sk[0] = copysignf(trust, sk[0]);
+            m->lambda = mu_p;
+            /* modes 1..nq-1: minimize */
+            const int nm = nq - 1;
+            for (int i = 0; i < nm; i++) {
+                aug_m[i * nq + i] = eval[i + 1];
+                aug_m[i * nq + nm] = aug_m[nm * nq + i] = gv[i + 1];
+            }
+            if (!gdft_eigh_f32(m->bl, nq, aug_m, w) && fabsf(aug_m[nm]) > 1e-4f) {
+                for (int i = 0; i < nm; i++) sk[i + 1] = aug_m[i] / aug_m[nm];
+            } else {
+                for (int i = 1; i < nq; i++) sk[i] = eval[i] > 1e-3f ? -gv[i] / eval[i] : -gv[i];
+            }
+            for (int i = 0; i < nq; i++) {
+                float sum = 0.0f;
+                for (int k = 0; k < nq; k++) sum += curv[k * nq + i] * sk[k];
+                hs[i] = sum;
+            }
+        } else {
+            for (int i = 0; i < nq; i++) hs[i] = -pg[i];
+        }
+        free(eval), free(gv), free(sk), free(aug_m);
+    } else {
+        for (int i = 0; i < nq; i++) {
+            for (int j = 0; j < nq; j++) aug[i * na + j] = 0.5f * (curv[i * nq + j] + curv[j * nq + i]);
+            aug[i * na + nq] = aug[nq * na + i] = pg[i];
+        }
+        aug[nq * na + nq] = 0.0f;
+        const int info = gdft_eigh_f32(m->bl, na, aug, w);
+        const int rfo = !info && fabsf(aug[nq]) > 1e-8f;
+        m->lambda = rfo ? w[0] : 0.0f;
+        for (int i = 0; i < nq; i++) hs[i] = rfo ? aug[i] / aug[nq] : -pg[i];
     }
-    aug[nq * na + nq] = 0.0f;
-    const int info = gdft_eigh_f32(m->bl, na, aug, w);
-    const int rfo = !info && fabsf(aug[nq]) > 1e-8f;
-    m->lambda = rfo ? w[0] : 0.0f;
-    for (int i = 0; i < nq; i++) hs[i] = rfo ? aug[i] / aug[nq] : -pg[i];
     matmul(nq, nq, 1, proj, hs, s);
     float len = 0.0f, down = 0.0f;
     for (int i = 0; i < nq; i++) len += s[i] * s[i], down += s[i] * pg[i];
@@ -436,8 +520,14 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         gdft_job pt = *job;
         pt.xyz = at;
         if (nstep > 1 && fmax < TIGHT_FMAX) pt.scf_err = TIGHT_ERR;
-        gdft_res one = {.grad = got, .states = states, .state_cap = state_cap, .prop = res->prop};
-        if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0) {
+        const int want_fc = job->opt_calcfc == 2 || (job->opt_calcfc == 1 && nstep == 1);
+        double *h_cart = want_fc ? calloc((size_t)(dof * dof), sizeof(double)) : NULL;
+        double *dipd = want_fc ? calloc((size_t)(3 * dof), sizeof(double)) : NULL;
+        gdft_freq freq_buf = {.hess = h_cart, .dipd = dipd};
+        gdft_res one = {.grad = got, .freq = want_fc ? &freq_buf : NULL, .states = states, .state_cap = state_cap,
+                        .prop = res->prop};
+        if ((want_fc && (!h_cart || !dipd)) || gdft_job_run(&pt, want_fc ? GDFT_FREQ : GDFT_FORCE, &warm, &one) != 0) {
+            free(h_cart), free(dipd);
             status = -1;
             break;
         }
@@ -474,7 +564,15 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         matmul(dof, dof, 1, proj, g_cart, g_proj);
         float frms = 0.0f;
         const float de = nstep > 1 ? (float)(value - e_last) : 0.0f, depred = nstep > 1 ? pred : 0.0f;
-        if (nstep > 1 && pred < -1e-5f) {
+        if (job->opt_ts) {
+            if (nstep > 1 && fabsf(pred) > 1e-5f) {
+                const float ratio = (float)(value - e_last) / pred;
+                if (ratio < -0.5f || ratio > 2.5f)
+                    trust = 0.7f * trust > TRUST_MIN ? 0.7f * trust : TRUST_MIN;
+                else if (ratio > 0.5f && ratio < 1.5f && clamped)
+                    trust = 1.3f * trust < TRUST_MAX ? 1.3f * trust : TRUST_MAX;
+            }
+        } else if (nstep > 1 && pred < -1e-5f) {
             const float ratio = (float)(value - e_last) / pred;
             if (ratio < 0.25f)
                 trust = 0.5f * trust > TRUST_MIN ? 0.5f * trust : TRUST_MIN;
@@ -486,7 +584,12 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             mdl_init(&m, job, xyz, 1);
             update = 0;
         }
-        pred = mdl_step(&m, xyz, g_proj, update, trust, next, &clamped);
+        if (want_fc && h_cart) {
+            mdl_set_cart_hess(&m, xyz, h_cart);
+            update = 0;
+        }
+        free(h_cart), free(dipd);
+        pred = mdl_step(&m, xyz, g_proj, update, job->opt_ts, trust, next, &clamped);
         update = 1;
         const int nf = m.ic ? m.nq : dof;
         const float *fv = m.ic ? m.pg : g_proj;

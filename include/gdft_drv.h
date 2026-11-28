@@ -187,6 +187,8 @@ typedef struct {
     int scf_maxit;          /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
     int opt_maxit;          /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
     int opt_restart;        /* continue gdft_opt_run from the optimizer state held in ck */
+    int opt_ts;             /* 1 for saddle-point (TS) search via partitioned RFO */
+    int opt_calcfc;         /* 1: analytic Hessian at step 1, 2: at every optimization step */
     int guess_mix;          /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
     const int *guess_alter; /* (n_alter, 3) triples (spin, a, b) of 0-based MO indices to swap */
     int n_alter;
@@ -383,6 +385,15 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q);
 /* BFGS minimization from job->xyz; the final structure goes to xyz_out (bohr). */
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res);
+typedef struct {
+    int point, dir, path; /* dir: +1 forward, -1 reverse */
+    double energy, rxcoord, grad_max;
+    const double *xyz;
+} gdft_irc_pt;
+typedef void (*gdft_irc_trace)(void *ctx, const gdft_irc_pt *pt);
+/* Mass-weighted IRC path following from a transition state (dir: 1 forward, -1 reverse, 0 both). */
+int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
+                 double *xyz_out, gdft_res *res);
 
 #ifdef __cplusplus
 }

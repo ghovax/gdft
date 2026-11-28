@@ -11,10 +11,47 @@ static double wall_sec(void) {
 }
 
 /* job type of the formatted checkpoint */
-static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP"};
+static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC"};
+
+typedef struct {
+    g16_trace *log;
+    double e0;
+    int npt;
+    double e[128], rx[128];
+} irc_ctx_t;
+
+static void on_irc_pt(void *ctx, const gdft_irc_pt *pt) {
+    irc_ctx_t *ic = ctx;
+    FILE *out = ic->log->out;
+    if (pt->point == 0) ic->e0 = pt->energy;
+    if (ic->npt < 128) ic->e[ic->npt] = pt->energy - ic->e0, ic->rx[ic->npt] = pt->rxcoord, ic->npt++;
+    if (pt->point > 0) {
+        fprintf(out, " Point Number %3d in %s path direction.\n", pt->point,
+                pt->dir >= 0 ? "FORWARD" : "REVERSE");
+        fprintf(out, " Point Number: %3d          Path Number: %3d\n", pt->point, pt->path);
+        fprintf(out, " NET REACTION COORDINATE UP TO THIS POINT = %10.5f\n", pt->rxcoord);
+    }
+    fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U.\n",
+            g16_method(ic->log->in->func, ic->log->in->rohf ? 2 : ic->log->in->unres), pt->energy);
+}
 
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
     if (in->work == GJF_OPT) return gdft_opt_run(job, fin, g16_on_step, log, res);
+    if (in->work == GJF_IRC) {
+        irc_ctx_t ic = {.log = log};
+        const int st = gdft_irc_run(job, in->irc_dir, in->irc_maxpoints, in->irc_stepsize, on_irc_pt, &ic, fin, res);
+        if (!st) {
+            FILE *out = log->out;
+            fprintf(out, " Summary of reaction path following\n");
+            fprintf(out, " ---------------------------------------------------------------------\n");
+            fprintf(out, "                     Energy    RxCoord\n");
+            for (int i = 0; i < ic.npt; i++)
+                fprintf(out, " %3d             %10.5f %10.5f\n", i + 1, ic.e[i], ic.rx[i]);
+            fprintf(out, " ---------------------------------------------------------------------\n");
+            fprintf(out, " Reaction path calculation complete.\n");
+        }
+        return st;
+    }
     const gdft_work work = in->freq               ? GDFT_FREQ
                            : in->work == GJF_FORCE ? GDFT_FORCE
                            : in->work == GJF_STAB  ? (in->stab_opt ? GDFT_STAB_OPT : GDFT_STAB)
@@ -29,7 +66,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     FILE *out = log->out;
     const gjf_job *in = log->in;
     if (status) return fprintf(out, " The calculation failed.\n"), status;
-    if (in->work != GJF_OPT) g16_print_scf(log, job, res);
+    if (in->work != GJF_OPT && in->work != GJF_IRC) g16_print_scf(log, job, res);
     /* as Gaussian: an energy is reported with the warning line alone, anything derived from it is an error */
     if (res->scf_unconv && in->work != GJF_SP) return g16_print_scf_error(out), -1;
     /* roots that did not converge are not reported as results */
@@ -44,12 +81,16 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (in->work == GJF_STAB) {
         g16_link(log, 902);
         fprintf(out, " Lowest stability eigenvalue: %12.6f Hartree\n", res->stab_eig);
-        if (res->stab_unstable == 2) fprintf(out, " The wavefunction has an RHF->UHF instability.\n");
+        if (res->stab_unstable == 2) fprintf(out, " The wavefunction has an RHF -> UHF instability.\n");
         else if (res->stab_unstable == 1) fprintf(out, " The wavefunction has an internal instability.\n");
         else fprintf(out, " The wavefunction is stable under the perturbations considered.\n");
     }
     if (in->freq && in->work != GJF_OPT) g16_link(log, 716), status = g16_print_freq(log, res, in->xyz);
     if (status) return fprintf(out, " The calculation failed.\n"), status;
+    if (in->work == GJF_IRC) {
+        if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);
+        return 0;
+    }
     if (in->work != GJF_OPT) return 0;
     if (!res->converged) {
         fprintf(out, " Error termination request processed by link 9999.\n");
