@@ -93,7 +93,7 @@ typedef struct {
     int natm, dof, nq; /* nq counts the coordinates of the model: internals, or 3 natm Cartesians */
     gdft_ic *ic;       /* null in Cartesian mode */
     float *hess;      /* (nq, nq) */
-    float *q, *q_prev, *g, *g_prev;
+    float *q, *q_prev, *g, *g_prev, *pg;
     /* what the last step was taken from, kept for the caller */
     gdft_coord *crd;
     float *dq, *eig;
@@ -103,7 +103,7 @@ typedef struct {
 } mdl_t;
 
 static void mdl_free(mdl_t *m) {
-    free(m->ic), free(m->hess), free(m->q), free(m->q_prev), free(m->g), free(m->g_prev);
+    free(m->ic), free(m->hess), free(m->q), free(m->q_prev), free(m->g), free(m->g_prev), free(m->pg);
     free(m->crd), free(m->dq), free(m->eig);
     m->ic = NULL, m->hess = m->q = m->q_prev = m->g = m->g_prev = NULL;
     m->crd = NULL, m->dq = m->eig = NULL;
@@ -171,7 +171,7 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const float *x, int internal
     const size_t nq = (size_t)m->nq;
     m->hess = calloc(nq * nq, sizeof(float));
     m->q = calloc(nq, sizeof(float)), m->q_prev = calloc(nq, sizeof(float));
-    m->g = calloc(nq, sizeof(float)), m->g_prev = calloc(nq, sizeof(float));
+    m->g = calloc(nq, sizeof(float)), m->g_prev = calloc(nq, sizeof(float)), m->pg = calloc(nq, sizeof(float));
     for (int i = 0; i < m->nq; i++) m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : CART_CURV;
     mdl_record(m);
 }
@@ -184,7 +184,7 @@ static int mdl_load(mdl_t *m, const gdft_ckopt *o) {
     m->nq = o->nq;
     m->hess = malloc(nq * nq * sizeof(float));
     m->q = calloc(nq, sizeof(float)), m->q_prev = malloc(nq * sizeof(float));
-    m->g = calloc(nq, sizeof(float)), m->g_prev = malloc(nq * sizeof(float));
+    m->g = calloc(nq, sizeof(float)), m->g_prev = malloc(nq * sizeof(float)), m->pg = calloc(nq, sizeof(float));
     if (o->internals) m->ic = malloc(nq * sizeof(gdft_ic));
     if (!m->hess || !m->q || !m->q_prev || !m->g || !m->g_prev || (o->internals && !m->ic)) return -1;
     memcpy(m->hess, o->hess, nq * nq * sizeof(float));
@@ -336,6 +336,7 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, flo
     for (int i = 0; i < nq; i++)
         for (int j = 0; j < nq; j++) curv[i * nq + j] += FILL_CURV * ((i == j ? 1.0f : 0.0f) - proj[i * nq + j]);
     matmul(nq, nq, 1, proj, m->g, pg);
+    memcpy(m->pg, pg, (size_t)nq * sizeof(float));
     for (int i = 0; i < nq; i++) {
         for (int j = 0; j < nq; j++) aug[i * na + j] = 0.5f * (curv[i * nq + j] + curv[j * nq + i]);
         aug[i * na + nq] = aug[nq * na + i] = pg[i];
@@ -472,11 +473,6 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         rigid_proj(natm, xyz, proj);
         matmul(dof, dof, 1, proj, g_cart, g_proj);
         float frms = 0.0f;
-        fmax = 0.0f;
-        for (int i = 0; i < dof; i++) {
-            fmax = fabsf(g_proj[i]) > fmax ? fabsf(g_proj[i]) : fmax;
-            frms += g_proj[i] * g_proj[i] / dof;
-        }
         const float de = nstep > 1 ? (float)(value - e_last) : 0.0f, depred = nstep > 1 ? pred : 0.0f;
         if (nstep > 1 && pred < -1e-5f) {
             const float ratio = (float)(value - e_last) / pred;
@@ -492,11 +488,25 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         }
         pred = mdl_step(&m, xyz, g_proj, update, trust, next, &clamped);
         update = 1;
+        const int nf = m.ic ? m.nq : dof;
+        const float *fv = m.ic ? m.pg : g_proj;
+        fmax = 0.0f, frms = 0.0f;
+        for (int i = 0; i < nf; i++) {
+            fmax = fabsf(fv[i]) > fmax ? fabsf(fv[i]) : fmax;
+            frms += fv[i] * fv[i] / nf;
+        }
         float dmax = 0.0f, drms = 0.0f;
-        for (int i = 0; i < dof; i++) {
-            const float d = next[i] - xyz[i];
-            dmax = fabsf(d) > dmax ? fabsf(d) : dmax;
-            drms += d * d / dof;
+        if (m.ic) {
+            for (int i = 0; i < m.nq; i++) {
+                dmax = fabsf(m.dq[i]) > dmax ? fabsf(m.dq[i]) : dmax;
+                drms += m.dq[i] * m.dq[i] / m.nq;
+            }
+        } else {
+            for (int i = 0; i < dof; i++) {
+                const float d = next[i] - xyz[i];
+                dmax = fabsf(d) > dmax ? fabsf(d) : dmax;
+                drms += d * d / dof;
+            }
         }
         converged = fmax < GDFT_OPT_FMAX && sqrtf(frms) < GDFT_OPT_FRMS && dmax < GDFT_OPT_DMAX && sqrtf(drms) < GDFT_OPT_DRMS;
         if (trace) {

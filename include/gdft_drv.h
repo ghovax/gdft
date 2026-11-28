@@ -140,7 +140,7 @@ typedef struct {
 } gdft_ref;
 
 /* limits the job uses when it gives none */
-#define GDFT_SCF_MAXIT 60
+#define GDFT_SCF_MAXIT 128
 #define GDFT_OPT_MAXIT 100
 
 typedef void (*gdft_scf_hook)(void *ctx, int cycle, double energy, double diis_err);
