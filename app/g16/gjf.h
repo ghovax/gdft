@@ -36,6 +36,8 @@ typedef struct {
     int spin; /* excited states: 0 singlets, 1 triplets, 2 both */
     int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
     int root; /* excited state of interest, from 1 */
+    int full; /* excited states correlate every electron: the Full option */
+    int nfrozen; /* core orbitals left out of the excited states, set by the job setup */
     int nosymm;
     int freq;           /* harmonic analysis, after the optimization when the work is one */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */

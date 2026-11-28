@@ -173,7 +173,7 @@ def compare_chiral(binary, folder, cache, method):
         binary,
         folder,
         "peroxide",
-        f"{method}/def2svp td=(nstates={count}) nosymm",
+        f"{method}/def2svp td=(full,nstates={count}) nosymm",
         atoms,
     )
     log = (folder / "peroxide.log").read_text()
@@ -224,7 +224,7 @@ def compare_chiral(binary, folder, cache, method):
 
 def compare_grad(binary, folder, cache, method, kind, spin):
     """Largest difference of the root 1 gradient of water."""
-    opts = ",".join(filter(None, (spin, "root=1")))
+    opts = ",".join(filter(None, ("full", spin, "root=1")))
     run_front_end(
         binary,
         folder,
@@ -316,7 +316,7 @@ def main():
         for name, method, kind, spin, count in CASES:
             if name == "benzene" and "--no-benzene" in sys.argv:
                 continue
-            opts = ",".join(filter(None, (spin, f"nstates={count}")))
+            opts = ",".join(filter(None, ("full", spin, f"nstates={count}")))
             route = f"{method}/def2svp {kind}=({opts})"
             states, tables = run_front_end(
                 binary, Path(tmp), name, route, MOLECULES[name]

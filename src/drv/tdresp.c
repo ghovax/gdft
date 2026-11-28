@@ -155,11 +155,11 @@ void td_op_free(td_op *op) {
 }
 
 int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-               int64_t cap) {
+               int64_t cap, int64_t nfrozen) {
     GDFT_SPAN_FN("excited");
     memset(op, 0, sizeof(*op));
     op->w = w, op->job = job, op->m = m, op->grid = grid, op->nthreads = job->nthreads, op->cap = cap;
-    const int64_t n = w->n, o = m->nocc, v = w->nmo - m->nocc, nn = n * n, dim = o * v;
+    const int64_t n = w->n, o = m->nocc - nfrozen, v = w->nmo - m->nocc, nn = n * n, dim = o * v;
     op->n = n, op->o = o, op->v = v, op->hyb = (float)job->func->hyb_x;
     op->occ = malloc((size_t)(n * o) * sizeof(float));
     op->virt = malloc((size_t)(n * v) * sizeof(float));
@@ -176,11 +176,11 @@ int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol
         !op->xcout || !op->mo)
         return -1;
     for (int64_t r = 0; r < n; r++) {
-        for (int64_t i = 0; i < o; i++) op->occ[r * o + i] = w->C_f[r * w->nmo + i];
-        for (int64_t a = 0; a < v; a++) op->virt[r * v + a] = w->C_f[r * w->nmo + o + a];
+        for (int64_t i = 0; i < o; i++) op->occ[r * o + i] = w->C_f[r * w->nmo + nfrozen + i];
+        for (int64_t a = 0; a < v; a++) op->virt[r * v + a] = w->C_f[r * w->nmo + m->nocc + a];
     }
     for (int64_t i = 0; i < o; i++)
-        for (int64_t a = 0; a < v; a++) op->gaps[i * v + a] = (float)(w->eps[o + a] - w->eps[i]);
+        for (int64_t a = 0; a < v; a++) op->gaps[i * v + a] = (float)(w->eps[m->nocc + a] - w->eps[nfrozen + i]);
     return job->func->is_dft ? kernel_setup(op) : 0;
 }
 

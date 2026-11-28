@@ -245,6 +245,49 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
     return status ? -1 : 0;
 }
 
+/* A frozen core makes the energy depend on the split between core and active orbitals, which canonical orbitals fix by
+ * a vanishing Fock block. Its multipliers follow from the orbital gradient, join the occupied block of the unrelaxed
+ * density and add their potential. */
+static int core_relax(td_op *op, zbuf *b, double *work) {
+    GDFT_SPAN_FN("excited");
+    const gdft_mol *m = op->m;
+    const gdft_blas *bl = op->job->bl;
+    const int64_t n = op->n, o = op->o, nn = n * n, np = op->np, naux = op->w->df.mf.naux;
+    const int dft = op->job->func->is_dft, level = op->job->func->level;
+    float *store = calloc((size_t)(2 * o * o + n * o + 2 * nn), sizeof(float));
+    float *fields = dft ? malloc((size_t)(10 * np) * sizeof(float)) : NULL;
+    double *coeff = malloc((size_t)naux * sizeof(double));
+    int status = !store || !coeff || (dft && !fields);
+    if (!status) {
+        float *orb = store, *mult = orb + o * o, *half = mult + o * o, *dens = half + n * o;
+        gemm(op, 1, 0, o, o, n, 1.0f, op->occ, b->half_o, 0.0f, orb);
+        for (int64_t c = 0; c < op->core; c++)
+            for (int64_t i = op->core; i < o; i++)
+                mult[c * o + i] = mult[i * o + c] = (orb[c * o + i] - orb[i * o + c]) / (b->eps[i] - b->eps[c]);
+        for (int64_t e = 0; e < o * o; e++) b->p_oo[e] += mult[e];
+        gemm(op, 0, 0, n, o, o, 1.0f, op->occ, mult, 0.0f, half);
+        gemm(op, 0, 1, n, n, o, 1.0f, half, op->occ, 0.0f, dens);
+        for (int64_t e = 0; e < nn; e++) b->unrel[e] += dens[e], b->coul_in[e] = dens[e];
+        coulomb(op, 1, b->coul_in, coeff, b->coul);
+        for (int64_t p = 0; p < naux; p++) b->coeff[naux + p] += coeff[p];
+        add_scaled(b->v_unrel, 2.0f, b->coul, nn);
+        if (op->hyb != 0.0f) status = add_ex(op, op->occ, half, -op->hyb, 0.0f, work, b->v_unrel);
+    }
+    if (!status && dft) {
+        float *dens = store + 2 * o * o + n * o, *wide = dens + nn, *pot = fields + 5 * np;
+        status = gdft_xc_dens(&m->xc_basis, &op->grid->xc_grid, bl, 1, level, dens, op->nthreads, fields);
+        if (!status) {
+            for (int64_t e = 0; e < 5 * np; e++) b->f_unrel[e] += fields[e];
+            map_fields(op, op->map[0], fields, pot);
+            status = gdft_xc_integrate(&m->xc_basis, &op->grid->xc_grid, bl, 1, level, pot, op->nthreads, wide);
+        }
+        if (!status)
+            for (int64_t e = 0; e < nn; e++) b->v_unrel[e] += wide[e];
+    }
+    free(store), free(fields), free(coeff);
+    return status ? -1 : 0;
+}
+
 /* relaxed difference and energy-weighted densities of amplitudes x, y (o, v) */
 static int relax_dens(td_op *op, zbuf *b, const float *x, const float *y, int triplet) {
     GDFT_SPAN_FN("excited");
@@ -312,9 +355,12 @@ static int relax_dens(td_op *op, zbuf *b, const float *x, const float *y, int tr
                 b->v_unrel[e] += vxc[e], b->v_sym[e] += vxc[nn + e], b->v_d3[e] = vxc[2 * nn + e];
         free(both);
     }
-    if (!status)
+    /* the core multipliers need the orbital gradient and then change it */
+    for (int pass = op->core ? 0 : 1; pass < 2 && !status; pass++) {
         status = gdft_exg_zrhs(bl, n, o, v, nthreads, op->occ, op->virt, b->p_oo, b->p_vv, x, y, b->v_unrel,
                                b->v_d3, b->v_sym, b->v_asym, b->half_o, b->half_v, b->rhs);
+        if (!status && !pass) status = core_relax(op, b, work);
+    }
     if (!status) status = solve_z(op, b);
     if (!status) status = gdft_exg_zdm(bl, n, o, v, nthreads, op->occ, op->virt, b->z, b->unrel, b->resp, b->diff);
     if (!status) {

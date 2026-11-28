@@ -80,7 +80,7 @@ gdft_trc_free();
 
 ## Excited states
 
-- `gdft_job_run` with `GDFT_TDA` or `GDFT_RPA` computes `job.nstates` roots (0 means 3) of `job.mult` (singlets, triplets, or that many of each) and writes up to `res.state_cap` of them, ordered by energy, into the caller buffer `res.states`; each `gdft_state` holds the energy, multiplicity and leading orbital pairs (normalized to `sum(X^2) - sum(Y^2) = 1/2`).
+- `gdft_job_run` with `GDFT_TDA` or `GDFT_RPA` computes `job.nstates` roots (0 means 3) of `job.mult` (singlets, triplets, or that many of each) and writes up to `res.state_cap` of them, ordered by energy, into the caller buffer `res.states`; the `job.nfrozen` lowest occupied orbitals take no part in the excitations (0 correlates all), and root gradients include the response of the rotations between them and the active ones; each `gdft_state` holds the energy, multiplicity and leading orbital pairs (normalized to `sum(X^2) - sum(Y^2) = 1/2`).
 - DFT functionals need `gdft_func.fxc`: per component a kind and weight; `GDFT_XC_SLATER`, `GDFT_XC_PBE_X`, `GDFT_XC_PBE_C` and `GDFT_XC_B3LYP` use the built-in `gdft_xc_fxc`, `GDFT_XC_LDA` and `GDFT_XC_GGA` a spin-polarized libxc object with its `vxc` and `fxc` entries.
 - `res.td_unconv` counts roots left above the residual limit.
 - With `job.root = N` (and `job.root_tda` for Tamm-Dancoff), `GDFT_FORCE` returns the total gradient of excited state N in `res.grad` and its total energy in `res.energy_root`, and `gdft_opt_run` minimizes that energy; both need a fitted (not reference) two-electron backend.

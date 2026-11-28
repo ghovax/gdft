@@ -189,8 +189,9 @@ static void functional_roots_cover_spins(const g16_func *f) {
     ASSERT_NEAR(low[1].ha, states[1].ha, 1e-6);
 }
 
-/* the excited-state gradient (total minus ground) against central differences of the excitation energy */
-static void root_grad_matches_differences(const g16_func *f) {
+/* the excited-state gradient (total minus ground) against central differences of the excitation energy, with the
+ * core of the default and with most of the occupied orbitals frozen */
+static void root_grad_matches_differences(const g16_func *f, int most, const char *lab) {
     load_water_input("# b3lyp/def2svp", 1);
     gdft_job job;
     ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
@@ -201,24 +202,31 @@ static void root_grad_matches_differences(const g16_func *f) {
     gdft_state st[3];
     gdft_res a = {.grad = ground, .states = st, .state_cap = 3};
     ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &a), 0);
-    job.root = 1;
-    gdft_res b = {.grad = root, .states = st, .state_cap = 3};
-    ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &b), 0);
-    ASSERT_NEAR(b.energy_root, b.energy + st[0].ha, 1e-8);
-    job.root = 0;
     static const int COMP[3] = {1, 4, 5};
-    for (int k = 0; k < 3; k++) {
-        const int c = COMP[k];
-        const double keep = xyz[c];
-        double omega[2];
-        for (int s = 0; s < 2; s++) {
-            xyz[c] = keep + (s ? 5e-3 : -5e-3);
-            gdft_res e = {.states = st, .state_cap = 3};
-            ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &e), 0);
-            omega[s] = st[0].ha;
+    const int FROZEN[2] = {1, most};
+    for (int n = 0; n < 2; n++) {
+        job.nfrozen = FROZEN[n], job.root = 1;
+        gdft_res b = {.grad = root, .states = st, .state_cap = 3};
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &b), 0);
+        ASSERT_NEAR(b.energy_root, b.energy + st[0].ha, 1e-8);
+        for (int k = 0; k < st[0].ncont; k++) ASSERT_TRUE(st[0].cont[k].occ >= FROZEN[n] && st[0].cont[k].occ < 5);
+        job.root = 0;
+        double worst = 0.0;
+        for (int k = 0; k < 3; k++) {
+            const int c = COMP[k];
+            const double keep = xyz[c];
+            double omega[2];
+            for (int s = 0; s < 2; s++) {
+                xyz[c] = keep + (s ? 5e-3 : -5e-3);
+                gdft_res e = {.states = st, .state_cap = 3};
+                ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &e), 0);
+                omega[s] = st[0].ha;
+            }
+            xyz[c] = keep;
+            worst = fmax(worst, fabs(root[c] - ground[c] - (omega[1] - omega[0]) / 1e-2));
         }
-        xyz[c] = keep;
-        ASSERT_NEAR(root[c] - ground[c], (omega[1] - omega[0]) / 1e-2, 2e-3);
+        printf("excited gradient, %s %d frozen: %.2e\n", lab, FROZEN[n], worst);
+        ASSERT_TRUE(worst < 2e-3);
     }
 }
 
@@ -403,8 +411,12 @@ static void front_end_restarts(const char *dir) {
     ASSERT_TRUE(strstr(log, "Initial guess orbital symmetries:") && !strstr(log, "NBasis="));
     snprintf(text, sizeof(text), "# cis hf/sto-3g\n\n%s", MOL);
     ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
-    ASSERT_TRUE(strstr(log, "Range of M.O.s used for correlation:     1     7\n NBasis=     7 NAE=     5"));
+    ASSERT_TRUE(strstr(log, "Range of M.O.s used for correlation:     2     7\n NBasis=     7 NAE=     5 NBE=     5 NFC=     1"));
+    ASSERT_TRUE(strstr(log, "RCIS-FC"));
     ASSERT_TRUE(strstr(log, "Iteration     1 Dimension") && strstr(log, "Convergence achieved on expansion vectors."));
+    snprintf(text, sizeof(text), "# cis=full hf/sto-3g\n\n%s", MOL);
+    ASSERT_EQ(run_input_text(text, scratch, log, sizeof(log)), 0);
+    ASSERT_TRUE(strstr(log, "Range of M.O.s used for correlation:     1     7") && strstr(log, "RCIS-Full"));
     remove(chk), remove(other), remove(scratch);
 }
 
@@ -876,7 +888,11 @@ int main(void) {
     scf_limit_stops(f);
     exc_states_carry_strengths();
     functional_roots_cover_spins(f);
-    root_grad_matches_differences(f);
+    root_grad_matches_differences(f, 3, "B3LYP");
+    g16_func *plain = g16_func_open(GJF_HF);
+    if (!plain) return EXIT_FAILURE;
+    root_grad_matches_differences(plain, 4, "HF");
+    g16_func_close(plain);
     exc_state_optimizes();
     opt_coords_match_geometry(f);
     guess_read_converges(f, path);

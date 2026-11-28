@@ -38,9 +38,10 @@ void g16_print_td_iters(g16_trace *t, const gdft_res *res) {
     FILE *out = t->out, *held = t->tdlog;
     const int nmo = (int)res->nmo, nocc = t->prop ? t->prop->nocc : 0;
     if (t->in->level == GJF_TERSE || !held) return;
-    fprintf(out, " Range of M.O.s used for correlation:%6d%6d\n", 1, nmo);
-    fprintf(out, " NBasis=%6d NAE=%6d NBE=%6d NFC=%6d NFV=%6d\n", g16_nbas(t->in, t->job), nocc, nocc, 0, 0);
-    fprintf(out, " NROrb=%7d NOA=%6d NOB=%6d NVA=%6d NVB=%6d\n", nmo, nocc, nocc, nmo - nocc, nmo - nocc);
+    const int core = t->in->nfrozen;
+    fprintf(out, " Range of M.O.s used for correlation:%6d%6d\n", core + 1, nmo);
+    fprintf(out, " NBasis=%6d NAE=%6d NBE=%6d NFC=%6d NFV=%6d\n", g16_nbas(t->in, t->job), nocc, nocc, core, 0);
+    fprintf(out, " NROrb=%7d NOA=%6d NOB=%6d NVA=%6d NVB=%6d\n", nmo - core, nocc - core, nocc - core, nmo - nocc, nmo - nocc);
     const long end = ftell(held);
     rewind(held);
     char line[256];

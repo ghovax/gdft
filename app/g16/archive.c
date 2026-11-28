@@ -194,11 +194,11 @@ int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz
         snprintf(method, sizeof(method), "%s", g16_method(in->func, in->unres));
     else {
         const char *kind = in->exc == 1 ? "TD" : in->func == GJF_HF ? "CIS" : "TDA";
-        /* no orbitals are frozen, so no -FC follows */
+        const char *window = in->full ? "Full" : "FC";
         if (in->func == GJF_HF)
-            snprintf(method, sizeof(method), "R%s", kind);
+            snprintf(method, sizeof(method), "R%s-%s", kind, window);
         else
-            snprintf(method, sizeof(method), "%s %s", g16_method(in->func, 0), kind);
+            snprintf(method, sizeof(method), "%s %s-%s", g16_method(in->func, 0), kind, window);
     }
     add(&e, "1\\1\\GINC-%s\\%s\\%s\\%s\\%s\\%s\\%s\\0\\\\%s\\\\%s\\\\%d,%d", host, type, method, in->label, formula, user,
         date + (date[0] == ' '), in->route, in->title, in->charge, in->mult);
