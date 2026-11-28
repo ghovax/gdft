@@ -121,6 +121,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         free(xgrad);
     }
 
+    if (w->solv && !status) status = gdft_solv_grad(w->solv, &m, D_f, grad);
     lap_stage(res->stage_ms, GDFT_ST_GRADXC, mark);
     double gmax = 0.0;
     for (int i = 0; i < 3 * m.natm; i++) {

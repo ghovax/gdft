@@ -58,6 +58,7 @@ typedef struct {
     double *Ds;
     float *Ds_f;
     void *ref; /* backend state, when the job carries one */
+    struct gdft_solv *solv; /* continuum of the job, null in the gas phase */
     gdft_tbls tbls;
     gdft_dfit df;
 } gdft_wfn;
@@ -94,6 +95,12 @@ int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, c
 int gdft_spin_sqr(const gdft_blas *bl, const float *ovlp, int64_t n, int64_t nmo, const float *ca, const float *cb,
                   int64_t na, int64_t nb, double *s2, double *s2a);
 void gdft_dfit_free(gdft_dfit *d);
+/* polarizable continuum of job->eps: the surface response of a total density, its Fock matrix (n, n) overwritten, its
+ * energy and, after that, the gradient (natm, 3) added to grad */
+struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m);
+int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *fock, double *energy);
+int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const float *dens, double *grad);
+void gdft_solv_close(struct gdft_solv *s);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
                  gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);
