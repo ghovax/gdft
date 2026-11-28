@@ -224,6 +224,16 @@ static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->cpcm = 1;
         } else if (!strcasecmp(opt[i], "smd")) {
             job->smd = 1, job->cpcm = 0;
+        } else if (!strcasecmp(opt[i], "externaliteration")) {
+            job->scrf_mode = 1;
+        } else if (!strcasecmp(opt[i], "scipcm")) {
+            job->scrf_mode = 2;
+        } else if (!strcasecmp(opt[i], "ipcm")) {
+            job->scrf_mode = 3;
+        } else if (!strcasecmp(opt[i], "onsager")) {
+            job->scrf_mode = 4;
+        } else if (!strcasecmp(opt[i], "cosmors")) {
+            job->scrf_mode = 5, job->cpcm = 1;
         } else if (!strncasecmp(opt[i], "solvent=", 8)) {
             snprintf(name, sizeof(name), "%s", opt[i] + 8);
             /* a name such as 1,2-DiChloroEthane was split at its comma */
@@ -499,12 +509,38 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return job->charge_flag = (nopt && !strcasecmp(opt[0], "check")) ? 2 : 1, 0;
     }
     if (!strcasecmp(key, "nbo")) return job->prop_flags |= 16, 0;
+    if (!strcasecmp(key, "aim")) return job->prop_flags |= 512, 0;
     if (!strcasecmp(key, "pop")) {
-        for (int i = 0; i < nopt; i++)
+        for (int i = 0; i < nopt; i++) {
             if (!strcasecmp(opt[i], "nbo")) job->prop_flags |= 16;
+            else if (!strcasecmp(opt[i], "chelpg")) job->prop_flags |= 32;
+            else if (!strcasecmp(opt[i], "mk")) job->prop_flags |= 64;
+            else if (!strcasecmp(opt[i], "hirshfeld")) job->prop_flags |= 128;
+            else if (!strcasecmp(opt[i], "cm5")) job->prop_flags |= 256;
+            else if (!strcasecmp(opt[i], "aim")) job->prop_flags |= 512;
             else return gjf_fail(rd, "unsupported Pop option: %s", opt[i]);
+        }
         return 0;
     }
+    if (!strcasecmp(key, "output")) {
+        for (int i = 0; i < nopt; i++) {
+            if (!strcasecmp(opt[i], "wfn")) job->out_wfn = 1;
+            else if (!strcasecmp(opt[i], "wfx")) job->out_wfn = 2;
+            else if (!strcasecmp(opt[i], "molden")) job->out_wfn = 3;
+            else return gjf_fail(rd, "unsupported Output option: %s", opt[i]);
+        }
+        return 0;
+    }
+    if (!strcasecmp(key, "cube")) {
+        job->cube_kind = 1;
+        for (int i = 0; i < nopt; i++) {
+            if (!strcasecmp(opt[i], "density")) job->cube_kind = 1;
+            else if (!strcasecmp(opt[i], "orbitals")) job->cube_kind = 2;
+            else if (!strcasecmp(opt[i], "potential")) job->cube_kind = 3;
+        }
+        return 0;
+    }
+    if (!strcasecmp(key, "density")) { job->cube_kind = 1; return 0; }
     static const char *const EXTRA[] = {"pop", "maxdisk", "test", "notest", NULL};
     if (gjf_listed(key, EXTRA)) return 0;
     if (!strcasecmp(key, "empiricaldispersion")) {

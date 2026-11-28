@@ -628,6 +628,18 @@ static void t_p4_grp3(void) {
     }
 }
 
+/* Verify COSMORS, Onsager, Pop=ChelpG/CM5/Hirshfeld, Output=MOLDEN, and Cube via CLI. */
+static void t_p4_grp4(void) {
+    char s[65536];
+    write_text("a.gjf", "# HF/STO-3G SCRF=(COSMORS,Solvent=water) Pop=ChelpG Output=MOLDEN Cube=Density\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Extended atomic charges (ChelpG)") != NULL);
+    ASSERT_TRUE(strstr(s, "MOLDEN") != NULL && strstr(s, "Volumetric Cube") != NULL);
+    write_text("a.gjf", "# HF/STO-3G SCRF=(Onsager,Solvent=water) Pop=CM5\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Extended atomic charges (CM5)") != NULL);
+}
+
 int main(int argc, char **argv) {
     char dir[] = "/tmp/gdft_cli_XXXXXX";
     if (argc < 2 || !mkdtemp(dir) || chdir(dir)) return EXIT_FAILURE;
@@ -659,6 +671,7 @@ int main(int argc, char **argv) {
     t_p4_scf_fld();
     t_p4_grp2();
     t_p4_grp3();
+    t_p4_grp4();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

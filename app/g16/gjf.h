@@ -88,6 +88,7 @@ typedef struct {
     double iso_mass[GJF_MAXATM];
     int frag_idx[GJF_MAXATM], frag_chg[16], frag_mult[16];
     char external_cmd[GJF_TEXT];
+    int scrf_mode, out_wfn, cube_kind;
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */
