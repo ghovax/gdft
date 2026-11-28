@@ -4,7 +4,11 @@
 
 enum { GJF_MAXATM = 512, GJF_TEXT = 1024 };
 
-typedef enum { GJF_HF = 0, GJF_SVWN5, GJF_PBE, GJF_B3LYP, GJF_PBE0 } gjf_func;
+typedef enum {
+    GJF_HF = 0, GJF_SVWN5, GJF_PBE, GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91,
+    GJF_B3LYP, GJF_PBE0, GJF_B3PW91, GJF_B3P86, GJF_O3LYP, GJF_BHANDHLYP,
+    GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X, GJF_FUNC_COUNT
+} gjf_func;
 typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA } gjf_work;
 typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
 /* where the molecule comes from: the input, the checkpoint (Geom=Check), or the checkpoint together with title,

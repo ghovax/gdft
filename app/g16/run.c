@@ -54,9 +54,8 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
 
 void g16_freq_step(gjf_job *in) {
     const char *spin = in->unres ? "U" : "R";
-    static const char *const NAMES[] = {"HF", "SVWN5", "PBEPBE", "B3LYP", "PBE1PBE"};
     snprintf(in->route, sizeof(in->route), "#%s Geom=AllCheck Guess=TCheck GenChk %s%s/%s%s Freq",
-             in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T" : "N", spin, NAMES[in->func], in->label,
+             in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T" : "N", spin, g16_func_name(in->func), in->label,
              in->nosymm ? " NoSymm" : "");
     in->link0[0] = '\0';
     in->work = GJF_SP;

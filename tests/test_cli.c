@@ -138,6 +138,34 @@ static void guess_alter_swaps_orbitals(void) {
     remove("alt.gjf"), remove("alt.log");
 }
 
+static void xc_functionals_match_oracle(void) {
+    static const char *const XC[] = {"BLYP", "BP86", "B3PW91", "BHandHLYP", "TPSS", "SCAN", "TPSSh", "M06-2X"};
+    static const double REF[] = {-76.336531, -76.358529, -76.332088, -76.317725,
+                                 -76.360063, -76.326515, -76.353133, -76.323134};
+    for (size_t i = 0; i < sizeof(XC) / sizeof(XC[0]); i++) {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "# %s/def2-svp scf=tight\n\nh2o\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n",
+                 XC[i]);
+        write_text("xc.gjf", buf);
+        ASSERT_EQ(run_g16("xc.gjf xc.log"), 0);
+        read_text("xc.log", plain, sizeof(plain));
+        const char *sc = strstr(plain, "SCF Done:");
+        ASSERT_TRUE(sc != NULL);
+        double e = 0.0;
+        if (sc) {
+            const char *eq = strchr(sc, '=');
+            if (eq) sscanf(eq + 1, "%lf", &e);
+        }
+        ASSERT_NEAR(e, REF[i], 5e-4);
+    }
+    write_text("uxc.gjf", "# UM06-2X/sto-3g\n\nh2+\n\n1 2\nH 0 0 0\nH 0 0 1.0\n\n");
+    ASSERT_EQ(run_g16("uxc.gjf uxc.log"), 0);
+    read_text("uxc.log", plain, sizeof(plain));
+    ASSERT_TRUE(strstr(plain, "Normal termination") != NULL);
+    remove("xc.gjf"), remove("xc.log"), remove("uxc.gjf"), remove("uxc.log");
+}
+
 static void option_places_parse(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -166,6 +194,7 @@ int main(int argc, char **argv) {
     built_basis_sets_run();
     guess_mix_breaks_symmetry();
     guess_alter_swaps_orbitals();
+    xc_functionals_match_oracle();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);
