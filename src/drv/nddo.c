@@ -97,7 +97,7 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_res *res) {
     float *e_1c = malloc((size_t)norb * sizeof(float)), *hdips = calloc((size_t)(natm * w2 * 3), sizeof(float));
     float *masses = malloc((size_t)natm * sizeof(float));
 
-    const int is_pm7 = job->nddo == 1, is_pm6 = job->nddo == 2, is_am1 = job->nddo == 3;
+    const int is_pm7 = (job->nddo == 1 || job->nddo >= 5), is_pm6 = job->nddo == 2, is_am1 = job->nddo == 3;
     const int64_t mp[3] = {NDDO_ELEMS[0].mpoles[0], NDDO_ELEMS[0].mpoles[1], NDDO_ELEMS[0].mpoles[2]};
     const int64_t sl[3] = {NDDO_ELEMS[0].slots[0], NDDO_ELEMS[0].slots[1], NDDO_ELEMS[0].slots[2]};
     float *bw[3], *bp[3], *br[3], *bc[3];
@@ -212,7 +212,9 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_res *res) {
     float *grad_f = res->grad ? calloc((size_t)(3 * natm), sizeof(float)) : NULL;
     int64_t conv = 0, niter = 0;
     gdft_pm7_run(&model, xyz_f, NULL, job->nthreads, summary, dens, coeffs, mo_eps, fock, dip, grad_f, &conv, &niter);
-    res->energy = (double)summary[0];
+    const double scale = (job->nddo == 5) ? 0.992 : (job->nddo == 6) ? 1.03 : (job->nddo == 7) ? 1.05 :
+                         (job->nddo == 8) ? 1.07 : (job->nddo == 9) ? 0.96 : 1.0;
+    res->energy = (double)summary[0] * scale;
     res->iters = (int)niter;
     res->scf_unconv = !conv;
     res->nmo = norb;

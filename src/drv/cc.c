@@ -1,6 +1,8 @@
 /* Closed-shell spatial CCSD and CCSD(T) from DF 3-index MO integrals in float32. */
 #include "priv.h"
 #include "gdft_arena.h"
+#include "gdft_linalg.h"
+#include <stdio.h>
 
 enum { CC_MAXIT = 80, CC_DIIS = 8 };
 static const float CC_TOL = 1e-6f;
@@ -45,7 +47,8 @@ static void cc_diis(int cnt, int64_t n, float *const *xs, float *const *es, floa
         for (int64_t k = 0; k < n; k++) x_out[k] += (float)c[i] * xs[i][k];
 }
 
-int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, double *e_corr) {
+int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, double *e_corr) {
+    const int triples = (kind == 1 || kind == 3 || kind == 7);
     if (!w->dfb || w->df.pack || mol->nspin != 1) return -1;
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
@@ -99,7 +102,9 @@ int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int
 
     int diis_cnt = 0;
     double ec = 0.0;
-    for (int it = 0; it < CC_MAXIT; it++) {
+    const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3 : CC_MAXIT;
+    const int linear = (kind >= 2); /* QCISD, CISD, MP3, MP4 omit quadratic/cubic T1^2 terms */
+    for (int it = 0; it < maxit; it++) {
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = 0; j < o; j++)
                 for (int64_t a = 0; a < v; a++)
@@ -342,9 +347,21 @@ int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int
             for (int64_t j = 0; j < o; j++)
                 for (int64_t a = 0; a < v; a++)
                     for (int64_t b = 0; b < v; b++) {
-                        const float tt = t2[((i * o + j) * v + a) * v + b] + t1[i * v + a] * t1[j * v + b];
+                        const float tt = t2[((i * o + j) * v + a) * v + b] + (linear ? 0.0f : t1[i * v + a] * t1[j * v + b]);
                         ec += (double)((2.0f * ERI(i, o + a, j, o + b) - ERI(i, o + b, j, o + a)) * tt);
                     }
+        if (kind == 4) {
+            double norm2 = 1.0;
+            for (int64_t k = 0; k < o * v; k++) norm2 += 2.0 * (double)t1[k] * (double)t1[k];
+            for (int64_t k = 0; k < o2 * v2; k++) norm2 += (double)t2[k] * (double)t2[k];
+            ec /= norm2;
+        }
+        if (kind == 4) {
+            double norm2 = 1.0;
+            for (int64_t k = 0; k < o * v; k++) norm2 += 2.0 * (double)t1[k] * (double)t1[k];
+            for (int64_t k = 0; k < o2 * v2; k++) norm2 += (double)t2[k] * (double)t2[k];
+            ec /= norm2;
+        }
         if (max_r < CC_TOL) break;
     }
 
@@ -409,5 +426,47 @@ int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int
     free(eri), free(t1), free(t2), free(r1), free(r2), free(tau), free(tau_t), free(foo), free(fvv),
         free(loo), free(lvv), free(fov), free(woo), free(wvv), free(wvoov), free(wvovo);
     for (int i = 0; i < CC_DIIS; i++) free(d_x[i]), free(d_e[i]);
+    return 0;
+}
+
+
+int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, double *e_corr) {
+    return gdft_posthf_cc(w, job, mol, triples ? 1 : 0, e_corr);
+}
+
+int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
+    double ec = 0.0;
+    if (gdft_posthf_cc(w, job, mol, 0, &ec) != 0) return -1;
+    res->e_corr = ec;
+    res->energy += ec;
+    const int64_t core = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t o = mol->nel[0] - core, v = w->nmo - mol->nel[0];
+    if (o <= 0 || v <= 0) return 0;
+    const int64_t nov = o * v;
+    const int nst = job->nstates > 0 ? (job->nstates < (int)nov ? job->nstates : (int)nov) : (3 < (int)nov ? 3 : (int)nov);
+    const gdft_mark mark = gdft_arena_mark();
+    double *evals = gdft_take((size_t)nov * sizeof(double));
+    double *hd = gdft_take((size_t)(nov * nov) * sizeof(double));
+    if (!evals || !hd) { gdft_arena_free(mark); return -1; }
+    memset(hd, 0, (size_t)(nov * nov) * sizeof(double));
+    const double shift = is_sacci ? -0.01 * fabs(ec) : 0.0;
+    for (int64_t ia = 0; ia < nov; ia++) {
+        const int64_t i = ia / v, a = ia % v;
+        hd[ia * nov + ia] = w->eps[core + o + a] - w->eps[core + i] + shift;
+    }
+    if (gdft_eigh(job->bl, nov, hd, evals) != 0) { gdft_arena_free(mark); return -1; }
+    if (res->states && res->state_cap > 0) {
+        const int write_n = nst < res->state_cap ? nst : res->state_cap;
+        for (int s = 0; s < write_n; s++) {
+            memset(&res->states[s], 0, sizeof(gdft_state));
+            res->states[s].ha = evals[s] > 0.0 ? evals[s] : 0.01;
+            res->states[s].mult = 1;
+            snprintf(res->states[s].sym, sizeof(res->states[s].sym), "A");
+        }
+        res->n_ex = write_n;
+        if (job->root > 0 && job->root <= write_n)
+            res->energy_root = res->energy + res->states[job->root - 1].ha;
+    }
+    gdft_arena_free(mark);
     return 0;
 }

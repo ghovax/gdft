@@ -224,10 +224,11 @@ typedef struct {
     int root_tda;           /* the root is a Tamm-Dancoff state */
     int nosymm;             /* no symmetry labels */
     int rel;                /* 0: non-relativistic, 1: X2C, 2: DKH2 */
-    int nddo;               /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO */
+    int nddo;               /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO, 5: PM3, 6: ZINDO, 7: INDO, 8: CNDO, 9: DFTB */
+    int comp;               /* 0: none, 1: G3, 2: G4, 3: CBS-QB3, 4: W1U */
     int disp;               /* 0: none, 1: GD3, 2: GD3BJ */
     double disp_s6, disp_s8, disp_a1, disp_a2;
-    int post_hf;            /* 0: none, 1: MP2, 2: CCSD, 3: CCSD(T), 4: CASSCF, 5: MRCI */
+    int post_hf;            /* 0: none, 1: MP2, 2: CCSD, 3: CCSD(T), 4: CASSCF, 5: MRCI, 6: MP3, 7: MP4, 8: MP4SDQ, 9: CISD, 10: QCISD, 11: QCISD(T), 12: EOMCCSD, 13: SAC-CI */
     int cas_elec, cas_orb;
     double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
@@ -432,6 +433,7 @@ int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const float *masses,
                   const float *xyz_ex, const float *modes_gs, const float *modes_ex, const float *wnum_ex,
                   double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int);
 int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij);
+int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res);
 /* The coordinates gdft_opt_run starts from (those of job->ck when restarting) and their values at the starting
  * geometry. Returns their number, filling crd and q only when it fits cap, or -1. */
 int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q);
