@@ -77,14 +77,17 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         /* mass-weight Hessian and project rigid modes */
         for (int i = 0; i < dof; i++)
             for (int j = 0; j < dof; j++) hess[i * dof + j] /= sqrt_m[i] * sqrt_m[j];
-        for (int i = 0; i < dof; i++) proj_mw(natm, rigid, rank, hess + i * dof);
-        for (int j = 0; j < dof; j++) {
-            double col[1024];
-            if (dof <= 1024) {
-                for (int i = 0; i < dof; i++) col[i] = hess[i * dof + j];
-                proj_mw(natm, rigid, rank, col);
-                for (int i = 0; i < dof; i++) hess[i * dof + j] = col[i];
+        if (rank > 0) {
+            double *rd = malloc((size_t)(rank * dof) * sizeof(double));
+            double *ht = malloc((size_t)(rank * dof) * sizeof(double));
+            if (rd && ht) {
+                for (int64_t i = 0; i < rank * dof; i++) rd[i] = (double)rigid[i];
+                job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rank, dof, dof, 1.0, rd, dof, hess, dof, 0.0, ht, dof);
+                job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dof, dof, rank, -1.0, rd, dof, ht, dof, 1.0, hess, dof);
+                job->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, dof, rank, dof, 1.0, hess, dof, rd, dof, 0.0, ht, rank);
+                job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dof, dof, rank, -1.0, ht, rank, rd, dof, 1.0, hess, dof);
             }
+            free(rd), free(ht);
         }
         for (int i = 0; i < dof; i++)
             for (int j = 0; j <= i; j++) {

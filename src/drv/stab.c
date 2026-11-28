@@ -1,6 +1,7 @@
 /* Wavefunction stability analysis (Davidson on the orbital Hessian) and Stable=Opt re-optimization. */
 #include "priv.h"
 #include "td.h"
+#include "gdft_arena.h"
 
 enum { STAB_MAXDAV = 24, STAB_MAXOPT = 5 };
 static const float STAB_TOL = 1e-4f, STAB_FLR = 1e-4f, STAB_UNSTAB = -1e-4f, STAB_STEP = 0.25f;
@@ -127,9 +128,9 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
     const int64_t n = s->n, nmo = s->nmo, nn = n * n;
     const int ns = s->ns, nth = s->job->nthreads;
     const int64_t max_o = s->no[0] > s->no[1] ? s->no[0] : s->no[1];
-    float *rot = calloc((size_t)(max_o * nmo), sizeof(float));
+    const gdft_mark amark = gdft_arena_mark();
+    float *rot = gdft_take_zeros((size_t)(max_o * nmo) * sizeof(float));
     float *half = s->tmp + nn, *dst = s->tmp + 2 * nn;
-    if (!rot) return -1;
 
     memset(s->sym, 0, (size_t)nn * sizeof(double));
     memset(s->coul, 0, (size_t)nn * sizeof(double));
@@ -157,18 +158,18 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
         if (s->hyb != 0.0f &&
             gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, s->ex + sp * nn,
                        nth))
-            return free(rot), -1;
+            return gdft_arena_free(amark), -1;
         off += o * v;
     }
     if (!s->triplet) {
         gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, s->sym, 1, NULL, s->coul, nth);
-        if (w->solv && gdft_solv_resp(w->solv, s->m, 1, s->sym, s->coul, 0)) return free(rot), -1;
+        if (w->solv && gdft_solv_resp(w->solv, s->m, 1, s->sym, s->coul, 0)) return gdft_arena_free(amark), -1;
     }
     if (s->job->func->is_dft && s->map) {
         float *xcs[2] = {s->xc, s->xc + max_o * n};
         if (gdft_xc_resp(&s->m->xc_basis, &s->grid->xc_grid, bl, s->job->func->level > 0, ns,
                          (const float *const *)s->occ, s->no, 1, lefts, s->map, nth, 1, xcs))
-            return free(rot), -1;
+            return gdft_arena_free(amark), -1;
     }
 
     off = 0;
@@ -196,7 +197,7 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
                 hxs[i * v + a] = (float)(es[o + a] - es[i]) * xs[i * v + a] + dst[i * nmo + o + a];
         off += o * v;
     }
-    free(rot);
+    gdft_arena_free(amark);
     return 0;
 }
 
