@@ -1391,9 +1391,12 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
             for (int64_t i = 0; i < na; i++) {
                 const float *restrict m = s->prod + i * na, *restrict d = s->loc + i * na;
                 const int64_t atom = atoms[fns[i]];
-                for (int64_t j = 0; j < na; j++) {
+                /* one dot product per run of functions on one atom */
+                for (int64_t j = 0, end; j < na; j = end) {
                     const int64_t other = atoms[fns[j]];
-                    const float term = 2.0f * d[j] * m[j];
+                    for (end = j + 1; end < na && atoms[fns[end]] == other; end++) {
+                    }
+                    const float term = 2.0f * fdot(d + j, m + j, end - j);
                     pair[((atom * natom + other) * 3 + a) * 3 + b] += term;
                     if (a != b) pair[((other * natom + atom) * 3 + b) * 3 + a] += term;
                 }

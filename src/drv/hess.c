@@ -78,12 +78,18 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     }
     if (!status) {
         for (int c = 0; c < 9; c++)
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < n; j++) {
-                    const int64_t e = i * n + j, f = c * nn + e;
-                    part[at_pair(natm, s->fn_atm[i], s->fn_atm[j], c / 3, c % 3)] +=
-                        2.0 * ((double)(kk[f] + vv[f]) * D[e] - (double)pp[f] * ew[e]);
+            for (int64_t i = 0; i < n; i++) {
+                const float *restrict t = kk + c * nn + i * n, *restrict v = vv + c * nn + i * n;
+                const float *restrict o = pp + c * nn + i * n, *restrict d = D + i * n, *restrict e = ew + i * n;
+                /* one reduction per run of functions on one atom */
+                for (int64_t first = 0, end; first < n; first = end) {
+                    for (end = first + 1; end < n && s->fn_atm[end] == s->fn_atm[first]; end++) {
+                    }
+                    float sum = 0.0f;
+                    for (int64_t j = first; j < end; j++) sum += (t[j] + v[j]) * d[j] - o[j] * e[j];
+                    part[at_pair(natm, s->fn_atm[i], s->fn_atm[first], c / 3, c % 3)] += 2.0 * (double)sum;
                 }
+            }
         for (int64_t e = 0; e < 3 * nn; e++) dk[e] += dv[e];
         for (int A = 0; A < natm; A++) {
             add_rows(n, s->fn_atm, A, dk, core + 3 * A * nn);
