@@ -12,6 +12,14 @@ typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #
 typedef enum { GJF_GEOM_INPUT = 0, GJF_GEOM_CHECK, GJF_GEOM_ALL } gjf_geom;
 
 typedef struct {
+    const char *name;
+    double eps, index; /* static permittivity and refractive index */
+} gjf_solvent;
+
+/* the solvent of a name such as CycloHexane or n,n-DimethylFormamide, or null */
+const gjf_solvent *gjf_solvent_find(const char *name);
+
+typedef struct {
     int nproc; /* 0 when the input sets none */
     char route[GJF_TEXT], title[GJF_TEXT];
     char chk[GJF_TEXT], oldchk[GJF_TEXT]; /* empty when not named */
@@ -31,6 +39,8 @@ typedef struct {
     int nosymm;
     int freq;           /* harmonic analysis, after the optimization when the work is one */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */
+    const gjf_solvent *solvent; /* SCRF; null in the gas phase */
+    int cpcm;                   /* conductor-like response */
     int cartd; /* Cartesian d functions: 6D, the default of 6-31G(d,p) */
     int gfinput, gfprint; /* print the basis as general basis input, and shell by shell */
     int scf_maxit, opt_maxit; /* 0 when the route sets none */

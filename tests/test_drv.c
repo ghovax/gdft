@@ -653,6 +653,37 @@ static void ring_hessian_matches_reference(void) {
     g16_func_close(f);
 }
 
+/* IEFPCM and CPCM energies and gradients of water and the amidogen radical, density-fitted PySCF with the same cavity */
+static void solvated_energies_match_reference(void) {
+    static const char *INPUT[4] = {
+        "# hf/sto-3g nosymm scf=tight scrf\n\nw\n\n0 1\nO 0 0 .1173\nH 0 .7572 -.4692\nH 0 -.7572 -.4692\n\n",
+        "# hf/sto-3g nosymm scf=tight scrf=cpcm\n\nw\n\n0 1\nO 0 0 .1173\nH 0 .7572 -.4692\nH 0 -.7572 -.4692\n\n",
+        "# uhf/sto-3g nosymm scf=tight scrf\n\nn\n\n0 2\nN 0 0 .14\nH 0 .80 -.49\nH 0 -.80 -.49\n\n",
+        "# uhf/sto-3g nosymm scf=tight scrf=cpcm\n\nn\n\n0 2\nN 0 0 .14\nH 0 .80 -.49\nH 0 -.80 -.49\n\n"};
+    static const double ENERGY[4] = {-74.96747627, -74.96750253, -54.84032619, -54.84035125};
+    /* the heavy atom along z and the first hydrogen along y and z */
+    static const double GRAD[4][3] = {{-0.0596125, -0.022104, 0.0298063},
+                                      {-0.0595998, -0.022095, 0.0297999},
+                                      {-0.0554636, -0.0264995, 0.0277318},
+                                      {-0.0554521, -0.0264917, 0.027726}};
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    for (int k = 0; k < 4 && f; k++) {
+        const char *cur = INPUT[k];
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+        double grad[9];
+        gdft_res res = {.grad = grad};
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+        ASSERT_NEAR(res.energy, ENERGY[k], 3e-6);
+        ASSERT_NEAR(grad[2], GRAD[k][0], 3e-5);
+        ASSERT_NEAR(grad[4], GRAD[k][1], 3e-5);
+        ASSERT_NEAR(grad[5], GRAD[k][2], 3e-5);
+    }
+    g16_func_close(f);
+}
+
 /* minimal bases leave these atoms without virtual orbitals, so no response exists */
 static void lone_atom_hessian_vanishes(void) {
     static const char *INPUT[2] = {"# hf/sto-3g\n\nhe\n\n0 1\nHe 0 0 0\n\n", "# uhf/sto-3g\n\nh\n\n0 2\nH 0 0 0\n\n"};
@@ -839,6 +870,7 @@ int main(void) {
     third_derivatives_match_differences();
     hessian_matches_reference();
     ring_hessian_matches_reference();
+    solvated_energies_match_reference();
     lone_atom_hessian_vanishes();
     unrestricted_matches_reference();
     scf_limit_stops(f);

@@ -99,6 +99,30 @@ static int positive(gjf_rd *rd, const char *tok, const char *val, double *out) {
     return 0;
 }
 
+/* SCRF=(model,Solvent=name): IEFPCM or CPCM in water unless named; names may hold commas, as n,n-DiMethylFormamide */
+static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
+    char name[2 * TOK_CAP] = "water";
+    for (int i = 0; i < nopt; i++) {
+        if (!strcasecmp(opt[i], "pcm") || !strcasecmp(opt[i], "iefpcm")) {
+            job->cpcm = 0;
+        } else if (!strcasecmp(opt[i], "cpcm")) {
+            job->cpcm = 1;
+        } else if (!strncasecmp(opt[i], "solvent=", 8)) {
+            snprintf(name, sizeof(name), "%s", opt[i] + 8);
+            /* a name such as 1,2-DiChloroEthane was split at its comma */
+            while (!gjf_solvent_find(name) && i + 1 < nopt) {
+                const size_t len = strlen(name);
+                snprintf(name + len, sizeof(name) - len, ",%s", opt[++i]);
+            }
+        } else {
+            return gjf_fail(rd, "unsupported SCRF option: %s", opt[i]);
+        }
+    }
+    job->solvent = gjf_solvent_find(name);
+    if (!job->solvent) return gjf_fail(rd, "unknown solvent: %s", name);
+    return 0;
+}
+
 static int geom_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     for (int i = 0; i < nopt; i++) {
         if (!strcasecmp(opt[i], "allcheck"))
@@ -169,6 +193,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "scf")) return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "freq")) return r->freq = 1, freq_opts(rd, opt, nopt);
+    if (!strcasecmp(key, "scrf")) return scrf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "temperature")) return positive(rd, tok, val, &job->temp);
     if (!strcasecmp(key, "pressure")) return positive(rd, tok, val, &job->press);
     if (!strcasecmp(key, "geom")) return geom_opts(rd, job, opt, nopt);
@@ -247,6 +272,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
         return gjf_fail(rd, "one job type and one excited-state method per step");
     if (r.freq && (r.force || exc)) return gjf_fail(rd, "Freq is available for ground states, alone or after Opt");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
+    if (job->solvent && (r.freq || exc)) return gjf_fail(rd, "SCRF is available for ground states without Freq");
     job->freq = r.freq;
     if (!(job->temp > 0.0)) job->temp = 298.15;
     if (!(job->press > 0.0)) job->press = 1.0;

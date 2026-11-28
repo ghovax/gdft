@@ -336,6 +336,9 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         return snprintf(err, cap, "The combination of multiplicity %d and %d electrons is impossible.", in->mult,
                         nelec),
                -1;
+    /* the cavity radii end at krypton */
+    for (int a = 0; in->solvent && a < in->natm; a++)
+        if (in->z[a] > 36) return snprintf(err, cap, "Atomic number out of range for UFF radii."), -1;
     *job = (gdft_job){
         .bl = &bl, .ci = &ci, .func = in->unres ? &f->ufunc : &f->func, 
         .smult = in->mult, .unres = in->unres, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
@@ -346,6 +349,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .nstates = in->nstates, .mult = (gdft_mult)in->spin,
         .root = in->work == GJF_FORCE || in->work == GJF_OPT ? in->root : 0, .root_tda = in->exc == 2,
         .nosymm = in->nosymm,
+        .eps = in->solvent ? in->solvent->eps : 0.0, .cpcm = in->cpcm,
     };
     return 0;
 }

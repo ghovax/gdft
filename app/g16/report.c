@@ -1,5 +1,6 @@
 /* Gaussian 16 layout of the log sections; only computed quantities are printed. */
 #include "g16.h"
+#include <ctype.h>
 #include "build_id.h"
 #include <unistd.h>
 #include <limits.h>
@@ -273,6 +274,20 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     free(at);
 }
 
+static void print_solvent(FILE *out, const gjf_job *in) {
+    static const char *rule = " ------------------------------------------------------------------------------";
+    const gjf_solvent *s = in->solvent;
+    fprintf(out, "%s\n Polarizable Continuum Model (PCM)\n =================================\n", rule);
+    if (!in->cpcm) fprintf(out, " Model                : PCM.\n");
+    fprintf(out, " Atomic radii         : UFF (Universal Force Field).\n");
+    fprintf(out, " Polarization charges : Total charges.\n Charge compensation  : None.\n");
+    fprintf(out, " Solution method      : Matrix inversion.\n");
+    fprintf(out, " Cavity type          : Scaled VdW (van der Waals Surface) (Alpha=1.100).\n");
+    /* names are listed in lower case; Gaussian capitalizes them */
+    fprintf(out, " Solvent              : %c%s, Eps=%11.6f Eps(inf)=%11.6f\n%s\n", toupper((unsigned char)s->name[0]),
+            s->name + 1, s->eps, s->index * s->index, rule);
+}
+
 void g16_print_system(g16_trace *t, const gdft_job *job) {
     FILE *out = t->out;
     const gjf_job *in = t->in;
@@ -284,6 +299,7 @@ void g16_print_system(g16_trace *t, const gdft_job *job) {
     for (int a = 0; a < in->natm; a++) nelec += in->z[a] - in->ncore[a];
     fprintf(out, "%6d alpha electrons%9d beta electrons\n", (nelec + in->mult - 1) / 2, (nelec - in->mult + 1) / 2);
     fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", g16_nn_energy(in, in->xyz));
+    if (in->solvent) print_solvent(out, in);
 }
 
 void g16_print_forces(FILE *out, const gjf_job *in, const g16_frame *f, const double *grad) {
