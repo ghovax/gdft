@@ -129,7 +129,7 @@ static void gen_section_follows(void) {
     ASSERT_EQ(parse_text("# hf/gen\n\nzm\n\n0 1\nH\nH 1 r\n\nr=0.74\n\nH 0\nSTO-3G\n****\n\n"), 1);
     ASSERT_TRUE(job.gen && !strncmp(job.gen, "H 0\n", 4));
     ASSERT_EQ(parse_text("# hf/gen\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n"), -1);
-    ASSERT_TRUE(!strcmp(gjf_basis_key("6-31G**"), "631gss") && !gjf_basis_key("cc-pvdz"));
+    ASSERT_TRUE(!strcmp(gjf_basis_key("6-31G**"), "631gss") && !strcmp(gjf_basis_key("cc-pvdz"), "ccpvdz") && !gjf_basis_key("not-a-basis"));
 }
 
 static void potential_section_follows(void) {
@@ -169,7 +169,7 @@ static void spin_kind_follows(void) {
 
 static void solvent_keywords_select_model(void) {
     static const char *const ROUTE[] = {"# hf scrf", "# hf SCRF=CPCM", "# hf scrf=(iefpcm,solvent=Acetonitrile)",
-                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd", "# b3lyp/sdd", "# hf/lanl2dz"};
+                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd", "# b3lyp/sdd", "# hf/lanl2dz", "# b3lyp/6-311+g(d,p)", "# b3lyp/def2-tzvp", "# hf/cc-pvdz"};
     static const char *const NAME[] = {"water", "water", "acetonitrile", "n,n-dimethylformamide"};
     static const int CPCM[] = {0, 1, 0, 1};
     for (int i = 0; i < 4; i++) {
@@ -190,7 +190,7 @@ static void unsupported_input_fails(void) {
 "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   
         "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf\n\nt\n\n0 2\nH 0 0 0\n",
-        "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/cc-pvdz\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",      "# hf/not-a-basis\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 1\nH 0 0 0\n",
         "# rhf\n\nt\n\n0 2\nH 0 0 0\n",                    "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "#\n\nt\n\n0 4\nH 0 0 0\n",
