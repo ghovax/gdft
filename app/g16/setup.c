@@ -436,6 +436,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     /* the UFF cavity radii end at krypton */
     for (int a = 0; in->solvent && !in->smd && a < in->natm; a++)
         if (in->z[a] > 36) return snprintf(err, cap, "Atomic number out of range for UFF radii."), -1;
+    /* copy tv after designated initializer */
     *job = (gdft_job){
         .bl = &bl, .ci = &ci, .func = (in->unres || in->rohf) ? &f->ufunc : &f->func, 
         .smult = in->mult, .unres = in->unres, .rohf = in->rohf, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
@@ -448,6 +449,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .qst_xyz3 = in->opt_ts == 3 ? in->xyz3 : NULL,
         .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL, .nmods = in->nmods, .scan_mode = in->scan_mode, .prop_flags = in->prop_flags, .nchg = in->nchg,
         .chg_xyz = in->nchg ? in->chg_xyz : NULL, .chg_q = in->nchg ? in->chg_q : NULL,
+        .n_tv = in->n_tv, .pbc_nk = in->pbc_nk > 0 ? in->pbc_nk : 1,
         .guess_mix = in->guess_mix, .guess_alter = in->n_alter ? &in->alter[0][0] : NULL, .n_alter = in->n_alter,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
@@ -465,6 +467,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .smd_g = in->solvent ? in->solvent->gamma : 0.0, .smd_phi = in->solvent ? in->solvent->phi : 0.0,
         .smd_psi = in->solvent ? in->solvent->psi : 0.0,
     };
+    memcpy(job->tv, in->tv, sizeof(in->tv));
     return 0;
 }
 

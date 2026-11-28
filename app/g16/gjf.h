@@ -78,6 +78,8 @@ typedef struct {
     double oniom_link_scale[GJF_MAXATM];
     int md_maxpt, md_nvt, md_readv;
     double md_step, md_temp, md_vel[3 * GJF_MAXATM];
+    int n_tv, pbc_nk;
+    double tv[9];
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */

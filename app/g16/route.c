@@ -353,6 +353,15 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         }
         return 0;
     }
+    if (!strcasecmp(key, "pbc")) {
+        job->pbc_nk = 1;
+        for (int i = 0; i < nopt; i++) {
+            int nv = 0;
+            if (!strncasecmp(opt[i], "nkpoint=", 8) && gjf_int(opt[i] + 8, &nv) && nv > 0) job->pbc_nk = nv;
+            else return gjf_fail(rd, "unsupported PBC option: %s", opt[i]);
+        }
+        return 0;
+    }
     if (!strcasecmp(key, "opt")) return r->opt = 1, opt_opts(rd, job, opt, nopt);
     if (!nopt && !strcasecmp(key, "scan")) return r->scan = 1, job->scan_mode = 1, 0;
     if (!strcasecmp(key, "irc")) {

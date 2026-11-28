@@ -204,6 +204,8 @@ typedef struct {
     int prop_flags;       /* bitmask of GDFT_PROP_NMR/EPR/VCD/ROA/NBO */
     int nchg;
     const double *chg_xyz, *chg_q; /* external point charges: bohr (nchg, 3) and charge (nchg) */
+    int n_tv, pbc_nk;
+    double tv[9]; /* lattice translation vectors in bohr (n_tv <= 3) */
     int opt_calcfc;         /* 1: analytic Hessian at step 1, 2: at every optimization step */
     int guess_mix;          /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
     const int *guess_alter; /* (n_alter, 3) triples (spin, a, b) of 0-based MO indices to swap */
@@ -459,6 +461,10 @@ typedef struct {
     double e_pot, e_kin, e_tot, temp_k, e_fict;
 } gdft_md_pt;
 typedef void (*gdft_md_trace)(void *ctx, const gdft_md_pt *pt);
+
+/* Periodic boundary conditions (Gamma and Monkhorst-Pack k-point) SCF and force driver. */
+int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res);
+
 int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
                 const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res);
 
