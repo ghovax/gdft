@@ -295,13 +295,7 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
     free(r), free(u), free(cot), free(dcot);
 }
 
-static void cross3(const double a[3], const double b[3], double out[3]) {
-    out[0] = a[1] * b[2] - a[2] * b[1];
-    out[1] = a[2] * b[0] - a[0] * b[2];
-    out[2] = a[0] * b[1] - a[1] * b[0];
-}
 
-static double dot3(const double a[3], const double b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
 typedef struct {
     double a, b;
