@@ -443,7 +443,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .cartd = in->cartd, .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
         /* a gradient or second derivative needs a tighter density than an energy */
         .scf_err = in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,
-        .nthreads = nthreads, .scf_maxit = in->scf_maxit, .opt_maxit = in->opt_maxit,
+        .nthreads = nthreads, .scf_maxit = in->scf_maxit, .scf_qc = in->scf_qc, .scf_fermi = in->scf_fermi, .grid_lvl = in->grid_lvl, .opt_maxit = in->opt_maxit,
         .opt_ts = in->opt_ts, .opt_calcfc = in->opt_calcfc,
         .qst_xyz2 = in->opt_ts >= 2 ? in->xyz2 : NULL,
         .qst_xyz3 = in->opt_ts == 3 ? in->xyz3 : NULL,
@@ -468,6 +468,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .smd_psi = in->solvent ? in->solvent->psi : 0.0,
     };
     memcpy(job->tv, in->tv, sizeof(in->tv));
+    memcpy(job->efield, in->efield, sizeof(in->efield));
     return 0;
 }
 

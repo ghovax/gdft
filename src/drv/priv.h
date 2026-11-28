@@ -141,6 +141,7 @@ static inline void lap_stage(double *ms, int stage, double *mark) {
 int gdft_mol_init(gdft_mol *m, const gdft_job *job);
 void gdft_mol_free(gdft_mol *m);
 void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
+void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord, int nthreads);
 /* smaller quadrature (35 radial, 110 angular) for the iterations far from convergence */
 void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
 void gdft_grid_free(gdft_grid *g);

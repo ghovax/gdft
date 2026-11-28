@@ -194,7 +194,8 @@ typedef struct {
     const gdft_ref *chk; /* compare the fitted two-electron gradient with this one */
     double scf_err; /* largest DIIS error element at convergence; 0 means 2e-4 */
     int nthreads;
-    int scf_maxit;          /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
+    int scf_maxit, scf_qc, grid_lvl;
+    double scf_fermi, efield[3];          /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
     int opt_maxit;          /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
     int opt_restart;        /* continue gdft_opt_run from the optimizer state held in ck */
     int opt_ts;             /* 1 for saddle-point (TS) search via partitioned RFO */
