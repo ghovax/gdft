@@ -55,7 +55,8 @@ static void files_match_tables(const char *file, const char *name, const gdft_el
     free(text);
 }
 
-static void input_blocks_parse(void) {
+/* Verify valid Gaussian basis blocks parse cleanly. */
+static void t_gbs_ok(void) {
     char err[256] = "";
     const char *cur = "C H 3 0\n6-31G(d)\n****\n! own shells\nO 0\nSP 1 1.00\n 0.5D+00 1.0 1.0\n****\n\nrest";
     gdft_gbs_block blk;
@@ -70,7 +71,8 @@ static void input_blocks_parse(void) {
     ASSERT_TRUE(!strcmp(cur, "rest"));
 }
 
-static void malformed_blocks_fail(void) {
+/* Verify malformed basis blocks return parse error. */
+static void t_gbs_bad(void) {
     static const char *const BAD[] = {"O\nS 1\n 1.0 1.0\n****\n", "Qq 0\nS 1\n 1.0 1.0\n****\n",
                                       "O 0\nS 2\n 1.0 1.0\n****\n", "O 0\nS 1\n -1.0 1.0\n****\n",
                                       "O 0\n****\n", "O 0\nS 1\n 1.0 0.0\n****\n"};
@@ -83,7 +85,8 @@ static void malformed_blocks_fail(void) {
     }
 }
 
-static void potential_blocks_parse(void) {
+/* Verify ECP blocks in GBS format parse cleanly. */
+static void t_gbs_ecp(void) {
     const char *cur = "Br 0\nBR-ECP 1 28\nlocal\n 2\n1 5.0 -28.0\n2 2.5D+00 -3.0\ns-local\n1\n0 54.0 3.0\n\nrest";
     char err[256] = "";
     gdft_gbs_eblock blk;
@@ -110,8 +113,8 @@ int main(void) {
     files_match_tables("6-31gss.gbs", "631gss", BENCH_BASES, nbench);
     files_match_tables("def2-universal-jkfit.gbs", AUX_BASES[0].basis, AUX_BASES,
                        (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])));
-    input_blocks_parse();
-    malformed_blocks_fail();
-    potential_blocks_parse();
+    t_gbs_ok();
+    t_gbs_bad();
+    t_gbs_ecp();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

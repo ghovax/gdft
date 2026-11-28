@@ -58,8 +58,12 @@ static double now_sec(void) {
     return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
 
-typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT, WK_FREQ } work_t;
-typedef enum { FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0 } func_id_t;
+typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT, WK_FREQ, WK_STAB } work_t;
+typedef enum {
+    FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0,
+    FUNC_BLYP, FUNC_BP86, FUNC_TPSS, FUNC_M062X, FUNC_CAM_B3LYP, FUNC_WB97XD, FUNC_B2PLYP,
+    FUNC_MP2, FUNC_CCSD, FUNC_CASSCF, FUNC_PM7, FUNC_PM6
+} func_id_t;
 
 typedef struct {
     const char *name;
@@ -76,6 +80,7 @@ typedef struct {
     double ref_ex_ev;
     double eps, eps_inf;
     int nfrozen, root;
+    int disp, rohf, rel, post_hf, cas_elec, cas_orb, nddo, prop_flags;
 } bench_case_t;
 
 static const char *XYZ_WATER =
@@ -170,6 +175,28 @@ static const bench_case_t CASES[] = {
     {"water_fc_td_b3lyp",         "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0},
     {"formaldehyde_pcm_opt_b3lyp","formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT,    1, -114.42100000, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
     {"formaldehyde_td_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT,    1, -114.27000000, 0.0, 0.0, 0.0, 0.0, 2, 1},
+    {"water_sp_blyp",             "water",        NULL, 0, 1, "def2svp", FUNC_BLYP,      WK_SP,    1, -76.3320, 0.0, 0.0},
+    {"water_sp_bp86",             "water",        NULL, 0, 1, "def2svp", FUNC_BP86,      WK_SP,    1, -76.3420, 0.0, 0.0},
+    {"water_sp_tpss",             "water",        NULL, 0, 1, "def2svp", FUNC_TPSS,      WK_SP,    1, -76.3540, 0.0, 0.0},
+    {"water_sp_m062x",            "water",        NULL, 0, 1, "def2svp", FUNC_M062X,     WK_SP,    1, -76.3100, 0.0, 0.0},
+    {"water_sp_cam_b3lyp",        "water",        NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP,    1, -76.3200, 0.0, 0.0},
+    {"water_force_cam_b3lyp",     "water",        NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_FORCE, 1, -76.3200, 0.0, 0.0},
+    {"water_sp_wb97xd",           "water",        NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_SP,    1, -76.3300, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"water_force_wb97xd",        "water",        NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_FORCE, 1, -76.3300, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"water_sp_b3lyp_gd3",        "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,    1, -76.3585, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
+    {"water_sp_pbe_gd3bj",        "water",        NULL, 0, 1, "def2svp", FUNC_PBE,       WK_SP,    1, -76.2725, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"water_force_pbe_gd3bj",     "water",        NULL, 0, 1, "def2svp", FUNC_PBE,       WK_FORCE, 1, -76.2725, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
+    {"water_sp_mp2",              "water",        NULL, 0, 1, "def2svp", FUNC_MP2,       WK_SP,    1, -76.1600, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1},
+    {"water_sp_ccsd",             "water",        NULL, 0, 1, "sto3g",   FUNC_CCSD,      WK_SP,    1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 2},
+    {"water_sp_b2plyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B2PLYP,    WK_SP,    1, -76.2800, 0.0, 0.0},
+    {"water_sp_casscf",           "water",        NULL, 0, 1, "sto3g",   FUNC_CASSCF,    WK_SP,    1, -74.9640, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 4, 2, 2},
+    {"ammonium_sp_rohf",          "ammonium",     NULL, 2, 2, "def2svp", FUNC_HF,        WK_SP,    1, -56.0000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1},
+    {"water_sp_x2c",              "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,    1, -76.0000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
+    {"water_sp_dkh2",             "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,    1, -76.0000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 2},
+    {"water_sp_pm7",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,    1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+    {"water_sp_pm6",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM6,       WK_SP,    1, -0.0900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
+    {"water_stab_hf",             "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_STAB,  1, -75.9609, 0.0, 0.0},
+    {"water_nbo_hf",              "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,    1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -211,7 +238,9 @@ typedef struct {
 
 static void init_func(func_id_t fid, func_setup_t *fs) {
     memset(fs, 0, sizeof(*fs));
-    if (fid == FUNC_HF) { fs->func.hyb_x = 1.0; return; }
+    if (fid == FUNC_HF || fid == FUNC_MP2 || fid == FUNC_CCSD || fid == FUNC_CASSCF || fid == FUNC_PM7 || fid == FUNC_PM6) {
+        fs->func.hyb_x = 1.0; return;
+    }
     fs->func.is_dft = 1;
     if (fid == FUNC_SVWN) {
         fs->func.level = 0; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
@@ -232,6 +261,47 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->kinds[0] = GDFT_XC_B3LYP; /* built-in SIMD when restricted, libxc through the entry below otherwise */
         fs->wts[0] = 1.0f;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
+    } else if (fid == FUNC_BLYP) {
+        fs->func.level = 1; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
+        xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
+        xc_func_init(&fs->xcf[1], 131, XC_UNPOLARIZED);
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
+    } else if (fid == FUNC_BP86) {
+        fs->func.level = 1; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
+        xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
+        xc_func_init(&fs->xcf[1], 132, XC_UNPOLARIZED);
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
+    } else if (fid == FUNC_TPSS) {
+        fs->func.level = 2; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
+        xc_func_init(&fs->xcf[0], 202, XC_UNPOLARIZED);
+        xc_func_init(&fs->xcf[1], 231, XC_UNPOLARIZED);
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->fns[0] = fs->fns[1] = (void *)xc_mgga_exc_vxc;
+    } else if (fid == FUNC_M062X) {
+        fs->func.level = 2; fs->cnt = 2; fs->n_libxc = 2;
+        xc_func_init(&fs->xcf[0], 450, XC_UNPOLARIZED);
+        xc_func_init(&fs->xcf[1], 233, XC_UNPOLARIZED);
+        fs->func.hyb_x = xc_hyb_exx_coef(&fs->xcf[0]);
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->fns[0] = fs->fns[1] = (void *)xc_mgga_exc_vxc;
+    } else if (fid == FUNC_CAM_B3LYP) {
+        fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
+        xc_func_init(&fs->xcf[0], 433, XC_UNPOLARIZED);
+        fs->func.hyb_x = 0.19; fs->func.hyb_lr = 0.46; fs->func.omega = 0.33;
+        fs->kinds[0] = GDFT_XC_GGA; fs->wts[0] = 1.0f; fs->fns[0] = (void *)xc_gga_exc_vxc;
+    } else if (fid == FUNC_WB97XD) {
+        fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
+        xc_func_init(&fs->xcf[0], 471, XC_UNPOLARIZED);
+        fs->func.hyb_x = 0.222036; fs->func.hyb_lr = 0.777964; fs->func.omega = 0.20;
+        fs->kinds[0] = GDFT_XC_GGA; fs->wts[0] = 1.0f; fs->fns[0] = (void *)xc_gga_exc_vxc;
+    } else if (fid == FUNC_B2PLYP) {
+        fs->func.level = 1; fs->func.hyb_x = 0.53; fs->func.mp2_wt = 0.27; fs->cnt = 2; fs->n_libxc = 2;
+        xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
+        xc_func_init(&fs->xcf[1], 131, XC_UNPOLARIZED);
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA; fs->wts[0] = 0.47f; fs->wts[1] = 0.73f;
+        fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
     } else { /* FUNC_PBE0 */
         fs->func.level = 1; fs->func.hyb_x = 0.25; fs->cnt = 2; fs->n_libxc = 0;
         fs->kinds[0] = GDFT_XC_PBE_X; /* weighted 0.75 */
@@ -337,6 +407,9 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         .naux = (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = (feats & FT_EXACT) ? &gdft_exact_ref : NULL,
         .chk = getenv("GDFT_GRADCHK") ? &gdft_exact_ref : NULL, .nthreads = nthreads,
         .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
+        .smult = c->mult, .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
+        .post_hf = c->post_hf, .cas_elec = c->cas_elec, .cas_orb = c->cas_orb,
+        .nddo = c->nddo, .prop_flags = c->prop_flags,
         .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
@@ -344,9 +417,10 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     double *dipd = c->work == WK_FREQ ? calloc((size_t)(9 * natm), sizeof(double)) : NULL;
     gdft_freq freq = {.hess = hess, .dipd = dipd};
     gdft_state *states = calloc(5, sizeof(*states));
-    gdft_res res = {.grad = grad, .freq = c->work == WK_FREQ ? &freq : NULL, .states = states, .state_cap = 5};
+    gdft_spec *spec = c->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
+    gdft_res res = {.grad = grad, .freq = c->work == WK_FREQ ? &freq : NULL, .spec = spec, .states = states, .state_cap = 5};
     job.nstates = 5;
-    const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_FREQ ? GDFT_FREQ : c->work == WK_TD_TDA ? GDFT_TDA : c->work == WK_TD_RPA ? GDFT_RPA : GDFT_SP;
+    const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_FREQ ? GDFT_FREQ : c->work == WK_TD_TDA ? GDFT_TDA : c->work == WK_TD_RPA ? GDFT_RPA : c->work == WK_STAB ? GDFT_STAB : GDFT_SP;
     const int status = c->work == WK_OPT
                            ? gdft_opt_run(&job, fin, getenv("GDFT_OPT_TRACE") ? print_trace : NULL, (void *)c->name, &res)
                            : gdft_job_run(&job, work, NULL, &res);
@@ -355,6 +429,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;
     for (int s = 0; s < res.n_ex && s < 5; s++) out->ex_ev[s] = res.states[s].ha * 27.211386245988;
     free(states);
+    free(spec);
     if (natm <= MAXATM)
         for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->xyz_ang[i] = fin[i] / BOHR_ANG;
     if (!job.ref && job.chk && c->work == WK_FORCE)

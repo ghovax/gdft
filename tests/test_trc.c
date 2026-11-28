@@ -82,14 +82,16 @@ static void record_sample_spans(int reps) {
     }
 }
 
-static void stopped_tracer_records(void) {
+/* Verify tracer state when stopped drops/ignores spans safely. */
+static void t_trc_off(void) {
     record_sample_spans(3);
     seen_t s = {0};
     gdft_trc_events(count_events, &s);
     ASSERT_EQ(s.spans + s.counts, 0);
 }
 
-static void events_reach_visitor(void) {
+/* Verify recorded trace spans reach registered visitor. */
+static void t_trc_vis(void) {
     ASSERT_EQ(gdft_trc_start(0, 0), 0);
     record_sample_spans(5);
     gdft_trc_stop();
@@ -110,7 +112,8 @@ static void events_reach_visitor(void) {
 #endif
 }
 
-static void json_reaches_sinks(void) {
+/* Verify trace JSON output reaches configured sink. */
+static void t_trc_json(void) {
     mem_t m = {0};
     ASSERT_EQ(gdft_trc_json(mem_sink, &m), 0);
     const char *end = m.data ? skip_json(m.data) : NULL;
@@ -146,17 +149,18 @@ static void idle_work(void *ctx, int thr) {
     usleep(100);
 }
 
-static void launch_two_regions(void) {
+/* Verify nested/parallel trace regions record separately. */
+static void t_trc_reg(void) {
     GDFT_SPAN(outer, "test", "launch");
     parallel_run(1, idle_work, NULL);
     parallel_run(2, idle_work, NULL);
 }
 
 /* workers carry the category and name of their parent, and a team of one records nothing */
-static void workers_inherit_parent(void) {
+static void t_trc_thr(void) {
 #ifndef GDFT_NO_TRACE
     ASSERT_EQ(gdft_trc_start(0, 0), 0);
-    launch_two_regions();
+    t_trc_reg();
     gdft_trc_stop();
     gdft_trc_stat stats[4];
     ASSERT_EQ(gdft_trc_stats(0.0, stats, 4), 2);
@@ -167,7 +171,8 @@ static void workers_inherit_parent(void) {
 #endif
 }
 
-static void full_buffers_drop(void) {
+/* Verify ring-buffer overflow drops cleanly without crash. */
+static void t_trc_drop(void) {
 #ifndef GDFT_NO_TRACE
     ASSERT_EQ(gdft_trc_start(1, 4), 0);
     record_sample_spans(10);
@@ -180,7 +185,8 @@ static void full_buffers_drop(void) {
 #endif
 }
 
-static void stream_flushes_json(void) {
+/* Verify stream flush emits complete JSON trace array. */
+static void t_trc_stm(void) {
 #ifndef GDFT_NO_TRACE
     char spath[] = "/tmp/gdft_trc_stream_XXXXXX";
     const int sfd = mkstemp(spath);
@@ -204,11 +210,11 @@ static void stream_flushes_json(void) {
 }
 
 int main(void) {
-    stream_flushes_json();
-    stopped_tracer_records();
-    events_reach_visitor();
-    json_reaches_sinks();
-    full_buffers_drop();
-    workers_inherit_parent();
+    t_trc_stm();
+    t_trc_off();
+    t_trc_vis();
+    t_trc_json();
+    t_trc_drop();
+    t_trc_thr();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
