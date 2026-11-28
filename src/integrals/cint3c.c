@@ -1,0 +1,926 @@
+#include "cint3c.h"
+#include "cint3c_tbl.h"
+#include <math.h>
+#include <string.h>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
+
+enum {
+    _ATM_SLOTS = 6,
+    _PTR_COORD = 1,
+    _BAS_SLOTS = 8,
+    _ATOM_OF = 0,
+    _ANG_OF = 1,
+    _NPRIM_OF = 2,
+    _NCTR_OF = 3,
+    _PTR_EXP = 5,
+    _PTR_COEFF = 6,
+};
+
+static const double _PI25 = 34.9868366552497250;
+static const double _SQRT_PI_HALF = 0.88622692545275801;
+
+#define ALWAYS_INLINE __attribute__((always_inline)) static inline
+
+static const uint8_t _CART_N[5] = {1, 3, 6, 10, 15};
+static const uint8_t _SPH_N[5] = {1, 3, 5, 7, 9};
+static const uint8_t _CART_XYZ[5][15][3] = {
+    {{0, 0, 0}},
+    {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+    {{2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}},
+    {{3, 0, 0}, {2, 1, 0}, {2, 0, 1}, {1, 2, 0}, {1, 1, 1}, {1, 0, 2}, {0, 3, 0}, {0, 2, 1}, {0, 1, 2}, {0, 0, 3}},
+    {{4, 0, 0}, {3, 1, 0}, {3, 0, 1}, {2, 2, 0}, {2, 1, 1}, {2, 0, 2}, {1, 3, 0}, {1, 2, 1},
+     {1, 1, 2}, {1, 0, 3}, {0, 4, 0}, {0, 3, 1}, {0, 2, 2}, {0, 1, 3}, {0, 0, 4}},
+};
+
+#ifdef __AVX2__
+/* Fast AVX2 exp(x) for x <= 0 (accurate to < 1e-14 in double, zero libm calls). */
+ALWAYS_INLINE __m256d avx2_exp_neg(__m256d x) {
+    /* Clamp x < -708 to -708 so ldexp / integer exponent stays valid */
+    const __m256d min_x = _mm256_set1_pd(-708.0);
+    const __m256d mask_zero = _mm256_cmp_pd(x, min_x, _CMP_LT_OQ);
+    x = _mm256_max_pd(x, min_x);
+    const __m256d log2e = _mm256_set1_pd(1.44269504088896340736);
+    const __m256d ln2_hi = _mm256_set1_pd(0.69314718055994530942);
+    const __m256d ln2_lo = _mm256_set1_pd(2.31904681384629955842e-17);
+    const __m256d n = _mm256_round_pd(_mm256_mul_pd(x, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256d r = _mm256_fnmadd_pd(n, ln2_hi, x);
+    r = _mm256_fnmadd_pd(n, ln2_lo, r);
+    /* Degree-11 Taylor for exp(r), |r| <= ln(2)/2 */
+    __m256d p = _mm256_set1_pd(1.0 / 39916800.0);
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 3628800.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 362880.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 40320.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 5040.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 720.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 120.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 24.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 6.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.5));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
+    /* Multiply by 2^n via IEEE-754 exponent bits */
+    __m128i ni = _mm256_cvtpd_epi32(n);
+    __m256i n64 = _mm256_cvtepi32_epi64(ni);
+    n64 = _mm256_add_epi64(n64, _mm256_set1_epi64x(1023));
+    n64 = _mm256_slli_epi64(n64, 52);
+    __m256d pow2n = _mm256_castsi256_pd(n64);
+    __m256d res = _mm256_mul_pd(p, pow2n);
+    return _mm256_andnot_pd(mask_zero, res);
+}
+
+ALWAYS_INLINE void boys4_avx2(int mmax, __m256d T, __m256d *restrict F) {
+    /* Fast 4-wide Boys for general T: table for T < 40, asymptotic for T >= 40 */
+    const __m256d t_asymp = _mm256_set1_pd(40.0);
+    const int asymp_mask = _mm256_movemask_pd(_mm256_cmp_pd(T, t_asymp, _CMP_GE_OQ));
+    if (asymp_mask == 15) {
+        const __m256d inv2t = _mm256_div_pd(_mm256_set1_pd(0.5), T);
+        F[0] = _mm256_div_pd(_mm256_set1_pd(_SQRT_PI_HALF), _mm256_sqrt_pd(T));
+        for (int m = 0; m < mmax; m++)
+            F[m + 1] = _mm256_mul_pd(_mm256_set1_pd((double)(2 * m + 1)), _mm256_mul_pd(inv2t, F[m]));
+        return;
+    }
+    if (asymp_mask == 0) {
+        __m256d T_clamped = _mm256_min_pd(T, _mm256_set1_pd(39.999999));
+        __m256d scaled = _mm256_mul_pd(T_clamped, _mm256_set1_pd(_BOYS_INV_DT));
+        __m128i idx4 = _mm256_cvttpd_epi32(scaled);
+        int idx[4];
+        _mm_storeu_si128((__m128i *)idx, idx4);
+        __m256d T0 = _mm256_fmadd_pd(_mm256_cvtepi32_pd(idx4), _mm256_set1_pd(_BOYS_DT), _mm256_set1_pd(0.5 * _BOYS_DT));
+        __m256d nh = _mm256_sub_pd(T0, T_clamped);
+        /* Gather 7 coefficients for each of the 4 lanes */
+        const double *r0 = _BOYS_TBL[idx[0]] + mmax;
+        const double *r1 = _BOYS_TBL[idx[1]] + mmax;
+        const double *r2 = _BOYS_TBL[idx[2]] + mmax;
+        const double *r3 = _BOYS_TBL[idx[3]] + mmax;
+        __m256d fm = _mm256_mul_pd(_mm256_set_pd(r3[6], r2[6], r1[6], r0[6]), _mm256_set1_pd(1.0 / 720.0));
+        fm = _mm256_fmadd_pd(fm, nh, _mm256_mul_pd(_mm256_set_pd(r3[5], r2[5], r1[5], r0[5]), _mm256_set1_pd(1.0 / 120.0)));
+        fm = _mm256_fmadd_pd(fm, nh, _mm256_mul_pd(_mm256_set_pd(r3[4], r2[4], r1[4], r0[4]), _mm256_set1_pd(1.0 / 24.0)));
+        fm = _mm256_fmadd_pd(fm, nh, _mm256_mul_pd(_mm256_set_pd(r3[3], r2[3], r1[3], r0[3]), _mm256_set1_pd(1.0 / 6.0)));
+        fm = _mm256_fmadd_pd(fm, nh, _mm256_mul_pd(_mm256_set_pd(r3[2], r2[2], r1[2], r0[2]), _mm256_set1_pd(0.5)));
+        fm = _mm256_fmadd_pd(fm, nh, _mm256_set_pd(r3[1], r2[1], r1[1], r0[1]));
+        fm = _mm256_fmadd_pd(fm, nh, _mm256_set_pd(r3[0], r2[0], r1[0], r0[0]));
+        F[mmax] = fm;
+        if (mmax > 0) {
+            __m256d ex = avx2_exp_neg(_mm256_sub_pd(_mm256_setzero_pd(), T));
+            __m256d twoT = _mm256_add_pd(T, T);
+            for (int m = mmax - 1; m >= 0; m--) {
+                __m256d num = _mm256_fmadd_pd(twoT, F[m + 1], ex);
+                F[m] = _mm256_mul_pd(num, _mm256_set1_pd(1.0 / (double)(2 * m + 1)));
+            }
+        }
+        return;
+    }
+    /* Mixed lanes: scalar fallback per lane */
+    double ts[4];
+    _mm256_storeu_pd(ts, T);
+    double fs[4][10];
+    for (int l = 0; l < 4; l++) {
+        const double t = ts[l];
+        if (t < 1e-12) {
+            const double t2 = 0.5 * t * t;
+            for (int m = 0; m <= mmax; m++) fs[l][m] = 1.0 / (2 * m + 1) - t / (2 * m + 3) + t2 / (2 * m + 5);
+        } else if (t >= 40.0) {
+            const double inv2t = 0.5 / t;
+            fs[l][0] = _SQRT_PI_HALF / sqrt(t);
+            for (int m = 0; m < mmax; m++) fs[l][m + 1] = (double)(2 * m + 1) * inv2t * fs[l][m];
+        } else {
+            int idx = (int)(t * _BOYS_INV_DT);
+            if (idx >= _BOYS_NBINS) idx = _BOYS_NBINS - 1;
+            const double nh = ((double)idx + 0.5) * _BOYS_DT - t;
+            const double *row = _BOYS_TBL[idx];
+            double fm = row[mmax + 6] * (1.0 / 720.0);
+            fm = fm * nh + row[mmax + 5] * (1.0 / 120.0);
+            fm = fm * nh + row[mmax + 4] * (1.0 / 24.0);
+            fm = fm * nh + row[mmax + 3] * (1.0 / 6.0);
+            fm = fm * nh + row[mmax + 2] * 0.5;
+            fm = fm * nh + row[mmax + 1];
+            fm = fm * nh + row[mmax];
+            fs[l][mmax] = fm;
+            if (mmax > 0) {
+                const double ex = exp(-t), twoT = 2.0 * t;
+                for (int m = mmax - 1; m >= 0; m--) fs[l][m] = (twoT * fs[l][m + 1] + ex) / (double)(2 * m + 1);
+            }
+        }
+    }
+    for (int m = 0; m <= mmax; m++) F[m] = _mm256_set_pd(fs[3][m], fs[2][m], fs[1][m], fs[0][m]);
+}
+#endif
+
+ALWAYS_INLINE void boys_arr(int mmax, double T, double *restrict F) {
+    if (T < 1e-12) {
+        const double t2 = 0.5 * T * T;
+        for (int m = 0; m <= mmax; m++)
+            F[m] = 1.0 / (2 * m + 1) - T / (2 * m + 3) + t2 / (2 * m + 5);
+        return;
+    }
+    if (T >= 40.0) {
+        const double inv2t = 0.5 / T;
+        F[0] = _SQRT_PI_HALF / sqrt(T);
+        for (int m = 0; m < mmax; m++) F[m + 1] = (double)(2 * m + 1) * inv2t * F[m];
+        return;
+    }
+    int idx = (int)(T * _BOYS_INV_DT);
+    if (idx >= _BOYS_NBINS) idx = _BOYS_NBINS - 1;
+    const double nh = ((double)idx + 0.5) * _BOYS_DT - T;
+    const double *restrict row = _BOYS_TBL[idx];
+    double fm = row[mmax + 6] * (1.0 / 720.0);
+    fm = fm * nh + row[mmax + 5] * (1.0 / 120.0);
+    fm = fm * nh + row[mmax + 4] * (1.0 / 24.0);
+    fm = fm * nh + row[mmax + 3] * (1.0 / 6.0);
+    fm = fm * nh + row[mmax + 2] * 0.5;
+    fm = fm * nh + row[mmax + 1];
+    fm = fm * nh + row[mmax];
+    F[mmax] = fm;
+    if (mmax > 0) {
+        const double ex = exp(-T);
+        const double twoT = 2.0 * T;
+        for (int m = mmax - 1; m >= 0; m--) F[m] = (twoT * F[m + 1] + ex) / (double)(2 * m + 1);
+    }
+}
+
+static inline void tridiag_ql(int n, double *d, double *e, double *z) {
+    e[n - 1] = 0.0;
+    for (int l = 0; l < n; l++) {
+        int iter = 0;
+        for (;;) {
+            int m = l;
+            while (m < n - 1) {
+                const double dd = fabs(d[m]) + fabs(d[m + 1]);
+                if (fabs(e[m]) <= 1e-15 * dd) break;
+                m++;
+            }
+            if (m == l) break;
+            if (++iter > 40) break;
+            double g = (d[l + 1] - d[l]) / (2.0 * e[l]);
+            double r = sqrt(g * g + 1.0);
+            g = d[m] - d[l] + e[l] / (g + (g >= 0.0 ? r : -r));
+            double s = 1.0, c = 1.0, p = 0.0;
+            for (int i = m - 1; i >= l; i--) {
+                double f = s * e[i], b = c * e[i];
+                r = sqrt(f * f + g * g);
+                e[i + 1] = r;
+                if (r == 0.0) {
+                    d[i + 1] -= p;
+                    e[m] = 0.0;
+                    break;
+                }
+                s = f / r;
+                c = g / r;
+                g = d[i + 1] - p;
+                r = (d[i] - g) * s + 2.0 * c * b;
+                p = s * r;
+                d[i + 1] = g + p;
+                g = c * r - b;
+                const double zi = z[i + 1];
+                z[i + 1] = s * z[i] + c * zi;
+                z[i] = c * z[i] - s * zi;
+            }
+            d[l] -= p;
+            e[l] = g;
+            e[m] = 0.0;
+        }
+    }
+}
+
+ALWAYS_INLINE void rys_roots(int nroots, double T, double *restrict roots, double *restrict wts) {
+    if (nroots == 1) {
+        double F[2];
+        boys_arr(1, T, F);
+        roots[0] = F[1] / F[0];
+        wts[0] = F[0];
+        return;
+    }
+    if (nroots == 2) {
+        double F[4];
+        boys_arr(3, T, F);
+        const double det = F[0] * F[2] - F[1] * F[1];
+        if (fabs(det) < 1e-30) {
+            roots[0] = roots[1] = F[1] / F[0];
+            wts[0] = wts[1] = 0.5 * F[0];
+            return;
+        }
+        const double inv = 1.0 / det;
+        const double c0 = (-F[2] * F[2] + F[3] * F[1]) * inv;
+        const double c1 = (-F[0] * F[3] + F[1] * F[2]) * inv;
+        const double disc = c1 * c1 - 4.0 * c0;
+        const double sq = sqrt(disc > 0.0 ? disc : 0.0);
+        const double r0 = 0.5 * (-c1 - sq), r1 = 0.5 * (-c1 + sq);
+        roots[0] = r0;
+        roots[1] = r1;
+        const double w0 = (r1 * F[0] - F[1]) / (r1 - r0);
+        wts[0] = w0;
+        wts[1] = F[0] - w0;
+        return;
+    }
+    if (T >= 40.0) {
+        const double inv_t = 1.0 / T, inv_sq = 1.0 / sqrt(T);
+        const double *x2 = nroots == 3 ? _GH3_X2 : (nroots == 4 ? _GH4_X2 : _GH5_X2);
+        const double *gw = nroots == 3 ? _GH3_W : (nroots == 4 ? _GH4_W : _GH5_W);
+        for (int r = 0; r < nroots; r++) {
+            roots[r] = x2[r] * inv_t;
+            wts[r] = gw[r] * inv_sq;
+        }
+        return;
+    }
+    double F[10];
+    boys_arr(2 * nroots - 1, T, F);
+    double sig0[10], sig1[10], sig2[10];
+    double d[5], e[5], z[5];
+    for (int l = 0; l < 2 * nroots; l++) {
+        sig0[l] = 0.0;
+        sig1[l] = F[l];
+    }
+    double alpha_prev = F[1] / F[0], beta_prev = 0.0;
+    d[0] = alpha_prev;
+    for (int k = 1; k < nroots; k++) {
+        const int lim = 2 * nroots - k;
+        for (int l = k; l < lim; l++)
+            sig2[l] = sig1[l + 1] - alpha_prev * sig1[l] - beta_prev * sig0[l];
+        const double skk = sig2[k], sk1 = sig1[k - 1];
+        if (skk <= 1e-30 * F[0]) {
+            d[k] = 0.5;
+            e[k - 1] = 0.0;
+            break;
+        }
+        const double alpha = sig2[k + 1] / skk - sig1[k] / sk1;
+        const double beta = skk / sk1;
+        d[k] = alpha;
+        e[k - 1] = sqrt(beta > 0.0 ? beta : 0.0);
+        alpha_prev = alpha;
+        beta_prev = beta;
+        for (int l = 0; l < lim; l++) {
+            sig0[l] = sig1[l];
+            sig1[l] = sig2[l];
+        }
+    }
+    z[0] = 1.0;
+    for (int k = 1; k < nroots; k++) z[k] = 0.0;
+    tridiag_ql(nroots, d, e, z);
+    for (int r = 0; r < nroots; r++) {
+        roots[r] = d[r];
+        wts[r] = F[0] * z[r] * z[r];
+    }
+}
+
+ALWAYS_INLINE void c2s_apply_k(int lk, const double *restrict in, double *restrict out, int stride_k) {
+    switch (lk) {
+    case 0:
+        out[0] = _C2S_0[0][0] * in[0];
+        return;
+    case 1:
+        out[0] = _C2S_1[0][0] * in[0];
+        out[stride_k] = _C2S_1[1][1] * in[1];
+        out[2 * stride_k] = _C2S_1[2][2] * in[2];
+        return;
+    case 2:
+        out[0] = _C2S_2[1][0] * in[1];
+        out[stride_k] = _C2S_2[4][1] * in[4];
+        out[2 * stride_k] = _C2S_2[0][2] * in[0] + _C2S_2[3][2] * in[3] + _C2S_2[5][2] * in[5];
+        out[3 * stride_k] = _C2S_2[2][3] * in[2];
+        out[4 * stride_k] = _C2S_2[0][4] * in[0] + _C2S_2[3][4] * in[3];
+        return;
+    case 3:
+        for (int s = 0; s < 7; s++) {
+            double v = 0.0;
+            for (int c = 0; c < 10; c++) v += _C2S_3[c][s] * in[c];
+            out[s * stride_k] = v;
+        }
+        return;
+    case 4:
+        for (int s = 0; s < 9; s++) {
+            double v = 0.0;
+            for (int c = 0; c < 15; c++) v += _C2S_4[c][s] * in[c];
+            out[s * stride_k] = v;
+        }
+        return;
+    }
+}
+
+ALWAYS_INLINE void c2s_3d(int li, int lj, int lk, const double *restrict cart, double *restrict sph,
+                          int stride_i, int stride_j, int stride_k) {
+    const int nci_c = _CART_N[li], ncj_c = _CART_N[lj], nck_c = _CART_N[lk];
+    const int nci_s = _SPH_N[li], ncj_s = _SPH_N[lj], nck_s = _SPH_N[lk];
+    if (li == 0 && lj == 0 && lk == 0) {
+        sph[0] = (_C2S_0[0][0] * _C2S_0[0][0] * _C2S_0[0][0]) * cart[0];
+        return;
+    }
+    if (lk == 0) {
+        double t2[6 * 5];
+        for (int a = 0; a < nci_c; a++) {
+            double in_j[6];
+            for (int b = 0; b < ncj_c; b++) in_j[b] = _C2S_0[0][0] * cart[a * ncj_c + b];
+            c2s_apply_k(lj, in_j, t2 + a * ncj_s, 1);
+        }
+        for (int js = 0; js < ncj_s; js++) {
+            double in_i[6], out_i[5];
+            for (int a = 0; a < nci_c; a++) in_i[a] = t2[a * ncj_s + js];
+            c2s_apply_k(li, in_i, out_i, 1);
+            for (int is = 0; is < nci_s; is++) sph[js * stride_j + is * stride_i] = out_i[is];
+        }
+        return;
+    }
+    double t1[6 * 6 * 9];
+    for (int a = 0; a < nci_c * ncj_c; a++)
+        c2s_apply_k(lk, cart + a * nck_c, t1 + a * nck_s, 1);
+    double t2[6 * 5 * 9];
+    for (int a = 0; a < nci_c; a++) {
+        for (int ks = 0; ks < nck_s; ks++) {
+            double in_j[6];
+            for (int b = 0; b < ncj_c; b++) in_j[b] = t1[(a * ncj_c + b) * nck_s + ks];
+            c2s_apply_k(lj, in_j, t2 + a * (ncj_s * nck_s) + ks, nck_s);
+        }
+    }
+    for (int js = 0; js < ncj_s; js++) {
+        for (int ks = 0; ks < nck_s; ks++) {
+            double in_i[6], out_i[5];
+            for (int a = 0; a < nci_c; a++) in_i[a] = t2[(a * ncj_s + js) * nck_s + ks];
+            c2s_apply_k(li, in_i, out_i, 1);
+            for (int is = 0; is < nci_s; is++)
+                sph[ks * stride_k + js * stride_j + is * stride_i] = out_i[is];
+        }
+    }
+}
+
+int gdft_3c_pair_init(gdft_3c_pair_t *pair, int si, int sj, const int *atm, const int *bas, const double *env,
+                      gdft_3c_prim_t *buf) {
+    const int ia = bas[si * _BAS_SLOTS + _ATOM_OF], ib = bas[sj * _BAS_SLOTS + _ATOM_OF];
+    const int li = bas[si * _BAS_SLOTS + _ANG_OF], lj = bas[sj * _BAS_SLOTS + _ANG_OF];
+    const int npi = bas[si * _BAS_SLOTS + _NPRIM_OF], npj = bas[sj * _BAS_SLOTS + _NPRIM_OF];
+    const double *A = env + atm[ia * _ATM_SLOTS + _PTR_COORD];
+    const double *B = env + atm[ib * _ATM_SLOTS + _PTR_COORD];
+    const double *ea = env + bas[si * _BAS_SLOTS + _PTR_EXP];
+    const double *eb = env + bas[sj * _BAS_SLOTS + _PTR_EXP];
+    const double *ca = env + bas[si * _BAS_SLOTS + _PTR_COEFF];
+    const double *cb = env + bas[sj * _BAS_SLOTS + _PTR_COEFF];
+    const double ABx = A[0] - B[0], ABy = A[1] - B[1], ABz = A[2] - B[2];
+    const double ab2 = ABx * ABx + ABy * ABy + ABz * ABz;
+    const int same_ab = (ia == ib);
+    pair->li = li;
+    pair->lj = lj;
+    pair->ABx = ABx;
+    pair->ABy = ABy;
+    pair->ABz = ABz;
+    pair->prims = buf;
+    int cnt = 0;
+    for (int ip = 0; ip < npi; ip++) {
+        const double a = ea[ip], wa = ca[ip], two_a = 2.0 * a;
+        for (int jp = 0; jp < npj; jp++) {
+            const double b = eb[jp], p = a + b, inv_p = 1.0 / p;
+            const double Kab = same_ab ? 1.0 : exp(-a * b * inv_p * ab2);
+            if (Kab < 1e-16) continue;
+            const double Px = same_ab ? A[0] : (a * A[0] + b * B[0]) * inv_p;
+            const double Py = same_ab ? A[1] : (a * A[1] + b * B[1]) * inv_p;
+            const double Pz = same_ab ? A[2] : (a * A[2] + b * B[2]) * inv_p;
+            buf[cnt++] = (gdft_3c_prim_t){
+                .p = p, .inv_p = inv_p,
+                .Px = Px, .Py = Py, .Pz = Pz,
+                .PAx = Px - A[0], .PAy = Py - A[1], .PAz = Pz - A[2],
+                .base_fac = _PI25 * inv_p * Kab * wa * cb[jp],
+                .two_a = two_a
+            };
+        }
+    }
+    pair->nprim = cnt;
+    return cnt;
+}
+
+static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+                             const double *env, int ip1) {
+    const int npr = pair->nprim;
+    const int li = pair->li, lj = pair->lj;
+    const int ic = bas[sk * _BAS_SLOTS + _ATOM_OF];
+    const int lk = bas[sk * _BAS_SLOTS + _ANG_OF];
+    const int npk = bas[sk * _BAS_SLOTS + _NPRIM_OF];
+    const double *C = env + atm[ic * _ATM_SLOTS + _PTR_COORD];
+    const double *ec = env + bas[sk * _BAS_SLOTS + _PTR_EXP];
+    const double *cc = env + bas[sk * _BAS_SLOTS + _PTR_COEFF];
+    const double ABx = pair->ABx, ABy = pair->ABy, ABz = pair->ABz;
+    const int na_max = li + lj + ip1;
+    const int nroots = (na_max + lk) / 2 + 1;
+    const int nci_c = _CART_N[li], ncj_c = _CART_N[lj], nck_c = _CART_N[lk];
+    const int nci_s = _SPH_N[li], ncj_s = _SPH_N[lj], nck_s = _SPH_N[lk];
+    const int comp = ip1 ? 3 : 1;
+    const int blk_cart = nci_c * ncj_c * nck_c;
+    if (npr == 0) {
+        const int ntot = comp * nci_s * ncj_s * nck_s;
+        for (int t = 0; t < ntot; t++) out[t] = 0.0;
+        return 0;
+    }
+
+    if (li == 0 && lj == 0 && lk == 0 && !ip1) {
+        double sum = 0.0;
+        const double cf3 = _C2S_0[0][0] * _C2S_0[0][0] * _C2S_0[0][0];
+        for (int m = 0; m < npr; m++) {
+            const gdft_3c_prim_t *pr = &pair->prims[m];
+            const double PQx = pr->Px - C[0], PQy = pr->Py - C[1], PQz = pr->Pz - C[2];
+            const double pq2 = PQx * PQx + PQy * PQy + PQz * PQz;
+            const double p = pr->p, w_ab = pr->base_fac * cf3;
+            for (int kp = 0; kp < npk; kp++) {
+                const double g = ec[kp], inv_pg = 1.0 / (p + g);
+                double F0;
+                boys_arr(0, p * g * inv_pg * pq2, &F0);
+                sum += w_ab * (cc[kp] / g) * sqrt(inv_pg) * F0;
+            }
+        }
+        out[0] = sum;
+        return 1;
+    }
+
+    double cart_buf[3 * 6 * 6 * 15];
+    for (int t = 0; t < comp * blk_cart; t++) cart_buf[t] = 0.0;
+
+#ifdef __AVX2__
+    if (nroots <= 2 && npr * npk >= 4) {
+        const int tot_p = npr * npk;
+        __m256d cart4[3 * 6 * 6 * 6]; /* max blk_cart when nroots <= 2 (li+lj+lk+ip1 <= 3): lk<=3 -> <= 6*6*6=216 */
+        if (blk_cart <= 216) {
+            for (int t = 0; t < comp * blk_cart; t++) cart4[t] = _mm256_setzero_pd();
+            const __m256d ABx4 = _mm256_set1_pd(ABx), ABy4 = _mm256_set1_pd(ABy), ABz4 = _mm256_set1_pd(ABz);
+            const __m256d Cx4 = _mm256_set1_pd(C[0]), Cy4 = _mm256_set1_pd(C[1]), Cz4 = _mm256_set1_pd(C[2]);
+            int idx_p = 0;
+            for (; idx_p + 4 <= tot_p; idx_p += 4) {
+                double p_a[4], hip_a[4], ta_a[4], pax_a[4], pay_a[4], paz_a[4], pqx_a[4], pqy_a[4], pqz_a[4], bf_a[4], g_a[4], cg_a[4];
+                for (int l = 0; l < 4; l++) {
+                    const int id = idx_p + l, m = id / npk, kp = id % npk;
+                    const gdft_3c_prim_t *pr = &pair->prims[m];
+                    p_a[l] = pr->p; hip_a[l] = 0.5 * pr->inv_p; ta_a[l] = pr->two_a;
+                    pax_a[l] = pr->PAx; pay_a[l] = pr->PAy; paz_a[l] = pr->PAz;
+                    pqx_a[l] = pr->Px - C[0]; pqy_a[l] = pr->Py - C[1]; pqz_a[l] = pr->Pz - C[2];
+                    bf_a[l] = pr->base_fac;
+                    g_a[l] = ec[kp]; cg_a[l] = cc[kp] / ec[kp];
+                }
+                const __m256d p = _mm256_loadu_pd(p_a), half_inv_p = _mm256_loadu_pd(hip_a), two_a = _mm256_loadu_pd(ta_a);
+                const __m256d PAx = _mm256_loadu_pd(pax_a), PAy = _mm256_loadu_pd(pay_a), PAz = _mm256_loadu_pd(paz_a);
+                const __m256d PQx = _mm256_loadu_pd(pqx_a), PQy = _mm256_loadu_pd(pqy_a), PQz = _mm256_loadu_pd(pqz_a);
+                const __m256d bf = _mm256_loadu_pd(bf_a), g = _mm256_loadu_pd(g_a), cg = _mm256_loadu_pd(cg_a);
+                const __m256d inv_g = _mm256_div_pd(_mm256_set1_pd(1.0), g);
+                const __m256d inv_pg = _mm256_div_pd(_mm256_set1_pd(1.0), _mm256_add_pd(p, g));
+                const __m256d pq2 = _mm256_fmadd_pd(PQx, PQx, _mm256_fmadd_pd(PQy, PQy, _mm256_mul_pd(PQz, PQz)));
+                const __m256d T = _mm256_mul_pd(_mm256_mul_pd(p, g), _mm256_mul_pd(inv_pg, pq2));
+                const __m256d fac = _mm256_mul_pd(bf, _mm256_mul_pd(cg, _mm256_sqrt_pd(inv_pg)));
+
+                __m256d rs4[2], ws4[2];
+                if (nroots == 1) {
+                    __m256d F[2];
+                    boys4_avx2(1, T, F);
+                    rs4[0] = _mm256_div_pd(F[1], F[0]);
+                    ws4[0] = F[0];
+                } else {
+                    __m256d F[4];
+                    boys4_avx2(3, T, F);
+                    __m256d det = _mm256_fmsub_pd(F[0], F[2], _mm256_mul_pd(F[1], F[1]));
+                    __m256d inv = _mm256_div_pd(_mm256_set1_pd(1.0), det);
+                    __m256d c0 = _mm256_mul_pd(_mm256_fmsub_pd(F[3], F[1], _mm256_mul_pd(F[2], F[2])), inv);
+                    __m256d c1 = _mm256_mul_pd(_mm256_fmsub_pd(F[1], F[2], _mm256_mul_pd(F[0], F[3])), inv);
+                    __m256d disc = _mm256_max_pd(_mm256_setzero_pd(), _mm256_fmsub_pd(c1, c1, _mm256_mul_pd(_mm256_set1_pd(4.0), c0)));
+                    __m256d sq = _mm256_sqrt_pd(disc);
+                    __m256d r0 = _mm256_mul_pd(_mm256_set1_pd(0.5), _mm256_sub_pd(_mm256_setzero_pd(), _mm256_add_pd(c1, sq)));
+                    __m256d r1 = _mm256_mul_pd(_mm256_set1_pd(0.5), _mm256_sub_pd(sq, c1));
+                    rs4[0] = r0;
+                    rs4[1] = r1;
+                    __m256d w0 = _mm256_div_pd(_mm256_fmsub_pd(r1, F[0], F[1]), _mm256_sub_pd(r1, r0));
+                    ws4[0] = w0;
+                    ws4[1] = _mm256_sub_pd(F[0], w0);
+                }
+                const __m256d g_inv_pg = _mm256_mul_pd(g, inv_pg);
+                const __m256d p_inv_pg = _mm256_mul_pd(p, inv_pg);
+                for (int r = 0; r < nroots; r++) {
+                    const __m256d t2 = rs4[r];
+                    const __m256d w = _mm256_mul_pd(ws4[r], fac);
+                    const __m256d B00 = _mm256_mul_pd(_mm256_set1_pd(0.5), _mm256_mul_pd(t2, inv_pg));
+                    const __m256d t2_g = _mm256_mul_pd(g_inv_pg, t2);
+                    const __m256d t2_p = _mm256_mul_pd(p_inv_pg, t2);
+                    const __m256d B10 = _mm256_mul_pd(half_inv_p, _mm256_sub_pd(_mm256_set1_pd(1.0), t2_g));
+                    const __m256d B01 = _mm256_mul_pd(_mm256_mul_pd(_mm256_set1_pd(0.5), inv_g), _mm256_sub_pd(_mm256_set1_pd(1.0), t2_p));
+                    const __m256d C00[3] = {
+                        _mm256_fnmadd_pd(t2_g, PQx, PAx),
+                        _mm256_fnmadd_pd(t2_g, PQy, PAy),
+                        _mm256_fnmadd_pd(t2_g, PQz, PAz)
+                    };
+                    const __m256d Cp00[3] = {
+                        _mm256_mul_pd(t2_p, PQx),
+                        _mm256_mul_pd(t2_p, PQy),
+                        _mm256_mul_pd(t2_p, PQz)
+                    };
+                    const __m256d AB[3] = {ABx4, ABy4, ABz4};
+                    __m256d I[3][5][3][4];
+                    for (int x = 0; x < 3; x++) {
+                        I[x][0][0][0] = _mm256_set1_pd(1.0);
+                        for (int na = 0; na < na_max; na++) {
+                            __m256d v = _mm256_mul_pd(C00[x], I[x][na][0][0]);
+                            if (na > 0) v = _mm256_fmadd_pd(_mm256_set1_pd((double)na), _mm256_mul_pd(B10, I[x][na - 1][0][0]), v);
+                            I[x][na + 1][0][0] = v;
+                        }
+                        for (int nc = 0; nc < lk; nc++) {
+                            for (int na = 0; na <= na_max; na++) {
+                                __m256d v = _mm256_mul_pd(Cp00[x], I[x][na][0][nc]);
+                                if (nc > 0) v = _mm256_fmadd_pd(_mm256_set1_pd((double)nc), _mm256_mul_pd(B01, I[x][na][0][nc - 1]), v);
+                                if (na > 0) v = _mm256_fmadd_pd(_mm256_set1_pd((double)na), _mm256_mul_pd(B00, I[x][na - 1][0][nc]), v);
+                                I[x][na][0][nc + 1] = v;
+                            }
+                        }
+                        for (int nb = 0; nb < lj; nb++)
+                            for (int na = 0; na <= na_max - nb - 1; na++)
+                                for (int nc = 0; nc <= lk; nc++)
+                                    I[x][na][nb + 1][nc] = _mm256_fmadd_pd(AB[x], I[x][na][nb][nc], I[x][na + 1][nb][nc]);
+                    }
+                    for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                        const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                        for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                            const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                            const int base = (ia_c * ncj_c + jb_c) * nck_c;
+                            if (!ip1) {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    __m256d pval = _mm256_mul_pd(w, _mm256_mul_pd(I[0][ax][bx][cx], _mm256_mul_pd(I[1][ay][by][cy], I[2][az][bz][cz])));
+                                    cart4[base + kc_c] = _mm256_add_pd(cart4[base + kc_c], pval);
+                                }
+                            } else {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    const __m256d ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                    __m256d dx = _mm256_mul_pd(_mm256_sub_pd(_mm256_setzero_pd(), two_a), I[0][ax + 1][bx][cx]);
+                                    __m256d dy = _mm256_mul_pd(_mm256_sub_pd(_mm256_setzero_pd(), two_a), I[1][ay + 1][by][cy]);
+                                    __m256d dz = _mm256_mul_pd(_mm256_sub_pd(_mm256_setzero_pd(), two_a), I[2][az + 1][bz][cz]);
+                                    if (ax > 0) dx = _mm256_fmadd_pd(_mm256_set1_pd((double)ax), I[0][ax - 1][bx][cx], dx);
+                                    if (ay > 0) dy = _mm256_fmadd_pd(_mm256_set1_pd((double)ay), I[1][ay - 1][by][cy], dy);
+                                    if (az > 0) dz = _mm256_fmadd_pd(_mm256_set1_pd((double)az), I[2][az - 1][bz][cz], dz);
+                                    cart4[base + kc_c] = _mm256_fmadd_pd(w, _mm256_mul_pd(dx, _mm256_mul_pd(iy, iz)), cart4[base + kc_c]);
+                                    cart4[blk_cart + base + kc_c] = _mm256_fmadd_pd(w, _mm256_mul_pd(ix, _mm256_mul_pd(dy, iz)), cart4[blk_cart + base + kc_c]);
+                                    cart4[2 * blk_cart + base + kc_c] = _mm256_fmadd_pd(w, _mm256_mul_pd(ix, _mm256_mul_pd(iy, dz)), cart4[2 * blk_cart + base + kc_c]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (int t = 0; t < comp * blk_cart; t++) {
+                double v[4];
+                _mm256_storeu_pd(v, cart4[t]);
+                cart_buf[t] = v[0] + v[1] + v[2] + v[3];
+            }
+            for (; idx_p < tot_p; idx_p++) {
+                const int m = idx_p / npk, kp = idx_p % npk;
+                const gdft_3c_prim_t *pr = &pair->prims[m];
+                const double p = pr->p, half_inv_p = 0.5 * pr->inv_p, two_a = pr->two_a;
+                const double PAx = pr->PAx, PAy = pr->PAy, PAz = pr->PAz;
+                const double PQx = pr->Px - C[0], PQy = pr->Py - C[1], PQz = pr->Pz - C[2];
+                const double pq2 = PQx * PQx + PQy * PQy + PQz * PQz;
+                const double g = ec[kp], inv_g = 1.0 / g, inv_pg = 1.0 / (p + g);
+                const double T = p * g * inv_pg * pq2;
+                const double fac = pr->base_fac * cc[kp] * inv_g * sqrt(inv_pg);
+                double rs[5], ws[5];
+                rys_roots(nroots, T, rs, ws);
+                for (int r = 0; r < nroots; r++) {
+                    const double t2 = rs[r], w = ws[r] * fac;
+                    const double B00 = 0.5 * t2 * inv_pg, B10 = half_inv_p * (1.0 - g * inv_pg * t2), B01 = 0.5 * inv_g * (1.0 - p * inv_pg * t2);
+                    const double t2_g = g * inv_pg * t2, t2_p = p * inv_pg * t2;
+                    const double C00[3] = {PAx - t2_g * PQx, PAy - t2_g * PQy, PAz - t2_g * PQz};
+                    const double Cp00[3] = {t2_p * PQx, t2_p * PQy, t2_p * PQz};
+                    const double AB[3] = {ABx, ABy, ABz};
+                    double I[3][6][3][5];
+                    for (int x = 0; x < 3; x++) {
+                        I[x][0][0][0] = 1.0;
+                        for (int na = 0; na < na_max; na++)
+                            I[x][na + 1][0][0] = C00[x] * I[x][na][0][0] + (na > 0 ? (double)na * B10 * I[x][na - 1][0][0] : 0.0);
+                        for (int nc = 0; nc < lk; nc++)
+                            for (int na = 0; na <= na_max; na++) {
+                                double v = Cp00[x] * I[x][na][0][nc];
+                                if (nc > 0) v += (double)nc * B01 * I[x][na][0][nc - 1];
+                                if (na > 0) v += (double)na * B00 * I[x][na - 1][0][nc];
+                                I[x][na][0][nc + 1] = v;
+                            }
+                        for (int nb = 0; nb < lj; nb++)
+                            for (int na = 0; na <= na_max - nb - 1; na++)
+                                for (int nc = 0; nc <= lk; nc++)
+                                    I[x][na][nb + 1][nc] = I[x][na + 1][nb][nc] + AB[x] * I[x][na][nb][nc];
+                    }
+                    for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                        const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                        for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                            const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                            double *restrict dst = cart_buf + (ia_c * ncj_c + jb_c) * nck_c;
+                            if (!ip1) {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    dst[kc_c] += w * I[0][ax][bx][cx] * I[1][ay][by][cy] * I[2][az][bz][cz];
+                                }
+                            } else {
+                                double *restrict d0 = dst, *restrict d1 = dst + blk_cart, *restrict d2 = dst + 2 * blk_cart;
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    const double ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                    const double dx = -two_a * I[0][ax + 1][bx][cx] + (ax > 0 ? (double)ax * I[0][ax - 1][bx][cx] : 0.0);
+                                    const double dy = -two_a * I[1][ay + 1][by][cy] + (ay > 0 ? (double)ay * I[1][ay - 1][by][cy] : 0.0);
+                                    const double dz = -two_a * I[2][az + 1][bz][cz] + (az > 0 ? (double)az * I[2][az - 1][bz][cz] : 0.0);
+                                    d0[kc_c] += w * dx * iy * iz;
+                                    d1[kc_c] += w * ix * dy * iz;
+                                    d2[kc_c] += w * ix * iy * dz;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            goto done_cart;
+        }
+    }
+#endif
+
+    for (int m = 0; m < npr; m++) {
+        const gdft_3c_prim_t *pr = &pair->prims[m];
+        const double p = pr->p, half_inv_p = 0.5 * pr->inv_p, two_a = pr->two_a;
+        const double PAx = pr->PAx, PAy = pr->PAy, PAz = pr->PAz;
+        const double PQx = pr->Px - C[0], PQy = pr->Py - C[1], PQz = pr->Pz - C[2];
+        const double pq2 = PQx * PQx + PQy * PQy + PQz * PQz;
+        const double base_fac = pr->base_fac;
+
+        for (int kp = 0; kp < npk; kp++) {
+            const double g = ec[kp], inv_g = 1.0 / g, inv_pg = 1.0 / (p + g);
+            const double T = p * g * inv_pg * pq2;
+            const double fac = base_fac * cc[kp] * inv_g * sqrt(inv_pg);
+            double rs[5], ws[5];
+            rys_roots(nroots, T, rs, ws);
+
+            for (int r = 0; r < nroots; r++) {
+                const double t2 = rs[r], w = ws[r] * fac;
+                const double B00 = 0.5 * t2 * inv_pg;
+                const double B10 = half_inv_p * (1.0 - g * inv_pg * t2);
+                const double B01 = 0.5 * inv_g * (1.0 - p * inv_pg * t2);
+                const double t2_g = g * inv_pg * t2, t2_p = p * inv_pg * t2;
+                const double C00[3] = {PAx - t2_g * PQx, PAy - t2_g * PQy, PAz - t2_g * PQz};
+                const double Cp00[3] = {t2_p * PQx, t2_p * PQy, t2_p * PQz};
+                const double AB[3] = {ABx, ABy, ABz};
+
+                double I[3][6][3][5];
+                for (int x = 0; x < 3; x++) {
+                    I[x][0][0][0] = 1.0;
+                    for (int na = 0; na < na_max; na++)
+                        I[x][na + 1][0][0] = C00[x] * I[x][na][0][0] + (na > 0 ? (double)na * B10 * I[x][na - 1][0][0] : 0.0);
+                    for (int nc = 0; nc < lk; nc++) {
+                        for (int na = 0; na <= na_max; na++) {
+                            double v = Cp00[x] * I[x][na][0][nc];
+                            if (nc > 0) v += (double)nc * B01 * I[x][na][0][nc - 1];
+                            if (na > 0) v += (double)na * B00 * I[x][na - 1][0][nc];
+                            I[x][na][0][nc + 1] = v;
+                        }
+                    }
+                    for (int nb = 0; nb < lj; nb++) {
+                        for (int na = 0; na <= na_max - nb - 1; na++) {
+                            for (int nc = 0; nc <= lk; nc++)
+                                I[x][na][nb + 1][nc] = I[x][na + 1][nb][nc] + AB[x] * I[x][na][nb][nc];
+                        }
+                    }
+                }
+
+                for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                    const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                    for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                        const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                        double *restrict dst = cart_buf + (ia_c * ncj_c + jb_c) * nck_c;
+                        if (!ip1) {
+                            for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                dst[kc_c] += w * I[0][ax][bx][cx] * I[1][ay][by][cy] * I[2][az][bz][cz];
+                            }
+                        } else {
+                            double *restrict d0 = dst;
+                            double *restrict d1 = dst + blk_cart;
+                            double *restrict d2 = dst + 2 * blk_cart;
+                            for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                const double ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                const double dx = -two_a * I[0][ax + 1][bx][cx] + (ax > 0 ? (double)ax * I[0][ax - 1][bx][cx] : 0.0);
+                                const double dy = -two_a * I[1][ay + 1][by][cy] + (ay > 0 ? (double)ay * I[1][ay - 1][by][cy] : 0.0);
+                                const double dz = -two_a * I[2][az + 1][bz][cz] + (az > 0 ? (double)az * I[2][az - 1][bz][cz] : 0.0);
+                                d0[kc_c] += w * dx * iy * iz;
+                                d1[kc_c] += w * ix * dy * iz;
+                                d2[kc_c] += w * ix * iy * dz;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+done_cart:;
+    const int stride_i = 1, stride_j = nci_s, stride_k = nci_s * ncj_s, stride_c = nci_s * ncj_s * nck_s;
+    for (int c = 0; c < comp; c++)
+        c2s_3d(li, lj, lk, cart_buf + c * blk_cart, out + c * stride_c, stride_i, stride_j, stride_k);
+    return 1;
+}
+
+int gdft_int3c2e_pair_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+                          const double *env) {
+    return int3c2e_pair_core(out, pair, sk, atm, bas, env, 0);
+}
+
+int gdft_int3c2e_pair_ip1_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+                              const double *env) {
+    return int3c2e_pair_core(out, pair, sk, atm, bas, env, 1);
+}
+
+void gdft_int3c2e_pcm4(double *out0, double *out1, double *out2, double *out3, const gdft_3c_pair_t *pair,
+                       const int *sk4, int ip1, const int *atm, const int *bas, const double *env) {
+#ifdef __AVX2__
+    const int npr = pair->nprim;
+    const int li = pair->li, lj = pair->lj;
+    const int nci_c = _CART_N[li], ncj_c = _CART_N[lj], blk_s = nci_c * ncj_c;
+    const int nci_s = _SPH_N[li], ncj_s = _SPH_N[lj], comp = ip1 ? 3 : 1;
+    if (npr == 0) {
+        for (int t = 0; t < comp * nci_s * ncj_s; t++) out0[t] = out1[t] = out2[t] = out3[t] = 0.0;
+        return;
+    }
+    const double *C0 = env + atm[bas[sk4[0] * _BAS_SLOTS + _ATOM_OF] * _ATM_SLOTS + _PTR_COORD];
+    const double *C1 = env + atm[bas[sk4[1] * _BAS_SLOTS + _ATOM_OF] * _ATM_SLOTS + _PTR_COORD];
+    const double *C2 = env + atm[bas[sk4[2] * _BAS_SLOTS + _ATOM_OF] * _ATM_SLOTS + _PTR_COORD];
+    const double *C3 = env + atm[bas[sk4[3] * _BAS_SLOTS + _ATOM_OF] * _ATM_SLOTS + _PTR_COORD];
+    const __m256d Cx = _mm256_set_pd(C3[0], C2[0], C1[0], C0[0]);
+    const __m256d Cy = _mm256_set_pd(C3[1], C2[1], C1[1], C0[1]);
+    const __m256d Cz = _mm256_set_pd(C3[2], C2[2], C1[2], C0[2]);
+    const __m256d g4 = _mm256_set_pd(env[bas[sk4[3] * _BAS_SLOTS + _PTR_EXP]],
+                                     env[bas[sk4[2] * _BAS_SLOTS + _PTR_EXP]],
+                                     env[bas[sk4[1] * _BAS_SLOTS + _PTR_EXP]],
+                                     env[bas[sk4[0] * _BAS_SLOTS + _PTR_EXP]]);
+    const __m256d cc4 = _mm256_set_pd(env[bas[sk4[3] * _BAS_SLOTS + _PTR_COEFF]],
+                                      env[bas[sk4[2] * _BAS_SLOTS + _PTR_COEFF]],
+                                      env[bas[sk4[1] * _BAS_SLOTS + _PTR_COEFF]],
+                                      env[bas[sk4[0] * _BAS_SLOTS + _PTR_COEFF]]);
+    const __m256d cg4 = _mm256_div_pd(cc4, g4);
+    const int na_max = li + lj + ip1;
+    const int nroots = na_max / 2 + 1; /* lk == 0, nroots in {1, 2, 3} */
+
+    __m256d cart4[3 * 6 * 6];
+    for (int t = 0; t < comp * blk_s; t++) cart4[t] = _mm256_setzero_pd();
+
+    const __m256d ABx = _mm256_set1_pd(pair->ABx), ABy = _mm256_set1_pd(pair->ABy), ABz = _mm256_set1_pd(pair->ABz);
+
+    for (int m = 0; m < npr; m++) {
+        const gdft_3c_prim_t *pr = &pair->prims[m];
+        const __m256d p = _mm256_set1_pd(pr->p);
+        const __m256d half_inv_p = _mm256_set1_pd(0.5 * pr->inv_p);
+        const __m256d two_a = _mm256_set1_pd(pr->two_a);
+        const __m256d PAx = _mm256_set1_pd(pr->PAx), PAy = _mm256_set1_pd(pr->PAy), PAz = _mm256_set1_pd(pr->PAz);
+        const __m256d PQx = _mm256_sub_pd(_mm256_set1_pd(pr->Px), Cx);
+        const __m256d PQy = _mm256_sub_pd(_mm256_set1_pd(pr->Py), Cy);
+        const __m256d PQz = _mm256_sub_pd(_mm256_set1_pd(pr->Pz), Cz);
+        const __m256d pq2 = _mm256_fmadd_pd(PQx, PQx, _mm256_fmadd_pd(PQy, PQy, _mm256_mul_pd(PQz, PQz)));
+        const __m256d inv_pg = _mm256_div_pd(_mm256_set1_pd(1.0), _mm256_add_pd(p, g4));
+        const __m256d T = _mm256_mul_pd(_mm256_mul_pd(p, g4), _mm256_mul_pd(inv_pg, pq2));
+        const __m256d fac = _mm256_mul_pd(_mm256_set1_pd(pr->base_fac), _mm256_mul_pd(cg4, _mm256_sqrt_pd(inv_pg)));
+
+        __m256d rs4[3], ws4[3];
+        if (nroots == 1) {
+            __m256d F[2];
+            boys4_avx2(1, T, F);
+            rs4[0] = _mm256_div_pd(F[1], F[0]);
+            ws4[0] = F[0];
+        } else if (nroots == 2) {
+            __m256d F[4];
+            boys4_avx2(3, T, F);
+            __m256d det = _mm256_fmsub_pd(F[0], F[2], _mm256_mul_pd(F[1], F[1]));
+            __m256d inv = _mm256_div_pd(_mm256_set1_pd(1.0), det);
+            __m256d c0 = _mm256_mul_pd(_mm256_fmsub_pd(F[3], F[1], _mm256_mul_pd(F[2], F[2])), inv);
+            __m256d c1 = _mm256_mul_pd(_mm256_fmsub_pd(F[1], F[2], _mm256_mul_pd(F[0], F[3])), inv);
+            __m256d disc = _mm256_max_pd(_mm256_setzero_pd(), _mm256_fmsub_pd(c1, c1, _mm256_mul_pd(_mm256_set1_pd(4.0), c0)));
+            __m256d sq = _mm256_sqrt_pd(disc);
+            __m256d r0 = _mm256_mul_pd(_mm256_set1_pd(0.5), _mm256_sub_pd(_mm256_setzero_pd(), _mm256_add_pd(c1, sq)));
+            __m256d r1 = _mm256_mul_pd(_mm256_set1_pd(0.5), _mm256_sub_pd(sq, c1));
+            rs4[0] = r0;
+            rs4[1] = r1;
+            __m256d w0 = _mm256_div_pd(_mm256_fmsub_pd(r1, F[0], F[1]), _mm256_sub_pd(r1, r0));
+            ws4[0] = w0;
+            ws4[1] = _mm256_sub_pd(F[0], w0);
+        } else {
+            double ts[4];
+            _mm256_storeu_pd(ts, T);
+            double rr[3][4], ww[3][4];
+            for (int l = 0; l < 4; l++) {
+                double r_s[5], w_s[5];
+                rys_roots(nroots, ts[l], r_s, w_s);
+                for (int r = 0; r < nroots; r++) {
+                    rr[r][l] = r_s[r];
+                    ww[r][l] = w_s[r];
+                }
+            }
+            for (int r = 0; r < nroots; r++) {
+                rs4[r] = _mm256_set_pd(rr[r][3], rr[r][2], rr[r][1], rr[r][0]);
+                ws4[r] = _mm256_set_pd(ww[r][3], ww[r][2], ww[r][1], ww[r][0]);
+            }
+        }
+
+        const __m256d g_inv_pg = _mm256_mul_pd(g4, inv_pg);
+        for (int r = 0; r < nroots; r++) {
+            const __m256d t2 = rs4[r];
+            const __m256d w = _mm256_mul_pd(ws4[r], fac);
+            const __m256d t2_g = _mm256_mul_pd(g_inv_pg, t2);
+            const __m256d B10 = _mm256_mul_pd(half_inv_p, _mm256_sub_pd(_mm256_set1_pd(1.0), t2_g));
+            const __m256d C00[3] = {
+                _mm256_fnmadd_pd(t2_g, PQx, PAx),
+                _mm256_fnmadd_pd(t2_g, PQy, PAy),
+                _mm256_fnmadd_pd(t2_g, PQz, PAz)
+            };
+            const __m256d AB[3] = {ABx, ABy, ABz};
+            __m256d I[3][6][3];
+            for (int x = 0; x < 3; x++) {
+                I[x][0][0] = _mm256_set1_pd(1.0);
+                for (int na = 0; na < na_max; na++) {
+                    __m256d v = _mm256_mul_pd(C00[x], I[x][na][0]);
+                    if (na > 0) v = _mm256_fmadd_pd(_mm256_set1_pd((double)na), _mm256_mul_pd(B10, I[x][na - 1][0]), v);
+                    I[x][na + 1][0] = v;
+                }
+                for (int nb = 0; nb < lj; nb++)
+                    for (int na = 0; na <= na_max - nb - 1; na++)
+                        I[x][na][nb + 1] = _mm256_fmadd_pd(AB[x], I[x][na][nb], I[x][na + 1][nb]);
+            }
+            for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                    const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                    const int idx = ia_c * ncj_c + jb_c;
+                    if (!ip1) {
+                        __m256d pval = _mm256_mul_pd(w, _mm256_mul_pd(I[0][ax][bx], _mm256_mul_pd(I[1][ay][by], I[2][az][bz])));
+                        cart4[idx] = _mm256_add_pd(cart4[idx], pval);
+                    } else {
+                        const __m256d ix = I[0][ax][bx], iy = I[1][ay][by], iz = I[2][az][bz];
+                        __m256d dx = _mm256_mul_pd(_mm256_sub_pd(_mm256_setzero_pd(), two_a), I[0][ax + 1][bx]);
+                        __m256d dy = _mm256_mul_pd(_mm256_sub_pd(_mm256_setzero_pd(), two_a), I[1][ay + 1][by]);
+                        __m256d dz = _mm256_mul_pd(_mm256_sub_pd(_mm256_setzero_pd(), two_a), I[2][az + 1][bz]);
+                        if (ax > 0) dx = _mm256_fmadd_pd(_mm256_set1_pd((double)ax), I[0][ax - 1][bx], dx);
+                        if (ay > 0) dy = _mm256_fmadd_pd(_mm256_set1_pd((double)ay), I[1][ay - 1][by], dy);
+                        if (az > 0) dz = _mm256_fmadd_pd(_mm256_set1_pd((double)az), I[2][az - 1][bz], dz);
+                        cart4[idx] = _mm256_fmadd_pd(w, _mm256_mul_pd(dx, _mm256_mul_pd(iy, iz)), cart4[idx]);
+                        cart4[blk_s + idx] = _mm256_fmadd_pd(w, _mm256_mul_pd(ix, _mm256_mul_pd(dy, iz)), cart4[blk_s + idx]);
+                        cart4[2 * blk_s + idx] = _mm256_fmadd_pd(w, _mm256_mul_pd(ix, _mm256_mul_pd(iy, dz)), cart4[2 * blk_s + idx]);
+                    }
+                }
+            }
+        }
+    }
+
+    double c0_buf[3 * 6 * 6], c1_buf[3 * 6 * 6], c2_buf[3 * 6 * 6], c3_buf[3 * 6 * 6];
+    for (int t = 0; t < comp * blk_s; t++) {
+        double v[4];
+        _mm256_storeu_pd(v, cart4[t]);
+        c0_buf[t] = v[0];
+        c1_buf[t] = v[1];
+        c2_buf[t] = v[2];
+        c3_buf[t] = v[3];
+    }
+    const int stride_c = nci_s * ncj_s;
+    for (int c = 0; c < comp; c++) {
+        c2s_3d(li, lj, 0, c0_buf + c * blk_s, out0 + c * stride_c, 1, nci_s, stride_c);
+        c2s_3d(li, lj, 0, c1_buf + c * blk_s, out1 + c * stride_c, 1, nci_s, stride_c);
+        c2s_3d(li, lj, 0, c2_buf + c * blk_s, out2 + c * stride_c, 1, nci_s, stride_c);
+        c2s_3d(li, lj, 0, c3_buf + c * blk_s, out3 + c * stride_c, 1, nci_s, stride_c);
+    }
+#else
+    for (int l = 0; l < 4; l++) {
+        double *dst = l == 0 ? out0 : (l == 1 ? out1 : (l == 2 ? out2 : out3));
+        int3c2e_pair_core(dst, pair, sk4[l], atm, bas, env, ip1);
+    }
+#endif
+}
