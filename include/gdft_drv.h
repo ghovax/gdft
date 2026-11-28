@@ -451,6 +451,17 @@ typedef struct {
     const double *link_scale;  /* (natm) link bond scale factor g (default 0.723886) */
 } gdft_oniom_spec;
 
+
+/* Ab initio molecular dynamics (BOMD / ADMP) trajectory point and driver. */
+typedef struct {
+    int step;
+    double time_fs;
+    double e_pot, e_kin, e_tot, temp_k, e_fict;
+} gdft_md_pt;
+typedef void (*gdft_md_trace)(void *ctx, const gdft_md_pt *pt);
+int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
+                const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res);
+
 int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *spec, gdft_work work, int opt, double *xyz_out, gdft_res *res);
 
 int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double *xyz_out, gdft_res *res);

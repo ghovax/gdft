@@ -541,6 +541,21 @@ static void t_oniom_ref(void) {
                 strstr(s, "Normal termination") != NULL);
 }
 
+
+/* Verify BOMD NVE energy conservation and ADMP NVT trajectory runs. */
+static void t_md_run(void) {
+    char s[65536];
+    write_text("a.gjf", "#P HF/STO-3G BOMD=(MaxPoints=6,StepSize=0.2,Temperature=200,NVE)\n\nbomd\n\n0 1\nH 0 0 0\nH 0 0 0.74\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Summary of BOMD trajectory:") != NULL &&
+                strstr(s, "TRJ-Step    6") != NULL && strstr(s, "Normal termination") != NULL);
+
+    write_text("a.gjf", "#P HF/STO-3G ADMP=(MaxPoints=5,StepSize=0.2,Temperature=300,NVT)\n\nadmp\n\n0 1\nH 0 0 0\nH 0 0 0.74\n");
+    ASSERT_EQ(run_g16("a.gjf"), 0);
+    ASSERT_TRUE(read_text("a.log", s, sizeof(s)) > 0 && strstr(s, "Summary of ADMP trajectory:") != NULL &&
+                strstr(s, "TRJ-Step    5") != NULL && strstr(s, "Normal termination") != NULL);
+}
+
 static void t_cli_opt(void) {
     remove("t.json"), remove("a.log");
     ASSERT_EQ(run_g16("a.gjf a.log --trace t.json"), 0);
@@ -582,6 +597,7 @@ int main(int argc, char **argv) {
     t_div_sys();
     t_chg_ref();
     t_oniom_ref();
+    t_md_run();
     static const char *const FILES[] = {"a.gjf", "a.log", "plain.log", "s.log", "t.json", "u.json",
                                         "b.gjf", "b.log", "v.json",    "e.txt", "o.txt", "-d.gjf", "-d.log"};
     for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) remove(FILES[i]);

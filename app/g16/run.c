@@ -12,7 +12,7 @@ static double wall_sec(void) {
 }
 
 /* job type of the formatted checkpoint */
-static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC", "Scan"};
+static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC", "Scan", "BOMD", "ADMP"};
 
 typedef struct {
     g16_trace *log;
@@ -36,7 +36,18 @@ static void on_irc_pt(void *ctx, const gdft_irc_pt *pt) {
             g16_method(ic->log->in->func, ic->log->in->rohf ? 2 : ic->log->in->unres), pt->energy);
 }
 
+static void on_md(void *ctx, const gdft_md_pt *pt) {
+    FILE *out = ctx;
+    fprintf(out, " TRJ-Step %4d  t=%8.3f fs  Epot=%14.8f  Ekin=%10.6f  Etot=%14.8f  T=%7.2f K\n",
+            pt->step, pt->time_fs, pt->e_pot, pt->e_kin, pt->e_tot, pt->temp_k);
+}
+
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
+    if (in->work == GJF_BOMD || in->work == GJF_ADMP) {
+        fprintf(log->out, " Summary of %s trajectory:\n", in->work == GJF_ADMP ? "ADMP" : "BOMD");
+        return gdft_md_run(job, in->work == GJF_ADMP, in->md_nvt, in->md_maxpt, in->md_step, in->md_temp,
+                           in->md_readv ? in->md_vel : NULL, on_md, log->out, fin, res);
+    }
     if (in->oniom_layers > 0) {
         char err[256] = "";
         const gdft_work w = in->work == GJF_FORCE ? GDFT_FORCE : GDFT_SP;
