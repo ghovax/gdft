@@ -198,7 +198,8 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
             -O3 -msimd128
             -sMODULARIZE=1 -sEXPORT_ES6=1 -sINVOKE_RUN=0
             -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sSTACK_SIZE=8388608
-            "-sEXPORTED_RUNTIME_METHODS=['FS','callMain']"
+            "-sEXPORTED_FUNCTIONS=['_rw_g16_start','_rw_g16_step','_rw_g16_free','_malloc','_free']"
+            "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap']"
             --embed-file "${CMAKE_CURRENT_SOURCE_DIR}/basis@/basis"
         )
     else()

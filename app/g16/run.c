@@ -246,7 +246,7 @@ void g16_freq_step(gjf_job *in) {
     in->guess_read = 1, in->opt_restart = 0;
 }
 
-int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads) {
+static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads, int print_hdr, int single_opt_step, int *paused_valid) {
     const double t0 = wall_sec();
     const clock_t c0 = clock();
     const char *path = in->chk[0] ? in->chk : (scratch ? scratch : "");
@@ -263,8 +263,7 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
         return -1;
     }
     log->out = out, log->in = in, log->exe = exe;
-    g16_link(log, 1);
-    g16_print_header(log);
+    if (print_hdr) { g16_link(log, 1); g16_print_header(log); }
     g16_func *func = g16_func_open(in->func);
     const size_t dof = 3 * (size_t)in->natm;
     double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
@@ -299,6 +298,8 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     }
     job.guess = in->guess_read || in->opt_restart ? &src : NULL;
     job.opt_restart = in->opt_restart;
+    const int orig_opt_maxit = job.opt_maxit > 0 ? job.opt_maxit : GDFT_OPT_MAXIT;
+    if (single_opt_step && in->work == GJF_OPT) job.opt_maxit = 1;
     const char *ckp = (scratch || in->chk[0]) ? path : NULL;
     job.ck = &ck, job.ck_path = ckp;
     log->frame = &frame, log->bl = job.bl, log->job = &job;
@@ -354,13 +355,23 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
             goto done;
         }
     }
-    if (in->work == GJF_OPT && in->level != GJF_TERSE && g16_print_start(out, &job)) {
+    if (print_hdr && in->work == GJF_OPT && in->level != GJF_TERSE && g16_print_start(out, &job)) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
     }
-    g16_print_system(log, &job);
+    if (print_hdr) g16_print_system(log, &job);
     fflush(out);
-    status = report_result(log, run_driver(in, &job, log, fin, &res), &res, fin);
+    const int drv_st = run_driver(in, &job, log, fin, &res);
+    if (!drv_st && single_opt_step && in->work == GJF_OPT && !res.converged && !res.scf_unconv) {
+        const int max_opt = orig_opt_maxit;
+        if (res.steps < max_opt) {
+            if (paused_valid) *paused_valid = 1;
+            status = 0;
+            goto done;
+        }
+    }
+    if (paused_valid) *paused_valid = 0;
+    status = report_result(log, drv_st, &res, fin);
     if (!status && spec) {
         if (in->prop_flags & GDFT_PROP_NMR) {
             fprintf(out, " SCF GIAO Magnetic shielding tensor (ppm):\n");
@@ -421,6 +432,14 @@ done:
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);
     return status;
+}
+
+int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads) {
+    return g16_run_ex(out, in, scratch, exe, nthreads, 1, 0, NULL);
+}
+
+int g16_run_step(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads, int print_hdr, int *paused_valid) {
+    return g16_run_ex(out, in, scratch, exe, nthreads, print_hdr, 1, paused_valid);
 }
 
 int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len) {
