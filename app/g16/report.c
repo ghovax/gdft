@@ -1,3 +1,12 @@
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+EM_JS(void, rw_on_scf_js, (int step, int cycle, double energy, double err), {
+  if (Module.onProgress) Module.onProgress({ stage: "scf", step, cycle, energy, err });
+});
+EM_JS(void, rw_on_opt_js, (int step, int maxstep, double energy, double fmax, double frms, int converged), {
+  if (Module.onProgress) Module.onProgress({ stage: "opt", step, maxstep, energy, fmax, frms, converged: !!converged });
+});
+#endif
 /* Gaussian 16 layout of the log sections; only computed quantities are printed. */
 #include "g16.h"
 #include <ctype.h>
@@ -618,6 +627,10 @@ void g16_print_scf_error(FILE *out) {
 
 void g16_on_cycle(void *ctx, int cycle, double energy, double err) {
     g16_trace *t = ctx;
+#ifdef __EMSCRIPTEN__
+    rw_on_scf_js(t->nstep + 1, cycle, energy, err);
+    if (t->in->level != GJF_VERBOSE) return;
+#endif
     if (cycle < 1 || cycle > G16_MAXCYC) return;
     t->energy[cycle - 1] = energy, t->err[cycle - 1] = err, t->ncycle = cycle;
 }
@@ -645,6 +658,9 @@ void g16_on_step(void *ctx, const gdft_opt_step *s) {
     g16_link(t, 103);
     g16_print_berny(t->out, t->in->level != GJF_TERSE, s);
     fflush(t->out);
+#ifdef __EMSCRIPTEN__
+    rw_on_opt_js(s->step, s->maxstep, s->energy, s->fmax, s->frms, s->converged);
+#endif
 }
 
 static void print_duration(FILE *out, const char *label, double sec) {

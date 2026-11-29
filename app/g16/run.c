@@ -52,7 +52,12 @@ static int run_external(const gjf_job *in, FILE *out, gdft_res *res) {
     fclose(ein);
     char cmd[2 * GJF_TEXT];
     snprintf(cmd, sizeof(cmd), "%s Gau.EIn Gau.EOu", in->external_cmd);
+#ifdef __EMSCRIPTEN__
+    (void)cmd;
+    return -1;
+#else
     if (system(cmd) != 0) return -1;
+#endif
     FILE *eou = fopen("Gau.EOu", "r");
     if (!eou) return -1;
     double d1 = 0, d2 = 0, d3 = 0;
@@ -297,7 +302,11 @@ int g16_run(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nt
     const char *ckp = (scratch || in->chk[0]) ? path : NULL;
     job.ck = &ck, job.ck_path = ckp;
     log->frame = &frame, log->bl = job.bl, log->job = &job;
+#ifdef __EMSCRIPTEN__
+    job.on_scf = g16_on_cycle, job.scf_ctx = log;
+#else
     if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
+#endif
 
     gdft_spec *spec = in->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
     if (in->prop_flags && !spec) { fprintf(out, " Not enough memory to run at all.\n"); goto done; }
