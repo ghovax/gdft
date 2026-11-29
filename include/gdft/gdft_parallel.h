@@ -9,7 +9,7 @@
 #include <stdint.h>
 #ifdef _OPENMP
 #include <omp.h>
-#else
+#elif !defined(__wasm__) || defined(__EMSCRIPTEN_PTHREADS__)
 #include <pthread.h>
 #include <unistd.h>
 #endif
@@ -67,6 +67,17 @@ static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
         wrk(ctx, omp_get_thread_num());
     }
     for (int thr = started; thr < nthreads; thr++) wrk(ctx, thr);
+}
+#elif defined(__wasm__) && !defined(__EMSCRIPTEN_PTHREADS__)
+static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
+    const int req = nthreads > 1 ? nthreads : 1;
+    const char *cat = gdft_trc_cat ? gdft_trc_cat : "runtime";
+    const char *name = gdft_trc_on() && req > 1 ? gdft_trc_work(gdft_trc_name ? gdft_trc_name : __func__) : 0;
+    (void)cat, (void)name;
+    for (int thr = 0; thr < req; thr++) {
+        GDFT_SPAN(sp, cat, name);
+        wrk(ctx, thr);
+    }
 }
 #else
 /** @brief Maximum number of threads supported by the persistent pthread pool. */
