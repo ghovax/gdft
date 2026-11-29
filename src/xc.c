@@ -1982,6 +1982,7 @@ typedef struct {
 typedef struct {
     pass_t pass;
     resp_ao_t r;
+    int64_t next;
 } resp_ao_job_t;
 
 static void resp_ao_wrk(void *ctx, int thr) {
@@ -2011,7 +2012,7 @@ static void resp_ao_wrk(void *ctx, int thr) {
     float *vpot = drho + nc * batch * CHUNK;
     float *w = vpot + nc * batch * CHUNK;
     const int64_t npt = grid->blks[grid->nblk];
-    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
+    FOR_EACH(blk, job->next, grid->nblk) {
         int64_t na, np;
         const float *phi = blk_bas(b, grid, &e, blk, gga, &na, &np);
         if (!phi) continue;

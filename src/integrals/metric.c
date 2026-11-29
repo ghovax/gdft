@@ -45,7 +45,11 @@ int64_t gdft_metric_ifac(const gdft_blas *blas, const double *metric, int64_t n,
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) work[i * n + j] = scl[i] * metric[i * n + j] * scl[j];
     int64_t kept = 0;
-    if (!gdft_eigh(blas, n, work, vals)) {
+    const int prev_thr = (blas->get_threads && nthreads > 1 && n >= 256) ? blas->get_threads() : 0;
+    if (prev_thr > 0) blas->set_threads((int)nthreads);
+    const int eig_rc = gdft_eigh(blas, n, work, vals);
+    if (prev_thr > 0) blas->set_threads(prev_thr);
+    if (!eig_rc) {
         double max = 0.0;
         for (int64_t i = 0; i < n; i++) {
             const double mag = fabs(vals[i]);
@@ -91,7 +95,10 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
             for (int64_t i = 0; i < naux; i++)
                 for (int64_t j = 0; j < naux; j++) low[i * naux + j] = scl[i] * metric[i * naux + j] * scl[j];
 }
+        const int prev_thr = (blas->get_threads && nthreads > 1 && naux >= 256) ? blas->get_threads() : 0;
+        if (prev_thr > 0) blas->set_threads((int)nthreads);
         int good = !gdft_chol(blas, naux, low);
+        if (prev_thr > 0) blas->set_threads(prev_thr);
         for (size_t i = 0; good && i < n; i++) good = low[i * n + i] > sqrt(tol);
         if (good) {
 #pragma omp parallel num_threads(nthreads)

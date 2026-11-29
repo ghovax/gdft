@@ -605,15 +605,25 @@ void gdft_cosx_free(gdft_cosx *cx) {
     memset(cx, 0, sizeof(*cx));
 }
 
-static inline void accum_mp_blk(const float *mp, int nsa, int nsb, int same, int ng,
-                                const float *restrict v0, const float *restrict v1, const float *restrict v2,
-                                const float *restrict v3, const float *restrict v4, const float *restrict v5,
-                                const float *restrict v6, const float *restrict v7, const float *restrict v8,
-                                const float *restrict v9, const float Xa[][COSX_BLK_NP], const float Xb[][COSX_BLK_NP],
-                                float Ya[][COSX_BLK_NP], float Yb[][COSX_BLK_NP]) {
+#if defined(__GNUC__) || defined(__clang__)
+#define COSX_INLINE static inline __attribute__((always_inline))
+#else
+#define COSX_INLINE static inline
+#endif
+
+COSX_INLINE void accum_mp_blk(const float *restrict mp, int nsa, int nsb, int same, int ng,
+                              const float *restrict v0, const float *restrict v1, const float *restrict v2,
+                              const float *restrict v3, const float *restrict v4, const float *restrict v5,
+                              const float *restrict v6, const float *restrict v7, const float *restrict v8,
+                              const float *restrict v9, const float *restrict Xa, const float *restrict Xb,
+                              float *restrict Ya, float *restrict Yb) {
     const int nij = nsa * nsb;
     for (int i = 0; i < nsa; i++) {
+        const float *restrict xai = Xa + (int64_t)i * ng;
+        float *restrict yai = Ya + (int64_t)i * ng;
         for (int j = 0; j < nsb; j++) {
+            const float *restrict xbj = Xb + (int64_t)j * ng;
+            float *restrict ybj = Yb + (int64_t)j * ng;
             const int ij = i * nsb + j;
             const float m0 = mp[0 * nij + ij], m1 = mp[1 * nij + ij], m2 = mp[2 * nij + ij], m3 = mp[3 * nij + ij];
             const float m4 = mp[4 * nij + ij], m5 = mp[5 * nij + ij], m6 = mp[6 * nij + ij], m7 = mp[7 * nij + ij];
@@ -624,8 +634,8 @@ static inline void accum_mp_blk(const float *mp, int nsa, int nsb, int same, int
                     const float aij = m0 * v0[k] + m1 * v1[k] + m2 * v2[k] + m3 * v3[k]
                                     + m4 * v4[k] + m5 * v5[k] + m6 * v6[k] + m7 * v7[k]
                                     + m8 * v8[k] + m9 * v9[k];
-                    Yb[j][k] += Xa[i][k] * aij;
-                    Ya[i][k] += Xb[j][k] * aij;
+                    ybj[k] += xai[k] * aij;
+                    yai[k] += xbj[k] * aij;
                 }
             } else {
 #pragma omp simd
@@ -633,7 +643,7 @@ static inline void accum_mp_blk(const float *mp, int nsa, int nsb, int same, int
                     const float aij = m0 * v0[k] + m1 * v1[k] + m2 * v2[k] + m3 * v3[k]
                                     + m4 * v4[k] + m5 * v5[k] + m6 * v6[k] + m7 * v7[k]
                                     + m8 * v8[k] + m9 * v9[k];
-                    Yb[j][k] += Xa[i][k] * aij;
+                    ybj[k] += xai[k] * aij;
                 }
             }
         }
@@ -657,13 +667,13 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
         const int thr = thr_idx();
         float *K_mine = K_parts + (size_t)thr * (size_t)nn;
         float *F_blk = gdft_scr(0, (size_t)(256 * n) * sizeof(float));
-        float *D_sub = gdft_scr(1, (size_t)(n * n) * sizeof(float));
-        float *XY = gdft_scr(2, (size_t)(2 * COSX_BLK_NP * n + 256 * n) * sizeof(float));
+        float *D_sub = gdft_scr(1, (size_t)(2 * n * n) * sizeof(float));
+        float *XY = gdft_scr(2, (size_t)(2 * COSX_BLK_NP * n) * sizeof(float));
         double *cenv = cx->has_high_l ? malloc((size_t)env_len * sizeof(double)) : NULL;
         double *cbuf = cx->has_high_l ? malloc(256 * sizeof(double)) : NULL;
         if (!F_blk || !D_sub || !XY || (cx->has_high_l && (!cenv || !cbuf))) failed = 1;
         if (cenv) memcpy(cenv, env, (size_t)env_len * sizeof(double));
-        float *X = XY, *Y = XY + COSX_BLK_NP * n, *Y_full = Y + COSX_BLK_NP * n;
+        float *K_sub = D_sub + n * n, *X = XY, *Y = XY + COSX_BLK_NP * n;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t blk = 0; blk < grid->nblk; blk++) {
             if (failed) continue;
@@ -672,23 +682,38 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
             const int64_t h0 = grid->blks[blk];
             const float *phi = grid->cache + grid->offs[blk];
             const int64_t *fns = grid->fns + grid->starts[blk];
-            for (int64_t p = 0; p < np_tot; p++) {
-                const float sw = sqrtf(grid->wts[h0 + p]);
-                float *restrict fp = F_blk + p * na;
-                for (int64_t mu = 0; mu < na; mu++) fp[mu] = sw * phi[mu * np_tot + p];
+            for (int64_t mu = 0; mu < na; mu++) {
+                const float *restrict pm = phi + mu * np_tot;
+                float *restrict fm = F_blk + mu * np_tot;
+#pragma omp simd
+                for (int64_t p = 0; p < np_tot; p++) fm[p] = sqrtf(grid->wts[h0 + p]) * pm[p];
             }
             for (int64_t mu = 0; mu < na; mu++)
                 memcpy(D_sub + mu * n, D_f + fns[mu] * n, (size_t)n * sizeof(float));
             for (int64_t p0 = 0; p0 < np_tot; p0 += COSX_BLK_NP) {
                 const int64_t np = np_tot - p0 < COSX_BLK_NP ? np_tot - p0 : COSX_BLK_NP;
-                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, n, na, 1.0f, F_blk + p0 * na, na, D_sub, n, 0.0f, X, n);
-                memset(Y, 0, (size_t)(np * n) * sizeof(float));
+                bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n, np, na, 1.0f, D_sub, n, F_blk + p0, np_tot, 0.0f, X, np);
+                memset(Y, 0, (size_t)(n * np) * sizeof(float));
                 const float *pts = grid->pts + 3 * (h0 + p0);
+                float bx = 0.0f, by = 0.0f, bz = 0.0f;
+                for (int64_t g = 0; g < np; g++) {
+                    bx += pts[3 * g + 0]; by += pts[3 * g + 1]; bz += pts[3 * g + 2];
+                }
+                const float inv_np = 1.0f / (float)np;
+                bx *= inv_np; by *= inv_np; bz *= inv_np;
+                float brad2 = 0.0f;
+                for (int64_t g = 0; g < np; g++) {
+                    const float dx = pts[3 * g + 0] - bx, dy = pts[3 * g + 1] - by, dz = pts[3 * g + 2] - bz;
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 > brad2) brad2 = d2;
+                }
+                const float brad = sqrtf(brad2);
                 float col_max[n];
                 for (int64_t mu = 0; mu < n; mu++) {
+                    const float *restrict xm = X + mu * np;
                     float mx = 0.0f;
                     for (int64_t g = 0; g < np; g++) {
-                        const float ax = fabsf(X[g * n + mu]);
+                        const float ax = fabsf(xm[g]);
                         if (ax > mx) mx = ax;
                     }
                     col_max[mu] = mx;
@@ -701,6 +726,13 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                     for (int i = 0; i < nsa; i++) if (col_max[a0 + i] > xab) xab = col_max[a0 + i];
                     for (int j = 0; j < nsb; j++) if (col_max[b0 + j] > xab) xab = col_max[b0 + j];
                     if (xab * pr->bound < 1e-6f) continue;
+                    const float bdx = bx - pr->Px, bdy = by - pr->Py, bdz = bz - pr->Pz;
+                    const float bdist = sqrtf(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
+                    if (bdist > 0.0f) {
+                        const float invr_b = 1.0f / bdist, invr2_b = invr_b * invr_b;
+                        if (xab * (pr->qmax * invr_b + pr->dmax * invr2_b + pr->m2max * invr2_b * invr_b) < 1e-6f)
+                            continue;
+                    }
                     const int same = (pr->sh_a == pr->sh_b);
                     int all_far = (pr->rcut2 < 1e20f);
                     float rx[COSX_BLK_NP], ry[COSX_BLK_NP], rz[COSX_BLK_NP], r2[COSX_BLK_NP];
@@ -733,22 +765,8 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                             v8[g] = (6.0f * dy * dz) * invr5;
                             v9[g] = (3.0f * dz * dz - d2) * invr5;
                         }
-                        float Xa[5][COSX_BLK_NP], Xb[5][COSX_BLK_NP], Ya[5][COSX_BLK_NP], Yb[5][COSX_BLK_NP];
-                        for (int i = 0; i < nsa; i++) {
-                            memset(Ya[i], 0, (size_t)np * sizeof(float));
-                            for (int64_t g = 0; g < np; g++) Xa[i][g] = X[g * n + a0 + i];
-                        }
-                        for (int j = 0; j < nsb; j++) {
-                            memset(Yb[j], 0, (size_t)np * sizeof(float));
-                            for (int64_t g = 0; g < np; g++) Xb[j][g] = X[g * n + b0 + j];
-                        }
-                        accum_mp_blk(pr->mp, nsa, nsb, same, (int)np, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, Xa, Xb, Ya, Yb);
-                        for (int j = 0; j < nsb; j++)
-                            for (int64_t g = 0; g < np; g++) Y[g * n + b0 + j] += Yb[j][g];
-                        if (!same) {
-                            for (int i = 0; i < nsa; i++)
-                                for (int64_t g = 0; g < np; g++) Y[g * n + a0 + i] += Ya[i][g];
-                        }
+                        accum_mp_blk(pr->mp, nsa, nsb, same, (int)np, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9,
+                                     X + a0 * np, X + b0 * np, Y + a0 * np, Y + b0 * np);
                     } else if (pr->la <= 2 && pr->lb <= 2 && pr->nprim > 0) {
                         int near_idx[COSX_BLK_NP], far_idx[COSX_BLK_NP], nnear = 0, nfar = 0;
                         float cx_n[COSX_BLK_NP], cy_n[COSX_BLK_NP], cz_n[COSX_BLK_NP];
@@ -765,7 +783,7 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                         if (nfar > 0) {
                             float v0[COSX_BLK_NP], v1[COSX_BLK_NP], v2[COSX_BLK_NP], v3[COSX_BLK_NP];
                             float v4[COSX_BLK_NP], v5[COSX_BLK_NP], v6[COSX_BLK_NP], v7[COSX_BLK_NP], v8[COSX_BLK_NP], v9[COSX_BLK_NP];
-                            float Xa[5][COSX_BLK_NP], Xb[5][COSX_BLK_NP], Ya[5][COSX_BLK_NP], Yb[5][COSX_BLK_NP];
+                            float Xa[5 * COSX_BLK_NP], Xb[5 * COSX_BLK_NP], Ya[5 * COSX_BLK_NP], Yb[5 * COSX_BLK_NP];
                             for (int k = 0; k < nfar; k++) {
                                 const int g = far_idx[k];
                                 const float d2 = r2[g], invr = 1.0f / sqrtf(d2), invr2 = invr * invr, invr3 = invr * invr2, invr5 = 0.5f * invr3 * invr2;
@@ -780,19 +798,29 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                                 v9[k] = (3.0f * dz * dz - d2) * invr5;
                             }
                             for (int i = 0; i < nsa; i++) {
-                                memset(Ya[i], 0, (size_t)nfar * sizeof(float));
-                                for (int k = 0; k < nfar; k++) Xa[i][k] = X[far_idx[k] * n + a0 + i];
+                                memset(Ya + i * nfar, 0, (size_t)nfar * sizeof(float));
+                                const float *restrict xi = X + (a0 + i) * np;
+                                float *restrict xai = Xa + i * nfar;
+                                for (int k = 0; k < nfar; k++) xai[k] = xi[far_idx[k]];
                             }
                             for (int j = 0; j < nsb; j++) {
-                                memset(Yb[j], 0, (size_t)nfar * sizeof(float));
-                                for (int k = 0; k < nfar; k++) Xb[j][k] = X[far_idx[k] * n + b0 + j];
+                                memset(Yb + j * nfar, 0, (size_t)nfar * sizeof(float));
+                                const float *restrict xj = X + (b0 + j) * np;
+                                float *restrict xbj = Xb + j * nfar;
+                                for (int k = 0; k < nfar; k++) xbj[k] = xj[far_idx[k]];
                             }
                             accum_mp_blk(pr->mp, nsa, nsb, same, nfar, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, Xa, Xb, Ya, Yb);
-                            for (int j = 0; j < nsb; j++)
-                                for (int k = 0; k < nfar; k++) Y[far_idx[k] * n + b0 + j] += Yb[j][k];
+                            for (int j = 0; j < nsb; j++) {
+                                float *restrict yj = Y + (b0 + j) * np;
+                                const float *restrict ybj = Yb + j * nfar;
+                                for (int k = 0; k < nfar; k++) yj[far_idx[k]] += ybj[k];
+                            }
                             if (!same) {
-                                for (int i = 0; i < nsa; i++)
-                                    for (int k = 0; k < nfar; k++) Y[far_idx[k] * n + a0 + i] += Ya[i][k];
+                                for (int i = 0; i < nsa; i++) {
+                                    float *restrict yi = Y + (a0 + i) * np;
+                                    const float *restrict yai = Ya + i * nfar;
+                                    for (int k = 0; k < nfar; k++) yi[far_idx[k]] += yai[k];
+                                }
                             }
                         }
                         if (nnear > 0) {
@@ -801,11 +829,13 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                             float Xa[5][COSX_BLK_NP], Xb[5][COSX_BLK_NP], Ya[5][COSX_BLK_NP], Yb[5][COSX_BLK_NP];
                             for (int i = 0; i < nsa; i++) {
                                 memset(Ya[i], 0, (size_t)nnear * sizeof(float));
-                                for (int k = 0; k < nnear; k++) Xa[i][k] = X[near_idx[k] * n + a0 + i];
+                                const float *restrict xi = X + (a0 + i) * np;
+                                for (int k = 0; k < nnear; k++) Xa[i][k] = xi[near_idx[k]];
                             }
                             for (int j = 0; j < nsb; j++) {
                                 memset(Yb[j], 0, (size_t)nnear * sizeof(float));
-                                for (int k = 0; k < nnear; k++) Xb[j][k] = X[near_idx[k] * n + b0 + j];
+                                const float *restrict xj = X + (b0 + j) * np;
+                                for (int k = 0; k < nnear; k++) Xb[j][k] = xj[near_idx[k]];
                             }
                             for (int i = 0; i < nsa; i++) {
                                 for (int j = 0; j < nsb; j++) {
@@ -822,17 +852,19 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                                     }
                                 }
                             }
-                            for (int j = 0; j < nsb; j++)
-                                for (int k = 0; k < nnear; k++) Y[near_idx[k] * n + b0 + j] += Yb[j][k];
+                            for (int j = 0; j < nsb; j++) {
+                                float *restrict yj = Y + (b0 + j) * np;
+                                for (int k = 0; k < nnear; k++) yj[near_idx[k]] += Yb[j][k];
+                            }
                             if (!same) {
-                                for (int i = 0; i < nsa; i++)
-                                    for (int k = 0; k < nnear; k++) Y[near_idx[k] * n + a0 + i] += Ya[i][k];
+                                for (int i = 0; i < nsa; i++) {
+                                    float *restrict yi = Y + (a0 + i) * np;
+                                    for (int k = 0; k < nnear; k++) yi[near_idx[k]] += Ya[i][k];
+                                }
                             }
                         }
                     } else {
                         for (int64_t g = 0; g < np; g++) {
-                            const float *restrict xg = X + g * n;
-                            float *restrict yg = Y + g * n;
                             float A[256];
                             cenv[PTR_RINV + 0] = (double)pts[3 * g + 0];
                             cenv[PTR_RINV + 1] = (double)pts[3 * g + 1];
@@ -842,27 +874,26 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                                 cbuf, shls, (int *)atm, natm, (int *)bas, nbas, cenv, NULL);
                             for (int ij = 0; ij < nij; ij++) A[ij] = (float)cbuf[ij];
                             for (int i = 0; i < nsa; i++) {
-                                const float xi = xg[a0 + i];
+                                const float xi = X[(a0 + i) * np + g];
                                 float yi = 0.0f;
                                 for (int j = 0; j < nsb; j++) {
                                     const float aij = A[i * nsb + j];
-                                    yg[b0 + j] += xi * aij;
-                                    if (!same) yi += xg[b0 + j] * aij;
+                                    Y[(b0 + j) * np + g] += xi * aij;
+                                    if (!same) yi += X[(b0 + j) * np + g] * aij;
                                 }
-                                if (!same) yg[a0 + i] += yi;
+                                if (!same) Y[(a0 + i) * np + g] += yi;
                             }
                         }
                     }
                 }
-                memcpy(Y_full + p0 * n, Y, (size_t)(np * n) * sizeof(float));
+                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, n, np, 1.0f, F_blk + p0, np_tot, Y, np, p0 == 0 ? 0.0f : 1.0f, K_sub, n);
             }
-            /* Accumulate K_mine[fns[mu], :] += F_blk^T * Y_full */
-            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, na, n, np_tot, 1.0f, F_blk, na, Y_full, n, 0.0f, D_sub, n);
+            /* Accumulate K_mine[fns[mu], :] += K_sub */
             for (int64_t mu = 0; mu < na; mu++) {
                 float *restrict km = K_mine + fns[mu] * n;
-                const float *restrict ds = D_sub + mu * n;
+                const float *restrict ks = K_sub + mu * n;
 #pragma omp simd
-                for (int64_t nu = 0; nu < n; nu++) km[nu] += ds[nu];
+                for (int64_t nu = 0; nu < n; nu++) km[nu] += ks[nu];
             }
         }
         free(cenv); free(cbuf);
