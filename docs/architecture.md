@@ -43,4 +43,4 @@
 - **Batched & screened kernels**: MO exchange (`excited.c`), Krylov/Davidson subspaces (`geom.c`, `excited.c`), and DF-Hessian channels (`integrals/dfhess.c`) batch contractions for cache locality; Schwarz bounds screen 3-center derivative blocks.
 - **Parallel validation & benchmarking**:
   - Run all CTest executables in parallel: `ctest --test-dir build --output-on-failure -j`
-  - Run the parallel C kernel benchmark: `./build/gdft_bench` (`--quick` default, `--full` on compute nodes).
+  - Run the 133-case molecular suite: `./build/test_mol` (`--threads N`, `--trace-dir dir` on compute nodes).

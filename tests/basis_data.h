@@ -1,6 +1,6 @@
-/* Auto-generated basis, monomial, Lebedev-194, and reference data for mol_bench.c */
-#ifndef GDFT_BENCH_BASIS_DATA_H
-#define GDFT_BENCH_BASIS_DATA_H
+/* Auto-generated basis, monomial, Lebedev-194, and reference data for test_mol.c */
+#ifndef GDFT_TEST_BASIS_DATA_H
+#define GDFT_TEST_BASIS_DATA_H
 #include "gdft_drv.h"
 
 
@@ -120,7 +120,7 @@ static const double _cof_631gss_O_4[] = {5.678070221795871e-01};
 static const double _exp_631gss_O_5[] = {8.000000000000000e-01};
 static const double _cof_631gss_O_5[] = {1.765781096861013e+00};
 static const gdft_sh _sh_631gss_O[] = {{0, 6, 1, _exp_631gss_O_0, _cof_631gss_O_0}, {0, 3, 1, _exp_631gss_O_1, _cof_631gss_O_1}, {0, 1, 1, _exp_631gss_O_2, _cof_631gss_O_2}, {1, 3, 1, _exp_631gss_O_3, _cof_631gss_O_3}, {1, 1, 1, _exp_631gss_O_4, _cof_631gss_O_4}, {2, 1, 1, _exp_631gss_O_5, _cof_631gss_O_5}};
-static const gdft_elem BENCH_BASES[] = {
+static const gdft_elem TEST_BASES[] = {
     {1, "sto3g", 1, _sh_sto3g_H},
     {6, "sto3g", 3, _sh_sto3g_C},
     {7, "sto3g", 3, _sh_sto3g_N},
@@ -134,6 +134,6 @@ static const gdft_elem BENCH_BASES[] = {
     {7, "631gss", 6, _sh_631gss_N},
     {8, "631gss", 6, _sh_631gss_O}
 };
-#define BENCH_BASES_COUNT 12
+#define TEST_BASES_COUNT 12
 
 #endif

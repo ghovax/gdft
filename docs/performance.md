@@ -17,6 +17,6 @@
 ## Profile-guided build
 
 - Configure with `-DGDFT_PGO=generate` and build.
-- Train on one thread (`OMP_NUM_THREADS=1`, `gdft_mol_bench --threads 1`) with the cases `benzene_force_b3lyp`, `benzene_td_rpa_b3lyp` and `benzene_sp_pbe0`; with many threads the shared profile counters contend and the run appears to hang.
+- Train on one thread (`OMP_NUM_THREADS=1`, `test_mol --threads 1`) with the cases `benzene_force_b3lyp`, `benzene_td_rpa_b3lyp` and `benzene_sp_pbe0`; with many threads the shared profile counters contend and the run appears to hang.
 - With clang, merge the raw profiles first: `llvm-profdata merge -o build/pgo/default.profdata build/pgo/*.profraw`.
 - Reconfigure the same build directory with `-DGDFT_PGO=use` and build again.

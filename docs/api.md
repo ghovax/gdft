@@ -36,7 +36,7 @@ Functions taking `const void *blas` expect a pointer to `gdft_blas` populated wi
 - The tracer is the one piece of process-wide mutable state; kernels otherwise stay pure.
 - `-DGDFT_TRACE=OFF` compiles the spans out.
 - `g16 --trace=out.json job.gjf` records a front end run (see [g16.md](g16.md)).
-- `gdft_mol_bench --trace out.json` and `gdft_bench --trace prefix` record a benchmark run.
+- `test_mol --trace out.json` and `test_mol --trace-dir dir` record a benchmark run.
 
 ```c
 gdft_trc_start(0, 0);

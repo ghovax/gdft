@@ -256,6 +256,7 @@ enum { THREAD_FLOPS = 1 << 19 };
 void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
                 const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
     if (m <= 0 || n <= 0) return;
+    GDFT_COUNTER("flops", 2.0 * (double)m * (double)n * (double)(k > 0 ? k : 0));
     int team = 1;
 #ifdef _OPENMP
     if (!omp_in_parallel()) {
