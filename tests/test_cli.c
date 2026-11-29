@@ -42,6 +42,11 @@ static void t_cli_err(void) {
     char *b = run_mem("# bad_keyword\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1);
     ASSERT_TRUE(b && strstr(b, "Error termination") != NULL);
     free(b);
+    run_ok("# PBE/STO-3G Int=DKH2", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# B3LYP/STO-3G Freq=Raman", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# B3LYP/STO-3G SCRF=PCM Freq", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# B3LYP/STO-3G SCRF=PCM TD", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# PBE/LANL2DZ Freq", "0 1\nH 0 0 0\nH 0 0 0.74\n");
 }
 
 static void t_bas_mat(void) {
