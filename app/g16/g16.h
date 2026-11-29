@@ -149,3 +149,6 @@ int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len);
 int g16_gjf_parse_str(const char *gjf_text, gjf_job *out, char *err, size_t cap);
 int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char *err, size_t cap);
 void g16_res_free(gdft_res *res);
+
+/* Cooperative single-step execution for pausable/resumable optimizations: runs 1 step; returns 0 if done, 2 if paused at valid checkpoint, -1 on error. */
+int g16_run_step(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads, int print_hdr, int *paused_valid);
