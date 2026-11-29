@@ -97,6 +97,8 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     (void)nthreads;
+    const int prev_thr = (blas->get_threads && nthreads > 1 && n >= 256) ? blas->get_threads() : 0;
+    if (prev_thr > 0) blas->set_threads((int)nthreads);
     const int64_t m = 2 * n;
     const double fac = 1.0 / (2.0 * light_speed * light_speed);
     const double kin_scl = sqrt(2.0) * light_speed;
@@ -139,23 +141,39 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
             large[i * n + j] = orbs[i * m + n + j];
             small[i * n + j] = orbs[(n + i) * m + n + j];
         }
+    /* Truncated SVD pseudo-inverse via C_L^T C_L = V S^2 V^T: C_S C_L^+ = (C_S V) S^{-2} (C_L V)^T */
     double *trans = gdft_take((size_t)(n * n) * sizeof(double));
     double *rots = gdft_take((size_t)(n * n) * sizeof(double));
-    double *singular = gdft_take((size_t)n * sizeof(double));
-    jacobi_svd(large, n, trans, rots, singular);
-    double max = 0.0;
-    for (int64_t l = 0; l < n; l++)
-        if (singular[l] > max) max = singular[l];
-    const double cut = 1.0e-15 * max;
+    double *vals_s2 = gdft_take((size_t)n * sizeof(double));
     double *proj = gdft_take((size_t)(n * n) * sizeof(double));
     double *coupling = gdft_take((size_t)(n * n) * sizeof(double));
-    gemm(blas, 0, 1, n, n, n, small, n, rots, n, 0.0, proj, n); /* projected = small V */
-    for (int64_t l = 0; l < n; l++) {
-        const double scl = singular[l] > cut ? 1.0 / singular[l] : 0.0;
-        for (int64_t i = 0; i < n; i++) proj[i * n + l] *= scl;
-        for (int64_t j = 0; j < n; j++) trans[l * n + j] *= scl;
+    gemm(blas, 1, 0, n, n, n, large, n, large, n, 0.0, rots, n);
+    if (!gdft_eigh(blas, n, rots, vals_s2)) {
+        /* rots has eigenvectors as rows (V^T); compute C_L * V and C_S * V */
+        gemm(blas, 0, 1, n, n, n, large, n, rots, n, 0.0, trans, n);
+        gemm(blas, 0, 1, n, n, n, small, n, rots, n, 0.0, proj, n);
+        const double max_s2 = vals_s2[n - 1] > 0.0 ? vals_s2[n - 1] : 0.0;
+        const double cut_s2 = 1.0e-14 * max_s2;
+        for (int64_t l = 0; l < n; l++) {
+            const double inv = vals_s2[l] > cut_s2 ? 1.0 / vals_s2[l] : 0.0;
+            for (int64_t i = 0; i < n; i++) proj[i * n + l] *= inv;
+        }
+        gemm(blas, 0, 1, n, n, n, proj, n, trans, n, 0.0, coupling, n);
+    } else {
+        double *singular = gdft_take((size_t)n * sizeof(double));
+        jacobi_svd(large, n, trans, rots, singular);
+        double max = 0.0;
+        for (int64_t l = 0; l < n; l++)
+            if (singular[l] > max) max = singular[l];
+        const double cut = 1.0e-15 * max;
+        gemm(blas, 0, 1, n, n, n, small, n, rots, n, 0.0, proj, n);
+        for (int64_t l = 0; l < n; l++) {
+            const double scl = singular[l] > cut ? 1.0 / singular[l] : 0.0;
+            for (int64_t i = 0; i < n; i++) proj[i * n + l] *= scl;
+            for (int64_t j = 0; j < n; j++) trans[l * n + j] *= scl;
+        }
+        gemm(blas, 0, 0, n, n, n, proj, n, trans, n, 0.0, coupling, n);
     }
-    gemm(blas, 0, 0, n, n, n, proj, n, trans, n, 0.0, coupling, n); /* coupling = small pinv(large) */
     /* Folded metric and its inverse square root, renormalized by the overlap square root. */
     double *folded_metric = gdft_take((size_t)(n * n) * sizeof(double));
     double *inner = gdft_take((size_t)(n * n) * sizeof(double));
@@ -187,6 +205,7 @@ void gdft_x2c_ham(const gdft_blas *blas, const double *ovlp, const double *kin, 
     gemm(blas, 0, 0, n, n, n, work, n, metric_fac, n, 0.0, folded, n);
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) out[i * n + j] = 0.5 * (folded[i * n + j] + folded[j * n + i]);
+    if (prev_thr > 0) blas->set_threads(prev_thr);
     gdft_arena_free(mark);
 }
 

@@ -248,19 +248,19 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     GDFT_SPAN_FN("drv");
     const int64_t n = s->n, nn = n * n, np = s->np;
     float *work = s->work, *volt = s->volt_f, *chg = s->chg_f;
-    int status = 0;
+    float *dens_f = malloc((size_t)nn * sizeof(float));
+    float *tmp_f = malloc((size_t)(nn > np ? nn : np) * sizeof(float));
+    int status = !dens_f || !tmp_f;
+    for (int64_t e = 0; e < nn && !status; e++) dens_f[e] = (float)dens[e];
+    const int prev_thr = (s->bl->get_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
+    if (prev_thr > 0) s->bl->set_threads(s->nthreads);
     for (int64_t p0 = 0; p0 < np && !status; p0 += s->block) {
         const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
         const float *ints = s->ints;
         if (!ints) surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
+        s->bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, 1, nn, -1.0f, ints, nb, dens_f, 1, 0.0f, tmp_f, 1);
         double *restrict out = s->volt + p0;
-        for (int64_t p = 0; p < nb; p++) out[p] = s->vnuc[p0 + p];
-#pragma omp parallel for num_threads(s->nthreads) reduction(+ : out[:nb])
-        for (int64_t e = 0; e < nn; e++) {
-            const double d = dens[e];
-            const float *restrict row = ints + e * nb;
-            for (int64_t p = 0; p < nb; p++) out[p] -= d * (double)row[p];
-        }
+        for (int64_t p = 0; p < nb; p++) out[p] = s->vnuc[p0 + p] + (double)tmp_f[p];
     }
     for (int64_t p = 0; p < np && !status; p++) volt[p] = (float)s->volt[p];
     status = status || respond(s, volt, chg);
@@ -271,16 +271,14 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
         const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
         const float *ints = s->ints;
         if (!ints) surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
-        const float *restrict q = chg + p0;
-#pragma omp parallel for num_threads(s->nthreads)
-        for (int64_t e = 0; e < nn; e++) {
-            const float *restrict row = ints + e * nb;
-            double acc = 0.0;
-#pragma omp simd reduction(+ : acc)
-            for (int64_t p = 0; p < nb; p++) acc += (double)(row[p] * q[p]);
-            fock[e] = (p0 ? fock[e] : 0.0) - acc;
-        }
+        s->bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nn, 1, nb, -1.0f, ints, nb, chg + p0, 1, 0.0f, tmp_f, 1);
+        if (p0 == 0)
+            for (int64_t e = 0; e < nn; e++) fock[e] = (double)tmp_f[e];
+        else
+            for (int64_t e = 0; e < nn; e++) fock[e] += (double)tmp_f[e];
     }
+    if (prev_thr > 0) s->bl->set_threads(prev_thr);
+    free(dens_f), free(tmp_f);
     return status ? -1 : 0;
 }
 
