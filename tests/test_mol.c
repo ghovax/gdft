@@ -10,7 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -43,7 +48,7 @@ typedef enum {
 typedef struct {
     const char *name;
     const char *mol_name;
-    const char *xyz_inline; /* NULL -> load benchmarks/molecules/<mol_name>.xyz */
+    const char *xyz_inline; /* NULL -> load inline geometry */
     int charge;
     int mult;
     const char *basis; /* "sto3g", "def2svp", "631gss" */
@@ -56,11 +61,11 @@ typedef struct {
     double eps, eps_inf;
     int nfrozen, root;
     int disp, rohf, rel, post_hf, cas_elec, cas_orb, nddo, prop_flags, comp, scrf_mode;
-} bench_case_t;
+} mol_case_t;
 
 #include "mol_xyz.h"
 
-static const bench_case_t CASES[] = {
+static const mol_case_t CASES[] = {
     {"water_sp_hf",          "water",      NULL, 0, 1, "def2svp", FUNC_HF,    WK_SP,     1, -75.960983276, 0.0, 0.0},
     {"water_sp_svwn",        "water",      NULL, 0, 1, "def2svp", FUNC_SVWN,  WK_SP,     1, -75.795181274, 0.0, 0.0},
     {"water_sp_pbe",         "water",      NULL, 0, 1, "def2svp", FUNC_PBE,   WK_SP,     1, -76.271980286, 0.0, 0.0},
@@ -148,7 +153,7 @@ static const bench_case_t CASES[] = {
     {"h2_bomd_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_BOMD,   1, -1.1167,     0.0, 0.0},
     {"h2_admp_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_ADMP,   1, -1.1167,     0.0, 0.0},
     {"h2_pbc_gamma",              "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_PBC,    1, -1.6632621100,     0.0, 0.0},
-    /* Wide PM7 & semi-empirical benchmark suite */
+    /* Wide PM7 & semi-empirical test suite */
     {"water_force_pm7",           "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FORCE,  1, -11.8582363100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
     {"water_opt_pm7",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    1, -11.8582515700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
     {"water_freq_pm7",            "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FREQ,   1, -11.8582363100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
@@ -380,7 +385,7 @@ static gdft_cint cint_table(void) {
 }
 
 /* parses an xyz block into nuclear charges and bohr coordinates; caller frees both */
-static int parse_xyz(const bench_case_t *c, int *natm, int **z, double **xyz) {
+static int parse_xyz(const mol_case_t *c, int *natm, int **z, double **xyz) {
     char fbuf[8192];
     const char *p = c->xyz_inline ? c->xyz_inline : xyz_text(c->mol_name, fbuf, sizeof(fbuf));
     if (!p || sscanf(p, "%d", natm) != 1 || *natm <= 0) return -1;
@@ -409,15 +414,15 @@ typedef struct {
     gdft_gbs_block blks[128];
     int nelem, nblk;
     char *text;
-} bench_gbs_t;
+} mol_gbs_t;
 
-static void bench_gbs_free(bench_gbs_t *g) {
+static void mol_gbs_free(mol_gbs_t *g) {
     for (int i = 0; i < g->nblk; i++) gdft_gbs_free(&g->blks[i]);
     free(g->text);
     memset(g, 0, sizeof(*g));
 }
 
-static int bench_gbs_load(const char *basis, bench_gbs_t *g) {
+static int mol_gbs_load(const char *basis, mol_gbs_t *g) {
     memset(g, 0, sizeof(*g));
     const char *fn = strcmp(basis, "sto3g") == 0 ? "basis/sto-3g.gbs"
                    : strcmp(basis, "631gss") == 0 ? "basis/6-31gss.gbs"
@@ -431,7 +436,7 @@ static int bench_gbs_load(const char *basis, bench_gbs_t *g) {
     const long sz = ftell(fp);
     fseek(fp, 0, SEEK_SET);
     g->text = malloc((size_t)sz + 1);
-    if (!g->text || (long)fread(g->text, 1, (size_t)sz, fp) != sz) { fclose(fp); bench_gbs_free(g); return -1; }
+    if (!g->text || (long)fread(g->text, 1, (size_t)sz, fp) != sz) { fclose(fp); mol_gbs_free(g); return -1; }
     fclose(fp);
     g->text[sz] = '\0';
     const char *cur = g->text;
@@ -442,25 +447,25 @@ static int bench_gbs_load(const char *basis, bench_gbs_t *g) {
         for (int k = 0; k < b->nctr && g->nelem < 128; k++)
             g->elems[g->nelem++] = (gdft_elem){.z = b->ctr[k], .basis = basis, .nshell = b->nshell, .shs = b->shs};
     }
-    return st < 0 ? (bench_gbs_free(g), -1) : 0;
+    return st < 0 ? (mol_gbs_free(g), -1) : 0;
 }
 
-static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
+static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
     memset(out, 0, sizeof(*out));
     const double t0 = now_sec();
     int natm = 0, *z = NULL;
     double *xyz = NULL;
     if (parse_xyz(c, &natm, &z, &xyz)) return free(z), free(xyz), -1;
-    bench_gbs_t orb_g = {0}, aux_g = {0};
-    bench_gbs_load(c->basis, &orb_g);
-    bench_gbs_load("jkfit", &aux_g);
+    mol_gbs_t orb_g = {0}, aux_g = {0};
+    mol_gbs_load(c->basis, &orb_g);
+    mol_gbs_load("jkfit", &aux_g);
     gdft_blas bl = test_blas();
     gdft_cint ci = cint_table();
     func_setup_t fs;
     init_func(c->func, &fs);
     gdft_job job = {
         .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
-        .elems = orb_g.nelem ? orb_g.elems : BENCH_BASES, .nelem = orb_g.nelem ? orb_g.nelem : BENCH_BASES_COUNT,
+        .elems = orb_g.nelem ? orb_g.elems : TEST_BASES, .nelem = orb_g.nelem ? orb_g.nelem : TEST_BASES_COUNT,
         .aux = aux_g.nelem ? aux_g.elems : AUX_BASES, .naux = aux_g.nelem ? aux_g.nelem : (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = NULL,
         .chk = NULL, .nthreads = nthreads,
         .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
@@ -514,7 +519,7 @@ static int run_job(const bench_case_t *c, int nthreads, case_res_t *out) {
         fprintf(stderr, "\n");
     }
     free_func(&fs);
-    bench_gbs_free(&orb_g), bench_gbs_free(&aux_g);
+    mol_gbs_free(&orb_g), mol_gbs_free(&aux_g);
     free(grad), free(fin), free(hess), free(dipd), free(z), free(xyz);
     return status;
 }
@@ -523,8 +528,47 @@ static int trc_stdout_sink(void *ctx, const void *data, size_t len) {
     return fwrite(data, 1, len, (FILE *)ctx) == len ? 0 : -1;
 }
 
+static void proc_rusage(double *rss_mb, double *maxrss_mb, long *inblk, long *outblk) {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+#ifdef __APPLE__
+        *maxrss_mb = (double)ru.ru_maxrss / (1024.0 * 1024.0);
+#else
+        *maxrss_mb = (double)ru.ru_maxrss / 1024.0;
+#endif
+        *inblk = ru.ru_inblock;
+        *outblk = ru.ru_oublock;
+    } else {
+        *maxrss_mb = 0.0;
+        *inblk = *outblk = 0;
+    }
+    *rss_mb = *maxrss_mb;
+#ifdef __APPLE__
+    struct mach_task_basic_info info;
+    mach_msg_type_number_t cnt = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &cnt) == KERN_SUCCESS)
+        *rss_mb = (double)info.resident_size / (1024.0 * 1024.0);
+#elif defined(__linux__)
+    FILE *fp = fopen("/proc/self/statm", "r");
+    if (fp) {
+        long sz = 0, res = 0;
+        if (fscanf(fp, "%ld %ld", &sz, &res) == 2) *rss_mb = (double)res * 4096.0 / (1024.0 * 1024.0);
+        fclose(fp);
+    }
+#endif
+}
+
+static void ensure_dir(const char *dir) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "%s", dir);
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') { *p = '\0'; mkdir(buf, 0755); *p = '/'; }
+    }
+    mkdir(buf, 0755);
+}
+
 int main(int argc, char **argv) {
-    const char *only_case = NULL, *trace_path = NULL;
+    const char *only_case = NULL, *trace_path = NULL, *trace_dir = NULL;
     int nthreads = 4;
 #ifdef _OPENMP
     nthreads = omp_get_max_threads();
@@ -533,6 +577,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) only_case = argv[++i];
         else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
+        else if (strcmp(argv[i], "--trace-dir") == 0 && i + 1 < argc) trace_dir = argv[++i];
         else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) nthreads = atoi(argv[++i]);
     }
 #ifdef _OPENMP
@@ -547,15 +592,22 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (gdft_trc_start(nthreads + 8, 1 << 21)) return 2;
+    const int want_trc = (trace_dir != NULL || trace_path != NULL || getenv("GDFT_TRC_JSON") != NULL);
+    if (trace_dir) ensure_dir(trace_dir);
+    else if (want_trc && gdft_trc_start(nthreads + 8, 1 << 21)) return 2;
     int nfail = 0;
     const double de_tol = 1e-3, max_it_step = 65.0;
     for (int k = 0; k < nsel; k++) {
-        const bench_case_t *c = &CASES[sel[k]];
+        const mol_case_t *c = &CASES[sel[k]];
+        if (trace_dir && gdft_trc_start(nthreads + 8, 1 << 20)) return 2;
+        double rss0 = 0.0, maxrss0 = 0.0, rss1 = 0.0, maxrss1 = 0.0;
+        long in0 = 0, out0 = 0, in1 = 0, out1 = 0;
+        if (want_trc) proc_rusage(&rss0, &maxrss0, &in0, &out0);
         const double t0 = gdft_trc_now();
         case_res_t r;
         const int rc = run_job(c, nthreads, &r);
         const double t1 = gdft_trc_now();
+        if (want_trc) proc_rusage(&rss1, &maxrss1, &in1, &out1);
         const double de = (rc == 0 && c->ref_energy != 0.0) ? fabs(r.energy - c->ref_energy) : 0.0;
         const double it_step = (c->work == WK_OPT && r.steps > 0) ? (double)r.iters / (double)r.steps : (double)r.iters;
         const int opt_ok = (c->work != WK_OPT || r.converged);
@@ -567,27 +619,40 @@ int main(int argc, char **argv) {
             fprintf(stderr, "FAIL %-30s rc=%d opt_ok=%d it=%.1f E=%.8f ref=%.8f dE=%.3e (tol=%.1e)\n",
                     c->name, rc, opt_ok, it_step, r.energy, c->ref_energy, de, de_tol);
         }
-        gdft_trc_span("bench", c->name, t0, t1);
-        gdft_trc_count("bench_rc", (double)rc);
+        gdft_trc_span("test", c->name, t0, t1);
+        gdft_trc_count("test_rc", (double)rc);
+        gdft_trc_count("test_rss_mb", rss1);
+        gdft_trc_count("test_maxrss_mb", maxrss1);
+        gdft_trc_count("test_io_in", (double)(in1 - in0));
+        gdft_trc_count("test_io_out", (double)(out1 - out0));
         if (rc == 0) {
-            gdft_trc_count("bench_e", r.energy);
-            gdft_trc_count("bench_ref_e", c->ref_energy);
-            gdft_trc_count("bench_de", de);
-            gdft_trc_count("bench_it", (double)r.iters);
-            if (c->work == WK_FORCE) gdft_trc_count("bench_gmax", r.grad_max);
+            gdft_trc_count("test_e", r.energy);
+            gdft_trc_count("test_ref_e", c->ref_energy);
+            gdft_trc_count("test_de", de);
+            gdft_trc_count("test_it", (double)r.iters);
+            if (c->work == WK_FORCE) gdft_trc_count("test_gmax", r.grad_max);
             if (c->work == WK_OPT) {
-                gdft_trc_count("bench_steps", (double)r.steps);
-                gdft_trc_count("bench_conv", (double)r.converged);
+                gdft_trc_count("test_steps", (double)r.steps);
+                gdft_trc_count("test_conv", (double)r.converged);
             }
-            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) gdft_trc_count("bench_ex1", r.ex_ev[0]);
+            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) gdft_trc_count("test_ex1", r.ex_ev[0]);
+        }
+        if (trace_dir) {
+            gdft_trc_stop();
+            char out_path[1200];
+            snprintf(out_path, sizeof(out_path), "%s/%s.json", trace_dir, c->name);
+            if (gdft_trc_file(out_path)) return 2;
+            gdft_trc_free();
         }
     }
-    gdft_trc_stop();
-    if (trace_path) {
-        if (gdft_trc_file(trace_path)) return 2;
-    } else if (only_case || getenv("GDFT_TRC_JSON")) {
-        if (gdft_trc_json(trc_stdout_sink, stdout)) return 2;
+    if (!trace_dir && want_trc) {
+        gdft_trc_stop();
+        if (trace_path) {
+            if (gdft_trc_file(trace_path)) return 2;
+        } else {
+            if (gdft_trc_json(trc_stdout_sink, stdout)) return 2;
+        }
+        gdft_trc_free();
     }
-    gdft_trc_free();
     return nfail ? 1 : 0;
 }

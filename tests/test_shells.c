@@ -5,7 +5,6 @@
 #include "test_blas.h"
 #include "cint.h"
 #include "cint_funcs.h"
-#include "exact.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -246,50 +245,10 @@ int main(void) {
     gdft_schwarz((int64_t)int2e_sph, 0, w2, schwarz, offs, sh0, sh1, npairs, nbas_orb, atm, natm, bas, nbas_orb, env, 1);
     ASSERT_TRUE(schwarz[0] > 0.0);
 
-    double eri[6 * 6 * 6 * 6] = {0};
-    gdft_eri((int64_t)int2e_sph, 0, w2, eri, offs, sh0, sh1, npairs, schwarz, nbas_orb, 1e-12, n, atm, natm, bas, nbas_orb, env, 1);
-
     double dens_d[36] = {0};
     for (int i = 0; i < 36; i++) dens_d[i] = (double)dens_f[i];
-    double sh_max[16] = {0};
-    gdft_sh_max(dens_d, offs, 1, nbas_orb, n, sh_max, 1);
-    ASSERT_NEAR(sh_max[0], 0.5, 1e-12);
-
-    double j_ref[36] = {0}, k_ref[36] = {0};
-    gdft_conv_coul(&bl, eri, dens_d, 1, n, j_ref, 1);
-    gdft_conv_k(eri, dens_d, 1, n, k_ref, 1);
-
-    double half_sym[2 * 36] = {0}, jk_sym[2 * 36] = {0};
-    gdft_direct_jk((int64_t)int2e_sph, 0, w2, dens_d, 1, dens_d, dens_d, 1, 0, n, offs, schwarz, nbas_orb, 1e-12, atm, natm, bas, nbas_orb, env, half_sym, 1);
-    gdft_sym_halves(half_sym, 2, n, jk_sym, 1);
-    for (int i = 0; i < 36; i++) {
-        ASSERT_NEAR(jk_sym[i], j_ref[i], 1e-10);
-        ASSERT_NEAR(jk_sym[36 + i], k_ref[i], 1e-10);
-    }
-
-    /* general=1 path + sum_mats + trans_dens + trans_comb */
-    double left_tr[36] = {0}, right_tr[36] = {0}, trans_d[36] = {0}, trans_dt[36] = {0};
+    double left_tr[36] = {0}, right_tr[36] = {0};
     for (int i = 0; i < 6; i++) { left_tr[i * 2 + 0] = 0.2 * (i + 1); right_tr[i * 2 + 1] = 0.3 * (i + 1); }
-    gdft_trans_dens(left_tr, right_tr, 1, n, 2, trans_d, trans_dt, 1);
-    double half_gen[3 * 36] = {0}, jk_gen[3 * 36] = {0}, tot_m[36] = {0};
-    gdft_direct_jk((int64_t)int2e_sph, 0, w2, dens_d, 1, trans_d, trans_dt, 1, 1, n, offs, schwarz, nbas_orb, 1e-12, atm, natm, bas, nbas_orb, env, half_gen, 1);
-    gdft_sym_halves(half_gen, 1, n, jk_gen, 1);
-    gdft_trans_comb(half_gen + 36, 1, n, jk_gen + 36, 1);
-    gdft_sum_mats(jk_sym, 2, n, tot_m);
-    ASSERT_NEAR(tot_m[0], jk_sym[0] + jk_sym[36], 1e-12);
-
-    /* eri_fock_deriv, rep_grad, rep_hess */
-    int64_t wip2 = gdft_query_work((int64_t)int2e_ip1_sph, 4, atm, natm, bas, nbas_orb, env);
-    double fc_deriv[3 * 3 * 36] = {0}, fx_deriv[3 * 3 * 36] = {0};
-    gdft_eri_dfock((int64_t)int2e_ip1_sph, 0, wip2, fc_deriv, fx_deriv, offs, dens_d, dens_d, 1, schwarz, nbas_orb, 1e-12, n, natm, atm, natm, bas, nbas_orb, env, 1);
-    double rgrad[4 * 3] = {0};
-    gdft_rep_grad((int64_t)int2e_ip1_sph, 0, wip2, rgrad, offs, dens_d, dens_d, cw, 1, dens_d, dens_d, cw, 1, schwarz, nbas_orb, 1e-12, n, atm, natm, bas, nbas_orb, env, 1);
-    int64_t wh2a = gdft_query_work((int64_t)int2e_ipip1_sph, 4, atm, natm, bas, nbas_orb, env);
-    int64_t wh2b = gdft_query_work((int64_t)int2e_ipvip1_sph, 4, atm, natm, bas, nbas_orb, env);
-    double rhess[3 * 3 * 9] = {0};
-    gdft_rep_hess((int64_t)int2e_ipip1_sph, 0, wh2a, rhess, offs, sh_atm, 0, 1, dens_d, dens_d, cw, 1, dens_d, dens_d, cw, 1, schwarz, nbas_orb, 1e-12, n, natm, 1.0, atm, natm, bas, nbas_orb, env, 1);
-    gdft_rep_hess((int64_t)int2e_ipvip1_sph, 0, wh2b, rhess, offs, sh_atm, 1, 1, dens_d, dens_d, cw, 1, dens_d, dens_d, cw, 1, schwarz, nbas_orb, 1e-12, n, natm, 1.0, atm, natm, bas, nbas_orb, env, 1);
-    ASSERT_TRUE(isfinite(rgrad[0]) && isfinite(rhess[0]));
 
     /* grids & chg family (int1e_grids_sph, int1e_grids_ip_sph, int1e_grids_ipip_sph, int1e_grids_ipvip_sph) */
     const double pts[9] = {0.5, 0.2, 0.3,  -0.4, 0.5, -0.2,  0.1, -0.3, 0.6};

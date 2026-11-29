@@ -1,4 +1,4 @@
-/* Inline molecular geometries (Angstrom) for benchmarks. */
+/* Inline molecular geometries (Angstrom) for molecular tests. */
 #pragma once
 
 #ifndef MOL_XYZ_LARGE_ONLY

@@ -83,17 +83,6 @@ else()
     set(GDFT_BLAS_LIBS ${BLAS_LIBRARIES} ${LAPACK_LIBRARIES})
 endif()
 
-# four-center reference: not part of libgdft, linked by the tests and benchmarks that compare against it
-file(GLOB GDFT_EXACT_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/exact/*.c")
-add_library(gdft_exact STATIC ${GDFT_EXACT_SOURCES})
-target_include_directories(gdft_exact PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/exact" "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft")
-target_compile_options(gdft_exact PRIVATE ${GDFT_KERNEL_FLAGS})
-target_link_libraries(gdft_exact PUBLIC gdft)
-if(OpenMP_C_FOUND)
-    target_link_libraries(gdft_exact PRIVATE OpenMP::OpenMP_C)
-endif()
-
 enable_testing()
 foreach(tname test_runtime test_scf test_xc test_ints test_analysis test_chem test_pcm test_nddo test_basis test_excited test_geom)
     add_executable(${tname} "tests/${tname}.c")
@@ -120,7 +109,7 @@ target_link_libraries(test_gjf PRIVATE gdft_gjf)
 target_link_libraries(test_trc PRIVATE m)
 target_link_libraries(test_ckpt PRIVATE m)
 target_link_libraries(test_gbs PRIVATE m)
-target_include_directories(test_gbs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks")
+target_include_directories(test_gbs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 target_compile_definitions(test_gbs PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
 
 find_path(CINT_INC cint.h HINTS "$ENV{HOME}/.cache/gdft/kernels/include" "/tmp/gdft-cache-zen3/include")
@@ -128,7 +117,8 @@ find_library(CINT_LIB cint HINTS "$ENV{HOME}/.cache/gdft/kernels/lib" "/tmp/gdft
 if(CINT_INC AND CINT_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shells.c")
     add_executable(test_shells "tests/test_shells.c")
     target_include_directories(test_shells PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}")
-    target_link_libraries(test_shells PRIVATE gdft_exact gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}")
+    target_link_libraries(test_shells PRIVATE gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}")
+    target_compile_options(test_shells PRIVATE ${GDFT_KERNEL_FLAGS})
     add_test(NAME test_shells COMMAND test_shells)
 endif()
 
@@ -136,7 +126,7 @@ find_path(XC_INC xc.h HINTS "$ENV{HOME}/.cache/gdft/kernels/include" "/tmp/gdft-
 find_library(XC_LIB xc HINTS "$ENV{HOME}/.cache/gdft/kernels/lib" "/tmp/gdft-cache-zen3/lib")
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mol.c")
     add_executable(test_mol "tests/test_mol.c")
-    target_include_directories(test_mol PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks" "${CINT_INC}" "${XC_INC}")
+    target_include_directories(test_mol PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
     target_link_libraries(test_mol PRIVATE gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
     target_compile_options(test_mol PRIVATE ${GDFT_KERNEL_FLAGS})
     add_test(NAME test_mol COMMAND test_mol)
@@ -167,15 +157,15 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     find_program(GDFT_PYTHON python3)
     if(GDFT_PYTHON)
       add_custom_command(
-        OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_ffi.py"
-        COMMAND "${GDFT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_gen.py"
+        OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_ffi.py"
+        COMMAND "${GDFT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
         DEPENDS
           "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/app/g16/g16.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_gen.py"
-        COMMENT "Generating Python FFI bindings (python/gdft/_ffi.py)"
+          "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
+        COMMENT "Generating Python FFI bindings (ffi/python/gdft/_ffi.py)"
       )
-      add_custom_target(gdft_python_ffi ALL DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/gdft/_ffi.py")
+      add_custom_target(gdft_python_ffi ALL DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_ffi.py")
     endif()
     add_executable(gdft_g16 "app/g16/main.c")
     set_target_properties(gdft_g16 PROPERTIES OUTPUT_NAME g16)

@@ -1,4 +1,4 @@
-/* The shipped basis files against the tables the molecular benchmark compiles in, and malformed input. */
+/* The shipped basis files against the tables the molecular test compiles in, and malformed input. */
 #include "aux_data.h"
 #include "gdft.h"
 #include "test.h"
@@ -107,10 +107,10 @@ static void t_gbs_ecp(void) {
 }
 
 int main(void) {
-    const int nbench = (int)(sizeof(BENCH_BASES) / sizeof(BENCH_BASES[0]));
-    files_match_tables("sto-3g.gbs", "sto3g", BENCH_BASES, nbench);
-    files_match_tables("def2svp.gbs", "def2svp", BENCH_BASES, nbench);
-    files_match_tables("6-31gss.gbs", "631gss", BENCH_BASES, nbench);
+    const int ntest = (int)(sizeof(TEST_BASES) / sizeof(TEST_BASES[0]));
+    files_match_tables("sto-3g.gbs", "sto3g", TEST_BASES, ntest);
+    files_match_tables("def2svp.gbs", "def2svp", TEST_BASES, ntest);
+    files_match_tables("6-31gss.gbs", "631gss", TEST_BASES, ntest);
     files_match_tables("def2-universal-jkfit.gbs", AUX_BASES[0].basis, AUX_BASES,
                        (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])));
     t_gbs_ok();

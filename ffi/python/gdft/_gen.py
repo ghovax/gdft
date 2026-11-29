@@ -6,7 +6,7 @@ import pathlib as P
 import re
 import subprocess
 
-ROOT = P.Path(__file__).resolve().parents[2]
+ROOT = P.Path(__file__).resolve().parents[3]
 
 PRIM_MAP = {
     "void": "None",
@@ -221,7 +221,7 @@ def generate() -> str:
         "",
         "def _load_libs():",
         '    ext = ".dylib" if sys.platform == "darwin" else ".so"',
-        "    root = P.Path(__file__).resolve().parents[2]",
+        "    root = P.Path(__file__).resolve().parents[3]",
         '    bdir = root / "build"',
         '    lib_gdft = ctypes.CDLL(str(bdir / f"libgdft{ext}"))',
         '    lib_g16_path = bdir / f"libgdft_g16{ext}"',
@@ -280,7 +280,7 @@ def generate() -> str:
 
 
 def main() -> None:
-    out = ROOT / "python/gdft/_ffi.py"
+    out = ROOT / "ffi/python/gdft/_ffi.py"
     out.write_text(generate())
     print(f"Generated {out}")
 
