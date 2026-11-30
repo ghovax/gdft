@@ -975,8 +975,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
 
         const int damp_d = ((it >= 1 && has_tm && max_err > 0.25) || (it >= 2 && (e_jump || osc || (!rohf && gap_cur < 0.015 && max_err > 1e-2))));
-        /* tail pulses use a soft shift: 0.35 freezes the density dead, 0.2 opens the gap while DIIS keeps moving */
-        const double shift = (!rohf && (osc || shift_t > 0 || (it >= 12 && max_err > 0.5))) ? (shift_t > 0 ? 0.2 : 0.35) : 0.0;
+        const double shift = (!rohf && (osc || shift_t > 0 || (it >= 12 && max_err > 0.5))) ? 0.35 : 0.0;
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
             if (shift > 0.0 && nel[0] > 0) {
