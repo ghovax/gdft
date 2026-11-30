@@ -230,8 +230,15 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
 }
 
 static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
+    int cubic = 0;
     for (int i = 0; i < nopt; i++) {
-        if (!strcasecmp(opt[i], "raman"))
+        if (!strcasecmp(opt[i], "analytic"))
+            continue; /* the engine is always analytic */
+        else if (!strcasecmp(opt[i], "diagfull"))
+            continue; /* the engine always reports the lowest frequencies */
+        else if (!strcasecmp(opt[i], "cubic"))
+            cubic = 1; /* third derivatives feed the engine VPT2 */
+        else if (!strcasecmp(opt[i], "raman"))
             job->raman = 1;
         else if (!strcasecmp(opt[i], "vcd"))
             job->prop_flags |= 4;
@@ -252,6 +259,8 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
         else
             return gjf_fail(rd, "unsupported Freq option: %s", opt[i]);
     }
+    if (cubic && !job->freq_anharm)
+        return gjf_fail(rd, "Freq Cubic needs Anharmonic");
     return 0;
 }
 

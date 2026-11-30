@@ -585,6 +585,42 @@ static void t_gjf_gicx(void) {
     ASSERT_EQ(parse_text(big), -1);
 }
 
+/* Verify Freq differentiation triage: Analytic/DiagFull name engine behavior, Cubic needs Anharmonic, numerics/models/spectra fail loud. */
+static void t_gjf_freqx(void) {
+    static const char *const OK[] = {
+        "# HF/STO-3G Freq=Analytic\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=DiagFull\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Anharmonic,Cubic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Cubic,Anharmonic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
+    for (size_t i = 0; i < sizeof(OK) / sizeof(*OK); i++) ASSERT_EQ(parse_text(OK[i]), 1);
+    static const char *const BAD[] = {
+        "# HF/STO-3G Freq=Numer\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=DoubleNumer\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=EnOnly\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=TwoPoint\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=FourPoint\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=NoDiagFull\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Harm\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Print\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Cubic\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Quartic\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Step=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=NFreq=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Hessian=1e-5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=GVPT2\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=PT2Model=GVPT2\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=NoCor\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Restart\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=ReadAnharm\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Resonances\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=RR\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=TransProp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=SelectNormalModes\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=SaveNormalModes\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=Emission\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) ASSERT_EQ(parse_text(BAD[i]), -1);
+}
+
 /* Verify optimizer-method parity: UpdateMethod names the engine update, saddle-walk and cell/charge knobs fail loud. */
 static void t_gjf_parity(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=UpdateMethod=BFGS\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -663,6 +699,7 @@ int main(void) {
     t_gjf_gic();
     t_gjf_gicx();
     t_gjf_parity();
+    t_gjf_freqx();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
