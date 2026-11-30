@@ -47,6 +47,21 @@ static inline void gdft_arena_free(gdft_mark mark) {
     gdft_arena.cur = mark.chunk;
 }
 
+/** @brief Arms the calling thread's arena destructor; defined once in runtime.c. */
+void gdft_arena_arm(void);
+
+/** @brief Free every chunk of the calling thread's arena and reset it. Idempotent. */
+static inline void gdft_arena_release(void) {
+    gdft_arena_state *arena = &gdft_arena;
+    for (int i = 0; i < GDFT_NCHUNK; i++) {
+        free(arena->chunks[i]);
+        arena->chunks[i] = NULL;
+        arena->sizes[i] = 0;
+    }
+    arena->used = 0;
+    arena->cur = 0;
+}
+
 /**
  * @brief Allocate a 64-byte aligned, uninitialized buffer from the thread-local arena.
  * @param bytes Number of bytes requested (rounded up to a 64-byte multiple).
@@ -65,6 +80,7 @@ static inline void *gdft_take(size_t bytes) {
             arena->chunks[arena->cur] = chunk;
             arena->sizes[arena->cur] = size;
             GDFT_MEM(GDFT_MEM_ARENA, size);
+            gdft_arena_arm();
             break;
         }
         if (++arena->cur == GDFT_NCHUNK) abort();
