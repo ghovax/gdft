@@ -278,7 +278,9 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
             if (!gjf_int(opt[i] + 5, &r->root) || r->root < 1) return gjf_fail(rd, "%s: Root must be positive", key);
         } else if (!strcasecmp(opt[i], "full") || !strcasecmp(opt[i], "fc")) {
             r->full = !strcasecmp(opt[i], "full");
-        } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
+        } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet") &&
+                   strcasecmp(opt[i], "noneqsolv")) {
+            /* the solvated response already uses the optical permittivity: NonEqSolv is the behavior */
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
     }
