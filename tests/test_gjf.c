@@ -585,6 +585,22 @@ static void t_gjf_gicx(void) {
     ASSERT_EQ(parse_text(big), -1);
 }
 
+/* Verify optimizer-method parity: UpdateMethod names the engine update, saddle-walk and cell/charge knobs fail loud. */
+static void t_gjf_parity(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=UpdateMethod=BFGS\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=(TS,UpdateMethod=Bofill)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=UpdateMethod=Powell\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=UpdateMethod=Steep\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=MaxMicroiterations=100\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=MaxEStep=600\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=NGoUp=2\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=(TS,NGoDown=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=NoDownHill\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NKPoint=2,NCellMax=10)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G ScaleCharge=111\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G MM(VRange=5.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -646,6 +662,7 @@ int main(void) {
     t_gjf_iop();
     t_gjf_gic();
     t_gjf_gicx();
+    t_gjf_parity();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
