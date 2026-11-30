@@ -483,8 +483,12 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     const int full = t->in->level != GJF_TERSE;
     g16_link(t, 502);
     if (full) {
-        char tol[32];
+        char tol[32], dtol_s[32];
+        const double dtol = job->scf_err > 0.0 ? job->scf_err : 2e-4;
+        const int maxit = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT;
         print_overlap(t, job, res);
+        fprintf(out, " Requested convergence on RMS density matrix=%s within %d cycles.\n", fortran_real(dtol, dtol_s, sizeof(dtol_s)) + 1, maxit);
+        fprintf(out, " Requested convergence on MAX density matrix=%s within %d cycles.\n", fortran_real(dtol, dtol_s, sizeof(dtol_s)) + 1, maxit);
         fprintf(out, " Requested convergence on             energy=%s.\n", fortran_real(res->scf_etol, tol, sizeof(tol)) + 1);
         fprintf(out, " No special actions if energy rises.\n");
     } else {

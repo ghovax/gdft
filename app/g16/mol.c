@@ -133,7 +133,7 @@ int gjf_check(gjf_job *job, char *err, size_t cap) {
     for (int a = 0; a < job->natm; a++) nelec += job->z[a];
     const int unpaired = job->mult - 1;
     if (nelec < 1 || unpaired < 0 || unpaired > nelec || (nelec - unpaired) % 2)
-        return gjf_fail(rd, "The combination of multiplicity %d and %d electrons is impossible.", job->mult, nelec);
+        return gjf_fail(rd, "The combination of multiplicity %d and %5d electrons is impossible.", job->mult, nelec);
     if (unpaired && job->spin_flag == -1)
         return gjf_fail(rd, "restricted open-shell calculations require RO prefix (e.g. ROHF)");
     if (job->spin_flag == -2 && job->guess_mix)
