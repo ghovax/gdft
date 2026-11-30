@@ -16,6 +16,13 @@
 #include "gdft_arena.h"
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#ifdef __wasm_relaxed_simd__
+#define WASM_FMA(a, b, c) wasm_f32x4_relaxed_madd(a, b, c)
+#else
+#define WASM_FMA(a, b, c) wasm_f32x4_add(wasm_f32x4_mul(a, b), c)
+#endif
 #endif
 
 
@@ -187,6 +194,81 @@ static inline void micro_4x24_f32(int64_t kc, float alpha, int store, const floa
 #undef STEP
 #undef SCL
 #undef PUT
+#undef SPILL
+#elif defined(__wasm_simd128__)
+/* same 4x24 tile one step down: each eight-wide AVX operation becomes two four-wide WASM ones */
+#define EACH_ROW(X) X(0) X(1) X(2) X(3)
+#define ZERO(r) v128_t c##r##0 = wasm_f32x4_splat(0.0f), c##r##1 = c##r##0, c##r##2 = c##r##0, \
+    c##r##3 = c##r##0, c##r##4 = c##r##0, c##r##5 = c##r##0;
+#define ROW_FMA(r)                                                                                                     \
+    a = wasm_f32x4_splat(ap[r]);                                                                                       \
+    c##r##0 = WASM_FMA(a, b0, c##r##0);                                                           \
+    c##r##1 = WASM_FMA(a, b1, c##r##1);                                                           \
+    c##r##2 = WASM_FMA(a, b2, c##r##2);                                                           \
+    c##r##3 = WASM_FMA(a, b3, c##r##3);                                                           \
+    c##r##4 = WASM_FMA(a, b4, c##r##4);                                                           \
+    c##r##5 = WASM_FMA(a, b5, c##r##5);
+#define STEP(q)                                                                                                        \
+    {                                                                                                                  \
+        const v128_t b0 = wasm_v128_load(bp + (q) * NR), b1 = wasm_v128_load(bp + (q) * NR + 4),                        \
+                     b2 = wasm_v128_load(bp + (q) * NR + 8), b3 = wasm_v128_load(bp + (q) * NR + 12),                   \
+                     b4 = wasm_v128_load(bp + (q) * NR + 16), b5 = wasm_v128_load(bp + (q) * NR + 20);                   \
+        const float *ap = pa + (p + (q)) * MR;                                                                          \
+        v128_t a;                                                                                                      \
+        EACH_ROW(ROW_FMA)                                                                                              \
+    }
+    EACH_ROW(ZERO)
+    int64_t p = 0;
+    for (; p + 4 <= kc; p += 4) {
+        const float *bp = pb + p * NR;
+        STEP(0) STEP(1) STEP(2) STEP(3)
+    }
+    for (; p < kc; p++) {
+        const float *bp = pb + p * NR;
+        STEP(0)
+    }
+    if (alpha != 1.0f) {
+        const v128_t va = wasm_f32x4_splat(alpha);
+#define SCL(r)                                                                                                         \
+    c##r##0 = wasm_f32x4_mul(c##r##0, va), c##r##1 = wasm_f32x4_mul(c##r##1, va),                                        \
+    c##r##2 = wasm_f32x4_mul(c##r##2, va), c##r##3 = wasm_f32x4_mul(c##r##3, va),                                        \
+    c##r##4 = wasm_f32x4_mul(c##r##4, va), c##r##5 = wasm_f32x4_mul(c##r##5, va);
+        EACH_ROW(SCL)
+    }
+    float tile[MR][NR] __attribute__((aligned(16)));
+    if (mr == MR && nr == NR) {
+#define PUT(r)                                                                                                         \
+    if (!store) {                                                                                                      \
+        c##r##0 = wasm_f32x4_add(c##r##0, wasm_v128_load(c + r * ldc));                                                 \
+        c##r##1 = wasm_f32x4_add(c##r##1, wasm_v128_load(c + r * ldc + 4));                                              \
+        c##r##2 = wasm_f32x4_add(c##r##2, wasm_v128_load(c + r * ldc + 8));                                              \
+        c##r##3 = wasm_f32x4_add(c##r##3, wasm_v128_load(c + r * ldc + 12));                                             \
+        c##r##4 = wasm_f32x4_add(c##r##4, wasm_v128_load(c + r * ldc + 16));                                             \
+        c##r##5 = wasm_f32x4_add(c##r##5, wasm_v128_load(c + r * ldc + 20));                                             \
+    }                                                                                                                  \
+    wasm_v128_store(c + r * ldc, c##r##0);                                                                             \
+    wasm_v128_store(c + r * ldc + 4, c##r##1);                                                                          \
+    wasm_v128_store(c + r * ldc + 8, c##r##2);                                                                          \
+    wasm_v128_store(c + r * ldc + 12, c##r##3);                                                                         \
+    wasm_v128_store(c + r * ldc + 16, c##r##4);                                                                         \
+    wasm_v128_store(c + r * ldc + 20, c##r##5);
+        EACH_ROW(PUT)
+        return;
+    }
+#undef PUT
+#define SPILL(r)                                                                                                       \
+    wasm_v128_store(tile[r], c##r##0);                                                                                 \
+    wasm_v128_store(tile[r] + 4, c##r##1);                                                                              \
+    wasm_v128_store(tile[r] + 8, c##r##2);                                                                              \
+    wasm_v128_store(tile[r] + 12, c##r##3);                                                                             \
+    wasm_v128_store(tile[r] + 16, c##r##4);                                                                             \
+    wasm_v128_store(tile[r] + 20, c##r##5);
+    EACH_ROW(SPILL)
+#undef EACH_ROW
+#undef ZERO
+#undef ROW_FMA
+#undef STEP
+#undef SCL
 #undef SPILL
 #else
     float tile[MR][NR] __attribute__((aligned(64)));
