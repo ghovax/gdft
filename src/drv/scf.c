@@ -908,7 +908,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 }
                 const double g_s = (nel[s] > 0 && nel[s] < nmo) ? (eps_d[s * n + nel[s]] - eps_d[s * n + nel[s] - 1]) : 1.0;
                 if (s == 0 || g_s < gap_cur) gap_cur = g_s;
-                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : (!rohf && (used_fermi || ((g_s < 0.05 || it >= 8) && max_err > 1e-3))) ? 0.01 : 0.0;
+                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : (!rohf && (used_fermi || ((has_tm ? (g_s < 0.05 || it >= 8) : it >= 8) && max_err > 1e-3))) ? 0.01 : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
                     used_fermi = 1;
                     double lo = eps_d[s * n] - 10.0 * sig, hi = eps_d[s * n + nmo - 1] + 10.0 * sig, mu = 0.0;
