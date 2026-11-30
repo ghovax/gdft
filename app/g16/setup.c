@@ -491,7 +491,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .smult = in->mult, .unres = in->unres, .rohf = in->rohf, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
         .cartd = in->cartd, .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
         /* a gradient or second derivative needs a tighter density than an energy */
-        .scf_err = in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,
+        .scf_err = in->scf_conv > 0.0 ? in->scf_conv : in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .scf_qc = in->scf_qc, .scf_fermi = in->scf_fermi, .grid_lvl = in->grid_lvl, .opt_maxit = in->opt_maxit,
         .opt_conv = in->opt_conv > 0.0 ? (float)(in->opt_conv / 3e-4) : 1.0f,
         .opt_ts = in->opt_ts, .opt_conical = in->opt_conical, .nac = in->nac, .opt_calcfc = in->opt_calcfc,
