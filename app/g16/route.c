@@ -123,7 +123,7 @@ static int cycle_limit(gjf_rd *rd, const char *opt, int *out) {
  * is an error. */
 static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     static const char *const PATH[] = {"gdiis",     "gediis",  "rfo", "noeigentest",
-                                       "cartesian", "redundant", "maxstep", NULL};
+                                       "cartesian", "redundant", NULL};
     static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
     char key[TOK_CAP];
     int mr = 0, gb = 0, sec = 0;
@@ -155,6 +155,12 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             if (job->opt_calcfc < 1) job->opt_calcfc = 1;
         } else if (!strcasecmp(opt[i], "calcall")) {
             job->opt_calcfc = 2;
+        } else if (!strncasecmp(key, "maxstep", 7)) {
+            const char *eq = strchr(opt[i], '=');
+            int ns = 0;
+            if (!eq || !gjf_int(eq + 1, &ns) || ns < 1)
+                return gjf_fail(rd, "Opt MaxStep needs a positive number: %s", opt[i]);
+            job->opt_maxstep = (double)ns * 0.01;
         } else if (gjf_listed(key, LIMIT)) {
             if (cycle_limit(rd, opt[i], &job->opt_maxit)) return -1;
         } else if (!gjf_listed(key, PATH)) {

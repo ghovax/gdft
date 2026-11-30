@@ -144,6 +144,9 @@ static void t_gjf_rst(void) {
     ASSERT_EQ(parse_text("# hf guess(read)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n"), 1);
     ASSERT_EQ(job.guess_read, 1);
     ASSERT_EQ(job.natm, 2);
+    ASSERT_EQ(parse_text("# hf opt=(maxstep=10) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(fabs(job.opt_maxstep - 0.1) < 1e-12);
+    ASSERT_EQ(parse_text("# hf opt=(maxstep=0) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
 }
 
 /* Verify Gen basis section parsing after molecule block. */
