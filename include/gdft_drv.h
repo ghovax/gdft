@@ -197,6 +197,7 @@ typedef struct {
     int scf_maxit, scf_qc, grid_lvl;
     double scf_fermi, efield[3];          /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
     int opt_maxit;          /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
+    int opt_maxtot;         /* reported step total of a chunked gdft_opt_run; 0 keeps done+maxit */
     int opt_restart;        /* continue gdft_opt_run from the optimizer state held in ck */
     int opt_ts, opt_conical;/* 1 for saddle-point (TS), opt_conical for CI seam */
     int nac;                /* compute nonadiabatic coupling vector into res->nac_vec */
