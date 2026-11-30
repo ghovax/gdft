@@ -174,7 +174,10 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
                                        "direct",    "fermi",    "nofermi",   "tightintegrals", "damp", "nodamp",
                                        "sd",        "ssd",      "dm",        "fulllinear", "finaliteration",
                                        "nofinaliteration", "incfock", "noincfock", "fulldiagonalization", "fdiag",
-                                       "savekpoint", "nosavekpoint", "big", "pdiag", NULL};
+                                       "savekpoint", "nosavekpoint", "big", "pdiag", "pass", "nopass",
+                                       "tightlineq", "verytightlineq", "vtl", "incore", "noincore", "conventional",
+                                       "nodirect", "varacc", "novaracc", "varint", "novarint", "fsymm", "focksymm",
+                                       "intrep", "save", "nosave", NULL};
     static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
     char key[TOK_CAP];
     for (int i = 0; i < nopt; i++) {
