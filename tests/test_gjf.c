@@ -553,6 +553,38 @@ static void t_gjf_gic(void) {
     ASSERT_EQ(parse_text(big), -1);
 }
 
+/* Verify GIC expressions: linear bends, label definitions, references, scans and loud rejects. */
+static void t_gjf_gicx(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nL(2,1,3) Freeze\n"), 1);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(job.mods[0].kind, 'L');
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nSUM=R(1,2)+R(1,3)\n"), 1);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(job.mods[0].kind, 'X');
+    ASSERT_EQ(job.mods[0].nx, 3);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nB2=R(1,2)\n"), 1);
+    ASSERT_EQ(job.mods[0].kind, 'B');
+    ASSERT_EQ(job.mods[0].nx, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nA1=A(2,1,3)\nD2=sqrt(A1^2+1.0)\n"), 1);
+    ASSERT_EQ(job.nmods, 2);
+    ASSERT_EQ(job.mods[1].kind, 'X');
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nSUM=R(1,2)+R(1,3)\nSUM S 2 0.05\n"), 1);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(job.mods[0].nsteps, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nA1=A(2,1,3)\nSUM=R(1,2)+R(1,3)\nSUM UnFreeze\n"), 1);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nA1=A(2,1,3) S 1 0.05\nSUM=A1*2.0\nUnFreezeAll\n"), 1);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nFreezeAll\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nQ=ZZZ(1,2)\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nQ=NOSUCH+R(1,2)\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nA1=A(2,1,3)\nA1=A(2,1,3)\n"), -1);
+    char big[4096];
+    int put = snprintf(big, sizeof(big), "# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nQ=1");
+    for (int i = 0; i < 30; i++) put += snprintf(big + put, sizeof(big) - (size_t)put, "+1");
+    ASSERT_EQ(parse_text(big), -1);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -613,6 +645,7 @@ int main(void) {
     t_gjf_p4d();
     t_gjf_iop();
     t_gjf_gic();
+    t_gjf_gicx();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

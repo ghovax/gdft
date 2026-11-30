@@ -7,6 +7,7 @@
 #include "xc.h"
 #include "xc_funcs.h"
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 
 extern CINTIntegralFunction int2e_ip1_sph, int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph, int1e_pnucp_sph, int1e_pnucp_cart;
@@ -17,6 +18,8 @@ extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int n
 
 _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EXP == 5 && PTR_COEFF == 6,
                "libcint layout differs from src/drv/priv.h");
+_Static_assert(sizeof(gjf_mod) == sizeof(gdft_mod) && offsetof(gjf_mod, x) == offsetof(gdft_mod, x),
+               "gjf_mod must mirror gdft_mod: setup.c casts one to the other");
 
 static const double SCF_TIGHT_ERR = 5e-5;
 /* the all-electron range of the fitting sets, and the smallest core of a potential beyond it */

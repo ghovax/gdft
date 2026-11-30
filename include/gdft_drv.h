@@ -4,6 +4,7 @@
  * Included by gdft.h. */
 #include "gdft/gdft_blas.h"
 #include "gdft/gdft_ckpt.h"
+#include "gdft/gdft_gic.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -166,10 +167,12 @@ typedef enum { GDFT_SINGLET = 0, GDFT_TRIPLET, GDFT_BOTH } gdft_mult;
 
 /* redundant internal coordinate or scan specification */
 typedef struct {
-    int kind;    /* 'B': bond (2), 'A': angle (3), 'D': dihedral (4), 'F': freeze */
+    int kind;    /* 'B': bond (2), 'A': angle (3), 'D': dihedral (4), 'F': freeze, 'X': expression */
     int atm[4];  /* 0-based atom indices */
     int nsteps;  /* >0 for scan, 0 for freeze */
     double step; /* bohr for bond, radians for angle/dihedral */
+    gdft_mexop x[GDFT_MEXPR_OPS]; /* RPN program when kind is X */
+    int nx;                       /* operations used */
 } gdft_mod;
 
 typedef struct {

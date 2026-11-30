@@ -889,6 +889,44 @@ static void opt_coords_match_geometry(const g16_func *f) {
     for (int i = 0; i < 3; i++) ASSERT_NEAR(seen[i], q[i], 0.0);
 }
 
+static void t_drv_gicx(void) {
+    /* RPN expression values and analytic gradients match central differences */
+    gdft_mexop x[3];
+    x[0] = (gdft_mexop){.op = MEX_PRIM, .kind = 'B', .atm = {0, 1, 0, 0}};
+    x[1] = (gdft_mexop){.op = MEX_PRIM, .kind = 'A', .atm = {0, 1, 2, 0}};
+    x[2] = (gdft_mexop){.op = MEX_ADD};
+    const double xyz[9] = {0.0, 0.0, 0.0, 1.889726, 0.0, 0.0, -0.5, 1.6, 0.2};
+    double g[9] = {0.0};
+    const double v = gdft_mex_eval(x, 3, xyz, 3, NULL, 0, -1, g);
+    ASSERT_TRUE(v == v);
+    for (int i = 0; i < 9; i++) {
+        double xp[9], xm[9];
+        memcpy(xp, xyz, sizeof(xp));
+        memcpy(xm, xyz, sizeof(xm));
+        xp[i] += 1e-6;
+        xm[i] -= 1e-6;
+        const double vp = gdft_mex_eval(x, 3, xp, 3, NULL, 0, -1, NULL);
+        const double vm = gdft_mex_eval(x, 3, xm, 3, NULL, 0, -1, NULL);
+        ASSERT_NEAR(g[i], (vp - vm) / 2e-6, 1e-6);
+    }
+    /* linear bends stay finite through 180 degrees with a matching gradient */
+    const double lin[9] = {-1.889726, 0.0, 0.0, 0.0, 0.0, 0.0, 1.889726, 0.01, 0.0};
+    const int la[4] = {0, 1, 2, 0};
+    double gl[9] = {0.0};
+    const double vl = gdft_gic_prim('L', la, lin, 3, gl);
+    ASSERT_NEAR(vl, 3.14159265358979323846, 1e-2);
+    for (int i = 0; i < 9; i++) {
+        double xp[9], xm[9];
+        memcpy(xp, lin, sizeof(xp));
+        memcpy(xm, lin, sizeof(xm));
+        xp[i] += 1e-6;
+        xm[i] -= 1e-6;
+        const double vp = gdft_gic_prim('L', la, xp, 3, NULL);
+        const double vm = gdft_gic_prim('L', la, xm, 3, NULL);
+        ASSERT_NEAR(gl[i], (vp - vm) / 2e-6, 1e-5);
+    }
+}
+
 int main(void) {
     t_drv_bxc();
     t_drv_zgrad();
@@ -906,6 +944,7 @@ int main(void) {
     t_drv_ring();
     t_drv_solv();
     t_drv_polar();
+    t_drv_gicx();
     t_drv_atom();
     t_drv_uhf();
     scf_limit_stops(f);
