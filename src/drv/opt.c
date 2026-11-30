@@ -519,7 +519,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     }
     mdl_t m = {.bl = job->bl, .natm = natm, .dof = dof};
     gdft_warm warm = {NULL, 0};
-    float trust = TRUST0, pred = 0.0f, fmax = 1.0f;
+    const float trmax = job->opt_maxstep > 0.0f ? job->opt_maxstep : TRUST_MAX;
+    float trust = TRUST0 < trmax ? TRUST0 : trmax, pred = 0.0f, fmax = 1.0f;
     double e_last = 0.0, e_best = 1e30;
     double *at_best = malloc((size_t)dof * sizeof(double));
     int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0, n_reject = 0;
@@ -537,6 +538,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         if (keep) gdft_ckopt_free(keep);
         mdl_init(&m, job, xyz, 1);
     }
+    if (trust > trmax) trust = trmax;
     memcpy(last, at, (size_t)dof * sizeof(double));
     if (at_best) memcpy(at_best, at, (size_t)dof * sizeof(double));
     for (nstep = done + 1; !status && nstep <= done + maxit; nstep++) {
@@ -614,14 +616,14 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 if (ratio < -0.5f || ratio > 2.5f)
                     trust = 0.7f * trust > TRUST_MIN ? 0.7f * trust : TRUST_MIN;
                 else if (ratio > 0.5f && ratio < 1.5f && clamped)
-                    trust = 1.3f * trust < TRUST_MAX ? 1.3f * trust : TRUST_MAX;
+                    trust = 1.3f * trust < trmax ? 1.3f * trust : trmax;
             }
         } else if (nstep > 1 && pred < (job->nddo ? -5e-4f : -1e-5f)) {
             const float ratio = (float)(value - e_last) / pred;
             if (ratio < 0.25f)
                 trust = 0.5f * trust > TRUST_MIN ? 0.5f * trust : TRUST_MIN;
             else if (ratio > 0.75f && clamped)
-                trust = 1.5f * trust < TRUST_MAX ? 1.5f * trust : TRUST_MAX;
+                trust = 1.5f * trust < trmax ? 1.5f * trust : trmax;
         }
         const int reject = (!job->opt_ts && nstep > 1 && n_reject < 2 && value > e_best + 5e-3 && at_best != NULL);
         if (reject) n_reject++; else n_reject = 0;
