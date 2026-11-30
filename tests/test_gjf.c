@@ -420,7 +420,7 @@ static void t_gjf_p4a(void) {
     ASSERT_EQ(job.grid_lvl, 3);
     ASSERT_TRUE(fabs(job.efield[2] - 0.005) < 1e-12);
     ASSERT_EQ(strcmp(job.oldchk, "old.chk"), 0);
-    ASSERT_EQ(parse_text("# hf scf=(xqc,maxconventional=12,ndamp=4,maxnr=5,pseudodiagonalization=30,vshift=100,tightintegrals,nofinaliteration,incfock,big,pdiag,sd,dm) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# hf scf=(xqc,maxconventional=12,ndamp=4,maxnr=5,pseudodiagonalization=30,vshift=100,tightintegrals,nofinaliteration,incfock,big,pdiag,sd,dm,pass,tightlineq,vtl,incore,conventional,varacc,novarint,fsymm,intrep,save) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.scf_qc, 1);
     ASSERT_EQ(parse_text("# hf scf=(conver=4) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(fabs(job.scf_conv - 1e-4) < 1e-12 && !job.tight);
@@ -553,6 +553,7 @@ static void t_gjf_bad(void) {
         "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# rhf guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf scf=(ptdensity=5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n", "# hf scf=(restart)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
     };
     for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
         ASSERT_EQ(parse_text(BAD[i]), -1);
