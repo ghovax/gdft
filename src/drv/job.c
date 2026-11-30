@@ -280,6 +280,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         }
         if (own) free(own), res->grad = NULL;
     }
+    if (!status && work == GDFT_POLAR)
+        status = gdft_cphf_polar(&w, job, &m, fs->is_dft ? &grid : NULL, freq->polar);
     if (!status && work == GDFT_FREQ) {
         if (job->eps > 1.0 || m.necp || job->root > 0 || job->func->level > 1 || job->disp > 0 || job->post_hf > 0 || fs->mp2_wt != 0.0)
             status = hess_fd(job, &w, &m, fs->is_dft ? &grid : NULL, res->freq);

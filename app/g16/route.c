@@ -108,7 +108,7 @@ const char *gjf_basis_key(const char *name) {
 
 /* what the route has named so far */
 typedef struct {
-    int method, basis, sp, force, opt, stab, irc, scan, bomd, admp, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
+    int method, basis, sp, force, opt, stab, irc, scan, bomd, admp, polar, td, tda, cis, nstates, spin, root, pure, cart, nosymm, freq;
     int full;
 } route_t;
 
@@ -126,6 +126,7 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
                                        "cartesian", "redundant", "maxstep", NULL};
     static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
     char key[TOK_CAP];
+    int mr = 0, gb = 0, sec = 0;
     for (int i = 0; i < nopt; i++) {
         gjf_key(opt[i], key, sizeof(key));
         if (!strcasecmp(opt[i], "restart")) {
@@ -145,6 +146,11 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->opt_ts = 3;
         } else if (!strcasecmp(opt[i], "modredundant")) {
             job->scan_mode = 2;
+            mr = 1;
+        } else if (!strcasecmp(opt[i], "addgic") || !strcasecmp(opt[i], "readallgic")) {
+            sec = 1;
+        } else if (!strcasecmp(opt[i], "gic") || !strcasecmp(opt[i], "gicold") || !strcasecmp(opt[i], "nogic")) {
+            gb = 1;
         } else if (!strcasecmp(opt[i], "calcfc")) {
             if (job->opt_calcfc < 1) job->opt_calcfc = 1;
         } else if (!strcasecmp(opt[i], "calcall")) {
@@ -155,6 +161,10 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             return gjf_fail(rd, "unsupported Opt option: %s", opt[i]);
         }
     }
+    if (mr && sec) return gjf_fail(rd, "use Opt=(ModRedundant,GIC), not ModRedundant with AddGIC/ReadAllGIC");
+    if (sec || (mr && gb)) job->gic = 2;
+    else if (gb && !job->gic) job->gic = 1;
+    if (job->gic == 2) job->scan_mode = 2;
     return 0;
 }
 
@@ -279,6 +289,14 @@ static int geom_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->geom = job->geom == GJF_GEOM_ALL ? GJF_GEOM_ALL : GJF_GEOM_CHECK;
         else if (!strcasecmp(opt[i], "connectivity"))
             job->connectivity = 1;
+        else if (!strcasecmp(opt[i], "gic") || !strcasecmp(opt[i], "gicold") || !strcasecmp(opt[i], "nogic") ||
+                 !strcasecmp(opt[i], "defaultgic") || !strcasecmp(opt[i], "defaultnogic") ||
+                 !strcasecmp(opt[i], "norotors")) {
+            if (!job->gic) job->gic = 1; /* automatic GICs match the default coordinates */
+        } else if (!strcasecmp(opt[i], "addgic") || !strcasecmp(opt[i], "readallgic"))
+            job->gic = 2; /* a GIC input section follows the molecule */
+        else if (!strcasecmp(opt[i], "rotors"))
+            return gjf_fail(rd, "fragment rotation GICs are not supported: %s", opt[i]);
         else
             return gjf_fail(rd, "unsupported Geom option: %s", opt[i]);
     }
@@ -620,6 +638,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             if (!gjf_listed(opt[i], DFPATH)) return gjf_fail(rd, "unsupported DensityFit option: %s", opt[i]);
         return 0;
     }
+    if (!strcasecmp(key, "polar")) {
+        /* static polarizabilities; dynamic, Raman and optical-rotation variants need response the engine lacks */
+        if (nopt) return gjf_fail(rd, "unsupported Polar option: %s", tok);
+        r->polar = 1;
+        return 0;
+    }
     if (nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
     if (!strcasecmp(key, "gfinput")) return job->gfinput = 1, 0;
     if (!strcasecmp(key, "gfprint")) return job->gfprint = 1, 0;
@@ -663,7 +687,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
 
     const int exc = r.td || r.tda || r.cis;
     /* Force and Opt combine with an excited-state method, which then names the state they act on */
-    if (r.sp + r.force + r.opt + r.stab + r.irc + r.scan + r.bomd + r.admp > 1 || r.td + r.tda + r.cis > 1)
+    if (r.sp + r.force + r.opt + r.stab + r.irc + r.scan + r.bomd + r.admp + r.polar > 1 || r.td + r.tda + r.cis > 1)
         return gjf_fail(rd, "one job type and one excited-state method per step");
     if (r.freq && r.force) return gjf_fail(rd, "Force and Freq cannot be combined");
     if (!r.freq && (job->temp > 0.0 || job->press > 0.0)) return gjf_fail(rd, "Temperature and Pressure need Freq");
@@ -701,7 +725,10 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (job->pseudo && strcmp(job->basis, "gen")) return gjf_fail(rd, "Pseudo=Read needs a general basis: use GenECP");
     if (job->opt_restart) job->geom = GJF_GEOM_ALL;
     job->exc = (r.tda || r.cis) ? 2 : r.td ? 1 : 0;
-    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : r.irc ? GJF_IRC : r.scan ? GJF_SCAN_JOB : r.bomd ? GJF_BOMD : r.admp ? GJF_ADMP : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
+    if (r.polar && exc) return gjf_fail(rd, "Polar of an excited state is not supported");
+    if (r.polar && job->oniom_layers) return gjf_fail(rd, "Polar with ONIOM is not supported");
+    job->work = r.force ? GJF_FORCE : r.opt ? GJF_OPT : r.stab ? GJF_STAB : r.irc ? GJF_IRC : r.scan ? GJF_SCAN_JOB : r.bomd ? GJF_BOMD : r.admp ? GJF_ADMP : r.polar ? GJF_POLAR : job->exc == 2 ? GJF_TDA : job->exc ? GJF_TD : GJF_SP;
+    if (job->gic == 2 && job->work == GJF_OPT) job->scan_mode = 2;
     job->nstates = r.nstates ? r.nstates : 3;
     job->spin = r.spin;
     job->full = r.full;

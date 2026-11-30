@@ -248,6 +248,15 @@ static void t_gjf_ro(void) {
     ASSERT_TRUE(job.rohf && !job.unres && job.func == GJF_B3LYP);
 }
 
+/* Verify Polar route keyword parsing. */
+static void t_gjf_pol(void) {
+    ASSERT_EQ(parse_text("# hf/sto-3g polar\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_POLAR);
+    ASSERT_EQ(parse_text("# hf/sto-3g polar=optrot\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf/sto-3g opt polar\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf/sto-3g td polar\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+}
+
 /* Verify Stable and Stable=Opt route keyword parsing. */
 static void t_gjf_stb(void) {
     ASSERT_EQ(parse_text("# rhf/sto-3g stable\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.5\n"), 1);
@@ -480,6 +489,53 @@ static void t_gjf_iop(void) {
     ASSERT_EQ(parse_text("# blyp iop sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
 }
 
+/* Verify generalized internal coordinates: bare paths, sections, rejects. */
+static void t_gjf_gic(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=GIC\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.gic, 1);
+    ASSERT_EQ(job.scan_mode, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G Geom=GIC Opt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.gic, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=GICOld\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.gic, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Geom=AddGIC Opt\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nA(2,1,3) Freeze\n"), 1);
+    ASSERT_EQ(job.gic, 2);
+    ASSERT_EQ(job.scan_mode, 2);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(job.mods[0].kind, 'A');
+    ASSERT_EQ(parse_text("# HF/STO-3G Geom=(Checkpoint,AddGIC) Opt\n\nt\n\n0 1\n\nUnFreezeAll\n"), 1);
+    ASSERT_EQ(job.gic, 2);
+    ASSERT_EQ(job.scan_mode, 2);
+    ASSERT_EQ(job.nmods, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\n"
+                         "HOH(freeze)=A(2,1,3)\nBond2=R[1,3]\nR(1,2) S 2 0.05\nUnFreezeAll\n"), 1);
+    ASSERT_EQ(job.gic, 2);
+    ASSERT_EQ(job.scan_mode, 2);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(job.mods[0].kind, 'B');
+    ASSERT_EQ(job.mods[0].nsteps, 2);
+    ASSERT_NEAR(job.mods[0].step, 0.05 * 1.8897261246257702, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=(ModRedundant,GIC)\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\n"
+                         "D(2,1,3,2)\n"), 1);
+    ASSERT_EQ(job.gic, 2);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(job.mods[0].kind, 'D');
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=ReadAllGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nR(1,2)\n"), 1);
+    ASSERT_EQ(job.gic, 2);
+    ASSERT_EQ(job.nmods, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=(QST2,AddGIC)\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n\nR(1,2)\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nL(2,1,3,-1)\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nFoo(1,2)\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nR(1,*)\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nFreezeAll\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Geom=Rotors Opt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=(ModRedundant,AddGIC)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    char big[4096];
+    int put = snprintf(big, sizeof(big), "# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\n");
+    for (int i = 0; i < 17; i++) put += snprintf(big + put, sizeof(big) - (size_t)put, "R(1,2)\n");
+    ASSERT_EQ(parse_text(big), -1);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -521,6 +577,7 @@ int main(void) {
     t_gjf_xc();
     t_gjf_ro();
     t_gjf_stb();
+    t_gjf_pol();
     t_gjf_ts();
     t_gjf_rel();
     t_gjf_dsp();
@@ -537,6 +594,7 @@ int main(void) {
     t_gjf_p4c();
     t_gjf_p4d();
     t_gjf_iop();
+    t_gjf_gic();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

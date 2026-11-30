@@ -154,6 +154,104 @@ static int read_gen(gjf_rd *rd, gjf_job *job) {
     return 0;
 }
 
+/* Generalized internal coordinates: label(options)=expression, a bare expression, or trailing options; brackets read as parens and '!' comments. Only structural R/A/D coordinates map onto the constraint machinery. */
+static int gic_kind(gjf_rd *rd, const char *name, int *kind, int *nat) {
+    if (!strcasecmp(name, "r") || !strcasecmp(name, "b") || !strcasecmp(name, "bond") || !strcasecmp(name, "stretch"))
+        *kind = 'B', *nat = 2;
+    else if (!strcasecmp(name, "a") || !strcasecmp(name, "angle") || !strcasecmp(name, "bend"))
+        *kind = 'A', *nat = 3;
+    else if (!strcasecmp(name, "d") || !strcasecmp(name, "dihedral") || !strcasecmp(name, "torsion"))
+        *kind = 'D', *nat = 4;
+    else
+        return gjf_fail(rd, "unsupported GIC coordinate (only structural R/A/D map onto the engine): %s", name);
+    return 0;
+}
+
+static int gic_atom(gjf_rd *rd, const char *w, const gjf_job *job, int *idx) {
+    if (!strcmp(w, "*")) return gjf_fail(rd, "GIC wildcards are not supported");
+    if (!gjf_int(w, idx) || *idx < 1 || *idx > job->natm) return gjf_fail(rd, "GIC atom index out of range");
+    return 0;
+}
+
+static int read_gic(gjf_rd *rd, gjf_job *job) {
+    char line[LINE_CAP], tok[MAXTOK][TOK_CAP], words[MAXTOK][TOK_CAP];
+    while (gjf_line(rd, line) && !gjf_blank(line)) {
+        for (char *c = line; *c; c++) {
+            if (*c == '!') { *c = 0; break; }
+            if (*c == '[' || *c == '{') *c = '(';
+            if (*c == ']' || *c == '}') *c = ')';
+        }
+        char *expr = line;
+        int skip = 0; /* UnFreeze drops the coordinate back to fully active */
+        if (strchr(line, '=')) {
+            expr = strchr(line, '=') + 1;
+            *strchr(line, '=') = 0;
+            char *lp = strchr(line, '(');
+            if (lp) {
+                char *rp = strrchr(lp, ')');
+                if (!rp) return gjf_fail(rd, "bad GIC label options");
+                *rp = 0;
+                const int nw = gjf_split(lp + 1, " \t,", words);
+                if (nw < 0) return gjf_fail(rd, "bad GIC label options");
+                for (int i = 0; i < nw; i++) {
+                    if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen")) continue;
+                    if (!strcasecmp(words[i], "unfreeze")) skip = 1;
+                    else return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
+                }
+            }
+        }
+        expr = gjf_trim(expr);
+        if (!*expr) continue; /* comment-only line */
+        char *lp = strchr(expr, '(');
+        if (!lp) { /* standalone global instruction */
+            const int nw = gjf_split(expr, " \t,", words);
+            if (nw < 0) return gjf_fail(rd, "bad GIC entry");
+            if (nw == 1 && !strcasecmp(words[0], "unfreezeall")) { /* default is active already */
+                int kept = 0;
+                for (int m = 0; m < job->nmods; m++)
+                    if (job->mods[m].nsteps > 0) job->mods[kept++] = job->mods[m];
+                job->nmods = kept;
+                continue;
+            }
+            return gjf_fail(rd, "unsupported GIC entry: %s", expr);
+        }
+        *lp = 0;
+        char name[TOK_CAP];
+        snprintf(name, sizeof(name), "%s", gjf_trim(expr));
+        char *rp = strrchr(lp + 1, ')');
+        if (!rp) return gjf_fail(rd, "bad GIC coordinate: %s", expr);
+        *rp = 0;
+        int kind = 0, nat = 0;
+        if (gic_kind(rd, name, &kind, &nat)) return -1;
+        const int na = gjf_split(lp + 1, " \t,", tok);
+        if (na != nat) return gjf_fail(rd, "GIC coordinate needs %d atoms: %s", nat, name);
+        if (job->nmods >= GJF_MAXMOD) return gjf_fail(rd, "too many GIC coordinates");
+        gjf_mod m = {.kind = kind};
+        for (int i = 0; i < nat; i++) {
+            int idx = 0;
+            if (gic_atom(rd, tok[i], job, &idx)) return -1;
+            m.atm[i] = idx - 1;
+        }
+        const int nw = gjf_split(rp + 1, " \t,", words);
+        if (nw < 0) return gjf_fail(rd, "bad GIC trailing options");
+        for (int i = 0; i < nw; i++) {
+            if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen")) continue;
+            else if (!strcasecmp(words[i], "unfreeze")) skip = 1;
+            else if (!strcasecmp(words[i], "s") || !strcasecmp(words[i], "scan")) {
+                int ns = 0;
+                double st = 0.0;
+                if (i + 2 >= nw || !gjf_int(words[i + 1], &ns) || ns < 1 || !gjf_num(words[i + 2], &st))
+                    return gjf_fail(rd, "GIC scan needs nsteps and stepsize");
+                m.nsteps = ns;
+                m.step = (kind == 'B') ? st * BOHR_ANG : st * (3.14159265358979323846 / 180.0);
+                i += 2;
+            } else return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
+        }
+        if (!skip) job->mods[job->nmods++] = m;
+    }
+    return 0;
+}
+
 static int read_step(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP];
     int have = gjf_line(rd, line);
@@ -177,7 +275,9 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
     if (job->geom == GJF_GEOM_INPUT && read_mol(rd, job)) return -1;
     if (job->opt_ts >= 2 && read_extra_mol(rd, job, job->xyz2)) return -1;
     if (job->opt_ts == 3 && read_extra_mol(rd, job, job->xyz3)) return -1;
-    if (job->scan_mode > 0 && read_modred(rd, job)) return -1;
+    if (job->opt_ts >= 2 && job->gic == 2) return gjf_fail(rd, "GIC sections with QST2/QST3 are not supported");
+    if (job->gic == 2 && read_gic(rd, job)) return -1;
+    if (job->scan_mode > 0 && job->gic != 2 && read_modred(rd, job)) return -1;
     if (job->charge_flag == 1 && read_charges(rd, job)) return -1;
     if (job->md_readv && read_vel(rd, job)) return -1;
 

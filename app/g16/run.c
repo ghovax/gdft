@@ -163,6 +163,7 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
                            : in->work == GJF_STAB  ? (in->stab_opt ? GDFT_STAB_OPT : GDFT_STAB)
                            : in->work == GJF_TD    ? GDFT_RPA
                            : in->work == GJF_TDA   ? GDFT_TDA
+                           : in->work == GJF_POLAR ? GDFT_POLAR
                                                    : GDFT_SP;
     return gdft_job_run(job, work, NULL, res);
 }
@@ -219,6 +220,16 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         g16_link(log, 716);
         status = g16_print_freq(log, res, in->xyz);
         if (!status) status = g16_print_vib_ext(log, job, res, in->xyz);
+    }
+    if (in->work == GJF_POLAR && !in->freq && res->freq) {
+        g16_link(log, 914);
+        const double *pp = res->freq->polar;
+        fprintf(out, " Dipole polarizability, Alpha (Au):\n");
+        fprintf(out, "             1             2             3\n");
+        for (int r = 0; r < 3; r++)
+            fprintf(out, "  %d  %13.6f%14.6f%14.6f\n", r + 1, pp[3 * r], pp[3 * r + 1], pp[3 * r + 2]);
+        fprintf(out, "  Exact polarizability:%8.3f%8.3f%8.3f%8.3f%8.3f%8.3f\n", pp[0], pp[3], pp[4], pp[6],
+                pp[7], pp[8]);
     }
     if (status) return fprintf(out, " The calculation failed.\n"), status;
     if (in->work == GJF_IRC) {
@@ -342,12 +353,13 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         goto done;
     }
     res.prop = &prop;
-    if (in->freq && in->work != GJF_OPT) {
-        const int want_raman = (in->raman > 0 || (in->raman == 0 && in->func == GJF_HF)) && !in->exc;
-        freq.hess = malloc(dof * dof * sizeof(double));
-        freq.dipd = malloc(3 * dof * sizeof(double));
+    if ((in->freq && in->work != GJF_OPT) || in->work == GJF_POLAR) {
+        const int want_hess = in->freq && in->work != GJF_OPT;
+        const int want_raman = want_hess && (in->raman > 0 || (in->raman == 0 && in->func == GJF_HF)) && !in->exc;
+        freq.hess = want_hess ? malloc(dof * dof * sizeof(double)) : NULL;
+        freq.dipd = want_hess ? malloc(3 * dof * sizeof(double)) : NULL;
         freq.polard = want_raman ? malloc(dof * 9 * sizeof(double)) : NULL;
-        if (!freq.hess || !freq.dipd || (want_raman && !freq.polard)) {
+        if ((want_hess && (!freq.hess || !freq.dipd)) || (want_raman && !freq.polard)) {
             fprintf(out, " Not enough memory to run at all.\n");
             goto done;
         }
@@ -562,12 +574,13 @@ int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char
     if (prop->guess) prop->guess[0] = -1;
     if (prop->guess_b) prop->guess_b[0] = -1;
     res->grad = grad; res->prop = prop; res->spec = spec;
-    if (in->freq && in->work != GJF_OPT) {
-        const int want_raman = (in->raman > 0 || (in->raman == 0 && in->func == GJF_HF)) && !in->exc;
+    if ((in->freq && in->work != GJF_OPT) || in->work == GJF_POLAR) {
+        const int want_hess = in->freq && in->work != GJF_OPT;
+        const int want_raman = want_hess && (in->raman > 0 || (in->raman == 0 && in->func == GJF_HF)) && !in->exc;
         freq = calloc(1, sizeof(*freq));
         if (freq) {
-            freq->hess = malloc(dof * dof * sizeof(double));
-            freq->dipd = malloc(3 * dof * sizeof(double));
+            freq->hess = want_hess ? malloc(dof * dof * sizeof(double)) : NULL;
+            freq->dipd = want_hess ? malloc(3 * dof * sizeof(double)) : NULL;
             freq->polard = want_raman ? malloc(dof * 9 * sizeof(double)) : NULL;
         }
         res->freq = freq;
