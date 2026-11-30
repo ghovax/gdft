@@ -7,7 +7,9 @@
  */
 #pragma once
 #include "gdft_trc.h"
+#include <pthread.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 /** @brief Number of per-thread persistent scratch slots available per translation unit. */
@@ -22,19 +24,48 @@ enum { GDFT_NSCR = 16 };
  * @param bytes Minimum required buffer size in bytes.
  * @return Pointer to 64-byte aligned buffer, or NULL if posix_memalign() fails.
  */
+/* Per-translation-unit calling-thread caches: slots are fixed per call site, so each unit frees only its own. */
+static _Thread_local void *gdft_scr_bufs[GDFT_NSCR];
+static _Thread_local size_t gdft_scr_sizes[GDFT_NSCR];
+static _Thread_local int gdft_scr_armed;
+static pthread_key_t gdft_scr_key;
+static pthread_once_t gdft_scr_once = PTHREAD_ONCE_INIT;
+
+/** @brief Free the calling thread's scratch buffers of this translation unit. Idempotent. */
+static inline void gdft_scr_release(void) {
+    for (int i = 0; i < GDFT_NSCR; i++) {
+        free(gdft_scr_bufs[i]);
+        gdft_scr_bufs[i] = NULL;
+        gdft_scr_sizes[i] = 0;
+    }
+}
+
+static inline void gdft_scr_done(void *p) {
+    (void)p;
+    gdft_scr_release();
+    gdft_scr_armed = 0;
+    pthread_setspecific(gdft_scr_key, NULL);
+}
+
+static inline void gdft_scr_key_init(void) { pthread_key_create(&gdft_scr_key, gdft_scr_done); }
+
 static inline void *gdft_scr(int slot, size_t bytes) {
-    static _Thread_local void *bufs[GDFT_NSCR];
-    static _Thread_local size_t sizes[GDFT_NSCR];
     /* A slot is a fixed index chosen per call site, never a loop or a formula: one past the array silently wrote over
      * the neighbouring thread-local and corrupted the next buffers of that thread. */
     if ((unsigned)slot >= (unsigned)GDFT_NSCR) abort();
-    if (bytes > sizes[slot]) {
-        free(bufs[slot]);
-        bufs[slot] = NULL;
-        sizes[slot] = 0;
-        if (posix_memalign(&bufs[slot], 64, bytes)) return NULL;
-        sizes[slot] = bytes;
+    if (bytes > gdft_scr_sizes[slot]) {
+        free(gdft_scr_bufs[slot]);
+        gdft_scr_bufs[slot] = NULL;
+        gdft_scr_sizes[slot] = 0;
+        if (posix_memalign(&gdft_scr_bufs[slot], 64, bytes)) return NULL;
+        gdft_scr_sizes[slot] = bytes;
         GDFT_MEM(GDFT_MEM_SCR, bytes);
+        /* arming rides the growth path, so steady-state calls pay one thread-local check at most */
+        pthread_once(&gdft_scr_once, gdft_scr_key_init);
+        if (!gdft_scr_armed) {
+            pthread_setspecific(gdft_scr_key, (void *)(uintptr_t)1);
+            gdft_scr_armed = 1;
+        }
     }
-    return bufs[slot];
+    return gdft_scr_bufs[slot];
 }

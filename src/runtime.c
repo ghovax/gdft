@@ -14,6 +14,7 @@
 #endif
 #include "gdft_align.h"
 #include "gdft_arena.h"
+#include <pthread.h>
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
 #elif defined(__wasm_simd128__)
@@ -25,6 +26,29 @@
 #endif
 #endif
 
+
+/* The arena is one weak instance shared by every translation unit, so one key owns its per-thread
+ * destructor: whichever unit armed the thread, the single destructor frees its chunks exactly once. */
+static pthread_key_t gdft_arena_key;
+static pthread_once_t gdft_arena_once = PTHREAD_ONCE_INIT;
+static _Thread_local int gdft_arena_armed;
+
+static inline void gdft_arena_done(void *p) {
+    (void)p;
+    gdft_arena_release();
+    gdft_arena_armed = 0;
+    pthread_setspecific(gdft_arena_key, NULL);
+}
+
+static inline void gdft_arena_key_init(void) { pthread_key_create(&gdft_arena_key, gdft_arena_done); }
+
+void gdft_arena_arm(void) {
+    pthread_once(&gdft_arena_once, gdft_arena_key_init);
+    if (!gdft_arena_armed) {
+        pthread_setspecific(gdft_arena_key, (void *)(uintptr_t)1);
+        gdft_arena_armed = 1;
+    }
+}
 
 /* Reductions that turn per-item rows into per-group rows, such as per-function gradient rows into per-atom rows. */
 
