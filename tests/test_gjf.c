@@ -51,6 +51,10 @@ static void t_gjf_rte(void) {
     ASSERT_TRUE(!job.td_eq);
     ASSERT_EQ(parse_text("# b3lyp td=(conver=6,maxdiag=20,demin=3) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(parse_text("# b3lyp td=(conver=12) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# b3lyp td=(add=3) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# b3lyp td=(read) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# b3lyp td=(restart) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# b3lyp td=(nstates=read) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# pbepbe tda=triplets\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_TDA && job.spin == 1);
     ASSERT_EQ(parse_text("# opt td=(root=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
