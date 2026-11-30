@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "mkdirp.h"
 
 static const char MAGIC[8] = {'G', 'D', 'F', 'T', 'C', 'K', 'P', 'T'};
 static const uint32_t BYTE_ORDER_MARK = 0x01020304u;
@@ -130,6 +131,7 @@ static int write_atomic(const char *path, const head_t *h, const unsigned char *
     const size_t cap = strlen(path) + 32;
     char *tmp = malloc(cap);
     if (!tmp) return GDFT_CK_ENOMEM;
+    ckpt_mkdirp(path);
     snprintf(tmp, cap, "%s.tmp%ld", path, (long)getpid());
     FILE *fp = fopen(tmp, "wb");
     int bad = !fp;

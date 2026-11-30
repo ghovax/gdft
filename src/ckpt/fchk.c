@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "mkdirp.h"
 
 static const double PI_D = 3.14159265358979323846;
 /* shell type of the format: l, negated for spherical d and above */
@@ -69,6 +70,7 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     if (npr > nreal) nreal = npr;
     long *li = malloc((size_t)nlong * sizeof(long)), *order = malloc((size_t)nao * sizeof(long));
     double *re = malloc((size_t)nreal * sizeof(double)), *scale = malloc((size_t)nao * sizeof(double));
+    ckpt_mkdirp(path);
     FILE *fp = li && order && re && scale ? fopen(path, "w") : NULL;
     if (!fp) return free(li), free(order), free(re), free(scale), GDFT_CK_EWRITE;
     fn_order(c, order, scale);
