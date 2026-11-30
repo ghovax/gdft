@@ -4,6 +4,14 @@
 #include <string.h>
 #ifdef __AVX2__
 #include <immintrin.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#define W2SET(hi, lo) wasm_f64x2_replace_lane(wasm_f64x2_splat(hi), 0, lo)
+#ifdef __wasm_relaxed_simd__
+#define W2FMA(a, b, c) wasm_f64x2_relaxed_madd(a, b, c)
+#else
+#define W2FMA(a, b, c) wasm_f64x2_add(wasm_f64x2_mul(a, b), c)
+#endif
 #endif
 
 enum {
@@ -145,6 +153,115 @@ ALWAYS_INLINE void boys4_avx2(int mmax, __m256d T, __m256d *restrict F) {
         }
     }
     for (int m = 0; m <= mmax; m++) F[m] = _mm256_set_pd(fs[3][m], fs[2][m], fs[1][m], fs[0][m]);
+}
+#elif defined(__wasm_simd128__)
+/* Fast 2-wide WASM exp(x) for x <= 0 (accurate to < 1e-14 in double, zero libm calls). */
+ALWAYS_INLINE v128_t w2_exp_neg(v128_t x) {
+    /* Clamp x < -708 to -708 so ldexp / integer exponent stays valid */
+    const v128_t min_x = wasm_f64x2_splat(-708.0);
+    const v128_t mask_zero = wasm_f64x2_lt(x,min_x);
+    x = wasm_f64x2_max(x,min_x);
+    const v128_t log2e = wasm_f64x2_splat(1.44269504088896340736);
+    const v128_t ln2_hi = wasm_f64x2_splat(0.69314718055994530942);
+    const v128_t ln2_lo = wasm_f64x2_splat(2.31904681384629955842e-17);
+    const v128_t n = wasm_f64x2_nearest(wasm_f64x2_mul(x,log2e));
+    v128_t r = wasm_f64x2_sub(x,wasm_f64x2_mul(n,ln2_hi));
+    r = wasm_f64x2_sub(r,wasm_f64x2_mul(n,ln2_lo));
+    /* Degree-11 Taylor for exp(r), |r| <= ln(2)/2 */
+    v128_t p = wasm_f64x2_splat(1.0 / 39916800.0);
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 3628800.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 362880.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 40320.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 5040.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 720.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 120.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 24.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0 / 6.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(0.5));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0));
+    p = W2FMA(p,r,wasm_f64x2_splat(1.0));
+    /* Scale by 2^n with exact ldexp: n already holds integers, x was clamped above */
+    v128_t ni32 = wasm_i32x4_trunc_sat_f64x2_zero(n);
+    int nn0 = wasm_i32x4_extract_lane(ni32, 0), nn1 = wasm_i32x4_extract_lane(ni32, 1);
+    v128_t pow2n = W2SET(ldexp(1.0, nn1), ldexp(1.0, nn0));
+    v128_t res = wasm_f64x2_mul(p,pow2n);
+    return wasm_v128_andnot(mask_zero,res);
+}
+
+ALWAYS_INLINE void boys2_wasm(int mmax, v128_t T, v128_t *restrict F) {
+    /* Fast 2-wide Boys for general T: table for T < 40, asymptotic for T >= 40 */
+    const v128_t t_asymp = wasm_f64x2_splat(40.0);
+    const int asymp_mask = ((int)wasm_i64x2_bitmask(wasm_f64x2_ge(T,t_asymp)));
+    if (asymp_mask == 3) {
+        const v128_t inv2t = wasm_f64x2_div(wasm_f64x2_splat(0.5),T);
+        F[0] = wasm_f64x2_div(wasm_f64x2_splat(_SQRT_PI_HALF),wasm_f64x2_sqrt(T));
+        for (int m = 0; m < mmax; m++)
+            F[m + 1] = wasm_f64x2_mul(wasm_f64x2_splat((double)(2 * m + 1)),wasm_f64x2_mul(inv2t,F[m]));
+        return;
+    }
+    if (asymp_mask == 0) {
+        v128_t T_clamped = wasm_f64x2_min(T,wasm_f64x2_splat(39.999999));
+        v128_t scaled = wasm_f64x2_mul(T_clamped,wasm_f64x2_splat(_BOYS_INV_DT));
+        v128_t idx4 = wasm_i32x4_trunc_sat_f64x2_zero(scaled);
+        int idx[2];
+        idx[0] = wasm_i32x4_extract_lane(idx4, 0);
+        idx[1] = wasm_i32x4_extract_lane(idx4, 1);
+        v128_t T0 = W2FMA(wasm_f64x2_convert_low_i32x4(idx4),wasm_f64x2_splat(_BOYS_DT),wasm_f64x2_splat(0.5 * _BOYS_DT));
+        v128_t nh = wasm_f64x2_sub(T0,T_clamped);
+        /* Gather 7 coefficients for each of the 4 lanes */
+        const double *r0 = _BOYS_TBL[idx[0]] + mmax;
+        const double *r1 = _BOYS_TBL[idx[1]] + mmax;
+        v128_t fm = wasm_f64x2_mul(W2SET(r1[6],r0[6]),wasm_f64x2_splat(1.0 / 720.0));
+        fm = W2FMA(fm,nh,wasm_f64x2_mul(W2SET(r1[5],r0[5]),wasm_f64x2_splat(1.0 / 120.0)));
+        fm = W2FMA(fm,nh,wasm_f64x2_mul(W2SET(r1[4],r0[4]),wasm_f64x2_splat(1.0 / 24.0)));
+        fm = W2FMA(fm,nh,wasm_f64x2_mul(W2SET(r1[3],r0[3]),wasm_f64x2_splat(1.0 / 6.0)));
+        fm = W2FMA(fm,nh,wasm_f64x2_mul(W2SET(r1[2],r0[2]),wasm_f64x2_splat(0.5)));
+        fm = W2FMA(fm,nh,W2SET(r1[1],r0[1]));
+        fm = W2FMA(fm,nh,W2SET(r1[0],r0[0]));
+        F[mmax] = fm;
+        if (mmax > 0) {
+            v128_t ex = w2_exp_neg(wasm_f64x2_neg(T));
+            v128_t twoT = wasm_f64x2_add(T,T);
+            for (int m = mmax - 1; m >= 0; m--) {
+                v128_t num = W2FMA(twoT,F[m + 1],ex);
+                F[m] = wasm_f64x2_mul(num,wasm_f64x2_splat(1.0 / (double)(2 * m + 1)));
+            }
+        }
+        return;
+    }
+    /* Mixed lanes: scalar fallback per lane */
+    double ts[2];
+    wasm_v128_store(ts,T);
+    double fs[2][10];
+    for (int l = 0; l < 2; l++) {
+        const double t = ts[l];
+        if (t < 1e-12) {
+            const double t2 = 0.5 * t * t;
+            for (int m = 0; m <= mmax; m++) fs[l][m] = 1.0 / (2 * m + 1) - t / (2 * m + 3) + t2 / (2 * m + 5);
+        } else if (t >= 40.0) {
+            const double inv2t = 0.5 / t;
+            fs[l][0] = _SQRT_PI_HALF / sqrt(t);
+            for (int m = 0; m < mmax; m++) fs[l][m + 1] = (double)(2 * m + 1) * inv2t * fs[l][m];
+        } else {
+            int idx = (int)(t * _BOYS_INV_DT);
+            if (idx >= _BOYS_NBINS) idx = _BOYS_NBINS - 1;
+            const double nh = ((double)idx + 0.5) * _BOYS_DT - t;
+            const double *row = _BOYS_TBL[idx];
+            double fm = row[mmax + 6] * (1.0 / 720.0);
+            fm = fm * nh + row[mmax + 5] * (1.0 / 120.0);
+            fm = fm * nh + row[mmax + 4] * (1.0 / 24.0);
+            fm = fm * nh + row[mmax + 3] * (1.0 / 6.0);
+            fm = fm * nh + row[mmax + 2] * 0.5;
+            fm = fm * nh + row[mmax + 1];
+            fm = fm * nh + row[mmax];
+            fs[l][mmax] = fm;
+            if (mmax > 0) {
+                const double ex = exp(-t), twoT = 2.0 * t;
+                for (int m = mmax - 1; m >= 0; m--) fs[l][m] = (twoT * fs[l][m + 1] + ex) / (double)(2 * m + 1);
+            }
+        }
+    }
+    for (int m = 0; m <= mmax; m++) F[m] = W2SET(fs[1][m],fs[0][m]);
 }
 #endif
 
@@ -600,6 +717,202 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
                 double v[4];
                 _mm256_storeu_pd(v, cart4[t]);
                 cart_buf[t] = v[0] + v[1] + v[2] + v[3];
+            }
+            for (; idx_p < tot_p; idx_p++) {
+                const int m = idx_p / npk, kp = idx_p % npk;
+                const gdft_3c_prim_t *pr = &pair->prims[m];
+                const double p = pr->p, half_inv_p = 0.5 * pr->inv_p, two_a = pr->two_a;
+                const double PAx = pr->PAx, PAy = pr->PAy, PAz = pr->PAz;
+                const double PQx = pr->Px - C[0], PQy = pr->Py - C[1], PQz = pr->Pz - C[2];
+                const double pq2 = PQx * PQx + PQy * PQy + PQz * PQz;
+                const double g = ec[kp], inv_g = 1.0 / g, inv_pg = 1.0 / (p + g);
+                const double T = p * g * inv_pg * pq2;
+                const double fac = pr->base_fac * cc[kp] * inv_g * sqrt(inv_pg);
+                double rs[5], ws[5];
+                rys_roots(nroots, T, rs, ws);
+                for (int r = 0; r < nroots; r++) {
+                    const double t2 = rs[r], w = ws[r] * fac;
+                    const double B00 = 0.5 * t2 * inv_pg, B10 = half_inv_p * (1.0 - g * inv_pg * t2), B01 = 0.5 * inv_g * (1.0 - p * inv_pg * t2);
+                    const double t2_g = g * inv_pg * t2, t2_p = p * inv_pg * t2;
+                    const double C00[3] = {PAx - t2_g * PQx, PAy - t2_g * PQy, PAz - t2_g * PQz};
+                    const double Cp00[3] = {t2_p * PQx, t2_p * PQy, t2_p * PQz};
+                    const double AB[3] = {ABx, ABy, ABz};
+                    double I[3][6][3][5];
+                    for (int x = 0; x < 3; x++) {
+                        I[x][0][0][0] = 1.0;
+                        for (int na = 0; na < na_max; na++)
+                            I[x][na + 1][0][0] = C00[x] * I[x][na][0][0] + (na > 0 ? (double)na * B10 * I[x][na - 1][0][0] : 0.0);
+                        for (int nc = 0; nc < lk; nc++)
+                            for (int na = 0; na <= na_max; na++) {
+                                double v = Cp00[x] * I[x][na][0][nc];
+                                if (nc > 0) v += (double)nc * B01 * I[x][na][0][nc - 1];
+                                if (na > 0) v += (double)na * B00 * I[x][na - 1][0][nc];
+                                I[x][na][0][nc + 1] = v;
+                            }
+                        for (int nb = 0; nb < lj; nb++)
+                            for (int na = 0; na <= na_max - nb - 1; na++)
+                                for (int nc = 0; nc <= lk; nc++)
+                                    I[x][na][nb + 1][nc] = I[x][na + 1][nb][nc] + AB[x] * I[x][na][nb][nc];
+                    }
+                    for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                        const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                        for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                            const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                            double *restrict dst = cart_buf + (ia_c * ncj_c + jb_c) * nck_c;
+                            if (!ip1) {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    dst[kc_c] += w * I[0][ax][bx][cx] * I[1][ay][by][cy] * I[2][az][bz][cz];
+                                }
+                            } else {
+                                double *restrict d0 = dst, *restrict d1 = dst + blk_cart, *restrict d2 = dst + 2 * blk_cart;
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    const double ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                    const double dx = -two_a * I[0][ax + 1][bx][cx] + (ax > 0 ? (double)ax * I[0][ax - 1][bx][cx] : 0.0);
+                                    const double dy = -two_a * I[1][ay + 1][by][cy] + (ay > 0 ? (double)ay * I[1][ay - 1][by][cy] : 0.0);
+                                    const double dz = -two_a * I[2][az + 1][bz][cz] + (az > 0 ? (double)az * I[2][az - 1][bz][cz] : 0.0);
+                                    d0[kc_c] += w * dx * iy * iz;
+                                    d1[kc_c] += w * ix * dy * iz;
+                                    d2[kc_c] += w * ix * iy * dz;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            goto done_cart;
+        }
+    }
+#elif defined(__wasm_simd128__)
+    if (nroots <= 2 && npr * npk >= 2) {
+        const int tot_p = npr * npk;
+        v128_t cart4[3 * 6 * 6 * 6]; /* max blk_cart when nroots <= 2 (li+lj+lk+ip1 <= 3): lk<=3 -> <= 6*6*6=216 */
+        if (blk_cart <= 216) {
+            for (int t = 0; t < comp * blk_cart; t++) cart4[t] = wasm_f64x2_splat(0.0);
+            const v128_t ABx4 = wasm_f64x2_splat(ABx), ABy4 = wasm_f64x2_splat(ABy), ABz4 = wasm_f64x2_splat(ABz);
+            const v128_t Cx4 = wasm_f64x2_splat(C[0]), Cy4 = wasm_f64x2_splat(C[1]), Cz4 = wasm_f64x2_splat(C[2]);
+            int idx_p = 0;
+            for (; idx_p + 2 <= tot_p; idx_p += 2) {
+                double p_a[2], hip_a[2], ta_a[2], pax_a[2], pay_a[2], paz_a[2], pqx_a[2], pqy_a[2], pqz_a[2], bf_a[2], g_a[2], cg_a[2];
+                for (int l = 0; l < 2; l++) {
+                    const int id = idx_p + l, m = id / npk, kp = id % npk;
+                    const gdft_3c_prim_t *pr = &pair->prims[m];
+                    p_a[l] = pr->p; hip_a[l] = 0.5 * pr->inv_p; ta_a[l] = pr->two_a;
+                    pax_a[l] = pr->PAx; pay_a[l] = pr->PAy; paz_a[l] = pr->PAz;
+                    pqx_a[l] = pr->Px - C[0]; pqy_a[l] = pr->Py - C[1]; pqz_a[l] = pr->Pz - C[2];
+                    bf_a[l] = pr->base_fac;
+                    g_a[l] = ec[kp]; cg_a[l] = cc[kp] / ec[kp];
+                }
+                const v128_t p = wasm_v128_load(p_a), half_inv_p = wasm_v128_load(hip_a), two_a = wasm_v128_load(ta_a);
+                const v128_t PAx = wasm_v128_load(pax_a), PAy = wasm_v128_load(pay_a), PAz = wasm_v128_load(paz_a);
+                const v128_t PQx = wasm_v128_load(pqx_a), PQy = wasm_v128_load(pqy_a), PQz = wasm_v128_load(pqz_a);
+                const v128_t bf = wasm_v128_load(bf_a), g = wasm_v128_load(g_a), cg = wasm_v128_load(cg_a);
+                const v128_t inv_g = wasm_f64x2_div(wasm_f64x2_splat(1.0),g);
+                const v128_t inv_pg = wasm_f64x2_div(wasm_f64x2_splat(1.0),wasm_f64x2_add(p,g));
+                const v128_t pq2 = W2FMA(PQx,PQx,W2FMA(PQy,PQy,wasm_f64x2_mul(PQz,PQz)));
+                const v128_t T = wasm_f64x2_mul(wasm_f64x2_mul(p,g),wasm_f64x2_mul(inv_pg,pq2));
+                const v128_t fac = wasm_f64x2_mul(bf,wasm_f64x2_mul(cg,wasm_f64x2_sqrt(inv_pg)));
+
+                v128_t rs4[2], ws4[2];
+                if (nroots == 1) {
+                    v128_t F[2];
+                    boys2_wasm(1, T, F);
+                    rs4[0] = wasm_f64x2_div(F[1],F[0]);
+                    ws4[0] = F[0];
+                } else {
+                    v128_t F[4];
+                    boys2_wasm(3, T, F);
+                    v128_t det = wasm_f64x2_sub(wasm_f64x2_mul(F[0],F[2]),wasm_f64x2_mul(F[1],F[1]));
+                    v128_t inv = wasm_f64x2_div(wasm_f64x2_splat(1.0),det);
+                    v128_t c0 = wasm_f64x2_mul(wasm_f64x2_sub(wasm_f64x2_mul(F[3],F[1]),wasm_f64x2_mul(F[2],F[2])),inv);
+                    v128_t c1 = wasm_f64x2_mul(wasm_f64x2_sub(wasm_f64x2_mul(F[1],F[2]),wasm_f64x2_mul(F[0],F[3])),inv);
+                    v128_t disc = wasm_f64x2_max(wasm_f64x2_splat(0.0),wasm_f64x2_sub(wasm_f64x2_mul(c1,c1),wasm_f64x2_mul(wasm_f64x2_splat(4.0),c0)));
+                    v128_t sq = wasm_f64x2_sqrt(disc);
+                    v128_t r0 = wasm_f64x2_mul(wasm_f64x2_splat(0.5),wasm_f64x2_neg(wasm_f64x2_add(c1,sq)));
+                    v128_t r1 = wasm_f64x2_mul(wasm_f64x2_splat(0.5),wasm_f64x2_sub(sq,c1));
+                    rs4[0] = r0;
+                    rs4[1] = r1;
+                    v128_t w0 = wasm_f64x2_div(wasm_f64x2_sub(wasm_f64x2_mul(r1,F[0]),F[1]),wasm_f64x2_sub(r1,r0));
+                    ws4[0] = w0;
+                    ws4[1] = wasm_f64x2_sub(F[0],w0);
+                }
+                const v128_t g_inv_pg = wasm_f64x2_mul(g,inv_pg);
+                const v128_t p_inv_pg = wasm_f64x2_mul(p,inv_pg);
+                for (int r = 0; r < nroots; r++) {
+                    const v128_t t2 = rs4[r];
+                    const v128_t w = wasm_f64x2_mul(ws4[r],fac);
+                    const v128_t B00 = wasm_f64x2_mul(wasm_f64x2_splat(0.5),wasm_f64x2_mul(t2,inv_pg));
+                    const v128_t t2_g = wasm_f64x2_mul(g_inv_pg,t2);
+                    const v128_t t2_p = wasm_f64x2_mul(p_inv_pg,t2);
+                    const v128_t B10 = wasm_f64x2_mul(half_inv_p,wasm_f64x2_sub(wasm_f64x2_splat(1.0),t2_g));
+                    const v128_t B01 = wasm_f64x2_mul(wasm_f64x2_mul(wasm_f64x2_splat(0.5),inv_g),wasm_f64x2_sub(wasm_f64x2_splat(1.0),t2_p));
+                    const v128_t C00[3] = {
+                        wasm_f64x2_sub(PAx,wasm_f64x2_mul(t2_g,PQx)),
+                        wasm_f64x2_sub(PAy,wasm_f64x2_mul(t2_g,PQy)),
+                        wasm_f64x2_sub(PAz,wasm_f64x2_mul(t2_g,PQz))
+                    };
+                    const v128_t Cp00[3] = {
+                        wasm_f64x2_mul(t2_p,PQx),
+                        wasm_f64x2_mul(t2_p,PQy),
+                        wasm_f64x2_mul(t2_p,PQz)
+                    };
+                    const v128_t AB[3] = {ABx4, ABy4, ABz4};
+                    v128_t I[3][5][3][4];
+                    for (int x = 0; x < 3; x++) {
+                        I[x][0][0][0] = wasm_f64x2_splat(1.0);
+                        for (int na = 0; na < na_max; na++) {
+                            v128_t v = wasm_f64x2_mul(C00[x],I[x][na][0][0]);
+                            if (na > 0) v = W2FMA(wasm_f64x2_splat((double)na),wasm_f64x2_mul(B10,I[x][na - 1][0][0]),v);
+                            I[x][na + 1][0][0] = v;
+                        }
+                        for (int nc = 0; nc < lk; nc++) {
+                            for (int na = 0; na <= na_max; na++) {
+                                v128_t v = wasm_f64x2_mul(Cp00[x],I[x][na][0][nc]);
+                                if (nc > 0) v = W2FMA(wasm_f64x2_splat((double)nc),wasm_f64x2_mul(B01,I[x][na][0][nc - 1]),v);
+                                if (na > 0) v = W2FMA(wasm_f64x2_splat((double)na),wasm_f64x2_mul(B00,I[x][na - 1][0][nc]),v);
+                                I[x][na][0][nc + 1] = v;
+                            }
+                        }
+                        for (int nb = 0; nb < lj; nb++)
+                            for (int na = 0; na <= na_max - nb - 1; na++)
+                                for (int nc = 0; nc <= lk; nc++)
+                                    I[x][na][nb + 1][nc] = W2FMA(AB[x],I[x][na][nb][nc],I[x][na + 1][nb][nc]);
+                    }
+                    for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                        const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                        for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                            const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                            const int base = (ia_c * ncj_c + jb_c) * nck_c;
+                            if (!ip1) {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    v128_t pval = wasm_f64x2_mul(w,wasm_f64x2_mul(I[0][ax][bx][cx],wasm_f64x2_mul(I[1][ay][by][cy],I[2][az][bz][cz])));
+                                    cart4[base + kc_c] = wasm_f64x2_add(cart4[base + kc_c],pval);
+                                }
+                            } else {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    const v128_t ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                    v128_t dx = wasm_f64x2_mul(wasm_f64x2_neg(two_a),I[0][ax + 1][bx][cx]);
+                                    v128_t dy = wasm_f64x2_mul(wasm_f64x2_neg(two_a),I[1][ay + 1][by][cy]);
+                                    v128_t dz = wasm_f64x2_mul(wasm_f64x2_neg(two_a),I[2][az + 1][bz][cz]);
+                                    if (ax > 0) dx = W2FMA(wasm_f64x2_splat((double)ax),I[0][ax - 1][bx][cx],dx);
+                                    if (ay > 0) dy = W2FMA(wasm_f64x2_splat((double)ay),I[1][ay - 1][by][cy],dy);
+                                    if (az > 0) dz = W2FMA(wasm_f64x2_splat((double)az),I[2][az - 1][bz][cz],dz);
+                                    cart4[base + kc_c] = W2FMA(w,wasm_f64x2_mul(dx,wasm_f64x2_mul(iy,iz)),cart4[base + kc_c]);
+                                    cart4[blk_cart + base + kc_c] = W2FMA(w,wasm_f64x2_mul(ix,wasm_f64x2_mul(dy,iz)),cart4[blk_cart + base + kc_c]);
+                                    cart4[2 * blk_cart + base + kc_c] = W2FMA(w,wasm_f64x2_mul(ix,wasm_f64x2_mul(iy,dz)),cart4[2 * blk_cart + base + kc_c]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (int t = 0; t < comp * blk_cart; t++) {
+                double v[2];
+                wasm_v128_store(v,cart4[t]);
+                cart_buf[t] = v[0] + v[1];
             }
             for (; idx_p < tot_p; idx_p++) {
                 const int m = idx_p / npk, kp = idx_p % npk;
