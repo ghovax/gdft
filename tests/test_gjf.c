@@ -666,6 +666,10 @@ static void t_gjf_bad(void) {
         ASSERT_EQ(parse_text(BAD[i]), -1);
         ASSERT_TRUE(err[0]);
     }
+    ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n"), -1);
+    ASSERT_TRUE(strstr(err, "ghost atoms are not supported") != NULL);
+    ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\n"), -1);
+    ASSERT_TRUE(strstr(err, "and     1 electrons") != NULL);
 }
 
 int main(void) {
