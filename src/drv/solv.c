@@ -313,11 +313,37 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
             const float *ints = s->ints;
             if (!ints) surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
             double *restrict vp = s->volt_work + p0;
+#ifdef __EMSCRIPTEN__
+            /* each worker sums its own copy: LLVM crashes generating an array reduction for 64-bit WebAssembly */
+#pragma omp parallel num_threads(s->nthreads)
+            {
+                double *mine = calloc((size_t)nb, sizeof(double));
+#pragma omp for nowait
+                for (int64_t e = 0; e < nn; e++) {
+                    const double d = dmat[e];
+                    const float *restrict row = ints + e * nb;
+                    if (mine)
+                        for (int64_t p = 0; p < nb; p++) mine[p] -= d * (double)row[p];
+                    else
+                        for (int64_t p = 0; p < nb; p++) {
+#pragma omp atomic
+                            vp[p] -= d * (double)row[p];
+                        }
+                }
+                if (mine) {
+                    for (int64_t p = 0; p < nb; p++) {
+#pragma omp atomic
+                        vp[p] += mine[p];
+                    }
+                }
+                free(mine);
+#else
 #pragma omp parallel for num_threads(s->nthreads) reduction(+ : vp[:nb])
             for (int64_t e = 0; e < nn; e++) {
                 const double d = dmat[e];
                 const float *restrict row = ints + e * nb;
                 for (int64_t p = 0; p < nb; p++) vp[p] -= d * (double)row[p];
+#endif
             }
         }
         for (int64_t p = 0; p < np; p++) volt[p] = (float)s->volt_work[p];
@@ -461,11 +487,37 @@ static void elec_volt(const struct gdft_solv *s, const gdft_mol *m, const float 
         const float *ints = s->ints;
         if (!ints) surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
         double *restrict vp = s->volt_work + p0;
+#ifdef __EMSCRIPTEN__
+        /* each worker sums its own copy: LLVM crashes generating an array reduction for 64-bit WebAssembly */
+#pragma omp parallel num_threads(s->nthreads)
+        {
+            double *mine = calloc((size_t)nb, sizeof(double));
+#pragma omp for nowait
+            for (int64_t e = 0; e < nn; e++) {
+                const double d = (double)dens[e];
+                const float *restrict row = ints + e * nb;
+                if (mine)
+                    for (int64_t p = 0; p < nb; p++) mine[p] -= d * (double)row[p];
+                else
+                    for (int64_t p = 0; p < nb; p++) {
+#pragma omp atomic
+                        vp[p] -= d * (double)row[p];
+                    }
+            }
+            if (mine) {
+                for (int64_t p = 0; p < nb; p++) {
+#pragma omp atomic
+                    vp[p] += mine[p];
+                }
+            }
+            free(mine);
+#else
 #pragma omp parallel for num_threads(s->nthreads) reduction(+ : vp[:nb])
         for (int64_t e = 0; e < nn; e++) {
             const double d = (double)dens[e];
             const float *restrict row = ints + e * nb;
             for (int64_t p = 0; p < nb; p++) vp[p] -= d * (double)row[p];
+#endif
         }
     }
     for (int64_t p = 0; p < np; p++) volt_f[p] = (float)s->volt_work[p];

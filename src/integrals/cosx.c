@@ -661,8 +661,18 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
     if (!K_parts) return 1;
     memset(K_parts, 0, (size_t)nthreads * (size_t)nn * sizeof(float));
     int failed = 0;
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+int *const failp = &failed;
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
         GDFT_SPAN_WORK("scf");
         const int thr = thr_idx();
         float *K_mine = K_parts + (size_t)thr * (size_t)nn;
@@ -897,7 +907,13 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
             }
         }
         free(cenv); free(cbuf);
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (failed) return 1;
     float *K_raw = gdft_scr(0, (size_t)nn * sizeof(float));
     float *K_fit = gdft_scr(1, (size_t)nn * sizeof(float));

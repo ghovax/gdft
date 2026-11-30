@@ -24,8 +24,18 @@ int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, con
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
     int failed = 0;
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+int *const failp = &failed;
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
     GDFT_SPAN_WORK("geom");
         float *half = gdft_scr(0, (size_t)(n * o) * sizeof(float));
         failed = !half;
@@ -35,7 +45,13 @@ int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, con
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0f, facs + p * n * n, n, c, o, 0.0f, half, o);
             blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0f, c, o, half, o, 0.0f, out + p * o * o, o);
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (blas->set_threads) blas->set_threads(saved);
     return failed;
 }
@@ -49,8 +65,18 @@ int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, c
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
     int failed = 0;
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+int *const failp = &failed;
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
     GDFT_SPAN_WORK("geom");
         float *half = gdft_scr(1, (size_t)(n * o) * sizeof(float));
         failed = !half;
@@ -60,7 +86,13 @@ int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, c
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0f, c, o, d + q * o * o, o, 0.0f, half, o);
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, scl, half, o, c, o, 1.0f, wts + q * n * n, n);
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (blas->set_threads) blas->set_threads(saved);
     return failed;
 }

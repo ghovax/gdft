@@ -153,8 +153,18 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
     int failed = 0;
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+int *const failp = &failed;
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
     GDFT_SPAN_WORK("ints");
         double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
         failed = !blk;
@@ -203,7 +213,13 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 }
             }
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (blas->set_threads) blas->set_threads(saved);
     return failed;
 }

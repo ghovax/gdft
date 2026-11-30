@@ -192,11 +192,29 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
 #pragma omp parallel num_threads(nthreads)
 {
     GDFT_SPAN_WORK("excited");
+#ifdef __EMSCRIPTEN__
+    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+    double np_mine = 0.0, nm_mine = 0.0;
+#pragma omp for schedule(static) nowait
+#else
 #pragma omp for reduction(+ : np, nm) schedule(static) nowait
+#endif
             for (int64_t j = 0; j < dim; j++) {
+#ifdef __EMSCRIPTEN__
+                np_mine += (double)rp[j] * (double)rp[j];
+                nm_mine += (double)rm[j] * (double)rm[j];
+#else
                 np += (double)rp[j] * (double)rp[j];
                 nm += (double)rm[j] * (double)rm[j];
+#endif
             }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    np += np_mine;
+#pragma omp atomic
+    nm += nm_mine;
+#else
+#endif
 }
         np = sqrt(np);
         nm = sqrt(nm);
@@ -386,8 +404,18 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
             }
         }
 }
+#ifdef __EMSCRIPTEN__
+    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+    int *const failp = &failed;
+_Pragma("omp parallel num_threads(nthreads)")
+#else
     _Pragma("omp parallel num_threads(nthreads) reduction(| : failed)")
+#endif
     {
+#ifdef __EMSCRIPTEN__
+        int failed = 0;
+#else
+#endif
         float *half = gdft_scr(0, (size_t)(bat_cap * o * chunk * y) * sizeof(float));
         float *tmp = gdft_scr(1, (size_t)(o * bat_cap * y) * sizeof(float));
         float *built = full ? gdft_scr(2, (size_t)(chunk * y * v) * sizeof(float)) : NULL;
@@ -421,6 +449,11 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
                             mine + c0 * o * v, v);
             }
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+        *failp |= failed;
+#else
+#endif
     }
     if (!failed) freduce(res, parts, (int64_t)size, nthreads);
     if (blas->set_threads) blas->set_threads(saved);

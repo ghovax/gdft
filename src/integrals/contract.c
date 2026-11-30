@@ -484,8 +484,18 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
             }
         }
     }
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+int *const failp = &failed;
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
         GDFT_SPAN_WORK("ints");
         double *direct_rows = direct_parts + (size_t)thr_idx() * size;
         double *trows = tparts + (size_t)thr_idx() * size;
@@ -541,7 +551,13 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
                 }
             }
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (!failed) {
         reduce(direct, direct_parts, (int64_t)size, nthreads);
         reduce(trans, tparts, (int64_t)size, nthreads);
@@ -767,8 +783,18 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
     int failed = 0;
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+int *const failp = &failed;
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
     GDFT_SPAN_WORK("ints");
         float *shr = gdft_scr(1, (size_t)(n * blk * k) * sizeof(float));
         float *half = gdft_scr(2, (size_t)(n * blk * k) * sizeof(float));
@@ -785,7 +811,13 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
                 mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 1.0f, mine + c * nn, n);
             }
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (!failed) {
 #pragma omp parallel num_threads(nthreads)
 {
@@ -819,8 +851,21 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads) blas->set_threads(1);
     int failed = 0;
+#ifdef __EMSCRIPTEN__
+    /* shared with the parallel regions below, whose inner `failed` shadows this one */
+    int *const failp = &failed;
+#endif
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
     GDFT_SPAN_WORK("ints");
         float *half = gdft_scr(13, (size_t)(WTS_NB * n * no) * sizeof(float));
         failed = !half;
@@ -832,7 +877,13 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
             for (int64_t k = 0; k < size; k++)
                 mul_f(blas, 1, 0, no, no, n, occ, no, half + k * n * no, no, 0.0f, x + (start + k) * oo, no);
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (blas->set_threads) blas->set_threads(saved);
     if (failed) return 1;
     if (mf->low)
@@ -847,8 +898,17 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
         for (int64_t e = 0; e < naux * naux; e++) metric[e] -= 0.5 * (double)hyb_x * (double)mm[e];
 }
     if (blas->set_threads) blas->set_threads(1);
+#ifdef __EMSCRIPTEN__
+/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+#pragma omp parallel num_threads(nthreads)
+#else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#endif
     {
+#ifdef __EMSCRIPTEN__
+    int failed = 0;
+#else
+#endif
     GDFT_SPAN_WORK("ints");
         float *half = gdft_scr(13, (size_t)(n * no) * sizeof(float));
         failed = !half;
@@ -862,7 +922,13 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
             mul_f(blas, 0, 0, n, no, no, occ, no, d + p * oo, no, 0.0f, half, no);
             mul_f_add(blas, n, n, no, -0.5f * hyb_x, half, no, occ, no, w, n);
         }
+#ifdef __EMSCRIPTEN__
+#pragma omp atomic
+    *failp |= failed;
+}
+#else
     }
+#endif
     if (blas->set_threads) blas->set_threads(saved);
     return failed;
 }
