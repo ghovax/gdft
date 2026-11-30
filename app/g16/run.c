@@ -304,7 +304,11 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     job.guess = in->guess_read || in->opt_restart ? &src : NULL;
     job.opt_restart = in->opt_restart;
     const int orig_opt_maxit = job.opt_maxit > 0 ? job.opt_maxit : GDFT_OPT_MAXIT;
-    if (single_opt_step && in->work == GJF_OPT) job.opt_maxit = 1;
+    if (single_opt_step && in->work == GJF_OPT) {
+        job.opt_maxit = 1;
+        if (!in->opt_maxtot) in->opt_maxtot = ck.opt.nstep + orig_opt_maxit;
+        job.opt_maxtot = in->opt_maxtot;
+    }
     const char *ckp = (scratch || in->chk[0]) ? path : NULL;
     job.ck = &ck, job.ck_path = ckp;
     log->frame = &frame, log->bl = job.bl, log->job = &job;

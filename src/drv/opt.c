@@ -561,7 +561,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             res->energy = one.energy, res->scf_unconv += 1, total_scf += one.iters;
                 res->s2 = one.s2, res->s2a = one.s2a;
             if (trace) {
-                const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .iters = one.iters, .scf_unconv = 1,
+                const gdft_opt_step info = {.step = nstep, .maxstep = job->opt_maxtot > 0 ? job->opt_maxtot : done + maxit, .iters = one.iters, .scf_unconv = 1,
                                             .res = &one, .opt_conv = job->opt_conv > 0.0f ? job->opt_conv : 1.0f,
                                             .energy = one.energy, .xyz = last};
                 trace(ctx, &info);
@@ -687,7 +687,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                                           .dq = m.dq, .hess = m.hess, .eig = m.eig, .bx_cart = m.bx_cart,
                                           .bx_int = m.bx_int, .lambda = m.lambda, .trust = trust, .scale = m.scale,
                                           .pred = m.pred, .de = de, .depred = depred};
-            const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .converged = converged, .model = &model,
+            const gdft_opt_step info = {.step = nstep, .maxstep = job->opt_maxtot > 0 ? job->opt_maxtot : done + maxit, .converged = converged, .model = &model,
                                         .res = &one, .iters = one.iters, .scf_unconv = one.scf_unconv, .energy = res->energy, .energy_root = res->energy_root,
                                         .n_ex = one.n_ex, .has_osc = one.has_osc, .states = states, .fmax = fmax,
                                         .frms = sqrtf(frms), .dmax = dmax, .drms = sqrtf(drms), .xyz = last, .grad = got, .opt_conv = oc};

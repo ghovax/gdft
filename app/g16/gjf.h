@@ -61,6 +61,7 @@ typedef struct {
     int cartd; /* Cartesian d functions: 6D, the default of 6-31G(d,p) */
     int gfinput, gfprint; /* print the basis as general basis input, and shell by shell */
     int scf_maxit, opt_maxit, scf_qc, grid_lvl;
+    int opt_maxtot; /* reported step total of a chunked optimization; 0 keeps done+maxit */
     double scf_fermi, efield[3]; /* 0 when the route sets none */
     int charge, mult, natm;
     int zmatrix;     /* the molecule is a Z-matrix */
