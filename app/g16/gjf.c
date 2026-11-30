@@ -335,12 +335,13 @@ static int mex_expr(mex_rd *e) {
 }
 
 static int mex_compile(gjf_rd *rd, const gjf_job *job, char lab[][64], int nlab, const char *s, gdft_mexop *x,
-                       int *nxp) {
+                       int *nxp, const char **endp) {
     gdft_mexop tmp[GDFT_MEXPR_OPS];
     mex_rd e = {.p = s, .rd = rd, .job = job, .lab = lab, .nlab = nlab, .x = tmp, .nx = 0};
     if (mex_expr(&e)) return -1;
     mex_sp(&e);
-    if (*e.p) return gjf_fail(rd, "bad GIC expression near: %s", e.p);
+    if (endp) *endp = e.p;
+    else if (*e.p) return gjf_fail(rd, "bad GIC expression near: %s", e.p);
     if (e.nx < 1) return gjf_fail(rd, "empty GIC expression");
     memcpy(x, tmp, (size_t)e.nx * sizeof(*x));
     *nxp = e.nx;
@@ -394,7 +395,8 @@ static int read_gic(gjf_rd *rd, gjf_job *job) {
                 if (!strcasecmp(labs[i], lhs)) return gjf_fail(rd, "duplicate GIC label: %s", lhs);
             gdft_mexop x[GDFT_MEXPR_OPS];
             int nx = 0;
-            if (mex_compile(rd, job, labs, nlab, rhs, x, &nx)) return -1;
+            const char *end = NULL;
+            if (mex_compile(rd, job, labs, nlab, rhs, x, &nx, &end)) return -1;
             gjf_mod m = {.kind = 'X'};
             if (nx == 1 && x[0].op == MEX_PRIM) {
                 m.kind = x[0].kind;
@@ -403,6 +405,26 @@ static int read_gic(gjf_rd *rd, gjf_job *job) {
                 memcpy(m.x, x, (size_t)nx * sizeof(*x));
                 m.nx = nx;
             }
+            const int nw = gjf_split(end, " \t,", words);
+            if (nw < 0) return gjf_fail(rd, "bad GIC trailing options");
+            for (int i = 0; i < nw; i++) {
+                if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen")) continue;
+                else if (!strcasecmp(words[i], "unfreeze")) skip = 1;
+                else if (!strcasecmp(words[i], "s") || !strcasecmp(words[i], "scan")) {
+                    int ns = 0;
+                    double st = 0.0;
+                    if (i + 2 >= nw || !gjf_int(words[i + 1], &ns) || ns < 1 || !gjf_num(words[i + 2], &st))
+                        return gjf_fail(rd, "GIC scan needs nsteps and stepsize");
+                    m.nsteps = ns;
+                    m.step = st;
+                    if (m.kind == 'B') m.step = st * BOHR_ANG;
+                    else if (m.kind != 'X') m.step = st * (3.14159265358979323846 / 180.0);
+                    i += 2;
+                } else if (!strcasecmp(words[i], "value") || !strncasecmp(words[i], "deriv", 5))
+                    return gjf_fail(rd, "GIC Value/Derivative targets are not supported");
+                else return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
+            }
+            if (skip) continue;
             snprintf(labs[nlab], sizeof(labs[0]), "%s", lhs);
             nlab++;
             job->mods[job->nmods++] = m;
@@ -538,7 +560,7 @@ static int read_gic(gjf_rd *rd, gjf_job *job) {
         if (job->nmods >= GJF_MAXMOD) return gjf_fail(rd, "too many GIC coordinates");
         gdft_mexop bx[GDFT_MEXPR_OPS];
         int bnx = 0;
-        if (mex_compile(rd, job, labs, nlab, t, bx, &bnx)) return -1;
+        if (mex_compile(rd, job, labs, nlab, t, bx, &bnx, NULL)) return -1;
         gjf_mod bm = {.kind = 'X'};
         if (bnx == 1 && bx[0].op == MEX_PRIM) {
             bm.kind = bx[0].kind;
