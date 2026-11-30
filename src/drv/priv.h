@@ -157,6 +157,14 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job);
 void gdft_mol_free(gdft_mol *m);
 void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
 void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord, int nthreads);
+/* An explicit Int=/Grid= level wins; 0 (unset) keeps the default fine grid. */
+static inline void gdft_grid_init_job(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord,
+    int nthreads) {
+    if (job->grid_lvl > 0)
+        gdft_grid_init_lvl(g, m, job->grid_lvl, cache_ord, nthreads);
+    else
+        gdft_grid_init(g, m, cache_ord, nthreads);
+}
 /* smaller quadrature (35 radial, 110 angular) for the iterations far from convergence */
 void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads);
 void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads);

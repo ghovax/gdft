@@ -48,7 +48,7 @@ static int polar_fd(const gdft_job *job, double *polard) {
             const gdft_func *fs = dj.func;
             gdft_grid grid = { 0 };
             if (fs->is_dft)
-                gdft_grid_init(&grid, &m, fs->level > 0 ? 1 : 0, dj.nthreads);
+                gdft_grid_init_job(&grid, &m, &dj, fs->level > 0 ? 1 : 0, dj.nthreads);
             gdft_wfn w = { 0 };
             gdft_res dr = { 0 };
             double mark = now_sec(), dp[9] = { 0.0 };
@@ -109,7 +109,7 @@ static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, 
             const gdft_func *fs = dj.func;
             gdft_grid dg = { 0 };
             if (fs->is_dft)
-                gdft_grid_init(&dg, &dm, 1, dj.nthreads);
+                gdft_grid_init_job(&dg, &dm, &dj, 1, dj.nthreads);
             gdft_wfn dw = { 0 };
             gdft_prop dp = { 0 };
             gdft_res dr = { .grad = dgrad, .prop = &dp };
@@ -198,7 +198,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     const gdft_func *fs = job->func;
     gdft_grid grid = { 0 };
     if (fs->is_dft)
-        gdft_grid_init(&grid, &m, (fs->level > 0 || work == GDFT_FORCE || work == GDFT_FREQ) ? 1 : 0, job->nthreads);
+        gdft_grid_init_job(&grid, &m, job, (fs->level > 0 || work == GDFT_FORCE || work == GDFT_FREQ) ? 1 : 0, job->nthreads);
     lap_stage(res->stage_ms, GDFT_ST_GRID, &mark);
 
     gdft_wfn w;

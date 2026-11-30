@@ -399,7 +399,7 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
                 break;
             }
             if (cur_job.func->is_dft)
-                gdft_grid_init(&cur_grid, &cur_m, cur_job.func->level > 0 ? 1 : 0, cur_job.nthreads);
+                gdft_grid_init_job(&cur_grid, &cur_m, &cur_job, cur_job.func->level > 0 ? 1 : 0, cur_job.nthreads);
             own_m = 1;
         }
         gdft_wfn_free(w, &cur_job);
