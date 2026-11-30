@@ -161,6 +161,11 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             if (!eq || !gjf_int(eq + 1, &ns) || ns < 1)
                 return gjf_fail(rd, "Opt MaxStep needs a positive number: %s", opt[i]);
             job->opt_maxstep = (double)ns * 0.01;
+        } else if (!strncasecmp(opt[i], "updatemethod=", 13)) {
+            const char *v = opt[i] + 13;
+            /* the engine updates BFGS for minima and Bofill for saddles; naming that is a no-op */
+            if (!strcasecmp(v, "bfgs") || !strcasecmp(v, "bofill")) continue;
+            return gjf_fail(rd, "unsupported Opt UpdateMethod (only BFGS/Bofill match the engine): %s", opt[i]);
         } else if (gjf_listed(key, LIMIT)) {
             if (cycle_limit(rd, opt[i], &job->opt_maxit)) return -1;
         } else if (!gjf_listed(key, PATH)) {
