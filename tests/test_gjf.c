@@ -659,6 +659,8 @@ static void t_gjf_bad(void) {
         "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf scf=(ptdensity=5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n", "# hf scf=(restart)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "#\n\nt\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n", "#\n\nt\n\n0 1\nH 0 0 0\nH-Bq 0 0 3\n",
+        "#\n\nt\n\n0 1\nH 0 0 0\nBq 0 0 3\n",
     };
     for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
         ASSERT_EQ(parse_text(BAD[i]), -1);
