@@ -237,7 +237,7 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
         else if (!strcasecmp(opt[i], "diagfull"))
             continue; /* the engine always reports the lowest frequencies */
         else if (!strcasecmp(opt[i], "cubic"))
-            cubic = 1; /* third derivatives feed the engine VPT2 */
+            cubic = 1; /* third derivatives feed the engine VPT2; live G16 (205785) rejects Cubic=<value> and any Quartic on the route line */
         else if (!strcasecmp(opt[i], "raman"))
             job->raman = 1;
         else if (!strcasecmp(opt[i], "vcd"))
