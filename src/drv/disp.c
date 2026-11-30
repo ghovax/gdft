@@ -1,15 +1,18 @@
-/* Grimme D3 zero-damping (GD3) and Becke-Johnson damping (GD3BJ) dispersion energy and analytic gradient. */
+/* Grimme D3 zero-damping (GD3) and Becke-Johnson damping (GD3BJ) dispersion energy and analytic gradient.
+ * Reference data (c6ab pair table, reference coordination numbers and counts, covalent
+ * radii, vdW pair radii, r4r2 factors) in d3_tbl.h match s-dftd3 exactly. */
 #include "d3_tbl.h"
 #include "gdft_arena.h"
 #include "priv.h"
 
 static const float D3_K1 = 16.0f, D3_K2 = 4.0f / 3.0f, D3_K3 = 4.0f;
 
-static float c6_pair(int za, int zb, float sa, float sb) {
-    const float pa = D3_POL[za] * sa, pb = D3_POL[zb] * sb;
-    const float c6a = D3_C6[za] * sa * sa, c6b = D3_C6[zb] * sb * sb;
-    const float denom = pb * c6a / pa + pa * c6b / pb;
-    return denom > 1e-20f ? 2.0f * c6a * c6b / denom : 0.0f;
+/* Reference C6 of the pair, column-major [iref + 7*jref] with the first index
+ * always running over the references of the heavier element. */
+static float c6_ref(int za, int zb, int i, int j) {
+    const int hi = za > zb ? za : zb, lo = za > zb ? zb : za;
+    const size_t base = ((size_t)(lo + hi * (hi - 1) / 2) - 1) * (D3_MAXREF * D3_MAXREF);
+    return D3_C6AB[base + (size_t)(za > zb ? i + D3_MAXREF * j : j + D3_MAXREF * i)];
 }
 
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad) {
@@ -24,8 +27,8 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
     float *cn = gdft_take_zeros((size_t)natm * sizeof(float));
     float *dcn_dr = grad ? gdft_take_zeros((size_t)natm * (size_t)natm * sizeof(float)) : NULL;
     float *dE_dcn = grad ? gdft_take_zeros((size_t)natm * sizeof(float)) : NULL;
-    float *wt = gdft_take_zeros((size_t)natm * 4 * sizeof(float));
-    float *dwt = grad ? gdft_take_zeros((size_t)natm * 4 * sizeof(float)) : NULL;
+    float *wt = gdft_take_zeros((size_t)natm * D3_MAXREF * sizeof(float));
+    float *dwt = grad ? gdft_take_zeros((size_t)natm * D3_MAXREF * sizeof(float)) : NULL;
 
     /* 1. Fractional coordination numbers */
     for (int a = 0; a < natm; a++) {
@@ -53,22 +56,22 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
         const int za = m->z[a], nr = D3_NREF[za];
         float sum_w = 0.0f, sum_dw = 0.0f;
         for (int i = 0; i < nr; i++) {
-            const float diff = cn[a] - D3_CNREF[za * 4 + i];
+            const float diff = cn[a] - D3_CNREF[za * D3_MAXREF + i];
             const float w = expf(-D3_K3 * diff * diff);
-            wt[a * 4 + i] = w;
+            wt[a * D3_MAXREF + i] = w;
             sum_w += w;
             if (grad) {
                 const float dw = -2.0f * D3_K3 * diff * w;
-                dwt[a * 4 + i] = dw;
+                dwt[a * D3_MAXREF + i] = dw;
                 sum_dw += dw;
             }
         }
         const float inv_w = sum_w > 1e-30f ? 1.0f / sum_w : 0.0f;
         for (int i = 0; i < nr; i++) {
-            const float wi = wt[a * 4 + i] * inv_w;
+            const float wi = wt[a * D3_MAXREF + i] * inv_w;
             if (grad)
-                dwt[a * 4 + i] = (dwt[a * 4 + i] - wi * sum_dw) * inv_w;
-            wt[a * 4 + i] = wi;
+                dwt[a * D3_MAXREF + i] = (dwt[a * D3_MAXREF + i] - wi * sum_dw) * inv_w;
+            wt[a * D3_MAXREF + i] = wi;
         }
     }
 
@@ -94,19 +97,21 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
             float c6 = 0.0f, dc6_da = 0.0f, dc6_db = 0.0f;
             for (int i = 0; i < nra; i++) {
                 for (int j = 0; j < nrb; j++) {
-                    const float c6ij = c6_pair(za, zb, D3_PSCL[za * 4 + i], D3_PSCL[zb * 4 + j]);
-                    c6 += c6ij * wt[a * 4 + i] * wt[b * 4 + j];
+                    const float c6ij = c6_ref(za, zb, i, j);
+                    c6 += c6ij * wt[a * D3_MAXREF + i] * wt[b * D3_MAXREF + j];
                     if (grad) {
-                        dc6_da += c6ij * dwt[a * 4 + i] * wt[b * 4 + j];
-                        dc6_db += c6ij * wt[a * 4 + i] * dwt[b * 4 + j];
+                        dc6_da += c6ij * dwt[a * D3_MAXREF + i] * wt[b * D3_MAXREF + j];
+                        dc6_db += c6ij * wt[a * D3_MAXREF + i] * dwt[b * D3_MAXREF + j];
                     }
                 }
             }
-            const float qfac = 3.0f * sqrtf(D3_R2R4[za] * D3_R2R4[zb]);
+            const float qfac = 3.0f * D3_R2R4[za] * D3_R2R4[zb];
             const float c8 = qfac * c6;
             const float r0 = sqrtf(qfac); /* sqrt(C8 / C6) */
             const float r6 = r2 * r2 * r2, r8 = r6 * r2;
 
+            const int hi = za > zb ? za : zb, lo = za > zb ? zb : za;
+            const float rvdw = D3_VDWR[(size_t)(lo + hi * (hi - 1) / 2) - 1];
             float e6 = 0.0f, e8 = 0.0f, de_dr = 0.0f, de_dc6 = 0.0f;
             if (bj) {
                 const float r0bj = a1 * r0 + a2;
@@ -120,7 +125,7 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
                 }
             } else {
                 const float sr6 = a1 > 0.0f ? a1 : 1.0f;
-                const float t6 = powf(r / (sr6 * r0), -14.0f), t8 = powf(r / r0, -16.0f);
+                const float t6 = powf(r / (sr6 * rvdw), -14.0f), t8 = powf(r / rvdw, -16.0f);
                 const float f6 = 1.0f / (1.0f + 6.0f * t6), f8 = 1.0f / (1.0f + 6.0f * t8);
                 e6 = -s6 * c6 * f6 / r6;
                 e8 = -s8 * c8 * f8 / r8;
