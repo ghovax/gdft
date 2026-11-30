@@ -468,7 +468,7 @@ static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
         .elems = orb_g.nelem ? orb_g.elems : TEST_BASES, .nelem = orb_g.nelem ? orb_g.nelem : TEST_BASES_COUNT,
         .aux = aux_g.nelem ? aux_g.elems : AUX_BASES, .naux = aux_g.nelem ? aux_g.nelem : (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = NULL,
         .chk = NULL, .nthreads = nthreads,
-        .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root,
+        .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root, .td_noneq = 1,
                 .smult = c->mult, .unres = (!c->rohf && c->mult > 1), .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
         .disp_s6 = c->func == FUNC_B2PLYP ? 0.64 : 1.0,
         .disp_s8 = c->disp == 2 ? (c->func == FUNC_B3LYP ? 1.9889 : c->func == FUNC_PBE0 ? 1.2177 : 0.7875)

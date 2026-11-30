@@ -684,6 +684,7 @@ gdft_job._fields_ = [
     ("nfrozen", ctypes.c_int),
     ("root", ctypes.c_int),
     ("root_tda", ctypes.c_int),
+    ("td_noneq", ctypes.c_int),
     ("nosymm", ctypes.c_int),
     ("rel", ctypes.c_int),
     ("nddo", ctypes.c_int),

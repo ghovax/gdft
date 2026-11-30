@@ -503,6 +503,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .guess_mix = in->guess_mix, .guess_alter = in->n_alter ? &in->alter[0][0] : NULL, .n_alter = in->n_alter,
         .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
         .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
+        .td_noneq = !in->td_eq,
         .nosymm = in->nosymm, .rel = in->rel,
         .nddo = (in->func >= GJF_PM7 && in->func <= GJF_DFTB) ? (int)(in->func - GJF_PM7 + 1) : 0,
         .comp = (in->func >= GJF_G3 && in->func <= GJF_W1U) ? (int)(in->func - GJF_G3 + 1) : 0,
