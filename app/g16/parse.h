@@ -22,6 +22,8 @@ int gjf_blank(const char *s);
 char *gjf_trim(char *s);
 /* Splits at any of seps outside parentheses; returns the token count, -1 on overflow or unbalanced parentheses. */
 int gjf_split(const char *s, const char *seps, char tok[][TOK_CAP]);
+/* split into rows of cols bytes, at most maxrows rows */
+int gjf_split_cap(const char *s, const char *seps, char *tok, size_t cols, int maxrows);
 int gjf_num(const char *s, double *out);
 int gjf_int(const char *s, int *out);
 int gjf_listed(const char *word, const char *const *list);

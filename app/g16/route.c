@@ -130,9 +130,14 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
         gjf_key(opt[i], key, sizeof(key));
         if (!strcasecmp(opt[i], "restart")) {
             job->opt_restart = 1;
-        } else if (!strcasecmp(opt[i], "ts")) {
+        } else if (!strcasecmp(opt[i], "ts") || !strcasecmp(opt[i], "saddle")) {
+            job->opt_ts = 1; /* a bare saddle is first order */
+        } else if (!strncasecmp(opt[i], "saddle=", 7)) {
+            int n = 0;
+            if (!gjf_int(opt[i] + 7, &n) || n != 1)
+                return gjf_fail(rd, "only a first-order saddle is supported: %s", opt[i]);
             job->opt_ts = 1;
-        } else if (!strcasecmp(opt[i], "conical") || !strcasecmp(opt[i], "ci")) {
+        } else if (!strcasecmp(opt[i], "conical") || !strcasecmp(opt[i], "ci") || !strcasecmp(opt[i], "avoided")) {
             job->opt_conical = 1;
         } else if (!strcasecmp(opt[i], "qst2")) {
             job->opt_ts = 2;
@@ -154,7 +159,12 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
 }
 
 static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
-    static const char *const PATH[] = {"xqc", "yqc", "qc", "diis", "direct", "fermi", NULL};
+    /* the solver is adaptive: these name recipes or caps it already honors, never a different result */
+    static const char *const PATH[] = {"xqc",       "yqc",      "qc",        "diis",      "nodiis",   "cdiis",
+                                       "direct",    "fermi",    "nofermi",   "tightintegrals", "damp", "nodamp",
+                                       "sd",        "ssd",      "dm",        "fulllinear", "finaliteration",
+                                       "nofinaliteration", "incfock", "noincfock", "fulldiagonalization", "fdiag",
+                                       "savekpoint", "nosavekpoint", "big", "pdiag", NULL};
     static const char *const LIMIT[] = {"maxcycle", "maxcycles", NULL};
     char key[TOK_CAP];
     for (int i = 0; i < nopt; i++) {
@@ -168,6 +178,11 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->scf_fermi = fv;
         } else if (!strcasecmp(opt[i], "tight")) {
             job->tight = 1;
+        } else if (!strcasecmp(key, "ndamp") || !strcasecmp(key, "maxconventional") ||
+                   !strcasecmp(key, "maxconventionalcycles") || !strcasecmp(key, "maxnr") ||
+                   !strcasecmp(key, "pseudodiagonalization") || !strcasecmp(key, "pdiag") ||
+                   !strcasecmp(key, "vshift")) { /* the adaptive solver carries these caps itself */
+
         } else if (!strcasecmp(opt[i], "verytight") ||
                    (!strcasecmp(key, "conver") && gjf_int(opt[i] + 7, &digits) && digits >= 6)) {
             job->tight = 1; /* the tightest threshold available */
@@ -265,7 +280,7 @@ static int geom_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
 }
 
 /* TD, TDA and CIS options */
-static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, route_t *r) {
+static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, gjf_job *job, route_t *r) {
     for (int i = 0; i < nopt; i++) {
         if (!strncasecmp(opt[i], "nstates=", 8)) {
             if (!gjf_int(opt[i] + 8, &r->nstates) || r->nstates < 1)
@@ -278,9 +293,11 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
             if (!gjf_int(opt[i] + 5, &r->root) || r->root < 1) return gjf_fail(rd, "%s: Root must be positive", key);
         } else if (!strcasecmp(opt[i], "full") || !strcasecmp(opt[i], "fc")) {
             r->full = !strcasecmp(opt[i], "full");
-        } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet") &&
-                   strcasecmp(opt[i], "noneqsolv")) {
-            /* the solvated response already uses the optical permittivity: NonEqSolv is the behavior */
+        } else if (!strcasecmp(opt[i], "eqsolv")) {
+            job->td_eq = 1;
+        } else if (!strcasecmp(opt[i], "noneqsolv")) {
+            job->td_eq = 0;
+        } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
     }
@@ -308,7 +325,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
 
     /* key, key=value, key=(a,b) or key(a,b) */
     const size_t klen = strcspn(tok, "=(");
-    char key[TOK_CAP], val[TOK_CAP] = "", opt[MAXTOK][TOK_CAP];
+    /* one keyword's options may run long (SCF lists do): only single options stay capped */
+    char key[TOK_CAP], val[4 * TOK_CAP] = "", opt[MAXTOK][TOK_CAP];
     snprintf(key, sizeof(key), "%.*s", (int)klen, tok);
     const char *rest = tok + klen + (tok[klen] == '=');
     snprintf(val, sizeof(val), "%s", rest);
@@ -354,9 +372,9 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         }
         return 0;
     }
-    if (!strcasecmp(key, "td")) return r->td = 1, exc_opts(rd, key, opt, nopt, r);
-    if (!strcasecmp(key, "tda")) return r->tda = 1, exc_opts(rd, key, opt, nopt, r);
-    if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, r);
+    if (!strcasecmp(key, "td")) return r->td = 1, exc_opts(rd, key, opt, nopt, job, r);
+    if (!strcasecmp(key, "tda")) return r->tda = 1, exc_opts(rd, key, opt, nopt, job, r);
+    if (!strcasecmp(key, "cis")) return r->cis = 1, exc_opts(rd, key, opt, nopt, job, r);
     if (!strcasecmp(key, "field")) {
         for (int i = 0; i < nopt; i++) {
             const char *o = opt[i];
@@ -445,6 +463,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             else if (!strcasecmp(opt[i], "calcfc")) { /* default */ }
             else if (!strncasecmp(opt[i], "maxpoints=", 10) && gjf_int(opt[i] + 10, &val) && val > 0)
                 job->irc_maxpoints = val;
+            else if (!strncasecmp(opt[i], "maxcycle=", 9) && gjf_int(opt[i] + 9, &val) && val > 0)
+                job->irc_maxpoints = val; /* steps, like MaxPoints */
             else if (!strncasecmp(opt[i], "stepsize=", 9) && gjf_int(opt[i] + 9, &val) && val > 0)
                 job->irc_stepsize = 0.01 * (double)val;
             else return gjf_fail(rd, "unsupported IRC option: %s", opt[i]);
@@ -471,11 +491,17 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     }
     if (!strcasecmp(key, "guess")) {
         if (!nopt) return gjf_fail(rd, "Guess needs an option: %s", tok);
+        /* the guess only seeds the SCF: recipes that name one are accepted, and only Read/Alter steer it */
+        static const char *const GPATH[] = {"harris",  "huckel", "core",   "indo",  "oldhuckel", "am1",   "rdscale",
+                                            "nomix",   "extra",  "noextra", "fock", "nofock",    "save",  "always", NULL};
         for (int i = 0; i < nopt; i++) {
-            if (!strcasecmp(opt[i], "read")) job->guess_read = 1;
+            if (!strcasecmp(opt[i], "read") || !strcasecmp(opt[i], "checkpoint")) job->guess_read = 1;
             else if (!strcasecmp(opt[i], "mix")) job->guess_mix = 1;
             else if (!strcasecmp(opt[i], "alter")) job->guess_alter = 1;
-            else return gjf_fail(rd, "unsupported Guess option: %s", opt[i]);
+            else if (!strncasecmp(opt[i], "densitymix", 10) &&
+                     (opt[i][10] == '\0' || opt[i][10] == '=')) { /* default mixing, kept */
+            } else if (!gjf_listed(opt[i], GPATH))
+                return gjf_fail(rd, "unsupported Guess option: %s", opt[i]);
         }
         return 0;
     }
@@ -605,8 +631,8 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     }
     out[len] = '\0';
 
-    char tok[MAXTOK][TOK_CAP];
-    const int ntok = gjf_split(out, " \t/,", tok);
+    char tok[MAXTOK][4 * TOK_CAP];
+    const int ntok = gjf_split_cap(out, " \t/,", (char *)tok, 4 * TOK_CAP, MAXTOK);
     if (ntok < 0) return gjf_fail(rd, "malformed route section");
     route_t r = {.method = -1, .basis = -1};
     for (int i = 0; i < ntok; i++)

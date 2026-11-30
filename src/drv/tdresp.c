@@ -160,6 +160,7 @@ int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol
     GDFT_SPAN_FN("excited");
     memset(op, 0, sizeof(*op));
     op->w = w, op->job = job, op->m = m, op->grid = grid, op->nthreads = job->nthreads, op->cap = cap;
+    op->noneq = job->td_noneq;
     const int64_t n = w->n, o = m->nocc - nfrozen, v = w->nmo - m->nocc, nn = n * n, dim = o * v;
     op->n = n, op->o = o, op->v = v, op->hyb = (float)job->func->hyb_x;
     op->occ = malloc((size_t)(n * o) * sizeof(float));
@@ -217,7 +218,8 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         return 0;
     }
     if (with_j) gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, op->sym, cnt, NULL, op->coul, op->nthreads);
-    if (with_j && w->solv && gdft_solv_resp(w->solv, op->m, cnt, op->sym, op->coul, !op->static_resp)) return -1;
+    if (with_j && w->solv && gdft_solv_resp(w->solv, op->m, cnt, op->sym, op->coul, op->noneq && !op->static_resp))
+        return -1;
     if (with_k)
         return gdft_df_tk(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads);
     return 0;

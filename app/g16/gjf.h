@@ -51,6 +51,7 @@ typedef struct {
     int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
     int root; /* excited state of interest, from 1 */
     int full; /* excited states correlate every electron: the Full option */
+int td_eq; /* equilibrium PCM response: TD(EqSolv); unset is NonEqSolv */
     int nfrozen; /* core orbitals left out of the excited states, set by the job setup */
     int nosymm, rel, disp, cas_elec, cas_orb;
     int freq;           /* harmonic analysis, after the optimization when the work is one */

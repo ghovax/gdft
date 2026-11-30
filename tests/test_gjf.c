@@ -45,10 +45,21 @@ static void t_gjf_rte(void) {
     ASSERT_TRUE(job.work == GJF_TD && job.func == GJF_B3LYP && job.nstates == 12 && job.spin == 2);
     ASSERT_EQ(parse_text("# b3lyp td=(nstates=3,noneqsolv) scrf=(solvent=water) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_TD && job.nstates == 3 && job.solvent);
+    ASSERT_EQ(parse_text("# b3lyp td=(nstates=3,eqsolv) scrf=(solvent=water) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_TD && job.td_eq);
+    ASSERT_EQ(parse_text("# b3lyp td=(eqsolv,noneqsolv) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(!job.td_eq);
     ASSERT_EQ(parse_text("# pbepbe tda=triplets\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_TDA && job.spin == 1);
     ASSERT_EQ(parse_text("# opt td=(root=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_OPT && job.exc == 1 && job.root == 2);
+    ASSERT_EQ(parse_text("# hf guess=(harris,nomix,save,always,checkpoint) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.guess_read);
+    ASSERT_EQ(parse_text("# hf irc=(maxcycle=7) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.irc_maxpoints, 7);
+    ASSERT_EQ(parse_text("# hf opt=saddle sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.opt_ts, 1);
+    ASSERT_EQ(parse_text("# hf opt=saddle=2 sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.func, GJF_HF);
     ASSERT_TRUE(!strcmp(job.basis, "sto3g"));
@@ -395,6 +406,8 @@ static void t_gjf_p4a(void) {
     ASSERT_EQ(job.grid_lvl, 3);
     ASSERT_TRUE(fabs(job.efield[2] - 0.005) < 1e-12);
     ASSERT_EQ(strcmp(job.oldchk, "old.chk"), 0);
+    ASSERT_EQ(parse_text("# hf scf=(xqc,maxconventional=12,ndamp=4,maxnr=5,pseudodiagonalization=30,vshift=100,tightintegrals,nofinaliteration,incfock,big,pdiag,sd,dm) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.scf_qc, 1);
 }
 
 /* Verify ReadIsotopes, Anharmonic, FCHT, NAC, Conical, Counterpoise, Fragment, and External parsing. */

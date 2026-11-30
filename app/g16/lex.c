@@ -57,24 +57,29 @@ char *gjf_trim(char *s) {
 }
 
 /* Splits at any of seps outside parentheses; returns the token count, -1 on overflow or unbalanced parentheses. */
-int gjf_split(const char *s, const char *seps, char tok[][TOK_CAP]) {
+/* rows of cols bytes; the fixed gjf_split is rows of TOK_CAP */
+int gjf_split_cap(const char *s, const char *seps, char *tok, size_t cols, int maxrows) {
     int n = 0, depth = 0, len = 0;
     for (;; s++) {
         const int end = !*s || (depth == 0 && strchr(seps, *s));
         if (!end) {
             depth += *s == '(';
             depth -= *s == ')';
-            if (len >= TOK_CAP - 1 || depth < 0) return -1;
-            tok[n][len++] = *s;
+            if (len >= (int)cols - 1 || depth < 0) return -1;
+            tok[(size_t)n * cols + (size_t)len++] = *s;
             continue;
         }
         if (len) {
-            tok[n][len] = '\0';
+            tok[(size_t)n * cols + (size_t)len] = '\0';
             len = 0;
-            if (++n == MAXTOK) return -1;
+            if (++n == maxrows) return -1;
         }
         if (!*s) return depth ? -1 : n;
     }
+}
+
+int gjf_split(const char *s, const char *seps, char tok[][TOK_CAP]) {
+    return gjf_split_cap(s, seps, (char *)tok, TOK_CAP, MAXTOK);
 }
 
 int gjf_num(const char *s, double *out) {

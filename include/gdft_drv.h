@@ -223,6 +223,7 @@ typedef struct {
     int root;               /* excited state (from 1, in energy order) whose gradient GDFT_FORCE and gdft_opt_run
                              * take; 0 takes the ground state */
     int root_tda;           /* the root is a Tamm-Dancoff state */
+    int td_noneq;         /* non-equilibrium (optical) PCM response; 0 only for TD(EqSolv) */
     int nosymm;             /* no symmetry labels */
     int rel;                /* 0: non-relativistic, 1: X2C, 2: DKH2 */
     int nddo;               /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO, 5: PM3, 6: ZINDO, 7: INDO, 8: CNDO, 9: DFTB */
