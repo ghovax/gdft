@@ -12,7 +12,8 @@ static double wall_sec(void) {
 }
 
 /* job type of the formatted checkpoint */
-static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC", "Scan", "BOMD", "ADMP"};
+static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC", "Scan", "BOMD", "ADMP", "Polar"};
+_Static_assert(sizeof(JOB_TYPES) / sizeof(JOB_TYPES[0]) == GJF_POLAR + 1, "JOB_TYPES must cover every gjf_work");
 
 typedef struct {
     g16_trace *log;
