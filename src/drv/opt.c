@@ -562,7 +562,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 res->s2 = one.s2, res->s2a = one.s2a;
             if (trace) {
                 const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .iters = one.iters, .scf_unconv = 1,
-                                            .res = &one,
+                                            .res = &one, .opt_conv = job->opt_conv > 0.0f ? job->opt_conv : 1.0f,
                                             .energy = one.energy, .xyz = last};
                 trace(ctx, &info);
             }
@@ -670,7 +670,9 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 drms += d * d / dof;
             }
         }
-        converged = fmax < GDFT_OPT_FMAX && sqrtf(frms) < GDFT_OPT_FRMS && dmax < GDFT_OPT_DMAX && sqrtf(drms) < GDFT_OPT_DRMS;
+        const float oc = job->opt_conv > 0.0f ? job->opt_conv : 1.0f;
+        converged = fmax < oc * GDFT_OPT_FMAX && sqrtf(frms) < oc * GDFT_OPT_FRMS && dmax < oc * GDFT_OPT_DMAX &&
+                    sqrtf(drms) < oc * GDFT_OPT_DRMS;
         GDFT_COUNTER("opt_e", value);
         GDFT_COUNTER("opt_fm", (double)fmax);
         GDFT_COUNTER("opt_fr", (double)sqrtf(frms));
@@ -688,7 +690,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             const gdft_opt_step info = {.step = nstep, .maxstep = done + maxit, .converged = converged, .model = &model,
                                         .res = &one, .iters = one.iters, .scf_unconv = one.scf_unconv, .energy = res->energy, .energy_root = res->energy_root,
                                         .n_ex = one.n_ex, .has_osc = one.has_osc, .states = states, .fmax = fmax,
-                                        .frms = sqrtf(frms), .dmax = dmax, .drms = sqrtf(drms), .xyz = last, .grad = got};
+                                        .frms = sqrtf(frms), .dmax = dmax, .drms = sqrtf(drms), .xyz = last, .grad = got, .opt_conv = oc};
             trace(ctx, &info);
         }
         /* the double geometry accumulates the steps, so rounding does not build up over an optimization */

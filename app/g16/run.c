@@ -33,7 +33,7 @@ static void on_irc_pt(void *ctx, const gdft_irc_pt *pt) {
         fprintf(out, " NET REACTION COORDINATE UP TO THIS POINT = %10.5f\n", pt->rxcoord);
     }
     fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U.\n",
-            g16_method(ic->log->in->func, ic->log->in->rohf ? 2 : ic->log->in->unres), pt->energy);
+            g16_method_job(ic->log->in, ic->log->in->rohf ? 2 : ic->log->in->unres), pt->energy);
 }
 
 static void on_md(void *ctx, const gdft_md_pt *pt) {
@@ -237,7 +237,12 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
 
 void g16_freq_step(gjf_job *in) {
     const char *spin = in->rohf ? "RO" : in->unres ? "U" : "R";
-    snprintf(in->route, sizeof(in->route), "#%s Geom=AllCheck Guess=TCheck GenChk %s%s/%s%s Freq",
+    char iop[64] = "";
+    if (in->iop_custom) {
+        if (in->iop378) snprintf(iop, sizeof(iop), " IOp(3/76=%010d,3/78=%010d)", in->iop376, in->iop378);
+        else snprintf(iop, sizeof(iop), " IOp(3/76=%010d)", in->iop376);
+    }
+    snprintf(in->route, sizeof(in->route), "#%s%s Geom=AllCheck Guess=TCheck GenChk %s%s/%s%s Freq", iop,
              in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T" : "N", spin, g16_func_name(in->func), in->label,
              in->nosymm ? " NoSymm" : "");
     in->link0[0] = '\0';
@@ -264,7 +269,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     }
     log->out = out, log->in = in, log->exe = exe;
     if (print_hdr) { g16_link(log, 1); g16_print_header(log); }
-    g16_func *func = g16_func_open(in->func);
+    g16_func *func = in->iop_custom ? g16_func_open_iop(in, err, sizeof(err)) : g16_func_open(in->func);
     const size_t dof = 3 * (size_t)in->natm;
     double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
     int status = -1;
@@ -289,7 +294,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     if (in->opt_ts >= 2 || in->nchg > 0) in->nosymm = 1;
     if (g16_frame_set(&frame, in, job.bl)) goto done;
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
-    snprintf(ck.method, sizeof(ck.method), "%s", g16_method(in->func, in->rohf ? 2 : in->unres));
+    snprintf(ck.method, sizeof(ck.method), "%s", g16_method_job(in, in->rohf ? 2 : in->unres));
     snprintf(ck.label, sizeof(ck.label), "%s", in->label);
     snprintf(ck.jobtype, sizeof(ck.jobtype), "%s", in->freq && in->work != GJF_OPT ? "Freq" : JOB_TYPES[in->work]);
     if (in->opt_restart) {
@@ -509,9 +514,9 @@ void g16_res_free(gdft_res *res) {
 int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char *err, size_t cap) {
     if (!in || !res) return -1;
     memset(res, 0, sizeof(*res));
-    g16_func *func = g16_func_open(in->func);
+    g16_func *func = in->iop_custom ? g16_func_open_iop(in, err, cap) : g16_func_open(in->func);
     if (!func) {
-        if (err && cap) snprintf(err, cap, "unsupported functional");
+        if (err && cap && !*err) snprintf(err, cap, "unsupported functional");
         return -1;
     }
     const size_t dof = 3 * (size_t)in->natm;

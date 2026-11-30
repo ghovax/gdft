@@ -12,6 +12,7 @@ typedef struct g16_func g16_func;
 
 /* setup.c: the molecular job of one input step with the library's basis, fitting and integral tables */
 g16_func *g16_func_open(gjf_func id);
+g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap);
 void g16_func_close(g16_func *f);
 /* tables of job point into static storage and f; in must outlive the job. The basis sets are read from the shipped
  * files, and in takes the core electrons of its potentials; 0, or -1 with a message in err when a file or an element
@@ -21,6 +22,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
 /* Gaussian name of a method with its spin prefix, such as RB3LYP or UHF */
 const char *g16_func_name(gjf_func id);
 const char *g16_method(gjf_func id, int unres);
+const char *g16_method_job(const gjf_job *in, int unres);
 
 /* mixed.c: fitting integrals of Cartesian orbital and spherical fitting shells, in libcint's calling convention */
 typedef int g16_intg_fn(double *out, int *dims, int *shls, int *atm, int natm, int *bas, int nbas, double *env,

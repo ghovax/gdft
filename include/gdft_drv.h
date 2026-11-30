@@ -241,6 +241,7 @@ typedef struct {
     void *scf_ctx;
     gdft_td_hook on_td; /* called once per excited-state iteration */
     void *td_ctx;
+    float opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
 } gdft_job;
 
 typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA, GDFT_FREQ, GDFT_STAB, GDFT_STAB_OPT } gdft_work;
@@ -413,6 +414,7 @@ typedef struct {
 /* one finished optimization step; the arrays are valid during the call */
 typedef struct {
     int step, maxstep, iters, scf_unconv;
+    float opt_conv; /* threshold scale of this run; 1 is standard */
     double energy; /* ground state */
     double energy_root; /* total energy of job->root, which is what is minimized */
     int n_ex, has_osc;

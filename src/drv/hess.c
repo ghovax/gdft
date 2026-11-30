@@ -245,14 +245,14 @@ static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const float
 
 /* integrals (comp, n, n, nb) over the fitting shells [k0, k1) */
 static void three_center(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int64_t fn, int64_t opt,
-                         int64_t k0, int64_t k1, int64_t comp, const float *keep, float *out) {
+                         int64_t k0, int64_t k1, int64_t comp, int64_t ipmode, const float *keep, float *out) {
     const gdft_dfit *d = &w->df;
     const int64_t n = w->n, nb = d->offs[k1] - d->offs[k0], ao[2] = {0, m->nbas}, aux[2] = {k0, k1};
     const int64_t wsize = gdft_query_work(fn, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
     memset(out, 0, (size_t)(comp * n * n * nb) * sizeof(float));
     /* keep holds ones: every shell pair and fitting shell survives the zero threshold */
     gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, 0, keep, keep, 0.0, m->atm, m->natm, d->bas,
-                  d->nsh, d->env, job->nthreads);
+                   d->nsh, d->env, job->nthreads, ipmode);
 }
 
 /* weights W (n, n, nb) = c_P D + 2 lambda sum_s O c^P O^T of the second-derivative integrals */
@@ -330,7 +330,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     for (int64_t b = 0; b < ncut && !status; b++) {
         const int64_t b0 = d->offs[cut[b]] - n, nb = d->offs[cut[b + 1]] - d->offs[cut[b]];
         const int64_t *own = f.aux_atm + b0;
-        three_center(w, job, m, ci->iperi3c, (int64_t)opt, cut[b], cut[b + 1], 3, keep, first);
+        three_center(w, job, m, ci->iperi3c, (int64_t)opt, cut[b], cut[b + 1], 3, 0, keep, first);
         status = gdft_df_jblk(bl, n, nb, naux, natm, b0, nth, first, NULL, w->D_f, f.coul + b0, own, proj, df_orb, df_aux,
                               aux_coul);
         for (int t = 0; t < used && !status; t++)
@@ -339,8 +339,8 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                                    ch[t].orb_part, ch[t].atm_part);
         if (status) break;
         three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, work, wts);
-        three_center(w, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, keep, same);
-        three_center(w, job, m, ci->eri3c_ipvip, 0, cut[b], cut[b + 1], 9, keep, cross);
+        three_center(w, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, keep, same);
+        three_center(w, job, m, ci->eri3c_ipvip, 0, cut[b], cut[b + 1], 9, 2, keep, cross);
         int64_t nr = 0;
         for (int64_t p = 0; p < nb; p++)
             if (!p || own[p] != own[p - 1]) {

@@ -509,7 +509,7 @@ void gdft_3c_full(int64_t fn, int64_t opt, int64_t wsize, float * out, const int
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float * out, const int64_t * offs, const int64_t * ao_sh, const int64_t * aux_sh, int64_t comp, int64_t n, int64_t naux, int64_t pair_sym, const float * schwarz, const float * aux_bounds, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads);
+void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float * out, const int64_t * offs, const int64_t * ao_sh, const int64_t * aux_sh, int64_t comp, int64_t n, int64_t naux, int64_t pair_sym, const float * schwarz, const float * aux_bounds, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t nthreads, int64_t ipmode);
 /**
  * @brief Mirror upper-triangular AO indices in a 3-center tensor `(comp, n, n, naux)` to lower-triangular entries.
  * @param[in,out] out 3-center tensor mirrored in place, shape `(comp, n, n, naux)` float32.

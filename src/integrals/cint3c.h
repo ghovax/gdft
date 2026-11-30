@@ -20,6 +20,8 @@ int gdft_int3c2e_pair_sph(double *out, const gdft_3c_pair_t *pair, int sk, const
                           const double *env);
 int gdft_int3c2e_pair_ip1_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
                               const double *env);
+int gdft_int3c2e_pair_ip2_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+                              const double *env);
 
 /* Batch-evaluate 4 lk==0, npk==1, nck==1 auxiliary s-shells at once (PCM surface charges). */
 void gdft_int3c2e_pcm4(double *out0, double *out1, double *out2, double *out3, const gdft_3c_pair_t *pair,

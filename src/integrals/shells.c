@@ -905,11 +905,12 @@ void gdft_3c_full(int64_t fn, int64_t opt, int64_t wsize, float *out, const int6
 }
 
 /* output (components, n, n, auxiliary) over ordered orbital shell pairs, screened by Schwarz bounds. */
+/* ipmode selects the comp-9 kernel: 1 = (ip,ip) fast path, else libcint. */
 void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
                                    const int64_t *offs, const int64_t *ao_sh,
                                    const int64_t *aux_sh, int64_t comp, int64_t n, int64_t naux,
                                    int64_t psym, const float *schwarz, const float *qaux,
-                                   double tol, TABLES, int64_t nthreads) {
+                                   double tol, TABLES, int64_t nthreads, int64_t ipmode) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -935,7 +936,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
                 const int64_t i0 = offs[i] - origin, ni = offs[i + 1] - offs[i];
                 const int64_t j0 = offs[j] - origin, nj = offs[j + 1] - offs[j];
                 const int li_d = bas[i * 8 + 1], lj_d = bas[j * 8 + 1];
-                const int pair_ok = (comp == 1 || comp == 3) && li_d <= 2 && lj_d <= 2 &&
+                const int pair_ok = (comp == 1 || comp == 3 || comp == 9) && li_d <= 2 && lj_d <= 2 &&
                                     bas[i * 8 + 3] == 1 && bas[j * 8 + 3] == 1 &&
                                     is_sph_3c(bas, offs, i) && is_sph_3c(bas, offs, j);
                 gdft_3c_prim_t pbuf[64];
@@ -947,7 +948,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
                 }
                 const int64_t ax1 = aux_sh[1];
                 int64_t k = ax0;
-                if (pair.li >= 0 && tol == 0.0) {
+                if (pair.li >= 0 && tol == 0.0 && comp != 9) {
                     for (; k + 4 <= ax1; k += 4) {
                         if (bas[k * 8 + 1] != 0 || bas[(k + 1) * 8 + 1] != 0 || bas[(k + 2) * 8 + 1] != 0 ||
                             bas[(k + 3) * 8 + 1] != 0 || bas[k * 8 + 2] != 1 || bas[(k + 1) * 8 + 2] != 1 ||
@@ -978,8 +979,14 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
                     const int lk_d = bas[k * 8 + 1];
                     int nz_int = 0;
                     if (pair.li >= 0 && lk_d <= 4 && bas[k * 8 + 3] == 1 && is_sph_3c(bas, offs, k)) {
-                        nz_int = comp == 1 ? gdft_int3c2e_pair_sph(blk, &pair, (int)k, atm, bas, env)
-                                           : gdft_int3c2e_pair_ip1_sph(blk, &pair, (int)k, atm, bas, env);
+                        if (comp == 1)
+                            nz_int = gdft_int3c2e_pair_sph(blk, &pair, (int)k, atm, bas, env);
+                        else if (comp == 3)
+                            nz_int = gdft_int3c2e_pair_ip1_sph(blk, &pair, (int)k, atm, bas, env);
+                        else if (ipmode == 1 && pair.li + pair.lj + lk_d <= 6)
+                            nz_int = gdft_int3c2e_pair_ip2_sph(blk, &pair, (int)k, atm, bas, env);
+                        else
+                            nz_int = INTG(fn, blk, shs, env, opt, work);
                     } else {
                         nz_int = INTG(fn, blk, shs, env, opt, work);
                     }

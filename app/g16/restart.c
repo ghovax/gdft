@@ -59,7 +59,7 @@ int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t
     if (bad) return snprintf(err, cap, "cannot read checkpoint %.200s: %s", from, gdft_ckpt_strerror(bad)), -1;
     if (in->opt_restart && !src->opt.nq) return snprintf(err, cap, "the checkpoint holds no optimization to restart"), -1;
     if (in->geom != GJF_GEOM_INPUT && take_mol(in, src, err, cap)) return -1;
-    if (in->opt_restart && (strcmp(src->method, g16_method(in->func, in->unres)) || !same_bas(in, src) ||
+    if (in->opt_restart && (strcmp(src->method, g16_method_job(in, in->unres)) || !same_bas(in, src) ||
                             src->charge != in->charge || src->mult != in->mult))
         return snprintf(err, cap, "Opt=Restart needs the method, basis and charge of the stopped optimization (%s/%s)",
                         src->method, src->label),

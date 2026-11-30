@@ -164,7 +164,7 @@ static void print_nuclei(FILE *out, const gjf_job *in) {
 }
 
 /* the functional codes and scalings Gaussian prints for the supported methods */
-static void print_functional(FILE *out, int func) {
+static void print_functional_id(FILE *out, int func) {
     static const struct {
         int code;
         const char *dft, *name;
@@ -173,6 +173,7 @@ static void print_functional(FILE *out, int func) {
                 [GJF_HF] = {0, "F", "Ex=HF Corr=None", 1.0, {1.0, 1.0, 1.0, 1.0}},
                 [GJF_SVWN5] = {201, "T", "Ex=S Corr=VWN5", 0.0, {1.0, 1.0, 1.0, 1.0}},
                 [GJF_PBE] = {1009, "T", "Ex=PBE Corr=PBE", 0.0, {1.0, 1.0, 1.0, 1.0}},
+                [GJF_BLYP] = {402, "T", "Ex=B Corr=LYP", 0.0, {1.0, 1.0, 1.0, 1.0}},
                 [GJF_B3LYP] = {402, "T", "Ex+Corr=B3LYP", 0.2, {0.8, 0.72, 1.0, 0.81}},
                 [GJF_PBE0] = {1009, "T", "Ex+Corr=PBE1PBE", 0.25, {0.75, 0.75, 1.0, 1.0}}};
     if (func < 0 || func >= GJF_FUNC_COUNT || !FUNC[func].dft) func = GJF_HF;
@@ -181,6 +182,17 @@ static void print_functional(FILE *out, int func) {
     fprintf(out, " ScaDFX=");
     for (int i = 0; i < 4; i++) fprintf(out, "%10.6f", FUNC[func].dfx[i]);
     fprintf(out, " ScalE2=  1.000000  1.000000\n");
+}
+
+static void print_functional(FILE *out, const gjf_job *in) {
+    if (in->iop_custom) {
+        fprintf(out, " IExCor=  402 DFT=T Ex=B%s Corr=LYP ExCW=0 ScaHFX=%10.6f\n", in->iop_hfx > 0.0 ? "+HF" : "",
+                in->iop_hfx);
+        fprintf(out, " ScaDFX=%10.6f%10.6f%10.6f%10.6f ScalE2=  1.000000  1.000000\n", in->iop_dfx[0],
+                in->iop_dfx[1], in->iop_dfx[2], in->iop_dfx[3]);
+        return;
+    }
+    print_functional_id(out, in->func);
 }
 
 void g16_print_header(g16_trace *t) {
@@ -391,7 +403,7 @@ void g16_print_system(g16_trace *t, const gdft_job *job) {
     for (int a = 0; a < in->natm; a++) nelec += in->z[a] - in->ncore[a];
     fprintf(out, "%6d alpha electrons%9d beta electrons\n", (nelec + in->mult - 1) / 2, (nelec - in->mult + 1) / 2);
     fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", g16_nn_energy(in, in->xyz));
-    print_functional(out, in->func);
+    print_functional(out, in);
     if (in->solvent) print_solvent(out, in);
 }
 
@@ -487,7 +499,7 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     t->ncycle = 0;
     if (res->scf_unconv) fprintf(out, " >>>>>>>>>> Convergence criterion not met.\n");
     if (res->e_corr != 0.0)
-        fprintf(out, " E(%s) = %15.10f  E_corr = %13.10f\n", g16_method(t->in->func, t->in->unres), res->energy, res->e_corr);
+        fprintf(out, " E(%s) = %15.10f  E_corr = %13.10f\n", g16_method_job(t->in, t->in->unres), res->energy, res->e_corr);
     const int is_post = (t->in->func == GJF_CCSDT || t->in->func == GJF_CCSD || t->in->func == GJF_MP3 ||
                          t->in->func == GJF_MP4 || t->in->func == GJF_MP4SDQ || t->in->func == GJF_CISD ||
                          t->in->func == GJF_QCISD || t->in->func == GJF_QCISDT);
@@ -502,7 +514,7 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
     else if (t->in->func == GJF_CCSD || t->in->func == GJF_CISD || t->in->func == GJF_QCISD || t->in->func == GJF_QCISDT)
         fprintf(out, " Wavefunction amplitudes converged. E(Corr)= %18.10f\n", res->energy);
     fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U. after %4d cycles\n",
-            is_post ? (t->in->rohf ? "ROHF" : t->in->unres ? "UHF" : "RHF") : g16_method(t->in->func, t->in->rohf ? 2 : t->in->unres),
+            is_post ? (t->in->rohf ? "ROHF" : t->in->unres ? "UHF" : "RHF") : g16_method_job(t->in, t->in->rohf ? 2 : t->in->unres),
             is_post ? (res->energy - res->e_corr) : res->energy, res->iters);
     const gdft_prop *p = t->prop;
     const int props = p && p->ke != 0.0f;

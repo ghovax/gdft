@@ -6,5 +6,7 @@ execute_process(COMMAND git -C "${SRC}" log -1 --format=%cd "--date=format:%e-%b
 if(NOT status EQUAL 0)
     set(rev unknown)
 endif()
+get_filename_component(_bid_dir "${OUT}" DIRECTORY)
+file(MAKE_DIRECTORY "${_bid_dir}")
 file(WRITE "${OUT}.tmp" "#define G16_BUILD \"gdft-${rev}\"\n#define G16_BUILD_DATE \"${date}\"\n")
 configure_file("${OUT}.tmp" "${OUT}" COPYONLY)
