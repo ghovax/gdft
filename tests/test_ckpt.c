@@ -120,12 +120,36 @@ static void fchk_layout_matches(const char *path) {
     gdft_ckpt_free(&a);
 }
 
+static void missing_parents_save(void) {
+    char dir[] = "/tmp/gdft_ck_sub_XXXXXX";
+    char cpath[256], fpath[256];
+    gdft_ckpt a = sample_ckpt_make(), b = {0};
+    FILE *fp;
+    ASSERT_TRUE(mkdtemp(dir) != NULL);
+    snprintf(cpath, sizeof(cpath), "%s/a/b/c.chk", dir);
+    snprintf(fpath, sizeof(fpath), "%s/a/b/c.fchk", dir);
+    ASSERT_EQ(gdft_ckpt_save(&a, cpath), GDFT_CK_OK);
+    ASSERT_EQ(gdft_ckpt_load(&b, cpath), GDFT_CK_OK);
+    ASSERT_EQ(b.natm, NATM);
+    ASSERT_NEAR(b.energy, -1.5, 0.0);
+    gdft_ckpt_free(&b);
+    ASSERT_EQ(gdft_fchk_save(&a, fpath), GDFT_CK_OK);
+    ASSERT_TRUE((fp = fopen(fpath, "r")) != NULL);
+    if (fp) fclose(fp);
+    gdft_ckpt_free(&a);
+    remove(fpath), remove(cpath);
+    snprintf(cpath, sizeof(cpath), "%s/a/b", dir);
+    rmdir(cpath), snprintf(cpath, sizeof(cpath), "%s/a", dir);
+    rmdir(cpath), rmdir(dir);
+}
+
 int main(void) {
     char path[] = "/tmp/gdft_ck_XXXXXX";
     const int fd = mkstemp(path);
     if (fd < 0) return EXIT_FAILURE;
     close(fd);
     checkpoint_round_trips(path);
+    missing_parents_save();
     damaged_files_fail(path);
     fchk_layout_matches(path);
     remove(path);
