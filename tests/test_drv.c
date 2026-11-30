@@ -696,6 +696,28 @@ static void t_drv_solv(void) {
     g16_func_close(f);
 }
 
+/* static dipole polarizabilities from CPHF against analytic PySCF CPHF on the same molecule */
+static void t_drv_polar(void) {
+    static const char *INPUT[2] = {"# hf/sto-3g nosymm polar\n\nw\n\n0 1\nO 0 0 .1173\nH 0 .7572 -.4692\nH 0 -.7572 -.4692\n\n",
+                                   "# b3lyp/def2svp nosymm polar\n\nw\n\n0 1\nO 0 0 .1173\nH 0 .7572 -.4692\nH 0 -.7572 -.4692\n\n"};
+    g16_func *hf = g16_func_open(GJF_HF), *hyb = g16_func_open(GJF_B3LYP);
+    ASSERT_TRUE(hf != NULL && hyb != NULL);
+    for (int k = 0; k < 2; k++) {
+        const char *cur = INPUT[k];
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, k ? hyb : hf, 2, ERR, sizeof(ERR)), 0);
+        gdft_freq freq = {0};
+        gdft_res res = {.freq = &freq};
+        ASSERT_EQ(gdft_job_run(&job, GDFT_POLAR, NULL, &res), 0);
+        /* cluster-validated refs: HF vs system G16 xx 0.0419086 yy 5.20973 zz 2.12716 */
+        static const double REF[2][9] = {{0.041913, 0.0, 0.0, 0.0, 5.210349, 0.0, 0.0, 0.0, 2.127296},
+                                         {3.114581, 0.0, 0.0, 0.0, 7.175489, 0.0, 0.0, 0.0, 5.319858}};
+        for (int i = 0; i < 9; i++) ASSERT_NEAR(freq.polar[i], REF[k][i], 2e-6);
+    }
+    g16_func_close(hf), g16_func_close(hyb);
+}
+
 /* minimal bases leave these atoms without virtual orbitals, so no response exists */
 static void t_drv_atom(void) {
     static const char *INPUT[2] = {"# hf/sto-3g\n\nhe\n\n0 1\nHe 0 0 0\n\n", "# uhf/sto-3g\n\nh\n\n0 2\nH 0 0 0\n\n"};
@@ -883,6 +905,7 @@ int main(void) {
     t_drv_hess();
     t_drv_ring();
     t_drv_solv();
+    t_drv_polar();
     t_drv_atom();
     t_drv_uhf();
     scf_limit_stops(f);

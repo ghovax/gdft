@@ -246,7 +246,7 @@ typedef struct {
     float opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
 } gdft_job;
 
-typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA, GDFT_FREQ, GDFT_STAB, GDFT_STAB_OPT } gdft_work;
+typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA, GDFT_FREQ, GDFT_STAB, GDFT_STAB_OPT, GDFT_POLAR } gdft_work;
 
 enum {
     GDFT_ST_GRID,

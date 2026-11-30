@@ -14,7 +14,7 @@ typedef enum {
     GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X,
     GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO, GJF_PM3, GJF_ZINDO, GJF_INDO, GJF_CNDO, GJF_DFTB, GJF_FUNC_COUNT
 } gjf_func;
-typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC, GJF_SCAN_JOB, GJF_BOMD, GJF_ADMP } gjf_work;
+typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC, GJF_SCAN_JOB, GJF_BOMD, GJF_ADMP, GJF_POLAR } gjf_work;
 typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
 /* where the molecule comes from: the input, the checkpoint (Geom=Check), or the checkpoint together with title,
  * charge and multiplicity (Geom=AllCheck, Opt=Restart) */
@@ -77,7 +77,7 @@ int td_eq; /* equilibrium PCM response: TD(EqSolv); unset is NonEqSolv */
     int ncore[GJF_MAXATM]; /* core electrons the potentials replace, set by the job setup */
     double xyz[3 * GJF_MAXATM], xyz2[3 * GJF_MAXATM], xyz3[3 * GJF_MAXATM]; /* bohr */
     gjf_mod mods[GJF_MAXMOD];
-    int nmods, scan_mode, prop_flags, charge_flag, nchg;
+    int nmods, scan_mode, gic, prop_flags, charge_flag, nchg; /* gic: 1 bare path, 2 section follows */
     double chg_xyz[3 * GJF_MAXCHG], chg_q[GJF_MAXCHG];
     int oniom_layers, oniom_embed, oniom_func[3];
     const char *oniom_basis[3];
