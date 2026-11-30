@@ -42,8 +42,11 @@ int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
     if (atom_params(rd, job, head)) return -1;
     char *dash = strchr(head, '-');
     if (dash) {
-        if (strncasecmp(dash, "-Bq", 3) == 0) return gjf_fail(rd, "ghost atoms are not supported: %s", tok);
+        if (strncasecmp(dash, "-Bq", 3) == 0 || strncasecmp(dash, "-Ghost", 6) == 0)
+            return gjf_fail(rd, "ghost atoms are not supported: %s", tok);
         *dash = '\0'; /* molecular mechanics type and charge have no effect on these methods */
+    } else if (!strcasecmp(head, "Bq")) {
+        return gjf_fail(rd, "ghost atoms are not supported: %s", tok);
     }
     int z;
     if (!gjf_int(head, &z)) {
