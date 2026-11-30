@@ -1,6 +1,7 @@
 /* One step of the input: Link 0, route, title, charge and multiplicity, then the molecule. */
 #include "parse.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <ctype.h>
 #include <string.h>
 #include <strings.h>
@@ -154,16 +155,195 @@ static int read_gen(gjf_rd *rd, gjf_job *job) {
     return 0;
 }
 
-/* Generalized internal coordinates: label(options)=expression, a bare expression, or trailing options; brackets read as parens and '!' comments. Only structural R/A/D coordinates map onto the constraint machinery. */
-static int gic_kind(gjf_rd *rd, const char *name, int *kind, int *nat) {
+/* structural primaries; shared by the section reader and the expression compiler */
+static int mex_primkind(const char *name, int *kind, int *nat) {
     if (!strcasecmp(name, "r") || !strcasecmp(name, "b") || !strcasecmp(name, "bond") || !strcasecmp(name, "stretch"))
         *kind = 'B', *nat = 2;
     else if (!strcasecmp(name, "a") || !strcasecmp(name, "angle") || !strcasecmp(name, "bend"))
         *kind = 'A', *nat = 3;
+    else if (!strcasecmp(name, "l") || !strcasecmp(name, "linear") || !strcasecmp(name, "lin"))
+        *kind = 'L', *nat = 3;
     else if (!strcasecmp(name, "d") || !strcasecmp(name, "dihedral") || !strcasecmp(name, "torsion"))
         *kind = 'D', *nat = 4;
     else
-        return gjf_fail(rd, "unsupported GIC coordinate (only structural R/A/D map onto the engine): %s", name);
+        return -1;
+    return 0;
+}
+
+/* RPN expression compiler for generalized coordinates: numbers, R/A/D/L primaries, earlier labels,
+ * + - * / ^, unary minus, parentheses and sqrt/sin/cos/exp/log/abs. Labels resolve to earlier
+ * coordinates only,
+ * so the runtime reference graph stays acyclic. */
+typedef struct {
+    const char *p;
+    gjf_rd *rd;
+    const gjf_job *job;
+    char (*lab)[64];
+    int nlab;
+    gdft_mexop *x;
+    int nx;
+} mex_rd;
+
+static int mex_expr(mex_rd *e);
+static int mex_term(mex_rd *e);
+static int mex_un(mex_rd *e);
+static int mex_pow2(mex_rd *e);
+static int mex_atom(mex_rd *e);
+
+static int mex_emit(mex_rd *e, gdft_mexop o) {
+    if (e->nx >= GDFT_MEXPR_OPS) return gjf_fail(e->rd, "GIC expression is too long");
+    e->x[e->nx++] = o;
+    return 0;
+}
+
+static void mex_sp(mex_rd *e) {
+    while (*e->p == ' ' || *e->p == '\t') e->p++;
+}
+
+static int mex_num(mex_rd *e) {
+    char *end = NULL;
+    const double v = strtod(e->p, &end);
+    if (end == e->p) return gjf_fail(e->rd, "bad GIC expression near: %s", e->p);
+    e->p = end;
+    return mex_emit(e, (gdft_mexop){.op = MEX_CONST, .v = v});
+}
+
+static int mex_atom(mex_rd *e) {
+    mex_sp(e);
+    if (*e->p == '(') {
+        e->p++;
+        if (mex_expr(e)) return -1;
+        mex_sp(e);
+        if (*e->p != ')') return gjf_fail(e->rd, "bad GIC expression: missing )");
+        e->p++;
+        return 0;
+    }
+    if (isdigit((unsigned char)*e->p) || *e->p == '.') return mex_num(e);
+    if (!isalpha((unsigned char)*e->p) && *e->p != '_') return gjf_fail(e->rd, "bad GIC expression near: %s", e->p);
+    const char *s = e->p;
+    while (isalnum((unsigned char)*e->p) || *e->p == '_') e->p++;
+    const size_t n = (size_t)(e->p - s);
+    char id[32];
+    if (n >= sizeof(id)) return gjf_fail(e->rd, "bad GIC name");
+    memcpy(id, s, n);
+    id[n] = 0;
+    const char *q = e->p;
+    while (*q == ' ' || *q == '\t') q++;
+    if (*q == '(') {
+        e->p = q + 1;
+        int kind = 0, nat = 0;
+        if (!mex_primkind(id, &kind, &nat)) {
+            int at[4] = {0, 0, 0, 0};
+            for (int i = 0; i < nat; i++) {
+                mex_sp(e);
+                if (*e->p == '*') return gjf_fail(e->rd, "GIC wildcards are not supported");
+                char *end = NULL;
+                const long v = strtol(e->p, &end, 10);
+                if (end == e->p) return gjf_fail(e->rd, "GIC atom index is not an integer");
+                e->p = end;
+                if (v < 1 || v > e->job->natm) return gjf_fail(e->rd, "GIC atom index out of range");
+                at[i] = (int)v - 1;
+                mex_sp(e);
+                if (i + 1 < nat) {
+                    if (*e->p != ',') return gjf_fail(e->rd, "GIC coordinate needs %d atoms", nat);
+                    e->p++;
+                }
+            }
+            mex_sp(e);
+            if (*e->p != ')') return gjf_fail(e->rd, "GIC coordinate needs %d atoms", nat);
+            e->p++;
+            gdft_mexop o = {.op = MEX_PRIM, .kind = kind};
+            memcpy(o.atm, at, sizeof(at));
+            return mex_emit(e, o);
+        }
+        int op = 0;
+        if (!strcasecmp(id, "sqrt")) op = MEX_SQRT;
+        else if (!strcasecmp(id, "sin")) op = MEX_SIN;
+        else if (!strcasecmp(id, "cos")) op = MEX_COS;
+        else if (!strcasecmp(id, "exp")) op = MEX_EXP;
+        else if (!strcasecmp(id, "log")) op = MEX_LOG;
+        else if (!strcasecmp(id, "abs")) op = MEX_ABS;
+        else return gjf_fail(e->rd, "unsupported GIC function or coordinate: %s", id);
+        if (mex_expr(e)) return -1;
+        mex_sp(e);
+        if (*e->p != ')') return gjf_fail(e->rd, "bad GIC expression: missing )");
+        e->p++;
+        return mex_emit(e, (gdft_mexop){.op = op});
+    }
+    for (int i = 0; i < e->nlab; i++)
+        if (!strcasecmp(e->lab[i], id)) return mex_emit(e, (gdft_mexop){.op = MEX_REF, .atm = {i, 0, 0, 0}});
+    return gjf_fail(e->rd, "unknown GIC label: %s", id);
+}
+
+static int mex_pow2(mex_rd *e) {
+    if (mex_atom(e)) return -1;
+    mex_sp(e);
+    if (*e->p == '^') {
+        e->p++;
+        if (mex_un(e)) return -1;
+        return mex_emit(e, (gdft_mexop){.op = MEX_POW});
+    }
+    return 0;
+}
+
+static int mex_un(mex_rd *e) {
+    mex_sp(e);
+    if (*e->p == '-') {
+        e->p++;
+        if (mex_un(e)) return -1;
+        return mex_emit(e, (gdft_mexop){.op = MEX_NEG});
+    }
+    if (*e->p == '+') {
+        e->p++;
+        return mex_un(e);
+    }
+    return mex_pow2(e);
+}
+
+static int mex_term(mex_rd *e) {
+    if (mex_un(e)) return -1;
+    for (;;) {
+        mex_sp(e);
+        if (*e->p == '*') {
+            e->p++;
+            if (mex_un(e)) return -1;
+            if (mex_emit(e, (gdft_mexop){.op = MEX_MUL})) return -1;
+        } else if (*e->p == '/') {
+            e->p++;
+            if (mex_un(e)) return -1;
+            if (mex_emit(e, (gdft_mexop){.op = MEX_DIV})) return -1;
+        } else
+            return 0;
+    }
+}
+
+static int mex_expr(mex_rd *e) {
+    if (mex_term(e)) return -1;
+    for (;;) {
+        mex_sp(e);
+        if (*e->p == '+') {
+            e->p++;
+            if (mex_term(e)) return -1;
+            if (mex_emit(e, (gdft_mexop){.op = MEX_ADD})) return -1;
+        } else if (*e->p == '-') {
+            e->p++;
+            if (mex_term(e)) return -1;
+            if (mex_emit(e, (gdft_mexop){.op = MEX_SUB})) return -1;
+        } else
+            return 0;
+    }
+}
+
+static int mex_compile(gjf_rd *rd, const gjf_job *job, char lab[][64], int nlab, const char *s, gdft_mexop *x,
+                       int *nxp) {
+    gdft_mexop tmp[GDFT_MEXPR_OPS];
+    mex_rd e = {.p = s, .rd = rd, .job = job, .lab = lab, .nlab = nlab, .x = tmp, .nx = 0};
+    if (mex_expr(&e)) return -1;
+    mex_sp(&e);
+    if (*e.p) return gjf_fail(rd, "bad GIC expression near: %s", e.p);
+    if (e.nx < 1) return gjf_fail(rd, "empty GIC expression");
+    memcpy(x, tmp, (size_t)e.nx * sizeof(*x));
+    *nxp = e.nx;
     return 0;
 }
 
@@ -175,79 +355,201 @@ static int gic_atom(gjf_rd *rd, const char *w, const gjf_job *job, int *idx) {
 
 static int read_gic(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP], tok[MAXTOK][TOK_CAP], words[MAXTOK][TOK_CAP];
+    char labs[GJF_MAXMOD][64];
+    int nlab = 0;
+    memset(labs, 0, sizeof(labs));
     while (gjf_line(rd, line) && !gjf_blank(line)) {
         for (char *c = line; *c; c++) {
             if (*c == '!') { *c = 0; break; }
             if (*c == '[' || *c == '{') *c = '(';
             if (*c == ']' || *c == '}') *c = ')';
         }
-        char *expr = line;
-        int skip = 0; /* UnFreeze drops the coordinate back to fully active */
-        if (strchr(line, '=')) {
-            expr = strchr(line, '=') + 1;
-            *strchr(line, '=') = 0;
-            char *lp = strchr(line, '(');
+        char *eq = strchr(line, '=');
+        if (eq) { /* LABEL[(opts)] = expression */
+            *eq = 0;
+            char *lhs = gjf_trim(line), *rhs = gjf_trim(eq + 1);
+            if (!*lhs) return gjf_fail(rd, "bad GIC entry: missing label");
+            if (!*rhs) return gjf_fail(rd, "bad GIC entry: missing expression");
+            char *lp = strchr(lhs, '(');
+            int skip = 0;
             if (lp) {
                 char *rp = strrchr(lp, ')');
-                if (!rp) return gjf_fail(rd, "bad GIC label options");
+                if (!rp || rp[1]) return gjf_fail(rd, "bad GIC label options");
                 *rp = 0;
+                *lp = 0;
+                lhs = gjf_trim(lhs);
                 const int nw = gjf_split(lp + 1, " \t,", words);
                 if (nw < 0) return gjf_fail(rd, "bad GIC label options");
                 for (int i = 0; i < nw; i++) {
                     if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen")) continue;
-                    if (!strcasecmp(words[i], "unfreeze")) skip = 1;
+                    else if (!strcasecmp(words[i], "unfreeze")) skip = 1;
                     else return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
                 }
             }
+            if (!*lhs || strchr(lhs, ' ') || strchr(lhs, '\t') || strlen(lhs) >= sizeof(labs[0]))
+                return gjf_fail(rd, "bad GIC label: %s", lhs);
+            if (skip) continue;
+            if (job->nmods >= GJF_MAXMOD) return gjf_fail(rd, "too many GIC coordinates");
+            for (int i = 0; i < nlab; i++)
+                if (!strcasecmp(labs[i], lhs)) return gjf_fail(rd, "duplicate GIC label: %s", lhs);
+            gdft_mexop x[GDFT_MEXPR_OPS];
+            int nx = 0;
+            if (mex_compile(rd, job, labs, nlab, rhs, x, &nx)) return -1;
+            gjf_mod m = {.kind = 'X'};
+            if (nx == 1 && x[0].op == MEX_PRIM) {
+                m.kind = x[0].kind;
+                memcpy(m.atm, x[0].atm, sizeof(m.atm));
+            } else {
+                memcpy(m.x, x, (size_t)nx * sizeof(*x));
+                m.nx = nx;
+            }
+            snprintf(labs[nlab], sizeof(labs[0]), "%s", lhs);
+            nlab++;
+            job->mods[job->nmods++] = m;
+            continue;
         }
-        expr = gjf_trim(expr);
-        if (!*expr) continue; /* comment-only line */
-        char *lp = strchr(expr, '(');
-        if (!lp) { /* standalone global instruction */
-            const int nw = gjf_split(expr, " \t,", words);
-            if (nw < 0) return gjf_fail(rd, "bad GIC entry");
-            if (nw == 1 && !strcasecmp(words[0], "unfreezeall")) { /* default is active already */
-                int kept = 0;
-                for (int m = 0; m < job->nmods; m++)
-                    if (job->mods[m].nsteps > 0) job->mods[kept++] = job->mods[m];
+        char *t = gjf_trim(line);
+        if (!*t) continue;
+        const int nw0 = gjf_split(t, " \t,", words);
+        if (nw0 < 0) return gjf_fail(rd, "bad GIC entry");
+        if (nw0 >= 1 && !strchr(t, '(')) {
+            /* a lone instruction, or a bare LABEL with trailing options */
+            if (!strcasecmp(words[0], "unfreezeall")) {
+                int kept = 0, map[GJF_MAXMOD];
+                for (int m = 0; m < job->nmods; m++) {
+                    map[m] = job->mods[m].nsteps > 0 ? kept : -1;
+                    if (job->mods[m].nsteps > 0) kept++;
+                }
+                for (int m = 0; m < job->nmods; m++) {
+                    if (map[m] < 0) continue;
+                    if (job->mods[m].kind == 'X') {
+                        for (int i = 0; i < job->mods[m].nx; i++)
+                            if (job->mods[m].x[i].op == MEX_REF) {
+                                const int r = map[job->mods[m].x[i].atm[0]];
+                                if (r < 0) return gjf_fail(rd, "UnFreezeAll drops a coordinate a scan expression needs");
+                                job->mods[m].x[i].atm[0] = r;
+                            }
+                    }
+                    if (map[m] != m) {
+                        job->mods[map[m]] = job->mods[m];
+                        snprintf(labs[map[m]], sizeof(labs[0]), "%s", labs[m]);
+                    }
+                }
                 job->nmods = kept;
+                nlab = kept;
                 continue;
             }
-            return gjf_fail(rd, "unsupported GIC entry: %s", expr);
+            if (!strcasecmp(words[0], "freezeall") || !strcasecmp(words[0], "removeall") || !strcasecmp(words[0], "value") ||
+                !strcasecmp(words[0], "derivative") || !strcasecmp(words[0], "atoms") ||
+                !strcasecmp(words[0], "rotors") || !strcasecmp(words[0], "rotor") || !strcasecmp(words[0], "fragments"))
+                return gjf_fail(rd, "unsupported GIC entry: %s", words[0]);
+            int li = -1;
+            for (int i = 0; i < nlab; i++)
+                if (!strcasecmp(labs[i], words[0])) li = i;
+            if (li < 0) return gjf_fail(rd, "unsupported GIC entry: %s", t);
+            if (nw0 == 1) continue;
+            for (int i = 1; i < nw0; i++) {
+                if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen")) continue;
+                else if (!strcasecmp(words[i], "unfreeze")) {
+                    for (int m = 0; m < job->nmods; m++) {
+                        if (job->mods[m].kind != 'X') continue;
+                        for (int k = 0; k < job->mods[m].nx; k++)
+                            if (job->mods[m].x[k].op == MEX_REF) {
+                                if (job->mods[m].x[k].atm[0] == li)
+                                    return gjf_fail(rd, "UnFreeze drops a coordinate an expression needs");
+                                if (job->mods[m].x[k].atm[0] > li) job->mods[m].x[k].atm[0]--;
+                            }
+                    }
+                    for (int m = li; m + 1 < job->nmods; m++) {
+                        job->mods[m] = job->mods[m + 1];
+                        snprintf(labs[m], sizeof(labs[0]), "%s", labs[m + 1]);
+                    }
+                    job->nmods--;
+                    nlab--;
+                    break;
+                } else if (!strcasecmp(words[i], "s") || !strcasecmp(words[i], "scan")) {
+                    int ns = 0;
+                    double st = 0.0;
+                    if (i + 2 >= nw0 || !gjf_int(words[i + 1], &ns) || ns < 1 || !gjf_num(words[i + 2], &st))
+                        return gjf_fail(rd, "GIC scan needs nsteps and stepsize");
+                    job->mods[li].nsteps = ns;
+                    job->mods[li].step = st;
+                    if (job->mods[li].kind == 'B') job->mods[li].step = st * BOHR_ANG;
+                    else if (job->mods[li].kind != 'X') job->mods[li].step = st * (3.14159265358979323846 / 180.0);
+                    i += 2;
+                } else if (!strcasecmp(words[i], "value") || !strncasecmp(words[i], "deriv", 5))
+                    return gjf_fail(rd, "GIC Value/Derivative targets are not supported");
+                else return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
+            }
+            continue;
         }
-        *lp = 0;
+        /* NAME(...) with a structural NAME keeps the old primitive path */
+        char *lp = strchr(t, '(');
+        char *np = t;
+        while (*np == ' ' || *np == '\t') np++;
+        char *ne = np;
+        while (isalnum((unsigned char)*ne) || *ne == '_') ne++;
         char name[TOK_CAP];
-        snprintf(name, sizeof(name), "%s", gjf_trim(expr));
-        char *rp = strrchr(lp + 1, ')');
-        if (!rp) return gjf_fail(rd, "bad GIC coordinate: %s", expr);
-        *rp = 0;
+        const size_t nn = (size_t)(ne - np);
+        if (nn >= sizeof(name)) return gjf_fail(rd, "bad GIC coordinate: %s", t);
+        memcpy(name, np, nn);
+        name[nn] = 0;
         int kind = 0, nat = 0;
-        if (gic_kind(rd, name, &kind, &nat)) return -1;
-        const int na = gjf_split(lp + 1, " \t,", tok);
-        if (na != nat) return gjf_fail(rd, "GIC coordinate needs %d atoms: %s", nat, name);
+        if (!mex_primkind(name, &kind, &nat) && ne == lp) {
+            *lp = 0;
+            char *rp = strrchr(lp + 1, ')');
+            if (!rp) return gjf_fail(rd, "bad GIC coordinate: %s", t);
+            *rp = 0;
+            const int na = gjf_split(lp + 1, " \t,", tok);
+            if (na != nat) return gjf_fail(rd, "GIC coordinate needs %d atoms: %s", nat, name);
+            if (job->nmods >= GJF_MAXMOD) return gjf_fail(rd, "too many GIC coordinates");
+            gjf_mod m = {.kind = kind};
+            for (int i = 0; i < nat; i++) {
+                int idx = 0;
+                if (gic_atom(rd, tok[i], job, &idx)) return -1;
+                m.atm[i] = idx - 1;
+            }
+            const int nw = gjf_split(rp + 1, " \t,", words);
+            if (nw < 0) return gjf_fail(rd, "bad GIC trailing options");
+            int skip = 0;
+            for (int i = 0; i < nw; i++) {
+                if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen")) continue;
+                else if (!strcasecmp(words[i], "unfreeze")) skip = 1;
+                else if (!strcasecmp(words[i], "s") || !strcasecmp(words[i], "scan")) {
+                    int ns = 0;
+                    double st = 0.0;
+                    if (i + 2 >= nw || !gjf_int(words[i + 1], &ns) || ns < 1 || !gjf_num(words[i + 2], &st))
+                        return gjf_fail(rd, "GIC scan needs nsteps and stepsize");
+                    m.nsteps = ns;
+                    m.step = (kind == 'B') ? st * BOHR_ANG : st * (3.14159265358979323846 / 180.0);
+                    i += 2;
+                } else if (!strcasecmp(words[i], "value") || !strncasecmp(words[i], "deriv", 5))
+                    return gjf_fail(rd, "GIC Value/Derivative targets are not supported");
+                else return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
+            }
+            if (!skip) {
+                memset(labs[nlab], 0, sizeof(labs[0]));
+                nlab++;
+                job->mods[job->nmods++] = m;
+            }
+            continue;
+        }
+        /* otherwise the whole line must be a bare expression */
         if (job->nmods >= GJF_MAXMOD) return gjf_fail(rd, "too many GIC coordinates");
-        gjf_mod m = {.kind = kind};
-        for (int i = 0; i < nat; i++) {
-            int idx = 0;
-            if (gic_atom(rd, tok[i], job, &idx)) return -1;
-            m.atm[i] = idx - 1;
+        gdft_mexop bx[GDFT_MEXPR_OPS];
+        int bnx = 0;
+        if (mex_compile(rd, job, labs, nlab, t, bx, &bnx)) return -1;
+        gjf_mod bm = {.kind = 'X'};
+        if (bnx == 1 && bx[0].op == MEX_PRIM) {
+            bm.kind = bx[0].kind;
+            memcpy(bm.atm, bx[0].atm, sizeof(bm.atm));
+        } else {
+            memcpy(bm.x, bx, (size_t)bnx * sizeof(*bx));
+            bm.nx = bnx;
         }
-        const int nw = gjf_split(rp + 1, " \t,", words);
-        if (nw < 0) return gjf_fail(rd, "bad GIC trailing options");
-        for (int i = 0; i < nw; i++) {
-            if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen")) continue;
-            else if (!strcasecmp(words[i], "unfreeze")) skip = 1;
-            else if (!strcasecmp(words[i], "s") || !strcasecmp(words[i], "scan")) {
-                int ns = 0;
-                double st = 0.0;
-                if (i + 2 >= nw || !gjf_int(words[i + 1], &ns) || ns < 1 || !gjf_num(words[i + 2], &st))
-                    return gjf_fail(rd, "GIC scan needs nsteps and stepsize");
-                m.nsteps = ns;
-                m.step = (kind == 'B') ? st * BOHR_ANG : st * (3.14159265358979323846 / 180.0);
-                i += 2;
-            } else return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
-        }
-        if (!skip) job->mods[job->nmods++] = m;
+        memset(labs[nlab], 0, sizeof(labs[0]));
+        nlab++;
+        job->mods[job->nmods++] = bm;
     }
     return 0;
 }

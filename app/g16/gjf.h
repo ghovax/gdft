@@ -1,9 +1,17 @@
 /* Reader of the Gaussian input format (.gjf, .com), restricted to what the molecular drivers can run. */
 #pragma once
 #include <stddef.h>
+#include "gdft/gdft_gic.h"
 
 enum { GJF_MAXATM = 512, GJF_TEXT = 1024, GJF_MAXMOD = 16, GJF_MAXCHG = 256 };
-typedef struct { int kind; int atm[4]; int nsteps; double step; } gjf_mod;
+typedef struct {
+    int kind;
+    int atm[4];
+    int nsteps;
+    double step;
+    gdft_mexop x[GDFT_MEXPR_OPS]; /* RPN program when kind is X */
+    int nx;                       /* operations used */
+} gjf_mod;
 
 typedef enum {
     GJF_HF = 0, GJF_SVWN5, GJF_PBE, GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91,

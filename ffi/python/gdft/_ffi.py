@@ -372,6 +372,10 @@ class gjf_job(ctypes.Structure):
     pass
 
 
+class gjf_mexop(ctypes.Structure):
+    pass
+
+
 class gjf_mod(ctypes.Structure):
     pass
 
@@ -735,11 +739,19 @@ gdft_metfac._fields_ = [
     ("lowf", ctypes.POINTER(ctypes.c_float)),
     ("rm12", ctypes.POINTER(ctypes.c_float)),
 ]
+gjf_mexop._fields_ = [
+    ("op", ctypes.c_int),
+    ("kind", ctypes.c_int),
+    ("atm", (ctypes.c_int * 4)),
+    ("v", ctypes.c_double),
+]
 gdft_mod._fields_ = [
     ("kind", ctypes.c_int),
     ("atm", (ctypes.c_int * 4)),
     ("nsteps", ctypes.c_int),
     ("step", ctypes.c_double),
+    ("x", (gjf_mexop * 48)),
+    ("nx", ctypes.c_int),
 ]
 gdft_oniom_spec._fields_ = [
     ("nlayers", ctypes.c_int),
@@ -982,6 +994,8 @@ gjf_mod._fields_ = [
     ("atm", (ctypes.c_int * 4)),
     ("nsteps", ctypes.c_int),
     ("step", ctypes.c_double),
+    ("x", (gjf_mexop * 48)),
+    ("nx", ctypes.c_int),
 ]
 gjf_job._fields_ = [
     ("nproc", ctypes.c_int),
