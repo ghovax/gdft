@@ -20,7 +20,7 @@ static uint64_t rnd(void) {
 
 /* seed axes: link0 lines, route lines, molecule bodies */
 static const char *const LINK0[] = { "", "%mem=1GB\n%nprocshared=4\n", "%chk=a.chk\n", "%oldchk=b.chk\n%chk=a.chk\n", "%mem=8XB\n", "%bogus=1\n" };
-static const char *const ROUTE[] = { "# HF/STO-3G SP\n", "#p B3LYP/6-31G(d,p) Opt Freq\n", "# MP2/cc-pVDZ SCF=(Tight,MaxCycle=128)\n", "# PBE/STO-3G NoSymm SCF=Tight\n", "# HF/STO-3G Freq=(Anharmonic,Cubic)\n", "# BLYP/STO-3G TD=(Singlets,NStates=6)\n", "# HF/STO-3G Stable=Opt\n", "# HF/STO-3G Guess=Read\n", "#\n", "# B3LYP/BogusBasis Opt\n" };
+static const char *const ROUTE[] = { "# HF/STO-3G SP\n", "#p B3LYP/6-31G(d,p) Opt Freq\n", "# MP2/cc-pVDZ SCF=(Tight,MaxCycle=128)\n", "# PBE/STO-3G NoSymm SCF=Tight\n", "# HF/STO-3G Freq=(Anharmonic,Cubic)\n", "# BLYP/STO-3G TD=(Singlets,NStates=6)\n", "# HF/STO-3G Stable=Opt\n", "# HF/STO-3G Guess=Read\n", "# PBE/STO-3G Int=UltraFine SCF=Tight SP\n", "# B3LYP/STO-3G TD=(Singlets,NStates=3,NonEqSolv) SCRF=(Solvent=Water) SP\n", "# B3LYP/STO-3G Int=SuperFine TD=(Singlets,NStates=3,EqSolv) SCRF=(Solvent=Acetonitrile) SP\n", "#\n", "# B3LYP/BogusBasis Opt\n" };
 static const char *const MOL[] = { "t\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "t\n\n0 1\nH\nH 1 0.74\n", "t\n\n0 1\nXx 0 0 0\n", "t\n\n1 2\nH 0 0 0\nH 0 0 5.0\n", "" };
 
 int main(int argc, char **argv) {
