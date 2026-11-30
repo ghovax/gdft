@@ -14,6 +14,8 @@ endif()
 if(EMSCRIPTEN)
     add_compile_options(-pthread -sMEMORY64=1)
     add_link_options(-sMEMORY64=1)
+    # relaxed SIMD FMA in the register-blocked kernels; native builds are untouched
+    set_source_files_properties(src/runtime.c PROPERTIES COMPILE_OPTIONS "-mrelaxed-simd")
 endif()
 if(GDFT_SHARED)
 add_library(gdft SHARED ${GDFT_SOURCES})
@@ -213,7 +215,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         set_target_properties(gdft_g16_wasm PROPERTIES OUTPUT_NAME gdft_g16 SUFFIX ".mjs")
         target_link_libraries(gdft_g16_wasm PRIVATE gdft_app m)
         target_link_options(gdft_g16_wasm PRIVATE
-            -O3 -msimd128
+            -O3 -msimd128 -mrelaxed-simd
             -sMODULARIZE=1 -sEXPORT_ES6=1 -sINVOKE_RUN=0
             -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sSTACK_SIZE=8388608
             -sMAXIMUM_MEMORY=16GB
