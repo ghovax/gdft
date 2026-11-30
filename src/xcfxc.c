@@ -6,13 +6,15 @@
  *
  * Jet variables are scaled by their natural size (a density by itself, a sigma by its density squared), so that the
  * intermediate derivatives of the far tail, where the unscaled ones leave single precision, stay representable. */
-#include <math.h>
-#include <stdint.h>
 #include "../include/gdft.h"
 #include "../include/gdft/gdft_trc.h"
 #include "gdft_vmath.h"
+#include <math.h>
+#include <stdint.h>
 
-enum { FXC_CHUNK = 512, NVAR = 3, NSEC = 6 };
+enum { FXC_CHUNK = 512,
+    NVAR = 3,
+    NSEC = 6 };
 /* total densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
 static const float DENS_CUT = 1e-8f;
 /* floor of one spin density, which the powers of the inverse density still hold in single precision */
@@ -25,16 +27,16 @@ typedef struct {
 #define JET static inline __attribute__((always_inline)) jet_t
 #define UNROLL _Pragma("unroll")
 
-static const int SEC_ROW[NSEC] = {0, 0, 0, 1, 1, 2}, SEC_COL[NSEC] = {0, 1, 2, 1, 2, 2};
+static const int SEC_ROW[NSEC] = { 0, 0, 0, 1, 1, 2 }, SEC_COL[NSEC] = { 0, 1, 2, 1, 2, 2 };
 
 JET j_const(float v) {
-    jet_t r = {v, {0}, {0}};
+    jet_t r = { v, { 0 }, { 0 } };
     return r;
 }
 
 /* variable i of value v, differentiated with respect to v / scale */
 JET j_var(float v, int i, float scale) {
-    jet_t r = {v, {0}, {0}};
+    jet_t r = { v, { 0 }, { 0 } };
     r.d[i] = scale;
     return r;
 }
@@ -116,8 +118,7 @@ JET j_exp(jet_t x) {
 JET j_expm1(jet_t x) {
     const int ok = x.v > -0.5f && x.v < 0.5f;
     const float y = ok ? x.v : 0.0f;
-    const float ser = y * (1.0f + y * (0.5f + y * (1.0f / 6.0f + y * (1.0f / 24.0f + y * (1.0f / 120.0f +
-                      y * (1.0f / 720.0f + y * (1.0f / 5040.0f)))))));
+    const float ser = y * (1.0f + y * (0.5f + y * (1.0f / 6.0f + y * (1.0f / 24.0f + y * (1.0f / 120.0f + y * (1.0f / 720.0f + y * (1.0f / 5040.0f)))))));
     const float e = gdft_exp_f(x.v);
     return j_fn(x, ok ? ser : e - 1.0f, e, e);
 }
@@ -156,7 +157,7 @@ PT put_dens(point_t *o, float wt, jet_t e, const float *inv) {
 
 PT slater_pt(point_t *o, float wt, const float *rho) {
     UNROLL for (int s = 0; s < 2; s++) {
-        const float inv[NVAR] = {1.0f / rho[s], 0.0f, 0.0f};
+        const float inv[NVAR] = { 1.0f / rho[s], 0.0f, 0.0f };
         const jet_t n = j_scl(2.0f, j_var(rho[s], 0, rho[s]), 0.0f);
         const jet_t e = j_scl(0.5f * -0.738558769f, j_mul(n, j_cbrt(n)), 0.0f);
         o->v[s] += wt * D1(e, inv, 0);
@@ -166,13 +167,13 @@ PT slater_pt(point_t *o, float wt, const float *rho) {
 
 #define KAPPA 0.804f
 #define MU_X 0.2195149727645171f
-#define FERMI 3.09366775f   /* (3 pi^2)^(1/3) */
+#define FERMI 3.09366775f /* (3 pi^2)^(1/3) */
 #define WIGNER 0.62035048f /* (3 / 4 pi)^(1/3) */
 
 /* PBE exchange by spin scaling: half the unpolarized energy of twice each spin density */
 PT pbex_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     UNROLL for (int s = 0; s < 2; s++) {
-        const float ds = rho[s], gs = rho[s] * rho[s], inv[NVAR] = {1.0f / ds, 1.0f / gs, 0.0f};
+        const float ds = rho[s], gs = rho[s] * rho[s], inv[NVAR] = { 1.0f / ds, 1.0f / gs, 0.0f };
         const jet_t n = j_scl(2.0f, j_var(rho[s], 0, ds), 0.0f), g = j_scl(4.0f, j_var(sigma[2 * s], 1, gs), 0.0f);
         const jet_t c = j_cbrt(n), den = j_inv(j_scl(2.0f * FERMI, j_mul(c, n), 0.0f));
         const jet_t s2 = j_mul(g, j_mul(den, den));
@@ -200,7 +201,7 @@ JET zeta_jet(jet_t a, jet_t b, jet_t inv_n) {
 /* PBE correlation in (density a, density b, total sigma) */
 PT pbec_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const float total = sigma[0] + 2.0f * sigma[1] + sigma[2];
-    const float ds = rho[0] + rho[1], gs = ds * ds, inv[NVAR] = {1.0f / ds, 1.0f / ds, 1.0f / gs};
+    const float ds = rho[0] + rho[1], gs = ds * ds, inv[NVAR] = { 1.0f / ds, 1.0f / ds, 1.0f / gs };
     const jet_t a = j_var(rho[0], 0, ds), b = j_var(rho[1], 1, ds), g = j_var(total, 2, gs);
     const jet_t n = j_add(a, b), inv_n = j_inv(n), z = zeta_jet(a, b, inv_n);
     const jet_t c = j_cbrt(n), r = j_scl(WIGNER, j_inv(c), 0.0f), h = j_sqrt(r);
@@ -209,8 +210,8 @@ PT pbec_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const jet_t ac = pw92_jet(r, h, 0.0168869f, 0.11125f, 10.357f, 3.6231f, 0.88026f, 0.49671f);
     const jet_t cp = j_cbrt(j_scl(1.0f, z, 1.0f)), cm = j_cbrt(j_scl(-1.0f, z, 1.0f));
     const jet_t f = j_scl(1.0f / 0.519842088f,
-                          j_lin(1.0f, j_mul(j_scl(1.0f, z, 1.0f), cp), 1.0f, j_mul(j_scl(-1.0f, z, 1.0f), cm), -2.0f),
-                          0.0f);
+        j_lin(1.0f, j_mul(j_scl(1.0f, z, 1.0f), cp), 1.0f, j_mul(j_scl(-1.0f, z, 1.0f), cm), -2.0f),
+        0.0f);
     const jet_t z2 = j_mul(z, z), z4 = j_mul(z2, z2);
     jet_t eps = j_sub(e0, j_scl(1.0f / 1.70992088f, j_mul(ac, j_mul(f, j_scl(-1.0f, z4, 1.0f))), 0.0f));
     eps = j_add(eps, j_mul(j_sub(e1, e0), j_mul(f, z4)));
@@ -227,13 +228,13 @@ PT pbec_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const jet_t e = j_mul(n, j_add(eps, j_mul(gp, j_log1p(rat))));
     put_dens(o, wt, e, inv);
     /* the total sigma is aa + 2 ab + bb */
-    static const float MIX[3] = {1.0f, 2.0f, 1.0f};
+    static const float MIX[3] = { 1.0f, 2.0f, 1.0f };
     UNROLL for (int i = 0; i < 3; i++) {
         o->s[i] += wt * MIX[i] * D1(e, inv, 2);
         o->rs[i] += wt * MIX[i] * D2(e, inv, 2);
         o->rs[3 + i] += wt * MIX[i] * D2(e, inv, 4);
     }
-    static const float PAIR[6] = {1.0f, 2.0f, 1.0f, 4.0f, 2.0f, 1.0f};
+    static const float PAIR[6] = { 1.0f, 2.0f, 1.0f, 4.0f, 2.0f, 1.0f };
     UNROLL for (int k = 0; k < 6; k++) o->ss[k] += wt * PAIR[k] * D2(e, inv, 5);
 }
 
@@ -255,7 +256,7 @@ JET xasinh_jet(jet_t x) {
 PT b88_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const float beta = 0.0042f, lda = 0.9305257364f;
     UNROLL for (int s = 0; s < 2; s++) {
-        const float ds = rho[s], gs = ds * ds, inv[NVAR] = {1.0f / ds, 1.0f / gs, 0.0f};
+        const float ds = rho[s], gs = ds * ds, inv[NVAR] = { 1.0f / ds, 1.0f / gs, 0.0f };
         const jet_t n = j_var(rho[s], 0, ds), g = j_var(sigma[2 * s], 1, gs);
         const jet_t r43 = j_mul(n, j_cbrt(n)), rinv = j_inv(r43), X = j_mul(g, j_mul(rinv, rinv));
         const jet_t enh = j_mul(X, j_inv(j_scl(6.0f * beta, xasinh_jet(X), 1.0f)));
@@ -277,7 +278,7 @@ JET vwn_jet(jet_t x, float amp, float b, float c, float x0) {
 
 /* the random-phase fit of Vosko, Wilk and Nusair, interpolated between the para- and ferromagnetic limits */
 PT vwnrpa_pt(point_t *o, float wt, const float *rho) {
-    const float ds = rho[0] + rho[1], inv[NVAR] = {1.0f / ds, 1.0f / ds, 0.0f};
+    const float ds = rho[0] + rho[1], inv[NVAR] = { 1.0f / ds, 1.0f / ds, 0.0f };
     const jet_t a = j_var(rho[0], 0, ds), b = j_var(rho[1], 1, ds);
     const jet_t n = j_add(a, b), inv_n = j_inv(n), z = zeta_jet(a, b, inv_n);
     const jet_t x = j_sqrt(j_scl(WIGNER, j_inv(j_cbrt(n)), 0.0f));
@@ -285,14 +286,14 @@ PT vwnrpa_pt(point_t *o, float wt, const float *rho) {
     const jet_t ferro = vwn_jet(x, 0.01554535f, 20.1231f, 101.578f, -0.743294f);
     const jet_t up = j_scl(1.0f, z, 1.0f), dn = j_scl(-1.0f, z, 1.0f);
     const jet_t f = j_scl(1.0f / 0.519842088f,
-                          j_lin(1.0f, j_mul(up, j_cbrt(up)), 1.0f, j_mul(dn, j_cbrt(dn)), -2.0f), 0.0f);
+        j_lin(1.0f, j_mul(up, j_cbrt(up)), 1.0f, j_mul(dn, j_cbrt(dn)), -2.0f), 0.0f);
     put_dens(o, wt, j_mul(n, j_add(para, j_mul(f, j_sub(ferro, para)))), inv);
 }
 
 /* Lee-Yang-Parr correlation: linear in the three sigmas, so only the density dependence needs jets */
 PT lyp_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const float A = 0.04918f, B = 0.132f, C = 0.2533f, D = 0.349f, CF = 2.871234f, TWO113 = 12.699208f;
-    const float ds = rho[0] + rho[1], inv[NVAR] = {1.0f / ds, 1.0f / ds, 0.0f};
+    const float ds = rho[0] + rho[1], inv[NVAR] = { 1.0f / ds, 1.0f / ds, 0.0f };
     const jet_t a = j_var(rho[0], 0, ds), b = j_var(rho[1], 1, ds);
     const jet_t n = j_add(a, b), inv_n = j_inv(n), ta = j_mul(a, inv_n), tb = j_mul(b, inv_n), tt = j_mul(ta, tb);
     const jet_t r = j_inv(j_cbrt(n)), q = j_inv(j_scl(D, r, 1.0f));
@@ -341,27 +342,27 @@ PT store(float *out, float val, int keep) { *out += keep && fabsf(val) <= 3.4e38
 #endif
 
 /* one functional over points [first, last), adding into the arrays; each case instantiates the point loop */
-#define FXC_LOOP(BODY)                                                                                                 \
-    {                                                                                                                  \
-    const int64_t st = io->stride;                                                                                     \
-    const float *restrict da_in = io->rho, *restrict db_in = io->rho + st, *restrict aa_in = io->sigma;                \
-    const float *restrict ab_in = io->sigma + st, *restrict bb_in = io->sigma + 2 * st;                                \
-    float *restrict v0 = io->v0, *restrict h0 = io->h0, *restrict rr = io->rr, *restrict rs = io->rs;                  \
-    float *restrict ss = io->ss;                                                                                       \
-    POINT_SIMD for (int64_t p = first; p < last; p++) {                                                       \
-        const float da = da_in[p], db = db_in[p];                                                                      \
-        const int keep = da + db >= DENS_CUT;                                                                          \
-        const float rho[2] = {keep && da > SPIN_FLR ? da : (keep ? SPIN_FLR : 1.0f),                                   \
-                              keep && db > SPIN_FLR ? db : (keep ? SPIN_FLR : 1.0f)};                                  \
-        const float sigma[3] = {keep ? aa_in[p] : 0.0f, keep ? ab_in[p] : 0.0f, keep ? bb_in[p] : 0.0f};               \
-        point_t o = {{0}, {0}, {0}, {0}, {0}};                                                                         \
-        BODY;                                                                                                          \
-        UNROLL for (int c = 0; c < 2; c++) store(v0 + c * st + p, o.v[c], keep);                                      \
-        UNROLL for (int c = 0; c < 3; c++) store(h0 + c * st + p, o.s[c], keep);                                       \
-        UNROLL for (int c = 0; c < 3; c++) store(rr + c * st + p, o.rr[c], keep);                                      \
-        UNROLL for (int c = 0; c < 6; c++) store(rs + c * st + p, o.rs[c], keep);                                      \
-        UNROLL for (int c = 0; c < 6; c++) store(ss + c * st + p, o.ss[c], keep);                                      \
-    }                                                                                                                  \
+#define FXC_LOOP(BODY)                                                                                         \
+    {                                                                                                          \
+        const int64_t st = io->stride;                                                                         \
+        const float *restrict da_in = io->rho, *restrict db_in = io->rho + st, *restrict aa_in = io->sigma;    \
+        const float *restrict ab_in = io->sigma + st, *restrict bb_in = io->sigma + 2 * st;                    \
+        float *restrict v0 = io->v0, *restrict h0 = io->h0, *restrict rr = io->rr, *restrict rs = io->rs;      \
+        float *restrict ss = io->ss;                                                                           \
+        POINT_SIMD for (int64_t p = first; p < last; p++) {                                                    \
+            const float da = da_in[p], db = db_in[p];                                                          \
+            const int keep = da + db >= DENS_CUT;                                                              \
+            const float rho[2] = { keep && da > SPIN_FLR ? da : (keep ? SPIN_FLR : 1.0f),                      \
+                keep && db > SPIN_FLR ? db : (keep ? SPIN_FLR : 1.0f) };                                       \
+            const float sigma[3] = { keep ? aa_in[p] : 0.0f, keep ? ab_in[p] : 0.0f, keep ? bb_in[p] : 0.0f }; \
+            point_t o = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };                                                 \
+            BODY;                                                                                              \
+            UNROLL for (int c = 0; c < 2; c++) store(v0 + c * st + p, o.v[c], keep);                           \
+            UNROLL for (int c = 0; c < 3; c++) store(h0 + c * st + p, o.s[c], keep);                           \
+            UNROLL for (int c = 0; c < 3; c++) store(rr + c * st + p, o.rr[c], keep);                          \
+            UNROLL for (int c = 0; c < 6; c++) store(rs + c * st + p, o.rs[c], keep);                          \
+            UNROLL for (int c = 0; c < 6; c++) store(ss + c * st + p, o.ss[c], keep);                          \
+        }                                                                                                      \
     }
 
 static void slater_run(const fxc_t *io, float wt, int64_t first, int64_t last) {
@@ -380,15 +381,16 @@ static void b3lyp_run(const fxc_t *io, float wt, int64_t first, int64_t last) {
 }
 
 int gdft_xc_fxc(int kind, float wt, int64_t np, const float *rho, const float *sigma, int64_t stride, float *v0,
-                float *h0, float *rr, float *rs, float *ss, int nthreads) {
-    void (*run)(const fxc_t *, float, int64_t, int64_t) = kind == GDFT_XC_SLATER   ? slater_run
-                                                          : kind == GDFT_XC_PBE_X ? pbex_run
-                                                          : kind == GDFT_XC_PBE_C ? pbec_run
-                                                          : kind == GDFT_XC_B3LYP ? b3lyp_run
-                                                                                  : NULL;
-    if (!run) return -1;
+    float *h0, float *rr, float *rs, float *ss, int nthreads) {
+    void (*run)(const fxc_t *, float, int64_t, int64_t) = kind == GDFT_XC_SLATER ? slater_run
+        : kind == GDFT_XC_PBE_X                                                  ? pbex_run
+        : kind == GDFT_XC_PBE_C                                                  ? pbec_run
+        : kind == GDFT_XC_B3LYP                                                  ? b3lyp_run
+                                                                                 : NULL;
+    if (!run)
+        return -1;
     GDFT_SPAN_FN("xc");
-    const fxc_t io = {rho, sigma, v0, h0, rr, rs, ss, stride};
+    const fxc_t io = { rho, sigma, v0, h0, rr, rs, ss, stride };
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("xc");

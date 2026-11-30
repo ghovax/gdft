@@ -15,22 +15,26 @@ static char *read_all(FILE *fp) {
     char *text = malloc(cap);
     while (text) {
         len += fread(text + len, 1, cap - len - 1, fp);
-        if (len < cap - 1) break;
+        if (len < cap - 1)
+            break;
         char *more = realloc(text, cap *= 2);
-        if (!more) free(text);
+        if (!more)
+            free(text);
         text = more;
     }
-    if (text) text[len] = '\0';
+    if (text)
+        text[len] = '\0';
     return text;
 }
 
 /* path as given, then with .gjf and .com appended; the name found goes to found */
 static FILE *open_input(const char *path, char *found, size_t cap) {
-    static const char *const EXT[] = {"", ".gjf", ".com"};
+    static const char *const EXT[] = { "", ".gjf", ".com" };
     for (int i = 0; i < 3; i++) {
         snprintf(found, cap, "%s%s", path, EXT[i]);
         FILE *fp = fopen(found, "rb");
-        if (fp) return fp;
+        if (fp)
+            return fp;
     }
     return NULL;
 }
@@ -45,37 +49,44 @@ static void log_name(const char *input, char *out, size_t cap) {
 /* runs every step; the message of an input error stays in err */
 static int run_steps(FILE *out, const char *text, const char *scratch, const char *exe, char *err, size_t cap) {
     gjf_job *job = malloc(sizeof(*job));
-    if (!job) return snprintf(err, cap, "out of memory"), -1;
+    if (!job)
+        return snprintf(err, cap, "out of memory"), -1;
     const char *cur = text;
     int status = 0, nsteps = 0;
     while (!status) {
         const int got = gjf_next(&cur, job, err, cap);
-        if (got == 0) break;
+        if (got == 0)
+            break;
         if (got < 0) {
             status = -1;
             break;
         }
         nsteps++;
         const char *env = getenv("GAUSS_PDEF");
-        int nthreads = job->nproc ? job->nproc : env ? atoi(env) : 1;
+        int nthreads = job->nproc ? job->nproc : env ? atoi(env)
+                                                     : 1;
         nthreads = nthreads > 0 ? nthreads : 1;
 #ifdef _OPENMP
         omp_set_num_threads(nthreads);
 #endif
         err[0] = '\0';
-        if (nsteps > 1) fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", nsteps);
+        if (nsteps > 1)
+            fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", nsteps);
         const int then_freq = job->freq && job->work == GJF_OPT;
         status = g16_run(out, job, scratch, exe, nthreads);
-        if (!status) g16_print_end(out, 0, exe);
+        if (!status)
+            g16_print_end(out, 0, exe);
         /* Opt Freq: the frequencies are a step of their own at the optimized geometry of the checkpoint */
         if (!status && then_freq) {
             g16_freq_step(job);
             fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", ++nsteps);
             status = g16_run(out, job, scratch, exe, nthreads);
-            if (!status) g16_print_end(out, 0, exe);
+            if (!status)
+                g16_print_end(out, 0, exe);
         }
     }
-    if (!status && !nsteps) snprintf(err, cap, "the input is empty"), status = -1;
+    if (!status && !nsteps)
+        snprintf(err, cap, "the input is empty"), status = -1;
     free(job);
     return status;
 }
@@ -105,8 +116,10 @@ static int take_options(int *argc, char **argv, const char **trace) {
             fputs(USAGE, stdout);
             return 0;
         } else if (!strncmp(arg, "--trace=", 8) || !strcmp(arg, "--trace")) {
-            *trace = arg[7] ? arg + 8 : i + 1 < *argc ? argv[++i] : "";
-            if (!**trace) return usage_error("missing file name for option", "--trace");
+            *trace = arg[7] ? arg + 8 : i + 1 < *argc ? argv[++i]
+                                                      : "";
+            if (!**trace)
+                return usage_error("missing file name for option", "--trace");
         } else {
             return usage_error("unknown option", arg);
         }
@@ -118,10 +131,13 @@ static int take_options(int *argc, char **argv, const char **trace) {
 int main(int argc, char **argv) {
     const char *trace = NULL;
     const int done = take_options(&argc, argv, &trace);
-    if (done >= 0) return done;
-    if (argc > 3) return usage_error("too many arguments, from", argv[3]);
+    if (done >= 0)
+        return done;
+    if (argc > 3)
+        return usage_error("too many arguments, from", argv[3]);
     /* a lone "-" stands for standard input */
-    if (argc == 2 && !strcmp(argv[1], "-")) argc = 1;
+    if (argc == 2 && !strcmp(argv[1], "-"))
+        argc = 1;
     FILE *in = stdin, *out = stdout;
     char ipath[G16_PATH] = "", opath[G16_PATH] = "", scratch[G16_PATH];
     if (argc > 1 && !(in = open_input(argv[1], ipath, sizeof(ipath)))) {
@@ -129,7 +145,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     char *text = read_all(in);
-    if (in != stdin) fclose(in);
+    if (in != stdin)
+        fclose(in);
     if (!text) {
         fprintf(stderr, "g16: cannot read the input\n");
         return 1;
@@ -158,17 +175,20 @@ int main(int argc, char **argv) {
     remove(scratch); /* a leftover of an earlier process with the same id */
 
     char err[512] = "", exe[PATH_MAX];
-    if (!realpath(argv[0], exe)) snprintf(exe, sizeof(exe), "%s", argv[0]);
+    if (!realpath(argv[0], exe))
+        snprintf(exe, sizeof(exe), "%s", argv[0]);
     g16_print_banner(out, exe, argc > 1 ? ipath : NULL, argc > 1 ? opath : NULL, scratch);
     int status = run_steps(out, text, scratch, exe, err, sizeof(err));
     if (status) {
-        if (err[0]) fprintf(out, " QPErr --- A syntax error was detected in the input line.\n %s\n", err);
+        if (err[0])
+            fprintf(out, " QPErr --- A syntax error was detected in the input line.\n %s\n", err);
         g16_print_end(out, 1, exe);
     } else {
         remove(scratch); /* kept after a failure for a restart */
     }
     free(text);
-    if (out != stdout && fclose(out)) status = -1;
+    if (out != stdout && fclose(out))
+        status = -1;
     if (trace && !trc_err) {
         /* flushed and closed after a failed run too, which is when it is wanted most */
         gdft_trc_stop();

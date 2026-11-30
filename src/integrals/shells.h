@@ -3,19 +3,18 @@
 /* Shared declarations of the libcint shell loops: integral functions arrive as addresses, work is scheduled
  * dynamically, and every thread owns its scratch and, where needed, its accumulators. */
 
-
-
 typedef int (*intg_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
 
 /* libcint atom table, shell table, and parameter buffer, passed last by every driver. */
 #define TABLES int *atm, int64_t natm, int *bas, int64_t nbas, double *env
-#define INTG(fn, out, shs, par, opt, wsp)                                                          \
-    ((intg_fn)(intptr_t)(fn))((out), NULL, (shs), atm, (int)natm, bas, (int)nbas, (par),                 \
-                                  (void *)(intptr_t)(opt), (wsp))
+#define INTG(fn, out, shs, par, opt, wsp)                                                \
+    ((intg_fn)(intptr_t)(fn))((out), NULL, (shs), atm, (int)natm, bas, (int)nbas, (par), \
+        (void *)(intptr_t)(opt), (wsp))
 
 static inline int64_t max_sh(const int64_t *offs, int64_t nshell) {
     int64_t max = 1;
     for (int64_t s = 0; s < nshell; s++)
-        if (offs[s + 1] - offs[s] > max) max = offs[s + 1] - offs[s];
+        if (offs[s + 1] - offs[s] > max)
+            max = offs[s + 1] - offs[s];
     return max;
 }

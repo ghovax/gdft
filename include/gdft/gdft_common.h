@@ -34,7 +34,8 @@
  */
 static inline void *scr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(double));
-    if (!pointer) abort();
+    if (!pointer)
+        abort();
     return pointer;
 }
 
@@ -46,7 +47,8 @@ static inline void *scr(int slot, int64_t cnt) {
  */
 static inline void *fscr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(float));
-    if (!pointer) abort();
+    if (!pointer)
+        abort();
     return pointer;
 }
 
@@ -58,7 +60,8 @@ static inline void *fscr(int slot, int64_t cnt) {
  */
 static inline void *iscr(int slot, int64_t cnt) {
     void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(int64_t));
-    if (!pointer) abort();
+    if (!pointer)
+        abort();
     return pointer;
 }
 
@@ -83,15 +86,16 @@ static inline void *fscr_zero(int slot, int64_t cnt) {
  */
 static inline void freduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("linalg");
+    {
+        GDFT_SPAN_WORK("linalg");
 #pragma omp for schedule(static) nowait
         for (int64_t t = 0; t < cnt; t++) {
             float tot = 0.0f;
-            for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
+            for (int64_t thr = 0; thr < nthreads; thr++)
+                tot += parts[thr * cnt + t];
             out[t] = tot;
         }
-}
+    }
 }
 
 /**
@@ -104,7 +108,8 @@ static inline void freduce(float *restrict out, const float *parts, int64_t cnt,
 static inline float fdot(const float *restrict a, const float *restrict b, int64_t n) {
     float tot = 0.0f;
 #pragma omp simd reduction(+ : tot)
-    for (int64_t k = 0; k < n; k++) tot += a[k] * b[k];
+    for (int64_t k = 0; k < n; k++)
+        tot += a[k] * b[k];
     return tot;
 }
 
@@ -130,7 +135,8 @@ static inline void *dscr_zero(int slot, int64_t cnt) {
 static inline double dot(const double *restrict a, const double *restrict b, int64_t n) {
     double tot = 0.0;
 #pragma omp simd reduction(+ : tot)
-    for (int64_t k = 0; k < n; k++) tot += a[k] * b[k];
+    for (int64_t k = 0; k < n; k++)
+        tot += a[k] * b[k];
     return tot;
 }
 
@@ -143,13 +149,14 @@ static inline double dot(const double *restrict a, const double *restrict b, int
  */
 static inline void reduce(double *restrict out, const double *parts, int64_t cnt, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
-{
-    GDFT_SPAN_WORK("linalg");
+    {
+        GDFT_SPAN_WORK("linalg");
 #pragma omp for schedule(static) nowait
         for (int64_t t = 0; t < cnt; t++) {
             double tot = 0.0;
-            for (int64_t thr = 0; thr < nthreads; thr++) tot += parts[thr * cnt + t];
+            for (int64_t thr = 0; thr < nthreads; thr++)
+                tot += parts[thr * cnt + t];
             out[t] = tot;
         }
-}
+    }
 }

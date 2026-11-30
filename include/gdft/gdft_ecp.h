@@ -1,8 +1,8 @@
 /* Kernels of src/integrals/ecp.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,7 +19,7 @@ extern "C" {
  * @param[out] output Real spherical harmonic values, shape `(count, 2 * ang_mom + 1)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ecp_harm(int64_t ang_mom, const float * dirs, int64_t count, const float * ang_wt, float * output, int64_t nthreads);
+void gdft_ecp_harm(int64_t ang_mom, const float *dirs, int64_t count, const float *ang_wt, float *output, int64_t nthreads);
 /**
  * @brief Generate 3D Cartesian quadrature points for active radial shells around an ECP center.
  *
@@ -32,7 +32,7 @@ void gdft_ecp_harm(int64_t ang_mom, const float * dirs, int64_t count, const flo
  * @param[out] output Quadrature point coordinates in bohr, shape `(3, nsh * nang)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ecp_pts(const float * ctr, const float * radii, const float * dirs, int64_t nsh, int64_t nang, float * output, int64_t nthreads);
+void gdft_ecp_pts(const float *ctr, const float *radii, const float *dirs, int64_t nsh, int64_t nang, float *output, int64_t nthreads);
 /**
  * @brief Screen and compact radial ECP quadrature shells above a strength threshold.
  *
@@ -52,7 +52,7 @@ void gdft_ecp_pts(const float * ctr, const float * radii, const float * dirs, in
  * @param[in] nthreads Thread count parameter (unused; loop is serial).
  * @return Number of surviving active radial shells (`nact`).
  */
-int64_t gdft_ecp_act(const float * radii, const float * rad_wt, int64_t npts, const float * local, const float * proj, int64_t nch, float screen, float * sh_radii, float * sh_wts, float * loc_str, int8_t * act, float * str, int64_t nthreads);
+int64_t gdft_ecp_act(const float *radii, const float *rad_wt, int64_t npts, const float *local, const float *proj, int64_t nch, float screen, float *sh_radii, float *sh_wts, float *loc_str, int8_t *act, float *str, int64_t nthreads);
 /**
  * @brief Evaluate Gaussian-expanded local and projected radial ECP potentials on a radial grid.
  *
@@ -71,7 +71,7 @@ int64_t gdft_ecp_act(const float * radii, const float * rad_wt, int64_t npts, co
  * @param[out] proj Evaluated non-local channel potentials @f$ U_\ell(r) @f$, shape `(nch, npts)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ecp_radial(const int64_t * ang, const int64_t * powers, const float * expn, const float * coeff, int64_t term_count, const float * radii, int64_t npts, int64_t local_ang, const int64_t * chans, int64_t nch, float * local, float * proj, int64_t nthreads);
+void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const float *expn, const float *coeff, int64_t term_count, const float *radii, int64_t npts, int64_t local_ang, const int64_t *chans, int64_t nch, float *local, float *proj, int64_t nthreads);
 /**
  * @brief Scatter selected AO basis value/derivative rows into full-basis grid arrays.
  *
@@ -85,7 +85,7 @@ void gdft_ecp_radial(const int64_t * ang, const int64_t * powers, const float * 
  * @param[out] output Zero-initialized full AO value tensor, shape `(order_count, n, points)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ecp_scatter(const float * vals, const int64_t * idxs, int64_t order_count, int64_t sel, int64_t n, int64_t pts, float * output, int64_t nthreads);
+void gdft_ecp_scatter(const float *vals, const int64_t *idxs, int64_t order_count, int64_t sel, int64_t n, int64_t pts, float *output, int64_t nthreads);
 /**
  * @brief Accumulate one ECP center's quadrature contribution into the AO core Hamiltonian.
  *
@@ -107,7 +107,7 @@ void gdft_ecp_scatter(const float * vals, const int64_t * idxs, int64_t order_co
  * @param[in,out] matrix AO ECP potential matrix in Hartree accumulated in place, shape `(n, n)` row-major.
  * @param[in] nthreads Thread count parameter (unused; BLAS handles threading).
  */
-void gdft_ecp_cmat(const void * blas, const float * vals, const float * ang_wt, const float * loc_str, const int8_t * act, const float * rad_wt, const float * str, const float * ylm, const int64_t * harm_off, int64_t harm_ld, int64_t nsh, int64_t nang, int64_t nch, int64_t n, float * mat, int64_t nthreads);
+void gdft_ecp_cmat(const void *blas, const float *vals, const float *ang_wt, const float *loc_str, const int8_t *act, const float *rad_wt, const float *str, const float *ylm, const int64_t *harm_off, int64_t harm_ld, int64_t nsh, int64_t nang, int64_t nch, int64_t n, float *mat, int64_t nthreads);
 /**
  * @brief Symmetrize a square float-precision matrix in place.
  *
@@ -116,7 +116,7 @@ void gdft_ecp_cmat(const void * blas, const float * vals, const float * ang_wt, 
  * @param[in] n Matrix dimension.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ecp_sym(float * mat, int64_t n, int64_t nthreads);
+void gdft_ecp_sym(float *mat, int64_t n, int64_t nthreads);
 /**
  * @brief Accumulate bra-derivative ECP quadrature gradient rows for one center.
  *
@@ -139,7 +139,7 @@ void gdft_ecp_sym(float * mat, int64_t n, int64_t nthreads);
  * @param[in,out] rows Per-AO Cartesian gradient rows accumulated in place, shape `(n, 3)` row-major.
  * @param[in] nthreads Thread count parameter (unused).
  */
-void gdft_ecp_cgrad(const void * blas, const float * vals, const float * ang_wt, const float * loc_str, const int8_t * act, const float * rad_wt, const float * str, const float * ylm, const int64_t * harm_off, int64_t harm_ld, const float * dens, int64_t nsh, int64_t nang, int64_t nch, int64_t n, float * rows, int64_t nthreads);
+void gdft_ecp_cgrad(const void *blas, const float *vals, const float *ang_wt, const float *loc_str, const int8_t *act, const float *rad_wt, const float *str, const float *ylm, const int64_t *harm_off, int64_t harm_ld, const float *dens, int64_t nsh, int64_t nang, int64_t nch, int64_t n, float *rows, int64_t nthreads);
 /**
  * @brief Evaluate first- and second-derivative AO ECP quadrature intermediates for one center.
  *
@@ -164,7 +164,7 @@ void gdft_ecp_cgrad(const void * blas, const float * vals, const float * ang_wt,
  * @param[out] bra_bra Density-contracted bra-bra second-derivative rows, shape `(n, 9)` row-major.
  * @param[in] nthreads Thread count parameter (unused).
  */
-void gdft_ecp_chess(const void * blas, const float * vals, const float * ang_wt, const float * loc_str, const int8_t * act, const float * rad_wt, const float * str, const float * ylm, const int64_t * harm_off, int64_t harm_ld, const float * dens, int64_t nsh, int64_t nang, int64_t nch, int64_t n, float * bra_i0, float * bra_ket, float * bra_bra, int64_t nthreads);
+void gdft_ecp_chess(const void *blas, const float *vals, const float *ang_wt, const float *loc_str, const int8_t *act, const float *rad_wt, const float *str, const float *ylm, const int64_t *harm_off, int64_t harm_ld, const float *dens, int64_t nsh, int64_t nang, int64_t nch, int64_t n, float *bra_i0, float *bra_ket, float *bra_bra, int64_t nthreads);
 /**
  * @brief Reduce per-AO ECP gradient rows into atomic Cartesian forces using translational invariance.
  *
@@ -177,7 +177,7 @@ void gdft_ecp_chess(const void * blas, const float * vals, const float * ang_wt,
  * @param[in,out] grad Nuclear ECP gradient in Hartree/bohr accumulated in place, shape `(natom, 3)` row-major.
  * @param[in] nthreads Thread count parameter (unused).
  */
-void gdft_ecp_agrad(const float * rows, const int64_t * ao_atm, int64_t n, int64_t natom, int64_t ctr_atom, float * grad, int64_t nthreads);
+void gdft_ecp_agrad(const float *rows, const int64_t *ao_atm, int64_t n, int64_t natom, int64_t ctr_atom, float *grad, int64_t nthreads);
 /**
  * @brief Assemble one ECP center's nuclear Hessian and AO first-derivative matrices.
  *
@@ -195,7 +195,7 @@ void gdft_ecp_agrad(const float * rows, const int64_t * ao_atm, int64_t n, int64
  * @param[in,out] derivatives AO ECP first-derivative matrices accumulated in place, shape `(natom, 3, n, n)`.
  * @param[in] nthreads Thread count parameter (unused).
  */
-void gdft_ecp_hprep(const void * blas, const float * bra_i0, const float * bra_ket, const float * bra_bra, const float * dens, const int64_t * ao_atm, int64_t n, int64_t natom, int64_t ctr_atom, float * hess, float * derivs, int64_t nthreads);
+void gdft_ecp_hprep(const void *blas, const float *bra_i0, const float *bra_ket, const float *bra_bra, const float *dens, const int64_t *ao_atm, int64_t n, int64_t natom, int64_t ctr_atom, float *hess, float *derivs, int64_t nthreads);
 
 #ifdef __cplusplus
 }

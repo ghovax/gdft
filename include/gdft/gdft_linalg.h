@@ -26,7 +26,8 @@ static inline int gdft_eigh(const gdft_blas *blas, int64_t n, double *a, double 
     int64_t info = 0, integer_size = 0;
     double size = 0.0;
     blas->dsyevd("V", "U", &n, a, &n, w, &size, &query, &integer_size, &query, &info, 1, 1);
-    if (info) return (int)info;
+    if (info)
+        return (int)info;
     const int64_t len = (int64_t)size;
     const gdft_mark mark = gdft_arena_mark();
     double *work = gdft_take((size_t)len * sizeof(double));
@@ -54,7 +55,8 @@ static inline int gdft_eigh_f32(const gdft_blas *blas, int64_t n, float *a, floa
     int64_t info = 0, integer_size = 0;
     float size = 0.0f;
     blas->ssyevd("V", "U", &n, a, &n, w, &size, &query, &integer_size, &query, &info, 1, 1);
-    if (info) return (int)info;
+    if (info)
+        return (int)info;
     const int64_t len = (int64_t)size;
     const gdft_mark mark = gdft_arena_mark();
     float *work = gdft_take((size_t)len * sizeof(float));
@@ -80,7 +82,8 @@ static inline int gdft_chol(const gdft_blas *blas, int64_t n, double *a) {
     int64_t info = 0;
     blas->dpotrf("U", &n, a, &n, &info, 1); /* column-major upper = row-major lower */
     for (int64_t i = 0; i < n; i++)
-        for (int64_t j = i + 1; j < n; j++) a[i * n + j] = 0.0;
+        for (int64_t j = i + 1; j < n; j++)
+            a[i * n + j] = 0.0;
     return (int)info;
 }
 

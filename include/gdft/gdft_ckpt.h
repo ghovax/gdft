@@ -9,12 +9,14 @@
 extern "C" {
 #endif
 
-enum { GDFT_CK_VERSION = 1, GDFT_CK_NAME = 32, GDFT_CK_TITLE = 256 };
+enum { GDFT_CK_VERSION = 1,
+    GDFT_CK_NAME = 32,
+    GDFT_CK_TITLE = 256 };
 
 typedef enum {
     GDFT_CK_OK = 0,
-    GDFT_CK_EOPEN,    /* cannot open */
-    GDFT_CK_EMAGIC,   /* not a gdft checkpoint */
+    GDFT_CK_EOPEN, /* cannot open */
+    GDFT_CK_EMAGIC, /* not a gdft checkpoint */
     GDFT_CK_EVERSION, /* written by another format version or byte order */
     GDFT_CK_ECORRUPT, /* truncated, altered or inconsistent */
     GDFT_CK_EWRITE,
@@ -26,17 +28,17 @@ typedef struct {
     int32_t nstep, converged, nq, internals, update, clamped, icsize;
     float trust, pred, fmax;
     double e_last;
-    float *hess;           /* (nq, nq) */
+    float *hess; /* (nq, nq) */
     float *q_prev, *g_prev; /* nq */
-    void *ic;              /* nq internal coordinates of icsize bytes, when internals */
-    double *at;            /* (natm, 3) geometry of the next step, bohr */
+    void *ic; /* nq internal coordinates of icsize bytes, when internals */
+    double *at; /* (natm, 3) geometry of the next step, bohr */
 } gdft_ckopt;
 
 /* Zero-initialize; every pointer is owned and released by gdft_ckpt_free. */
 typedef struct {
     int32_t natm, charge, mult;
-    char basis[GDFT_CK_NAME];  /* library basis name */
-    char label[GDFT_CK_NAME];  /* basis as the input spelled it */
+    char basis[GDFT_CK_NAME]; /* library basis name */
+    char label[GDFT_CK_NAME]; /* basis as the input spelled it */
     char method[GDFT_CK_NAME]; /* such as RB3LYP */
     char jobtype[GDFT_CK_NAME];
     char title[GDFT_CK_TITLE];
@@ -46,12 +48,12 @@ typedef struct {
     int32_t *cartd; /* one set flag when d shells are Cartesian; else null */
     double energy;
     int32_t nao, nmo;
-    float *mo;    /* (nao, nmo), orbitals as columns */
-    float *eps;   /* nmo */
-    float *dens;  /* (nao, nao) total density */
+    float *mo; /* (nao, nmo), orbitals as columns */
+    float *eps; /* nmo */
+    float *dens; /* (nao, nao) total density */
     /* the next three are present only for an unrestricted wave function, whose mo and eps above are the alpha ones */
-    float *mo_b;      /* (nao, nmo) */
-    float *eps_b;     /* nmo */
+    float *mo_b; /* (nao, nmo) */
+    float *eps_b; /* nmo */
     float *spin_dens; /* (nao, nao) alpha less beta density */
     double *grad; /* (natm, 3) or null */
     int32_t nshell, nprim;

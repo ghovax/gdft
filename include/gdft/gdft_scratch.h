@@ -52,12 +52,14 @@ static inline void gdft_scr_key_init(void) { pthread_key_create(&gdft_scr_key, g
 static inline void *gdft_scr(int slot, size_t bytes) {
     /* A slot is a fixed index chosen per call site, never a loop or a formula: one past the array silently wrote over
      * the neighbouring thread-local and corrupted the next buffers of that thread. */
-    if ((unsigned)slot >= (unsigned)GDFT_NSCR) abort();
+    if ((unsigned)slot >= (unsigned)GDFT_NSCR)
+        abort();
     if (bytes > gdft_scr_sizes[slot]) {
         free(gdft_scr_bufs[slot]);
         gdft_scr_bufs[slot] = NULL;
         gdft_scr_sizes[slot] = 0;
-        if (posix_memalign(&gdft_scr_bufs[slot], 64, bytes)) return NULL;
+        if (posix_memalign(&gdft_scr_bufs[slot], 64, bytes))
+            return NULL;
         gdft_scr_sizes[slot] = bytes;
         GDFT_MEM(GDFT_MEM_SCR, bytes);
         /* arming rides the growth path, so steady-state calls pay one thread-local check at most */

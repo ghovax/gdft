@@ -1,8 +1,8 @@
 /* Kernels of src/chem.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,7 +21,7 @@ extern "C" {
  * @param[out] axes_out Principal axis eigenvectors as rows, shape `(3, 3)` row-major.
  * @return 0 on success, `-1` on invalid arguments, or non-zero LAPACK error code.
  */
-int gdft_chem_iaxes(int64_t natom, const float * xyz, const float * masses, const void * blas, float * ctr_out, float * evals_out, float * axes_out);
+int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const void *blas, float *ctr_out, float *evals_out, float *axes_out);
 /**
  * @brief Generate candidate symmetry rotation/reflection axes from molecular geometry.
  *
@@ -35,7 +35,7 @@ int gdft_chem_iaxes(int64_t natom, const float * xyz, const float * masses, cons
  * @param[out] naxes_out Number of unique candidate axes written.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_caxes(int64_t natom, const float * xyz, const void * blas, float deg_len, int64_t max_axes, float * axes_out, int64_t * naxes_out);
+int gdft_chem_caxes(int64_t natom, const float *xyz, const void *blas, float deg_len, int64_t max_axes, float *axes_out, int64_t *naxes_out);
 /**
  * @brief Verify whether a 3x3 orthogonal transformation is a molecular symmetry operation.
  *
@@ -49,7 +49,7 @@ int gdft_chem_caxes(int64_t natom, const float * xyz, const void * blas, float d
  * @param[out] rmsd_out Optional root-mean-square deviation in bohr, or `NULL`.
  * @return 1 if @p rot is a symmetry operation, 0 if any atom fails to match within @p tol, or -1 on invalid arguments.
  */
-int gdft_chem_mop(int64_t natom, const float * xyz, const int64_t * nums, const float * rot, float tol, int64_t * perm_out, float * rmsd_out);
+int gdft_chem_mop(int64_t natom, const float *xyz, const int64_t *nums, const float *rot, float tol, int64_t *perm_out, float *rmsd_out);
 /**
  * @brief Apply an affine Cartesian transformation @f$ \mathbf{r}' = R \mathbf{r} + \mathbf{s} @f$ to atomic coordinates.
  * @param[in] natom Number of atoms.
@@ -59,7 +59,7 @@ int gdft_chem_mop(int64_t natom, const float * xyz, const int64_t * nums, const 
  * @param[out] out Transformed coordinates in bohr, shape `(natom, 3)` row-major.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_xform(int64_t natom, const float * xyz, const float * rot, const float * sh, float * out);
+int gdft_chem_xform(int64_t natom, const float *xyz, const float *rot, const float *sh, float *out);
 /**
  * @brief Build symmetry equivalence map for 3N Cartesian displacement coordinates.
  *
@@ -75,7 +75,7 @@ int gdft_chem_xform(int64_t natom, const float * xyz, const float * rot, const f
  * @param[out] op_out Operation index mapping each coordinate to its representative, length `3 * natom`.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t * perms, const float * rots, int64_t * rep_out, int64_t * nrep_out, int64_t * slot_out, float * sign_out, int64_t * op_out);
+int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const float *rots, int64_t *rep_out, int64_t *nrep_out, int64_t *slot_out, float *sign_out, int64_t *op_out);
 /**
  * @brief Build symmetry equivalence map for the upper triangle of a 3N x 3N Hessian.
  *
@@ -90,7 +90,7 @@ int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t * perms, const flo
  * @param[out] nrep_out Number of unique Hessian pair orbits.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t * perms, const float * rots, int64_t * label_out, float * sign_out, int64_t * rep_out, int64_t * nrep_out);
+int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t *perms, const float *rots, int64_t *label_out, float *sign_out, int64_t *rep_out, int64_t *nrep_out);
 /**
  * @brief Reduce a symmetric matrix to symmetry-unique orbit averages.
  *
@@ -103,7 +103,7 @@ int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t * perms, const flo
  * @param[out] unique_out Orbit-averaged unique values, length `nrep`.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_pred(int64_t cnt, int64_t nrep, const int64_t * label, const float * sign, const float * mat, float * unique_out);
+int gdft_chem_pred(int64_t cnt, int64_t nrep, const int64_t *label, const float *sign, const float *mat, float *unique_out);
 /**
  * @brief Expand symmetry-unique orbit values into a full symmetric matrix.
  *
@@ -115,7 +115,7 @@ int gdft_chem_pred(int64_t cnt, int64_t nrep, const int64_t * label, const float
  * @param[out] mat_out Reconstructed full symmetric matrix, shape `(cnt, cnt)` row-major.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_pexp(int64_t cnt, const int64_t * label, const float * sign, const float * unique, float * mat_out);
+int gdft_chem_pexp(int64_t cnt, const int64_t *label, const float *sign, const float *unique, float *mat_out);
 /**
  * @brief Construct a Lindh-style model internal-coordinate Cartesian Hessian.
  *
@@ -134,14 +134,14 @@ int gdft_chem_pexp(int64_t cnt, const int64_t * label, const float * sign, const
  * @param[out] hess_out Model Cartesian Hessian in Hartree/bohr@f$^2@f$, shape `(3 * natom, 3 * natom)` row-major.
  * @return 0 on success, or `-1` on invalid arguments.
  */
-int gdft_chem_mhess(int64_t natom, const int64_t * nums, const float * xyz, float k_str, float bend_cst, float tor_cst, const float * expn, const float * ref_dists, float term_tol, float bend_min_sine, float tor_min_sine, float * hess_out);
+int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float k_str, float bend_cst, float tor_cst, const float *expn, const float *ref_dists, float term_tol, float bend_min_sine, float tor_min_sine, float *hess_out);
 /**
  * @brief Evaluate the error function @f$ \operatorname{erf}(x) @f$ elementwise in single precision.
  * @param[in] vals Input values, length `cnt`.
  * @param[in] cnt Number of elements.
  * @param[out] out Output values @f$ \operatorname{erf}(\text{vals}[i]) @f$, length `cnt`.
  */
-void gdft_erf(const float * vals, int64_t cnt, float * out);
+void gdft_erf(const float *vals, int64_t cnt, float *out);
 /**
  * @brief Compute geometric counterpoise (gCP) basis-set superposition correction energy and gradient.
  *
@@ -162,7 +162,7 @@ void gdft_erf(const float * vals, int64_t cnt, float * out);
  * @param[out] grad gCP nuclear gradient in Hartree/bohr, shape `(natom, 3)` row-major.
  * @return 0 on success.
  */
-int gdft_gcp_e_grad(int64_t natom, const int64_t * nums, const float * xyz, const float * slater, const float * incomp, const float * virt_cnts, float sigma, float alpha, float beta, float eta, float cut, float tol, double * e_out, float * grad);
+int gdft_gcp_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const float *slater, const float *incomp, const float *virt_cnts, float sigma, float alpha, float beta, float eta, float cut, float tol, double *e_out, float *grad);
 /**
  * @brief Compute short-range basis (SRB) correction energy and nuclear gradient.
  *
@@ -178,7 +178,7 @@ int gdft_gcp_e_grad(int64_t natom, const int64_t * nums, const float * xyz, cons
  * @param[out] grad SRB nuclear gradient in Hartree/bohr, shape `(natom, 3)` row-major.
  * @return 0 on success.
  */
-int gdft_srb_e_grad(int64_t natom, const int64_t * nums, const float * xyz, const float * radii, float scl, float gamma, float cut, double * e_out, float * grad);
+int gdft_srb_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const float *radii, float scl, float gamma, float cut, double *e_out, float *grad);
 /**
  * @brief Compute Axilrod-Teller-Muto (ATM) three-body dispersion energy, gradient, and CN derivative.
  *
@@ -198,7 +198,7 @@ int gdft_srb_e_grad(int64_t natom, const int64_t * nums, const float * xyz, cons
  * @param[out] dcn Energy derivative with respect to atomic coordination numbers @f$ \partial E_9 / \partial \text{CN}_i @f$, length `n`.
  * @return 0 on success.
  */
-int gdft_3body(int64_t n, const float * x, const float * dists, const float * c6, const float * slp, const float * radii, float scl, float rad_scl, float alpha, int nthreads, float * e, float * grad, float * dcn);
+int gdft_3body(int64_t n, const float *x, const float *dists, const float *c6, const float *slp, const float *radii, float scl, float rad_scl, float alpha, int nthreads, float *e, float *grad, float *dcn);
 
 #ifdef __cplusplus
 }

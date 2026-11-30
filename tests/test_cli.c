@@ -155,7 +155,7 @@ static void t_scf_stress(void) {
 }
 
 static void t_nddo_wide(void) {
-    static const char *const M[] = {"PM7", "PM6", "AM1", "MNDO", "PM3", "ZINDO", "DFTB"};
+    static const char *const M[] = { "PM7", "PM6", "AM1", "MNDO", "PM3", "ZINDO", "DFTB" };
     static const char *const G[] = {
         "0 1\nH 0 0 0\nH 0 0 0.74\n",
         "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n",
@@ -217,7 +217,8 @@ static void t_solv_prop(void) {
         "# HF/STO-3G NMR=GIAO Pop=NBO"
     };
     const char *h2o = "0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n";
-    for (size_t i = 0; i < sizeof(SOLV) / sizeof(SOLV[0]); i++) run_ok(SOLV[i], h2o);
+    for (size_t i = 0; i < sizeof(SOLV) / sizeof(SOLV[0]); i++)
+        run_ok(SOLV[i], h2o);
 
     char *s1 = run_mem("# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n", 0);
     ASSERT_TRUE(s1 && strstr(s1, "instability") != NULL);
@@ -256,9 +257,9 @@ static void t_solv_prop(void) {
     free(b);
 }
 
-
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
+    (void)argc;
+    (void)argv;
     t_cli_bnr();
     t_cli_err();
     t_bas_mat();

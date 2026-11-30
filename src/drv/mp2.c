@@ -1,18 +1,21 @@
 /* Density-fitted MP2 (RMP2 and UMP2) correlation energy in float32 using 3-index DF factors. */
-#include "priv.h"
 #include "gdft_arena.h"
+#include "priv.h"
 
 /* Transform DF store (nfit, n, n) into B_ia (nfit, o * v) for one spin set. */
 static int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o, int64_t v,
-                     const float *store, const float *C, float *b_ov) {
-    if (o <= 0 || v <= 0) return 0;
+    const float *store, const float *C, float *b_ov) {
+    if (o <= 0 || v <= 0)
+        return 0;
     const gdft_mark amark = gdft_arena_mark();
     float *co = gdft_take((size_t)(n * o) * sizeof(float));
     float *cv = gdft_take((size_t)(n * v) * sizeof(float));
     float *tmp = gdft_take((size_t)(n * v) * sizeof(float));
     for (int64_t mu = 0; mu < n; mu++) {
-        for (int64_t i = 0; i < o; i++) co[mu * o + i] = C[mu * nmo + core + i];
-        for (int64_t a = 0; a < v; a++) cv[mu * v + a] = C[mu * nmo + core + o + a];
+        for (int64_t i = 0; i < o; i++)
+            co[mu * o + i] = C[mu * nmo + core + i];
+        for (int64_t a = 0; a < v; a++)
+            cv[mu * v + a] = C[mu * nmo + core + o + a];
     }
     for (int64_t p = 0; p < nfit; p++) {
         const float *bp = store + p * n * n;
@@ -24,7 +27,8 @@ static int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, 
 }
 
 int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr) {
-    if (!w->dfb || w->df.pack) return -1;
+    if (!w->dfb || w->df.pack)
+        return -1;
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
     const int64_t core = job->nfrozen > 0 ? job->nfrozen : 0;
@@ -32,12 +36,14 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
 
     if (ns == 1) {
         const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
-        if (o <= 0 || v <= 0) return *e_corr = 0.0, 0;
+        if (o <= 0 || v <= 0)
+            return *e_corr = 0.0, 0;
         float *b_ov = malloc((size_t)(nfit * o * v) * sizeof(float));
         float *k_ab = malloc((size_t)(v * v) * sizeof(float));
         float *p_i = malloc((size_t)(nfit * v) * sizeof(float));
         float *p_j = malloc((size_t)(nfit * v) * sizeof(float));
-        if (!b_ov || !k_ab || !p_i || !p_j) return free(b_ov), free(k_ab), free(p_i), free(p_j), -1;
+        if (!b_ov || !k_ab || !p_i || !p_j)
+            return free(b_ov), free(k_ab), free(p_i), free(p_j), -1;
         build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov);
         double ec = 0.0;
         for (int64_t i = 0; i < o; i++) {
@@ -78,8 +84,10 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     float *p_j = maxv > 0 ? malloc((size_t)(nfit * maxv) * sizeof(float)) : NULL;
     if ((oa > 0 && va > 0 && !ba) || (ob > 0 && vb > 0 && !bb) || (maxv > 0 && (!k_ab || !p_i || !p_j)))
         return free(ba), free(bb), free(k_ab), free(p_i), free(p_j), -1;
-    if (ba) build_bov(bl, nfit, n, nmo, core, oa, va, w->dfb, w->C_f, ba);
-    if (bb) build_bov(bl, nfit, n, nmo, core, ob, vb, w->dfb, w->C_f + n * nmo, bb);
+    if (ba)
+        build_bov(bl, nfit, n, nmo, core, oa, va, w->dfb, w->C_f, ba);
+    if (bb)
+        build_bov(bl, nfit, n, nmo, core, ob, vb, w->dfb, w->C_f + n * nmo, bb);
 
     double ec = 0.0;
     /* Same-spin: aa and bb */
@@ -87,7 +95,8 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         const int64_t o = s == 0 ? oa : ob, v = s == 0 ? va : vb;
         const float *bs = s == 0 ? ba : bb;
         const double *es = w->eps + s * n;
-        if (!bs) continue;
+        if (!bs)
+            continue;
         for (int64_t i = 0; i < o; i++) {
             for (int64_t p = 0; p < nfit; p++)
                 memcpy(p_i + p * v, bs + (p * o + i) * v, (size_t)v * sizeof(float));

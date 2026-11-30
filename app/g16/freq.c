@@ -49,11 +49,15 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
         return -1;
     for (int a = 0; a < natm; a++)
         v->mass[a] = in->iso_mass[a] > 0.0 ? (float)in->iso_mass[a] : gdft_pg_mass(in->z[a]);
-    for (int i = 0; i < nx; i++) v->xyz[i] = (float)xyz[i];
-    for (int i = 0; i < nx * nx; i++) v->hess[i] = (float)res->freq->hess[i];
-    for (int i = 0; i < 3 * nx; i++) v->dipd[i] = (float)res->freq->dipd[i];
+    for (int i = 0; i < nx; i++)
+        v->xyz[i] = (float)xyz[i];
+    for (int i = 0; i < nx * nx; i++)
+        v->hess[i] = (float)res->freq->hess[i];
+    for (int i = 0; i < 3 * nx; i++)
+        v->dipd[i] = (float)res->freq->dipd[i];
     int64_t rank = 0;
-    if (gdft_rigid_modes(t->bl, natm, v->mass, v->xyz, RIGID_TOL, v->rigid, &rank)) return -1;
+    if (gdft_rigid_modes(t->bl, natm, v->mass, v->xyz, RIGID_TOL, v->rigid, &rank))
+        return -1;
     v->rank = (int)rank, v->nmode = nx - (int)rank;
     const float fac = (float)wnum_factor(), energy = (float)(PLANCK * LIGHT / HARTREE);
     float zpe = 0.0f;
@@ -61,20 +65,22 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
     if (gdft_harm(t->bl, natm, v->mass, v->hess, v->rigid, 0, NULL, fac, energy, IR_FAC, v->low, NULL, &zpe, NULL))
         return -1;
     if (gdft_harm(t->bl, natm, v->mass, v->hess, v->rigid, rank, v->dipd, fac, energy, IR_FAC, v->wnum, v->modes,
-                  &zpe, v->ir))
+            &zpe, v->ir))
         return -1;
     if (res->freq->polard && v->nmode > 0) {
         v->has_raman = 1;
         v->raman = calloc((size_t)v->nmode, sizeof(float));
         v->depol_p = calloc((size_t)v->nmode, sizeof(float));
         v->depol_u = calloc((size_t)v->nmode, sizeof(float));
-        if (!v->raman || !v->depol_p || !v->depol_u) return -1;
+        if (!v->raman || !v->depol_p || !v->depol_u)
+            return -1;
         const double a0 = BOHR * 1e10, a04 = a0 * a0 * a0 * a0;
         for (int k = 0; k < v->nmode; k++) {
-            double p[9] = {0.0};
+            double p[9] = { 0.0 };
             for (int i = 0; i < nx; i++) {
                 const double w = (double)v->modes[k * nx + i];
-                for (int e = 0; e < 9; e++) p[e] += res->freq->polard[i * 9 + e] * w;
+                for (int e = 0; e < 9; e++)
+                    p[e] += res->freq->polard[i * 9 + e] * w;
             }
             const double alpha = (p[0] + p[4] + p[8]) / 3.0;
             const double dxx = p[0] - p[4], dyy = p[4] - p[8], dzz = p[8] - p[0];
@@ -93,22 +99,25 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
 static void mode_label(const g16_trace *t, const vib_t *v, const float *mode, char *out, size_t cap) {
     const gjf_job *in = t->in;
     snprintf(out, cap, "A");
-    if (in->nosymm) return;
+    if (in->nosymm)
+        return;
     gdft_pg pg;
     snprintf(out, cap, "?A");
-    if (gdft_pg_find(v->natm, in->z, v->xyz, t->bl, GDFT_PG_TOL, &pg) || pg.nop != pg.nabel) return;
+    if (gdft_pg_find(v->natm, in->z, v->xyz, t->bl, GDFT_PG_TOL, &pg) || pg.nop != pg.nabel)
+        return;
     char names[GDFT_PG_ABEL][4];
-    int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], got[GDFT_PG_ABEL] = {1};
+    int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], got[GDFT_PG_ABEL] = { 1 };
     const int nirr = gdft_pg_irreps(&pg, names, chi);
     for (int op = 1; op < nirr; op++) {
         /* the operation in the frame of the coordinates: rot^T diag(signs) rot */
-        double mat[3][3] = {{0.0}};
+        double mat[3][3] = { { 0.0 } };
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
-                for (int k = 0; k < 3; k++) mat[i][j] += pg.aop[op][k] * (double)pg.rot[3 * k + i] * pg.rot[3 * k + j];
+                for (int k = 0; k < 3; k++)
+                    mat[i][j] += pg.aop[op][k] * (double)pg.rot[3 * k + i] * pg.rot[3 * k + j];
         double dot = 0.0, norm = 0.0;
         for (int a = 0; a < v->natm; a++) {
-            double image[3] = {0.0}, moved[3] = {0.0};
+            double image[3] = { 0.0 }, moved[3] = { 0.0 };
             for (int i = 0; i < 3; i++) {
                 image[i] = pg.ctr[i];
                 for (int j = 0; j < 3; j++) {
@@ -120,16 +129,21 @@ static void mode_label(const g16_trace *t, const vib_t *v, const float *mode, ch
             double nearest = INFINITY;
             for (int b = 0; b < v->natm; b++) {
                 double r2 = 0.0;
-                for (int i = 0; i < 3; i++) r2 += pow(image[i] - v->xyz[3 * b + i], 2);
-                if (in->z[b] == in->z[a] && r2 < nearest) nearest = r2, best = b;
+                for (int i = 0; i < 3; i++)
+                    r2 += pow(image[i] - v->xyz[3 * b + i], 2);
+                if (in->z[b] == in->z[a] && r2 < nearest)
+                    nearest = r2, best = b;
             }
-            for (int i = 0; i < 3; i++) dot += moved[i] * mode[3 * best + i], norm += pow(mode[3 * a + i], 2);
+            for (int i = 0; i < 3; i++)
+                dot += moved[i] * mode[3 * best + i], norm += pow(mode[3 * a + i], 2);
         }
-        if (!(norm > 0.0) || fabs(dot / norm) < 0.9) return;
+        if (!(norm > 0.0) || fabs(dot / norm) < 0.9)
+            return;
         got[op] = dot > 0.0 ? 1 : -1;
     }
     for (int r = 0; r < nirr; r++)
-        if (!memcmp(got, chi[r], (size_t)nirr * sizeof(int))) snprintf(out, cap, "%.3s", names[r]);
+        if (!memcmp(got, chi[r], (size_t)nirr * sizeof(int)))
+            snprintf(out, cap, "%.3s", names[r]);
 }
 
 static void print_modes(const g16_trace *t, const vib_t *v) {
@@ -141,10 +155,12 @@ static void print_modes(const g16_trace *t, const vib_t *v) {
                  " and normal coordinates:\n");
     for (int first = 0; first < v->nmode; first += 3) {
         const int n = v->nmode - first < 3 ? v->nmode - first : 3;
-        double mass[3] = {0.0};
+        double mass[3] = { 0.0 };
         for (int k = 0; k < n; k++)
-            for (int i = 0; i < v->nx; i++) mass[k] += v->mass[i / 3] * pow(v->modes[(first + k) * v->nx + i], 2);
-        for (int k = 0; k < n; k++) fprintf(out, "%23d", first + k + 1);
+            for (int i = 0; i < v->nx; i++)
+                mass[k] += v->mass[i / 3] * pow(v->modes[(first + k) * v->nx + i], 2);
+        for (int k = 0; k < n; k++)
+            fprintf(out, "%23d", first + k + 1);
         fprintf(out, "\n");
         for (int k = 0, end = 0; k < n; k++) {
             char label[8];
@@ -154,9 +170,11 @@ static void print_modes(const g16_trace *t, const vib_t *v) {
             end = start + len;
         }
         fprintf(out, "\n Frequencies --");
-        for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->wnum[first + k]);
+        for (int k = 0; k < n; k++)
+            fprintf(out, "%*.4f", k ? 23 : 12, v->wnum[first + k]);
         fprintf(out, "\n Red. masses --");
-        for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, mass[k]);
+        for (int k = 0; k < n; k++)
+            fprintf(out, "%*.4f", k ? 23 : 12, mass[k]);
         fprintf(out, "\n Frc consts  --");
         for (int k = 0; k < n; k++) {
             /* N/m over 100 is mDyne/A */
@@ -164,17 +182,22 @@ static void print_modes(const g16_trace *t, const vib_t *v) {
             fprintf(out, "%*.4f", k ? 23 : 12, mass[k] * DALTON * omega * omega / 100.0);
         }
         fprintf(out, "\n IR Inten    --");
-        for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->ir[first + k]);
+        for (int k = 0; k < n; k++)
+            fprintf(out, "%*.4f", k ? 23 : 12, v->ir[first + k]);
         if (v->has_raman) {
             fprintf(out, "\n Raman Activ --");
-            for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->raman[first + k]);
+            for (int k = 0; k < n; k++)
+                fprintf(out, "%*.4f", k ? 23 : 12, v->raman[first + k]);
             fprintf(out, "\n Depolar (P) --");
-            for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->depol_p[first + k]);
+            for (int k = 0; k < n; k++)
+                fprintf(out, "%*.4f", k ? 23 : 12, v->depol_p[first + k]);
             fprintf(out, "\n Depolar (U) --");
-            for (int k = 0; k < n; k++) fprintf(out, "%*.4f", k ? 23 : 12, v->depol_u[first + k]);
+            for (int k = 0; k < n; k++)
+                fprintf(out, "%*.4f", k ? 23 : 12, v->depol_u[first + k]);
         }
         fprintf(out, "\n  Atom  AN");
-        for (int k = 0; k < n; k++) fprintf(out, "%s      X      Y      Z", k ? "  " : "");
+        for (int k = 0; k < n; k++)
+            fprintf(out, "%s      X      Y      Z", k ? "  " : "");
         fprintf(out, "\n");
         for (int a = 0; a < v->natm; a++) {
             fprintf(out, "%6d%4d", a + 1, t->in->z[a]);
@@ -189,13 +212,19 @@ static void print_modes(const g16_trace *t, const vib_t *v) {
 
 /* rotational symmetry number of a point group name such as C02V, D3H or TD */
 static int symmetry_number(const char *name) {
-    if (strchr(name, '*')) return name[0] == 'D' ? 2 : 1;
-    if (name[0] == 'T') return 12;
-    if (name[0] == 'O') return 24;
-    if (name[0] == 'I') return 60;
+    if (strchr(name, '*'))
+        return name[0] == 'D' ? 2 : 1;
+    if (name[0] == 'T')
+        return 12;
+    if (name[0] == 'O')
+        return 24;
+    if (name[0] == 'I')
+        return 60;
     const int order = atoi(name + 1);
-    if (name[0] == 'D') return order ? 2 * order : 1;
-    if (name[0] == 'S') return order > 1 ? order / 2 : 1;
+    if (name[0] == 'D')
+        return order ? 2 * order : 1;
+    if (name[0] == 'S')
+        return order > 1 ? order / 2 : 1;
     return name[0] == 'C' && order ? order : 1;
 }
 
@@ -236,16 +265,18 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
         total += v->mass[a];
     }
     fprintf(out, " Molecular mass: %11.5f amu.\n", total);
-    double moments[3] = {0.0}, axes[9] = {0.0};
+    double moments[3] = { 0.0 }, axes[9] = { 0.0 };
     if (natm > 1) {
-        if (gdft_inertia(t->bl, natm, v->mass, v->xyz, moments, axes)) return -1;
+        if (gdft_inertia(t->bl, natm, v->mass, v->xyz, moments, axes))
+            return -1;
         fprintf(out, " Principal axes and moments of inertia in atomic units:\n"
                      "                           1         2         3\n");
         fprintf(out, "     Eigenvalues --  ");
         for (int k = 0; k < 3; k++) {
             /* a value too wide for its field prints as asterisks */
             char buf[32];
-            if (snprintf(buf, sizeof(buf), "%10.5f", moments[k]) > 10) snprintf(buf, sizeof(buf), "**********");
+            if (snprintf(buf, sizeof(buf), "%10.5f", moments[k]) > 10)
+                snprintf(buf, sizeof(buf), "**********");
             fputs(buf, out);
         }
         fputc('\n', out);
@@ -253,23 +284,25 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
             fprintf(out, "           %c%19.5f%10.5f%10.5f\n", "XYZ"[k], axes[k], axes[3 + k], axes[6 + k]);
     }
     gdft_pg pg;
-    if (gdft_pg_find(natm, in->z, v->xyz, t->bl, GDFT_PG_TOL, &pg)) return -1;
+    if (gdft_pg_find(natm, in->z, v->xyz, t->bl, GDFT_PG_TOL, &pg))
+        return -1;
     const int linear = natm > 1 && moments[0] < LINEAR_TOL;
     const int sigma = in->nosymm ? 1 : symmetry_number(pg.name);
-    double theta[3] = {0.0}, ghz[3] = {0.0};
+    double theta[3] = { 0.0 }, ghz[3] = { 0.0 };
     for (int k = 0; k < 3; k++) {
         const double inertia = moments[k] * DALTON * BOHR * BOHR;
-        if (moments[k] < LINEAR_TOL) continue;
+        if (moments[k] < LINEAR_TOL)
+            continue;
         theta[k] = PLANCK * PLANCK / (8.0 * M_PI * M_PI * inertia * BOLTZMANN);
         ghz[k] = PLANCK / (8.0 * M_PI * M_PI * inertia) / 1e9;
     }
     if (natm > 1) {
         const int low = moments[1] - moments[0] < 1e-3 * moments[1], high = moments[2] - moments[1] < 1e-3 * moments[2];
         fprintf(out, " This molecule is %s.\n",
-                low && high ? "a spherical top"
-                : low       ? "an oblate symmetric top"
-                : high      ? "a prolate symmetric top"
-                            : "an asymmetric top");
+            low && high ? "a spherical top"
+                : low   ? "an oblate symmetric top"
+                : high  ? "a prolate symmetric top"
+                        : "an asymmetric top");
         fprintf(out, " Rotational symmetry number %2d.\n", sigma);
         if (linear) {
             fprintf(out, " Rotational temperature (Kelvin) %12.5f\n", theta[2]);
@@ -283,13 +316,14 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
     /* translation of an ideal gas, electronic degeneracy and the rigid rotor */
     const double mass = total * DALTON, kt = BOLTZMANN * temp;
     const double volume = kt / (in->press * ATM_PA);
-    term_t trans = {1.5 * temp, 1.5, 0.0, 1.5 * log(2.0 * M_PI * mass * kt / (PLANCK * PLANCK)) + log(volume)};
+    term_t trans = { 1.5 * temp, 1.5, 0.0, 1.5 * log(2.0 * M_PI * mass * kt / (PLANCK * PLANCK)) + log(volume) };
     trans.entropy = trans.ln_q + 2.5;
-    term_t elec = {0.0, 0.0, log((double)in->mult), log((double)in->mult)};
-    term_t rot = {0.0, 0.0, 0.0, 0.0};
+    term_t elec = { 0.0, 0.0, log((double)in->mult), log((double)in->mult) };
+    term_t rot = { 0.0, 0.0, 0.0, 0.0 };
     if (natm > 1) {
         double e = 0.0, s = 0.0;
-        if (gdft_rot_terms(t->bl, natm, v->mass, v->xyz, temp, sigma, LINEAR_TOL, &e, &s)) return -1;
+        if (gdft_rot_terms(t->bl, natm, v->mass, v->xyz, temp, sigma, LINEAR_TOL, &e, &s))
+            return -1;
         rot.heat = linear ? 1.0 : 1.5;
         rot.energy = rot.heat * temp;
         rot.entropy = s * HARTREE / BOLTZMANN;
@@ -304,7 +338,7 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
         free(temps), free(mode), free(bottom);
         return -1;
     }
-    term_t vib = {0.0, 0.0, 0.0, 0.0};
+    term_t vib = { 0.0, 0.0, 0.0, 0.0 };
     double vib_bot = 0.0, zpe = 0.0; /* zpe in kelvin */
     int count = 0, nimag = 0, nlow = 0;
     const double per_wnum = PLANCK * LIGHT / BOLTZMANN;
@@ -329,14 +363,15 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
         count++;
     }
     t->nimag = nimag;
-    if (nimag) fprintf(out, "%5d imaginary frequencies ignored.\n", nimag);
+    if (nimag)
+        fprintf(out, "%5d imaginary frequencies ignored.\n", nimag);
     const double joule = BOLTZMANN * AVOGADRO * zpe;
     fprintf(out, " Zero-point vibrational energy%13.1f (Joules/Mol)\n%43.5f (Kcal/Mol)\n", joule,
-            joule / (CALORIE * 1000.0));
+        joule / (CALORIE * 1000.0));
     if (nlow)
         fprintf(out, " Warning -- explicit consideration of %3d degrees of freedom as\n"
                      "           vibrations may cause significant error\n",
-                nlow);
+            nlow);
     fprintf(out, " Vibrational temperatures: ");
     for (int k = 0; k < count; k++) {
         if (k == 5)
@@ -345,7 +380,8 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
             fprintf(out, "\n %26s", "");
         fprintf(out, "%9.2f", temps[k]);
     }
-    if (count <= 5) fprintf(out, "\n          (Kelvin)");
+    if (count <= 5)
+        fprintf(out, "\n          (Kelvin)");
     fprintf(out, "\n \n");
 
     const double eh = BOLTZMANN / HARTREE; /* hartree per kelvin */
@@ -363,8 +399,8 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
     fprintf(out, " Sum of electronic and thermal Enthalpies=%23.6f\n", energy + enthalpy);
     fprintf(out, " Sum of electronic and thermal Free Energies=%20.6f\n", energy + gibbs);
 
-    const term_t sum = {trans.energy + rot.energy + vib.energy, trans.heat + rot.heat + vib.heat,
-                        trans.entropy + elec.entropy + rot.entropy + vib.entropy, 0.0};
+    const term_t sum = { trans.energy + rot.energy + vib.energy, trans.heat + rot.heat + vib.heat,
+        trans.entropy + elec.entropy + rot.entropy + vib.entropy, 0.0 };
     fprintf(out, " \n                     E (Thermal)             CV                S\n"
                  "                      KCal/Mol        Cal/Mol-Kelvin    Cal/Mol-Kelvin\n");
     print_row(out, "Total", &sum);
@@ -408,20 +444,24 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
 static void print_constants(const g16_trace *t, const gdft_res *res, int nx) {
     FILE *out = t->out;
     double *turned = malloc((size_t)(nx * nx) * sizeof(double));
-    if (!turned) return;
+    if (!turned)
+        return;
     for (int i = 0; i < nx; i += 3)
         for (int j = 0; j < nx; j += 3) {
             double block[9], back[9];
             for (int a = 0; a < 3; a++)
-                for (int b = 0; b < 3; b++) block[3 * a + b] = res->freq->hess[(i + a) * nx + j + b];
+                for (int b = 0; b < 3; b++)
+                    block[3 * a + b] = res->freq->hess[(i + a) * nx + j + b];
             g16_block_back(t->frame, block, back);
             for (int a = 0; a < 3; a++)
-                for (int b = 0; b < 3; b++) turned[(i + a) * nx + j + b] = back[3 * a + b];
+                for (int b = 0; b < 3; b++)
+                    turned[(i + a) * nx + j + b] = back[3 * a + b];
         }
     fprintf(out, " Force constants in Cartesian coordinates: \n");
     for (int first = 0; first < nx; first += 5) {
         fprintf(out, "   ");
-        for (int j = first; j < nx && j < first + 5; j++) fprintf(out, "%14d", j + 1);
+        for (int j = first; j < nx && j < first + 5; j++)
+            fprintf(out, "%14d", j + 1);
         fprintf(out, " \n");
         for (int i = first; i < nx; i++) {
             fprintf(out, "%7d", i + 1);
@@ -439,7 +479,7 @@ static void print_constants(const g16_trace *t, const gdft_res *res, int nx) {
 int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz) {
     FILE *out = t->out;
     const gjf_job *in = t->in;
-    vib_t v = {0};
+    vib_t v = { 0 };
     if (analyse(&v, t, res, xyz)) {
         vib_free(&v);
         return -1;
@@ -449,12 +489,16 @@ int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz) {
     fprintf(out, "  Exact polarizability:%8.3f%8.3f%8.3f%8.3f%8.3f%8.3f\n", p[0], p[3], p[4], p[6], p[7], p[8]);
     fprintf(out, " Full mass-weighted force constant matrix:\n Low frequencies ---");
     const int shown = v.nx < 9 ? v.nx : 9;
-    for (int k = 0; k < shown; k++) fprintf(out, "%s%10.4f", k == 6 ? "\n Low frequencies ---" : "", v.low[k]);
+    for (int k = 0; k < shown; k++)
+        fprintf(out, "%s%10.4f", k == 6 ? "\n Low frequencies ---" : "", v.low[k]);
     fprintf(out, "\n");
     int nimag = 0;
-    for (int k = 0; k < v.nmode; k++) nimag += v.wnum[k] < 0.0f;
-    if (nimag) fprintf(out, " ******%5d imaginary frequencies (negative Signs) ****** \n", nimag);
-    if (v.nmode) print_modes(t, &v);
+    for (int k = 0; k < v.nmode; k++)
+        nimag += v.wnum[k] < 0.0f;
+    if (nimag)
+        fprintf(out, " ******%5d imaginary frequencies (negative Signs) ****** \n", nimag);
+    if (v.nmode)
+        print_modes(t, &v);
     int status = print_thermo(t, &v, res->energy);
     if (!status) {
         g16_print_forces(out, in, t->frame, res->grad);
@@ -466,9 +510,11 @@ int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz) {
 
 int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, const double *xyz) {
     const gjf_job *in = t->in;
-    if (!in->freq_anharm && !in->freq_fc) return 0;
+    if (!in->freq_anharm && !in->freq_fc)
+        return 0;
     vib_t v;
-    if (analyse(&v, t, res, xyz)) return vib_free(&v), -1;
+    if (analyse(&v, t, res, xyz))
+        return vib_free(&v), -1;
     FILE *out = t->out;
     if (in->freq_anharm && v.nmode > 0) {
         double *aw = calloc((size_t)v.nmode, sizeof(double)), azpe = 0.0;
@@ -483,15 +529,15 @@ int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, co
     if (in->freq_fc && v.nmode > 0) {
         double *hr = calloc((size_t)v.nmode, sizeof(double)), *bw = calloc((size_t)v.nmode, sizeof(double)),
                *bi = calloc((size_t)v.nmode, sizeof(double));
-        if (hr && bw && bi &&
-            gdft_fcht_run(t->bl, v.natm, v.nmode, v.mass, v.xyz, v.xyz, v.modes, v.modes, v.wnum,
-                          0.1, in->freq_fc, hr, bw, bi) == 0) {
+        if (hr && bw && bi && gdft_fcht_run(t->bl, v.natm, v.nmode, v.mass, v.xyz, v.xyz, v.modes, v.modes, v.wnum, 0.1, in->freq_fc, hr, bw, bi) == 0) {
             fprintf(out, "\n Franck-Condon / Herzberg-Teller Vibronic Spectrum:\n");
             for (int k = 0; k < v.nmode; k++)
                 fprintf(out, "   Mode %4d:   Wnum = %10.2f   HR = %8.4f   Int = %10.4f\n",
-                        k + 1, bw[k], hr[k], bi[k]);
+                    k + 1, bw[k], hr[k], bi[k]);
         }
-        free(hr); free(bw); free(bi);
+        free(hr);
+        free(bw);
+        free(bi);
     }
     vib_free(&v);
     return 0;

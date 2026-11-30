@@ -1,9 +1,10 @@
 /* Wavefunction stability analysis (Davidson on the orbital Hessian) and Stable=Opt re-optimization. */
+#include "gdft_arena.h"
 #include "priv.h"
 #include "td.h"
-#include "gdft_arena.h"
 
-enum { STAB_MAXDAV = 24, STAB_MAXOPT = 5 };
+enum { STAB_MAXDAV = 24,
+    STAB_MAXOPT = 5 };
 static const float STAB_TOL = 1e-4f, STAB_FLR = 1e-4f, STAB_UNSTAB = -1e-4f, STAB_STEP = 0.25f;
 
 typedef struct {
@@ -20,15 +21,22 @@ typedef struct {
 } stab_t;
 
 static void stab_free(stab_t *s) {
-    free(s->all[0]); free(s->all[1]);
-    free(s->occ[0]); free(s->occ[1]);
+    free(s->all[0]);
+    free(s->all[1]);
+    free(s->occ[0]);
+    free(s->occ[1]);
     free(s->map);
-    free(s->sym); free(s->coul); free(s->ex);
-    free(s->left); free(s->right); free(s->xc); free(s->tmp);
+    free(s->sym);
+    free(s->coul);
+    free(s->ex);
+    free(s->left);
+    free(s->right);
+    free(s->xc);
+    free(s->tmp);
 }
 
 static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-                     int triplet) {
+    int triplet) {
     memset(s, 0, sizeof(*s));
     s->w = w, s->job = job, s->m = m, s->grid = grid;
     s->n = w->n, s->nmo = w->nmo;
@@ -40,16 +48,21 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
         const int src = s->triplet ? 0 : sp;
         s->no[sp] = m->nel[src];
         s->nv[sp] = nmo - s->no[sp];
-        if (!s->triplet) s->dim += s->no[sp] * s->nv[sp];
+        if (!s->triplet)
+            s->dim += s->no[sp] * s->nv[sp];
         s->all[sp] = malloc((size_t)(n * nmo) * sizeof(float));
         s->occ[sp] = malloc((size_t)(n * (s->no[sp] > 0 ? s->no[sp] : 1)) * sizeof(float));
-        if (!s->all[sp] || !s->occ[sp]) return stab_free(s), -1;
+        if (!s->all[sp] || !s->occ[sp])
+            return stab_free(s), -1;
         for (int64_t mu = 0; mu < n; mu++) {
-            for (int64_t k = 0; k < nmo; k++) s->all[sp][mu * nmo + k] = w->C_f[(src * n + mu) * nmo + k];
-            for (int64_t k = 0; k < s->no[sp]; k++) s->occ[sp][mu * s->no[sp] + k] = s->all[sp][mu * nmo + k];
+            for (int64_t k = 0; k < nmo; k++)
+                s->all[sp][mu * nmo + k] = w->C_f[(src * n + mu) * nmo + k];
+            for (int64_t k = 0; k < s->no[sp]; k++)
+                s->occ[sp][mu * s->no[sp] + k] = s->all[sp][mu * nmo + k];
         }
     }
-    if (s->triplet) s->dim = s->no[0] * s->nv[0];
+    if (s->triplet)
+        s->dim = s->no[0] * s->nv[0];
     const int64_t max_o = s->no[0] > s->no[1] ? s->no[0] : s->no[1];
     s->sym = malloc((size_t)nn * sizeof(double));
     s->coul = malloc((size_t)nn * sizeof(double));
@@ -58,39 +71,46 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
     s->right = malloc((size_t)(s->ns * max_o * n) * sizeof(float));
     s->xc = malloc((size_t)(s->ns * max_o * n) * sizeof(float));
     s->tmp = malloc((size_t)(2 * nn + n * nmo) * sizeof(float));
-    if (!s->sym || !s->coul || !s->ex || !s->left || !s->right || !s->xc || !s->tmp) return stab_free(s), -1;
-    if (!job->func->is_dft || job->func->level > 1) return 0;
+    if (!s->sym || !s->coul || !s->ex || !s->left || !s->right || !s->xc || !s->tmp)
+        return stab_free(s), -1;
+    if (!job->func->is_dft || job->func->level > 1)
+        return 0;
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk];
     const int nc = job->func->level ? 4 : 1;
     /* two spin channels of five density blocks; the triplet pass fills both */
     float *rho = malloc((size_t)(10 * np) * sizeof(float));
     s->map = malloc((size_t)(s->ns * nc * s->ns * nc * np) * sizeof(float));
-    td_kern k = {0};
+    td_kern k = { 0 };
     int status = !rho || !s->map;
     if (!status) {
         if (s->triplet) {
             /* spin-polarized density (rho/2, rho/2) for triplet XC kernel */
             float *ds = malloc((size_t)(2 * nn) * sizeof(float));
-            if (!ds) status = -1;
+            if (!ds)
+                status = -1;
             else {
-                for (int64_t i = 0; i < nn; i++) ds[i] = ds[nn + i] = 0.5f * w->D_f[i];
+                for (int64_t i = 0; i < nn; i++)
+                    ds[i] = ds[nn + i] = 0.5f * w->D_f[i];
                 status = gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, 2, job->func->level, ds, job->nthreads,
-                                      rho);
+                    rho);
                 if (!status) {
-                                        float *gbuf = job->func->level ? malloc((size_t)(6 * np) * sizeof(float)) : NULL;
-                    if (job->func->level && !gbuf) status = -1;
+                    float *gbuf = job->func->level ? malloc((size_t)(6 * np) * sizeof(float)) : NULL;
+                    if (job->func->level && !gbuf)
+                        status = -1;
                     else {
                         for (int sp = 0; sp < 2 && gbuf; sp++)
                             for (int x = 0; x < 3; x++)
                                 memcpy(gbuf + (sp * 3 + x) * np, rho + sp * 5 * np + (1 + x) * np,
-                                       (size_t)np * sizeof(float));
+                                    (size_t)np * sizeof(float));
                         float *rbuf = malloc((size_t)(2 * np) * sizeof(float));
-                        if (!rbuf) status = -1;
+                        if (!rbuf)
+                            status = -1;
                         else {
                             memcpy(rbuf, rho, (size_t)np * sizeof(float));
                             memcpy(rbuf + np, rho + 5 * np, (size_t)np * sizeof(float));
                             status = td_kern_make(&job->func->fxc, np, rbuf, gbuf, job->nthreads, &k);
-                            if (!status) status = td_kern_map(&k, gbuf, np, nc, 2, 1.0f, job->nthreads, s->map);
+                            if (!status)
+                                status = td_kern_map(&k, gbuf, np, nc, 2, 1.0f, job->nthreads, s->map);
                             free(rbuf);
                         }
                         free(gbuf);
@@ -100,23 +120,26 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
             }
         } else {
             status = gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, s->ns, job->func->level,
-                                  s->ns == 1 ? w->D_f : w->Ds_f, job->nthreads, rho);
+                s->ns == 1 ? w->D_f : w->Ds_f, job->nthreads, rho);
             if (!status) {
                 /* td_kern_make always reads both spin channels; a closed shell carries half the density in each */
                 float *rbuf = malloc((size_t)(2 * np) * sizeof(float));
                 float *gbuf = job->func->level ? malloc((size_t)(6 * np) * sizeof(float)) : NULL;
-                if (!rbuf || (job->func->level && !gbuf)) status = -1;
+                if (!rbuf || (job->func->level && !gbuf))
+                    status = -1;
                 else {
                     for (int sp = 0; sp < 2; sp++) {
                         const int src = s->ns == 1 ? 0 : sp;
                         const float h = s->ns == 1 ? 0.5f : 1.0f;
-                        for (int64_t p = 0; p < np; p++) rbuf[sp * np + p] = h * rho[src * 5 * np + p];
+                        for (int64_t p = 0; p < np; p++)
+                            rbuf[sp * np + p] = h * rho[src * 5 * np + p];
                         for (int x = 0; x < 3 && gbuf; x++)
                             for (int64_t p = 0; p < np; p++)
                                 gbuf[(sp * 3 + x) * np + p] = h * rho[src * 5 * np + (1 + x) * np + p];
                     }
                     status = td_kern_make(&job->func->fxc, np, rbuf, gbuf, job->nthreads, &k);
-                    if (!status) status = td_kern_map(&k, gbuf, np, nc, s->ns, 1.0f, job->nthreads, s->map);
+                    if (!status)
+                        status = td_kern_map(&k, gbuf, np, nc, s->ns, 1.0f, job->nthreads, s->map);
                 }
                 free(rbuf), free(gbuf);
             }
@@ -139,41 +162,46 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
 
     memset(s->sym, 0, (size_t)nn * sizeof(double));
     memset(s->coul, 0, (size_t)nn * sizeof(double));
-    const float *lefts[2] = {NULL, NULL};
+    const float *lefts[2] = { NULL, NULL };
     int64_t off = 0;
     for (int sp = 0; sp < ns; sp++) {
         const int64_t o = s->no[sp], v = s->nv[sp];
         float *ls = s->left + sp * max_o * n;
         lefts[sp] = ls;
-        if (!o || !v) { off += s->triplet ? 0 : o * v; continue; }
+        if (!o || !v) {
+            off += s->triplet ? 0 : o * v;
+            continue;
+        }
         const float *xs = x + (s->triplet ? 0 : off);
         const float sign = (s->triplet && sp == 1) ? -1.0f : 1.0f;
         memset(rot, 0, (size_t)(o * nmo) * sizeof(float));
         for (int64_t i = 0; i < o; i++)
-            for (int64_t a = 0; a < v; a++) rot[i * nmo + o + a] = sign * xs[i * v + a];
+            for (int64_t a = 0; a < v; a++)
+                rot[i * nmo + o + a] = sign * xs[i * v + a];
         bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, o, n, nmo, 1.0f, rot, nmo, s->all[sp], nmo, 0.0f, ls, n);
         for (int64_t r = 0; r < n; r++)
-            for (int64_t i = 0; i < o; i++) s->right[sp * max_o * n + r * o + i] = ls[i * n + r];
+            for (int64_t i = 0; i < o; i++)
+                s->right[sp * max_o * n + r * o + i] = ls[i * n + r];
         if (!s->triplet) {
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, o, 1.0f, s->occ[sp], o, ls, n, 0.0f, s->tmp, n);
             gdft_symz(n, s->tmp, 1.0f, 1.0f, 0, half, nth);
             const double both = ns == 1 ? 2.0 : 1.0;
-            for (int64_t e = 0; e < nn; e++) s->sym[e] += both * (double)half[e];
+            for (int64_t e = 0; e < nn; e++)
+                s->sym[e] += both * (double)half[e];
         }
-        if (s->hyb != 0.0f &&
-            gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, s->ex + sp * nn,
-                       nth))
+        if (s->hyb != 0.0f && gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, s->ex + sp * nn, nth))
             return gdft_arena_free(amark), -1;
         off += o * v;
     }
     if (!s->triplet) {
         gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, s->sym, 1, NULL, s->coul, nth);
-        if (w->solv && gdft_solv_resp(w->solv, s->m, 1, s->sym, s->coul, 0)) return gdft_arena_free(amark), -1;
+        if (w->solv && gdft_solv_resp(w->solv, s->m, 1, s->sym, s->coul, 0))
+            return gdft_arena_free(amark), -1;
     }
     if (s->job->func->is_dft && s->map) {
-        float *xcs[2] = {s->xc, s->xc + max_o * n};
+        float *xcs[2] = { s->xc, s->xc + max_o * n };
         if (gdft_xc_resp(&s->m->xc_basis, &s->grid->xc_grid, bl, s->job->func->level > 0, ns,
-                         (const float *const *)s->occ, s->no, 1, lefts, s->map, nth, 1, xcs))
+                (const float *const *)s->occ, s->no, 1, lefts, s->map, nth, 1, xcs))
             return gdft_arena_free(amark), -1;
     }
 
@@ -181,19 +209,21 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
     const int nloop = s->triplet ? 1 : ns;
     for (int sp = 0; sp < nloop; sp++) {
         const int64_t o = s->no[sp], v = s->nv[sp];
-        if (!o || !v) continue;
+        if (!o || !v)
+            continue;
         const double *ex = s->ex + sp * nn, *j = s->coul;
         for (int64_t a = 0; a < n; a++)
             for (int64_t b = 0; b < n; b++) {
                 double val = s->triplet ? 0.0 : j[a * n + b];
-                if (s->hyb != 0.0f) val -= (double)s->hyb * (ex[a * n + b] + ex[b * n + a]);
+                if (s->hyb != 0.0f)
+                    val -= (double)s->hyb * (ex[a * n + b] + ex[b * n + a]);
                 s->tmp[a * n + b] = (float)val;
             }
         bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0f, s->occ[sp], o, s->tmp, n, 0.0f, half, n);
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 1.0f, half, n, s->all[sp], nmo, 0.0f, dst, nmo);
         if (s->job->func->is_dft && s->map)
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 2.0f, s->xc + sp * max_o * n, n, s->all[sp], nmo,
-                      1.0f, dst, nmo);
+                1.0f, dst, nmo);
         const float *xs = x + off;
         float *hxs = hx + off;
         const double *es = w->eps + (s->triplet ? 0 : sp * n);
@@ -208,13 +238,15 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
 
 static int run_dav(stab_t *s, float *out_eig, float *out_vec) {
     const int64_t dim = s->dim;
-    if (dim <= 0) return *out_eig = 0.0f, 0;
+    if (dim <= 0)
+        return *out_eig = 0.0f, 0;
     const int64_t maxk = dim < STAB_MAXDAV ? dim : STAB_MAXDAV;
     float *diag = malloc((size_t)dim * sizeof(float));
     float *basis = malloc((size_t)(maxk * dim) * sizeof(float));
     float *prods = malloc((size_t)(maxk * dim) * sizeof(float));
     float *cand = malloc((size_t)dim * sizeof(float));
-    if (!diag || !basis || !prods || !cand) return free(diag), free(basis), free(prods), free(cand), -1;
+    if (!diag || !basis || !prods || !cand)
+        return free(diag), free(basis), free(prods), free(cand), -1;
 
     int64_t off = 0, best = 0;
     float min_d = 1e30f;
@@ -225,9 +257,11 @@ static int run_dav(stab_t *s, float *out_eig, float *out_vec) {
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 float d = (float)(es[o + a] - es[i]);
-                if (d < STAB_FLR) d = STAB_FLR;
+                if (d < STAB_FLR)
+                    d = STAB_FLR;
                 diag[off] = d;
-                if (d < min_d) min_d = d, best = off;
+                if (d < min_d)
+                    min_d = d, best = off;
                 off++;
             }
     }
@@ -239,8 +273,9 @@ static int run_dav(stab_t *s, float *out_eig, float *out_vec) {
         status = stab_hvp(s, basis + (k - 1) * dim, prods + (k - 1) * dim);
         if (!status)
             status = gdft_dav_step(s->job->bl, k, dim, basis, prods, diag, STAB_FLR, STAB_TOL, &curv, out_vec, cand,
-                                   &cnorm, &conv);
-        if (conv || k == maxk || cnorm <= STAB_TOL) break;
+                &cnorm, &conv);
+        if (conv || k == maxk || cnorm <= STAB_TOL)
+            break;
         memcpy(basis + k * dim, cand, (size_t)dim * sizeof(float));
     }
     *out_eig = curv;
@@ -249,22 +284,25 @@ static int run_dav(stab_t *s, float *out_eig, float *out_vec) {
 }
 
 static int check_once(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-                      double *out_eig, int *out_type, float *out_vec, int64_t *out_dim) {
+    double *out_eig, int *out_type, float *out_vec, int64_t *out_dim) {
     stab_t si;
     float eig_i = 0.0f;
-    if (stab_init(&si, w, job, m, grid, 0)) return -1;
+    if (stab_init(&si, w, job, m, grid, 0))
+        return -1;
     float *vec_i = malloc((size_t)(si.dim > 0 ? si.dim : 1) * sizeof(float));
     int status = !vec_i || run_dav(&si, &eig_i, vec_i);
     if (!status && m->nspin == 1) {
         stab_t st;
         float eig_t = 0.0f;
-        if (stab_init(&st, w, job, m, grid, 1)) status = -1;
+        if (stab_init(&st, w, job, m, grid, 1))
+            status = -1;
         else {
             float *vec_t = malloc((size_t)(st.dim > 0 ? st.dim : 1) * sizeof(float));
             status = !vec_t || run_dav(&st, &eig_t, vec_t);
             if (!status && eig_t < eig_i && eig_t < STAB_UNSTAB) {
                 *out_eig = (double)eig_t, *out_type = 2, *out_dim = st.dim;
-                if (out_vec) memcpy(out_vec, vec_t, (size_t)st.dim * sizeof(float));
+                if (out_vec)
+                    memcpy(out_vec, vec_t, (size_t)st.dim * sizeof(float));
                 free(vec_t), stab_free(&st), free(vec_i), stab_free(&si);
                 return 0;
             }
@@ -275,29 +313,33 @@ static int check_once(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         *out_eig = (double)eig_i;
         *out_type = eig_i < STAB_UNSTAB ? 1 : 0;
         *out_dim = si.dim;
-        if (out_vec && si.dim > 0) memcpy(out_vec, vec_i, (size_t)si.dim * sizeof(float));
+        if (out_vec && si.dim > 0)
+            memcpy(out_vec, vec_i, (size_t)si.dim * sizeof(float));
     }
     free(vec_i), stab_free(&si);
     return status ? -1 : 0;
 }
 
 int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int opt, gdft_res *res,
-                  double *mark) {
-    if (!w->dfb) return -1;
+    double *mark) {
+    if (!w->dfb)
+        return -1;
     double eig = 0.0;
     int utype = 0;
     int64_t dim = (m->nel[0] * (w->nmo - m->nel[0])) + (m->nspin == 2 ? m->nel[1] * (w->nmo - m->nel[1]) : 0);
     /* RHF -> UHF switches nspin from 1 to 2 and doubles the orbital-rotation dimension */
     const int64_t cap = m->nspin == 1 ? 2 * dim : dim;
     float *vec = malloc((size_t)(cap > 0 ? cap : 1) * sizeof(float));
-    if (!vec) return -1;
+    if (!vec)
+        return -1;
     int status = check_once(w, job, m, grid, &eig, &utype, vec, &dim);
     res->stab_eig = eig, res->stab_unstable = utype;
-    if (!opt || status || !utype) return free(vec), status;
+    if (!opt || status || !utype)
+        return free(vec), status;
 
     gdft_job cur_job = *job;
     gdft_mol cur_m = *m;
-    gdft_grid cur_grid = {0};
+    gdft_grid cur_grid = { 0 };
     int own_m = 0;
     for (int cyc = 0; !status && utype && cyc < STAB_MAXOPT; cyc++) {
         const int64_t n = w->n, nmo = w->nmo, nn = n * n;
@@ -326,40 +368,52 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
                 }
             off += o * v;
             status = gdft_skew_exp(cur_job.bl, nmo, kmat, rot);
-            if (status) break;
+            if (status)
+                break;
             cur_job.bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0f, w->C_f + src * n * nmo, nmo, rot,
-                              nmo, 0.0f, cnew, nmo);
+                nmo, 0.0f, cnew, nmo);
             const double occ = next_ns == 1 ? 2.0 : 1.0;
             for (int64_t mu = 0; mu < n; mu++)
                 for (int64_t nu = 0; nu < n; nu++) {
                     double sum = 0.0;
-                    for (int64_t i = 0; i < o; i++) sum += (double)cnew[mu * nmo + i] * (double)cnew[nu * nmo + i];
+                    for (int64_t i = 0; i < o; i++)
+                        sum += (double)cnew[mu * nmo + i] * (double)cnew[nu * nmo + i];
                     warm_buf[sp * nn + mu * n + nu] = occ * sum;
                 }
         }
         free(kmat), free(rot), free(cnew);
-        if (status) { free(warm_buf); break; }
+        if (status) {
+            free(warm_buf);
+            break;
+        }
         if (utype == 2 && cur_m.nspin == 1) {
             cur_job.unres = 1, cur_job.rohf = 0;
             if (own_m) {
-                if (cur_job.func->is_dft) gdft_grid_free(&cur_grid);
+                if (cur_job.func->is_dft)
+                    gdft_grid_free(&cur_grid);
                 gdft_mol_free(&cur_m);
             }
-            if (gdft_mol_init(&cur_m, &cur_job)) { free(warm_buf); status = -1; break; }
-            if (cur_job.func->is_dft) gdft_grid_init(&cur_grid, &cur_m, cur_job.func->level > 0 ? 1 : 0, cur_job.nthreads);
+            if (gdft_mol_init(&cur_m, &cur_job)) {
+                free(warm_buf);
+                status = -1;
+                break;
+            }
+            if (cur_job.func->is_dft)
+                gdft_grid_init(&cur_grid, &cur_m, cur_job.func->level > 0 ? 1 : 0, cur_job.nthreads);
             own_m = 1;
         }
         gdft_wfn_free(w, &cur_job);
-        gdft_warm warm = {.dens = warm_buf, .size = next_ns * nn};
+        gdft_warm warm = { .dens = warm_buf, .size = next_ns * nn };
         status = gdft_scf_run(w, &cur_job, &cur_m, cur_job.func->is_dft ? (own_m ? &cur_grid : grid) : NULL, &warm,
-                              0, res, mark);
+            0, res, mark);
         free(warm_buf);
         if (!status && !res->scf_unconv)
             status = check_once(w, &cur_job, &cur_m, own_m ? &cur_grid : grid, &eig, &utype, vec, &dim);
         res->stab_eig = eig, res->stab_unstable = utype;
     }
     if (own_m) {
-        if (cur_job.func->is_dft) gdft_grid_free(&cur_grid);
+        if (cur_job.func->is_dft)
+            gdft_grid_free(&cur_grid);
         gdft_mol_free(&cur_m);
     }
     free(vec);

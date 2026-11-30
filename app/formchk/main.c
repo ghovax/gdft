@@ -21,15 +21,18 @@ int main(int argc, char **argv) {
     }
     char ipath[PATH_CAP], opath[PATH_CAP];
     snprintf(ipath, sizeof(ipath), "%s", argv[1]);
-    if (access(ipath, F_OK)) snprintf(ipath, sizeof(ipath), "%s.chk", argv[1]);
+    if (access(ipath, F_OK))
+        snprintf(ipath, sizeof(ipath), "%s.chk", argv[1]);
     if (argc > 2)
         snprintf(opath, sizeof(opath), "%s", argv[2]);
     else
         swap_ext(ipath, ".fchk", opath, sizeof(opath));
-    gdft_ckpt ck = {0};
+    gdft_ckpt ck = { 0 };
     int status = strcmp(ipath, opath) ? gdft_ckpt_load(&ck, ipath) : GDFT_CK_EWRITE;
-    if (!status) status = gdft_fchk_save(&ck, opath);
-    if (status) fprintf(stderr, "formchk: %s: %s\n", argv[1], gdft_ckpt_strerror(status));
+    if (!status)
+        status = gdft_fchk_save(&ck, opath);
+    if (status)
+        fprintf(stderr, "formchk: %s: %s\n", argv[1], gdft_ckpt_strerror(status));
     gdft_ckpt_free(&ck);
     return status ? 1 : 0;
 }

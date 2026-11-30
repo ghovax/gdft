@@ -1,13 +1,13 @@
 /* libcint, libxc, BLAS and basis tables of a molecular job. */
-#include "g16.h"
-#include "test_blas.h"
-#include "gdft/gdft_gbs.h"
 #include "cint.h"
 #include "cint_funcs.h"
+#include "g16.h"
+#include "gdft/gdft_gbs.h"
+#include "test_blas.h"
 #include "xc.h"
 #include "xc_funcs.h"
-#include <stdlib.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern CINTIntegralFunction int2e_ip1_sph, int2c2e_sph, int3c2e_sph, int2c2e_ip1_sph, int1e_pnucp_sph, int1e_pnucp_cart;
@@ -17,13 +17,14 @@ extern void int3c2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, i
 extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 
 _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EXP == 5 && PTR_COEFF == 6,
-               "libcint layout differs from src/drv/priv.h");
+    "libcint layout differs from src/drv/priv.h");
 _Static_assert(sizeof(gjf_mod) == sizeof(gdft_mod) && offsetof(gjf_mod, x) == offsetof(gdft_mod, x),
-               "gjf_mod must mirror gdft_mod: setup.c casts one to the other");
+    "gjf_mod must mirror gdft_mod: setup.c casts one to the other");
 
 static const double SCF_TIGHT_ERR = 5e-5;
 /* the all-electron range of the fitting sets, and the smallest core of a potential beyond it */
-enum { FIT_ZMAX = 36, FIT_NCORE = 28 };
+enum { FIT_ZMAX = 36,
+    FIT_NCORE = 28 };
 
 typedef void cint_opt_fn(CINTOpt **, int *, int, int *, int, double *);
 
@@ -56,77 +57,81 @@ typedef struct {
 } func_spec_t;
 
 static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
-    [GJF_HF]        = {"HF",        0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_SVWN5]     = {"SVWN5",     0, 2, 0, {XC_LDA_X, XC_LDA_C_VWN}, {GDFT_XC_LDA, GDFT_XC_LDA}, {1.0f, 1.0f}, 0.0},
-    [GJF_PBE]       = {"PBEPBE",    1, 2, 1, {0, 0}, {GDFT_XC_PBE_X, GDFT_XC_PBE_C}, {1.0f, 1.0f}, 0.0},
-    [GJF_BLYP]      = {"BLYP",      1, 2, 0, {XC_GGA_X_B88, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_BP86]      = {"BP86",      1, 2, 0, {XC_GGA_X_B88, XC_GGA_C_P86}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_OLYP]      = {"OLYP",      1, 2, 0, {XC_GGA_X_OPTX, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_PW91]      = {"PW91PW91",  1, 2, 0, {XC_GGA_X_PW91, XC_GGA_C_PW91}, {GDFT_XC_GGA, GDFT_XC_GGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_B3LYP]     = {"B3LYP",     1, 1, 0, {XC_HYB_GGA_XC_B3LYP, 0}, {GDFT_XC_B3LYP, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_PBE0]      = {"PBE1PBE",   1, 2, 1, {0, 0}, {GDFT_XC_PBE_X, GDFT_XC_PBE_C}, {0.75f, 1.0f}, 0.25},
-    [GJF_B3PW91]    = {"B3PW91",    1, 1, 0, {XC_HYB_GGA_XC_B3PW91, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_B3P86]     = {"B3P86",     1, 1, 0, {XC_HYB_GGA_XC_B3P86, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_O3LYP]     = {"O3LYP",     1, 1, 0, {XC_HYB_GGA_XC_O3LYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_BHANDHLYP] = {"BHandHLYP", 1, 1, 0, {XC_HYB_GGA_XC_BHANDHLYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_CAM_B3LYP] = {"CAM-B3LYP", 1, 1, 0, {XC_HYB_GGA_XC_CAM_B3LYP, 0}, {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_WB97XD]    = {"wB97XD",    1, 1, 0, {XC_HYB_GGA_XC_WB97X_D, 0},   {GDFT_XC_GGA, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_B2PLYP]    = {"B2PLYP",    1, 2, 0, {XC_GGA_X_B88, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA}, {0.47f, 0.73f}, 0.53},
-    [GJF_B2PLYPD3]  = {"B2PLYPD3",  1, 2, 0, {XC_GGA_X_B88, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA}, {0.47f, 0.73f}, 0.53},
-    [GJF_MP2]       = {"MP2",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_CCSD]      = {"CCSD",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_CCSDT]     = {"CCSD(T)",   0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_CASSCF]    = {"CASSCF",    0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_MRCI]      = {"MRCI",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_MP3]       = {"MP3",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_MP4]       = {"MP4",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_MP4SDQ]    = {"MP4(SDQ)",  0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_CISD]      = {"CISD",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_QCISD]     = {"QCISD",     0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_QCISDT]    = {"QCISD(T)",  0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_EOMCCSD]   = {"EOMCCSD",   0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_SACCI]     = {"SAC-CI",    0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_G3]        = {"G3",        0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_G4]        = {"G4",        0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_CBSQB3]    = {"CBS-QB3",   0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_W1U]       = {"W1U",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 1.0},
-    [GJF_TPSS]      = {"TPSS",      2, 2, 0, {XC_MGGA_X_TPSS, XC_MGGA_C_TPSS}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_SCAN]      = {"SCAN",      2, 2, 0, {XC_MGGA_X_SCAN, XC_MGGA_C_SCAN}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_M06L]      = {"M06L",      2, 2, 0, {XC_MGGA_X_M06_L, XC_MGGA_C_M06_L}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_TPSSH]     = {"TPSSh",     2, 1, 0, {XC_HYB_MGGA_XC_TPSSH, 0}, {GDFT_XC_MGGA, 0}, {1.0f, 0.0f}, 0.0},
-    [GJF_M06]       = {"M06",       2, 2, 0, {XC_HYB_MGGA_X_M06, XC_MGGA_C_M06}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_M062X]     = {"M062X",     2, 2, 0, {XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X}, {GDFT_XC_MGGA, GDFT_XC_MGGA}, {1.0f, 1.0f}, 0.0},
-    [GJF_PM7]       = {"PM7",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_PM6]       = {"PM6",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_AM1]       = {"AM1",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_MNDO]      = {"MNDO",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_PM3]       = {"PM3",       0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_ZINDO]     = {"ZINDO",     0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_INDO]      = {"INDO",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_CNDO]      = {"CNDO",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
-    [GJF_DFTB]      = {"DFTB",      0, 0, 1, {0, 0}, {0, 0}, {0.0f, 0.0f}, 0.0},
+    [GJF_HF] = { "HF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_SVWN5] = { "SVWN5", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_PBE] = { "PBEPBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_BLYP] = { "BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_BP86] = { "BP86", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_P86 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_OLYP] = { "OLYP", 1, 2, 0, { XC_GGA_X_OPTX, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_PW91] = { "PW91PW91", 1, 2, 0, { XC_GGA_X_PW91, XC_GGA_C_PW91 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_B3LYP] = { "B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_B3LYP, 0 }, { GDFT_XC_B3LYP, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_PBE0] = { "PBE1PBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 0.75f, 1.0f }, 0.25 },
+    [GJF_B3PW91] = { "B3PW91", 1, 1, 0, { XC_HYB_GGA_XC_B3PW91, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_B3P86] = { "B3P86", 1, 1, 0, { XC_HYB_GGA_XC_B3P86, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_O3LYP] = { "O3LYP", 1, 1, 0, { XC_HYB_GGA_XC_O3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_BHANDHLYP] = { "BHandHLYP", 1, 1, 0, { XC_HYB_GGA_XC_BHANDHLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_CAM_B3LYP] = { "CAM-B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_CAM_B3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_WB97XD] = { "wB97XD", 1, 1, 0, { XC_HYB_GGA_XC_WB97X_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_B2PLYP] = { "B2PLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47f, 0.73f }, 0.53 },
+    [GJF_B2PLYPD3] = { "B2PLYPD3", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47f, 0.73f }, 0.53 },
+    [GJF_MP2] = { "MP2", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_CCSD] = { "CCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_CCSDT] = { "CCSD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_CASSCF] = { "CASSCF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_MRCI] = { "MRCI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_MP3] = { "MP3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_MP4] = { "MP4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_MP4SDQ] = { "MP4(SDQ)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_CISD] = { "CISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_QCISD] = { "QCISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_QCISDT] = { "QCISD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_EOMCCSD] = { "EOMCCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_SACCI] = { "SAC-CI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_G3] = { "G3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_G4] = { "G4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_CBSQB3] = { "CBS-QB3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_W1U] = { "W1U", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
+    [GJF_TPSS] = { "TPSS", 2, 2, 0, { XC_MGGA_X_TPSS, XC_MGGA_C_TPSS }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_SCAN] = { "SCAN", 2, 2, 0, { XC_MGGA_X_SCAN, XC_MGGA_C_SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_M06L] = { "M06L", 2, 2, 0, { XC_MGGA_X_M06_L, XC_MGGA_C_M06_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_TPSSH] = { "TPSSh", 2, 1, 0, { XC_HYB_MGGA_XC_TPSSH, 0 }, { GDFT_XC_MGGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_M06] = { "M06", 2, 2, 0, { XC_HYB_MGGA_X_M06, XC_MGGA_C_M06 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_M062X] = { "M062X", 2, 2, 0, { XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_PM7] = { "PM7", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_PM6] = { "PM6", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_AM1] = { "AM1", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_MNDO] = { "MNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_PM3] = { "PM3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_ZINDO] = { "ZINDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_INDO] = { "INDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_CNDO] = { "CNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_DFTB] = { "DFTB", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
 };
 
 static void *xc_eval_fn(int level) {
-    return level == 0 ? (void *)xc_lda_exc_vxc : level == 1 ? (void *)xc_gga_exc_vxc : (void *)xc_mgga_exc_vxc;
+    return level == 0 ? (void *)xc_lda_exc_vxc : level == 1 ? (void *)xc_gga_exc_vxc
+                                                            : (void *)xc_mgga_exc_vxc;
 }
 
 /* second derivatives follow the first: built-in kernels where gdft has the functional, libxc otherwise */
 static int open_unres(g16_func *f, const func_spec_t *sp) {
     if (!sp->builtin) {
         for (int i = 0; i < sp->cnt; i++) {
-            if (xc_func_init(&f->up[i], sp->xc_id[i], XC_POLARIZED)) return -1;
+            if (xc_func_init(&f->up[i], sp->xc_id[i], XC_POLARIZED))
+                return -1;
             f->nup = i + 1;
             f->up_handles[i] = &f->up[i];
         }
     }
     f->ufunc = f->func;
-    if (f->nup) f->ufunc.xc.handle = f->up_handles;
+    if (f->nup)
+        f->ufunc.xc.handle = f->up_handles;
     return 0;
 }
 
 static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
-    if (sp->level > 1) return f->func.fxc = (gdft_xcfxc){0}, 0;
+    if (sp->level > 1)
+        return f->func.fxc = (gdft_xcfxc) { 0 }, 0;
     int cnt = sp->cnt;
     f->pol_wts[0] = sp->wt[0], f->pol_wts[1] = sp->wt[1];
     if (id == GJF_B3LYP) {
@@ -135,7 +140,8 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
         f->fxc_kind[0] = GDFT_XC_PBE_X, f->fxc_kind[1] = GDFT_XC_PBE_C;
     } else {
         for (int i = 0; i < cnt; i++) {
-            if (xc_func_init(&f->pol[i], sp->xc_id[i], XC_POLARIZED)) return -1;
+            if (xc_func_init(&f->pol[i], sp->xc_id[i], XC_POLARIZED))
+                return -1;
             f->npol = i + 1;
             f->fxc_kind[i] = sp->level == 0 ? GDFT_XC_LDA : GDFT_XC_GGA;
             f->pol_handles[i] = &f->pol[i];
@@ -143,43 +149,50 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
             f->fxc[i] = sp->level == 0 ? (void *)xc_lda_fxc : (void *)xc_gga_fxc;
         }
     }
-    f->func.fxc = (gdft_xcfxc){cnt, f->pol_wts, f->fxc_kind, f->pol_handles, f->vxc, f->fxc};
+    f->func.fxc = (gdft_xcfxc) { cnt, f->pol_wts, f->fxc_kind, f->pol_handles, f->vxc, f->fxc };
     return 0;
 }
 
 /* the same functional definitions the molecular benchmark validates */
 static g16_func *func_open_sp(gjf_func id, const func_spec_t *sp) {
     g16_func *f = calloc(1, sizeof(*f));
-    if (!f) return NULL;
+    if (!f)
+        return NULL;
     f->func.is_dft = 1;
     f->func.level = sp->level;
     f->func.hyb_x = sp->hyb_x;
-    if (id == GJF_B2PLYP || id == GJF_B2PLYPD3) f->func.mp2_wt = 0.27;
+    if (id == GJF_B2PLYP || id == GJF_B2PLYPD3)
+        f->func.mp2_wt = 0.27;
     for (int i = 0; i < sp->cnt; i++) {
         f->kinds[i] = sp->kind[i];
         f->wts[i] = sp->wt[i];
         if (!sp->builtin) {
-            if (xc_func_init(&f->xc[i], sp->xc_id[i], XC_UNPOLARIZED)) return g16_func_close(f), NULL;
+            if (xc_func_init(&f->xc[i], sp->xc_id[i], XC_UNPOLARIZED))
+                return g16_func_close(f), NULL;
             f->nxc = i + 1;
             f->handles[i] = &f->xc[i];
             f->fns[i] = xc_eval_fn(sp->level);
             if (f->xc[i].info->family & (XC_FAMILY_HYB_GGA | XC_FAMILY_HYB_MGGA)) {
                 double om = 0.0, al = 0.0, be = 0.0;
                 xc_hyb_cam_coef(&f->xc[i], &om, &al, &be);
-                if (om > 0.0) f->func.omega = om, f->func.hyb_x += (double)sp->wt[i] * (al + be), f->func.hyb_lr += (double)sp->wt[i] * (-be);
-                else f->func.hyb_x += (double)sp->wt[i] * xc_hyb_exx_coef(&f->xc[i]);
+                if (om > 0.0)
+                    f->func.omega = om, f->func.hyb_x += (double)sp->wt[i] * (al + be), f->func.hyb_lr += (double)sp->wt[i] * (-be);
+                else
+                    f->func.hyb_x += (double)sp->wt[i] * xc_hyb_exx_coef(&f->xc[i]);
             }
         }
     }
-    f->func.xc = (gdft_xcfun){sp->cnt, f->kinds, f->wts, f->handles, f->fns};
-    if (open_resp(f, id, sp) || open_unres(f, sp)) return g16_func_close(f), NULL;
+    f->func.xc = (gdft_xcfun) { sp->cnt, f->kinds, f->wts, f->handles, f->fns };
+    if (open_resp(f, id, sp) || open_unres(f, sp))
+        return g16_func_close(f), NULL;
     return f;
 }
 
 g16_func *g16_func_open(gjf_func id) {
     if (id == GJF_HF || (id >= GJF_MP2 && id <= GJF_W1U) || id >= GJF_PM7) {
         g16_func *f = calloc(1, sizeof(*f));
-        if (!f) return NULL;
+        if (!f)
+            return NULL;
         f->func.hyb_x = (id >= GJF_PM7) ? 0.0 : 1.0, f->ufunc = f->func;
         return f;
     }
@@ -189,20 +202,25 @@ g16_func *g16_func_open(gjf_func id) {
 /* overlay 3 over BLYP: HF fraction with scaled Becke exchange and LYP correlation, as GetDFT scales them */
 g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap) {
     if (!in->iop_custom || in->func != GJF_BLYP) {
-        if (err && cap) snprintf(err, cap, "IOp(3/76,3/78) needs BLYP");
+        if (err && cap)
+            snprintf(err, cap, "IOp(3/76,3/78) needs BLYP");
         return NULL;
     }
-    const func_spec_t sp = {"B+HF-LYP", 1, 2, 0,
-                            {XC_GGA_X_B88, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA},
-                            {(float)in->iop_dfx[0], (float)in->iop_dfx[2]}, (double)in->iop_hfx};
+    const func_spec_t sp = { "B+HF-LYP", 1, 2, 0,
+        { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA },
+        { (float)in->iop_dfx[0], (float)in->iop_dfx[2] }, (double)in->iop_hfx };
     return func_open_sp(GJF_BLYP, &sp);
 }
 
 void g16_func_close(g16_func *f) {
-    if (!f) return;
-    for (int i = 0; i < f->nxc; i++) xc_func_end(&f->xc[i]);
-    for (int i = 0; i < f->npol; i++) xc_func_end(&f->pol[i]);
-    for (int i = 0; i < f->nup; i++) xc_func_end(&f->up[i]);
+    if (!f)
+        return;
+    for (int i = 0; i < f->nxc; i++)
+        xc_func_end(&f->xc[i]);
+    for (int i = 0; i < f->npol; i++)
+        xc_func_end(&f->pol[i]);
+    for (int i = 0; i < f->nup; i++)
+        xc_func_end(&f->up[i]);
     free(f);
 }
 
@@ -213,9 +231,12 @@ const char *g16_func_name(gjf_func id) {
 const char *g16_method(gjf_func id, int unres) {
     static char buf[3][GJF_FUNC_COUNT][24];
     const int u = unres == 2 ? 2 : unres != 0;
-    static const char *const PFX[3] = {"R", "U", "RO"};
-    if ((unsigned)id >= GJF_FUNC_COUNT) return u == 2 ? "ROHF" : u ? "UHF" : "RHF";
-    if (!buf[u][id][0]) snprintf(buf[u][id], sizeof(buf[u][id]), "%s%s", PFX[u], FUNC_SPECS[id].name);
+    static const char *const PFX[3] = { "R", "U", "RO" };
+    if ((unsigned)id >= GJF_FUNC_COUNT)
+        return u == 2 ? "ROHF" : u ? "UHF"
+                                   : "RHF";
+    if (!buf[u][id][0])
+        snprintf(buf[u][id], sizeof(buf[u][id]), "%s%s", PFX[u], FUNC_SPECS[id].name);
     return buf[u][id];
 }
 
@@ -223,11 +244,13 @@ const char *g16_method(gjf_func id, int unres) {
 const char *g16_method_job(const gjf_job *in, int unres) {
     static char custom[3][16], plain[3][16];
     const int u = unres == 2 ? 2 : unres != 0;
-    if (!in->iop_custom) return g16_method(in->func, unres);
-    static const char *const PFX[3] = {"R", "U", "RO"};
+    if (!in->iop_custom)
+        return g16_method(in->func, unres);
+    static const char *const PFX[3] = { "R", "U", "RO" };
     /* without HF exchange Gaussian names the functional B-LYP rather than B+HF-LYP */
     char *dst = in->iop_hfx > 0.0 ? custom[u] : plain[u];
-    if (!dst[0]) snprintf(dst, sizeof(custom[u]), "%sB%s-LYP", PFX[u], in->iop_hfx > 0.0 ? "+HF" : "");
+    if (!dst[0])
+        snprintf(dst, sizeof(custom[u]), "%sB%s-LYP", PFX[u], in->iop_hfx > 0.0 ? "+HF" : "");
     return dst;
 }
 
@@ -241,26 +264,29 @@ typedef struct {
 } libset;
 
 static libset SETS[] = {
-    {"sto2g", "sto-2g.gbs", NULL}, {"sto3g", "sto-3g.gbs", NULL}, {"sto4g", "sto-4g.gbs", NULL}, {"sto6g", "sto-6g.gbs", NULL}, {"321g", "3-21g.gbs", NULL},
-    {"631g", "6-31g.gbs", NULL}, {"631pg", "6-31pg.gbs", NULL}, {"631pgs", "6-31pgs.gbs", NULL},
-    {"631pgss", "6-31pgss.gbs", NULL}, {"631ppgss", "6-31ppgss.gbs", NULL},
-    {"6311g", "6-311g.gbs", NULL}, {"6311gs", "6-311gs.gbs", NULL}, {"6311gss", "6-311gss.gbs", NULL},
-    {"6311pgs", "6-311pgs.gbs", NULL}, {"6311pgss", "6-311pgss.gbs", NULL}, {"6311ppgss", "6-311ppgss.gbs", NULL}, {"6311ppg2d2p", "6-311ppg2d2p.gbs", NULL},
-    {"def2svpd", "def2svpd.gbs", NULL}, {"def2tzvp", "def2tzvp.gbs", NULL}, {"def2tzvpd", "def2tzvpd.gbs", NULL},
-    {"def2tzvpp", "def2tzvpp.gbs", NULL}, {"def2tzvppd", "def2tzvppd.gbs", NULL},
-    {"def2qzvp", "def2qzvp.gbs", NULL}, {"def2qzvpp", "def2qzvpp.gbs", NULL}, {"def2qzvpd", "def2qzvpd.gbs", NULL},
-    {"ccpvdz", "cc-pvdz.gbs", NULL}, {"ccpvtz", "cc-pvtz.gbs", NULL},
-    {"augccpvdz", "aug-cc-pvdz.gbs", NULL}, {"augccpvtz", "aug-cc-pvtz.gbs", NULL}, {"ccpvqz", "cc-pvqz.gbs", NULL}, {"augccpvqz", "aug-cc-pvqz.gbs", NULL}, {"def2svp", "def2svp.gbs", NULL},
-    {"631gs", "6-31gss.gbs", NULL}, {"631gss", "6-31gss.gbs", NULL},
-    {"sdd", "sdd.gbs", "sdd.ecp"}, {"lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp"},
-    {"jkfit", "def2-universal-jkfit.gbs", NULL}};
+    { "sto2g", "sto-2g.gbs", NULL }, { "sto3g", "sto-3g.gbs", NULL }, { "sto4g", "sto-4g.gbs", NULL }, { "sto6g", "sto-6g.gbs", NULL }, { "321g", "3-21g.gbs", NULL },
+    { "631g", "6-31g.gbs", NULL }, { "631pg", "6-31pg.gbs", NULL }, { "631pgs", "6-31pgs.gbs", NULL },
+    { "631pgss", "6-31pgss.gbs", NULL }, { "631ppgss", "6-31ppgss.gbs", NULL },
+    { "6311g", "6-311g.gbs", NULL }, { "6311gs", "6-311gs.gbs", NULL }, { "6311gss", "6-311gss.gbs", NULL },
+    { "6311pgs", "6-311pgs.gbs", NULL }, { "6311pgss", "6-311pgss.gbs", NULL }, { "6311ppgss", "6-311ppgss.gbs", NULL }, { "6311ppg2d2p", "6-311ppg2d2p.gbs", NULL },
+    { "def2svpd", "def2svpd.gbs", NULL }, { "def2tzvp", "def2tzvp.gbs", NULL }, { "def2tzvpd", "def2tzvpd.gbs", NULL },
+    { "def2tzvpp", "def2tzvpp.gbs", NULL }, { "def2tzvppd", "def2tzvppd.gbs", NULL },
+    { "def2qzvp", "def2qzvp.gbs", NULL }, { "def2qzvpp", "def2qzvpp.gbs", NULL }, { "def2qzvpd", "def2qzvpd.gbs", NULL },
+    { "ccpvdz", "cc-pvdz.gbs", NULL }, { "ccpvtz", "cc-pvtz.gbs", NULL },
+    { "augccpvdz", "aug-cc-pvdz.gbs", NULL }, { "augccpvtz", "aug-cc-pvtz.gbs", NULL }, { "ccpvqz", "cc-pvqz.gbs", NULL }, { "augccpvqz", "aug-cc-pvqz.gbs", NULL }, { "def2svp", "def2svp.gbs", NULL },
+    { "631gs", "6-31gss.gbs", NULL }, { "631gss", "6-31gss.gbs", NULL },
+    { "sdd", "sdd.gbs", "sdd.ecp" }, { "lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp" },
+    { "jkfit", "def2-universal-jkfit.gbs", NULL }
+};
 
 static char *file_text(const char *path) {
     FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
+    if (!fp)
+        return NULL;
     const long size = fseek(fp, 0, SEEK_END) ? -1 : ftell(fp);
     char *text = size >= 0 && !fseek(fp, 0, SEEK_SET) ? calloc((size_t)size + 1, 1) : NULL;
-    if (text && fread(text, 1, (size_t)size, fp) != (size_t)size) free(text), text = NULL;
+    if (text && fread(text, 1, (size_t)size, fp) != (size_t)size)
+        free(text), text = NULL;
     fclose(fp);
     return text;
 }
@@ -268,44 +294,54 @@ static char *file_text(const char *path) {
 /* the set named key, or null with its path in err when the file cannot be read */
 static const libset *load_set(const char *key, char *err, size_t cap) {
     libset *set = SETS;
-    while (set < SETS + sizeof(SETS) / sizeof(SETS[0]) && strcmp(set->key, key)) set++;
-    if (set == SETS + sizeof(SETS) / sizeof(SETS[0])) return snprintf(err, cap, "unknown basis set %s", key), NULL;
-    if (set->nelem) return set;
+    while (set < SETS + sizeof(SETS) / sizeof(SETS[0]) && strcmp(set->key, key))
+        set++;
+    if (set == SETS + sizeof(SETS) / sizeof(SETS[0]))
+        return snprintf(err, cap, "unknown basis set %s", key), NULL;
+    if (set->nelem)
+        return set;
     char path[G16_PATH];
     snprintf(path, sizeof(path), "%s/%s", G16_BASIS_DIR, set->file);
     char *text = file_text(path);
-    if (!text) return snprintf(err, cap, "cannot read the basis set file %s", path), NULL;
+    if (!text)
+        return snprintf(err, cap, "cannot read the basis set file %s", path), NULL;
     const char *cur = text;
     gdft_gbs_block blk;
     int got;
     /* the shells stay allocated for the life of the process */
     while ((got = gdft_gbs_next(&cur, &blk, err, cap)) == 1 && set->nelem < SET_MAXZ) {
         if (!strcmp(set->key, "631gs") && blk.ctr[0] <= 2)
-            while (blk.nshell > 0 && blk.shs[blk.nshell - 1].l == 1) blk.nshell--;
-        set->elems[set->nelem++] = (gdft_elem){blk.ctr[0], set->key, blk.nshell, blk.shs};
+            while (blk.nshell > 0 && blk.shs[blk.nshell - 1].l == 1)
+                blk.nshell--;
+        set->elems[set->nelem++] = (gdft_elem) { blk.ctr[0], set->key, blk.nshell, blk.shs };
     }
     free(text);
-    if (got) return set->nelem = 0, NULL;
+    if (got)
+        return set->nelem = 0, NULL;
     if (set->ecp_file) {
         snprintf(path, sizeof(path), "%s/%s", G16_BASIS_DIR, set->ecp_file);
         char *etext = file_text(path);
-        if (!etext) return snprintf(err, cap, "cannot read the ECP file %s", path), set->nelem = 0, NULL;
+        if (!etext)
+            return snprintf(err, cap, "cannot read the ECP file %s", path), set->nelem = 0, NULL;
         const char *ecur = etext;
         int neb = 0;
         while ((got = gdft_gbs_enext(&ecur, &set->eblks[neb], err, cap)) == 1 && neb < SET_MAXZ) {
             const gdft_gbs_eblock *eb = &set->eblks[neb++];
             for (int e = 0; e < set->nelem; e++)
-                if (set->elems[e].z == eb->ctr[0]) set->elems[e].ecp = &eb->ecp;
+                if (set->elems[e].z == eb->ctr[0])
+                    set->elems[e].ecp = &eb->ecp;
         }
         free(etext);
-        if (got) return set->nelem = 0, NULL;
+        if (got)
+            return set->nelem = 0, NULL;
     }
     return set;
 }
 
 static const gdft_elem *set_elem(const gdft_elem *elems, int nelem, int z) {
     for (int e = 0; e < nelem; e++)
-        if (elems[e].z == z) return &elems[e];
+        if (elems[e].z == z)
+            return &elems[e];
     return NULL;
 }
 
@@ -319,8 +355,10 @@ static struct {
 } GEN;
 
 static void gen_free(void) {
-    for (int b = 0; b < GEN.nblk; b++) gdft_gbs_free(&GEN.blks[b]);
-    for (int b = 0; b < GEN.neblk; b++) gdft_gbs_efree(&GEN.eblks[b]);
+    for (int b = 0; b < GEN.nblk; b++)
+        gdft_gbs_free(&GEN.blks[b]);
+    for (int b = 0; b < GEN.neblk; b++)
+        gdft_gbs_efree(&GEN.eblks[b]);
     GEN.nblk = GEN.nelem = GEN.neblk = 0;
 }
 
@@ -328,9 +366,11 @@ static void gen_free(void) {
 static int claim_atoms(const gjf_job *in, int b, int nctr, const int *ctrs, int *owner, char *err, size_t cap) {
     for (int c = 0; c < nctr; c++) {
         const int ctr = ctrs[c];
-        if (ctr < 0 && -ctr > in->natm) return snprintf(err, cap, "Gen names atom %d of %d", -ctr, in->natm), -1;
+        if (ctr < 0 && -ctr > in->natm)
+            return snprintf(err, cap, "Gen names atom %d of %d", -ctr, in->natm), -1;
         for (int a = 0; a < in->natm; a++) {
-            if (ctr > 0 ? in->z[a] != ctr : a != -ctr - 1) continue;
+            if (ctr > 0 ? in->z[a] != ctr : a != -ctr - 1)
+                continue;
             if (owner[a] >= 0)
                 return snprintf(err, cap, "Gen names atom %d twice", a + 1), -1;
             owner[a] = b;
@@ -345,12 +385,15 @@ static int ecp_load(const gjf_job *in, int *owner, char *err, size_t cap) {
     int got = 0;
     while (cur && GEN.neblk < GEN_MAXBLK && (got = gdft_gbs_enext(&cur, &GEN.eblks[GEN.neblk], err, cap)) == 1) {
         const gdft_gbs_eblock *blk = &GEN.eblks[GEN.neblk];
-        if (claim_atoms(in, GEN.neblk++, blk->nctr, blk->ctr, owner, err, cap)) return -1;
+        if (claim_atoms(in, GEN.neblk++, blk->nctr, blk->ctr, owner, err, cap))
+            return -1;
     }
-    if (got) return got < 0 ? -1 : (snprintf(err, cap, "GenECP has more than %d potentials", GEN_MAXBLK), -1);
+    if (got)
+        return got < 0 ? -1 : (snprintf(err, cap, "GenECP has more than %d potentials", GEN_MAXBLK), -1);
     for (int a = 0; a < in->natm; a++) {
         int first = 0;
-        while (in->z[first] != in->z[a]) first++;
+        while (in->z[first] != in->z[a])
+            first++;
         if (owner[first] != owner[a])
             return snprintf(err, cap, "different potentials for atoms of one element are not supported"), -1;
         if (owner[a] >= 0) {
@@ -366,71 +409,103 @@ static int ecp_load(const gjf_job *in, int *owner, char *err, size_t cap) {
 static int gen_load(const gjf_job *in, char *err, size_t cap) {
     gen_free();
     int owner[GJF_MAXATM], core[GJF_MAXATM];
-    for (int a = 0; a < in->natm; a++) owner[a] = core[a] = -1;
-    if (ecp_load(in, core, err, cap)) return -1;
+    for (int a = 0; a < in->natm; a++)
+        owner[a] = core[a] = -1;
+    if (ecp_load(in, core, err, cap))
+        return -1;
     const char *cur = in->gen;
     int got = 0;
     while (cur && GEN.nblk < GEN_MAXBLK && (got = gdft_gbs_next(&cur, &GEN.blks[GEN.nblk], err, cap)) == 1) {
         const gdft_gbs_block *blk = &GEN.blks[GEN.nblk];
-        if (claim_atoms(in, GEN.nblk++, blk->nctr, blk->ctr, owner, err, cap)) return -1;
+        if (claim_atoms(in, GEN.nblk++, blk->nctr, blk->ctr, owner, err, cap))
+            return -1;
     }
-    if (got) return got < 0 ? -1 : (snprintf(err, cap, "Gen has more than %d blocks", GEN_MAXBLK), -1);
+    if (got)
+        return got < 0 ? -1 : (snprintf(err, cap, "Gen has more than %d blocks", GEN_MAXBLK), -1);
     for (int a = 0; a < in->natm; a++) {
         const int z = in->z[a], b = owner[a];
-        if (b < 0) return snprintf(err, cap, "Gen gives atom %d no basis set", a + 1), -1;
+        if (b < 0)
+            return snprintf(err, cap, "Gen gives atom %d no basis set", a + 1), -1;
         int first = 0;
-        while (in->z[first] != z) first++;
+        while (in->z[first] != z)
+            first++;
         if (owner[first] != b)
             return snprintf(err, cap, "different basis sets for atoms of one element are not supported"), -1;
-        if (first != a) continue;
+        if (first != a)
+            continue;
         const gdft_gbs_block *blk = &GEN.blks[b];
-        gdft_elem elem = {z, "gen", blk->nshell, blk->shs, core[a] >= 0 ? &GEN.eblks[core[a]].ecp : NULL};
+        gdft_elem elem = { z, "gen", blk->nshell, blk->shs, core[a] >= 0 ? &GEN.eblks[core[a]].ecp : NULL };
         if (blk->set[0]) {
             const char *key = gjf_basis_key(blk->set);
-            if (!key || !strcmp(key, "gen")) return snprintf(err, cap, "unknown basis set in Gen: %s", blk->set), -1;
+            if (!key || !strcmp(key, "gen"))
+                return snprintf(err, cap, "unknown basis set in Gen: %s", blk->set), -1;
             const libset *set = load_set(key, err, cap);
-            if (!set) return -1;
+            if (!set)
+                return -1;
             const gdft_elem *found = set_elem(set->elems, set->nelem, z);
-            if (!found) return snprintf(err, cap, "Atomic number out of range for %s basis set.", blk->set), -1;
+            if (!found)
+                return snprintf(err, cap, "Atomic number out of range for %s basis set.", blk->set), -1;
             elem.nshell = found->nshell, elem.shs = found->shs;
         }
-        if (GEN.nelem == SET_MAXZ) return snprintf(err, cap, "Gen covers too many elements"), -1;
+        if (GEN.nelem == SET_MAXZ)
+            return snprintf(err, cap, "Gen covers too many elements"), -1;
         GEN.elems[GEN.nelem++] = elem;
     }
     return 0;
 }
 
 /* libcint's integrals over spherical or Cartesian functions; the optimizers serve both */
-#define CINT_TBL(kind)                                                                                                 \
-    {                                                                                                                  \
-        .ovlp = (int64_t)int1e_ovlp_##kind, .kin = (int64_t)int1e_kin_##kind, .nuc = (int64_t)int1e_nuc_##kind, .rinv = (int64_t)int1e_rinv_##kind, .pnucp = (int64_t)int1e_pnucp_##kind,        \
-        .ipovlp = (int64_t)int1e_ipovlp_##kind, .ipkin = (int64_t)int1e_ipkin_##kind,                                  \
-        .ipnuc = (int64_t)int1e_ipnuc_##kind, .iprinv = (int64_t)int1e_iprinv_##kind,                                  \
-        .eri = (int64_t)int2e_##kind, .iperi = (int64_t)int2e_ip1_##kind, .eri2c = (int64_t)int2c2e_##kind,            \
-        .eri3c = (int64_t)int3c2e_##kind, .iperi2c = (int64_t)int2c2e_ip1_##kind,                                      \
-        .iperi3c = (int64_t)int3c2e_ip1_##kind, .r = (int64_t)int1e_r_##kind, .irp = (int64_t)int1e_irp_##kind,        \
-        .rr = (int64_t)int1e_rr_##kind, .rrr = (int64_t)int1e_rrr_##kind, .rrrr = (int64_t)int1e_rrrr_##kind,          \
-        .rxp = (int64_t)int1e_cg_irxp_##kind,                                                                          \
-        .giao_irjxp = (int64_t)int1e_giao_irjxp_##kind, .giao_a11 = (int64_t)int1e_giao_a11part_##kind,               \
-        .prinvxp = (int64_t)int1e_prinvxp_##kind, .igovlp = (int64_t)int1e_igovlp_##kind,                              \
-        .igkin = (int64_t)int1e_igkin_##kind, .ignuc = (int64_t)int1e_ignuc_##kind,                                    \
-        .ipkinip = (int64_t)int1e_ipkinip_##kind, .ipnucip = (int64_t)int1e_ipnucip_##kind,                            \
-        .ipovlpip = (int64_t)int1e_ipovlpip_##kind, .ipiprinv = (int64_t)int1e_ipiprinv_##kind,                        \
-        .iprinvip = (int64_t)int1e_iprinvip_##kind, .eri3c_ipip = (int64_t)int3c2e_ipip1_##kind,                       \
-        .eri3c_ipvip = (int64_t)int3c2e_ipvip1_##kind, .eri2c_ipip = (int64_t)int2c2e_ipip1_##kind,                    \
-        .eri2c_ipvip = (int64_t)int2c2e_ip1ip2_##kind,                                                                 \
-        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,                                                         \
-        .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,                                                   \
-        .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,                                                     \
-        .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,                                               \
-        .opt_del = (void (*)(void **))CINTdel_optimizer,                                                               \
+#define CINT_TBL(kind)                                                   \
+    {                                                                    \
+        .ovlp = (int64_t)int1e_ovlp_##kind,                              \
+        .kin = (int64_t)int1e_kin_##kind,                                \
+        .nuc = (int64_t)int1e_nuc_##kind,                                \
+        .rinv = (int64_t)int1e_rinv_##kind,                              \
+        .pnucp = (int64_t)int1e_pnucp_##kind,                            \
+        .ipovlp = (int64_t)int1e_ipovlp_##kind,                          \
+        .ipkin = (int64_t)int1e_ipkin_##kind,                            \
+        .ipnuc = (int64_t)int1e_ipnuc_##kind,                            \
+        .iprinv = (int64_t)int1e_iprinv_##kind,                          \
+        .eri = (int64_t)int2e_##kind,                                    \
+        .iperi = (int64_t)int2e_ip1_##kind,                              \
+        .eri2c = (int64_t)int2c2e_##kind,                                \
+        .eri3c = (int64_t)int3c2e_##kind,                                \
+        .iperi2c = (int64_t)int2c2e_ip1_##kind,                          \
+        .iperi3c = (int64_t)int3c2e_ip1_##kind,                          \
+        .r = (int64_t)int1e_r_##kind,                                    \
+        .irp = (int64_t)int1e_irp_##kind,                                \
+        .rr = (int64_t)int1e_rr_##kind,                                  \
+        .rrr = (int64_t)int1e_rrr_##kind,                                \
+        .rrrr = (int64_t)int1e_rrrr_##kind,                              \
+        .rxp = (int64_t)int1e_cg_irxp_##kind,                            \
+        .giao_irjxp = (int64_t)int1e_giao_irjxp_##kind,                  \
+        .giao_a11 = (int64_t)int1e_giao_a11part_##kind,                  \
+        .prinvxp = (int64_t)int1e_prinvxp_##kind,                        \
+        .igovlp = (int64_t)int1e_igovlp_##kind,                          \
+        .igkin = (int64_t)int1e_igkin_##kind,                            \
+        .ignuc = (int64_t)int1e_ignuc_##kind,                            \
+        .ipkinip = (int64_t)int1e_ipkinip_##kind,                        \
+        .ipnucip = (int64_t)int1e_ipnucip_##kind,                        \
+        .ipovlpip = (int64_t)int1e_ipovlpip_##kind,                      \
+        .ipiprinv = (int64_t)int1e_ipiprinv_##kind,                      \
+        .iprinvip = (int64_t)int1e_iprinvip_##kind,                      \
+        .eri3c_ipip = (int64_t)int3c2e_ipip1_##kind,                     \
+        .eri3c_ipvip = (int64_t)int3c2e_ipvip1_##kind,                   \
+        .eri2c_ipip = (int64_t)int2c2e_ipip1_##kind,                     \
+        .eri2c_ipvip = (int64_t)int2c2e_ip1ip2_##kind,                   \
+        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,           \
+        .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,     \
+        .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,       \
+        .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer, \
+        .opt_del = (void (*)(void **))CINTdel_optimizer,                 \
     }
 
 /* orbitals of the noble-gas core that Gaussian's frozen-core default leaves out for element z */
 static int core_orbs(int z) {
-    static const int last[] = {2, 10, 18, 36, 54, 86}, orbs[] = {0, 1, 5, 9, 18, 27};
+    static const int last[] = { 2, 10, 18, 36, 54, 86 }, orbs[] = { 0, 1, 5, 9, 18, 27 };
     size_t row = 0;
-    while (row + 1 < sizeof(last) / sizeof(last[0]) && z > last[row]) row++;
+    while (row + 1 < sizeof(last) / sizeof(last[0]) && z > last[row])
+        row++;
     return orbs[row];
 }
 
@@ -450,12 +525,15 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     const libset *fit = load_set("jkfit", err, cap), *orb = NULL;
     const gdft_elem *elems = GEN.elems;
     int nelem = 0;
-    if (!fit) return -1;
+    if (!fit)
+        return -1;
     if (!strcmp(in->basis, "gen")) {
-        if (gen_load(in, err, cap)) return -1;
+        if (gen_load(in, err, cap))
+            return -1;
         nelem = GEN.nelem;
     } else {
-        if (!(orb = load_set(in->basis, err, cap))) return -1;
+        if (!(orb = load_set(in->basis, err, cap)))
+            return -1;
         elems = orb->elems, nelem = orb->nelem;
     }
     int nelec = -in->charge;
@@ -483,49 +561,115 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     const int unpaired = in->mult - 1;
     if (nelec < 1 || unpaired > nelec || (nelec - unpaired) % 2)
         return snprintf(err, cap, "The combination of multiplicity %d and %5d electrons is impossible.", in->mult,
-                        nelec),
+                   nelec),
                -1;
     /* the UFF cavity radii end at krypton */
     for (int a = 0; in->solvent && !in->smd && a < in->natm; a++)
-        if (in->z[a] > 36) return snprintf(err, cap, "Atomic number out of range for UFF radii."), -1;
+        if (in->z[a] > 36)
+            return snprintf(err, cap, "Atomic number out of range for UFF radii."), -1;
     /* copy tv after designated initializer */
-    *job = (gdft_job){
-        .bl = &bl, .ci = &ci, .func = (in->unres || in->rohf) ? &f->ufunc : &f->func, 
-        .smult = in->mult, .unres = in->unres, .rohf = in->rohf, .natm = in->natm, .z = in->z, .xyz = in->xyz, .charge = in->charge,
-        .cartd = in->cartd, .basis = in->basis, .elems = elems, .nelem = nelem, .aux = fit->elems, .naux = fit->nelem,
+    *job = (gdft_job) {
+        .bl = &bl,
+        .ci = &ci,
+        .func = (in->unres || in->rohf) ? &f->ufunc : &f->func,
+        .smult = in->mult,
+        .unres = in->unres,
+        .rohf = in->rohf,
+        .natm = in->natm,
+        .z = in->z,
+        .xyz = in->xyz,
+        .charge = in->charge,
+        .cartd = in->cartd,
+        .basis = in->basis,
+        .elems = elems,
+        .nelem = nelem,
+        .aux = fit->elems,
+        .naux = fit->nelem,
         /* a gradient or second derivative needs a tighter density than an energy */
-        .scf_err = in->scf_conv > 0.0 ? in->scf_conv : in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,
-        .nthreads = nthreads, .scf_maxit = in->scf_maxit, .scf_qc = in->scf_qc, .scf_fermi = in->scf_fermi, .grid_lvl = in->grid_lvl, .opt_maxit = in->opt_maxit,
+        .scf_err = in->scf_conv > 0.0 ? in->scf_conv : in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR
+                                                                                                                 : 0.0,
+        .nthreads = nthreads,
+        .scf_maxit = in->scf_maxit,
+        .scf_qc = in->scf_qc,
+        .scf_fermi = in->scf_fermi,
+        .grid_lvl = in->grid_lvl,
+        .opt_maxit = in->opt_maxit,
         .opt_conv = in->opt_conv > 0.0 ? (float)(in->opt_conv / 3e-4) : 1.0f,
         .opt_maxstep = (float)in->opt_maxstep,
-        .opt_ts = in->opt_ts, .opt_conical = in->opt_conical, .nac = in->nac, .opt_calcfc = in->opt_calcfc,
+        .opt_ts = in->opt_ts,
+        .opt_conical = in->opt_conical,
+        .nac = in->nac,
+        .opt_calcfc = in->opt_calcfc,
         .qst_xyz2 = in->opt_ts >= 2 ? in->xyz2 : NULL,
         .qst_xyz3 = in->opt_ts == 3 ? in->xyz3 : NULL,
-        .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL, .nmods = in->nmods, .scan_mode = in->scan_mode, .prop_flags = in->prop_flags, .nchg = in->nchg,
-        .chg_xyz = in->nchg ? in->chg_xyz : NULL, .chg_q = in->nchg ? in->chg_q : NULL,
-        .n_tv = in->n_tv, .pbc_nk = in->pbc_nk > 0 ? in->pbc_nk : 1,
-        .guess_mix = in->guess_mix, .guess_alter = in->n_alter ? &in->alter[0][0] : NULL, .n_alter = in->n_alter,
-        .nstates = in->nstates, .mult = (gdft_mult)in->spin, .nfrozen = in->nfrozen,
-        .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0, .root_tda = in->exc == 2,
+        .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL,
+        .nmods = in->nmods,
+        .scan_mode = in->scan_mode,
+        .prop_flags = in->prop_flags,
+        .nchg = in->nchg,
+        .chg_xyz = in->nchg ? in->chg_xyz : NULL,
+        .chg_q = in->nchg ? in->chg_q : NULL,
+        .n_tv = in->n_tv,
+        .pbc_nk = in->pbc_nk > 0 ? in->pbc_nk : 1,
+        .guess_mix = in->guess_mix,
+        .guess_alter = in->n_alter ? &in->alter[0][0] : NULL,
+        .n_alter = in->n_alter,
+        .nstates = in->nstates,
+        .mult = (gdft_mult)in->spin,
+        .nfrozen = in->nfrozen,
+        .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0,
+        .root_tda = in->exc == 2,
         .td_noneq = !in->td_eq,
-        .nosymm = in->nosymm, .rel = in->rel,
+        .nosymm = in->nosymm,
+        .rel = in->rel,
         .nddo = (in->func >= GJF_PM7 && in->func <= GJF_DFTB) ? (int)(in->func - GJF_PM7 + 1) : 0,
         .comp = (in->func >= GJF_G3 && in->func <= GJF_W1U) ? (int)(in->func - GJF_G3 + 1) : 0,
-        .post_hf = (in->func >= GJF_MP2 && in->func <= GJF_MRCI) ? (int)(in->func - GJF_MP2 + 1) :
-                   (in->func >= GJF_MP3 && in->func <= GJF_SACCI) ? (int)(in->func - GJF_MP3 + 6) : 0,
-        .cas_elec = in->cas_elec, .cas_orb = in->cas_orb,
-        .disp = in->disp ? in->disp : (in->func == GJF_WB97XD ? 1 : in->func == GJF_B2PLYPD3 ? 2 : 0),
+        .post_hf = (in->func >= GJF_MP2 && in->func <= GJF_MRCI) ? (int)(in->func - GJF_MP2 + 1) : (in->func >= GJF_MP3 && in->func <= GJF_SACCI) ? (int)(in->func - GJF_MP3 + 6)
+                                                                                                                                                  : 0,
+        .cas_elec = in->cas_elec,
+        .cas_orb = in->cas_orb,
+        .disp = in->disp ? in->disp : (in->func == GJF_WB97XD ? 1 : in->func == GJF_B2PLYPD3 ? 2
+                                                                                             : 0),
         .disp_s6 = (in->func == GJF_B2PLYP || in->func == GJF_B2PLYPD3) ? 0.64 : 1.0,
-        .disp_s8 = in->disp == 2 ? (in->func == GJF_PBE ? 0.7875 : in->func == GJF_PBE0 ? 1.2177 : in->func == GJF_BLYP ? 2.6996 : in->func == GJF_BP86 ? 3.2822 : in->func == GJF_TPSS ? 1.9435 : in->func == GJF_TPSSH ? 2.2382 : 1.9889)
-                                 : (in->func == GJF_PBE ? 0.722 : in->func == GJF_PBE0 ? 0.928 : in->func == GJF_BLYP ? 1.682 : in->func == GJF_BP86 ? 1.683 : 1.703),
-        .disp_a1 = in->disp == 2 ? (in->func == GJF_PBE ? 0.4289 : in->func == GJF_PBE0 ? 0.4145 : in->func == GJF_BLYP ? 0.4298 : in->func == GJF_BP86 ? 0.3946 : in->func == GJF_TPSS ? 0.4535 : in->func == GJF_TPSSH ? 0.4529 : 0.3981)
-                                 : (in->func == GJF_PBE ? 1.217 : in->func == GJF_PBE0 ? 1.287 : in->func == GJF_BLYP ? 1.094 : in->func == GJF_BP86 ? 1.139 : 1.261),
-        .disp_a2 = in->disp == 2 ? (in->func == GJF_PBE ? 4.4407 : in->func == GJF_PBE0 ? 4.8593 : in->func == GJF_BLYP ? 4.2359 : in->func == GJF_BP86 ? 4.8516 : in->func == GJF_TPSS ? 4.4752 : in->func == GJF_TPSSH ? 4.6550 : 4.4211) : 0.0,
-        .eps = in->solvent ? in->solvent->eps : 0.0, .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0,
-        .cpcm = in->cpcm, .scrf_mode = in->scrf_mode, .out_wfn = in->out_wfn, .cube_kind = in->cube_kind,
-        .smd = in->smd, .smd_aq = in->solvent && !strcmp(in->solvent->name, "water"),
-        .smd_a = in->solvent ? in->solvent->alpha : 0.0, .smd_b = in->solvent ? in->solvent->beta : 0.0,
-        .smd_g = in->solvent ? in->solvent->gamma : 0.0, .smd_phi = in->solvent ? in->solvent->phi : 0.0,
+        .disp_s8 = in->disp == 2 ? (in->func == GJF_PBE ? 0.7875 : in->func == GJF_PBE0 ? 1.2177
+                                           : in->func == GJF_BLYP                       ? 2.6996
+                                           : in->func == GJF_BP86                       ? 3.2822
+                                           : in->func == GJF_TPSS                       ? 1.9435
+                                           : in->func == GJF_TPSSH                      ? 2.2382
+                                                                                        : 1.9889)
+                                 : (in->func == GJF_PBE ? 0.722 : in->func == GJF_PBE0 ? 0.928
+                                           : in->func == GJF_BLYP                      ? 1.682
+                                           : in->func == GJF_BP86                      ? 1.683
+                                                                                       : 1.703),
+        .disp_a1 = in->disp == 2 ? (in->func == GJF_PBE ? 0.4289 : in->func == GJF_PBE0 ? 0.4145
+                                           : in->func == GJF_BLYP                       ? 0.4298
+                                           : in->func == GJF_BP86                       ? 0.3946
+                                           : in->func == GJF_TPSS                       ? 0.4535
+                                           : in->func == GJF_TPSSH                      ? 0.4529
+                                                                                        : 0.3981)
+                                 : (in->func == GJF_PBE ? 1.217 : in->func == GJF_PBE0 ? 1.287
+                                           : in->func == GJF_BLYP                      ? 1.094
+                                           : in->func == GJF_BP86                      ? 1.139
+                                                                                       : 1.261),
+        .disp_a2 = in->disp == 2 ? (in->func == GJF_PBE ? 4.4407 : in->func == GJF_PBE0 ? 4.8593
+                                           : in->func == GJF_BLYP                       ? 4.2359
+                                           : in->func == GJF_BP86                       ? 4.8516
+                                           : in->func == GJF_TPSS                       ? 4.4752
+                                           : in->func == GJF_TPSSH                      ? 4.6550
+                                                                                        : 4.4211)
+                                 : 0.0,
+        .eps = in->solvent ? in->solvent->eps : 0.0,
+        .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0,
+        .cpcm = in->cpcm,
+        .scrf_mode = in->scrf_mode,
+        .out_wfn = in->out_wfn,
+        .cube_kind = in->cube_kind,
+        .smd = in->smd,
+        .smd_aq = in->solvent && !strcmp(in->solvent->name, "water"),
+        .smd_a = in->solvent ? in->solvent->alpha : 0.0,
+        .smd_b = in->solvent ? in->solvent->beta : 0.0,
+        .smd_g = in->solvent ? in->solvent->gamma : 0.0,
+        .smd_phi = in->solvent ? in->solvent->phi : 0.0,
         .smd_psi = in->solvent ? in->solvent->psi : 0.0,
     };
     memcpy(job->tv, in->tv, sizeof(in->tv));
@@ -534,21 +678,29 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
 }
 
 int g16_oniom_run(const gjf_job *in, const gdft_job *job, gdft_work work, int opt, double *fin, gdft_res *res, char *err, size_t cap) {
-    gdft_oniom_spec sp = {.nlayers = in->oniom_layers, .embed = in->oniom_embed, .layer = in->oniom_layer,
-                          .link_host = in->oniom_link_host, .link_z = in->oniom_link_z, .link_scale = in->oniom_link_scale};
-    g16_func *fs[3] = {0};
+    gdft_oniom_spec sp = { .nlayers = in->oniom_layers, .embed = in->oniom_embed, .layer = in->oniom_layer, .link_host = in->oniom_link_host, .link_z = in->oniom_link_z, .link_scale = in->oniom_link_scale };
+    g16_func *fs[3] = { 0 };
     for (int l = 0; l < in->oniom_layers; l++) {
         fs[l] = g16_func_open(in->oniom_func[l]);
-        if (!fs[l]) { for (int k = 0; k < l; k++) g16_func_close(fs[k]); return -1; }
+        if (!fs[l]) {
+            for (int k = 0; k < l; k++)
+                g16_func_close(fs[k]);
+            return -1;
+        }
         sp.funcs[l] = (in->unres || in->rohf) ? &fs[l]->ufunc : &fs[l]->func;
         sp.bases[l] = in->oniom_basis[l];
         sp.nddo[l] = (in->oniom_func[l] >= GJF_PM7 && in->oniom_func[l] <= GJF_MNDO) ? (int)(in->oniom_func[l] - GJF_PM7 + 1) : 0;
         const libset *orb = load_set(sp.bases[l], err, cap);
-        if (!orb) { for (int k = 0; k <= l; k++) g16_func_close(fs[k]); return -1; }
+        if (!orb) {
+            for (int k = 0; k <= l; k++)
+                g16_func_close(fs[k]);
+            return -1;
+        }
         sp.elems[l] = orb->elems;
         sp.nelems[l] = orb->nelem;
     }
     const int st = gdft_oniom_run(job, &sp, work, opt, fin, res);
-    for (int l = 0; l < in->oniom_layers; l++) g16_func_close(fs[l]);
+    for (int l = 0; l < in->oniom_layers; l++)
+        g16_func_close(fs[l]);
     return st;
 }

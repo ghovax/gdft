@@ -1,5 +1,5 @@
-#include "gdft/gdft_parallel.h"
 #include "gdft.h"
+#include "gdft/gdft_parallel.h"
 #include "test.h"
 #include <string.h>
 #include <unistd.h>
@@ -18,7 +18,8 @@ static int mem_sink(void *ctx, const void *data, size_t len) {
     if (m->len + len + 1 > m->cap) {
         m->cap = 2 * (m->len + len + 1);
         m->data = realloc(m->data, m->cap);
-        if (!m->data) return 1;
+        if (!m->data)
+            return 1;
     }
     memcpy(m->data + m->len, data, len);
     m->len += len;
@@ -38,35 +39,46 @@ static int count_events(void *ctx, const gdft_trc_ev *ev) {
     else
         s->counts++;
     s->inner += !strcmp(ev->name, "inner");
-    if (!strcmp(ev->name, "outer")) s->args = ev->narg == 1 && !strcmp(ev->key[0], "n") && ev->val[0] == 42.0;
+    if (!strcmp(ev->name, "outer"))
+        s->args = ev->narg == 1 && !strcmp(ev->key[0], "n") && ev->val[0] == 42.0;
     return 0;
 }
 
 /* recursive descent over one JSON value; null on a syntax error */
 static const char *skip_json(const char *p) {
-    while (*p == ' ' || *p == '\n') p++;
+    while (*p == ' ' || *p == '\n')
+        p++;
     if (*p == '{' || *p == '[') {
         const char close = *p == '{' ? '}' : ']';
         const int object = *p == '{';
         p++;
-        while (*p == ' ' || *p == '\n') p++;
-        if (*p == close) return p + 1;
+        while (*p == ' ' || *p == '\n')
+            p++;
+        if (*p == close)
+            return p + 1;
         for (;;) {
             if (object) {
-                while (*p == ' ' || *p == '\n') p++;
-                if (*p != '"' || !(p = skip_json(p)) || *p++ != ':') return NULL;
+                while (*p == ' ' || *p == '\n')
+                    p++;
+                if (*p != '"' || !(p = skip_json(p)) || *p++ != ':')
+                    return NULL;
             }
-            if (!(p = skip_json(p))) return NULL;
-            while (*p == ' ' || *p == '\n') p++;
-            if (*p == close) return p + 1;
-            if (*p++ != ',') return NULL;
+            if (!(p = skip_json(p)))
+                return NULL;
+            while (*p == ' ' || *p == '\n')
+                p++;
+            if (*p == close)
+                return p + 1;
+            if (*p++ != ',')
+                return NULL;
         }
     }
     if (*p == '"') {
         const char *end = strchr(p + 1, '"');
         return end ? end + 1 : NULL;
     }
-    if (!strncmp(p, "null", 4)) return p + 4;
+    if (!strncmp(p, "null", 4))
+        return p + 4;
     char *end;
     strtod(p, &end);
     return end != p ? end : NULL;
@@ -85,7 +97,7 @@ static void record_sample_spans(int reps) {
 /* Verify tracer state when stopped drops/ignores spans safely. */
 static void t_trc_off(void) {
     record_sample_spans(3);
-    seen_t s = {0};
+    seen_t s = { 0 };
     gdft_trc_events(count_events, &s);
     ASSERT_EQ(s.spans + s.counts, 0);
 }
@@ -96,7 +108,7 @@ static void t_trc_vis(void) {
     record_sample_spans(5);
     gdft_trc_stop();
     record_sample_spans(5);
-    seen_t s = {0};
+    seen_t s = { 0 };
     gdft_trc_events(count_events, &s);
 #ifndef GDFT_NO_TRACE
     ASSERT_EQ(s.spans, 6);
@@ -114,11 +126,12 @@ static void t_trc_vis(void) {
 
 /* Verify trace JSON output reaches configured sink. */
 static void t_trc_json(void) {
-    mem_t m = {0};
+    mem_t m = { 0 };
     ASSERT_EQ(gdft_trc_json(mem_sink, &m), 0);
     const char *end = m.data ? skip_json(m.data) : NULL;
     ASSERT_TRUE(end != NULL);
-    while (end && *end == '\n') end++;
+    while (end && *end == '\n')
+        end++;
     ASSERT_TRUE(end && !*end);
     ASSERT_TRUE(m.data && strstr(m.data, "\"traceEvents\""));
 #ifndef GDFT_NO_TRACE
@@ -177,7 +190,7 @@ static void t_trc_drop(void) {
     ASSERT_EQ(gdft_trc_start(1, 4), 0);
     record_sample_spans(10);
     gdft_trc_stop();
-    seen_t s = {0};
+    seen_t s = { 0 };
     gdft_trc_events(count_events, &s);
     ASSERT_EQ(s.spans + s.counts, 4);
     ASSERT_EQ(gdft_trc_dropped(), 21 - 4);

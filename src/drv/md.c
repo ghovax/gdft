@@ -1,7 +1,7 @@
 /* Born-Oppenheimer MD (BOMD) and Atom-Centered Density Matrix Propagation (ADMP). */
-#include "priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
+#include "priv.h"
 
 static const double AMU_ME = 1822.888486209;
 static const double FS_AU = 41.341373335;
@@ -28,7 +28,7 @@ static void init_vel(int natm, const double *mass, double temp_k, const double *
         return;
     }
     uint64_t rng = 0x9e3779b97f4a7c15ULL;
-    double p_cm[3] = {0}, m_tot = 0.0;
+    double p_cm[3] = { 0 }, m_tot = 0.0;
     for (int a = 0; a < natm; a++) {
         const double sig = sqrt(KB_HA * temp_k / mass[a]);
         m_tot += mass[a];
@@ -38,21 +38,25 @@ static void init_vel(int natm, const double *mass, double temp_k, const double *
         }
     }
     for (int a = 0; a < natm; a++)
-        for (int c = 0; c < 3; c++) v[3 * a + c] -= p_cm[c] / m_tot;
+        for (int c = 0; c < 3; c++)
+            v[3 * a + c] -= p_cm[c] / m_tot;
     double ek = 0.0;
     for (int a = 0; a < natm; a++)
-        for (int c = 0; c < 3; c++) ek += 0.5 * mass[a] * v[3 * a + c] * v[3 * a + c];
+        for (int c = 0; c < 3; c++)
+            ek += 0.5 * mass[a] * v[3 * a + c] * v[3 * a + c];
     const double target = 0.5 * (double)dof * KB_HA * temp_k;
     if (ek > 1e-16) {
         const double sc = sqrt(target / ek);
-        for (int i = 0; i < dof; i++) v[i] *= sc;
+        for (int i = 0; i < dof; i++)
+            v[i] *= sc;
     }
 }
 
 static double kinetic_energy(int natm, const double *mass, const double *v) {
     double ek = 0.0;
     for (int a = 0; a < natm; a++)
-        for (int c = 0; c < 3; c++) ek += 0.5 * mass[a] * v[3 * a + c] * v[3 * a + c];
+        for (int c = 0; c < 3; c++)
+            ek += 0.5 * mass[a] * v[3 * a + c] * v[3 * a + c];
     return ek;
 }
 
@@ -65,14 +69,16 @@ static void mcweeny_purify(const gdft_blas *bl, int64_t n, float *p) {
     for (int it = 0; it < 3; it++) {
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, p, n, p, n, 0.0f, p2, n);
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, p2, n, p, n, 0.0f, p3, n);
-        for (int64_t i = 0; i < nn; i++) p[i] = 3.0f * p2[i] - 2.0f * p3[i];
+        for (int64_t i = 0; i < nn; i++)
+            p[i] = 3.0f * p2[i] - 2.0f * p3[i];
     }
     gdft_arena_free(amark);
 }
 
 int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
-                const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res) {
-    if (!job || job->natm <= 0) return -1;
+    const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res) {
+    if (!job || job->natm <= 0)
+        return -1;
     const int natm = job->natm, dof = 3 * natm;
     const int nsteps = maxpoints > 0 ? maxpoints : 10;
     const double dt_fs = stepsize_fs > 0.0 ? stepsize_fs : (admp ? 0.2 : 0.5);
@@ -83,7 +89,10 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     double *v = malloc((size_t)dof * sizeof(double));
     double *g = malloc((size_t)dof * sizeof(double));
     double *mass = malloc((size_t)natm * sizeof(double));
-    if (!x || !v || !g || !mass) { free(x), free(v), free(g), free(mass); return -1; }
+    if (!x || !v || !g || !mass) {
+        free(x), free(v), free(g), free(mass);
+        return -1;
+    }
     memcpy(x, job->xyz, (size_t)dof * sizeof(double));
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
@@ -91,13 +100,14 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     }
     init_vel(natm, mass, temp_k > 0.0 ? temp_k : 300.0, vel_in, v);
 
-    gdft_warm warm = {NULL, 0};
+    gdft_warm warm = { NULL, 0 };
     int status = 0, iters = 0;
     gdft_job pt = *job;
     pt.xyz = x;
     pt.ck = NULL, pt.ck_path = NULL, pt.on_scf = NULL, pt.on_td = NULL;
-    gdft_res one = {.grad = g, .states = res->states, .state_cap = res->state_cap, .prop = res->prop};
-    if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) status = -1;
+    gdft_res one = { .grad = g, .states = res->states, .state_cap = res->state_cap, .prop = res->prop };
+    if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv)
+        status = -1;
     iters += one.iters;
 
     /* ADMP fictitious density matrix state (in orthonormal basis, dimension n_ao) */
@@ -111,7 +121,8 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         vp_mat = calloc((size_t)nn, sizeof(float));
         p_old = calloc((size_t)nn, sizeof(float));
         if (p_mat && vp_mat && p_old) {
-            for (int64_t i = 0; i < res->prop->nocc && i < n_ao; i++) p_mat[i * n_ao + i] = 1.0f;
+            for (int64_t i = 0; i < res->prop->nocc && i < n_ao; i++)
+                p_mat[i * n_ao + i] = 1.0f;
         } else {
             free(p_mat), free(vp_mat), free(p_old);
             p_mat = vp_mat = p_old = NULL;
@@ -121,8 +132,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     double ek = kinetic_energy(natm, mass, v);
     double ep = one.energy, efict = 0.0;
     if (!status && trace) {
-        const gdft_md_pt mp = {.step = 0, .time_fs = 0.0, .e_pot = ep, .e_kin = ek,
-                               .e_tot = ep + ek, .temp_k = 2.0 * ek / ((double)dof * KB_HA), .e_fict = efict};
+        const gdft_md_pt mp = { .step = 0, .time_fs = 0.0, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek, .temp_k = 2.0 * ek / ((double)dof * KB_HA), .e_fict = efict };
         trace(ctx, &mp);
     }
 
@@ -136,7 +146,8 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
             const int64_t nn = n_ao * n_ao;
             memcpy(p_old, p_mat, (size_t)nn * sizeof(float));
             /* Propagate density projector with fictitious mass mu_e and McWeeny purification */
-            for (int64_t i = 0; i < nn; i++) p_mat[i] += (float)dt * vp_mat[i];
+            for (int64_t i = 0; i < nn; i++)
+                p_mat[i] += (float)dt * vp_mat[i];
             mcweeny_purify(job->bl, n_ao, p_mat);
             double vp2 = 0.0;
             for (int64_t i = 0; i < nn; i++) {
@@ -146,30 +157,36 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
             efict = 0.5 * mu_e * vp2;
         }
 
-        if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) { status = -1; break; }
+        if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) {
+            status = -1;
+            break;
+        }
         iters += one.iters;
         ep = one.energy;
         for (int a = 0; a < natm; a++)
-            for (int c = 0; c < 3; c++) v[3 * a + c] -= 0.5 * (g[3 * a + c] / mass[a]) * dt;
+            for (int c = 0; c < 3; c++)
+                v[3 * a + c] -= 0.5 * (g[3 * a + c] / mass[a]) * dt;
 
         ek = kinetic_energy(natm, mass, v);
         double tk = 2.0 * ek / ((double)dof * KB_HA);
         if (nvt && tk > 1e-6) {
             /* Berendsen thermostat (tau = 10 * dt) */
             const double lam = sqrt(1.0 + 0.1 * (t_tgt / tk - 1.0));
-            for (int i = 0; i < dof; i++) v[i] *= lam;
+            for (int i = 0; i < dof; i++)
+                v[i] *= lam;
             ek = kinetic_energy(natm, mass, v);
             tk = 2.0 * ek / ((double)dof * KB_HA);
         }
         if (trace) {
-            const gdft_md_pt mp = {.step = step, .time_fs = (double)step * dt_fs, .e_pot = ep, .e_kin = ek,
-                                   .e_tot = ep + ek + efict, .temp_k = tk, .e_fict = efict};
+            const gdft_md_pt mp = { .step = step, .time_fs = (double)step * dt_fs, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek + efict, .temp_k = tk, .e_fict = efict };
             trace(ctx, &mp);
         }
     }
 
-    if (xyz_out) memcpy(xyz_out, x, (size_t)dof * sizeof(double));
-    if (res->grad) memcpy(res->grad, g, (size_t)dof * sizeof(double));
+    if (xyz_out)
+        memcpy(xyz_out, x, (size_t)dof * sizeof(double));
+    if (res->grad)
+        memcpy(res->grad, g, (size_t)dof * sizeof(double));
     res->energy = ep;
     res->iters = iters;
     res->steps = nsteps;

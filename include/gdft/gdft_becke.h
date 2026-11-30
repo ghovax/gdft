@@ -1,8 +1,8 @@
 /* Kernels of src/integrals/becke.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,7 +23,7 @@ extern "C" {
  * @param[out] out Normalized Becke partition weights of length `npoint`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_becke(const float * pts, const int64_t * own, int64_t npt, const float * atoms, int64_t natom, const float * inv_dist, const float * adj, int64_t niter, float * out, int64_t nthreads);
+void gdft_becke(const float *pts, const int64_t *own, int64_t npt, const float *atoms, int64_t natom, const float *inv_dist, const float *adj, int64_t niter, float *out, int64_t nthreads);
 
 #ifdef __cplusplus
 }

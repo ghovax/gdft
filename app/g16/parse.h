@@ -2,7 +2,9 @@
 #pragma once
 #include "gjf.h"
 
-enum { LINE_CAP = 1024, MAXTOK = 64, TOK_CAP = 128 };
+enum { LINE_CAP = 1024,
+    MAXTOK = 64,
+    TOK_CAP = 128 };
 
 #define BOHR_ANG 1.8897261246257702
 

@@ -10,13 +10,16 @@
 static inline void ckpt_mkdirp(const char *path) {
     const char *slash = strrchr(path, '/');
     char *dir, *p;
-    if (!slash || slash == path) return;
+    if (!slash || slash == path)
+        return;
     dir = malloc((size_t)(slash - path) + 1u);
-    if (!dir) return;
+    if (!dir)
+        return;
     memcpy(dir, path, (size_t)(slash - path));
     dir[slash - path] = 0;
     for (p = dir + 1; *p; p++) {
-        if (*p != '/') continue;
+        if (*p != '/')
+            continue;
         *p = 0;
         mkdir(dir, 0755);
         *p = '/';

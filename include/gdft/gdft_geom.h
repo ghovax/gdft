@@ -1,8 +1,8 @@
 /* Kernels of src/geom.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,7 +20,7 @@ extern "C" {
  * @param[out] out Half-transformed factors @f$ B^{\text{occ}} @f$, shape `(naux, n, o)`.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_proj_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const float * facs, const float * c, int nthreads, float * out);
+int gdft_proj_occ(const void *blas, int64_t naux, int64_t n, int64_t o, const float *facs, const float *c, int nthreads, float *out);
 /**
  * @brief Expand occupied-projected response weights back into AO space.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -34,7 +34,7 @@ int gdft_proj_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const f
  * @param[out] wts Expanded AO weights, shape `(naux, n, n)`.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_expand_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const float * d, const float * c, float scl, int nthreads, float * wts);
+int gdft_expand_occ(const void *blas, int64_t naux, int64_t n, int64_t o, const float *d, const float *c, float scl, int nthreads, float *wts);
 /**
  * @brief Project AO overlap and Fock derivative matrices into OO and OV MO blocks for CPSCF.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -53,7 +53,7 @@ int gdft_expand_occ(const void * blas, int64_t naux, int64_t n, int64_t o, const
  * @param[out] fock_ov MO occupied-virtual Fock derivatives, shape `(npert, o, v)`.
  * @return 0 on success.
  */
-int gdft_proj_d(const void * blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads, const float * occ, const float * virt, const float * ovlp, const float * fock, float * ovlp_oo, float * ovlp_ov, float * fock_oo, float * fock_ov);
+int gdft_proj_d(const void *blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads, const float *occ, const float *virt, const float *ovlp, const float *fock, float *ovlp_oo, float *ovlp_ov, float *fock_oo, float *fock_ov);
 /**
  * @brief Orthonormalize candidate Krylov vectors for linear-response / CPSCF solvers.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table.
@@ -68,7 +68,7 @@ int gdft_proj_d(const void * blas, int64_t npert, int64_t n, int64_t o, int64_t 
  * @param[out] out_cnt Number of surviving vectors written to `out`.
  * @return 0 on success, or non-zero if eigendecomposition fails.
  */
-int gdft_krylov_orth(const void * blas, int64_t m, int64_t k, int64_t dim, float dir_flr, float rank_flr, float * cands, const float * basis, float * out, int64_t * out_cnt);
+int gdft_krylov_orth(const void *blas, int64_t m, int64_t k, int64_t dim, float dir_flr, float rank_flr, float *cands, const float *basis, float *out, int64_t *out_cnt);
 /**
  * @brief Compute Krylov linear-system residuals @f$ r_c = \text{proj}_c - \sum_k \text{coeff}_{k, c} \text{prod}_k @f$ and weighted norms.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -84,7 +84,7 @@ int gdft_krylov_orth(const void * blas, int64_t m, int64_t k, int64_t dim, float
  * @param[out] norms Weighted Euclidean residual norms, length `cnt`.
  * @return 0 on success.
  */
-int gdft_krylov_res(const void * blas, int64_t cnt, int64_t size, int64_t dim, int nthreads, const float * proj, const float * coeff, const float * prod, const float * wt, float * res, float * norms);
+int gdft_krylov_res(const void *blas, int64_t cnt, int64_t size, int64_t dim, int nthreads, const float *proj, const float *coeff, const float *prod, const float *wt, float *res, float *norms);
 /**
  * @brief Detect covalent bonds from atomic coordinates and covalent radii.
  *
@@ -97,7 +97,7 @@ int gdft_krylov_res(const void * blas, int64_t cnt, int64_t size, int64_t dim, i
  * @param[out] bond_right Second atom index of each detected bond.
  * @return Number of bonds detected.
  */
-int64_t gdft_geom_bonds(int64_t n_atoms, const float * xyz, const float * rad, float bond_scl, int32_t * bond_left, int32_t * bond_right);
+int64_t gdft_geom_bonds(int64_t n_atoms, const float *xyz, const float *rad, float bond_scl, int32_t *bond_left, int32_t *bond_right);
 /**
  * @brief Evaluate redundant internal coordinates (bonds, angles, dihedrals) from Cartesian geometry.
  * @param[in] n_atoms Number of atoms.
@@ -106,7 +106,7 @@ int64_t gdft_geom_bonds(int64_t n_atoms, const float * xyz, const float * rad, f
  * @param[in] specs Internal coordinate definitions `(kind, a, b, c, d)`, shape `(n_int, 5)` (`kind`: 0=bond, 1=angle, 2=torsion).
  * @param[out] vals Evaluated internal coordinates (bohr for bonds, radians for angles/torsions), length `n_int`.
  */
-void gdft_geom_q(int64_t n_atoms, const float * xyz, int64_t n_int, const int32_t * specs, float * vals);
+void gdft_geom_q(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t *specs, float *vals);
 /**
  * @brief Compute wrapped internal-coordinate differences @f$ \Delta q = q_{\text{tgt}} - q_{\text{cur}} @f$.
  *
@@ -117,7 +117,7 @@ void gdft_geom_q(int64_t n_atoms, const float * xyz, int64_t n_int, const int32_
  * @param[in] cur Current internal coordinate values, length `n_int`.
  * @param[out] delta Wrapped differences @f$ \Delta q @f$, length `n_int`.
  */
-void gdft_geom_dq(int64_t n_int, const int32_t * specs, const float * tgt, const float * cur, float * delta);
+void gdft_geom_dq(int64_t n_int, const int32_t *specs, const float *tgt, const float *cur, float *delta);
 /**
  * @brief Construct the Wilson @f$ B @f$-matrix @f$ B_{i, 3a+x} = \partial q_i / \partial R_{ax} @f$.
  * @param[in] n_atoms Number of atoms.
@@ -126,7 +126,7 @@ void gdft_geom_dq(int64_t n_int, const int32_t * specs, const float * tgt, const
  * @param[in] specs Internal coordinate definitions, shape `(n_int, 5)`.
  * @param[out] B Wilson @f$ B @f$-matrix, shape `(n_int, 3 * n_atoms)` row-major.
  */
-void gdft_geom_bmat(int64_t n_atoms, const float * xyz, int64_t n_int, const int32_t * specs, float * B);
+void gdft_geom_bmat(int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t *specs, float *B);
 /**
  * @brief Compute the Moore-Penrose pseudoinverse @f$ A^+ @f$ of a float32 matrix using singular-value thresholding.
  * @param[in] m Number of rows of `A`.
@@ -136,7 +136,7 @@ void gdft_geom_bmat(int64_t n_atoms, const float * xyz, int64_t n_int, const int
  * @param[out] A_pinv Pseudoinverse matrix @f$ A^+ @f$, shape `(n, m)` row-major.
  * @return 0 on success.
  */
-int gdft_geom_pinv(int64_t m, int64_t n, const float * A, float rcond, float * A_pinv);
+int gdft_geom_pinv(int64_t m, int64_t n, const float *A, float rcond, float *A_pinv);
 /**
  * @brief Back-transform an internal-coordinate step @f$ \Delta q @f$ to Cartesian coordinates iteratively.
  *
@@ -152,7 +152,7 @@ int gdft_geom_pinv(int64_t m, int64_t n, const float * A, float rcond, float * A
  * @param[in] rcond Relative singular-value cutoff for @f$ B^+ @f$.
  * @return 0 on convergence, or `1` if `max_iter` is reached without converging.
  */
-int gdft_geom_bxf(const void * blas, int64_t n_atoms, float * xyz, int64_t n_int, const int32_t * specs, const float * delta_int, int max_iter, float tol, float rcond);
+int gdft_geom_bxf(const void *blas, int64_t n_atoms, float *xyz, int64_t n_int, const int32_t *specs, const float *delta_int, int max_iter, float tol, float rcond);
 /**
  * @brief Build a model initial inverse Hessian for a geometry minimization.
  *
@@ -168,7 +168,7 @@ int gdft_geom_bxf(const void * blas, int64_t n_atoms, float * xyz, int64_t n_int
  * @param[out] inv_hess Inverse Hessian, shape `(3 * n_atoms, 3 * n_atoms)`.
  * @return 0 on success.
  */
-int gdft_geom_hinv(int64_t n_atoms, const float * xyz, const float * rad, float bond_scl, float k_bond, float k_angle, float shft, float rcond, float * inv_hess);
+int gdft_geom_hinv(int64_t n_atoms, const float *xyz, const float *rad, float bond_scl, float k_bond, float k_angle, float shft, float rcond, float *inv_hess);
 /**
  * @brief Build the Cartesian constraint tangent-space projector @f$ P = I - B^+ B @f$ and constraint residual.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table.
@@ -182,7 +182,7 @@ int gdft_geom_hinv(int64_t n_atoms, const float * xyz, const float * rad, float 
  * @param[out] res Constraint violation vector @f$ q_{\text{cur}} - q_{\text{tgt}} @f$, length `n_int`.
  * @return 0 on success.
  */
-int gdft_geom_cproj(const void * blas, int64_t n_atoms, const float * xyz, int64_t n_int, const int32_t * specs, const float * tgts, float rcond, float * projector, float * res);
+int gdft_geom_cproj(const void *blas, int64_t n_atoms, const float *xyz, int64_t n_int, const int32_t *specs, const float *tgts, float rcond, float *projector, float *res);
 /**
  * @brief Update the projected inverse Hessian (BFGS) and compute a trust-capped optimization step.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table.
@@ -198,7 +198,7 @@ int gdft_geom_cproj(const void * blas, int64_t n_atoms, const float * xyz, int64
  * @param[out] dir Computed optimization step vector, length `n_dof`.
  * @return 0 on success.
  */
-int gdft_geom_pbfgs(const void * blas, int64_t n_dof, float * inv_hess, const float * projector, const float * pos, const float * proj_grad, const float * prev_pos, const float * prev_grad, int has_prev, float max_step_norm, float * dir);
+int gdft_geom_pbfgs(const void *blas, int64_t n_dof, float *inv_hess, const float *projector, const float *pos, const float *proj_grad, const float *prev_pos, const float *prev_grad, int has_prev, float max_step_norm, float *dir);
 /**
  * @brief Compute a Partitioned Rational Function Optimization (P-RFO) transition-state search step.
  *
@@ -211,7 +211,7 @@ int gdft_geom_pbfgs(const void * blas, int64_t n_dof, float * inv_hess, const fl
  * @param[out] step Computed P-RFO step vector, length `n`.
  * @return 0 on success, or non-zero if Hessian eigendecomposition fails.
  */
-int gdft_geom_prfo(const void * blas, int64_t n, const float * grad, const float * hess, float trust_rad, float * step);
+int gdft_geom_prfo(const void *blas, int64_t n, const float *grad, const float *hess, float trust_rad, float *step);
 /**
  * @brief Apply Bofill's mixed Murtagh-Sargent / Powell Hessian update for transition-state searches.
  *
@@ -222,7 +222,7 @@ int gdft_geom_prfo(const void * blas, int64_t n, const float * grad, const float
  * @param[in] grad_change Gradient change @f$ \mathbf{y} = \mathbf{g}_{k+1} - \mathbf{g}_k @f$, length `n`.
  * @param[out] updated Updated symmetric Hessian, shape `(n, n)`.
  */
-void gdft_geom_bofill(int64_t n, const float * hess, const float * step, const float * grad_change, float * upd);
+void gdft_geom_bofill(int64_t n, const float *hess, const float *step, const float *grad_change, float *upd);
 /**
  * @brief Compute a Gonzales-Schlegel intrinsic reaction coordinate (IRC) constrained step.
  *
@@ -236,7 +236,7 @@ void gdft_geom_bofill(int64_t n, const float * hess, const float * step, const f
  * @param[out] step Computed IRC step vector, length `n`.
  * @return 0 on success, or non-zero if eigendecomposition fails.
  */
-int gdft_geom_irc(const void * blas, int64_t n, const float * grad, const float * hess, const float * disp, float rad, float * step);
+int gdft_geom_irc(const void *blas, int64_t n, const float *grad, const float *hess, const float *disp, float rad, float *step);
 /**
  * @brief Construct an orthonormal internal-space basis orthogonal to rigid-body modes.
  *
@@ -248,7 +248,7 @@ int gdft_geom_irc(const void * blas, int64_t n, const float * grad, const float 
  * @param[out] basis Orthonormal internal-space basis columns, shape `(n_dof, n_dof - n_rigid)`.
  * @return 0 on success, or non-zero if eigendecomposition fails.
  */
-int gdft_geom_ibasis(const void * blas, int64_t n_dof, int64_t n_rigid, const float * rigid, float * basis);
+int gdft_geom_ibasis(const void *blas, int64_t n_dof, int64_t n_rigid, const float *rigid, float *basis);
 /**
  * @brief Project a Cartesian Hessian into an orthonormal internal-space basis: @f$ H_{\text{int}} = B^\top H B @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -259,7 +259,7 @@ int gdft_geom_ibasis(const void * blas, int64_t n_dof, int64_t n_rigid, const fl
  * @param[out] int_hess Projected internal Hessian, shape `(n_int, n_int)`.
  * @return 0 on success.
  */
-int gdft_geom_phess(const void * blas, int64_t n_dof, int64_t n_int, const float * basis, const float * hess, float * int_hess);
+int gdft_geom_phess(const void *blas, int64_t n_dof, int64_t n_int, const float *basis, const float *hess, float *int_hess);
 /**
  * @brief Find the lowest mass-weighted internal Hessian eigenvalue and corresponding Cartesian mode.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table.
@@ -272,7 +272,7 @@ int gdft_geom_phess(const void * blas, int64_t n_dof, int64_t n_int, const float
  * @param[out] lowest_mode Corresponding Cartesian normal-mode direction, length `n_dof`.
  * @return 0 on success, or non-zero if eigendecomposition fails.
  */
-int gdft_geom_minm(const void * blas, int64_t n_dof, int64_t n_int, const float * basis, const float * sqrt_masses, const float * hess, float * lowest_eval, float * lowest_mode);
+int gdft_geom_minm(const void *blas, int64_t n_dof, int64_t n_int, const float *basis, const float *sqrt_masses, const float *hess, float *lowest_eval, float *lowest_mode);
 /**
  * @brief Compute Nudged Elastic Band (NEB) tangent-projected spring and perpendicular true forces.
  *
@@ -287,14 +287,14 @@ int gdft_geom_minm(const void * blas, int64_t n_dof, int64_t n_int, const float 
  * @param[out] frc NEB forces on interior images, shape `(n_images - 2, n_dof)`.
  * @param[out] max_frc Maximum absolute NEB force component across all interior images.
  */
-void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float * xyz, const float * e, const float * grads, float k_spr, int64_t climb_idx, float * frc, float * max_frc);
+void gdft_geom_nebf(int64_t n_images, int64_t n_dof, const float *xyz, const float *e, const float *grads, float k_spr, int64_t climb_idx, float *frc, float *max_frc);
 /**
  * @brief Redistribute NEB interior images uniformly by arc length along the piecewise-linear path.
  * @param[in] n_images Total number of band images.
  * @param[in] n_dof Number of degrees of freedom per image.
  * @param[in,out] xyz Image geometries updated in place (endpoints fixed), shape `(n_images, n_dof)`.
  */
-void gdft_geom_reparam(int64_t n_images, int64_t n_dof, float * xyz);
+void gdft_geom_reparam(int64_t n_images, int64_t n_dof, float *xyz);
 /**
  * @brief Advance NEB interior image coordinates along the NEB force with a step-norm cap.
  * @param[in] n_images Total number of band images.
@@ -304,7 +304,7 @@ void gdft_geom_reparam(int64_t n_images, int64_t n_dof, float * xyz);
  * @param[in] step_size Steepest-descent step multiplier.
  * @param[in] max_disp Maximum allowed Euclidean displacement per image in bohr.
  */
-void gdft_geom_nebs(int64_t n_images, int64_t n_dof, float * xyz, const float * frc, float step_size, float max_disp);
+void gdft_geom_nebs(int64_t n_images, int64_t n_dof, float *xyz, const float *frc, float step_size, float max_disp);
 /**
  * @brief Relax an IRC/path node perpendicular to the path tangent direction.
  *
@@ -317,7 +317,7 @@ void gdft_geom_nebs(int64_t n_images, int64_t n_dof, float * xyz, const float * 
  * @param[in] max_disp Maximum allowed perpendicular displacement norm.
  * @param[out] out_node Relaxed node coordinates, length `n_dof`.
  */
-void gdft_geom_perp(int64_t n_dof, const float * new_node, const float * dir, const float * grad, float step_size, float max_disp, float * out_node);
+void gdft_geom_perp(int64_t n_dof, const float *new_node, const float *dir, const float *grad, float step_size, float max_disp, float *out_node);
 
 #ifdef __cplusplus
 }

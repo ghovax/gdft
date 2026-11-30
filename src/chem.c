@@ -1,19 +1,17 @@
-#include <float.h>
-#include <math.h>
-#include <stdint.h>
-#include <string.h>
+#include "../include/gdft/gdft_trc.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_linalg.h"
 #include "gdft_parallel.h"
 #include "gdft_vmath.h"
-#include "../include/gdft/gdft_trc.h"
-
+#include <float.h>
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
 
 /* Chemistry operations: molecular symmetry (inertia tensor, candidate axes, operation matching, coordinate
  * transforms, displacement/pair orbit maps) and Lindh model Hessian assembly. */
-
 
 static inline float vec_dot3(const float *a, const float *b) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -26,10 +24,11 @@ static inline void vec_cross3(const float *a, const float *b, float *out) {
 }
 
 int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const gdft_blas *blas,
-                           float *ctr_out, float *evals_out, float *axes_out) {
+    float *ctr_out, float *evals_out, float *axes_out) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
-    if (natom <= 0 || !xyz || !blas || !ctr_out || !evals_out || !axes_out) return -1;
+    if (natom <= 0 || !xyz || !blas || !ctr_out || !evals_out || !axes_out)
+        return -1;
     double cx = 0.0, cy = 0.0, cz = 0.0, total_mass = 0.0;
     for (int64_t i = 0; i < natom; i++) {
         const double w = masses ? (double)masses[i] : 1.0;
@@ -38,7 +37,8 @@ int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const 
         cy += w * (double)xyz[i * 3 + 1];
         cz += w * (double)xyz[i * 3 + 2];
     }
-    if (total_mass <= 0.0) return -1;
+    if (total_mass <= 0.0)
+        return -1;
     cx /= total_mass;
     cy /= total_mass;
     cz /= total_mass;
@@ -46,7 +46,7 @@ int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const 
     ctr_out[1] = (float)cy;
     ctr_out[2] = (float)cz;
 
-    double tensor[9] = {0.0};
+    double tensor[9] = { 0.0 };
     for (int64_t i = 0; i < natom; i++) {
         const double w = masses ? (double)masses[i] : 1.0;
         const double dx = (double)xyz[i * 3 + 0] - cx;
@@ -63,24 +63,29 @@ int gdft_chem_iaxes(int64_t natom, const float *xyz, const float *masses, const 
         tensor[7] += w * (-dz * dy);
         tensor[8] += w * (r2 - dz * dz);
     }
-    double evals[3] = {0.0};
+    double evals[3] = { 0.0 };
     const int info = gdft_eigh(blas, 3, tensor, evals);
-    if (info != 0) return info;
-    for (int k = 0; k < 3; k++) evals_out[k] = (float)evals[k];
-    for (int k = 0; k < 9; k++) axes_out[k] = (float)tensor[k];
+    if (info != 0)
+        return info;
+    for (int k = 0; k < 3; k++)
+        evals_out[k] = (float)evals[k];
+    for (int k = 0; k < 9; k++)
+        axes_out[k] = (float)tensor[k];
     return 0;
 }
 
 static void add_axis(const float *vec, float len, float deg_len, int64_t max_axes,
-                               float *axes_out, int64_t *naxes) {
-    if (len <= deg_len || *naxes >= max_axes) return;
+    float *axes_out, int64_t *naxes) {
+    if (len <= deg_len || *naxes >= max_axes)
+        return;
     const float inv = 1.0f / len;
     const float ux = vec[0] * inv, uy = vec[1] * inv, uz = vec[2] * inv;
     const float limit = 1.0f - deg_len;
     for (int64_t k = 0; k < *naxes; k++) {
         const float *kept = axes_out + k * 3;
         const float d = fabsf(ux * kept[0] + uy * kept[1] + uz * kept[2]);
-        if (d > limit) return;
+        if (d > limit)
+            return;
     }
     float *dst = axes_out + (*naxes) * 3;
     dst[0] = ux;
@@ -90,10 +95,11 @@ static void add_axis(const float *vec, float len, float deg_len, int64_t max_axe
 }
 
 int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, float deg_len,
-                             int64_t max_axes, float *axes_out, int64_t *naxes_out) {
+    int64_t max_axes, float *axes_out, int64_t *naxes_out) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
-    if (natom <= 0 || !xyz || !axes_out || !naxes_out) return -1;
+    if (natom <= 0 || !xyz || !axes_out || !naxes_out)
+        return -1;
     const gdft_mark mark = gdft_arena_mark();
     float *radial = gdft_take((size_t)(natom * 3) * sizeof(float));
     float cx = 0.0f, cy = 0.0f, cz = 0.0f;
@@ -147,10 +153,11 @@ int gdft_chem_caxes(int64_t natom, const float *xyz, const gdft_blas *blas, floa
 }
 
 int gdft_chem_mop(int64_t natom, const float *xyz, const int64_t *nums, const float *rot,
-                              float tol, int64_t *perm_out, float *rmsd_out) {
+    float tol, int64_t *perm_out, float *rmsd_out) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
-    if (natom <= 0 || !xyz || !nums || !rot || !perm_out) return -1;
+    if (natom <= 0 || !xyz || !nums || !rot || !perm_out)
+        return -1;
     const gdft_mark mark = gdft_arena_mark();
     uint8_t *used = gdft_take_zeros((size_t)natom);
     const float tol2 = tol * tol;
@@ -164,7 +171,8 @@ int gdft_chem_mop(int64_t natom, const float *xyz, const int64_t *nums, const fl
         int64_t best = -1;
         float best_d2 = FLT_MAX;
         for (int64_t j = 0; j < natom; j++) {
-            if (nums[j] != zi) continue;
+            if (nums[j] != zi)
+                continue;
             const float dx = xyz[j * 3 + 0] - mx;
             const float dy = xyz[j * 3 + 1] - my;
             const float dz = xyz[j * 3 + 2] - mz;
@@ -182,16 +190,18 @@ int gdft_chem_mop(int64_t natom, const float *xyz, const int64_t *nums, const fl
         perm_out[i] = best;
         sum_d2 += (double)best_d2;
     }
-    if (rmsd_out) *rmsd_out = sqrtf((float)(sum_d2 / (double)natom));
+    if (rmsd_out)
+        *rmsd_out = sqrtf((float)(sum_d2 / (double)natom));
     gdft_arena_free(mark);
     return 1;
 }
 
 int gdft_chem_xform(int64_t natom, const float *xyz, const float *rot, const float *sh,
-                               float *out) {
+    float *out) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
-    if (natom < 0 || !xyz || !rot || !out) return -1;
+    if (natom < 0 || !xyz || !rot || !out)
+        return -1;
     const float sx = sh ? sh[0] : 0.0f;
     const float sy = sh ? sh[1] : 0.0f;
     const float sz = sh ? sh[2] : 0.0f;
@@ -205,12 +215,11 @@ int gdft_chem_xform(int64_t natom, const float *xyz, const float *rot, const flo
 }
 
 int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const float *rots,
-                               int64_t *rep_out, int64_t *nrep_out, int64_t *slot_out, float *sign_out,
-                               int64_t *op_out) {
+    int64_t *rep_out, int64_t *nrep_out, int64_t *slot_out, float *sign_out,
+    int64_t *op_out) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
-    if (natom <= 0 || nops <= 0 || !perms || !rots || !rep_out || !nrep_out || !slot_out ||
-        !sign_out || !op_out)
+    if (natom <= 0 || nops <= 0 || !perms || !rots || !rep_out || !nrep_out || !slot_out || !sign_out || !op_out)
         return -1;
     const int64_t cnt = 3 * natom;
     const int64_t nimg = nops * cnt;
@@ -247,7 +256,8 @@ int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
         }
     }
 
-    for (int64_t i = 0; i < cnt; i++) labels[i] = i;
+    for (int64_t i = 0; i < cnt; i++)
+        labels[i] = i;
     int merged = 1;
     while (merged) {
         merged = 0;
@@ -257,7 +267,8 @@ int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
                 const int64_t high = lt > ls ? lt : ls;
                 const int64_t low = lt < ls ? lt : ls;
                 for (int64_t i = 0; i < cnt; i++) {
-                    if (labels[i] == high) labels[i] = low;
+                    if (labels[i] == high)
+                        labels[i] = low;
                 }
                 merged = 1;
             }
@@ -265,7 +276,8 @@ int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
     }
 
     int64_t nrep = 0;
-    for (int64_t i = 0; i < cnt; i++) label_to_slot[i] = -1;
+    for (int64_t i = 0; i < cnt; i++)
+        label_to_slot[i] = -1;
     for (int64_t i = 0; i < cnt; i++) {
         if (labels[i] == i) {
             label_to_slot[i] = nrep;
@@ -281,7 +293,8 @@ int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
     }
     for (int64_t k = 0; k < nimg; k++) {
         const int64_t tgt = img_tgt[k];
-        if (chosen[tgt] || img_src[k] != rep_out[slot_out[tgt]]) continue;
+        if (chosen[tgt] || img_src[k] != rep_out[slot_out[tgt]])
+            continue;
         sign_out[tgt] = img_fac[k];
         op_out[tgt] = img_op[k];
         chosen[tgt] = 1;
@@ -291,11 +304,10 @@ int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
 }
 
 int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t *perms, const float *rots,
-                       int64_t *label_out, float *sign_out, int64_t *rep_out, int64_t *nrep_out) {
+    int64_t *label_out, float *sign_out, int64_t *rep_out, int64_t *nrep_out) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
-    if (natom <= 0 || nops <= 0 || !perms || !rots || !label_out || !sign_out || !rep_out ||
-        !nrep_out)
+    if (natom <= 0 || nops <= 0 || !perms || !rots || !label_out || !sign_out || !rep_out || !nrep_out)
         return -1;
     const int64_t cnt = 3 * natom;
     const int64_t npair = (cnt * (cnt + 1)) / 2;
@@ -329,7 +341,8 @@ int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
         }
     }
 
-    for (int64_t k = 0; k < cnt * cnt; k++) pos[k] = -1;
+    for (int64_t k = 0; k < cnt * cnt; k++)
+        pos[k] = -1;
     int64_t p = 0;
     for (int64_t r = 0; r < cnt; r++) {
         for (int64_t c = r; c < cnt; c++) {
@@ -344,7 +357,8 @@ int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
 
     int64_t nrep = 0;
     for (int64_t start = 0; start < npair; start++) {
-        if (label_out[start] >= 0) continue;
+        if (label_out[start] >= 0)
+            continue;
         const int64_t orbit = nrep;
         label_out[start] = orbit;
         sign_out[start] = 1.0f;
@@ -377,9 +391,10 @@ int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t *perms, const floa
 }
 
 int gdft_chem_pred(int64_t cnt, int64_t nrep, const int64_t *label, const float *sign, const float *mat,
-                          float *unique_out) {
+    float *unique_out) {
     GDFT_SPAN_FN("chem");
-    if (cnt <= 0 || nrep <= 0 || !label || !sign || !mat || !unique_out) return -1;
+    if (cnt <= 0 || nrep <= 0 || !label || !sign || !mat || !unique_out)
+        return -1;
     const gdft_mark mark = gdft_arena_mark();
     int64_t *cnts = gdft_take_zeros((size_t)nrep * sizeof(int64_t));
     memset(unique_out, 0, (size_t)nrep * sizeof(float));
@@ -393,16 +408,18 @@ int gdft_chem_pred(int64_t cnt, int64_t nrep, const int64_t *label, const float 
         }
     }
     for (int64_t k = 0; k < nrep; k++) {
-        if (cnts[k] > 0) unique_out[k] /= (float)cnts[k];
+        if (cnts[k] > 0)
+            unique_out[k] /= (float)cnts[k];
     }
     gdft_arena_free(mark);
     return 0;
 }
 
 int gdft_chem_pexp(int64_t cnt, const int64_t *label, const float *sign, const float *unique,
-                          float *mat_out) {
+    float *mat_out) {
     GDFT_SPAN_FN("chem");
-    if (cnt <= 0 || !label || !sign || !unique || !mat_out) return -1;
+    if (cnt <= 0 || !label || !sign || !unique || !mat_out)
+        return -1;
     int64_t p = 0;
     for (int64_t r = 0; r < cnt; r++) {
         for (int64_t c = r; c < cnt; c++) {
@@ -416,7 +433,7 @@ int gdft_chem_pexp(int64_t cnt, const int64_t *label, const float *sign, const f
 }
 
 static inline void acc_rank1(int64_t dim, float *hess, int m, const int64_t *atoms, const float *bvecs,
-                                    float coeff) {
+    float coeff) {
     for (int a = 0; a < m; a++) {
         const int64_t ia = 3 * atoms[a];
         const float *ba = bvecs + a * 3;
@@ -428,7 +445,8 @@ static inline void acc_rank1(int64_t dim, float *hess, int m, const int64_t *ato
                 for (int q = 0; q < 3; q++) {
                     const float val = cba * bb[q];
                     hess[(ia + p) * dim + (ib + q)] += val;
-                    if (a != b) hess[(ib + q) * dim + (ia + p)] += val;
+                    if (a != b)
+                        hess[(ib + q) * dim + (ia + p)] += val;
                 }
             }
         }
@@ -443,8 +461,10 @@ static inline float ang_vecs(const float *pi, const float *pj, const float *pk, 
     const float fux = fx / flen, fuy = fy / flen, fuz = fz / flen;
     const float lux = lx / llen, luy = ly / llen, luz = lz / llen;
     float cosine = fux * lux + fuy * luy + fuz * luz;
-    if (cosine > 1.0f) cosine = 1.0f;
-    if (cosine < -1.0f) cosine = -1.0f;
+    if (cosine > 1.0f)
+        cosine = 1.0f;
+    if (cosine < -1.0f)
+        cosine = -1.0f;
     const float sine = sqrtf(1.0f - cosine * cosine);
     if (bvecs) {
         const float safe = sine > FLT_MIN ? sine : FLT_MIN;
@@ -464,9 +484,9 @@ static inline float ang_vecs(const float *pi, const float *pj, const float *pk, 
 }
 
 static inline void tor_vecs(const float *pi, const float *pj, const float *pk, const float *pl, float *bvecs) {
-    const float outer[3] = {pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2]};
-    const float central[3] = {pj[0] - pk[0], pj[1] - pk[1], pj[2] - pk[2]};
-    const float last[3] = {pl[0] - pk[0], pl[1] - pk[1], pl[2] - pk[2]};
+    const float outer[3] = { pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2] };
+    const float central[3] = { pj[0] - pk[0], pj[1] - pk[1], pj[2] - pk[2] };
+    const float last[3] = { pl[0] - pk[0], pl[1] - pk[1], pl[2] - pk[2] };
     float n1[3], n2[3];
     vec_cross3(outer, central, n1);
     vec_cross3(last, central, n2);
@@ -489,15 +509,17 @@ static inline void tor_vecs(const float *pi, const float *pj, const float *pk, c
 }
 
 int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float k_str,
-                            float bend_cst, float tor_cst, const float *expn,
-                            const float *ref_dists, float term_tol, float bend_min_sine,
-                            float tor_min_sine, float *hess_out) {
+    float bend_cst, float tor_cst, const float *expn,
+    const float *ref_dists, float term_tol, float bend_min_sine,
+    float tor_min_sine, float *hess_out) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
-    if (natom <= 0 || !nums || !xyz || !expn || !ref_dists || !hess_out) return -1;
+    if (natom <= 0 || !nums || !xyz || !expn || !ref_dists || !hess_out)
+        return -1;
     const int64_t dim = 3 * natom;
     memset(hess_out, 0, (size_t)(dim * dim) * sizeof(float));
-    if (natom < 2) return 0;
+    if (natom < 2)
+        return 0;
 
     const gdft_mark mark = gdft_arena_mark();
     int *rows = gdft_take((size_t)natom * sizeof(int));
@@ -525,7 +547,8 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
             const float val = expf(alpha * (r_ref * r_ref - r2));
             damp[i * natom + j] = val;
             damp[j * natom + i] = val;
-            if (val > max_damp) max_damp = val;
+            if (val > max_damp)
+                max_damp = val;
         }
     }
 
@@ -543,14 +566,15 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
     for (int64_t i = 0; i < natom; i++) {
         for (int64_t j = i + 1; j < natom; j++) {
             const float w = damp[i * natom + j];
-            if (w <= term_tol) continue;
+            if (w <= term_tol)
+                continue;
             const float dx = xyz[i * 3 + 0] - xyz[j * 3 + 0];
             const float dy = xyz[i * 3 + 1] - xyz[j * 3 + 1];
             const float dz = xyz[i * 3 + 2] - xyz[j * 3 + 2];
             const float inv_r = 1.0f / sqrtf(dx * dx + dy * dy + dz * dz);
             const float ux = dx * inv_r, uy = dy * inv_r, uz = dz * inv_r;
-            const int64_t atoms[2] = {i, j};
-            const float bvecs[6] = {ux, uy, uz, -ux, -uy, -uz};
+            const int64_t atoms[2] = { i, j };
+            const float bvecs[6] = { ux, uy, uz, -ux, -uy, -uz };
             acc_rank1(dim, hess_out, 2, atoms, bvecs, k_str * w);
         }
     }
@@ -565,11 +589,13 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
             for (int64_t bi = ai + 1; bi < d; bi++) {
                 const int64_t last = cnbrs[bi];
                 const float w = w1 * damp[ctr * natom + last];
-                if (w <= term_tol) continue;
+                if (w <= term_tol)
+                    continue;
                 float bvecs[9];
                 const float sine = ang_vecs(xyz + h0 * 3, xyz + ctr * 3, xyz + last * 3, bvecs);
-                if (sine <= bend_min_sine) continue;
-                const int64_t atoms[3] = {h0, ctr, last};
+                if (sine <= bend_min_sine)
+                    continue;
+                const int64_t atoms[3] = { h0, ctr, last };
                 acc_rank1(dim, hess_out, 3, atoms, bvecs, bend_cst * w);
             }
         }
@@ -581,27 +607,33 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
         const int64_t *cnbrs = nbrs + ctr * natom;
         for (int64_t bi = 0; bi < dc; bi++) {
             const int64_t other = cnbrs[bi];
-            if (other <= ctr) continue;
+            if (other <= ctr)
+                continue;
             const float w_mid = damp[ctr * natom + other];
             const int64_t do_ = deg[other];
             const int64_t *onbrs = nbrs + other * natom;
             for (int64_t ai = 0; ai < dc; ai++) {
                 const int64_t h0 = cnbrs[ai];
-                if (h0 == other) continue;
+                if (h0 == other)
+                    continue;
                 const float w12 = damp[h0 * natom + ctr] * w_mid;
                 for (int64_t ci = 0; ci < do_; ci++) {
                     const int64_t last = onbrs[ci];
-                    if (last == ctr || last == h0) continue;
+                    if (last == ctr || last == h0)
+                        continue;
                     const float w = w12 * damp[other * natom + last];
-                    if (w <= term_tol) continue;
+                    if (w <= term_tol)
+                        continue;
                     const float s1 = ang_vecs(xyz + h0 * 3, xyz + ctr * 3, xyz + other * 3, NULL);
-                    if (s1 <= tor_min_sine) continue;
+                    if (s1 <= tor_min_sine)
+                        continue;
                     const float s2 = ang_vecs(xyz + ctr * 3, xyz + other * 3, xyz + last * 3, NULL);
-                    if (s2 <= tor_min_sine) continue;
+                    if (s2 <= tor_min_sine)
+                        continue;
                     float bvecs[12];
                     tor_vecs(xyz + h0 * 3, xyz + ctr * 3, xyz + other * 3, xyz + last * 3,
-                                    bvecs);
-                    const int64_t atoms[4] = {h0, ctr, other, last};
+                        bvecs);
+                    const int64_t atoms[4] = { h0, ctr, other, last };
                     acc_rank1(dim, hess_out, 4, atoms, bvecs, tor_cst * w);
                 }
             }
@@ -619,7 +651,8 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const float *xyz, float 
  */
 
 void gdft_erf(const float *vals, int64_t cnt, float *out) {
-    for (int64_t i = 0; i < cnt; i++) out[i] = erff(vals[i]);
+    for (int64_t i = 0; i < cnt; i++)
+        out[i] = erff(vals[i]);
 }
 
 /* Geometric counterpoise (gCP) and short-range basis-set (SRB) pair-loop kernels.
@@ -643,9 +676,9 @@ static void slater_ovlp(double a, double b, double r, double tol, double *ovlp, 
 }
 
 int gdft_gcp_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const float *slater,
-                             const float *incomp, const float *virt_cnts, float sigma, float alpha,
-                             float beta, float eta, float cut, float tol, double *e_out,
-                             float *grad) {
+    const float *incomp, const float *virt_cnts, float sigma, float alpha,
+    float beta, float eta, float cut, float tol, double *e_out,
+    float *grad) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
     double e = 0.0;
@@ -653,20 +686,24 @@ int gdft_gcp_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const 
     for (int64_t i = 0; i < natom; i++) {
         const int64_t zi = nums[i] - 1;
         const double em = (double)incomp[zi];
-        if (em == 0.0) continue;
+        if (em == 0.0)
+            continue;
         const double ei = (double)eta * (double)slater[zi];
         for (int64_t j = 0; j < natom; j++) {
-            if (j == i) continue;
+            if (j == i)
+                continue;
             const double dx = (double)xyz[i * 3 + 0] - (double)xyz[j * 3 + 0];
             const double dy = (double)xyz[i * 3 + 1] - (double)xyz[j * 3 + 1];
             const double dz = (double)xyz[i * 3 + 2] - (double)xyz[j * 3 + 2];
             const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            if (r <= 0.0 || r > (double)cut) continue;
+            if (r <= 0.0 || r > (double)cut)
+                continue;
             const int64_t zj = nums[j] - 1;
             const double ej = (double)eta * (double)slater[zj];
             double ov = 0.0, dov = 0.0;
             slater_ovlp(ei, ej, r, (double)tol, &ov, &dov);
-            if (ov <= 0.0) continue;
+            if (ov <= 0.0)
+                continue;
             const double nv = (double)virt_cnts[zj];
             const double dec = exp(-(double)alpha * pow(r, (double)beta));
             const double pair_e = (double)sigma * em * dec / sqrt(ov * nv);
@@ -687,7 +724,7 @@ int gdft_gcp_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const 
 }
 
 int gdft_srb_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const float *radii,
-                             float scl, float gamma, float cut, double *e_out, float *grad) {
+    float scl, float gamma, float cut, double *e_out, float *grad) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("natom", natom);
     double e = 0.0;
@@ -698,7 +735,8 @@ int gdft_srb_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const 
             const double dy = (double)xyz[i * 3 + 1] - (double)xyz[j * 3 + 1];
             const double dz = (double)xyz[i * 3 + 2] - (double)xyz[j * 3 + 2];
             const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            if (r <= 0.0 || r > (double)cut) continue;
+            if (r <= 0.0 || r > (double)cut)
+                continue;
             const double sum_r = (double)radii[nums[i] - 1] + (double)radii[nums[j] - 1];
             const double rate = (double)gamma * pow(sum_r, 0.75);
             const double zprod = pow((double)nums[i] * (double)nums[j], 1.5);
@@ -722,10 +760,9 @@ int gdft_srb_e_grad(int64_t natom, const int64_t *nums, const float *xyz, const 
  * the third atom is vectorized: positions and gradients are stored by axis and the unsymmetric slopes also
  * transposed, so every access along it is contiguous. */
 
-
 typedef struct {
     int64_t n;
-    const float *x;       /* (3, n) */
+    const float *x; /* (3, n) */
     const float *slp_t; /* (n, n) transpose of slope */
     const float *dists, *c6, *slp, *rad;
     float scl, rad_scl, alpha;
@@ -735,7 +772,7 @@ typedef struct {
 
 /* All triples (i, j, k > j). */
 static void pair_row(const job_t *job, int64_t i, int64_t j, float *e, float *restrict grad,
-                     float *restrict dcn) {
+    float *restrict dcn) {
     const int64_t n = job->n;
     const float *x = job->x, *ri = job->dists + i * n, *rj = job->dists + j * n;
     const float *ci = job->c6 + i * n, *cj = job->c6 + j * n;
@@ -745,9 +782,9 @@ static void pair_row(const job_t *job, int64_t i, int64_t j, float *e, float *re
     const float r1 = ri[j], cij = ci[j], rad_ij = qi[j], q1 = r1 * r1, alpha = job->alpha;
     const float inv_cij = 1.0f / cij, inv_q1 = 1.0f / q1, log_scl = gdft_log_f(job->rad_scl);
     const float sij = si[j], sji = sj[i];
-    const float xi[3] = {x[i], x[n + i], x[2 * n + i]}, xj[3] = {x[j], x[n + j], x[2 * n + j]};
-    float tot = 0.0f, to_i = 0.0f, to_j = 0.0f, gi[3] = {0.0f, 0.0f, 0.0f}, gj[3] = {0.0f, 0.0f, 0.0f};
-#pragma omp simd reduction(+ : tot, to_i, to_j, gi[:3], gj[:3])
+    const float xi[3] = { x[i], x[n + i], x[2 * n + i] }, xj[3] = { x[j], x[n + j], x[2 * n + j] };
+    float tot = 0.0f, to_i = 0.0f, to_j = 0.0f, gi[3] = { 0.0f, 0.0f, 0.0f }, gj[3] = { 0.0f, 0.0f, 0.0f };
+#pragma omp simd reduction(+ : tot, to_i, to_j, gi[ : 3], gj[ : 3])
     for (int64_t k = j + 1; k < n; k++) {
         const float cjk = cj[k], cki = ci[k], product_c = cij * cjk * cki;
         const int on = product_c > 0.0f;
@@ -763,12 +800,10 @@ static void pair_row(const job_t *job, int64_t i, int64_t j, float *e, float *re
         const float d1 = c2 * c3 - c1 * c3 + c1 * c2, d2 = c2 * c3 + c1 * c3 - c1 * c2;
         const float d3 = -c2 * c3 + c1 * c3 + c1 * c2;
         const float inv_q2 = 1.0f / q2, inv_q3 = 1.0f / q3;
-#define EDGE_FORCE(d, inv)                                                                                         \
-    (2.0f * pref *                                                                                                 \
-     (damp * (0.375f * ((d) * inv5 - 2.5f * prod * inv5 * (inv)) - 1.5f * inv3 * (inv)) +           \
-      steep * (inv) * ang))
+#define EDGE_FORCE(d, inv) \
+    (2.0f * pref * (damp * (0.375f * ((d) * inv5 - 2.5f * prod * inv5 * (inv)) - 1.5f * inv3 * (inv)) + steep * (inv) * ang))
         const float f1 = EDGE_FORCE(d1, inv_q1), f2 = EDGE_FORCE(d2, inv_q2),
-                     f3 = EDGE_FORCE(d3, inv_q3);
+                    f3 = EDGE_FORCE(d3, inv_q3);
 #undef EDGE_FORCE
         const float inv_cjk = on ? 1.0f / (on ? cjk : 1.0f) : 0.0f, inv_cki = on ? 1.0f / (on ? cki : 1.0f) : 0.0f;
         tot += term;
@@ -797,25 +832,28 @@ static void wrk(void *ctx, int thr) {
     const int64_t n = job->n;
     float *e = job->parts + (size_t)thr * job->stride;
     FOR_EACH(i, job->next, n - 2) {
-        for (int64_t j = i + 1; j < n - 1; j++) pair_row(job, i, j, e, e + 1, e + 1 + 3 * n);
+        for (int64_t j = i + 1; j < n - 1; j++)
+            pair_row(job, i, j, e, e + 1, e + 1 + 3 * n);
     }
 }
 
 /* x: (n, 3); distances, c6, slope, radii: (n, n), all but slope symmetric. gradient: (n, 3); dcn: (n,). */
 int gdft_3body(int64_t n, const float *x, const float *dists, const float *c6, const float *slp,
-                    const float *radii, float scl, float rad_scl, float alpha, int nthreads, float *e,
-                    float *grad, float *dcn) {
+    const float *radii, float scl, float rad_scl, float alpha, int nthreads, float *e,
+    float *grad, float *dcn) {
     GDFT_SPAN_FN("chem");
     GDFT_SPAN_N("n", n);
     const int64_t stride = (1 + 4 * n + 7) / 8 * 8;
     float *shr = scr(0, n * n + 3 * n);
     float *slp_t = shr + 3 * n;
     for (int64_t i = 0; i < n; i++) {
-        for (int a = 0; a < 3; a++) shr[a * n + i] = x[3 * i + a];
-        for (int64_t k = 0; k < n; k++) slp_t[i * n + k] = slp[k * n + i];
+        for (int a = 0; a < 3; a++)
+            shr[a * n + i] = x[3 * i + a];
+        for (int64_t k = 0; k < n; k++)
+            slp_t[i * n + k] = slp[k * n + i];
     }
-    job_t job = {n,    shr, slp_t, dists,    c6,    slp, radii, scl, rad_scl,
-               alpha, dscr_zero(1, nthreads * stride), stride, 0};
+    job_t job = { n, shr, slp_t, dists, c6, slp, radii, scl, rad_scl,
+        alpha, dscr_zero(1, nthreads * stride), stride, 0 };
     parallel_run(nthreads, wrk, &job);
     *e = 0.0f;
     memset(grad, 0, (size_t)(3 * n) * sizeof(float));
@@ -824,7 +862,8 @@ int gdft_3body(int64_t n, const float *x, const float *dists, const float *c6, c
         const float *part = job.parts + (size_t)t * stride;
         *e += part[0];
         for (int64_t i = 0; i < n; i++) {
-            for (int a = 0; a < 3; a++) grad[3 * i + a] += part[1 + a * n + i];
+            for (int a = 0; a < 3; a++)
+                grad[3 * i + a] += part[1 + a * n + i];
             dcn[i] += part[1 + 3 * n + i];
         }
     }

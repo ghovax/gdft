@@ -12,9 +12,9 @@ extern "C" {
 #endif
 
 typedef struct {
-    const float *ctrs;       /* (nshell, 3) */
-    const int64_t *atoms;        /* (nshell,) */
-    const int64_t *lmom;      /* (nshell,) */
+    const float *ctrs; /* (nshell, 3) */
+    const int64_t *atoms; /* (nshell,) */
+    const int64_t *lmom; /* (nshell,) */
     const int64_t *prim0, *nprim, *c0, *nctr;
     const float *expn, *coeffs, *min_exp;
     const int64_t *fn0, *nfn;
@@ -28,12 +28,12 @@ typedef struct {
 
 typedef struct {
     int64_t nblk;
-    const int64_t *blks;  /* (nblocks + 1,) point boundaries */
-    const float *pts;   /* (npoint, 3) */
-    const float *wts;  /* (npoint,) */
-    const int64_t *act;  /* (nblocks,) function count, from gdft_xc_select */
+    const int64_t *blks; /* (nblocks + 1,) point boundaries */
+    const float *pts; /* (npoint, 3) */
+    const float *wts; /* (npoint,) */
+    const int64_t *act; /* (nblocks,) function count, from gdft_xc_select */
     const int64_t *fns; /* function lists of all blocks, block b at starts[b] */
-    const int64_t *starts;    /* (nblocks,) */
+    const int64_t *starts; /* (nblocks,) */
     const int64_t *offs; /* (nblocks,) offset into cache, or -1 */
     float *cache;
     int64_t cache_ord;
@@ -137,7 +137,7 @@ typedef struct {
     void *(*open)(const gdft_tbls *t, const gdft_cint *ci, const double *schwarz, int is_dft, int nthreads);
     void (*fock)(void *state, int it, int with_k, const double *dens, double *jk);
     void (*resp)(void *state, const double *sym, const double *tr, const double *trt, int64_t nv, int with_k,
-                 double *jk);
+        double *jk);
     void (*grad)(void *state, const double *dens, double hyb_x, int tight, double *grad);
     void (*close)(void *state);
 } gdft_ref;
@@ -150,29 +150,31 @@ typedef void (*gdft_scf_hook)(void *ctx, int cycle, double energy, double diis_e
 
 /* one iteration of the excited-state solver; the arrays are valid during the call */
 typedef struct {
-    int mult;                    /* 1 or 3 */
-    int iter;                    /* from 1 */
-    int64_t dim, nnew;           /* vectors in the subspace, of which this iteration applied nnew */
-    int64_t cap, npair;          /* largest subspace and orbital pairs */
+    int mult; /* 1 or 3 */
+    int iter; /* from 1 */
+    int64_t dim, nnew; /* vectors in the subspace, of which this iteration applied nnew */
+    int64_t cap, npair; /* largest subspace and orbital pairs */
     int nroot;
-    const float *ha, *delta;     /* (nroot) excitation energies and largest residual elements */
-    float tol;                   /* delta at convergence */
-    int done;                    /* the iteration converged every root */
+    const float *ha, *delta; /* (nroot) excitation energies and largest residual elements */
+    float tol; /* delta at convergence */
+    int done; /* the iteration converged every root */
 } gdft_td_iter;
 
 typedef void (*gdft_td_hook)(void *ctx, const gdft_td_iter *it);
 
 /* excited states of a closed-shell reference: singlets, triplets, or nstates of each */
-typedef enum { GDFT_SINGLET = 0, GDFT_TRIPLET, GDFT_BOTH } gdft_mult;
+typedef enum { GDFT_SINGLET = 0,
+    GDFT_TRIPLET,
+    GDFT_BOTH } gdft_mult;
 
 /* redundant internal coordinate or scan specification */
 typedef struct {
-    int kind;    /* 'B': bond (2), 'A': angle (3), 'D': dihedral (4), 'F': freeze, 'X': expression */
-    int atm[4];  /* 0-based atom indices */
-    int nsteps;  /* >0 for scan, 0 for freeze */
+    int kind; /* 'B': bond (2), 'A': angle (3), 'D': dihedral (4), 'F': freeze, 'X': expression */
+    int atm[4]; /* 0-based atom indices */
+    int nsteps; /* >0 for scan, 0 for freeze */
     double step; /* bohr for bond, radians for angle/dihedral */
     gdft_mexop x[GDFT_MEXPR_OPS]; /* RPN program when kind is X */
-    int nx;                       /* operations used */
+    int nx; /* operations used */
 } gdft_mod;
 
 typedef struct {
@@ -185,7 +187,7 @@ typedef struct {
     int charge;
     int smult; /* spin multiplicity 2 S + 1; 0 means 1 */
     int unres; /* separate alpha and beta orbitals; needed when smult is above 1, without excited states or ref */
-    int rohf;  /* restricted open-shell: single MO set with nel[0] alpha and nel[1] beta occupied */
+    int rohf; /* restricted open-shell: single MO set with nel[0] alpha and nel[1] beta occupied */
     int cartd; /* six Cartesian functions per d shell; the orbital shells then stop at d and ci holds Cartesian
                 * integrals, its fitting integrals taking Cartesian orbital and spherical fitting shells */
     const char *basis;
@@ -198,59 +200,66 @@ typedef struct {
     double scf_err; /* largest DIIS error element at convergence; 0 means 2e-4 */
     int nthreads;
     int scf_maxit, scf_qc, grid_lvl;
-    double scf_fermi, efield[3];          /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
-    int opt_maxit;          /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
-    int opt_maxtot;         /* reported step total of a chunked gdft_opt_run; 0 keeps done+maxit */
-    float opt_maxstep;        /* step-size cap in bohr; 0 means TRUST_MAX */
-    int opt_restart;        /* continue gdft_opt_run from the optimizer state held in ck */
-    int opt_ts, opt_conical;/* 1 for saddle-point (TS), opt_conical for CI seam */
-    int nac;                /* compute nonadiabatic coupling vector into res->nac_vec */
-    const int *ghost;       /* optional (natm,) 0/1 ghost flags for Counterpoise */
+    double scf_fermi, efield[3]; /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
+    int opt_maxit; /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
+    int opt_maxtot; /* reported step total of a chunked gdft_opt_run; 0 keeps done+maxit */
+    float opt_maxstep; /* step-size cap in bohr; 0 means TRUST_MAX */
+    int opt_restart; /* continue gdft_opt_run from the optimizer state held in ck */
+    int opt_ts, opt_conical; /* 1 for saddle-point (TS), opt_conical for CI seam */
+    int nac; /* compute nonadiabatic coupling vector into res->nac_vec */
+    const int *ghost; /* optional (natm,) 0/1 ghost flags for Counterpoise */
     const double *qst_xyz2, *qst_xyz3; /* optional reactant/product/TS guess geometries for QST2/QST3 */
     const gdft_mod *mods;
     int nmods, scan_mode; /* 0: none, 1: rigid scan, 2: relaxed Opt=ModRedundant scan */
-    int prop_flags;       /* bitmask of GDFT_PROP_NMR/EPR/VCD/ROA/NBO */
+    int prop_flags; /* bitmask of GDFT_PROP_NMR/EPR/VCD/ROA/NBO */
     int nchg;
     const double *chg_xyz, *chg_q; /* external point charges: bohr (nchg, 3) and charge (nchg) */
     int n_tv, pbc_nk;
     double tv[9]; /* lattice translation vectors in bohr (n_tv <= 3) */
-    int opt_calcfc;         /* 1: analytic Hessian at step 1, 2: at every optimization step */
-    int guess_mix;          /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
+    int opt_calcfc; /* 1: analytic Hessian at step 1, 2: at every optimization step */
+    int guess_mix; /* mix HOMO and LUMO of initial guess orbitals for UHF symmetry breaking */
     const int *guess_alter; /* (n_alter, 3) triples (spin, a, b) of 0-based MO indices to swap */
     int n_alter;
     const gdft_ckpt *guess; /* SCF starting density of the same molecule and basis; null means atomic densities */
-    gdft_ckpt *ck;          /* receives the wave function and optimizer state */
-    const char *ck_path;    /* when set, ck is saved here after every SCF, gradient and optimization step */
-    int nstates;            /* excited states per multiplicity; 0 means GDFT_NSTATES */
-    gdft_mult mult;         /* spin of the excited states */
-    int nfrozen;            /* lowest occupied orbitals that take no part in the excited states */
-    int root;               /* excited state (from 1, in energy order) whose gradient GDFT_FORCE and gdft_opt_run
-                             * take; 0 takes the ground state */
-    int root_tda;           /* the root is a Tamm-Dancoff state */
-    int td_noneq;         /* non-equilibrium (optical) PCM response; 0 only for TD(EqSolv) */
-    int nosymm;             /* no symmetry labels */
-    int rel;                /* 0: non-relativistic, 1: X2C, 2: DKH2 */
-    int nddo;               /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO, 5: PM3, 6: ZINDO, 7: INDO, 8: CNDO, 9: DFTB */
-    int comp;               /* 0: none, 1: G3, 2: G4, 3: CBS-QB3, 4: W1U */
-    int disp;               /* 0: none, 1: GD3, 2: GD3BJ */
+    gdft_ckpt *ck; /* receives the wave function and optimizer state */
+    const char *ck_path; /* when set, ck is saved here after every SCF, gradient and optimization step */
+    int nstates; /* excited states per multiplicity; 0 means GDFT_NSTATES */
+    gdft_mult mult; /* spin of the excited states */
+    int nfrozen; /* lowest occupied orbitals that take no part in the excited states */
+    int root; /* excited state (from 1, in energy order) whose gradient GDFT_FORCE and gdft_opt_run
+               * take; 0 takes the ground state */
+    int root_tda; /* the root is a Tamm-Dancoff state */
+    int td_noneq; /* non-equilibrium (optical) PCM response; 0 only for TD(EqSolv) */
+    int nosymm; /* no symmetry labels */
+    int rel; /* 0: non-relativistic, 1: X2C, 2: DKH2 */
+    int nddo; /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO, 5: PM3, 6: ZINDO, 7: INDO, 8: CNDO, 9: DFTB */
+    int comp; /* 0: none, 1: G3, 2: G4, 3: CBS-QB3, 4: W1U */
+    int disp; /* 0: none, 1: GD3, 2: GD3BJ */
     double disp_s6, disp_s8, disp_a1, disp_a2;
-    int post_hf;            /* 0: none, 1: MP2, 2: CCSD, 3: CCSD(T), 4: CASSCF, 5: MRCI, 6: MP3, 7: MP4, 8: MP4SDQ, 9: CISD, 10: QCISD, 11: QCISD(T), 12: EOMCCSD, 13: SAC-CI */
+    int post_hf; /* 0: none, 1: MP2, 2: CCSD, 3: CCSD(T), 4: CASSCF, 5: MRCI, 6: MP3, 7: MP4, 8: MP4SDQ, 9: CISD, 10: QCISD, 11: QCISD(T), 12: EOMCCSD, 13: SAC-CI */
     int cas_elec, cas_orb;
-    double eps;             /* static permittivity of a polarizable continuum around the molecule; 0 means none */
-    double eps_inf;         /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
-    int cpcm, scrf_mode;    /* 0: IEFPCM/CPCM/SMD, 1: ExtIter, 2: SCIPCM, 3: IPCM, 4: Onsager, 5: COSMORS */
+    double eps; /* static permittivity of a polarizable continuum around the molecule; 0 means none */
+    double eps_inf; /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
+    int cpcm, scrf_mode; /* 0: IEFPCM/CPCM/SMD, 1: ExtIter, 2: SCIPCM, 3: IPCM, 4: Onsager, 5: COSMORS */
     int out_wfn, cube_kind; /* Output=WFN/WFX/MOLDEN (1..3), Cube=Density/Orbitals/Potential (1..3) */
-    int smd;                /* SMD continuum solvation (SMD-Coulomb radii + CDS non-electrostatic term) */
-    int smd_aq;          /* aqueous SMD-CDS parameterization */
+    int smd; /* SMD continuum solvation (SMD-Coulomb radii + CDS non-electrostatic term) */
+    int smd_aq; /* aqueous SMD-CDS parameterization */
     double smd_a, smd_b, smd_g, smd_phi, smd_psi; /* SMD solvent descriptors */
-    gdft_scf_hook on_scf;   /* called once per SCF iteration */
+    gdft_scf_hook on_scf; /* called once per SCF iteration */
     void *scf_ctx;
     gdft_td_hook on_td; /* called once per excited-state iteration */
     void *td_ctx;
     float opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
 } gdft_job;
 
-typedef enum { GDFT_SP = 0, GDFT_FORCE, GDFT_TDA, GDFT_RPA, GDFT_FREQ, GDFT_STAB, GDFT_STAB_OPT, GDFT_POLAR } gdft_work;
+typedef enum { GDFT_SP = 0,
+    GDFT_FORCE,
+    GDFT_TDA,
+    GDFT_RPA,
+    GDFT_FREQ,
+    GDFT_STAB,
+    GDFT_STAB_OPT,
+    GDFT_POLAR } gdft_work;
 
 enum {
     GDFT_ST_GRID,
@@ -274,24 +283,24 @@ enum {
 /* one orbital pair of an excited state; coefficients are normalized so that sum(X^2) - sum(Y^2) = 1/2 */
 typedef struct {
     int32_t occ, virt; /* 0-based molecular orbitals */
-    int32_t deexc;    /* 0 for X, 1 for Y */
+    int32_t deexc; /* 0 for X, 1 for Y */
     float coeff;
 } gdft_excont;
 
 /* one excited state; moments are zero for triplets */
 typedef struct {
-    double ha;              /* excitation energy */
-    int mult;               /* 1 or 3 */
-    float dip[3];           /* <0|r|n>, length gauge (atomic units) */
-    float vel[3];           /* <0|nabla|n>, velocity gauge */
-    float mag[3];           /* <0|r x nabla|n>, about the center of nuclear charge */
-    float quad[6];          /* <0|r_a nabla_b + r_b nabla_a|n>: xx, yy, zz, xy, xz, yz */
+    double ha; /* excitation energy */
+    int mult; /* 1 or 3 */
+    float dip[3]; /* <0|r|n>, length gauge (atomic units) */
+    float vel[3]; /* <0|nabla|n>, velocity gauge */
+    float mag[3]; /* <0|r x nabla|n>, about the center of nuclear charge */
+    float quad[6]; /* <0|r_a nabla_b + r_b nabla_a|n>: xx, yy, zz, xy, xz, yz */
     /* rotatory strengths in 1e-40 erg esu cm / gauss; each entry is three times one Cartesian term, so that the
      * strength is their mean */
     float rot_len[3], rot_vel[3];
-    float em_angle;         /* degrees between the velocity and magnetic moments; 90 when either vanishes */
-    char sym[8];            /* irrep of the abelian point group, or "?Sym" */
-    float osc, oscv;        /* oscillator strength, length and velocity gauge */
+    float em_angle; /* degrees between the velocity and magnetic moments; 90 when either vanishes */
+    char sym[8]; /* irrep of the abelian point group, or "?Sym" */
+    float osc, oscv; /* oscillator strength, length and velocity gauge */
     int ncont;
     gdft_excont cont[GDFT_NCONT];
 } gdft_state;
@@ -313,50 +322,58 @@ typedef struct {
 
 /* properties of the ground state; the caller gives the buffers */
 typedef struct {
-    float *eps;  /* orbital energies (cap,); alpha ones of an unrestricted job */
-    int *irr;    /* irrep of every orbital (cap,), -1 without one */
+    float *eps; /* orbital energies (cap,); alpha ones of an unrestricted job */
+    int *irr; /* irrep of every orbital (cap,), -1 without one */
     float *cond; /* Mulliken overlap populations condensed to atoms (natm, natm) */
     int cap, nmo, nocc;
     int *guess; /* optional (cap,): irrep of every orbital of the initial guess, filled when nirr is set */
-    int nirr;   /* irreps of the abelian group; 0 without orbital symmetries */
+    int nirr; /* irreps of the abelian group; 0 without orbital symmetries */
     char irr_name[8][4];
     unsigned char prod[8][8]; /* irrep of the product of two irreps */
     /* unrestricted jobs need the next four; nocc counts the alpha electrons and nbeta equals it otherwise */
     float *eps_b; /* (cap,) */
-    int *irr_b;   /* (cap,) */
+    int *irr_b; /* (cap,) */
     int *guess_b; /* optional (cap,) */
-    float *spin;  /* alpha less beta overlap populations condensed to atoms (natm, natm) */
+    float *spin; /* alpha less beta overlap populations condensed to atoms (natm, natm) */
     int nbeta, nspin;
-    float sym_ke[8];       /* kinetic energy of the occupied orbitals of every irrep */
-    float ke, en;          /* kinetic and electron-nuclear energy */
-    float r2;              /* electronic spatial extent */
+    float sym_ke[8]; /* kinetic energy of the occupied orbitals of every irrep */
+    float ke, en; /* kinetic and electron-nuclear energy */
+    float r2; /* electronic spatial extent */
     float mom[GDFT_NMOM]; /* nuclear minus electronic moments about the coordinate origin, atomic units */
 } gdft_prop;
 
 /* magnetic, chiroptical, and NBO property bitmask and output buffers */
 enum {
-    GDFT_PROP_NMR = 1, GDFT_PROP_EPR = 2, GDFT_PROP_VCD = 4, GDFT_PROP_ROA = 8, GDFT_PROP_NBO = 16,
-    GDFT_PROP_CHELPG = 32, GDFT_PROP_MK = 64, GDFT_PROP_HIRSH = 128, GDFT_PROP_CM5 = 256, GDFT_PROP_AIM = 512
+    GDFT_PROP_NMR = 1,
+    GDFT_PROP_EPR = 2,
+    GDFT_PROP_VCD = 4,
+    GDFT_PROP_ROA = 8,
+    GDFT_PROP_NBO = 16,
+    GDFT_PROP_CHELPG = 32,
+    GDFT_PROP_MK = 64,
+    GDFT_PROP_HIRSH = 128,
+    GDFT_PROP_CM5 = 256,
+    GDFT_PROP_AIM = 512
 };
 typedef struct {
-    double nmr_iso[512];   /* GIAO isotropic shielding (ppm) per atom */
+    double nmr_iso[512]; /* GIAO isotropic shielding (ppm) per atom */
     double nmr_aniso[512]; /* shielding anisotropy (ppm) per atom */
-    double epr_aiso[512];  /* Fermi contact A_iso (MHz) per atom */
-    double epr_dg[3];      /* principal g-tensor shifts (ppm) */
-    double vcd_r[1536];    /* VCD rotational strengths (1e-44 esu^2 cm^2) per mode */
-    double roa_cid[1536];  /* ROA Delta_z intensity per mode */
-    double nbo_chg[512];   /* NAO/NBO atomic charges */
-    double pop_chg[512];   /* ChelpG, MK, Hirshfeld, CM5, or AIM atomic charges */
-    int nbo_nbond;         /* number of 2-center Lewis bonds found */
-    int nbo_b_atm[1024];   /* (nbo_nbond, 2) bonded atom pairs */
+    double epr_aiso[512]; /* Fermi contact A_iso (MHz) per atom */
+    double epr_dg[3]; /* principal g-tensor shifts (ppm) */
+    double vcd_r[1536]; /* VCD rotational strengths (1e-44 esu^2 cm^2) per mode */
+    double roa_cid[1536]; /* ROA Delta_z intensity per mode */
+    double nbo_chg[512]; /* NAO/NBO atomic charges */
+    double pop_chg[512]; /* ChelpG, MK, Hirshfeld, CM5, or AIM atomic charges */
+    int nbo_nbond; /* number of 2-center Lewis bonds found */
+    int nbo_b_atm[1024]; /* (nbo_nbond, 2) bonded atom pairs */
     double nbo_b_occ[512]; /* bond occupancies */
-    double nbo_e2_max;     /* largest E(2) donor-acceptor interaction (kcal/mol) */
+    double nbo_e2_max; /* largest E(2) donor-acceptor interaction (kcal/mol) */
 } gdft_spec;
 
 /* analytic second derivatives of GDFT_FREQ in atomic units, in caller buffers */
 typedef struct {
-    double *hess;   /* (3 natm, 3 natm) */
-    double *dipd;   /* dipole derivatives (3 natm, 3): coordinate, then dipole component */
+    double *hess; /* (3 natm, 3 natm) */
+    double *dipd; /* dipole derivatives (3 natm, 3): coordinate, then dipole component */
     double *polard; /* optional (3 natm, 9) polarizability derivatives, or NULL */
     double polar[9];
 } gdft_freq;
@@ -365,36 +382,40 @@ typedef struct {
     double energy, e_corr;
     double s2, s2a; /* <S**2> of an unrestricted determinant, and with the first contaminant annihilated */
     double grad_max;
-    double stab_eig;      /* lowest orbital stability Hessian eigenvalue when GDFT_STAB* ran */
-    int stab_unstable;  /* 1 if an instability was found, 2 if RHF->UHF */
+    double stab_eig; /* lowest orbital stability Hessian eigenvalue when GDFT_STAB* ran */
+    int stab_unstable; /* 1 if an instability was found, 2 if RHF->UHF */
     double energy_root; /* total energy of job->root; energy stays the ground state */
     double *grad; /* optional caller buffer (natm, 3), filled by GDFT_FORCE and gdft_opt_run */
     double *nac_vec; /* optional caller buffer (natm, 3), filled by gdft_nac_run */
-    gdft_prop *prop;    /* optional ground-state properties */
+    gdft_prop *prop; /* optional ground-state properties */
     gdft_freq *freq;
     gdft_spec *spec;
-    double *chg_grad;   /* optional (3 * nchg) gradient on external point charges */    /* required by GDFT_FREQ, which also fills grad */
+    double *chg_grad; /* optional (3 * nchg) gradient on external point charges */ /* required by GDFT_FREQ, which also fills grad */
     gdft_state *states; /* optional caller buffer of state_cap excited states, ordered by energy */
     int state_cap;
-    int n_ex;           /* states written */
-    int has_osc;        /* transition moments and strengths are filled (cint table has r) */
-    int td_unconv;      /* excited roots left above the residual limit */
-    int iters;                 /* SCF iterations, summed over steps by gdft_opt_run */
-    int scf_unconv;            /* SCF runs that stopped at the iteration limit, summed by gdft_opt_run */
-    int64_t nmo;               /* orbitals left after the removal of linear dependencies */
-    double s_kept, s_dropped;  /* smallest overlap eigenvalue kept, largest dropped or -1 */
-    double scf_rmsd;           /* RMS change of the density in the last diagonalization */
-    double scf_etol;           /* energy change the SCF converged to */
-    int steps, converged;      /* gdft_opt_run */
-    int ck_fail;               /* checkpoint writes that failed */
-    double gradchk_err;        /* max |fitted - exact| when job->gradchk is set */
-    double smd_cds;            /* SMD cavity-dispersion-solvent-structure energy in Hartree */
+    int n_ex; /* states written */
+    int has_osc; /* transition moments and strengths are filled (cint table has r) */
+    int td_unconv; /* excited roots left above the residual limit */
+    int iters; /* SCF iterations, summed over steps by gdft_opt_run */
+    int scf_unconv; /* SCF runs that stopped at the iteration limit, summed by gdft_opt_run */
+    int64_t nmo; /* orbitals left after the removal of linear dependencies */
+    double s_kept, s_dropped; /* smallest overlap eigenvalue kept, largest dropped or -1 */
+    double scf_rmsd; /* RMS change of the density in the last diagonalization */
+    double scf_etol; /* energy change the SCF converged to */
+    int steps, converged; /* gdft_opt_run */
+    int ck_fail; /* checkpoint writes that failed */
+    double gradchk_err; /* max |fitted - exact| when job->gradchk is set */
+    double smd_cds; /* SMD cavity-dispersion-solvent-structure energy in Hartree */
     double stage_ms[GDFT_ST_COUNT]; /* accumulated; zeroed by gdft_job_run and gdft_opt_run */
 } gdft_res;
 
 /* coordinates of the optimizer: lengths in bohr, angles in radians. A linear bend comes in two components, zero when
  * the three atoms are collinear. */
-enum { GDFT_IC_BOND, GDFT_IC_ANGLE, GDFT_IC_LIN, GDFT_IC_TORS, GDFT_IC_CART };
+enum { GDFT_IC_BOND,
+    GDFT_IC_ANGLE,
+    GDFT_IC_LIN,
+    GDFT_IC_TORS,
+    GDFT_IC_CART };
 
 typedef struct {
     int kind;
@@ -406,14 +427,14 @@ typedef struct {
     int nq, neig, nbx;
     const gdft_coord *crd;
     const float *q, *grad, *dq; /* (nq): values at the geometry evaluated, dE/dq and the step taken */
-    const float *hess;          /* (nq, nq) model Hessian after the update */
-    const float *eig;           /* (neig) eigenvalues of the Hessian within the non-redundant space, ascending */
+    const float *hess; /* (nq, nq) model Hessian after the update */
+    const float *eig; /* (neig) eigenvalues of the Hessian within the non-redundant space, ascending */
     /* (nbx) per back-transformation iteration: RMS change of the Cartesians and RMS residual of the coordinates */
     const float *bx_cart, *bx_int;
-    float lambda;     /* rational-function shift; 0 when the plain gradient step was taken */
-    float trust;      /* radius the step was held to */
-    float scale;      /* factor applied to a step beyond the radius, 1 otherwise */
-    float pred;       /* predicted energy change of this step */
+    float lambda; /* rational-function shift; 0 when the plain gradient step was taken */
+    float trust; /* radius the step was held to */
+    float scale; /* factor applied to a step beyond the radius, 1 otherwise */
+    float pred; /* predicted energy change of this step */
     float de, depred; /* energy change since the previous step and its prediction; zero on the first */
 } gdft_opt_model;
 
@@ -429,7 +450,7 @@ typedef struct {
     const double *xyz, *grad; /* (natm, 3): geometry evaluated and its gradient, null when the SCF did not converge */
     int converged;
     const gdft_opt_model *model; /* null when the SCF did not converge */
-    const gdft_res *res;         /* the result of this geometry */
+    const gdft_res *res; /* the result of this geometry */
 } gdft_opt_step;
 
 typedef void (*gdft_opt_trace)(void *ctx, const gdft_opt_step *step);
@@ -441,10 +462,10 @@ const char *gdft_stage_name(int stage);
 double gdft_solv_radius(int z);
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, const float *wnum, int nmode,
-                  const float *masses, double *anharm_wnum, double *anharm_zpe);
+    const float *masses, double *anharm_wnum, double *anharm_zpe);
 int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const float *masses, const float *xyz_gs,
-                  const float *xyz_ex, const float *modes_gs, const float *modes_ex, const float *wnum_ex,
-                  double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int);
+    const float *xyz_ex, const float *modes_gs, const float *modes_ex, const float *wnum_ex,
+    double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int);
 int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij);
 int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res);
 /* The coordinates gdft_opt_run starts from (those of job->ck when restarting) and their values at the starting
@@ -460,24 +481,23 @@ typedef struct {
 typedef void (*gdft_irc_trace)(void *ctx, const gdft_irc_pt *pt);
 /* Mass-weighted IRC path following from a transition state (dir: 1 forward, -1 reverse, 0 both). */
 int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
-                 double *xyz_out, gdft_res *res);
+    double *xyz_out, gdft_res *res);
 /* Run rigid or relaxed PES scan along internal coordinate(s); writes coords_out and e_out (len >= nsteps + 1). */
 
 /* Multi-scale 2-layer or 3-layer ONIOM specification and driver. */
 typedef struct {
     int nlayers; /* 2 or 3 */
-    int embed;   /* 1 for electrostatic embedding of Low-layer charges into High layer */
+    int embed; /* 1 for electrostatic embedding of Low-layer charges into High layer */
     const gdft_func *funcs[3];
     const char *bases[3];
     const gdft_elem *elems[3];
     int nelems[3];
     int nddo[3];
-    const int *layer;          /* (natm) 0=High, 1=Medium, 2=Low */
-    const int *link_host;      /* (natm) 0-based host atom index for link cap, or -1 */
-    const int *link_z;         /* (natm) atomic number of link cap (default 1 = H) */
-    const double *link_scale;  /* (natm) link bond scale factor g (default 0.723886) */
+    const int *layer; /* (natm) 0=High, 1=Medium, 2=Low */
+    const int *link_host; /* (natm) 0-based host atom index for link cap, or -1 */
+    const int *link_z; /* (natm) atomic number of link cap (default 1 = H) */
+    const double *link_scale; /* (natm) link bond scale factor g (default 0.723886) */
 } gdft_oniom_spec;
-
 
 /* Ab initio molecular dynamics (BOMD / ADMP) trajectory point and driver. */
 typedef struct {
@@ -491,7 +511,7 @@ typedef void (*gdft_md_trace)(void *ctx, const gdft_md_pt *pt);
 int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res);
 
 int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
-                const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res);
+    const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res);
 
 int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *spec, gdft_work work, int opt, double *xyz_out, gdft_res *res);
 

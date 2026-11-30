@@ -14,8 +14,10 @@ static char *file_text(const char *name) {
     snprintf(path, sizeof(path), "%s/%s", GDFT_BASIS_DIR, name);
     FILE *fp = fopen(path, "rb");
     char *text = fp ? calloc(MAXTEXT, 1) : NULL;
-    if (text && fread(text, 1, MAXTEXT - 1, fp) == 0) free(text), text = NULL;
-    if (fp) fclose(fp);
+    if (text && fread(text, 1, MAXTEXT - 1, fp) == 0)
+        free(text), text = NULL;
+    if (fp)
+        fclose(fp);
     return text;
 }
 
@@ -23,7 +25,8 @@ static int near_value(double a, double b) { return fabs(a - b) <= 1e-7 * fabs(b)
 
 /* every shell of want occurs among the shells read */
 static int holds_shells(const gdft_gbs_block *blk, const gdft_elem *want) {
-    if (blk->nshell != want->nshell) return 0;
+    if (blk->nshell != want->nshell)
+        return 0;
     for (int w = 0; w < want->nshell; w++) {
         const gdft_sh *ref = &want->shs[w];
         int found = 0;
@@ -33,7 +36,8 @@ static int holds_shells(const gdft_gbs_block *blk, const gdft_elem *want) {
             for (int k = 0; found && k < sh->nprim; k++)
                 found = near_value(sh->expn[k], ref->expn[k]) && near_value(sh->coeffs[k], ref->coeffs[k]);
         }
-        if (!found) return 0;
+        if (!found)
+            return 0;
     }
     return 1;
 }
@@ -46,10 +50,12 @@ static void files_match_tables(const char *file, const char *name, const gdft_el
     int got, matched = 0;
     while ((got = gdft_gbs_next(&cur, &blk, err, sizeof(err))) == 1) {
         for (int e = 0; e < nelem; e++)
-            if (!strcmp(elems[e].basis, name) && elems[e].z == blk.ctr[0]) matched += holds_shells(&blk, &elems[e]);
+            if (!strcmp(elems[e].basis, name) && elems[e].z == blk.ctr[0])
+                matched += holds_shells(&blk, &elems[e]);
         gdft_gbs_free(&blk);
     }
-    if (got < 0) fprintf(stderr, "%s: %s\n", file, err);
+    if (got < 0)
+        fprintf(stderr, "%s: %s\n", file, err);
     ASSERT_EQ(got, 0);
     ASSERT_EQ(matched, 4);
     free(text);
@@ -73,9 +79,9 @@ static void t_gbs_ok(void) {
 
 /* Verify malformed basis blocks return parse error. */
 static void t_gbs_bad(void) {
-    static const char *const BAD[] = {"O\nS 1\n 1.0 1.0\n****\n", "Qq 0\nS 1\n 1.0 1.0\n****\n",
-                                      "O 0\nS 2\n 1.0 1.0\n****\n", "O 0\nS 1\n -1.0 1.0\n****\n",
-                                      "O 0\n****\n", "O 0\nS 1\n 1.0 0.0\n****\n"};
+    static const char *const BAD[] = { "O\nS 1\n 1.0 1.0\n****\n", "Qq 0\nS 1\n 1.0 1.0\n****\n",
+        "O 0\nS 2\n 1.0 1.0\n****\n", "O 0\nS 1\n -1.0 1.0\n****\n",
+        "O 0\n****\n", "O 0\nS 1\n 1.0 0.0\n****\n" };
     for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
         const char *cur = BAD[i];
         char err[256] = "";
@@ -98,8 +104,8 @@ static void t_gbs_ecp(void) {
     gdft_gbs_efree(&blk);
     ASSERT_EQ(gdft_gbs_enext(&cur, &blk, err, sizeof(err)), 0);
     ASSERT_TRUE(!strcmp(cur, "rest"));
-    static const char *const BAD[] = {"Br 0\nX 1\n", "Br 0\nX 1 28\nl\n2\n1 5.0 1.0\n", "Br 0\nSDD\n",
-                                      "Br 0\nX 0 28\nl\n1\n1 -5.0 1.0\n"};
+    static const char *const BAD[] = { "Br 0\nX 1\n", "Br 0\nX 1 28\nl\n2\n1 5.0 1.0\n", "Br 0\nSDD\n",
+        "Br 0\nX 0 28\nl\n1\n1 -5.0 1.0\n" };
     for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
         cur = BAD[i];
         ASSERT_EQ(gdft_gbs_enext(&cur, &blk, err, sizeof(err)), -1);
@@ -112,7 +118,7 @@ int main(void) {
     files_match_tables("def2svp.gbs", "def2svp", TEST_BASES, ntest);
     files_match_tables("6-31gss.gbs", "631gss", TEST_BASES, ntest);
     files_match_tables("def2-universal-jkfit.gbs", AUX_BASES[0].basis, AUX_BASES,
-                       (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])));
+        (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])));
     t_gbs_ok();
     t_gbs_bad();
     t_gbs_ecp();

@@ -26,7 +26,7 @@ const char *g16_method_job(const gjf_job *in, int unres);
 
 /* mixed.c: fitting integrals of Cartesian orbital and spherical fitting shells, in libcint's calling convention */
 typedef int g16_intg_fn(double *out, int *dims, int *shls, int *atm, int natm, int *bas, int nbas, double *env,
-                        void *opt, double *cache);
+    void *opt, double *cache);
 g16_intg_fn g16_eri2c_mixed, g16_eri3c_mixed, g16_iperi2c_mixed, g16_iperi3c_mixed;
 g16_intg_fn g16_eri3c_ipip_mixed, g16_eri3c_ipvip_mixed, g16_eri2c_ipip_mixed, g16_eri2c_ipvip_mixed;
 
@@ -51,12 +51,12 @@ typedef struct {
     const gdft_blas *bl;
     const gdft_prop *prop; /* of the geometry just computed */
     const gdft_job *job;
-    const char *exe;   /* of this binary, which the link lines of #P name */
+    const char *exe; /* of this binary, which the link lines of #P name */
     double nn;
-    int link;          /* link entered last, 0 for none */
-    double wall, cpu;  /* when it was entered */
+    int link; /* link entered last, 0 for none */
+    double wall, cpu; /* when it was entered */
     int nadapt, adapted[8]; /* spherical functions of every irrep */
-    int nstep;  /* optimization steps printed */
+    int nstep; /* optimization steps printed */
     int ncycle; /* SCF cycles held back until the section that precedes them is printed */
     double energy[G16_MAXCYC], err[G16_MAXCYC];
     FILE *tdlog; /* excited-state iterations, held back until the SCF is printed */

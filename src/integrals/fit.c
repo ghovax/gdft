@@ -1,25 +1,26 @@
 /* density-fitting drivers: the setup and the nuclear gradient, composed from the integral and contraction kernels */
+#include "../../include/gdft/gdft_trc.h"
+#include "gdft.h"
+#include "gdft_blas.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "gdft.h"
-#include "gdft_blas.h"
-#include "../../include/gdft/gdft_trc.h"
 
 /* libcint atm and bas row layout */
-enum { _ATOM_OF = 0, _BAS_SLOTS = 8 };
+enum { _ATOM_OF = 0,
+    _BAS_SLOTS = 8 };
 
 int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3,
-                     const int64_t *offs, int64_t norb, const double *schwarz, double tol, double metric_tol, int *atm,
-                     int64_t natm, int *bas, int64_t nbas, double *env, int64_t pack, gdft_metfac *mf, float **store,
-                     int64_t nthreads) {
+    const int64_t *offs, int64_t norb, const double *schwarz, double tol, double metric_tol, int *atm,
+    int64_t natm, int *bas, int64_t nbas, double *env, int64_t pack, gdft_metfac *mf, float **store,
+    int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nbas", nbas);
     GDFT_SPAN_N("natm", natm);
     *store = NULL;
-    *mf = (gdft_metfac){0};
-    const int64_t n = offs[norb], naux = offs[nbas] - n, stride = n * (n + 1) / 2, aux_sh[2] = {norb, nbas};
+    *mf = (gdft_metfac) { 0 };
+    const int64_t n = offs[norb], naux = offs[nbas] - n, stride = n * (n + 1) / 2, aux_sh[2] = { norb, nbas };
     const int64_t npairs = norb * (norb + 1) / 2;
     double *metric = calloc((size_t)(naux * naux), sizeof(double));
     int64_t *sh0 = malloc((size_t)npairs * sizeof(int64_t)), *sh1 = malloc((size_t)npairs * sizeof(int64_t));
@@ -29,15 +30,17 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
     if (metric && sh0 && sh1 && pair_q && aux_q && raw) {
         gdft_int_mat(fn2, 0, w2, metric, offs, aux_sh, aux_sh, 1, 1, naux, naux, atm, natm, bas, nbas, env, nthreads);
         gdft_sh_pairs(0, norb, sh0, sh1);
-        for (int64_t p = 0; p < npairs; p++) pair_q[p] = (float)schwarz[sh0[p] * norb + sh1[p]];
+        for (int64_t p = 0; p < npairs; p++)
+            pair_q[p] = (float)schwarz[sh0[p] * norb + sh1[p]];
         for (int64_t s = norb; s < nbas; s++) {
             double peak = 0.0;
             for (int64_t f = offs[s] - n; f < offs[s + 1] - n; f++)
-                if (metric[f * naux + f] > peak) peak = metric[f * naux + f];
+                if (metric[f * naux + f] > peak)
+                    peak = metric[f * naux + f];
             aux_q[s - norb] = (float)sqrt(peak);
         }
         gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
-                     env, nthreads);
+            env, nthreads);
         kept = gdft_metfac_init(blas, metric, naux, metric_tol, mf, nthreads);
         if (kept > 0 && pack) {
             /* without exchange the raw integrals are all the contractions need */
@@ -56,17 +59,18 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
 }
 
 int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float *store,
-                 const gdft_metfac *mf, int64_t pack, const int64_t *offs, int64_t norb, const double *schwarz,
-                 const double *dens, const float *const *occ, const int64_t *no, int64_t nset, double hyb_x,
-                 double tol, int *atm, int64_t natm,
-                 int *bas, int64_t nbas, double *env, double *grad, int64_t nthreads) {
+    const gdft_metfac *mf, int64_t pack, const int64_t *offs, int64_t norb, const double *schwarz,
+    const double *dens, const float *const *occ, const int64_t *no, int64_t nset, double hyb_x,
+    double tol, int *atm, int64_t natm,
+    int *bas, int64_t nbas, double *env, double *grad, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nbas", nbas);
     GDFT_SPAN_N("natm", natm);
     const int64_t n = offs[norb], naux = offs[nbas] - n, nn = n * n, nax = nbas - norb;
     /* packed storage carries no exchange factors */
-    if (pack && hyb_x != 0.0) return 1;
-    const int64_t ao_sh[2] = {0, norb}, aux_sh[2] = {norb, nbas};
+    if (pack && hyb_x != 0.0)
+        return 1;
+    const int64_t ao_sh[2] = { 0, norb }, aux_sh[2] = { norb, nbas };
     float *dens_f = malloc((size_t)nn * sizeof(float)), *coeff = malloc((size_t)naux * sizeof(float));
     /* the three-index weights are only needed when exchange couples the products */
     float *wts = hyb_x != 0.0 ? gdft_big_alloc((size_t)(naux * nn) * sizeof(float)) : NULL;
@@ -76,21 +80,25 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
     double *deriv = calloc((size_t)(3 * naux * naux), sizeof(double)), *rows = malloc((size_t)(3 * naux) * sizeof(double));
     int bad = !dens_f || !coeff || (hyb_x != 0.0 && !wts) || !schw || !orb || !aux || !metric || !deriv || !rows;
     if (!bad) {
-        for (int64_t e = 0; e < nn; e++) dens_f[e] = (float)dens[e];
-        for (int64_t e = 0; e < norb * norb; e++) schw[e] = (float)schwarz[e];
+        for (int64_t e = 0; e < nn; e++)
+            dens_f[e] = (float)dens[e];
+        for (int64_t e = 0; e < norb * norb; e++)
+            schw[e] = (float)schwarz[e];
         if (pack) {
             /* c = V^-1 (P|D) from the raw integrals, M = c c^T */
             gdft_df_coul(blas, store, mf, n, 1, dens, 1, rows, NULL, nthreads);
-            for (int64_t p = 0; p < naux; p++) coeff[p] = (float)rows[p];
             for (int64_t p = 0; p < naux; p++)
-                for (int64_t q = 0; q < naux; q++) metric[p * naux + q] = (double)(coeff[p] * coeff[q]);
+                coeff[p] = (float)rows[p];
+            for (int64_t p = 0; p < naux; p++)
+                for (int64_t q = 0; q < naux; q++)
+                    metric[p * naux + q] = (double)(coeff[p] * coeff[q]);
         } else {
             bad = gdft_df_gwts(blas, store, mf, n, dens_f, occ, no, nset, (float)hyb_x, coeff, wts, metric, nthreads);
         }
     }
     if (!bad) {
         gdft_3c_grad(fn3, opt3, w3, offs, ao_sh, aux_sh, wts, coeff, dens_f, n, schw, tol, orb, aux, atm, natm, bas, nbas, env,
-                     nthreads);
+            nthreads);
         gdft_int_mat(fn2, 0, w2, deriv, offs, aux_sh, aux_sh, 0, 3, naux, naux, atm, natm, bas, nbas, env, nthreads);
         gdft_metric_grad(deriv, metric, naux, rows, nthreads);
         for (int64_t s = 0; s < nbas; s++) {
@@ -101,7 +109,8 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
                     continue;
                 }
                 grad[3 * a + k] -= (double)aux[3 * (s - norb) + k];
-                for (int64_t p = offs[s] - n; p < offs[s + 1] - n; p++) grad[3 * a + k] += rows[3 * p + k];
+                for (int64_t p = offs[s] - n; p < offs[s + 1] - n; p++)
+                    grad[3 * a + k] += rows[3 * p + k];
             }
         }
     }

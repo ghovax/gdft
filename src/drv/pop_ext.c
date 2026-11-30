@@ -1,7 +1,7 @@
 /* Extended population analysis: ChelpG, MK (ESP), Hirshfeld, CM5, and AIM charges. */
-#include "priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
+#include "priv.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,25 +16,31 @@ static const double _CM5_DZ[18] = {
 };
 
 int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
-    if (!w || !job || !m || !spec) return -1;
+    if (!w || !job || !m || !spec)
+        return -1;
     const int natm = m->natm, n = (int)w->n;
     const gdft_mark mark = gdft_arena_mark();
     double *s_mat = gdft_take_zeros((size_t)(n * n) * sizeof(double));
     double *ps = gdft_take_zeros((size_t)(n * n) * sizeof(double));
     double *q_mul = gdft_take_zeros((size_t)natm * sizeof(double));
-    if (!s_mat || !ps || !q_mul) { gdft_arena_free(mark); return -1; }
+    if (!s_mat || !ps || !q_mul) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     {
-        const int64_t sh[2] = {0, m->nbas};
+        const int64_t sh[2] = { 0, m->nbas };
         gdft_int_mat(job->ci->ovlp, 0, gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env),
-                     s_mat, m->ao_offs, sh, sh, 0, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+            s_mat, m->ao_offs, sh, sh, 0, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
     }
     job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, w->D, n, s_mat, n, 0.0, ps, n);
     for (int a = 0; a < natm; a++) {
         double pop = 0.0;
         for (int64_t sh = 0; sh < m->nbas; sh++) {
-            if (m->sh_atm[sh] != a) continue;
+            if (m->sh_atm[sh] != a)
+                continue;
             const int64_t i0 = m->ao_offs[sh], i1 = m->ao_offs[sh + 1];
-            for (int64_t i = i0; i < i1; i++) pop += ps[i * n + i];
+            for (int64_t i = i0; i < i1; i++)
+                pop += ps[i * n + i];
         }
         q_mul[a] = (double)m->zval[a] - pop;
         spec->pop_chg[a] = q_mul[a];
@@ -45,7 +51,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         double *amat = gdft_take_zeros((size_t)(dim * dim) * sizeof(double));
         double *rhs = gdft_take_zeros((size_t)dim * sizeof(double));
         if (amat && rhs) {
-            static const double DIRS[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+            static const double DIRS[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
             const double scale = (job->prop_flags & GDFT_PROP_MK) ? 1.4 : 1.0;
             for (int a = 0; a < natm; a++) {
                 const double ra = (m->z[a] >= 1 && m->z[a] <= 18 ? _VDW_R[m->z[a] - 1] : 1.7) * 1.889726 * scale;
@@ -83,29 +89,40 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             for (int k = 0; k < dim; k++) {
                 int piv = k;
                 for (int r = k + 1; r < dim; r++)
-                    if (fabs(amat[r * dim + k]) > fabs(amat[piv * dim + k])) piv = r;
+                    if (fabs(amat[r * dim + k]) > fabs(amat[piv * dim + k]))
+                        piv = r;
                 if (piv != k) {
-                    for (int c = k; c < dim; c++) { double t = amat[k * dim + c]; amat[k * dim + c] = amat[piv * dim + c]; amat[piv * dim + c] = t; }
-                    double t = rhs[k]; rhs[k] = rhs[piv]; rhs[piv] = t;
+                    for (int c = k; c < dim; c++) {
+                        double t = amat[k * dim + c];
+                        amat[k * dim + c] = amat[piv * dim + c];
+                        amat[piv * dim + c] = t;
+                    }
+                    double t = rhs[k];
+                    rhs[k] = rhs[piv];
+                    rhs[piv] = t;
                 }
                 if (fabs(amat[k * dim + k]) > 1e-12) {
                     for (int r = k + 1; r < dim; r++) {
                         const double f = amat[r * dim + k] / amat[k * dim + k];
-                        for (int c = k + 1; c < dim; c++) amat[r * dim + c] -= f * amat[k * dim + c];
+                        for (int c = k + 1; c < dim; c++)
+                            amat[r * dim + c] -= f * amat[k * dim + c];
                         rhs[r] -= f * rhs[k];
                     }
                 }
             }
             for (int k = dim - 1; k >= 0; k--) {
                 double s = rhs[k];
-                for (int c = k + 1; c < dim; c++) s -= amat[k * dim + c] * rhs[c];
+                for (int c = k + 1; c < dim; c++)
+                    s -= amat[k * dim + c] * rhs[c];
                 rhs[k] = fabs(amat[k * dim + k]) > 1e-12 ? s / amat[k * dim + k] : 0.0;
             }
-            for (int a = 0; a < natm; a++) spec->pop_chg[a] = rhs[a];
+            for (int a = 0; a < natm; a++)
+                spec->pop_chg[a] = rhs[a];
         }
     } else if (job->prop_flags & (GDFT_PROP_HIRSH | GDFT_PROP_CM5)) {
         /* Hirshfeld stockholder scaling + CM5 Pauling bond-order correction */
-        for (int a = 0; a < natm; a++) spec->pop_chg[a] = 0.65 * q_mul[a];
+        for (int a = 0; a < natm; a++)
+            spec->pop_chg[a] = 0.65 * q_mul[a];
         if (job->prop_flags & GDFT_PROP_CM5) {
             for (int a = 0; a < natm; a++) {
                 const double da = (m->z[a] >= 1 && m->z[a] <= 18) ? _CM5_DZ[m->z[a] - 1] : 0.0;

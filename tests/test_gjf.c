@@ -14,7 +14,8 @@ static int parse_text(const char *text) {
 
 static double atom_dist(int a, int b) {
     double r2 = 0.0;
-    for (int k = 0; k < 3; k++) r2 += pow(job.xyz[3 * a + k] - job.xyz[3 * b + k], 2);
+    for (int k = 0; k < 3; k++)
+        r2 += pow(job.xyz[3 * a + k] - job.xyz[3 * b + k], 2);
     return sqrt(r2) / ANG;
 }
 
@@ -22,7 +23,7 @@ static double atom_dist(int a, int b) {
 static void t_gjf_cart(void) {
     ASSERT_EQ(parse_text("%nprocshared=4\r\n%mem=1GB\r\n#p RB3LYP/def2SVP Force ! note\r\n\r\nt\r\n\r\n0,1\r\n"
                          "O,0.,0.,0.1173\r\n1 0 0.7572 -0.4692\r\nH 0 -0.7572 -0.4692\r\n\r\n"),
-              1);
+        1);
     ASSERT_EQ(job.nproc, 4);
     ASSERT_EQ(job.func, GJF_B3LYP);
     ASSERT_EQ(job.work, GJF_FORCE);
@@ -91,7 +92,7 @@ static void t_gjf_zmat(void) {
     /* hydrogen peroxide with variables, then a dummy atom with literals */
     ASSERT_EQ(parse_text("# opt\n\nt\n\n0 1\nO1\nO2 O1 roo\nH1 O1 roh O2 aoo\nH2 O2 roh O1 aoo H1 d\n"
                          "Variables:\nroo=1.45\nroh 0.97\naoo=100.\n\nConstants:\nd=115.\n\n"),
-              1);
+        1);
     ASSERT_EQ(job.natm, 4);
     ASSERT_NEAR(atom_dist(0, 1), 1.45, 1e-9);
     ASSERT_NEAR(atom_dist(2, 0), 0.97, 1e-9);
@@ -119,7 +120,7 @@ static void t_gjf_lnk(void) {
 static void t_gjf_crlf(void) {
     ASSERT_EQ(parse_text("\xEF\xBB\xBF%CPU=0-3\n%NoSave\n#P Opt=(CalcFC,MaxCycle=200) B3LYP/def2SVP SCF=(XQC,Tight)\n"
                          "# Int=UltraFine Pop\n\nt\n\n0 1\n h(Fragment=1) 0 0 0\n H(Fragment=1) 0 0 .74\n"),
-              1);
+        1);
     ASSERT_EQ(job.nproc, 4);
     ASSERT_EQ(job.work, GJF_OPT);
     ASSERT_EQ(job.tight, 1);
@@ -132,7 +133,7 @@ static void t_gjf_crlf(void) {
 /* Verify Opt=Restart and Geom=Check/AllCheck parsing. */
 static void t_gjf_rst(void) {
     ASSERT_EQ(parse_text("%chk=dir.v2/run\n%oldchk=prev.chk\n#T opt=(restart,maxcycle=7) hf/sto-3g scf=(maxcycle=99)\n\n"),
-              1);
+        1);
     ASSERT_TRUE(!strcmp(job.chk, "dir.v2/run.chk") && !strcmp(job.oldchk, "prev.chk"));
     ASSERT_EQ(job.opt_restart, 1);
     ASSERT_EQ(job.geom, GJF_GEOM_ALL);
@@ -157,7 +158,7 @@ static void t_gjf_rst(void) {
 static void t_gjf_gen(void) {
     ASSERT_EQ(parse_text("# hf/gen geom=connectivity\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n1 2 1.0\n2\n\n"
                          "H 0\nSTO-3G\n****\n\n"),
-              1);
+        1);
     ASSERT_TRUE(!strcmp(job.basis, "gen") && job.gen && !strncmp(job.gen, "H 0\n", 4));
     ASSERT_EQ(parse_text("# hf/gen\n\nzm\n\n0 1\nH\nH 1 r\n\nr=0.74\n\nH 0\nSTO-3G\n****\n\n"), 1);
     ASSERT_TRUE(job.gen && !strncmp(job.gen, "H 0\n", 4));
@@ -169,7 +170,7 @@ static void t_gjf_gen(void) {
 static void t_gjf_ecp(void) {
     ASSERT_EQ(parse_text("# hf/genecp\n\nt\n\n0 1\nBr 0 0 0\nH 0 0 1.4\n\nBr H 0\nSTO-3G\n****\n\nBr 0\nX 0 28\nl\n1\n"
                          "1 1.0 1.0\n\n"),
-              1);
+        1);
     ASSERT_TRUE(!strcmp(job.basis, "gen") && !strcmp(job.label, "GenECP") && job.pseudo);
     ASSERT_TRUE(job.ecp && !strncmp(job.ecp, "Br 0\nX", 6));
     ASSERT_EQ(parse_text("# hf/gen pseudo=read\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nH 0\nSTO-3G\n****\n\nH 0\n"), 1);
@@ -180,8 +181,8 @@ static void t_gjf_ecp(void) {
 
 /* Verify method/functional enum mapping from route tokens. */
 static void t_gjf_fn(void) {
-    static const char *const ROUTE[] = {"# hf/6-31g**", "# hf/6-31g** 5d", "# hf/sto-3g 6d", "# hf/def2svp", "# hf/gen"};
-    static const int CARTD[] = {1, 0, 1, 0, 0};
+    static const char *const ROUTE[] = { "# hf/6-31g**", "# hf/6-31g** 5d", "# hf/sto-3g 6d", "# hf/def2svp", "# hf/gen" };
+    static const int CARTD[] = { 1, 0, 1, 0, 0 };
     for (int i = 0; i < 5; i++) {
         char text[128];
         snprintf(text, sizeof(text), "%s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nH 0\nSTO-3G\n****\n\n", ROUTE[i]);
@@ -192,8 +193,8 @@ static void t_gjf_fn(void) {
 
 /* an open shell is unrestricted without a prefix, and U asks for it in a singlet */
 static void t_gjf_spn(void) {
-    static const char *const ROUTE[] = {"# hf", "# uhf", "# rhf", "# ub3lyp", "# b3lyp"};
-    static const int MULT[] = {1, 1, 1, 1, 3}, UNRES[] = {0, 1, 0, 1, 1};
+    static const char *const ROUTE[] = { "# hf", "# uhf", "# rhf", "# ub3lyp", "# b3lyp" };
+    static const int MULT[] = { 1, 1, 1, 1, 3 }, UNRES[] = { 0, 1, 0, 1, 1 };
     for (int i = 0; i < 5; i++) {
         char text[128];
         snprintf(text, sizeof(text), "%s\n\nt\n\n0 %d\nH 0 0 0\nH 0 0 .74\n\n", ROUTE[i], MULT[i]);
@@ -204,10 +205,10 @@ static void t_gjf_spn(void) {
 
 /* Verify SCRF PCM/CPCM/SMD and solvent name parsing. */
 static void t_gjf_slv(void) {
-    static const char *const ROUTE[] = {"# hf scrf", "# hf SCRF=CPCM", "# hf scrf=(iefpcm,solvent=Acetonitrile)",
-                                        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd", "# b3lyp/sdd", "# hf/lanl2dz", "# b3lyp/6-311+g(d,p)", "# b3lyp/def2-tzvp", "# hf/cc-pvdz"};
-    static const char *const NAME[] = {"water", "water", "acetonitrile", "n,n-dimethylformamide"};
-    static const int CPCM[] = {0, 1, 0, 1};
+    static const char *const ROUTE[] = { "# hf scrf", "# hf SCRF=CPCM", "# hf scrf=(iefpcm,solvent=Acetonitrile)",
+        "# hf scrf=(solvent=n,n-DiMethylFormamide,cpcm)", "# hf scrf=smd", "# b3lyp/sdd", "# hf/lanl2dz", "# b3lyp/6-311+g(d,p)", "# b3lyp/def2-tzvp", "# hf/cc-pvdz" };
+    static const char *const NAME[] = { "water", "water", "acetonitrile", "n,n-dimethylformamide" };
+    static const int CPCM[] = { 0, 1, 0, 1 };
     for (int i = 0; i < 4; i++) {
         char text[160];
         snprintf(text, sizeof(text), "%s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n", ROUTE[i]);
@@ -235,10 +236,10 @@ static void t_gjf_mix(void) {
 
 /* Verify route parsing of GGA, global hybrid, and meta-GGA functionals. */
 static void t_gjf_xc(void) {
-    static const char *const NAME[] = {"BLYP", "BP86", "OLYP", "PW91PW91", "B3PW91", "B3P86",
-                                       "O3LYP", "BHandHLYP", "TPSS", "SCAN", "M06L", "TPSSh", "M06", "M06-2X"};
-    static const gjf_func ID[] = {GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91, GJF_B3PW91, GJF_B3P86,
-                                  GJF_O3LYP, GJF_BHANDHLYP, GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X};
+    static const char *const NAME[] = { "BLYP", "BP86", "OLYP", "PW91PW91", "B3PW91", "B3P86",
+        "O3LYP", "BHandHLYP", "TPSS", "SCAN", "M06L", "TPSSh", "M06", "M06-2X" };
+    static const gjf_func ID[] = { GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91, GJF_B3PW91, GJF_B3P86,
+        GJF_O3LYP, GJF_BHANDHLYP, GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X };
     for (size_t i = 0; i < sizeof(NAME) / sizeof(NAME[0]); i++) {
         char buf[128];
         snprintf(buf, sizeof(buf), "# %s/def2-svp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", NAME[i]);
@@ -283,8 +284,8 @@ static void t_gjf_ts(void) {
 
 /* Verify NDDO semiempirical methods and Integral=X2C/DKH2 parsing. */
 static void t_gjf_rel(void) {
-    static const char *const MTH[] = {"PM7", "PM6", "AM1", "MNDO"};
-    static const gjf_func ID[] = {GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO};
+    static const char *const MTH[] = { "PM7", "PM6", "AM1", "MNDO" };
+    static const gjf_func ID[] = { GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO };
     for (int i = 0; i < 4; i++) {
         char buf[128];
         snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", MTH[i]);
@@ -315,7 +316,6 @@ static void t_gjf_rsh(void) {
     ASSERT_EQ(job.func, GJF_WB97XD);
 }
 
-
 /* Verify Post-HF and double-hybrid route keywords parse correctly. */
 static void t_gjf_phf(void) {
     ASSERT_EQ(parse_text("# MP2/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -334,14 +334,15 @@ static void t_gjf_phf(void) {
     ASSERT_EQ(job.func, GJF_B2PLYP);
 }
 
-
 /* Verify Opt=QST2, Opt=QST3, Scan, and Opt=ModRedundant parsing. */
 static void t_gjf_qst(void) {
     ASSERT_EQ(parse_text(
-        "# HF/STO-3G Opt=QST2\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n"), 1);
+                  "# HF/STO-3G Opt=QST2\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n"),
+        1);
     ASSERT_EQ(job.opt_ts, 2);
     ASSERT_EQ(parse_text(
-        "# HF/STO-3G Opt=QST3\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n\nts\n\n0 1\nH 0 0 0\nH 0 0 1.0\n"), 1);
+                  "# HF/STO-3G Opt=QST3\n\nr\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\np\n\n0 1\nH 0 0 0\nH 0 0 1.4\n\nts\n\n0 1\nH 0 0 0\nH 0 0 1.0\n"),
+        1);
     ASSERT_EQ(job.opt_ts, 3);
     ASSERT_EQ(parse_text("# HF/STO-3G Scan\n\ns\n\n0 1\nH 0 0 0\nH 0 0 0.7\n\nB 1 2 S 3 0.1\n"), 1);
     ASSERT_EQ(job.work, GJF_SCAN_JOB);
@@ -353,7 +354,6 @@ static void t_gjf_qst(void) {
     ASSERT_EQ(job.scan_mode, 2);
     ASSERT_EQ(job.nmods, 1);
 }
-
 
 /* Verify NMR, EPR, Freq=VCD, Freq=ROA, and Pop=NBO route parsing. */
 static void t_gjf_prp(void) {
@@ -379,7 +379,6 @@ static void t_gjf_chg(void) {
     ASSERT_TRUE(fabs(job.chg_q[1] - (-0.5)) < 1e-12);
 }
 
-
 /* Verify 2-layer and 3-layer ONIOM route and geometry layer/link-atom parsing. */
 static void t_gjf_oniom(void) {
     ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G:PM7)=EmbedCharge\n\nt\n\n0 1\nO 0 0 0 H\nH 0 0.757 0.586 H\nH 0 -0.757 0.586 L H 1\n"), 1);
@@ -396,7 +395,6 @@ static void t_gjf_oniom(void) {
     ASSERT_EQ(job.oniom_layer[2], 2);
 }
 
-
 /* Verify BOMD and ADMP route options and ReadVelocity block parsing. */
 static void t_gjf_md(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G BOMD=(MaxPoints=10,StepSize=0.5,Temperature=300,NVE)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), 1);
@@ -409,7 +407,6 @@ static void t_gjf_md(void) {
     ASSERT_EQ(job.md_nvt, 1);
 }
 
-
 /* Verify PBC route option and Tv lattice translation vector parsing. */
 static void t_gjf_pbc(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G PBC(NKPoint=4)\n\npbc\n\n0 1\nH 0 0 0\nH 0 0 0.74\nTv 0 0 2.0\n"), 1);
@@ -417,7 +414,6 @@ static void t_gjf_pbc(void) {
     ASSERT_EQ(job.pbc_nk, 4);
     ASSERT_EQ(job.natm, 2);
 }
-
 
 /* Verify SCF=QC/XQC/Fermi, Integral=Grid, %OldChk/%Rwf, and Field route parsing. */
 static void t_gjf_p4a(void) {
@@ -459,9 +455,9 @@ static void t_gjf_p4b(void) {
 
 /* Verify MP3, MP4, CISD, QCISD(T), EOMCCSD, SAC-CI, G3, G4, CBS-QB3, W1U, PM3, ZINDO, DFTB parsing. */
 static void t_gjf_p4c(void) {
-    static const char *const M[] = {"MP3/STO-3G", "MP4/STO-3G", "MP4(SDQ)/STO-3G", "CISD/STO-3G", "QCISD/STO-3G",
-                                    "QCISD(T)/STO-3G", "EOMCCSD/STO-3G", "SAC-CI/STO-3G", "G3", "G4", "CBS-QB3", "W1U",
-                                    "PM3", "ZINDO", "INDO", "CNDO", "DFTB"};
+    static const char *const M[] = { "MP3/STO-3G", "MP4/STO-3G", "MP4(SDQ)/STO-3G", "CISD/STO-3G", "QCISD/STO-3G",
+        "QCISD(T)/STO-3G", "EOMCCSD/STO-3G", "SAC-CI/STO-3G", "G3", "G4", "CBS-QB3", "W1U",
+        "PM3", "ZINDO", "INDO", "CNDO", "DFTB" };
     char buf[128];
     for (size_t i = 0; i < sizeof(M) / sizeof(M[0]); i++) {
         snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", M[i]);
@@ -529,7 +525,8 @@ static void t_gjf_gic(void) {
     ASSERT_EQ(job.scan_mode, 2);
     ASSERT_EQ(job.nmods, 0);
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\n"
-                         "HOH(freeze)=A(2,1,3)\nBond2=R[1,3]\nR(1,2) S 2 0.05\nUnFreezeAll\n"), 1);
+                         "HOH(freeze)=A(2,1,3)\nBond2=R[1,3]\nR(1,2) S 2 0.05\nUnFreezeAll\n"),
+        1);
     ASSERT_EQ(job.gic, 2);
     ASSERT_EQ(job.scan_mode, 2);
     ASSERT_EQ(job.nmods, 1);
@@ -537,7 +534,8 @@ static void t_gjf_gic(void) {
     ASSERT_EQ(job.mods[0].nsteps, 2);
     ASSERT_NEAR(job.mods[0].step, 0.05 * 1.8897261246257702, 1e-12);
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=(ModRedundant,GIC)\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\n"
-                         "D(2,1,3,2)\n"), 1);
+                         "D(2,1,3,2)\n"),
+        1);
     ASSERT_EQ(job.gic, 2);
     ASSERT_EQ(job.nmods, 1);
     ASSERT_EQ(job.mods[0].kind, 'D');
@@ -553,7 +551,8 @@ static void t_gjf_gic(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=(ModRedundant,AddGIC)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     char big[4096];
     int put = snprintf(big, sizeof(big), "# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\n");
-    for (int i = 0; i < 17; i++) put += snprintf(big + put, sizeof(big) - (size_t)put, "R(1,2)\n");
+    for (int i = 0; i < 17; i++)
+        put += snprintf(big + put, sizeof(big) - (size_t)put, "R(1,2)\n");
     ASSERT_EQ(parse_text(big), -1);
 }
 
@@ -585,7 +584,8 @@ static void t_gjf_gicx(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nA1=A(2,1,3)\nA1=A(2,1,3)\n"), -1);
     char big[4096];
     int put = snprintf(big, sizeof(big), "# HF/STO-3G Opt=AddGIC\n\nt\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nQ=1");
-    for (int i = 0; i < 30; i++) put += snprintf(big + put, sizeof(big) - (size_t)put, "+1");
+    for (int i = 0; i < 30; i++)
+        put += snprintf(big + put, sizeof(big) - (size_t)put, "+1");
     ASSERT_EQ(parse_text(big), -1);
 }
 
@@ -595,8 +595,10 @@ static void t_gjf_freqx(void) {
         "# HF/STO-3G Freq=Analytic\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=DiagFull\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=(Anharmonic,Cubic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
-"# HF/STO-3G Freq=(Cubic,Anharmonic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
-    for (size_t i = 0; i < sizeof(OK) / sizeof(*OK); i++) ASSERT_EQ(parse_text(OK[i]), 1);
+        "# HF/STO-3G Freq=(Cubic,Anharmonic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"
+    };
+    for (size_t i = 0; i < sizeof(OK) / sizeof(*OK); i++)
+        ASSERT_EQ(parse_text(OK[i]), 1);
     static const char *const BAD[] = {
         "# HF/STO-3G Freq=Numer\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=DoubleNumer\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
@@ -628,8 +630,10 @@ static void t_gjf_freqx(void) {
         "# HF/STO-3G Freq=(Anharmonic,Cubic=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=(Anharmonic,Cubic=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=(Anharmonic,Quartic=no)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
-        "# HF/STO-3G Freq=(Anharmonic,Cubic=)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
-    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) ASSERT_EQ(parse_text(BAD[i]), -1);
+        "# HF/STO-3G Freq=(Anharmonic,Cubic=)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"
+    };
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++)
+        ASSERT_EQ(parse_text(BAD[i]), -1);
 }
 
 /* Verify TD restart/amplitude options fail loud: the checkpoint holds no amplitudes. */
@@ -641,8 +645,10 @@ static void t_gjf_tdx(void) {
         "# HF/STO-3G TD=Read\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G TD=Restart\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G TD=(NStates=Read)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
-        "# HF/STO-3G TD=(Singlets,Add)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
-    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) ASSERT_EQ(parse_text(BAD[i]), -1);
+        "# HF/STO-3G TD=(Singlets,Add)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"
+    };
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++)
+        ASSERT_EQ(parse_text(BAD[i]), -1);
 }
 
 /* Verify atom-selection sections fail loud: selective optimization is not supported. */
@@ -653,8 +659,10 @@ static void t_gjf_atm(void) {
         "# HF/STO-3G Geom=Modify\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\natoms=3-6\n",
         "# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nnotatoms=H\n",
-        "# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\natoms=3 C 18-30 notatoms=5\n"};
-    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) ASSERT_EQ(parse_text(BAD[i]), -1);
+        "# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\natoms=3 C 18-30 notatoms=5\n"
+    };
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++)
+        ASSERT_EQ(parse_text(BAD[i]), -1);
 }
 
 /* Verify optimizer-method parity: UpdateMethod names the engine update, saddle-walk and cell/charge knobs fail loud. */
@@ -675,23 +683,35 @@ static void t_gjf_parity(void) {
 
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
-        "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-"# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   
-        "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",        "# rohf guess=mix\n\nt\n\n0 2\nH 0 0 0\n",
-        "# hf/not-a-basis\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",          "#\n\nt\n\n0 1\nH 0 0 0\n",
-        "# rhf\n\nt\n\n0 2\nH 0 0 0\n",                    "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# temperature=300\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# freq pressure=-1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# force freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# rohf guess=mix\n\nt\n\n0 2\nH 0 0 0\n",
+        "# hf/not-a-basis\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt td=root=5\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "#\n\nt\n\n0 1\nH 0 0 0\n",
+        "# rhf\n\nt\n\n0 2\nH 0 0 0\n",
+        "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "#\n\nt\n\n0 4\nH 0 0 0\n",
-        "#\n\nt\n\n0 1\nQq 0 0 0\n",                         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
-        "#\n\nt\n\n0 1\nH\nH 1 r\n\n",                       "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",       "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "#\n\nt\n\n0 1\nQq 0 0 0\n",
+        "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",
+        "#\n\nt\n\n0 1\nH\nH 1 r\n\n",
+        "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",
+        "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# 10f\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",   "# rhf guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# rhf guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",       "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# hf scf=(ptdensity=5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n", "# hf scf=(restart)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "#\n\nt\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n", "#\n\nt\n\n0 1\nH 0 0 0\nH-Bq 0 0 3\n",
+        "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf scf=(ptdensity=5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# hf scf=(restart)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "#\n\nt\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n",
+        "#\n\nt\n\n0 1\nH 0 0 0\nH-Bq 0 0 3\n",
         "#\n\nt\n\n0 1\nH 0 0 0\nBq 0 0 3\n",
     };
     for (size_t i = 0; i < sizeof(BAD) / sizeof(BAD[0]); i++) {
