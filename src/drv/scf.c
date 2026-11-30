@@ -750,7 +750,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
      * grid noise here), no forced damping, transition metals untouched. */
     enum { SCF_STALL_WIN = 10 };
     double stall_win[SCF_STALL_WIN] = { 0 };
-    int stall_pos = 0, stall_fill = 0, shift_t = 0, shift_cool = 0;
+    int stall_pos = 0, stall_fill = 0, shift_t = 0, shift_cool = 0, damp_t = 0;
+    double esc_err = 0.0; /* max_err when the last shift pulse fired; repeats need 4x progress */
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     for (it = 0; !status && it < max_it; it++) {
         const double iter0 = *mark;
@@ -952,12 +953,19 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             shift_t--;
         if (shift_cool > 0)
             shift_cool--;
-        const int tail_esc = (!has_tm && !crs && !shift_t && !shift_cool && stall_fill == SCF_STALL_WIN && it >= 30 && max_err < 2e-3 && max_err > 5.0 * dtol && max_err > 0.5 * stall_win[stall_oldest]);
+        if (damp_t > 0)
+            damp_t--;
+        const int tail_esc = (!has_tm && !crs && !shift_t && !shift_cool && stall_fill == SCF_STALL_WIN && it >= 30 && max_err < 2e-3 && max_err > 5.0 * dtol && max_err > 0.5 * stall_win[stall_oldest] && (esc_err == 0.0 || max_err < 0.25 * esc_err));
         if (tail_esc) {
             /* pulsed shift only: keep every vector, release back to plain DIIS after a few steps */
             shift_t = 6;
             shift_cool = 25;
+            esc_err = max_err;
         }
+        /* a flat stall far from convergence gets damped mixing before any shift pulse is considered */
+        const int damp_stall = (!has_tm && !crs && !shift_t && !shift_cool && stall_fill == SCF_STALL_WIN && it >= 20 && max_err > 10.0 * dtol && max_err > 0.5 * stall_win[stall_oldest]);
+        if (damp_stall && !damp_t)
+            damp_t = 10;
         if (has_tm && (osc || e_jump || tm_stall || (it >= 1 && max_err > 0.25))) {
             scf_adiis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, F_d);
         } else if (osc || e_jump || tm_stall) {
@@ -971,7 +979,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             e_best = 1e30;
         }
 
-        const int damp_d = ((it >= 1 && has_tm && max_err > 0.25) || (it >= 2 && (e_jump || osc || (!rohf && gap_cur < 0.015 && max_err > 1e-2))));
+        const int damp_d = ((it >= 1 && has_tm && max_err > 0.25) || (it >= 2 && (e_jump || osc || (!rohf && gap_cur < 0.015 && max_err > 1e-2))) || damp_t > 0);
         const double shift = (!rohf && (osc || shift_t > 0 || (it >= 12 && max_err > 0.5))) ? 0.35 : 0.0;
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
