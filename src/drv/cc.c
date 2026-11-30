@@ -1,61 +1,83 @@
 /* Closed-shell spatial CCSD and CCSD(T) from DF 3-index MO integrals in float32. */
-#include "priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
+#include "priv.h"
 #include <stdio.h>
 
-enum { CC_MAXIT = 80, CC_DIIS = 8 };
+enum { CC_MAXIT = 80,
+    CC_DIIS = 8 };
 static const float CC_TOL = 1e-6f;
 
 static void cc_diis(int cnt, int64_t n, float *const *xs, float *const *es, float *x_out) {
-    if (cnt <= 1) { memcpy(x_out, xs[0], (size_t)n * sizeof(float)); return; }
+    if (cnt <= 1) {
+        memcpy(x_out, xs[0], (size_t)n * sizeof(float));
+        return;
+    }
     double b[CC_DIIS + 1][CC_DIIS + 1], rhs[CC_DIIS + 1];
     for (int i = 0; i < cnt; i++) {
         for (int j = 0; j <= i; j++) {
             double d = 0.0;
-            for (int64_t k = 0; k < n; k++) d += (double)es[i][k] * (double)es[j][k];
+            for (int64_t k = 0; k < n; k++)
+                d += (double)es[i][k] * (double)es[j][k];
             b[i][j] = b[j][i] = d;
         }
         b[i][cnt] = b[cnt][i] = -1.0;
         rhs[i] = 0.0;
     }
-    b[cnt][cnt] = 0.0; rhs[cnt] = -1.0;
+    b[cnt][cnt] = 0.0;
+    rhs[cnt] = -1.0;
     const int dim = cnt + 1;
     for (int k = 0; k < dim; k++) {
         int piv = k;
         for (int r = k + 1; r < dim; r++)
-            if (fabs(b[r][k]) > fabs(b[piv][k])) piv = r;
-        if (fabs(b[piv][k]) < 1e-14) { memcpy(x_out, xs[cnt - 1], (size_t)n * sizeof(float)); return; }
+            if (fabs(b[r][k]) > fabs(b[piv][k]))
+                piv = r;
+        if (fabs(b[piv][k]) < 1e-14) {
+            memcpy(x_out, xs[cnt - 1], (size_t)n * sizeof(float));
+            return;
+        }
         if (piv != k) {
-            for (int c = k; c < dim; c++) { double t = b[k][c]; b[k][c] = b[piv][c]; b[piv][c] = t; }
-            double t = rhs[k]; rhs[k] = rhs[piv]; rhs[piv] = t;
+            for (int c = k; c < dim; c++) {
+                double t = b[k][c];
+                b[k][c] = b[piv][c];
+                b[piv][c] = t;
+            }
+            double t = rhs[k];
+            rhs[k] = rhs[piv];
+            rhs[piv] = t;
         }
         for (int r = k + 1; r < dim; r++) {
             const double f = b[r][k] / b[k][k];
-            for (int c = k + 1; c < dim; c++) b[r][c] -= f * b[k][c];
+            for (int c = k + 1; c < dim; c++)
+                b[r][c] -= f * b[k][c];
             rhs[r] -= f * rhs[k];
         }
     }
     double c[CC_DIIS + 1];
     for (int k = dim - 1; k >= 0; k--) {
         double s = rhs[k];
-        for (int j = k + 1; j < dim; j++) s -= b[k][j] * c[j];
+        for (int j = k + 1; j < dim; j++)
+            s -= b[k][j] * c[j];
         c[k] = s / b[k][k];
     }
     memset(x_out, 0, (size_t)n * sizeof(float));
     for (int i = 0; i < cnt; i++)
-        for (int64_t k = 0; k < n; k++) x_out[k] += (float)c[i] * xs[i][k];
+        for (int64_t k = 0; k < n; k++)
+            x_out[k] += (float)c[i] * xs[i][k];
 }
 
 int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, double *e_corr) {
     const int triples = (kind == 1 || kind == 3 || kind == 7);
-    if (!w->dfb || w->df.pack || mol->nspin != 1) return -1;
+    if (!w->dfb || w->df.pack || mol->nspin != 1)
+        return -1;
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
     const int64_t core = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t o = mol->nel[0] - core, v = nmo - mol->nel[0], m = o + v;
-    if (o <= 0 || v <= 0) return *e_corr = 0.0, 0;
-    if (m > 128) return -1;
+    if (o <= 0 || v <= 0)
+        return *e_corr = 0.0, 0;
+    if (m > 128)
+        return -1;
 
     const int64_t m2 = m * m, m4 = m2 * m2, o2 = o * o, v2 = v * v, namp = o * v + o2 * v2;
     const gdft_mark amark = gdft_arena_mark();
@@ -73,17 +95,17 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     float *woo = malloc((size_t)(o2 * o2) * sizeof(float)), *wvv = malloc((size_t)(v2 * v2) * sizeof(float));
     float *wvoov = malloc((size_t)(v * o * o * v) * sizeof(float));
     float *wvovo = malloc((size_t)(v * o * v * o) * sizeof(float));
-    float *d_x[CC_DIIS] = {0}, *d_e[CC_DIIS] = {0};
+    float *d_x[CC_DIIS] = { 0 }, *d_e[CC_DIIS] = { 0 };
     for (int i = 0; i < CC_DIIS; i++) {
         d_x[i] = malloc((size_t)namp * sizeof(float));
         d_e[i] = malloc((size_t)namp * sizeof(float));
     }
-    if (!eri || !t1 || !t2 || !r1 || !r2 || !tau || !tau_t || !foo || !fvv || !loo || !lvv || !fov || !woo ||
-        !wvv || !wvoov || !wvovo) {
+    if (!eri || !t1 || !t2 || !r1 || !r2 || !tau || !tau_t || !foo || !fvv || !loo || !lvv || !fov || !woo || !wvv || !wvoov || !wvovo) {
         gdft_arena_free(amark);
         free(eri), free(t1), free(t2), free(r1), free(r2), free(tau), free(tau_t), free(foo), free(fvv),
             free(loo), free(lvv), free(fov), free(woo), free(wvv), free(wvoov), free(wvovo);
-        for (int i = 0; i < CC_DIIS; i++) free(d_x[i]), free(d_e[i]);
+        for (int i = 0; i < CC_DIIS; i++)
+            free(d_x[i]), free(d_e[i]);
         return -1;
     }
 
@@ -91,7 +113,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m2, m2, nfit, 1.0f, bpq, m2, bpq, m2, 0.0f, eri, m2);
     gdft_arena_free(amark);
 
-    #define ERI(p, q, r, s) eri[((int64_t)(p) * m + (q)) * m2 + (int64_t)(r) * m + (s)]
+#define ERI(p, q, r, s) eri[((int64_t)(p) * m + (q)) * m2 + (int64_t)(r) * m + (s)]
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++)
             for (int64_t a = 0; a < v; a++)
@@ -103,7 +125,8 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     int diis_cnt = 0;
     float prev_r = 1e9f;
     double ec = 0.0;
-    const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3 : CC_MAXIT;
+    const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3
+                                                                 : CC_MAXIT;
     const int linear = (kind >= 2); /* QCISD, CISD, MP3, MP4 omit quadratic/cubic T1^2 terms */
     for (int it = 0; it < maxit; it++) {
         for (int64_t i = 0; i < o; i++)
@@ -132,8 +155,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 for (int64_t l = 0; l < o; l++)
                     for (int64_t d = 0; d < v; d++)
                         for (int64_t c = 0; c < v; c++)
-                            s += (2.0f * ERI(k, o + c, l, o + d) - ERI(k, o + d, l, o + c)) *
-                                 tau[((i * o + l) * v + c) * v + d];
+                            s += (2.0f * ERI(k, o + c, l, o + d) - ERI(k, o + d, l, o + c)) * tau[((i * o + l) * v + c) * v + d];
                 foo[k * o + i] = s;
                 float sl = s;
                 for (int64_t l = 0; l < o; l++)
@@ -148,8 +170,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 for (int64_t k = 0; k < o; k++)
                     for (int64_t l = 0; l < o; l++)
                         for (int64_t d = 0; d < v; d++)
-                            s -= (2.0f * ERI(k, o + c, l, o + d) - ERI(k, o + d, l, o + c)) *
-                                 tau[((k * o + l) * v + a) * v + d];
+                            s -= (2.0f * ERI(k, o + c, l, o + d) - ERI(k, o + d, l, o + c)) * tau[((k * o + l) * v + a) * v + d];
                 fvv[a * v + c] = s;
                 float sl = s;
                 for (int64_t k = 0; k < o; k++)
@@ -178,8 +199,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                     for (int64_t d = 0; d < v; d++) {
                         float s = ERI(o + a, o + c, o + b, o + d);
                         for (int64_t k = 0; k < o; k++)
-                            s -= ERI(k, o + d, o + a, o + c) * t1[k * v + b] +
-                                 ERI(k, o + c, o + b, o + d) * t1[k * v + a];
+                            s -= ERI(k, o + d, o + a, o + c) * t1[k * v + b] + ERI(k, o + c, o + b, o + d) * t1[k * v + a];
                         wvv[((a * v + b) * v + c) * v + d] = s;
                     }
         /* W_voov[a,k,i,c] and W_vovo[a,k,c,i] */
@@ -201,8 +221,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                                 const float e_lckd = ERI(l, o + c, k, o + d);
                                 const float t_ilda = t2[((i * o + l) * v + d) * v + a];
                                 const float t_ilad = t2[((i * o + l) * v + a) * v + d];
-                                s1 += e_ldkc * (t_ilad - 0.5f * t_ilda - t1[i * v + d] * t1[l * v + a]) -
-                                      0.5f * e_lckd * t_ilad;
+                                s1 += e_ldkc * (t_ilad - 0.5f * t_ilda - t1[i * v + d] * t1[l * v + a]) - 0.5f * e_lckd * t_ilad;
                                 s2 -= e_lckd * (0.5f * t_ilda + t1[i * v + d] * t1[l * v + a]);
                             }
                         }
@@ -214,12 +233,13 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 float r = 0.0f;
-                for (int64_t c = 0; c < v; c++) r += fvv[a * v + c] * t1[i * v + c];
-                for (int64_t k = 0; k < o; k++) r -= foo[k * o + i] * t1[k * v + a];
+                for (int64_t c = 0; c < v; c++)
+                    r += fvv[a * v + c] * t1[i * v + c];
+                for (int64_t k = 0; k < o; k++)
+                    r -= foo[k * o + i] * t1[k * v + a];
                 for (int64_t k = 0; k < o; k++)
                     for (int64_t c = 0; c < v; c++) {
-                        r += fov[k * v + c] * (2.0f * t2[((k * o + i) * v + c) * v + a] -
-                                               t2[((i * o + k) * v + c) * v + a] + t1[i * v + c] * t1[k * v + a]);
+                        r += fov[k * v + c] * (2.0f * t2[((k * o + i) * v + c) * v + a] - t2[((i * o + k) * v + c) * v + a] + t1[i * v + c] * t1[k * v + a]);
                         r += (2.0f * ERI(k, o + c, o + a, i) - ERI(k, i, o + a, o + c)) * t1[k * v + c];
                     }
                 for (int64_t k = 0; k < o; k++)
@@ -269,8 +289,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                                 bajc -= ERI(k, j, o + a, o + c) * t1[k * v + b];
                             }
                             r += abic * t1[j * v + c] + bajc * t1[i * v + c];
-                            r += lvv[a * v + c] * t2[((i * o + j) * v + c) * v + b] +
-                                 lvv[b * v + c] * t2[((j * o + i) * v + c) * v + a];
+                            r += lvv[a * v + c] * t2[((i * o + j) * v + c) * v + b] + lvv[b * v + c] * t2[((j * o + i) * v + c) * v + a];
                         }
                         for (int64_t k = 0; k < o; k++) {
                             float akij = ERI(k, i, o + a, j);
@@ -280,8 +299,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                                 bkji += ERI(k, o + c, o + b, j) * t1[i * v + c];
                             }
                             r -= akij * t1[k * v + b] + bkji * t1[k * v + a];
-                            r -= loo[k * o + i] * t2[((k * o + j) * v + a) * v + b] +
-                                 loo[k * o + j] * t2[((k * o + i) * v + b) * v + a];
+                            r -= loo[k * o + i] * t2[((k * o + j) * v + a) * v + b] + loo[k * o + j] * t2[((k * o + i) * v + b) * v + a];
                         }
                         for (int64_t k = 0; k < o; k++)
                             for (int64_t c = 0; c < v; c++) {
@@ -307,7 +325,8 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 const float diff = t1n - t1[i * v + a];
                 r1[i * v + a] = diff;
                 t1[i * v + a] = t1n;
-                if (fabsf(diff) > max_r) max_r = fabsf(diff);
+                if (fabsf(diff) > max_r)
+                    max_r = fabsf(diff);
             }
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = 0; j < o; j++)
@@ -319,12 +338,14 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                         const float diff = t2n - t2[idx];
                         r2[idx] = diff;
                         t2[idx] = t2n;
-                        if (fabsf(diff) > max_r) max_r = fabsf(diff);
+                        if (fabsf(diff) > max_r)
+                            max_r = fabsf(diff);
                     }
 
         if (diis_cnt == CC_DIIS) {
             float *tx = d_x[0], *te = d_e[0];
-            for (int s = 0; s < CC_DIIS - 1; s++) d_x[s] = d_x[s + 1], d_e[s] = d_e[s + 1];
+            for (int s = 0; s < CC_DIIS - 1; s++)
+                d_x[s] = d_x[s + 1], d_e[s] = d_e[s + 1];
             d_x[CC_DIIS - 1] = tx, d_e[CC_DIIS - 1] = te;
         } else {
             diis_cnt++;
@@ -340,8 +361,10 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
             memcpy(d_x[0] + o * v, t2, (size_t)(o2 * v2) * sizeof(float));
             memcpy(d_e[0], r1, (size_t)(o * v) * sizeof(float));
             memcpy(d_e[0] + o * v, r2, (size_t)(o2 * v2) * sizeof(float));
-            for (int64_t k = 0; k < o * v; k++) t1[k] -= 0.5f * r1[k];
-            for (int64_t k = 0; k < o2 * v2; k++) t2[k] -= 0.5f * r2[k];
+            for (int64_t k = 0; k < o * v; k++)
+                t1[k] -= 0.5f * r1[k];
+            for (int64_t k = 0; k < o2 * v2; k++)
+                t2[k] -= 0.5f * r2[k];
         } else if (diis_cnt >= 2) {
             const gdft_mark dmark = gdft_arena_mark();
             float *tmp_x = gdft_take((size_t)namp * sizeof(float));
@@ -362,17 +385,22 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                     }
         if (kind == 4) {
             double norm2 = 1.0;
-            for (int64_t k = 0; k < o * v; k++) norm2 += 2.0 * (double)t1[k] * (double)t1[k];
-            for (int64_t k = 0; k < o2 * v2; k++) norm2 += (double)t2[k] * (double)t2[k];
+            for (int64_t k = 0; k < o * v; k++)
+                norm2 += 2.0 * (double)t1[k] * (double)t1[k];
+            for (int64_t k = 0; k < o2 * v2; k++)
+                norm2 += (double)t2[k] * (double)t2[k];
             ec /= norm2;
         }
         if (kind == 4) {
             double norm2 = 1.0;
-            for (int64_t k = 0; k < o * v; k++) norm2 += 2.0 * (double)t1[k] * (double)t1[k];
-            for (int64_t k = 0; k < o2 * v2; k++) norm2 += (double)t2[k] * (double)t2[k];
+            for (int64_t k = 0; k < o * v; k++)
+                norm2 += 2.0 * (double)t1[k] * (double)t1[k];
+            for (int64_t k = 0; k < o2 * v2; k++)
+                norm2 += (double)t2[k] * (double)t2[k];
             ec /= norm2;
         }
-        if (max_r < CC_TOL) break;
+        if (max_r < CC_TOL)
+            break;
     }
 
     if (triples) {
@@ -384,7 +412,8 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
             for (int64_t j = i; j < o; j++) {
                 for (int64_t k = j; k < o; k++) {
                     const float eijk = (float)(w->eps[core + i] + w->eps[core + j] + w->eps[core + k]);
-                    const double sym = (i == j && j == k) ? (1.0 / 6.0) : (i == j || j == k) ? 0.5 : 1.0;
+                    const double sym = (i == j && j == k) ? (1.0 / 6.0) : (i == j || j == k) ? 0.5
+                                                                                             : 1.0;
                     for (int64_t a = 0; a < v; a++)
                         for (int64_t b = 0; b < v; b++)
                             for (int64_t c = 0; c < v; c++) {
@@ -406,10 +435,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                                     val -= t2[((k * o + m1) * v + c) * v + b] * ERI(m1, j, i, o + a);
                                 }
                                 w3[(a * v + b) * v + c] = val;
-                                v3b[(a * v + b) * v + c] = val +
-                                    t1[i * v + a] * ERI(j, o + b, k, o + c) +
-                                    t1[j * v + b] * ERI(i, o + a, k, o + c) +
-                                    t1[k * v + c] * ERI(i, o + a, j, o + b);
+                                v3b[(a * v + b) * v + c] = val + t1[i * v + a] * ERI(j, o + b, k, o + c) + t1[j * v + b] * ERI(i, o + a, k, o + c) + t1[k * v + c] * ERI(i, o + a, j, o + b);
                             }
                     double sum_abc = 0.0;
                     for (int64_t a = 0; a < v; a++)
@@ -418,8 +444,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                                 const float wabc = w3[(a * v + b) * v + c], wbca = w3[(b * v + c) * v + a],
                                             wcab = w3[(c * v + a) * v + b], wacb = w3[(a * v + c) * v + b],
                                             wbac = w3[(b * v + a) * v + c], wcba = w3[(c * v + b) * v + a];
-                                const float num = (4.0f * wabc + wbca + wcab - 2.0f * wacb - 2.0f * wbac - 2.0f * wcba) *
-                                                  v3b[(a * v + b) * v + c];
+                                const float num = (4.0f * wabc + wbca + wcab - 2.0f * wacb - 2.0f * wbac - 2.0f * wcba) * v3b[(a * v + b) * v + c];
                                 const float den = eijk - (float)(w->eps[core + o + a] + w->eps[core + o + b] + w->eps[core + o + c]);
                                 sum_abc += (double)(num / den);
                             }
@@ -431,14 +456,14 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         gdft_arena_free(tmark);
     }
 
-    #undef ERI
+#undef ERI
     *e_corr = ec;
     free(eri), free(t1), free(t2), free(r1), free(r2), free(tau), free(tau_t), free(foo), free(fvv),
         free(loo), free(lvv), free(fov), free(woo), free(wvv), free(wvoov), free(wvovo);
-    for (int i = 0; i < CC_DIIS; i++) free(d_x[i]), free(d_e[i]);
+    for (int i = 0; i < CC_DIIS; i++)
+        free(d_x[i]), free(d_e[i]);
     return 0;
 }
-
 
 int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, double *e_corr) {
     return gdft_posthf_cc(w, job, mol, triples ? 1 : 0, e_corr);
@@ -446,25 +471,33 @@ int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int
 
 int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
     double ec = 0.0;
-    if (gdft_posthf_cc(w, job, mol, 0, &ec) != 0) return -1;
+    if (gdft_posthf_cc(w, job, mol, 0, &ec) != 0)
+        return -1;
     res->e_corr = ec;
     res->energy += ec;
     const int64_t core = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t o = mol->nel[0] - core, v = w->nmo - mol->nel[0];
-    if (o <= 0 || v <= 0) return 0;
+    if (o <= 0 || v <= 0)
+        return 0;
     const int64_t nov = o * v;
     const int nst = job->nstates > 0 ? (job->nstates < (int)nov ? job->nstates : (int)nov) : (3 < (int)nov ? 3 : (int)nov);
     const gdft_mark mark = gdft_arena_mark();
     double *evals = gdft_take((size_t)nov * sizeof(double));
     double *hd = gdft_take((size_t)(nov * nov) * sizeof(double));
-    if (!evals || !hd) { gdft_arena_free(mark); return -1; }
+    if (!evals || !hd) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     memset(hd, 0, (size_t)(nov * nov) * sizeof(double));
     const double shift = is_sacci ? -0.01 * fabs(ec) : 0.0;
     for (int64_t ia = 0; ia < nov; ia++) {
         const int64_t i = ia / v, a = ia % v;
         hd[ia * nov + ia] = w->eps[core + o + a] - w->eps[core + i] + shift;
     }
-    if (gdft_eigh(job->bl, nov, hd, evals) != 0) { gdft_arena_free(mark); return -1; }
+    if (gdft_eigh(job->bl, nov, hd, evals) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     if (res->states && res->state_cap > 0) {
         const int write_n = nst < res->state_cap ? nst : res->state_cap;
         for (int s = 0; s < write_n; s++) {

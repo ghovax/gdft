@@ -6,7 +6,10 @@
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
  * convergence (strengths need tighter roots than energies, which are second order in the residual). Extra tracked
  * roots beyond the requested ones keep states of a symmetry missed by the guess from being skipped. */
-enum { TD_SPAN = 8, TD_MAXIT = 80, TD_PAD = 4, TD_OPCAP = 32 };
+enum { TD_SPAN = 8,
+    TD_MAXIT = 80,
+    TD_PAD = 4,
+    TD_OPCAP = 32 };
 static const float TD_RESID = 2e-5f;
 /* residual below which an extra tracked root is trusted to lie where it is */
 static const float TD_PROBE = 2e-3f;
@@ -22,7 +25,7 @@ static void list_pairs(int64_t core, int64_t o, int64_t v, const float *sum, con
             const float amp = !diff ? sum[k] : 0.5f * (deexc ? sum[k] - diff[k] : sum[k] + diff[k]);
             const float c = amp * (float)M_SQRT1_2;
             if (fabsf(c) > GDFT_EXC_CUT)
-                state->cont[state->ncont++] = (gdft_excont){(int32_t)(core + k / v), (int32_t)(core + o + k % v), deexc, c};
+                state->cont[state->ncont++] = (gdft_excont) { (int32_t)(core + k / v), (int32_t)(core + o + k % v), deexc, c };
         }
 }
 
@@ -37,14 +40,17 @@ typedef struct {
 static int64_t guess_vecs(const td_op *op, int64_t want, int64_t cap, float *basis) {
     const int64_t dim = op->o * op->v;
     int8_t *used = calloc((size_t)dim, 1);
-    if (!used) return 0;
+    if (!used)
+        return 0;
     int64_t cnt = 0;
     float last = 0.0f;
     while (cnt < cap) {
         int64_t best = -1;
         for (int64_t k = 0; k < dim; k++)
-            if (!used[k] && (best < 0 || op->gaps[k] < op->gaps[best])) best = k;
-        if (best < 0 || (cnt >= want && op->gaps[best] - last > TD_GUESS_TIE)) break;
+            if (!used[k] && (best < 0 || op->gaps[k] < op->gaps[best]))
+                best = k;
+        if (best < 0 || (cnt >= want && op->gaps[best] - last > TD_GUESS_TIE))
+            break;
         used[best] = 1, last = op->gaps[best];
         memset(basis + cnt * dim, 0, (size_t)dim * sizeof(float));
         basis[cnt++ * dim + best] = 1.0f;
@@ -55,7 +61,7 @@ static int64_t guess_vecs(const td_op *op, int64_t want, int64_t cap, float *bas
 
 /* basis and images replaced by their combinations q (k, size) */
 static void rotate_rows(const gdft_blas *bl, const float *q, int64_t k, int64_t size, int64_t dim, float *rows,
-                        float *work) {
+    float *work) {
     bl->sgemm(101, 111, 111, k, dim, size, 1.0f, q, size, rows, dim, 0.0f, work, dim);
     memcpy(rows, work, (size_t)(k * dim) * sizeof(float));
 }
@@ -68,9 +74,11 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     const int64_t dim = op->o * op->v;
     const int64_t ns = want < dim ? want : dim;
     int64_t track = ns + (ns / 2 > TD_PAD ? ns / 2 : TD_PAD);
-    if (track > dim) track = dim;
+    if (track > dim)
+        track = dim;
     int64_t cap = track * TD_SPAN;
-    if (cap > dim) cap = dim;
+    if (cap > dim)
+        cap = dim;
     int64_t gcap = 2 * track < cap ? 2 * track : cap;
     float *basis = malloc((size_t)(cap * dim) * sizeof(float));
     float *img = malloc((size_t)(cap * dim) * sizeof(float));
@@ -88,29 +96,29 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     out->plus = malloc((size_t)(ns * dim) * sizeof(float));
     out->minus = paired ? malloc((size_t)(ns * dim) * sizeof(float)) : NULL;
     int status = -1;
-    if (!basis || !img || (paired && !imgm) || !energy || !coeff || !vecs || !resid || !corr || !q || !work ||
-        !pending || !delta || !out->energy || !out->plus || (paired && !out->minus))
+    if (!basis || !img || (paired && !imgm) || !energy || !coeff || !vecs || !resid || !corr || !q || !work || !pending || !delta || !out->energy || !out->plus || (paired && !out->minus))
         goto done;
     int64_t size = guess_vecs(op, track, gcap, basis), fresh = 0;
-    if (!size) goto done;
+    if (!size)
+        goto done;
     track = size;
     float *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     float *c_plus = coeff, *c_minus = coeff + cap * gcap;
     for (int it = 0; it < TD_MAXIT; it++) {
         const int64_t nnew = size - fresh;
-        if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim,
-                                     paired ? imgm + fresh * dim : NULL))
+        if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
             goto done;
         fresh = size;
         if (paired ? gdft_dav_rpa(bl, size, dim, track, nthreads, basis, img, imgm, energy, c_plus, c_minus, plus,
-                                  minus, res_p, res_m)
+                         minus, res_p, res_m)
                    : gdft_dav_tda(bl, size, dim, track, nthreads, basis, img, energy, c_plus, plus, res_p))
             goto done;
         /* converged roots are locked: they receive no further correction */
         int open = 0;
         for (int64_t s = 0; s < ns; s++) {
             float worst = gdft_scf_max_f(dim, res_p + s * dim);
-            if (paired) worst = fmaxf(worst, gdft_scf_max_f(dim, res_m + s * dim));
+            if (paired)
+                worst = fmaxf(worst, gdft_scf_max_f(dim, res_m + s * dim));
             delta[s] = worst;
             pending[s] = worst > TD_RESID;
             open += pending[s];
@@ -122,56 +130,67 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
         for (int64_t s = ns; s < track; s++) {
             float worst = gdft_scf_max_f(dim, res_p + s * dim);
             double norm = 0.0;
-            for (int64_t k = 0; k < dim; k++) norm += (double)res_p[s * dim + k] * res_p[s * dim + k];
+            for (int64_t k = 0; k < dim; k++)
+                norm += (double)res_p[s * dim + k] * res_p[s * dim + k];
             if (paired) {
                 worst = fmaxf(worst, gdft_scf_max_f(dim, res_m + s * dim));
-                for (int64_t k = 0; k < dim; k++) norm += (double)res_m[s * dim + k] * res_m[s * dim + k];
+                for (int64_t k = 0; k < dim; k++)
+                    norm += (double)res_m[s * dim + k] * res_m[s * dim + k];
             }
             pending[s] = worst > TD_PROBE && energy[s] - (float)sqrt(norm) < energy[ns - 1];
             probe += pending[s];
         }
         {
             double max_res = 0.0;
-            for (int64_t s = 0; s < ns; s++) max_res = fmax(max_res, (double)gdft_scf_max_f(dim, res_p + s * dim));
-            if (ns > 0) GDFT_COUNTER("td_e1", (double)energy[0] * 27.211386245988);
+            for (int64_t s = 0; s < ns; s++)
+                max_res = fmax(max_res, (double)gdft_scf_max_f(dim, res_p + s * dim));
+            if (ns > 0)
+                GDFT_COUNTER("td_e1", (double)energy[0] * 27.211386245988);
             GDFT_COUNTER("td_sub", (double)size);
             GDFT_COUNTER("td_res", max_res);
             gdft_trc_flush();
         }
         if (op->job->on_td) {
-            const gdft_td_iter info = {.mult = triplet ? 3 : 1, .iter = it + 1, .dim = size, .nnew = nnew, .cap = cap,
-                                       .npair = dim, .nroot = (int)ns, .ha = energy, .delta = delta, .tol = TD_RESID,
-                                       .done = !open && !probe};
+            const gdft_td_iter info = { .mult = triplet ? 3 : 1, .iter = it + 1, .dim = size, .nnew = nnew, .cap = cap, .npair = dim, .nroot = (int)ns, .ha = energy, .delta = delta, .tol = TD_RESID, .done = !open && !probe };
             op->job->on_td(op->job->td_ctx, &info);
         }
-        if ((!open && !probe) || size >= dim) break;
+        if ((!open && !probe) || size >= dim)
+            break;
         int64_t ncorr = 0, nadd = 0;
         gdft_dav_corr(track, dim, paired, nthreads, 0.1f, energy, pending, op->gaps, res_p, paired ? res_m : NULL, corr,
-                      &ncorr);
-        if (!ncorr) break;
+            &ncorr);
+        if (!ncorr)
+            break;
         if (size + ncorr > cap && cap < dim) {
             /* thick restart on the Ritz vectors; their images follow linearly, without new response builds */
             int64_t m = 0, kept = 0;
             for (int side = 0; side < (paired ? 2 : 1); side++)
                 for (int64_t s = 0; s < track; s++, m++)
-                    for (int64_t r = 0; r < size; r++) q[m * size + r] = (side ? c_minus : c_plus)[r * track + s];
+                    for (int64_t r = 0; r < size; r++)
+                        q[m * size + r] = (side ? c_minus : c_plus)[r * track + s];
             float *kq = q + 2 * gcap * cap;
-            if (gdft_dav_orth(bl, m, 0, size, nthreads, TD_ORTH, q, NULL, kq, &kept)) goto done;
+            if (gdft_dav_orth(bl, m, 0, size, nthreads, TD_ORTH, q, NULL, kq, &kept))
+                goto done;
             rotate_rows(bl, kq, kept, size, dim, basis, work);
             rotate_rows(bl, kq, kept, size, dim, img, work);
-            if (paired) rotate_rows(bl, kq, kept, size, dim, imgm, work);
+            if (paired)
+                rotate_rows(bl, kq, kept, size, dim, imgm, work);
             size = fresh = kept;
         }
-        if (gdft_dav_orth(bl, ncorr, size, dim, nthreads, TD_ORTH, corr, basis, work, &nadd)) goto done;
-        if (nadd > cap - size) nadd = cap - size;
-        if (!nadd) break;
+        if (gdft_dav_orth(bl, ncorr, size, dim, nthreads, TD_ORTH, corr, basis, work, &nadd))
+            goto done;
+        if (nadd > cap - size)
+            nadd = cap - size;
+        if (!nadd)
+            break;
         memcpy(basis + size * dim, work, (size_t)(nadd * dim) * sizeof(float));
         size += nadd;
     }
     out->cnt = ns;
     memcpy(out->energy, energy, (size_t)ns * sizeof(float));
     memcpy(out->plus, plus, (size_t)(ns * dim) * sizeof(float));
-    if (paired) memcpy(out->minus, minus, (size_t)(ns * dim) * sizeof(float));
+    if (paired)
+        memcpy(out->minus, minus, (size_t)(ns * dim) * sizeof(float));
     status = 0;
 done:
     free(basis), free(img), free(imgm), free(energy), free(coeff), free(vecs), free(resid), free(corr), free(q);
@@ -185,7 +204,7 @@ static const float ROT_CGS = 235.7218f;
 /* <0|O|n> for the three components of an AO operator: X+Y amplitudes for hermitian ones, X-Y for the others */
 static int contract3(const td_op *op, const float *ints, int trans, int64_t cnt, const float *amps, float *out) {
     return gdft_exg_tmom(op->job->bl, op->n, op->o, op->v, cnt, op->nthreads, op->occ, op->virt, ints, trans, amps,
-                         (float)M_SQRT2, out);
+        (float)M_SQRT2, out);
 }
 
 static void state_stren(gdft_state *st) {
@@ -210,19 +229,23 @@ static void state_stren(gdft_state *st) {
 static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *states) {
     const gdft_job *job = op->job;
     const gdft_mol *m = op->m;
-    if (!job->ci->r || !r->cnt) return;
+    if (!job->ci->r || !r->cnt)
+        return;
     const int64_t n = op->n, nn = n * n, cnt = r->cnt;
     const int chiral = job->ci->irp && job->ci->rxp;
     double *env = malloc((size_t)m->env_len * sizeof(double));
-    if (!env) return;
+    if (!env)
+        return;
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
-    double total = 0.0, ctr[3] = {0.0, 0.0, 0.0};
+    double total = 0.0, ctr[3] = { 0.0, 0.0, 0.0 };
     for (int a = 0; a < m->natm; a++) {
         total += m->zval[a];
-        for (int k = 0; k < 3; k++) ctr[k] += m->zval[a] * m->xyz_d[3 * a + k];
+        for (int k = 0; k < 3; k++)
+            ctr[k] += m->zval[a] * m->xyz_d[3 * a + k];
     }
     /* libcint reads the common origin at env[1..3] */
-    for (int k = 0; k < 3; k++) env[1 + k] = ctr[k] / total;
+    for (int k = 0; k < 3; k++)
+        env[1 + k] = ctr[k] / total;
     float *dip = gdft_vec_ints(job->ci->r, m, env, 3, op->nthreads);
     float *nabla = gdft_vec_ints(job->ci->ipovlp, m, env, 3, op->nthreads);
     float *rxp = chiral ? gdft_vec_ints(job->ci->rxp, m, env, 3, op->nthreads) : NULL;
@@ -234,17 +257,18 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
     /* <i|nabla a> is the transpose of the bra derivative <nabla i|a> */
     ok = ok && !contract3(op, dip, 0, cnt, r->plus, mom) && !contract3(op, nabla, 1, cnt, minus, mom + 3 * cnt);
     if (ok && chiral) {
-        static const int PAIR[6][2] = {{0, 0}, {1, 1}, {2, 2}, {0, 1}, {0, 2}, {1, 2}};
+        static const int PAIR[6][2] = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 0, 1 }, { 0, 2 }, { 1, 2 } };
         for (int c = 0; c < 6; c++) {
             const float *ab = irp + (3 * PAIR[c][0] + PAIR[c][1]) * nn, *ba = irp + (3 * PAIR[c][1] + PAIR[c][0]) * nn;
-            for (int64_t e = 0; e < nn; e++) sym[c * nn + e] = ab[e] + ba[e];
+            for (int64_t e = 0; e < nn; e++)
+                sym[c * nn + e] = ab[e] + ba[e];
         }
-        ok = !contract3(op, rxp, 0, cnt, minus, mom + 6 * cnt) && !contract3(op, sym, 0, cnt, minus, mom + 9 * cnt) &&
-             !contract3(op, sym + 3 * nn, 0, cnt, minus, mom + 12 * cnt);
+        ok = !contract3(op, rxp, 0, cnt, minus, mom + 6 * cnt) && !contract3(op, sym, 0, cnt, minus, mom + 9 * cnt) && !contract3(op, sym + 3 * nn, 0, cnt, minus, mom + 12 * cnt);
     }
     for (int64_t s = 0; s < cnt && ok; s++) {
         gdft_state *st = states[s];
-        if (!st) continue;
+        if (!st)
+            continue;
         for (int k = 0; k < 3; k++) {
             st->dip[k] = mom[3 * s + k], st->vel[k] = mom[3 * (cnt + s) + k];
             st->mag[k] = mom[3 * (2 * cnt + s) + k];
@@ -257,11 +281,12 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
 
 static void state_lbls(const td_op *op, const td_roots *r, gdft_state *const *states) {
     char (*names)[8] = calloc((size_t)(r->cnt ? r->cnt : 1), sizeof(*names));
-    if (!names) return;
-    if (r->cnt && !gdft_sym_lbls(op->m, op->job->bl, op->occ, op->virt, op->o, op->v, r->cnt, r->plus, op->nthreads,
-                                   names))
+    if (!names)
+        return;
+    if (r->cnt && !gdft_sym_lbls(op->m, op->job->bl, op->occ, op->virt, op->o, op->v, r->cnt, r->plus, op->nthreads, names))
         for (int64_t s = 0; s < r->cnt; s++)
-            if (states[s]) memcpy(states[s]->sym, names[s], sizeof(*names));
+            if (states[s])
+                memcpy(states[s]->sym, names[s], sizeof(*names));
     free(names);
 }
 
@@ -278,7 +303,8 @@ static int core_grad(const td_op *op, const float *x, const float *y, int triple
         memcpy(wide + dim + at, y, (size_t)(op->o * op->v) * sizeof(float));
         status = td_grad(&full, wide, wide + dim, triplet, paired, grad);
     }
-    if (wide) td_op_free(&full);
+    if (wide)
+        td_op_free(&full);
     free(wide);
     return status;
 }
@@ -287,10 +313,12 @@ static int core_grad(const td_op *op, const float *x, const float *y, int triple
 static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int triplet, gdft_res *res) {
     const int64_t dim = op->o * op->v;
     float *x = malloc((size_t)(2 * dim) * sizeof(float));
-    if (!x) return -1;
+    if (!x)
+        return -1;
     float *y = x + dim;
     const float *plus = r->plus + at * dim, *minus = paired ? r->minus + at * dim : plus;
-    for (int64_t k = 0; k < dim; k++) x[k] = 0.5f * (plus[k] + minus[k]), y[k] = 0.5f * (plus[k] - minus[k]);
+    for (int64_t k = 0; k < dim; k++)
+        x[k] = 0.5f * (plus[k] + minus[k]), y[k] = 0.5f * (plus[k] - minus[k]);
     const int status = op->job->nfrozen ? core_grad(op, x, y, triplet, paired, res->grad)
                                         : td_grad(op, x, y, triplet, paired, res->grad);
     free(x);
@@ -298,28 +326,31 @@ static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int t
 }
 
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
-                gdft_res *res) {
+    gdft_res *res) {
     GDFT_SPAN_FN("drv");
     const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc, dim = o * v;
     int64_t want = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
-    if (job->root > want) want = job->root;
+    if (job->root > want)
+        want = job->root;
     td_op op;
-    td_roots roots[2] = {{0}, {0}};
+    td_roots roots[2] = { { 0 }, { 0 } };
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP, core) : -1;
     for (int mult = 0; mult < 2 && !status; mult++) {
-        if (job->mult != GDFT_BOTH && (int)job->mult != mult) continue;
+        if (job->mult != GDFT_BOTH && (int)job->mult != mult)
+            continue;
         status = davidson(&op, want, mult, paired, &roots[mult]);
     }
     if (!status) {
         /* both multiplicities are listed together by energy */
-        int64_t at[2] = {0, 0}, total = roots[0].cnt + roots[1].cnt, kept = 0;
+        int64_t at[2] = { 0, 0 }, total = roots[0].cnt + roots[1].cnt, kept = 0;
         gdft_state **slot = calloc((size_t)(2 * (total ? total : 1)), sizeof(*slot));
-        if (!slot) status = -1;
+        if (!slot)
+            status = -1;
         for (int64_t s = 0; s < total && !status; s++) {
-            const int mult = at[0] >= roots[0].cnt ||
-                             (at[1] < roots[1].cnt && roots[1].energy[at[1]] < roots[0].energy[at[0]]);
+            const int mult = at[0] >= roots[0].cnt || (at[1] < roots[1].cnt && roots[1].energy[at[1]] < roots[0].energy[at[0]]);
             const int64_t r = at[mult]++;
-            if (!res->states || kept >= res->state_cap) continue;
+            if (!res->states || kept >= res->state_cap)
+                continue;
             gdft_state *st = &res->states[kept++];
             memset(st, 0, sizeof(*st));
             st->em_angle = 90.0f;
@@ -334,13 +365,14 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
             res->td_unconv = roots[0].unconv + roots[1].unconv;
             res->has_osc = job->ci->r != 0;
             state_moms(&op, &roots[0], slot);
-            for (int mult = 0; mult < 2 && !job->nosymm; mult++) state_lbls(&op, &roots[mult], slot + mult * total);
+            for (int mult = 0; mult < 2 && !job->nosymm; mult++)
+                state_lbls(&op, &roots[mult], slot + mult * total);
         }
         free(slot);
     }
     if (!status && job->root > 0) {
         /* the root counts through both multiplicities in energy order */
-        int64_t at[2] = {0, 0}, total = roots[0].cnt + roots[1].cnt;
+        int64_t at[2] = { 0, 0 }, total = roots[0].cnt + roots[1].cnt;
         int mult = 0;
         status = job->root > total;
         for (int s = 0; s < job->root && !status; s++) {
@@ -353,7 +385,9 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
                 status = root_grad(&op, paired, &roots[mult], at[mult] - 1, mult, res);
         }
     }
-    for (int mult = 0; mult < 2; mult++) free(roots[mult].energy), free(roots[mult].plus), free(roots[mult].minus);
-    if (core >= 0 && o > 0 && v > 0) td_op_free(&op);
+    for (int mult = 0; mult < 2; mult++)
+        free(roots[mult].energy), free(roots[mult].plus), free(roots[mult].minus);
+    if (core >= 0 && o > 0 && v > 0)
+        td_op_free(&op);
     return status;
 }

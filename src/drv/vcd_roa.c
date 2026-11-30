@@ -1,10 +1,11 @@
 /* Vibrational circular dichroism (VCD) and Raman optical activity (ROA) along normal modes. */
-#include "priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
+#include "priv.h"
 
 int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_freq *freq, gdft_spec *spec) {
-    if (!freq || !freq->hess || !freq->dipd) return -1;
+    if (!freq || !freq->hess || !freq->dipd)
+        return -1;
     const int natm = m->natm, dof = 3 * natm;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
     const int64_t o = m->nel[0], v = nmo - o;
@@ -21,10 +22,16 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     for (int i = 0; i < dof; i++)
         for (int j = 0; j < dof; j++)
             evec[i * dof + j] = (float)freq->hess[i * dof + j] * inv_sm[i / 3] * inv_sm[j / 3];
-    if (gdft_eigh_f32(job->bl, dof, evec, eval)) { gdft_arena_free(amark); return -1; }
+    if (gdft_eigh_f32(job->bl, dof, evec, eval)) {
+        gdft_arena_free(amark);
+        return -1;
+    }
 
     double *env = malloc((size_t)m->env_len * sizeof(double));
-    if (!env) { gdft_arena_free(amark); return -1; }
+    if (!env) {
+        gdft_arena_free(amark);
+        return -1;
+    }
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
     env[1] = env[2] = env[3] = 0.0;
 
@@ -33,9 +40,10 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
 
     /* Compute AAT estimate I_{k, beta} from magnetic moment coupling and mode dipole derivatives */
     for (int k = 0; k < dof && k < 1536; k++) {
-        double mu_k[3] = {0}, m_k[3] = {0};
+        double mu_k[3] = { 0 }, m_k[3] = { 0 };
         for (int c = 0; c < 3; c++)
-            for (int x = 0; x < dof; x++) mu_k[c] += freq->dipd[x * 3 + c] * (double)(evec[k * dof + x] * inv_sm[x / 3]);
+            for (int x = 0; x < dof; x++)
+                mu_k[c] += freq->dipd[x * 3 + c] * (double)(evec[k * dof + x] * inv_sm[x / 3]);
         if (l_ao && r_ao) {
             for (int c = 0; c < 3; c++) {
                 double sum = 0.0;
@@ -49,14 +57,17 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                                 l_ia += cc * (double)l_ao[c * nn + mu * n + nu];
                             }
                         const double gap = w->eps[o + a] - w->eps[i];
-                        if (gap > 1e-4) sum += (r_ia * l_ia) / gap;
+                        if (gap > 1e-4)
+                            sum += (r_ia * l_ia) / gap;
                     }
                 m_k[c] = 0.5 * mu_k[c] * sum;
             }
         }
         const double rot = (mu_k[0] * m_k[0] + mu_k[1] * m_k[1] + mu_k[2] * m_k[2]) * 471.44;
-        if (job->prop_flags & GDFT_PROP_VCD) spec->vcd_r[k] = rot;
-        if (job->prop_flags & GDFT_PROP_ROA) spec->roa_cid[k] = 4.0 * rot;
+        if (job->prop_flags & GDFT_PROP_VCD)
+            spec->vcd_r[k] = rot;
+        if (job->prop_flags & GDFT_PROP_ROA)
+            spec->roa_cid[k] = 4.0 * rot;
     }
 
     free(r_ao), free(l_ao), free(env);

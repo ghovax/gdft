@@ -14,8 +14,8 @@ enum { GDFT_PG_ABEL = 8 };
 typedef struct {
     char name[8], abel[8], conc[8]; /* full group, largest abelian subgroup, smallest one with the same atom orbits */
     int nop, nabel, nconc;
-    int linear, dof;      /* dof counts the totally symmetric vibrations */
-    char frame[160];      /* framework group: the atoms on each symmetry element */
+    int linear, dof; /* dof counts the totally symmetric vibrations */
+    char frame[160]; /* framework group: the atoms on each symmetry element */
     float ctr[3], rot[9]; /* standard coordinates are rot (x - ctr), with ctr the center of nuclear charge */
     /* operations of the abelian subgroup in the standard frame, as the signs they give x, y and z; [0] is E */
     int aop[GDFT_PG_ABEL][3];
@@ -30,7 +30,7 @@ int gdft_pg_irreps(const gdft_pg *pg, char name[GDFT_PG_ABEL][4], int chi[GDFT_P
 /* symmetry adapted functions per irrep from shells (atom, l, contractions) on atoms at std (natm, 3), the standard
  * frame; spherical functions unless cart */
 int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, float tol, int nsh, const int *sh_atom,
-                  const int *sh_l, const int *sh_nctr, int cart, int cnt[GDFT_PG_ABEL]);
+    const int *sh_l, const int *sh_nctr, int cart, int cnt[GDFT_PG_ABEL]);
 
 /* rotational constants in GHz, ascending moments of inertia, for the most abundant isotopes; 0 for a vanishing moment */
 int gdft_pg_rotc(int natm, const int *z, const float *xyz, const gdft_blas *bl, float *ghz);

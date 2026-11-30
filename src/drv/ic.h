@@ -3,12 +3,11 @@
 #include "../../include/gdft_drv.h"
 
 typedef struct {
-    int kind;    /* GDFT_IC_* */
-    int at[4];   /* atoms, unused trailing entries are zero */
-    int weak;    /* spans two fragments, so the model force constant is small */
+    int kind; /* GDFT_IC_* */
+    int at[4]; /* atoms, unused trailing entries are zero */
+    int weak; /* spans two fragments, so the model force constant is small */
     float e[3]; /* fixed direction of a linear bend */
 } gdft_ic;
-
 
 /* Coordinates of a geometry (natm, 3) in bohr; returns their number, 0 when allocation fails. Free *out. */
 int gdft_ic_init(int natm, const int *z, const float *x, gdft_ic **out);

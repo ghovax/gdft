@@ -2,9 +2,9 @@
  * Cartesian integral is computed and its fitting indices are transformed with libcint's own transforms. Cartesian
  * fitting functions would be nearly linearly dependent, too ill conditioned for single precision. libcint's calling
  * convention: a null out asks for the scratch size, and the block is column-major with the components last. */
-#include "g16.h"
 #include "cint.h"
 #include "cint_funcs.h"
+#include "g16.h"
 #include <string.h>
 
 static int ncart_of(const int *bas, int sh) {
@@ -18,7 +18,7 @@ static int nsph_of(const int *bas, int sh) {
 
 /* (i j | k) with the third index spherical */
 static int aux_ket(CINTIntegralFunction *fn, int comp, double *out, int *dims, int *shls, int *atm, int natm, int *bas,
-                   int nbas, double *env, void *opt, double *cache) {
+    int nbas, double *env, void *opt, double *cache) {
     if (!out) {
         const int size = comp * ncart_of(bas, shls[0]) * ncart_of(bas, shls[1]) * ncart_of(bas, shls[2]);
         return fn(NULL, dims, shls, atm, natm, bas, nbas, env, NULL, NULL) + 2 * size;
@@ -26,7 +26,8 @@ static int aux_ket(CINTIntegralFunction *fn, int comp, double *out, int *dims, i
     const int nij = ncart_of(bas, shls[0]) * ncart_of(bas, shls[1]), nc = ncart_of(bas, shls[2]);
     const int ns = nsph_of(bas, shls[2]), l = bas[shls[2] * BAS_SLOTS + ANG_OF], nctr = bas[shls[2] * BAS_SLOTS + NCTR_OF];
     double *cart = cache, *sph = cart + (size_t)comp * nij * nc, *rest = sph + (size_t)comp * nij * nc;
-    if (!fn(cart, dims, shls, atm, natm, bas, nbas, env, (CINTOpt *)opt, rest)) return 0;
+    if (!fn(cart, dims, shls, atm, natm, bas, nbas, env, (CINTOpt *)opt, rest))
+        return 0;
     for (int c = 0; c < comp * nctr; c++) {
         const double *res = CINTc2s_ket_sph(sph, nij, cart + (size_t)c * nij * (nc / nctr), l);
         memcpy(out + (size_t)c * nij * (ns / nctr), res, (size_t)nij * (ns / nctr) * sizeof(double));
@@ -36,7 +37,7 @@ static int aux_ket(CINTIntegralFunction *fn, int comp, double *out, int *dims, i
 
 /* (i | j) with both indices spherical */
 static int aux_pair(CINTIntegralFunction *fn, int comp, double *out, int *dims, int *shls, int *atm, int natm, int *bas,
-                    int nbas, double *env, void *opt, double *cache) {
+    int nbas, double *env, void *opt, double *cache) {
     if (!out) {
         const int size = comp * ncart_of(bas, shls[0]) * ncart_of(bas, shls[1]);
         return fn(NULL, dims, shls, atm, natm, bas, nbas, env, NULL, NULL) + 3 * size;
@@ -46,7 +47,8 @@ static int aux_pair(CINTIntegralFunction *fn, int comp, double *out, int *dims, 
     const int li = bas[shls[0] * BAS_SLOTS + ANG_OF], lj = bas[shls[1] * BAS_SLOTS + ANG_OF];
     double *cart = cache, *half = cart + (size_t)comp * ci * cj, *full = half + (size_t)ci * cj;
     double *rest = full + (size_t)ci * cj;
-    if (!fn(cart, dims, shls, atm, natm, bas, nbas, env, (CINTOpt *)opt, rest)) return 0;
+    if (!fn(cart, dims, shls, atm, natm, bas, nbas, env, (CINTOpt *)opt, rest))
+        return 0;
     /* fitting shells hold one contraction each */
     for (int c = 0; c < comp; c++) {
         double *bra = CINTc2s_bra_sph(half, cj, cart + (size_t)c * ci * cj, li);
@@ -56,10 +58,10 @@ static int aux_pair(CINTIntegralFunction *fn, int comp, double *out, int *dims, 
     return 1;
 }
 
-#define MIXED(name, kind, fn, comp)                                                                                    \
-    int name(double *out, int *dims, int *shls, int *atm, int natm, int *bas, int nbas, double *env, void *opt,       \
-             double *cache) {                                                                                          \
-        return kind(fn, comp, out, dims, shls, atm, natm, bas, nbas, env, opt, cache);                                 \
+#define MIXED(name, kind, fn, comp)                                                                             \
+    int name(double *out, int *dims, int *shls, int *atm, int natm, int *bas, int nbas, double *env, void *opt, \
+        double *cache) {                                                                                        \
+        return kind(fn, comp, out, dims, shls, atm, natm, bas, nbas, env, opt, cache);                          \
     }
 
 extern CINTIntegralFunction int2c2e_cart, int3c2e_cart, int2c2e_ip1_cart, int3c2e_ip1_cart;

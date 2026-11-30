@@ -1,7 +1,7 @@
 #include "gdft_linalg.h"
 /* Natural Atomic Orbitals (NAO), Natural Bond Orbitals (NBO), and E(2) perturbation analysis in float32. */
-#include "priv.h"
 #include "gdft_arena.h"
+#include "priv.h"
 
 int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
     const gdft_blas *bl = job->bl;
@@ -20,14 +20,18 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
 
     float *s_ao = gdft_take((size_t)nn * sizeof(float));
     {
-        const int64_t sh[2] = {0, m->nbas};
+        const int64_t sh[2] = { 0, m->nbas };
         double *sd = gdft_take((size_t)nn * sizeof(double));
         memset(sd, 0, (size_t)nn * sizeof(double));
         gdft_int_mat(job->ci->ovlp, 0, gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env),
-                     sd, m->ao_offs, sh, sh, 0, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
-        for (int64_t i = 0; i < nn; i++) s_ao[i] = (float)sd[i], s_vec[i] = (float)sd[i];
+            sd, m->ao_offs, sh, sh, 0, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+        for (int64_t i = 0; i < nn; i++)
+            s_ao[i] = (float)sd[i], s_vec[i] = (float)sd[i];
     }
-    if (gdft_eigh_f32(bl, n, s_vec, s_val)) { gdft_arena_free(amark); return -1; }
+    if (gdft_eigh_f32(bl, n, s_vec, s_val)) {
+        gdft_arena_free(amark);
+        return -1;
+    }
     memset(s_half, 0, (size_t)nn * sizeof(float));
     memset(s_minv, 0, (size_t)nn * sizeof(float));
     for (int64_t k = 0; k < n; k++) {
@@ -51,20 +55,27 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         int64_t i0 = n, i1 = 0;
         for (int64_t mu = 0; mu < n; mu++)
             if (m->sh_atm[m->ao_sh[mu]] == a) {
-                if (mu < i0) i0 = mu;
-                if (mu + 1 > i1) i1 = mu + 1;
+                if (mu < i0)
+                    i0 = mu;
+                if (mu + 1 > i1)
+                    i1 = mu + 1;
             }
         const int64_t na = i1 - i0;
-        if (na <= 0) { spec->nbo_chg[a] = (double)m->zval[a]; continue; }
+        if (na <= 0) {
+            spec->nbo_chg[a] = (double)m->zval[a];
+            continue;
+        }
         float *blk = gdft_take((size_t)(na * na) * sizeof(float));
         float *occ = gdft_take((size_t)na * sizeof(float));
         for (int64_t r = 0; r < na; r++)
-            for (int64_t c = 0; c < na; c++) blk[r * na + c] = p_nao[(i0 + r) * n + (i0 + c)];
+            for (int64_t c = 0; c < na; c++)
+                blk[r * na + c] = p_nao[(i0 + r) * n + (i0 + c)];
         gdft_eigh_f32(bl, na, blk, occ);
         double q = 0.0;
         for (int64_t r = 0; r < na; r++) {
             q += (double)occ[r];
-            for (int64_t c = 0; c < na; c++) u_nao[(i0 + c) * n + (i0 + r)] = blk[r * na + c];
+            for (int64_t c = 0; c < na; c++)
+                u_nao[(i0 + c) * n + (i0 + r)] = blk[r * na + c];
         }
         spec->nbo_chg[a] = (double)m->zval[a] - q;
     }
@@ -77,7 +88,8 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     memcpy(p_bond, p_nao, (size_t)nn * sizeof(float));
     for (int64_t i = 0; i < n; i++) {
         if (p_nao[i * n + i] >= 1.90f) {
-            for (int64_t j = 0; j < n; j++) p_bond[i * n + j] = p_bond[j * n + i] = 0.0f;
+            for (int64_t j = 0; j < n; j++)
+                p_bond[i * n + j] = p_bond[j * n + i] = 0.0f;
         }
     }
 
@@ -85,7 +97,8 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     float *sce = gdft_take((size_t)(n * nmo) * sizeof(float));
     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, s_ao, n, w->C_f, nmo, 0.0f, sc, nmo);
     for (int64_t mu = 0; mu < n; mu++)
-        for (int64_t k = 0; k < nmo; k++) sce[mu * nmo + k] = sc[mu * nmo + k] * (float)w->eps[k];
+        for (int64_t k = 0; k < nmo; k++)
+            sce[mu * nmo + k] = sc[mu * nmo + k] * (float)w->eps[k];
     bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0f, sce, nmo, sc, nmo, 0.0f, f_ao, n);
     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, f_ao, n, s_minv, n, 0.0f, tmp, n);
     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, s_minv, n, tmp, n, 0.0f, f_nao, n);
@@ -97,13 +110,24 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     for (int a = 0; a < m->natm; a++) {
         int64_t a0 = n, a1 = 0;
         for (int64_t mu = 0; mu < n; mu++)
-            if (m->sh_atm[m->ao_sh[mu]] == a) { if (mu < a0) a0 = mu; if (mu + 1 > a1) a1 = mu + 1; }
+            if (m->sh_atm[m->ao_sh[mu]] == a) {
+                if (mu < a0)
+                    a0 = mu;
+                if (mu + 1 > a1)
+                    a1 = mu + 1;
+            }
         for (int b = a + 1; b < m->natm && spec->nbo_nbond < 512; b++) {
             int64_t b0 = n, b1 = 0;
             for (int64_t mu = 0; mu < n; mu++)
-                if (m->sh_atm[m->ao_sh[mu]] == b) { if (mu < b0) b0 = mu; if (mu + 1 > b1) b1 = mu + 1; }
+                if (m->sh_atm[m->ao_sh[mu]] == b) {
+                    if (mu < b0)
+                        b0 = mu;
+                    if (mu + 1 > b1)
+                        b1 = mu + 1;
+                }
             const int64_t na = a1 - a0, nb = b1 - b0, nab = na + nb;
-            if (nab <= 0) continue;
+            if (nab <= 0)
+                continue;
             float *blk = gdft_take((size_t)(nab * nab) * sizeof(float));
             float *occ = gdft_take((size_t)nab * sizeof(float));
             for (int64_t r = 0; r < nab; r++) {
@@ -116,10 +140,13 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
             gdft_eigh_f32(bl, nab, blk, occ);
             for (int64_t k = 0; k < nab && spec->nbo_nbond < 512; k++) {
                 /* Require non-trivial weight on both atoms a and b (delocalized bond) */
-                if (occ[k] < 1.50f) continue;
+                if (occ[k] < 1.50f)
+                    continue;
                 float wa = 0.0f, wb = 0.0f;
-                for (int64_t r = 0; r < na; r++) wa += blk[k * nab + r] * blk[k * nab + r];
-                for (int64_t r = na; r < nab; r++) wb += blk[k * nab + r] * blk[k * nab + r];
+                for (int64_t r = 0; r < na; r++)
+                    wa += blk[k * nab + r] * blk[k * nab + r];
+                for (int64_t r = na; r < nab; r++)
+                    wb += blk[k * nab + r] * blk[k * nab + r];
                 if (wa > 0.1f && wb > 0.1f) {
                     const int idx = spec->nbo_nbond++;
                     spec->nbo_b_atm[2 * idx + 0] = a;
@@ -133,14 +160,17 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     /* Second-order perturbation E(2) = q_i |F_ij|^2 / (eps_j - eps_i) in kcal/mol between occupied & empty NAOs */
     double e2_max = 0.0;
     for (int64_t i = 0; i < n; i++) {
-        if (p_nao[i * n + i] < 0.8f) continue;
+        if (p_nao[i * n + i] < 0.8f)
+            continue;
         for (int64_t j = 0; j < n; j++) {
-            if (p_nao[j * n + j] > 0.5f || m->sh_atm[m->ao_sh[i]] == m->sh_atm[m->ao_sh[j]]) continue;
+            if (p_nao[j * n + j] > 0.5f || m->sh_atm[m->ao_sh[i]] == m->sh_atm[m->ao_sh[j]])
+                continue;
             const double de = (double)(f_nao[j * n + j] - f_nao[i * n + i]);
             if (de > 0.05) {
                 const double fij = (double)f_nao[i * n + j];
                 const double e2 = (double)p_nao[i * n + i] * (fij * fij) / de * 627.5095;
-                if (e2 > e2_max) e2_max = e2;
+                if (e2 > e2_max)
+                    e2_max = e2;
             }
         }
     }

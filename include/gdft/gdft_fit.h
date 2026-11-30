@@ -1,8 +1,8 @@
 /* Kernels of src/integrals/fit.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,7 +35,7 @@ void gdft_big_free(void *mem);
  * @param[out] store Fitting factors `(nfit, n, n)`, or raw integrals `(naux, n*(n+1)/2)` when @p pack is set; release with `gdft_big_free`.
  * @return Number of fitting modes `nfit`, 0 on failure.
  */
-int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3, const int64_t * offs, int64_t norb, const double * schwarz, double tol, double metric_tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, int64_t pack, gdft_metfac * mf, float ** store, int64_t nthreads);
+int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3, const int64_t *offs, int64_t norb, const double *schwarz, double tol, double metric_tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t pack, gdft_metfac *mf, float **store, int64_t nthreads);
 
 /**
  * @brief Add the fitted Coulomb and exchange nuclear gradient.
@@ -51,7 +51,7 @@ int64_t gdft_df_make(const void * blas, int64_t fn2, int64_t w2, int64_t fn3, in
  * @param[in,out] grad Nuclear gradient, shape `(natm, 3)`, accumulated.
  * @return 0 on success, 1 on allocation failure.
  */
-int gdft_df_grad(const void * blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float * store, const gdft_metfac * mf, int64_t pack, const int64_t * offs, int64_t norb, const double * schwarz, const double * dens, const float * const * occ, const int64_t * no, int64_t nset, double hyb_x, double tol, int * atm, int64_t natm, int * bas, int64_t nbas, double * env, double * grad, int64_t nthreads);
+int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const float *store, const gdft_metfac *mf, int64_t pack, const int64_t *offs, int64_t norb, const double *schwarz, const double *dens, const float *const *occ, const int64_t *no, int64_t nset, double hyb_x, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, double *grad, int64_t nthreads);
 
 #ifdef __cplusplus
 }

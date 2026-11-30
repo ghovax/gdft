@@ -14,14 +14,18 @@ extern "C" {
 #endif
 
 enum { GDFT_TRC_NARG = 3 };
-enum { GDFT_TRC_SPAN, GDFT_TRC_COUNT };
+enum { GDFT_TRC_SPAN,
+    GDFT_TRC_COUNT };
 /* allocation counters, cumulative bytes since the start of the trace */
-enum { GDFT_MEM_ARENA, GDFT_MEM_SCR, GDFT_MEM_BIG, GDFT_MEM_KINDS };
+enum { GDFT_MEM_ARENA,
+    GDFT_MEM_SCR,
+    GDFT_MEM_BIG,
+    GDFT_MEM_KINDS };
 
 typedef struct {
     const char *name, *cat;
     double ts, dur; /* seconds on CLOCK_MONOTONIC */
-    int tid, kind;  /* recording slot, GDFT_TRC_SPAN or GDFT_TRC_COUNT */
+    int tid, kind; /* recording slot, GDFT_TRC_SPAN or GDFT_TRC_COUNT */
     int narg;
     const char *key[GDFT_TRC_NARG];
     double val[GDFT_TRC_NARG]; /* val[0] is the value of a counter */
@@ -95,7 +99,8 @@ static inline gdft_scope gdft_scope_open(const char *cat, const char *name) {
 }
 
 static inline void gdft_scope_arg(gdft_scope *s, const char *key, double val) {
-    if (__builtin_expect(s->name != 0, 0) && s->narg < GDFT_TRC_NARG) s->key[s->narg] = key, s->val[s->narg++] = val;
+    if (__builtin_expect(s->name != 0, 0) && s->narg < GDFT_TRC_NARG)
+        s->key[s->narg] = key, s->val[s->narg++] = val;
 }
 
 static inline void gdft_scope_close(gdft_scope *s) {

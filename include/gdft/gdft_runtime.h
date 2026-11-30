@@ -1,8 +1,8 @@
 /* Kernels of src/runtime.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,7 +19,7 @@ extern "C" {
  * @param[in] items Number of input rows.
  * @param[in] wid Row width (number of columns per row).
  */
-void gdft_grp_sum(float * out, int64_t grps, const int64_t * own, const float * rows, int64_t items, int64_t wid);
+void gdft_grp_sum(float *out, int64_t grps, const int64_t *own, const float *rows, int64_t items, int64_t wid);
 
 #ifdef __cplusplus
 }

@@ -1,7 +1,7 @@
 /* Grimme D3 zero-damping (GD3) and Becke-Johnson damping (GD3BJ) dispersion energy and analytic gradient. */
-#include "priv.h"
 #include "d3_tbl.h"
 #include "gdft_arena.h"
+#include "priv.h"
 
 static const float D3_K1 = 16.0f, D3_K2 = 4.0f / 3.0f, D3_K3 = 4.0f;
 
@@ -13,10 +13,12 @@ static float c6_pair(int za, int zb, float sa, float sb) {
 }
 
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad) {
-    if (!job->disp) return 0;
+    if (!job->disp)
+        return 0;
     const int natm = m->natm;
     for (int a = 0; a < natm; a++)
-        if (m->z[a] <= 0 || m->z[a] > D3_ZMAX) return -1;
+        if (m->z[a] <= 0 || m->z[a] > D3_ZMAX)
+            return -1;
 
     const gdft_mark amark = gdft_arena_mark();
     float *cn = gdft_take_zeros((size_t)natm * sizeof(float));
@@ -33,7 +35,8 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
             const float dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
             const float dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
             const float r = sqrtf(dx * dx + dy * dy + dz * dz);
-            if (r < 1e-6f) continue;
+            if (r < 1e-6f)
+                continue;
             const float rcov = D3_K2 * (ra + D3_RCOV[m->z[b]]);
             const float ex = expf(-D3_K1 * (rcov / r - 1.0f));
             const float f = 1.0f / (1.0f + ex);
@@ -63,7 +66,8 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
         const float inv_w = sum_w > 1e-30f ? 1.0f / sum_w : 0.0f;
         for (int i = 0; i < nr; i++) {
             const float wi = wt[a * 4 + i] * inv_w;
-            if (grad) dwt[a * 4 + i] = (dwt[a * 4 + i] - wi * sum_dw) * inv_w;
+            if (grad)
+                dwt[a * 4 + i] = (dwt[a * 4 + i] - wi * sum_dw) * inv_w;
             wt[a * 4 + i] = wi;
         }
     }
@@ -84,7 +88,8 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
             const float dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
             const float dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
             const float r2 = dx * dx + dy * dy + dz * dz, r = sqrtf(r2);
-            if (r < 1e-6f) continue;
+            if (r < 1e-6f)
+                continue;
 
             float c6 = 0.0f, dc6_da = 0.0f, dc6_db = 0.0f;
             for (int i = 0; i < nra; i++) {
@@ -144,14 +149,16 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
                 const float dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
                 const float dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
                 const float r = sqrtf(dx * dx + dy * dy + dz * dz);
-                if (r < 1e-6f) continue;
+                if (r < 1e-6f)
+                    continue;
                 const double c = (double)((dE_dcn[a] + dE_dcn[b]) * dcn_dr[a * natm + b] / r);
                 grad[3 * a + 0] += c * dx, grad[3 * a + 1] += c * dy, grad[3 * a + 2] += c * dz;
                 grad[3 * b + 0] -= c * dx, grad[3 * b + 1] -= c * dy, grad[3 * b + 2] -= c * dz;
             }
         }
     }
-    if (energy) *energy += e_tot;
+    if (energy)
+        *energy += e_tot;
     gdft_arena_free(amark);
     return 0;
 }

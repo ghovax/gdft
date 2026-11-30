@@ -1,21 +1,20 @@
+#include "../include/gdft/gdft_trc.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../include/gdft/gdft_trc.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#include <math.h>
+#include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_contract.h"
-#include "gdft_scratch.h"
-#include "gdft_arena.h"
 #include "gdft_linalg.h"
+#include "gdft_scratch.h"
+#include <math.h>
 
 void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha,
-                const float *a, int64_t lda, float beta, float *c, int64_t ldc);
-
+    const float *a, int64_t lda, float beta, float *c, int64_t ldc);
 
 /* Density-fitted exchange K = sum_P (B_P C)(B_P C)^T. Each thread writes B_P C straight into column blocks of an
  * (n x chunk*o) buffer and finishes every chunk with one symmetric rank-k update; no transposes. Threads accumulate
@@ -34,29 +33,34 @@ static inline int thr_idx(void) {
 
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
 int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const float *facs,
-                 const float *c, int64_t chunk, int nthreads, double *ex) {
-    if (n <= 0 || o <= 0 || naux <= 0) { if (n > 0) memset(ex, 0, (size_t)(n * n) * sizeof(double)); return 0; }
+    const float *c, int64_t chunk, int nthreads, double *ex) {
+    if (n <= 0 || o <= 0 || naux <= 0) {
+        if (n > 0)
+            memset(ex, 0, (size_t)(n * n) * sizeof(double));
+        return 0;
+    }
     GDFT_SPAN_FN("scf");
     const int saved = blas->get_threads ? blas->get_threads() : 0;
-    if (blas->set_threads) blas->set_threads(1);
+    if (blas->set_threads)
+        blas->set_threads(1);
     int failed = 0;
     double *parts = gdft_scr(3, (size_t)nthreads * (size_t)(n * n) * sizeof(double));
-    if (!parts) return 1;
+    if (!parts)
+        return 1;
     memset(parts, 0, (size_t)nthreads * (size_t)(n * n) * sizeof(double));
     int64_t eff_chunk = chunk;
-    while (eff_chunk > 8 && (2 * (size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(float) > (256u << 10) ||
-           (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))
+    while (eff_chunk > 8 && (2 * (size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(float) > (256u << 10) || (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))
         eff_chunk >>= 1;
 #ifdef __EMSCRIPTEN__
-/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-int *const failp = &failed;
+    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+    int *const failp = &failed;
 #pragma omp parallel num_threads(nthreads)
 #else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
 #endif
     {
 #ifdef __EMSCRIPTEN__
-    int failed = 0;
+        int failed = 0;
 #else
 #endif
         GDFT_SPAN_WORK("scf");
@@ -67,7 +71,8 @@ int *const failp = &failed;
         failed = !half || !part || !flat;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
-            if (failed) continue;
+            if (failed)
+                continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1.0f, facs + start * n * n, n, c, o, 0.0f, flat, o);
             const int64_t nbo = nb * o;
@@ -78,7 +83,8 @@ int *const failp = &failed;
                     const float *restrict src = fbase + mu * o;
                     float *restrict dst = hbase + mu * nbo;
 #pragma omp simd
-                    for (int64_t i = 0; i < o; i++) dst[i] = src[i];
+                    for (int64_t i = 0; i < o; i++)
+                        dst[i] = src[i];
                 }
             }
             blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nbo, 1.0f, half, nbo, 0.0f, part, n);
@@ -86,78 +92,83 @@ int *const failp = &failed;
                 double *restrict mi = mine + i * n;
                 const float *restrict pi = part + i * n;
 #pragma omp simd
-                for (int64_t j = 0; j <= i; j++) mi[j] += (double)pi[j];
+                for (int64_t j = 0; j <= i; j++)
+                    mi[j] += (double)pi[j];
             }
         }
 #ifdef __EMSCRIPTEN__
 #pragma omp atomic
-    *failp |= failed;
-}
+        *failp |= failed;
+    }
 #else
     }
 #endif
-    if (!failed) reduce(ex, parts, (int64_t)(n * n), nthreads);
+    if (!failed)
+        reduce(ex, parts, (int64_t)(n * n), nthreads);
     for (int64_t i = 0; i < n; i++)
-        for (int64_t j = 0; j < i; j++) ex[j * n + i] = ex[i * n + j];
-    if (blas->set_threads) blas->set_threads(saved);
+        for (int64_t j = 0; j < i; j++)
+            ex[j * n + i] = ex[i * n + j];
+    if (blas->set_threads)
+        blas->set_threads(saved);
     return failed;
 }
 
 /* In-place X <- R^T X for upper-triangular R: parallel over column blocks, row blocks processed bottom-up so every
  * GEMM reads only rows not yet overwritten. Half the flops of a general product. */
 
-
-enum { ROWS = 128, COLS = 384 };
+enum { ROWS = 128,
+    COLS = 384 };
 
 /* r (n, n) upper triangular, x (n, m) overwritten. */
 int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, int nthreads,
-                                       double *x) {
+    double *x) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
-    if (blas->set_threads) blas->set_threads(1);
+    if (blas->set_threads)
+        blas->set_threads(1);
     int failed = 0;
 #ifdef __EMSCRIPTEN__
-/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-int *const failp = &failed;
+    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+    int *const failp = &failed;
 #pragma omp parallel num_threads(nthreads)
 #else
 #pragma omp parallel num_threads(nthreads) reduction(| : failed)
 #endif
     {
 #ifdef __EMSCRIPTEN__
-    int failed = 0;
+        int failed = 0;
 #else
 #endif
-    GDFT_SPAN_WORK("scf");
+        GDFT_SPAN_WORK("scf");
         double *part = gdft_scr(0, (size_t)ROWS * COLS * sizeof(double));
         failed = !part;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t h0 = 0; h0 < m; h0 += COLS) {
-            if (failed) continue;
+            if (failed)
+                continue;
             const int64_t wid = m - h0 < COLS ? m - h0 : COLS;
             for (int64_t blk = (n - 1) / ROWS; blk >= 0; blk--) {
                 const int64_t start = blk * ROWS, rows = n - start < ROWS ? n - start : ROWS;
                 blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, rows, wid, start + rows, 1.0, r + start, n, x + h0, m, 0.0,
-                            part, wid);
+                    part, wid);
                 for (int64_t i = 0; i < rows; i++)
                     memcpy(x + (start + i) * m + h0, part + i * wid, (size_t)wid * sizeof(double));
             }
         }
 #ifdef __EMSCRIPTEN__
 #pragma omp atomic
-    *failp |= failed;
-}
+        *failp |= failed;
+    }
 #else
     }
 #endif
-    if (blas->set_threads) blas->set_threads(saved);
+    if (blas->set_threads)
+        blas->set_threads(saved);
     return failed;
 }
 
 /* Consolidated C kernels for SCF DIIS, solver linear algebra, and seminumerical COSX exchange. */
-
-
 
 static int pulay_solve(const gdft_blas *blas, int64_t cnt, double *ovlp, double *coeff) {
     const int64_t n = cnt + 1;
@@ -168,12 +179,15 @@ static int pulay_solve(const gdft_blas *blas, int64_t cnt, double *ovlp, double 
     for (int64_t i = 0; i < cnt; i++) {
         for (int64_t j = 0; j < cnt; j++) {
             const double val = fabs(ovlp[i * cnt + j]);
-            if (val > scl) scl = val;
+            if (val > scl)
+                scl = val;
         }
     }
-    if (!(scl > 0.0)) scl = 1.0;
+    if (!(scl > 0.0))
+        scl = 1.0;
     for (int64_t i = 0; i < cnt; i++) {
-        for (int64_t j = 0; j < cnt; j++) system[i * n + j] = ovlp[i * cnt + j] / scl;
+        for (int64_t j = 0; j < cnt; j++)
+            system[i * n + j] = ovlp[i * cnt + j] / scl;
         system[i * n + cnt] = system[cnt * n + i] = -1.0;
     }
     const int info = gdft_eigh(blas, n, system, vals);
@@ -184,20 +198,23 @@ static int pulay_solve(const gdft_blas *blas, int64_t cnt, double *ovlp, double 
     double max = 0.0;
     for (int64_t k = 0; k < n; k++) {
         const double av = fabs(vals[k]);
-        if (av > max) max = av;
+        if (av > max)
+            max = av;
     }
     memset(coeff, 0, (size_t)cnt * sizeof(double));
     for (int64_t k = 0; k < n; k++) {
-        if (fabs(vals[k]) <= 1.0e-12 * max) continue;
+        if (fabs(vals[k]) <= 1.0e-12 * max)
+            continue;
         const double proj = -system[k * n + cnt] / vals[k];
-        for (int64_t i = 0; i < cnt; i++) coeff[i] += proj * system[k * n + i];
+        for (int64_t i = 0; i < cnt; i++)
+            coeff[i] += proj * system[k * n + i];
     }
     gdft_arena_free(mark);
     return 0;
 }
 
 int gdft_scf_diis_f(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t err_len,
-                                const float *const *vecs, const float *const *errors, float *out) {
+    const float *const *vecs, const float *const *errors, float *out) {
     GDFT_SPAN_FN("scf");
     const gdft_mark mark = gdft_arena_mark();
     double *ovlp = gdft_take((size_t)(cnt * cnt) * sizeof(double));
@@ -207,7 +224,8 @@ int gdft_scf_diis_f(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
         for (int64_t j = 0; j <= i; j++) {
             const float *ej = errors[j];
             double sum = 0.0;
-            for (int64_t k = 0; k < err_len; k++) sum += (double)ei[k] * (double)ej[k];
+            for (int64_t k = 0; k < err_len; k++)
+                sum += (double)ei[k] * (double)ej[k];
             ovlp[i * cnt + j] = ovlp[j * cnt + i] = sum;
         }
     }
@@ -220,14 +238,15 @@ int gdft_scf_diis_f(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
     for (int64_t i = 0; i < cnt; i++) {
         const float w = (float)coeff[i];
         const float *restrict vi = vecs[i];
-        for (int64_t k = 0; k < vec_len; k++) out[k] += w * vi[k];
+        for (int64_t k = 0; k < vec_len; k++)
+            out[k] += w * vi[k];
     }
     gdft_arena_free(mark);
     return 0;
 }
 
 int gdft_scf_diis_d(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t err_len,
-                                const double *const *vecs, const double *const *errors, double *out) {
+    const double *const *vecs, const double *const *errors, double *out) {
     GDFT_SPAN_FN("scf");
     const gdft_mark mark = gdft_arena_mark();
     double *ovlp = gdft_take((size_t)(cnt * cnt) * sizeof(double));
@@ -248,12 +267,12 @@ int gdft_scf_diis_d(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
     for (int64_t i = 0; i < cnt; i++) {
         const double w = coeff[i];
         const double *restrict vi = vecs[i];
-        for (int64_t k = 0; k < vec_len; k++) out[k] += w * vi[k];
+        for (int64_t k = 0; k < vec_len; k++)
+            out[k] += w * vi[k];
     }
     gdft_arena_free(mark);
     return 0;
 }
-
 
 int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const float *ovlp, float tol, float *out) {
     GDFT_SPAN_FN("scf");
@@ -261,7 +280,8 @@ int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const float *ovlp, flo
     const gdft_mark mark = gdft_arena_mark();
     double *a = gdft_take((size_t)(n * n) * sizeof(double));
     double *w = gdft_take((size_t)n * sizeof(double));
-    for (int64_t i = 0; i < n * n; i++) a[i] = (double)ovlp[i];
+    for (int64_t i = 0; i < n * n; i++)
+        a[i] = (double)ovlp[i];
     if (gdft_eigh(blas, n, a, w) != 0) {
         gdft_arena_free(mark);
         return -1;
@@ -269,14 +289,17 @@ int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const float *ovlp, flo
     int64_t m = 0;
     const double tol_d = (double)tol;
     for (int64_t k = 0; k < n; k++) {
-        if (w[k] > tol_d) m++;
+        if (w[k] > tol_d)
+            m++;
     }
     int64_t col = 0;
     for (int64_t k = 0; k < n; k++) {
-        if (!(w[k] > tol_d)) continue;
+        if (!(w[k] > tol_d))
+            continue;
         const double inv_sqrt = 1.0 / sqrt(w[k]);
         const double *vec = a + k * n;
-        for (int64_t j = 0; j < n; j++) out[j * m + col] = (float)(vec[j] * inv_sqrt);
+        for (int64_t j = 0; j < n; j++)
+            out[j * m + col] = (float)(vec[j] * inv_sqrt);
         col++;
     }
     gdft_arena_free(mark);
@@ -284,7 +307,7 @@ int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const float *ovlp, flo
 }
 
 int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, double tol, double *out,
-                        double *edge) {
+    double *edge) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -297,16 +320,20 @@ int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, do
     }
     int64_t m = 0;
     for (int64_t k = 0; k < n; k++) {
-        if (w[k] > tol) m++;
+        if (w[k] > tol)
+            m++;
     }
     /* the eigenvalues ascend */
-    if (edge) edge[0] = m ? w[n - m] : 0.0, edge[1] = m < n ? w[n - m - 1] : -1.0;
+    if (edge)
+        edge[0] = m ? w[n - m] : 0.0, edge[1] = m < n ? w[n - m - 1] : -1.0;
     int64_t col = 0;
     for (int64_t k = 0; k < n; k++) {
-        if (!(w[k] > tol)) continue;
+        if (!(w[k] > tol))
+            continue;
         const double inv_sqrt = 1.0 / sqrt(w[k]);
         const double *vec = a + k * n;
-        for (int64_t j = 0; j < n; j++) out[j * m + col] = vec[j] * inv_sqrt;
+        for (int64_t j = 0; j < n; j++)
+            out[j * m + col] = vec[j] * inv_sqrt;
         col++;
     }
     gdft_arena_free(mark);
@@ -314,7 +341,7 @@ int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, do
 }
 
 int gdft_scf_diag_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const float *fock,
-                           const float *x, float *coeff, float *evals) {
+    const float *x, float *coeff, float *evals) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -344,7 +371,7 @@ int gdft_scf_diag_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
 }
 
 void gdft_scf_dens_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cnt, const float *c,
-                        const int64_t *occ_idx, const float *occ_wts, float *fac, float *dens) {
+    const int64_t *occ_idx, const float *occ_wts, float *fac, float *dens) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     if (occ_cnt <= 0) {
@@ -354,7 +381,8 @@ void gdft_scf_dens_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
     for (int64_t i = 0; i < n; i++) {
         const float *ci = c + i * m;
         float *fi = fac + i * occ_cnt;
-        for (int64_t k = 0; k < occ_cnt; k++) fi[k] = ci[occ_idx[k]] * occ_wts[k];
+        for (int64_t k = 0; k < occ_cnt; k++)
+            fi[k] = ci[occ_idx[k]] * occ_wts[k];
     }
 #ifndef __APPLE__
     (void)blas;
@@ -363,12 +391,13 @@ void gdft_scf_dens_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
     blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0f, fac, occ_cnt, 0.0f, dens, n);
 #endif
     for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = 0; j < i; j++) dens[j * n + i] = dens[i * n + j];
+        for (int64_t j = 0; j < i; j++)
+            dens[j * n + i] = dens[i * n + j];
     }
 }
 
 void gdft_scf_grad_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const float *fock,
-                                 const float *dens, const float *ovlp, const float *x, float *error) {
+    const float *dens, const float *ovlp, const float *x, float *error) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -396,7 +425,7 @@ void gdft_scf_grad_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m,
 }
 
 void gdft_scf_lsh_f(const gdft_blas *blas, int64_t nch, int64_t n, const float *fock, const float *dens,
-                            const float *ovlp, float sh, float occ, float *out) {
+    const float *ovlp, float sh, float occ, float *out) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -409,13 +438,14 @@ void gdft_scf_lsh_f(const gdft_blas *blas, int64_t nch, int64_t n, const float *
         float *os = out + s * n * n;
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, ovlp, n, ds, n, 0.0f, tmp, n);
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, tmp, n, ovlp, n, 0.0f, sds, n);
-        for (int64_t k = 0; k < n * n; k++) os[k] = fs[k] + sh * (ovlp[k] - sds[k] * inv_occ);
+        for (int64_t k = 0; k < n * n; k++)
+            os[k] = fs[k] + sh * (ovlp[k] - sds[k] * inv_occ);
     }
     gdft_arena_free(mark);
 }
 
 int gdft_scf_oocc_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ, const float *c,
-                                  const float *ovlp, float *out) {
+    const float *ovlp, float *out) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     if (occ <= 0) {
@@ -431,10 +461,12 @@ int gdft_scf_oocc_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ, co
     double *metric_d = gdft_take((size_t)(occ * occ) * sizeof(double));
     double *w_d = gdft_take((size_t)occ * sizeof(double));
 
-    for (int64_t i = 0; i < n; i++) memcpy(co + i * occ, c + i * m, (size_t)occ * sizeof(float));
+    for (int64_t i = 0; i < n; i++)
+        memcpy(co + i * occ, c + i * m, (size_t)occ * sizeof(float));
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, occ, n, 1.0f, ovlp, n, co, occ, 0.0f, tmp, occ);
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, occ, occ, n, 1.0f, co, occ, tmp, occ, 0.0f, metric, occ);
-    for (int64_t i = 0; i < occ * occ; i++) metric_d[i] = (double)metric[i];
+    for (int64_t i = 0; i < occ * occ; i++)
+        metric_d[i] = (double)metric[i];
     const int info = gdft_eigh(blas, occ, metric_d, w_d);
     if (info != 0) {
         gdft_arena_free(mark);
@@ -452,15 +484,16 @@ int gdft_scf_oocc_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ, co
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, occ, occ, 1.0f, co, occ, inv_sqrt, occ, 0.0f, co_new, occ);
     for (int64_t i = 0; i < n; i++) {
         memcpy(out + i * m, co_new + i * occ, (size_t)occ * sizeof(float));
-        if (occ < m) memcpy(out + i * m + occ, c + i * m + occ, (size_t)(m - occ) * sizeof(float));
+        if (occ < m)
+            memcpy(out + i * m + occ, c + i * m + occ, (size_t)(m - occ) * sizeof(float));
     }
     gdft_arena_free(mark);
     return 0;
 }
 
 void gdft_scf_roks_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop,
-                          const float *fock_a, const float *fock_b, const float *orbs, const float *ovlp,
-                          const float *x, float *z_eff, float *error) {
+    const float *fock_a, const float *fock_b, const float *orbs, const float *ovlp,
+    const float *x, float *z_eff, float *error) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -479,7 +512,8 @@ void gdft_scf_roks_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t closed
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, fock_b, n, orbs, m, 0.0f, tmp, m);
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0f, orbs, m, tmp, m, 0.0f, fb_mo, m);
 
-    for (int64_t k = 0; k < m * m; k++) eff_mo[k] = 0.5f * (fa_mo[k] + fb_mo[k]);
+    for (int64_t k = 0; k < m * m; k++)
+        eff_mo[k] = 0.5f * (fa_mo[k] + fb_mo[k]);
     for (int64_t i = 0; i < closed; i++) {
         for (int64_t j = closed; j < open_stop; j++) {
             eff_mo[i * m + j] = fb_mo[i * m + j];
@@ -533,17 +567,17 @@ void gdft_scf_roks_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t closed
 #endif
 float gdft_scf_max_f(int64_t cnt, const float *a) {
 #ifdef __EMSCRIPTEN__
-    float best = 0.0f, part[GDFT_MAX_TEAM] = {0.0f};
+    float best = 0.0f, part[GDFT_MAX_TEAM] = { 0.0f };
 #pragma omp parallel if (cnt > 4096) num_threads(omp_get_max_threads() < GDFT_MAX_TEAM ? omp_get_max_threads() : GDFT_MAX_TEAM)
 #else
     float best = 0.0f;
 #pragma omp parallel if (cnt > 4096)
 #endif
-{
-    GDFT_SPAN_WORK("scf");
+    {
+        GDFT_SPAN_WORK("scf");
 #ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    float mine = 0.0f;
+        /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+        float mine = 0.0f;
 #pragma omp for nowait
 #else
 #pragma omp for reduction(max : best) nowait
@@ -551,20 +585,23 @@ float gdft_scf_max_f(int64_t cnt, const float *a) {
         for (int64_t i = 0; i < cnt; i++) {
             const float v = fabsf(a[i]);
 #ifdef __EMSCRIPTEN__
-            if (v > mine) mine = v;
+            if (v > mine)
+                mine = v;
 #else
-            if (v > best) best = v;
+            if (v > best)
+                best = v;
 #endif
         }
 #ifdef __EMSCRIPTEN__
-    /* each worker's maximum in a slot of its own: LLVM also crashes generating a critical section */
-    part[omp_get_thread_num() % GDFT_MAX_TEAM] = mine;
+        /* each worker's maximum in a slot of its own: LLVM also crashes generating a critical section */
+        part[omp_get_thread_num() % GDFT_MAX_TEAM] = mine;
 #else
 #endif
-}
+    }
 #ifdef __EMSCRIPTEN__
     for (int k = 0; k < GDFT_MAX_TEAM; k++)
-        if (part[k] > best) best = part[k];
+        if (part[k] > best)
+            best = part[k];
 #else
 #endif
     return best;
@@ -573,37 +610,40 @@ float gdft_scf_max_f(int64_t cnt, const float *a) {
 double gdft_scf_tr_f(int64_t cnt, const float *a, const float *b) {
     double sum = 0.0;
 #pragma omp parallel if (cnt > 4096)
-{
-    GDFT_SPAN_WORK("scf");
+    {
+        GDFT_SPAN_WORK("scf");
 #ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    double mine = 0.0;
+        /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
+        double mine = 0.0;
 #pragma omp for nowait
-        for (int64_t i = 0; i < cnt; i++) mine += (double)a[i] * (double)b[i];
+        for (int64_t i = 0; i < cnt; i++)
+            mine += (double)a[i] * (double)b[i];
 #pragma omp atomic
-    sum += mine;
+        sum += mine;
 #else
 #pragma omp for reduction(+ : sum) nowait
-        for (int64_t i = 0; i < cnt; i++) sum += (double)a[i] * (double)b[i];
+        for (int64_t i = 0; i < cnt; i++)
+            sum += (double)a[i] * (double)b[i];
 #endif
-}
+    }
     return sum;
 }
 
 void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const float *a, float *out) {
     GDFT_SPAN_FN("scf");
-    if (nspin <= 0) return;
+    if (nspin <= 0)
+        return;
     memcpy(out, a, (size_t)nn * sizeof(float));
     for (int64_t s = 1; s < nspin; s++) {
         const float *as = a + s * nn;
-        for (int64_t k = 0; k < nn; k++) out[k] += as[k];
+        for (int64_t k = 0; k < nn; k++)
+            out[k] += as[k];
     }
 }
 
-
 void gdft_cosx_vecs(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts,
-                         const float *dens, const int64_t *idx, const float *vals, const float *df,
-                         float *vecs) {
+    const float *dens, const int64_t *idx, const float *vals, const float *df,
+    float *vecs) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("npts", npts);
@@ -616,19 +656,20 @@ void gdft_cosx_vecs(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act
         for (int64_t i = 0; i < n; i++) {
             const float *di = ds + i * n;
             float *sub_i = d_sub + i * act;
-            for (int64_t a = 0; a < act; a++) sub_i[a] = di[idx[a]];
+            for (int64_t a = 0; a < act; a++)
+                sub_i[a] = di[idx[a]];
         }
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npts, act, 1.0f, d_sub, act, vals, npts,
-                    0.0f, plain_out, npts);
+            0.0f, plain_out, npts);
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npts, n, 1.0f, ds, n, df, npts, 0.0f,
-                    df_out, npts);
+            df_out, npts);
     }
     gdft_arena_free(mark);
 }
 
 void gdft_cosx_acc(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts,
-                            const int64_t *idx, const float *vals, const float *df_bas,
-                            const float *wts, const float *ctr, float *out) {
+    const int64_t *idx, const float *vals, const float *df_bas,
+    const float *wts, const float *ctr, float *out) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("npts", npts);
@@ -643,22 +684,25 @@ void gdft_cosx_acc(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act,
         for (int64_t i = 0; i < n; i++) {
             const float *pi = plain + i * npts;
             float *wi = wtd + i * npts;
-            for (int64_t p = 0; p < npts; p++) wi[p] = pi[p] * wts[p];
+            for (int64_t p = 0; p < npts; p++)
+                wi[p] = pi[p] * wts[p];
         }
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, npts, 1.0f, df_bas, npts, wtd,
-                    npts, 1.0f, out_s, n);
+            npts, 1.0f, out_s, n);
 
         for (int64_t i = 0; i < n; i++) {
             const float *fi = df + i * npts;
             float *wi = wtd + i * npts;
-            for (int64_t p = 0; p < npts; p++) wi[p] = fi[p] * wts[p];
+            for (int64_t p = 0; p < npts; p++)
+                wi[p] = fi[p] * wts[p];
         }
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, act, n, npts, 1.0f, vals, npts, wtd,
-                    npts, 0.0f, tmp_an, n);
+            npts, 0.0f, tmp_an, n);
         for (int64_t a = 0; a < act; a++) {
             float *dst = out_s + idx[a] * n;
             const float *src = tmp_an + a * n;
-            for (int64_t j = 0; j < n; j++) dst[j] += src[j];
+            for (int64_t j = 0; j < n; j++)
+                dst[j] += src[j];
         }
     }
     gdft_arena_free(mark);
@@ -667,13 +711,14 @@ void gdft_cosx_acc(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t act,
 void gdft_cosx_sym(int64_t nspin, int64_t n, float *out) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
-    for (int64_t s = 0; s < nspin; s++) gdft_symz(n, out + s * n * n, 0.25f, 1.0f, 0, out + s * n * n, 1);
+    for (int64_t s = 0; s < nspin; s++)
+        gdft_symz(n, out + s * n * n, 0.25f, 1.0f, 0, out + s * n * n, 1);
 }
 
 int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs, int64_t nshell,
-                               const int64_t *fn_shs, int64_t npairs, const int64_t *sh0,
-                               const int64_t *sh1, const float *pair_bounds, float tol,
-                               int64_t *kp0, int64_t *kp1) {
+    const int64_t *fn_shs, int64_t npairs, const int64_t *sh0,
+    const int64_t *sh1, const float *pair_bounds, float tol,
+    int64_t *kp0, int64_t *kp1) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("npts", npts);
@@ -686,11 +731,13 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs,
             const float *row = vecs + c * stride + f * npts;
             for (int64_t p = 0; p < npts; p++) {
                 const float av = fabsf(row[p]);
-                if (av > fmax) fmax = av;
+                if (av > fmax)
+                    fmax = av;
             }
         }
         const int64_t sh = fn_shs[f];
-        if (fmax > max[sh]) max[sh] = fmax;
+        if (fmax > max[sh])
+            max[sh] = fmax;
     }
     int64_t kept = 0;
     for (int64_t k = 0; k < npairs; k++) {
@@ -710,7 +757,7 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs,
 }
 
 int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
-                           const double *x, double *coeff, double *evals) {
+    const double *x, double *coeff, double *evals) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -740,7 +787,7 @@ int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
 }
 
 void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
-                                 const double *dens, const double *ovlp, const double *x, double *error) {
+    const double *dens, const double *ovlp, const double *x, double *error) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -768,7 +815,7 @@ void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m,
 }
 
 void gdft_scf_dens_d(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cnt, const double *c,
-                        const int64_t *occ_idx, const double *occ_wts, double *fac, double *dens) {
+    const int64_t *occ_idx, const double *occ_wts, double *fac, double *dens) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
     if (occ_cnt <= 0) {
@@ -778,10 +825,12 @@ void gdft_scf_dens_d(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
     for (int64_t i = 0; i < n; i++) {
         const double *ci = c + i * m;
         double *fi = fac + i * occ_cnt;
-        for (int64_t k = 0; k < occ_cnt; k++) fi[k] = ci[occ_idx[k]] * occ_wts[k];
+        for (int64_t k = 0; k < occ_cnt; k++)
+            fi[k] = ci[occ_idx[k]] * occ_wts[k];
     }
     blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0, fac, occ_cnt, 0.0, dens, n);
     for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = 0; j < i; j++) dens[j * n + i] = dens[i * n + j];
+        for (int64_t j = 0; j < i; j++)
+            dens[j * n + i] = dens[i * n + j];
     }
 }

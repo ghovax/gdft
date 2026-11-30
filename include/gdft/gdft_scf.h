@@ -1,8 +1,8 @@
 /* Kernels of src/scf.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,7 +23,7 @@ extern "C" {
  * @param[out] ex Output exchange matrix @f$ K @f$ in double precision, shape `(n, n)` row-major.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_df_ex_f(const void * blas, int64_t naux, int64_t n, int64_t o, const float * facs, const float * c, int64_t chunk, int nthreads, double * ex);
+int gdft_df_ex_f(const void *blas, int64_t naux, int64_t n, int64_t o, const float *facs, const float *c, int64_t chunk, int nthreads, double *ex);
 /**
  * @brief Apply an upper-triangular transpose @f$ R^\top @f$ in place to a double-precision matrix @f$ X @f$.
  *
@@ -36,7 +36,7 @@ int gdft_df_ex_f(const void * blas, int64_t naux, int64_t n, int64_t o, const fl
  * @param[in,out] x Matrix updated in place to @f$ R^\top X @f$, shape `(n, m)` row-major.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_tri_tmul(const void * blas, int64_t n, int64_t m, const double * r, int nthreads, double * x);
+int gdft_tri_tmul(const void *blas, int64_t n, int64_t m, const double *r, int nthreads, double *x);
 /**
  * @brief Compute a Pulay DIIS extrapolated vector in single precision.
  *
@@ -50,7 +50,7 @@ int gdft_tri_tmul(const void * blas, int64_t n, int64_t m, const double * r, int
  * @param[out] out Extrapolated float32 state vector, length `vec_len`.
  * @return 0 on success, or non-zero LAPACK error code if the Pulay linear system is singular.
  */
-int gdft_scf_diis_f(const void * blas, int64_t cnt, int64_t vec_len, int64_t err_len, const float *const * vecs, const float *const * errors, float * out);
+int gdft_scf_diis_f(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_len, const float *const *vecs, const float *const *errors, float *out);
 /**
  * @brief Compute a Pulay DIIS extrapolated vector in double precision.
  *
@@ -64,7 +64,7 @@ int gdft_scf_diis_f(const void * blas, int64_t cnt, int64_t vec_len, int64_t err
  * @param[out] out Extrapolated float64 state vector, length `vec_len`.
  * @return 0 on success, or non-zero LAPACK error code if the Pulay linear system is singular.
  */
-int gdft_scf_diis_d(const void * blas, int64_t cnt, int64_t vec_len, int64_t err_len, const double *const * vecs, const double *const * errors, double * out);
+int gdft_scf_diis_d(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_len, const double *const *vecs, const double *const *errors, double *out);
 /**
  * @brief Construct the canonical orthogonalization matrix @f$ X = U s^{-1/2} @f$ in single precision.
  *
@@ -77,7 +77,7 @@ int gdft_scf_diis_d(const void * blas, int64_t cnt, int64_t vec_len, int64_t err
  * @param[out] edge Optional: smallest eigenvalue kept and largest eigenvalue dropped, -1 when none is.
  * @return Number of retained orthogonal orbitals `m`, or `-1` if eigendecomposition fails.
  */
-int64_t gdft_scf_orth_f(const void * blas, int64_t n, const float * ovlp, float tol, float * out);
+int64_t gdft_scf_orth_f(const void *blas, int64_t n, const float *ovlp, float tol, float *out);
 /**
  * @brief Construct the canonical orthogonalization matrix @f$ X = U s^{-1/2} @f$ in double precision.
  *
@@ -89,7 +89,7 @@ int64_t gdft_scf_orth_f(const void * blas, int64_t n, const float * ovlp, float 
  * @param[out] out Canonical orthogonalizer @f$ X @f$, shape `(n, m)` row-major where `m` is the returned rank.
  * @return Number of retained orthogonal orbitals `m`, or `-1` if eigendecomposition fails.
  */
-int64_t gdft_scf_orth_d(const void * blas, int64_t n, const double * ovlp, double tol, double * out, double * edge);
+int64_t gdft_scf_orth_d(const void *blas, int64_t n, const double *ovlp, double tol, double *out, double *edge);
 /**
  * @brief Solve the generalized Roothaan-Hall eigenvalue problem @f$ F C = S C \varepsilon @f$ via orthogonalizer @f$ X @f$ in float32.
  *
@@ -104,7 +104,7 @@ int64_t gdft_scf_orth_d(const void * blas, int64_t n, const double * ovlp, doubl
  * @param[out] evals Output MO eigenvalues in Hartree, shape `(nspin, m)` row-major.
  * @return 0 on success, or non-zero LAPACK error code.
  */
-int gdft_scf_diag_f(const void * blas, int64_t nspin, int64_t n, int64_t m, const float * fock, const float * x, float * coeff, float * evals);
+int gdft_scf_diag_f(const void *blas, int64_t nspin, int64_t n, int64_t m, const float *fock, const float *x, float *coeff, float *evals);
 /**
  * @brief Build a weighted AO density matrix @f$ D = \sum_{k \in \text{occ}} w_k^2 C_{\cdot k} C_{\cdot k}^\top @f$ in float32.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`ssyrk`).
@@ -117,7 +117,7 @@ int gdft_scf_diag_f(const void * blas, int64_t nspin, int64_t n, int64_t m, cons
  * @param[out] fac Scratch buffer for weighted occupied orbitals, shape `(n, occ_cnt)`.
  * @param[out] dens Symmetric AO density matrix @f$ D @f$, shape `(n, n)` row-major.
  */
-void gdft_scf_dens_f(const void * blas, int64_t n, int64_t m, int64_t occ_cnt, const float * c, const int64_t * occ_idx, const float * occ_wts, float * fac, float * dens);
+void gdft_scf_dens_f(const void *blas, int64_t n, int64_t m, int64_t occ_cnt, const float *c, const int64_t *occ_idx, const float *occ_wts, float *fac, float *dens);
 /**
  * @brief Compute the orbital gradient / DIIS error matrix @f$ X^\top (F D S - S D F) X @f$ in float32.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -130,7 +130,7 @@ void gdft_scf_dens_f(const void * blas, int64_t n, int64_t m, int64_t occ_cnt, c
  * @param[in] x Canonical orthogonalizer @f$ X @f$, shape `(n, m)` row-major.
  * @param[out] error Antisymmetric orbital gradient matrices in the orthogonal basis, shape `(nspin, m, m)`.
  */
-void gdft_scf_grad_f(const void * blas, int64_t nspin, int64_t n, int64_t m, const float * fock, const float * dens, const float * ovlp, const float * x, float * error);
+void gdft_scf_grad_f(const void *blas, int64_t nspin, int64_t n, int64_t m, const float *fock, const float *dens, const float *ovlp, const float *x, float *error);
 /**
  * @brief Apply virtual-orbital level shifting to AO Fock matrices in float32.
  *
@@ -145,7 +145,7 @@ void gdft_scf_grad_f(const void * blas, int64_t nspin, int64_t n, int64_t m, con
  * @param[in] occ Orbital occupation factor (2.0 for RHF/RKS, 1.0 for UHF/UKS).
  * @param[out] out Level-shifted AO Fock matrices in Hartree, shape `(nch, n, n)` row-major.
  */
-void gdft_scf_lsh_f(const void * blas, int64_t nch, int64_t n, const float * fock, const float * dens, const float * ovlp, float sh, float occ, float * out);
+void gdft_scf_lsh_f(const void *blas, int64_t nch, int64_t n, const float *fock, const float *dens, const float *ovlp, float sh, float occ, float *out);
 /**
  * @brief Symmetrically orthonormalize the occupied MO block under the AO overlap metric @f$ S @f$.
  *
@@ -159,7 +159,7 @@ void gdft_scf_lsh_f(const void * blas, int64_t nch, int64_t n, const float * foc
  * @param[out] out Output MO coefficients with orthonormalized occupied block, shape `(n, m)` row-major.
  * @return 0 on success, or non-zero LAPACK error code.
  */
-int gdft_scf_oocc_f(const void * blas, int64_t n, int64_t m, int64_t occ, const float * c, const float * ovlp, float * out);
+int gdft_scf_oocc_f(const void *blas, int64_t n, int64_t m, int64_t occ, const float *c, const float *ovlp, float *out);
 /**
  * @brief Construct the Guest-Saunders ROKS effective AO Fock matrix and MO gradient.
  *
@@ -177,14 +177,14 @@ int gdft_scf_oocc_f(const void * blas, int64_t n, int64_t m, int64_t occ, const 
  * @param[out] z_eff Symmetrized ROKS effective AO Fock matrix, shape `(n, n)` row-major.
  * @param[out] error ROKS orbital gradient in the orthogonal basis, shape `(m, m)` row-major.
  */
-void gdft_scf_roks_f(const void * blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop, const float * fock_a, const float * fock_b, const float * orbs, const float * ovlp, const float * x, float * z_eff, float * error);
+void gdft_scf_roks_f(const void *blas, int64_t n, int64_t m, int64_t closed, int64_t open_stop, const float *fock_a, const float *fock_b, const float *orbs, const float *ovlp, const float *x, float *z_eff, float *error);
 /**
  * @brief Return the maximum absolute value @f$ \max_i |a_i| @f$ of a float32 array.
  * @param[in] cnt Number of elements.
  * @param[in] a Input float32 array, length `cnt`.
  * @return Maximum absolute element value (`0.0f` if `cnt <= 0`).
  */
-float gdft_scf_max_f(int64_t cnt, const float * a);
+float gdft_scf_max_f(int64_t cnt, const float *a);
 /**
  * @brief Compute the inner product / matrix trace @f$ \sum_i a_i b_i @f$ of two float32 arrays in double precision.
  * @param[in] cnt Number of elements.
@@ -192,7 +192,7 @@ float gdft_scf_max_f(int64_t cnt, const float * a);
  * @param[in] b Second float32 array, length `cnt`.
  * @return Double-precision inner product @f$ \sum_{i=0}^{\text{cnt}-1} a_i b_i @f$.
  */
-double gdft_scf_tr_f(int64_t cnt, const float * a, const float * b);
+double gdft_scf_tr_f(int64_t cnt, const float *a, const float *b);
 /**
  * @brief Sum per-spin matrices into a single total matrix @f$ \text{out} = \sum_s a_s @f$.
  * @param[in] nspin Number of spin channels.
@@ -200,7 +200,7 @@ double gdft_scf_tr_f(int64_t cnt, const float * a, const float * b);
  * @param[in] a Input per-spin arrays, shape `(nspin, nn)` row-major.
  * @param[out] out Summed output array, length `nn`.
  */
-void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const float * a, float * out);
+void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const float *a, float *out);
 /**
  * @brief Form half-contracted COSX grid vectors @f$ D \phi(g) @f$ and @f$ D B(g) @f$ for one grid batch.
  *
@@ -216,7 +216,7 @@ void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const float * a, float * out);
  * @param[in] df Auxiliary/COSX basis values on the grid, shape `(n, npts)` row-major.
  * @param[out] vecs Output contracted grid vectors, shape `(2 * nspin, n, npts)` row-major.
  */
-void gdft_cosx_vecs(const void * blas, int64_t nspin, int64_t n, int64_t act, int64_t npts, const float * dens, const int64_t * idx, const float * vals, const float * df, float * vecs);
+void gdft_cosx_vecs(const void *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts, const float *dens, const int64_t *idx, const float *vals, const float *df, float *vecs);
 /**
  * @brief Accumulate weighted COSX grid contractions into the spin exchange matrices @f$ K_s @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -231,14 +231,14 @@ void gdft_cosx_vecs(const void * blas, int64_t nspin, int64_t n, int64_t act, in
  * @param[in] ctr Half-contracted grid vectors from `gdft_cosx_vecs`, shape `(2 * nspin, n, npts)`.
  * @param[in,out] out Spin exchange matrices accumulated in place, shape `(nspin, n, n)` row-major.
  */
-void gdft_cosx_acc(const void * blas, int64_t nspin, int64_t n, int64_t act, int64_t npts, const int64_t * idx, const float * vals, const float * df_bas, const float * wts, const float * ctr, float * out);
+void gdft_cosx_acc(const void *blas, int64_t nspin, int64_t n, int64_t act, int64_t npts, const int64_t *idx, const float *vals, const float *df_bas, const float *wts, const float *ctr, float *out);
 /**
  * @brief Symmetrize and halve COSX exchange matrices @f$ K_s \leftarrow \tfrac{1}{4}(K_s + K_s^\top) @f$ (and @f$ \tfrac{1}{2} @f$ on diagonal).
  * @param[in] nspin Number of spin channels.
  * @param[in] n Number of AO basis functions.
  * @param[in,out] out Spin exchange matrices symmetrized in place, shape `(nspin, n, n)` row-major.
  */
-void gdft_cosx_sym(int64_t nspin, int64_t n, float * out);
+void gdft_cosx_sym(int64_t nspin, int64_t n, float *out);
 /**
  * @brief Screen shell pairs for COSX grid evaluation using Schwarz-like pair bounds and vector maxima.
  *
@@ -258,7 +258,7 @@ void gdft_cosx_sym(int64_t nspin, int64_t n, float * out);
  * @param[out] kp1 Surviving second shell indices, length at most `npairs`.
  * @return Number of surviving shell pairs.
  */
-int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float * vecs, int64_t nshell, const int64_t * fn_shs, int64_t npairs, const int64_t * sh0, const int64_t * sh1, const float * pair_bounds, float tol, int64_t * kp0, int64_t * kp1);
+int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs, int64_t nshell, const int64_t *fn_shs, int64_t npairs, const int64_t *sh0, const int64_t *sh1, const float *pair_bounds, float tol, int64_t *kp0, int64_t *kp1);
 /**
  * @brief Solve the generalized Roothaan-Hall eigenvalue problem @f$ F C = S C \varepsilon @f$ via orthogonalizer @f$ X @f$ in float64.
  *
@@ -273,7 +273,7 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float * vecs
  * @param[out] evals Output MO eigenvalues in Hartree, shape `(nspin, m)` row-major.
  * @return 0 on success, or non-zero LAPACK error code.
  */
-int gdft_scf_diag_d(const void * blas, int64_t nspin, int64_t n, int64_t m, const double * fock, const double * x, double * coeff, double * evals);
+int gdft_scf_diag_d(const void *blas, int64_t nspin, int64_t n, int64_t m, const double *fock, const double *x, double *coeff, double *evals);
 /**
  * @brief Compute the orbital gradient / DIIS error matrix @f$ X^\top (F D S - S D F) X @f$ in float64.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
@@ -286,7 +286,7 @@ int gdft_scf_diag_d(const void * blas, int64_t nspin, int64_t n, int64_t m, cons
  * @param[in] x Canonical orthogonalizer @f$ X @f$, shape `(n, m)` row-major.
  * @param[out] error Antisymmetric orbital gradient matrices in the orthogonal basis, shape `(nspin, m, m)`.
  */
-void gdft_scf_grad_d(const void * blas, int64_t nspin, int64_t n, int64_t m, const double * fock, const double * dens, const double * ovlp, const double * x, double * error);
+void gdft_scf_grad_d(const void *blas, int64_t nspin, int64_t n, int64_t m, const double *fock, const double *dens, const double *ovlp, const double *x, double *error);
 /**
  * @brief Build a weighted AO density matrix @f$ D = \sum_{k \in \text{occ}} w_k^2 C_{\cdot k} C_{\cdot k}^\top @f$ in float64.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dsyrk`).
@@ -299,7 +299,7 @@ void gdft_scf_grad_d(const void * blas, int64_t nspin, int64_t n, int64_t m, con
  * @param[out] fac Scratch buffer for weighted occupied orbitals, shape `(n, occ_cnt)`.
  * @param[out] dens Symmetric AO density matrix @f$ D @f$, shape `(n, n)` row-major.
  */
-void gdft_scf_dens_d(const void * blas, int64_t n, int64_t m, int64_t occ_cnt, const double * c, const int64_t * occ_idx, const double * occ_wts, double * fac, double * dens);
+void gdft_scf_dens_d(const void *blas, int64_t n, int64_t m, int64_t occ_cnt, const double *c, const int64_t *occ_idx, const double *occ_wts, double *fac, double *dens);
 
 #ifdef __cplusplus
 }

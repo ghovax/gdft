@@ -9,15 +9,23 @@
 #include <time.h>
 
 /* libcint table layout (cint.h), which the library does not include */
-enum { ATM_SLOTS = 6, BAS_SLOTS = 8, PTR_ENV_START = 20 };
-enum { CHARGE_OF = 0, PTR_COORD = 1 };
-enum { ATOM_OF = 0, ANG_OF = 1, NPRIM_OF = 2, NCTR_OF = 3, PTR_EXP = 5, PTR_COEFF = 6 };
+enum { ATM_SLOTS = 6,
+    BAS_SLOTS = 8,
+    PTR_ENV_START = 20 };
+enum { CHARGE_OF = 0,
+    PTR_COORD = 1 };
+enum { ATOM_OF = 0,
+    ANG_OF = 1,
+    NPRIM_OF = 2,
+    NCTR_OF = 3,
+    PTR_EXP = 5,
+    PTR_COEFF = 6 };
 
 #define BOHR_ANG 1.8897261246257702
 
 typedef struct {
     int natm, nbas, nao, nelec, nocc; /* nocc: occupied orbitals of the first spin */
-    int nspin, nel[2];                /* orbital sets, 1 when restricted, and the occupied orbitals of each */
+    int nspin, nel[2]; /* orbital sets, 1 when restricted, and the occupied orbitals of each */
     int *atm, *bas, *z;
     double *env, *xyz_d;
     float *xyz_f;
@@ -25,9 +33,9 @@ typedef struct {
     int64_t *ao_offs, *ao_sh, *sh_atm;
     /* gdft_xcbas storage */
     float *ctrs, *expn, *coeffs, *min_exp;
-    int *zval;            /* nuclear charges less the core electrons of the potentials */
+    int *zval; /* nuclear charges less the core electrons of the potentials */
     const gdft_ecp **ecp; /* per atom, null for all electrons */
-    int necp;             /* atoms with a potential */
+    int necp; /* atoms with a potential */
     int64_t *atoms, *lmom, *prim0, *nprim, *c0, *nctr, *fn0, *nfn;
     gdft_xcbas xc_basis;
 } gdft_mol;
@@ -63,14 +71,12 @@ typedef struct {
     gdft_dfit df, df_lr;
 } gdft_wfn;
 
-
 static inline double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static inline void cross3(const double *a, const double *b, double *c) {
     c[0] = a[1] * b[2] - a[2] * b[1];
     c[1] = a[2] * b[0] - a[0] * b[2];
     c[2] = a[0] * b[1] - a[1] * b[0];
 }
-
 
 static inline double gdft_enuc(int natm, const int *zval, const double *xyz) {
     double enuc = 0.0;
@@ -85,26 +91,33 @@ static inline double gdft_enuc(int natm, const int *zval, const double *xyz) {
 }
 
 static inline void gdft_bfgs_step(int dof, int first, double *x, double *xp, const double *g, double *gp,
-                                  double *hinv, double max_step) {
+    double *hinv, double max_step) {
     double *s = malloc((size_t)dof * sizeof(double));
     double *y = malloc((size_t)dof * sizeof(double));
-    if (!s || !y) { free(s), free(y); return; }
+    if (!s || !y) {
+        free(s), free(y);
+        return;
+    }
     if (!first) {
         double sy = 0.0, yhy = 0.0;
-        for (int i = 0; i < dof; i++) s[i] = x[i] - xp[i], y[i] = g[i] - gp[i], sy += s[i] * y[i];
+        for (int i = 0; i < dof; i++)
+            s[i] = x[i] - xp[i], y[i] = g[i] - gp[i], sy += s[i] * y[i];
         if (sy > 1e-10) {
             for (int i = 0; i < dof; i++) {
                 double hy = 0.0;
-                for (int j = 0; j < dof; j++) hy += hinv[i * dof + j] * y[j];
+                for (int j = 0; j < dof; j++)
+                    hy += hinv[i * dof + j] * y[j];
                 yhy += y[i] * hy;
             }
             const double f1 = (sy + yhy) / (sy * sy);
             for (int i = 0; i < dof; i++) {
                 double hi = 0.0;
-                for (int j = 0; j < dof; j++) hi += hinv[i * dof + j] * y[j];
+                for (int j = 0; j < dof; j++)
+                    hi += hinv[i * dof + j] * y[j];
                 for (int j = 0; j < dof; j++) {
                     double hj = 0.0;
-                    for (int k = 0; k < dof; k++) hj += hinv[j * dof + k] * y[k];
+                    for (int k = 0; k < dof; k++)
+                        hj += hinv[j * dof + k] * y[k];
                     hinv[i * dof + j] += f1 * s[i] * s[j] - (hi * s[j] + s[i] * hj) / sy;
                 }
             }
@@ -115,13 +128,15 @@ static inline void gdft_bfgs_step(int dof, int first, double *x, double *xp, con
     double slen = 0.0;
     for (int i = 0; i < dof; i++) {
         double d = 0.0;
-        for (int j = 0; j < dof; j++) d -= hinv[i * dof + j] * g[j];
+        for (int j = 0; j < dof; j++)
+            d -= hinv[i * dof + j] * g[j];
         s[i] = d;
         slen += d * d;
     }
     slen = sqrt(slen);
     const double sc = slen > max_step ? (max_step / slen) : 1.0;
-    for (int i = 0; i < dof; i++) x[i] += sc * s[i];
+    for (int i = 0; i < dof; i++)
+        x[i] += sc * s[i];
     free(s), free(y);
 }
 
@@ -155,13 +170,13 @@ float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, co
 float *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega);
 int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
-                      const float *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad);
+    const float *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad);
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
-                   const double *dens, const float *const *occ, const int64_t *no, int nset, double *grad);
+    const double *dens, const float *const *occ, const int64_t *no, int nset, double *grad);
 /* <S**2> of the determinant of ca and cb (n, nmo) with na >= nb occupied orbitals under the overlap ovlp (n, n),
  * before and after annihilation of the next higher spin; 0 or -1 */
 int gdft_spin_sqr(const gdft_blas *bl, const float *ovlp, int64_t n, int64_t nmo, const float *ca, const float *cb,
-                  int64_t na, int64_t nb, double *s2, double *s2a);
+    int64_t na, int64_t nb, double *s2, double *s2a);
 void gdft_dfit_free(gdft_dfit *d);
 /* polarizable continuum of job->eps: the surface response of a total density, its Fock matrix (n, n) overwritten, its
  * energy and, after that, the gradient (natm, 3) added to grad */
@@ -175,14 +190,14 @@ void gdft_solv_close(struct gdft_solv *s);
 double gdft_smd_radius(int z, double alpha);
 int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
-                 int allow_cosx, gdft_res *res, double *mark);
+    int allow_cosx, gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);
 /* derivatives of the one-electron energy of a density and of the overlap weighted by wdens, added into grad
  * (natm, 3) */
 int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, const float *wdens, int nthreads,
-                 float *grad);
+    float *grad);
 int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_res *res,
-                  double *mark);
+    double *mark);
 /* checkpoint contents from a converged or interrupted SCF, its gradient, and the save after them */
 int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gdft_wfn *w, double energy);
 int gdft_ck_grad(gdft_ckpt *ck, const double *grad);
@@ -195,7 +210,7 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
 int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
-                 const float *store, const float *C, float *bpq);
+    const float *store, const float *C, float *bpq);
 int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr);
 int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, double *e_corr);
 int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, double *e_corr);
@@ -208,12 +223,12 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
 int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr);
 /* irreps of the first cnt orbitals of c (nao, nmo) into prop */
 int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const float *c, int64_t nmo, int64_t cnt, int nthreads,
-                  gdft_prop *prop);
+    gdft_prop *prop);
 int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const float *occ, const float *virt, int64_t o, int64_t v,
-                    int64_t cnt, const float *amps, int nthreads, char (*labels)[8]);
+    int64_t cnt, const float *amps, int nthreads, char (*labels)[8]);
 int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
-                gdft_res *res);
+    gdft_res *res);
 
 typedef struct {
     int64_t n, npair;
@@ -223,9 +238,9 @@ typedef struct {
 } gdft_cosx;
 
 int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
-                   const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
-                   const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads);
+    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
+    const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads);
 void gdft_cosx_free(gdft_cosx *cx);
 int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
-                 const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
-                 const float *D_f, int nthreads, double *ex);
+    const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
+    const float *D_f, int nthreads, double *ex);

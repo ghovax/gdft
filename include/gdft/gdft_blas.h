@@ -9,11 +9,11 @@
 /** @brief CBLAS layout, transpose, and triangle constants. */
 enum {
     ROW_MAJOR = 101, /**< Row-major matrix storage order. */
-    NO_TRANS = 111,  /**< Do not transpose matrix operand. */
-    TRANS = 112,     /**< Transpose matrix operand. */
-    UPPER = 121,     /**< Reference upper triangle of symmetric/triangular matrix. */
-    LOWER = 122,     /**< Reference lower triangle of symmetric/triangular matrix. */
-    NON_UNIT = 131,  /**< Triangular matrix with an explicit diagonal. */
+    NO_TRANS = 111, /**< Do not transpose matrix operand. */
+    TRANS = 112, /**< Transpose matrix operand. */
+    UPPER = 121, /**< Reference upper triangle of symmetric/triangular matrix. */
+    LOWER = 122, /**< Reference lower triangle of symmetric/triangular matrix. */
+    NON_UNIT = 131, /**< Triangular matrix with an explicit diagonal. */
     SIDE_LEFT = 141, /**< Triangular operand on the left. */
     SIDE_RIGHT = 142 /**< Triangular operand on the right. */
 };
@@ -21,43 +21,43 @@ enum {
 /** @brief CBLAS and ILP64 LAPACK entry points handed over by gdft.kernels.blas.Blas. */
 typedef struct {
     void (*dgemm)(int, int, int, int64_t, int64_t, int64_t, double, const double *, int64_t, const double *, int64_t,
-                  double, double *, int64_t); /**< CBLAS double-precision general matrix-matrix multiply. */
+        double, double *, int64_t); /**< CBLAS double-precision general matrix-matrix multiply. */
     void (*sgemm)(int, int, int, int64_t, int64_t, int64_t, float, const float *, int64_t, const float *, int64_t,
-                  float, float *, int64_t); /**< CBLAS single-precision general matrix-matrix multiply. */
+        float, float *, int64_t); /**< CBLAS single-precision general matrix-matrix multiply. */
     void (*set_threads)(int); /**< Set BLAS thread count. */
     int (*get_threads)(void); /**< Query current BLAS thread count. */
     void (*dsyrk)(int, int, int, int64_t, int64_t, double, const double *, int64_t, double, double *, int64_t); /**< CBLAS double-precision symmetric rank-k update. */
     void (*ssyrk)(int, int, int, int64_t, int64_t, float, const float *, int64_t, float, float *, int64_t); /**< CBLAS single-precision symmetric rank-k update. */
     void (*dsyevd)(const char *, const char *, const int64_t *, double *, const int64_t *, double *, double *,
-                   const int64_t *, int64_t *, const int64_t *, int64_t *, size_t, size_t); /**< ILP64 LAPACK double-precision symmetric eigensolver (divide-and-conquer). */
+        const int64_t *, int64_t *, const int64_t *, int64_t *, size_t, size_t); /**< ILP64 LAPACK double-precision symmetric eigensolver (divide-and-conquer). */
     void (*dpotrf)(const char *, const int64_t *, double *, const int64_t *, int64_t *, size_t); /**< ILP64 LAPACK double-precision Cholesky factorization. */
     void (*dtrtri)(const char *, const char *, const int64_t *, double *, const int64_t *, int64_t *, size_t, size_t); /**< ILP64 LAPACK double-precision triangular matrix inversion. */
     void (*dgesv)(const int64_t *, const int64_t *, double *, const int64_t *, int64_t *, double *, const int64_t *,
-                  int64_t *); /**< ILP64 LAPACK double-precision general linear system solver. */
+        int64_t *); /**< ILP64 LAPACK double-precision general linear system solver. */
     void (*sgetrf)(const int64_t *, const int64_t *, float *, const int64_t *, int64_t *, int64_t *); /**< ILP64 LAPACK single-precision LU factorization. */
     void (*sgetrs)(const char *, const int64_t *, const int64_t *, const float *, const int64_t *, const int64_t *,
-                   float *, const int64_t *, int64_t *, size_t); /**< ILP64 LAPACK single-precision LU triangular solve. */
+        float *, const int64_t *, int64_t *, size_t); /**< ILP64 LAPACK single-precision LU triangular solve. */
     void (*ssyevd)(const char *, const char *, const int64_t *, float *, const int64_t *, float *, float *,
-                   const int64_t *, int64_t *, const int64_t *, int64_t *, size_t, size_t); /**< ILP64 LAPACK single-precision symmetric eigensolver (divide-and-conquer). */
+        const int64_t *, int64_t *, const int64_t *, int64_t *, size_t, size_t); /**< ILP64 LAPACK single-precision symmetric eigensolver (divide-and-conquer). */
     void (*ssyr2k)(int, int, int, int64_t, int64_t, float, const float *, int64_t, const float *, int64_t, float, float *,
-                   int64_t); /**< CBLAS single-precision symmetric rank-2k update. */
+        int64_t); /**< CBLAS single-precision symmetric rank-2k update. */
     void (*dtrsm)(int, int, int, int, int, int64_t, int64_t, double, const double *, int64_t, double *,
-                  int64_t); /**< CBLAS double-precision triangular solve with multiple right-hand sides. */
+        int64_t); /**< CBLAS double-precision triangular solve with multiple right-hand sides. */
     void (*strsm)(int, int, int, int, int, int64_t, int64_t, float, const float *, int64_t, float *,
-                  int64_t); /**< CBLAS single-precision triangular solve with multiple right-hand sides. */
+        int64_t); /**< CBLAS single-precision triangular solve with multiple right-hand sides. */
 } gdft_blas;
 
 /** @brief Factored fitting metric: equilibrated Cholesky when @c low is set, else the truncated factor @c rm12. */
 typedef struct {
     int64_t naux, nfit;
     double *low, *scl; /**< (naux, naux) lower factor of D V D and the diagonal D, in double by design. */
-    float *lowf;       /**< float32 copy of @c low for the gradient-weight solves. */
-    float *rm12;       /**< (naux, nfit) R with R R^T = V^-1, the eigendecomposition fallback. */
+    float *lowf; /**< float32 copy of @c low for the gradient-weight solves. */
+    float *rm12; /**< (naux, nfit) R with R R^T = V^-1, the eigendecomposition fallback. */
 } gdft_metfac;
 
 /** @brief Factor the metric (naux, naux); returns nfit, 0 on failure. Release with gdft_metfac_free(). */
 int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t naux, double tol, gdft_metfac *mf,
-                         int64_t nthreads);
+    int64_t nthreads);
 void gdft_metfac_free(gdft_metfac *mf);
 /** @brief x (cnt, naux) <- x V^-1 (Cholesky factors only). */
 void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt);
@@ -67,4 +67,4 @@ void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, i
 void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads);
 /** @brief facs (nfit, n, n) = R^T raw; the Cholesky path overwrites raw (naux, pairs). Returns 0 on success. */
 int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, int64_t n, float *facs,
-                      int64_t nthreads);
+    int64_t nthreads);

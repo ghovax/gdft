@@ -1,8 +1,8 @@
 /* Kernels of src/integrals/x2c.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,11 +23,11 @@ extern "C" {
  * @param[out] out Symmetrized X2C one-electron core Hamiltonian in Hartree, shape `(n, n)` row-major.
  * @param[in] nthreads Thread count parameter (unused; parallelism is handled by BLAS).
  */
-void gdft_x2c_ham(const void * blas, const double * ovlp, const double * kin, const double * nuc, const double * rel_vpot, int64_t n, double light_speed, double tol, double * out, int64_t nthreads);
+void gdft_x2c_ham(const void *blas, const double *ovlp, const double *kin, const double *nuc, const double *rel_vpot, int64_t n, double light_speed, double tol, double *out, int64_t nthreads);
 /**
  * @brief Construct the spin-free second-order Douglas-Kroll-Hess (DKH2) one-electron core Hamiltonian.
  */
-void gdft_dkh2_ham(const void * blas, const double * ovlp, const double * kin, const double * nuc, const double * rel_vpot, int64_t n, double light_speed, double tol, double * out, int64_t nthreads);
+void gdft_dkh2_ham(const void *blas, const double *ovlp, const double *kin, const double *nuc, const double *rel_vpot, int64_t n, double light_speed, double tol, double *out, int64_t nthreads);
 
 #ifdef __cplusplus
 }

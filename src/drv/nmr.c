@@ -1,6 +1,6 @@
 /* GIAO nuclear magnetic shielding tensors (NMR=GIAO) in float32. */
-#include "priv.h"
 #include "gdft_arena.h"
+#include "priv.h"
 
 /* 1e6 / c^2 in a.u. -> ppm */
 static const double NMR_PPM = 53.2513545;
@@ -13,14 +13,18 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
     const int64_t o = m->nel[0], v = nmo - o;
     double *env = malloc((size_t)m->env_len * sizeof(double));
-    if (!env) return -1;
+    if (!env)
+        return -1;
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
     env[1] = env[2] = env[3] = 0.0;
 
     float *s1 = gdft_vec_ints(ci->igovlp, m, env, 3, job->nthreads);
     float *t1 = gdft_vec_ints(ci->igkin, m, env, 3, job->nthreads);
     float *v1 = gdft_vec_ints(ci->ignuc, m, env, 3, job->nthreads);
-    if (!s1 || !t1 || !v1) { free(env), free(s1), free(t1), free(v1); return -1; }
+    if (!s1 || !t1 || !v1) {
+        free(env), free(s1), free(t1), free(v1);
+        return -1;
+    }
 
     /* Magnetic perturbation H1^B = T1 + V1 (3 components) and U^B via uncoupled/coupled response */
     const gdft_mark amark = gdft_arena_mark();
@@ -32,11 +36,14 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     float *u_ov = gdft_take((size_t)(3 * o * v) * sizeof(float));
     float *d1_ao = gdft_take((size_t)(3 * nn) * sizeof(float));
     for (int64_t mu = 0; mu < n; mu++) {
-        for (int64_t i = 0; i < o; i++) occ[mu * o + i] = w->C_f[mu * nmo + i];
-        for (int64_t a = 0; a < v; a++) virt[mu * v + a] = w->C_f[mu * nmo + o + a];
+        for (int64_t i = 0; i < o; i++)
+            occ[mu * o + i] = w->C_f[mu * nmo + i];
+        for (int64_t a = 0; a < v; a++)
+            virt[mu * v + a] = w->C_f[mu * nmo + o + a];
     }
     for (int b = 0; b < 3; b++) {
-        for (int64_t k = 0; k < nn; k++) tmp[k] = t1[b * nn + k] + v1[b * nn + k];
+        for (int64_t k = 0; k < nn; k++)
+            tmp[k] = t1[b * nn + k] + v1[b * nn + k];
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0f, tmp, n, virt, v, 0.0f, tmp + nn, v);
         bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0f, occ, o, tmp + nn, v, 0.0f, h1_mo + b * o * v, v);
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0f, s1 + b * nn, n, occ, o, 0.0f, tmp + nn, o);
@@ -62,16 +69,18 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         env[5] = m->xyz_d[3 * a + 1];
         env[6] = m->xyz_d[3 * a + 2];
         float *pso = gdft_vec_ints(ci->prinvxp, m, env, 3, job->nthreads);
-        double sig[3][3] = {{0}};
+        double sig[3][3] = { { 0 } };
         for (int i = 0; i < 3; i++) {
             for (int j = 0; j < 3; j++) {
                 double sd = 0.0, sp = 0.0;
                 if (dia) {
                     const int idx = i * 3 + j;
-                    for (int64_t k = 0; k < nn; k++) sd += (double)w->D_f[k] * (double)dia[idx * nn + k];
+                    for (int64_t k = 0; k < nn; k++)
+                        sd += (double)w->D_f[k] * (double)dia[idx * nn + k];
                 }
                 if (pso) {
-                    for (int64_t k = 0; k < nn; k++) sp += (double)d1_ao[i * nn + k] * (double)pso[j * nn + k];
+                    for (int64_t k = 0; k < nn; k++)
+                        sp += (double)d1_ao[i * nn + k] * (double)pso[j * nn + k];
                 }
                 sig[i][j] = NMR_PPM * (0.5 * sd + sp);
             }

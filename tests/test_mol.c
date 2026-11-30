@@ -1,9 +1,9 @@
-#include "gdft.h"
-#include "test_blas.h"
-#include "basis_data.h"
 #include "aux_data.h"
+#include "basis_data.h"
 #include "cint.h"
 #include "cint_funcs.h"
+#include "gdft.h"
+#include "test_blas.h"
 #include "xc.h"
 #include <math.h>
 #include <stdint.h>
@@ -30,7 +30,7 @@ extern void int3c2e_ip1_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, i
 extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int nbas, double *env);
 
 _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EXP == 5 && PTR_COEFF == 6,
-               "libcint layout differs from src/drv/priv.h");
+    "libcint layout differs from src/drv/priv.h");
 
 static double now_sec(void) {
     struct timespec ts;
@@ -38,11 +38,34 @@ static double now_sec(void) {
     return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
 
-typedef enum { WK_SP = 0, WK_FORCE, WK_TD_TDA, WK_TD_RPA, WK_OPT, WK_FREQ, WK_STAB, WK_BOMD, WK_ADMP, WK_PBC } work_t;
+typedef enum { WK_SP = 0,
+    WK_FORCE,
+    WK_TD_TDA,
+    WK_TD_RPA,
+    WK_OPT,
+    WK_FREQ,
+    WK_STAB,
+    WK_BOMD,
+    WK_ADMP,
+    WK_PBC } work_t;
 typedef enum {
-    FUNC_HF = 0, FUNC_SVWN, FUNC_PBE, FUNC_B3LYP, FUNC_PBE0,
-    FUNC_BLYP, FUNC_BP86, FUNC_TPSS, FUNC_M062X, FUNC_CAM_B3LYP, FUNC_WB97XD, FUNC_B2PLYP,
-    FUNC_MP2, FUNC_CCSD, FUNC_CASSCF, FUNC_PM7, FUNC_PM6
+    FUNC_HF = 0,
+    FUNC_SVWN,
+    FUNC_PBE,
+    FUNC_B3LYP,
+    FUNC_PBE0,
+    FUNC_BLYP,
+    FUNC_BP86,
+    FUNC_TPSS,
+    FUNC_M062X,
+    FUNC_CAM_B3LYP,
+    FUNC_WB97XD,
+    FUNC_B2PLYP,
+    FUNC_MP2,
+    FUNC_CCSD,
+    FUNC_CASSCF,
+    FUNC_PM7,
+    FUNC_PM6
 } func_id_t;
 
 typedef struct {
@@ -66,187 +89,223 @@ typedef struct {
 #include "mol_xyz.h"
 
 static const mol_case_t CASES[] = {
-    {"water_sp_hf",          "water",      NULL, 0, 1, "def2svp", FUNC_HF,    WK_SP,     1, -75.960983276, 0.0, 0.0},
-    {"water_sp_svwn",        "water",      NULL, 0, 1, "def2svp", FUNC_SVWN,  WK_SP,     1, -75.795181274, 0.0, 0.0},
-    {"water_sp_pbe",         "water",      NULL, 0, 1, "def2svp", FUNC_PBE,   WK_SP,     1, -76.271980286, 0.0, 0.0},
-    {"water_sp_b3lyp",       "water",      NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     1, -76.358139038, 0.0, 0.0},
-    {"water_sp_pbe0",        "water",      NULL, 0, 1, "def2svp", FUNC_PBE0,  WK_SP,     1, -76.276252747, 0.0, 0.0},
-    {"water_sp_pbe_631gss",  "water",      NULL, 0, 1, "631gss",  FUNC_PBE,   WK_SP,     1, -76.331161000, 0.0, 0.0},
-    {"water_sp_b3lyp_631gss","water",      NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_SP,     1, -76.418060303, 0.0, 0.0},
-    {"water_force_pbe",      "water",      NULL, 0, 1, "def2svp", FUNC_PBE,   WK_FORCE,  1, -76.271980286, 0.0, 0.0},
-    {"water_force_b3lyp",    "water",      NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE,  1, -76.358139038, 0.0, 0.0},
-    {"water_td_tda_b3lyp",   "water",      NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_TD_TDA, 1, -76.418060303, 0.0, 0.0},
-    {"water_td_rpa_b3lyp",   "water",      NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_TD_RPA, 1, -76.418060303, 0.0, 0.0},
-    {"ammonium_sp_b3lyp",    "ammonium",   NULL, 1, 1, "def2svp", FUNC_B3LYP, WK_SP,     1, -56.846332550, 0.0, 0.0},
-    {"ammonium_force_pbe0",  "ammonium",   NULL, 1, 1, "def2svp", FUNC_PBE0,  WK_FORCE,  1, -56.778175354, 0.0, 0.0},
-    {"dimer_sp_pbe",         "water_dimer",NULL, 0, 1, "def2svp", FUNC_PBE,   WK_SP,     1, -152.556549072,0.0, 0.0},
-    {"dimer_sp_b3lyp",       "water_dimer",NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, -152.727752686,0.0, 0.0},
-    {"dimer_force_pbe",      "water_dimer",NULL, 0, 1, "def2svp", FUNC_PBE,   WK_FORCE,  0, -152.556549072,0.0, 0.0},
-    {"benzene_sp_pbe0",      "benzene",    NULL, 0, 1, "631gss",  FUNC_PBE0,  WK_SP,     1, -231.970108032,0.0, 0.0},
-    {"benzene_force_b3lyp",  "benzene",    NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_FORCE,  0, -232.253097534,0.0, 0.0},
-    {"benzene_td_tda_b3lyp", "benzene",    NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_TD_TDA, 0, -232.253097534,0.0, 0.0},
-    {"benzene_td_rpa_b3lyp", "benzene",    NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_TD_RPA, 0, -232.253097534,0.0, 0.0},
-    {"indigo_sp_b3lyp",      "indigo",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, -875.037714670,0.0, 0.0},
-    {"water_opt_hf",              "water",        NULL, 0, 1, "def2svp", FUNC_HF,    WK_OPT, 0, -75.961338440, 0.0, 0.0},
-    {"water_opt_svwn_631gss",     "water",        NULL, 0, 1, "631gss",  FUNC_SVWN,  WK_OPT, 0, -75.852092550, 0.0, 0.0},
-    {"water_opt_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -76.358315290, 0.0, 0.0},
-    {"formaldehyde_opt_pbe",      "formaldehyde", NULL, 0, 1, "def2svp", FUNC_PBE,   WK_OPT, 0, -114.283403340, 0.0, 0.0},
-    {"ammonium_opt_pbe0",         "ammonium",     NULL, 1, 1, "def2svp", FUNC_PBE0,  WK_OPT, 0, -56.788632830, 0.0, 0.0},
-    {"methanol_opt_b3lyp_631gss", "methanol",     NULL, 0, 1, "631gss",  FUNC_B3LYP, WK_OPT, 0, -115.721859670, 0.0, 0.0},
-    {"dimer_opt_pbe0",            "water_dimer",  NULL, 0, 1, "def2svp", FUNC_PBE0,  WK_OPT, 1, -152.565991330, 0.0, 0.0},
-    {"benzene_opt_pbe_631gss",    "benzene",      NULL, 0, 1, "631gss",  FUNC_PBE,   WK_OPT, 1, -231.938839580, 0.0, 0.0},
-    {"water_freq_b3lyp",          "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FREQ,   1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 0, 0},
-    {"water_pcm_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
-    {"water_pcm_td_b3lyp",        "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
-    {"water_pcm_freq_b3lyp",      "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FREQ,   1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
-    {"water_td_force_b3lyp",      "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE,  1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 1},
-    {"water_fc_td_b3lyp",         "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0},
-    {"formaldehyde_pcm_opt_b3lyp","formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT,    1, -114.4197767600, 0.0, 0.0, 78.3553, 1.777849, 0, 0},
-    {"formaldehyde_td_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT,    1, -114.4147078500, 0.0, 0.0, 0.0, 0.0, 2, 1},
-    {"water_sp_blyp",             "water",        NULL, 0, 1, "def2svp", FUNC_BLYP,      WK_SP,    1, -76.3365966812, 0.0, 0.0},
-    {"water_sp_bp86",             "water",        NULL, 0, 1, "def2svp", FUNC_BP86,      WK_SP,    1, -76.3585927278, 0.0, 0.0},
-    {"water_sp_tpss",             "water",        NULL, 0, 1, "def2svp", FUNC_TPSS,      WK_SP,    1, -76.3601284745, 0.0, 0.0},
-    {"water_sp_m062x",            "water",        NULL, 0, 1, "def2svp", FUNC_M062X,     WK_SP,    1, -76.3231338989, 0.0, 0.0},
-    {"water_sp_cam_b3lyp",        "water",        NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP,    1, -76.3297697349, 0.0, 0.0},
-    {"water_force_cam_b3lyp",     "water",        NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_FORCE, 1, -76.3297697349, 0.0, 0.0},
-    {"water_sp_wb97xd",           "water",        NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_SP,    1, -76.3398856400, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"water_force_wb97xd",        "water",        NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_FORCE, 1, -76.3398856400, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"water_sp_b3lyp_gd3",        "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,    1, -76.3641547500, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"water_sp_pbe_gd3bj",        "water",        NULL, 0, 1, "def2svp", FUNC_PBE,       WK_SP,    1, -76.2725, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"water_force_pbe_gd3bj",     "water",        NULL, 0, 1, "def2svp", FUNC_PBE,       WK_FORCE, 1, -76.2725, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"water_sp_mp2",              "water",        NULL, 0, 1, "def2svp", FUNC_MP2,       WK_SP,    1, -76.1645276002, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1},
-    {"water_sp_ccsd",             "water",        NULL, 0, 1, "sto3g",   FUNC_CCSD,      WK_SP,    1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 2},
-    {"water_sp_b2plyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B2PLYP,    WK_SP,    1, -76.2898930939, 0.0, 0.0},
-    {"water_sp_casscf",           "water",        NULL, 0, 1, "sto3g",   FUNC_CASSCF,    WK_SP,    1, -74.9640, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 4, 2, 2},
-    {"ammonium_sp_rohf",          "ammonium",     NULL, 2, 2, "def2svp", FUNC_HF,        WK_SP,    1, -55.5770721800, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1},
-    {"water_sp_x2c",              "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,    1, -76.0095107622, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
-    {"water_sp_dkh2",             "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,    1, -76.0180952000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 2},
-    {"water_sp_pm7",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,    1, -11.8582363100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"water_sp_pm6",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM6,       WK_SP,    1, -11.8727092700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
-    {"water_stab_hf",             "water",        NULL, 0, 1, "def2svp", FUNC_HF,        WK_STAB,  1, -75.9609, 0.0, 0.0},
-    {"water_nbo_hf",              "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,    1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16},
-    {"ch4_sp_b3lyp",              "ch4",          NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,    1, -40.4875857205,  0.0, 0.0},
-    {"nh3_sp_pbe0",               "nh3",          NULL, 0, 1, "def2svp", FUNC_PBE0,      WK_SP,    1, -56.4406813908,  0.0, 0.0},
-    {"c2h4_sp_wb97xd",            "c2h4",         NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_SP,    1, -78.5164122600,  0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"c2h4_force_pbe_gd3bj",      "c2h4",         NULL, 0, 1, "def2svp", FUNC_PBE,       WK_FORCE, 1, -78.4151835600,  0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"co_sp_cam_b3lyp",           "co",           NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP,    1, -113.1809689594, 0.0, 0.0},
-    {"hcn_sp_mp2",                "hcn",          NULL, 0, 1, "def2svp", FUNC_MP2,       WK_SP,    1, -93.0909342200,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1},
-    {"hcn_sp_b2plyp",             "hcn",          NULL, 0, 1, "def2svp", FUNC_B2PLYP,    WK_SP,    1, -93.2648013623,  0.0, 0.0},
-    {"ch3_sp_uhf_epr",            "ch3",          NULL, 0, 2, "sto3g",   FUNC_HF,        WK_SP,    1, -39.0768438068,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
-    {"o2_sp_rohf",                "o2",           NULL, 0, 3, "def2svp", FUNC_HF,        WK_SP,    1, -149.4701338423, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1},
-    {"nh3_nbo_hf",                "nh3",          NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,    1, -55.4545886367,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16},
-    {"bf3_sp_b3lyp",              "bf3",          NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -324.3135262791,   0.0, 0.0},
-    {"sif4_sp_pbe0",              "sif4",         NULL, 0, 1, "def2svp", FUNC_PBE0,      WK_SP,     1, -688.2003980915,   0.0, 0.0},
-    {"so2_force_pbe_gd3bj",       "so2",          NULL, 0, 1, "def2svp", FUNC_PBE,       WK_FORCE,  1, -548.0399052500,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"ch2cl2_sp_mp2",             "ch2cl2",       NULL, 0, 1, "def2svp", FUNC_MP2,       WK_SP,     1, -958.1282080238,   0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1},
-    {"ticl4_sp_pbe",              "ticl4",        NULL, 0, 1, "def2svp", FUNC_PBE,       WK_SP,     1, -2688.8975620322,  0.0, 0.0},
-    {"br2_sp_x2c",                "br2",          NULL, 0, 1, "def2svp", FUNC_HF,        WK_SP,     1, -5193.5562893309,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
-    {"thiophene_sp_cam_b3lyp",    "thiophene",    NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP,     1, -552.6833300134,   0.0, 0.0},
-    {"thiophene_td_b3lyp",        "thiophene",    NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_TD_RPA, 1, -552.7856531735,   0.0, 0.0},
-    {"alanine_sp_wb97xd",         "alanine",      NULL, 0, 1, "def2svp", FUNC_WB97XD,    WK_SP,     1, -323.4607989300,   0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"aspirin_sp_b3lyp_gd3",      "aspirin",      NULL, 0, 1, "sto3g",   FUNC_B3LYP,     WK_SP,     1, -640.3759675500,   0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"zn_acac2_sp_pbe",           "zinc_acetylacetonate", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP,     1, -2439.0576766800,  0.0, 0.0},
-    {"li_bilayer_pbe_gd3bj",      "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -768.7710870200,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"li_bilayer_force_gd3bj",    "li_bilayer",   NULL, 1, 1, "sto3g",   FUNC_PBE,       WK_FORCE,  1, -768.7710870200,   0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"fe_coronene_pbe",           "fe_coronene",  NULL, 2, 1, "sto3g",   FUNC_PBE,       WK_SP,     1, -2158.3282083000,  0.0, 0.0},
-    {"water_charge_hf",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -74.9673087520,    0.0, 0.0},
-    {"h2_bomd_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_BOMD,   1, -1.1167,     0.0, 0.0},
-    {"h2_admp_hf",                "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_ADMP,   1, -1.1167,     0.0, 0.0},
-    {"h2_pbc_gamma",              "h2",           NULL, 0, 1, "sto3g",   FUNC_HF,        WK_PBC,    1, -1.6632621100,     0.0, 0.0},
+    { "water_sp_hf", "water", NULL, 0, 1, "def2svp", FUNC_HF, WK_SP, 1, -75.960983276, 0.0, 0.0 },
+    { "water_sp_svwn", "water", NULL, 0, 1, "def2svp", FUNC_SVWN, WK_SP, 1, -75.795181274, 0.0, 0.0 },
+    { "water_sp_pbe", "water", NULL, 0, 1, "def2svp", FUNC_PBE, WK_SP, 1, -76.271980286, 0.0, 0.0 },
+    { "water_sp_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.358139038, 0.0, 0.0 },
+    { "water_sp_pbe0", "water", NULL, 0, 1, "def2svp", FUNC_PBE0, WK_SP, 1, -76.276252747, 0.0, 0.0 },
+    { "water_sp_pbe_631gss", "water", NULL, 0, 1, "631gss", FUNC_PBE, WK_SP, 1, -76.331161000, 0.0, 0.0 },
+    { "water_sp_b3lyp_631gss", "water", NULL, 0, 1, "631gss", FUNC_B3LYP, WK_SP, 1, -76.418060303, 0.0, 0.0 },
+    { "water_force_pbe", "water", NULL, 0, 1, "def2svp", FUNC_PBE, WK_FORCE, 1, -76.271980286, 0.0, 0.0 },
+    { "water_force_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE, 1, -76.358139038, 0.0, 0.0 },
+    { "water_td_tda_b3lyp", "water", NULL, 0, 1, "631gss", FUNC_B3LYP, WK_TD_TDA, 1, -76.418060303, 0.0, 0.0 },
+    { "water_td_rpa_b3lyp", "water", NULL, 0, 1, "631gss", FUNC_B3LYP, WK_TD_RPA, 1, -76.418060303, 0.0, 0.0 },
+    { "ammonium_sp_b3lyp", "ammonium", NULL, 1, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -56.846332550, 0.0, 0.0 },
+    { "ammonium_force_pbe0", "ammonium", NULL, 1, 1, "def2svp", FUNC_PBE0, WK_FORCE, 1, -56.778175354, 0.0, 0.0 },
+    { "dimer_sp_pbe", "water_dimer", NULL, 0, 1, "def2svp", FUNC_PBE, WK_SP, 1, -152.556549072, 0.0, 0.0 },
+    { "dimer_sp_b3lyp", "water_dimer", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 0, -152.727752686, 0.0, 0.0 },
+    { "dimer_force_pbe", "water_dimer", NULL, 0, 1, "def2svp", FUNC_PBE, WK_FORCE, 0, -152.556549072, 0.0, 0.0 },
+    { "benzene_sp_pbe0", "benzene", NULL, 0, 1, "631gss", FUNC_PBE0, WK_SP, 1, -231.970108032, 0.0, 0.0 },
+    { "benzene_force_b3lyp", "benzene", NULL, 0, 1, "631gss", FUNC_B3LYP, WK_FORCE, 0, -232.253097534, 0.0, 0.0 },
+    { "benzene_td_tda_b3lyp", "benzene", NULL, 0, 1, "631gss", FUNC_B3LYP, WK_TD_TDA, 0, -232.253097534, 0.0, 0.0 },
+    { "benzene_td_rpa_b3lyp", "benzene", NULL, 0, 1, "631gss", FUNC_B3LYP, WK_TD_RPA, 0, -232.253097534, 0.0, 0.0 },
+    { "indigo_sp_b3lyp", "indigo", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 0, -875.037714670, 0.0, 0.0 },
+    { "water_opt_hf", "water", NULL, 0, 1, "def2svp", FUNC_HF, WK_OPT, 0, -75.961338440, 0.0, 0.0 },
+    { "water_opt_svwn_631gss", "water", NULL, 0, 1, "631gss", FUNC_SVWN, WK_OPT, 0, -75.852092550, 0.0, 0.0 },
+    { "water_opt_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -76.358315290, 0.0, 0.0 },
+    { "formaldehyde_opt_pbe", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_PBE, WK_OPT, 0, -114.283403340, 0.0, 0.0 },
+    { "ammonium_opt_pbe0", "ammonium", NULL, 1, 1, "def2svp", FUNC_PBE0, WK_OPT, 0, -56.788632830, 0.0, 0.0 },
+    { "methanol_opt_b3lyp_631gss", "methanol", NULL, 0, 1, "631gss", FUNC_B3LYP, WK_OPT, 0, -115.721859670, 0.0, 0.0 },
+    { "dimer_opt_pbe0", "water_dimer", NULL, 0, 1, "def2svp", FUNC_PBE0, WK_OPT, 1, -152.565991330, 0.0, 0.0 },
+    { "benzene_opt_pbe_631gss", "benzene", NULL, 0, 1, "631gss", FUNC_PBE, WK_OPT, 1, -231.938839580, 0.0, 0.0 },
+    { "water_freq_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FREQ, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 0, 0 },
+    { "water_pcm_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
+    { "water_pcm_td_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
+    { "water_pcm_freq_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FREQ, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
+    { "water_td_force_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 1 },
+    { "water_fc_td_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0 },
+    { "formaldehyde_pcm_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4197767600, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
+    { "formaldehyde_td_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4147078500, 0.0, 0.0, 0.0, 0.0, 2, 1 },
+    { "water_sp_blyp", "water", NULL, 0, 1, "def2svp", FUNC_BLYP, WK_SP, 1, -76.3365966812, 0.0, 0.0 },
+    { "water_sp_bp86", "water", NULL, 0, 1, "def2svp", FUNC_BP86, WK_SP, 1, -76.3585927278, 0.0, 0.0 },
+    { "water_sp_tpss", "water", NULL, 0, 1, "def2svp", FUNC_TPSS, WK_SP, 1, -76.3601284745, 0.0, 0.0 },
+    { "water_sp_m062x", "water", NULL, 0, 1, "def2svp", FUNC_M062X, WK_SP, 1, -76.3231338989, 0.0, 0.0 },
+    { "water_sp_cam_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP, 1, -76.3297697349, 0.0, 0.0 },
+    { "water_force_cam_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_FORCE, 1, -76.3297697349, 0.0, 0.0 },
+    { "water_sp_wb97xd", "water", NULL, 0, 1, "def2svp", FUNC_WB97XD, WK_SP, 1, -76.3398856400, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
+    { "water_force_wb97xd", "water", NULL, 0, 1, "def2svp", FUNC_WB97XD, WK_FORCE, 1, -76.3398856400, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
+    { "water_sp_b3lyp_gd3", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.3641547500, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
+    { "water_sp_pbe_gd3bj", "water", NULL, 0, 1, "def2svp", FUNC_PBE, WK_SP, 1, -76.2725, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "water_force_pbe_gd3bj", "water", NULL, 0, 1, "def2svp", FUNC_PBE, WK_FORCE, 1, -76.2725, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "water_sp_mp2", "water", NULL, 0, 1, "def2svp", FUNC_MP2, WK_SP, 1, -76.1645276002, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1 },
+    { "water_sp_ccsd", "water", NULL, 0, 1, "sto3g", FUNC_CCSD, WK_SP, 1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 2 },
+    { "water_sp_b2plyp", "water", NULL, 0, 1, "def2svp", FUNC_B2PLYP, WK_SP, 1, -76.2898930939, 0.0, 0.0 },
+    { "water_sp_casscf", "water", NULL, 0, 1, "sto3g", FUNC_CASSCF, WK_SP, 1, -74.9640, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 4, 2, 2 },
+    { "ammonium_sp_rohf", "ammonium", NULL, 2, 2, "def2svp", FUNC_HF, WK_SP, 1, -55.5770721800, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1 },
+    { "water_sp_x2c", "water", NULL, 0, 1, "def2svp", FUNC_HF, WK_SP, 1, -76.0095107622, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1 },
+    { "water_sp_dkh2", "water", NULL, 0, 1, "def2svp", FUNC_HF, WK_SP, 1, -76.0180952000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 2 },
+    { "water_sp_pm7", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -11.8582363100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "water_sp_pm6", "water", NULL, 0, 1, "sto3g", FUNC_PM6, WK_SP, 1, -11.8727092700, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 2 },
+    { "water_stab_hf", "water", NULL, 0, 1, "def2svp", FUNC_HF, WK_STAB, 1, -75.9609, 0.0, 0.0 },
+    { "water_nbo_hf", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16 },
+    { "ch4_sp_b3lyp", "ch4", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -40.4875857205, 0.0, 0.0 },
+    { "nh3_sp_pbe0", "nh3", NULL, 0, 1, "def2svp", FUNC_PBE0, WK_SP, 1, -56.4406813908, 0.0, 0.0 },
+    { "c2h4_sp_wb97xd", "c2h4", NULL, 0, 1, "def2svp", FUNC_WB97XD, WK_SP, 1, -78.5164122600, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
+    { "c2h4_force_pbe_gd3bj", "c2h4", NULL, 0, 1, "def2svp", FUNC_PBE, WK_FORCE, 1, -78.4151835600, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "co_sp_cam_b3lyp", "co", NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP, 1, -113.1809689594, 0.0, 0.0 },
+    { "hcn_sp_mp2", "hcn", NULL, 0, 1, "def2svp", FUNC_MP2, WK_SP, 1, -93.0909342200, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1 },
+    { "hcn_sp_b2plyp", "hcn", NULL, 0, 1, "def2svp", FUNC_B2PLYP, WK_SP, 1, -93.2648013623, 0.0, 0.0 },
+    { "ch3_sp_uhf_epr", "ch3", NULL, 0, 2, "sto3g", FUNC_HF, WK_SP, 1, -39.0768438068, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 },
+    { "o2_sp_rohf", "o2", NULL, 0, 3, "def2svp", FUNC_HF, WK_SP, 1, -149.4701338423, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1 },
+    { "nh3_nbo_hf", "nh3", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -55.4545886367, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16 },
+    { "bf3_sp_b3lyp", "bf3", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -324.3135262791, 0.0, 0.0 },
+    { "sif4_sp_pbe0", "sif4", NULL, 0, 1, "def2svp", FUNC_PBE0, WK_SP, 1, -688.2003980915, 0.0, 0.0 },
+    { "so2_force_pbe_gd3bj", "so2", NULL, 0, 1, "def2svp", FUNC_PBE, WK_FORCE, 1, -548.0399052500, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "ch2cl2_sp_mp2", "ch2cl2", NULL, 0, 1, "def2svp", FUNC_MP2, WK_SP, 1, -958.1282080238, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 1 },
+    { "ticl4_sp_pbe", "ticl4", NULL, 0, 1, "def2svp", FUNC_PBE, WK_SP, 1, -2688.8975620322, 0.0, 0.0 },
+    { "br2_sp_x2c", "br2", NULL, 0, 1, "def2svp", FUNC_HF, WK_SP, 1, -5193.5562893309, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1 },
+    { "thiophene_sp_cam_b3lyp", "thiophene", NULL, 0, 1, "def2svp", FUNC_CAM_B3LYP, WK_SP, 1, -552.6833300134, 0.0, 0.0 },
+    { "thiophene_td_b3lyp", "thiophene", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -552.7856531735, 0.0, 0.0 },
+    { "alanine_sp_wb97xd", "alanine", NULL, 0, 1, "def2svp", FUNC_WB97XD, WK_SP, 1, -323.4607989300, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
+    { "aspirin_sp_b3lyp_gd3", "aspirin", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP, 1, -640.3759675500, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
+    { "zn_acac2_sp_pbe", "zinc_acetylacetonate", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 1, -2439.0576766800, 0.0, 0.0 },
+    { "li_bilayer_pbe_gd3bj", "li_bilayer", NULL, 1, 1, "sto3g", FUNC_PBE, WK_SP, 1, -768.7710870200, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "li_bilayer_force_gd3bj", "li_bilayer", NULL, 1, 1, "sto3g", FUNC_PBE, WK_FORCE, 1, -768.7710870200, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "fe_coronene_pbe", "fe_coronene", NULL, 2, 1, "sto3g", FUNC_PBE, WK_SP, 1, -2158.3282083000, 0.0, 0.0 },
+    { "water_charge_hf", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -74.9673087520, 0.0, 0.0 },
+    { "h2_bomd_hf", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_BOMD, 1, -1.1167, 0.0, 0.0 },
+    { "h2_admp_hf", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_ADMP, 1, -1.1167, 0.0, 0.0 },
+    { "h2_pbc_gamma", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_PBC, 1, -1.6632621100, 0.0, 0.0 },
     /* Wide PM7 & semi-empirical test suite */
-    {"water_force_pm7",           "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FORCE,  1, -11.8582363100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"water_opt_pm7",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    1, -11.8582515700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"water_freq_pm7",            "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FREQ,   1, -11.8582363100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"ch4_sp_pm7",                "ch4",          NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -6.5061922100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"nh3_sp_pm7",                "nh3",          NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -8.3319129900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"c2h4_sp_pm7",               "c2h4",         NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -10.9844112400,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"co_sp_pm7",                 "co",           NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -15.3393487900,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"hcn_sp_pm7",                "hcn",          NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.8226585400,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"methanol_opt_pm7",          "methanol",     NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    1, -17.3477134700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"formaldehyde_force_pm7",    "formaldehyde", NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_FORCE,  1, -16.3305530500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"benzene_sp_pm7",            "benzene",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -30.0458297700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"thiophene_sp_pm7",          "thiophene",    NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -45.3730316200,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"alanine_sp_pm7",            "alanine",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -45.5741043100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"aspirin_sp_pm7",            "aspirin",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -88.0136108400,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"aspirin_opt_pm7",           "aspirin",      NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_OPT,    0, -88.0220642100,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"water_sp_am1",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.8727092700,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 3},
-    {"water_sp_mndo",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.9585895500,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 4},
-    {"water_sp_pm3",              "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.7633704200,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 5},
-    {"water_sp_zindo",            "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -12.2139834000,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 6},
-    {"water_sp_dftb",             "water",        NULL, 0, 1, "sto3g",   FUNC_PM7,       WK_SP,     1, -11.3839068600,  0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 9},
+    { "water_force_pm7", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_FORCE, 1, -11.8582363100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "water_opt_pm7", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_OPT, 1, -11.8582515700, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "water_freq_pm7", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_FREQ, 1, -11.8582363100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "ch4_sp_pm7", "ch4", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -6.5061922100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "nh3_sp_pm7", "nh3", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -8.3319129900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "c2h4_sp_pm7", "c2h4", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -10.9844112400, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "co_sp_pm7", "co", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -15.3393487900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "hcn_sp_pm7", "hcn", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -11.8226585400, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "methanol_opt_pm7", "methanol", NULL, 0, 1, "sto3g", FUNC_PM7, WK_OPT, 1, -17.3477134700, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "formaldehyde_force_pm7", "formaldehyde", NULL, 0, 1, "sto3g", FUNC_PM7, WK_FORCE, 1, -16.3305530500, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "benzene_sp_pm7", "benzene", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -30.0458297700, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "thiophene_sp_pm7", "thiophene", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -45.3730316200, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "alanine_sp_pm7", "alanine", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -45.5741043100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "aspirin_sp_pm7", "aspirin", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -88.0136108400, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "aspirin_opt_pm7", "aspirin", NULL, 0, 1, "sto3g", FUNC_PM7, WK_OPT, 0, -88.0220642100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "water_sp_am1", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -11.8727092700, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 3 },
+    { "water_sp_mndo", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -11.9585895500, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 4 },
+    { "water_sp_pm3", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -11.7633704200, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 5 },
+    { "water_sp_zindo", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -12.2139834000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 6 },
+    { "water_sp_dftb", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -11.3839068600, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 9 },
     /* Post-HF, Composite, Extended Solvation & Pop */
-    {"water_sp_mp3",              "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0124215300, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 6},
-    {"water_sp_mp4",              "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 7},
-    {"water_sp_cisd",             "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0110, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 9},
-    {"water_sp_qcisdt",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0130, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 11},
-    {"water_sp_eomccsd",          "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 12},
-    {"water_sp_g3",               "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0155767900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"water_sp_cbsqb3",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -75.0264906100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3},
-    {"water_chelpg_hf",           "water",        NULL, 0, 1, "sto3g",   FUNC_HF,        WK_SP,     1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32},
-    {"water_cm5_b3lyp",           "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3581, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256},
-    {"water_cosmors_b3lyp",       "water",        NULL, 0, 1, "def2svp", FUNC_B3LYP,     WK_SP,     1, -76.3645, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5},
+    { "water_sp_mp3", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0124215300, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 6 },
+    { "water_sp_mp4", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 7 },
+    { "water_sp_cisd", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0110, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 9 },
+    { "water_sp_qcisdt", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0130, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 11 },
+    { "water_sp_eomccsd", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 12 },
+    { "water_sp_g3", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0155767900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "water_sp_cbsqb3", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0264906100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3 },
+    { "water_chelpg_hf", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32 },
+    { "water_cm5_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.3581, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256 },
+    { "water_cosmors_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.3645, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5 },
     /* 50-100 atom complex molecular systems */
-    {"c60_sp_pm7",                "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, -270.0756835900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"c60_sp_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -2255.7308349400, 0.0, 0.0},
-    {"c60_sp_b3lyp_def2svp",      "c60_fullerene",     NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP,     0, -2284.5131737300, 0.0, 0.0},
-    {"c60_td_pbe_sto3g",          "c60_fullerene",     NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_TD_RPA, 0, -2255.7308349400, 0.0, 0.0},
-    {"coronene_dimer_pm7",        "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_SP,     1, -220.3857421900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"coronene_dimer_pbe_gd3bj",  "coronene_dimer",    NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -1810.1371794900, 0.0, 0.0, 0.0, 0.0, 0, 0, 2},
-    {"fe_porphyrin_sp_pbe",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -2670.7734976700, 0.0, 0.0},
-    {"fe_porphyrin_sp_x2c",       "fe_porphyrin_imid", NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -2678.3517050400, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1},
-    {"gly7_opt_pm7",              "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_OPT,    1, -209.4414062500, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"gly7_scrf_b3lyp",           "gly7_chain",        NULL, 0, 1, "sto3g",   FUNC_B3LYP, WK_SP,     0, -1510.9934314300, 0.0, 0.0, 78.3553, 1.777849},
-    {"calix4arene_force_pm7",     "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_PM7,   WK_FORCE,  1, -181.3581543000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"calix4arene_wb97xd",        "calix4arene",       NULL, 0, 1, "sto3g",   FUNC_WB97XD,WK_SP,     0, -1364.8482656400, 0.0, 0.0, 0.0, 0.0, 0, 0, 1},
-    {"mof5_node_sp_pbe",          "mof5_node",         NULL, 0, 1, "sto3g",   FUNC_PBE,   WK_SP,     0, -9578.0206130500, 0.0, 0.0},
-    {"glycyl_limonene_o2ppo2_sp_pm7",   "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PM7,   WK_SP,  0, -695.3082000000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-    {"glycyl_limonene_o2ppo2_sp_pbe",   "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PBE,   WK_SP,  0, -3493.3938346700, 0.0, 0.0},
-    {"glycyl_limonene_o2ppo2_sp_b3lyp", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP,  0, -3496.7546560300, 0.0, 0.0},
+    { "c60_sp_pm7", "c60_fullerene", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -270.0756835900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "c60_sp_pbe_sto3g", "c60_fullerene", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2255.7308349400, 0.0, 0.0 },
+    { "c60_sp_b3lyp_def2svp", "c60_fullerene", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 0, -2284.5131737300, 0.0, 0.0 },
+    { "c60_td_pbe_sto3g", "c60_fullerene", NULL, 0, 1, "sto3g", FUNC_PBE, WK_TD_RPA, 0, -2255.7308349400, 0.0, 0.0 },
+    { "coronene_dimer_pm7", "coronene_dimer", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -220.3857421900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "coronene_dimer_pbe_gd3bj", "coronene_dimer", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -1810.1371794900, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "fe_porphyrin_sp_pbe", "fe_porphyrin_imid", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2670.7734976700, 0.0, 0.0 },
+    { "fe_porphyrin_sp_x2c", "fe_porphyrin_imid", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2678.3517050400, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1 },
+    { "gly7_opt_pm7", "gly7_chain", NULL, 0, 1, "sto3g", FUNC_PM7, WK_OPT, 1, -209.4414062500, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "gly7_scrf_b3lyp", "gly7_chain", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP, 0, -1510.9934314300, 0.0, 0.0, 78.3553, 1.777849 },
+    { "calix4arene_force_pm7", "calix4arene", NULL, 0, 1, "sto3g", FUNC_PM7, WK_FORCE, 1, -181.3581543000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "calix4arene_wb97xd", "calix4arene", NULL, 0, 1, "sto3g", FUNC_WB97XD, WK_SP, 0, -1364.8482656400, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
+    { "mof5_node_sp_pbe", "mof5_node", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -9578.0206130500, 0.0, 0.0 },
+    { "glycyl_limonene_o2ppo2_sp_pm7", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 0, -695.3082000000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "glycyl_limonene_o2ppo2_sp_pbe", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -3493.3938346700, 0.0, 0.0 },
+    { "glycyl_limonene_o2ppo2_sp_b3lyp", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP, 0, -3496.7546560300, 0.0, 0.0 },
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
 static int elem_z(const char *sym) {
     for (int z = 1; *gdft_pg_symbol(z); z++)
-        if (strcasecmp(sym, gdft_pg_symbol(z)) == 0) return z;
+        if (strcasecmp(sym, gdft_pg_symbol(z)) == 0)
+            return z;
     return 0;
 }
 
 static const char *xyz_text(const char *mol_name, char *buf, size_t cap) {
-    if (strcmp(mol_name, "water") == 0) return XYZ_WATER;
-    if (strcmp(mol_name, "h2") == 0) return "2\nh2\nH 0 0 0\nH 0 0 0.74\n";
-    if (strcmp(mol_name, "ammonium") == 0) return XYZ_AMMONIUM;
-    if (strcmp(mol_name, "water_dimer") == 0) return XYZ_DIMER;
-    if (strcmp(mol_name, "benzene") == 0) return XYZ_BENZENE;
-    if (strcmp(mol_name, "formaldehyde") == 0) return XYZ_FORMALDEHYDE;
-    if (strcmp(mol_name, "methanol") == 0) return XYZ_METHANOL;
-    if (strcmp(mol_name, "ch4") == 0) return XYZ_CH4;
-    if (strcmp(mol_name, "nh3") == 0) return XYZ_NH3;
-    if (strcmp(mol_name, "c2h4") == 0) return XYZ_C2H4;
-    if (strcmp(mol_name, "co") == 0) return XYZ_CO;
-    if (strcmp(mol_name, "hcn") == 0) return XYZ_HCN;
-    if (strcmp(mol_name, "ch3") == 0) return XYZ_CH3;
-    if (strcmp(mol_name, "o2") == 0) return XYZ_O2;
-    if (strcmp(mol_name, "bf3") == 0) return XYZ_BF3;
-    if (strcmp(mol_name, "sif4") == 0) return XYZ_SIF4;
-    if (strcmp(mol_name, "so2") == 0) return XYZ_SO2;
-    if (strcmp(mol_name, "ch2cl2") == 0) return XYZ_CH2CL2;
-    if (strcmp(mol_name, "ticl4") == 0) return XYZ_TICL4;
-    if (strcmp(mol_name, "br2") == 0) return XYZ_BR2;
-    if (strcmp(mol_name, "thiophene") == 0) return XYZ_THIOPHENE;
-    if (strcmp(mol_name, "alanine") == 0) return XYZ_ALANINE;
-    if (strcmp(mol_name, "aspirin") == 0) return XYZ_ASPIRIN;
-    if (strcmp(mol_name, "fe_coronene") == 0) return XYZ_FE_CORONENE;
-    if (strcmp(mol_name, "li_bilayer") == 0) return XYZ_LI_BILAYER;
-    if (strcmp(mol_name, "indigo") == 0) return XYZ_INDIGO;
-    if (strcmp(mol_name, "zinc_acetylacetonate") == 0) return XYZ_ZINC_ACETYLACETONATE;
-    if (strcmp(mol_name, "c60_fullerene") == 0) return XYZ_C60_FULLERENE;
-    if (strcmp(mol_name, "coronene_dimer") == 0) return XYZ_CORONENE_DIMER;
-    if (strcmp(mol_name, "fe_porphyrin_imid") == 0) return XYZ_FE_PORPHYRIN_IMID;
-    if (strcmp(mol_name, "gly7_chain") == 0) return XYZ_GLY7_CHAIN;
-    if (strcmp(mol_name, "calix4arene") == 0) return XYZ_CALIX4ARENE;
-    if (strcmp(mol_name, "mof5_node") == 0) return XYZ_MOF5_NODE;
-    if (strcmp(mol_name, "glycyl_limonene_o2ppo2") == 0) return XYZ_GLYCYL_LIMONENE_O2PPO2;
-    (void)buf; (void)cap;
+    if (strcmp(mol_name, "water") == 0)
+        return XYZ_WATER;
+    if (strcmp(mol_name, "h2") == 0)
+        return "2\nh2\nH 0 0 0\nH 0 0 0.74\n";
+    if (strcmp(mol_name, "ammonium") == 0)
+        return XYZ_AMMONIUM;
+    if (strcmp(mol_name, "water_dimer") == 0)
+        return XYZ_DIMER;
+    if (strcmp(mol_name, "benzene") == 0)
+        return XYZ_BENZENE;
+    if (strcmp(mol_name, "formaldehyde") == 0)
+        return XYZ_FORMALDEHYDE;
+    if (strcmp(mol_name, "methanol") == 0)
+        return XYZ_METHANOL;
+    if (strcmp(mol_name, "ch4") == 0)
+        return XYZ_CH4;
+    if (strcmp(mol_name, "nh3") == 0)
+        return XYZ_NH3;
+    if (strcmp(mol_name, "c2h4") == 0)
+        return XYZ_C2H4;
+    if (strcmp(mol_name, "co") == 0)
+        return XYZ_CO;
+    if (strcmp(mol_name, "hcn") == 0)
+        return XYZ_HCN;
+    if (strcmp(mol_name, "ch3") == 0)
+        return XYZ_CH3;
+    if (strcmp(mol_name, "o2") == 0)
+        return XYZ_O2;
+    if (strcmp(mol_name, "bf3") == 0)
+        return XYZ_BF3;
+    if (strcmp(mol_name, "sif4") == 0)
+        return XYZ_SIF4;
+    if (strcmp(mol_name, "so2") == 0)
+        return XYZ_SO2;
+    if (strcmp(mol_name, "ch2cl2") == 0)
+        return XYZ_CH2CL2;
+    if (strcmp(mol_name, "ticl4") == 0)
+        return XYZ_TICL4;
+    if (strcmp(mol_name, "br2") == 0)
+        return XYZ_BR2;
+    if (strcmp(mol_name, "thiophene") == 0)
+        return XYZ_THIOPHENE;
+    if (strcmp(mol_name, "alanine") == 0)
+        return XYZ_ALANINE;
+    if (strcmp(mol_name, "aspirin") == 0)
+        return XYZ_ASPIRIN;
+    if (strcmp(mol_name, "fe_coronene") == 0)
+        return XYZ_FE_CORONENE;
+    if (strcmp(mol_name, "li_bilayer") == 0)
+        return XYZ_LI_BILAYER;
+    if (strcmp(mol_name, "indigo") == 0)
+        return XYZ_INDIGO;
+    if (strcmp(mol_name, "zinc_acetylacetonate") == 0)
+        return XYZ_ZINC_ACETYLACETONATE;
+    if (strcmp(mol_name, "c60_fullerene") == 0)
+        return XYZ_C60_FULLERENE;
+    if (strcmp(mol_name, "coronene_dimer") == 0)
+        return XYZ_CORONENE_DIMER;
+    if (strcmp(mol_name, "fe_porphyrin_imid") == 0)
+        return XYZ_FE_PORPHYRIN_IMID;
+    if (strcmp(mol_name, "gly7_chain") == 0)
+        return XYZ_GLY7_CHAIN;
+    if (strcmp(mol_name, "calix4arene") == 0)
+        return XYZ_CALIX4ARENE;
+    if (strcmp(mol_name, "mof5_node") == 0)
+        return XYZ_MOF5_NODE;
+    if (strcmp(mol_name, "glycyl_limonene_o2ppo2") == 0)
+        return XYZ_GLYCYL_LIMONENE_O2PPO2;
+    (void)buf;
+    (void)cap;
     return NULL;
 }
 
@@ -264,82 +323,129 @@ typedef struct {
 static void init_func(func_id_t fid, func_setup_t *fs) {
     memset(fs, 0, sizeof(*fs));
     if (fid == FUNC_HF || fid == FUNC_MP2 || fid == FUNC_CCSD || fid == FUNC_CASSCF || fid == FUNC_PM7 || fid == FUNC_PM6) {
-        fs->func.hyb_x = 1.0; return;
+        fs->func.hyb_x = 1.0;
+        return;
     }
     fs->func.is_dft = 1;
     if (fid == FUNC_SVWN) {
-        fs->func.level = 0; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
+        fs->func.level = 0;
+        fs->func.hyb_x = 0.0;
+        fs->cnt = 2;
+        fs->n_libxc = 2;
         xc_func_init(&fs->xcf[0], 1, XC_UNPOLARIZED); /* XC_LDA_X */
         xc_func_init(&fs->xcf[1], 7, XC_UNPOLARIZED); /* XC_LDA_C_VWN */
         fs->kinds[0] = fs->kinds[1] = GDFT_XC_LDA;
         fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_lda_exc_vxc;
     } else if (fid == FUNC_PBE) {
-        fs->func.level = 1; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 0;
+        fs->func.level = 1;
+        fs->func.hyb_x = 0.0;
+        fs->cnt = 2;
+        fs->n_libxc = 0;
         fs->kinds[0] = GDFT_XC_PBE_X; /* built-in SIMD */
         fs->kinds[1] = GDFT_XC_PBE_C;
         fs->wts[0] = fs->wts[1] = 1.0f;
     } else if (fid == FUNC_B3LYP) {
-        fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
+        fs->func.level = 1;
+        fs->cnt = 1;
+        fs->n_libxc = 1;
         xc_func_init(&fs->xcf[0], 402, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_B3LYP */
         fs->func.hyb_x = xc_hyb_exx_coef(&fs->xcf[0]);
         fs->kinds[0] = GDFT_XC_B3LYP; /* built-in SIMD when restricted, libxc through the entry below otherwise */
         fs->wts[0] = 1.0f;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_BLYP) {
-        fs->func.level = 1; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
+        fs->func.level = 1;
+        fs->func.hyb_x = 0.0;
+        fs->cnt = 2;
+        fs->n_libxc = 2;
         xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 131, XC_UNPOLARIZED);
-        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA;
+        fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_BP86) {
-        fs->func.level = 1; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
+        fs->func.level = 1;
+        fs->func.hyb_x = 0.0;
+        fs->cnt = 2;
+        fs->n_libxc = 2;
         xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 132, XC_UNPOLARIZED);
-        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA;
+        fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_TPSS) {
-        fs->func.level = 2; fs->func.hyb_x = 0.0; fs->cnt = 2; fs->n_libxc = 2;
+        fs->func.level = 2;
+        fs->func.hyb_x = 0.0;
+        fs->cnt = 2;
+        fs->n_libxc = 2;
         xc_func_init(&fs->xcf[0], 202, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 231, XC_UNPOLARIZED);
-        fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA;
+        fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_mgga_exc_vxc;
     } else if (fid == FUNC_M062X) {
-        fs->func.level = 2; fs->cnt = 2; fs->n_libxc = 2;
+        fs->func.level = 2;
+        fs->cnt = 2;
+        fs->n_libxc = 2;
         xc_func_init(&fs->xcf[0], 450, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 236, XC_UNPOLARIZED);
         fs->func.hyb_x = xc_hyb_exx_coef(&fs->xcf[0]);
-        fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA; fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA;
+        fs->wts[0] = fs->wts[1] = 1.0f;
         fs->fns[0] = fs->fns[1] = (void *)xc_mgga_exc_vxc;
     } else if (fid == FUNC_CAM_B3LYP) {
-        fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
+        fs->func.level = 1;
+        fs->cnt = 1;
+        fs->n_libxc = 1;
         xc_func_init(&fs->xcf[0], 433, XC_UNPOLARIZED);
-        fs->func.hyb_x = 0.19; fs->func.hyb_lr = 0.46; fs->func.omega = 0.33;
-        fs->kinds[0] = GDFT_XC_GGA; fs->wts[0] = 1.0f; fs->fns[0] = (void *)xc_gga_exc_vxc;
+        fs->func.hyb_x = 0.19;
+        fs->func.hyb_lr = 0.46;
+        fs->func.omega = 0.33;
+        fs->kinds[0] = GDFT_XC_GGA;
+        fs->wts[0] = 1.0f;
+        fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_WB97XD) {
-        fs->func.level = 1; fs->cnt = 1; fs->n_libxc = 1;
+        fs->func.level = 1;
+        fs->cnt = 1;
+        fs->n_libxc = 1;
         xc_func_init(&fs->xcf[0], 471, XC_UNPOLARIZED);
-        fs->func.hyb_x = 0.222036; fs->func.hyb_lr = 0.777964; fs->func.omega = 0.20;
-        fs->kinds[0] = GDFT_XC_GGA; fs->wts[0] = 1.0f; fs->fns[0] = (void *)xc_gga_exc_vxc;
+        fs->func.hyb_x = 0.222036;
+        fs->func.hyb_lr = 0.777964;
+        fs->func.omega = 0.20;
+        fs->kinds[0] = GDFT_XC_GGA;
+        fs->wts[0] = 1.0f;
+        fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_B2PLYP) {
-        fs->func.level = 1; fs->func.hyb_x = 0.53; fs->func.mp2_wt = 0.27; fs->cnt = 2; fs->n_libxc = 2;
+        fs->func.level = 1;
+        fs->func.hyb_x = 0.53;
+        fs->func.mp2_wt = 0.27;
+        fs->cnt = 2;
+        fs->n_libxc = 2;
         xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 131, XC_UNPOLARIZED);
-        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA; fs->wts[0] = 0.47f; fs->wts[1] = 0.73f;
+        fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA;
+        fs->wts[0] = 0.47f;
+        fs->wts[1] = 0.73f;
         fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
     } else { /* FUNC_PBE0 */
-        fs->func.level = 1; fs->func.hyb_x = 0.25; fs->cnt = 2; fs->n_libxc = 0;
+        fs->func.level = 1;
+        fs->func.hyb_x = 0.25;
+        fs->cnt = 2;
+        fs->n_libxc = 0;
         fs->kinds[0] = GDFT_XC_PBE_X; /* weighted 0.75 */
         fs->kinds[1] = GDFT_XC_PBE_C;
         fs->wts[0] = 0.75f;
         fs->wts[1] = 1.0f;
     }
-    for (int i = 0; i < fs->n_libxc; i++) fs->handles[i] = &fs->xcf[i];
-    fs->func.xc = (gdft_xcfun){fs->cnt, fs->kinds, fs->wts, fs->handles, fs->fns};
+    for (int i = 0; i < fs->n_libxc; i++)
+        fs->handles[i] = &fs->xcf[i];
+    fs->func.xc = (gdft_xcfun) { fs->cnt, fs->kinds, fs->wts, fs->handles, fs->fns };
 }
 
 static void free_func(func_setup_t *fs) {
-    for (int i = 0; i < fs->n_libxc; i++) xc_func_end(&fs->xcf[i]);
+    for (int i = 0; i < fs->n_libxc; i++)
+        xc_func_end(&fs->xcf[i]);
 }
 
 #define MAXATM 256
@@ -360,24 +466,40 @@ typedef struct {
     double stage_ms[GDFT_ST_COUNT];
 } case_res_t;
 
-static const char *const STAGE_NAMES[GDFT_ST_COUNT] = {"grid", "setup", "jk", "xc", "linalg", "grad1e", "grad2e", "gradxc", "td"};
+static const char *const STAGE_NAMES[GDFT_ST_COUNT] = { "grid", "setup", "jk", "xc", "linalg", "grad1e", "grad2e", "gradxc", "td" };
 
 typedef void cint_opt_fn(CINTOpt **, int *, int, int *, int, double *);
 
 static gdft_cint cint_table(void) {
-    return (gdft_cint){
-        .ovlp = (int64_t)int1e_ovlp_sph, .kin = (int64_t)int1e_kin_sph, .nuc = (int64_t)int1e_nuc_sph,
-        .rinv = (int64_t)int1e_rinv_sph, .pnucp = (int64_t)int1e_pnucp_sph,
-        .ipovlp = (int64_t)int1e_ipovlp_sph, .ipkin = (int64_t)int1e_ipkin_sph, .ipnuc = (int64_t)int1e_ipnuc_sph,
-        .iprinv = (int64_t)int1e_iprinv_sph, .eri = (int64_t)int2e_sph, .iperi = (int64_t)int2e_ip1_sph,
-        .eri2c = (int64_t)int2c2e_sph, .eri3c = (int64_t)int3c2e_sph, .iperi2c = (int64_t)int2c2e_ip1_sph,
-        .iperi3c = (int64_t)int3c2e_ip1_sph, .r = (int64_t)int1e_r_sph, .irp = (int64_t)int1e_irp_sph,
-        .ipkinip = (int64_t)int1e_ipkinip_sph, .ipnucip = (int64_t)int1e_ipnucip_sph,
-        .ipovlpip = (int64_t)int1e_ipovlpip_sph, .ipiprinv = (int64_t)int1e_ipiprinv_sph,
-        .iprinvip = (int64_t)int1e_iprinvip_sph, .eri3c_ipip = (int64_t)int3c2e_ipip1_sph,
-        .eri3c_ipvip = (int64_t)int3c2e_ipvip1_sph, .eri2c_ipip = (int64_t)int2c2e_ipip1_sph,
+    return (gdft_cint) {
+        .ovlp = (int64_t)int1e_ovlp_sph,
+        .kin = (int64_t)int1e_kin_sph,
+        .nuc = (int64_t)int1e_nuc_sph,
+        .rinv = (int64_t)int1e_rinv_sph,
+        .pnucp = (int64_t)int1e_pnucp_sph,
+        .ipovlp = (int64_t)int1e_ipovlp_sph,
+        .ipkin = (int64_t)int1e_ipkin_sph,
+        .ipnuc = (int64_t)int1e_ipnuc_sph,
+        .iprinv = (int64_t)int1e_iprinv_sph,
+        .eri = (int64_t)int2e_sph,
+        .iperi = (int64_t)int2e_ip1_sph,
+        .eri2c = (int64_t)int2c2e_sph,
+        .eri3c = (int64_t)int3c2e_sph,
+        .iperi2c = (int64_t)int2c2e_ip1_sph,
+        .iperi3c = (int64_t)int3c2e_ip1_sph,
+        .r = (int64_t)int1e_r_sph,
+        .irp = (int64_t)int1e_irp_sph,
+        .ipkinip = (int64_t)int1e_ipkinip_sph,
+        .ipnucip = (int64_t)int1e_ipnucip_sph,
+        .ipovlpip = (int64_t)int1e_ipovlpip_sph,
+        .ipiprinv = (int64_t)int1e_ipiprinv_sph,
+        .iprinvip = (int64_t)int1e_iprinvip_sph,
+        .eri3c_ipip = (int64_t)int3c2e_ipip1_sph,
+        .eri3c_ipvip = (int64_t)int3c2e_ipvip1_sph,
+        .eri2c_ipip = (int64_t)int2c2e_ipip1_sph,
         .eri2c_ipvip = (int64_t)int2c2e_ip1ip2_sph,
-        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer, .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
+        .opt_eri = (gdft_optfn)(cint_opt_fn *)int2e_optimizer,
+        .opt_iperi = (gdft_optfn)(cint_opt_fn *)int2e_ip1_optimizer,
         .opt_eri3c = (gdft_optfn)(cint_opt_fn *)int3c2e_optimizer,
         .opt_iperi3c = (gdft_optfn)(cint_opt_fn *)int3c2e_ip1_optimizer,
         .opt_del = (void (*)(void **))CINTdel_optimizer,
@@ -388,10 +510,12 @@ static gdft_cint cint_table(void) {
 static int parse_xyz(const mol_case_t *c, int *natm, int **z, double **xyz) {
     char fbuf[8192];
     const char *p = c->xyz_inline ? c->xyz_inline : xyz_text(c->mol_name, fbuf, sizeof(fbuf));
-    if (!p || sscanf(p, "%d", natm) != 1 || *natm <= 0) return -1;
+    if (!p || sscanf(p, "%d", natm) != 1 || *natm <= 0)
+        return -1;
     for (int k = 0; k < 2; k++) {
         p = strchr(p, '\n');
-        if (!p) return -1;
+        if (!p)
+            return -1;
         p++;
     }
     *z = calloc((size_t)*natm, sizeof(int));
@@ -400,14 +524,15 @@ static int parse_xyz(const mol_case_t *c, int *natm, int **z, double **xyz) {
         char sym[16];
         int used = 0;
         double *r = *xyz + 3 * a;
-        if (sscanf(p, "%15s %lf %lf %lf%n", sym, r, r + 1, r + 2, &used) != 4) return -1;
+        if (sscanf(p, "%15s %lf %lf %lf%n", sym, r, r + 1, r + 2, &used) != 4)
+            return -1;
         p += used;
         (*z)[a] = elem_z(sym);
-        for (int x = 0; x < 3; x++) r[x] *= BOHR_ANG;
+        for (int x = 0; x < 3; x++)
+            r[x] *= BOHR_ANG;
     }
     return 0;
 }
-
 
 typedef struct {
     gdft_elem elems[128];
@@ -417,7 +542,8 @@ typedef struct {
 } mol_gbs_t;
 
 static void mol_gbs_free(mol_gbs_t *g) {
-    for (int i = 0; i < g->nblk; i++) gdft_gbs_free(&g->blks[i]);
+    for (int i = 0; i < g->nblk; i++)
+        gdft_gbs_free(&g->blks[i]);
     free(g->text);
     memset(g, 0, sizeof(*g));
 }
@@ -425,18 +551,24 @@ static void mol_gbs_free(mol_gbs_t *g) {
 static int mol_gbs_load(const char *basis, mol_gbs_t *g) {
     memset(g, 0, sizeof(*g));
     const char *fn = strcmp(basis, "sto3g") == 0 ? "basis/sto-3g.gbs"
-                   : strcmp(basis, "631gss") == 0 ? "basis/6-31gss.gbs"
-                   : strcmp(basis, "def2svp") == 0 ? "basis/def2svp.gbs"
-                   : strcmp(basis, "jkfit") == 0 ? "basis/def2-universal-jkfit.gbs"
-                   : NULL;
-    if (!fn) return -1;
+        : strcmp(basis, "631gss") == 0           ? "basis/6-31gss.gbs"
+        : strcmp(basis, "def2svp") == 0          ? "basis/def2svp.gbs"
+        : strcmp(basis, "jkfit") == 0            ? "basis/def2-universal-jkfit.gbs"
+                                                 : NULL;
+    if (!fn)
+        return -1;
     FILE *fp = fopen(fn, "rb");
-    if (!fp) return -1;
+    if (!fp)
+        return -1;
     fseek(fp, 0, SEEK_END);
     const long sz = ftell(fp);
     fseek(fp, 0, SEEK_SET);
     g->text = malloc((size_t)sz + 1);
-    if (!g->text || (long)fread(g->text, 1, (size_t)sz, fp) != sz) { fclose(fp); mol_gbs_free(g); return -1; }
+    if (!g->text || (long)fread(g->text, 1, (size_t)sz, fp) != sz) {
+        fclose(fp);
+        mol_gbs_free(g);
+        return -1;
+    }
     fclose(fp);
     g->text[sz] = '\0';
     const char *cur = g->text;
@@ -445,7 +577,7 @@ static int mol_gbs_load(const char *basis, mol_gbs_t *g) {
     while (g->nblk < 128 && (st = gdft_gbs_next(&cur, &g->blks[g->nblk], err, sizeof(err))) > 0) {
         gdft_gbs_block *b = &g->blks[g->nblk++];
         for (int k = 0; k < b->nctr && g->nelem < 128; k++)
-            g->elems[g->nelem++] = (gdft_elem){.z = b->ctr[k], .basis = basis, .nshell = b->nshell, .shs = b->shs};
+            g->elems[g->nelem++] = (gdft_elem) { .z = b->ctr[k], .basis = basis, .nshell = b->nshell, .shs = b->shs };
     }
     return st < 0 ? (mol_gbs_free(g), -1) : 0;
 }
@@ -463,67 +595,116 @@ static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
     const double t0 = now_sec();
     int natm = 0, *z = NULL;
     double *xyz = NULL;
-    if (parse_xyz(c, &natm, &z, &xyz)) return free(z), free(xyz), -1;
-    mol_gbs_t orb_g = {0}, aux_g = {0};
-    if (mol_gbs_load(c->basis, &orb_g)) warn_gbs(c->basis);
-    if (mol_gbs_load("jkfit", &aux_g)) warn_gbs("jkfit");
+    if (parse_xyz(c, &natm, &z, &xyz))
+        return free(z), free(xyz), -1;
+    mol_gbs_t orb_g = { 0 }, aux_g = { 0 };
+    if (mol_gbs_load(c->basis, &orb_g))
+        warn_gbs(c->basis);
+    if (mol_gbs_load("jkfit", &aux_g))
+        warn_gbs("jkfit");
     gdft_blas bl = test_blas();
     gdft_cint ci = cint_table();
     func_setup_t fs;
     init_func(c->func, &fs);
     gdft_job job = {
-        .bl = &bl, .ci = &ci, .func = &fs.func, .natm = natm, .z = z, .xyz = xyz, .charge = c->charge, .basis = c->basis,
-        .elems = orb_g.nelem ? orb_g.elems : TEST_BASES, .nelem = orb_g.nelem ? orb_g.nelem : TEST_BASES_COUNT,
-        .aux = aux_g.nelem ? aux_g.elems : AUX_BASES, .naux = aux_g.nelem ? aux_g.nelem : (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])), .ref = NULL,
-        .chk = NULL, .nthreads = nthreads,
-        .eps = c->eps, .eps_inf = c->eps_inf, .nfrozen = c->nfrozen, .root = c->root, .td_noneq = 1,
-                .smult = c->mult, .unres = (!c->rohf && c->mult > 1), .rohf = c->rohf, .rel = c->rel, .disp = c->disp,
+        .bl = &bl,
+        .ci = &ci,
+        .func = &fs.func,
+        .natm = natm,
+        .z = z,
+        .xyz = xyz,
+        .charge = c->charge,
+        .basis = c->basis,
+        .elems = orb_g.nelem ? orb_g.elems : TEST_BASES,
+        .nelem = orb_g.nelem ? orb_g.nelem : TEST_BASES_COUNT,
+        .aux = aux_g.nelem ? aux_g.elems : AUX_BASES,
+        .naux = aux_g.nelem ? aux_g.nelem : (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])),
+        .ref = NULL,
+        .chk = NULL,
+        .nthreads = nthreads,
+        .eps = c->eps,
+        .eps_inf = c->eps_inf,
+        .nfrozen = c->nfrozen,
+        .root = c->root,
+        .td_noneq = 1,
+        .smult = c->mult,
+        .unres = (!c->rohf && c->mult > 1),
+        .rohf = c->rohf,
+        .rel = c->rel,
+        .disp = c->disp,
         .disp_s6 = c->func == FUNC_B2PLYP ? 0.64 : 1.0,
-        .disp_s8 = c->disp == 2 ? (c->func == FUNC_B3LYP ? 1.9889 : c->func == FUNC_PBE0 ? 1.2177 : 0.7875)
-                                : (c->func == FUNC_B3LYP ? 1.703 : c->func == FUNC_PBE0 ? 0.928 : 0.722),
-        .disp_a1 = c->disp == 2 ? (c->func == FUNC_B3LYP ? 0.3981 : c->func == FUNC_PBE0 ? 0.4145 : 0.4289)
-                                : (c->func == FUNC_B3LYP ? 1.261 : c->func == FUNC_PBE0 ? 1.287 : 1.217),
-        .disp_a2 = c->disp == 2 ? (c->func == FUNC_B3LYP ? 4.4211 : c->func == FUNC_PBE0 ? 4.8593 : 4.4407) : 0.0,
-        .post_hf = c->post_hf, .cas_elec = c->cas_elec, .cas_orb = c->cas_orb,
-        .nddo = c->nddo, .prop_flags = c->prop_flags, .comp = c->comp, .scrf_mode = c->scrf_mode,
+        .disp_s8 = c->disp == 2 ? (c->func == FUNC_B3LYP ? 1.9889 : c->func == FUNC_PBE0 ? 1.2177
+                                                                                         : 0.7875)
+                                : (c->func == FUNC_B3LYP ? 1.703 : c->func == FUNC_PBE0 ? 0.928
+                                                                                        : 0.722),
+        .disp_a1 = c->disp == 2 ? (c->func == FUNC_B3LYP ? 0.3981 : c->func == FUNC_PBE0 ? 0.4145
+                                                                                         : 0.4289)
+                                : (c->func == FUNC_B3LYP ? 1.261 : c->func == FUNC_PBE0 ? 1.287
+                                                                                        : 1.217),
+        .disp_a2 = c->disp == 2 ? (c->func == FUNC_B3LYP ? 4.4211 : c->func == FUNC_PBE0 ? 4.8593
+                                                                                         : 4.4407)
+                                : 0.0,
+        .post_hf = c->post_hf,
+        .cas_elec = c->cas_elec,
+        .cas_orb = c->cas_orb,
+        .nddo = c->nddo,
+        .prop_flags = c->prop_flags,
+        .comp = c->comp,
+        .scrf_mode = c->scrf_mode,
         .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
     double *hess = c->work == WK_FREQ ? calloc((size_t)(9 * natm * natm), sizeof(double)) : NULL;
     double *dipd = c->work == WK_FREQ ? calloc((size_t)(9 * natm), sizeof(double)) : NULL;
-    gdft_freq freq = {.hess = hess, .dipd = dipd};
+    gdft_freq freq = { .hess = hess, .dipd = dipd };
     gdft_state *states = calloc(5, sizeof(*states));
     gdft_spec *spec = c->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
-    gdft_res res = {.grad = grad, .freq = c->work == WK_FREQ ? &freq : NULL, .spec = spec, .states = states, .state_cap = 5};
+    gdft_res res = { .grad = grad, .freq = c->work == WK_FREQ ? &freq : NULL, .spec = spec, .states = states, .state_cap = 5 };
     job.nstates = 5;
-    const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_FREQ ? GDFT_FREQ : c->work == WK_TD_TDA ? GDFT_TDA : c->work == WK_TD_RPA ? GDFT_RPA : c->work == WK_STAB ? GDFT_STAB : GDFT_SP;
-    const double pbc_tv[9] = {0.0, 0.0, 2.0 / BOHR_ANG, 0, 0, 0, 0, 0, 0};
-    if (c->work == WK_PBC) { job.n_tv = 1; job.pbc_nk = 1; memcpy(job.tv, pbc_tv, sizeof(pbc_tv)); }
-    const double chg_xyz[6] = {2.0 * BOHR_ANG, 0, 0, -2.0 * BOHR_ANG, 1.0 * BOHR_ANG, 0};
-    const double chg_q[2] = {0.5, -0.5};
-    if (strcmp(c->name, "water_charge_hf") == 0) { job.nchg = 2; job.chg_xyz = chg_xyz; job.chg_q = chg_q; }
+    const gdft_work work = c->work == WK_FORCE ? GDFT_FORCE : c->work == WK_FREQ ? GDFT_FREQ
+        : c->work == WK_TD_TDA                                                   ? GDFT_TDA
+        : c->work == WK_TD_RPA                                                   ? GDFT_RPA
+        : c->work == WK_STAB                                                     ? GDFT_STAB
+                                                                                 : GDFT_SP;
+    const double pbc_tv[9] = { 0.0, 0.0, 2.0 / BOHR_ANG, 0, 0, 0, 0, 0, 0 };
+    if (c->work == WK_PBC) {
+        job.n_tv = 1;
+        job.pbc_nk = 1;
+        memcpy(job.tv, pbc_tv, sizeof(pbc_tv));
+    }
+    const double chg_xyz[6] = { 2.0 * BOHR_ANG, 0, 0, -2.0 * BOHR_ANG, 1.0 * BOHR_ANG, 0 };
+    const double chg_q[2] = { 0.5, -0.5 };
+    if (strcmp(c->name, "water_charge_hf") == 0) {
+        job.nchg = 2;
+        job.chg_xyz = chg_xyz;
+        job.chg_q = chg_q;
+    }
     const int status = c->work == WK_OPT
-                           ? gdft_opt_run(&job, fin, NULL, NULL, &res)
-                           : (c->work == WK_BOMD || c->work == WK_ADMP)
-                                 ? gdft_md_run(&job, c->work == WK_ADMP, 0, 4, 0.2, 200.0, NULL, NULL, NULL, fin, &res)
-                                 : c->work == WK_PBC
-                                       ? gdft_pbc_run(&job, GDFT_SP, &res)
-                                       : gdft_job_run(&job, work, NULL, &res);
+        ? gdft_opt_run(&job, fin, NULL, NULL, &res)
+        : (c->work == WK_BOMD || c->work == WK_ADMP)
+        ? gdft_md_run(&job, c->work == WK_ADMP, 0, 4, 0.2, 200.0, NULL, NULL, NULL, fin, &res)
+        : c->work == WK_PBC
+        ? gdft_pbc_run(&job, GDFT_SP, &res)
+        : gdft_job_run(&job, work, NULL, &res);
     out->elapsed_ms = (now_sec() - t0) * 1e3;
     out->energy = res.energy, out->grad_max = res.grad_max, out->natm = natm, out->iters = res.iters;
     out->scf_unconv = res.scf_unconv;
     out->steps = res.steps, out->converged = res.converged, out->n_ex = res.n_ex;
-    for (int s = 0; s < res.n_ex && s < 5; s++) out->ex_ev[s] = res.states[s].ha * 27.211386245988;
-    for (int s = 0; s < GDFT_ST_COUNT; s++) out->stage_ms[s] = res.stage_ms[s];
+    for (int s = 0; s < res.n_ex && s < 5; s++)
+        out->ex_ev[s] = res.states[s].ha * 27.211386245988;
+    for (int s = 0; s < GDFT_ST_COUNT; s++)
+        out->stage_ms[s] = res.stage_ms[s];
     free(states);
     free(spec);
     if (natm <= MAXATM)
-        for (int i = 0; i < 3 * natm; i++) out->grad[i] = grad[i], out->xyz_ang[i] = fin[i] / BOHR_ANG;
+        for (int i = 0; i < 3 * natm; i++)
+            out->grad[i] = grad[i], out->xyz_ang[i] = fin[i] / BOHR_ANG;
     if (!job.ref && job.chk && c->work == WK_FORCE)
         fprintf(stderr, "[gradchk] %s max|df-exact|=%.2e\n", c->name, res.gradchk_err);
     if (getenv("GDFT_PROFILE")) {
         fprintf(stderr, "[prof] %s total=%.1f", c->name, out->elapsed_ms);
-        for (int s = 0; s < GDFT_ST_COUNT; s++) fprintf(stderr, " %s=%.1f", STAGE_NAMES[s], res.stage_ms[s]);
+        for (int s = 0; s < GDFT_ST_COUNT; s++)
+            fprintf(stderr, " %s=%.1f", STAGE_NAMES[s], res.stage_ms[s]);
         fprintf(stderr, "\n");
     }
     free_func(&fs);
@@ -560,7 +741,8 @@ static void proc_rusage(double *rss_mb, double *maxrss_mb, long *inblk, long *ou
     FILE *fp = fopen("/proc/self/statm", "r");
     if (fp) {
         long sz = 0, res = 0;
-        if (fscanf(fp, "%ld %ld", &sz, &res) == 2) *rss_mb = (double)res * 4096.0 / (1024.0 * 1024.0);
+        if (fscanf(fp, "%ld %ld", &sz, &res) == 2)
+            *rss_mb = (double)res * 4096.0 / (1024.0 * 1024.0);
         fclose(fp);
     }
 #endif
@@ -570,7 +752,11 @@ static void ensure_dir(const char *dir) {
     char buf[1024];
     snprintf(buf, sizeof(buf), "%s", dir);
     for (char *p = buf + 1; *p; p++) {
-        if (*p == '/') { *p = '\0'; mkdir(buf, 0755); *p = '/'; }
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(buf, 0755);
+            *p = '/';
+        }
     }
     mkdir(buf, 0755);
 }
@@ -580,13 +766,18 @@ int main(int argc, char **argv) {
     int nthreads = 4;
 #ifdef _OPENMP
     nthreads = omp_get_max_threads();
-    if (nthreads > 8) nthreads = 8;
+    if (nthreads > 8)
+        nthreads = 8;
 #endif
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) only_case = argv[++i];
-        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) trace_path = argv[++i];
-        else if (strcmp(argv[i], "--trace-dir") == 0 && i + 1 < argc) trace_dir = argv[++i];
-        else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) nthreads = atoi(argv[++i]);
+        if (strcmp(argv[i], "--case") == 0 && i + 1 < argc)
+            only_case = argv[++i];
+        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc)
+            trace_path = argv[++i];
+        else if (strcmp(argv[i], "--trace-dir") == 0 && i + 1 < argc)
+            trace_dir = argv[++i];
+        else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc)
+            nthreads = atoi(argv[++i]);
     }
 #ifdef _OPENMP
     omp_set_num_threads(nthreads);
@@ -594,28 +785,34 @@ int main(int argc, char **argv) {
     int sel[NCASES], nsel = 0;
     for (int i = 0; i < NCASES; i++) {
         if (only_case) {
-            if (strstr(CASES[i].name, only_case)) sel[nsel++] = i;
+            if (strstr(CASES[i].name, only_case))
+                sel[nsel++] = i;
         } else {
             sel[nsel++] = i;
         }
     }
 
     const int want_trc = (trace_dir != NULL || trace_path != NULL || getenv("GDFT_TRC_JSON") != NULL);
-    if (trace_dir) ensure_dir(trace_dir);
-    else if (want_trc && gdft_trc_start(nthreads + 8, 1 << 21)) return 2;
+    if (trace_dir)
+        ensure_dir(trace_dir);
+    else if (want_trc && gdft_trc_start(nthreads + 8, 1 << 21))
+        return 2;
     int nfail = 0;
     const double de_tol = 1e-3, max_it_step = 65.0;
     for (int k = 0; k < nsel; k++) {
         const mol_case_t *c = &CASES[sel[k]];
-        if (trace_dir && gdft_trc_start(nthreads + 8, 1 << 20)) return 2;
+        if (trace_dir && gdft_trc_start(nthreads + 8, 1 << 20))
+            return 2;
         double rss0 = 0.0, maxrss0 = 0.0, rss1 = 0.0, maxrss1 = 0.0;
         long in0 = 0, out0 = 0, in1 = 0, out1 = 0;
-        if (want_trc) proc_rusage(&rss0, &maxrss0, &in0, &out0);
+        if (want_trc)
+            proc_rusage(&rss0, &maxrss0, &in0, &out0);
         const double t0 = gdft_trc_now();
         case_res_t r;
         const int rc = run_job(c, nthreads, &r);
         const double t1 = gdft_trc_now();
-        if (want_trc) proc_rusage(&rss1, &maxrss1, &in1, &out1);
+        if (want_trc)
+            proc_rusage(&rss1, &maxrss1, &in1, &out1);
         const double de = (rc == 0 && c->ref_energy != 0.0) ? fabs(r.energy - c->ref_energy) : 0.0;
         const double it_step = (c->work == WK_OPT && r.steps > 0) ? (double)r.iters / (double)r.steps : (double)r.iters;
         const int opt_ok = (c->work != WK_OPT || r.converged);
@@ -625,7 +822,7 @@ int main(int argc, char **argv) {
         if (rc != 0 || !opt_ok || !scf_ok || !acc_ok || !it_ok) {
             nfail++;
             fprintf(stderr, "FAIL %-30s rc=%d opt_ok=%d it=%.1f E=%.8f ref=%.8f dE=%.3e (tol=%.1e)\n",
-                    c->name, rc, opt_ok, it_step, r.energy, c->ref_energy, de, de_tol);
+                c->name, rc, opt_ok, it_step, r.energy, c->ref_energy, de, de_tol);
         }
         gdft_trc_span("test", c->name, t0, t1);
         gdft_trc_count("test_rc", (double)rc);
@@ -638,27 +835,32 @@ int main(int argc, char **argv) {
             gdft_trc_count("test_ref_e", c->ref_energy);
             gdft_trc_count("test_de", de);
             gdft_trc_count("test_it", (double)r.iters);
-            if (c->work == WK_FORCE) gdft_trc_count("test_gmax", r.grad_max);
+            if (c->work == WK_FORCE)
+                gdft_trc_count("test_gmax", r.grad_max);
             if (c->work == WK_OPT) {
                 gdft_trc_count("test_steps", (double)r.steps);
                 gdft_trc_count("test_conv", (double)r.converged);
             }
-            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA) gdft_trc_count("test_ex1", r.ex_ev[0]);
+            if (c->work == WK_TD_TDA || c->work == WK_TD_RPA)
+                gdft_trc_count("test_ex1", r.ex_ev[0]);
         }
         if (trace_dir) {
             gdft_trc_stop();
             char out_path[1200];
             snprintf(out_path, sizeof(out_path), "%s/%s.json", trace_dir, c->name);
-            if (gdft_trc_file(out_path)) return 2;
+            if (gdft_trc_file(out_path))
+                return 2;
             gdft_trc_free();
         }
     }
     if (!trace_dir && want_trc) {
         gdft_trc_stop();
         if (trace_path) {
-            if (gdft_trc_file(trace_path)) return 2;
+            if (gdft_trc_file(trace_path))
+                return 2;
         } else {
-            if (gdft_trc_json(trc_stdout_sink, stdout)) return 2;
+            if (gdft_trc_json(trc_stdout_sink, stdout))
+                return 2;
         }
         gdft_trc_free();
     }

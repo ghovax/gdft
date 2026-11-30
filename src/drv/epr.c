@@ -1,17 +1,24 @@
 /* EPR isotropic Fermi contact A_iso and g-tensor shifts in float32. */
-#include "priv.h"
 #include "gdft_arena.h"
+#include "priv.h"
 
 /* Nuclear g-factors for common isotopes */
 static double nuc_g(int z) {
     switch (z) {
-    case 1: return 5.58569;   /* 1H */
-    case 6: return 1.40482;   /* 13C */
-    case 7: return 0.40376;   /* 14N */
-    case 8: return -0.75752;  /* 17O */
-    case 9: return 5.25774;   /* 19F */
-    case 15: return 2.26320;  /* 31P */
-    default: return 1.0;
+    case 1:
+        return 5.58569; /* 1H */
+    case 6:
+        return 1.40482; /* 13C */
+    case 7:
+        return 0.40376; /* 14N */
+    case 8:
+        return -0.75752; /* 17O */
+    case 9:
+        return 5.25774; /* 19F */
+    case 15:
+        return 2.26320; /* 31P */
+    default:
+        return 1.0;
     }
 }
 
@@ -28,7 +35,7 @@ static double eval_ao_at(const gdft_mol *m, int cart, int sh, const double *ra, 
     const double dz = ra[2] - m->xyz_d[3 * atm + 2];
     const double r2 = dx * dx + dy * dy + dz * dz;
     /* Only s-type shells (l == 0) have non-zero density at a nucleus when r == 0; others contribute when r > 0 */
-    double rad[16] = {0};
+    double rad[16] = { 0 };
     for (int c = 0; c < nc && c < 16; c++) {
         double s = 0.0;
         for (int p = 0; p < np; p++) {
@@ -41,10 +48,12 @@ static double eval_ao_at(const gdft_mol *m, int cart, int sh, const double *ra, 
         rad[c] = s;
     }
     if (l == 0) {
-        for (int c = 0; c < nc; c++) out_vals[c] = rad[c];
+        for (int c = 0; c < nc; c++)
+            out_vals[c] = rad[c];
     } else {
         const int nf = gdft_nfn(l, cart);
-        for (int k = 0; k < nc * nf; k++) out_vals[k] = 0.0;
+        for (int k = 0; k < nc * nf; k++)
+            out_vals[k] = 0.0;
     }
     return 0.0;
 }
@@ -54,7 +63,8 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     const gdft_mark amark = gdft_arena_mark();
     float *pspin = gdft_take((size_t)nn * sizeof(float));
     if (m->nspin == 2) {
-        for (int64_t i = 0; i < nn; i++) pspin[i] = w->Ds_f[i] - w->Ds_f[nn + i];
+        for (int64_t i = 0; i < nn; i++)
+            pspin[i] = w->Ds_f[i] - w->Ds_f[nn + i];
     } else if (job->rohf && m->nel[0] > m->nel[1]) {
         memset(pspin, 0, (size_t)nn * sizeof(float));
         for (int64_t k = m->nel[1]; k < m->nel[0]; k++)
@@ -71,10 +81,11 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         for (int sh = 0; sh < m->nbas; sh++) {
             const int l = m->bas[sh * 8 + 1], nc = m->bas[sh * 8 + 3];
             const int nf = gdft_nfn(l, job->cartd);
-            double tmp[64] = {0};
+            double tmp[64] = { 0 };
             eval_ao_at(m, job->cartd, sh, m->xyz_d + 3 * a, tmp);
             const int off = m->ao_offs[sh];
-            for (int k = 0; k < nc * nf && off + k < n; k++) ao[off + k] = tmp[k];
+            for (int k = 0; k < nc * nf && off + k < n; k++)
+                ao[off + k] = tmp[k];
         }
         double rho_s = 0.0;
         for (int64_t mu = 0; mu < n; mu++)
@@ -96,7 +107,8 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                 const int64_t o = m->nel[0], v = nmo - o;
                 const double alpha2 = 5.32513545e-5; /* alpha^2 */
                 double zeff = 0.0;
-                for (int a = 0; a < m->natm; a++) zeff += (double)m->zval[a];
+                for (int a = 0; a < m->natm; a++)
+                    zeff += (double)m->zval[a];
                 zeff /= (double)(m->natm > 0 ? m->natm : 1);
                 for (int c = 0; c < 3; c++) {
                     double dg = 0.0;
@@ -105,10 +117,10 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                             double lm = 0.0;
                             for (int64_t mu = 0; mu < n; mu++)
                                 for (int64_t nu = 0; nu < n; nu++)
-                                    lm += (double)w->C_f[mu * nmo + i] * (double)l_ao[c * nn + mu * n + nu] *
-                                          (double)w->C_f[nu * nmo + o + a];
+                                    lm += (double)w->C_f[mu * nmo + i] * (double)l_ao[c * nn + mu * n + nu] * (double)w->C_f[nu * nmo + o + a];
                             const double gap = w->eps[o + a] - w->eps[i];
-                            if (gap > 1e-4) dg += (lm * lm) / gap;
+                            if (gap > 1e-4)
+                                dg += (lm * lm) / gap;
                         }
                     spec->epr_dg[c] = -1e6 * alpha2 * zeff * dg;
                 }

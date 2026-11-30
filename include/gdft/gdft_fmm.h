@@ -1,8 +1,8 @@
 /* Kernels of src/integrals/fmm.c. */
 #pragma once
+#include "../gdft_drv.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "../gdft_drv.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,7 +20,7 @@ extern "C" {
  * @param[in] order Maximum multipole order.
  * @param[out] tables 1D recurrence tables, shape `(3, order + 1, pw0 + 1, pw1 + 1)`.
  */
-void gdft_axis_tbls(const double * ctr0, const double * ctr1, const double * expnd, double expn0, double expn1, int64_t pw0, int64_t pw1, int64_t order, double * tables);
+void gdft_axis_tbls(const double *ctr0, const double *ctr1, const double *expnd, double expn0, double expn1, int64_t pw0, int64_t pw1, int64_t order, double *tables);
 /**
  * @brief Evaluate 8-lane SIMD McMurchie-Davidson @f$ 1/r @f$ interaction tensor recurrence levels.
  * @param[in] separation Vectorized 3D separation vectors @f$ \mathbf{R}_{\text{tgt}} - \mathbf{R}_{\text{src}} @f$, shape `(3, 8)`.
@@ -31,7 +31,7 @@ void gdft_axis_tbls(const double * ctr0, const double * ctr1, const double * exp
  * @param[in] maximum Maximum total multipole order.
  * @param[out] levels Recurrence tensor levels, shape `(maximum + 1, count, 8)`.
  */
-void gdft_inter_levels(const double (*sep)[8], const int64_t * comp, const int64_t * lo, const int64_t * ld, int64_t count, int64_t maximum, double * levels);
+void gdft_inter_levels(const double (*sep)[8], const int64_t *comp, const int64_t *lo, const int64_t *ld, int64_t count, int64_t maximum, double *levels);
 /**
  * @brief Find the minimum primitive Gaussian exponent for each AO shell.
  * @param[in] expn Packed primitive exponents across all shells.
@@ -41,7 +41,7 @@ void gdft_inter_levels(const double (*sep)[8], const int64_t * comp, const int64
  * @param[out] out Minimum primitive exponent per shell, length `nshells`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_min_exp(const double * expn, const int64_t * prim0, const int64_t * nprim, int64_t nshell, double * out, int64_t nthreads);
+void gdft_min_exp(const double *expn, const int64_t *prim0, const int64_t *nprim, int64_t nshell, double *out, int64_t nthreads);
 /**
  * @brief Compute exponent-weighted Gaussian product centers for shell pairs.
  *
@@ -54,7 +54,7 @@ void gdft_min_exp(const double * expn, const int64_t * prim0, const int64_t * np
  * @param[out] out Pair expansion centers in bohr, shape `(npairs, 3)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_ctrs(const double * ctrs, const int64_t * h0, const int64_t * h1, int64_t npairs, const double * min_val, double * out, int64_t nthreads);
+void gdft_pair_ctrs(const double *ctrs, const int64_t *h0, const int64_t *h1, int64_t npairs, const double *min_val, double *out, int64_t nthreads);
 /**
  * @brief Contract shell-pair multipole moments with the AO density matrix to form pair multipole charges.
  * @param[in] moms Shell-pair AO multipole moments, shape `(npairs, max, max, cnt)`.
@@ -69,7 +69,7 @@ void gdft_pair_ctrs(const double * ctrs, const int64_t * h0, const int64_t * h1,
  * @param[out] output Contracted pair multipole charges, shape `(npairs, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_chgs(const double * moms, const int64_t * h0, const int64_t * h1, int64_t npairs, const int64_t * offs, const double * dens, int64_t n, int64_t max, int64_t cnt, double * output, int64_t nthreads);
+void gdft_pair_chgs(const double *moms, const int64_t *h0, const int64_t *h1, int64_t npairs, const int64_t *offs, const double *dens, int64_t n, int64_t max, int64_t cnt, double *output, int64_t nthreads);
 /**
  * @brief Contract local FMM potentials with shell-pair multipole moments into the AO Coulomb matrix.
  * @param[in] moms Shell-pair AO multipole moments, shape `(npairs, max, max, cnt)`.
@@ -84,7 +84,7 @@ void gdft_pair_chgs(const double * moms, const int64_t * h0, const int64_t * h1,
  * @param[in] cnt Number of multipole components per pair.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_field(const double * moms, const int64_t * h0, const int64_t * h1, int64_t npairs, const int64_t * offs, const double * vpot, double * half, int64_t n, int64_t max, int64_t cnt, int64_t nthreads);
+void gdft_pair_field(const double *moms, const int64_t *h0, const int64_t *h1, int64_t npairs, const int64_t *offs, const double *vpot, double *half, int64_t n, int64_t max, int64_t cnt, int64_t nthreads);
 /**
  * @brief Project AO density onto near-field auxiliary blocks by shell-pair group.
  * @param[in] blks Precomputed near-field auxiliary 3-center integral blocks.
@@ -102,7 +102,7 @@ void gdft_pair_field(const double * moms, const int64_t * h0, const int64_t * h1
  * @param[out] out Projected auxiliary coefficients.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_near_proj(const double * blks, const int64_t * blk0, const int64_t * h0, const int64_t * h1, const int64_t * aux, const int64_t * order, const int64_t * bnds, int64_t ngrp, const int64_t * offs, int64_t origin, const double * dens, int64_t n, double * out, int64_t nthreads);
+void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *h0, const int64_t *h1, const int64_t *aux, const int64_t *order, const int64_t *bnds, int64_t ngrp, const int64_t *offs, int64_t origin, const double *dens, int64_t n, double *out, int64_t nthreads);
 /**
  * @brief Expand near-field auxiliary fitting coefficients back into the AO Coulomb matrix.
  * @param[in] blks Precomputed near-field auxiliary 3-center integral blocks.
@@ -119,7 +119,7 @@ void gdft_near_proj(const double * blks, const int64_t * blk0, const int64_t * h
  * @param[in] n Number of AO basis functions.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_near_field(const double * blks, const int64_t * blk0, const int64_t * h0, const int64_t * h1, const int64_t * aux, const int64_t * bnds, int64_t ngrp, const int64_t * offs, int64_t origin, const double * coeff, double * half, int64_t n, int64_t nthreads);
+void gdft_near_field(const double *blks, const int64_t *blk0, const int64_t *h0, const int64_t *h1, const int64_t *aux, const int64_t *bnds, int64_t ngrp, const int64_t *offs, int64_t origin, const double *coeff, double *half, int64_t n, int64_t nthreads);
 /**
  * @brief Traverse dual FMM octrees to build far-field (M2L) and near-field interaction lists.
  *
@@ -143,7 +143,7 @@ void gdft_near_field(const double * blks, const int64_t * blk0, const int64_t * 
  * @param[out] near_tgts Near-field target node indices.
  * @param[out] cnts Two-element array `[n_far, n_near]` giving interaction list lengths.
  */
-void gdft_inter_lists(const double * src_ctrs, const double * src_rad, const int64_t * src_children, const int64_t * src_starts, const int64_t * src_stops, const int64_t * src_ord, const double * tgt_ctrs, const double * tgt_rad, const int64_t * tgt_children, const int64_t * tgt_starts, const int64_t * tgt_stops, const int64_t * tgt_ord, double opening_ang, int64_t * far_srcs, int64_t * far_tgts, int64_t * near_srcs, int64_t * near_tgts, int64_t * cnts);
+void gdft_inter_lists(const double *src_ctrs, const double *src_rad, const int64_t *src_children, const int64_t *src_starts, const int64_t *src_stops, const int64_t *src_ord, const double *tgt_ctrs, const double *tgt_rad, const int64_t *tgt_children, const int64_t *tgt_starts, const int64_t *tgt_stops, const int64_t *tgt_ord, double opening_ang, int64_t *far_srcs, int64_t *far_tgts, int64_t *near_srcs, int64_t *near_tgts, int64_t *cnts);
 /**
  * @brief Evaluate Cartesian multipole interaction tensors @f$ T^{(n)}(\mathbf{r}) @f$ for a batch of separation vectors.
  * @param[in] seps Separation vectors in bohr, shape `(items, 3)` row-major.
@@ -156,7 +156,7 @@ void gdft_inter_lists(const double * src_ctrs, const double * src_rad, const int
  * @param[out] out Evaluated interaction tensors, shape `(items, cnt)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_inter_tensor(const double * seps, int64_t items, int64_t max, const int64_t * comp, const int64_t * lo, const int64_t * ld, int64_t cnt, double * out, int64_t nthreads);
+void gdft_inter_tensor(const double *seps, int64_t items, int64_t max, const int64_t *comp, const int64_t *lo, const int64_t *ld, int64_t cnt, double *out, int64_t nthreads);
 /**
  * @brief Evaluate Cartesian multipole moment integrals for AO Gaussian shell pairs.
  * @param[in] centers Shell center coordinates in bohr, shape `(nshell, 3)`.
@@ -183,7 +183,7 @@ void gdft_inter_tensor(const double * seps, int64_t items, int64_t max, const in
  * @param[out] output Shell-pair multipole integrals, shape `(npairs, max, max, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_moms(const double * ctrs, const int64_t * lmom, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, const int64_t * h0, const int64_t * h1, int64_t npairs, const double * expnd, const int64_t * comp, int64_t cnt, int64_t order, int64_t max, const double * inv_fact, double * output, int64_t nthreads);
+void gdft_pair_moms(const double *ctrs, const int64_t *lmom, const int64_t *prim0, const int64_t *nprim, const int64_t *nctr, const int64_t *c0, const double *expn, const double *coeff, const double *xform, const int64_t *powers, int64_t max_cart, int64_t max_sph, const int64_t *h0, const int64_t *h1, int64_t npairs, const double *expnd, const int64_t *comp, int64_t cnt, int64_t order, int64_t max, const double *inv_fact, double *output, int64_t nthreads);
 /**
  * @brief Compute nuclear gradient contributions from shell-pair multipole moments and local FMM fields.
  * @param[in] centers Shell center coordinates in bohr.
@@ -213,7 +213,7 @@ void gdft_pair_moms(const double * ctrs, const int64_t * lmom, const int64_t * p
  * @param[out] out Per-AO nuclear gradient rows, shape `(n, 3)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pmom_grad(const double * ctrs, const int64_t * ao_off, const int64_t * lmom, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, const int64_t * h0, const int64_t * h1, int64_t npairs, const double * expnd, const int64_t * comp, int64_t cnt, int64_t order, const double * dens, int64_t n, const double * vpot, const double * inv_fact, double * out, int64_t nthreads);
+void gdft_pmom_grad(const double *ctrs, const int64_t *ao_off, const int64_t *lmom, const int64_t *prim0, const int64_t *nprim, const int64_t *nctr, const int64_t *c0, const double *expn, const double *coeff, const double *xform, const int64_t *powers, int64_t max_cart, int64_t max_sph, const int64_t *h0, const int64_t *h1, int64_t npairs, const double *expnd, const int64_t *comp, int64_t cnt, int64_t order, const double *dens, int64_t n, const double *vpot, const double *inv_fact, double *out, int64_t nthreads);
 /**
  * @brief Screen shell pairs by Gaussian overlap extent and compute pair bounding extents.
  * @param[in] centers Shell center coordinates in bohr.
@@ -228,7 +228,7 @@ void gdft_pmom_grad(const double * ctrs, const int64_t * ao_off, const int64_t *
  * @param[out] extents Computed spatial extent per pair in bohr, length `npairs`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pair_scr(const double * ctrs, const double * min_val, const int64_t * lmom, const int64_t * h0, const int64_t * h1, int64_t npairs, double pair_tol, double logarithm, int8_t * keep, double * extents, int64_t nthreads);
+void gdft_pair_scr(const double *ctrs, const double *min_val, const int64_t *lmom, const int64_t *h0, const int64_t *h1, int64_t npairs, double pair_tol, double logarithm, int8_t *keep, double *extents, int64_t nthreads);
 /**
  * @brief Compute the maximum Gaussian basis extent per atom.
  * @param[in] min_val Minimum exponent per shell, length `nshells`.
@@ -240,7 +240,7 @@ void gdft_pair_scr(const double * ctrs, const double * min_val, const int64_t * 
  * @param[out] extents Maximum basis extent per atom in bohr, length `natoms`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_atom_extents(const double * min_val, const int64_t * lmom, const int64_t * sh_atm, int64_t nshell, double logarithm, int64_t natoms, double * extents, int64_t nthreads);
+void gdft_atom_extents(const double *min_val, const int64_t *lmom, const int64_t *sh_atm, int64_t nshell, double logarithm, int64_t natoms, double *extents, int64_t nthreads);
 /**
  * @brief Compute the inverse Cholesky factor @f$ L^{-\top} @f$ of a symmetric positive-definite metric matrix.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dpotrf`, `dtrtri`).
@@ -249,7 +249,7 @@ void gdft_atom_extents(const double * min_val, const int64_t * lmom, const int64
  * @param[out] inv_fac Upper-triangular inverse Cholesky factor @f$ L^{-\top} @f$, shape `(n, n)` row-major.
  * @return 0 on success, or non-zero LAPACK error code.
  */
-int gdft_metric_ichol(const void * blas, const double * metric, int64_t n, double * inv_fac);
+int gdft_metric_ichol(const void *blas, const double *metric, int64_t n, double *inv_fac);
 /**
  * @brief Accumulate auxiliary-fitted multipole moments onto atomic centers.
  * @param[in] coeff Auxiliary fitting coefficients, length `cnt`.
@@ -261,7 +261,7 @@ int gdft_metric_ichol(const void * blas, const double * metric, int64_t n, doubl
  * @param[out] out Atomic multipole moments, shape `(natoms, comp)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_atom_srcs(const double * coeff, const double * moms, const int64_t * atoms, int64_t cnt, int64_t comp, int64_t natoms, double * out, int64_t nthreads);
+void gdft_atom_srcs(const double *coeff, const double *moms, const int64_t *atoms, int64_t cnt, int64_t comp, int64_t natoms, double *out, int64_t nthreads);
 /**
  * @brief Contract auxiliary multipole moments with atomic local potentials.
  * @param[in] moms Auxiliary multipole moments, shape `(cnt, comp)`.
@@ -272,7 +272,7 @@ void gdft_atom_srcs(const double * coeff, const double * moms, const int64_t * a
  * @param[out] out Contracted auxiliary potential projections, length `cnt`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_gather_proj(const double * moms, const double * vpot, const int64_t * atoms, int64_t cnt, int64_t comp, double * out, int64_t nthreads);
+void gdft_gather_proj(const double *moms, const double *vpot, const int64_t *atoms, int64_t cnt, int64_t comp, double *out, int64_t nthreads);
 /**
  * @brief Symmetrize a stack of square matrices in place/out: @f$ M_{\text{out}} = \tfrac{1}{2}(M + M^\top) @f$.
  * @param[in] half Input matrices, shape `(cnt, n, n)` row-major.
@@ -281,7 +281,7 @@ void gdft_gather_proj(const double * moms, const double * vpot, const int64_t * 
  * @param[out] out Symmetrized output matrices, shape `(cnt, n, n)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_sym_stack(const double * half, int64_t cnt, int64_t n, double * out, int64_t nthreads);
+void gdft_sym_stack(const double *half, int64_t cnt, int64_t n, double *out, int64_t nthreads);
 /**
  * @brief Sum rows `(cnt, wid)` into `(groups, wid)` by owner index in parallel.
  * @param[in] rows Input rows, shape `(cnt, wid)` row-major.
@@ -292,7 +292,7 @@ void gdft_sym_stack(const double * half, int64_t cnt, int64_t n, double * out, i
  * @param[out] out Group-summed output, shape `(groups, wid)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_grp_rows(const double * rows, const int64_t * own, int64_t cnt, int64_t wid, int64_t grps, double * out, int64_t nthreads);
+void gdft_grp_rows(const double *rows, const int64_t *own, int64_t cnt, int64_t wid, int64_t grps, double *out, int64_t nthreads);
 /**
  * @brief Evaluate Cartesian multipole moments for single auxiliary/AO shells around their own centers.
  * @param[in] ao_off Function offset per shell.
@@ -315,7 +315,7 @@ void gdft_grp_rows(const double * rows, const int64_t * own, int64_t cnt, int64_
  * @param[out] output Shell multipole moments, shape `(nfunc, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_sh_moms(const int64_t * ao_off, const int64_t * lmom, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, int64_t nshell, const int64_t * comp, int64_t cnt, int64_t order, const double * inv_fact, double * output, int64_t nthreads);
+void gdft_sh_moms(const int64_t *ao_off, const int64_t *lmom, const int64_t *prim0, const int64_t *nprim, const int64_t *nctr, const int64_t *c0, const double *expn, const double *coeff, const double *xform, const int64_t *powers, int64_t max_cart, int64_t max_sph, int64_t nshell, const int64_t *comp, int64_t cnt, int64_t order, const double *inv_fact, double *output, int64_t nthreads);
 /**
  * @brief Compute nuclear gradient contributions from single-shell multipole moments and local potentials.
  * @param[in] ao_off Function offset per shell.
@@ -340,7 +340,7 @@ void gdft_sh_moms(const int64_t * ao_off, const int64_t * lmom, const int64_t * 
  * @param[out] out Per-shell-function nuclear gradient rows, shape `(nfunc, 3)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_sh_mgrad(const int64_t * ao_off, const int64_t * lmom, const int64_t * prim0, const int64_t * nprim, const int64_t * nctr, const int64_t * c0, const double * expn, const double * coeff, const double * xform, const int64_t * powers, int64_t max_cart, int64_t max_sph, int64_t nshell, const int64_t * comp, int64_t cnt, int64_t order, const double * fit, const double * vpot, const double * inv_fact, double * out, int64_t nthreads);
+void gdft_sh_mgrad(const int64_t *ao_off, const int64_t *lmom, const int64_t *prim0, const int64_t *nprim, const int64_t *nctr, const int64_t *c0, const double *expn, const double *coeff, const double *xform, const int64_t *powers, int64_t max_cart, int64_t max_sph, int64_t nshell, const int64_t *comp, int64_t cnt, int64_t order, const double *fit, const double *vpot, const double *inv_fact, double *out, int64_t nthreads);
 /**
  * @brief Translate multipole moments (M2M) by shift vectors @p sh and accumulate onto parent nodes.
  * @param[in] moms Child multipole moments, shape `(items, cnt)`.
@@ -353,7 +353,7 @@ void gdft_sh_mgrad(const int64_t * ao_off, const int64_t * lmom, const int64_t *
  * @param[in,out] output Parent node multipole moments accumulated in place.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_grp_moms(const double * moms, const double * sh, const int64_t * own, int64_t items, const int64_t * comp, const int64_t * diff, int64_t cnt, double * output, int64_t nthreads);
+void gdft_grp_moms(const double *moms, const double *sh, const int64_t *own, int64_t items, const int64_t *comp, const int64_t *diff, int64_t cnt, double *output, int64_t nthreads);
 /**
  * @brief Translate local multipole expansions (L2L) by shift vectors @p sh.
  * @param[in] locs Parent local expansions, shape `(items, cnt)`.
@@ -365,7 +365,7 @@ void gdft_grp_moms(const double * moms, const double * sh, const int64_t * own, 
  * @param[out] output Translated local expansions, shape `(items, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_sh_locs(const double * locs, const double * sh, int64_t items, const int64_t * comp, const int64_t * diff, int64_t cnt, double * output, int64_t nthreads);
+void gdft_sh_locs(const double *locs, const double *sh, int64_t items, const int64_t *comp, const int64_t *diff, int64_t cnt, double *output, int64_t nthreads);
 /**
  * @brief Translate local multipole expansions (L2L) indexed by @p owners, optionally accumulating into @p output.
  * @param[in] locs Parent local expansions.
@@ -379,7 +379,7 @@ void gdft_sh_locs(const double * locs, const double * sh, int64_t items, const i
  * @param[in,out] output Output local expansions, shape `(items, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_sh_locsi(const double * locs, const double * sh, const int64_t * own, int64_t items, const int64_t * comp, const int64_t * diff, int64_t cnt, int64_t acc, double * output, int64_t nthreads);
+void gdft_sh_locsi(const double *locs, const double *sh, const int64_t *own, int64_t items, const int64_t *comp, const int64_t *diff, int64_t cnt, int64_t acc, double *output, int64_t nthreads);
 /**
  * @brief Compute pairwise center shift vectors @f$ \mathbf{c}_{\text{first}[i]} - \mathbf{c}_{\text{second}[i]} @f$.
  * @param[in] centers Center coordinates in bohr, shape `(ncenters, 3)`.
@@ -389,7 +389,7 @@ void gdft_sh_locsi(const double * locs, const double * sh, const int64_t * own, 
  * @param[out] out Shift vectors in bohr, shape `(cnt, 3)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ctr_sh(const double * ctrs, const int64_t * h0, const int64_t * h1, int64_t cnt, double * out, int64_t nthreads);
+void gdft_ctr_sh(const double *ctrs, const int64_t *h0, const int64_t *h1, int64_t cnt, double *out, int64_t nthreads);
 /**
  * @brief Compute center shift vectors @f$ \mathbf{c}_{\text{first}[i]} - \text{second}_i @f$ against explicit target vectors.
  * @param[in] centers Source center coordinates in bohr, shape `(ncenters, 3)`.
@@ -399,7 +399,7 @@ void gdft_ctr_sh(const double * ctrs, const int64_t * h0, const int64_t * h1, in
  * @param[out] out Shift vectors in bohr, shape `(cnt, 3)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_ctr_shf(const double * ctrs, const int64_t * h0, const double * h1, int64_t cnt, double * out, int64_t nthreads);
+void gdft_ctr_shf(const double *ctrs, const int64_t *h0, const double *h1, int64_t cnt, double *out, int64_t nthreads);
 /**
  * @brief Perform FMM far-field multipole-to-local (M2L) translations across the interaction list.
  * @param[in] bnds CSR-like interaction list bounds per target node, length `ntargets + 1`.
@@ -419,7 +419,7 @@ void gdft_ctr_shf(const double * ctrs, const int64_t * h0, const double * h1, in
  * @param[in,out] node_locs Target node local expansions accumulated in place, shape `(ntargets, cnt)`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_trans_far(const int64_t * bnds, int64_t ntgt, const int64_t * srcs, const double * node_moms, const double * src_ctrs, const double * tgt_ctrs, const int64_t * tensor_comps, const int64_t * lo, const int64_t * ld, int64_t tensor_cnt, int64_t max, const int64_t * sum_idx, const double * parity, int64_t cnt, double * node_locs, int64_t nthreads);
+void gdft_trans_far(const int64_t *bnds, int64_t ntgt, const int64_t *srcs, const double *node_moms, const double *src_ctrs, const double *tgt_ctrs, const int64_t *tensor_comps, const int64_t *lo, const int64_t *ld, int64_t tensor_cnt, int64_t max, const int64_t *sum_idx, const double *parity, int64_t cnt, double *node_locs, int64_t nthreads);
 
 #ifdef __cplusplus
 }

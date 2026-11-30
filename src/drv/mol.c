@@ -4,24 +4,42 @@
 
 static const gdft_elem *find_elem(const gdft_job *job, int z) {
     for (int i = 0; i < job->nelem; i++)
-        if (job->elems[i].z == z && strcmp(job->elems[i].basis, job->basis) == 0) return &job->elems[i];
+        if (job->elems[i].z == z && strcmp(job->elems[i].basis, job->basis) == 0)
+            return &job->elems[i];
     return NULL;
 }
 
 void gdft_mol_free(gdft_mol *m) {
-    free(m->atm); free(m->bas); free(m->z); free(m->env);
-    free(m->zval); free(m->ecp);
-    free(m->xyz_d); free(m->xyz_f);
-    free(m->ao_offs); free(m->ao_sh); free(m->sh_atm);
-    free(m->ctrs); free(m->expn); free(m->coeffs); free(m->min_exp);
-    free(m->atoms); free(m->lmom); free(m->prim0); free(m->nprim);
-    free(m->c0); free(m->nctr); free(m->fn0); free(m->nfn);
+    free(m->atm);
+    free(m->bas);
+    free(m->z);
+    free(m->env);
+    free(m->zval);
+    free(m->ecp);
+    free(m->xyz_d);
+    free(m->xyz_f);
+    free(m->ao_offs);
+    free(m->ao_sh);
+    free(m->sh_atm);
+    free(m->ctrs);
+    free(m->expn);
+    free(m->coeffs);
+    free(m->min_exp);
+    free(m->atoms);
+    free(m->lmom);
+    free(m->prim0);
+    free(m->nprim);
+    free(m->c0);
+    free(m->nctr);
+    free(m->fn0);
+    free(m->nfn);
 }
 
 int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     memset(m, 0, sizeof(*m));
     const int natm = job->natm;
-    if (natm <= 0) return -1;
+    if (natm <= 0)
+        return -1;
     m->natm = natm;
     m->z = calloc((size_t)natm, sizeof(int));
     m->xyz_d = calloc((size_t)(3 * natm), sizeof(double));
@@ -32,14 +50,17 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
 
     int total_z = 0;
     for (int a = 0; a < natm; a++) {
-        if (job->z[a] <= 0) return -1;
+        if (job->z[a] <= 0)
+            return -1;
         m->z[a] = job->z[a];
         const gdft_elem *eb = find_elem(job, m->z[a]);
-        if (!eb) return -1;
+        if (!eb)
+            return -1;
         m->ecp[a] = eb->ecp;
         m->necp += eb->ecp != NULL;
         m->zval[a] = (job->ghost && job->ghost[a]) ? 0 : (m->z[a] - (eb->ecp ? eb->ecp->ncore : 0));
-        if (m->zval[a] < 0) return -1;
+        if (m->zval[a] < 0)
+            return -1;
         total_z += m->zval[a];
     }
     for (int i = 0; i < 3 * natm; i++) {
@@ -49,7 +70,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->nelec = total_z - job->charge;
     const int unpaired = (job->smult > 1 ? job->smult : 1) - 1;
     m->nspin = (job->unres || job->rohf) ? 2 : 1;
-    if (m->nelec < unpaired || (m->nelec - unpaired) % 2 || (unpaired && !job->unres && !job->rohf)) return -1;
+    if (m->nelec < unpaired || (m->nelec - unpaired) % 2 || (unpaired && !job->unres && !job->rohf))
+        return -1;
     m->nel[0] = (m->nelec + unpaired) / 2, m->nel[1] = m->nelec - m->nel[0];
     m->nocc = m->nel[0];
 
@@ -57,7 +79,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     for (int a = 0; a < natm; a++) {
         const gdft_elem *eb = find_elem(job, m->z[a]);
         for (int s = 0; s < eb->nshell; s++)
-            if (eb->shs[s].l > (job->cartd ? 2 : XC_LMAX)) return -1;
+            if (eb->shs[s].l > (job->cartd ? 2 : XC_LMAX))
+                return -1;
         nbas += eb->nshell;
         for (int s = 0; s < eb->nshell; s++) {
             const gdft_sh *sh = &eb->shs[s];
@@ -110,7 +133,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
             for (int i = 0; i < sh->nprim; i++) {
                 m->env[off++] = sh->expn[i];
                 m->expn[p_off + i] = (float)sh->expn[i];
-                if ((float)sh->expn[i] < min_e) min_e = (float)sh->expn[i];
+                if ((float)sh->expn[i] < min_e)
+                    min_e = (float)sh->expn[i];
             }
             m->bas[sh_idx * BAS_SLOTS + PTR_COEFF] = off;
             for (int i = 0; i < sh->nprim * sh->nctr; i++) {
@@ -119,7 +143,8 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
             }
             int nf = sh->nctr * gdft_nfn(sh->l, job->cartd);
             m->ao_offs[sh_idx] = ao_cur;
-            for (int f = 0; f < nf; f++) m->ao_sh[ao_cur + f] = sh_idx;
+            for (int f = 0; f < nf; f++)
+                m->ao_sh[ao_cur + f] = sh_idx;
             m->sh_atm[sh_idx] = a;
             m->ctrs[3 * sh_idx + 0] = m->xyz_f[3 * a + 0];
             m->ctrs[3 * sh_idx + 1] = m->xyz_f[3 * a + 1];
@@ -142,7 +167,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     }
     m->ao_offs[nbas] = ao_cur;
     m->env_len = off;
-    m->xc_basis = (gdft_xcbas){
+    m->xc_basis = (gdft_xcbas) {
         m->ctrs, m->atoms, m->lmom, m->prim0, m->nprim, m->c0, m->nctr,
         m->expn, m->coeffs, m->min_exp, m->fn0, m->nfn,
         XC_NMONO, XC_MPOW, XC_ROW_OFFS, XC_TERM0, XC_TERM_C, XC_TERM_MONO, XC_TERM_NR,

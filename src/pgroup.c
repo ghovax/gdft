@@ -1,36 +1,198 @@
 /* Point group detection and the standard orientation: the operations found among the candidate axes of chem, closed
  * under multiplication, classified, and used to place the principal axis along z. */
-#include "../include/gdft/gdft_pg.h"
 #include "../include/gdft/gdft_chem.h"
+#include "../include/gdft/gdft_pg.h"
 #include "../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { PG_MAXOP = 120, PG_MAXAX = 512, PG_ORDER = 8 };
+enum { PG_MAXOP = 120,
+    PG_MAXAX = 512,
+    PG_ORDER = 8 };
 /* two operations or two directions are the same below this difference */
 static const float PG_SAME = 1e-2f;
 
 static const float PG_MASS[] = {
-    0.0f,       1.0078250f,  4.0026033f,  7.0160034f,  9.0121831f,  11.0093054f, 12.0f,       14.0030740f,
-    15.9949146f, 18.9984032f, 19.9924402f, 22.9897693f, 23.9850417f, 26.9815385f, 27.9769265f, 30.9737620f,
-    31.9720712f, 34.9688527f, 39.9623831f, 38.9637065f, 39.9625909f, 44.9559083f, 47.9479420f, 50.9439570f,
-    51.9405062f, 54.9380439f, 55.9349363f, 58.9331943f, 57.9353424f, 62.9295977f, 63.9291420f, 68.9255735f,
-    73.9211778f, 74.9215946f, 79.9165218f, 78.9183376f, 83.9114977f, 84.9117897f, 87.9056125f, 88.9058403f,
-    89.9046977f, 92.9063730f, 97.9054048f, 97.9072124f, 101.9043441f, 102.9054980f, 105.9034804f, 106.9050916f,
-    113.9033651f, 114.9038788f, 119.9022016f, 120.9038120f, 129.9062227f, 126.9044719f, 131.9041551f,
+    0.0f,
+    1.0078250f,
+    4.0026033f,
+    7.0160034f,
+    9.0121831f,
+    11.0093054f,
+    12.0f,
+    14.0030740f,
+    15.9949146f,
+    18.9984032f,
+    19.9924402f,
+    22.9897693f,
+    23.9850417f,
+    26.9815385f,
+    27.9769265f,
+    30.9737620f,
+    31.9720712f,
+    34.9688527f,
+    39.9623831f,
+    38.9637065f,
+    39.9625909f,
+    44.9559083f,
+    47.9479420f,
+    50.9439570f,
+    51.9405062f,
+    54.9380439f,
+    55.9349363f,
+    58.9331943f,
+    57.9353424f,
+    62.9295977f,
+    63.9291420f,
+    68.9255735f,
+    73.9211778f,
+    74.9215946f,
+    79.9165218f,
+    78.9183376f,
+    83.9114977f,
+    84.9117897f,
+    87.9056125f,
+    88.9058403f,
+    89.9046977f,
+    92.9063730f,
+    97.9054048f,
+    97.9072124f,
+    101.9043441f,
+    102.9054980f,
+    105.9034804f,
+    106.9050916f,
+    113.9033651f,
+    114.9038788f,
+    119.9022016f,
+    120.9038120f,
+    129.9062227f,
+    126.9044719f,
+    131.9041551f,
 };
 enum { PG_NMASS = sizeof(PG_MASS) / sizeof(PG_MASS[0]) };
 
 static const char *const ELEMENT[] = {
-    "X",  "H",  "He", "Li", "Be", "B",  "C",  "N",  "O",  "F",  "Ne", "Na", "Mg", "Al", "Si", "P",  "S",  "Cl", "Ar",
-    "K",  "Ca", "Sc", "Ti", "V",  "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb",
-    "Sr", "Y",  "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I",  "Xe", "Cs", "Ba",
-    "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W",  "Re",
-    "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa", "U",  "Np", "Pu",
-    "Am", "Cm", "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds", "Rg", "Cn", "Nh",
-    "Fl", "Mc", "Lv", "Ts", "Og",
+    "X",
+    "H",
+    "He",
+    "Li",
+    "Be",
+    "B",
+    "C",
+    "N",
+    "O",
+    "F",
+    "Ne",
+    "Na",
+    "Mg",
+    "Al",
+    "Si",
+    "P",
+    "S",
+    "Cl",
+    "Ar",
+    "K",
+    "Ca",
+    "Sc",
+    "Ti",
+    "V",
+    "Cr",
+    "Mn",
+    "Fe",
+    "Co",
+    "Ni",
+    "Cu",
+    "Zn",
+    "Ga",
+    "Ge",
+    "As",
+    "Se",
+    "Br",
+    "Kr",
+    "Rb",
+    "Sr",
+    "Y",
+    "Zr",
+    "Nb",
+    "Mo",
+    "Tc",
+    "Ru",
+    "Rh",
+    "Pd",
+    "Ag",
+    "Cd",
+    "In",
+    "Sn",
+    "Sb",
+    "Te",
+    "I",
+    "Xe",
+    "Cs",
+    "Ba",
+    "La",
+    "Ce",
+    "Pr",
+    "Nd",
+    "Pm",
+    "Sm",
+    "Eu",
+    "Gd",
+    "Tb",
+    "Dy",
+    "Ho",
+    "Er",
+    "Tm",
+    "Yb",
+    "Lu",
+    "Hf",
+    "Ta",
+    "W",
+    "Re",
+    "Os",
+    "Ir",
+    "Pt",
+    "Au",
+    "Hg",
+    "Tl",
+    "Pb",
+    "Bi",
+    "Po",
+    "At",
+    "Rn",
+    "Fr",
+    "Ra",
+    "Ac",
+    "Th",
+    "Pa",
+    "U",
+    "Np",
+    "Pu",
+    "Am",
+    "Cm",
+    "Bk",
+    "Cf",
+    "Es",
+    "Fm",
+    "Md",
+    "No",
+    "Lr",
+    "Rf",
+    "Db",
+    "Sg",
+    "Bh",
+    "Hs",
+    "Mt",
+    "Ds",
+    "Rg",
+    "Cn",
+    "Nh",
+    "Fl",
+    "Mc",
+    "Lv",
+    "Ts",
+    "Og",
 };
 
 const char *gdft_pg_symbol(int z) { return z > 0 && z < (int)(sizeof(ELEMENT) / sizeof(ELEMENT[0])) ? ELEMENT[z] : ""; }
@@ -39,15 +201,19 @@ float gdft_pg_mass(int z) { return z > 0 && z < PG_NMASS ? PG_MASS[z] : 0.0f; }
 
 int gdft_pg_rotc(int natm, const int *z, const float *xyz, const gdft_blas *bl, float *ghz) {
     float *mass = malloc((size_t)natm * sizeof(float));
-    if (!mass) return -1;
-    for (int a = 0; a < natm; a++) mass[a] = gdft_pg_mass(z[a]);
+    if (!mass)
+        return -1;
+    for (int a = 0; a < natm; a++)
+        mass[a] = gdft_pg_mass(z[a]);
     float ctr[3], mom[3], axes[9];
     const int status = gdft_chem_iaxes(natm, xyz, mass, bl, ctr, mom, axes);
     free(mass);
-    if (status) return -1;
+    if (status)
+        return -1;
     /* h / (8 pi^2 u a0^2) in GHz */
     const float unit = 505379.008f / 0.28002852f * 1e-3f;
-    for (int k = 0; k < 3; k++) ghz[k] = mom[k] > 1e-3f ? unit / mom[k] : 0.0f;
+    for (int k = 0; k < 3; k++)
+        ghz[k] = mom[k] > 1e-3f ? unit / mom[k] : 0.0f;
     return 0;
 }
 
@@ -63,7 +229,8 @@ typedef struct {
 static float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
 static void cross3(const float *a, const float *b, float *c) {
-    for (int k = 0; k < 3; k++) c[k] = a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3];
+    for (int k = 0; k < 3; k++)
+        c[k] = a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3];
 }
 
 /* distance of p from the line along the unit vector dir; the cross product keeps it accurate near the line */
@@ -75,8 +242,10 @@ static float off_dist(const float *p, const float *dir) {
 
 static int unit3(float *v) {
     const float len = sqrtf(dot3(v, v));
-    if (len < 1e-4f) return 0;
-    for (int k = 0; k < 3; k++) v[k] /= len;
+    if (len < 1e-4f)
+        return 0;
+    for (int k = 0; k < 3; k++)
+        v[k] /= len;
     return 1;
 }
 
@@ -89,21 +258,26 @@ static void turn(const float *u, float angle, int improper, float *rot) {
             const float cross = i == j ? 0.0f : ((j - i + 3) % 3 == 1 ? -u[k] : u[k]);
             rot[3 * i + j] = c * (i == j) + s * cross + (1.0f - c) * u[i] * u[j];
         }
-    if (!improper) return;
+    if (!improper)
+        return;
     float ref[9];
     memcpy(ref, rot, sizeof(ref));
     for (int j = 0; j < 3; j++) {
         float dot = 0.0f;
-        for (int k = 0; k < 3; k++) dot += u[k] * ref[3 * k + j];
-        for (int i = 0; i < 3; i++) rot[3 * i + j] = ref[3 * i + j] - 2.0f * u[i] * dot;
+        for (int k = 0; k < 3; k++)
+            dot += u[k] * ref[3 * k + j];
+        for (int i = 0; i < 3; i++)
+            rot[3 * i + j] = ref[3 * i + j] - 2.0f * u[i] * dot;
     }
 }
 
 static int has_op(const mol_t *m, const float *rot) {
     for (int o = 0; o < m->nops; o++) {
         float diff = 0.0f;
-        for (int e = 0; e < 9; e++) diff = fmaxf(diff, fabsf(m->op[o][e] - rot[e]));
-        if (diff < 10.0f * PG_SAME) return 1;
+        for (int e = 0; e < 9; e++)
+            diff = fmaxf(diff, fabsf(m->op[o][e] - rot[e]));
+        if (diff < 10.0f * PG_SAME)
+            return 1;
     }
     return 0;
 }
@@ -113,32 +287,37 @@ static int maps(const mol_t *m, const float *rot) {
 }
 
 static void keep_op(mol_t *m, const float *rot) {
-    if (m->nops < PG_MAXOP && !has_op(m, rot) && maps(m, rot)) memcpy(m->op[m->nops++], rot, 9 * sizeof(float));
+    if (m->nops < PG_MAXOP && !has_op(m, rot) && maps(m, rot))
+        memcpy(m->op[m->nops++], rot, 9 * sizeof(float));
 }
 
 static void add_dir(float *dirs, int *ndir, float x, float y, float z) {
-    float v[3] = {x, y, z};
-    if (*ndir >= PG_MAXAX || !unit3(v)) return;
+    float v[3] = { x, y, z };
+    if (*ndir >= PG_MAXAX || !unit3(v))
+        return;
     for (int k = 0; k < *ndir; k++)
-        if (fabsf(dot3(v, dirs + 3 * k)) > 1.0f - PG_SAME * PG_SAME) return;
+        if (fabsf(dot3(v, dirs + 3 * k)) > 1.0f - PG_SAME * PG_SAME)
+            return;
     memcpy(dirs + 3 * (*ndir)++, v, sizeof(v));
 }
 
 /* candidate axes of chem, plus the midpoints and differences of equivalent atom pairs */
 static int find_ops(mol_t *m, const gdft_blas *bl) {
     float *dirs = malloc((size_t)(6 * PG_MAXAX) * sizeof(float));
-    if (!dirs) return -1;
+    if (!dirs)
+        return -1;
     int64_t nax = 0;
     gdft_chem_caxes(m->natm, m->xyz, bl, m->tol, PG_MAXAX, dirs, &nax);
     int ndir = (int)nax;
     for (int a = 0; a < m->natm; a++)
         for (int b = 0; b < a; b++) {
             const float *p = m->xyz + 3 * a, *q = m->xyz + 3 * b;
-            if (m->z[a] != m->z[b] || fabsf(sqrtf(dot3(p, p)) - sqrtf(dot3(q, q))) > m->tol) continue;
+            if (m->z[a] != m->z[b] || fabsf(sqrtf(dot3(p, p)) - sqrtf(dot3(q, q))) > m->tol)
+                continue;
             add_dir(dirs, &ndir, p[0] + q[0], p[1] + q[1], p[2] + q[2]);
             add_dir(dirs, &ndir, p[0] - q[0], p[1] - q[1], p[2] - q[2]);
         }
-    const float eye[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, flip[9] = {-1, 0, 0, 0, -1, 0, 0, 0, -1};
+    const float eye[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, flip[9] = { -1, 0, 0, 0, -1, 0, 0, 0, -1 };
     float rot[9];
     m->nops = 0;
     keep_op(m, eye);
@@ -159,9 +338,9 @@ static int find_ops(mol_t *m, const gdft_blas *bl) {
         for (int b = 0; b < m->nops; b++) {
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++)
-                    rot[3 * i + j] = m->op[a][3 * i] * m->op[b][j] + m->op[a][3 * i + 1] * m->op[b][3 + j] +
-                                     m->op[a][3 * i + 2] * m->op[b][6 + j];
-            if (m->nops < PG_MAXOP && !has_op(m, rot)) memcpy(m->op[m->nops++], rot, sizeof(rot));
+                    rot[3 * i + j] = m->op[a][3 * i] * m->op[b][j] + m->op[a][3 * i + 1] * m->op[b][3 + j] + m->op[a][3 * i + 2] * m->op[b][6 + j];
+            if (m->nops < PG_MAXOP && !has_op(m, rot))
+                memcpy(m->op[m->nops++], rot, sizeof(rot));
         }
     return 0;
 }
@@ -180,10 +359,12 @@ typedef struct {
 /* eigenvector of eigenvalue +-1 (sign) of an orthogonal matrix: the longest cross product of rows of m - sign */
 static int fixed_dir(const float *m, float sign, float *v) {
     float rows[9], c[3], best = 0.0f;
-    for (int e = 0; e < 9; e++) rows[e] = m[e] - (e % 4 == 0 ? sign : 0.0f);
+    for (int e = 0; e < 9; e++)
+        rows[e] = m[e] - (e % 4 == 0 ? sign : 0.0f);
     for (int a = 0; a < 3; a++) {
         cross3(rows + 3 * a, rows + 3 * ((a + 1) % 3), c);
-        if (dot3(c, c) > best) best = dot3(c, c), memcpy(v, c, sizeof(c));
+        if (dot3(c, c) > best)
+            best = dot3(c, c), memcpy(v, c, sizeof(c));
     }
     return best > 1e-6f && unit3(v);
 }
@@ -201,14 +382,17 @@ static void classify(const mol_t *m, elems_t *e) {
             /* a mirror: its normal is the eigenvector of -1; take the longest column of 1 - r */
             float best = 0.0f;
             for (int j = 0; j < 3; j++) {
-                const float c[3] = {(j == 0) - r[j], (j == 1) - r[3 + j], (j == 2) - r[6 + j]};
-                if (dot3(c, c) > best) best = dot3(c, c), memcpy(v, c, sizeof(c));
+                const float c[3] = { (j == 0) - r[j], (j == 1) - r[3 + j], (j == 2) - r[6 + j] };
+                if (dot3(c, c) > best)
+                    best = dot3(c, c), memcpy(v, c, sizeof(c));
             }
-            if (unit3(v) && e->nmir < 64) memcpy(e->mir[e->nmir++], v, sizeof(v));
+            if (unit3(v) && e->nmir < 64)
+                memcpy(e->mir[e->nmir++], v, sizeof(v));
         } else if (det < 0.0f) {
             const float angle = acosf(fmaxf(-1.0f, fminf(1.0f, 0.5f * (trace + 1.0f))));
             const int n = (int)lroundf((float)(2.0 * M_PI) / angle);
-            if (n > e->sn) e->sn = n;
+            if (n > e->sn)
+                e->sn = n;
         } else if (trace < 2.9f) {
             const float angle = acosf(fmaxf(-1.0f, fminf(1.0f, 0.5f * (trace - 1.0f))));
             const int n = (int)lroundf((float)(2.0 * M_PI) / angle);
@@ -216,17 +400,22 @@ static void classify(const mol_t *m, elems_t *e) {
                 /* a half turn is 2 n n^T - 1 */
                 float best = 0.0f;
                 for (int j = 0; j < 3; j++) {
-                    const float c[3] = {(j == 0) + r[j], (j == 1) + r[3 + j], (j == 2) + r[6 + j]};
-                    if (dot3(c, c) > best) best = dot3(c, c), memcpy(v, c, sizeof(c));
+                    const float c[3] = { (j == 0) + r[j], (j == 1) + r[3 + j], (j == 2) + r[6 + j] };
+                    if (dot3(c, c) > best)
+                        best = dot3(c, c), memcpy(v, c, sizeof(c));
                 }
-                if (!unit3(v)) continue;
+                if (!unit3(v))
+                    continue;
             } else if (!fixed_dir(r, 1.0f, v)) {
                 continue;
             }
             int k = 0;
-            while (k < e->nax && !same_dir(v, e->ax[k])) k++;
-            if (k == e->nax && e->nax < 64) memcpy(e->ax[e->nax++], v, sizeof(v)), e->order[k] = 1;
-            if (k < e->nax && fabsf(angle * (float)n - (float)(2.0 * M_PI)) < 0.1f && n > e->order[k]) e->order[k] = n;
+            while (k < e->nax && !same_dir(v, e->ax[k]))
+                k++;
+            if (k == e->nax && e->nax < 64)
+                memcpy(e->ax[e->nax++], v, sizeof(v)), e->order[k] = 1;
+            if (k < e->nax && fabsf(angle * (float)n - (float)(2.0 * M_PI)) < 0.1f && n > e->order[k])
+                e->order[k] = n;
         }
     }
 }
@@ -245,41 +434,53 @@ static int count_on(const mol_t *m, const float *dir, int plane) {
 static int name_grp(const mol_t *m, const elems_t *e, char *name) {
     int n = 1, nhigh = 0, principal = -1, most = -1;
     for (int k = 0; k < e->nax; k++) {
-        if (e->order[k] > n) n = e->order[k];
+        if (e->order[k] > n)
+            n = e->order[k];
         nhigh += e->order[k] >= 3;
     }
     if (nhigh >= 2) {
         snprintf(name, 8, "%s",
-                 n == 5 ? (e->inv ? "IH" : "I")
-                 : n == 4 ? (e->inv ? "OH" : "O")
-                 : e->inv ? "TH"
-                 : e->nmir ? "TD" : "T");
+            n == 5        ? (e->inv ? "IH" : "I")
+                : n == 4  ? (e->inv ? "OH" : "O")
+                : e->inv  ? "TH"
+                : e->nmir ? "TD"
+                          : "T");
         return -1;
     }
     if (n == 1) {
-        snprintf(name, 8, "%s", e->nmir ? "CS" : e->inv ? "CI" : "C1");
+        snprintf(name, 8, "%s", e->nmir ? "CS" : e->inv ? "CI"
+                                                        : "C1");
         return -1;
     }
     /* among equal axes: the one with the largest improper rotation, then the one through most atoms */
     for (int k = 0; k < e->nax; k++) {
-        if (e->order[k] != n) continue;
+        if (e->order[k] != n)
+            continue;
         float rot[9];
         turn(e->ax[k], (float)M_PI / (float)n, 1, rot);
         const int score = (has_op(m, rot) ? 100000 : 0) + count_on(m, e->ax[k], 0);
-        if (score > most) most = score, principal = k;
+        if (score > most)
+            most = score, principal = k;
     }
     const float *z = e->ax[principal];
     int nperp = 0, horiz = 0, vert = 0;
-    for (int k = 0; k < e->nax; k++) nperp += k != principal && fabsf(dot3(e->ax[k], z)) < PG_SAME;
+    for (int k = 0; k < e->nax; k++)
+        nperp += k != principal && fabsf(dot3(e->ax[k], z)) < PG_SAME;
     for (int k = 0; k < e->nmir; k++) {
         horiz |= same_dir(e->mir[k], z);
         vert += fabsf(dot3(e->mir[k], z)) < PG_SAME;
     }
-    if (nperp >= n) snprintf(name, 8, "D%d%s", n, horiz ? "H" : vert ? "D" : "");
-    else if (horiz) snprintf(name, 8, "C%dH", n);
-    else if (vert) snprintf(name, 8, "C%dV", n);
-    else if (e->sn == 2 * n) snprintf(name, 8, "S%d", 2 * n);
-    else snprintf(name, 8, "C%d", n);
+    if (nperp >= n)
+        snprintf(name, 8, "D%d%s", n, horiz ? "H" : vert ? "D"
+                                                         : "");
+    else if (horiz)
+        snprintf(name, 8, "C%dH", n);
+    else if (vert)
+        snprintf(name, 8, "C%dV", n);
+    else if (e->sn == 2 * n)
+        snprintf(name, 8, "S%d", 2 * n);
+    else
+        snprintf(name, 8, "C%d", n);
     return principal;
 }
 
@@ -287,7 +488,8 @@ static int name_grp(const mol_t *m, const elems_t *e, char *name) {
 static int off_axis(const mol_t *m, const float *dir) {
     for (int a = 0; a < m->natm; a++) {
         const float *p = m->xyz + 3 * a, along = dot3(p, dir);
-        if (off_dist(p, dir) > m->tol) return a;
+        if (off_dist(p, dir) > m->tol)
+            return a;
     }
     return -1;
 }
@@ -297,11 +499,13 @@ static void frame_rows(float *rot, const float *z, const float *y) {
     float *rx = rot, *ry = rot + 3, *rz = rot + 6;
     memcpy(rz, z, 3 * sizeof(float));
     const float along = dot3(y, z);
-    for (int k = 0; k < 3; k++) ry[k] = y[k] - along * z[k];
+    for (int k = 0; k < 3; k++)
+        ry[k] = y[k] - along * z[k];
     if (!unit3(ry)) {
-        const float other[3] = {fabsf(z[0]) < 0.8f ? 1.0f : 0.0f, fabsf(z[0]) < 0.8f ? 0.0f : 1.0f, 0.0f};
+        const float other[3] = { fabsf(z[0]) < 0.8f ? 1.0f : 0.0f, fabsf(z[0]) < 0.8f ? 0.0f : 1.0f, 0.0f };
         const float proj = dot3(other, z);
-        for (int k = 0; k < 3; k++) ry[k] = other[k] - proj * z[k];
+        for (int k = 0; k < 3; k++)
+            ry[k] = other[k] - proj * z[k];
         unit3(ry);
     }
     cross3(ry, rz, rx);
@@ -310,25 +514,30 @@ static void frame_rows(float *rot, const float *z, const float *y) {
 /* C1 and Ci: axes of the charge-weighted inertia by ascending moment, signs giving y and z positive third moments */
 static int inertial_frame(const mol_t *m, const gdft_blas *bl, float *rot) {
     float *w = malloc((size_t)m->natm * sizeof(float));
-    if (!w) return -1;
-    for (int a = 0; a < m->natm; a++) w[a] = (float)m->z[a];
+    if (!w)
+        return -1;
+    for (int a = 0; a < m->natm; a++)
+        w[a] = (float)m->z[a];
     float ctr[3], mom[3], axes[9];
     const int status = gdft_chem_iaxes(m->natm, m->xyz, w, bl, ctr, mom, axes);
     free(w);
-    if (status) return -1;
+    if (status)
+        return -1;
     float y[3], z[3];
     memcpy(y, axes + 3, sizeof(y)), memcpy(z, axes + 6, sizeof(z));
-    float *dirs[2] = {y, z};
+    float *dirs[2] = { y, z };
     for (int d = 0; d < 2; d++) {
         float third = 0.0f;
         int first = 0;
         for (int a = 0; a < m->natm; a++) {
             const float along = dot3(m->xyz + 3 * a, dirs[d]);
             third += (float)m->z[a] * along * along * along;
-            if (!first && fabsf(along) > m->tol) first = along > 0.0f ? 1 : -1;
+            if (!first && fabsf(along) > m->tol)
+                first = along > 0.0f ? 1 : -1;
         }
         if (fabsf(third) > 1e-3f ? third < 0.0f : first < 0)
-            for (int k = 0; k < 3; k++) dirs[d][k] = -dirs[d][k];
+            for (int k = 0; k < 3; k++)
+                dirs[d][k] = -dirs[d][k];
     }
     cross3(y, z, rot);
     memcpy(rot + 3, y, sizeof(y)), memcpy(rot + 6, z, sizeof(z));
@@ -336,9 +545,10 @@ static int inertial_frame(const mol_t *m, const gdft_blas *bl, float *rot) {
 }
 
 static int orient(const mol_t *m, const gdft_blas *bl, const elems_t *e, int principal, gdft_pg *pg) {
-    float z[3] = {0.0f, 0.0f, 1.0f}, y[3] = {0.0f, 1.0f, 0.0f};
+    float z[3] = { 0.0f, 0.0f, 1.0f }, y[3] = { 0.0f, 1.0f, 0.0f };
     int first_x = 0; /* the first off-axis atom goes to +x rather than +y */
-    if (!strcmp(pg->name, "C1") || !strcmp(pg->name, "CI")) return inertial_frame(m, bl, pg->rot);
+    if (!strcmp(pg->name, "C1") || !strcmp(pg->name, "CI"))
+        return inertial_frame(m, bl, pg->rot);
     if (pg->linear) {
         for (int a = 0; a < m->natm; a++)
             if (dot3(m->xyz + 3 * a, m->xyz + 3 * a) > m->tol * m->tol) {
@@ -353,11 +563,15 @@ static int orient(const mol_t *m, const gdft_blas *bl, const elems_t *e, int pri
         /* cubic groups: three perpendicular axes of the highest even order become x, y and z */
         int pick = -1, other = -1;
         for (int k = 0; k < e->nax; k++)
-            if ((e->order[k] == 4 || e->order[k] == 2) && (pick < 0 || e->order[k] > e->order[pick])) pick = k;
+            if ((e->order[k] == 4 || e->order[k] == 2) && (pick < 0 || e->order[k] > e->order[pick]))
+                pick = k;
         for (int k = 0; k < e->nax && pick >= 0; k++)
-            if (e->order[k] == e->order[pick] && fabsf(dot3(e->ax[k], e->ax[pick])) < PG_SAME) other = k;
-        if (pick >= 0 && other >= 0) frame_rows(pg->rot, e->ax[pick], e->ax[other]);
-        else frame_rows(pg->rot, z, y);
+            if (e->order[k] == e->order[pick] && fabsf(dot3(e->ax[k], e->ax[pick])) < PG_SAME)
+                other = k;
+        if (pick >= 0 && other >= 0)
+            frame_rows(pg->rot, e->ax[pick], e->ax[other]);
+        else
+            frame_rows(pg->rot, z, y);
         return 0;
     }
     memcpy(z, principal < 0 ? e->mir[0] : e->ax[principal], sizeof(z));
@@ -369,18 +583,22 @@ static int orient(const mol_t *m, const gdft_blas *bl, const elems_t *e, int pri
             const float *p = m->xyz + 3 * a;
             float rad[3];
             const float along = dot3(p, z);
-            for (int k = 0; k < 3; k++) rad[k] = p[k] - along * z[k];
-            if (!unit3(rad)) continue;
+            for (int k = 0; k < 3; k++)
+                rad[k] = p[k] - along * z[k];
+            if (!unit3(rad))
+                continue;
             for (int k = 0; k < e->nmir && !found && principal >= 0; k++)
                 found = fabsf(dot3(e->mir[k], z)) < PG_SAME && fabsf(dot3(e->mir[k], rad)) < PG_SAME;
             for (int k = 0; k < e->nax && !found && principal >= 0; k++)
                 found = k != principal && same_dir(e->ax[k], rad);
-            if (found) memcpy(y, rad, sizeof(y));
+            if (found)
+                memcpy(y, rad, sizeof(y));
         }
         if (!found) {
             const float *p = m->xyz + 3 * lead;
             const float along = dot3(p, z);
-            for (int k = 0; k < 3; k++) y[k] = p[k] - along * z[k];
+            for (int k = 0; k < 3; k++)
+                y[k] = p[k] - along * z[k];
             first_x = principal >= 0;
         }
         unit3(y);
@@ -388,9 +606,11 @@ static int orient(const mol_t *m, const gdft_blas *bl, const elems_t *e, int pri
     /* the first atom out of the xy plane has positive z */
     for (int a = 0; a < m->natm; a++) {
         const float along = dot3(m->xyz + 3 * a, z);
-        if (fabsf(along) <= m->tol) continue;
+        if (fabsf(along) <= m->tol)
+            continue;
         if (along < 0.0f)
-            for (int k = 0; k < 3; k++) z[k] = -z[k];
+            for (int k = 0; k < 3; k++)
+                z[k] = -z[k];
         break;
     }
     if (first_x) {
@@ -401,12 +621,15 @@ static int orient(const mol_t *m, const gdft_blas *bl, const elems_t *e, int pri
     frame_rows(pg->rot, z, y);
     /* a planar molecule leaves the sign of z free: the first atom off the yz plane has positive x */
     for (int a = 0; a < m->natm; a++)
-        if (fabsf(dot3(m->xyz + 3 * a, pg->rot + 6)) > m->tol) return 0;
+        if (fabsf(dot3(m->xyz + 3 * a, pg->rot + 6)) > m->tol)
+            return 0;
     for (int a = 0; a < m->natm; a++) {
         const float along = dot3(m->xyz + 3 * a, pg->rot);
-        if (fabsf(along) <= m->tol) continue;
+        if (fabsf(along) <= m->tol)
+            continue;
         if (along < 0.0f)
-            for (int k = 0; k < 3; k++) pg->rot[k] = -pg->rot[k], pg->rot[6 + k] = -pg->rot[6 + k];
+            for (int k = 0; k < 3; k++)
+                pg->rot[k] = -pg->rot[k], pg->rot[6 + k] = -pg->rot[6 + k];
         break;
     }
     return 0;
@@ -419,25 +642,33 @@ static const char *abel_name(const int (*op)[3], int nop) {
         const int minus = (op[o][0] < 0) + (op[o][1] < 0) + (op[o][2] < 0);
         mir += minus == 1, rot += minus == 2, inv += minus == 3;
     }
-    if (nop == 8) return "D2H";
-    if (nop == 4) return rot == 3 ? "D2" : inv ? "C2H" : "C2V";
-    if (nop == 2) return rot ? "C2" : mir ? "CS" : "CI";
+    if (nop == 8)
+        return "D2H";
+    if (nop == 4)
+        return rot == 3 ? "D2" : inv ? "C2H"
+                                     : "C2V";
+    if (nop == 2)
+        return rot ? "C2" : mir ? "CS"
+                                : "CI";
     return "C1";
 }
 
 /* orbits of the atoms under the operations in a bit set of the abelian group */
 static int count_orbits(const mol_t *m, const gdft_pg *pg, const float (*std)[9], int set, int *label) {
-    for (int a = 0; a < m->natm; a++) label[a] = a;
+    for (int a = 0; a < m->natm; a++)
+        label[a] = a;
     for (int pass = 0; pass < 3; pass++)
         for (int o = 0; o < pg->nabel; o++) {
-            if (!(set >> o & 1) || !maps(m, std[o])) continue;
+            if (!(set >> o & 1) || !maps(m, std[o]))
+                continue;
             for (int a = 0; a < m->natm; a++) {
                 const int b = (int)m->perm[a], low = label[a] < label[b] ? label[a] : label[b];
                 label[a] = label[b] = low;
             }
         }
     int cnt = 0;
-    for (int a = 0; a < m->natm; a++) cnt += label[a] == a;
+    for (int a = 0; a < m->natm; a++)
+        cnt += label[a] == a;
     return cnt;
 }
 
@@ -446,47 +677,53 @@ static int subgroups(const mol_t *m, gdft_pg *pg) {
     float std[GDFT_PG_ABEL][9];
     pg->nabel = 0;
     for (int s = 0; s < 8; s++) {
-        const int sign[3] = {s & 1 ? -1 : 1, s & 2 ? -1 : 1, s & 4 ? -1 : 1};
+        const int sign[3] = { s & 1 ? -1 : 1, s & 2 ? -1 : 1, s & 4 ? -1 : 1 };
         float rot[9];
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++) {
                 float val = 0.0f;
-                for (int k = 0; k < 3; k++) val += (float)sign[k] * pg->rot[3 * k + i] * pg->rot[3 * k + j];
+                for (int k = 0; k < 3; k++)
+                    val += (float)sign[k] * pg->rot[3 * k + i] * pg->rot[3 * k + j];
                 rot[3 * i + j] = val;
             }
-        if (!maps(m, rot)) continue;
+        if (!maps(m, rot))
+            continue;
         memcpy(std[pg->nabel], rot, sizeof(rot));
         memcpy(pg->aop[pg->nabel++], sign, sizeof(sign));
     }
     snprintf(pg->abel, sizeof(pg->abel), "%s", abel_name((const int (*)[3])pg->aop, pg->nabel));
     int *label = malloc((size_t)m->natm * sizeof(int));
-    if (!label) return -1;
+    if (!label)
+        return -1;
     const int all = (1 << pg->nabel) - 1, want = count_orbits(m, pg, (const float (*)[9])std, all, label);
     int best = all, size = pg->nabel, turns = 0;
     for (int set = 1; set <= all; set += 2) {
         int closed = 1, cnt = 0, rots = 0, ops[GDFT_PG_ABEL][3];
         for (int a = 0; a < pg->nabel && closed; a++) {
-            if (!(set >> a & 1)) continue;
+            if (!(set >> a & 1))
+                continue;
             memcpy(ops[cnt++], pg->aop[a], sizeof(ops[0]));
             rots += (pg->aop[a][0] < 0) + (pg->aop[a][1] < 0) + (pg->aop[a][2] < 0) == 2;
             for (int b = 0; b < pg->nabel && closed; b++) {
-                if (!(set >> b & 1)) continue;
+                if (!(set >> b & 1))
+                    continue;
                 int c = 0;
-                while (c < pg->nabel && !(pg->aop[c][0] == pg->aop[a][0] * pg->aop[b][0] &&
-                                          pg->aop[c][1] == pg->aop[a][1] * pg->aop[b][1] &&
-                                          pg->aop[c][2] == pg->aop[a][2] * pg->aop[b][2]))
+                while (c < pg->nabel && !(pg->aop[c][0] == pg->aop[a][0] * pg->aop[b][0] && pg->aop[c][1] == pg->aop[a][1] * pg->aop[b][1] && pg->aop[c][2] == pg->aop[a][2] * pg->aop[b][2]))
                     c++;
                 closed = c < pg->nabel && (set >> c & 1);
             }
         }
         /* among equally small subgroups the one with more rotations */
-        if (!closed || cnt > size || (cnt == size && rots <= turns)) continue;
-        if (count_orbits(m, pg, (const float (*)[9])std, set, label) != want) continue;
+        if (!closed || cnt > size || (cnt == size && rots <= turns))
+            continue;
+        if (count_orbits(m, pg, (const float (*)[9])std, set, label) != want)
+            continue;
         best = set, size = cnt, turns = rots;
     }
     int ops[GDFT_PG_ABEL][3], cnt = 0;
     for (int a = 0; a < pg->nabel; a++)
-        if (best >> a & 1) memcpy(ops[cnt++], pg->aop[a], sizeof(ops[0]));
+        if (best >> a & 1)
+            memcpy(ops[cnt++], pg->aop[a], sizeof(ops[0]));
     pg->nconc = cnt;
     snprintf(pg->conc, sizeof(pg->conc), "%s", abel_name((const int (*)[3])ops, cnt));
     free(label);
@@ -498,40 +735,49 @@ static int sym_dof(const mol_t *m) {
     float sum = 0.0f;
     for (int o = 0; o < m->nops; o++) {
         const float *r = m->op[o], trace = r[0] + r[4] + r[8];
-        if (!maps(m, r)) continue;
+        if (!maps(m, r))
+            continue;
         int fixed = 0;
-        for (int a = 0; a < m->natm; a++) fixed += m->perm[a] == a;
+        for (int a = 0; a < m->natm; a++)
+            fixed += m->perm[a] == a;
         sum += trace * ((float)fixed - 1.0f - det3(r));
     }
     return (int)lroundf(sum / (float)m->nops);
 }
 
-
 /* "C2H6" of the atoms marked in take */
 static void formula(const mol_t *m, const char *take, char *out, size_t cap) {
-    int cnt[PG_NMASS] = {0}, has_c = 0;
+    int cnt[PG_NMASS] = { 0 }, has_c = 0;
     for (int a = 0; a < m->natm; a++)
-        if (take[a] && m->z[a] < PG_NMASS) cnt[m->z[a]]++, has_c |= m->z[a] == 6;
+        if (take[a] && m->z[a] < PG_NMASS)
+            cnt[m->z[a]]++, has_c |= m->z[a] == 6;
     size_t at = 0;
     out[0] = '\0';
     int order[PG_NMASS], n = 0;
-    if (has_c) order[n++] = 6, order[n++] = 1;
+    if (has_c)
+        order[n++] = 6, order[n++] = 1;
     /* the other elements alphabetically */
     for (int used = n;; used++) {
         int best = 0;
         for (int z = 1; z < PG_NMASS; z++) {
-            if (has_c && (z == 6 || z == 1)) continue;
-            if (n > (has_c ? 2 : 0) && strcmp(ELEMENT[z], ELEMENT[order[n - 1]]) <= 0) continue;
-            if (!best || strcmp(ELEMENT[z], ELEMENT[best]) < 0) best = z;
+            if (has_c && (z == 6 || z == 1))
+                continue;
+            if (n > (has_c ? 2 : 0) && strcmp(ELEMENT[z], ELEMENT[order[n - 1]]) <= 0)
+                continue;
+            if (!best || strcmp(ELEMENT[z], ELEMENT[best]) < 0)
+                best = z;
         }
-        if (!best) break;
+        if (!best)
+            break;
         order[n++] = best;
     }
     for (int k = 0; k < n && at < cap; k++) {
         const int z = order[k];
-        if (!cnt[z]) continue;
+        if (!cnt[z])
+            continue;
         at += (size_t)snprintf(out + at, cap - at, "%s", ELEMENT[z]);
-        if (cnt[z] > 1 && at < cap) at += (size_t)snprintf(out + at, cap - at, "%d", cnt[z]);
+        if (cnt[z] > 1 && at < cap)
+            at += (size_t)snprintf(out + at, cap - at, "%d", cnt[z]);
     }
 }
 
@@ -539,31 +785,38 @@ static void formula(const mol_t *m, const char *take, char *out, size_t cap) {
 static void axis_text(const mol_t *m, const char *take, char *out, size_t cap) {
     int a = -1, b = -1, cnt = 0;
     for (int i = 0; i < m->natm; i++)
-        if (take[i]) b = a, a = i, cnt++;
+        if (take[i])
+            b = a, a = i, cnt++;
     int pair = cnt == 2 && m->z[a] == m->z[b];
-    for (int k = 0; k < 3 && pair; k++) pair = fabsf(m->xyz[3 * a + k] + m->xyz[3 * b + k]) < m->tol;
-    if (pair) snprintf(out, cap, "%s.%s", ELEMENT[m->z[a]], ELEMENT[m->z[a]]);
-    else formula(m, take, out, cap);
+    for (int k = 0; k < 3 && pair; k++)
+        pair = fabsf(m->xyz[3 * a + k] + m->xyz[3 * b + k]) < m->tol;
+    if (pair)
+        snprintf(out, cap, "%s.%s", ELEMENT[m->z[a]], ELEMENT[m->z[a]]);
+    else
+        formula(m, take, out, cap);
 }
 
 /* appends "label(formula)" for the not yet assigned atoms an element holds */
 static void frame_part(const mol_t *m, char *done, const float *dir, int kind, const char *label, char *out,
-                       size_t cap, char *take) {
+    size_t cap, char *take) {
     int cnt = 0;
     for (int a = 0; a < m->natm; a++) {
         const float *p = m->xyz + 3 * a, along = dir ? dot3(p, dir) : 0.0f;
-        const int on = kind == 0   ? sqrtf(dot3(p, p)) < m->tol
-                       : kind == 1 ? off_dist(p, dir) < m->tol
-                       : kind == 2 ? fabsf(along) < m->tol
-                                   : 1;
+        const int on = kind == 0 ? sqrtf(dot3(p, p)) < m->tol
+            : kind == 1          ? off_dist(p, dir) < m->tol
+            : kind == 2          ? fabsf(along) < m->tol
+                                 : 1;
         take[a] = on && !done[a];
         done[a] |= take[a];
         cnt += take[a];
     }
-    if (!cnt) return;
+    if (!cnt)
+        return;
     char text[64];
-    if (kind == 1) axis_text(m, take, text, sizeof(text));
-    else formula(m, take, text, sizeof(text));
+    if (kind == 1)
+        axis_text(m, take, text, sizeof(text));
+    else
+        formula(m, take, text, sizeof(text));
     const size_t at = strlen(out);
     snprintf(out + at, cap - at, "%s%s(%s)", at && out[at - 1] != '[' ? "," : "", label, text);
 }
@@ -582,7 +835,8 @@ static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *
         frame_part(m, done, NULL, 0, "O", out, cap, take);
         frame_part(m, done, z, 1, "C*", out, cap, take);
     } else {
-        if (pg->nop > 1 && strcmp(pg->name, "CS") && strcmp(pg->name, "CI")) frame_part(m, done, NULL, 0, "O", out, cap, take);
+        if (pg->nop > 1 && strcmp(pg->name, "CS") && strcmp(pg->name, "CI"))
+            frame_part(m, done, NULL, 0, "O", out, cap, take);
         if (principal >= 0) {
             snprintf(label, sizeof(label), "C%d", e->order[principal]);
             frame_part(m, done, e->ax[principal], 1, label, out, cap, take);
@@ -590,27 +844,33 @@ static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *
             int naxis = 0;
             char text[64] = "";
             for (int k = 0; k < e->nax; k++) {
-                if (k == principal || fabsf(dot3(e->ax[k], z)) > PG_SAME) continue;
+                if (k == principal || fabsf(dot3(e->ax[k], z)) > PG_SAME)
+                    continue;
                 int cnt = 0;
                 for (int a = 0; a < m->natm; a++) {
                     const float *p = m->xyz + 3 * a, along = dot3(p, e->ax[k]);
                     take[a] = !done[a] && off_dist(p, e->ax[k]) < m->tol;
                     cnt += take[a];
                 }
-                if (!cnt) continue;
-                if (!naxis) axis_text(m, take, text, sizeof(text));
-                for (int a = 0; a < m->natm; a++) done[a] |= take[a];
+                if (!cnt)
+                    continue;
+                if (!naxis)
+                    axis_text(m, take, text, sizeof(text));
+                for (int a = 0; a < m->natm; a++)
+                    done[a] |= take[a];
                 naxis++;
             }
             if (naxis) {
                 const size_t at = strlen(out);
                 snprintf(out + at, cap - at, "%s%dC2%s(%s)", out[at - 1] != '[' ? "," : "", naxis,
-                         e->order[principal] % 2 ? "" : "'", text);
+                    e->order[principal] % 2 ? "" : "'", text);
             }
         }
         for (int k = 0; k < e->nmir; k++) {
             const int vert = principal >= 0 && fabsf(dot3(e->mir[k], z)) < PG_SAME;
-            frame_part(m, done, e->mir[k], 2, principal < 0 ? "SG" : vert ? "SGV" : "SGH", out, cap, take);
+            frame_part(m, done, e->mir[k], 2, principal < 0 ? "SG" : vert ? "SGV"
+                                                                          : "SGH",
+                out, cap, take);
         }
         frame_part(m, done, NULL, 3, "X", out, cap, take);
     }
@@ -622,7 +882,8 @@ static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *
 int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, float tol, gdft_pg *pg) {
     GDFT_SPAN_FN("chem");
     memset(pg, 0, sizeof(*pg));
-    if (natm <= 0) return -1;
+    if (natm <= 0)
+        return -1;
     mol_t *m = calloc(1, sizeof(*m));
     elems_t *e = calloc(1, sizeof(*e));
     float *own = malloc((size_t)(3 * natm) * sizeof(float));
@@ -633,14 +894,18 @@ int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, 
         float total = 0.0f;
         for (int a = 0; a < natm; a++) {
             total += (float)z[a];
-            for (int k = 0; k < 3; k++) pg->ctr[k] += (float)z[a] * xyz[3 * a + k];
+            for (int k = 0; k < 3; k++)
+                pg->ctr[k] += (float)z[a] * xyz[3 * a + k];
         }
-        for (int k = 0; k < 3; k++) pg->ctr[k] /= total;
-        float far[3] = {0.0f, 0.0f, 0.0f};
+        for (int k = 0; k < 3; k++)
+            pg->ctr[k] /= total;
+        float far[3] = { 0.0f, 0.0f, 0.0f };
         for (int a = 0; a < natm; a++) {
             nums[a] = z[a];
-            for (int k = 0; k < 3; k++) own[3 * a + k] = xyz[3 * a + k] - pg->ctr[k];
-            if (dot3(own + 3 * a, own + 3 * a) > dot3(far, far)) memcpy(far, own + 3 * a, sizeof(far));
+            for (int k = 0; k < 3; k++)
+                own[3 * a + k] = xyz[3 * a + k] - pg->ctr[k];
+            if (dot3(own + 3 * a, own + 3 * a) > dot3(far, far))
+                memcpy(far, own + 3 * a, sizeof(far));
         }
         pg->linear = natm > 1 && unit3(far);
         for (int a = 0; a < natm && pg->linear; a++) {
@@ -651,7 +916,7 @@ int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, 
             snprintf(pg->name, sizeof(pg->name), "OH");
             pg->nop = 48;
         } else if (pg->linear) {
-            const float flip[9] = {-1, 0, 0, 0, -1, 0, 0, 0, -1};
+            const float flip[9] = { -1, 0, 0, 0, -1, 0, 0, 0, -1 };
             const int both = maps(m, flip);
             snprintf(pg->name, sizeof(pg->name), "%s", both ? "D*H" : "C*V");
             pg->nop = both ? 8 : 4;
@@ -663,8 +928,10 @@ int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, 
                 pg->nop = m->nops;
             }
         }
-        if (!status) status = orient(m, bl, e, principal, pg);
-        if (!status) status = subgroups(m, pg);
+        if (!status)
+            status = orient(m, bl, e, principal, pg);
+        if (!status)
+            status = subgroups(m, pg);
         if (!status) {
             if (pg->linear || natm == 1) {
                 /* the finite subgroup counts the same invariant displacements */
@@ -697,27 +964,32 @@ int gdft_pg_irreps(const gdft_pg *pg, char name[GDFT_PG_ABEL][4], int chi[GDFT_P
         const int *s = pg->aop[o], minus = (s[0] < 0) + (s[1] < 0) + (s[2] < 0);
         if ((minus == 2 && strcmp(pg->abel, "D2") && strcmp(pg->abel, "D2H")) || (minus == 1 && !strcmp(pg->abel, "CS")))
             for (int k = 0; k < 3; k++)
-                if (minus == 2 ? s[k] > 0 : s[k] < 0) axis = k;
+                if (minus == 2 ? s[k] > 0 : s[k] < 0)
+                    axis = k;
     }
     const int a = 1 << axis, b = 1 << (axis + 1) % 3, c = 1 << (axis + 2) % 3;
-    static const char *const D2H[8] = {"AG", "B1G", "B2G", "B3G", "AU", "B1U", "B2U", "B3U"};
-    static const int D2H_MON[8] = {0, 3, 5, 6, 7, 4, 2, 1};
-    static const char *const D2[4] = {"A", "B1", "B2", "B3"};
-    static const int D2_MON[4] = {0, 4, 2, 1};
-    static const char *const C2V[4] = {"A1", "A2", "B1", "B2"};
-    static const char *const C2H[4] = {"AG", "BG", "AU", "BU"};
-    const char *names[8] = {"A"};
-    int mon[8] = {0};
+    static const char *const D2H[8] = { "AG", "B1G", "B2G", "B3G", "AU", "B1U", "B2U", "B3U" };
+    static const int D2H_MON[8] = { 0, 3, 5, 6, 7, 4, 2, 1 };
+    static const char *const D2[4] = { "A", "B1", "B2", "B3" };
+    static const int D2_MON[4] = { 0, 4, 2, 1 };
+    static const char *const C2V[4] = { "A1", "A2", "B1", "B2" };
+    static const char *const C2H[4] = { "AG", "BG", "AU", "BU" };
+    const char *names[8] = { "A" };
+    int mon[8] = { 0 };
     if (!strcmp(pg->abel, "D2H")) {
-        for (int k = 0; k < 8; k++) names[k] = D2H[k], mon[k] = D2H_MON[k];
+        for (int k = 0; k < 8; k++)
+            names[k] = D2H[k], mon[k] = D2H_MON[k];
     } else if (!strcmp(pg->abel, "D2")) {
-        for (int k = 0; k < 4; k++) names[k] = D2[k], mon[k] = D2_MON[k];
+        for (int k = 0; k < 4; k++)
+            names[k] = D2[k], mon[k] = D2_MON[k];
     } else if (!strcmp(pg->abel, "C2V")) {
-        const int pick[4] = {0, b | c, b, c};
-        for (int k = 0; k < 4; k++) names[k] = C2V[k], mon[k] = pick[k];
+        const int pick[4] = { 0, b | c, b, c };
+        for (int k = 0; k < 4; k++)
+            names[k] = C2V[k], mon[k] = pick[k];
     } else if (!strcmp(pg->abel, "C2H")) {
-        const int pick[4] = {0, a | b, a, b};
-        for (int k = 0; k < 4; k++) names[k] = C2H[k], mon[k] = pick[k];
+        const int pick[4] = { 0, a | b, a, b };
+        for (int k = 0; k < 4; k++)
+            names[k] = C2H[k], mon[k] = pick[k];
     } else if (!strcmp(pg->abel, "CS")) {
         names[0] = "A'", names[1] = "A\"", mon[1] = a;
     } else if (!strcmp(pg->abel, "CI")) {
@@ -730,7 +1002,8 @@ int gdft_pg_irreps(const gdft_pg *pg, char name[GDFT_PG_ABEL][4], int chi[GDFT_P
         for (int o = 0; o < n; o++) {
             int sign = 1;
             for (int k = 0; k < 3; k++)
-                if (mon[r] >> k & 1) sign *= pg->aop[o][k];
+                if (mon[r] >> k & 1)
+                    sign *= pg->aop[o][k];
             chi[r][o] = sign;
         }
     }
@@ -747,28 +1020,32 @@ static int cart_trace(int l, const int *sign) {
 }
 
 int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, float tol, int nsh, const int *sh_atom,
-                  const int *sh_l, const int *sh_nctr, int cart, int cnt[GDFT_PG_ABEL]) {
+    const int *sh_l, const int *sh_nctr, int cart, int cnt[GDFT_PG_ABEL]) {
     char name[GDFT_PG_ABEL][4];
-    int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], trace[GDFT_PG_ABEL] = {0};
+    int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], trace[GDFT_PG_ABEL] = { 0 };
     const int n = gdft_pg_irreps(pg, name, chi);
     char *fixed = malloc((size_t)natm);
-    if (!fixed) return -1;
+    if (!fixed)
+        return -1;
     for (int o = 0; o < n; o++) {
         /* atoms the operation leaves in place */
         for (int a = 0; a < natm; a++) {
             float diff = 0.0f;
-            for (int k = 0; k < 3; k++) diff += fabsf((float)(pg->aop[o][k] - 1) * std[3 * a + k]);
+            for (int k = 0; k < 3; k++)
+                diff += fabsf((float)(pg->aop[o][k] - 1) * std[3 * a + k]);
             fixed[a] = diff < 4.0f * tol && z[a] > 0;
         }
         for (int s = 0; s < nsh; s++) {
-            if (!fixed[sh_atom[s]]) continue;
+            if (!fixed[sh_atom[s]])
+                continue;
             const int l = sh_l[s];
             trace[o] += sh_nctr[s] * (cart_trace(l, pg->aop[o]) - (!cart && l > 1 ? cart_trace(l - 2, pg->aop[o]) : 0));
         }
     }
     for (int r = 0; r < GDFT_PG_ABEL; r++) {
         int sum = 0;
-        for (int o = 0; r < n && o < n; o++) sum += chi[r][o] * trace[o];
+        for (int o = 0; r < n && o < n; o++)
+            sum += chi[r][o] * trace[o];
         cnt[r] = n ? sum / n : 0;
     }
     free(fixed);

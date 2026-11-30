@@ -1,32 +1,92 @@
 /* Reader of the Gaussian input format (.gjf, .com), restricted to what the molecular drivers can run. */
 #pragma once
-#include <stddef.h>
 #include "gdft/gdft_gic.h"
+#include <stddef.h>
 
-enum { GJF_MAXATM = 512, GJF_TEXT = 1024, GJF_MAXMOD = 16, GJF_MAXCHG = 256 };
+enum { GJF_MAXATM = 512,
+    GJF_TEXT = 1024,
+    GJF_MAXMOD = 16,
+    GJF_MAXCHG = 256 };
 typedef struct {
     int kind;
     int atm[4];
     int nsteps;
     double step;
     gdft_mexop x[GDFT_MEXPR_OPS]; /* RPN program when kind is X */
-    int nx;                       /* operations used */
+    int nx; /* operations used */
 } gjf_mod;
 
 typedef enum {
-    GJF_HF = 0, GJF_SVWN5, GJF_PBE, GJF_BLYP, GJF_BP86, GJF_OLYP, GJF_PW91,
-    GJF_B3LYP, GJF_PBE0, GJF_B3PW91, GJF_B3P86, GJF_O3LYP, GJF_BHANDHLYP, GJF_CAM_B3LYP, GJF_WB97XD,
-    GJF_B2PLYP, GJF_B2PLYPD3, GJF_MP2, GJF_CCSD, GJF_CCSDT, GJF_CASSCF, GJF_MRCI,
-    GJF_MP3, GJF_MP4, GJF_MP4SDQ, GJF_CISD, GJF_QCISD, GJF_QCISDT, GJF_EOMCCSD, GJF_SACCI,
-    GJF_G3, GJF_G4, GJF_CBSQB3, GJF_W1U,
-    GJF_TPSS, GJF_SCAN, GJF_M06L, GJF_TPSSH, GJF_M06, GJF_M062X,
-    GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO, GJF_PM3, GJF_ZINDO, GJF_INDO, GJF_CNDO, GJF_DFTB, GJF_FUNC_COUNT
+    GJF_HF = 0,
+    GJF_SVWN5,
+    GJF_PBE,
+    GJF_BLYP,
+    GJF_BP86,
+    GJF_OLYP,
+    GJF_PW91,
+    GJF_B3LYP,
+    GJF_PBE0,
+    GJF_B3PW91,
+    GJF_B3P86,
+    GJF_O3LYP,
+    GJF_BHANDHLYP,
+    GJF_CAM_B3LYP,
+    GJF_WB97XD,
+    GJF_B2PLYP,
+    GJF_B2PLYPD3,
+    GJF_MP2,
+    GJF_CCSD,
+    GJF_CCSDT,
+    GJF_CASSCF,
+    GJF_MRCI,
+    GJF_MP3,
+    GJF_MP4,
+    GJF_MP4SDQ,
+    GJF_CISD,
+    GJF_QCISD,
+    GJF_QCISDT,
+    GJF_EOMCCSD,
+    GJF_SACCI,
+    GJF_G3,
+    GJF_G4,
+    GJF_CBSQB3,
+    GJF_W1U,
+    GJF_TPSS,
+    GJF_SCAN,
+    GJF_M06L,
+    GJF_TPSSH,
+    GJF_M06,
+    GJF_M062X,
+    GJF_PM7,
+    GJF_PM6,
+    GJF_AM1,
+    GJF_MNDO,
+    GJF_PM3,
+    GJF_ZINDO,
+    GJF_INDO,
+    GJF_CNDO,
+    GJF_DFTB,
+    GJF_FUNC_COUNT
 } gjf_func;
-typedef enum { GJF_SP = 0, GJF_FORCE, GJF_OPT, GJF_TD, GJF_TDA, GJF_STAB, GJF_IRC, GJF_SCAN_JOB, GJF_BOMD, GJF_ADMP, GJF_POLAR } gjf_work;
-typedef enum { GJF_TERSE = 0, GJF_NORMAL, GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
+typedef enum { GJF_SP = 0,
+    GJF_FORCE,
+    GJF_OPT,
+    GJF_TD,
+    GJF_TDA,
+    GJF_STAB,
+    GJF_IRC,
+    GJF_SCAN_JOB,
+    GJF_BOMD,
+    GJF_ADMP,
+    GJF_POLAR } gjf_work;
+typedef enum { GJF_TERSE = 0,
+    GJF_NORMAL,
+    GJF_VERBOSE } gjf_level; /* #T, # or #N, #P */
 /* where the molecule comes from: the input, the checkpoint (Geom=Check), or the checkpoint together with title,
  * charge and multiplicity (Geom=AllCheck, Opt=Restart) */
-typedef enum { GJF_GEOM_INPUT = 0, GJF_GEOM_CHECK, GJF_GEOM_ALL } gjf_geom;
+typedef enum { GJF_GEOM_INPUT = 0,
+    GJF_GEOM_CHECK,
+    GJF_GEOM_ALL } gjf_geom;
 
 typedef struct {
     const char *name;
@@ -41,11 +101,11 @@ typedef struct {
     int nproc; /* 0 when the input sets none */
     char route[GJF_TEXT], title[GJF_TEXT];
     char chk[GJF_TEXT], oldchk[GJF_TEXT]; /* empty when not named */
-    char link0[GJF_TEXT];                 /* Link 0 lines as written, one per line */
+    char link0[GJF_TEXT]; /* Link 0 lines as written, one per line */
     gjf_func func;
     int spin_flag; /* method prefix: 1 U, -1 R, -2 RO, 0 none */
-    int unres;     /* separate alpha and beta orbitals: U, or an open shell without a prefix */
-    int rohf;      /* restricted open-shell: RO prefix */
+    int unres; /* separate alpha and beta orbitals: U, or an open shell without a prefix */
+    int rohf; /* restricted open-shell: RO prefix */
     const char *basis; /* library name: "sto3g", "def2svp" or "631gss" */
     const char *label; /* Gaussian name of the basis */
     gjf_work work;
@@ -56,17 +116,17 @@ typedef struct {
     double irc_stepsize;
     int alter[64][3];
     int spin; /* excited states: 0 singlets, 1 triplets, 2 both */
-    int exc;  /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
+    int exc; /* excited-state method: 0 none, 1 TD, 2 TDA or CIS */
     int root; /* excited state of interest, from 1 */
     int full; /* excited states correlate every electron: the Full option */
-int td_eq; /* equilibrium PCM response: TD(EqSolv); unset is NonEqSolv */
+    int td_eq; /* equilibrium PCM response: TD(EqSolv); unset is NonEqSolv */
     int nfrozen; /* core orbitals left out of the excited states, set by the job setup */
     int nosymm, rel, disp, cas_elec, cas_orb;
-    int freq;           /* harmonic analysis, after the optimization when the work is one */
-    int raman;          /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
+    int freq; /* harmonic analysis, after the optimization when the work is one */
+    int raman; /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */
     const gjf_solvent *solvent; /* SCRF; null in the gas phase */
-    int cpcm, smd;              /* conductor-like response, or SMD model */
+    int cpcm, smd; /* conductor-like response, or SMD model */
     int cartd; /* Cartesian d functions: 6D, the default of 6-31G(d,p) */
     int gfinput, gfprint; /* print the basis as general basis input, and shell by shell */
     int scf_maxit, opt_maxit, scf_qc, grid_lvl;
@@ -75,13 +135,13 @@ int td_eq; /* equilibrium PCM response: TD(EqSolv); unset is NonEqSolv */
     double opt_maxstep; /* Opt=MaxStep=N step cap in bohr; 0 is the default */
     double scf_fermi, efield[3]; /* 0 when the route sets none */
     int charge, mult, natm;
-    int zmatrix;     /* the molecule is a Z-matrix */
+    int zmatrix; /* the molecule is a Z-matrix */
     const char *mol; /* its lines in the input text, which outlives the job; null when read from a checkpoint */
     size_t mol_len;
-    int connectivity;  /* Geom=Connectivity: a table follows the molecule */
-    const char *gen;   /* the general basis input of Gen, closed by a blank line; null otherwise */
-    int pseudo;        /* potentials follow Gen: GenECP or Pseudo=Read */
-    const char *ecp;   /* that input, closed by a blank line; null otherwise */
+    int connectivity; /* Geom=Connectivity: a table follows the molecule */
+    const char *gen; /* the general basis input of Gen, closed by a blank line; null otherwise */
+    int pseudo; /* potentials follow Gen: GenECP or Pseudo=Read */
+    const char *ecp; /* that input, closed by a blank line; null otherwise */
     int z[GJF_MAXATM];
     int ncore[GJF_MAXATM]; /* core electrons the potentials replace, set by the job setup */
     double xyz[3 * GJF_MAXATM], xyz2[3 * GJF_MAXATM], xyz3[3 * GJF_MAXATM]; /* bohr */

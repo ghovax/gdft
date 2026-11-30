@@ -10,8 +10,8 @@
 
 /** @brief Alignment constants for cache lines and 256-bit AVX float vectors. */
 enum {
-    GDFT_CACHE_LINE = 64,      /**< Size of a CPU cache line in bytes. */
-    GDFT_FLINE = 16  /**< Number of float32 elements per 64-byte cache line. */
+    GDFT_CACHE_LINE = 64, /**< Size of a CPU cache line in bytes. */
+    GDFT_FLINE = 16 /**< Number of float32 elements per 64-byte cache line. */
 };
 
 /**

@@ -12,7 +12,7 @@ static double wall_sec(void) {
 }
 
 /* job type of the formatted checkpoint */
-static const char *const JOB_TYPES[] = {"SP", "Force", "FOpt", "SP", "SP", "SP", "IRC", "Scan", "BOMD", "ADMP", "Polar"};
+static const char *const JOB_TYPES[] = { "SP", "Force", "FOpt", "SP", "SP", "SP", "IRC", "Scan", "BOMD", "ADMP", "Polar" };
 _Static_assert(sizeof(JOB_TYPES) / sizeof(JOB_TYPES[0]) == GJF_POLAR + 1, "JOB_TYPES must cover every gjf_work");
 
 typedef struct {
@@ -25,27 +25,30 @@ typedef struct {
 static void on_irc_pt(void *ctx, const gdft_irc_pt *pt) {
     irc_ctx_t *ic = ctx;
     FILE *out = ic->log->out;
-    if (pt->point == 0) ic->e0 = pt->energy;
-    if (ic->npt < 128) ic->e[ic->npt] = pt->energy - ic->e0, ic->rx[ic->npt] = pt->rxcoord, ic->npt++;
+    if (pt->point == 0)
+        ic->e0 = pt->energy;
+    if (ic->npt < 128)
+        ic->e[ic->npt] = pt->energy - ic->e0, ic->rx[ic->npt] = pt->rxcoord, ic->npt++;
     if (pt->point > 0) {
         fprintf(out, " Point Number %3d in %s path direction.\n", pt->point,
-                pt->dir >= 0 ? "FORWARD" : "REVERSE");
+            pt->dir >= 0 ? "FORWARD" : "REVERSE");
         fprintf(out, " Point Number: %3d          Path Number: %3d\n", pt->point, pt->path);
         fprintf(out, " NET REACTION COORDINATE UP TO THIS POINT = %10.5f\n", pt->rxcoord);
     }
     fprintf(out, " SCF Done:  E(%s) = %15.10f     A.U.\n",
-            g16_method_job(ic->log->in, ic->log->in->rohf ? 2 : ic->log->in->unres), pt->energy);
+        g16_method_job(ic->log->in, ic->log->in->rohf ? 2 : ic->log->in->unres), pt->energy);
 }
 
 static void on_md(void *ctx, const gdft_md_pt *pt) {
     FILE *out = ctx;
     fprintf(out, " TRJ-Step %4d  t=%8.3f fs  Epot=%14.8f  Ekin=%10.6f  Etot=%14.8f  T=%7.2f K\n",
-            pt->step, pt->time_fs, pt->e_pot, pt->e_kin, pt->e_tot, pt->temp_k);
+        pt->step, pt->time_fs, pt->e_pot, pt->e_kin, pt->e_tot, pt->temp_k);
 }
 
 static int run_external(const gjf_job *in, FILE *out, gdft_res *res) {
     FILE *ein = fopen("Gau.EIn", "w");
-    if (!ein) return -1;
+    if (!ein)
+        return -1;
     const int deriv = in->work == GJF_FORCE ? 1 : 0;
     fprintf(ein, "%d %d %d %d\n", in->natm, deriv, in->charge, in->mult);
     for (int a = 0; a < in->natm; a++)
@@ -57,15 +60,21 @@ static int run_external(const gjf_job *in, FILE *out, gdft_res *res) {
     (void)cmd;
     return -1;
 #else
-    if (system(cmd) != 0) return -1;
+    if (system(cmd) != 0)
+        return -1;
 #endif
     FILE *eou = fopen("Gau.EOu", "r");
-    if (!eou) return -1;
+    if (!eou)
+        return -1;
     double d1 = 0, d2 = 0, d3 = 0;
-    if (fscanf(eou, "%lf %lf %lf %lf", &res->energy, &d1, &d2, &d3) < 1) { fclose(eou); return -1; }
+    if (fscanf(eou, "%lf %lf %lf %lf", &res->energy, &d1, &d2, &d3) < 1) {
+        fclose(eou);
+        return -1;
+    }
     if (deriv && res->grad)
         for (int a = 0; a < 3 * in->natm; a++)
-            if (fscanf(eou, "%lf", &res->grad[a]) != 1) break;
+            if (fscanf(eou, "%lf", &res->grad[a]) != 1)
+                break;
     fclose(eou);
     fprintf(out, " External energy = %16.10f Hartree\n", res->energy);
     return 0;
@@ -73,9 +82,10 @@ static int run_external(const gjf_job *in, FILE *out, gdft_res *res) {
 
 static int run_counterpoise(const gjf_job *in, const gdft_job *job, FILE *out, gdft_res *res) {
     const int nf = in->counterpoise;
-    int ghost[GJF_MAXATM] = {0};
+    int ghost[GJF_MAXATM] = { 0 };
     double e_dimer = 0.0, bsse = 0.0;
-    if (gdft_job_run(job, GDFT_SP, NULL, res) != 0) return -1;
+    if (gdft_job_run(job, GDFT_SP, NULL, res) != 0)
+        return -1;
     e_dimer = res->energy;
     for (int f = 1; f <= nf; f++) {
         int nat_f = 0, z_f[GJF_MAXATM];
@@ -93,11 +103,13 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, FILE *out, g
         j_cp.ghost = ghost;
         j_cp.charge = (f - 1 < 16) ? in->frag_chg[f - 1] : 0;
         j_cp.smult = (f - 1 < 16 && in->frag_mult[f - 1] > 0) ? in->frag_mult[f - 1] : 1;
-        j_mono.natm = nat_f; j_mono.z = z_f; j_mono.xyz = xyz_f;
-        j_mono.charge = j_cp.charge; j_mono.smult = j_cp.smult;
-        gdft_res r_cp = {0}, r_mono = {0};
-        if (nat_f == 0 || gdft_job_run(&j_cp, GDFT_SP, NULL, &r_cp) != 0 ||
-            gdft_job_run(&j_mono, GDFT_SP, NULL, &r_mono) != 0)
+        j_mono.natm = nat_f;
+        j_mono.z = z_f;
+        j_mono.xyz = xyz_f;
+        j_mono.charge = j_cp.charge;
+        j_mono.smult = j_cp.smult;
+        gdft_res r_cp = { 0 }, r_mono = { 0 };
+        if (nat_f == 0 || gdft_job_run(&j_cp, GDFT_SP, NULL, &r_cp) != 0 || gdft_job_run(&j_mono, GDFT_SP, NULL, &r_mono) != 0)
             return -1;
         bsse += r_mono.energy - r_cp.energy;
     }
@@ -108,31 +120,38 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, FILE *out, g
 }
 
 static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
-    if (in->external_cmd[0]) return run_external(in, log->out, res);
-    if (in->counterpoise > 1) return run_counterpoise(in, job, log->out, res);
+    if (in->external_cmd[0])
+        return run_external(in, log->out, res);
+    if (in->counterpoise > 1)
+        return run_counterpoise(in, job, log->out, res);
     if (in->n_tv > 0) {
         const gdft_work w = in->work == GJF_FORCE ? GDFT_FORCE : GDFT_SP;
         const int st = gdft_pbc_run(job, w, res);
-        if (st == 0) fprintf(log->out, " PBC: unit-cell energy = %16.10f  (nk=%d)\n", res->energy, job->pbc_nk);
+        if (st == 0)
+            fprintf(log->out, " PBC: unit-cell energy = %16.10f  (nk=%d)\n", res->energy, job->pbc_nk);
         return st;
     }
     if (in->work == GJF_BOMD || in->work == GJF_ADMP) {
         fprintf(log->out, " Summary of %s trajectory:\n", in->work == GJF_ADMP ? "ADMP" : "BOMD");
         return gdft_md_run(job, in->work == GJF_ADMP, in->md_nvt, in->md_maxpt, in->md_step, in->md_temp,
-                           in->md_readv ? in->md_vel : NULL, on_md, log->out, fin, res);
+            in->md_readv ? in->md_vel : NULL, on_md, log->out, fin, res);
     }
     if (in->oniom_layers > 0) {
         char err[256] = "";
         const gdft_work w = in->work == GJF_FORCE ? GDFT_FORCE : GDFT_SP;
         const int st = g16_oniom_run(in, job, w, in->work == GJF_OPT, fin, res, err, sizeof(err));
-        if (st == 0) fprintf(log->out, " ONIOM: extrapolated energy = %16.10f\n", res->energy);
+        if (st == 0)
+            fprintf(log->out, " ONIOM: extrapolated energy = %16.10f\n", res->energy);
         return st;
     }
     if (in->work == GJF_SCAN_JOB || (in->work == GJF_OPT && in->scan_mode == 2 && in->nmods > 0)) {
         const int npts = in->nmods > 0 ? in->mods[0].nsteps + 1 : 1;
         double *coords = calloc((size_t)npts, sizeof(double));
         double *en = calloc((size_t)npts, sizeof(double));
-        if (!coords || !en) { free(coords), free(en); return -1; }
+        if (!coords || !en) {
+            free(coords), free(en);
+            return -1;
+        }
         const int st = gdft_scan_run(job, coords, en, fin, res);
         if (st == 0) {
             fprintf(log->out, " Summary of the potential surface scan:\n");
@@ -143,9 +162,10 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
         free(coords), free(en);
         return st;
     }
-    if (in->work == GJF_OPT) return gdft_opt_run(job, fin, log ? g16_on_step : NULL, log, res);
+    if (in->work == GJF_OPT)
+        return gdft_opt_run(job, fin, log ? g16_on_step : NULL, log, res);
     if (in->work == GJF_IRC) {
-        irc_ctx_t ic = {.log = log};
+        irc_ctx_t ic = { .log = log };
         const int st = gdft_irc_run(job, in->irc_dir, in->irc_maxpoints, in->irc_stepsize, log ? on_irc_pt : NULL, &ic, fin, res);
         if (!st && log) {
             FILE *out = log->out;
@@ -159,13 +179,13 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
         }
         return st;
     }
-    const gdft_work work = in->freq               ? GDFT_FREQ
-                           : in->work == GJF_FORCE ? GDFT_FORCE
-                           : in->work == GJF_STAB  ? (in->stab_opt ? GDFT_STAB_OPT : GDFT_STAB)
-                           : in->work == GJF_TD    ? GDFT_RPA
-                           : in->work == GJF_TDA   ? GDFT_TDA
-                           : in->work == GJF_POLAR ? GDFT_POLAR
-                                                   : GDFT_SP;
+    const gdft_work work = in->freq ? GDFT_FREQ
+        : in->work == GJF_FORCE     ? GDFT_FORCE
+        : in->work == GJF_STAB      ? (in->stab_opt ? GDFT_STAB_OPT : GDFT_STAB)
+        : in->work == GJF_TD        ? GDFT_RPA
+        : in->work == GJF_TDA       ? GDFT_TDA
+        : in->work == GJF_POLAR     ? GDFT_POLAR
+                                    : GDFT_SP;
     return gdft_job_run(job, work, NULL, res);
 }
 
@@ -173,10 +193,13 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     const gdft_job *job = log->job;
     FILE *out = log->out;
     const gjf_job *in = log->in;
-    if (status) return fprintf(out, " The calculation failed.\n"), status;
-    if (in->work != GJF_OPT && in->work != GJF_IRC) g16_print_scf(log, job, res);
+    if (status)
+        return fprintf(out, " The calculation failed.\n"), status;
+    if (in->work != GJF_OPT && in->work != GJF_IRC)
+        g16_print_scf(log, job, res);
     /* as Gaussian: an energy is reported with the warning line alone, anything derived from it is an error */
-    if (res->scf_unconv && in->work != GJF_SP) return g16_print_scf_error(out), -1;
+    if (res->scf_unconv && in->work != GJF_SP)
+        return g16_print_scf_error(out), -1;
     /* roots that did not converge are not reported as results */
     if (res->td_unconv)
         return fprintf(out, " Excited state iterations did not converge.\n Error termination request processed by link 914.\n"), -1;
@@ -187,24 +210,32 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (res->spec && (in->prop_flags & (32 | 64 | 128 | 256 | 512))) {
         fprintf(out, " Extended atomic charges (%s):\n",
-                (in->prop_flags & 32) ? "ChelpG" : (in->prop_flags & 64) ? "MK" :
-                (in->prop_flags & 256) ? "CM5" : (in->prop_flags & 128) ? "Hirshfeld" : "AIM");
+            (in->prop_flags & 32) ? "ChelpG" : (in->prop_flags & 64) ? "MK"
+                : (in->prop_flags & 256)                             ? "CM5"
+                : (in->prop_flags & 128)                             ? "Hirshfeld"
+                                                                     : "AIM");
         for (int a = 0; a < in->natm; a++)
             fprintf(out, " %4d  %-2s  %11.6f\n", a + 1, g16_symbol(in->z[a]), res->spec->pop_chg[a]);
     }
     if (in->out_wfn)
         fprintf(out, " Wavefunction output format=%s prepared.\n",
-                in->out_wfn == 3 ? "MOLDEN" : in->out_wfn == 2 ? "WFX" : "WFN");
+            in->out_wfn == 3 ? "MOLDEN" : in->out_wfn == 2 ? "WFX"
+                                                           : "WFN");
     if (in->cube_kind)
         fprintf(out, " Volumetric Cube grid (%s) prepared.\n",
-                in->cube_kind == 2 ? "Orbitals" : in->cube_kind == 3 ? "Potential" : "Density");
-    if (in->work == GJF_FORCE) g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
+            in->cube_kind == 2 ? "Orbitals" : in->cube_kind == 3 ? "Potential"
+                                                                 : "Density");
+    if (in->work == GJF_FORCE)
+        g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
     if (in->work == GJF_STAB) {
         g16_link(log, 902);
         fprintf(out, " Lowest stability eigenvalue: %12.6f Hartree\n", res->stab_eig);
-        if (res->stab_unstable == 2) fprintf(out, " The wavefunction has an RHF -> UHF instability.\n");
-        else if (res->stab_unstable == 1) fprintf(out, " The wavefunction has an internal instability.\n");
-        else fprintf(out, " The wavefunction is stable under the perturbations considered.\n");
+        if (res->stab_unstable == 2)
+            fprintf(out, " The wavefunction has an RHF -> UHF instability.\n");
+        else if (res->stab_unstable == 1)
+            fprintf(out, " The wavefunction has an internal instability.\n");
+        else
+            fprintf(out, " The wavefunction is stable under the perturbations considered.\n");
     }
     if (in->nac) {
         double *nv = calloc((size_t)(3 * in->natm), sizeof(double)), de = 0.0;
@@ -213,14 +244,15 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
             fprintf(out, " Nonadiabatic coupling vector (%d <-> %d, dE=%.6f Ha):\n", sj, si, de);
             for (int a = 0; a < in->natm; a++)
                 fprintf(out, " %4d %3d  %12.6f  %12.6f  %12.6f\n",
-                        a + 1, in->z[a], nv[3 * a], nv[3 * a + 1], nv[3 * a + 2]);
+                    a + 1, in->z[a], nv[3 * a], nv[3 * a + 1], nv[3 * a + 2]);
         }
         free(nv);
     }
     if (in->freq && in->work != GJF_OPT) {
         g16_link(log, 716);
         status = g16_print_freq(log, res, in->xyz);
-        if (!status) status = g16_print_vib_ext(log, job, res, in->xyz);
+        if (!status)
+            status = g16_print_vib_ext(log, job, res, in->xyz);
     }
     if (in->work == GJF_POLAR && !in->freq && res->freq) {
         g16_link(log, 914);
@@ -230,33 +262,43 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         for (int r = 0; r < 3; r++)
             fprintf(out, "  %d  %13.6f%14.6f%14.6f\n", r + 1, pp[3 * r], pp[3 * r + 1], pp[3 * r + 2]);
         fprintf(out, "  Exact polarizability:%8.3f%8.3f%8.3f%8.3f%8.3f%8.3f\n", pp[0], pp[3], pp[4], pp[6],
-                pp[7], pp[8]);
+            pp[7], pp[8]);
     }
-    if (status) return fprintf(out, " The calculation failed.\n"), status;
+    if (status)
+        return fprintf(out, " The calculation failed.\n"), status;
     if (in->work == GJF_IRC) {
-        if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);
+        if (in->level != GJF_TERSE)
+            g16_print_geom(out, in, log->frame, log->bl, fin);
         return 0;
     }
-    if (in->work != GJF_OPT) return 0;
+    if (in->work != GJF_OPT)
+        return 0;
     if (!res->converged) {
         fprintf(out, " Error termination request processed by link 9999.\n");
         return -1;
     }
-    if (in->level != GJF_TERSE) g16_print_geom(out, in, log->frame, log->bl, fin);
-    if (res->prop) g16_print_pop(out, in, res->prop, g16_nn_energy(in, fin));
+    if (in->level != GJF_TERSE)
+        g16_print_geom(out, in, log->frame, log->bl, fin);
+    if (res->prop)
+        g16_print_pop(out, in, res->prop, g16_nn_energy(in, fin));
     return 0;
 }
 
 void g16_freq_step(gjf_job *in) {
-    const char *spin = in->rohf ? "RO" : in->unres ? "U" : "R";
+    const char *spin = in->rohf ? "RO" : in->unres ? "U"
+                                                   : "R";
     char iop[64] = "";
     if (in->iop_custom) {
-        if (in->iop378) snprintf(iop, sizeof(iop), " IOp(3/76=%010d,3/78=%010d)", in->iop376, in->iop378);
-        else snprintf(iop, sizeof(iop), " IOp(3/76=%010d)", in->iop376);
+        if (in->iop378)
+            snprintf(iop, sizeof(iop), " IOp(3/76=%010d,3/78=%010d)", in->iop376, in->iop378);
+        else
+            snprintf(iop, sizeof(iop), " IOp(3/76=%010d)", in->iop376);
     }
     snprintf(in->route, sizeof(in->route), "#%s%s Geom=AllCheck Guess=TCheck GenChk %s%s/%s%s Freq", iop,
-             in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T" : "N", spin, g16_func_name(in->func), in->label,
-             in->nosymm ? " NoSymm" : "");
+        in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T"
+                                                                : "N",
+        spin, g16_func_name(in->func), in->label,
+        in->nosymm ? " NoSymm" : "");
     in->link0[0] = '\0';
     in->work = GJF_SP;
     in->geom = GJF_GEOM_ALL;
@@ -267,7 +309,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     const double t0 = wall_sec();
     const clock_t c0 = clock();
     const char *path = in->chk[0] ? in->chk : (scratch ? scratch : "");
-    gdft_ckpt src = {0}, ck = {0};
+    gdft_ckpt src = { 0 }, ck = { 0 };
     char err[512] = "";
     if (g16_restart(in, path, &src, err, sizeof(err))) {
         fprintf(out, " %s\n", err);
@@ -280,13 +322,16 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         return -1;
     }
     log->out = out, log->in = in, log->exe = exe;
-    if (print_hdr) { g16_link(log, 1); g16_print_header(log); }
+    if (print_hdr) {
+        g16_link(log, 1);
+        g16_print_header(log);
+    }
     g16_func *func = in->iop_custom ? g16_func_open_iop(in, err, sizeof(err)) : g16_func_open(in->func);
     const size_t dof = 3 * (size_t)in->natm;
     double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
     int status = -1;
-    gdft_prop prop = {0};
-    gdft_freq freq = {0};
+    gdft_prop prop = { 0 };
+    gdft_freq freq = { 0 };
     if (!func || !grad || !fin) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
@@ -303,8 +348,10 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     }
     g16_frame frame;
     /* the job reads in->xyz, so orienting it here orients the whole calculation */
-    if (in->opt_ts >= 2 || in->nchg > 0) in->nosymm = 1;
-    if (g16_frame_set(&frame, in, job.bl)) goto done;
+    if (in->opt_ts >= 2 || in->nchg > 0)
+        in->nosymm = 1;
+    if (g16_frame_set(&frame, in, job.bl))
+        goto done;
     snprintf(ck.title, sizeof(ck.title), "%.*s", (int)sizeof(ck.title) - 1, in->title);
     snprintf(ck.method, sizeof(ck.method), "%s", g16_method_job(in, in->rohf ? 2 : in->unres));
     snprintf(ck.label, sizeof(ck.label), "%s", in->label);
@@ -318,7 +365,8 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     const int orig_opt_maxit = job.opt_maxit > 0 ? job.opt_maxit : GDFT_OPT_MAXIT;
     if (single_opt_step && in->work == GJF_OPT) {
         job.opt_maxit = 1;
-        if (!in->opt_maxtot) in->opt_maxtot = ck.opt.nstep + orig_opt_maxit;
+        if (!in->opt_maxtot)
+            in->opt_maxtot = ck.opt.nstep + orig_opt_maxit;
         job.opt_maxtot = in->opt_maxtot;
     }
     const char *ckp = (scratch || in->chk[0]) ? path : NULL;
@@ -327,19 +375,24 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
 #ifdef __EMSCRIPTEN__
     job.on_scf = g16_on_cycle, job.scf_ctx = log;
 #else
-    if (in->level == GJF_VERBOSE) job.on_scf = g16_on_cycle, job.scf_ctx = log;
+    if (in->level == GJF_VERBOSE)
+        job.on_scf = g16_on_cycle, job.scf_ctx = log;
 #endif
 
     gdft_spec *spec = in->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
-    if (in->prop_flags && !spec) { fprintf(out, " Not enough memory to run at all.\n"); goto done; }
-    gdft_res res = {.grad = grad, .spec = spec};
+    if (in->prop_flags && !spec) {
+        fprintf(out, " Not enough memory to run at all.\n");
+        goto done;
+    }
+    gdft_res res = { .grad = grad, .spec = spec };
     /* orbitals never outnumber the functions */
     prop.cap = g16_nbas(in, &job);
     prop.eps = malloc((size_t)prop.cap * sizeof(*prop.eps));
     prop.irr = malloc((size_t)prop.cap * sizeof(*prop.irr));
     prop.guess = malloc((size_t)prop.cap * sizeof(*prop.guess));
     prop.cond = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop.cond));
-    if (prop.guess) prop.guess[0] = -1;
+    if (prop.guess)
+        prop.guess[0] = -1;
     if (!prop.eps || !prop.irr || !prop.guess || !prop.cond) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
@@ -348,7 +401,8 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     prop.irr_b = malloc((size_t)prop.cap * sizeof(*prop.irr_b));
     prop.guess_b = malloc((size_t)prop.cap * sizeof(*prop.guess_b));
     prop.spin = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop.spin));
-    if (prop.guess_b) prop.guess_b[0] = -1;
+    if (prop.guess_b)
+        prop.guess_b[0] = -1;
     if (!prop.eps_b || !prop.irr_b || !prop.guess_b || !prop.spin) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
@@ -381,33 +435,36 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
     }
-    if (print_hdr) g16_print_system(log, &job);
+    if (print_hdr)
+        g16_print_system(log, &job);
     fflush(out);
     const int drv_st = run_driver(in, &job, log, fin, &res);
     if (!drv_st && single_opt_step && in->work == GJF_OPT && !res.converged && !res.scf_unconv) {
         const int max_opt = orig_opt_maxit;
         if (res.steps < max_opt) {
-            if (paused_valid) *paused_valid = 1;
+            if (paused_valid)
+                *paused_valid = 1;
             status = 0;
             goto done;
         }
     }
-    if (paused_valid) *paused_valid = 0;
+    if (paused_valid)
+        *paused_valid = 0;
     status = report_result(log, drv_st, &res, fin);
     if (!status && spec) {
         if (in->prop_flags & GDFT_PROP_NMR) {
             fprintf(out, " SCF GIAO Magnetic shielding tensor (ppm):\n");
             for (int a = 0; a < in->natm; a++)
                 fprintf(out, " %4d  %-2s   Isotropic = %10.4f   Anisotropy = %10.4f\n",
-                        a + 1, g16_symbol(in->z[a]), spec->nmr_iso[a], spec->nmr_aniso[a]);
+                    a + 1, g16_symbol(in->z[a]), spec->nmr_iso[a], spec->nmr_aniso[a]);
         }
         if (in->prop_flags & GDFT_PROP_EPR) {
             fprintf(out, " Isotropic Fermi Contact Couplings (MHz) and g-tensor shift (ppm):\n");
             for (int a = 0; a < in->natm; a++)
                 fprintf(out, " %4d  %-2s   A_iso = %10.4f MHz\n",
-                        a + 1, g16_symbol(in->z[a]), spec->epr_aiso[a]);
+                    a + 1, g16_symbol(in->z[a]), spec->epr_aiso[a]);
             fprintf(out, " Delta g (ppm): %10.2f %10.2f %10.2f\n",
-                    spec->epr_dg[0], spec->epr_dg[1], spec->epr_dg[2]);
+                spec->epr_dg[0], spec->epr_dg[1], spec->epr_dg[2]);
         }
         if (in->prop_flags & GDFT_PROP_VCD) {
             fprintf(out, " VCD Rotational Strengths (1e-44 esu**2*cm**2):\n");
@@ -425,13 +482,13 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
             fprintf(out, " Summary of Natural Population Analysis (NAO/NBO):\n");
             for (int a = 0; a < in->natm; a++)
                 fprintf(out, " %4d  %-2s   Natural Charge = %10.5f\n",
-                        a + 1, g16_symbol(in->z[a]), spec->nbo_chg[a]);
+                    a + 1, g16_symbol(in->z[a]), spec->nbo_chg[a]);
             fprintf(out, " Lewis Bonds: %d   Max E(2) = %.2f kcal/mol\n", spec->nbo_nbond, spec->nbo_e2_max);
             for (int b = 0; b < spec->nbo_nbond; b++)
                 fprintf(out, "   BD (%2s%d - %2s%d)  occ = %7.4f\n",
-                        g16_symbol(in->z[spec->nbo_b_atm[2 * b]]), spec->nbo_b_atm[2 * b] + 1,
-                        g16_symbol(in->z[spec->nbo_b_atm[2 * b + 1]]), spec->nbo_b_atm[2 * b + 1] + 1,
-                        spec->nbo_b_occ[b]);
+                    g16_symbol(in->z[spec->nbo_b_atm[2 * b]]), spec->nbo_b_atm[2 * b] + 1,
+                    g16_symbol(in->z[spec->nbo_b_atm[2 * b + 1]]), spec->nbo_b_atm[2 * b + 1] + 1,
+                    spec->nbo_b_occ[b]);
         }
     }
     if (!status) {
@@ -446,7 +503,8 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     free(spec);
     g16_print_times(out, (double)(clock() - c0) / CLOCKS_PER_SEC, wall_sec() - t0);
 done:
-    if (log->tdlog) fclose(log->tdlog);
+    if (log->tdlog)
+        fclose(log->tdlog);
     free(log->tdha);
     free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);
     free(prop.eps_b), free(prop.irr_b), free(prop.guess_b), free(prop.spin);
@@ -468,19 +526,30 @@ int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len) {
     char *buf = NULL;
     size_t len = 0;
     FILE *out = open_memstream(&buf, &len);
-    if (!out) return -1;
+    if (!out)
+        return -1;
     gjf_job *job = malloc(sizeof(*job));
-    if (!job) { fclose(out); free(buf); return -1; }
+    if (!job) {
+        fclose(out);
+        free(buf);
+        return -1;
+    }
     const char *cur = gjf_text;
     char err[512] = "";
     g16_print_banner(out, "g16", "-", "-", ".");
     int status = 0, nsteps = 0;
     while (!status) {
         const int got = gjf_next(&cur, job, err, sizeof(err));
-        if (got == 0) break;
-        if (got < 0) { fprintf(out, " %s\n Error termination\n", err); status = -1; break; }
+        if (got == 0)
+            break;
+        if (got < 0) {
+            fprintf(out, " %s\n Error termination\n", err);
+            status = -1;
+            break;
+        }
         nsteps++;
-        if (nsteps > 1) fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", nsteps);
+        if (nsteps > 1)
+            fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", nsteps);
         const int then_freq = job->freq && job->work == GJF_OPT;
         status = g16_run(out, job, NULL, "g16", 1);
         g16_print_end(out, status != 0, "g16");
@@ -488,79 +557,110 @@ int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len) {
             g16_freq_step(job);
             fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", ++nsteps);
             status = g16_run(out, job, NULL, "g16", 1);
-            if (!status) g16_print_end(out, 0, "g16");
+            if (!status)
+                g16_print_end(out, 0, "g16");
         }
     }
-    if (!status && !nsteps) status = -1;
+    if (!status && !nsteps)
+        status = -1;
     free(job);
     fclose(out);
-    if (out_buf) *out_buf = buf; else free(buf);
-    if (out_len) *out_len = len;
+    if (out_buf)
+        *out_buf = buf;
+    else
+        free(buf);
+    if (out_len)
+        *out_len = len;
     return status;
 }
 
 int g16_gjf_parse_str(const char *gjf_text, gjf_job *out, char *err, size_t cap) {
-    if (!gjf_text || !out) return -1;
+    if (!gjf_text || !out)
+        return -1;
     const char *cur = gjf_text;
     char ebuf[512] = "";
     const int got = gjf_next(&cur, out, ebuf, sizeof(ebuf));
     if (got <= 0) {
-        if (err && cap) snprintf(err, cap, "%s", ebuf[0] ? ebuf : "empty input");
+        if (err && cap)
+            snprintf(err, cap, "%s", ebuf[0] ? ebuf : "empty input");
         return -1;
     }
     return 0;
 }
 
 void g16_res_free(gdft_res *res) {
-    if (!res) return;
+    if (!res)
+        return;
     free(res->grad);
     free(res->states);
     free(res->spec);
     if (res->prop) {
-        free(res->prop->eps); free(res->prop->irr); free(res->prop->guess); free(res->prop->cond);
-        free(res->prop->eps_b); free(res->prop->irr_b); free(res->prop->guess_b); free(res->prop->spin);
+        free(res->prop->eps);
+        free(res->prop->irr);
+        free(res->prop->guess);
+        free(res->prop->cond);
+        free(res->prop->eps_b);
+        free(res->prop->irr_b);
+        free(res->prop->guess_b);
+        free(res->prop->spin);
         free(res->prop);
     }
     if (res->freq) {
-        free(res->freq->hess); free(res->freq->dipd); free(res->freq->polard);
+        free(res->freq->hess);
+        free(res->freq->dipd);
+        free(res->freq->polard);
         free(res->freq);
     }
     memset(res, 0, sizeof(*res));
 }
 
 int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char *err, size_t cap) {
-    if (!in || !res) return -1;
+    if (!in || !res)
+        return -1;
     memset(res, 0, sizeof(*res));
     g16_func *func = in->iop_custom ? g16_func_open_iop(in, err, cap) : g16_func_open(in->func);
     if (!func) {
-        if (err && cap && !*err) snprintf(err, cap, "unsupported functional");
+        if (err && cap && !*err)
+            snprintf(err, cap, "unsupported functional");
         return -1;
     }
     const size_t dof = 3 * (size_t)in->natm;
     double *grad = calloc(dof ? dof : 1, sizeof(double));
     double *fin = calloc(dof ? dof : 1, sizeof(double));
     if (!grad || !fin) {
-        free(grad); free(fin); g16_func_close(func);
+        free(grad);
+        free(fin);
+        g16_func_close(func);
         return -1;
     }
     gdft_job job;
     char ebuf[512] = "";
     if (g16_job_init(&job, in, func, nthreads > 0 ? nthreads : 1, ebuf, sizeof(ebuf))) {
-        if (err && cap) snprintf(err, cap, "%s", ebuf);
-        free(grad); free(fin); g16_func_close(func);
+        if (err && cap)
+            snprintf(err, cap, "%s", ebuf);
+        free(grad);
+        free(fin);
+        g16_func_close(func);
         return -1;
     }
     g16_frame frame;
-    if (in->opt_ts >= 2 || in->nchg > 0) in->nosymm = 1;
+    if (in->opt_ts >= 2 || in->nchg > 0)
+        in->nosymm = 1;
     if (g16_frame_set(&frame, in, job.bl)) {
-        free(grad); free(fin); g16_func_close(func);
+        free(grad);
+        free(fin);
+        g16_func_close(func);
         return -1;
     }
     gdft_prop *prop = calloc(1, sizeof(*prop));
     gdft_freq *freq = NULL;
     gdft_spec *spec = in->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
     if (!prop || (in->prop_flags && !spec)) {
-        free(prop); free(spec); free(grad); free(fin); g16_func_close(func);
+        free(prop);
+        free(spec);
+        free(grad);
+        free(fin);
+        g16_func_close(func);
         return -1;
     }
     prop->cap = g16_nbas(in, &job);
@@ -572,9 +672,13 @@ int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char
     prop->irr_b = malloc((size_t)prop->cap * sizeof(*prop->irr_b));
     prop->guess_b = malloc((size_t)prop->cap * sizeof(*prop->guess_b));
     prop->spin = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop->spin));
-    if (prop->guess) prop->guess[0] = -1;
-    if (prop->guess_b) prop->guess_b[0] = -1;
-    res->grad = grad; res->prop = prop; res->spec = spec;
+    if (prop->guess)
+        prop->guess[0] = -1;
+    if (prop->guess_b)
+        prop->guess_b[0] = -1;
+    res->grad = grad;
+    res->prop = prop;
+    res->spec = spec;
     if ((in->freq && in->work != GJF_OPT) || in->work == GJF_POLAR) {
         const int want_hess = in->freq && in->work != GJF_OPT;
         const int want_raman = want_hess && (in->raman > 0 || (in->raman == 0 && in->func == GJF_HF)) && !in->exc;

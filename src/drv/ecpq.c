@@ -1,10 +1,12 @@
 /* Effective core potentials of a molecule: radial and angular quadrature about every atom that carries one. */
-#include "priv.h"
-#include "tbls.h"
 #include "../../include/gdft/gdft_ecp.h"
 #include "../../include/gdft/gdft_trc.h"
+#include "priv.h"
+#include "tbls.h"
 
-enum { ECP_NRAD = 60, ECP_BATCH = 128, ECP_MAXL = 6 };
+enum { ECP_NRAD = 60,
+    ECP_BATCH = 128,
+    ECP_MAXL = 6 };
 
 /* radial shells whose potential stays below this are skipped */
 static const float ECP_SCREEN = 1e-12f;
@@ -37,16 +39,19 @@ static void radial_rule(float *r, float *wt) {
 static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, int nthreads) {
     const gdft_ecp *ecp = m->ecp[ctr];
     memset(q, 0, sizeof(*q));
-    if (ecp->lmax > ECP_MAXL) return -1;
+    if (ecp->lmax > ECP_MAXL)
+        return -1;
     q->nch = ecp->lmax;
     int64_t chans[ECP_MAXL];
-    for (int64_t l = 0; l < q->nch; l++) chans[l] = l, q->harm_off[l + 1] = q->harm_off[l] + 2 * l + 1;
+    for (int64_t l = 0; l < q->nch; l++)
+        chans[l] = l, q->harm_off[l + 1] = q->harm_off[l] + 2 * l + 1;
     q->harm_ld = q->harm_off[q->nch];
 
     float radii[ECP_NRAD], wts[ECP_NRAD], local[ECP_NRAD], dirs[3 * LEB_N];
     radial_rule(radii, wts);
     for (int g = 0; g < LEB_N; g++) {
-        for (int k = 0; k < 3; k++) dirs[3 * g + k] = LEB_PTS[g][k];
+        for (int k = 0; k < 3; k++)
+            dirs[3 * g + k] = LEB_PTS[g][k];
         q->ang_wt[g] = LEB_PTS[g][3];
     }
     float *proj = malloc((size_t)(q->nch * ECP_NRAD + 1) * sizeof(float));
@@ -56,9 +61,9 @@ static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, int nthre
     int status = !proj || !harm || !q->str || !q->ylm ? -1 : 0;
     if (!status) {
         gdft_ecp_radial(ecp->ang, ecp->power, ecp->expn, ecp->coeff, ecp->nterm, radii, ECP_NRAD, ecp->lmax, chans,
-                        q->nch, local, proj, 1);
+            q->nch, local, proj, 1);
         q->nsh = gdft_ecp_act(radii, wts, ECP_NRAD, local, proj, q->nch, ECP_SCREEN, q->radii, q->wts, q->loc, q->act,
-                              q->str, 1);
+            q->str, 1);
         for (int64_t l = 0; l < q->nch; l++) {
             gdft_ecp_harm(l, dirs, LEB_N, q->ang_wt, harm, 1);
             for (int g = 0; g < LEB_N; g++)
@@ -75,58 +80,69 @@ static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, int nthre
         status = !pts || !shs || !q->vals ? -1 : 0;
     }
     if (!status && npt) {
-        for (int k = 0; k < 3; k++) center[k] = m->xyz_f[3 * ctr + k];
-        for (int64_t s = 0; s < m->nbas; s++) shs[s] = s;
+        for (int k = 0; k < 3; k++)
+            center[k] = m->xyz_f[3 * ctr + k];
+        for (int64_t s = 0; s < m->nbas; s++)
+            shs[s] = s;
         gdft_ecp_pts(center, q->radii, dirs, q->nsh, LEB_N, pts, nthreads);
         status = gdft_xc_bas_eval(&m->xc_basis, pts, npt, ECP_BATCH, order, shs, m->nbas, m->nao, nthreads, q->vals);
     }
     free(proj), free(harm), free(pts), free(shs);
-    if (status) ecpq_free(q);
+    if (status)
+        ecpq_free(q);
     return status ? -1 : 0;
 }
 
 int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *mat) {
-    if (!m->necp) return 0;
+    if (!m->necp)
+        return 0;
     GDFT_SPAN_FN("drv");
     const int64_t n = m->nao;
     float *pot = calloc((size_t)(n * n), sizeof(float));
     int status = pot ? 0 : -1;
     for (int a = 0; !status && a < m->natm; a++) {
         ecpq_t q;
-        if (!m->ecp[a]) continue;
+        if (!m->ecp[a])
+            continue;
         status = ecpq_init(&q, m, a, 0, nthreads);
         if (!status && q.nsh)
             gdft_ecp_cmat(bl, q.vals, q.ang_wt, q.loc, q.act, q.wts, q.str, q.ylm, q.harm_off, q.harm_ld, q.nsh, LEB_N,
-                          q.nch, n, pot, nthreads);
-        if (!status) ecpq_free(&q);
+                q.nch, n, pot, nthreads);
+        if (!status)
+            ecpq_free(&q);
     }
     if (!status) {
         gdft_ecp_sym(pot, n, nthreads);
-        for (int64_t e = 0; e < n * n; e++) mat[e] += pot[e];
+        for (int64_t e = 0; e < n * n; e++)
+            mat[e] += pot[e];
     }
     free(pot);
     return status;
 }
 
 int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, float *grad) {
-    if (!m->necp) return 0;
+    if (!m->necp)
+        return 0;
     GDFT_SPAN_FN("drv");
     const int64_t n = m->nao;
     float *rows = malloc((size_t)(3 * n) * sizeof(float));
     int64_t *atom = malloc((size_t)n * sizeof(int64_t));
     int status = rows && atom ? 0 : -1;
-    for (int64_t mu = 0; !status && mu < n; mu++) atom[mu] = m->sh_atm[m->ao_sh[mu]];
+    for (int64_t mu = 0; !status && mu < n; mu++)
+        atom[mu] = m->sh_atm[m->ao_sh[mu]];
     for (int a = 0; !status && a < m->natm; a++) {
         ecpq_t q;
-        if (!m->ecp[a]) continue;
+        if (!m->ecp[a])
+            continue;
         status = ecpq_init(&q, m, a, 1, nthreads);
         if (!status && q.nsh) {
             memset(rows, 0, (size_t)(3 * n) * sizeof(float));
             gdft_ecp_cgrad(bl, q.vals, q.ang_wt, q.loc, q.act, q.wts, q.str, q.ylm, q.harm_off, q.harm_ld, dens, q.nsh,
-                           LEB_N, q.nch, n, rows, nthreads);
+                LEB_N, q.nch, n, rows, nthreads);
             gdft_ecp_agrad(rows, atom, n, m->natm, a, grad, nthreads);
         }
-        if (!status) ecpq_free(&q);
+        if (!status)
+            ecpq_free(&q);
     }
     free(rows), free(atom);
     return status;

@@ -1,15 +1,15 @@
 /* Dipole moments and atomic charges. */
-#include <math.h>
-#include <stdint.h>
-#include <string.h>
+#include "../../include/gdft/gdft_trc.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_linalg.h"
-#include "../../include/gdft/gdft_trc.h"
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
 
 void gdft_dip(int64_t natom, int64_t nao, const float *zeff, const float *xyz,
-                                 const float *pos, const float *dens, float *out_dip) {
+    const float *pos, const float *dens, float *out_dip) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     GDFT_SPAN_N("natom", natom);
@@ -28,7 +28,7 @@ void gdft_dip(int64_t natom, int64_t nao, const float *zeff, const float *xyz,
 }
 
 void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const float *zeff,
-                                    const float *dens, const float *ovlp, float *q_out) {
+    const float *dens, const float *ovlp, float *q_out) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     GDFT_SPAN_N("natom", natom);
@@ -41,7 +41,8 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const float 
             pop += (double)d_row[j] * (double)ovlp[j * nao + i];
         }
         const int64_t atom = ao_atm[i];
-        if (atom >= 0 && atom < natom) atom_pop[atom] += pop;
+        if (atom >= 0 && atom < natom)
+            atom_pop[atom] += pop;
     }
     for (int64_t a = 0; a < natom; a++) {
         q_out[a] = zeff[a] - (float)atom_pop[a];
@@ -50,12 +51,13 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const float 
 }
 
 int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64_t *ao_atm,
-                                 const float *zeff, const float *dens, const float *ovlp,
-                                 float *q_out) {
+    const float *zeff, const float *dens, const float *ovlp,
+    float *q_out) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     GDFT_SPAN_N("natom", natom);
-    if (nao <= 0) return 0;
+    if (nao <= 0)
+        return 0;
     const gdft_mark mark = gdft_arena_mark();
     const size_t nn = (size_t)(nao * nao);
     double *s_d = gdft_take(nn * sizeof(double));
@@ -66,7 +68,8 @@ int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64
     float *sd = gdft_take(nn * sizeof(float));
     double *atom_pop = gdft_take_zeros((size_t)natom * sizeof(double));
 
-    for (size_t idx = 0; idx < nn; idx++) s_d[idx] = (double)ovlp[idx];
+    for (size_t idx = 0; idx < nn; idx++)
+        s_d[idx] = (double)ovlp[idx];
     if (gdft_eigh(blas, nao, s_d, evals_d)) {
         gdft_arena_free(mark);
         return 1;
@@ -91,7 +94,8 @@ int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64
             pop += (double)sd_row[j] * (double)sh_row[j];
         }
         const int64_t atom = ao_atm[i];
-        if (atom >= 0 && atom < natom) atom_pop[atom] += pop;
+        if (atom >= 0 && atom < natom)
+            atom_pop[atom] += pop;
     }
     for (int64_t a = 0; a < natom; a++) {
         q_out[a] = zeff[a] - (float)atom_pop[a];
@@ -101,10 +105,10 @@ int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64
 }
 
 void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t nidx, int64_t nao,
-                                       const int64_t *idx, const float *vals, const float *grid_pts,
-                                       const float *grid_wts, const float *dens, const float *xyz,
-                                       const float *zeff, const float *decays, float wt_flr,
-                                       float elec_tgt, float *q_out) {
+    const int64_t *idx, const float *vals, const float *grid_pts,
+    const float *grid_wts, const float *dens, const float *xyz,
+    const float *zeff, const float *decays, float wt_flr,
+    float elec_tgt, float *q_out) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     GDFT_SPAN_N("ngrid", ngrid);
@@ -125,7 +129,7 @@ void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t n
     }
     if (nidx > 0 && ngrid > 0) {
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nidx, ngrid, nidx, 1.0F, d_sub, nidx, vals, ngrid, 0.0F, d_val,
-                    ngrid);
+            ngrid);
     }
     for (int64_t p = 0; p < ngrid; p++) {
         double val = 0.0;
@@ -154,7 +158,8 @@ void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t n
         }
     }
     for (int64_t p = 0; p < ngrid; p++) {
-        if (ref_dens[p] < wt_flr) ref_dens[p] = wt_flr;
+        if (ref_dens[p] < wt_flr)
+            ref_dens[p] = wt_flr;
     }
     for (int64_t a = 0; a < natom; a++) {
         const float *ad_row = atomic_dens + a * ngrid;
@@ -165,7 +170,8 @@ void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t n
         pops[a] = pop;
     }
     double tot_pop = 0.0;
-    for (int64_t a = 0; a < natom; a++) tot_pop += pops[a];
+    for (int64_t a = 0; a < natom; a++)
+        tot_pop += pops[a];
     const double scl = tot_pop > (double)wt_flr ? ((double)elec_tgt / tot_pop) : 1.0;
     for (int64_t a = 0; a < natom; a++) {
         q_out[a] = zeff[a] - (float)(pops[a] * scl);
@@ -174,7 +180,7 @@ void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t n
 }
 
 int gdft_chelpg(const gdft_blas *blas, int64_t natom, int64_t npts, const float *inv_dist,
-                               const float *tgt_vpot, float tot_chg, float *q_out) {
+    const float *tgt_vpot, float tot_chg, float *q_out) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("npts", npts);
     GDFT_SPAN_N("natom", natom);
@@ -185,7 +191,7 @@ int gdft_chelpg(const gdft_blas *blas, int64_t natom, int64_t npts, const float 
     double *rhs = gdft_take_zeros((size_t)m * sizeof(double));
 
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, natom, natom, npts, 2.0F, inv_dist, natom, inv_dist, natom, 0.0F, normal_f,
-                natom);
+        natom);
     for (int64_t i = 0; i < natom; i++) {
         for (int64_t j = 0; j < natom; j++) {
             sys[i * m + j] = (double)normal_f[i * natom + j];
@@ -206,7 +212,8 @@ int gdft_chelpg(const gdft_blas *blas, int64_t natom, int64_t npts, const float 
         gdft_arena_free(mark);
         return 1;
     }
-    for (int64_t i = 0; i < natom; i++) q_out[i] = (float)rhs[i];
+    for (int64_t i = 0; i < natom; i++)
+        q_out[i] = (float)rhs[i];
     gdft_arena_free(mark);
     return 0;
 }
