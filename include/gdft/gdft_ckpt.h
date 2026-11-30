@@ -62,7 +62,9 @@ typedef struct {
     gdft_ckopt opt;
 } gdft_ckpt;
 
+/* Releases a checkpoint and any buffers it owns. */
 void gdft_ckpt_free(gdft_ckpt *ck);
+/* Releases a checkpoint option block. */
 void gdft_ckopt_free(gdft_ckopt *opt);
 /* Writes a temporary file next to path and renames it over path, so a killed process leaves the old file or the new
  * one. The data is not forced to disk. */
