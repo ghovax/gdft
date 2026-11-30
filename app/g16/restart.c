@@ -56,6 +56,7 @@ int g16_restart(gjf_job *in, const char *path, gdft_ckpt *src, char *err, size_t
     if (in->geom == GJF_GEOM_INPUT && !in->guess_read) return 0;
     const char *from = in->oldchk[0] ? in->oldchk : path;
     const int bad = gdft_ckpt_load(src, from);
+    if (bad == GDFT_CK_EOPEN) return snprintf(err, cap, "FileIO operation on non-existent file."), -1;
     if (bad) return snprintf(err, cap, "cannot read checkpoint %.200s: %s", from, gdft_ckpt_strerror(bad)), -1;
     if (in->opt_restart && !src->opt.nq) return snprintf(err, cap, "the checkpoint holds no optimization to restart"), -1;
     if (in->geom != GJF_GEOM_INPUT && take_mol(in, src, err, cap)) return -1;

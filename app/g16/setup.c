@@ -482,7 +482,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     /* the potentials may leave a different parity than the nuclei did */
     const int unpaired = in->mult - 1;
     if (nelec < 1 || unpaired > nelec || (nelec - unpaired) % 2)
-        return snprintf(err, cap, "The combination of multiplicity %d and %d electrons is impossible.", in->mult,
+        return snprintf(err, cap, "The combination of multiplicity %d and %5d electrons is impossible.", in->mult,
                         nelec),
                -1;
     /* the UFF cavity radii end at krypton */

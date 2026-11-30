@@ -380,7 +380,7 @@ static void front_end_restarts(const char *dir) {
     ASSERT_TRUE(strstr(log, "same atoms and basis") != NULL);
     remove(scratch);
     ASSERT_TRUE(run_input_text("# hf geom=allcheck\n\n", scratch, log, sizeof(log)) != 0);
-    ASSERT_TRUE(strstr(log, "cannot read checkpoint") != NULL);
+    ASSERT_TRUE(strstr(log, "FileIO operation on non-existent file") != NULL);
     snprintf(text, sizeof(text), "# hf/def2svp\n\nt\n\n0 1\nKr 0 0 0\nXe 0 0 3\n\n");
     ASSERT_TRUE(run_input_text(text, scratch, log, sizeof(log)) != 0);
     ASSERT_TRUE(strstr(log, "Atomic number out of range for def2SVP basis set."));
