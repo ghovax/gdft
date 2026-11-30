@@ -455,18 +455,24 @@ typedef struct {
 
 typedef void (*gdft_opt_trace)(void *ctx, const gdft_opt_step *step);
 
-/* Single point, forces or excited states; returns 0 on success. */
 /* label of a stage_ms entry */
 const char *gdft_stage_name(int stage);
 /* the van der Waals radius in angstrom that scales the solvation sphere of an element up to Kr, else 0 */
 double gdft_solv_radius(int z);
+/* Single point, forces or excited states; returns 0 on success. */
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
+/* Semi-diagonal VPT2 anharmonic frequencies and ZPE from finite differences of analytical gradients along normal
+ * modes. */
 int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, const float *wnum, int nmode,
     const float *masses, double *anharm_wnum, double *anharm_zpe);
+/* Franck-Condon/Herzberg-Teller vibronic spectrum from ground- and excited-state geometries, modes and the
+ * adiabatic gap; fills Huang-Rhys factors and per-mode band positions and intensities. Returns 0 on success. */
 int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const float *masses, const float *xyz_gs,
     const float *xyz_ex, const float *modes_gs, const float *modes_ex, const float *wnum_ex,
     double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int);
+/* Nonadiabatic coupling vector between excited states i and j and their energy gap; returns 0 on success. */
 int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij);
+/* Composite thermochemistry protocols (G3, G4, CBS-QB3, W1U); returns 0 on success. */
 int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res);
 /* The coordinates gdft_opt_run starts from (those of job->ck when restarting) and their values at the starting
  * geometry. Returns their number, filling crd and q only when it fits cap, or -1. */
@@ -482,8 +488,6 @@ typedef void (*gdft_irc_trace)(void *ctx, const gdft_irc_pt *pt);
 /* Mass-weighted IRC path following from a transition state (dir: 1 forward, -1 reverse, 0 both). */
 int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
     double *xyz_out, gdft_res *res);
-/* Run rigid or relaxed PES scan along internal coordinate(s); writes coords_out and e_out (len >= nsteps + 1). */
-
 /* Multi-scale 2-layer or 3-layer ONIOM specification and driver. */
 typedef struct {
     int nlayers; /* 2 or 3 */
@@ -510,11 +514,16 @@ typedef void (*gdft_md_trace)(void *ctx, const gdft_md_pt *pt);
 /* Periodic boundary conditions (Gamma and Monkhorst-Pack k-point) SCF and force driver. */
 int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res);
 
+/* Ab initio molecular dynamics trajectory (BOMD, or ADMP when admp is set, NVT when nvt is set); returns 0 on
+ * success. */
 int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
     const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res);
 
+/* Multi-scale 2-layer or 3-layer ONIOM single point (opt runs the layered optimization); returns 0 on success. */
 int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *spec, gdft_work work, int opt, double *xyz_out, gdft_res *res);
 
+/* Run rigid or relaxed PES scan along internal coordinate(s); writes coords_out and e_out (len >= nsteps + 1).
+ * Returns 0 on success. */
 int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double *xyz_out, gdft_res *res);
 
 #ifdef __cplusplus

@@ -85,6 +85,7 @@ typedef struct {
     const char *up_cat, *up_name; /* the span around this one */
 } gdft_scope;
 
+/* Opens a tracing span; pairs with the matching pop when the scope closes. */
 void gdft_scope_push(const gdft_scope *s);
 
 static inline gdft_scope gdft_scope_open(const char *cat, const char *name) {
