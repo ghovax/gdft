@@ -49,6 +49,8 @@ static void t_gjf_rte(void) {
     ASSERT_TRUE(job.work == GJF_TD && job.td_eq);
     ASSERT_EQ(parse_text("# b3lyp td=(eqsolv,noneqsolv) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(!job.td_eq);
+    ASSERT_EQ(parse_text("# b3lyp td=(conver=6,maxdiag=20,demin=3) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# b3lyp td=(conver=12) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# pbepbe tda=triplets\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_TDA && job.spin == 1);
     ASSERT_EQ(parse_text("# opt td=(root=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -59,6 +61,9 @@ static void t_gjf_rte(void) {
     ASSERT_EQ(job.irc_maxpoints, 7);
     ASSERT_EQ(parse_text("# hf opt=saddle sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.opt_ts, 1);
+    ASSERT_EQ(parse_text("# hf densityfit=(coulomb,iterative) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# hf densityfit=(overlap) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf nodensityfit sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# hf opt=saddle=2 sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.func, GJF_HF);
@@ -408,6 +413,10 @@ static void t_gjf_p4a(void) {
     ASSERT_EQ(strcmp(job.oldchk, "old.chk"), 0);
     ASSERT_EQ(parse_text("# hf scf=(xqc,maxconventional=12,ndamp=4,maxnr=5,pseudodiagonalization=30,vshift=100,tightintegrals,nofinaliteration,incfock,big,pdiag,sd,dm) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.scf_qc, 1);
+    ASSERT_EQ(parse_text("# hf scf=(conver=4) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(fabs(job.scf_conv - 1e-4) < 1e-12 && !job.tight);
+    ASSERT_EQ(parse_text("# hf scf=(conver=8) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.tight);
 }
 
 /* Verify ReadIsotopes, Anharmonic, FCHT, NAC, Conical, Counterpoise, Fragment, and External parsing. */

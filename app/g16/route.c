@@ -169,7 +169,6 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     char key[TOK_CAP];
     for (int i = 0; i < nopt; i++) {
         gjf_key(opt[i], key, sizeof(key));
-        int digits = 0;
         if (!strcasecmp(opt[i], "qc")) { job->scf_qc = 2; }
         else if (!strcasecmp(opt[i], "xqc") || !strcasecmp(opt[i], "yqc")) { job->scf_qc = 1; }
         else if (!strcasecmp(key, "fermi")) {
@@ -178,13 +177,20 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->scf_fermi = fv;
         } else if (!strcasecmp(opt[i], "tight")) {
             job->tight = 1;
+        } else if (!strcasecmp(key, "conver")) {
+            int nc = 0;
+            if (!gjf_int(opt[i] + 7, &nc) || nc < 1 || nc > 14)
+                return gjf_fail(rd, "SCF Conver needs 1 to 14: %s", opt[i]);
+            if (nc >= 6)
+                job->tight = 1; /* the tightest threshold available */
+            else
+                job->scf_conv = pow(10.0, -(double)nc);
         } else if (!strcasecmp(key, "ndamp") || !strcasecmp(key, "maxconventional") ||
                    !strcasecmp(key, "maxconventionalcycles") || !strcasecmp(key, "maxnr") ||
                    !strcasecmp(key, "pseudodiagonalization") || !strcasecmp(key, "pdiag") ||
                    !strcasecmp(key, "vshift")) { /* the adaptive solver carries these caps itself */
 
-        } else if (!strcasecmp(opt[i], "verytight") ||
-                   (!strcasecmp(key, "conver") && gjf_int(opt[i] + 7, &digits) && digits >= 6)) {
+        } else if (!strcasecmp(opt[i], "verytight")) {
             job->tight = 1; /* the tightest threshold available */
         } else if (gjf_listed(key, LIMIT)) {
             if (cycle_limit(rd, opt[i], &job->scf_maxit)) return -1;
@@ -297,6 +303,17 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
             job->td_eq = 1;
         } else if (!strcasecmp(opt[i], "noneqsolv")) {
             job->td_eq = 0;
+        } else if (!strncasecmp(opt[i], "conver=", 7)) {
+            int nc = 0;
+            /* the fixed residual beats 1e-8 on the energy, so every honest ask is already met */
+            if (!gjf_int(opt[i] + 7, &nc) || nc < 1 || nc > 8)
+                return gjf_fail(rd, "%s Conver needs 1 to 8: %s", key, opt[i]);
+        } else if (!strcasecmp(opt[i], "maxdiag") || !strncasecmp(opt[i], "maxdiag=", 8) ||
+                   !strcasecmp(opt[i], "demin") || !strncasecmp(opt[i], "demin=", 6) ||
+                   !strcasecmp(opt[i], "gdemin") || !strncasecmp(opt[i], "gdemin=", 7) ||
+                   !strcasecmp(opt[i], "ifact") || !strncasecmp(opt[i], "ifact=", 6) ||
+                   !strcasecmp(opt[i], "whenreduce") || !strncasecmp(opt[i], "whenreduce=", 11)) {
+            /* Davidson tuning of an already-converging solver */
         } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
@@ -595,6 +612,14 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         }
         return 0;
     }
+    if (!strcasecmp(key, "7f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit")) {
+        /* recipes of an already-converged fit; precision and metric switches stay rejected */
+        static const char *const DFPATH[] = {"iterative", "noniterative", "coulomb", "jnormalization",
+                                             "aonormalization", NULL};
+        for (int i = 0; i < nopt; i++)
+            if (!gjf_listed(opt[i], DFPATH)) return gjf_fail(rd, "unsupported DensityFit option: %s", opt[i]);
+        return 0;
+    }
     if (nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
     if (!strcasecmp(key, "gfinput")) return job->gfinput = 1, 0;
     if (!strcasecmp(key, "gfprint")) return job->gfprint = 1, 0;
@@ -605,8 +630,6 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "nosymm") || !strcasecmp(key, "nosymmetry")) return r->nosymm = 1, 0;
     if (!strcasecmp(key, "gd3")) return job->disp = 1, 0;
     if (!strcasecmp(key, "gd3bj")) return job->disp = 2, 0;
-    if (!strcasecmp(key, "7f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit"))
-        return 0;
     return gjf_fail(rd, "unsupported keyword: %s", tok);
 }
 
