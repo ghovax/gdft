@@ -959,10 +959,13 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             shift_cool = 25;
         }
         if (has_tm && (osc || e_jump || tm_stall || (it >= 1 && max_err > 0.25))) {
+            GDFT_COUNTER("scf_dmix", 2.0);
             scf_adiis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, F_d);
         } else if (osc || e_jump || tm_stall) {
+            GDFT_COUNTER("scf_dmix", 1.0);
             scf_ediis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, diis_etot, F_d);
         } else {
+            GDFT_COUNTER("scf_dmix", 0.0);
             scf_diis_d(diis_cnt, ns_fock * nn, ns_fock * nmo * nmo, diis_f, diis_e, F_d);
         }
 
@@ -1096,6 +1099,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             if (dirty[0] || dirty[1])
                 diis_cnt = 0;
         }
+        GDFT_COUNTER("scf_damp", damp_d ? 1.0 : 0.0);
+        GDFT_COUNTER("scf_osc", (osc || e_jump) ? 1.0 : 0.0);
         if (damp_d && !job->guess_mix && !job->n_alter) {
             for (int64_t i = 0; i < ns * nn; i++)
                 D_d[i] = 0.5 * D_d[i] + 0.5 * last_d[i];
