@@ -9,6 +9,13 @@
 #include <math.h>
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#ifdef __wasm_relaxed_simd__
+#define W2FMA(a, b, c) wasm_f64x2_relaxed_madd(a, b, c)
+#else
+#define W2FMA(a, b, c) wasm_f64x2_add(wasm_f64x2_mul(a, b), c)
+#endif
 #endif
 #include "gdft_blas.h"
 #include "gdft_common.h"
@@ -146,6 +153,10 @@ static inline double hsum_pd(__m256d v) {
     const __m128d h = _mm_add_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd(v, 1));
     return _mm_cvtsd_f64(_mm_add_sd(h, _mm_unpackhi_pd(h, h)));
 }
+#elif defined(__wasm_simd128__)
+static inline double hsum_pd(v128_t v) {
+    return wasm_f64x2_extract_lane(v, 0) + wasm_f64x2_extract_lane(v, 1);
+}
 #endif
 static void proj_rows(const float *blk, int64_t size, int64_t stride, int64_t n, int full, int64_t r0, int64_t r1,
                          const double *dens, double *partial) {
@@ -169,6 +180,17 @@ static void proj_rows(const float *blk, int64_t size, int64_t stride, int64_t n,
                 v1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(b + k)), w, v1);
                 v2 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(c + k)), w, v2);
                 v3 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(e + k)), w, v3);
+            }
+            s0 += hsum_pd(v0), s1 += hsum_pd(v1), s2 += hsum_pd(v2), s3 += hsum_pd(v3);
+#elif defined(__wasm_simd128__)
+            v128_t v0 = wasm_f64x2_splat(0.0), v1 = wasm_f64x2_splat(0.0), v2 = wasm_f64x2_splat(0.0),
+                     v3 = wasm_f64x2_splat(0.0);
+            for (; k + 2 <= i + 1; k += 2) {
+                v128_t w = wasm_v128_load(d + k);
+                v0 = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(a + k)), w, v0);
+                v1 = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(b + k)), w, v1);
+                v2 = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(c + k)), w, v2);
+                v3 = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(e + k)), w, v3);
             }
             s0 += hsum_pd(v0), s1 += hsum_pd(v1), s2 += hsum_pd(v2), s3 += hsum_pd(v3);
 #endif
@@ -204,6 +226,9 @@ static void expand_rows(const float *blk, int64_t size, int64_t stride, int64_t 
 #if defined(__AVX2__) && defined(__FMA__)
         const __m256d vw0 = _mm256_set1_pd(w0), vw1 = _mm256_set1_pd(w1),
                       vw2 = _mm256_set1_pd(w2), vw3 = _mm256_set1_pd(w3);
+#elif defined(__wasm_simd128__)
+        const v128_t vw0 = wasm_f64x2_splat(w0), vw1 = wasm_f64x2_splat(w1),
+                       vw2 = wasm_f64x2_splat(w2), vw3 = wasm_f64x2_splat(w3);
 #endif
         for (int64_t i = r0; i < r1; i++) {
             const int64_t pair = i * (i + 1) / 2;
@@ -219,6 +244,15 @@ static void expand_rows(const float *blk, int64_t size, int64_t stride, int64_t 
                 o = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(c + k)), vw2, o);
                 o = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(e + k)), vw3, o);
                 _mm256_storeu_pd(out + k, o);
+            }
+#elif defined(__wasm_simd128__)
+            for (; k + 2 <= i + 1; k += 2) {
+                v128_t o = wasm_v128_load(out + k);
+                o = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(a + k)), vw0, o);
+                o = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(b + k)), vw1, o);
+                o = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(c + k)), vw2, o);
+                o = W2FMA(wasm_f64x2_promote_low_f32x4(wasm_v128_load(e + k)), vw3, o);
+                wasm_v128_store(out + k, o);
             }
 #endif
 #pragma omp simd
