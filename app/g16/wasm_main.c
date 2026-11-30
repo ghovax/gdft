@@ -2,13 +2,17 @@
 #include "g16.h"
 #include "gjf.h"
 #include <emscripten.h>
+#include <emscripten/heap.h>
+#include <emscripten/threading.h>
+#include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-EM_JS(void, rw_on_stage_js, (const char *stage, int step, int work), {
-    if (Module.onProgress) Module.onProgress({ stage: UTF8ToString(stage), step, work });
+/* stage is an int code: a C string pointer would arrive as BigInt under MEMORY64, which this Emscripten glue cannot decode */
+EM_JS(void, rw_on_stage_js, (int stage, int step, int work), {
+    if (Module.onProgress) Module.onProgress({ stage: stage ? "freq" : "step", step, work });
 });
 
 typedef struct {
@@ -23,6 +27,39 @@ typedef struct {
 } rw_session;
 
 static rw_session *g_sess = NULL;
+
+/* The largest allocation refused since the step began: the only trace of why a calculation ran out of memory. */
+static size_t g_refused = 0;
+
+void *__real_malloc(size_t);
+void *__real_calloc(size_t, size_t);
+void *__real_realloc(void *, size_t);
+void *__real_aligned_alloc(size_t, size_t);
+
+static void *noted(void *p, size_t n) {
+    if (!p && n > g_refused) g_refused = n;
+    return p;
+}
+void *__wrap_malloc(size_t n) { return noted(__real_malloc(n), n); }
+void *__wrap_calloc(size_t k, size_t n) { return noted(__real_calloc(k, n), k * n); }
+void *__wrap_realloc(void *p, size_t n) { return noted(__real_realloc(p, n), n); }
+void *__wrap_aligned_alloc(size_t a, size_t n) { return noted(__real_aligned_alloc(a, n), n); }
+
+int __real_posix_memalign(void **, size_t, size_t);
+int __wrap_posix_memalign(void **p, size_t a, size_t n) {
+    const int st = __real_posix_memalign(p, a, n);
+    if (st && n > g_refused) g_refused = n;
+    return st;
+}
+
+static int failed(void) {
+    if (g_refused)
+        fprintf(stderr, "Out of memory. This job is too large for the browser.\n");
+    else
+        fprintf(stderr, "Gaussian stopped with an error. See the end of the output.\n");
+    fflush(stderr);
+    return -1;
+}
 
 static void write_fchk(const char *chk_path, const char *fchk_path) {
     if (access(chk_path, F_OK) != 0) return;
@@ -46,6 +83,7 @@ int rw_g16_start(const char *gjf_text) {
     if (!g_sess) { free(text); return -1; }
     g_sess->text = text;
     g_sess->cur = text;
+    omp_set_num_threads(emscripten_num_logical_cores());
     snprintf(g_sess->last_chk, sizeof(g_sess->last_chk), "/tmp_run.chk");
     remove("/tmp_run.chk");
     remove("/out.fchk");
@@ -58,6 +96,7 @@ int rw_g16_start(const char *gjf_text) {
 EMSCRIPTEN_KEEPALIVE
 int rw_g16_step(const char *fchk_path) {
     if (!g_sess) return -1;
+    g_refused = 0;
     char err[512] = "";
     const char *out_fchk = fchk_path ? fchk_path : "/out.fchk";
 
@@ -65,13 +104,13 @@ int rw_g16_step(const char *fchk_path) {
         g_sess->pending_freq = 0;
         g16_freq_step(&g_sess->job);
         fprintf(stdout, " Link1:  Proceeding to internal job step number %2d.\n", ++g_sess->nsteps);
-        rw_on_stage_js("freq", g_sess->nsteps, (int)g_sess->job.work);
+        rw_on_stage_js(1, g_sess->nsteps, (int)g_sess->job.work);
         int paused = 0;
-        const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", 1, 1, &paused);
+        const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", emscripten_num_logical_cores(), 1, &paused);
         g16_print_end(stdout, st != 0, "g16");
         fflush(stdout);
         write_fchk(g_sess->last_chk, out_fchk);
-        if (st) return -1;
+        if (st) return failed();
         g_sess->has_job = 0;
         return 2; /* check if another Link1 step follows */
     }
@@ -89,7 +128,7 @@ int rw_g16_step(const char *fchk_path) {
         if (g_sess->job.chk[0]) snprintf(g_sess->last_chk, sizeof(g_sess->last_chk), "%s", g_sess->job.chk);
         if (g_sess->nsteps > 1)
             fprintf(stdout, " Link1:  Proceeding to internal job step number %2d.\n", g_sess->nsteps);
-        rw_on_stage_js("step", g_sess->nsteps, (int)g_sess->job.work);
+        rw_on_stage_js(0, g_sess->nsteps, (int)g_sess->job.work);
     }
 
     const int is_first_sub = (g_sess->opt_substep == 0);
@@ -101,12 +140,12 @@ int rw_g16_step(const char *fchk_path) {
     }
     const int then_freq = is_first_sub && g_sess->job.freq && g_sess->job.work == GJF_OPT;
     int paused = 0;
-    const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", 1, is_first_sub, &paused);
+    const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", emscripten_num_logical_cores(), is_first_sub, &paused);
     write_fchk(g_sess->last_chk, out_fchk);
     if (st) {
         g16_print_end(stdout, 1, "g16");
         fflush(stdout);
-        return -1;
+        return failed();
     }
     if (paused) {
         g_sess->opt_substep++;

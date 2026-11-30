@@ -388,6 +388,10 @@ static int rel_ham_uncontr(const gdft_mol *m, const gdft_cint *ci, const gdft_bl
 }
 
 static const double _COSX_DFK_WORK_MIN = 3.0e7;
+#ifdef __EMSCRIPTEN__
+/* unpacked fitting tensor above which a browser hybrid job uses the packed tensor with COSX exchange */
+static const double _WASM_DF_BYTES_MAX = 1.5e9;
+#endif
 
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
                  int allow_cosx, gdft_res *res, double *mark) {
@@ -581,7 +585,19 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     }
     const int crs_last = max_it > 16 ? 10 : max_it / 2;
     const double dfk_work = (double)n * (double)n * (double)(m.nel[0] > 0 ? m.nel[0] : 1);
-    const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && dfk_work >= _COSX_DFK_WORK_MIN);
+#ifdef __EMSCRIPTEN__
+    /* a browser's 32-bit address space cannot hold a large unpacked fitting tensor: take the packed one then */
+    int64_t nfit_aux = 0;
+    for (int x = 0; x < m.natm; x++)
+        for (int k = 0; k < job->naux; k++)
+            if (job->aux[k].z == m.z[x])
+                for (int s = 0; s < job->aux[k].nshell; s++) nfit_aux += gdft_nfn(job->aux[k].shs[s].l, 0);
+    const int too_big = (double)n * (double)n * (double)nfit_aux * sizeof(float) > _WASM_DF_BYTES_MAX;
+#else
+    const int too_big = 0;
+#endif
+    const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 &&
+                          (dfk_work >= _COSX_DFK_WORK_MIN || too_big));
     gdft_dfit dctx = {0}, dctx_lr = {0};
     float *dfb = !job->ref ? (use_cosx ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = {0};

@@ -10,8 +10,13 @@ if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
 else()
     option(GDFT_SHARED "Build shared library" ON)
 endif()
+# every object of the browser module is built for threads and 64-bit memory
+if(EMSCRIPTEN)
+    add_compile_options(-pthread -sMEMORY64=1)
+    add_link_options(-sMEMORY64=1)
+endif()
 if(GDFT_SHARED)
-    add_library(gdft SHARED ${GDFT_SOURCES})
+add_library(gdft SHARED ${GDFT_SOURCES})
 else()
     add_library(gdft STATIC ${GDFT_SOURCES})
 endif()
@@ -78,7 +83,20 @@ if(NOT GDFT_TRACE)
     target_compile_definitions(gdft PUBLIC GDFT_NO_TRACE)
 endif()
 
-if(NOT EMSCRIPTEN)
+if(EMSCRIPTEN)
+    # Emscripten's own OpenMP runtime over web workers, patched and built by cmake/wasm_deps.py, which also
+    # builds libcint and libxc: every object of the module must be compiled with -pthread and 64-bit memory.
+    set(GDFT_WASM_OMP "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/lib/libopenmp.a" CACHE FILEPATH "libopenmp.a")
+    if(NOT EXISTS "${GDFT_WASM_OMP}")
+        message(STATUS "Building the WebAssembly OpenMP runtime")
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/wasm_deps.py" openmp
+                        COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+    target_compile_options(gdft PUBLIC -fopenmp -pthread)
+    target_link_libraries(gdft PUBLIC "${GDFT_WASM_OMP}")
+    target_link_options(gdft PUBLIC -pthread)
+else()
     find_package(OpenMP)
     if(OpenMP_C_FOUND)
         target_link_libraries(gdft PRIVATE OpenMP::OpenMP_C)
@@ -142,8 +160,8 @@ target_include_directories(test_gbs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 target_compile_definitions(test_gbs PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
 
 if(EMSCRIPTEN)
-find_path(CINT_INC cint.h HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/include")
-find_library(CINT_LIB cint HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/lib")
+find_path(CINT_INC cint.h HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/include" NO_CMAKE_FIND_ROOT_PATH)
+find_library(CINT_LIB cint HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/lib" NO_CMAKE_FIND_ROOT_PATH)
 else()
 find_path(CINT_INC cint.h HINTS "$ENV{HOME}/.cache/gdft/kernels/include" "/tmp/gdft-cache-zen3/include")
 find_library(CINT_LIB cint HINTS "$ENV{HOME}/.cache/gdft/kernels/lib" "/tmp/gdft-cache-zen3/lib")
@@ -157,8 +175,8 @@ if(CINT_INC AND CINT_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shel
 endif()
 
 if(EMSCRIPTEN)
-find_path(XC_INC xc.h HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/include")
-find_library(XC_LIB xc HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/lib")
+find_path(XC_INC xc.h HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/include" NO_CMAKE_FIND_ROOT_PATH)
+find_library(XC_LIB xc HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/lib" NO_CMAKE_FIND_ROOT_PATH)
 else()
 find_path(XC_INC xc.h HINTS "$ENV{HOME}/.cache/gdft/kernels/include" "/tmp/gdft-cache-zen3/include")
 find_library(XC_LIB xc HINTS "$ENV{HOME}/.cache/gdft/kernels/lib" "/tmp/gdft-cache-zen3/lib")
@@ -198,7 +216,12 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
             -O3 -msimd128
             -sMODULARIZE=1 -sEXPORT_ES6=1 -sINVOKE_RUN=0
             -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sSTACK_SIZE=8388608
-            "-sEXPORTED_FUNCTIONS=['_rw_g16_start','_rw_g16_step','_rw_g16_free','_malloc','_free']"
+            -sMAXIMUM_MEMORY=16GB
+            # one web worker per logical core, started before the calculation blocks its thread
+            -pthread -sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency -sENVIRONMENT=web,worker,node
+            # a refused allocation is reported by size (wasm_main.c)
+            -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign
+            "-sEXPORTED_FUNCTIONS=['_rw_g16_start','_rw_g16_step','_rw_g16_free']"
             "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap']"
             --embed-file "${CMAKE_CURRENT_SOURCE_DIR}/basis@/basis"
         )
