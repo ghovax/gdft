@@ -198,6 +198,10 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
                 job->tight = 1; /* the tightest threshold available */
             else
                 job->scf_conv = pow(10.0, -(double)nc);
+        } else if (!strcasecmp(opt[i], "nosymm")) {
+            job->nosymm = 1; /* lift orbital symmetry constraints */
+        } else if (!strcasecmp(opt[i], "symm") || !strcasecmp(opt[i], "noidsymm") || !strcasecmp(opt[i], "nodsymm")) {
+            /* defaults: symmetry retained, densities never symmetrized */
         } else if (!strcasecmp(key, "ndamp") || !strcasecmp(key, "maxconventional") ||
                    !strcasecmp(key, "maxconventionalcycles") || !strcasecmp(key, "maxnr") ||
                    !strcasecmp(key, "pseudodiagonalization") || !strcasecmp(key, "pdiag") ||
@@ -335,6 +339,15 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
                    !strcasecmp(opt[i], "ifact") || !strncasecmp(opt[i], "ifact=", 6) ||
                    !strcasecmp(opt[i], "whenreduce") || !strncasecmp(opt[i], "whenreduce=", 11)) {
             /* Davidson tuning of an already-converging solver */
+        } else if (!strcasecmp(opt[i], "ivoguess") || !strcasecmp(opt[i], "noivoguess") ||
+                   !strcasecmp(opt[i], "hfivoguess") || !strncasecmp(opt[i], "goccst=", 7) ||
+                   !strncasecmp(opt[i], "goccend=", 8) || !strncasecmp(opt[i], "gdemin=", 7)) {
+            /* initial-guess flavor of an already-converging solver */
+        } else if (!strcasecmp(opt[i], "nac") || !strcasecmp(opt[i], "nonadiabaticcoupling")) {
+            job->nac = 1;
+        } else if (!strcasecmp(opt[i], "nonac") || !strcasecmp(opt[i], "nononadiabaticcoupling")) {
+            job->nac = 0;
+
         } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
@@ -739,7 +752,7 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (job->root > job->nstates * (r.spin == 2 ? 2 : 1)) return gjf_fail(rd, "Root is above the states asked for");
     if (r.spin == 2 && (r.force || r.opt || r.freq)) return gjf_fail(rd, "Force, Opt, and Freq of a state need one spin, not 50-50");
     if (job->guess_mix && job->spin_flag < 0) return gjf_fail(rd, "Guess=Mix requires an unrestricted wavefunction");
-    job->nosymm = r.nosymm;
+    job->nosymm = job->nosymm || r.nosymm; /* SCF=(NoSymm) sets it directly; bare NoSymm rides r */
     if (r.pure && r.cart) return gjf_fail(rd, "5D and 6D exclude each other");
     /* Pople's polarized sets are Cartesian unless the route says otherwise */
     job->cartd = r.cart || (!r.pure && (!strcmp(job->basis, "631gss") || !strcmp(job->basis, "631gs") || !strcmp(job->basis, "631pgs") || !strcmp(job->basis, "631pgss") || !strcmp(job->basis, "631ppgss") || !strcmp(job->basis, "sdd")));

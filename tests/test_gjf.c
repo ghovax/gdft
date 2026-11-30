@@ -420,10 +420,16 @@ static void t_gjf_p4a(void) {
     ASSERT_EQ(job.grid_lvl, 3);
     ASSERT_TRUE(fabs(job.efield[2] - 0.005) < 1e-12);
     ASSERT_EQ(strcmp(job.oldchk, "old.chk"), 0);
-    ASSERT_EQ(parse_text("# hf scf=(xqc,maxconventional=12,ndamp=4,maxnr=5,pseudodiagonalization=30,vshift=100,tightintegrals,nofinaliteration,incfock,big,pdiag,sd,dm,pass,tightlineq,vtl,incore,conventional,varacc,novarint,fsymm,intrep,save) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# hf scf=(xqc,maxconventional=12,ndamp=4,maxnr=5,pseudodiagonalization=30,vshift=100,tightintegrals,nofinaliteration,incfock,big,pdiag,sd,dm,pass,tightlineq,vtl,incore,conventional,varacc,novarint,fsymm,intrep,save,nosymm,noidsymm,nodsymm) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.scf_qc, 1);
+    ASSERT_EQ(job.nosymm, 1);
     ASSERT_EQ(parse_text("# hf scf=(conver=4) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(fabs(job.scf_conv - 1e-4) < 1e-12 && !job.tight);
+    ASSERT_EQ(parse_text("# hf nosymm sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nosymm, 1);
+    ASSERT_EQ(parse_text("# hf scf=(symm) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# hf scf=(idsymm) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf scf=(dsymm) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# hf scf=(conver=8) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.tight);
 }
@@ -482,6 +488,14 @@ static void t_gjf_iop(void) {
     ASSERT_EQ(parse_text("# pm6 iop(1/7=12000,1/152=1000) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_NEAR(job.opt_conv, 0.012, 1e-12);
     ASSERT_EQ(job.iop1152, 1000);
+    ASSERT_EQ(parse_text("# td=(ivoguess,goccst=2,goccend=5,gdemin=1000) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# cis=(noivoguess,hfivoguess) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# td=(add=2) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# td=read hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# td=restart hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# td=(nac) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nac, 1);
+    ASSERT_EQ(parse_text("# cis=(sos) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# b3lyp iop(3/76=0586104139) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# blyp iop(3/77=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# blyp iop(3/78=0765607655) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
