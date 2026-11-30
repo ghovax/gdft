@@ -1,4 +1,6 @@
 #pragma once
+#include <stddef.h>
+#include <stdint.h>
 /* libcint shell-loop declarations shared by the library drivers and the four-center reference. */
 /* Shared declarations of the libcint shell loops: integral functions arrive as addresses, work is scheduled
  * dynamically, and every thread owns its scratch and, where needed, its accumulators. */
