@@ -18,4 +18,5 @@ benchmarks/*.json
 
 .DS_Store
 build_asan/
+build_release/
 build_wasm*/

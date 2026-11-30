@@ -168,10 +168,11 @@ void g16_print_berny(FILE *out, int full, const gdft_opt_step *s) {
         print_model(out, l, s);
     }
     fprintf(out, "         Item               Value     Threshold  Converged?\n");
-    print_check(out, "Maximum Force", s->fmax, GDFT_OPT_FMAX);
-    print_check(out, "RMS     Force", s->frms, GDFT_OPT_FRMS);
-    print_check(out, "Maximum Displacement", s->dmax, GDFT_OPT_DMAX);
-    print_check(out, "RMS     Displacement", s->drms, GDFT_OPT_DRMS);
+    const float oc = s->opt_conv > 0.0f ? s->opt_conv : 1.0f;
+    print_check(out, "Maximum Force", s->fmax, oc * GDFT_OPT_FMAX);
+    print_check(out, "RMS     Force", s->frms, oc * GDFT_OPT_FRMS);
+    print_check(out, "Maximum Displacement", s->dmax, oc * GDFT_OPT_DMAX);
+    print_check(out, "RMS     Displacement", s->drms, oc * GDFT_OPT_DRMS);
     if (m) fprintf(out, " Predicted change in Energy=%s\n", d_form(m->pred, 6, a, sizeof(a)));
     const int stopped = !s->converged && s->step >= s->maxstep;
     if (s->converged) fprintf(out, " Optimization completed.\n    -- Stationary point found.\n");

@@ -62,7 +62,8 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
     if (!job->func->is_dft || job->func->level > 1) return 0;
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk];
     const int nc = job->func->level ? 4 : 1;
-    float *rho = malloc((size_t)(8 * np) * sizeof(float));
+    /* two spin channels of five density blocks; the triplet pass fills both */
+    float *rho = malloc((size_t)(10 * np) * sizeof(float));
     s->map = malloc((size_t)(s->ns * nc * s->ns * nc * np) * sizeof(float));
     td_kern k = {0};
     int status = !rho || !s->map;
@@ -101,14 +102,18 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
             status = gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, s->ns, job->func->level,
                                   s->ns == 1 ? w->D_f : w->Ds_f, job->nthreads, rho);
             if (!status) {
-                float *rbuf = malloc((size_t)(s->ns * np) * sizeof(float));
-                float *gbuf = job->func->level ? malloc((size_t)(3 * s->ns * np) * sizeof(float)) : NULL;
+                /* td_kern_make always reads both spin channels; a closed shell carries half the density in each */
+                float *rbuf = malloc((size_t)(2 * np) * sizeof(float));
+                float *gbuf = job->func->level ? malloc((size_t)(6 * np) * sizeof(float)) : NULL;
                 if (!rbuf || (job->func->level && !gbuf)) status = -1;
                 else {
-                    for (int sp = 0; sp < s->ns; sp++) {
-                        memcpy(rbuf + sp * np, rho + sp * 5 * np, (size_t)np * sizeof(float));
+                    for (int sp = 0; sp < 2; sp++) {
+                        const int src = s->ns == 1 ? 0 : sp;
+                        const float h = s->ns == 1 ? 0.5f : 1.0f;
+                        for (int64_t p = 0; p < np; p++) rbuf[sp * np + p] = h * rho[src * 5 * np + p];
                         for (int x = 0; x < 3 && gbuf; x++)
-                            memcpy(gbuf + (sp * 3 + x) * np, rho + sp * 5 * np + (1 + x) * np, (size_t)np * sizeof(float));
+                            for (int64_t p = 0; p < np; p++)
+                                gbuf[(sp * 3 + x) * np + p] = h * rho[src * 5 * np + (1 + x) * np + p];
                     }
                     status = td_kern_make(&job->func->fxc, np, rbuf, gbuf, job->nthreads, &k);
                     if (!status) status = td_kern_map(&k, gbuf, np, nc, s->ns, 1.0f, job->nthreads, s->map);

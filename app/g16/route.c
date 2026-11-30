@@ -549,6 +549,24 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         if (!strcasecmp(opt[0], "gd3bj")) return job->disp = 2, 0;
         return gjf_fail(rd, "unsupported EmpiricalDispersion option: %s", opt[0]);
     }
+    if (!strcasecmp(key, "iop")) {
+        if (!nopt) return gjf_fail(rd, "IOp needs overlay/op=value: %s", tok);
+        for (int i = 0; i < nopt; i++) {
+            int ov = 0, op = 0;
+            char *eq = strchr(opt[i], '=');
+            if (!eq || sscanf(opt[i], "%d/%d=", &ov, &op) != 2) return gjf_fail(rd, "unsupported IOp: %s", opt[i]);
+            char *end = NULL;
+            const long v = strtol(eq + 1, &end, 10);
+            if (!end || *end || v > 2147483647L) return gjf_fail(rd, "unsupported IOp: %s", opt[i]);
+            if (ov == 3 && op == 76) job->iop376 = (int)v;
+            else if (ov == 3 && op == 77) job->iop377 = (int)v;
+            else if (ov == 3 && op == 78) job->iop378 = (int)v;
+            else if (ov == 1 && op == 7) job->iop17 = (int)v;
+            else if (ov == 1 && op == 152) job->iop1152 = (int)v;
+            else return gjf_fail(rd, "unsupported IOp: %d/%d", ov, op);
+        }
+        return 0;
+    }
     if (nopt) return gjf_fail(rd, "unsupported keyword: %s", tok);
     if (!strcasecmp(key, "gfinput")) return job->gfinput = 1, 0;
     if (!strcasecmp(key, "gfprint")) return job->gfprint = 1, 0;
@@ -606,6 +624,26 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
         if ((r.method >= 0 && METHODS[r.method].func != GJF_HF) || r.td || r.tda) return gjf_fail(rd, "CIS takes no other method or excited-state keyword");
         job->func = GJF_HF;
     }
+    /* overlay 3 remixes the DFT exchange and correlation of a BLYP base, as GetDFT scales ScaHFX and ScaDFX */
+    if (job->iop376 || job->iop377 || job->iop378) {
+        if (job->func != GJF_BLYP) return gjf_fail(rd, "IOp(3/76,3/78) needs BLYP");
+        if (job->iop377) return gjf_fail(rd, "unsupported IOp: 3/77");
+        if (job->iop376 < 0) return gjf_fail(rd, "unsupported IOp value: 3/76");
+        if (job->oniom_layers) return gjf_fail(rd, "IOp with ONIOM is not supported");
+        job->iop_hfx = (double)(job->iop376 % 100000) / 10000.0;
+        /* without 3/76 the DFT exchange keeps its full weight, as IScDFT defaults to IScale */
+        job->iop_dfx[0] = job->iop_dfx[1] = job->iop376 ? (double)(job->iop376 / 100000) / 10000.0 : 1.0;
+        if (job->iop378) {
+            if (job->iop378 < 0) return gjf_fail(rd, "unsupported IOp value: 3/78");
+            const int ml = job->iop378 % 100000, mn = job->iop378 / 100000;
+            if (ml != mn) return gjf_fail(rd, "unsupported IOp value: 3/78");
+            job->iop_dfx[2] = job->iop_dfx[3] = (double)ml / 10000.0;
+        } else job->iop_dfx[2] = job->iop_dfx[3] = 1.0;
+        job->iop_custom = 1;
+    }
+    /* overlay 1 op 7 is the GeoCon RMS-force convergence: -1 tightens, 0 is the 3e-4 default */
+    if (job->iop17 < -1) return gjf_fail(rd, "unsupported IOp value: 1/7");
+    job->opt_conv = job->iop17 < 0 ? 1.0 / 600.0 : job->iop17 ? (double)job->iop17 / 1000000.0 : 0.0;
     job->basis = BASES[r.basis >= 0 ? r.basis : 0].basis;
     job->label = BASES[r.basis >= 0 ? r.basis : 0].label;
     if (!strcmp(job->label, "GenECP")) job->pseudo = 1;

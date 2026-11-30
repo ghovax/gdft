@@ -317,7 +317,7 @@ int main(void) {
     float schw_f[16], aux_bnd[3] = {10.0f, 10.0f, 10.0f};
     for (int i = 0; i < 16; i++) schw_f[i] = (float)schwarz[i];
     gdft_3c_full((int64_t)int3c2e_sph, 0, w3, out3_full, offs, sh0, sh1, aux_sh, npairs, 1, n, naux, atm, natm, bas, nbas_all, env, 1);
-    gdft_3c_deriv((int64_t)int3c2e_ip1_sph, 0, w3ip1, out3_deriv, offs, ao_sh, aux_sh, 3, n, naux, 1, schw_f, aux_bnd, 1e-12, atm, natm, bas, nbas_all, env, 1);
+    gdft_3c_deriv((int64_t)int3c2e_ip1_sph, 0, w3ip1, out3_deriv, offs, ao_sh, aux_sh, 3, n, naux, 1, schw_f, aux_bnd, 1e-12, atm, natm, bas, nbas_all, env, 1, 0);
     gdft_3c_mirror(out3_deriv, 3, n, naux, 0, 1);
     float out3_deriv9[9 * 6 * 6 * 3] = {0};
     gdft_3c_mirror(out3_deriv9, 9, n, naux, 1, 1);

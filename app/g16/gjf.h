@@ -89,6 +89,13 @@ typedef struct {
     int frag_idx[GJF_MAXATM], frag_chg[16], frag_mult[16];
     char external_cmd[GJF_TEXT];
     int scrf_mode, out_wfn, cube_kind;
+    /* overlay options from IOp(ov/op=value): raw values, 0 when the route names none */
+    int iop376, iop377, iop378, iop17, iop1152;
+    /* resolved custom DFT (overlay 3 over BLYP): 1 with the HF fraction and ScaDFX when present */
+    int iop_custom;
+    double iop_hfx, iop_dfx[4];
+    /* resolved opt convergence (overlay 1 op 7): RMS-force threshold, 0 for the 3e-4 default */
+    double opt_conv;
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */

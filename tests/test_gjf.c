@@ -432,6 +432,30 @@ static void t_gjf_p4d(void) {
     ASSERT_EQ(job.cube_kind, 1);
 }
 
+/* Verify IOp overlay parsing and custom-DFT resolution. */
+static void t_gjf_iop(void) {
+    ASSERT_EQ(parse_text("# iop(3/76=0586104139,3/78=0765607656) blyp sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.iop_custom);
+    ASSERT_EQ(job.func, GJF_BLYP);
+    ASSERT_NEAR(job.iop_hfx, 0.4139, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[0], 0.5861, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[1], 0.5861, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[2], 0.7656, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[3], 0.7656, 1e-12);
+    ASSERT_EQ(parse_text("# blyp iop(3/76=0538504615) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.iop_custom);
+    ASSERT_NEAR(job.iop_hfx, 0.4615, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[2], 1.0, 1e-12);
+    ASSERT_EQ(parse_text("# pm6 iop(1/7=12000,1/152=1000) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.opt_conv, 0.012, 1e-12);
+    ASSERT_EQ(job.iop1152, 1000);
+    ASSERT_EQ(parse_text("# b3lyp iop(3/76=0586104139) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# blyp iop(3/77=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# blyp iop(3/78=0765607655) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# blyp iop(2/3=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# blyp iop sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+}
+
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",     "# scrf=(solvent=ether2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -488,6 +512,7 @@ int main(void) {
     t_gjf_p4b();
     t_gjf_p4c();
     t_gjf_p4d();
+    t_gjf_iop();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

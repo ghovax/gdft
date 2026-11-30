@@ -558,7 +558,7 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
     const int nroots = (na_max + lk) / 2 + 1;
     const int nci_c = _CART_N[li], ncj_c = _CART_N[lj], nck_c = _CART_N[lk];
     const int nci_s = _SPH_N[li], ncj_s = _SPH_N[lj], nck_s = _SPH_N[lk];
-    const int comp = ip1 ? 3 : 1;
+    const int comp = ip1 == 2 ? 9 : (ip1 ? 3 : 1);
     const int blk_cart = nci_c * ncj_c * nck_c;
     if (npr == 0) {
         const int ntot = comp * nci_s * ncj_s * nck_s;
@@ -585,11 +585,11 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
         return 1;
     }
 
-    double cart_buf[3 * 6 * 6 * 15];
+    double cart_buf[9 * 6 * 6 * 15];
     for (int t = 0; t < comp * blk_cart; t++) cart_buf[t] = 0.0;
 
 #ifdef __AVX2__
-    if (nroots <= 2 && npr * npk >= 4) {
+    if (nroots <= 2 && npr * npk >= 4 && ip1 != 2) {
         const int tot_p = npr * npk;
         __m256d cart4[3 * 6 * 6 * 6]; /* max blk_cart when nroots <= 2 (li+lj+lk+ip1 <= 3): lk<=3 -> <= 6*6*6=216 */
         if (blk_cart <= 216) {
@@ -737,7 +737,7 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
                     const double C00[3] = {PAx - t2_g * PQx, PAy - t2_g * PQy, PAz - t2_g * PQz};
                     const double Cp00[3] = {t2_p * PQx, t2_p * PQy, t2_p * PQz};
                     const double AB[3] = {ABx, ABy, ABz};
-                    double I[3][6][3][5];
+                    double I[3][8][3][5];
                     for (int x = 0; x < 3; x++) {
                         I[x][0][0][0] = 1.0;
                         for (int na = 0; na < na_max; na++)
@@ -785,7 +785,7 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
         }
     }
 #elif defined(__wasm_simd128__)
-    if (nroots <= 2 && npr * npk >= 2) {
+    if (nroots <= 2 && npr * npk >= 2 && ip1 != 2) {
         const int tot_p = npr * npk;
         v128_t cart4[3 * 6 * 6 * 6]; /* max blk_cart when nroots <= 2 (li+lj+lk+ip1 <= 3): lk<=3 -> <= 6*6*6=216 */
         if (blk_cart <= 216) {
@@ -933,7 +933,7 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
                     const double C00[3] = {PAx - t2_g * PQx, PAy - t2_g * PQy, PAz - t2_g * PQz};
                     const double Cp00[3] = {t2_p * PQx, t2_p * PQy, t2_p * PQz};
                     const double AB[3] = {ABx, ABy, ABz};
-                    double I[3][6][3][5];
+                    double I[3][8][3][5];
                     for (int x = 0; x < 3; x++) {
                         I[x][0][0][0] = 1.0;
                         for (int na = 0; na < na_max; na++)
@@ -1007,7 +1007,7 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
                 const double Cp00[3] = {t2_p * PQx, t2_p * PQy, t2_p * PQz};
                 const double AB[3] = {ABx, ABy, ABz};
 
-                double I[3][6][3][5];
+                double I[3][8][3][5];
                 for (int x = 0; x < 3; x++) {
                     I[x][0][0][0] = 1.0;
                     for (int na = 0; na < na_max; na++)
@@ -1043,7 +1043,7 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
                                 const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
                                 dst[kc_c] += w * I[0][ax][bx][cx] * I[1][ay][by][cy] * I[2][az][bz][cz];
                             }
-                        } else {
+                        } else if (ip1 == 1) {
                             double *restrict d0 = dst;
                             double *restrict d1 = dst + blk_cart;
                             double *restrict d2 = dst + 2 * blk_cart;
@@ -1056,6 +1056,31 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
                                 d0[kc_c] += w * dx * iy * iz;
                                 d1[kc_c] += w * ix * dy * iz;
                                 d2[kc_c] += w * ix * iy * dz;
+                            }
+                        } else {
+                            double *restrict d0 = dst, *restrict d1 = dst + blk_cart, *restrict d2 = dst + 2 * blk_cart;
+                            double *restrict d3 = dst + 3 * blk_cart, *restrict d4 = dst + 4 * blk_cart;
+                            double *restrict d5 = dst + 5 * blk_cart, *restrict d6 = dst + 6 * blk_cart;
+                            double *restrict d7 = dst + 7 * blk_cart, *restrict d8 = dst + 8 * blk_cart;
+                            const double A2 = two_a * two_a;
+                            for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                const double ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                const double ddx = -two_a * I[0][ax + 1][bx][cx] + (ax > 0 ? (double)ax * I[0][ax - 1][bx][cx] : 0.0);
+                                const double ddy = -two_a * I[1][ay + 1][by][cy] + (ay > 0 ? (double)ay * I[1][ay - 1][by][cy] : 0.0);
+                                const double ddz = -two_a * I[2][az + 1][bz][cz] + (az > 0 ? (double)az * I[2][az - 1][bz][cz] : 0.0);
+                                const double qxx = A2 * I[0][ax + 2][bx][cx] - two_a * (double)(2 * ax + 1) * ix + (ax > 1 ? (double)(ax * (ax - 1)) * I[0][ax - 2][bx][cx] : 0.0);
+                                const double qyy = A2 * I[1][ay + 2][by][cy] - two_a * (double)(2 * ay + 1) * iy + (ay > 1 ? (double)(ay * (ay - 1)) * I[1][ay - 2][by][cy] : 0.0);
+                                const double qzz = A2 * I[2][az + 2][bz][cz] - two_a * (double)(2 * az + 1) * iz + (az > 1 ? (double)(az * (az - 1)) * I[2][az - 2][bz][cz] : 0.0);
+                                d0[kc_c] += w * qxx * iy * iz;
+                                d1[kc_c] += w * ddx * ddy * iz;
+                                d2[kc_c] += w * ddx * iy * ddz;
+                                d3[kc_c] += w * ddx * ddy * iz;
+                                d4[kc_c] += w * ix * qyy * iz;
+                                d5[kc_c] += w * ix * ddy * ddz;
+                                d6[kc_c] += w * ddx * iy * ddz;
+                                d7[kc_c] += w * ix * ddy * ddz;
+                                d8[kc_c] += w * ix * iy * qzz;
                             }
                         }
                     }
@@ -1079,6 +1104,11 @@ int gdft_int3c2e_pair_sph(double *out, const gdft_3c_pair_t *pair, int sk, const
 int gdft_int3c2e_pair_ip1_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
                               const double *env) {
     return int3c2e_pair_core(out, pair, sk, atm, bas, env, 1);
+}
+
+int gdft_int3c2e_pair_ip2_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+                              const double *env) {
+    return int3c2e_pair_core(out, pair, sk, atm, bas, env, 2);
 }
 
 void gdft_int3c2e_pcm4(double *out0, double *out1, double *out2, double *out3, const gdft_3c_pair_t *pair,

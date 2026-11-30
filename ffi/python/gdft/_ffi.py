@@ -712,6 +712,7 @@ gdft_job._fields_ = [
     ("scf_ctx", ctypes.c_void_p),
     ("on_td", gdft_td_hook),
     ("td_ctx", ctypes.c_void_p),
+    ("opt_conv", ctypes.c_float)
 ]
 gdft_md_pt._fields_ = [
     ("step", ctypes.c_int),
@@ -1089,6 +1090,15 @@ gjf_job._fields_ = [
     ("scrf_mode", ctypes.c_int),
     ("out_wfn", ctypes.c_int),
     ("cube_kind", ctypes.c_int),
+    ("iop376", ctypes.c_int),
+    ("iop377", ctypes.c_int),
+    ("iop378", ctypes.c_int),
+    ("iop17", ctypes.c_int),
+    ("iop1152", ctypes.c_int),
+    ("iop_custom", ctypes.c_int),
+    ("iop_hfx", ctypes.c_double),
+    ("iop_dfx", (ctypes.c_double * 4)),
+    ("opt_conv", ctypes.c_double),
 ]
 gjf_solvent._fields_ = [
     ("name", ctypes.c_char_p),
@@ -1446,6 +1456,7 @@ def _bind():
             ctypes.POINTER(ctypes.c_int),
             ctypes.c_int64,
             ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int64,
             ctypes.c_int64,
         ]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_3c_full"):

@@ -145,11 +145,9 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
 }
 
 /* the same functional definitions the molecular benchmark validates */
-g16_func *g16_func_open(gjf_func id) {
+static g16_func *func_open_sp(gjf_func id, const func_spec_t *sp) {
     g16_func *f = calloc(1, sizeof(*f));
     if (!f) return NULL;
-    if (id == GJF_HF || (id >= GJF_MP2 && id <= GJF_W1U) || id >= GJF_PM7) return f->func.hyb_x = (id >= GJF_PM7) ? 0.0 : 1.0, f->ufunc = f->func, f;
-    const func_spec_t *sp = &FUNC_SPECS[id];
     f->func.is_dft = 1;
     f->func.level = sp->level;
     f->func.hyb_x = sp->hyb_x;
@@ -175,6 +173,28 @@ g16_func *g16_func_open(gjf_func id) {
     return f;
 }
 
+g16_func *g16_func_open(gjf_func id) {
+    if (id == GJF_HF || (id >= GJF_MP2 && id <= GJF_W1U) || id >= GJF_PM7) {
+        g16_func *f = calloc(1, sizeof(*f));
+        if (!f) return NULL;
+        f->func.hyb_x = (id >= GJF_PM7) ? 0.0 : 1.0, f->ufunc = f->func;
+        return f;
+    }
+    return func_open_sp(id, &FUNC_SPECS[id]);
+}
+
+/* overlay 3 over BLYP: HF fraction with scaled Becke exchange and LYP correlation, as GetDFT scales them */
+g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap) {
+    if (!in->iop_custom || in->func != GJF_BLYP) {
+        if (err && cap) snprintf(err, cap, "IOp(3/76,3/78) needs BLYP");
+        return NULL;
+    }
+    const func_spec_t sp = {"B+HF-LYP", 1, 2, 0,
+                            {XC_GGA_X_B88, XC_GGA_C_LYP}, {GDFT_XC_GGA, GDFT_XC_GGA},
+                            {(float)in->iop_dfx[0], (float)in->iop_dfx[2]}, (double)in->iop_hfx};
+    return func_open_sp(GJF_BLYP, &sp);
+}
+
 void g16_func_close(g16_func *f) {
     if (!f) return;
     for (int i = 0; i < f->nxc; i++) xc_func_end(&f->xc[i]);
@@ -194,6 +214,18 @@ const char *g16_method(gjf_func id, int unres) {
     if ((unsigned)id >= GJF_FUNC_COUNT) return u == 2 ? "ROHF" : u ? "UHF" : "RHF";
     if (!buf[u][id][0]) snprintf(buf[u][id], sizeof(buf[u][id]), "%s%s", PFX[u], FUNC_SPECS[id].name);
     return buf[u][id];
+}
+
+/* method with its spin prefix, naming a custom IOp functional B+HF-LYP as Gaussian does */
+const char *g16_method_job(const gjf_job *in, int unres) {
+    static char custom[3][16], plain[3][16];
+    const int u = unres == 2 ? 2 : unres != 0;
+    if (!in->iop_custom) return g16_method(in->func, unres);
+    static const char *const PFX[3] = {"R", "U", "RO"};
+    /* without HF exchange Gaussian names the functional B-LYP rather than B+HF-LYP */
+    char *dst = in->iop_hfx > 0.0 ? custom[u] : plain[u];
+    if (!dst[0]) snprintf(dst, sizeof(custom[u]), "%sB%s-LYP", PFX[u], in->iop_hfx > 0.0 ? "+HF" : "");
+    return dst;
 }
 
 /* a shipped basis set, every element of its file read once per process */
@@ -461,6 +493,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         /* a gradient or second derivative needs a tighter density than an energy */
         .scf_err = in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR : 0.0,
         .nthreads = nthreads, .scf_maxit = in->scf_maxit, .scf_qc = in->scf_qc, .scf_fermi = in->scf_fermi, .grid_lvl = in->grid_lvl, .opt_maxit = in->opt_maxit,
+        .opt_conv = in->opt_conv > 0.0 ? (float)(in->opt_conv / 3e-4) : 1.0f,
         .opt_ts = in->opt_ts, .opt_conical = in->opt_conical, .nac = in->nac, .opt_calcfc = in->opt_calcfc,
         .qst_xyz2 = in->opt_ts >= 2 ? in->xyz2 : NULL,
         .qst_xyz3 = in->opt_ts == 3 ? in->xyz3 : NULL,

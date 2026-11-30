@@ -164,7 +164,7 @@ static void surface_ints(const struct gdft_solv *s, const gdft_mol *m, int64_t f
     const int64_t wsize = gdft_query_work(fn, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
     memset(out, 0, (size_t)(comp * n * n * nb) * sizeof(float));
     gdft_3c_deriv(fn, (int64_t)opt, wsize, out, s->offs, ao, aux, comp, n, nb, comp == 1, s->ones, s->ones, 0.0, s->atm,
-                  natm, s->bas, s->nsh, s->env, s->nthreads);
+                  natm, s->bas, s->nsh, s->env, s->nthreads, 0);
     if (comp == 1) gdft_3c_mirror(out, 1, n, nb, 0, s->nthreads);
 }
 
