@@ -43,6 +43,8 @@ static void t_gjf_rte(void) {
     ASSERT_EQ(job.spin, 0);
     ASSERT_EQ(parse_text("# b3lyp td=(50-50,nstates=12)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_TD && job.func == GJF_B3LYP && job.nstates == 12 && job.spin == 2);
+    ASSERT_EQ(parse_text("# b3lyp td=(nstates=3,noneqsolv) scrf=(solvent=water) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.work == GJF_TD && job.nstates == 3 && job.solvent);
     ASSERT_EQ(parse_text("# pbepbe tda=triplets\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_TRUE(job.work == GJF_TDA && job.spin == 1);
     ASSERT_EQ(parse_text("# opt td=(root=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
