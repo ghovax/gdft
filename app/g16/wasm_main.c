@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <malloc.h>
 
 /* stage is an int code: a C string pointer would arrive as BigInt under MEMORY64, which this Emscripten glue cannot decode */
 EM_JS(void, rw_on_stage_js, (int stage, int step, int work), {
@@ -30,6 +31,20 @@ static rw_session *g_sess = NULL;
 
 /* The largest allocation refused since the step began: the only trace of why a calculation ran out of memory. */
 static size_t g_refused = 0;
+
+/* High-water mark of the wasm heap in bytes, sampled after every step; reported on stderr so the log parsers never see it. */
+static size_t g_heapmax = 0, g_livemax = 0;
+static void sample_heap(void) {
+    const size_t h = emscripten_get_heap_size();
+    if (h > g_heapmax) g_heapmax = h;
+    const size_t u = (size_t)mallinfo().uordblks;
+    if (u > g_livemax) g_livemax = u;
+}
+static void report_heap(void) {
+    fprintf(stderr, "HeapMax: %.1f MB liveMax: %.1f MB\n", (double)g_heapmax / 1048576.0,
+                    (double)g_livemax / 1048576.0);
+    fflush(stderr);
+}
 
 void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
@@ -53,6 +68,8 @@ int __wrap_posix_memalign(void **p, size_t a, size_t n) {
 }
 
 static int failed(void) {
+    sample_heap();
+    report_heap();
     if (g_refused)
         fprintf(stderr, "Out of memory. This job is too large for the browser.\n");
     else
@@ -81,6 +98,9 @@ int rw_g16_start(const char *gjf_text) {
 
     g_sess = calloc(1, sizeof(*g_sess));
     if (!g_sess) { free(text); return -1; }
+    g_heapmax = 0;
+    g_livemax = 0;
+    sample_heap();
     g_sess->text = text;
     g_sess->cur = text;
     omp_set_num_threads(emscripten_num_logical_cores());
@@ -107,6 +127,7 @@ int rw_g16_step(const char *fchk_path) {
         rw_on_stage_js(1, g_sess->nsteps, (int)g_sess->job.work);
         int paused = 0;
         const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", emscripten_num_logical_cores(), 1, &paused);
+        sample_heap();
         g16_print_end(stdout, st != 0, "g16");
         fflush(stdout);
         write_fchk(g_sess->last_chk, out_fchk);
@@ -117,7 +138,7 @@ int rw_g16_step(const char *fchk_path) {
 
     if (!g_sess->has_job) {
         const int got = gjf_next(&g_sess->cur, &g_sess->job, err, sizeof(err));
-        if (got == 0) return g_sess->nsteps > 0 ? 0 : -1;
+        if (got == 0) { sample_heap(); report_heap(); return g_sess->nsteps > 0 ? 0 : -1; }
         if (got < 0) {
             fprintf(stderr, "%s\n", err);
             return -1;
@@ -141,6 +162,7 @@ int rw_g16_step(const char *fchk_path) {
     const int then_freq = is_first_sub && g_sess->job.freq && g_sess->job.work == GJF_OPT;
     int paused = 0;
     const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", emscripten_num_logical_cores(), is_first_sub, &paused);
+    sample_heap();
     write_fchk(g_sess->last_chk, out_fchk);
     if (st) {
         g16_print_end(stdout, 1, "g16");

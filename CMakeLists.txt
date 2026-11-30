@@ -217,7 +217,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         target_link_options(gdft_g16_wasm PRIVATE
             -O3 -msimd128 -mrelaxed-simd
             -sMODULARIZE=1 -sEXPORT_ES6=1 -sINVOKE_RUN=0
-            -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sSTACK_SIZE=8388608
+            -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sSTACK_SIZE=4194304
             -sMAXIMUM_MEMORY=16GB
             # one web worker per logical core, started before the calculation blocks its thread
             -pthread -sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency -sENVIRONMENT=web,worker,node

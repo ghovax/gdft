@@ -5,7 +5,14 @@
 /* libcint env slot of the origin of 1/|r - R| */
 enum { PTR_RINV = 4 };
 /* bytes of one block of second-derivative three-center integrals, and occupied pairs per Gram block */
-enum { INT_BYTES = 256 << 20, PAIR_BLK = 8 };
+enum {
+#ifdef __EMSCRIPTEN__
+    INT_BYTES = 64 << 20,
+#else
+    INT_BYTES = 256 << 20,
+#endif
+    PAIR_BLK = 8
+};
 
 void gdft_skel_free(gdft_skel *s) {
     free(s->hess), free(s->fock), free(s->ovlp), free(s->fn_atm);
