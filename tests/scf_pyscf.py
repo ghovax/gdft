@@ -26,6 +26,8 @@ O2 = "O 0 0 0\nO 0 0 1.21\n"
 WATER = "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n"
 METHANE = "C 0 0 0\nH 0.629118 0.629118 0.629118\nH -0.629118 -0.629118 0.629118\nH -0.629118 0.629118 -0.629118\nH 0.629118 -0.629118 -0.629118\n"
 OHM = "O 0.0 0.0 0.0\nH 0.0 0.0 0.97\n"
+OH = "O 0.0 0.0 0.0\nH 0.0 0.0 0.97\n"
+CO = "C 0 0 0\nO 0 0 1.128\n"
 AMM = "N 0.0 0.0 0.0\nH 0.629118 0.629118 0.629118\nH -0.629118 -0.629118 0.629118\nH -0.629118 0.629118 -0.629118\nH 0.629118 -0.629118 -0.629118\n"
 WSTR = "O 0.0 0.0 0.1173\nH 0.0 0.7572 -1.5\nH 0.0 -0.7572 -1.5\n"
 # name, atoms, charge, spin, basis
@@ -41,6 +43,8 @@ MOLECULES = {
     "h2obent": (H2OBENT, 0, 0, "6-31G"),
     "h2ostr3x": (H2OSTR3X, 0, 0, "6-31G"),
     "ohminus": (OHM, -1, 0, "6-31G"),
+    "oh": (OH, 0, 1, "6-31G"),
+    "co": (CO, 0, 0, "6-31G"),
     "ammonium": (AMM, 1, 0, "6-31G"),
     "wstr": (WSTR, 0, 0, "6-31G"),
 }
@@ -51,7 +55,9 @@ CASES = [
     ("water", "hf"), ("water", "pbepbe"), ("water", "b3lyp"),
     ("methane", "hf"), ("methane", "b3lyp"),
     ("h2eq", "hf"), ("h2str", "hf"), ("h2str", "pbepbe"),
-    ("n2str", "hf"), ("o2", "hf"), ("o2", "pbepbe"), ("ohminus", "hf"),
+    ("n2str", "hf"), ("o2", "hf"), ("o2", "pbepbe"), ("o2", "b3lyp"), ("ohminus", "hf"),
+    ("oh", "hf"), ("oh", "pbepbe"), ("co", "hf"), ("co", "pbepbe"),
+    ("methane", "pbepbe"), ("h2eq", "pbepbe"),
     ("ammonium", "hf"), ("ammonium", "b3lyp"),
     ("wstr", "hf"), ("wstr", "pbepbe"),
     ("n2mid", "hf"), ("n2mid", "pbepbe"), ("o3", "hf"),
