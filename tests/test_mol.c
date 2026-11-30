@@ -450,6 +450,14 @@ static int mol_gbs_load(const char *basis, mol_gbs_t *g) {
     return st < 0 ? (mol_gbs_free(g), -1) : 0;
 }
 
+static void warn_gbs(const char *basis) {
+    static int done = 0;
+    if (!done) {
+        done = 1;
+        fprintf(stderr, "test_mol: basis file for '%s' unavailable; using compiled-in fallback (run from the source root)\n", basis);
+    }
+}
+
 static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
     memset(out, 0, sizeof(*out));
     const double t0 = now_sec();
@@ -457,8 +465,8 @@ static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
     double *xyz = NULL;
     if (parse_xyz(c, &natm, &z, &xyz)) return free(z), free(xyz), -1;
     mol_gbs_t orb_g = {0}, aux_g = {0};
-    mol_gbs_load(c->basis, &orb_g);
-    mol_gbs_load("jkfit", &aux_g);
+    if (mol_gbs_load(c->basis, &orb_g)) warn_gbs(c->basis);
+    if (mol_gbs_load("jkfit", &aux_g)) warn_gbs("jkfit");
     gdft_blas bl = test_blas();
     gdft_cint ci = cint_table();
     func_setup_t fs;
