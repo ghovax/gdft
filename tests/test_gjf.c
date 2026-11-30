@@ -589,13 +589,13 @@ static void t_gjf_gicx(void) {
     ASSERT_EQ(parse_text(big), -1);
 }
 
-/* Verify Freq differentiation triage: Analytic/DiagFull name engine behavior, Cubic needs Anharmonic, numerics/models/spectra fail loud. */
+/* Verify Freq differentiation triage against live G16 (gate 205785): Analytic/DiagFull name engine behavior, Cubic needs Anharmonic, Cubic=<value>/Quartic/Harm are route syntax errors in G16, numerics/models/spectra fail loud. */
 static void t_gjf_freqx(void) {
     static const char *const OK[] = {
         "# HF/STO-3G Freq=Analytic\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=DiagFull\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=(Anharmonic,Cubic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
-        "# HF/STO-3G Freq=(Cubic,Anharmonic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
+"# HF/STO-3G Freq=(Cubic,Anharmonic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
     for (size_t i = 0; i < sizeof(OK) / sizeof(*OK); i++) ASSERT_EQ(parse_text(OK[i]), 1);
     static const char *const BAD[] = {
         "# HF/STO-3G Freq=Numer\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
@@ -621,7 +621,39 @@ static void t_gjf_freqx(void) {
         "# HF/STO-3G Freq=TransProp\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=SelectNormalModes\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
         "# HF/STO-3G Freq=SaveNormalModes\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
-        "# HF/STO-3G Freq=Emission\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
+        "# HF/STO-3G Freq=Emission\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Anharmonic,Quartic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Quartic,Anharmonic)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Anharmonic,Quartic=2e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Anharmonic,Cubic=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Anharmonic,Cubic=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Anharmonic,Quartic=no)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Freq=(Anharmonic,Cubic=)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) ASSERT_EQ(parse_text(BAD[i]), -1);
+}
+
+/* Verify TD restart/amplitude options fail loud: the checkpoint holds no amplitudes. */
+static void t_gjf_tdx(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G TD\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G TD=(Singlets,NStates=6)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    static const char *const BAD[] = {
+        "# HF/STO-3G TD=Add\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G TD=Read\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G TD=Restart\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G TD=(NStates=Read)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G TD=(Singlets,Add)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"};
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) ASSERT_EQ(parse_text(BAD[i]), -1);
+}
+
+/* Verify atom-selection sections fail loud: selective optimization is not supported. */
+static void t_gjf_atm(void) {
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nB 1 2 S 2 0.05\n"), 1);
+    static const char *const BAD[] = {
+        "# HF/STO-3G Opt=ReadOptimize\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Geom=Modify\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\natoms=3-6\n",
+        "# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\nnotatoms=H\n",
+        "# HF/STO-3G Opt=ModRedundant\n\nm\n\n0 1\nO 0 0 0\nH 0 0.75 0.58\nH 0 -0.75 0.58\n\natoms=3 C 18-30 notatoms=5\n"};
     for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) ASSERT_EQ(parse_text(BAD[i]), -1);
 }
 
@@ -710,6 +742,8 @@ int main(void) {
     t_gjf_gicx();
     t_gjf_parity();
     t_gjf_freqx();
+    t_gjf_tdx();
+    t_gjf_atm();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

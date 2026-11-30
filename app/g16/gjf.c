@@ -83,6 +83,9 @@ static int read_modred(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
     while (gjf_line(rd, line) && !gjf_blank(line)) {
         const int n = gjf_split(line, " \t", tok);
+        if (!strncasecmp(tok[0], "atoms=", 6) || !strcasecmp(tok[0], "atoms") ||
+            !strncasecmp(tok[0], "notatoms=", 9) || !strcasecmp(tok[0], "notatoms"))
+            return gjf_fail(rd, "atom selections are not supported: %s", tok[0]);
         if (n < 3) continue;
         const char k = (char)toupper((unsigned char)tok[0][0]);
         if (k != 'B' && k != 'A' && k != 'D') continue;
