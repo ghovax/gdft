@@ -110,6 +110,31 @@ static inline void trans_8x8(const float *from, int64_t ld, float *to, int64_t s
         _mm256_storeu_ps(to + (i + 4) * step, _mm256_permute2f128_ps(u[i], u[i + 4], 0x31));
     }
 }
+#elif defined(__wasm_simd128__)
+static inline void trans_4x4_wasm(const float *r0, const float *r1, const float *r2, const float *r3, float *to) {
+    const v128_t v0 = wasm_v128_load(r0), v1 = wasm_v128_load(r1), v2 = wasm_v128_load(r2), v3 = wasm_v128_load(r3);
+    const v128_t t0 = wasm_i32x4_shuffle(v0, v1, 0, 4, 1, 5);
+    const v128_t t1 = wasm_i32x4_shuffle(v0, v1, 2, 6, 3, 7);
+    const v128_t t2 = wasm_i32x4_shuffle(v2, v3, 0, 4, 1, 5);
+    const v128_t t3 = wasm_i32x4_shuffle(v2, v3, 2, 6, 3, 7);
+    wasm_v128_store(to + 0, wasm_i32x4_shuffle(t0, t2, 0, 1, 4, 5));
+    wasm_v128_store(to + 4, wasm_i32x4_shuffle(t0, t2, 2, 3, 6, 7));
+    wasm_v128_store(to + 8, wasm_i32x4_shuffle(t1, t3, 0, 1, 4, 5));
+    wasm_v128_store(to + 12, wasm_i32x4_shuffle(t1, t3, 2, 3, 6, 7));
+}
+
+static inline void trans_4x4_wasm_stride(const float *from, int64_t ld, float *to, int64_t step) {
+    const v128_t v0 = wasm_v128_load(from), v1 = wasm_v128_load(from + ld);
+    const v128_t v2 = wasm_v128_load(from + 2 * ld), v3 = wasm_v128_load(from + 3 * ld);
+    const v128_t t0 = wasm_i32x4_shuffle(v0, v1, 0, 4, 1, 5);
+    const v128_t t1 = wasm_i32x4_shuffle(v0, v1, 2, 6, 3, 7);
+    const v128_t t2 = wasm_i32x4_shuffle(v2, v3, 0, 4, 1, 5);
+    const v128_t t3 = wasm_i32x4_shuffle(v2, v3, 2, 6, 3, 7);
+    wasm_v128_store(to + 0 * step, wasm_i32x4_shuffle(t0, t2, 0, 1, 4, 5));
+    wasm_v128_store(to + 1 * step, wasm_i32x4_shuffle(t0, t2, 2, 3, 6, 7));
+    wasm_v128_store(to + 2 * step, wasm_i32x4_shuffle(t1, t3, 0, 1, 4, 5));
+    wasm_v128_store(to + 3 * step, wasm_i32x4_shuffle(t1, t3, 2, 3, 6, 7));
+}
 #endif
 
 static void pack_a_f32(int ta, int64_t mc, int64_t kc, const float *restrict a, int64_t lda, float *restrict dst) {
@@ -125,6 +150,9 @@ static void pack_a_f32(int ta, int64_t mc, int64_t kc, const float *restrict a, 
 #if defined(__AVX2__) && defined(__FMA__)
             for (; p + 8 <= kc; p += 8)
                 trans_4x8(r0 + p, r1 + p, r2 + p, r3 + p, out + p * MR);
+#elif defined(__wasm_simd128__)
+            for (; p + 4 <= kc; p += 4)
+                trans_4x4_wasm(r0 + p, r1 + p, r2 + p, r3 + p, out + p * MR);
 #endif
             for (; p < kc; p++)
                 out[p * MR] = r0[p], out[p * MR + 1] = r1[p], out[p * MR + 2] = r2[p], out[p * MR + 3] = r3[p];
@@ -159,6 +187,23 @@ static void pack_b_f32(int tb, int64_t kc, int64_t nc, const float *restrict b, 
             for (; p + 8 <= kc; p += 8)
                 for (int64_t c = 0; c < NR; c += 8)
                     trans_8x8(b + (j + c) * ldb + p, ldb, out + p * NR + c, NR);
+        }
+#elif defined(__wasm_simd128__)
+        if (nr == NR && !tb) {
+            for (; p < kc; p++) {
+                const float *from = b + p * ldb + j;
+                float *dstp = out + p * NR;
+                wasm_v128_store(dstp + 0, wasm_v128_load(from + 0));
+                wasm_v128_store(dstp + 4, wasm_v128_load(from + 4));
+                wasm_v128_store(dstp + 8, wasm_v128_load(from + 8));
+                wasm_v128_store(dstp + 12, wasm_v128_load(from + 12));
+                wasm_v128_store(dstp + 16, wasm_v128_load(from + 16));
+                wasm_v128_store(dstp + 20, wasm_v128_load(from + 20));
+            }
+        } else if (nr == NR) {
+            for (; p + 4 <= kc; p += 4)
+                for (int64_t c = 0; c < NR; c += 4)
+                    trans_4x4_wasm_stride(b + (j + c) * ldb + p, ldb, out + p * NR + c, NR);
         }
 #endif
         for (; p < kc; p++) {
@@ -506,8 +551,21 @@ void *gdft_big_alloc(size_t bytes) {
         return best->mem;
     }
     void *mem = NULL;
-    if (posix_memalign(&mem, align, size))
-        return NULL;
+    if (posix_memalign(&mem, align, size)) {
+        for (int s = 0; s < NSLOT; s++) {
+            if (!slots[s].busy && slots[s].mem) {
+                free(slots[s].mem);
+                slots[s] = (slot_t) { 0 };
+            }
+        }
+        spare = &slots[0];
+        for (int s = 0; s < NSLOT; s++)
+            if (!slots[s].busy) { spare = &slots[s]; break; }
+        if (spare->busy)
+            spare = NULL;
+        if (posix_memalign(&mem, align, size))
+            return NULL;
+    }
 #ifdef __linux__
     if (size >= page)
         madvise(mem, size, MADV_HUGEPAGE);

@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # 64-bit memory: a fitting tensor and its derivatives pass what 32 bits address.
-FLAGS = "-O3 -msimd128 -pthread -sMEMORY64=1"
+FLAGS = "-O3 -msimd128 -pthread -m64"
 MICROTASK_ARGS = 64
 
 LIBRARIES = {
@@ -148,7 +148,7 @@ def openmp(work, prefix):
     )
     probe = work / "probe.c"
     probe.write_text("int main(void) {\n#pragma omp parallel\n    {}\n    return 0;\n}\n")
-    run(["python3", str(copy / "emcc.py"), "-fopenmp", "-pthread", "-sMEMORY64=1", str(probe), "-o", str(work / "probe.js")],
+    run(["python3", str(copy / "emcc.py"), "-fopenmp", "-pthread", "-m64", str(probe), "-o", str(work / "probe.js")],
         env=environment)
     built = next((work / "emcache").rglob("wasm64-emscripten/**/libopenmp*.a"))
     (prefix / "lib").mkdir(parents=True, exist_ok=True)
