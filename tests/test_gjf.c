@@ -282,15 +282,18 @@ static void t_gjf_ts(void) {
     ASSERT_NEAR(job.irc_stepsize, 0.12, 1e-9);
 }
 
-/* Verify NDDO semiempirical methods and Integral=X2C/DKH2 parsing. */
+/* Verify NDDO semiempirical methods and Integral=X2C/DKH2 parsing. Only PM7 is parameterized
+ * (single PM7 table in nddo_tbl.h); the rest would silently run PM7 numbers, so they fail loud. */
 static void t_gjf_rel(void) {
-    static const char *const MTH[] = { "PM7", "PM6", "AM1", "MNDO" };
-    static const gjf_func ID[] = { GJF_PM7, GJF_PM6, GJF_AM1, GJF_MNDO };
-    for (int i = 0; i < 4; i++) {
+    ASSERT_EQ(parse_text("# PM7\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_PM7);
+    static const char *const REJ[] = { "PM6", "AM1", "MNDO", "UPM6", "ROMNDO" };
+    for (size_t i = 0; i < sizeof(REJ) / sizeof(REJ[0]); i++) {
         char buf[128];
-        snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", MTH[i]);
-        ASSERT_EQ(parse_text(buf), 1);
-        ASSERT_EQ(job.func, ID[i]);
+        snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", REJ[i]);
+        ASSERT_EQ(parse_text(buf), -1);
+        ASSERT_TRUE(strstr(err, "unsupported NDDO method") != NULL);
+        ASSERT_TRUE(strstr(err, "only PM7 is parameterized") != NULL);
     }
     ASSERT_EQ(parse_text("# hf/def2-svp integral=x2c\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.rel, 1);
@@ -367,6 +370,40 @@ static void t_gjf_prp(void) {
     ASSERT_EQ(job.prop_flags, 8);
     ASSERT_EQ(parse_text("# HF/STO-3G Pop=NBO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.prop_flags, 16);
+    /* NMR selective masking: staged 0-based indices; the engine stays all-atom (nmr.c fills
+     * nmr_iso/aniso[512] and the selection is an output filter), so masked-all stages the full set. */
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,Atoms=(1,2))\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.prop_flags & 1, 1);
+    ASSERT_EQ(job.nmr_sel, 1);
+    ASSERT_EQ(job.nmr_nsel, 2);
+    ASSERT_EQ(job.nmr_sel_idx[0], 0);
+    ASSERT_EQ(job.nmr_sel_idx[1], 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR=GIAO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nmr_sel, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,Atoms=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nmr_sel, 1);
+    ASSERT_EQ(job.nmr_nsel, 1);
+    ASSERT_EQ(job.nmr_sel_idx[0], 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,NotAtoms=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nmr_sel, 2);
+    ASSERT_EQ(job.nmr_nsel, 1);
+    ASSERT_EQ(job.nmr_sel_idx[0], 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,Atoms=1-2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nmr_nsel, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=ModRedundant NMR=GIAO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nB 1 2\nAtoms=2\n"), 1);
+    ASSERT_EQ(job.nmr_sel, 1);
+    ASSERT_EQ(job.nmr_nsel, 1);
+    ASSERT_EQ(job.nmr_sel_idx[0], 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=ModRedundant\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nAtoms=1\n"), -1);
+    ASSERT_TRUE(strstr(err, "not supported") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,Atoms=)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "needs") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,Atoms=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "needs") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(Atoms=1,NotAtoms=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "takes one") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(Atoms=1,Atoms=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "takes one") != NULL);
 }
 
 /* Verify malformed or unsupported GJF inputs fail cleanly. */
@@ -393,6 +430,10 @@ static void t_gjf_oniom(void) {
     ASSERT_EQ(job.oniom_layers, 3);
     ASSERT_EQ(job.oniom_layer[1], 1);
     ASSERT_EQ(job.oniom_layer[2], 2);
+    /* Unparameterized NDDO layers would silently run PM7 numbers, so they fail loud. */
+    ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G:PM6)\n\nt\n\n0 1\nO 0 0 0 H\nH 0 0.757 0.586 H\nH 0 -0.757 0.586 L H 1\n"), -1);
+    ASSERT_TRUE(strstr(err, "unsupported NDDO layer method") != NULL);
+    ASSERT_TRUE(strstr(err, "only PM7 is parameterized") != NULL);
 }
 
 /* Verify BOMD and ADMP route options and ReadVelocity block parsing. */
@@ -453,16 +494,27 @@ static void t_gjf_p4b(void) {
     ASSERT_EQ(strcmp(job.external_cmd, "myext.sh"), 0);
 }
 
-/* Verify MP3, MP4, CISD, QCISD(T), EOMCCSD, SAC-CI, G3, G4, CBS-QB3, W1U, PM3, ZINDO, DFTB parsing. */
+/* Verify MP3, MP4, CISD, QCISD(T), EOMCCSD, SAC-CI, G3, G4, CBS-QB3, W1U parsing.
+ * PM3/ZINDO/INDO/CNDO/DFTB have no parameterization of their own (single PM7 table),
+ * so they fail loud instead of silently running PM7 numbers. */
 static void t_gjf_p4c(void) {
     static const char *const M[] = { "MP3/STO-3G", "MP4/STO-3G", "MP4(SDQ)/STO-3G", "CISD/STO-3G", "QCISD/STO-3G",
-        "QCISD(T)/STO-3G", "EOMCCSD/STO-3G", "SAC-CI/STO-3G", "G3", "G4", "CBS-QB3", "W1U",
-        "PM3", "ZINDO", "INDO", "CNDO", "DFTB" };
+        "QCISD(T)/STO-3G", "EOMCCSD/STO-3G", "SAC-CI/STO-3G", "G3", "G4", "CBS-QB3", "W1U" };
     char buf[128];
     for (size_t i = 0; i < sizeof(M) / sizeof(M[0]); i++) {
         snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", M[i]);
         ASSERT_EQ(parse_text(buf), 1);
     }
+    static const char *const REJNDDO[] = { "PM3", "ZINDO", "INDO", "CNDO", "DFTB", "SCC-DFTB" };
+    for (size_t i = 0; i < sizeof(REJNDDO) / sizeof(REJNDDO[0]); i++) {
+        snprintf(buf, sizeof(buf), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", REJNDDO[i]);
+        ASSERT_EQ(parse_text(buf), -1);
+        ASSERT_TRUE(strstr(err, "unsupported NDDO method") != NULL);
+        ASSERT_TRUE(strstr(err, "only PM7 is parameterized") != NULL);
+    }
+    ASSERT_EQ(parse_text("# ZINDO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), -1);
+    ASSERT_TRUE(strstr(err, "unsupported NDDO method ZINDO") != NULL);
+    ASSERT_TRUE(strstr(err, "ZINDO/S excited states are not run here") != NULL);
 }
 
 /* Verify SCRF modes, Pop=ChelpG/MK/Hirshfeld/CM5/AIM, Output=WFN/WFX/MOLDEN, and Cube/Density parsing. */
@@ -488,7 +540,12 @@ static void t_gjf_iop(void) {
     ASSERT_TRUE(job.iop_custom);
     ASSERT_NEAR(job.iop_hfx, 0.4615, 1e-12);
     ASSERT_NEAR(job.iop_dfx[2], 1.0, 1e-12);
-    ASSERT_EQ(parse_text("# pm6 iop(1/7=12000,1/152=1000) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    /* PM6 has no parameterization of its own (single PM7 table), so it fails loud; the overlay-1
+     * IOp coverage (opt_conv + iop1152) moves to PM7, which is method-independent. */
+    ASSERT_EQ(parse_text("# pm6 iop(1/7=12000,1/152=1000) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "unsupported NDDO method PM6") != NULL);
+    ASSERT_TRUE(strstr(err, "only PM7 is parameterized") != NULL);
+    ASSERT_EQ(parse_text("# pm7 iop(1/7=12000,1/152=1000) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_NEAR(job.opt_conv, 0.012, 1e-12);
     ASSERT_EQ(job.iop1152, 1000);
     ASSERT_EQ(parse_text("# td=(ivoguess,goccst=2,goccend=5,gdemin=1000) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -676,11 +733,485 @@ static void t_gjf_parity(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=NGoUp=2\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=(TS,NGoDown=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=NoDownHill\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
-    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NKPoint=2,NCellMax=10)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NKPoint=2,NCellMax=10)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pbc_nk, 2);
+    ASSERT_EQ(job.pbc_ncell_max, 10);
     ASSERT_EQ(parse_text("# HF/STO-3G ScaleCharge=111\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# HF/STO-3G MM(VRange=5.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
 }
 
+/* Verify every parity-matrix gap ends loud or wired: per-option pins for the 198 missing options of
+ * parity-matrix.json plus bare/lowercase/alias edge cases of the new Cube/Density/Population/NOENGINE wiring. */
+static void t_gjf_gaps(void) {
+    static const char *const OK[] = {
+        "Density",
+        "Cube=Density",
+        "Cube=Orbitals",
+        "Cube=Potential",
+        "Cube=(Density,Orbitals)",
+        "Population",
+        "Population=NBO",
+        "Polar",
+        "Integral=Grid",
+    };
+    static const char *const BAD[] = {
+        "admp=DKE",
+        "admp=ElectronMass",
+        "admp=NKE",
+        "bd=MaxCyc",
+        "bomd=NSample",
+        "bomd=NTraj",
+        "bomd=RTemp",
+        "bomd=Sample",
+        "bomd=Update",
+        "cas=MaxCyc",
+        "cas=Convergence",
+        "cas=NPairs",
+        "cas=NRoot",
+        "cas=StateGuess",
+        "cc=MaxCyc",
+        "cc=Convergence",
+        "ci=MaxCyc",
+        "ci=Convergence",
+        "cphf=Grid",
+        "cphf=Convergence",
+        "cphf=MaxInv",
+        "cubegen=Alpha",
+        "cubegen=Beta",
+        "cubegen=CurrentDensity",
+        "cubegen=MO",
+        "cubegen=ShieldingDensity",
+        "cubegen=Spin",
+        "density=Transition",
+        "densityfit=Convergence",
+        "densityfit=InvToler",
+        "eom=CCConvergence",
+        "eom=Convergence",
+        "eom=MaxCyc",
+        "eom=NCISState",
+        "eom=NStPIR",
+        "freq=Active",
+        "freq=AssignThresh",
+        "freq=BlockThresh",
+        "freq=BlockTol",
+        "freq=Broadening",
+        "freq=ClearLowFreq",
+        "freq=Color",
+        "freq=Coriolis",
+        "freq=DFreq11",
+        "freq=DFreq12",
+        "freq=DFreq13",
+        "freq=DFreq22",
+        "freq=Damping",
+        "freq=DataAdd",
+        "freq=DataMod",
+        "freq=DataSrc",
+        "freq=DerIndex",
+        "freq=DerOrder",
+        "freq=DipA",
+        "freq=DipB",
+        "freq=EDip",
+        "freq=EDipAnh",
+        "freq=EDipFull",
+        "freq=EDipHarm",
+        "freq=EnOrd",
+        "freq=ExcState",
+        "freq=Final",
+        "freq=FreqDepPAnh",
+        "freq=FreqDepPFull",
+        "freq=FreqDepPHarm",
+        "freq=Frozen",
+        "freq=GVPT2",
+        "freq=GauHWHM",
+        "freq=Gradient",
+        "freq=Grain",
+        "freq=HDCPT2",
+        "freq=HWHM",
+        "freq=Hessian",
+        "freq=ITop",
+        "freq=Inactive",
+        "freq=Inertia",
+        "freq=Initial",
+        "freq=Intermediate",
+        "freq=K11Min",
+        "freq=K11MinI",
+        "freq=K12Min",
+        "freq=K13Min",
+        "freq=K13MinI",
+        "freq=K22Min",
+        "freq=List",
+        "freq=LorHWHM",
+        "freq=Lower",
+        "freq=MDip",
+        "freq=MDipAnh",
+        "freq=MDipFull",
+        "freq=MDipHarm",
+        "freq=MagFAnh",
+        "freq=MagFFull",
+        "freq=MagFHarm",
+        "freq=Matrix",
+        "freq=MaxBands",
+        "freq=MaxC1",
+        "freq=MaxC2",
+        "freq=MaxFreqAc",
+        "freq=MaxFreqFr",
+        "freq=MaxFreqIn",
+        "freq=MaxInt",
+        "freq=MaxStates",
+        "freq=Method",
+        "freq=MinFreqAc",
+        "freq=MinFreqFr",
+        "freq=MinFreqIn",
+        "freq=MinInd",
+        "freq=MinPop",
+        "freq=NFreq",
+        "freq=NMOrder",
+        "freq=Omega",
+        "freq=OmegaMax",
+        "freq=OmegaMin",
+        "freq=OmegaNum",
+        "freq=OmegaStep",
+        "freq=PESAnh",
+        "freq=PESFull",
+        "freq=PESHarm",
+        "freq=PT2Model",
+        "freq=PolAnh",
+        "freq=PolFull",
+        "freq=PolHarm",
+        "freq=Prescreening",
+        "freq=Print",
+        "freq=RedDim",
+        "freq=ResonanceRaman",
+        "freq=Resonances",
+        "freq=RotNIter",
+        "freq=Rotation",
+        "freq=ScHarm",
+        "freq=Scattering",
+        "freq=SkipPT2",
+        "freq=Source",
+        "freq=Spectra",
+        "freq=Spectroscopy",
+        "freq=Spectrum",
+        "freq=Step",
+        "freq=Superpose",
+        "freq=TDAutoCorr",
+        "freq=Time",
+        "freq=TimeDependent",
+        "freq=Tolerances",
+        "freq=TransProp",
+        "freq=Transition",
+        "freq=Upper",
+        "freq=Value",
+        "freq=Verbosity",
+        "freq=ZAxisSymm",
+        "freq=aMean",
+        "freq=dAnti",
+        "freq=gSymm",
+        "gen=NZCore",
+        "gvb=InHam",
+        "integral=Acc2E",
+        "integral=BasisTransform",
+        "integral=ECPAcc",
+        "integral=FMMNAtoms",
+        "ircmax=MaxCyc",
+        "mm=CRange",
+        "mm=CutRad",
+        "mm=Switch",
+        "mm=VRange",
+        "nmr=atoms",
+        "nmr=notatoms",
+        "pbc=CellRange",
+        "pbc=NCellDFT",
+        "pbc=NCellK",
+        "pbc=NCellMax",
+        "pbc=NCellMin",
+        "polar=Step",
+        "population=NEDA",
+        "population=ThreshOrbitals",
+        "qci=MaxCyc",
+        "qci=Convergence",
+        "scf=PtDensity",
+        "scf=Restart",
+        "scf=IDSymm",
+        "scf=DSymm",
+        "scrf=A0",
+        "scrf=Alpha",
+        "scrf=Dielectric",
+        "scrf=EPSX",
+        "scrf=Eps",
+        "scrf=EpsInf",
+        "scrf=ExtraSph",
+        "scrf=MaxExtIt",
+        "scrf=MxIter",
+        "scrf=NSph",
+        "scrf=NonEq",
+        "scrf=NonEquilibrium",
+        "scrf=OFac",
+        "scrf=ONIOMPCM",
+        "scrf=PDens",
+        "scrf=QConv",
+        "scrf=RMin",
+        "scrf=RSolv",
+        "scrf=Radii",
+            "scrf=Surface",
+        "zindo=Add",
+        "BD",
+        "CAS",
+        "CASSCF",
+        "CC",
+        "CI",
+        "CPHF",
+        "CubeGen",
+        "EOM",
+        "GVB",
+        "MM",
+        "QCI",
+        "SAC-CI",
+        "SACCI",
+        "ZINDO",
+        "IRCMax",
+        "NZCore",
+        "Density=Check",
+        "Density=Current",
+        "Cube=MO",
+        "Cube=Spin",
+        "Cube=Foo",
+        "Cube=Check",
+        "NMR=(GIAO,atoms)",
+        "freq=step",
+        "scrf=eps",
+        "admp=dke",
+        "mm=switch",
+        "polar=STEP",
+        "gen=nzcore",
+        "population=Full",
+        "pop=Full",
+    };
+    char text[256];
+    for (size_t i = 0; i < sizeof(OK) / sizeof(*OK); i++) {
+        snprintf(text, sizeof(text), "# HF/STO-3G %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", OK[i]);
+        ASSERT_EQ(parse_text(text), 1);
+    }
+    for (size_t i = 0; i < sizeof(BAD) / sizeof(*BAD); i++) {
+        snprintf(text, sizeof(text), "# HF/STO-3G %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", BAD[i]);
+        fprintf(stderr, "BAD[%zu]=%s\n", i, BAD[i]);
+        ASSERT_EQ(parse_text(text), -1);
+        ASSERT_TRUE(err[0] && (strstr(err, "unsupported") || strstr(err, "needs")));
+    }
+    /* Remapped knobs with engine readers: accept-path pins with the parsed field. */
+    static const struct { const char *route, *field; double want; } ACC[] = {
+        { "# HF/STO-3G SCRF(Eps=78.3553)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_ovr", 78.3553 },
+        { "# HF/STO-3G SCRF(Dielectric=36.64)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_ovr", 36.64 },
+        { "# HF/STO-3G SCRF(EpsInf=1.776)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_inf_ovr", 1.776 },
+        { "# HF/STO-3G SCRF(Solvent=acetonitrile,Eps=20.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_ovr", 20.0 },
+    };
+    for (size_t i = 0; i < sizeof(ACC) / sizeof(*ACC); i++) {
+        ASSERT_EQ(parse_text(ACC[i].route), 1);
+        ASSERT_NEAR(!strcmp(ACC[i].field, "eps_ovr") ? job.eps_ovr : job.eps_inf_ovr, ACC[i].want, 1e-12);
+    }
+    ASSERT_EQ(parse_text("# HF/STO-3G IRCMax(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.irc_maxpoints, 200);
+    ASSERT_EQ(parse_text("# HF/STO-3G IRCMax(MaxPoints=50)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.irc_maxpoints, 50);
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NCellK=3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pbc_nk, 3);
+    /* Correlated MaxCyc caps with engine readers: accept-path pins with the parsed field. */
+    ASSERT_EQ(parse_text("# HF/STO-3G CC(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cc_maxcyc, 200);
+    ASSERT_EQ(parse_text("# HF/STO-3G QCI(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cc_maxcyc, 200);
+    ASSERT_EQ(parse_text("# HF/STO-3G CI(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cc_maxcyc, 200);
+    ASSERT_EQ(parse_text("# HF/STO-3G EOM(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.eom_maxcyc, 200);
+    ASSERT_EQ(parse_text("# HF/STO-3G CAS(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cas_maxcyc, 200);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(MaxCyc=50)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cas_maxcyc, 50);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(Convergence=1e-4)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.cas_conv, 1e-4, 1e-18);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(Convergence=6)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.cas_conv, 6.0, 1e-12);
+    ASSERT_EQ(job.cas_elec, 2);
+    ASSERT_EQ(job.cas_orb, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G CAS(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# HF/STO-3G CC(MaxCyc=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# CASSCF(MaxCyc=200)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "CASSCF needs (nelec, norb)") != NULL);
+    /* Exact-message pins: correctly loud, but the wording carries no unsupported/needs marker. */
+    static const struct { const char *route; const char *msg; } EXACT[] = {
+        { "# HF/STO-3G symmetry=PG\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "only Symmetry=None is supported" },
+        { "# HF/STO-3G oniom=ScaleCharge\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
+        { "# HF/STO-3G ONIOM=ScaleCharge\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
+        { "# HF/STO-3G CASSCF(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
+    };
+    for (size_t i = 0; i < sizeof(EXACT) / sizeof(*EXACT); i++) {
+        ASSERT_EQ(parse_text(EXACT[i].route), -1);
+        ASSERT_TRUE(strstr(err, EXACT[i].msg) != NULL);
+    }
+    ASSERT_EQ(parse_text("# HF/STO-3G IRC(MaxPoints=10) IRCMax(MaxCyc=3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.irc_maxpoints, 3);
+    /* Reader-backed flips with raw engine-domain values: accept-path pins with the parsed field. Convergence
+     * forms carry the raw residual/threshold (D's engine domain: cc_tol=10 stops early, dfit_tol=1 breaks SCF);
+     * MaxCyc-style caps are positive integers, scales and thresholds positive doubles, Radii names the model. */
+    ASSERT_EQ(parse_text("# CCSD/STO-3G CC(Convergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.cc_tol, 1e-5, 1e-12);
+    ASSERT_EQ(parse_text("# QCISD/STO-3G QCI(Convergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.cc_tol, 1e-5, 1e-12);
+    ASSERT_EQ(parse_text("# CISD/STO-3G CI(Convergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.cc_tol, 1e-5, 1e-12);
+    ASSERT_EQ(parse_text("# EOMCCSD/STO-3G EOM(Convergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.eom_conv, 1e-5, 1e-12);
+    ASSERT_EQ(parse_text("# EOMCCSD/STO-3G EOM(CCConvergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.eom_conv, 1e-5, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G CPHF(MaxCyc=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cphf_maxit, 100);
+    ASSERT_EQ(parse_text("# HF/STO-3G CPHF(MaxInv=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cphf_maxit, 100);
+    ASSERT_EQ(parse_text("# HF/STO-3G CPHF(Grid=Fine)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.grid_lvl, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G DensityFit(Convergence=1e-9)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.dfit_tol, 1e-9, 1e-18);
+    ASSERT_EQ(parse_text("# HF/STO-3G DensityFit(InvToler=1e-10)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.dfit_metric_tol, 1e-10, 1e-18);
+    ASSERT_EQ(parse_text("# HF/STO-3G ADMP(ElectronMass=0.2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.admp_mass, 0.2, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(MaxExtIt=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_maxextit, 100);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(MxIter=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_maxextit, 100);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(QConv=1e-7)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_qconv, 1e-7, 1e-18);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(PDens=1e-7)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_pdens, 1e-7, 1e-18);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Radii=UFF)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_radii_model, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Radii=Bondi)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_radii_model, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Radii=SMD)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_radii_model, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Alpha=1.2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_radii_scale, 1.2, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(OFac=1.1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_radii_scale, 1.1, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NCellDFT=3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pbc_ncell_dft, 3);
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NCellMax=3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pbc_ncell_max, 3);
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(NCellMin=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pbc_ncell_min, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G PBC(CellRange=2.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.pbc_cell_range, 2.5, 1e-12);
+    /* Gap-closure flips: ONIOM(ScaleCharge=X) factor, CPHF Convergence raw residual, SCRF A0/NSph/SphereOnH
+     * offsets and counts, and staged extra spheres (section below the molecule). Surface stays loud: the engine
+     * selects a switching kernel (0 SWIG/1 ISWIG, solv.c:215-218) while SES names a cavity-surface type with no
+     * kernel mapping, so any mapping would be fabrication. RSolv/RMin stay loud (no reader; roster requests). */
+    ASSERT_EQ(parse_text("# ONIOM(ScaleCharge=2.0)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.oniom_scale, 2.0, 1e-12);
+    ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G:PM7)=EmbedCharge ONIOM(ScaleCharge=2.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.oniom_scale, 2.0, 1e-12);
+    ASSERT_EQ(job.oniom_embed, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G CPHF(Convergence=1e-3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.cphf_conv, 1e-3, 1e-18);
+    ASSERT_EQ(parse_text("# HF/STO-3G CPHF(Convergence=8)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.cphf_conv, 8.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(A0=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_a0, 0.5, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(NSph=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_nsph, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(SphereOnH)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_sphere_on_h, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF=SphereOnH\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_sphere_on_h, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(SphereOnH=Yes)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_sphere_on_h, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(SphereOnH=No)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_sphere_on_h, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(ExtraSph)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n0.0 0.0 2.0 1.5\n"), 1);
+    ASSERT_EQ(job.solv_nextra, 1);
+    ASSERT_NEAR(job.solv_extra_xyz[2], 2.0, 1e-12);
+    ASSERT_NEAR(job.solv_extra_rad[0], 1.5, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(RSolv=0.8)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_rsolv, 0.8, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(RMin=2.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_rmin, 2.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(RMin=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_rmin, 0.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(RSolv=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_rsolv, 0.5, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(RMin=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_rmin, 0.5, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(A0=4.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.solv_a0, 4.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(NSph=60)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_nsph, 60);
+    /* Valued keep-loud pins: non-positive or unknown values of flipped options still fail, as do the knobs
+     * with no reader (Surface family) and the effectless ONIOM spellings (bare =ScaleCharge suffix,
+     * layer-less forms). */
+    static const char *const LOUD[] = {
+        "ADMP(DKE=1.0)",
+        "ADMP(NKE=1.0)",
+        "BOMD(NSample=4)",
+        "BOMD(NTraj=4)",
+        "BOMD(Sample=4)",
+        "BOMD(Update=4)",
+        "BOMD(RTemp=300.0)",
+        "BD(MaxCyc=200)",
+        "IRCMax(MaxCyc=0)",
+        "IRCMax(Foo=1)",
+        "SCRF(Eps=0.5)",
+        "SCRF(EpsInf=0.5)",
+                        "SCRF(Surface=SES)",
+                "SCRF(ExtraSph=13)",
+                "SCRF(EPSX=78.3)",
+                "SCRF(NonEq)",
+        "SCRF(NonEquilibrium)",
+        "NMR(Atoms=0)",
+        "NMR(Atoms=)",
+        "NMR(Atoms=2-1)",
+        "NMR(NotAtoms=x)",
+        "NMR(Atoms)",
+        "NMR(NotAtoms)",
+        "NMR(GIAO,Bogus)",
+        "Gen(NZCore=1)",
+        "Polar(Step=2)",
+        /* F-verified principled louds (no honest engine target; Wave-2 projects): Polar Step=N (field-step vs
+         * nuclear-FD unit mismatch, polar_fd displaces coords; engine CPHF always analytic), Pop ThreshOrbitals
+         * (no per-orbital analysis exists), Pop NEDA (NBO7-external fragment analysis, no EDA engine). */
+        "Polar(Step=5)",
+        "Pop(ThreshOrbitals=5)",
+        "Pop(NEDA)",
+        "CC(Convergence=0)",
+        "EOM(CCConvergence=0)",
+        "CPHF(MaxCyc=0)",
+        "CPHF(Grid=Bogus)",
+        "DensityFit(Convergence=0)",
+        "DensityFit(InvToler=-1)",
+        "ADMP(ElectronMass=0)",
+        "SCRF(Alpha=0)",
+        "SCRF(Radii=XYZ)",
+        "SCRF(RSolv=0)",
+        "SCRF(RSolv=-1)",
+        "SCRF(RMin=-0.5)",
+        "SCRF(MaxExtIt=0)",
+        "SCRF(QConv=0)",
+        "PBC(NCellMax=0)",
+        "PBC(CellRange=0)",
+        "ONIOM(ScaleCharge=0)",
+        "ONIOM(ScaleCharge=x)",
+        "CPHF(Convergence=0)",
+        "SCRF(A0=x)",
+        "SCRF(NSph=0)",
+        "SCRF(SphereOnH=Maybe)",
+    };
+    for (size_t i = 0; i < sizeof(LOUD) / sizeof(*LOUD); i++) {
+        snprintf(text, sizeof(text), "# HF/STO-3G %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", LOUD[i]);
+        ASSERT_EQ(parse_text(text), -1);
+        ASSERT_TRUE(err[0] && (strstr(err, "unsupported") || strstr(err, "needs")));
+    }
+    ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G:PM7)=ScaleCharge\n\nt\n\n0 1\nO 0 0 0 H\nH 0 0.757 0.586 H\nH 0 -0.757 0.586 L H 1\n"), -1);
+    ASSERT_TRUE(strstr(err, "unsupported ONIOM option: ScaleCharge") != NULL);
+}
 static void t_gjf_bad(void) {
     static const char *const BAD[] = {
         "# scrf=cosmo\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -764,6 +1295,7 @@ int main(void) {
     t_gjf_freqx();
     t_gjf_tdx();
     t_gjf_atm();
+    t_gjf_gaps();
     t_gjf_bad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
