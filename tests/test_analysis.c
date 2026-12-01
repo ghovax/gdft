@@ -337,5 +337,237 @@ int main(void) {
     ASSERT_NEAR(e_lin, 9.4418486764e-4, 1e-9);
     ASSERT_NEAR(s_lin, 7.0814219955e-6, 1e-9);
 
+
+    /* VPT2 finalize: neutrality tripwire on a non-resonant synthetic pair, thresholds unset */
+    static const double VAU = 219474.6313705;
+    const float vw_a[2] = { 1000.0f, 3000.0f };
+    double f3_a[4] = { 0 }, f4_a[4] = { 0 };
+    const double wa0 = 1000.0 / VAU, wa1 = 3000.0 / VAU;
+    f3_a[0] = 2e-4 * pow(wa0, 1.5);
+    f3_a[3] = -1e-4 * pow(wa1, 1.5);
+    f3_a[2] = 1e-4 * wa0 * sqrt(wa1);
+    f3_a[1] = 3e-4 * wa1 * sqrt(wa0);
+    f4_a[0] = 5e-4 * wa0 * wa0;
+    f4_a[3] = -2e-4 * wa1 * wa1;
+    double aw_a[2] = { 0 }, az_a = 0.0;
+    gdft_job vj0 = { 0 };
+    ASSERT_EQ(gdft_vpt2_finalize(&vj0, 2, vw_a, f3_a, f4_a, aw_a, &az_a), 0);
+    ASSERT_NEAR(aw_a[0], 1000.0624916450241, 1e-9);
+    ASSERT_NEAR(aw_a[1], 2999.924992840523, 1e-9);
+    ASSERT_NEAR(az_a, 1999.9921779198569, 1e-9);
+    ASSERT_EQ(gdft_vpt2_finalize(&vj0, 0, vw_a, f3_a, f4_a, aw_a, &az_a), -1);
+    ASSERT_EQ(gdft_vpt2_finalize(&vj0, 2, NULL, f3_a, f4_a, aw_a, &az_a), -1);
+
+    /* staged k11min on a non-degenerate pair: HDCPT2 interpolation moves it smoothly (O(W^2/D^2)) */
+    vj0.vpt2_k11min = 50.0;
+    double aw_a2[2] = { 0 }, az_a2 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vj0, 2, vw_a, f3_a, f4_a, aw_a2, &az_a2), 0);
+    ASSERT_NEAR(aw_a2[0], 1000.0624916450247, 1e-9);
+    ASSERT_NEAR(aw_a2[1], 2999.924992840533, 1e-9);
+    ASSERT_NEAR(az_a2, 1999.9921779198621, 1e-9);
+    ASSERT_TRUE(fabs(aw_a2[0] - aw_a[0]) > 0.0);
+    /* threshold-independent while no flag flips: identical flops, bit-identical results, no jumps */
+    gdft_job vjE = { 0 };
+    double ew_k[3][2] = { { 0 } }, ez_k[3] = { 0 };
+    const double eks[3] = { 10.0, 20.0, 30.0 };
+    for (int k = 0; k < 3; k++) {
+        vjE.vpt2_k11min = eks[k];
+        ASSERT_EQ(gdft_vpt2_finalize(&vjE, 2, vw_a, f3_a, f4_a, ew_k[k], &ez_k[k]), 0);
+    }
+    ASSERT_NEAR(ew_k[0][0], aw_a2[0], 0.0);
+    ASSERT_NEAR(ew_k[1][0], aw_a2[0], 0.0);
+    ASSERT_NEAR(ew_k[2][1], aw_a2[1], 0.0);
+    ASSERT_NEAR(ez_k[1], az_a2, 0.0);
+    ASSERT_NEAR(ez_k[2], az_a2, 0.0);
+    double aw_a3[2] = { 0 }, az_a3 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(NULL, 2, vw_a, f3_a, f4_a, aw_a3, &az_a3), 0);
+    ASSERT_NEAR(aw_a3[0], aw_a[0], 0.0);
+    ASSERT_NEAR(az_a3, az_a, 0.0);
+
+    /* isolated Fermi resonance: 2x2 variational solution vs closed form (W = phi/4) */
+    const float vw_b[2] = { 1000.0f, 2005.0f };
+    double f3_b[4] = { 0 }, f4_b[4] = { 0 };
+    const double wb0 = 1000.0 / VAU, wb1 = 2005.0 / VAU;
+    f3_b[2] = 1e-4 * wb0 * sqrt(wb1);
+    double bw[2] = { 0 }, bz = 0.0;
+    gdft_job vjB = { 0 };
+    ASSERT_EQ(gdft_vpt2_finalize(&vjB, 2, vw_b, f3_b, f4_b, bw, &bz), 0);
+    ASSERT_NEAR(bw[0], 1000.0, 1e-9);
+    ASSERT_NEAR(bw[1], 2005.0, 1e-9);
+    ASSERT_NEAR(bz, 1502.5, 1e-9);
+    vjB.vpt2_k11min = 50.0;
+    double cw[2] = { 0 }, cz = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjB, 2, vw_b, f3_b, f4_b, cw, &cz), 0);
+    ASSERT_NEAR(cw[0], 1000.0, 1e-9);
+    ASSERT_NEAR(cw[1], 2008.5295684865926, 1e-9);
+    ASSERT_NEAR(cz, 1504.2647842432962, 1e-9);
+    ASSERT_TRUE(fabs(cw[1] - bw[1]) > 1e-3);
+
+    /* shared-mode fallback: first disjoint pair corrects, the overlapping pair keeps deperturbed values */
+    const float vw_c[3] = { 1000.0f, 2005.0f, 4010.0f };
+    double f3_c[9] = { 0 }, f4_c[9] = { 0 };
+    const double wu0 = 1000.0 / VAU, wu1 = 2005.0 / VAU, wu2 = 4010.0 / VAU;
+    f3_c[1 * 3 + 0] = 1e-4 * wu0 * sqrt(wu1);
+    f3_c[2 * 3 + 1] = 2e-4 * wu1 * sqrt(wu2);
+    double dw[3] = { 0 }, dz = 0.0;
+    gdft_job vjC = { 0 };
+    ASSERT_EQ(gdft_vpt2_finalize(&vjC, 3, vw_c, f3_c, f4_c, dw, &dz), 0);
+    ASSERT_NEAR(dw[1], 2005.0, 1e-9);
+    ASSERT_NEAR(dz, 3507.5, 1e-9);
+    vjC.vpt2_k11min = 50.0;
+    double ew[3] = { 0 }, ez = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjC, 3, vw_c, f3_c, f4_c, ew, &ez), 0);
+    ASSERT_NEAR(ew[1], 2008.5295684865926, 1e-9);
+    ASSERT_NEAR(ew[0], dw[0], 0.0);
+    ASSERT_NEAR(ew[2], dw[2], 0.0);
+    ASSERT_NEAR(ez, 3509.264784243296, 1e-9);
+    ASSERT_TRUE(fabs(ew[1] - dw[1]) > 1e-3);
+
+    /* non-finite coupling guard: overflowed W skips the pair instead of poisoning the bands */
+    double f3_d[4] = { 0 }, f4_d[4] = { 0 };
+    f3_d[2] = 1e300;
+    double mw[2] = { 0 }, mz = 0.0;
+    gdft_job vjD = { 0 };
+    ASSERT_EQ(gdft_vpt2_finalize(&vjD, 2, vw_b, f3_d, f4_d, mw, &mz), 0);
+    ASSERT_NEAR(mw[1], 2005.0, 1e-9);
+    vjD.vpt2_k11min = 50.0;
+    double nw[2] = { 0 }, nz = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjD, 2, vw_b, f3_d, f4_d, nw, &nz), 0);
+    ASSERT_NEAR(nw[0], mw[0], 0.0);
+    ASSERT_NEAR(nw[1], mw[1], 0.0);
+    ASSERT_NEAR(nz, mz, 0.0);
+
+    /* degenerate limit: detuning far below the old clip stays finite and bounded */
+    const float vw_f[2] = { 1000.0f, 2000.001f };
+    double f3_f[4] = { 0 }, f4_f[4] = { 0 };
+    const double wf0 = 1000.0 / VAU, wf1 = 2000.001 / VAU;
+    f3_f[2] = 1e-4 * wf0 * sqrt(wf1);
+    double fw[2] = { 0 }, fz = 0.0;
+    gdft_job vjF = { 0 };
+    vjF.vpt2_k11min = 1e-6;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjF, 2, vw_f, f3_f, f4_f, fw, &fz), 0);
+    /* Expectations use the float32-quantized input (2000.001f = 2000.0009765625 exactly): gate 205840's
+     * 2.35e-5/1.17e-5 deltas equal that quantization error to 3 figures, so the band below was Mac-overfit
+     * to the double literal. finalize is LAPACK-free pure float64, hence no LAPACK variance can enter;
+     * residual cross-libm risk is ~1ulp (1e-13 on these magnitudes) << 1e-9. */
+    ASSERT_NEAR(fw[0], 999.9999999998153, 1e-9);
+    ASSERT_NEAR(fw[1], 2000.0009765625, 1e-9);
+    ASSERT_NEAR(fz, 1500.0004882811577, 1e-9);
+    ASSERT_TRUE(fabs(fw[0] - 1000.0) < 1e-6);
+
+    /* overlap vetoes: 1-2 triple, k11mini floor, 1-3 (+k13mini floor), Darling-Dennison */
+    const float vw_g[3] = { 1000.0f, 2005.0f, 3005.0f };
+    double f3_g[9] = { 0 }, f4_g[9] = { 0 };
+    const double wg0 = 1000.0 / VAU, wg1 = 2005.0 / VAU;
+    f3_g[1 * 3 + 0] = 1e-4 * wg0 * sqrt(wg1);
+    double gw[3] = { 0 }, gz = 0.0;
+    gdft_job vjG = { 0 };
+    vjG.vpt2_k11min = 50.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjG, 3, vw_g, f3_g, f4_g, gw, &gz), 0);
+    ASSERT_NEAR(gw[1], 2008.5295684865926, 1e-9);
+    ASSERT_NEAR(gz, 3006.764784243296, 1e-9);
+    vjG.vpt2_k12min = 50.0;
+    double gw2[3] = { 0 }, gz2 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjG, 3, vw_g, f3_g, f4_g, gw2, &gz2), 0);
+    ASSERT_NEAR(gw2[1], 2005.0, 1e-9);
+    ASSERT_NEAR(gz2, 3005.0, 1e-9);
+    ASSERT_TRUE(fabs(gw2[1] - gw[1]) > 1e-3);
+    vjG.vpt2_k12min = 0.0;
+    vjG.vpt2_k11mini = 100.0;
+    double gw3[3] = { 0 }, gz3 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjG, 3, vw_g, f3_g, f4_g, gw3, &gz3), 0);
+    ASSERT_NEAR(gw3[1], 2005.0, 1e-9);
+    ASSERT_TRUE(fabs(gw3[1] - gw[1]) > 1e-3);
+
+    const float vw_h[3] = { 1000.0f, 2005.0f, 3000.0f };
+    double f3_h[9] = { 0 }, f4_h[9] = { 0 };
+    f3_h[1 * 3 + 0] = 1e-4 * wg0 * sqrt(wg1);
+    double hw[3] = { 0 }, hz = 0.0;
+    gdft_job vjH = { 0 };
+    vjH.vpt2_k11min = 50.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjH, 3, vw_h, f3_h, f4_h, hw, &hz), 0);
+    ASSERT_NEAR(hw[1], 2008.5295684865926, 1e-9);
+    ASSERT_NEAR(hz, 3004.264784243296, 1e-9);
+    vjH.vpt2_k13min = 50.0;
+    double hw2[3] = { 0 }, hz2 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjH, 3, vw_h, f3_h, f4_h, hw2, &hz2), 0);
+    ASSERT_NEAR(hw2[1], 2005.0, 1e-9);
+    ASSERT_NEAR(hz2, 3002.5, 1e-9);
+    vjH.vpt2_k13mini = 100.0;
+    double hw3[3] = { 0 }, hz3 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjH, 3, vw_h, f3_h, f4_h, hw3, &hz3), 0);
+    ASSERT_NEAR(hw3[1], 2008.5295684865926, 1e-9);
+
+    const float vw_q[3] = { 1000.0f, 2005.0f, 1002.0f };
+    double f3_q[9] = { 0 }, f4_q[9] = { 0 };
+    f3_q[1 * 3 + 0] = 1e-4 * wg0 * sqrt(wg1);
+    double qw[3] = { 0 }, qz = 0.0;
+    gdft_job vjQ = { 0 };
+    vjQ.vpt2_k11min = 50.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjQ, 3, vw_q, f3_q, f4_q, qw, &qz), 0);
+    ASSERT_NEAR(qw[1], 2008.5295684865926, 1e-9);
+    ASSERT_NEAR(qz, 2005.2647842432962, 1e-9);
+    vjQ.vpt2_k22min = 50.0;
+    double qw2[3] = { 0 }, qz2 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjQ, 3, vw_q, f3_q, f4_q, qw2, &qz2), 0);
+    ASSERT_NEAR(qw2[1], 2005.0, 1e-9);
+    ASSERT_NEAR(qz2, 2003.5, 1e-9);
+
+    /* RedDim neutrality: explicit full set reproduces the unset path bit-identically */
+    gdft_job vjR = { 0 };
+    const int idx_all[2] = { 0, 1 };
+    vjR.vpt2_reddim_n = 2;
+    vjR.vpt2_reddim_idx = idx_all;
+    double hw_a[2] = { 0 }, hz_a = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjR, 2, vw_a, f3_a, f4_a, hw_a, &hz_a), 0);
+    ASSERT_NEAR(hw_a[0], aw_a[0], 0.0);
+    ASSERT_NEAR(hw_a[1], aw_a[1], 0.0);
+    ASSERT_NEAR(hz_a, az_a, 0.0);
+
+    /* RedDim subset: frozen mode keeps harmonic values exactly, active block matches directly */
+    const float vw_i[3] = { 1000.0f, 3000.0f, 2005.0f };
+    double f3_i[9] = { 0 }, f4_i[9] = { 0 };
+    const double wx0 = 1000.0 / VAU, wx1 = 3000.0 / VAU, wx2 = 2005.0 / VAU;
+    f3_i[1 * 3 + 0] = 0.1 * wx0 * sqrt(wx1);
+    f3_i[2 * 3 + 0] = 2e-4 * wx0 * sqrt(wx2);
+    f3_i[0] = 1e-4 * pow(wx0, 1.5);
+    double iw[3] = { 0 }, iz = 0.0;
+    gdft_job vjI = { 0 };
+    ASSERT_EQ(gdft_vpt2_finalize(&vjI, 3, vw_i, f3_i, f4_i, iw, &iz), 0);
+    ASSERT_NEAR(iw[0], 999.9783553242161, 1e-9);
+    ASSERT_NEAR(iz, 3002.4891774016914, 1e-9);
+    const int idx_02[2] = { 0, 2 };
+    vjI.vpt2_reddim_n = 2;
+    vjI.vpt2_reddim_idx = idx_02;
+    double jw[3] = { 0 }, jz = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjI, 3, vw_i, f3_i, f4_i, jw, &jz), 0);
+    ASSERT_NEAR(jw[0], 999.9999979166666, 1e-9);
+    ASSERT_NEAR(jw[1], 3000.0, 0.0);
+    ASSERT_NEAR(jw[2], 2005.0, 1e-9);
+    ASSERT_NEAR(jz, 3002.4999986979165, 1e-9);
+    ASSERT_TRUE(fabs(jw[0] - iw[0]) > 1e-3);
+
+    /* RedDim gates variational promotion: a frozen partner means no promotion */
+    gdft_job vjJ = { 0 };
+    vjJ.vpt2_k11min = 50.0;
+    vjJ.vpt2_reddim_n = 2;
+    const int idx_j[2] = { 0, 2 };
+    vjJ.vpt2_reddim_idx = idx_j;
+    double kw[3] = { 0 }, kz = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjJ, 3, vw_c, f3_c, f4_c, kw, &kz), 0);
+    ASSERT_NEAR(kw[1], dw[1], 0.0);
+    ASSERT_NEAR(kz, dz, 0.0);
+    ASSERT_TRUE(fabs(kw[1] - ew[1]) > 1e-3);
+
+    /* bad subsets fail loud */
+    gdft_job vjK = { 0 };
+    const int idx_bad[2] = { 0, 5 };
+    vjK.vpt2_reddim_n = 2;
+    vjK.vpt2_reddim_idx = idx_bad;
+    double kw2[2] = { 0 }, kz2 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjK, 2, vw_b, f3_b, f4_b, kw2, &kz2), -1);
+    vjK.vpt2_reddim_n = 3;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjK, 2, vw_b, f3_b, f4_b, kw2, &kz2), -1);
+
     return _gdft_nfail ? 1 : 0;
 }
