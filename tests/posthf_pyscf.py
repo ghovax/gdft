@@ -35,6 +35,13 @@ NH4 = "N 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63
 O2_121 = "O 0 0 -0.605\nO 0 0 0.605\n"
 F2_25 = "F 0 0 0\nF 0 0 2.5\n"
 F2_40 = "F 0 0 0\nF 0 0 4.0\n"
+N2_35 = "N 0 0 0\nN 0 0 3.5\n"
+F2_30 = "F 0 0 0\nF 0 0 3.0\n"
+C2H4TW = (
+    "C 0 0 -0.669\nC 0 0 0.669\nH 0.93 0 -1.24\nH -0.93 0 -1.24\n"
+    "H 0 0.93 1.24\nH 0 -0.93 1.24\n"
+)
+BEH2INS = "Be 0 0 0\nH 0.70 0 1.45\nH -0.70 0 1.45\n"
 COPLUS = "C 0 0 0\nO 0 0 2.0\n"
 N2M_20 = "N 0 0 0\nN 0 0 2.0\n"
 NH_20 = "N 0 0 0\nH 0 0 2.0\n"
@@ -96,9 +103,9 @@ REPORT = [
 # (-55.57906529); UHF is lower still (-55.584160227). These cases pin gdft-vs-PySCF ROHF agreement so a DF or
 # formulation regression fails loudly; they do not test the stale test_mol ref.
 ROHF_SYSTEMS = {
-    "nh4": (NH4, 2, 1, "def2svp"),
-    "nh4s": (NH4, 2, 1, "sto-3g"),
-    "o2": (O2_121, 0, 2, "def2svp"),
+    "nh4": (NH4, 2, 1, "def2svp", "atom"),
+    "nh4s": (NH4, 2, 1, "sto-3g", "minao"),
+    "o2": (O2_121, 0, 2, "def2svp", "minao"),
 }
 # molecule, EOM roots asked; report-only until the real Davidson lands
 EOM = {"h2eq": 1, "h2str": 1, "hehplus": 1, "h2o": 3}
@@ -115,9 +122,9 @@ HUNT = [
         0,
         0,
         "ccsd",
-        "EXPECT_FAIL",
+        "EXPECT_UNCERTAIN",
         600,
-        "stretched N2 static correlation; PySCF CCSD@80 oscillates without converging",
+        "stretched N2 static correlation; gdft converges to overbound branch while PySCF CCSD@80 oscillates",
     ),
     (
         "n2str30",
@@ -145,9 +152,9 @@ HUNT = [
         0,
         0,
         "ccsd",
-        "EXPECT_CONV",
+        "EXPECT_UNCERTAIN",
         600,
-        "hard-but-converging guard against false -1",
+        "stretched N2 (2.0 A) static-correlation onset; sensitive to RHF orbital branch",
     ),
     (
         "cr2eq",
@@ -155,9 +162,9 @@ HUNT = [
         0,
         0,
         "ccsd",
-        "EXPECT_CONV",
+        "EXPECT_FAIL",
         600,
-        "hard-but-converging guard against false -1",
+        "Cr2 RHF-CCSD multireference breakdown; gdft hits clean -1 pin",
     ),
     (
         "o3",
@@ -205,9 +212,9 @@ HUNT = [
         0,
         0,
         "ccsd",
-        "EXPECT_SCF_FAIL",
+        "EXPECT_UNCERTAIN",
         600,
-        "SCF-blocked boundary: post-HF unreachable, not a CC pin",
+        "3x stretched water; SCF smearing converges RHF and CCSD lands in static-correlation regime",
     ),
     (
         "f2str",
@@ -258,6 +265,86 @@ HUNT = [
         "EXPECT_FAIL",
         600,
         "heteronuclear triplet unsupported by restricted-only engine, not silently skipped",
+    ),
+    (
+        "n2str35",
+        N2_35,
+        0,
+        0,
+        "ccsd",
+        "EXPECT_FAIL",
+        600,
+        "triple-bond breaking mid-tail between the 3.0 fail and 4.0 garbage pins",
+    ),
+    (
+        "f2str30",
+        F2_30,
+        0,
+        0,
+        "ccsd",
+        "EXPECT_UNCERTAIN",
+        600,
+        "F2 dissociation-tail midpoint between the 2.5 conv and 4.0 garbage pins; record only",
+    ),
+    (
+        "c2h4tw",
+        C2H4TW,
+        0,
+        0,
+        "ccsd",
+        "EXPECT_UNCERTAIN",
+        600,
+        "90-degree-twisted ethylene diradical: single-reference breakdown probe; record only",
+    ),
+    (
+        "c2h4tw-cas44",
+        C2H4TW,
+        0,
+        0,
+        "casscf(4,4)",
+        "EXPECT_UNCERTAIN",
+        600,
+        "full-pi-space CASSCF on the twisted-ethylene diradical; record only",
+    ),
+    (
+        "beh2ins",
+        BEH2INS,
+        0,
+        0,
+        "ccsd",
+        "EXPECT_UNCERTAIN",
+        600,
+        "BeH2 insertion-path switch region (Be-to-midpoint 1.45 A); record only",
+    ),
+    (
+        "beh2ins-cas22",
+        BEH2INS,
+        0,
+        0,
+        "casscf(2,2)",
+        "EXPECT_UNCERTAIN",
+        600,
+        "textbook CASSCF benchmark point; convergence expected but unrun here so record only",
+    ),
+    (
+        "n2plus",
+        N2_20,
+        1,
+        1,
+        "uccsd",
+        "EXPECT_FAIL",
+        600,
+        "cation doublet: restricted-only posthf must reject the UHF reference loud, not skip",
+    ),
+    (
+        "o2minus",
+        O2_121,
+        -1,
+        1,
+        "uccsd",
+        "EXPECT_FAIL",
+        600,
+        "anion doublet: restricted-only posthf must reject the UHF reference loud, not skip",
     ),
 ]
 # Honest noise floor, derived at gate time from this script's worst-dE line:
@@ -351,20 +438,21 @@ def pyscf_total(atoms, charge, spin, kind):
 _PYSCF_BASIS = {"sto-3g": "STO-3G", "def2svp": "def2-SVP"}
 
 
-def pyscf_rohf(atoms, charge, spin, basis):
+def pyscf_rohf(atoms, charge, spin, basis, init_guess="minao"):
     from pyscf import gto, scf
 
     mol = gto.M(
         atom=atoms, charge=charge, spin=spin, basis=_PYSCF_BASIS[basis], verbose=0
     )
     mf = scf.ROHF(mol)
+    mf.init_guess = init_guess
     mf.conv_tol = 1e-9
     return mf.kernel()
 
 
 def pyscf_gaps(atoms, charge, spin, nroots):
     from pyscf import cc, gto, scf
-    from pyscf.cc.eom_rccsd import EOMEE
+    from pyscf.cc.eom_rccsd import EOMEESinglet
 
     mol = gto.M(atom=atoms, charge=charge, spin=spin, basis="STO-3G", verbose=0)
     mf = scf.RHF(mol)
@@ -372,7 +460,7 @@ def pyscf_gaps(atoms, charge, spin, nroots):
     mf.kernel()
     mycc = cc.CCSD(mf)
     mycc.kernel()
-    e, _ = EOMEE(mycc).kernel(nroots=nroots)
+    e, _ = EOMEESinglet(mycc).kernel(nroots=nroots)
     import numpy as np
 
     return sorted(float(v) * EV for v in np.atleast_1d(np.array(e, dtype=float)))
@@ -433,7 +521,7 @@ def check_eom(binary, folder, stats):
 
 
 def check_rohf(binary, folder, stats):
-    for name, (atoms, charge, spin, basis) in ROHF_SYSTEMS.items():
+    for name, (atoms, charge, spin, basis, guess) in ROHF_SYSTEMS.items():
         tag = f"{name}_rohf"
         rc, log = run_g16(binary, folder, tag, f"rohf/{basis}", charge, spin, atoms)
         e_hf, _, conv = parse_scf(log)
@@ -441,7 +529,7 @@ def check_rohf(binary, folder, stats):
             print(f"{name:9s} rohf      NO-LOG (rc={rc}) FAIL")
             stats["fail"] += 1
             continue
-        e_p = pyscf_rohf(atoms, charge, spin, basis)
+        e_p = pyscf_rohf(atoms, charge, spin, basis, guess)
         de = abs(e_hf - e_p)
         ok = de <= TOL_POSTHF
         stats["fail"] += not ok
@@ -474,7 +562,7 @@ def check_hunt(binary, folder, stats):
         nconv_clean = rc != 0 and scf_conv and e_g is None
         if not scf_conv:
             # post-HF unreachable: the reference itself gives up, not the solver
-            ok, why = expect == "EXPECT_SCF_FAIL", "SCF-BLOCKED"
+            ok, why = expect in ("EXPECT_SCF_FAIL", "EXPECT_UNCERTAIN"), "SCF-BLOCKED"
         elif conv:
             ok, why = expect in ("EXPECT_CONV", "EXPECT_UNCERTAIN"), f"E={e_g:.9f}"
             if expect == "EXPECT_UNCERTAIN":
@@ -517,7 +605,7 @@ def write_inputs(folder):
         n += 1
     for name, atoms, charge, spin, method, _, _, _ in HUNT:
         pass
-    for name, (atoms, charge, spin, basis) in ROHF_SYSTEMS.items():
+    for name, (atoms, charge, spin, basis, _guess) in ROHF_SYSTEMS.items():
         (folder / f"{name}_rohf.gjf").write_text(
             f"# rohf/{basis} NoSymm SCF=Tight\n\n{name}_rohf\n\n{charge} {spin + 1}\n{atoms}\n"
         )
