@@ -22,6 +22,7 @@
 
 - Configure and build C targets and auto-generate `ffi/python/gdft/_ffi.py`:
   - `cmake -B build && cmake --build build -j`
+  - Fetch and build the libcint/libxc kernels first with `tools/fetch_kernels.sh` (installs to `~/.cache/gdft/kernels`; `--dry-run` previews).
 - Run the unit test suite (excluding the long cluster molecular suite locally):
   - `ctest --test-dir build -E test_mol --output-on-failure`
 - Run the 133-case molecular suite with opt-in per-case Chrome tracing (`<dir>/<case>.json`):
