@@ -256,5 +256,37 @@ int main(void) {
     }
     ASSERT_NEAR(quad, 1.0f / 0.03f, 0.05);
 
+    /* Adversarial stress tests: Bofill noisy/zero secant, IRC bounds, min-mode near-degeneracy */
+    const float bof_zero_s[3] = { 0.0f, 0.0f, 0.0f };
+    gdft_geom_bofill(3, sad_h, bof_zero_s, bof_dg, bof_out);
+    for (int i = 0; i < 9; i++)
+        ASSERT_NEAR(bof_out[i], sad_h[i], 1e-6);
+    const float bof_big_s[3] = { 0.5f, -0.3f, 0.2f };
+    const float bof_big_dg[3] = { -12.0f, 8.5f, -5.0f };
+    gdft_geom_bofill(3, sad_h, bof_big_s, bof_big_dg, bof_out);
+    for (int i = 0; i < 3; i++)
+        for (int j = i + 1; j < 3; j++)
+            ASSERT_NEAR(bof_out[i * 3 + j], bof_out[j * 3 + i], 1e-5);
+
+    const float neg_h[4] = { -2.0f, 0.1f, 0.1f, 3.0f };
+    const float neg_d[2] = { 0.0f, 0.0f };
+    float irc_neg[2] = { 0 };
+    ASSERT_EQ(gdft_geom_irc(&bl, 2, big_g, neg_h, neg_d, 0.02f, irc_neg), 0);
+    ASSERT_NEAR(sqrtf(irc_neg[0] * irc_neg[0] + irc_neg[1] * irc_neg[1]), 0.02f, 1e-4);
+    const float unit_h[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+    ASSERT_EQ(gdft_geom_irc(&bl, 2, big_g, unit_h, neg_d, 0.05f, irc_neg), 0);
+    ASSERT_NEAR(sqrtf(irc_neg[0] * irc_neg[0] + irc_neg[1] * irc_neg[1]), 0.05f, 1e-4);
+    ASSERT_EQ(gdft_geom_irc(&bl, 2, big_g, unit_h, neg_d, 0.0f, irc_neg), 0);
+    ASSERT_NEAR(irc_neg[0], 0.0f, 1e-6);
+
+    const float H_deg[16] = {
+        -0.5f, 0, 0, 0,
+        0, -0.5f + 1e-4f, 0, 0,
+        0, 0, 1.0f, 0,
+        0, 0, 0, 2.0f
+    };
+    ASSERT_EQ(gdft_geom_minm(&bl, 4, 2, ibas, sq_m4, H_deg, &low_ev, low_md), 0);
+    ASSERT_TRUE(isfinite(low_ev));
+
     return _gdft_nfail ? 1 : 0;
 }
