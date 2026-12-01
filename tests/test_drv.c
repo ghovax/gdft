@@ -969,6 +969,697 @@ static void t_drv_gicx(void) {
     }
 }
 
+/* diatomics in angstrom for the correlated legs */
+static void load_diatomic_input(const char *route, const char *a, const char *b, double r, int charge) {
+    char text[1024];
+    snprintf(text, sizeof(text), "%s\n\ndiatomic\n\n%d 1\n%s 0 0 0\n%s 0 0 %f\n\n", route, charge, a, b, r);
+    const char *cur = text;
+    char err[256];
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+}
+
+/* SCF breakage must fail as SCF breakage, not as a downstream energy mystery */
+static void check_scf_ok(const gdft_res *res) { ASSERT_TRUE(res->scf_unconv == 0); }
+
+/* one post-HF single point; tweak optionally overrides staged job caps before the run */
+static int posthf_point_tweak(int func_id, const char *method, const char *a, const char *b, double r, int charge,
+    double *e_tot, double *e_corr, void (*tweak)(gdft_job *)) {
+    char route[64];
+    snprintf(route, sizeof(route), "# %s/sto-3g", method);
+    /* gate-log context: the failing assert lines alone do not say which of the 27 (system, method) points ran */
+    printf("posthf %s %s %s %.2f chg=%d\n", method, a, b, r, charge);
+    load_diatomic_input(route, a, b, r, charge);
+    g16_func *f = g16_func_open(func_id);
+    if (!f)
+        return -1;
+    gdft_job job;
+    int st = -1;
+    if (g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)) == 0) {
+        printf("  job scf_err=%.1e grid=%d guess=%d/%d cartd=%d dfit=%.1e/%.1e maxit=%d nth=%d\n", job.scf_err,
+            job.grid_lvl, job.guess_mix, job.n_alter, job.cartd, job.dfit_tol, job.dfit_metric_tol, job.scf_maxit,
+            job.nthreads);
+        if (tweak)
+            tweak(&job);
+        gdft_res res = { 0 };
+        st = gdft_job_run(&job, GDFT_SP, NULL, &res);
+        /* SCF attribution first: job.c skips posthf on scf_unconv yet returns 0 (see scf_limit_stops), so an
+         * unconverged SCF would otherwise flow into the finiteness checks as an energy mystery. Failing the
+         * status here keeps the caller's energies at their 0.0 initialization: exactly the SCF lines fail. */
+        check_scf_ok(&res);
+        if (res.scf_unconv) {
+            st = -1;
+        } else {
+            *e_tot = res.energy;
+            *e_corr = res.e_corr;
+        }
+    }
+    g16_func_close(f);
+    return st;
+}
+
+/* one post-HF single point; returns the driver status with the total and correlation energies */
+static int posthf_point(int func_id, const char *method, const char *a, const char *b, double r, int charge,
+    double *e_tot, double *e_corr) {
+    return posthf_point_tweak(func_id, method, a, b, r, charge, e_tot, e_corr, NULL);
+}
+
+static void cap_cc1(gdft_job *job) { job->cc_maxcyc = 1; }
+static void tol_cc_huge(gdft_job *job) { job->cc_tol = 10.0f; }
+static void cap_eom1(gdft_job *job) { job->eom_maxcyc = 1; }
+static void cap_cas1(gdft_job *job) { job->cas_maxcyc = 1; }
+static void tol_cas_huge(gdft_job *job) { job->cas_conv = 1e10f; }
+static void conv_cphf_huge(gdft_job *job) { job->cphf_conv = 1e10f; }
+static void nzcore_zero(gdft_job *job) { job->nzcore = 0; }
+static void nzcore_one(gdft_job *job) { job->nzcore = 1; }
+static void tol_dfit_coarse(gdft_job *job) { job->dfit_tol = 1.0; }
+static void metric_dfit_coarse(gdft_job *job) { job->dfit_metric_tol = 0.99; }
+
+/* staged CC caps on stretched H2: one cycle cannot converge (clean -1), and a huge tolerance stops after the
+ * first update far from the converged energy. Both fail if the field is unread (0 with the converged energy).
+ * Cost: three tiny CCSD solves. */
+static void t_drv_cc_caps(void) {
+    double e_conv = 0.0, c_conv = 0.0, e = 0.0, c = 0.0;
+    ASSERT_EQ(posthf_point(GJF_CCSD, "ccsd", "H", "H", 2.12, 0, &e_conv, &c_conv), 0);
+    ASSERT_TRUE(posthf_point_tweak(GJF_CCSD, "ccsd", "H", "H", 2.12, 0, &e, &c, cap_cc1) != 0);
+    ASSERT_EQ(posthf_point_tweak(GJF_CCSD, "ccsd", "H", "H", 2.12, 0, &e, &c, tol_cc_huge), 0);
+    ASSERT_TRUE(isfinite(e) && fabs(e - e_conv) > 0.01);
+}
+
+/* staged Gen NZCore frozen-core count on H2/STO-3G at equilibrium: 0 reproduces the unstaged MP2/CCSD energies
+ * bit-identically (neutrality: max(nfrozen, 0) == nfrozen feeds identical indexing), while 1 freezes the only
+ * occupied orbital so both legs return exactly zero correlation with the SCF total. Fails if a leg ignores
+ * nzcore (frozen energies stay correlated) or if 0 perturbs the path. Cost: seven tiny H2 solves. */
+static void t_drv_nzcore(void) {
+    double e_mp2 = 0.0, c_mp2 = 0.0, e_cc = 0.0, c_cc = 0.0, e_hf = 0.0, c_hf = 0.0;
+    ASSERT_EQ(posthf_point(GJF_MP2, "mp2", "H", "H", 0.74, 0, &e_mp2, &c_mp2), 0);
+    ASSERT_EQ(posthf_point(GJF_CCSD, "ccsd", "H", "H", 0.74, 0, &e_cc, &c_cc), 0);
+    ASSERT_EQ(posthf_point(GJF_HF, "hf", "H", "H", 0.74, 0, &e_hf, &c_hf), 0);
+    ASSERT_TRUE(c_mp2 != 0.0 && c_cc != 0.0);
+    double e = 0.0, c = 0.0;
+    ASSERT_EQ(posthf_point_tweak(GJF_MP2, "mp2", "H", "H", 0.74, 0, &e, &c, nzcore_zero), 0);
+    ASSERT_TRUE(e == e_mp2 && c == c_mp2);
+    ASSERT_EQ(posthf_point_tweak(GJF_CCSD, "ccsd", "H", "H", 0.74, 0, &e, &c, nzcore_zero), 0);
+    ASSERT_TRUE(e == e_cc && c == c_cc);
+    ASSERT_EQ(posthf_point_tweak(GJF_MP2, "mp2", "H", "H", 0.74, 0, &e, &c, nzcore_one), 0);
+    ASSERT_TRUE(isfinite(e) && c == 0.0 && e == e_hf);
+    ASSERT_EQ(posthf_point_tweak(GJF_CCSD, "ccsd", "H", "H", 0.74, 0, &e, &c, nzcore_one), 0);
+    ASSERT_TRUE(isfinite(e) && c == 0.0 && e == e_hf);
+}
+
+/* staged EOM caps on stretched H2: one ground-state cycle cannot converge, and a huge tolerance leaves the
+ * one-update ground-state energy far from converged while the gaps stay positive. Cost: three tiny EOM solves. */
+static void t_drv_eom_caps(void) {
+    double e_conv = 0.0, c_conv = 0.0, e = 0.0, c = 0.0;
+    ASSERT_EQ(posthf_point(GJF_EOMCCSD, "eomccsd", "H", "H", 2.12, 0, &e_conv, &c_conv), 0);
+    ASSERT_TRUE(posthf_point_tweak(GJF_EOMCCSD, "eomccsd", "H", "H", 2.12, 0, &e, &c, cap_eom1) != 0);
+    char route[64];
+    snprintf(route, sizeof(route), "# eomccsd/sto-3g");
+    load_diatomic_input(route, "H", "H", 2.12, 0);
+    g16_func *f = g16_func_open(GJF_EOMCCSD);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    job.eom_conv = 10.0f;
+    gdft_state st[4];
+    gdft_res res = { .states = st, .state_cap = 4 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+    check_scf_ok(&res);
+    if (!res.scf_unconv) {
+        ASSERT_TRUE(isfinite(res.energy) && fabs(res.energy - e_conv) > 0.01);
+        ASSERT_TRUE(res.n_ex >= 1 && isfinite(st[0].ha) && st[0].ha > 0.0);
+    }
+    g16_func_close(f);
+}
+
+/* staged CASSCF cap on stretched H2: one macro cannot satisfy the orbital gradient (clean -1). */
+static void t_drv_cas_caps(void) {
+    double e = 0.0, c = 0.0;
+    ASSERT_TRUE(posthf_point_tweak(GJF_CASSCF, "casscf(2,2)", "H", "H", 2.12, 0, &e, &c, cap_cas1) != 0);
+}
+
+/* staged CASSCF convergence tolerance: a huge gtol accepts the first macro's orbitals, stopping far from the
+ * converged energy; fails if cas_conv is unread (identical energies). LiH needs real orbital relaxation. */
+static void t_drv_cas_conv(void) {
+    double e0 = 0.0, c0 = 0.0, e1 = 0.0, c1 = 0.0;
+    ASSERT_EQ(posthf_point(GJF_CASSCF, "casscf(2,2)", "Li", "H", 1.595, 0, &e0, &c0), 0);
+    ASSERT_EQ(posthf_point_tweak(GJF_CASSCF, "casscf(2,2)", "Li", "H", 1.595, 0, &e1, &c1, tol_cas_huge), 0);
+    ASSERT_TRUE(isfinite(e1) && fabs(e1 - e0) > 1e-3);
+}
+
+/* staged CPHF tolerance on near water: a huge residual tolerance accepts the zero first guess, so the
+ * polarizability collapses far below the Gaussian reference (yy 5.21). Fails if cphf_conv is unread. */
+static void t_drv_cphf_caps(void) {
+    load_water_input("# hf/sto-3g", 0);
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    job.cphf_conv = 1e10f;
+    gdft_freq freq = { 0 };
+    gdft_res res = { .freq = &freq };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_POLAR, NULL, &res), 0);
+    check_scf_ok(&res);
+    if (!res.scf_unconv)
+        ASSERT_TRUE(isfinite(freq.polar[4]) && freq.polar[4] < 1.0f);
+    g16_func_close(f);
+}
+
+/* staged DensityFit thresholds on near water HF: destroying the screening (tol 1.0) or keeping only the
+ * dominant metric mode (0.99) must move the SCF (fail, unconv, or > mHa shift). Fails if unread. */
+static void t_drv_dfit_caps(void) {
+    double e_ref = 0.0, e = 0.0;
+    load_water_input("# hf/sto-3g", 0);
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    gdft_res r0 = { 0 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &r0), 0);
+    check_scf_ok(&r0);
+    e_ref = r0.energy;
+    job.dfit_tol = 1.0;
+    gdft_res r1 = { 0 };
+    const int s1 = gdft_job_run(&job, GDFT_SP, NULL, &r1);
+    ASSERT_TRUE(s1 != 0 || r1.scf_unconv || fabs(r1.energy - e_ref) > 1e-3);
+    job.dfit_tol = 0.0;
+    job.dfit_metric_tol = 0.99;
+    gdft_res r2 = { 0 };
+    const int s2 = gdft_job_run(&job, GDFT_SP, NULL, &r2);
+    e = r2.energy;
+    ASSERT_TRUE(s2 != 0 || r2.scf_unconv || fabs(e - e_ref) > 1e-3);
+    g16_func_close(f);
+}
+
+/* held-out monotonicity guard for the renormalized CISD energy: on closed-shell H2 the kind-4 amplitudes are
+ * the shared full-CCSD ones (the `linear' flag gates only the energy assembly, cc.c), so the FCI departure is
+ * exactly (1 - 1/norm2) of the correlation with norm2 = 1 + t2^2, growing strictly with bond length as static
+ * correlation grows (PySCF t2 norms 1.0052/1.0128/1.4768 at 0.5/0.74/2.12 A, all SCF-converged; predicted
+ * departures ~6.3e-5/2.6e-4/5.9e-2). Pins D(2.12) > D(0.74) > 0 with D = e_cisd - e_cc - direction only, no
+ * absolute values (200x margin on the kept link). The R = 0.5 link is dropped, not loosened: its 4x predicted
+ * margin is real but unresolvable under any SCF wobble, while a non-strict floor big enough to cover wobble
+ * would make the ordering vacuous; re-add it once SCF determinism is re-established. Cost: four tiny solves. */
+static void t_drv_cisd_norm(void) {
+    static const double RS[] = { 2.12, 0.74 };
+    double prev = 1e300;
+    for (size_t s = 0; s < sizeof(RS) / sizeof(RS[0]); s++) {
+        double e_cisd = 0.0, c_cisd = 0.0, e_cc = 0.0, c_cc = 0.0;
+        ASSERT_EQ(posthf_point(GJF_CISD, "cisd", "H", "H", RS[s], 0, &e_cisd, &c_cisd), 0);
+        ASSERT_EQ(posthf_point(GJF_CCSD, "ccsd", "H", "H", RS[s], 0, &e_cc, &c_cc), 0);
+        const double d = e_cisd - e_cc;
+        ASSERT_TRUE(isfinite(d) && d > 0.0 && d < prev);
+        prev = d;
+    }
+}
+
+/* hard two-electron checks: equilibrium, stretched (near-degenerate), and charged closed shells. QCISD, CCSD,
+ * CCSD(T), and QCISD(T) are all FCI here, so their totals agree far below the correlation scale. The CISD leg is
+ * not FCI: it renormalizes the linearized-CCSD energy by the norm (cc.c energy assembly), departing from FCI by
+ * (1 - 1/norm2) of the correlation - 2.6e-4 on equilibrium H2, ~5e-2 stretched - so it is pinned by sign and
+ * convergence instead of equality. MP2 correlation is a sum of non-positive terms, so its sign is exact. Cost per
+ * point: one tiny SCF plus a scalar-amplitude solve. */
+static void t_drv_posthf_2e(void) {
+    static const struct { const char *a, *b; double r; int chg; } SYS[] = {
+        { "H", "H", 0.74, 0 }, { "H", "H", 2.12, 0 }, { "He", "H", 1.50, 1 },
+    };
+    static const struct { int id; const char *m; int exact; } METH[] = {
+        { GJF_CISD, "cisd", 0 }, { GJF_QCISD, "qcisd", 1 }, { GJF_CCSD, "ccsd", 1 },
+        { GJF_CCSDT, "ccsd(t)", 1 }, { GJF_QCISDT, "qcisd(t)", 1 },
+        { GJF_MP2, "mp2", 0 }, { GJF_MP3, "mp3", 0 }, { GJF_MP4, "mp4", 0 }, { GJF_MP4SDQ, "mp4sdq", 0 },
+    };
+    for (size_t s = 0; s < sizeof(SYS) / sizeof(SYS[0]); s++) {
+        double e_cc = 0.0, c_cc = 0.0;
+        ASSERT_EQ(posthf_point(GJF_CCSD, "ccsd", SYS[s].a, SYS[s].b, SYS[s].r, SYS[s].chg, &e_cc, &c_cc), 0);
+        ASSERT_TRUE(isfinite(e_cc) && isfinite(c_cc) && c_cc <= 0.0);
+        for (size_t k = 0; k < sizeof(METH) / sizeof(METH[0]); k++) {
+            double e = 0.0, c = 0.0;
+            ASSERT_EQ(posthf_point(METH[k].id, METH[k].m, SYS[s].a, SYS[s].b, SYS[s].r, SYS[s].chg, &e, &c), 0);
+            ASSERT_TRUE(isfinite(e) && isfinite(c));
+            if (METH[k].exact)
+                ASSERT_NEAR(e, e_cc, 1e-4);
+            else if (METH[k].id == GJF_MP2 || METH[k].id == GJF_CISD)
+                ASSERT_TRUE(c <= 0.0);
+        }
+    }
+}
+
+/* CASSCF(2,2) on the two-electron set: variational against HF and FCI-equal to CCSD. Cost: one SCF plus a
+ * handful of four-determinant macro iterations. */
+static void t_drv_cas(void) {
+    static const struct { const char *a, *b; double r; int chg; } SYS[] = {
+        { "H", "H", 2.12, 0 }, { "He", "H", 1.50, 1 },
+    };
+    for (size_t s = 0; s < sizeof(SYS) / sizeof(SYS[0]); s++) {
+        double e_hf = 0.0, c_hf = 0.0, e_cas = 0.0, c_cas = 0.0, e_cc = 0.0, c_cc = 0.0;
+        ASSERT_EQ(posthf_point(GJF_HF, "hf", SYS[s].a, SYS[s].b, SYS[s].r, SYS[s].chg, &e_hf, &c_hf), 0);
+        ASSERT_EQ(posthf_point(GJF_CASSCF, "casscf(2,2)", SYS[s].a, SYS[s].b, SYS[s].r, SYS[s].chg, &e_cas, &c_cas),
+            0);
+        ASSERT_EQ(posthf_point(GJF_CCSD, "ccsd", SYS[s].a, SYS[s].b, SYS[s].r, SYS[s].chg, &e_cc, &c_cc), 0);
+        ASSERT_TRUE(isfinite(e_cas) && e_cas <= e_hf + 1e-6);
+        ASSERT_NEAR(e_cas, e_cc, 1e-4);
+    }
+    /* polyatomic anchor: distorted water stays variational too */
+    load_water_input("# hf/sto-3g", 1);
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    if (!hf)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 2, ERR, sizeof(ERR)), 0);
+    gdft_res rhf = { 0 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &rhf), 0);
+    check_scf_ok(&rhf);
+    g16_func *cas = g16_func_open(GJF_CASSCF);
+    ASSERT_TRUE(cas != NULL);
+    if (!cas) {
+        g16_func_close(hf);
+        return;
+    }
+    load_water_input("# casscf(2,2)/sto-3g", 1);
+    ASSERT_EQ(g16_job_init(&job, &in, cas, 2, ERR, sizeof(ERR)), 0);
+    gdft_res rcas = { 0 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &rcas), 0);
+    check_scf_ok(&rcas);
+    if (!rcas.scf_unconv)
+        ASSERT_TRUE(isfinite(rcas.energy) && rcas.energy <= rhf.energy + 1e-6);
+    g16_func_close(hf), g16_func_close(cas);
+    /* ionic anchor: LiH CASSCF(2,2) at 1.595 A needs real orbital relaxation (frozen Li 1s + 3 virtuals);
+     * the fixed-HF-eps preconditioner exhausted the macro budget here (test_cli run_ok pin). */
+    load_diatomic_input("# hf/sto-3g", "Li", "H", 1.595, 0);
+    g16_func *lihf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(lihf != NULL);
+    if (!lihf)
+        return;
+    ASSERT_EQ(g16_job_init(&job, &in, lihf, 2, ERR, sizeof(ERR)), 0);
+    gdft_res lihr = { 0 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &lihr), 0);
+    check_scf_ok(&lihr);
+    g16_func *licas = g16_func_open(GJF_CASSCF);
+    ASSERT_TRUE(licas != NULL);
+    if (!licas) {
+        g16_func_close(lihf);
+        return;
+    }
+    load_diatomic_input("# casscf(2,2)/sto-3g", "Li", "H", 1.595, 0);
+    ASSERT_EQ(g16_job_init(&job, &in, licas, 2, ERR, sizeof(ERR)), 0);
+    gdft_res licar = { 0 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &licar), 0);
+    check_scf_ok(&licar);
+    if (!licar.scf_unconv) {
+        ASSERT_TRUE(isfinite(licar.energy) && licar.energy <= lihr.energy + 1e-6);
+        ASSERT_TRUE(licar.e_corr <= 0.0);
+    }
+    g16_func_close(lihf), g16_func_close(licas);
+}
+
+/* EOM-CCSD ground-state reuse plus positive finite excitations on H2 (equilibrium and stretched) and HeH+.
+ * The gaps here are diagonal orbital differences, so only contracts are pinned; absolute PySCF agreement needs
+ * real EOM-CCSD eigenvectors on the cluster. Cost: one SCF plus the scalar CCSD solve and a 1x1 gap. */
+static void t_drv_eom(void) {
+    static const struct { const char *a, *b; double r; int chg; } SYS[] = {
+        { "H", "H", 0.74, 0 }, { "H", "H", 2.12, 0 }, { "He", "H", 1.50, 1 },
+    };
+    g16_func *f = g16_func_open(GJF_EOMCCSD);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    for (size_t s = 0; s < sizeof(SYS) / sizeof(SYS[0]); s++) {
+        char route[64];
+        snprintf(route, sizeof(route), "# eomccsd/sto-3g");
+        load_diatomic_input(route, SYS[s].a, SYS[s].b, SYS[s].r, SYS[s].chg);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+        gdft_state st[4];
+        gdft_res res = { .states = st, .state_cap = 4 };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+        ASSERT_TRUE(res.n_ex >= 1);
+        ASSERT_TRUE(isfinite(res.e_corr) && res.e_corr <= 0.0);
+        for (int k = 0; k < res.n_ex; k++) {
+            ASSERT_TRUE(isfinite(st[k].ha) && st[k].ha > 0.0);
+            ASSERT_EQ(st[k].mult, 1);
+        }
+    }
+    g16_func_close(f);
+}
+
+typedef struct { int n; double e_first, e_last, t_last, f_last; } md_hist_t;
+
+typedef struct { int n; double k0, e0, elast; } dke_hist_t;
+
+/* sampling hist: per-point energies with step-0 markers delimiting trajectories (no gdft_md_pt change) */
+typedef struct { int n; int nstep0; double e[64]; double tkl; } samp_hist_t;
+static void on_samp_hist(void *ctx, const gdft_md_pt *pt) {
+    samp_hist_t *h = ctx;
+    if (pt->step == 0)
+        h->nstep0++;
+    if (h->n < 64)
+        h->e[h->n] = pt->e_tot;
+    h->tkl = pt->temp_k;
+    h->n++;
+}
+static void on_dke_hist(void *ctx, const gdft_md_pt *pt) {
+    dke_hist_t *h = ctx;
+    if (!h->n) {
+        h->k0 = pt->e_kin;
+        h->e0 = pt->e_tot;
+    }
+    h->elast = pt->e_tot;
+    h->n++;
+}
+
+/* DKE initial-kinetic-energy target: step-0 e_kin must equal DKE (fails if the knob is unread - the thermal
+ * default would give 0.5*dof*kB*T instead), reruns must be bitwise identical, and NVE must conserve like the
+ * thermal path. Held-out on H2O; explicit vel_in keeps its directions and takes only the DKE scale. */
+static void t_drv_md_dke(void) {
+    static const double DKE = 0.001; /* Hartree, distinct from any thermal default */
+    load_diatomic_input("# hf/sto-3g", "H", "H", 0.80, 0);
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    job.md_dke = DKE;
+    double xyz[6], xyz2[6];
+    dke_hist_t h = { 0 }, h2 = { 0 };
+    gdft_res res = { 0 }, res2 = { 0 };
+    ASSERT_EQ(gdft_md_run(&job, 0, 0, 2, 0.5, 0.0, NULL, on_dke_hist, &h, xyz, &res), 0);
+    ASSERT_TRUE(res.converged && h.n == 3);
+    ASSERT_TRUE(isfinite(h.k0) && fabs(h.k0 - DKE) < 1e-12);
+    ASSERT_TRUE(isfinite(h.elast) && fabs(h.elast - h.e0) < 1e-3);
+    ASSERT_TRUE(fabs(xyz[5] - job.xyz[5]) > 0.0);
+    ASSERT_EQ(gdft_md_run(&job, 0, 0, 2, 0.5, 0.0, NULL, on_dke_hist, &h2, xyz2, &res2), 0);
+    ASSERT_NEAR(h2.elast, h.elast, 0.0);
+    g16_func_close(f);
+    /* explicit velocities keep their directions, rescaled to DKE */
+    load_diatomic_input("# hf/sto-3g", "H", "H", 0.80, 0);
+    g16_func *fv = g16_func_open(GJF_HF);
+    ASSERT_TRUE(fv != NULL);
+    if (!fv)
+        return;
+    gdft_job jobv;
+    ASSERT_EQ(g16_job_init(&jobv, &in, fv, 2, ERR, sizeof(ERR)), 0);
+    jobv.md_dke = DKE;
+    static const double VIN[6] = { 0.01, -0.02, 0.03, -0.01, 0.02, -0.03 };
+    dke_hist_t hv = { 0 };
+    gdft_res resv = { 0 };
+    double xyzv[6];
+    ASSERT_EQ(gdft_md_run(&jobv, 0, 0, 2, 0.5, 0.0, VIN, on_dke_hist, &hv, xyzv, &resv), 0);
+    ASSERT_TRUE(resv.converged && isfinite(hv.k0) && fabs(hv.k0 - DKE) < 1e-12);
+    g16_func_close(fv);
+    /* H2O held-out: same contract on a polyatomic */
+    load_water_input("# hf/sto-3g", 0);
+    g16_func *fw = g16_func_open(GJF_HF);
+    ASSERT_TRUE(fw != NULL);
+    if (!fw)
+        return;
+    gdft_job jobw;
+    ASSERT_EQ(g16_job_init(&jobw, &in, fw, 2, ERR, sizeof(ERR)), 0);
+    jobw.md_dke = DKE;
+    dke_hist_t hw = { 0 };
+    gdft_res resw = { 0 };
+    double xyzw[9];
+    ASSERT_EQ(gdft_md_run(&jobw, 0, 0, 2, 0.5, 0.0, NULL, on_dke_hist, &hw, xyzw, &resw), 0);
+    ASSERT_TRUE(resw.converged && hw.n == 3);
+    ASSERT_TRUE(isfinite(hw.k0) && fabs(hw.k0 - DKE) < 1e-12);
+    ASSERT_TRUE(isfinite(hw.elast) && fabs(hw.elast - hw.e0) < 1e-3);
+    g16_func_close(fw);
+}
+
+/* Multi-trajectory sampling: NTraj=2 with one seed twice must be bitwise identical; different seeds must both
+ * converge and differ; single-traj delegation must match gdft_md_run exactly (NTraj=0 and 1); explicit vel_in
+ * with sampling is rejected. Step-0 markers delimit trajectories without changing gdft_md_pt. */
+static void t_drv_md_sample(void) {
+    load_diatomic_input("# hf/sto-3g", "H", "H", 0.80, 0);
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    job.md_ntraj = 2;
+    job.md_seed = 12345;
+    double xyz[2 * 6], xyzb[2 * 6], xyzc[2 * 6];
+    samp_hist_t h = { 0 }, h2 = { 0 }, h3 = { 0 };
+    gdft_res r1 = { 0 }, r2 = { 0 }, r3 = { 0 };
+    ASSERT_EQ(gdft_md_sample(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &h, xyz, &r1), 0);
+    ASSERT_TRUE(r1.converged && h.n == 6 && h.nstep0 == 2 && isfinite(r1.energy));
+    ASSERT_EQ(gdft_md_sample(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &h2, xyzb, &r2), 0);
+    ASSERT_TRUE(r2.converged && h2.n == h.n && h2.nstep0 == h.nstep0);
+    for (int i = 0; i < h.n && i < 64; i++)
+        ASSERT_NEAR(h2.e[i], h.e[i], 0.0);
+    for (int i = 0; i < 12; i++)
+        ASSERT_NEAR(xyzb[i], xyz[i], 0.0);
+    job.md_seed = 54321;
+    ASSERT_EQ(gdft_md_sample(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &h3, xyzc, &r3), 0);
+    ASSERT_TRUE(r3.converged && h3.n == 6 && h3.nstep0 == 2 && isfinite(r3.energy));
+    double d2 = 0.0;
+    for (int i = 0; i < 12; i++) {
+        const double d = xyzc[i] - xyz[i];
+        d2 += d * d;
+    }
+    ASSERT_TRUE(d2 > 0.0);
+    /* single-traj delegation matches gdft_md_run bitwise (NTraj=0 and 1) */
+    for (int nt = 0; nt < 2; nt++) {
+        job.md_ntraj = nt;
+        job.md_seed = 0;
+        samp_hist_t hd = { 0 }, hr = { 0 };
+        double xyzd[6], xyzr[6];
+        gdft_res rd = { 0 }, rr = { 0 };
+        ASSERT_EQ(gdft_md_sample(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &hd, xyzd, &rd), 0);
+        ASSERT_EQ(gdft_md_run(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &hr, xyzr, &rr), 0);
+        ASSERT_TRUE(hd.nstep0 == 1 && hr.nstep0 == 1 && hd.n == hr.n);
+        for (int i = 0; i < hd.n && i < 64; i++)
+            ASSERT_NEAR(hd.e[i], hr.e[i], 0.0);
+        for (int i = 0; i < 6; i++)
+            ASSERT_NEAR(xyzd[i], xyzr[i], 0.0);
+    }
+    /* explicit vel_in is single-trajectory only in sampling mode */
+    job.md_ntraj = 2;
+    job.md_seed = 0;
+    static const double VIN[6] = { 0.01, -0.02, 0.03, -0.01, 0.02, -0.03 };
+    gdft_res rv = { 0 };
+    ASSERT_TRUE(gdft_md_sample(&job, 0, 0, 2, 0.5, 0.0, VIN, NULL, NULL, NULL, &rv) != 0);
+    /* NVT reservoir temperature is read: identical starts (same seed) must diverge once the thermostat
+     * engages, so step 0 matches bit-exactly while step 1 already differs; a dead md_rtemp would keep the runs
+     * identical. ntraj=1 keeps the sampling path (seed set); md_temp=100 is the control thermostat. */
+    job.md_ntraj = 1;
+    job.md_seed = 77;
+    job.md_rtemp = 500.0;
+    samp_hist_t ht = { 0 }, hc = { 0 };
+    gdft_res rt = { 0 }, rc = { 0 };
+    ASSERT_EQ(gdft_md_sample(&job, 0, 1, 2, 100.0, 0.0, NULL, on_samp_hist, &ht, NULL, &rt), 0);
+    job.md_rtemp = 0.0;
+    ASSERT_EQ(gdft_md_sample(&job, 0, 1, 2, 100.0, 0.0, NULL, on_samp_hist, &hc, NULL, &rc), 0);
+    ASSERT_TRUE(rt.converged && rc.converged && ht.nstep0 == 1 && hc.nstep0 == 1);
+    ASSERT_TRUE(ht.n == 3 && hc.n == 3);
+    ASSERT_TRUE(isfinite(ht.e[0]) && isfinite(hc.e[0]));
+    ASSERT_NEAR(ht.e[0], hc.e[0], 0.0);
+    ASSERT_TRUE(isfinite(ht.e[1]) && isfinite(hc.e[1]) && ht.e[1] != hc.e[1]);
+    g16_func_close(f);
+}
+
+static void on_md_hist(void *ctx, const gdft_md_pt *pt) {
+    md_hist_t *h = ctx;
+    if (!h->n)
+        h->e_first = pt->e_tot;
+    h->e_last = pt->e_tot;
+    h->t_last = pt->temp_k;
+    h->f_last = pt->e_fict;
+    h->n++;
+}
+
+/* two NVE steps on off-equilibrium H2: the point count pins maxpoints, a rerun pins determinism, and ADMP
+ * reports non-negative fictitious energy. Cost: three tiny SCF/gradient evaluations per run. */
+static void t_drv_md(void) {
+    for (int admp = 0; admp < 2; admp++) {
+        load_diatomic_input("# hf/sto-3g", "H", "H", 0.80, 0);
+        g16_func *f = g16_func_open(GJF_HF);
+        ASSERT_TRUE(f != NULL);
+        if (!f)
+            return;
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+        const double z0 = job.xyz[5];
+        gdft_prop prop = { 0 };
+        prop.nmo = 2;
+        prop.nocc = 1;
+        double xyz[6], xyz2[6];
+        md_hist_t h = { 0 }, h2 = { 0 };
+        gdft_res res = { 0 }, res2 = { 0 };
+        if (admp)
+            res.prop = res2.prop = &prop;
+        ASSERT_EQ(gdft_md_run(&job, admp, 0, 2, 0.5, 0.0, NULL, on_md_hist, &h, xyz, &res), 0);
+        ASSERT_TRUE(res.converged);
+        ASSERT_EQ(res.steps, 2);
+        ASSERT_EQ(h.n, 3);
+        ASSERT_TRUE(isfinite(h.e_last) && isfinite(h.t_last) && h.t_last >= 0.0);
+        ASSERT_TRUE(fabs(xyz[5] - z0) > 0.0);
+        ASSERT_NEAR(h.e_last, h.e_first, 1e-3);
+        if (admp)
+            ASSERT_TRUE(isfinite(h.f_last) && h.f_last >= 0.0);
+        ASSERT_EQ(gdft_md_run(&job, admp, 0, 2, 0.5, 0.0, NULL, on_md_hist, &h2, xyz2, &res2), 0);
+        ASSERT_NEAR(h2.e_last, h.e_last, 0.0);
+        g16_func_close(f);
+    }
+}
+
+typedef struct { int n; double e[8]; } irc_hist_t;
+
+static void on_irc_hist(void *ctx, const gdft_irc_pt *pt) {
+    irc_hist_t *h = ctx;
+    if (h->n < 8)
+        h->e[h->n] = pt->energy;
+    h->n++;
+}
+
+/* F-delegated behavioral pin: ONIOM electrostatic-embedding scale. oniom_scale=0 keeps the neutral default
+ * (1.0); 2.0 doubles the low-layer Mulliken embedding charges, which must move Model_H (proves the knob is read;
+ * identical energies would mean a silent ignore). Water dimer, HF/sto-3g both layers, no link atoms, embed=1.
+ * Cost: two 3-SCF ONIOM points. */
+static void t_drv_oniom_scale(void) {
+    static const char INPUT[] = "# hf/sto-3g\n\ndimer\n\n0 1\nO 0 0 0\nH 0.7572 0.586 0\nH -0.7572 0.586 0\nO 0 0 2.9\nH 0.7572 -0.586 2.9\nH -0.7572 -0.586 2.9\n\n";
+    const char *cur = INPUT;
+    char err[256];
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    static const int LAY[6] = { 0, 0, 0, 1, 1, 1 };
+    static const int LHOST[6] = { -1, -1, -1, -1, -1, -1 };
+    static const int LZ[6] = { 0, 0, 0, 0, 0, 0 };
+    static const double LSC[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    gdft_oniom_spec sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.nlayers = 2;
+    sp.embed = 1;
+    sp.funcs[0] = sp.funcs[1] = job.func;
+    sp.bases[0] = sp.bases[1] = job.basis;
+    sp.elems[0] = sp.elems[1] = job.elems;
+    sp.nelems[0] = sp.nelems[1] = job.nelem;
+    sp.nddo[0] = sp.nddo[1] = 0;
+    sp.layer = LAY;
+    sp.link_host = LHOST;
+    sp.link_z = LZ;
+    sp.link_scale = LSC;
+    double xyz[18];
+    gdft_res r0 = { 0 }, r1 = { 0 };
+    job.oniom_scale = 0.0;
+    ASSERT_EQ(gdft_oniom_run(&job, &sp, GDFT_SP, 0, xyz, &r0), 0);
+    job.oniom_scale = 2.0;
+    ASSERT_EQ(gdft_oniom_run(&job, &sp, GDFT_SP, 0, xyz, &r1), 0);
+    ASSERT_TRUE(isfinite(r0.energy) && isfinite(r1.energy));
+    printf("oniom scale: E0=%.10f E1=%.10f dE=%.2e\n", r0.energy, r1.energy, r1.energy - r0.energy);
+    ASSERT_TRUE(fabs(r1.energy - r0.energy) > 1e-6);
+    g16_func_close(f);
+}
+
+/* ROHF DF-truncation dose response on NH4(2+) doublet/def2svp (test_mol ammonium_sp_rohf geometry) plus a
+ * nitrogen-quartet held-out case: tightening screening+metric to 1e-12 must barely move the converged SCF (fit
+ * converged, so DF truncation contributes << 2e-3 and cannot explain that miss). PySCF ROHF agrees with gdft to
+ * 7e-6 on NH4(2+), so this guards the fit, not the reference. Cost: four tiny ROHF SCFs. */
+static const char NH4_TEXT[] = "# rohf/def2svp\n\nnh4\n\n2 2\nN 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63\n\n";
+static const char NQ_TEXT[] = "# rohf/sto-3g\n\nnq\n\n0 4\nN 0 0 0\n\n";
+
+static int rohf_point(const char *text, double tol, double metric_tol, double *e_out) {
+    const char *cur = text;
+    char err[256];
+    if (gjf_next(&cur, &in, err, sizeof(err)) != 1)
+        return -1;
+    g16_func *f = g16_func_open(GJF_HF);
+    if (!f)
+        return -1;
+    gdft_job job;
+    int st = -1;
+    if (g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)) == 0) {
+        job.dfit_tol = tol;
+        job.dfit_metric_tol = metric_tol;
+        gdft_res res = { 0 };
+        st = gdft_job_run(&job, GDFT_SP, NULL, &res);
+        check_scf_ok(&res);
+        if (res.scf_unconv)
+            st = -1;
+        else
+            *e_out = res.energy;
+    }
+    g16_func_close(f);
+    return st;
+}
+
+static void t_drv_rohf_dfit(void) {
+    double e0 = 0.0, e1 = 0.0;
+    ASSERT_EQ(rohf_point(NH4_TEXT, 0.0, 0.0, &e0), 0);
+    ASSERT_EQ(rohf_point(NH4_TEXT, 1e-12, 1e-12, &e1), 0);
+    ASSERT_TRUE(isfinite(e0) && isfinite(e1) && fabs(e1 - e0) < 1e-5);
+    ASSERT_EQ(rohf_point(NQ_TEXT, 0.0, 0.0, &e0), 0);
+    ASSERT_EQ(rohf_point(NQ_TEXT, 1e-12, 1e-12, &e1), 0);
+    ASSERT_TRUE(isfinite(e0) && isfinite(e1) && fabs(e1 - e0) < 1e-5);
+}
+
+/* F-delegated behavioral pin: PBC NCell widening monotonicity. A 1D H2 chain is gapped, so its lattice sum
+ * converges smoothly: successive widenings (mlim 2 -> 4 -> 8) must contract up to double-precision noise
+ * (1e-10 slack on ~2 Ha totals). All runs must complete finite within the iteration cap (pbc.c PBC_MAXIT).
+ * Geometry complements test_mol h2_pbc_gamma (there: H2 along the z chain axis, tv 2.0 A; here: H2 transverse,
+ * tv 6 bohr along x, sparse images); the absolute energy stays that test's pin, this one pins widening. */
+static void t_drv_pbc_ncell(void) {
+    load_diatomic_input("# hf/sto-3g", "H", "H", 0.74, 0);
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    job.n_tv = 1;
+    for (int i = 0; i < 9; i++)
+        job.tv[i] = 0.0;
+    job.tv[0] = 6.0;
+    job.pbc_nk = 1;
+    double e[3] = { 0.0, 0.0, 0.0 };
+    const int widen[3] = { 0, 4, 8 };
+    for (int k = 0; k < 3; k++) {
+        job.pbc_ncell_min = widen[k];
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_pbc_run(&job, GDFT_SP, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy) && res.iters < 60);
+        e[k] = res.energy;
+        printf("pbc ncell=%d E=%.10f iters=%d\n", widen[k], e[k], res.iters);
+    }
+    ASSERT_TRUE(fabs(e[2] - e[1]) <= fabs(e[1] - e[0]) + 1e-10);
+    g16_func_close(f);
+}
+
+/* distorted water: the trace length pins maxpoints per direction and every point stays finite. Cost: one
+ * analytic Hessian plus up to five gradient evaluations (HF/sto-3g). */
+static void t_drv_irc(void) {
+    g16_func *f = g16_func_open(GJF_HF);
+    ASSERT_TRUE(f != NULL);
+    if (!f)
+        return;
+    load_water_input("# hf/sto-3g", 1);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    double xyz[9];
+    irc_hist_t h = { 0 }, fwd = { 0 };
+    gdft_res res = { 0 }, res2 = { 0 };
+    ASSERT_EQ(gdft_irc_run(&job, 0, 2, 0.0, on_irc_hist, &h, xyz, &res), 0);
+    ASSERT_TRUE(h.n >= 1 && h.n <= 5);
+    for (int i = 0; i < h.n && i < 8; i++)
+        ASSERT_TRUE(isfinite(h.e[i]));
+    for (int i = 0; i < 9; i++)
+        ASSERT_TRUE(isfinite(xyz[i]));
+    ASSERT_EQ(gdft_irc_run(&job, 1, 1, 0.0, on_irc_hist, &fwd, xyz, &res2), 0);
+    ASSERT_TRUE(fwd.n >= 1 && fwd.n <= 2);
+    g16_func_close(f);
+}
+
 int main(void) {
     t_drv_bxc();
     t_drv_zgrad();
@@ -1001,6 +1692,24 @@ int main(void) {
     root_grad_matches_differences(plain, 4, "HF");
     g16_func_close(plain);
     t_drv_opt();
+    t_drv_posthf_2e();
+    t_drv_cisd_norm();
+    t_drv_cc_caps();
+    t_drv_nzcore();
+    t_drv_cas();
+    t_drv_cas_caps();
+    t_drv_cas_conv();
+    t_drv_eom();
+    t_drv_eom_caps();
+    t_drv_cphf_caps();
+    t_drv_dfit_caps();
+    t_drv_md();
+    t_drv_md_dke();
+    t_drv_md_sample();
+    t_drv_irc();
+    t_drv_oniom_scale();
+    t_drv_pbc_ncell();
+    t_drv_rohf_dfit();
     opt_coords_match_geometry(f);
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);

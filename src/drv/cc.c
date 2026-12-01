@@ -1,4 +1,10 @@
-/* Closed-shell spatial CCSD and CCSD(T) from DF 3-index MO integrals in float32. */
+/* Closed-shell spatial CCSD and CCSD(T) from DF 3-index MO integrals in float32.
+ * Iteration cap and residual tolerance: job->cc_maxcyc overrides CC_MAXIT and job->cc_tol overrides CC_TOL below
+ * (non-positive keeps each default); the fixed-count MP3/MP4SDQ legs (kinds 5-7) stop after their non-iterative
+ * update count instead. An iterative kind that leaves the loop above the resolved tolerance returns -1 so the
+ * driver fails loudly like Gaussian instead of reporting an unconverged correlation energy. EOM-CCSD and SAC-CI
+ * reuse this ground-state solve through their own job->eom_maxcyc/job->eom_conv caps (0 keeps the same defaults);
+ * Brueckner (BD) orbitals have no engine and stay rejected upstream. */
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
@@ -66,13 +72,17 @@ static void cc_diis(int cnt, int64_t n, float *const *xs, float *const *es, floa
             x_out[k] += (float)c[i] * xs[i][k];
 }
 
-int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, double *e_corr) {
+static int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int maxit_cap,
+    float tol, double *e_corr) {
     const int triples = (kind == 1 || kind == 3 || kind == 7);
     if (!w->dfb || w->df.pack || mol->nspin != 1)
         return -1;
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
-    const int64_t core = job->nfrozen > 0 ? job->nfrozen : 0;
+    /* Gen NZCore stages extra frozen core; 0 keeps the nfrozen default bit-identically */
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
     const int64_t o = mol->nel[0] - core, v = nmo - mol->nel[0], m = o + v;
     if (o <= 0 || v <= 0)
         return *e_corr = 0.0, 0;
@@ -125,8 +135,9 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     int diis_cnt = 0;
     float prev_r = 1e9f;
     double ec = 0.0;
-    const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3
-                                                                 : CC_MAXIT;
+    /* fixed-count MP3/MP4 legs need no residual check; kinds 0-4 must meet tol */
+    int conv = (kind == 5 || kind == 6 || kind == 7);
+    const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3 : maxit_cap;
     const int linear = (kind >= 2); /* QCISD, CISD, MP3, MP4 omit quadratic/cubic T1^2 terms */
     for (int it = 0; it < maxit; it++) {
         for (int64_t i = 0; i < o; i++)
@@ -325,7 +336,9 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 const float diff = t1n - t1[i * v + a];
                 r1[i * v + a] = diff;
                 t1[i * v + a] = t1n;
-                if (fabsf(diff) > max_r)
+                /* NaN-aware maximum: a NaN residual must poison max_r (fail loudly at the cap) rather than
+                 * compare-false through a 0.0 maximum into false convergence below. */
+                if (!(fabsf(diff) <= max_r))
                     max_r = fabsf(diff);
             }
         for (int64_t i = 0; i < o; i++)
@@ -338,9 +351,23 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                         const float diff = t2n - t2[idx];
                         r2[idx] = diff;
                         t2[idx] = t2n;
-                        if (fabsf(diff) > max_r)
+                        if (!(fabsf(diff) <= max_r))
                             max_r = fabsf(diff);
                     }
+
+        /* Fail fast on a hopeless iterate: a non-finite update norm means the Jacobi map has overflowed
+         * (near-degenerate denominators under the MP2-guess start feed quadratic blow-up, DIIS then
+         * extrapolates into inf and NaN poisons every later residual). float32 inf/NaN cannot recover
+         * here (inf - inf is NaN, NaN comparisons are false), so the cap below would return the same -1
+         * after burning the remaining iterations; exit now with the identical verdict. Healthy solves
+         * never trigger this: the H2/HeH+ legs peak at max_r ~ 1e-1 and decrease monotonically. */
+        if (!isfinite(max_r)) {
+            free(eri), free(t1), free(t2), free(r1), free(r2), free(tau), free(tau_t), free(foo), free(fvv),
+                free(loo), free(lvv), free(fov), free(woo), free(wvv), free(wvoov), free(wvovo);
+            for (int i = 0; i < CC_DIIS; i++)
+                free(d_x[i]), free(d_e[i]);
+            return -1;
+        }
 
         if (diis_cnt == CC_DIIS) {
             float *tx = d_x[0], *te = d_e[0];
@@ -391,16 +418,17 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 norm2 += (double)t2[k] * (double)t2[k];
             ec /= norm2;
         }
-        if (kind == 4) {
-            double norm2 = 1.0;
-            for (int64_t k = 0; k < o * v; k++)
-                norm2 += 2.0 * (double)t1[k] * (double)t1[k];
-            for (int64_t k = 0; k < o2 * v2; k++)
-                norm2 += (double)t2[k] * (double)t2[k];
-            ec /= norm2;
-        }
-        if (max_r < CC_TOL)
+        if (max_r < tol) {
+            conv = 1;
             break;
+        }
+    }
+    if (!conv) {
+        free(eri), free(t1), free(t2), free(r1), free(r2), free(tau), free(tau_t), free(foo), free(fvv),
+            free(loo), free(lvv), free(fov), free(woo), free(wvv), free(wvoov), free(wvovo);
+        for (int i = 0; i < CC_DIIS; i++)
+            free(d_x[i]), free(d_e[i]);
+        return -1;
     }
 
     if (triples) {
@@ -456,6 +484,15 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         gdft_arena_free(tmark);
     }
 
+    /* no non-finite correlation energy leaves with st==0, from any leg or the (T) correction above */
+    if (!isfinite(ec)) {
+        free(eri), free(t1), free(t2), free(r1), free(r2), free(tau), free(tau_t), free(foo), free(fvv),
+            free(loo), free(lvv), free(fov), free(woo), free(wvv), free(wvoov), free(wvovo);
+        for (int i = 0; i < CC_DIIS; i++)
+            free(d_x[i]), free(d_e[i]);
+        return -1;
+    }
+
 #undef ERI
     *e_corr = ec;
     free(eri), free(t1), free(t2), free(r1), free(r2), free(tau), free(tau_t), free(foo), free(fvv),
@@ -469,13 +506,26 @@ int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int
     return gdft_posthf_cc(w, job, mol, triples ? 1 : 0, e_corr);
 }
 
+int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, double *e_corr) {
+    /* CC/QCI/CI MaxCyc and Convergence override the defaults; non-positive keeps CC_MAXIT/CC_TOL */
+    const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
+    const float tol = job->cc_tol > 0.0f ? job->cc_tol : CC_TOL;
+    return posthf_cc_capped(w, job, mol, kind, maxit, tol, e_corr);
+}
+
 int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
     double ec = 0.0;
-    if (gdft_posthf_cc(w, job, mol, 0, &ec) != 0)
+    /* EOM MaxCyc/Convergence cap the reused ground-state solve; 0 keeps the CC defaults, not the CC job caps */
+    const int maxit = job->eom_maxcyc > 0 ? job->eom_maxcyc : CC_MAXIT;
+    const float tol = job->eom_conv > 0.0f ? job->eom_conv : CC_TOL;
+    if (posthf_cc_capped(w, job, mol, 0, maxit, tol, &ec) != 0)
         return -1;
     res->e_corr = ec;
     res->energy += ec;
-    const int64_t core = job->nfrozen > 0 ? job->nfrozen : 0;
+    /* Gen NZCore stages extra frozen core; 0 keeps the nfrozen default bit-identically */
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
     const int64_t o = mol->nel[0] - core, v = w->nmo - mol->nel[0];
     if (o <= 0 || v <= 0)
         return 0;

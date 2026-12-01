@@ -31,7 +31,10 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         return -1;
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
-    const int64_t core = job->nfrozen > 0 ? job->nfrozen : 0;
+    /* Gen NZCore stages extra frozen core; 0 keeps the nfrozen default bit-identically */
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
     const int ns = m->nspin;
 
     if (ns == 1) {
