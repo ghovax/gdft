@@ -94,8 +94,80 @@ static int read_modred(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
     while (gjf_line(rd, line) && !gjf_blank(line)) {
         const int n = gjf_split(line, " \t", tok);
-        if (!strncasecmp(tok[0], "atoms=", 6) || !strcasecmp(tok[0], "atoms") || !strncasecmp(tok[0], "notatoms=", 9) || !strcasecmp(tok[0], "notatoms"))
-            return gjf_fail(rd, "atom selections are not supported: %s", tok[0]);
+        if (!strncasecmp(tok[0], "atoms=", 6) || !strcasecmp(tok[0], "atoms") || !strncasecmp(tok[0], "notatoms=", 9) || !strcasecmp(tok[0], "notatoms")) {
+            /* NMR Atoms=/NotAtoms= section lines stage the output-filter selection (engine stays all-atom);
+             * anything else keeps the loud reject below. Route inline lists land in the same fields. */
+            if (!(job->prop_flags & 1))
+                return gjf_fail(rd, "atom selections are not supported: %s", tok[0]);
+            const int excl = !strncasecmp(tok[0], "notatoms", 8);
+            if (job->nmr_sel && job->nmr_sel != (excl ? 2 : 1))
+                return gjf_fail(rd, "NMR takes one Atoms or NotAtoms selection: %s", tok[0]);
+            char *eq = strchr(line, '=');
+            char vb[LINE_CAP];
+            if (eq)
+                snprintf(vb, sizeof(vb), "%s", eq + 1);
+            else {
+                const char *sp = strchr(line, ' ');
+                const char *tb = strchr(line, '\t');
+                const char *st = sp && tb ? (sp < tb ? sp : tb) : (sp ? sp : tb);
+                if (!st)
+                    return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", tok[0]);
+                snprintf(vb, sizeof(vb), "%s", st);
+            }
+            char *vs = gjf_trim(vb);
+            if (*vs == '(') {
+                const size_t vl = strlen(vs);
+                if (vl < 2 || vs[vl - 1] != ')')
+                    return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", tok[0]);
+                vs[vl - 1] = 0, vs++;
+            }
+            const char *p = vs;
+            int added = 0;
+            while (*p) {
+                while (*p == ' ' || *p == '\t' || *p == ',')
+                    p++;
+                if (!*p)
+                    break;
+                char *e = NULL;
+                const long a = strtol(p, &e, 10);
+                if (e == p)
+                    return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", tok[0]);
+                p = e;
+                long b = a;
+                if (*p == '-') {
+                    p++;
+                    const long c = strtol(p, &e, 10);
+                    if (e == p)
+                        return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", tok[0]);
+                    b = c, p = e;
+                }
+                if (a < 1 || b < 1 || a > job->natm || b > job->natm || b < a)
+                    return gjf_fail(rd, "NMR Atoms needs indices 1..%d: %s", job->natm, tok[0]);
+                for (long k = a; k <= b; k++) {
+                    int dup = 0;
+                    for (int q = 0; q < job->nmr_nsel; q++)
+                        if (job->nmr_sel_idx[q] == (int)k - 1) {
+                            dup = 1;
+                            break;
+                        }
+                    if (!dup) {
+                        if (job->nmr_nsel >= GJF_MAXATM)
+                            return gjf_fail(rd, "NMR Atoms needs indices 1..%d: %s", job->natm, tok[0]);
+                        job->nmr_sel_idx[job->nmr_nsel++] = (int)k - 1, added++;
+                    }
+                }
+                while (*p == ' ' || *p == '\t')
+                    p++;
+                if (*p == ',')
+                    p++;
+                else if (*p)
+                    return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", tok[0]);
+            }
+            if (!added && !job->nmr_nsel)
+                return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", tok[0]);
+            job->nmr_sel = excl ? 2 : 1;
+            continue;
+        }
         if (n < 3)
             continue;
         const char k = (char)toupper((unsigned char)tok[0][0]);
@@ -146,6 +218,31 @@ static int read_charges(gjf_rd *rd, gjf_job *job) {
         job->chg_xyz[3 * k + 2] = z * BOHR_ANG;
         job->chg_q[k] = q;
     }
+    return 0;
+}
+
+/* extra SCRF cavity spheres after the molecule: x y z radius lines in angstrom, blank-terminated */
+static int read_extra_sph(gjf_rd *rd, gjf_job *job) {
+    char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
+    while (gjf_line(rd, line) && !gjf_blank(line)) {
+        const int n = gjf_split(line, " \t,", tok);
+        if (n != 4)
+            return gjf_fail(rd, "ExtraSph expects x y z radius per line");
+        if (job->solv_nextra >= GJF_MAXCHG)
+            return gjf_fail(rd, "too many extra cavity spheres");
+        double x = 0.0, y = 0.0, z = 0.0, rr = 0.0;
+        if (!gjf_num(tok[0], &x) || !gjf_num(tok[1], &y) || !gjf_num(tok[2], &z) || !gjf_num(tok[3], &rr))
+            return gjf_fail(rd, "malformed extra cavity sphere");
+        if (!(rr > 0.0))
+            return gjf_fail(rd, "ExtraSph radius needs a positive number");
+        const int k = job->solv_nextra++;
+        job->solv_extra_xyz[3 * k] = x;
+        job->solv_extra_xyz[3 * k + 1] = y;
+        job->solv_extra_xyz[3 * k + 2] = z;
+        job->solv_extra_rad[k] = rr;
+    }
+    if (!job->solv_nextra)
+        return gjf_fail(rd, "SCRF ExtraSph needs x y z radius lines");
     return 0;
 }
 
@@ -760,6 +857,8 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
         }
     }
     if (job->guess_alter && read_alter(rd, job, !is_gen))
+        return -1;
+    if (job->scrf_extra && read_extra_sph(rd, job))
         return -1;
 
     /* what remains, such as a connectivity table or a molecule the checkpoint replaces, is not used */

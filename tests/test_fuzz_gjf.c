@@ -18,10 +18,201 @@ static uint64_t rnd(void) {
     return rng_state;
 }
 
-/* seed axes: link0 lines, route lines, molecule bodies */
-static const char *const LINK0[] = { "", "%mem=1GB\n%nprocshared=4\n", "%chk=a.chk\n", "%oldchk=b.chk\n%chk=a.chk\n", "%mem=8XB\n", "%bogus=1\n" };
-static const char *const ROUTE[] = { "# HF/STO-3G SP\n", "#p B3LYP/6-31G(d,p) Opt Freq\n", "# MP2/cc-pVDZ SCF=(Tight,MaxCycle=128)\n", "# PBE/STO-3G NoSymm SCF=Tight\n", "# HF/STO-3G Freq=(Anharmonic,Cubic)\n", "# BLYP/STO-3G TD=(Singlets,NStates=6)\n", "# HF/STO-3G Stable=Opt\n", "# HF/STO-3G Guess=Read\n", "# PBE/STO-3G Int=UltraFine SCF=Tight SP\n", "# B3LYP/STO-3G TD=(Singlets,NStates=3,NonEqSolv) SCRF=(Solvent=Water) SP\n", "# B3LYP/STO-3G Int=SuperFine TD=(Singlets,NStates=3,EqSolv) SCRF=(Solvent=Acetonitrile) SP\n", "#\n", "# B3LYP/BogusBasis Opt\n" };
-static const char *const MOL[] = { "t\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "t\n\n0 1\nH\nH 1 0.74\n", "t\n\n0 1\nXx 0 0 0\n", "t\n\n1 2\nH 0 0 0\nH 0 0 5.0\n", "" };
+/* seed axes: link0 lines, route lines, molecule bodies; ROUTE mixes valid new-branch combos (accept) with
+ * named-reject options (contract oracle tolerates both), TD/grid axes, and multi-step Link1 jobs are covered
+ * deterministically below (EXPECT/MULTI) since the random cross-product composes single route lines only */
+static const char *const LINK0[] = { "", "%mem=1GB\n%nprocshared=4\n", "%chk=a.chk\n", "%oldchk=b.chk\n%chk=a.chk\n", "%mem=8XB\n", "%bogus=1\n", "%chk=\n", "%cpu=0-3\n", "%mem=1GB\n%bogus=1\n" };
+static const char *const ROUTE[] = { "# HF/STO-3G SP\n", "#p B3LYP/6-31G(d,p) Opt Freq\n", "# MP2/cc-pVDZ SCF=(Tight,MaxCycle=128)\n", "# PBE/STO-3G NoSymm SCF=Tight\n", "# HF/STO-3G Freq=(Numer,NFreq=3)\n", "# B3LYP/STO-3G SCRF=(Solvent=water,NonEq)\n", "# HF/STO-3G Cube=(MO=5)\n", "# HF/STO-3G Density=Transition\n", "# HF/STO-3G MM(CutRad=5.0)\n", "# ONIOM(HF/STO-3G:PM7)=EmbedCharge\n", "# HF/STO-3G ZINDO(Add)\n", "# HF/STO-3G PBC(CellRange=2)\n", "# HF/STO-3G Polar(Step=2)\n", "# HF/STO-3G SCF=(DSymm)\n", "# HF/STO-3G CASSCF(2,2)\n", "# HF/STO-3G TD=(NStates=2,NAC)\n", "# PBE/STO-3G Int=Grid=SG1 SP\n", "# HF/STO-3G Freq=Anharmonic\n", "# HF/STO-3G Freq=(Anharmonic,Cubic)\n",
+    "# HF/STO-3G Density\n", "# HF/STO-3G Cube=Orbitals\n", "# HF/STO-3G Population=NBO\n", "# HF/STO-3G SCRF(Solvent=water,Eps=78.3553)\n", "# HF/STO-3G IRCMax(MaxCyc=200)\n", "# HF/STO-3G PBC(NCellK=2)\n", "# CCSD/STO-3G CC(MaxCyc=200)\n", "# CASSCF(2,2)/STO-3G CAS(MaxCyc=50)\n", "# CCSD/STO-3G CC(Convergence=1e-5)\n", "# EOMCCSD/STO-3G EOM(CCConvergence=1e-5)\n",
+    "# HF/STO-3G CPHF(MaxCyc=100,Grid=Fine)\n", "# HF/STO-3G DensityFit(Convergence=1e-9)\n", "# HF/STO-3G ADMP(ElectronMass=0.2,MaxPoints=1,StepSize=0.5)\n",
+    "# HF/STO-3G SCRF(Radii=Bondi,Alpha=1.2)\n", "# HF/STO-3G SCRF(MaxExtIt=200,QConv=1e-7)\n", "# HF/STO-3G PBC(NCellDFT=3,CellRange=2.5)\n", "# CASSCF(2,2)/STO-3G CAS(Convergence=1e-4)\n", "# EOMCCSD/STO-3G EOM(Convergence=1e-5)\n", "# ONIOM(ScaleCharge=2.0)/STO-3G\n", "# HF/STO-3G CPHF(Convergence=1e-3)\n", "# HF/STO-3G SCRF(A0=0.5)\n", "# HF/STO-3G SCRF(NSph=1)\n", "# HF/STO-3G SCRF(SphereOnH)\n", "# HF/STO-3G PBC(NCellDFT=3)\n", "# HF/STO-3G SCRF(RSolv=0.8)\n", "# HF/STO-3G SCRF(RMin=2.0)\n", "# BLYP/STO-3G TD=(Singlets,NStates=6)\n", "# HF/STO-3G Stable=Opt\n", "# HF/STO-3G Guess=Read\n", "# PBE/STO-3G Int=UltraFine SCF=Tight SP\n", "# B3LYP/STO-3G TD=(Singlets,NStates=3,NonEqSolv) SCRF=(Solvent=Water) SP\n", "# B3LYP/STO-3G Int=SuperFine TD=(Singlets,NStates=3,EqSolv) SCRF=(Solvent=Acetonitrile) SP\n", "# B3LYP/BogusBasis Opt\n",
+    "# QCISD/STO-3G QCI(MaxCyc=150)\n", "# CISD/STO-3G CI(MaxCyc=150)\n", "# EOMCCSD/STO-3G EOM(MaxCyc=100)\n",
+    "# CASSCF(2,2)/6-31G(d) CAS(MaxCyc=50)\n", "# HF/STO-3G IRC(MaxPoints=5) IRCMax(MaxCyc=10)\n",
+    "# B3LYP/STO-3G TD=(Singlets,NStates=4,Root=2)\n", "# HF/STO-3G TD=(Triplets,NStates=2,NonEqSolv) SCRF=(Solvent=water)\n",
+    "# PBE/STO-3G TD(Conver=6)\n", "# B3LYP/STO-3G TD=(50-50,NStates=4)\n", "# PBE/STO-3G Int=Grid=Coarse\n",
+    "# BLYP/STO-3G Int=(Grid=UltraFine)\n", "# HF/STO-3G Int=X2C\n", "# HF/STO-3G Int=DKH2\n", "#\n" };
+static const char *const MOL[] = { "t\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "t\n\n0 1\nH\nH 1 0.74\n", "t\n\n0 1\nXx 0 0 0\n", "t\n\n1 2\nH 0 0 0\nH 0 0 5.0\n", "t\n\n0 1\nO\nH 1 0.97\nH 1 0.97 2 104.5\n", "t\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n", "t\n\n0 1 0 1\nH(Fragment=1) 0 0 0\nH(Fragment=2) 0 0 0.74\n", "" };
+
+/* deterministic expectations for the new branches: exact rc, and the named err fragment on reject.
+ * Accept rows optionally pin the parsed field (NULL skips). Molecule is H2/0-1 throughout. */
+static const struct { const char *input; int rc; const char *errsub; const char *field; double want; } EXPECT[] = {
+    { "# CCSD/STO-3G CC(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_maxcyc", 200.0 },
+    { "# QCISD/STO-3G QCI(MaxCyc=150)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_maxcyc", 150.0 },
+    { "# CISD/STO-3G CI(MaxCyc=150)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_maxcyc", 150.0 },
+    { "# EOMCCSD/STO-3G EOM(MaxCyc=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "eom_maxcyc", 100.0 },
+    { "# CASSCF(2,2)/STO-3G CAS(MaxCyc=50)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cas_maxcyc", 50.0 },
+    { "# HF/STO-3G SCRF(Dielectric=36.64)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "eps_ovr", 36.64 },
+    { "# HF/STO-3G SCRF(Solvent=acetonitrile,EpsInf=1.776)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "eps_inf_ovr", 1.776 },
+    { "# HF/STO-3G TD=(Singlets,NStates=4,Root=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, NULL, 0.0 },
+    { "# BLYP/STO-3G Int=(Grid=UltraFine)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, NULL, 0.0 },
+    { "# CCSD/STO-3G CC(MaxCyc=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# CCSD/STO-3G CC(MaxCyc=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# CCSD/STO-3G CC(MaxCyc=1000001)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# CCSD/STO-3G CC(MaxCyc=x)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# QCISD/STO-3G QCI(MaxCyc=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported QCI option", NULL, 0.0 },
+    { "# CISD/STO-3G CI(MaxCyc=1000001)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CI option", NULL, 0.0 },
+    { "# EOMCCSD/STO-3G EOM(MaxCyc=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported EOM option", NULL, 0.0 },
+    { "# CASSCF(2,2)/STO-3G CAS(MaxCyc=-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CAS option", NULL, 0.0 },
+    { "# HF/STO-3G EOM(Convergence=7)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "eom_conv", 7.0 },
+    { "# HF/STO-3G CC(Convergence=6)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_tol", 6.0 },
+    { "# HF/STO-3G SCRF(Eps=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF Eps needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Eps=-2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF Eps needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Eps=abc)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF Eps needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Eps=NaN)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF Eps needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Dielectric=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF Eps needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(EpsInf=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF EpsInf needs", NULL, 0.0 },
+    { "# HF/STO-3G PBC(NCellK=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported PBC option", NULL, 0.0 },
+    { "# HF/STO-3G IRCMax(MaxCyc=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported IRCMax option", NULL, 0.0 },
+    { "# HF/STO-3G TD(Conver=9)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "Conver needs 1 to 8", NULL, 0.0 },
+    { "# HF/STO-3G TD(Root=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "Root must be positive", NULL, 0.0 },
+    { "# HF/STO-3G TD(NStates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "NStates must be positive", NULL, 0.0 },
+    { "# CASSCF(2)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "CASSCF needs (nelec, norb)", NULL, 0.0 },
+};
+
+/* multi-step Link1 jobs: driven with repeated gjf_next to exhaustion (rc 0 ends); nsteps counts rc 1,
+ * fail_at names the 1-based step expected to reject with errsub (0 means every step parses). H2 throughout. */
+static const struct { const char *input; int nsteps; int fail_at; const char *errsub; } MULTI[] = {
+    { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G Freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 2, 0, NULL },
+    { "# HF/STO-3G Opt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G Freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 2, 0, NULL },
+    { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 2, 0, NULL },
+    { "# B3LYP/6-31G(d) Opt Freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n  --LINK1--  \n# MP2/cc-pVDZ SCF=(Tight,MaxCycle=128)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 2, 0, NULL },
+    { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G NoSuchKw\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, 2, "unsupported keyword" },
+    { "# HF/STO-3G bogus=1\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 0, 1, "unsupported keyword" },
+    { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n", 1, 0, NULL },
+    { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n\n\n", 1, 0, NULL },
+};
+
+static const struct { const char *input; int rc; const char *errsub; const char *field; double want; } EXPECT2[] = {
+    { "# CCSD/STO-3G CC(Convergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_tol", 1e-5 },
+    { "# EOMCCSD/STO-3G EOM(CCConvergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "eom_conv", 1e-5 },
+    { "# HF/STO-3G CPHF(MaxCyc=100,Grid=Fine)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cphf_maxit", 100.0 },
+    { "# HF/STO-3G DensityFit(Convergence=1e-9)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "dfit_tol", 1e-9 },
+    { "# HF/STO-3G DensityFit(InvToler=1e-10)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "dfit_metric_tol", 1e-10 },
+    { "# HF/STO-3G ADMP(ElectronMass=0.2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "admp_mass", 0.2 },
+    { "# HF/STO-3G SCRF(Radii=Bondi)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_radii_model", 1.0 },
+    { "# HF/STO-3G SCRF(Alpha=1.2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_radii_scale", 1.2 },
+    { "# HF/STO-3G SCRF(MaxExtIt=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_maxextit", 200.0 },
+    { "# HF/STO-3G PBC(NCellDFT=3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "pbc_ncell_dft", 3.0 },
+    { "# CCSD/STO-3G CC(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# CCSD/STO-3G CC(Convergence=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# CCSD/STO-3G CC(Convergence=x)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# HF/STO-3G CPHF(MaxCyc=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CPHF option", NULL, 0.0 },
+    { "# HF/STO-3G CPHF(Grid=Bogus)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CPHF option", NULL, 0.0 },
+    { "# HF/STO-3G CPHF(Convergence=8)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cphf_conv", 8.0 },
+    { "# HF/STO-3G DensityFit(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported DensityFit option", NULL, 0.0 },
+    { "# HF/STO-3G DensityFit(InvToler=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported DensityFit option", NULL, 0.0 },
+    { "# HF/STO-3G ADMP(ElectronMass=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported ADMP option", NULL, 0.0 },
+    { "# HF/STO-3G BOMD(ElectronMass=0.2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported BOMD option", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Radii=XYZ)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported SCRF option", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Alpha=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF cavity scale needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(OFac=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF cavity scale needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(MaxExtIt=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF MaxExtIt needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(QConv=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF threshold needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(PDens=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF threshold needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(RSolv=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_rsolv", 0.5 },
+    { "# HF/STO-3G SCRF(RMin=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_rmin", 0.5 },
+    { "# HF/STO-3G PBC(NCellMax=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported PBC option", NULL, 0.0 },
+    { "# HF/STO-3G PBC(CellRange=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported PBC option", NULL, 0.0 },
+    { "# HF/STO-3G PBC(NCellK=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported PBC option", NULL, 0.0 },
+    { "# HF/STO-3G CAS(Convergence=6)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cas_conv", 6.0 },
+    { "# HF/STO-3G EOM(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported EOM option", NULL, 0.0 },
+    { "# HF/STO-3G CPHF(MaxCyc=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cphf_maxit", 100.0 },
+    { "# HF/STO-3G CPHF(Grid=Fine)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "grid_lvl", 2.0 },
+    { "# HF/STO-3G CPHF(MaxCyc=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CPHF option", NULL, 0.0 },
+    { "# HF/STO-3G CPHF(Grid=Bogus)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CPHF option", NULL, 0.0 },
+    { "# HF/STO-3G DensityFit(Convergence=1e-9)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "dfit_tol", 1e-9 },
+    { "# HF/STO-3G DensityFit(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported DensityFit option", NULL, 0.0 },
+    { "# HF/STO-3G ADMP(ElectronMass=0.2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "admp_mass", 0.2 },
+    { "# HF/STO-3G ADMP(ElectronMass=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported ADMP option", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Radii=Bondi)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_radii_model", 1.0 },
+    { "# HF/STO-3G SCRF(Radii=XYZ)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported SCRF option", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(Alpha=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF cavity scale needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(MaxExtIt=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF MaxExtIt needs", NULL, 0.0 },
+    { "# HF/STO-3G PBC(NCellMax=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported PBC option", NULL, 0.0 },
+    { "# HF/STO-3G CC(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CC option", NULL, 0.0 },
+    { "# CASSCF(2,2)/STO-3G CAS(Convergence=1e-4)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cas_conv", 1e-4 },
+    { "# HF/STO-3G CAS(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CAS option", NULL, 0.0 },
+    { "# ONIOM(ScaleCharge=2.0)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "oniom_scale", 2.0 },
+    { "# ONIOM(ScaleCharge=0)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "ONIOM ScaleCharge needs", NULL, 0.0 },
+    { "# ONIOM(ScaleCharge=x)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "ONIOM ScaleCharge needs", NULL, 0.0 },
+    { "# HF/STO-3G CPHF(Convergence=1e-3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cphf_conv", 1e-3 },
+    { "# HF/STO-3G CPHF(Convergence=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported CPHF option", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(A0=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_a0", 0.5 },
+    { "# HF/STO-3G SCRF(A0=x)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF A0 needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(NSph=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_nsph", 2.0 },
+    { "# HF/STO-3G SCRF(NSph=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF NSph needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(SphereOnH)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_sphere_on_h", 1.0 },
+    { "# HF/STO-3G SCRF(SphereOnH=Maybe)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "unsupported SCRF option", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(ExtraSph)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n0.0 0.0 2.0 1.5\n", 1, NULL, "solv_nextra", 1.0 },
+    { "# HF/STO-3G SCRF(RSolv=0.8)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_rsolv", 0.8 },
+    { "# HF/STO-3G SCRF(RSolv=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF RSolv needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(RSolv=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF RSolv needs", NULL, 0.0 },
+    { "# HF/STO-3G SCRF(RMin=2.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_rmin", 2.0 },
+    { "# HF/STO-3G SCRF(RMin=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "solv_rmin", 0.0 },
+    { "# HF/STO-3G SCRF(RMin=-0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF RMin needs", NULL, 0.0 },
+};
+
+static double expect_field(const gjf_job *job, const char *field) {
+    if (!strcmp(field, "cc_maxcyc"))
+        return (double)job->cc_maxcyc;
+    if (!strcmp(field, "eom_maxcyc"))
+        return (double)job->eom_maxcyc;
+    if (!strcmp(field, "cas_maxcyc"))
+        return (double)job->cas_maxcyc;
+    if (!strcmp(field, "eps_ovr"))
+        return job->eps_ovr;
+    if (!strcmp(field, "eps_inf_ovr"))
+        return job->eps_inf_ovr;
+    if (!strcmp(field, "irc_maxpoints"))
+        return (double)job->irc_maxpoints;
+    if (!strcmp(field, "pbc_nk"))
+        return (double)job->pbc_nk;
+    if (!strcmp(field, "cc_tol"))
+        return job->cc_tol;
+    if (!strcmp(field, "eom_conv"))
+        return job->eom_conv;
+    if (!strcmp(field, "cphf_maxit"))
+        return (double)job->cphf_maxit;
+    if (!strcmp(field, "grid_lvl"))
+        return (double)job->grid_lvl;
+    if (!strcmp(field, "dfit_tol"))
+        return job->dfit_tol;
+    if (!strcmp(field, "dfit_metric_tol"))
+        return job->dfit_metric_tol;
+    if (!strcmp(field, "admp_mass"))
+        return job->admp_mass;
+    if (!strcmp(field, "solv_radii_model"))
+        return (double)job->solv_radii_model;
+    if (!strcmp(field, "solv_radii_scale"))
+        return job->solv_radii_scale;
+    if (!strcmp(field, "solv_maxextit"))
+        return (double)job->solv_maxextit;
+    if (!strcmp(field, "solv_qconv"))
+        return job->solv_qconv;
+    if (!strcmp(field, "solv_pdens"))
+        return job->solv_pdens;
+    if (!strcmp(field, "pbc_ncell_dft"))
+        return (double)job->pbc_ncell_dft;
+    if (!strcmp(field, "oniom_scale"))
+        return job->oniom_scale;
+    if (!strcmp(field, "cphf_conv"))
+        return job->cphf_conv;
+    if (!strcmp(field, "solv_a0"))
+        return job->solv_a0;
+    if (!strcmp(field, "solv_nsph"))
+        return (double)job->solv_nsph;
+    if (!strcmp(field, "solv_sphere_on_h"))
+        return (double)job->solv_sphere_on_h;
+    if (!strcmp(field, "solv_nextra"))
+        return (double)job->solv_nextra;
+    if (!strcmp(field, "solv_rsolv"))
+        return job->solv_rsolv;
+    if (!strcmp(field, "solv_rmin"))
+        return job->solv_rmin;
+    if (!strcmp(field, "cas_conv"))
+        return job->cas_conv;
+    return 0.0;
+}
 
 int main(int argc, char **argv) {
     long n = argc > 1 ? atol(argv[1]) : 2000;
@@ -44,6 +235,90 @@ int main(int argc, char **argv) {
         }
     }
     printf("reject_seeds: %zu oracle-ok\n", sizeof(REJECT_SEEDS) / sizeof(*REJECT_SEEDS));
+    for (size_t s = 0; s < sizeof(EXPECT) / sizeof(*EXPECT); s++) {
+        const char *cur = EXPECT[s].input;
+        err[0] = 0;
+        const int rc = gjf_next(&cur, &job, err, sizeof(err));
+        if (rc != EXPECT[s].rc) {
+            printf("EXPECT_RC %zu want=%d got=%d input=[%s]\n", s, EXPECT[s].rc, rc, EXPECT[s].input);
+            return 4;
+        }
+        if (rc == 1 && EXPECT[s].field) {
+            const double got = expect_field(&job, EXPECT[s].field);
+            double want = EXPECT[s].want, diff = got - want;
+            if (diff < 0)
+                diff = -diff;
+            if (diff > 1e-12) {
+                printf("EXPECT_FIELD %zu field=%s want=%g got=%g\n", s, EXPECT[s].field, want, got);
+                return 4;
+            }
+        }
+        if (rc == -1 && (!err[0] || !strstr(err, EXPECT[s].errsub))) {
+            printf("EXPECT_ERR %zu want=[%s] got=[%s]\n", s, EXPECT[s].errsub, err);
+            return 4;
+        }
+    }
+    printf("expect: %zu deterministic seeds ok\n", sizeof(EXPECT) / sizeof(*EXPECT));
+    for (size_t s = 0; s < sizeof(EXPECT2) / sizeof(*EXPECT2); s++) {
+        const char *cur = EXPECT2[s].input;
+        err[0] = 0;
+        const int rc = gjf_next(&cur, &job, err, sizeof(err));
+        if (rc != EXPECT2[s].rc) {
+            printf("EXPECT2_RC %zu want=%d got=%d input=[%s]\n", s, EXPECT2[s].rc, rc, EXPECT2[s].input);
+            return 6;
+        }
+        if (rc == 1 && EXPECT2[s].field) {
+            const double got = expect_field(&job, EXPECT2[s].field);
+            double want = EXPECT2[s].want, diff = got - want;
+            if (diff < 0)
+                diff = -diff;
+            if (diff > 1e-12) {
+                printf("EXPECT2_FIELD %zu field=%s want=%g got=%g\n", s, EXPECT2[s].field, want, got);
+                return 6;
+            }
+        }
+        if (rc == -1 && (!err[0] || !strstr(err, EXPECT2[s].errsub))) {
+            printf("EXPECT2_ERR %zu want=[%s] got=[%s]\n", s, EXPECT2[s].errsub, err);
+            return 6;
+        }
+    }
+    printf("expect2: %zu deterministic seeds ok\n", sizeof(EXPECT2) / sizeof(*EXPECT2));
+    for (size_t s = 0; s < sizeof(MULTI) / sizeof(*MULTI); s++) {
+        const char *cur = MULTI[s].input;
+        int steps = 0, fail_at = 0;
+        char first_err[512] = "";
+        for (;;) {
+            err[0] = 0;
+            const int rc = gjf_next(&cur, &job, err, sizeof(err));
+            if (rc == 1) {
+                steps++;
+                continue;
+            }
+            if (rc == 0)
+                break;
+            if (rc != -1) {
+                printf("MULTI_RC %zu bad rc=%d\n", s, rc);
+                return 5;
+            }
+            if (!err[0]) {
+                printf("MULTI_EMPTY_ERR %zu step=%d\n", s, steps + 1);
+                return 5;
+            }
+            fail_at = steps + 1;
+            snprintf(first_err, sizeof(first_err), "%s", err);
+            break;
+        }
+        if (steps != MULTI[s].nsteps || fail_at != MULTI[s].fail_at) {
+            printf("MULTI_STEPS %zu want steps=%d fail_at=%d got steps=%d fail_at=%d\n", s, MULTI[s].nsteps,
+                MULTI[s].fail_at, steps, fail_at);
+            return 5;
+        }
+        if (fail_at && !strstr(first_err, MULTI[s].errsub)) {
+            printf("MULTI_ERR %zu want=[%s] got=[%s]\n", s, MULTI[s].errsub, first_err);
+            return 5;
+        }
+    }
+    printf("multi: %zu Link1 jobs ok\n", sizeof(MULTI) / sizeof(*MULTI));
     for (long i = 0; i < n; i++) {
         const char *l = LINK0[rnd() % (sizeof(LINK0) / sizeof(*LINK0))];
         const char *r = ROUTE[rnd() % (sizeof(ROUTE) / sizeof(*ROUTE))];

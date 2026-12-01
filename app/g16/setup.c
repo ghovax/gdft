@@ -512,6 +512,16 @@ static int core_orbs(int z) {
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
     static gdft_blas bl;
     static gdft_cint ci;
+    /* Backstop: the route parser rejects every NDDO method past PM7 (single PM7 table in
+     * nddo_tbl.h); a direct API caller reaching here with one would silently run PM7 numbers. */
+    if (in->func >= GJF_PM6 && in->func <= GJF_DFTB) {
+        static const char *const NDDONAME[] = { "PM6", "AM1", "MNDO", "PM3", "ZINDO", "INDO", "CNDO",
+            "DFTB" };
+        const char *nm = NDDONAME[in->func - GJF_PM6];
+        if (in->func == GJF_ZINDO)
+            return snprintf(err, cap, "unsupported NDDO method ZINDO (only PM7 is parameterized; ZINDO/S excited states are not run here)"), -1;
+        return snprintf(err, cap, "unsupported NDDO method %s (only PM7 is parameterized)", nm), -1;
+    }
     bl = test_blas();
     ci = in->cartd ? (gdft_cint)CINT_TBL(cart) : (gdft_cint)CINT_TBL(sph);
     if (in->cartd) {
@@ -628,6 +638,35 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
                                                                                                                                                   : 0,
         .cas_elec = in->cas_elec,
         .cas_orb = in->cas_orb,
+        .cc_maxcyc = in->cc_maxcyc,
+        .nzcore = in->nzcore,
+        .eom_maxcyc = in->eom_maxcyc,
+        .cas_maxcyc = in->cas_maxcyc,
+        .cas_conv = (float)in->cas_conv,
+        .cc_tol = (float)in->cc_tol,
+        .eom_conv = (float)in->eom_conv,
+        .cphf_maxit = in->cphf_maxit,
+        .dfit_tol = in->dfit_tol,
+        .dfit_metric_tol = in->dfit_metric_tol,
+        .admp_mass = in->admp_mass,
+        .solv_radii_model = in->solv_radii_model,
+        .solv_radii_scale = in->solv_radii_scale,
+        .solv_maxextit = in->solv_maxextit,
+        .solv_qconv = in->solv_qconv,
+        .solv_pdens = in->solv_pdens,
+        .solv_a0 = in->solv_a0,
+        .solv_rsolv = in->solv_rsolv,
+        .solv_rmin = in->solv_rmin,
+        .solv_nsph = in->solv_nsph,
+        .solv_sphere_on_h = in->solv_sphere_on_h,
+        .solv_nextra = in->scrf_extra ? in->solv_nextra : 0,
+        .solv_extra_xyz = in->scrf_extra && in->solv_nextra > 0 ? in->solv_extra_xyz : NULL,
+        .solv_extra_rad = in->scrf_extra && in->solv_nextra > 0 ? in->solv_extra_rad : NULL,
+        .cphf_conv = (float)in->cphf_conv,
+        .pbc_ncell_dft = in->pbc_ncell_dft,
+        .pbc_ncell_max = in->pbc_ncell_max,
+        .pbc_ncell_min = in->pbc_ncell_min,
+        .pbc_cell_range = in->pbc_cell_range,
         .disp = in->disp ? in->disp : (in->func == GJF_WB97XD ? 1 : in->func == GJF_B2PLYPD3 ? 2
                                                                                              : 0),
         .disp_s6 = (in->func == GJF_B2PLYP || in->func == GJF_B2PLYPD3) ? 0.64 : 1.0,
@@ -658,8 +697,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
                                            : in->func == GJF_TPSSH                      ? 4.6550
                                                                                         : 4.4211)
                                  : 0.0,
-        .eps = in->solvent ? in->solvent->eps : 0.0,
-        .eps_inf = in->solvent ? in->solvent->index * in->solvent->index : 0.0,
+        .eps = in->eps_ovr > 0.0 ? in->eps_ovr : (in->solvent ? in->solvent->eps : 0.0),
+        .eps_inf = in->eps_inf_ovr > 0.0 ? in->eps_inf_ovr : (in->solvent ? in->solvent->index * in->solvent->index : 0.0),
         .cpcm = in->cpcm,
         .scrf_mode = in->scrf_mode,
         .out_wfn = in->out_wfn,
@@ -671,6 +710,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .smd_g = in->solvent ? in->solvent->gamma : 0.0,
         .smd_phi = in->solvent ? in->solvent->phi : 0.0,
         .smd_psi = in->solvent ? in->solvent->psi : 0.0,
+        .oniom_scale = in->oniom_scale,
     };
     memcpy(job->tv, in->tv, sizeof(in->tv));
     memcpy(job->efield, in->efield, sizeof(in->efield));
@@ -681,6 +721,11 @@ int g16_oniom_run(const gjf_job *in, const gdft_job *job, gdft_work work, int op
     gdft_oniom_spec sp = { .nlayers = in->oniom_layers, .embed = in->oniom_embed, .layer = in->oniom_layer, .link_host = in->oniom_link_host, .link_z = in->oniom_link_z, .link_scale = in->oniom_link_scale };
     g16_func *fs[3] = { 0 };
     for (int l = 0; l < in->oniom_layers; l++) {
+        if (in->oniom_func[l] >= GJF_PM6 && in->oniom_func[l] <= GJF_DFTB) {
+            for (int k = 0; k < l; k++)
+                g16_func_close(fs[k]);
+            return snprintf(err, cap, "unsupported NDDO layer method (only PM7 is parameterized)"), -1;
+        }
         fs[l] = g16_func_open(in->oniom_func[l]);
         if (!fs[l]) {
             for (int k = 0; k < l; k++)

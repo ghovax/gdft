@@ -1028,6 +1028,12 @@ static void t_gjf_gaps(void) {
     ASSERT_EQ(job.cas_maxcyc, 200);
     ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(MaxCyc=50)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.cas_maxcyc, 50);
+    ASSERT_EQ(parse_text("# HF/STO-3G Gen(NZCore=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nzcore, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G Gen(NZCore=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nzcore, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Gen(NZCore=-1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.nzcore, 0);
     ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(Convergence=1e-4)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_NEAR(job.cas_conv, 1e-4, 1e-18);
     ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(Convergence=6)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
@@ -1173,7 +1179,7 @@ static void t_gjf_gaps(void) {
         "NMR(Atoms)",
         "NMR(NotAtoms)",
         "NMR(GIAO,Bogus)",
-        "Gen(NZCore=1)",
+        "Gen(NZCore=x)",
         "Polar(Step=2)",
         /* F-verified principled louds (no honest engine target; Wave-2 projects): Polar Step=N (field-step vs
          * nuclear-FD unit mismatch, polar_fd displaces coords; engine CPHF always analytic), Pop ThreshOrbitals
