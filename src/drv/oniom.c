@@ -2,6 +2,13 @@
 #include "gdft_arena.h"
 #include "priv.h"
 
+/* Staged ONIOM ScaleCharge factor (gdft_job.oniom_scale): 0/unset keeps the neutral default; the route still rejects the option (interim), direct API users may set it. */
+static const double _ONIOM_SCALE_CHARGE = 1.0;
+static const double _ONIOM_LINK_G = 0.723886;
+static const int _ONIOM_OPT_MAXIT = 80;
+static const double _ONIOM_OPT_FMAX = 4.5e-4;
+static const double _ONIOM_OPT_STEP = 0.15;
+
 static int eval_layer(const gdft_job *base, const gdft_oniom_spec *sp, int lay, int n_at, const int *z,
     const double *xyz, int nchg, const double *chg_xyz, const double *chg_q, int want_grad,
     int want_prop, double *e_out, double *g_out, double *q_out, int *iters_out) {
@@ -66,7 +73,7 @@ static void proj_grad(const gdft_oniom_spec *sp, int real_n, int max_lay, const 
     for (int a = 0; a < real_n; a++) {
         if (sp->layer[a] > max_lay && sp->link_host[a] >= 0 && sp->layer[sp->link_host[a]] <= max_lay) {
             const int h = sp->link_host[a];
-            const double g = sp->link_scale[a] > 0.0 ? sp->link_scale[a] : 0.723886;
+            const double g = sp->link_scale[a] > 0.0 ? sp->link_scale[a] : _ONIOM_LINK_G;
             for (int c = 0; c < 3; c++) {
                 g_real[3 * h + c] += sign * (1.0 - g) * g_mod[3 * idx + c];
                 g_real[3 * a + c] += sign * g * g_mod[3 * idx + c];
@@ -103,12 +110,13 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
 
     int nchg = 0;
     if (sp->embed) {
+        const double sc = job->oniom_scale > 0.0 ? job->oniom_scale : _ONIOM_SCALE_CHARGE;
         for (int a = 0; a < n; a++) {
             if (sp->layer[a] > 0 && sp->link_host[a] < 0) {
                 cxyz[3 * nchg + 0] = xyz[3 * a + 0];
                 cxyz[3 * nchg + 1] = xyz[3 * a + 1];
                 cxyz[3 * nchg + 2] = xyz[3 * a + 2];
-                cq[nchg++] = q_real[a];
+                cq[nchg++] = sc * q_real[a];
             }
         }
     }
@@ -126,7 +134,7 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
     for (int a = 0; a < n; a++) {
         if (sp->layer[a] > 0 && sp->link_host[a] >= 0 && sp->layer[sp->link_host[a]] == 0) {
             const int h = sp->link_host[a];
-            const double g = sp->link_scale[a] > 0.0 ? sp->link_scale[a] : 0.723886;
+            const double g = sp->link_scale[a] > 0.0 ? sp->link_scale[a] : _ONIOM_LINK_G;
             mz[nm0] = sp->link_z[a] > 0 ? sp->link_z[a] : 1;
             for (int c = 0; c < 3; c++)
                 mxyz[3 * nm0 + c] = xyz[3 * h + c] + g * (xyz[3 * a + c] - xyz[3 * h + c]);
@@ -164,7 +172,7 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
         for (int a = 0; a < n; a++) {
             if (sp->layer[a] > 1 && sp->link_host[a] >= 0 && sp->layer[sp->link_host[a]] <= 1) {
                 const int h = sp->link_host[a];
-                const double g = sp->link_scale[a] > 0.0 ? sp->link_scale[a] : 0.723886;
+                const double g = sp->link_scale[a] > 0.0 ? sp->link_scale[a] : _ONIOM_LINK_G;
                 mz[nm1] = sp->link_z[a] > 0 ? sp->link_z[a] : 1;
                 for (int c = 0; c < 3; c++)
                     mxyz[3 * nm1 + c] = xyz[3 * h + c] + g * (xyz[3 * a + c] - xyz[3 * h + c]);
@@ -216,7 +224,7 @@ int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *sp, gdft_work wor
         double *gp = calloc((size_t)dof, sizeof(double));
         for (int i = 0; i < dof; i++)
             hinv[i * dof + i] = 1.0;
-        const int maxit = job->opt_maxit > 0 ? job->opt_maxit : 80;
+        const int maxit = job->opt_maxit > 0 ? job->opt_maxit : _ONIOM_OPT_MAXIT;
         conv = 0;
         for (steps = 1; steps <= maxit; steps++) {
             if (eval_oniom_pt(job, sp, x, 1, &e, g, &iters)) {
@@ -227,11 +235,11 @@ int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *sp, gdft_work wor
             for (int i = 0; i < dof; i++)
                 if (fabs(g[i]) > gmax)
                     gmax = fabs(g[i]);
-            if (gmax < 4.5e-4) {
+            if (gmax < _ONIOM_OPT_FMAX) {
                 conv = 1;
                 break;
             }
-            gdft_bfgs_step(dof, steps == 1, x, xp, g, gp, hinv, 0.15);
+            gdft_bfgs_step(dof, steps == 1, x, xp, g, gp, hinv, _ONIOM_OPT_STEP);
         }
         free(hinv), free(xp), free(gp);
     }

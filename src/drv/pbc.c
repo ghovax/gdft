@@ -6,6 +6,18 @@
 enum { PBC_MAXR = 27,
     PBC_MAXIT = 60 };
 static const double PBC_TOL = 1e-6;
+/* Image ranges of the lattice sum: staged NCellDFT/NCellMax/NCellMin/CellRange (gdft_job) widen them, 0 keeps the defaults; NCellK rides job->pbc_nk. */
+enum { _PBC_MLIM_1D = 2,
+    _PBC_MLIM_LAT = 1 };
+/* Image-range caps keeping (2*mlim+1)^d cells within PBC_MAXR for d = n_tv dimensions. */
+enum { _PBC_MLIM_CAP_1D = 13,
+    _PBC_MLIM_CAP_2D = 2,
+    _PBC_MLIM_CAP_3D = 1 };
+static const double _PBC_S_CUT = 1e-8;
+static const double _PBC_OCC_CUT = 1e-6;
+static const double _PBC_RMAP_TOL = 1e-4;
+static const double _PBC_A2_TOL = 1e-12;
+static const double _PBC_FD_STEP = 1e-4;
 
 /* Solve n x n Hermitian generalized eigenproblem (A + i B) C = (SA + i SB) C eps via 2n x 2n real symmetric embedding. */
 static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, const double *sb,
@@ -39,7 +51,7 @@ static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, co
         return -1;
     }
     for (int64_t k = 0; k < n2; k++) {
-        const double s = w[k] > 1e-8 ? 1.0 / sqrt(w[k]) : 0.0;
+        const double s = w[k] > _PBC_S_CUT ? 1.0 / sqrt(w[k]) : 0.0;
         for (int64_t i = 0; i < n2; i++)
             X[i * n2 + k] = S2[k * n2 + i] * s;
     }
@@ -79,7 +91,21 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     const int natm = job->natm, n_tv = job->n_tv;
     if (natm <= 0 || n_tv < 1 || n_tv > 3)
         return -1;
-    const int mlim = n_tv == 1 ? 2 : 1;
+    int mlim = n_tv == 1 ? _PBC_MLIM_1D : _PBC_MLIM_LAT;
+    /* Staged NCell and CellRange extents widen the sum, NCellMax caps it; 0 keeps the default. */
+    if (job->pbc_cell_range > 0.0 && (int)job->pbc_cell_range > mlim)
+        mlim = (int)job->pbc_cell_range;
+    if (job->pbc_ncell_dft > mlim)
+        mlim = job->pbc_ncell_dft;
+    if (job->pbc_ncell_min > mlim)
+        mlim = job->pbc_ncell_min;
+    if (job->pbc_ncell_max > 0 && job->pbc_ncell_max < mlim)
+        mlim = job->pbc_ncell_max;
+    {
+        const int cap = n_tv == 1 ? _PBC_MLIM_CAP_1D : n_tv == 2 ? _PBC_MLIM_CAP_2D : _PBC_MLIM_CAP_3D;
+        if (mlim > cap)
+            mlim = cap;
+    }
     double rvecs[PBC_MAXR * 3];
     int nr = 0;
     /* Lattice vectors R_m with R_0 = (0,0,0) first */
@@ -205,7 +231,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     for (int d = 0; d < n_tv; d++) {
         const double a2 = job->tv[3 * d] * job->tv[3 * d] + job->tv[3 * d + 1] * job->tv[3 * d + 1] + job->tv[3 * d + 2] * job->tv[3 * d + 2];
         for (int c = 0; c < 3; c++)
-            bvec[3 * d + c] = 2.0 * M_PI * job->tv[3 * d + c] / (a2 > 1e-12 ? a2 : 1.0);
+            bvec[3 * d + c] = 2.0 * M_PI * job->tv[3 * d + c] / (a2 > _PBC_A2_TOL ? a2 : 1.0);
     }
 
     double *sa = malloc((size_t)nn * sizeof(double)), *sb = malloc((size_t)nn * sizeof(double));
@@ -266,7 +292,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                         best = m;
                     }
                 }
-                if (best >= 0 && bdist < 1e-4)
+                if (best >= 0 && bdist < _PBC_RMAP_TOL)
                     for (int64_t i = 0; i < n; i++)
                         for (int64_t j = 0; j < n; j++)
                             D_sup[(m1 * n + i) * nsup + (m2 * n + j)] = D_R[best * nn + i * n + j];
@@ -282,7 +308,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                 gdft_eigh(bl, nsup, dv, dw);
                 int npos = 0;
                 for (int64_t k = 0; k < nsup; k++)
-                    if (dw[k] > 1e-6) {
+                    if (dw[k] > _PBC_OCC_CUT) {
                         const double wt = sqrt(0.5 * dw[k]);
                         for (int64_t i = 0; i < nsup; i++)
                             occ_sup[i * nsup + npos] = wt * dv[k * nsup + i];
@@ -346,7 +372,7 @@ int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res) {
         if (!x)
             return -1;
         memcpy(x, job->xyz, (size_t)dof * sizeof(double));
-        const double h = 1e-4;
+        const double h = _PBC_FD_STEP;
         double gmax = 0.0;
         for (int q = 0; q < dof; q++) {
             const double x0 = x[q];
