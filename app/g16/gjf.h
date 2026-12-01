@@ -122,6 +122,13 @@ typedef struct {
     int td_eq; /* equilibrium PCM response: TD(EqSolv); unset is NonEqSolv */
     int nfrozen; /* core orbitals left out of the excited states, set by the job setup */
     int nosymm, rel, disp, cas_elec, cas_orb;
+    int cc_maxcyc, eom_maxcyc, cas_maxcyc; /* CC/QCI/CI, EOM, CAS MaxCyc caps; 0 keeps the engine defaults */
+    double cas_conv; /* CASSCF Convergence residual (raw orbital-gradient threshold); 0 keeps default */
+    double cc_tol, eom_conv; /* CC/QCI/CI and EOM Convergence residuals (raw thresholds); 0 keeps defaults */
+    int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps the engine default */
+    double cphf_conv; /* CPHF Convergence residual (raw); 0 keeps the engine default */
+    double dfit_tol, dfit_metric_tol; /* DensityFit Convergence/InvToler screenings; 0 keeps defaults */
+    int nzcore; /* Gen NZCore frozen-core orbital count; 0 keeps the engine default */
     int freq; /* harmonic analysis, after the optimization when the work is one */
     int raman; /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */
@@ -149,18 +156,37 @@ typedef struct {
     int nmods, scan_mode, gic, prop_flags, charge_flag, nchg; /* gic: 1 bare path, 2 section follows */
     double chg_xyz[3 * GJF_MAXCHG], chg_q[GJF_MAXCHG];
     int oniom_layers, oniom_embed, oniom_func[3];
+    double oniom_scale; /* ONIOM(ScaleCharge=X) embedding-charge factor; 0 keeps neutral 1.0 */
     const char *oniom_basis[3];
     int oniom_layer[GJF_MAXATM], oniom_link_host[GJF_MAXATM], oniom_link_z[GJF_MAXATM];
     double oniom_link_scale[GJF_MAXATM];
     int md_maxpt, md_nvt, md_readv;
+    double admp_mass; /* ADMP ElectronMass in amu; 0 keeps the engine default */
     double md_step, md_temp, md_vel[3 * GJF_MAXATM];
     int n_tv, pbc_nk;
+    int pbc_ncell_dft, pbc_ncell_max, pbc_ncell_min; /* PBC NCell extents; 0 keeps the lattice-sum defaults */
+    double pbc_cell_range; /* PBC CellRange; 0 keeps the default */
     double tv[9];
     int freq_isotopes, freq_anharm, freq_fc, nac, opt_conical, counterpoise, frag_count;
     double iso_mass[GJF_MAXATM];
     int frag_idx[GJF_MAXATM], frag_chg[16], frag_mult[16];
     char external_cmd[GJF_TEXT];
     int scrf_mode, out_wfn, cube_kind;
+    double eps_ovr, eps_inf_ovr; /* SCRF Eps=/Dielectric=/EpsInf= overrides; 0 keeps the solvent table */
+    double solv_a0; /* SCRF A0 radii offset in angstrom; 0 keeps the current surface */
+    double solv_rsolv; /* SCRF RSolv probe radius in angstrom; 0 keeps the 0.40 SMD default */
+    double solv_rmin; /* SCRF RMin cavity floor in angstrom; 0 keeps no floor */
+    int solv_nsph, solv_sphere_on_h; /* SCRF NSph cap / SphereOnH flag; 0 keeps all spheres */
+    int scrf_extra; /* SCRF ExtraSph section follows the molecule; 0 none */
+    int solv_nextra; /* staged ExtraSph count read from the section */
+    double solv_extra_xyz[3 * GJF_MAXCHG], solv_extra_rad[GJF_MAXCHG]; /* ExtraSph centers/radii, angstrom */
+    int solv_radii_model; /* SCRF Radii model (0 UFF default, 1 Bondi, 2 SMD) */
+    double solv_radii_scale; /* SCRF Alpha/OFac scale; 0 keeps the built-in scale */
+    int solv_maxextit; /* SCRF MaxExtIt/MxIter cap; 0 keeps the engine default */
+    double solv_qconv, solv_pdens;
+    int nmr_sel; /* NMR atom selection: 0 all atoms, 1 Atoms list, 2 NotAtoms exclusion list */
+    int nmr_nsel; /* staged NMR selection count; 0 keeps the all-atom default */
+    int nmr_sel_idx[GJF_MAXATM]; /* staged 0-based NMR atom indices from route Atoms=/NotAtoms= or section lines */ /* SCRF QConv/PDens thresholds; 0 keeps the engine defaults */
     /* overlay options from IOp(ov/op=value): raw values, 0 when the route names none */
     int iop376, iop377, iop378, iop17, iop1152;
     /* resolved custom DFT (overlay 3 over BLYP): 1 with the HF fraction and ScaDFX when present */

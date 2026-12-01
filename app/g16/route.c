@@ -350,6 +350,81 @@ static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->scrf_mode = 4;
         } else if (!strcasecmp(opt[i], "cosmors")) {
             job->scrf_mode = 5, job->cpcm = 1;
+        } else if (!strncasecmp(opt[i], "eps=", 4) || !strncasecmp(opt[i], "dielectric=", 11)) {
+            /* an explicit static permittivity overrides the solvent table; below vacuum stays rejected */
+            double dv = 0.0;
+            if (!gjf_num(strchr(opt[i], '=') + 1, &dv) || !isfinite(dv) || dv < 1.0)
+                return gjf_fail(rd, "SCRF Eps needs a permittivity at or above vacuum: %s", opt[i]);
+            job->eps_ovr = dv;
+        } else if (!strncasecmp(opt[i], "epsinf=", 7)) {
+            double dv = 0.0;
+            if (!gjf_num(opt[i] + 7, &dv) || !isfinite(dv) || dv < 1.0)
+                return gjf_fail(rd, "SCRF EpsInf needs a permittivity at or above vacuum: %s", opt[i]);
+            job->eps_inf_ovr = dv;
+        } else if (!strncasecmp(opt[i], "radii=", 6)) {
+            /* cavity model for the solvation spheres (solv.c radii_model); UFF=0 is the engine default */
+            const char *rv = opt[i] + 6;
+            if (!strcasecmp(rv, "uff"))
+                job->solv_radii_model = 0;
+            else if (!strcasecmp(rv, "bondi"))
+                job->solv_radii_model = 1;
+            else if (!strcasecmp(rv, "smd"))
+                job->solv_radii_model = 2;
+            else
+                return gjf_fail(rd, "unsupported SCRF option: %s", opt[i]);
+        } else if (!strncasecmp(opt[i], "alpha=", 6) || !strncasecmp(opt[i], "ofac=", 5)) {
+            /* Alpha/OFac cavity scale (solv.c radii_scale); non-positive stays rejected, never default-masked */
+            double sv = 0.0;
+            if (!gjf_num(strchr(opt[i], '=') + 1, &sv) || !(sv > 0.0))
+                return gjf_fail(rd, "SCRF cavity scale needs a positive number: %s", opt[i]);
+            job->solv_radii_scale = sv;
+        } else if (!strncasecmp(opt[i], "maxextit=", 9) || !strncasecmp(opt[i], "mxiter=", 7)) {
+            /* external-iteration SCF cap (scf.c solv_maxextit shortens the SCF cycle cap while solvated) */
+            int mv = 0;
+            if (!gjf_int(strchr(opt[i], '=') + 1, &mv) || mv < 1)
+                return gjf_fail(rd, "SCRF MaxExtIt needs a positive number: %s", opt[i]);
+            job->solv_maxextit = mv;
+        } else if (!strncasecmp(opt[i], "qconv=", 6) || !strncasecmp(opt[i], "pdens=", 6)) {
+            /* external-iteration charge/polarization thresholds (advisory until the SCF criterion clears) */
+            double qv = 0.0;
+            if (!gjf_num(strchr(opt[i], '=') + 1, &qv) || !(qv > 0.0))
+                return gjf_fail(rd, "SCRF threshold needs a positive number: %s", opt[i]);
+            if (!strncasecmp(opt[i], "qconv=", 6))
+                job->solv_qconv = qv;
+            else
+                job->solv_pdens = qv;
+        } else if (!strncasecmp(opt[i], "a0=", 3)) {
+            /* A0 radii offset in angstrom added to every cavity sphere (solv.c cavity_radius) */
+            double av = 0.0;
+            if (!gjf_num(opt[i] + 3, &av))
+                return gjf_fail(rd, "SCRF A0 needs a number: %s", opt[i]);
+            job->solv_a0 = av;
+        } else if (!strncasecmp(opt[i], "nsph=", 5)) {
+            /* atom-centered sphere cap (solv.c nsph_eff); non-positive keeps every sphere */
+            int nv = 0;
+            if (!gjf_int(opt[i] + 5, &nv) || nv < 1)
+                return gjf_fail(rd, "SCRF NSph needs a positive number: %s", opt[i]);
+            job->solv_nsph = nv;
+        } else if (!strcasecmp(opt[i], "sphereonh") || !strcasecmp(opt[i], "sphereonh=yes")) {
+            /* nonzero drops hydrogen cavity spheres (solv.c has_sphere); No restores them */
+            job->solv_sphere_on_h = 1;
+        } else if (!strcasecmp(opt[i], "sphereonh=no")) {
+            job->solv_sphere_on_h = 0;
+        } else if (!strcasecmp(opt[i], "extrasph")) {
+            /* extra cavity spheres follow the molecule as x y z radius lines in angstrom */
+            job->scrf_extra = 1;
+        } else if (!strncasecmp(opt[i], "rsolv=", 6)) {
+            /* SMD probe radius in angstrom (smd.c probe_radius); non-positive keeps the 0.40 default */
+            double rv = 0.0;
+            if (!gjf_num(opt[i] + 6, &rv) || !(rv > 0.0))
+                return gjf_fail(rd, "SCRF RSolv needs a positive number: %s", opt[i]);
+            job->solv_rsolv = rv;
+        } else if (!strncasecmp(opt[i], "rmin=", 5)) {
+            /* smallest cavity radius floor in angstrom (solv.c floor_radius); 0 keeps no floor */
+            double rv = 0.0;
+            if (!gjf_num(opt[i] + 5, &rv) || !(rv >= 0.0))
+                return gjf_fail(rd, "SCRF RMin needs a non-negative number: %s", opt[i]);
+            job->solv_rmin = rv;
         } else if (!strncasecmp(opt[i], "solvent=", 8)) {
             snprintf(name, sizeof(name), "%s", opt[i] + 8);
             /* a name such as 1,2-DiChloroEthane was split at its comma */
@@ -445,7 +520,17 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         for (size_t i = 0; i < sizeof(METHODS) / sizeof(METHODS[0]); i++)
             if (!strcasecmp(tok, METHODS[i].name) || !strcasecmp(name, METHODS[i].name)) {
                 if (r->method >= 0)
-                    return gjf_fail(rd, "more than one method in the route");
+                    return gjf_fail(rd, "more than one method in the route (unsupported combination)");
+                /* NDDO methods past PM7 have no parameterization of their own: the engine table
+                 * (nddo_tbl.h) is PM7-only, so accepting them would silently run PM7 numbers */
+                if (METHODS[i].func >= GJF_PM6 && METHODS[i].func <= GJF_DFTB) {
+                    static const char *const NDDONAME[] = { "PM6", "AM1", "MNDO", "PM3", "ZINDO", "INDO", "CNDO",
+                        "DFTB" };
+                    const char *nm = NDDONAME[METHODS[i].func - GJF_PM6];
+                    if (METHODS[i].func == GJF_ZINDO)
+                        return gjf_fail(rd, "unsupported NDDO method ZINDO (only PM7 is parameterized; ZINDO/S excited states are not run here)");
+                    return gjf_fail(rd, "unsupported NDDO method %s (only PM7 is parameterized)", nm);
+                }
                 r->method = (int)i;
                 job->spin_flag = flag;
                 return 0;
@@ -468,11 +553,24 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return gjf_fail(rd, "malformed options: %s", tok);
 
     if (!strcasecmp(key, "oniom")) {
-        if (r->method >= 0)
-            return gjf_fail(rd, "more than one method in the route");
-        /* Parse ONIOM(High:Low) or ONIOM(High:Med:Low), optionally followed by =EmbedCharge */
         char inner[TOK_CAP], *rp = strchr(tok, ')');
-        if (tok[klen] != '(' || !rp)
+        const int has_paren = tok[klen] == '(' && rp;
+        if (has_paren) {
+            snprintf(inner, sizeof(inner), "%.*s", (int)(rp - (tok + klen + 1)), tok + klen + 1);
+            if (!strncasecmp(inner, "scalecharge=", 12)) {
+                /* ONIOM(ScaleCharge=X) factor for the embedded charges (oniom.c oniom_scale);
+                 * needs ONIOM layers with =EmbedCharge elsewhere in the route */
+                double sv = 0.0;
+                if (!gjf_num(inner + 12, &sv) || !(sv > 0.0))
+                    return gjf_fail(rd, "ONIOM ScaleCharge needs a positive factor: %s", tok);
+                job->oniom_scale = sv;
+                return 0;
+            }
+        }
+        if (r->method >= 0)
+            return gjf_fail(rd, "more than one method in the route (unsupported combination)");
+        /* Parse ONIOM(High:Low) or ONIOM(High:Med:Low), optionally followed by =EmbedCharge */
+        if (!has_paren)
             return gjf_fail(rd, "ONIOM needs (High:Low): %s", tok);
         snprintf(inner, sizeof(inner), "%.*s", (int)(rp - (tok + klen + 1)), tok + klen + 1);
         if (rp[1] == '=') {
@@ -497,6 +595,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                     mf = (int)i;
             if (mf < 0)
                 return gjf_fail(rd, "unknown ONIOM method: %s", mb[0]);
+            if (METHODS[mf].func >= GJF_PM6 && METHODS[mf].func <= GJF_DFTB)
+                return gjf_fail(rd, "unsupported NDDO layer method %s (only PM7 is parameterized)", mb[0]);
             if (nm == 2) {
                 bf = -1;
                 for (size_t i = 0; i < sizeof(BASES) / sizeof(BASES[0]); i++)
@@ -534,7 +634,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return scf_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "casscf")) {
         if (r->method >= 0)
-            return gjf_fail(rd, "more than one method in the route");
+            return gjf_fail(rd, "more than one method in the route (unsupported combination)");
         for (size_t i = 0; i < sizeof(METHODS) / sizeof(METHODS[0]); i++)
             if (METHODS[i].func == GJF_CASSCF)
                 r->method = (int)i;
@@ -544,7 +644,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     }
     if (!strcasecmp(key, "ccsd(t)")) {
         if (r->method >= 0)
-            return gjf_fail(rd, "more than one method in the route");
+            return gjf_fail(rd, "more than one method in the route (unsupported combination)");
         for (size_t i = 0; i < sizeof(METHODS) / sizeof(METHODS[0]); i++)
             if (METHODS[i].func == GJF_CCSDT)
                 r->method = (int)i;
@@ -572,6 +672,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 job->md_temp = dv;
             else if (!strncasecmp(opt[i], "temp=", 5) && gjf_num(opt[i] + 5, &dv) && dv >= 0.0)
                 job->md_temp = dv;
+            else if (!strcasecmp(key, "admp") && !strncasecmp(opt[i], "electronmass=", 13) && gjf_num(opt[i] + 13, &dv) && dv > 0.0)
+                job->admp_mass = dv; /* fictitious electron mass in amu (md.c admp_mass) */
             else
                 return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
@@ -607,10 +709,88 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         job->pbc_nk = 1;
         for (int i = 0; i < nopt; i++) {
             int nv = 0;
+            double dv = 0.0;
             if (!strncasecmp(opt[i], "nkpoint=", 8) && gjf_int(opt[i] + 8, &nv) && nv > 0)
                 job->pbc_nk = nv;
+            else if (!strncasecmp(opt[i], "ncellk=", 7) && gjf_int(opt[i] + 7, &nv) && nv > 0)
+                job->pbc_nk = nv; /* NCellK is the k-point leg the engine reads (pbc.c pbc_nk) */
+            else if (!strncasecmp(opt[i], "ncelldft=", 9) && gjf_int(opt[i] + 9, &nv) && nv > 0)
+                job->pbc_ncell_dft = nv; /* image-range extents the lattice sum converges through (pbc.c) */
+            else if (!strncasecmp(opt[i], "ncellmax=", 9) && gjf_int(opt[i] + 9, &nv) && nv > 0)
+                job->pbc_ncell_max = nv;
+            else if (!strncasecmp(opt[i], "ncellmin=", 9) && gjf_int(opt[i] + 9, &nv) && nv > 0)
+                job->pbc_ncell_min = nv;
+            else if (!strncasecmp(opt[i], "cellrange=", 10) && gjf_num(opt[i] + 10, &dv) && dv > 0.0)
+                job->pbc_cell_range = dv;
             else
                 return gjf_fail(rd, "unsupported PBC option: %s", opt[i]);
+        }
+        return 0;
+    }
+    if (!strcasecmp(key, "ircmax")) {
+        /* the point cap the IRC driver consumes, like the IRC MaxPoints/MaxCycle legs (run.c irc_maxpoints) */
+        if (!nopt)
+            return gjf_fail(rd, "unsupported keyword: IRCMax");
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            if ((!strncasecmp(opt[i], "maxpoints=", 10) || !strncasecmp(opt[i], "maxcycle=", 9) || !strncasecmp(opt[i], "maxcyc=", 7)) && gjf_int(strchr(opt[i], '=') + 1, &val) && val > 0)
+                job->irc_maxpoints = val;
+            else
+                return gjf_fail(rd, "unsupported IRCMax option: %s", opt[i]);
+        }
+        return 0;
+    }
+    if (!strcasecmp(key, "cc") || !strcasecmp(key, "qci") || !strcasecmp(key, "ci")) {
+        /* CC/QCI/CI MaxCyc caps and Convergence sets the raw residual of the shared solve (cc.c cc_maxcyc/cc_tol) */
+        static const struct { const char *key, *canon; } CCKEY[] = { { "cc", "CC" }, { "qci", "QCI" }, { "ci", "CI" } };
+        const char *canon = key;
+        for (size_t i = 0; i < sizeof(CCKEY) / sizeof(*CCKEY); i++)
+            if (!strcasecmp(key, CCKEY[i].key))
+                canon = CCKEY[i].canon;
+        if (!nopt)
+            return gjf_fail(rd, "unsupported keyword: %s", canon);
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            double dv = 0.0;
+            if ((!strncasecmp(opt[i], "maxcyc=", 7) || !strncasecmp(opt[i], "maxcycle=", 9)) && gjf_int(strchr(opt[i], '=') + 1, &val) && val > 0)
+                job->cc_maxcyc = val;
+            else if (!strncasecmp(opt[i], "convergence=", 12) && gjf_num(strchr(opt[i], '=') + 1, &dv) && dv > 0.0)
+                job->cc_tol = dv; /* raw residual threshold, the engine domain (cc.c cc_tol) */
+            else
+                return gjf_fail(rd, "unsupported %s option: %s", canon, opt[i]);
+        }
+        return 0;
+    }
+    if (!strcasecmp(key, "eom")) {
+        /* EOM MaxCyc caps and Convergence/CCConvergence set the raw residual of the reused solve (cc.c eom_maxcyc/eom_conv) */
+        if (!nopt)
+            return gjf_fail(rd, "unsupported keyword: EOM");
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            double dv = 0.0;
+            if ((!strncasecmp(opt[i], "maxcyc=", 7) || !strncasecmp(opt[i], "maxcycle=", 9)) && gjf_int(strchr(opt[i], '=') + 1, &val) && val > 0)
+                job->eom_maxcyc = val;
+            else if ((!strncasecmp(opt[i], "convergence=", 12) || !strncasecmp(opt[i], "ccconvergence=", 14)) && gjf_num(strchr(opt[i], '=') + 1, &dv) && dv > 0.0)
+                job->eom_conv = dv; /* raw residual threshold for the reused ground-state solve */
+            else
+                return gjf_fail(rd, "unsupported EOM option: %s", opt[i]);
+        }
+        return 0;
+    }
+    if (!strcasecmp(key, "cas")) {
+        /* CAS MaxCyc caps the CASSCF macro loop and Convergence sets the raw orbital-gradient
+         * threshold (cas.c cas_maxcyc/cas_conv); NRoot/NPairs/StateGuess stay loud */
+        if (!nopt)
+            return gjf_fail(rd, "unsupported keyword: CAS");
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            double dv = 0.0;
+            if ((!strncasecmp(opt[i], "maxcyc=", 7) || !strncasecmp(opt[i], "maxcycle=", 9)) && gjf_int(strchr(opt[i], '=') + 1, &val) && val > 0)
+                job->cas_maxcyc = val;
+            else if (!strncasecmp(opt[i], "convergence=", 12) && gjf_num(strchr(opt[i], '=') + 1, &dv) && dv > 0.0)
+                job->cas_conv = dv; /* raw gradient threshold (cas.c cas_conv) */
+            else
+                return gjf_fail(rd, "unsupported CAS option: %s", opt[i]);
         }
         return 0;
     }
@@ -714,9 +894,86 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     }
     /* optional output and resource keywords */
     if (!strcasecmp(key, "nmr")) {
-        for (int i = 0; i < nopt; i++)
-            if (strcasecmp(opt[i], "giao"))
+        for (int i = 0; i < nopt; i++) {
+            if (!strcasecmp(opt[i], "giao"))
+                continue;
+            int excl = 0;
+            const char *v = NULL;
+            if (!strncasecmp(opt[i], "atoms=", 6))
+                v = opt[i] + 6;
+            else if (!strncasecmp(opt[i], "notatoms=", 9))
+                v = opt[i] + 9, excl = 1;
+            else
                 return gjf_fail(rd, "unsupported NMR option: %s", opt[i]);
+            /* inline 1-based atom list: N or N-M items, comma/space separated, one paren layer allowed */
+            if (!v || !*v)
+                return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", opt[i]);
+            char lb[256];
+            snprintf(lb, sizeof(lb), "%s", v);
+            char *ls = lb;
+            while (*ls == ' ' || *ls == '\t')
+                ls++;
+            char *le = ls + strlen(ls);
+            while (le > ls && (le[-1] == ' ' || le[-1] == '\t'))
+                *--le = 0;
+            if (*ls == '(') {
+                if (le <= ls + 1 || le[-1] != ')')
+                    return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", opt[i]);
+                ls++, *--le = 0;
+            }
+            if (job->nmr_sel && job->nmr_sel != (excl ? 2 : 1))
+                return gjf_fail(rd, "NMR takes one Atoms or NotAtoms selection: %s", opt[i]);
+            if (job->nmr_sel)
+                return gjf_fail(rd, "NMR takes one Atoms or NotAtoms selection: %s", opt[i]);
+            int tmp[GJF_MAXATM], nt = 0;
+            const char *p = ls;
+            while (*p) {
+                while (*p == ' ' || *p == '\t' || *p == ',')
+                    p++;
+                if (!*p)
+                    break;
+                char *e = NULL;
+                const long a = strtol(p, &e, 10);
+                if (e == p)
+                    return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", opt[i]);
+                p = e;
+                long b = a;
+                if (*p == '-') {
+                    p++;
+                    const long c = strtol(p, &e, 10);
+                    if (e == p)
+                        return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", opt[i]);
+                    b = c, p = e;
+                }
+                if (a < 1 || b < 1 || a > GJF_MAXATM || b > GJF_MAXATM || b < a)
+                    return gjf_fail(rd, "NMR Atoms needs indices 1..512: %s", opt[i]);
+                for (long k = a; k <= b; k++) {
+                    int dup = 0;
+                    for (int q = 0; q < nt; q++)
+                        if (tmp[q] == (int)k - 1) {
+                            dup = 1;
+                            break;
+                        }
+                    if (!dup) {
+                        if (nt >= GJF_MAXATM)
+                            return gjf_fail(rd, "NMR Atoms needs indices 1..512: %s", opt[i]);
+                        tmp[nt++] = (int)k - 1;
+                    }
+                }
+                while (*p == ' ' || *p == '\t')
+                    p++;
+                if (*p == ',')
+                    p++;
+                else if (*p)
+                    return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", opt[i]);
+            }
+            if (!nt)
+                return gjf_fail(rd, "NMR Atoms needs a 1-based atom list: %s", opt[i]);
+            job->nmr_sel = excl ? 2 : 1;
+            job->nmr_nsel = nt;
+            for (int q = 0; q < nt; q++)
+                job->nmr_sel_idx[q] = tmp[q];
+        }
         return job->prop_flags |= 1, 0;
     }
     if (!strcasecmp(key, "epr"))
@@ -731,7 +988,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return job->prop_flags |= 16, 0;
     if (!strcasecmp(key, "aim"))
         return job->prop_flags |= 512, 0;
-    if (!strcasecmp(key, "pop")) {
+    if (!strcasecmp(key, "pop") || !strcasecmp(key, "population")) {
         for (int i = 0; i < nopt; i++) {
             if (!strcasecmp(opt[i], "nbo"))
                 job->prop_flags |= 16;
@@ -764,6 +1021,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     if (!strcasecmp(key, "cube")) {
+        /* Density, Orbitals and Potential select the volumetric kind; MO, Spin, CurrentDensity and the like
+         * need response the engine lacks */
         job->cube_kind = 1;
         for (int i = 0; i < nopt; i++) {
             if (!strcasecmp(opt[i], "density"))
@@ -772,10 +1031,15 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 job->cube_kind = 2;
             else if (!strcasecmp(opt[i], "potential"))
                 job->cube_kind = 3;
+            else
+                return gjf_fail(rd, "unsupported Cube option: %s", opt[i]);
         }
         return 0;
     }
     if (!strcasecmp(key, "density")) {
+        /* bare Density is the density cube; Check, Current and Transition select densities the engine cannot supply */
+        if (nopt)
+            return gjf_fail(rd, "unsupported Density option: %s", opt[0]);
         job->cube_kind = 1;
         return 0;
     }
@@ -819,12 +1083,44 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     if (!strcasecmp(key, "7f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit")) {
-        /* recipes of an already-converged fit; precision and metric switches stay rejected */
+        /* recipes of an already-converged fit; Convergence/InvToler set the raw screening thresholds
+         * the engine reads (dfit.c dfit_tol/metric_tol) */
         static const char *const DFPATH[] = { "iterative", "noniterative", "coulomb", "jnormalization",
             "aonormalization", NULL };
-        for (int i = 0; i < nopt; i++)
-            if (!gjf_listed(opt[i], DFPATH))
+        for (int i = 0; i < nopt; i++) {
+            double dv = 0.0;
+            if (!strncasecmp(opt[i], "convergence=", 12) && gjf_num(strchr(opt[i], '=') + 1, &dv) && dv > 0.0)
+                job->dfit_tol = dv;
+            else if (!strncasecmp(opt[i], "invtoler=", 9) && gjf_num(opt[i] + 9, &dv) && dv > 0.0)
+                job->dfit_metric_tol = dv;
+            else if (!gjf_listed(opt[i], DFPATH))
                 return gjf_fail(rd, "unsupported DensityFit option: %s", opt[i]);
+        }
+        return 0;
+    }
+    if (!strcasecmp(key, "cphf")) {
+        /* CPHF MaxCyc/MaxInv caps the Krylov restarts (cphf.c cphf_maxit); Grid rides grid_lvl like Int;
+         * Convergence stays loud (no route value semantics for the raw residual) */
+        if (!nopt)
+            return gjf_fail(rd, "unsupported keyword: CPHF");
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            double dv = 0.0;
+            if ((!strncasecmp(opt[i], "maxcyc=", 7) || !strncasecmp(opt[i], "maxcycle=", 9) || !strncasecmp(opt[i], "maxinv=", 7)) && gjf_int(strchr(opt[i], '=') + 1, &val) && val > 0)
+                job->cphf_maxit = val;
+            else if (!strncasecmp(opt[i], "convergence=", 12) && gjf_num(strchr(opt[i], '=') + 1, &dv) && dv > 0.0)
+                job->cphf_conv = dv; /* raw residual threshold (cphf.c cphf_conv) */
+            else if (!strcasecmp(opt[i], "fine") || !strcasecmp(opt[i], "grid=fine"))
+                job->grid_lvl = 2;
+            else if (!strcasecmp(opt[i], "ultrafine") || !strcasecmp(opt[i], "grid=ultrafine"))
+                job->grid_lvl = 3;
+            else if (!strcasecmp(opt[i], "superfine") || !strcasecmp(opt[i], "grid=superfine"))
+                job->grid_lvl = 4;
+            else if (!strcasecmp(opt[i], "sg1") || !strcasecmp(opt[i], "grid=sg1") || !strcasecmp(opt[i], "grid=coarse"))
+                job->grid_lvl = 1;
+            else
+                return gjf_fail(rd, "unsupported CPHF option: %s", opt[i]);
+        }
         return 0;
     }
     if (!strcasecmp(key, "polar")) {
@@ -834,6 +1130,37 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         r->polar = 1;
         return 0;
     }
+    if (!strcasecmp(key, "gen")) {
+        /* Gen general-basis marker: only the NZCore frozen-core count stages a job field
+         * (mp2.c plus cc.c read max(nfrozen, nzcore)); bare NZCore and unknown options stay loud */
+        if (!nopt)
+            return gjf_fail(rd, "unsupported keyword: Gen");
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            if (!strncasecmp(opt[i], "nzcore=", 7)) {
+                if (!gjf_int(opt[i] + 7, &val))
+                    return gjf_fail(rd, "unsupported Gen option: %s", opt[i]);
+                job->nzcore = val < 0 ? 0 : val;
+            } else
+                return gjf_fail(rd, "unsupported Gen option: %s", opt[i]);
+        }
+        return 0;
+    }
+    /* correlated, dynamics and property keywords without an engine knob: every option fails loud in Gaussian case */
+    static const struct {
+        const char *key, *canon;
+    } NOENGINE[] = {
+        { "bd", "BD" },
+        { "cubegen", "CubeGen" },
+        { "gvb", "GVB" },
+        { "mm", "MM" }, { "zindo", "ZINDO" },
+    };
+    for (size_t i = 0; i < sizeof(NOENGINE) / sizeof(*NOENGINE); i++)
+        if (!strcasecmp(key, NOENGINE[i].key)) {
+            if (!nopt)
+                return gjf_fail(rd, "unsupported keyword: %s", NOENGINE[i].canon);
+            return gjf_fail(rd, "unsupported %s option: %s", NOENGINE[i].canon, opt[0]);
+        }
     if (nopt)
         return gjf_fail(rd, "unsupported keyword: %s", tok);
     if (!strcasecmp(key, "gfinput"))

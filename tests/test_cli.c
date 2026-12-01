@@ -47,6 +47,7 @@ static void t_cli_err(void) {
     run_ok("# B3LYP/STO-3G SCRF=PCM Freq", "0 1\nH 0 0 0\nH 0 0 0.74\n");
     run_ok("# B3LYP/STO-3G SCRF=PCM TD", "0 1\nH 0 0 0\nH 0 0 0.74\n");
     run_ok("# PBE/LANL2DZ Freq", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G Polar", "0 1\nH 0 0 0\nH 0 0 0.74\n");
 }
 
 static void t_bas_mat(void) {
@@ -154,8 +155,8 @@ static void t_scf_stress(void) {
     run_ok("# PBEPBE/STO-3G Integral=Grid=SuperFine", "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47\n");
 }
 
+/* Only PM7 is parameterized (single PM7 table); the rest would silently run PM7 numbers. */
 static void t_nddo_wide(void) {
-    static const char *const M[] = { "PM7", "PM6", "AM1", "MNDO", "PM3", "ZINDO", "DFTB" };
     static const char *const G[] = {
         "0 1\nH 0 0 0\nH 0 0 0.74\n",
         "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n",
@@ -164,20 +165,24 @@ static void t_nddo_wide(void) {
         "0 1\nC 0 0 0\nO 0 0 1.13\n",
         "0 1\nC 0 0 0\nH 0 0 1.06\nN 0 0 -1.15\n"
     };
-    char rt[64];
-    for (size_t i = 0; i < sizeof(M) / sizeof(M[0]); i++)
-        for (size_t j = 0; j < sizeof(G) / sizeof(G[0]); j++) {
-            snprintf(rt, sizeof(rt), "# %s", M[i]);
-            run_ok(rt, G[j]);
-        }
+    for (size_t j = 0; j < sizeof(G) / sizeof(G[0]); j++)
+        run_ok("# PM7", G[j]);
     /* PM7 sulfur/halogen + Force + Opt + Freq */
     run_ok("# PM7", "0 1\nS 0 0 0.10\nH 0 0.96 -0.92\nH 0 -0.96 -0.92\n");
     run_ok("# PM7 Force", "0 1\nH 0 0 0\nCl 0 0 1.27\n");
     run_ok("# PM7 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
-    run_ok("# PM6 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
-    run_ok("# AM1 Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
-    run_ok("# MNDO Opt", "0 1\nO 0 0 0\nH 0 0.8 -0.5\nH 0 -0.8 -0.5\n");
     run_ok("# PM7 Freq", "0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n");
+    /* unparameterized NDDO methods fail loud instead of running PM7 numbers */
+    static const char *const REJ[] = { "PM6", "AM1", "MNDO", "PM3", "ZINDO", "INDO", "CNDO", "DFTB", "SCC-DFTB" };
+    for (size_t i = 0; i < sizeof(REJ) / sizeof(REJ[0]); i++) {
+        char inp[256];
+        snprintf(inp, sizeof(inp), "# %s\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", REJ[i]);
+        char *s = run_mem(inp, -1);
+        ASSERT_TRUE(s && strstr(s, "Error termination") != NULL);
+        ASSERT_TRUE(strstr(s, "Normal termination") == NULL);
+        ASSERT_TRUE(strstr(s, "only PM7 is parameterized") != NULL);
+        free(s);
+    }
     run_ok("# PM7",
         "0 1\nS 0.000 0.000 1.186\nC 0.000 1.239 -0.025\nC 0.000 0.713 -1.298\n"
         "C 0.000 -0.713 -1.298\nC 0.000 -1.239 -0.025\nH 0.000 2.283 0.246\n"
@@ -207,6 +212,213 @@ static void t_posthf_opt(void) {
         "0 1\nN 0 0 0\nH 0 1.01 0\nH 0.875 -0.505 0\nH -0.875 -0.505 0\n");
 }
 
+/* Parity-matrix end-to-end pins: every gap keyword fails loud at the log level (Error termination,
+ * never Normal termination), while wired no-ops run to Normal termination. Rejects die in the parser,
+ * so each case is parse-time fast. */
+static void t_cli_gaps(void) {
+    static const char *const REJ[] = {
+        "ADMP=DKE",
+        "BD",
+        "BOMD=NSample",
+        "CAS=NPairs",
+        "CC=MaxCyc",
+        "CI=MaxCyc",
+        "CPHF=MaxInv",
+        "CubeGen=MO",
+        "Density=Transition",
+        "DensityFit=InvToler",
+        "EOM=NStPIR",
+        "Freq=Step",
+        "Gen=NZCore",
+        "GVB=InHam",
+        "Integral=FMMNAtoms",
+        "IRCMax=MaxCyc",
+        "MM=Switch",
+        "NMR=notatoms",
+        "ONIOM=ScaleCharge",
+        "PBC=NCellMin",
+        "Polar=Step",
+        "Population=ThreshOrbitals",
+        "QCI=MaxCyc",
+        "SCF=PtDensity",
+        "SCRF=NonEquilibrium",
+        "Symmetry=PG",
+        "ZINDO=Add",
+        "SCRF=RSolv",
+        "SCRF=RMin",
+        "SCRF=A0",
+        "SCRF=NSph",
+        "SCRF=SphereOnH",
+        "SCRF=ExtraSph",
+        "SCRF=Surface",
+        "CPHF=Convergence",
+        "EOM=Convergence",
+        "CC=Convergence",
+        "Cube=MO",
+        "Density=Check",
+        "Population=Full",
+        "Freq=step",
+        "SCRF=eps",
+    };
+    static const char *const H2 = "0 1\nH 0 0 0\nH 0 0 0.74\n";
+    char inp[256];
+    for (size_t i = 0; i < sizeof(REJ) / sizeof(*REJ); i++) {
+        snprintf(inp, sizeof(inp), "# HF/STO-3G %s\n\nt\n\n%s", REJ[i], H2);
+        char *s = run_mem(inp, -1);
+        ASSERT_TRUE(s && strstr(s, "Error termination") != NULL);
+        ASSERT_TRUE(strstr(s, "Normal termination") == NULL);
+        free(s);
+    }
+    run_ok("# HF/STO-3G Density", H2);
+    run_ok("# HF/STO-3G Cube=Potential", H2);
+    run_ok("# HF/STO-3G Population", H2);
+    run_ok("# HF/STO-3G Integral=Grid", H2);
+    run_ok("# HF/STO-3G Freq=Analytic", H2);
+    run_ok("# HF/STO-3G SCF=(XQC,MaxCycle=64)", H2);
+    run_ok("# HF/STO-3G IRCMax(MaxCyc=200)", H2);
+    run_ok("# HF/STO-3G SCRF(Eps=78.3553)", H2);
+    run_ok("# HF/STO-3G SCRF(Solvent=acetonitrile,EpsInf=1.776)", H2);
+    run_ok("# CCSD/STO-3G CC(MaxCyc=200)", H2);
+}
+/* End-to-end pins for the reader-backed route caps: tight caps fail loud on stretched H2 (D's recipes),
+ * sane caps run to Normal termination, and an Eps override moves the SCRF energy. */
+static void t_cli_caps(void) {
+    char *c1 = run_mem("# CCSD/STO-3G CC(MaxCyc=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.12\n", -1);
+    ASSERT_TRUE(c1 && strstr(c1, "Error termination") != NULL);
+    free(c1);
+    char *c2 = run_mem("# EOMCCSD/STO-3G EOM(MaxCyc=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.12\n", -1);
+    ASSERT_TRUE(c2 && strstr(c2, "Error termination") != NULL);
+    free(c2);
+    char *c3 = run_mem("# CASSCF(2,2)/STO-3G CAS(MaxCyc=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 2.12\n", -1);
+    ASSERT_TRUE(c3 && strstr(c3, "Error termination") != NULL);
+    free(c3);
+    char *c4 = run_mem("# CASSCF(2,2)/STO-3G CAS(Convergence=1e10)\n\nt\n\n0 1\nLi 0 0 0\nH 0 0 1.595\n", 0);
+    char *c5 = run_mem("# CASSCF(2,2)/STO-3G\n\nt\n\n0 1\nLi 0 0 0\nH 0 0 1.595\n", 0);
+    ASSERT_TRUE(c4 && strstr(c4, "Normal termination") != NULL);
+    ASSERT_TRUE(c5 && strstr(c5, "Normal termination") != NULL);
+    double e4 = 0.0, e5 = 0.0;
+    ASSERT_TRUE(strstr(c4, "E_corr =") != NULL && strstr(c5, "E_corr =") != NULL);
+    ASSERT_EQ(sscanf(strstr(c4, "E_corr =") + 8, "%lf", &e4), 1);
+    ASSERT_EQ(sscanf(strstr(c5, "E_corr =") + 8, "%lf", &e5), 1);
+    ASSERT_TRUE(fabs(e4 - e5) > 1e-3);
+    free(c4);
+    free(c5);
+    run_ok("# CCSD/STO-3G CC(Convergence=1e-5)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# EOMCCSD/STO-3G EOM(CCConvergence=1e-5)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# QCISD/STO-3G QCI(Convergence=1e-5)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# CISD/STO-3G CI(Convergence=1e-5)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# CASSCF(2,2)/STO-3G CAS(MaxCyc=200)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G CPHF(MaxCyc=100,MaxInv=100,Grid=Fine) Polar", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G DensityFit(Convergence=1e-9,InvToler=1e-10)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G SCRF(MaxExtIt=200)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G SCRF(QConv=1e-7,PDens=1e-7)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G SCRF(Radii=Bondi)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G SCRF(Alpha=1.2)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    char *pc = run_mem("# HF/STO-3G PBC(NCellDFT=3,NCellMax=3)\n\nh2_chain\n\n0 1\nH 0 0 0\nH 0 0 0.74\nTv 3.0 0 0\n", 0);
+    ASSERT_TRUE(pc && strstr(pc, "PBC: unit-cell energy") != NULL);
+    free(pc);
+    char *a = run_mem("# HF/STO-3G ADMP(MaxPoints=1,StepSize=0.5,ElectronMass=0.2)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(a && strstr(a, "TRJ-Step    1") != NULL);
+    free(a);
+    char *e1 = run_mem("# HF/STO-3G SCRF\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    char *e2 = run_mem("# HF/STO-3G SCRF(Eps=2.0)\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    ASSERT_TRUE(e1 && strstr(e1, "Normal termination") != NULL);
+    ASSERT_TRUE(e2 && strstr(e2, "Normal termination") != NULL);
+    double v1 = 0.0, v2 = 0.0;
+    ASSERT_TRUE(strstr(e1, "E(RHF) =") != NULL && strstr(e2, "E(RHF) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(e1, "E(RHF) =") + 8, "%lf", &v1), 1);
+    ASSERT_EQ(sscanf(strstr(e2, "E(RHF) =") + 8, "%lf", &v2), 1);
+    ASSERT_TRUE(fabs(v1 - v2) > 1e-6);
+    free(e1);
+    free(e2);
+    char *m0 = run_mem("# HF/STO-3G SCRF(SMD)\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    char *m1 = run_mem("# HF/STO-3G SCRF(SMD,RSolv=0.8)\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    ASSERT_TRUE(m0 && strstr(m0, "Normal termination") != NULL);
+    ASSERT_TRUE(m1 && strstr(m1, "Normal termination") != NULL);
+    double u0 = 0.0, u1 = 0.0;
+    ASSERT_TRUE(strstr(m0, "E(RHF) =") != NULL && strstr(m1, "E(RHF) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(m0, "E(RHF) =") + 8, "%lf", &u0), 1);
+    ASSERT_EQ(sscanf(strstr(m1, "E(RHF) =") + 8, "%lf", &u1), 1);
+    ASSERT_TRUE(fabs(u0 - u1) > 1e-9);
+    free(m0);
+    free(m1);
+    char *f0 = run_mem("# HF/STO-3G SCRF\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    char *f1 = run_mem("# HF/STO-3G SCRF(RMin=2.0)\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    ASSERT_TRUE(f0 && strstr(f0, "Normal termination") != NULL);
+    ASSERT_TRUE(f1 && strstr(f1, "Normal termination") != NULL);
+    double w0 = 0.0, w1 = 0.0;
+    ASSERT_TRUE(strstr(f0, "E(RHF) =") != NULL && strstr(f1, "E(RHF) =") != NULL);
+    ASSERT_EQ(sscanf(strstr(f0, "E(RHF) =") + 8, "%lf", &w0), 1);
+    ASSERT_EQ(sscanf(strstr(f1, "E(RHF) =") + 8, "%lf", &w1), 1);
+    ASSERT_TRUE(fabs(w0 - w1) > 1e-6);
+    free(f0);
+    free(f1);
+}
+/* Gap-closure end-to-end pins: ONIOM ScaleCharge moves the embedded energy, CPHF Convergence=1e-30
+ * cannot converge (-1) while 1e-3 runs clean, and staged SCRF A0/NSph/SphereOnH/ExtraSph all run. */
+static void t_cli_closure(void) {
+    static const char *const OMOL = "0 1\nC 0 0 0 H\nH 0 1.01 -0.38 H\nH 0.875 -0.505 -0.38 H\nH -0.875 -0.505 -0.38 H\nC 0 0 1.53 L H 1\nH 0 -1.01 1.91 L\nH -0.875 0.505 1.91 L\nH 0.875 0.505 1.91 L\n";
+    char o1[2048], o2[2048];
+    snprintf(o1, sizeof(o1), "#P ONIOM(HF/STO-3G:PM7)=EmbedCharge Force\n\noniom2\n\n%s", OMOL);
+    snprintf(o2, sizeof(o2), "#P ONIOM(HF/STO-3G:PM7)=EmbedCharge ONIOM(ScaleCharge=2.0) Force\n\noniom2\n\n%s", OMOL);
+    char *r1 = run_mem(o1, 0);
+    char *r2 = run_mem(o2, 0);
+    ASSERT_TRUE(r1 && strstr(r1, "ONIOM: extrapolated energy") != NULL);
+    ASSERT_TRUE(r2 && strstr(r2, "ONIOM: extrapolated energy") != NULL);
+    double e1 = 0.0, e2 = 0.0;
+    ASSERT_EQ(sscanf(strstr(r1, "ONIOM: extrapolated energy =") + 28, "%lf", &e1), 1);
+    ASSERT_EQ(sscanf(strstr(r2, "ONIOM: extrapolated energy =") + 28, "%lf", &e2), 1);
+    ASSERT_TRUE(fabs(e1 - e2) > 1e-6);
+    free(r1);
+    free(r2);
+    char *c1 = run_mem("# HF/STO-3G CPHF(Convergence=1e-30) Polar\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1);
+    ASSERT_TRUE(c1 && strstr(c1, "Error termination") != NULL);
+    free(c1);
+    run_ok("# HF/STO-3G CPHF(Convergence=1e-3) Polar", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G SCRF(A0=0.5)", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G SCRF(NSph=1)", "0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n");
+    run_ok("# HF/STO-3G SCRF(SphereOnH)", "0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n");
+    char *x0 = run_mem("# HF/STO-3G SCRF\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    char *x1 = run_mem("# HF/STO-3G SCRF(ExtraSph)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n0.0 0.0 2.0 1.5\n", 0);
+    ASSERT_TRUE(x0 && strstr(x0, "Normal termination") != NULL);
+    ASSERT_TRUE(x1 && strstr(x1, "Normal termination") != NULL);
+    double v0 = 0.0, v1 = 0.0;
+    ASSERT_EQ(sscanf(strstr(x0, "E(RHF) =") + 8, "%lf", &v0), 1);
+    ASSERT_EQ(sscanf(strstr(x1, "E(RHF) =") + 8, "%lf", &v1), 1);
+    ASSERT_TRUE(fabs(v0 - v1) > 1e-9);
+    free(x0);
+    free(x1);
+    char *a0 = run_mem("# HF/STO-3G SCRF\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    char *a1 = run_mem("# HF/STO-3G SCRF(A0=0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(a0 && strstr(a0, "Normal termination") != NULL);
+    ASSERT_TRUE(a1 && strstr(a1, "Normal termination") != NULL);
+    double w0 = 0.0, w1 = 0.0;
+    ASSERT_EQ(sscanf(strstr(a0, "E(RHF) =") + 8, "%lf", &w0), 1);
+    ASSERT_EQ(sscanf(strstr(a1, "E(RHF) =") + 8, "%lf", &w1), 1);
+    ASSERT_TRUE(fabs(w0 - w1) > 1e-9);
+    free(a0);
+    free(a1);
+    char *n0 = run_mem("# HF/STO-3G SCRF\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    char *n1 = run_mem("# HF/STO-3G SCRF(NSph=1)\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    ASSERT_TRUE(n0 && strstr(n0, "Normal termination") != NULL);
+    ASSERT_TRUE(n1 && strstr(n1, "Normal termination") != NULL);
+    double u0 = 0.0, u1 = 0.0;
+    ASSERT_EQ(sscanf(strstr(n0, "E(RHF) =") + 8, "%lf", &u0), 1);
+    ASSERT_EQ(sscanf(strstr(n1, "E(RHF) =") + 8, "%lf", &u1), 1);
+    ASSERT_TRUE(fabs(u0 - u1) > 1e-9);
+    free(n0);
+    free(n1);
+    char *s0 = run_mem("# HF/STO-3G SCRF\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    char *s1 = run_mem("# HF/STO-3G SCRF(SphereOnH)\n\nw\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", 0);
+    ASSERT_TRUE(s0 && strstr(s0, "Normal termination") != NULL);
+    ASSERT_TRUE(s1 && strstr(s1, "Normal termination") != NULL);
+    double q0 = 0.0, q1 = 0.0;
+    ASSERT_EQ(sscanf(strstr(s0, "E(RHF) =") + 8, "%lf", &q0), 1);
+    ASSERT_EQ(sscanf(strstr(s1, "E(RHF) =") + 8, "%lf", &q1), 1);
+    ASSERT_TRUE(fabs(q0 - q1) > 1e-9);
+    free(s0);
+    free(s1);
+}
 static void t_solv_prop(void) {
     static const char *const SOLV[] = {
         "# HF/STO-3G SCRF=(PCM,Solvent=water)",
@@ -270,5 +482,8 @@ int main(int argc, char **argv) {
     t_nddo_wide();
     t_posthf_opt();
     t_solv_prop();
+    t_cli_gaps();
+    t_cli_closure();
+    t_cli_caps();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
