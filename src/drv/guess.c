@@ -95,22 +95,23 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             const double orth_tol_a = atom_job.int_basistransform > 0.0 ? atom_job.int_basistransform : 1e-7;
             int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, orth_tol_a, Xa, NULL);
             gdft_scf_diag_d(bl, 1, na, nmo_a, Ha, Xa, Ca, eps_a);
-            /* Fractional spherical atomic occupations grouped by degenerate atomic shells */
             double occ[128] = { 0 };
-            double rem = (double)nel;
-            for (int64_t k = 0; k < nmo_a && rem > 1e-12;) {
-                int64_t k1 = k + 1;
-                while (k1 < nmo_a && fabs(eps_a[k1] - eps_a[k]) < 1e-3)
-                    k1++;
-                const int64_t deg = k1 - k;
-                const double cap = 2.0 * (double)deg;
-                const double take = rem >= cap ? cap : rem;
-                for (int64_t j = k; j < k1; j++)
-                    occ[j] = take / (double)deg;
-                rem -= take;
-                k = k1;
-            }
             for (int it = 0; !status && it < 8; it++) {
+                /* Fractional spherical atomic occupations grouped by degenerate atomic shells */
+                memset(occ, 0, sizeof(occ));
+                double rem = (double)nel;
+                for (int64_t k = 0; k < nmo_a && rem > 1e-12;) {
+                    int64_t k1 = k + 1;
+                    while (k1 < nmo_a && fabs(eps_a[k1] - eps_a[k]) < 1e-3)
+                        k1++;
+                    const int64_t deg = k1 - k;
+                    const double cap = 2.0 * (double)deg;
+                    const double take = rem >= cap ? cap : rem;
+                    for (int64_t j = k; j < k1; j++)
+                        occ[j] = take / (double)deg;
+                    rem -= take;
+                    k = k1;
+                }
                 memset(Dnew, 0, (size_t)na2 * sizeof(double));
                 for (int64_t k = 0; k < nmo_a; k++) {
                     if (occ[k] <= 0.0)
@@ -168,12 +169,11 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             gdft_dfit_free(&fit);
         }
         /* Copy atomic block onto atom a's diagonal */
-        int sh0 = -1, sh1 = -1;
+        int sh0 = -1;
         for (int s = 0; s < m->nbas; s++) {
             if (m->bas[s * BAS_SLOTS + ATOM_OF] == a) {
-                if (sh0 < 0)
-                    sh0 = s;
-                sh1 = s + 1;
+                sh0 = s;
+                break;
             }
         }
         if (sh0 >= 0 && atom_d[z]) {

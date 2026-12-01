@@ -1,5 +1,4 @@
-/* Restricted and unrestricted SCF with fitted J and K, DIIS and an optional XC term. An orbital set is one spin of an
- * unrestricted job, or the doubly occupied orbitals of a restricted one. */
+/* RHF/UHF/ROHF and RKS/UKS SCF driver with DF/COSX integrals and DIIS/ADIIS/EDIIS/QC. */
 #include "gdft_linalg.h"
 #include "gdft_x2c.h"
 #include "priv.h"
@@ -7,23 +6,16 @@
 
 enum { SCF_DIIS_MAX = 8 };
 
-/* Step restriction on the Pulay extrapolation, engaged only while recent oscillation evidence persists
- * (cap_cool reloads on osc/e_jump/tm_stall/sosc and covers one full DIIS history window) and only off the
- * transition-metal path: with no evidence, or on TM runs, the plain Pulay path runs bit-identically, so
- * healthy histories cannot slow down; a capped step always
- * satisfies |F_out - F_last| <= CMAX * sum_i |F_i - F_last|. Mirrored (always-on) in src/scf.c for testability.
- * Smearing keeps the baseline latch (on at _SCF_SMEAR_ON, stays on once engaged); the release band proved to
- * be dead code under that latch and was removed rather than left misleading. */
+/* Pulay step-norm cap engaged during recent oscillation; keeps large DIIS steps bounded. */
 static const double _SCF_DIIS_CMAX = 4.0;
 static const double _SCF_SHIFT_STEP = 0.35;
 static const double _SCF_SMEAR_ON = 1.0e-3;
 static const int _SCF_CAP_SPAN = 8;
 static const double _SCF_SOSC_RATIO = 1.2;
 static const int _SCF_SOSC_MIN = 2;
-/* Shared large-system boundary (cf. the coarse-grid n >= 96 switch below): novel guess surgery stays on
- * small systems whose SAD overlap is textbook-safe, while slosh detection only pays off where DIIS tails
- * actually stall. */
+/* Large-system threshold matching the coarse-grid switch; avoids extra work on small molecules. */
 static const int64_t _SCF_LARGE_N = 96;
+void gdft_scf_ctrl_f(const float *feat, float *out);
 
 /* Guest-Saunders effective Fock matrix in MO basis, transformed back to AO F_a, with MO commutator error. */
 static double rohf_fock_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t na, int64_t nb, double *Fa,
@@ -74,9 +66,7 @@ static double rohf_fock_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t n
     return max_err;
 }
 
-/* Pulay commutator E = X^T (F D S - S D F) X in double (permitted SCF fixed-point exception). When D = L L^T
- * (it > 0), factoring through L = sqrt(occ) C (n, nocc) cuts the work to 8 n^2 nocc double FLOPs while avoiding float32
- * amplification by ||X||_2^2 = 1 / lambda_min(S). */
+/* Pulay commutator E = X^T (F D S - S D F) X in double (SCF fixed-point exception). */
 static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t nocc, double occ, int use_occ,
     const double *F, const double *D, const double *C, const double *X, const double *SX,
     double *T1, double *T2, double *M, double *L, double *A, double *B, double *err) {
@@ -107,8 +97,7 @@ static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t no
     return max_err;
 }
 
-/* Equilibrated double-precision Pulay DIIS solve (permitted SCF fixed-point exception); drops the oldest vector if
- * the augmented Gram matrix becomes nearly singular. */
+/* Equilibrated double-precision Pulay DIIS solve (SCF fixed-point exception). */
 static int scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double *const *es, double *F_out,
     int allow_cap) {
     GDFT_SPAN_FN("drv");
@@ -139,6 +128,7 @@ static int scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double
         for (int i = 0; i < m; i++) {
             for (int j = 0; j < m; j++)
                 a[i][j] = gram[start + i][start + j] / scl;
+            a[i][i] *= (1.0 + 1e-8);
             a[i][m] = a[m][i] = -1.0;
             rhs[i] = 0.0;
         }
@@ -203,24 +193,26 @@ static int scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double
     return 0;
 }
 
-/* Augmented-DIIS (Hu & Yang 2010) for transition metals; Energy-DIIS (Kudin-Scuseria-Cances 2002) otherwise. */
-static void scf_adiis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, double *F_out) {
+/* Augmented-DIIS (Hu & Yang 2010) on the simplex c_i >= 0, sum c_i = 1. */
+static void scf_adiis_d(int cnt, int64_t nf, double *const *fs, float *const *ds, double *F_out) {
     if (cnt <= 1) {
         memcpy(F_out, fs[0], (size_t)nf * sizeof(double));
         return;
     }
     const int n = cnt - 1;
-    const double *fn = fs[n], *dn = ds[n];
+    const double *fn = fs[n];
+    const float *dn = ds[n];
     double lin[SCF_DIIS_MAX] = { 0 }, q[SCF_DIIS_MAX][SCF_DIIS_MAX];
     for (int i = 0; i < cnt; i++) {
         double g = 0.0;
-        const double *di = ds[i];
-        _Pragma("omp simd reduction(+:g)") for (int64_t k = 0; k < nf; k++) g += fn[k] * (di[k] - dn[k]);
+        const float *di = ds[i];
+        _Pragma("omp simd reduction(+:g)") for (int64_t k = 0; k < nf; k++) g += fn[k] * (double)(di[k] - dn[k]);
         lin[i] = g;
         for (int j = 0; j < cnt; j++) {
             double h = 0.0;
-            const double *fi = fs[i], *dj = ds[j];
-            _Pragma("omp simd reduction(+:h)") for (int64_t k = 0; k < nf; k++) h += (fi[k] - fn[k]) * (dj[k] - dn[k]);
+            const double *fi = fs[i];
+            const float *dj = ds[j];
+            _Pragma("omp simd reduction(+:h)") for (int64_t k = 0; k < nf; k++) h += (fi[k] - fn[k]) * (double)(dj[k] - dn[k]);
             q[i][j] = h;
         }
     }
@@ -282,8 +274,8 @@ static void scf_adiis_d(int cnt, int64_t nf, double *const *fs, double *const *d
     }
 }
 
-/* Energy-DIIS (Kudin, Scuseria & Cances 2002): minimizes quadratic energy model on simplex c_i >= 0, sum c_i = 1. */
-static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, const double *es, double *F_out) {
+/* Energy-DIIS (Kudin-Scuseria-Cances 2002) on the simplex c_i >= 0, sum c_i = 1. */
+static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, float *const *ds, const double *es, double *F_out) {
     if (cnt <= 1) {
         memcpy(F_out, fs[0], (size_t)nf * sizeof(double));
         return;
@@ -293,8 +285,9 @@ static void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *d
         q[i][i] = 0.0;
         for (int j = 0; j < i; j++) {
             double tr = 0.0;
-            const double *fi = fs[i], *fj = fs[j], *di = ds[i], *dj = ds[j];
-            _Pragma("omp simd reduction(+:tr)") for (int64_t k = 0; k < nf; k++) tr += (fi[k] - fj[k]) * (di[k] - dj[k]);
+            const double *fi = fs[i], *fj = fs[j];
+            const float *di = ds[i], *dj = ds[j];
+            _Pragma("omp simd reduction(+:tr)") for (int64_t k = 0; k < nf; k++) tr += (fi[k] - fj[k]) * (double)(di[k] - dj[k]);
             q[i][j] = q[j][i] = -0.5 * tr;
         }
     }
@@ -493,6 +486,162 @@ static const double _COSX_DFK_WORK_MIN = 3.0e7;
 static const double _WASM_DF_BYTES_MAX = 1.5e9;
 #endif
 
+
+#define SCF_LBFGS_M 6
+
+typedef struct {
+    float *s[SCF_LBFGS_M];
+    float *y[SCF_LBFGS_M];
+    float *g_prev;
+    float *s_prev;
+    double rho[SCF_LBFGS_M];
+    int cnt;
+    int head;
+    int has_prev;
+    int64_t nov;
+    double tr_rad;
+} scf_lbfgs_t;
+
+static void scf_lbfgs_free(scf_lbfgs_t *lb) {
+    for (int k = 0; k < SCF_LBFGS_M; k++) {
+        free(lb->s[k]);
+        free(lb->y[k]);
+        lb->s[k] = lb->y[k] = NULL;
+    }
+    free(lb->g_prev);
+    free(lb->s_prev);
+    lb->g_prev = lb->s_prev = NULL;
+    lb->cnt = lb->head = lb->has_prev = 0;
+    lb->nov = 0;
+}
+
+static void scf_lbfgs_reset(scf_lbfgs_t *lb) {
+    lb->cnt = 0;
+    lb->head = 0;
+    lb->has_prev = 0;
+    lb->tr_rad = 0.20;
+}
+
+/* Preconditioned trust-region L-BFGS step in occupied-virtual MO rotation space. */
+static void scf_lbfgs_step_f(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_mo,
+    const double *eps, int e_up, float *p_out) {
+    const int64_t nv = nmo - no;
+    const int64_t nov = no * nv;
+    if (nov <= 0)
+        return;
+    if (lb->nov != nov) {
+        scf_lbfgs_free(lb);
+        lb->nov = nov;
+        lb->tr_rad = 0.20;
+        lb->g_prev = malloc((size_t)nov * sizeof(float));
+        lb->s_prev = malloc((size_t)nov * sizeof(float));
+        for (int k = 0; k < SCF_LBFGS_M; k++) {
+            lb->s[k] = malloc((size_t)nov * sizeof(float));
+            lb->y[k] = malloc((size_t)nov * sizeof(float));
+        }
+    }
+    const gdft_mark mark = gdft_arena_mark();
+    float *g = gdft_take((size_t)nov * sizeof(float));
+    float *q = gdft_take((size_t)nov * sizeof(float));
+    if (!g || !q || !lb->g_prev || !lb->s_prev) {
+        gdft_arena_free(mark);
+        for (int64_t i = 0; i < no; i++)
+            for (int64_t a = no; a < nmo; a++) {
+                const double gap = fmax(eps[a] - eps[i], 0.08);
+                p_out[i * nv + (a - no)] = (float)fmax(fmin(-F_mo[i * nmo + a] / gap, 0.30), -0.30);
+            }
+        return;
+    }
+    for (int64_t i = 0; i < no; i++)
+        for (int64_t a = no; a < nmo; a++) {
+            const float gi = (float)F_mo[i * nmo + a];
+            g[i * nv + (a - no)] = gi;
+            q[i * nv + (a - no)] = gi;
+        }
+    if (lb->has_prev) {
+        double sy = 0.0, ss = 0.0, yy = 0.0;
+        const int slot = lb->head;
+        float *sk = lb->s[slot], *yk = lb->y[slot];
+        if (sk && yk) {
+            for (int64_t idx = 0; idx < nov; idx++) {
+                const float sv = lb->s_prev[idx];
+                const float yv = g[idx] - lb->g_prev[idx];
+                sk[idx] = sv;
+                yk[idx] = yv;
+                sy += (double)sv * (double)yv;
+                ss += (double)sv * (double)sv;
+                yy += (double)yv * (double)yv;
+            }
+            if (sy > 1e-10 * sqrt(ss * yy) && sy > 1e-14) {
+                lb->rho[slot] = 1.0 / sy;
+                lb->head = (lb->head + 1) % SCF_LBFGS_M;
+                if (lb->cnt < SCF_LBFGS_M)
+                    lb->cnt++;
+            } else {
+                scf_lbfgs_reset(lb);
+            }
+        }
+    }
+    double alpha[SCF_LBFGS_M] = { 0 };
+    const int m = lb->cnt;
+    for (int k = 0; k < m; k++) {
+        const int idx = (lb->head - 1 - k + SCF_LBFGS_M) % SCF_LBFGS_M;
+        double sq = 0.0;
+        const float *sk = lb->s[idx];
+        _Pragma("omp simd reduction(+:sq)") for (int64_t j = 0; j < nov; j++) sq += (double)sk[j] * (double)q[j];
+        alpha[k] = lb->rho[idx] * sq;
+        const float ak = (float)alpha[k];
+        const float *yk = lb->y[idx];
+        _Pragma("omp simd") for (int64_t j = 0; j < nov; j++) q[j] -= ak * yk[j];
+    }
+    for (int64_t i = 0; i < no; i++)
+        for (int64_t a = no; a < nmo; a++) {
+            const float gap = fmaxf((float)(eps[a] - eps[i]), 0.08f);
+            q[i * nv + (a - no)] /= gap;
+        }
+    for (int k = m - 1; k >= 0; k--) {
+        const int idx = (lb->head - 1 - k + SCF_LBFGS_M) % SCF_LBFGS_M;
+        double yq = 0.0;
+        const float *yk = lb->y[idx];
+        _Pragma("omp simd reduction(+:yq)") for (int64_t j = 0; j < nov; j++) yq += (double)yk[j] * (double)q[j];
+        const float diff = (float)(alpha[k] - lb->rho[idx] * yq);
+        const float *sk = lb->s[idx];
+        _Pragma("omp simd") for (int64_t j = 0; j < nov; j++) q[j] += diff * sk[j];
+    }
+    double pg = 0.0;
+    for (int64_t j = 0; j < nov; j++) {
+        p_out[j] = -q[j];
+        pg += (double)p_out[j] * (double)g[j];
+    }
+    if (pg >= 0.0) {
+        scf_lbfgs_reset(lb);
+        for (int64_t i = 0; i < no; i++)
+            for (int64_t a = no; a < nmo; a++) {
+                const float gap = fmaxf((float)(eps[a] - eps[i]), 0.08f);
+                p_out[i * nv + (a - no)] = -g[i * nv + (a - no)] / gap;
+            }
+    }
+    double pmax = 0.0, pss = 0.0;
+    for (int64_t j = 0; j < nov; j++) {
+        const double v = fabs((double)p_out[j]);
+        if (v > pmax)
+            pmax = v;
+        pss += v * v;
+    }
+    if (lb->tr_rad <= 0.0) lb->tr_rad = 0.20;
+    lb->tr_rad = e_up ? fmax(0.02, lb->tr_rad * 0.5) : fmin(0.12, lb->tr_rad * 1.2);
+    const double prms = sqrt(pss / (double)nov);
+    const double scale = fmin(1.0, fmin(lb->tr_rad / fmax(pmax, 1e-12), (0.35 * lb->tr_rad) / fmax(prms, 1e-12)));
+    const float scf = (float)scale;
+    for (int64_t j = 0; j < nov; j++) {
+        p_out[j] *= scf;
+        lb->g_prev[j] = g[j];
+        lb->s_prev[j] = p_out[j];
+    }
+    lb->has_prev = 1;
+    gdft_arena_free(mark);
+}
+
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
     int allow_cosx, gdft_res *res, double *mark) {
     const gdft_mol m = *mp;
@@ -566,6 +715,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             free(eenv);
         }
     }
+    free(T_d), T_d = NULL;
+    free(V_d), V_d = NULL;
     if (m.necp) {
         float *core = calloc((size_t)nn, sizeof(float));
         status = !core || gdft_ecp_add(&m, &bl, nthreads, core, job->int_ecpacc);
@@ -672,10 +823,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             D_d[i] = 0.5 * (total + half), D_d[nn + i] = 0.5 * (total - half);
         }
     }
-    /* Idempotency-guarded SAD cleanup for fresh closed-shell guesses: up to two McWeeny steps in the S
-     * metric, keeping the argmin-idempotency iterate, so the guess is never worse than SAD by construction
-     * while near-idempotent guesses pass through nearly unchanged. Open-shell, carried, and checkpoint
-     * densities keep their exact paths; the cost is a handful of setup-time GEMMs, never hot-path work. */
+    /* McWeeny purification on fresh closed-shell SAD guesses when idempotency residual > 1e-4. */
     int did_purify = 0;
     if (!status && !carried && ns == 1 && n < _SCF_LARGE_N) {
         did_purify = 1;
@@ -706,8 +854,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     if (dd > err)
                         err = dd;
                 }
-                /* NaN/inf fail-open guard: a non-finite or non-improving step keeps the previous iterate.
-                 * Plain >= would accept NaN (comparisons false) and commit an exploded density. */
+                /* Fail-open guard: restore previous density if McWeeny produces non-finite or worse residual. */
                 if (!(err < keep_err))
                     break;
                 keep_err = err;
@@ -725,17 +872,17 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     }
     GDFT_COUNTER("scf_purify", did_purify ? 1.0 : 0.0);
 
-    /* SCF fixed-point state (Fock, Pulay commutator, DIIS history) stays in double (permitted AGENTS.md exception):
-     * float32 V+J cancellation, ||X||_2^2 noise amplification in X^T(FDS-SDF)X, and ill-conditioned DIIS B-matrices
-     * added 1-4 SCF iterations while saving < 0.2% of wall time. */
-    double *diis_f[SCF_DIIS_MAX], *diis_e[SCF_DIIS_MAX], *diis_dh[SCF_DIIS_MAX], diis_etot[SCF_DIIS_MAX] = { 0 };
+    /* SCF fixed-point state stays in double (documented float32 exception); D_f/C_f stay float32. */
+    double *diis_f[SCF_DIIS_MAX], *diis_e[SCF_DIIS_MAX], diis_etot[SCF_DIIS_MAX] = { 0 };
+    float *diis_dh[SCF_DIIS_MAX];
     for (int i = 0; i < SCF_DIIS_MAX; i++) {
         diis_f[i] = malloc((size_t)(ns * nn) * sizeof(double));
         diis_e[i] = malloc((size_t)(ns * nmo * nmo) * sizeof(double));
-        diis_dh[i] = malloc((size_t)(ns * nn) * sizeof(double));
+        diis_dh[i] = malloc((size_t)(ns * nn) * sizeof(float));
     }
     double *err_d = calloc((size_t)(ns * nmo * nmo), sizeof(double));
-    int diis_cnt = 0, crs_diis = 0, used_fermi = 0, used_damp = 0;
+    int diis_cnt = 0, crs_diis = 0, used_fermi = 0, smear_done = 0, used_damp = 0, qc_latch = 0, qc_cool = 0;
+    scf_lbfgs_t lbfgs[2] = { { 0 }, { 0 } };
 
     double e_prev = 0.0, e_tot = 0.0, e_best = 1e30, rmsd = 0.0, e_tol = 0.0, gap_cur = 1.0;
     double *last_d = malloc((size_t)(ns * nn) * sizeof(double));
@@ -749,7 +896,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             break;
         }
     }
-    const int crs_last = max_it > 16 ? 10 : max_it / 2;
+    const int crs_last = max_it > 16 ? 4 : max_it / 2;
     const double dfk_work = (double)n * (double)n * (double)(m.nel[0] > 0 ? m.nel[0] : 1);
 #ifdef __EMSCRIPTEN__
     /* a browser's 32-bit address space cannot hold a large unpacked fitting tensor: take the packed one then */
@@ -789,12 +936,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (!solv || !v_solv)
             status = -1;
     }
-    /* SCRF external-iteration hookup: the coupled SCF/PCM cycle below refreshes the apparent charges
-     * every iteration via gdft_solv_fock, which is the external iteration C's gdft_solv_extit_done was
-     * built to stop. Perf-neutrality invariant: with unstaged fields (all 0) the stop is consulted and
-     * traced only, so the trajectory is bit-identical and gas phase (solv == NULL) adds zero flops; an
-     * explicitly staged MaxExtIt shortens the cycle cap, while staged QConv/PDens stay advisory until the
-     * SCF criterion also clears (settled charges alone cannot converge the orbitals). */
+    /* SCRF external-iteration hookup: refreshes solvation charges each SCF cycle. */
     double *v_prev = solv ? malloc((size_t)nn * sizeof(double)) : NULL;
     double e_prev_s = 0.0;
     int has_prev_s = 0;
@@ -831,27 +973,20 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         free(val);
     }
     lap_stage(res->stage_ms, GDFT_ST_SETUP, mark);
-    /* A cold start on larger bases integrates XC on the coarse quadrature until max_err <= cerr, then switches without
-     * wiping DIIS to 1 (avoiding an undamped Roothaan overshoot) and evicts coarse vectors once two fine ones exist. */
+    /* Large-basis cold starts integrate XC on the coarse grid first until err <= cerr or crs_last. */
     const double cerr = 3e-2, dtol = job->scf_err > 0.0 ? job->scf_err : 2e-4;
     gdft_grid cg = { 0 };
     int crs = fs.is_dft && cold && n >= 96;
     if (crs)
         gdft_grid_cinit(&cg, &m, fs.level > 0, nthreads);
     double prev_err = 0.0;
-    /* tail-only stall detector: when the error is already small but crawls (under 2x improvement over the
-     * window) late in the run, a short level shift pulse damps the charge sloshing. Deliberately narrow:
-     * no subspace reset (proved harmful: the mid-game history is valuable), no EDIIS (its energy model chases
-     * grid noise here), no forced damping, transition metals untouched. */
+    /* Tail stall detector: triggers level-shift pulse when error stalls under 2x dtol. */
     enum { SCF_STALL_WIN = 10 };
     double stall_win[SCF_STALL_WIN] = { 0 };
-    int stall_pos = 0, stall_fill = 0, shift_t = 0, shift_cool = 0, cap_cool = 0, last_sosc = 0;
+    int stall_pos = 0, stall_fill = 0, shift_t = 0, shift_cool = 0, cap_cool = 0, last_sosc = 0, shift_ep = 0;
     double sosc_base = 0.0;
     int sosc_fails = 0;
-    /* Uniform per-iteration variable trace (see loop bottom): read once here, never in the hot path. When
-     * the variable is unset the only cost is one integer test per iteration and the trajectory is untouched.
-     * test_mol --trace-dir exports the same values as JSON counters; the g16 log already prints per-cycle
-     * E/err; this stderr line adds the branch flags uniformly for both drivers. */
+    /* Per-iteration trace variables; GDFT_SCF_TRACE=1 logs to stderr. */
     const int trace_it = getenv("GDFT_SCF_TRACE") != NULL;
     int tr_dmix = 0, tr_cap = 0, tr_sosc = 0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
@@ -1000,19 +1135,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
         const double e_scale = fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0;
         e_tol = ((fs.is_dft && max_err < 0.25 * dtol) ? 3e-6 : 1e-6) * e_scale;
-        if (it >= (carried ? 1 : 2) && !crs && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
-            /* Final-Fock publish: this break exits before the bottom-half diagonalization, so C_d/eps_d still
-             * diagonalize the previous iteration's DIIS-extrapolated Fock while e_tot/max_err already belong to
-             * the converged F[D]. One Fock-refresh stale: negligible once the SCF settles over many iterations
-             * (HeH+/H2O agree to ~1e-4) but dominant for few-iteration exits (H2: gap 0.938 vs 1.250,
-             * stretched-LUMO sign flip), corrupting every post-SCF denominator built on these eps. Refresh C/eps
-             * with a plain diag of the converged Fock; D/C_occ/e_tot stay frozen so energies, densities and
-             * gradients are bit-identical. Plain (unshifted) diag is exact here: shift needs osc || shift_t > 0
-             * || (it >= 12 && max_err > 0.5), and max_err < dtol kills the last clause while osc/shift-pulse
-             * convergence is a violent regime incompatible with this branch (baking a 0.35 level shift into
-             * published mo energies would be strictly worse). QC==2 (opt-in only) and Fermi smearing rebuild D,
-             * never the diag itself, so their eps agree with this refresh. ROHF keeps its Guest-Saunders
-             * diagonal semantics (already current-Fock self-consistent): untouched. */
+        const int conv_err = max_err < dtol || (it >= 10 && fabs(e_tot - e_prev) < 0.1 * e_tol && rmsd < 1e-5 && max_err < 2.0 * dtol);
+        if (it >= (carried ? 1 : 2) && !crs && fabs(e_tot - e_prev) < e_tol && conv_err) {
+            /* Refresh C_d/eps_d with an unshifted diag of converged F[D] before exiting. */
             if (!rohf) {
                 for (int s = 0; s < ns; s++)
                     gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
@@ -1023,13 +1148,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             break;
         }
         /* energies of the two quadratures are not comparable */
+        const double e_last = e_prev;
         e_prev = crs ? 0.0 : e_tot;
         const int swc = crs && (max_err <= cerr || it >= crs_last);
 
         if (rohf && it == 1 && diis_cnt == 1)
             diis_cnt = 0;
         if (diis_cnt == SCF_DIIS_MAX) {
-            double *tf = diis_f[0], *te = diis_e[0], *td = diis_dh[0];
+            double *tf = diis_f[0], *te = diis_e[0];
+            float *td = diis_dh[0];
             for (int s = 0; s < SCF_DIIS_MAX - 1; s++) {
                 diis_f[s] = diis_f[s + 1];
                 diis_e[s] = diis_e[s + 1];
@@ -1047,14 +1174,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int slot = diis_cnt - 1;
         memcpy(diis_f[slot], F_d, (size_t)(ns_fock * nn) * sizeof(double));
         memcpy(diis_e[slot], err_d, (size_t)(ns_fock * nmo * nmo) * sizeof(double));
-        memcpy(diis_dh[slot], D_d, (size_t)(ns_fock * nn) * sizeof(double));
+        for (int64_t k = 0; k < ns_fock * nn; k++)
+            diis_dh[slot][k] = (float)D_d[k];
         diis_etot[slot] = e_tot;
         if (crs)
             crs_diis = diis_cnt;
-        if (!crs && crs_diis > 0 && diis_cnt - crs_diis >= 2 && max_err > 0.05) {
+        if (!crs && crs_diis > 0 && diis_cnt - crs_diis >= 2) {
             /* once two fine-grid vectors exist, evict the coarse history without dropping to a Roothaan step */
             const int drop = crs_diis;
-            double *sf[SCF_DIIS_MAX], *se[SCF_DIIS_MAX], *sd[SCF_DIIS_MAX], sv[SCF_DIIS_MAX];
+            double *sf[SCF_DIIS_MAX], *se[SCF_DIIS_MAX], sv[SCF_DIIS_MAX];
+            float *sd[SCF_DIIS_MAX];
             for (int s = 0; s < SCF_DIIS_MAX; s++) {
                 sf[s] = diis_f[s];
                 se[s] = diis_e[s];
@@ -1071,11 +1200,12 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt -= drop;
             crs_diis = 0;
         }
-        if (!crs && e_tot < e_best)
+        if (it > 0 && !crs && e_tot < e_best)
             e_best = e_tot;
-        const int e_jump = (it >= 1 && !crs && e_tot > e_prev + 0.1);
+        const int e_jump = (it >= 2 && !crs && e_last != 0.0 && e_tot > e_last + 0.1);
         const int osc = (it >= 3 && ((max_err > 2.0 && max_err > 1.5 * prev_err) || (!crs && e_tot > e_best + 2.0)));
         const int tm_stall = (has_tm && max_err > 0.5 && it >= 2 && (!crs && (e_tot > e_best + 1e-3 || max_err > 1.05 * prev_err)));
+        const double prev_e_it = prev_err;
         prev_err = max_err;
         if (!crs) {
             stall_win[stall_pos] = max_err;
@@ -1083,19 +1213,40 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             if (stall_fill < SCF_STALL_WIN)
                 stall_fill++;
         }
-        /* Mild-oscillation detector over the same window: DIIS-sustained charge sloshing that never trips
-         * the violent bars still stalls large runs for dozens of cycles. Counts significant error resurgences
-         * above a tolerance-relative floor; monotonic or fast histories score zero and keep the identical path. */
-        int sosc = 0;
-        if (!crs && !has_tm && n >= _SCF_LARGE_N && stall_fill == SCF_STALL_WIN && max_err > 10.0 * dtol) {
-            int ups = 0;
-            for (int k = 0; k + 1 < SCF_STALL_WIN; k++) {
+        /* Mild-oscillation detector: counts error resurgences over SCF_STALL_WIN iterations. */
+        int ups = 0;
+        if (!crs && stall_fill >= 2) {
+            for (int k = 0; k + 1 < stall_fill; k++) {
                 const double newer = stall_win[(stall_pos - 1 - k + 2 * SCF_STALL_WIN) % SCF_STALL_WIN];
                 const double older = stall_win[(stall_pos - 2 - k + 2 * SCF_STALL_WIN) % SCF_STALL_WIN];
                 if (newer > _SCF_SOSC_RATIO * older)
                     ups++;
             }
-            sosc = ups >= _SCF_SOSC_MIN;
+        }
+        const int sosc = (!crs && !has_tm && n >= _SCF_LARGE_N && stall_fill == SCF_STALL_WIN && max_err > 10.0 * dtol && ups >= _SCF_SOSC_MIN);
+        float ctrl_out[4] = { 0 };
+        if (it >= 1 && !rohf) {
+            const float err_f = max_err > 1e-12 ? (float)max_err : 1e-12f;
+            const float prev_f = (it > 0 && prev_e_it > 1e-12) ? (float)prev_e_it : err_f;
+            const float ratio = log10f(err_f / prev_f);
+            const float de_f = (e_last != 0.0 && !crs) ? (float)(e_tot - e_last) : 0.0f;
+            const float exc_f = (e_best < 1e20 && !crs && e_tot > e_best) ? (float)(e_tot - e_best) : 0.0f;
+            const float gap_f = (float)gap_cur * 10.0f;
+            const float feat[12] = {
+                log10f(err_f) * 0.25f,
+                log10f(prev_f) * 0.25f,
+                ratio > 2.0f ? 2.0f : (ratio < -2.0f ? -2.0f : ratio),
+                de_f > 2.0f ? 2.0f : (de_f < -2.0f ? -2.0f : de_f),
+                (exc_f > 5.0f ? 5.0f : exc_f) * 0.2f,
+                gap_f > 3.0f ? 3.0f : (gap_f < -1.0f ? -1.0f : gap_f),
+                has_tm ? 1.0f : 0.0f,
+                ns > 1 ? 1.0f : 0.0f,
+                (float)diis_cnt * 0.125f,
+                (ups > 4 ? 4.0f : (float)ups) * 0.25f,
+                crs ? 1.0f : 0.0f,
+                (it > 60 ? 60.0f : (float)it) / 30.0f,
+            };
+            gdft_scf_ctrl_f(feat, ctrl_out);
         }
         GDFT_COUNTER("scf_sosc", sosc ? 1.0 : 0.0);
         if (osc || e_jump || tm_stall || sosc)
@@ -1107,31 +1258,38 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             shift_cool--;
         if (cap_cool > 0)
             cap_cool--;
-        const int tail_esc = (!has_tm && !crs && !shift_t && !shift_cool && stall_fill == SCF_STALL_WIN && it >= 30 && max_err < 2e-3 && max_err > 5.0 * dtol && max_err > 0.5 * stall_win[stall_oldest]);
+        if (qc_cool > 0)
+            qc_cool--;
+        /* Tail-shift pulse for persistent large-system DIIS sloshing. */
+        const int tail_esc = (!has_tm && !crs && !shift_t && !shift_cool && n >= _SCF_LARGE_N && stall_fill == SCF_STALL_WIN && it >= 14 && max_err > 2.0 * dtol && (sosc || (max_err < 1e-2 && max_err > 0.5 * stall_win[stall_oldest])));
         if (tail_esc) {
-            /* pulsed shift only: keep every vector, release back to plain DIIS after a few steps */
-            shift_t = 6;
-            shift_cool = 25;
+            shift_t = 12;
+            if (shift_ep < 2)
+                shift_ep++;
+            shift_cool = 12;
         }
-        /* sosc diversions pass the acceptance gate: a previous diverted step that failed to recover to
-         * its take-point energy vetoes re-diversion (fall back to plain DIIS) instead of compounding
-         * model error across macro iterations. Violent episodes bypass the gate; they need EDIIS unqualified. */
-        /* Veto latch: a vetoed diversion increments the failure count; two vetoes kill sosc diversion for
-         * the rest of the grid regime (scf_sosc_dead makes the latch gate-visible), falling back to the proven
-         * plain-DIIS/violent-EDIIS machinery. The veto is sticky by design: last_sosc is only cleared by a
-         * take, a violent episode, the coarse-grid switch, or the run start, so repeated non-improvement
-         * cannot re-arm silently. */
+        if (!crs && !has_tm && shift_t == 0 && gap_cur < 0.03 && sosc)
+            shift_t = 8;
+        /* SOSC diversion acceptance gate: checks energy progress vs baseline. */
+        /* Veto latch: two failed SOSC diversions disable further diversions until grid switch. */
         const int vetoed = sosc && last_sosc && e_tot > sosc_base;
         if (vetoed)
             sosc_fails++;
         tr_dmix = 0;
         tr_cap = 0;
         tr_sosc = 0;
-        const int sosc_ok = gdft_sosc_accept(sosc, last_sosc, e_tot, sosc_base, sosc_fails);
+        const int sosc_ok = (!crs && gap_cur >= 0.03) ? gdft_sosc_accept(sosc, last_sosc, e_tot, sosc_base, sosc_fails) : 0;
         GDFT_COUNTER("scf_sosc_veto", vetoed ? 1.0 : 0.0);
         GDFT_COUNTER("scf_sosc_dead", sosc_fails >= 2 ? 1.0 : 0.0);
         int took_sosc = 0;
-        if (has_tm && (osc || e_jump || tm_stall || (it >= 1 && max_err > 0.25))) {
+        const int tail_qc = (ns == 1 && !has_tm && !crs && n >= _SCF_LARGE_N && it >= 16 && max_err > dtol && max_err < 0.025 && gap_cur < 0.02);
+        if (!rohf && !crs && !used_fermi && shift_t == 0 && qc_latch == 0 && qc_cool == 0 && (tail_qc || (ns == 1 && (ctrl_out[3] > 0.5f || (it >= 8 && max_err > 0.05 && max_err < 0.4 && gap_cur > 0.15))) || (ns == 2 && it >= 20 && max_err > 0.015 && gap_cur > 0.2)))
+            qc_latch = 6;
+        const int use_qc_it = !rohf && it > 0 && (job->scf_qc == 2 || (job->scf_qc == 1 && it >= max_it / 2 && max_err > 1e-3) || qc_latch > 0);
+        const int frozen_e = (it >= 2 && !crs && e_last != 0.0 && fabs(e_tot - e_last) < 1e-10);
+        if (use_qc_it) {
+            last_sosc = 0;
+        } else if (has_tm && !frozen_e && (osc || e_jump || tm_stall || (it >= 1 && max_err > 0.25 && (it < (ns == 2 ? 10 : 8) || ctrl_out[0] > 0.5f)))) {
             GDFT_COUNTER("scf_dmix", 2.0);
             scf_adiis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, F_d);
             last_sosc = 0;
@@ -1147,8 +1305,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             tr_sosc = took_sosc;
         } else {
             GDFT_COUNTER("scf_dmix", 0.0);
-            /* TM wildness belongs to ADIIS + per-iteration damping; the generic cap only perturbs their
-             * managed tails, so it stays off there (pre-R1 TM behavior bit-identically). */
+            /* TM paths use ADIIS + damping rather than the generic DIIS step cap. */
             tr_cap = scf_diis_d(diis_cnt, ns_fock * nn, ns_fock * nmo * nmo, diis_f, diis_e, F_d,
                 cap_cool > 0 && !has_tm);
             GDFT_COUNTER("scf_cap", tr_cap ? 1.0 : 0.0);
@@ -1159,10 +1316,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             e_best = 1e30;
             last_sosc = 0;
             sosc_fails = 0;
+            smear_done = 0;
+            shift_ep = 0;
+            scf_lbfgs_reset(&lbfgs[0]);
+            scf_lbfgs_reset(&lbfgs[1]);
         }
 
-        const int damp_d = ((it >= 1 && has_tm && max_err > 0.25) || (it >= 2 && (e_jump || osc || (!rohf && gap_cur < 0.015 && max_err > 1e-2))));
-        const double shift = (!rohf && (osc || shift_t > 0 || (it >= 12 && max_err > 0.5))) ? _SCF_SHIFT_STEP : 0.0;
+        const int tail_ok = (it >= 12 && !osc && max_err < 0.02);
+        const int need_shift = (!rohf && !use_qc_it && (osc || shift_t > 0 || (it >= 12 && max_err > 0.5) || (!crs && (!conv_err || gap_cur < 0.05) && !(has_tm && ns == 2) && (ctrl_out[2] > 0.5f || (gap_cur < (tail_ok ? 0.015 : 0.025) && it >= 6)))));
+        const double shift = need_shift ? (tail_ok ? 0.10 : _SCF_SHIFT_STEP) : 0.0;
+        const int damp_d = !use_qc_it && ((it >= 1 && has_tm && !frozen_e && max_err > 0.25 && (it < (ns == 2 ? 10 : 8) || ctrl_out[1] > 0.5f)) || (it >= 2 && (e_jump || osc || (!rohf && shift == 0.0 && (gap_cur < 0.015 || ctrl_out[1] > 0.65f) && max_err > 1e-2))));
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
             if (shift > 0.0 && nel[0] > 0) {
@@ -1184,22 +1347,58 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     for (int64_t i = 0; i < nn; i++)
                         F_d[s * nn + i] += shift * S_d[i];
                 }
-                const int use_qc = it > 0 && (job->scf_qc == 2 || (job->scf_qc == 1 && it >= max_it / 2 && max_err > 1e-3));
+                const int use_qc = use_qc_it;
+                if (s == 0 && qc_latch > 0) {
+                    if (ns == 1 && max_err < 0.002 && gap_cur >= 0.025)
+                        qc_latch = 0;
+                    else
+                        qc_latch--;
+                    if (qc_latch == 0) {
+                        qc_cool = 8;
+                        if (ns == 2) {
+                            diis_cnt = 0;
+                        } else {
+                            if (diis_cnt > 3) {
+                                const int keep = 3, drop = diis_cnt - keep;
+                                for (int k = 0; k < keep; k++) {
+                                    double *tf = diis_f[k], *te = diis_e[k];
+                                    float *td = diis_dh[k];
+                                    diis_f[k] = diis_f[k + drop];
+                                    diis_e[k] = diis_e[k + drop];
+                                    diis_dh[k] = diis_dh[k + drop];
+                                    diis_etot[k] = diis_etot[k + drop];
+                                    diis_f[k + drop] = tf;
+                                    diis_e[k + drop] = te;
+                                    diis_dh[k + drop] = td;
+                                }
+                                diis_cnt = keep;
+                            }
+                            if (max_err >= 0.02 && (has_tm || gap_cur < 0.08))
+                                shift_t = 8;
+                        }
+                        scf_lbfgs_reset(&lbfgs[0]);
+                        scf_lbfgs_reset(&lbfgs[1]);
+                    }
+                }
                 if (use_qc) {
-                    /* Quadratically convergent orbital-rotation Newton-Raphson step */
-                    bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_d + s * nn, n, C_d + s * nn, nmo, 0.0, T1_d, nmo);
+                    const double *F_cur = diis_cnt > 0 ? diis_f[diis_cnt - 1] + s * nn : F_d + s * nn;
+                    bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_cur, n, C_d + s * nn, nmo, 0.0, T1_d, nmo);
                     bl.dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C_d + s * nn, nmo, T1_d, nmo, 0.0, T2_d, nmo);
+                    for (int64_t p = 0; p < nmo; p++)
+                        eps_d[s * n + p] = T2_d[p * nmo + p];
+                    const int64_t no = nel[s], nv = nmo - no;
                     const gdft_mark qmark = gdft_arena_mark();
                     float *kf = gdft_take((size_t)(nmo * nmo) * sizeof(float));
                     float *rot = gdft_take((size_t)(nmo * nmo) * sizeof(float));
-                    if (kf && rot) {
+                    float *pvec = gdft_take((size_t)(no * nv > 0 ? no * nv : 1) * sizeof(float));
+                    if (kf && rot && pvec && no > 0 && nv > 0) {
+                        scf_lbfgs_step_f(&lbfgs[s], no, nmo, T2_d, eps_d + s * n, !crs && e_last != 0.0 && e_tot > e_last, pvec);
                         memset(kf, 0, (size_t)(nmo * nmo) * sizeof(float));
-                        for (int64_t i = 0; i < nel[s]; i++)
-                            for (int64_t a = nel[s]; a < nmo; a++) {
-                                const double gap = fmax(eps_d[s * n + a] - eps_d[s * n + i], 0.25);
-                                const double step = fmax(fmin(-T2_d[i * nmo + a] / gap, 0.3), -0.3);
-                                kf[i * nmo + a] = (float)(-step);
-                                kf[a * nmo + i] = (float)step;
+                        for (int64_t i = 0; i < no; i++)
+                            for (int64_t a = no; a < nmo; a++) {
+                                const float step = pvec[i * nv + (a - no)];
+                                kf[i * nmo + a] = -step;
+                                kf[a * nmo + i] = step;
                             }
                         if (!gdft_skew_exp(&bl, nmo, kf, rot)) {
                             for (int64_t i = 0; i < nmo * nmo; i++)
@@ -1212,10 +1411,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 } else {
                     gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
                 }
-                const double g_s = (nel[s] > 0 && nel[s] < nmo) ? (eps_d[s * n + nel[s]] - eps_d[s * n + nel[s] - 1]) : 1.0;
+                const double g_s = (nel[s] > 0 && nel[s] < nmo) ? (eps_d[s * n + nel[s]] - eps_d[s * n + nel[s] - 1] - shift) : 1.0;
                 if (s == 0 || g_s < gap_cur)
                     gap_cur = g_s;
-                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : (!rohf && (used_fermi || ((has_tm ? (g_s < 0.05 || it >= 8) : it >= 8) && max_err > _SCF_SMEAR_ON))) ? 0.01
+                const int want_smear = !rohf && !use_qc && !smear_done && shift == 0.0 && ((used_fermi && max_err > 2.0e-2 && it < 22) || (!used_fermi && ((it >= 14 && max_err > 0.05 && gap_cur < 0.03) || (ns == 2 && has_tm && it >= 10 && max_err > 0.05 && gap_cur < 0.1))));
+                if (used_fermi && !want_smear && job->scf_fermi <= 0.0) {
+                    smear_done = 1;
+                    diis_cnt = 0;
+                }
+                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : want_smear ? 0.01
                                                                                                                                                                        : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
                     used_fermi = 1;
@@ -1362,6 +1566,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         memcpy(warm->dens, D_d, (size_t)(ns * nn) * sizeof(double));
     }
 
+    scf_lbfgs_free(&lbfgs[0]);
+    scf_lbfgs_free(&lbfgs[1]);
     for (int i = 0; i < SCF_DIIS_MAX; i++) {
         free(diis_f[i]);
         free(diis_e[i]);

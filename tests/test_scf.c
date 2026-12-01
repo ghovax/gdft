@@ -6,6 +6,7 @@
 /* Staged Integral Acc2E mapper (src/integrals/cosx.c); declared here as test_pcm.c does for gdft_smd_radius. */
 double gdft_cosx_pair_tol(const gdft_job *job);
 int gdft_sosc_accept(int sosc, int last_sosc, double e_tot, double base, int fails);
+void gdft_scf_ctrl_f(const float *feat, float *out);
 
 int main(void) {
     gdft_blas bl = test_blas();
@@ -330,6 +331,125 @@ int main(void) {
     float sum_dummy[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
     gdft_scf_sspin_f(0, 4, sum_dummy, sum_dummy);
     ASSERT_NEAR(sum_dummy[0], 1.0f, 1e-6);
+
+    /* Oscillatory fixed-point pin (stretched-bond proxy: the error flips sign each cycle, the
+     * DIIS failure mode of dissociating UHF). Map f(x) = -x + 0.5 (x* = 0.25) is exactly linear,
+     * so 2-vector Pulay nails it in a step or two; the count and the point are pinned like the
+     * cos/linear loops above, with the same [scf-it] record. */
+    double qx[2] = { 0.0, 0.5 }, qe[2];
+    qe[0] = -qx[0] + 0.5 - qx[0];
+    qe[1] = -qx[1] + 0.5 - qx[1];
+    int qtr = 0;
+    for (; qtr < 30; qtr++) {
+        const double *vx[2] = { qx, qx + 1 };
+        const double *ve[2] = { qe, qe + 1 };
+        double nx = 0.0;
+        ASSERT_EQ(gdft_scf_diis_d(&bl, 2, 1, 1, vx, ve, &nx), 0);
+        qx[0] = qx[1];
+        qe[0] = qe[1];
+        qx[1] = nx;
+        qe[1] = -nx + 0.5 - nx;
+        if (fabs(qe[1]) < 1e-12)
+            break;
+    }
+    printf("[scf-it] diis-osc-loop iters=%d residual=%.3e\n", qtr + 1, fabs(qe[1]));
+    ASSERT_TRUE(qtr < 30);
+    ASSERT_TRUE(qtr + 1 <= 4);
+    ASSERT_NEAR(qx[1], 0.25, 1e-9);
+
+    /* Level shift, UHF two-channel form: symmetric inputs must remain Hermitian per channel. */
+    float f2ch[18], d2ch[18] = { 0 }, sov3[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, o2ch[18] = { 0 };
+    for (int i = 0; i < 18; i++)
+        f2ch[i] = (float)(i + 1) * 0.1f;
+    for (int sch = 0; sch < 2; sch++)
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < i; j++)
+                f2ch[sch * 9 + j * 3 + i] = f2ch[sch * 9 + i * 3 + j];
+    gdft_scf_lsh_f(&bl, 2, 3, f2ch, d2ch, sov3, 0.5f, 2.0f, o2ch);
+    for (int sch = 0; sch < 2; sch++)
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < i; j++)
+                ASSERT_NEAR(o2ch[sch * 9 + i * 3 + j], o2ch[sch * 9 + j * 3 + i], 1e-6);
+    for (int i = 0; i < 18; i++)
+        ASSERT_NEAR(o2ch[i], f2ch[i] + ((i % 9) % 4 == 0 ? 0.5f : 0.0f), 1e-6);
+
+    /* ROKS all-open partition (closed=0: high-spin-atom kernel analog with no closed shell).
+     * The effective Fock stays symmetric and the orbital gradient vanishes bit-identically. */
+    float ropen_eff[9] = { 0 }, ropen_err[9] = { 0 };
+    gdft_scf_roks_f(&bl, 3, 3, 0, 3, fa3, fb3, id3, id3, id3, ropen_eff, ropen_err);
+    for (int i = 0; i < 3; i++) {
+        ASSERT_NEAR(ropen_err[i * 3 + i], 0.0f, 1e-6);
+        for (int j = 0; j < i; j++) {
+            ASSERT_NEAR(ropen_eff[i * 3 + j], ropen_eff[j * 3 + i], 1e-6);
+            ASSERT_NEAR(ropen_err[i * 3 + j], 0.0f, 1e-6);
+            ASSERT_NEAR(ropen_err[j * 3 + i], 0.0f, 1e-6);
+        }
+    }
+
+    /* Fractional-occupation density (sqrt weights): tr(D * S) reproduces electron count exactly. */
+    const int64_t focc_idx[2] = { 0, 1 };
+    const double focc_wt[2] = { 1.2247448713915892, 0.7071067811865476 }; /* sqrt(1.5), sqrt(0.5) */
+    double ffac[6] = { 0 }, fdens[9] = { 0 }, fne = 0.0;
+    gdft_scf_dens_d(&bl, 3, 3, 2, C, focc_idx, focc_wt, ffac, fdens);
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            fne += fdens[i * 3 + j] * S[i * 3 + j];
+    ASSERT_NEAR(fne, 2.0, 1e-10);
+
+
+    /* Ill-conditioned 8-vector DIIS history pruning: nearly collinear error vectors must not
+     * produce NaN/Inf or blow up the extrapolated step. */
+    double ill_f[8], ill_e[8];
+    const double *ill_fp[8], *ill_ep[8];
+    for (int i = 0; i < 8; i++) {
+        ill_f[i] = 1.0 + 1e-8 * (double)i;
+        ill_e[i] = 1e-7 * (1.0 + 1e-9 * (double)i);
+        ill_fp[i] = &ill_f[i];
+        ill_ep[i] = &ill_e[i];
+    }
+    double ill_out = 0.0;
+    ASSERT_EQ(gdft_scf_diis_d(&bl, 8, 1, 1, ill_fp, ill_ep, &ill_out), 0);
+    ASSERT_TRUE(isfinite(ill_out));
+    ASSERT_TRUE(fabs(ill_out - 1.0) < 1e-4);
+
+    /* Unshifted gap invariance under level shift: for a converged density D = C_occ C_occ^T,
+     * F_sh = F + b*(S - S D S/occ) shifts virtual eigenvalues by +b while leaving occupied
+     * eigenvalues and eigenvectors unchanged, so (eps_sh[lumo] - eps_sh[homo] - b) == true_gap. */
+    double f_conv[9] = { -1.0, 0.0, 0.0, 0.0, 0.015, 0.0, 0.0, 0.0, 0.5 };
+    double d_conv[9] = { 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    float f_sh_in[9], d_sh_in[9], s_sh_in[9], f_sh_out[9];
+    for (int i = 0; i < 9; i++) {
+        f_sh_in[i] = (float)f_conv[i];
+        d_sh_in[i] = (float)d_conv[i];
+        s_sh_in[i] = (float)id3[i];
+    }
+    gdft_scf_lsh_f(&bl, 1, 3, f_sh_in, d_sh_in, s_sh_in, 0.35f, 2.0f, f_sh_out);
+    double f_sh_d[9], c_sh_d[9], e_sh_d[3];
+    for (int i = 0; i < 9; i++)
+        f_sh_d[i] = (double)f_sh_out[i];
+    const double id3_d[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    ASSERT_EQ(gdft_scf_diag_d(&bl, 1, 3, 3, f_sh_d, id3_d, c_sh_d, e_sh_d), 0);
+    ASSERT_NEAR(e_sh_d[0], -1.0, 1e-6);
+    ASSERT_NEAR((e_sh_d[1] - e_sh_d[0]) - 0.35, 1.015, 1e-6);
+
+    /* sosc_accept gate: allows clean take, vetoes upward energy step, latches dead at 2 fails. */
+    ASSERT_EQ(gdft_sosc_accept(1, 0, -10.0, -9.0, 0), 1);
+    ASSERT_EQ(gdft_sosc_accept(1, 1, -9.5, -10.0, 0), 0);
+    ASSERT_EQ(gdft_sosc_accept(1, 0, -10.0, -9.0, 2), 0);
+
+    /* Embedded float32 ML SCF controller: finite outputs in (0, 1), activates shift on small-gap stall,
+     * stays quiet on healthy monotonic large-gap convergence. */
+    const float feat_ok[12] = { -1.0f, -0.75f, -1.0f, -0.02f, 0.0f, 3.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.15f };
+    const float feat_sg[12] = { -0.6f, -0.6f, 0.0f, 0.0f, 0.0f, 0.15f, 0.0f, 0.0f, 1.0f, 0.75f, 0.0f, 0.5f };
+    float out_ok[4] = { 0 }, out_sg[4] = { 0 };
+    gdft_scf_ctrl_f(feat_ok, out_ok);
+    gdft_scf_ctrl_f(feat_sg, out_sg);
+    for (int i = 0; i < 4; i++) {
+        ASSERT_TRUE(isfinite(out_ok[i]) && out_ok[i] > 0.0f && out_ok[i] < 1.0f);
+        ASSERT_TRUE(isfinite(out_sg[i]) && out_sg[i] > 0.0f && out_sg[i] < 1.0f);
+    }
+    ASSERT_TRUE(out_ok[2] < 0.3f);
+    ASSERT_TRUE(out_sg[2] > 0.5f);
 
     return _gdft_nfail ? 1 : 0;
 }

@@ -16,9 +16,7 @@
 void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha,
     const float *a, int64_t lda, float beta, float *c, int64_t ldc);
 
-/* Density-fitted exchange K = sum_P (B_P C)(B_P C)^T. Each thread writes B_P C straight into column blocks of an
- * (n x chunk*o) buffer and finishes every chunk with one symmetric rank-k update; no transposes. Threads accumulate
- * into private partials that a fixed-order reduction sums, so repeated runs agree bit for bit. */
+/* DF exchange K = sum_P (B_P C)(B_P C)^T; each thread writes a private slice reduced after. */
 
 #ifdef _OPENMP
 #endif
@@ -113,8 +111,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     return failed;
 }
 
-/* In-place X <- R^T X for upper-triangular R: parallel over column blocks, row blocks processed bottom-up so every
- * GEMM reads only rows not yet overwritten. Half the flops of a general product. */
+/* In-place X <- R^T X for upper-triangular R (column-blocked OpenMP). */
 
 enum { ROWS = 128,
     COLS = 384 };
@@ -169,6 +166,18 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
 }
 
 /* Consolidated C kernels for SCF DIIS, solver linear algebra, and seminumerical COSX exchange. */
+
+/* Pulay step cap & oscillation window; mirrored in src/drv/scf.c. */
+static const double _SCF_DIIS_CMAX = 4.0;
+
+/* SOSC-to-EDIIS acceptance gate: two non-improving diversions latch veto on. */
+int gdft_sosc_accept(int sosc, int last_sosc, double e_tot, double base, int fails) {
+    if (!sosc || fails >= 2)
+        return 0;
+    if (last_sosc && e_tot > base)
+        return 0;
+    return 1;
+}
 
 static int pulay_solve(const gdft_blas *blas, int64_t cnt, double *ovlp, double *coeff) {
     const int64_t n = cnt + 1;
@@ -234,12 +243,24 @@ int gdft_scf_diis_f(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
         gdft_arena_free(mark);
         return info;
     }
+    double cmax = 0.0;
+    for (int64_t i = 0; i < cnt; i++) {
+        const double av = fabs(coeff[i]);
+        if (av > cmax)
+            cmax = av;
+    }
+    const double cap_w = cmax > _SCF_DIIS_CMAX ? 1.0 - _SCF_DIIS_CMAX / cmax : 0.0;
     memset(out, 0, (size_t)vec_len * sizeof(float));
     for (int64_t i = 0; i < cnt; i++) {
         const float w = (float)coeff[i];
         const float *restrict vi = vecs[i];
         for (int64_t k = 0; k < vec_len; k++)
             out[k] += w * vi[k];
+    }
+    if (cap_w > 0.0) {
+        const float *vl = vecs[cnt - 1];
+        for (int64_t k = 0; k < vec_len; k++)
+            out[k] += (float)(cap_w * ((double)vl[k] - (double)out[k]));
     }
     gdft_arena_free(mark);
     return 0;
@@ -263,12 +284,24 @@ int gdft_scf_diis_d(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
         gdft_arena_free(mark);
         return info;
     }
+    double cmax = 0.0;
+    for (int64_t i = 0; i < cnt; i++) {
+        const double av = fabs(coeff[i]);
+        if (av > cmax)
+            cmax = av;
+    }
+    const double cap_w = cmax > _SCF_DIIS_CMAX ? 1.0 - _SCF_DIIS_CMAX / cmax : 0.0;
     memset(out, 0, (size_t)vec_len * sizeof(double));
     for (int64_t i = 0; i < cnt; i++) {
         const double w = coeff[i];
         const double *restrict vi = vecs[i];
         for (int64_t k = 0; k < vec_len; k++)
             out[k] += w * vi[k];
+    }
+    if (cap_w > 0.0) {
+        const double *vl = vecs[cnt - 1];
+        for (int64_t k = 0; k < vec_len; k++)
+            out[k] += cap_w * (vl[k] - out[k]);
     }
     gdft_arena_free(mark);
     return 0;
@@ -832,5 +865,39 @@ void gdft_scf_dens_d(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < i; j++)
             dens[j * n + i] = dens[i * n + j];
+    }
+}
+
+/* Embedded float32 MLP convergence controller (12->16->16->4, WSP-LP trained). */
+static const float _SCF_W1[192] = { 1.841452f, -3.379534f, -0.022175f, 1.825021f, -0.528292f, -0.079054f, -0.296526f, -0.207924f, -1.537848f, -0.108093f, 2.009422f, -0.116276f, -1.747576f, 0.190072f, -0.416157f, -0.080950f, 1.057823f, -2.722867f, 0.150712f, 1.210864f, 0.538473f, -0.004987f, 0.208110f, -0.159210f, -1.374098f, 0.107601f, 1.313473f, -0.467020f, -1.257245f, -0.212293f, 0.895327f, 0.070752f, 0.653877f, -0.744695f, 0.031761f, 0.463806f, 0.145326f, -0.005395f, 0.039908f, -0.025332f, -0.269130f, 0.019832f, 0.352834f, -0.023933f, -0.282940f, -0.055266f, 0.186469f, 0.029260f, 0.930126f, 0.584979f, 0.010080f, -0.082437f, 0.069402f, 3.872971f, 0.033293f, -0.006027f, -0.516511f, 4.732906f, -0.012978f, 0.040982f, -0.072284f, -0.035361f, -0.120029f, 0.021979f, 0.020202f, 1.511993f, -0.198713f, -0.138500f, -0.110418f, 0.984059f, -0.175959f, -0.070504f, -5.214988f, -0.141528f, 0.006451f, -1.156957f, -4.537241f, 5.611190f, 0.166777f, -0.036265f, -0.034821f, -0.115634f, -0.008992f, 0.008534f, -1.826386f, 0.001749f, -0.050937f, -0.378825f, 0.414460f, -0.004893f, -0.015753f, -0.245090f, 0.114387f, 0.010643f, -1.026561f, -1.569746f, 0.632681f, 0.016054f, -0.029759f, 0.783703f, -0.089218f, -0.009959f, -0.092443f, -0.540315f, -0.146993f, 0.081115f, -1.049810f, 1.447029f, 0.038058f, -0.025241f, 0.563663f, -0.054682f, 0.053145f, -0.097102f, 0.036250f, 0.033110f, -0.005971f, 0.026694f, -0.044541f, 1.301111f, -0.047892f, 0.032932f, 0.913979f, 1.513296f, 0.972810f, 0.016313f, 0.497981f, 0.024971f, 0.075021f, -0.026935f, 0.108445f, 0.010468f, 0.050660f, 0.040231f, -0.062097f, -0.029342f, -0.032423f, -0.009768f, -0.031486f, 0.221621f, 0.154901f, -0.003611f, -0.227012f, 0.029871f, -0.013317f, 0.107574f, -0.022944f, -0.043556f, 0.016633f, -0.030298f, -0.016057f, -0.011306f, -0.127680f, 0.027705f, 0.010589f, -0.006679f, 0.031453f, 0.018568f, -0.190893f, 0.024959f, 0.124972f, -0.237150f, 5.521504f, 0.086606f, -0.128492f, -5.203436f, -0.001684f, 0.634023f, 0.309740f, -6.126670f, -0.465772f, 4.976794f, 1.658110f, -1.827170f, 0.627017f, -0.066574f, -0.025376f, -0.016022f, -2.997900f, 0.035945f, -0.001468f, -0.012948f, -2.901406f, -0.022576f, 0.072538f, 0.007309f, 0.089251f, 0.017117f, -0.010431f, 0.046926f, -1.100791f, -0.002147f };
+static const float _SCF_B1[16] = { -0.179934f, -2.901186f, 0.521078f, -0.307675f, 0.498389f, -0.344754f, 0.517002f, 0.581248f, -1.354663f, -0.356968f, 0.327440f, -2.598401f, -1.318979f, -2.211368f, 0.277953f, 0.324393f };
+static const float _SCF_W2[256] = { 0.003888f, 0.239362f, -0.000305f, -0.114399f, -0.190116f, -0.884371f, 0.001257f, -0.106739f, -0.157054f, -0.080435f, -0.073005f, -0.363224f, -1.401176f, 0.018892f, -1.417798f, 0.228818f, 0.013300f, -2.553627f, 1.953660f, -0.061319f, 0.016800f, -0.071707f, 1.402128f, -0.007487f, -0.045950f, -0.048769f, -0.083943f, -3.868382f, -0.093217f, 0.055150f, 0.102250f, 0.004809f, -5.052673f, 0.122523f, 1.949937f, 3.917098f, -0.069821f, -0.012714f, 1.576203f, -5.346566f, 0.022273f, 1.654118f, -5.019689f, -0.049317f, 0.004069f, -3.068477f, 0.004565f, -4.965587f, -0.017547f, 0.118451f, -0.094561f, -1.088684f, -0.063837f, -2.816155f, -0.100548f, 0.397963f, -0.205166f, -0.812135f, -0.074545f, -0.236860f, -3.916220f, -0.214032f, -1.354498f, -0.153185f, 0.233976f, 0.266918f, 1.733781f, -0.119587f, -0.695270f, -1.756060f, 1.450383f, 0.259264f, -2.787782f, -0.106971f, 0.044433f, 0.473959f, 0.076572f, -0.297228f, 0.154941f, 0.004676f, -0.010435f, -0.003772f, -0.002746f, 0.034791f, -2.220436f, -1.272080f, -0.001952f, 0.001809f, 0.011362f, -0.009917f, -2.288970f, -1.813717f, -3.252039f, 0.142215f, -2.052838f, 0.083552f, -5.230101f, -1.947821f, 3.009422f, 3.050545f, -0.367222f, 0.397569f, 2.501591f, -5.798008f, 4.905679f, 4.670819f, -6.015152f, -0.697201f, 0.374427f, -1.548634f, 1.425353f, -3.881609f, -0.105379f, 0.064843f, 3.856814f, -0.069311f, -0.000849f, 0.028178f, 3.114001f, 0.004933f, -0.137031f, 0.001376f, 0.034284f, 0.223450f, 0.043190f, 0.039549f, 0.004796f, 0.001093f, -1.618345f, -3.294285f, -0.072339f, 0.236553f, 0.293298f, 0.184741f, -0.092988f, 0.001376f, 0.088448f, -0.216500f, 0.203048f, -2.871167f, 0.129429f, 0.230867f, 0.262841f, 0.005790f, -0.010149f, 0.014976f, -0.000537f, -0.003238f, -3.737207f, -1.384697f, -0.000613f, 0.002381f, 0.016867f, 0.028124f, -4.175118f, -1.677861f, -2.901682f, 0.128803f, -3.804461f, 0.092148f, 0.245708f, -0.499468f, 2.037480f, -1.064885f, -0.083430f, 0.096659f, 1.479525f, 0.085174f, -1.293773f, -0.013221f, -0.445484f, -0.250725f, 0.097897f, -0.011574f, -0.097001f, 0.004300f, -0.036847f, 0.131320f, 0.992467f, 1.350121f, -0.006401f, 0.034394f, 1.101908f, -1.317531f, 0.171831f, 0.896217f, -0.239908f, 0.023375f, 0.024005f, -0.302289f, -0.021969f, -0.106638f, -0.950851f, -0.420410f, 2.308675f, -0.036921f, 0.011108f, 0.052573f, 2.003918f, 0.005615f, 0.154715f, 0.136973f, 0.084582f, 0.094159f, 0.086540f, 0.024231f, 0.156838f, 0.002291f, 0.862772f, -0.587777f, -0.044226f, -1.938249f, -3.162716f, -2.539836f, -0.046499f, 1.036613f, -1.772780f, -0.617617f, -3.418604f, -4.607156f, -3.389388f, 0.103822f, -3.670361f, 0.638062f, -0.332756f, -0.245971f, 0.219401f, 0.029967f, -0.615268f, -0.467380f, -0.023781f, -1.166959f, -1.303617f, 0.354185f, -0.308865f, -0.386774f, -0.101628f, 1.264869f, -0.146340f, -0.014484f, 0.221739f, 0.270539f, 3.744427f, -0.162077f, -1.540334f, -4.199223f, 3.039335f, 0.349433f, -5.262423f, -0.130468f, 0.069389f, 0.488983f, 0.043532f, -0.311363f, 0.183767f, -0.003908f };
+static const float _SCF_B2[16] = { 0.200087f, 0.874663f, -0.003080f, 0.083875f, 0.590865f, 0.554703f, -0.000131f, -0.002005f, 0.417333f, 0.020786f, 0.662564f, 0.181880f, 0.470602f, 0.157092f, -0.161696f, -0.012839f };
+static const float _SCF_W3[64] = { -1.569157f, 0.575999f, 3.787244f, -1.399754f, 1.210539f, 1.395169f, 1.262085f, 0.486240f, 0.349891f, -0.265690f, 0.945517f, -5.325881f, 0.421358f, 0.467214f, -7.225955f, -0.325398f, -0.193930f, -3.764152f, -2.338003f, -1.903307f, -3.003617f, -6.369301f, 0.950361f, -0.042161f, -0.433823f, 0.339549f, -1.149291f, -12.000000f, 1.376499f, 0.140572f, 7.516935f, 2.049544f, -0.298213f, -0.348834f, -5.971073f, 0.248827f, -0.994904f, -1.174687f, -3.190939f, -4.064852f, -5.036519f, -3.244614f, 2.248001f, 2.438117f, -1.021583f, 2.026814f, -0.683959f, -0.333920f, -3.904072f, 1.164485f, -0.924638f, -0.828894f, 1.607878f, 1.109348f, -0.651631f, 1.010185f, -7.754109f, -4.443908f, 0.536963f, 0.000000f, 12.000000f, 6.950754f, 0.880498f, -1.165148f };
+static const float _SCF_B3[4] = { 0.205782f, 0.604583f, -1.091236f, 0.687412f };
+
+void gdft_scf_ctrl_f(const float *feat, float *out) {
+    float h1[16], h2[16];
+    for (int j = 0; j < 16; j++) {
+        float s = _SCF_B1[j];
+        for (int i = 0; i < 12; i++)
+            s += feat[i] * _SCF_W1[i * 16 + j];
+        h1[j] = s > 0.0f ? s : 0.0f;
+    }
+    for (int j = 0; j < 16; j++) {
+        float s = _SCF_B2[j];
+        for (int i = 0; i < 16; i++)
+            s += h1[i] * _SCF_W2[i * 16 + j];
+        h2[j] = s > 0.0f ? s : 0.0f;
+    }
+    for (int j = 0; j < 4; j++) {
+        float s = _SCF_B3[j];
+        for (int i = 0; i < 16; i++)
+            s += h2[i] * _SCF_W3[i * 4 + j];
+        if (s > 20.0f)
+            s = 20.0f;
+        else if (s < -20.0f)
+            s = -20.0f;
+        out[j] = 1.0f / (1.0f + expf(-s));
     }
 }
