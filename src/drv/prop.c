@@ -109,6 +109,26 @@ static int moms(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_
     return status;
 }
 
+/* fractional Mulliken atom weights of one orbital set: f[k*na+A] sums C[mu,k]*SC[mu,k]/norm_k over the functions
+ * of atom A with SC = S*C and norm_k the same sum over all atoms (1 for S-orthonormal orbitals); the helper zeroes
+ * its output buffer on entry like condense, zero rows stay zero */
+void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo, const int64_t *ao_sh,
+    const int64_t *sh_atm, int natm, float *f) {
+    memset(f, 0, (size_t)nmo * (size_t)natm * sizeof(float));
+    for (int64_t k = 0; k < nmo; k++) {
+        float norm = 0.0f;
+        for (int64_t mu = 0; mu < n; mu++)
+            norm += C[mu * nmo + k] * SC[mu * nmo + k];
+        if (!(norm > 0.0f))
+            continue;
+        for (int64_t mu = 0; mu < n; mu++) {
+            const int a = (int)sh_atm[ao_sh[mu]];
+            if (a >= 0 && a < natm)
+                f[k * natm + a] += C[mu * nmo + k] * SC[mu * nmo + k] / norm;
+        }
+    }
+}
+
 /* overlap populations of the density dens condensed to atoms */
 static void condense(const gdft_mol *m, const float *dens, const float *ovlp, float *cond) {
     const int64_t n = m->nao;
@@ -183,6 +203,22 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
                 if (irr[i] >= 0)
                     p->sym_ke[irr[i]] += (ns == 1 ? 2.0f : 1.0f) * one;
             }
+        }
+    }
+    if (!status && job->pop_mo && p->mopop) {
+        /* fractional per-MO Mulliken atom weights, spin sets stacked; Pop=Orbitals stays loud until A wires it */
+        float *sct = malloc((size_t)n * (size_t)p->nmo * sizeof(float));
+        if (!sct)
+            status = -1;
+        else {
+            for (int s = 0; s < ns && !status; s++) {
+                const float *c = w->C_f + (int64_t)s * n * nmo;
+                job->bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, p->nmo, n, 1.0f, ovlp, n, c, nmo, 0.0f,
+                    sct, p->nmo);
+                gdft_mo_weights(c, sct, n, p->nmo, m->ao_sh, m->sh_atm, natm,
+                    p->mopop + (int64_t)s * p->nmo * natm);
+            }
+            free(sct);
         }
     }
     free(ovlp), free(kin), free(nuc), free(occ_kin);
