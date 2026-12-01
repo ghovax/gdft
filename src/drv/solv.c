@@ -492,7 +492,9 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     return status ? -1 : 0;
 }
 
-/* non-equilibrium linear-response solvation potential added into pot (cnt, n, n) for symmetric transition densities */
+/* non-equilibrium linear-response solvation potential added into pot (cnt, n, n) for symmetric transition densities;
+ * route SCRF(NonEq)/TD(NonEqSolv) arrive as td_noneq=1 (td_eq=0, the default) while the ground-state SCF above
+ * always uses the static scl, so a NonEq single point is bit-identical to equilibrium by construction. */
 int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot, int noneq) {
     GDFT_SPAN_FN("drv");
     const int64_t n = s->n, nn = n * n, np = s->np;

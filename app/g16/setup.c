@@ -577,6 +577,12 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     for (int a = 0; in->solvent && !in->smd && a < in->natm; a++)
         if (in->z[a] > 36)
             return snprintf(err, cap, "Atomic number out of range for UFF radii."), -1;
+    /* Inline NMR(Atoms=/NotAtoms=) lists are staged by the route parser against GJF_MAXATM, before the
+     * molecule is read; ModRedundant section lines are already range-checked in gjf.c, so this call
+     * is redundant-safe for them and the only natm guard for the inline path. Valid lists pass
+     * through untouched: the engine stays all-atom and the selection remains an output filter. */
+    if (gjf_nmr_check(in, err, cap))
+        return -1;
     /* copy tv after designated initializer */
     *job = (gdft_job) {
         .bl = &bl,

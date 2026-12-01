@@ -404,6 +404,28 @@ static void t_gjf_prp(void) {
     ASSERT_TRUE(strstr(err, "takes one") != NULL);
     ASSERT_EQ(parse_text("# HF/STO-3G NMR(Atoms=1,Atoms=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_TRUE(strstr(err, "takes one") != NULL);
+    /* Consumer-side inline range check at job init: the route caps inline lists at 512, so an inline
+     * list past natm parses but must fail loud at setup. Section lines are already range-checked by
+     * gjf.c, and valid lists pass the init check untouched. */
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,Atoms=(1,2))\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(gjf_nmr_check(&job, err, sizeof(err)), 0);
+    ASSERT_EQ(job.nmr_sel, 1);
+    ASSERT_EQ(job.nmr_nsel, 2);
+    ASSERT_EQ(job.nmr_sel_idx[0], 0);
+    ASSERT_EQ(job.nmr_sel_idx[1], 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,Atoms=(1,5))\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(gjf_nmr_check(&job, err, sizeof(err)), -1);
+    ASSERT_TRUE(strstr(err, "needs") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G NMR(GIAO,NotAtoms=1-3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(gjf_nmr_check(&job, err, sizeof(err)), -1);
+    ASSERT_TRUE(strstr(err, "needs") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=ModRedundant NMR=GIAO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nB 1 2\nAtoms=5\n"), -1);
+    ASSERT_TRUE(strstr(err, "needs") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=ModRedundant NMR=GIAO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nB 1 2\nAtoms=2\n"), 1);
+    ASSERT_EQ(gjf_nmr_check(&job, err, sizeof(err)), 0);
+    ASSERT_EQ(job.nmr_sel, 1);
+    ASSERT_EQ(job.nmr_nsel, 1);
+    ASSERT_EQ(job.nmr_sel_idx[0], 1);
 }
 
 /* Verify malformed or unsupported GJF inputs fail cleanly. */
@@ -944,8 +966,6 @@ static void t_gjf_gaps(void) {
         "scrf=MaxExtIt",
         "scrf=MxIter",
         "scrf=NSph",
-        "scrf=NonEq",
-        "scrf=NonEquilibrium",
         "scrf=OFac",
         "scrf=ONIOMPCM",
         "scrf=PDens",
@@ -1005,6 +1025,16 @@ static void t_gjf_gaps(void) {
         { "# HF/STO-3G SCRF(EpsInf=1.776)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_inf_ovr", 1.776 },
         { "# HF/STO-3G SCRF(Solvent=acetonitrile,Eps=20.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_ovr", 20.0 },
     };
+    /* SCRF NonEq is the unset default (td_eq=0): explicit form must equal it bit-identically. */
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Solvent=water)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.td_eq, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Solvent=water,NonEq)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.td_eq, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(NonEquilibrium)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.td_eq, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G scrf=NonEq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.td_eq, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(NonEq=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     for (size_t i = 0; i < sizeof(ACC) / sizeof(*ACC); i++) {
         ASSERT_EQ(parse_text(ACC[i].route), 1);
         ASSERT_NEAR(!strcmp(ACC[i].field, "eps_ovr") ? job.eps_ovr : job.eps_inf_ovr, ACC[i].want, 1e-12);
@@ -1170,8 +1200,6 @@ static void t_gjf_gaps(void) {
                         "SCRF(Surface=SES)",
                 "SCRF(ExtraSph=13)",
                 "SCRF(EPSX=78.3)",
-                "SCRF(NonEq)",
-        "SCRF(NonEquilibrium)",
         "NMR(Atoms=0)",
         "NMR(Atoms=)",
         "NMR(Atoms=2-1)",

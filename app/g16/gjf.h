@@ -207,3 +207,7 @@ const char *g16_symbol(int z);
 int gjf_next(const char **cur, gjf_job *job, char *err, size_t cap);
 /* Charge, multiplicity and distance checks of a molecule taken from a checkpoint; 0 or -1 with a message. */
 int gjf_check(gjf_job *job, char *err, size_t cap);
+/* Consumer-side range check of staged NMR atom indices against the parsed molecule: 0, or -1 with a
+ * message when a staged list names an atom past natm. Section-line lists are already range-checked
+ * at parse time, so this is redundant-safe for them; it is the only natm guard for route inline lists. */
+int gjf_nmr_check(const gjf_job *in, char *err, size_t cap);
