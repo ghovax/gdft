@@ -187,6 +187,7 @@ int main(void) {
     ASSERT_TRUE(sj.pbc_ncell_dft == 0 && sj.pbc_ncell_max == 0 && sj.pbc_ncell_min == 0);
     ASSERT_TRUE(sj.pbc_cell_range == 0.0);
     ASSERT_TRUE(sj.pbc_nk == 0);
+    ASSERT_TRUE(sj.polar_step == 0.0);
 
     gdft_bas_free(cplan);
     gdft_bas_free(uplan);
