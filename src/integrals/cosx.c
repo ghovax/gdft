@@ -447,9 +447,19 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const float *restric
     c2s_2d_blk(la, lb, ng, cart, sph_out);
 }
 
+/* Default shell-pair Schwarz cutoff for the COSX exchange build (route Integral Acc2E leg). */
+static const double _COSX_PAIR_TOL = 1e-7;
+
+/* Resolves the staged Acc2E cutoff to the pair threshold this build consumes; non-positive keeps the
+ * default. Exported without a header (test_scf.c declares it extern, as test_pcm.c does for
+ * gdft_smd_radius) so the pin proves the staged field reaches the engine. */
+double gdft_cosx_pair_tol(const gdft_job *job) {
+    return job->int_acc2e > 0.0 ? job->int_acc2e : _COSX_PAIR_TOL;
+}
+
 int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
     const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
-    const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads) {
+    const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads, double pair_tol) {
     GDFT_SPAN_FN("ints");
     memset(cx, 0, sizeof(*cx));
     const int64_t n = xcbas->nao, nn = n * n;
@@ -529,11 +539,12 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
     }
     cx->qmat = Q;
 
-    /* 2. Pack surviving shell pairs (sh_a <= sh_b) with Schwarz > 1e-7 */
+    /* 2. Pack surviving shell pairs (sh_a <= sh_b) with Schwarz above the Acc2E cutoff */
+    const double ptol = pair_tol > 0.0 ? pair_tol : _COSX_PAIR_TOL;
     int64_t cap = 0;
     for (int a = 0; a < nbas; a++)
         for (int b = a; b < nbas; b++)
-            if (schwarz[a * nbas + b] > 1e-7)
+            if (schwarz[a * nbas + b] > ptol)
                 cap++;
     cosx_pair_t *pairs = calloc((size_t)(cap ? cap : 1), sizeof(cosx_pair_t));
     if (!pairs)
@@ -545,7 +556,7 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
         const double *A = env + atm[ba[ATOM_OF] * ATM_SLOTS + PTR_COORD];
         const double *ea = env + ba[PTR_EXP], *ca = env + ba[PTR_COEFF];
         for (int b = a; b < nbas; b++) {
-            if (schwarz[a * nbas + b] <= 1e-7)
+            if (schwarz[a * nbas + b] <= ptol)
                 continue;
             const int *bb = bas + b * BAS_SLOTS;
             const int lb = bb[ANG_OF], npb = bb[NPRIM_OF], ncb = (lb + 1) * (lb + 2) / 2, nsb = 2 * lb + 1;

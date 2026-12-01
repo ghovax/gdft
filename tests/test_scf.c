@@ -1,6 +1,11 @@
 #include "gdft.h"
+#include "gdft/gdft_ecp.h"
 #include "test.h"
 #include "test_blas.h"
+
+/* Staged Integral Acc2E mapper (src/integrals/cosx.c); declared here as test_pcm.c does for gdft_smd_radius. */
+double gdft_cosx_pair_tol(const gdft_job *job);
+int gdft_sosc_accept(int sosc, int last_sosc, double e_tot, double base, int fails);
 
 int main(void) {
     gdft_blas bl = test_blas();
@@ -88,7 +93,7 @@ int main(void) {
     const double *vs[2] = { v0, v1 }, *es[2] = { e0, e1 };
     double vout[3] = { 0 };
     ASSERT_EQ(gdft_scf_diis_d(&bl, 2, 3, 3, vs, es, vout), 0);
-    ASSERT_NEAR(vout[0], 1.5, 1e-10);
+    ASSERT_NEAR(vout[0], 1.5, 1e-12); /* healthy path: pure Pulay to eigendecomposition accuracy */
     ASSERT_NEAR(vout[1], 3.0, 1e-10);
     ASSERT_NEAR(vout[2], 4.5, 1e-10);
     /* Float DIIS, grad_f (nspin=2), diag_f/d (nspin=2), orth_occ_f (occ=0) */
@@ -98,6 +103,165 @@ int main(void) {
     float fvout[3] = { 0 };
     ASSERT_EQ(gdft_scf_diis_f(&bl, 2, 3, 3, fvs, fes, fvout), 0);
     ASSERT_NEAR(fvout[0], 1.5f, 1e-5);
+
+    /* DIIS with collinear errors takes the small-eigenvalue cutoff path and stays finite */
+    double w0[3] = { 1.0, 0.0, 0.0 }, w1[3] = { 0.0, 1.0, 0.0 };
+    double q0[3] = { 1.0, 0.0, 0.0 }, q1[3] = { 1.0 + 1e-13, 0.0, 0.0 };
+    const double *ws2[2] = { w0, w1 }, *qs2[2] = { q0, q1 };
+    double wout[3] = { 0 };
+    ASSERT_EQ(gdft_scf_diis_d(&bl, 2, 3, 3, ws2, qs2, wout), 0);
+    ASSERT_TRUE(isfinite(wout[0]) && isfinite(wout[1]) && isfinite(wout[2]));
+    /* Single-vector DIIS is a passthrough */
+    const double *ws1[1] = { w0 };
+    const double *qs1[1] = { q0 };
+    double wout1[3] = { 0 };
+    ASSERT_EQ(gdft_scf_diis_d(&bl, 1, 3, 3, ws1, qs1, wout1), 0);
+    ASSERT_NEAR(wout1[0], 1.0, 1e-12);
+
+    /* DIIS step-restriction pin: near-redundant history drives uncapped weights past the cap
+     * (cmax ~ 153 here); the capped step must satisfy |out - v_last| <= CMAX * span, which the
+     * uncapped extrapolation (~187 from v2) violates. Holds for any LAPACK eigendecomposition. */
+    double c0[3] = { -0.5163, -0.3374, -1.1608 }, c1[3] = { -0.1251, 0.2004, -1.2827 },
+           c2[3] = { -0.9190, -0.8745, -1.0470 };
+    double d0[3] = { 1.0, 0.0, 0.0 }, d1[3] = { 0.0, 1.0, 0.0 }, d2[3] = { 0.0, 0.0, 1.0 };
+    const double *cvs[3] = { d0, d1, d2 }, *ces[3] = { c0, c1, c2 };
+    double cout[3] = { 0 };
+    ASSERT_EQ(gdft_scf_diis_d(&bl, 3, 3, 3, cvs, ces, cout), 0);
+    ASSERT_TRUE(isfinite(cout[0]) && isfinite(cout[1]) && isfinite(cout[2]));
+    double cspan = 0.0, coutd = 0.0;
+    for (int k = 0; k < 3; k++) {
+        cspan += fabs(d0[k] - d2[k]) + fabs(d1[k] - d2[k]);
+        coutd += (cout[k] - d2[k]) * (cout[k] - d2[k]);
+    }
+    ASSERT_TRUE(coutd <= 16.0 * cspan * cspan + 1e-9);
+
+    /* DIIS fixed-point loop pin on x = cos(x): converges in a handful of steps (solver metric:
+     * well under 30), recorded for the gate; the residual stream shows at most one re-ascent
+     * through the smear band, pinning loop stability against toggle/oscillation regressions. */
+    double px[2] = { 0.5, 0.5 + (cos(0.5) - 0.5) }, pe[2];
+    pe[0] = cos(px[0]) - px[0];
+    pe[1] = cos(px[1]) - px[1];
+    double trail[32];
+    int ntr = 0, nit = 0;
+    for (; nit < 30; nit++) {
+        const double *vx[2] = { px, px + 1 };
+        const double *ve[2] = { pe, pe + 1 };
+        double nx = 0.0;
+        ASSERT_EQ(gdft_scf_diis_d(&bl, 2, 1, 1, vx, ve, &nx), 0);
+        px[0] = px[1];
+        pe[0] = pe[1];
+        px[1] = nx;
+        pe[1] = cos(nx) - nx;
+        if (ntr < 32)
+            trail[ntr++] = fabs(pe[1]);
+        if (fabs(pe[1]) < 1e-10)
+            break;
+    }
+    printf("[scf-it] diis-cos-loop iters=%d residual=%.3e\n", nit + 1, fabs(pe[1]));
+    ASSERT_TRUE(nit < 30);
+    ASSERT_TRUE(nit + 1 <= 8); /* lengthening tripwire: verified 4, 2x margin for LAPACK spread */
+    ASSERT_NEAR(px[1], 0.7390851332151607, 1e-8);
+    int nrec = 0, was_low = 0;
+    for (int k = 0; k < ntr; k++) {
+        if (trail[k] < 5e-4)
+            was_low = 1;
+        else if (trail[k] > 1e-3 && was_low) {
+            nrec++;
+            was_low = 0;
+        }
+    }
+    ASSERT_TRUE(nrec <= 1);
+
+    /* Second routine fixed-point pin: linear contraction x = 0.5x + 0.25 (x* = 0.5); DIIS solves linear
+     * problems in a step or two. Records its count like the cos loop; both stay far under the 30 cap. */
+    double lx[2] = { 0.0, 0.25 }, le[2];
+    le[0] = 0.5 * lx[0] + 0.25 - lx[0];
+    le[1] = 0.5 * lx[1] + 0.25 - lx[1];
+    int ltr = 0;
+    for (; ltr < 30; ltr++) {
+        const double *vx[2] = { lx, lx + 1 };
+        const double *ve[2] = { le, le + 1 };
+        double nx = 0.0;
+        ASSERT_EQ(gdft_scf_diis_d(&bl, 2, 1, 1, vx, ve, &nx), 0);
+        lx[0] = lx[1];
+        le[0] = le[1];
+        lx[1] = nx;
+        le[1] = 0.5 * nx + 0.25 - nx;
+        if (fabs(le[1]) < 1e-12)
+            break;
+    }
+    printf("[scf-it] diis-lin-loop iters=%d residual=%.3e\n", ltr + 1, fabs(le[1]));
+    ASSERT_TRUE(ltr < 30);
+    ASSERT_TRUE(ltr + 1 <= 4);
+    ASSERT_NEAR(lx[1], 0.5, 1e-9);
+
+    /* SCRF external-iteration hookup (src/drv/scf.c feeds each PCM cycle's charge/polarization residuals
+     * to gdft_solv_extit_done with the staged job fields): a mock coupled cycle with geometrically
+     * contracting residuals must terminate through the stop, not run to the cap. A hookup that never
+     * consults the stop (always-continue) runs to the cap unconverged; one stuck shut (always-done)
+     * stops before any contraction; both fail here. */
+    double mdq = 1e-2, mdp = 1e-2;
+    int mcy = 0, mdone = 0;
+    for (; mcy < 50 && !mdone; mcy++) {
+        mdq *= 0.3;
+        mdp *= 0.25;
+        mdone = gdft_solv_extit_done(mcy, 0, mdq, 0.0, mdp, 0.0);
+    }
+    printf("[scf-it] mock-extit cycles=%d done=%d\n", mcy, mdone);
+    ASSERT_TRUE(mdone && mcy >= 2 && mcy < 50);
+    /* staged 0-fields are exactly the engine defaults */
+    ASSERT_EQ(gdft_solv_extit_done(mcy, 0, mdq, 0.0, mdp, 0.0),
+        gdft_solv_extit_done(mcy, 50, mdq, 1e-8, mdp, 1e-8));
+    /* explicitly staged caps and thresholds steer */
+    ASSERT_EQ(gdft_solv_extit_done(4, 5, 1.0, 1e-8, 1.0, 1e-8), 1);
+    ASSERT_EQ(gdft_solv_extit_done(0, 50, 1e-5, 1e-4, 1e-5, 1e-4), 1);
+    ASSERT_EQ(gdft_solv_extit_done(0, 50, 1e-3, 1e-4, 1e-3, 1e-4), 0);
+
+    /* Integral Acc2E mapper: 0 stages the engine default bit-identically; a staged value passes through
+     * measurably. Fail-if-unread: if the SCF call site stopped consulting job->int_acc2e through this
+     * mapper, the default-identity below breaks. */
+    gdft_job jq = { 0 };
+    ASSERT_NEAR(gdft_cosx_pair_tol(&jq), 1e-7, 0.0);
+    jq.int_acc2e = 1e-9;
+    ASSERT_NEAR(gdft_cosx_pair_tol(&jq), 1e-9, 0.0);
+
+    /* sosc acceptance gate (mock-level regression pin for the coronene class): EDIIS must never accept an
+     * energy-increasing step. No evidence -> no diversion; fresh evidence diverts; a diverted step that
+     * failed to recover to its take-point energy vetoes re-diversion (falls back to plain DIIS) instead of
+     * compounding model error across macro iterations. Exact-equality recovery re-arms; a non-finite
+     * current energy cannot veto (the run is already dead). */
+    ASSERT_EQ(gdft_sosc_accept(0, 0, -75.0, -76.0, 0), 0);
+    ASSERT_EQ(gdft_sosc_accept(0, 1, -76.0, -76.0, 0), 0);
+    ASSERT_EQ(gdft_sosc_accept(1, 0, -75.0, -76.0, 0), 1);
+    ASSERT_EQ(gdft_sosc_accept(1, 1, -76.5, -76.0, 0), 1);
+    ASSERT_EQ(gdft_sosc_accept(1, 1, -76.0, -76.0, 0), 1);
+    ASSERT_EQ(gdft_sosc_accept(1, 1, -75.5, -76.0, 0), 0);
+    ASSERT_EQ(gdft_sosc_accept(1, 1, strtod("NAN", NULL), 1.0, 0), 1); /* non-finite cannot veto */
+    /* Veto latch: one veto still allows (fails=1), two vetoes kill the diversion for the rest of the
+     * grid regime even on fresh evidence or improvement - a repeated demonstrated failure falls back
+     * to proven machinery instead of compounding. */
+    ASSERT_EQ(gdft_sosc_accept(1, 1, -77.0, -76.0, 1), 1);
+    ASSERT_EQ(gdft_sosc_accept(1, 1, -74.0, -76.0, 1), 0);
+    ASSERT_EQ(gdft_sosc_accept(1, 0, -80.0, -76.0, 2), 0);
+    ASSERT_EQ(gdft_sosc_accept(1, 1, -77.0, -76.0, 2), 0);
+    printf("[scf-it] sosc-accept veto=%d allow=%d dead=%d\n", gdft_sosc_accept(1, 1, -75.5, -76.0, 0),
+        gdft_sosc_accept(1, 1, -76.5, -76.0, 0), gdft_sosc_accept(1, 0, -80.0, -76.0, 2));
+
+    /* ECPAcc kernel: tighter screen drops weak radial shells measurably (|1e-9|,|1e-6|,|1| kept at 1e-12;
+     * only |1| survives 1e-6, since the comparison is strict). */
+    float erad[4] = { 0.5f, 1.0f, 2.0f, 4.0f }, erwt[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float eloc[4] = { 1e-13f, 1e-9f, 1e-6f, 1.0f }, eproj[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float eshr[4], eshw[4], elstr[4], estr[4];
+    int8_t eact[4];
+    ASSERT_EQ(gdft_ecp_act(erad, erwt, 4, eloc, eproj, 1, 1e-12f, eshr, eshw, elstr, eact, estr, 1), 3);
+    ASSERT_EQ(gdft_ecp_act(erad, erwt, 4, eloc, eproj, 1, 1e-6f, eshr, eshw, elstr, eact, estr, 1), 1);
+
+    /* BasisTransform kernel: the LINDEP tolerance decides whether the near-null direction (eigenvalue
+     * 5e-10) survives orthogonalization. */
+    const double olt[4] = { 1.0, 1.0 - 5e-10, 1.0 - 5e-10, 1.0 };
+    double ox[4] = { 0.0, 0.0, 0.0, 0.0 };
+    ASSERT_EQ(gdft_scf_orth_d(&bl, 2, olt, 1e-7, ox, NULL), 1);
+    ASSERT_EQ(gdft_scf_orth_d(&bl, 2, olt, 1e-12, ox, NULL), 2);
     ASSERT_NEAR(fvout[1], 3.0f, 1e-5);
 
     const float fock2f[8] = { 1.0f, 0.2f, 0.2f, 2.0f, 0.5f, -0.1f, -0.1f, 1.5f };

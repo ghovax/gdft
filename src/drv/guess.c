@@ -66,7 +66,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
                 one.smult = 0, one.unres = 0;
                 gdft_mol core = { 0 };
                 float *pot = calloc((size_t)na2, sizeof(float));
-                if (!pot || gdft_mol_init(&core, &one) || gdft_ecp_add(&core, bl, 1, pot))
+                if (!pot || gdft_mol_init(&core, &one) || gdft_ecp_add(&core, bl, 1, pot, atom_job.int_ecpacc))
                     status = -1;
                 for (int64_t i = 0; !status && i < na2; i++)
                     Ha[i] += (double)pot[i];
@@ -92,7 +92,8 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             double *k_new = calloc((size_t)na2, sizeof(double));
             double *jk_a = calloc((size_t)(2 * na2), sizeof(double));
             double *eps_a = calloc((size_t)na, sizeof(double));
-            int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, 1e-7, Xa, NULL);
+            const double orth_tol_a = atom_job.int_basistransform > 0.0 ? atom_job.int_basistransform : 1e-7;
+            int64_t nmo_a = gdft_scf_orth_d(bl, na, Sa, orth_tol_a, Xa, NULL);
             gdft_scf_diag_d(bl, 1, na, nmo_a, Ha, Xa, Ca, eps_a);
             /* Fractional spherical atomic occupations grouped by degenerate atomic shells */
             double occ[128] = { 0 };

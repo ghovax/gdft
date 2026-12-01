@@ -36,7 +36,7 @@ static void radial_rule(float *r, float *wt) {
 }
 
 /* shells, harmonics and basis values, with derivatives up to order, of the potential of atom ctr */
-static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, int nthreads) {
+static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, float scr, int nthreads) {
     const gdft_ecp *ecp = m->ecp[ctr];
     memset(q, 0, sizeof(*q));
     if (ecp->lmax > ECP_MAXL)
@@ -62,7 +62,7 @@ static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, int nthre
     if (!status) {
         gdft_ecp_radial(ecp->ang, ecp->power, ecp->expn, ecp->coeff, ecp->nterm, radii, ECP_NRAD, ecp->lmax, chans,
             q->nch, local, proj, 1);
-        q->nsh = gdft_ecp_act(radii, wts, ECP_NRAD, local, proj, q->nch, ECP_SCREEN, q->radii, q->wts, q->loc, q->act,
+        q->nsh = gdft_ecp_act(radii, wts, ECP_NRAD, local, proj, q->nch, scr, q->radii, q->wts, q->loc, q->act,
             q->str, 1);
         for (int64_t l = 0; l < q->nch; l++) {
             gdft_ecp_harm(l, dirs, LEB_N, q->ang_wt, harm, 1);
@@ -93,10 +93,11 @@ static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, int nthre
     return status ? -1 : 0;
 }
 
-int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *mat) {
+int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *mat, double screen) {
     if (!m->necp)
         return 0;
     GDFT_SPAN_FN("drv");
+    const float scr = screen > 0.0 ? (float)screen : ECP_SCREEN;
     const int64_t n = m->nao;
     float *pot = calloc((size_t)(n * n), sizeof(float));
     int status = pot ? 0 : -1;
@@ -104,7 +105,7 @@ int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *ma
         ecpq_t q;
         if (!m->ecp[a])
             continue;
-        status = ecpq_init(&q, m, a, 0, nthreads);
+        status = ecpq_init(&q, m, a, 0, scr, nthreads);
         if (!status && q.nsh)
             gdft_ecp_cmat(bl, q.vals, q.ang_wt, q.loc, q.act, q.wts, q.str, q.ylm, q.harm_off, q.harm_ld, q.nsh, LEB_N,
                 q.nch, n, pot, nthreads);
@@ -134,7 +135,7 @@ int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, in
         ecpq_t q;
         if (!m->ecp[a])
             continue;
-        status = ecpq_init(&q, m, a, 1, nthreads);
+        status = ecpq_init(&q, m, a, 1, ECP_SCREEN, nthreads);
         if (!status && q.nsh) {
             memset(rows, 0, (size_t)(3 * n) * sizeof(float));
             gdft_ecp_cgrad(bl, q.vals, q.ang_wt, q.loc, q.act, q.wts, q.str, q.ylm, q.harm_off, q.harm_ld, dens, q.nsh,
