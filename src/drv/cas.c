@@ -1,4 +1,10 @@
-/* Active-space FCI, CASSCF(n_elec, n_orb), and MR-CISD over CAS reference in float32. */
+/* Active-space FCI, CASSCF(n_elec, n_orb), and MR-CISD over CAS reference in float32.
+ * Macro cap and orbital-gradient tolerance: job->cas_maxcyc caps the macro loop (non-positive keeps CAS_MAXIT)
+ * and the convergence check is _CAS_GTOL; a macro loop that exhausts the resolved cap with the gradient still above
+ * _CAS_GTOL returns -1 so the
+ * driver fails loudly like Gaussian. Only the lowest root is state-averaged (NRoot > 1 has no engine), the space
+ * is fixed by (nelec, norb) (NPairs has no engine), and the SCF orbitals seed every run (StateGuess has no
+ * engine): those legs stay rejected upstream. */
 #include "gdft_analysis.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
@@ -7,6 +13,14 @@
 enum { CAS_MAXORB = 12,
     CAS_MAXDET = 4096,
     CAS_MAXIT = 80 };
+static const float _CAS_GTOL = 1e-4f;
+/* denominator floor of the diagonal orbital-rotation preconditioner: the 0.35 step cap plus the halve-on-rise
+ * backtracking already contain overshoot, so the floor only needs to regularize genuinely degenerate pairs,
+ * not damp flat charge-transfer directions into a crawl. */
+static const float _CAS_DFLOOR = 0.05f;
+/* improvement-test epsilon of the step controller: e_act is float32, so sub-ulp improvements are rounding
+ * noise, and treating them as overshoot would halve the step and waste macros on every plateau. */
+static const float _CAS_ETOL = 5e-7f;
 
 static int popcnt32(uint32_t x) { return __builtin_popcount(x); }
 
@@ -336,7 +350,9 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
         return -1;
     }
     memcpy(C_best, C, (size_t)(n * nmo) * sizeof(float));
-    const int max_macro = mrci ? 1 : CAS_MAXIT;
+    /* CASSCF MaxCyc caps the macro loop; non-positive keeps CAS_MAXIT */
+    const int max_macro = mrci ? 1 : (job->cas_maxcyc > 0 ? job->cas_maxcyc : CAS_MAXIT);
+    int conv = 0;
     for (int it = 0; it < max_macro; it++) {
         /* 1. Core Fock operator and core energy */
         double e_core = enuc;
@@ -380,7 +396,7 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
         if (solve_ci(bl, ndet, da, db, ncas, h_cas, eri_cas, &e_act, c_ci))
             break;
         e_cas = e_core + (double)e_act;
-        if (e_cas <= e_best + 1e-7) {
+        if (e_cas <= e_best + (double)_CAS_ETOL) {
             if (e_cas < e_best) {
                 e_best = e_cas;
                 memcpy(C_best, C, (size_t)(n * nmo) * sizeof(float));
@@ -391,7 +407,9 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
             step_scale *= 0.5f;
             memcpy(C, C_best, (size_t)(n * nmo) * sizeof(float));
             if (step_scale < 1e-3f) {
+                /* energy-stationary at the best orbitals: no smaller step improves */
                 e_cas = e_best;
+                conv = 1;
                 break;
             }
             continue;
@@ -464,26 +482,42 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
 
         /* Orbital gradient g_pq = 2 * (fgen[p,q] - fgen[q,p]) */
         memset(kmat, 0, (size_t)mm * sizeof(float));
+        /* CASSCF Convergence override; non-positive keeps _CAS_GTOL */
+        const float gtol = job->cas_conv > 0 ? job->cas_conv : _CAS_GTOL;
         float gmax = 0.0f;
         for (int64_t p = 0; p < ncore + ncas; p++) {
             const int64_t q0 = p < ncore ? ncore : ncore + ncas;
             for (int64_t q = q0; q < nmo; q++) {
                 const float g = 2.0f * (fgen[p * nmo + q] - fgen[q * nmo + p]);
                 const float ag = fabsf(g);
-                if (ag > gmax)
+                /* NaN-aware maximum like the CC residual: a NaN gradient must poison gmax, not compare-false
+                 * through a 0.0 maximum into false convergence below. */
+                if (!(ag <= gmax))
                     gmax = ag;
-                const float denom = fmaxf((float)(w->eps[q] - w->eps[p]) * 2.0f, 0.2f);
+                /* diagonal-Hessian preconditioner from the current-iteration core Fock: frozen HF orbital
+                 * energies go stale under ionic relaxation (LiH charge transfer shifts the Fock spectrum every
+                 * macro), mis-scaling each step into overshoot limit cycles or crawls that exhaust the macro
+                 * budget; the fcore diagonal tracks the true diagonal curvature. */
+                const float denom = fmaxf(2.0f * (fcore[q * nmo + q] - fcore[p * nmo + p]), _CAS_DFLOOR);
                 const float step = fmaxf(fminf(-step_scale * g / denom, 0.35f), -0.35f);
                 kmat[p * nmo + q] = -step;
                 kmat[q * nmo + p] = step;
             }
         }
-        if (gmax < 1e-4f)
+        if (gmax < gtol) {
+            conv = 1;
             break;
+        }
         if (gdft_skew_exp(bl, nmo, kmat, rot))
             break;
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0f, C, nmo, rot, nmo, 0.0f, cnew, nmo);
         memcpy(C, cnew, (size_t)(n * nmo) * sizeof(float));
+    }
+    if (!mrci && !conv) {
+        free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
+            free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
+            free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew);
+        return -1;
     }
 
     /* MRCI: CISD over the CASCI space (for small active+external spaces) */

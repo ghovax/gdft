@@ -1,11 +1,18 @@
 /* Coupled-perturbed Hartree-Fock and Kohn-Sham equations of the nuclear and electric-field perturbations, and the
- * Hessian, dipole derivatives and polarizability they complete. */
+ * Hessian, dipole derivatives and polarizability they complete.
+ * Response cap and residual tolerance: job->cphf_maxit caps the Krylov restarts (non-positive keeps CPHF_MAXIT
+ * below) and job->cphf_conv overrides CPHF_ERR (non-positive keeps it); a solve whose residual stays above
+ * _CPHF_RES_SLOP times the resolved tolerance when the subspace restarts are exhausted returns -1, so the
+ * Hessian/polarizability caller fails loudly like Gaussian. The Grid leg refines the quadrature through
+ * the grid the caller builds at job->grid_lvl (gdft_grid_init_job), which the Hessian and polarizability paths
+ * already honor. */
 #include "hess.h"
 
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
 enum { CPHF_BATCH = 32,
     CPHF_TK = 32,
-    CPHF_MAXIT = 60 };
+    CPHF_MAXIT = 60,
+    _CPHF_RES_SLOP = 10 };
 /* preconditioned residual at convergence; the Hessian error is quadratic in it */
 static const float CPHF_ERR = 1e-4f;
 /* directions below this share of the target or of the largest singular value are dropped */
@@ -19,6 +26,8 @@ typedef struct {
     const gdft_mol *m;
     const gdft_grid *grid;
     int ns;
+    int maxit; /* Krylov restart cap resolved from job->cphf_maxit in cphf_init */
+    float err; /* residual tolerance resolved from job->cphf_conv in cphf_init */
     int64_t n, nmo, dim; /* dim: occupied-virtual pairs of all sets */
     int64_t no[2], nv[2], off[3];
     float hyb, *occ[2], *virt[2], *all[2], *gaps, *map;
@@ -35,6 +44,8 @@ static void cphf_free(cphf_t *c) {
 static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid) {
     memset(c, 0, sizeof(*c));
     c->w = w, c->job = job, c->m = m, c->grid = grid, c->ns = m->nspin, c->n = w->n, c->nmo = w->nmo;
+    c->maxit = job->cphf_maxit > 0 ? job->cphf_maxit : CPHF_MAXIT;
+    c->err = job->cphf_conv > 0.0f ? job->cphf_conv : CPHF_ERR;
     c->hyb = (float)job->func->hyb_x;
     const int64_t n = c->n, nmo = c->nmo, nn = n * n;
     int64_t most = 1;
@@ -215,8 +226,8 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
     int64_t cap = (int64_t)(KRYLOV_BYTES / (8.0 * (double)(dim + 1)));
     if (cap < 2 * cnt)
         cap = 2 * cnt;
-    if (cap > cnt * CPHF_MAXIT)
-        cap = cnt * CPHF_MAXIT;
+    if (cap > cnt * c->maxit)
+        cap = cnt * c->maxit;
     if (cap > dim)
         cap = dim;
     float *scl = malloc((size_t)(dim + 1) * sizeof(float));
@@ -238,13 +249,13 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         memset(sol, 0, (size_t)(cnt * dim) * sizeof(float));
     }
     int done = dim == 0;
-    for (int it = 0; it < CPHF_MAXIT && !done && !status; it++) {
+    for (int it = 0; it < c->maxit && !done && !status; it++) {
         int64_t nact = 0;
         for (int64_t k = 0; k < cnt; k++) {
-            if (sqrtf(norm2(left + k * dim, dim)) <= CPHF_ERR)
+            if (sqrtf(norm2(left + k * dim, dim)) <= c->err)
                 continue;
             for (int64_t e = 0; e < dim; e++)
-                cand[nact * dim + e] = left[k * dim + e] / CPHF_ERR;
+                cand[nact * dim + e] = left[k * dim + e] / c->err;
             nact++;
         }
         if (!nact) {
@@ -303,7 +314,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         if (size)
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0f, coeff, size, basis, dim, 1.0f, sol, dim);
         for (int64_t k = 0; k < cnt; k++) {
-            if (sqrtf(norm2(left + k * dim, dim)) > 10.0f * CPHF_ERR)
+            if (sqrtf(norm2(left + k * dim, dim)) > (float)_CPHF_RES_SLOP * c->err)
                 status = 1;
             for (int64_t e = 0; e < dim; e++) {
                 sol[k * dim + e] /= scl[e];

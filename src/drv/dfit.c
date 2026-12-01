@@ -1,4 +1,10 @@
 #include "gdft_arena.h"
+/* DensityFit thresholds: three-center screening (job->dfit_tol, the Convergence leg; non-positive keeps
+ * _DFIT_TOL), the metric relative-eigenvalue cutoff (job->dfit_metric_tol, the InvToler leg; non-positive keeps
+ * _DFIT_METRIC_TOL), and the derivative screening of the fitted gradient (_DFIT_GRAD_TOL). Tightening any of them
+ * refines the fit at higher integral cost; loosening past the defaults degrades the fitted Coulomb/exchange the
+ * SCF, gradient, and correlated legs consume. */
+static const double _DFIT_TOL = 1e-8, _DFIT_METRIC_TOL = 1e-8, _DFIT_GRAD_TOL = 1e-10;
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
 #include "priv.h"
 
@@ -12,6 +18,8 @@ void gdft_dfit_free(gdft_dfit *d) {
 static float *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack) {
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
+    const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : _DFIT_TOL;
+    const double metric_tol = job->dfit_metric_tol > 0.0 ? job->dfit_metric_tol : _DFIT_METRIC_TOL;
     const gdft_elem *eb[128] = { 0 };
     int64_t nsh = m->nbas, nprim = 0, env_len = PTR_ENV_START;
     for (int k = 0; k < job->naux; k++)
@@ -61,7 +69,7 @@ static float *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol
     const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
     const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
     const int64_t kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
-        schwarz, 1e-8, 1e-8, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
+        schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
     ci->opt_del(&opt);
     *ctx = (gdft_dfit) { store, pack, mf, env, bas, offs, naux, kept, nsh };
     return store;
@@ -92,7 +100,7 @@ int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, c
     const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->store,
-        &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, nset, hyb_x, 1e-10, (int *)m->atm,
+        &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, nset, hyb_x, _DFIT_GRAD_TOL, (int *)m->atm,
         m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
     return bad;
@@ -111,7 +119,7 @@ int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m
     const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->store,
-        &d->mf, d->pack, d->offs, m->nbas, schwarz, zero_d, occ, no, nset, hyb_x, 1e-10,
+        &d->mf, d->pack, d->offs, m->nbas, schwarz, zero_d, occ, no, nset, hyb_x, _DFIT_GRAD_TOL,
         (int *)m->atm, m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
     free(zero_d);
