@@ -256,8 +256,8 @@ int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t di
 #define GEOM_VFLR 1.0e-12f
 #define GEOM_LINCOS 0.999999f
 #define GEOM_TINY 1.0e-14f
-#define GEOM_SEC_TOL 1.0e-12f
-#define GEOM_SHFT_OFF 1.0e-6f
+#define GEOM_SEC_TOL 1.0e-6f
+#define GEOM_SHFT_OFF 1.0e-5f
 #define GEOM_MINSHIFT -1.0e8f
 #define GEOM_SEC_NITER 80
 #define GDFT_GEOM_PI 3.14159265358979323846f
@@ -613,11 +613,14 @@ int gdft_geom_bxf(const gdft_blas *blas, int64_t n_atoms, float *xyz, int64_t n_
     for (int64_t i = 0; i < n_int; i++)
         tgt[i] += delta_int[i];
 
+    float last_res = 1.0e30f;
     for (int iter = 0; iter < max_iter; iter++) {
         gdft_geom_q(n_atoms, xyz, n_int, specs, cur_q);
         gdft_geom_dq(n_int, specs, tgt, cur_q, res);
-        if (geom_norm_n(res, n_int) <= tol)
+        const float rnorm = geom_norm_n(res, n_int);
+        if (rnorm <= tol || (iter > 0 && rnorm > 2.0f * last_res))
             break;
+        last_res = rnorm;
         gdft_geom_bmat(n_atoms, xyz, n_int, specs, B);
         gdft_geom_pinv(n_int, n_dof, B, rcond, B_pinv);
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_dof, 1, n_int, 1.0f, B_pinv, n_int, res, 1, 0.0f, step, 1);
@@ -723,20 +726,21 @@ static float geom_secular(int64_t cnt, const float *evals, const float *pgrad, f
 
 static float geom_min_shft(int64_t cnt, const float *evals, const float *pgrad) {
     const float g2 = fdot(pgrad, pgrad, cnt);
-    const float upper = (evals[0] < 0.0f ? evals[0] : 0.0f) - GEOM_SEC_TOL;
+    const float e0 = evals[0] < 0.0f ? evals[0] : 0.0f;
+    const float upper = e0 - GEOM_SHFT_OFF * (1.0f + fabsf(e0));
     if (g2 <= GEOM_TINY)
         return upper;
-    float lower = upper - 1.0f;
-    while (geom_secular(cnt, evals, pgrad, lower) > 0.0f && lower > GEOM_MINSHIFT)
-        lower *= 4.0f;
-    float left = lower, right = upper;
+    float gap = 1.0f;
+    while (geom_secular(cnt, evals, pgrad, upper - gap) > 0.0f && (upper - gap) > GEOM_MINSHIFT)
+        gap *= 4.0f;
+    float left = upper - gap, right = upper;
     for (int iter = 0; iter < GEOM_SEC_NITER; iter++) {
         const float mid = 0.5f * (left + right);
         if (geom_secular(cnt, evals, pgrad, mid) > 0.0f)
             right = mid;
         else
             left = mid;
-        if (fabsf(right - left) < GEOM_SEC_TOL)
+        if (fabsf(right - left) <= GEOM_SEC_TOL * (1.0f + fabsf(mid)))
             break;
     }
     return 0.5f * (left + right);
@@ -813,16 +817,21 @@ void gdft_geom_bofill(int64_t n, const float *hess, const float *step, const flo
     const float inv_s2 = 1.0f / s2;
     const float dot_over_s2 = dot * inv_s2;
 
+    const float c_sr1 = phi * inv_dot, c_psb = (1.0f - phi) * inv_s2, c_ss = c_psb * dot_over_s2;
+    const float *restrict rp = res, *restrict sp = step;
     for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = 0; j <= i; j++) {
-            const float sr1 = (res[i] * res[j]) * inv_dot;
-            const float psb = (res[i] * step[j] + step[i] * res[j] - dot_over_s2 * step[i] * step[j]) * inv_s2;
-            const float hij = 0.5f * (hess[i * n + j] + hess[j * n + i]);
-            const float val = hij + phi * sr1 + (1.0f - phi) * psb;
-            upd[i * n + j] = val;
-            upd[j * n + i] = val;
-        }
+        const float ri = rp[i], si = sp[i];
+        float *restrict ui = upd + i * n;
+        const float *restrict hi = hess + i * n;
+        for (int64_t j = 0; j < n; j++)
+            ui[j] = hi[j] + c_sr1 * ri * rp[j] + c_psb * (ri * sp[j] + si * rp[j]) - c_ss * si * sp[j];
     }
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < i; j++) {
+            const float avg = 0.5f * (upd[i * n + j] + upd[j * n + i]);
+            upd[i * n + j] = avg;
+            upd[j * n + i] = avg;
+        }
     gdft_arena_free(mark);
 }
 
@@ -862,10 +871,16 @@ int gdft_geom_irc(const gdft_blas *blas, int64_t n, const float *grad, const flo
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, 1, n, 1.0f, H, n, grad, 1, 0.0f, pgrad, 1);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, 1, n, 1.0f, H, n, disp, 1, 0.0f, pdisp, 1);
 
-    const float upper = evals[0] - GEOM_SHFT_OFF;
-    float lower = upper - 1.0f;
-    while (geom_irc_res(n, evals, pgrad, pdisp, lower, rad) > 0.0f && lower > GEOM_MINSHIFT)
-        lower *= 4.0f;
+    if (rad <= 0.0f) {
+        memset(step, 0, (size_t)n * sizeof(float));
+        gdft_arena_free(mark);
+        return 0;
+    }
+    const float upper = evals[0] - GEOM_SHFT_OFF * (1.0f + fabsf(evals[0]));
+    float gap = 1.0f;
+    while (geom_irc_res(n, evals, pgrad, pdisp, upper - gap, rad) > 0.0f && (upper - gap) > GEOM_MINSHIFT)
+        gap *= 4.0f;
+    const float lower = upper - gap;
 
     float sh = upper;
     if (geom_irc_res(n, evals, pgrad, pdisp, upper, rad) > 0.0f) {
@@ -876,14 +891,16 @@ int gdft_geom_irc(const gdft_blas *blas, int64_t n, const float *grad, const flo
                 right = mid;
             else
                 left = mid;
-            if (fabsf(right - left) < GEOM_SEC_TOL)
+            if (fabsf(right - left) <= GEOM_SEC_TOL * (1.0f + fabsf(mid)))
                 break;
         }
         sh = 0.5f * (left + right);
     }
 
-    for (int64_t k = 0; k < n; k++)
-        s_modes[k] = -(pgrad[k] + sh * pdisp[k]) / (evals[k] - sh);
+    for (int64_t k = 0; k < n; k++) {
+        const float den = evals[k] - sh;
+        s_modes[k] = fabsf(den) > GEOM_TINY ? -(pgrad[k] + sh * pdisp[k]) / den : 0.0f;
+    }
     blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n, 1, n, 1.0f, H, n, s_modes, 1, 0.0f, step, 1);
     gdft_arena_free(mark);
     return 0;

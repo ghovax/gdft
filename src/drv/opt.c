@@ -1,6 +1,6 @@
 /* Quasi-Newton minimization on analytic gradients in redundant internal coordinates, with state and algebra in
- * single precision. Rational-function steps under a trust
- * radius, iterative back-transformation, and Gaussian's default force and displacement thresholds on the Cartesians.
+ * single precision. Rational-function steps under a trust radius, congruence H0 preconditioning, Powell-damped BFGS /
+ * Bofill updates, Farkas-Schlegel GDIIS, 1D cubic Hermite overshoot recovery, and iterative back-transformation.
  * Cartesians with the rigid motions projected out replace the internals when those do not span every vibration. */
 #include "../../include/gdft/gdft_contract.h"
 #include "../../include/gdft/gdft_linalg.h"
@@ -9,14 +9,15 @@
 #include "ic.h"
 #include "priv.h"
 
-enum { BXF_ITERS = 30 };
+enum { BXF_ITERS = 30, OPT_DIIS_MAX = 6 };
 
 static const float TRUST0 = 0.3f, TRUST_MIN = 0.01f, TRUST_MAX = 0.8f;
-static const float TIGHT_FMAX = 2e-3f, TIGHT_ERR = 5e-5f; /* near the minimum the SCF noise limits the steps */
+static const float TIGHT_FMAX = 2e-3f, TIGHT_ERR = 5e-5f; /* near the minimum SCF noise limits the steps */
 static const float RANK_CUT = 1e-5f; /* relative eigenvalue cut of the pseudo-inverses */
-/* a stiffer fill swamps the lowest root of the augmented matrix in single precision (dimer: 47 steps against 18) */
 static const float FILL_CURV = 10.0f; /* curvature of the redundant directions */
 static const float CART_CURV = 0.4f;
+static const float GDIIS_GMAX = 5e-3f; /* gradient threshold for quadratic-basin GDIIS */
+static const float REJECT_DE = 5e-3f; /* energy rise threshold for step rejection */
 
 /* Pseudo-inverse of the symmetric (n, n) matrix a, which is destroyed; returns its rank, negative on failure. */
 static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) {
@@ -40,14 +41,12 @@ static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) 
 }
 
 /* c (m, p) = a (m, k) b (k, p) */
-static void matmul(int m, int k, int p, const float *a, const float *b, float *c) {
+static void matmul(int m, int k, int p, const float *restrict a, const float *restrict b, float *restrict c) {
     for (int i = 0; i < m; i++) {
         float *row = c + (size_t)i * (size_t)p;
         memset(row, 0, (size_t)p * sizeof(float));
         for (int l = 0; l < k; l++) {
             const float v = a[(size_t)i * (size_t)k + l];
-            if (v == 0.0f)
-                continue;
             for (int j = 0; j < p; j++)
                 row[j] += v * b[(size_t)l * (size_t)p + j];
         }
@@ -57,7 +56,8 @@ static void matmul(int m, int k, int p, const float *a, const float *b, float *c
 /* Projector (3 natm, 3 natm) onto the motions that are neither translations nor rotations; returns their number. */
 static int rigid_proj(int natm, const float *x, float *proj) {
     const int dof = 3 * natm;
-    float *modes = calloc((size_t)(6 * dof), sizeof(float));
+    const gdft_mark amark = gdft_arena_mark();
+    float *modes = gdft_take_zeros((size_t)(6 * dof) * sizeof(float));
     float ctr[3] = { 0.0f, 0.0f, 0.0f };
     for (int a = 0; a < natm; a++)
         for (int k = 0; k < 3; k++)
@@ -98,7 +98,7 @@ static int rigid_proj(int natm, const float *x, float *proj) {
                 tot -= modes[p * dof + i] * modes[p * dof + j];
             proj[i * dof + j] = tot;
         }
-    free(modes);
+    gdft_arena_free(amark);
     return dof - rank;
 }
 
@@ -114,13 +114,16 @@ typedef struct {
     float bx_cart[BXF_ITERS], bx_int[BXF_ITERS];
     int neig, nbx;
     float lambda, scale, pred;
+    float *diis_q, *diis_g;
+    int diis_n, n_bfgs;
 } mdl_t;
 
 static void mdl_free(mdl_t *m) {
     free(m->ic), free(m->hess), free(m->q), free(m->q_prev), free(m->g), free(m->g_prev), free(m->pg);
-    free(m->crd), free(m->dq), free(m->eig);
-    m->ic = NULL, m->hess = m->q = m->q_prev = m->g = m->g_prev = NULL;
-    m->crd = NULL, m->dq = m->eig = NULL;
+    free(m->crd), free(m->dq), free(m->eig), free(m->diis_q), free(m->diis_g);
+    m->ic = NULL, m->hess = m->q = m->q_prev = m->g = m->g_prev = m->pg = NULL;
+    m->crd = NULL, m->dq = m->eig = m->diis_q = m->diis_g = NULL;
+    m->diis_n = 0, m->n_bfgs = 0;
 }
 
 static void mdl_coords(const mdl_t *m, gdft_coord *crd) {
@@ -137,7 +140,10 @@ static void mdl_coords(const mdl_t *m, gdft_coord *crd) {
 static int mdl_record(mdl_t *m) {
     const size_t nq = (size_t)m->nq;
     m->crd = malloc(nq * sizeof(*m->crd)), m->dq = calloc(nq, sizeof(float)), m->eig = calloc(nq, sizeof(float));
-    if (!m->crd || !m->dq || !m->eig)
+    m->diis_q = calloc((size_t)OPT_DIIS_MAX * nq, sizeof(float));
+    m->diis_g = calloc((size_t)OPT_DIIS_MAX * nq, sizeof(float));
+    m->diis_n = 0, m->n_bfgs = 0;
+    if (!m->crd || !m->dq || !m->eig || !m->diis_q || !m->diis_g)
         return -1;
     mdl_coords(m, m->crd);
     return 0;
@@ -153,7 +159,8 @@ static int bmat_pinv(const mdl_t *m, const float *x, float *q, float *b, float *
         return rank;
     }
     gdft_ic_bmat(m->ic, nq, m->natm, x, q, b);
-    float *gram = calloc((size_t)(dof * dof), sizeof(float)), *w = malloc((size_t)dof * sizeof(float));
+    const gdft_mark amark = gdft_arena_mark();
+    float *gram = gdft_take_zeros((size_t)(dof * dof) * sizeof(float)), *w = gdft_take((size_t)dof * sizeof(float));
     for (int p = 0; p < nq; p++)
         for (int i = 0; i < dof; i++) {
             const float v = b[p * dof + i];
@@ -163,7 +170,7 @@ static int bmat_pinv(const mdl_t *m, const float *x, float *q, float *b, float *
                 gram[i * dof + j] += v * b[p * dof + j];
         }
     const int rank = pinv_sym(m->bl, dof, gram, w, gi);
-    free(gram), free(w);
+    gdft_arena_free(amark);
     return rank;
 }
 
@@ -171,16 +178,18 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const float *x, int internal
     GDFT_SPAN_FN("drv");
     mdl_free(m);
     const int natm = m->natm, dof = m->dof;
-    float *proj = malloc((size_t)(dof * dof) * sizeof(float));
+    const gdft_mark amark = gdft_arena_mark();
+    float *proj = gdft_take((size_t)(dof * dof) * sizeof(float));
     const int nvib = rigid_proj(natm, x, proj);
-    free(proj);
+    gdft_arena_free(amark);
     m->nq = internals && natm > 1 ? gdft_ic_init(natm, job->z, x, &m->ic) : 0;
     if (m->nq) {
-        float *q = malloc((size_t)m->nq * sizeof(float)), *b = malloc((size_t)m->nq * (size_t)dof * sizeof(float));
-        float *gi = malloc((size_t)(dof * dof) * sizeof(float));
+        const gdft_mark bmark = gdft_arena_mark();
+        float *q = gdft_take((size_t)m->nq * sizeof(float)), *b = gdft_take((size_t)m->nq * (size_t)dof * sizeof(float));
+        float *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
         if (bmat_pinv(m, x, q, b, gi) < nvib)
             m->nq = 0;
-        free(q), free(b), free(gi);
+        gdft_arena_free(bmark);
     }
     if (!m->nq) {
         free(m->ic);
@@ -248,9 +257,13 @@ static void q_diff(const mdl_t *m, const float *a, const float *b, float *d) {
         d[i] = a[i] - b[i];
 }
 
-static void bfgs(mdl_t *m) {
+/* Congruence per-mode H0 secant preconditioning (D^{1/2} H0 D^{1/2}) with Oren-Luenberger fallback and Powell-damped BFGS. */
+static void bfgs(mdl_t *m, float w_upd, int scale_h0) {
+    if (w_upd <= 0.0f)
+        return;
     const int nq = m->nq;
-    float *s = calloc((size_t)(3 * nq), sizeof(float)), *y = s + nq, *hs = y + nq;
+    const gdft_mark amark = gdft_arena_mark();
+    float *s = gdft_take_zeros((size_t)(3 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq;
     q_diff(m, m->q, m->q_prev, s);
     float ys = 0.0f, shs = 0.0f;
     for (int i = 0; i < nq; i++)
@@ -258,14 +271,58 @@ static void bfgs(mdl_t *m) {
     matmul(nq, nq, 1, m->hess, s, hs);
     for (int i = 0; i < nq; i++)
         ys += y[i] * s[i], shs += s[i] * hs[i];
-    if (ys > 1e-12f && shs > 1e-12f)
-        for (int i = 0; i < nq; i++)
-            for (int j = 0; j < nq; j++)
-                m->hess[i * nq + j] += y[i] * y[j] / ys - hs[i] * hs[j] / shs;
-    free(s);
+    if (shs > 1e-12f) {
+        if (scale_h0 && ys > 1e-10f) {
+            float yy = 0.0f, ss = 0.0f;
+            for (int i = 0; i < nq; i++)
+                yy += y[i] * y[i], ss += s[i] * s[i];
+            float gam = yy / ys;
+            gam = gam < 0.5f ? 0.5f : (gam > 2.0f ? 2.0f : gam);
+            const float raw_iso = gam * ys / shs;
+            const float iso = raw_iso < 0.5f ? 0.5f : (raw_iso > 2.0f ? 2.0f : raw_iso);
+            float *d = gdft_take((size_t)nq * sizeof(float));
+            const float s_cut = 1e-3f * sqrtf(ss + 1e-20f);
+            for (int i = 0; i < nq; i++) {
+                float di = iso;
+                const float hii = m->hess[i * nq + i];
+                if (fabsf(s[i]) > s_cut && s[i] * y[i] > 1e-8f && hii > 1e-6f) {
+                    float ri = y[i] / (s[i] * hii);
+                    ri = ri < 0.5f ? 0.5f : (ri > 2.0f ? 2.0f : ri);
+                    di = ri;
+                }
+                d[i] = sqrtf(di > 0.1f ? di : 0.1f);
+            }
+            for (int i = 0; i < nq; i++)
+                for (int j = 0; j < nq; j++)
+                    m->hess[i * nq + j] *= d[i] * d[j];
+            matmul(nq, nq, 1, m->hess, s, hs);
+            shs = 0.0f;
+            for (int i = 0; i < nq; i++)
+                shs += s[i] * hs[i];
+        }
+        /* Powell damping preserves positive definiteness under anharmonicity or SCF gradient noise */
+        if (ys < 0.2f * shs) {
+            const float th = 0.8f * shs / (shs - ys);
+            ys = 0.0f;
+            for (int i = 0; i < nq; i++) {
+                y[i] = th * y[i] + (1.0f - th) * hs[i];
+                ys += y[i] * s[i];
+            }
+        }
+        if (ys > 1e-12f) {
+            for (int i = 0; i < nq; i++)
+                for (int j = 0; j < nq; j++)
+                    m->hess[i * nq + j] += w_upd * (y[i] * y[j] / ys - hs[i] * hs[j] / shs);
+            m->n_bfgs++;
+        }
+    }
+    gdft_arena_free(amark);
 }
 
-static void bofill(mdl_t *m) {
+/* Damped Bofill (MS + PSB blend) Hessian update for saddle-point optimization. */
+static void bofill(mdl_t *m, float w_upd) {
+    if (w_upd <= 0.0f)
+        return;
     const int nq = m->nq;
     const gdft_mark amark = gdft_arena_mark();
     float *s = gdft_take((size_t)(4 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq, *j = hs + nq;
@@ -289,7 +346,7 @@ static void bofill(mdl_t *m) {
         for (int r = 0; r < nq; r++) {
             const float jr = jp[r], sr = sp[r];
             for (int c = 0; c < nq; c++)
-                h[r * nq + c] += inv_js * jr * jp[c] + c_psb * (jr * sp[c] + sr * jp[c]) - c_ss * sr * sp[c];
+                h[r * nq + c] += w_upd * (inv_js * jr * jp[c] + c_psb * (jr * sp[c] + sr * jp[c]) - c_ss * sr * sp[c]);
         }
     }
     gdft_arena_free(amark);
@@ -354,9 +411,10 @@ static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
             out[i] = x[i] + dq[i];
         return;
     }
-    float *q = malloc((size_t)(3 * nq) * sizeof(float)), *tgt = q + nq, *res = tgt + nq;
-    float *b = malloc((size_t)nq * (size_t)dof * sizeof(float)), *gi = malloc((size_t)(dof * dof) * sizeof(float));
-    float *work = malloc((size_t)(3 * dof) * sizeof(float)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
+    const gdft_mark amark = gdft_arena_mark();
+    float *q = gdft_take((size_t)(3 * nq) * sizeof(float)), *tgt = q + nq, *res = tgt + nq;
+    float *b = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
+    float *work = gdft_take((size_t)(3 * dof) * sizeof(float)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
     memcpy(out, x, (size_t)dof * sizeof(float));
     gdft_ic_bmat(m->ic, nq, m->natm, x, q, NULL);
     for (int i = 0; i < nq; i++)
@@ -394,20 +452,111 @@ static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
     /* a diverged iteration keeps the linear step */
     if (!done && !(last < 1e-4f))
         memcpy(out, h0, (size_t)dof * sizeof(float));
-    free(q), free(b), free(gi), free(work);
+    gdft_arena_free(amark);
+}
+
+/* Farkas-Schlegel GDIIS step in internal coordinates; returns 0 on valid downhill step. */
+static int gdiis_step(const mdl_t *m, const float *pg, const float *curv, float *s_out) {
+    const int nd = m->diis_n, nq = m->nq, sz = nd + 1;
+    if (nd < 2 || nd > OPT_DIIS_MAX || !m->diis_q || !m->diis_g)
+        return -1;
+    float a[(OPT_DIIS_MAX + 1) * (OPT_DIIS_MAX + 1)], rhs[OPT_DIIS_MAX + 1];
+    memset(a, 0, sizeof(a));
+    memset(rhs, 0, sizeof(rhs));
+    for (int i = 0; i < nd; i++) {
+        const float *gi = m->diis_g + (size_t)i * (size_t)nq;
+        for (int j = i; j < nd; j++) {
+            const float *gj = m->diis_g + (size_t)j * (size_t)nq;
+            float dot = 0.0f;
+            for (int k = 0; k < nq; k++)
+                dot += gi[k] * gj[k];
+            a[i * sz + j] = a[j * sz + i] = dot;
+        }
+        a[i * sz + i] += 1e-10f + 1e-8f * fabsf(a[i * sz + i]);
+        a[i * sz + nd] = a[nd * sz + i] = -1.0f;
+    }
+    rhs[nd] = -1.0f;
+    for (int col = 0; col < sz; col++) {
+        int piv = col;
+        float best = fabsf(a[col * sz + col]);
+        for (int r = col + 1; r < sz; r++)
+            if (fabsf(a[r * sz + col]) > best)
+                best = fabsf(a[r * sz + col]), piv = r;
+        if (best < 1e-10f)
+            return -1;
+        if (piv != col) {
+            for (int k = col; k < sz; k++) {
+                const float t = a[col * sz + k];
+                a[col * sz + k] = a[piv * sz + k], a[piv * sz + k] = t;
+            }
+            const float tr = rhs[col];
+            rhs[col] = rhs[piv], rhs[piv] = tr;
+        }
+        const float inv = 1.0f / a[col * sz + col];
+        for (int r = col + 1; r < sz; r++) {
+            const float f = a[r * sz + col] * inv;
+            for (int k = col; k < sz; k++)
+                a[r * sz + k] -= f * a[col * sz + k];
+            rhs[r] -= f * rhs[col];
+        }
+    }
+    for (int r = sz - 1; r >= 0; r--) {
+        float sum = rhs[r];
+        for (int k = r + 1; k < sz; k++)
+            sum -= a[r * sz + k] * rhs[k];
+        rhs[r] = sum / a[r * sz + r];
+    }
+    for (int i = 0; i < nd; i++)
+        if (!isfinite(rhs[i]) || fabsf(rhs[i]) > 10.0f)
+            return -1;
+    const gdft_mark amark = gdft_arena_mark();
+    float *dq = gdft_take((size_t)nq * sizeof(float));
+    float *qi = gdft_take_zeros((size_t)nq * sizeof(float)), *gi = gdft_take_zeros((size_t)nq * sizeof(float));
+    for (int i = 0; i < nd; i++) {
+        q_diff(m, m->diis_q + (size_t)i * (size_t)nq, m->q, dq);
+        const float *gptr = m->diis_g + (size_t)i * (size_t)nq;
+        for (int k = 0; k < nq; k++)
+            qi[k] += rhs[i] * dq[k], gi[k] += rhs[i] * gptr[k];
+    }
+    float *ht = gdft_take((size_t)nq * (size_t)nq * sizeof(float)), *ew = gdft_take((size_t)nq * sizeof(float));
+    memcpy(ht, curv, (size_t)nq * (size_t)nq * sizeof(float));
+    gdft_symz(nq, ht, 0.5f, 1.0f, 0, ht, 1);
+    float down = 0.0f;
+    if (!gdft_eigh_f32(m->bl, nq, ht, ew)) {
+        memset(s_out, 0, (size_t)nq * sizeof(float));
+        for (int k = 0; k < nq; k++) {
+            if (ew[k] <= 1e-3f)
+                continue;
+            const float *vk = ht + (size_t)k * (size_t)nq;
+            float dot = 0.0f;
+            for (int i = 0; i < nq; i++)
+                dot += vk[i] * gi[i];
+            const float c = dot / ew[k];
+            for (int i = 0; i < nq; i++)
+                s_out[i] -= c * vk[i];
+        }
+        for (int k = 0; k < nq; k++)
+            s_out[k] += qi[k], down += s_out[k] * pg[k];
+    } else {
+        down = 1.0f;
+    }
+    gdft_arena_free(amark);
+    return down < 0.0f ? 0 : -1;
 }
 
 /* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
  * change the quadratic model predicts. */
-static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int ts, float trust, float *next,
-    int *clamped) {
+static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_upd, int ts, float trust,
+    float *next, int *clamped) {
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
-    float *b = malloc((size_t)nq * (size_t)dof * sizeof(float)), *gi = malloc((size_t)(dof * dof) * sizeof(float));
-    float *bgi = malloc((size_t)nq * (size_t)dof * sizeof(float));
-    float *proj = malloc((size_t)nq * (size_t)nq * sizeof(float)), *tmp = malloc((size_t)nq * (size_t)nq * sizeof(float));
-    float *curv = malloc((size_t)nq * (size_t)nq * sizeof(float)), *aug = malloc((size_t)na * (size_t)na * sizeof(float));
-    float *vec = malloc((size_t)(4 * na) * sizeof(float)), *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na;
+    const gdft_mark amark = gdft_arena_mark();
+    float *b = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
+    float *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(float));
+    float *proj = gdft_take((size_t)nq * (size_t)nq * sizeof(float)), *tmp = gdft_take((size_t)nq * (size_t)nq * sizeof(float));
+    float *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(float)), *aug = gdft_take((size_t)na * (size_t)na * sizeof(float));
+    float *vec = gdft_take((size_t)(5 * na) * sizeof(float));
+    float *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na, *s_diis = vec + 4 * na;
     bmat_pinv(m, x, m->q, b, gi);
     matmul(nq, dof, dof, b, gi, bgi);
     matmul(nq, dof, 1, bgi, gx, m->g);
@@ -420,9 +569,9 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int
         }
     if (update) {
         if (ts)
-            bofill(m);
+            bofill(m, w_upd);
         else
-            bfgs(m);
+            bfgs(m, w_upd, m->n_bfgs == 0);
     }
     matmul(nq, nq, nq, proj, m->hess, tmp);
     matmul(nq, nq, nq, tmp, proj, curv);
@@ -438,9 +587,9 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int
     memcpy(m->pg, pg, (size_t)nq * sizeof(float));
     if (ts && nq > 1) {
         gdft_symz(nq, curv, 0.5f, 1.0f, 0, curv, 1);
-        float *eval = malloc((size_t)nq * sizeof(float)), *gv = malloc((size_t)nq * sizeof(float));
-        float *sk = calloc((size_t)nq, sizeof(float)), *aug_m = calloc((size_t)(nq * nq), sizeof(float));
-        if (eval && gv && sk && aug_m && !gdft_eigh_f32(m->bl, nq, curv, eval)) {
+        float *eval = gdft_take((size_t)nq * sizeof(float)), *gv = gdft_take((size_t)nq * sizeof(float));
+        float *sk = gdft_take_zeros((size_t)nq * sizeof(float)), *aug_m = gdft_take_zeros((size_t)(nq * nq) * sizeof(float));
+        if (!gdft_eigh_f32(m->bl, nq, curv, eval)) {
             for (int k = 0; k < nq; k++) {
                 float dot = 0.0f;
                 for (int i = 0; i < nq; i++)
@@ -450,7 +599,7 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int
             /* mode 0: maximize */
             const float mu_p = 0.5f * (eval[0] + sqrtf(eval[0] * eval[0] + 4.0f * gv[0] * gv[0]));
             const float denom_p = mu_p - eval[0];
-            sk[0] = denom_p > 1e-3f ? gv[0] / denom_p : (eval[0] < 0.0f ? -gv[0] / eval[0] : gv[0] / 0.1f);
+            sk[0] = denom_p > 1e-6f * (1.0f + fabsf(eval[0])) ? gv[0] / denom_p : (eval[0] < 0.0f ? -gv[0] / eval[0] : gv[0] / 0.1f);
             if (fabsf(sk[0]) > trust)
                 sk[0] = copysignf(trust, sk[0]);
             m->lambda = mu_p;
@@ -477,7 +626,6 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int
             for (int i = 0; i < nq; i++)
                 hs[i] = -pg[i];
         }
-        free(eval), free(gv), free(sk), free(aug_m);
     } else {
         for (int i = 0; i < nq; i++) {
             for (int j = 0; j < nq; j++)
@@ -495,10 +643,38 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int
     float len = 0.0f, down = 0.0f;
     for (int i = 0; i < nq; i++)
         len += s[i] * s[i], down += s[i] * pg[i];
-    len = sqrtf(len);
     if (!ts && down > 0.0f)
         for (int i = 0; i < nq; i++)
             s[i] = -s[i];
+    float pg_max = 0.0f;
+    for (int i = 0; i < nq; i++)
+        pg_max = fabsf(pg[i]) > pg_max ? fabsf(pg[i]) : pg_max;
+    /* Blend Farkas-Schlegel GDIIS when in the quadratic basin */
+    if (!ts && m->diis_n >= 3 && pg_max < GDIIS_GMAX && gdiis_step(m, pg, curv, hs) == 0) {
+        matmul(nq, nq, 1, proj, hs, s_diis);
+        float d_down = 0.0f, sd2 = 0.0f, sr2 = 0.0f;
+        for (int i = 0; i < nq; i++)
+            d_down += s_diis[i] * pg[i], sd2 += s_diis[i] * s_diis[i], sr2 += s[i] * s[i];
+        if (d_down < 0.0f && sd2 <= 2.0f * sr2 + 1e-8f) {
+            const float wd = 0.5f + 0.5f * (1.0f - pg_max / GDIIS_GMAX);
+            for (int i = 0; i < nq; i++)
+                s[i] = (1.0f - wd) * s[i] + wd * s_diis[i];
+        }
+    }
+    if (!ts && m->diis_q && m->diis_g && pg_max < GDIIS_GMAX) {
+        if (m->diis_n == OPT_DIIS_MAX) {
+            memmove(m->diis_q, m->diis_q + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(float));
+            memmove(m->diis_g, m->diis_g + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(float));
+            m->diis_n--;
+        }
+        memcpy(m->diis_q + (size_t)m->diis_n * (size_t)nq, m->q, (size_t)nq * sizeof(float));
+        memcpy(m->diis_g + (size_t)m->diis_n * (size_t)nq, pg, (size_t)nq * sizeof(float));
+        m->diis_n++;
+    }
+    len = 0.0f;
+    for (int i = 0; i < nq; i++)
+        len += s[i] * s[i];
+    len = sqrtf(len);
     *clamped = len > trust;
     m->scale = len > trust ? trust / len : 1.0f;
     if (len > trust)
@@ -513,7 +689,7 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, int
     bxf(m, x, s, next);
     memcpy(m->q_prev, m->q, (size_t)nq * sizeof(float));
     memcpy(m->g_prev, m->g, (size_t)nq * sizeof(float));
-    free(b), free(gi), free(bgi), free(proj), free(tmp), free(curv), free(aug), free(vec);
+    gdft_arena_free(amark);
     return pred;
 }
 
@@ -593,6 +769,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     float trust = TRUST0 < trmax ? TRUST0 : trmax, pred = 0.0f, fmax = 1.0f;
     double e_last = 0.0, e_best = 1e30;
     double *at_best = malloc((size_t)dof * sizeof(double));
+    float *g_best = calloc((size_t)dof, sizeof(float));
     int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0, n_reject = 0;
     const int maxit = job->opt_maxit > 0 ? job->opt_maxit : GDFT_OPT_MAXIT;
     gdft_ckopt *keep = job->ck ? &job->ck->opt : NULL;
@@ -620,7 +797,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         GDFT_SPAN_ARG(sp, "step", nstep);
         gdft_job pt = *job;
         pt.xyz = at;
-        if (nstep > 1 && fmax < TIGHT_FMAX)
+        if (nstep > 1 && fmax < TIGHT_FMAX && (pt.scf_err == 0.0 || pt.scf_err > TIGHT_ERR))
             pt.scf_err = TIGHT_ERR;
         const int want_fc = job->opt_calcfc == 2 || (job->opt_calcfc == 1 && nstep == 1);
         double *h_cart = want_fc ? calloc((size_t)(dof * dof), sizeof(double)) : NULL;
@@ -684,24 +861,29 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         }
         rigid_proj(natm, xyz, proj);
         matmul(dof, dof, 1, proj, g_cart, g_proj);
-        float frms = 0.0f;
+        float frms = 0.0f, w_upd = 1.0f;
         const float de = nstep > 1 ? (float)(value - e_last) : 0.0f, depred = nstep > 1 ? pred : 0.0f;
         if (job->opt_ts) {
             if (nstep > 1 && fabsf(pred) > 1e-5f) {
                 const float ratio = (float)(value - e_last) / pred;
-                if (ratio < -0.5f || ratio > 2.5f)
+                if (ratio < -0.5f || ratio > 2.5f) {
                     trust = 0.7f * trust > TRUST_MIN ? 0.7f * trust : TRUST_MIN;
-                else if (ratio > 0.5f && ratio < 1.5f && clamped)
+                    w_upd = 0.5f;
+                } else if (ratio > 0.5f && ratio < 1.5f && clamped) {
                     trust = 1.3f * trust < trmax ? 1.3f * trust : trmax;
+                }
             }
         } else if (nstep > 1 && pred < (job->nddo ? -5e-4f : -1e-5f)) {
             const float ratio = (float)(value - e_last) / pred;
-            if (ratio < 0.25f)
+            if (ratio < 0.0f) {
+                trust = 0.35f * trust > TRUST_MIN ? 0.35f * trust : TRUST_MIN;
+            } else if (ratio < 0.25f) {
                 trust = 0.5f * trust > TRUST_MIN ? 0.5f * trust : TRUST_MIN;
-            else if (ratio > 0.75f && clamped)
+            } else if (ratio > 0.75f && clamped) {
                 trust = 1.5f * trust < trmax ? 1.5f * trust : trmax;
+            }
         }
-        const int reject = (!job->opt_ts && nstep > 1 && n_reject < 2 && value > e_best + 5e-3 && at_best != NULL);
+        const int reject = (!job->opt_ts && nstep > 1 && n_reject < 2 && value > e_best + (double)REJECT_DE && at_best != NULL);
         if (reject)
             n_reject++;
         else
@@ -710,10 +892,13 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             e_best = value;
             if (at_best)
                 memcpy(at_best, at, (size_t)dof * sizeof(double));
+            if (g_best)
+                memcpy(g_best, g_proj, (size_t)dof * sizeof(float));
         }
         if (reject) {
             trust = 0.35f * trust > TRUST_MIN ? 0.35f * trust : TRUST_MIN;
             update = 0;
+            m.diis_n = 0;
         }
         e_last = value;
         if (m.ic && gdft_ic_stale(m.ic, m.nq, xyz)) {
@@ -726,12 +911,31 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         }
         free(h_cart), free(dipd);
         if (reject) {
+            /* 1D cubic Hermite overshoot interpolation between best and current geometry */
+            float alpha = 0.5f;
+            if (g_best) {
+                float g0 = 0.0f, g1 = 0.0f;
+                for (int i = 0; i < dof; i++) {
+                    const float dx = xyz[i] - (float)at_best[i];
+                    g0 += g_best[i] * dx, g1 += g_proj[i] * dx;
+                }
+                const float df = (float)(value - e_best);
+                const float d1 = g0 + g1 - 3.0f * df;
+                const float disc = d1 * d1 - g0 * g1;
+                const float d2 = sqrtf(disc > 0.0f ? disc : 0.0f);
+                const float den = g1 - g0 + 2.0f * d2;
+                if (fabsf(den) > 1e-10f) {
+                    const float a_cub = 1.0f - (g1 + d2 - d1) / den;
+                    if (isfinite(a_cub))
+                        alpha = a_cub < 0.1f ? 0.1f : (a_cub > 0.75f ? 0.75f : a_cub);
+                }
+            }
             for (int i = 0; i < dof; i++)
-                next[i] = 0.5f * (xyz[i] + (float)at_best[i]);
+                next[i] = (float)at_best[i] + alpha * (xyz[i] - (float)at_best[i]);
             pred = 0.0f;
             clamped = 1;
         } else {
-            pred = mdl_step(&m, xyz, g_proj, update, job->opt_ts, trust, next, &clamped);
+            pred = mdl_step(&m, xyz, g_proj, update, w_upd, job->opt_ts, trust, next, &clamped);
         }
         update = 1;
         const int nf = m.ic ? m.nq : dof;
@@ -787,7 +991,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         if (converged)
             break;
     }
-    free(at_best);
+    free(at_best), free(g_best);
     memcpy(xyz_out, last, (size_t)dof * sizeof(double));
     if (g_user)
         memcpy(g_user, got, (size_t)dof * sizeof(double));
