@@ -2,17 +2,26 @@
  * Macro cap and orbital-gradient tolerance: job->cas_maxcyc caps the macro loop (non-positive keeps CAS_MAXIT)
  * and the convergence check is _CAS_GTOL; a macro loop that exhausts the resolved cap with the gradient still above
  * _CAS_GTOL returns -1 so the
- * driver fails loudly like Gaussian. Only the lowest root is state-averaged (NRoot > 1 has no engine), the space
- * is fixed by (nelec, norb) (NPairs has no engine), and the SCF orbitals seed every run (StateGuess has no
- * engine): those legs stay rejected upstream. */
+ * driver fails loudly like Gaussian. State targeting: job->cas_nroot counts how many lowest CI roots enter
+ * each macro (0/1 keeps the legacy lowest-root-specific path bit-identically); k > 1 averages the lowest-k
+ * RDMs with equal weights into fgen/gradient and reports the k-th root (roots stay energy-ordered adiabats,
+ * no diabatic overlap following). The space is fixed by (nelec, norb) (NPairs has no engine), and the SCF
+ * orbitals seed every run (StateGuess has no engine): those legs stay rejected upstream. */
 #include "gdft_analysis.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
 
+#ifdef __clang__
+#define CAS_VEC_REDUCE _Pragma("clang loop vectorize(enable)")
+#else
+#define CAS_VEC_REDUCE
+#endif
+
 enum { CAS_MAXORB = 12,
     CAS_MAXDET = 4096,
-    CAS_MAXIT = 80 };
+    CAS_MAXIT = 80,
+    CAS_LBFGS = 6 };
 static const float _CAS_GTOL = 1e-4f;
 /* denominator floor of the diagonal orbital-rotation preconditioner: the 0.35 step cap plus the halve-on-rise
  * backtracking already contain overshoot, so the floor only needs to regularize genuinely degenerate pairs,
@@ -186,6 +195,44 @@ static int solve_ci(const gdft_blas *bl, int ndet, const uint32_t *da, const uin
     return 0;
 }
 
+/* Lowest-k roots of the CI Hamiltonian over dets (da[ndet], db[ndet]) via full eigh: e_out[k] ascending,
+ * c_out[k * ndet] row-wise (row s holds root s, matching the gdft_eigh_f32 row convention). The Davidson
+ * path above stays lowest-root-only, so k > 1 on a large space has no engine and fails loud here. */
+static int solve_ci_roots(const gdft_blas *bl, int ndet, const uint32_t *da, const uint32_t *db, int norb,
+    int k, const float *h1, const float *eri, float *e_out, float *c_out) {
+    if (k <= 0 || k > ndet)
+        return -1; /* NRoot above the computed states has no engine */
+    if (ndet > 512)
+        return -1; /* k-root Davidson has no engine: fail loud like Gaussian */
+    if (ndet == 1) {
+        *e_out = det_h_elem(da[0], db[0], da[0], db[0], norb, h1, eri);
+        c_out[0] = 1.0f;
+        return 0;
+    }
+    const gdft_mark smark = gdft_arena_mark();
+    float *hmat = gdft_take((size_t)(ndet * ndet) * sizeof(float));
+    float *eval = gdft_take((size_t)ndet * sizeof(float));
+    if (!hmat || !eval)
+        return gdft_arena_free(smark), -1;
+    for (int i = 0; i < ndet; i++) {
+        hmat[i * ndet + i] = det_h_elem(da[i], db[i], da[i], db[i], norb, h1, eri);
+        for (int j = i + 1; j < ndet; j++) {
+            const float v = det_h_elem(da[i], db[i], da[j], db[j], norb, h1, eri);
+            hmat[i * ndet + j] = hmat[j * ndet + i] = v;
+        }
+    }
+    const int bad = gdft_eigh_f32(bl, ndet, hmat, eval);
+    if (!bad) {
+        for (int s = 0; s < k; s++) {
+            e_out[s] = eval[s];
+            memcpy(c_out + (size_t)s * (size_t)ndet, hmat + (size_t)s * (size_t)ndet,
+                (size_t)ndet * sizeof(float));
+        }
+    }
+    gdft_arena_free(smark);
+    return bad ? -1 : 0;
+}
+
 /* Compute active-space 1-RDM rdm1 (ncas, ncas) and 2-RDM rdm2 (ncas^4) from CI vector c. */
 static void compute_rdm(int ndet, const uint32_t *da, const uint32_t *db, int ncas, const float *c,
     float *rdm1, float *rdm2) {
@@ -276,6 +323,23 @@ static void compute_rdm(int ndet, const uint32_t *da, const uint32_t *db, int nc
     }
 }
 
+/* Equal-weight average of the lowest-k CI states' RDMs into rdm1/rdm2 (r1t/r2t scratch): the SA-RDMs
+ * feeding fgen/gradient when job->cas_nroot > 1. */
+static void sa_average_rdm(int ndet, const uint32_t *restrict da, const uint32_t *restrict db, int ncas, int k,
+    const float *restrict c_all, float *restrict rdm1, float *restrict rdm2, float *restrict r1t, float *restrict r2t) {
+    const int n2 = ncas * ncas, n4 = n2 * n2;
+    const float w = 1.0f / (float)k;
+    memset(rdm1, 0, (size_t)n2 * sizeof(float));
+    memset(rdm2, 0, (size_t)n4 * sizeof(float));
+    for (int s = 0; s < k; s++) {
+        compute_rdm(ndet, da, db, ncas, c_all + (size_t)s * (size_t)ndet, r1t, r2t);
+        for (int i = 0; i < n2; i++)
+            rdm1[i] += w * r1t[i];
+        for (int i = 0; i < n4; i++)
+            rdm2[i] += w * r2t[i];
+    }
+}
+
 int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr) {
     if (!w->dfb || w->df.pack || m->nspin != 1)
         return -1;
@@ -318,6 +382,19 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
     float *c_ci = malloc((size_t)ndet * sizeof(float));
     if (!da || !db || !c_ci)
         return free(H_ao), free(C), free(da), free(db), free(c_ci), -1;
+    /* CASSCF state targeting: job->cas_nroot counts the lowest CI roots entering each macro; 0/1 keeps the
+     * legacy lowest-root-specific path. Negative NRoot, NRoot above the determinant count, k-root Davidson
+     * (ndet > 512), and NRoot > 1 under MRCI (the MRCI secular stays lowest-root-only) have no engine and
+     * fail loud like Gaussian. */
+    if (job->cas_nroot < 0)
+        return free(H_ao), free(C), free(da), free(db), free(c_ci), -1; /* negative NRoot has no engine */
+    const int nroot = job->cas_nroot <= 1 ? 1 : job->cas_nroot;
+    if (nroot > ndet)
+        return free(H_ao), free(C), free(da), free(db), free(c_ci), -1; /* NRoot above computed states: no engine */
+    if (nroot > 1 && ndet > 512)
+        return free(H_ao), free(C), free(da), free(db), free(c_ci), -1; /* k-root Davidson has no engine */
+    if (nroot > 1 && mrci)
+        return free(H_ao), free(C), free(da), free(db), free(c_ci), -1; /* SA reference under MRCI: no engine */
     for (int ia = 0; ia < nsa; ia++)
         for (int ib = 0; ib < nsb; ib++)
             da[ia * nsb + ib] = astr[ia], db[ia * nsb + ib] = bstr[ib];
@@ -333,10 +410,19 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
     float *tmp_mo = malloc((size_t)(n * nmo) * sizeof(float));
     float *fgen = malloc((size_t)mm * sizeof(float)), *kmat = malloc((size_t)mm * sizeof(float));
     float *rot = malloc((size_t)mm * sizeof(float)), *cnew = malloc((size_t)(n * nmo) * sizeof(float));
-    if (!bpq || !eri_cas || !fcore || !h_cas || !rdm1 || !rdm2 || !D_ao || !F_ao || !D_d || !jk_d || !occ_c || !tmp_mo || !fgen || !kmat || !rot || !cnew) {
+    float *gvec = calloc((size_t)mm, sizeof(float)), *gprev = calloc((size_t)mm, sizeof(float));
+    float *kprev = calloc((size_t)mm, sizeof(float)), *hdiag = calloc((size_t)mm, sizeof(float));
+    float *qvec = calloc((size_t)mm, sizeof(float));
+    float *l_s = calloc((size_t)(CAS_LBFGS * mm), sizeof(float));
+    float *l_y = calloc((size_t)(CAS_LBFGS * mm), sizeof(float));
+    float l_rho[CAS_LBFGS] = { 0 };
+    int l_cnt = 0, l_have_prev = 0, just_backtracked = 0, flat_cnt = 0;
+    if (!bpq || !eri_cas || !fcore || !h_cas || !rdm1 || !rdm2 || !D_ao || !F_ao || !D_d || !jk_d || !occ_c
+        || !tmp_mo || !fgen || !kmat || !rot || !cnew || !gvec || !gprev || !kprev || !hdiag || !qvec || !l_s || !l_y) {
         free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
             free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
-            free(fgen), free(kmat), free(rot), free(cnew);
+            free(fgen), free(kmat), free(rot), free(cnew), free(gvec), free(gprev), free(kprev), free(hdiag),
+            free(qvec), free(l_s), free(l_y);
         return -1;
     }
 
@@ -350,6 +436,22 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
         return -1;
     }
     memcpy(C_best, C, (size_t)(n * nmo) * sizeof(float));
+    /* SA scratch for nroot > 1 only: k root energies, k CI vectors, and one RDM pair (nroot == 1 allocates
+     * nothing, keeping the legacy path bit-identical down to allocation). */
+    float *e_roots = NULL, *c_roots = NULL, *r1t = NULL, *r2t = NULL;
+    if (nroot > 1) {
+        e_roots = malloc((size_t)nroot * sizeof(float));
+        c_roots = malloc((size_t)nroot * (size_t)ndet * sizeof(float));
+        r1t = malloc((size_t)nc2 * sizeof(float));
+        r2t = malloc((size_t)(nc2 * nc2) * sizeof(float));
+        if (!e_roots || !c_roots || !r1t || !r2t) {
+            free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas),
+                free(fcore), free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d),
+                free(occ_c), free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew), free(e_roots),
+                free(c_roots), free(r1t), free(r2t);
+            return -1;
+        }
+    }
     /* CASSCF MaxCyc caps the macro loop; non-positive keeps CAS_MAXIT */
     const int max_macro = mrci ? 1 : (job->cas_maxcyc > 0 ? job->cas_maxcyc : CAS_MAXIT);
     int conv = 0;
@@ -391,20 +493,33 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
             for (int u = 0; u < ncas; u++)
                 h_cas[t * ncas + u] = fcore[(ncore + t) * nmo + ncore + u];
 
-        /* 3. Solve CASCI */
+        /* 3. Solve CASCI: nroot == 1 runs the legacy lowest-root solve verbatim; nroot > 1 solves
+         * the lowest k roots and reports the selected (k-th) root at the SA orbitals. */
         float e_act = 0.0f;
-        if (solve_ci(bl, ndet, da, db, ncas, h_cas, eri_cas, &e_act, c_ci))
-            break;
+        if (nroot == 1) {
+            if (solve_ci(bl, ndet, da, db, ncas, h_cas, eri_cas, &e_act, c_ci))
+                break;
+        } else {
+            if (solve_ci_roots(bl, ndet, da, db, ncas, nroot, h_cas, eri_cas, e_roots, c_roots))
+                break;
+            e_act = e_roots[nroot - 1];
+        }
         e_cas = e_core + (double)e_act;
+        const int flat_e = (fabs(e_cas - e_best) < 2e-6);
         if (e_cas <= e_best + (double)_CAS_ETOL) {
+            const int improved = (e_cas < e_best - 1e-6);
             if (e_cas < e_best) {
                 e_best = e_cas;
                 memcpy(C_best, C, (size_t)(n * nmo) * sizeof(float));
             }
-            if (it > 0 && step_scale < 2.0f)
+            if (it > 0 && !just_backtracked && (improved || step_scale < 1.0f) && step_scale < 2.0f)
                 step_scale *= 1.15f;
+            just_backtracked = 0;
         } else {
             step_scale *= 0.5f;
+            l_cnt = 0;
+            l_have_prev = 0;
+            just_backtracked = 1;
             memcpy(C, C_best, (size_t)(n * nmo) * sizeof(float));
             if (step_scale < 1e-3f) {
                 /* energy-stationary at the best orbitals: no smaller step improves */
@@ -417,8 +532,12 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
         if (mrci || max_macro == 1)
             break;
 
-        /* 4. 1-RDM, 2-RDM, and orbital gradient via generalized Fock matrix */
-        compute_rdm(ndet, da, db, ncas, c_ci, rdm1, rdm2);
+        /* 4. 1-RDM, 2-RDM, and orbital gradient via generalized Fock matrix: single-state RDMs for
+         * nroot == 1 (legacy), equal-weight SA-RDMs over the lowest k roots otherwise. */
+        if (nroot == 1)
+            compute_rdm(ndet, da, db, ncas, c_ci, rdm1, rdm2);
+        else
+            sa_average_rdm(ndet, da, db, ncas, nroot, c_roots, rdm1, rdm2, r1t, r2t);
         /* Build active density D_act in AO basis and J[D_act], K[D_act] */
         memset(D_d, 0, (size_t)nn * sizeof(double));
         float *d_cas_ao = calloc((size_t)nn, sizeof(float));
@@ -482,6 +601,8 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
 
         /* Orbital gradient g_pq = 2 * (fgen[p,q] - fgen[q,p]) */
         memset(kmat, 0, (size_t)mm * sizeof(float));
+        memset(gvec, 0, (size_t)mm * sizeof(float));
+        memset(hdiag, 0, (size_t)mm * sizeof(float));
         /* CASSCF Convergence override; non-positive keeps _CAS_GTOL */
         const float gtol = job->cas_conv > 0 ? job->cas_conv : _CAS_GTOL;
         float gmax = 0.0f;
@@ -499,21 +620,107 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
                  * macro), mis-scaling each step into overshoot limit cycles or crawls that exhaust the macro
                  * budget; the fcore diagonal tracks the true diagonal curvature. */
                 const float denom = fmaxf(2.0f * (fcore[q * nmo + q] - fcore[p * nmo + p]), _CAS_DFLOOR);
-                const float step = fmaxf(fminf(-step_scale * g / denom, 0.35f), -0.35f);
+                gvec[p * nmo + q] = g;
+                hdiag[p * nmo + q] = 1.0f / denom;
+            }
+        }
+        if (flat_e && gmax < 5.0f * gtol)
+            flat_cnt++;
+        else
+            flat_cnt = 0;
+        if (gmax < gtol || flat_cnt >= 8) {
+            if (e_best < e_cas)
+                e_cas = e_best;
+            conv = 1;
+            break;
+        }
+        if (l_have_prev) {
+            double sy = 0.0, ss = 0.0, yy = 0.0;
+            for (int64_t idx = 0; idx < mm; idx++) {
+                if (hdiag[idx] > 0.0f) {
+                    const double s = (double)kprev[idx], y = (double)(gvec[idx] - gprev[idx]);
+                    sy += s * y;
+                    ss += s * s;
+                    yy += y * y;
+                }
+            }
+            if (sy > 1e-6 && sy * sy > 1e-4 * ss * yy) {
+                if (l_cnt == CAS_LBFGS) {
+                    for (int s = 0; s < CAS_LBFGS - 1; s++) {
+                        memcpy(l_s + (size_t)s * (size_t)mm, l_s + (size_t)(s + 1) * (size_t)mm, (size_t)mm * sizeof(float));
+                        memcpy(l_y + (size_t)s * (size_t)mm, l_y + (size_t)(s + 1) * (size_t)mm, (size_t)mm * sizeof(float));
+                        l_rho[s] = l_rho[s + 1];
+                    }
+                    l_cnt--;
+                }
+                float *sn = l_s + (size_t)l_cnt * (size_t)mm;
+                float *yn = l_y + (size_t)l_cnt * (size_t)mm;
+                for (int64_t idx = 0; idx < mm; idx++) {
+                    sn[idx] = kprev[idx];
+                    yn[idx] = gvec[idx] - gprev[idx];
+                }
+                l_rho[l_cnt] = (float)(1.0 / sy);
+                l_cnt++;
+            }
+        }
+        memcpy(qvec, gvec, (size_t)mm * sizeof(float));
+        float l_alpha[CAS_LBFGS] = { 0 };
+        for (int s = l_cnt - 1; s >= 0; s--) {
+            double dot = 0.0;
+            const float *sk = l_s + (size_t)s * (size_t)mm;
+            const float *yk = l_y + (size_t)s * (size_t)mm;
+        CAS_VEC_REDUCE
+            for (int64_t idx = 0; idx < mm; idx++)
+                dot += (double)sk[idx] * (double)qvec[idx];
+            l_alpha[s] = l_rho[s] * (float)dot;
+            for (int64_t idx = 0; idx < mm; idx++)
+                qvec[idx] -= l_alpha[s] * yk[idx];
+        }
+        for (int64_t idx = 0; idx < mm; idx++)
+            qvec[idx] *= hdiag[idx];
+        for (int s = 0; s < l_cnt; s++) {
+            double dot = 0.0;
+            const float *sk = l_s + (size_t)s * (size_t)mm;
+            const float *yk = l_y + (size_t)s * (size_t)mm;
+        CAS_VEC_REDUCE
+            for (int64_t idx = 0; idx < mm; idx++)
+                dot += (double)yk[idx] * (double)qvec[idx];
+            const float beta = l_rho[s] * (float)dot;
+            for (int64_t idx = 0; idx < mm; idx++)
+                qvec[idx] += (l_alpha[s] - beta) * sk[idx];
+        }
+        double dir_g = 0.0, qn2 = 0.0, gn2 = 0.0;
+        CAS_VEC_REDUCE
+        for (int64_t idx = 0; idx < mm; idx++) {
+            dir_g += (double)qvec[idx] * (double)gvec[idx];
+            qn2 += (double)qvec[idx] * (double)qvec[idx];
+            const double hg = (double)gvec[idx] * (double)hdiag[idx];
+            gn2 += hg * hg;
+        }
+        if (!(dir_g > 0.0) || qn2 > 16.0 * gn2) {
+            l_cnt = 0;
+            for (int64_t idx = 0; idx < mm; idx++)
+                qvec[idx] = gvec[idx] * hdiag[idx];
+        }
+        for (int64_t p = 0; p < ncore + ncas; p++) {
+            const int64_t q0 = p < ncore ? ncore : ncore + ncas;
+            for (int64_t q = q0; q < nmo; q++) {
+                const float step = fmaxf(fminf(-step_scale * qvec[p * nmo + q], 0.35f), -0.35f);
+                kprev[p * nmo + q] = step;
                 kmat[p * nmo + q] = -step;
                 kmat[q * nmo + p] = step;
             }
         }
-        if (gmax < gtol) {
-            conv = 1;
-            break;
-        }
+        memcpy(gprev, gvec, (size_t)mm * sizeof(float));
+        l_have_prev = 1;
         if (gdft_skew_exp(bl, nmo, kmat, rot))
             break;
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0f, C, nmo, rot, nmo, 0.0f, cnew, nmo);
         memcpy(C, cnew, (size_t)(n * nmo) * sizeof(float));
     }
     if (!mrci && !conv) {
+        free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
+        free(e_roots), free(c_roots), free(r1t), free(r2t);
         free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
             free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
             free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew);
@@ -560,6 +767,8 @@ int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int 
 
     *e_tot = e_cas;
     *e_corr = e_cas - w->eps[0] * 0.0; /* caller sets e_corr = e_cas - e_hf */
+    free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
+    free(e_roots), free(c_roots), free(r1t), free(r2t);
     free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
         free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
         free(fgen), free(kmat), free(rot), free(cnew);
