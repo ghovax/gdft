@@ -44,8 +44,13 @@ static void sample_heap(void) {
         g_livemax = u;
 }
 static void report_heap(void) {
-    fprintf(stderr, "HeapMax: %.1f MB liveMax: %.1f MB\n", (double)g_heapmax / 1048576.0,
-        (double)g_livemax / 1048576.0);
+    const size_t refused = __atomic_load_n(&g_refused, __ATOMIC_RELAXED);
+    if (refused)
+        fprintf(stderr, "HeapMax: %.1f MB liveMax: %.1f MB refused: %.1f MB\n", (double)g_heapmax / 1048576.0,
+            (double)g_livemax / 1048576.0, (double)refused / 1048576.0);
+    else
+        fprintf(stderr, "HeapMax: %.1f MB liveMax: %.1f MB\n", (double)g_heapmax / 1048576.0,
+            (double)g_livemax / 1048576.0);
     fflush(stderr);
 }
 
@@ -55,27 +60,33 @@ void *__real_realloc(void *, size_t);
 void *__real_aligned_alloc(size_t, size_t);
 
 static void *noted(void *p, size_t n) {
-    if (!p && n > g_refused)
-        g_refused = n;
+    if (!p) {
+        size_t cur = __atomic_load_n(&g_refused, __ATOMIC_RELAXED);
+        while (n > cur && !__atomic_compare_exchange_n(&g_refused, &cur, n, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            ;
+    }
     return p;
 }
 void *__wrap_malloc(size_t n) { return noted(__real_malloc(n), n); }
-void *__wrap_calloc(size_t k, size_t n) { return noted(__real_calloc(k, n), k * n); }
+void *__wrap_calloc(size_t k, size_t n) {
+    const size_t bytes = (k && n > SIZE_MAX / k) ? SIZE_MAX : k * n;
+    return noted(__real_calloc(k, n), bytes);
+}
 void *__wrap_realloc(void *p, size_t n) { return noted(__real_realloc(p, n), n); }
 void *__wrap_aligned_alloc(size_t a, size_t n) { return noted(__real_aligned_alloc(a, n), n); }
 
 int __real_posix_memalign(void **, size_t, size_t);
 int __wrap_posix_memalign(void **p, size_t a, size_t n) {
     const int st = __real_posix_memalign(p, a, n);
-    if (st && n > g_refused)
-        g_refused = n;
+    if (st)
+        noted(NULL, n);
     return st;
 }
 
 static int failed(void) {
     sample_heap();
     report_heap();
-    if (g_refused)
+    if (__atomic_load_n(&g_refused, __ATOMIC_RELAXED))
         fprintf(stderr, "Out of memory. This job is too large for the browser.\n");
     else
         fprintf(stderr, "Gaussian stopped with an error. See the end of the output.\n");
@@ -118,7 +129,10 @@ int rw_g16_start(const char *gjf_text) {
     sample_heap();
     g_sess->text = text;
     g_sess->cur = text;
-    omp_set_num_threads(emscripten_num_logical_cores());
+    int nthreads = emscripten_num_logical_cores();
+    if (nthreads < 1)
+        nthreads = 1;
+    omp_set_num_threads(nthreads);
     snprintf(g_sess->last_chk, sizeof(g_sess->last_chk), "/tmp_run.chk");
     remove("/tmp_run.chk");
     remove("/out.fchk");
@@ -132,7 +146,7 @@ EMSCRIPTEN_KEEPALIVE
 int rw_g16_step(const char *fchk_path) {
     if (!g_sess)
         return -1;
-    g_refused = 0;
+    __atomic_store_n(&g_refused, 0, __ATOMIC_RELAXED);
     char err[512] = "";
     const char *out_fchk = fchk_path ? fchk_path : "/out.fchk";
 
@@ -142,7 +156,7 @@ int rw_g16_step(const char *fchk_path) {
         fprintf(stdout, " Link1:  Proceeding to internal job step number %2d.\n", ++g_sess->nsteps);
         rw_on_stage_js(1, g_sess->nsteps, (int)g_sess->job.work);
         int paused = 0;
-        const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", emscripten_num_logical_cores(), 1, &paused);
+        const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", omp_get_max_threads(), 1, &paused);
         sample_heap();
         g16_print_end(stdout, st != 0, "g16");
         fflush(stdout);
@@ -183,7 +197,7 @@ int rw_g16_step(const char *fchk_path) {
     }
     const int then_freq = is_first_sub && g_sess->job.freq && g_sess->job.work == GJF_OPT;
     int paused = 0;
-    const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", emscripten_num_logical_cores(), is_first_sub, &paused);
+    const int st = g16_run_step(stdout, &g_sess->job, g_sess->last_chk, "g16", omp_get_max_threads(), is_first_sub, &paused);
     sample_heap();
     write_fchk(g_sess->last_chk, out_fchk);
     if (st) {
