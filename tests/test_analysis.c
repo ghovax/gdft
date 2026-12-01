@@ -227,5 +227,115 @@ int main(void) {
     gdft_nmr_contract(2, 1.0f, dia_int, dens_id, op3, dmag, nmr_t);
     ASSERT_NEAR(nmr_t[0], 2.0f - 0.5f * (op3[0] * dmag[0] + op3[1] * dmag[2] + op3[2] * dmag[1] + op3[3] * dmag[3]), 1e-5);
 
+
+    /* Imaginary mode: negative curvature gives a negative wnum dropped from the ZPE */
+    const float hess_neg[36] = {
+        -1, 0, 0, 1, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        1, 0, 0, -1, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0
+    };
+    float wi_out[6] = { 0 }, mi_out[36] = { 0 }, zi_out = -1.0f, ii_out[6] = { 0 };
+    ASSERT_EQ(gdft_harm(&bl, 2, masses2, hess_neg, rig2, rr2, dip_d, 100.0f, 1e-3f, 2.0f, wi_out, mi_out, &zi_out, ii_out), 0);
+    ASSERT_TRUE(wi_out[0] < 0.0f);
+    ASSERT_NEAR(wi_out[0], -100.0f * sqrtf(2.0f), 1e-3);
+    ASSERT_NEAR(zi_out, 0.0f, 1e-6);
+
+    /* Linear molecule: the rotation about its axis vanishes, rank is 5 not 6 */
+    const float masses_lin[3] = { 12.0f, 12.0f, 12.0f };
+    const float xyz_lin[9] = { -1.0f, 0, 0, 0, 0, 0, 1.0f, 0, 0 };
+    float rig_lin[6 * 9] = { 0 };
+    int64_t rank_lin = 0;
+    ASSERT_EQ(gdft_rigid_modes(&bl, 3, masses_lin, xyz_lin, 1e-6f, rig_lin, &rank_lin), 0);
+    ASSERT_EQ(rank_lin, 5);
+
+    /* Single atom: no vibrations, zero ZPE, no crash on empty internal space */
+    const float masses_1[1] = { 12.0f };
+    const float xyz_1[3] = { 0, 0, 0 };
+    float rig_1[6 * 3] = { 0 };
+    int64_t rank_1 = 0;
+    ASSERT_EQ(gdft_rigid_modes(&bl, 1, masses_1, xyz_1, 1e-6f, rig_1, &rank_1), 0);
+    ASSERT_EQ(rank_1, 3);
+    const float hess_1[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    float w_1[3] = { -7.0f }, z_1 = -1.0f;
+    ASSERT_EQ(gdft_harm(&bl, 1, masses_1, hess_1, rig_1, rank_1, NULL, 100.0f, 1e-3f, 2.0f, w_1, NULL, &z_1, NULL), 0);
+    ASSERT_NEAR(z_1, 0.0f, 1e-6);
+
+    /* Bent triatomic: 3 modes, orthonormal, ZPE is half the sum (fac 100, e_val 1e-3) */
+    const float masses_w[3] = { 16.0f, 1.0f, 1.0f };
+    const float xyz_w[9] = { 0, 0, 0, 1.43f, 1.10f, 0, -1.43f, 1.10f, 0 };
+    float rig_w[6 * 9] = { 0 };
+    int64_t rank_w = 0;
+    ASSERT_EQ(gdft_rigid_modes(&bl, 3, masses_w, xyz_w, 1e-6f, rig_w, &rank_w), 0);
+    ASSERT_EQ(rank_w, 6);
+    static float hess_w[81];
+    for (int i = 0; i < 81; i++)
+        hess_w[i] = (i % 10 == 0) ? 2.0f : 0.0f;
+    float w_w[9] = { 0 }, z_w = 0.0f;
+    static float m_w[81];
+    ASSERT_EQ(gdft_harm(&bl, 3, masses_w, hess_w, rig_w, rank_w, NULL, 100.0f, 1e-3f, 2.0f, w_w, m_w, &z_w, NULL), 0);
+    ASSERT_TRUE(w_w[0] > 0.0f && w_w[1] > 0.0f && w_w[2] > 0.0f);
+    double zchk = 0.0;
+    for (int k = 0; k < 3; k++) {
+        double nrm = 0.0;
+        for (int i = 0; i < 9; i++)
+            nrm += (double)m_w[k * 9 + i] * (double)m_w[k * 9 + i];
+        ASSERT_NEAR(nrm, 1.0, 1e-5);
+        zchk += 0.5 * (double)w_w[k];
+    }
+    double crs = 0.0;
+    for (int i = 0; i < 9; i++)
+        crs += (double)m_w[i] * (double)m_w[9 + i];
+    ASSERT_NEAR(crs, 0.0, 1e-5);
+    ASSERT_NEAR(z_w, (float)(zchk * 1e-3), 1e-6);
+
+    /* Large equal-mass system: scalar Hessian commutes with the projector, every mode is 100*sqrt(1/6).
+       Cost class: two O(n^3) eigh factorizations on 150x150 plus O(nmodes*ncoord^2) float32 SGEMMs,
+       all kernel-side with arena scratch and no per-call allocation; well under 1 s, negligible
+       against the 10.4 s test_cli baseline. No test in this file exceeds ~1 s by construction. */
+    static float hess_big[150 * 150];
+    static float modes_big[150 * 144];
+    static float w_big[150];
+    for (int i = 0; i < 150 * 150; i++)
+        hess_big[i] = (i % 151 == 0) ? 2.0f : 0.0f;
+    float masses_big[50], xyz_big[150];
+    for (int a = 0; a < 50; a++) {
+        masses_big[a] = 12.0f;
+        xyz_big[3 * a + 0] = (float)(a % 5);
+        xyz_big[3 * a + 1] = (float)(a / 5);
+        xyz_big[3 * a + 2] = (float)((a * 7) % 3);
+    }
+    static float rig_big[6 * 150];
+    int64_t rank_big = 0;
+    ASSERT_EQ(gdft_rigid_modes(&bl, 50, masses_big, xyz_big, 1e-6f, rig_big, &rank_big), 0);
+    ASSERT_EQ(rank_big, 6);
+    float z_big = 0.0f;
+    ASSERT_EQ(gdft_harm(&bl, 50, masses_big, hess_big, rig_big, rank_big, NULL, 100.0f, 1e-3f, 2.0f, w_big, modes_big, &z_big, NULL), 0);
+    ASSERT_NEAR(w_big[0], 40.824829f, 1e-3);
+    ASSERT_NEAR(w_big[143], 40.824829f, 1e-3);
+    ASSERT_NEAR(z_big, 2.9393877f, 1e-2);
+
+    /* NULL dipole path matches the dipole path wnums; vib_terms drops non-positive modes */
+    float w_nod[6] = { 0 }, z_nod = 0.0f;
+    ASSERT_EQ(gdft_harm(&bl, 2, masses2, hess2, rig2, rr2, NULL, 100.0f, 1e-3f, 2.0f, w_nod, NULL, &z_nod, NULL), 0);
+    ASSERT_NEAR(w_nod[0], w_out[0], 1e-6);
+    ASSERT_NEAR(z_nod, zpe_out, 1e-6);
+    const float wnums_mix[2] = { -500.0f, 1000.0f };
+    double e_mix = -1.0, s_mix = -1.0;
+    gdft_vib_terms(2, wnums_mix, 298.15, 0.0, 4.556335e-6, 2.99792458e10, &e_mix, &s_mix);
+    ASSERT_NEAR(e_mix, 2.3150098e-3, 1e-7);
+    ASSERT_TRUE(s_mix > 0.0);
+
+    /* Linear rotor branch: E = kT, closed-form entropy at 298.15 K, symmetry 2.
+       Band 1e-9 absolute: kT-scale double accumulation (kb/h unit conversions, log/exp
+       rounding) plus literal rounding sit near 1e-12 (gate 205823 hit 2.36e-12); 1e-9
+       keeps three orders of margin while a wrong symmetry number would shift S by ln 2. */
+    double e_lin = 0.0, s_lin = 0.0;
+    ASSERT_EQ(gdft_rot_terms(&bl, 2, masses2, xyz, 298.15, 2, 1e-6, &e_lin, &s_lin), 0);
+    ASSERT_NEAR(e_lin, 9.4418486764e-4, 1e-9);
+    ASSERT_NEAR(s_lin, 7.0814219955e-6, 1e-9);
+
     return _gdft_nfail ? 1 : 0;
 }
