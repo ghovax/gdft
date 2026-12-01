@@ -184,6 +184,31 @@ else()
 find_path(XC_INC xc.h HINTS "$ENV{HOME}/.cache/gdft/kernels/include" "/tmp/gdft-cache-zen3/include")
 find_library(XC_LIB xc HINTS "$ENV{HOME}/.cache/gdft/kernels/lib" "/tmp/gdft-cache-zen3/lib")
 endif()
+# Automatic kernel fetch (native builds only): when the hints above miss and GDFT_FETCH_KERNELS is on,
+# tools/fetch_kernels.sh builds libcint+libxc into the build tree (never the home cache), then the find
+# below re-runs against that prefix. GDFT_FETCH_KERNELS=OFF restores the skip-silently behavior exactly;
+# wasm builds never reach this block (their kernels come from cmake/wasm_deps.py).
+option(GDFT_FETCH_KERNELS "Auto-fetch libcint/libxc at configure time when not found" ON)
+if(NOT EMSCRIPTEN AND GDFT_FETCH_KERNELS AND (NOT CINT_INC OR NOT CINT_LIB OR NOT XC_INC OR NOT XC_LIB))
+    find_program(GDFT_FETCH_BASH bash)
+    if(NOT GDFT_FETCH_BASH)
+        message(FATAL_ERROR "bash not found for the kernel auto-fetch: install bash, or run tools/fetch_kernels.sh --prefix <dir> by hand and re-configure")
+    endif()
+    message(STATUS "libcint/libxc not found: fetching into ${CMAKE_BINARY_DIR}/kernels")
+    execute_process(
+        COMMAND "${GDFT_FETCH_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch_kernels.sh"
+            --prefix "${CMAKE_BINARY_DIR}/kernels"
+        RESULT_VARIABLE GDFT_FETCH_RC
+        OUTPUT_VARIABLE GDFT_FETCH_OUT
+        ERROR_VARIABLE GDFT_FETCH_ERR)
+    if(NOT GDFT_FETCH_RC EQUAL 0)
+        message(FATAL_ERROR "kernel auto-fetch failed (rc=${GDFT_FETCH_RC}): run tools/fetch_kernels.sh --prefix ${CMAKE_BINARY_DIR}/kernels [--force] by hand, then re-configure (or -DGDFT_FETCH_KERNELS=OFF to skip g16). Fetch output: ${GDFT_FETCH_ERR}${GDFT_FETCH_OUT}")
+    endif()
+    find_path(CINT_INC cint.h HINTS "${CMAKE_BINARY_DIR}/kernels/include" NO_DEFAULT_PATH)
+    find_library(CINT_LIB cint HINTS "${CMAKE_BINARY_DIR}/kernels/lib" NO_DEFAULT_PATH)
+    find_path(XC_INC xc.h HINTS "${CMAKE_BINARY_DIR}/kernels/include" NO_DEFAULT_PATH)
+    find_library(XC_LIB xc HINTS "${CMAKE_BINARY_DIR}/kernels/lib" NO_DEFAULT_PATH)
+endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mol.c")
     add_executable(test_mol "tests/test_mol.c")
     target_include_directories(test_mol PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")

@@ -1,5 +1,6 @@
-/* Polarizable continuum solvation: a switching-Gaussian cavity on UFF radii with Lebedev spheres, the conductor
- * (CPCM) or integral-equation (IEFPCM) surface response, and its Fock contribution and nuclear gradient. */
+/* Polarizable continuum solvation: a switching-Gaussian cavity on UFF (default), Bondi, or SMD radii with
+ * Lebedev spheres, the conductor (CPCM) or integral-equation (IEFPCM) surface response, and its Fock
+ * contribution and nuclear gradient. */
 #include "priv.h"
 #include "tbls.h"
 
@@ -12,14 +13,115 @@ static const float RADII_SCALE = 1.1f;
 /* the Gaussian charge exponent of the 194-point rule and the switching parameters of Lange and Herbert */
 static const float ZETA_194 = 4.90337644248f, SWIG_POINTS = 14.0f, SWIG_OFFSET = 1.0f / 28.0f;
 static const float SWITCH_CUT = 1e-8f, WEIGHT_CUT = 1e-16f;
+/* degenerate sphere radius (bohr) for NSph-capped or SphereOnH-dropped sources: switching-inert
+ * (SWIG s >> 1, ISWIG fac = 1) and owning no points, so excluded entries are never read uninitialized */
+static const float SKIP_RAD = 1e-30f;
 /* surface integrals are kept in memory below this size and recomputed in blocks of it above */
 static const int64_t INT_BYTES = (int64_t)512 << 20;
 
 double gdft_solv_radius(int z) { return z >= 1 && z <= 36 ? (double)UFF_RADII[z - 1] : 0.0; }
 
+/* SCRF epsilon floor: a static permittivity below vacuum is unphysical and rejected loudly in gdft_solv_open
+ * (eps == 0 means gas phase, which never opens a continuum); eps_inf <= 0 falls back to eps. */
+static const double _solv_eps_min = 1.0;
+
+/* Bondi (1964) van der Waals radii in angstrom, hydrogen to krypton, as in the SMD table of smd.c. */
+static const float _solv_bondi[36] = { 1.20f, 1.40f, 1.82f, 1.53f, 1.92f, 1.70f, 1.55f, 1.52f, 1.47f,
+    1.54f, 2.27f, 1.73f, 1.84f, 2.10f, 1.80f, 1.80f, 1.75f, 1.88f,
+    2.75f, 2.31f, 2.16f, 1.87f, 1.79f, 1.89f, 1.97f, 1.94f, 1.92f,
+    1.84f, 1.86f, 2.10f, 1.87f, 2.11f, 1.85f, 1.90f, 1.85f, 2.02f };
+
+/* Unscaled cavity radius in angstrom for element z: UFF by default, Bondi, or the SMD Coulomb radius;
+ * unknown elements and models fall back to UFF and 0.0 respectively; the caller applies the Alpha/OFac scale. */
+double gdft_solv_radius_model(int model, int z, double alpha) {
+    if (z < 1 || z > 36)
+        return 0.0;
+    if (model == GDFT_SOLV_RADII_BONDI)
+        return (double)_solv_bondi[z - 1];
+    if (model == GDFT_SOLV_RADII_SMD)
+        return gdft_smd_radius(z, alpha);
+    return (double)UFF_RADII[z - 1];
+}
+
+/* Reaction-field prefactor f(eps): (eps - 1)/eps for the conductor (CPCM/COSMO), (eps - 1)/(eps + 1) for
+ * IEFPCM, the Onsager 2(eps-1)/(2eps+1) and COSMO-RS (eps-1)/(eps+0.5) forms for scrf_mode 4/5; the caller
+ * rejects eps below vacuum. Route Eps=/Dielectric= override job->eps, EpsInf= job->eps_inf. */
+double gdft_solv_feps(double eps, int cpcm, int scrf_mode) {
+    if (scrf_mode == 5)
+        return (eps - 1.0) / (eps + 0.5);
+    if (scrf_mode == 4)
+        return 2.0 * (eps - 1.0) / (2.0 * eps + 1.0);
+    return cpcm ? (eps - 1.0) / eps : (eps - 1.0) / (eps + 1.0);
+}
+
+/* angstrom cavity radius honoring the staged Radii model (GDFT_SOLV_RADII_*) and Alpha/OFac scale fields:
+ * zero model and non-positive scale keep the engine defaults (unscaled SMD Coulomb radius, else RADII_SCALE
+ * times UFF), so the cavity default branch below reproduces the historical expressions bit-for-bit.
+ * Non-static for test_pcm.c pins; moves to gdft_drv.h once headers reopen (frozen this round). */
+float gdft_solv_cavity_radius(int model, int z, double alpha, double scale, int smd, double a0) {
+    if (!model && !(scale > 0.0) && !(a0 != 0.0)) {
+        if (smd)
+            return (float)gdft_smd_radius(z, alpha);
+        return RADII_SCALE * (float)gdft_solv_radius_model(GDFT_SOLV_RADII_UFF, z, alpha);
+    }
+    const int eff = model ? model : (smd ? GDFT_SOLV_RADII_SMD : GDFT_SOLV_RADII_UFF);
+    /* SMD keeps its unscaled Coulomb radius unless an explicit scale arrives; UFF keeps RADII_SCALE */
+    const float scl = scale > 0.0 ? (float)scale : (smd && !model ? 1.0f : RADII_SCALE);
+    return scl * (float)gdft_solv_radius_model(eff, z, alpha) + (float)a0;
+}
+
+/* effective atom-centered sphere count for staged NSph: non-positive or >= natm keeps every sphere */
+int gdft_solv_nsph_eff(int field, int natm) {
+    return field > 0 && field < natm ? field : natm;
+}
+/* 1 when element z keeps a cavity sphere under staged SphereOnH: a nonzero flag drops hydrogen spheres only */
+int gdft_solv_has_sphere(int z, int flag) {
+    return flag && z == 1 ? 0 : 1;
+}
+/* effective ExtraSph count: positive count with both geometry arrays present, else none (never derefs null) */
+int gdft_solv_nextra_eff(int n, const double *xyz, const double *rad) {
+    return n > 0 && xyz && rad ? n : 0;
+}
+/* staged Surface switching selector: 0 SWIG (default), nonzero ISWIG; every value runs a real kernel */
+int gdft_solv_surface_mode(int field) {
+    return field ? 1 : 0;
+}
+/* staged RMin floor on cavity radii: non-positive floor keeps the radius (default, no floor); the floor
+ * arrives in angstrom and the radius lives in bohr. Non-static for test_pcm.c pins. */
+float gdft_solv_floor_radius(float r, double floor_ang) {
+    if (!(floor_ang > 0.0))
+        return r;
+    const float fl = (float)(floor_ang * BOHR_ANG);
+    return r < fl ? fl : r;
+}
+
+/* SCRF external-iteration stop (route MaxExtIt/MxIter caps, QConv/PDens thresholds): done once the cycle cap
+ * is reached or both the charge residual dq and the polarization-density residual dp clear their thresholds.
+ * The defaults below are gdft-chosen fallbacks until the route wires explicit values. */
+static const int _solv_dflt_maxit = 50;
+static const double _solv_dflt_qconv = 1e-8, _solv_dflt_pdens = 1e-8;
+
+int gdft_solv_extit_done(int cycle, int maxit, double dq, double qconv, double dp, double pdens) {
+    if (maxit <= 0)
+        maxit = _solv_dflt_maxit;
+    if (!(qconv > 0.0))
+        qconv = _solv_dflt_qconv;
+    if (!(pdens > 0.0))
+        pdens = _solv_dflt_pdens;
+    if (cycle + 1 >= maxit)
+        return 1;
+    return dq < qconv && dp < pdens;
+}
+
 struct gdft_solv {
     int64_t n, nsh, natm, np, block;
     int cpcm, smd, nthreads;
+    int radii_model; /* staged SCRF Radii model (GDFT_SOLV_RADII_*); 0 keeps the engine default */
+    float radii_scale; /* staged SCRF Alpha/OFac scale; 0 keeps RADII_SCALE */
+    double a0; /* staged SCRF A0 radii offset in angstrom; 0 keeps the current surface */
+    double rmin; /* staged SCRF RMin floor in angstrom; 0 keeps no floor */
+    int nsph, sphere_on_h, surface, nextra; /* staged NSph/SphereOnH/Surface/ExtraSph; 0 keeps defaults */
+    const double *exyz, *exrad; /* borrowed ExtraSph centers/radii in angstrom; null keeps none */
     float scl, scl_inf; /* static and optical (eps - 1) / eps (CPCM) or (eps - 1) / (eps + 1) (IEFPCM) */
     double smd_a;
     const gdft_blas *bl;
@@ -49,37 +151,92 @@ void gdft_solv_close(struct gdft_solv *s) {
     free(s);
 }
 
-/* the kept points of the atom spheres, with their switching values */
+/* the kept points of the cavity spheres, with their switching values. Staged NSph/SphereOnH/ExtraSph/Surface
+ * generalize the sphere list and the switching kernel; every default reproduces the historical fixed 194-point
+ * SWIG cavity bit-for-bit (equal inputs into the same kernels, verbatim radius expressions, dense indexing) */
 static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     const int natm = m->natm;
-    const int64_t full = (int64_t)natm * LEB_N;
-    float *pts = malloc((size_t)(3 * full) * sizeof(float)), *sw = malloc((size_t)full * sizeof(float));
+    const int nsph = gdft_solv_nsph_eff(s->nsph, natm);
+    const int64_t nsrc = (int64_t)natm + s->nextra;
+    const int64_t cap = nsrc * LEB_N;
+    float *pts = malloc((size_t)(3 * cap) * sizeof(float)), *sw = malloc((size_t)cap * sizeof(float));
     /* the switching kernel writes only the pairs within a switching shell */
-    float *ratios = calloc((size_t)(full * natm), sizeof(float)), *curv = calloc((size_t)(full * natm), sizeof(float));
-    int64_t *own = malloc((size_t)full * sizeof(int64_t));
-    float *radius = malloc((size_t)natm * sizeof(float)), *inner = malloc((size_t)natm * sizeof(float));
-    float *width = malloc((size_t)natm * sizeof(float));
-    int status = !pts || !sw || !ratios || !curv || !own || !radius || !inner || !width;
+    float *ratios = calloc((size_t)(cap * nsrc), sizeof(float)), *curv = calloc((size_t)(cap * nsrc), sizeof(float));
+    int64_t *own = malloc((size_t)cap * sizeof(int64_t));
+    float *radius = malloc((size_t)nsrc * sizeof(float)), *inner = malloc((size_t)nsrc * sizeof(float));
+    float *width = malloc((size_t)nsrc * sizeof(float));
+    /* extended centers for the switching call only when extra spheres exist; per-point ISWIG exponents */
+    float *xctrs = s->nextra ? malloc((size_t)(3 * nsrc) * sizeof(float)) : NULL;
+    float *expn_full = s->surface ? malloc((size_t)cap * sizeof(float)) : NULL;
+    int status = !pts || !sw || !ratios || !curv || !own || !radius || !inner || !width
+        || (s->nextra && !xctrs) || (s->surface && !expn_full);
+    const int radii_dflt = !s->radii_model && !(s->radii_scale > 0.0f) && !(s->a0 != 0.0);
+    int64_t npt = 0;
     for (int a = 0; a < natm && !status; a++) {
         const int z = m->z[a];
         if (!s->smd && (z < 1 || z > 36)) {
             status = 1;
             break;
         }
-        radius[a] = s->smd ? (float)(gdft_smd_radius(z, s->smd_a) * BOHR_ANG)
-                           : RADII_SCALE * UFF_RADII[z - 1] * (float)BOHR_ANG;
+        /* capped or H-dropped sources keep switching-inert degenerate entries (never read uninitialized) and
+         * own no points; ownership stays atom-indexed so gradients map to the true parent atom */
+        if (a >= nsph || !gdft_solv_has_sphere(z, s->sphere_on_h)) {
+            radius[a] = SKIP_RAD;
+            width[a] = radius[a] * sqrtf(SWIG_POINTS / (float)LEB_N);
+            const float ratio_sk = radius[a] / width[a];
+            inner[a] = radius[a] - (0.5f + ratio_sk - sqrtf(ratio_sk * ratio_sk - SWIG_OFFSET)) * width[a];
+            continue;
+        }
+        if (radii_dflt)
+            radius[a] = s->smd ? (float)(gdft_smd_radius(z, s->smd_a) * BOHR_ANG)
+                               : RADII_SCALE * (float)gdft_solv_radius_model(GDFT_SOLV_RADII_UFF, z, s->smd_a) * (float)BOHR_ANG;
+        else
+            radius[a] = gdft_solv_cavity_radius(s->radii_model, z, s->smd_a, s->radii_scale, s->smd, s->a0) * (float)BOHR_ANG;
+        /* staged RMin floor; default 0 returns the radius unchanged (bit-identical) */
+        radius[a] = gdft_solv_floor_radius(radius[a], s->rmin);
         width[a] = radius[a] * sqrtf(SWIG_POINTS / (float)LEB_N);
         const float ratio = radius[a] / width[a];
         inner[a] = radius[a] - (0.5f + ratio - sqrtf(ratio * ratio - SWIG_OFFSET)) * width[a];
+        if (xctrs)
+            for (int x = 0; x < 3; x++)
+                xctrs[3 * a + x] = s->ctrs[3 * a + x];
         for (int k = 0; k < LEB_N; k++) {
-            const int64_t p = (int64_t)a * LEB_N + k;
+            const int64_t p = npt++;
             own[p] = a;
             for (int x = 0; x < 3; x++)
                 pts[3 * p + x] = s->ctrs[3 * a + x] + radius[a] * LEB_PTS[k][x];
+            if (expn_full)
+                expn_full[p] = ZETA_194 / (radius[a] * sqrtf(LEB_PTS[k][3]));
         }
     }
-    if (!status)
-        gdft_swig_sw(pts, own, s->ctrs, inner, width, SWITCH_CUT, full, natm, s->nthreads, sw, ratios, curv);
+    /* fixed extra spheres: centers and radii arrive in angstrom, convert to bohr once here */
+    for (int e = 0; e < s->nextra && !status; e++) {
+        /* non-positive extra radii collapse to the inert degenerate sphere rather than garbage switching */
+        const float er = (float)(s->exrad[e] * BOHR_ANG);
+        radius[natm + e] = gdft_solv_floor_radius(er > 0.0f ? er : SKIP_RAD, s->rmin);
+        width[natm + e] = radius[natm + e] * sqrtf(SWIG_POINTS / (float)LEB_N);
+        const float ratio = radius[natm + e] / width[natm + e];
+        inner[natm + e] = radius[natm + e] - (0.5f + ratio - sqrtf(ratio * ratio - SWIG_OFFSET)) * width[natm + e];
+        if (xctrs)
+            for (int x = 0; x < 3; x++)
+                xctrs[3 * (natm + e) + x] = (float)(s->exyz[3 * e + x] * BOHR_ANG);
+        for (int k = 0; k < LEB_N; k++) {
+            const int64_t p = npt++;
+            own[p] = natm + e;
+            for (int x = 0; x < 3; x++)
+                pts[3 * p + x] = xctrs[3 * (natm + e) + x] + radius[natm + e] * LEB_PTS[k][x];
+            if (expn_full)
+                expn_full[p] = ZETA_194 / (radius[natm + e] * sqrtf(LEB_PTS[k][3]));
+        }
+    }
+    const int64_t full = npt;
+    const float *c_ctrs = s->nextra ? xctrs : s->ctrs;
+    if (!status) {
+        if (!s->surface)
+            gdft_swig_sw(pts, own, c_ctrs, inner, width, SWITCH_CUT, full, nsrc, s->nthreads, sw, ratios, curv);
+        else
+            gdft_iswig_sw(pts, own, c_ctrs, radius, expn_full, SWITCH_CUT, full, nsrc, s->nthreads, sw, ratios, curv);
+    }
     int64_t np = 0;
     for (int64_t p = 0; p < full && !status; p++)
         np += LEB_PTS[p % LEB_N][3] * sw[p] > WEIGHT_CUT;
@@ -101,15 +258,24 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
         const float r = radius[own[p]];
         for (int x = 0; x < 3; x++)
             s->pts[3 * k + x] = pts[3 * p + x], s->nrms[3 * k + x] = rule[x];
-        s->own[k] = own[p], s->rad[k] = r, s->sw[k] = sw[p];
+        /* fixed extra spheres parent to no atom: their point rows never remap (see the guarded sites) */
+        s->own[k] = own[p] < natm ? own[p] : -1, s->rad[k] = r, s->sw[k] = sw[p];
         s->expn[k] = ZETA_194 / (r * sqrtf(rule[3]));
         s->area_slope[k] = rule[3] * r * r, s->areas[k] = s->area_slope[k] * sw[p];
         s->diag_slope[k] = -s->expn[k] * sqrtf(2.0f / (float)M_PI) / (sw[p] * sw[p]);
-        memcpy(s->ratios + k * natm, ratios + p * natm, (size_t)natm * sizeof(float));
-        memcpy(s->curv + k * natm, curv + p * natm, (size_t)natm * sizeof(float));
+        if (!s->nextra) {
+            memcpy(s->ratios + k * natm, ratios + p * natm, (size_t)natm * sizeof(float));
+            memcpy(s->curv + k * natm, curv + p * natm, (size_t)natm * sizeof(float));
+        } else {
+            for (int64_t a = 0; a < natm; a++) {
+                s->ratios[k * natm + a] = ratios[p * nsrc + a];
+                s->curv[k * natm + a] = curv[p * nsrc + a];
+            }
+        }
         k++;
     }
     free(pts), free(sw), free(ratios), free(curv), free(own), free(radius), free(inner), free(width);
+    free(xctrs), free(expn_full);
     return status ? -1 : 0;
 }
 
@@ -185,10 +351,25 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
     const double eps = job->eps, eps_inf = job->eps_inf > 0.0 ? job->eps_inf : eps;
     s->n = m->nao, s->natm = natm, s->nthreads = job->nthreads, s->bl = job->bl, s->ci = job->ci;
     s->cpcm = job->cpcm, s->smd = job->smd, s->smd_a = job->smd_a;
-    const double f_eps = (job->scrf_mode == 5) ? (eps - 1.0) / (eps + 0.5) : (job->scrf_mode == 4) ? 2.0 * (eps - 1.0) / (2.0 * eps + 1.0)
-                                                                                                   : (s->cpcm ? (eps - 1.0) / eps : (eps - 1.0) / (eps + 1.0));
-    s->scl = (float)f_eps;
-    s->scl_inf = (float)((eps_inf - 1.0) / (s->cpcm ? eps_inf : eps_inf + 1.0));
+    s->radii_model = job->solv_radii_model, s->radii_scale = (float)job->solv_radii_scale;
+    s->a0 = job->solv_a0, s->nsph = job->solv_nsph, s->sphere_on_h = job->solv_sphere_on_h;
+    s->rmin = job->solv_rmin;
+    s->surface = gdft_solv_surface_mode(job->solv_surface);
+    s->nextra = gdft_solv_nextra_eff(job->solv_nextra, job->solv_extra_xyz, job->solv_extra_rad);
+    s->exyz = job->solv_extra_xyz, s->exrad = job->solv_extra_rad;
+    /* isodensity cavities (ExternalIteration, SCIPCM, IPCM) are not implemented: fail loudly rather than
+     * silently running IEFPCM on a fixed cavity. */
+    if (!s->smd && job->scrf_mode >= 1 && job->scrf_mode <= 3) {
+        gdft_solv_close(s);
+        return NULL;
+    }
+    /* a static permittivity below vacuum (including NaN) is unphysical; gas phase never opens a continuum. */
+    if (!(eps >= _solv_eps_min)) {
+        gdft_solv_close(s);
+        return NULL;
+    }
+    s->scl = (float)gdft_solv_feps(eps, s->cpcm, job->scrf_mode);
+    s->scl_inf = (float)gdft_solv_feps(eps_inf, s->cpcm, job->scrf_mode);
     s->ctrs = malloc((size_t)(3 * natm) * sizeof(float)), s->chg = malloc((size_t)natm * sizeof(float));
     int status = !s->ctrs || !s->chg;
     for (int a = 0; a < natm && !status; a++) {
@@ -442,7 +623,8 @@ static int ints_grad(const struct gdft_solv *s, const gdft_mol *m, const float *
         for (int64_t mu = 0; mu < n; mu++)
             grad[3 * m->sh_atm[m->ao_sh[mu]] + x] += 2.0f * fns[x * n + mu];
         for (int64_t p = 0; p < np; p++)
-            grad[3 * s->own[p] + x] -= 2.0f * chg[p] * pts[x * np + p];
+            if (s->own[p] >= 0)
+                grad[3 * s->own[p] + x] -= 2.0f * chg[p] * pts[x * np + p];
     }
     free(work), free(pts), free(fns);
     return 0;
@@ -517,8 +699,11 @@ int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const float *dens, do
         gdft_nuc_frc(s->pts, s->expn, s->ctrs, s->chg, chg, np, natm, nuc_atom, nuc_pt);
         status = operator_grad(s, volt, chg, pt_rows, atom_rows) || ints_grad(s, m, dens, chg, total);
         for (int64_t p = 0; p < np && !status; p++)
-            for (int x = 0; x < 3; x++)
-                total[3 * s->own[p] + x] += pt_rows[3 * p + x] + nuc_pt[3 * p + x];
+            if (s->own[p] < 0)
+                continue;
+            else
+                for (int x = 0; x < 3; x++)
+                    total[3 * s->own[p] + x] += pt_rows[3 * p + x] + nuc_pt[3 * p + x];
         for (int64_t e = 0; e < 3 * natm && !status; e++)
             grad[e] += (double)(total[e] + atom_rows[e] + nuc_atom[e]);
     }
@@ -601,8 +786,11 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0,
             free(pt_t), free(at_t);
         }
         for (int64_t p = 0; p < np && !status; p++)
-            for (int x = 0; x < 3; x++)
-                at[6 * natm + 3 * s->own[p] + x] += pt[3 * p + x] + pt[3 * np + 3 * p + x];
+            if (s->own[p] < 0)
+                continue;
+            else
+                for (int x = 0; x < 3; x++)
+                    at[6 * natm + 3 * s->own[p] + x] += pt[3 * p + x] + pt[3 * np + 3 * p + x];
         for (int64_t e = 0; e < 3 * natm && !status; e++)
             grad[e] += (double)(at[e] + at[3 * natm + e] + at[6 * natm + e]);
         /* 2. singlet transition density (vt, qt) with non-equilibrium eps_inf */
@@ -620,8 +808,11 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0,
                 else {
                     status = operator_grad_pair(s, 0.5f, scl, lu, piv, vd, qd, vd, qd, pt2, at2) || ints_grad(s, m, sym, qd, tgrad);
                     for (int64_t p = 0; p < np && !status; p++)
-                        for (int x = 0; x < 3; x++)
-                            grad[3 * s->own[p] + x] += (double)pt2[3 * p + x];
+                        if (s->own[p] < 0)
+                            continue;
+                        else
+                            for (int x = 0; x < 3; x++)
+                                grad[3 * s->own[p] + x] += (double)pt2[3 * p + x];
                     for (int64_t e = 0; e < 3 * natm && !status; e++)
                         grad[e] += (double)(tgrad[e] + at2[e]);
                 }
