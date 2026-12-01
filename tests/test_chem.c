@@ -192,5 +192,73 @@ int main(void) {
     ASSERT_EQ(gdft_oniom_run(&dj, &dsp, GDFT_SP, 0, NULL, &dres), -1);
     ASSERT_EQ(gdft_pbc_run(&dj, GDFT_SP, &dres), -1);
 
+    /* Field-FD core: central differences of synthetic dipoles recover a known tensor to O(h^2).
+     mu(F) = mu0 + A0 F + B F^2/2 + G F^3/6; the quadratic term cancels exactly in exact arithmetic,
+     leaving truncation G h^2/6, so the test tolerance is |G| h^2/6 with h = 1e-2. */
+    extern void gdft_field_fd_diff(const double mu_p[3], const double mu_m[3], double f, double a_col[3]);
+    static const double A0[9] = { 5.0, 0.2, -0.1, 0.2, 4.0, 0.3, -0.1, 0.3, 6.0 };
+    static const double MU0[3] = { 0.5, -0.3, 0.1 };
+    static const double BB = 2.0, GG[3] = { 60.0, -40.0, 80.0 };
+    const double fh = 1e-2;
+    for (int j = 0; j < 3; j++) {
+        double p[3], m[3], col[3];
+        for (int i = 0; i < 3; i++) {
+            p[i] = MU0[i] + A0[3 * i + j] * fh + 0.5 * BB * fh * fh + GG[i] * fh * fh * fh / 6.0;
+            m[i] = MU0[i] - A0[3 * i + j] * fh + 0.5 * BB * fh * fh - GG[i] * fh * fh * fh / 6.0;
+        }
+        gdft_field_fd_diff(p, m, fh, col);
+        for (int i = 0; i < 3; i++)
+            ASSERT_NEAR(col[i], A0[3 * i + j] + GG[i] * fh * fh / 6.0, 1e-12);
+    }
+
+    /* Fail-if-not-quadratic: pure-cubic dipoles truncate as G h^2/6 exactly, so halving h must
+     * quarter the error (ratio 4); a one-sided difference would give ratio 2 and fail. */
+    for (int j = 0; j < 3; j++) {
+        double e_big = 0.0, e_small = 0.0;
+        for (int t = 0; t < 2; t++) {
+            const double h = t ? 0.05 : 0.1;
+            double p[3], m[3], col[3];
+            for (int i = 0; i < 3; i++) {
+                p[i] = A0[3 * i + j] * h + GG[i] * h * h * h / 6.0;
+                m[i] = -A0[3 * i + j] * h - GG[i] * h * h * h / 6.0;
+            }
+            gdft_field_fd_diff(p, m, h, col);
+            double e = 0.0;
+            for (int i = 0; i < 3; i++) {
+                const double d = col[i] - A0[3 * i + j];
+                e += d * d;
+            }
+            e = sqrt(e);
+            if (t)
+                e_small = e;
+            else
+                e_big = e;
+        }
+        ASSERT_NEAR(e_big / e_small, 4.0, 1e-3);
+    }
+
+    /* Per-MO Mulliken weights (S = I, atoms {0: mu0,mu1}, {1: mu2}): fractions, normalization, invariant. */
+    extern void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo,
+        const int64_t *ao_sh, const int64_t *sh_atm, int natm, float *f);
+    const float mC[9] = { 1.0f / 3.0f, 2.0f / 3.0f, 0.0f, 2.0f / 3.0f, -1.0f / 3.0f, 0.0f, 2.0f / 3.0f,
+        2.0f / 3.0f, 0.0f };
+    const int64_t mao[3] = { 0, 0, 1 }, msh[2] = { 0, 1 };
+    float mW[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+    gdft_mo_weights(mC, mC, 3, 3, mao, msh, 2, mW);
+    ASSERT_NEAR(mW[0], 5.0f / 9.0f, 1e-6);
+    ASSERT_NEAR(mW[1], 4.0f / 9.0f, 1e-6);
+    ASSERT_NEAR(mW[2], 5.0f / 9.0f, 1e-6);
+    ASSERT_NEAR(mW[3], 4.0f / 9.0f, 1e-6);
+    ASSERT_TRUE(mW[4] == 0.0f && mW[5] == 0.0f);
+    ASSERT_NEAR(mW[0] + mW[1], 1.0f, 1e-6);
+    ASSERT_NEAR(mW[2] + mW[3], 1.0f, 1e-6);
+    /* invariant: occupation-weighted per-MO sums equal the gross populations of D = 2 C0 C0^T */
+    float mD[9] = { 0 };
+    for (int64_t mu = 0; mu < 3; mu++)
+        for (int64_t nu = 0; nu < 3; nu++)
+            mD[mu * 3 + nu] = 2.0f * mC[mu * 3 + 0] * mC[nu * 3 + 0];
+    ASSERT_NEAR(2.0f * mW[0], mD[0] + mD[4], 1e-5);
+    ASSERT_NEAR(2.0f * mW[1], mD[8], 1e-5);
+
     return _gdft_nfail ? 1 : 0;
 }

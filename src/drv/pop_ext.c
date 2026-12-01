@@ -10,7 +10,8 @@ static const double _VDW_R[18] = {
     1.20, 1.40, 1.82, 1.53, 1.92, 1.70, 1.55, 1.52, 1.47, 1.54,
     2.27, 1.73, 1.84, 2.10, 1.80, 1.80, 1.75, 1.88
 };
-/* NEDA has no energy-decomposition engine behind it: the route must keep loud-rejecting it. ThreshOrbitals is an output-print threshold with no engine knob: same. */
+/* NEDA is an NBO7-program fragment energy decomposition (NEDA=n over counterpoise-syntax fragments); the tree has no EDA engine (Counterpoise here corrects BSSE only; no SAPT/ALMO/EDA code in src or include), so the route must keep loud-rejecting it. */
+/* Pop ThreshOrbitals=N keeps the minimum contribution percent (default 10) in per-orbital Pop=Orbitals-style analysis, which the engine does not compute (no per-MO surface in gdft_prop/gdft_spec); the threshold needs a staged field plus that analysis, so the route must keep loud-rejecting it until the feature lands. */
 static const double _POP_ESP_RIDGE = 1e-4;
 static const double _POP_ESP_PIVOT = 1e-12;
 static const double _POP_MK_SCALE = 1.4;
