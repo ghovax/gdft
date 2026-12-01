@@ -238,6 +238,31 @@ typedef struct {
     double disp_s6, disp_s8, disp_a1, disp_a2;
     int post_hf; /* 0: none, 1: MP2, 2: CCSD, 3: CCSD(T), 4: CASSCF, 5: MRCI, 6: MP3, 7: MP4, 8: MP4SDQ, 9: CISD, 10: QCISD, 11: QCISD(T), 12: EOMCCSD, 13: SAC-CI */
     int cas_elec, cas_orb;
+    /* Staged caps and tolerances for the correlated, response, fitting, dynamics, and continuum legs. Each keeps
+     * the engine default at 0 (or 0.0); the route rejects the matching option until the owning engine reads the
+     * field, so staging never changes a result. Values below name the exact engine constant and read site. */
+    int cc_maxcyc; /* CC/QCI/CI MaxCyc; 0 keeps CC_MAXIT=80 (src/drv/cc.c:13, read at cc.c:483) */
+    float cc_tol; /* CC/QCI/CI Convergence residual; 0.0 keeps CC_TOL=1e-6 float (cc.c:15, read at cc.c:484) */
+    int eom_maxcyc; /* EOM-CCSD MaxCyc; 0 keeps the reused CC_MAXIT=80, not the CC-job cap (cc.c:490-491) */
+    float eom_conv; /* EOM-CCSD Convergence/CCConvergence residual; 0.0 keeps CC_TOL=1e-6 (cc.c:492) */
+    int cas_maxcyc; /* CASSCF MaxCyc macro cap; 0 keeps CAS_MAXIT=80 (cas.c:15, read at cas.c:347) */
+    int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps CPHF_MAXIT=60 (cphf.c:14, read at cphf.c:47) */
+    float cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 float (cphf.c:17, read at cphf.c:48) */
+    double dfit_tol; /* DensityFit Convergence screening; 0.0 keeps _DFIT_TOL=1e-8 (dfit.c:7, read at dfit.c:21) */
+    double dfit_metric_tol; /* DensityFit InvToler cutoff; 0.0 keeps _DFIT_METRIC_TOL=1e-8 (dfit.c:7, read at dfit.c:22) */
+    double admp_mass; /* ADMP ElectronMass in amu; 0 keeps _ADMP_MU_E=180.0 a.u. (about 0.0987 amu through
+                * AMU_ME=1822.888486209, the nominal 0.1 amu default); the engine multiplies by AMU_ME (md.c:140) */
+    int solv_radii_model; /* SCRF Radii model (GDFT_SOLV_RADII_*); 0 keeps the engine default, SMD Coulomb radius
+                * under SMD else UFF (solv.c:59-64, stored at solv.c:260) */
+    double solv_radii_scale; /* SCRF Alpha/OFac scale; 0 keeps RADII_SCALE=1.1 float (solv.c:12, stored at solv.c:260) */
+    int solv_maxextit; /* SCRF MaxExtIt/MxIter cap; 0 keeps _solv_dflt_maxit=50 (solv.c:72), read in the SCF
+                * external-iteration trace (scf.c:878-879); staged values steer the stop through extit_done */
+    double solv_qconv, solv_pdens; /* SCRF QConv/PDens; 0 keeps 1e-8 each (solv.c:73), read beside maxextit
+                * at scf.c:878-879; staged values steer the residual thresholds */
+    double oniom_scale; /* ONIOM ScaleCharge factor; 0 keeps _ONIOM_SCALE_CHARGE=1.0 (oniom.c:6, read at oniom.c:113) */
+    int pbc_ncell_dft, pbc_ncell_max, pbc_ncell_min; /* PBC NCellDFT/NCellMax/NCellMin; 0 keeps the mlim default
+                * from _PBC_MLIM_1D=2/_PBC_MLIM_LAT=1 under hard caps 13/2/1 (pbc.c:10-15, read at pbc.c:98-103) */
+    double pbc_cell_range; /* PBC CellRange; 0 keeps the default, widening mlim only when above it (pbc.c:96-97) */
     double eps; /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf; /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm, scrf_mode; /* 0: IEFPCM/CPCM/SMD, 1: ExtIter, 2: SCIPCM, 3: IPCM, 4: Onsager, 5: COSMORS */
@@ -459,6 +484,21 @@ typedef void (*gdft_opt_trace)(void *ctx, const gdft_opt_step *step);
 const char *gdft_stage_name(int stage);
 /* the van der Waals radius in angstrom that scales the solvation sphere of an element up to Kr, else 0 */
 double gdft_solv_radius(int z);
+/* SCRF cavity radii models for gdft_solv_radius_model (route Radii=): UFF is the cavity default, Bondi (1964)
+ * matches the SMD table of smd.c, SMD reuses gdft_smd_radius at H-bond acidity alpha. */
+enum { GDFT_SOLV_RADII_UFF = 0, GDFT_SOLV_RADII_BONDI = 1, GDFT_SOLV_RADII_SMD = 2 };
+/* Reaction-field prefactor f(eps): (eps - 1)/eps for the conductor (CPCM/COSMO), (eps - 1)/(eps + 1) for
+ * IEFPCM, the Onsager 2(eps-1)/(2eps+1) and COSMO-RS (eps-1)/(eps+0.5) forms for scrf_mode 4/5; the caller
+ * rejects eps below vacuum. cpcm selects the conductor branch for scrf_mode 0. */
+double gdft_solv_feps(double eps, int cpcm, int scrf_mode);
+/* Unscaled cavity radius in angstrom for element z: UFF by default, Bondi, or the SMD Coulomb radius at
+ * H-bond acidity alpha; unknown elements return 0.0 and unknown models fall back to UFF. The caller applies
+ * the Alpha/OFac scale. */
+double gdft_solv_radius_model(int model, int z, double alpha);
+/* SCRF external-iteration stop (route MaxExtIt/MxIter caps, QConv/PDens thresholds): done once the cycle cap
+ * is reached or both the charge residual dq and the polarization-density residual dp clear their thresholds.
+ * Non-positive maxit/qconv/pdens fall back to built-in defaults. */
+int gdft_solv_extit_done(int cycle, int maxit, double dq, double qconv, double dp, double pdens);
 /* Single point, forces or excited states; returns 0 on success. */
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 /* Semi-diagonal VPT2 anharmonic frequencies and ZPE from finite differences of analytical gradients along normal
