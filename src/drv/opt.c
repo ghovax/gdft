@@ -11,13 +11,8 @@
 
 enum { BXF_ITERS = 30, OPT_DIIS_MAX = 6 };
 
-static const float TRUST0 = 0.3f, TRUST_MIN = 0.01f, TRUST_MAX = 0.8f;
-static const float TIGHT_FMAX = 2e-3f, TIGHT_ERR = 5e-5f; /* near the minimum SCF noise limits the steps */
 static const float RANK_CUT = 1e-5f; /* relative eigenvalue cut of the pseudo-inverses */
-static const float FILL_CURV = 10.0f; /* curvature of the redundant directions */
-static const float CART_CURV = 0.4f;
-static const float GDIIS_GMAX = 5e-3f; /* gradient threshold for quadratic-basin GDIIS */
-static const float REJECT_DE = 5e-3f; /* energy rise threshold for step rejection */
+static const float POWELL_C = 0.2f; /* Powell BFGS curvature damping factor */
 
 /* Pseudo-inverse of the symmetric (n, n) matrix a, which is destroyed; returns its rank, negative on failure. */
 static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) {
@@ -201,7 +196,7 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const float *x, int internal
     m->q = calloc(nq, sizeof(float)), m->q_prev = calloc(nq, sizeof(float));
     m->g = calloc(nq, sizeof(float)), m->g_prev = calloc(nq, sizeof(float)), m->pg = calloc(nq, sizeof(float));
     for (int i = 0; i < m->nq; i++)
-        m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : CART_CURV;
+        m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : 1.0f;
     mdl_record(m);
 }
 
@@ -276,10 +271,11 @@ static void bfgs(mdl_t *m, float w_upd, int scale_h0) {
             float yy = 0.0f, ss = 0.0f;
             for (int i = 0; i < nq; i++)
                 yy += y[i] * y[i], ss += s[i] * s[i];
+            const float lo = m->ic ? 0.5f : 0.1f, hi = m->ic ? 2.0f : 10.0f;
             float gam = yy / ys;
-            gam = gam < 0.5f ? 0.5f : (gam > 2.0f ? 2.0f : gam);
+            gam = gam < lo ? lo : (gam > hi ? hi : gam);
             const float raw_iso = gam * ys / shs;
-            const float iso = raw_iso < 0.5f ? 0.5f : (raw_iso > 2.0f ? 2.0f : raw_iso);
+            const float iso = raw_iso < lo ? lo : (raw_iso > hi ? hi : raw_iso);
             float *d = gdft_take((size_t)nq * sizeof(float));
             const float s_cut = 1e-3f * sqrtf(ss + 1e-20f);
             for (int i = 0; i < nq; i++) {
@@ -287,7 +283,7 @@ static void bfgs(mdl_t *m, float w_upd, int scale_h0) {
                 const float hii = m->hess[i * nq + i];
                 if (fabsf(s[i]) > s_cut && s[i] * y[i] > 1e-8f && hii > 1e-6f) {
                     float ri = y[i] / (s[i] * hii);
-                    ri = ri < 0.5f ? 0.5f : (ri > 2.0f ? 2.0f : ri);
+                    ri = ri < lo ? lo : (ri > hi ? hi : ri);
                     di = ri;
                 }
                 d[i] = sqrtf(di > 0.1f ? di : 0.1f);
@@ -301,8 +297,8 @@ static void bfgs(mdl_t *m, float w_upd, int scale_h0) {
                 shs += s[i] * hs[i];
         }
         /* Powell damping preserves positive definiteness under anharmonicity or SCF gradient noise */
-        if (ys < 0.2f * shs) {
-            const float th = 0.8f * shs / (shs - ys);
+        if (ys < POWELL_C * shs) {
+            const float th = (1.0f - POWELL_C) * shs / (shs - ys);
             ys = 0.0f;
             for (int i = 0; i < nq; i++) {
                 y[i] = th * y[i] + (1.0f - th) * hs[i];
@@ -547,7 +543,7 @@ static int gdiis_step(const mdl_t *m, const float *pg, const float *curv, float 
 /* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
  * change the quadratic model predicts. */
 static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_upd, int ts, float trust,
-    float *next, int *clamped) {
+    float gdiis_gmax, float *next, int *clamped) {
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
     const gdft_mark amark = gdft_arena_mark();
@@ -580,9 +576,13 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, flo
         rank += proj[i * nq + i];
     memcpy(tmp, curv, (size_t)nq * (size_t)nq * sizeof(float));
     mdl_spectrum(m, tmp, w, (int)lroundf(rank));
+    float eig_peak = 0.0f;
+    for (int i = 0; i < m->neig; i++)
+        eig_peak = fabsf(m->eig[i]) > eig_peak ? fabsf(m->eig[i]) : eig_peak;
+    const float fill_curv = eig_peak > 0.25f ? 2.0f * eig_peak : 0.5f;
     for (int i = 0; i < nq; i++)
         for (int j = 0; j < nq; j++)
-            curv[i * nq + j] += FILL_CURV * ((i == j ? 1.0f : 0.0f) - proj[i * nq + j]);
+            curv[i * nq + j] += fill_curv * ((i == j ? 1.0f : 0.0f) - proj[i * nq + j]);
     matmul(nq, nq, 1, proj, m->g, pg);
     memcpy(m->pg, pg, (size_t)nq * sizeof(float));
     if (ts && nq > 1) {
@@ -650,18 +650,18 @@ static float mdl_step(mdl_t *m, const float *x, const float *gx, int update, flo
     for (int i = 0; i < nq; i++)
         pg_max = fabsf(pg[i]) > pg_max ? fabsf(pg[i]) : pg_max;
     /* Blend Farkas-Schlegel GDIIS when in the quadratic basin */
-    if (!ts && m->diis_n >= 3 && pg_max < GDIIS_GMAX && gdiis_step(m, pg, curv, hs) == 0) {
+    if (!ts && m->diis_n >= 3 && pg_max < gdiis_gmax && gdiis_step(m, pg, curv, hs) == 0) {
         matmul(nq, nq, 1, proj, hs, s_diis);
         float d_down = 0.0f, sd2 = 0.0f, sr2 = 0.0f;
         for (int i = 0; i < nq; i++)
             d_down += s_diis[i] * pg[i], sd2 += s_diis[i] * s_diis[i], sr2 += s[i] * s[i];
         if (d_down < 0.0f && sd2 <= 2.0f * sr2 + 1e-8f) {
-            const float wd = 0.5f + 0.5f * (1.0f - pg_max / GDIIS_GMAX);
+            const float wd = 0.5f + 0.5f * (1.0f - pg_max / gdiis_gmax);
             for (int i = 0; i < nq; i++)
                 s[i] = (1.0f - wd) * s[i] + wd * s_diis[i];
         }
     }
-    if (!ts && m->diis_q && m->diis_g && pg_max < GDIIS_GMAX) {
+    if (!ts && m->diis_q && m->diis_g && pg_max < gdiis_gmax) {
         if (m->diis_n == OPT_DIIS_MAX) {
             memmove(m->diis_q, m->diis_q + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(float));
             memmove(m->diis_g, m->diis_g + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(float));
@@ -765,8 +765,18 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     }
     mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof };
     gdft_warm warm = { NULL, 0 };
-    const float trmax = job->opt_maxstep > 0.0f ? job->opt_maxstep : TRUST_MAX;
-    float trust = TRUST0 < trmax ? TRUST0 : trmax, pred = 0.0f, fmax = 1.0f;
+    const float oc = job->opt_conv > 0.0f ? job->opt_conv : 1.0f;
+    const float trmin = oc * GDFT_OPT_DMAX;
+    const float tight_fmax = 4.0f * oc * GDFT_OPT_FMAX;
+    const float tight_err = 0.1f * oc * GDFT_OPT_FMAX;
+    const float gdiis_gmax = 10.0f * oc * GDFT_OPT_FMAX;
+    const float trmax_auto = 0.35f * sqrtf((float)dof / 3.0f);
+    const float trmax = job->opt_maxstep > 0.0f ? job->opt_maxstep : (trmax_auto < 0.8f ? 0.8f : (trmax_auto > 1.2f ? 1.2f : trmax_auto));
+    const float tr0 = 0.3f * sqrtf((float)dof / 9.0f);
+    float trust = (tr0 < 0.3f ? 0.3f : (tr0 > 0.5f ? 0.5f : tr0));
+    if (trust > trmax)
+        trust = trmax;
+    float pred = 0.0f, fmax = 1.0f;
     double e_last = 0.0, e_best = 1e30;
     double *at_best = malloc((size_t)dof * sizeof(double));
     float *g_best = calloc((size_t)dof, sizeof(float));
@@ -797,8 +807,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         GDFT_SPAN_ARG(sp, "step", nstep);
         gdft_job pt = *job;
         pt.xyz = at;
-        if (nstep > 1 && fmax < TIGHT_FMAX && (pt.scf_err == 0.0 || pt.scf_err > TIGHT_ERR))
-            pt.scf_err = TIGHT_ERR;
+        if (nstep > 1 && fmax < tight_fmax && (pt.scf_err == 0.0 || pt.scf_err > (double)tight_err))
+            pt.scf_err = (double)tight_err;
         const int want_fc = job->opt_calcfc == 2 || (job->opt_calcfc == 1 && nstep == 1);
         double *h_cart = want_fc ? calloc((size_t)(dof * dof), sizeof(double)) : NULL;
         double *dipd = want_fc ? calloc((size_t)(3 * dof), sizeof(double)) : NULL;
@@ -863,27 +873,29 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         matmul(dof, dof, 1, proj, g_cart, g_proj);
         float frms = 0.0f, w_upd = 1.0f;
         const float de = nstep > 1 ? (float)(value - e_last) : 0.0f, depred = nstep > 1 ? pred : 0.0f;
+        const float pred_floor = 0.05f * fmax * trmin;
         if (job->opt_ts) {
-            if (nstep > 1 && fabsf(pred) > 1e-5f) {
+            if (nstep > 1 && fabsf(pred) > pred_floor) {
                 const float ratio = (float)(value - e_last) / pred;
                 if (ratio < -0.5f || ratio > 2.5f) {
-                    trust = 0.7f * trust > TRUST_MIN ? 0.7f * trust : TRUST_MIN;
+                    trust = 0.7f * trust > trmin ? 0.7f * trust : trmin;
                     w_upd = 0.5f;
                 } else if (ratio > 0.5f && ratio < 1.5f && clamped) {
                     trust = 1.3f * trust < trmax ? 1.3f * trust : trmax;
                 }
             }
-        } else if (nstep > 1 && pred < (job->nddo ? -5e-4f : -1e-5f)) {
+        } else if (nstep > 1 && pred < -pred_floor) {
             const float ratio = (float)(value - e_last) / pred;
             if (ratio < 0.0f) {
-                trust = 0.35f * trust > TRUST_MIN ? 0.35f * trust : TRUST_MIN;
+                trust = 0.35f * trust > trmin ? 0.35f * trust : trmin;
             } else if (ratio < 0.25f) {
-                trust = 0.5f * trust > TRUST_MIN ? 0.5f * trust : TRUST_MIN;
+                trust = 0.5f * trust > trmin ? 0.5f * trust : trmin;
             } else if (ratio > 0.75f && clamped) {
                 trust = 1.5f * trust < trmax ? 1.5f * trust : trmax;
             }
         }
-        const int reject = (!job->opt_ts && nstep > 1 && n_reject < 2 && value > e_best + (double)REJECT_DE && at_best != NULL);
+        const double reject_tol = (double)fmaxf(1e-3f, 0.25f * fabsf(pred));
+        const int reject = (!job->opt_ts && nstep > 1 && n_reject < 2 && value > e_best + reject_tol && at_best != NULL);
         if (reject)
             n_reject++;
         else
@@ -896,7 +908,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 memcpy(g_best, g_proj, (size_t)dof * sizeof(float));
         }
         if (reject) {
-            trust = 0.35f * trust > TRUST_MIN ? 0.35f * trust : TRUST_MIN;
+            trust = 0.35f * trust > trmin ? 0.35f * trust : trmin;
             update = 0;
             m.diis_n = 0;
         }
@@ -935,7 +947,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             pred = 0.0f;
             clamped = 1;
         } else {
-            pred = mdl_step(&m, xyz, g_proj, update, w_upd, job->opt_ts, trust, next, &clamped);
+            pred = mdl_step(&m, xyz, g_proj, update, w_upd, job->opt_ts, trust, gdiis_gmax, next, &clamped);
         }
         update = 1;
         const int nf = m.ic ? m.nq : dof;
@@ -958,7 +970,6 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 drms += d * d / dof;
             }
         }
-        const float oc = job->opt_conv > 0.0f ? job->opt_conv : 1.0f;
         converged = fmax < oc * GDFT_OPT_FMAX && sqrtf(frms) < oc * GDFT_OPT_FRMS && dmax < oc * GDFT_OPT_DMAX && sqrtf(drms) < oc * GDFT_OPT_DRMS;
         GDFT_COUNTER("opt_e", value);
         GDFT_COUNTER("opt_fm", (double)fmax);
