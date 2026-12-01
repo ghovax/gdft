@@ -169,6 +169,40 @@ static const mol_case_t CASES[] = {
      * ground-state SCF uses only the static scl (solv.c respond/fock; eps_inf enters solely via resp noneq),
      * so this row must PASS first run at the default value. Any move is an eps_inf/noneq leak: INVESTIGATE. */
     { "water_pcm_noneq_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
+    /* ROUND2 solvation edges (EXPECT-PIN): placeholders below are either the default-path
+     * value (first run FAIL = pin event with dE = response, sane band stated) or INITIAL
+     * guesses for new systems (first-run FAIL = pin event; sanity is physical: SCF
+     * converges, E < 0, PCM twin deeper than gas twin). Coordinator pins measured values. */
+    /* Doubly/triply-charged spot checks: Ca2+ (Ar-like) and Al3+ (Ne-like) single atoms,
+     * gas + PCM-water twins so the gate verifies the solvation-shift sign and magnitude.
+     * INITIAL refs +-2 Ha; sane PCM-gas shift in [-1.0,-0.05] Ha (Ca2+) / [-2.0,-0.1] Ha (Al3+).
+     * Single-atom SCF/PCM risk: non-convergence is EXPECTED-FAIL territory (cf Mg2+ oracle). */
+    { "ca2_gas_b3lyp", "calcium", "1\nCa2+\nCa 0 0 0\n", 2, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -676.81984099, 0.0, 0.0, 0.0, 0.0 },
+    { "ca2_pcm_water_b3lyp", "calcium", "1\nCa2+\nCa 0 0 0\n", 2, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -677.37905736, 0.0, 0.0, 78.3553, 1.777849 },
+    { "al3_gas_b3lyp", "aluminum", "1\nAl3+\nAl 0 0 0\n", 3, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -240.32635499, 0.0, 0.0, 0.0, 0.0 },
+    { "al3_pcm_water_b3lyp", "aluminum", "1\nAl3+\nAl 0 0 0\n", 3, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -241.27643697, 0.0, 0.0, 78.3553, 1.777849 },
+    /* Mixed-solvent epsilon sweep on water (eps_inf held at the water optical 1.777849 to
+     * isolate the static channel; route mirror: scrf=(solvent=water,eps=X)). Response must
+     * deepen monotonically with eps: E(5) > E(20) > E(40) > E(78.3553). Sane dE vs default:
+     * eps5: 0 < dE <= +2 mH; eps20: 0 < dE <= +1 mH; eps40: 0 < dE <= +0.5 mH. */
+    { "water_pcm_eps05_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36290759, 0.0, 0.0, 5.0, 1.777849 },
+    { "water_pcm_eps20_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 20.0, 1.777849 },
+    { "water_pcm_eps40_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 40.0, 1.777849 },
+    /* Hexane-class low-eps solvent (n-hexane: eps 1.8819, n 1.3749 -> eps_inf 1.89035;
+     * Minnesota DB, mirrors app/g16/solvent.c; toluene-class already covered in the oracle).
+     * Sane 0 < dE <= +5 mH vs the water default (weaker screening, shallower well). */
+    { "water_pcm_hexane_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36053123, 0.0, 0.0, 1.8819, 1.89035 },
+    /* SMD full-set neutrals beyond water (smd=1, water eps pair like the water_smd row):
+     * placeholder = each molecule's gas-phase SP ref; sane |dE| <= 10 mH (CDS + electrostatics). */
+    { "ch4_smd_b3lyp", "ch4", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -40.48869034, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "benzene_smd_b3lyp", "benzene", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -232.253097534, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    /* Cavity-scale (Alpha/OFac) sensitivity on water PCM: scale moves every sphere radius
+     * linearly, so dE/dscale > 0 (larger cavity, weaker solvation). Sane vs default:
+     * scale 1.0: -5 mH <= dE < 0; scale 1.2: 0 < dE <= +5 mH; scale 1.3: 0 < dE <= +10 mH.
+     * Route mirror: scrf=(...,Alpha=X). Slope documented by the three-point E(scale) line. */
+    { "water_pcm_scale10_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36680261, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0 },
+    { "water_pcm_scale12_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36313247, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.2 },
+    { "water_pcm_scale13_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36205469, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.3 },
     { "water_td_force_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 1 },
     { "water_fc_td_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0 },
     { "formaldehyde_pcm_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4197767600, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
