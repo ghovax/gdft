@@ -180,6 +180,160 @@ int main(void) {
     ASSERT_TRUE(gdft_bas_new(&rec, 8, 0) == NULL);
     ASSERT_TRUE(gdft_bas_new(&rec, -1, 0) == NULL);
 
+    /* cc-pVDZ-style H pair on one atom: a 3-primitive contracted s with the actual
+     * cc-pVDZ H exponents/coefficients plus the 0.122 diffuse s. Values and gradients
+     * match the primitive sums exactly; both functions share one atom (maxatm 2). */
+    {
+        /* ctrs is (nshell,3): 2 shells need 6 floats (basis.c:257 ctrs[3*s+a] reads shell 1 at [3..5]). */
+        const float hctrs[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        const int64_t hatoms[2] = { 0, 0 };
+        const int64_t hlmom[2] = { 0, 0 };
+        const int64_t hprim0[2] = { 0, 3 };
+        const int64_t hnprim[2] = { 3, 1 };
+        const int64_t hc0[2] = { 0, 3 };
+        const int64_t hnctr[2] = { 1, 1 };
+        const float hexpn[4] = { 13.01f, 1.962f, 0.4446f, 0.122f };
+        const float hcoeffs[4] = { 0.019685f, 0.137977f, 0.478148f, 1.0f };
+        const float hmin_exp[2] = { 0.4446f, 0.122f };
+        const int64_t hfn0[2] = { 0, 1 };
+        const int64_t hnfn[2] = { 1, 1 };
+        bas_rec_t hrec = { hctrs, hatoms, hlmom, hprim0, hnprim, hc0, hnctr, hexpn, hcoeffs,
+            hmin_exp, hfn0, hnfn, nmono, mpow, row_offs, term0, term_c, term_mono, term_nr,
+            2, 2, 4, 30.0f };
+        void *hplan = gdft_bas_new(&hrec, 1, 0);
+        ASSERT_TRUE(hplan != NULL);
+        const float hpts[9] = { 0.5f, 0.1f, -0.2f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 2.0f };
+        ASSERT_EQ(gdft_bas_scr(hplan, hpts, 3), 2);
+        ASSERT_EQ(gdft_bas_maxatm(hplan), 2);
+        /* out is (ncomp,nact,npt)=(4,2,3): 24 floats (basis.c:164 phi+comp*cs+f*fs, cs=nact*npt). */
+        float hout[24] = { 0 };
+        ASSERT_EQ(gdft_bas_eval(hplan, hpts, 3, 3, 1, hout), 0);
+        for (int hp = 0; hp < 3; hp++) {
+            const float hdx = hpts[3 * hp], hdy = hpts[3 * hp + 1], hdz = hpts[3 * hp + 2];
+            const float hr2 = hdx * hdx + hdy * hdy + hdz * hdz;
+            const float he1 = expf(-13.01f * hr2), he2 = expf(-1.962f * hr2), he3 = expf(-0.4446f * hr2);
+            const float hval0 = 0.019685f * he1 + 0.137977f * he2 + 0.478148f * he3;
+            const float hgs0 = 0.019685f * -26.02f * he1 + 0.137977f * -3.924f * he2
+                + 0.478148f * -0.8892f * he3;
+            const float he4 = expf(-0.122f * hr2);
+            ASSERT_NEAR(hout[(0 * 2 + 0) * 3 + hp], hval0, 1e-5);
+            ASSERT_NEAR(hout[(1 * 2 + 0) * 3 + hp], hgs0 * hdx, 1e-5);
+            ASSERT_NEAR(hout[(2 * 2 + 0) * 3 + hp], hgs0 * hdy, 1e-5);
+            ASSERT_NEAR(hout[(3 * 2 + 0) * 3 + hp], hgs0 * hdz, 1e-5);
+            ASSERT_NEAR(hout[(0 * 2 + 1) * 3 + hp], he4, 1e-5);
+            ASSERT_NEAR(hout[(1 * 2 + 1) * 3 + hp], -0.244f * he4 * hdx, 1e-5);
+            ASSERT_NEAR(hout[(2 * 2 + 1) * 3 + hp], -0.244f * he4 * hdy, 1e-5);
+            ASSERT_NEAR(hout[(3 * 2 + 1) * 3 + hp], -0.244f * he4 * hdz, 1e-5);
+        }
+        gdft_bas_free(hplan);
+    }
+
+    /* Uncontracted-shell corner: nctr == nprim with one-hot coefficients exercises the
+     * coeffs[c0 + c*nprim + i] stride; each function equals its lone primitive. */
+    {
+        const float uctrs[3] = { 0.0f, 0.0f, 0.0f };
+        const int64_t uatoms[1] = { 0 };
+        const int64_t ulmom[1] = { 0 };
+        const int64_t uprim0[1] = { 0 };
+        const int64_t unprim[1] = { 2 };
+        const int64_t uc0[1] = { 0 };
+        const int64_t unctr[1] = { 2 };
+        const float uexpn[2] = { 1.0f, 0.5f };
+        const float ucoeffs[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+        const float umin_exp[1] = { 0.5f };
+        const int64_t ufn0[1] = { 0 };
+        const int64_t unfn[1] = { 2 };
+        bas_rec_t urec2 = { uctrs, uatoms, ulmom, uprim0, unprim, uc0, unctr, uexpn, ucoeffs,
+            umin_exp, ufn0, unfn, nmono, mpow, row_offs, term0, term_c, term_mono, term_nr,
+            1, 2, 4, 30.0f };
+        void *uplan2 = gdft_bas_new(&urec2, 1, 0);
+        ASSERT_TRUE(uplan2 != NULL);
+        const float upts[6] = { 0.5f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+        ASSERT_EQ(gdft_bas_scr(uplan2, upts, 2), 2);
+        float uout2[16] = { 0 };
+        ASSERT_EQ(gdft_bas_eval(uplan2, upts, 2, 2, 1, uout2), 0);
+        for (int up = 0; up < 2; up++) {
+            const float udx = upts[3 * up], udy = upts[3 * up + 1], udz = upts[3 * up + 2];
+            const float ur2 = udx * udx + udy * udy + udz * udz;
+            const float ue1 = expf(-ur2), ue2 = expf(-0.5f * ur2);
+            ASSERT_NEAR(uout2[(0 * 2 + 0) * 2 + up], ue1, 1e-6);
+            ASSERT_NEAR(uout2[(0 * 2 + 1) * 2 + up], ue2, 1e-6);
+            ASSERT_NEAR(uout2[(1 * 2 + 0) * 2 + up], -2.0f * udx * ue1, 1e-6);
+            ASSERT_NEAR(uout2[(1 * 2 + 1) * 2 + up], -1.0f * udx * ue2, 1e-6);
+            ASSERT_NEAR(uout2[(2 * 2 + 0) * 2 + up], -2.0f * udy * ue1, 1e-6);
+            ASSERT_NEAR(uout2[(2 * 2 + 1) * 2 + up], -1.0f * udy * ue2, 1e-6);
+            ASSERT_NEAR(uout2[(3 * 2 + 0) * 2 + up], -2.0f * udz * ue1, 1e-6);
+            ASSERT_NEAR(uout2[(3 * 2 + 1) * 2 + up], -1.0f * udz * ue2, 1e-6);
+        }
+        gdft_bas_free(uplan2);
+    }
+
+    /* 3-atom screening: atoms at 0/20/40 bohr with points hugging atom 0 leave exactly
+     * one function live (maxatm 1); a far block screens everything out. */
+    {
+        const float wctrs[9] = { 0.0f, 0.0f, 0.0f, 20.0f, 0.0f, 0.0f, 40.0f, 0.0f, 0.0f };
+        const int64_t watoms[3] = { 0, 1, 2 };
+        const int64_t wlmom[3] = { 0, 0, 0 };
+        const int64_t wprim0[3] = { 0, 1, 2 };
+        const int64_t wnprim[3] = { 1, 1, 1 };
+        const int64_t wc0[3] = { 0, 1, 2 };
+        const int64_t wnctr[3] = { 1, 1, 1 };
+        const float wexpn[3] = { 1.0f, 1.0f, 1.0f };
+        const float wcoeffs[3] = { 1.0f, 1.0f, 1.0f };
+        const float wmin_exp[3] = { 1.0f, 1.0f, 1.0f };
+        const int64_t wfn0[3] = { 0, 1, 2 };
+        const int64_t wnfn[3] = { 1, 1, 1 };
+        bas_rec_t wrec = { wctrs, watoms, wlmom, wprim0, wnprim, wc0, wnctr, wexpn, wcoeffs,
+            wmin_exp, wfn0, wnfn, nmono, mpow, row_offs, term0, term_c, term_mono, term_nr,
+            3, 3, 4, 30.0f };
+        void *wplan = gdft_bas_new(&wrec, 1, 0);
+        ASSERT_TRUE(wplan != NULL);
+        const float wpts[6] = { 0.1f, 0.0f, 0.0f, -0.1f, 0.0f, 0.0f };
+        ASSERT_EQ(gdft_bas_scr(wplan, wpts, 2), 1);
+        ASSERT_EQ(gdft_bas_sh(wplan)[0], 0);
+        ASSERT_EQ(gdft_bas_fn(wplan)[0], 0);
+        ASSERT_EQ(gdft_bas_maxatm(wplan), 1);
+        const float wfar[6] = { 200.0f, 0.0f, 0.0f, 201.0f, 0.0f, 0.0f };
+        ASSERT_EQ(gdft_bas_scr(wplan, wfar, 2), 0);
+        ASSERT_EQ(gdft_bas_maxatm(wplan), 0);
+        gdft_bas_free(wplan);
+    }
+
+    /* Diffuse-tail eval edge: alpha=0.05 still resolves exactly at 3-4 bohr (no underflow),
+     * pinning the value and gradient a population analysis would condense. */
+    {
+        const float gctrs[3] = { 0.0f, 0.0f, 0.0f };
+        const int64_t gatoms[1] = { 0 };
+        const int64_t glmom[1] = { 0 };
+        const int64_t gprim0[1] = { 0 };
+        const int64_t gnprim[1] = { 1 };
+        const int64_t gc0[1] = { 0 };
+        const int64_t gnctr[1] = { 1 };
+        const float gexpn[1] = { 0.05f };
+        const float gcoeffs[1] = { 1.0f };
+        const float gmin_exp[1] = { 0.05f };
+        const int64_t gfn0[1] = { 0 };
+        const int64_t gnfn[1] = { 1 };
+        bas_rec_t grec = { gctrs, gatoms, glmom, gprim0, gnprim, gc0, gnctr, gexpn, gcoeffs,
+            gmin_exp, gfn0, gnfn, nmono, mpow, row_offs, term0, term_c, term_mono, term_nr,
+            1, 1, 4, 30.0f };
+        void *gplan = gdft_bas_new(&grec, 1, 0);
+        ASSERT_TRUE(gplan != NULL);
+        const float gpts[6] = { 3.0f, 0.0f, 0.0f, 0.0f, 4.0f, 0.0f };
+        ASSERT_EQ(gdft_bas_scr(gplan, gpts, 2), 1);
+        float gout[8] = { 0 };
+        ASSERT_EQ(gdft_bas_eval(gplan, gpts, 2, 2, 1, gout), 0);
+        const float gv0 = expf(-0.45f), gv1 = expf(-0.8f);
+        ASSERT_TRUE(gv0 > 0.5f && gv1 > 0.4f);
+        ASSERT_NEAR(gout[(0 * 1 + 0) * 2 + 0], gv0, 1e-6);
+        ASSERT_NEAR(gout[(0 * 1 + 0) * 2 + 1], gv1, 1e-6);
+        ASSERT_NEAR(gout[(1 * 1 + 0) * 2 + 0], -0.3f * gv0, 1e-6);
+        ASSERT_NEAR(gout[(1 * 1 + 0) * 2 + 1], 0.0f, 1e-6);
+        ASSERT_NEAR(gout[(2 * 1 + 0) * 2 + 0], 0.0f, 1e-6);
+        ASSERT_NEAR(gout[(2 * 1 + 0) * 2 + 1], -0.4f * gv1, 1e-6);
+        gdft_bas_free(gplan);
+    }
+
     /* Staged route fields: 0/unset selects engine defaults (wiring pin: rename/removal fails to compile). */
     gdft_job sj;
     memset(&sj, 0, sizeof(sj));

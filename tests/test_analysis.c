@@ -569,5 +569,246 @@ int main(void) {
     vjK.vpt2_reddim_n = 3;
     ASSERT_EQ(gdft_vpt2_finalize(&vjK, 2, vw_b, f3_b, f4_b, kw2, &kz2), -1);
 
+    /* Linear symmetric triatomic (CO2 analog): rigid rank 5, one degenerate
+     * bend pair plus symmetric/antisymmetric stretches, all closed-form.
+     * Longitudinal graph k=2: antisymmetric (centre fixed) w^2=k/m_e,
+     * symmetric (COM fixed) w^2=k(1/m_e+2/m_c). Transverse graph k_t=1 gives
+     * one internal mode per transverse axis (its other graph mode is the
+     * rigid rotation about the in-plane axis, removed by the projector), with
+     * w_b^2=k_t(1/m_e+2/m_c): an exact y/z degeneracy pair. Every mode has
+     * zero total momentum and zero angular momentum about the COM, so the
+     * projector preserves them exactly; residual error is float32 SGEMM
+     * rounding (~1e-7 rel), hence the 1e-3 absolute bands (30x+ margin). */
+    const float masses_e1[3] = { 16.0f, 12.0f, 16.0f };
+    const float xyz_e1[9] = { -1.2f, 0, 0, 0, 0, 0, 1.2f, 0, 0 };
+    static float hess_e1[81];
+    for (int i = 0; i < 81; i++)
+        hess_e1[i] = 0.0f;
+    hess_e1[0 * 9 + 0] = 2.0f; hess_e1[0 * 9 + 3] = -2.0f;
+    hess_e1[3 * 9 + 0] = -2.0f; hess_e1[3 * 9 + 3] = 4.0f;
+    hess_e1[3 * 9 + 6] = -2.0f; hess_e1[6 * 9 + 3] = -2.0f; hess_e1[6 * 9 + 6] = 2.0f;
+    for (int b = 1; b <= 2; b++) {
+        const int c0 = b, c1 = 3 + b, c2 = 6 + b;
+        hess_e1[c0 * 9 + c0] = 1.0f; hess_e1[c0 * 9 + c1] = -1.0f;
+        hess_e1[c1 * 9 + c0] = -1.0f; hess_e1[c1 * 9 + c1] = 2.0f;
+        hess_e1[c1 * 9 + c2] = -1.0f; hess_e1[c2 * 9 + c1] = -1.0f; hess_e1[c2 * 9 + c2] = 1.0f;
+    }
+    float rig_e1[6 * 9] = { 0 };
+    int64_t rank_e1 = 0;
+    ASSERT_EQ(gdft_rigid_modes(&bl, 3, masses_e1, xyz_e1, 1e-6f, rig_e1, &rank_e1), 0);
+    ASSERT_EQ(rank_e1, 5);
+    float w_e1[4] = { 0 }, m_e1[4 * 9] = { 0 }, z_e1 = -1.0f;
+    ASSERT_EQ(gdft_harm(&bl, 3, masses_e1, hess_e1, rig_e1, rank_e1, NULL, 100.0f, 1e-3f, 2.0f, w_e1, m_e1, &z_e1, NULL), 0);
+    const double ea_e1 = 100.0 * sqrt(2.0 / 16.0);
+    const double eb_e1 = 100.0 * sqrt(1.0 / 16.0 + 2.0 / 12.0);
+    const double es_e1 = 100.0 * sqrt(2.0 * (1.0 / 16.0 + 2.0 / 12.0));
+    ASSERT_NEAR(w_e1[0], ea_e1, 1e-3);
+    ASSERT_NEAR(w_e1[1], eb_e1, 1e-3);
+    ASSERT_NEAR(w_e1[2], eb_e1, 1e-3);
+    ASSERT_NEAR(w_e1[3], es_e1, 1e-3);
+    ASSERT_TRUE(fabs(w_e1[1] - w_e1[2]) <= 1e-3);
+    double dot_e1 = 0.0;
+    for (int i = 0; i < 9; i++)
+        dot_e1 += (double)m_e1[1 * 9 + i] * (double)m_e1[2 * 9 + i];
+    ASSERT_TRUE(fabs(dot_e1) <= 1e-5);
+    ASSERT_NEAR(z_e1, 0.5 * (w_e1[0] + w_e1[1] + w_e1[2] + w_e1[3]) * 1e-3, 1e-6);
+
+    /* Near-linear bend: same Hessian, terminal atom rotated 5 deg about the
+     * centre (bond angle 175 deg). Rank flips 5 -> 6 (analytic for any
+     * nonlinear geometry; the 6th Gram singular value is O(bend^2) ~ 1e-2
+     * relative, far above the 1e-6 cut). 4 linear modes -> 3 bent modes:
+     * the in-plane bend becomes the 6th rigid rotation and is projected
+     * out; survivors are the antisym stretch (ea), the out-of-plane bend
+     * (eb, orthogonal to the bend plane, unaffected to first order), and
+     * the sym stretch (es). Eigenvalues shift by O(theta^2) ~ 1%
+     * (theta = 0.087 rad, theta^2 ~ 7.6e-3: absolute shifts ~0.3-0.5
+     * cm-1 on ea ~ 35.4 / eb ~ 47.9 / es ~ 67.7), so every mode stays
+     * positive and within 5.0 cm-1 of its linear value (10x+ margin,
+     * structural bound not a fit). The unrotated-Hessian inconsistency is
+     * O(theta) in matrix elements (~k*sin(theta) ~ 0.17) but moves
+     * eigenvalues by only ~1-1.5 cm-1, still inside the 5.0 band (3x+).
+     * Sorted gaps (eb-ea ~12.5, es-eb ~19.8) >> shifts (<1.5), so ascending
+     * order is preserved with no relabeling (overlap diagonal > 0.996);
+     * identity across geometries follows from gap/shift scale separation,
+     * not index order alone. No bend pair remains in the bent case, so
+     * there is no split pin; the separation pin below guards against
+     * collapse/mislabel instead (analytical gap ~19.8, 2x margin,
+     * structural not a fit). TRIAGE 205870: :632/:633 failed together
+     * because the old :633 (<5.0 on w_e2[1]-w_e2[2]) contradicted :632
+     * analytically (|eb-es| ~19.8); PIN side was wrong, engine ascending
+     * sort + projector correct. Fixed by replacing the split pin with the
+     * separation pin. TRIAGE 205871: mapping pin :646 STILL failed with
+     * separation holding because xyz_e2 itself was wrong: -1.2*bc5 puts
+     * both terminals on the same side (bond angle 5 deg, O...O ~0.105,
+     * an O(1) different molecule), contradicting the 175 deg claim and the
+     * oracle CO2BENT5 row (175 deg, correct sign). Fixed the sign to
+     * +1.2*bc5; the O(theta^2) bound above applies to the corrected 175
+     * deg geometry. Engine exonerated twice over. */
+    const double bc5 = cos(5.0 * 3.141592653589793 / 180.0);
+    const double bs5 = sin(5.0 * 3.141592653589793 / 180.0);
+    const float xyz_e2[9] = { -1.2f, 0, 0, 0, 0, 0, (float)(1.2 * bc5), (float)(1.2 * bs5), 0 };
+    float rig_e2[6 * 9] = { 0 };
+    int64_t rank_e2 = 0;
+    ASSERT_EQ(gdft_rigid_modes(&bl, 3, masses_e1, xyz_e2, 1e-6f, rig_e2, &rank_e2), 0);
+    ASSERT_EQ(rank_e2, 6);
+    float w_e2[3] = { 0 }, z_e2 = -1.0f;
+    ASSERT_EQ(gdft_harm(&bl, 3, masses_e1, hess_e1, rig_e2, rank_e2, NULL, 100.0f, 1e-3f, 2.0f, w_e2, NULL, &z_e2, NULL), 0);
+    ASSERT_TRUE(w_e2[0] > 0.0f && w_e2[1] > 0.0f && w_e2[2] > 0.0f);
+    ASSERT_TRUE(fabs(w_e2[0] - ea_e1) < 5.0 && fabs(w_e2[1] - eb_e1) < 5.0 && fabs(w_e2[2] - es_e1) < 5.0);
+    ASSERT_TRUE((w_e2[2] - w_e2[1]) > 10.0);
+    ASSERT_NEAR(z_e2, 0.5 * (w_e2[0] + w_e2[1] + w_e2[2]) * 1e-3, 1e-6);
+
+    /* Heavy-atom low mode (Cl2 analog): masses 35.45, weak spring k=0.5.
+     * Closed form w=100*sqrt(2k/(2m))=100/sqrt(m); float32 SGEMM rounding is
+     * ~1e-7 rel, so the 1e-3 absolute band is 600x margin. Solver relevance:
+     * heavy-atom stretches sit at the soft end where projectors and ZPE
+     * accumulation lose precision first. */
+    const float masses_e3[2] = { 35.45f, 35.45f };
+    const float xyz_e3[6] = { 0, 0, 0, 2.0f, 0, 0 };
+    const float hess_e3[36] = {
+        0.5f, 0, 0, -0.5f, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        -0.5f, 0, 0, 0.5f, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0
+    };
+    float rig_e3[6 * 6] = { 0 };
+    int64_t rank_e3 = 0;
+    ASSERT_EQ(gdft_rigid_modes(&bl, 2, masses_e3, xyz_e3, 1e-6f, rig_e3, &rank_e3), 0);
+    ASSERT_EQ(rank_e3, 5);
+    float w_e3[1] = { 0 }, z_e3 = -1.0f;
+    ASSERT_EQ(gdft_harm(&bl, 2, masses_e3, hess_e3, rig_e3, rank_e3, NULL, 100.0f, 1e-3f, 2.0f, w_e3, NULL, &z_e3, NULL), 0);
+    const double mcl = (double)35.45f;
+    ASSERT_NEAR(w_e3[0], 100.0 * sqrt(1.0 / mcl), 1e-3);
+    ASSERT_NEAR(z_e3, 0.5 * w_e3[0] * 1e-3, 1e-6);
+
+    /* Floppy torsion (H2O2-analog 50 cm-1 mode): quasi-RRHO structural pins.
+     * cut=0 is pure harmonic; the kernel never touches e_tot in the RRHO
+     * branch, so E is cut-invariant bit-identically (same flops, 0.0 band).
+     * Entropy interpolates monotonically from the harmonic value toward the
+     * rotor value as the cut grows (weight 1/(1+(cut/wn)^4) is monotone in
+     * cut), so ent(0), ent(50), ent(200) are strictly ordered without
+     * asserting which end is larger. The cut=0 row is additionally pinned to
+     * the closed-form harmonic oscillator evaluated in double (same-flop
+     * expression; 1e-12 covers compiler reassociation only). */
+    const float w_e4[1] = { 50.0f };
+    double e4_0 = 0.0, s4_0 = 0.0, e4_50 = 0.0, s4_50 = 0.0, e4_200 = 0.0, s4_200 = 0.0;
+    gdft_vib_terms(1, w_e4, 298.15, 0.0, 4.556335e-6, 2.99792458e10, &e4_0, &s4_0);
+    gdft_vib_terms(1, w_e4, 298.15, 50.0, 4.556335e-6, 2.99792458e10, &e4_50, &s4_50);
+    gdft_vib_terms(1, w_e4, 298.15, 200.0, 4.556335e-6, 2.99792458e10, &e4_200, &s4_200);
+    ASSERT_NEAR(e4_50, e4_0, 0.0);
+    ASSERT_NEAR(e4_200, e4_0, 0.0);
+    ASSERT_TRUE(((s4_50 - s4_0) * (s4_200 - s4_50)) > 0.0);
+    const double q4 = 50.0 * 4.556335e-6;
+    const double kb4 = 1.380649e-23 / 4.3597447222071e-18;
+    const double rat4 = q4 / (kb4 * 298.15);
+    const double er4 = exp(rat4);
+    ASSERT_NEAR(e4_0, q4 * (0.5 + 1.0 / (er4 - 1.0)), 1e-12);
+    ASSERT_NEAR(s4_0, kb4 * (rat4 / (er4 - 1.0) - log1p(-exp(-rat4))), 1e-12);
+
+    /* Anharmonic X-H regime kernel limit (HF/HCl-analog 4000 cm-1 stretch):
+     * at T=298.15 rat~19.3 < 500, so the full harmonic-oscillator branch
+     * runs; E is ZPE plus an exp(-rat)-suppressed tail and S is
+     * exp(-rat)-suppressed. Bounds are analytic (not fitted): the tail is
+     * quantum/(e^rat-1) <= 2*quantum*e^-rat and
+     * S = kb*(rat*e^-rat+...) <= 2*kb*(rat+1)*e^-rat; each pinned with 10x
+     * headroom against a bound computed in-test from first principles. */
+    const float w_e5[1] = { 4000.0f };
+    double e5 = -1.0, s5 = -1.0;
+    gdft_vib_terms(1, w_e5, 298.15, 0.0, 4.556335e-6, 2.99792458e10, &e5, &s5);
+    const double q5 = 4000.0 * 4.556335e-6;
+    const double kb5 = 1.380649e-23 / 4.3597447222071e-18;
+    const double rat5 = q5 / (kb5 * 298.15);
+    ASSERT_TRUE(rat5 < 500.0);
+    ASSERT_TRUE(fabs(e5 - 0.5 * q5) < 10.0 * 2.0 * q5 * exp(-rat5));
+    ASSERT_TRUE(s5 > 0.0 && s5 < 10.0 * 2.0 * kb5 * (rat5 + 1.0) * exp(-rat5));
+    ASSERT_TRUE(e5 > 0.0);
+
+    /* CO2 Fermi analog: bend overtone 2x667=1334 against the 1333 stretch,
+     * detuning -1 cm-1. With k11min=50 the pair promotes variationally;
+     * closed form with W=phi/4 (phi=1e-4 dimensionless): the fundamental keeps
+     * its identity and is pushed away from the overtone above it, landing on
+     * avg-sqrt(d^2+W^2), while the lower (overtone-side) mode stays harmonic;
+     * ZPE is
+     * the half-sum (structural identity pinning the recompute wiring). The
+     * nonresonant control (detuning 666) stays deperturbed within 1e-9 of
+     * the unset path, mirroring the existing interpolation-constancy pin.
+     * finalize is LAPACK-free pure float64, hence the 1e-9 bands. */
+    const float vw_e6[3] = { 667.0f, 1333.0f, 3000.0f };
+    double f3_e6[9] = { 0 }, f4_e6[9] = { 0 };
+    const double ue0 = 667.0 / VAU, ue1 = 1333.0 / VAU;
+    f3_e6[1 * 3 + 0] = 1e-4 * ue0 * sqrt(ue1);
+    gdft_job vjE6 = { 0 };
+    vjE6.vpt2_k11min = 50.0;
+    double ew_e6[3] = { 0 }, ez_e6 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjE6, 3, vw_e6, f3_e6, f4_e6, ew_e6, &ez_e6), 0);
+    const double W_e6 = 1e-4 / 4.0 * VAU;
+    const double avg_e6 = (2.0 * 667.0 + 1333.0) / 2.0;
+    const double d_e6 = (2.0 * 667.0 - 1333.0) / 2.0;
+    ASSERT_NEAR(ew_e6[1], avg_e6 - sqrt(d_e6 * d_e6 + W_e6 * W_e6), 1e-9);
+    ASSERT_NEAR(ew_e6[0], 667.0, 1e-9);
+    ASSERT_NEAR(ew_e6[2], 3000.0, 1e-9);
+    ASSERT_NEAR(ez_e6, 0.5 * (ew_e6[0] + ew_e6[1] + ew_e6[2]), 1e-9);
+    ASSERT_TRUE(fabs(ew_e6[1] - 1333.0) > 1.0);
+    const float vw_e6b[3] = { 667.0f, 2000.0f, 3000.0f };
+    gdft_job vjE6b = { 0 };
+    vjE6b.vpt2_k11min = 50.0;
+    double ew_eb[3] = { 0 }, ez_eb = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjE6b, 3, vw_e6b, f3_e6, f4_e6, ew_eb, &ez_eb), 0);
+    gdft_job vjE6c = { 0 };
+    double ew_ec[3] = { 0 }, ez_ec = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vjE6c, 3, vw_e6b, f3_e6, f4_e6, ew_ec, &ez_ec), 0);
+    ASSERT_NEAR(ew_eb[0], ew_ec[0], 1e-9);
+    ASSERT_NEAR(ew_eb[1], ew_ec[1], 1e-9);
+    ASSERT_NEAR(ew_eb[2], ew_ec[2], 1e-9);
+    ASSERT_NEAR(ez_eb, ez_ec, 1e-9);
+
+    /* K11MinI floor: W_e6 > 0 is ~0.55 cm-1; floor above |W| suppresses promotion */
+    gdft_job vj_floor = vjE6;
+    vj_floor.vpt2_k11mini = 10.0;
+    double ew_fl[3] = { 0 }, ez_fl = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vj_floor, 3, vw_e6, f3_e6, f4_e6, ew_fl, &ez_fl), 0);
+    ASSERT_NEAR(ew_fl[1], 1333.0, 1e-9);
+
+    /* K12Min (w0+w2-w1) and K22Min (|w0-w1|) and K13Min (|3*w0-w1|) vetoes on the Fermi pair */
+    gdft_job vj_k22 = vjE6;
+    vj_k22.vpt2_k22min = 700.0;
+    double ew_k22[3] = { 0 }, ez_k22 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vj_k22, 3, vw_e6, f3_e6, f4_e6, ew_k22, &ez_k22), 0);
+    ASSERT_NEAR(ew_k22[1], 1333.0, 1e-9);
+
+    gdft_job vj_k13 = vjE6;
+    vj_k13.vpt2_k13min = 700.0;
+    double ew_k13[3] = { 0 }, ez_k13 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vj_k13, 3, vw_e6, f3_e6, f4_e6, ew_k13, &ez_k13), 0);
+    ASSERT_NEAR(ew_k13[1], 1333.0, 1e-9);
+
+    gdft_job vj_k13i = vj_k13;
+    vj_k13i.vpt2_k13mini = 10.0; /* |W| < 10 cm-1 bypasses 1-3 veto */
+    double ew_k13i[3] = { 0 }, ez_k13i = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vj_k13i, 3, vw_e6, f3_e6, f4_e6, ew_k13i, &ez_k13i), 0);
+    ASSERT_NEAR(ew_k13i[1], ew_e6[1], 1e-9);
+
+    const float vw_12[3] = { 667.0f, 1333.0f, 666.0f };
+    gdft_job vj_k12 = vjE6;
+    vj_k12.vpt2_k12min = 5.0;
+    double ew_k12[3] = { 0 }, ez_k12 = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vj_k12, 3, vw_12, f3_e6, f4_e6, ew_k12, &ez_k12), 0);
+    ASSERT_NEAR(ew_k12[1], 1333.0, 1e-9);
+
+    /* RedDim active subset: frozen mode keeps harmonic freq & harmonic ZPE; bad subset returns -1 */
+    const int red_idx[2] = { 0, 1 };
+    gdft_job vj_red = vjE6;
+    vj_red.vpt2_reddim_n = 2;
+    vj_red.vpt2_reddim_idx = red_idx;
+    double ew_red[3] = { 0 }, ez_red = 0.0;
+    ASSERT_EQ(gdft_vpt2_finalize(&vj_red, 3, vw_e6, f3_e6, f4_e6, ew_red, &ez_red), 0);
+    ASSERT_NEAR(ew_red[2], 3000.0, 1e-9);
+    ASSERT_NEAR(ew_red[1], ew_e6[1], 1e-9);
+    const int bad_idx[1] = { 3 };
+    gdft_job vj_bad = { .vpt2_reddim_n = 1, .vpt2_reddim_idx = bad_idx };
+    ASSERT_EQ(gdft_vpt2_finalize(&vj_bad, 3, vw_e6, f3_e6, f4_e6, ew_red, &ez_red), -1);
+
     return _gdft_nfail ? 1 : 0;
 }

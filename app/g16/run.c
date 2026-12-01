@@ -133,7 +133,7 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
     }
     if (in->work == GJF_BOMD || in->work == GJF_ADMP) {
         fprintf(log->out, " Summary of %s trajectory:\n", in->work == GJF_ADMP ? "ADMP" : "BOMD");
-        return gdft_md_run(job, in->work == GJF_ADMP, in->md_nvt, in->md_maxpt, in->md_step, in->md_temp,
+        return gdft_md_sample(job, in->work == GJF_ADMP, in->md_nvt, in->md_maxpt, in->md_step, in->md_temp,
             in->md_readv ? in->md_vel : NULL, on_md, log->out, fin, res);
     }
     if (in->oniom_layers > 0) {
@@ -179,6 +179,12 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
         }
         return st;
     }
+    if (in->work == GJF_POLAR && !in->freq && in->polar_step > 0.0) {
+        const int st = gdft_job_run(job, GDFT_SP, NULL, res);
+        if (st || !res->freq)
+            return st;
+        return gdft_field_fd_run(job, 0.0, res->freq->polar);
+    }
     const gdft_work work = in->freq ? GDFT_FREQ
         : in->work == GJF_FORCE     ? GDFT_FORCE
         : in->work == GJF_STAB      ? (in->stab_opt ? GDFT_STAB_OPT : GDFT_STAB)
@@ -193,8 +199,11 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     const gdft_job *job = log->job;
     FILE *out = log->out;
     const gjf_job *in = log->in;
-    if (status)
+    if (status) {
+        if (in->work != GJF_OPT && in->work != GJF_IRC && res->iters > 0 && !res->scf_unconv)
+            g16_print_scf(log, job, res);
         return fprintf(out, " The calculation failed.\n"), status;
+    }
     if (in->work != GJF_OPT && in->work != GJF_IRC)
         g16_print_scf(log, job, res);
     /* as Gaussian: an energy is reported with the warning line alone, anything derived from it is an error */
@@ -204,8 +213,11 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (res->td_unconv)
         return fprintf(out, " Excited state iterations did not converge.\n Error termination request processed by link 914.\n"), -1;
     /* an optimization prints its states with every step */
-    if (in->exc && in->work != GJF_OPT)
-        g16_link(log, 914), g16_print_td_iters(log, res), g16_print_states(out, in, res);
+    if ((in->exc || in->func == GJF_EOMCCSD || in->func == GJF_SACCI) && in->work != GJF_OPT) {
+        if (in->exc)
+            g16_link(log, 914), g16_print_td_iters(log, res);
+        g16_print_states(out, in, res);
+    }
     if (in->work != GJF_OPT && !job->nddo && !in->oniom_layers && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (res->spec && (in->prop_flags & (32 | 64 | 128 | 256 | 512))) {
@@ -328,7 +340,8 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     }
     g16_func *func = in->iop_custom ? g16_func_open_iop(in, err, sizeof(err)) : g16_func_open(in->func);
     const size_t dof = 3 * (size_t)in->natm;
-    double *grad = calloc(dof, sizeof(double)), *fin = calloc(dof, sizeof(double));
+    const size_t ntraj_fin = (in->work == GJF_BOMD || in->work == GJF_ADMP) && in->md_ntraj > 1 ? (size_t)in->md_ntraj : 1;
+    double *grad = calloc(dof, sizeof(double)), *fin = calloc(ntraj_fin * dof, sizeof(double));
     int status = -1;
     gdft_prop prop = { 0 };
     gdft_freq freq = { 0 };
@@ -401,9 +414,11 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     prop.irr_b = malloc((size_t)prop.cap * sizeof(*prop.irr_b));
     prop.guess_b = malloc((size_t)prop.cap * sizeof(*prop.guess_b));
     prop.spin = malloc((size_t)in->natm * (size_t)in->natm * sizeof(*prop.spin));
+    if (in->pop_mo)
+        prop.mopop = malloc((size_t)((in->unres || in->rohf) ? 2 : 1) * (size_t)prop.cap * (size_t)in->natm * sizeof(*prop.mopop));
     if (prop.guess_b)
         prop.guess_b[0] = -1;
-    if (!prop.eps_b || !prop.irr_b || !prop.guess_b || !prop.spin) {
+    if (!prop.eps_b || !prop.irr_b || !prop.guess_b || !prop.spin || (in->pop_mo && !prop.mopop)) {
         fprintf(out, " Not enough memory to run at all.\n");
         goto done;
     }
@@ -421,8 +436,8 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         res.freq = &freq;
     }
     log->prop = &prop, log->nn = g16_nn_energy(in, in->xyz);
-    if (in->exc) {
-        log->tdlog = tmpfile();
+    if (in->exc || in->func == GJF_EOMCCSD || in->func == GJF_SACCI) {
+        log->tdlog = in->exc ? tmpfile() : NULL;
         job.on_td = g16_on_td, job.td_ctx = log;
         res.state_cap = in->spin == GDFT_BOTH ? 2 * in->nstates : in->nstates;
         res.states = calloc((size_t)res.state_cap, sizeof(*res.states));
@@ -507,7 +522,7 @@ done:
         fclose(log->tdlog);
     free(log->tdha);
     free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);
-    free(prop.eps_b), free(prop.irr_b), free(prop.guess_b), free(prop.spin);
+    free(prop.eps_b), free(prop.irr_b), free(prop.guess_b), free(prop.spin), free(prop.mopop);
     free(grad), free(fin), free(log), free(freq.hess), free(freq.dipd), free(freq.polard);
     g16_func_close(func);
     gdft_ckpt_free(&src), gdft_ckpt_free(&ck);

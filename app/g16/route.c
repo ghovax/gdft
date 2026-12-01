@@ -286,8 +286,61 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     return 0;
 }
 
+static int parse_1based_list(const char *v, int *out, int cap, int maxv, int zero_based, int *nout) {
+    if (!v || !*v)
+        return -1;
+    char lb[256];
+    snprintf(lb, sizeof(lb), "%s", v);
+    char *ls = lb;
+    while (*ls == ' ' || *ls == '\t')
+        ls++;
+    char *le = ls + strlen(ls);
+    while (le > ls && (le[-1] == ' ' || le[-1] == '\t'))
+        *--le = 0;
+    if (*ls == '(') {
+        if (le <= ls + 1 || le[-1] != ')')
+            return -1;
+        ls++, *--le = 0;
+    }
+    int nt = 0;
+    const char *p = ls;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            p++;
+        if (!*p)
+            break;
+        char *e = NULL;
+        const long a = strtol(p, &e, 10);
+        if (e == p)
+            return -1;
+        long b = a;
+        if (*e == '-') {
+            char *e2 = NULL;
+            b = strtol(e + 1, &e2, 10);
+            if (e2 == e + 1)
+                return -1;
+            e = e2;
+        }
+        if (*e && *e != ',' && *e != ' ' && *e != '\t')
+            return -1;
+        if (a < 1 || b < a || b > maxv)
+            return -1;
+        for (long k = a; k <= b; k++) {
+            if (nt >= cap)
+                return -1;
+            out[nt++] = (int)(zero_based ? k - 1 : k);
+        }
+        p = e;
+    }
+    if (!nt)
+        return -1;
+    *nout = nt;
+    return 0;
+}
+
 static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
-    int cubic = 0;
+    int cubic = 0, vpt2_opt = 0, has_k11 = 0, res_mode = 0;
+    double dv = 0.0;
     for (int i = 0; i < nopt; i++) {
         if (!strcasecmp(opt[i], "analytic"))
             continue; /* the engine is always analytic */
@@ -307,7 +360,31 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->freq_isotopes = 1;
         else if (!strcasecmp(opt[i], "anharmonic") || !strcasecmp(opt[i], "anharm"))
             job->freq_anharm = 1;
-        else if (!strcasecmp(opt[i], "fc"))
+        else if (!strcasecmp(opt[i], "gvpt2") || !strcasecmp(opt[i], "hdcpt2") ||
+                 !strcasecmp(opt[i], "pt2model=gvpt2") || !strcasecmp(opt[i], "pt2model=hdcpt2") ||
+                 !strcasecmp(opt[i], "resonances") || !strcasecmp(opt[i], "resonances=all"))
+            vpt2_opt = 1, res_mode = 1;
+        else if (!strcasecmp(opt[i], "pt2model=vpt2") || !strcasecmp(opt[i], "resonances=none"))
+            vpt2_opt = 1, res_mode = -1;
+        else if (!strncasecmp(opt[i], "k11min=", 7) && gjf_num(opt[i] + 7, &dv) && dv > 0.0)
+            vpt2_opt = 1, job->vpt2_k11min = dv, has_k11 = 1;
+        else if (!strncasecmp(opt[i], "k11mini=", 8) && gjf_num(opt[i] + 8, &dv) && dv > 0.0)
+            vpt2_opt = 1, job->vpt2_k11mini = dv;
+        else if (!strncasecmp(opt[i], "k12min=", 7) && gjf_num(opt[i] + 7, &dv) && dv > 0.0)
+            vpt2_opt = 1, job->vpt2_k12min = dv;
+        else if (!strncasecmp(opt[i], "k13min=", 7) && gjf_num(opt[i] + 7, &dv) && dv > 0.0)
+            vpt2_opt = 1, job->vpt2_k13min = dv;
+        else if (!strncasecmp(opt[i], "k13mini=", 8) && gjf_num(opt[i] + 8, &dv) && dv > 0.0)
+            vpt2_opt = 1, job->vpt2_k13mini = dv;
+        else if (!strncasecmp(opt[i], "k22min=", 7) && gjf_num(opt[i] + 7, &dv) && dv > 0.0)
+            vpt2_opt = 1, job->vpt2_k22min = dv;
+        else if (!strncasecmp(opt[i], "reddim=", 7)) {
+            int nt = 0;
+            if (parse_1based_list(opt[i] + 7, job->vpt2_reddim_idx, 3 * GJF_MAXATM, 3 * GJF_MAXATM, 1, &nt))
+                return gjf_fail(rd, "Freq RedDim needs a 1-based mode list: %s", opt[i]);
+            job->vpt2_reddim_n = nt;
+            vpt2_opt = 1;
+        } else if (!strcasecmp(opt[i], "fc"))
             job->freq_fc = 1;
         else if (!strcasecmp(opt[i], "fcht"))
             job->freq_fc = 2;
@@ -318,6 +395,14 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     }
     if (cubic && !job->freq_anharm)
         return gjf_fail(rd, "Freq Cubic needs Anharmonic");
+    if (vpt2_opt && !job->freq_anharm)
+        return gjf_fail(rd, "Freq anharmonic option needs Anharmonic");
+    if (!has_k11) {
+        if (res_mode > 0)
+            job->vpt2_k11min = 200.0;
+        else if (res_mode < 0)
+            job->vpt2_k11min = 0.0;
+    }
     return 0;
 }
 
@@ -432,6 +517,10 @@ static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
                 const size_t len = strlen(name);
                 snprintf(name + len, sizeof(name) - len, ",%s", opt[++i]);
             }
+        } else if (!strcasecmp(opt[i], "surface=swig")) {
+            job->solv_surface = 0;
+        } else if (!strcasecmp(opt[i], "surface=iswig")) {
+            job->solv_surface = 1;
         } else if (!strcasecmp(opt[i], "noneq") || !strcasecmp(opt[i], "nonequilibrium")) {
             /* explicit non-equilibrium PCM response; equals the unset default, so bit-identical */
             job->td_eq = 0;
@@ -677,9 +766,24 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 job->md_temp = dv;
             else if (!strcasecmp(key, "admp") && !strncasecmp(opt[i], "electronmass=", 13) && gjf_num(opt[i] + 13, &dv) && dv > 0.0)
                 job->admp_mass = dv; /* fictitious electron mass in amu (md.c admp_mass) */
+            else if (!strncasecmp(opt[i], "dke=", 4) && gjf_num(opt[i] + 4, &dv) && dv > 0.0)
+                job->md_dke = dv; /* initial nuclear kinetic energy in Hartree (md.c md_dke) */
+            else if (!strcasecmp(key, "admp") && !strncasecmp(opt[i], "nke=", 4) && gjf_num(opt[i] + 4, &dv) && dv > 0.0)
+                job->md_dke = dv; /* ADMP initial nuclear kinetic energy in Hartree */
+            else if (!strncasecmp(opt[i], "ntraj=", 6) && gjf_int(opt[i] + 6, &iv) && iv > 0)
+                job->md_ntraj = iv; /* sampling trajectory count (md.c gdft_md_sample) */
+            else if (!strcasecmp(key, "bomd") && !strncasecmp(opt[i], "nsample=", 8) && gjf_int(opt[i] + 8, &iv) && iv > 0)
+                job->md_ntraj = iv; /* BOMD sample count -> sampling trajectory count */
+            else if (!strcasecmp(key, "bomd") && (!strcasecmp(opt[i], "sample=boltzmann") || !strcasecmp(opt[i], "sample=thermal"))) {
+                if (job->md_ntraj <= 0)
+                    job->md_ntraj = 1;
+            } else if (!strncasecmp(opt[i], "rtemp=", 6) && gjf_num(opt[i] + 6, &dv) && dv > 0.0)
+                job->md_rtemp = dv; /* NVT reservoir temperature in K (md.c md_rtemp) */
             else
                 return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
         }
+        if (job->md_ntraj > 1 && job->md_readv)
+            return gjf_fail(rd, "MD NTraj>1 needs no ReadVelocity");
         return 0;
     }
     if (!strcasecmp(key, "nac")) {
@@ -782,7 +886,9 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     }
     if (!strcasecmp(key, "cas")) {
         /* CAS MaxCyc caps the CASSCF macro loop and Convergence sets the raw orbital-gradient
-         * threshold (cas.c cas_maxcyc/cas_conv); NRoot/NPairs/StateGuess stay loud */
+         * threshold (cas.c cas_maxcyc/cas_conv); NRoot stages the state count for CASSCF only
+         * (cas.c cas_nroot; the CASSCF-method gate lands at the end of gjf_route so either
+         * keyword order accepts). Bare NRoot plus NPairs/StateGuess stay loud */
         if (!nopt)
             return gjf_fail(rd, "unsupported keyword: CAS");
         for (int i = 0; i < nopt; i++) {
@@ -792,6 +898,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 job->cas_maxcyc = val;
             else if (!strncasecmp(opt[i], "convergence=", 12) && gjf_num(strchr(opt[i], '=') + 1, &dv) && dv > 0.0)
                 job->cas_conv = dv; /* raw gradient threshold (cas.c cas_conv) */
+            else if (!strncasecmp(opt[i], "nroot=", 6) && gjf_int(opt[i] + 6, &val) && val > 0)
+                job->cas_nroot = val; /* staged; needs CASSCF (checked below) */
             else
                 return gjf_fail(rd, "unsupported CAS option: %s", opt[i]);
         }
@@ -889,7 +997,22 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 job->grid_lvl = 4;
             else if (!strcasecmp(o, "sg1") || !strcasecmp(o, "grid=sg1") || !strcasecmp(o, "grid=coarse"))
                 job->grid_lvl = 1;
-            else if (!strncasecmp(o, "grid", 4)) { /* fallback */
+            else if (!strncasecmp(o, "acc2e=", 6)) {
+                int val = 0;
+                if (!gjf_int(o + 6, &val) || val < 1 || val > 20)
+                    return gjf_fail(rd, "unsupported Integral option: %s", o);
+                job->int_acc2e = pow(10.0, -(double)val);
+            } else if (!strncasecmp(o, "ecpacc=", 7)) {
+                int val = 0;
+                if (!gjf_int(o + 7, &val) || val < 1 || val > 20)
+                    return gjf_fail(rd, "unsupported Integral option: %s", o);
+                job->int_ecpacc = pow(10.0, -(double)val);
+            } else if (!strncasecmp(o, "basistransform=", 15)) {
+                int val = 0;
+                if (!gjf_int(o + 15, &val) || val < 1 || val > 20)
+                    return gjf_fail(rd, "unsupported Integral option: %s", o);
+                job->int_basistransform = pow(10.0, -(double)val);
+            } else if (!strncasecmp(o, "grid", 4)) { /* fallback */
             } else
                 return gjf_fail(rd, "unsupported Integral option: %s", o);
         }
@@ -1005,7 +1128,15 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 job->prop_flags |= 256;
             else if (!strcasecmp(opt[i], "aim"))
                 job->prop_flags |= 512;
-            else
+            else if (!strcasecmp(opt[i], "orbitals"))
+                job->pop_mo = 1;
+            else if (!strncasecmp(opt[i], "threshorbitals=", 15)) {
+                int val = 0;
+                if (!gjf_int(opt[i] + 15, &val) || val < 1 || val > 20)
+                    return gjf_fail(rd, "unsupported Pop option: %s", opt[i]);
+                job->pop_mo = 1;
+                job->pop_thresh = pow(10.0, -(double)val);
+            } else
                 return gjf_fail(rd, "unsupported Pop option: %s", opt[i]);
         }
         return 0;
@@ -1127,9 +1258,14 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     if (!strcasecmp(key, "polar")) {
-        /* static polarizabilities; dynamic, Raman and optical-rotation variants need response the engine lacks */
-        if (nopt)
-            return gjf_fail(rd, "unsupported Polar option: %s", tok);
+        /* static polarizabilities (analytic CPHF by default, or central-FD field_fd when Step=N is given) */
+        for (int i = 0; i < nopt; i++) {
+            int val = 0;
+            if (!strncasecmp(opt[i], "step=", 5) && gjf_int(opt[i] + 5, &val) && val > 0 && val <= 10000)
+                job->polar_step = 0.0001 * (double)val;
+            else
+                return gjf_fail(rd, "unsupported Polar option: %s", opt[i]);
+        }
         r->polar = 1;
         return 0;
     }
@@ -1234,6 +1370,8 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
     if (!(job->press > 0.0))
         job->press = 1.0;
     job->func = r.method >= 0 ? METHODS[r.method].func : GJF_HF;
+    if (job->cas_nroot && job->func != GJF_CASSCF)
+        return gjf_fail(rd, "CAS NRoot needs CASSCF");
     if (r.cis) {
         if ((r.method >= 0 && METHODS[r.method].func != GJF_HF) || r.td || r.tda)
             return gjf_fail(rd, "CIS takes no other method or excited-state keyword");

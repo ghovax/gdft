@@ -469,6 +469,51 @@ static void t_solv_prop(void) {
     char *m = run_mem("# HF/STO-3G BOMD(MaxPoints=2,StepSize=0.2)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
     ASSERT_TRUE(m && strstr(m, "TRJ-Step    2") != NULL);
     free(m);
+    char *m2 = run_mem("# HF/STO-3G BOMD(NTraj=2,MaxPoints=1,StepSize=0.2)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(m2 && strstr(m2, "TRJ-Step    1") != NULL);
+    free(m2);
+    char *m3 = run_mem("# HF/STO-3G ADMP(DKE=0.01,MaxPoints=1,StepSize=0.2)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(m3 && strstr(m3, "Ekin=  0.010000") != NULL);
+    free(m3);
+    char *i1 = run_mem("# HF/STO-3G Int=Acc2E=12\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(i1 && strstr(i1, "E(RHF) =") != NULL);
+    free(i1);
+    char *p1 = run_mem("# HF/STO-3G Polar(Step=2)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(p1 && strstr(p1, "Exact polarizability:") != NULL);
+    free(p1);
+    char *pm = run_mem("# HF/STO-3G Pop(ThreshOrbitals=2)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(pm && strstr(pm, "Condensed to atoms (MO Mulliken weights") != NULL);
+    free(pm);
+    char *m4 = run_mem("# HF/STO-3G BOMD(NTraj=2,NVT,RTemp=300,MaxPoints=1,StepSize=0.2)\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+    ASSERT_TRUE(m4 && strstr(m4, "TRJ-Step    1") != NULL);
+    free(m4);
+    char *m5 = run_mem("# HF/STO-3G BOMD(NSample=2,Sample=Boltzmann,MaxPoints=1,StepSize=0.2)\n\nhf\n\n0 1\nH 0 0 0\nF 0 0 0.917\n", 0);
+    ASSERT_TRUE(m5 && strstr(m5, "TRJ-Step    1") != NULL);
+    free(m5);
+    char *m6 = run_mem("# HF/STO-3G ADMP(NKE=0.015,ElectronMass=0.15,MaxPoints=1,StepSize=0.2)\n\nhf\n\n0 1\nH 0 0 0\nF 0 0 0.917\n", 0);
+    ASSERT_TRUE(m6 && strstr(m6, "Ekin=  0.015000") != NULL);
+    free(m6);
+    char *fv = run_mem("# HF/STO-3G Freq=(Anharmonic,GVPT2)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(fv && strstr(fv, "Anharmonic Frequencies (cm**-1):") != NULL && strstr(fv, "Anharmonic Zero-Point Energy =") != NULL);
+    free(fv);
+    char *fh = run_mem("# HF/STO-3G Freq=(Anharmonic,HDCPT2,RedDim=(1))\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+    ASSERT_TRUE(fh && strstr(fh, "Anharmonic Frequencies (cm**-1):") != NULL);
+    free(fh);
+    char *p2 = run_mem("# HF/STO-3G Polar(Step=5)\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+    ASSERT_TRUE(p2 && strstr(p2, "Exact polarizability:") != NULL);
+    free(p2);
+    char *po = run_mem("# HF/STO-3G Pop(Orbitals)\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+    ASSERT_TRUE(po && strstr(po, "Condensed to atoms (MO Mulliken weights") != NULL);
+    free(po);
+    char *i2 = run_mem("# HF/STO-3G Int=(Acc2E=12,BasisTransform=8)\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+    ASSERT_TRUE(i2 && strstr(i2, "E(RHF) =") != NULL);
+    free(i2);
+    char *sf1 = run_mem("# B3LYP/STO-3G SCRF=(Solvent=Water,Surface=ISWIG)\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+    ASSERT_TRUE(sf1 && strstr(sf1, "E(RB3LYP) =") != NULL);
+    free(sf1);
+    char *sf2 = run_mem("# B3LYP/STO-3G SCRF=(Solvent=Water,Surface=SWIG)\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+    ASSERT_TRUE(sf2 && strstr(sf2, "E(RB3LYP) =") != NULL);
+    free(sf2);
     char *p = run_mem("# HF/STO-3G PBC\n\nh2_chain\n\n0 1\nH 0 0 0\nH 0 0 0.74\nTv 3.0 0 0\n", 0);
     ASSERT_TRUE(p && strstr(p, "PBC: unit-cell energy") != NULL);
     free(p);
@@ -483,6 +528,24 @@ static void t_solv_prop(void) {
     char *b = run_mem("# HF/STO-3G Counterpoise=2\n\nHe2\n\n0 1 0 1 0 1\nHe(Fragment=1) 0 0 0\nHe(Fragment=2) 0 0 2.5\n", 0);
     ASSERT_TRUE(b && strstr(b, "Counterpoise corrected energy") != NULL && strstr(b, "BSSE energy") != NULL);
     free(b);
+}
+
+static void t_cli_edge(void) {
+    /* parser edges through the engine entry: case/whitespace accept, loud rejects fail */
+    run_ok("# hF/sTo-3G sP", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    run_ok("# HF/STO-3G\tSP", "0 1\nH 0 0 0\nH 0 0 0.74\n");
+    char *d = run_mem("# HF/STO-3G B3LYP/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1);
+    ASSERT_TRUE(d && strstr(d, "Error termination") != NULL);
+    free(d);
+    char *g = run_mem("# HF/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n", -1);
+    ASSERT_TRUE(g && strstr(g, "Error termination") != NULL);
+    free(g);
+    char *n = run_mem("# HF/Gen\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1);
+    ASSERT_TRUE(n && strstr(n, "Error termination") != NULL);
+    free(n);
+    char *o = run_mem("# ONIOM(HF/STO-3G)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1);
+    ASSERT_TRUE(o && strstr(o, "Error termination") != NULL);
+    free(o);
 }
 
 int main(int argc, char **argv) {
@@ -500,6 +563,7 @@ int main(int argc, char **argv) {
     t_solv_prop();
     t_cli_gaps();
     t_cli_closure();
+    t_cli_edge();
     t_cli_caps();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

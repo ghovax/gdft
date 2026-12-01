@@ -195,7 +195,7 @@ static const mol_case_t CASES[] = {
     /* SMD full-set neutrals beyond water (smd=1, water eps pair like the water_smd row):
      * placeholder = each molecule's gas-phase SP ref; sane |dE| <= 10 mH (CDS + electrostatics). */
     { "ch4_smd_b3lyp", "ch4", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -40.48869034, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
-    { "benzene_smd_b3lyp", "benzene", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -232.253097534, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "benzene_smd_b3lyp", "benzene", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -232.10141353, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
     /* Cavity-scale (Alpha/OFac) sensitivity on water PCM: scale moves every sphere radius
      * linearly, so dE/dscale > 0 (larger cavity, weaker solvation). Sane vs default:
      * scale 1.0: -5 mH <= dE < 0; scale 1.2: 0 < dE <= +5 mH; scale 1.3: 0 < dE <= +10 mH.

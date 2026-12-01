@@ -229,7 +229,7 @@ typedef struct {
     int root; /* excited state (from 1, in energy order) whose gradient GDFT_FORCE and gdft_opt_run
                * take; 0 takes the ground state */
     int root_tda; /* the root is a Tamm-Dancoff state */
-    int td_noneq; /* non-equilibrium (optical) PCM response; 0 only for TD(EqSolv) */
+    int td_noneq; /* non-equilibrium (optical) PCM response; 0 only for TD(EqSolv); route SCRF(NonEq) selects td_eq=0 so this stays 1 */
     int nosymm; /* no symmetry labels */
     int rel; /* 0: non-relativistic, 1: X2C, 2: DKH2 */
     int nddo; /* 0: ab initio, 1: PM7, 2: PM6, 3: AM1, 4: MNDO, 5: PM3, 6: ZINDO, 7: INDO, 8: CNDO, 9: DFTB */
@@ -253,6 +253,10 @@ typedef struct {
     int cas_maxcyc; /* CASSCF MaxCyc macro cap; 0 keeps CAS_MAXIT=80 (cas.c:15, read at cas.c:347) */
     float cas_conv; /* CASSCF orbital-gradient tolerance (raw); 0 keeps _CAS_GTOL=1e-4 (cas.c:16, read at
                 * cas.c:486 and checked at cas.c:507) */
+    int cas_nroot; /* CASSCF state-average/target root count; 0/1 keeps the lowest-root-specific path
+                * bit-identically (cas.c:383 resolves nroot; the nroot == 1 legs at cas.c:482 and cas.c:514
+                * run the legacy solve verbatim). k > 1 averages the lowest-k RDMs with equal weights
+                * (cas.c:320) and reports root k; NRoot stays rejected loud at the route until A wires it */
     int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps CPHF_MAXIT=60 (cphf.c:14, read at cphf.c:47) */
     float cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 float (cphf.c:17, read at cphf.c:48) */
     double dfit_tol; /* DensityFit Convergence screening; 0.0 keeps _DFIT_TOL=1e-8 (dfit.c:7, read at dfit.c:21) */
@@ -549,6 +553,8 @@ double gdft_solv_radius_model(int model, int z, double alpha);
 int gdft_solv_extit_done(int cycle, int maxit, double dq, double qconv, double dp, double pdens);
 /* Single point, forces or excited states; returns 0 on success. */
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
+/* Numerical electric-field static polarizabilities by central finite differences of the dipole moment. */
+int gdft_field_fd_run(const gdft_job *job, double field, double *alpha);
 /* Semi-diagonal VPT2 anharmonic frequencies and ZPE from finite differences of analytical gradients along normal
  * modes. */
 int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, const float *wnum, int nmode,

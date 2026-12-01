@@ -315,6 +315,39 @@ int main(void) {
     ASSERT_EQ(gdft_solv_extit_done(0, 50, 1e-9, 1e-8, 1e-9, 1e-8), 1);
     ASSERT_EQ(gdft_solv_extit_done(0, 50, 1e-7, 1e-8, 1e-9, 1e-8), 0);
     ASSERT_EQ(gdft_solv_extit_done(0, 50, 1e-9, 1e-8, 1e-7, 1e-8), 0);
+
+    /* mixed-solvent epsilon sweep + n-hexane low end: IEFPCM/CPCM static prefactors at
+     * the sweep epsilons (5/20/40, water optical held) and hexane-class eps 1.8819.
+     * These lock the exact response the test_mol sweep/hexane rows and the solv_pyscf
+     * mix and hexane oracle cases measure against (ground-state SCF uses the static channel). */
+    ASSERT_NEAR(gdft_solv_feps(5.0, 1, 0), 4.0 / 5.0, 1e-12);
+    ASSERT_NEAR(gdft_solv_feps(5.0, 0, 0), 4.0 / 6.0, 1e-12);
+    ASSERT_NEAR(gdft_solv_feps(20.0, 1, 0), 19.0 / 20.0, 1e-12);
+    ASSERT_NEAR(gdft_solv_feps(40.0, 1, 0), 39.0 / 40.0, 1e-12);
+    ASSERT_NEAR(gdft_solv_feps(1.8819, 1, 0), 0.8819 / 1.8819, 1e-12);
+    ASSERT_NEAR(gdft_solv_feps(1.8819, 0, 0), 0.8819 / 2.8819, 1e-12);
+    /* static-channel response is monotone in eps across the whole sweep into hexane */
+    ASSERT_TRUE(gdft_solv_feps(1.8819, 1, 0) < gdft_solv_feps(5.0, 1, 0));
+    ASSERT_TRUE(gdft_solv_feps(5.0, 1, 0) < gdft_solv_feps(20.0, 1, 0));
+    ASSERT_TRUE(gdft_solv_feps(20.0, 1, 0) < gdft_solv_feps(40.0, 1, 0));
+    ASSERT_TRUE(gdft_solv_feps(40.0, 1, 0) < gdft_solv_feps(78.3553, 1, 0));
+    /* doubly/triply-charged spot checks: UFF (solv.c H..Kr) Al = 2.2495 A, Ca = 1.6995 A;
+     * Bondi/SMD: Al = 1.84 A, Ca = 2.31 A. Cavity rows below carry the default 1.1x scale. */
+    ASSERT_NEAR(gdft_solv_radius_model(0, 13, 0.0), gdft_solv_radius(13), 0.0);
+    ASSERT_NEAR(gdft_solv_radius_model(0, 20, 0.0), gdft_solv_radius(20), 0.0);
+    ASSERT_NEAR(gdft_solv_radius(13), 2.2495, 1e-6);
+    ASSERT_NEAR(gdft_solv_radius(20), 1.6995, 1e-6);
+    ASSERT_NEAR(gdft_solv_radius_model(1, 13, 0.0), 1.84, 1e-6);
+    ASSERT_NEAR(gdft_solv_radius_model(1, 20, 0.0), 2.31, 1e-6);
+    ASSERT_NEAR(gdft_smd_radius(13, 0.0), 1.84, 1e-12);
+    ASSERT_NEAR(gdft_smd_radius(20, 0.0), 2.31, 1e-12);
+    ASSERT_NEAR(gdft_solv_cavity_radius(0, 13, 0.0, 0.0, 0, 0.0), 1.1f * 2.2495f, 1e-6);
+    ASSERT_NEAR(gdft_solv_cavity_radius(0, 20, 0.0, 0.0, 0, 0.0), 1.1f * 1.6995f, 1e-6);
+    /* cavity-scale slope at unit level: explicit 1.1 reproduces the 0.0 default, and the
+     * radius grows strictly with scale, so the test_mol Alpha rows document dE/dscale > 0. */
+    ASSERT_NEAR(gdft_solv_cavity_radius(0, 8, 0.50, 1.1, 0, 0.0), gdft_solv_cavity_radius(0, 8, 0.50, 0.0, 0, 0.0), 0.0);
+    ASSERT_TRUE(gdft_solv_cavity_radius(0, 8, 0.50, 1.0, 0, 0.0) < gdft_solv_cavity_radius(0, 8, 0.50, 1.2, 0, 0.0));
+    ASSERT_TRUE(gdft_solv_cavity_radius(0, 8, 0.50, 1.2, 0, 0.0) < gdft_solv_cavity_radius(0, 8, 0.50, 1.3, 0, 0.0));
     ASSERT_EQ(gdft_solv_extit_done(0, 0, 1e-9, 0.0, 1e-9, 0.0), 1);
     ASSERT_EQ(gdft_solv_extit_done(1000, 0, 1.0, 0.0, 1.0, 0.0), 1);
 
@@ -335,6 +368,20 @@ int main(void) {
     ASSERT_EQ(gdft_pcm_solve(&bl, 2, 1, tf, tpr, tq, 0), 0);
     ASSERT_NEAR(tq[0], -tq[1], 1e-6);
     ASSERT_NEAR(tq[0], -0.9f * 0.7f / (dd - oo), 1e-5);
+
+    /* Wave-2 solv.c helpers: surface mode, a0 offset, sphere_on_h, rmin floor, nsph cap */
+    ASSERT_EQ(gdft_solv_surface_mode(0), 0);
+    ASSERT_EQ(gdft_solv_surface_mode(1), 1);
+    ASSERT_EQ(gdft_solv_surface_mode(42), 1);
+    ASSERT_EQ(gdft_solv_has_sphere(1, 0), 1);
+    ASSERT_EQ(gdft_solv_has_sphere(1, 1), 0);
+    ASSERT_EQ(gdft_solv_has_sphere(8, 1), 1);
+    ASSERT_NEAR(gdft_solv_floor_radius(1.2f, 1.5), 1.5f * 1.8897261246f, 1e-5);
+    ASSERT_NEAR(gdft_solv_floor_radius(3.2f, 1.5), 3.2f, 1e-6);
+    ASSERT_EQ(gdft_solv_nsph_eff(0, 5), 5);
+    ASSERT_EQ(gdft_solv_nsph_eff(3, 5), 3);
+    ASSERT_EQ(gdft_solv_nsph_eff(9, 5), 5);
+    ASSERT_TRUE(gdft_solv_cavity_radius(0, 8, 0.0, 0.0, 0, 0.2) > gdft_solv_cavity_radius(0, 8, 0.0, 0.0, 0, 0.0));
 
     return _gdft_nfail ? 1 : 0;
 }

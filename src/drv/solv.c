@@ -4,7 +4,11 @@
 #include "priv.h"
 #include "tbls.h"
 
-/* UFF van der Waals radii in angstrom, from hydrogen to krypton, and their scale in the cavity */
+/* UFF van der Waals radii in angstrom, from hydrogen to krypton, and their scale in the cavity.
+ * PySCF-harness mirror note (tests/solv_pyscf.py): pyscf/solvent/pcm.py PCM.build passes
+ * radii_table straight to gen_surface, which indexes rad[atomic_number] with coords in bohr --
+ * so the harness table must be keyed by int Z with values in bohr (angstrom / BOHR). The engine
+ * table here correctly stays in angstrom (BOHR_ANG applied at the cavity build below). */
 static const float UFF_RADII[36] = { 1.4430f, 1.1810f, 1.2255f, 1.3725f, 2.0415f, 1.9255f, 1.8300f, 1.7500f, 1.6820f,
     1.6215f, 1.4915f, 1.5105f, 2.2495f, 2.1475f, 2.0735f, 2.0175f, 1.9735f, 1.9340f,
     1.9060f, 1.6995f, 1.6475f, 1.5875f, 1.5720f, 1.5115f, 1.4805f, 1.4560f, 1.4360f,
