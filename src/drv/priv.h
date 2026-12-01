@@ -171,7 +171,7 @@ void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads);
 void gdft_grid_free(gdft_grid *g);
 /* add the potentials of the atoms of m to the core Hamiltonian mat (nao, nao), and their derivative contracted with
  * the total density to grad (natm, 3); 0, or -1 when out of memory */
-int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *mat);
+int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *mat, double screen);
 int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, float *grad);
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
@@ -245,9 +245,11 @@ typedef struct {
     void *pairs;
 } gdft_cosx;
 
+double gdft_cosx_pair_tol(const gdft_job *job);
+int gdft_sosc_accept(int sosc, int last_sosc, double e_tot, double base, int fails);
 int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
     const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
-    const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads);
+    const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads, double pair_tol);
 void gdft_cosx_free(gdft_cosx *cx);
 int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
     const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
