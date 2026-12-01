@@ -765,7 +765,9 @@ void gdft_sw_grad(const float *pts, const int64_t *own, const float *ctrs, const
             for (int axis = 0; axis < 3; axis++) {
                 const float term = scl * (ctrs[3 * atom + axis] - pts[3 * p + axis]);
                 out[3 * atom + axis] += term;
-                out[3 * owner + axis] -= term;
+                /* fixed extra spheres (owner < 0) hold still: no reaction row */
+                if (owner >= 0)
+                    out[3 * owner + axis] -= term;
             }
         }
     }
@@ -794,7 +796,8 @@ void gdft_switch_deriv(const float *pts, const int64_t *own, const float *ctrs,
                 for (int axis = 0; axis < 3; axis++) {
                     const float term = scl * (ctrs[3 * atom + axis] - pts[3 * p + axis]);
                     out[(3 * atom + axis) * npt + p] += term;
-                    out[(3 * owner + axis) * npt + p] -= term;
+                    if (owner >= 0)
+                        out[(3 * owner + axis) * npt + p] -= term;
                 }
             }
         }
@@ -831,7 +834,8 @@ void gdft_sw_hess(const float *pts, const int64_t *owners, const float *ctrs, co
                 for (int axis = 0; axis < 3; axis++) {
                     const float term = rat * (ctrs[3 * atom + axis] - pts[3 * p + axis]);
                     slopes[3 * atom + axis] = term;
-                    slopes[3 * owner + axis] -= term;
+                    if (owner >= 0)
+                        slopes[3 * owner + axis] -= term;
                 }
             }
             for (int64_t h0 = 0; h0 < natom; h0++)

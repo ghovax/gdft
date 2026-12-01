@@ -5,7 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* SMD solvent-accessible-surface probe radius in angstrom (Marenich-Cramer-Truhlar default 0.40) */
 #define SOLV_R 0.40
+
+/* staged RSolv probe radius: positive fields override, non-positive keeps the SOLV_R default */
+double gdft_smd_probe_radius(double field) {
+    return field > 0.0 ? field : SOLV_R;
+}
 #define TO_KCAL 627.509451
 
 /* Mantina-Valero-Cramer-Truhlar (2010) / Bondi (1964) van der Waals radii in Angstrom for Z = 1..102 */
@@ -683,7 +689,7 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
         for (int x = 0; x < 3; x++)
             c[3 * a + x] = job->xyz[3 * a + x] * toangs;
         const int z = m->z[a];
-        rad[a] = (z >= 1 && z <= 102 ? BONDI[z - 1] : 2.00) + SOLV_R;
+        rad[a] = (z >= 1 && z <= 102 ? BONDI[z - 1] : 2.00) + gdft_smd_probe_radius(job->solv_rsolv);
     }
     double sigma[151], hsigma[151], cssigm = 0.0;
     smd_tbl(job, sigma, hsigma, &cssigm);

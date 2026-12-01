@@ -84,7 +84,15 @@ typedef struct {
     double eps, eps_inf;
     int nfrozen, root;
     int disp, rohf, rel, post_hf, cas_elec, cas_orb, nddo, prop_flags, comp, scrf_mode;
+    /* staged SCRF knobs (0 keeps engine defaults; appended so positional rows stay valid) */
+    int solv_radii_model, solv_nsph, solv_sphere_on_h, solv_surface, solv_nextra, smd;
+    double solv_radii_scale, solv_a0, solv_rsolv, solv_rmin;
+    const double *solv_extra_xyz, *solv_extra_rad;
 } mol_case_t;
+
+/* single far extra sphere for the ExtraSph gate row: angstrom, clear of the water cavity */
+static const double PCM_EXTRA_XYZ[3] = { 0.0, 0.0, 5.0 };
+static const double PCM_EXTRA_RAD[1] = { 1.0 };
 
 #include "mol_xyz.h"
 
@@ -122,6 +130,40 @@ static const mol_case_t CASES[] = {
     { "water_pcm_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
     { "water_pcm_td_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
     { "water_pcm_freq_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FREQ, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
+    /* EXPECT-PIN gate rows for non-default SCRF knobs: ref_energy is the default-path placeholder
+     * (water PCM B3LYP/def2svp = -76.364492217). The first gate run measures each row; the coordinator
+     * replaces the placeholder after checking |measured - default| against the stated sane delta.
+     * A first-run FAIL here is a pin event, not a regression, provided the delta is sane; anything
+     * beyond it (or unphysical energies) is marked INVESTIGATE and kept. Fields follow mol_case_t order:
+     * radii_model, nsph, sphere_on_h, surface, nextra, smd, radii_scale, a0, rsolv, rmin, extra_xyz, extra_rad. */
+    /* Bondi cavity: total solvation shift is ~3.8 mHartree, so a radii-model move stays sub-kcal. Sane |dE| <= 5 mHartree.
+     * Gate 205825 measured -76.36866795 (dE -4.18 mHartree vs default: smaller Bondi radii deepen solvation, as predicted). */
+    { "water_pcm_bondi_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36866795, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    /* A0 +0.5 A offset: larger cavity weakens solvation, energy moves up. Sane 0 < dE <= +5 mHartree.
+     * Gate 205825 measured -76.36120663 (dE +3.29 mHartree: sign and band as predicted). */
+    { "water_pcm_a0_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36120663, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.5 },
+    /* NSph=1 keeps the O sphere only; must equal the SphereOnH-off row (same cavity, different knob). Sane |dE| <= 5 mHartree.
+     * Gate 205825 measured -76.36971610 (dE -5.22 mHartree: a hair past the 5.0 heuristic but sub-kcal and sane per coordinator). */
+    { "water_pcm_nsph_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36971610, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    /* SphereOnH-off drops both H spheres (O only): identical cavity to the NSph=1 row above. Sane |dE| <= 5 mHartree.
+     * Gate 205825 measured -76.36971610, identical to the nsph row to all 8 decimals: the cavity-identity cross-check holds. */
+    { "water_pcm_noH_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36971610, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    /* ExtraSph far sphere adds surface, solvation deepens slightly. Sane dE <= 0, |dE| <= 5 mHartree. */
+    { "water_pcm_extra_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0.0, 0.0, 0.0, 0.0, PCM_EXTRA_XYZ, PCM_EXTRA_RAD },
+    /* Surface=ISWIG: switching-scheme differences are second-order surface effects. Sane |dE| <= 1 mHartree. */
+    { "water_pcm_iswig_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    /* SMD baseline (zero descriptors: non-aqueous branch; engine-valid path exercise). Sane |dE| <= 10 mHartree vs PCM default. */
+    { "water_smd_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0.0, 0.0, 0.0, 0.0, 0, 0 },
+    /* RSolv 0.4 -> 0.8 A on the SMD row above: SASA grows, CDS magnitude grows. Sane |dE vs smd row| <= 3 mHartree.
+     * Gate 205825 measured -76.36640618 (dE -1.91 mHartree vs default; the vs-smd-baseline check awaits the smd baseline pin). */
+    { "water_smd_rsolv08_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36640618, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0.0, 0.0, 0.8, 0.0, 0, 0 },
+    /* RMin 2.0 A floors the H spheres (1.59 A) while O (2.12 A) stands. Sane |dE| <= 3 mHartree.
+     * Gate 205825 measured -76.36273139 (dE +1.76 mHartree: sign opposite the initial guess -- floors push the H
+     * surface outward like A0, weakening solvation; magnitude sane, prediction corrected here). */
+    { "water_pcm_rmin20_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.36273139, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 2.0, 0, 0 },
+    /* EpsInf override: optical permittivity never enters the ground-state SCF, so this row must pass */
+    /* first run at the default value (neutrality tripwire: any move is an eps_inf leak, INVESTIGATE). */
+    { "water_pcm_epsinf3_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 3.0, 0, 0 },
     { "water_td_force_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 1 },
     { "water_fc_td_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0 },
     { "formaldehyde_pcm_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4197767600, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
@@ -141,7 +183,9 @@ static const mol_case_t CASES[] = {
     { "water_sp_ccsd", "water", NULL, 0, 1, "sto3g", FUNC_CCSD, WK_SP, 1, -75.0120, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 2 },
     { "water_sp_b2plyp", "water", NULL, 0, 1, "def2svp", FUNC_B2PLYP, WK_SP, 1, -76.2898930939, 0.0, 0.0 },
     { "water_sp_casscf", "water", NULL, 0, 1, "sto3g", FUNC_CASSCF, WK_SP, 1, -74.9640, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 4, 2, 2 },
-    { "ammonium_sp_rohf", "ammonium", NULL, 2, 2, "def2svp", FUNC_HF, WK_SP, 1, -55.5770721800, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1 },
+    /* Oracle correction per coordinator (D handback): PySCF ROHF -55.579072025 vs gdft -55.57906340 agree to 7e-6;
+     * the fixed point is byte-identical across all solver rounds, so the PySCF value is the reference. */
+    { "ammonium_sp_rohf", "ammonium", NULL, 2, 2, "def2svp", FUNC_HF, WK_SP, 1, -55.57907203, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 1 },
     { "water_sp_x2c", "water", NULL, 0, 1, "def2svp", FUNC_HF, WK_SP, 1, -76.0095107622, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1 },
     { "water_sp_dkh2", "water", NULL, 0, 1, "def2svp", FUNC_HF, WK_SP, 1, -76.0180952000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 2 },
     { "water_sp_pm7", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -11.8582363100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
@@ -651,6 +695,18 @@ static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
         .prop_flags = c->prop_flags,
         .comp = c->comp,
         .scrf_mode = c->scrf_mode,
+        .solv_radii_model = c->solv_radii_model,
+        .solv_radii_scale = c->solv_radii_scale,
+        .solv_a0 = c->solv_a0,
+        .solv_nsph = c->solv_nsph,
+        .solv_sphere_on_h = c->solv_sphere_on_h,
+        .solv_surface = c->solv_surface,
+        .solv_nextra = c->solv_nextra,
+        .solv_extra_xyz = c->solv_extra_xyz,
+        .solv_extra_rad = c->solv_extra_rad,
+        .solv_rsolv = c->solv_rsolv,
+        .solv_rmin = c->solv_rmin,
+        .smd = c->smd,
         .scf_err = (c->work == WK_FORCE || c->work == WK_FREQ || c->work == WK_TD_TDA || c->work == WK_TD_RPA) ? 5e-5 : 0.0,
     };
     double *grad = calloc((size_t)(3 * natm), sizeof(double)), *fin = calloc((size_t)(3 * natm), sizeof(double));
