@@ -2,6 +2,11 @@
 #include "gdft_arena.h"
 #include "priv.h"
 
+enum { _EPR_MAXATM = 512 };
+static const double _EPR_MHZ = 4476.307;
+static const double _EPR_ALPHA2 = 5.32513545e-5;
+static const double _EPR_GAP_CUT = 1e-4;
+
 /* Nuclear g-factors for common isotopes */
 static double nuc_g(int z) {
     switch (z) {
@@ -76,7 +81,7 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     }
 
     double *ao = gdft_take((size_t)n * sizeof(double));
-    for (int a = 0; a < m->natm && a < 512; a++) {
+    for (int a = 0; a < m->natm && a < _EPR_MAXATM; a++) {
         memset(ao, 0, (size_t)n * sizeof(double));
         for (int sh = 0; sh < m->nbas; sh++) {
             const int l = m->bas[sh * 8 + 1], nc = m->bas[sh * 8 + 3];
@@ -92,7 +97,7 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
             for (int64_t nu = 0; nu < n; nu++)
                 rho_s += ao[mu] * (double)pspin[mu * n + nu] * ao[nu];
         /* 8*pi/3 * g_e * beta_e * beta_N / h in MHz/bohr^-3 = 4476.307 * g_N */
-        spec->epr_aiso[a] = 4476.307 * nuc_g(m->zval[a]) * rho_s;
+        spec->epr_aiso[a] = _EPR_MHZ * nuc_g(m->zval[a]) * rho_s;
     }
 
     /* Perturbative g-tensor shift Delta g (ppm) via angular momentum L = r x p */
@@ -105,7 +110,7 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
             float *l_ao = gdft_vec_ints(job->ci->rxp, m, env, 3, job->nthreads);
             if (l_ao) {
                 const int64_t o = m->nel[0], v = nmo - o;
-                const double alpha2 = 5.32513545e-5; /* alpha^2 */
+                const double alpha2 = _EPR_ALPHA2; /* alpha^2 */
                 double zeff = 0.0;
                 for (int a = 0; a < m->natm; a++)
                     zeff += (double)m->zval[a];
@@ -119,7 +124,7 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                                 for (int64_t nu = 0; nu < n; nu++)
                                     lm += (double)w->C_f[mu * nmo + i] * (double)l_ao[c * nn + mu * n + nu] * (double)w->C_f[nu * nmo + o + a];
                             const double gap = w->eps[o + a] - w->eps[i];
-                            if (gap > 1e-4)
+                            if (gap > _EPR_GAP_CUT)
                                 dg += (lm * lm) / gap;
                         }
                     spec->epr_dg[c] = -1e6 * alpha2 * zeff * dg;

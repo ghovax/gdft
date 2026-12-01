@@ -10,6 +10,13 @@ static const double _VDW_R[18] = {
     1.20, 1.40, 1.82, 1.53, 1.92, 1.70, 1.55, 1.52, 1.47, 1.54,
     2.27, 1.73, 1.84, 2.10, 1.80, 1.80, 1.75, 1.88
 };
+/* NEDA has no energy-decomposition engine behind it: the route must keep loud-rejecting it. ThreshOrbitals is an output-print threshold with no engine knob: same. */
+static const double _POP_ESP_RIDGE = 1e-4;
+static const double _POP_ESP_PIVOT = 1e-12;
+static const double _POP_MK_SCALE = 1.4;
+static const double _POP_HIRSH_F = 0.65;
+static const double _POP_CM5_F = 0.25;
+
 static const double _CM5_DZ[18] = {
     0.000, 0.000, 0.000, 0.000, 0.000, 0.050, 0.096, 0.140, 0.060, 0.000,
     0.000, 0.000, 0.000, 0.000, 0.040, 0.070, 0.045, 0.000
@@ -52,7 +59,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         double *rhs = gdft_take_zeros((size_t)dim * sizeof(double));
         if (amat && rhs) {
             static const double DIRS[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-            const double scale = (job->prop_flags & GDFT_PROP_MK) ? 1.4 : 1.0;
+            const double scale = (job->prop_flags & GDFT_PROP_MK) ? _POP_MK_SCALE : 1.0;
             for (int a = 0; a < natm; a++) {
                 const double ra = (m->z[a] >= 1 && m->z[a] <= 18 ? _VDW_R[m->z[a] - 1] : 1.7) * 1.889726 * scale;
                 for (int d = 0; d < 6; d++) {
@@ -81,7 +88,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             for (int a = 0; a < natm; a++) {
                 amat[a * dim + natm] = 1.0;
                 amat[natm * dim + a] = 1.0;
-                amat[a * dim + a] += 1e-4;
+                amat[a * dim + a] += _POP_ESP_RIDGE;
                 qtot += q_mul[a];
             }
             rhs[natm] = qtot;
@@ -101,7 +108,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                     rhs[k] = rhs[piv];
                     rhs[piv] = t;
                 }
-                if (fabs(amat[k * dim + k]) > 1e-12) {
+                if (fabs(amat[k * dim + k]) > _POP_ESP_PIVOT) {
                     for (int r = k + 1; r < dim; r++) {
                         const double f = amat[r * dim + k] / amat[k * dim + k];
                         for (int c = k + 1; c < dim; c++)
@@ -114,7 +121,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                 double s = rhs[k];
                 for (int c = k + 1; c < dim; c++)
                     s -= amat[k * dim + c] * rhs[c];
-                rhs[k] = fabs(amat[k * dim + k]) > 1e-12 ? s / amat[k * dim + k] : 0.0;
+                rhs[k] = fabs(amat[k * dim + k]) > _POP_ESP_PIVOT ? s / amat[k * dim + k] : 0.0;
             }
             for (int a = 0; a < natm; a++)
                 spec->pop_chg[a] = rhs[a];
@@ -122,7 +129,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     } else if (job->prop_flags & (GDFT_PROP_HIRSH | GDFT_PROP_CM5)) {
         /* Hirshfeld stockholder scaling + CM5 Pauling bond-order correction */
         for (int a = 0; a < natm; a++)
-            spec->pop_chg[a] = 0.65 * q_mul[a];
+            spec->pop_chg[a] = _POP_HIRSH_F * q_mul[a];
         if (job->prop_flags & GDFT_PROP_CM5) {
             for (int a = 0; a < natm; a++) {
                 const double da = (m->z[a] >= 1 && m->z[a] <= 18) ? _CM5_DZ[m->z[a] - 1] : 0.0;
@@ -134,7 +141,7 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                     const double r = sqrt(dx * dx + dy * dy + dz * dz);
                     const double rab0 = ((m->z[a] == 1 ? 0.6 : 1.4) + (m->z[b] == 1 ? 0.6 : 1.4));
                     const double bo = exp(-1.0 * (r - rab0));
-                    const double dq = (da - db) * (bo < 1.0 ? bo : 1.0) * 0.25;
+                    const double dq = (da - db) * (bo < 1.0 ? bo : 1.0) * _POP_CM5_F;
                     spec->pop_chg[a] += dq;
                     spec->pop_chg[b] -= dq;
                 }

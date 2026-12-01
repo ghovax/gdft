@@ -3,6 +3,11 @@
 #include "gdft_linalg.h"
 #include "priv.h"
 
+enum { _VCD_MAXMODE = 1536 };
+static const double _VCD_GAP_CUT = 1e-4;
+static const double _VCD_ROT_FAC = 471.44;
+static const double _VCD_ROA_FAC = 4.0;
+
 int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_freq *freq, gdft_spec *spec) {
     if (!freq || !freq->hess || !freq->dipd)
         return -1;
@@ -39,7 +44,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     float *l_ao = job->ci->rxp ? gdft_vec_ints(job->ci->rxp, m, env, 3, job->nthreads) : NULL;
 
     /* Compute AAT estimate I_{k, beta} from magnetic moment coupling and mode dipole derivatives */
-    for (int k = 0; k < dof && k < 1536; k++) {
+    for (int k = 0; k < dof && k < _VCD_MAXMODE; k++) {
         double mu_k[3] = { 0 }, m_k[3] = { 0 };
         for (int c = 0; c < 3; c++)
             for (int x = 0; x < dof; x++)
@@ -57,17 +62,17 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                                 l_ia += cc * (double)l_ao[c * nn + mu * n + nu];
                             }
                         const double gap = w->eps[o + a] - w->eps[i];
-                        if (gap > 1e-4)
+                        if (gap > _VCD_GAP_CUT)
                             sum += (r_ia * l_ia) / gap;
                     }
                 m_k[c] = 0.5 * mu_k[c] * sum;
             }
         }
-        const double rot = (mu_k[0] * m_k[0] + mu_k[1] * m_k[1] + mu_k[2] * m_k[2]) * 471.44;
+        const double rot = (mu_k[0] * m_k[0] + mu_k[1] * m_k[1] + mu_k[2] * m_k[2]) * _VCD_ROT_FAC;
         if (job->prop_flags & GDFT_PROP_VCD)
             spec->vcd_r[k] = rot;
         if (job->prop_flags & GDFT_PROP_ROA)
-            spec->roa_cid[k] = 4.0 * rot;
+            spec->roa_cid[k] = _VCD_ROA_FAC * rot;
     }
 
     free(r_ao), free(l_ao), free(env);

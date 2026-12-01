@@ -131,5 +131,66 @@ int main(void) {
         ASSERT_NEAR(col_sum, 0.0f, 1e-4);
     }
 
+    /* Symmetry tolerance edge: a C2y operation broken by a 0.05 bohr shift is not a symmetry,
+     * while the identity always is (NULL rmsd sink). */
+    const float h2o_bent[9] = { 0.0f, 0.0f, 0.0f, 1.0f, 1.05f, 0.0f, -1.0f, 1.0f, 0.0f };
+    int64_t noperm[3] = { 0 };
+    ASSERT_EQ(gdft_chem_mop(3, h2o_bent, h2o_z, c2y, 1e-4f, noperm, NULL), 0);
+    const float ident[9] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+    int64_t idperm[3] = { 0 };
+    ASSERT_EQ(gdft_chem_mop(3, h2o_x, h2o_z, ident, 1e-4f, idperm, NULL), 1);
+    ASSERT_EQ(idperm[0], 0);
+    ASSERT_EQ(idperm[1], 1);
+    ASSERT_EQ(idperm[2], 2);
+
+    /* Single-atom, unit-weight inertia: centroid on the atom, zero moments. */
+    const float one_x[3] = { 1.5f, -2.0f, 0.5f };
+    float one_ctr[3] = { 0 }, one_ev[3] = { -1.0f, -1.0f, -1.0f }, one_ax[9] = { 0 };
+    ASSERT_EQ(gdft_chem_iaxes(1, one_x, NULL, &bl, one_ctr, one_ev, one_ax), 0);
+    ASSERT_NEAR(one_ctr[0], 1.5f, 1e-6);
+    ASSERT_NEAR(one_ctr[1], -2.0f, 1e-6);
+    ASSERT_NEAR(one_ctr[2], 0.5f, 1e-6);
+    ASSERT_NEAR(one_ev[0], 0.0f, 1e-6);
+    ASSERT_NEAR(one_ev[1], 0.0f, 1e-6);
+    ASSERT_NEAR(one_ev[2], 0.0f, 1e-6);
+
+    /* Far-field model Hessian: fully damped pairs leave an exactly zero Hessian. */
+    const int64_t zfar[2] = { 1, 1 };
+    const float xfar[6] = { 0.0f, 0.0f, 0.0f, 50.0f, 0.0f, 0.0f };
+    const float fexp[1] = { 1.0f }, fref[1] = { 2.0f };
+    float hfar[36] = { 0 };
+    ASSERT_EQ(gdft_chem_mhess(2, zfar, xfar, 0.45f, 0.15f, 0.05f, fexp, fref, 1e-6f, 1e-4f, 1e-4f, hfar), 0);
+    for (int i = 0; i < 36; i++)
+        ASSERT_NEAR(hfar[i], 0.0f, 1e-6);
+
+    /* Basis-correction cutoff edge: pairs past the cutoff contribute exactly nothing. */
+    const int64_t zcut[2] = { 1, 1 };
+    const float xcut[6] = { 0.0f, 0.0f, 0.0f, 50.0f, 0.0f, 0.0f };
+    const float csl[1] = { 1.2f }, cinc[1] = { 0.5f }, cvc[1] = { 1.0f };
+    double e_cut = -1.0;
+    float g_cut[6] = { 9.0f, 9.0f, 9.0f, 9.0f, 9.0f, 9.0f };
+    ASSERT_EQ(gdft_gcp_e_grad(2, zcut, xcut, csl, cinc, cvc, 0.5f, 1.0f, 1.0f, 1.0f, 10.0f, 1e-8f, &e_cut, g_cut), 0);
+    ASSERT_NEAR(e_cut, 0.0, 1e-12);
+    for (int i = 0; i < 6; i++)
+        ASSERT_NEAR(g_cut[i], 0.0f, 1e-6);
+    const float srad[1] = { 1.5f };
+    ASSERT_EQ(gdft_srb_e_grad(2, zcut, xcut, srad, 0.1f, 2.0f, 10.0f, &e_cut, g_cut), 0);
+    ASSERT_NEAR(e_cut, 0.0, 1e-12);
+    for (int i = 0; i < 6; i++)
+        ASSERT_NEAR(g_cut[i], 0.0f, 1e-6);
+
+    /* Driver entry guards reject degenerate setups without touching an SCF (fail-if-broken pins). */
+    gdft_job dj;
+    memset(&dj, 0, sizeof(dj));
+    gdft_oniom_spec dsp;
+    memset(&dsp, 0, sizeof(dsp));
+    gdft_res dres;
+    memset(&dres, 0, sizeof(dres));
+    dsp.nlayers = 1;
+    ASSERT_EQ(gdft_oniom_run(&dj, &dsp, GDFT_SP, 0, NULL, &dres), -1);
+    dsp.nlayers = 4;
+    ASSERT_EQ(gdft_oniom_run(&dj, &dsp, GDFT_SP, 0, NULL, &dres), -1);
+    ASSERT_EQ(gdft_pbc_run(&dj, GDFT_SP, &dres), -1);
+
     return _gdft_nfail ? 1 : 0;
 }

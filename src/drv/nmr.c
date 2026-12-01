@@ -4,6 +4,9 @@
 
 /* 1e6 / c^2 in a.u. -> ppm */
 static const double NMR_PPM = 53.2513545;
+/* Response-gap floor. NMR(Atoms=/NotAtoms=) selections are output filters over the full per-atom tensors filled below; the section reader is a frontend request. */
+static const float _NMR_GAP_CUT = 1e-4f;
+enum { _NMR_MAXATM = 512 };
 
 int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
     const gdft_cint *ci = job->ci;
@@ -51,7 +54,7 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 const float gap = (float)(w->eps[o + a] - w->eps[i]);
-                u_ov[b * o * v + i * v + a] = gap > 1e-4f ? -h1_mo[b * o * v + i * v + a] / gap : 0.0f;
+                u_ov[b * o * v + i * v + a] = gap > _NMR_GAP_CUT ? -h1_mo[b * o * v + i * v + a] / gap : 0.0f;
             }
         /* Antisymmetric perturbed density D1^B = C_o U_ov C_v^T - C_v U_ov^T C_o^T - C_o S1_oo C_o^T */
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0f, occ, o, u_ov + b * o * v, v, 0.0f, tmp, v);
@@ -64,7 +67,7 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
 
     /* Per-atom shielding tensor: diamagnetic (giao_a11) + paramagnetic (prinvxp) */
     float *dia = ci->giao_a11 ? gdft_vec_ints(ci->giao_a11, m, env, 9, job->nthreads) : NULL;
-    for (int a = 0; a < m->natm && a < 512; a++) {
+    for (int a = 0; a < m->natm && a < _NMR_MAXATM; a++) {
         env[4] = m->xyz_d[3 * a + 0]; /* PTR_RINV_ORIG = 4..6 in libcint */
         env[5] = m->xyz_d[3 * a + 1];
         env[6] = m->xyz_d[3 * a + 2];

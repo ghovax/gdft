@@ -3,6 +3,16 @@
 #include "gdft_arena.h"
 #include "priv.h"
 
+enum { _NBO_MAXBOND = 512 };
+static const float _NBO_S_CUT = 1e-10f;
+static const float _NBO_CORE_OCC = 1.90f;
+static const float _NBO_BOND_OCC = 1.50f;
+static const float _NBO_POL_CUT = 0.1f;
+static const float _NBO_DON_OCC = 0.8f;
+static const float _NBO_ACC_OCC = 0.5f;
+static const double _NBO_E2_GAP = 0.05;
+static const double _NBO_H2KCAL = 627.5095;
+
 int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
@@ -35,8 +45,8 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     memset(s_half, 0, (size_t)nn * sizeof(float));
     memset(s_minv, 0, (size_t)nn * sizeof(float));
     for (int64_t k = 0; k < n; k++) {
-        const float sh = s_val[k] > 1e-10f ? sqrtf(s_val[k]) : 0.0f;
-        const float si = s_val[k] > 1e-10f ? 1.0f / sh : 0.0f;
+        const float sh = s_val[k] > _NBO_S_CUT ? sqrtf(s_val[k]) : 0.0f;
+        const float si = s_val[k] > _NBO_S_CUT ? 1.0f / sh : 0.0f;
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = 0; j < n; j++) {
                 const float vv = s_vec[k * n + i] * s_vec[k * n + j];
@@ -87,7 +97,7 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     float *p_bond = gdft_take((size_t)nn * sizeof(float));
     memcpy(p_bond, p_nao, (size_t)nn * sizeof(float));
     for (int64_t i = 0; i < n; i++) {
-        if (p_nao[i * n + i] >= 1.90f) {
+        if (p_nao[i * n + i] >= _NBO_CORE_OCC) {
             for (int64_t j = 0; j < n; j++)
                 p_bond[i * n + j] = p_bond[j * n + i] = 0.0f;
         }
@@ -116,7 +126,7 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                 if (mu + 1 > a1)
                     a1 = mu + 1;
             }
-        for (int b = a + 1; b < m->natm && spec->nbo_nbond < 512; b++) {
+        for (int b = a + 1; b < m->natm && spec->nbo_nbond < _NBO_MAXBOND; b++) {
             int64_t b0 = n, b1 = 0;
             for (int64_t mu = 0; mu < n; mu++)
                 if (m->sh_atm[m->ao_sh[mu]] == b) {
@@ -138,16 +148,16 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                 }
             }
             gdft_eigh_f32(bl, nab, blk, occ);
-            for (int64_t k = 0; k < nab && spec->nbo_nbond < 512; k++) {
+            for (int64_t k = 0; k < nab && spec->nbo_nbond < _NBO_MAXBOND; k++) {
                 /* Require non-trivial weight on both atoms a and b (delocalized bond) */
-                if (occ[k] < 1.50f)
+                if (occ[k] < _NBO_BOND_OCC)
                     continue;
                 float wa = 0.0f, wb = 0.0f;
                 for (int64_t r = 0; r < na; r++)
                     wa += blk[k * nab + r] * blk[k * nab + r];
                 for (int64_t r = na; r < nab; r++)
                     wb += blk[k * nab + r] * blk[k * nab + r];
-                if (wa > 0.1f && wb > 0.1f) {
+                if (wa > _NBO_POL_CUT && wb > _NBO_POL_CUT) {
                     const int idx = spec->nbo_nbond++;
                     spec->nbo_b_atm[2 * idx + 0] = a;
                     spec->nbo_b_atm[2 * idx + 1] = b;
@@ -160,15 +170,15 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     /* Second-order perturbation E(2) = q_i |F_ij|^2 / (eps_j - eps_i) in kcal/mol between occupied & empty NAOs */
     double e2_max = 0.0;
     for (int64_t i = 0; i < n; i++) {
-        if (p_nao[i * n + i] < 0.8f)
+        if (p_nao[i * n + i] < _NBO_DON_OCC)
             continue;
         for (int64_t j = 0; j < n; j++) {
-            if (p_nao[j * n + j] > 0.5f || m->sh_atm[m->ao_sh[i]] == m->sh_atm[m->ao_sh[j]])
+            if (p_nao[j * n + j] > _NBO_ACC_OCC || m->sh_atm[m->ao_sh[i]] == m->sh_atm[m->ao_sh[j]])
                 continue;
             const double de = (double)(f_nao[j * n + j] - f_nao[i * n + i]);
-            if (de > 0.05) {
+            if (de > _NBO_E2_GAP) {
                 const double fij = (double)f_nao[i * n + j];
-                const double e2 = (double)p_nao[i * n + i] * (fij * fij) / de * 627.5095;
+                const double e2 = (double)p_nao[i * n + i] * (fij * fij) / de * _NBO_H2KCAL;
                 if (e2 > e2_max)
                     e2_max = e2;
             }
