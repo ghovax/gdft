@@ -1,4 +1,12 @@
-/* Born-Oppenheimer MD (BOMD) and Atom-Centered Density Matrix Propagation (ADMP). */
+/* Born-Oppenheimer MD (BOMD) and Atom-Centered Density Matrix Propagation (ADMP).
+ * ADMP fictitious electron mass (job->admp_mass in amu, the ElectronMass leg; non-positive keeps _ADMP_MU_E,
+ * atomic units of electron mass, about 0.1 amu).
+ * A larger mass slows the fictitious density dynamics toward the Born-Oppenheimer surface at the cost of a smaller
+ * stable nuclear step; the fictitious kinetic energy it weights is reported as e_fict. DKE/NKE have no engine
+ * state (the fictitious velocities start at zero and no kinetic-energy input is consumed), and the BOMD
+ * NSample/NTraj/Sample/Update/RTemp legs have no engine (one trajectory; NVT only rescales to the target
+ * temperature): those legs stay rejected upstream. */
+static const double _ADMP_MU_E = 180.0;
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
@@ -17,35 +25,46 @@ static double lcg_norm(uint64_t *rng) {
     return sqrt(-2.0 * log(u[0])) * cos(2.0 * M_PI * u[1]);
 }
 
-static void init_vel(int natm, const double *mass, double temp_k, const double *vel_in, double *v) {
+/* DKE overrides only the kinetic-energy scale, never the directions: explicit vel_in keeps its directions
+ * (rescaled to DKE when staged, verbatim otherwise); without vel_in the Maxwell-Boltzmann draw keeps its shape
+ * (T-independent up to scale) and is rescaled to DKE instead of the thermal target. dke <= 0 keeps legacy
+ * behavior bit-identically (verbatim vel_in, zero start on temp_k <= 0, else MB draw rescaled to temperature). */
+/* rng_seed selects the Maxwell-Boltzmann stream: 0 keeps the legacy fixed LCG seed (bit-identical
+ * draws), nonzero selects an independent stream for sampling trajectories. */
+static void init_vel(int natm, const double *mass, double temp_k, double dke, const double *vel_in, double *v,
+    uint64_t rng_seed) {
     const int dof = 3 * natm;
     if (vel_in) {
         memcpy(v, vel_in, (size_t)dof * sizeof(double));
-        return;
-    }
-    if (temp_k <= 0.0) {
+        if (dke <= 0.0)
+            return;
+    } else if (temp_k <= 0.0 && dke <= 0.0) {
         memset(v, 0, (size_t)dof * sizeof(double));
         return;
-    }
-    uint64_t rng = 0x9e3779b97f4a7c15ULL;
-    double p_cm[3] = { 0 }, m_tot = 0.0;
-    for (int a = 0; a < natm; a++) {
-        const double sig = sqrt(KB_HA * temp_k / mass[a]);
-        m_tot += mass[a];
-        for (int c = 0; c < 3; c++) {
-            v[3 * a + c] = sig * lcg_norm(&rng);
-            p_cm[c] += mass[a] * v[3 * a + c];
+    } else {
+        const double t_draw = temp_k > 0.0 ? temp_k : 300.0;
+        uint64_t rng = rng_seed ? rng_seed : 0x9e3779b97f4a7c15ULL;
+        double p_cm[3] = { 0 }, m_tot = 0.0;
+        for (int a = 0; a < natm; a++) {
+            const double sig = sqrt(KB_HA * t_draw / mass[a]);
+            m_tot += mass[a];
+            for (int c = 0; c < 3; c++) {
+                v[3 * a + c] = sig * lcg_norm(&rng);
+                p_cm[c] += mass[a] * v[3 * a + c];
+            }
         }
+        for (int a = 0; a < natm; a++)
+            for (int c = 0; c < 3; c++)
+                v[3 * a + c] -= p_cm[c] / m_tot;
     }
-    for (int a = 0; a < natm; a++)
-        for (int c = 0; c < 3; c++)
-            v[3 * a + c] -= p_cm[c] / m_tot;
     double ek = 0.0;
     for (int a = 0; a < natm; a++)
         for (int c = 0; c < 3; c++)
             ek += 0.5 * mass[a] * v[3 * a + c] * v[3 * a + c];
-    const double target = 0.5 * (double)dof * KB_HA * temp_k;
-    if (ek > 1e-16) {
+    const double target = dke > 0.0 ? dke : 0.5 * (double)dof * KB_HA * temp_k;
+    /* a zero-velocity input stays zero even under DKE: there is no direction to scale, and inventing one
+     * would silently discard the caller's explicit input */
+    if (ek > 1e-16 && target > 0.0) {
         const double sc = sqrt(target / ek);
         for (int i = 0; i < dof; i++)
             v[i] *= sc;
@@ -98,7 +117,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         const double m_amu = gdft_pg_mass(job->z[a]);
         mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
     }
-    init_vel(natm, mass, temp_k > 0.0 ? temp_k : 300.0, vel_in, v);
+    init_vel(natm, mass, temp_k > 0.0 ? temp_k : 300.0, job->md_dke, vel_in, v, 0);
 
     gdft_warm warm = { NULL, 0 };
     int status = 0, iters = 0;
@@ -113,7 +132,6 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     /* ADMP fictitious density matrix state (in orthonormal basis, dimension n_ao) */
     int64_t n_ao = 0;
     float *p_mat = NULL, *vp_mat = NULL, *p_old = NULL;
-    const double mu_e = 180.0;
     if (!status && admp && res->prop && res->prop->nmo > 0) {
         n_ao = res->prop->nmo;
         const int64_t nn = n_ao * n_ao;
@@ -129,6 +147,8 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         }
     }
 
+    /* the ElectronMass override converts amu to atomic units; non-positive keeps the 0.1 amu default */
+    const double mu_e = job->admp_mass > 0.0 ? job->admp_mass * AMU_ME : _ADMP_MU_E;
     double ek = kinetic_energy(natm, mass, v);
     double ep = one.energy, efict = 0.0;
     if (!status && trace) {
@@ -193,5 +213,66 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     res->converged = (status == 0);
     free(p_mat), free(vp_mat), free(p_old);
     free(x), free(v), free(g), free(mass), free(warm.dens);
+    return status;
+}
+
+/* Multi-trajectory BOMD/ADMP sampling: NTraj independent gdft_md_run trajectories. Each trajectory draws its
+ * own initial velocities (Maxwell-Boltzmann shape rescaled to md_dke when staged, else the thermal target)
+ * from an independent LCG stream seeded by md_seed + traj (md_seed 0 keeps the legacy fixed stream, so
+ * trajectory 0 reproduces the single-trajectory draw). Explicit caller vel_in is single-trajectory only and
+ * rejected here; md_rtemp overrides the NVT reservoir target when set. Trajectory points stream through trace
+ * in order, delimited by step-0 points (gdft_md_pt itself is unchanged); xyz_out, when given, holds (ntraj,
+ * dof) rows; res carries the final trajectory with iters accumulated over the ensemble. A single trajectory
+ * (ntraj <= 1, seed 0) delegates directly to gdft_md_run, bit-identical to calling it directly. */
+int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
+    const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res) {
+    if (!job || job->natm <= 0 || !res)
+        return -1;
+    const int natm = job->natm, dof = 3 * natm;
+    const int ntraj = job->md_ntraj > 1 ? job->md_ntraj : 1;
+    const uint64_t seed = job->md_seed;
+    if (ntraj <= 1 && seed == 0) {
+        const double tk = (nvt && job->md_rtemp > 0.0) ? job->md_rtemp : temp_k;
+        return gdft_md_run(job, admp, nvt, maxpoints, stepsize_fs, tk, vel_in, trace, ctx, xyz_out, res);
+    }
+    if (vel_in)
+        return -1; /* sampling draws its own velocities; explicit vel_in is single-trajectory only */
+    double *mass = malloc((size_t)natm * sizeof(double));
+    double *v0 = malloc((size_t)dof * sizeof(double));
+    if (!mass || !v0) {
+        free(mass), free(v0);
+        return -1;
+    }
+    for (int a = 0; a < natm; a++) {
+        const double m_amu = gdft_pg_mass(job->z[a]);
+        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
+    }
+    const double t_draw = temp_k > 0.0 ? temp_k : 300.0;
+    const double tk = (nvt && job->md_rtemp > 0.0) ? job->md_rtemp : temp_k;
+    int status = 0, iters = 0;
+    double e_last = 0.0;
+    int steps_last = 0;
+    for (int tr = 0; tr < ntraj && !status; tr++) {
+        init_vel(natm, mass, t_draw, 0.0, NULL, v0, seed + (uint64_t)tr);
+        gdft_res one = { 0 };
+        one.grad = res->grad;
+        one.states = res->states;
+        one.state_cap = res->state_cap;
+        one.prop = res->prop;
+        const int st = gdft_md_run(job, admp, nvt, maxpoints, stepsize_fs, tk, v0, trace, ctx,
+            xyz_out ? xyz_out + (size_t)tr * dof : NULL, &one);
+        iters += one.iters;
+        if (st != 0 || !one.converged) {
+            status = -1;
+            break;
+        }
+        e_last = one.energy;
+        steps_last = one.steps;
+    }
+    free(mass), free(v0);
+    res->energy = e_last;
+    res->iters = iters;
+    res->steps = steps_last;
+    res->converged = (status == 0);
     return status;
 }

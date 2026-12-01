@@ -1,5 +1,6 @@
 #include "gjf.h"
 #include "test.h"
+#include <stdio.h>
 #include <string.h>
 
 #define ANG 1.8897261246257702
@@ -1074,6 +1075,26 @@ static void t_gjf_gaps(void) {
     ASSERT_EQ(parse_text("# HF/STO-3G CC(MaxCyc=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# CASSCF(MaxCyc=200)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_TRUE(strstr(err, "CASSCF needs (nelec, norb)") != NULL);
+    /* CAS NRoot: only the valued CAS(NRoot=N) form with CASSCF stages (D's cas_nroot; 0/1 legacy
+     * path). Bare NRoot stays in BAD above; non-positive/non-numeric and non-CASSCF stay loud. */
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(NRoot=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cas_nroot, 2);
+    ASSERT_EQ(job.cas_elec, 2);
+    ASSERT_EQ(job.cas_orb, 2);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(NRoot=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cas_nroot, 1);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G cas(nroot=3)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cas_nroot, 3);
+    ASSERT_EQ(parse_text("# CAS(NRoot=2) CASSCF(2,2)/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cas_nroot, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G CAS(NRoot=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "needs CASSCF") != NULL);
+    ASSERT_EQ(parse_text("# MP2/STO-3G CAS(NRoot=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(NRoot=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(NRoot=x)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# CASSCF(2,2)/STO-3G CAS(NRoot=2,MaxCyc=50)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cas_nroot, 2);
+    ASSERT_EQ(job.cas_maxcyc, 50);
     /* Exact-message pins: correctly loud, but the wording carries no unsupported/needs marker. */
     static const struct { const char *route; const char *msg; } EXACT[] = {
         { "# HF/STO-3G symmetry=PG\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "only Symmetry=None is supported" },
@@ -1184,14 +1205,107 @@ static void t_gjf_gaps(void) {
     /* Valued keep-loud pins: non-positive or unknown values of flipped options still fail, as do the knobs
      * with no reader (Surface family) and the effectless ONIOM spellings (bare =ScaleCharge suffix,
      * layer-less forms). */
+    ASSERT_EQ(parse_text("# HF/STO-3G ADMP(DKE=0.05)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.md_dke, 0.05, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G ADMP(NKE=0.02)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.md_dke, 0.02, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G BOMD(NTraj=4,RTemp=300.0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.md_ntraj, 4);
+    ASSERT_NEAR(job.md_rtemp, 300.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G BOMD(NSample=3,Sample=Boltzmann)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.md_ntraj, 3);
+    ASSERT_EQ(parse_text("# HF/STO-3G Polar(Step=2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.polar_step, 0.0002, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Pop(ThreshOrbitals=5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pop_mo, 1);
+    ASSERT_NEAR(job.pop_thresh, 1e-5, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Surface=ISWIG)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_surface, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF(Surface=SWIG)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.solv_surface, 0);
+    ASSERT_EQ(parse_text("# HF/STO-3G BOMD(Sample=Thermal)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.md_ntraj, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,PT2Model=VPT2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 0.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,PT2Model=HDCPT2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 200.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,Resonances)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 200.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,Resonances=None)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 0.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,RedDim=(1-3))\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.vpt2_reddim_n, 3);
+    ASSERT_EQ(job.vpt2_reddim_idx[0], 0);
+    ASSERT_EQ(job.vpt2_reddim_idx[2], 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G Pop(Orbitals)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pop_mo, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Polar(Step=10000)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.polar_step, 1.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G ADMP(DKE=0.05,ElectronMass=0.2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.md_dke, 0.05, 1e-12);
+    ASSERT_NEAR(job.admp_mass, 0.2, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,GVPT2,K11Min=180,RedDim=(1-2,4))\n\nt\n\n0 1\nO 0 0 0\nH 0 .75 .58\nH 0 -.75 .58\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 180.0, 1e-12);
+    ASSERT_EQ(job.vpt2_reddim_n, 3);
+    ASSERT_EQ(job.vpt2_reddim_idx[2], 3);
+    ASSERT_EQ(parse_text("# HF/STO-3G Pop=(NBO,ThreshOrbitals=4)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.pop_mo, 1);
+    ASSERT_NEAR(job.pop_thresh, 1e-4, 1e-12);
+    ASSERT_EQ(job.prop_flags & 16, 16);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCRF=(CPCM,Solvent=Acetonitrile,Surface=ISWIG)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cpcm, 1);
+    ASSERT_EQ(job.solv_surface, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Int=(Acc2E=12,ECPAcc=10,BasisTransform=8)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.int_acc2e, 1e-12, 1e-18);
+    ASSERT_NEAR(job.int_ecpacc, 1e-10, 1e-16);
+    ASSERT_NEAR(job.int_basistransform, 1e-8, 1e-14);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,GVPT2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 200.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,HDCPT2)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 200.0, 1e-12);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(Anharmonic,PT2Model=GVPT2,K11Min=150,K11MinI=10,K12Min=180,K13Min=190,K13MinI=12,K22Min=120,RedDim=(1,3))\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.vpt2_k11min, 150.0, 1e-12);
+    ASSERT_NEAR(job.vpt2_k11mini, 10.0, 1e-12);
+    ASSERT_NEAR(job.vpt2_k12min, 180.0, 1e-12);
+    ASSERT_NEAR(job.vpt2_k13min, 190.0, 1e-12);
+    ASSERT_NEAR(job.vpt2_k13mini, 12.0, 1e-12);
+    ASSERT_NEAR(job.vpt2_k22min, 120.0, 1e-12);
+    ASSERT_EQ(job.vpt2_reddim_n, 2);
+    ASSERT_EQ(job.vpt2_reddim_idx[0], 0);
+    ASSERT_EQ(job.vpt2_reddim_idx[1], 2);
     static const char *const LOUD[] = {
-        "ADMP(DKE=1.0)",
-        "ADMP(NKE=1.0)",
-        "BOMD(NSample=4)",
-        "BOMD(NTraj=4)",
-        "BOMD(Sample=4)",
+        "ADMP(DKE=0)",
+        "ADMP(DKE=-1)",
+        "ADMP(NKE=0)",
+        "ADMP(NKE=x)",
+        "BOMD(NKE=0.1)",
+        "BOMD(NSample=0)",
+        "BOMD(NSample=-1)",
+        "BOMD(NTraj=0)",
+        "BOMD(NTraj=-1)",
+        "BOMD(NTraj=2,ReadVelocity)",
+        "BOMD(Sample=Local)",
         "BOMD(Update=4)",
-        "BOMD(RTemp=300.0)",
+        "BOMD(RTemp=0)",
+        "BOMD(RTemp=-1)",
+        "Freq=(HDCPT2)",
+        "Freq=(RedDim=(1,2))",
+        "Freq=(Anharmonic,PT2Model=Bogus)",
+        "Freq=(Anharmonic,K11Min=0)",
+        "Freq=(Anharmonic,K11MinI=0)",
+        "Freq=(Anharmonic,K12Min=0)",
+        "Freq=(Anharmonic,K13Min=0)",
+        "Freq=(Anharmonic,K13MinI=0)",
+        "Freq=(Anharmonic,K22Min=0)",
+        "Freq=(Anharmonic,RedDim=0)",
+        "Freq=(Anharmonic,RedDim=2-1)",
+        "Freq=(Anharmonic,RedDim=)",
+        "Int=Acc2E=0",
+        "Int=Acc2E=21",
+        "Int=ECPAcc=0",
+        "Int=ECPAcc=21",
+        "Int=BasisTransform=0",
+        "Int=BasisTransform=21",
         "BD(MaxCyc=200)",
         "IRCMax(MaxCyc=0)",
         "IRCMax(Foo=1)",
@@ -1208,12 +1322,13 @@ static void t_gjf_gaps(void) {
         "NMR(NotAtoms)",
         "NMR(GIAO,Bogus)",
         "Gen(NZCore=x)",
-        "Polar(Step=2)",
-        /* F-verified principled louds (no honest engine target; Wave-2 projects): Polar Step=N (field-step vs
-         * nuclear-FD unit mismatch, polar_fd displaces coords; engine CPHF always analytic), Pop ThreshOrbitals
-         * (no per-orbital analysis exists), Pop NEDA (NBO7-external fragment analysis, no EDA engine). */
-        "Polar(Step=5)",
-        "Pop(ThreshOrbitals=5)",
+        "Polar(Step=0)",
+        "Polar(Step=-1)",
+        "Polar(Step=10001)",
+        "Polar(Step=x)",
+        "Pop(ThreshOrbitals=0)",
+        "Pop(ThreshOrbitals=21)",
+        "Pop(ThreshOrbitals=x)",
         "Pop(NEDA)",
         "CC(Convergence=0)",
         "EOM(CCConvergence=0)",
@@ -1234,6 +1349,7 @@ static void t_gjf_gaps(void) {
         "ONIOM(ScaleCharge=0)",
         "ONIOM(ScaleCharge=x)",
         "CPHF(Convergence=0)",
+        "CAS(NRoot=0)",
         "SCRF(A0=x)",
         "SCRF(NSph=0)",
         "SCRF(SphereOnH=Maybe)",
@@ -1272,7 +1388,7 @@ static void t_gjf_bad(void) {
         "# rhf guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# int=acc2e=12\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
+        "# int=acc2e=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf scf=(ptdensity=5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf scf=(restart)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "#\n\nt\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n",
@@ -1287,6 +1403,91 @@ static void t_gjf_bad(void) {
     ASSERT_TRUE(strstr(err, "ghost atoms are not supported") != NULL);
     ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\n"), -1);
     ASSERT_TRUE(strstr(err, "and     1 electrons") != NULL);
+}
+
+/* Edge inputs parsers meet in the wild: mixed case, tab/CR whitespace, duplicate
+ * options with last-wins staging, integer boundaries, empty sections, ghost atoms,
+ * ONIOM/Gen edge forms, overlong routes and control bytes. Rejects pin the loud marker;
+ * accepts pin the staged values (parse is exact, no tolerance fitting). */
+static void t_gjf_edge(void) {
+    /* mixed-case keywords are accepted (matching is case-insensitive throughout) */
+    ASSERT_EQ(parse_text("# hF/sTo-3G sP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.func, GJF_HF);
+    ASSERT_EQ(job.work, GJF_SP);
+    ASSERT_EQ(job.natm, 2);
+    ASSERT_EQ(parse_text("# B3LYP/6-31G(d,p) oPt fReQ\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.work, GJF_OPT);
+    ASSERT_TRUE(job.freq);
+    /* tab and CR whitespace behave like spaces and CRLF */
+    ASSERT_EQ(parse_text("# HF/STO-3G\tSP\n\nt\n\n0\t1\nH\t0\t0\t0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.charge, 0);
+    ASSERT_EQ(job.mult, 1);
+    ASSERT_EQ(job.natm, 2);
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\r\n\r\nt\r\n\r\n0 1\r\nH 0 0 0\r\nH 0 0 .74\r\n\r\n"), 1);
+    ASSERT_EQ(job.natm, 2);
+    /* duplicates: two methods / two bases stay loud, repeated caps keep the last value */
+    ASSERT_EQ(parse_text("# HF B3LYP/STO-3G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "more than one method") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G 6-31G\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "more than one basis set") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCF=(MaxCycle=50,MaxCycle=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.scf_maxit, 100);
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt=(MaxCycle=7,MaxCycle=9)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.opt_maxit, 9);
+    /* integer boundaries: 1 and 1000000 stage, 0 and 1000001 stay loud */
+    ASSERT_EQ(parse_text("# HF/STO-3G SCF=(MaxCycle=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.scf_maxit, 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCF=(MaxCycle=1000000)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.scf_maxit, 1000000);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCF=(MaxCycle=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "MaxCycle needs a positive number") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCF=(MaxCycle=1000001)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "MaxCycle needs a positive number") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G SCF=(Conver=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "SCF Conver needs 1 to 14") != NULL);
+    ASSERT_EQ(parse_text("# CCSD/STO-3G CC(MaxCyc=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.cc_maxcyc, 1);
+    /* empty sections and a missing charge/multiplicity line stay loud */
+    ASSERT_EQ(parse_text("# HF/STO-3G\n\nt\n\n0 1\n"), -1);
+    ASSERT_TRUE(strstr(err, "missing molecule specification") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G\n\nt\n\n\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "expected the charge and multiplicity line") != NULL);
+    /* ghost atoms stay loud in any letter case */
+    ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\nH-gHoSt 0 0 3\n"), -1);
+    ASSERT_TRUE(strstr(err, "ghost atoms are not supported") != NULL);
+    /* ONIOM edge forms: paren-less / single-layer / bad-suffix loud, bare two-layer staged */
+    ASSERT_EQ(parse_text("# ONIOM\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "ONIOM needs (High:Low)") != NULL);
+    ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "ONIOM requires 2 or 3 layers") != NULL);
+    ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G:PM7)=BadOpt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "unsupported ONIOM option") != NULL);
+    ASSERT_EQ(parse_text("# ONIOM(HF/STO-3G:PM7)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.oniom_layers, 2);
+    ASSERT_EQ(job.oniom_embed, 0);
+    /* Gen edge forms: missing section / missing potentials loud, mixed-case valid staged */
+    ASSERT_EQ(parse_text("# HF/Gen\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\n"), -1);
+    ASSERT_TRUE(strstr(err, "Gen needs a basis set section") != NULL);
+    ASSERT_EQ(parse_text("# HF/GenECP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nH 0\nSTO-3G\n****\n\n"), -1);
+    ASSERT_TRUE(strstr(err, "GenECP needs the potentials") != NULL);
+    ASSERT_EQ(parse_text("# hF/gEn\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nH 0\nSTO-3G\n****\n\n"), 1);
+    ASSERT_TRUE(!strcmp(job.basis, "gen"));
+    /* control bytes: SOH in the route is no keyword, DEL in the title is free text */
+    ASSERT_EQ(parse_text("# HF/STO-3G\x01 SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "unsupported keyword") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\n\nt\x7f\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.natm, 2);
+    /* a route longer than GJF_TEXT stays loud instead of truncating silently */
+    {
+        static char big[4096];
+        int n = snprintf(big, sizeof(big), "# HF/STO-3G SP\n");
+        for (int i = 0; i < 60 && n > 0 && n < (int)sizeof(big) - 24; i++)
+            n += snprintf(big + (size_t)n, sizeof(big) - (size_t)n, "# Opt=(MaxCycle=100)\n");
+        n += snprintf(big + (size_t)n, sizeof(big) - (size_t)n, "\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n");
+        (void)n;
+        ASSERT_EQ(parse_text(big), -1);
+        ASSERT_TRUE(strstr(err, "route section is too long") != NULL);
+    }
 }
 
 int main(void) {
@@ -1331,5 +1532,6 @@ int main(void) {
     t_gjf_atm();
     t_gjf_gaps();
     t_gjf_bad();
+    t_gjf_edge();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

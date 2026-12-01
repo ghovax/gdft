@@ -238,6 +238,22 @@ void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn) 
         fprintf(out, "          Atomic-Atomic Spin Densities.\n");
         print_atoms(out, in, p->spin);
     }
+    if (in->pop_mo && p->mopop && p->nmo > 0) {
+        const float thr = (float)(in->pop_thresh > 0.0 ? in->pop_thresh : 0.01);
+        fprintf(out, " Condensed to atoms (MO Mulliken weights >= %.4g):\n", thr);
+        for (int s = 0; s < (unres ? 2 : 1); s++) {
+            const float *mw = p->mopop + (size_t)s * (size_t)p->nmo * (size_t)in->natm;
+            for (int m = 0; m < p->nmo; m++) {
+                fprintf(out, " %s MO %4d:", unres ? (s ? "Beta " : "Alpha") : "     ", m + 1);
+                for (int a = 0; a < in->natm; a++) {
+                    const float w = mw[(size_t)m * (size_t)in->natm + (size_t)a];
+                    if (fabsf(w) >= thr)
+                        fprintf(out, " %d(%s)=%.4f", a + 1, g16_symbol(in->z[a]), w);
+                }
+                fprintf(out, "\n");
+            }
+        }
+    }
     print_chg(out, in, p);
     print_moms(out, in, p);
     if (in->level == GJF_TERSE)

@@ -1,7 +1,6 @@
 /* One molecular calculation: setup, SCF, then forces or excited states. */
 #include "../../include/gdft/gdft_trc.h"
 #include "priv.h"
-#include <stdio.h> /* [d-corr-dbg] posthf-entry probe only; kernels never log */
 
 /* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
  * capped, and the caps. */
@@ -236,50 +235,6 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     if (!status && res->scf_unconv)
         work = GDFT_SP;
     if (!status && !res->scf_unconv && (job->post_hf > 0 || fs->mp2_wt != 0.0)) {
-        fprintf(stderr,"[d-corr-dbg] post_hf=%d dfb=%p pack=%d nspin=%d unconv=%d\n",job->post_hf,(void*)w.dfb,w.df.pack,m.nspin,res->scf_unconv);
-        { /* posthf-entry gap probe: HOMO/LUMO per spin plus the minimum |T2 denominator| over the
-           * (i,j,a,b) loops, so the next gate can compare published gaps against PySCF truth (H2eq
-           * 1.25 Ha). Indexing mirrors the consumers exactly: occ block [core,core+o), vir block
-           * [core+o,core+o+v) with core = max(nfrozen,nzcore) (mp2.c:35-37,41,55,60,64,66 RMP2 reads;
-           * cc.c:83-86,131,334,349 identical amplitude-update reads), spin-s base w->eps + s*w->n
-           * (mp2.c:100 UMP2 stride). The loop scan is capped at 1M denominators so large systems
-           * print the HOMO-LUMO gap only; the printed min is over the same denominators the solvers
-           * divide by. Read-only: no status, energy, or wave function effect. */
-            const int64_t pfrz = job->nfrozen > 0 ? job->nfrozen : 0;
-            const int64_t pnzc = job->nzcore > 0 ? job->nzcore : 0;
-            const int64_t pcore = pnzc > pfrz ? pnzc : pfrz;
-            const int ns = m.nspin == 2 ? 2 : 1;
-            for (int s = 0; s < ns; s++) {
-                const double *pes = w.eps + (int64_t)s * w.n;
-                const int64_t po = m.nel[s] - pcore, pv = w.nmo - m.nel[s];
-                double phomo = 0.0, plumo = 0.0, pgap = 0.0, pmind = 0.0;
-                int ploop = 0;
-                if (po > 0 && pv > 0) {
-                    phomo = pes[pcore + po - 1];
-                    plumo = pes[pcore + po];
-                    pgap = plumo - phomo;
-                    if ((double)po * (double)po * (double)pv * (double)pv <= 1000000.0) {
-                        ploop = 1;
-                        pmind = 1e300;
-                        for (int64_t i = 0; i < po; i++)
-                            for (int64_t j = 0; j < po; j++)
-                                for (int64_t a = 0; a < pv; a++)
-                                    for (int64_t b = 0; b < pv; b++) {
-                                        const double ad = fabs(pes[pcore + i] + pes[pcore + j] -
-                                            pes[pcore + po + a] - pes[pcore + po + b]);
-                                        if (ad < pmind)
-                                            pmind = ad;
-                                    }
-                    } else {
-                        pmind = fabs(2.0 * pgap);
-                    }
-                }
-                fprintf(stderr,
-                    "[d-corr-gap] spin=%d core=%lld o=%lld v=%lld homo=%.6f lumo=%.6f gap=%.6e minden=%.6e%s\n",
-                    s, (long long)pcore, (long long)po, (long long)pv, phomo, plumo, pgap, pmind,
-                    ploop ? "" : " (loop-capped)");
-            }
-        }
         const double e_hf = res->energy;
         double e_corr = 0.0, e_post = e_hf;
         if (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0)) {

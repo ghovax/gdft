@@ -124,6 +124,7 @@ typedef struct {
     int nosymm, rel, disp, cas_elec, cas_orb;
     int cc_maxcyc, eom_maxcyc, cas_maxcyc; /* CC/QCI/CI, EOM, CAS MaxCyc caps; 0 keeps the engine defaults */
     double cas_conv; /* CASSCF Convergence residual (raw orbital-gradient threshold); 0 keeps default */
+    int cas_nroot; /* CASSCF NRoot state count; 0/1 keeps the lowest-root legacy path, staged to cas.c */
     double cc_tol, eom_conv; /* CC/QCI/CI and EOM Convergence residuals (raw thresholds); 0 keeps defaults */
     int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps the engine default */
     double cphf_conv; /* CPHF Convergence residual (raw); 0 keeps the engine default */
@@ -162,6 +163,13 @@ typedef struct {
     double oniom_link_scale[GJF_MAXATM];
     int md_maxpt, md_nvt, md_readv;
     double admp_mass; /* ADMP ElectronMass in amu; 0 keeps the engine default */
+    double md_dke, md_rtemp; /* BOMD/ADMP initial nuclear KE (Ha) and NVT reservoir temp (K) */
+    int md_ntraj; /* BOMD/ADMP sampling trajectory count; 0/1 keeps single trajectory */
+    double int_acc2e, int_ecpacc, int_basistransform; /* Integral Acc2E, ECPAcc, BasisTransform cutoffs */
+    double vpt2_k11min, vpt2_k11mini, vpt2_k12min, vpt2_k13min, vpt2_k13mini, vpt2_k22min;
+    int vpt2_reddim_n, vpt2_reddim_idx[3 * GJF_MAXATM];
+    double polar_step, pop_thresh;
+    int pop_mo, solv_surface;
     double md_step, md_temp, md_vel[3 * GJF_MAXATM];
     int n_tv, pbc_nk;
     int pbc_ncell_dft, pbc_ncell_max, pbc_ncell_min; /* PBC NCell extents; 0 keeps the lattice-sum defaults */
