@@ -201,6 +201,16 @@ static int read_modred(gjf_rd *rd, gjf_job *job) {
     return 0;
 }
 
+/* Consumer-side range check for staged NMR atom selections: route inline lists are capped at
+ * GJF_MAXATM (the molecule is not read yet at route time), while section lines are already
+ * range-checked against natm above. Valid lists pass through untouched. */
+int gjf_nmr_check(const gjf_job *in, char *err, size_t cap) {
+    for (int q = 0; q < in->nmr_nsel; q++)
+        if (in->nmr_sel_idx[q] < 0 || in->nmr_sel_idx[q] >= in->natm)
+            return snprintf(err, cap, "NMR Atoms needs indices 1..%d", in->natm), -1;
+    return 0;
+}
+
 static int read_charges(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP], tok[MAXTOK][TOK_CAP];
     while (gjf_line(rd, line) && !gjf_blank(line)) {

@@ -88,6 +88,7 @@ typedef struct {
     int solv_radii_model, solv_nsph, solv_sphere_on_h, solv_surface, solv_nextra, smd;
     double solv_radii_scale, solv_a0, solv_rsolv, solv_rmin;
     const double *solv_extra_xyz, *solv_extra_rad;
+    int td_eq; /* TD EqSolv selector: 0 keeps the non-equilibrium response (runner td_noneq=1, the SCRF(NonEq) target); 1 selects equilibrium */
 } mol_case_t;
 
 /* single far extra sphere for the ExtraSph gate row: angstrom, clear of the water cavity */
@@ -164,6 +165,10 @@ static const mol_case_t CASES[] = {
     /* EpsInf override: optical permittivity never enters the ground-state SCF, so this row must pass */
     /* first run at the default value (neutrality tripwire: any move is an eps_inf leak, INVESTIGATE). */
     { "water_pcm_epsinf3_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 3.0, 0, 0 },
+    /* NonEq SP neutrality: route SCRF(NonEq)/NonEquilibrium maps to td_eq=0 (the unset default), and the
+     * ground-state SCF uses only the static scl (solv.c respond/fock; eps_inf enters solely via resp noneq),
+     * so this row must PASS first run at the default value. Any move is an eps_inf/noneq leak: INVESTIGATE. */
+    { "water_pcm_noneq_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.364492217, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
     { "water_td_force_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 1 },
     { "water_fc_td_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0 },
     { "formaldehyde_pcm_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4197767600, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
@@ -670,7 +675,7 @@ static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
         .eps_inf = c->eps_inf,
         .nfrozen = c->nfrozen,
         .root = c->root,
-        .td_noneq = 1,
+        .td_noneq = !c->td_eq,
         .smult = c->mult,
         .unres = (!c->rohf && c->mult > 1),
         .rohf = c->rohf,

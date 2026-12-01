@@ -432,6 +432,9 @@ static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
                 const size_t len = strlen(name);
                 snprintf(name + len, sizeof(name) - len, ",%s", opt[++i]);
             }
+        } else if (!strcasecmp(opt[i], "noneq") || !strcasecmp(opt[i], "nonequilibrium")) {
+            /* explicit non-equilibrium PCM response; equals the unset default, so bit-identical */
+            job->td_eq = 0;
         } else {
             return gjf_fail(rd, "unsupported SCRF option: %s", opt[i]);
         }

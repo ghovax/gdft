@@ -214,7 +214,8 @@ static void t_posthf_opt(void) {
 
 /* Parity-matrix end-to-end pins: every gap keyword fails loud at the log level (Error termination,
  * never Normal termination), while wired no-ops run to Normal termination. Rejects die in the parser,
- * so each case is parse-time fast. */
+ * so each case is parse-time fast. The Gen/NMR/NonEq rounds wired accept sides (run_ok pins below);
+ * their malformed spellings stay loud in the LOUD pins below. */
 static void t_cli_gaps(void) {
     static const char *const REJ[] = {
         "ADMP=DKE",
@@ -229,19 +230,16 @@ static void t_cli_gaps(void) {
         "DensityFit=InvToler",
         "EOM=NStPIR",
         "Freq=Step",
-        "Gen=NZCore",
         "GVB=InHam",
         "Integral=FMMNAtoms",
         "IRCMax=MaxCyc",
         "MM=Switch",
-        "NMR=notatoms",
         "ONIOM=ScaleCharge",
         "PBC=NCellMin",
         "Polar=Step",
         "Population=ThreshOrbitals",
         "QCI=MaxCyc",
         "SCF=PtDensity",
-        "SCRF=NonEquilibrium",
         "Symmetry=PG",
         "ZINDO=Add",
         "SCRF=RSolv",
@@ -279,6 +277,24 @@ static void t_cli_gaps(void) {
     run_ok("# HF/STO-3G SCRF(Eps=78.3553)", H2);
     run_ok("# HF/STO-3G SCRF(Solvent=acetonitrile,EpsInf=1.776)", H2);
     run_ok("# CCSD/STO-3G CC(MaxCyc=200)", H2);
+    /* Accept sides of the Gen/NMR/NonEq route rounds (route.c gen/nmr/scrf_opts + test_gjf.c pins):
+     * NZCore stages a frozen-core count the HF driver ignores, NMR masking is an output filter, and
+     * NonEq equals the unset SCRF default, so every case runs to Normal termination. */
+    run_ok("# HF/STO-3G SCRF=NonEquilibrium", H2);
+    run_ok("# HF/STO-3G SCRF(NonEquilibrium)", H2);
+    run_ok("# HF/STO-3G Gen(NZCore=1)", H2);
+    run_ok("# HF/STO-3G NMR(GIAO,NotAtoms=1)", H2);
+    /* Malformed sides stay loud end-to-end (same spellings are parse-level rejects in test_gjf.c):
+     * bare Gen=NZCore (the reader needs NZCore=N, route.c gen branch), bare NMR=notatoms (masking
+     * needs an Atoms=/NotAtoms= selection, route.c nmr branch), and NonEq with a value. */
+    static const char *const LOUD[] = { "Gen=NZCore", "NMR=notatoms", "SCRF(NonEq=1)" };
+    for (size_t i = 0; i < sizeof(LOUD) / sizeof(*LOUD); i++) {
+        snprintf(inp, sizeof(inp), "# HF/STO-3G %s\n\nt\n\n%s", LOUD[i], H2);
+        char *s = run_mem(inp, -1);
+        ASSERT_TRUE(s && strstr(s, "Error termination") != NULL);
+        ASSERT_TRUE(strstr(s, "Normal termination") == NULL);
+        free(s);
+    }
 }
 /* End-to-end pins for the reader-backed route caps: tight caps fail loud on stretched H2 (D's recipes),
  * sane caps run to Normal termination, and an Eps override moves the SCRF energy. */
