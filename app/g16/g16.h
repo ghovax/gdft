@@ -115,6 +115,7 @@ void g16_print_times(FILE *out, double cpu, double wall);
 void g16_print_end(FILE *out, int failed, const char *exe);
 void g16_on_cycle(void *ctx, int cycle, double energy, double err);
 void g16_on_freq(void *ctx, int done, int total);
+void g16_on_td_js(int step, int iter, int nroot, double e1_ev, double err);
 void g16_on_step(void *ctx, const gdft_opt_step *step);
 
 /* berny.c: the optimizer's blocks */

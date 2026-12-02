@@ -629,6 +629,8 @@ gdft_job._fields_ = [
     ("scf_ctx", ctypes.c_void_p),
     ("on_td", gdft_td_hook),
     ("td_ctx", ctypes.c_void_p),
+    ("on_freq", ctypes.c_void_p),
+    ("freq_ctx", ctypes.c_void_p),
     ("opt_conv", ctypes.c_float),
 ]
 gdft_md_pt._fields_ = [
@@ -1017,6 +1019,24 @@ gjf_job._fields_ = [
     ("md_nvt", ctypes.c_int),
     ("md_readv", ctypes.c_int),
     ("admp_mass", ctypes.c_double),
+    ("md_dke", ctypes.c_double),
+    ("md_rtemp", ctypes.c_double),
+    ("md_ntraj", ctypes.c_int),
+    ("int_acc2e", ctypes.c_double),
+    ("int_ecpacc", ctypes.c_double),
+    ("int_basistransform", ctypes.c_double),
+    ("vpt2_k11min", ctypes.c_double),
+    ("vpt2_k11mini", ctypes.c_double),
+    ("vpt2_k12min", ctypes.c_double),
+    ("vpt2_k13min", ctypes.c_double),
+    ("vpt2_k13mini", ctypes.c_double),
+    ("vpt2_k22min", ctypes.c_double),
+    ("vpt2_reddim_n", ctypes.c_int),
+    ("vpt2_reddim_idx", (ctypes.c_int * 1536)),
+    ("polar_step", ctypes.c_double),
+    ("pop_thresh", ctypes.c_double),
+    ("pop_mo", ctypes.c_int),
+    ("solv_surface", ctypes.c_int),
     ("md_step", ctypes.c_double),
     ("md_temp", ctypes.c_double),
     ("md_vel", (ctypes.c_double * 1536)),
@@ -1163,6 +1183,10 @@ def _bind():
         fn = getattr(LIB_G16, "g16_on_cycle")
         fn.restype = None
         fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_double, ctypes.c_double]
+    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_freq"):
+        fn = getattr(LIB_G16, "g16_on_freq")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_step"):
         fn = getattr(LIB_G16, "g16_on_step")
         fn.restype = None
@@ -1771,6 +1795,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_fcht_run")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_double, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_field_fd_run"):
+        fn = getattr(LIB_GDFT, "gdft_field_fd_run")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_job), ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_gather_proj"):
         fn = getattr(LIB_GDFT, "gdft_gather_proj")
         fn.restype = None
