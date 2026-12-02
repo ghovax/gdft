@@ -357,6 +357,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_blas *bl = job->bl;
     const gdft_cint *ci = job->ci;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit, nn = n * n;
+    const int cas_nt = (n * nfit < 4096) ? 1 : (job->nthreads > 0 ? job->nthreads : 1);
+    const int saved_bl_thr = (cas_nt == 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (cas_nt == 1 && bl->set_threads) bl->set_threads(1);
     const int nelec_cas = job->cas_elec > 0 ? job->cas_elec : (m->nelec >= 2 ? 2 : m->nelec);
     const int ncas = job->cas_orb > 0 ? job->cas_orb : (nmo >= 2 ? 2 : (int)nmo);
     const int ncore = (m->nelec - nelec_cas) / 2;
@@ -372,9 +375,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     if (!T_d || !V_d || !H_ao || !C)
         return free(T_d), free(V_d), free(H_ao), free(C), -1;
     gdft_int_mat(ci->kin, 0, gdft_query_work(ci->kin, 2, m->atm, m->natm, m->bas, m->nbas, m->env), T_d,
-        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, cas_nt);
     gdft_int_mat(ci->nuc, 0, gdft_query_work(ci->nuc, 2, m->atm, m->natm, m->bas, m->nbas, m->env), V_d,
-        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, cas_nt);
     for (int64_t i = 0; i < nn; i++)
         H_ao[i] = (float)(T_d[i] + V_d[i]);
     free(T_d), free(V_d);
@@ -389,7 +392,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int ndet = nsa * nsb;
     if (ndet > CAS_MAXDET)
         return free(H_ao), free(C), -1;
-    uint32_t *da = malloc((size_t)ndet * sizeof(uint32_t)), *db = malloc((size_t)ndet * sizeof(uint32_t));
+    if (ndet <= 0) return free(H_ao), free(C), -1;
+    uint32_t *da = calloc((size_t)ndet, sizeof(uint32_t)), *db = calloc((size_t)ndet, sizeof(uint32_t));
     float *c_ci = malloc((size_t)ndet * sizeof(float));
     if (!da || !db || !c_ci)
         return free(H_ao), free(C), free(da), free(db), free(c_ci), -1;
@@ -426,14 +430,27 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     float *qvec = calloc((size_t)mm, sizeof(float));
     float *l_s = calloc((size_t)(CAS_LBFGS * mm), sizeof(float));
     float *l_y = calloc((size_t)(CAS_LBFGS * mm), sizeof(float));
+    float *b_cas_m = malloc((size_t)(nfit * nc2) * sizeof(float));
+    float *g_cas_m = malloc((size_t)(nfit * nc2) * sizeof(float));
+    float *b_q_act = malloc((size_t)(nmo * nfit * ncas) * sizeof(float));
+    float *d_cas_ao_m = malloc((size_t)nn * sizeof(float));
+    float *ca_m = malloc((size_t)(n * ncas) * sizeof(float));
+    float *ct_m = malloc((size_t)(n * ncas) * sizeof(float));
+    float *no_vec_m = malloc((size_t)nc2 * sizeof(float));
+    float *no_occ_m = malloc((size_t)ncas * sizeof(float));
+    float *occ_a_m = malloc((size_t)(n * ncas) * sizeof(float));
+    float *fact_m = malloc((size_t)mm * sizeof(float));
     float l_rho[CAS_LBFGS] = { 0 };
     int l_cnt = 0, l_have_prev = 0, just_backtracked = 0, flat_cnt = 0;
     if (!bpq || !eri_cas || !fcore || !h_cas || !rdm1 || !rdm2 || !D_ao || !F_ao || !D_d || !jk_d || !occ_c
-        || !tmp_mo || !fgen || !kmat || !rot || !cnew || !gvec || !gprev || !kprev || !hdiag || !qvec || !l_s || !l_y) {
+        || !tmp_mo || !fgen || !kmat || !rot || !cnew || !gvec || !gprev || !kprev || !hdiag || !qvec || !l_s || !l_y
+        || !b_cas_m || !g_cas_m || !b_q_act || !d_cas_ao_m || !ca_m || !ct_m || !no_vec_m || !no_occ_m
+        || !occ_a_m || !fact_m) {
         free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
             free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
             free(fgen), free(kmat), free(rot), free(cnew), free(gvec), free(gprev), free(kprev), free(hdiag),
-            free(qvec), free(l_s), free(l_y);
+            free(qvec), free(l_s), free(l_y), free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m),
+            free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
         return -1;
     }
 
@@ -441,6 +458,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     float step_scale = 1.0f;
     float *C_best = malloc((size_t)(n * nmo) * sizeof(float));
     if (!C_best) {
+        free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m),
         free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
             free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
             free(fgen), free(kmat), free(rot), free(cnew), free(gvec), free(gprev), free(kprev), free(hdiag),
@@ -457,6 +475,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         r1t = malloc((size_t)nc2 * sizeof(float));
         r2t = malloc((size_t)(nc2 * nc2) * sizeof(float));
         if (!e_roots || !c_roots || !r1t || !r2t) {
+            free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m),
+            free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y),
             free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas),
                 free(fcore), free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d),
                 free(occ_c), free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew), free(e_roots),
@@ -477,8 +497,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncore, 2.0f, occ_c, ncore, occ_c, ncore, 0.0f, D_ao, n);
             for (int64_t i = 0; i < nn; i++)
                 D_d[i] = (double)D_ao[i];
-            gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_d, job->nthreads);
-            gdft_df_ex_f(bl, nfit, n, ncore, w->dfb, occ_c, 32, job->nthreads, jk_d + nn);
+            gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_d, cas_nt);
+            gdft_df_ex_f(bl, nfit, n, ncore, w->dfb, occ_c, 32, cas_nt, jk_d + nn);
             for (int64_t i = 0; i < nn; i++) {
                 const float fval = H_ao[i] + (float)(jk_d[i] - jk_d[nn + i]);
                 F_ao[i] = fval;
@@ -492,15 +512,11 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
 
         /* 2. Active-space integrals */
         gdft_df_bpq(bl, nfit, n, nmo, 0, nmo, w->dfb, C, bpq);
-        float *b_cas = malloc((size_t)(nfit * nc2) * sizeof(float));
-        if (!b_cas)
-            break;
         for (int64_t P = 0; P < nfit; P++)
             for (int t = 0; t < ncas; t++)
                 for (int u = 0; u < ncas; u++)
-                    b_cas[(P * ncas + t) * ncas + u] = bpq[(P * nmo + ncore + t) * nmo + ncore + u];
-        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nc2, nc2, nfit, 1.0f, b_cas, nc2, b_cas, nc2, 0.0f, eri_cas, nc2);
-        free(b_cas);
+                    b_cas_m[(P * ncas + t) * ncas + u] = bpq[(P * nmo + ncore + t) * nmo + ncore + u];
+        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nc2, nc2, nfit, 1.0f, b_cas_m, nc2, b_cas_m, nc2, 0.0f, eri_cas, nc2);
         for (int t = 0; t < ncas; t++)
             for (int u = 0; u < ncas; u++)
                 h_cas[t * ncas + u] = fcore[(ncore + t) * nmo + ncore + u];
@@ -552,64 +568,58 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             sa_average_rdm(ndet, da, db, ncas, nroot, c_roots, rdm1, rdm2, r1t, r2t);
         /* Build active density D_act in AO basis and J[D_act], K[D_act] */
         memset(D_d, 0, (size_t)nn * sizeof(double));
-        float *d_cas_ao = calloc((size_t)nn, sizeof(float));
-        float *ca = malloc((size_t)(n * ncas) * sizeof(float)), *ct = malloc((size_t)(n * ncas) * sizeof(float));
-        for (int64_t mu = 0; mu < n; mu++)
-            for (int t = 0; t < ncas; t++)
-                ca[mu * ncas + t] = C[mu * nmo + ncore + t];
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncas, ncas, 1.0f, ca, ncas, rdm1, ncas, 0.0f, ct, ncas);
-        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncas, 1.0f, ct, ncas, ca, ncas, 0.0f, d_cas_ao, n);
-        for (int64_t i = 0; i < nn; i++)
-            D_d[i] = (double)d_cas_ao[i];
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_d, job->nthreads);
-        /* K[D_act]: eigendecompose rdm1 -> natural orbitals */
-        float *no_vec = malloc((size_t)nc2 * sizeof(float)), *no_occ = malloc((size_t)ncas * sizeof(float));
-        memcpy(no_vec, rdm1, (size_t)nc2 * sizeof(float));
-        gdft_eigh_f32(bl, ncas, no_vec, no_occ);
-        float *occ_a = calloc((size_t)(n * ncas), sizeof(float));
-        for (int t = 0; t < ncas; t++) {
-            const float wt = no_occ[t] > 0.0f ? sqrtf(no_occ[t]) : 0.0f;
-            for (int64_t mu = 0; mu < n; mu++) {
-                float s = 0.0f;
-                for (int u = 0; u < ncas; u++)
-                    s += ca[mu * ncas + u] * no_vec[t * ncas + u];
-                occ_a[mu * ncas + t] = wt * s;
-            }
-        }
-        gdft_df_ex_f(bl, nfit, n, ncas, w->dfb, occ_a, 32, job->nthreads, jk_d + nn);
-        for (int64_t i = 0; i < nn; i++)
-            D_ao[i] = (float)(jk_d[i] - 0.5 * jk_d[nn + i]);
-        float *fact = malloc((size_t)mm * sizeof(float));
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, D_ao, n, C, nmo, 0.0f, tmp_mo, nmo);
-        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, fact, nmo);
-        free(d_cas_ao), free(ca), free(ct), free(no_vec), free(no_occ), free(occ_a);
-
         memset(fgen, 0, (size_t)mm * sizeof(float));
-        /* Core rows: 2 * (fcore + fact) */
-        for (int i = 0; i < ncore; i++)
-            for (int64_t q = 0; q < nmo; q++)
-                fgen[i * nmo + q] = 2.0f * (fcore[i * nmo + q] + fact[i * nmo + q]);
-        /* Active rows: sum_u rdm1[t,u]*fcore[u,q] + sum_uvw rdm2[t,u,v,w]*(q u | v w) */
+        if (ncore > 0) {
+            for (int64_t mu = 0; mu < n; mu++)
+                for (int t = 0; t < ncas; t++)
+                    ca_m[mu * ncas + t] = C[mu * nmo + ncore + t];
+            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncas, ncas, 1.0f, ca_m, ncas, rdm1, ncas, 0.0f, ct_m, ncas);
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncas, 1.0f, ct_m, ncas, ca_m, ncas, 0.0f, d_cas_ao_m, n);
+            for (int64_t i = 0; i < nn; i++)
+                D_d[i] = (double)d_cas_ao_m[i];
+            gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_d, cas_nt);
+            memcpy(no_vec_m, rdm1, (size_t)nc2 * sizeof(float));
+            gdft_eigh_f32(bl, ncas, no_vec_m, no_occ_m);
+            for (int t = 0; t < ncas; t++) {
+                const float wt = no_occ_m[t] > 0.0f ? sqrtf(no_occ_m[t]) : 0.0f;
+                for (int64_t mu = 0; mu < n; mu++) {
+                    float s = 0.0f;
+                    for (int u = 0; u < ncas; u++)
+                        s += ca_m[mu * ncas + u] * no_vec_m[t * ncas + u];
+                    occ_a_m[mu * ncas + t] = wt * s;
+                }
+            }
+            gdft_df_ex_f(bl, nfit, n, ncas, w->dfb, occ_a_m, 32, cas_nt, jk_d + nn);
+            for (int64_t i = 0; i < nn; i++)
+                D_ao[i] = (float)(jk_d[i] - 0.5 * jk_d[nn + i]);
+            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, D_ao, n, C, nmo, 0.0f, tmp_mo, nmo);
+            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0f, C, nmo, tmp_mo, nmo, 0.0f, fact_m, nmo);
+            /* Core rows: 2 * (fcore + fact_m) */
+            for (int i = 0; i < ncore; i++)
+                for (int64_t q = 0; q < nmo; q++)
+                    fgen[i * nmo + q] = 2.0f * (fcore[i * nmo + q] + fact_m[i * nmo + q]);
+        }
+        /* Active rows: precompute G^P_{tu} = sum_{vw} rdm2_{tuvw} * B^P_{vw} */
+        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nc2, nc2, 1.0f, b_cas_m, nc2, rdm2, nc2, 0.0f, g_cas_m, nc2);
+        for (int64_t q = 0; q < nmo; q++)
+            for (int64_t P = 0; P < nfit; P++)
+                for (int u = 0; u < ncas; u++)
+                    b_q_act[(q * nfit + P) * ncas + u] = bpq[(P * nmo + q) * nmo + ncore + u];
         for (int t = 0; t < ncas; t++) {
             for (int64_t q = 0; q < nmo; q++) {
                 float s = 0.0f;
                 for (int u = 0; u < ncas; u++)
                     s += rdm1[t * ncas + u] * fcore[(ncore + u) * nmo + q];
-                for (int u = 0; u < ncas; u++)
-                    for (int v = 0; v < ncas; v++)
-                        for (int w1 = 0; w1 < ncas; w1++) {
-                            const float g2 = rdm2[((t * ncas + u) * ncas + v) * ncas + w1];
-                            if (fabsf(g2) < 1e-8f)
-                                continue;
-                            float iq = 0.0f;
-                            for (int64_t P = 0; P < nfit; P++)
-                                iq += bpq[(P * nmo + q) * nmo + ncore + u] * bpq[(P * nmo + ncore + v) * nmo + ncore + w1];
-                            s += g2 * iq;
-                        }
+                const float *bq = b_q_act + q * nfit * ncas;
+                for (int64_t P = 0; P < nfit; P++) {
+                    const float *gp = g_cas_m + P * nc2 + t * ncas;
+                    const float *bqp = bq + P * ncas;
+                    for (int u = 0; u < ncas; u++)
+                        s += gp[u] * bqp[u];
+                }
                 fgen[(ncore + t) * nmo + q] = s;
             }
         }
-        free(fact);
 
         /* Orbital gradient g_pq = 2 * (fgen[p,q] - fgen[q,p]) */
         memset(kmat, 0, (size_t)mm * sizeof(float));
@@ -731,11 +741,14 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         memcpy(C, cnew, (size_t)(n * nmo) * sizeof(float));
     }
     if (!mrci && !conv) {
+        free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m),
+            free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
         free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
         free(e_roots), free(c_roots), free(r1t), free(r2t);
         free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
             free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
             free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew);
+        if (bl->set_threads && saved_bl_thr > 0) bl->set_threads(saved_bl_thr);
         return -1;
     }
 
@@ -824,8 +837,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                 bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncore, 2.0f, occ_c, ncore, occ_c, ncore, 0.0f, D_core, n);
                 for (int64_t i = 0; i < nn; i++)
                     D_d[i] = (double)D_core[i];
-                gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_g, job->nthreads);
-                gdft_df_ex_f(bl, nfit, n, ncore, w->dfb, occ_c, 32, job->nthreads, jk_g + nn);
+                gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_g, cas_nt);
+                gdft_df_ex_f(bl, nfit, n, ncore, w->dfb, occ_c, 32, cas_nt, jk_g + nn);
                 for (int64_t i = 0; i < nn; i++)
                     F_ao[i] = H_ao[i] + (float)(jk_g[i] - jk_g[nn + i]);
             } else {
@@ -872,7 +885,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                             P_ao[i] = D_core[i] + D_act[i];
                             D_d[i] = (double)D_act[i];
                         }
-                        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_g, job->nthreads);
+                        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_d, 1, NULL, jk_g, cas_nt);
                         memcpy(no_vec, rdm1, (size_t)nc2 * sizeof(float));
                         gdft_eigh_f32(bl, ncas, no_vec, no_occ);
                         for (int t = 0; t < ncas; t++) {
@@ -884,7 +897,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                                 occ_a[mu * ncas + t] = wt * s;
                             }
                         }
-                        gdft_df_ex_f(bl, nfit, n, ncas, w->dfb, occ_a, 32, job->nthreads, jk_g + nn);
+                        gdft_df_ex_f(bl, nfit, n, ncas, w->dfb, occ_a, 32, cas_nt, jk_g + nn);
                         for (int64_t i = 0; i < nn; i++)
                             D_ao[i] = (float)(jk_g[i] - 0.5 * jk_g[nn + i]);
                         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, D_ao, n, C, nmo, 0.0f, tmp_mo, nmo);
@@ -893,22 +906,23 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                         for (int i = 0; i < ncore; i++)
                             for (int64_t q = 0; q < nmo; q++)
                                 fgen[i * nmo + q] = 2.0f * (fcore[i * nmo + q] + fact[i * nmo + q]);
+                        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nc2, nc2, 1.0f, b_cas, nc2, rdm2, nc2, 0.0f, g_cas_m, nc2);
+                        for (int64_t q = 0; q < nmo; q++)
+                            for (int64_t P = 0; P < nfit; P++)
+                                for (int u = 0; u < ncas; u++)
+                                    b_q_act[(q * nfit + P) * ncas + u] = bpq[(P * nmo + q) * nmo + ncore + u];
                         for (int t = 0; t < ncas; t++)
                             for (int64_t q = 0; q < nmo; q++) {
                                 float s = 0.0f;
                                 for (int u = 0; u < ncas; u++)
                                     s += rdm1[t * ncas + u] * fcore[(ncore + u) * nmo + q];
-                                for (int u = 0; u < ncas; u++)
-                                    for (int v = 0; v < ncas; v++)
-                                        for (int w1 = 0; w1 < ncas; w1++) {
-                                            const float g2 = rdm2[((t * ncas + u) * ncas + v) * ncas + w1];
-                                            if (fabsf(g2) < 1e-8f)
-                                                continue;
-                                            float iq = 0.0f;
-                                            for (int64_t P = 0; P < nfit; P++)
-                                                iq += bpq[(P * nmo + q) * nmo + ncore + u] * bpq[(P * nmo + ncore + v) * nmo + ncore + w1];
-                                            s += g2 * iq;
-                                        }
+                                const float *bq = b_q_act + q * nfit * ncas;
+                                for (int64_t P = 0; P < nfit; P++) {
+                                    const float *gp = g_cas_m + P * nc2 + t * ncas;
+                                    const float *bqp = bq + P * ncas;
+                                    for (int u = 0; u < ncas; u++)
+                                        s += gp[u] * bqp[u];
+                                }
                                 fgen[(ncore + t) * nmo + q] = s;
                             }
                         for (int64_t p = 0; p < nmo; p++)
@@ -928,7 +942,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                                 grad[3 * A + 0] -= inv_r3 * dx, grad[3 * A + 1] -= inv_r3 * dy, grad[3 * A + 2] -= inv_r3 * dz;
                                 grad[3 * B + 0] += inv_r3 * dx, grad[3 * B + 1] += inv_r3 * dy, grad[3 * B + 2] += inv_r3 * dz;
                             }
-                        gbad |= gdft_grad_1e(job, m, P_ao, W_ao, job->nthreads, part);
+                        gbad |= gdft_grad_1e(job, m, P_ao, W_ao, cas_nt, part);
                         for (int i = 0; i < 3 * m->natm; i++)
                             grad[i] += (double)part[i];
 
@@ -997,16 +1011,22 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         }
         free(jk_g), free(D_core), free(D_act), free(P_ao), free(W_mo), free(W_ao), free(part), gdft_big_free(wts_fit), free(m_fit);
         if (gbad) {
+            free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m),
+                free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
             free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
             free(e_roots), free(c_roots), free(r1t), free(r2t);
             free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
                 free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
                 free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew);
+            if (bl->set_threads && saved_bl_thr > 0) bl->set_threads(saved_bl_thr);
             return -1;
         }
     }
+    if (bl->set_threads && saved_bl_thr > 0) bl->set_threads(saved_bl_thr);
     *e_tot = e_cas;
     *e_corr = e_cas - w->eps[0] * 0.0; /* caller sets e_corr = e_cas - e_hf */
+    free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m),
+        free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
     free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
     free(e_roots), free(c_roots), free(r1t), free(r2t);
     free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),

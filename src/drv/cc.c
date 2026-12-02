@@ -1175,9 +1175,9 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 }
 
     /* Seed subspace with CIS eigenvectors */
-    enum { EOM_MSUB = 24, EOM_MAXDAV = 36 };
+    enum { EOM_MSUB = 48, EOM_MAXDAV = 60 };
     const int max_sub = (int)namp < EOM_MSUB ? (int)namp : EOM_MSUB;
-    int k0 = nst + 2;
+    int k0 = nst + 4;
     if (k0 > (int)nov)
         k0 = (int)nov;
     if (k0 > max_sub)
@@ -1218,8 +1218,8 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         memcpy(B + (size_t)s * (size_t)namp, cis_h + (size_t)s * (size_t)nov, (size_t)nov * sizeof(float));
     /* cis_h/cis_e stay in arena until emark free */
 
-    int n_cur = k0, n_done = 0;
-    double out_e[32] = { 0 };
+    int n_cur = k0, n_done = 0, best_take = 0;
+    double out_e[EOM_MSUB] = { 0 };
     for (int dav = 0; dav < EOM_MAXDAV; dav++) {
         for (int j = n_done; j < n_cur; j++) {
             const float *bj = B + (size_t)j * (size_t)namp;
@@ -1242,9 +1242,12 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         if (eom_hqr2(n_cur, hsub, wr, wi, vr) != 0)
             break;
         int ord[EOM_MSUB], nreal = 0;
-        for (int i = 0; i < n_cur; i++)
-            if (fabs(wi[i]) < 1e-6 && wr[i] > 1e-5)
+        for (int i = 0; i < n_cur; i++) {
+            /* Keep real positive roots AND the positive-imaginary half of any transient complex pair
+             * so non-Hermitian root coalescence never drops a low-lying state from correction. */
+            if (wr[i] > 1e-5 && wi[i] >= -1e-6)
                 ord[nreal++] = i;
+        }
         for (int i = 0; i < nreal; i++)
             for (int j = i + 1; j < nreal; j++)
                 if (wr[ord[j]] < wr[ord[i]]) {
@@ -1252,31 +1255,50 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                     ord[i] = ord[j], ord[j] = tmp;
                 }
         const int take = nst < nreal ? nst : nreal;
-        for (int s = 0; s < take; s++)
-            out_e[s] = wr[ord[s]];
+        if (take >= best_take) {
+            best_take = take;
+            for (int s = 0; s < take; s++)
+                out_e[s] = wr[ord[s]];
+        }
         int all_conv = (take == nst);
         int n_add = 0;
-        float add_vecs[EOM_MSUB];
-        (void)add_vecs;
         for (int s = 0; s < take; s++) {
             const int idx = ord[s];
             const double ev = wr[idx];
+            const double eim = wi[idx];
+            const int is_cplx = fabs(eim) >= 1e-6 && (idx + 1 < n_cur);
+            if (is_cplx)
+                all_conv = 0;
             memset(res_v, 0, (size_t)namp * sizeof(float));
-            for (int j = 0; j < n_cur; j++) {
-                const float c = (float)vr[j * n_cur + idx];
-                const float cev = c * (float)ev;
-                const float *restrict bj = B + (size_t)j * (size_t)namp;
-                const float *restrict sj = S + (size_t)j * (size_t)namp;
+            if (!is_cplx) {
+                for (int j = 0; j < n_cur; j++) {
+                    const float c = (float)vr[j * n_cur + idx];
+                    const float cev = c * (float)ev;
+                    const float *restrict bj = B + (size_t)j * (size_t)namp;
+                    const float *restrict sj = S + (size_t)j * (size_t)namp;
 #pragma omp simd
-                for (int64_t k = 0; k < namp; k++)
-                    res_v[k] += c * sj[k] - cev * bj[k];
+                    for (int64_t k = 0; k < namp; k++)
+                        res_v[k] += c * sj[k] - cev * bj[k];
+                }
+            } else {
+                /* Real part of H*v - (ev + i*eim)*v where v = vr[:,idx] + i*vr[:,idx+1] */
+                for (int j = 0; j < n_cur; j++) {
+                    const float cr = (float)vr[j * n_cur + idx];
+                    const float ci = (float)vr[j * n_cur + idx + 1];
+                    const float br_c = cr * (float)ev - ci * (float)eim;
+                    const float *restrict bj = B + (size_t)j * (size_t)namp;
+                    const float *restrict sj = S + (size_t)j * (size_t)namp;
+#pragma omp simd
+                    for (int64_t k = 0; k < namp; k++)
+                        res_v[k] += cr * sj[k] - br_c * bj[k];
+                }
             }
             double rnorm = 0.0;
             CC_VEC_REDUCE
             for (int64_t k = 0; k < namp; k++)
                 rnorm += (double)res_v[k] * (double)res_v[k];
             rnorm = sqrt(rnorm);
-            if (rnorm < 1e-4)
+            if (!is_cplx && rnorm < 1e-4)
                 continue;
             all_conv = 0;
             if (n_cur + n_add >= max_sub)
@@ -1287,7 +1309,6 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                     d = d >= 0.0f ? 0.1f : -0.1f;
                 res_v[k] /= d;
             }
-            /* Modified Gram-Schmidt twice against existing B */
             for (int pass = 0; pass < 2; pass++) {
                 for (int j = 0; j < n_cur + n_add; j++) {
                     const float *bj = B + (size_t)j * (size_t)namp;
@@ -1296,7 +1317,7 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                     for (int64_t k = 0; k < namp; k++)
                         dot += (double)bj[k] * (double)res_v[k];
                     const float fdot = (float)dot;
-    #pragma omp simd
+#pragma omp simd
                     for (int64_t k = 0; k < namp; k++)
                         res_v[k] -= fdot * bj[k];
                 }
@@ -1316,38 +1337,51 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         if (all_conv || n_add == 0) {
             if (all_conv)
                 break;
-            /* Subspace full without convergence: collapse to lowest Ritz vectors */
-            if (n_cur >= max_sub && take > 0) {
-                const int keep = take < max_sub / 2 ? take : max_sub / 2;
+            /* Subspace full without convergence: collapse keeping at least k0 vectors */
+            if (n_cur >= max_sub && nreal > 0) {
+                int keep = take + 4;
+                if (keep > nreal)
+                    keep = nreal;
+                if (keep > max_sub / 2)
+                    keep = max_sub / 2;
                 memset(Bnew, 0, (size_t)(keep * namp) * sizeof(float));
+                int kept = 0;
                 for (int s = 0; s < keep; s++) {
                     const int idx = ord[s];
-                    float *dst = Bnew + (size_t)s * (size_t)namp;
+                    float *dst = Bnew + (size_t)kept * (size_t)namp;
+                    memset(dst, 0, (size_t)namp * sizeof(float));
                     for (int j = 0; j < n_cur; j++) {
                         const float c = (float)vr[j * n_cur + idx];
                         const float *bj = B + (size_t)j * (size_t)namp;
                         for (int64_t k = 0; k < namp; k++)
                             dst[k] += c * bj[k];
                     }
-                    for (int p = 0; p < s; p++) {
-                        const float *bp = Bnew + (size_t)p * (size_t)namp;
-                        double dot = 0.0;
-                        for (int64_t k = 0; k < namp; k++)
-                            dot += (double)bp[k] * (double)dst[k];
-                        for (int64_t k = 0; k < namp; k++)
-                            dst[k] -= (float)dot * bp[k];
+                    for (int pass = 0; pass < 2; pass++) {
+                        for (int p = 0; p < kept; p++) {
+                            const float *bp = Bnew + (size_t)p * (size_t)namp;
+                            double dot = 0.0;
+                            for (int64_t k = 0; k < namp; k++)
+                                dot += (double)bp[k] * (double)dst[k];
+                            for (int64_t k = 0; k < namp; k++)
+                                dst[k] -= (float)dot * bp[k];
+                        }
                     }
                     double nrm = 0.0;
                     for (int64_t k = 0; k < namp; k++)
                         nrm += (double)dst[k] * (double)dst[k];
-                    nrm = nrm > 0.0 ? sqrt(nrm) : 1.0;
-                    for (int64_t k = 0; k < namp; k++)
-                        dst[k] /= (float)nrm;
+                    nrm = sqrt(nrm);
+                    if (nrm > 1e-5) {
+                        for (int64_t k = 0; k < namp; k++)
+                            dst[k] /= (float)nrm;
+                        kept++;
+                    }
                 }
-                memcpy(B, Bnew, (size_t)(keep * namp) * sizeof(float));
-                n_cur = keep;
-                n_done = 0;
-                continue;
+                if (kept > 0) {
+                    memcpy(B, Bnew, (size_t)(kept * namp) * sizeof(float));
+                    n_cur = kept;
+                    n_done = 0;
+                    continue;
+                }
             }
             break;
         }
