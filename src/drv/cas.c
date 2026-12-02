@@ -12,7 +12,10 @@
 #include "gdft_linalg.h"
 #include "priv.h"
 
-#if defined(__clang__) && !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer))
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__clang__) && !defined(__SANITIZE_ADDRESS__) && !__has_feature(address_sanitizer)
 #define CAS_VEC_REDUCE _Pragma("clang loop vectorize(enable)")
 #else
 #define CAS_VEC_REDUCE

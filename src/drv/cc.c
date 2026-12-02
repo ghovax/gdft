@@ -10,7 +10,10 @@
 #include "priv.h"
 #include <stdio.h>
 
-#if defined(__clang__) && !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer))
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__clang__) && !defined(__SANITIZE_ADDRESS__) && !__has_feature(address_sanitizer)
 #define CC_VEC_REDUCE _Pragma("clang loop vectorize(enable)")
 #else
 #define CC_VEC_REDUCE
