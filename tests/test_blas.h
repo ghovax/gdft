@@ -562,6 +562,10 @@ static void _sgetrs(const char *trans, const int64_t *np, const int64_t *nrhsp, 
 #define BLAS_INT long
 #else
 #include <cblas.h>
+#ifdef GDFT_HAVE_OPENBLAS
+void openblas_set_num_threads(int);
+int openblas_get_num_threads(void);
+#endif
 /* GDFT_ILP64: link an OpenBLAS built with 64-bit integers */
 #ifdef GDFT_ILP64
 #define BLAS_INT int64_t
@@ -707,8 +711,13 @@ static inline gdft_blas test_blas(void) {
     return (gdft_blas) {
         .dgemm = _dgemm,
         .sgemm = _sgemm,
+#ifdef GDFT_HAVE_OPENBLAS
+        .set_threads = openblas_set_num_threads,
+        .get_threads = openblas_get_num_threads,
+#else
         .set_threads = NULL,
         .get_threads = NULL,
+#endif
         .dsyrk = _dsyrk,
         .ssyrk = _ssyrk,
         .dsyevd = _dsyevd,
