@@ -451,5 +451,33 @@ int main(void) {
     ASSERT_TRUE(out_ok[2] < 0.3f);
     ASSERT_TRUE(out_sg[2] > 0.5f);
 
+
+    /* Adversarial in-memory SCF stress: near-singular collinear DIIS + negative-gap level shift. */
+    {
+        double col_f[8], col_e[8];
+        const double *col_fp[8], *col_ep[8];
+        for (int i = 0; i < 8; i++) {
+            col_f[i] = -2.5 + 1e-11 * (double)i;
+            col_e[i] = 1e-9 * (1.0 + 1e-10 * (double)i);
+            col_fp[i] = &col_f[i];
+            col_ep[i] = &col_e[i];
+        }
+        double col_out = 0.0;
+        ASSERT_EQ(gdft_scf_diis_d(&bl, 8, 1, 1, col_fp, col_ep, &col_out), 0);
+        ASSERT_TRUE(isfinite(col_out) && fabs(col_out + 2.5) < 1e-4);
+
+        /* Negative-gap 3x3 Fock matrix shifted by b=0.35 restores positive gap > 0.30. */
+        float f_neg[9] = { -0.50f, 0.0f, 0.0f, 0.0f, -0.55f, 0.0f, 0.0f, 0.0f, 0.40f };
+        float d_neg[9] = { 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float s_id[9] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+        float f_neg_out[9];
+        gdft_scf_lsh_f(&bl, 1, 3, f_neg, d_neg, s_id, 0.35f, 2.0f, f_neg_out);
+        double fn_d[9], cn_d[9], en_d[3];
+        for (int i = 0; i < 9; i++)
+            fn_d[i] = (double)f_neg_out[i];
+        ASSERT_EQ(gdft_scf_diag_d(&bl, 1, 3, 3, fn_d, id3_d, cn_d, en_d), 0);
+        ASSERT_TRUE(en_d[1] - en_d[0] > 0.25);
+    }
+
     return _gdft_nfail ? 1 : 0;
 }
