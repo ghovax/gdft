@@ -740,12 +740,13 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     }
 
     /* MRCI: CISD over the CASCI space (for small active+external spaces) */
-    if (mrci && nmo <= CAS_MAXORB) {
+    if (mrci && nmo > 0 && nmo <= CAS_MAXORB) {
         const int n_occ = m->nel[0];
-        uint32_t *all_a = malloc((size_t)(1 << nmo) * sizeof(uint32_t));
-        uint32_t *all_b = malloc((size_t)(1 << nmo) * sizeof(uint32_t));
-        int na_all = gen_strings((int)nmo, n_occ, all_a, 1 << nmo);
-        int nb_all = gen_strings((int)nmo, n_occ, all_b, 1 << nmo);
+        const size_t nmask = (size_t)1u << (unsigned)nmo;
+        uint32_t *all_a = malloc(nmask * sizeof(uint32_t));
+        uint32_t *all_b = malloc(nmask * sizeof(uint32_t));
+        int na_all = gen_strings((int)nmo, n_occ, all_a, (int)nmask);
+        int nb_all = gen_strings((int)nmo, n_occ, all_b, (int)nmask);
         const uint32_t core_mask = ncore > 0 ? ((1u << ncore) - 1u) : 0u;
         const uint32_t virt_mask = (~0u << (ncore + ncas)) & ((1u << nmo) - 1u);
         uint32_t *mr_a = malloc((size_t)CAS_MAXDET * sizeof(uint32_t));

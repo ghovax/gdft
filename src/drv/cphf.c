@@ -7,6 +7,7 @@
  * the grid the caller builds at job->grid_lvl (gdft_grid_init_job), which the Hessian and polarizability paths
  * already honor. */
 #include "hess.h"
+#include "gdft_arena.h"
 
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
 enum { CPHF_BATCH = 32,
@@ -581,15 +582,18 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             for (int s = 0; s < ns && !status; s++) {
                 const int64_t o = c.no[s], v = c.nv[s];
                 const float *Cs = c.all[s];
+#pragma omp parallel for schedule(dynamic, 1) if (job->nthreads > 1 && nx > 1)
                 for (int64_t x = 0; x < nx; x++) {
+                    const gdft_mark xam = gdft_arena_mark();
+                    float *tmp_mo_x = gdft_take((size_t)(n * nmo + 1) * sizeof(float));
                     const float *fx_ao = nuc->fock_d + (s * nx + x) * nn;
                     const float *sx_ao = nuc->ovlp_d + x * nn;
                     float *f_mo = f_mo_all + (s * nx + x) * nmo * nmo;
                     float *s_mo = s_mo_all + (s * nx + x) * nmo * nmo;
-                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0f, Cs, nmo, fx_ao, n, 0.0f, tmp_mo, n);
-                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, n, 1.0f, tmp_mo, n, Cs, nmo, 0.0f, f_mo, nmo);
-                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0f, Cs, nmo, sx_ao, n, 0.0f, tmp_mo, n);
-                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, n, 1.0f, tmp_mo, n, Cs, nmo, 0.0f, s_mo, nmo);
+                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0f, Cs, nmo, fx_ao, n, 0.0f, tmp_mo_x, n);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, n, 1.0f, tmp_mo_x, n, Cs, nmo, 0.0f, f_mo, nmo);
+                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0f, Cs, nmo, sx_ao, n, 0.0f, tmp_mo_x, n);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, n, 1.0f, tmp_mo_x, n, Cs, nmo, 0.0f, s_mo, nmo);
                     float *ux = nuc->u_mo + (s * nx + x) * nmo * nmo;
                     float *ed = nuc->eps_d + (s * nx + x) * nmo;
                     for (int64_t p = 0; p < nmo; p++)
@@ -621,6 +625,7 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                             ux[(o + a) * nmo + i] = uai;
                             ux[i * nmo + o + a] = -uai - s_mo[i * nmo + o + a];
                         }
+                    gdft_arena_free(xam);
                 }
             }
         }
