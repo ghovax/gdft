@@ -24,6 +24,7 @@ typedef struct {
     int has_job;
     int nsteps;
     int opt_substep;
+    int want_freq;
     int pending_freq;
     char last_chk[G16_PATH];
 } rw_session;
@@ -180,6 +181,7 @@ int rw_g16_step(const char *fchk_path) {
         }
         g_sess->has_job = 1;
         g_sess->opt_substep = 0;
+        g_sess->want_freq = 0;
         g_sess->nsteps++;
         if (g_sess->job.chk[0])
             snprintf(g_sess->last_chk, sizeof(g_sess->last_chk), "%s", g_sess->job.chk);
@@ -205,15 +207,16 @@ int rw_g16_step(const char *fchk_path) {
         fflush(stdout);
         return failed();
     }
+    if (then_freq)
+        g_sess->want_freq = 1;
     if (paused) {
         g_sess->opt_substep++;
-        if (then_freq)
-            g_sess->pending_freq = 1;
         return 2;
     }
     g16_print_end(stdout, 0, "g16");
     fflush(stdout);
-    if (then_freq || g_sess->pending_freq) {
+    if (g_sess->want_freq) {
+        g_sess->want_freq = 0;
         g_sess->pending_freq = 1;
         return 2;
     }

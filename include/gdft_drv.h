@@ -325,6 +325,8 @@ typedef struct {
     void *scf_ctx;
     gdft_td_hook on_td; /* called once per excited-state iteration */
     void *td_ctx;
+    void (*on_freq)(void *ctx, int done, int total); /* called after each finite-difference Hessian displacement */
+    void *freq_ctx;
     float opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
 } gdft_job;
 

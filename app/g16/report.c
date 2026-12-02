@@ -4,6 +4,10 @@ EM_JS(void, rw_on_scf_js, (int step, int cycle, double energy, double err), {
     if (Module.onProgress)
         Module.onProgress({ stage : "scf", step, cycle, energy, err });
 });
+EM_JS(void, rw_on_freq_js, (int step, int done, int total), {
+    if (Module.onProgress)
+        Module.onProgress({ stage : "freq", step, done, total });
+});
 EM_JS(void, rw_on_opt_js, (int step, int maxstep, double energy, double fmax, double frms, int converged), {
     if (Module.onProgress)
         Module.onProgress({ stage : "opt", step, maxstep, energy, fmax, frms, converged : !!converged });
@@ -712,6 +716,14 @@ void g16_print_scf_error(FILE *out) {
     fprintf(out, "%s\n    SCF has not converged.  Gradients and post-SCF results would be GARBAGE!!\n%s\n", rule, rule);
 }
 
+void g16_on_freq(void *ctx, int done, int total) {
+#ifdef __EMSCRIPTEN__
+    const g16_trace *t = ctx;
+    rw_on_freq_js(t->nstep + 1, done, total);
+#else
+    (void)ctx, (void)done, (void)total;
+#endif
+}
 void g16_on_cycle(void *ctx, int cycle, double energy, double err) {
     g16_trace *t = ctx;
 #ifdef __EMSCRIPTEN__
