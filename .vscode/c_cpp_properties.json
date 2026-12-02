@@ -1,0 +1,26 @@
+{
+    "configurations": [
+        {
+            "name": "Mac",
+            "includePath": [
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/include/gdft",
+                "${workspaceFolder}/tests",
+                "${workspaceFolder}/app/g16",
+                "$HOME/.cache/gdft/kernels/include"
+            ],
+            "defines": [
+                "G16_BASIS_DIR=\"${workspaceFolder}/basis\""
+            ],
+            "macFrameworkPath": [
+                "/System/Library/Frameworks",
+                "/Library/Frameworks"
+            ],
+            "compilerPath": "/usr/bin/clang",
+            "cStandard": "c11",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "macos-clang-arm64"
+        }
+    ],
+    "version": 4
+}

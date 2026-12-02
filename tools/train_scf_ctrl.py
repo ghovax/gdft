@@ -280,39 +280,27 @@ def label_state(
     de: float,
     excess: float,
     gap: float,
-    has_tm: float,
     is_uhf: float,
     ups: int,
     crs: int,
 ) -> np.ndarray:
-    e_jump = it >= 2 and not crs and de > 0.1
+    e_jump = it >= 1 and not crs and de > 0.1
     osc = it >= 3 and ((err > 2.0 and err > 1.5 * prev) or (not crs and excess > 2.0))
-    tm_uhf = bool(has_tm) and bool(is_uhf)
-    tm_wild = (
-        bool(has_tm)
-        and err > 0.25
-        and it >= 1
-        and (it < (10 if is_uhf else 6) or de > 0.05)
+    big_stall = (
+        not crs and err > 0.5 and it >= 1 and (excess > 1e-3 or err > 1.05 * prev)
     )
-    want_mix = float(e_jump or osc or tm_wild)
+    want_mix = float(e_jump or osc or big_stall)
     want_damp = float(
-        tm_wild or (it >= 2 and (e_jump or osc or (gap < 0.015 and err > 1e-2)))
+        big_stall or (it >= 2 and (e_jump or osc or (gap < 0.015 and err > 1e-2)))
     )
-    tail_ok = it >= 12 and not osc and err < 0.02
-    gap_thr = 0.014 if tail_ok else 0.025
+    stalled_like = not crs and ups >= 2 and err > 1e-3 and err > 0.8 * prev
     need_shift = not crs and (
         osc
-        or (not tm_uhf and gap < gap_thr and it >= 6 and (err > 2e-4 or gap < 0.05))
-        or (it >= 12 and err > 0.5)
+        or (stalled_like and gap < 0.08)
+        or (gap < 0.025 and err > 2e-4 and err > 0.5 * prev)
     )
     want_shift = 0.80 if need_shift else 0.0
-    want_qc = float(
-        not crs
-        and not is_uhf
-        and it >= 5
-        and err > 0.05
-        and ((bool(has_tm) and gap > 0.02) or (err < 0.4 and gap > 0.15))
-    )
+    want_qc = float(not crs and stalled_like and err > 1e-2 and gap >= 0.08)
     return np.array([want_mix, want_damp, want_shift, want_qc], dtype=np.float32)
 
 
@@ -323,7 +311,6 @@ def make_feat(
     de: float,
     excess: float,
     gap: float,
-    has_tm: float,
     is_uhf: float,
     dim: int,
     ups: int,
@@ -337,7 +324,7 @@ def make_feat(
             max(-2.0, min(2.0, de)),
             min(5.0, excess) / 5.0,
             max(-1.0, min(3.0, gap * 10.0)),
-            has_tm,
+            0.0,
             is_uhf,
             min(1.0, dim / 8.0),
             min(1.0, ups / 4.0),
@@ -350,13 +337,10 @@ def make_feat(
 
 def _run_one_case(
     binary: Path, item: tuple[str, str, str]
-) -> tuple[tuple[int, int, int], list[tuple[np.ndarray, np.ndarray]]]:
+) -> tuple[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]]:
     name, func, extra = item
     mols = {**sp.MOLECULES, **EXTRA_MOLS, **OOD_MOLS}
     atoms, charge, spin, basis = mols[name]
-    has_tm = float(
-        any(el in atoms for el in ("Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn"))
-    )
     is_uhf = float(spin > 0)
     route = f"{'u' if spin else ''}{func}/{basis} NoSymm SCF=Tight {extra}".strip()
     rows: list[tuple[np.ndarray, np.ndarray]] = []
@@ -402,21 +386,18 @@ def _run_one_case(
                         de,
                         excess,
                         gap,
-                        has_tm,
                         is_uhf,
                         dim,
                         ups,
                         crs,
                     ),
-                    label_state(
-                        it, err, prev_err, de, excess, gap, has_tm, is_uhf, ups, crs
-                    ),
+                    label_state(it, err, prev_err, de, excess, gap, is_uhf, ups, crs),
                 )
             )
             if not crs:
                 e_last = e_tot
             prev_err = err
-    return (int(has_tm), int(is_uhf), int(bool(extra))), rows
+    return (int(is_uhf), int(bool(extra))), rows
 
 
 def augment_full_state_space(
@@ -461,15 +442,12 @@ def augment_full_state_space(
                 else rng.uniform(0.05, 0.4)
             )
             it = int(rng.integers(0, 60))
-        has_tm = float(rng.random() < 0.35)
         is_uhf = float(rng.random() < 0.40)
         dim = int(rng.integers(1, 9))
         ups = int(rng.integers(0, 5))
         crs = int(rng.random() < 0.15)
-        xs.append(
-            make_feat(it, err, prev, de, excess, gap, has_tm, is_uhf, dim, ups, crs)
-        )
-        ys.append(label_state(it, err, prev, de, excess, gap, has_tm, is_uhf, ups, crs))
+        xs.append(make_feat(it, err, prev, de, excess, gap, is_uhf, dim, ups, crs))
+        ys.append(label_state(it, err, prev, de, excess, gap, is_uhf, ups, crs))
     return np.stack(xs), np.stack(ys)
 
 
@@ -671,16 +649,13 @@ def wsp_mine_weak_spots(
         de = float(f[3]) + rng.uniform(-0.15, 0.15)
         excess = max(0.0, float(f[4]) * 5.0 + rng.uniform(-0.2, 0.2))
         gap = float(f[5]) / 10.0 + rng.uniform(-0.015, 0.015)
-        has_tm = float(f[6] > 0.5)
         is_uhf = float(f[7] > 0.5)
         dim = int(np.clip(round(float(f[8]) * 8.0 + rng.integers(-1, 2)), 1, 8))
         ups = int(np.clip(round(float(f[9]) * 4.0 + rng.integers(-1, 2)), 0, 4))
         crs = int(f[10] > 0.5)
         it = int(np.clip(round(float(f[11]) * 30.0 + rng.integers(-3, 4)), 0, 60))
-        xs.append(
-            make_feat(it, err, prev, de, excess, gap, has_tm, is_uhf, dim, ups, crs)
-        )
-        ys.append(label_state(it, err, prev, de, excess, gap, has_tm, is_uhf, ups, crs))
+        xs.append(make_feat(it, err, prev, de, excess, gap, is_uhf, dim, ups, crs))
+        ys.append(label_state(it, err, prev, de, excess, gap, is_uhf, ups, crs))
     return np.stack(xs), np.stack(ys)
 
 
@@ -701,7 +676,7 @@ def main() -> None:
         results = list(ex.map(lambda it: _run_one_case(binary, it), all_items))
         ood_results = list(ex.map(lambda it: _run_one_case(binary, it), OOD_CASES))
 
-    buckets: dict[tuple[int, int, int], list[list[tuple[np.ndarray, np.ndarray]]]] = {}
+    buckets: dict[tuple[int, int], list[list[tuple[np.ndarray, np.ndarray]]]] = {}
     for key, rows in results:
         if rows:
             buckets.setdefault(key, []).append(rows)
