@@ -1,4 +1,5 @@
 /* One molecular calculation: setup, SCF, then forces or excited states. */
+#include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "priv.h"
 
@@ -19,156 +20,6 @@ static int team_cap(int nthreads, int64_t nao) {
     const int cap = nao < NAO_SMALL ? TEAM_SMALL : nao < NAO_MID ? TEAM_MID
                                                                  : nthreads;
     return nthreads < cap ? nthreads : cap;
-}
-
-static const double FD_STEP = 5e-3;
-
-/* central differences of gdft_cphf_polar at +-FD_STEP for analytic Hessians with Raman. FD_STEP is a nuclear displacement in bohr, not Gaussian Polar Step=N (an electric-field step for numerical field differentiation, which the analytic CPHF path never engages): Step must keep loud-rejecting. */
-static int polar_fd(const gdft_job *job, double *polard) {
-    const int natm = job->natm, nx = 3 * natm;
-    double *dxyz = malloc((size_t)nx * sizeof(double));
-    if (!dxyz)
-        return -1;
-    memcpy(dxyz, job->xyz, (size_t)nx * sizeof(double));
-    int status = 0, fd_done = 0;
-    if (job->on_freq)
-        job->on_freq(job->freq_ctx, 0, 2 * nx);
-    for (int q = 0; q < nx && !status; q++) {
-        const double x0 = dxyz[q];
-        for (int dir = -1; dir <= 1 && !status; dir += 2) {
-            dxyz[q] = x0 + (double)dir * FD_STEP;
-            gdft_job dj = *job;
-            dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL, dj.on_freq = NULL;
-            if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
-                dj.scf_err = 1e-6;
-            gdft_mol m;
-            if (gdft_mol_init(&m, &dj) != 0) {
-                gdft_mol_free(&m);
-                status = -1;
-                break;
-            }
-            const gdft_func *fs = dj.func;
-            gdft_grid grid = { 0 };
-            if (fs->is_dft)
-                gdft_grid_init_job(&grid, &m, &dj, fs->level > 0 ? 1 : 0, dj.nthreads);
-            gdft_wfn w = { 0 };
-            gdft_res dr = { 0 };
-            double mark = now_sec(), dp[9] = { 0.0 };
-            status = gdft_scf_run(&w, &dj, &m, fs->is_dft ? &grid : NULL, NULL, 0, &dr, &mark);
-            if (!status && dr.scf_unconv)
-                status = -1;
-            if (!status)
-                status = gdft_cphf_polar(&w, &dj, &m, fs->is_dft ? &grid : NULL, dp);
-            for (int e = 0; e < 9 && !status; e++)
-                polard[q * 9 + e] += (double)dir * dp[e] / (2.0 * FD_STEP);
-            gdft_wfn_free(&w, &dj);
-            if (fs->is_dft)
-                gdft_grid_free(&grid);
-            gdft_mol_free(&m);
-            if (!status && job->on_freq)
-                job->on_freq(job->freq_ctx, ++fd_done, 2 * nx);
-        }
-        dxyz[q] = x0;
-    }
-    free(dxyz);
-    return status;
-}
-
-/* central differences of analytic gradients and dipoles for SCRF, ECP, or excited-state frequencies */
-static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, const gdft_grid *g0, gdft_freq *out) {
-    const int natm = job->natm, nx = 3 * natm;
-    double *dxyz = malloc((size_t)nx * sizeof(double)), *dgrad = malloc((size_t)nx * sizeof(double));
-    if (!dxyz || !dgrad)
-        return free(dxyz), free(dgrad), -1;
-    memcpy(dxyz, job->xyz, (size_t)nx * sizeof(double));
-    memset(out->hess, 0, (size_t)(nx * nx) * sizeof(double));
-    memset(out->dipd, 0, (size_t)(3 * nx) * sizeof(double));
-    if (out->polard)
-        memset(out->polard, 0, (size_t)(9 * nx) * sizeof(double));
-    int status = 0;
-    if (job->root == 0)
-        status = gdft_cphf_polar(w0, job, m0, g0, out->polar);
-    else
-        for (int e = 0; e < 9; e++)
-            out->polar[e] = 0.0;
-    const size_t wlen = (size_t)m0->nspin * (size_t)m0->nao * (size_t)m0->nao;
-    double *wbuf = malloc(wlen * sizeof(double));
-    if (!wbuf)
-        return free(dxyz), free(dgrad), -1;
-    gdft_warm warm = { .dens = wbuf, .size = (int64_t)wlen };
-    int fd_done = 0;
-    if (job->on_freq)
-        job->on_freq(job->freq_ctx, 0, 2 * nx);
-    for (int q = 0; q < nx && !status; q++) {
-        const double x0 = dxyz[q];
-        for (int dir = -1; dir <= 1 && !status; dir += 2) {
-            dxyz[q] = x0 + (double)dir * FD_STEP;
-            gdft_job dj = *job;
-            dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL, dj.on_freq = NULL;
-            if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
-                dj.scf_err = 1e-6;
-            gdft_mol dm;
-            if (gdft_mol_init(&dm, &dj) != 0) {
-                gdft_mol_free(&dm);
-                status = -1;
-                break;
-            }
-            const gdft_func *fs = dj.func;
-            gdft_grid dg = { 0 };
-            if (fs->is_dft)
-                gdft_grid_init_job(&dg, &dm, &dj, 1, dj.nthreads);
-            gdft_wfn dw = { 0 };
-            gdft_prop dp = { 0 };
-            gdft_res dr = { .grad = dgrad, .prop = &dp };
-            if (dj.root > 0) {
-                dr.state_cap = dj.nstates;
-                dr.states = calloc((size_t)dr.state_cap, sizeof(*dr.states));
-                if (!dr.states)
-                    status = -1;
-            }
-            double mark = now_sec();
-            memcpy(wbuf, w0->D, wlen * sizeof(double));
-            if (!status)
-                status = gdft_scf_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, &warm, 0, &dr, &mark);
-            if (!status && dr.scf_unconv)
-                status = -1;
-            if (!status)
-                status = gdft_prop_run(&dw, &dj, &dm, &dp);
-            if (!status)
-                status = gdft_grad_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, &dr, &mark);
-            if (!status && dj.root > 0)
-                status = gdft_td_run(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, !dj.root_tda, &dr);
-            if (!status) {
-                const double inv = (double)dir / (2.0 * FD_STEP);
-                for (int j = 0; j < nx; j++)
-                    out->hess[q * nx + j] += inv * dgrad[j];
-                for (int k = 0; k < 3; k++)
-                    out->dipd[q * 3 + k] += inv * (double)dp.mom[k];
-                if (out->polard && dj.root == 0) {
-                    double dpol[9] = { 0.0 };
-                    status = gdft_cphf_polar(&dw, &dj, &dm, fs->is_dft ? &dg : NULL, dpol);
-                    for (int e = 0; e < 9 && !status; e++)
-                        out->polard[q * 9 + e] += inv * dpol[e];
-                }
-            }
-            free(dr.states);
-            gdft_wfn_free(&dw, &dj);
-            if (fs->is_dft)
-                gdft_grid_free(&dg);
-            gdft_mol_free(&dm);
-            if (!status && job->on_freq)
-                job->on_freq(job->freq_ctx, ++fd_done, 2 * nx);
-        }
-        dxyz[q] = x0;
-    }
-    for (int i = 0; i < nx && !status; i++)
-        for (int j = i + 1; j < nx; j++) {
-            const double sym = 0.5 * (out->hess[i * nx + j] + out->hess[j * nx + i]);
-            out->hess[i * nx + j] = out->hess[j * nx + i] = sym;
-        }
-    free(wbuf);
-    free(dxyz), free(dgrad);
-    return status;
 }
 
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
@@ -243,83 +94,84 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     /* nothing is derived from a wave function that did not converge */
     if (!status && res->scf_unconv)
         work = GDFT_SP;
+    const int need_force = (work == GDFT_FORCE || work == GDFT_FREQ);
+    double *own = NULL;
+    if (!status && need_force) {
+        own = res->grad ? NULL : calloc((size_t)(3 * m.natm), sizeof(double));
+        if (own)
+            res->grad = own;
+        if (!res->grad)
+            status = -1;
+    }
     if (!status && !res->scf_unconv && (job->post_hf > 0 || fs->mp2_wt != 0.0)) {
         const double e_hf = res->energy;
         double e_corr = 0.0, e_post = e_hf;
-        if (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0)) {
+        const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
+        if (is_mp2) {
             status = gdft_mp2_run(&w, job, &m, &e_corr);
             const double wt = fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0;
             e_post = e_hf + wt * e_corr;
             res->e_corr = wt * e_corr;
         } else if (job->post_hf == 2 || job->post_hf == 3) {
-            status = gdft_cc_run(&w, job, &m, job->post_hf == 3, &e_corr);
+            if (need_force && res->grad) {
+                status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+                if (!status)
+                    status = gdft_posthf_cc_grad(&w, job, &m, job->post_hf == 3, &e_corr, res->grad);
+            } else
+                status = gdft_cc_run(&w, job, &m, job->post_hf == 3, &e_corr);
             e_post = e_hf + e_corr;
             res->e_corr = e_corr;
         } else if (job->post_hf == 4 || job->post_hf == 5) {
-            status = gdft_cas_run(&w, job, &m, job->post_hf == 5, &e_post, &e_corr);
+            if (need_force && res->grad) {
+                if (job->post_hf == 5)
+                    status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+                if (!status)
+                    status = gdft_cas_run_grad(&w, job, &m, job->post_hf == 5, &e_post, &e_corr, res->grad);
+            } else
+                status = gdft_cas_run(&w, job, &m, job->post_hf == 5, &e_post, &e_corr);
             res->e_corr = e_post - e_hf;
         } else if (job->post_hf >= 6 && job->post_hf <= 11) {
             static const int MAP[6] = { 5, 7, 6, 4, 2, 3 }; /* MP3, MP4, MP4SDQ, CISD, QCISD, QCISD(T) */
-            status = gdft_posthf_cc(&w, job, &m, MAP[job->post_hf - 6], &e_corr);
+            if (need_force && res->grad) {
+                status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+                if (!status)
+                    status = gdft_posthf_cc_grad(&w, job, &m, MAP[job->post_hf - 6], &e_corr, res->grad);
+            } else
+                status = gdft_posthf_cc(&w, job, &m, MAP[job->post_hf - 6], &e_corr);
             e_post = e_hf + e_corr;
             res->e_corr = e_corr;
         } else if (job->post_hf == 12 || job->post_hf == 13) {
-            status = gdft_eomcc_run(&w, job, &m, job->post_hf == 13, res);
+            if (need_force && res->grad)
+                status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
+            if (!status)
+                status = gdft_eomcc_run(&w, job, &m, job->post_hf == 13, res);
             e_post = res->energy;
         }
         if (!status)
             res->energy = e_post;
     }
-    if (!status && (work == GDFT_FORCE || work == GDFT_FREQ)) {
-        /* the checkpoint keeps the gradient even when the caller gave no buffer for it */
-        double *own = res->grad ? NULL : malloc((size_t)(3 * m.natm) * sizeof(double));
-        if (own)
-            res->grad = own;
-        if (job->post_hf > 0 || fs->mp2_wt != 0.0) {
-            const int nx = 3 * m.natm;
-            double *dxyz = malloc((size_t)nx * sizeof(double));
-            if (!dxyz || !res->grad)
-                status = -1;
-            else {
-                memcpy(dxyz, job->xyz, (size_t)nx * sizeof(double));
-                int fd_done = 0;
-                if (job->on_freq)
-                    job->on_freq(job->freq_ctx, 0, 2 * nx);
-                for (int q = 0; q < nx && !status; q++) {
-                    const double x0 = dxyz[q];
-                    double ep = 0.0, em = 0.0;
-                    for (int dir = -1; dir <= 1 && !status; dir += 2) {
-                        dxyz[q] = x0 + (double)dir * FD_STEP;
-                        gdft_job dj = *job;
-                        dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL, dj.on_freq = NULL;
-                        if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
-                            dj.scf_err = 1e-6;
-                        gdft_res dr = { 0 };
-                        status = gdft_job_run(&dj, GDFT_SP, warm, &dr);
-                        if (dir > 0)
-                            ep = dr.energy;
-                        else
-                            em = dr.energy;
-                        if (!status && job->on_freq)
-                            job->on_freq(job->freq_ctx, ++fd_done, 2 * nx);
-                    }
-                    dxyz[q] = x0;
-                    res->grad[q] = (ep - em) / (2.0 * FD_STEP);
-                }
-                res->grad_max = 0.0;
-                for (int i = 0; i < nx; i++)
-                    res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
-                free(dxyz);
-            }
-        } else {
+    if (!status && need_force) {
+        const int mp2_analytic = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0)) && w.dfb && !w.df.pack;
+        const int posthf_done = (job->post_hf >= 2 && job->post_hf <= 13);
+        if (!posthf_done) {
             status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
-            if (!status && job->smd && res->grad) {
+            if (!status && mp2_analytic && res->grad)
+                status = gdft_mp2_grad(&w, job, &m, fs->is_dft ? &grid : NULL,
+                    fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->grad);
+        }
+        if (!status && res->grad) {
+            res->grad_max = 0.0;
+            for (int i = 0; i < 3 * m.natm; i++)
+                res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
+        }
+        if (!status && res->grad) {
+            if (!status && job->smd) {
                 status = gdft_smd_cds(job, &m, NULL, res->grad);
                 res->grad_max = 0.0;
                 for (int i = 0; i < 3 * m.natm; i++)
                     res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
             }
-            if (!status && job->disp && res->grad) {
+            if (!status && job->disp) {
                 status = gdft_disp_d3(job, &m, NULL, res->grad);
                 res->grad_max = 0.0;
                 for (int i = 0; i < 3 * m.natm; i++)
@@ -334,7 +186,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             }
         }
         GDFT_COUNTER("g_max", res->grad_max);
-        {
+        if (res->grad) {
             double gs = 0.0;
             for (int i = 0; i < 3 * m.natm; i++)
                 gs += res->grad[i] * res->grad[i];
@@ -346,24 +198,32 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             gdft_ck_write(job, res);
             lap_stage(res->stage_ms, GDFT_ST_GRADXC, &mark);
         }
-        if (own)
-            free(own), res->grad = NULL;
     }
     if (!status && work == GDFT_POLAR)
         status = gdft_cphf_polar(&w, job, &m, fs->is_dft ? &grid : NULL, freq->polar);
     if (!status && work == GDFT_FREQ) {
-        if (job->eps > 1.0 || m.necp || job->root > 0 || job->func->level > 1 || job->disp > 0 || job->post_hf > 0 || fs->mp2_wt != 0.0)
-            status = hess_fd(job, &w, &m, fs->is_dft ? &grid : NULL, res->freq);
-        else {
+        const int mp2_hess = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0)) && w.dfb && !w.df.pack;
+        if (mp2_hess) {
+            gdft_cphf_nuc nuc = { 0 };
+            status = gdft_hess_run_ext(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq, &nuc);
+            if (!status)
+                status = gdft_mp2_hess(&w, job, &m, fs->is_dft ? &grid : NULL, &nuc,
+                    fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->freq->hess, res->freq->dipd);
+            gdft_cphf_nuc_free(&nuc);
+        } else {
             status = gdft_hess_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
-            if (!status && res->freq->polard)
-                status = polar_fd(job, res->freq->polard);
-            if (!status) {
-                const double *pl = res->freq->polar;
-                GDFT_COUNTER("polar", (pl[0] + pl[4] + pl[8]) / 3.0);
-            }
+            if (!status && job->root > 0)
+                status = gdft_td_hess(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
+        }
+        if (!status && job->disp > 0)
+            status = gdft_disp_d3_hess(job, &m, res->freq->hess);
+        if (!status) {
+            const double *pl = res->freq->polar;
+            GDFT_COUNTER("polar", (pl[0] + pl[4] + pl[8]) / 3.0);
         }
     }
+    if (own)
+        free(own), res->grad = NULL;
     if (!status && (work == GDFT_TDA || work == GDFT_RPA)) {
         status = gdft_td_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_RPA, res);
         lap_stage(res->stage_ms, GDFT_ST_TD, &mark);

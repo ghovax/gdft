@@ -70,7 +70,7 @@ static int ecpq_init(ecpq_t *q, const gdft_mol *m, int ctr, int order, float scr
                 memcpy(q->ylm + g * q->harm_ld + q->harm_off[l], harm + g * (2 * l + 1), (size_t)(2 * l + 1) * sizeof(float));
         }
     }
-    const int64_t npt = q->nsh * LEB_N, ncomp = order ? 4 : 1;
+    const int64_t npt = q->nsh * LEB_N, ncomp = order == 2 ? 10 : (order ? 4 : 1);
     float center[3], *pts = NULL;
     int64_t *shs = NULL;
     if (!status && npt) {
@@ -146,5 +146,52 @@ int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, in
             ecpq_free(&q);
     }
     free(rows), free(atom);
+    return status;
+}
+
+int gdft_ecp_hess(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, double *hess,
+    float *core_derivs) {
+    if (!m->necp)
+        return 0;
+    GDFT_SPAN_FN("drv");
+    const int64_t n = m->nao, nn = n * n;
+    const int natm = m->natm, nx = 3 * natm;
+    float *bra_i0 = malloc((size_t)(3 * nn) * sizeof(float));
+    float *bra_ket = malloc((size_t)(9 * nn) * sizeof(float));
+    float *bra_bra = malloc((size_t)(9 * n) * sizeof(float));
+    float *hess_f = calloc((size_t)(nx * nx), sizeof(float));
+    float *derivs = calloc((size_t)(nx * nn), sizeof(float));
+    int64_t *atom = malloc((size_t)n * sizeof(int64_t));
+    int status = !bra_i0 || !bra_ket || !bra_bra || !hess_f || !derivs || !atom ? -1 : 0;
+    for (int64_t mu = 0; !status && mu < n; mu++)
+        atom[mu] = m->sh_atm[m->ao_sh[mu]];
+    for (int a = 0; !status && a < natm; a++) {
+        ecpq_t q;
+        if (!m->ecp[a])
+            continue;
+        status = ecpq_init(&q, m, a, 2, ECP_SCREEN, nthreads);
+        if (!status && q.nsh) {
+            memset(bra_i0, 0, (size_t)(3 * nn) * sizeof(float));
+            memset(bra_ket, 0, (size_t)(9 * nn) * sizeof(float));
+            memset(bra_bra, 0, (size_t)(9 * n) * sizeof(float));
+            gdft_ecp_chess(bl, q.vals, q.ang_wt, q.loc, q.act, q.wts, q.str, q.ylm, q.harm_off, q.harm_ld, dens,
+                q.nsh, LEB_N, q.nch, n, bra_i0, bra_ket, bra_bra, nthreads);
+            gdft_ecp_hprep(bl, bra_i0, bra_ket, bra_bra, dens, atom, n, natm, a, hess_f, derivs, nthreads);
+        }
+        if (!status)
+            ecpq_free(&q);
+    }
+    if (!status) {
+        if (hess)
+            for (int A = 0; A < natm; A++)
+                for (int B = 0; B < natm; B++)
+                    for (int i = 0; i < 3; i++)
+                        for (int j = 0; j < 3; j++)
+                            hess[((A * natm + B) * 3 + i) * 3 + j] += (double)hess_f[((A * natm + B) * 3 + i) * 3 + j];
+        if (core_derivs)
+            for (int64_t e = 0; e < nx * nn; e++)
+                core_derivs[e] += derivs[e];
+    }
+    free(bra_i0), free(bra_ket), free(bra_bra), free(hess_f), free(derivs), free(atom);
     return status;
 }

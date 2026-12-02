@@ -671,6 +671,50 @@ int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, co
     return 0;
 }
 
+typedef void (*mgga_vxc_fn)(const void *, size_t, const double *, const double *, const double *, const double *,
+    double *, double *, double *, double *);
+typedef void (*mgga_fxc_fn)(const void *, size_t, const double *, const double *, const double *, const double *,
+    double *, double *, double *, double *, double *, double *, double *, double *, double *, double *);
+
+int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const float *sigma, const float *tau,
+    const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *vtau, float *d2rho,
+    float *drho_dsig, float *d2rhotau, float *d2sig, float *d2sigtau, float *d2tau2) {
+    GDFT_SPAN_FN("xc");
+    const size_t pts = (size_t)np;
+    double *wide = gdft_scr(2, pts * 44 * sizeof(double));
+    if (!wide)
+        return 1;
+    double *w_rho = wide, *w_sig = w_rho + 2 * pts, *w_tau = w_sig + 3 * pts;
+    double *w_vr = w_tau + 2 * pts, *w_vs = w_vr + 2 * pts, *w_vt = w_vs + 3 * pts;
+    double *w_rr = w_vt + 2 * pts, *w_rs = w_rr + 3 * pts, *w_rt = w_rs + 6 * pts;
+    double *w_ss = w_rt + 4 * pts, *w_st = w_ss + 6 * pts, *w_tt = w_st + 6 * pts;
+    for (size_t i = 0; i < 2 * pts; i++)
+        w_rho[i] = rho[i], w_tau[i] = tau ? tau[i] : 0.0;
+    for (size_t i = 0; i < 3 * pts; i++)
+        w_sig[i] = sigma ? sigma[i] : 0.0;
+    ((mgga_vxc_fn)vxc_fn)(handle, pts, w_rho, w_sig, NULL, w_tau, w_vr, w_vs, NULL, w_vt);
+    ((mgga_fxc_fn)fxc_fn)(handle, pts, w_rho, w_sig, NULL, w_tau, w_rr, w_rs, NULL, w_rt, w_ss, NULL, w_st, NULL, NULL, w_tt);
+    for (size_t i = 0; i < 2 * pts; i++)
+        vpot[i] = (float)w_vr[i], vtau[i] = (float)w_vt[i];
+    for (size_t i = 0; i < 3 * pts; i++)
+        grad_deriv[i] = (float)w_vs[i], d2rho[i] = (float)w_rr[i], d2tau2[i] = (float)w_tt[i];
+    for (size_t i = 0; i < 4 * pts; i++)
+        d2rhotau[i] = (float)w_rt[i];
+    for (size_t i = 0; i < 6 * pts; i++)
+        drho_dsig[i] = (float)w_rs[i], d2sig[i] = (float)w_ss[i], d2sigtau[i] = (float)w_st[i];
+    for (size_t p = 0; p < pts; p++)
+        if (rho[2 * p] + rho[2 * p + 1] < 1.0e-12f) {
+            vpot[2 * p] = vpot[2 * p + 1] = vtau[2 * p] = vtau[2 * p + 1] = 0.0f;
+            for (int c = 0; c < 3; c++)
+                d2rho[3 * p + c] = grad_deriv[3 * p + c] = d2tau2[3 * p + c] = 0.0f;
+            for (int c = 0; c < 4; c++)
+                d2rhotau[4 * p + c] = 0.0f;
+            for (int c = 0; c < 6; c++)
+                drho_dsig[6 * p + c] = d2sig[6 * p + c] = d2sigtau[6 * p + c] = 0.0f;
+        }
+    return 0;
+}
+
 void blk_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, int level, int64_t np,
     const vals_t *v, deriv_t *d) {
     float rho[2 * CHUNK], sigma[3 * CHUNK], tau[2 * CHUNK];
@@ -1358,7 +1402,7 @@ typedef struct {
 } nuc_scr_t;
 
 /* components of two spin channels at gradient level, the largest kernel map */
-enum { MAP_DIM = 8 };
+enum { MAP_DIM = 10 };
 
 /* out[mu, p] = sum_{k < nk} w[k][p] phi[k][mu][p] */
 static void wtd_sum(int nk, int64_t na, int64_t np, const float *const *w, const float *const *phi, float *out) {
@@ -1377,7 +1421,7 @@ static void wtd_sum(int nk, int64_t na, int64_t np, const float *const *w, const
 static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int64_t spin, const float *phi,
     int64_t na, int64_t np, const float *wts, const float *h0, float *mine) {
     const gdft_blas *blas = job->pass.blas;
-    const int gga = job->pass.level;
+    const int level = job->pass.level, gga = level > 0, mgga = level == 2;
     const int64_t n = job->pass.basis->nao, natom = job->natom, area = na * np;
     const int64_t npt = job->pass.grid->blks[job->pass.grid->nblk];
     const int64_t *fns = e->fns, *atoms = job->atoms;
@@ -1392,6 +1436,10 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
     const float *val_rows[4] = { phi, phi + area, phi + 2 * area, phi + 3 * area };
     wtd_sum(gga ? 4 : 1, na, np, val_wts, val_rows, s->t);
     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->loc, na, s->t, np, 0.0f, s->dt, np);
+    if (mgga)
+        for (int k = 0; k < 3; k++)
+            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->loc, na, phi + (1 + k) * area, np, 0.0f,
+                s->dc + (3 + k) * area, np);
     for (int a = 0; a < 3; a++) {
         const float *deriv = phi + (a + 1) * area;
         float *curv = s->curv + a * area;
@@ -1406,6 +1454,20 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, deriv, np, s->t, np, 0.0f, s->prod, na);
         if (gga)
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, curv, np, phi, np, 1.0f, s->prod, na);
+        if (mgga) {
+            float wt_t[CHUNK] __attribute__((aligned(64)));
+            SIMD for (int64_t p = 0; p < np; p++) wt_t[p] = 0.5f * wts[p] * h0[4 * npt + p];
+            for (int k = 0; k < 3; k++) {
+                const float *d2 = phi + (4 + NUC_PAIR[a][k]) * area;
+                const float *dk = phi + (1 + k) * area;
+                for (int64_t i = 0; i < na; i++) {
+                    float *restrict r = s->z + i * np;
+                    const float *restrict d = d2 + i * np;
+                    SIMD for (int64_t p = 0; p < np; p++) r[p] = wt_t[p] * d[p];
+                }
+                blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, s->z, np, dk, np, 1.0f, s->prod, na);
+            }
+        }
         scatter_square(fns, na, n, s->prod, mine + job->basis + (spin * 3 + a) * n * n);
         float *u = s->u + a * area;
         for (int64_t i = 0; i < na; i++) {
@@ -1430,6 +1492,17 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
                     tot += h2[p] * w[p] * c[p];
                 sum += tot;
             }
+            if (mgga) {
+                for (int k = 0; k < 3; k++) {
+                    const float *restrict h2 = phi + NUC_THIRD[pair][k] * area + i * np;
+                    const float *restrict dk_i = s->dc + (3 + k) * area + i * np;
+                    float tot = 0.0f;
+#pragma omp simd reduction(+ : tot)
+                    for (int64_t p = 0; p < np; p++)
+                        tot += h2[p] * (0.5f * wts[p] * h0[4 * npt + p]) * dk_i[p];
+                    sum += tot;
+                }
+            }
             diag_out[fns[i] * 6 + pair] += sum;
         }
     /* pair term: M^ab = d_a phi u_b^T + K_a d_b phi^T, and P[A, B, a, b] = P[B, A, b, a] */
@@ -1441,6 +1514,20 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
             if (gga)
                 blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, s->curv + a * area, np,
                     phi + (b + 1) * area, np, 1.0f, s->prod, na);
+            if (mgga) {
+                float wt_t[CHUNK] __attribute__((aligned(64)));
+                SIMD for (int64_t p = 0; p < np; p++) wt_t[p] = 0.5f * wts[p] * h0[4 * npt + p];
+                for (int k = 0; k < 3; k++) {
+                    const float *da = phi + (4 + NUC_PAIR[a][k]) * area;
+                    const float *db = phi + (4 + NUC_PAIR[b][k]) * area;
+                    for (int64_t i = 0; i < na; i++) {
+                        float *restrict r = s->z + i * np;
+                        const float *restrict d = da + i * np;
+                        SIMD for (int64_t p = 0; p < np; p++) r[p] = wt_t[p] * d[p];
+                    }
+                    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, s->z, np, db, np, 1.0f, s->prod, na);
+                }
+            }
             for (int64_t i = 0; i < na; i++) {
                 const float *restrict m = s->prod + i * na, *restrict d = s->loc + i * na;
                 const int64_t atom = atoms[fns[i]];
@@ -1457,7 +1544,7 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
             }
         }
     /* density changes of every nuclear coordinate */
-    const int nc = gga ? 4 : 1;
+    const int nc = mgga ? 5 : (gga ? 4 : 1);
     float *rho = s->rho + spin * 3 * natom * nc * CHUNK;
     memset(rho, 0, (size_t)(3 * natom * nc * CHUNK) * sizeof(float));
     for (int a = 0; a < 3; a++)
@@ -1471,6 +1558,14 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
                 const float *restrict ctr = s->dc + b * area + i * np;
                 SIMD for (int64_t p = 0; p < np; p++)
                     grad[p] -= 2.0f * (h1[p] * c[p] + d[p] * ctr[p]);
+            }
+            if (mgga) {
+                float *restrict dtau = out + 4 * CHUNK;
+                for (int k = 0; k < 3; k++) {
+                    const float *restrict h1 = phi + (4 + NUC_PAIR[a][k]) * area + i * np;
+                    const float *restrict dk_i = s->dc + (3 + k) * area + i * np;
+                    SIMD for (int64_t p = 0; p < np; p++) dtau[p] -= h1[p] * dk_i[p];
+                }
             }
         }
 }
@@ -1492,7 +1587,7 @@ void gdft_xc_map(int64_t dim, int64_t np, const float *map, int64_t mstride, con
 static void respond(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, const float *phi, int64_t na,
     int64_t np, const float *map, int64_t mstride, const float *wts, float *mine) {
     const gdft_blas *blas = job->pass.blas;
-    const int nc = job->pass.level ? 4 : 1;
+    const int level = job->pass.level, nc = level == 2 ? 5 : (level ? 4 : 1);
     const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom, area = na * np;
     const int64_t dim = nspin * nc, stride = nc * CHUNK;
     const float scl = nspin == 1 ? 0.5f : 1.0f;
@@ -1525,8 +1620,20 @@ static void respond(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, const f
             SIMD for (int64_t p = 0; p < np; p++) half[p] = 0.5f * vpot[p];
             const float *w[4] = { half, vpot + CHUNK, vpot + 2 * CHUNK, vpot + 3 * CHUNK };
             const float *rows[4] = { phi, phi + area, phi + 2 * area, phi + 3 * area };
-            wtd_sum(nc, na, np, w, rows, s->z);
+            wtd_sum(nc < 4 ? nc : 4, na, np, w, rows, s->z);
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, s->z, np, phi, np, 0.0f, s->prod, na);
+            if (level == 2) {
+                const float *vt = vpot + 4 * CHUNK;
+                for (int k = 0; k < 3; k++) {
+                    const float *dk = phi + (1 + k) * area;
+                    for (int64_t i = 0; i < na; i++) {
+                        float *restrict r = s->z + i * np;
+                        const float *restrict d = dk + i * np;
+                        SIMD for (int64_t p = 0; p < np; p++) r[p] = 0.25f * vt[p] * d[p];
+                    }
+                    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, s->z, np, dk, np, 1.0f, s->prod, na);
+                }
+            }
             scatter_square(e->fns, na, n, s->prod, mine + job->vpots + (spin * count + x) * n * n);
         }
 }
@@ -1534,20 +1641,20 @@ static void respond(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, const f
 static void nuc_wrk(void *ctx, int thr) {
     nuc_job_t *job = ctx;
     const gdft_xcgrid *grid = job->pass.grid;
-    const int gga = job->pass.level, order = gga ? 3 : 2, nc = gga ? 4 : 1;
+    const int gga = job->pass.level, order = gga ? 3 : 2, nc = gga == 2 ? 5 : (gga ? 4 : 1);
     const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom;
     const int64_t npt = grid->blks[grid->nblk];
     float *mine = job->pass.parts + (size_t)thr * job->pass.stride;
     eval_t e;
     nuc_scr_t s;
-    float *base = fscr(0, 2 * n * n + 13 * n * CHUNK + 2 * nspin * count * nc * CHUNK);
+    float *base = fscr(0, 2 * n * n + 16 * n * CHUNK + 2 * nspin * count * nc * CHUNK);
     if (!eval_scr(&e, job->pass.basis, order) || !base) {
         job->pass.failed = 1;
         return;
     }
     s.loc = base, s.prod = s.loc + n * n, s.c = s.prod + n * n, s.t = s.c + n * CHUNK;
     s.dt = s.t + n * CHUNK, s.curv = s.dt + n * CHUNK, s.u = s.curv + 3 * n * CHUNK;
-    s.dc = s.u + 3 * n * CHUNK, s.z = s.dc + 3 * n * CHUNK;
+    s.dc = s.u + 3 * n * CHUNK, s.z = s.dc + 6 * n * CHUNK;
     s.rho = s.z + n * CHUNK, s.vpot = s.rho + nspin * count * nc * CHUNK;
     FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
         int64_t na, np;
@@ -1910,24 +2017,24 @@ static void resp_wrk(void *ctx, int thr) {
     const gdft_xcbas *b = job->pass.basis;
     const gdft_xcgrid *grid = job->pass.grid;
     const gdft_blas *blas = job->pass.blas;
-    const int gga = job->pass.level;
+    const int level = job->pass.level, gga = level > 0;
     const resp_t *r = &job->r;
     const int64_t nchan = r->nchan, count = r->cnt, most = r->most, batch = r->bat;
-    const int64_t n = b->nao, nc = gga ? 4 : 1, dim = nc * nchan, rows = batch * most;
+    const int64_t n = b->nao, nc = level == 2 ? 5 : (gga ? 4 : 1), nphi = gga ? 4 : 1, dim = nc * nchan, rows = batch * most;
     const int64_t stride = gdft_rows(n); /* padded basis-function width */
     const int64_t *no = r->no, *offs = r->off;
     float *mine = (float *)job->pass.parts + (size_t)thr * job->pass.stride;
     eval_t e;
     const int64_t alen = rows * CHUNK; /* one component of the transformed trials on the grid */
-    const int64_t work = most * n + nchan * nc * most * CHUNK + 2 * rows * stride + nc * alen + 2 * nchan * nc * batch * CHUNK + CHUNK;
+    const int64_t work = most * n + nchan * nphi * most * CHUNK + 2 * rows * stride + nphi * alen + 2 * nchan * nc * batch * CHUNK + CHUNK;
     float *base = fscr(0, work);
     if (!eval_scr(&e, b, gga) || !base) {
         job->pass.failed = 1;
         return;
     }
-    float *csub = base, *psi = csub + most * n, *lsub = psi + nchan * nc * most * CHUNK;
+    float *csub = base, *psi = csub + most * n, *lsub = psi + nchan * nphi * most * CHUNK;
     float *rsub = lsub + rows * stride, *a = rsub + rows * stride;
-    float *drho = a + nc * alen, *vpot = drho + nchan * nc * batch * CHUNK;
+    float *drho = a + nphi * alen, *vpot = drho + nchan * nc * batch * CHUNK;
     float *w = vpot + nchan * nc * batch * CHUNK;
     const int64_t npt = grid->blks[grid->nblk];
     FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
@@ -1943,9 +2050,9 @@ static void resp_wrk(void *ctx, int thr) {
             if (o == 0)
                 continue;
             occ_rows(e.fns, na, o, r->occ[c], csub);
-            for (int64_t k = 0; k < nc; k++)
+            for (int64_t k = 0; k < nphi; k++)
                 blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, np, na, 1.0f, csub, o, phi + k * na * np, np, 0.0f,
-                    psi + (c * nc * most + k * o) * CHUNK, CHUNK);
+                    psi + (c * nphi * most + k * o) * CHUNK, CHUNK);
         }
         for (int64_t t0 = 0; t0 < count; t0 += batch) {
             const int64_t span = count - t0 < batch ? count - t0 : batch;
@@ -1954,18 +2061,21 @@ static void resp_wrk(void *ctx, int thr) {
                 const int64_t o = no[c], mrows = span * o;
                 if (o == 0)
                     continue;
-                const float *ps = psi + c * nc * most * CHUNK;
+                const float *ps = psi + c * nphi * most * CHUNK;
                 for (int64_t t = 0; t < mrows; t++)
                     gather_cols(e.fns, na, r->left[c] + (t0 * o + t) * n, lsub + t * stride);
-                for (int64_t k = 0; k < nc; k++)
+                for (int64_t k = 0; k < nphi; k++)
                     blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mrows, np, na, 1.0f, lsub, stride, phi + k * na * np, np,
                         0.0f, a + k * alen, CHUNK);
                 /* d_k rho = sum_i (L phi)_i d_k psi_i + (L d_k phi)_i psi_i */
                 for (int64_t t = 0; t < span; t++) {
                     float *d = drho + (c * span + t) * nc * CHUNK;
-                    occ_dens((int)nc, o, np, a + t * o * CHUNK, ps, d);
-                    for (int64_t k = 1; k < nc; k++)
+                    occ_dens((int)nphi, o, np, a + t * o * CHUNK, ps, d);
+                    for (int64_t k = 1; k < nphi; k++)
                         occ_dens(1, o, np, a + k * alen + t * o * CHUNK, ps, d + k * CHUNK);
+                    if (level == 2)
+                        for (int64_t k = 1; k < 4; k++)
+                            occ_dens(1, o, np, a + k * alen + t * o * CHUNK, ps + k * o * CHUNK, d + 4 * CHUNK);
                 }
             }
             for (int64_t t = 0; t < span; t++) {
@@ -1986,14 +2096,23 @@ static void resp_wrk(void *ctx, int thr) {
                 const int64_t o = no[c], mrows = span * o;
                 if (o == 0)
                     continue;
-                const float *ps = psi + c * nc * most * CHUNK;
+                const float *ps = psi + c * nphi * most * CHUNK;
                 for (int64_t t = 0; t < span; t++) {
                     const float *s = vpot + (c * span + t) * nc * CHUNK;
-                    occ_wts((int)nc, o, np, s, ps, a + t * o * CHUNK);
-                    for (int64_t k = 1; k < nc; k++)
+                    occ_wts((int)nphi, o, np, s, ps, a + t * o * CHUNK);
+                    for (int64_t k = 1; k < nphi; k++)
                         occ_scl(o, np, s + k * CHUNK, ps, a + k * alen + t * o * CHUNK);
+                    if (level == 2)
+                        for (int64_t k = 1; k < 4; k++) {
+                            const float *vt = s + 4 * CHUNK;
+                            for (int64_t ii = 0; ii < o; ii++) {
+                                float *restrict dst = a + k * alen + (t * o + ii) * CHUNK;
+                                const float *restrict pk = ps + (k * o + ii) * CHUNK;
+                                SIMD for (int64_t p = 0; p < np; p++) dst[p] += vt[p] * pk[p];
+                            }
+                        }
                 }
-                for (int64_t k = 0; k < nc; k++)
+                for (int64_t k = 0; k < nphi; k++)
                     blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np, 1.0f, a + k * alen, CHUNK, phi + k * na * np,
                         np, k ? 1.0f : 0.0f, rsub, stride);
                 for (int64_t x = 0; x < mrows; x++)
@@ -2064,16 +2183,16 @@ static void resp_ao_wrk(void *ctx, int thr) {
     const gdft_xcbas *b = job->pass.basis;
     const gdft_xcgrid *grid = job->pass.grid;
     const gdft_blas *blas = job->pass.blas;
-    const int gga = job->pass.level;
+    const int level = job->pass.level, gga = level > 0;
     const resp_ao_t *r = &job->r;
-    const int64_t count = r->cnt, batch = r->bat, n = b->nao, nn = n * n, nc = gga ? 4 : 1;
+    const int64_t count = r->cnt, batch = r->bat, n = b->nao, nn = n * n, nc = level == 2 ? 5 : (gga ? 4 : 1);
     const int64_t stride = gdft_rows(n);
     float *mine = (float *)job->pass.parts + (size_t)thr * job->pass.stride;
     memset(mine, 0, (size_t)job->pass.stride * sizeof(float));
     eval_t e;
     const int64_t max_sub = b->nao;
     const int64_t alen = batch * max_sub * CHUNK;
-    const int64_t work = batch * stride * stride + 2 * alen + 2 * nc * batch * CHUNK + CHUNK;
+    const int64_t work = batch * stride * stride + 3 * alen + 2 * nc * batch * CHUNK + CHUNK;
     float *base = fscr(0, work);
     if (!eval_scr(&e, b, gga) || !base) {
         job->pass.failed = 1;
@@ -2084,7 +2203,7 @@ static void resp_ao_wrk(void *ctx, int thr) {
     float *z = a + alen;
     float *drho = z + alen;
     float *vpot = drho + nc * batch * CHUNK;
-    float *w = vpot + nc * batch * CHUNK;
+    float *w = vpot + nc * batch * CHUNK, *ak = w + CHUNK;
     const int64_t npt = grid->blks[grid->nblk];
     FOR_EACH(blk, job->next, grid->nblk) {
         int64_t na, np;
@@ -2124,6 +2243,17 @@ static void resp_ao_wrk(void *ctx, int thr) {
                         }
                     }
                 }
+                if (level == 2) {
+                    float *restrict dtau = d0 + 4 * CHUNK;
+                    for (int64_t k = 1; k < 4; k++) {
+                        const float *phik = phi + k * na * np;
+                        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, psub + t * na * na, na, phik, np, 0.0f, ak, np);
+                        for (int64_t mu = 0; mu < na; mu++) {
+                            const float *restrict akm = ak + mu * np, *restrict pk = phik + mu * np;
+                            SIMD for (int64_t p = 0; p < np; p++) dtau[p] += 0.5f * akm[p] * pk[p];
+                        }
+                    }
+                }
             }
             for (int64_t t = 0; t < span; t++) {
                 const float *in[MAP_DIM];
@@ -2160,6 +2290,21 @@ static void resp_ao_wrk(void *ctx, int thr) {
                 }
             }
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np, 1.0f, z, np, phi, np, 0.0f, psub, na);
+            if (level == 2) {
+                for (int64_t k = 1; k < 4; k++) {
+                    const float *phik = phi + k * na * np;
+                    for (int64_t t = 0; t < span; t++) {
+                        const float *restrict vt = vpot + t * nc * CHUNK + 4 * CHUNK;
+                        float *zt = z + t * na * np;
+                        for (int64_t mu = 0; mu < na; mu++) {
+                            float *restrict zm = zt + mu * np;
+                            const float *restrict pk = phik + mu * np;
+                            SIMD for (int64_t p = 0; p < np; p++) zm[p] = 0.5f * vt[p] * pk[p];
+                        }
+                    }
+                    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np, 1.0f, z, np, phik, np, 1.0f, psub, na);
+                }
+            }
             for (int64_t t = 0; t < span; t++)
                 scatter_square(e.fns, na, n, psub + t * na * na, mine + (t0 + t) * nn);
         }

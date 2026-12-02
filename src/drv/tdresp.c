@@ -15,21 +15,31 @@ void td_kern_free(td_kern *k) {
 }
 
 /* one libxc chunk: spin-resolved derivatives summed over the components, point-major in libxc, array-major here */
-static int kern_chunk(const gdft_xcfxc *f, int c, int64_t np, const float *rho, const float *sigma, float *work,
-    int64_t h0, td_kern *k) {
+static int kern_chunk(const gdft_xcfxc *f, int c, int64_t np, const float *rho, const float *sigma, const float *tau,
+    float *work, int64_t h0, td_kern *k) {
     float *vpot = work, *vgrad = vpot + 2 * XC_CHUNK, *rr = vgrad + 3 * XC_CHUNK, *rs = rr + 3 * XC_CHUNK;
-    float *ss = rs + 6 * XC_CHUNK;
-    const int gga = f->kind[c] == GDFT_XC_GGA;
-    memset(work, 0, (size_t)(20 * XC_CHUNK) * sizeof(float));
-    if (gdft_xc_kernel(f->handle[c], gga, np, rho, gga ? sigma : NULL, f->vxc[c], f->fxc[c], vpot, vgrad, rr, rs, ss))
+    float *ss = rs + 6 * XC_CHUNK, *vtau = ss + 6 * XC_CHUNK, *rt = vtau + 2 * XC_CHUNK;
+    float *st = rt + 4 * XC_CHUNK, *tt = st + 6 * XC_CHUNK;
+    const int mgga = f->kind[c] == GDFT_XC_MGGA;
+    const int gga = f->kind[c] == GDFT_XC_GGA || mgga;
+    memset(work, 0, (size_t)(35 * XC_CHUNK) * sizeof(float));
+    if (mgga) {
+        if (gdft_xc_mgga_kernel(f->handle[c], np, rho, sigma, tau, f->vxc[c], f->fxc[c], vpot, vgrad, vtau, rr, rs,
+                rt, ss, st, tt))
+            return -1;
+    } else if (gdft_xc_kernel(f->handle[c], gga, np, rho, gga ? sigma : NULL, f->vxc[c], f->fxc[c], vpot, vgrad, rr,
+                   rs, ss))
         return -1;
     const float wt = f->wt[c];
     const struct {
         const float *src;
         float *dst;
         int wide;
-    } part[5] = { { vgrad, k->h0, 3 }, { rr, k->rr, 3 }, { rs, k->rs, 6 }, { ss, k->ss, 6 }, { vpot, k->v0, 2 } };
-    for (int t = 0; t < 5; t++) {
+    } part[9] = {
+        { vgrad, k->h0, 3 }, { rr, k->rr, 3 }, { rs, k->rs, 6 }, { ss, k->ss, 6 }, { vpot, k->v0, 2 },
+        { vtau, k->t0, 2 }, { rt, k->rt, 4 }, { st, k->st, 6 }, { tt, k->tt, 3 },
+    };
+    for (int t = 0; t < (mgga ? 9 : 5); t++) {
         if (!gga && t != 1 && t != 4)
             continue;
         for (int a = 0; a < part[t].wide; a++) {
@@ -49,14 +59,21 @@ static int kern_chunk(const gdft_xcfxc *f, int c, int64_t np, const float *rho, 
 
 /* kernel at spin densities rho (2, np) and gradients grad (2, 3, np) */
 int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, int nthreads, td_kern *k) {
+    return td_kern_make_mgga(f, np, rho, grad, NULL, nthreads, k);
+}
+
+int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *tau,
+    int nthreads, td_kern *k) {
     if (!k->h0) {
-        k->h0 = malloc((size_t)(20 * np) * sizeof(float));
+        k->h0 = malloc((size_t)(35 * np) * sizeof(float));
         if (!k->h0)
             return -1;
-        k->rr = k->h0 + 3 * np, k->rs = k->rr + 3 * np, k->ss = k->rs + 6 * np, k->v0 = k->ss + 6 * np, k->np = np;
+        k->rr = k->h0 + 3 * np, k->rs = k->rr + 3 * np, k->ss = k->rs + 6 * np, k->v0 = k->ss + 6 * np;
+        k->t0 = k->v0 + 2 * np, k->rt = k->t0 + 2 * np, k->st = k->rt + 4 * np, k->tt = k->st + 6 * np;
+        k->np = np;
     }
-    memset(k->h0, 0, (size_t)(20 * np) * sizeof(float));
-    float *work = malloc((size_t)(25 * XC_CHUNK) * sizeof(float));
+    memset(k->h0, 0, (size_t)(35 * np) * sizeof(float));
+    float *work = malloc((size_t)(42 * XC_CHUNK) * sizeof(float));
     float *dens = malloc((size_t)(5 * np) * sizeof(float));
     int status = !work || !dens;
     float *sigma = status ? NULL : dens + 2 * np;
@@ -77,20 +94,22 @@ int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float 
         }
     }
     for (int c = 0; c < f->cnt && !status; c++) {
-        if (f->kind[c] != GDFT_XC_LDA && f->kind[c] != GDFT_XC_GGA) {
+        if (f->kind[c] != GDFT_XC_LDA && f->kind[c] != GDFT_XC_GGA && f->kind[c] != GDFT_XC_MGGA) {
             status = gdft_xc_fxc(f->kind[c], f->wt[c], np, dens, sigma, np, k->v0, k->h0, k->rr, k->rs, k->ss, nthreads);
             continue;
         }
-        float *pair = work + 20 * XC_CHUNK, *inv = pair + 2 * XC_CHUNK;
+        float *pair = work + 35 * XC_CHUNK, *inv = pair + 2 * XC_CHUNK, *tau_c = inv + 3 * XC_CHUNK;
         for (int64_t h0 = 0; h0 < np && !status; h0 += XC_CHUNK) {
             const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
             for (int64_t p = 0; p < len; p++) {
-                for (int s = 0; s < 2; s++)
+                for (int s = 0; s < 2; s++) {
                     pair[2 * p + s] = dens[s * np + h0 + p];
+                    tau_c[2 * p + s] = tau ? tau[s * np + h0 + p] : 0.0f;
+                }
                 for (int s = 0; s < 3; s++)
                     inv[3 * p + s] = sigma[s * np + h0 + p];
             }
-            status = kern_chunk(f, c, len, pair, inv, work, h0, k);
+            status = kern_chunk(f, c, len, pair, inv, tau ? tau_c : NULL, work, h0, k);
         }
     }
     free(work), free(dens);
@@ -116,17 +135,70 @@ int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, i
     float *rho = unit, *grad = rho + nin * dim * np, *vpot = grad + 3 * nin * dim * np, *vec = vpot + nin * dim * np;
     for (int64_t j = 0; j < dim; j++) {
         const int64_t t = j / nc, q = j % nc;
-        float *one = q ? grad + ((t * dim + j) * 3 + q - 1) * np : rho + (t * dim + j) * np;
-        for (int64_t p = 0; p < np; p++)
-            one[p] = 1.0f;
+        if (q < 4) {
+            float *one = q ? grad + ((t * dim + j) * 3 + q - 1) * np : rho + (t * dim + j) * np;
+            for (int64_t p = 0; p < np; p++)
+                one[p] = 1.0f;
+        }
     }
     gdft_xc_rvec(k->h0, k->rr, k->rs, k->ss, ground, nin, dim, np, sign, rho, grad, nthreads, vpot, vec);
-    /* row u of the map is the potential component, column j the unit change */
     for (int64_t u = 0; u < dim; u++)
         for (int64_t j = 0; j < dim; j++) {
-            const int64_t at = (u / nc) * dim + j;
-            const float *src = u % nc ? vec + (at * 3 + u % nc - 1) * np : vpot + at * np;
-            memcpy(map + (u * dim + j) * np, src, (size_t)np * sizeof(float));
+            const int64_t uc = u % nc, jc = j % nc, s = u / nc, t = j / nc;
+            float *dst = map + (u * dim + j) * np;
+            if (uc < 4 && jc < 4) {
+                const int64_t at = s * dim + j;
+                const float *src = uc ? vec + (at * 3 + uc - 1) * np : vpot + at * np;
+                memcpy(dst, src, (size_t)np * sizeof(float));
+            } else if (nc == 5) {
+                memset(dst, 0, (size_t)np * sizeof(float));
+                const float bfac = nin == 1 ? sign : 0.0f;
+                if (uc == 4 && jc == 4) {
+                    const float *t_st = k->tt + (s + t) * np;
+                    const float *t_sb = bfac != 0.0f ? k->tt + (s + 1) * np : NULL;
+                    for (int64_t p = 0; p < np; p++)
+                        dst[p] = t_st[p] + (t_sb ? bfac * t_sb[p] : 0.0f);
+                } else if (uc == 4 && jc == 0) {
+                    const float *r_ts = k->rt + (t * 2 + s) * np;
+                    const float *r_bs = bfac != 0.0f ? k->rt + (1 * 2 + s) * np : NULL;
+                    for (int64_t p = 0; p < np; p++)
+                        dst[p] = r_ts[p] + (r_bs ? bfac * r_bs[p] : 0.0f);
+                } else if (uc == 0 && jc == 4) {
+                    const float *r_st = k->rt + (s * 2 + t) * np;
+                    const float *r_sb = bfac != 0.0f ? k->rt + (s * 2 + 1) * np : NULL;
+                    for (int64_t p = 0; p < np; p++)
+                        dst[p] = r_st[p] + (r_sb ? bfac * r_sb[p] : 0.0f);
+                } else if (uc == 4 && jc >= 1 && jc <= 3) {
+                    const int x = (int)(jc - 1);
+                    const float *ga = ground + (t * 3 + x) * np, *gb = ground + ((1 - t) * 3 + x) * np;
+                    const float *st_ss = k->st + ((2 * t) * 2 + s) * np;
+                    const float *st_ab = k->st + (1 * 2 + s) * np;
+                    if (bfac == 0.0f) {
+                        for (int64_t p = 0; p < np; p++)
+                            dst[p] = 2.0f * st_ss[p] * ga[p] + st_ab[p] * gb[p];
+                    } else {
+                        const float *st_bb = k->st + (2 * 2 + s) * np;
+                        for (int64_t p = 0; p < np; p++)
+                            dst[p] = (2.0f * st_ss[p] + bfac * st_ab[p]) * ga[p]
+                                + (st_ab[p] + bfac * 2.0f * st_bb[p]) * gb[p];
+                    }
+                } else if (uc >= 1 && uc <= 3 && jc == 4) {
+                    const int x = (int)(uc - 1);
+                    const float *ga = ground + (s * 3 + x) * np, *gb = ground + ((1 - s) * 3 + x) * np;
+                    const float *st_ss = k->st + ((2 * s) * 2 + t) * np;
+                    const float *st_ab = k->st + (1 * 2 + t) * np;
+                    if (bfac == 0.0f) {
+                        for (int64_t p = 0; p < np; p++)
+                            dst[p] = 2.0f * st_ss[p] * ga[p] + st_ab[p] * gb[p];
+                    } else {
+                        const float *st_sb = k->st + ((2 * s) * 2 + 1) * np;
+                        const float *st_abb = k->st + (1 * 2 + 1) * np;
+                        for (int64_t p = 0; p < np; p++)
+                            dst[p] = 2.0f * (st_ss[p] + bfac * st_sb[p]) * ga[p]
+                                + (st_ab[p] + bfac * st_abb[p]) * gb[p];
+                    }
+                }
+            }
         }
     free(unit);
     return 0;
@@ -134,13 +206,14 @@ int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, i
 
 static int kernel_setup(td_op *op) {
     const int64_t np = op->grid->xc_grid.blks[op->grid->xc_grid.nblk];
-    op->np = np, op->nc = op->job->func->level ? 4 : 1;
+    op->np = np, op->nc = op->job->func->level == 2 ? 5 : (op->job->func->level ? 4 : 1);
     float *fields = malloc((size_t)(5 * np) * sizeof(float));
+    float *tau = op->job->func->level == 2 ? malloc((size_t)(2 * np) * sizeof(float)) : NULL;
     op->ground = calloc((size_t)(6 * np), sizeof(float));
     op->rho = malloc((size_t)(2 * np) * sizeof(float));
     op->map[0] = malloc((size_t)(np * op->nc * op->nc) * sizeof(float));
     op->map[1] = malloc((size_t)(np * op->nc * op->nc) * sizeof(float));
-    int status = !fields || !op->ground || !op->rho || !op->map[0] || !op->map[1];
+    int status = !fields || (op->job->func->level == 2 && !tau) || !op->ground || !op->rho || !op->map[0] || !op->map[1];
     if (!status)
         status = gdft_xc_dens(&op->m->xc_basis, &op->grid->xc_grid, op->job->bl, 1, op->job->func->level, op->w->D_f,
             op->nthreads, fields);
@@ -148,14 +221,16 @@ static int kernel_setup(td_op *op) {
         for (int s = 0; s < 2; s++)
             for (int64_t p = 0; p < np; p++) {
                 op->rho[s * np + p] = 0.5f * fields[p];
+                if (tau)
+                    tau[s * np + p] = 0.5f * fields[4 * np + p];
                 for (int x = 0; x < 3 && op->nc > 1; x++)
                     op->ground[(s * 3 + x) * np + p] = 0.5f * fields[(1 + x) * np + p];
             }
-        status = td_kern_make(&op->job->func->fxc, np, op->rho, op->ground, op->nthreads, &op->kern);
+        status = td_kern_make_mgga(&op->job->func->fxc, np, op->rho, op->ground, tau, op->nthreads, &op->kern);
     }
     for (int t = 0; t < 2 && !status; t++)
         status = td_kern_map(&op->kern, op->ground, np, op->nc, 1, t ? -1.0f : 1.0f, op->nthreads, op->map[t]);
-    free(fields);
+    free(fields), free(tau);
     return status ? -1 : 0;
 }
 

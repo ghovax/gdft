@@ -212,13 +212,19 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
         if (!o || !v)
             continue;
         const double *ex = s->ex + sp * nn, *j = s->coul;
-        for (int64_t a = 0; a < n; a++)
+#pragma omp parallel for schedule(static) if (nn > 4096)
+        for (int64_t a = 0; a < n; a++) {
+            float *restrict dst_row = s->tmp + a * n;
+            const double *restrict j_row = j + a * n;
+            const double *restrict ex_row = ex + a * n;
+#pragma omp simd
             for (int64_t b = 0; b < n; b++) {
-                double val = s->triplet ? 0.0 : j[a * n + b];
+                double val = s->triplet ? 0.0 : j_row[b];
                 if (s->hyb != 0.0f)
-                    val -= (double)s->hyb * (ex[a * n + b] + ex[b * n + a]);
-                s->tmp[a * n + b] = (float)val;
+                    val -= (double)s->hyb * (ex_row[b] + ex[b * n + a]);
+                dst_row[b] = (float)val;
             }
+        }
         bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0f, s->occ[sp], o, s->tmp, n, 0.0f, half, n);
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 1.0f, half, n, s->all[sp], nmo, 0.0f, dst, nmo);
         if (s->job->func->is_dft && s->map)
@@ -227,9 +233,16 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
         const float *xs = x + off;
         float *hxs = hx + off;
         const double *es = w->eps + (s->triplet ? 0 : sp * n);
-        for (int64_t i = 0; i < o; i++)
+#pragma omp parallel for schedule(static) if (o * v > 4096)
+        for (int64_t i = 0; i < o; i++) {
+            const float ei = (float)es[i];
+            const float *restrict xrow = xs + i * v;
+            const float *restrict drow = dst + i * nmo + o;
+            float *restrict hxrow = hxs + i * v;
+#pragma omp simd
             for (int64_t a = 0; a < v; a++)
-                hxs[i * v + a] = (float)(es[o + a] - es[i]) * xs[i * v + a] + dst[i * nmo + o + a];
+                hxrow[a] = ((float)es[o + a] - ei) * xrow[a] + drow[a];
+        }
         off += o * v;
     }
     gdft_arena_free(amark);

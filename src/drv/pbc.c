@@ -329,17 +329,25 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         }
 
         double e1 = 0.0, e2 = 0.0;
+#pragma omp parallel for schedule(static) reduction(+ : e1, e2) if (nr * nn > 4096)
         for (int m = 0; m < nr; m++) {
-            for (int64_t i = 0; i < n; i++)
+            for (int64_t i = 0; i < n; i++) {
+                const double *restrict drow = D_R + m * nn + i * n;
+                const double *restrict hrow = H_R + m * nn + i * n;
+                double *restrict frow = F_R + m * nn + i * n;
+                const double *restrict jrow = JK_sup + i * nsup + m * n;
+                const double *restrict krow = JK_sup + nsup * nsup + i * nsup + m * n;
+#pragma omp simd reduction(+ : e1, e2)
                 for (int64_t j = 0; j < n; j++) {
-                    const double jv = JK_sup[i * nsup + (m * n + j)];
-                    const double kv = hyb * JK_sup[nsup * nsup + i * nsup + (m * n + j)];
-                    const double fnew = H_R[m * nn + i * n + j] + jv - kv;
-                    const double fmix = (it == 1) ? fnew : 0.5 * F_R[m * nn + i * n + j] + 0.5 * fnew;
-                    F_R[m * nn + i * n + j] = fmix;
-                    e1 += D_R[m * nn + i * n + j] * H_R[m * nn + i * n + j];
-                    e2 += 0.5 * D_R[m * nn + i * n + j] * (jv - kv);
+                    const double jv = jrow[j];
+                    const double kv = hyb * krow[j];
+                    const double d = drow[j], h = hrow[j];
+                    const double fnew = h + jv - kv;
+                    frow[j] = (it == 1) ? fnew : 0.5 * frow[j] + 0.5 * fnew;
+                    e1 += d * h;
+                    e2 += 0.5 * d * (jv - kv);
                 }
+            }
         }
         e_tot = e1 + e2 + enuc;
         if (it > 1 && fabs(e_tot - e_prev) < PBC_TOL)

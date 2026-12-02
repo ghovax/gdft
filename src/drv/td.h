@@ -7,6 +7,7 @@ typedef struct {
     int64_t np;
     float *h0, *rr, *rs, *ss; /* (3, np), (3, np), (6, np), (6, np) */
     float *v0; /* (2, np) density potential */
+    float *t0, *rt, *st, *tt; /* (2, np), (4, np), (6, np), (3, np) meta-GGA terms */
 } td_kern;
 
 /* the response operator of one closed-shell wave function; buffers hold cap vectors */
@@ -30,6 +31,7 @@ typedef struct {
 } td_op;
 
 int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, int nthreads, td_kern *k);
+int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *tau, int nthreads, td_kern *k);
 void td_kern_free(td_kern *k);
 int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, int nin, float sign, int nthreads,
     float *map);
