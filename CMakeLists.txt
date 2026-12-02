@@ -67,20 +67,22 @@ if(GDFT_LTO AND GDFT_HAS_IPO AND NOT EMSCRIPTEN)
     set_property(TARGET gdft PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
-# Profile-guided build in two passes over one build directory: generate, train on one thread, then use.
-set(GDFT_PGO "" CACHE STRING "Profile-guided optimization pass: generate, use, or empty")
+# Profile-guided build: defaults to auto (uses existing profile in GDFT_PGO_DIR when present),
+# or explicit generate / use / off. Run  for a full 2-pass PGO build.
+set(GDFT_PGO "auto" CACHE STRING "Profile-guided optimization pass: auto, generate, use, or off")
 set(GDFT_PGO_DIR "${CMAKE_BINARY_DIR}/pgo" CACHE PATH "Profile directory")
+file(GLOB _GDFT_PGO_DATA "${GDFT_PGO_DIR}/*.gcda" "${GDFT_PGO_DIR}/*.profdata" "${GDFT_PGO_DIR}/*/*.gcda")
 if(GDFT_PGO STREQUAL "generate")
     target_compile_options(gdft PRIVATE -fprofile-generate=${GDFT_PGO_DIR})
     target_link_options(gdft PRIVATE -fprofile-generate=${GDFT_PGO_DIR})
-elseif(GDFT_PGO STREQUAL "use")
+elseif(GDFT_PGO STREQUAL "use" OR (GDFT_PGO STREQUAL "auto" AND _GDFT_PGO_DATA))
     target_compile_options(gdft PRIVATE -fprofile-use=${GDFT_PGO_DIR})
     target_link_options(gdft PRIVATE -fprofile-use=${GDFT_PGO_DIR})
     if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
         target_compile_options(gdft PRIVATE -fprofile-partial-training -Wno-missing-profile)
     endif()
-elseif(NOT GDFT_PGO STREQUAL "")
-    message(FATAL_ERROR "GDFT_PGO must be generate, use or empty")
+elseif(NOT GDFT_PGO STREQUAL "auto" AND NOT GDFT_PGO STREQUAL "off" AND NOT GDFT_PGO STREQUAL "")
+    message(FATAL_ERROR "GDFT_PGO must be auto, generate, use, off, or empty")
 endif()
 
 option(GDFT_TRACE "Compile trace spans into libgdft; recording still needs gdft_trc_start" ON)
