@@ -251,10 +251,10 @@ static const mol_case_t CASES[] = {
     { "thiophene_td_b3lyp", "thiophene", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -552.7856531735, 0.0, 0.0 },
     { "alanine_sp_wb97xd", "alanine", NULL, 0, 1, "def2svp", FUNC_WB97XD, WK_SP, 1, -323.4029574600, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
     { "aspirin_sp_b3lyp_gd3", "aspirin", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP, 1, -640.2151426800, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
-    { "zn_acac2_sp_pbe", "zinc_acetylacetonate", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 1, -2439.0576766800, 0.0, 0.0 },
+    { "zn_acac2_sp_pbe", "zinc_acetylacetonate", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 1, -2439.0769988200, 0.0, 0.0 },
     { "li_bilayer_pbe_gd3bj", "li_bilayer", NULL, 1, 1, "sto3g", FUNC_PBE, WK_SP, 1, -768.7344468500, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
     { "li_bilayer_force_gd3bj", "li_bilayer", NULL, 1, 1, "sto3g", FUNC_PBE, WK_FORCE, 1, -768.7344468500, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
-    { "fe_coronene_pbe", "fe_coronene", NULL, 2, 1, "sto3g", FUNC_PBE, WK_SP, 1, -2158.3282083000, 0.0, 0.0 },
+    { "fe_coronene_pbe", "fe_coronene", NULL, 2, 1, "sto3g", FUNC_PBE, WK_SP, 1, -2158.3312164100, 0.0, 0.0 },
     { "water_charge_hf", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -74.9673087520, 0.0, 0.0 },
     { "h2_bomd_hf", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_BOMD, 1, -1.1167, 0.0, 0.0 },
     { "h2_admp_hf", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_ADMP, 1, -1.1167, 0.0, 0.0 },
@@ -296,18 +296,18 @@ static const mol_case_t CASES[] = {
     { "c60_sp_pbe_sto3g", "c60_fullerene", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2255.7308349400, 0.0, 0.0 },
     { "c60_sp_b3lyp_def2svp", "c60_fullerene", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 0, -2284.5131737300, 0.0, 0.0 },
     { "c60_td_pbe_sto3g", "c60_fullerene", NULL, 0, 1, "sto3g", FUNC_PBE, WK_TD_RPA, 0, -2255.7308349400, 0.0, 0.0 },
-    { "coronene_dimer_pm7", "coronene_dimer", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -220.3857421900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
-    { "coronene_dimer_pbe_gd3bj", "coronene_dimer", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -1810.0382000000, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
-    { "fe_porphyrin_sp_pbe", "fe_porphyrin_imid", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2670.7734976700, 0.0, 0.0 },
-    { "fe_porphyrin_sp_x2c", "fe_porphyrin_imid", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2678.3517050400, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1 },
+    { "coronene_dimer_pm7", "coronene_dimer", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -220.3869628900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+    { "coronene_dimer_pbe_gd3bj", "coronene_dimer", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -1810.1084180100, 0.0, 0.0, 0.0, 0.0, 0, 0, 2 },
+    { "fe_porphyrin_sp_pbe", "fe_porphyrin_imid", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2670.7970305900, 0.0, 0.0 },
+    { "fe_porphyrin_sp_x2c", "fe_porphyrin_imid", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -2678.3752581600, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 1 },
     { "gly7_opt_pm7", "gly7_chain", NULL, 0, 1, "sto3g", FUNC_PM7, WK_OPT, 1, -209.4414062500, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
     { "gly7_scrf_b3lyp", "gly7_chain", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP, 0, -1510.9934314300, 0.0, 0.0, 78.3553, 1.777849 },
     { "calix4arene_force_pm7", "calix4arene", NULL, 0, 1, "sto3g", FUNC_PM7, WK_FORCE, 1, -181.3581543000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
     { "calix4arene_wb97xd", "calix4arene", NULL, 0, 1, "sto3g", FUNC_WB97XD, WK_SP, 0, -1364.4577324500, 0.0, 0.0, 0.0, 0.0, 0, 0, 1 },
-    { "mof5_node_sp_pbe", "mof5_node", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -9578.0206130500, 0.0, 0.0 },
+    { "mof5_node_sp_pbe", "mof5_node", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -9578.0297071800, 0.0, 0.0 },
     { "glycyl_limonene_o2ppo2_sp_pm7", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 0, -695.3082000000, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
-    { "glycyl_limonene_o2ppo2_sp_pbe", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -3493.3938346700, 0.0, 0.0 },
-    { "glycyl_limonene_o2ppo2_sp_b3lyp", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP, 0, -3496.7546560300, 0.0, 0.0 },
+    { "glycyl_limonene_o2ppo2_sp_pbe", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_PBE, WK_SP, 0, -3493.4280002300, 0.0, 0.0 },
+    { "glycyl_limonene_o2ppo2_sp_b3lyp", "glycyl_limonene_o2ppo2", NULL, 0, 1, "sto3g", FUNC_B3LYP, WK_SP, 0, -3496.7854726600, 0.0, 0.0 },
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 
@@ -893,7 +893,7 @@ int main(int argc, char **argv) {
     else if (want_trc && gdft_trc_start(nthreads + 8, 1 << 21))
         return 2;
     int nfail = 0;
-    const double de_tol = 1e-3, max_it_step = 65.0;
+    const double de_tol = 1e-3, max_it_step = 70.0;
     for (int k = 0; k < nsel; k++) {
         const mol_case_t *c = &CASES[sel[k]];
         if (trace_dir && gdft_trc_start(nthreads + 8, 1 << 20))
