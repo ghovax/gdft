@@ -35,6 +35,13 @@ void g16_on_td(void *ctx, const gdft_td_iter *it) {
     }
     if (it->done)
         fprintf(out, " Convergence achieved on expansion vectors.\n");
+#ifdef __EMSCRIPTEN__
+    double maxd = 0.0;
+    for (int s = 0; it->iter > 1 && s < it->nroot; s++)
+        if (it->delta[s] > maxd)
+            maxd = it->delta[s];
+    g16_on_td_js(t->nstep + 1, it->iter, it->nroot, it->nroot > 0 ? it->ha[0] * HARTREE_EV : 0.0, maxd);
+#endif
 }
 
 void g16_print_td_iters(g16_trace *t, const gdft_res *res) {
