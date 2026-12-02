@@ -19,9 +19,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 import scf_pyscf as sp
 
 TRACE_RE = re.compile(
-    r"it=(\d+)\s+e=([-\d.]+)\s+err=([\deE.+-]+)\s+dmix=(\d+)\s+cap=(\d+)\s+"
-    r"sosc=(\d+)\s+veto=(\d+)\s+dead=(\d+)\s+damp=(\d+)\s+shift=([-\d.]+)\s+"
-    r"smear=(\d+)\s+gap=([-\deE.+-]+)\s+dim=(\d+)\s+crs=(\d+)"
+    r"it=(\d+)\s+e=([-\d.]+)\s+err=([\deE.+-]+)\s+qc=\d+\s+dmix=\d+\s+alpha=[-\d.]+\s+"
+    r"cap=\d+\s+sosc=\d+\s+veto=\d+\s+dead=\d+\s+damp=\d+\s+lam=[-\d.]+\s+"
+    r"shift=[-\d.]+\s+sig=[-\deE.+-]+\s+gap=([-\deE.+-]+)\s+dim=(\d+)\s+tr=[-\d.]+\s+crs=(\d+)"
 )
 
 EXTRA_MOLS: dict[str, tuple[str, int, int, str]] = {
@@ -300,7 +300,7 @@ def label_state(
         or (gap < 0.025 and err > 2e-4 and err > 0.5 * prev)
     )
     want_shift = 0.80 if need_shift else 0.0
-    want_qc = float(not crs and stalled_like and err > 1e-2 and gap >= 0.08)
+    want_qc = float(not crs and stalled_like and err > (2e-4 if gap <= 0.005 else 1e-2))
     return np.array([want_mix, want_damp, want_shift, want_qc], dtype=np.float32)
 
 
@@ -366,7 +366,7 @@ def _run_one_case(
                 continue
             it = int(m.group(1)) - 1
             e_tot, err = float(m.group(2)), float(m.group(3))
-            gap, dim, crs = float(m.group(12)), int(m.group(13)), int(m.group(14))
+            gap, dim, crs = float(m.group(4)), int(m.group(5)), int(m.group(6))
             if it > 0 and not crs and e_tot < e_best:
                 e_best = e_tot
             hist_err.append(err)

@@ -635,6 +635,28 @@ static void scf_lbfgs_reset(scf_lbfgs_t *lb) {
     lb->tr_rad = 0.05;
 }
 
+/* Parallel-transport stored no x nv L-BFGS vectors under (Uo, Uv): M <- Uo^T M Uv = Foo * M * Fvv^T. */
+static void scf_lbfgs_transport_mat(gdft_blas bl, int64_t no, int64_t nv, const double *Foo, const double *Fvv,
+    double *M, double *tmp) {
+    bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, no, nv, no, 1.0, Foo, no, M, nv, 0.0, tmp, nv);
+    bl.dgemm(ROW_MAJOR, NO_TRANS, TRANS, no, nv, nv, 1.0, tmp, nv, Fvv, nv, 0.0, M, nv);
+}
+
+static void scf_lbfgs_transport(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nv, const double *Foo,
+    const double *Fvv, double *tmp) {
+    if (!lb->has_prev || lb->nov != no * nv || no <= 0 || nv <= 0)
+        return;
+    scf_lbfgs_transport_mat(bl, no, nv, Foo, Fvv, lb->g_prev, tmp);
+    scf_lbfgs_transport_mat(bl, no, nv, Foo, Fvv, lb->s_prev, tmp);
+    for (int k = 0; k < lb->cnt; k++) {
+        const int idx = (lb->head - 1 - k + SCF_LBFGS_M) % SCF_LBFGS_M;
+        if (lb->s[idx] && lb->y[idx]) {
+            scf_lbfgs_transport_mat(bl, no, nv, Foo, Fvv, lb->s[idx], tmp);
+            scf_lbfgs_transport_mat(bl, no, nv, Foo, Fvv, lb->y[idx], tmp);
+        }
+    }
+}
+
 /* Preconditioned Fletcher trust-region L-BFGS step in occupied-virtual MO rotation space. */
 static void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_mo,
     const double *eps, int e_up, double de_step, double gfac, float *p_out) {
@@ -717,7 +739,7 @@ static void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const dou
         gss += g[j] * g[j];
     const double gnorm = sqrt(gss);
     const double lm_floor = (gnorm < 0.05) ? 0.01 : 0.03;
-    const double lm_mu = fmax(0.0, lm_floor - min_gap);
+    const double lm_mu = 0.0; /* spectral floor per mode avoids over-damping positive-gap modes when min_gap < 0 */
     double sp_gamma = 1.0;
     if (m > 0) {
         const int last = (lb->head - 1 + SCF_LBFGS_M) % SCF_LBFGS_M;
@@ -774,11 +796,11 @@ static void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const dou
         pss += p_d[j] * p_d[j];
     if (lb->tr_rad <= 0.0) lb->tr_rad = 0.05;
     if (e_up) {
-        lb->tr_rad = fmax(0.01, lb->tr_rad * 0.5);
+        lb->tr_rad = fmax(2e-3, lb->tr_rad * 0.5);
     } else if (lb->has_prev && lb->gp_prev < -1e-12) {
         const double rho_tr = de_step / (0.5 * lb->gp_prev);
-        if (rho_tr < 0.1)
-            lb->tr_rad = fmax(0.01, lb->tr_rad * 0.5);
+        if (rho_tr < 0.01)
+            lb->tr_rad = fmax(2e-3, lb->tr_rad * 0.5);
         else if (rho_tr > 0.75 && lb->prev_clipped)
             lb->tr_rad = fmin(0.60, lb->tr_rad * 2.0);
         else
@@ -1047,6 +1069,11 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
     double e_prev = 0.0, e_tot = 0.0, e_best = 1e30, rmsd = 0.0, e_tol = 0.0, gap_cur = 1.0, dyn_shift = 0.0;
     double *last_d = malloc((size_t)(ns * nn) * sizeof(double));
+    double *C_prev = malloc((size_t)(ns * nn) * sizeof(double));
+    double *C_best = malloc((size_t)(ns * nn) * sizeof(double));
+    double *D_best = malloc((size_t)(ns * nn) * sizeof(double));
+    double *F_best = malloc((size_t)(ns_fock * nn) * sizeof(double));
+    int has_best = 0;
     int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT, it = 0, done = 0;
     /* the coarse quadrature never outlasts half the default limit, however large the limit is */
     /* Element-agnostic, scale-invariant SCF control driven by variational state. */
@@ -1144,6 +1171,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const int trace_it = getenv("GDFT_SCF_TRACE") != NULL;
     int tr_dmix = 0, tr_cap = 0, tr_sosc = 0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
+    if (C_prev) memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
     for (it = 0; !status && it < scf_lim; it++) {
         const double iter0 = *mark;
         int64_t nk_need = (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0) ? 1 : 0;
@@ -1302,7 +1330,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             break;
         }
         /* energies of the two quadratures are not comparable */
-        const double e_last = e_prev;
+        double e_last = e_prev;
         e_prev = crs ? 0.0 : e_tot;
         const int swc = crs && (max_err <= cerr || it >= crs_last);
 
@@ -1354,8 +1382,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt -= drop;
             crs_diis = 0;
         }
-        if (it > 0 && !crs && e_tot < e_best)
+        if (it >= 3 && !crs && !used_damp && !used_fermi && max_err < 0.5 && e_tot < e_best) {
             e_best = e_tot;
+            if (C_best && D_best && F_best && C_prev) {
+                memcpy(C_best, C_prev, (size_t)(ns * nn) * sizeof(double));
+                memcpy(D_best, D_d, (size_t)(ns * nn) * sizeof(double));
+                memcpy(F_best, F_d, (size_t)(ns_fock * nn) * sizeof(double));
+                has_best = 1;
+            }
+        }
         const int e_jump = (it >= 1 && !crs && e_last != 0.0 && e_tot > e_last + 0.1);
         const int osc = (it >= 3 && ((max_err > 2.0 && max_err > 1.5 * prev_err) || (!crs && e_tot > e_best + 2.0)));
         const int big_stall = (max_err > 0.5 && it >= 2 && !crs && (e_tot > e_best + 1e-3 || max_err > 1.05 * prev_err));
@@ -1428,8 +1463,19 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             was_qc = 0;
         }
         const int qc_safe = (!crs && !qc_spike && !used_damp);
-        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && max_err > (gap_cur > 0.005 && diis_cnt >= 6 ? 2e-3 : dtol)) || (stalled && max_err > 1e-2) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
+        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && (gap_cur <= 0.001 || max_err > ((gap_cur > 0.005 && diis_cnt >= 6) ? 2e-3 : ((gap_cur > 0.001 && diis_cnt >= 6) ? 1e-3 : dtol)))) || ((stalled || (it >= 6 && e_tot > e_best + 0.5 && max_err > 0.1)) && max_err > (gap_cur <= 0.005 ? 2.0 * dtol : 1e-2)) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
         const int use_qc_it = !rohf && it > 0 && (job->scf_qc == 2 || (job->scf_qc == 1 && it >= max_it / 2 && max_err > 1e-3) || need_qc);
+        int restored_best = 0;
+        if (use_qc_it && !was_qc && has_best && e_tot > e_best + 0.05) {
+            memcpy(C_d, C_best, (size_t)(ns * nn) * sizeof(double));
+            memcpy(D_d, D_best, (size_t)(ns * nn) * sizeof(double));
+            memcpy(F_d, F_best, (size_t)(ns_fock * nn) * sizeof(double));
+            scf_lbfgs_reset(&lbfgs[0]);
+            scf_lbfgs_reset(&lbfgs[1]);
+            e_tot = e_best;
+            e_last = e_best;
+            restored_best = 1;
+        }
         const int frozen_e = (it >= 2 && !crs && e_last != 0.0 && fabs(e_tot - e_last) < 1e-10);
         const int e_settling = (it < 2 || (!crs && e_last != 0.0 && e_tot < e_last - 0.05));
         if (use_qc_it) {
@@ -1477,6 +1523,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (swc) {
             crs = 0;
             e_best = 1e30;
+            has_best = 0;
             last_sosc = 0;
             sosc_fails = 0;
             smear_done = 0;
@@ -1557,17 +1604,49 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 if (s == 0)
                     was_qc = use_qc;
                 if (use_qc) {
-                    const double *F_cur = diis_cnt > 0 ? diis_f[diis_cnt - 1] + s * nn : F_d + s * nn;
+                    const double *F_cur = (!restored_best && diis_cnt > 0) ? diis_f[diis_cnt - 1] + s * nn : F_d + s * nn;
                     bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_cur, n, C_d + s * nn, nmo, 0.0, T1_d, nmo);
                     bl.dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C_d + s * nn, nmo, T1_d, nmo, 0.0, T2_d, nmo);
-                    for (int64_t p = 0; p < nmo; p++)
-                        eps_d[s * n + p] = T2_d[p * nmo + p];
                     const int64_t no = nel[s], nv = nmo - no;
                     const gdft_mark qmark = gdft_arena_mark();
                     double *kd = gdft_take((size_t)(nmo * nmo) * sizeof(double));
                     double *rotd = gdft_take((size_t)(nmo * nmo) * sizeof(double));
+                    double *Foo = (no > 0) ? gdft_take((size_t)(no * no) * sizeof(double)) : NULL;
+                    double *Fvv = (nv > 0) ? gdft_take((size_t)(nv * nv) * sizeof(double)) : NULL;
+                    double *Fov = (no > 0 && nv > 0) ? gdft_take((size_t)(no * nv) * sizeof(double)) : NULL;
+                    double *qtmp = (no > 0 && nv > 0) ? gdft_take((size_t)(no * nv) * sizeof(double)) : NULL;
                     float *pvec = gdft_take((size_t)(no * nv > 0 ? no * nv : 1) * sizeof(float));
-                    if (kd && rotd && pvec && no > 0 && nv > 0) {
+                    if (kd && rotd && pvec && no > 0 && nv > 0 && Foo && Fvv && Fov && qtmp) {
+                        for (int64_t i = 0; i < no; i++)
+                            for (int64_t j = 0; j <= i; j++) {
+                                const double v = 0.5 * (T2_d[i * nmo + j] + T2_d[j * nmo + i]);
+                                Foo[i * no + j] = Foo[j * no + i] = v;
+                            }
+                        for (int64_t a = 0; a < nv; a++)
+                            for (int64_t b = 0; b <= a; b++) {
+                                const double v = 0.5 * (T2_d[(no + a) * nmo + (no + b)] + T2_d[(no + b) * nmo + (no + a)]);
+                                Fvv[a * nv + b] = Fvv[b * nv + a] = v;
+                            }
+                        if (gdft_eigh(&bl, no, Foo, eps_d + s * n) == 0 && gdft_eigh(&bl, nv, Fvv, eps_d + s * n + no) == 0) {
+                            double *Cs = C_d + s * nn;
+                            bl.dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, no, no, 1.0, Cs, nmo, Foo, no, 0.0, T1_d, no);
+                            for (int64_t r = 0; r < n; r++)
+                                memcpy(Cs + r * nmo, T1_d + r * no, (size_t)no * sizeof(double));
+                            bl.dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, nv, nv, 1.0, Cs + no, nmo, Fvv, nv, 0.0, T1_d, nv);
+                            for (int64_t r = 0; r < n; r++)
+                                memcpy(Cs + r * nmo + no, T1_d + r * nv, (size_t)nv * sizeof(double));
+                            for (int64_t i = 0; i < no; i++)
+                                for (int64_t a = 0; a < nv; a++)
+                                    Fov[i * nv + a] = T2_d[i * nmo + no + a];
+                            scf_lbfgs_transport_mat(bl, no, nv, Foo, Fvv, Fov, qtmp);
+                            for (int64_t i = 0; i < no; i++)
+                                for (int64_t a = 0; a < nv; a++)
+                                    T2_d[i * nmo + no + a] = T2_d[(no + a) * nmo + i] = Fov[i * nv + a];
+                            scf_lbfgs_transport(&lbfgs[s], bl, no, nv, Foo, Fvv, qtmp);
+                        } else {
+                            for (int64_t p = 0; p < nmo; p++)
+                                eps_d[s * n + p] = T2_d[p * nmo + p];
+                        }
                         scf_lbfgs_step_d(&lbfgs[s], no, nmo, T2_d, eps_d + s * n, !crs && e_last != 0.0 && e_tot > e_last, (!crs && e_last != 0.0) ? (e_tot - e_last) : 0.0, 2.0 * occ, pvec);
                         memset(kd, 0, (size_t)(nmo * nmo) * sizeof(double));
                         for (int64_t i = 0; i < no; i++)
@@ -1696,6 +1775,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         for (int64_t i = 0; i < ns * nn; i++)
             moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);
         rmsd = sqrt(moved / (double)(ns * nn));
+        if (C_prev) memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
         GDFT_COUNTER("scf_dp", rmsd);
         GDFT_COUNTER("scf_shf", shift);
         if (nel[0] > 0 && nel[0] < nmo)
@@ -1765,7 +1845,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         free(diis_e[i]);
         free(diis_dh[i]);
     }
-    free(err_d), free(last_d);
+    free(err_d), free(last_d), free(C_prev), free(C_best), free(D_best), free(F_best);
     free(SX_d);
     free(T1_d);
     free(T2_d);
