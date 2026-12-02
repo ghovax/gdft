@@ -27,10 +27,15 @@ static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) 
         if (!(fabsf(w[k]) > RANK_CUT * peak))
             continue;
         rank++;
-        const float *v = a + (size_t)k * (size_t)n;
-        for (int i = 0; i < n; i++)
+        const float *restrict v = a + (size_t)k * (size_t)n;
+        const float invw = 1.0f / w[k];
+        for (int i = 0; i < n; i++) {
+            const float vi = v[i] * invw;
+            float *restrict row = out + (size_t)i * (size_t)n;
+#pragma omp simd
             for (int j = 0; j < n; j++)
-                out[i * n + j] += v[i] * v[j] / w[k];
+                row[j] += vi * v[j];
+        }
     }
     return rank;
 }
@@ -38,12 +43,14 @@ static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) 
 /* c (m, p) = a (m, k) b (k, p) */
 static void matmul(int m, int k, int p, const float *restrict a, const float *restrict b, float *restrict c) {
     for (int i = 0; i < m; i++) {
-        float *row = c + (size_t)i * (size_t)p;
+        float *restrict row = c + (size_t)i * (size_t)p;
         memset(row, 0, (size_t)p * sizeof(float));
         for (int l = 0; l < k; l++) {
             const float v = a[(size_t)i * (size_t)k + l];
+            const float *restrict br = b + (size_t)l * (size_t)p;
+#pragma omp simd
             for (int j = 0; j < p; j++)
-                row[j] += v * b[(size_t)l * (size_t)p + j];
+                row[j] += v * br[j];
         }
     }
 }

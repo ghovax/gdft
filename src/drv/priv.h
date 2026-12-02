@@ -173,6 +173,7 @@ void gdft_grid_free(gdft_grid *g);
  * the total density to grad (natm, 3); 0, or -1 when out of memory */
 int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, float *mat, double screen);
 int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, float *grad);
+int gdft_ecp_hess(const gdft_mol *m, const gdft_blas *bl, const float *dens, int nthreads, double *hess, float *core_derivs);
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 float *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
@@ -192,7 +193,10 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m);
 int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *fock, double *energy);
 int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot, int noneq);
 int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar);
+int gdft_cphf_zvec(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const float *rhs, float *sol);
 int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const float *dens, double *grad);
+int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, int ns, double *hess, float *fock);
 int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0, const float *diff, const float *sym, int triplet, double *grad);
 void gdft_solv_close(struct gdft_solv *s);
 double gdft_smd_radius(int z, double alpha);
@@ -217,11 +221,20 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
 int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int opt, gdft_res *res, double *mark);
 int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
+int gdft_disp_d3_hess(const gdft_job *job, const gdft_mol *m, double *hess);
 void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
     const float *store, const float *C, float *bpq);
 int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr);
+int gdft_df_grad_2e_raw(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const float *wts_fit,
+    const float *m_fit, double scale_m, double *grad);
+int gdft_posthf_grad_from_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int64_t core, int64_t oo,
+    int64_t vv, const float *p_oo, const float *p_vv, const float *p_ov, const float *gamma_mo, double *grad);
+int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    double wt, double *grad);
 int gdft_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, double *e_corr);
 int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, double *e_corr);
+int gdft_posthf_cc_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, double *e_corr,
+    double *grad);
 int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res);
 int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
 int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
@@ -229,14 +242,35 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
 int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
 int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
 int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr);
+int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr,
+    double *grad);
 /* irreps of the first cnt orbitals of c (nao, nmo) into prop */
 int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const float *c, int64_t nmo, int64_t cnt, int nthreads,
     gdft_prop *prop);
 int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const float *occ, const float *virt, int64_t o, int64_t v,
     int64_t cnt, const float *amps, int nthreads, char (*labels)[8]);
+typedef struct {
+    int64_t nx, n, nmo;
+    int ns;
+    float *u_mo;
+    float *eps_d;
+    float *fock_d;
+    float *ovlp_d;
+    int64_t *fn_atm;
+} gdft_cphf_nuc;
+
+void gdft_cphf_nuc_free(gdft_cphf_nuc *nuc);
 int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out);
+int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out,
+    gdft_cphf_nuc *nuc_out);
+int gdft_cphf_zvec_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    int64_t nrhs, const float *rhs, float *sol);
+int gdft_mp2_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
     gdft_res *res);
+int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    gdft_freq *freq);
 
 typedef struct {
     int64_t n, npair;

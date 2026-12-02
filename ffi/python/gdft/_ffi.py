@@ -1195,6 +1195,10 @@ def _bind():
         fn = getattr(LIB_G16, "g16_on_td")
         fn.restype = None
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gdft_td_iter)]
+    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_td_js"):
+        fn = getattr(LIB_G16, "g16_on_td_js")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_oniom_run"):
         fn = getattr(LIB_G16, "g16_oniom_run")
         fn.restype = ctypes.c_int

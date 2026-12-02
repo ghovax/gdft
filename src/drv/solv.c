@@ -829,3 +829,75 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0,
     free(v0), free(q0), free(vd), free(qd), free(pt), free(at);
     return status ? -1 : 0;
 }
+
+/* Explicit 2nd-order PCM solvation Hessian and 1st-order Fock derivatives at fixed density dens (n, n). */
+int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, int ns, double *hess, float *fock) {
+    if (!job || job->eps <= 1.0 || !m || !dens)
+        return 0;
+    GDFT_SPAN_FN("drv");
+    const int natm = m->natm, nx = 3 * natm;
+    const int64_t n = m->nao, nn = n * n;
+    const double h = 1e-4;
+    gdft_mol dm = *m;
+    dm.xyz_d = malloc((size_t)nx * sizeof(double));
+    dm.xyz_f = malloc((size_t)nx * sizeof(float));
+    dm.env = malloc((size_t)m->env_len * sizeof(double));
+    double *dens_d = malloc((size_t)nn * sizeof(double));
+    double *fp = malloc((size_t)nn * sizeof(double));
+    double *fm = malloc((size_t)nn * sizeof(double));
+    double *gp = malloc((size_t)nx * sizeof(double));
+    double *gm = malloc((size_t)nx * sizeof(double));
+    if (!dm.xyz_d || !dm.xyz_f || !dm.env || !dens_d || !fp || !fm || !gp || !gm) {
+        free(dm.xyz_d), free(dm.xyz_f), free(dm.env), free(dens_d), free(fp), free(fm), free(gp), free(gm);
+        return -1;
+    }
+    memcpy(dm.xyz_d, m->xyz_d, (size_t)nx * sizeof(double));
+    memcpy(dm.xyz_f, m->xyz_f, (size_t)nx * sizeof(float));
+    memcpy(dm.env, m->env, (size_t)m->env_len * sizeof(double));
+    for (int64_t e = 0; e < nn; e++)
+        dens_d[e] = (double)dens[e];
+
+    int status = 0;
+    for (int x = 0; x < nx && !status; x++) {
+        const int a = x / 3, k = x % 3;
+        const int ptr = m->atm[a * ATM_SLOTS + PTR_COORD];
+        const double x0 = m->xyz_d[x];
+        for (int sgn = -1; sgn <= 1 && !status; sgn += 2) {
+            const double val = x0 + (double)sgn * h;
+            dm.xyz_d[x] = val;
+            dm.xyz_f[x] = (float)val;
+            dm.env[ptr + k] = val;
+            struct gdft_solv *sv = gdft_solv_open(job, &dm);
+            if (!sv) {
+                status = -1;
+                break;
+            }
+            double *f_tgt = sgn > 0 ? fp : fm;
+            double *g_tgt = sgn > 0 ? gp : gm;
+            double e_solv = 0.0;
+            memset(f_tgt, 0, (size_t)nn * sizeof(double));
+            memset(g_tgt, 0, (size_t)nx * sizeof(double));
+            status = gdft_solv_fock(sv, &dm, dens_d, f_tgt, &e_solv);
+            if (!status)
+                status = gdft_solv_grad(sv, &dm, dens, g_tgt);
+            gdft_solv_close(sv);
+        }
+        dm.xyz_d[x] = x0;
+        dm.xyz_f[x] = (float)x0;
+        dm.env[ptr + k] = x0;
+        if (!status) {
+            const double inv = 0.5 / h;
+            if (hess)
+                for (int y = 0; y < nx; y++) {
+                    const int b = y / 3, l = y % 3;
+                    hess[((a * natm + b) * 3 + k) * 3 + l] += inv * (gp[y] - gm[y]);
+                }
+            if (fock)
+                for (int t = 0; t < ns; t++)
+                    for (int64_t e = 0; e < nn; e++)
+                        fock[(t * nx + x) * nn + e] += (float)(inv * (fp[e] - fm[e]));
+        }
+    }
+    free(dm.xyz_d), free(dm.xyz_f), free(dm.env), free(dens_d), free(fp), free(fm), free(gp), free(gm);
+    return status;
+}

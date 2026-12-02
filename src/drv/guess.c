@@ -56,6 +56,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             gdft_int_mat(ci->ovlp, 0, w_ov, Sa, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
             gdft_int_mat(ci->kin, 0, w_kn, Ta, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
             gdft_int_mat(ci->nuc, 0, w_nc, Va, offs_1, sh_rng, sh_rng, 1, 1, na, na, atm_1, 1, bas_1, nsh_a, m->env, 1);
+#pragma omp simd
             for (int64_t i = 0; i < na2; i++)
                 Ha[i] = Ta[i] + Va[i];
             const int nel = m->zval[a];

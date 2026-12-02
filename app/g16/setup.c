@@ -130,8 +130,6 @@ static int open_unres(g16_func *f, const func_spec_t *sp) {
 }
 
 static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
-    if (sp->level > 1)
-        return f->func.fxc = (gdft_xcfxc) { 0 }, 0;
     int cnt = sp->cnt;
     f->pol_wts[0] = sp->wt[0], f->pol_wts[1] = sp->wt[1];
     if (id == GJF_B3LYP) {
@@ -143,10 +141,10 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
             if (xc_func_init(&f->pol[i], sp->xc_id[i], XC_POLARIZED))
                 return -1;
             f->npol = i + 1;
-            f->fxc_kind[i] = sp->level == 0 ? GDFT_XC_LDA : GDFT_XC_GGA;
+            f->fxc_kind[i] = sp->level == 0 ? GDFT_XC_LDA : (sp->level == 1 ? GDFT_XC_GGA : GDFT_XC_MGGA);
             f->pol_handles[i] = &f->pol[i];
-            f->vxc[i] = sp->level == 0 ? (void *)xc_lda_vxc : (void *)xc_gga_vxc;
-            f->fxc[i] = sp->level == 0 ? (void *)xc_lda_fxc : (void *)xc_gga_fxc;
+            f->vxc[i] = sp->level == 0 ? (void *)xc_lda_vxc : (sp->level == 1 ? (void *)xc_gga_vxc : (void *)xc_mgga_vxc);
+            f->fxc[i] = sp->level == 0 ? (void *)xc_lda_fxc : (sp->level == 1 ? (void *)xc_gga_fxc : (void *)xc_mgga_fxc);
         }
     }
     f->func.fxc = (gdft_xcfxc) { cnt, f->pol_wts, f->fxc_kind, f->pol_handles, f->vxc, f->fxc };

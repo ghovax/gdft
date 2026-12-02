@@ -119,6 +119,7 @@ void gdft_xc_eval(const void *xc, int64_t nspin, int64_t np, const float *rho, c
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *d2rho, float *drho_dsig, float *d2sig);
+int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const float *sigma, const float *tau, const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *vtau, float *d2rho, float *drho_dsig, float *d2rhotau, float *d2sig, float *d2sigtau, float *d2tau2);
 /**
  * @brief Compute the XC nuclear gradient contribution by integrating on the molecular grid.
  * @param[in] basis Pointer to the `Basis` descriptor.

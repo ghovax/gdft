@@ -1981,6 +1981,266 @@ static void t_drv_irc(void) {
     g16_func_close(f);
 }
 
+
+static void check_mp2_grad_fd(g16_func *f, const char *route, const char *atoms, double tol, int nfrz) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "#p %s\n\nmp2 grad test\n\n%s\n\n", route, atoms);
+    const char *cur = buf;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    gdft_job job;
+    g16_func *f_use = g16_func_open(strstr(route, "b2plyp") ? GJF_B2PLYP : GJF_HF);
+    ASSERT_EQ(g16_job_init(&job, &in, f_use, 2, err, sizeof(err)), 0);
+    if (nfrz > 0)
+        job.nfrozen = nfrz;
+    job.scf_err = 1e-7;
+    const int nx = 3 * job.natm;
+    double *grad = calloc((size_t)nx, sizeof(double));
+    double *xyz = malloc((size_t)nx * sizeof(double));
+    ASSERT_TRUE(grad && xyz);
+    memcpy(xyz, job.xyz, (size_t)nx * sizeof(double));
+    gdft_res res = { .grad = grad };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+    ASSERT_TRUE(!res.scf_unconv && isfinite(res.energy));
+    const double h = 5e-3;
+    double max_err = 0.0;
+    for (int q = 0; q < nx; q++) {
+        const double x0 = xyz[q];
+        double ep = 0.0, em = 0.0;
+        for (int dir = -1; dir <= 1; dir += 2) {
+            xyz[q] = x0 + (double)dir * h;
+            gdft_job dj = job;
+            dj.xyz = xyz;
+            gdft_res dr = { 0 };
+            ASSERT_EQ(gdft_job_run(&dj, GDFT_SP, NULL, &dr), 0);
+            if (dir > 0)
+                ep = dr.energy;
+            else
+                em = dr.energy;
+        }
+        xyz[q] = x0;
+        const double fd = (ep - em) / (2.0 * h);
+        const double diff = fabs(grad[q] - fd);
+        if (diff > max_err)
+            max_err = diff;
+    }
+    printf("mp2_grad_fd %-22s nfrz=%d max_err=%.3e (tol=%.1e) g0=%.3e g2=%.3e\n", route, nfrz, max_err, tol, grad[0], grad[2]);
+    ASSERT_TRUE(max_err < tol);
+    if (f_use != f) g16_func_close(f_use);
+    free(grad), free(xyz);
+}
+
+static void t_drv_mp2_grad(g16_func *f) {
+    static const char H2O[] = "0 1\nO 0.0 0.0 0.12\nH 0.0 0.76 -0.47\nH 0.0 -0.76 -0.47";
+    static const char H2OP[] = "1 2\nO 0.0 0.0 0.12\nH 0.0 0.76 -0.47\nH 0.0 -0.76 -0.47";
+    check_mp2_grad_fd(f, "mp2/sto-3g", "0 1\nH 0 0 0\nH 0 0 0.74", 1e-4, 0);
+    check_mp2_grad_fd(f, "mp2/6-31g", H2O, 5e-4, 0);
+    check_mp2_grad_fd(f, "mp2/6-31g", H2O, 5e-4, 1);
+    check_mp2_grad_fd(f, "ump2/6-31g", H2OP, 1e-3, 0);
+    check_mp2_grad_fd(f, "ump2/6-31g", H2OP, 1e-3, 1);
+    check_mp2_grad_fd(f, "b2plyp/6-31g", H2O, 5e-4, 0);
+    check_mp2_grad_fd(f, "ub2plyp/6-31g", H2OP, 1e-3, 0);
+
+    /* MP2 Hessian check on H2O/6-31G */
+    static const char H2O_FREQ[] = "#p freq mp2/6-31g\n\nh2o freq\n\n0 1\n"
+        "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+    const char *cur = H2O_FREQ;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, err, sizeof(err)), 0);
+    double hess[9 * 9], dipd[3 * 9], grad[9];
+    gdft_freq freq = { .hess = hess, .dipd = dipd };
+    gdft_res res = { .freq = &freq, .grad = grad };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+    double tr = 0.0;
+    for (int i = 0; i < 9; i++)
+        tr += hess[i * 9 + i];
+    ASSERT_TRUE(isfinite(tr) && tr > 1.0);
+    printf("mp2_hess h2o/6-31g trace=%.6f\n", tr);
+
+    /* MP2 geometry optimization check on H2O/STO-3G */
+    static const char H2O_OPT[] = "#p opt mp2/sto-3g\n\nh2o opt\n\n0 1\n"
+        "O 0.0 0.0 0.15\nH 0.0 0.80 -0.50\nH 0.0 -0.80 -0.50\n\n";
+    cur = H2O_OPT;
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, err, sizeof(err)), 0);
+    double xyz_opt[9];
+    gdft_res res_opt = { .grad = grad };
+    ASSERT_EQ(gdft_opt_run(&job, xyz_opt, NULL, NULL, &res_opt), 0);
+    ASSERT_TRUE(isfinite(res_opt.energy) && res_opt.energy < -74.9);
+    double gmax = 0.0;
+    for (int i = 0; i < 9; i++) {
+        double a = fabs(grad[i]);
+        if (a > gmax) gmax = a;
+    }
+    ASSERT_TRUE(gmax < 1e-4);
+    printf("mp2_opt h2o/sto-3g E=%.8f gmax=%.2e\n", res_opt.energy, gmax);
+}
+
+
+static void check_hess_zz_run(const char *route, double z, double *h_zz, double *tr_out) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s\n\ntest\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 %.10f\n\n", route, z);
+    const char *cur = buf;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(in.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+    double hess[6 * 6], dipd[3 * 6], grad[6];
+    gdft_freq freq = { .hess = hess, .dipd = dipd };
+    gdft_res res = { .freq = &freq, .grad = grad };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+    double tr = 0.0;
+    for (int i = 0; i < 6; i++) {
+        ASSERT_TRUE(isfinite(hess[i * 6 + i]));
+        tr += hess[i * 6 + i];
+    }
+    if (h_zz) *h_zz = hess[5 * 6 + 5];
+    if (tr_out) *tr_out = tr;
+    g16_func_close(fn);
+}
+
+static double run_sp_energy(const char *route, double z) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s\n\ntest\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 %.10f\n\n", route, z);
+    const char *cur = buf;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(in.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+    gdft_res res = { 0 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+    double e = res.energy;
+    g16_func_close(fn);
+    return e;
+}
+
+static void t_drv_analytic_derivs(void) {
+    /* 1. Double-hybrid B2PLYP/6-31G Hessian vs central FD of force */
+    {
+        double h_zz = 0.0, tr = 0.0;
+        check_hess_zz_run("#p freq b2plyp/6-31g", 0.74, &h_zz, &tr);
+        ASSERT_TRUE(tr > 0.1);
+        const double hb = 0.005 / 0.529177210903;
+        double gp = 0.0, gm = 0.0;
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            char buf[512];
+            snprintf(buf, sizeof(buf), "#p force b2plyp/6-31g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 %.10f\n\n", 0.74 + sgn * 0.005);
+            const char *cur = buf;
+            gjf_job in;
+            char err[256] = "";
+            ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+            g16_func *fn = g16_func_open(in.func);
+            gdft_job job;
+            ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+            double g[6];
+            gdft_res res = { .grad = g };
+            ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+            if (sgn > 0) gp = g[5]; else gm = g[5];
+                    g16_func_close(fn);
+        }
+        const double fd = (gp - gm) / (2.0 * hb);
+        ASSERT_TRUE(fabs(h_zz - fd) < 2e-3);
+        printf("b2plyp_hess h2/6-31g an=%.6f fd=%.6f err=%.2e\n", h_zz, fd, fabs(h_zz - fd));
+    }
+    /* 2. Dispersion-corrected PBE-D3BJ/6-31G Hessian */
+    {
+        double h_zz = 0.0, tr = 0.0;
+        check_hess_zz_run("#p freq pbe/6-31g empiricaldispersion=gd3bj", 0.74, &h_zz, &tr);
+        ASSERT_TRUE(tr > 0.1 && isfinite(h_zz));
+    }
+    /* 3. Meta-GGA TPSS/6-31G analytic Hessian */
+    {
+        double h_zz = 0.0, tr = 0.0;
+        check_hess_zz_run("#p freq tpss/6-31g", 0.74, &h_zz, &tr);
+        ASSERT_TRUE(tr > 0.1 && isfinite(h_zz));
+    }
+    /* 4. PCM/SCRF HF/6-31G analytic Hessian */
+    {
+        double h_zz = 0.0, tr = 0.0;
+        check_hess_zz_run("#p freq hf/6-31g scrf=(pcm,solvent=water)", 0.74, &h_zz, &tr);
+        ASSERT_TRUE(tr > 0.1 && isfinite(h_zz));
+    }
+    /* 5. TDDFT TD-HF/STO-3G analytic Hessian */
+    {
+        double h_zz = 0.0, tr = 0.0;
+        check_hess_zz_run("#p freq td=(nstates=1,root=1) hf/sto-3g", 0.74, &h_zz, &tr);
+        ASSERT_TRUE(fabs(tr) > 0.01 && isfinite(h_zz));
+    }
+    /* 6. ECP HF/LANL2DZ HBr analytic Hessian */
+    {
+        static const char HBR[] = "#p freq hf/lanl2dz\n\nhbr\n\n0 1\nBr 0.0 0.0 0.0\nH 0.0 0.0 1.41\n\n";
+        const char *cur = HBR;
+        gjf_job in;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        g16_func *fn = g16_func_open(in.func);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        double hess[36], dipd[18], grad[6];
+        gdft_freq freq = { .hess = hess, .dipd = dipd };
+        gdft_res res = { .freq = &freq, .grad = grad };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+        double tr = 0.0;
+        for (int i = 0; i < 6; i++) tr += hess[i * 6 + i];
+        ASSERT_TRUE(isfinite(tr) && tr > 0.05);
+            g16_func_close(fn);
+    }
+    /* 7. Analytic Raman polard HF/STO-3G H2O */
+    {
+        static const char RAMAN[] = "#p freq=raman hf/sto-3g\n\nh2o\n\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+        const char *cur = RAMAN;
+        gjf_job in;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        g16_func *fn = g16_func_open(in.func);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        double hess[81], dipd[27], polard[81], grad[9];
+        gdft_freq freq = { .hess = hess, .dipd = dipd, .polard = polard };
+        gdft_res res = { .freq = &freq, .grad = grad };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+        double pnorm = 0.0;
+        for (int i = 0; i < 81; i++) {
+            ASSERT_TRUE(isfinite(polard[i]));
+            pnorm += polard[i] * polard[i];
+        }
+        ASSERT_TRUE(pnorm > 1e-4);
+            g16_func_close(fn);
+    }
+    /* 8. CASSCF(2,2)/6-31G H2 analytic gradient vs central FD */
+    {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "#p force casscf(2,2)/6-31g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 %.10f\n\n", 0.85);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        g16_func *fn = g16_func_open(in.func);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        double grad[6];
+        gdft_res res = { .grad = grad };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+            g16_func_close(fn);
+        const double h = 0.002, hb = h / 0.529177210903;
+        const double ep = run_sp_energy("#p casscf(2,2)/6-31g", 0.85 + h);
+        const double em = run_sp_energy("#p casscf(2,2)/6-31g", 0.85 - h);
+        const double fd = (ep - em) / (2.0 * hb);
+        ASSERT_TRUE(fabs(grad[5] - fd) < 5e-4);
+        printf("cas_grad h2/6-31g an=%.6f fd=%.6f err=%.2e\n", grad[5], fd, fabs(grad[5] - fd));
+    }
+}
+
 int main(void) {
     t_drv_bxc();
     t_drv_zgrad();
@@ -2030,6 +2290,8 @@ int main(void) {
     t_drv_posthf_cationloud();
     t_drv_posthf_anionloud();
     t_drv_posthf_nzcore();
+    t_drv_mp2_grad(f);
+    t_drv_analytic_derivs();
     t_drv_eom();
     t_drv_eom_caps();
     t_drv_cphf_caps();

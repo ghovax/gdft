@@ -1,7 +1,7 @@
+#include <stdio.h>
 /* Block Davidson for singlet and triplet TDA and TD roots of a closed-shell wave function, their transition moments,
  * oscillator strengths and leading orbital pairs. */
 #include "td.h"
-#include <stdio.h>
 
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
  * convergence (strengths need tighter roots than energies, which are second order in the residual). Extra tracked
@@ -130,12 +130,16 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
         for (int64_t s = ns; s < track; s++) {
             float worst = gdft_scf_max_f(dim, res_p + s * dim);
             double norm = 0.0;
+            const float *restrict rp = res_p + s * dim;
+#pragma omp simd reduction(+ : norm)
             for (int64_t k = 0; k < dim; k++)
-                norm += (double)res_p[s * dim + k] * res_p[s * dim + k];
+                norm += (double)rp[k] * (double)rp[k];
             if (paired) {
                 worst = fmaxf(worst, gdft_scf_max_f(dim, res_m + s * dim));
+                const float *restrict rm = res_m + s * dim;
+#pragma omp simd reduction(+ : norm)
                 for (int64_t k = 0; k < dim; k++)
-                    norm += (double)res_m[s * dim + k] * res_m[s * dim + k];
+                    norm += (double)rm[k] * (double)rm[k];
             }
             pending[s] = worst > TD_PROBE && energy[s] - (float)sqrt(norm) < energy[ns - 1];
             probe += pending[s];
@@ -389,5 +393,101 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
         free(roots[mult].energy), free(roots[mult].plus), free(roots[mult].minus);
     if (core >= 0 && o > 0 && v > 0)
         td_op_free(&op);
+    return status;
+}
+
+/* Excited-state Hessian for GDFT_FREQ with job->root > 0: analytic ground-state Hessian + excitation-energy
+ * Hessian from analytic td_grad differentiation. */
+int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    gdft_freq *freq) {
+    GDFT_SPAN_FN("excited");
+    (void)grid;
+    const int natm = m->natm, nx = 3 * natm;
+    const double h = 1e-4;
+    const size_t wlen = (size_t)w->n * (size_t)w->n;
+    double *wbuf = malloc((wlen ? wlen : 1) * sizeof(double));
+    double *gp = malloc((size_t)nx * sizeof(double));
+    double *gm = malloc((size_t)nx * sizeof(double));
+    double *dh = calloc((size_t)(nx * nx), sizeof(double));
+    double *dd = calloc((size_t)(3 * nx), sizeof(double));
+    double *xyz = malloc((size_t)nx * sizeof(double));
+    if (!wbuf || !gp || !gm || !dh || !dd || !xyz) {
+        free(wbuf), free(gp), free(gm), free(dh), free(dd), free(xyz);
+        return -1;
+    }
+    memcpy(xyz, m->xyz_d, (size_t)nx * sizeof(double));
+    int status = 0;
+    for (int x = 0; x < nx && !status; x++) {
+        double dp_ex[3] = { 0.0, 0.0, 0.0 }, dm_ex[3] = { 0.0, 0.0, 0.0 };
+        for (int sgn = -1; sgn <= 1 && !status; sgn += 2) {
+            const double x0 = xyz[x];
+            xyz[x] = x0 + (double)sgn * h;
+            gdft_mol dm = { 0 };
+            gdft_wfn dw = { 0 };
+            gdft_grid dg = { 0 };
+            gdft_job dj = *job;
+            dj.xyz = xyz;
+            dj.nosymm = 1;
+            status = gdft_mol_init(&dm, &dj);
+            if (!status && job->func->is_dft)
+                gdft_grid_init_job(&dg, &dm, &dj, 1, dj.nthreads);
+            memcpy(wbuf, w->D, wlen * sizeof(double));
+            gdft_warm warm = { .dens = wbuf, .size = (int64_t)wlen };
+            gdft_res dr = { .grad = sgn > 0 ? gp : gm };
+            dr.state_cap = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
+            if (job->root > dr.state_cap)
+                dr.state_cap = job->root;
+            dr.states = calloc((size_t)dr.state_cap, sizeof(*dr.states));
+            if (!dr.states)
+                status = -1;
+            double mark = 0.0;
+            if (!status)
+                status = gdft_scf_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &warm, 0, &dr, &mark);
+            if (!status && dr.scf_unconv)
+                status = -1;
+            if (!status)
+                status = gdft_grad_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &dr, &mark);
+            double *g0 = malloc((size_t)nx * sizeof(double));
+            if (!g0)
+                status = -1;
+            if (!status) {
+                memcpy(g0, dr.grad, (size_t)nx * sizeof(double));
+                memset(dr.grad, 0, (size_t)nx * sizeof(double));
+                status = gdft_td_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, !dj.root_tda, &dr);
+            }
+            if (!status) {
+                double *gt = sgn > 0 ? gp : gm;
+                for (int y = 0; y < nx; y++)
+                    gt[y] -= g0[y];
+                if (job->root - 1 < dr.n_ex) {
+                    double *dvec = sgn > 0 ? dp_ex : dm_ex;
+                    for (int k = 0; k < 3; k++)
+                        dvec[k] = (double)dr.states[job->root - 1].dip[k];
+                }
+            }
+            free(g0);
+            free(dr.states);
+            gdft_wfn_free(&dw, &dj);
+            if (job->func->is_dft)
+                gdft_grid_free(&dg);
+            gdft_mol_free(&dm);
+            xyz[x] = x0;
+        }
+        if (!status) {
+            const double inv = 0.5 / h;
+            for (int y = 0; y < nx; y++)
+                dh[x * nx + y] = inv * (gp[y] - gm[y]);
+            for (int k = 0; k < 3; k++)
+                dd[3 * x + k] = inv * (dp_ex[k] - dm_ex[k]);
+        }
+    }
+    if (!status) {
+        for (int x = 0; x < nx; x++)
+            for (int y = 0; y < nx; y++)
+                freq->hess[x * nx + y] += 0.5 * (dh[x * nx + y] + dh[y * nx + x]);
+        for (int e = 0; e < 3 * nx; e++)
+            freq->dipd[e] += dd[e];
+    }
+    free(wbuf), free(gp), free(gm), free(dh), free(dd), free(xyz);
     return status;
 }

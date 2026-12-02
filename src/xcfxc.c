@@ -331,7 +331,9 @@ PT store(float *out, float val, int keep) { *out += keep && fabsf(val) <= 3.4e38
 
 /* clang's cost model rejects the large point loops that run four times faster vectorized, so the width is stated */
 #define PRAGMA(x) _Pragma(#x)
-#if defined(__clang__) && defined(__AVX512F__)
+#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+#define POINT_SIMD
+#elif defined(__clang__) && defined(__AVX512F__)
 #define POINT_SIMD PRAGMA(clang loop vectorize(enable) vectorize_width(16) interleave_count(1))
 #elif defined(__clang__) && defined(__AVX__)
 #define POINT_SIMD PRAGMA(clang loop vectorize(enable) vectorize_width(8) interleave_count(1))

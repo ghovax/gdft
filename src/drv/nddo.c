@@ -1,6 +1,7 @@
 /* Semi-empirical NDDO driver (PM7, PM6, AM1, MNDO) wrapping src/nddo.c kernels. */
 #include "gdft_nddo.h"
 #include "nddo_tbl.h"
+#include "gdft_arena.h"
 #include "priv.h"
 
 typedef struct {
@@ -86,41 +87,42 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
     const int64_t na = (nelec + unpaired) / 2, nb = nelec - na;
     const int64_t occ[2] = { spins == 1 ? na : na, spins == 1 ? 0 : nb };
 
+    const gdft_mark amark = gdft_arena_mark();
     const int64_t w2 = wid * wid, oc_blk = w2 * w2;
-    int64_t *nums = malloc((size_t)natm * sizeof(int64_t)), *offs = malloc((size_t)(natm + 1) * sizeof(int64_t));
-    int64_t *cnts = malloc((size_t)natm * sizeof(int64_t)), *prin = malloc((size_t)(natm * 3) * sizeof(int64_t));
-    int64_t *cbal = calloc((size_t)natm, sizeof(int64_t)), *lov = calloc((size_t)natm, sizeof(int64_t));
-    int64_t *fca = calloc((size_t)natm, sizeof(int64_t)), *satb = calloc((size_t)natm, sizeof(int64_t));
-    int64_t *pquad = calloc((size_t)(natm * natm), sizeof(int64_t)), *trans = calloc((size_t)natm, sizeof(int64_t));
-    int64_t *s_trig = calloc((size_t)natm, sizeof(int64_t)), *s_term = calloc((size_t)natm, sizeof(int64_t));
-    int64_t *s_pyr = calloc((size_t)natm, sizeof(int64_t)), *s_pair = calloc((size_t)natm, sizeof(int64_t));
-    int64_t *s_don = calloc((size_t)natm, sizeof(int64_t));
+    int64_t *nums = gdft_take((size_t)natm * sizeof(int64_t)), *offs = gdft_take((size_t)(natm + 1) * sizeof(int64_t));
+    int64_t *cnts = gdft_take((size_t)natm * sizeof(int64_t)), *prin = gdft_take((size_t)(natm * 3) * sizeof(int64_t));
+    int64_t *cbal = gdft_take_zeros((size_t)natm * sizeof(int64_t)), *lov = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    int64_t *fca = gdft_take_zeros((size_t)natm * sizeof(int64_t)), *satb = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    int64_t *pquad = gdft_take_zeros((size_t)(natm * natm) * sizeof(int64_t)), *trans = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    int64_t *s_trig = gdft_take_zeros((size_t)natm * sizeof(int64_t)), *s_term = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    int64_t *s_pyr = gdft_take_zeros((size_t)natm * sizeof(int64_t)), *s_pair = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    int64_t *s_don = gdft_take_zeros((size_t)natm * sizeof(int64_t));
 
-    float *xyz_f = malloc((size_t)(natm * 3) * sizeof(float)), *chgs = malloc((size_t)natm * sizeof(float));
-    float *slater = malloc((size_t)(natm * 3) * sizeof(float)), *resons = malloc((size_t)(natm * 3) * sizeof(float));
-    float *crad = malloc((size_t)natm * sizeof(float)), *one_ctr = calloc((size_t)(natm * oc_blk), sizeof(float));
-    float *gto_a = calloc((size_t)(natm * 4), sizeof(float)), *gto_e = calloc((size_t)(natm * 4), sizeof(float));
-    float *gto_c = calloc((size_t)(natm * 4), sizeof(float));
-    float *p_exp = calloc((size_t)(natm * natm), sizeof(float)), *p_scl = calloc((size_t)(natm * natm), sizeof(float));
-    float *c_amp = calloc((size_t)(natm * natm), sizeof(float)), *c_exp = calloc((size_t)(natm * natm), sizeof(float));
-    float *gc_a = calloc((size_t)(natm * natm), sizeof(float)), *gc_e = calloc((size_t)(natm * natm), sizeof(float));
-    float *gc_c = calloc((size_t)(natm * natm), sizeof(float));
-    float *d_c = calloc((size_t)natm, sizeof(float)), *d_r = calloc((size_t)natm, sizeof(float));
-    float *d_e = calloc((size_t)natm, sizeof(float)), *sat_c = calloc((size_t)natm, sizeof(float));
-    float *cov_r = malloc((size_t)natm * sizeof(float)), *btol = malloc((size_t)(natm * natm) * sizeof(float));
-    float *s_scl = calloc((size_t)natm, sizeof(float)), *s_rad = calloc((size_t)natm, sizeof(float));
-    float *e_1c = malloc((size_t)norb * sizeof(float)), *hdips = calloc((size_t)(natm * w2 * 3), sizeof(float));
-    float *masses = malloc((size_t)natm * sizeof(float));
+    float *xyz_f = gdft_take((size_t)(natm * 3) * sizeof(float)), *chgs = gdft_take((size_t)natm * sizeof(float));
+    float *slater = gdft_take((size_t)(natm * 3) * sizeof(float)), *resons = gdft_take((size_t)(natm * 3) * sizeof(float));
+    float *crad = gdft_take((size_t)natm * sizeof(float)), *one_ctr = gdft_take_zeros((size_t)(natm * oc_blk) * sizeof(float));
+    float *gto_a = gdft_take_zeros((size_t)(natm * 4) * sizeof(float)), *gto_e = gdft_take_zeros((size_t)(natm * 4) * sizeof(float));
+    float *gto_c = gdft_take_zeros((size_t)(natm * 4) * sizeof(float));
+    float *p_exp = gdft_take_zeros((size_t)(natm * natm) * sizeof(float)), *p_scl = gdft_take_zeros((size_t)(natm * natm) * sizeof(float));
+    float *c_amp = gdft_take_zeros((size_t)(natm * natm) * sizeof(float)), *c_exp = gdft_take_zeros((size_t)(natm * natm) * sizeof(float));
+    float *gc_a = gdft_take_zeros((size_t)(natm * natm) * sizeof(float)), *gc_e = gdft_take_zeros((size_t)(natm * natm) * sizeof(float));
+    float *gc_c = gdft_take_zeros((size_t)(natm * natm) * sizeof(float));
+    float *d_c = gdft_take_zeros((size_t)natm * sizeof(float)), *d_r = gdft_take_zeros((size_t)natm * sizeof(float));
+    float *d_e = gdft_take_zeros((size_t)natm * sizeof(float)), *sat_c = gdft_take_zeros((size_t)natm * sizeof(float));
+    float *cov_r = gdft_take((size_t)natm * sizeof(float)), *btol = gdft_take((size_t)(natm * natm) * sizeof(float));
+    float *s_scl = gdft_take_zeros((size_t)natm * sizeof(float)), *s_rad = gdft_take_zeros((size_t)natm * sizeof(float));
+    float *e_1c = gdft_take((size_t)norb * sizeof(float)), *hdips = gdft_take_zeros((size_t)(natm * w2 * 3) * sizeof(float));
+    float *masses = gdft_take((size_t)natm * sizeof(float));
 
     const int is_pm7 = (job->nddo == 1 || job->nddo >= 5), is_pm6 = job->nddo == 2, is_am1 = job->nddo == 3;
     const int64_t mp[3] = { NDDO_ELEMS[0].mpoles[0], NDDO_ELEMS[0].mpoles[1], NDDO_ELEMS[0].mpoles[2] };
     const int64_t sl[3] = { NDDO_ELEMS[0].slots[0], NDDO_ELEMS[0].slots[1], NDDO_ELEMS[0].slots[2] };
     float *bw[3], *bp[3], *br[3], *bc[3];
     for (int m = 0; m < 3; m++) {
-        bw[m] = calloc((size_t)(natm * mp[m] * sl[m]), sizeof(float));
-        bp[m] = calloc((size_t)(natm * mp[m] * sl[m] * 3), sizeof(float));
-        br[m] = calloc((size_t)(natm * mp[m] * sl[m]), sizeof(float));
-        bc[m] = calloc((size_t)(natm * w2 * mp[m]), sizeof(float));
+        bw[m] = gdft_take_zeros((size_t)(natm * mp[m] * sl[m]) * sizeof(float));
+        bp[m] = gdft_take_zeros((size_t)(natm * mp[m] * sl[m] * 3) * sizeof(float));
+        br[m] = gdft_take_zeros((size_t)(natm * mp[m] * sl[m]) * sizeof(float));
+        bc[m] = gdft_take_zeros((size_t)(natm * w2 * mp[m]) * sizeof(float));
     }
 
     int64_t cur_off = 0;
@@ -222,22 +224,23 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
         job->bl, e_1c, hdips, masses, trans, job->charge, spins, { occ[0], occ[1] } };
 
     float summary[5] = { 0 }, dip[3] = { 0 };
-    float *dens = calloc((size_t)(spins * norb * norb), sizeof(float));
+    float *dens = gdft_take_zeros((size_t)(spins * norb * norb) * sizeof(float));
     const int has_warm = warm && warm->dens && warm->size == (int64_t)(spins * norb * norb);
     float *init_dens = NULL;
     if (has_warm) {
-        init_dens = malloc((size_t)(spins * norb * norb) * sizeof(float));
-        if (init_dens)
+        init_dens = gdft_take((size_t)(spins * norb * norb) * sizeof(float));
+        if (init_dens) {
+#pragma omp simd
             for (int64_t i = 0; i < (int64_t)(spins * norb * norb); i++)
                 init_dens[i] = (float)warm->dens[i];
+        }
     }
-    float *coeffs = calloc((size_t)(spins * norb * norb), sizeof(float));
-    float *mo_eps = calloc((size_t)(spins * norb), sizeof(float));
-    float *fock = calloc((size_t)(spins * norb * norb), sizeof(float));
-    float *grad_f = res->grad ? calloc((size_t)(3 * natm), sizeof(float)) : NULL;
+    float *coeffs = gdft_take_zeros((size_t)(spins * norb * norb) * sizeof(float));
+    float *mo_eps = gdft_take_zeros((size_t)(spins * norb) * sizeof(float));
+    float *fock = gdft_take_zeros((size_t)(spins * norb * norb) * sizeof(float));
+    float *grad_f = res->grad ? gdft_take_zeros((size_t)(3 * natm) * sizeof(float)) : NULL;
     int64_t conv = 0, niter = 0;
     gdft_pm7_run(&model, xyz_f, init_dens, job->nthreads, summary, dens, coeffs, mo_eps, fock, dip, grad_f, &conv, &niter);
-    free(init_dens);
     if (warm && conv) {
         const int64_t dlen = (int64_t)(spins * norb * norb);
         if (warm->size != dlen) {
@@ -267,21 +270,14 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
         res->grad_max = gmax;
     }
     if (work == GDFT_FREQ && res->freq && conv) {
-        float *hf = calloc((size_t)(9 * natm * natm), sizeof(float));
+        float *hf = gdft_take_zeros((size_t)(9 * natm * natm) * sizeof(float));
         if (hf) {
             gdft_pm7_hess(&model, xyz_f, dens, job->nthreads, hf);
+#pragma omp simd
             for (int i = 0; i < 9 * natm * natm; i++)
                 res->freq->hess[i] = (double)hf[i];
-            free(hf);
         }
     }
-    free(dens), free(coeffs), free(mo_eps), free(fock), free(grad_f);
-    for (int m = 0; m < 3; m++)
-        free(bw[m]), free(bp[m]), free(br[m]), free(bc[m]);
-    free(nums), free(offs), free(cnts), free(prin), free(cbal), free(lov), free(fca), free(satb), free(pquad),
-        free(trans), free(s_trig), free(s_term), free(s_pyr), free(s_pair), free(s_don), free(xyz_f), free(chgs),
-        free(slater), free(resons), free(crad), free(one_ctr), free(gto_a), free(gto_e), free(gto_c), free(p_exp),
-        free(p_scl), free(c_amp), free(c_exp), free(gc_a), free(gc_e), free(gc_c), free(d_c), free(d_r), free(d_e),
-        free(sat_c), free(cov_r), free(btol), free(s_scl), free(s_rad), free(e_1c), free(hdips), free(masses);
+    gdft_arena_free(amark);
     return 0;
 }

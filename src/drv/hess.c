@@ -148,6 +148,8 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                         sum += part[at_pair(natm, A, B, a, b)];
                 part[at_pair(natm, A, A, a, b)] = -sum;
             }
+    if (!status && m->necp)
+        status = gdft_ecp_hess(m, job->bl, D, nth, part, core);
     for (int e = 0; !status && e < 9 * natm * natm; e++)
         s->hess[e] += part[e];
     free(ew), free(occ), free(wocc), free(part), free(env);
@@ -457,25 +459,30 @@ int td_xc_ground(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk];
     const int ns = m->nspin, level = job->func->level;
     float *fields = malloc((size_t)(ns * 5 * np) * sizeof(float));
-    if (!fields || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, w->Ds_f, job->nthreads, fields))
-        return free(fields), -1;
+    float *tau = level == 2 ? malloc((size_t)(2 * np) * sizeof(float)) : NULL;
+    if (!fields || (level == 2 && !tau) || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, w->Ds_f, job->nthreads, fields))
+        return free(fields), free(tau), -1;
     for (int s = 0; s < 2; s++) {
         const float *src = fields + (ns == 2 ? s : 0) * 5 * np;
         const float part = ns == 2 ? 1.0f : 0.5f;
         for (int64_t p = 0; p < np; p++)
             rho[s * np + p] = part * src[p];
+        if (tau)
+            for (int64_t p = 0; p < np; p++)
+                tau[s * np + p] = part * src[4 * np + p];
         for (int x = 0; x < 3; x++)
 #pragma omp simd
             for (int64_t p = 0; p < np; p++)
                 grad[(s * 3 + x) * np + p] = level ? part * src[(1 + x) * np + p] : 0.0f;
     }
-    free(fields);
-    return td_kern_make(&job->func->fxc, np, rho, grad, job->nthreads, k);
+    int st = td_kern_make_mgga(&job->func->fxc, np, rho, grad, tau, job->nthreads, k);
+    free(fields), free(tau);
+    return st;
 }
 
 static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid) {
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk], n = s->n, nx = s->nx;
-    const int ns = m->nspin, natm = m->natm, level = job->func->level, nc = level ? 4 : 1;
+    const int ns = m->nspin, natm = m->natm, level = job->func->level, nc = level == 2 ? 5 : (level ? 4 : 1);
     float *rho = malloc((size_t)(8 * np) * sizeof(float)), *grad = rho ? rho + 2 * np : NULL;
     float *pot = malloc((size_t)(ns * nc * np) * sizeof(float));
     float *map = malloc((size_t)(ns * nc * ns * nc * np) * sizeof(float));
@@ -497,8 +504,10 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
                 for (int64_t p = 0; p < np; p++)
                     v[p] = 2.0f * own[p] * a[p] + mix[p] * b[p];
             }
+            if (level == 2)
+                memcpy(out + 4 * np, k.t0 + t * np, (size_t)np * sizeof(float));
         }
-        status = gdft_xc_nuc(&m->xc_basis, &grid->xc_grid, job->bl, ns, level > 0, natm, s->fn_atm,
+        status = gdft_xc_nuc(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, natm, s->fn_atm,
             ns == 1 ? w->D_f : w->Ds_f, pot, map, job->nthreads, hess, vx);
     }
     if (!status) {
@@ -539,6 +548,8 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
         status = two_elec(s, w, job, m);
     if (!status && job->func->is_dft)
         status = xc_part(s, w, job, m, grid);
+    if (!status && w->solv)
+        status = gdft_solv_hess(job, m, w->D_f, ns, s->hess, s->fock);
     if (status)
         gdft_skel_free(s);
     return status ? -1 : 0;
