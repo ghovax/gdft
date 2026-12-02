@@ -7,6 +7,7 @@ set(GDFT_OPENBLAS_INC "${GDFT_OPENBLAS_ROOT}/include")
 if(NOT EXISTS "${GDFT_OPENBLAS_LIB}")
     message(STATUS "Building OpenBLAS ${GDFT_OPENBLAS_VERSION} into ${GDFT_OPENBLAS_ROOT}...")
     set(_ob_src "${GDFT_OPENBLAS_ROOT}/src")
+    set(_ob_dir "${_ob_src}/OpenBLAS-${GDFT_OPENBLAS_VERSION}")
     set(_ob_tgz "${GDFT_OPENBLAS_ROOT}/openblas.tar.gz")
     file(MAKE_DIRECTORY "${GDFT_OPENBLAS_ROOT}")
     if(NOT EXISTS "${_ob_tgz}")
@@ -21,10 +22,10 @@ if(NOT EXISTS "${GDFT_OPENBLAS_LIB}")
             message(FATAL_ERROR "Failed to download OpenBLAS ${GDFT_OPENBLAS_VERSION}: ${_dl_status}")
         endif()
     endif()
-    if(NOT EXISTS "${_ob_src}/Makefile")
+    if(NOT EXISTS "${_ob_dir}/Makefile")
         file(MAKE_DIRECTORY "${_ob_src}")
         execute_process(
-            COMMAND "${CMAKE_COMMAND}" -E tar xzf "${_ob_tgz}" --strip-components=1
+            COMMAND "${CMAKE_COMMAND}" -E tar xzf "${_ob_tgz}"
             WORKING_DIRECTORY "${_ob_src}"
             COMMAND_ERROR_IS_FATAL ANY)
     endif()
@@ -35,10 +36,10 @@ if(NOT EXISTS "${GDFT_OPENBLAS_LIB}")
     endif()
     execute_process(
         COMMAND make -j${_ncpu} USE_OPENMP=1 NUM_THREADS=128 NO_SHARED=1 DYNAMIC_ARCH=1 BINARY=64
-        WORKING_DIRECTORY "${_ob_src}"
+        WORKING_DIRECTORY "${_ob_dir}"
         COMMAND_ERROR_IS_FATAL ANY)
     execute_process(
-        COMMAND make PREFIX=${GDFT_OPENBLAS_ROOT} NO_SHARED=1 install
-        WORKING_DIRECTORY "${_ob_src}"
+        COMMAND make PREFIX=${GDFT_OPENBLAS_ROOT} USE_OPENMP=1 NO_SHARED=1 install
+        WORKING_DIRECTORY "${_ob_dir}"
         COMMAND_ERROR_IS_FATAL ANY)
 endif()
