@@ -387,6 +387,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     log->frame = &frame, log->bl = job.bl, log->job = &job;
 #ifdef __EMSCRIPTEN__
     job.on_scf = g16_on_cycle, job.scf_ctx = log;
+    job.on_freq = g16_on_freq, job.freq_ctx = log;
 #else
     if (in->level == GJF_VERBOSE)
         job.on_scf = g16_on_cycle, job.scf_ctx = log;

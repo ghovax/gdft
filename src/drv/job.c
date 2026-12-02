@@ -30,13 +30,15 @@ static int polar_fd(const gdft_job *job, double *polard) {
     if (!dxyz)
         return -1;
     memcpy(dxyz, job->xyz, (size_t)nx * sizeof(double));
-    int status = 0;
+    int status = 0, fd_done = 0;
+    if (job->on_freq)
+        job->on_freq(job->freq_ctx, 0, 2 * nx);
     for (int q = 0; q < nx && !status; q++) {
         const double x0 = dxyz[q];
         for (int dir = -1; dir <= 1 && !status; dir += 2) {
             dxyz[q] = x0 + (double)dir * FD_STEP;
             gdft_job dj = *job;
-            dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL;
+            dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL, dj.on_freq = NULL;
             if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
                 dj.scf_err = 1e-6;
             gdft_mol m;
@@ -63,6 +65,8 @@ static int polar_fd(const gdft_job *job, double *polard) {
             if (fs->is_dft)
                 gdft_grid_free(&grid);
             gdft_mol_free(&m);
+            if (!status && job->on_freq)
+                job->on_freq(job->freq_ctx, ++fd_done, 2 * nx);
         }
         dxyz[q] = x0;
     }
@@ -92,12 +96,15 @@ static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, 
     if (!wbuf)
         return free(dxyz), free(dgrad), -1;
     gdft_warm warm = { .dens = wbuf, .size = (int64_t)wlen };
+    int fd_done = 0;
+    if (job->on_freq)
+        job->on_freq(job->freq_ctx, 0, 2 * nx);
     for (int q = 0; q < nx && !status; q++) {
         const double x0 = dxyz[q];
         for (int dir = -1; dir <= 1 && !status; dir += 2) {
             dxyz[q] = x0 + (double)dir * FD_STEP;
             gdft_job dj = *job;
-            dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL;
+            dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL, dj.on_freq = NULL;
             if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
                 dj.scf_err = 1e-6;
             gdft_mol dm;
@@ -149,6 +156,8 @@ static int hess_fd(const gdft_job *job, const gdft_wfn *w0, const gdft_mol *m0, 
             if (fs->is_dft)
                 gdft_grid_free(&dg);
             gdft_mol_free(&dm);
+            if (!status && job->on_freq)
+                job->on_freq(job->freq_ctx, ++fd_done, 2 * nx);
         }
         dxyz[q] = x0;
     }
@@ -273,13 +282,16 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                 status = -1;
             else {
                 memcpy(dxyz, job->xyz, (size_t)nx * sizeof(double));
+                int fd_done = 0;
+                if (job->on_freq)
+                    job->on_freq(job->freq_ctx, 0, 2 * nx);
                 for (int q = 0; q < nx && !status; q++) {
                     const double x0 = dxyz[q];
                     double ep = 0.0, em = 0.0;
                     for (int dir = -1; dir <= 1 && !status; dir += 2) {
                         dxyz[q] = x0 + (double)dir * FD_STEP;
                         gdft_job dj = *job;
-                        dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL;
+                        dj.xyz = dxyz, dj.ck = NULL, dj.ck_path = NULL, dj.on_scf = NULL, dj.on_td = NULL, dj.on_freq = NULL;
                         if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
                             dj.scf_err = 1e-6;
                         gdft_res dr = { 0 };
@@ -288,6 +300,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                             ep = dr.energy;
                         else
                             em = dr.energy;
+                        if (!status && job->on_freq)
+                            job->on_freq(job->freq_ctx, ++fd_done, 2 * nx);
                     }
                     dxyz[q] = x0;
                     res->grad[q] = (ep - em) / (2.0 * FD_STEP);
