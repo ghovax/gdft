@@ -10,7 +10,7 @@
 #include "gdft_arena.h"
 
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
-enum { CPHF_BATCH = 32,
+enum { CPHF_BATCH = 64,
     CPHF_TK = 32,
     CPHF_MAXIT = 60,
     _CPHF_RES_SLOP = 10 };
@@ -601,7 +601,7 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                     for (int64_t i = 0; i < o; i++)
                         for (int64_t j = 0; j < o; j++) {
                             const double de = w->eps[s * n + j] - w->eps[s * n + i];
-                            if (i != j && fabs(de) > 1e-4)
+                            if (i != j && fabs(de) > 1e-3)
                                 ux[i * nmo + j] = (float)(((double)f_mo[i * nmo + j]
                                                               - w->eps[s * n + j] * (double)s_mo[i * nmo + j])
                                     / de);
@@ -612,7 +612,7 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                         for (int64_t b = 0; b < v; b++) {
                             const int64_t pa = o + a, pb = o + b;
                             const double de = w->eps[s * n + pb] - w->eps[s * n + pa];
-                            if (a != b && fabs(de) > 1e-4)
+                            if (a != b && fabs(de) > 1e-3)
                                 ux[pa * nmo + pb] = (float)(((double)f_mo[pa * nmo + pb]
                                                                 - w->eps[s * n + pb] * (double)s_mo[pa * nmo + pb])
                                     / de);

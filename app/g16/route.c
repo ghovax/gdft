@@ -644,6 +644,28 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (nopt < 0)
         return gjf_fail(rd, "malformed options: %s", tok);
 
+    if (!strcasecmp(key, "mp2") && nopt) {
+        /* Ground-state frozen-core default (Gaussian parity): MP2=Full correlates every
+         * electron, MP2=FC keeps the noble-gas core frozen. */
+        size_t m = 0;
+        while (m < sizeof(METHODS) / sizeof(METHODS[0]) && strcasecmp(METHODS[m].name, "mp2"))
+            m++;
+        if (m == sizeof(METHODS) / sizeof(METHODS[0]))
+            return gjf_fail(rd, "internal MP2 method table mismatch");
+        if (r->method >= 0)
+            return gjf_fail(rd, "more than one method in the route (unsupported combination)");
+        r->method = (int)m;
+        job->spin_flag = 0;
+        for (int i = 0; i < nopt; i++) {
+            if (!strcasecmp(opt[i], "full"))
+                r->full = 1;
+            else if (!strcasecmp(opt[i], "fc") || !strcasecmp(opt[i], "frozen"))
+                r->full = 0;
+            else
+                return gjf_fail(rd, "unsupported MP2 option: %s", opt[i]);
+        }
+        return 0;
+    }
     if (!strcasecmp(key, "oniom")) {
         char inner[TOK_CAP], *rp = strchr(tok, ')');
         const int has_paren = tok[klen] == '(' && rp;

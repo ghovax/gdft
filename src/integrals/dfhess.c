@@ -94,8 +94,10 @@ int gdft_df_jblk(const gdft_blas *blas, int64_t n, int64_t nb, int64_t naux, int
                             const float *restrict s1 = f_ax + (mu * n + nu) * nb;
                             const float *restrict s2 = f_ax + (nu * n + mu) * nb;
                             float sum = 0.0F;
+                            const float *restrict cp = coeff + begin;
+#pragma omp simd reduction(- : sum)
                             for (int64_t p = 0; p < end - begin; p++)
-                                sum -= (s1[p] + s2[p]) * coeff[begin + p];
+                                sum -= (s1[p] + s2[p]) * cp[p];
                             dst[mu * n + nu] -= sum;
                         }
                 }
