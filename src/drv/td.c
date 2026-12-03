@@ -2,6 +2,7 @@
 /* Block Davidson for singlet and triplet TDA and TD roots of a closed-shell wave function, their transition moments,
  * oscillator strengths and leading orbital pairs. */
 #include "td.h"
+#include "gdft_arena.h"
 
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
  * convergence (strengths need tighter roots than energies, which are second order in the residual). Extra tracked
@@ -39,9 +40,10 @@ typedef struct {
 /* unit guesses on the lowest orbital gaps, degenerate partners included */
 static int64_t guess_vecs(const td_op *op, int64_t want, int64_t cap, float *basis) {
     const int64_t dim = op->o * op->v;
-    int8_t *used = calloc((size_t)dim, 1);
+    const gdft_mark am = gdft_arena_mark();
+    int8_t *used = gdft_take_zeros((size_t)dim);
     if (!used)
-        return 0;
+        return gdft_arena_free(am), 0;
     int64_t cnt = 0;
     float last = 0.0f;
     while (cnt < cap) {
@@ -55,7 +57,7 @@ static int64_t guess_vecs(const td_op *op, int64_t want, int64_t cap, float *bas
         memset(basis + cnt * dim, 0, (size_t)dim * sizeof(float));
         basis[cnt++ * dim + best] = 1.0f;
     }
-    free(used);
+    gdft_arena_free(am);
     return cnt;
 }
 
@@ -80,18 +82,19 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     if (cap > dim)
         cap = dim;
     int64_t gcap = 2 * track < cap ? 2 * track : cap;
-    float *basis = malloc((size_t)(cap * dim) * sizeof(float));
-    float *img = malloc((size_t)(cap * dim) * sizeof(float));
-    float *imgm = paired ? malloc((size_t)(cap * dim) * sizeof(float)) : NULL;
-    float *energy = malloc((size_t)gcap * sizeof(float));
-    float *coeff = malloc((size_t)(2 * cap * gcap) * sizeof(float));
-    float *vecs = malloc((size_t)(2 * gcap * dim) * sizeof(float));
-    float *resid = malloc((size_t)(2 * gcap * dim) * sizeof(float));
-    float *corr = malloc((size_t)(2 * gcap * dim) * sizeof(float));
-    float *q = malloc((size_t)(4 * gcap * cap) * sizeof(float));
-    float *work = malloc((size_t)(2 * gcap * dim) * sizeof(float));
-    int8_t *pending = malloc((size_t)gcap);
-    float *delta = malloc((size_t)gcap * sizeof(float));
+    const gdft_mark am = gdft_arena_mark();
+    float *basis = gdft_take((size_t)(cap * dim) * sizeof(float));
+    float *img = gdft_take((size_t)(cap * dim) * sizeof(float));
+    float *imgm = paired ? gdft_take((size_t)(cap * dim) * sizeof(float)) : NULL;
+    float *energy = gdft_take((size_t)gcap * sizeof(float));
+    float *coeff = gdft_take((size_t)(2 * cap * gcap) * sizeof(float));
+    float *vecs = gdft_take((size_t)(2 * gcap * dim) * sizeof(float));
+    float *resid = gdft_take((size_t)(2 * gcap * dim) * sizeof(float));
+    float *corr = gdft_take((size_t)(2 * gcap * dim) * sizeof(float));
+    float *q = gdft_take((size_t)(4 * gcap * cap) * sizeof(float));
+    float *work = gdft_take((size_t)(2 * gcap * dim) * sizeof(float));
+    int8_t *pending = gdft_take((size_t)gcap);
+    float *delta = gdft_take((size_t)gcap * sizeof(float));
     out->energy = malloc((size_t)ns * sizeof(float));
     out->plus = malloc((size_t)(ns * dim) * sizeof(float));
     out->minus = paired ? malloc((size_t)(ns * dim) * sizeof(float)) : NULL;
@@ -197,8 +200,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
         memcpy(out->minus, minus, (size_t)(ns * dim) * sizeof(float));
     status = 0;
 done:
-    free(basis), free(img), free(imgm), free(energy), free(coeff), free(vecs), free(resid), free(corr), free(q);
-    free(work), free(pending), free(delta);
+    gdft_arena_free(am);
     return status;
 }
 

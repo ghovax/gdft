@@ -7,24 +7,35 @@ static const double _EPR_MHZ = 4476.307;
 static const double _EPR_ALPHA2 = 5.32513545e-5;
 static const double _EPR_GAP_CUT = 1e-4;
 
-/* Nuclear g-factors for common isotopes */
+/* Nuclear g-factors (g_N = mu_N / I) for standard EPR/NMR isotopes (Z=1..92). */
 static double nuc_g(int z) {
-    switch (z) {
-    case 1:
-        return 5.58569; /* 1H */
-    case 6:
-        return 1.40482; /* 13C */
-    case 7:
-        return 0.40376; /* 14N */
-    case 8:
-        return -0.75752; /* 17O */
-    case 9:
-        return 5.25774; /* 19F */
-    case 15:
-        return 2.26320; /* 31P */
-    default:
-        return 1.0;
-    }
+    static const double tbl[93] = {
+        0.0,
+        5.58569,  /*  1: 1H */   -4.25525, /*  2: 3He */   2.17096,  /*  3: 7Li */  -0.78506, /*  4: 9Be */
+        1.79243,  /*  5: 11B */   1.40482, /*  6: 13C */   0.40376,  /*  7: 14N */  -0.75752, /*  8: 17O */
+        5.25774,  /*  9: 19F */  -0.44120, /* 10: 21Ne */  1.47840,  /* 11: 23Na */ -0.34218, /* 12: 25Mg */
+        1.45660,  /* 13: 27Al */ -1.11058, /* 14: 29Si */  2.26320,  /* 15: 31P */   0.42921, /* 16: 33S */
+        0.54792,  /* 17: 35Cl */  0.26100, /* 18: 39Ar */  0.26100,  /* 19: 39K */  -0.37641, /* 20: 43Ca */
+        1.35899,  /* 21: 45Sc */ -0.31539, /* 22: 47Ti */  1.47110,  /* 23: 51V */  -0.31636, /* 24: 53Cr */
+        1.38190,  /* 25: 55Mn */  0.18125, /* 26: 57Fe */  1.32200,  /* 27: 59Co */ -0.50001, /* 28: 61Ni */
+        1.48220,  /* 29: 63Cu */  0.35020, /* 30: 67Zn */  1.70810,  /* 31: 71Ga */ -0.19544, /* 32: 73Ge */
+        0.95965,  /* 33: 75As */  1.07008, /* 34: 77Se */  1.40427,  /* 35: 79Br */ -0.21572, /* 36: 83Kr */
+        0.54121,  /* 37: 85Rb */ -0.24303, /* 38: 87Sr */ -0.27484,  /* 39: 89Y */  -0.52145, /* 40: 91Zr */
+        1.37120,  /* 41: 93Nb */ -0.36570, /* 42: 95Mo */  1.26320,  /* 43: 99Tc */ -0.28750, /* 44: 101Ru */
+       -0.17680,  /* 45: 103Rh */-0.25680, /* 46: 105Pd */ -0.22698, /* 47: 107Ag */-1.18976, /* 48: 111Cd */
+        1.22980,  /* 49: 115In */-2.09456, /* 50: 119Sn */  1.34550, /* 51: 121Sb */-1.77700, /* 52: 125Te */
+        1.12530,  /* 53: 127I */  -1.55595, /* 54: 129Xe */  0.73780, /* 55: 133Cs */ 0.62510, /* 56: 137Ba */
+        0.79520,  /* 57: 139La */  0.0,     /* 58: Ce */    1.71000, /* 59: 141Pr */-0.30400, /* 60: 143Nd */
+        0.0,      /* 61: Pm */    -0.19200, /* 62: 147Sm */  1.38900, /* 63: 151Eu */-0.16950, /* 64: 155Gd */
+        1.34300,  /* 65: 159Tb */ -0.19200, /* 66: 161Dy */  1.19200, /* 67: 165Ho */-0.16110, /* 68: 167Er */
+       -0.46200,  /* 69: 169Tm */  0.98734, /* 70: 171Yb */  0.63780, /* 71: 175Lu */ 0.22660, /* 72: 177Hf */
+        0.67740,  /* 73: 181Ta */  0.23557, /* 74: 183W */   1.28770, /* 75: 185Re */ 0.43990, /* 76: 189Os */
+        0.10580,  /* 77: 191Ir */  1.21900, /* 78: 195Pt */  0.09717, /* 79: 197Au */ 1.01177, /* 80: 199Hg */
+        3.26330,  /* 81: 205Tl */  1.18518, /* 82: 207Pb */  0.91340, /* 83: 209Bi */ 0.0,     /* 84: Po */
+        0.0,      /* 85: At */     0.0,     /* 86: Rn */     0.0,     /* 87: Fr */    0.0,     /* 88: Ra */
+        0.73000,  /* 89: 227Ac */  0.18400, /* 90: 229Th */  1.34000, /* 91: 231Pa */-0.10900  /* 92: 235U */
+    };
+    return (z >= 0 && z <= 92) ? tbl[z] : 0.0;
 }
 
 /* Evaluate primitive Gaussian radial factor at nuclear position R_a */
@@ -103,35 +114,46 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     /* Perturbative g-tensor shift Delta g (ppm) via angular momentum L = r x p */
     spec->epr_dg[0] = spec->epr_dg[1] = spec->epr_dg[2] = 0.0;
     if (job->ci->rxp) {
-        double *env = malloc((size_t)m->env_len * sizeof(double));
+        double *env = gdft_take((size_t)m->env_len * sizeof(double));
         if (env) {
             memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
             env[1] = env[2] = env[3] = 0.0;
             float *l_ao = gdft_vec_ints(job->ci->rxp, m, env, 3, job->nthreads);
             if (l_ao) {
                 const int64_t o = m->nel[0], v = nmo - o;
-                const double alpha2 = _EPR_ALPHA2; /* alpha^2 */
-                double zeff = 0.0;
-                for (int a = 0; a < m->natm; a++)
-                    zeff += (double)m->zval[a];
-                zeff /= (double)(m->natm > 0 ? m->natm : 1);
-                for (int c = 0; c < 3; c++) {
-                    double dg = 0.0;
-                    for (int64_t i = 0; i < o; i++)
-                        for (int64_t a = 0; a < v; a++) {
-                            double lm = 0.0;
-                            for (int64_t mu = 0; mu < n; mu++)
-                                for (int64_t nu = 0; nu < n; nu++)
-                                    lm += (double)w->C_f[mu * nmo + i] * (double)l_ao[c * nn + mu * n + nu] * (double)w->C_f[nu * nmo + o + a];
-                            const double gap = w->eps[o + a] - w->eps[i];
-                            if (gap > _EPR_GAP_CUT)
-                                dg += (lm * lm) / gap;
+                if (o > 0 && v > 0) {
+                    const gdft_blas *bl = job->bl;
+                    float *co = gdft_take((size_t)(n * o) * sizeof(float));
+                    float *cv = gdft_take((size_t)(n * v) * sizeof(float));
+                    float *half = gdft_take((size_t)(o * n) * sizeof(float));
+                    float *l_mo = gdft_take((size_t)(o * v) * sizeof(float));
+                    if (co && cv && half && l_mo) {
+                        for (int64_t mu = 0; mu < n; mu++) {
+                            memcpy(co + mu * o, w->C_f + mu * nmo, (size_t)o * sizeof(float));
+                            memcpy(cv + mu * v, w->C_f + mu * nmo + o, (size_t)v * sizeof(float));
                         }
-                    spec->epr_dg[c] = -1e6 * alpha2 * zeff * dg;
+                        const double alpha2 = _EPR_ALPHA2;
+                        double zeff = 0.0;
+                        for (int a = 0; a < m->natm; a++)
+                            zeff += (double)m->zval[a];
+                        zeff /= (double)(m->natm > 0 ? m->natm : 1);
+                        for (int c = 0; c < 3; c++) {
+                            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0f, co, o, l_ao + c * nn, n, 0.0f, half, n);
+                            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0f, half, n, cv, v, 0.0f, l_mo, v);
+                            double dg = 0.0;
+                            for (int64_t i = 0; i < o; i++)
+                                for (int64_t a = 0; a < v; a++) {
+                                    const double lm = (double)l_mo[i * v + a];
+                                    const double gap = w->eps[o + a] - w->eps[i];
+                                    if (gap > _EPR_GAP_CUT)
+                                        dg += (lm * lm) / gap;
+                                }
+                            spec->epr_dg[c] = -1e6 * alpha2 * zeff * dg;
+                        }
+                    }
                 }
                 free(l_ao);
             }
-            free(env);
         }
     }
     gdft_arena_free(amark);

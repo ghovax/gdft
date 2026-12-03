@@ -41,6 +41,18 @@ const char *gdft_pg_symbol(int z);
 /* mass of the most abundant isotope in daltons, 0 for an unknown element */
 float gdft_pg_mass(int z);
 
+
+typedef struct {
+    int natm, nabel;
+    int64_t nu, nx_u;
+    int *u_map, *rep_atm, *atm_orbit, *atm_g, *perm;
+    float *r_mat;
+} gdft_pg_orb;
+
+/* build atom orbits and Cartesian rotation matrices for the Abelian subgroup; falls back to C1 on mismatch */
+int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl, float tol, gdft_pg_orb *orb);
+void gdft_pg_orbits_free(gdft_pg_orb *orb);
+
 #ifdef __cplusplus
 }
 #endif

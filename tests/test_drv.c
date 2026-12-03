@@ -1252,7 +1252,7 @@ static void t_drv_posthf_n2tail(void) {
  * exact crossing, which the helper attributes instead of mislabeling. Cost: three small solves. */
 static void t_drv_posthf_c2h4twist(void) {
     static const char C2H4[] = "C 0 0 -0.669\nC 0 0 0.669\nH 0.93 0 -1.24\nH -0.93 0 -1.24\n"
-                               "H 0 0.93 1.24\nH 0 -0.93 1.24\n";
+                               "H 0.93 0 1.24\nH -0.93 0 1.24\n";
     double e = 0.0, c = 0.0;
     int unconv = 0;
     int st = posthf_geom_tweak(GJF_CCSD, "ccsd", C2H4, 0, 1, &e, &c, &unconv, NULL);
@@ -2221,10 +2221,20 @@ static void check_mp2_hess_vs_fd(const char *route, const char *geom, int natm, 
 }
 
 static void t_drv_mp2_hess_fd(void) {
+    /* Restricted MP2=FC and MP2=Full across C3v, Td, D2h, C2 */
     check_mp2_hess_vs_fd("mp2/sto-3g",
         "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33", 4, 0, 2e-3);
     check_mp2_hess_vs_fd("mp2/sto-3g",
         "0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63", 5, 1, 2e-3);
+    check_mp2_hess_vs_fd("mp2/sto-3g",
+        "0 1\nC 0 0 -0.669\nC 0 0 0.669\nH 0.93 0 -1.24\nH -0.93 0 -1.24\nH 0.93 0 1.24\nH -0.93 0 1.24", 6, 0, 2e-3);
+    check_mp2_hess_vs_fd("mp2/sto-3g",
+        "0 1\nO 0.0 0.72 0.0\nO 0.0 -0.72 0.0\nH 0.85 0.90 0.45\nH -0.85 -0.90 0.45", 4, 0, 2e-3);
+    /* Unrestricted MP2 (doublet NH2) and Double-Hybrid (B2PLYP H2CO) */
+    check_mp2_hess_vs_fd("ump2/6-31g",
+        "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45", 3, 0, 3e-3);
+    check_mp2_hess_vs_fd("b2plyp/6-31g",
+        "0 1\nC 0 0 0.0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58", 4, 0, 3e-3);
 }
 
 static void t_drv_mp2_fc(void) {

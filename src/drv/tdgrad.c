@@ -41,14 +41,6 @@ static void gemm(const td_op *op, int ta, int tb, int64_t m, int64_t n, int64_t 
     op->job->bl->sgemm(101, ta ? 112 : 111, tb ? 112 : 111, m, n, k, alpha, a, ta ? m : k, b, tb ? k : n, beta, c, n);
 }
 
-/* m (n, n) = half + half^T or half - half^T of half = occ amp virt^T; left receives virt amp^T (n, o) */
-static void trans_dens(const td_op *op, const float *amp, float sign, float *left, float *half, float *m) {
-    const int64_t n = op->n, o = op->o, v = op->v;
-    gemm(op, 0, 1, n, o, v, 1.0f, op->virt, amp, 0.0f, left);
-    gemm(op, 0, 1, n, n, o, 1.0f, op->occ, left, 0.0f, half);
-    gdft_symz(n, half, 1.0f, sign, 0, m, op->nthreads);
-}
-
 /* out += cx-scaled K(left right^T), plus its transpose times mirror (0 for none) */
 static int add_ex(const td_op *op, const float *left, const float *right, float scale, float mirror,
     double *work, float *out) {
