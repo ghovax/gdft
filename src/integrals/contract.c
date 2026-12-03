@@ -441,11 +441,11 @@ void gdft_df_coul(const gdft_blas *blas, const float *stor, const gdft_metfac *m
     if (pack) {
         memcpy(coeffs_out, proj, (size_t)(cnt * rows) * sizeof(double));
     } else if (mf->low) {
-        float *sol = fscr(13, cnt * naux);
-        narrow(proj, cnt * naux, sol, nthreads);
-        gdft_metfac_coeff(blas, mf, sol, cnt);
-        for (int64_t k = 0; k < cnt * naux; k++)
-            coeffs_out[k] = (double)sol[k];
+        memcpy(coeffs_out, proj, (size_t)(cnt * naux) * sizeof(double));
+        blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, naux, 1.0, mf->low, naux, coeffs_out, naux);
+        for (int64_t m = 0; m < cnt; m++)
+            for (int64_t p = 0; p < naux; p++)
+                coeffs_out[m * naux + p] *= mf->scl[p];
     } else if (cnt == 1) {
         gdft_mv_f(mf->rm12, proj, naux, nfit, coeffs_out, nthreads);
     } else {

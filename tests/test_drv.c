@@ -2124,6 +2124,120 @@ static double run_sp_energy(const char *route, double z) {
     return e;
 }
 
+
+/* Ground-state MP2 frozen-core default, matching Gaussian: the default and MP2(FC)
+ * agree, MP2(Full) correlates the core and lies lower. Reference totals from PySCF. */
+static double run_h2o_mp2_energy(const char *route) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s\n\nh2o\n\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n",
+        route);
+    const char *cur = buf;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(in.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+    gdft_res res = { 0 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+    double e = res.energy;
+    g16_func_close(fn);
+    return e;
+}
+
+
+/* Unit test: synthetic finite difference of the unrelaxed RMP2 1-PDM/2-PDM against the
+ * batched analytic derivative. No SCF, so orbital-basis ambiguity cannot hide a term. */
+
+
+static void check_mp2_hess_vs_fd(const char *route, const char *geom, int natm, int full, double tol) {
+    const int nx = 3 * natm;
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "#p freq %s\n\ntest\n\n%s\n\n", route, geom);
+    const char *cur = buf;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(in.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+    if (full)
+        job.nfrozen = 0;
+    job.scf_err = 1e-7;
+    double *hess = calloc((size_t)(nx * nx), sizeof(double));
+    double *dipd = calloc((size_t)(3 * nx), sizeof(double));
+    double *grad = calloc((size_t)nx, sizeof(double));
+    double *hfd = calloc((size_t)(nx * nx), sizeof(double));
+    double *xyz0 = malloc((size_t)nx * sizeof(double));
+    ASSERT_TRUE(hess && dipd && grad && hfd && xyz0);
+    memcpy(xyz0, job.xyz, (size_t)nx * sizeof(double));
+    gdft_freq freq = { .hess = hess, .dipd = dipd };
+    gdft_res res = { .freq = &freq, .grad = grad };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+    /* Translational invariance check */
+    for (int k = 0; k < 3; k++) {
+        double n2 = 0.0;
+        for (int i = 0; i < nx; i++) {
+            double s = 0.0;
+            for (int j = k; j < nx; j += 3) s += hess[i * nx + j];
+            n2 += s * s;
+        }
+        ASSERT_TRUE(sqrt(n2) < 1e-3);
+    }
+    /* Finite-difference of analytic MP2 gradient */
+    const double h = 0.005;
+    double *gp = malloc((size_t)nx * sizeof(double));
+    double *gm = malloc((size_t)nx * sizeof(double));
+    double *xyz = malloc((size_t)nx * sizeof(double));
+    ASSERT_TRUE(gp && gm && xyz);
+    memcpy(xyz, xyz0, (size_t)nx * sizeof(double));
+    for (int j = 0; j < nx; j++) {
+        gdft_job jp = job, jm = job;
+        jp.xyz = xyz;
+        jm.xyz = xyz;
+        xyz[j] = xyz0[j] + h;
+        gdft_res rp = { .grad = gp }, rm = { .grad = gm };
+        ASSERT_EQ(gdft_job_run(&jp, GDFT_FORCE, NULL, &rp), 0);
+        xyz[j] = xyz0[j] - h;
+        ASSERT_EQ(gdft_job_run(&jm, GDFT_FORCE, NULL, &rm), 0);
+        xyz[j] = xyz0[j];
+        for (int i = 0; i < nx; i++)
+            hfd[i * nx + j] = (gp[i] - gm[i]) / (2.0 * h);
+    }
+    free(xyz);
+    double max_dh = 0.0;
+    for (int i = 0; i < nx; i++)
+        for (int j = 0; j < nx; j++) {
+            double df = fabs(hess[i * nx + j] - 0.5 * (hfd[i * nx + j] + hfd[j * nx + i]));
+            if (df > max_dh) max_dh = df;
+        }
+    printf("mp2_hess_fd %s max|dH|=%.2e h00=(%.5f,%.5f) h03=(%.5f,%.5f)\n",
+        route, max_dh, hess[0], hfd[0], hess[3], hfd[3]);
+    ASSERT_TRUE(max_dh < tol);
+    g16_func_close(fn);
+    free(gp), free(gm), free(hess), free(dipd), free(grad), free(hfd), free(xyz0);
+}
+
+static void t_drv_mp2_hess_fd(void) {
+    check_mp2_hess_vs_fd("mp2/sto-3g",
+        "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33", 4, 0, 2e-3);
+    check_mp2_hess_vs_fd("mp2/sto-3g",
+        "0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63", 5, 1, 2e-3);
+}
+
+static void t_drv_mp2_fc(void) {
+    const double fc = run_h2o_mp2_energy("#p mp2/cc-pvtz");
+    const double fc_explicit = run_h2o_mp2_energy("#p mp2(fc)/cc-pvtz");
+    const double full = run_h2o_mp2_energy("#p mp2(full)/cc-pvtz");
+    ASSERT_TRUE(fabs(fc - fc_explicit) < 1e-9);
+    ASSERT_TRUE(full < fc - 0.010);
+    /* PySCF frozen-core total -76.31863; gdft's DF-MP2 is within 2e-3 */
+    ASSERT_TRUE(fabs(fc - (-76.3186)) < 2e-3);
+    printf("mp2_fc: default=%.8f fc=%.8f full=%.8f\n", fc, fc_explicit, full);
+}
+
 static void t_drv_analytic_derivs(void) {
     /* 1. Double-hybrid B2PLYP/6-31G Hessian vs central FD of force */
     {
@@ -2291,6 +2405,8 @@ int main(void) {
     t_drv_posthf_anionloud();
     t_drv_posthf_nzcore();
     t_drv_mp2_grad(f);
+    t_drv_mp2_fc();
+    t_drv_mp2_hess_fd();
     t_drv_analytic_derivs();
     t_drv_eom();
     t_drv_eom_caps();

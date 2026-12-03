@@ -1,6 +1,7 @@
 /* Analytic nuclear Hessian: second derivatives of the integrals at a fixed wave function and the first derivatives of
  * the Fock and overlap matrices. */
 #include "hess.h"
+#include "gdft_arena.h"
 
 /* libcint env slot of the origin of 1/|r - R| */
 enum { PTR_RINV = 4 };
@@ -276,23 +277,37 @@ static void three_center(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
 
 /* weights W (n, n, nb) = c_P D + 2 lambda sum_s O c^P O^T of the second-derivative integrals */
 static void three_weights(const fit_t *f, const gdft_blas *bl, const float *dens, const chan_t *ch, int nch,
-    float lambda, int64_t b0, int64_t nb, float *work, float *wts) {
+    float lambda, int64_t b0, int64_t nb, int nthreads, float *wts) {
     const int64_t n = f->n, nn = n * n;
-    float *one = work, *half = work + nn;
-    for (int64_t p = 0; p < nb; p++) {
-        const float c = f->coul[b0 + p];
+    if (nn <= 0 || nb <= 0)
+        return;
+    const int saved = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads && nthreads > 1 && nb > 1)
+        bl->set_threads(1);
+#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nb > 1)
+    {
+        const gdft_mark am = gdft_arena_mark();
+        float *one = gdft_take((size_t)nn * sizeof(float));
+        float *half = gdft_take((size_t)nn * sizeof(float));
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t p = 0; p < nb; p++) {
+            const float c = f->coul[b0 + p];
 #pragma omp simd
-        for (int64_t e = 0; e < nn; e++)
-            one[e] = c * dens[e];
-        for (int s = 0; s < nch; s++) {
-            const int64_t o = ch[s].o;
-            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0f, ch[s].occ, o, ch[s].coeff + (b0 + p) * o * o, o,
-                0.0f, half, o);
-            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 2.0f * lambda, half, o, ch[s].occ, o, 1.0f, one, n);
+            for (int64_t e = 0; e < nn; e++)
+                one[e] = c * dens[e];
+            for (int s = 0; s < nch; s++) {
+                const int64_t o = ch[s].o;
+                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0f, ch[s].occ, o, ch[s].coeff + (b0 + p) * o * o,
+                    o, 0.0f, half, o);
+                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 2.0f * lambda, half, o, ch[s].occ, o, 1.0f, one, n);
+            }
+            for (int64_t e = 0; e < nn; e++)
+                wts[e * nb + p] = one[e];
         }
-        for (int64_t e = 0; e < nn; e++)
-            wts[e * nb + p] = one[e];
+        gdft_arena_free(am);
     }
+    if (bl->set_threads && saved > 0 && nthreads > 1 && nb > 1)
+        bl->set_threads(saved);
 }
 
 /* Coulomb and exchange second derivatives and the derivatives J^x - kfac K^x added to fock */
@@ -364,7 +379,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 ch[t].orb_part, ch[t].atm_part);
         if (status)
             break;
-        three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, work, wts);
+        three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, nth, wts);
         three_center(w, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, keep, same);
         three_center(w, job, m, ci->eri3c_ipvip, 0, cut[b], cut[b + 1], 9, 2, keep, cross);
         int64_t nr = 0;

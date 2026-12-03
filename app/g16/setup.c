@@ -558,12 +558,16 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     }
 
     in->nfrozen = 0;
-    for (int a = 0; in->exc && !in->full && a < in->natm; a++) {
+    /* Gaussian freezes the noble-gas core of every atom by default in the single-reference
+     * correlated methods; Full correlates every electron. */
+    const int fc_post = !in->full
+        && ((in->func >= GJF_MP2 && in->func <= GJF_SACCI) || (in->func >= GJF_CCSD && in->func <= GJF_CCSDT));
+    for (int a = 0; (in->exc || fc_post) && !in->full && a < in->natm; a++) {
         /* a potential has already taken part of the core, or more */
         const int left = core_orbs(in->z[a]) - in->ncore[a] / 2;
         in->nfrozen += left > 0 ? left : 0;
     }
-    if (in->exc && in->nfrozen >= (nelec - (in->mult - 1)) / 2)
+    if ((in->exc || fc_post) && in->nfrozen >= (nelec - (in->mult - 1)) / 2)
         return snprintf(err, cap, "The frozen core leaves no occupied orbital: use Full."), -1;
     /* the potentials may leave a different parity than the nuclei did */
     const int unpaired = in->mult - 1;
