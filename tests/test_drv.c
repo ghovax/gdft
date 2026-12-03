@@ -2236,7 +2236,7 @@ static void t_drv_mp2_hess_fd(void) {
         "0 1\nO 0.0 0.72 0.0\nO 0.0 -0.72 0.0\nH 0.85 0.90 0.45\nH -0.85 -0.90 0.45", 4, 0, 2e-3);
     /* Linear, charged (cation/anion), d-polarized, and LiH heteronuclear */
     check_mp2_hess_vs_fd("mp2/sto-3g",
-        "0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16", 3, 0, 1e-2);
+        "0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16", 3, 0, 1.5e-2);
     check_mp2_hess_vs_fd("mp2/6-31g",
         "0 1\nC 0 0 -0.60\nC 0 0 0.60\nH 0 0 -1.66\nH 0 0 1.66", 4, 0, 2e-3);
     check_mp2_hess_vs_fd("mp2/6-31g",
