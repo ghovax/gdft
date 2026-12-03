@@ -375,7 +375,7 @@ static void classify(const mol_t *m, elems_t *e) {
     memset(e, 0, sizeof(*e));
     for (int o = 0; o < m->nops; o++) {
         const float *r = m->op[o], det = det3(r), trace = r[0] + r[4] + r[8];
-        float v[3];
+        float v[3] = { 0.0f };
         if (det < 0.0f && trace < -2.5f) {
             e->inv = 1;
         } else if (det < 0.0f && trace > 0.5f && fabsf(trace - 1.0f) < PG_SAME * 10.0f) {
@@ -487,7 +487,7 @@ static int name_grp(const mol_t *m, const elems_t *e, char *name) {
 /* first atom further than tol from the axis dir */
 static int off_axis(const mol_t *m, const float *dir) {
     for (int a = 0; a < m->natm; a++) {
-        const float *p = m->xyz + 3 * a, along = dot3(p, dir);
+        const float *p = m->xyz + 3 * a;
         if (off_dist(p, dir) > m->tol)
             return a;
     }
@@ -848,7 +848,7 @@ static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *
                     continue;
                 int cnt = 0;
                 for (int a = 0; a < m->natm; a++) {
-                    const float *p = m->xyz + 3 * a, along = dot3(p, e->ax[k]);
+                    const float *p = m->xyz + 3 * a;
                     take[a] = !done[a] && off_dist(p, e->ax[k]) < m->tol;
                     cnt += take[a];
                 }
@@ -1049,5 +1049,92 @@ int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, f
         cnt[r] = n ? sum / n : 0;
     }
     free(fixed);
+    return 0;
+}
+
+
+void gdft_pg_orbits_free(gdft_pg_orb *o) {
+    if (!o) return;
+    free(o->u_map), free(o->rep_atm), free(o->atm_orbit), free(o->atm_g), free(o->perm), free(o->r_mat);
+    memset(o, 0, sizeof(*o));
+}
+
+int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl, float tol, gdft_pg_orb *o) {
+    memset(o, 0, sizeof(*o));
+    gdft_pg pg;
+    int ok = gdft_pg_find(natm, z, xyz, bl, tol, &pg) == 0 && pg.nabel > 1;
+    int nabel = ok ? pg.nabel : 1;
+    int *perm = malloc((size_t)(nabel * natm) * sizeof(int));
+    float *r_mat = malloc((size_t)(nabel * 9) * sizeof(float));
+    int *orb = malloc((size_t)natm * sizeof(int));
+    int *atm_g = malloc((size_t)natm * sizeof(int));
+    int *rep_atm = malloc((size_t)natm * sizeof(int));
+    if (!perm || !r_mat || !orb || !atm_g || !rep_atm) {
+        free(perm), free(r_mat), free(orb), free(atm_g), free(rep_atm);
+        return -1;
+    }
+    if (ok) {
+        float *std = malloc((size_t)(3 * natm) * sizeof(float));
+        if (!std) ok = 0;
+        else {
+            for (int A = 0; A < natm; A++) {
+                float dx[3] = { xyz[3*A] - pg.ctr[0], xyz[3*A+1] - pg.ctr[1], xyz[3*A+2] - pg.ctr[2] };
+                for (int i = 0; i < 3; i++)
+                    std[3*A+i] = pg.rot[3*i]*dx[0] + pg.rot[3*i+1]*dx[1] + pg.rot[3*i+2]*dx[2];
+            }
+            for (int g = 0; g < nabel && ok; g++) {
+                for (int i = 0; i < 3; i++)
+                    for (int j = 0; j < 3; j++) {
+                        float s = 0.0f;
+                        for (int k = 0; k < 3; k++)
+                            s += pg.rot[3*k+i] * (float)pg.aop[g][k] * pg.rot[3*k+j];
+                        r_mat[g*9 + 3*i + j] = s;
+                    }
+                for (int A = 0; A < natm && ok; A++) {
+                    int hit = -1;
+                    float best = 4.0f * tol;
+                    for (int B = 0; B < natm; B++) {
+                        if (z[B] != z[A]) continue;
+                        float d2 = 0.0f;
+                        for (int k = 0; k < 3; k++) {
+                            float df = std[3*B+k] - (float)pg.aop[g][k] * std[3*A+k];
+                            d2 += df * df;
+                        }
+                        if (d2 < best * best) { best = sqrtf(d2); hit = B; }
+                    }
+                    if (hit < 0) ok = 0;
+                    perm[g * natm + A] = hit;
+                }
+            }
+            free(std);
+        }
+    }
+    if (!ok) {
+        nabel = 1;
+        for (int A = 0; A < natm; A++) perm[A] = A;
+        memset(r_mat, 0, 9 * sizeof(float));
+        r_mat[0] = r_mat[4] = r_mat[8] = 1.0f;
+    }
+    for (int A = 0; A < natm; A++) orb[A] = -1;
+    int64_t nu = 0;
+    for (int A = 0; A < natm; A++) {
+        if (orb[A] >= 0) continue;
+        rep_atm[nu] = A;
+        for (int g = 0; g < nabel; g++) {
+            int B = perm[g * natm + A];
+            if (orb[B] < 0) { orb[B] = (int)nu; atm_g[B] = g; }
+        }
+        nu++;
+    }
+    int *u_map = malloc((size_t)(3 * nu) * sizeof(int));
+    if (!u_map) {
+        free(perm), free(r_mat), free(orb), free(atm_g), free(rep_atm);
+        return -1;
+    }
+    for (int64_t u = 0; u < nu; u++)
+        for (int k = 0; k < 3; k++)
+            u_map[3 * u + k] = 3 * rep_atm[u] + k;
+    o->natm = natm, o->nabel = nabel, o->nu = nu, o->nx_u = 3 * nu;
+    o->u_map = u_map, o->rep_atm = rep_atm, o->atm_orbit = orb, o->atm_g = atm_g, o->perm = perm, o->r_mat = r_mat;
     return 0;
 }

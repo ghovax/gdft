@@ -279,7 +279,7 @@ static void three_center(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
 static void three_weights(const fit_t *f, const gdft_blas *bl, const float *dens, const chan_t *ch, int nch,
     float lambda, int64_t b0, int64_t nb, int nthreads, float *wts) {
     const int64_t n = f->n, nn = n * n;
-    if (nn <= 0 || nb <= 0)
+    if (n <= 0 || nn <= 0 || nb <= 0)
         return;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     if (bl->set_threads && nthreads > 1 && nb > 1)
@@ -287,7 +287,7 @@ static void three_weights(const fit_t *f, const gdft_blas *bl, const float *dens
 #pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nb > 1)
     {
         const gdft_mark am = gdft_arena_mark();
-        float *one = gdft_take((size_t)nn * sizeof(float));
+        float *one = gdft_take((size_t)(nn + 1) * sizeof(float));
         float *half = gdft_take((size_t)nn * sizeof(float));
 #pragma omp for schedule(dynamic, 1)
         for (int64_t p = 0; p < nb; p++) {
@@ -354,7 +354,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     float *first = status ? NULL : malloc((size_t)(3 * nn * widest) * sizeof(float));
     float *same = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(float));
     float *cross = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(float));
-    float *wts = status ? NULL : malloc((size_t)(nn * widest) * sizeof(float));
+    float *wts = status ? NULL : malloc((size_t)(nn * widest + 1) * sizeof(float));
     float *work = malloc((size_t)(2 * nn) * sizeof(float));
     float *keep = malloc((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(float));
     float *proj = calloc((size_t)(3 * nn), sizeof(float)), *df_orb = calloc((size_t)(3 * n * naux + 1), sizeof(float));
@@ -390,7 +390,8 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                     range[3 * nr - 1] = p;
                 nr++;
             }
-        int64_t *atoms = range + 0, *lo = malloc((size_t)(3 * nr) * sizeof(int64_t));
+        const gdft_mark lm = gdft_arena_mark();
+        int64_t *atoms = range + 0, *lo = gdft_take((size_t)(3 * nr + 1) * sizeof(int64_t));
         status = !lo;
         if (!status) {
             for (int64_t r = 0; r < nr; r++)
@@ -398,7 +399,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
             status = gdft_df_hess2(n, nb, natm, nr, nth, s->fn_atm, lo, lo + nr, lo + 2 * nr, wts, same, cross, NULL, NULL,
                 s->hess);
         }
-        free(lo);
+        gdft_arena_free(lm);
     }
     if (opt)
         ci->opt_del(&opt);

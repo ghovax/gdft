@@ -32,22 +32,22 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     memset(res, 0, sizeof(*res));
     res->grad = g_user, res->prop = prop;
 
-    float *masses = malloc((size_t)natm * sizeof(float));
-    float *xyz_f = malloc((size_t)dof * sizeof(float));
-    float *rigid = calloc((size_t)(6 * dof), sizeof(float));
-    double *sqrt_m = malloc((size_t)dof * sizeof(double));
-    double *q0 = malloc((size_t)dof * sizeof(double));
-    double *q = malloc((size_t)dof * sizeof(double));
-    double *at = malloc((size_t)dof * sizeof(double));
-    double *grad = malloc((size_t)dof * sizeof(double));
-    double *g_mw = malloc((size_t)dof * sizeof(double));
-    double *hess = calloc((size_t)(dof * dof), sizeof(double));
-    double *dipd = calloc((size_t)(3 * dof), sizeof(double));
-    double *evals = malloc((size_t)dof * sizeof(double));
-    double *ts_vec = malloc((size_t)dof * sizeof(double));
+    const gdft_mark am = gdft_arena_mark();
+    float *masses = gdft_take((size_t)natm * sizeof(float));
+    float *xyz_f = gdft_take((size_t)dof * sizeof(float));
+    float *rigid = gdft_take_zeros((size_t)(6 * dof) * sizeof(float));
+    double *sqrt_m = gdft_take((size_t)dof * sizeof(double));
+    double *q0 = gdft_take((size_t)dof * sizeof(double));
+    double *q = gdft_take((size_t)dof * sizeof(double));
+    double *at = gdft_take((size_t)dof * sizeof(double));
+    double *grad = gdft_take((size_t)dof * sizeof(double));
+    double *g_mw = gdft_take((size_t)dof * sizeof(double));
+    double *hess = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
+    double *dipd = gdft_take_zeros((size_t)(3 * dof) * sizeof(double));
+    double *evals = gdft_take((size_t)dof * sizeof(double));
+    double *ts_vec = gdft_take((size_t)dof * sizeof(double));
     if (!masses || !xyz_f || !rigid || !sqrt_m || !q0 || !q || !at || !grad || !g_mw || !hess || !dipd || !evals || !ts_vec) {
-        free(masses), free(xyz_f), free(rigid), free(sqrt_m), free(q0), free(q), free(at), free(grad), free(g_mw),
-            free(hess), free(dipd), free(evals), free(ts_vec);
+        gdft_arena_free(am);
         return -1;
     }
     for (int a = 0; a < natm; a++) {
@@ -82,8 +82,9 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             for (int j = 0; j < dof; j++)
                 hess[i * dof + j] /= sqrt_m[i] * sqrt_m[j];
         if (rank > 0) {
-            double *rd = malloc((size_t)(rank * dof) * sizeof(double));
-            double *ht = malloc((size_t)(rank * dof) * sizeof(double));
+            const gdft_mark rm = gdft_arena_mark();
+            double *rd = gdft_take((size_t)(rank * dof) * sizeof(double));
+            double *ht = gdft_take((size_t)(rank * dof) * sizeof(double));
             if (rd && ht) {
                 for (int64_t i = 0; i < rank * dof; i++)
                     rd[i] = (double)rigid[i];
@@ -92,7 +93,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
                 job->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, dof, rank, dof, 1.0, hess, dof, rd, dof, 0.0, ht, rank);
                 job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dof, dof, rank, -1.0, ht, rank, rd, dof, 1.0, hess, dof);
             }
-            free(rd), free(ht);
+            gdft_arena_free(rm);
         }
         for (int i = 0; i < dof; i++)
             for (int j = 0; j <= i; j++) {
@@ -111,10 +112,11 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         const int d = dirs[di];
         if ((dir > 0 && d < 0) || (dir < 0 && d > 0))
             continue;
-        double *q_prev = malloc((size_t)dof * sizeof(double));
-        double *g_prev = calloc((size_t)dof, sizeof(double));
+        const gdft_mark pm = gdft_arena_mark();
+        double *q_prev = gdft_take((size_t)dof * sizeof(double));
+        double *g_prev = gdft_take_zeros((size_t)dof * sizeof(double));
         if (!q_prev || !g_prev) {
-            free(q_prev), free(g_prev);
+            gdft_arena_free(pm);
             status = -1;
             break;
         }
@@ -183,7 +185,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             for (int i = 0; i < dof; i++)
                 q[i] -= cur_step * g_mw[i];
         }
-        free(q_prev), free(g_prev);
+        gdft_arena_free(pm);
     }
     if (!status) {
         if (xyz_out)
@@ -194,7 +196,6 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         res->converged = 1;
     }
     free(warm.dens);
-    free(masses), free(xyz_f), free(rigid), free(sqrt_m), free(q0), free(q), free(at), free(grad), free(g_mw),
-        free(hess), free(dipd), free(evals), free(ts_vec);
+    gdft_arena_free(am);
     return status;
 }
