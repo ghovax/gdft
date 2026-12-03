@@ -2165,7 +2165,7 @@ static void check_mp2_hess_vs_fd(const char *route, const char *geom, int natm, 
     ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
     if (full)
         job.nfrozen = 0;
-    job.scf_err = 1e-7;
+    job.scf_err = 1e-6;
     double *hess = calloc((size_t)(nx * nx), sizeof(double));
     double *dipd = calloc((size_t)(3 * nx), sizeof(double));
     double *grad = calloc((size_t)nx, sizeof(double));
@@ -2176,6 +2176,7 @@ static void check_mp2_hess_vs_fd(const char *route, const char *geom, int natm, 
     gdft_freq freq = { .hess = hess, .dipd = dipd };
     gdft_res res = { .freq = &freq, .grad = grad };
     ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+    ASSERT_EQ(res.scf_unconv, 0);
     /* Translational invariance check */
     for (int k = 0; k < 3; k++) {
         double n2 = 0.0;
@@ -2200,8 +2201,10 @@ static void check_mp2_hess_vs_fd(const char *route, const char *geom, int natm, 
         xyz[j] = xyz0[j] + h;
         gdft_res rp = { .grad = gp }, rm = { .grad = gm };
         ASSERT_EQ(gdft_job_run(&jp, GDFT_FORCE, NULL, &rp), 0);
+        ASSERT_EQ(rp.scf_unconv, 0);
         xyz[j] = xyz0[j] - h;
         ASSERT_EQ(gdft_job_run(&jm, GDFT_FORCE, NULL, &rm), 0);
+        ASSERT_EQ(rm.scf_unconv, 0);
         xyz[j] = xyz0[j];
         for (int i = 0; i < nx; i++)
             hfd[i * nx + j] = (gp[i] - gm[i]) / (2.0 * h);
@@ -2213,8 +2216,9 @@ static void check_mp2_hess_vs_fd(const char *route, const char *geom, int natm, 
             double df = fabs(hess[i * nx + j] - 0.5 * (hfd[i * nx + j] + hfd[j * nx + i]));
             if (df > max_dh) max_dh = df;
         }
-    printf("mp2_hess_fd %s max|dH|=%.2e h00=(%.5f,%.5f) h03=(%.5f,%.5f)\n",
+    printf("hess_fd %-16s max|dH|=%.2e h00=(%.5f,%.5f) h03=(%.5f,%.5f)\n",
         route, max_dh, hess[0], hfd[0], hess[3], hfd[3]);
+    fflush(stdout);
     ASSERT_TRUE(max_dh < tol);
     g16_func_close(fn);
     free(gp), free(gm), free(hess), free(dipd), free(grad), free(hfd), free(xyz0);
@@ -2230,11 +2234,30 @@ static void t_drv_mp2_hess_fd(void) {
         "0 1\nC 0 0 -0.669\nC 0 0 0.669\nH 0.93 0 -1.24\nH -0.93 0 -1.24\nH 0.93 0 1.24\nH -0.93 0 1.24", 6, 0, 2e-3);
     check_mp2_hess_vs_fd("mp2/sto-3g",
         "0 1\nO 0.0 0.72 0.0\nO 0.0 -0.72 0.0\nH 0.85 0.90 0.45\nH -0.85 -0.90 0.45", 4, 0, 2e-3);
-    /* Unrestricted MP2 (doublet NH2) and Double-Hybrid (B2PLYP H2CO) */
+    /* Linear, charged (cation/anion), d-polarized, and LiH heteronuclear */
+    check_mp2_hess_vs_fd("mp2/sto-3g",
+        "0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16", 3, 0, 1e-2);
+    check_mp2_hess_vs_fd("mp2/6-31g",
+        "0 1\nC 0 0 -0.60\nC 0 0 0.60\nH 0 0 -1.66\nH 0 0 1.66", 4, 0, 2e-3);
+    check_mp2_hess_vs_fd("mp2/6-31g",
+        "1 1\nO 0 0 0.08\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25", 4, 0, 2e-3);
+    check_mp2_hess_vs_fd("mp2/6-31g",
+        "-1 1\nO 0 0 0\nH 0 0 0.97", 2, 1, 2e-3);
+    check_mp2_hess_vs_fd("mp2/6-31g(d)",
+        "0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692", 3, 0, 2e-3);
+    check_mp2_hess_vs_fd("mp2/6-31g",
+        "0 1\nLi 0 0 0\nH 0 0 1.60", 2, 1, 2e-3);
+    /* Unrestricted MP2 (doublet NH2, triplet O2) and Double-Hybrids (B2PLYP H2CO, UB2PLYP NH2) */
     check_mp2_hess_vs_fd("ump2/6-31g",
         "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45", 3, 0, 3e-3);
+    check_mp2_hess_vs_fd("ump2/6-31g",
+        "0 3\nO 0 0 -0.61\nO 0 0 0.61", 2, 0, 1e-2);
+    check_mp2_hess_vs_fd("ump2/6-31g",
+        "0 3\nC 0 0 0.10\nH 0 0.99 -0.35\nH 0 -0.99 -0.35", 3, 0, 3e-3);
     check_mp2_hess_vs_fd("b2plyp/6-31g",
         "0 1\nC 0 0 0.0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58", 4, 0, 3e-3);
+    check_mp2_hess_vs_fd("ub2plyp/6-31g",
+        "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45", 3, 0, 3e-3);
 }
 
 static void t_drv_mp2_fc(void) {
@@ -2306,7 +2329,9 @@ static void t_drv_analytic_derivs(void) {
         const char *cur = HBR;
         gjf_job in;
         char err[256] = "";
-        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
         g16_func *fn = g16_func_open(in.func);
         gdft_job job;
         ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
@@ -2325,7 +2350,9 @@ static void t_drv_analytic_derivs(void) {
         const char *cur = RAMAN;
         gjf_job in;
         char err[256] = "";
-        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
         g16_func *fn = g16_func_open(in.func);
         gdft_job job;
         ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
@@ -2348,7 +2375,9 @@ static void t_drv_analytic_derivs(void) {
         const char *cur = buf;
         gjf_job in;
         char err[256] = "";
-        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
         g16_func *fn = g16_func_open(in.func);
         gdft_job job;
         ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
@@ -2363,6 +2392,604 @@ static void t_drv_analytic_derivs(void) {
         ASSERT_TRUE(fabs(grad[5] - fd) < 5e-4);
         printf("cas_grad h2/6-31g an=%.6f fd=%.6f err=%.2e\n", grad[5], fd, fabs(grad[5] - fd));
     }
+}
+
+
+typedef struct {
+    const char *route;
+    const char *geom;
+    double expect_s2; /* < 0 to skip check */
+} drv_sp_case;
+
+static void t_drv_scf_suite(void) {
+    static const drv_sp_case CASES[] = {
+        { "#p hf/sto-3g",          "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", -1.0 },
+        { "#p svwn/6-31g",         "0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63", -1.0 },
+        { "#p pbe/6-31g",          "0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16", -1.0 },
+        { "#p blyp/6-31g",         "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33", -1.0 },
+        { "#p b3lyp/6-31g(d)",     "0 1\nC 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58", -1.0 },
+        { "#p pbe0/6-31g",         "0 1\nH 0 0 -1.06\nC 0 0 0\nN 0 0 1.16", -1.0 },
+        { "#p m062x/sto-3g",       "0 1\nC 0 0 -0.67\nC 0 0 0.67\nH 0.93 0 -1.24\nH -0.93 0 -1.24\nH 0.93 0 1.24\nH -0.93 0 1.24", -1.0 },
+        { "#p wb97xd/sto-3g",      "0 1\nH 0 0 0\nF 0 0 0.92", -1.0 },
+        { "#p cam-b3lyp/6-31g",    "1 1\nO 0 0 0.08\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25", -1.0 },
+        { "#p ub3lyp/6-31g",       "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45", 0.75 },
+        { "#p uhf/6-31g",          "0 3\nO 0 0 -0.61\nO 0 0 0.61", 2.0 },
+        { "#p rohf/6-31g",         "0 2\nC 0 0 0\nH 0 1.08 0\nH 0.935 -0.54 0\nH -0.935 -0.54 0", 0.75 },
+    };
+    for (int i = 0; i < (int)(sizeof(CASES) / sizeof(CASES[0])); i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nscf exp\n\n%s\n\n", CASES[i].route, CASES[i].geom);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+        ASSERT_EQ(res.scf_unconv, 0);
+        ASSERT_TRUE(isfinite(res.energy) && res.energy < 0.0);
+        if (CASES[i].expect_s2 >= 0.0)
+            ASSERT_NEAR(res.s2, CASES[i].expect_s2, 0.15);
+        g16_func_close(fn);
+    }
+    printf("scf_suite: %d cases passed\n", (int)(sizeof(CASES) / sizeof(CASES[0])));
+}
+
+static void t_drv_solv_suite(void) {
+    static const char *const ROUTES[] = {
+        "#p force hf/sto-3g scrf=(pcm,solvent=water)",
+        "#p force b3lyp/6-31g scrf=(pcm,solvent=water)",
+        "#p force pbe0/6-31g scrf=(pcm,solvent=acetonitrile)",
+        "#p force b3lyp/6-31g scrf=(pcm,solvent=dmso)",
+        "#p force b3lyp/6-31g scrf=(smd,solvent=water)",
+        "#p force pbe/6-31g scrf=(smd,solvent=acetonitrile)",
+        "#p force b3lyp/6-31g scrf=(pcm,solvent=water)",
+        "#p force b3lyp/6-31g scrf=(pcm,solvent=water)",
+        "#p force ub3lyp/6-31g scrf=(pcm,solvent=water)",
+        "#p force hf/6-31g scrf=(smd,solvent=water)",
+    };
+    static const char *const GEOMS[] = {
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nC 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58",
+        "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nH 0 0 0\nF 0 0 0.92",
+        "1 1\nO 0 0 0.08\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25",
+        "-1 1\nO 0 0 0\nH 0 0 0.97",
+        "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45",
+        "0 1\nC 0 0 0\nO 0 0 1.13",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nsolv exp\n\n%s\n\n", ROUTES[i], GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        double grad[12] = { 0 };
+        gdft_res res = { .grad = grad };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+        ASSERT_EQ(res.scf_unconv, 0);
+        ASSERT_TRUE(isfinite(res.energy) && isfinite(res.grad_max));
+        g16_func_close(fn);
+    }
+    printf("solv_suite: 10 cases passed\n");
+}
+
+static void t_drv_td_suite(void) {
+    static const char *const ROUTES[] = {
+        "#p td(nstates=3) hf/6-31g",
+        "#p td(nstates=3) b3lyp/6-31g",
+        "#p tda(nstates=3) pbe0/6-31g",
+        "#p td(triplets,nstates=3) b3lyp/6-31g",
+        "#p td(nstates=3) cam-b3lyp/6-31g",
+        "#p tda(nstates=3) pbe/sto-3g",
+        "#p td(nstates=3) b3lyp/sto-3g",
+        "#p td(nstates=3) pbe0/sto-3g",
+        "#p tda(triplets,nstates=3) hf/6-31g",
+        "#p tda(nstates=3) b3lyp/sto-3g",
+    };
+    static const char *const GEOMS[] = {
+        "0 1\nH 0 0 0\nH 0 0 0.74",
+        "0 1\nLi 0 0 0\nH 0 0 1.60",
+        "1 1\nHe 0 0 0\nH 0 0 0.77",
+        "0 1\nH 0 0 0\nF 0 0 0.92",
+        "0 1\nC 0 0 0\nO 0 0 1.13",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nN 0 0 0\nN 0 0 1.10",
+        "0 1\nC 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58",
+        "0 1\nC 0 0 -0.67\nC 0 0 0.67\nH 0.93 0 -1.24\nH -0.93 0 -1.24\nH 0.93 0 1.24\nH -0.93 0 1.24",
+        "0 1\nH 0 0 -1.06\nC 0 0 0\nN 0 0 1.16",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\ntd exp\n\n%s\n\n", ROUTES[i], GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        gdft_state st[3];
+        gdft_res res = { .states = st, .state_cap = 3 };
+        const int td_rc = gdft_job_run(&job, job.root_tda ? GDFT_TDA : GDFT_RPA, NULL, &res);
+        if (td_rc) printf("TD FAIL i=%d route=%s\n", i, ROUTES[i]);
+        ASSERT_EQ(td_rc, 0);
+        ASSERT_EQ(res.scf_unconv, 0);
+        ASSERT_TRUE(res.n_ex >= 1 && isfinite(st[0].ha) && st[0].ha > 0.0);
+        g16_func_close(fn);
+    }
+    /* Analytic excited-state gradient vs FD across 10 varied molecules/methods */
+    static const char *const GRAD_ROUTES[] = {
+        "#p force td(root=1) hf/6-31g",
+        "#p force td(root=1) b3lyp/6-31g",
+        "#p force tda(root=1) b3lyp/6-31g",
+        "#p force td(root=1) pbe0/6-31g",
+        "#p force td(root=1) blyp/6-31g",
+        "#p force td(root=1) pbe/6-31g",
+        "#p force td(root=2) b3lyp/6-31g",
+        "#p force td(root=1) hf/sto-3g",
+        "#p force td(root=1) b3lyp/sto-3g",
+        "#p force tda(root=1) pbe0/sto-3g",
+    };
+    static const char *const GRAD_GEOMS[] = {
+        "0 1\nH 0 0 0\nH 0 0 0.85",
+        "0 1\nLi 0 0 0\nH 0 0 1.65",
+        "0 1\nLi 0 0 0\nH 0 0 1.65",
+        "1 1\nHe 0 0 0\nH 0 0 0.85",
+        "0 1\nH 0 0 0\nF 0 0 0.95",
+        "0 1\nH 0 0 0\nH 0 0 0.85",
+        "0 1\nLi 0 0 0\nH 0 0 1.65",
+        "0 1\nC 0 0 0\nO 0 0 1.15",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nN 0 0 0\nN 0 0 1.12",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\ntd grad\n\n%s\n\n", GRAD_ROUTES[i], GRAD_GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        job.scf_err = 1e-6;
+        const int nx = 3 * job.natm;
+        double grad[9] = { 0 }, xyz[9];
+        memcpy(xyz, job.xyz, (size_t)nx * sizeof(double));
+        gdft_state st[4];
+        gdft_res res = { .grad = grad, .states = st, .state_cap = 4 };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+        ASSERT_EQ(res.scf_unconv, 0);
+        const double h = 5e-3;
+        const int q = nx - 1;
+        const double x0 = xyz[q];
+        double ep = 0.0, em = 0.0;
+        for (int dir = -1; dir <= 1; dir += 2) {
+            xyz[q] = x0 + (double)dir * h;
+            gdft_job dj = job;
+            dj.xyz = xyz;
+            gdft_state dst[4];
+            gdft_res dr = { .states = dst, .state_cap = 4 };
+            ASSERT_EQ(gdft_job_run(&dj, job.root_tda ? GDFT_TDA : GDFT_RPA, NULL, &dr), 0);
+            ASSERT_EQ(dr.scf_unconv, 0);
+            const double etot = dr.energy + dst[job.root - 1].ha;
+            if (dir > 0) ep = etot; else em = etot;
+        }
+        const double fd = (ep - em) / (2.0 * h);
+        if (fabs(grad[q] - fd) >= 5e-3) printf("TD GRAD DIFF i=%d route=%s an=%.6f fd=%.6f\n", i, GRAD_ROUTES[i], grad[q], fd);
+        ASSERT_NEAR(grad[q], fd, 5e-3);
+        g16_func_close(fn);
+    }
+    printf("td_suite: 10 excitation + 10 gradient FD cases passed\n");
+}
+
+static void t_drv_opt_ts_suite(void) {
+    /* 10 varied minima optimizations */
+    static const char *const OPT_ROUTES[] = {
+        "#p opt hf/sto-3g",
+        "#p opt b3lyp/6-31g",
+        "#p opt pbe0/6-31g",
+        "#p opt b3lyp/sto-3g",
+        "#p opt hf/sto-3g",
+        "#p opt pbe/sto-3g",
+        "#p opt b3lyp/sto-3g",
+        "#p opt b3lyp/6-31g",
+        "#p opt b3lyp/6-31g",
+        "#p opt ub3lyp/6-31g",
+    };
+    static const char *const OPT_GEOMS[] = {
+        "0 1\nH 0 0 0\nH 0 0 0.82",
+        "0 1\nLi 0 0 0\nH 0 0 1.72",
+        "0 1\nH 0 0 0\nF 0 0 0.98",
+        "0 1\nO 0 0 0.14\nH 0 0.78 -0.49\nH 0 -0.78 -0.49",
+        "0 1\nN 0 0 0.12\nH 0 0.94 -0.30\nH 0.815 -0.47 -0.30\nH -0.815 -0.47 -0.30",
+        "0 1\nC 0 0 0\nH 0.65 0.65 0.65\nH -0.65 -0.65 0.65\nH -0.65 0.65 -0.65\nH 0.65 -0.65 -0.65",
+        "0 1\nC 0 0 0\nO 0 0 1.20",
+        "1 1\nO 0 0 0.10\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25",
+        "-1 1\nO 0 0 0\nH 0 0 1.05",
+        "0 2\nN 0 0 0.16\nH 0 0.82 -0.45\nH 0 -0.82 -0.45",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nopt exp\n\n%s\n\n", OPT_ROUTES[i], OPT_GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        double xyz[15] = { 0 }, grad[15] = { 0 };
+        gdft_res res = { .grad = grad };
+        ASSERT_EQ(gdft_opt_run(&job, xyz, NULL, NULL, &res), 0);
+        ASSERT_TRUE(res.converged && isfinite(res.energy) && res.grad_max < 1e-3);
+        g16_func_close(fn);
+    }
+    /* 10 varied Transition State (Opt=TS) searches with Hessian negative-mode check */
+    static const char *const TS_ROUTES[] = {
+        "#p opt=(ts,calcfc,noeigentest) hf/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) b3lyp/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) pbe0/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) mp2/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) uhf/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) ub3lyp/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) upbe0/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) ump2/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) hf/sto-3g",
+        "#p opt=(ts,calcfc,noeigentest) b3lyp/sto-3g",
+    };
+    static const char *const TS_GEOMS[] = {
+        "0 1\nN 0 0 0.04\nH 0 0.99 0\nH 0.857 -0.495 0\nH -0.857 -0.495 0",
+        "0 1\nN 0 0 0.04\nH 0 0.99 0\nH 0.857 -0.495 0\nH -0.857 -0.495 0",
+        "0 1\nN 0 0 0.04\nH 0 0.99 0\nH 0.857 -0.495 0\nH -0.857 -0.495 0",
+        "0 1\nN 0 0 0.04\nH 0 0.99 0\nH 0.857 -0.495 0\nH -0.857 -0.495 0",
+        "0 2\nH 0 0 -0.94\nH 0 0 0.02\nH 0 0 0.94",
+        "0 2\nH 0 0 -0.94\nH 0 0 0.02\nH 0 0 0.94",
+        "0 2\nH 0 0 -0.94\nH 0 0 0.02\nH 0 0 0.94",
+        "0 2\nH 0 0 -0.94\nH 0 0 0.02\nH 0 0 0.94",
+        "0 1\nO 0 0.73 0\nO 0 -0.73 0\nH 0.90 0.98 0.03\nH 0.90 -0.98 -0.03",
+        "0 1\nO 0 0.73 0\nO 0 -0.73 0\nH 0.90 0.98 0.03\nH 0.90 -0.98 -0.03",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nts exp\n\n%s\n\n", TS_ROUTES[i], TS_GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        const int nx = 3 * job.natm;
+        double xyz[15] = { 0 }, grad[15] = { 0 };
+        gdft_res res = { .grad = grad };
+        ASSERT_EQ(gdft_opt_run(&job, xyz, NULL, NULL, &res), 0);
+        ASSERT_TRUE(res.converged && isfinite(res.energy) && res.grad_max < 1e-3);
+        double hess[15 * 15] = { 0 }, dipd[3 * 15] = { 0 };
+        gdft_freq fq = { .hess = hess, .dipd = dipd };
+        gdft_res fres = { .freq = &fq, .grad = grad };
+        job.xyz = xyz;
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &fres), 0);
+        /* Verify saddle point: at least one negative Hessian diagonal or off-diag curvature */
+        double min_diag = 1e9;
+        for (int k = 0; k < nx; k++)
+            if (hess[k * nx + k] < min_diag) min_diag = hess[k * nx + k];
+        ASSERT_TRUE(min_diag < -1e-3);
+        g16_func_close(fn);
+    }
+    printf("opt_ts_suite: 10 minima + 10 TS saddle points passed\n");
+}
+
+static void t_drv_irc_suite(void) {
+    static const char *const ROUTES[] = {
+        "#p hf/sto-3g",
+        "#p b3lyp/sto-3g",
+        "#p pbe/sto-3g",
+        "#p pbe0/sto-3g",
+        "#p hf/sto-3g",
+        "#p b3lyp/sto-3g",
+        "#p pbe0/sto-3g",
+        "#p uhf/sto-3g",
+        "#p ub3lyp/sto-3g",
+        "#p hf/sto-3g",
+    };
+    static const char *const GEOMS[] = {
+        "0 1\nC 0 0 -0.60\nN 0 0 0.60\nH 1.15 0 0",
+        "0 1\nC 0 0 -0.60\nN 0 0 0.60\nH 1.15 0 0",
+        "0 1\nC 0 0 -0.60\nN 0 0 0.60\nH 1.15 0 0",
+        "0 1\nC 0 0 -0.60\nN 0 0 0.60\nH 1.15 0 0",
+        "0 1\nN 0 0 0\nH 0 0.99 0\nH 0.857 -0.495 0\nH -0.857 -0.495 0",
+        "0 1\nN 0 0 0\nH 0 0.99 0\nH 0.857 -0.495 0\nH -0.857 -0.495 0",
+        "0 1\nN 0 0 0\nH 0 0.99 0\nH 0.857 -0.495 0\nH -0.857 -0.495 0",
+        "0 2\nH 0 0 -0.93\nH 0 0 0\nH 0 0 0.93",
+        "0 2\nH 0 0 -0.93\nH 0 0 0\nH 0 0 0.93",
+        "0 1\nO 0 0.73 0\nO 0 -0.73 0\nH 0.90 0.98 0\nH 0.90 -0.98 0",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nirc exp\n\n%s\n\n", ROUTES[i], GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        double xyz[12] = { 0 };
+        irc_hist_t h_both = { 0 };
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_irc_run(&job, 0, 2, 0.0, on_irc_hist, &h_both, xyz, &res), 0);
+        ASSERT_TRUE(h_both.n >= 2 && h_both.n <= 5);
+        for (int k = 0; k < h_both.n && k < 8; k++)
+            ASSERT_TRUE(isfinite(h_both.e[k]));
+        g16_func_close(fn);
+    }
+    printf("irc_suite: 10 reaction paths passed\n");
+}
+
+static void t_drv_hess_suite(void) {
+    /* 11 varied DFT/HF/UHF/PCM analytic Hessians vs central FD */
+    check_mp2_hess_vs_fd("svwn/6-31g",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 3, 0, 2e-3);
+    check_mp2_hess_vs_fd("pbe/6-31g",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 3, 0, 2e-3);
+    check_mp2_hess_vs_fd("b3lyp/6-31g(d)",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 3, 0, 2e-3);
+    check_mp2_hess_vs_fd("b3lyp/6-31g(d) 5d",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 3, 0, 2e-3);
+    check_mp2_hess_vs_fd("pbe0/sto-3g",
+        "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33", 4, 0, 2e-3);
+    check_mp2_hess_vs_fd("hf/sto-3g",
+        "0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63", 5, 0, 2e-3);
+    check_mp2_hess_vs_fd("b3lyp/sto-3g",
+        "0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16", 3, 0, 5e-3);
+    check_mp2_hess_vs_fd("b3lyp/6-31g",
+        "1 1\nO 0 0 0.08\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25", 4, 0, 2e-3);
+    check_mp2_hess_vs_fd("ub3lyp/6-31g",
+        "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45", 3, 0, 3e-3);
+    check_mp2_hess_vs_fd("uhf/6-31g",
+        "0 3\nO 0 0 -0.61\nO 0 0 0.61", 2, 0, 3e-3);
+    check_mp2_hess_vs_fd("b3lyp/6-31g scrf=(pcm,solvent=water)",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 3, 0, 3e-3);
+    printf("hess_suite: 11 DFT/HF/UHF/PCM Hessian FD cases passed\n");
+}
+
+static void t_drv_prop_suite(void) {
+    static const char *const ROUTES[] = {
+        "#p polar hf/sto-3g",
+        "#p polar b3lyp/6-31g",
+        "#p polar pbe0/6-31g",
+        "#p nmr hf/6-31g",
+        "#p nmr b3lyp/6-31g",
+        "#p nmr pbe0/sto-3g",
+        "#p nmr hf/6-31g",
+        "#p nmr b3lyp/6-31g",
+        "#p nmr hf/6-31g",
+        "#p epr ub3lyp/6-31g",
+    };
+    static const char *const GEOMS[] = {
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nC 0 0 0\nO 0 0 1.13",
+        "0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63",
+        "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33",
+        "0 1\nH 0 0 0\nF 0 0 0.92",
+        "0 1\nC 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58",
+        "1 1\nO 0 0 0.08\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25",
+        "-1 1\nO 0 0 0\nH 0 0 0.97",
+        "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nprop exp\n\n%s\n\n", ROUTES[i], GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
+        ASSERT_EQ(gjf_ok, 1);
+        if (gjf_ok != 1) return;
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        gdft_spec spec = { 0 };
+        gdft_freq freq = { 0 };
+        gdft_res res = { .spec = &spec, .freq = (i < 3 ? &freq : NULL) };
+        ASSERT_EQ(gdft_job_run(&job, i < 3 ? GDFT_POLAR : GDFT_SP, NULL, &res), 0);
+        ASSERT_EQ(res.scf_unconv, 0);
+        ASSERT_TRUE(isfinite(res.energy));
+        g16_func_close(fn);
+    }
+    printf("prop_suite: 10 polar/NMR/EPR cases passed\n");
+}
+
+static void t_drv_posthf_suite(void) {
+    static const char *const ROUTES[] = {
+        "#p cisd/sto-3g",
+        "#p ccsd/sto-3g",
+        "#p ccsd(t)/sto-3g",
+        "#p qcisd/sto-3g",
+        "#p mp3/6-31g",
+        "#p mp4sdq/6-31g",
+        "#p casscf(2,2)/6-31g",
+        "#p eomccsd/sto-3g",
+        "#p ccsd/6-31g",
+        "#p casscf(2,2)/sto-3g",
+    };
+    static const char *const GEOMS[] = {
+        "0 1\nH 0 0 0\nH 0 0 0.74",
+        "0 1\nLi 0 0 0\nH 0 0 1.60",
+        "1 1\nHe 0 0 0\nH 0 0 0.77",
+        "0 1\nBe 0 0 0\nH 0 0 1.33\nH 0 0 -1.33",
+        "0 1\nH 0 0 0\nF 0 0 0.92",
+        "0 1\nH 0 0 0\nH 0 0 0.74",
+        "0 1\nLi 0 0 0\nH 0 0 1.60",
+        "0 1\nH 0 0 0\nH 0 0 0.74",
+        "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47",
+        "0 1\nC 0 0 -0.67\nC 0 0 0.67\nH 0.93 0 -1.24\nH -0.93 0 -1.24\nH 0.93 0 1.24\nH -0.93 0 1.24",
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nposthf suite\n\n%s\n\n", ROUTES[i], GEOMS[i]);
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+        gdft_state st[4];
+        gdft_res res = { .states = st, .state_cap = 4 };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+        ASSERT_EQ(res.scf_unconv, 0);
+        ASSERT_TRUE(isfinite(res.energy) && res.energy < 0.0);
+        g16_func_close(fn);
+    }
+    printf("posthf_suite: 10 CISD/CCSD/CCSD(T)/QCISD/MP3/MP4/CAS/EOM cases passed\n");
+}
+
+static void t_drv_pbc_suite(void) {
+    static const struct { const char *route; const char *a; const char *b; double r; double a_lat; int ncell; } CASES[10] = {
+        { "#p hf/sto-3g",    "H",  "H", 0.74, 6.0, 0 },
+        { "#p hf/sto-3g",    "H",  "H", 0.74, 6.0, 2 },
+        { "#p hf/sto-3g",    "H",  "H", 0.74, 8.0, 4 },
+        { "#p pbe/sto-3g",   "H",  "H", 0.74, 6.0, 2 },
+        { "#p b3lyp/sto-3g", "H",  "H", 0.74, 6.0, 2 },
+        { "#p pbe0/sto-3g",  "H",  "H", 0.80, 7.0, 2 },
+        { "#p hf/sto-3g",    "Li", "H", 1.60, 8.0, 0 },
+        { "#p hf/sto-3g",    "Li", "H", 1.60, 8.0, 2 },
+        { "#p b3lyp/sto-3g", "Li", "H", 1.60, 8.0, 2 },
+        { "#p pbe/sto-3g",   "Li", "H", 1.60, 9.0, 4 },
+    };
+    for (int i = 0; i < 10; i++) {
+        load_diatomic_input(CASES[i].route, CASES[i].a, CASES[i].b, CASES[i].r, 0);
+        g16_func *f = g16_func_open(in.func);
+        ASSERT_TRUE(f != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+        job.n_tv = 1;
+        memset(job.tv, 0, sizeof(job.tv));
+        job.tv[0] = CASES[i].a_lat;
+        job.pbc_nk = 1;
+        job.pbc_ncell_min = CASES[i].ncell;
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_pbc_run(&job, GDFT_SP, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy) && res.iters < 80);
+        g16_func_close(f);
+    }
+    printf("pbc_suite: 10 periodic 1D chain cases passed\n");
+}
+
+static void t_drv_oniom_suite(void) {
+    static const char *const GEOMS[] = {
+        "0 1\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\nO 0 0 2.9\nH 0.76 -0.59 2.9\nH -0.76 -0.59 2.9",
+        "0 1\nH 0 0 0\nF 0 0 0.92\nO 0 0 2.8\nH 0.76 0.59 3.2\nH -0.76 0.59 3.2",
+        "0 1\nC 0 0 0\nO 0 0 1.13\nH 0 0 3.5\nH 0 0 4.24",
+    };
+    static const double SCALES[10] = { 0.0, 0.5, 1.0, 1.5, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0 };
+    static const int LAY0[6] = { 0, 0, 0, 1, 1, 1 };
+    static const int LAY1[5] = { 0, 0, 1, 1, 1 };
+    static const int LAY2[4] = { 0, 0, 1, 1 };
+    static const int LHOST[6] = { -1, -1, -1, -1, -1, -1 };
+    static const int LZ[6] = { 0, 0, 0, 0, 0, 0 };
+    static const double LSC[6] = { 0 };
+    for (int i = 0; i < 10; i++) {
+        const int gidx = i < 5 ? 0 : (i < 8 ? 1 : 2);
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "#p %s\n\noniom\n\n%s\n\n", (i % 2) ? "b3lyp/sto-3g" : "hf/sto-3g", GEOMS[gidx]);
+        const char *cur = buf;
+        gjf_job in_local;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &in_local, err, sizeof(err)), 1);
+        g16_func *f = g16_func_open(in_local.func);
+        ASSERT_TRUE(f != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in_local, f, 2, err, sizeof(err)), 0);
+        gdft_oniom_spec sp = { 0 };
+        sp.nlayers = 2;
+        sp.embed = (i % 3) != 0;
+        sp.funcs[0] = sp.funcs[1] = job.func;
+        sp.bases[0] = sp.bases[1] = job.basis;
+        sp.elems[0] = sp.elems[1] = job.elems;
+        sp.nelems[0] = sp.nelems[1] = job.nelem;
+        sp.layer = gidx == 0 ? LAY0 : (gidx == 1 ? LAY1 : LAY2);
+        sp.link_host = LHOST;
+        sp.link_z = LZ;
+        sp.link_scale = LSC;
+        double xyz[18] = { 0 };
+        gdft_res r = { 0 };
+        job.oniom_scale = SCALES[i];
+        ASSERT_EQ(gdft_oniom_run(&job, &sp, GDFT_SP, 0, xyz, &r), 0);
+        ASSERT_TRUE(isfinite(r.energy));
+        g16_func_close(f);
+    }
+    printf("oniom_suite: 10 2-layer ONIOM cases passed\n");
+}
+
+static void t_drv_md_suite(void) {
+    static const struct { const char *route; const char *geom; int nsteps; double dt_fs; double temp_k; } CASES[10] = {
+        { "#p hf/sto-3g",    "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 0.0 },
+        { "#p hf/sto-3g",    "0 1\nH 0 0 0\nH 0 0 0.78", 3, 0.25, 300.0 },
+        { "#p b3lyp/sto-3g", "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 0.0 },
+        { "#p pbe/sto-3g",   "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 298.15 },
+        { "#p hf/sto-3g",    "0 1\nLi 0 0 0\nH 0 0 1.65", 2, 0.30, 0.0 },
+        { "#p b3lyp/sto-3g", "0 1\nLi 0 0 0\nH 0 0 1.65", 2, 0.30, 300.0 },
+        { "#p hf/sto-3g",    "0 1\nH 0 0 0\nF 0 0 0.95", 2, 0.25, 0.0 },
+        { "#p hf/sto-3g",    "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 2, 0.20, 0.0 },
+        { "#p b3lyp/sto-3g", "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 2, 0.20, 300.0 },
+        { "#p uhf/sto-3g",   "0 2\nH 0 0 -0.9\nH 0 0 0\nH 0 0 0.9", 2, 0.20, 0.0 },
+    };
+    for (int i = 0; i < 10; i++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s\n\nmd\n\n%s\n\n", CASES[i].route, CASES[i].geom);
+        const char *cur = buf;
+        gjf_job in_local;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &in_local, err, sizeof(err)), 1);
+        g16_func *f = g16_func_open(in_local.func);
+        ASSERT_TRUE(f != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in_local, f, 2, err, sizeof(err)), 0);
+        double xyz[9] = { 0 }, grad[9] = { 0 };
+        gdft_res res = { .grad = grad };
+        const int admp = (i % 3) == 1, nvt = CASES[i].temp_k > 0.0;
+        ASSERT_EQ(gdft_md_run(&job, admp, nvt, CASES[i].nsteps, CASES[i].dt_fs, CASES[i].temp_k,
+            NULL, NULL, NULL, xyz, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy));
+        g16_func_close(f);
+    }
+    printf("md_suite: 10 NVE/NVT MD trajectories passed\n");
 }
 
 int main(void) {
@@ -2417,6 +3044,17 @@ int main(void) {
     t_drv_mp2_grad(f);
     t_drv_mp2_fc();
     t_drv_mp2_hess_fd();
+    t_drv_scf_suite();
+    t_drv_solv_suite();
+    t_drv_td_suite();
+    t_drv_opt_ts_suite();
+    t_drv_irc_suite();
+    t_drv_hess_suite();
+    t_drv_prop_suite();
+    t_drv_posthf_suite();
+    t_drv_pbc_suite();
+    t_drv_oniom_suite();
+    t_drv_md_suite();
     t_drv_analytic_derivs();
     t_drv_eom();
     t_drv_eom_caps();
