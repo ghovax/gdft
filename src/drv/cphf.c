@@ -702,10 +702,13 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                 for (int64_t e = 0; !status && e < ns * nx * nn; e++)
                     nuc->fock_d[e] += sk.fock[e];
             }
+            const int saved_u = (bl->get_threads && job->nthreads > 1 && nxu > 1) ? bl->get_threads() : 0;
+            if (bl->set_threads && job->nthreads > 1 && nxu > 1)
+                bl->set_threads(1);
             for (int s = 0; s < ns && !status; s++) {
                 const int64_t o = c.no[s], v = c.nv[s];
                 const float *Cs = c.all[s];
-#pragma omp parallel for schedule(dynamic, 1) if (job->nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(job->nthreads) schedule(dynamic, 1) if (job->nthreads > 1 && nxu > 1)
                 for (int64_t xu = 0; xu < nxu; xu++) {
                     const int64_t x = use_sym ? pgo.u_map[xu] : xu;
                     const gdft_mark xam = gdft_arena_mark();
@@ -752,6 +755,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                     gdft_arena_free(xam);
                 }
             }
+            if (bl->set_threads && saved_u > 0)
+                bl->set_threads(saved_u);
         }
         if (!status && out->polard) {
             memset(out->polard, 0, (size_t)(9 * nx) * sizeof(double));
