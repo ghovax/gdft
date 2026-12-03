@@ -62,10 +62,27 @@ static int run_steps(FILE *out, const char *text, const char *scratch, const cha
             break;
         }
         nsteps++;
-        const char *env = getenv("GAUSS_PDEF");
-        int nthreads = job->nproc ? job->nproc : env ? atoi(env)
-                                                     : 1;
+        /* Ignore restrictive %nprocshared directives and pick full available hardware concurrency unless capped via env. */
+        int nthreads = 0;
+        const char *env_vars[] = { "GDFT_NTHREADS", "OMP_NUM_THREADS", "SLURM_CPUS_PER_TASK" };
+        for (int ei = 0; ei < 3 && nthreads <= 0; ei++) {
+            const char *v = getenv(env_vars[ei]);
+            if (v && *v) {
+                int parsed = atoi(v);
+                if (parsed > 0)
+                    nthreads = parsed;
+            }
+        }
+        if (nthreads <= 0) {
+#ifdef _OPENMP
+            nthreads = omp_get_num_procs();
+#else
+            long nprocs = sysconf(_SC_NPROCESSORS_ONLN);
+            nthreads = nprocs > 0 ? (int)nprocs : 1;
+#endif
+        }
         nthreads = nthreads > 0 ? nthreads : 1;
+        job->nproc = nthreads;
 #ifdef _OPENMP
         omp_set_num_threads(nthreads);
 #endif
