@@ -252,39 +252,54 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     return failed;
 }
 
-/* x (naux, m) <- L^-T x in float32, threads owning column blocks */
-static void colsolve(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads) {
+/* x (naux, m) <- R x = D L^-T x in place via double-precision dtrsm, Cholesky factors only */
+void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
+    if (!mf->low || m <= 0 || n <= 0)
+        return;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
+        double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
 #pragma omp for schedule(dynamic, 1) nowait
         for (int64_t h0 = 0; h0 < m; h0 += TRSM_NB) {
             const int64_t wid = m - h0 < TRSM_NB ? m - h0 : TRSM_NB;
-            blas->strsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0f, mf->lowf, n, x + h0, m);
+            if (!blk) {
+                blas->strsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0f, mf->lowf, n, x + h0, m);
+                for (int64_t p = 0; p < n; p++) {
+                    const float s = (float)mf->scl[p];
+                    float *restrict xp = x + p * m + h0;
+#pragma omp simd
+                    for (int64_t e = 0; e < wid; e++)
+                        xp[e] *= s;
+                }
+                continue;
+            }
+            for (int64_t p = 0; p < n; p++) {
+                const float *restrict xp = x + p * m + h0;
+                double *restrict bp = blk + p * wid;
+#pragma omp simd
+                for (int64_t e = 0; e < wid; e++)
+                    bp[e] = (double)xp[e];
+            }
+            blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
+            const double *restrict scl = mf->scl;
+            for (int64_t p = 0; p < n; p++) {
+                const double sp = scl[p];
+                float *restrict xp = x + p * m + h0;
+                const double *restrict bp = blk + p * wid;
+#pragma omp simd
+                for (int64_t e = 0; e < wid; e++)
+                    xp[e] = (float)(sp * bp[e]);
+            }
         }
     }
     if (blas->set_threads)
         blas->set_threads(saved);
-}
-
-/* x (naux, m) <- R x = D L^-T x in place, Cholesky factors only */
-void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads) {
-    GDFT_SPAN_FN("ints");
-    colsolve(blas, mf, m, x, nthreads);
-#pragma omp parallel num_threads(nthreads)
-    {
-        GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
-        for (int64_t p = 0; p < mf->naux; p++) {
-            const float s = (float)mf->scl[p];
-            for (int64_t e = 0; e < m; e++)
-                x[p * m + e] *= s;
-        }
-    }
 }
 
 /* facs (nfit, n, n) = R^T raw of packed raw (naux, pairs); the Cholesky path overwrites raw on the way.
