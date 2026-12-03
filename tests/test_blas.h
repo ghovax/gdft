@@ -563,8 +563,23 @@ static void _sgetrs(const char *trans, const int64_t *np, const int64_t *nrhsp, 
 #else
 #include <cblas.h>
 #ifdef GDFT_HAVE_OPENBLAS
+#include <stdatomic.h>
 void openblas_set_num_threads(int);
 int openblas_get_num_threads(void);
+static _Atomic int _gdft_ob_threads = -1;
+static inline void _gdft_ob_set_threads(int n) {
+    if (n < 1)
+        n = 1;
+    int prev = atomic_load_explicit(&_gdft_ob_threads, memory_order_relaxed);
+    if (prev == n)
+        return;
+    atomic_store_explicit(&_gdft_ob_threads, n, memory_order_relaxed);
+    openblas_set_num_threads(n);
+}
+static inline int _gdft_ob_get_threads(void) {
+    int prev = atomic_load_explicit(&_gdft_ob_threads, memory_order_relaxed);
+    return prev > 0 ? prev : openblas_get_num_threads();
+}
 #endif
 /* GDFT_ILP64: link an OpenBLAS built with 64-bit integers */
 #ifdef GDFT_ILP64
@@ -712,8 +727,8 @@ static inline gdft_blas test_blas(void) {
         .dgemm = _dgemm,
         .sgemm = _sgemm,
 #ifdef GDFT_HAVE_OPENBLAS
-        .set_threads = openblas_set_num_threads,
-        .get_threads = openblas_get_num_threads,
+        .set_threads = _gdft_ob_set_threads,
+        .get_threads = _gdft_ob_get_threads,
 #else
         .set_threads = NULL,
         .get_threads = NULL,
