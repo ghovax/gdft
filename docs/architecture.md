@@ -29,7 +29,7 @@
 | `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint |
 | `scf/excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |
 | `geom/geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
-| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, effective core potential quadrature (`ecpq.c`), SAD guess, SCF, density fitting, gradients, TDA/RPA and excited gradients, redundant-internal-coordinate optimizer (`ic.c`, `opt.c`), checkpoint state; libcint and libxc arrive as function pointers |
+| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, effective core potential quadrature (`ecpq.c`), SAD guess, SCF, density fitting, gradients, TDA/RPA and excited gradients, subsystem trees (`scf/`, `opt/`, `hess/`, `td/`, `mp2/`, `cc/`, `solv/`, `prop/`, `disp/`), redundant-internal-coordinate optimizer (`opt/ic.c`, `opt/opt.c`), checkpoint state; libcint and libxc arrive as function pointers |
 
 ## Numerics and Memory Model
 

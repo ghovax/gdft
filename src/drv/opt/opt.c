@@ -1,0 +1,428 @@
+#include "priv.h"
+
+static void mdl_free(mdl_t *m) {
+    free(m->ic), free(m->hess), free(m->q), free(m->q_prev), free(m->g), free(m->g_prev), free(m->pg);
+    free(m->crd), free(m->dq), free(m->eig), free(m->diis_q), free(m->diis_g);
+    m->ic = NULL, m->hess = m->q = m->q_prev = m->g = m->g_prev = m->pg = NULL;
+    m->crd = NULL, m->dq = m->eig = m->diis_q = m->diis_g = NULL;
+    m->diis_n = 0, m->n_bfgs = 0;
+}
+
+static void mdl_coords(const mdl_t *m, gdft_coord *crd) {
+    for (int i = 0; i < m->nq; i++) {
+        crd[i] = (gdft_coord) { .kind = GDFT_IC_CART, .at = { i / 3, i % 3 } };
+        if (!m->ic)
+            continue;
+        crd[i].kind = m->ic[i].kind;
+        memcpy(crd[i].at, m->ic[i].at, sizeof(crd[i].at));
+    }
+}
+
+/* storage of the record of a step, once the coordinates are known */
+static int mdl_record(mdl_t *m) {
+    const size_t nq = (size_t)m->nq;
+    m->crd = malloc(nq * sizeof(*m->crd)), m->dq = calloc(nq, sizeof(float)), m->eig = calloc(nq, sizeof(float));
+    m->diis_q = calloc((size_t)OPT_DIIS_MAX * nq, sizeof(float));
+    m->diis_g = calloc((size_t)OPT_DIIS_MAX * nq, sizeof(float));
+    m->diis_n = 0, m->n_bfgs = 0;
+    if (!m->crd || !m->dq || !m->eig || !m->diis_q || !m->diis_g)
+        return -1;
+    mdl_coords(m, m->crd);
+    return 0;
+}
+
+/* b (nq, dof), gi = (b^T b)^+ (dof, dof); returns the rank. */
+static void mdl_init(mdl_t *m, const gdft_job *job, const float *x, int internals) {
+    GDFT_SPAN_FN("drv");
+    mdl_free(m);
+    const int natm = m->natm, dof = m->dof;
+    const gdft_mark amark = gdft_arena_mark();
+    float *proj = gdft_take((size_t)(dof * dof) * sizeof(float));
+    const int nvib = opt_rigid_proj(natm, x, proj);
+    gdft_arena_free(amark);
+    m->nq = internals && natm > 1 ? gdft_ic_init(natm, job->z, x, &m->ic) : 0;
+    if (m->nq) {
+        const gdft_mark bmark = gdft_arena_mark();
+        float *q = gdft_take((size_t)m->nq * sizeof(float)), *b = gdft_take((size_t)m->nq * (size_t)dof * sizeof(float));
+        float *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
+        if (bmat_pinv(m, x, q, b, gi) < nvib)
+            m->nq = 0;
+        gdft_arena_free(bmark);
+    }
+    if (!m->nq) {
+        free(m->ic);
+        m->ic = NULL;
+        m->nq = dof;
+    }
+    const size_t nq = (size_t)m->nq;
+    m->hess = calloc(nq * nq, sizeof(float));
+    m->q = calloc(nq, sizeof(float)), m->q_prev = calloc(nq, sizeof(float));
+    m->g = calloc(nq, sizeof(float)), m->g_prev = calloc(nq, sizeof(float)), m->pg = calloc(nq, sizeof(float));
+    for (int i = 0; i < m->nq; i++)
+        m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : 1.0f;
+    mdl_record(m);
+}
+
+/* model of a stored state; the coordinates are restored, not rebuilt from the current geometry */
+static int mdl_load(mdl_t *m, const gdft_ckopt *o) {
+    mdl_free(m);
+    const size_t nq = (size_t)o->nq;
+    if (o->nq <= 0 || (o->internals ? o->icsize != (int)sizeof(gdft_ic) || !o->ic : o->nq != m->dof))
+        return -1;
+    m->nq = o->nq;
+    m->hess = malloc(nq * nq * sizeof(float));
+    m->q = calloc(nq, sizeof(float)), m->q_prev = malloc(nq * sizeof(float));
+    m->g = calloc(nq, sizeof(float)), m->g_prev = malloc(nq * sizeof(float)), m->pg = calloc(nq, sizeof(float));
+    if (o->internals)
+        m->ic = malloc(nq * sizeof(gdft_ic));
+    if (!m->hess || !m->q || !m->q_prev || !m->g || !m->g_prev || (o->internals && !m->ic))
+        return -1;
+    memcpy(m->hess, o->hess, nq * nq * sizeof(float));
+    memcpy(m->q_prev, o->q_prev, nq * sizeof(float));
+    memcpy(m->g_prev, o->g_prev, nq * sizeof(float));
+    if (o->internals)
+        memcpy(m->ic, o->ic, nq * sizeof(gdft_ic));
+    return mdl_record(m);
+}
+
+/* copy of the model and geometry; the scalar members are set by the caller */
+static int mdl_store(const mdl_t *m, const double *at, gdft_ckopt *o) {
+    gdft_ckopt_free(o);
+    const size_t nq = (size_t)m->nq;
+    o->nq = m->nq, o->internals = m->ic != NULL, o->icsize = (int)sizeof(gdft_ic);
+    o->hess = malloc(nq * nq * sizeof(float));
+    o->q_prev = malloc(nq * sizeof(float)), o->g_prev = malloc(nq * sizeof(float));
+    o->at = malloc((size_t)m->dof * sizeof(double));
+    if (m->ic)
+        o->ic = malloc(nq * sizeof(gdft_ic));
+    if (!o->hess || !o->q_prev || !o->g_prev || !o->at || (m->ic && !o->ic))
+        return gdft_ckopt_free(o), -1;
+    memcpy(o->hess, m->hess, nq * nq * sizeof(float));
+    memcpy(o->q_prev, m->q_prev, nq * sizeof(float));
+    memcpy(o->g_prev, m->g_prev, nq * sizeof(float));
+    memcpy(o->at, at, (size_t)m->dof * sizeof(double));
+    if (m->ic)
+        memcpy(o->ic, m->ic, nq * sizeof(gdft_ic));
+    return 0;
+}
+
+int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q) {
+    GDFT_SPAN_FN("drv");
+    const int natm = job->natm, dof = 3 * natm;
+    float *x = malloc((size_t)dof * sizeof(float));
+    if (!x || natm <= 0)
+        return free(x), -1;
+    mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof };
+    const gdft_ckopt *keep = job->opt_restart && job->ck ? &job->ck->opt : NULL;
+    for (int i = 0; i < dof; i++)
+        x[i] = (float)(keep && keep->at ? keep->at[i] : job->xyz[i]);
+    int nq = -1;
+    if (job->opt_restart ? keep && keep->at && !mdl_load(&m, keep) : (mdl_init(&m, job, x, 1), m.crd != NULL)) {
+        nq = m.nq;
+        if (nq <= cap) {
+            mdl_coords(&m, crd);
+            if (m.ic)
+                gdft_ic_bmat(m.ic, nq, natm, x, q, NULL);
+            else
+                memcpy(q, x, (size_t)dof * sizeof(float));
+        }
+    }
+    mdl_free(&m);
+    free(x);
+    return nq;
+}
+
+int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res) {
+    GDFT_SPAN_FN("drv");
+    const int natm = job->natm, dof = 3 * natm;
+    if (natm <= 0)
+        return -1;
+    double *g_user = res->grad;
+    gdft_prop *prop = res->prop;
+    gdft_state *states = res->states;
+    const int state_cap = res->state_cap;
+    memset(res, 0, sizeof(*res));
+    res->grad = g_user, res->prop = prop;
+    res->states = states, res->state_cap = state_cap;
+    float *vec = calloc((size_t)(4 * dof), sizeof(float));
+    float *xyz = vec, *next = vec + dof, *g_proj = vec + 2 * dof, *g_cart = vec + 3 * dof;
+    /* the job interface takes the geometry and returns the gradient and energy in double */
+    double *wide = calloc((size_t)(3 * dof), sizeof(double));
+    double *at = wide, *got = wide + dof, *last = wide + 2 * dof;
+    float *proj = malloc((size_t)(dof * dof) * sizeof(float));
+    for (int i = 0; i < dof; i++)
+        at[i] = job->xyz[i], xyz[i] = (float)job->xyz[i];
+    if (!job->opt_restart && job->opt_ts == 2 && job->qst_xyz2) {
+        /* LST/QST2 synchronous transit: scan t in (0,1) along reactant->product to locate TS guess */
+        static const double TS_T[5] = { 0.2, 0.35, 0.5, 0.65, 0.8 };
+        double e_best = -1e30, t_best = 0.5;
+        double *qpt = malloc((size_t)dof * sizeof(double));
+        if (qpt) {
+            for (int k = 0; k < 5; k++) {
+                const double t = TS_T[k];
+                for (int i = 0; i < dof; i++)
+                    qpt[i] = (1.0 - t) * job->xyz[i] + t * job->qst_xyz2[i];
+                gdft_job qp = *job;
+                qp.xyz = qpt;
+                gdft_res qr = { 0 };
+                if (gdft_job_run(&qp, GDFT_SP, NULL, &qr) == 0 && !qr.scf_unconv && qr.energy > e_best)
+                    e_best = qr.energy, t_best = t;
+            }
+            for (int i = 0; i < dof; i++)
+                at[i] = (1.0 - t_best) * job->xyz[i] + t_best * job->qst_xyz2[i], xyz[i] = (float)at[i];
+            free(qpt);
+        }
+    } else if (!job->opt_restart && job->opt_ts == 3 && job->qst_xyz3) {
+        for (int i = 0; i < dof; i++)
+            at[i] = job->qst_xyz3[i], xyz[i] = (float)at[i];
+    }
+    mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof };
+    gdft_warm warm = { NULL, 0 };
+    const float oc = job->opt_conv > 0.0f ? job->opt_conv : 1.0f;
+    const float trmin = oc * GDFT_OPT_DMAX;
+    const float tight_fmax = 4.0f * oc * GDFT_OPT_FMAX;
+    const float tight_err = 0.1f * oc * GDFT_OPT_FMAX;
+    const float gdiis_gmax = 10.0f * oc * GDFT_OPT_FMAX;
+    const float trmax_auto = 0.35f * sqrtf((float)dof / 3.0f);
+    const float trmax = job->opt_maxstep > 0.0f ? job->opt_maxstep : (trmax_auto < 0.8f ? 0.8f : (trmax_auto > 1.2f ? 1.2f : trmax_auto));
+    const float tr0 = 0.3f * sqrtf((float)dof / 9.0f);
+    float trust = (tr0 < 0.3f ? 0.3f : (tr0 > 0.5f ? 0.5f : tr0));
+    if (trust > trmax)
+        trust = trmax;
+    float pred = 0.0f, fmax = 1.0f;
+    double e_last = 0.0, e_best = 1e30;
+    double *at_best = malloc((size_t)dof * sizeof(double));
+    float *g_best = calloc((size_t)dof, sizeof(float));
+    int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0, n_reject = 0;
+    const int maxit = job->opt_maxit > 0 ? job->opt_maxit : GDFT_OPT_MAXIT;
+    gdft_ckopt *keep = job->ck ? &job->ck->opt : NULL;
+    if (job->opt_restart) {
+        if (!keep || !keep->at || mdl_load(&m, keep)) {
+            status = -1;
+        } else {
+            for (int i = 0; i < dof; i++)
+                at[i] = keep->at[i], xyz[i] = (float)at[i];
+            done = keep->nstep, update = keep->update, clamped = keep->clamped;
+            trust = keep->trust, pred = keep->pred, fmax = keep->fmax, e_last = keep->e_last;
+        }
+    } else {
+        if (keep)
+            gdft_ckopt_free(keep);
+        mdl_init(&m, job, xyz, 1);
+    }
+    if (trust > trmax)
+        trust = trmax;
+    memcpy(last, at, (size_t)dof * sizeof(double));
+    if (at_best)
+        memcpy(at_best, at, (size_t)dof * sizeof(double));
+    for (nstep = done + 1; !status && nstep <= done + maxit; nstep++) {
+        GDFT_SPAN(sp, "drv", "opt_step");
+        GDFT_SPAN_ARG(sp, "step", nstep);
+        gdft_job pt = *job;
+        pt.xyz = at;
+        if (nstep > 1 && fmax < tight_fmax && (pt.scf_err == 0.0 || pt.scf_err > (double)tight_err))
+            pt.scf_err = (double)tight_err;
+        const int want_fc = job->opt_calcfc == 2 || (job->opt_calcfc == 1 && nstep == 1);
+        double *h_cart = want_fc ? calloc((size_t)(dof * dof), sizeof(double)) : NULL;
+        double *dipd = want_fc ? calloc((size_t)(3 * dof), sizeof(double)) : NULL;
+        gdft_freq freq_buf = { .hess = h_cart, .dipd = dipd };
+        gdft_res one = { .grad = got, .freq = want_fc ? &freq_buf : NULL, .states = states, .state_cap = state_cap, .prop = res->prop };
+        if ((want_fc && (!h_cart || !dipd)) || gdft_job_run(&pt, want_fc ? GDFT_FREQ : GDFT_FORCE, &warm, &one) != 0) {
+            free(h_cart), free(dipd);
+            status = -1;
+            break;
+        }
+        if (one.scf_unconv) { /* no gradient, so the optimization ends at this geometry */
+            memcpy(last, at, (size_t)dof * sizeof(double));
+            res->energy = one.energy, res->scf_unconv += 1, total_scf += one.iters;
+            res->s2 = one.s2, res->s2a = one.s2a;
+            if (trace) {
+                const gdft_opt_step info = { .step = nstep, .maxstep = job->opt_maxtot > 0 ? job->opt_maxtot : done + maxit, .iters = one.iters, .scf_unconv = 1, .res = &one, .opt_conv = job->opt_conv > 0.0f ? job->opt_conv : 1.0f, .energy = one.energy, .xyz = last };
+                trace(ctx, &info);
+            }
+            break;
+        }
+        memcpy(last, at, (size_t)dof * sizeof(double));
+        for (int i = 0; i < dof; i++)
+            g_cart[i] = (float)got[i];
+        total_scf += one.iters;
+        res->ck_fail += one.ck_fail;
+        res->scf_unconv += one.scf_unconv;
+        for (int s = 0; s < GDFT_ST_COUNT; s++)
+            res->stage_ms[s] += one.stage_ms[s];
+        res->energy = one.energy;
+        res->s2 = one.s2, res->s2a = one.s2a;
+        res->energy_root = one.energy_root;
+        res->nmo = one.nmo, res->s_kept = one.s_kept, res->s_dropped = one.s_dropped;
+        res->scf_rmsd = one.scf_rmsd, res->scf_etol = one.scf_etol;
+        res->n_ex = one.n_ex, res->has_osc = one.has_osc, res->td_unconv = one.td_unconv;
+        res->grad_max = one.grad_max;
+        /* there is no gradient of a root that did not converge */
+        if (one.td_unconv)
+            break;
+        double value = job->root > 0 ? one.energy_root : one.energy;
+        if (job->opt_conical) {
+            const int hi = job->root > 1 ? job->root : 1, lo = hi - 1;
+            double *glo = calloc((size_t)dof, sizeof(double));
+            if (glo) {
+                gdft_job jlo = pt;
+                jlo.root = lo;
+                gdft_res rlo = { .grad = glo, .states = states, .state_cap = state_cap };
+                if (gdft_job_run(&jlo, GDFT_FORCE, &warm, &rlo) == 0) {
+                    const double elo = lo > 0 ? rlo.energy_root : rlo.energy;
+                    const double de_ci = value - elo, ad = fabs(de_ci), sig = 3.5, alp = 0.02;
+                    value = 0.5 * (value + elo) + sig * (de_ci * de_ci) / (ad + alp);
+                    const double sgn = de_ci >= 0.0 ? 1.0 : -1.0;
+                    const double df = sig * sgn * (ad * (ad + 2.0 * alp)) / ((ad + alp) * (ad + alp));
+                    for (int i = 0; i < dof; i++) {
+                        got[i] = 0.5 * (got[i] + glo[i]) + df * (got[i] - glo[i]);
+                        g_cart[i] = (float)got[i];
+                    }
+                }
+                free(glo);
+            }
+        }
+        opt_rigid_proj(natm, xyz, proj);
+        opt_matmul(dof, dof, 1, proj, g_cart, g_proj);
+        float frms = 0.0f, w_upd = 1.0f;
+        const float de = nstep > 1 ? (float)(value - e_last) : 0.0f, depred = nstep > 1 ? pred : 0.0f;
+        const float pred_floor = 0.05f * fmax * trmin;
+        if (job->opt_ts) {
+            if (nstep > 1 && fabsf(pred) > pred_floor) {
+                const float ratio = (float)(value - e_last) / pred;
+                if (ratio < -0.5f || ratio > 2.5f) {
+                    trust = 0.7f * trust > trmin ? 0.7f * trust : trmin;
+                    w_upd = 0.5f;
+                } else if (ratio > 0.5f && ratio < 1.5f && clamped) {
+                    trust = 1.3f * trust < trmax ? 1.3f * trust : trmax;
+                }
+            }
+        } else if (nstep > 1 && pred < -pred_floor) {
+            const float ratio = (float)(value - e_last) / pred;
+            if (ratio < 0.0f) {
+                trust = 0.35f * trust > trmin ? 0.35f * trust : trmin;
+            } else if (ratio < 0.25f) {
+                trust = 0.5f * trust > trmin ? 0.5f * trust : trmin;
+            } else if (ratio > 0.75f && clamped) {
+                trust = 1.5f * trust < trmax ? 1.5f * trust : trmax;
+            }
+        }
+        const double reject_tol = (double)fmaxf(1e-3f, 0.25f * fabsf(pred));
+        const int reject = (!job->opt_ts && nstep > 1 && n_reject < 2 && value > e_best + reject_tol && at_best != NULL);
+        if (reject)
+            n_reject++;
+        else
+            n_reject = 0;
+        if (!job->opt_ts && value < e_best) {
+            e_best = value;
+            if (at_best)
+                memcpy(at_best, at, (size_t)dof * sizeof(double));
+            if (g_best)
+                memcpy(g_best, g_proj, (size_t)dof * sizeof(float));
+        }
+        if (reject) {
+            trust = 0.35f * trust > trmin ? 0.35f * trust : trmin;
+            update = 0;
+            m.diis_n = 0;
+        }
+        e_last = value;
+        if (m.ic && gdft_ic_stale(m.ic, m.nq, xyz)) {
+            mdl_init(&m, job, xyz, 1);
+            update = 0;
+        }
+        if (want_fc && h_cart) {
+            mdl_set_cart_hess(&m, xyz, h_cart);
+            update = 0;
+        }
+        free(h_cart), free(dipd);
+        if (reject) {
+            /* 1D cubic Hermite overshoot interpolation between best and current geometry */
+            float alpha = 0.5f;
+            if (g_best) {
+                float g0 = 0.0f, g1 = 0.0f;
+                for (int i = 0; i < dof; i++) {
+                    const float dx = xyz[i] - (float)at_best[i];
+                    g0 += g_best[i] * dx, g1 += g_proj[i] * dx;
+                }
+                const float df = (float)(value - e_best);
+                const float d1 = g0 + g1 - 3.0f * df;
+                const float disc = d1 * d1 - g0 * g1;
+                const float d2 = sqrtf(disc > 0.0f ? disc : 0.0f);
+                const float den = g1 - g0 + 2.0f * d2;
+                if (fabsf(den) > 1e-10f) {
+                    const float a_cub = 1.0f - (g1 + d2 - d1) / den;
+                    if (isfinite(a_cub))
+                        alpha = a_cub < 0.1f ? 0.1f : (a_cub > 0.75f ? 0.75f : a_cub);
+                }
+            }
+            for (int i = 0; i < dof; i++)
+                next[i] = (float)at_best[i] + alpha * (xyz[i] - (float)at_best[i]);
+            pred = 0.0f;
+            clamped = 1;
+        } else {
+            pred = mdl_step(&m, xyz, g_proj, update, w_upd, job->opt_ts, trust, gdiis_gmax, next, &clamped);
+        }
+        update = 1;
+        const int nf = m.ic ? m.nq : dof;
+        const float *fv = m.ic ? m.pg : g_proj;
+        fmax = 0.0f, frms = 0.0f;
+        for (int i = 0; i < nf; i++) {
+            fmax = fabsf(fv[i]) > fmax ? fabsf(fv[i]) : fmax;
+            frms += fv[i] * fv[i] / nf;
+        }
+        float dmax = 0.0f, drms = 0.0f;
+        if (m.ic) {
+            for (int i = 0; i < m.nq; i++) {
+                dmax = fabsf(m.dq[i]) > dmax ? fabsf(m.dq[i]) : dmax;
+                drms += m.dq[i] * m.dq[i] / m.nq;
+            }
+        } else {
+            for (int i = 0; i < dof; i++) {
+                const float d = next[i] - xyz[i];
+                dmax = fabsf(d) > dmax ? fabsf(d) : dmax;
+                drms += d * d / dof;
+            }
+        }
+        converged = fmax < oc * GDFT_OPT_FMAX && sqrtf(frms) < oc * GDFT_OPT_FRMS && dmax < oc * GDFT_OPT_DMAX && sqrtf(drms) < oc * GDFT_OPT_DRMS;
+        GDFT_COUNTER("opt_e", value);
+        GDFT_COUNTER("opt_fm", (double)fmax);
+        GDFT_COUNTER("opt_fr", (double)sqrtf(frms));
+        GDFT_COUNTER("opt_dm", (double)dmax);
+        GDFT_COUNTER("opt_dr", (double)sqrtf(drms));
+        GDFT_COUNTER("opt_tr", (double)trust);
+        if (nstep > 1)
+            GDFT_COUNTER("opt_de", (double)de);
+        GDFT_COUNTER("opt_lam", (double)m.lambda);
+        gdft_trc_flush();
+        if (trace) {
+            const gdft_opt_model model = { .nq = m.nq, .neig = m.neig, .nbx = m.nbx, .crd = m.crd, .q = m.q, .grad = m.g, .dq = m.dq, .hess = m.hess, .eig = m.eig, .bx_cart = m.bx_cart, .bx_int = m.bx_int, .lambda = m.lambda, .trust = trust, .scale = m.scale, .pred = m.pred, .de = de, .depred = depred };
+            const gdft_opt_step info = { .step = nstep, .maxstep = job->opt_maxtot > 0 ? job->opt_maxtot : done + maxit, .converged = converged, .model = &model, .res = &one, .iters = one.iters, .scf_unconv = one.scf_unconv, .energy = res->energy, .energy_root = res->energy_root, .n_ex = one.n_ex, .has_osc = one.has_osc, .states = states, .fmax = fmax, .frms = sqrtf(frms), .dmax = dmax, .drms = sqrtf(drms), .xyz = last, .grad = got, .opt_conv = oc };
+            trace(ctx, &info);
+        }
+        /* the double geometry accumulates the steps, so rounding does not build up over an optimization */
+        if (!converged)
+            for (int i = 0; i < dof; i++)
+                at[i] += (double)(next[i] - xyz[i]), xyz[i] = (float)at[i];
+        if (keep) {
+            if (mdl_store(&m, at, keep)) {
+                res->ck_fail++;
+            } else {
+                keep->nstep = nstep, keep->converged = converged, keep->update = update, keep->clamped = clamped;
+                keep->trust = trust, keep->pred = pred, keep->fmax = fmax, keep->e_last = e_last;
+            }
+            gdft_ck_write(job, res);
+        }
+        if (converged)
+            break;
+    }
+    free(at_best), free(g_best);
+    memcpy(xyz_out, last, (size_t)dof * sizeof(double));
+    if (g_user)
+        memcpy(g_user, got, (size_t)dof * sizeof(double));
+    res->steps = nstep > done + maxit ? done + maxit : nstep;
+    res->converged = converged;
+    res->iters = total_scf;
+    mdl_free(&m);
+    free(vec), free(wide), free(proj), free(warm.dens);
+    return status;
+}

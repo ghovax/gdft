@@ -28,7 +28,6 @@ void gdft_ana_mov3(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvi
     gdft_arena_free(mark);
 }
 
-/* Symmetrize a 3x3 tensor and return isotropic average and anisotropy (polarizability or shielding). */
 int gdft_tensor_inv(const gdft_blas *blas, float *tensor, float *out_iso, float *out_aniso,
     int is_shielding) {
     GDFT_SPAN_FN("analysis");
@@ -57,7 +56,6 @@ int gdft_tensor_inv(const gdft_blas *blas, float *tensor, float *out_iso, float 
     return 0;
 }
 
-/* One 3-component block PCG update for polarizability. */
 void gdft_bpcg_step(int64_t dim, const float *precond, const float *mat_dir, float denom_flr,
     float *solution, float *resid, float *dirn, float *gamma) {
     GDFT_SPAN_FN("analysis");
@@ -89,7 +87,6 @@ void gdft_bpcg_step(int64_t dim, const float *precond, const float *mat_dir, flo
     }
 }
 
-/* Accumulate GIAO magnetic perturbed density from one spin channel. */
 void gdft_nmr_dens(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, float fac,
     const float *occ, const float *virt, const float *ovlp_mag, const float *amp,
     float *out_dens_mag) {
@@ -100,7 +97,7 @@ void gdft_nmr_dens(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvi
     if (nao <= 0 || nocc <= 0 || nvirt <= 0)
         return;
     const gdft_mark mark = gdft_arena_mark();
-    float *half = gdft_take((size_t)(nocc * nao) * sizeof(float));
+    float *half = gdft_take((size_t)(nao * (nocc > nvirt ? nocc : nvirt)) * sizeof(float));
     float *occ_ovlp = gdft_take((size_t)(nocc * nocc) * sizeof(float));
     float *orb_resp = gdft_take((size_t)(nao * nao) * sizeof(float));
     float *oo_proj = gdft_take((size_t)(nao * nao) * sizeof(float));
@@ -130,7 +127,6 @@ void gdft_nmr_dens(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvi
     gdft_arena_free(mark);
 }
 
-/* Contract diamagnetic (3, 3, nao, nao) and paramagnetic (3, nao, nao) integrals into (3, 3) shielding tensor. */
 void gdft_nmr_contract(int64_t nao, float ppm, const float *dia_int, const float *tot_dens,
     const float *para_int, const float *dens_mag, float *out_tensor) {
     GDFT_SPAN_FN("analysis");

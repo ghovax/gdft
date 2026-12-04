@@ -231,6 +231,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         }
         if (!status && job->disp > 0)
             status = gdft_disp_d3_hess(job, &m, res->freq->hess);
+        if (!status && job->smd)
+            status = gdft_smd_cds_hess(job, &m, res->freq->hess);
         if (!status) {
             const double *pl = res->freq->polar;
             GDFT_COUNTER("polar", (pl[0] + pl[4] + pl[8]) / 3.0);
