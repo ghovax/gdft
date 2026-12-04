@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define GDFT_GPU_WS_SLOTS 8
+#define GDFT_GPU_WS_SLOTS 16
 
 struct gdft_gpu_dev {
     gdft_gpu_info info;

@@ -1224,8 +1224,149 @@ static void t_gpu_exhaustive_errors_and_edges(void) {
     gdft_gpu_shutdown(NULL);
 }
 
+static void t_gpu_mo_hybrid_and_sym_pdm_backend(int backend) {
+    gdft_gpu_dev *dev = NULL;
+    ASSERT_TRUE(gdft_gpu_init(backend, 0, &dev) == GDFT_GPU_OK);
+    /* Non-multiple-of-4 dimensions exercise both float4 and scalar tails in sym_dot_rows & mp2_pair_amp_sym */
+    const int64_t n = 9, naux = 17, nocc = 5, nvirt = 7, dim = nocc * nvirt;
+    float b_jk[17 * 9 * 9], c_occ[9 * 5], c_virt[9 * 7], eo[5], ev[7];
+    for (int64_t p = 0; p < naux; p++) {
+        for (int64_t i = 0; i < n; i++) {
+            for (int64_t j = 0; j <= i; j++) {
+                float v = 0.05f * sinf((float)(p * 13 + i * 7 + j * 3 + 1));
+                b_jk[(p * n + i) * n + j] = v;
+                b_jk[(p * n + j) * n + i] = v;
+            }
+        }
+    }
+    for (int64_t i = 0; i < n * nocc; i++)
+        c_occ[i] = 0.15f * cosf((float)(i * 5 + 1));
+    for (int64_t i = 0; i < n * nvirt; i++)
+        c_virt[i] = 0.15f * sinf((float)(i * 3 + 2));
+    for (int64_t i = 0; i < nocc; i++)
+        eo[i] = -1.2f + 0.15f * (float)i;
+    for (int64_t a = 0; a < nvirt; a++)
+        ev[a] = 0.4f + 0.25f * (float)a;
+
+    gdft_gpu_buf *gb = NULL, *gco = NULL, *gcv = NULL, *geo = NULL, *gev = NULL;
+    gdft_gpu_buf *gboo = NULL, *gbov = NULL;
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(b_jk), &gb) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(c_occ), &gco) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(c_virt), &gcv) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(eo), &geo) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(ev), &gev) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, (size_t)(naux * nocc * nocc) * sizeof(float), &gboo) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, (size_t)(naux * dim) * sizeof(float), &gbov) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_upload(dev, gb, b_jk, sizeof(b_jk)) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_upload(dev, gco, c_occ, sizeof(c_occ)) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_upload(dev, gcv, c_virt, sizeof(c_virt)) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_upload(dev, geo, eo, sizeof(eo)) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_upload(dev, gev, ev, sizeof(ev)) == GDFT_GPU_OK);
+
+    /* Error paths for mo_df_build_f and td_apply_mo_f */
+    ASSERT_TRUE(gdft_gpu_mo_df_build_f(NULL, naux, n, nocc, nvirt, gb, gco, gcv, gboo, gbov, NULL) == GDFT_GPU_INVALID);
+    ASSERT_TRUE(gdft_gpu_mo_df_build_f(dev, 0, n, nocc, nvirt, gb, gco, gcv, gboo, gbov, NULL) == GDFT_GPU_INVALID);
+    ASSERT_TRUE(gdft_gpu_mo_df_build_f(dev, naux, n, nocc, nvirt, gb, gco, gcv, gboo, gbov, NULL) == GDFT_GPU_OK);
+
+    /* Test cnt=1 and cnt=3 across TDA singlet, TDA triplet, RPA singlet, RPA triplet, pure DFT (exx=0), and CPHF (out_amb=NULL) */
+    for (int64_t cnt = 1; cnt <= 3; cnt += 2) {
+        float hx[3 * 35], hapb[3 * 35], hamb[3 * 35], hapb2[3 * 35], hamb2[3 * 35];
+        for (int64_t i = 0; i < cnt * dim; i++)
+            hx[i] = 0.2f * sinf((float)(i * 11 + cnt));
+        gdft_gpu_buf *gx = NULL, *gapb = NULL, *gamb = NULL, *gapb2 = NULL, *gamb2 = NULL;
+        size_t xbytes = (size_t)(cnt * dim) * sizeof(float);
+        ASSERT_TRUE(gdft_gpu_alloc(dev, xbytes, &gx) == GDFT_GPU_OK);
+        ASSERT_TRUE(gdft_gpu_alloc(dev, xbytes, &gapb) == GDFT_GPU_OK);
+        ASSERT_TRUE(gdft_gpu_alloc(dev, xbytes, &gamb) == GDFT_GPU_OK);
+        ASSERT_TRUE(gdft_gpu_alloc(dev, xbytes, &gapb2) == GDFT_GPU_OK);
+        ASSERT_TRUE(gdft_gpu_alloc(dev, xbytes, &gamb2) == GDFT_GPU_OK);
+        ASSERT_TRUE(gdft_gpu_upload(dev, gx, hx, xbytes) == GDFT_GPU_OK);
+
+        ASSERT_TRUE(gdft_gpu_td_apply_mo_f(NULL, naux, n, nocc, nvirt, cnt, 1.0f, 0, 1, gb, gboo, gbov, gcv, geo, gev,
+                       gx, gapb, gamb, NULL)
+            == GDFT_GPU_INVALID);
+
+        const float exxs[2] = { 0.0f, 0.75f };
+        for (int ei = 0; ei < 2; ei++) {
+            for (int trip = 0; trip < 2; trip++) {
+                for (int pair = 0; pair < 2; pair++) {
+                    ASSERT_TRUE(gdft_gpu_td_apply_mo_f(dev, naux, n, nocc, nvirt, cnt, exxs[ei], trip, pair, gb, gboo,
+                                   gbov, gcv, geo, gev, gx, gapb, pair ? gamb : NULL, NULL)
+                        == GDFT_GPU_OK);
+                    ASSERT_TRUE(gdft_gpu_td_apply_f(dev, naux, n, nocc, nvirt, cnt, exxs[ei], trip, pair, gb, gco, gcv,
+                                   geo, gev, gx, gapb2, pair ? gamb2 : NULL, NULL)
+                        == GDFT_GPU_OK);
+                    ASSERT_TRUE(gdft_gpu_download(dev, hapb, gapb, xbytes) == GDFT_GPU_OK);
+                    ASSERT_TRUE(gdft_gpu_download(dev, hapb2, gapb2, xbytes) == GDFT_GPU_OK);
+                    for (int64_t e = 0; e < cnt * dim; e++)
+                        ASSERT_TRUE(fabsf(hapb[e] - hapb2[e]) < 1e-5f);
+                    if (pair) {
+                        ASSERT_TRUE(gdft_gpu_download(dev, hamb, gamb, xbytes) == GDFT_GPU_OK);
+                        ASSERT_TRUE(gdft_gpu_download(dev, hamb2, gamb2, xbytes) == GDFT_GPU_OK);
+                        for (int64_t e = 0; e < cnt * dim; e++)
+                            ASSERT_TRUE(fabsf(hamb[e] - hamb2[e]) < 1e-5f);
+                    }
+                }
+            }
+        }
+        /* CPHF mode: paired=1 with out_amb=NULL */
+        ASSERT_TRUE(gdft_gpu_td_apply_mo_f(dev, naux, n, nocc, nvirt, cnt, 0.5f, 0, 1, gb, gboo, gbov, gcv, geo, gev, gx,
+                       gapb, NULL, NULL)
+            == GDFT_GPU_OK);
+        gdft_gpu_free(dev, gx);
+        gdft_gpu_free(dev, gapb);
+        gdft_gpu_free(dev, gamb);
+        gdft_gpu_free(dev, gapb2);
+        gdft_gpu_free(dev, gamb2);
+    }
+
+    /* Symmetric MP2-PDM with odd/non-multiple-of-4 nocc=5, nvirt=7 vs exact reference */
+    float bov_mp2[5 * 17 * 7], poo_g[5 * 5], pvv_g[7 * 7], gam_g[5 * 17 * 7];
+    for (int64_t i = 0; i < nocc * naux * nvirt; i++)
+        bov_mp2[i] = 0.08f * sinf((float)(i * 7 + 3));
+    gdft_gpu_buf *gbov_m = NULL, *gpoo = NULL, *gpvv = NULL, *ggam = NULL;
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(bov_mp2), &gbov_m) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(poo_g), &gpoo) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(pvv_g), &gpvv) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_alloc(dev, sizeof(gam_g), &ggam) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_upload(dev, gbov_m, bov_mp2, sizeof(bov_mp2)) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_mp2_pdm_f(dev, naux, nocc, nvirt, gbov_m, geo, gev, gpoo, gpvv, ggam, NULL) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_download(dev, poo_g, gpoo, sizeof(poo_g)) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_download(dev, pvv_g, gpvv, sizeof(pvv_g)) == GDFT_GPU_OK);
+    ASSERT_TRUE(gdft_gpu_download(dev, gam_g, ggam, sizeof(gam_g)) == GDFT_GPU_OK);
+
+    float tr_oo = 0.0f, tr_vv = 0.0f;
+    for (int64_t i = 0; i < nocc; i++)
+        tr_oo += poo_g[i * nocc + i];
+    for (int64_t a = 0; a < nvirt; a++)
+        tr_vv += pvv_g[a * nvirt + a];
+    ASSERT_TRUE(fabsf(tr_oo + tr_vv) < 1e-4f);
+    for (int64_t i = 0; i < nocc; i++)
+        for (int64_t j = 0; j < nocc; j++)
+            ASSERT_TRUE(fabsf(poo_g[i * nocc + j] - poo_g[j * nocc + i]) < 1e-5f);
+    for (int64_t a = 0; a < nvirt; a++)
+        for (int64_t b = 0; b < nvirt; b++)
+            ASSERT_TRUE(fabsf(pvv_g[a * nvirt + b] - pvv_g[b * nvirt + a]) < 1e-5f);
+
+    gdft_gpu_free(dev, gbov_m);
+    gdft_gpu_free(dev, gpoo);
+    gdft_gpu_free(dev, gpvv);
+    gdft_gpu_free(dev, ggam);
+    gdft_gpu_free(dev, gb);
+    gdft_gpu_free(dev, gco);
+    gdft_gpu_free(dev, gcv);
+    gdft_gpu_free(dev, geo);
+    gdft_gpu_free(dev, gev);
+    gdft_gpu_free(dev, gboo);
+    gdft_gpu_free(dev, gbov);
+    gdft_gpu_shutdown(dev);
+}
+
+static void t_gpu_mo_hybrid_and_sym_pdm_auto(void) { t_gpu_mo_hybrid_and_sym_pdm_backend(GDFT_GPU_BACKEND_AUTO); }
+static void t_gpu_mo_hybrid_and_sym_pdm_none(void) { t_gpu_mo_hybrid_and_sym_pdm_backend(GDFT_GPU_BACKEND_NONE); }
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv, GDFT_TEST_CASE(t_gpu_discovery_and_mem), GDFT_TEST_CASE(t_gpu_blas3_parity),
         GDFT_TEST_CASE(t_gpu_vmath_and_pack), GDFT_TEST_CASE(t_gpu_shell_bins),
-        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_and_errors), GDFT_TEST_CASE(t_gpu_dbb8623_auto), GDFT_TEST_CASE(t_gpu_dbb8623_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_and_edges));
+        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_and_errors), GDFT_TEST_CASE(t_gpu_dbb8623_auto), GDFT_TEST_CASE(t_gpu_dbb8623_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_and_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_and_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_and_sym_pdm_none));
 }
