@@ -340,6 +340,7 @@ void td_op_free(td_op *op) {
     free(op->ground), free(op->rho), free(op->map[0]), free(op->map[1]);
     free(op->occ), free(op->virt), free(op->gaps), free(op->left), free(op->right), free(op->sym), free(op->coul);
     free(op->ex), free(op->tmp), free(op->xcout), free(op->mo);
+    gdft_big_free(op->b_oo), gdft_big_free(op->b_ov);
     memset(op, 0, sizeof(*op));
 }
 
@@ -373,7 +374,105 @@ int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol
     for (int64_t i = 0; i < o; i++)
         for (int64_t a = 0; a < v; a++)
             op->gaps[i * v + a] = (float)(w->eps[m->nocc + a] - w->eps[nfrozen + i]);
+    const int64_t nfit = w->dfb ? w->df.mf.nfit : 0;
+    const size_t bov_bytes = (size_t)nfit * (size_t)o * (size_t)v * sizeof(float);
+    if (op->hyb != 0.0f && nfit > 0 && o > 0 && v > 0 && bov_bytes <= (size_t)512u * 1024u * 1024u) {
+        op->b_oo = gdft_big_alloc((size_t)nfit * (size_t)o * (size_t)o * sizeof(float));
+        op->b_ov = gdft_big_alloc(bov_bytes);
+        if (op->b_oo && op->b_ov) {
+            const gdft_blas *bl = job->bl;
+            const int nth = op->nthreads;
+            const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+            if (nth > 1 && bl->set_threads)
+                bl->set_threads(1);
+#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
+            {
+                const gdft_mark pm = gdft_arena_mark();
+                float *half = gdft_take((size_t)(n * o) * sizeof(float));
+#pragma omp for schedule(static)
+                for (int64_t q = 0; q < nfit; q++) {
+                    bl->sgemm(101, 111, 111, n, o, n, 1.0f, w->dfb + q * nn, n, op->occ, o, 0.0f, half, o);
+                    bl->sgemm(101, 112, 111, o, o, n, 1.0f, op->occ, o, half, o, 0.0f, op->b_oo + q * o * o, o);
+                    bl->sgemm(101, 112, 111, o, v, n, 1.0f, half, o, op->virt, v, 0.0f, op->b_ov + q * o * v, v);
+                }
+                gdft_arena_free(pm);
+            }
+            if (nth > 1 && bl->set_threads && sv > 0)
+                bl->set_threads(sv);
+        } else {
+            gdft_big_free(op->b_oo), gdft_big_free(op->b_ov);
+            op->b_oo = NULL, op->b_ov = NULL;
+        }
+    }
     return job->func->is_dft ? kernel_setup(op) : 0;
+}
+
+/* MO-hybrid DF exchange response for TD-DFT/TDA: computes dir = hyb * C_o^T K[D] C_v and
+ * (when paired) tr = hyb * C_o^T K[D]^T C_v directly using precomputed b_oo and b_ov. */
+static int td_ex_mo(const td_op *op, int64_t len, const float *x, int paired, float *dir, float *tr) {
+    const gdft_blas *bl = op->job->bl;
+    const gdft_wfn *w = op->w;
+    const int64_t n = op->n, o = op->o, v = op->v, nn = n * n, dim = o * v;
+    const int64_t nfit = w->df.mf.nfit, lo = len * o, lon = lo * n, lod = len * dim;
+    const int nth = op->nthreads > 1 ? op->nthreads : 1;
+    const gdft_mark am = gdft_arena_mark();
+    float *v_parts = gdft_take_zeros((size_t)nth * (size_t)lon * sizeof(float));
+    float *t2_parts = paired ? gdft_take_zeros((size_t)nth * (size_t)lod * sizeof(float)) : NULL;
+    if (!v_parts || (paired && !t2_parts)) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (nth > 1 && bl->set_threads)
+        bl->set_threads(1);
+#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        const gdft_mark tm = gdft_arena_mark();
+        float *w_blk = gdft_take((size_t)lon * sizeof(float));
+        float *m_blk = paired ? gdft_take((size_t)(o * lo) * sizeof(float)) : NULL;
+        float *v_loc = v_parts + (size_t)tid * (size_t)lon;
+        float *t2_loc = paired ? t2_parts + (size_t)tid * (size_t)lod : NULL;
+#pragma omp for schedule(static)
+        for (int64_t q = 0; q < nfit; q++) {
+            const float *boo_q = op->b_oo + q * o * o;
+            for (int64_t c = 0; c < len; c++)
+                bl->sgemm(101, 111, 111, o, n, o, 1.0f, boo_q, o, op->left + c * o * n, n, 0.0f, w_blk + c * o * n, n);
+            bl->sgemm(101, 111, 111, lo, n, n, 1.0f, w_blk, n, w->dfb + q * nn, n, 1.0f, v_loc, n);
+            if (paired) {
+                const float *bov_q = op->b_ov + q * o * v;
+                bl->sgemm(101, 111, 112, o, lo, v, 1.0f, bov_q, v, x, v, 0.0f, m_blk, lo);
+                for (int64_t c = 0; c < len; c++)
+                    bl->sgemm(101, 111, 111, o, v, o, 1.0f, m_blk + c * o, lo, bov_q, v, 1.0f, t2_loc + c * dim, v);
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    if (nth > 1 && bl->set_threads && sv > 0)
+        bl->set_threads(sv);
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && lon >= 4096)
+    for (int64_t e = 0; e < lon; e++) {
+        float acc = v_parts[e];
+        for (int t_i = 1; t_i < nth; t_i++)
+            acc += v_parts[(size_t)t_i * (size_t)lon + e];
+        v_parts[e] = acc;
+    }
+    bl->sgemm(101, 111, 111, lo, v, n, op->hyb, v_parts, n, op->virt, v, 1.0f, dir, v);
+    if (paired) {
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && lod >= 4096)
+        for (int64_t e = 0; e < lod; e++) {
+            float acc = t2_parts[e];
+            for (int t_i = 1; t_i < nth; t_i++)
+                acc += t2_parts[(size_t)t_i * (size_t)lod + e];
+            tr[e] += op->hyb * acc;
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
 }
 
 /* out (o, v) = C_o^T M C_v, or with the transpose of M, for a double AO matrix */
@@ -418,12 +517,13 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         return -1;
     if (with_k) {
         const int has_lr = op->hyb_lr != 0.0f && w->df_lr.store != NULL;
-        if (op->hyb != 0.0f) {
+        const int use_mo_k = op->hyb != 0.0f && op->b_ov != NULL;
+        if (op->hyb != 0.0f && !use_mo_k) {
             if (gdft_df_tk(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads))
                 return -1;
             for (int64_t e = 0; e < cnt * nn; e++)
                 op->ex[e] *= (double)op->hyb;
-        } else {
+        } else if (has_lr) {
             memset(op->ex, 0, (size_t)(cnt * nn) * sizeof(double));
         }
         if (has_lr) {
@@ -504,15 +604,24 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
                 op->coul[e] += 0.5 * xcao[e];
             gdft_arena_free(tmark);
         }
+        const int use_mo_k = with_k && op->w->dfb && op->hyb != 0.0f && op->b_ov != NULL;
+        const int has_lr_k = with_k && op->w->dfb && op->hyb_lr != 0.0f && op->w->df_lr.store != NULL;
+        const int has_ao_k = with_k && (!use_mo_k || has_lr_k);
         for (int64_t c = 0; c < len; c++) {
             if (with_j)
                 ao_to_mo(op, op->coul + c * nn, 0, coul + c * dim);
-            if (with_k) {
+            if (has_ao_k) {
                 ao_to_mo(op, op->ex + c * nn, 0, dir + c * dim);
                 if (paired)
                     ao_to_mo(op, op->ex + c * nn, 1, tr + c * dim);
+            } else if (use_mo_k) {
+                memset(dir + c * dim, 0, (size_t)dim * sizeof(float));
+                if (paired)
+                    memset(tr + c * dim, 0, (size_t)dim * sizeof(float));
             }
         }
+        if (use_mo_k && td_ex_mo(op, len, x, paired, dir, tr))
+            return -1;
         const float cx = with_k ? 1.0f : 0.0f, *j = with_j ? coul : NULL, *k = with_k ? dir : NULL, *kt = with_k ? tr : NULL;
         const float *f = (with_xc && !ao_xc) ? xc : NULL;
         if (!paired) {

@@ -38,12 +38,15 @@ typedef struct {
     int64_t no[2], nv[2], off[3];
     float hyb, hyb_lr, *occ[2], *virt[2], *all[2], *gaps, *map;
     float *left, *right[2], *xc[2], *tmp;
+    float *b_oo[2], *b_oa[2]; /* precomputed MO-basis DF factors (nfit, o, o) and (nfit, o, nmo) */
     double *sym, *coul, *ex;
 } cphf_t;
 
 static void cphf_free(cphf_t *c) {
-    for (int s = 0; s < 2; s++)
+    for (int s = 0; s < 2; s++) {
         free(c->occ[s]), free(c->virt[s]), free(c->all[s]), free(c->right[s]), free(c->xc[s]);
+        gdft_big_free(c->b_oo[s]), gdft_big_free(c->b_oa[s]);
+    }
     free(c->gaps), free(c->map), free(c->left), free(c->tmp), free(c->sym), free(c->coul), free(c->ex);
 }
 
@@ -89,6 +92,39 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++)
                 c->gaps[c->off[s] + i * v + a] = (float)(w->eps[s * n + o + a] - w->eps[s * n + i]);
+        const int64_t nfit = w->dfb ? w->df.mf.nfit : 0;
+        const size_t boa_bytes = (size_t)nfit * (size_t)o * (size_t)nmo * sizeof(float);
+        if (c->hyb != 0.0f && nfit > 0 && o > 0 && boa_bytes <= (size_t)512u * 1024u * 1024u) {
+            c->b_oo[s] = gdft_big_alloc((size_t)nfit * (size_t)o * (size_t)o * sizeof(float));
+            c->b_oa[s] = gdft_big_alloc(boa_bytes);
+            if (c->b_oo[s] && c->b_oa[s]) {
+                const gdft_blas *bl = job->bl;
+                const int nth = job->nthreads;
+                const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+                if (nth > 1 && bl->set_threads)
+                    bl->set_threads(1);
+#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
+                {
+                    const gdft_mark pm = gdft_arena_mark();
+                    float *half = gdft_take((size_t)(n * o) * sizeof(float));
+#pragma omp for schedule(static)
+                    for (int64_t q = 0; q < nfit; q++) {
+                        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0f, w->dfb + q * nn, n, c->occ[s], o,
+                            0.0f, half, o);
+                        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0f, c->occ[s], o, half, o, 0.0f,
+                            c->b_oo[s] + q * o * o, o);
+                        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, nmo, n, 1.0f, half, o, c->all[s], nmo, 0.0f,
+                            c->b_oa[s] + q * o * nmo, nmo);
+                    }
+                    gdft_arena_free(pm);
+                }
+                if (nth > 1 && bl->set_threads && sv > 0)
+                    bl->set_threads(sv);
+            } else {
+                gdft_big_free(c->b_oo[s]), gdft_big_free(c->b_oa[s]);
+                c->b_oo[s] = NULL, c->b_oa[s] = NULL;
+            }
+        }
     }
     if (!job->func->is_dft)
         return 0;
@@ -103,6 +139,80 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     td_kern_free(&k);
     free(rho);
     return status ? -1 : 0;
+}
+
+/* MO-hybrid DF exchange response for Krylov iterations (ao_out == NULL):
+ * Subtracts hyb * (C_o^T (K[D_k] + K[D_k]^T) C_all) directly into out_s (len, o, nmo) using
+ * precomputed b_oo (nfit, o, o) and b_oa (nfit, o, nmo), avoiding repeated AO half-transforms of C_occ
+ * and forming full (n, n) AO exchange matrices. */
+static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const float *rot_s, const float *left_s, float *out_s) {
+    const gdft_blas *bl = c->job->bl;
+    const gdft_wfn *w = c->w;
+    const int64_t n = c->n, nmo = c->nmo, nn = n * n, o = c->no[s];
+    const int64_t nfit = w->df.mf.nfit;
+    const int nth = c->job->nthreads > 1 ? c->job->nthreads : 1;
+    const int64_t lo = len * o, lon = lo * n, lom = lo * nmo;
+    const gdft_mark am = gdft_arena_mark();
+    float *v_parts = gdft_take_zeros((size_t)nth * (size_t)lon * sizeof(float));
+    float *t2_parts = gdft_take_zeros((size_t)nth * (size_t)lom * sizeof(float));
+    if (!v_parts || !t2_parts) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (nth > 1 && bl->set_threads)
+        bl->set_threads(1);
+#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
+    {
+        #ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        const gdft_mark tm = gdft_arena_mark();
+        float *w_blk = gdft_take((size_t)lon * sizeof(float));
+        float *m_blk = gdft_take((size_t)(o * lo) * sizeof(float));
+        float *v_loc = v_parts + (size_t)tid * (size_t)lon;
+        float *t2_loc = t2_parts + (size_t)tid * (size_t)lom;
+#pragma omp for schedule(static)
+        for (int64_t q = 0; q < nfit; q++) {
+            const float *boo_q = c->b_oo[s] + q * o * o;
+            const float *boa_q = c->b_oa[s] + q * o * nmo;
+            /* T1: W_k[i, sigma] = sum_j B^q_{ij} left_k[j, sigma]; V_all += W_blk @ B^q */
+            for (int64_t k = 0; k < len; k++)
+                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, n, o, 1.0f, boo_q, o, left_s + k * o * n, n, 0.0f,
+                    w_blk + k * o * n, n);
+            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, lo, n, n, 1.0f, w_blk, n, w->dfb + q * nn, n, 1.0f, v_loc, n);
+            /* T2 (pure MO): M_k[i, j] = sum_p B^q_{ip} rot_k[j, p]; T2_k += M_k @ B^q_{jp} */
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, o, lo, nmo, 1.0f, boa_q, nmo, rot_s, nmo, 0.0f, m_blk, lo);
+            for (int64_t k = 0; k < len; k++)
+                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, o, 1.0f, m_blk + k * o, lo, boa_q, nmo, 1.0f,
+                    t2_loc + k * o * nmo, nmo);
+        }
+        gdft_arena_free(tm);
+    }
+    if (nth > 1 && bl->set_threads && sv > 0)
+        bl->set_threads(sv);
+
+    /* Reduce v_parts -> v_parts[0] and t2_parts -> t2_parts[0], then project V with C_all and subtract hyb*(T1+T2). */
+    const float neg_hyb = -c->hyb;
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && lon >= 4096)
+    for (int64_t e = 0; e < lon; e++) {
+        float acc = v_parts[e];
+        for (int t_i = 1; t_i < nth; t_i++)
+            acc += v_parts[(size_t)t_i * (size_t)lon + e];
+        v_parts[e] = acc;
+    }
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && lom >= 4096)
+    for (int64_t e = 0; e < lom; e++) {
+        float acc = t2_parts[e];
+        for (int t_i = 1; t_i < nth; t_i++)
+            acc += t2_parts[(size_t)t_i * (size_t)lom + e];
+        out_s[e] += neg_hyb * acc;
+    }
+    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, lo, nmo, n, neg_hyb, v_parts, n, c->all[s], nmo, 1.0f, out_s, nmo);
+    gdft_arena_free(am);
+    return 0;
 }
 
 /* potential of the density changes of the rotations rot[s] (cnt, o, nmo): out[s] (cnt, o, nmo) = C_o^T V C */
@@ -142,9 +252,10 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
                     sym_s[(s * len + k) * nn + e] = v_sym;
                 }
             }
-            if (has_k) {
+            const int use_mo_k = !ao_out && c->hyb != 0.0f && c->b_oa[s] != NULL;
+            if (has_k && (!use_mo_k || has_lr)) {
                 double *exs = c->ex + s * c->batch * nn;
-                if (c->hyb != 0.0f) {
+                if (c->hyb != 0.0f && !use_mo_k) {
                     if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth))
                         return -1;
                     for (int64_t e = 0; e < len * nn; e++)
@@ -182,6 +293,8 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
             const int64_t o = c->no[s];
             if (!o)
                 continue;
+            const int use_mo_k = !ao_out && c->hyb != 0.0f && c->b_oa[s] != NULL;
+            const int has_ao_ex = has_k && (!use_mo_k || has_lr);
             const int par_k = nth > 1 && len > 1;
             const int sv_k = (par_k && bl->get_threads) ? bl->get_threads() : 0;
             if (par_k && bl->set_threads)
@@ -192,7 +305,7 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
                 float *v = gdft_take((size_t)nn * sizeof(float));
                 float *half = gdft_take((size_t)(o * n) * sizeof(float));
                 const double *ex = c->ex + (s * c->batch + k) * nn, *j = c->coul + k * nn;
-                if (has_k)
+                if (has_ao_ex)
                     for (int64_t a = 0; a < n; a++)
                         for (int64_t b = 0; b < n; b++)
                             v[a * n + b] = (float)(j[a * n + b] - (ex[a * n + b] + ex[b * n + a]));
@@ -212,6 +325,8 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
             }
             if (par_k && bl->set_threads && sv_k > 0)
                 bl->set_threads(sv_k);
+            if (use_mo_k && cphf_ex_mo(c, s, len, rot[s] + first * o * nmo, lefts[s], out[s] + first * o * nmo))
+                return -1;
         }
         if (ao_out && c->job->func->is_dft) {
             const gdft_mark xam = gdft_arena_mark();

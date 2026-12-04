@@ -27,6 +27,7 @@ typedef struct {
     float *rho, *ground; /* (2, np), (2, 3, np) */
     float *map[2]; /* singlet and triplet kernel maps (nc, nc, np) */
     float *left, *right, *xcout, *tmp, *mo;
+    float *b_oo, *b_ov; /* precomputed MO-basis DF factors (nfit, o, o) and (nfit, o, v) */
     double *sym, *coul, *ex;
 } td_op;
 
