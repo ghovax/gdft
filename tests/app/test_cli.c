@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #define MOL_XYZ_LARGE_ONLY
-#include "mol_xyz.h"
+#include "../drv/mol_xyz.h"
 
 static char *run_mem(const char *gjf, int expect_rc) {
     char *buf = NULL;

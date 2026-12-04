@@ -17,12 +17,8 @@ import tempfile
 
 import numpy as np
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
-G16 = (
-    str(pathlib.Path(sys.argv[1]).resolve())
-    if len(sys.argv) > 1
-    else str(ROOT / "build" / "g16")
-)
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+G16 = str(ROOT / "build" / "g16")
 BOHR = 0.529177210903
 
 H2O = [
@@ -325,6 +321,20 @@ def main():
             flush=True,
         )
     return 0
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.slow
+def test_mp2_hess_db_suite(g16_bin: str) -> None:
+    global G16
+    old_g16 = G16
+    G16 = g16_bin
+    try:
+        main()
+    finally:
+        G16 = old_g16
 
 
 if __name__ == "__main__":

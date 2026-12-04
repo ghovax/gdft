@@ -680,5 +680,61 @@ def main():
     sys.exit(1 if stats["fail"] else 0)
 
 
+import pytest as _pytest
+
+_COMMON = Path(__file__).resolve().parents[2] / "common"
+if str(_COMMON) not in sys.path:
+    sys.path.insert(0, str(_COMMON))
+
+from pyscf_oracle import (
+    GEOM as _ORACLE_GEOM,
+)
+from pyscf_oracle import (
+    assert_casscf_matches_pyscf as _assert_casscf,
+)
+from pyscf_oracle import (
+    assert_cc_matches_pyscf as _assert_cc,
+)
+
+CC_FAST_CASES = [
+    ("h2o_ccsd_sto3g", "#p ccsd/sto-3g", "h2o", "sto-3g", "ccsd", 5e-4),
+    ("h2o_ccsdt_sto3g", "#p ccsd(t)/sto-3g", "h2o", "sto-3g", "ccsd(t)", 5e-4),
+    ("lih_eomccsd_sto3g", "#p eomccsd/sto-3g", "lih", "sto-3g", "eom", 0.05),
+]
+
+
+@_pytest.mark.parametrize(
+    ("name", "route", "geom_key", "basis", "kind", "tol"),
+    CC_FAST_CASES,
+    ids=[c[0] for c in CC_FAST_CASES],
+)
+def test_cc_eom_sp(
+    g16_bin: str,
+    name: str,
+    route: str,
+    geom_key: str,
+    basis: str,
+    kind: str,
+    tol: float,
+) -> None:
+    _assert_cc(g16_bin, route, _ORACLE_GEOM[geom_key], basis, kind, tol=tol)
+
+
+def test_h2_cas22_631g(g16_bin: str) -> None:
+    _assert_casscf(
+        g16_bin, "#p casscf(2,2)/6-31g", _ORACLE_GEOM["h2_cas"], "6-31g", 2, 2
+    )
+
+
+@_pytest.mark.slow
+def test_posthf_pyscf_full_suite(g16_bin: str) -> None:
+    old_argv = sys.argv[:]
+    try:
+        sys.argv = [__file__, g16_bin]
+        main()
+    finally:
+        sys.argv = old_argv
+
+
 if __name__ == "__main__":
     main()

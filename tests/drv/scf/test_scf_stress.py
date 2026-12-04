@@ -332,5 +332,14 @@ def main() -> int:
     return 1 if fails else 0
 
 
+import pytest as _pytest
+
+
+@_pytest.mark.slow
+def test_scf_stress_cheap(g16_bin: str) -> None:
+    ok, total = run_cheap(g16_bin)
+    assert ok == total, f"SCF stress: {ok}/{total} passed"
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -390,5 +390,33 @@ def main():
         compare_logs(folder)
 
 
+def test_h2o_freq_rhf_zpe(g16_bin: str) -> None:
+    _common = Path(__file__).resolve().parents[1] / "common"
+    if str(_common) not in sys.path:
+        sys.path.insert(0, str(_common))
+    from pyscf_oracle import GEOM, assert_freq_matches_pyscf
+
+    assert_freq_matches_pyscf(
+        g16_bin, "#p hf/6-31g", GEOM["h2o"], "6-31g", "hf", tol_cm=3.0, check_zpe=True
+    )
+
+
+def _pytest_vib_suite():
+    import pytest
+
+    @pytest.mark.slow
+    def test_vib_pyscf_full_suite(g16_bin: str) -> None:
+        old_argv = sys.argv[:]
+        try:
+            sys.argv = [__file__, g16_bin]
+            main()
+        finally:
+            sys.argv = old_argv
+
+    return test_vib_pyscf_full_suite
+
+
+test_vib_pyscf_full_suite = _pytest_vib_suite()
+
 if __name__ == "__main__":
     main()
