@@ -1,0 +1,142 @@
+# Custom and Advanced Features
+
+This guide explains the custom scientific methods, front-end extensions, analysis kernels, and runtime workflows built into `gdft` beyond standard Gaussian route keywords.
+
+## Shimazaki Dielectric-Dependent Hybrid (DDH) DFT
+
+`gdft` implements the full family of Shimazaki dielectric-dependent hybrid and screened-exchange functionals with a self-consistent outer dielectric loop (`include/gdft/gdft_diel.h`, `src/analysis/diel.c`, `src/drv/prop/diel.c`).
+
+- **Supported route keywords:** `DD-SVWN`, `DD-BLYP`, `DS-SVWN`, `DS-EX-VWN`, `DS-EX-LYP`, and `DDFT-VWN` (each supports both restricted and unrestricted spin prefixes).
+- **Self-consistent outer loop:** each outer cycle converges Kohn-Sham SCF, computes the Becke isodensity molecular volume $\Omega$ ($\rho > 10^{-3}\text{ e/bohr}^3$) and static RPA dielectric constant $\varepsilon_\infty$, updates the screened-exchange mixing parameters (exact exchange fraction, range-separation $\omega$, screened Slater $F(x)$ and $G(x)$, and Coulomb-hole term), and repeats until $\varepsilon_\infty$ converges.
+- **Example `.gjf` input:**
+
+```text
+#P DD-SVWN/def2-SVP SP
+
+Water self-consistent Shimazaki DD-SVWN
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+```
+
+- **Screened-exchange `SVWN` `IOp` syntax:** `g16` accepts `IOp(3/76, 3/78, 3/107, 3/119, 3/130)` on `SVWN` (as well as `BLYP`) to specify custom Slater, VWN, $\omega$, short-range screened HF, and full HF mixing weights directly.
+
+```text
+#P SVWN/6-31G(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
+
+Custom screened-exchange SVWN via IOp
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+```
+
+- **C API:** call `gdft_ddh_params(...)` to evaluate functional weights from $(\varepsilon_\infty, \Omega)$ and `gdft_ddh_run(...)` to run the full self-consistent outer dielectric loop.
+
+## RPA Static Dielectric Function and Atom Decomposition (`Pop=Dielectric`)
+
+`Pop=Dielectric` (or bare `Dielectric`) computes the molecular static dielectric constant $\varepsilon(\mathbf{q})$ and its per-atom decomposition $\varepsilon_a(\mathbf{q})$ on any converged RHF, RKS, UHF, or UKS wavefunction (`include/gdft/gdft_diel.h`, `src/analysis/diel.c`).
+
+- **Plane-wave integrals (`gdft_diel_iexp`):** evaluates $\langle\mu|e^{i\mathbf{q}\cdot\mathbf{r}}|\nu\rangle$ via 1D-factorized Obara-Saika recurrences for angular momentum $l = 0 \dots 4$ in both spherical (`5D`/`7F`) and Cartesian (`6D`/`10F`) conventions.
+- **Reported quantities:** Becke isodensity volume $\Omega$, isotropic Adler-Wiser RPA $\varepsilon_\infty$ at small $q$, the exact $q \to 0$ dipole sum-over-states (SOS) limit, and per-atom $\varepsilon_a$ contributions.
+- **Example `.gjf` input:**
+
+```text
+#P B3LYP/def2-SVP Pop=Dielectric
+
+Water static RPA dielectric function and atomic decomposition
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+```
+
+- **C API:** `gdft_diel_iexp`, `gdft_diel_volume`, `gdft_diel_rpa`, and `gdft_diel_sos`.
+
+## Foster-Boys Orbital Localization and Bond Assignment (`Pop=Boys`)
+
+`Pop=Boys` (alias `Pop=LMO`) localizes occupied molecular orbitals via monotone 2x2 Jacobi sweeps and classifies each localized orbital as a core, lone-pair, or multi-center bond (`include/gdft/gdft_boys.h`, `src/analysis/boys.c`).
+
+- **Saddle-point escape:** uses the exact global-maximum Jacobi rotation angle $\theta = \frac{1}{4}\operatorname{atan2}(B_{ij}, -A_{ij})$ so symmetric molecules escape $C_{2v}$ and $D_{2h}$ stationary saddles cleanly.
+- **Reported quantities:** total Boys localization functional $L = \sum_i |\langle i|\mathbf{r}|i\rangle|^2$, orbital centroids, Mulliken atomic populations per LMO, and assigned bond or lone-pair centers.
+- **Example `.gjf` input:**
+
+```text
+#P HF/6-31G(d) Pop=Boys
+
+Water Foster-Boys localized orbitals
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+```
+
+- **C API:** `gdft_boys_localize`, `gdft_boys_mulliken_pop`, and `gdft_boys_assign_bonds`.
+
+## Fragment Electronic Coupling (DIPRO) and Generalized Molecular Orbitals (GMO)
+
+`libgdft` provides compiled C11 kernels for intermolecular charge-transfer couplings and fragment-localized orbital projection, exposed in both C (`include/gdft.h`) and Python (`ffi/python/gdft/_ffi.py`).
+
+- **DIPRO charge-transfer integrals (`include/gdft/gdft_coupling.h`, `src/analysis/coupling.c`):**
+  - `gdft_coupling_dipro` projects monomer A and monomer B orbitals onto the dimer Fock and overlap matrices $(F_{AB}, S_{AB})$, with optional hydrogen-cap AO removal and re-normalization, returning both pairwise Valeev-Bredas effective couplings $J_{\text{eff}}$ and full Lowdin-orthogonalized $S^{-1/2} H S^{-1/2}$ couplings.
+  - `gdft_coupling_prune` filters or flags high-overlap monomer orbital pairs ($|S_{ij}| > 0.15$).
+- **Generalized Molecular Orbitals (`include/gdft/gdft_gmo.h`, `src/analysis/gmo.c`):**
+  - `gdft_gmo_overlap` and `gdft_gmo_orthonorm` compute fragment orbital overlaps and Lowdin or canonical orthonormalizations.
+  - `gdft_gmo_proj_add` adds a Huzinaga-Cantu level-shift projection operator onto a target Fock matrix for frozen-environment embedding.
+  - `gdft_gmo_find_group_lmos`, `gdft_gmo_nn_intra`, and `gdft_gmo_nn_inter` partition localized orbitals into molecular fragments and compute intra-fragment and inter-fragment nuclear repulsion energies.
+
+## Multi-Fragment Counterpoise BSSE and Mixed Input Geometry
+
+`g16` supports Gaussian-style multi-fragment inputs, Boys-Bernardi basis-set superposition error (`Counterpoise=N`), mixed Cartesian and Z-matrix blocks, dummy atoms (`X`), and symbolic `Variables:` / `Constants:` sections (`app/g16/mol.c`, `app/g16/zmat.c`, `app/g16/run.c`).
+
+- **Example `.gjf` input:**
+
+```text
+#P B3LYP/6-31G(d) EmpiricalDispersion=GD3BJ Counterpoise=2
+
+Helium dimer counterpoise interaction energy
+
+0 1 0 1 0 1
+He(Fragment=1)  0.0000  0.0000  0.0000
+He(Fragment=2)  0.0000  0.0000  r_he
+
+Variables:
+r_he 2.97
+```
+
+- **Log output:** prints each monomer in the dimer basis, monomer in its own basis, `Counterpoise corrected energy`, and `BSSE energy` in Gaussian 16 layout.
+
+## Custom Solvation, Thermochemistry, and Wavefunction Exports
+
+- **Custom generic solvents (`SCRF=(...)` inline parameters):** supply custom dielectric, cavity, and surface parameters directly inline inside `SCRF=(...)` on the `#` route line (`Eps=`, `Dielectric=`, `EpsInf=`, `RSolv=`, `Radii=UFF|Bondi|SMD`, `Alpha=`, `A0=`, `NSph=`, `RMin=`, `Surface=SWIG|ISWIG`, `SphereOnH=Yes|No`, `NonEq`), without trailing parameter blocks.
+
+```text
+#P B3LYP/def2-SVP SCRF=(IEFPCM,Solvent=Generic,Eps=32.613,EpsInf=1.765,RSolv=1.855)
+
+Water in custom dielectric medium
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+```
+
+- **Scaled thermochemistry (`Scale=X`):** `Freq Scale=0.9614` applies the requested harmonic frequency scale factor to zero-point energy, thermal enthalpy, and Gibbs free energy while reporting both unscaled and scaled frequencies.
+- **Wavefunction and volumetric cube exports:** `Output=WFN`, `Output=WFX`, `Output=MOLDEN`, and `Cube=(Density|Orbitals|Potential)` write real wavefunction and Gaussian cube files (provide the output filename on the trailing line after the geometry).
+- **Atomic charge schemes:** `Pop=(Hirshfeld,CM5,ChelpG,MK,NBO)` computes stockholder Hirshfeld, CM5, grid-fitted ESP (CHELPG and Merz-Kollman), and NBO/NPA charges.
+
+## Runtime Controls, Tracing, Python FFI, and WebAssembly
+
+- **Environment variables:**
+  - `GDFT_BASIS_DIR`: override the lookup directory for `.gbs` and `.ecp` basis files (defaults to `basis/`).
+  - `GDFT_NTHREADS`, `OMP_NUM_THREADS`, `SLURM_CPUS_PER_TASK`: control OpenMP thread count (if unset, `g16` uses available hardware concurrency).
+  - `GAUSS_SCRDIR` or `TMPDIR`: directory for temporary unnamed scratch checkpoints (unlinked automatically on exit).
+- **Perfetto span tracing:** pass `--trace=out.json` to `g16` (or call `gdft_trc_start` / `gdft_trc_file` from C) to export per-stage and per-thread Chrome trace-event JSON loadable directly in Perfetto.
+- **Python FFI and ASE calculator:** import from `ffi/python/gdft/` to call `libgdft` C kernels directly via `ctypes` (`ffi/python/gdft/_ffi.py`) or run geometry optimizations and molecular dynamics through the ASE calculator protocol.
+- **Neural SCF controller:** `src/scf/scf_ctrl.c` embeds a compiled single-precision Pre-LN residual MLP (`tools/scf_ctrl/`) alongside DIIS, damping, level-shifting, and quadratic convergence (`SCF=QC`/`XQC`/`YQC`) to prevent SCF oscillation on difficult open-shell and transition-metal systems.
+- **WebAssembly (`gdft_g16.wasm`):** the multithreaded Emscripten build exposes the full `g16` driver (including DDH, `Pop=Dielectric`, `Pop=Boys`, TD-DFT, PCM/SMD, and post-HF) to browser applications such as `research-workspace`.
