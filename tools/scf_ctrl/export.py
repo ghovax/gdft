@@ -1,4 +1,4 @@
-"""Exact float32 C weight formatting, validated patching, and C-vs-Python parity check."""
+"""Float32 C weight formatting, count==1 patching of src/scf/scf_ctrl.c, and ctypes parity check."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from .model import forward_f32, logits_f32
 ROOT = Path(__file__).resolve().parents[2]
 
 WEIGHT_SPECS: tuple[tuple[str, str, tuple[int, ...]], ...] = (
+    ("mu", "_SCF_MU", (FEAT_DIM,)),
+    ("inv_sd", "_SCF_INV_SD", (FEAT_DIM,)),
     ("w1", "_SCF_W1", (FEAT_DIM, HIDDEN_DIM)),
     ("b1", "_SCF_B1", (HIDDEN_DIM,)),
     ("w2", "_SCF_W2", (HIDDEN_DIM, HIDDEN_DIM)),
@@ -40,7 +42,7 @@ def format_c_array(c_name: str, arr: np.ndarray) -> str:
 
 
 def format_c_arrays(weights: dict[str, np.ndarray]) -> str:
-    """Format all six float32 MLP weight arrays for src/scf/scf_ctrl.c."""
+    """Format all float32 Pre-LN Residual MLP weight arrays for src/scf/scf_ctrl.c."""
     lines: list[str] = []
     for key, c_name, shape in WEIGHT_SPECS:
         arr = np.asarray(weights[key], dtype=np.float32)
@@ -51,7 +53,7 @@ def format_c_arrays(weights: dict[str, np.ndarray]) -> str:
 
 
 def parse_c_arrays(c_path: Path) -> dict[str, np.ndarray]:
-    """Parse _SCF_{W1,B1,W2,B2,W3,B3} float32 arrays from src/scf/scf_ctrl.c."""
+    """Parse _SCF_{MU,INV_SD,W1,B1,W2,B2,W3,B3} float32 arrays from src/scf/scf_ctrl.c."""
     text = c_path.read_text()
     weights: dict[str, np.ndarray] = {}
     for key, c_name, shape in WEIGHT_SPECS:
@@ -115,57 +117,63 @@ def find_libgdft(build_dir: Path | None = None) -> Path:
 def _build_parity_inputs(
     weights: dict[str, np.ndarray], seed: int, n_random: int
 ) -> dict[str, np.ndarray]:
-    """Generate random, ReLU-boundary, and |s|>20 saturation float32 test matrices."""
+    """Generate random, activation/LN-boundary, and |s|>20 saturation float32 test matrices."""
     rng = np.random.default_rng(seed)
     x_rand, _ = augment_full_state_space(rng, n_random, ood=True)
 
-    # ReLU-boundary inputs: zero vector, axis probes, and points targeting h1 pre-act ~ 0.
-    w1 = np.asarray(weights["w1"], dtype=np.float32)
-    b1 = np.asarray(weights["b1"], dtype=np.float32)
-    boundary_rows: list[np.ndarray] = [
+    # Boundary states: zeros, unit vectors, and near-zero perturbations around mu.
+    mu = np.asarray(weights["mu"], dtype=np.float32)
+    b_rows: list[np.ndarray] = [
         np.zeros(FEAT_DIM, dtype=np.float32),
-        np.ones(FEAT_DIM, dtype=np.float32),
-        -np.ones(FEAT_DIM, dtype=np.float32),
+        mu.copy(),
+        np.full(FEAT_DIM, 1.0, dtype=np.float32),
+        np.full(FEAT_DIM, -1.0, dtype=np.float32),
     ]
-    for j in range(HIDDEN_DIM):
-        wj = w1[:, j]
-        denom = float(np.dot(wj, wj))
-        if denom > 1e-12:
-            x0 = (-float(b1[j]) / denom) * wj
-            boundary_rows.append(x0.astype(np.float32))
-            boundary_rows.append((x0 + np.float32(1e-6) * wj).astype(np.float32))
-            boundary_rows.append((x0 - np.float32(1e-6) * wj).astype(np.float32))
-    x_relu = np.stack(boundary_rows).astype(np.float32)
+    for k in range(FEAT_DIM):
+        for eps in (-1e-5, 0.0, 1e-5):
+            v = mu.copy()
+            v[k] = np.float32(v[k] + eps)
+            b_rows.append(v)
+    x_bound = np.stack(b_rows).astype(np.float32)
 
-    # Saturation inputs: large-magnitude feature vectors whose logits satisfy |s| > 20.
-    sat_cand = np.concatenate(
-        [
-            rng.uniform(-40.0, 40.0, size=(512, FEAT_DIM)).astype(np.float32),
-            np.full((1, FEAT_DIM), 50.0, dtype=np.float32),
-            np.full((1, FEAT_DIM), -50.0, dtype=np.float32),
-        ],
-        axis=0,
-    )
-    cand_logits = logits_f32(sat_cand, weights)
-    all_sat = np.all(np.abs(cand_logits) > np.float32(20.0), axis=1)
-    x_sat = sat_cand[all_sat][:64]
-    if len(x_sat) == 0:
-        x_sat = sat_cand[-2:]
-    return {"random": x_rand, "relu_boundary": x_relu, "saturation": x_sat}
+    # Extreme saturation states exercising both s > 20 and s < -20.
+    w1 = np.asarray(weights["w1"], dtype=np.float32)
+    inv_sd = np.asarray(weights["inv_sd"], dtype=np.float32)
+    sat_rows: list[np.ndarray] = []
+    for scale in (25.0, 60.0, 150.0, 400.0):
+        for sign in (-1.0, 1.0):
+            sat_rows.append(
+                (sign * scale * np.ones(FEAT_DIM, dtype=np.float32)).astype(np.float32)
+            )
+            sat_rows.append(
+                (sign * scale * rng.standard_normal(FEAT_DIM)).astype(np.float32)
+            )
+    for j in range(HIDDEN_DIM):
+        d = w1[:, j]
+        nrm = float(np.linalg.norm(d))
+        if nrm > 1e-8:
+            unit = (d / np.float32(nrm)) / np.maximum(inv_sd, np.float32(1e-3))
+            sat_rows.append((mu + np.float32(80.0) * unit).astype(np.float32))
+            sat_rows.append((mu - np.float32(80.0) * unit).astype(np.float32))
+    x_sat = np.stack(sat_rows).astype(np.float32)
+    return {
+        "random": x_rand.astype(np.float32),
+        "boundary": x_bound,
+        "saturation": x_sat,
+    }
 
 
 def verify_c_parity(
     weights: dict[str, np.ndarray],
-    *,
-    lib_path: Path | None = None,
     build_dir: Path | None = None,
+    *,
     tol: float = 1e-6,
-    seed: int = 0,
+    seed: int = 2025,
     n_random: int = 256,
 ) -> dict[str, dict[str, float | int]]:
     """Verify gdft_scf_ctrl_f in libgdft matches Python forward_f32 within tol."""
-    lib_file = lib_path if lib_path is not None else find_libgdft(build_dir)
-    lib = ctypes.CDLL(str(lib_file))
+    lib_path = find_libgdft(build_dir)
+    lib = ctypes.CDLL(str(lib_path))
     fn = lib.gdft_scf_ctrl_f
     fn.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float)]
     fn.restype = None

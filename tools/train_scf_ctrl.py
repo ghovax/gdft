@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 from tools.scf_ctrl.data import (
     OOD_CASES,
+    assert_disjoint_splits,
     augment_full_state_space,
     collect_traces,
     stratified_split,
@@ -48,12 +49,13 @@ def train(
     write_c: bool = False,
 ) -> dict[str, np.ndarray]:
     """Full multi-round training, sparse WSP-LP refinement, and optional C export."""
-    results, ood_results = collect_traces(binary, root=ROOT)
+    assert_disjoint_splits()
+    results, ood_results = collect_traces(binary)
     split = stratified_split(results, ood_results, seed=123)
     n_tr_m, n_va_m, n_te_m, n_oo_s = split["counts"]  # type: ignore[misc]
     print(
-        f"Stratified split: {n_tr_m} train / {n_va_m} val / {n_te_m} test "
-        f"+ {len(OOD_CASES)} OOD molecules ({n_oo_s} OOD steps)"
+        f"Molecule-disjoint split: {n_tr_m} train / {n_va_m} val / {n_te_m} ID-test "
+        f"+ {len(OOD_CASES)} OOD cases ({n_oo_s} live OOD steps)"
     )
 
     x_tr_r = split["x_tr"]
@@ -75,7 +77,6 @@ def train(
     x_aug_te, y_aug_te = augment_full_state_space(aug_rng, 2000, ood=False)
     x_aug_oo, y_aug_oo = augment_full_state_space(aug_rng, 3000, ood=True)
 
-    # Weight real trajectory rows 3x via sample_w instead of duplicating LP constraints.
     x_tr = np.concatenate([x_tr_r, x_aug_tr], axis=0)
     y_tr = np.concatenate([y_tr_r, y_aug_tr], axis=0)
     sw_tr = np.concatenate(
@@ -103,8 +104,8 @@ def train(
             x_te,
             y_te,
             sample_w=sw_tr,
-            x_va_real=x_va_r,
-            y_va_real=y_va_r,
+            x_va_real=x_va_r if len(x_va_r) >= 200 else None,
+            y_va_real=y_va_r if len(y_va_r) >= 200 else None,
             tag=tag,
             seed=seed + rnd,
         )
@@ -119,19 +120,14 @@ def train(
             x_oo,
             y_oo,
             sample_w=sw_tr,
-            x_va_cal=x_va_r,
-            y_va_cal=y_va_r,
+            x_va_cal=x_va,
+            y_va_cal=y_va,
             calibrate=calibrate,
             tag=tag,
         )
-        va_m = compute_metrics(forward_f32(x_va_r, w_lp), y_va_r)
-        score = float(va_m["selection_score"])
-        print(
-            f"[{tag}] Real-Val selection_score={score:.4f} "
-            f"(macroF1={va_m['macro_f1']:.4f}, minRec={va_m['worst_recall']:.4f})"
-        )
-        if score >= best_score:
-            best_score = score
+        va_m = compute_metrics(forward_f32(x_va, w_lp), y_va)
+        if float(va_m["selection_score"]) >= best_score:
+            best_score = float(va_m["selection_score"])
             best_w = w_lp
         if rnd < rounds:
             xw, yw = wsp_mine_weak_spots(x_tr, margins, aug_rng, count=2500)
@@ -140,15 +136,22 @@ def train(
             sw_tr = np.concatenate([sw_tr, np.ones(len(xw), dtype=np.float32)])
 
     assert best_w is not None
+    if len(x_oo_r) > 0:
+        m_oo_live = compute_metrics(forward_f32(x_oo_r, best_w), y_oo_r)
+        print(
+            f"[FINAL] Live OOD (n={len(x_oo_r)}): macroF1={m_oo_live['macro_f1']:.3f} "
+            f"minRec={m_oo_live['worst_recall']:.3f} ECE={m_oo_live['ece']:.4f} "
+            f"Brier={m_oo_live['brier']:.4f}"
+        )
+    m_oo_all = compute_metrics(forward_f32(x_oo, best_w), y_oo)
+    print(
+        f"[FINAL] Full OOD (n={len(x_oo)}): macroF1={m_oo_all['macro_f1']:.3f} "
+        f"minRec={m_oo_all['worst_recall']:.3f} ECE={m_oo_all['ece']:.4f} "
+        f"Brier={m_oo_all['brier']:.4f}"
+    )
+
     if write_c:
         sc = ROOT / "src/scf/scf_ctrl.c"
         patch_c_weights(sc, best_w)
-        print(
-            f"Updated {sc} with best WSP-LP float32 weights "
-            f"(Real-Val selection_score={best_score:.4f})."
-        )
-        print("Rebuild libgdft and call verify_c_parity(...) to verify C parity.")
-    else:
-        print("\n--- C11 float32 weights ---")
-        print(format_c_arrays(best_w))
+        print(f"Patched {sc} (all 8 float32 weight arrays verified count==1)")
     return best_w
