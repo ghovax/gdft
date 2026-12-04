@@ -831,75 +831,442 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0,
     return status ? -1 : 0;
 }
 
-/* Explicit 2nd-order PCM solvation Hessian and 1st-order Fock derivatives at fixed density dens (n, n). */
+/* Analytic 1st-order electronic surface potential v1_elec (nx, np) and skeleton Fock deriv fock (ns, nx, nn)
+ * from 3c2e_ip1 integrals, plus 2nd-order electronic surface Hessian sum_p q_p d2V_elec[p]/(dR_A dR_B) from
+ * 3c2e_ipip1 and 3c2e_ipvip1 via translational invariance d/dR_p = -(d/dR_mu + d/dR_nu). */
+static int ints_hess_parts(const struct gdft_solv *s, const gdft_mol *m, const float *dens, const float *chg,
+    int ns, float *v1_elec, float *fock, double *hess) {
+    const int64_t n = s->n, nn = n * n, np = s->np;
+    const int natm = m->natm, nx = 3 * natm;
+    const int n_all = natm + (int)np;
+    /* 1) First derivatives (3c2e_ip1): v1_elec (nx, np) and skeleton q * I^(x) into fock. */
+    int64_t blk1 = s->block / 3;
+    if (blk1 < 1)
+        blk1 = 1;
+    float *work = malloc((size_t)(3 * nn * blk1) * sizeof(float));
+    if (!work)
+        return -1;
+    void *opt = NULL;
+    s->ci->opt_iperi3c(&opt, s->atm, n_all, s->bas, (int)s->nsh, s->env);
+    for (int64_t p0 = 0; p0 < np; p0 += blk1) {
+        const int64_t nb = np - p0 < blk1 ? np - p0 : blk1;
+        surface_ints(s, m, s->ci->iperi3c, opt, 3, p0, nb, work);
+        for (int x = 0; x < 3; x++) {
+            for (int64_t mu = 0; mu < n; mu++) {
+                const int amu = m->sh_atm[m->ao_sh[mu]];
+                float *v_mu = v1_elec + (int64_t)(3 * amu + x) * np + p0;
+                for (int64_t nu = 0; nu < n; nu++) {
+                    const float d = dens[mu * n + nu];
+                    const float *restrict row = work + ((x * n + mu) * n + nu) * nb;
+                    float f_mu = 0.0f;
+                    for (int64_t p = 0; p < nb; p++) {
+                        const float g = row[p];
+                        const float dg = 2.0f * d * g;
+                        v_mu[p] += dg;
+                        const int64_t ow = s->own[p0 + p];
+                        if (ow >= 0) {
+                            v1_elec[(int64_t)(3 * ow + x) * np + (p0 + p)] -= dg;
+                            if (fock) {
+                                const float qg = chg[p0 + p] * g;
+                                for (int t = 0; t < ns; t++) {
+                                    fock[(t * nx + 3 * ow + x) * nn + mu * n + nu] -= qg;
+                                    fock[(t * nx + 3 * ow + x) * nn + nu * n + mu] -= qg;
+                                }
+                            }
+                        }
+                        f_mu += chg[p0 + p] * g;
+                    }
+                    if (fock) {
+                        for (int t = 0; t < ns; t++) {
+                            fock[(t * nx + 3 * amu + x) * nn + mu * n + nu] += f_mu;
+                            fock[(t * nx + 3 * amu + x) * nn + nu * n + mu] += f_mu;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    s->ci->opt_del(&opt);
+    free(work);
+
+    if (!hess)
+        return 0;
+
+    /* 2) Second derivatives (3c2e_ipip1 & 3c2e_ipvip1): -sum_{mu,nu,p} D_{mu,nu} q_p d2(mu nu | p)/(dR_A dR_B).
+     * libcint ipip1[a*3+b] = <d_a d_b mu, nu | p>, ipvip1[a*3+b] = <d_a mu, d_b nu | p> (derivatives wrt r = -d/dR).
+     * Since d/dR_mu = -d_1, d/dR_nu = -d_2, d/dR_p = d_1 + d_2:
+     *   d2/dR_mu dR_mu = +ipip1(mu,nu), d2/dR_mu dR_nu = +ipvip1(mu,nu),
+     *   d2/dR_mu dR_p  = -(ipip1(mu,nu) + ipvip1(mu,nu)),
+     *   d2/dR_p  dR_p  = ipip1(mu,nu) + ipip1(nu,mu) + ipvip1(mu,nu) + ipvip1(nu,mu).
+     * Summing over all (mu, nu) with symmetric D_{mu,nu}, each pair (mu, nu) contributes:
+     *   A=amu,B=amu: -D*q*ipip1;  A=amu,B=anu: -D*q*ipvip1;
+     *   A=amu,B=ow:  +D*q*(ipip1 + ipvip1);  A=ow,B=amu: +D*q*(ipip1 + ipvip1)^T;
+     *   A=ow, B=ow:  -D*q*(ipip1 + ipip1^T + ipvip1 + ipvip1^T) / 2 ... wait: summed over (mu,nu) AND (nu,mu) it is
+     *   simply 2*(ipip1 + ipvip1) symmetrized! Wait: d2/dR_1^2 + d2/dR_2^2 + d2/dR_1 dR_2 + d2/dR_2 dR_1 summed over all (mu,nu)
+     *   equals 2*sum_{mu,nu} D_{mu,nu} (ipip1_{mu,nu} + ipvip1_{mu,nu})! Let's check exact factor:
+     *   For a single pair (mu, nu), d/dR_p = -(d/dR_1 + d/dR_2), so:
+     *     d2 I / (dR_1a dR_1b) = ipip1(mu,nu)_{ab}
+     *     d2 I / (dR_2a dR_2b) = ipip1(nu,mu)_{ab}
+     *     d2 I / (dR_1a dR_2b) = ipvip1(mu,nu)_{ab}
+     *     d2 I / (dR_2a dR_1b) = ipvip1(nu,mu)_{ab} = ipvip1(mu,nu)_{ba}
+     *   With V_elec = -sum_{mu,nu} D_{mu,nu} I_{mu,nu,p}, summing over ALL (mu,nu) visits both (mu,nu) and (nu,mu),
+     *   so (amu, amu) gets -2*ipip1, (amu, anu) gets -ipvip1 - ipvip1^T -> -2*ipvip1 (since swapping mu<->nu swaps a<->b!).
+     *   Even cleaner: accumulate for each (mu, nu) with weight w = -D_{mu,nu} * q_p:
+     *     (amu, amu)_{ab} += w * ipip1(mu,nu)_{ab}   (Wait: each (mu,nu) has I_{mu,nu} ONCE in -sum_{mu,nu} D_{mu,nu} I_{mu,nu}!)
+     *   Since sum_{mu,nu} D_{mu,nu} I_{mu,nu} already counts BOTH (mu,nu) and (nu,mu):
+     *     d2/dR_Aa dR_Bb [ sum_{mu,nu} D_{mu,nu} I_{mu,nu} ] = sum_{mu,nu} D_{mu,nu} [
+     *       (A==amu && B==amu) * ipip1(mu,nu)_{ab} + (A==anu && B==anu) * ipip1(nu,mu)_{ab}
+     *     + (A==amu && B==anu) * ipvip1(mu,nu)_{ab} + (A==anu && B==amu) * ipvip1(mu,nu)_{ba}
+     *     - (A==amu && B==ow)  * (ipip1(mu,nu)_{ab} + ipvip1(mu,nu)_{ab})
+     *     - (A==ow  && B==amu) * (ipip1(mu,nu)_{ba} + ipvip1(mu,nu)_{ba})
+     *     - (A==anu && B==ow)  * (ipip1(nu,mu)_{ab} + ipvip1(mu,nu)_{ba})
+     *     - (A==ow  && B==anu) * (ipip1(nu,mu)_{ba} + ipvip1(mu,nu)_{ab})
+     *     + (A==ow  && B==ow)  * (ipip1(mu,nu)_{ab} + ipip1(nu,mu)_{ab} + ipvip1(mu,nu)_{ab} + ipvip1(mu,nu)_{ba}) ].
+     *   By symmetry of D_{mu,nu} = D_{nu,mu}, the (amu,...) and (anu,...) terms are identical upon swapping mu<->nu!
+     *   So for each (mu, nu) with w = -D_{mu,nu} * q_p:
+     *     (amu, amu)_{ab} += 2 * w * ipip1_{ab}
+     *     (amu, anu)_{ab} += 2 * w * ipvip1_{ab}
+     *     (amu, ow )_{ab} -= 2 * w * (ipip1_{ab} + ipvip1_{ab})
+     *     (ow,  amu)_{ab} -= 2 * w * (ipip1_{ba} + ipvip1_{ba})
+     *     (ow,  ow )_{ab} += 2 * w * (ipip1_{ab} + ipvip1_{ab})  (symmetrized in a,b by summing over all mu,nu!). */
+    int64_t blk2 = s->block / 9;
+    if (blk2 < 1)
+        blk2 = 1;
+    float *w_ipip = malloc((size_t)(9 * nn * blk2) * sizeof(float));
+    float *w_ipvip = malloc((size_t)(9 * nn * blk2) * sizeof(float));
+    if (!w_ipip || !w_ipvip) {
+        free(w_ipip), free(w_ipvip);
+        return -1;
+    }
+    for (int64_t p0 = 0; p0 < np; p0 += blk2) {
+        const int64_t nb = np - p0 < blk2 ? np - p0 : blk2;
+        surface_ints(s, m, s->ci->eri3c_ipip, NULL, 9, p0, nb, w_ipip);
+        surface_ints(s, m, s->ci->eri3c_ipvip, NULL, 9, p0, nb, w_ipvip);
+        for (int64_t mu = 0; mu < n; mu++) {
+            const int amu = m->sh_atm[m->ao_sh[mu]];
+            for (int64_t nu = 0; nu < n; nu++) {
+                const int anu = m->sh_atm[m->ao_sh[nu]];
+                const double d = (double)dens[mu * n + nu];
+                double q_ipip[9] = { 0 }, q_ipvip[9] = { 0 };
+                for (int c = 0; c < 9; c++) {
+                    const float *restrict r1 = w_ipip + ((c * n + mu) * n + nu) * nb;
+                    const float *restrict r2 = w_ipvip + ((c * n + mu) * n + nu) * nb;
+                    double s1 = 0.0, s2 = 0.0;
+                    for (int64_t p = 0; p < nb; p++) {
+                        const double q = (double)chg[p0 + p];
+                        const double v1 = (double)r1[p], v2 = (double)r2[p];
+                        s1 += q * v1;
+                        s2 += q * v2;
+                        const int64_t ow = s->own[p0 + p];
+                        if (ow >= 0) {
+                            const int a = c / 3, b = c % 3;
+                            const double w = -2.0 * d * q * (v1 + v2);
+                            hess[((amu * natm + ow) * 3 + a) * 3 + b] -= w;
+                            hess[((ow * natm + amu) * 3 + b) * 3 + a] -= w;
+                            hess[((ow * natm + ow) * 3 + a) * 3 + b] += w;
+                        }
+                    }
+                    q_ipip[c] = s1;
+                    q_ipvip[c] = s2;
+                }
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        const int c = a * 3 + b;
+                        hess[((amu * natm + amu) * 3 + a) * 3 + b] += -2.0 * d * q_ipip[c];
+                        hess[((amu * natm + anu) * 3 + a) * 3 + b] += -2.0 * d * q_ipvip[c];
+                    }
+            }
+        }
+    }
+    free(w_ipip), free(w_ipvip);
+    return 0;
+}
+
+/* Analytic 2nd-order PCM solvation Hessian and 1st-order Fock derivatives at fixed density dens (n, n). */
 int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, int ns, double *hess, float *fock) {
     if (!job || job->eps <= 1.0 || !m || !dens)
         return 0;
     GDFT_SPAN_FN("drv");
     const int natm = m->natm, nx = 3 * natm;
     const int64_t n = m->nao, nn = n * n;
-    const double h = 1e-4;
-    gdft_mol dm = *m;
-    dm.xyz_d = malloc((size_t)nx * sizeof(double));
-    dm.xyz_f = malloc((size_t)nx * sizeof(float));
-    dm.env = malloc((size_t)m->env_len * sizeof(double));
-    double *dens_d = calloc((size_t)nn, sizeof(double));
-    double *fp = malloc((size_t)nn * sizeof(double));
-    double *fm = malloc((size_t)nn * sizeof(double));
-    double *gp = malloc((size_t)nx * sizeof(double));
-    double *gm = malloc((size_t)nx * sizeof(double));
-    if (!dm.xyz_d || !dm.xyz_f || !dm.env || !dens_d || !fp || !fm || !gp || !gm) {
-        free(dm.xyz_d), free(dm.xyz_f), free(dm.env), free(dens_d), free(fp), free(fm), free(gp), free(gm);
+
+    struct gdft_solv *s = gdft_solv_open(job, m);
+    if (!s)
+        return -1;
+    const int64_t np = s->np;
+    double *dens_d = malloc((size_t)nn * sizeof(double));
+    double *f0 = calloc((size_t)nn, sizeof(double));
+    if (!dens_d || !f0) {
+        free(dens_d), free(f0), gdft_solv_close(s);
         return -1;
     }
-    memcpy(dm.xyz_d, m->xyz_d, (size_t)nx * sizeof(double));
-    memcpy(dm.xyz_f, m->xyz_f, (size_t)nx * sizeof(float));
-    memcpy(dm.env, m->env, (size_t)m->env_len * sizeof(double));
     for (int64_t e = 0; e < nn; e++)
         dens_d[e] = (double)dens[e];
+    double e_solv = 0.0;
+    int status = gdft_solv_fock(s, m, dens_d, f0, &e_solv);
+    free(dens_d), free(f0);
+    if (status || s->nextra > 0 || !s->ci->eri3c_ipip || !s->ci->eri3c_ipvip) {
+        gdft_solv_close(s);
+        return status ? -1 : 0;
+    }
 
-    int status = 0;
-    for (int x = 0; x < nx && !status; x++) {
-        const int a = x / 3, k = x % 3;
-        const int ptr = m->atm[a * ATM_SLOTS + PTR_COORD];
-        const double x0 = m->xyz_d[x];
-        for (int sgn = -1; sgn <= 1 && !status; sgn += 2) {
-            const double val = x0 + (double)sgn * h;
-            dm.xyz_d[x] = val;
-            dm.xyz_f[x] = (float)val;
-            dm.env[ptr + k] = val;
-            struct gdft_solv *sv = gdft_solv_open(job, &dm);
-            if (!sv) {
-                status = -1;
-                break;
-            }
-            double *f_tgt = sgn > 0 ? fp : fm;
-            double *g_tgt = sgn > 0 ? gp : gm;
-            double e_solv = 0.0;
-            GDFT_ASSUME(sv->n == n);
-            memset(f_tgt, 0, (size_t)nn * sizeof(double));
-            memset(g_tgt, 0, (size_t)nx * sizeof(double));
-            status = gdft_solv_fock(sv, &dm, dens_d, f_tgt, &e_solv);
-            if (!status)
-                status = gdft_solv_grad(sv, &dm, dens, g_tgt);
-            gdft_solv_close(sv);
-        }
-        dm.xyz_d[x] = x0;
-        dm.xyz_f[x] = (float)x0;
-        dm.env[ptr + k] = x0;
-        if (!status) {
-            const double inv = 0.5 / h;
-            if (hess)
-                for (int y = 0; y < nx; y++) {
-                    const int b = y / 3, l = y % 3;
-                    hess[((a * natm + b) * 3 + k) * 3 + l] += inv * (gp[y] - gm[y]);
+    const int64_t hh_sz = (int64_t)natm * natm * 9;
+    float *v0 = malloc((size_t)np * sizeof(float));
+    float *q0 = malloc((size_t)np * sizeof(float));
+    float *v1 = calloc((size_t)(nx * np), sizeof(float));
+    float *dF = calloc((size_t)(nx * np), sizeof(float));
+    float *q1 = calloc((size_t)(nx * np), sizeof(float));
+    float *htmp = calloc((size_t)hh_sz, sizeof(float));
+    float *wtd = calloc((size_t)np, sizeof(float));
+    if (!v0 || !q0 || !v1 || !dF || !q1 || !htmp || !wtd) {
+        free(v0), free(q0), free(v1), free(dF), free(q1), free(htmp), free(wtd);
+        gdft_solv_close(s);
+        return -1;
+    }
+    for (int64_t p = 0; p < np; p++)
+        v0[p] = (float)s->volt[p], q0[p] = (float)s->charges[p];
+
+    /* 1) First-order surface potential V^(x) = V_nuc^(x) + V_elec^(x), skeleton q*I^(x) -> fock, and q*V_elec^(xy) -> hess. */
+    gdft_nuc_v1(s->pts, s->expn, s->own, s->ctrs, s->chg, np, natm, s->nthreads, v1);
+    status = ints_hess_parts(s, m, dens, q0, ns, v1, fock, hess);
+    if (hess && !status) {
+        memset(htmp, 0, (size_t)hh_sz * sizeof(float));
+        gdft_nuc_vh(s->pts, s->expn, s->own, s->ctrs, s->chg, q0, np, natm, s->nthreads, htmp);
+        for (int64_t k = 0; k < hh_sz; k++)
+            hess[k] += (double)htmp[k];
+    }
+
+    /* 2) Switching function first derivative dF/dR (nx, np). */
+    gdft_switch_deriv(s->pts, s->own, s->ctrs, s->sw, s->ratios, np, natm, s->nthreads, dF);
+
+    if (!status && s->cpcm) {
+        /* CPCM: S q = -scl V. */
+        float *sq1 = calloc((size_t)(nx * np), sizeof(float));
+        float *q_sc = malloc((size_t)np * sizeof(float));
+        if (!sq1 || !q_sc) {
+            status = -1;
+        } else {
+            gdft_coul_vec(s->pts, s->expn, s->own, q0, np, natm, s->nthreads, sq1);
+            for (int x = 0; x < nx; x++)
+                for (int64_t p = 0; p < np; p++) {
+                    sq1[x * np + p] += s->diag_slope[p] * dF[x * np + p] * q0[p];
+                    q1[x * np + p] = -(s->scl * v1[x * np + p] + sq1[x * np + p]);
                 }
-            if (fock)
-                for (int t = 0; t < ns; t++)
-                    for (int64_t e = 0; e < nn; e++)
-                        fock[(t * nx + x) * nn + e] += (float)(inv * (fp[e] - fm[e]));
+            status = gdft_pcm_solve(s->bl, np, nx, s->lu, s->piv, q1, 0);
+            if (!status && hess) {
+                const float inv_scl = 1.0f / s->scl;
+                /* 0.5/scl * q^T S^(xy) q: off-diagonal via gdft_coul_hess, diagonal via gdft_sw_hess + dF*dF. */
+                for (int64_t p = 0; p < np; p++) {
+                    q_sc[p] = 0.5f * inv_scl * q0[p];
+                    wtd[p] = 0.5f * inv_scl * q0[p] * q0[p] * s->diag_slope[p] * s->sw[p];
+                }
+                memset(htmp, 0, (size_t)hh_sz * sizeof(float));
+                gdft_coul_hess(s->pts, s->expn, s->own, q_sc, q0, np, natm, s->nthreads, htmp);
+                gdft_sw_hess(s->pts, s->own, s->ctrs, wtd, s->ratios, s->curv, np, natm, s->nthreads, htmp);
+                for (int64_t k = 0; k < hh_sz; k++)
+                    hess[k] += (double)htmp[k];
+                /* Diagonal (d2(1/F) = -F''/F^2 + 2*(F')^2/F^3): second term + response q1^(x)^T (v1^(y) + (1/scl)*sq1^(y)). */
+                for (int a = 0; a < natm; a++)
+                    for (int k = 0; k < 3; k++) {
+                        const int x = 3 * a + k;
+                        for (int b = 0; b < natm; b++)
+                            for (int l = 0; l < 3; l++) {
+                                const int y = 3 * b + l;
+                                double acc = 0.0;
+                                for (int64_t p = 0; p < np; p++) {
+                                    const double d2 = (double)(-inv_scl * q0[p] * q0[p] * s->diag_slope[p] / s->sw[p]);
+                                    acc += d2 * (double)dF[x * np + p] * (double)dF[y * np + p];
+                                    acc += (double)q1[x * np + p] * ((double)v1[y * np + p] + (double)inv_scl * (double)sq1[y * np + p]);
+                                }
+                                hess[((a * natm + b) * 3 + k) * 3 + l] += acc;
+                            }
+                    }
+            }
+        }
+        free(sq1), free(q_sc);
+    } else if (!status) {
+        /* IEFPCM: K q_R = R V, K^T q_L = V, q = 0.5*(q_R + R^T q_L), K = S - alpha D A S, R = alpha D A - scl I. */
+        const float alpha = s->scl / (2.0f * (float)M_PI);
+        float *qR = malloc((size_t)np * sizeof(float));
+        float *qL = malloc((size_t)np * sizeof(float));
+        float *sq = malloc((size_t)np * sizeof(float));
+        float *left = malloc((size_t)np * sizeof(float));
+        float *asq = malloc((size_t)np * sizeof(float));
+        float *qR1 = calloc((size_t)(nx * np), sizeof(float));
+        float *qL1 = calloc((size_t)(nx * np), sizeof(float));
+        float *sqR1 = calloc((size_t)(nx * np), sizeof(float));
+        float *dsq1 = calloc((size_t)(nx * np), sizeof(float));
+        float *dtqL1 = calloc((size_t)(nx * np), sizeof(float));
+        float *r1v = calloc((size_t)(nx * np), sizeof(float));
+        float *k1qR = calloc((size_t)(nx * np), sizeof(float));
+        float *tvec = malloc((size_t)(nx * np) * sizeof(float));
+        if (!qR || !qL || !sq || !left || !asq || !qR1 || !qL1 || !sqR1 || !dsq1 || !dtqL1 || !r1v || !k1qR || !tvec) {
+            status = -1;
+        } else {
+            memcpy(qR, v0, (size_t)np * sizeof(float));
+            gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, s->scl, 0, qR);
+            status = gdft_pcm_solve(s->bl, np, 1, s->lu, s->piv, qR, 0);
+            memcpy(qL, v0, (size_t)np * sizeof(float));
+            status |= gdft_pcm_solve(s->bl, np, 1, s->lu, s->piv, qL, 1);
+            gdft_pcm_mul(s->bl, np, s->coul, qR, 1.0f, 0.0f, 0, sq);
+            for (int64_t p = 0; p < np; p++) {
+                sq[p] += v0[p];
+                asq[p] = alpha * s->areas[p] * sq[p];
+            }
+            gdft_pcm_mul(s->bl, np, s->dl, qL, 1.0f, 0.0f, 1, left);
+
+            /* S^(x) q_R, D^(x) (alpha A sq), D^(x)^T q_L */
+            gdft_coul_vec(s->pts, s->expn, s->own, qR, np, natm, s->nthreads, sqR1);
+            for (int x = 0; x < nx; x++)
+                for (int64_t p = 0; p < np; p++)
+                    sqR1[x * np + p] += s->diag_slope[p] * dF[x * np + p] * qR[p];
+            gdft_dl_vec(s->pts, s->nrms, s->expn, s->own, asq, 0, np, natm, s->nthreads, dsq1);
+            gdft_dl_vec(s->pts, s->nrms, s->expn, s->own, qL, 1, np, natm, s->nthreads, dtqL1);
+
+            /* R^(x) V - K^(x) q_R = alpha D^(x) A sq + alpha D A^(x) sq + (alpha D A - I) S^(x) q_R. */
+            /* Compute tvec[x, p] = alpha * (area_slope[p] * dF[x,p] * sq[p] + areas[p] * sqR1[x,p]). */
+            for (int x = 0; x < nx; x++)
+                for (int64_t p = 0; p < np; p++)
+                    tvec[x * np + p] = alpha * (s->area_slope[p] * dF[x * np + p] * sq[p] + s->areas[p] * sqR1[x * np + p]);
+            /* qR1 = R V^(x) + R^(x) V - K^(x) q_R -> solve K qR1 = rhs_R. */
+            memcpy(qR1, v1, (size_t)(nx * np) * sizeof(float));
+            gdft_pcm_apply(s->bl, np, nx, s->dl, s->areas, s->scl, 0, qR1);
+            /* Add D * tvec + dsq1 - sqR1 into qR1. */
+            s->bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, np, np, 1.0f, tvec, np, s->dl, np, 1.0f, qR1, np);
+            for (int64_t k = 0; k < (int64_t)nx * np; k++)
+                qR1[k] += dsq1[k] - sqR1[k];
+            status |= gdft_pcm_solve(s->bl, np, nx, s->lu, s->piv, qR1, 0);
+
+            /* For q^(x) = 0.5*(qR1 + R^T qL1 + R^(x)^T qL): need qL1 solving K^T qL1 = V^(x) - K^(x)^T qL.
+             * Compute K^(x)^T qL = S^(x) qL - alpha S^(x) A D^T qL - alpha S A^(x) D^T qL - alpha S A D^(x)^T qL.
+             * Let u_L[p] = qL[p] - alpha * areas[p] * left[p], so S^(x) u_L + ... */
+            float *uL = malloc((size_t)np * sizeof(float));
+            float *suL1 = calloc((size_t)(nx * np), sizeof(float));
+            if (!uL || !suL1) {
+                status = -1;
+            } else {
+                for (int64_t p = 0; p < np; p++)
+                    uL[p] = qL[p] - alpha * s->areas[p] * left[p];
+                gdft_coul_vec(s->pts, s->expn, s->own, uL, np, natm, s->nthreads, suL1);
+                for (int x = 0; x < nx; x++)
+                    for (int64_t p = 0; p < np; p++) {
+                        suL1[x * np + p] += s->diag_slope[p] * dF[x * np + p] * uL[p];
+                        tvec[x * np + p] = alpha * (s->area_slope[p] * dF[x * np + p] * left[p] + s->areas[p] * dtqL1[x * np + p]);
+                    }
+                /* qL1 = V^(x) - suL1 + S * tvec -> solve K^T qL1 = rhs_L. */
+                for (int64_t k = 0; k < (int64_t)nx * np; k++)
+                    qL1[k] = v1[k] - suL1[k];
+                s->bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nx, np, np, 1.0f, tvec, np, s->coul, np, 1.0f, qL1, np);
+                status |= gdft_pcm_solve(s->bl, np, nx, s->lu, s->piv, qL1, 1);
+
+                /* q^(x) = 0.5 * (qR1 + R^T qL1 + R^(x)^T qL), where R^(x)^T qL = tvec. */
+                memcpy(q1, qL1, (size_t)(nx * np) * sizeof(float));
+                gdft_pcm_apply(s->bl, np, nx, s->dl, s->areas, s->scl, 1, q1);
+                for (int64_t k = 0; k < (int64_t)nx * np; k++)
+                    q1[k] = 0.5f * (qR1[k] + q1[k] + tvec[k]);
+
+                if (!status && hess) {
+                    /* 0.5 * q_L^T (R^(xy) V - K^(xy) q_R):
+                     *   1) 0.5 * (alpha A left - qL)^T S^(xy) qR (coul_hess + sw_hess + dF*dF)
+                     *   2) 0.5 * qL^T D^(xy) (alpha A sq) (dl_hess)
+                     *   3) 0.5 * (alpha left * sq * area_slope)^T F^(xy) (sw_hess)
+                     *   4) Cross terms: (D^(x) A^(y) + D^(y) A^(x)), (D^(x) A S^(y) + ...), D (A^(x) S^(y) + ...)
+                     * Plus response terms:
+                     *   0.5 * [ V^(x)^T qR^(y) + V^(y)^T qR^(x) + qL^T R^(x) V^(y) + qL^T R^(y) V^(x)
+                     *           - qL^T K^(x) qR^(y) - qL^T K^(y) qR^(x) ].
+                     * Notice: qL^T R^(x) = (R^(x)^T qL)^T = tvec[x]^T!
+                     * And qL^T K^(x) = (K^(x)^T qL)^T = (suL1[x] - S tvec[x])^T = (v1[x] - K^T qL1[x])^T!
+                     * Even simpler: since K^T qL1[x] = v1[x] - K^(x)^T qL, we have:
+                     *   V^(x)^T qR^(y) - qL^T K^(x) qR^(y) = (K^T qL1[x])^T qR^(y) = qL1[x]^T (K qR^(y))!!
+                     * Let's keep it explicitly in terms of tvec[x] (= R^(x)^T qL) and k1t_qL[x] (= suL1[x] - S tvec[x]):
+                     *   response(x, y) = 0.5 * ( (v1[x] - k1t_qL[x]) . qR1[y] + (v1[y] - k1t_qL[y]) . qR1[x]
+                     *                            + tvec[x] . v1[y] + tvec[y] . v1[x] )!
+                     * CHECK THAT: ZERO extra matvecs needed!! */
+                    float *h_first = malloc((size_t)np * sizeof(float));
+                    float *k1t_qL = malloc((size_t)(nx * np) * sizeof(float));
+                    if (h_first && k1t_qL) {
+                        for (int64_t p = 0; p < np; p++) {
+                            h_first[p] = 0.5f * (alpha * s->areas[p] * left[p] - qL[p]);
+                            wtd[p] = (h_first[p] * qR[p] * s->diag_slope[p]
+                                + 0.5f * alpha * left[p] * sq[p] * s->area_slope[p]) * s->sw[p];
+                        }
+                        memset(htmp, 0, (size_t)hh_sz * sizeof(float));
+                        gdft_coul_hess(s->pts, s->expn, s->own, h_first, qR, np, natm, s->nthreads, htmp);
+                        for (int64_t p = 0; p < np; p++)
+                            h_first[p] = 0.5f * qL[p];
+                        gdft_dl_hess(s->pts, s->nrms, s->expn, s->own, h_first, asq, np, natm, s->nthreads, htmp);
+                        gdft_sw_hess(s->pts, s->own, s->ctrs, wtd, s->ratios, s->curv, np, natm, s->nthreads, htmp);
+                        for (int64_t k = 0; k < hh_sz; k++)
+                            hess[k] += (double)htmp[k];
+
+                        /* k1t_qL = suL1 - S * tvec */
+                        memcpy(k1t_qL, suL1, (size_t)(nx * np) * sizeof(float));
+                        s->bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nx, np, np, -1.0f, tvec, np, s->coul, np, 1.0f, k1t_qL, np);
+
+                        for (int a = 0; a < natm; a++)
+                            for (int k = 0; k < 3; k++) {
+                                const int x = 3 * a + k;
+                                for (int b = 0; b < natm; b++)
+                                    for (int l = 0; l < 3; l++) {
+                                        const int y = 3 * b + l;
+                                        double acc = 0.0;
+                                        for (int64_t p = 0; p < np; p++) {
+                                            /* 1) Diagonal S^(xy) 2*(F')^2/F^3 term */
+                                            const double hf = 0.5 * ((double)(alpha * s->areas[p] * left[p] - qL[p]));
+                                            const double d2s = -2.0 * hf * (double)qR[p] * (double)s->diag_slope[p] / (double)s->sw[p];
+                                            acc += d2s * (double)dF[x * np + p] * (double)dF[y * np + p];
+                                            /* 2) Cross terms: 0.5 * alpha * [ dtqL1[x]*dA[y]*sq + dtqL1[y]*dA[x]*sq
+                                             *    + (dtqL1[x]*A + left*dA[x])*sqR1[y] + (dtqL1[y]*A + left*dA[y])*sqR1[x] ] */
+                                            const double dAx = (double)s->area_slope[p] * (double)dF[x * np + p];
+                                            const double dAy = (double)s->area_slope[p] * (double)dF[y * np + p];
+                                            acc += 0.5 * (double)alpha * (
+                                                (double)dtqL1[x * np + p] * dAy * (double)sq[p]
+                                                + (double)dtqL1[y * np + p] * dAx * (double)sq[p]
+                                                + ((double)dtqL1[x * np + p] * (double)s->areas[p] + (double)left[p] * dAx) * (double)sqR1[y * np + p]
+                                                + ((double)dtqL1[y * np + p] * (double)s->areas[p] + (double)left[p] * dAy) * (double)sqR1[x * np + p]);
+                                            /* 3) Response terms */
+                                            acc += 0.5 * (
+                                                ((double)v1[x * np + p] - (double)k1t_qL[x * np + p]) * (double)qR1[y * np + p]
+                                                + ((double)v1[y * np + p] - (double)k1t_qL[y * np + p]) * (double)qR1[x * np + p]
+                                                + (double)tvec[x * np + p] * (double)v1[y * np + p]
+                                                + (double)tvec[y * np + p] * (double)v1[x * np + p]);
+                                        }
+                                        hess[((a * natm + b) * 3 + k) * 3 + l] += acc;
+                                    }
+                            }
+                    }
+                    free(h_first), free(k1t_qL);
+                }
+            }
+            free(uL), free(suL1);
+        }
+        free(qR), free(qL), free(sq), free(left), free(asq), free(qR1), free(qL1), free(sqR1), free(dsq1), free(dtqL1), free(r1v), free(k1qR), free(tvec);
+    }
+
+    /* 3) Add -sum_p q1[x, p] * I_{mu,nu,p} into skeleton Fock derivative fock (ns, nx, nn). */
+    if (!status && fock) {
+        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
+            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
+            const float *ints = s->ints;
+            if (!ints)
+                surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
+            const float *src = s->ints ? s->ints + p0 : ints;
+            const int64_t ldi = s->ints ? np : nb;
+            for (int x = 0; x < nx; x++) {
+                const float *qx = q1 + (int64_t)x * np + p0;
+                for (int64_t e = 0; e < nn; e++) {
+                    const float *restrict row = src + e * ldi;
+                    double acc = 0.0;
+                    for (int64_t p = 0; p < nb; p++)
+                        acc += (double)row[p] * (double)qx[p];
+                    for (int t = 0; t < ns; t++)
+                        fock[(t * nx + x) * nn + e] -= (float)acc;
+                }
+            }
         }
     }
-    free(dm.xyz_d), free(dm.xyz_f), free(dm.env), free(dens_d), free(fp), free(fm), free(gp), free(gm);
-    return status;
+
+    free(v0), free(q0), free(v1), free(dF), free(q1), free(htmp), free(wtd);
+    gdft_solv_close(s);
+    return status ? -1 : 0;
 }

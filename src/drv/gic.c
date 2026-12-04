@@ -76,31 +76,23 @@ static double ic_dihedral(const double *x, int a, int b, int c, int d, double *g
     cross3(n1, b2u, m1);
     const double phi = atan2(dot3(m1, n2), dot3(n1, n2));
     if (g) {
-        /* Numerical gradient in 1e-5 bohr for robustness across collinear edge cases */
+        /* Exact Blondel-Karplus analytic dihedral gradient (zero on collinear singular edges). */
         memset(g, 0, (size_t)dof * sizeof(double));
-        const int idx[4] = { a, b, c, d };
-        double tmp[4 * 3];
-        for (int n = 0; n < 4; n++) {
+        const double n1sq = dot3(n1, n1), n2sq = dot3(n2, n2);
+        if (n1sq > 1e-20 && n2sq > 1e-20) {
+            const double c1 = dot3(b1, b2) / (rb2 * rb2);
+            const double c3 = dot3(b3, b2) / (rb2 * rb2);
             for (int k = 0; k < 3; k++) {
-                double xp[12], xm[12];
-                for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 3; j++)
-                        xp[3 * i + j] = xm[3 * i + j] = x[3 * idx[i] + j];
-                xp[3 * n + k] += 1e-5;
-                xm[3 * n + k] -= 1e-5;
-                const double vp = ic_dihedral(xp, 0, 1, 2, 3, NULL, 12);
-                const double vm = ic_dihedral(xm, 0, 1, 2, 3, NULL, 12);
-                double dv = vp - vm;
-                if (dv > M_PI)
-                    dv -= 2.0 * M_PI;
-                if (dv < -M_PI)
-                    dv += 2.0 * M_PI;
-                tmp[3 * n + k] = dv / 2e-5;
+                const double ga = n1[k] / n1sq;
+                const double gd = -n2[k] / n2sq;
+                const double gb = (-1.0 - c1) * ga + c3 * gd;
+                const double gc = -(ga + gb + gd);
+                g[3 * a + k] += ga;
+                g[3 * b + k] += gb;
+                g[3 * c + k] += gc;
+                g[3 * d + k] += gd;
             }
         }
-        for (int n = 0; n < 4; n++)
-            for (int k = 0; k < 3; k++)
-                g[3 * idx[n] + k] += tmp[3 * n + k];
     }
     return phi;
 } /* Linear bends and RPN expression coordinates for scans and constraints. */
@@ -125,7 +117,7 @@ static double ic_linear(const double *x, int a, int b, int c, double *g, int dof
     if (!g)
         return th;
     memset(g, 0, (size_t)dof * sizeof(double));
-    if (cr > 1e-6 * ru * rv) {
+    if (cr > 1e-12 * ru * rv) {
         const double ct = dot3(u, v) / (ru * rv);
         const double st = cr / (ru * rv);
         for (int k = 0; k < 3; k++) {
@@ -136,36 +128,7 @@ static double ic_linear(const double *x, int a, int b, int c, double *g, int dof
             g[3 * c + k] = gc;
             g[3 * b + k] = -(ga + gc);
         }
-        return th;
     }
-    /* through-linear: analytic gradient is singular, finite differences are exact to first order */
-    const int idx[3] = { a, b, c };
-    double tmp[3 * 3];
-    for (int n = 0; n < 3; n++) {
-        for (int k = 0; k < 3; k++) {
-            double xp[3 * 3], xm[3 * 3];
-            for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++)
-                    xp[3 * i + j] = xm[3 * i + j] = x[3 * idx[i] + j];
-            xp[3 * n + k] += 1e-5;
-            xm[3 * n + k] -= 1e-5;
-            double up[3], vp[3];
-            for (int j = 0; j < 3; j++)
-                up[j] = xp[j] - xp[3 + j], vp[j] = xp[6 + j] - xp[3 + j];
-            double um[3], vm[3];
-            for (int j = 0; j < 3; j++)
-                um[j] = xm[j] - xm[3 + j], vm[j] = xm[6 + j] - xm[3 + j];
-            double wp[3], wm[3];
-            cross3(up, vp, wp);
-            cross3(um, vm, wm);
-            const double tp = atan2(sqrt(dot3(wp, wp)), dot3(up, vp));
-            const double tm = atan2(sqrt(dot3(wm, wm)), dot3(um, vm));
-            tmp[3 * n + k] = (tp - tm) / 2e-5;
-        }
-    }
-    for (int n = 0; n < 3; n++)
-        for (int k = 0; k < 3; k++)
-            g[3 * idx[n] + k] += tmp[3 * n + k];
     return th;
 }
 
