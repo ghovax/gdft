@@ -103,10 +103,10 @@ Helium dimer counterpoise interaction energy
 
 0 1 0 1 0 1
 He(Fragment=1)  0.0000  0.0000  0.0000
-He(Fragment=2)  0.0000  0.0000  r_he
+He(Fragment=2)  0.0000  0.0000  RHe
 
 Variables:
-r_he 2.97
+RHe 2.97
 ```
 
 - **Log output:** prints each monomer in the dimer basis, monomer in its own basis, `Counterpoise corrected energy`, and `BSSE energy` in Gaussian 16 layout.
