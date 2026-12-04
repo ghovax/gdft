@@ -451,14 +451,14 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
             const float *occ[1] = { op->occ }, *left[1] = { op->left };
             float *out[1] = { op->xcout };
             const int64_t no[1] = { o };
-            if (gdft_xc_resp(&op->m->xc_basis, &op->grid->xc_grid, bl, op->nc > 1, 1, occ, no, len, left,
+            if (gdft_xc_resp(&op->m->xc_basis, &op->grid->xc_grid, bl, op->job->func->level, 1, occ, no, len, left,
                     op->map[triplet], op->nthreads, RESP_BATCH, out))
                 return -1;
             bl->sgemm(101, 111, 111, len * o, v, n, 1.0f, op->xcout, n, op->virt, v, 0.0f, xc, v);
         } else if (ao_xc) {
             const gdft_mark tmark = gdft_arena_mark();
             double *xcao = gdft_take((size_t)(len * nn) * sizeof(double));
-            if (gdft_xc_resp_ao(&op->m->xc_basis, &op->grid->xc_grid, bl, op->nc > 1, 1, len, op->sym,
+            if (gdft_xc_resp_ao(&op->m->xc_basis, &op->grid->xc_grid, bl, op->job->func->level, 1, len, op->sym,
                     op->map[triplet], op->nthreads, RESP_BATCH, xcao)) {
                 gdft_arena_free(tmark);
                 return -1;

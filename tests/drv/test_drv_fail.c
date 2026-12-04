@@ -199,7 +199,7 @@ static void t_drv_fail_loud(void) {
         gdft_res rc = { .freq = &fq };
         ASSERT_TRUE(gdft_job_run(&jc, GDFT_FREQ, NULL, &rc) != 0);
     }
-    /* RSH (hyb_lr != 0) response/post-HF must fail loud */
+    /* RSH (hyb_lr != 0) response/Hessian is implemented and must succeed */
     {
         const char *rsh_in = "#p cam-b3lyp/sto-3g\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n";
         const char *c3 = rsh_in;
@@ -210,11 +210,11 @@ static void t_drv_fail_loud(void) {
         ASSERT_EQ(g16_job_init(&jr, &j3, f3, 2, err, sizeof(err)), 0);
         gdft_state st[2];
         gdft_res rr = { .freq = &fq, .states = st, .state_cap = 2 };
-        ASSERT_TRUE(gdft_job_run(&jr, GDFT_FREQ, NULL, &rr) != 0);
-        ASSERT_TRUE(gdft_job_run(&jr, GDFT_POLAR, NULL, &rr) != 0);
-        ASSERT_TRUE(gdft_job_run(&jr, GDFT_TDA, NULL, &rr) != 0);
-        ASSERT_TRUE(gdft_job_run(&jr, GDFT_RPA, NULL, &rr) != 0);
-        ASSERT_TRUE(gdft_job_run(&jr, GDFT_STAB, NULL, &rr) != 0);
+        ASSERT_EQ(gdft_job_run(&jr, GDFT_FREQ, NULL, &rr), 0);
+        ASSERT_EQ(gdft_job_run(&jr, GDFT_POLAR, NULL, &rr), 0);
+        ASSERT_EQ(gdft_job_run(&jr, GDFT_TDA, NULL, &rr), 0);
+        ASSERT_EQ(gdft_job_run(&jr, GDFT_RPA, NULL, &rr), 0);
+        ASSERT_EQ(gdft_job_run(&jr, GDFT_STAB, NULL, &rr), 0);
         g16_func_close(f3);
     }
     g16_func_close(fhf);

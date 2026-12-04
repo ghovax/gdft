@@ -204,7 +204,7 @@ static const mol_case_t CASES[] = {
     { "water_td_force_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_FORCE, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 1 },
     { "water_fc_td_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_TD_RPA, 1, -76.358139038, 0.0, 0.0, 0.0, 0.0, 1, 0 },
     { "formaldehyde_pcm_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4197767600, 0.0, 0.0, 78.3553, 1.777849, 0, 0 },
-    { "formaldehyde_td_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4147078500, 0.0, 0.0, 0.0, 0.0, 2, 1 },
+    { "formaldehyde_td_opt_b3lyp", "formaldehyde", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_OPT, 1, -114.4020088500, 0.0, 0.0, 0.0, 0.0, 2, 1 },
     { "water_sp_blyp", "water", NULL, 0, 1, "def2svp", FUNC_BLYP, WK_SP, 1, -76.3365966812, 0.0, 0.0 },
     { "water_sp_bp86", "water", NULL, 0, 1, "def2svp", FUNC_BP86, WK_SP, 1, -76.3585927278, 0.0, 0.0 },
     { "water_sp_tpss", "water", NULL, 0, 1, "def2svp", FUNC_TPSS, WK_SP, 1, -76.3601284745, 0.0, 0.0 },
@@ -396,8 +396,39 @@ typedef struct {
     float wts[2];
     void *handles[2];
     void *fns[2];
+    int n_fxc;
+    xc_func_type pol[2];
+    int fxc_kinds[2];
+    float fxc_wts[2];
+    void *pol_handles[2];
+    void *vxc[2], *fxc[2], *kxc[2];
     gdft_func func;
 } func_setup_t;
+
+static void init_fxc_pol(func_setup_t *fs, int n, const int ids[2], const float wts[2], int kind) {
+    fs->n_fxc = n;
+    for (int i = 0; i < n; i++) {
+        xc_func_init(&fs->pol[i], ids[i], XC_POLARIZED);
+        fs->fxc_kinds[i] = kind;
+        fs->fxc_wts[i] = wts[i];
+        fs->pol_handles[i] = &fs->pol[i];
+        const int has_kxc = (fs->pol[i].info->flags & XC_FLAGS_HAVE_KXC) != 0;
+        if (kind == GDFT_XC_LDA) {
+            fs->vxc[i] = (void *)xc_lda_vxc;
+            fs->fxc[i] = (void *)xc_lda_fxc;
+            fs->kxc[i] = has_kxc ? (void *)xc_lda_kxc : NULL;
+        } else if (kind == GDFT_XC_MGGA) {
+            fs->vxc[i] = (void *)xc_mgga_vxc;
+            fs->fxc[i] = (void *)xc_mgga_fxc;
+            fs->kxc[i] = NULL;
+        } else {
+            fs->vxc[i] = (void *)xc_gga_vxc;
+            fs->fxc[i] = (void *)xc_gga_fxc;
+            fs->kxc[i] = has_kxc ? (void *)xc_gga_kxc : NULL;
+        }
+    }
+    fs->func.fxc = (gdft_xcfxc) { n, fs->fxc_wts, fs->fxc_kinds, fs->pol_handles, fs->vxc, fs->fxc, fs->kxc };
+}
 
 static void init_func(func_id_t fid, func_setup_t *fs) {
     memset(fs, 0, sizeof(*fs));
@@ -520,11 +551,58 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
     for (int i = 0; i < fs->n_libxc; i++)
         fs->handles[i] = &fs->xcf[i];
     fs->func.xc = (gdft_xcfun) { fs->cnt, fs->kinds, fs->wts, fs->handles, fs->fns };
+    if (fid == FUNC_SVWN) {
+        const int ids[2] = { 1, 7 };
+        const float w[2] = { 1.0f, 1.0f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_LDA);
+    } else if (fid == FUNC_PBE) {
+        const int ids[2] = { 101, 130 };
+        const float w[2] = { 1.0f, 1.0f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
+    } else if (fid == FUNC_B3LYP) {
+        const int ids[2] = { 402, 0 };
+        const float w[2] = { 1.0f, 0.0f };
+        init_fxc_pol(fs, 1, ids, w, GDFT_XC_GGA);
+    } else if (fid == FUNC_BLYP) {
+        const int ids[2] = { 106, 131 };
+        const float w[2] = { 1.0f, 1.0f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
+    } else if (fid == FUNC_BP86) {
+        const int ids[2] = { 106, 132 };
+        const float w[2] = { 1.0f, 1.0f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
+    } else if (fid == FUNC_TPSS) {
+        const int ids[2] = { 202, 231 };
+        const float w[2] = { 1.0f, 1.0f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_MGGA);
+    } else if (fid == FUNC_M062X) {
+        const int ids[2] = { 450, 236 };
+        const float w[2] = { 1.0f, 1.0f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_MGGA);
+    } else if (fid == FUNC_CAM_B3LYP) {
+        const int ids[2] = { 433, 0 };
+        const float w[2] = { 1.0f, 0.0f };
+        init_fxc_pol(fs, 1, ids, w, GDFT_XC_GGA);
+    } else if (fid == FUNC_WB97XD) {
+        const int ids[2] = { 471, 0 };
+        const float w[2] = { 1.0f, 0.0f };
+        init_fxc_pol(fs, 1, ids, w, GDFT_XC_GGA);
+    } else if (fid == FUNC_B2PLYP) {
+        const int ids[2] = { 106, 131 };
+        const float w[2] = { 0.47f, 0.73f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
+    } else { /* FUNC_PBE0 */
+        const int ids[2] = { 101, 130 };
+        const float w[2] = { 0.75f, 1.0f };
+        init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
+    }
 }
 
 static void free_func(func_setup_t *fs) {
     for (int i = 0; i < fs->n_libxc; i++)
         xc_func_end(&fs->xcf[i]);
+    for (int i = 0; i < fs->n_fxc; i++)
+        xc_func_end(&fs->pol[i]);
 }
 
 #define MAXATM 256
