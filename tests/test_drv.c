@@ -1912,6 +1912,90 @@ static int rohf_point(const char *text, double tol, double metric_tol, double *e
     return st;
 }
 
+static void t_drv_fail_loud(void) {
+    char err[256] = "";
+    const char *h2_hf = "#p hf/sto-3g\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n";
+    gjf_job jin;
+    const char *cur = h2_hf;
+    ASSERT_EQ(gjf_next(&cur, &jin, err, sizeof(err)), 1);
+    g16_func *fhf = g16_func_open(jin.func);
+    ASSERT_TRUE(fhf != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &jin, fhf, 2, err, sizeof(err)), 0);
+
+    /* Quarantined stubs: composite, NAC, Hirshfeld, CM5, AIM, VCD, ROA */
+    gdft_res r = { 0 };
+    ASSERT_TRUE(gdft_comp_run(&job, 1, &r) != 0);
+    double nac[6] = { 0 }, de = 0.0;
+    ASSERT_TRUE(gdft_nac_run(&job, 1, 0, nac, &de) != 0);
+    gdft_spec sp = { 0 };
+    const int bad_pops[3] = { GDFT_PROP_HIRSH, GDFT_PROP_CM5, GDFT_PROP_AIM };
+    for (int i = 0; i < 3; i++) {
+        gdft_job jp = job;
+        jp.prop_flags = bad_pops[i];
+        gdft_res rp = { .spec = &sp };
+        ASSERT_TRUE(gdft_job_run(&jp, GDFT_SP, NULL, &rp) != 0);
+    }
+    double hess[36] = { 0 }, dipd[18] = { 0 };
+    gdft_freq fq = { .hess = hess, .dipd = dipd };
+    const int bad_chiro[2] = { GDFT_PROP_VCD, GDFT_PROP_ROA };
+    for (int i = 0; i < 2; i++) {
+        gdft_job jp = job;
+        jp.prop_flags = bad_chiro[i];
+        gdft_res rp = { .freq = &fq, .spec = &sp };
+        ASSERT_TRUE(gdft_job_run(&jp, GDFT_FREQ, NULL, &rp) != 0);
+    }
+    /* EPR: real Fermi contact A_iso works, fake g-tensor is NaN */
+    {
+        const char *uhf_h2p = "#p epr uhf/sto-3g\n\nh2p\n\n1 2\nH 0 0 0\nH 0 0 1.06\n\n";
+        const char *c2 = uhf_h2p;
+        gjf_job j2;
+        ASSERT_EQ(gjf_next(&c2, &j2, err, sizeof(err)), 1);
+        g16_func *f2 = g16_func_open(j2.func);
+        gdft_job je;
+        ASSERT_EQ(g16_job_init(&je, &j2, f2, 2, err, sizeof(err)), 0);
+        gdft_spec spe = { 0 };
+        gdft_res re = { .spec = &spe };
+        ASSERT_EQ(gdft_job_run(&je, GDFT_SP, NULL, &re), 0);
+        ASSERT_TRUE(isfinite(spe.epr_aiso[0]) && isnan(spe.epr_dg[0]) && isnan(spe.epr_dg[1]) && isnan(spe.epr_dg[2]));
+        g16_func_close(f2);
+    }
+    /* EOM-CCSD gradient and CCSD Hessian must fail loud */
+    {
+        gdft_job je = job;
+        je.post_hf = 12;
+        double gr[6] = { 0 };
+        gdft_state st[2];
+        gdft_res re = { .grad = gr, .states = st, .state_cap = 2 };
+        ASSERT_TRUE(gdft_job_run(&je, GDFT_FORCE, NULL, &re) != 0);
+    }
+    {
+        gdft_job jc = job;
+        jc.post_hf = 2;
+        gdft_res rc = { .freq = &fq };
+        ASSERT_TRUE(gdft_job_run(&jc, GDFT_FREQ, NULL, &rc) != 0);
+    }
+    /* RSH (hyb_lr != 0) response/post-HF must fail loud */
+    {
+        const char *rsh_in = "#p cam-b3lyp/sto-3g\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n";
+        const char *c3 = rsh_in;
+        gjf_job j3;
+        ASSERT_EQ(gjf_next(&c3, &j3, err, sizeof(err)), 1);
+        g16_func *f3 = g16_func_open(j3.func);
+        gdft_job jr;
+        ASSERT_EQ(g16_job_init(&jr, &j3, f3, 2, err, sizeof(err)), 0);
+        gdft_state st[2];
+        gdft_res rr = { .freq = &fq, .states = st, .state_cap = 2 };
+        ASSERT_TRUE(gdft_job_run(&jr, GDFT_FREQ, NULL, &rr) != 0);
+        ASSERT_TRUE(gdft_job_run(&jr, GDFT_POLAR, NULL, &rr) != 0);
+        ASSERT_TRUE(gdft_job_run(&jr, GDFT_TDA, NULL, &rr) != 0);
+        ASSERT_TRUE(gdft_job_run(&jr, GDFT_RPA, NULL, &rr) != 0);
+        ASSERT_TRUE(gdft_job_run(&jr, GDFT_STAB, NULL, &rr) != 0);
+        g16_func_close(f3);
+    }
+    g16_func_close(fhf);
+}
+
 static void t_drv_rohf_dfit(void) {
     double e0 = 0.0, e1 = 0.0;
     ASSERT_EQ(rohf_point(NH4_TEXT, 0.0, 0.0, &e0), 0);
@@ -2052,8 +2136,10 @@ static void t_drv_mp2_grad(g16_func *f) {
     gjf_job in;
     char err[256] = "";
     ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *f_mp2 = g16_func_open(in.func);
+    ASSERT_TRUE(f_mp2 != NULL);
     gdft_job job;
-    ASSERT_EQ(g16_job_init(&job, &in, f, 2, err, sizeof(err)), 0);
+    ASSERT_EQ(g16_job_init(&job, &in, f_mp2, 2, err, sizeof(err)), 0);
     double hess[9 * 9], dipd[3 * 9], grad[9];
     gdft_freq freq = { .hess = hess, .dipd = dipd };
     gdft_res res = { .freq = &freq, .grad = grad };
@@ -2063,6 +2149,7 @@ static void t_drv_mp2_grad(g16_func *f) {
         tr += hess[i * 9 + i];
     ASSERT_TRUE(isfinite(tr) && tr > 1.0);
     printf("mp2_hess h2o/6-31g trace=%.6f\n", tr);
+    g16_func_close(f_mp2);
 
     /* MP2 geometry optimization check on H2O/STO-3G */
     static const char H2O_OPT[] = "#p opt mp2/sto-3g\n\nh2o opt\n\n0 1\n"
@@ -2497,7 +2584,7 @@ static void t_drv_td_suite(void) {
         "#p td(nstates=3) b3lyp/6-31g",
         "#p tda(nstates=3) pbe0/6-31g",
         "#p td(triplets,nstates=3) b3lyp/6-31g",
-        "#p td(nstates=3) cam-b3lyp/6-31g",
+        "#p td(nstates=3) pbe0/6-31g",
         "#p tda(nstates=3) pbe/sto-3g",
         "#p td(nstates=3) b3lyp/sto-3g",
         "#p td(nstates=3) pbe0/sto-3g",
@@ -3082,6 +3169,7 @@ int main(void) {
     t_drv_oniom_scale();
     t_drv_pbc_ncell();
     t_drv_rohf_dfit();
+    t_drv_fail_loud();
     opt_coords_match_geometry(f);
     guess_read_converges(f, path);
     restart_matches_optimization(f, path);

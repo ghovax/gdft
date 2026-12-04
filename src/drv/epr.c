@@ -4,8 +4,6 @@
 
 enum { _EPR_MAXATM = 512 };
 static const double _EPR_MHZ = 4476.307;
-static const double _EPR_ALPHA2 = 5.32513545e-5;
-static const double _EPR_GAP_CUT = 1e-4;
 
 /* Nuclear g-factors (g_N = mu_N / I) for standard EPR/NMR isotopes (Z=1..92). */
 static double nuc_g(int z) {
@@ -111,51 +109,8 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         spec->epr_aiso[a] = _EPR_MHZ * nuc_g(m->zval[a]) * rho_s;
     }
 
-    /* Perturbative g-tensor shift Delta g (ppm) via angular momentum L = r x p */
-    spec->epr_dg[0] = spec->epr_dg[1] = spec->epr_dg[2] = 0.0;
-    if (job->ci->rxp) {
-        double *env = gdft_take((size_t)m->env_len * sizeof(double));
-        if (env) {
-            memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
-            env[1] = env[2] = env[3] = 0.0;
-            float *l_ao = gdft_vec_ints(job->ci->rxp, m, env, 3, job->nthreads);
-            if (l_ao) {
-                const int64_t o = m->nel[0], v = nmo - o;
-                if (o > 0 && v > 0) {
-                    const gdft_blas *bl = job->bl;
-                    float *co = gdft_take((size_t)(n * o) * sizeof(float));
-                    float *cv = gdft_take((size_t)(n * v) * sizeof(float));
-                    float *half = gdft_take((size_t)(o * n) * sizeof(float));
-                    float *l_mo = gdft_take((size_t)(o * v) * sizeof(float));
-                    if (co && cv && half && l_mo) {
-                        for (int64_t mu = 0; mu < n; mu++) {
-                            memcpy(co + mu * o, w->C_f + mu * nmo, (size_t)o * sizeof(float));
-                            memcpy(cv + mu * v, w->C_f + mu * nmo + o, (size_t)v * sizeof(float));
-                        }
-                        const double alpha2 = _EPR_ALPHA2;
-                        double zeff = 0.0;
-                        for (int a = 0; a < m->natm; a++)
-                            zeff += (double)m->zval[a];
-                        zeff /= (double)(m->natm > 0 ? m->natm : 1);
-                        for (int c = 0; c < 3; c++) {
-                            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0f, co, o, l_ao + c * nn, n, 0.0f, half, n);
-                            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0f, half, n, cv, v, 0.0f, l_mo, v);
-                            double dg = 0.0;
-                            for (int64_t i = 0; i < o; i++)
-                                for (int64_t a = 0; a < v; a++) {
-                                    const double lm = (double)l_mo[i * v + a];
-                                    const double gap = w->eps[o + a] - w->eps[i];
-                                    if (gap > _EPR_GAP_CUT)
-                                        dg += (lm * lm) / gap;
-                                }
-                            spec->epr_dg[c] = -1e6 * alpha2 * zeff * dg;
-                        }
-                    }
-                }
-                free(l_ao);
-            }
-        }
-    }
+    /* Relativistic SOC/g-tensor shift is unimplemented; mark NaN instead of fabricating L^2/gap values. */
+    spec->epr_dg[0] = spec->epr_dg[1] = spec->epr_dg[2] = NAN;
     gdft_arena_free(amark);
     return 0;
 }

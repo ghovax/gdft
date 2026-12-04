@@ -10,7 +10,7 @@ The shape of the code, the numerics, the memory model and the validation are in 
 - Keep the top of the stack shared across basis types, implementing Gaussian-type orbitals completely before plane waves.
 - Use atomic units internally (Hartree, bohr, elementary charge times bohr) and convert only at an input, output, or external-model boundary.
 - Interoperate with the ASE calculator protocol from day one.
-- Treat other codes as test oracles only: PySCF inside `tests/`, Gaussian 16 through `benchmarks/`, never at runtime.
+- Treat other codes as test oracles only: PySCF inside `tests/`, Gaussian 16 through `cluster-bench`, never at runtime.
 
 ## Rules for the code
 
@@ -27,8 +27,8 @@ The shape of the code, the numerics, the memory model and the validation are in 
 - **Names:** test cases and helper functions use compact C-style technical names (e.g. `t_bas_mat`, `run_ok`). File-private constants take a leading underscore; public constants do not.
 - **Quality gates before a commit:** a CMake build without new warnings, `uv run ruff format <files>` and `uv run ruff check <files>` for Python files, ASan/static-analyzer verification on changed C paths (keeping `build_asan/` in `.gitignore`), and full `ctest --test-dir build --output-on-failure`.
 - **Commits:** one logical unit per commit, explicit paths, a message that states why the change is right. Never `git add -A`, never push this repository.
-- **Documentation:** Markdown in this repository uses lists rather than long paragraphs, avoids the arrow character (write the relation in words or in parentheses), and does not wrap a sentence with an arbitrary line break. Measurements belong in the output of `benchmarks/`, not in prose.
-- **Benchmarks and geometries:** the case table in `benchmarks/mol_bench.c` is data, so a new benchmark is a row, with all molecular geometries codified inline in `benchmarks/mol_xyz.h` (never an external `molecules/` directory). Any published ratio names the commit it came from, and a case whose reference number comes from a different tree is not a comparison.
+- **Documentation:** Markdown in this repository uses lists rather than long paragraphs, avoids the arrow character (write the relation in words or in parentheses), and does not wrap a sentence with an arbitrary line break. Measurements belong in benchmark outputs, not in prose.
+- **Verification and benchmarks:** local verification uses PySCF oracles in `tests/`, and cluster timings or Gaussian 16 comparisons run through `cluster-bench`. Any published ratio names the commit it came from, and a case whose reference number comes from a different tree is not a comparison.
 
 ## How the work is run
 

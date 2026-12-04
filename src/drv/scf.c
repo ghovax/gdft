@@ -2,7 +2,6 @@
 #include "gdft_linalg.h"
 #include "gdft_x2c.h"
 #include "priv.h"
-#include <stdio.h> /* GDFT_SCF_TRACE lines only; kernels never log */
 
 enum { SCF_DIIS_MAX = 8 };
 
@@ -1167,9 +1166,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int stall_pos = 0, stall_fill = 0, last_sosc = 0;
     double sosc_base = 0.0;
     int sosc_fails = 0;
-    /* Per-iteration trace variables; GDFT_SCF_TRACE=1 logs to stderr. */
-    const int trace_it = getenv("GDFT_SCF_TRACE") != NULL;
-    int tr_dmix = 0, tr_cap = 0, tr_sosc = 0;
+    int tr_dmix = 0, tr_cap = 0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     if (C_prev) memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
     for (it = 0; !status && it < scf_lim; it++) {
@@ -1446,8 +1443,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             sosc_fails++;
         tr_dmix = 0;
         tr_cap = 0;
-        tr_sosc = 0;
-        double tr_alpha = 0.0, tr_lam = 1.0, tr_sig = 0.0;
         const int sosc_ok = (!crs && gap_cur >= 0.03 && (max_err >= 0.05 || e_tot > e_best + 1e-3) && !(prev_e_it > 0.0 && max_err < 0.6 * prev_e_it)) ? gdft_sosc_accept(sosc, last_sosc, e_tot, sosc_base, sosc_fails) : 0;
         GDFT_COUNTER("scf_sosc_veto", vetoed ? 1.0 : 0.0);
         GDFT_COUNTER("scf_sosc_dead", sosc_fails >= 2 ? 1.0 : 0.0);
@@ -1488,7 +1483,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         } else {
             const int force_ediis = (osc || e_jump || big_stall || e_spike || sosc_ok);
             const double blend_alpha = force_ediis ? 1.0 : (diis_cnt >= 2 && !e_settling && (stalled || sosc) ? fmin(0.6, fmax(0.0, (max_err - 0.02) / 0.25)) : 0.0);
-            tr_alpha = blend_alpha;
             if (blend_alpha >= 1.0 - 1e-6) {
                 GDFT_COUNTER("scf_dmix", 1.0);
                 scf_ediis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, diis_etot, F_d);
@@ -1497,7 +1491,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     sosc_base = e_tot;
                 last_sosc = took_sosc;
                 tr_dmix = 1;
-                tr_sosc = took_sosc;
             } else {
                 GDFT_COUNTER("scf_dmix", 0.0);
                 tr_cap = scf_diis_d(diis_cnt, ns_fock * nn, ns_fock * nmo * nmo, diis_f, diis_e, F_d,
@@ -1674,7 +1667,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     stall_fill = 0;
                 }
                 const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : want_smear ? fmin(0.02, fmax(0.002, 0.25 * max_err)) : 0.0;
-                if (sig > tr_sig) tr_sig = sig;
                 if (sig > 0.0 && nel[s] > 0) {
                     used_fermi = 1;
                     double lo = eps_d[s * n] - 10.0 * sig, hi = eps_d[s * n + nmo - 1] + 10.0 * sig, mu = 0.0;
@@ -1762,7 +1754,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 if (slope < -1e-12 && dE > 0.0)
                     lam = fmax(0.15, fmin(0.85, -slope / (2.0 * (dE - slope))));
             }
-            tr_lam = lam;
             const double oml = 1.0 - lam;
             for (int64_t i = 0; i < ns * nn; i++)
                 D_d[i] = lam * D_d[i] + oml * last_d[i];
@@ -1793,11 +1784,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             if (!first.nirr)
                 guess[0] = -1;
         }
-        if (trace_it)
-            fprintf(stderr,
-                "[scf-it] it=%d e=%.10f err=%.3e qc=%d dmix=%d alpha=%.2f cap=%d sosc=%d veto=%d dead=%d damp=%d lam=%.2f shift=%.2f sig=%.4f gap=%.3e dim=%d tr=%.3f crs=%d purify=%d\n",
-                it + 1, e_tot, max_err, use_qc_it ? 1 : 0, tr_dmix, tr_alpha, tr_cap, tr_sosc, vetoed, sosc_fails >= 2, used_damp,
-                tr_lam, shift, tr_sig, gap_cur, diis_cnt, lbfgs[0].tr_rad, crs ? 1 : 0, did_purify);
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
         GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
         gdft_trc_flush();

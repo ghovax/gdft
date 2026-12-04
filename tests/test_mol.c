@@ -289,7 +289,7 @@ static const mol_case_t CASES[] = {
     { "water_sp_g3", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0155767900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
     { "water_sp_cbsqb3", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -75.0264906100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3 },
     { "water_chelpg_hf", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -74.9629, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32 },
-    { "water_cm5_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.3581, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 256 },
+    { "water_chelpg_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.3581, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32 },
     { "water_cosmors_b3lyp", "water", NULL, 0, 1, "def2svp", FUNC_B3LYP, WK_SP, 1, -76.3645, 0.0, 0.0, 78.3553, 1.777849, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5 },
     /* 50-100 atom complex molecular systems */
     { "c60_sp_pm7", "c60_fullerene", NULL, 0, 1, "sto3g", FUNC_PM7, WK_SP, 1, -270.0756835900, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
