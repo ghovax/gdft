@@ -303,6 +303,107 @@ __global__ static void k_reduce_sum_sym(
     out_mat[ij] = acc;
 }
 
+__global__ static void k_mp2_pair_amp_sym(const float *k_blk, const float *eps_occ, const float *eps_virt, float *t_all,
+    float *tt_all, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nocc, int64_t nvirt) {
+    int64_t b = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t a = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    int64_t p = (int64_t)blockIdx.z;
+    if (b >= nvirt || a >= nvirt || p >= bi * bj)
+        return;
+    int64_t li = p / bj, lj = p - li * bj;
+    int64_t ii = i0 + li, jj = j0 + lj;
+    if (ii > jj)
+        return;
+    int64_t ldk = bj * nvirt;
+    int64_t idx = (li * nvirt + a) * ldk + lj * nvirt + b;
+    int64_t idx_t = (li * nvirt + b) * ldk + lj * nvirt + a;
+    float inv_d = 1.0f / (eps_occ[ii] + eps_occ[jj] - eps_virt[a] - eps_virt[b]);
+    float tab = k_blk[idx] * inv_d;
+    float tba = k_blk[idx_t] * inv_d;
+    float ttab = 2.0f * tab - tba;
+    int64_t ov = nocc * nvirt;
+    int64_t dst1 = (ii * nvirt + a) * ov + (jj * nvirt + b);
+    t_all[dst1] = tab;
+    tt_all[dst1] = ttab;
+    if (ii < jj) {
+        int64_t dst2 = (jj * nvirt + b) * ov + (ii * nvirt + a);
+        t_all[dst2] = tab;
+        tt_all[dst2] = ttab;
+    }
+}
+
+__global__ static void k_reduce_sum_axis0(
+    const float *in_batched, float *out_acc, int64_t nbatch, int64_t nelem, float beta) {
+    int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (gid >= nelem)
+        return;
+    float acc = (beta != 0.0f) ? (beta * out_acc[gid]) : 0.0f;
+    for (int64_t b = 0; b < nbatch; b++)
+        acc += in_batched[b * nelem + gid];
+    out_acc[gid] = acc;
+}
+
+__global__ static void k_td_mo_assemble(const float *eps_occ, const float *eps_virt, const float *trial_x,
+    const float *j_mo, const float *ka_mo, const float *kb_mo, float *out_apb, float *out_amb, int64_t cnt,
+    int64_t nocc, int64_t nvirt, float exx, int has_j, int paired, int write_amb) {
+    int64_t dim = nocc * nvirt;
+    int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (gid >= cnt * dim)
+        return;
+    int64_t rem = gid % dim;
+    int64_t i = rem / nvirt;
+    int64_t a = rem - i * nvirt;
+    float d = (eps_virt[a] - eps_occ[i]) * trial_x[gid];
+    float jv = has_j ? j_mo[gid] : 0.0f;
+    float apb = d + jv;
+    float amb = d;
+    if (exx != 0.0f) {
+        float ka = ka_mo[gid];
+        if (paired) {
+            float kb = kb_mo[gid];
+            apb -= exx * (ka + kb);
+            amb -= exx * (ka - kb);
+        } else {
+            apb -= exx * ka;
+        }
+    }
+    out_apb[gid] = apb;
+    if (write_amb)
+        out_amb[gid] = amb;
+}
+
+__global__ static void k_sym_dot_rows(
+    const float *a, const float *b, float *out_mat, int64_t n, int64_t k, float alpha) {
+    int64_t pid = (int64_t)blockIdx.x;
+    int64_t i = 0, j = 0, acc = 0;
+    for (int64_t r = 0; r < n; r++) {
+        int64_t cnt = n - r;
+        if (pid < acc + cnt) {
+            i = r;
+            j = r + (pid - acc);
+            break;
+        }
+        acc += cnt;
+    }
+    float s = 0.0f;
+    for (int64_t e = (int64_t)threadIdx.x; e < k; e += (int64_t)blockDim.x)
+        s += a[i * k + e] * b[j * k + e];
+    __shared__ float sm[256];
+    sm[threadIdx.x] = s;
+    __syncthreads();
+    for (unsigned off = 128u; off > 0u; off >>= 1u) {
+        if (threadIdx.x < off)
+            sm[threadIdx.x] += sm[threadIdx.x + off];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        float val = alpha * sm[0];
+        out_mat[i * n + j] = val;
+        if (i < j)
+            out_mat[j * n + i] = val;
+    }
+}
+
 __global__ static void k_transpose_pin(const float *in_pnk, float *out_pkn, int64_t naux, int64_t n, int64_t k) {
     int64_t mu = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     int64_t i = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
@@ -797,6 +898,47 @@ static int hip_xc_weight_phi_t(void *ctx, int64_t n, int64_t np, int is_gga, voi
     return GDFT_GPU_OK;
 }
 
+static int hip_mp2_pair_amp_sym(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nocc, int64_t nvirt,
+    void *k_h, void *eo_h, void *ev_h, void *t_h, void *tt_h, char *err, size_t cap) {
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((nvirt + 15) / 16), (unsigned)((nvirt + 15) / 16), (unsigned)(bi * bj));
+    k_mp2_pair_amp_sym<<<grd, blk, 0, c->stream>>>((const float *)k_h, (const float *)eo_h, (const float *)ev_h,
+        (float *)t_h, (float *)tt_h, i0, bi, j0, bj, nocc, nvirt);
+    return hip_check(hipGetLastError(), err, cap);
+}
+
+static int hip_reduce_sum_axis0(
+    void *ctx, int64_t nbatch, int64_t nelem, float beta, void *in_h, void *out_h, char *err, size_t cap) {
+    hip_ctx *c = (hip_ctx *)ctx;
+    int blk = 256;
+    int grd = (int)((nelem + blk - 1) / blk);
+    k_reduce_sum_axis0<<<grd, blk, 0, c->stream>>>((const float *)in_h, (float *)out_h, nbatch, nelem, beta);
+    return hip_check(hipGetLastError(), err, cap);
+}
+
+static int hip_td_mo_assemble(void *ctx, int64_t cnt, int64_t nocc, int64_t nvirt, float exx, int has_j, int paired,
+    void *eo_h, void *ev_h, void *x_h, void *j_h, void *ka_h, void *kb_h, void *apb_h, void *amb_h, char *err,
+    size_t cap) {
+    hip_ctx *c = (hip_ctx *)ctx;
+    int64_t tot = cnt * nocc * nvirt;
+    int blk = 256;
+    int grd = (int)((tot + blk - 1) / blk);
+    k_td_mo_assemble<<<grd, blk, 0, c->stream>>>((const float *)eo_h, (const float *)ev_h, (const float *)x_h,
+        (const float *)(j_h ? j_h : x_h), (const float *)(ka_h ? ka_h : x_h), (const float *)(kb_h ? kb_h : x_h),
+        (float *)apb_h, (float *)(amb_h ? amb_h : apb_h), cnt, nocc, nvirt, exx, has_j, paired,
+        (paired && amb_h) ? 1 : 0);
+    return hip_check(hipGetLastError(), err, cap);
+}
+
+static int hip_sym_dot_rows(
+    void *ctx, int64_t n, int64_t k, float alpha, void *a_h, void *b_h, void *out_h, char *err, size_t cap) {
+    hip_ctx *c = (hip_ctx *)ctx;
+    int grd = (int)(n * (n + 1) / 2);
+    k_sym_dot_rows<<<grd, 256, 0, c->stream>>>((const float *)a_h, (const float *)b_h, (float *)out_h, n, k, alpha);
+    return hip_check(hipGetLastError(), err, cap);
+}
+
 static const gdft_gpu_ops HIP_OPS = {
     .backend_id = GDFT_GPU_BACKEND_HIP,
     .init = hip_init,
@@ -829,11 +971,15 @@ static const gdft_gpu_ops HIP_OPS = {
     .mp2_e2_reduce = hip_mp2_e2_reduce,
     .mp2_e2_block = hip_mp2_e2_block,
     .mp2_pair_amp = hip_mp2_pair_amp,
+    .mp2_pair_amp_sym = hip_mp2_pair_amp_sym,
     .xc_rho_grad = hip_xc_rho_grad,
     .xc_weight_phi = hip_xc_weight_phi,
     .xc_weight_phi_t = hip_xc_weight_phi_t,
     .symmetrize_add_t = hip_symmetrize_add_t,
     .reduce_sum_sym = hip_reduce_sum_sym,
+    .reduce_sum_axis0 = hip_reduce_sum_axis0,
+    .td_mo_assemble = hip_td_mo_assemble,
+    .sym_dot_rows = hip_sym_dot_rows,
 };
 
 extern "C" const gdft_gpu_ops *gdft_gpu_hip_ops(void) { return &HIP_OPS; }

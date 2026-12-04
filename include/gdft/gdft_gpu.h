@@ -156,6 +156,8 @@ typedef struct gdft_gpu_ops {
         void *eps_occ, void *eps_virt, void *out_os, void *out_ss, int64_t pair_offset, char *err, size_t err_cap);
     int (*mp2_pair_amp)(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, void *k_blk,
         void *eps_occ, void *eps_virt, void *t_out, void *ttilde_out, char *err, size_t err_cap);
+    int (*mp2_pair_amp_sym)(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nocc, int64_t nvirt,
+        void *k_blk, void *eps_occ, void *eps_virt, void *t_all, void *ttilde_all, char *err, size_t err_cap);
     int (*xc_rho_grad)(void *ctx, int64_t n, int64_t np, int is_gga, void *phi, void *dphi_x, void *dphi_y,
         void *dphi_z, void *xmat, void *rho_out, void *grad_out, char *err, size_t err_cap);
     int (*xc_weight_phi)(void *ctx, int64_t n, int64_t np, int is_gga, void *phi, void *dphi_x, void *dphi_y,
@@ -166,6 +168,13 @@ typedef struct gdft_gpu_ops {
     int (*symmetrize_add_t)(void *ctx, int64_t n, void *in_mat, void *out_mat, char *err, size_t err_cap);
     int (*reduce_sum_sym)(void *ctx, int64_t n, int64_t nchunks, int add_transpose, void *partials, void *out_mat,
         char *err, size_t err_cap);
+    int (*reduce_sum_axis0)(void *ctx, int64_t nbatch, int64_t nelem, float beta, void *in_batched, void *out_acc,
+        char *err, size_t err_cap);
+    int (*td_mo_assemble)(void *ctx, int64_t cnt, int64_t nocc, int64_t nvirt, float exx, int has_j, int paired,
+        void *eps_occ, void *eps_virt, void *trial_x, void *j_mo, void *ka_mo, void *kb_mo, void *out_apb,
+        void *out_amb, char *err, size_t err_cap);
+    int (*sym_dot_rows)(void *ctx, int64_t n, int64_t k, float alpha, void *a, void *b, void *out_mat, char *err,
+        size_t err_cap);
 } gdft_gpu_ops;
 
 /* Lifecycle, discovery, and telemetry */
@@ -242,6 +251,13 @@ int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t no
     float exx, const gdft_gpu_buf *b_jkfit, const gdft_gpu_buf *c_occ, const gdft_gpu_buf *c_virt,
     const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const gdft_gpu_buf *rhs, float tol, int maxit,
     gdft_gpu_buf *sol_out, int *out_iters, float *out_max_rel);
+int gdft_gpu_mo_df_build_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt,
+    const gdft_gpu_buf *b_jkfit, const gdft_gpu_buf *c_occ, const gdft_gpu_buf *c_virt, gdft_gpu_buf *b_oo_out,
+    gdft_gpu_buf *b_ov_out, gdft_gpu_buf *scratch);
+int gdft_gpu_td_apply_mo_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt, int64_t cnt,
+    float exx, int triplet, int paired, const gdft_gpu_buf *b_jkfit, const gdft_gpu_buf *b_oo, const gdft_gpu_buf *b_ov,
+    const gdft_gpu_buf *c_virt, const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const gdft_gpu_buf *trial_x,
+    gdft_gpu_buf *out_apb, gdft_gpu_buf *out_amb, gdft_gpu_buf *scratch);
 int gdft_gpu_td_apply_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt, int64_t cnt,
     float exx, int triplet, int paired, const gdft_gpu_buf *b_jkfit, const gdft_gpu_buf *c_occ,
     const gdft_gpu_buf *c_virt, const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const gdft_gpu_buf *trial_x,

@@ -537,3 +537,184 @@ kernel void gdft_xc_weight_phi_t(
         wphi_t_out[oidx] = tile_wphi[lid.x][lid.y];
     }
 }
+
+kernel void gdft_mp2_pair_amp_sym(
+    device const float *k_blk [[buffer(0)]],
+    device const float *eps_occ [[buffer(1)]],
+    device const float *eps_virt [[buffer(2)]],
+    device float *t_all [[buffer(3)]],
+    device float *tt_all [[buffer(4)]],
+    constant uint &i0 [[buffer(5)]],
+    constant uint &bi [[buffer(6)]],
+    constant uint &j0 [[buffer(7)]],
+    constant uint &bj [[buffer(8)]],
+    constant uint &nocc [[buffer(9)]],
+    constant uint &nvirt [[buffer(10)]],
+    uint3 gid [[thread_position_in_grid]]) {
+    uint b = gid.x;
+    uint a = gid.y;
+    uint p = gid.z;
+    if (b >= nvirt || a >= nvirt || p >= bi * bj) return;
+    uint li = p / bj;
+    uint lj = p - li * bj;
+    uint ii = i0 + li;
+    uint jj = j0 + lj;
+    if (ii > jj) return;
+    uint ldk = bj * nvirt;
+    uint idx = (li * nvirt + a) * ldk + lj * nvirt + b;
+    uint idx_t = (li * nvirt + b) * ldk + lj * nvirt + a;
+    float inv_d = 1.0f / (eps_occ[ii] + eps_occ[jj] - eps_virt[a] - eps_virt[b]);
+    float tab = k_blk[idx] * inv_d;
+    float tba = k_blk[idx_t] * inv_d;
+    float ttab = fma(2.0f, tab, -tba);
+    uint ov = nocc * nvirt;
+    uint dst1 = (ii * nvirt + a) * ov + (jj * nvirt + b);
+    t_all[dst1] = tab;
+    tt_all[dst1] = ttab;
+    if (ii < jj) {
+        uint dst2 = (jj * nvirt + b) * ov + (ii * nvirt + a);
+        t_all[dst2] = tab;
+        tt_all[dst2] = ttab;
+    }
+}
+
+kernel void gdft_reduce_sum_axis0(
+    device const float *in_batched [[buffer(0)]],
+    device float *out_acc [[buffer(1)]],
+    constant uint &nbatch [[buffer(2)]],
+    constant uint &nelem [[buffer(3)]],
+    constant float &beta [[buffer(4)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= nelem) return;
+    float acc = (beta != 0.0f) ? (beta * out_acc[gid]) : 0.0f;
+    for (uint b = 0u; b < nbatch; b++) {
+        acc += in_batched[b * nelem + gid];
+    }
+    out_acc[gid] = acc;
+}
+
+kernel void gdft_td_mo_assemble(
+    device const float *eps_occ [[buffer(0)]],
+    device const float *eps_virt [[buffer(1)]],
+    device const float *trial_x [[buffer(2)]],
+    device const float *j_mo [[buffer(3)]],
+    device const float *ka_mo [[buffer(4)]],
+    device const float *kb_mo [[buffer(5)]],
+    device float *out_apb [[buffer(6)]],
+    device float *out_amb [[buffer(7)]],
+    constant uint &cnt [[buffer(8)]],
+    constant uint &nocc [[buffer(9)]],
+    constant uint &nvirt [[buffer(10)]],
+    constant float &exx [[buffer(11)]],
+    constant uint &has_j [[buffer(12)]],
+    constant uint &paired [[buffer(13)]],
+    constant uint &write_amb [[buffer(14)]],
+    uint gid [[thread_position_in_grid]]) {
+    uint dim = nocc * nvirt;
+    uint tot = cnt * dim;
+    if (gid >= tot) return;
+    uint rem = gid % dim;
+    uint i = rem / nvirt;
+    uint a = rem - i * nvirt;
+    float d = (eps_virt[a] - eps_occ[i]) * trial_x[gid];
+    float jv = has_j ? j_mo[gid] : 0.0f;
+    float apb = d + jv;
+    float amb = d;
+    if (exx != 0.0f) {
+        float ka = ka_mo[gid];
+        if (paired) {
+            float kb = kb_mo[gid];
+            apb -= exx * (ka + kb);
+            amb -= exx * (ka - kb);
+        } else {
+            apb -= exx * ka;
+        }
+    }
+    out_apb[gid] = apb;
+    if (write_amb) {
+        out_amb[gid] = amb;
+    }
+}
+
+kernel void gdft_sym_dot_rows(
+    device const float *a [[buffer(0)]],
+    device const float *b [[buffer(1)]],
+    device float *out_mat [[buffer(2)]],
+    constant uint &n [[buffer(3)]],
+    constant uint &k [[buffer(4)]],
+    constant float &alpha [[buffer(5)]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint simd_lane [[thread_index_in_simdgroup]],
+    uint simd_id [[simdgroup_index_in_threadgroup]],
+    uint tgid [[threadgroup_position_in_grid]]) {
+    uint nt = (n + 3u) >> 2u;
+    uint ti = 0u, tj = 0u;
+    uint acc_t = 0u;
+    for (uint r = 0u; r < nt; r++) {
+        uint row_cnt = nt - r;
+        if (tgid < acc_t + row_cnt) {
+            ti = r;
+            tj = r + (tgid - acc_t);
+            break;
+        }
+        acc_t += row_cnt;
+    }
+    uint i0 = ti * 4u, j0 = tj * 4u;
+    float s[16];
+    for (uint u = 0u; u < 16u; u++) s[u] = 0.0f;
+    if ((k & 3u) == 0u) {
+        uint k4 = k >> 2u;
+        device const float4 *a4 = (device const float4 *)a;
+        device const float4 *b4 = (device const float4 *)b;
+        float4 v[16];
+        for (uint u = 0u; u < 16u; u++) v[u] = float4(0.0f);
+        for (uint e = tid; e < k4; e += 256u) {
+            float4 ra0 = (i0 + 0u < n) ? a4[(i0 + 0u) * k4 + e] : float4(0.0f);
+            float4 ra1 = (i0 + 1u < n) ? a4[(i0 + 1u) * k4 + e] : float4(0.0f);
+            float4 ra2 = (i0 + 2u < n) ? a4[(i0 + 2u) * k4 + e] : float4(0.0f);
+            float4 ra3 = (i0 + 3u < n) ? a4[(i0 + 3u) * k4 + e] : float4(0.0f);
+            float4 rb0 = (j0 + 0u < n) ? b4[(j0 + 0u) * k4 + e] : float4(0.0f);
+            float4 rb1 = (j0 + 1u < n) ? b4[(j0 + 1u) * k4 + e] : float4(0.0f);
+            float4 rb2 = (j0 + 2u < n) ? b4[(j0 + 2u) * k4 + e] : float4(0.0f);
+            float4 rb3 = (j0 + 3u < n) ? b4[(j0 + 3u) * k4 + e] : float4(0.0f);
+            v[0] = fma(ra0, rb0, v[0]); v[1] = fma(ra0, rb1, v[1]); v[2] = fma(ra0, rb2, v[2]); v[3] = fma(ra0, rb3, v[3]);
+            v[4] = fma(ra1, rb0, v[4]); v[5] = fma(ra1, rb1, v[5]); v[6] = fma(ra1, rb2, v[6]); v[7] = fma(ra1, rb3, v[7]);
+            v[8] = fma(ra2, rb0, v[8]); v[9] = fma(ra2, rb1, v[9]); v[10] = fma(ra2, rb2, v[10]); v[11] = fma(ra2, rb3, v[11]);
+            v[12] = fma(ra3, rb0, v[12]); v[13] = fma(ra3, rb1, v[13]); v[14] = fma(ra3, rb2, v[14]); v[15] = fma(ra3, rb3, v[15]);
+        }
+        for (uint u = 0u; u < 16u; u++) s[u] = v[u].x + v[u].y + v[u].z + v[u].w;
+    } else {
+        for (uint e = tid; e < k; e += 256u) {
+            float ra0 = (i0 + 0u < n) ? a[(i0 + 0u) * k + e] : 0.0f;
+            float ra1 = (i0 + 1u < n) ? a[(i0 + 1u) * k + e] : 0.0f;
+            float ra2 = (i0 + 2u < n) ? a[(i0 + 2u) * k + e] : 0.0f;
+            float ra3 = (i0 + 3u < n) ? a[(i0 + 3u) * k + e] : 0.0f;
+            float rb0 = (j0 + 0u < n) ? b[(j0 + 0u) * k + e] : 0.0f;
+            float rb1 = (j0 + 1u < n) ? b[(j0 + 1u) * k + e] : 0.0f;
+            float rb2 = (j0 + 2u < n) ? b[(j0 + 2u) * k + e] : 0.0f;
+            float rb3 = (j0 + 3u < n) ? b[(j0 + 3u) * k + e] : 0.0f;
+            s[0] = fma(ra0, rb0, s[0]); s[1] = fma(ra0, rb1, s[1]); s[2] = fma(ra0, rb2, s[2]); s[3] = fma(ra0, rb3, s[3]);
+            s[4] = fma(ra1, rb0, s[4]); s[5] = fma(ra1, rb1, s[5]); s[6] = fma(ra1, rb2, s[6]); s[7] = fma(ra1, rb3, s[7]);
+            s[8] = fma(ra2, rb0, s[8]); s[9] = fma(ra2, rb1, s[9]); s[10] = fma(ra2, rb2, s[10]); s[11] = fma(ra2, rb3, s[11]);
+            s[12] = fma(ra3, rb0, s[12]); s[13] = fma(ra3, rb1, s[13]); s[14] = fma(ra3, rb2, s[14]); s[15] = fma(ra3, rb3, s[15]);
+        }
+    }
+    threadgroup float sm[8][16];
+    for (uint u = 0u; u < 16u; u++) {
+        float sv = simd_sum(s[u]);
+        if (simd_lane == 0u) sm[simd_id][u] = sv;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 16u) {
+        float tot = 0.0f;
+        for (uint w = 0u; w < 8u; w++) tot += sm[w][tid];
+        uint di = tid >> 2u;
+        uint dj = tid & 3u;
+        uint ii = i0 + di, jj = j0 + dj;
+        if (ii < n && jj < n && ii <= jj) {
+            float val = alpha * tot;
+            out_mat[ii * n + jj] = val;
+            if (ii < jj) out_mat[jj * n + ii] = val;
+        }
+    }
+}

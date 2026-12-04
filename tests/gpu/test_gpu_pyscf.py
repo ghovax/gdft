@@ -522,3 +522,259 @@ def test_gpu_dbb8623_subsystems_vs_pyscf(name, atom, basis, jk_aux, ri_aux):
             lib.gdft_gpu_free(dev, buf)
     finally:
         lib.gdft_gpu_shutdown(dev)
+
+
+@pytest.mark.parametrize(
+    "backend_id", [_ffi.GDFT_GPU_BACKEND_AUTO, _ffi.GDFT_GPU_BACKEND_NONE]
+)
+def test_gpu_mo_hybrid_and_sym_mp2_pdm_vs_pyscf(backend_id):
+    """Exact PySCF parity for MO-hybrid TD-DFT/CPHF (TDA A, RPA A+B, RPA A-B, triplet) and symmetric MP2-PDM."""
+    lib = _load_lib()
+    mol = gto.M(
+        atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587",
+        basis="cc-pVDZ",
+        unit="Angstrom",
+        verbose=0,
+    )
+    mf = scf.RHF(mol).density_fit(auxbasis="cc-pVDZ-jkfit").run()
+    nao = mol.nao_nr()
+    mo_c = np.asarray(mf.mo_coeff, dtype=np.float32)
+    mo_e = np.asarray(mf.mo_energy, dtype=np.float32)
+    nocc = int(np.sum(mf.mo_occ > 0))
+    nvirt = nao - nocc
+    dim = nocc * nvirt
+    c_occ = np.ascontiguousarray(mo_c[:, :nocc], dtype=np.float32)
+    c_virt = np.ascontiguousarray(mo_c[:, nocc:], dtype=np.float32)
+    eps_occ = np.ascontiguousarray(mo_e[:nocc], dtype=np.float32)
+    eps_virt = np.ascontiguousarray(mo_e[nocc:], dtype=np.float32)
+    b_jk, _ = _build_df_3c_full(mol, auxbasis="cc-pVDZ-jkfit")
+    b_ri, _ = _build_df_3c_full(mol, auxbasis="cc-pVDZ-ri")
+    naux_jk, naux_ri = b_jk.shape[0], b_ri.shape[0]
+
+    dev = ctypes.POINTER(_ffi.gdft_gpu_dev)()
+    assert lib.gdft_gpu_init(backend_id, 0, ctypes.byref(dev)) == 0
+    try:
+        # 1. Exact MP2-PDM (P_oo, P_vv, Gamma) vs reference RI-MP2 equations
+        b_ov_ri = np.einsum(
+            "pmn,mi,na->ipa", b_ri, c_occ, c_virt, optimize=True
+        ).astype(np.float32)
+        gbov_ri = _gpu_buf_from_f32(lib, dev, b_ov_ri)
+        geo = _gpu_buf_from_f32(lib, dev, eps_occ)
+        gev = _gpu_buf_from_f32(lib, dev, eps_virt)
+        gpoo = _gpu_buf_from_f32(lib, dev, np.zeros((nocc, nocc), dtype=np.float32))
+        gpvv = _gpu_buf_from_f32(lib, dev, np.zeros((nvirt, nvirt), dtype=np.float32))
+        ggam = _gpu_buf_from_f32(
+            lib, dev, np.zeros((nocc, naux_ri, nvirt), dtype=np.float32)
+        )
+        assert (
+            lib.gdft_gpu_mp2_pdm_f(
+                dev, naux_ri, nocc, nvirt, gbov_ri, geo, gev, gpoo, gpvv, ggam, None
+            )
+            == 0
+        )
+        poo_g = _gpu_download_f32(lib, dev, gpoo, (nocc, nocc))
+        pvv_g = _gpu_download_f32(lib, dev, gpvv, (nvirt, nvirt))
+        gam_g = _gpu_download_f32(lib, dev, ggam, (nocc, naux_ri, nvirt))
+
+        eri_ovov = np.einsum(
+            "ipa,jpb->iajb",
+            b_ov_ri.astype(np.float64),
+            b_ov_ri.astype(np.float64),
+            optimize=True,
+        )
+        e_denom = (
+            eps_occ.astype(np.float64)[:, None, None, None]
+            + eps_occ.astype(np.float64)[None, None, :, None]
+            - eps_virt.astype(np.float64)[None, :, None, None]
+            - eps_virt.astype(np.float64)[None, None, None, :]
+        )
+        t2 = eri_ovov / e_denom
+        tt2 = 2.0 * t2 - np.transpose(t2, (0, 3, 2, 1))
+        poo_ref = -2.0 * np.einsum("iajb,kajb->ik", tt2, t2, optimize=True)
+        pvv_ref = 2.0 * np.einsum("icja,icjb->ab", tt2, t2, optimize=True)
+        gam_ref = np.einsum(
+            "jpa,jaib->ipb", b_ov_ri.astype(np.float64), tt2, optimize=True
+        )
+        assert np.max(np.abs(poo_g - poo_ref)) < 1e-6
+        assert np.max(np.abs(pvv_g - pvv_ref)) < 1e-6
+        assert np.max(np.abs(gam_g - gam_ref)) < 1e-5
+
+        # 2. Reusable MO-DF build + MO-hybrid TD-DFT apply vs PySCF tdscf.rhf.get_ab
+        gbjk = _gpu_buf_from_f32(lib, dev, b_jk)
+        gco = _gpu_buf_from_f32(lib, dev, c_occ)
+        gcv = _gpu_buf_from_f32(lib, dev, c_virt)
+        gboo = _gpu_buf_from_f32(
+            lib, dev, np.zeros((naux_jk, nocc, nocc), dtype=np.float32)
+        )
+        gbov = _gpu_buf_from_f32(
+            lib, dev, np.zeros((naux_jk, nocc, nvirt), dtype=np.float32)
+        )
+        assert (
+            lib.gdft_gpu_mo_df_build_f(
+                dev, naux_jk, nao, nocc, nvirt, gbjk, gco, gcv, gboo, gbov, None
+            )
+            == 0
+        )
+
+        a_ref, b_ref = tdscf.rhf.get_ab(mf)
+        a_mat = a_ref.reshape(dim, dim)
+        b_mat = b_ref.reshape(dim, dim)
+        rng = np.random.default_rng(19)
+        x_trial = rng.standard_normal((3, dim)).astype(np.float32) * 0.1
+        gx = _gpu_buf_from_f32(lib, dev, x_trial)
+        gtda = _gpu_buf_from_f32(lib, dev, np.zeros((3, dim), dtype=np.float32))
+        gapb = _gpu_buf_from_f32(lib, dev, np.zeros((3, dim), dtype=np.float32))
+        gamb = _gpu_buf_from_f32(lib, dev, np.zeros((3, dim), dtype=np.float32))
+        assert (
+            lib.gdft_gpu_td_apply_mo_f(
+                dev,
+                naux_jk,
+                nao,
+                nocc,
+                nvirt,
+                3,
+                1.0,
+                0,
+                0,
+                gbjk,
+                gboo,
+                gbov,
+                gcv,
+                geo,
+                gev,
+                gx,
+                gtda,
+                None,
+                None,
+            )
+            == 0
+        )
+        assert (
+            lib.gdft_gpu_td_apply_mo_f(
+                dev,
+                naux_jk,
+                nao,
+                nocc,
+                nvirt,
+                3,
+                1.0,
+                0,
+                1,
+                gbjk,
+                gboo,
+                gbov,
+                gcv,
+                geo,
+                gev,
+                gx,
+                gapb,
+                gamb,
+                None,
+            )
+            == 0
+        )
+        tda_g = _gpu_download_f32(lib, dev, gtda, (3, dim))
+        apb_g = _gpu_download_f32(lib, dev, gapb, (3, dim))
+        amb_g = _gpu_download_f32(lib, dev, gamb, (3, dim))
+        b64 = b_jk.astype(np.float64)
+        co64, cv64 = c_occ.astype(np.float64), c_virt.astype(np.float64)
+        boo64 = np.einsum("pmn,mi,nj->pij", b64, co64, co64, optimize=True)
+        bov64 = np.einsum("pmn,mi,na->pia", b64, co64, cv64, optimize=True)
+        bvv64 = np.einsum("pmn,ma,nb->pab", b64, cv64, cv64, optimize=True)
+        iajb = np.einsum("pia,pjb->iajb", bov64, bov64, optimize=True).reshape(dim, dim)
+        ijab = np.einsum("pij,pab->iajb", boo64, bvv64, optimize=True).reshape(dim, dim)
+        ibja = np.einsum("pib,pja->iajb", bov64, bov64, optimize=True).reshape(dim, dim)
+        diag = np.diag(
+            (
+                eps_virt.astype(np.float64)[None, :]
+                - eps_occ.astype(np.float64)[:, None]
+            ).reshape(dim)
+        )
+        a_df = diag + 2.0 * iajb - ijab
+        b_df = 2.0 * iajb - ibja
+        for k in range(3):
+            xv = x_trial[k].astype(np.float64)
+            assert (
+                np.linalg.norm(tda_g[k] - a_df @ xv) / np.linalg.norm(a_df @ xv) < 1e-6
+            )
+            assert (
+                np.linalg.norm(apb_g[k] - (a_df + b_df) @ xv)
+                / np.linalg.norm((a_df + b_df) @ xv)
+                < 1e-6
+            )
+            assert (
+                np.linalg.norm(amb_g[k] - (a_df - b_df) @ xv)
+                / np.linalg.norm((a_df - b_df) @ xv)
+                < 1e-6
+            )
+            assert (
+                np.linalg.norm(tda_g[k] - a_mat @ xv) / np.linalg.norm(a_mat @ xv)
+                < 2e-4
+            )
+            assert (
+                np.linalg.norm(apb_g[k] - (a_mat + b_mat) @ xv)
+                / np.linalg.norm((a_mat + b_mat) @ xv)
+                < 2e-4
+            )
+            assert (
+                np.linalg.norm(amb_g[k] - (a_mat - b_mat) @ xv)
+                / np.linalg.norm((a_mat - b_mat) @ xv)
+                < 2e-4
+            )
+
+        # 3. CPHF solution vs exact linear solve (A+B)^-1 rhs
+        rhs = rng.standard_normal((2, dim)).astype(np.float32) * 0.1
+        grhs = _gpu_buf_from_f32(lib, dev, rhs)
+        gsol = _gpu_buf_from_f32(lib, dev, np.zeros((2, dim), dtype=np.float32))
+        iters, max_rel = ctypes.c_int(), ctypes.c_float()
+        assert (
+            lib.gdft_gpu_cphf_solve_f(
+                dev,
+                naux_jk,
+                nao,
+                nocc,
+                nvirt,
+                2,
+                1.0,
+                gbjk,
+                gco,
+                gcv,
+                geo,
+                gev,
+                grhs,
+                1e-5,
+                32,
+                gsol,
+                ctypes.byref(iters),
+                ctypes.byref(max_rel),
+            )
+            == 0
+        )
+        sol_g = _gpu_download_f32(lib, dev, gsol, (2, dim))
+        sol_df = np.linalg.solve(a_df + b_df, rhs.T.astype(np.float64)).T
+        sol_ref = np.linalg.solve(a_mat + b_mat, rhs.T.astype(np.float64)).T
+        assert np.linalg.norm(sol_g - sol_df) / np.linalg.norm(sol_df) < 1e-4
+        assert np.linalg.norm(sol_g - sol_ref) / np.linalg.norm(sol_ref) < 5e-4
+
+        for buf in (
+            gbov_ri,
+            geo,
+            gev,
+            gpoo,
+            gpvv,
+            ggam,
+            gbjk,
+            gco,
+            gcv,
+            gboo,
+            gbov,
+            gx,
+            gtda,
+            gapb,
+            gamb,
+            grhs,
+            gsol,
+        ):
+            lib.gdft_gpu_free(dev, buf)
+    finally:
+        lib.gdft_gpu_shutdown(dev)

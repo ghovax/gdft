@@ -641,6 +641,129 @@ static int none_reduce_sum_sym(
     return GDFT_GPU_OK;
 }
 
+static int none_mp2_pair_amp_sym(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nocc, int64_t nvirt,
+    void *k_h, void *eo_h, void *ev_h, void *t_h, void *tt_h, char *err, size_t err_cap) {
+    (void)ctx;
+    (void)err;
+    (void)err_cap;
+    const float *kb = (const float *)((none_buf *)k_h)->ptr;
+    const float *eo = (const float *)((none_buf *)eo_h)->ptr;
+    const float *ev = (const float *)((none_buf *)ev_h)->ptr;
+    float *ta = (float *)((none_buf *)t_h)->ptr;
+    float *tta = (float *)((none_buf *)tt_h)->ptr;
+    int64_t ldk = bj * nvirt;
+    int64_t ov = nocc * nvirt;
+    for (int64_t li = 0; li < bi; li++) {
+        int64_t ii = i0 + li;
+        for (int64_t lj = 0; lj < bj; lj++) {
+            int64_t jj = j0 + lj;
+            if (ii > jj)
+                continue;
+            float eij = eo[ii] + eo[jj];
+            for (int64_t a = 0; a < nvirt; a++) {
+                float eija = eij - ev[a];
+                for (int64_t b = 0; b < nvirt; b++) {
+                    float inv_d = 1.0f / (eija - ev[b]);
+                    float tab = kb[(li * nvirt + a) * ldk + lj * nvirt + b] * inv_d;
+                    float tba = kb[(li * nvirt + b) * ldk + lj * nvirt + a] * inv_d;
+                    float ttab = 2.0f * tab - tba;
+                    int64_t dst1 = (ii * nvirt + a) * ov + (jj * nvirt + b);
+                    ta[dst1] = tab;
+                    tta[dst1] = ttab;
+                    if (ii < jj) {
+                        int64_t dst2 = (jj * nvirt + b) * ov + (ii * nvirt + a);
+                        ta[dst2] = tab;
+                        tta[dst2] = ttab;
+                    }
+                }
+            }
+        }
+    }
+    return GDFT_GPU_OK;
+}
+
+static int none_reduce_sum_axis0(void *ctx, int64_t nbatch, int64_t nelem, float beta, void *in_h, void *out_h,
+    char *err, size_t err_cap) {
+    (void)ctx;
+    (void)err;
+    (void)err_cap;
+    const float *inp = (const float *)((none_buf *)in_h)->ptr;
+    float *out = (float *)((none_buf *)out_h)->ptr;
+    for (int64_t e = 0; e < nelem; e++) {
+        float acc = (beta != 0.0f) ? (beta * out[e]) : 0.0f;
+        for (int64_t b = 0; b < nbatch; b++)
+            acc += inp[b * nelem + e];
+        out[e] = acc;
+    }
+    return GDFT_GPU_OK;
+}
+
+static int none_td_mo_assemble(void *ctx, int64_t cnt, int64_t nocc, int64_t nvirt, float exx, int has_j, int paired,
+    void *eo_h, void *ev_h, void *x_h, void *j_h, void *ka_h, void *kb_h, void *apb_h, void *amb_h, char *err,
+    size_t err_cap) {
+    (void)ctx;
+    (void)err;
+    (void)err_cap;
+    const float *eo = (const float *)((none_buf *)eo_h)->ptr;
+    const float *ev = (const float *)((none_buf *)ev_h)->ptr;
+    const float *x = (const float *)((none_buf *)x_h)->ptr;
+    const float *jm = j_h ? (const float *)((none_buf *)j_h)->ptr : NULL;
+    const float *ka = ka_h ? (const float *)((none_buf *)ka_h)->ptr : NULL;
+    const float *kb = kb_h ? (const float *)((none_buf *)kb_h)->ptr : NULL;
+    float *apb = (float *)((none_buf *)apb_h)->ptr;
+    float *amb = amb_h ? (float *)((none_buf *)amb_h)->ptr : NULL;
+    int64_t dim = nocc * nvirt;
+    for (int64_t c = 0; c < cnt; c++) {
+        for (int64_t i = 0; i < nocc; i++) {
+            for (int64_t a = 0; a < nvirt; a++) {
+                int64_t idx = c * dim + i * nvirt + a;
+                float d = (ev[a] - eo[i]) * x[idx];
+                float jv = (has_j && jm) ? jm[idx] : 0.0f;
+                float vp = d + jv;
+                float vm = d;
+                if (exx != 0.0f) {
+                    float vka = ka[idx];
+                    if (paired) {
+                        float vkb = kb[idx];
+                        vp -= exx * (vka + vkb);
+                        vm -= exx * (vka - vkb);
+                    } else {
+                        vp -= exx * vka;
+                    }
+                }
+                apb[idx] = vp;
+                if (paired && amb)
+                    amb[idx] = vm;
+            }
+        }
+    }
+    return GDFT_GPU_OK;
+}
+
+static int none_sym_dot_rows(
+    void *ctx, int64_t n, int64_t k, float alpha, void *a_h, void *b_h, void *out_h, char *err, size_t err_cap) {
+    (void)ctx;
+    (void)err;
+    (void)err_cap;
+    const float *a = (const float *)((none_buf *)a_h)->ptr;
+    const float *b = (const float *)((none_buf *)b_h)->ptr;
+    float *out = (float *)((none_buf *)out_h)->ptr;
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = i; j < n; j++) {
+            float acc = 0.0f;
+            const float *ai = a + i * k;
+            const float *bj = b + j * k;
+            for (int64_t e = 0; e < k; e++)
+                acc += ai[e] * bj[e];
+            float val = alpha * acc;
+            out[i * n + j] = val;
+            if (i < j)
+                out[j * n + i] = val;
+        }
+    }
+    return GDFT_GPU_OK;
+}
+
 static const gdft_gpu_ops NONE_OPS = {
     .backend_id = GDFT_GPU_BACKEND_NONE,
     .init = none_init,
@@ -673,11 +796,15 @@ static const gdft_gpu_ops NONE_OPS = {
     .mp2_e2_reduce = none_mp2_e2_reduce,
     .mp2_e2_block = none_mp2_e2_block,
     .mp2_pair_amp = none_mp2_pair_amp,
+    .mp2_pair_amp_sym = none_mp2_pair_amp_sym,
     .xc_rho_grad = none_xc_rho_grad,
     .xc_weight_phi = none_xc_weight_phi,
     .xc_weight_phi_t = none_xc_weight_phi_t,
     .symmetrize_add_t = none_symmetrize_add_t,
     .reduce_sum_sym = none_reduce_sum_sym,
+    .reduce_sum_axis0 = none_reduce_sum_axis0,
+    .td_mo_assemble = none_td_mo_assemble,
+    .sym_dot_rows = none_sym_dot_rows,
 };
 
 const gdft_gpu_ops *gdft_gpu_none_ops(void) { return &NONE_OPS; }
