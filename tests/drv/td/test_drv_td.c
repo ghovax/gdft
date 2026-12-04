@@ -146,7 +146,8 @@ static void t_drv_td_suite(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         ASSERT_TRUE(fn != NULL);
         gdft_job job;
@@ -154,7 +155,8 @@ static void t_drv_td_suite(void) {
         gdft_state st[3];
         gdft_res res = { .states = st, .state_cap = 3 };
         const int td_rc = gdft_job_run(&job, job.root_tda ? GDFT_TDA : GDFT_RPA, NULL, &res);
-        if (td_rc) printf("TD FAIL i=%d route=%s\n", i, ROUTES[i]);
+        if (td_rc)
+            printf("TD FAIL i=%d route=%s\n", i, ROUTES[i]);
         ASSERT_EQ(td_rc, 0);
         ASSERT_EQ(res.scf_unconv, 0);
         ASSERT_TRUE(res.n_ex >= 1 && isfinite(st[0].ha) && st[0].ha > 0.0);
@@ -193,7 +195,8 @@ static void t_drv_td_suite(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         ASSERT_TRUE(fn != NULL);
         gdft_job job;
@@ -219,10 +222,14 @@ static void t_drv_td_suite(void) {
             ASSERT_EQ(gdft_job_run(&dj, job.root_tda ? GDFT_TDA : GDFT_RPA, NULL, &dr), 0);
             ASSERT_EQ(dr.scf_unconv, 0);
             const double etot = dr.energy + dst[job.root - 1].ha;
-            if (dir > 0) ep = etot; else em = etot;
+            if (dir > 0)
+                ep = etot;
+            else
+                em = etot;
         }
         const double fd = (ep - em) / (2.0 * h);
-        if (fabs(grad[q] - fd) >= 5e-3) printf("TD GRAD DIFF i=%d route=%s an=%.6f fd=%.6f\n", i, GRAD_ROUTES[i], grad[q], fd);
+        if (fabs(grad[q] - fd) >= 5e-3)
+            printf("TD GRAD DIFF i=%d route=%s an=%.6f fd=%.6f\n", i, GRAD_ROUTES[i], grad[q], fd);
         ASSERT_NEAR(grad[q], fd, 5e-3);
         g16_func_close(fn);
     }

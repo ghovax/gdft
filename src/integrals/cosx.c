@@ -1,7 +1,7 @@
 /* Seminumeric Chain-of-Spheres Exchange (COSX) in float32 with overlap-fitting Q matrix, far-field multipoles, and SIMD-batched OS near-field. */
-#include <math.h>
 #include "gdft/gdft_align.h"
 #include "gdft_hint.h"
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -821,7 +821,8 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
         float *XY = gdft_scr(2, (size_t)(2 * COSX_BLK_NP * n) * sizeof(float));
         float *col_max = gdft_take((size_t)(n > 0 ? n : 1) * sizeof(float));
         const int64_t rinv_w = (cx->has_high_l && ci && ci->rinv)
-            ? gdft_query_work(ci->rinv, 2, (int *)atm, natm, (int *)bas, nbas, (double *)env) : 0;
+            ? gdft_query_work(ci->rinv, 2, (int *)atm, natm, (int *)bas, nbas, (double *)env)
+            : 0;
         double *cenv = cx->has_high_l ? gdft_take((size_t)env_len * sizeof(double)) : NULL;
         double *cbuf = cx->has_high_l ? gdft_take(256 * sizeof(double)) : NULL;
         double *ccache = (cx->has_high_l && rinv_w > 0) ? gdft_take((size_t)rinv_w * sizeof(double)) : NULL;
@@ -1231,4 +1232,3 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs,
     gdft_arena_free(mark);
     return kept;
 }
-

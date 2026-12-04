@@ -65,7 +65,6 @@ int main(void) {
     float out[4 * 2 * 3] = { 0 };
     ASSERT_EQ(gdft_bas_eval(plan, pts, 3, 3, 1, out), 0);
 
-
     /* Projection check */
     const int64_t splits[4 * 2] = { 0, -1, 0, -1, 1, -1, 2, -1 };
     const float grad[2 * 3] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };

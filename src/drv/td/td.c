@@ -1,8 +1,8 @@
 #include <stdio.h>
 /* Block Davidson for singlet and triplet TDA and TD roots of a closed-shell wave function, their transition moments,
  * oscillator strengths and leading orbital pairs. */
-#include "td.h"
 #include "gdft_arena.h"
+#include "td.h"
 
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
  * convergence (strengths need tighter roots than energies, which are second order in the residual). Extra tracked

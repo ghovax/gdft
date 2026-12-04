@@ -66,7 +66,8 @@ JET j_mul(jet_t x, jet_t y) {
     r.v = x.v * y.v;
     UNROLL for (int i = 0; i < NVAR; i++) r.d[i] = x.d[i] * y.v + x.v * y.d[i];
     UNROLL for (int k = 0; k < NSEC; k++)
-        r.h[k] = x.h[k] * y.v + x.d[SEC_ROW[k]] * y.d[SEC_COL[k]] + x.d[SEC_COL[k]] * y.d[SEC_ROW[k]] + x.v * y.h[k];
+        r.h[k]
+        = x.h[k] * y.v + x.d[SEC_ROW[k]] * y.d[SEC_COL[k]] + x.d[SEC_COL[k]] * y.d[SEC_ROW[k]] + x.v * y.h[k];
     return r;
 }
 

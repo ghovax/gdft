@@ -977,7 +977,7 @@ static void t_gjf_gaps(void) {
         "scrf=RMin",
         "scrf=RSolv",
         "scrf=Radii",
-            "scrf=Surface",
+        "scrf=Surface",
         "zindo=Add",
         "BD",
         "CAS",
@@ -1020,7 +1020,10 @@ static void t_gjf_gaps(void) {
         ASSERT_TRUE(err[0] && (strstr(err, "unsupported") || strstr(err, "needs")));
     }
     /* Remapped knobs with engine readers: accept-path pins with the parsed field. */
-    static const struct { const char *route, *field; double want; } ACC[] = {
+    static const struct {
+        const char *route, *field;
+        double want;
+    } ACC[] = {
         { "# HF/STO-3G SCRF(Eps=78.3553)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_ovr", 78.3553 },
         { "# HF/STO-3G SCRF(Dielectric=36.64)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_ovr", 36.64 },
         { "# HF/STO-3G SCRF(EpsInf=1.776)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "eps_inf_ovr", 1.776 },
@@ -1096,7 +1099,10 @@ static void t_gjf_gaps(void) {
     ASSERT_EQ(job.cas_nroot, 2);
     ASSERT_EQ(job.cas_maxcyc, 50);
     /* Exact-message pins: correctly loud, but the wording carries no unsupported/needs marker. */
-    static const struct { const char *route; const char *msg; } EXACT[] = {
+    static const struct {
+        const char *route;
+        const char *msg;
+    } EXACT[] = {
         { "# HF/STO-3G symmetry=PG\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "unsupported Symmetry option" },
         { "# HF/STO-3G oniom=ScaleCharge\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
         { "# HF/STO-3G ONIOM=ScaleCharge\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
@@ -1311,9 +1317,9 @@ static void t_gjf_gaps(void) {
         "IRCMax(Foo=1)",
         "SCRF(Eps=0.5)",
         "SCRF(EpsInf=0.5)",
-                        "SCRF(Surface=SES)",
-                "SCRF(ExtraSph=13)",
-                "SCRF(EPSX=78.3)",
+        "SCRF(Surface=SES)",
+        "SCRF(ExtraSph=13)",
+        "SCRF(EPSX=78.3)",
         "NMR(Atoms=0)",
         "NMR(Atoms=)",
         "NMR(Atoms=2-1)",
@@ -1513,44 +1519,42 @@ static void t_gjf_edge(void) {
     }
 }
 
-
 /* Verify mixed Cartesian + Z-matrix, dummy atoms (X/XX), Variables/Constants, -var, and atom qualifiers. */
 static void t_gjf_mixed(void) {
-    static const char *BENZ_DIMER =
-        "%chk=benzene-slippedparalell-38_b3lyp_aug-cc-pvtz_sp.chk\n"
-        "#p b3lyp/aug-cc-pvtz counterpoise=2 sp\n"
-        "\n"
-        "Title Card Required\n"
-        "\n"
-        "0 1 0 1 0 1\n"
-        "C(Fragment=1) 0  0.0000000  1.3932800  0.0000000\n"
-        "C(Fragment=1) 0  1.2066160  0.6966400  0.0000000\n"
-        "C(Fragment=1) 0  1.2066160 -0.6966400  0.0000000\n"
-        "C(Fragment=1) 0  0.0000000 -1.3932800  0.0000000\n"
-        "C(Fragment=1) 0 -1.2066160 -0.6966400  0.0000000\n"
-        "C(Fragment=1) 0 -1.2066160  0.6966400  0.0000000\n"
-        "H(Fragment=1) 0  0.0000000  2.4742400  0.0000000\n"
-        "H(Fragment=1) 0  2.1427547  1.2371200  0.0000000\n"
-        "H(Fragment=1) 0  2.1427547 -1.2371200  0.0000000\n"
-        "H(Fragment=1) 0  0.0000000 -2.4742400  0.0000000\n"
-        "H(Fragment=1) 0 -2.1427547 -1.2371200  0.0000000\n"
-        "H(Fragment=1) 0 -2.1427547  1.2371200  0.0000000\n"
-        "X(Fragment=1) 0  0.0000000  0.0000000  0.0000000\n"
-        "X(Fragment=2) 13  R1        1   117.0       2   90.0\n"
-        "C(Fragment=2) 14  1.3932800 13  63.0        1   0.0\n"
-        "C(Fragment=2) 14  1.3932800 15  60.0       13  -90.0\n"
-        "C(Fragment=2) 14  1.3932800 15  120.0      16  0.0\n"
-        "C(Fragment=2) 14  1.3932800 16  120.0      17  0.0\n"
-        "C(Fragment=2) 14  1.3932800 17  120.0      18  0.0\n"
-        "C(Fragment=2) 14  1.3932800 18  120.0      19  0.0\n"
-        "H(Fragment=2) 15  1.0809600 14  180.0      16  0.0\n"
-        "H(Fragment=2) 16  1.0809600 14  180.0      17  0.0\n"
-        "H(Fragment=2) 17  1.0809600 14  180.0      18  0.0\n"
-        "H(Fragment=2) 18  1.0809600 14  180.0      19  0.0\n"
-        "H(Fragment=2) 19  1.0809600 14  180.0      20  0.0\n"
-        "H(Fragment=2) 20  1.0809600 14  180.0      15  0.0\n"
-        "Variables:\n"
-        "R1 3.8\n";
+    static const char *BENZ_DIMER = "%chk=benzene-slippedparalell-38_b3lyp_aug-cc-pvtz_sp.chk\n"
+                                    "#p b3lyp/aug-cc-pvtz counterpoise=2 sp\n"
+                                    "\n"
+                                    "Title Card Required\n"
+                                    "\n"
+                                    "0 1 0 1 0 1\n"
+                                    "C(Fragment=1) 0  0.0000000  1.3932800  0.0000000\n"
+                                    "C(Fragment=1) 0  1.2066160  0.6966400  0.0000000\n"
+                                    "C(Fragment=1) 0  1.2066160 -0.6966400  0.0000000\n"
+                                    "C(Fragment=1) 0  0.0000000 -1.3932800  0.0000000\n"
+                                    "C(Fragment=1) 0 -1.2066160 -0.6966400  0.0000000\n"
+                                    "C(Fragment=1) 0 -1.2066160  0.6966400  0.0000000\n"
+                                    "H(Fragment=1) 0  0.0000000  2.4742400  0.0000000\n"
+                                    "H(Fragment=1) 0  2.1427547  1.2371200  0.0000000\n"
+                                    "H(Fragment=1) 0  2.1427547 -1.2371200  0.0000000\n"
+                                    "H(Fragment=1) 0  0.0000000 -2.4742400  0.0000000\n"
+                                    "H(Fragment=1) 0 -2.1427547 -1.2371200  0.0000000\n"
+                                    "H(Fragment=1) 0 -2.1427547  1.2371200  0.0000000\n"
+                                    "X(Fragment=1) 0  0.0000000  0.0000000  0.0000000\n"
+                                    "X(Fragment=2) 13  R1        1   117.0       2   90.0\n"
+                                    "C(Fragment=2) 14  1.3932800 13  63.0        1   0.0\n"
+                                    "C(Fragment=2) 14  1.3932800 15  60.0       13  -90.0\n"
+                                    "C(Fragment=2) 14  1.3932800 15  120.0      16  0.0\n"
+                                    "C(Fragment=2) 14  1.3932800 16  120.0      17  0.0\n"
+                                    "C(Fragment=2) 14  1.3932800 17  120.0      18  0.0\n"
+                                    "C(Fragment=2) 14  1.3932800 18  120.0      19  0.0\n"
+                                    "H(Fragment=2) 15  1.0809600 14  180.0      16  0.0\n"
+                                    "H(Fragment=2) 16  1.0809600 14  180.0      17  0.0\n"
+                                    "H(Fragment=2) 17  1.0809600 14  180.0      18  0.0\n"
+                                    "H(Fragment=2) 18  1.0809600 14  180.0      19  0.0\n"
+                                    "H(Fragment=2) 19  1.0809600 14  180.0      20  0.0\n"
+                                    "H(Fragment=2) 20  1.0809600 14  180.0      15  0.0\n"
+                                    "Variables:\n"
+                                    "R1 3.8\n";
     ASSERT_EQ(parse_text(BENZ_DIMER), 1);
     ASSERT_EQ(job.natm, 24);
     ASSERT_EQ(job.counterpoise, 2);

@@ -227,7 +227,6 @@ int main(void) {
     gdft_nmr_contract(2, 1.0f, dia_int, dens_id, op3, dmag, nmr_t);
     ASSERT_NEAR(nmr_t[0], 2.0f - 0.5f * (op3[0] * dmag[0] + op3[1] * dmag[2] + op3[2] * dmag[1] + op3[3] * dmag[3]), 1e-5);
 
-
     /* Imaginary mode: negative curvature gives a negative wnum dropped from the ZPE */
     const float hess_neg[36] = {
         -1, 0, 0, 1, 0, 0,
@@ -336,7 +335,6 @@ int main(void) {
     ASSERT_EQ(gdft_rot_terms(&bl, 2, masses2, xyz, 298.15, 2, 1e-6, &e_lin, &s_lin), 0);
     ASSERT_NEAR(e_lin, 9.4418486764e-4, 1e-9);
     ASSERT_NEAR(s_lin, 7.0814219955e-6, 1e-9);
-
 
     /* VPT2 finalize: neutrality tripwire on a non-resonant synthetic pair, thresholds unset */
     static const double VAU = 219474.6313705;
@@ -584,14 +582,22 @@ int main(void) {
     static float hess_e1[81];
     for (int i = 0; i < 81; i++)
         hess_e1[i] = 0.0f;
-    hess_e1[0 * 9 + 0] = 2.0f; hess_e1[0 * 9 + 3] = -2.0f;
-    hess_e1[3 * 9 + 0] = -2.0f; hess_e1[3 * 9 + 3] = 4.0f;
-    hess_e1[3 * 9 + 6] = -2.0f; hess_e1[6 * 9 + 3] = -2.0f; hess_e1[6 * 9 + 6] = 2.0f;
+    hess_e1[0 * 9 + 0] = 2.0f;
+    hess_e1[0 * 9 + 3] = -2.0f;
+    hess_e1[3 * 9 + 0] = -2.0f;
+    hess_e1[3 * 9 + 3] = 4.0f;
+    hess_e1[3 * 9 + 6] = -2.0f;
+    hess_e1[6 * 9 + 3] = -2.0f;
+    hess_e1[6 * 9 + 6] = 2.0f;
     for (int b = 1; b <= 2; b++) {
         const int c0 = b, c1 = 3 + b, c2 = 6 + b;
-        hess_e1[c0 * 9 + c0] = 1.0f; hess_e1[c0 * 9 + c1] = -1.0f;
-        hess_e1[c1 * 9 + c0] = -1.0f; hess_e1[c1 * 9 + c1] = 2.0f;
-        hess_e1[c1 * 9 + c2] = -1.0f; hess_e1[c2 * 9 + c1] = -1.0f; hess_e1[c2 * 9 + c2] = 1.0f;
+        hess_e1[c0 * 9 + c0] = 1.0f;
+        hess_e1[c0 * 9 + c1] = -1.0f;
+        hess_e1[c1 * 9 + c0] = -1.0f;
+        hess_e1[c1 * 9 + c1] = 2.0f;
+        hess_e1[c1 * 9 + c2] = -1.0f;
+        hess_e1[c2 * 9 + c1] = -1.0f;
+        hess_e1[c2 * 9 + c2] = 1.0f;
     }
     float rig_e1[6 * 9] = { 0 };
     int64_t rank_e1 = 0;

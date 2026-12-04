@@ -1,7 +1,7 @@
 /* Extended population analysis: ChelpG, MK (ESP), stockholder Hirshfeld, CM5, and AIM (quarantined). */
+#include "../priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
-#include "../priv.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +52,7 @@ static float _promol_atom_rho(int z, int z_eff, float r) {
         const float n_star = neff[sh];
         const float sig = (sh == 0) ? 0.30f * (float)(occ - 1)
                                     : 0.35f * (float)(occ - 1) + 0.85f * (float)(inner < cap[sh - 1] ? inner : cap[sh - 1])
-                                      + 1.00f * (float)(inner > cap[sh - 1] ? inner - cap[sh - 1] : 0);
+                + 1.00f * (float)(inner > cap[sh - 1] ? inner - cap[sh - 1] : 0);
         const float z_star = fmaxf((float)z - sig, 0.5f);
         const float zeta = z_star / n_star;
         const float two_z = 2.0f * zeta;
@@ -75,18 +75,30 @@ static float _promol_atom_rho(int z, int z_eff, float r) {
 static float _cm5_tkk(int za, int zb) {
     if (za == zb)
         return 0.0f;
-    if (za == 1 && zb == 6) return 0.0502f;
-    if (za == 6 && zb == 1) return -0.0502f;
-    if (za == 1 && zb == 7) return 0.1747f;
-    if (za == 7 && zb == 1) return -0.1747f;
-    if (za == 1 && zb == 8) return 0.1671f;
-    if (za == 8 && zb == 1) return -0.1671f;
-    if (za == 6 && zb == 7) return 0.0556f;
-    if (za == 7 && zb == 6) return -0.0556f;
-    if (za == 6 && zb == 8) return 0.0234f;
-    if (za == 8 && zb == 6) return -0.0234f;
-    if (za == 7 && zb == 8) return -0.0346f;
-    if (za == 8 && zb == 7) return 0.0346f;
+    if (za == 1 && zb == 6)
+        return 0.0502f;
+    if (za == 6 && zb == 1)
+        return -0.0502f;
+    if (za == 1 && zb == 7)
+        return 0.1747f;
+    if (za == 7 && zb == 1)
+        return -0.1747f;
+    if (za == 1 && zb == 8)
+        return 0.1671f;
+    if (za == 8 && zb == 1)
+        return -0.1671f;
+    if (za == 6 && zb == 7)
+        return 0.0556f;
+    if (za == 7 && zb == 6)
+        return -0.0556f;
+    if (za == 6 && zb == 8)
+        return 0.0234f;
+    if (za == 8 && zb == 6)
+        return -0.0234f;
+    if (za == 7 && zb == 8)
+        return -0.0346f;
+    if (za == 8 && zb == 7)
+        return 0.0346f;
     const float da = (za >= 1 && za <= 54) ? _CM5_DZ[za - 1] : 0.0f;
     const float db = (zb >= 1 && zb <= 54) ? _CM5_DZ[zb - 1] : 0.0f;
     return da - db;

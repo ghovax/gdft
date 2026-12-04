@@ -43,7 +43,6 @@ static int posthf_point(int func_id, const char *method, const char *a, const ch
     return posthf_point_tweak(func_id, method, a, b, r, charge, e_tot, e_corr, NULL);
 }
 
-
 static void conv_cphf_huge(gdft_job *job) { job->cphf_conv = 1e10f; }
 
 static void tol_dfit_coarse(gdft_job *job) { job->dfit_tol = 1.0; }
@@ -218,7 +217,6 @@ static void t_drv_fail_loud(void) {
     }
     g16_func_close(fhf);
 }
-
 
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,

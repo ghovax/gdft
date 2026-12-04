@@ -2,9 +2,9 @@
  * Lebedev spheres, the conductor (CPCM) or integral-equation (IEFPCM) surface response, and its Fock
  * contribution and nuclear gradient. */
 #include "../priv.h"
+#include "../tbls.h"
 #include "gdft/gdft_arena.h"
 #include "gdft_hint.h"
-#include "../tbls.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -1194,7 +1194,8 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, in
                         for (int64_t p = 0; p < np; p++) {
                             h_first[p] = 0.5f * (alpha * s->areas[p] * left[p] - qL[p]);
                             wtd[p] = (h_first[p] * qR[p] * s->diag_slope[p]
-                                + 0.5f * alpha * left[p] * sq[p] * s->area_slope[p]) * s->sw[p];
+                                         + 0.5f * alpha * left[p] * sq[p] * s->area_slope[p])
+                                * s->sw[p];
                         }
                         memset(htmp, 0, (size_t)hh_sz * sizeof(float));
                         gdft_coul_hess(s->pts, s->expn, s->own, h_first, qR, np, natm, s->nthreads, htmp);
@@ -1225,17 +1226,9 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, in
                                              *    + (dtqL1[x]*A + left*dA[x])*sqR1[y] + (dtqL1[y]*A + left*dA[y])*sqR1[x] ] */
                                             const double dAx = (double)s->area_slope[p] * (double)dF[x * np + p];
                                             const double dAy = (double)s->area_slope[p] * (double)dF[y * np + p];
-                                            acc += 0.5 * (double)alpha * (
-                                                (double)dtqL1[x * np + p] * dAy * (double)sq[p]
-                                                + (double)dtqL1[y * np + p] * dAx * (double)sq[p]
-                                                + ((double)dtqL1[x * np + p] * (double)s->areas[p] + (double)left[p] * dAx) * (double)sqR1[y * np + p]
-                                                + ((double)dtqL1[y * np + p] * (double)s->areas[p] + (double)left[p] * dAy) * (double)sqR1[x * np + p]);
+                                            acc += 0.5 * (double)alpha * ((double)dtqL1[x * np + p] * dAy * (double)sq[p] + (double)dtqL1[y * np + p] * dAx * (double)sq[p] + ((double)dtqL1[x * np + p] * (double)s->areas[p] + (double)left[p] * dAx) * (double)sqR1[y * np + p] + ((double)dtqL1[y * np + p] * (double)s->areas[p] + (double)left[p] * dAy) * (double)sqR1[x * np + p]);
                                             /* 3) Response terms */
-                                            acc += 0.5 * (
-                                                ((double)v1[x * np + p] - (double)k1t_qL[x * np + p]) * (double)qR1[y * np + p]
-                                                + ((double)v1[y * np + p] - (double)k1t_qL[y * np + p]) * (double)qR1[x * np + p]
-                                                + (double)tvec[x * np + p] * (double)v1[y * np + p]
-                                                + (double)tvec[y * np + p] * (double)v1[x * np + p]);
+                                            acc += 0.5 * (((double)v1[x * np + p] - (double)k1t_qL[x * np + p]) * (double)qR1[y * np + p] + ((double)v1[y * np + p] - (double)k1t_qL[y * np + p]) * (double)qR1[x * np + p] + (double)tvec[x * np + p] * (double)v1[y * np + p] + (double)tvec[y * np + p] * (double)v1[x * np + p]);
                                         }
                                         hess[((a * natm + b) * 3 + k) * 3 + l] += acc;
                                     }

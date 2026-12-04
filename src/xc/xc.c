@@ -1,16 +1,16 @@
+#include "../../include/gdft/gdft_becke.h"
 #include "../../include/gdft/gdft_trc.h"
-#include "gdft/gdft_align.h"
-#include "gdft_hint.h"
 #include "../../include/gdft_drv.h"
+#include "gdft/gdft_align.h"
 #include "gdft_align.h"
+#include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_contract.h"
+#include "gdft_hint.h"
 #include "gdft_parallel.h"
 #include "gdft_vmath.h"
 #include <math.h>
-#include "../../include/gdft/gdft_becke.h"
-#include "gdft_arena.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -780,8 +780,10 @@ int gdft_xc_kxc_dir_fd(const void *restrict handle, int gga, int64_t np, const f
         double scl = 1.0;
         const double a_ra = fabs(dra) / (ra > _FD_FLR ? ra : _FD_FLR);
         const double a_rb = fabs(drb) / (rb > _FD_FLR ? rb : _FD_FLR);
-        if (a_ra > scl) scl = a_ra;
-        if (a_rb > scl) scl = a_rb;
+        if (a_ra > scl)
+            scl = a_ra;
+        if (a_rb > scl)
+            scl = a_rb;
         double s0[3] = { 0.0, 0.0, 0.0 }, ds0[3] = { 0.0, 0.0, 0.0 };
         if (gga && sigma && dsig) {
             for (int q = 0; q < 3; q++) {
@@ -789,19 +791,28 @@ int gdft_xc_kxc_dir_fd(const void *restrict handle, int gga, int64_t np, const f
                 ds0[q] = (double)dsig[3 * p + q];
                 const double ref = fabs(s0[q]) > _FD_FLR ? fabs(s0[q]) : _FD_FLR;
                 const double as = fabs(ds0[q]) / ref;
-                if (as > scl) scl = as;
+                if (as > scl)
+                    scl = as;
             }
         }
         double h = _FD_REL / scl;
-        if (ra > 0.0 && h * fabs(dra) > 0.25 * ra) h = 0.25 * ra / fabs(dra);
-        if (rb > 0.0 && h * fabs(drb) > 0.25 * rb) h = 0.25 * rb / fabs(drb);
-        if (ra <= 0.0) dra = 0.0;
-        if (rb <= 0.0) drb = 0.0;
+        if (ra > 0.0 && h * fabs(dra) > 0.25 * ra)
+            h = 0.25 * ra / fabs(dra);
+        if (rb > 0.0 && h * fabs(drb) > 0.25 * rb)
+            h = 0.25 * rb / fabs(drb);
+        if (ra <= 0.0)
+            dra = 0.0;
+        if (rb <= 0.0)
+            drb = 0.0;
         if (gga) {
-            if (s0[0] > 0.0 && h * fabs(ds0[0]) > 0.25 * s0[0]) h = 0.25 * s0[0] / fabs(ds0[0]);
-            if (s0[2] > 0.0 && h * fabs(ds0[2]) > 0.25 * s0[2]) h = 0.25 * s0[2] / fabs(ds0[2]);
-            if (s0[0] <= 0.0) ds0[0] = 0.0;
-            if (s0[2] <= 0.0) ds0[2] = 0.0;
+            if (s0[0] > 0.0 && h * fabs(ds0[0]) > 0.25 * s0[0])
+                h = 0.25 * s0[0] / fabs(ds0[0]);
+            if (s0[2] > 0.0 && h * fabs(ds0[2]) > 0.25 * s0[2])
+                h = 0.25 * s0[2] / fabs(ds0[2]);
+            if (s0[0] <= 0.0)
+                ds0[0] = 0.0;
+            if (s0[2] <= 0.0)
+                ds0[2] = 0.0;
         }
         hv[p] = h;
         rp[2 * p] = ra + h * dra;
@@ -892,7 +903,8 @@ void blk_xcfun(const gdft_xcfun *restrict xc, const const_t *k, int64_t nspin, i
         for (int64_t pair = 0; pair < nsigma; pair++) {
             const vals_t *left = &v[pair == 2], *right = &v[nspin == 2 && pair > 0];
             SIMD for (int64_t p = 0; p < np; p++)
-                sigma[nsigma * p + pair] = left->grad[0][p] * right->grad[0][p] + left->grad[1][p] * right->grad[1][p] + left->grad[2][p] * right->grad[2][p];
+                sigma[nsigma * p + pair]
+                = left->grad[0][p] * right->grad[0][p] + left->grad[1][p] * right->grad[1][p] + left->grad[2][p] * right->grad[2][p];
         }
     } else {
         memset(sigma, 0, sizeof(sigma));
@@ -1729,7 +1741,8 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                 const float *restrict h1 = phi + (4 + NUC_PAIR[a][b]) * area + i * np;
                 const float *restrict ctr = s->dc + b * area + i * np;
                 SIMD for (int64_t p = 0; p < np; p++)
-                    grad[p] -= 2.0f * (h1[p] * c[p] + d[p] * ctr[p]);
+                    grad[p]
+                    -= 2.0f * (h1[p] * c[p] + d[p] * ctr[p]);
             }
             if (mgga) {
                 float *restrict dtau = out + 4 * CHUNK;
@@ -1981,7 +1994,8 @@ static void vpot_blk(const gdft_blas *restrict blas, const eval_t *restrict e, c
             const float *restrict gz = gy + na * np;
             const float *restrict w0 = w->v0, *restrict wx = w->vg[0], *restrict wy = w->vg[1], *restrict wz = w->vg[2];
             SIMD for (int64_t p = 0; p < np; p++)
-                zr[p] = 0.5f * w0[p] * v[p] + wx[p] * gx[p] + wy[p] * gy[p] + wz[p] * gz[p];
+                zr[p]
+                = 0.5f * w0[p] * v[p] + wx[p] * gx[p] + wy[p] * gy[p] + wz[p] * gz[p];
         } else {
             SIMD for (int64_t p = 0; p < np; p++) zr[p] = 0.5f * w->v0[p] * v[p];
         }
@@ -2158,14 +2172,16 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                             const float *restrict dphib = phi + (1 + beta) * area + mu * np;
                             const float *restrict vr = ps;
                             SIMD for (int64_t p = 0; p < np; p++)
-                                dey[p] -= 2.0f * vr[p] * dphib[p] * a0m[p];
+                                dey[p]
+                                -= 2.0f * vr[p] * dphib[p] * a0m[p];
                             if (level) {
                                 for (int k = 0; k < 3; k++) {
                                     const float *restrict vk = ps + (1 + k) * npt;
                                     const float *restrict d2 = phi + (4 + NUC_PAIR[beta][k]) * area + mu * np;
                                     const float *restrict akm = ak + k * area + mu * np;
                                     SIMD for (int64_t p = 0; p < np; p++)
-                                        dey[p] -= 2.0f * vk[p] * (d2[p] * a0m[p] + dphib[p] * akm[p]);
+                                        dey[p]
+                                        -= 2.0f * vk[p] * (d2[p] * a0m[p] + dphib[p] * akm[p]);
                                 }
                             }
                             if (level == 2) {
@@ -2174,7 +2190,8 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                                     const float *restrict d2 = phi + (4 + NUC_PAIR[beta][k]) * area + mu * np;
                                     const float *restrict akm = ak + k * area + mu * np;
                                     SIMD for (int64_t p = 0; p < np; p++)
-                                        dey[p] -= vt[p] * d2[p] * akm[p];
+                                        dey[p]
+                                        -= vt[p] * d2[p] * akm[p];
                                 }
                             }
                         }
@@ -2192,7 +2209,8 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                             float *restrict zm = z + mu * np;
                             const float *restrict pm = phi + mu * np;
                             SIMD for (int64_t p = 0; p < np; p++)
-                                zm[p] = 0.5f * dwx[p] * vr[p] * pm[p];
+                                zm[p]
+                                = 0.5f * dwx[p] * vr[p] * pm[p];
                         }
                         if (level) {
                             for (int k = 0; k < 3; k++) {
@@ -2202,7 +2220,8 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                                     float *restrict zm = z + mu * np;
                                     const float *restrict pkm = phik + mu * np;
                                     SIMD for (int64_t p = 0; p < np; p++)
-                                        zm[p] += dwx[p] * vk[p] * pkm[p];
+                                        zm[p]
+                                        += dwx[p] * vk[p] * pkm[p];
                                 }
                             }
                         }
@@ -2215,7 +2234,8 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                                     float *restrict zm = z + mu * np;
                                     const float *restrict pkm = phik + mu * np;
                                     SIMD for (int64_t p = 0; p < np; p++)
-                                        zm[p] = 0.25f * dwx[p] * vt[p] * pkm[p];
+                                        zm[p]
+                                        = 0.25f * dwx[p] * vt[p] * pkm[p];
                                 }
                                 blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, z, np, phik, np, 1.0f, prod, na);
                             }
@@ -2365,7 +2385,8 @@ static void occ_dens(int ncomp, int64_t o, int64_t np, const float *restrict a, 
             const float *restrict p0 = p + i * CHUNK, *restrict p1 = p0 + CHUNK, *restrict p2 = p1 + CHUNK;
             const float *restrict p3 = p2 + CHUNK;
             SIMD for (int64_t x = 0; x < np; x++)
-                out[x] += a0[x] * p0[x] + a1[x] * p1[x] + a2[x] * p2[x] + a3[x] * p3[x];
+                out[x]
+                += a0[x] * p0[x] + a1[x] * p1[x] + a2[x] * p2[x] + a3[x] * p3[x];
         }
         for (; i < o; i++) {
             const float *restrict a0 = a + i * CHUNK, *restrict p0 = p + i * CHUNK;
@@ -2387,7 +2408,8 @@ static void occ_wts(int ncomp, int64_t o, int64_t np, const float *restrict s, c
         const float *restrict px = psi + (o + i) * CHUNK, *restrict py = psi + (2 * o + i) * CHUNK;
         const float *restrict pz = psi + (3 * o + i) * CHUNK;
         SIMD for (int64_t p = 0; p < np; p++)
-            out[p] = 2.0f * s[p] * p0[p] + sx[p] * px[p] + sy[p] * py[p] + sz[p] * pz[p];
+            out[p]
+            = 2.0f * s[p] * p0[p] + sx[p] * px[p] + sy[p] * py[p] + sz[p] * pz[p];
     }
 }
 
@@ -2898,7 +2920,8 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
             SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = xyz[a * CHUNK + p] - c;
         }
         SIMD for (int64_t p = 0; p < np; p++)
-            r2[p] = rel[0][p] * rel[0][p] + rel[1][p] * rel[1][p] + rel[2][p] * rel[2][p];
+            r2[p]
+            = rel[0][p] * rel[0][p] + rel[1][p] * rel[1][p] + rel[2][p] * rel[2][p];
         /* Past 1000 bohr every radial factor is zero; zeroing the offsets there keeps each monomial finite, so the
          * term loops below need no zero-times-infinity guard. */
         for (int a = 0; a < 3; a++)
@@ -2918,7 +2941,8 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
         for (int64_t m = 0; m < nmono; m++) {
             const int64_t *pw = b->mpow + 3 * m;
             SIMD for (int64_t p = 0; p < np; p++)
-                monos[m * CHUNK + p] = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
+                monos[m * CHUNK + p]
+                = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
         }
         for (int64_t k = grp; k < end; k++) {
             const int64_t s = shs[k], l = b->lmom[s], cart = l == 2 && b->cartd;
@@ -3043,7 +3067,8 @@ void blk_wts(int64_t nspin, int64_t spin, int level, int64_t np, const float *w,
             SIMD for (int64_t p = 0; p < np; p++) out->vg[a][p] = w[p] * 2.0f * d->vs[p] * v[0].grad[a][p];
         } else {
             SIMD for (int64_t p = 0; p < np; p++)
-                out->vg[a][p] = w[p] * (2.0f * d->vs[3 * p + 2 * spin] * v[spin].grad[a][p] + d->vs[3 * p + 1] * v[1 - spin].grad[a][p]);
+                out->vg[a][p]
+                = w[p] * (2.0f * d->vs[3 * p + 2 * spin] * v[spin].grad[a][p] + d->vs[3 * p + 1] * v[1 - spin].grad[a][p]);
         }
     }
 }

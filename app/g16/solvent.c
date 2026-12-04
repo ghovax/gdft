@@ -220,7 +220,9 @@ static int same_solv(const char *a, const char *b) {
 const gjf_solvent *gjf_solvent_find(const char *name) {
     if (!name)
         return NULL;
-    static const struct { const char *alias, *canon; } ALIASES[] = {
+    static const struct {
+        const char *alias, *canon;
+    } ALIASES[] = {
         { "dmso", "dimethylsulfoxide" },
         { "dmf", "n,n-dimethylformamide" },
         { "thf", "tetrahydrofuran" },

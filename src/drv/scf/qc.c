@@ -228,7 +228,8 @@ void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_
     double pss = 0.0;
     for (int64_t j = 0; j < nov; j++)
         pss += p_d[j] * p_d[j];
-    if (lb->tr_rad <= 0.0) lb->tr_rad = 0.05;
+    if (lb->tr_rad <= 0.0)
+        lb->tr_rad = 0.05;
     if (e_up) {
         lb->tr_rad = fmax(2e-3, lb->tr_rad * 0.5);
     } else if (lb->has_prev && lb->gp_prev < -1e-12) {
@@ -258,4 +259,3 @@ void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_
     lb->has_prev = 1;
     gdft_arena_free(mark);
 }
-

@@ -4,8 +4,8 @@
 #elif defined(__GNUC__)
 #pragma GCC optimize("no-associative-math")
 #endif
-#include <math.h>
 #include "gdft/gdft_scf.h"
+#include <math.h>
 
 /* Embedded float32 Pre-LN Residual SiLU MLP convergence controller v2 (16->32->32->4, 5-seed KD + WSP-LP + Platt). */
 static const float _SCF_MU[16] = { -0.459497809f, -0.457695961f, -0.00772958528f, 0.222878858f, 0.0861004964f, 0.707705796f, -0.167971388f, 0.406910509f, 0.566500545f, 0.488420039f, 0.0928646401f, 0.6809569f, 0.476894408f, 0.000509206264f, -0.148779288f, 0.491605461f };
@@ -22,7 +22,7 @@ static inline float scf_silu_f(float x) {
     return x / (1.0f + expf(-c));
 }
 
-void gdft_scf_ctrl_v2_f(const float * restrict feat, float * restrict out) {
+void gdft_scf_ctrl_v2_f(const float *restrict feat, float *restrict out) {
     float xn[16], s1[32], h1[32], h1n[32], s2[32], h2[32], s3[4];
     for (int i = 0; i < 16; i++)
         xn[i] = (feat[i] - _SCF_MU[i]) * _SCF_INV_SD[i];
@@ -31,7 +31,7 @@ void gdft_scf_ctrl_v2_f(const float * restrict feat, float * restrict out) {
         s1[j] = _SCF_B1[j];
     for (int i = 0; i < 16; i++) {
         const float xi = xn[i];
-        const float * restrict wi = &_SCF_W1[i * 32];
+        const float *restrict wi = &_SCF_W1[i * 32];
         for (int j = 0; j < 32; j++)
             s1[j] += xi * wi[j];
     }
@@ -55,7 +55,7 @@ void gdft_scf_ctrl_v2_f(const float * restrict feat, float * restrict out) {
         s2[j] = _SCF_B2[j];
     for (int i = 0; i < 32; i++) {
         const float hi = h1n[i];
-        const float * restrict wi = &_SCF_W2[i * 32];
+        const float *restrict wi = &_SCF_W2[i * 32];
         for (int j = 0; j < 32; j++)
             s2[j] += hi * wi[j];
     }
@@ -66,7 +66,7 @@ void gdft_scf_ctrl_v2_f(const float * restrict feat, float * restrict out) {
         s3[j] = _SCF_B3[j];
     for (int i = 0; i < 32; i++) {
         const float hi = h2[i];
-        const float * restrict wi = &_SCF_W3[i * 4];
+        const float *restrict wi = &_SCF_W3[i * 4];
         for (int j = 0; j < 4; j++)
             s3[j] += hi * wi[j];
     }
@@ -80,7 +80,7 @@ void gdft_scf_ctrl_v2_f(const float * restrict feat, float * restrict out) {
     }
 }
 
-void gdft_scf_ctrl_f(const float * restrict feat, float * restrict out) {
+void gdft_scf_ctrl_f(const float *restrict feat, float *restrict out) {
     float f16[16];
     for (int i = 0; i < 12; i++)
         f16[i] = feat[i];

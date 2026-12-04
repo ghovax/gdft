@@ -743,7 +743,6 @@ static int mol_gbs_load(const char *basis, mol_gbs_t *g) {
     return st < 0 ? (mol_gbs_free(g), -1) : 0;
 }
 
-
 static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
     memset(out, 0, sizeof(*out));
     const double t0 = now_sec();

@@ -232,7 +232,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 const int64_t at = p * pairs + h0;
                 const double sp = scl[p];
                 double *restrict bp = blk + p * wid;
-GDFT_SIMD_GCC(omp simd)
+                GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++) {
                     const double v = wide_in ? ((const double *)raw)[at + e] : (double)((const float *)raw)[at + e];
                     col_nz[e] |= (unsigned char)(v != 0.0);
@@ -298,7 +298,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
                 for (int64_t p = 0; p < n; p++) {
                     const float s = (float)mf->scl[p];
                     float *restrict xp = x + p * m + h0;
-GDFT_SIMD_GCC(omp simd)
+                    GDFT_SIMD_GCC(omp simd)
                     for (int64_t e = 0; e < wid; e++)
                         xp[e] *= s;
                 }
@@ -307,7 +307,7 @@ GDFT_SIMD_GCC(omp simd)
             for (int64_t p = 0; p < n; p++) {
                 const float *restrict xp = x + p * m + h0;
                 double *restrict bp = blk + p * wid;
-GDFT_SIMD_GCC(omp simd)
+                GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++)
                     bp[e] = (double)xp[e];
             }
@@ -317,7 +317,7 @@ GDFT_SIMD_GCC(omp simd)
                 const double sp = scl[p];
                 float *restrict xp = x + p * m + h0;
                 const double *restrict bp = blk + p * wid;
-GDFT_SIMD_GCC(omp simd)
+                GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++)
                     xp[e] = (float)(sp * bp[e]);
             }

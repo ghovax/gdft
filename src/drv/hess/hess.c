@@ -330,7 +330,8 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
     int64_t max_sh = 1;
     for (int64_t s = 0; s < d->nsh; s++) {
         const int64_t ns = d->offs[s + 1] - d->offs[s];
-        if (ns > max_sh) max_sh = ns;
+        if (ns > max_sh)
+            max_sh = ns;
     }
     const int64_t axao = d->offs[k0];
     const hess_cint_fn cfn = (hess_cint_fn)(intptr_t)fn;

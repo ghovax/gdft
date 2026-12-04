@@ -115,7 +115,7 @@ static inline void gdft_scope_close(gdft_scope *s) {
 
 #ifndef GDFT_NO_TRACE
 /* a span from this line to the end of the enclosing block, closed on every exit path */
-#define GDFT_SPAN(var, cat, name)     __attribute__((cleanup(gdft_scope_close), unused)) gdft_scope var = gdft_scope_open(cat, name)
+#define GDFT_SPAN(var, cat, name) __attribute__((cleanup(gdft_scope_close), unused)) gdft_scope var = gdft_scope_open(cat, name)
 /* canonical subsystem.stage span using string literal concatenation */
 #define GDFT_SPAN_STAGE(var, sub, stage) GDFT_SPAN(var, sub, sub "." stage)
 #define GDFT_SPAN_ARG(var, key, val) gdft_scope_arg(&var, key, (double)(val))
@@ -133,7 +133,7 @@ static inline void gdft_scope_close(gdft_scope *s) {
 #define GDFT_SPAN_FN(cat) GDFT_SPAN(gdft_sp, cat, __func__)
 /* one worker's share of a parallel region, recorded only when the team really has more than one thread */
 #ifdef _OPENMP
-#define GDFT_SPAN_WORK(cat)     GDFT_SPAN(gdft_wk, cat, gdft_trc_on() && omp_get_num_threads() > 1 ? gdft_trc_work(__func__) : 0)
+#define GDFT_SPAN_WORK(cat) GDFT_SPAN(gdft_wk, cat, gdft_trc_on() && omp_get_num_threads() > 1 ? gdft_trc_work(__func__) : 0)
 #else
 #define GDFT_SPAN_WORK(cat) ((void)0)
 #endif

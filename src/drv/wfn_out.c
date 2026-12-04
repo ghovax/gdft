@@ -23,10 +23,14 @@ static char ang_char(int l) {
 
 /* WFN Cartesian primitive type codes (1=s, 2-4=p, 5-10=d, 11-20=f) */
 static int wfn_type_code(int l, int comp) {
-    if (l == 0) return 1;
-    if (l == 1) return 2 + (comp < 3 ? comp : 0);
-    if (l == 2) return 5 + (comp < 6 ? comp : 0);
-    if (l == 3) return 11 + (comp < 10 ? comp : 0);
+    if (l == 0)
+        return 1;
+    if (l == 1)
+        return 2 + (comp < 3 ? comp : 0);
+    if (l == 2)
+        return 5 + (comp < 6 ? comp : 0);
+    if (l == 3)
+        return 11 + (comp < 10 ? comp : 0);
     return 1;
 }
 
@@ -186,7 +190,8 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         const int nf = (int)(m->ao_offs[sh + 1] - m->ao_offs[sh]);
         for (int f = 0; f < nf; f++)
             for (int k = 0; k < np; k++) {
-                if (col % 20 == 0) wfn_fmt(fp, "%sCENTRE ASSIGNMENTS  ", col ? "\n" : "");
+                if (col % 20 == 0)
+                    wfn_fmt(fp, "%sCENTRE ASSIGNMENTS  ", col ? "\n" : "");
                 wfn_fmt(fp, "%3d", at);
                 col++;
             }
@@ -199,7 +204,8 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         const int nf = (int)(m->ao_offs[sh + 1] - m->ao_offs[sh]);
         for (int f = 0; f < nf; f++)
             for (int k = 0; k < np; k++) {
-                if (col % 20 == 0) wfn_fmt(fp, "%sTYPE ASSIGNMENTS    ", col ? "\n" : "");
+                if (col % 20 == 0)
+                    wfn_fmt(fp, "%sTYPE ASSIGNMENTS    ", col ? "\n" : "");
                 wfn_fmt(fp, "%3d", wfn_type_code(l, f));
                 col++;
             }
@@ -212,7 +218,8 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         const int nf = (int)(m->ao_offs[sh + 1] - m->ao_offs[sh]);
         for (int f = 0; f < nf; f++)
             for (int k = 0; k < np; k++) {
-                if (col % 5 == 0) wfn_fmt(fp, "%sEXPONENTS ", col ? "\n" : "");
+                if (col % 5 == 0)
+                    wfn_fmt(fp, "%sEXPONENTS ", col ? "\n" : "");
                 wfn_fmt(fp, "%14.7E", m->env[pe + k]);
                 col++;
             }
@@ -260,8 +267,10 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     for (int a = 0; a < m->natm; a++) {
         for (int c = 0; c < 3; c++) {
             const float v = m->xyz_f[3 * a + c];
-            if (v < rmin[c]) rmin[c] = v;
-            if (v > rmax[c]) rmax[c] = v;
+            if (v < rmin[c])
+                rmin[c] = v;
+            if (v > rmax[c])
+                rmax[c] = v;
         }
     }
     const float pad = 4.0f, h = 0.5f;
@@ -271,13 +280,16 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
         org[c] = rmin[c] - pad;
         const float span = (rmax[c] + pad) - org[c];
         int cnt = (int)ceilf(span / h) + 1;
-        if (cnt < 12) cnt = 12;
-        if (cnt > 28) cnt = 28;
+        if (cnt < 12)
+            cnt = 12;
+        if (cnt > 28)
+            cnt = 28;
         ng[c] = cnt;
         step[c] = span / (float)(cnt - 1);
     }
     wfn_fmt(fp, "GDFT Cube file (%s)\nGenerated on real 3D molecular grid (bohr)\n",
-        kind == 2 ? "Orbitals" : kind == 3 ? "Potential" : "Density");
+        kind == 2 ? "Orbitals" : kind == 3 ? "Potential"
+                                           : "Density");
     wfn_fmt(fp, "%5d %12.6f %12.6f %12.6f\n", m->natm, (double)org[0], (double)org[1], (double)org[2]);
     wfn_fmt(fp, "%5d %12.6f %12.6f %12.6f\n", ng[0], (double)step[0], 0.0, 0.0);
     wfn_fmt(fp, "%5d %12.6f %12.6f %12.6f\n", ng[1], 0.0, (double)step[1], 0.0);

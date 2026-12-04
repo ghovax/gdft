@@ -405,9 +405,7 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->freq_isotopes = 1;
         else if (!strcasecmp(opt[i], "anharmonic") || !strcasecmp(opt[i], "anharm"))
             job->freq_anharm = 1;
-        else if (!strcasecmp(opt[i], "gvpt2") || !strcasecmp(opt[i], "hdcpt2") ||
-                 !strcasecmp(opt[i], "pt2model=gvpt2") || !strcasecmp(opt[i], "pt2model=hdcpt2") ||
-                 !strcasecmp(opt[i], "resonances") || !strcasecmp(opt[i], "resonances=all"))
+        else if (!strcasecmp(opt[i], "gvpt2") || !strcasecmp(opt[i], "hdcpt2") || !strcasecmp(opt[i], "pt2model=gvpt2") || !strcasecmp(opt[i], "pt2model=hdcpt2") || !strcasecmp(opt[i], "resonances") || !strcasecmp(opt[i], "resonances=all"))
             vpt2_opt = 1, res_mode = 1;
         else if (!strcasecmp(opt[i], "pt2model=vpt2") || !strcasecmp(opt[i], "resonances=none"))
             vpt2_opt = 1, res_mode = -1;
@@ -635,8 +633,7 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
             /* Davidson tuning of an already-converging solver */
         } else if (!strcasecmp(opt[i], "ivoguess") || !strcasecmp(opt[i], "noivoguess") || !strcasecmp(opt[i], "hfivoguess") || !strncasecmp(opt[i], "goccst=", 7) || !strncasecmp(opt[i], "goccend=", 8) || !strncasecmp(opt[i], "gdemin=", 7)) {
             /* initial-guess flavor of an already-converging solver */
-        } else if (!strcasecmp(opt[i], "nac") || !strcasecmp(opt[i], "nonadiabaticcoupling") ||
-                   !strcasecmp(opt[i], "nonac") || !strcasecmp(opt[i], "nononadiabaticcoupling")) {
+        } else if (!strcasecmp(opt[i], "nac") || !strcasecmp(opt[i], "nonadiabaticcoupling") || !strcasecmp(opt[i], "nonac") || !strcasecmp(opt[i], "nononadiabaticcoupling")) {
             return gjf_fail(rd, "unsupported %s option %s: nonadiabatic coupling is not supported", key, opt[i]);
 
         } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
@@ -918,7 +915,9 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     }
     if (!strcasecmp(key, "cc") || !strcasecmp(key, "qci") || !strcasecmp(key, "ci")) {
         /* CC/QCI/CI MaxCyc caps and Convergence sets the raw residual of the shared solve (cc.c cc_maxcyc/cc_tol) */
-        static const struct { const char *key, *canon; } CCKEY[] = { { "cc", "CC" }, { "qci", "QCI" }, { "ci", "CI" } };
+        static const struct {
+            const char *key, *canon;
+        } CCKEY[] = { { "cc", "CC" }, { "qci", "QCI" }, { "ci", "CI" } };
         const char *canon = key;
         for (size_t i = 0; i < sizeof(CCKEY) / sizeof(*CCKEY); i++)
             if (!strcasecmp(key, CCKEY[i].key))
@@ -1090,7 +1089,9 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             } else if (!strncasecmp(o, "grid=", 5)) {
                 int gval = 0;
                 if (gjf_int(o + 5, &gval) && gval > 0)
-                    job->grid_lvl = gval <= 35110 ? 1 : gval <= 75302 ? 2 : gval <= 99590 ? 3 : 4;
+                    job->grid_lvl = gval <= 35110 ? 1 : gval <= 75302 ? 2
+                        : gval <= 99590                               ? 3
+                                                                      : 4;
             } else if (!strncasecmp(o, "grid", 4)) { /* fallback */
             } else
                 return gjf_fail(rd, "unsupported Integral option: %s", o);
@@ -1378,7 +1379,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         { "bd", "BD" },
         { "cubegen", "CubeGen" },
         { "gvb", "GVB" },
-        { "mm", "MM" }, { "zindo", "ZINDO" },
+        { "mm", "MM" },
+        { "zindo", "ZINDO" },
     };
     for (size_t i = 0; i < sizeof(NOENGINE) / sizeof(*NOENGINE); i++)
         if (!strcasecmp(key, NOENGINE[i].key)) {

@@ -1,7 +1,7 @@
 /* Wavefunction stability analysis (Davidson on the orbital Hessian) and Stable=Opt re-optimization. */
-#include "gdft_arena.h"
 #include "../priv.h"
 #include "../td/td.h"
+#include "gdft_arena.h"
 
 enum { STAB_MAXDAV = 24,
     STAB_MAXOPT = 5 };

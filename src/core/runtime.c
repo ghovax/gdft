@@ -562,7 +562,10 @@ void *gdft_big_alloc(size_t bytes) {
         }
         spare = &slots[0];
         for (int s = 0; s < NSLOT; s++)
-            if (!slots[s].busy) { spare = &slots[s]; break; }
+            if (!slots[s].busy) {
+                spare = &slots[s];
+                break;
+            }
         if (spare->busy)
             spare = NULL;
         if (posix_memalign(&mem, align, size))

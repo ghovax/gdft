@@ -1,6 +1,6 @@
 /* Analytic nuclear gradient of a converged restricted or unrestricted wave function. */
-#include "priv.h"
 #include "gdft_hint.h"
+#include "priv.h"
 
 int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, const float *wdens, int nthreads,
     float *grad) {
@@ -243,7 +243,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         status = gdft_solv_grad(w->solv, &m, D_f, grad);
     lap_stage(res->stage_ms, GDFT_ST_GRADXC, mark);
     double gmax = 0.0;
-GDFT_SIMD_GCC(omp simd reduction(max : gmax))
+    GDFT_SIMD_GCC(omp simd reduction(max : gmax))
     for (int i = 0; i < 3 * m.natm; i++) {
         double ag = fabs(grad[i]);
         if (ag > gmax)

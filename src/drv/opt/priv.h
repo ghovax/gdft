@@ -4,15 +4,15 @@
  * Bofill updates, Farkas-Schlegel GDIIS, 1D cubic Hermite overshoot recovery, and iterative back-transformation.
  * Cartesians with the rigid motions projected out replace the internals when those do not span every vibration. */
 #include "../../../include/gdft/gdft_contract.h"
-#include "gdft_hint.h"
 #include "../../../include/gdft/gdft_linalg.h"
 #include "../../../include/gdft/gdft_trc.h"
-#include "gdft_arena.h"
-#include "ic.h"
 #include "../priv.h"
+#include "gdft_arena.h"
+#include "gdft_hint.h"
+#include "ic.h"
 
-enum { BXF_ITERS = 30, OPT_DIIS_MAX = 6 };
-
+enum { BXF_ITERS = 30,
+    OPT_DIIS_MAX = 6 };
 
 /* Pseudo-inverse of the symmetric (n, n) matrix a, which is destroyed; returns its rank, negative on failure. */
 
@@ -31,7 +31,6 @@ typedef struct {
     float *diis_q, *diis_g;
     int diis_n, n_bfgs;
 } mdl_t;
-
 
 int bmat_pinv(const mdl_t *m, const float *x, float *q, float *b, float *gi);
 void mdl_set_cart_hess(mdl_t *m, const float *x, const double *h_cart);

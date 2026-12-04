@@ -1,7 +1,7 @@
 /* density-fitting drivers: the setup and the nuclear gradient, composed from the integral and contraction kernels */
 #include "../../include/gdft/gdft_trc.h"
-#include "gdft/gdft_arena.h"
 #include "gdft.h"
+#include "gdft/gdft_arena.h"
 #include "gdft_blas.h"
 #include <math.h>
 #include <stdint.h>
@@ -46,10 +46,10 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
         }
         if (pack)
             gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
-            env, nthreads);
+                env, nthreads);
         else
             gdft_3c_pack_d(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
-            env, nthreads);
+                env, nthreads);
 
         kept = gdft_metfac_init(blas, metric, naux, metric_tol, mf, nthreads);
         if (kept > 0 && pack) {

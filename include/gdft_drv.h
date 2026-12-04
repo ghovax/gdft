@@ -252,42 +252,42 @@ typedef struct {
     int eom_maxcyc; /* EOM-CCSD MaxCyc; 0 keeps the reused CC_MAXIT=80, not the CC-job cap (cc.c:490-491) */
     float eom_conv; /* EOM-CCSD Convergence/CCConvergence residual; 0.0 keeps CC_TOL=1e-6 (cc.c:492) */
     int nzcore; /* Gen NZCore frozen-core orbital count for the dynamic-correlation legs; 0 keeps the
-                * excited-state nfrozen default (mp2.c:34 plus cc.c:82 ground solve and cc.c:508 EOM gaps read
-                * max(nfrozen, nzcore), so 0 feeds the legacy value bit-identically; staged until the Gen
-                * route reader lands, Gen still rejects loud at the route) */
+                 * excited-state nfrozen default (mp2.c:34 plus cc.c:82 ground solve and cc.c:508 EOM gaps read
+                 * max(nfrozen, nzcore), so 0 feeds the legacy value bit-identically; staged until the Gen
+                 * route reader lands, Gen still rejects loud at the route) */
     int cas_maxcyc; /* CASSCF MaxCyc macro cap; 0 keeps CAS_MAXIT=80 (cas.c:15, read at cas.c:347) */
     float cas_conv; /* CASSCF orbital-gradient tolerance (raw); 0 keeps _CAS_GTOL=1e-4 (cas.c:16, read at
-                * cas.c:486 and checked at cas.c:507) */
+                     * cas.c:486 and checked at cas.c:507) */
     int cas_nroot; /* CASSCF state-average/target root count; 0/1 keeps the lowest-root-specific path
-                * bit-identically (cas.c:383 resolves nroot; the nroot == 1 legs at cas.c:482 and cas.c:514
-                * run the legacy solve verbatim). k > 1 averages the lowest-k RDMs with equal weights
-                * (cas.c:320) and reports root k; NRoot stays rejected loud at the route until A wires it */
+                    * bit-identically (cas.c:383 resolves nroot; the nroot == 1 legs at cas.c:482 and cas.c:514
+                    * run the legacy solve verbatim). k > 1 averages the lowest-k RDMs with equal weights
+                    * (cas.c:320) and reports root k; NRoot stays rejected loud at the route until A wires it */
     int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps CPHF_MAXIT=60 (cphf.c:14, read at cphf.c:47) */
     float cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 float (cphf.c:17, read at cphf.c:48) */
     double dfit_tol; /* DensityFit Convergence screening; 0.0 keeps _DFIT_TOL=1e-8 (dfit.c:7, read at dfit.c:21) */
     double dfit_metric_tol; /* DensityFit InvToler cutoff; 0.0 keeps _DFIT_METRIC_TOL=1e-8 (dfit.c:7, read at dfit.c:22) */
     double int_acc2e; /* Integral Acc2E 2e screening cutoff; 0.0 keeps _COSX_PAIR_TOL=1e-7 (cosx.c:444, read at
-                * scf.c:763 through gdft_cosx_pair_tol); DF-path screening stays under dfit_tol above. Staged values
-                * re-gate shell-pair packing in gdft_cosx_init (cosx.c:543-559) */
+                       * scf.c:763 through gdft_cosx_pair_tol); DF-path screening stays under dfit_tol above. Staged values
+                       * re-gate shell-pair packing in gdft_cosx_init (cosx.c:543-559) */
     double int_ecpacc; /* ECP ECPAcc radial-shell screen; 0.0 keeps ECP_SCREEN=1e-12f (ecpq.c:12, read at
-                * scf.c:565 and guess.c:69 into gdft_ecp_add at ecpq.c:100, consumed at ecpq.c:65); the force path
-                * keeps the default screen (ecpq.c:137) until its own leg lands */
+                        * scf.c:565 and guess.c:69 into gdft_ecp_add at ecpq.c:100, consumed at ecpq.c:65); the force path
+                        * keeps the default screen (ecpq.c:137) until its own leg lands */
     double int_basistransform; /* BasisTransform orthonormalization LINDEP cutoff; 0.0 keeps 1e-7 (read at
-                * scf.c:603 and guess.c:95 into gdft_scf_orth_d) */
+                                * scf.c:603 and guess.c:95 into gdft_scf_orth_d) */
     double admp_mass; /* ADMP ElectronMass in amu; 0 keeps _ADMP_MU_E=180.0 a.u. (about 0.0987 amu through
-                * AMU_ME=1822.888486209, the nominal 0.1 amu default); the engine multiplies by AMU_ME (md.c:140) */
+                       * AMU_ME=1822.888486209, the nominal 0.1 amu default); the engine multiplies by AMU_ME (md.c:140) */
     double md_dke; /* BOMD/ADMP initial nuclear kinetic energy in Hartree; 0 keeps vel_in/Temperature
-                * behavior (md.c init_vel rescales to the DKE target when staged) */
+                    * behavior (md.c init_vel rescales to the DKE target when staged) */
     int md_ntraj; /* BOMD/ADMP sampling trajectory count; 0/1 keeps the current single trajectory (md.c) */
     uint64_t md_seed; /* sampling RNG stream seed; 0 keeps the fixed LCG seed (reproducible default) */
     double md_rtemp; /* NVT reservoir temperature in K; 0 keeps md_temp (md.c sampling thermostat target) */
     int solv_radii_model; /* SCRF Radii model (GDFT_SOLV_RADII_*); 0 keeps the engine default, SMD Coulomb radius
-                * under SMD else UFF (solv.c:59-64, stored at solv.c:260) */
+                           * under SMD else UFF (solv.c:59-64, stored at solv.c:260) */
     double solv_radii_scale; /* SCRF Alpha/OFac scale; 0 keeps RADII_SCALE=1.1 float (solv.c:12, stored at solv.c:260) */
     int solv_maxextit; /* SCRF MaxExtIt/MxIter cap; 0 keeps _solv_dflt_maxit=50 (solv.c:72), read in the SCF
-                * external-iteration trace (scf.c:878-879); staged values steer the stop through extit_done */
+                        * external-iteration trace (scf.c:878-879); staged values steer the stop through extit_done */
     double solv_qconv, solv_pdens; /* SCRF QConv/PDens; 0 keeps 1e-8 each (solv.c:73), read beside maxextit
-                * at scf.c:878-879; staged values steer the residual thresholds */
+                                    * at scf.c:878-879; staged values steer the residual thresholds */
     double solv_a0; /* SCRF A0 radii offset in angstrom; 0 keeps the current surface (cavity_radius in solv.c) */
     int solv_nsph; /* SCRF NSph cap on atom-centered spheres; 0 keeps all natm spheres (nsph_eff in solv.c) */
     int solv_sphere_on_h; /* SCRF SphereOnH: 0 keeps H spheres (default), nonzero excludes them (has_sphere) */
@@ -299,26 +299,26 @@ typedef struct {
     double solv_rmin; /* SCRF RMin smallest cavity radius in angstrom; 0 keeps no floor (floor_radius in solv.c) */
     double oniom_scale; /* ONIOM ScaleCharge factor; 0 keeps _ONIOM_SCALE_CHARGE=1.0 (oniom.c:6, read at oniom.c:113) */
     int pbc_ncell_dft, pbc_ncell_max, pbc_ncell_min; /* PBC NCellDFT/NCellMax/NCellMin; 0 keeps the mlim default
-                * from _PBC_MLIM_1D=2/_PBC_MLIM_LAT=1 under hard caps 13/2/1 (pbc.c:10-15, read at pbc.c:98-103) */
+                                                      * from _PBC_MLIM_1D=2/_PBC_MLIM_LAT=1 under hard caps 13/2/1 (pbc.c:10-15, read at pbc.c:98-103) */
     double pbc_cell_range; /* PBC CellRange; 0 keeps the default, widening mlim only when above it (pbc.c:96-97) */
     double polar_step; /* Polar Step=N electric-field step in a.u. (0.0001N); 0 keeps _FIELD_FD_STEP=1e-4 (field_fd.c:14, read at field_fd.c:17) */
     int pop_mo; /* Pop Orbitals-style per-MO Mulliken analysis; 0 skips the mopop fill (prop.c:115, read at prop.c:207) */
     double vpt2_k11min; /* VPT2 type-I Fermi (2wi≈wj) resonance threshold in cm-1 (route K11Min); 0 keeps the
-                * hard 1e-6 au denominator clip (vib_ext.c gdft_vpt2_finalize, read at the chi assembly) */
+                         * hard 1e-6 au denominator clip (vib_ext.c gdft_vpt2_finalize, read at the chi assembly) */
     double vpt2_k11mini; /* VPT2 minimum-interaction floor in cm-1: variational promotion needs |W| >= k11mini;
-                * 0 disables the floor (vib_ext.c gdft_vpt2_finalize, read in the promotion loop) */
+                          * 0 disables the floor (vib_ext.c gdft_vpt2_finalize, read in the promotion loop) */
     double vpt2_k12min; /* VPT2 type 1-2 threshold in cm-1 (|wi+wj-wk|, route K12Min); flagged triples veto
-                * variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
+                         * variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
     double vpt2_k13min; /* VPT2 type 1-3 threshold in cm-1 (|3wi-wj|, route K13Min); flagged pairs veto
-                * variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
+                         * variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
     double vpt2_k13mini; /* VPT2 minimum-interaction floor in cm-1 for the 1-3 veto: weak-coupling pairs
-                * (|W| < k13mini) proceed despite the overlap (vib_ext.c gdft_vpt2_finalize) */
+                          * (|W| < k13mini) proceed despite the overlap (vib_ext.c gdft_vpt2_finalize) */
     double vpt2_k22min; /* VPT2 Darling-Dennison threshold in cm-1 (|wi-wj|, route K22Min); flagged pairs
-                * veto variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
+                         * veto variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
     int vpt2_reddim_n; /* VPT2 RedDim active-mode count; 0 (or NULL indices) means the full set, and the
-                * finite-difference assembly plus finalize treat exactly the historical path (vib_ext.c) */
+                        * finite-difference assembly plus finalize treat exactly the historical path (vib_ext.c) */
     const int *vpt2_reddim_idx; /* optional 0-based RedDim active mode indices, length vpt2_reddim_n; frozen
-                * modes keep harmonic fundamentals and harmonic ZPE weight (vib_ext.c) */
+                                 * modes keep harmonic fundamentals and harmonic ZPE weight (vib_ext.c) */
     double eps; /* static permittivity of a polarizable continuum around the molecule; 0 means none */
     double eps_inf; /* optical permittivity for non-equilibrium excited-state response; 0 means eps */
     int cpcm, scrf_mode; /* 0: IEFPCM/CPCM/SMD, 1: ExtIter, 2: SCIPCM, 3: IPCM, 4: Onsager, 5: COSMORS */
@@ -545,7 +545,9 @@ const char *gdft_stage_name(int stage);
 double gdft_solv_radius(int z);
 /* SCRF cavity radii models for gdft_solv_radius_model (route Radii=): UFF is the cavity default, Bondi (1964)
  * matches the SMD table of smd.c, SMD reuses gdft_smd_radius at H-bond acidity alpha. */
-enum { GDFT_SOLV_RADII_UFF = 0, GDFT_SOLV_RADII_BONDI = 1, GDFT_SOLV_RADII_SMD = 2 };
+enum { GDFT_SOLV_RADII_UFF = 0,
+    GDFT_SOLV_RADII_BONDI = 1,
+    GDFT_SOLV_RADII_SMD = 2 };
 /* Reaction-field prefactor f(eps): (eps - 1)/eps for the conductor (CPCM/COSMO), (eps - 1)/(eps + 1) for
  * IEFPCM, the Onsager 2(eps-1)/(2eps+1) and COSMO-RS (eps-1)/(eps+0.5) forms for scrf_mode 4/5; the caller
  * rejects eps below vacuum. cpcm selects the conductor branch for scrf_mode 0. */

@@ -1,7 +1,7 @@
 #include "../../include/gdft/gdft_trc.h"
-#include "gdft_hint.h"
 #include "gdft_arena.h"
 #include "gdft_common.h"
+#include "gdft_hint.h"
 #include <math.h>
 #include <string.h>
 #ifdef _OPENMP
@@ -27,7 +27,7 @@ __attribute__((always_inline)) static inline void bpair(const float *restrict ra
     float adjust, const int64_t niter, float *ta,
     float *tb) {
     float ma = 0.0f, mb = 0.0f;
-GDFT_SIMD_GCC(omp simd reduction(max : ma, mb))
+    GDFT_SIMD_GCC(omp simd reduction(max : ma, mb))
     for (int p = 0; p < WIDTH; p++) {
         const float confocal = (ra[p] - rb[p]) * inv;
         float m = confocal + adjust * (1.0f - confocal * confocal);
@@ -213,7 +213,10 @@ static int64_t becke_pt_d1_compact(const float pt[3], int64_t I, float rad_w, co
         const double dz = (double)pt[2] - (double)atoms[3 * a + 2];
         const double ra = sqrt(dx * dx + dy * dy + dz * dz);
         r[a] = ra;
-        if (ra < best_r) { best_r = ra; seed = a; }
+        if (ra < best_r) {
+            best_r = ra;
+            seed = a;
+        }
         if (ra > r_cut) {
             const double inv_r = 1.0 / ra;
             u[3 * a] = dx * inv_r, u[3 * a + 1] = dy * inv_r, u[3 * a + 2] = dz * inv_r;
@@ -223,9 +226,11 @@ static int64_t becke_pt_d1_compact(const float pt[3], int64_t I, float rad_w, co
         P[a] = 1.0;
     }
     for (int64_t b = 0; b < natom; b++) {
-        if (b == seed) continue;
+        if (b == seed)
+            continue;
         const double inv_R = (double)inv_dist[seed * natom + b];
-        if (inv_R == 0.0) continue;
+        if (inv_R == 0.0)
+            continue;
         const double mu = (r[seed] - r[b]) * inv_R;
         const double nu = mu + (double)adj[seed * natom + b] * (1.0 - mu * mu);
         double fk, dfk, d2fk;
@@ -238,16 +243,20 @@ static int64_t becke_pt_d1_compact(const float pt[3], int64_t I, float rad_w, co
     for (int64_t a = 0; a < natom; a++) {
         const int keep = (a != seed) && (P[a] > p_cut);
         is_act[a] = (uint8_t)keep;
-        if (keep) act[nact++] = a;
+        if (keep)
+            act[nact++] = a;
     }
     for (int64_t ia = 0; ia < nact; ia++) {
         const int64_t a = act[ia];
-        if (P[a] <= p_cut) continue;
+        if (P[a] <= p_cut)
+            continue;
         for (int64_t ib = 0; ib < ia; ib++) {
             const int64_t b = act[ib];
-            if (P[a] <= p_cut && P[b] <= p_cut) continue;
+            if (P[a] <= p_cut && P[b] <= p_cut)
+                continue;
             const double inv_R = (double)inv_dist[a * natom + b];
-            if (inv_R == 0.0) continue;
+            if (inv_R == 0.0)
+                continue;
             const double mu = (r[a] - r[b]) * inv_R;
             const double nu = mu + (double)adj[a * natom + b] * (1.0 - mu * mu);
             double fk, dfk, d2fk;
@@ -256,9 +265,11 @@ static int64_t becke_pt_d1_compact(const float pt[3], int64_t I, float rad_w, co
             P[b] *= 0.5 * (1.0 + fk);
         }
         for (int64_t b = 0; b < natom; b++) {
-            if (b == seed || is_act[b]) continue;
+            if (b == seed || is_act[b])
+                continue;
             const double inv_R = (double)inv_dist[a * natom + b];
-            if (inv_R == 0.0) continue;
+            if (inv_R == 0.0)
+                continue;
             const double mu = (r[a] - r[b]) * inv_R;
             const double nu = mu + (double)adj[a * natom + b] * (1.0 - mu * mu);
             double fk, dfk, d2fk;
@@ -277,13 +288,16 @@ static int64_t becke_pt_d1_compact(const float pt[3], int64_t I, float rad_w, co
         return 0;
     int64_t nact_w = 0, nact_g = 0;
     for (int64_t a = 0; a < natom; a++) {
-        if (P[a] * inv_Z <= w_cut) continue;
+        if (P[a] * inv_Z <= w_cut)
+            continue;
         act[nact_w++] = a;
         becke_add_act(a, pos, act_g, &nact_g);
         for (int64_t b = 0; b < natom; b++) {
-            if (b == a) continue;
+            if (b == a)
+                continue;
             const double inv_R = (double)inv_dist[a * natom + b];
-            if (inv_R == 0.0) continue;
+            if (inv_R == 0.0)
+                continue;
             const double mu = (r[a] - r[b]) * inv_R;
             const double nu = mu + (double)adj[a * natom + b] * (1.0 - mu * mu);
             double fk, dfk, d2fk;
@@ -305,16 +319,19 @@ static int64_t becke_pt_d1_compact(const float pt[3], int64_t I, float rad_w, co
             memset(Ga, 0, (size_t)mx * sizeof(double));
         for (int64_t ib = 0; ib < nact_g; ib++) {
             const int64_t b = act_g[ib];
-            if (b == a) continue;
+            if (b == a)
+                continue;
             const double inv_R = (double)inv_dist[a * natom + b];
-            if (inv_R == 0.0) continue;
+            if (inv_R == 0.0)
+                continue;
             const double mu = (r[a] - r[b]) * inv_R;
             const double aab = (double)adj[a * natom + b];
             const double nu = mu + aab * (1.0 - mu * mu);
             double fk, dfk, d2fk;
             becke_poly_d(nu, niter, &fk, &dfk, &d2fk);
             const double one_m_f = 1.0 - fk;
-            if (0.5 * one_m_f <= s_cut || dfk == 0.0) continue;
+            if (0.5 * one_m_f <= s_cut || dfk == 0.0)
+                continue;
             const double dt_dnu = -dfk / one_m_f;
             const double g_ab = dt_dnu * (1.0 - 2.0 * aab * mu);
             const double ex = ((double)atoms[3 * a] - (double)atoms[3 * b]) * inv_R;

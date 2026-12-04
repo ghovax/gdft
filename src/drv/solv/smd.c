@@ -808,7 +808,10 @@ static void smd_sts_hess(int natm, const int *z, const double *c, const double s
             for (int j = 0; j < natm; j++) {
                 if (j == i)
                     continue;
-                const int idx = z[j] == 6 ? 103 : z[j] == 7 ? 106 : z[j] == 15 ? 114 : z[j] == 8 ? 104 : 0;
+                const int idx = z[j] == 6 ? 103 : z[j] == 7 ? 106
+                    : z[j] == 15                            ? 114
+                    : z[j] == 8                             ? 104
+                                                            : 0;
                 if (idx && sigma[idx] != 0.0)
                     smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
                         dcot[i * natm + j], d2cot[i * natm + j], ai * sigma[idx]);
@@ -889,8 +892,10 @@ static void smd_sts_hess(int natm, const int *z, const double *c, const double s
                             for (int ka = 0; ka < 3; ka++)
                                 for (int kb = 0; kb < 3; kb++) {
                                     const double gsa = g_s[3 * a + ka], gsb = g_s[3 * b + kb];
-                                    const double gca = (a == i ? g_cij[ka] : a == j ? g_cij[3 + ka] : 0.0);
-                                    const double gcb = (b == i ? g_cij[kb] : b == j ? g_cij[3 + kb] : 0.0);
+                                    const double gca = (a == i ? g_cij[ka] : a == j ? g_cij[3 + ka]
+                                                                                    : 0.0);
+                                    const double gcb = (b == i ? g_cij[kb] : b == j ? g_cij[3 + kb]
+                                                                                    : 0.0);
                                     H[((a * natm + b) * 3 + ka) * 3 + kb] += w1 * (2.0 * cij * gsa * gsb + 2.0 * scot * (gca * gsb + gsa * gcb));
                                 }
                 }

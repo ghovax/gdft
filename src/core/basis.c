@@ -1,6 +1,6 @@
 #include "../../include/gdft/gdft_trc.h"
-#include "gdft_hint.h"
 #include "gdft_common.h"
+#include "gdft_hint.h"
 #include "gdft_parallel.h"
 #include "gdft_vmath.h"
 #include <math.h>
@@ -87,7 +87,8 @@ static void bas_eval_blk(const gdft_bas *b, const float *xyz, int64_t np, int or
             SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = xyz[a * BAS_CHUNK + p] - c;
         }
         SIMD for (int64_t p = 0; p < np; p++)
-            r2[p] = rel[0][p] * rel[0][p] + rel[1][p] * rel[1][p] + rel[2][p] * rel[2][p];
+            r2[p]
+            = rel[0][p] * rel[0][p] + rel[1][p] * rel[1][p] + rel[2][p] * rel[2][p];
         float near = r2[0];
         for (int64_t p = 1; p < np; p++)
             if (r2[p] < near)
@@ -102,7 +103,8 @@ static void bas_eval_blk(const gdft_bas *b, const float *xyz, int64_t np, int or
         for (int64_t m = 0; m < nmono; m++) {
             const int64_t *pw = b->mpow + 3 * m;
             SIMD for (int64_t p = 0; p < np; p++)
-                mono[m * BAS_CHUNK + p] = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
+                mono[m * BAS_CHUNK + p]
+                = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
         }
         for (int64_t k = grp; k < end; k++) {
             const int64_t s = shs[k], l = b->lmom[s], nsph = 2 * l + 1;

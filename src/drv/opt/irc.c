@@ -1,8 +1,8 @@
 /* Intrinsic reaction coordinate (IRC) path following in mass-weighted Cartesians. */
+#include "../priv.h"
 #include "gdft_analysis.h"
 #include "gdft_linalg.h"
 #include "gdft_pg.h"
-#include "../priv.h"
 
 static const double IRC_DEF_STEP = 0.10;
 static const double IRC_GTOL = 5e-4;

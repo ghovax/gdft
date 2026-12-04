@@ -1,6 +1,6 @@
 /* Rigid and relaxed (ModRedundant) potential energy surface scans. */
-#include "gdft_arena.h"
 #include "../priv.h"
+#include "gdft_arena.h"
 
 #include "gdft/gdft_gic.h"
 

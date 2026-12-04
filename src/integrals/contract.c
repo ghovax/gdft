@@ -674,7 +674,8 @@ enum { TILE = 32 };
                                       *restrict c = b + cols, *restrict d = c + cols;                                              \
                     const double wa = vec[r], wb = vec[r + 1], wc = vec[r + 2], wd = vec[r + 3];                                   \
                     _Pragma("omp simd") for (int64_t k = 0; k < wid; k++)                                                          \
-                        out[k] += wa * (double)a[k] + wb * (double)b[k] + wc * (double)c[k] + wd * (double)d[k];                   \
+                        out[k]                                                                                                     \
+                        += wa * (double)a[k] + wb * (double)b[k] + wc * (double)c[k] + wd * (double)d[k];                          \
                 }                                                                                                                  \
                 for (; r < rows; r++) {                                                                                            \
                     const T *restrict a = mat + r * cols + h0;                                                                     \

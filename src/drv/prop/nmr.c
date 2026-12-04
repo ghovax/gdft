@@ -1,9 +1,8 @@
 /* Coupled GIAO nuclear magnetic shielding tensors (NMR=GIAO) in float32. */
-#include "gdft_arena.h"
-#include "gdft_analysis.h"
-#include "gdft_linalg.h"
-#include "gdft_linalg.h"
 #include "../priv.h"
+#include "gdft_analysis.h"
+#include "gdft_arena.h"
+#include "gdft_linalg.h"
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <dlfcn.h>
 #endif
@@ -13,7 +12,9 @@ static const double _NMR_PPM = 53.2513545;
 /* Response-gap floor and magnetic CPHF tolerance. */
 static const float _NMR_GAP_CUT = 1e-4f;
 static const float _NMR_CPHF_TOL = 1e-6f;
-enum { _NMR_MAXATM = 512, _NMR_CPHF_MAXIT = 40, _NMR_TK_BLK = 32 };
+enum { _NMR_MAXATM = 512,
+    _NMR_CPHF_MAXIT = 40,
+    _NMR_TK_BLK = 32 };
 
 typedef int (*_cint_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
 

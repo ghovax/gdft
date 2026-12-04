@@ -3,7 +3,6 @@
 #include "gdft_x2c.h"
 #include "priv.h"
 
-
 /* Pulay step-norm cap engaged during recent oscillation; keeps large DIIS steps bounded. */
 static const double _SCF_SMEAR_ON = 1.0e-3;
 static const double _SCF_SOSC_RATIO = 1.2;
@@ -220,7 +219,6 @@ static const double _COSX_DFK_WORK_MIN = 3.0e7;
 /* unpacked fitting tensor above which a browser hybrid job uses the packed tensor with COSX exchange */
 static const double _WASM_DF_BYTES_MAX = 1.5e9;
 #endif
-
 
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
     int allow_cosx, gdft_res *res, double *mark) {
@@ -570,7 +568,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int sosc_fails = 0;
     int tr_dmix = 0, tr_cap = 0, stab_escaped = 0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
-    if (C_prev) memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
+    if (C_prev)
+        memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
     for (it = 0; !status && it < scf_lim; it++) {
         const double iter0 = *mark;
         int64_t nk_need = (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0) ? 1 : 0;
@@ -1061,9 +1060,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int tr_e_up = (it >= 2 && !crs && e_last != 0.0 && e_tot > e_last + 1e-3);
         if (was_qc && !use_qc_it && !rohf && gap_cur < 0.03)
             dyn_shift = fmax(dyn_shift, 0.03 - gap_cur);
-        const int want_shift_now = (!rohf && !use_qc_it && !e_settling &&
-            ((max_err < 0.25 && (osc || (stalled && gap_cur < 0.08) || (!crs && gap_cur < 0.08 && !conv_err && (ctrl_out[2] > 0.5f || gap_cur < 0.025)))) ||
-             (tr_e_up && gap_cur < 0.15)));
+        const int want_shift_now = (!rohf && !use_qc_it && !e_settling && ((max_err < 0.25 && (osc || (stalled && gap_cur < 0.08) || (!crs && gap_cur < 0.08 && !conv_err && (ctrl_out[2] > 0.5f || gap_cur < 0.025)))) || (tr_e_up && gap_cur < 0.15)));
         if (want_shift_now) {
             const double floor_e = (gap_cur <= 0.0) ? 0.03 : 0.0;
             const double req_s = fmin(0.60, fmax(0.0, fmax(max_err, floor_e) - gap_cur));
@@ -1215,7 +1212,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     diis_cnt = 0;
                     stall_fill = 0;
                 }
-                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : want_smear ? fmin(0.02, fmax(0.002, 0.25 * max_err)) : 0.0;
+                const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : want_smear ? fmin(0.02, fmax(0.002, 0.25 * max_err))
+                                                                                      : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
                     used_fermi = 1;
                     double lo = eps_d[s * n] - 10.0 * sig, hi = eps_d[s * n + nmo - 1] + 10.0 * sig, mu = 0.0;
@@ -1315,7 +1313,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         for (int64_t i = 0; i < ns * nn; i++)
             moved += (D_d[i] - last_d[i]) * (D_d[i] - last_d[i]);
         rmsd = sqrt(moved / (double)(ns * nn));
-        if (C_prev) memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
+        if (C_prev)
+            memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
         GDFT_COUNTER("scf_dp", rmsd);
         GDFT_COUNTER("scf_shf", shift);
         if (nel[0] > 0 && nel[0] < nmo)

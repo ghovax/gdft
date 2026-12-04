@@ -1,9 +1,9 @@
 /* Grimme D3 zero-damping (GD3) and Becke-Johnson damping (GD3BJ) dispersion energy and analytic gradient.
  * Reference data (c6ab pair table, reference coordination numbers and counts, covalent
  * radii, vdW pair radii, r4r2 factors) in d3_tbl.h match s-dftd3 exactly. */
+#include "../priv.h"
 #include "d3_tbl.h"
 #include "gdft_arena.h"
-#include "../priv.h"
 
 static const float D3_K1 = 16.0f, D3_K2 = 4.0f / 3.0f, D3_K3 = 4.0f;
 

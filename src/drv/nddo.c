@@ -1,7 +1,7 @@
 /* Semi-empirical NDDO driver (PM7, PM6, AM1, MNDO) wrapping src/nddo.c kernels. */
+#include "gdft_arena.h"
 #include "gdft_nddo.h"
 #include "nddo_tbl.h"
-#include "gdft_arena.h"
 #include "priv.h"
 
 typedef struct {

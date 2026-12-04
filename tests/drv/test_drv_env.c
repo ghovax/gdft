@@ -13,7 +13,6 @@ static void count_scf_cycles(void *ctx, int cycle, double energy, double err) {
     c->calls = cycle, c->last = energy;
 }
 
-
 static void guess_read_converges_mem(const g16_func *f) {
     load_water_input("# b3lyp/def2svp", 0);
     gdft_job job;
@@ -169,12 +168,23 @@ static void front_end_mem_steps(void) {
     ASSERT_TRUE(g16_eval_mem("# hf/sto-3g geom=allcheck\n\n", &log, &len) != 0);
     free(log);
 }
-typedef struct { int n; double e_first, e_last, t_last, f_last; } md_hist_t;
+typedef struct {
+    int n;
+    double e_first, e_last, t_last, f_last;
+} md_hist_t;
 
-typedef struct { int n; double k0, e0, elast; } dke_hist_t;
+typedef struct {
+    int n;
+    double k0, e0, elast;
+} dke_hist_t;
 
 /* sampling hist: per-point energies with step-0 markers delimiting trajectories (no gdft_md_pt change) */
-typedef struct { int n; int nstep0; double e[64]; double tkl; } samp_hist_t;
+typedef struct {
+    int n;
+    int nstep0;
+    double e[64];
+    double tkl;
+} samp_hist_t;
 static void on_samp_hist(void *ctx, const gdft_md_pt *pt) {
     samp_hist_t *h = ctx;
     if (pt->step == 0)
@@ -371,7 +381,6 @@ static void t_drv_md(void) {
     }
 }
 
-
 static void t_drv_oniom_scale(void) {
     static const char INPUT[] = "# hf/sto-3g\n\ndimer\n\n0 1\nO 0 0 0\nH 0.7572 0.586 0\nH -0.7572 0.586 0\nO 0 0 2.9\nH 0.7572 -0.586 2.9\nH -0.7572 -0.586 2.9\n\n";
     const char *cur = INPUT;
@@ -448,17 +457,24 @@ static void t_drv_pbc_ncell(void) {
  * analytic Hessian plus up to five gradient evaluations (HF/sto-3g). */
 
 static void t_drv_pbc_suite(void) {
-    static const struct { const char *route; const char *a; const char *b; double r; double a_lat; int ncell; } CASES[10] = {
-        { "#p hf/sto-3g",    "H",  "H", 0.74, 6.0, 0 },
-        { "#p hf/sto-3g",    "H",  "H", 0.74, 6.0, 2 },
-        { "#p hf/sto-3g",    "H",  "H", 0.74, 8.0, 4 },
-        { "#p pbe/sto-3g",   "H",  "H", 0.74, 6.0, 2 },
-        { "#p b3lyp/sto-3g", "H",  "H", 0.74, 6.0, 2 },
-        { "#p pbe0/sto-3g",  "H",  "H", 0.80, 7.0, 2 },
-        { "#p hf/sto-3g",    "Li", "H", 1.60, 8.0, 0 },
-        { "#p hf/sto-3g",    "Li", "H", 1.60, 8.0, 2 },
+    static const struct {
+        const char *route;
+        const char *a;
+        const char *b;
+        double r;
+        double a_lat;
+        int ncell;
+    } CASES[10] = {
+        { "#p hf/sto-3g", "H", "H", 0.74, 6.0, 0 },
+        { "#p hf/sto-3g", "H", "H", 0.74, 6.0, 2 },
+        { "#p hf/sto-3g", "H", "H", 0.74, 8.0, 4 },
+        { "#p pbe/sto-3g", "H", "H", 0.74, 6.0, 2 },
+        { "#p b3lyp/sto-3g", "H", "H", 0.74, 6.0, 2 },
+        { "#p pbe0/sto-3g", "H", "H", 0.80, 7.0, 2 },
+        { "#p hf/sto-3g", "Li", "H", 1.60, 8.0, 0 },
+        { "#p hf/sto-3g", "Li", "H", 1.60, 8.0, 2 },
         { "#p b3lyp/sto-3g", "Li", "H", 1.60, 8.0, 2 },
-        { "#p pbe/sto-3g",   "Li", "H", 1.60, 9.0, 4 },
+        { "#p pbe/sto-3g", "Li", "H", 1.60, 9.0, 4 },
     };
     for (int i = 0; i < 10; i++) {
         load_diatomic_input(CASES[i].route, CASES[i].a, CASES[i].b, CASES[i].r, 0);
@@ -526,17 +542,23 @@ static void t_drv_oniom_suite(void) {
 }
 
 static void t_drv_md_suite(void) {
-    static const struct { const char *route; const char *geom; int nsteps; double dt_fs; double temp_k; } CASES[10] = {
-        { "#p hf/sto-3g",    "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 0.0 },
-        { "#p hf/sto-3g",    "0 1\nH 0 0 0\nH 0 0 0.78", 3, 0.25, 300.0 },
+    static const struct {
+        const char *route;
+        const char *geom;
+        int nsteps;
+        double dt_fs;
+        double temp_k;
+    } CASES[10] = {
+        { "#p hf/sto-3g", "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 0.0 },
+        { "#p hf/sto-3g", "0 1\nH 0 0 0\nH 0 0 0.78", 3, 0.25, 300.0 },
         { "#p b3lyp/sto-3g", "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 0.0 },
-        { "#p pbe/sto-3g",   "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 298.15 },
-        { "#p hf/sto-3g",    "0 1\nLi 0 0 0\nH 0 0 1.65", 2, 0.30, 0.0 },
+        { "#p pbe/sto-3g", "0 1\nH 0 0 0\nH 0 0 0.78", 2, 0.25, 298.15 },
+        { "#p hf/sto-3g", "0 1\nLi 0 0 0\nH 0 0 1.65", 2, 0.30, 0.0 },
         { "#p b3lyp/sto-3g", "0 1\nLi 0 0 0\nH 0 0 1.65", 2, 0.30, 300.0 },
-        { "#p hf/sto-3g",    "0 1\nH 0 0 0\nF 0 0 0.95", 2, 0.25, 0.0 },
-        { "#p hf/sto-3g",    "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 2, 0.20, 0.0 },
+        { "#p hf/sto-3g", "0 1\nH 0 0 0\nF 0 0 0.95", 2, 0.25, 0.0 },
+        { "#p hf/sto-3g", "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 2, 0.20, 0.0 },
         { "#p b3lyp/sto-3g", "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 2, 0.20, 300.0 },
-        { "#p uhf/sto-3g",   "0 2\nH 0 0 -0.9\nH 0 0 0\nH 0 0 0.9", 2, 0.20, 0.0 },
+        { "#p uhf/sto-3g", "0 2\nH 0 0 -0.9\nH 0 0 0\nH 0 0 0.9", 2, 0.20, 0.0 },
     };
     for (int i = 0; i < 10; i++) {
         char buf[1024];
@@ -553,13 +575,13 @@ static void t_drv_md_suite(void) {
         gdft_res res = { .grad = grad };
         const int admp = (i % 3) == 1, nvt = CASES[i].temp_k > 0.0;
         ASSERT_EQ(gdft_md_run(&job, admp, nvt, CASES[i].nsteps, CASES[i].dt_fs, CASES[i].temp_k,
-            NULL, NULL, NULL, xyz, &res), 0);
+                      NULL, NULL, NULL, xyz, &res),
+            0);
         ASSERT_TRUE(isfinite(res.energy));
         g16_func_close(f);
     }
     printf("md_suite: 10 NVE/NVT MD trajectories passed\n");
 }
-
 
 int main(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);

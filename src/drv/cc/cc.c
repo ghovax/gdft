@@ -135,7 +135,8 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
     double ec = 0.0;
     /* fixed-count MP3/MP4 legs need no residual check; kinds 0-4 must meet tol */
     int conv = (kind == 5 || kind == 6 || kind == 7);
-    const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3 : maxit_cap;
+    const int maxit = (kind == 5) ? 2 : (kind == 6 || kind == 7) ? 3
+                                                                 : maxit_cap;
     const int linear = (kind >= 2); /* QCISD, CISD, MP3, MP4 omit quadratic/cubic T1^2 terms */
     const int cisd = (kind == 4);
     if (cisd) {
@@ -645,4 +646,3 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     const float tol = job->cc_tol > 0.0f ? job->cc_tol : CC_TOL;
     return posthf_cc_capped(w, job, mol, kind, maxit, tol, e_corr, NULL, NULL, NULL);
 }
-

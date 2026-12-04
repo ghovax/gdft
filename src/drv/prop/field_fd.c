@@ -92,4 +92,3 @@ int gdft_field_fd_run(const gdft_job *job, double field, double *alpha) {
     }
     return 0;
 }
-

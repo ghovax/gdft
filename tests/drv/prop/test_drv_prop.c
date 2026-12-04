@@ -81,7 +81,8 @@ static void t_drv_prop_suite(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         ASSERT_TRUE(fn != NULL);
         gdft_job job;
@@ -96,7 +97,6 @@ static void t_drv_prop_suite(void) {
     }
     printf("prop_suite: 10 polar/NMR/EPR cases passed\n");
 }
-
 
 static void t_drv_fcht(void) {
     g16_func *hf = g16_func_open(GJF_HF);

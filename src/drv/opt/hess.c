@@ -20,7 +20,7 @@ static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) 
         for (int i = 0; i < n; i++) {
             const float vi = v[i] * invw;
             float *restrict row = out + (size_t)i * (size_t)n;
-GDFT_SIMD_GCC(omp simd)
+            GDFT_SIMD_GCC(omp simd)
             for (int j = 0; j < n; j++)
                 row[j] += vi * v[j];
         }
@@ -36,7 +36,7 @@ void opt_matmul(int m, int k, int p, const float *restrict a, const float *restr
         for (int l = 0; l < k; l++) {
             const float v = a[(size_t)i * (size_t)k + l];
             const float *restrict br = b + (size_t)l * (size_t)p;
-GDFT_SIMD_GCC(omp simd)
+            GDFT_SIMD_GCC(omp simd)
             for (int j = 0; j < p; j++)
                 row[j] += v * br[j];
         }
@@ -565,4 +565,3 @@ float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_up
     gdft_arena_free(amark);
     return pred;
 }
-

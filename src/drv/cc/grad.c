@@ -39,7 +39,8 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = i; j < o; j++)
                 for (int64_t k = j; k < o; k++) {
-                    const float sym = (i == j && j == k) ? (1.0f / 6.0f) : (i == j || j == k) ? 0.5f : 1.0f;
+                    const float sym = (i == j && j == k) ? (1.0f / 6.0f) : (i == j || j == k) ? 0.5f
+                                                                                              : 1.0f;
                     const float eijk = (float)(w->eps[core + i] + w->eps[core + j] + w->eps[core + k]);
                     for (int64_t a = 0; a < v; a++)
                         for (int64_t b = 0; b < v; b++)
@@ -417,7 +418,8 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
                 for (int64_t r = 0; r < m; r++)
                     for (int64_t s = 0; s < m; s++) {
                         const float v_pqrs = gamma_mo[((p * m + q) * m + r) * m + s];
-                        if (v_pqrs == 0.0f) continue;
+                        if (v_pqrs == 0.0f)
+                            continue;
                         const float w8 = 0.125f * v_pqrs;
                         gsym[((p * m + q) * m + r) * m + s] += w8;
                         gsym[((q * m + p) * m + r) * m + s] += w8;

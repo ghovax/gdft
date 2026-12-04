@@ -37,10 +37,14 @@ static void check_gbs_file(const char *file, int min_elems) {
         for (int c = 0; c < blk.nctr; c++) {
             const int z = blk.ctr[c];
             nelem++;
-            if (z == 1) seen_hcno |= 1;
-            if (z == 6) seen_hcno |= 2;
-            if (z == 7) seen_hcno |= 4;
-            if (z == 8) seen_hcno |= 8;
+            if (z == 1)
+                seen_hcno |= 1;
+            if (z == 6)
+                seen_hcno |= 2;
+            if (z == 7)
+                seen_hcno |= 4;
+            if (z == 8)
+                seen_hcno |= 8;
         }
         for (int s = 0; s < blk.nshell; s++) {
             const gdft_sh *sh = &blk.shs[s];
