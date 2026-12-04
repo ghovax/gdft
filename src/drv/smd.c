@@ -712,3 +712,357 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
     free(c), free(rad), free(area), free(sts), free(dsts), free(datar);
     return 0;
 }
+
+/* Second derivative of SMD cutoff switching function t(r) = exp(dr / (r - cut)). */
+static void smd_exp_d2(double rij, double dr, double cut, double *val, double *d1, double *d2) {
+    *val = *d1 = *d2 = 0.0;
+    if (rij > 0.0 && rij < cut) {
+        const double dm = rij - cut;
+        const double ex = dr / dm;
+        const double c = exp(ex);
+        *val = c;
+        *d1 = -c * ex / dm;
+        *d2 = c * (ex * ex + 2.0 * ex) / (dm * dm);
+    }
+}
+
+static void smd_cot_d2(int zi, int zj, double rij, double *val, double *d1, double *d2) {
+    *val = *d1 = *d2 = 0.0;
+    const int ti = smd_type(zi), tj = smd_type(zj);
+    if (!ti || !tj || rij <= 0.0)
+        return;
+    double rh = smd_rkk(ti, tj), dr = 0.30;
+    if ((zi == 8 && zj == 6) || (zi == 6 && zj == 8))
+        rh = 1.330, dr = 0.10;
+    else if (zi == 8 && zj == 8)
+        rh = 1.80, dr = 0.30;
+    smd_exp_d2(rij, dr, rh + dr, val, d1, d2);
+}
+
+/* Accumulate wt * d2 f(r_ij) / (dC_Aa dC_Bb) into H[((A * natm + B) * 3 + a) * 3 + b]. */
+static void smd_pair_hess_add(double *H, int natm, int i, int j, double d, const double *uij,
+    double d1, double d2, double wt) {
+    if (d <= 1e-12 || (d1 == 0.0 && d2 == 0.0) || wt == 0.0)
+        return;
+    const double c_iso = wt * d1 / d;
+    const double c_an = wt * (d2 - d1 / d);
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++) {
+            const double v = (a == b ? c_iso : 0.0) + c_an * uij[a] * uij[b];
+            H[((i * natm + i) * 3 + a) * 3 + b] += v;
+            H[((j * natm + j) * 3 + a) * 3 + b] += v;
+            H[((i * natm + j) * 3 + a) * 3 + b] -= v;
+            H[((j * natm + i) * 3 + a) * 3 + b] -= v;
+        }
+}
+
+/* Accumulate sum_i area[i] * d2(sts[i]) / (dC_Aa dC_Bb) into H[((A * natm + B) * 3 + a) * 3 + b] (in Angstrom units). */
+static void smd_sts_hess(int natm, const int *z, const double *c, const double sigma[151],
+    const double hsigma[151], const double *area, double *H) {
+    const int nn = natm * natm, nx = 3 * natm;
+    double *r = calloc((size_t)nn, sizeof(double));
+    double *u = calloc((size_t)(3 * nn), sizeof(double));
+    double *cot = calloc((size_t)nn, sizeof(double));
+    double *dcot = calloc((size_t)nn, sizeof(double));
+    double *d2cot = calloc((size_t)nn, sizeof(double));
+    double *g_tmp = calloc((size_t)nx, sizeof(double));
+    double *g_s = calloc((size_t)nx, sizeof(double));
+    if (!r || !u || !cot || !dcot || !d2cot || !g_tmp || !g_s) {
+        free(r), free(u), free(cot), free(dcot), free(d2cot), free(g_tmp), free(g_s);
+        return;
+    }
+    for (int i = 0; i < natm; i++)
+        for (int j = i + 1; j < natm; j++) {
+            const double dx = c[3 * j + 0] - c[3 * i + 0];
+            const double dy = c[3 * j + 1] - c[3 * i + 1];
+            const double dz = c[3 * j + 2] - c[3 * i + 2];
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            r[i * natm + j] = r[j * natm + i] = d;
+            if (d > 1e-12) {
+                u[(i * natm + j) * 3 + 0] = dx / d, u[(j * natm + i) * 3 + 0] = -dx / d;
+                u[(i * natm + j) * 3 + 1] = dy / d, u[(j * natm + i) * 3 + 1] = -dy / d;
+                u[(i * natm + j) * 3 + 2] = dz / d, u[(j * natm + i) * 3 + 2] = -dz / d;
+            }
+            double cv, dv, d2v;
+            smd_cot_d2(z[i], z[j], d, &cv, &dv, &d2v);
+            cot[i * natm + j] = cot[j * natm + i] = cv;
+            dcot[i * natm + j] = dcot[j * natm + i] = dv;
+            d2cot[i * natm + j] = d2cot[j * natm + i] = d2v;
+        }
+
+    for (int i = 0; i < natm; i++) {
+        const double ai = area[i];
+        if (ai == 0.0)
+            continue;
+        const int zi = z[i];
+        if (zi == 1) {
+            for (int j = 0; j < natm; j++) {
+                if (j == i)
+                    continue;
+                const int zj = z[j];
+                if (zj >= 1 && zj <= 100 && hsigma[zj] != 0.0)
+                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
+                        dcot[i * natm + j], d2cot[i * natm + j], ai * hsigma[zj]);
+            }
+        } else if (zi == 8) {
+            for (int j = 0; j < natm; j++) {
+                if (j == i)
+                    continue;
+                const int idx = z[j] == 6 ? 103 : z[j] == 7 ? 106 : z[j] == 15 ? 114 : z[j] == 8 ? 104 : 0;
+                if (idx && sigma[idx] != 0.0)
+                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
+                        dcot[i * natm + j], d2cot[i * natm + j], ai * sigma[idx]);
+            }
+        } else if (zi == 7) {
+            double rtkks = 0.0;
+            for (int j = 0; j < natm; j++) {
+                if (j == i || z[j] != 6)
+                    continue;
+                double rtkk3 = 0.0;
+                for (int k = 0; k < natm; k++) {
+                    if (k == i || k == j)
+                        continue;
+                    const double rh2 = smd_rkk(smd_type(z[k]), 2);
+                    if (rh2 > 0.0) {
+                        double cv, dv, d2v;
+                        smd_exp_d2(r[j * natm + k], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
+                        rtkk3 += cv;
+                    }
+                }
+                rtkks += cot[i * natm + j] * rtkk3 * rtkk3;
+            }
+            if (rtkks > 0.0 && sigma[105] != 0.0) {
+                const double w1 = ai * sigma[105] * 1.3 * pow(rtkks, 0.3);
+                const double w2 = ai * sigma[105] * 1.3 * 0.3 * pow(rtkks, -0.7);
+                memset(g_tmp, 0, (size_t)nx * sizeof(double));
+                for (int j = 0; j < natm; j++) {
+                    if (j == i || z[j] != 6)
+                        continue;
+                    double scot = 0.0;
+                    memset(g_s, 0, (size_t)nx * sizeof(double));
+                    for (int k = 0; k < natm; k++) {
+                        if (k == i || k == j)
+                            continue;
+                        const double rh2 = smd_rkk(smd_type(z[k]), 2);
+                        if (rh2 <= 0.0)
+                            continue;
+                        double cv, dv, d2v;
+                        smd_exp_d2(r[j * natm + k], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
+                        scot += cv;
+                        for (int x = 0; x < 3; x++) {
+                            const double g = dv * u[(j * natm + k) * 3 + x];
+                            g_s[3 * j + x] -= g;
+                            g_s[3 * k + x] += g;
+                        }
+                    }
+                    const double cij = cot[i * natm + j];
+                    const double dcij = dcot[i * natm + j];
+                    const double d2cij = d2cot[i * natm + j];
+                    /* grad(rtkks) += scot^2 * grad(cij) + 2*cij*scot * grad(scot) */
+                    double g_cij[6] = { 0 };
+                    for (int x = 0; x < 3; x++) {
+                        const double g = dcij * u[(i * natm + j) * 3 + x];
+                        g_cij[x] = -g;
+                        g_cij[3 + x] = g;
+                        g_tmp[3 * i + x] += scot * scot * (-g);
+                        g_tmp[3 * j + x] += scot * scot * g;
+                    }
+                    for (int q = 0; q < nx; q++)
+                        g_tmp[q] += 2.0 * cij * scot * g_s[q];
+                    /* w1 * hess(cij * scot^2) = w1 * [ scot^2 * H(cij) + 2*cij*scot * H(scot)
+                     *   + 2*cij * g_s g_s^T + 2*scot * (g_cij g_s^T + g_s g_cij^T) ] */
+                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
+                        dcij, d2cij, w1 * scot * scot);
+                    for (int k = 0; k < natm; k++) {
+                        if (k == i || k == j)
+                            continue;
+                        const double rh2 = smd_rkk(smd_type(z[k]), 2);
+                        if (rh2 <= 0.0)
+                            continue;
+                        double cv, dv, d2v;
+                        smd_exp_d2(r[j * natm + k], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
+                        smd_pair_hess_add(H, natm, j, k, r[j * natm + k], u + (j * natm + k) * 3,
+                            dv, d2v, w1 * 2.0 * cij * scot);
+                    }
+                    for (int a = 0; a < natm; a++)
+                        for (int b = 0; b < natm; b++)
+                            for (int ka = 0; ka < 3; ka++)
+                                for (int kb = 0; kb < 3; kb++) {
+                                    const double gsa = g_s[3 * a + ka], gsb = g_s[3 * b + kb];
+                                    const double gca = (a == i ? g_cij[ka] : a == j ? g_cij[3 + ka] : 0.0);
+                                    const double gcb = (b == i ? g_cij[kb] : b == j ? g_cij[3 + kb] : 0.0);
+                                    H[((a * natm + b) * 3 + ka) * 3 + kb] += w1 * (2.0 * cij * gsa * gsb + 2.0 * scot * (gca * gsb + gsa * gcb));
+                                }
+                }
+                for (int a = 0; a < natm; a++)
+                    for (int b = 0; b < natm; b++)
+                        for (int ka = 0; ka < 3; ka++)
+                            for (int kb = 0; kb < 3; kb++)
+                                H[((a * natm + b) * 3 + ka) * 3 + kb] += w2 * g_tmp[3 * a + ka] * g_tmp[3 * b + kb];
+            }
+            if (sigma[116] != 0.0) {
+                for (int j = 0; j < natm; j++) {
+                    if (j == i || z[j] != 6)
+                        continue;
+                    double cv, dv, d2v;
+                    smd_exp_d2(r[i * natm + j], 0.065, 1.225 + 0.065, &cv, &dv, &d2v);
+                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3, dv, d2v, ai * sigma[116]);
+                }
+            }
+        } else if (zi == 6) {
+            if (sigma[101] != 0.0) {
+                for (int j = 0; j < natm; j++) {
+                    if (j == i || z[j] != 6)
+                        continue;
+                    double cv, dv, d2v;
+                    smd_exp_d2(r[i * natm + j], 0.30, 1.84 + 0.30, &cv, &dv, &d2v);
+                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3, dv, d2v, ai * sigma[101]);
+                }
+            }
+            if (sigma[110] != 0.0) {
+                double rtkk = 0.0;
+                memset(g_tmp, 0, (size_t)nx * sizeof(double));
+                for (int j = 0; j < natm; j++)
+                    if (j != i && z[j] == 7) {
+                        rtkk += cot[i * natm + j];
+                        for (int x = 0; x < 3; x++) {
+                            const double g = dcot[i * natm + j] * u[(i * natm + j) * 3 + x];
+                            g_tmp[3 * i + x] -= g;
+                            g_tmp[3 * j + x] += g;
+                        }
+                    }
+                if (rtkk > 0.0) {
+                    const double w = ai * sigma[110];
+                    for (int j = 0; j < natm; j++)
+                        if (j != i && z[j] == 7)
+                            smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
+                                dcot[i * natm + j], d2cot[i * natm + j], 2.0 * w * rtkk);
+                    for (int a = 0; a < natm; a++)
+                        for (int b = 0; b < natm; b++)
+                            for (int ka = 0; ka < 3; ka++)
+                                for (int kb = 0; kb < 3; kb++)
+                                    H[((a * natm + b) * 3 + ka) * 3 + kb] += 2.0 * w * g_tmp[3 * a + ka] * g_tmp[3 * b + kb];
+                }
+            }
+        }
+    }
+    free(r), free(u), free(cot), free(dcot), free(d2cot), free(g_tmp), free(g_s);
+}
+
+/* Second derivative of SASA of sphere i weighted by wt_i, accumulated into H[((A*natm+B)*3+a)*3+b] (Angstrom units).
+ * Differentiates the exact Gauss-Bonnet analytic gradient datar over only the O(1) overlapping neighbors of sphere i. */
+static void sasa_sph_hess(int i, int natm, double *c, const double *rad, double wt_i, double *H) {
+    const double ri = rad[i];
+    if (ri <= 0.0 || wt_i == 0.0)
+        return;
+    int *nbr = malloc((size_t)natm * sizeof(int));
+    if (!nbr)
+        return;
+    int nnbr = 0;
+    nbr[nnbr++] = i;
+    for (int j = 0; j < natm; j++) {
+        if (j == i)
+            continue;
+        const double dx = c[3 * j + 0] - c[3 * i + 0];
+        const double dy = c[3 * j + 1] - c[3 * i + 1];
+        const double dz = c[3 * j + 2] - c[3 * i + 2];
+        const double d = sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < ri + rad[j] + 1e-4 && d > fabs(ri - rad[j]) - 1e-4)
+            nbr[nnbr++] = j;
+    }
+    if (nnbr <= 1) {
+        free(nbr);
+        return;
+    }
+    /* Local sub-problem of size nnbr: O(1) per sphere! */
+    double *lc = malloc((size_t)(3 * nnbr) * sizeof(double));
+    double *lrad = malloc((size_t)nnbr * sizeof(double));
+    double *gp = malloc((size_t)(3 * nnbr * nnbr) * sizeof(double));
+    double *gm = malloc((size_t)(3 * nnbr * nnbr) * sizeof(double));
+    if (lc && lrad && gp && gm) {
+        for (int p = 0; p < nnbr; p++) {
+            const int g = nbr[p];
+            lrad[p] = rad[g];
+            for (int k = 0; k < 3; k++)
+                lc[3 * p + k] = c[3 * g + k];
+        }
+        const double h = 1e-5;
+        const double inv = wt_i / (2.0 * h);
+        for (int p = 0; p < nnbr; p++) {
+            const int ga = nbr[p];
+            for (int ka = 0; ka < 3; ka++) {
+                const double x0 = lc[3 * p + ka];
+                double ap = 0.0, am = 0.0;
+                memset(gp, 0, (size_t)(3 * nnbr * nnbr) * sizeof(double));
+                memset(gm, 0, (size_t)(3 * nnbr * nnbr) * sizeof(double));
+                lc[3 * p + ka] = x0 + h;
+                sasa_sph(0, nnbr, lc, lrad, &ap, gp);
+                lc[3 * p + ka] = x0 - h;
+                sasa_sph(0, nnbr, lc, lrad, &am, gm);
+                lc[3 * p + ka] = x0;
+                for (int q = 0; q < nnbr; q++) {
+                    const int gb = nbr[q];
+                    for (int kb = 0; kb < 3; kb++) {
+                        const double d2 = inv * (gp[(q * nnbr + 0) * 3 + kb] - gm[(q * nnbr + 0) * 3 + kb]);
+                        H[((ga * natm + gb) * 3 + ka) * 3 + kb] += 0.5 * d2;
+                        H[((gb * natm + ga) * 3 + kb) * 3 + ka] += 0.5 * d2;
+                    }
+                }
+            }
+        }
+    }
+    free(lc), free(lrad), free(gp), free(gm), free(nbr);
+}
+
+/* Analytic SMD non-electrostatic (CDS) Hessian accumulated into hess[((a * natm + b) * 3 + k) * 3 + l] (Ha/bohr^2). */
+int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
+    if (!job || !m || !hess)
+        return 0;
+    const int natm = m->natm;
+    const double toangs = 1.0 / BOHR_ANG;
+    double *c = malloc((size_t)(3 * natm) * sizeof(double));
+    double *rad = malloc((size_t)natm * sizeof(double));
+    double *area = malloc((size_t)natm * sizeof(double));
+    double *sts = malloc((size_t)natm * sizeof(double));
+    double *dsts = calloc((size_t)(3 * natm * natm), sizeof(double));
+    double *datar = calloc((size_t)(3 * natm * natm), sizeof(double));
+    double *H_ang = calloc((size_t)(natm * natm * 9), sizeof(double));
+    if (!c || !rad || !area || !sts || !dsts || !datar || !H_ang) {
+        free(c), free(rad), free(area), free(sts), free(dsts), free(datar), free(H_ang);
+        return -1;
+    }
+    for (int a = 0; a < natm; a++) {
+        for (int x = 0; x < 3; x++)
+            c[3 * a + x] = job->xyz[3 * a + x] * toangs;
+        const int z = m->z[a];
+        rad[a] = (z >= 1 && z <= 102 ? BONDI[z - 1] : 2.00) + gdft_smd_probe_radius(job->solv_rsolv);
+    }
+    double sigma[151], hsigma[151], cssigm = 0.0;
+    smd_tbl(job, sigma, hsigma, &cssigm);
+    smd_sts(natm, m->z, c, sigma, hsigma, sts, dsts);
+    for (int i = 0; i < natm; i++) {
+        area[i] = 0.0;
+        sasa_sph(i, natm, c, rad, &area[i], datar);
+    }
+    /* 1) sum_i area[i] * d2(sts[i]) */
+    smd_sts_hess(natm, m->z, c, sigma, hsigma, area, H_ang);
+    /* 2) sum_i (sts[i] + cssigm) * d2(area[i]) */
+    for (int i = 0; i < natm; i++)
+        sasa_sph_hess(i, natm, c, rad, sts[i] + cssigm, H_ang);
+    /* 3) Cross terms: sum_i [ d(sts[i])/dC_Aa * d(area[i])/dC_Bb + (Aa <-> Bb) ] */
+    for (int a = 0; a < natm; a++)
+        for (int b = 0; b < natm; b++)
+            for (int ka = 0; ka < 3; ka++)
+                for (int kb = 0; kb < 3; kb++) {
+                    double acc = 0.0;
+                    for (int i = 0; i < natm; i++)
+                        acc += dsts[(a * natm + i) * 3 + ka] * datar[(b * natm + i) * 3 + kb]
+                            + dsts[(b * natm + i) * 3 + kb] * datar[(a * natm + i) * 3 + ka];
+                    H_ang[((a * natm + b) * 3 + ka) * 3 + kb] += acc;
+                }
+    const double scale = (0.001 / TO_KCAL) * toangs * toangs;
+    for (int64_t k = 0; k < (int64_t)natm * natm * 9; k++)
+        hess[k] += H_ang[k] * scale;
+    free(c), free(rad), free(area), free(sts), free(dsts), free(datar), free(H_ang);
+    return 0;
+}

@@ -564,7 +564,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int stall_pos = 0, stall_fill = 0, last_sosc = 0;
     double sosc_base = 0.0;
     int sosc_fails = 0;
-    int tr_dmix = 0, tr_cap = 0;
+    int tr_dmix = 0, tr_cap = 0, stab_escaped = 0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     if (C_prev) memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
     for (it = 0; !status && it < scf_lim; it++) {
@@ -719,6 +719,96 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 for (int s = 0; s < ns; s++)
                     gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
             }
+            /* Open-shell UHF frontier orbital-Hessian stability check: escape symmetry-locked saddle points (e.g. Fe 3d/4s). */
+            if (!rohf && ns == 2 && cold && !stab_escaped && dfb && !use_cosx && fs.hyb_x > 0.0 && it < 26 && it + 12 < scf_lim) {
+                const gdft_mark smark = gdft_arena_mark();
+                double *pii = gdft_take((size_t)nn * sizeof(double));
+                double *jii = gdft_take((size_t)nn * sizeof(double));
+                double *kii = gdft_take((size_t)nn * sizeof(double));
+                float *ci_f = gdft_take((size_t)n * sizeof(float));
+                double *jv = gdft_take((size_t)n * sizeof(double));
+                double *kv = gdft_take((size_t)n * sizeof(double));
+                int best_s = -1;
+                int64_t best_i = -1, best_a = -1;
+                double best_h = -0.10;
+                if (pii && jii && kii && ci_f && jv && kv) {
+                    for (int spn = 0; spn < 2; spn++) {
+                        const int64_t no = nel[spn];
+                        const int64_t i0 = no > 4 ? no - 4 : 0;
+                        const int64_t a1 = no + 6 < nmo ? no + 6 : nmo;
+                        const double *Cs = C_d + spn * nn;
+                        const double *es = eps_d + spn * n;
+                        for (int64_t oi = i0; oi < no; oi++) {
+                            int any_cand = 0;
+                            for (int64_t va = no; va < a1; va++)
+                                if (es[va] - es[oi] < 1.5)
+                                    any_cand = 1;
+                            if (!any_cand)
+                                continue;
+                            for (int64_t r = 0; r < n; r++) {
+                                const double cr = Cs[r * nmo + oi];
+                                ci_f[r] = (float)cr;
+                                for (int64_t c = 0; c < n; c++)
+                                    pii[r * n + c] = cr * Cs[c * nmo + oi];
+                            }
+                            gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, pii, 1, NULL, jii, nthreads);
+                            gdft_df_ex_f(&bl, nfit, n, 1, dfb, ci_f, 32, nthreads, kii);
+                            for (int64_t va = no; va < a1; va++) {
+                                const double de = es[va] - es[oi];
+                                if (de >= 1.5)
+                                    continue;
+                                for (int64_t r = 0; r < n; r++) {
+                                    double sj = 0.0, sk = 0.0;
+                                    for (int64_t c = 0; c < n; c++) {
+                                        const double cc = Cs[c * nmo + va];
+                                        sj += jii[r * n + c] * cc;
+                                        sk += kii[r * n + c] * cc;
+                                    }
+                                    jv[r] = sj;
+                                    kv[r] = sk;
+                                }
+                                double j_ia = 0.0, k_ia = 0.0;
+                                for (int64_t r = 0; r < n; r++) {
+                                    const double cr = Cs[r * nmo + va];
+                                    j_ia += cr * jv[r];
+                                    k_ia += cr * kv[r];
+                                }
+                                const double h_diag = de - j_ia + fs.hyb_x * k_ia;
+                                if (h_diag < best_h) {
+                                    best_h = h_diag;
+                                    best_s = spn;
+                                    best_i = oi;
+                                    best_a = va;
+                                }
+                            }
+                        }
+                    }
+                }
+                gdft_arena_free(smark);
+                if (best_s >= 0) {
+                    stab_escaped = 1;
+                    double *Cs = C_d + best_s * nn;
+                    const double ca = 0.25881904510252076, sa = 0.9659258262890683; /* 75 deg: populate a & break sym */
+                    for (int64_t r = 0; r < n; r++) {
+                        const double ci_v = Cs[r * nmo + best_i], ca_v = Cs[r * nmo + best_a];
+                        Cs[r * nmo + best_i] = ca * ci_v + sa * ca_v;
+                        Cs[r * nmo + best_a] = -sa * ci_v + ca * ca_v;
+                    }
+                    gdft_scf_dens_d(&bl, n, nmo, nel[best_s], Cs, occ_idx, occ_wt_d, fac_d, D_d + best_s * nn);
+                    diis_cnt = 0;
+                    stall_fill = 0;
+                    e_best = 1e30;
+                    has_best = 0;
+                    e_prev = 0.0;
+                    dyn_shift = 0.0;
+                    used_damp = 0;
+                    scf_lbfgs_reset(&lbfgs[0]);
+                    scf_lbfgs_reset(&lbfgs[1]);
+                    lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
+                    GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
+                    continue;
+                }
+            }
             lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
             GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
             it++, done = 1;
@@ -856,7 +946,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             was_qc = 0;
         }
         const int qc_safe = (!crs && !qc_spike && !used_damp);
-        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && (gap_cur <= 0.001 || max_err > ((gap_cur > 0.005 && diis_cnt >= 6) ? 2e-3 : ((gap_cur > 0.001 && diis_cnt >= 6) ? 1e-3 : dtol)))) || ((stalled || (it >= 6 && e_tot > e_best + 0.5 && max_err > 0.1)) && max_err > (gap_cur <= 0.005 ? 2.0 * dtol : 1e-2)) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
+        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && (gap_cur <= 0.001 || max_err > ((gap_cur > 0.005 && diis_cnt >= 6) ? 5e-3 : ((gap_cur > 0.001 && diis_cnt >= 6) ? 1e-3 : dtol)))) || ((stalled || (it >= 4 && e_tot > e_best + 0.25 && max_err > 0.1)) && max_err > (gap_cur <= 0.005 ? 2.0 * dtol : 1e-2)) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
         const int use_qc_it = !rohf && it > 0 && (job->scf_qc == 2 || (job->scf_qc == 1 && it >= max_it / 2 && max_err > 1e-3) || need_qc);
         int restored_best = 0;
         if (use_qc_it && !was_qc && has_best && e_tot > e_best + 0.05) {
@@ -960,6 +1050,23 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     F_d[i] += shift * S_d[i];
             }
             gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
+            if (it == 0 && cold && nel[0] > nel[1] && nel[1] > 0 && fabs(eps_d[nel[0] - 1] - eps_d[nel[1] - 1]) < 1e-4) {
+                const gdft_mark rmark = gdft_arena_mark();
+                double *z_ao = gdft_take((size_t)n * sizeof(double));
+                if (z_ao) {
+                    for (int sh = 0; sh < m.nbas; sh++) {
+                        const int atm_id = m.sh_atm[sh];
+                        const double za = m.env[m.atm[atm_id * 6 + 1] + 2];
+                        for (int64_t mu = m.ao_offs[sh]; mu < m.ao_offs[sh + 1]; mu++)
+                            z_ao[mu] = za;
+                    }
+                    for (int64_t i = 0; i < n; i++)
+                        for (int64_t j = 0; j < n; j++)
+                            F_d[i * n + j] += 1e-4 * 0.5 * (z_ao[i] + z_ao[j]) * S_d[i * n + j];
+                    gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
+                }
+                gdft_arena_free(rmark);
+            }
             memcpy(C_d + nn, C_d, (size_t)nn * sizeof(double));
             memcpy(eps_d + n, eps_d, (size_t)n * sizeof(double));
             for (int s = 0; s < 2; s++)
