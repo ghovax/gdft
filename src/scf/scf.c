@@ -42,25 +42,36 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-    double *parts = gdft_scr(3, (size_t)nthreads * (size_t)(n * n) * sizeof(double));
-    if (!parts)
+    const int nth_f = nthreads > 1 ? nthreads : 1;
+    const size_t tri = ((size_t)(n * (n + 1) / 2) + 7u) & ~(size_t)7u;
+    double *parts = gdft_scr(3, (size_t)nth_f * tri * sizeof(double));
+    if (!parts) {
+        if (blas->set_threads)
+            blas->set_threads(saved);
         return 1;
-    memset(parts, 0, (size_t)nthreads * (size_t)(n * n) * sizeof(double));
+    }
     int64_t eff_chunk = chunk;
     while (eff_chunk > 8 && (2 * (size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(float) > (256u << 10) || (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))
         eff_chunk >>= 1;
-    const int nth_f = nthreads > 1 ? nthreads : 1;
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+    int nact = 1;
 #pragma omp parallel num_threads(nth_f)
     {
         int loc_fail = 0;
         GDFT_SPAN_WORK("scf");
+#ifdef _OPENMP
+        if (thr_idx() == 0)
+            nact = omp_get_num_threads();
+#endif
         float *half = gdft_scr(0, (size_t)(n * eff_chunk * o) * sizeof(float));
         float *part = gdft_scr(1, (size_t)(n * n) * sizeof(float));
         float *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(float));
-        double *mine = parts + (size_t)thr_idx() * (size_t)(n * n);
+        double *mine = parts + (size_t)thr_idx() * tri;
+        /* Parallel NUMA first-touch zeroing of each thread packed lower-triangle slice */
+        memset(mine, 0, tri * sizeof(double));
         loc_fail = !half || !part || !flat;
+        int has_work = 0;
 #pragma omp for schedule(static)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (loc_fail)
@@ -79,25 +90,48 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                         dst[i] = src[i];
                 }
             }
-            blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nbo, 1.0f, half, nbo, 0.0f, part, n);
+            blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nbo, 1.0f, half, nbo, has_work ? 1.0f : 0.0f, part, n);
+            has_work = 1;
+        }
+        if (has_work && !loc_fail) {
             for (int64_t i = 0; i < n; i++) {
-                double *restrict mi = mine + i * n;
+                double *restrict mi = mine + (size_t)(i * (i + 1) / 2);
                 const float *restrict pi = part + i * n;
 #pragma omp simd
                 for (int64_t j = 0; j <= i; j++)
-                    mi[j] += (double)pi[j];
+                    mi[j] = (double)pi[j];
             }
         }
         fail_pad[thr_idx() * 16] = loc_fail;
+#pragma omp barrier
+        int any_fail = 0;
+        for (int t = 0; t < nact; t++)
+            any_fail |= fail_pad[t * 16];
+        if (!any_fail) {
+#pragma omp for schedule(static)
+            for (int64_t i = 0; i < n; i++) {
+                const size_t base = (size_t)(i * (i + 1) / 2);
+                double *restrict row = ex + i * n;
+                const double *restrict p0 = parts + base;
+#pragma omp simd
+                for (int64_t j = 0; j <= i; j++)
+                    row[j] = p0[j];
+                for (int t = 1; t < nact; t++) {
+                    const double *restrict pt = parts + (size_t)t * tri + base;
+#pragma omp simd
+                    for (int64_t j = 0; j <= i; j++)
+                        row[j] += pt[j];
+                }
+            }
+#pragma omp for schedule(static) nowait
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < i; j++)
+                    ex[j * n + i] = ex[i * n + j];
+        }
     }
-    for (int t = 0; t < nth_f; t++)
+    for (int t = 0; t < nact; t++)
         failed |= fail_pad[t * 16];
     gdft_arena_free(fmark);
-    if (!failed)
-        reduce(ex, parts, (int64_t)(n * n), nthreads);
-    for (int64_t i = 0; i < n; i++)
-        for (int64_t j = 0; j < i; j++)
-            ex[j * n + i] = ex[i * n + j];
     if (blas->set_threads)
         blas->set_threads(saved);
     return failed;
@@ -658,6 +692,20 @@ int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
     const gdft_mark mark = gdft_arena_mark();
     double *tmp = gdft_take((size_t)(n * m) * sizeof(double));
     double *f_orth = gdft_take((size_t)(m * m) * sizeof(double));
+    int bthr = (int)(m / 96);
+    if (bthr < 1)
+        bthr = 1;
+#ifdef _OPENMP
+    const int in_par = omp_in_parallel();
+    const int max_t = omp_get_max_threads();
+    if (bthr > max_t)
+        bthr = max_t;
+#else
+    const int in_par = 0;
+#endif
+    const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1 && m >= 256) ? blas->get_threads() : 0;
+    if (saved > 0)
+        blas->set_threads(bthr);
     for (int64_t s = 0; s < nspin; s++) {
         const double *f_d = fock + s * n * n;
         double *cs = coeff + s * n * m;
@@ -672,11 +720,15 @@ int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
         }
         const int info = gdft_eigh(blas, m, f_orth, es);
         if (info != 0) {
+            if (saved > 0)
+                blas->set_threads(saved);
             gdft_arena_free(mark);
             return info;
         }
         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0, x, m, f_orth, m, 0.0, cs, m);
     }
+    if (saved > 0)
+        blas->set_threads(saved);
     gdft_arena_free(mark);
     return 0;
 }
@@ -689,6 +741,20 @@ void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m,
     double *sx = gdft_take((size_t)(n * m) * sizeof(double));
     double *dsx = gdft_take((size_t)(n * m) * sizeof(double));
     double *fdsx = gdft_take((size_t)(n * m) * sizeof(double));
+    int bthr = (int)(n / 96);
+    if (bthr < 1)
+        bthr = 1;
+#ifdef _OPENMP
+    const int in_par = omp_in_parallel();
+    const int max_t = omp_get_max_threads();
+    if (bthr > max_t)
+        bthr = max_t;
+#else
+    const int in_par = 0;
+#endif
+    const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1 && n >= 256) ? blas->get_threads() : 0;
+    if (saved > 0)
+        blas->set_threads(bthr);
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, ovlp, n, x, m, 0.0, sx, m);
     for (int64_t s = 0; s < nspin; s++) {
         const double *f_d = fock + s * n * n;
@@ -706,6 +772,8 @@ void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m,
             }
         }
     }
+    if (saved > 0)
+        blas->set_threads(saved);
     gdft_arena_free(mark);
 }
 

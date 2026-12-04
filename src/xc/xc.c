@@ -1835,6 +1835,8 @@ static void nuc_wrk(void *ctx, int thr) {
     const int64_t npt = grid->blks[grid->nblk];
     float *mine = job->pass.parts + (size_t)thr * job->pass.stride;
     double *h_loc = job->h_parts + (size_t)thr * job->h_stride;
+    memset(mine, 0, (size_t)job->pass.stride * sizeof(float));
+    memset(h_loc, 0, (size_t)job->h_stride * sizeof(double));
     eval_t e;
     nuc_scr_t s;
     float *base = fscr(0, 2 * n * n + 16 * n * CHUNK + 2 * nspin * count * nc * CHUNK + count * count);
@@ -1942,12 +1944,11 @@ int gdft_xc_nuc(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict gr
     const size_t h_diag = h_resp + (size_t)(9 * natom * natom);
     const size_t h_stride = ((h_diag + (size_t)(6 * n)) + 7u) & ~(size_t)7u;
     const gdft_mark hmark = gdft_arena_mark();
-    double *h_parts = gdft_take_zeros((size_t)(nthreads > 0 ? nthreads : 1) * h_stride * sizeof(double));
+    double *h_parts = gdft_take((size_t)(nthreads > 0 ? nthreads : 1) * h_stride * sizeof(double));
     if (!h_parts) {
         gdft_arena_free(hmark);
         return 1;
     }
-    memset(parts, 0, (size_t)(nthreads * size) * sizeof(float));
     job.pass.parts = parts;
     job.pass.stride = size;
     job.h_parts = h_parts;
@@ -2046,6 +2047,7 @@ static void vpot_wrk(void *ctx, int thr) {
     const int level = job->level, order = level ? 1 : 0;
     GDFT_ASSUME(nspin >= 1 && nspin <= 2);
     float *mine = job->parts + (size_t)thr * job->stride;
+    memset(mine, 0, (size_t)job->stride * sizeof(float));
     pair_sum energy = { .count = 0 }, electrons = { .count = 0 };
     eval_t e;
     dens_t s;
@@ -2292,8 +2294,6 @@ int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
     memset(sums, 0, sizeof(sums));
     pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc, .parts = parts, .sums = sums, .stride = nspin * n2, .failed = !parts };
     if (!job.failed)
-        memset(parts, 0, (size_t)(nthreads * nspin * n2) * sizeof(float));
-    if (!job.failed)
         run_pass(&job, nthreads, vpot_wrk);
     if (!job.failed) {
         freduce(vpot, parts, nspin * n2, nthreads);
@@ -2314,6 +2314,7 @@ static void integ_wrk(void *ctx, int thr) {
     const int64_t n = job->basis->nao, n2 = n * n, npt = grid->blks[grid->nblk];
     const int level = job->level, order = level ? 1 : 0;
     float *mine = job->parts + (size_t)thr * job->stride;
+    memset(mine, 0, (size_t)job->stride * sizeof(float));
     eval_t e;
     float *z = fscr(0, n * CHUNK);
     float *vsub = fscr(1, n2);
@@ -2343,7 +2344,6 @@ int gdft_xc_integrate(const gdft_xcbas *restrict basis, const gdft_xcgrid *restr
     float *parts = fscr(2, nthreads * nmat * n2);
     if (!parts)
         return 1;
-    memset(parts, 0, (size_t)(nthreads * nmat * n2) * sizeof(float));
     pass_t job = { .basis = basis, .grid = grid, .blas = blas, .nmat = nmat, .level = level, .fields = fields, .parts = parts, .stride = nmat * n2 };
     run_pass(&job, nthreads, integ_wrk);
     freduce(out, parts, nmat * n2, nthreads);
@@ -2434,6 +2434,7 @@ static void resp_wrk(void *ctx, int thr) {
     const int64_t stride = gdft_rows(n); /* padded basis-function width */
     const int64_t *no = r->no, *offs = r->off;
     float *mine = (float *)job->pass.parts + (size_t)thr * job->pass.stride;
+    memset(mine, 0, (size_t)job->pass.stride * sizeof(float));
     eval_t e;
     const int64_t alen = rows * CHUNK; /* one component of the transformed trials on the grid */
     const int64_t work = most * n + nchan * nphi * most * CHUNK + 2 * rows * stride + nphi * alen + 2 * nchan * nc * batch * CHUNK + CHUNK;
@@ -2559,7 +2560,6 @@ int gdft_xc_resp(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
     job.pass.stride = tot;
     if (!job.pass.parts)
         return 1;
-    memset(job.pass.parts, 0, (size_t)(nthreads * tot) * sizeof(float));
     run_pass(&job.pass, nthreads, resp_wrk);
     const float *part = (const float *)job.pass.parts;
     for (int64_t c = 0; c < nchan; c++) {

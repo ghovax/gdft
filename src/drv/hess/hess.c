@@ -10,7 +10,7 @@ enum {
 #ifdef __EMSCRIPTEN__
     INT_BYTES = 64 << 20,
 #else
-    INT_BYTES = 256 << 20,
+    INT_BYTES = 16 << 20,
 #endif
     PAIR_BLK = 8
 };
@@ -320,7 +320,10 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
     int64_t k0, int64_t k1, int64_t comp, int64_t ipmode, const float *keep, float *out) {
     const int64_t n = w->n, nb = d->offs[k1] - d->offs[k0], ao[2] = { 0, m->nbas }, aux[2] = { k0, k1 };
     const int64_t wsize = gdft_query_work(fn, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
-    memset(out, 0, (size_t)(comp * n * n * nb) * sizeof(float));
+    const int64_t plane = n * n * nb;
+#pragma omp parallel for num_threads(job->nthreads) schedule(static) if (job->nthreads > 1 && comp * plane >= 65536)
+    for (int64_t c = 0; c < comp; c++)
+        memset(out + c * plane, 0, (size_t)plane * sizeof(float));
     if (d->env[8] == 0.0) {
         /* keep holds ones: every shell pair and fitting shell survives the zero threshold */
         gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, 0, keep, keep, 0.0, m->atm, m->natm, d->bas,

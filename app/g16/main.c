@@ -1,11 +1,20 @@
+#define _GNU_SOURCE
 /* g16: runs Gaussian input files on libgdft and writes a Gaussian-style log.
  * Usage: g16 [--trace=file.json] job.gjf [job.log], or g16 [--trace=file.json] < job.gjf > job.log */
 #include "g16.h"
 #include "gdft/gdft_trc.h"
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#if !defined(__APPLE__) && !defined(__wasm__)
+#ifdef GDFT_HAVE_OPENBLAS
+extern void openblas_set_num_threads(int);
+#else
+#include <dlfcn.h>
+#endif
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -148,6 +157,23 @@ static int take_options(int *argc, char **argv, const char **trace) {
 int main(int argc, char **argv) {
 #if defined(__APPLE__)
     setenv("VECLIB_MAXIMUM_THREADS", "1", 0);
+#elif !defined(__wasm__)
+    /* Cap BLAS default threads to 1 so OpenBLAS does not spin-thrash on small matrices or inside OpenMP regions;
+     * large outer-level BLAS-3/LAPACK calls scale threads adaptively via blas->set_threads. */
+    const int user_ob = getenv("OPENBLAS_NUM_THREADS") != NULL;
+    setenv("OPENBLAS_NUM_THREADS", "1", 0);
+    if (!user_ob) {
+#ifdef GDFT_HAVE_OPENBLAS
+        openblas_set_num_threads(1);
+#else
+        typedef void (*ob_set_fn)(int);
+        ob_set_fn set_ob = (ob_set_fn)(uintptr_t)dlsym(RTLD_DEFAULT, "openblas_set_num_threads");
+        if (!set_ob)
+            set_ob = (ob_set_fn)(uintptr_t)dlsym(RTLD_DEFAULT, "goto_set_num_threads");
+        if (set_ob)
+            set_ob(1);
+#endif
+    }
 #endif
     const char *trace = NULL;
     const int done = take_options(&argc, argv, &trace);
