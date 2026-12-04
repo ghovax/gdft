@@ -2378,9 +2378,12 @@ static void resp_wrk(void *ctx, int thr) {
                     occ_dens((int)nphi, o, np, a + t * o * CHUNK, ps, d);
                     for (int64_t k = 1; k < nphi; k++)
                         occ_dens(1, o, np, a + k * alen + t * o * CHUNK, ps, d + k * CHUNK);
-                    if (level == 2)
+                    if (level == 2) {
                         for (int64_t k = 1; k < 4; k++)
                             occ_dens(1, o, np, a + k * alen + t * o * CHUNK, ps + k * o * CHUNK, d + 4 * CHUNK);
+                        float *restrict dtau = d + 4 * CHUNK;
+                        SIMD for (int64_t p = 0; p < np; p++) dtau[p] *= 0.5f;
+                    }
                 }
             }
             for (int64_t t = 0; t < span; t++) {
@@ -2413,7 +2416,7 @@ static void resp_wrk(void *ctx, int thr) {
                             for (int64_t ii = 0; ii < o; ii++) {
                                 float *restrict dst = a + k * alen + (t * o + ii) * CHUNK;
                                 const float *restrict pk = ps + (k * o + ii) * CHUNK;
-                                SIMD for (int64_t p = 0; p < np; p++) dst[p] += vt[p] * pk[p];
+                                SIMD for (int64_t p = 0; p < np; p++) dst[p] += 0.5f * vt[p] * pk[p];
                             }
                         }
                 }
@@ -2614,7 +2617,7 @@ static void resp_ao_wrk(void *ctx, int thr) {
                             for (int64_t mu = 0; mu < na; mu++) {
                                 float *restrict zm = zt + mu * np;
                                 const float *restrict pk = phik + mu * np;
-                                SIMD for (int64_t p = 0; p < np; p++) zm[p] = 0.5f * vt[p] * pk[p];
+                                SIMD for (int64_t p = 0; p < np; p++) zm[p] = 0.25f * vt[p] * pk[p];
                             }
                         }
                         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np, 1.0f, z, np, phik, np, 1.0f, psub, na);

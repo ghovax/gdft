@@ -243,6 +243,9 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
         for (int x = 0; x < 3 && op->nc > 1; x++)
             for (int64_t p = 0; p < np; p++)
                 ground[(1 + x) * np + p] = (2.0f * op->kern.h0[p] + op->kern.h0[np + p]) * op->ground[x * np + p];
+        if (op->nc == 5)
+            for (int64_t p = 0; p < np; p++)
+                ground[4 * np + p] = op->kern.t0[p];
         map_fields(op, op->map[0], delta, pot);
         for (int64_t e = 0; e < 5 * np; e++)
             relax[e] = 0.5f * (pot[e] + b->vpot_third[e]);
@@ -269,7 +272,7 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
             if (!eps_td || !wgrad) {
                 status = -1;
             } else {
-                const int64_t ncomp = op->nc > 1 ? 4 : 1;
+                const int64_t ncomp = op->nc;
                 for (int64_t c = 0; c < ncomp; c++) {
                     const float *gc = ground + c * np, *dc = delta + c * np;
                     const float *tc = trans + c * np, *sc = b->f_sym + c * np;

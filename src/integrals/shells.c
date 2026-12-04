@@ -973,7 +973,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out,
                 const int64_t i0 = offs[i] - origin, ni = offs[i + 1] - offs[i];
                 const int64_t j0 = offs[j] - origin, nj = offs[j + 1] - offs[j];
                 const int li_d = bas[i * 8 + 1], lj_d = bas[j * 8 + 1];
-                const int pair_ok = (comp == 1 || comp == 3 || comp == 9) && li_d <= 2 && lj_d <= 2 && bas[i * 8 + 3] == 1 && bas[j * 8 + 3] == 1 && is_sph_3c(bas, offs, i) && is_sph_3c(bas, offs, j);
+                const int pair_ok = (comp == 1 || comp == 3 || comp == 9) && env[8] == 0.0 && li_d <= 2 && lj_d <= 2 && bas[i * 8 + 3] == 1 && bas[j * 8 + 3] == 1 && is_sph_3c(bas, offs, i) && is_sph_3c(bas, offs, j);
                 gdft_3c_prim_t pbuf[64];
                 gdft_3c_pair_t pair;
                 if (pair_ok && bas[i * 8 + 2] * bas[j * 8 + 2] <= 64) {
