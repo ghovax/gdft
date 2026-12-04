@@ -28,6 +28,7 @@ static inline int gdft_tid(void) {
 #endif
 
 void gdft_unpack_ff(const float *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
+void gdft_unpack_df(const double *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
 void gdft_df_facs(const gdft_blas *blas, const float *stor, const float *rm12, int64_t naux, int64_t nfit,
     int64_t n, float *facs, int64_t nthreads);
 
@@ -135,9 +136,14 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
                 for (int64_t j = 0; j < naux; j++)
                     low[i * naux + j] = scl[i] * metric[i * naux + j] * scl[j];
         }
-        const int prev_thr = (blas->get_threads && nthreads > 1 && naux >= 256) ? blas->get_threads() : 0;
+        int bthr = (int)(naux / 96);
+        if (bthr < 1)
+            bthr = 1;
+        if (bthr > nthreads)
+            bthr = (int)nthreads;
+        const int prev_thr = (blas->get_threads && bthr > 1 && naux >= 256) ? blas->get_threads() : 0;
         if (prev_thr > 0)
-            blas->set_threads((int)nthreads);
+            blas->set_threads(bthr);
         int good = !gdft_chol(blas, naux, low);
         if (prev_thr > 0)
             blas->set_threads(prev_thr);
@@ -191,7 +197,7 @@ void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, i
             x[m * n + p] *= (float)mf->scl[p];
 }
 
-enum { TRSM_NB = 512 }; /* right-hand sides of one threaded triangular solve */
+enum { TRSM_NB = 64 }; /* right-hand sides of one threaded triangular solve (L2-resident, 8x lower RSS) */
 
 static inline void put_raw(void *raw, int wide, int64_t at, double val) {
     if (wide)
@@ -394,8 +400,12 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t pairs = n * (n + 1) / 2;
-    if (mf->low && raw_trsm(blas, mf, pairs, raw, 1, nthreads))
-        return 1;
+    if (mf->low) {
+        if (raw_trsm(blas, mf, pairs, raw, 1, nthreads))
+            return 1;
+        gdft_unpack_df(raw, mf->nfit, n, facs, nthreads);
+        return 0;
+    }
     float *narrow = (float *)raw;
     for (int64_t e = 0; e < mf->naux * pairs; e++) {
         double val;
@@ -403,9 +413,6 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
         const float low = (float)val;
         memcpy((char *)narrow + (size_t)e * sizeof(float), &low, sizeof(low));
     }
-    if (!mf->low)
-        gdft_df_facs(blas, narrow, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
-    else
-        gdft_unpack_ff(narrow, mf->nfit, n, facs, nthreads);
+    gdft_df_facs(blas, narrow, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
     return 0;
 }

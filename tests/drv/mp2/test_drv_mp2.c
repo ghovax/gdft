@@ -173,6 +173,39 @@ static void t_drv_mp2_fc(void) {
     printf("mp2_fc: default=%.8f fc=%.8f full=%.8f\n", fc, fc_explicit, full);
 }
 
+static void t_drv_mp2_ub2plyp_det(void) {
+    /* Regression: doublet NH2 ub2plyp/6-31g displaced -0.005 bohr along N_x must converge
+     * deterministically to the 2B1 ground state (~-55.7704 Ha) across thread counts. */
+    const double dx_ang = -0.005 * 0.529177210903;
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+        "#p ub2plyp/6-31g\n\ntest\n\n0 2\nN %.10f 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45\n\n",
+        dx_ang);
+    double energies[3] = { 0 };
+    const int thrs[3] = { 1, 2, 4 };
+    for (int k = 0; k < 3; k++) {
+        const char *cur = buf;
+        gjf_job in;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+        g16_func *fn = g16_func_open(in.func);
+        ASSERT_TRUE(fn != NULL);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, fn, thrs[k], err, sizeof(err)), 0);
+        job.scf_err = 1e-6;
+        double grad[9] = { 0 };
+        gdft_res res = { .grad = grad };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+        ASSERT_EQ(res.scf_unconv, 0);
+        ASSERT_TRUE(res.energy < -55.76);
+        ASSERT_TRUE(res.iters < 18);
+        energies[k] = res.energy;
+        g16_func_close(fn);
+    }
+    ASSERT_TRUE(fabs(energies[0] - energies[1]) < 1e-5);
+    ASSERT_TRUE(fabs(energies[0] - energies[2]) < 1e-5);
+}
+
 static void t_drv_mp2_grad_case(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
     ASSERT_TRUE(f != NULL);
@@ -186,5 +219,6 @@ int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         { "t_drv_mp2_grad", t_drv_mp2_grad_case },
         GDFT_TEST_CASE(t_drv_mp2_fc),
-        GDFT_TEST_CASE(t_drv_mp2_hess_fd));
+        GDFT_TEST_CASE(t_drv_mp2_hess_fd),
+        GDFT_TEST_CASE(t_drv_mp2_ub2plyp_det));
 }

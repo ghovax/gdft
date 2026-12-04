@@ -719,6 +719,33 @@ enum { TILE = 32 };
 NCTR_KIND(double, d)
 NCTR_KIND(float, f)
 
+/* Fused double-to-float32 lower triangle (tril order) to full symmetric float32 matrices with NUMA first-touch.
+ * Eliminates the serial narrowing pass and extra RAM read/write in gdft_metfac_facs_d. */
+void gdft_unpack_df(const double *restrict pack, int64_t cnt, int64_t size, float *restrict out, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    const int64_t pairs = size * (size + 1) / 2;
+#pragma omp parallel num_threads(nthreads)
+    {
+        GDFT_SPAN_WORK("ints");
+#pragma omp for schedule(static) nowait
+        for (int64_t m = 0; m < cnt; m++) {
+            float *restrict full = out + m * size * size;
+            for (int64_t row = 0; row < size; row++) {
+                const double *restrict src = pack + m * pairs + row * (row + 1) / 2;
+                float *restrict tgt = full + row * size;
+#pragma omp simd
+                for (int64_t col = 0; col <= row; col++)
+                    tgt[col] = (float)src[col];
+            }
+            for (int64_t rs = 0; rs < size; rs += TILE)
+                for (int64_t cs = rs; cs < size; cs += TILE)
+                    for (int64_t row = rs; row < rs + TILE && row < size; row++)
+                        for (int64_t col = cs > row + 1 ? cs : row + 1; col < cs + TILE && col < size; col++)
+                            full[row * size + col] = full[col * size + row];
+        }
+    }
+}
+
 /* Row-major lower float32 triangles (tril order) to full symmetric float32 matrices, mirrored tile by tile. */
 void gdft_unpack_ff(const float *restrict pack, int64_t cnt, int64_t size, float *restrict out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");

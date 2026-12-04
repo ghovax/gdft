@@ -566,7 +566,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const float scf_reg_f = !fs.is_dft ? 0.0f : ((fs.omega > 0.0 || fs.level >= 2) ? 1.0f : 0.5f);
     double sosc_base = 0.0;
     int sosc_fails = 0;
-    int tr_dmix = 0, tr_cap = 0, stab_escaped = 0;
+    int tr_dmix = 0, tr_cap = 0, stab_escaped = 0, stab_saved = 0;
+    double stab_e = 1e30;
+    double *stab_C = NULL, *stab_D = NULL, *stab_F = NULL, *stab_eps = NULL;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     if (C_prev)
         memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
@@ -722,8 +724,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 for (int s = 0; s < ns; s++)
                     gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
             }
-            /* Open-shell UHF frontier orbital-Hessian stability check: escape symmetry-locked saddle points (e.g. Fe 3d/4s). */
-            if (!rohf && ns == 2 && cold && !stab_escaped && dfb && !use_cosx && fs.hyb_x > 0.0 && it < 26 && it + 12 < scf_lim) {
+            /* Open-shell pure-UHF frontier orbital-Hessian stability check: escape symmetry-locked saddle points (e.g. Fe 3d/4s).
+             * Restricted to pure UHF (!fs.is_dft) because UKS diagonal Hessian requires the positive semi-local f_xc term. */
+            if (!rohf && !fs.is_dft && ns == 2 && cold && !stab_escaped && dfb && !use_cosx && fs.hyb_x > 0.0 && it < 26 && it + 12 < scf_lim) {
                 const gdft_mark smark = gdft_arena_mark();
                 double *pii = gdft_take((size_t)nn * sizeof(double));
                 double *jii = gdft_take((size_t)nn * sizeof(double));
@@ -790,6 +793,18 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 gdft_arena_free(smark);
                 if (best_s >= 0) {
                     stab_escaped = 1;
+                    stab_C = malloc((size_t)(ns * nn) * sizeof(double));
+                    stab_D = malloc((size_t)(ns * nn) * sizeof(double));
+                    stab_F = malloc((size_t)(ns_fock * nn) * sizeof(double));
+                    stab_eps = malloc((size_t)(ns * n) * sizeof(double));
+                    if (stab_C && stab_D && stab_F && stab_eps) {
+                        memcpy(stab_C, C_d, (size_t)(ns * nn) * sizeof(double));
+                        memcpy(stab_D, D_d, (size_t)(ns * nn) * sizeof(double));
+                        memcpy(stab_F, F_d, (size_t)(ns_fock * nn) * sizeof(double));
+                        memcpy(stab_eps, eps_d, (size_t)(ns * n) * sizeof(double));
+                        stab_e = e_tot;
+                        stab_saved = 1;
+                    }
                     double *Cs = C_d + best_s * nn;
                     const double ca = 0.25881904510252076, sa = 0.9659258262890683; /* 75 deg: populate a & break sym */
                     for (int64_t r = 0; r < n; r++) {
@@ -1336,6 +1351,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
         gdft_trc_flush();
     }
+    if (stab_saved && (!done || e_tot >= stab_e - 1e-6)) {
+        memcpy(C_d, stab_C, (size_t)(ns * nn) * sizeof(double));
+        memcpy(D_d, stab_D, (size_t)(ns * nn) * sizeof(double));
+        memcpy(F_d, stab_F, (size_t)(ns_fock * nn) * sizeof(double));
+        memcpy(eps_d, stab_eps, (size_t)(ns * n) * sizeof(double));
+        e_tot = stab_e;
+        done = 1;
+    }
+    free(stab_C), free(stab_D), free(stab_F), free(stab_eps);
     lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
     if (ns == 2)
         for (int64_t i = 0; i < nn; i++)
