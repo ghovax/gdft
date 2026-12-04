@@ -326,8 +326,12 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
         memset(out + c * plane, 0, (size_t)plane * sizeof(float));
     if (d->env[8] == 0.0) {
         const double tol3c = w->schwarz ? 1e-11 : 0.0;
-        gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, 0, keep, keep + m->nbas * m->nbas, tol3c,
+        const int64_t psym = (ipmode == 2 && comp == 9) ? 1 : 0;
+        const float *qaux = keep + (int64_t)m->nbas * m->nbas + (k0 - m->nbas);
+        gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, psym, keep, qaux, tol3c,
             m->atm, m->natm, d->bas, d->nsh, d->env, job->nthreads, ipmode);
+        if (psym)
+            gdft_3c_mirror(out, 9, n, nb, 1, job->nthreads);
         return;
     }
     int64_t max_sh = 1;
@@ -371,6 +375,34 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
         }
         gdft_arena_free(am);
     }
+}
+
+/* Build wts-weighted symmetric shell-pair Schwarz bounds keep_w (nbas*nbas) from wts (n, n, nb). */
+static void wts_pair_bounds(const float *restrict keep, const float *restrict wts, const int64_t *restrict offs,
+    int64_t nbas, int64_t n, int64_t nb, int nthreads, float *restrict keep_w) {
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && nbas >= 16)
+    for (int64_t i = 0; i < nbas; i++) {
+        for (int64_t j = 0; j < nbas; j++) {
+            const int64_t i0 = offs[i], i1 = offs[i + 1], j0 = offs[j], j1 = offs[j + 1];
+            float mx = 0.0f;
+            for (int64_t a = i0; a < i1; a++) {
+                for (int64_t b = j0; b < j1; b++) {
+                    const float *restrict row = wts + (a * n + b) * nb;
+                    for (int64_t p = 0; p < nb; p++) {
+                        const float v = fabsf(row[p]);
+                        if (v > mx)
+                            mx = v;
+                    }
+                }
+            }
+            keep_w[i * nbas + j] = keep[i * nbas + j] * mx;
+        }
+    }
+    for (int64_t i = 0; i < nbas; i++)
+        for (int64_t j = i + 1; j < nbas; j++) {
+            const float mx = fmaxf(keep_w[i * nbas + j], keep_w[j * nbas + i]);
+            keep_w[i * nbas + j] = mx, keep_w[j * nbas + i] = mx;
+        }
 }
 
 /* weights W (n, n, nb) = c_P D + 2 lambda sum_s O c^P O^T of the second-derivative integrals */
@@ -465,8 +497,19 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         const int64_t n2s = (int64_t)m->nbas * m->nbas;
         for (int64_t e = 0; e < n2s; e++)
             keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
-        for (int64_t e = 0; e < d->nsh; e++)
-            keep[n2s + e] = 1.0f;
+        for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
+            float qk = 1.0f;
+            if (d->mf.scl) {
+                qk = 0.0f;
+                const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
+                for (int64_t p = p0; p < p1; p++) {
+                    const float vp = d->mf.scl[p] > 0.0 ? (float)(1.0 / d->mf.scl[p]) : 1.0f;
+                    if (vp > qk)
+                        qk = vp;
+                }
+            }
+            keep[n2s + (sh - m->nbas)] = qk;
+        }
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
     }
     for (int64_t b = 0; b < ncut && !status; b++) {
@@ -482,8 +525,18 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         if (status)
             break;
         three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, nth, wts);
-        three_center(w, d, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, keep, same);
-        three_center(w, d, job, m, ci->eri3c_ipvip, 0, cut[b], cut[b + 1], 9, 2, keep, cross);
+        const gdft_mark kwm = gdft_arena_mark();
+        float *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(float));
+        const float *kuse = keep;
+        if (keep_w && w->schwarz) {
+            wts_pair_bounds(keep, wts, d->offs, m->nbas, n, nb, nth, keep_w);
+            memcpy(keep_w + (int64_t)m->nbas * m->nbas, keep + (int64_t)m->nbas * m->nbas,
+                (size_t)(d->nsh - m->nbas) * sizeof(float));
+            kuse = keep_w;
+        }
+        three_center(w, d, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, kuse, same);
+        three_center(w, d, job, m, ci->eri3c_ipvip, 0, cut[b], cut[b + 1], 9, 2, kuse, cross);
+        gdft_arena_free(kwm);
         int64_t nr = 0;
         for (int64_t p = 0; p < nb; p++)
             if (!p || own[p] != own[p - 1]) {
@@ -667,8 +720,19 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
         const int64_t n2s = (int64_t)m->nbas * m->nbas;
         for (int64_t e = 0; e < n2s; e++)
             keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
-        for (int64_t e = 0; e < d->nsh; e++)
-            keep[n2s + e] = 1.0f;
+        for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
+            float qk = 1.0f;
+            if (d->mf.scl) {
+                qk = 0.0f;
+                const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
+                for (int64_t p = p0; p < p1; p++) {
+                    const float vp = d->mf.scl[p] > 0.0 ? (float)(1.0 / d->mf.scl[p]) : 1.0f;
+                    if (vp > qk)
+                        qk = vp;
+                }
+            }
+            keep[n2s + (sh - m->nbas)] = qk;
+        }
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
     }
     for (int64_t b = 0; b < ncut && !status; b++) {
@@ -682,8 +746,18 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
         if (status)
             break;
         three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, nth, wts);
-        three_center(w, d, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, keep, same);
-        three_center(w, d, job, m, ci->eri3c_ipvip, 0, cut[b], cut[b + 1], 9, 2, keep, cross);
+        const gdft_mark kwm = gdft_arena_mark();
+        float *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(float));
+        const float *kuse = keep;
+        if (keep_w && w->schwarz) {
+            wts_pair_bounds(keep, wts, d->offs, m->nbas, n, nb, nth, keep_w);
+            memcpy(keep_w + (int64_t)m->nbas * m->nbas, keep + (int64_t)m->nbas * m->nbas,
+                (size_t)(d->nsh - m->nbas) * sizeof(float));
+            kuse = keep_w;
+        }
+        three_center(w, d, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, kuse, same);
+        three_center(w, d, job, m, ci->eri3c_ipvip, 0, cut[b], cut[b + 1], 9, 2, kuse, cross);
+        gdft_arena_free(kwm);
         int64_t nr = 0;
         for (int64_t p = 0; p < nb; p++)
             if (!p || own[p] != own[p - 1]) {

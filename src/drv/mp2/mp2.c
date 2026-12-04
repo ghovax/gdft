@@ -378,6 +378,9 @@ int mp2_fock_resp(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
                 for (int64_t a = 0; a < nc; a++)
                     from[a] = f_in + a * np, to[a] = f_out + a * np;
                 gdft_xc_map(nc, np, xc_map, np, from, to);
+                /* p_ao[0] is spin-summed (2 * P_alpha), whereas td_kern_map(ns=1) maps d(rho_alpha) -> d(v_alpha). */
+                for (int64_t e = 0; e < nc * np; e++)
+                    f_out[e] *= 0.5f;
                 memset(f_out + nc * np, 0, (size_t)((5 - nc) * np) * sizeof(float));
             } else {
                 const float *from[8];
@@ -489,6 +492,8 @@ int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                     for (int64_t a = 0; a < nc; a++)
                         from[a] = f_in + (x * 5 + a) * np, to[a] = f_out + (x * 5 + a) * np;
                     gdft_xc_map(nc, np, xc_map, np, from, to);
+                    for (int64_t e = 0; e < nc * np; e++)
+                        f_out[x * 5 * np + e] *= 0.5f;
                     memset(f_out + (x * 5 + nc) * np, 0, (size_t)((5 - nc) * np) * sizeof(float));
                 } else {
                     const float *from[8];

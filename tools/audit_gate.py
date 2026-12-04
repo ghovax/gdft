@@ -1741,6 +1741,120 @@ def check_symmetric_metfac_rx_in_mp2(root: Path = ROOT) -> CheckResult:
     )
 
 
+def check_ump2_hyb_spin_scaling(root: Path) -> CheckResult:
+    """Lock in exact hyb0 spin scaling (no spurious 0.5x factor for ns==2) in MP2 Hessian DF response."""
+    src = (root / "src" / "drv" / "mp2" / "hess_df.c").read_text()
+    bad = "(ns == 1 ? 1.0f : 0.5f) * (float)job->func->hyb_x"
+    if bad in src:
+        return CheckResult(
+            "ump2_hyb_spin_scaling",
+            "FAIL",
+            "spurious 0.5f spin factor on hyb0 in hess_df.c",
+            [bad],
+        )
+    return CheckResult(
+        "ump2_hyb_spin_scaling",
+        "PASS",
+        "UMP2/UB2PLYP hyb0 spin scaling verified in hess_df.c",
+    )
+
+
+def check_rb2plyp_xc_resp_scaling(root: Path) -> CheckResult:
+    """Verify ns==1 spin-summed XC response scaling (0.5f) in mp2_fock_resp and mp2_fock_resp_batch."""
+    src = (root / "src" / "drv" / "mp2" / "mp2.c").read_text()
+    hits = src.count("*= 0.5f;")
+    if hits < 2:
+        return CheckResult(
+            "rb2plyp_xc_resp_scaling",
+            "FAIL",
+            f"expected >=2 ns==1 0.5f XC response scalings in mp2.c, found {hits}",
+            ["mp2_fock_resp and mp2_fock_resp_batch must scale ns==1 f_out by 0.5f"],
+        )
+    return CheckResult(
+        "rb2plyp_xc_resp_scaling",
+        "PASS",
+        f"RB2PLYP ns==1 0.5f XC response scaling verified ({hits} sites)",
+    )
+
+
+def check_mp2_pair_symmetry(root: Path) -> CheckResult:
+    """Verify unordered (j <= i) pair symmetry and exact 2x p_vv_x/p_oo_x identities in mp2_pdm_rmp2_deriv_batch."""
+    src = (root / "src" / "drv" / "mp2" / "hess.c").read_text()
+    ok = (
+        "const int64_t npair = oo * (oo + 1) / 2;" in src
+        and "-4.0f, tt_all" in src
+        and "2.0f * (pvv[a * vv + b] + pvv[b * vv + a])" in src
+    )
+    if not ok:
+        return CheckResult(
+            "mp2_pair_symmetry",
+            "FAIL",
+            "missing pair-symmetric mp2_pdm_rmp2_deriv_batch identities",
+            ["expected npair=oo*(oo+1)/2, -4.0f p_oo_x, and 2*(M+M^T) p_vv_x"],
+        )
+    return CheckResult(
+        "mp2_pair_symmetry",
+        "PASS",
+        "j<=i pair symmetry + exact 2x p_vv_x/p_oo_x reductions active",
+    )
+
+
+def check_mo_hybrid_exchange(root: Path) -> CheckResult:
+    """Verify MO-hybrid exchange response bypasses repeated AO gdft_df_tk in CPHF and TD-DFT."""
+    cphf = (root / "src" / "drv" / "hess" / "cphf.c").read_text()
+    td = (root / "src" / "drv" / "td" / "resp.c").read_text()
+    ok_cphf = "static int cphf_ex_mo(" in cphf and "c->b_oa[s]" in cphf
+    ok_td = "static int td_ex_mo(" in td and "op->b_ov" in td
+    if not (ok_cphf and ok_td):
+        return CheckResult(
+            "mo_hybrid_exchange",
+            "FAIL",
+            f"MO-hybrid exchange missing (cphf={ok_cphf}, td={ok_td})",
+            ["precomputed MO DF factors required in cphf.c and td/resp.c"],
+        )
+    return CheckResult(
+        "mo_hybrid_exchange",
+        "PASS",
+        "MO-hybrid exchange active in both cphf.c and td/resp.c",
+    )
+
+
+def check_3c_deriv_psym_and_wts_schwarz(root: Path) -> CheckResult:
+    """Verify eri3c_ipvip pair_sym=1 mirroring, wts-weighted Schwarz bounds, and mf.scl qaux bounds."""
+    h_skel = (root / "src" / "drv" / "hess" / "hess.c").read_text()
+    h_mp2 = (root / "src" / "drv" / "mp2" / "hess.c").read_text()
+    h_df = (root / "src" / "drv" / "mp2" / "hess_df.c").read_text()
+    findings: list[str] = []
+    if (
+        "gdft_3c_mirror(out, 9, n, nb, 1," not in h_skel
+        or "wts_pair_bounds(" not in h_skel
+    ):
+        findings.append(
+            "src/drv/hess/hess.c missing pair_sym=1 mirror or wts_pair_bounds"
+        )
+    if (
+        "gdft_3c_mirror(cross, 9, n, nb, 1," not in h_mp2
+        or "keep_w[si * m->nbas + sj]" not in h_mp2
+    ):
+        findings.append(
+            "src/drv/mp2/hess.c missing pair_sym=1 mirror or keep_w screening"
+        )
+    if "d->mf.scl" not in h_df:
+        findings.append("src/drv/mp2/hess_df.c missing mf.scl auxiliary Schwarz bounds")
+    if findings:
+        return CheckResult(
+            "3c_deriv_psym_wts_schwarz",
+            "FAIL",
+            f"{len(findings)} 3c-deriv screening/symmetry gap(s)",
+            findings,
+        )
+    return CheckResult(
+        "3c_deriv_psym_wts_schwarz",
+        "PASS",
+        "pair_sym=1 mirroring + wts-weighted Schwarz + mf.scl qaux active",
+    )
+
+
 def run_audit(
     root: Path = ROOT,
     *,
@@ -1805,6 +1919,11 @@ def run_audit(
         check_omp_barrier_in_loop(root),
         check_omp_num_threads_explicit(root),
         check_symmetric_metfac_rx_in_mp2(root),
+        check_ump2_hyb_spin_scaling(root),
+        check_rb2plyp_xc_resp_scaling(root),
+        check_mp2_pair_symmetry(root),
+        check_mo_hybrid_exchange(root),
+        check_3c_deriv_psym_and_wts_schwarz(root),
     ]
     pg = Path(
         os.environ.get(

@@ -248,8 +248,19 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, double *c_out) {
             const int64_t n2s_c = (int64_t)m->nbas * m->nbas;
             for (int64_t e = 0; e < n2s_c; e++)
                 keep_c[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
-            for (int64_t e = 0; e < d->nsh; e++)
-                keep_c[n2s_c + e] = 1.0f;
+            for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
+                float qk = 1.0f;
+                if (d->mf.scl) {
+                    qk = 0.0f;
+                    const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
+                    for (int64_t p = p0; p < p1; p++) {
+                        const float vp = d->mf.scl[p] > 0.0 ? (float)(1.0 / d->mf.scl[p]) : 1.0f;
+                        if (vp > qk)
+                            qk = vp;
+                    }
+                }
+                keep_c[n2s_c + (sh - m->nbas)] = qk;
+            }
             const double tol3c_c = w->schwarz ? 1e-11 : 0.0;
             const float *qaux_c = keep_c + n2s_c;
             ci->opt_iperi3c(&opt_c, m->atm, m->natm, d->bas, d->nsh, d->env);
@@ -261,7 +272,7 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, double *c_out) {
                 const int64_t w1 = gdft_query_work(ci->iperi3c, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
                 memset(first_c, 0, (size_t)(3 * nn * nb) * sizeof(float));
                 gdft_3c_deriv(ci->iperi3c, (int64_t)opt_c, w1, first_c, d->offs, ao, aux, 3, n, nb, 0,
-                    keep_c, qaux_c, tol3c_c, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 0);
+                    keep_c, qaux_c + (k0 - m->nbas), tol3c_c, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 0);
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nb > 1)
                 for (int64_t p = 0; p < nb; p++) {
                     const int64_t gp = b0 + p, A_p = own[p];
@@ -454,7 +465,7 @@ static void mp2_hess_wts0_fit(const mp2_hess_ctx *restrict ctx, float *wts_0_fit
         gdft_arena_free(am);
     }
     if ((float)job->func->hyb_x != 0.0f) {
-        const float hyb0 = (ns == 1 ? 1.0f : 0.5f) * (float)job->func->hyb_x;
+        const float hyb0 = (float)job->func->hyb_x;
         for (int s = 0; s < ns; s++) {
             const int64_t Os = O[s];
             if (Os <= 0)
@@ -606,8 +617,19 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const double *c
         const int64_t n2s = (int64_t)m->nbas * m->nbas;
         for (int64_t e = 0; e < n2s; e++)
             keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
-        for (int64_t e = 0; e < d->nsh; e++)
-            keep[n2s + e] = 1.0f;
+        for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
+            float qk = 1.0f;
+            if (d->mf.scl) {
+                qk = 0.0f;
+                const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
+                for (int64_t p = p0; p < p1; p++) {
+                    const float vp = d->mf.scl[p] > 0.0 ? (float)(1.0 / d->mf.scl[p]) : 1.0f;
+                    if (vp > qk)
+                        qk = vp;
+                }
+            }
+            keep[n2s + (sh - m->nbas)] = qk;
+        }
         for (int64_t mu = 0; mu < n; mu++)
             atm_ao_off[nuc->fn_atm[mu] + 1]++;
         for (int A = 0; A < natm; A++) {
@@ -647,7 +669,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const double *c
                 const int64_t w1 = gdft_query_work(ci->iperi3c, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
                 memset(first, 0, (size_t)(3 * nn * nb) * sizeof(float));
                 gdft_3c_deriv(ci->iperi3c, (int64_t)opt, w1, first, d->offs, ao, aux, 3, n, nb, 0, keep,
-                    qaux_keep, tol3c, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 0);
+                    qaux_keep + (k0 - m->nbas), tol3c, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 0);
                 for (int s = 0; s < ns; s++) {
                     if (O[s] <= 0 || !xk_aux[s])
                         continue;
@@ -1233,7 +1255,7 @@ for (int64_t i = 0; i < Os; i++)
                 const int64_t ao[2] = { 0, m->nbas }, aux[2] = { k0, k1 };
                 const int64_t w1 = gdft_query_work(ci->iperi3c, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
                 memset(first, 0, (size_t)(3 * nn * nb) * sizeof(float));
-                gdft_3c_deriv(ci->iperi3c, (int64_t)opt, w1, first, d->offs, ao, aux, 3, n, nb, 0, keep, qaux_keep,
+                gdft_3c_deriv(ci->iperi3c, (int64_t)opt, w1, first, d->offs, ao, aux, 3, n, nb, 0, keep, qaux_keep + (k0 - m->nbas),
                     tol3c, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 0);
                 const gdft_mark hm = gdft_arena_mark();
                 const int nth_h = (nthreads > 1 && nb > 1) ? nthreads : 1;
@@ -1399,7 +1421,7 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const double *c
         status |= !m_fit_0;
         mp2_metric_to_aux(bl, &d->mf, m_fit, 4.0, m_aux_0, nthreads);
         if ((float)job->func->hyb_x != 0.0f) {
-            const float hyb0 = (ns == 1 ? 1.0f : 0.5f) * (float)job->func->hyb_x;
+            const float hyb0 = (float)job->func->hyb_x;
             float *mx0 = calloc((size_t)(nfit * nfit), sizeof(float));
             if (mx0) {
                 for (int s = 0; s < ns; s++) {
