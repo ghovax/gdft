@@ -418,5 +418,64 @@ def main():
     print("ok")
 
 
+import pytest as _pytest
+
+_COMMON = Path(__file__).resolve().parents[2] / "common"
+if str(_COMMON) not in sys.path:
+    sys.path.insert(0, str(_COMMON))
+
+from pyscf_oracle import GEOM as _ORACLE_GEOM
+from pyscf_oracle import assert_td_matches_pyscf as _assert_td
+
+TD_FAST_CASES = [
+    (
+        "h2o_tda_b3lyp",
+        "#p tda(nstates=3) b3lyp/6-31g",
+        "h2o",
+        "6-31g",
+        "b3lyp",
+        True,
+        0.05,
+    ),
+    (
+        "h2o_td_b3lyp",
+        "#p td(nstates=3) b3lyp/6-31g",
+        "h2o",
+        "6-31g",
+        "b3lyp",
+        False,
+        0.05,
+    ),
+]
+
+
+@_pytest.mark.parametrize(
+    ("name", "route", "geom_key", "basis", "method", "tda", "tol"),
+    TD_FAST_CASES,
+    ids=[c[0] for c in TD_FAST_CASES],
+)
+def test_td_tda_b3lyp(
+    g16_bin: str,
+    name: str,
+    route: str,
+    geom_key: str,
+    basis: str,
+    method: str,
+    tda: bool,
+    tol: float,
+) -> None:
+    _assert_td(g16_bin, route, _ORACLE_GEOM[geom_key], basis, method, tda, tol=tol)
+
+
+@_pytest.mark.slow
+def test_td_pyscf_full_suite(g16_bin: str) -> None:
+    old_argv = sys.argv[:]
+    try:
+        sys.argv = [__file__, g16_bin]
+        main()
+    finally:
+        sys.argv = old_argv
+
+
 if __name__ == "__main__":
     main()

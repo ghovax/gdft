@@ -348,5 +348,19 @@ def main():
     print("ok")
 
 
+import pytest as _pytest
+
+
+def test_g16_log_runflow(g16_bin: str) -> None:
+    if not os.environ.get("RUNFLOW_SRC"):
+        _pytest.skip("RUNFLOW_SRC not set")
+    old_argv = sys.argv[:]
+    try:
+        sys.argv = [__file__, g16_bin]
+        main()
+    finally:
+        sys.argv = old_argv
+
+
 if __name__ == "__main__":
     main()

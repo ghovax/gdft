@@ -1,0 +1,104 @@
+"""Properties (dipole, polarizability, Mulliken, stability) and GIAO NMR PySCF oracle tests."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+_COMMON = Path(__file__).resolve().parents[2] / "common"
+if str(_COMMON) not in sys.path:
+    sys.path.insert(0, str(_COMMON))
+
+from pyscf_oracle import (
+    GEOM,
+    NMR_REF_PPM,
+    make_mf,
+    make_pyscf_mol,
+    parse_dipole,
+    parse_mulliken_atom0,
+    parse_nmr_iso,
+    parse_polar_iso,
+    run_g16,
+)
+
+
+def _pyscf_polar_iso_fd(mol) -> float:
+    from pyscf import scf
+
+    h0 = mol.intor("int1e_kin") + mol.intor("int1e_nuc")
+    r_ao = mol.intor("int1e_r")
+    eps = 1e-4
+    diag = []
+    for axis in range(3):
+        dips = []
+        for sgn in (+1.0, -1.0):
+            mf = scf.RHF(mol)
+            mf.conv_tol = 1e-12
+            mf.get_hcore = lambda *_a, s=sgn, ax=axis: h0 + s * eps * r_ao[ax]
+            mf.kernel()
+            dips.append(float(mf.dip_moment(unit="A.U.", verbose=0)[axis]))
+        diag.append((dips[0] - dips[1]) / (2.0 * eps))
+    return float(sum(diag) / 3.0)
+
+
+@pytest.fixture(scope="module")
+def _h2o_props_run(g16_bin: str):
+    rc, log = run_g16(g16_bin, "#p hf/6-31g polar pop=chelpg", GEOM["h2o"])
+    assert rc == 0 and "Normal termination" in log, f"g16 props failed (rc={rc})"
+    mol = make_pyscf_mol(GEOM["h2o"], "6-31g")
+    mf = make_mf(mol, "hf", df=False)
+    mf.kernel()
+    return log, mol, mf
+
+
+def test_h2o_dipole_hf(_h2o_props_run) -> None:
+    log, _mol, mf = _h2o_props_run
+    dip_g = parse_dipole(log)
+    assert dip_g is not None
+    dip_ref = float(np.linalg.norm(mf.dip_moment(unit="Debye", verbose=0)))
+    assert abs(dip_g - dip_ref) <= 0.02, (
+        f"dipole gdft={dip_g:.4f} vs PySCF={dip_ref:.4f}"
+    )
+
+
+def test_h2o_polar_hf(_h2o_props_run) -> None:
+    log, mol, _mf = _h2o_props_run
+    pol_g = parse_polar_iso(log)
+    assert pol_g is not None
+    pol_ref = _pyscf_polar_iso_fd(mol)
+    assert abs(pol_g - pol_ref) <= 0.05, (
+        f"polar gdft={pol_g:.4f} vs PySCF={pol_ref:.4f}"
+    )
+
+
+def test_h2o_mulliken_o(_h2o_props_run) -> None:
+    log, _mol, mf = _h2o_props_run
+    mul_g = parse_mulliken_atom0(log)
+    assert mul_g is not None
+    _, chg_ref = mf.mulliken_pop(verbose=0)
+    assert abs(mul_g - float(chg_ref[0])) <= 0.01, (
+        f"q(O) gdft={mul_g:.4f} vs PySCF={float(chg_ref[0]):.4f}"
+    )
+
+
+def test_h2_str_stable(g16_bin: str) -> None:
+    rc, log = run_g16(g16_bin, "#p hf/sto-3g stable", GEOM["h2_str"])
+    assert rc == 0
+    unstable = ("instability" in log.lower()) or ("unstable" in log.lower())
+    assert unstable, "expected RHF->UHF instability for stretched H2"
+
+
+@pytest.mark.parametrize("geom_key", ["h2o", "ch4"], ids=["h2o_nmr_hf", "ch4_nmr_hf"])
+def test_nmr_giao_hf(g16_bin: str, geom_key: str) -> None:
+    rc, log = run_g16(g16_bin, "#p hf/6-31g nmr", GEOM[geom_key])
+    assert rc == 0 and "Normal termination" in log, f"g16 NMR failed (rc={rc})"
+    iso_g = parse_nmr_iso(log)
+    assert iso_g, "no isotropic NMR shieldings in log"
+    iso_ref = NMR_REF_PPM[geom_key]
+    err = float(np.max(np.abs(np.array(iso_g[: len(iso_ref)]) - np.array(iso_ref))))
+    assert err <= 5.0, (
+        f"max|d_iso|={err:.1f} ppm > 5.0 ppm (gdft={iso_g}, ref={iso_ref})"
+    )

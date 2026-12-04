@@ -353,7 +353,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     add_executable(gdft_g16 "app/g16/main.c")
     set_target_properties(gdft_g16 PROPERTIES OUTPUT_NAME g16)
     target_link_libraries(gdft_g16 PRIVATE gdft_app)
-    # twin of tests/mp2_parts.py: the library and front end with mp2.c replaced by a copy that records its stages, as a
+    # twin of tests/drv/mp2/test_mp2_parts.py: the library and front end with mp2.c replaced by a copy that records its stages, as a
     # test and as the library the oracle loads
     if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/mp2/test_mp2_parts.c")
         get_target_property(_probe_lib gdft SOURCES)

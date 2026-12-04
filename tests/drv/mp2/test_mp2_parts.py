@@ -18,7 +18,7 @@ from pyscf import df, gto, scf
 from pyscf.data.elements import ELEMENTS
 from scipy.linalg import cholesky, solve_triangular
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[3]
 ANG = 0.529177210903
 
 # name: (route basis, frozen core, atoms in angstrom)
@@ -476,6 +476,77 @@ def main():
     return int(
         any(r[1] for r in table.values()) or len(table) < len(args.cases or CASES)
     )
+
+
+import pytest as _pytest
+
+_COMMON = pathlib.Path(__file__).resolve().parents[2] / "common"
+if str(_COMMON) not in sys.path:
+    sys.path.insert(0, str(_COMMON))
+
+from pyscf_oracle import GEOM as _ORACLE_GEOM
+from pyscf_oracle import assert_mp2_matches_pyscf as _assert_mp2
+
+MP2_FAST_CASES = [
+    ("h2o_mp2_631g", "#p mp2/6-31g", "h2o", "6-31g", 1, 1e-3, False),
+    ("oh_ump2_631g", "#p ump2/6-31g", "oh", "6-31g", 2, 1e-3, False),
+    ("h2o_b2plyp_631g", "#p b2plyp/6-31g", "h2o", "6-31g", 1, 2e-3, True),
+]
+
+
+@_pytest.mark.parametrize(
+    ("name", "route", "geom_key", "basis", "mult", "tol", "dh"),
+    MP2_FAST_CASES,
+    ids=[c[0] for c in MP2_FAST_CASES],
+)
+def test_mp2_dh_sp(
+    g16_bin: str,
+    name: str,
+    route: str,
+    geom_key: str,
+    basis: str,
+    mult: int,
+    tol: float,
+    dh: bool,
+) -> None:
+    _assert_mp2(
+        g16_bin, route, _ORACLE_GEOM[geom_key], basis, mult=mult, tol=tol, dh=dh
+    )
+
+
+@_pytest.mark.slow
+@_pytest.mark.parametrize(
+    ("name", "route", "dh", "tol"),
+    [
+        ("anthracene_mp2_ccpvdz", "#p mp2/cc-pvdz", False, 3e-3),
+        ("anthracene_b2plyp_ccpvdz", "#p b2plyp/cc-pvdz", True, 5e-3),
+    ],
+    ids=["anthracene_mp2_ccpvdz", "anthracene_b2plyp_ccpvdz"],
+)
+def test_anthracene_mp2_ccpvdz(
+    g16_bin: str, name: str, route: str, dh: bool, tol: float
+) -> None:
+    _assert_mp2(
+        g16_bin,
+        route,
+        _ORACLE_GEOM["anthracene"],
+        "cc-pvdz",
+        mult=1,
+        tol=tol,
+        dh=dh,
+        timeout=180,
+    )
+
+
+@_pytest.mark.slow
+def test_mp2_parts_probe() -> None:
+    suffix = "dylib" if sys.platform == "darwin" else "so"
+    lib_path = ROOT / "build" / f"libmp2_probe.{suffix}"
+    if not lib_path.exists():
+        _pytest.skip(f"libmp2_probe not built: {lib_path}")
+    probe = Probe(str(lib_path))
+    for name in CASES:
+        check(probe, name)
 
 
 if __name__ == "__main__":

@@ -17,8 +17,11 @@ import numpy as np
 from pyscf import dft, scf
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from mp2_hess_db import parse_hess
-from mp2_parts import GEOM, read_gbs
+_MP2_DIR = pathlib.Path(__file__).resolve().parents[1] / "mp2"
+if str(_MP2_DIR) not in sys.path:
+    sys.path.insert(0, str(_MP2_DIR))
+from test_mp2_hess_db import parse_hess
+from test_mp2_parts import GEOM, read_gbs
 
 ANG = 0.529177210903
 MASS = {"H": 1.00783, "C": 12.0, "N": 14.00307, "O": 15.99491, "F": 18.998403}
@@ -222,6 +225,134 @@ def main():
             failed.append(case)
     print(f"failing: {failed or 'none'}")
     return bool(failed)
+
+
+import pytest as _pytest
+
+_COMMON = pathlib.Path(__file__).resolve().parents[2] / "common"
+if str(_COMMON) not in sys.path:
+    sys.path.insert(0, str(_COMMON))
+
+from pyscf_oracle import (
+    GEOM as _ORACLE_GEOM,
+)
+from pyscf_oracle import (
+    assert_freq_matches_pyscf as _assert_freq,
+)
+from pyscf_oracle import (
+    assert_grad_matches_pyscf as _assert_grad,
+)
+
+GRAD_FAST_CASES = [
+    ("h2o_grad_rhf", "#p hf/6-31g", "h2o_dist", "6-31g", "hf", 1, 1e-3, False, False),
+    (
+        "h2o_grad_pbe",
+        "#p pbepbe/6-31g",
+        "h2o_dist",
+        "6-31g",
+        "pbe",
+        1,
+        2e-3,
+        False,
+        False,
+    ),
+    (
+        "h2o_grad_b3lyp",
+        "#p b3lyp/6-31g",
+        "h2o_dist",
+        "6-31g",
+        "b3lyp",
+        1,
+        2e-3,
+        False,
+        False,
+    ),
+    ("oh_grad_uhf", "#p uhf/6-31g", "oh_dist", "6-31g", "uhf", 2, 1e-3, False, False),
+    ("h2o_grad_mp2", "#p mp2/6-31g", "h2o_dist", "6-31g", "hf", 1, 2e-3, True, False),
+    (
+        "h2o_tdgrad_hf",
+        "#p td(root=1) hf/sto-3g",
+        "h2o_dist",
+        "sto-3g",
+        "hf",
+        1,
+        2e-3,
+        False,
+        True,
+    ),
+]
+
+FREQ_FAST_CASES = [
+    ("h2_freq_rhf_lin", "#p hf/6-31g", "h2", "6-31g", "hf", 1, 3.0),
+    ("co2_freq_rhf_lin", "#p hf/sto-3g", "co2", "sto-3g", "hf", 1, 5.0),
+    ("ch4_freq_rhf_td", "#p hf/sto-3g", "ch4", "sto-3g", "hf", 1, 5.0),
+    ("h2o_freq_pbe", "#p pbepbe/6-31g", "h2o", "6-31g", "pbe", 1, 10.0),
+    ("h2o_freq_b3lyp", "#p b3lyp/6-31g", "h2o", "6-31g", "b3lyp", 1, 10.0),
+    ("h2o2_freq_pbe", "#p pbepbe/6-31g", "h2o2", "6-31g", "pbe", 1, 10.0),
+    ("h2o_ts_imag_freq", "#p hf/sto-3g", "h2o_lin_ts", "sto-3g", "hf", 1, 5.0),
+    ("oh_freq_uhf", "#p uhf/6-31g", "oh", "6-31g", "uhf", 2, 5.0),
+    ("h2o_freq_b2plyp", "#p b2plyp/6-31g", "h2o", "6-31g", "b2plyp", 1, 10.0),
+]
+
+
+@_pytest.mark.parametrize(
+    ("name", "route", "geom_key", "basis", "method", "mult", "tol", "is_mp2", "is_td"),
+    GRAD_FAST_CASES,
+    ids=[c[0] for c in GRAD_FAST_CASES],
+)
+def test_analytic_grad(
+    g16_bin: str,
+    name: str,
+    route: str,
+    geom_key: str,
+    basis: str,
+    method: str,
+    mult: int,
+    tol: float,
+    is_mp2: bool,
+    is_td: bool,
+) -> None:
+    _assert_grad(
+        g16_bin,
+        route,
+        _ORACLE_GEOM[geom_key],
+        basis,
+        method,
+        mult=mult,
+        tol=tol,
+        is_mp2=is_mp2,
+        is_td=is_td,
+    )
+
+
+@_pytest.mark.parametrize(
+    ("name", "route", "geom_key", "basis", "method", "mult", "tol_cm"),
+    FREQ_FAST_CASES,
+    ids=[c[0] for c in FREQ_FAST_CASES],
+)
+def test_analytic_freq(
+    g16_bin: str,
+    name: str,
+    route: str,
+    geom_key: str,
+    basis: str,
+    method: str,
+    mult: int,
+    tol_cm: float,
+) -> None:
+    _assert_freq(
+        g16_bin, route, _ORACLE_GEOM[geom_key], basis, method, mult=mult, tol_cm=tol_cm
+    )
+
+
+@_pytest.mark.slow
+def test_freq_pyscf_full_suite(g16_bin: str) -> None:
+    old_argv = sys.argv[:]
+    try:
+        sys.argv = [__file__, g16_bin]
+        main()
+    finally:
+        sys.argv = old_argv
 
 
 if __name__ == "__main__":

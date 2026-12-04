@@ -439,5 +439,80 @@ def main():
     sys.exit(1 if nfail else 0)
 
 
+import pytest as _pytest
+
+_COMMON = Path(__file__).resolve().parents[2] / "common"
+if str(_COMMON) not in sys.path:
+    sys.path.insert(0, str(_COMMON))
+
+from pyscf_oracle import GEOM as _ORACLE_GEOM
+from pyscf_oracle import assert_sp_matches_pyscf as _assert_sp
+
+UHF_ROHF_FAST_CASES = [
+    ("o2_uhf_sto3g", "#p uhf/sto-3g", "o2", "sto-3g", "uhf", 0, 3, 5e-4),
+    ("o2_rohf_sto3g", "#p rohf/sto-3g", "o2", "sto-3g", "rohf", 0, 3, 5e-4),
+    ("oh_uhf_631g", "#p uhf/6-31g", "oh", "6-31g", "uhf", 0, 2, 5e-4),
+    ("ch3_rohf_631g", "#p rohf/6-31g", "ch3", "6-31g", "rohf", 0, 2, 5e-4),
+    ("fe_quintet_uhf", "#p uhf/sto-3g", "fe_atom", "sto-3g", "uhf", 0, 5, 2e-3),
+    ("nh4_2p_rohf_def2svp", "#p rohf/def2svp", "nh4", "def2-svp", "rohf", 2, 2, 5e-4),
+]
+
+
+@_pytest.mark.parametrize(
+    ("name", "route", "geom_key", "basis", "method", "charge", "mult", "tol"),
+    UHF_ROHF_FAST_CASES,
+    ids=[c[0] for c in UHF_ROHF_FAST_CASES],
+)
+def test_uhf_rohf_sp(
+    g16_bin: str,
+    name: str,
+    route: str,
+    geom_key: str,
+    basis: str,
+    method: str,
+    charge: int,
+    mult: int,
+    tol: float,
+) -> None:
+    _assert_sp(
+        g16_bin, route, _ORACLE_GEOM[geom_key], basis, method, charge, mult, tol=tol
+    )
+
+
+@_pytest.mark.slow
+@_pytest.mark.parametrize(
+    ("name", "route", "method", "charge", "mult", "tol"),
+    [
+        ("anthracene_cat_rohf_ccpvdz", "#p rohf/cc-pvdz", "rohf", 1, 2, 3e-3),
+        ("anthracene_cat_uhf_ccpvdz", "#p uhf/cc-pvdz", "uhf", 1, 2, 3e-3),
+    ],
+    ids=["anthracene_cat_rohf_ccpvdz", "anthracene_cat_uhf_ccpvdz"],
+)
+def test_anthracene_open_shell_ccpvdz(
+    g16_bin: str, name: str, route: str, method: str, charge: int, mult: int, tol: float
+) -> None:
+    _assert_sp(
+        g16_bin,
+        route,
+        _ORACLE_GEOM["anthracene"],
+        "cc-pvdz",
+        method,
+        charge,
+        mult,
+        tol=tol,
+        timeout=180,
+    )
+
+
+@_pytest.mark.slow
+def test_scf_pyscf_full_suite(g16_bin: str) -> None:
+    old_argv = sys.argv[:]
+    try:
+        sys.argv = [__file__, g16_bin]
+        main()
+    finally:
+        sys.argv = old_argv
+
+
 if __name__ == "__main__":
     main()

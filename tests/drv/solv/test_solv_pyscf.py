@@ -147,11 +147,46 @@ def pyscf_dE(atoms, charge, eps):
             # element symbols (symbol keys raise KeyError on every case).
             # pyscf/data/radii.py tables are likewise stored in bohr
             # (1/BOHR * angstrom array). Per-case override only.
-            _UFF = [1.4430,1.1810,1.2255,1.3725,2.0415,1.9255,1.8300,1.7500,1.6820,
-                    1.6215,1.4915,1.5105,2.2495,2.1475,2.0735,2.0175,1.9735,1.9340,
-                    1.9060,1.6995,1.6475,1.5875,1.5720,1.5115,1.4805,1.4560,1.4360,
-                    1.4170,1.7475,1.3815,2.1915,2.1400,2.1150,2.1025,2.0945,2.0705]
+            _UFF = [
+                1.4430,
+                1.1810,
+                1.2255,
+                1.3725,
+                2.0415,
+                1.9255,
+                1.8300,
+                1.7500,
+                1.6820,
+                1.6215,
+                1.4915,
+                1.5105,
+                2.2495,
+                2.1475,
+                2.0735,
+                2.0175,
+                1.9735,
+                1.9340,
+                1.9060,
+                1.6995,
+                1.6475,
+                1.5875,
+                1.5720,
+                1.5115,
+                1.4805,
+                1.4560,
+                1.4360,
+                1.4170,
+                1.7475,
+                1.3815,
+                2.1915,
+                2.1400,
+                2.1150,
+                2.1025,
+                2.0945,
+                2.0705,
+            ]
             from pyscf.lib.parameters import BOHR as _BOHR
+
             mf.with_solvent.radii_table = {
                 z + 1: 1.1 * r / _BOHR for z, r in enumerate(_UFF)
             }
@@ -215,7 +250,15 @@ def compare_logs(folder):
         d_g = (e_pcm - e_gas) * KCAL
         dd = abs(d_g - d_p)
         aq = abs(charge)
-        tol = TOL_SOLV_NEUTRAL if aq == 0 else (TOL_SOLV_ION if aq == 1 else (TOL_SOLV_MULTI2 if aq == 2 else TOL_SOLV_MULTI3))
+        tol = (
+            TOL_SOLV_NEUTRAL
+            if aq == 0
+            else (
+                TOL_SOLV_ION
+                if aq == 1
+                else (TOL_SOLV_MULTI2 if aq == 2 else TOL_SOLV_MULTI3)
+            )
+        )
         ok = dd <= tol
         nfail += not ok
         if aq >= 2:
@@ -228,7 +271,9 @@ def compare_logs(folder):
             f"{tag} dE_gdft={d_g:+10.3f} dE_pyscf={d_p:+10.3f} "
             f"ddE={dd:.3f} tol={tol:.1f} {'OK' if ok else 'FAIL'}"
         )
-    print(f"worst ddE neutral={worst_n:.3f} ion={worst_i:.3f} multi={worst_m:.3f} fails={nfail}")
+    print(
+        f"worst ddE neutral={worst_n:.3f} ion={worst_i:.3f} multi={worst_m:.3f} fails={nfail}"
+    )
     sys.exit(1 if nfail else 0)
 
 
@@ -270,6 +315,42 @@ def main():
                 atoms,
             )
         compare_logs(folder)
+
+
+import pytest as _pytest
+
+_COMMON = Path(__file__).resolve().parents[2] / "common"
+if str(_COMMON) not in sys.path:
+    sys.path.insert(0, str(_COMMON))
+
+from pyscf_oracle import GEOM as _ORACLE_GEOM
+from pyscf_oracle import assert_solv_matches_pyscf as _assert_solv
+
+SOLV_FAST_CASES = [
+    ("h2o_pcm_water", "#p hf/sto-3g scrf=(pcm,solvent=water)", "h2o", 2e-3),
+    ("h2o_smd_water", "#p hf/sto-3g scrf=(smd,solvent=water)", "h2o", 2e-2),
+]
+
+
+@_pytest.mark.parametrize(
+    ("name", "route", "geom_key", "tol"),
+    SOLV_FAST_CASES,
+    ids=[c[0] for c in SOLV_FAST_CASES],
+)
+def test_solv_pcm_smd(
+    g16_bin: str, name: str, route: str, geom_key: str, tol: float
+) -> None:
+    _assert_solv(g16_bin, route, _ORACLE_GEOM[geom_key], tol=tol)
+
+
+@_pytest.mark.slow
+def test_solv_pyscf_full_suite(g16_bin: str) -> None:
+    old_argv = sys.argv[:]
+    try:
+        sys.argv = [__file__, g16_bin]
+        main()
+    finally:
+        sys.argv = old_argv
 
 
 if __name__ == "__main__":
