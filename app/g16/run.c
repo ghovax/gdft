@@ -483,8 +483,9 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
             for (int a = 0; a < in->natm; a++)
                 fprintf(out, " %4d  %-2s   A_iso = %10.4f MHz\n",
                     a + 1, g16_symbol(in->z[a]), spec->epr_aiso[a]);
-            fprintf(out, " Delta g (ppm): %10.2f %10.2f %10.2f\n",
-                spec->epr_dg[0], spec->epr_dg[1], spec->epr_dg[2]);
+            if (isfinite(spec->epr_dg[0]) && isfinite(spec->epr_dg[1]) && isfinite(spec->epr_dg[2]))
+                fprintf(out, " Delta g (ppm): %10.2f %10.2f %10.2f\n",
+                    spec->epr_dg[0], spec->epr_dg[1], spec->epr_dg[2]);
         }
         if (in->prop_flags & GDFT_PROP_VCD) {
             fprintf(out, " VCD Rotational Strengths (1e-44 esu**2*cm**2):\n");

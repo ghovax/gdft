@@ -41,8 +41,14 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     /* excited states and the replacing backends are restricted */
     if (job->unres && (work == GDFT_TDA || work == GDFT_RPA || job->root > 0 || job->ref || job->chk))
         return -1;
-    /* second derivatives: fitted LDA, GGA and hybrids over all-electron atoms */
-    if (work == GDFT_FREQ && (!freq || !job->ci->ipkinip || !job->ci->r || !job->ci->irp || job->ref || job->chk))
+    /* second derivatives: fitted LDA, GGA, hybrids and MP2/DH over all-electron atoms */
+    if (work == GDFT_FREQ && (!freq || !job->ci->ipkinip || !job->ci->r || !job->ci->irp || job->ref || job->chk || job->post_hf >= 2))
+        return -1;
+    /* range-separated hybrid response/post-HF is not implemented; fail loud instead of dropping hyb_lr */
+    if (job->func && job->func->hyb_lr != 0.0
+        && (work == GDFT_FREQ || work == GDFT_POLAR || work == GDFT_TDA || work == GDFT_RPA
+            || work == GDFT_STAB || work == GDFT_STAB_OPT || job->root > 0
+            || job->post_hf > 0 || job->func->mp2_wt != 0.0))
         return -1;
 
     double mark = now_sec();
@@ -141,19 +147,26 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             e_post = e_hf + e_corr;
             res->e_corr = e_corr;
         } else if (job->post_hf == 12 || job->post_hf == 13) {
-            if (need_force && res->grad)
-                status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
-            if (!status)
+            if (need_force) {
+                status = -1;
+            } else {
+                double *saved_grad = res->grad;
+                res->grad = NULL;
                 status = gdft_eomcc_run(&w, job, &m, job->post_hf == 13, res);
+                res->grad = saved_grad;
+            }
             e_post = res->energy;
         }
         if (!status)
             res->energy = e_post;
     }
     if (!status && need_force) {
-        const int mp2_analytic = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0)) && w.dfb && !w.df.pack;
+        const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
+        const int mp2_analytic = is_mp2 && w.dfb && !w.df.pack;
         const int posthf_done = (job->post_hf >= 2 && job->post_hf <= 13);
-        if (!posthf_done) {
+        if (is_mp2 && !mp2_analytic)
+            status = -1;
+        else if (!posthf_done) {
             status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
             if (!status && mp2_analytic && res->grad)
                 status = gdft_mp2_grad(&w, job, &m, fs->is_dft ? &grid : NULL,
@@ -202,8 +215,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     if (!status && work == GDFT_POLAR)
         status = gdft_cphf_polar(&w, job, &m, fs->is_dft ? &grid : NULL, freq->polar);
     if (!status && work == GDFT_FREQ) {
-        const int mp2_hess = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0)) && w.dfb && !w.df.pack;
-        if (mp2_hess) {
+        const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
+        const int mp2_hess = is_mp2 && w.dfb && !w.df.pack;
+        if (is_mp2 && !mp2_hess) {
+            status = -1;
+        } else if (mp2_hess) {
             gdft_cphf_nuc nuc = { 0 };
             status = gdft_hess_run_ext(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq, &nuc);
             if (!status)

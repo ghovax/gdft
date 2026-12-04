@@ -372,37 +372,11 @@ int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const float *masses,
 
 /* Nonadiabatic derivative coupling vector between electronic states state_i and state_j. */
 int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij) {
-    if (!job || !nac_vec || state_i < 0 || state_j < 0 || state_i == state_j)
-        return -1;
-    const int nx = 3 * job->natm;
-    double *gi = calloc((size_t)nx, sizeof(double)), *gj = calloc((size_t)nx, sizeof(double));
-    gdft_state *si = calloc((size_t)(state_i > state_j ? state_i : state_j) + 2, sizeof(gdft_state));
-    if (!gi || !gj || !si) {
-        free(gi);
-        free(gj);
-        free(si);
-        return -1;
-    }
-    gdft_job j1 = *job, j2 = *job;
-    j1.root = state_i;
-    j1.nstates = (state_i > state_j ? state_i : state_j) + 1;
-    j2.root = state_j;
-    j2.nstates = j1.nstates;
-    gdft_res r1 = { .grad = gi, .states = si, .state_cap = j1.nstates };
-    gdft_res r2 = { .grad = gj, .states = si, .state_cap = j2.nstates };
-    int st = gdft_job_run(&j1, GDFT_FORCE, NULL, &r1);
-    const double ei = (state_i == 0) ? r1.energy : r1.energy_root;
-    if (!st)
-        st = gdft_job_run(&j2, GDFT_FORCE, NULL, &r2);
-    const double ej = (state_j == 0) ? r2.energy : r2.energy_root;
-    const double de = ei - ej;
-    if (de_ij)
-        *de_ij = de;
-    const double denom = fabs(de) > 1e-4 ? de : (de >= 0.0 ? 1e-4 : -1e-4);
-    for (int k = 0; k < nx; k++)
-        nac_vec[k] = (gi[k] - gj[k]) / denom;
-    free(gi);
-    free(gj);
-    free(si);
-    return st;
+    /* Analytic nonadiabatic coupling is unimplemented; fail loud instead of returning gradient difference. */
+    (void)job;
+    (void)state_i;
+    (void)state_j;
+    (void)nac_vec;
+    (void)de_ij;
+    return -1;
 }

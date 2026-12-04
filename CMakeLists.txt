@@ -11,7 +11,19 @@ endif()
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-file(GLOB_RECURSE GDFT_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
+option(GDFT_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(GDFT_TSAN "Enable ThreadSanitizer" OFF)
+option(GDFT_OPT_REMARKS "Emit Clang vectorization and unroll remarks" OFF)
+if(GDFT_ASAN)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+if(GDFT_TSAN)
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+endif()
+
+file(GLOB_RECURSE GDFT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
 if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
     option(GDFT_SHARED "Build shared library" OFF)
 else()
@@ -51,6 +63,9 @@ else()
 endif()
 set(GDFT_KERNEL_FLAGS -O3 ${GDFT_ARCH_FLAG} ${GDFT_MATH_FLAGS})
 target_compile_options(gdft PRIVATE ${GDFT_KERNEL_FLAGS} -fPIC)
+if(GDFT_OPT_REMARKS AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+    target_compile_options(gdft PRIVATE -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-unroll)
+endif()
 # the metric factorization and the optimizer need the written order of operations
 set_source_files_properties(src/integrals/metric.c src/drv/opt.c src/drv/ic.c
     PROPERTIES COMPILE_OPTIONS "-fno-associative-math;-fsigned-zeros;-ftrapping-math")
@@ -255,25 +270,28 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURC
     set_tests_properties(test_mol PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
-    # job setup, checkpoint reuse and step execution, shared by the g16 binary and the driver test
-    add_library(gdft_app STATIC app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c
+    # job setup, checkpoint reuse and step execution, shared by the g16 binary, shared library and driver test
+    add_library(gdft_app_obj OBJECT app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c
         app/g16/berny.c app/g16/archive.c app/g16/basis.c app/g16/tdlog.c
         app/g16/mixed.c app/g16/freq.c)
+    set_target_properties(gdft_app_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
     set(G16_GEN "${CMAKE_CURRENT_BINARY_DIR}/gen")
     add_custom_target(g16_build_id BYPRODUCTS "${G16_GEN}/build_id.h"
         COMMAND ${CMAKE_COMMAND} "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${G16_GEN}/build_id.h"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_id.cmake")
-    add_dependencies(gdft_app g16_build_id)
-    target_include_directories(gdft_app PRIVATE "${G16_GEN}")
+    add_dependencies(gdft_app_obj g16_build_id)
+    target_include_directories(gdft_app_obj PRIVATE "${G16_GEN}" "${CMAKE_CURRENT_SOURCE_DIR}/app/g16"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
     if(EMSCRIPTEN)
-        target_compile_definitions(gdft_app PRIVATE G16_BASIS_DIR="/basis")
+        target_compile_definitions(gdft_app_obj PRIVATE G16_BASIS_DIR="/basis")
     else()
-        target_compile_definitions(gdft_app PRIVATE G16_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
+        target_compile_definitions(gdft_app_obj PRIVATE G16_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
     endif()
-    target_include_directories(gdft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CINT_INC}" "${XC_INC}"
-        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_compile_options(gdft_app_obj PRIVATE ${GDFT_KERNEL_FLAGS})
+    add_library(gdft_app STATIC $<TARGET_OBJECTS:gdft_app_obj>)
+    target_include_directories(gdft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CINT_INC}" "${XC_INC}")
     target_link_libraries(gdft_app PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
-    target_compile_options(gdft_app PRIVATE ${GDFT_KERNEL_FLAGS})
     if(EMSCRIPTEN)
         add_executable(gdft_g16_wasm "app/g16/wasm_main.c")
         set_target_properties(gdft_g16_wasm PROPERTIES OUTPUT_NAME gdft_g16 SUFFIX ".mjs")
@@ -292,13 +310,9 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
             --embed-file "${CMAKE_CURRENT_SOURCE_DIR}/basis@/basis"
         )
     else()
-    add_library(gdft_g16_lib SHARED app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c app/g16/berny.c app/g16/archive.c app/g16/basis.c app/g16/tdlog.c app/g16/mixed.c app/g16/freq.c)
+    add_library(gdft_g16_lib SHARED $<TARGET_OBJECTS:gdft_app_obj>)
     set_target_properties(gdft_g16_lib PROPERTIES OUTPUT_NAME gdft_g16)
-    add_dependencies(gdft_g16_lib g16_build_id)
-    target_include_directories(gdft_g16_lib PRIVATE "${G16_GEN}" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
-    target_compile_definitions(gdft_g16_lib PRIVATE G16_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
     target_link_libraries(gdft_g16_lib PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
-    target_compile_options(gdft_g16_lib PRIVATE ${GDFT_KERNEL_FLAGS})
     find_program(GDFT_PYTHON python3)
     if(GDFT_PYTHON)
       add_custom_command(
@@ -320,7 +334,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mp2_parts.c")
         get_target_property(_probe_lib gdft SOURCES)
         list(FILTER _probe_lib EXCLUDE REGEX "drv/mp2\\.c$")
-        get_target_property(_probe_app gdft_app SOURCES)
+        get_target_property(_probe_app gdft_app_obj SOURCES)
         get_target_property(_probe_gjf gdft_gjf SOURCES)
         add_library(mp2_probe_obj OBJECT ${_probe_lib} ${_probe_app} ${_probe_gjf})
         add_library(mp2_probe SHARED "tests/test_mp2_parts.c")
@@ -330,10 +344,10 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         foreach(_t mp2_probe_obj mp2_probe test_mp2_parts)
             set_target_properties(${_t} PROPERTIES POSITION_INDEPENDENT_CODE ON)
             target_include_directories(${_t} PRIVATE $<TARGET_PROPERTY:gdft,INCLUDE_DIRECTORIES>
-                $<TARGET_PROPERTY:gdft_app,INCLUDE_DIRECTORIES> "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                $<TARGET_PROPERTY:gdft_app_obj,INCLUDE_DIRECTORIES> "${CMAKE_CURRENT_SOURCE_DIR}/include"
                 "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
             target_compile_definitions(${_t} PRIVATE $<TARGET_PROPERTY:gdft,COMPILE_DEFINITIONS>
-                $<TARGET_PROPERTY:gdft_app,COMPILE_DEFINITIONS>)
+                $<TARGET_PROPERTY:gdft_app_obj,COMPILE_DEFINITIONS>)
             target_compile_options(${_t} PRIVATE $<TARGET_PROPERTY:gdft,COMPILE_OPTIONS>)
             if(OpenMP_C_FOUND)
                 target_link_libraries(${_t} PRIVATE OpenMP::OpenMP_C)

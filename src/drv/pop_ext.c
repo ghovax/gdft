@@ -15,16 +15,11 @@ static const double _VDW_R[18] = {
 static const double _POP_ESP_RIDGE = 1e-4;
 static const double _POP_ESP_PIVOT = 1e-12;
 static const double _POP_MK_SCALE = 1.4;
-static const double _POP_HIRSH_F = 0.65;
-static const double _POP_CM5_F = 0.25;
-
-static const double _CM5_DZ[18] = {
-    0.000, 0.000, 0.000, 0.000, 0.000, 0.050, 0.096, 0.140, 0.060, 0.000,
-    0.000, 0.000, 0.000, 0.000, 0.040, 0.070, 0.045, 0.000
-};
-
 int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
     if (!w || !job || !m || !spec)
+        return -1;
+    /* Hirshfeld, CM5, and AIM are unimplemented; fail loud instead of scaling or returning Mulliken charges. */
+    if (job->prop_flags & (GDFT_PROP_HIRSH | GDFT_PROP_CM5 | GDFT_PROP_AIM))
         return -1;
     const int natm = m->natm, n = (int)w->n;
     const gdft_mark mark = gdft_arena_mark();
@@ -126,27 +121,6 @@ int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             }
             for (int a = 0; a < natm; a++)
                 spec->pop_chg[a] = rhs[a];
-        }
-    } else if (job->prop_flags & (GDFT_PROP_HIRSH | GDFT_PROP_CM5)) {
-        /* Hirshfeld stockholder scaling + CM5 Pauling bond-order correction */
-        for (int a = 0; a < natm; a++)
-            spec->pop_chg[a] = _POP_HIRSH_F * q_mul[a];
-        if (job->prop_flags & GDFT_PROP_CM5) {
-            for (int a = 0; a < natm; a++) {
-                const double da = (m->z[a] >= 1 && m->z[a] <= 18) ? _CM5_DZ[m->z[a] - 1] : 0.0;
-                for (int b = a + 1; b < natm; b++) {
-                    const double db = (m->z[b] >= 1 && m->z[b] <= 18) ? _CM5_DZ[m->z[b] - 1] : 0.0;
-                    const double dx = m->xyz_d[3 * a] - m->xyz_d[3 * b];
-                    const double dy = m->xyz_d[3 * a + 1] - m->xyz_d[3 * b + 1];
-                    const double dz = m->xyz_d[3 * a + 2] - m->xyz_d[3 * b + 2];
-                    const double r = sqrt(dx * dx + dy * dy + dz * dz);
-                    const double rab0 = ((m->z[a] == 1 ? 0.6 : 1.4) + (m->z[b] == 1 ? 0.6 : 1.4));
-                    const double bo = exp(-1.0 * (r - rab0));
-                    const double dq = (da - db) * (bo < 1.0 ? bo : 1.0) * _POP_CM5_F;
-                    spec->pop_chg[a] += dq;
-                    spec->pop_chg[b] -= dq;
-                }
-            }
         }
     }
     gdft_arena_free(mark);

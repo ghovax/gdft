@@ -194,13 +194,16 @@ static void t_posthf_opt(void) {
         "# MP2/STO-3G", "# MP3/STO-3G", "# MP4/STO-3G", "# CCSD/STO-3G",
         "# CCSD(T)/STO-3G", "# CISD/STO-3G", "# QCISD/STO-3G", "# QCISD(T)/STO-3G",
         "# EOMCCSD/STO-3G", "# CASSCF(2,2)/STO-3G", "# MRCI/STO-3G", "# B2PLYP/STO-3G",
-        "# G3", "# CBS-QB3", "# HF/STO-3G Integral=X2C",
+        "# HF/STO-3G Integral=X2C",
         "# B3LYP/STO-3G TD(NStates=2)", "# PBEPBE/STO-3G TD(Triplets,NStates=2)"
     };
     for (size_t i = 0; i < sizeof(POST) / sizeof(POST[0]); i++) {
         run_ok(POST[i], "0 1\nH 0 0 0\nH 0 0 0.74\n");
         run_ok(POST[i], "0 1\nLi 0 0 0\nH 0 0 1.595\n");
     }
+    /* Composite thermochemistry protocols are quarantined and must fail loud. */
+    free(run_mem("# G3\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
+    free(run_mem("# CBS-QB3\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
     /* Geometry optimization stress cases (far-from-equilibrium geometries) */
     run_ok("# HF/STO-3G Opt", "0 1\nO 0 0 0\nH 0 0.95 0.08\nH 0 -0.95 0.08\n");
     run_ok("# PBEPBE/STO-3G Opt", "0 1\nN 0 0 0\nH 0 1.0 0\nH 0.866 -0.5 0\nH -0.866 -0.5 0.05\n");
@@ -440,13 +443,19 @@ static void t_solv_prop(void) {
         "# HF/STO-3G SCRF=(PCM,Solvent=water)",
         "# PBEPBE/STO-3G SCRF=(SMD,Solvent=water)",
         "# HF/STO-3G SCRF=(COSMORS,Solvent=water) Pop=ChelpG Output=MOLDEN Cube=Density",
-        "# HF/STO-3G SCRF=(Onsager,Solvent=water) Pop=CM5",
-        "# B3LYP/STO-3G SCRF=(PCM,Solvent=dmso) Pop=Hirshfeld",
+        "# HF/STO-3G SCRF=(Onsager,Solvent=water)",
+        "# B3LYP/STO-3G SCRF=(PCM,Solvent=dmso)",
         "# HF/STO-3G NMR=GIAO Pop=NBO"
     };
     const char *h2o = "0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n";
     for (size_t i = 0; i < sizeof(SOLV) / sizeof(SOLV[0]); i++)
         run_ok(SOLV[i], h2o);
+    /* Quarantined population and chiroptical stubs must fail loud. */
+    free(run_mem("# HF/STO-3G Pop=CM5\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", -1));
+    free(run_mem("# B3LYP/STO-3G Pop=Hirshfeld\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", -1));
+    free(run_mem("# HF/STO-3G Pop=AIM\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", -1));
+    free(run_mem("# HF/STO-3G Freq=VCD\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
+    free(run_mem("# HF/STO-3G Freq=ROA\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
 
     char *s1 = run_mem("# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n", 0);
     ASSERT_TRUE(s1 && strstr(s1, "instability") != NULL);
