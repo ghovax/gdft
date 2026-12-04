@@ -66,7 +66,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
                 one.natm = 1, one.z = &z, one.xyz = m->xyz_d + 3 * a, one.charge = m->zval[a] % 2;
                 one.smult = 0, one.unres = 0;
                 gdft_mol core = { 0 };
-                float *pot = calloc((size_t)na2, sizeof(float));
+                double *pot = calloc((size_t)na2, sizeof(double));
                 if (!pot || gdft_mol_init(&core, &one) || gdft_ecp_add(&core, bl, 1, pot, atom_job.int_ecpacc))
                     status = -1;
                 for (int64_t i = 0; !status && i < na2; i++)
@@ -89,7 +89,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             double *Fa = calloc((size_t)na2, sizeof(double));
             double *Da = calloc((size_t)na2, sizeof(double));
             double *Dnew = calloc((size_t)na2, sizeof(double));
-            float *occ_f = malloc((size_t)na2 * sizeof(float));
+            double *occ_f = malloc((size_t)na2 * sizeof(double));
             double *k_new = calloc((size_t)na2, sizeof(double));
             double *jk_a = calloc((size_t)(2 * na2), sizeof(double));
             double *eps_a = calloc((size_t)na, sizeof(double));
@@ -134,14 +134,14 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
                     if (occ[k] <= 0.0)
                         continue;
                     for (int64_t u = 0; u < na; u++)
-                        occ_f[u * no + c] = (float)(sqrt(occ[k]) * Ca[u * nmo_a + k]);
+                        occ_f[u * no + c] = (double)(sqrt(occ[k]) * Ca[u * nmo_a + k]);
                     c++;
                 }
                 gdft_df_coul(bl, fit.store, &fit.mf, na, fit.pack, Da, 1, NULL, jk_a, 1);
                 if (no > 0)
                     gdft_df_ex_f(bl, fit.nfit, na, no, fit.store, occ_f, 32, 1, k_new);
                 else
-                    memset(k_new, 0, (size_t)(na * na) * sizeof(float));
+                    memset(k_new, 0, (size_t)(na * na) * sizeof(double));
                 for (int64_t i = 0; i < na2; i++)
                     jk_a[na2 + i] = it ? 0.5 * k_new[i] + 0.5 * jk_a[na2 + i] : k_new[i];
                 for (int64_t i = 0; i < na2; i++)

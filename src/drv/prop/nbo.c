@@ -4,12 +4,12 @@
 #include "gdft_arena.h"
 
 enum { _NBO_MAXBOND = 512 };
-static const float _NBO_S_CUT = 1e-10f;
-static const float _NBO_CORE_OCC = 1.90f;
-static const float _NBO_BOND_OCC = 1.50f;
-static const float _NBO_POL_CUT = 0.1f;
-static const float _NBO_DON_OCC = 0.8f;
-static const float _NBO_ACC_OCC = 0.5f;
+static const double _NBO_S_CUT = 1e-10;
+static const double _NBO_CORE_OCC = 1.90;
+static const double _NBO_BOND_OCC = 1.50;
+static const double _NBO_POL_CUT = 0.1;
+static const double _NBO_DON_OCC = 0.8;
+static const double _NBO_ACC_OCC = 0.5;
 static const double _NBO_E2_GAP = 0.05;
 static const double _NBO_H2KCAL = 627.5095;
 
@@ -19,16 +19,16 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     const gdft_mark amark = gdft_arena_mark();
 
     /* Build S^{1/2} and S^{-1/2} via eigendecomposition of overlap S */
-    float *s_vec = gdft_take((size_t)nn * sizeof(float));
-    float *s_val = gdft_take((size_t)n * sizeof(float));
-    float *s_half = gdft_take((size_t)nn * sizeof(float));
-    float *s_minv = gdft_take((size_t)nn * sizeof(float));
-    float *tmp = gdft_take((size_t)nn * sizeof(float));
-    float *p_nao = gdft_take((size_t)nn * sizeof(float));
-    float *f_ao = gdft_take((size_t)nn * sizeof(float));
-    float *f_nao = gdft_take((size_t)nn * sizeof(float));
+    double *s_vec = gdft_take((size_t)nn * sizeof(double));
+    double *s_val = gdft_take((size_t)n * sizeof(double));
+    double *s_half = gdft_take((size_t)nn * sizeof(double));
+    double *s_minv = gdft_take((size_t)nn * sizeof(double));
+    double *tmp = gdft_take((size_t)nn * sizeof(double));
+    double *p_nao = gdft_take((size_t)nn * sizeof(double));
+    double *f_ao = gdft_take((size_t)nn * sizeof(double));
+    double *f_nao = gdft_take((size_t)nn * sizeof(double));
 
-    float *s_ao = gdft_take((size_t)nn * sizeof(float));
+    double *s_ao = gdft_take((size_t)nn * sizeof(double));
     {
         const int64_t sh[2] = { 0, m->nbas };
         double *sd = gdft_take((size_t)nn * sizeof(double));
@@ -36,31 +36,31 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         gdft_int_mat(job->ci->ovlp, 0, gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env),
             sd, m->ao_offs, sh, sh, 0, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
         for (int64_t i = 0; i < nn; i++)
-            s_ao[i] = (float)sd[i], s_vec[i] = (float)sd[i];
+            s_ao[i] = (double)sd[i], s_vec[i] = (double)sd[i];
     }
-    if (gdft_eigh_f32(bl, n, s_vec, s_val)) {
+    if (gdft_eigh(bl, n, s_vec, s_val)) {
         gdft_arena_free(amark);
         return -1;
     }
-    memset(s_half, 0, (size_t)nn * sizeof(float));
-    memset(s_minv, 0, (size_t)nn * sizeof(float));
+    memset(s_half, 0, (size_t)nn * sizeof(double));
+    memset(s_minv, 0, (size_t)nn * sizeof(double));
     for (int64_t k = 0; k < n; k++) {
-        const float sh = s_val[k] > _NBO_S_CUT ? sqrtf(s_val[k]) : 0.0f;
-        const float si = s_val[k] > _NBO_S_CUT ? 1.0f / sh : 0.0f;
+        const double sh = s_val[k] > _NBO_S_CUT ? sqrt(s_val[k]) : 0.0;
+        const double si = s_val[k] > _NBO_S_CUT ? 1.0 / sh : 0.0;
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = 0; j < n; j++) {
-                const float vv = s_vec[k * n + i] * s_vec[k * n + j];
+                const double vv = s_vec[k * n + i] * s_vec[k * n + j];
                 s_half[i * n + j] += sh * vv;
                 s_minv[i * n + j] += si * vv;
             }
     }
     /* P_NAO = S^{1/2} D S^{1/2} */
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, w->D_f, n, s_half, n, 0.0f, tmp, n);
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, s_half, n, tmp, n, 0.0f, p_nao, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, w->D_f, n, s_half, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, s_half, n, tmp, n, 0.0, p_nao, n);
 
     /* Diagonalize each atomic block of P_NAO to obtain NAO occupancies and atomic charges */
-    float *u_nao = gdft_take((size_t)nn * sizeof(float));
-    memset(u_nao, 0, (size_t)nn * sizeof(float));
+    double *u_nao = gdft_take((size_t)nn * sizeof(double));
+    memset(u_nao, 0, (size_t)nn * sizeof(double));
     for (int a = 0; a < m->natm; a++) {
         int64_t i0 = n, i1 = 0;
         for (int64_t mu = 0; mu < n; mu++)
@@ -75,12 +75,12 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
             spec->nbo_chg[a] = (double)m->zval[a];
             continue;
         }
-        float *blk = gdft_take((size_t)(na * na) * sizeof(float));
-        float *occ = gdft_take((size_t)na * sizeof(float));
+        double *blk = gdft_take((size_t)(na * na) * sizeof(double));
+        double *occ = gdft_take((size_t)na * sizeof(double));
         for (int64_t r = 0; r < na; r++)
             for (int64_t c = 0; c < na; c++)
                 blk[r * na + c] = p_nao[(i0 + r) * n + (i0 + c)];
-        gdft_eigh_f32(bl, na, blk, occ);
+        gdft_eigh(bl, na, blk, occ);
         double q = 0.0;
         for (int64_t r = 0; r < na; r++) {
             q += (double)occ[r];
@@ -91,29 +91,29 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     }
 
     /* Transform P_NAO and Fock matrix into NAO basis: P' = U^T P_NAO U, F' = U^T S^{1/2} (S C eps C^T S) S^{1/2} U */
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, p_nao, n, u_nao, n, 0.0f, tmp, n);
-    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0f, u_nao, n, tmp, n, 0.0f, p_nao, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, p_nao, n, u_nao, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, u_nao, n, tmp, n, 0.0, p_nao, n);
     /* Deflate 1-center core/lone-pair NAOs (occ >= 1.90) before 2-center Lewis bond search */
-    float *p_bond = gdft_take((size_t)nn * sizeof(float));
-    memcpy(p_bond, p_nao, (size_t)nn * sizeof(float));
+    double *p_bond = gdft_take((size_t)nn * sizeof(double));
+    memcpy(p_bond, p_nao, (size_t)nn * sizeof(double));
     for (int64_t i = 0; i < n; i++) {
         if (p_nao[i * n + i] >= _NBO_CORE_OCC) {
             for (int64_t j = 0; j < n; j++)
-                p_bond[i * n + j] = p_bond[j * n + i] = 0.0f;
+                p_bond[i * n + j] = p_bond[j * n + i] = 0.0;
         }
     }
 
-    float *sc = gdft_take((size_t)(n * nmo) * sizeof(float));
-    float *sce = gdft_take((size_t)(n * nmo) * sizeof(float));
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0f, s_ao, n, w->C_f, nmo, 0.0f, sc, nmo);
+    double *sc = gdft_take((size_t)(n * nmo) * sizeof(double));
+    double *sce = gdft_take((size_t)(n * nmo) * sizeof(double));
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, s_ao, n, w->C_f, nmo, 0.0, sc, nmo);
     for (int64_t mu = 0; mu < n; mu++)
         for (int64_t k = 0; k < nmo; k++)
-            sce[mu * nmo + k] = sc[mu * nmo + k] * (float)w->eps[k];
-    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0f, sce, nmo, sc, nmo, 0.0f, f_ao, n);
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, f_ao, n, s_minv, n, 0.0f, tmp, n);
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, s_minv, n, tmp, n, 0.0f, f_nao, n);
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, f_nao, n, u_nao, n, 0.0f, tmp, n);
-    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0f, u_nao, n, tmp, n, 0.0f, f_nao, n);
+            sce[mu * nmo + k] = sc[mu * nmo + k] * (double)w->eps[k];
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0, sce, nmo, sc, nmo, 0.0, f_ao, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, f_ao, n, s_minv, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, s_minv, n, tmp, n, 0.0, f_nao, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, f_nao, n, u_nao, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, u_nao, n, tmp, n, 0.0, f_nao, n);
 
     /* Search 2-center atom pairs (a < b) for bonding NBOs (max eigenvalue of 2-atom P_NAO block >= 1.5) */
     spec->nbo_nbond = 0;
@@ -138,8 +138,8 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
             const int64_t na = a1 - a0, nb = b1 - b0, nab = na + nb;
             if (nab <= 0)
                 continue;
-            float *blk = gdft_take((size_t)(nab * nab) * sizeof(float));
-            float *occ = gdft_take((size_t)nab * sizeof(float));
+            double *blk = gdft_take((size_t)(nab * nab) * sizeof(double));
+            double *occ = gdft_take((size_t)nab * sizeof(double));
             for (int64_t r = 0; r < nab; r++) {
                 const int64_t ir = r < na ? a0 + r : b0 + (r - na);
                 for (int64_t c = 0; c < nab; c++) {
@@ -147,12 +147,12 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                     blk[r * nab + c] = p_bond[ir * n + ic];
                 }
             }
-            gdft_eigh_f32(bl, nab, blk, occ);
+            gdft_eigh(bl, nab, blk, occ);
             for (int64_t k = 0; k < nab && spec->nbo_nbond < _NBO_MAXBOND; k++) {
                 /* Require non-trivial weight on both atoms a and b (delocalized bond) */
                 if (occ[k] < _NBO_BOND_OCC)
                     continue;
-                float wa = 0.0f, wb = 0.0f;
+                double wa = 0.0, wb = 0.0;
                 for (int64_t r = 0; r < na; r++)
                     wa += blk[k * nab + r] * blk[k * nab + r];
                 for (int64_t r = na; r < nab; r++)

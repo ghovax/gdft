@@ -34,7 +34,7 @@ void gdft_bas_free(void *plan);
  * @param[in] npoint Number of grid points in the block.
  * @return Number of active AO basis functions (`nactive`) surviving screening.
  */
-int64_t gdft_bas_scr(void *plan, const float *pts, int64_t npt);
+int64_t gdft_bas_scr(void *plan, const double *pts, int64_t npt);
 /**
  * @brief Return the active shell index array from the last screening pass.
  * @param[in] plan Basis evaluation plan previously screened with `gdft_bas_scr`.
@@ -65,7 +65,7 @@ int64_t gdft_bas_maxatm(const void *plan);
  * @param[out] out Output tensor of shape `(ncomponent, nactive, npoint)` row-major.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_bas_eval(void *plan, const float *pts, int64_t npt, int64_t width, int nthreads, float *out);
+int gdft_bas_eval(void *plan, const double *pts, int64_t npt, int64_t width, int nthreads, double *out);
 /**
  * @brief Evaluate basis derivatives on the fly and project against XC grid densities/gradients.
  *
@@ -85,7 +85,7 @@ int gdft_bas_eval(void *plan, const float *pts, int64_t npt, int64_t width, int 
  * @param[out] out Reduced projection output of shape `(3, nactive)` if `h1 == 0`, or `(6, nactive)` otherwise.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_bas_proj(void *plan, const float *pts, int64_t npt, int64_t width, const int64_t *splits, int nspin, const float *grad, const float *hess, const float *wts, const float *axis_tgts, int h1, int nthreads, float *out);
+int gdft_bas_proj(void *plan, const double *pts, int64_t npt, int64_t width, const int64_t *splits, int nspin, const double *grad, const double *hess, const double *wts, const double *axis_tgts, int h1, int nthreads, double *out);
 
 #ifdef __cplusplus
 }

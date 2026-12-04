@@ -16,7 +16,7 @@ extern "C" {
  * @param[out] gradient Dispersion nuclear gradient in Hartree/bohr, shape `(natom, 3)` row-major.
  * @return Dispersion energy in Hartree.
  */
-float gdft_disp(const void *atoms, const void *csts, const float *xyz, float *grad);
+double gdft_disp(const void *atoms, const void *csts, const double *xyz, double *grad);
 /**
  * @brief Compute the PM7 hydrogen-bond correction energy and numerical Cartesian gradient.
  * @param[in] sites Pointer to the `Sites` hydrogen-bonding site descriptor.
@@ -25,7 +25,7 @@ float gdft_disp(const void *atoms, const void *csts, const float *xyz, float *gr
  * @param[out] gradient Hydrogen-bond nuclear gradient in Hartree/bohr, shape `(natom, 3)` row-major.
  * @return Hydrogen-bond correction energy in Hartree.
  */
-float gdft_hbonds(const void *sites, const void *csts, const float *xyz, float *grad);
+double gdft_hbonds(const void *sites, const void *csts, const double *xyz, double *grad);
 /**
  * @brief Compute NDDO two-center one-electron core matrix, two-electron repulsion blocks, and monopoles.
  * @param[in] atoms Pointer to the NDDO `Atoms` descriptor.
@@ -36,7 +36,7 @@ float gdft_hbonds(const void *sites, const void *csts, const float *xyz, float *
  * @param[out] repulsion Packed two-center two-electron repulsion integrals.
  * @param[out] monopoles Pairwise core-core monopole values, shape `(natom, natom)`.
  */
-void gdft_pair_ints(const void *atoms, const void *cfg, const float *xyz, int nthreads, float *core_mat, float *rep, float *monops);
+void gdft_pair_ints(const void *atoms, const void *cfg, const double *xyz, int nthreads, double *core_mat, double *rep, double *monops);
 /**
  * @brief Build the NDDO two-electron Fock contribution (Coulomb and exchange) from packed repulsion integrals.
  * @param[in] atoms Pointer to the NDDO `Atoms` descriptor.
@@ -47,7 +47,7 @@ void gdft_pair_ints(const void *atoms, const void *cfg, const float *xyz, int nt
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] output Two-electron Fock matrices in Hartree, shape `(sets, norb, norb)`.
  */
-void gdft_coul_ex(const void *atoms, const float *total, const float *spin, const float *rep, int64_t sets, int nthreads, float *output);
+void gdft_coul_ex(const void *atoms, const double *total, const double *spin, const double *rep, int64_t sets, int nthreads, double *output);
 /**
  * @brief Evaluate the PM7 pairwise core-core repulsion energy.
  * @param[in] atoms Pointer to the NDDO `Atoms` descriptor.
@@ -56,7 +56,7 @@ void gdft_coul_ex(const void *atoms, const float *total, const float *spin, cons
  * @param[in] monopoles Pairwise monopole integrals from `gdft_pair_ints`, shape `(natom, natom)`.
  * @return Total core-core repulsion energy in Hartree.
  */
-float gdft_core_rep(const void *atoms, const void *csts, const float *xyz, const float *monops);
+double gdft_core_rep(const void *atoms, const void *csts, const double *xyz, const double *monops);
 /**
  * @brief Compute the NDDO electronic + core-repulsion nuclear gradient.
  * @param[in] atoms Pointer to the NDDO `Atoms` descriptor.
@@ -70,7 +70,7 @@ float gdft_core_rep(const void *atoms, const void *csts, const float *xyz, const
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] gradient Nuclear gradient in Hartree/bohr, shape `(natom, 3)` row-major.
  */
-void gdft_pair_grad(const void *atoms, const void *cfg, const void *csts, const float *xyz, const float *total, const float *spin, int64_t spins, float spin_wt, int nthreads, float *grad);
+void gdft_pair_grad(const void *atoms, const void *cfg, const void *csts, const double *xyz, const double *total, const double *spin, int64_t spins, double spin_wt, int nthreads, double *grad);
 /**
  * @brief Run a full PM7 semiempirical SCF single-point calculation (and optional gradient).
  *
@@ -89,7 +89,7 @@ void gdft_pair_grad(const void *atoms, const void *cfg, const void *csts, const 
  * @param[out] converged Convergence flag (`1` if converged, `0` otherwise).
  * @param[out] iterations Number of SCF iterations performed.
  */
-void gdft_pm7_run(const void *model, const float *xyz, const float *restart, int nthreads, float *summary, float *dens, float *coeffs, float *mo_eps, float *fock, float *dip, float *grad, int64_t *converged, int64_t *iters);
+void gdft_pm7_run(const void *model, const double *xyz, const double *restart, int nthreads, double *summary, double *dens, double *coeffs, double *mo_eps, double *fock, double *dip, double *grad, int64_t *converged, int64_t *iters);
 /**
  * @brief Compute the PM7 semi-numerical Cartesian nuclear Hessian.
  * @param[in] model Pointer to the PM7 `Model` struct.
@@ -98,7 +98,7 @@ void gdft_pm7_run(const void *model, const float *xyz, const float *restart, int
  * @param[in] nthreads Number of worker threads.
  * @param[out] hessian Symmetrized Cartesian Hessian in Hartree/bohr@f$^2@f$, shape `(3 * natom, 3 * natom)`.
  */
-void gdft_pm7_hess(const void *model, const float *xyz, const float *dens, int nthreads, float *hess);
+void gdft_pm7_hess(const void *model, const double *xyz, const double *dens, int nthreads, double *hess);
 /**
  * @brief Perform a PM7 wavefunction stability-check orbital rotation along the lowest Hessian mode.
  * @param[in] model Pointer to the PM7 `Model` struct.
@@ -110,7 +110,7 @@ void gdft_pm7_hess(const void *model, const float *xyz, const float *dens, int n
  * @param[out] rotated Rotated MO coefficients, shape `(spins, norb, norb)`.
  * @return Lowest stability Hessian eigenvalue (curvature) in Hartree.
  */
-float gdft_pm7_lrot(const void *model, const float *xyz, const float *coeffs, const float *mo_eps, float angle, int nthreads, float *rot);
+double gdft_pm7_lrot(const void *model, const double *xyz, const double *coeffs, const double *mo_eps, double angle, int nthreads, double *rot);
 /**
  * @brief Assemble the PM7 Fock matrix from core, repulsion, and density matrices.
  * @param[in] model Pointer to the PM7 `Model` struct.
@@ -120,7 +120,7 @@ float gdft_pm7_lrot(const void *model, const float *xyz, const float *coeffs, co
  * @param[in] nthreads Number of worker threads.
  * @param[out] fock Assembled AO Fock matrices in Hartree, shape `(spins, norb, norb)`.
  */
-void gdft_pm7_fock(const void *model, const float *mat, const float *rep, const float *dens, int nthreads, float *fock);
+void gdft_pm7_fock(const void *model, const double *mat, const double *rep, const double *dens, int nthreads, double *fock);
 /**
  * @brief Compute the total PM7 nuclear gradient for a given density matrix.
  * @param[in] model Pointer to the PM7 `Model` struct.
@@ -129,13 +129,13 @@ void gdft_pm7_fock(const void *model, const float *mat, const float *rep, const 
  * @param[in] nthreads Number of worker threads.
  * @param[out] grad Total PM7 nuclear gradient in Hartree/bohr, shape `(natom, 3)`.
  */
-void gdft_pm7_grad(const void *model, const float *xyz, const float *dens, int nthreads, float *grad);
+void gdft_pm7_grad(const void *model, const double *xyz, const double *dens, int nthreads, double *grad);
 /**
  * @brief Add PM7 one-center core energies @f$ U_{ss}, U_{pp}, U_{dd} @f$ to the diagonal of the core matrix.
  * @param[in] model Pointer to the PM7 `Model` struct.
  * @param[in,out] matrix Core Hamiltonian matrix updated in place, shape `(norb, norb)`.
  */
-void gdft_pm7_1c(const void *model, float *mat);
+void gdft_pm7_1c(const void *model, double *mat);
 /**
  * @brief Transform diatomic NDDO integrals from the local diatomic frame into the molecular Cartesian frame.
  * @param[in] displacement Internuclear displacement vector @f$ \mathbf{R}_B - \mathbf{R}_A @f$, length 3.
@@ -144,7 +144,7 @@ void gdft_pm7_1c(const void *model, float *mat);
  * @param[in] forms Orbital angular-momentum/form descriptors.
  * @param[out] out Local-to-molecular frame rotation matrix, shape `(width, width)`.
  */
-void gdft_loc_frame(const float *disp, float dist, int64_t width, const float *forms, float *out);
+void gdft_loc_frame(const double *disp, double dist, int64_t width, const double *forms, double *out);
 
 #ifdef __cplusplus
 }

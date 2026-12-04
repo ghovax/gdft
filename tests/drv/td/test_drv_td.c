@@ -24,7 +24,7 @@ static void t_drv_td(void) {
             ASSERT_TRUE(states[s].ncont > 0);
             for (int k = 0; k < states[s].ncont; k++) {
                 const gdft_excont *c = &states[s].cont[k];
-                ASSERT_TRUE(c->occ < 5 && c->virt >= 5 && (rpa || !c->deexc) && fabsf(c->coeff) > GDFT_EXC_CUT);
+                ASSERT_TRUE(c->occ < 5 && c->virt >= 5 && (rpa || !c->deexc) && fabs(c->coeff) > GDFT_EXC_CUT);
                 norm += (c->deexc ? -1.0 : 1.0) * c->coeff * c->coeff;
             }
             ASSERT_TRUE(norm > 0.4 && norm < 0.501);
@@ -58,7 +58,7 @@ static void functional_roots_cover_spins(const g16_func *f) {
         ASSERT_NEAR(states[s].ha * 27.211386245988, EV[s], 1e-3);
         ASSERT_EQ(states[s].mult, MULT[s]);
         if (MULT[s] == 3)
-            ASSERT_TRUE(states[s].osc == 0.0f);
+            ASSERT_TRUE(states[s].osc == 0.0);
     }
     ASSERT_NEAR(states[5].osc, 0.0784, 5e-4);
     /* a smaller buffer keeps the lowest states */

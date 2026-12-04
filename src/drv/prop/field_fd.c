@@ -50,14 +50,14 @@ static int field_dipole(const gdft_job *job, int axis, double f, double *mu) {
     const int cap = 64 * natm + 16;
     gdft_prop prop = { 0 };
     prop.cap = cap;
-    prop.eps = malloc((size_t)cap * sizeof(float));
+    prop.eps = malloc((size_t)cap * sizeof(double));
     prop.irr = malloc((size_t)cap * sizeof(int));
     prop.guess = malloc((size_t)cap * sizeof(int));
-    prop.cond = malloc((size_t)natm * (size_t)natm * sizeof(float));
-    prop.eps_b = malloc((size_t)cap * sizeof(float));
+    prop.cond = malloc((size_t)natm * (size_t)natm * sizeof(double));
+    prop.eps_b = malloc((size_t)cap * sizeof(double));
     prop.irr_b = malloc((size_t)cap * sizeof(int));
     prop.guess_b = malloc((size_t)cap * sizeof(int));
-    prop.spin = malloc((size_t)natm * (size_t)natm * sizeof(float));
+    prop.spin = malloc((size_t)natm * (size_t)natm * sizeof(double));
     if (!prop.eps || !prop.irr || !prop.guess || !prop.cond || !prop.eps_b || !prop.irr_b || !prop.guess_b
         || !prop.spin) {
         free(prop.eps), free(prop.irr), free(prop.guess), free(prop.cond);

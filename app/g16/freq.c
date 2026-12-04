@@ -12,9 +12,9 @@ static const double PLANCK = GDFT_PLANCK_JS, BOLTZMANN = GDFT_BOLTZMANN_JK, LIGH
 static const double HARTREE = GDFT_HARTREE_J, BOHR = GDFT_BOHR_M, DALTON = GDFT_DALTON_KG;
 static const double AVOGADRO = GDFT_AVOGADRO, ATM_PA = GDFT_ATM_PA, CALORIE = GDFT_CALORIE_J;
 /* km/mol of a squared dipole derivative per dalton, in atomic units */
-static const float IR_FAC = 974.88011f;
+static const double IR_FAC = 974.88011;
 /* a rigid motion below this share of the largest one vanishes, as the rotation about the axis of a linear molecule */
-static const float RIGID_TOL = 1e-3f;
+static const double RIGID_TOL = 1e-3;
 /* moment of inertia, dalton bohr^2, of the axis of a linear molecule */
 static const double LINEAR_TOL = 1e-3;
 /* vibrational temperature, kelvin, below which a mode is listed on its own */
@@ -22,7 +22,7 @@ static const double LOW_MODE = 893.0;
 
 typedef struct {
     int natm, nx, nmode, rank;
-    float *mass, *xyz, *hess, *dipd, *rigid, *wnum, *low, *modes, *ir, *raman, *depol_p, *depol_u;
+    double *mass, *xyz, *hess, *dipd, *rigid, *wnum, *low, *modes, *ir, *raman, *depol_p, *depol_u;
     int has_raman;
 } vib_t;
 
@@ -37,31 +37,31 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
     const gjf_job *in = t->in;
     const int natm = in->natm, nx = 3 * natm;
     v->natm = natm, v->nx = nx;
-    v->mass = malloc((size_t)natm * sizeof(float));
-    v->xyz = malloc((size_t)nx * sizeof(float));
-    v->hess = malloc((size_t)(nx * nx) * sizeof(float));
-    v->dipd = malloc((size_t)(3 * nx) * sizeof(float));
-    v->rigid = calloc((size_t)(6 * nx), sizeof(float));
-    v->wnum = calloc((size_t)nx, sizeof(float));
-    v->low = calloc((size_t)nx, sizeof(float));
-    v->modes = calloc((size_t)(nx * nx), sizeof(float));
-    v->ir = calloc((size_t)nx, sizeof(float));
+    v->mass = malloc((size_t)natm * sizeof(double));
+    v->xyz = malloc((size_t)nx * sizeof(double));
+    v->hess = malloc((size_t)(nx * nx) * sizeof(double));
+    v->dipd = malloc((size_t)(3 * nx) * sizeof(double));
+    v->rigid = calloc((size_t)(6 * nx), sizeof(double));
+    v->wnum = calloc((size_t)nx, sizeof(double));
+    v->low = calloc((size_t)nx, sizeof(double));
+    v->modes = calloc((size_t)(nx * nx), sizeof(double));
+    v->ir = calloc((size_t)nx, sizeof(double));
     if (!v->mass || !v->xyz || !v->hess || !v->dipd || !v->rigid || !v->wnum || !v->low || !v->modes || !v->ir)
         return -1;
     for (int a = 0; a < natm; a++)
-        v->mass[a] = in->iso_mass[a] > 0.0 ? (float)in->iso_mass[a] : gdft_pg_mass(in->z[a]);
+        v->mass[a] = in->iso_mass[a] > 0.0 ? (double)in->iso_mass[a] : gdft_pg_mass(in->z[a]);
     for (int i = 0; i < nx; i++)
-        v->xyz[i] = (float)xyz[i];
+        v->xyz[i] = (double)xyz[i];
     for (int i = 0; i < nx * nx; i++)
-        v->hess[i] = (float)res->freq->hess[i];
+        v->hess[i] = (double)res->freq->hess[i];
     for (int i = 0; i < 3 * nx; i++)
-        v->dipd[i] = (float)res->freq->dipd[i];
+        v->dipd[i] = (double)res->freq->dipd[i];
     int64_t rank = 0;
     if (gdft_rigid_modes(t->bl, natm, v->mass, v->xyz, RIGID_TOL, v->rigid, &rank))
         return -1;
     v->rank = (int)rank, v->nmode = nx - (int)rank;
-    const float fac = (float)wnum_factor(), energy = (float)(PLANCK * LIGHT / HARTREE);
-    float zpe = 0.0f;
+    const double fac = (double)wnum_factor(), energy = (double)(PLANCK * LIGHT / HARTREE);
+    double zpe = 0.0;
     /* every motion for the list of low frequencies, then the vibrations alone */
     if (gdft_harm(t->bl, natm, v->mass, v->hess, v->rigid, 0, NULL, fac, energy, IR_FAC, v->low, NULL, &zpe, NULL))
         return -1;
@@ -70,9 +70,9 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
         return -1;
     if (res->freq->polard && v->nmode > 0) {
         v->has_raman = 1;
-        v->raman = calloc((size_t)v->nmode, sizeof(float));
-        v->depol_p = calloc((size_t)v->nmode, sizeof(float));
-        v->depol_u = calloc((size_t)v->nmode, sizeof(float));
+        v->raman = calloc((size_t)v->nmode, sizeof(double));
+        v->depol_p = calloc((size_t)v->nmode, sizeof(double));
+        v->depol_u = calloc((size_t)v->nmode, sizeof(double));
         if (!v->raman || !v->depol_p || !v->depol_u)
             return -1;
         const double a0 = BOHR * 1e10, a04 = a0 * a0 * a0 * a0;
@@ -88,16 +88,16 @@ static int analyse(vib_t *v, const g16_trace *t, const gdft_res *res, const doub
             const double dxy = 0.5 * (p[1] + p[3]), dxz = 0.5 * (p[2] + p[6]), dyz = 0.5 * (p[5] + p[7]);
             const double g2 = 0.5 * (dxx * dxx + dyy * dyy + dzz * dzz + 6.0 * (dxy * dxy + dxz * dxz + dyz * dyz));
             const double a2 = 45.0 * alpha * alpha;
-            v->raman[k] = (float)((a2 + 7.0 * g2) * a04);
-            v->depol_p[k] = (float)(a2 + 4.0 * g2 > 0.0 ? 3.0 * g2 / (a2 + 4.0 * g2) : 0.0);
-            v->depol_u[k] = (float)(a2 + 7.0 * g2 > 0.0 ? 6.0 * g2 / (a2 + 7.0 * g2) : 0.0);
+            v->raman[k] = (double)((a2 + 7.0 * g2) * a04);
+            v->depol_p[k] = (double)(a2 + 4.0 * g2 > 0.0 ? 3.0 * g2 / (a2 + 4.0 * g2) : 0.0);
+            v->depol_u[k] = (double)(a2 + 7.0 * g2 > 0.0 ? 6.0 * g2 / (a2 + 7.0 * g2) : 0.0);
         }
     }
     return 0;
 }
 
 /* irrep of one normal mode under the abelian group of the molecule, "?A" when it has none */
-static void mode_label(const g16_trace *t, const vib_t *v, const float *mode, char *out, size_t cap) {
+static void mode_label(const g16_trace *t, const vib_t *v, const double *mode, char *out, size_t cap) {
     const gjf_job *in = t->in;
     snprintf(out, cap, "A");
     if (in->nosymm)
@@ -203,7 +203,7 @@ static void print_modes(const g16_trace *t, const vib_t *v) {
         for (int a = 0; a < v->natm; a++) {
             fprintf(out, "%6d%4d", a + 1, t->in->z[a]);
             for (int k = 0; k < n; k++) {
-                const float *d = v->modes + (first + k) * v->nx + 3 * a;
+                const double *d = v->modes + (first + k) * v->nx + 3 * a;
                 if (t->in->freq_hpmodes)
                     fprintf(out, "  %9.5f%9.5f%9.5f", d[0], d[1], d[2]);
                 else
@@ -348,11 +348,11 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
     const double per_wnum = PLANCK * LIGHT / BOLTZMANN;
     const double fscale = in->freq_scale > 0.0 ? in->freq_scale : 1.0;
     for (int k = 0; k < nmode; k++) {
-        if (v->wnum[k] < 0.0f) {
+        if (v->wnum[k] < 0.0) {
             nimag++;
             continue;
         }
-        const float w_sc = (float)((double)v->wnum[k] * fscale);
+        const double w_sc = (double)((double)v->wnum[k] * fscale);
         const double th = per_wnum * (double)w_sc, x = th / temp, decay = -expm1(-x);
         double e = 0.0, s = 0.0;
         gdft_vib_terms(1, &w_sc, temp, 0.0, PLANCK * LIGHT / HARTREE, HARTREE / PLANCK, &e, &s);
@@ -501,7 +501,7 @@ int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz) {
     fprintf(out, "\n");
     int nimag = 0;
     for (int k = 0; k < v.nmode; k++)
-        nimag += v.wnum[k] < 0.0f;
+        nimag += v.wnum[k] < 0.0;
     if (nimag)
         fprintf(out, " ******%5d imaginary frequencies (negative Signs) ****** \n", nimag);
     if (v.nmode)

@@ -393,19 +393,19 @@ typedef struct {
     int n_libxc;
     xc_func_type xcf[2];
     int64_t kinds[2];
-    float wts[2];
+    double wts[2];
     void *handles[2];
     void *fns[2];
     int n_fxc;
     xc_func_type pol[2];
     int fxc_kinds[2];
-    float fxc_wts[2];
+    double fxc_wts[2];
     void *pol_handles[2];
     void *vxc[2], *fxc[2], *kxc[2];
     gdft_func func;
 } func_setup_t;
 
-static void init_fxc_pol(func_setup_t *fs, int n, const int ids[2], const float wts[2], int kind) {
+static void init_fxc_pol(func_setup_t *fs, int n, const int ids[2], const double wts[2], int kind) {
     fs->n_fxc = n;
     for (int i = 0; i < n; i++) {
         xc_func_init(&fs->pol[i], ids[i], XC_POLARIZED);
@@ -445,7 +445,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         xc_func_init(&fs->xcf[0], 1, XC_UNPOLARIZED); /* XC_LDA_X */
         xc_func_init(&fs->xcf[1], 7, XC_UNPOLARIZED); /* XC_LDA_C_VWN */
         fs->kinds[0] = fs->kinds[1] = GDFT_XC_LDA;
-        fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->wts[0] = fs->wts[1] = 1.0;
         fs->fns[0] = fs->fns[1] = (void *)xc_lda_exc_vxc;
     } else if (fid == FUNC_PBE) {
         fs->func.level = 1;
@@ -454,7 +454,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->n_libxc = 0;
         fs->kinds[0] = GDFT_XC_PBE_X; /* built-in SIMD */
         fs->kinds[1] = GDFT_XC_PBE_C;
-        fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->wts[0] = fs->wts[1] = 1.0;
     } else if (fid == FUNC_B3LYP) {
         fs->func.level = 1;
         fs->cnt = 1;
@@ -462,7 +462,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         xc_func_init(&fs->xcf[0], 402, XC_UNPOLARIZED); /* XC_HYB_GGA_XC_B3LYP */
         fs->func.hyb_x = xc_hyb_exx_coef(&fs->xcf[0]);
         fs->kinds[0] = GDFT_XC_B3LYP; /* built-in SIMD when restricted, libxc through the entry below otherwise */
-        fs->wts[0] = 1.0f;
+        fs->wts[0] = 1.0;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_BLYP) {
         fs->func.level = 1;
@@ -472,7 +472,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 131, XC_UNPOLARIZED);
         fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA;
-        fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->wts[0] = fs->wts[1] = 1.0;
         fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_BP86) {
         fs->func.level = 1;
@@ -482,7 +482,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 132, XC_UNPOLARIZED);
         fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA;
-        fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->wts[0] = fs->wts[1] = 1.0;
         fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_TPSS) {
         fs->func.level = 2;
@@ -492,7 +492,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         xc_func_init(&fs->xcf[0], 202, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 231, XC_UNPOLARIZED);
         fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA;
-        fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->wts[0] = fs->wts[1] = 1.0;
         fs->fns[0] = fs->fns[1] = (void *)xc_mgga_exc_vxc;
     } else if (fid == FUNC_M062X) {
         fs->func.level = 2;
@@ -502,7 +502,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         xc_func_init(&fs->xcf[1], 236, XC_UNPOLARIZED);
         fs->func.hyb_x = xc_hyb_exx_coef(&fs->xcf[0]);
         fs->kinds[0] = fs->kinds[1] = GDFT_XC_MGGA;
-        fs->wts[0] = fs->wts[1] = 1.0f;
+        fs->wts[0] = fs->wts[1] = 1.0;
         fs->fns[0] = fs->fns[1] = (void *)xc_mgga_exc_vxc;
     } else if (fid == FUNC_CAM_B3LYP) {
         fs->func.level = 1;
@@ -513,7 +513,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->func.hyb_lr = 0.46;
         fs->func.omega = 0.33;
         fs->kinds[0] = GDFT_XC_GGA;
-        fs->wts[0] = 1.0f;
+        fs->wts[0] = 1.0;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_WB97XD) {
         fs->func.level = 1;
@@ -524,7 +524,7 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->func.hyb_lr = 0.777964;
         fs->func.omega = 0.20;
         fs->kinds[0] = GDFT_XC_GGA;
-        fs->wts[0] = 1.0f;
+        fs->wts[0] = 1.0;
         fs->fns[0] = (void *)xc_gga_exc_vxc;
     } else if (fid == FUNC_B2PLYP) {
         fs->func.level = 1;
@@ -535,8 +535,8 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         xc_func_init(&fs->xcf[0], 106, XC_UNPOLARIZED);
         xc_func_init(&fs->xcf[1], 131, XC_UNPOLARIZED);
         fs->kinds[0] = fs->kinds[1] = GDFT_XC_GGA;
-        fs->wts[0] = 0.47f;
-        fs->wts[1] = 0.73f;
+        fs->wts[0] = 0.47;
+        fs->wts[1] = 0.73;
         fs->fns[0] = fs->fns[1] = (void *)xc_gga_exc_vxc;
     } else { /* FUNC_PBE0 */
         fs->func.level = 1;
@@ -545,55 +545,55 @@ static void init_func(func_id_t fid, func_setup_t *fs) {
         fs->n_libxc = 0;
         fs->kinds[0] = GDFT_XC_PBE_X; /* weighted 0.75 */
         fs->kinds[1] = GDFT_XC_PBE_C;
-        fs->wts[0] = 0.75f;
-        fs->wts[1] = 1.0f;
+        fs->wts[0] = 0.75;
+        fs->wts[1] = 1.0;
     }
     for (int i = 0; i < fs->n_libxc; i++)
         fs->handles[i] = &fs->xcf[i];
     fs->func.xc = (gdft_xcfun) { fs->cnt, fs->kinds, fs->wts, fs->handles, fs->fns };
     if (fid == FUNC_SVWN) {
         const int ids[2] = { 1, 7 };
-        const float w[2] = { 1.0f, 1.0f };
+        const double w[2] = { 1.0, 1.0 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_LDA);
     } else if (fid == FUNC_PBE) {
         const int ids[2] = { 101, 130 };
-        const float w[2] = { 1.0f, 1.0f };
+        const double w[2] = { 1.0, 1.0 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
     } else if (fid == FUNC_B3LYP) {
         const int ids[2] = { 402, 0 };
-        const float w[2] = { 1.0f, 0.0f };
+        const double w[2] = { 1.0, 0.0 };
         init_fxc_pol(fs, 1, ids, w, GDFT_XC_GGA);
     } else if (fid == FUNC_BLYP) {
         const int ids[2] = { 106, 131 };
-        const float w[2] = { 1.0f, 1.0f };
+        const double w[2] = { 1.0, 1.0 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
     } else if (fid == FUNC_BP86) {
         const int ids[2] = { 106, 132 };
-        const float w[2] = { 1.0f, 1.0f };
+        const double w[2] = { 1.0, 1.0 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
     } else if (fid == FUNC_TPSS) {
         const int ids[2] = { 202, 231 };
-        const float w[2] = { 1.0f, 1.0f };
+        const double w[2] = { 1.0, 1.0 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_MGGA);
     } else if (fid == FUNC_M062X) {
         const int ids[2] = { 450, 236 };
-        const float w[2] = { 1.0f, 1.0f };
+        const double w[2] = { 1.0, 1.0 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_MGGA);
     } else if (fid == FUNC_CAM_B3LYP) {
         const int ids[2] = { 433, 0 };
-        const float w[2] = { 1.0f, 0.0f };
+        const double w[2] = { 1.0, 0.0 };
         init_fxc_pol(fs, 1, ids, w, GDFT_XC_GGA);
     } else if (fid == FUNC_WB97XD) {
         const int ids[2] = { 471, 0 };
-        const float w[2] = { 1.0f, 0.0f };
+        const double w[2] = { 1.0, 0.0 };
         init_fxc_pol(fs, 1, ids, w, GDFT_XC_GGA);
     } else if (fid == FUNC_B2PLYP) {
         const int ids[2] = { 106, 131 };
-        const float w[2] = { 0.47f, 0.73f };
+        const double w[2] = { 0.47, 0.73 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
     } else { /* FUNC_PBE0 */
         const int ids[2] = { 101, 130 };
-        const float w[2] = { 0.75f, 1.0f };
+        const double w[2] = { 0.75, 1.0 };
         init_fxc_pol(fs, 2, ids, w, GDFT_XC_GGA);
     }
 }

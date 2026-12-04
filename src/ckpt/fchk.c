@@ -147,8 +147,8 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     put_reals(fp, "Coordinates of each shell", re, 3 * nsh);
     put_real(fp, "SCF Energy", c->energy);
     put_real(fp, "Total Energy", c->energy);
-    const float *const eps[2] = { c->eps, c->eps_b }, *const mo[2] = { c->mo, c->mo_b };
-    const float *const dens[2] = { c->dens, c->spin_dens };
+    const double *const eps[2] = { c->eps, c->eps_b }, *const mo[2] = { c->mo, c->mo_b };
+    const double *const dens[2] = { c->dens, c->spin_dens };
     static const char *const SPIN[2] = { "Alpha", "Beta" };
     static const char *const DENS[2] = { "Total SCF Density", "Spin SCF Density" };
     const int nspin = c->mo_b && c->eps_b && c->spin_dens ? 2 : 1;

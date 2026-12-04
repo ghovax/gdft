@@ -4,7 +4,7 @@
  * _DFIT_METRIC_TOL), and the derivative screening of the fitted gradient (_DFIT_GRAD_TOL). Tightening any of them
  * refines the fit at higher integral cost; loosening past the defaults degrades the fitted Coulomb/exchange the
  * SCF, gradient, and correlated legs consume. */
-static const double _DFIT_TOL = 1e-8, _DFIT_METRIC_TOL = 1e-8, _DFIT_GRAD_TOL = 1e-10;
+static const double _DFIT_TOL = 1e-13, _DFIT_METRIC_TOL = 1e-12, _DFIT_GRAD_TOL = 1e-13;
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
 #include "priv.h"
 
@@ -15,7 +15,7 @@ void gdft_dfit_free(gdft_dfit *d) {
     memset(d, 0, sizeof(*d));
 }
 
-static float *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack) {
+static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack) {
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
     const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : _DFIT_TOL;
@@ -62,7 +62,7 @@ static float *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol
         }
     const int64_t n = m->nao, naux = offs[nsh] - n;
     const int pack = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
-    float *store = NULL;
+    double *store = NULL;
     gdft_metfac mf = { 0 };
     void *opt = NULL;
     ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, nsh, env);
@@ -75,22 +75,22 @@ static float *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol
     return store;
 }
 
-float *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
+double *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
     return dfit_init_impl(ctx, job, m, schwarz, omega, 0);
 }
 
-float *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
+double *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
     return dfit_init_impl(ctx, job, m, schwarz, 0.0, 0);
 }
 
-float *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
+double *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
     return dfit_init_impl(ctx, job, m, schwarz, 0.0, 1);
 }
 
 /* adds the fitted two-electron gradient of the total density; occ holds L_s with D_s = L_s L_s^T of nset orbital
  * sets, D itself for one set and the two spin densities for two */
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
-    const double *dens, const float *const *occ, const int64_t *no, int nset, double *grad) {
+    const double *dens, const double *const *occ, const int64_t *no, int nset, double *grad) {
     const gdft_cint *ci = job->ci;
     /* the kernel takes hyb_x / 4 sum_s tr(D_s K_s), and unrestricted exchange is twice that */
     const double hyb_x = (double)nset * job->func->hyb_x;
@@ -107,7 +107,7 @@ int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, c
 }
 
 int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
-    const float *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad) {
+    const double *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad) {
     const gdft_cint *ci = job->ci;
     const double hyb_x = (double)nset * hyb_lr;
     const int nthreads = job->nthreads;
@@ -127,16 +127,16 @@ int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m
 }
 
 void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
-    const float *store, const float *C, float *bpq) {
+    const double *store, const double *C, double *bpq) {
     const gdft_mark amark = gdft_arena_mark();
-    float *ca = gdft_take((size_t)(n * m) * sizeof(float));
-    float *tmp = gdft_take((size_t)(n * m) * sizeof(float));
+    double *ca = gdft_take((size_t)(n * m) * sizeof(double));
+    double *tmp = gdft_take((size_t)(n * m) * sizeof(double));
     for (int64_t mu = 0; mu < n; mu++)
         for (int64_t p = 0; p < m; p++)
             ca[mu * m + p] = C[mu * nmo + core + p];
     for (int64_t P = 0; P < nfit; P++) {
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, store + P * n * n, n, ca, m, 0.0f, tmp, m);
-        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0f, ca, m, tmp, m, 0.0f, bpq + P * m * m, m);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, store + P * n * n, n, ca, m, 0.0, tmp, m);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp, m, 0.0, bpq + P * m * m, m);
     }
     gdft_arena_free(amark);
 }

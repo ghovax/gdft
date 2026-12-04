@@ -69,28 +69,28 @@ static void probe(const char *tag, const void *opaque) {
         }
         put("C", 'd', w->C, n * c->nmo);
         put("eps", 'd', w->eps, c->nmo);
-        put("dfb", 'f', w->dfb, c->nfit * nn);
-        put("ovlp_d", 'f', c->nuc->ovlp_d, nx * nn);
-        put("fock_d", 'f', c->nuc->fock_d, nx * nn);
-        put("eps_d", 'f', c->nuc->eps_d, nx * c->nmo);
-        put("p_oo", 'f', c->p_oo[0], o * o);
-        put("p_vv", 'f', c->p_vv[0], v * v);
-        put("p_unrel", 'f', c->p_unrel[0], nn);
-        put("p_tot", 'f', c->p_tot[0], nn);
-        put("v_unrel", 'f', c->v_unrel[0], nn);
-        put("rhs", 'f', c->rhs, c->dim);
-        put("z", 'f', c->z_sol, c->dim);
-        put("l_ov", 'f', c->l_ov, c->dim);
-        put("w_mp2", 'f', c->w_mp2, nn);
-        put("wts", 'f', c->wts, c->naux * nn);
-        put("metric", 'f', c->metric_f, c->naux * c->naux);
+        put("dfb", 'd', w->dfb, c->nfit * nn);
+        put("ovlp_d", 'd', c->nuc->ovlp_d, nx * nn);
+        put("fock_d", 'd', c->nuc->fock_d, nx * nn);
+        put("eps_d", 'd', c->nuc->eps_d, nx * c->nmo);
+        put("p_oo", 'd', c->p_oo[0], o * o);
+        put("p_vv", 'd', c->p_vv[0], v * v);
+        put("p_unrel", 'd', c->p_unrel[0], nn);
+        put("p_tot", 'd', c->p_tot[0], nn);
+        put("v_unrel", 'd', c->v_unrel[0], nn);
+        put("rhs", 'd', c->rhs, c->dim);
+        put("z", 'd', c->z_sol, c->dim);
+        put("l_ov", 'd', c->l_ov, c->dim);
+        put("w_mp2", 'd', c->w_mp2, nn);
+        put("wts", 'd', c->wts, c->naux * nn);
+        put("metric", 'd', c->metric_f, c->naux * c->naux);
     } else if (!strcmp(tag, "explicit")) {
-        put("h_d", 'f', c->h_d, nx * nn);
+        put("h_d", 'd', c->h_d, nx * nn);
         put("h_expl", 'd', c->h_mp2, nx * nx);
         put("h_expl_u", 'd', c->h_u, c->h_u ? nxu * nx : 0);
     } else if (!strcmp(tag, "weights")) {
-        put("dp_tot", 'f', c->p_tot_x_s, nxu * nn);
-        put("dw_mp2", 'f', c->w_mp2_x, nxu * nn);
+        put("dp_tot", 'd', c->p_tot_x_s, nxu * nn);
+        put("dw_mp2", 'd', c->w_mp2_x, nxu * nn);
     } else if (!strcmp(tag, "final")) {
         put("h_final", 'd', c->h_mp2, nx * nx);
     }
@@ -145,7 +145,7 @@ typedef struct {
 static double norm_of(const t_arr *a) {
     double sum = 0.0;
     for (int64_t e = 0; e < a->cnt; e++) {
-        const double v = a->type == 'd' ? ((const double *)a->data)[e] : (double)((const float *)a->data)[e];
+        const double v = a->type == 'd' ? ((const double *)a->data)[e] : (double)((const double *)a->data)[e];
         sum += v * v;
     }
     return sqrt(sum);

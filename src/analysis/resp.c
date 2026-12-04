@@ -7,8 +7,8 @@
 #include <stdint.h>
 #include <string.h>
 
-void gdft_ana_mov3(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, const float *occ,
-    const float *virt, const float *op_ao, float *out_ov) {
+void gdft_ana_mov3(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, const double *occ,
+    const double *virt, const double *op_ao, double *out_ov) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     GDFT_SPAN_N("nocc", nocc);
@@ -16,19 +16,19 @@ void gdft_ana_mov3(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvi
     if (nao <= 0 || nocc <= 0 || nvirt <= 0)
         return;
     const gdft_mark mark = gdft_arena_mark();
-    float *half = gdft_take((size_t)(nocc * nao) * sizeof(float));
+    double *half = gdft_take((size_t)(nocc * nao) * sizeof(double));
     const size_t stride_ao = (size_t)(nao * nao);
     const size_t stride_ov = (size_t)(nocc * nvirt);
     for (int axis = 0; axis < 3; axis++) {
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nocc, nao, nao, 1.0F, occ, nocc, op_ao + axis * stride_ao, nao, 0.0F,
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nocc, nao, nao, 1.0, occ, nocc, op_ao + axis * stride_ao, nao, 0.0,
             half, nao);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nocc, nvirt, nao, 1.0F, half, nao, virt, nvirt, 0.0F,
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nocc, nvirt, nao, 1.0, half, nao, virt, nvirt, 0.0,
             out_ov + axis * stride_ov, nvirt);
     }
     gdft_arena_free(mark);
 }
 
-int gdft_tensor_inv(const gdft_blas *blas, float *tensor, float *out_iso, float *out_aniso,
+int gdft_tensor_inv(const gdft_blas *blas, double *tensor, double *out_iso, double *out_aniso,
     int is_shielding) {
     GDFT_SPAN_FN("analysis");
     double sym[9];
@@ -40,56 +40,56 @@ int gdft_tensor_inv(const gdft_blas *blas, float *tensor, float *out_iso, float 
     }
     if (!is_shielding) {
         for (int i = 0; i < 9; i++)
-            tensor[i] = (float)sym[i];
+            tensor[i] = (double)sym[i];
     }
-    *out_iso = (float)((sym[0] + sym[4] + sym[8]) / 3.0);
+    *out_iso = (double)((sym[0] + sym[4] + sym[8]) / 3.0);
     if (gdft_eigh(blas, 3, sym, evals))
         return 1;
     if (is_shielding) {
-        *out_aniso = (float)(evals[2] - 0.5 * (evals[0] + evals[1]));
+        *out_aniso = (double)(evals[2] - 0.5 * (evals[0] + evals[1]));
     } else {
         const double d01 = evals[0] - evals[1];
         const double d12 = evals[1] - evals[2];
         const double d20 = evals[2] - evals[0];
-        *out_aniso = (float)sqrt(0.5 * (d01 * d01 + d12 * d12 + d20 * d20));
+        *out_aniso = (double)sqrt(0.5 * (d01 * d01 + d12 * d12 + d20 * d20));
     }
     return 0;
 }
 
-void gdft_bpcg_step(int64_t dim, const float *precond, const float *mat_dir, float denom_flr,
-    float *solution, float *resid, float *dirn, float *gamma) {
+void gdft_bpcg_step(int64_t dim, const double *precond, const double *mat_dir, double denom_flr,
+    double *solution, double *resid, double *dirn, double *gamma) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("dim", dim);
     for (int axis = 0; axis < 3; axis++) {
-        const float *dir = dirn + axis * dim;
-        const float *mdir = mat_dir + axis * dim;
-        float *sol = solution + axis * dim;
-        float *res = resid + axis * dim;
+        const double *dir = dirn + axis * dim;
+        const double *mdir = mat_dir + axis * dim;
+        double *sol = solution + axis * dim;
+        double *res = resid + axis * dim;
         double denom = 0.0;
         for (int64_t i = 0; i < dim; i++)
             denom += (double)dir[i] * (double)mdir[i];
-        const float safe_denom = fabsf((float)denom) > denom_flr ? (float)denom : denom_flr;
-        const float alpha = gamma[axis] / safe_denom;
+        const double safe_denom = fabs((double)denom) > denom_flr ? (double)denom : denom_flr;
+        const double alpha = gamma[axis] / safe_denom;
         double gamma_next = 0.0;
         for (int64_t i = 0; i < dim; i++) {
             sol[i] += alpha * dir[i];
-            const float r = res[i] - alpha * mdir[i];
+            const double r = res[i] - alpha * mdir[i];
             res[i] = r;
             gamma_next += (double)r * (double)(r * precond[i]);
         }
-        const float safe_gamma = fabsf(gamma[axis]) > denom_flr ? gamma[axis] : denom_flr;
-        const float beta = (float)gamma_next / safe_gamma;
-        float *dir_mut = dirn + axis * dim;
+        const double safe_gamma = fabs(gamma[axis]) > denom_flr ? gamma[axis] : denom_flr;
+        const double beta = (double)gamma_next / safe_gamma;
+        double *dir_mut = dirn + axis * dim;
         for (int64_t i = 0; i < dim; i++) {
             dir_mut[i] = res[i] * precond[i] + beta * dir_mut[i];
         }
-        gamma[axis] = (float)gamma_next;
+        gamma[axis] = (double)gamma_next;
     }
 }
 
-void gdft_nmr_dens(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, float fac,
-    const float *occ, const float *virt, const float *ovlp_mag, const float *amp,
-    float *out_dens_mag) {
+void gdft_nmr_dens(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvirt, double fac,
+    const double *occ, const double *virt, const double *ovlp_mag, const double *amp,
+    double *out_dens_mag) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     GDFT_SPAN_N("nocc", nocc);
@@ -97,29 +97,29 @@ void gdft_nmr_dens(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvi
     if (nao <= 0 || nocc <= 0 || nvirt <= 0)
         return;
     const gdft_mark mark = gdft_arena_mark();
-    float *half = gdft_take((size_t)(nao * (nocc > nvirt ? nocc : nvirt)) * sizeof(float));
-    float *occ_ovlp = gdft_take((size_t)(nocc * nocc) * sizeof(float));
-    float *orb_resp = gdft_take((size_t)(nao * nao) * sizeof(float));
-    float *oo_proj = gdft_take((size_t)(nao * nao) * sizeof(float));
+    double *half = gdft_take((size_t)(nao * (nocc > nvirt ? nocc : nvirt)) * sizeof(double));
+    double *occ_ovlp = gdft_take((size_t)(nocc * nocc) * sizeof(double));
+    double *orb_resp = gdft_take((size_t)(nao * nao) * sizeof(double));
+    double *oo_proj = gdft_take((size_t)(nao * nao) * sizeof(double));
 
     const size_t stride_ao = (size_t)(nao * nao);
     const size_t stride_ov = (size_t)(nocc * nvirt);
     for (int axis = 0; axis < 3; axis++) {
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nocc, nao, nao, 1.0F, occ, nocc, ovlp_mag + axis * stride_ao, nao, 0.0F,
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nocc, nao, nao, 1.0, occ, nocc, ovlp_mag + axis * stride_ao, nao, 0.0,
             half, nao);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nocc, nocc, nao, 1.0F, half, nao, occ, nocc, 0.0F, occ_ovlp, nocc);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nocc, nocc, nao, 1.0, half, nao, occ, nocc, 0.0, occ_ovlp, nocc);
 
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nvirt, nocc, 1.0F, occ, nocc, amp + axis * stride_ov, nvirt,
-            0.0F, half, nvirt);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nao, nao, nvirt, 1.0F, half, nvirt, virt, nvirt, 0.0F, orb_resp, nao);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nvirt, nocc, 1.0, occ, nocc, amp + axis * stride_ov, nvirt,
+            0.0, half, nvirt);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nao, nao, nvirt, 1.0, half, nvirt, virt, nvirt, 0.0, orb_resp, nao);
 
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nocc, nocc, 1.0F, occ, nocc, occ_ovlp, nocc, 0.0F, half, nocc);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nao, nao, nocc, 1.0F, half, nocc, occ, nocc, 0.0F, oo_proj, nao);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nocc, nocc, 1.0, occ, nocc, occ_ovlp, nocc, 0.0, half, nocc);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nao, nao, nocc, 1.0, half, nocc, occ, nocc, 0.0, oo_proj, nao);
 
-        float *dst = out_dens_mag + axis * stride_ao;
+        double *dst = out_dens_mag + axis * stride_ao;
         for (int64_t i = 0; i < nao; i++) {
             for (int64_t j = 0; j < nao; j++) {
-                const float term = orb_resp[i * nao + j] - orb_resp[j * nao + i] - 0.5F * oo_proj[i * nao + j];
+                const double term = orb_resp[i * nao + j] - orb_resp[j * nao + i] - 0.5 * oo_proj[i * nao + j];
                 dst[i * nao + j] += fac * term;
             }
         }
@@ -127,16 +127,16 @@ void gdft_nmr_dens(const gdft_blas *blas, int64_t nao, int64_t nocc, int64_t nvi
     gdft_arena_free(mark);
 }
 
-void gdft_nmr_contract(int64_t nao, float ppm, const float *dia_int, const float *tot_dens,
-    const float *para_int, const float *dens_mag, float *out_tensor) {
+void gdft_nmr_contract(int64_t nao, double ppm, const double *dia_int, const double *tot_dens,
+    const double *para_int, const double *dens_mag, double *out_tensor) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     const size_t nn = (size_t)(nao * nao);
     for (int a = 0; a < 3; a++) {
         for (int b = 0; b < 3; b++) {
-            const float *d_ab = dia_int + ((size_t)(a * 3 + b)) * nn;
-            const float *p_a = para_int + (size_t)a * nn;
-            const float *dens_b = dens_mag + (size_t)b * nn;
+            const double *d_ab = dia_int + ((size_t)(a * 3 + b)) * nn;
+            const double *p_a = para_int + (size_t)a * nn;
+            const double *dens_b = dens_mag + (size_t)b * nn;
             double dia = 0.0;
             double para = 0.0;
             for (int64_t i = 0; i < nao; i++) {
@@ -145,7 +145,7 @@ void gdft_nmr_contract(int64_t nao, float ppm, const float *dia_int, const float
                     para += (double)p_a[i * nao + j] * (double)dens_b[j * nao + i];
                 }
             }
-            out_tensor[a * 3 + b] = (float)((double)ppm * (dia - 0.5 * para));
+            out_tensor[a * 3 + b] = (double)((double)ppm * (dia - 0.5 * para));
         }
     }
 }

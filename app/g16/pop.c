@@ -3,8 +3,8 @@
 #include <math.h>
 #include <string.h>
 
-#define DEBYE 2.541746473f
-#define BOHR_PER_ANG 1.8897261246f
+#define DEBYE 2.541746473
+#define BOHR_PER_ANG 1.8897261246
 
 static void print_irr(FILE *out, const gdft_prop *p, const int *irr, int cnt, const char *label) {
     for (int i = 0; i < cnt; i++) {
@@ -19,7 +19,7 @@ static void print_irr(FILE *out, const gdft_prop *p, const int *irr, int cnt, co
         fprintf(out, "\n");
 }
 
-static void print_eigs(FILE *out, const char *spin, const float *eps, int cnt, const char *kind) {
+static void print_eigs(FILE *out, const char *spin, const double *eps, int cnt, const char *kind) {
     for (int i = 0; i < cnt; i++) {
         if (i % 5 == 0)
             fprintf(out, "%s%s %5s eigenvalues -- ", i ? "\n" : "", spin, kind);
@@ -30,7 +30,7 @@ static void print_eigs(FILE *out, const char *spin, const float *eps, int cnt, c
 }
 
 /* a (natm, natm) matrix in blocks of six columns */
-static void print_atoms(FILE *out, const gjf_job *in, const float *mat) {
+static void print_atoms(FILE *out, const gjf_job *in, const double *mat) {
     for (int first = 0; first < in->natm; first += 6) {
         fprintf(out, "%16d", first + 1);
         for (int b = first + 1; b < first + 6 && b < in->natm; b++)
@@ -46,7 +46,7 @@ static void print_atoms(FILE *out, const gjf_job *in, const float *mat) {
 }
 
 /* one atom per line, the charge and for two spins its spin density */
-static void print_cols(FILE *out, const gjf_job *in, float (*val)[GJF_MAXATM], int ncol, int heavy) {
+static void print_cols(FILE *out, const gjf_job *in, double (*val)[GJF_MAXATM], int ncol, int heavy) {
     fprintf(out, "%16d", 1);
     if (ncol == 2)
         fprintf(out, "%11d", 2);
@@ -62,16 +62,16 @@ static void print_cols(FILE *out, const gjf_job *in, float (*val)[GJF_MAXATM], i
 }
 
 static void print_chg(FILE *out, const gjf_job *in, const gdft_prop *p) {
-    float q[2][GJF_MAXATM], total[2] = { 0.0f, 0.0f };
+    double q[2][GJF_MAXATM], total[2] = { 0.0, 0.0 };
     const int ncol = p->nspin == 2 ? 2 : 1;
     const char *what = ncol == 2 ? "Mulliken charges and spin densities" : "Mulliken charges";
     for (int a = 0; a < in->natm; a++) {
-        float pop = 0.0f, spin = 0.0f;
+        double pop = 0.0, spin = 0.0;
         for (int b = 0; b < in->natm; b++)
             pop += p->cond[a * in->natm + b];
         for (int b = 0; ncol == 2 && b < in->natm; b++)
             spin += p->spin[a * in->natm + b];
-        q[0][a] = (float)(in->z[a] - in->ncore[a]) - pop, q[1][a] = spin;
+        q[0][a] = (double)(in->z[a] - in->ncore[a]) - pop, q[1][a] = spin;
         total[0] += q[0][a], total[1] += spin;
     }
     fprintf(out, " %s:\n", what);
@@ -94,15 +94,15 @@ static void print_chg(FILE *out, const gjf_job *in, const gdft_prop *p) {
                 near = b, best = r2;
         }
         for (int k = 0; near >= 0 && k < ncol; k++)
-            q[k][near] += q[k][a], q[k][a] = 0.0f;
+            q[k][near] += q[k][a], q[k][a] = 0.0;
     }
     fprintf(out, " %s with hydrogens summed into heavy atoms:\n", what);
     print_cols(out, in, q, ncol, 1);
 }
 
 /* "XX=      value" entries, per_line to a line */
-static void print_terms(FILE *out, const float *vals, const char *const *names, int cnt, int per_line, int width,
-    float unit) {
+static void print_terms(FILE *out, const double *vals, const char *const *names, int cnt, int per_line, int width,
+    double unit) {
     for (int k = 0; k < cnt; k++)
         fprintf(out, "%*s=%20.4f%s", width, names[k], vals[k] * unit, (k + 1) % per_line && k + 1 < cnt ? "" : "\n");
 }
@@ -144,17 +144,17 @@ static void print_moms(FILE *out, const gjf_job *in, const gdft_prop *p) {
         "YYXZ",
         "ZZXY",
     };
-    const float ang = 1.0f / BOHR_PER_ANG;
+    const double ang = 1.0 / BOHR_PER_ANG;
     fprintf(out, " Electronic spatial extent (au):  <R**2>=%20.4f\n", p->r2);
-    fprintf(out, " Charge=%20.4f electrons\n", (float)in->charge);
-    const float *mu = p->mom, tot = sqrtf(mu[0] * mu[0] + mu[1] * mu[1] + mu[2] * mu[2]);
+    fprintf(out, " Charge=%20.4f electrons\n", (double)in->charge);
+    const double *mu = p->mom, tot = sqrt(mu[0] * mu[0] + mu[1] * mu[1] + mu[2] * mu[2]);
     fprintf(out, " Dipole moment (field-independent basis, Debye):\n");
     fprintf(out, "    X=%20.4f    Y=%20.4f    Z=%20.4f  Tot=%20.4f\n", mu[0] * DEBYE, mu[1] * DEBYE, mu[2] * DEBYE,
         tot * DEBYE);
     if (in->level == GJF_TERSE)
         return;
-    const float *quad = p->mom + 3, avg = (quad[0] + quad[1] + quad[2]) / 3.0f;
-    const float traceless[6] = { quad[0] - avg, quad[1] - avg, quad[2] - avg, quad[3], quad[4], quad[5] };
+    const double *quad = p->mom + 3, avg = (quad[0] + quad[1] + quad[2]) / 3.0;
+    const double traceless[6] = { quad[0] - avg, quad[1] - avg, quad[2] - avg, quad[3], quad[4], quad[5] };
     fprintf(out, " Quadrupole moment (field-independent basis, Debye-Ang):\n");
     print_terms(out, quad, LBLS + 3, 6, 3, 5, DEBYE * ang);
     fprintf(out, " Traceless Quadrupole moment (field-independent basis, Debye-Ang):\n");
@@ -239,15 +239,15 @@ void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn) 
         print_atoms(out, in, p->spin);
     }
     if (in->pop_mo && p->mopop && p->nmo > 0) {
-        const float thr = (float)(in->pop_thresh > 0.0 ? in->pop_thresh : 0.01);
+        const double thr = (double)(in->pop_thresh > 0.0 ? in->pop_thresh : 0.01);
         fprintf(out, " Condensed to atoms (MO Mulliken weights >= %.4g):\n", thr);
         for (int s = 0; s < (unres ? 2 : 1); s++) {
-            const float *mw = p->mopop + (size_t)s * (size_t)p->nmo * (size_t)in->natm;
+            const double *mw = p->mopop + (size_t)s * (size_t)p->nmo * (size_t)in->natm;
             for (int m = 0; m < p->nmo; m++) {
                 fprintf(out, " %s MO %4d:", unres ? (s ? "Beta " : "Alpha") : "     ", m + 1);
                 for (int a = 0; a < in->natm; a++) {
-                    const float w = mw[(size_t)m * (size_t)in->natm + (size_t)a];
-                    if (fabsf(w) >= thr)
+                    const double w = mw[(size_t)m * (size_t)in->natm + (size_t)a];
+                    if (fabs(w) >= thr)
                         fprintf(out, " %d(%s)=%.4f", a + 1, g16_symbol(in->z[a]), w);
                 }
                 fprintf(out, "\n");

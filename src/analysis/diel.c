@@ -138,7 +138,7 @@ static inline void _c2s_2d(int li, int lj, int cart_i, int cart_j, const double 
 
 int gdft_diel_iexp(const int *restrict atm, int natm, const int *restrict bas, int nbas,
     const double *restrict env, const int64_t *restrict ao_offs, const double qvec[3], int nthreads,
-    float *restrict out_re, float *restrict out_im) {
+    double *restrict out_re, double *restrict out_im) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nbas", nbas);
     if (!atm || !bas || !env || !ao_offs || !qvec || !out_re || !out_im || natm <= 0 || nbas <= 0)
@@ -151,8 +151,8 @@ int gdft_diel_iexp(const int *restrict atm, int natm, const int *restrict bas, i
         if (l < 0 || l > 4)
             return -2;
     }
-    memset(out_re, 0, (size_t)(nao * nao) * sizeof(float));
-    memset(out_im, 0, (size_t)(nao * nao) * sizeof(float));
+    memset(out_re, 0, (size_t)(nao * nao) * sizeof(double));
+    memset(out_im, 0, (size_t)(nao * nao) * sizeof(double));
 
     const int64_t npair = ((int64_t)nbas * ((int64_t)nbas + 1)) / 2;
     const int nth = (nthreads > 1 ? nthreads : 1);
@@ -235,8 +235,8 @@ int gdft_diel_iexp(const int *restrict atm, int natm, const int *restrict bas, i
                         const int64_t gi = row0 + si;
                         for (int sj = 0; sj < ncq_s; sj++) {
                             const int64_t gj = col0 + sj;
-                            const float vre = (float)sph_re[si * ncq_s + sj];
-                            const float vim = (float)sph_im[si * ncq_s + sj];
+                            const double vre = (double)sph_re[si * ncq_s + sj];
+                            const double vim = (double)sph_im[si * ncq_s + sj];
                             out_re[gi * nao + gj] = vre;
                             out_im[gi * nao + gj] = vim;
                             if (p != q || kp != kq) {
@@ -252,20 +252,20 @@ int gdft_diel_iexp(const int *restrict atm, int natm, const int *restrict bas, i
     return err;
 }
 
-double gdft_diel_volume(const float *restrict rho, const float *restrict wt, const int *restrict pt_atm,
-    int64_t np, int nspin, int natm, float rho_cut, float *restrict vol_atm) {
+double gdft_diel_volume(const double *restrict rho, const double *restrict wt, const int *restrict pt_atm,
+    int64_t np, int nspin, int natm, double rho_cut, double *restrict vol_atm) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("np", np);
     if (!rho || !wt || np <= 0 || (nspin != 1 && nspin != 2))
         return 0.0;
-    const float cut = (rho_cut > 0.0f) ? rho_cut : 1.0e-3f;
+    const double cut = (rho_cut > 0.0) ? rho_cut : 1.0e-3;
     if (vol_atm && natm > 0)
-        memset(vol_atm, 0, (size_t)natm * sizeof(float));
+        memset(vol_atm, 0, (size_t)natm * sizeof(double));
     double vol = 0.0; /* api double accumulator */
     if (nspin == 1) {
         for (int64_t p = 0; p < np; p++) {
             if (rho[p] > cut) {
-                const float w = wt[p];
+                const double w = wt[p];
                 vol += (double)w; /* api double accumulator */
                 if (vol_atm && pt_atm) {
                     const int a = pt_atm[p];
@@ -275,10 +275,10 @@ double gdft_diel_volume(const float *restrict rho, const float *restrict wt, con
             }
         }
     } else {
-        const float *rho_b = rho + np;
+        const double *rho_b = rho + np;
         for (int64_t p = 0; p < np; p++) {
             if (rho[p] + rho_b[p] > cut) {
-                const float w = wt[p];
+                const double w = wt[p];
                 vol += (double)w; /* api double accumulator */
                 if (vol_atm && pt_atm) {
                     const int a = pt_atm[p];
@@ -292,9 +292,9 @@ double gdft_diel_volume(const float *restrict rho, const float *restrict wt, con
 }
 
 double gdft_diel_rpa(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin, const int64_t *restrict nocc,
-    const float *restrict mo, const float *restrict evals, const float *restrict iexp_re,
-    const float *restrict iexp_im, double q_len, double volume, int natm, const int64_t *restrict ao_atm,
-    float *restrict eps_atm) {
+    const double *restrict mo, const double *restrict evals, const double *restrict iexp_re,
+    const double *restrict iexp_im, double q_len, double volume, int natm, const int64_t *restrict ao_atm,
+    double *restrict eps_atm) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     if (!blas || !nocc || !mo || !evals || !iexp_re || !iexp_im || nao <= 0 || nmo <= 0 || (nspin != 1 && nspin != 2)
@@ -312,33 +312,33 @@ double gdft_diel_rpa(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin,
         const int64_t nv = nmo - no;
         if (no <= 0 || nv <= 0)
             continue;
-        const float *cs = mo + (size_t)s * (size_t)(nao * nmo);
-        const float *es = evals + (size_t)s * (size_t)nmo;
+        const double *cs = mo + (size_t)s * (size_t)(nao * nmo);
+        const double *es = evals + (size_t)s * (size_t)nmo;
 
-        float *c_occ = gdft_take((size_t)(nao * no) * sizeof(float));
-        float *c_vir = gdft_take((size_t)(nao * nv) * sizeof(float));
+        double *c_occ = gdft_take((size_t)(nao * no) * sizeof(double));
+        double *c_vir = gdft_take((size_t)(nao * nv) * sizeof(double));
         for (int64_t a = 0; a < nao; a++) {
-            memcpy(c_occ + a * no, cs + a * nmo, (size_t)no * sizeof(float));
-            memcpy(c_vir + a * nv, cs + a * nmo + no, (size_t)nv * sizeof(float));
+            memcpy(c_occ + a * no, cs + a * nmo, (size_t)no * sizeof(double));
+            memcpy(c_vir + a * nv, cs + a * nmo + no, (size_t)nv * sizeof(double));
         }
 
         /* T_re = M_re * C_occ, T_im = M_im * C_occ  (nao x no) */
-        float *t_re = gdft_take((size_t)(nao * no) * sizeof(float));
-        float *t_im = gdft_take((size_t)(nao * no) * sizeof(float));
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nao, 1.0f, iexp_re, nao, c_occ, no, 0.0f, t_re, no);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nao, 1.0f, iexp_im, nao, c_occ, no, 0.0f, t_im, no);
+        double *t_re = gdft_take((size_t)(nao * no) * sizeof(double));
+        double *t_im = gdft_take((size_t)(nao * no) * sizeof(double));
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nao, 1.0, iexp_re, nao, c_occ, no, 0.0, t_re, no);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nao, 1.0, iexp_im, nao, c_occ, no, 0.0, t_im, no);
 
         /* M_cv = C_vir^T * T  (nv x no) */
-        float *m_re = gdft_take((size_t)(nv * no) * sizeof(float));
-        float *m_im = gdft_take((size_t)(nv * no) * sizeof(float));
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, no, nao, 1.0f, c_vir, nv, t_re, no, 0.0f, m_re, no);
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, no, nao, 1.0f, c_vir, nv, t_im, no, 0.0f, m_im, no);
+        double *m_re = gdft_take((size_t)(nv * no) * sizeof(double));
+        double *m_im = gdft_take((size_t)(nv * no) * sizeof(double));
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, no, nao, 1.0, c_vir, nv, t_re, no, 0.0, m_re, no);
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, no, nao, 1.0, c_vir, nv, t_im, no, 0.0, m_im, no);
 
         double sum_s = 0.0; /* api double accumulator */
         for (int64_t c = 0; c < nv; c++) {
             const double ec = (double)es[no + c]; /* api double */
-            const float *mr = m_re + c * no;
-            const float *mi = m_im + c * no;
+            const double *mr = m_re + c * no;
+            const double *mi = m_im + c * no;
             for (int64_t v = 0; v < no; v++) {
                 const double de = ec - (double)es[v] + 1.0e-10; /* api double */
                 const double m2 = (double)mr[v] * (double)mr[v] + (double)mi[v] * (double)mi[v]; /* api double */
@@ -349,28 +349,28 @@ double gdft_diel_rpa(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin,
 
         if (do_atm) {
             /* Atom-decomposed contribution: chi_a = spin_fac * sum_{c,v} Re(m_{cv,a}^* m_{cv}) / (q^2 * de) */
-            float *w_re = gdft_take((size_t)(nv * no) * sizeof(float));
-            float *w_im = gdft_take((size_t)(nv * no) * sizeof(float));
+            double *w_re = gdft_take((size_t)(nv * no) * sizeof(double));
+            double *w_im = gdft_take((size_t)(nv * no) * sizeof(double));
             for (int64_t c = 0; c < nv; c++) {
                 const double ec = (double)es[no + c]; /* api double */
                 for (int64_t v = 0; v < no; v++) {
-                    const float inv_d = (float)(inv_q2 / (ec - (double)es[v] + 1.0e-10));
+                    const double inv_d = (double)(inv_q2 / (ec - (double)es[v] + 1.0e-10));
                     w_re[c * no + v] = m_re[c * no + v] * inv_d;
                     w_im[c * no + v] = m_im[c * no + v] * inv_d;
                 }
             }
             /* U_re = C_vir * W_re, U_im = C_vir * W_im (nao x no) -> sum_v (U_re*T_re + U_im*T_im) per AO! */
-            float *u_re = gdft_take((size_t)(nao * no) * sizeof(float));
-            float *u_im = gdft_take((size_t)(nao * no) * sizeof(float));
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nv, 1.0f, c_vir, nv, w_re, no, 0.0f, u_re, no);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nv, 1.0f, c_vir, nv, w_im, no, 0.0f, u_im, no);
+            double *u_re = gdft_take((size_t)(nao * no) * sizeof(double));
+            double *u_im = gdft_take((size_t)(nao * no) * sizeof(double));
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nv, 1.0, c_vir, nv, w_re, no, 0.0, u_re, no);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nv, 1.0, c_vir, nv, w_im, no, 0.0, u_im, no);
             for (int64_t a = 0; a < nao; a++) {
                 const int64_t atm_id = ao_atm[a];
                 if (atm_id < 0 || atm_id >= natm)
                     continue;
                 double acc = 0.0; /* api double accumulator */
-                const float *ur = u_re + a * no, *ui = u_im + a * no;
-                const float *tr = t_re + a * no, *ti = t_im + a * no;
+                const double *ur = u_re + a * no, *ui = u_im + a * no;
+                const double *tr = t_re + a * no, *ti = t_im + a * no;
                 for (int64_t v = 0; v < no; v++)
                     acc += (double)ur[v] * (double)tr[v] + (double)ui[v] * (double)ti[v];
                 chi_atm[atm_id] += spin_fac * acc;
@@ -381,15 +381,15 @@ double gdft_diel_rpa(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin,
     if (do_atm) {
         const double scale_a = (double)natm / volume; /* api double */
         for (int a = 0; a < natm; a++)
-            eps_atm[a] = (float)(1.0 + chi_atm[a] * scale_a);
+            eps_atm[a] = (double)(1.0 + chi_atm[a] * scale_a);
     }
     gdft_arena_free(mark);
     return 1.0 + chi_tot / volume;
 }
 
 double gdft_diel_sos(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin, const int64_t *restrict nocc,
-    const float *restrict mo, const float *restrict evals, const float *restrict dip_ao, double volume,
-    float *restrict alpha_out) {
+    const double *restrict mo, const double *restrict evals, const double *restrict dip_ao, double volume,
+    double *restrict alpha_out) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
     if (!blas || !nocc || !mo || !evals || !dip_ao || nao <= 0 || nmo <= 0 || (nspin != 1 && nspin != 2)
@@ -405,29 +405,29 @@ double gdft_diel_sos(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin,
         const int64_t nv = nmo - no;
         if (no <= 0 || nv <= 0)
             continue;
-        const float *cs = mo + (size_t)s * (size_t)(nao * nmo);
-        const float *es = evals + (size_t)s * (size_t)nmo;
-        float *c_occ = gdft_take((size_t)(nao * no) * sizeof(float));
-        float *c_vir = gdft_take((size_t)(nao * nv) * sizeof(float));
+        const double *cs = mo + (size_t)s * (size_t)(nao * nmo);
+        const double *es = evals + (size_t)s * (size_t)nmo;
+        double *c_occ = gdft_take((size_t)(nao * no) * sizeof(double));
+        double *c_vir = gdft_take((size_t)(nao * nv) * sizeof(double));
         for (int64_t a = 0; a < nao; a++) {
-            memcpy(c_occ + a * no, cs + a * nmo, (size_t)no * sizeof(float));
-            memcpy(c_vir + a * nv, cs + a * nmo + no, (size_t)nv * sizeof(float));
+            memcpy(c_occ + a * no, cs + a * nmo, (size_t)no * sizeof(double));
+            memcpy(c_vir + a * nv, cs + a * nmo + no, (size_t)nv * sizeof(double));
         }
-        float *tmp = gdft_take((size_t)(nao * no) * sizeof(float));
-        float *dmo[3];
+        double *tmp = gdft_take((size_t)(nao * no) * sizeof(double));
+        double *dmo[3];
         for (int ax = 0; ax < 3; ax++) {
-            dmo[ax] = gdft_take((size_t)(nv * no) * sizeof(float));
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nao, 1.0f, dip_ao + (size_t)ax * nn, nao, c_occ, no,
-                0.0f, tmp, no);
-            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, no, nao, 1.0f, c_vir, nv, tmp, no, 0.0f, dmo[ax], no);
+            dmo[ax] = gdft_take((size_t)(nv * no) * sizeof(double));
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, no, nao, 1.0, dip_ao + (size_t)ax * nn, nao, c_occ, no,
+                0.0, tmp, no);
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, no, nao, 1.0, c_vir, nv, tmp, no, 0.0, dmo[ax], no);
         }
         for (int ax = 0; ax < 3; ax++) {
             for (int bx = ax; bx < 3; bx++) {
                 double sum = 0.0; /* api double accumulator */
                 for (int64_t c = 0; c < nv; c++) {
                     const double ec = (double)es[no + c]; /* api double */
-                    const float *ra = dmo[ax] + c * no;
-                    const float *rb = dmo[bx] + c * no;
+                    const double *ra = dmo[ax] + c * no;
+                    const double *rb = dmo[bx] + c * no;
                     for (int64_t v = 0; v < no; v++) {
                         const double de = ec - (double)es[v] + 1.0e-10; /* api double */
                         sum += ((double)ra[v] * (double)rb[v]) / de;
@@ -441,7 +441,7 @@ double gdft_diel_sos(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin,
     }
     if (alpha_out) {
         for (int i = 0; i < 9; i++)
-            alpha_out[i] = (float)alpha[i];
+            alpha_out[i] = (double)alpha[i];
     }
     const double alpha_iso = (alpha[0] + alpha[4] + alpha[8]) / 3.0; /* api double */
     gdft_arena_free(mark);
@@ -533,31 +533,31 @@ int gdft_ddh_params(gdft_ddh_kind kind, double eps_inf, double rho_bar, double b
     switch (kind) {
     case GDFT_DDH_SVWN:
         out->hyb_x = inv_e;
-        out->w_slater = (float)one_m;
-        out->w_vwn = (float)sq_m;
+        out->w_slater = (double)one_m;
+        out->w_vwn = (double)sq_m;
         break;
     case GDFT_DDH_BLYP:
         out->hyb_x = inv_e;
-        out->w_b88 = (float)one_m;
-        out->w_lyp = (float)sq_m;
+        out->w_b88 = (double)one_m;
+        out->w_lyp = (double)sq_m;
         break;
     case GDFT_DDH_DS_SVWN:
         out->hyb_x = inv_e;
-        out->w_slater = (float)(out->f_scr * one_m);
-        out->w_vwn = (float)sq_m;
+        out->w_slater = (double)(out->f_scr * one_m);
+        out->w_vwn = (double)sq_m;
         break;
     case GDFT_DDH_DS_EX_VWN:
         /* a0 * (1/r) + a_sr * erfc(w r)/r = (a0 + a_sr)*(1/r) - a_sr * erf(w r)/r */
         out->hyb_x = 1.0;
         out->hyb_lr = -one_m;
         out->omega = gdft_ddh_omega_x(rho_bar, es, b);
-        out->w_vwn = (float)sq_m;
+        out->w_vwn = (double)sq_m;
         break;
     case GDFT_DDH_DS_EX_LYP:
         out->hyb_x = 1.0;
         out->hyb_lr = -one_m;
         out->omega = gdft_ddh_omega_x(rho_bar, es, b);
-        out->w_lyp = (float)sq_m;
+        out->w_lyp = (double)sq_m;
         break;
     case GDFT_DDH_DDFT_VWN: {
         const double slater_ratio = (1.0 / 3.0) * one_m; /* api double */
@@ -565,8 +565,8 @@ int gdft_ddh_params(gdft_ddh_kind kind, double eps_inf, double rho_bar, double b
         out->hyb_x = inv_e + a_sr;
         out->hyb_lr = -a_sr;
         out->omega = (2.0 / 3.0) * sqrt(1.0 + 1.0 / (es - 1.0));
-        out->w_slater = (float)(one_m * slater_ratio);
-        out->w_vwn = (float)sq_m;
+        out->w_slater = (double)(one_m * slater_ratio);
+        out->w_vwn = (double)sq_m;
         break;
     }
     default:

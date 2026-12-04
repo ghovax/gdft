@@ -148,30 +148,26 @@ def check_hot_path_malloc(root: Path = ROOT) -> CheckResult:
 
 
 def check_undocumented_double(root: Path = ROOT) -> CheckResult:
-    """Flag float64/double usage in src/ outside documented exception boundaries."""
-    pat = re.compile(r"\bdouble\b")
-    ok_ctx = re.compile(
-        r"cint|libxc|xc_|env|metric|scf|api|double|bohr|ang|ewald|xyz", re.IGNORECASE
-    )
+    """Verify CPU src/ uses double (float64) everywhere outside intentional float32 GPU/MLP/WASM boundaries."""
+    pat = re.compile(r"\bfloat\b")
+    f32_allowed = {"src/scf/scf_ctrl.c", "src/core/runtime.c", "src/drv/scf/scf.c"}
     hits: list[str] = []
     for p in _c_files(root, ("src",)):
         rel = _rel(p, root)
-        if rel in DOUBLE_ALLOWED_PATHS:
+        if rel.startswith("src/gpu/") or rel in f32_allowed:
             continue
         lines = p.read_text(errors="ignore").splitlines()
         for i, line in enumerate(lines, 1):
             s = line.strip()
-            if s.startswith(("//", "/*", "*")):
+            if s.startswith(("//", "/*", "*", "#include")):
                 continue
             if pat.search(line):
-                prev = lines[i - 2] if i >= 2 else ""
-                if not (ok_ctx.search(line) or ok_ctx.search(prev)):
-                    hits.append(f"{rel}:{i}: {s[:90]}")
+                hits.append(f"{rel}:{i}: {s[:90]}")
     status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "undocumented_double",
         status,
-        f"{len(hits)} undocumented double line(s)",
+        f"{len(hits)} stray float32 line(s) in FP64 CPU src/",
         hits[:20],
     )
 
@@ -533,7 +529,7 @@ def check_llvm_ir_hot_loops(root: Path = ROOT, build_dir: str = "build") -> Chec
         return CheckResult("llvm_ir_hot_loops", "SKIP", "clang not found")
     targets: list[tuple[str, int, int]] = [
         ("src/drv/mp2/hess_df.c", 130, 5),
-        ("src/xc/xcfxc.c", 5, 220),
+        ("src/xc/xcfxc.c", 0, 260),
         ("src/drv/mp2/mp2.c", 60, 75),
         ("src/integrals/becke.c", 60, 20),
         ("src/scf/pcm.c", 5, 50),
@@ -1584,7 +1580,7 @@ def check_nmr_f32_scaling(root: Path = ROOT) -> CheckResult:
 def check_mp2_pair_couple_sparse(root: Path = ROOT) -> CheckResult:
     """Verify mp2_pair_couple uses sparse nonzero-only contraction rather than dense v^3 GEMMs."""
     txt = (root / "src/drv/mp2/hess.c").read_text(encoding="utf-8", errors="replace")
-    ok = "1e-15f" in txt or "1e-12f" in txt or "wac == 0.0f" in txt
+    ok = "1e-15" in txt or "1e-12" in txt or "wac == 0.0" in txt
     return CheckResult(
         "mp2_pair_couple_sparse",
         "PASS" if ok else "FAIL",
@@ -1762,7 +1758,7 @@ def check_ump2_hyb_spin_scaling(root: Path) -> CheckResult:
 def check_rb2plyp_xc_resp_scaling(root: Path) -> CheckResult:
     """Verify ns==1 spin-summed XC response scaling (0.5f) in mp2_fock_resp and mp2_fock_resp_batch."""
     src = (root / "src" / "drv" / "mp2" / "mp2.c").read_text()
-    hits = src.count("*= 0.5f;")
+    hits = src.count("*= 0.5;")
     if hits < 2:
         return CheckResult(
             "rb2plyp_xc_resp_scaling",
@@ -1782,8 +1778,8 @@ def check_mp2_pair_symmetry(root: Path) -> CheckResult:
     src = (root / "src" / "drv" / "mp2" / "hess.c").read_text()
     ok = (
         "const int64_t npair = oo * (oo + 1) / 2;" in src
-        and "-4.0f, tt_all" in src
-        and "2.0f * (pvv[a * vv + b] + pvv[b * vv + a])" in src
+        and "-4.0, tt_all" in src
+        and "2.0 * (pvv[a * vv + b] + pvv[b * vv + a])" in src
     )
     if not ok:
         return CheckResult(

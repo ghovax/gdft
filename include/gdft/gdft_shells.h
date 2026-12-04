@@ -87,7 +87,7 @@ void gdft_chg_hess(int64_t same_fn, int64_t cross_fn, double *hess, const int64_
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_chg_vpot(int64_t fn, int64_t opt, float *out, int64_t col_i0, int64_t cols, const int64_t *row_off, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *blks, int64_t nblk, double *grp, int64_t len, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
+void gdft_chg_vpot(int64_t fn, int64_t opt, double *out, int64_t col_i0, int64_t cols, const int64_t *row_off, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *blks, int64_t nblk, double *grp, int64_t len, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /**
  * @brief Compute AO-function and point-charge gradient rows from 3-center derivative integrals via libcint.
  * @param[in] fn libcint 3-center first-derivative integral function ID.
@@ -251,7 +251,7 @@ void gdft_metric_grad(const double *deriv, const double *wts, int64_t naux, doub
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_nuc_grad(int64_t fn, int64_t opt, int64_t wsize, float *out, const int64_t *offs, const float *dens, const int64_t *ao_sh, int64_t n, int64_t npar, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
+void gdft_nuc_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const double *dens, const int64_t *ao_sh, int64_t n, int64_t npar, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /**
  * @brief Compute shell-pair Schwarz integral bounds @f$ Q_{ij} = \sqrt{\max_{a \in i, b \in j} (ab|ab)} @f$ via libcint.
  * @param[in] fn libcint 4-center ERI function identifier.
@@ -330,7 +330,7 @@ int64_t gdft_scr_pairs(const int64_t *offs, int64_t shs, double tol, int64_t *h0
  * @param[out] ao1 Second AO index per flat row.
  * @param[out] off_diag Symmetry factor (`2.0f` if `ao0 != ao1`, `1.0f` on diagonal) per flat row.
  */
-void gdft_row_fns(const int64_t *offs, const int64_t *h0, const int64_t *h1, int64_t npairs, int64_t *ao0, int64_t *ao1, float *off_diag);
+void gdft_row_fns(const int64_t *offs, const int64_t *h0, const int64_t *h1, int64_t npairs, int64_t *ao0, int64_t *ao1, double *off_diag);
 /**
  * @brief Filter shell pairs against density-matrix block maxima above @p tol.
  * @param[in] dens AO density matrix, shape `(n, n)` float32.
@@ -346,7 +346,7 @@ void gdft_row_fns(const int64_t *offs, const int64_t *h0, const int64_t *h1, int
  * @param[in] nthreads Number of OpenMP worker threads.
  * @return Number of surviving active shell pairs.
  */
-int64_t gdft_act_pairs(const float *dens, const int64_t *offs, int64_t n, const int64_t *h0, const int64_t *h1, int64_t npairs, double tol, int64_t *kp0, int64_t *kp1, int64_t *row_off, int64_t nthreads);
+int64_t gdft_act_pairs(const double *dens, const int64_t *offs, int64_t n, const int64_t *h0, const int64_t *h1, int64_t npairs, double tol, int64_t *kp0, int64_t *kp1, int64_t *row_off, int64_t nthreads);
 /**
  * @brief Pack AO matrices into symmetry-weighted flat pair vectors for surface/grid contraction.
  * @param[in] mats Input square AO matrices, shape `(cnt, n, n)` float32.
@@ -359,7 +359,7 @@ int64_t gdft_act_pairs(const float *dens, const int64_t *offs, int64_t n, const 
  * @param[out] pack Packed pair vectors, shape `(cnt, rows)` float32.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_pack_rows(const float *mats, int64_t cnt, int64_t n, const int64_t *ao0, const int64_t *ao1, const float *off_diag, int64_t rows, float *pack, int64_t nthreads);
+void gdft_pack_rows(const double *mats, int64_t cnt, int64_t n, const int64_t *ao0, const int64_t *ao1, const double *off_diag, int64_t rows, double *pack, int64_t nthreads);
 /**
  * @brief Contract packed AO-pair densities with 3-center surface integrals to evaluate electrostatic potentials.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -372,7 +372,7 @@ void gdft_pack_rows(const float *mats, int64_t cnt, int64_t n, const int64_t *ao
  * @param[in] tot Total number of surface points (leading stride of `out`).
  * @param[out] out Evaluated potentials at surface points, shape `(cnt, tot)` float32.
  */
-void gdft_surf_vpot(const void *blas, const float *pack, int64_t cnt, const float *ints, int64_t rows, int64_t pts, int64_t start, int64_t tot, float *out);
+void gdft_surf_vpot(const void *blas, const double *pack, int64_t cnt, const double *ints, int64_t rows, int64_t pts, int64_t start, int64_t tot, double *out);
 /**
  * @brief Contract surface weights/charges with 3-center surface integrals into packed AO-pair rows.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -386,7 +386,7 @@ void gdft_surf_vpot(const void *blas, const float *pack, int64_t cnt, const floa
  * @param[in] acc Non-zero to accumulate (`+=`) into `pack`; 0 to zero-initialize first.
  * @param[in,out] pack Packed AO-pair Fock/potential rows, shape `(cnt, rows)` float32.
  */
-void gdft_surf_rows(const void *blas, const float *wts, int64_t cnt, int64_t tot, int64_t start, const float *ints, int64_t rows, int64_t pts, int64_t acc, float *pack);
+void gdft_surf_rows(const void *blas, const double *wts, int64_t cnt, int64_t tot, int64_t start, const double *ints, int64_t rows, int64_t pts, int64_t acc, double *pack);
 /**
  * @brief Scatter packed AO-pair rows back into symmetric full square float32 AO matrices.
  * @param[in] pack Packed AO-pair rows, shape `(cnt, rows)` float32.
@@ -398,7 +398,7 @@ void gdft_surf_rows(const void *blas, const float *wts, int64_t cnt, int64_t tot
  * @param[out] out Symmetric full AO matrices, shape `(cnt, n, n)` float32.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_scatter_rows(const float *pack, int64_t cnt, int64_t rows, const int64_t *ao0, const int64_t *ao1, int64_t n, float *out, int64_t nthreads);
+void gdft_scatter_rows(const double *pack, int64_t cnt, int64_t rows, const int64_t *ao0, const int64_t *ao1, int64_t n, double *out, int64_t nthreads);
 /**
  * @brief Evaluate near-field 3-center auxiliary integral blocks for grouped shell pairs via libcint.
  * @param[in] fn libcint 3-center integral function identifier.
@@ -485,7 +485,7 @@ void gdft_3c_wts(int64_t fn, int64_t opt, int64_t wsize, double *out, const int6
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_3c_full(int64_t fn, int64_t opt, int64_t wsize, float *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, const int64_t *aux_sh, int64_t npairs, int64_t comp, int64_t n, int64_t naux, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
+void gdft_3c_full(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, const int64_t *aux_sh, int64_t npairs, int64_t comp, int64_t n, int64_t naux, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /**
  * @brief Evaluate screened 3-center derivative integrals into `(comp, n, n, naux)` float32 via libcint.
  * @param[in] fn libcint 3-center derivative integral function ID.
@@ -509,7 +509,7 @@ void gdft_3c_full(int64_t fn, int64_t opt, int64_t wsize, float *out, const int6
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out, const int64_t *offs, const int64_t *ao_sh, const int64_t *aux_sh, int64_t comp, int64_t n, int64_t naux, int64_t pair_sym, const float *schwarz, const float *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads, int64_t ipmode);
+void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const int64_t *ao_sh, const int64_t *aux_sh, int64_t comp, int64_t n, int64_t naux, int64_t pair_sym, const double *schwarz, const double *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads, int64_t ipmode);
 /**
  * @brief Mirror upper-triangular AO indices in a 3-center tensor `(comp, n, n, naux)` to lower-triangular entries.
  * @param[in,out] out 3-center tensor mirrored in place, shape `(comp, n, n, naux)` float32.
@@ -519,7 +519,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, float *out, const int
  * @param[in] trans_axes Non-zero to transpose 3x3 Hessian axis pairs `(a, b) -> (b, a)` when mirroring.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_3c_mirror(float *out, int64_t comp, int64_t n, int64_t naux, int64_t trans_axes, int64_t nthreads);
+void gdft_3c_mirror(double *out, int64_t comp, int64_t n, int64_t naux, int64_t trans_axes, int64_t nthreads);
 /**
  * @brief Evaluate screened 3-center integrals into packed lower-triangular `(naux, stride)` float32 storage via libcint.
  * @param[in] fn libcint 3-center integral function identifier.
@@ -542,9 +542,9 @@ void gdft_3c_mirror(float *out, int64_t comp, int64_t n, int64_t naux, int64_t t
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *aux_sh, int64_t stride, const float *pair_bounds, const float *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
+void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *aux_sh, int64_t stride, const double *pair_bounds, const double *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /** @brief Double-precision variant of gdft_3c_pack. */
-void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *aux_sh, int64_t stride, const float *pair_bounds, const float *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
+void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *aux_sh, int64_t stride, const double *pair_bounds, const double *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /**
  * @brief Compute orbital and auxiliary nuclear gradient rows from 3-center derivative integrals via libcint.
  * @param[in] fn libcint 3-center first-derivative integral function ID.
@@ -568,7 +568,7 @@ void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out, const i
  * @param[in] env libcint `env` buffer.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs, const int64_t *ao_sh, const int64_t *aux_sh, const float *wts, const float *coeff, const float *dens, int64_t nao, const float *schwarz, double tol, float *orb_rows, float *aux_rows, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
+void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs, const int64_t *ao_sh, const int64_t *aux_sh, const double *wts, const double *coeff, const double *dens, int64_t nao, const double *schwarz, double tol, double *orb_rows, double *aux_rows, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /**
  * @brief Query the maximum per-call libcint scratch buffer size (in doubles) across all basis shells.
  * @param[in] fn libcint integral function identifier.

@@ -95,29 +95,29 @@ static void test_big(void) {
 static void *t_arena_thr(void *arg) {
     (void)arg;
     const gdft_mark m = gdft_arena_mark();
-    float *p = (float *)gdft_take(64 * sizeof(float));
+    double *p = (double *)gdft_take(64 * sizeof(double));
     if (p)
-        p[0] = 1.0f;
+        p[0] = 1.0;
     gdft_arena_free(m);
     return NULL;
 }
 
 int main(void) {
     const int64_t own[5] = { 0, 1, 0, 2, 1 };
-    const float rows[5 * 2] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f };
-    float out[3 * 2] = { 0 };
+    const double rows[5 * 2] = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0 };
+    double out[3 * 2] = { 0 };
     gdft_grp_sum(out, 3, own, rows, 5, 2);
-    ASSERT_NEAR(out[0], 6.0f, 1e-6);
-    ASSERT_NEAR(out[1], 8.0f, 1e-6);
-    ASSERT_NEAR(out[2], 12.0f, 1e-6);
-    ASSERT_NEAR(out[3], 14.0f, 1e-6);
-    ASSERT_NEAR(out[4], 7.0f, 1e-6);
-    ASSERT_NEAR(out[5], 8.0f, 1e-6);
+    ASSERT_NEAR(out[0], 6.0, 1e-6);
+    ASSERT_NEAR(out[1], 8.0, 1e-6);
+    ASSERT_NEAR(out[2], 12.0, 1e-6);
+    ASSERT_NEAR(out[3], 14.0, 1e-6);
+    ASSERT_NEAR(out[4], 7.0, 1e-6);
+    ASSERT_NEAR(out[5], 8.0, 1e-6);
 
     const gdft_mark m = gdft_arena_mark();
-    float *buf = (float *)gdft_take(16 * sizeof(float));
+    double *buf = (double *)gdft_take(16 * sizeof(double));
     ASSERT_TRUE(buf != NULL);
-    buf[0] = 42.0f;
+    buf[0] = 42.0;
     gdft_arena_free(m);
 
     const int64_t shapes[][3] = { { 1, 1, 1 }, { 4, 24, 8 }, { 3, 23, 7 }, { 5, 25, 9 }, { 97, 50, 31 },

@@ -26,10 +26,10 @@ typedef enum {
 /* optimizer state "about to start step nstep + 1"; empty while nq is zero */
 typedef struct {
     int32_t nstep, converged, nq, internals, update, clamped, icsize;
-    float trust, pred, fmax;
+    double trust, pred, fmax;
     double e_last;
-    float *hess; /* (nq, nq) */
-    float *q_prev, *g_prev; /* nq */
+    double *hess; /* (nq, nq) */
+    double *q_prev, *g_prev; /* nq */
     void *ic; /* nq internal coordinates of icsize bytes, when internals */
     double *at; /* (natm, 3) geometry of the next step, bohr */
 } gdft_ckopt;
@@ -48,13 +48,13 @@ typedef struct {
     int32_t *cartd; /* one set flag when d shells are Cartesian; else null */
     double energy;
     int32_t nao, nmo;
-    float *mo; /* (nao, nmo), orbitals as columns */
-    float *eps; /* nmo */
-    float *dens; /* (nao, nao) total density */
+    double *mo; /* (nao, nmo), orbitals as columns */
+    double *eps; /* nmo */
+    double *dens; /* (nao, nao) total density */
     /* the next three are present only for an unrestricted wave function, whose mo and eps above are the alpha ones */
-    float *mo_b; /* (nao, nmo) */
-    float *eps_b; /* nmo */
-    float *spin_dens; /* (nao, nao) alpha less beta density */
+    double *mo_b; /* (nao, nmo) */
+    double *eps_b; /* nmo */
+    double *spin_dens; /* (nao, nao) alpha less beta density */
     double *grad; /* (natm, 3) or null */
     int32_t nshell, nprim;
     int32_t *sh_atom, *sh_l, *sh_nprim;

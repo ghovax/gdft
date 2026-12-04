@@ -27,10 +27,10 @@ static inline int gdft_tid(void) {
 }
 #endif
 
-void gdft_unpack_ff(const float *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
-void gdft_unpack_df(const double *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
-void gdft_df_facs(const gdft_blas *blas, const float *stor, const float *rm12, int64_t naux, int64_t nfit,
-    int64_t n, float *facs, int64_t nthreads);
+void gdft_unpack_ff(const double *packed, int64_t count, int64_t size, double *output, int64_t nthreads);
+void gdft_unpack_df(const double *packed, int64_t count, int64_t size, double *output, int64_t nthreads);
+void gdft_df_facs(const gdft_blas *blas, const double *stor, const double *rm12, int64_t naux, int64_t nfit,
+    int64_t n, double *facs, int64_t nthreads);
 
 static int finmet(const double *metric, int64_t n) {
     for (int64_t i = 0; i < n; i++)
@@ -46,7 +46,7 @@ static int finmet(const double *metric, int64_t n) {
  * 0 on failure. This is the fallback of a metric the Cholesky factorization rejects. The factorization is
  * Jacobi-equilibrated: with d_i = V_ii^(-1/2) the matrix D V D has a spectrum of order one, the rejection threshold is
  * relative to its largest magnitude eigenvalue, and d_i is folded back into the factor. */
-int64_t gdft_metric_ifac(const gdft_blas *blas, const double *metric, int64_t n, double tol, float *fac,
+int64_t gdft_metric_ifac(const gdft_blas *blas, const double *metric, int64_t n, double tol, double *fac,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -85,7 +85,7 @@ int64_t gdft_metric_ifac(const gdft_blas *blas, const double *metric, int64_t n,
         kept = n - h0;
         for (int64_t i = 0; i < n; i++)
             for (int64_t c = 0; c < kept; c++)
-                fac[i * kept + c] = (float)(scl[i] * work[(h0 + c) * n + i] / sqrt(vals[h0 + c]));
+                fac[i * kept + c] = (double)(scl[i] * work[(h0 + c) * n + i] / sqrt(vals[h0 + c]));
     }
     gdft_arena_free(mark);
     return kept;
@@ -107,7 +107,7 @@ static void *met_zalloc64(size_t bytes) {
 
 void gdft_metfac_free(gdft_metfac *mf) {
     GDFT_SPAN_FN("ints");
-    free(mf->low), free(mf->scl), free(mf->lowf), free(mf->rm12);
+    if (mf->lowf != mf->low) free(mf->lowf); free(mf->low), free(mf->scl), free(mf->rm12);
     memset(mf, 0, sizeof(*mf));
 }
 
@@ -124,8 +124,7 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
         return 0;
     const size_t n = (size_t)naux;
     double *low = met_alloc64(n * n * sizeof(double)), *scl = met_alloc64(n * sizeof(double));
-    float *lowf = met_alloc64(n * n * sizeof(float));
-    if (low && scl && lowf) {
+    if (low && scl) {
         for (size_t i = 0; i < n; i++)
             scl[i] = 1.0 / sqrt(metric[i * n + i]);
 #pragma omp parallel num_threads(nthreads)
@@ -150,19 +149,12 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
         for (size_t i = 0; good && i < n; i++)
             good = low[i * n + i] > sqrt(tol);
         if (good) {
-#pragma omp parallel num_threads(nthreads)
-            {
-                GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
-                for (int64_t i = 0; i < naux * naux; i++)
-                    lowf[i] = (float)low[i];
-            }
-            mf->low = low, mf->scl = scl, mf->lowf = lowf, mf->nfit = naux;
+            mf->low = low, mf->scl = scl, mf->lowf = low, mf->nfit = naux;
             return naux;
         }
     }
-    free(low), free(scl), free(lowf);
-    mf->rm12 = met_zalloc64(n * n * sizeof(float));
+    free(low), free(scl);
+    mf->rm12 = met_zalloc64(n * n * sizeof(double));
     if (mf->rm12)
         mf->nfit = gdft_metric_ifac(blas, metric, naux, tol, mf->rm12, nthreads);
     if (mf->nfit <= 0)
@@ -188,13 +180,13 @@ void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, 
 
 /* x (cnt, naux) <- R x of projections onto the orthonormal factors, R = D L^-T, Cholesky factors only. Float32 holds
  * here, unlike in gdft_metfac_solve: the result feeds gradient weights, not the SCF fixed point. */
-void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, int64_t cnt) {
+void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
-    blas->strsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0f, mf->lowf, n, x, n);
+    blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0, mf->lowf, n, x, n);
     for (int64_t m = 0; m < cnt; m++)
         for (int64_t p = 0; p < n; p++)
-            x[m * n + p] *= (float)mf->scl[p];
+            x[m * n + p] *= (double)mf->scl[p];
 }
 
 enum { TRSM_NB = 64 }; /* right-hand sides of one threaded triangular solve (L2-resident, 8x lower RSS) */
@@ -203,7 +195,7 @@ static inline void put_raw(void *raw, int wide, int64_t at, double val) {
     if (wide)
         ((double *)raw)[at] = val;
     else
-        ((float *)raw)[at] = (float)val;
+        ((double *)raw)[at] = (double)val;
 }
 
 /* facs transform raw <- L^-1 D raw (naux, pairs), threads owning column blocks. The block is solved in double against
@@ -240,7 +232,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 double *restrict bp = blk + p * wid;
                 GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++) {
-                    const double v = wide_in ? ((const double *)raw)[at + e] : (double)((const float *)raw)[at + e];
+                    const double v = wide_in ? ((const double *)raw)[at + e] : (double)((const double *)raw)[at + e];
                     col_nz[e] |= (unsigned char)(v != 0.0);
                     bp[e] = sp * v;
                 }
@@ -284,7 +276,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
 }
 
 /* x (naux, m) <- R x = D L^-T x in place via double-precision dtrsm, Cholesky factors only */
-void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads) {
+void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
     if (!mf->low || m <= 0 || n <= 0)
@@ -300,10 +292,10 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
         for (int64_t h0 = 0; h0 < m; h0 += TRSM_NB) {
             const int64_t wid = m - h0 < TRSM_NB ? m - h0 : TRSM_NB;
             if (!blk) {
-                blas->strsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0f, mf->lowf, n, x + h0, m);
+                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0, mf->lowf, n, x + h0, m);
                 for (int64_t p = 0; p < n; p++) {
-                    const float s = (float)mf->scl[p];
-                    float *restrict xp = x + p * m + h0;
+                    const double s = (double)mf->scl[p];
+                    double *restrict xp = x + p * m + h0;
                     GDFT_SIMD_GCC(omp simd)
                     for (int64_t e = 0; e < wid; e++)
                         xp[e] *= s;
@@ -311,7 +303,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
                 continue;
             }
             for (int64_t p = 0; p < n; p++) {
-                const float *restrict xp = x + p * m + h0;
+                const double *restrict xp = x + p * m + h0;
                 double *restrict bp = blk + p * wid;
                 GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++)
@@ -321,11 +313,11 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
             const double *restrict scl = mf->scl;
             for (int64_t p = 0; p < n; p++) {
                 const double sp = scl[p];
-                float *restrict xp = x + p * m + h0;
+                double *restrict xp = x + p * m + h0;
                 const double *restrict bp = blk + p * wid;
                 GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++)
-                    xp[e] = (float)(sp * bp[e]);
+                    xp[e] = (double)(sp * bp[e]);
             }
         }
     }
@@ -335,7 +327,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
 
 /* facs (nfit, n, n) = R^T raw of packed raw (naux, pairs); the Cholesky path overwrites raw on the way.
  * Returns 1 when its block scratch cannot be allocated. */
-int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, int64_t n, float *facs,
+int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, double *facs,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -395,7 +387,7 @@ int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, do
 /* the same factors from raw integrals kept in double, which the solve needs: rounding them first is amplified by the
  * inverse of the ill-conditioned metric into the two-electron weights of correlated second derivatives. raw is narrowed
  * in place. */
-int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, float *facs,
+int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, double *facs,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -406,12 +398,12 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
         gdft_unpack_df(raw, mf->nfit, n, facs, nthreads);
         return 0;
     }
-    float *narrow = (float *)raw;
+    double *narrow = (double *)raw;
     for (int64_t e = 0; e < mf->naux * pairs; e++) {
         double val;
         memcpy(&val, (const char *)raw + (size_t)e * sizeof(double), sizeof(val));
-        const float low = (float)val;
-        memcpy((char *)narrow + (size_t)e * sizeof(float), &low, sizeof(low));
+        const double low = (double)val;
+        memcpy((char *)narrow + (size_t)e * sizeof(double), &low, sizeof(low));
     }
     gdft_df_facs(blas, narrow, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
     return 0;

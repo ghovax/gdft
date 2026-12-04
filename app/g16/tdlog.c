@@ -9,7 +9,7 @@ void g16_on_td(void *ctx, const gdft_td_iter *it) {
     FILE *out = t->tdlog;
     if (!out)
         return;
-    float *ha = realloc(t->tdha, (size_t)it->nroot * sizeof(float));
+    double *ha = realloc(t->tdha, (size_t)it->nroot * sizeof(double));
     if (!ha)
         return;
     t->tdha = ha;

@@ -75,18 +75,18 @@ static double eval_ao_at(const gdft_mol *m, int cart, int sh, const double *ra, 
 int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
     const gdft_mark amark = gdft_arena_mark();
-    float *pspin = gdft_take((size_t)nn * sizeof(float));
+    double *pspin = gdft_take((size_t)nn * sizeof(double));
     if (m->nspin == 2) {
         for (int64_t i = 0; i < nn; i++)
             pspin[i] = w->Ds_f[i] - w->Ds_f[nn + i];
     } else if (job->rohf && m->nel[0] > m->nel[1]) {
-        memset(pspin, 0, (size_t)nn * sizeof(float));
+        memset(pspin, 0, (size_t)nn * sizeof(double));
         for (int64_t k = m->nel[1]; k < m->nel[0]; k++)
             for (int64_t mu = 0; mu < n; mu++)
                 for (int64_t nu = 0; nu < n; nu++)
                     pspin[mu * n + nu] += w->C_f[mu * nmo + k] * w->C_f[nu * nmo + k];
     } else {
-        memset(pspin, 0, (size_t)nn * sizeof(float));
+        memset(pspin, 0, (size_t)nn * sizeof(double));
     }
 
     double *ao = gdft_take((size_t)n * sizeof(double));

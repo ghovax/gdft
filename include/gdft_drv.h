@@ -16,37 +16,37 @@ extern "C" {
 #define GDFT_ROT_GAP 1e-3
 
 typedef struct {
-    const float *ctrs; /* (nshell, 3) */
+    const double *ctrs; /* (nshell, 3) */
     const int64_t *atoms; /* (nshell,) */
     const int64_t *lmom; /* (nshell,) */
     const int64_t *prim0, *nprim, *c0, *nctr;
-    const float *expn, *coeffs, *min_exp;
+    const double *expn, *coeffs, *min_exp;
     const int64_t *fn0, *nfn;
     const int64_t *nmono, *mpow, *row_offs, *term0;
-    const float *term_c;
+    const double *term_c;
     const int64_t *term_mono, *term_nr;
     int64_t nshell, nao, nmono_tot;
-    float exp_cut;
+    double exp_cut;
     int64_t cartd; /* row_offs entry of Cartesian d shells; 0 when d shells are spherical */
 } gdft_xcbas;
 
 typedef struct {
     int64_t nblk;
     const int64_t *blks; /* (nblocks + 1,) point boundaries */
-    const float *pts; /* (npoint, 3) */
-    const float *wts; /* (npoint,) */
+    const double *pts; /* (npoint, 3) */
+    const double *wts; /* (npoint,) */
     const int64_t *act; /* (nblocks,) function count, from gdft_xc_select */
     const int64_t *fns; /* function lists of all blocks, block b at starts[b] */
     const int64_t *starts; /* (nblocks,) */
     const int64_t *offs; /* (nblocks,) offset into cache, or -1 */
-    float *cache;
+    double *cache;
     int64_t cache_ord;
 } gdft_xcgrid;
 
 typedef struct {
     int64_t cnt;
     const int64_t *kind; /* XC_* */
-    const float *wt;
+    const double *wt;
     void *const *handle;
     void *const *fn; /* exc_vxc entry (libxc) or callback (custom) */
 } gdft_xcfun;
@@ -61,7 +61,7 @@ typedef struct {
 typedef struct {
     int ncore, lmax, nterm;
     const int64_t *ang, *power;
-    const float *expn, *coeff;
+    const double *expn, *coeff;
 } gdft_ecp;
 
 typedef struct {
@@ -112,7 +112,7 @@ typedef struct {
  * is needed only by double-hybrid analytic Hessians and may be NULL otherwise */
 typedef struct {
     int cnt;
-    const float *wt;
+    const double *wt;
     const int *kind;
     void *const *handle, *const *vxc, *const *fxc, *const *kxc;
 } gdft_xcfxc;
@@ -160,8 +160,8 @@ typedef struct {
     int64_t dim, nnew; /* vectors in the subspace, of which this iteration applied nnew */
     int64_t cap, npair; /* largest subspace and orbital pairs */
     int nroot;
-    const float *ha, *delta; /* (nroot) excitation energies and largest residual elements */
-    float tol; /* delta at convergence */
+    const double *ha, *delta; /* (nroot) excitation energies and largest residual elements */
+    double tol; /* delta at convergence */
     int done; /* the iteration converged every root */
 } gdft_td_iter;
 
@@ -208,7 +208,7 @@ typedef struct {
     double scf_fermi, efield[3]; /* SCF iteration limit; 0 means GDFT_SCF_MAXIT */
     int opt_maxit; /* optimization steps of one gdft_opt_run; 0 means GDFT_OPT_MAXIT */
     int opt_maxtot; /* reported step total of a chunked gdft_opt_run; 0 keeps done+maxit */
-    float opt_maxstep; /* step-size cap in bohr; 0 means TRUST_MAX */
+    double opt_maxstep; /* step-size cap in bohr; 0 means TRUST_MAX */
     int opt_restart; /* continue gdft_opt_run from the optimizer state held in ck */
     int opt_ts, opt_conical; /* 1 for saddle-point (TS), opt_conical for CI seam */
     int nac; /* compute nonadiabatic coupling vector into res->nac_vec */
@@ -248,22 +248,22 @@ typedef struct {
      * (oniom_scale, nzcore) reject at the route until their owners wire the reads. Values below name the
      * exact engine constant and read site. */
     int cc_maxcyc; /* CC/QCI/CI MaxCyc; 0 keeps CC_MAXIT=80 (src/drv/cc.c:13, read at cc.c:483) */
-    float cc_tol; /* CC/QCI/CI Convergence residual; 0.0 keeps CC_TOL=1e-6 float (cc.c:15, read at cc.c:484) */
+    double cc_tol; /* CC/QCI/CI Convergence residual; 0.0 keeps CC_TOL=1e-6 float (cc.c:15, read at cc.c:484) */
     int eom_maxcyc; /* EOM-CCSD MaxCyc; 0 keeps the reused CC_MAXIT=80, not the CC-job cap (cc.c:490-491) */
-    float eom_conv; /* EOM-CCSD Convergence/CCConvergence residual; 0.0 keeps CC_TOL=1e-6 (cc.c:492) */
+    double eom_conv; /* EOM-CCSD Convergence/CCConvergence residual; 0.0 keeps CC_TOL=1e-6 (cc.c:492) */
     int nzcore; /* Gen NZCore frozen-core orbital count for the dynamic-correlation legs; 0 keeps the
                  * excited-state nfrozen default (mp2.c:34 plus cc.c:82 ground solve and cc.c:508 EOM gaps read
                  * max(nfrozen, nzcore), so 0 feeds the legacy value bit-identically; staged until the Gen
                  * route reader lands, Gen still rejects loud at the route) */
     int cas_maxcyc; /* CASSCF MaxCyc macro cap; 0 keeps CAS_MAXIT=80 (cas.c:15, read at cas.c:347) */
-    float cas_conv; /* CASSCF orbital-gradient tolerance (raw); 0 keeps _CAS_GTOL=1e-4 (cas.c:16, read at
+    double cas_conv; /* CASSCF orbital-gradient tolerance (raw); 0 keeps _CAS_GTOL=1e-4 (cas.c:16, read at
                      * cas.c:486 and checked at cas.c:507) */
     int cas_nroot; /* CASSCF state-average/target root count; 0/1 keeps the lowest-root-specific path
                     * bit-identically (cas.c:383 resolves nroot; the nroot == 1 legs at cas.c:482 and cas.c:514
                     * run the legacy solve verbatim). k > 1 averages the lowest-k RDMs with equal weights
                     * (cas.c:320) and reports root k; NRoot stays rejected loud at the route until A wires it */
     int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps CPHF_MAXIT=60 (cphf.c:14, read at cphf.c:47) */
-    float cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 float (cphf.c:17, read at cphf.c:48) */
+    double cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 float (cphf.c:17, read at cphf.c:48) */
     double dfit_tol; /* DensityFit Convergence screening; 0.0 keeps _DFIT_TOL=1e-8 (dfit.c:7, read at dfit.c:21) */
     double dfit_metric_tol; /* DensityFit InvToler cutoff; 0.0 keeps _DFIT_METRIC_TOL=1e-8 (dfit.c:7, read at dfit.c:22) */
     double int_acc2e; /* Integral Acc2E 2e screening cutoff; 0.0 keeps _COSX_PAIR_TOL=1e-7 (cosx.c:444, read at
@@ -316,8 +316,8 @@ typedef struct {
     double scf_vshift; /* SCF virtual level shift in Hartree (IOp 5/14 in mHa); 0 keeps dynamic shift only */
     int scf_diis_max; /* SCF DIIS subspace cap (IOp 5/32); 0 keeps SCF_DIIS_MAX */
     int scf_diis_mode; /* SCF DIIS mode (IOp 5/22): 0 default, 1 NoDIIS/damp, 2 force DIIS */
-    float td_print_cut; /* TD-DFT orbital-pair print cutoff (IOp 9/40 = 10^-N); 0 keeps GDFT_EXC_CUT */
-    float td_conv; /* TD-DFT Davidson residual tolerance (IOp 9/42 = 10^-N); 0 keeps TD_RESID */
+    double td_print_cut; /* TD-DFT orbital-pair print cutoff (IOp 9/40 = 10^-N); 0 keeps GDFT_EXC_CUT */
+    double td_conv; /* TD-DFT Davidson residual tolerance (IOp 9/42 = 10^-N); 0 keeps TD_RESID */
     int td_maxit; /* TD-DFT Davidson iteration cap (IOp 9/6); 0 keeps TD_MAXIT */
     int opt_hess_upd; /* Opt Hessian update (IOp 1/9): 0 default, 1 BFGS, 2 Bofill */
     int opt_cart; /* Opt coordinate system (IOp 1/11): 0 default internals, 1 Cartesians */
@@ -340,7 +340,7 @@ typedef struct {
     void *td_ctx;
     void (*on_freq)(void *ctx, int done, int total); /* called after each finite-difference Hessian displacement */
     void *freq_ctx;
-    float opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
+    double opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
 } gdft_job;
 
 typedef enum { GDFT_SP = 0,
@@ -369,38 +369,38 @@ enum {
 #define GDFT_NSTATES 3
 /* orbital pairs listed per excited state: those with |coefficient| above GDFT_EXC_CUT */
 #define GDFT_NCONT 50
-#define GDFT_EXC_CUT 0.1f
+#define GDFT_EXC_CUT 0.1
 
 /* one orbital pair of an excited state; coefficients are normalized so that sum(X^2) - sum(Y^2) = 1/2 */
 typedef struct {
     int32_t occ, virt; /* 0-based molecular orbitals */
     int32_t deexc; /* 0 for X, 1 for Y */
-    float coeff;
+    double coeff;
 } gdft_excont;
 
 /* one excited state; moments are zero for triplets */
 typedef struct {
     double ha; /* excitation energy */
     int mult; /* 1 or 3 */
-    float dip[3]; /* <0|r|n>, length gauge (atomic units) */
-    float vel[3]; /* <0|nabla|n>, velocity gauge */
-    float mag[3]; /* <0|r x nabla|n>, about the center of nuclear charge */
-    float quad[6]; /* <0|r_a nabla_b + r_b nabla_a|n>: xx, yy, zz, xy, xz, yz */
+    double dip[3]; /* <0|r|n>, length gauge (atomic units) */
+    double vel[3]; /* <0|nabla|n>, velocity gauge */
+    double mag[3]; /* <0|r x nabla|n>, about the center of nuclear charge */
+    double quad[6]; /* <0|r_a nabla_b + r_b nabla_a|n>: xx, yy, zz, xy, xz, yz */
     /* rotatory strengths in 1e-40 erg esu cm / gauss; each entry is three times one Cartesian term, so that the
      * strength is their mean */
-    float rot_len[3], rot_vel[3];
-    float em_angle; /* degrees between the velocity and magnetic moments; 90 when either vanishes */
+    double rot_len[3], rot_vel[3];
+    double em_angle; /* degrees between the velocity and magnetic moments; 90 when either vanishes */
     char sym[8]; /* irrep of the abelian point group, or "?Sym" */
-    float osc, oscv; /* oscillator strength, length and velocity gauge */
+    double osc, oscv; /* oscillator strength, length and velocity gauge */
     int ncont;
     gdft_excont cont[GDFT_NCONT];
 } gdft_state;
 
 /* gdft_opt_run thresholds on the largest and root mean square Cartesian force and displacement (atomic units) */
-#define GDFT_OPT_FMAX 4.5e-4f
-#define GDFT_OPT_FRMS 3.0e-4f
-#define GDFT_OPT_DMAX 1.8e-3f
-#define GDFT_OPT_DRMS 1.2e-3f
+#define GDFT_OPT_FMAX 4.5e-4
+#define GDFT_OPT_FRMS 3.0e-4
+#define GDFT_OPT_DMAX 1.8e-3
+#define GDFT_OPT_DRMS 1.2e-3
 
 /* Density carried from one geometry to the next as the SCF starting guess; zero-initialize, free dens. */
 typedef struct {
@@ -413,25 +413,25 @@ typedef struct {
 
 /* properties of the ground state; the caller gives the buffers */
 typedef struct {
-    float *eps; /* orbital energies (cap,); alpha ones of an unrestricted job */
+    double *eps; /* orbital energies (cap,); alpha ones of an unrestricted job */
     int *irr; /* irrep of every orbital (cap,), -1 without one */
-    float *cond; /* Mulliken overlap populations condensed to atoms (natm, natm) */
+    double *cond; /* Mulliken overlap populations condensed to atoms (natm, natm) */
     int cap, nmo, nocc;
     int *guess; /* optional (cap,): irrep of every orbital of the initial guess, filled when nirr is set */
     int nirr; /* irreps of the abelian group; 0 without orbital symmetries */
     char irr_name[8][4];
     unsigned char prod[8][8]; /* irrep of the product of two irreps */
     /* unrestricted jobs need the next four; nocc counts the alpha electrons and nbeta equals it otherwise */
-    float *eps_b; /* (cap,) */
+    double *eps_b; /* (cap,) */
     int *irr_b; /* (cap,) */
     int *guess_b; /* optional (cap,) */
-    float *spin; /* alpha less beta overlap populations condensed to atoms (natm, natm) */
-    float *mopop; /* optional (nspin*nmo, natm) fractional per-MO atom weights, NULL skips; caller buffer */
+    double *spin; /* alpha less beta overlap populations condensed to atoms (natm, natm) */
+    double *mopop; /* optional (nspin*nmo, natm) fractional per-MO atom weights, NULL skips; caller buffer */
     int nbeta, nspin;
-    float sym_ke[8]; /* kinetic energy of the occupied orbitals of every irrep */
-    float ke, en; /* kinetic and electron-nuclear energy */
-    float r2; /* electronic spatial extent */
-    float mom[GDFT_NMOM]; /* nuclear minus electronic moments about the coordinate origin, atomic units */
+    double sym_ke[8]; /* kinetic energy of the occupied orbitals of every irrep */
+    double ke, en; /* kinetic and electron-nuclear energy */
+    double r2; /* electronic spatial extent */
+    double mom[GDFT_NMOM]; /* nuclear minus electronic moments about the coordinate origin, atomic units */
 } gdft_prop;
 
 /* magnetic, chiroptical, and NBO property bitmask and output buffers */
@@ -529,27 +529,27 @@ typedef struct {
 typedef struct {
     int nq, neig, nbx;
     const gdft_coord *crd;
-    const float *q, *grad, *dq; /* (nq): values at the geometry evaluated, dE/dq and the step taken */
-    const float *hess; /* (nq, nq) model Hessian after the update */
-    const float *eig; /* (neig) eigenvalues of the Hessian within the non-redundant space, ascending */
+    const double *q, *grad, *dq; /* (nq): values at the geometry evaluated, dE/dq and the step taken */
+    const double *hess; /* (nq, nq) model Hessian after the update */
+    const double *eig; /* (neig) eigenvalues of the Hessian within the non-redundant space, ascending */
     /* (nbx) per back-transformation iteration: RMS change of the Cartesians and RMS residual of the coordinates */
-    const float *bx_cart, *bx_int;
-    float lambda; /* rational-function shift; 0 when the plain gradient step was taken */
-    float trust; /* radius the step was held to */
-    float scale; /* factor applied to a step beyond the radius, 1 otherwise */
-    float pred; /* predicted energy change of this step */
-    float de, depred; /* energy change since the previous step and its prediction; zero on the first */
+    const double *bx_cart, *bx_int;
+    double lambda; /* rational-function shift; 0 when the plain gradient step was taken */
+    double trust; /* radius the step was held to */
+    double scale; /* factor applied to a step beyond the radius, 1 otherwise */
+    double pred; /* predicted energy change of this step */
+    double de, depred; /* energy change since the previous step and its prediction; zero on the first */
 } gdft_opt_model;
 
 /* one finished optimization step; the arrays are valid during the call */
 typedef struct {
     int step, maxstep, iters, scf_unconv;
-    float opt_conv; /* threshold scale of this run; 1 is standard */
+    double opt_conv; /* threshold scale of this run; 1 is standard */
     double energy; /* ground state */
     double energy_root; /* total energy of job->root, which is what is minimized */
     int n_ex, has_osc;
     const gdft_state *states; /* excited states of this geometry when job->root is set */
-    float fmax, frms, dmax, drms;
+    double fmax, frms, dmax, drms;
     const double *xyz, *grad; /* (natm, 3): geometry evaluated and its gradient, null when the SCF did not converge */
     int converged;
     const gdft_opt_model *model; /* null when the SCF did not converge */
@@ -585,8 +585,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 int gdft_field_fd_run(const gdft_job *job, double field, double *alpha);
 /* Semi-diagonal VPT2 anharmonic frequencies and ZPE from finite differences of analytical gradients along normal
  * modes. */
-int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, const float *wnum, int nmode,
-    const float *masses, double *anharm_wnum, double *anharm_zpe);
+int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
+    const double *masses, double *anharm_wnum, double *anharm_zpe);
 /* Deperturbed (GVPT2/HDCPT2-style) VPT2 fundamentals and ZPE from cubic and diagonal quartic force data.
  * With all vpt2_k*min thresholds unset the chi assembly is flop-identical to the historical zeroing path; a
  * set vpt2_k11min flags type-I Fermi pairs (drop + variational 2x2 with W = phi/4) and interpolates the
@@ -594,12 +594,12 @@ int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, c
  * detectors veto variational promotion on overlapping resonances (k11mini/k13mini are coupling floors). Only
  * the vpt2_reddim active set (or every mode when unset) is displaced, assembled and promoted; frozen modes
  * keep harmonic fundamentals and harmonic ZPE weight. Returns 0 on success, -1 on a bad RedDim subset. */
-int gdft_vpt2_finalize(const gdft_job *job, int nmode, const float *wnum, const double *f3, const double *f4,
+int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const double *f3, const double *f4,
     double *anharm_wnum, double *anharm_zpe);
 /* Franck-Condon/Herzberg-Teller vibronic spectrum from ground- and excited-state geometries, modes and the
  * adiabatic gap; fills Huang-Rhys factors and per-mode band positions and intensities. Returns 0 on success. */
-int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const float *masses, const float *xyz_gs,
-    const float *xyz_ex, const float *modes_gs, const float *modes_ex, const float *wnum_ex,
+int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses, const double *xyz_gs,
+    const double *xyz_ex, const double *modes_gs, const double *modes_ex, const double *wnum_ex,
     double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int);
 /* Nonadiabatic coupling vector between excited states i and j and their energy gap; returns 0 on success. */
 int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij);
@@ -607,7 +607,7 @@ int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec,
 int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res);
 /* The coordinates gdft_opt_run starts from (those of job->ck when restarting) and their values at the starting
  * geometry. Returns their number, filling crd and q only when it fits cap, or -1. */
-int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q);
+int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, double *q);
 /* BFGS minimization from job->xyz; the final structure goes to xyz_out (bohr). */
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res);
 typedef struct {
@@ -675,7 +675,7 @@ typedef struct {
 typedef struct {
     double eps_inf, eps_sos, volume, omega;
     double hyb_x, hyb_lr;
-    float w_slater, w_b88, w_vwn, w_lyp;
+    double w_slater, w_b88, w_vwn, w_lyp;
     int outer_iters, converged;
     double eps_atm[512];
 } gdft_ddh_res;

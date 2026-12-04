@@ -59,16 +59,16 @@ static void t_drv_ring(void) {
 /* IEFPCM and CPCM energies and gradients of water and the amidogen radical, density-fitted PySCF with the same cavity */
 
 static void t_drv_zgrad(void) {
-    const float rho[2 * 2] = { 0.03f, 0.03f, 0.02f, 0.02f }, sigma[3 * 2] = { 0.0f, 1e-12f, 0.0f, 0.0f, 0.0f, 1e-12f };
-    float got[20 * 2] = { 0 };
-    ASSERT_EQ(gdft_xc_fxc(GDFT_XC_B3LYP, 1.0f, 2, rho, sigma, 2, got, got + 4, got + 10, got + 16, got + 28, 1), 0);
+    const double rho[2 * 2] = { 0.03, 0.03, 0.02, 0.02 }, sigma[3 * 2] = { 0.0, 1e-12, 0.0, 0.0, 0.0, 1e-12 };
+    double got[20 * 2] = { 0 };
+    ASSERT_EQ(gdft_xc_fxc(GDFT_XC_B3LYP, 1.0, 2, rho, sigma, 2, got, got + 4, got + 10, got + 16, got + 28, 1), 0);
     for (int e = 0; e < 20; e++)
-        ASSERT_NEAR(got[2 * e], got[2 * e + 1], 1e-4 * (1.0 + fabsf(got[2 * e])));
+        ASSERT_NEAR(got[2 * e], got[2 * e + 1], 1e-4 * (1.0 + fabs(got[2 * e])));
 }
 
 /* the coordinates a front end lists are the ones the optimizer reports with its first step */
 static void keep_first_coords(void *ctx, const gdft_opt_step *s) {
-    float *q = ctx;
+    double *q = ctx;
     if (s->step != 1 || !s->model)
         return;
     for (int i = 0; i < s->model->nq && i < 3; i++)
@@ -81,13 +81,13 @@ static void opt_coords_match_geometry(const g16_func *f) {
     ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
     job.opt_maxit = 1;
     gdft_coord crd[3];
-    float q[3] = { 0.0f, 0.0f, 0.0f }, seen[3] = { 0.0f, 0.0f, 0.0f };
+    double q[3] = { 0.0, 0.0, 0.0 }, seen[3] = { 0.0, 0.0, 0.0 };
     ASSERT_EQ(gdft_opt_coords(&job, 0, NULL, NULL), 3);
     ASSERT_EQ(gdft_opt_coords(&job, 3, crd, q), 3);
     ASSERT_EQ(crd[0].kind, GDFT_IC_BOND);
     ASSERT_EQ(crd[2].kind, GDFT_IC_ANGLE);
     ASSERT_EQ(crd[2].at[1], 0);
-    ASSERT_NEAR(q[0], 1.180042f * 1.889726f, 1e-4);
+    ASSERT_NEAR(q[0], 1.180042 * 1.889726, 1e-4);
     double xyz[9];
     gdft_res res = { 0 };
     ASSERT_EQ(gdft_opt_run(&job, xyz, keep_first_coords, seen, &res), 0);

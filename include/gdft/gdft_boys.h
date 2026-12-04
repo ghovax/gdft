@@ -30,9 +30,9 @@ extern "C" {
  * @param[out] iters_out Optional number of Jacobi sweeps performed, or NULL.
  * @return 0 on convergence, 1 if maxiter reached without full convergence, < 0 on invalid input.
  */
-int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const float *restrict cmo_in,
-    const float *restrict dip_ao, int maxiter, float tol, float *restrict lmo_out, float *restrict u_out,
-    float *restrict spread_out, int *restrict iters_out);
+int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const double *restrict cmo_in,
+    const double *restrict dip_ao, int maxiter, double tol, double *restrict lmo_out, double *restrict u_out,
+    double *restrict spread_out, int *restrict iters_out);
 
 /**
  * @brief Compute per-orbital Mulliken atomic populations for a set of MOs/LMOs.
@@ -50,8 +50,8 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const f
  * @return 0 on success, < 0 on invalid input.
  */
 int gdft_boys_mulliken_pop(const gdft_blas *blas, int64_t nao, int64_t norb, int natm,
-    const int64_t *restrict ao_atm, const float *restrict mo, const float *restrict ovlp,
-    float *restrict pop_out);
+    const int64_t *restrict ao_atm, const double *restrict mo, const double *restrict ovlp,
+    double *restrict pop_out);
 
 /**
  * @brief Assign each localized orbital to its dominant atomic centers by Mulliken population threshold.
@@ -65,7 +65,7 @@ int gdft_boys_mulliken_pop(const gdft_blas *blas, int64_t nao, int64_t norb, int
  * @param[out] centers Assigned atom indices sorted by descending population, shape (norb, max_centers).
  * @return 0 on success, < 0 on invalid input.
  */
-int gdft_boys_assign_bonds(const float *restrict pop, int64_t norb, int natm, float thresh, int max_centers,
+int gdft_boys_assign_bonds(const double *restrict pop, int64_t norb, int natm, double thresh, int max_centers,
     int *restrict ncenters, int *restrict centers);
 
 #ifdef __cplusplus

@@ -1,25 +1,25 @@
 #include "priv.h"
 
-static const float RANK_CUT = 1e-5f; /* relative eigenvalue cut of the pseudo-inverses */
-static const float POWELL_C = 0.2f; /* Powell BFGS curvature damping factor */
+static const double RANK_CUT = 1e-5; /* relative eigenvalue cut of the pseudo-inverses */
+static const double POWELL_C = 0.2; /* Powell BFGS curvature damping factor */
 
-static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) {
-    if (gdft_eigh_f32(bl, n, a, w))
+static int pinv_sym(const gdft_blas *bl, int n, double *a, double *w, double *out) {
+    if (gdft_eigh(bl, n, a, w))
         return -1;
-    float peak = 0.0f;
+    double peak = 0.0;
     for (int k = 0; k < n; k++)
-        peak = fabsf(w[k]) > peak ? fabsf(w[k]) : peak;
-    memset(out, 0, (size_t)n * (size_t)n * sizeof(float));
+        peak = fabs(w[k]) > peak ? fabs(w[k]) : peak;
+    memset(out, 0, (size_t)n * (size_t)n * sizeof(double));
     int rank = 0;
     for (int k = 0; k < n; k++) {
-        if (!(fabsf(w[k]) > RANK_CUT * peak))
+        if (!(fabs(w[k]) > RANK_CUT * peak))
             continue;
         rank++;
-        const float *restrict v = a + (size_t)k * (size_t)n;
-        const float invw = 1.0f / w[k];
+        const double *restrict v = a + (size_t)k * (size_t)n;
+        const double invw = 1.0 / w[k];
         for (int i = 0; i < n; i++) {
-            const float vi = v[i] * invw;
-            float *restrict row = out + (size_t)i * (size_t)n;
+            const double vi = v[i] * invw;
+            double *restrict row = out + (size_t)i * (size_t)n;
             GDFT_SIMD_GCC(omp simd)
             for (int j = 0; j < n; j++)
                 row[j] += vi * v[j];
@@ -29,13 +29,13 @@ static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) 
 }
 
 /* c (m, p) = a (m, k) b (k, p) */
-void opt_matmul(int m, int k, int p, const float *restrict a, const float *restrict b, float *restrict c) {
+void opt_matmul(int m, int k, int p, const double *restrict a, const double *restrict b, double *restrict c) {
     for (int i = 0; i < m; i++) {
-        float *restrict row = c + (size_t)i * (size_t)p;
-        memset(row, 0, (size_t)p * sizeof(float));
+        double *restrict row = c + (size_t)i * (size_t)p;
+        memset(row, 0, (size_t)p * sizeof(double));
         for (int l = 0; l < k; l++) {
-            const float v = a[(size_t)i * (size_t)k + l];
-            const float *restrict br = b + (size_t)l * (size_t)p;
+            const double v = a[(size_t)i * (size_t)k + l];
+            const double *restrict br = b + (size_t)l * (size_t)p;
             GDFT_SIMD_GCC(omp simd)
             for (int j = 0; j < p; j++)
                 row[j] += v * br[j];
@@ -44,21 +44,21 @@ void opt_matmul(int m, int k, int p, const float *restrict a, const float *restr
 }
 
 /* Projector (3 natm, 3 natm) onto the motions that are neither translations nor rotations; returns their number. */
-int opt_rigid_proj(int natm, const float *x, float *proj) {
+int opt_rigid_proj(int natm, const double *x, double *proj) {
     const int dof = 3 * natm;
     const gdft_mark amark = gdft_arena_mark();
-    float *modes = gdft_take_zeros((size_t)(6 * dof) * sizeof(float));
-    float ctr[3] = { 0.0f, 0.0f, 0.0f };
+    double *modes = gdft_take_zeros((size_t)(6 * dof) * sizeof(double));
+    double ctr[3] = { 0.0, 0.0, 0.0 };
     for (int a = 0; a < natm; a++)
         for (int k = 0; k < 3; k++)
             ctr[k] += x[3 * a + k] / natm;
     int rank = 0;
     for (int m = 0; m < 6; m++) {
-        float *v = modes + rank * dof;
-        memset(v, 0, (size_t)dof * sizeof(float));
+        double *v = modes + rank * dof;
+        memset(v, 0, (size_t)dof * sizeof(double));
         for (int a = 0; a < natm; a++) {
             if (m < 3) {
-                v[3 * a + m] = 1.0f;
+                v[3 * a + m] = 1.0;
                 continue;
             }
             const int i = (m - 2) % 3, j = (m - 1) % 3;
@@ -66,24 +66,24 @@ int opt_rigid_proj(int natm, const float *x, float *proj) {
             v[3 * a + j] = x[3 * a + i] - ctr[i];
         }
         for (int p = 0; p < rank; p++) {
-            float over = 0.0f;
+            double over = 0.0;
             for (int i = 0; i < dof; i++)
                 over += v[i] * modes[p * dof + i];
             for (int i = 0; i < dof; i++)
                 v[i] -= over * modes[p * dof + i];
         }
-        float len = 0.0f;
+        double len = 0.0;
         for (int i = 0; i < dof; i++)
             len += v[i] * v[i];
-        if (len < 1e-8f)
+        if (len < 1e-8)
             continue;
         for (int i = 0; i < dof; i++)
-            v[i] /= sqrtf(len);
+            v[i] /= sqrt(len);
         rank++;
     }
     for (int i = 0; i < dof; i++)
         for (int j = 0; j < dof; j++) {
-            float tot = i == j ? 1.0f : 0.0f;
+            double tot = i == j ? 1.0 : 0.0;
             for (int p = 0; p < rank; p++)
                 tot -= modes[p * dof + i] * modes[p * dof + j];
             proj[i * dof + j] = tot;
@@ -92,21 +92,21 @@ int opt_rigid_proj(int natm, const float *x, float *proj) {
     return dof - rank;
 }
 
-int bmat_pinv(const mdl_t *m, const float *x, float *q, float *b, float *gi) {
+int bmat_pinv(const mdl_t *m, const double *x, double *q, double *b, double *gi) {
     const int dof = m->dof, nq = m->nq;
     if (!m->ic) {
-        memcpy(q, x, (size_t)dof * sizeof(float));
+        memcpy(q, x, (size_t)dof * sizeof(double));
         const int rank = opt_rigid_proj(m->natm, x, b);
-        memcpy(gi, b, (size_t)(dof * dof) * sizeof(float));
+        memcpy(gi, b, (size_t)(dof * dof) * sizeof(double));
         return rank;
     }
     gdft_ic_bmat(m->ic, nq, m->natm, x, q, b);
     const gdft_mark amark = gdft_arena_mark();
-    float *gram = gdft_take_zeros((size_t)(dof * dof) * sizeof(float)), *w = gdft_take((size_t)dof * sizeof(float));
+    double *gram = gdft_take_zeros((size_t)(dof * dof) * sizeof(double)), *w = gdft_take((size_t)dof * sizeof(double));
     for (int p = 0; p < nq; p++)
         for (int i = 0; i < dof; i++) {
-            const float v = b[p * dof + i];
-            if (v == 0.0f)
+            const double v = b[p * dof + i];
+            if (v == 0.0)
                 continue;
             for (int j = 0; j < dof; j++)
                 gram[i * dof + j] += v * b[p * dof + j];
@@ -116,7 +116,7 @@ int bmat_pinv(const mdl_t *m, const float *x, float *q, float *b, float *gi) {
     return rank;
 }
 
-static void q_diff(const mdl_t *m, const float *a, const float *b, float *d) {
+static void q_diff(const mdl_t *m, const double *a, const double *b, double *d) {
     if (m->ic) {
         gdft_ic_dq(m->ic, m->nq, a, b, d);
         return;
@@ -126,59 +126,59 @@ static void q_diff(const mdl_t *m, const float *a, const float *b, float *d) {
 }
 
 /* Congruence per-mode H0 secant preconditioning (D^{1/2} H0 D^{1/2}) with Oren-Luenberger fallback and Powell-damped BFGS. */
-static void bfgs(mdl_t *m, float w_upd, int scale_h0) {
-    if (w_upd <= 0.0f)
+static void bfgs(mdl_t *m, double w_upd, int scale_h0) {
+    if (w_upd <= 0.0)
         return;
     const int nq = m->nq;
     const gdft_mark amark = gdft_arena_mark();
-    float *s = gdft_take_zeros((size_t)(3 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq;
+    double *s = gdft_take_zeros((size_t)(3 * nq) * sizeof(double)), *y = s + nq, *hs = y + nq;
     q_diff(m, m->q, m->q_prev, s);
-    float ys = 0.0f, shs = 0.0f;
+    double ys = 0.0, shs = 0.0;
     for (int i = 0; i < nq; i++)
         y[i] = m->g[i] - m->g_prev[i];
     opt_matmul(nq, nq, 1, m->hess, s, hs);
     for (int i = 0; i < nq; i++)
         ys += y[i] * s[i], shs += s[i] * hs[i];
-    if (shs > 1e-12f) {
-        if (scale_h0 && ys > 1e-10f) {
-            float yy = 0.0f, ss = 0.0f;
+    if (shs > 1e-12) {
+        if (scale_h0 && ys > 1e-10) {
+            double yy = 0.0, ss = 0.0;
             for (int i = 0; i < nq; i++)
                 yy += y[i] * y[i], ss += s[i] * s[i];
-            const float lo = m->ic ? 0.5f : 0.1f, hi = m->ic ? 2.0f : 10.0f;
-            float gam = yy / ys;
+            const double lo = m->ic ? 0.5 : 0.1, hi = m->ic ? 2.0 : 10.0;
+            double gam = yy / ys;
             gam = gam < lo ? lo : (gam > hi ? hi : gam);
-            const float raw_iso = gam * ys / shs;
-            const float iso = raw_iso < lo ? lo : (raw_iso > hi ? hi : raw_iso);
-            float *d = gdft_take((size_t)nq * sizeof(float));
-            const float s_cut = 1e-3f * sqrtf(ss + 1e-20f);
+            const double raw_iso = gam * ys / shs;
+            const double iso = raw_iso < lo ? lo : (raw_iso > hi ? hi : raw_iso);
+            double *d = gdft_take((size_t)nq * sizeof(double));
+            const double s_cut = 1e-3 * sqrt(ss + 1e-20);
             for (int i = 0; i < nq; i++) {
-                float di = iso;
-                const float hii = m->hess[i * nq + i];
-                if (fabsf(s[i]) > s_cut && s[i] * y[i] > 1e-8f && hii > 1e-6f) {
-                    float ri = y[i] / (s[i] * hii);
+                double di = iso;
+                const double hii = m->hess[i * nq + i];
+                if (fabs(s[i]) > s_cut && s[i] * y[i] > 1e-8 && hii > 1e-6) {
+                    double ri = y[i] / (s[i] * hii);
                     ri = ri < lo ? lo : (ri > hi ? hi : ri);
                     di = ri;
                 }
-                d[i] = sqrtf(di > 0.1f ? di : 0.1f);
+                d[i] = sqrt(di > 0.1 ? di : 0.1);
             }
             for (int i = 0; i < nq; i++)
                 for (int j = 0; j < nq; j++)
                     m->hess[i * nq + j] *= d[i] * d[j];
             opt_matmul(nq, nq, 1, m->hess, s, hs);
-            shs = 0.0f;
+            shs = 0.0;
             for (int i = 0; i < nq; i++)
                 shs += s[i] * hs[i];
         }
         /* Powell damping preserves positive definiteness under anharmonicity or SCF gradient noise */
         if (ys < POWELL_C * shs) {
-            const float th = (1.0f - POWELL_C) * shs / (shs - ys);
-            ys = 0.0f;
+            const double th = (1.0 - POWELL_C) * shs / (shs - ys);
+            ys = 0.0;
             for (int i = 0; i < nq; i++) {
-                y[i] = th * y[i] + (1.0f - th) * hs[i];
+                y[i] = th * y[i] + (1.0 - th) * hs[i];
                 ys += y[i] * s[i];
             }
         }
-        if (ys > 1e-12f) {
+        if (ys > 1e-12) {
             for (int i = 0; i < nq; i++)
                 for (int j = 0; j < nq; j++)
                     m->hess[i * nq + j] += w_upd * (y[i] * y[j] / ys - hs[i] * hs[j] / shs);
@@ -189,14 +189,14 @@ static void bfgs(mdl_t *m, float w_upd, int scale_h0) {
 }
 
 /* Damped Bofill (MS + PSB blend) Hessian update for saddle-point optimization. */
-static void bofill(mdl_t *m, float w_upd) {
-    if (w_upd <= 0.0f)
+static void bofill(mdl_t *m, double w_upd) {
+    if (w_upd <= 0.0)
         return;
     const int nq = m->nq;
     const gdft_mark amark = gdft_arena_mark();
-    float *s = gdft_take((size_t)(4 * nq) * sizeof(float)), *y = s + nq, *hs = y + nq, *j = hs + nq;
+    double *s = gdft_take((size_t)(4 * nq) * sizeof(double)), *y = s + nq, *hs = y + nq, *j = hs + nq;
     q_diff(m, m->q, m->q_prev, s);
-    float ss = 0.0f, jj = 0.0f, js = 0.0f;
+    double ss = 0.0, jj = 0.0, js = 0.0;
     for (int i = 0; i < nq; i++)
         y[i] = m->g[i] - m->g_prev[i];
     opt_matmul(nq, nq, 1, m->hess, s, hs);
@@ -206,14 +206,14 @@ static void bofill(mdl_t *m, float w_upd) {
         jj += j[i] * j[i];
         js += j[i] * s[i];
     }
-    if (ss > 1e-12f && jj > 1e-12f) {
-        const float phi = 1.0f - (js * js) / (jj * ss);
-        const float inv_js = fabsf(js) > 1e-12f ? phi / js : 0.0f;
-        const float c_psb = (1.0f - phi) / ss, c_ss = (1.0f - phi) * js / (ss * ss);
-        float *restrict h = m->hess;
-        const float *restrict jp = j, *restrict sp = s;
+    if (ss > 1e-12 && jj > 1e-12) {
+        const double phi = 1.0 - (js * js) / (jj * ss);
+        const double inv_js = fabs(js) > 1e-12 ? phi / js : 0.0;
+        const double c_psb = (1.0 - phi) / ss, c_ss = (1.0 - phi) * js / (ss * ss);
+        double *restrict h = m->hess;
+        const double *restrict jp = j, *restrict sp = s;
         for (int r = 0; r < nq; r++) {
-            const float jr = jp[r], sr = sp[r];
+            const double jr = jp[r], sr = sp[r];
             for (int c = 0; c < nq; c++)
                 h[r * nq + c] += w_upd * (inv_js * jr * jp[c] + c_psb * (jr * sp[c] + sr * jp[c]) - c_ss * sr * sp[c]);
         }
@@ -221,41 +221,41 @@ static void bofill(mdl_t *m, float w_upd) {
     gdft_arena_free(amark);
 }
 
-void mdl_set_cart_hess(mdl_t *m, const float *x, const double *h_cart) {
+void mdl_set_cart_hess(mdl_t *m, const double *x, const double *h_cart) {
     const int dof = m->dof, nq = m->nq;
     const gdft_mark amark = gdft_arena_mark();
-    float *b = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
-    float *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *hc = gdft_take((size_t)(dof * dof) * sizeof(float));
-    float *tmp = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *q = gdft_take((size_t)nq * sizeof(float));
+    double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
+    double *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *hc = gdft_take((size_t)(dof * dof) * sizeof(double));
+    double *tmp = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *q = gdft_take((size_t)nq * sizeof(double));
     {
         bmat_pinv(m, x, q, b, gi);
         opt_matmul(nq, dof, dof, b, gi, bgi);
         for (int i = 0; i < dof * dof; i++)
-            hc[i] = (float)h_cart[i];
-        m->bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nq, dof, dof, 1.0f, bgi, dof, hc, dof, 0.0f, tmp, dof);
-        m->bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nq, nq, dof, 1.0f, tmp, dof, bgi, dof, 0.0f, m->hess, nq);
-        gdft_symz(nq, m->hess, 0.5f, 1.0f, 0, m->hess, 1);
+            hc[i] = (double)h_cart[i];
+        m->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nq, dof, dof, 1.0, bgi, dof, hc, dof, 0.0, tmp, dof);
+        m->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nq, nq, dof, 1.0, tmp, dof, bgi, dof, 0.0, m->hess, nq);
+        gdft_symz(nq, m->hess, 0.5, 1.0, 0, m->hess, 1);
     }
     gdft_arena_free(amark);
 }
 
-float rms_of(const float *v, int n) {
-    float sum = 0.0f;
+double rms_of(const double *v, int n) {
+    double sum = 0.0;
     for (int i = 0; i < n; i++)
         sum += v[i] * v[i];
-    return sqrtf(sum / (float)n);
+    return sqrt(sum / (double)n);
 }
 
 /* Eigenvalues of the projected Hessian (nq, nq), which is destroyed; the nq - rank closest to zero belong to the
  * redundant directions and are dropped. */
-static void mdl_spectrum(mdl_t *m, float *php, float *w, int rank) {
+static void mdl_spectrum(mdl_t *m, double *php, double *w, int rank) {
     const int nq = m->nq;
-    gdft_symz(nq, php, 0.5f, 1.0f, 0, php, 1);
+    gdft_symz(nq, php, 0.5, 1.0, 0, php, 1);
     m->neig = 0;
-    if (gdft_eigh_f32(m->bl, nq, php, w))
+    if (gdft_eigh(m->bl, nq, php, w))
         return;
     int lo = 0;
-    while (lo < nq && w[lo] < 0.0f)
+    while (lo < nq && w[lo] < 0.0)
         lo++;
     int hi = lo;
     /* [lo, hi) grows over the values of least magnitude */
@@ -271,7 +271,7 @@ static void mdl_spectrum(mdl_t *m, float *php, float *w, int rank) {
 }
 
 /* Cartesians whose coordinates are those of x plus dq, by iterating dx = G^+ B^T (target - q). */
-static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
+static void bxf(mdl_t *m, const double *x, const double *dq, double *out) {
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq;
     m->nbx = 0;
@@ -281,14 +281,14 @@ static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
         return;
     }
     const gdft_mark amark = gdft_arena_mark();
-    float *q = gdft_take((size_t)(3 * nq) * sizeof(float)), *tgt = q + nq, *res = tgt + nq;
-    float *b = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
-    float *work = gdft_take((size_t)(3 * dof) * sizeof(float)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
-    memcpy(out, x, (size_t)dof * sizeof(float));
+    double *q = gdft_take((size_t)(3 * nq) * sizeof(double)), *tgt = q + nq, *res = tgt + nq;
+    double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
+    double *work = gdft_take((size_t)(3 * dof) * sizeof(double)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
+    memcpy(out, x, (size_t)dof * sizeof(double));
     gdft_ic_bmat(m->ic, nq, m->natm, x, q, NULL);
     for (int i = 0; i < nq; i++)
         tgt[i] = q[i] + dq[i];
-    float last = 1e30f;
+    double last = 1e30;
     int done = 0;
     for (int it = 0; it < BXF_ITERS && !done; it++) {
         bmat_pinv(m, out, q, b, gi);
@@ -296,7 +296,7 @@ static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
         if (it)
             m->bx_int[it - 1] = rms_of(res, nq);
         for (int i = 0; i < dof; i++) {
-            float tot = 0.0f;
+            double tot = 0.0;
             for (int p = 0; p < nq; p++)
                 tot += b[p * dof + i] * res[p];
             bt[i] = tot;
@@ -304,12 +304,12 @@ static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
         opt_matmul(dof, dof, 1, gi, bt, dx);
         for (int i = 0; i < dof; i++)
             out[i] += dx[i];
-        const float rms = rms_of(dx, dof);
+        const double rms = rms_of(dx, dof);
         m->bx_cart[it] = rms, m->nbx = it + 1;
         if (it == 0)
-            memcpy(h0, out, (size_t)dof * sizeof(float));
-        done = rms < 1e-6f;
-        if (it > 0 && rms > 2.0f * last)
+            memcpy(h0, out, (size_t)dof * sizeof(double));
+        done = rms < 1e-6;
+        if (it > 0 && rms > 2.0 * last)
             break;
         last = rms;
     }
@@ -319,119 +319,119 @@ static void bxf(mdl_t *m, const float *x, const float *dq, float *out) {
         m->bx_int[m->nbx - 1] = rms_of(res, nq);
     }
     /* a diverged iteration keeps the linear step */
-    if (!done && !(last < 1e-4f))
-        memcpy(out, h0, (size_t)dof * sizeof(float));
+    if (!done && !(last < 1e-4))
+        memcpy(out, h0, (size_t)dof * sizeof(double));
     gdft_arena_free(amark);
 }
 
 /* Farkas-Schlegel GDIIS step in internal coordinates; returns 0 on valid downhill step. */
-static int gdiis_step(const mdl_t *m, const float *pg, const float *curv, float *s_out) {
+static int gdiis_step(const mdl_t *m, const double *pg, const double *curv, double *s_out) {
     const int nd = m->diis_n, nq = m->nq, sz = nd + 1;
     if (nd < 2 || nd > OPT_DIIS_MAX || !m->diis_q || !m->diis_g)
         return -1;
-    float a[(OPT_DIIS_MAX + 1) * (OPT_DIIS_MAX + 1)], rhs[OPT_DIIS_MAX + 1];
+    double a[(OPT_DIIS_MAX + 1) * (OPT_DIIS_MAX + 1)], rhs[OPT_DIIS_MAX + 1];
     memset(a, 0, sizeof(a));
     memset(rhs, 0, sizeof(rhs));
     for (int i = 0; i < nd; i++) {
-        const float *gi = m->diis_g + (size_t)i * (size_t)nq;
+        const double *gi = m->diis_g + (size_t)i * (size_t)nq;
         for (int j = i; j < nd; j++) {
-            const float *gj = m->diis_g + (size_t)j * (size_t)nq;
-            float dot = 0.0f;
+            const double *gj = m->diis_g + (size_t)j * (size_t)nq;
+            double dot = 0.0;
             for (int k = 0; k < nq; k++)
                 dot += gi[k] * gj[k];
             a[i * sz + j] = a[j * sz + i] = dot;
         }
-        a[i * sz + i] += 1e-10f + 1e-8f * fabsf(a[i * sz + i]);
-        a[i * sz + nd] = a[nd * sz + i] = -1.0f;
+        a[i * sz + i] += 1e-10 + 1e-8 * fabs(a[i * sz + i]);
+        a[i * sz + nd] = a[nd * sz + i] = -1.0;
     }
-    rhs[nd] = -1.0f;
+    rhs[nd] = -1.0;
     for (int col = 0; col < sz; col++) {
         int piv = col;
-        float best = fabsf(a[col * sz + col]);
+        double best = fabs(a[col * sz + col]);
         for (int r = col + 1; r < sz; r++)
-            if (fabsf(a[r * sz + col]) > best)
-                best = fabsf(a[r * sz + col]), piv = r;
-        if (best < 1e-10f)
+            if (fabs(a[r * sz + col]) > best)
+                best = fabs(a[r * sz + col]), piv = r;
+        if (best < 1e-10)
             return -1;
         if (piv != col) {
             for (int k = col; k < sz; k++) {
-                const float t = a[col * sz + k];
+                const double t = a[col * sz + k];
                 a[col * sz + k] = a[piv * sz + k], a[piv * sz + k] = t;
             }
-            const float tr = rhs[col];
+            const double tr = rhs[col];
             rhs[col] = rhs[piv], rhs[piv] = tr;
         }
-        const float inv = 1.0f / a[col * sz + col];
+        const double inv = 1.0 / a[col * sz + col];
         for (int r = col + 1; r < sz; r++) {
-            const float f = a[r * sz + col] * inv;
+            const double f = a[r * sz + col] * inv;
             for (int k = col; k < sz; k++)
                 a[r * sz + k] -= f * a[col * sz + k];
             rhs[r] -= f * rhs[col];
         }
     }
     for (int r = sz - 1; r >= 0; r--) {
-        float sum = rhs[r];
+        double sum = rhs[r];
         for (int k = r + 1; k < sz; k++)
             sum -= a[r * sz + k] * rhs[k];
         rhs[r] = sum / a[r * sz + r];
     }
     for (int i = 0; i < nd; i++)
-        if (!isfinite(rhs[i]) || fabsf(rhs[i]) > 10.0f)
+        if (!isfinite(rhs[i]) || fabs(rhs[i]) > 10.0)
             return -1;
     const gdft_mark amark = gdft_arena_mark();
-    float *dq = gdft_take((size_t)nq * sizeof(float));
-    float *qi = gdft_take_zeros((size_t)nq * sizeof(float)), *gi = gdft_take_zeros((size_t)nq * sizeof(float));
+    double *dq = gdft_take((size_t)nq * sizeof(double));
+    double *qi = gdft_take_zeros((size_t)nq * sizeof(double)), *gi = gdft_take_zeros((size_t)nq * sizeof(double));
     for (int i = 0; i < nd; i++) {
         q_diff(m, m->diis_q + (size_t)i * (size_t)nq, m->q, dq);
-        const float *gptr = m->diis_g + (size_t)i * (size_t)nq;
+        const double *gptr = m->diis_g + (size_t)i * (size_t)nq;
         for (int k = 0; k < nq; k++)
             qi[k] += rhs[i] * dq[k], gi[k] += rhs[i] * gptr[k];
     }
-    float *ht = gdft_take((size_t)nq * (size_t)nq * sizeof(float)), *ew = gdft_take((size_t)nq * sizeof(float));
-    memcpy(ht, curv, (size_t)nq * (size_t)nq * sizeof(float));
-    gdft_symz(nq, ht, 0.5f, 1.0f, 0, ht, 1);
-    float down = 0.0f;
-    if (!gdft_eigh_f32(m->bl, nq, ht, ew)) {
-        memset(s_out, 0, (size_t)nq * sizeof(float));
+    double *ht = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *ew = gdft_take((size_t)nq * sizeof(double));
+    memcpy(ht, curv, (size_t)nq * (size_t)nq * sizeof(double));
+    gdft_symz(nq, ht, 0.5, 1.0, 0, ht, 1);
+    double down = 0.0;
+    if (!gdft_eigh(m->bl, nq, ht, ew)) {
+        memset(s_out, 0, (size_t)nq * sizeof(double));
         for (int k = 0; k < nq; k++) {
-            if (ew[k] <= 1e-3f)
+            if (ew[k] <= 1e-3)
                 continue;
-            const float *vk = ht + (size_t)k * (size_t)nq;
-            float dot = 0.0f;
+            const double *vk = ht + (size_t)k * (size_t)nq;
+            double dot = 0.0;
             for (int i = 0; i < nq; i++)
                 dot += vk[i] * gi[i];
-            const float c = dot / ew[k];
+            const double c = dot / ew[k];
             for (int i = 0; i < nq; i++)
                 s_out[i] -= c * vk[i];
         }
         for (int k = 0; k < nq; k++)
             s_out[k] += qi[k], down += s_out[k] * pg[k];
     } else {
-        down = 1.0f;
+        down = 1.0;
     }
     gdft_arena_free(amark);
-    return down < 0.0f ? 0 : -1;
+    return down < 0.0 ? 0 : -1;
 }
 
 /* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
  * change the quadratic model predicts. */
-float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_upd, int ts, float trust,
-    float gdiis_gmax, float *next, int *clamped) {
+double mdl_step(mdl_t *m, const double *x, const double *gx, int update, double w_upd, int ts, double trust,
+    double gdiis_gmax, double *next, int *clamped) {
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
     const gdft_mark amark = gdft_arena_mark();
-    float *b = gdft_take((size_t)nq * (size_t)dof * sizeof(float)), *gi = gdft_take((size_t)(dof * dof) * sizeof(float));
-    float *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(float));
-    float *proj = gdft_take((size_t)nq * (size_t)nq * sizeof(float)), *tmp = gdft_take((size_t)nq * (size_t)nq * sizeof(float));
-    float *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(float)), *aug = gdft_take((size_t)na * (size_t)na * sizeof(float));
-    float *vec = gdft_take((size_t)(5 * na) * sizeof(float));
-    float *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na, *s_diis = vec + 4 * na;
+    double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
+    double *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(double));
+    double *proj = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *tmp = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
+    double *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *aug = gdft_take((size_t)na * (size_t)na * sizeof(double));
+    double *vec = gdft_take((size_t)(5 * na) * sizeof(double));
+    double *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na, *s_diis = vec + 4 * na;
     bmat_pinv(m, x, m->q, b, gi);
     opt_matmul(nq, dof, dof, b, gi, bgi);
     opt_matmul(nq, dof, 1, bgi, gx, m->g);
     for (int i = 0; i < nq; i++)
         for (int j = 0; j < nq; j++) {
-            float tot = 0.0f;
+            double tot = 0.0;
             for (int k = 0; k < dof; k++)
                 tot += bgi[i * dof + k] * b[j * dof + k];
             proj[i * nq + j] = tot;
@@ -445,37 +445,37 @@ float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_up
     }
     opt_matmul(nq, nq, nq, proj, m->hess, tmp);
     opt_matmul(nq, nq, nq, tmp, proj, curv);
-    float rank = 0.0f;
+    double rank = 0.0;
     for (int i = 0; i < nq; i++)
         rank += proj[i * nq + i];
-    memcpy(tmp, curv, (size_t)nq * (size_t)nq * sizeof(float));
+    memcpy(tmp, curv, (size_t)nq * (size_t)nq * sizeof(double));
     mdl_spectrum(m, tmp, w, (int)lroundf(rank));
-    float eig_peak = 0.0f;
+    double eig_peak = 0.0;
     for (int i = 0; i < m->neig; i++)
-        eig_peak = fabsf(m->eig[i]) > eig_peak ? fabsf(m->eig[i]) : eig_peak;
-    const float fill_curv = eig_peak > 0.25f ? 2.0f * eig_peak : 0.5f;
+        eig_peak = fabs(m->eig[i]) > eig_peak ? fabs(m->eig[i]) : eig_peak;
+    const double fill_curv = eig_peak > 0.25 ? 2.0 * eig_peak : 0.5;
     for (int i = 0; i < nq; i++)
         for (int j = 0; j < nq; j++)
-            curv[i * nq + j] += fill_curv * ((i == j ? 1.0f : 0.0f) - proj[i * nq + j]);
+            curv[i * nq + j] += fill_curv * ((i == j ? 1.0 : 0.0) - proj[i * nq + j]);
     opt_matmul(nq, nq, 1, proj, m->g, pg);
-    memcpy(m->pg, pg, (size_t)nq * sizeof(float));
+    memcpy(m->pg, pg, (size_t)nq * sizeof(double));
     if (ts && nq > 1) {
-        gdft_symz(nq, curv, 0.5f, 1.0f, 0, curv, 1);
-        float *eval = gdft_take((size_t)nq * sizeof(float)), *gv = gdft_take((size_t)nq * sizeof(float));
-        float *sk = gdft_take_zeros((size_t)nq * sizeof(float)), *aug_m = gdft_take_zeros((size_t)(nq * nq) * sizeof(float));
-        if (!gdft_eigh_f32(m->bl, nq, curv, eval)) {
+        gdft_symz(nq, curv, 0.5, 1.0, 0, curv, 1);
+        double *eval = gdft_take((size_t)nq * sizeof(double)), *gv = gdft_take((size_t)nq * sizeof(double));
+        double *sk = gdft_take_zeros((size_t)nq * sizeof(double)), *aug_m = gdft_take_zeros((size_t)(nq * nq) * sizeof(double));
+        if (!gdft_eigh(m->bl, nq, curv, eval)) {
             for (int k = 0; k < nq; k++) {
-                float dot = 0.0f;
+                double dot = 0.0;
                 for (int i = 0; i < nq; i++)
                     dot += curv[k * nq + i] * pg[i];
                 gv[k] = dot;
             }
             /* mode 0: maximize */
-            const float mu_p = 0.5f * (eval[0] + sqrtf(eval[0] * eval[0] + 4.0f * gv[0] * gv[0]));
-            const float denom_p = mu_p - eval[0];
-            sk[0] = denom_p > 1e-6f * (1.0f + fabsf(eval[0])) ? gv[0] / denom_p : (eval[0] < 0.0f ? -gv[0] / eval[0] : gv[0] / 0.1f);
-            if (fabsf(sk[0]) > trust)
-                sk[0] = copysignf(trust, sk[0]);
+            const double mu_p = 0.5 * (eval[0] + sqrt(eval[0] * eval[0] + 4.0 * gv[0] * gv[0]));
+            const double denom_p = mu_p - eval[0];
+            sk[0] = denom_p > 1e-6 * (1.0 + fabs(eval[0])) ? gv[0] / denom_p : (eval[0] < 0.0 ? -gv[0] / eval[0] : gv[0] / 0.1);
+            if (fabs(sk[0]) > trust)
+                sk[0] = copysign(trust, sk[0]);
             m->lambda = mu_p;
             /* modes 1..nq-1: minimize */
             const int nm = nq - 1;
@@ -483,15 +483,15 @@ float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_up
                 aug_m[i * nq + i] = eval[i + 1];
                 aug_m[i * nq + nm] = aug_m[nm * nq + i] = gv[i + 1];
             }
-            if (!gdft_eigh_f32(m->bl, nq, aug_m, w) && fabsf(aug_m[nm]) > 1e-4f) {
+            if (!gdft_eigh(m->bl, nq, aug_m, w) && fabs(aug_m[nm]) > 1e-4) {
                 for (int i = 0; i < nm; i++)
                     sk[i + 1] = aug_m[i] / aug_m[nm];
             } else {
                 for (int i = 1; i < nq; i++)
-                    sk[i] = eval[i] > 1e-3f ? -gv[i] / eval[i] : -gv[i];
+                    sk[i] = eval[i] > 1e-3 ? -gv[i] / eval[i] : -gv[i];
             }
             for (int i = 0; i < nq; i++) {
-                float sum = 0.0f;
+                double sum = 0.0;
                 for (int k = 0; k < nq; k++)
                     sum += curv[k * nq + i] * sk[k];
                 hs[i] = sum;
@@ -503,66 +503,66 @@ float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_up
     } else {
         for (int i = 0; i < nq; i++) {
             for (int j = 0; j < nq; j++)
-                aug[i * na + j] = 0.5f * (curv[i * nq + j] + curv[j * nq + i]);
+                aug[i * na + j] = 0.5 * (curv[i * nq + j] + curv[j * nq + i]);
             aug[i * na + nq] = aug[nq * na + i] = pg[i];
         }
-        aug[nq * na + nq] = 0.0f;
-        const int info = gdft_eigh_f32(m->bl, na, aug, w);
-        const int rfo = !info && fabsf(aug[nq]) > 1e-8f;
-        m->lambda = rfo ? w[0] : 0.0f;
+        aug[nq * na + nq] = 0.0;
+        const int info = gdft_eigh(m->bl, na, aug, w);
+        const int rfo = !info && fabs(aug[nq]) > 1e-8;
+        m->lambda = rfo ? w[0] : 0.0;
         for (int i = 0; i < nq; i++)
             hs[i] = rfo ? aug[i] / aug[nq] : -pg[i];
     }
     opt_matmul(nq, nq, 1, proj, hs, s);
-    float len = 0.0f, down = 0.0f;
+    double len = 0.0, down = 0.0;
     for (int i = 0; i < nq; i++)
         len += s[i] * s[i], down += s[i] * pg[i];
-    if (!ts && down > 0.0f)
+    if (!ts && down > 0.0)
         for (int i = 0; i < nq; i++)
             s[i] = -s[i];
-    float pg_max = 0.0f;
+    double pg_max = 0.0;
     for (int i = 0; i < nq; i++)
-        pg_max = fabsf(pg[i]) > pg_max ? fabsf(pg[i]) : pg_max;
+        pg_max = fabs(pg[i]) > pg_max ? fabs(pg[i]) : pg_max;
     /* Blend Farkas-Schlegel GDIIS when in the quadratic basin */
     if (!ts && m->diis_n >= 3 && pg_max < gdiis_gmax && gdiis_step(m, pg, curv, hs) == 0) {
         opt_matmul(nq, nq, 1, proj, hs, s_diis);
-        float d_down = 0.0f, sd2 = 0.0f, sr2 = 0.0f;
+        double d_down = 0.0, sd2 = 0.0, sr2 = 0.0;
         for (int i = 0; i < nq; i++)
             d_down += s_diis[i] * pg[i], sd2 += s_diis[i] * s_diis[i], sr2 += s[i] * s[i];
-        if (d_down < 0.0f && sd2 <= 2.0f * sr2 + 1e-8f) {
-            const float wd = 0.5f + 0.5f * (1.0f - pg_max / gdiis_gmax);
+        if (d_down < 0.0 && sd2 <= 2.0 * sr2 + 1e-8) {
+            const double wd = 0.5 + 0.5 * (1.0 - pg_max / gdiis_gmax);
             for (int i = 0; i < nq; i++)
-                s[i] = (1.0f - wd) * s[i] + wd * s_diis[i];
+                s[i] = (1.0 - wd) * s[i] + wd * s_diis[i];
         }
     }
     if (!ts && m->diis_q && m->diis_g && pg_max < gdiis_gmax) {
         if (m->diis_n == OPT_DIIS_MAX) {
-            memmove(m->diis_q, m->diis_q + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(float));
-            memmove(m->diis_g, m->diis_g + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(float));
+            memmove(m->diis_q, m->diis_q + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(double));
+            memmove(m->diis_g, m->diis_g + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(double));
             m->diis_n--;
         }
-        memcpy(m->diis_q + (size_t)m->diis_n * (size_t)nq, m->q, (size_t)nq * sizeof(float));
-        memcpy(m->diis_g + (size_t)m->diis_n * (size_t)nq, pg, (size_t)nq * sizeof(float));
+        memcpy(m->diis_q + (size_t)m->diis_n * (size_t)nq, m->q, (size_t)nq * sizeof(double));
+        memcpy(m->diis_g + (size_t)m->diis_n * (size_t)nq, pg, (size_t)nq * sizeof(double));
         m->diis_n++;
     }
-    len = 0.0f;
+    len = 0.0;
     for (int i = 0; i < nq; i++)
         len += s[i] * s[i];
-    len = sqrtf(len);
+    len = sqrt(len);
     *clamped = len > trust;
-    m->scale = len > trust ? trust / len : 1.0f;
+    m->scale = len > trust ? trust / len : 1.0;
     if (len > trust)
         for (int i = 0; i < nq; i++)
             s[i] *= trust / len;
     opt_matmul(nq, nq, 1, curv, s, hs);
-    float pred = 0.0f;
+    double pred = 0.0;
     for (int i = 0; i < nq; i++)
-        pred += s[i] * (pg[i] + 0.5f * hs[i]);
-    memcpy(m->dq, s, (size_t)nq * sizeof(float));
+        pred += s[i] * (pg[i] + 0.5 * hs[i]);
+    memcpy(m->dq, s, (size_t)nq * sizeof(double));
     m->pred = pred;
     bxf(m, x, s, next);
-    memcpy(m->q_prev, m->q, (size_t)nq * sizeof(float));
-    memcpy(m->g_prev, m->g, (size_t)nq * sizeof(float));
+    memcpy(m->q_prev, m->q, (size_t)nq * sizeof(double));
+    memcpy(m->g_prev, m->g, (size_t)nq * sizeof(double));
     gdft_arena_free(amark);
     return pred;
 }

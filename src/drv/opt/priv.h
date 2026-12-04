@@ -20,22 +20,22 @@ typedef struct {
     const gdft_blas *bl;
     int natm, dof, nq, hess_upd; /* nq counts the coordinates of the model: internals, or 3 natm Cartesians */
     gdft_ic *ic; /* null in Cartesian mode */
-    float *hess; /* (nq, nq) */
-    float *q, *q_prev, *g, *g_prev, *pg;
+    double *hess; /* (nq, nq) */
+    double *q, *q_prev, *g, *g_prev, *pg;
     /* what the last step was taken from, kept for the caller */
     gdft_coord *crd;
-    float *dq, *eig;
-    float bx_cart[BXF_ITERS], bx_int[BXF_ITERS];
+    double *dq, *eig;
+    double bx_cart[BXF_ITERS], bx_int[BXF_ITERS];
     int neig, nbx;
-    float lambda, scale, pred;
-    float *diis_q, *diis_g;
+    double lambda, scale, pred;
+    double *diis_q, *diis_g;
     int diis_n, n_bfgs;
 } mdl_t;
 
-int bmat_pinv(const mdl_t *m, const float *x, float *q, float *b, float *gi);
-void mdl_set_cart_hess(mdl_t *m, const float *x, const double *h_cart);
-float rms_of(const float *v, int n);
-float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_upd, int ts, float trust,
-    float gdiis_gmax, float *next, int *clamped);
-void opt_matmul(int m, int k, int p, const float *restrict a, const float *restrict b, float *restrict c);
-int opt_rigid_proj(int natm, const float *x, float *proj);
+int bmat_pinv(const mdl_t *m, const double *x, double *q, double *b, double *gi);
+void mdl_set_cart_hess(mdl_t *m, const double *x, const double *h_cart);
+double rms_of(const double *v, int n);
+double mdl_step(mdl_t *m, const double *x, const double *gx, int update, double w_upd, int ts, double trust,
+    double gdiis_gmax, double *next, int *clamped);
+void opt_matmul(int m, int k, int p, const double *restrict a, const double *restrict b, double *restrict c);
+int opt_rigid_proj(int natm, const double *x, double *proj);

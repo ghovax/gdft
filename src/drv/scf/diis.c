@@ -163,24 +163,24 @@ int scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double *const
 }
 
 /* Augmented-DIIS (Hu & Yang 2010) on the simplex c_i >= 0, sum c_i = 1. */
-void scf_adiis_d(int cnt, int64_t nf, double *const *fs, float *const *ds, double *F_out) {
+void scf_adiis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, double *F_out) {
     if (cnt <= 1) {
         memcpy(F_out, fs[0], (size_t)nf * sizeof(double));
         return;
     }
     const int n = cnt - 1;
     const double *fn = fs[n];
-    const float *dn = ds[n];
+    const double *dn = ds[n];
     double lin[SCF_DIIS_MAX] = { 0 }, q[SCF_DIIS_MAX][SCF_DIIS_MAX];
     for (int i = 0; i < cnt; i++) {
         double g = 0.0;
-        const float *di = ds[i];
+        const double *di = ds[i];
         _Pragma("omp simd reduction(+:g)") for (int64_t k = 0; k < nf; k++) g += fn[k] * (double)(di[k] - dn[k]);
         lin[i] = g;
         for (int j = 0; j < cnt; j++) {
             double h = 0.0;
             const double *fi = fs[i];
-            const float *dj = ds[j];
+            const double *dj = ds[j];
             _Pragma("omp simd reduction(+:h)") for (int64_t k = 0; k < nf; k++) h += (fi[k] - fn[k]) * (double)(dj[k] - dn[k]);
             q[i][j] = h;
         }
@@ -244,7 +244,7 @@ void scf_adiis_d(int cnt, int64_t nf, double *const *fs, float *const *ds, doubl
 }
 
 /* Energy-DIIS (Kudin-Scuseria-Cances 2002) on the simplex c_i >= 0, sum c_i = 1. */
-void scf_ediis_d(int cnt, int64_t nf, double *const *fs, float *const *ds, const double *es, double *F_out) {
+void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, const double *es, double *F_out) {
     if (cnt <= 1) {
         memcpy(F_out, fs[0], (size_t)nf * sizeof(double));
         return;
@@ -255,7 +255,7 @@ void scf_ediis_d(int cnt, int64_t nf, double *const *fs, float *const *ds, const
         for (int j = 0; j < i; j++) {
             double tr = 0.0;
             const double *fi = fs[i], *fj = fs[j];
-            const float *di = ds[i], *dj = ds[j];
+            const double *di = ds[i], *dj = ds[j];
             _Pragma("omp simd reduction(+:tr)") for (int64_t k = 0; k < nf; k++) tr += (fi[k] - fj[k]) * (double)(di[k] - dj[k]);
             q[i][j] = q[j][i] = -0.5 * tr;
         }

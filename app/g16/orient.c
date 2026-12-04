@@ -6,9 +6,9 @@
 
 int g16_frame_set(g16_frame *f, gjf_job *in, const gdft_blas *bl) {
     memset(f, 0, sizeof(*f));
-    float xyz[3 * GJF_MAXATM];
+    double xyz[3 * GJF_MAXATM];
     for (int i = 0; i < 3 * in->natm; i++)
-        xyz[i] = (float)in->xyz[i];
+        xyz[i] = (double)in->xyz[i];
     if (gdft_pg_find(in->natm, in->z, xyz, bl, GDFT_PG_TOL, &f->pg))
         return -1;
     for (int k = 0; k < 3; k++)

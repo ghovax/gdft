@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
-static void trans_f32(int64_t rows, int64_t cols, const float *src, float *dst) {
+static void trans_f32(int64_t rows, int64_t cols, const double *src, double *dst) {
     for (int64_t i = 0; i < rows; i++) {
         for (int64_t j = 0; j < cols; j++) {
             dst[j * rows + i] = src[i * cols + j];
@@ -17,26 +17,26 @@ static void trans_f32(int64_t rows, int64_t cols, const float *src, float *dst) 
 }
 
 /* Compute exp(K) for an (n, n) real skew-symmetric matrix K using scaling and squaring with [6/6] Pade. */
-int gdft_skew_exp(const gdft_blas *blas, int64_t n, const float *k_mat, float *out) {
+int gdft_skew_exp(const gdft_blas *blas, int64_t n, const double *k_mat, double *out) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("n", n);
     if (n <= 0)
         return 0;
     if (n == 1) {
-        out[0] = 1.0F;
+        out[0] = 1.0;
         return 0;
     }
     const gdft_mark mark = gdft_arena_mark();
     const size_t nn = (size_t)(n * n);
-    float *b = gdft_take(nn * sizeof(float));
-    float *b2 = gdft_take(nn * sizeof(float));
-    float *b4 = gdft_take(nn * sizeof(float));
-    float *b6 = gdft_take(nn * sizeof(float));
-    float *u = gdft_take(nn * sizeof(float));
-    float *v = gdft_take(nn * sizeof(float));
-    float *q_t = gdft_take(nn * sizeof(float));
-    float *p_t = gdft_take(nn * sizeof(float));
-    float *tmp = gdft_take(nn * sizeof(float));
+    double *b = gdft_take(nn * sizeof(double));
+    double *b2 = gdft_take(nn * sizeof(double));
+    double *b4 = gdft_take(nn * sizeof(double));
+    double *b6 = gdft_take(nn * sizeof(double));
+    double *u = gdft_take(nn * sizeof(double));
+    double *v = gdft_take(nn * sizeof(double));
+    double *q_t = gdft_take(nn * sizeof(double));
+    double *p_t = gdft_take(nn * sizeof(double));
+    double *tmp = gdft_take(nn * sizeof(double));
     int64_t *ipiv = gdft_take((size_t)n * sizeof(int64_t));
 
     /* 1-norm of k_mat */
@@ -55,21 +55,21 @@ int gdft_skew_exp(const gdft_blas *blas, int64_t n, const float *k_mat, float *o
         if (squarings < 0)
             squarings = 0;
     }
-    const float scl = ldexpf(1.0F, -squarings);
+    const double scl = ldexp(1.0, -squarings);
     for (size_t idx = 0; idx < nn; idx++)
         b[idx] = k_mat[idx] * scl;
 
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0F, b, n, b, n, 0.0F, b2, n);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0F, b2, n, b2, n, 0.0F, b4, n);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0F, b4, n, b2, n, 0.0F, b6, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, b, n, b, n, 0.0, b2, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, b2, n, b2, n, 0.0, b4, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, b4, n, b2, n, 0.0, b6, n);
 
-    const float c0 = 1.0F;
-    const float c1 = 0.5F;
-    const float c2 = 5.0F / 44.0F;
-    const float c3 = 1.0F / 66.0F;
-    const float c4 = 1.0F / 792.0F;
-    const float c5 = 1.0F / 15840.0F;
-    const float c6 = 1.0F / 665280.0F;
+    const double c0 = 1.0;
+    const double c1 = 0.5;
+    const double c2 = 5.0 / 44.0;
+    const double c3 = 1.0 / 66.0;
+    const double c4 = 1.0 / 792.0;
+    const double c5 = 1.0 / 15840.0;
+    const double c6 = 1.0 / 665280.0;
 
     for (size_t idx = 0; idx < nn; idx++) {
         tmp[idx] = c5 * b4[idx] + c3 * b2[idx];
@@ -79,25 +79,25 @@ int gdft_skew_exp(const gdft_blas *blas, int64_t n, const float *k_mat, float *o
         tmp[i * n + i] += c1;
         v[i * n + i] += c0;
     }
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0F, b, n, tmp, n, 0.0F, u, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, b, n, tmp, n, 0.0, u, n);
 
     /* Solve (V - U) * R = (V + U). Transpose into column-major for Fortran sgetrf/sgetrs. */
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < n; j++) {
-            const float vij = v[i * n + j];
-            const float uij = u[i * n + j];
+            const double vij = v[i * n + j];
+            const double uij = u[i * n + j];
             q_t[j * n + i] = vij - uij;
             p_t[j * n + i] = vij + uij;
         }
     }
 
     int64_t info = 0;
-    blas->sgetrf(&n, &n, q_t, &n, ipiv, &info);
+    blas->dgetrf(&n, &n, q_t, &n, ipiv, &info);
     if (info != 0) {
         gdft_arena_free(mark);
         return (int)info;
     }
-    blas->sgetrs("N", &n, &n, q_t, &n, ipiv, p_t, &n, &info, 1);
+    blas->dgetrs("N", &n, &n, q_t, &n, ipiv, p_t, &n, &info, 1);
     if (info != 0) {
         gdft_arena_free(mark);
         return (int)info;
@@ -105,8 +105,8 @@ int gdft_skew_exp(const gdft_blas *blas, int64_t n, const float *k_mat, float *o
     trans_f32(n, n, p_t, out);
 
     for (int s = 0; s < squarings; s++) {
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0F, out, n, out, n, 0.0F, tmp, n);
-        memcpy(out, tmp, nn * sizeof(float));
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, out, n, out, n, 0.0, tmp, n);
+        memcpy(out, tmp, nn * sizeof(double));
     }
 
     gdft_arena_free(mark);
@@ -114,25 +114,25 @@ int gdft_skew_exp(const gdft_blas *blas, int64_t n, const float *k_mat, float *o
 }
 
 /* One Davidson Ritz-projection and preconditioned orthogonalized-correction step for stability analysis. */
-int gdft_dav_step(const gdft_blas *blas, int64_t k, int64_t dim, const float *basis, const float *prods,
-    const float *diag, float precond_flr, float tol, float *out_curv,
-    float *out_lowest, float *out_cand, float *out_corr_norm, int *out_conv) {
+int gdft_dav_step(const gdft_blas *blas, int64_t k, int64_t dim, const double *basis, const double *prods,
+    const double *diag, double precond_flr, double tol, double *out_curv,
+    double *out_lowest, double *out_cand, double *out_corr_norm, int *out_conv) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("dim", dim);
     *out_conv = 0;
-    *out_corr_norm = 0.0F;
+    *out_corr_norm = 0.0;
     if (k <= 0 || dim <= 0)
         return 0;
 
     const gdft_mark mark = gdft_arena_mark();
-    float *proj = gdft_take((size_t)(k * k) * sizeof(float));
+    double *proj = gdft_take((size_t)(k * k) * sizeof(double));
     double *proj_d = gdft_take((size_t)(k * k) * sizeof(double));
     double *evals_d = gdft_take((size_t)k * sizeof(double));
-    float *coeff = gdft_take((size_t)k * sizeof(float));
-    float *res = gdft_take((size_t)dim * sizeof(float));
-    float *ovlp = gdft_take((size_t)k * sizeof(float));
+    double *coeff = gdft_take((size_t)k * sizeof(double));
+    double *res = gdft_take((size_t)dim * sizeof(double));
+    double *ovlp = gdft_take((size_t)k * sizeof(double));
 
-    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, k, k, dim, 1.0F, basis, dim, prods, dim, 0.0F, proj, k);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, k, k, dim, 1.0, basis, dim, prods, dim, 0.0, proj, k);
     for (int64_t i = 0; i < k; i++) {
         for (int64_t j = 0; j <= i; j++) {
             const double val = 0.5 * ((double)proj[i * k + j] + (double)proj[j * k + i]);
@@ -146,16 +146,16 @@ int gdft_dav_step(const gdft_blas *blas, int64_t k, int64_t dim, const float *ba
     }
 
     const double curv = evals_d[0];
-    *out_curv = (float)curv;
+    *out_curv = (double)curv;
     for (int64_t i = 0; i < k; i++)
-        coeff[i] = (float)proj_d[i]; /* row 0 of proj_d */
+        coeff[i] = (double)proj_d[i]; /* row 0 of proj_d */
 
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, dim, k, 1.0F, coeff, k, basis, dim, 0.0F, out_lowest, dim);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, dim, k, 1.0F, coeff, k, prods, dim, 0.0F, res, dim);
-    const float curv_f = (float)curv;
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, dim, k, 1.0, coeff, k, basis, dim, 0.0, out_lowest, dim);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, dim, k, 1.0, coeff, k, prods, dim, 0.0, res, dim);
+    const double curv_f = (double)curv;
     double res_sq = 0.0;
     for (int64_t j = 0; j < dim; j++) {
-        const float r = res[j] - curv_f * out_lowest[j];
+        const double r = res[j] - curv_f * out_lowest[j];
         res[j] = r;
         res_sq += (double)r * (double)r;
     }
@@ -166,24 +166,24 @@ int gdft_dav_step(const gdft_blas *blas, int64_t k, int64_t dim, const float *ba
     }
 
     for (int64_t j = 0; j < dim; j++) {
-        const float sh = diag[j] - curv_f;
-        const float denom = fabsf(sh) > precond_flr ? sh : copysignf(precond_flr, sh);
+        const double sh = diag[j] - curv_f;
+        const double denom = fabs(sh) > precond_flr ? sh : copysign(precond_flr, sh);
         out_cand[j] = -res[j] / denom;
     }
 
     /* Two rounds of orthogonalization against basis rows */
     for (int round = 0; round < 2; round++) {
-        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, 1, k, dim, 1.0F, out_cand, dim, basis, dim, 0.0F, ovlp, k);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, dim, k, -1.0F, ovlp, k, basis, dim, 1.0F, out_cand, dim);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 1, k, dim, 1.0, out_cand, dim, basis, dim, 0.0, ovlp, k);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, dim, k, -1.0, ovlp, k, basis, dim, 1.0, out_cand, dim);
     }
 
     double corr_sq = 0.0;
     for (int64_t j = 0; j < dim; j++)
         corr_sq += (double)out_cand[j] * (double)out_cand[j];
-    const float norm = (float)sqrt(corr_sq);
+    const double norm = (double)sqrt(corr_sq);
     *out_corr_norm = norm;
     if (norm > tol) {
-        const float inv = 1.0F / norm;
+        const double inv = 1.0 / norm;
         for (int64_t j = 0; j < dim; j++)
             out_cand[j] *= inv;
     }
@@ -193,9 +193,9 @@ int gdft_dav_step(const gdft_blas *blas, int64_t k, int64_t dim, const float *ba
 }
 
 /* Single-vector preconditioned CG update: returns 1 if curvature <= 0, 2 if converged, 0 otherwise. */
-int gdft_cg_step(int64_t dim, const float *dir_in, const float *prod, const float *diag,
-    float rho, float tgt_norm, float *sol, float *res, float *dir_out,
-    float *out_rho_next) {
+int gdft_cg_step(int64_t dim, const double *dir_in, const double *prod, const double *diag,
+    double rho, double tgt_norm, double *sol, double *res, double *dir_out,
+    double *out_rho_next) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("dim", dim);
     double curv = 0.0;
@@ -204,45 +204,45 @@ int gdft_cg_step(int64_t dim, const float *dir_in, const float *prod, const floa
     if (curv <= 0.0)
         return 1;
 
-    const float step = (float)((double)rho / curv);
+    const double step = (double)((double)rho / curv);
     double res_sq = 0.0;
     double rho_next = 0.0;
     for (int64_t i = 0; i < dim; i++) {
         sol[i] += step * dir_in[i];
-        const float r = res[i] - step * prod[i];
+        const double r = res[i] - step * prod[i];
         res[i] = r;
         res_sq += (double)r * (double)r;
-        const float p = r / diag[i];
+        const double p = r / diag[i];
         rho_next += (double)r * (double)p;
     }
-    *out_rho_next = (float)rho_next;
+    *out_rho_next = (double)rho_next;
     if (sqrt(res_sq) <= (double)tgt_norm)
         return 2;
 
-    const float beta = (float)(rho_next / (double)rho);
+    const double beta = (double)(rho_next / (double)rho);
     for (int64_t i = 0; i < dim; i++) {
-        const float p = res[i] / diag[i];
+        const double p = res[i] / diag[i];
         dir_out[i] = p + beta * dir_in[i];
     }
     return 0;
 }
 
 /* Diagonalize (m, m) symmetric projection block^T @ fock @ block and return rotated (n, m) orbitals. */
-int gdft_sub_diag(const gdft_blas *blas, int64_t n, int64_t m, const float *blk, const float *fock,
-    float *out_blk, float *out_evals) {
+int gdft_sub_diag(const gdft_blas *blas, int64_t n, int64_t m, const double *blk, const double *fock,
+    double *out_blk, double *out_evals) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("n", n);
     if (n <= 0 || m <= 0)
         return 0;
     const gdft_mark mark = gdft_arena_mark();
-    float *half = gdft_take((size_t)(n * m) * sizeof(float));
-    float *f_sub = gdft_take((size_t)(m * m) * sizeof(float));
+    double *half = gdft_take((size_t)(n * m) * sizeof(double));
+    double *f_sub = gdft_take((size_t)(m * m) * sizeof(double));
     double *f_sub_d = gdft_take((size_t)(m * m) * sizeof(double));
     double *evals_d = gdft_take((size_t)m * sizeof(double));
-    float *vecs = gdft_take((size_t)(m * m) * sizeof(float));
+    double *vecs = gdft_take((size_t)(m * m) * sizeof(double));
 
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0F, fock, n, blk, m, 0.0F, half, m);
-    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0F, blk, m, half, m, 0.0F, f_sub, m);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, fock, n, blk, m, 0.0, half, m);
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, blk, m, half, m, 0.0, f_sub, m);
     for (int64_t i = 0; i < m; i++) {
         for (int64_t j = 0; j <= i; j++) {
             const double val = 0.5 * ((double)f_sub[i * m + j] + (double)f_sub[j * m + i]);
@@ -255,14 +255,14 @@ int gdft_sub_diag(const gdft_blas *blas, int64_t n, int64_t m, const float *blk,
         return 1;
     }
     for (int64_t i = 0; i < m; i++)
-        out_evals[i] = (float)evals_d[i];
+        out_evals[i] = (double)evals_d[i];
     /* gdft_eigh stores eigenvectors as rows in f_sub_d; transpose to columns in vecs */
     for (int64_t i = 0; i < m; i++) {
         for (int64_t j = 0; j < m; j++) {
-            vecs[j * m + i] = (float)f_sub_d[i * m + j];
+            vecs[j * m + i] = (double)f_sub_d[i * m + j];
         }
     }
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, m, 1.0F, blk, m, vecs, m, 0.0F, out_blk, m);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, m, 1.0, blk, m, vecs, m, 0.0, out_blk, m);
     gdft_arena_free(mark);
     return 0;
 }

@@ -12,8 +12,8 @@ static const double _GRIMME_B_AV = 1.0e-44;
 static const double _VIB_WN_CUT = 1.0;
 static const double _VIB_EXP_CUT = 500.0;
 
-int gdft_rigid_modes(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz,
-    float rank_tol, float *out_bas, int64_t *out_rank) {
+int gdft_rigid_modes(const gdft_blas *blas, int64_t natom, const double *masses, const double *xyz,
+    double rank_tol, double *out_bas, int64_t *out_rank) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("natom", natom);
     const int64_t ncoord = 3 * natom;
@@ -78,9 +78,9 @@ int gdft_rigid_modes(const gdft_blas *blas, int64_t natom, const float *masses, 
         const double inv_sv = 1.0 / sv;
         const double *u_row = gram + idx * 6;
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, ncoord, 6, inv_sv, u_row, 6, motions, ncoord, 0.0, right, ncoord);
-        float *dst = out_bas + rank * ncoord;
+        double *dst = out_bas + rank * ncoord;
         for (int64_t c = 0; c < ncoord; c++)
-            dst[c] = (float)right[c];
+            dst[c] = (double)right[c];
         rank++;
     }
     *out_rank = rank;
@@ -88,16 +88,16 @@ int gdft_rigid_modes(const gdft_blas *blas, int64_t natom, const float *masses, 
     return 0;
 }
 
-int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const float *hess,
-    const float *rigid, int64_t rigid_rank, const float *dip_derivs,
-    float wnum_fac, float wnum_e_val, float ir_fac,
-    float *out_wnums, float *out_modes, float *out_zpe, float *out_ir) {
+int gdft_harm(const gdft_blas *blas, int64_t natom, const double *masses, const double *hess,
+    const double *rigid, int64_t rigid_rank, const double *dip_derivs,
+    double wnum_fac, double wnum_e_val, double ir_fac,
+    double *out_wnums, double *out_modes, double *out_zpe, double *out_ir) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("natom", natom);
     const int64_t ncoord = 3 * natom;
     const int64_t nmodes = ncoord - rigid_rank;
     if (nmodes <= 0) {
-        *out_zpe = 0.0F;
+        *out_zpe = 0.0;
         return 0;
     }
     const gdft_mark mark = gdft_arena_mark();
@@ -112,10 +112,10 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
     double *evals_d = gdft_take((size_t)nmodes * sizeof(double));
     double *evecs_d = gdft_take((size_t)(nmodes * nmodes) * sizeof(double));
     double *mwc_d = gdft_take((size_t)(ncoord * nmodes) * sizeof(double));
-    float *mwc = gdft_take((size_t)(ncoord * nmodes) * sizeof(float));
+    double *mwc = gdft_take((size_t)(ncoord * nmodes) * sizeof(double));
 
     for (int64_t a = 0; a < natom; a++) {
-        if (masses[a] <= 0.0f) {
+        if (masses[a] <= 0.0) {
             gdft_arena_free(mark);
             return 1;
         }
@@ -167,11 +167,11 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
     for (int64_t m = 0; m < nmodes; m++) {
         const double ev = evals_d[m];
         const double wn = (ev < 0.0 ? -1.0 : 1.0) * sqrt(fabs(ev)) * (double)wnum_fac;
-        out_wnums[m] = (float)wn;
+        out_wnums[m] = (double)wn;
         if (wn > 0.0)
             zpe_sum += wn;
     }
-    *out_zpe = (float)(0.5 * zpe_sum * (double)wnum_e_val);
+    *out_zpe = (double)(0.5 * zpe_sum * (double)wnum_e_val);
 
     /* evecs_d has eigenvectors as columns (transpose of h_int_d) */
     for (int64_t m = 0; m < nmodes; m++) {
@@ -185,18 +185,18 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
     for (int64_t i = 0; i < ncoord; i++) {
         const double inv_r = 1.0 / root[i];
         for (int64_t m = 0; m < nmodes; m++) {
-            mwc[i * nmodes + m] = (float)(mwc_d[i * nmodes + m] * inv_r);
+            mwc[i * nmodes + m] = (double)(mwc_d[i * nmodes + m] * inv_r);
         }
     }
 
     if (dip_derivs != NULL && out_ir != NULL) {
-        float *mode_dip = gdft_take((size_t)(nmodes * 3) * sizeof(float));
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmodes, 3, ncoord, 1.0F, mwc, nmodes, dip_derivs, 3, 0.0F, mode_dip,
+        double *mode_dip = gdft_take((size_t)(nmodes * 3) * sizeof(double));
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmodes, 3, ncoord, 1.0, mwc, nmodes, dip_derivs, 3, 0.0, mode_dip,
             3);
         for (int64_t m = 0; m < nmodes; m++) {
-            const float dx = mode_dip[m * 3 + 0];
-            const float dy = mode_dip[m * 3 + 1];
-            const float dz = mode_dip[m * 3 + 2];
+            const double dx = mode_dip[m * 3 + 0];
+            const double dy = mode_dip[m * 3 + 1];
+            const double dz = mode_dip[m * 3 + 2];
             out_ir[m] = ir_fac * (dx * dx + dy * dy + dz * dz);
         }
     }
@@ -205,11 +205,11 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
         for (int64_t m = 0; m < nmodes; m++) {
             double norm_sq = 0.0;
             for (int64_t i = 0; i < ncoord; i++) {
-                const float val = mwc[i * nmodes + m];
+                const double val = mwc[i * nmodes + m];
                 norm_sq += (double)val * (double)val;
             }
-            const float inv_norm = norm_sq > 0.0 ? (float)(1.0 / sqrt(norm_sq)) : 0.0F;
-            float *dst = out_modes + m * ncoord;
+            const double inv_norm = norm_sq > 0.0 ? (double)(1.0 / sqrt(norm_sq)) : 0.0;
+            double *dst = out_modes + m * ncoord;
             for (int64_t i = 0; i < ncoord; i++) {
                 dst[i] = mwc[i * nmodes + m] * inv_norm;
             }
@@ -220,7 +220,7 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
     return 0;
 }
 
-int gdft_inertia(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz, double *moments,
+int gdft_inertia(const gdft_blas *blas, int64_t natom, const double *masses, const double *xyz, double *moments,
     double *axes) {
     GDFT_SPAN_FN("analysis");
     double tot_mass = 0.0;
@@ -256,7 +256,7 @@ int gdft_inertia(const gdft_blas *blas, int64_t natom, const float *masses, cons
     return 0;
 }
 
-int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz,
+int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const double *masses, const double *xyz,
     double temp, int64_t sym_num, double lin_tol, double *out_e,
     double *out_ent) {
     GDFT_SPAN_FN("analysis");
@@ -286,7 +286,7 @@ int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const float *masses, co
     return 0;
 }
 
-void gdft_vib_terms(int64_t nmodes, const float *wnums, double temp,
+void gdft_vib_terms(int64_t nmodes, const double *wnums, double temp,
     double quasi_rrho_cut, double wnum_e_val, double hz_per_eh,
     double *out_e, double *out_ent) {
     GDFT_SPAN_FN("analysis");

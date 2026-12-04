@@ -25,7 +25,7 @@ static inline void mp2_blas_restore(const gdft_blas *bl, int saved) {
 
 #endif
 
-#define _MP2_GRAD_TOL 1e-10
+#define _MP2_GRAD_TOL 1e-13
 
 /* stage hook of the Hessian for tests/test_mp2_parts.c, which includes this file; the library defines none */
 #ifndef GDFT_MP2_PROBE
@@ -53,49 +53,49 @@ typedef struct {
     int64_t nu, nx_u;
     int nabel;
     int *u_map, *rep_atm, *atm_orbit, *atm_g, *perm;
-    float *r_mat;
+    double *r_mat;
     double *h_u;
 
-    float *b_ov[2], *gamma[2], *p_oo[2], *p_vv[2], *y_pi[2], *y_pa[2];
-    float *p_oo_full[2], *p_unrel[2], *v_unrel[2], *p_tot[2], *v_tot[2];
-    float *m_fit, *l_ov, *rhs, *z_sol, *p_tot_sum, *w_mp2, *xc_map, *xc_ground;
-    float *wts_fit, *wts, *metric_f, *g_aux[2];
+    double *b_ov[2], *gamma[2], *p_oo[2], *p_vv[2], *y_pi[2], *y_pa[2];
+    double *p_oo_full[2], *p_unrel[2], *v_unrel[2], *p_tot[2], *v_tot[2];
+    double *m_fit, *l_ov, *rhs, *z_sol, *p_tot_sum, *w_mp2, *xc_map, *xc_ground;
+    double *wts_fit, *wts, *metric_f, *g_aux[2];
     double *metric_d, *c_mp2, *c_scf;
 
     double *h_mp2;
-    float *h_d, *v2_d, *b_ov_exp[2], *x_occ_exp[2], *x_vrt_exp[2];
+    double *h_d, *v2_d, *b_ov_exp[2], *x_occ_exp[2], *x_vrt_exp[2];
     int64_t *aux_atm;
 
-    float *rhs_z, *z_d, *p_tot_x_sum, *p_tot_x_s, *w_mp2_x, *gamma_x_all[2];
-    float *m_fit_x_all, *c_mp2_x_all, *c_scf_x_all, *d_scf_x_all;
-    float *p_unrel_x_all, *cx_all, *p_oo_full_x_all, *p_vv_x_all, *y_pi_x_all, *y_pa_x_all;
-    float *vtot_exp_all, *vxc_exp_d, *fxc_ptot_exp, *a_oo[2], *a_vv[2];
+    double *rhs_z, *z_d, *p_tot_x_sum, *p_tot_x_s, *w_mp2_x, *gamma_x_all[2];
+    double *m_fit_x_all, *c_mp2_x_all, *c_scf_x_all, *d_scf_x_all;
+    double *p_unrel_x_all, *cx_all, *p_oo_full_x_all, *p_vv_x_all, *y_pi_x_all, *y_pa_x_all;
+    double *vtot_exp_all, *vxc_exp_d, *fxc_ptot_exp, *a_oo[2], *a_vv[2];
 } mp2_hess_ctx;
 
 int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o, int64_t v,
-    const float *store, const float *C, float *b_ov, int nthreads);
+    const double *store, const double *C, double *b_ov, int nthreads);
 int mp2_fock_resp(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    const float *const *p_ao, const float *xc_map, float *const *v_out);
+    const double *const *p_ao, const double *xc_map, double *const *v_out);
 int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    int64_t nx, const float *p_all_xs, const float *xc_map, float *v_out_xs);
-int mp2_metric_to_aux(const gdft_blas *bl, const gdft_metfac *mf, const float *m_fit, double scale,
+    int64_t nx, const double *p_all_xs, const double *xc_map, double *v_out_xs);
+int mp2_metric_to_aux(const gdft_blas *bl, const gdft_metfac *mf, const double *m_fit, double scale,
     double *metric, int nthreads);
 int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv, const double *eps,
-    const float *b_ov, float *p_oo, float *p_vv, float *gamma, int nthreads);
+    const double *b_ov, double *p_oo, double *p_vv, double *gamma, int nthreads);
 int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, const int64_t *o, const int64_t *v,
-    const double *eps, const float *const *b_ov, float *const *p_oo, float *const *p_vv, float *const *gamma,
+    const double *eps, const double *const *b_ov, double *const *p_oo, double *const *p_vv, double *const *gamma,
     int nthreads);
 int mp2_xc_setup(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int ns,
-    float **xc_map_out, float **xc_ground_out);
+    double **xc_map_out, double **xc_ground_out);
 int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core, const int64_t *O,
-    const int64_t *o, const int64_t *v, const int64_t *off, float *const *p_oo, float *const *p_vv,
-    float *const *gamma, float **y_pi, float **y_pa, float *l_ov, float *const *p_oo_full,
-    float *const *p_unrel);
+    const int64_t *o, const int64_t *v, const int64_t *off, double *const *p_oo, double *const *p_vv,
+    double *const *gamma, double **y_pi, double **y_pa, double *l_ov, double *const *p_oo_full,
+    double *const *p_unrel);
 int mp2_weighted_dens(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core, const int64_t *O,
-    const int64_t *o, const int64_t *v, const int64_t *off, float *const *p_oo_full, float *const *p_vv,
-    float *const *y_pi, float *const *y_pa, const float *z_sol, float *const *v_tot, float *w_mp2);
-void mp2_chol_gauge(const gdft_blas *bl, const gdft_metfac *mf, const float *vx, double *work, float *out);
-void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const float *vx, int64_t p0, int64_t p1, double *work, float *out);
+    const int64_t *o, const int64_t *v, const int64_t *off, double *const *p_oo_full, double *const *p_vv,
+    double *const *y_pi, double *const *y_pa, const double *z_sol, double *const *v_tot, double *w_mp2);
+void mp2_chol_gauge(const gdft_blas *bl, const gdft_metfac *mf, const double *vx, double *work, double *out);
+void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const double *vx, int64_t p0, int64_t p1, double *work, double *out);
 void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess);
 int mp2_hess_contract(mp2_hess_ctx *ctx, double wt, double *hess, double *dipd);
 int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx);

@@ -205,13 +205,13 @@ static int read_channel(const char **cur, int ang, gdft_ecp *ecp, char *err, siz
     if (!read_line(cur, line) || read_count(cur, tok, line, 1, &count) || ecp->nterm + count > GDFT_GBS_MAXTERM)
         return fail(err, cap, "malformed potential", line);
     int64_t *l = (int64_t *)ecp->ang, *power = (int64_t *)ecp->power;
-    float *expn = (float *)ecp->expn, *coeff = (float *)ecp->coeff;
+    double *expn = (double *)ecp->expn, *coeff = (double *)ecp->coeff;
     for (int k = 0; k < count; k++) {
         double val[3];
         if (!read_line(cur, line) || split(line, tok) != 3 || !number(tok[0], &val[0]) || !number(tok[1], &val[1]) || !number(tok[2], &val[2]) || val[0] < 0 || val[0] > 6 || val[0] != floor(val[0]) || !(val[1] > 0.0))
             return fail(err, cap, "malformed potential term", line);
         const int t = ecp->nterm++;
-        l[t] = ang, power[t] = (int64_t)val[0], expn[t] = (float)val[1], coeff[t] = (float)val[2];
+        l[t] = ang, power[t] = (int64_t)val[0], expn[t] = (double)val[1], coeff[t] = (double)val[2];
     }
     return 0;
 }

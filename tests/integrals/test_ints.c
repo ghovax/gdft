@@ -17,20 +17,20 @@ int main(void) {
 
     /* Metric inverse factor on SPD 2x2 */
     const double metric[4] = { 2.0, 0.5, 0.5, 2.0 };
-    float fac[4] = { 0 };
+    double fac[4] = { 0 };
     int64_t kept = gdft_metric_ifac(&bl, metric, 2, 1e-10, fac, 1);
     ASSERT_EQ(kept, 2);
 
     /* Becke weights for 2 symmetric atoms */
-    const float pts[6] = { 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f };
+    const double pts[6] = { 0.0, 0.0, 0.0, 2.0, 0.0, 0.0 };
     const int64_t own[2] = { 0, 1 };
-    const float atoms[6] = { 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f };
-    const float inv_d[4] = { 0.0f, 0.5f, 0.5f, 0.0f };
-    const float adj[4] = { 0 };
-    float w_out[2] = { 0 };
+    const double atoms[6] = { 0.0, 0.0, 0.0, 2.0, 0.0, 0.0 };
+    const double inv_d[4] = { 0.0, 0.5, 0.5, 0.0 };
+    const double adj[4] = { 0 };
+    double w_out[2] = { 0 };
     gdft_becke(pts, own, 2, atoms, 2, inv_d, adj, 3, w_out, 1);
-    ASSERT_NEAR(w_out[0], 1.0f, 1e-5);
-    ASSERT_NEAR(w_out[1], 1.0f, 1e-5);
+    ASSERT_NEAR(w_out[0], 1.0, 1e-5);
+    ASSERT_NEAR(w_out[1], 1.0, 1e-5);
 
     /* X2C Hamiltonian in non-relativistic limit (large c -> H = T + V) */
     const double S2[4] = { 1.0, 0.0, 0.0, 1.0 };
@@ -43,16 +43,16 @@ int main(void) {
         ASSERT_NEAR(x2c_h[i], T2[i] + V2[i], 1e-6);
 
     /* ECP harmonics, points, radial, sym */
-    const float dirs[6 * 3] = {
+    const double dirs[6 * 3] = {
         1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1
     };
-    const float ang_wt[6] = {
+    const double ang_wt[6] = {
         4.0 * M_PI / 6.0, 4.0 * M_PI / 6.0, 4.0 * M_PI / 6.0,
         4.0 * M_PI / 6.0, 4.0 * M_PI / 6.0, 4.0 * M_PI / 6.0
     };
-    float y0[6] = { 0 }, y1[6 * 3] = { 0 };
+    double y0[6] = { 0 }, y1[6 * 3] = { 0 };
     gdft_ecp_harm(0, dirs, 6, ang_wt, y0, 1);
-    float sum_y0 = 0.0;
+    double sum_y0 = 0.0;
     for (int i = 0; i < 6; i++)
         sum_y0 += y0[i];
     ASSERT_NEAR(sum_y0, sqrt(4.0 * M_PI), 1e-5);
@@ -60,27 +60,27 @@ int main(void) {
     gdft_ecp_harm(1, dirs, 6, NULL, y1, 1);
     for (int m1 = 0; m1 < 3; m1++) {
         for (int m2 = 0; m2 < 3; m2++) {
-            float dot = 0.0;
+            double dot = 0.0;
             for (int p = 0; p < 6; p++)
                 dot += ang_wt[p] * y1[p * 3 + m1] * y1[p * 3 + m2];
             ASSERT_NEAR(dot, m1 == m2 ? 1.0 : 0.0, 1e-5);
         }
     }
-    const float ctr[3] = { 1.0, 2.0, 3.0 }, rads[1] = { 0.5 };
-    float ecp_pts[6 * 3] = { 0 };
+    const double ctr[3] = { 1.0, 2.0, 3.0 }, rads[1] = { 0.5 };
+    double ecp_pts[6 * 3] = { 0 };
     gdft_ecp_pts(ctr, rads, dirs, 1, 6, ecp_pts, 1);
     ASSERT_NEAR(ecp_pts[0], 1.5, 1e-5);
     ASSERT_NEAR(ecp_pts[6], 2.0, 1e-5);
     ASSERT_NEAR(ecp_pts[12], 3.0, 1e-5);
 
     const int64_t ang[2] = { 2, 0 }, pows[2] = { 2, 3 }, chs[1] = { 0 };
-    const float expn[2] = { 1.0, 0.5 }, coeffs[2] = { 2.0, 3.0 }, rpts[2] = { 1.0, 2.0 };
-    float loc[2] = { 0 }, proj[2] = { 0 };
+    const double expn[2] = { 1.0, 0.5 }, coeffs[2] = { 2.0, 3.0 }, rpts[2] = { 1.0, 2.0 };
+    double loc[2] = { 0 }, proj[2] = { 0 };
     gdft_ecp_radial(ang, pows, expn, coeffs, 2, rpts, 2, 2, chs, 1, loc, proj, 1);
     ASSERT_NEAR(loc[0], 2.0 * exp(-1.0), 1e-5);
     ASSERT_NEAR(proj[0], 3.0 * 1.0 * exp(-0.5), 1e-5);
 
-    float mat_sym[4] = { 1.0, 3.0, 1.0, 4.0 };
+    double mat_sym[4] = { 1.0, 3.0, 1.0, 4.0 };
     gdft_ecp_sym(mat_sym, 2, 1);
     ASSERT_NEAR(mat_sym[1], mat_sym[2], 1e-5);
     ASSERT_NEAR(mat_sym[1], 2.0, 1e-5);
@@ -102,7 +102,7 @@ int main(void) {
 
     /* Contract: mv_d, mv_f, trans_mv_d, conv_coul, conv_k, ex_tensor */
     const double A[6] = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
-    const float Af[6] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f };
+    const double Af[6] = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
     const double x3[3] = { 1.0, -1.0, 2.0 }, x2[2] = { 1.0, -1.0 };
     double y2[2] = { 0 }, yf[2] = { 0 }, y3[3] = { 0 };
     gdft_mv_d(A, x3, 2, 3, y2, 1);
@@ -131,30 +131,30 @@ int main(void) {
     ASSERT_NEAR(k_out[3], 4.0, 1e-12);
 
     /* df_metric_resp & df_metric_hess */
-    const float mderiv[3 * 4] = {
-        0.0f, 1.0f, -1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f
+    const double mderiv[3 * 4] = {
+        0.0, 1.0, -1.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0
     };
-    const float v2[2] = { 1.0f, 2.0f };
+    const double v2[2] = { 1.0, 2.0 };
     const int64_t aux_atm[2] = { 0, 1 };
-    float mresp[3 * 2 * 2] = { 0 };
+    double mresp[3 * 2 * 2] = { 0 };
     ASSERT_EQ(gdft_df_mresp(&bl, 2, 1, 2, 1, mderiv, v2, aux_atm, mresp), 0);
-    ASSERT_NEAR(mresp[0], -2.0f, 1e-6);
-    ASSERT_NEAR(mresp[3 * 2 + 1], 1.0f, 1e-6);
+    ASSERT_NEAR(mresp[0], -2.0, 1e-6);
+    ASSERT_NEAR(mresp[3 * 2 + 1], 1.0, 1e-6);
 
-    const float same[9 * 4] = { 0 };
-    const float mixed[9 * 4] = { 0 };
-    const float wts2[4] = { 1.0f, 0.5f, 0.5f, 1.0f };
+    const double same[9 * 4] = { 0 };
+    const double mixed[9 * 4] = { 0 };
+    const double wts2[4] = { 1.0, 0.5, 0.5, 1.0 };
     double mhess[4 * 9] = { 0 };
     ASSERT_EQ(gdft_df_mhess(2, 2, 1, aux_atm, same, mixed, wts2, mhess), 0);
 
     /* ECP: harm(l>=2), act_shells, scatter, ctr_mat/grad/hess, atom_grad, hess_assets */
-    float y2_ecp[6 * 5] = { 0 }, y3_ecp[6 * 7] = { 0 };
+    double y2_ecp[6 * 5] = { 0 }, y3_ecp[6 * 7] = { 0 };
     gdft_ecp_harm(2, dirs, 6, ang_wt, y2_ecp, 1);
     gdft_ecp_harm(3, dirs, 6, NULL, y3_ecp, 1);
     for (int m1 = 0; m1 < 5; m1++) {
-        float norm2 = 0.0;
+        double norm2 = 0.0;
         for (int p = 0; p < 6; p++)
             norm2 += y2_ecp[p * 5 + m1] * y2_ecp[p * 5 + m1] / ang_wt[p];
         ASSERT_TRUE(isfinite(norm2) && norm2 >= 0.0);
@@ -162,16 +162,16 @@ int main(void) {
 
     /* gdft_ecp_radial with unmapped channel to exercise continue branch */
     const int64_t ang_u[3] = { 2, 0, 1 }, pows_u[3] = { 2, 2, 2 }, chs_u[1] = { 0 };
-    const float expn_u[3] = { 1.0, 0.5, 0.25 }, coeffs_u[3] = { 2.0, 3.0, 4.0 };
-    float loc_u[2] = { 0 }, proj_u[2] = { 0 };
+    const double expn_u[3] = { 1.0, 0.5, 0.25 }, coeffs_u[3] = { 2.0, 3.0, 4.0 };
+    double loc_u[2] = { 0 }, proj_u[2] = { 0 };
     gdft_ecp_radial(ang_u, pows_u, expn_u, coeffs_u, 3, rpts, 2, 2, chs_u, 1, loc_u, proj_u, 1);
     ASSERT_NEAR(loc_u[0], 2.0 * exp(-1.0), 1e-5);
     ASSERT_NEAR(proj_u[0], 3.0 * exp(-0.5), 1e-5);
 
     /* gdft_ecp_act: shell 0 active local, shell 1 active proj only, shell 2 inactive */
-    const float rad3[3] = { 0.5, 1.0, 2.0 }, rwt3[3] = { 0.4, 0.5, 0.6 };
-    const float loc3[3] = { 1.0, 0.0, 1e-12 }, proj3[3] = { 0.0, 0.8, 1e-12 };
-    float sh_r[3] = { 0 }, sh_w[3] = { 0 }, lstr[3] = { 0 }, str3[3] = { 0 };
+    const double rad3[3] = { 0.5, 1.0, 2.0 }, rwt3[3] = { 0.4, 0.5, 0.6 };
+    const double loc3[3] = { 1.0, 0.0, 1e-12 }, proj3[3] = { 0.0, 0.8, 1e-12 };
+    double sh_r[3] = { 0 }, sh_w[3] = { 0 }, lstr[3] = { 0 }, str3[3] = { 0 };
     int8_t act3[3] = { 0 };
     int64_t nact_ecp = gdft_ecp_act(rad3, rwt3, 3, loc3, proj3, 1, 1e-8, sh_r, sh_w, lstr, act3, str3, 1);
     ASSERT_EQ(nact_ecp, 2);
@@ -179,29 +179,29 @@ int main(void) {
     ASSERT_EQ(act3[1], 0);
 
     /* gdft_ecp_scatter */
-    const float sc_in[2 * 2 * 3] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    const double sc_in[2 * 2 * 3] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
     const int64_t sc_idx[2] = { 1, 3 };
-    float sc_out[2 * 4 * 3] = { 0 };
+    double sc_out[2 * 4 * 3] = { 0 };
     gdft_ecp_scatter(sc_in, sc_idx, 2, 2, 4, 3, sc_out, 1);
     ASSERT_NEAR(sc_out[1 * 3 + 2], 3.0, 1e-5);
     ASSERT_NEAR(sc_out[(1 * 4 + 3) * 3 + 0], 10.0, 1e-5);
 
     /* gdft_ecp_cmat, ctr_grad, atom_grad, ctr_hess, hess_assets on nsh=2, nang=6, nch=1 (l=0), n=2, natom=2 */
     const int64_t harm_off[2] = { 0, 1 };
-    const float ylm_ecp[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    const double ylm_ecp[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
     /* vals: 10 derivs * n(2) * points(12) */
-    float ecp_vals[10 * 2 * 12];
+    double ecp_vals[10 * 2 * 12];
     for (int d = 0; d < 10; d++)
         for (int i = 0; i < 2; i++)
             for (int p = 0; p < 12; p++)
                 ecp_vals[(d * 2 + i) * 12 + p] = 0.1 * (1 + d) + 0.05 * (1 + i) * (p % 6 + 1);
-    const float dens_ecp[4] = { 1.0, 0.3, 0.3, 0.8 };
-    float ecp_mat[4] = { 0 };
+    const double dens_ecp[4] = { 1.0, 0.3, 0.3, 0.8 };
+    double ecp_mat[4] = { 0 };
     gdft_ecp_cmat(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, 2, 6, 1, 2, ecp_mat, 1);
     ASSERT_NEAR(ecp_mat[1], ecp_mat[2], 1e-5);
     ASSERT_TRUE(ecp_mat[0] > 0.0);
 
-    float ecp_rows[2 * 3] = { 0 }, ecp_grad[2 * 3] = { 0 };
+    double ecp_rows[2 * 3] = { 0 }, ecp_grad[2 * 3] = { 0 };
     const int64_t ao_atm2[2] = { 0, 1 };
     gdft_ecp_cgrad(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, dens_ecp, 2, 6, 1, 2, ecp_rows, 1);
     gdft_ecp_agrad(ecp_rows, ao_atm2, 2, 2, 0, ecp_grad, 1);
@@ -209,12 +209,12 @@ int main(void) {
     for (int ax = 0; ax < 3; ax++)
         ASSERT_NEAR(ecp_grad[ax] + ecp_grad[3 + ax], 0.0, 1e-5);
 
-    float bra_i0[3 * 4] = { 0 }, bra_ket[9 * 4] = { 0 }, bra_bra[2 * 9] = { 0 };
+    double bra_i0[3 * 4] = { 0 }, bra_ket[9 * 4] = { 0 }, bra_bra[2 * 9] = { 0 };
     gdft_ecp_chess(&bl, ecp_vals, ang_wt, lstr, act3, sh_w, str3, ylm_ecp, harm_off, 1, dens_ecp, 2, 6, 1, 2, bra_i0, bra_ket, bra_bra, 1);
-    float ecp_hess[2 * 2 * 9] = { 0 }, ecp_derivs[2 * 3 * 4] = { 0 };
+    double ecp_hess[2 * 2 * 9] = { 0 }, ecp_derivs[2 * 3 * 4] = { 0 };
     gdft_ecp_hprep(&bl, bra_i0, bra_ket, bra_bra, dens_ecp, ao_atm2, 2, 2, 0, ecp_hess, ecp_derivs, 1);
     for (int k = 0; k < 9; k++) {
-        float row_sum = ecp_hess[k] + ecp_hess[9 + k];
+        double row_sum = ecp_hess[k] + ecp_hess[9 + k];
         ASSERT_NEAR(row_sum, 0.0, 1e-5);
     }
 
@@ -225,24 +225,24 @@ int main(void) {
         ASSERT_NEAR(y3f[i], y3[i], 1e-5);
 
     const double pk_d[2 * 6] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
-    const float pk_f[2 * 6] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    const double pk_f[2 * 6] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
     double up_d[2 * 9] = { 0 };
-    float up_df[2 * 9] = { 0 }, up_ff[2 * 9] = { 0 };
+    double up_df[2 * 9] = { 0 }, up_ff[2 * 9] = { 0 };
     gdft_unpack_d(pk_d, 2, 3, up_d, 1);
     gdft_unpack_f(pk_d, 2, 3, up_df, 1);
     gdft_unpack_ff(pk_f, 2, 3, up_ff, 1);
     ASSERT_NEAR(up_d[0 * 3 + 2], 4.0, 1e-12);
-    ASSERT_NEAR(up_df[9 + 1 * 3 + 2], 11.0f, 1e-6);
-    ASSERT_NEAR(up_ff[9 + 1 * 3 + 2], 11.0f, 1e-6);
+    ASSERT_NEAR(up_df[9 + 1 * 3 + 2], 11.0, 1e-6);
+    ASSERT_NEAR(up_ff[9 + 1 * 3 + 2], 11.0, 1e-6);
 
     const double tld_d_in[2 * 3 * 2] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
-    const float tld_f_in[2 * 3 * 2] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    const double tld_f_in[2 * 3 * 2] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
     double tld_d_out[3 * 2 * 2] = { 0 };
-    float tld_f_out[3 * 2 * 2] = { 0 };
+    double tld_f_out[3 * 2 * 2] = { 0 };
     gdft_trans_ld_d(tld_d_in, 2, 3, 2, tld_d_out, 1);
     gdft_trans_ld_f(tld_f_in, 2, 3, 2, tld_f_out, 1);
     ASSERT_NEAR(tld_d_out[(1 * 2 + 1) * 2 + 0], 9.0, 1e-12);
-    ASSERT_NEAR(tld_f_out[(1 * 2 + 1) * 2 + 0], 9.0f, 1e-6);
+    ASSERT_NEAR(tld_f_out[(1 * 2 + 1) * 2 + 0], 9.0, 1e-6);
 
     const double lk2[4] = { 1, 0, 0, 1 }, rk2[8] = { 1, 2, 2, 3, 0.5, 1.0, 1.0, 1.5 };
     double tk_out[8] = { 0 };
@@ -257,21 +257,21 @@ int main(void) {
     metric5[3 * 5 + 3] = 1.0;
     metric5[4 * 5 + 4] = 1.0;
     metric5[3 * 5 + 4] = metric5[4 * 5 + 3] = 1.0;
-    float rm12_5[5 * 5] = { 0 };
+    double rm12_5[5 * 5] = { 0 };
     int64_t nfit = gdft_metric_ifac(&bl, metric5, 5, 1e-8, rm12_5, 1);
     ASSERT_EQ(nfit, 4);
 
     /* gdft_df_facs & gdft_trans_mul & gdft_df_coul (pack=0 and pack=1, cnt=1 and cnt=2) */
     const int64_t naux5 = 5, n_orb = 3, pairs3 = 6;
-    float df_pk[5 * 6];
+    double df_pk[5 * 6];
     for (int p = 0; p < naux5; p++)
         for (int q = 0; q < pairs3; q++)
-            df_pk[p * pairs3 + q] = 0.1f * (p + 1) + 0.05f * (q + 1);
-    float df_full[5 * 9];
+            df_pk[p * pairs3 + q] = 0.1 * (p + 1) + 0.05 * (q + 1);
+    double df_full[5 * 9];
     gdft_unpack_ff(df_pk, naux5, n_orb, df_full, 1);
-    float facs_out[4 * 9] = { 0 };
+    double facs_out[4 * 9] = { 0 };
     gdft_df_facs(&bl, df_pk, rm12_5, naux5, nfit, n_orb, facs_out, 1);
-    float x_tm[5 * 2] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, tm_out[4 * 2] = { 0 };
+    double x_tm[5 * 2] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, tm_out[4 * 2] = { 0 };
     gdft_trans_mul(&bl, rm12_5, x_tm, naux5, nfit, 2, tm_out, 1);
     ASSERT_TRUE(isfinite(tm_out[0]));
 
@@ -301,7 +301,7 @@ int main(void) {
     gdft_metfac chol;
     ASSERT_EQ(gdft_metfac_init(&bl, spd, naux5, 1e-10, &chol, 1), 5);
     ASSERT_TRUE(chol.low != NULL);
-    float raw_ch[5 * 6], facs_ch[5 * 9];
+    double raw_ch[5 * 6], facs_ch[5 * 9];
     memcpy(raw_ch, df_pk, sizeof(raw_ch));
     ASSERT_EQ(gdft_metfac_facs(&bl, &chol, raw_ch, n_orb, facs_ch, 1), 0);
     double c_a[10] = { 0 }, j_a[18] = { 0 }, c_b[10] = { 0 }, j_b[18] = { 0 };
@@ -323,8 +323,8 @@ int main(void) {
     gdft_metfac_free(&chol);
 
     /* gdft_df_tk against the explicit sum over fitting modes */
-    const float l32[6] = { 1, 0, 0, 1, 0.5f, 0.5f };
-    const float r32[12] = { 1, 0, 0, 1, 0.5f, 0.5f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f };
+    const double l32[6] = { 1, 0, 0, 1, 0.5, 0.5 };
+    const double r32[12] = { 1, 0, 0, 1, 0.5, 0.5, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7 };
     double dftk[18] = { 0 };
     ASSERT_EQ(gdft_df_tk(&bl, facs_out, nfit, n_orb, l32, 2, r32, 2, 3, dftk, 2), 0);
     for (int c = 0; c < 2; c++)
@@ -344,19 +344,19 @@ int main(void) {
             }
 
     /* gdft_mo_exf: naux=4, o=2, v=3, n=5, count=2, chunk=2 */
-    float oo_f[4 * 4], ov_f[4 * 6], vv_f[4 * 9], full_f[4 * 25], virt_f[5 * 3], tr_f[2 * 6];
+    double oo_f[4 * 4], ov_f[4 * 6], vv_f[4 * 9], full_f[4 * 25], virt_f[5 * 3], tr_f[2 * 6];
     for (int i = 0; i < 4 * 4; i++)
-        oo_f[i] = 0.1f * ((i % 5) + 1);
+        oo_f[i] = 0.1 * ((i % 5) + 1);
     for (int i = 0; i < 4 * 6; i++)
-        ov_f[i] = 0.08f * ((i % 7) + 1);
+        ov_f[i] = 0.08 * ((i % 7) + 1);
     for (int i = 0; i < 4 * 9; i++)
-        vv_f[i] = 0.05f * ((i % 6) + 1);
+        vv_f[i] = 0.05 * ((i % 6) + 1);
     for (int i = 0; i < 4 * 25; i++)
-        full_f[i] = 0.04f * ((i % 8) + 1);
+        full_f[i] = 0.04 * ((i % 8) + 1);
     for (int i = 0; i < 15; i++)
-        virt_f[i] = (i % 4 == 0) ? 1.0f : 0.1f;
+        virt_f[i] = (i % 4 == 0) ? 1.0 : 0.1;
     for (int i = 0; i < 12; i++)
-        tr_f[i] = 0.1f * (i + 1);
+        tr_f[i] = 0.1 * (i + 1);
     double dir_ex[12] = { 0 }, tr_ex[12] = { 0 };
     ASSERT_EQ(gdft_mo_exf(&bl, 4, 2, 3, 5, 2, oo_f, ov_f, tr_f, vv_f, full_f, virt_f, 2, 1, dir_ex, tr_ex), 0);
     ASSERT_TRUE(isfinite(dir_ex[0]) && isfinite(tr_ex[0]));
@@ -364,49 +364,49 @@ int main(void) {
     /* DF_HESS: coul_blk, ch_acc, ch_deriv, j_deriv, ex_gram, hess2 */
     const int64_t n_df = 3, o_df = 2, nb_df = 4, naux_df = 4, nfit_df = 4, natom_df = 2;
     const int64_t own4[4] = { 0, 0, 1, 1 }, fn_atm3[3] = { 0, 0, 1 }, aux_atm4[4] = { 0, 0, 1, 1 };
-    float df0[3 * 4 * 9], df_cblk[4 * 6], df_d3[9], df_occ[6], df_coeff4[4];
+    double df0[3 * 4 * 9], df_cblk[4 * 6], df_d3[9], df_occ[6], df_coeff4[4];
     for (int i = 0; i < 3 * 4 * 9; i++)
-        df0[i] = 0.05f * ((i % 7) + 1);
+        df0[i] = 0.05 * ((i % 7) + 1);
     for (int i = 0; i < 4 * 6; i++)
-        df_cblk[i] = 0.1f * ((i % 5) + 1);
+        df_cblk[i] = 0.1 * ((i % 5) + 1);
     for (int i = 0; i < 9; i++)
-        df_d3[i] = (i % 4 == 0) ? 1.0f : 0.2f;
+        df_d3[i] = (i % 4 == 0) ? 1.0 : 0.2;
     for (int i = 0; i < 6; i++)
-        df_occ[i] = (i % 3 == 0) ? 1.0f : 0.1f;
+        df_occ[i] = (i % 3 == 0) ? 1.0 : 0.1;
     for (int i = 0; i < 4; i++)
-        df_coeff4[i] = 0.25f * (i + 1);
+        df_coeff4[i] = 0.25 * (i + 1);
 
     /* (3, n, n), (3 n, naux), (3, naux) and (3 natom, n, n) */
-    float proj_df[3 * 9] = { 0 }, df_orb[3 * 3 * 4] = { 0 }, df_aux[3 * 4] = { 0 }, aux_coul[3 * 2 * 9] = { 0 };
+    double proj_df[3 * 9] = { 0 }, df_orb[3 * 3 * 4] = { 0 }, df_aux[3 * 4] = { 0 }, aux_coul[3 * 2 * 9] = { 0 };
     ASSERT_EQ(gdft_df_jblk(&bl, n_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_d3, df_coeff4, own4, proj_df, df_orb, df_aux, aux_coul), 0);
 
     /* (3, naux, n, o) and (3, naux, o, o) */
-    float half_df[3 * 4 * 6] = { 0 }, aux_pairs[3 * 4 * 4] = { 0 }, ch_orb[3 * 9] = { 0 }, ch_atom[6 * 9] = { 0 };
+    double half_df[3 * 4 * 6] = { 0 }, aux_pairs[3 * 4 * 4] = { 0 }, ch_orb[3 * 9] = { 0 }, ch_atom[6 * 9] = { 0 };
     ASSERT_EQ(gdft_df_chacc(&bl, n_df, o_df, nb_df, naux_df, natom_df, 0, 1, df0, NULL, df_occ, df_cblk, own4, fn_atm3, half_df, aux_pairs, ch_orb, ch_atom), 0);
 
-    float mderiv4[3 * 16];
+    double mderiv4[3 * 16];
     for (int i = 0; i < 3 * 16; i++)
-        mderiv4[i] = 0.03f * ((i % 5) - 2);
-    float ch_out[6 * 9] = { 0 };
+        mderiv4[i] = 0.03 * ((i % 5) - 2);
+    double ch_out[6 * 9] = { 0 };
     ASSERT_EQ(gdft_df_chd(&bl, naux_df, n_df, o_df, natom_df, 1, mderiv4, df_cblk, ch_atom, ch_orb, fn_atm3, aux_atm4, ch_out), 0);
     ASSERT_NEAR(ch_out[1], ch_out[3], 1e-6);
 
-    float rm12_4[16] = { 0 }, facs4[4 * 9] = { 0 }, coul_out_j[6 * 9] = { 0 };
+    double rm12_4[16] = { 0 }, facs4[4 * 9] = { 0 }, coul_out_j[6 * 9] = { 0 };
     for (int i = 0; i < 4; i++)
-        rm12_4[i * 4 + i] = 0.5f;
+        rm12_4[i * 4 + i] = 0.5;
     for (int i = 0; i < 4 * 9; i++)
-        facs4[i] = 0.1f * ((i % 4) + 1);
+        facs4[i] = 0.1 * ((i % 4) + 1);
     double gram_j[6 * 6] = { 0 };
     ASSERT_EQ(gdft_df_jd(&bl, naux_df, nfit_df, n_df, natom_df, 1, rm12_4, facs4, mderiv4, df_coeff4, df_orb, df_aux, proj_df, aux_coul, fn_atm3, aux_atm4, coul_out_j, gram_j), 0);
     ASSERT_TRUE(isfinite(gram_j[0]) && gram_j[0] >= 0.0);
 
-    float half_ex[3 * 4 * 6], pairs_ex[3 * 4 * 4], coeff_ex[4 * 4], gram_ex[6 * 6] = { 0 };
+    double half_ex[3 * 4 * 6], pairs_ex[3 * 4 * 4], coeff_ex[4 * 4], gram_ex[6 * 6] = { 0 };
     for (int i = 0; i < 3 * 4 * 6; i++)
-        half_ex[i] = 0.04f * ((i % 6) + 1);
+        half_ex[i] = 0.04 * ((i % 6) + 1);
     for (int i = 0; i < 3 * 4 * 4; i++)
-        pairs_ex[i] = 0.03f * ((i % 5) + 1);
+        pairs_ex[i] = 0.03 * ((i % 5) + 1);
     for (int i = 0; i < 16; i++)
-        coeff_ex[i] = 0.1f * ((i % 4) + 1);
+        coeff_ex[i] = 0.1 * ((i % 4) + 1);
     const gdft_metfac mf_ex = { .naux = 4, .nfit = 4, .rm12 = rm12_4 };
     double dderiv4[3 * 16];
     for (int i = 0; i < 3 * 16; i++)
@@ -415,26 +415,26 @@ int main(void) {
     ASSERT_NEAR(gram_ex[0 * 6 + 1], gram_ex[1 * 6 + 0], 1e-6);
 
     /* gdft_df_mhess with nonzero inputs */
-    float same_mh[9 * 16], mixed_mh[9 * 16], wts_mh[16];
+    double same_mh[9 * 16], mixed_mh[9 * 16], wts_mh[16];
     for (int i = 0; i < 9 * 16; i++) {
-        same_mh[i] = 0.02f * (i % 5);
-        mixed_mh[i] = 0.01f * (i % 3);
+        same_mh[i] = 0.02 * (i % 5);
+        mixed_mh[i] = 0.01 * (i % 3);
     }
     for (int i = 0; i < 16; i++)
-        wts_mh[i] = 0.5f;
+        wts_mh[i] = 0.5;
     double mhess_nz[4 * 9] = { 0 };
     ASSERT_EQ(gdft_df_mhess(4, 2, 1, aux_atm4, same_mh, mixed_mh, wts_mh, mhess_nz), 0);
 
     /* gdft_df_hess2: both branches (mixed==NULL/aux==NULL and mixed!=NULL/aux!=NULL) */
     const int64_t rng_atm[2] = { 0, 1 }, rng_s[2] = { 0, 2 }, rng_e[2] = { 2, 4 };
-    float h2_w[3 * 3 * 4], h2_s[9 * 3 * 3 * 4], h2_p[9 * 3 * 3 * 4], h2_m[9 * 3 * 3 * 4], h2_a[9 * 3 * 3 * 4];
+    double h2_w[3 * 3 * 4], h2_s[9 * 3 * 3 * 4], h2_p[9 * 3 * 3 * 4], h2_m[9 * 3 * 3 * 4], h2_a[9 * 3 * 3 * 4];
     for (int i = 0; i < 36; i++)
-        h2_w[i] = 0.2f;
+        h2_w[i] = 0.2;
     for (int i = 0; i < 9 * 36; i++) {
-        h2_s[i] = 0.01f;
-        h2_p[i] = 0.02f;
-        h2_m[i] = -0.03f;
-        h2_a[i] = 0.06f;
+        h2_s[i] = 0.01;
+        h2_p[i] = 0.02;
+        h2_m[i] = -0.03;
+        h2_a[i] = 0.06;
     }
     double hess2_a[4 * 9] = { 0 }, hess2_b[4 * 9] = { 0 };
     ASSERT_EQ(gdft_df_hess2(3, 4, 2, 2, 1, fn_atm3, rng_atm, rng_s, rng_e, h2_w, h2_s, h2_p, NULL, NULL, hess2_a), 0);

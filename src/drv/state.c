@@ -39,9 +39,9 @@ int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gd
     if (m->nspin == 2) {
         if (FIT(ck->mo_b, n * nmo) || FIT(ck->eps_b, nmo) || FIT(ck->spin_dens, n * n))
             return -1;
-        memcpy(ck->mo_b, w->C_f + n * nmo, (size_t)(n * nmo) * sizeof(float));
+        memcpy(ck->mo_b, w->C_f + n * nmo, (size_t)(n * nmo) * sizeof(double));
         for (int64_t k = 0; k < nmo; k++)
-            ck->eps_b[k] = (float)w->eps[n + k];
+            ck->eps_b[k] = (double)w->eps[n + k];
         for (int64_t i = 0; i < n * n; i++)
             ck->spin_dens[i] = w->Ds_f[i] - w->Ds_f[n * n + i];
     }
@@ -50,10 +50,10 @@ int gdft_ck_fill(gdft_ckpt *ck, const gdft_job *job, const gdft_mol *m, const gd
     for (int a = 0; a < natm; a++)
         ck->z[a] = job->z[a], ck->ncore[a] = job->z[a] - m->zval[a];
     memcpy(ck->xyz, job->xyz, (size_t)(3 * natm) * sizeof(double));
-    memcpy(ck->mo, w->C_f, (size_t)(n * nmo) * sizeof(float));
+    memcpy(ck->mo, w->C_f, (size_t)(n * nmo) * sizeof(double));
     for (int64_t k = 0; k < nmo; k++)
-        ck->eps[k] = (float)w->eps[k];
-    memcpy(ck->dens, w->D_f, (size_t)(n * n) * sizeof(float));
+        ck->eps[k] = (double)w->eps[k];
+    memcpy(ck->dens, w->D_f, (size_t)(n * n) * sizeof(double));
     for (int s = 0, out = 0, p = 0; s < m->nbas; s++) {
         const int *b = m->bas + s * BAS_SLOTS;
         for (int c = 0; c < b[NCTR_OF]; c++, out++) {

@@ -45,14 +45,19 @@ typedef struct {
         int64_t); /**< CBLAS double-precision triangular solve with multiple right-hand sides. */
     void (*strsm)(int, int, int, int, int, int64_t, int64_t, float, const float *, int64_t, float *,
         int64_t); /**< CBLAS single-precision triangular solve with multiple right-hand sides. */
+    void (*dgetrf)(const int64_t *, const int64_t *, double *, const int64_t *, int64_t *, int64_t *); /**< ILP64 LAPACK double-precision LU factorization. */
+    void (*dgetrs)(const char *, const int64_t *, const int64_t *, const double *, const int64_t *, const int64_t *,
+        double *, const int64_t *, int64_t *, size_t); /**< ILP64 LAPACK double-precision LU triangular solve. */
+    void (*dsyr2k)(int, int, int, int64_t, int64_t, double, const double *, int64_t, const double *, int64_t, double,
+        double *, int64_t); /**< CBLAS double-precision symmetric rank-2k update. */
 } gdft_blas;
 
 /** @brief Factored fitting metric: equilibrated Cholesky when @c low is set, else the truncated factor @c rm12. */
 typedef struct {
     int64_t naux, nfit;
     double *low, *scl; /**< (naux, naux) lower factor of D V D and the diagonal D, in double by design. */
-    float *lowf; /**< float32 copy of @c low for the gradient-weight solves. */
-    float *rm12; /**< (naux, nfit) R with R R^T = V^-1, the eigendecomposition fallback. */
+    double *lowf; /**< float32 copy of @c low for the gradient-weight solves. */
+    double *rm12; /**< (naux, nfit) R with R R^T = V^-1, the eigendecomposition fallback. */
 } gdft_metfac;
 
 /** @brief Factor the metric (naux, naux); returns nfit, 0 on failure. Release with gdft_metfac_free(). */
@@ -62,17 +67,17 @@ void gdft_metfac_free(gdft_metfac *mf);
 /** @brief x (cnt, naux) <- x V^-1 (Cholesky factors only). */
 void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt);
 /** @brief x (cnt, naux) <- R x in float32 (Cholesky factors only). */
-void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, int64_t cnt);
+void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt);
 /** @brief x (naux, m) <- R x in place (Cholesky factors only). */
-void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads);
+void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, int64_t nthreads);
 /** @brief out (nfit, m) = R^T x of x (naux, m) in double; x is overwritten. Returns 0 on success. */
 int gdft_metfac_rtx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out,
     int64_t nthreads);
 /** @brief out (naux, m) = R x of x (nfit, m) in double; x is overwritten. Returns 0 on success. */
 int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out);
 /** @brief facs (nfit, n, n) = R^T raw; the Cholesky path overwrites raw (naux, pairs). Returns 0 on success. */
-int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, int64_t n, float *facs,
+int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, double *facs,
     int64_t nthreads);
 /** @brief gdft_metfac_facs with the raw integrals kept in double, the metric-solve exception to float32. */
-int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, float *facs,
+int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, double *facs,
     int64_t nthreads);

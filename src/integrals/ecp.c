@@ -9,9 +9,9 @@
 
 /* c (m, n) = beta c + op(a) op(b), row-major */
 static inline void gdft_ecp_gemm(const gdft_blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
-    const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c,
+    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
     int64_t ldc) {
-    blas->sgemm(ROW_MAJOR, trans_a ? TRANS : NO_TRANS, trans_b ? TRANS : NO_TRANS, m, n, k, 1.0f, a, lda, b, ldb,
+    blas->dgemm(ROW_MAJOR, trans_a ? TRANS : NO_TRANS, trans_b ? TRANS : NO_TRANS, m, n, k, 1.0, a, lda, b, ldb,
         beta, c, ldc);
 }
 
@@ -23,106 +23,106 @@ static inline void gdft_ecp_gemm(const gdft_blas *blas, int trans_a, int trans_b
  */
 
 /* output (count, 2 l + 1) real spherical harmonics of unit directions. */
-void gdft_ecp_harm(int64_t ang_mom, const float *dirs, int64_t count, const float *ang_wt,
-    float *output, int64_t nthreads);
+void gdft_ecp_harm(int64_t ang_mom, const double *dirs, int64_t count, const double *ang_wt,
+    double *output, int64_t nthreads);
 
 /* output (3, shell_count * angular_count) quadrature points of every active radial shell. */
-void gdft_ecp_pts(const float *ctr, const float *radii, const float *dirs, int64_t nsh,
-    int64_t nang, float *output, int64_t nthreads);
+void gdft_ecp_pts(const double *ctr, const double *radii, const double *dirs, int64_t nsh,
+    int64_t nang, double *output, int64_t nthreads);
 
 /* output[order][index[row]][point] = values[order][row][point]; rows not listed stay zero. */
-void gdft_ecp_scatter(const float *vals, const int64_t *idxs, int64_t order_count, int64_t sel, int64_t n,
-    int64_t pts, float *output, int64_t nthreads);
+void gdft_ecp_scatter(const double *vals, const int64_t *idxs, int64_t order_count, int64_t sel, int64_t n,
+    int64_t pts, double *output, int64_t nthreads);
 
 /* matrix (n, n) += the quadrature ECP matrix of one center. */
-void gdft_ecp_cmat(const gdft_blas *blas, const float *vals, const float *ang_wt,
-    const float *loc_str, const int8_t *act, const float *rad_wt,
-    const float *str, const float *ylm, const int64_t *harm_off,
+void gdft_ecp_cmat(const gdft_blas *blas, const double *vals, const double *ang_wt,
+    const double *loc_str, const int8_t *act, const double *rad_wt,
+    const double *str, const double *ylm, const int64_t *harm_off,
     int64_t harm_ld, int64_t nsh, int64_t nang,
-    int64_t nch, int64_t n, float *mat, int64_t nthreads);
+    int64_t nch, int64_t n, double *mat, int64_t nthreads);
 
 /* matrix (n, n) = its symmetric part. */
-void gdft_ecp_sym(float *mat, int64_t n, int64_t nthreads);
+void gdft_ecp_sym(double *mat, int64_t n, int64_t nthreads);
 
 /* rows (n, 3) -= the bra derivative rows of one center; density (n, n) and weighted harmonics as above. */
-void gdft_ecp_cgrad(const gdft_blas *blas, const float *vals, const float *ang_wt,
-    const float *loc_str, const int8_t *act, const float *rad_wt,
-    const float *str, const float *ylm, const int64_t *harm_off,
-    int64_t harm_ld, const float *dens, int64_t nsh,
-    int64_t nang, int64_t nch, int64_t n, float *rows, int64_t nthreads);
+void gdft_ecp_cgrad(const gdft_blas *blas, const double *vals, const double *ang_wt,
+    const double *loc_str, const int8_t *act, const double *rad_wt,
+    const double *str, const double *ylm, const int64_t *harm_off,
+    int64_t harm_ld, const double *dens, int64_t nsh,
+    int64_t nang, int64_t nch, int64_t n, double *rows, int64_t nthreads);
 
 /* bra_i0 (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center, with second derivatives. */
-void gdft_ecp_chess(const gdft_blas *blas, const float *vals, const float *ang_wt,
-    const float *loc_str, const int8_t *act, const float *rad_wt,
-    const float *str, const float *ylm, const int64_t *harm_off,
-    int64_t harm_ld, const float *dens, int64_t nsh,
-    int64_t nang, int64_t nch, int64_t n, float *bra_i0,
-    float *bra_ket, float *bra_bra, int64_t nthreads);
+void gdft_ecp_chess(const gdft_blas *blas, const double *vals, const double *ang_wt,
+    const double *loc_str, const int8_t *act, const double *rad_wt,
+    const double *str, const double *ylm, const int64_t *harm_off,
+    int64_t harm_ld, const double *dens, int64_t nsh,
+    int64_t nang, int64_t nch, int64_t n, double *bra_i0,
+    double *bra_ket, double *bra_bra, int64_t nthreads);
 
 /* gradient (atoms, 3) += the atom rows of one center, with the center force from translational invariance. */
-void gdft_ecp_agrad(const float *rows, const int64_t *ao_atm, int64_t n, int64_t natom,
-    int64_t ctr_atom, float *grad, int64_t nthreads);
+void gdft_ecp_agrad(const double *rows, const int64_t *ao_atm, int64_t n, int64_t natom,
+    int64_t ctr_atom, double *grad, int64_t nthreads);
 
 /* hessian (atoms, atoms, 3, 3) and derivatives (atoms, 3, n, n) += one center's explicit Hessian and AO derivatives. */
-void gdft_ecp_hprep(const gdft_blas *blas, const float *bra_i0, const float *bra_ket, const float *bra_bra,
-    const float *dens, const int64_t *ao_atm, int64_t n, int64_t natom,
-    int64_t ctr_atom, float *hess, float *derivs, int64_t nthreads);
+void gdft_ecp_hprep(const gdft_blas *blas, const double *bra_i0, const double *bra_ket, const double *bra_bra,
+    const double *dens, const int64_t *ao_atm, int64_t n, int64_t natom,
+    int64_t ctr_atom, double *hess, double *derivs, int64_t nthreads);
 
 /* Quadrature ECP gradient of one center: bra derivative rows and their atom compression. */
 
 /* rows (n, 3) -= 2 sum_g d[axis][i][g] * (density D / d orbitals)[g][i] for the local and projected terms. */
-void gdft_ecp_cgrad(const gdft_blas *blas, const float *vals, const float *ang_wt,
-    const float *loc_str, const int8_t *act, const float *rad_wt,
-    const float *str, const float *ylm, const int64_t *harm_off,
-    int64_t harm_ld, const float *dens, int64_t nsh,
-    int64_t nang, int64_t nch, int64_t n, float *rows, int64_t nthreads) {
+void gdft_ecp_cgrad(const gdft_blas *blas, const double *vals, const double *ang_wt,
+    const double *loc_str, const int8_t *act, const double *rad_wt,
+    const double *str, const double *ylm, const int64_t *harm_off,
+    int64_t harm_ld, const double *dens, int64_t nsh,
+    int64_t nang, int64_t nch, int64_t n, double *rows, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("nsh", nsh);
     (void)nthreads;
     const int64_t pts = nsh * nang, widths = harm_off[nch];
-    float *ctr = fscr(0, nang * n), *proj = fscr(1, n * widths);
-    float *wtd = fscr(2, n * widths), *deriv = fscr(3, n * widths);
+    double *ctr = fscr(0, nang * n), *proj = fscr(1, n * widths);
+    double *wtd = fscr(2, n * widths), *deriv = fscr(3, n * widths);
     for (int64_t sh = 0; sh < nsh; sh++) {
         const int64_t base = sh * nang;
-        const float *orbs = vals + base;
+        const double *orbs = vals + base;
         /* contracted (angular_count, n) = orbitals^T density */
-        gdft_ecp_gemm(blas, 1, 0, nang, n, n, orbs, pts, dens, n, 0.0f, ctr, n);
-        const float scl = loc_str[sh] * rad_wt[sh];
+        gdft_ecp_gemm(blas, 1, 0, nang, n, n, orbs, pts, dens, n, 0.0, ctr, n);
+        const double scl = loc_str[sh] * rad_wt[sh];
         if (act[sh])
             for (int64_t i = 0; i < n; i++) {
                 /* the contracted row of function i, gathered once for the three contiguous dot products */
-                float *restrict row = fscr(4, nang);
+                double *restrict row = fscr(4, nang);
                 for (int64_t g = 0; g < nang; g++)
                     row[g] = scl * ang_wt[g] * ctr[g * n + i];
                 for (int64_t axis = 0; axis < 3; axis++) {
-                    const float *restrict d = vals + ((1 + axis) * n + i) * pts + base;
-                    float tot = 0.0f;
+                    const double *restrict d = vals + ((1 + axis) * n + i) * pts + base;
+                    double tot = 0.0;
                     for (int64_t g = 0; g < nang; g++)
                         tot += d[g] * row[g];
-                    rows[3 * i + axis] -= 2.0f * tot;
+                    rows[3 * i + axis] -= 2.0 * tot;
                 }
             }
         for (int64_t ch = 0; ch < nch; ch++) {
-            const float stren = str[sh * nch + ch] * rad_wt[sh];
-            if (stren == 0.0f)
+            const double stren = str[sh * nch + ch] * rad_wt[sh];
+            if (stren == 0.0)
                 continue;
             const int64_t wid = harm_off[ch + 1] - harm_off[ch];
-            const float *harm = ylm + harm_off[ch];
-            gdft_ecp_gemm(blas, 0, 0, n, wid, nang, orbs, pts, harm, harm_ld, 0.0f,
+            const double *harm = ylm + harm_off[ch];
+            gdft_ecp_gemm(blas, 0, 0, n, wid, nang, orbs, pts, harm, harm_ld, 0.0,
                 proj, wid);
-            gdft_ecp_gemm(blas, 0, 0, n, wid, n, dens, n, proj, wid, 0.0f, wtd, wid);
+            gdft_ecp_gemm(blas, 0, 0, n, wid, n, dens, n, proj, wid, 0.0, wtd, wid);
             for (int64_t i = 0; i < n * wid; i++)
                 wtd[i] *= stren;
             for (int64_t axis = 0; axis < 3; axis++) {
-                const float *h0 = vals + (1 + axis) * n * pts + base;
-                gdft_ecp_gemm(blas, 0, 0, n, wid, nang, h0, pts, harm, harm_ld, 0.0f,
+                const double *h0 = vals + (1 + axis) * n * pts + base;
+                gdft_ecp_gemm(blas, 0, 0, n, wid, nang, h0, pts, harm, harm_ld, 0.0,
                     deriv, wid);
                 for (int64_t i = 0; i < n; i++) {
-                    float tot = 0.0f;
+                    double tot = 0.0;
                     for (int64_t m = 0; m < wid; m++)
                         tot += deriv[i * wid + m] * wtd[i * wid + m];
-                    rows[3 * i + axis] -= 2.0f * tot;
+                    rows[3 * i + axis] -= 2.0 * tot;
                 }
             }
         }
@@ -131,13 +131,13 @@ void gdft_ecp_cgrad(const gdft_blas *blas, const float *vals, const float *ang_w
 
 /* gradient (atoms, 3) += the rows of the functions off the center, with the center force from translational
  * invariance. */
-void gdft_ecp_agrad(const float *rows, const int64_t *ao_atm, int64_t n, int64_t natom,
-    int64_t ctr_atom, float *grad, int64_t nthreads) {
+void gdft_ecp_agrad(const double *rows, const int64_t *ao_atm, int64_t n, int64_t natom,
+    int64_t ctr_atom, double *grad, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("natom", natom);
     (void)nthreads;
-    float tot[3] = { 0.0f, 0.0f, 0.0f };
+    double tot[3] = { 0.0, 0.0, 0.0 };
     for (int64_t i = 0; i < n; i++) {
         if (ao_atm[i] == ctr_atom)
             continue;
@@ -155,15 +155,15 @@ void gdft_ecp_agrad(const float *rows, const int64_t *ao_atm, int64_t n, int64_t
 enum { MAX_HARM_L = 20 };
 
 /* output (count, 2 l + 1) with m = -l, ..., +l, scaled by angular_weights when it is not NULL. */
-void gdft_ecp_harm(int64_t l, const float *dirs, int64_t cnt, const float *ang_wt,
-    float *out, int64_t nthreads) {
+void gdft_ecp_harm(int64_t l, const double *dirs, int64_t cnt, const double *ang_wt,
+    double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     if (l < 0 || l > MAX_HARM_L)
         abort();
-    float norms[MAX_HARM_L + 1];
+    double norms[MAX_HARM_L + 1];
     const int64_t cols = 2 * l + 1;
     if (l == 0) {
-        const float val = 0.5f / sqrtf((float)M_PI);
+        const double val = 0.5 / sqrt((double)M_PI);
 #pragma omp parallel num_threads(nthreads)
         {
             GDFT_SPAN_WORK("ints");
@@ -173,13 +173,13 @@ void gdft_ecp_harm(int64_t l, const float *dirs, int64_t cnt, const float *ang_w
         }
         return;
     }
-    const float pref = sqrtf((float)(2 * l + 1) / (4.0f * (float)M_PI));
+    const double pref = sqrt((double)(2 * l + 1) / (4.0 * (double)M_PI));
     for (int64_t ord = 1; ord <= l; ord++) {
         /* (l - order)! / (l + order)! = 1 / ((l - order + 1) ... (l + order)) */
-        float rat = (float)(2 * l + 1) / (2.0f * (float)M_PI);
+        double rat = (double)(2 * l + 1) / (2.0 * (double)M_PI);
         for (int64_t k = l - ord + 1; k <= l + ord; k++)
-            rat /= (float)k;
-        norms[ord] = sqrtf(rat);
+            rat /= (double)k;
+        norms[ord] = sqrt(rat);
     }
     norms[0] = pref;
 #pragma omp parallel num_threads(nthreads)
@@ -187,31 +187,31 @@ void gdft_ecp_harm(int64_t l, const float *dirs, int64_t cnt, const float *ang_w
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t pt = 0; pt < cnt; pt++) {
-            float z = dirs[3 * pt + 2];
-            if (z > 1.0f)
-                z = 1.0f;
-            if (z < -1.0f)
-                z = -1.0f;
-            const float xy = 1.0f - z * z;
-            const float sine = sqrtf(xy > 0.0f ? xy : 0.0f);
-            const float azimuth = atan2f(dirs[3 * pt + 1], dirs[3 * pt]);
-            float tbl[MAX_HARM_L + 1][MAX_HARM_L + 1];
-            tbl[0][0] = 1.0f;
+            double z = dirs[3 * pt + 2];
+            if (z > 1.0)
+                z = 1.0;
+            if (z < -1.0)
+                z = -1.0;
+            const double xy = 1.0 - z * z;
+            const double sine = sqrt(xy > 0.0 ? xy : 0.0);
+            const double azimuth = atan2(dirs[3 * pt + 1], dirs[3 * pt]);
+            double tbl[MAX_HARM_L + 1][MAX_HARM_L + 1];
+            tbl[0][0] = 1.0;
             for (int64_t ord = 1; ord <= l; ord++) {
-                const float diag = (float)(2 * ord - 1) * sine * tbl[ord - 1][ord - 1];
+                const double diag = (double)(2 * ord - 1) * sine * tbl[ord - 1][ord - 1];
                 tbl[ord][ord] = diag;
-                tbl[ord][ord - 1] = (float)(2 * ord - 1) * z * tbl[ord - 1][ord - 1];
+                tbl[ord][ord - 1] = (double)(2 * ord - 1) * z * tbl[ord - 1][ord - 1];
                 for (int64_t degree = ord + 1; degree <= l; degree++)
-                    tbl[degree][ord - 1] = ((float)(2 * degree - 1) * z * tbl[degree - 1][ord - 1] - (float)(degree + ord - 2) * tbl[degree - 2][ord - 1]) / (float)(degree - ord + 1);
+                    tbl[degree][ord - 1] = ((double)(2 * degree - 1) * z * tbl[degree - 1][ord - 1] - (double)(degree + ord - 2) * tbl[degree - 2][ord - 1]) / (double)(degree - ord + 1);
             }
-            float *row = out + pt * cols;
-            const float wt = ang_wt ? ang_wt[pt] : 1.0f;
+            double *row = out + pt * cols;
+            const double wt = ang_wt ? ang_wt[pt] : 1.0;
             row[l] = wt * norms[0] * tbl[l][0];
             for (int64_t ord = 1; ord <= l; ord++) {
-                const float scl = wt * norms[ord] * tbl[l][ord];
-                const float ang = (float)ord * azimuth;
-                row[l + ord] = scl * cosf(ang);
-                row[l - ord] = scl * sinf(ang);
+                const double scl = wt * norms[ord] * tbl[l][ord];
+                const double ang = (double)ord * azimuth;
+                row[l + ord] = scl * cos(ang);
+                row[l - ord] = scl * sin(ang);
             }
         }
     }
@@ -225,90 +225,90 @@ enum { DERIV1 = 4,
 static const int64_t SECOND_PAIRS[3][3] = { { 4, 5, 6 }, { 5, 7, 8 }, { 6, 8, 9 } };
 
 /* bra_i0 (3, n, n), bra_ket (3, 3, n, n), bra_bra (n, 9) of one center; values holds 10 derivative components. */
-void gdft_ecp_chess(const gdft_blas *blas, const float *vals, const float *ang_wt,
-    const float *loc_str, const int8_t *act, const float *rad_wt,
-    const float *str, const float *ylm, const int64_t *harm_off,
-    int64_t harm_ld, const float *dens, int64_t nsh,
-    int64_t nang, int64_t nch, int64_t n, float *bra_i0,
-    float *bra_ket, float *bra_bra, int64_t nthreads) {
+void gdft_ecp_chess(const gdft_blas *blas, const double *vals, const double *ang_wt,
+    const double *loc_str, const int8_t *act, const double *rad_wt,
+    const double *str, const double *ylm, const int64_t *harm_off,
+    int64_t harm_ld, const double *dens, int64_t nsh,
+    int64_t nang, int64_t nch, int64_t n, double *bra_i0,
+    double *bra_ket, double *bra_bra, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("nsh", nsh);
     (void)nthreads;
     (void)DERIV1;
     const int64_t pts = nsh * nang, widths = harm_off[nch];
-    memset(bra_i0, 0, (size_t)(3 * n * n) * sizeof(float));
-    memset(bra_ket, 0, (size_t)(9 * n * n) * sizeof(float));
-    memset(bra_bra, 0, (size_t)(9 * n) * sizeof(float));
-    float *ctr = fscr(0, nang * n), *wtd = fscr(1, n * nang);
-    float *proj = fscr(2, n * widths), *wdp = fscr(3, n * widths);
-    float *pj0 = fscr(4, 3 * n * widths), *pj1 = fscr(5, n * widths);
-    float *deriv = fscr(6, 3 * n * widths);
+    memset(bra_i0, 0, (size_t)(3 * n * n) * sizeof(double));
+    memset(bra_ket, 0, (size_t)(9 * n * n) * sizeof(double));
+    memset(bra_bra, 0, (size_t)(9 * n) * sizeof(double));
+    double *ctr = fscr(0, nang * n), *wtd = fscr(1, n * nang);
+    double *proj = fscr(2, n * widths), *wdp = fscr(3, n * widths);
+    double *pj0 = fscr(4, 3 * n * widths), *pj1 = fscr(5, n * widths);
+    double *deriv = fscr(6, 3 * n * widths);
     for (int64_t sh = 0; sh < nsh; sh++) {
         const int64_t base = sh * nang;
-        const float *orbs = vals + base; /* (n, angular_count), leading dimension points */
+        const double *orbs = vals + base; /* (n, angular_count), leading dimension points */
         if (act[sh]) {
-            const float stren = loc_str[sh] * rad_wt[sh];
-            gdft_ecp_gemm(blas, 1, 0, nang, n, n, orbs, pts, dens, n, 0.0f, ctr, n);
+            const double stren = loc_str[sh] * rad_wt[sh];
+            gdft_ecp_gemm(blas, 1, 0, nang, n, n, orbs, pts, dens, n, 0.0, ctr, n);
             for (int64_t axis = 0; axis < 3; axis++) {
                 for (int64_t i = 0; i < n; i++)
                     for (int64_t g = 0; g < nang; g++)
                         wtd[i * nang + g] = stren * ang_wt[g] * vals[((1 + axis) * n + i) * pts + base + g];
-                gdft_ecp_gemm(blas, 0, 1, n, n, nang, wtd, nang, orbs, pts, 1.0f,
+                gdft_ecp_gemm(blas, 0, 1, n, n, nang, wtd, nang, orbs, pts, 1.0,
                     bra_i0 + axis * n * n, n);
                 for (int64_t h1 = 0; h1 < 3; h1++)
                     gdft_ecp_gemm(blas, 0, 1, n, n, nang, wtd, nang,
-                        vals + (1 + h1) * n * pts + base, pts, 1.0f,
+                        vals + (1 + h1) * n * pts + base, pts, 1.0,
                         bra_ket + (axis * 3 + h1) * n * n, n);
             }
             for (int64_t axis = 0; axis < 3; axis++)
                 for (int64_t h1 = 0; h1 < 3; h1++) {
-                    const float *twice = vals + SECOND_PAIRS[axis][h1] * n * pts + base;
-                    float *rows = bra_bra + (axis * 3 + h1);
+                    const double *twice = vals + SECOND_PAIRS[axis][h1] * n * pts + base;
+                    double *rows = bra_bra + (axis * 3 + h1);
                     for (int64_t i = 0; i < n; i++) {
-                        float tot = 0.0f;
+                        double tot = 0.0;
                         for (int64_t g = 0; g < nang; g++)
                             tot += twice[i * pts + g] * stren * ang_wt[g] * ctr[g * n + i];
-                        rows[9 * i] += 2.0f * tot;
+                        rows[9 * i] += 2.0 * tot;
                     }
                 }
         }
         for (int64_t ch = 0; ch < nch; ch++) {
-            const float scl = str[sh * nch + ch] * rad_wt[sh];
-            if (scl == 0.0f)
+            const double scl = str[sh * nch + ch] * rad_wt[sh];
+            if (scl == 0.0)
                 continue;
             const int64_t wid = harm_off[ch + 1] - harm_off[ch];
-            const float *harm = ylm + harm_off[ch];
-            gdft_ecp_gemm(blas, 0, 0, n, wid, nang, orbs, pts, harm, harm_ld, 0.0f,
+            const double *harm = ylm + harm_off[ch];
+            gdft_ecp_gemm(blas, 0, 0, n, wid, nang, orbs, pts, harm, harm_ld, 0.0,
                 proj, wid);
-            gdft_ecp_gemm(blas, 0, 0, n, wid, n, dens, n, proj, wid, 0.0f, wdp, wid);
+            gdft_ecp_gemm(blas, 0, 0, n, wid, n, dens, n, proj, wid, 0.0, wdp, wid);
             for (int64_t i = 0; i < n * wid; i++)
                 wdp[i] *= scl;
             for (int64_t axis = 0; axis < 3; axis++)
                 gdft_ecp_gemm(blas, 0, 0, n, wid, nang, vals + (1 + axis) * n * pts + base, pts,
-                    harm, harm_ld, 0.0f, pj0 + axis * n * wid, wid);
-            memcpy(deriv, pj0, (size_t)(3 * n * wid) * sizeof(float));
+                    harm, harm_ld, 0.0, pj0 + axis * n * wid, wid);
+            memcpy(deriv, pj0, (size_t)(3 * n * wid) * sizeof(double));
             for (int64_t idx = 0; idx < 3 * n * wid; idx++)
                 pj0[idx] *= scl;
             for (int64_t axis = 0; axis < 3; axis++) {
                 gdft_ecp_gemm(blas, 0, 1, n, n, wid, pj0 + axis * n * wid, wid, proj, wid,
-                    1.0f, bra_i0 + axis * n * n, n);
+                    1.0, bra_i0 + axis * n * n, n);
                 for (int64_t h1 = 0; h1 < 3; h1++)
                     gdft_ecp_gemm(blas, 0, 1, n, n, wid, pj0 + axis * n * wid, wid,
-                        deriv + h1 * n * wid, wid, 1.0f, bra_ket + (axis * 3 + h1) * n * n,
+                        deriv + h1 * n * wid, wid, 1.0, bra_ket + (axis * 3 + h1) * n * n,
                         n);
             }
             for (int64_t axis = 0; axis < 3; axis++)
                 for (int64_t h1 = 0; h1 < 3; h1++) {
                     gdft_ecp_gemm(blas, 0, 0, n, wid, nang,
                         vals + SECOND_PAIRS[axis][h1] * n * pts + base, pts, harm,
-                        harm_ld, 0.0f, pj1, wid);
-                    float *rows = bra_bra + (axis * 3 + h1);
+                        harm_ld, 0.0, pj1, wid);
+                    double *rows = bra_bra + (axis * 3 + h1);
                     for (int64_t i = 0; i < n; i++) {
-                        float tot = 0.0f;
+                        double tot = 0.0;
                         for (int64_t m = 0; m < wid; m++)
                             tot += pj1[i * wid + m] * wdp[i * wid + m];
-                        rows[9 * i] += 2.0f * tot;
+                        rows[9 * i] += 2.0 * tot;
                     }
                 }
             (void)deriv;
@@ -317,17 +317,17 @@ void gdft_ecp_chess(const gdft_blas *blas, const float *vals, const float *ang_w
 }
 
 /* hessian (atoms, atoms, 3, 3) and derivatives (atoms, 3, n, n) += one center's contribution. */
-void gdft_ecp_hprep(const gdft_blas *blas, const float *bra_i0, const float *bra_ket, const float *bra_bra,
-    const float *dens, const int64_t *ao_atm, int64_t n, int64_t natom,
-    int64_t ctr_atom, float *hess, float *derivs, int64_t nthreads) {
+void gdft_ecp_hprep(const gdft_blas *blas, const double *bra_i0, const double *bra_ket, const double *bra_bra,
+    const double *dens, const int64_t *ao_atm, int64_t n, int64_t natom,
+    int64_t ctr_atom, double *hess, double *derivs, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("natom", natom);
     (void)blas;
     (void)nthreads;
     const gdft_mark mark = gdft_arena_mark();
-    float *ctr_hess = gdft_take_zeros((size_t)(natom * natom) * 9 * sizeof(float));
-    float *cbeg0 = gdft_take_zeros((size_t)(natom * 3 * n * n) * sizeof(float));
+    double *ctr_hess = gdft_take_zeros((size_t)(natom * natom) * 9 * sizeof(double));
+    double *cbeg0 = gdft_take_zeros((size_t)(natom * 3 * n * n) * sizeof(double));
     for (int64_t i = 0; i < n; i++) {
         if (ao_atm[i] == ctr_atom)
             continue;
@@ -339,8 +339,8 @@ void gdft_ecp_hprep(const gdft_blas *blas, const float *bra_i0, const float *bra
             if (ao_atm[j] == ctr_atom)
                 continue;
             const int64_t iat1 = ao_atm[j];
-            const float wt = 2.0f * dens[i * n + j];
-            if (wt == 0.0f)
+            const double wt = 2.0 * dens[i * n + j];
+            if (wt == 0.0)
                 continue;
             for (int64_t k = 0; k < 9; k++)
                 ctr_hess[(iat0 * natom + iat1) * 9 + k] += wt * bra_ket[k * n * n + i * n + j];
@@ -349,14 +349,14 @@ void gdft_ecp_hprep(const gdft_blas *blas, const float *bra_i0, const float *bra
     /* The center moves rigidly: row and column of the center from translational invariance. */
     for (int64_t atom = 0; atom < natom; atom++)
         for (int64_t k = 0; k < 9; k++) {
-            float tot = 0.0f;
+            double tot = 0.0;
             for (int64_t other = 0; other < natom; other++)
                 tot += ctr_hess[(other * natom + atom) * 9 + k];
             ctr_hess[(ctr_atom * natom + atom) * 9 + k] = -tot;
         }
     for (int64_t atom = 0; atom < natom; atom++)
         for (int64_t k = 0; k < 9; k++) {
-            float tot = 0.0f;
+            double tot = 0.0;
             for (int64_t other = 0; other < natom; other++)
                 tot += ctr_hess[(atom * natom + other) * 9 + k];
             ctr_hess[(atom * natom + ctr_atom) * 9 + k] = -tot;
@@ -375,8 +375,8 @@ void gdft_ecp_hprep(const gdft_blas *blas, const float *bra_i0, const float *bra
         for (int64_t axis = 0; axis < 3; axis++)
             for (int64_t i = 0; i < n; i++)
                 for (int64_t j = i; j < n; j++) {
-                    float *blk = cbeg0 + (atom * 3 + axis) * n * n;
-                    const float val = blk[i * n + j] + blk[j * n + i];
+                    double *blk = cbeg0 + (atom * 3 + axis) * n * n;
+                    const double val = blk[i * n + j] + blk[j * n + i];
                     blk[i * n + j] = val;
                     blk[j * n + i] = val;
                 }
@@ -384,7 +384,7 @@ void gdft_ecp_hprep(const gdft_blas *blas, const float *bra_i0, const float *bra
     for (int64_t axis = 0; axis < 3; axis++)
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = 0; j < n; j++) {
-                float tot = 0.0f;
+                double tot = 0.0;
                 for (int64_t atom = 0; atom < natom; atom++)
                     tot += cbeg0[((atom * 3 + axis) * n + i) * n + j];
                 cbeg0[((ctr_atom * 3 + axis) * n + i) * n + j] = -tot;
@@ -397,48 +397,48 @@ void gdft_ecp_hprep(const gdft_blas *blas, const float *bra_i0, const float *bra
 /* Quadrature ECP matrix of one center. */
 
 /* matrix (n, n) += sum over active radial shells of the local potential and the projected channels. */
-void gdft_ecp_cmat(const gdft_blas *blas, const float *vals, const float *ang_wt,
-    const float *loc_str, const int8_t *act, const float *rad_wt,
-    const float *str, const float *ylm, const int64_t *harm_off,
+void gdft_ecp_cmat(const gdft_blas *blas, const double *vals, const double *ang_wt,
+    const double *loc_str, const int8_t *act, const double *rad_wt,
+    const double *str, const double *ylm, const int64_t *harm_off,
     int64_t harm_ld, int64_t nsh, int64_t nang,
-    int64_t nch, int64_t n, float *mat, int64_t nthreads) {
+    int64_t nch, int64_t n, double *mat, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("nsh", nsh);
     (void)nthreads;
     const int64_t pts = nsh * nang;
     const int64_t widths = harm_off[nch];
-    float *wtd = fscr(0, n * nang), *proj = fscr(1, n * widths);
-    float *scl = fscr(2, n * widths);
+    double *wtd = fscr(0, n * nang), *proj = fscr(1, n * widths);
+    double *scl = fscr(2, n * widths);
     for (int64_t sh = 0; sh < nsh; sh++) {
         const int64_t base = sh * nang;
-        const float *orbs = vals + base; /* (n, angular_count) with leading dimension points */
+        const double *orbs = vals + base; /* (n, angular_count) with leading dimension points */
         if (act[sh]) {
-            const float stren = loc_str[sh] * rad_wt[sh];
+            const double stren = loc_str[sh] * rad_wt[sh];
             for (int64_t i = 0; i < n; i++)
                 for (int64_t g = 0; g < nang; g++)
                     wtd[i * nang + g] = stren * ang_wt[g] * orbs[i * pts + g];
-            gdft_ecp_gemm(blas, 0, 1, n, n, nang, wtd, nang, orbs, pts, 1.0f, mat, n);
+            gdft_ecp_gemm(blas, 0, 1, n, n, nang, wtd, nang, orbs, pts, 1.0, mat, n);
         }
         for (int64_t ch = 0; ch < nch; ch++) {
-            const float stren = str[sh * nch + ch] * rad_wt[sh];
-            if (stren == 0.0f)
+            const double stren = str[sh * nch + ch] * rad_wt[sh];
+            if (stren == 0.0)
                 continue;
             const int64_t wid = harm_off[ch + 1] - harm_off[ch];
-            const float *harm = ylm + harm_off[ch];
+            const double *harm = ylm + harm_off[ch];
             /* projection (n, width) = orbitals @ harmonics^T */
-            gdft_ecp_gemm(blas, 0, 0, n, wid, nang, orbs, pts, harm, harm_ld, 0.0f,
+            gdft_ecp_gemm(blas, 0, 0, n, wid, nang, orbs, pts, harm, harm_ld, 0.0,
                 proj, wid); /* fmt: skip */
             for (int64_t i = 0; i < n; i++)
                 for (int64_t m = 0; m < wid; m++)
                     scl[i * wid + m] = stren * proj[i * wid + m];
-            gdft_ecp_gemm(blas, 0, 1, n, n, wid, scl, wid, proj, wid, 1.0f, mat, n);
+            gdft_ecp_gemm(blas, 0, 1, n, n, wid, scl, wid, proj, wid, 1.0, mat, n);
         }
     }
 }
 
 /* matrix (n, n) = its symmetric part. */
-void gdft_ecp_sym(float *mat, int64_t n, int64_t nthreads) {
+void gdft_ecp_sym(double *mat, int64_t n, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -447,7 +447,7 @@ void gdft_ecp_sym(float *mat, int64_t n, int64_t nthreads) {
 #pragma omp for schedule(guided) nowait
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = i + 1; j < n; j++) {
-                const float val = 0.5f * (mat[i * n + j] + mat[j * n + i]);
+                const double val = 0.5 * (mat[i * n + j] + mat[j * n + i]);
                 mat[i * n + j] = val;
                 mat[j * n + i] = val;
             }
@@ -457,9 +457,9 @@ void gdft_ecp_sym(float *mat, int64_t n, int64_t nthreads) {
 /* Radial ECP channels on the quadrature grid, the active-shell compaction, and the sparse-to-dense grid fill. */
 
 /* local (points,) and projected (channels, points) of the Gaussian channels sum_k d_k r^(n_k - 2) exp(-z_k r^2). */
-void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const float *expn, const float *coeff,
-    int64_t nterm, const float *rad, int64_t npts, int64_t loc_ang,
-    const int64_t *chs, int64_t nch, float *loc, float *proj, int64_t nthreads) {
+void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const double *expn, const double *coeff,
+    int64_t nterm, const double *rad, int64_t npts, int64_t loc_ang,
+    const int64_t *chs, int64_t nch, double *loc, double *proj, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("npts", npts);
 #pragma omp parallel num_threads(nthreads)
@@ -467,18 +467,18 @@ void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const float *exp
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t pt = 0; pt < npts; pt++)
-            loc[pt] = 0.0f;
+            loc[pt] = 0.0;
     }
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
         for (int64_t idx = 0; idx < nch * npts; idx++)
-            proj[idx] = 0.0f;
+            proj[idx] = 0.0;
     }
     for (int64_t term = 0; term < nterm; term++) {
         const int64_t ord = powers[term] - 2, chan = ang[term];
-        float *tgt = NULL;
+        double *tgt = NULL;
         if (chan == loc_ang) {
             tgt = loc;
         } else {
@@ -495,34 +495,34 @@ void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const float *exp
             GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
             for (int64_t pt = 0; pt < npts; pt++) {
-                const float dist = rad[pt], squared = dist * dist;
-                tgt[pt] += coeff[term] * powf(dist, (float)ord) * expf(-expn[term] * squared);
+                const double dist = rad[pt], squared = dist * dist;
+                tgt[pt] += coeff[term] * pow(dist, (double)ord) * exp(-expn[term] * squared);
             }
         }
     }
 }
 
 /* Compact the radial shells with any strength above the threshold; returns their count. */
-int64_t gdft_ecp_act(const float *rad, const float *rad_wt, int64_t npts,
-    const float *loc, const float *proj, int64_t nch, float scr,
-    float *sh_rad, float *sh_wts, float *loc_str, int8_t *act,
-    float *str, int64_t nthreads) {
+int64_t gdft_ecp_act(const double *rad, const double *rad_wt, int64_t npts,
+    const double *loc, const double *proj, int64_t nch, double scr,
+    double *sh_rad, double *sh_wts, double *loc_str, int8_t *act,
+    double *str, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("npts", npts);
     (void)nthreads;
     int64_t cnt = 0;
     for (int64_t pt = 0; pt < npts; pt++) {
-        const float stren = loc[pt];
-        int keep = fabsf(stren) > scr ? 1 : 0;
+        const double stren = loc[pt];
+        int keep = fabs(stren) > scr ? 1 : 0;
         for (int64_t ch = 0; ch < nch; ch++)
-            if (fabsf(proj[ch * npts + pt]) > scr)
+            if (fabs(proj[ch * npts + pt]) > scr)
                 keep = 1;
         if (!keep)
             continue;
         sh_rad[cnt] = rad[pt];
         sh_wts[cnt] = rad_wt[pt];
         loc_str[cnt] = stren;
-        act[cnt] = fabsf(stren) > scr ? 1 : 0;
+        act[cnt] = fabs(stren) > scr ? 1 : 0;
         for (int64_t ch = 0; ch < nch; ch++)
             str[cnt * nch + ch] = proj[ch * npts + pt];
         cnt++;
@@ -531,8 +531,8 @@ int64_t gdft_ecp_act(const float *rad, const float *rad_wt, int64_t npts,
 }
 
 /* output (3, nsh * nang) = center + radii[shell] * directions[point], the layout of the basis evaluation */
-void gdft_ecp_pts(const float *ctr, const float *rad, const float *dirs, int64_t nsh,
-    int64_t nang, float *out, int64_t nthreads) {
+void gdft_ecp_pts(const double *ctr, const double *rad, const double *dirs, int64_t nsh,
+    int64_t nang, double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nsh", nsh);
 #pragma omp parallel num_threads(nthreads)
@@ -547,8 +547,8 @@ void gdft_ecp_pts(const float *ctr, const float *rad, const float *dirs, int64_t
 }
 
 /* output[order][index[row]][point] = values[order][row][point] */
-void gdft_ecp_scatter(const float *vals, const int64_t *idx, int64_t ord_cnt, int64_t sel, int64_t n,
-    int64_t pts, float *out, int64_t nthreads) {
+void gdft_ecp_scatter(const double *vals, const int64_t *idx, int64_t ord_cnt, int64_t sel, int64_t n,
+    int64_t pts, double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -558,6 +558,6 @@ void gdft_ecp_scatter(const float *vals, const int64_t *idx, int64_t ord_cnt, in
         for (int64_t ord = 0; ord < ord_cnt; ord++)
             for (int64_t row = 0; row < sel; row++)
                 memcpy(out + (ord * n + idx[row]) * pts, vals + (ord * sel + row) * pts,
-                    (size_t)pts * sizeof(float));
+                    (size_t)pts * sizeof(double));
     }
 }

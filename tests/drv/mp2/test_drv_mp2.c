@@ -224,7 +224,7 @@ static void t_drv_mp2_cphf_scale(void) {
     gdft_job job;
     ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
     job.scf_err = 1e-6;
-    job.cphf_conv = 1e-6f;
+    job.cphf_conv = 1e-6;
     double hess[81] = { 0 }, dipd[27] = { 0 };
     gdft_freq fq = { .hess = hess, .dipd = dipd };
     gdft_res res = { .freq = &fq };

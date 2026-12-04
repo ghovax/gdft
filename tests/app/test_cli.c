@@ -396,7 +396,7 @@ static void t_cli_closure(void) {
     ASSERT_TRUE(fabs(e1 - e2) > 1e-6);
     free(r1);
     free(r2);
-    char *c1 = run_mem("# HF/STO-3G CPHF(Convergence=1e-30) Polar\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1);
+    char *c1 = run_mem("# HF/6-31G(d) CPHF(MaxIter=1,Convergence=1e-30) Polar\n\nt\n\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n", -1);
     ASSERT_TRUE(c1 && strstr(c1, "Error termination") != NULL);
     free(c1);
     run_ok("# HF/STO-3G CPHF(Convergence=1e-3) Polar", "0 1\nH 0 0 0\nH 0 0 0.74\n");

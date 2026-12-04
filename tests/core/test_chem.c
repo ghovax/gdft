@@ -7,177 +7,177 @@
 int main(void) {
     gdft_blas bl = test_blas();
     /* 3-body dispersion */
-    const float x[3 * 3] = { 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f };
-    const float dist[9] = { 0.0f, 3.0f, 3.0f, 3.0f, 0.0f, 4.24264f, 3.0f, 4.24264f, 0.0f };
-    const float c6[9] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-    const float slp[9] = { 0 };
-    const float radii[9] = { 1.0f, 2.0f, 2.0f, 2.0f, 1.0f, 2.0f, 2.0f, 2.0f, 1.0f };
-    float e = 0.0f, grad[9] = { 0 }, dcn[3] = { 0 };
-    ASSERT_EQ(gdft_3body(3, x, dist, c6, slp, radii, 1.0f, 1.0f, 16.0f, 1, &e, grad, dcn), 0);
-    ASSERT_TRUE(e > 0.0f);
+    const double x[3 * 3] = { 0.0, 3.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0 };
+    const double dist[9] = { 0.0, 3.0, 3.0, 3.0, 0.0, 4.24264, 3.0, 4.24264, 0.0 };
+    const double c6[9] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    const double slp[9] = { 0 };
+    const double radii[9] = { 1.0, 2.0, 2.0, 2.0, 1.0, 2.0, 2.0, 2.0, 1.0 };
+    double e = 0.0, grad[9] = { 0 }, dcn[3] = { 0 };
+    ASSERT_EQ(gdft_3body(3, x, dist, c6, slp, radii, 1.0, 1.0, 16.0, 1, &e, grad, dcn), 0);
+    ASSERT_TRUE(e > 0.0);
 
     /* gdft_erf */
-    const float erf_in[3] = { 0.0f, 1.0f, -1.0f };
-    float erf_out[3] = { 0 };
+    const double erf_in[3] = { 0.0, 1.0, -1.0 };
+    double erf_out[3] = { 0 };
     gdft_erf(erf_in, 3, erf_out);
-    ASSERT_NEAR(erf_out[0], 0.0f, 1e-6);
-    ASSERT_NEAR(erf_out[1], erff(1.0f), 1e-5);
+    ASSERT_NEAR(erf_out[0], 0.0, 1e-6);
+    ASSERT_NEAR(erf_out[1], erf(1.0), 1e-5);
     ASSERT_NEAR(erf_out[2], -erf_out[1], 1e-6);
 
     /* gCP and SRB energy + finite-difference gradient */
     const int64_t nums[2] = { 1, 1 };
-    const float xyz2[6] = { 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f };
-    const float slater[1] = { 1.2f }, incomp[1] = { 0.5f }, vcnt[1] = { 1.0f };
+    const double xyz2[6] = { 0.0, 0.0, 0.0, 2.0, 0.0, 0.0 };
+    const double slater[1] = { 1.2 }, incomp[1] = { 0.5 }, vcnt[1] = { 1.0 };
     double e_gcp = 0.0, e_srb = 0.0;
-    float g_gcp[6] = { 0 }, g_srb[6] = { 0 };
-    ASSERT_EQ(gdft_gcp_e_grad(2, nums, xyz2, slater, incomp, vcnt, 0.5f, 1.0f, 1.0f, 1.0f, 10.0f, 1e-8f, &e_gcp, g_gcp), 0);
+    double g_gcp[6] = { 0 }, g_srb[6] = { 0 };
+    ASSERT_EQ(gdft_gcp_e_grad(2, nums, xyz2, slater, incomp, vcnt, 0.5, 1.0, 1.0, 1.0, 10.0, 1e-8, &e_gcp, g_gcp), 0);
     ASSERT_TRUE(e_gcp > 0.0);
 
-    const float srb_rad[1] = { 1.5f };
-    ASSERT_EQ(gdft_srb_e_grad(2, nums, xyz2, srb_rad, 0.1f, 2.0f, 10.0f, &e_srb, g_srb), 0);
+    const double srb_rad[1] = { 1.5 };
+    ASSERT_EQ(gdft_srb_e_grad(2, nums, xyz2, srb_rad, 0.1, 2.0, 10.0, &e_srb, g_srb), 0);
     ASSERT_TRUE(e_srb < 0.0);
-    const float h = 1e-3f;
+    const double h = 1e-3;
     for (int ax = 0; ax < 3; ax++) {
-        float xp[6], xm[6], gp[6], gm[6];
+        double xp[6], xm[6], gp[6], gm[6];
         memcpy(xp, xyz2, sizeof(xp));
         memcpy(xm, xyz2, sizeof(xm));
         xp[ax] += h;
         xm[ax] -= h;
         double ep = 0, em = 0;
-        gdft_srb_e_grad(2, nums, xp, srb_rad, 0.1f, 2.0f, 10.0f, &ep, gp);
-        gdft_srb_e_grad(2, nums, xm, srb_rad, 0.1f, 2.0f, 10.0f, &em, gm);
+        gdft_srb_e_grad(2, nums, xp, srb_rad, 0.1, 2.0, 10.0, &ep, gp);
+        gdft_srb_e_grad(2, nums, xm, srb_rad, 0.1, 2.0, 10.0, &em, gm);
         ASSERT_NEAR(g_srb[ax], (ep - em) / (2.0 * h), 1e-3);
-        ASSERT_NEAR(g_srb[ax] + g_srb[3 + ax], 0.0f, 1e-6);
+        ASSERT_NEAR(g_srb[ax] + g_srb[3 + ax], 0.0, 1e-6);
     }
 
     /* Model Hessian (Lindh-type): 2 atoms -> symmetric 6x6, translational invariance */
-    const float mhess_exp[1] = { 1.0f }, mhess_ref[1] = { 1.5f };
-    float mhess[36] = { 0 };
-    ASSERT_EQ(gdft_chem_mhess(2, nums, xyz2, 0.45f, 0.15f, 0.005f, mhess_exp, mhess_ref, 1e-6f, 1e-4f, 1e-4f, mhess), 0);
-    ASSERT_TRUE(mhess[0] > 0.0f);
+    const double mhess_exp[1] = { 1.0 }, mhess_ref[1] = { 1.5 };
+    double mhess[36] = { 0 };
+    ASSERT_EQ(gdft_chem_mhess(2, nums, xyz2, 0.45, 0.15, 0.005, mhess_exp, mhess_ref, 1e-6, 1e-4, 1e-4, mhess), 0);
+    ASSERT_TRUE(mhess[0] > 0.0);
     for (int i = 0; i < 6; i++)
         for (int j = 0; j < 6; j++)
             ASSERT_NEAR(mhess[i * 6 + j], mhess[j * 6 + i], 1e-6);
     for (int ax = 0; ax < 3; ax++)
-        ASSERT_NEAR(mhess[0 * 6 + ax] + mhess[0 * 6 + 3 + ax], 0.0f, 1e-6);
+        ASSERT_NEAR(mhess[0 * 6 + ax] + mhess[0 * 6 + 3 + ax], 0.0, 1e-6);
 
     /* Symmetry: inert_axes, match_op, pair_map / reduce / expand on H2O-like C2v */
     const int64_t h2o_z[3] = { 8, 1, 1 };
-    const float h2o_m[3] = { 16.0f, 1.0f, 1.0f };
-    const float h2o_x[9] = { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, -1.0f, 1.0f, 0.0f };
-    float ctr[3] = { 0 }, ievals[3] = { 0 }, iaxes[9] = { 0 };
+    const double h2o_m[3] = { 16.0, 1.0, 1.0 };
+    const double h2o_x[9] = { 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0 };
+    double ctr[3] = { 0 }, ievals[3] = { 0 }, iaxes[9] = { 0 };
     ASSERT_EQ(gdft_chem_iaxes(3, h2o_x, h2o_m, &bl, ctr, ievals, iaxes), 0);
     /* C2 rotation about y-axis: diag(-1, 1, -1) swaps atoms 1 and 2 */
-    const float c2y[9] = { -1, 0, 0, 0, 1, 0, 0, 0, -1 };
+    const double c2y[9] = { -1, 0, 0, 0, 1, 0, 0, 0, -1 };
     int64_t perm[3] = { 0 };
-    float rmsd = 1.0f;
-    ASSERT_EQ(gdft_chem_mop(3, h2o_x, h2o_z, c2y, 1e-4f, perm, &rmsd), 1);
-    ASSERT_NEAR(rmsd, 0.0f, 1e-6);
+    double rmsd = 1.0;
+    ASSERT_EQ(gdft_chem_mop(3, h2o_x, h2o_z, c2y, 1e-4, perm, &rmsd), 1);
+    ASSERT_NEAR(rmsd, 0.0, 1e-6);
     ASSERT_EQ(perm[0], 0);
     ASSERT_EQ(perm[1], 2);
     ASSERT_EQ(perm[2], 1);
 
     int64_t label[45] = { 0 }, rep[90] = { 0 }, nrep = 0;
-    float sign[45] = { 0 };
+    double sign[45] = { 0 };
     ASSERT_EQ(gdft_chem_pmap(3, 1, perm, c2y, label, sign, rep, &nrep), 0);
-    float mat9[81] = { 0 }, uniq[45] = { 0 }, exp_mat[81] = { 0 };
+    double mat9[81] = { 0 }, uniq[45] = { 0 }, exp_mat[81] = { 0 };
     for (int i = 0; i < 9; i++)
-        mat9[i * 9 + i] = 1.0f;
+        mat9[i * 9 + i] = 1.0;
     ASSERT_EQ(gdft_chem_pred(9, nrep, label, sign, mat9, uniq), 0);
     ASSERT_EQ(gdft_chem_pexp(9, label, sign, uniq, exp_mat), 0);
     for (int i = 0; i < 81; i++)
         ASSERT_NEAR(exp_mat[i], mat9[i], 1e-5);
 
     /* Candidate axes and coordinate transforms */
-    float cand_axes[32 * 3] = { 0 };
+    double cand_axes[32 * 3] = { 0 };
     int64_t naxes = 0;
-    ASSERT_EQ(gdft_chem_caxes(3, h2o_x, &bl, 1e-4f, 32, cand_axes, &naxes), 0);
+    ASSERT_EQ(gdft_chem_caxes(3, h2o_x, &bl, 1e-4, 32, cand_axes, &naxes), 0);
     ASSERT_TRUE(naxes >= 3);
     for (int64_t k = 0; k < naxes; k++) {
-        float norm2 = cand_axes[k * 3] * cand_axes[k * 3] + cand_axes[k * 3 + 1] * cand_axes[k * 3 + 1] + cand_axes[k * 3 + 2] * cand_axes[k * 3 + 2];
-        ASSERT_NEAR(norm2, 1.0f, 1e-5);
+        double norm2 = cand_axes[k * 3] * cand_axes[k * 3] + cand_axes[k * 3 + 1] * cand_axes[k * 3 + 1] + cand_axes[k * 3 + 2] * cand_axes[k * 3 + 2];
+        ASSERT_NEAR(norm2, 1.0, 1e-5);
     }
-    float xform_out[9] = { 0 };
-    const float sh3[3] = { 1.0f, -2.0f, 0.5f };
+    double xform_out[9] = { 0 };
+    const double sh3[3] = { 1.0, -2.0, 0.5 };
     ASSERT_EQ(gdft_chem_xform(3, h2o_x, c2y, sh3, xform_out), 0);
-    ASSERT_NEAR(xform_out[0], 1.0f, 1e-6);
-    ASSERT_NEAR(xform_out[1], -2.0f, 1e-6);
-    ASSERT_NEAR(xform_out[2], 0.5f, 1e-6);
+    ASSERT_NEAR(xform_out[0], 1.0, 1e-6);
+    ASSERT_NEAR(xform_out[1], -2.0, 1e-6);
+    ASSERT_NEAR(xform_out[2], 0.5, 1e-6);
     ASSERT_EQ(gdft_chem_xform(3, h2o_x, c2y, NULL, xform_out), 0);
-    ASSERT_NEAR(xform_out[3], -1.0f, 1e-6);
+    ASSERT_NEAR(xform_out[3], -1.0, 1e-6);
 
     /* Displacement symmetry map (identity + C2y) */
     const int64_t perms2[6] = { 0, 1, 2, 0, 2, 1 };
-    const float rots2[18] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0, 0, 0, 1, 0, 0, 0, -1 };
+    const double rots2[18] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0, 0, 0, 1, 0, 0, 0, -1 };
     int64_t disp_rep[9] = { 0 }, n_disp_rep = 0, disp_slot[9] = { 0 }, disp_op[9] = { 0 };
-    float disp_sign[9] = { 0 };
+    double disp_sign[9] = { 0 };
     ASSERT_EQ(gdft_chem_dmap(3, 2, perms2, rots2, disp_rep, &n_disp_rep, disp_slot, disp_sign, disp_op), 0);
     ASSERT_TRUE(n_disp_rep > 0 && n_disp_rep < 9);
 
     /* 4-atom non-planar model Hessian (exercises bonds, angles, torsions) */
     const int64_t z4[4] = { 6, 6, 1, 1 };
-    const float x4[12] = { 0.0f, 0.0f, 0.0f, 2.5f, 0.0f, 0.0f, -0.5f, 1.5f, 0.3f, 3.0f, 0.3f, 1.5f };
-    const float exp4[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-    const float ref4[6] = { 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f };
-    float hess4[144] = { 0 };
-    ASSERT_EQ(gdft_chem_mhess(4, z4, x4, 0.45f, 0.15f, 0.05f, exp4, ref4, 1e-6f, 1e-4f, 1e-4f, hess4), 0);
+    const double x4[12] = { 0.0, 0.0, 0.0, 2.5, 0.0, 0.0, -0.5, 1.5, 0.3, 3.0, 0.3, 1.5 };
+    const double exp4[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    const double ref4[6] = { 2.0, 2.0, 2.0, 2.0, 2.0, 2.0 };
+    double hess4[144] = { 0 };
+    ASSERT_EQ(gdft_chem_mhess(4, z4, x4, 0.45, 0.15, 0.05, exp4, ref4, 1e-6, 1e-4, 1e-4, hess4), 0);
     for (int i = 0; i < 12; i++)
         for (int j = 0; j < 12; j++)
             ASSERT_NEAR(hess4[i * 12 + j], hess4[j * 12 + i], 1e-5);
     for (int ax = 0; ax < 3; ax++) {
-        float col_sum = 0.0f;
+        double col_sum = 0.0;
         for (int a = 0; a < 4; a++)
             col_sum += hess4[0 * 12 + a * 3 + ax];
-        ASSERT_NEAR(col_sum, 0.0f, 1e-4);
+        ASSERT_NEAR(col_sum, 0.0, 1e-4);
     }
 
     /* Symmetry tolerance edge: a C2y operation broken by a 0.05 bohr shift is not a symmetry,
      * while the identity always is (NULL rmsd sink). */
-    const float h2o_bent[9] = { 0.0f, 0.0f, 0.0f, 1.0f, 1.05f, 0.0f, -1.0f, 1.0f, 0.0f };
+    const double h2o_bent[9] = { 0.0, 0.0, 0.0, 1.0, 1.05, 0.0, -1.0, 1.0, 0.0 };
     int64_t noperm[3] = { 0 };
-    ASSERT_EQ(gdft_chem_mop(3, h2o_bent, h2o_z, c2y, 1e-4f, noperm, NULL), 0);
-    const float ident[9] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+    ASSERT_EQ(gdft_chem_mop(3, h2o_bent, h2o_z, c2y, 1e-4, noperm, NULL), 0);
+    const double ident[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
     int64_t idperm[3] = { 0 };
-    ASSERT_EQ(gdft_chem_mop(3, h2o_x, h2o_z, ident, 1e-4f, idperm, NULL), 1);
+    ASSERT_EQ(gdft_chem_mop(3, h2o_x, h2o_z, ident, 1e-4, idperm, NULL), 1);
     ASSERT_EQ(idperm[0], 0);
     ASSERT_EQ(idperm[1], 1);
     ASSERT_EQ(idperm[2], 2);
 
     /* Single-atom, unit-weight inertia: centroid on the atom, zero moments. */
-    const float one_x[3] = { 1.5f, -2.0f, 0.5f };
-    float one_ctr[3] = { 0 }, one_ev[3] = { -1.0f, -1.0f, -1.0f }, one_ax[9] = { 0 };
+    const double one_x[3] = { 1.5, -2.0, 0.5 };
+    double one_ctr[3] = { 0 }, one_ev[3] = { -1.0, -1.0, -1.0 }, one_ax[9] = { 0 };
     ASSERT_EQ(gdft_chem_iaxes(1, one_x, NULL, &bl, one_ctr, one_ev, one_ax), 0);
-    ASSERT_NEAR(one_ctr[0], 1.5f, 1e-6);
-    ASSERT_NEAR(one_ctr[1], -2.0f, 1e-6);
-    ASSERT_NEAR(one_ctr[2], 0.5f, 1e-6);
-    ASSERT_NEAR(one_ev[0], 0.0f, 1e-6);
-    ASSERT_NEAR(one_ev[1], 0.0f, 1e-6);
-    ASSERT_NEAR(one_ev[2], 0.0f, 1e-6);
+    ASSERT_NEAR(one_ctr[0], 1.5, 1e-6);
+    ASSERT_NEAR(one_ctr[1], -2.0, 1e-6);
+    ASSERT_NEAR(one_ctr[2], 0.5, 1e-6);
+    ASSERT_NEAR(one_ev[0], 0.0, 1e-6);
+    ASSERT_NEAR(one_ev[1], 0.0, 1e-6);
+    ASSERT_NEAR(one_ev[2], 0.0, 1e-6);
 
     /* Far-field model Hessian: fully damped pairs leave an exactly zero Hessian. */
     const int64_t zfar[2] = { 1, 1 };
-    const float xfar[6] = { 0.0f, 0.0f, 0.0f, 50.0f, 0.0f, 0.0f };
-    const float fexp[1] = { 1.0f }, fref[1] = { 2.0f };
-    float hfar[36] = { 0 };
-    ASSERT_EQ(gdft_chem_mhess(2, zfar, xfar, 0.45f, 0.15f, 0.05f, fexp, fref, 1e-6f, 1e-4f, 1e-4f, hfar), 0);
+    const double xfar[6] = { 0.0, 0.0, 0.0, 50.0, 0.0, 0.0 };
+    const double fexp[1] = { 1.0 }, fref[1] = { 2.0 };
+    double hfar[36] = { 0 };
+    ASSERT_EQ(gdft_chem_mhess(2, zfar, xfar, 0.45, 0.15, 0.05, fexp, fref, 1e-6, 1e-4, 1e-4, hfar), 0);
     for (int i = 0; i < 36; i++)
-        ASSERT_NEAR(hfar[i], 0.0f, 1e-6);
+        ASSERT_NEAR(hfar[i], 0.0, 1e-6);
 
     /* Basis-correction cutoff edge: pairs past the cutoff contribute exactly nothing. */
     const int64_t zcut[2] = { 1, 1 };
-    const float xcut[6] = { 0.0f, 0.0f, 0.0f, 50.0f, 0.0f, 0.0f };
-    const float csl[1] = { 1.2f }, cinc[1] = { 0.5f }, cvc[1] = { 1.0f };
+    const double xcut[6] = { 0.0, 0.0, 0.0, 50.0, 0.0, 0.0 };
+    const double csl[1] = { 1.2 }, cinc[1] = { 0.5 }, cvc[1] = { 1.0 };
     double e_cut = -1.0;
-    float g_cut[6] = { 9.0f, 9.0f, 9.0f, 9.0f, 9.0f, 9.0f };
-    ASSERT_EQ(gdft_gcp_e_grad(2, zcut, xcut, csl, cinc, cvc, 0.5f, 1.0f, 1.0f, 1.0f, 10.0f, 1e-8f, &e_cut, g_cut), 0);
+    double g_cut[6] = { 9.0, 9.0, 9.0, 9.0, 9.0, 9.0 };
+    ASSERT_EQ(gdft_gcp_e_grad(2, zcut, xcut, csl, cinc, cvc, 0.5, 1.0, 1.0, 1.0, 10.0, 1e-8, &e_cut, g_cut), 0);
     ASSERT_NEAR(e_cut, 0.0, 1e-12);
     for (int i = 0; i < 6; i++)
-        ASSERT_NEAR(g_cut[i], 0.0f, 1e-6);
-    const float srad[1] = { 1.5f };
-    ASSERT_EQ(gdft_srb_e_grad(2, zcut, xcut, srad, 0.1f, 2.0f, 10.0f, &e_cut, g_cut), 0);
+        ASSERT_NEAR(g_cut[i], 0.0, 1e-6);
+    const double srad[1] = { 1.5 };
+    ASSERT_EQ(gdft_srb_e_grad(2, zcut, xcut, srad, 0.1, 2.0, 10.0, &e_cut, g_cut), 0);
     ASSERT_NEAR(e_cut, 0.0, 1e-12);
     for (int i = 0; i < 6; i++)
-        ASSERT_NEAR(g_cut[i], 0.0f, 1e-6);
+        ASSERT_NEAR(g_cut[i], 0.0, 1e-6);
 
     /* Driver entry guards reject degenerate setups without touching an SCF (fail-if-broken pins). */
     gdft_job dj;
@@ -238,62 +238,62 @@ int main(void) {
     }
 
     /* Per-MO Mulliken weights (S = I, atoms {0: mu0,mu1}, {1: mu2}): fractions, normalization, invariant. */
-    extern void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo,
-        const int64_t *ao_sh, const int64_t *sh_atm, int natm, float *f);
-    const float mC[9] = { 1.0f / 3.0f, 2.0f / 3.0f, 0.0f, 2.0f / 3.0f, -1.0f / 3.0f, 0.0f, 2.0f / 3.0f,
-        2.0f / 3.0f, 0.0f };
+    extern void gdft_mo_weights(const double *C, const double *SC, int64_t n, int64_t nmo,
+        const int64_t *ao_sh, const int64_t *sh_atm, int natm, double *f);
+    const double mC[9] = { 1.0 / 3.0, 2.0 / 3.0, 0.0, 2.0 / 3.0, -1.0 / 3.0, 0.0, 2.0 / 3.0,
+        2.0 / 3.0, 0.0 };
     const int64_t mao[3] = { 0, 0, 1 }, msh[2] = { 0, 1 };
-    float mW[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+    double mW[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
     gdft_mo_weights(mC, mC, 3, 3, mao, msh, 2, mW);
-    ASSERT_NEAR(mW[0], 5.0f / 9.0f, 1e-6);
-    ASSERT_NEAR(mW[1], 4.0f / 9.0f, 1e-6);
-    ASSERT_NEAR(mW[2], 5.0f / 9.0f, 1e-6);
-    ASSERT_NEAR(mW[3], 4.0f / 9.0f, 1e-6);
-    ASSERT_TRUE(mW[4] == 0.0f && mW[5] == 0.0f);
-    ASSERT_NEAR(mW[0] + mW[1], 1.0f, 1e-6);
-    ASSERT_NEAR(mW[2] + mW[3], 1.0f, 1e-6);
+    ASSERT_NEAR(mW[0], 5.0 / 9.0, 1e-6);
+    ASSERT_NEAR(mW[1], 4.0 / 9.0, 1e-6);
+    ASSERT_NEAR(mW[2], 5.0 / 9.0, 1e-6);
+    ASSERT_NEAR(mW[3], 4.0 / 9.0, 1e-6);
+    ASSERT_TRUE(mW[4] == 0.0 && mW[5] == 0.0);
+    ASSERT_NEAR(mW[0] + mW[1], 1.0, 1e-6);
+    ASSERT_NEAR(mW[2] + mW[3], 1.0, 1e-6);
     /* invariant: occupation-weighted per-MO sums equal the gross populations of D = 2 C0 C0^T */
-    float mD[9] = { 0 };
+    double mD[9] = { 0 };
     for (int64_t mu = 0; mu < 3; mu++)
         for (int64_t nu = 0; nu < 3; nu++)
-            mD[mu * 3 + nu] = 2.0f * mC[mu * 3 + 0] * mC[nu * 3 + 0];
-    ASSERT_NEAR(2.0f * mW[0], mD[0] + mD[4], 1e-5);
-    ASSERT_NEAR(2.0f * mW[1], mD[8], 1e-5);
+            mD[mu * 3 + nu] = 2.0 * mC[mu * 3 + 0] * mC[nu * 3 + 0];
+    ASSERT_NEAR(2.0 * mW[0], mD[0] + mD[4], 1e-5);
+    ASSERT_NEAR(2.0 * mW[1], mD[8], 1e-5);
     /* Per-orbital weights on a cc-pVDZ-style unbalanced split: heavy atom 0 owns 4
      * functions, each H owns 1 (S = I so SC = C). Fractions are exact rationals and
      * every MO row normalizes to 1, including the diffuse-like fully spread MO. */
     {
-        extern void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo,
-            const int64_t *ao_sh, const int64_t *sh_atm, int natm, float *f);
-        const float C6[12] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f };
+        extern void gdft_mo_weights(const double *C, const double *SC, int64_t n, int64_t nmo,
+            const int64_t *ao_sh, const int64_t *sh_atm, int natm, double *f);
+        const double C6[12] = { 2.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0 };
         const int64_t ao6[6] = { 0, 0, 0, 0, 1, 2 };
         const int64_t sa6[3] = { 0, 1, 2 };
-        float W6[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+        double W6[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
         gdft_mo_weights(C6, C6, 6, 2, ao6, sa6, 3, W6);
-        ASSERT_NEAR(W6[0], 5.0f / 6.0f, 1e-6);
-        ASSERT_NEAR(W6[1], 1.0f / 6.0f, 1e-6);
-        ASSERT_NEAR(W6[2], 0.0f, 1e-6);
-        ASSERT_NEAR(W6[3], 4.0f / 6.0f, 1e-6);
-        ASSERT_NEAR(W6[4], 1.0f / 6.0f, 1e-6);
-        ASSERT_NEAR(W6[5], 1.0f / 6.0f, 1e-6);
-        ASSERT_NEAR(W6[0] + W6[1] + W6[2], 1.0f, 1e-6);
-        ASSERT_NEAR(W6[3] + W6[4] + W6[5], 1.0f, 1e-6);
+        ASSERT_NEAR(W6[0], 5.0 / 6.0, 1e-6);
+        ASSERT_NEAR(W6[1], 1.0 / 6.0, 1e-6);
+        ASSERT_NEAR(W6[2], 0.0, 1e-6);
+        ASSERT_NEAR(W6[3], 4.0 / 6.0, 1e-6);
+        ASSERT_NEAR(W6[4], 1.0 / 6.0, 1e-6);
+        ASSERT_NEAR(W6[5], 1.0 / 6.0, 1e-6);
+        ASSERT_NEAR(W6[0] + W6[1] + W6[2], 1.0, 1e-6);
+        ASSERT_NEAR(W6[3] + W6[4] + W6[5], 1.0, 1e-6);
     }
 
     /* Uncontracted-shell corner: C = I with one AO per atom gives Kronecker weights. */
     {
-        extern void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo,
-            const int64_t *ao_sh, const int64_t *sh_atm, int natm, float *f);
-        const float CI[9] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+        extern void gdft_mo_weights(const double *C, const double *SC, int64_t n, int64_t nmo,
+            const int64_t *ao_sh, const int64_t *sh_atm, int natm, double *f);
+        const double CI[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
         const int64_t aoI[3] = { 0, 1, 2 };
         const int64_t saI[3] = { 0, 1, 2 };
-        float WI[9];
+        double WI[9];
         for (int i = 0; i < 9; i++)
-            WI[i] = -1.0f;
+            WI[i] = -1.0;
         gdft_mo_weights(CI, CI, 3, 3, aoI, saI, 3, WI);
         for (int k = 0; k < 3; k++)
             for (int aa = 0; aa < 3; aa++)
-                ASSERT_NEAR(WI[k * 3 + aa], k == aa ? 1.0f : 0.0f, 1e-6);
+                ASSERT_NEAR(WI[k * 3 + aa], k == aa ? 1.0 : 0.0, 1e-6);
     }
 
     /* Diffuse-tail population edge: a fully delocalized orbital spreads evenly over
@@ -301,16 +301,16 @@ int main(void) {
      * the total charge up to the factor, and CM5 pair corrections are antisymmetric
      * so they cancel in the total: both pinned on synthetic charges. */
     {
-        extern void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo,
-            const int64_t *ao_sh, const int64_t *sh_atm, int natm, float *f);
-        const float CD[3] = { 1.0f, 1.0f, 1.0f };
+        extern void gdft_mo_weights(const double *C, const double *SC, int64_t n, int64_t nmo,
+            const int64_t *ao_sh, const int64_t *sh_atm, int natm, double *f);
+        const double CD[3] = { 1.0, 1.0, 1.0 };
         const int64_t aoD[3] = { 0, 1, 2 };
         const int64_t saD[3] = { 0, 1, 2 };
-        float WD[3] = { -1.0f, -1.0f, -1.0f };
+        double WD[3] = { -1.0, -1.0, -1.0 };
         gdft_mo_weights(CD, CD, 3, 1, aoD, saD, 3, WD);
         for (int aa = 0; aa < 3; aa++)
-            ASSERT_NEAR(WD[aa], 1.0f / 3.0f, 1e-6);
-        ASSERT_NEAR(WD[0] + WD[1] + WD[2], 1.0f, 1e-6);
+            ASSERT_NEAR(WD[aa], 1.0 / 3.0, 1e-6);
+        ASSERT_NEAR(WD[0] + WD[1] + WD[2], 1.0, 1e-6);
         const double qm[3] = { 0.5, -0.2, -0.1 };
         const double qtot = qm[0] + qm[1] + qm[2];
         double hsum = 0.0;
@@ -328,28 +328,28 @@ int main(void) {
      * nonzero MO row still normalizes; occupation-weighted, norm-scaled per-MO sums
      * reproduce the condensed diagonal of D = 2 C0 C0^T + C1 C1^T (virtuals add nothing). */
     {
-        extern void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo,
-            const int64_t *ao_sh, const int64_t *sh_atm, int natm, float *f);
-        const float CV[12] = { 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f };
+        extern void gdft_mo_weights(const double *C, const double *SC, int64_t n, int64_t nmo,
+            const int64_t *ao_sh, const int64_t *sh_atm, int natm, double *f);
+        const double CV[12] = { 1.0, 1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0 };
         const int64_t aoV[3] = { 0, 0, 1 };
         const int64_t saV[2] = { 0, 1 };
-        float WV[8];
+        double WV[8];
         for (int i = 0; i < 8; i++)
-            WV[i] = -1.0f;
+            WV[i] = -1.0;
         gdft_mo_weights(CV, CV, 3, 4, aoV, saV, 2, WV);
-        ASSERT_NEAR(WV[0], 2.0f / 3.0f, 1e-6);
-        ASSERT_NEAR(WV[1], 1.0f / 3.0f, 1e-6);
-        ASSERT_NEAR(WV[2], 1.0f, 1e-6);
-        ASSERT_NEAR(WV[3], 0.0f, 1e-6);
-        ASSERT_NEAR(WV[4], 0.0f, 1e-6);
-        ASSERT_NEAR(WV[5], 1.0f, 1e-6);
-        ASSERT_TRUE(WV[6] == 0.0f && WV[7] == 0.0f);
-        float DV[9] = { 0 };
+        ASSERT_NEAR(WV[0], 2.0 / 3.0, 1e-6);
+        ASSERT_NEAR(WV[1], 1.0 / 3.0, 1e-6);
+        ASSERT_NEAR(WV[2], 1.0, 1e-6);
+        ASSERT_NEAR(WV[3], 0.0, 1e-6);
+        ASSERT_NEAR(WV[4], 0.0, 1e-6);
+        ASSERT_NEAR(WV[5], 1.0, 1e-6);
+        ASSERT_TRUE(WV[6] == 0.0 && WV[7] == 0.0);
+        double DV[9] = { 0 };
         for (int64_t mu = 0; mu < 3; mu++)
             for (int64_t nu = 0; nu < 3; nu++)
-                DV[mu * 3 + nu] = 2.0f * CV[mu * 4 + 0] * CV[nu * 4 + 0] + CV[mu * 4 + 1] * CV[nu * 4 + 1];
-        ASSERT_NEAR(2.0f * 3.0f * WV[0] + 1.0f * 2.0f * WV[2], DV[0] + DV[4], 1e-5);
-        ASSERT_NEAR(2.0f * 3.0f * WV[1] + 1.0f * 2.0f * WV[3], DV[8], 1e-5);
+                DV[mu * 3 + nu] = 2.0 * CV[mu * 4 + 0] * CV[nu * 4 + 0] + CV[mu * 4 + 1] * CV[nu * 4 + 1];
+        ASSERT_NEAR(2.0 * 3.0 * WV[0] + 1.0 * 2.0 * WV[2], DV[0] + DV[4], 1e-5);
+        ASSERT_NEAR(2.0 * 3.0 * WV[1] + 1.0 * 2.0 * WV[3], DV[8], 1e-5);
     }
 
     /* NMR selection on 3 atoms: the engine fills per-atom tensors for every atom and
@@ -377,12 +377,12 @@ int main(void) {
         for (int i = 0; i < 2; i++)
             ASSERT_NEAR(iso[sel[i]],
                 (SIG[sel[i]][0][0] + SIG[sel[i]][1][1] + SIG[sel[i]][2][2]) / 3.0, 1e-12);
-        const float ggap = 1e-5f;
-        const float uu = ggap > 1e-4f ? -1.0f / ggap : 0.0f;
-        ASSERT_TRUE(uu == 0.0f);
-        const float ggap2 = 1e-3f;
-        const float uu2 = ggap2 > 1e-4f ? -2.0f / ggap2 : 0.0f;
-        ASSERT_NEAR(uu2, -2000.0f, 1e-3);
+        const double ggap = 1e-5;
+        const double uu = ggap > 1e-4 ? -1.0 / ggap : 0.0;
+        ASSERT_TRUE(uu == 0.0);
+        const double ggap2 = 1e-3;
+        const double uu2 = ggap2 > 1e-4 ? -2.0 / ggap2 : 0.0;
+        ASSERT_NEAR(uu2, -2000.0, 1e-3);
     }
 
     /* ECP-atom prop corner (loud boundary pin): mo_weights only sees the ao_sh/sh_atm
@@ -391,12 +391,12 @@ int main(void) {
      * equivalence (effective zval charges, ECP integrals in the moments) needs a live
      * SCF and stays cluster-gated; nothing here asserts it. */
     {
-        extern void gdft_mo_weights(const float *C, const float *SC, int64_t n, int64_t nmo,
-            const int64_t *ao_sh, const int64_t *sh_atm, int natm, float *f);
-        const float CE[4] = { 1.0f, 1.0f, 1.0f, -1.0f };
+        extern void gdft_mo_weights(const double *C, const double *SC, int64_t n, int64_t nmo,
+            const int64_t *ao_sh, const int64_t *sh_atm, int natm, double *f);
+        const double CE[4] = { 1.0, 1.0, 1.0, -1.0 };
         const int64_t aoE[2] = { 0, 1 };
         const int64_t saE[3] = { 0, 1, 2 };
-        float WE[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+        double WE[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
         gdft_mo_weights(CE, CE, 2, 2, aoE, saE, 3, WE);
         /* mapping proof (helper is f[k*na+A], C[mu*nmo+k]): mu0->sh0->atom0,
          * mu1->sh1->atom1, sh2->atom2 owns no AO so atom 2 is the empty one.
@@ -404,13 +404,13 @@ int main(void) {
          * [0.5,0.5,0]. The -1 sentinel is overwritten (memset-0 entry guard)
          * and the !(norm>0) skip guard is not taken here (norms=2); the
          * zero-norm guard stays covered by the virtual-block WV[6..7] pin. */
-        ASSERT_NEAR(WE[0], 0.5f, 1e-6);
-        ASSERT_NEAR(WE[1], 0.5f, 1e-6);
-        ASSERT_TRUE(WE[2] == 0.0f);
-        ASSERT_NEAR(WE[3], 0.5f, 1e-6);
-        ASSERT_NEAR(WE[4], 0.5f, 1e-6);
-        ASSERT_TRUE(WE[5] == 0.0f);
-        ASSERT_NEAR(WE[0] + WE[1] + WE[2], 1.0f, 1e-6);
+        ASSERT_NEAR(WE[0], 0.5, 1e-6);
+        ASSERT_NEAR(WE[1], 0.5, 1e-6);
+        ASSERT_TRUE(WE[2] == 0.0);
+        ASSERT_NEAR(WE[3], 0.5, 1e-6);
+        ASSERT_NEAR(WE[4], 0.5, 1e-6);
+        ASSERT_TRUE(WE[5] == 0.0);
+        ASSERT_NEAR(WE[0] + WE[1] + WE[2], 1.0, 1e-6);
     }
 
     /* Field-FD linear exactness + antisymmetry: without quadratic/cubic terms the central

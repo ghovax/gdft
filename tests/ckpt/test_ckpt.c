@@ -22,10 +22,10 @@ static gdft_ckpt sample_ckpt_make(void) {
     static const int32_t Z[NATM] = { 8, 1 };
     static const double XYZ[3 * NATM] = { 0.0, 0.0, 0.1, 0.0, 0.7, -0.4 };
     static const double GRAD[3 * NATM] = { 0.01, -0.02, 0.03, -0.01, 0.02, -0.03 };
-    static const float MOA[NAO * NMO] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
-    static const float EPSA[NMO] = { -10.5f, -1.2f, 0.3f };
-    static const float DENS[NAO * NAO] = {
-        1.0f, 0.1f, 0.2f, 0.3f, 0.1f, 2.0f, 0.4f, 0.5f, 0.2f, 0.4f, 3.0f, 0.6f, 0.3f, 0.5f, 0.6f, 4.0f
+    static const double MOA[NAO * NMO] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    static const double EPSA[NMO] = { -10.5, -1.2, 0.3 };
+    static const double DENS[NAO * NAO] = {
+        1.0, 0.1, 0.2, 0.3, 0.1, 2.0, 0.4, 0.5, 0.2, 0.4, 3.0, 0.6, 0.3, 0.5, 0.6, 4.0
     };
     static const int32_t SH_ATOM[NSHELL] = { 0, 1 }, SH_L[NSHELL] = { 0, 1 }, SH_NP[NSHELL] = { 2, 1 };
     static const double EXPN[NPRIM] = { 3.0, 0.5, 0.8 };

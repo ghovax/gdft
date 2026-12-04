@@ -26,8 +26,8 @@ static inline int gdft_tid(void) {
  * fitting index with single-threaded GEMMs and no intermediate transposes. */
 
 /* out[P] = C^T B_P C, factors (naux, n, n), C (n, o), out (naux, o, o). */
-int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const float *facs,
-    const float *c, int nthreads, float *out) {
+int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
+    const double *c, int nthreads, double *out) {
     GDFT_SPAN_FN("geom");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -42,14 +42,14 @@ int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, con
     {
         int loc_fail = 0;
         GDFT_SPAN_WORK("geom");
-        float *half = gdft_scr(0, (size_t)(n * o) * sizeof(float));
+        double *half = gdft_scr(0, (size_t)(n * o) * sizeof(double));
         loc_fail = !half;
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
             if (loc_fail)
                 continue;
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0f, facs + p * n * n, n, c, o, 0.0f, half, o);
-            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0f, c, o, half, o, 0.0f, out + p * o * o, o);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, facs + p * n * n, n, c, o, 0.0, half, o);
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, c, o, half, o, 0.0, out + p * o * o, o);
         }
         fail_pad[gdft_tid() * 16] = loc_fail;
     }
@@ -62,8 +62,8 @@ int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, con
 }
 
 /* weights[Q] += scale C d_Q C^T, d (naux, o, o), weights (naux, n, n). */
-int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const float *d, const float *c,
-    float scl, int nthreads, float *wts) {
+int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *d, const double *c,
+    double scl, int nthreads, double *wts) {
     GDFT_SPAN_FN("geom");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -78,14 +78,14 @@ int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, c
     {
         int loc_fail = 0;
         GDFT_SPAN_WORK("geom");
-        float *half = gdft_scr(1, (size_t)(n * o) * sizeof(float));
+        double *half = gdft_scr(1, (size_t)(n * o) * sizeof(double));
         loc_fail = !half;
 #pragma omp for schedule(static)
         for (int64_t q = 0; q < naux; q++) {
             if (loc_fail)
                 continue;
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0f, c, o, d + q * o * o, o, 0.0f, half, o);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, scl, half, o, c, o, 1.0f, wts + q * n * n, n);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0, c, o, d + q * o * o, o, 0.0, half, o);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, scl, half, o, c, o, 1.0, wts + q * n * n, n);
         }
         fail_pad[gdft_tid() * 16] = loc_fail;
     }
@@ -101,8 +101,8 @@ int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, c
 
 /* Project overlap_first (npert, n, n) and fock_first (npert, n, n) into (o, o) and (o, v) MO blocks. */
 int gdft_proj_d(const gdft_blas *blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads,
-    const float *occ, const float *virt, const float *ovlp, const float *fock,
-    float *ovlp_oo, float *ovlp_ov, float *fock_oo, float *fock_ov) {
+    const double *occ, const double *virt, const double *ovlp, const double *fock,
+    double *ovlp_oo, double *ovlp_ov, double *fock_oo, double *fock_ov) {
     GDFT_SPAN_FN("geom");
     GDFT_SPAN_N("n", n);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
@@ -112,17 +112,17 @@ int gdft_proj_d(const gdft_blas *blas, int64_t npert, int64_t n, int64_t o, int6
     {
         GDFT_SPAN_WORK("geom");
         const gdft_mark mark = gdft_arena_mark();
-        float *half = gdft_take((size_t)(o * n) * sizeof(float));
+        double *half = gdft_take((size_t)(o * n) * sizeof(double));
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < npert; p++) {
-            const float *sp = ovlp + p * n * n;
-            const float *fp = fock + p * n * n;
-            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0F, occ, o, sp, n, 0.0F, half, n);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, n, 1.0F, half, n, occ, o, 0.0F, ovlp_oo + p * o * o, o);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0F, half, n, virt, v, 0.0F, ovlp_ov + p * o * v, v);
-            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0F, occ, o, fp, n, 0.0F, half, n);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, n, 1.0F, half, n, occ, o, 0.0F, fock_oo + p * o * o, o);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0F, half, n, virt, v, 0.0F, fock_ov + p * o * v, v);
+            const double *sp = ovlp + p * n * n;
+            const double *fp = fock + p * n * n;
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0, occ, o, sp, n, 0.0, half, n);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, n, 1.0, half, n, occ, o, 0.0, ovlp_oo + p * o * o, o);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0, half, n, virt, v, 0.0, ovlp_ov + p * o * v, v);
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0, occ, o, fp, n, 0.0, half, n);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, n, 1.0, half, n, occ, o, 0.0, fock_oo + p * o * o, o);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n, 1.0, half, n, virt, v, 0.0, fock_ov + p * o * v, v);
         }
         gdft_arena_free(mark);
     }
@@ -135,39 +135,39 @@ int gdft_proj_d(const gdft_blas *blas, int64_t npert, int64_t n, int64_t o, int6
 
 /* Project candidates (m, dim) orthogonal to basis (k, dim) twice, then orthonormalize via Gram eigendecomposition.
  * Writes up to m orthonormal rows into out (m, dim) and sets *out_count. candidates may be modified in place. */
-int gdft_krylov_orth(const gdft_blas *blas, int64_t m, int64_t k, int64_t dim, float dir_flr, float rank_flr,
-    float *cands, const float *basis, float *out, int64_t *out_cnt) {
+int gdft_krylov_orth(const gdft_blas *blas, int64_t m, int64_t k, int64_t dim, double dir_flr, double rank_flr,
+    double *cands, const double *basis, double *out, int64_t *out_cnt) {
     GDFT_SPAN_FN("geom");
     GDFT_SPAN_N("dim", dim);
     *out_cnt = 0;
     if (m <= 0 || dim <= 0)
         return 0;
     const gdft_mark mark = gdft_arena_mark();
-    float *ovlp = k > 0 ? gdft_take((size_t)(m * k) * sizeof(float)) : NULL;
-    float *gram = gdft_take((size_t)(m * m) * sizeof(float));
-    float *evals = gdft_take((size_t)m * sizeof(float));
-    float *scl = gdft_take((size_t)(m * m) * sizeof(float));
+    double *ovlp = k > 0 ? gdft_take((size_t)(m * k) * sizeof(double)) : NULL;
+    double *gram = gdft_take((size_t)(m * m) * sizeof(double));
+    double *evals = gdft_take((size_t)m * sizeof(double));
+    double *scl = gdft_take((size_t)(m * m) * sizeof(double));
 
     if (k > 0) {
         for (int round = 0; round < 2; round++) {
-            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, m, k, dim, 1.0F, cands, dim, basis, dim, 0.0F, ovlp, k);
-            blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, dim, k, -1.0F, ovlp, k, basis, dim, 1.0F, cands,
+            blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m, k, dim, 1.0, cands, dim, basis, dim, 0.0, ovlp, k);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, dim, k, -1.0, ovlp, k, basis, dim, 1.0, cands,
                 dim);
         }
     }
-    blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, m, dim, 1.0F, cands, dim, 0.0F, gram, m);
-    if (gdft_eigh_f32(blas, m, gram, evals)) {
+    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, m, dim, 1.0, cands, dim, 0.0, gram, m);
+    if (gdft_eigh(blas, m, gram, evals)) {
         gdft_arena_free(mark);
         return 1;
     }
-    const float top = evals[m - 1] > 0.0F ? evals[m - 1] : 0.0F;
-    const float d2 = dir_flr * dir_flr;
-    const float r_cut = rank_flr * top;
-    const float cut = d2 > r_cut ? d2 : r_cut;
+    const double top = evals[m - 1] > 0.0 ? evals[m - 1] : 0.0;
+    const double d2 = dir_flr * dir_flr;
+    const double r_cut = rank_flr * top;
+    const double cut = d2 > r_cut ? d2 : r_cut;
     int64_t keep = 0;
     for (int64_t i = 0; i < m; i++) {
         if (evals[i] > cut) {
-            const float inv = 1.0F / sqrtf(evals[i]);
+            const double inv = 1.0 / sqrt(evals[i]);
             for (int64_t j = 0; j < m; j++)
                 scl[keep * m + j] = gram[i * m + j] * inv;
             keep++;
@@ -177,33 +177,33 @@ int gdft_krylov_orth(const gdft_blas *blas, int64_t m, int64_t k, int64_t dim, f
         gdft_arena_free(mark);
         return 0;
     }
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, m, 1.0F, scl, m, cands, dim, 0.0F, out, dim);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, m, 1.0, scl, m, cands, dim, 0.0, out, dim);
     if (k > 0) {
-        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, keep, k, dim, 1.0F, out, dim, basis, dim, 0.0F, ovlp, k);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, k, -1.0F, ovlp, k, basis, dim, 1.0F, out, dim);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, keep, k, dim, 1.0, out, dim, basis, dim, 0.0, ovlp, k);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, k, -1.0, ovlp, k, basis, dim, 1.0, out, dim);
     }
     /* Second Gram orthonormalization replaces an O(dim * keep^2) QR factorization. */
-    blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, keep, dim, 1.0F, out, dim, 0.0F, gram, keep);
-    if (gdft_eigh_f32(blas, keep, gram, evals)) {
+    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, keep, dim, 1.0, out, dim, 0.0, gram, keep);
+    if (gdft_eigh(blas, keep, gram, evals)) {
         gdft_arena_free(mark);
         return 1;
     }
     int64_t final_keep = 0;
-    const float f_top = evals[keep - 1] > 0.0F ? evals[keep - 1] : 0.0F;
-    const float f_cut = 1.0e-12F * f_top;
+    const double f_top = evals[keep - 1] > 0.0 ? evals[keep - 1] : 0.0;
+    const double f_cut = 1.0e-12 * f_top;
     for (int64_t i = 0; i < keep; i++) {
         if (evals[i] > f_cut) {
-            const float inv = 1.0F / sqrtf(evals[i]);
+            const double inv = 1.0 / sqrt(evals[i]);
             for (int64_t j = 0; j < keep; j++)
                 scl[final_keep * keep + j] = gram[i * keep + j] * inv;
             final_keep++;
         }
     }
     if (final_keep > 0) {
-        float *tmp = gdft_take((size_t)(final_keep * dim) * sizeof(float));
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, final_keep, dim, keep, 1.0F, scl, keep, out, dim, 0.0F, tmp,
+        double *tmp = gdft_take((size_t)(final_keep * dim) * sizeof(double));
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, final_keep, dim, keep, 1.0, scl, keep, out, dim, 0.0, tmp,
             dim);
-        memcpy(out, tmp, (size_t)(final_keep * dim) * sizeof(float));
+        memcpy(out, tmp, (size_t)(final_keep * dim) * sizeof(double));
     }
     *out_cnt = final_keep;
     gdft_arena_free(mark);
@@ -213,13 +213,13 @@ int gdft_krylov_orth(const gdft_blas *blas, int64_t m, int64_t k, int64_t dim, f
 /* Compute residual = projected - coefficients^T @ product and weighted Euclidean row norms.
  * projected: (count, dim); coefficients: (size, count); product: (size, dim); weight: (dim,) or NULL. */
 int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t dim, int nthreads,
-    const float *proj, const float *coeff, const float *prod, const float *wt,
-    float *res, float *norms) {
+    const double *proj, const double *coeff, const double *prod, const double *wt,
+    double *res, double *norms) {
     GDFT_SPAN_FN("geom");
     GDFT_SPAN_N("dim", dim);
-    memcpy(res, proj, (size_t)(cnt * dim) * sizeof(float));
+    memcpy(res, proj, (size_t)(cnt * dim) * sizeof(double));
     if (size > 0) {
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, cnt, dim, size, -1.0F, coeff, cnt, prod, dim, 1.0F,
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, cnt, dim, size, -1.0, coeff, cnt, prod, dim, 1.0,
             res, dim);
     }
 #pragma omp parallel num_threads(nthreads)
@@ -227,7 +227,7 @@ int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t di
         GDFT_SPAN_WORK("geom");
 #pragma omp for schedule(static) nowait
         for (int64_t c = 0; c < cnt; c++) {
-            const float *restrict row = res + c * dim;
+            const double *restrict row = res + c * dim;
             double sum = 0.0;
             if (wt) {
 #pragma omp simd reduction(+ : sum)
@@ -242,7 +242,7 @@ int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t di
                     sum += v * v;
                 }
             }
-            norms[c] = (float)sqrt(sum);
+            norms[c] = (double)sqrt(sum);
         }
     }
     return 0;
