@@ -14,7 +14,7 @@ if str(_COMMON) not in sys.path:
 
 from pyscf_oracle import (
     GEOM,
-    NMR_REF_PPM,
+    compute_pyscf_giao_nmr_iso,
     make_mf,
     make_pyscf_mol,
     parse_dipole,
@@ -59,7 +59,7 @@ def test_h2o_dipole_hf(_h2o_props_run) -> None:
     dip_g = parse_dipole(log)
     assert dip_g is not None
     dip_ref = float(np.linalg.norm(mf.dip_moment(unit="Debye", verbose=0)))
-    assert abs(dip_g - dip_ref) <= 0.02, (
+    assert abs(dip_g - dip_ref) <= 5e-3, (
         f"dipole gdft={dip_g:.4f} vs PySCF={dip_ref:.4f}"
     )
 
@@ -69,7 +69,7 @@ def test_h2o_polar_hf(_h2o_props_run) -> None:
     pol_g = parse_polar_iso(log)
     assert pol_g is not None
     pol_ref = _pyscf_polar_iso_fd(mol)
-    assert abs(pol_g - pol_ref) <= 0.05, (
+    assert abs(pol_g - pol_ref) <= 1e-2, (
         f"polar gdft={pol_g:.4f} vs PySCF={pol_ref:.4f}"
     )
 
@@ -79,7 +79,7 @@ def test_h2o_mulliken_o(_h2o_props_run) -> None:
     mul_g = parse_mulliken_atom0(log)
     assert mul_g is not None
     _, chg_ref = mf.mulliken_pop(verbose=0)
-    assert abs(mul_g - float(chg_ref[0])) <= 0.01, (
+    assert abs(mul_g - float(chg_ref[0])) <= 2e-3, (
         f"q(O) gdft={mul_g:.4f} vs PySCF={float(chg_ref[0]):.4f}"
     )
 
@@ -97,8 +97,8 @@ def test_nmr_giao_hf(g16_bin: str, geom_key: str) -> None:
     assert rc == 0 and "Normal termination" in log, f"g16 NMR failed (rc={rc})"
     iso_g = parse_nmr_iso(log)
     assert iso_g, "no isotropic NMR shieldings in log"
-    iso_ref = NMR_REF_PPM[geom_key]
+    iso_ref = compute_pyscf_giao_nmr_iso(GEOM[geom_key], "6-31g")
     err = float(np.max(np.abs(np.array(iso_g[: len(iso_ref)]) - np.array(iso_ref))))
-    assert err <= 5.0, (
-        f"max|d_iso|={err:.1f} ppm > 5.0 ppm (gdft={iso_g}, ref={iso_ref})"
+    assert err <= 0.1, (
+        f"max|d_iso|={err:.4f} ppm > 0.1 ppm (gdft={iso_g}, ref={iso_ref})"
     )

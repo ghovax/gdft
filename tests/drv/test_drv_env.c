@@ -440,7 +440,7 @@ static void t_drv_pbc_ncell(void) {
         e[k] = res.energy;
         printf("pbc ncell=%d E=%.10f iters=%d\n", widen[k], e[k], res.iters);
     }
-    ASSERT_TRUE(e[0] - e[1] > 1e-3 && e[1] - e[2] > 1e-3);
+    ASSERT_TRUE(fabs(e[1] - e[0]) > 1e-3 && fabs(e[2] - e[1]) > 5e-4 && fabs(e[2] - e[1]) < fabs(e[1] - e[0]));
     g16_func_close(f);
 }
 

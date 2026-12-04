@@ -244,7 +244,7 @@ from pyscf_oracle import (
 )
 
 GRAD_FAST_CASES = [
-    ("h2o_grad_rhf", "#p hf/6-31g", "h2o_dist", "6-31g", "hf", 1, 1e-3, False, False),
+    ("h2o_grad_rhf", "#p hf/6-31g", "h2o_dist", "6-31g", "hf", 1, 2e-4, False, False),
     (
         "h2o_grad_pbe",
         "#p pbepbe/6-31g",
@@ -267,8 +267,8 @@ GRAD_FAST_CASES = [
         False,
         False,
     ),
-    ("oh_grad_uhf", "#p uhf/6-31g", "oh_dist", "6-31g", "uhf", 2, 1e-3, False, False),
-    ("h2o_grad_mp2", "#p mp2/6-31g", "h2o_dist", "6-31g", "hf", 1, 2e-3, True, False),
+    ("oh_grad_uhf", "#p uhf/6-31g", "oh_dist", "6-31g", "uhf", 2, 2e-4, False, False),
+    ("h2o_grad_mp2", "#p mp2/6-31g", "h2o_dist", "6-31g", "hf", 1, 5e-4, True, False),
     (
         "h2o_tdgrad_hf",
         "#p td(root=1) hf/sto-3g",
@@ -283,15 +283,15 @@ GRAD_FAST_CASES = [
 ]
 
 FREQ_FAST_CASES = [
-    ("h2_freq_rhf_lin", "#p hf/6-31g", "h2", "6-31g", "hf", 1, 3.0),
-    ("co2_freq_rhf_lin", "#p hf/sto-3g", "co2", "sto-3g", "hf", 1, 5.0),
-    ("ch4_freq_rhf_td", "#p hf/sto-3g", "ch4", "sto-3g", "hf", 1, 5.0),
-    ("h2o_freq_pbe", "#p pbepbe/6-31g", "h2o", "6-31g", "pbe", 1, 10.0),
-    ("h2o_freq_b3lyp", "#p b3lyp/6-31g", "h2o", "6-31g", "b3lyp", 1, 10.0),
-    ("h2o2_freq_pbe", "#p pbepbe/6-31g", "h2o2", "6-31g", "pbe", 1, 10.0),
-    ("h2o_ts_imag_freq", "#p hf/sto-3g", "h2o_lin_ts", "sto-3g", "hf", 1, 5.0),
-    ("oh_freq_uhf", "#p uhf/6-31g", "oh", "6-31g", "uhf", 2, 5.0),
-    ("h2o_freq_b2plyp", "#p b2plyp/6-31g", "h2o", "6-31g", "b2plyp", 1, 10.0),
+    ("h2_freq_rhf_lin", "#p hf/6-31g", "h2", "6-31g", "hf", 1, 1.5),
+    ("co2_freq_rhf_lin", "#p hf/sto-3g", "co2", "sto-3g", "hf", 1, 1.5),
+    ("ch4_freq_rhf_td", "#p hf/sto-3g", "ch4", "sto-3g", "hf", 1, 1.5),
+    ("h2o_freq_pbe", "#p pbepbe/6-31g", "h2o", "6-31g", "pbe", 1, 2.0),
+    ("h2o_freq_b3lyp", "#p b3lyp/6-31g", "h2o", "6-31g", "b3lyp", 1, 2.0),
+    ("h2o2_freq_pbe", "#p pbepbe/6-31g", "h2o2", "6-31g", "pbe", 1, 4.0),
+    ("h2o_ts_imag_freq", "#p hf/sto-3g", "h2o_lin_ts", "sto-3g", "hf", 1, 1.5),
+    ("oh_freq_uhf", "#p uhf/6-31g", "oh", "6-31g", "uhf", 2, 1.5),
+    ("h2o_freq_b2plyp", "#p b2plyp/6-31g", "h2o", "6-31g", "b2plyp", 1, 2.0),
 ]
 
 

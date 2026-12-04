@@ -256,7 +256,7 @@ static const mol_case_t CASES[] = {
     { "water_charge_hf", "water", NULL, 0, 1, "sto3g", FUNC_HF, WK_SP, 1, -74.9673087520, 0.0, 0.0 },
     { "h2_bomd_hf", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_BOMD, 1, -1.1167, 0.0, 0.0 },
     { "h2_admp_hf", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_ADMP, 1, -1.1167, 0.0, 0.0 },
-    { "h2_pbc_gamma", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_PBC, 1, -1.6632621100, 0.0, 0.0 },
+    { "h2_pbc_gamma", "h2", NULL, 0, 1, "sto3g", FUNC_HF, WK_PBC, 1, -1.2819816157, 0.0, 0.0 },
     /* Wide PM7 & semi-empirical test suite */
     { "water_force_pm7", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_FORCE, 1, -11.8582363100, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
     { "water_opt_pm7", "water", NULL, 0, 1, "sto3g", FUNC_PM7, WK_OPT, 1, -11.8582515700, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
@@ -836,7 +836,7 @@ static int run_job(const mol_case_t *c, int nthreads, case_res_t *out) {
         : c->work == WK_TD_RPA                                                   ? GDFT_RPA
         : c->work == WK_STAB                                                     ? GDFT_STAB
                                                                                  : GDFT_SP;
-    const double pbc_tv[9] = { 0.0, 0.0, 2.0 / BOHR_ANG, 0, 0, 0, 0, 0, 0 };
+    const double pbc_tv[9] = { 0.0, 0.0, 2.0 * BOHR_ANG, 0, 0, 0, 0, 0, 0 };
     if (c->work == WK_PBC) {
         job.n_tv = 1;
         job.pbc_nk = 1;
