@@ -311,7 +311,7 @@ ALWAYS_INLINE void boys_arr(int mmax, double T, double *restrict F) {
     }
 }
 
-static inline void tridiag_ql(int n, double *d, double *e, double *z) {
+static inline void tridiag_ql(int n, double *restrict d, double *restrict e, double *restrict z) {
     e[n - 1] = 0.0;
     for (int l = 0; l < n; l++) {
         int iter = 0;
@@ -580,8 +580,8 @@ int gdft_3c_pair_init(gdft_3c_pair_t *pair, int si, int sj, const int *atm, cons
     return cnt;
 }
 
-static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
-    const double *env, int ip1) {
+static int int3c2e_pair_core(double *restrict out, const gdft_3c_pair_t *restrict pair, int sk, const int *restrict atm, const int *restrict bas,
+    const double *restrict env, int ip1) {
     const int npr = pair->nprim;
     const int li = pair->li, lj = pair->lj;
     const int ic = bas[sk * _BAS_SLOTS + _ATOM_OF];

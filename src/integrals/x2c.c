@@ -230,19 +230,19 @@ void gdft_dkh2_ham(const void *blas_ptr, const double *ovlp, const double *kin, 
         return;
     const gdft_blas *blas = blas_ptr;
     const size_t nn = (size_t)(n * n);
-    double *smh = malloc(nn * sizeof(double)), *sph = malloc(nn * sizeof(double));
-    double *t_o = malloc(nn * sizeof(double)), *v_o = malloc(nn * sizeof(double));
-    double *w_o = malloc(nn * sizeof(double)), *h_o = malloc(nn * sizeof(double));
-    double *tmp = malloc(nn * sizeof(double)), *cp = malloc(nn * sizeof(double));
-    double *va = malloc(nn * sizeof(double)), *wr = malloc(nn * sizeof(double));
-    double *vt = malloc(nn * sizeof(double)), *wt = malloc(nn * sizeof(double));
-    double *qva = malloc(nn * sizeof(double)), *qwr = malloc(nn * sizeof(double));
-    double *eig = malloc((size_t)n * sizeof(double)), *ep = malloc((size_t)n * sizeof(double));
-    double *ap = malloc((size_t)n * sizeof(double)), *rp = malloc((size_t)n * sizeof(double));
-    double *q = malloc((size_t)n * sizeof(double)), *qi = malloc((size_t)n * sizeof(double));
+    const gdft_mark mark = gdft_arena_mark();
+    double *smh = gdft_take(nn * sizeof(double)), *sph = gdft_take(nn * sizeof(double));
+    double *t_o = gdft_take(nn * sizeof(double)), *v_o = gdft_take(nn * sizeof(double));
+    double *w_o = gdft_take(nn * sizeof(double)), *h_o = gdft_take(nn * sizeof(double));
+    double *tmp = gdft_take(nn * sizeof(double)), *cp = gdft_take(nn * sizeof(double));
+    double *va = gdft_take(nn * sizeof(double)), *wr = gdft_take(nn * sizeof(double));
+    double *vt = gdft_take(nn * sizeof(double)), *wt = gdft_take(nn * sizeof(double));
+    double *qva = gdft_take(nn * sizeof(double)), *qwr = gdft_take(nn * sizeof(double));
+    double *eig = gdft_take((size_t)n * sizeof(double)), *ep = gdft_take((size_t)n * sizeof(double));
+    double *ap = gdft_take((size_t)n * sizeof(double)), *rp = gdft_take((size_t)n * sizeof(double));
+    double *q = gdft_take((size_t)n * sizeof(double)), *qi = gdft_take((size_t)n * sizeof(double));
     if (!smh || !sph || !t_o || !v_o || !w_o || !h_o || !tmp || !cp || !va || !wr || !vt || !wt || !qva || !qwr || !eig || !ep || !ap || !rp || !q || !qi) {
-        free(smh), free(sph), free(t_o), free(v_o), free(w_o), free(h_o), free(tmp), free(cp), free(va), free(wr),
-            free(vt), free(wt), free(qva), free(qwr), free(eig), free(ep), free(ap), free(rp), free(q), free(qi);
+        gdft_arena_free(mark);
         return;
     }
     sym_power(blas, n, ovlp, -0.5, tol, smh);
@@ -306,6 +306,5 @@ void gdft_dkh2_ham(const void *blas_ptr, const double *ovlp, const double *kin, 
     gemm(blas, 0, 0, n, n, n, t_o, n, sph, n, 0.0, tmp, n); /* U * S^{1/2} */
     gemm(blas, 0, 0, n, n, n, h_o, n, tmp, n, 0.0, w_o, n);
     gemm(blas, 1, 0, n, n, n, tmp, n, w_o, n, 0.0, out, n);
-    free(smh), free(sph), free(t_o), free(v_o), free(w_o), free(h_o), free(tmp), free(cp), free(va), free(wr),
-        free(vt), free(wt), free(qva), free(qwr), free(eig), free(ep), free(ap), free(rp), free(q), free(qi);
+    gdft_arena_free(mark);
 }
