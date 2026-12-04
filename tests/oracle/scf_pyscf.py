@@ -261,7 +261,7 @@ CASES = [
 TOL_E_HF, TOL_E_DFT = 5e-4, 2e-3
 # h2ostr3x PBE breaks spin symmetry in UKS (S2=1.58); RKS stays symmetric (known limitation).
 UKS_REF = {("h2ostr3x", "pbepbe")}
-EXPECT_UNCONV = {("h2ostr3x", "pbepbe")}
+EXPECT_UNCONV = set()
 # feo_str UHF reaches a lower-energy minimum (-1322.82 Ha) than PySCF minao/atom/1e (-1322.67 Ha).
 VARIATIONAL_UHF = {("feo_str", "hf")}
 MAX_IT = 30
@@ -293,11 +293,7 @@ def parse_log(log):
     it = (
         int(m2.group(1))
         if m2
-        else len(
-            re.findall(
-                r"^ Cycle\s+\d+", log, flags=re.MULTILINEULTILINEULTILINEULTILINE
-            )
-        )
+        else len(re.findall(r"^ Cycle\s+\d+", log, flags=re.MULTILINE))
     )
     if "Convergence criterion not met" in log:
         sys.exit("g16 SCF did not converge")

@@ -8,6 +8,7 @@ For every case this driver
 
 Usage: uv run python tests/mp2_hess_db.py build/g16
 """
+
 import math
 import pathlib
 import subprocess
@@ -16,13 +17,32 @@ import tempfile
 
 import numpy as np
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-G16 = str(pathlib.Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else str(ROOT / "build" / "g16")
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+G16 = (
+    str(pathlib.Path(sys.argv[1]).resolve())
+    if len(sys.argv) > 1
+    else str(ROOT / "build" / "g16")
+)
 BOHR = 0.529177210903
 
-H2O = [("O", 0.0, 0.0, 0.1173), ("H", 0.0, 0.7572, -0.4692), ("H", 0.0, -0.7572, -0.4692)]
-NH3 = [("N", 0.0, 0.0, 0.0), ("H", 0.0, 0.94, -0.33), ("H", 0.815, -0.47, -0.33), ("H", -0.815, -0.47, -0.33)]
-CH4 = [("C", 0.0, 0.0, 0.0), ("H", 0.63, 0.63, 0.63), ("H", -0.63, -0.63, 0.63), ("H", -0.63, 0.63, -0.63), ("H", 0.63, -0.63, -0.63)]
+H2O = [
+    ("O", 0.0, 0.0, 0.1173),
+    ("H", 0.0, 0.7572, -0.4692),
+    ("H", 0.0, -0.7572, -0.4692),
+]
+NH3 = [
+    ("N", 0.0, 0.0, 0.0),
+    ("H", 0.0, 0.94, -0.33),
+    ("H", 0.815, -0.47, -0.33),
+    ("H", -0.815, -0.47, -0.33),
+]
+CH4 = [
+    ("C", 0.0, 0.0, 0.0),
+    ("H", 0.63, 0.63, 0.63),
+    ("H", -0.63, -0.63, 0.63),
+    ("H", -0.63, 0.63, -0.63),
+    ("H", 0.63, -0.63, -0.63),
+]
 N2 = [("N", 0.0, 0.0, 0.0), ("N", 0.0, 0.0, 1.10)]
 CO = [("C", 0.0, 0.0, 0.0), ("O", 0.0, 0.0, 1.13)]
 BENZ = []
@@ -50,13 +70,35 @@ for cx in (-_d, _d):
             _H.append((x + _ch * dx / n, y + _ch * dy / n))
 NAPH = [("C", x, y, 0.0) for x, y in _C] + [("H", x, y, 0.0) for x, y in _H]
 
-C2H4 = [("C", 0.0, 0.0, -0.669), ("C", 0.0, 0.0, 0.669), ("H", 0.93, 0.0, -1.24),
-        ("H", -0.93, 0.0, -1.24), ("H", 0.93, 0.0, 1.24), ("H", -0.93, 0.0, 1.24)]
-H2CO = [("C", 0.0, 0.0, 0.0), ("O", 0.0, 0.0, 1.21), ("H", 0.0, 0.94, -0.58), ("H", 0.0, -0.94, -0.58)]
-HOOH = [("O", 0.0, 0.72, 0.0), ("O", 0.0, -0.72, 0.0), ("H", 0.85, 0.90, 0.45), ("H", -0.85, -0.90, 0.45)]
+C2H4 = [
+    ("C", 0.0, 0.0, -0.669),
+    ("C", 0.0, 0.0, 0.669),
+    ("H", 0.93, 0.0, -1.24),
+    ("H", -0.93, 0.0, -1.24),
+    ("H", 0.93, 0.0, 1.24),
+    ("H", -0.93, 0.0, 1.24),
+]
+H2CO = [
+    ("C", 0.0, 0.0, 0.0),
+    ("O", 0.0, 0.0, 1.21),
+    ("H", 0.0, 0.94, -0.58),
+    ("H", 0.0, -0.94, -0.58),
+]
+HOOH = [
+    ("O", 0.0, 0.72, 0.0),
+    ("O", 0.0, -0.72, 0.0),
+    ("H", 0.85, 0.90, 0.45),
+    ("H", -0.85, -0.90, 0.45),
+]
 HCN = [("H", 0.0, 0.0, -1.06), ("C", 0.0, 0.0, 0.0), ("N", 0.0, 0.0, 1.15)]
-CH3OH = [("C", 0.0, 0.0, 0.0), ("O", 0.0, 0.0, 1.43), ("H", 0.90, 0.0, 1.80),
-         ("H", -0.51, 0.89, -0.36), ("H", -0.51, -0.89, -0.36), ("H", 1.03, 0.0, -0.36)]
+CH3OH = [
+    ("C", 0.0, 0.0, 0.0),
+    ("O", 0.0, 0.0, 1.43),
+    ("H", 0.90, 0.0, 1.80),
+    ("H", -0.51, 0.89, -0.36),
+    ("H", -0.51, -0.89, -0.36),
+    ("H", 1.03, 0.0, -0.36),
+]
 
 CASES = [
     ("h2o", "sto-3g", H2O, 0, 1),
@@ -88,19 +130,29 @@ def geom_text(atoms):
 def run(tmp, tag, route, atoms, charge, mult):
     job = tmp / tag
     job.with_suffix(".gjf").write_text(
-        f"{route}\n\n{tag}\n\n{charge} {mult}\n{geom_text(atoms)}\n\n")
-    subprocess.run([G16, job.with_suffix(".gjf").name], cwd=tmp, check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        f"{route}\n\n{tag}\n\n{charge} {mult}\n{geom_text(atoms)}\n\n"
+    )
+    subprocess.run(
+        [G16, job.with_suffix(".gjf").name],
+        cwd=tmp,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     return (tmp / f"{tag}.log").read_text()
 
 
 def parse_hess(log):
     lines = log.splitlines()
-    st = [i for i, l in enumerate(lines) if "Force constants in Cartesian coordinates" in l]
+    st = [
+        i
+        for i, l in enumerate(lines)
+        if "Force constants in Cartesian coordinates" in l
+    ]
     if not st:
         return None
     i, vals, start = st[-1], {}, 1
-    for l in lines[i + 1:]:
+    for l in lines[i + 1 :]:
         p = l.split()
         if not p:
             break
@@ -127,7 +179,7 @@ def parse_forces(log):
     f = []
     for i, l in enumerate(lines):
         if "Forces (Hartrees/Bohr)" in l:
-            for l2 in lines[i + 3:]:
+            for l2 in lines[i + 3 :]:
                 p = l2.split()
                 if len(p) != 5:
                     break
@@ -149,7 +201,6 @@ def parse_energy(log):
 def freqs(hess, atoms):
     mass = np.array([MASSES[e] for e, _, _, _ in atoms])
     mw = np.repeat(mass, 3)
-    sm = np.sqrt(mw)
     xyz = np.array([[x, y, z] for _, x, y, z in atoms]) / BOHR
     com = np.average(xyz, axis=0, weights=mass)
     r = xyz - com
@@ -164,7 +215,7 @@ def freqs(hess, atoms):
         axis = np.zeros(3)
         axis[k] = 1.0
         for a in range(len(atoms)):
-            v[3 * a:3 * a + 3] = np.sqrt(mass[a]) * np.cross(axis, r[a])
+            v[3 * a : 3 * a + 3] = np.sqrt(mass[a]) * np.cross(axis, r[a])
         for b in basis:
             v -= np.dot(v, b) * b
         nv = np.linalg.norm(v)
@@ -178,7 +229,9 @@ def freqs(hess, atoms):
     # Keep only internal modes (orthogonal to rigid-body subspace Q)
     keep = np.sum((Q.T @ vec) ** 2, axis=0) < 0.5
     ev = ev[keep]
-    fac = math.sqrt(4.3597447222071e-18 / (1.66053906660e-27 * 5.29177210903e-11 ** 2)) / (2 * math.pi * 2.99792458e10)
+    fac = math.sqrt(
+        4.3597447222071e-18 / (1.66053906660e-27 * 5.29177210903e-11**2)
+    ) / (2 * math.pi * 2.99792458e10)
     return np.sort(np.sign(ev) * np.sqrt(np.abs(ev)) * fac)
 
 
@@ -188,9 +241,27 @@ def main():
     for name, basis, atoms, chg, mult in CASES:
         tag = f"{name}_{basis}".replace("-", "")
         try:
-            e_fc = parse_energy(run(tmp, tag + "_fc", f"#p mp2/{basis} scf=conver=11", atoms, chg, mult))
-            e_full = parse_energy(run(tmp, tag + "_full", f"#p mp2(full)/{basis} scf=conver=11", atoms, chg, mult))
-            log = run(tmp, tag + "_freq", f"#p freq mp2(full)/{basis} scf=conver=11", atoms, chg, mult)
+            e_fc = parse_energy(
+                run(tmp, tag + "_fc", f"#p mp2/{basis} scf=conver=11", atoms, chg, mult)
+            )
+            e_full = parse_energy(
+                run(
+                    tmp,
+                    tag + "_full",
+                    f"#p mp2(full)/{basis} scf=conver=11",
+                    atoms,
+                    chg,
+                    mult,
+                )
+            )
+            log = run(
+                tmp,
+                tag + "_freq",
+                f"#p freq mp2(full)/{basis} scf=conver=11",
+                atoms,
+                chg,
+                mult,
+            )
             han = parse_hess(log)
             xyz = np.array([[x, y, z] for _, x, y, z in atoms])
             n = 3 * len(atoms)
@@ -202,22 +273,57 @@ def main():
                     xp = xyz.copy()
                     xp[a, b] += sgn * h * BOHR
                     at = [(atoms[i][0], *xp[i]) for i in range(len(atoms))]
-                    g = parse_forces(run(tmp, f"{tag}_d{j}_{sgn}", f"#p force mp2(full)/{basis} scf=conver=11", at, chg, mult))
+                    g = parse_forces(
+                        run(
+                            tmp,
+                            f"{tag}_d{j}_{sgn}",
+                            f"#p force mp2(full)/{basis} scf=conver=11",
+                            at,
+                            chg,
+                            mult,
+                        )
+                    )
                     hfd[:, j] += -sgn * g / (2 * h)
             hfd = (hfd + hfd.T) / 2
             d = np.abs(han - hfd)
             fa, ff = freqs(han, atoms), freqs(hfd, atoms)
             df = np.abs(fa - ff)
-            rows.append((f"{name}/{basis}", e_fc, e_full, d.max(), np.sqrt((d ** 2).mean()), df.max(), df.mean()))
-        except Exception as exc:  # keep the sweep going and report the failure
-            rows.append((f"{name}/{basis}", float("nan"), float("nan"), float("nan"), float("nan"), float("nan"), float("nan")))
+            rows.append(
+                (
+                    f"{name}/{basis}",
+                    e_fc,
+                    e_full,
+                    d.max(),
+                    np.sqrt((d**2).mean()),
+                    df.max(),
+                    df.mean(),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            rows.append(
+                (
+                    f"{name}/{basis}",
+                    float("nan"),
+                    float("nan"),
+                    float("nan"),
+                    float("nan"),
+                    float("nan"),
+                    float("nan"),
+                )
+            )
             print(f"{name}/{basis}: FAILED {exc}", flush=True)
             continue
-        print(f"{name:12s} {basis:8s} max|dH|={d.max():.4f} rms={np.sqrt((d**2).mean()):.5f} "
-              f"maxdfreq={df.max():6.1f} meandfreq={df.mean():5.1f} Efc={e_fc:.8f} Efull={e_full:.8f}", flush=True)
+        print(
+            f"{name:12s} {basis:8s} max|dH|={d.max():.4f} rms={np.sqrt((d**2).mean()):.5f} "
+            f"maxdfreq={df.max():6.1f} meandfreq={df.mean():5.1f} Efc={e_fc:.8f} Efull={e_full:.8f}",
+            flush=True,
+        )
     print("\n=== summary ===", flush=True)
     for r in rows:
-        print(f"{r[0]:22s} max|dH|={r[3]:.4f} rms={r[4]:.5f} maxdfreq={r[5]:6.1f} meandfreq={r[6]:5.1f}", flush=True)
+        print(
+            f"{r[0]:22s} max|dH|={r[3]:.4f} rms={r[4]:.5f} maxdfreq={r[5]:6.1f} meandfreq={r[6]:5.1f}",
+            flush=True,
+        )
     return 0
 
 
