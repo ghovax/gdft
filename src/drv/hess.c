@@ -160,21 +160,22 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
 /* one set of occupied orbitals scaled by the roots of their occupations, and its fitted intermediates */
 typedef struct {
     int64_t o;
-    float *occ, *fitted, *coeff; /* (n, o), (naux, n, o), (naux, o, o) */
+    float *occ, *fitted, *coeff, *fitpair; /* (n, o), (naux, n, o), (naux, o, o), (nfit, o, o) */
     float *half, *pairs, *orb_part, *atm_part; /* derivative accumulators */
 } chan_t;
 
 static void chan_free(chan_t *c) {
-    free(c->occ), free(c->fitted), free(c->coeff), free(c->half), free(c->pairs), free(c->orb_part), free(c->atm_part);
+    free(c->occ), free(c->fitted), free(c->coeff), free(c->fitpair), free(c->half), free(c->pairs), free(c->orb_part), free(c->atm_part);
 }
 
 typedef struct {
     int64_t n, nax, nfit, natm, nax_sh;
     float *facs, *root, *coul, *metric; /* (nfit, n, n), (naux, nfit), (naux,), (3, naux, naux) */
+    double *dmetric; /* (3, naux, naux), unrounded for the exchange fitting response */
     int64_t *aux_atm;
 } fit_t;
 
-static void fit_free(fit_t *f) { free(f->facs), free(f->root), free(f->coul), free(f->metric), free(f->aux_atm); }
+static void fit_free(fit_t *f) { free(f->facs), free(f->root), free(f->coul), free(f->metric), free(f->dmetric), free(f->aux_atm); }
 
 /* factors B = R^T (munu|P) with R R^T = V^-1, and the Coulomb coefficients c = R (B . D) */
 static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m) {
@@ -230,7 +231,8 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_job *job, const gdft
         for (int64_t e = 0; e < 3 * naux * naux; e++)
             f->metric[e] = (float)wide[e];
     }
-    free(fitc), free(unit), free(wide);
+    f->dmetric = wide;
+    free(fitc), free(unit);
     return status ? -1 : 0;
 }
 
@@ -245,6 +247,7 @@ static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const float
     c->orb_part = calloc((size_t)(3 * nn), sizeof(float));
     c->atm_part = calloc((size_t)(3 * natm * nn), sizeof(float));
     float *half = malloc((size_t)(nfit * n * o) * sizeof(float)), *pair = malloc((size_t)(nfit * o * o) * sizeof(float));
+    c->fitpair = pair;
     const int status = !c->occ || !c->fitted || !c->coeff || !c->half || !c->pairs || !c->orb_part || !c->atm_part || !half || !pair;
     if (!status) {
         memcpy(c->occ, occ, (size_t)(n * o) * sizeof(float));
@@ -259,7 +262,7 @@ static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const float
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, o * o, nfit, 1.0f, f->root, nfit, pair, o * o, 0.0f, c->coeff,
             o * o);
     }
-    free(half), free(pair);
+    free(half);
     return status ? -1 : 0;
 }
 
@@ -453,8 +456,8 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         status = gdft_df_chd(bl, naux, n, x->o, natm, nth, f.metric, x->fitted, x->atm_part, x->orb_part, s->fn_atm,
             f.aux_atm, kder);
         if (!status)
-            status = gdft_df_gram(bl, naux, f.nfit, n, x->o, natm, PAIR_BLK, nth, f.root, f.metric, x->half, x->pairs,
-                x->coeff, x->occ, f.aux_atm, s->fn_atm, kgram);
+            status = gdft_df_gram(bl, naux, f.nfit, n, x->o, natm, PAIR_BLK, nth, &w->df.mf, f.dmetric, x->half, x->pairs,
+                x->fitpair, x->occ, f.aux_atm, s->fn_atm, kgram);
         if (status)
             break;
         for (int64_t e = 0; e < nx * nn; e++)

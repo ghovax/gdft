@@ -25,7 +25,8 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
     double *metric = calloc((size_t)(naux * naux), sizeof(double));
     int64_t *sh0 = malloc((size_t)npairs * sizeof(int64_t)), *sh1 = malloc((size_t)npairs * sizeof(int64_t));
     float *pair_q = malloc((size_t)npairs * sizeof(float)), *aux_q = malloc((size_t)(nbas - norb) * sizeof(float));
-    float *raw = gdft_big_alloc((size_t)(naux * stride) * sizeof(float));
+    /* with exchange the integrals stay in double until the metric solve has run */
+    void *raw = gdft_big_alloc((size_t)(naux * stride) * (pack ? sizeof(float) : sizeof(double)));
     int64_t kept = 0;
     if (metric && sh0 && sh1 && pair_q && aux_q && raw) {
         gdft_int_mat(fn2, 0, w2, metric, offs, aux_sh, aux_sh, 1, 1, naux, naux, atm, natm, bas, nbas, env, nthreads);
@@ -39,15 +40,20 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
                     peak = metric[f * naux + f];
             aux_q[s - norb] = (float)sqrt(peak);
         }
-        gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
+        if (pack)
+            gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
             env, nthreads);
+        else
+            gdft_3c_pack_d(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
+            env, nthreads);
+
         kept = gdft_metfac_init(blas, metric, naux, metric_tol, mf, nthreads);
         if (kept > 0 && pack) {
             /* without exchange the raw integrals are all the contractions need */
             *store = raw, raw = NULL;
         } else if (kept > 0) {
             *store = gdft_big_alloc((size_t)(kept * n * n) * sizeof(float));
-            if (!*store || gdft_metfac_facs(blas, mf, raw, n, *store, nthreads)) {
+            if (!*store || gdft_metfac_facs_d(blas, mf, raw, n, *store, nthreads)) {
                 gdft_big_free(*store), *store = NULL;
                 gdft_metfac_free(mf), kept = 0;
             }

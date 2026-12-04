@@ -1,4 +1,5 @@
 #include "shells.h"
+#include "gdft_hint.h"
 #include "cint3c.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
@@ -709,7 +710,7 @@ int64_t gdft_act_pairs(const float *dens, const int64_t *offs, int64_t n, const 
             float peak = 0.0f;
             for (int64_t a = offs[i]; a < offs[i + 1]; a++) {
                 const float *restrict row = dens + a * n;
-#pragma omp simd reduction(max : peak)
+GDFT_SIMD_GCC(omp simd reduction(max : peak))
                 for (int64_t b = offs[j]; b < offs[j + 1]; b++) {
                     const float v = fabsf(row[b]);
                     peak = v > peak ? v : peak;
@@ -1080,7 +1081,14 @@ void gdft_3c_mirror(float *out, int64_t comp, int64_t n, int64_t naux, int64_t t
  * The Schwarz product pair_bounds[pair] * auxiliary_bounds[k - aux_first] bounds every integral of a shell triple, so a
  * triple below threshold keeps its zeroed entries instead of being evaluated. Auxiliary shells are the outer loop: a
  * thread writes the few contiguous rows of one shell, which stay in its cache. */
-void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out,
+static inline __attribute__((always_inline)) void put_3c(int wide, void *out, int64_t at, double val) {
+    if (wide)
+        ((double *)out)[at] = val;
+    else
+        ((float *)out)[at] = (float)val;
+}
+
+static inline __attribute__((always_inline)) void pack_3c(int wide, int64_t fn, int64_t opt, int64_t wsize, void *out,
     const int64_t *offs, const int64_t *sh0, const int64_t *sh1,
     int64_t npairs, const int64_t *aux_sh, int64_t stride, const float *qpair,
     const float *qaux, double tol, TABLES, int64_t nthreads) {
@@ -1101,7 +1109,8 @@ void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out,
             const int64_t k0 = offs[k] - origin, nk = offs[k + 1] - offs[k];
             const float qk = qaux[k - ax0];
             /* the owner of these rows clears them, so skipped triples are zero without a pass over the whole tensor */
-            memset(out + k0 * stride, 0, (size_t)(nk * stride) * sizeof(float));
+            const size_t width = wide ? sizeof(double) : sizeof(float);
+            memset((char *)out + (size_t)(k0 * stride) * width, 0, (size_t)(nk * stride) * width);
             for (int64_t r = 0; r < npairs; r++) {
                 const int64_t pair = ord[r].i;
                 if ((float)ord[r].q * qk < tol)
@@ -1113,15 +1122,15 @@ void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out,
                 if (!INTG(fn, blk, shs, env, opt, work))
                     continue;
                 for (int64_t c = 0; c < nk; c++) {
-                    float *restrict tgt = out + (k0 + c) * stride;
+                    const int64_t tgt = (k0 + c) * stride;
                     if (i0 >= j0) {
                         /* walk the packed row, so the stores are contiguous */
                         for (int64_t a = 0; a < ni; a++) {
                             const int64_t row = i0 + a, lim = i == j ? a + 1 : nj;
-                            float *restrict to = tgt + row * (row + 1) / 2 + j0;
+                            const int64_t to = tgt + row * (row + 1) / 2 + j0;
                             const double *restrict src = blk + c * nj * ni + a;
                             for (int64_t b = 0; b < lim; b++)
-                                to[b] = (float)src[b * ni];
+                                put_3c(wide, out, to + b, src[b * ni]);
                         }
                         continue;
                     }
@@ -1133,13 +1142,28 @@ void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out,
                             if (i == j && row < col)
                                 continue;
                             const int64_t hi = row >= col ? row : col, lo = row >= col ? col : row;
-                            tgt[hi * (hi + 1) / 2 + lo] = (float)src[a];
+                            put_3c(wide, out, tgt + hi * (hi + 1) / 2 + lo, src[a]);
                         }
                     }
                 }
             }
         }
     }
+}
+
+void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out,
+    const int64_t *offs, const int64_t *sh0, const int64_t *sh1,
+    int64_t npairs, const int64_t *aux_sh, int64_t stride, const float *qpair,
+    const float *qaux, double tol, TABLES, int64_t nthreads) {
+    pack_3c(0, fn, opt, wsize, out, offs, sh0, sh1, npairs, aux_sh, stride, qpair, qaux, tol, atm, natm, bas, nbas, env, nthreads);
+}
+
+/* the same integrals kept in double for the metric solve */
+void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out,
+    const int64_t *offs, const int64_t *sh0, const int64_t *sh1,
+    int64_t npairs, const int64_t *aux_sh, int64_t stride, const float *qpair,
+    const float *qaux, double tol, TABLES, int64_t nthreads) {
+    pack_3c(1, fn, opt, wsize, out, offs, sh0, sh1, npairs, aux_sh, stride, qpair, qaux, tol, atm, natm, bas, nbas, env, nthreads);
 }
 
 /* Derivative three-center integrals contracted with fitted weights. */
@@ -1156,7 +1180,7 @@ static void dens_pair_max(const float *dens, const int64_t *offs, int64_t nshell
                 float peak = 0.0f;
                 for (int64_t a = offs[i]; a < offs[i + 1]; a++) {
                     const float *restrict row = dens + a * n;
-#pragma omp simd reduction(max : peak)
+GDFT_SIMD_GCC(omp simd reduction(max : peak))
                     for (int64_t b = offs[j]; b < offs[j + 1]; b++) {
                         const float v = fabsf(row[b]);
                         peak = v > peak ? v : peak;
@@ -1277,7 +1301,7 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
                         for (int64_t b = 0; b < nj; b++) {
                             float *restrict to = loc + (c * nj + b) * ni;
                             const float *restrict from = wts + ((k0 + c) * nao + j0 + b) * nao + i0;
-#pragma omp simd reduction(max : max_loc)
+GDFT_SIMD_GCC(omp simd reduction(max : max_loc))
                             for (int64_t a = 0; a < ni; a++) {
                                 const float v = from[a];
                                 to[a] = v;

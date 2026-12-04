@@ -1,4 +1,5 @@
 #include "../include/gdft/gdft_trc.h"
+#include "gdft_hint.h"
 #include "../include/gdft_drv.h"
 #include "gdft_align.h"
 #include "gdft_blas.h"
@@ -427,6 +428,7 @@ static void proj_wrk_gen(direct_job_t *job, int thr, int h1) {
                                 if (axis < 0) {
                                     rows[pair * na + f] += fdot(v, a, np);
                                 } else {
+                                    GDFT_ASSUME(h);
                                     const float *restrict w = job->wts + (spin * 3 + axis) * npt + h0;
                                     float tot = 0.0f;
 #pragma omp simd reduction(+ : tot)
@@ -545,6 +547,7 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
             /* fall through */
         default:
             if (!widened) {
+                GDFT_ANALYZER_ZERO(wide_rho, sizeof(wide_rho));
                 for (int64_t i = 0; i < np * nspin; i++)
                     wide_rho[i] = rho[i];
                 for (int64_t i = 0; i < np * nsigma; i++)
@@ -668,6 +671,60 @@ int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, co
                 d2sig[6 * p + c] = 0.0f;
             }
         }
+    return 0;
+}
+
+typedef void (*lda_kxc_fn)(const void *, size_t, const double *, double *);
+typedef void (*gga_kxc_fn)(const void *, size_t, const double *, const double *, double *, double *, double *, double *);
+
+/* kxc contracted with one change of (rho, sigma), in libxc's polarized layout; the double staging is libxc's ABI */
+int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho,
+    const float *dsig, const void *kxc_fn, float *d_rr, float *d_rs, float *d_ss) {
+    GDFT_SPAN_FN("xc");
+    static const int R3[3][2] = { { 0, 1 }, { 1, 2 }, { 2, 3 } };
+    static const int SYM[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
+    static const int TRI[6][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 }, { 3, 6, 7 }, { 4, 7, 8 }, { 5, 8, 9 } };
+    const size_t pts = (size_t)np;
+    double *wide = gdft_scr(2, pts * 40 * sizeof(double));
+    if (!wide)
+        return 1;
+    double *w_rho = wide, *w_sig = w_rho + 2 * pts, *rrr = w_sig + 3 * pts;
+    double *rrs = rrr + 4 * pts, *rss = rrs + 9 * pts, *sss = rss + 12 * pts;
+    memset(rrr, 0, 35 * pts * sizeof(double));
+    for (size_t i = 0; i < 2 * pts; i++)
+        w_rho[i] = rho[i];
+    for (size_t i = 0; i < 3 * pts; i++)
+        w_sig[i] = sigma ? sigma[i] : 0.0;
+    if (gga)
+        ((gga_kxc_fn)kxc_fn)(handle, pts, w_rho, w_sig, rrr, rrs, rss, sss);
+    else
+        ((lda_kxc_fn)kxc_fn)(handle, pts, w_rho, rrr);
+    for (size_t p = 0; p < pts; p++) {
+        const int keep = rho[2 * p] + rho[2 * p + 1] >= 1.0e-12f;
+        const double a = drho[2 * p], b = drho[2 * p + 1];
+        const double g[3] = { gga ? dsig[3 * p] : 0.0, gga ? dsig[3 * p + 1] : 0.0, gga ? dsig[3 * p + 2] : 0.0 };
+        for (int u = 0; u < 3; u++) {
+            double v = rrr[4 * p + R3[u][0]] * a + rrr[4 * p + R3[u][1]] * b;
+            for (int s = 0; s < 3; s++)
+                v += rrs[9 * p + 3 * u + s] * g[s];
+            d_rr[3 * p + u] = keep ? (float)v : 0.0f;
+        }
+        for (int r = 0; r < 2; r++)
+            for (int s = 0; s < 3; s++) {
+                double v = rrs[9 * p + 3 * r + s] * a + rrs[9 * p + 3 * (r + 1) + s] * b;
+                for (int t = 0; t < 3; t++)
+                    v += rss[12 * p + 6 * r + SYM[s][t]] * g[t];
+                d_rs[6 * p + 3 * r + s] = keep ? (float)v : 0.0f;
+            }
+        for (int s = 0; s < 3; s++)
+            for (int t = s; t < 3; t++) {
+                const int q = SYM[s][t];
+                double v = rss[12 * p + q] * a + rss[12 * p + 6 + q] * b;
+                for (int u = 0; u < 3; u++)
+                    v += sss[10 * p + TRI[q][u]] * g[u];
+                d_ss[6 * p + q] = keep ? (float)v : 0.0f;
+            }
+    }
     return 0;
 }
 
@@ -984,7 +1041,7 @@ static void select_wrk(void *ctx, int thr) {
             float max = 0.0f;
             for (int c = 0; c < ncomp; c++) {
                 const float *restrict v = e.phi + (c * na + i) * np;
-#pragma omp simd reduction(max : max)
+GDFT_SIMD_GCC(omp simd reduction(max : max))
                 for (int64_t p = 0; p < np; p++)
                     max = fabsf(v[p]) > max ? fabsf(v[p]) : max;
             }
@@ -1825,6 +1882,7 @@ static void vpot_wrk(void *ctx, int thr) {
     const gdft_xcgrid *grid = job->grid;
     const int64_t n = job->basis->nao, n2 = n * n, nspin = job->nmat;
     const int level = job->level, order = level ? 1 : 0;
+    GDFT_ASSUME(nspin >= 1 && nspin <= 2);
     float *mine = job->parts + (size_t)thr * job->stride;
     pair_sum energy = { .count = 0 }, electrons = { .count = 0 };
     eval_t e;

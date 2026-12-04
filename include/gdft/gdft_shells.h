@@ -543,6 +543,8 @@ void gdft_3c_mirror(float *out, int64_t comp, int64_t n, int64_t naux, int64_t t
  * @param[in] nthreads Number of OpenMP worker threads.
  */
 void gdft_3c_pack(int64_t fn, int64_t opt, int64_t wsize, float *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *aux_sh, int64_t stride, const float *pair_bounds, const float *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
+/** @brief Double-precision variant of gdft_3c_pack. */
+void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const int64_t *sh0, const int64_t *sh1, int64_t npairs, const int64_t *aux_sh, int64_t stride, const float *pair_bounds, const float *aux_bounds, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /**
  * @brief Compute orbital and auxiliary nuclear gradient rows from 3-center derivative integrals via libcint.
  * @param[in] fn libcint 3-center first-derivative integral function ID.
