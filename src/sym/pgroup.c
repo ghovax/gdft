@@ -10,7 +10,7 @@
 #include <string.h>
 
 enum { PG_MAXOP = 120,
-    PG_MAXAX = 512,
+    PG_MAXAX = 2048,
     PG_ORDER = 8 };
 /* two operations or two directions are the same below this difference */
 static const double PG_SAME = 1e-2;
@@ -300,7 +300,7 @@ static void add_dir(double *dirs, int *ndir, double x, double y, double z) {
     if (*ndir >= PG_MAXAX || !unit3(v))
         return;
     for (int k = 0; k < *ndir; k++)
-        if (fabs(dot3(v, dirs + 3 * k)) > 1.0 - PG_SAME * PG_SAME)
+        if (fabs(dot3(v, dirs + 3 * k)) > 1.0 - 1e-12)
             return;
     memcpy(dirs + 3 * (*ndir)++, v, sizeof(v));
 }
@@ -316,6 +316,9 @@ static int find_ops(mol_t *m, const gdft_blas *bl) {
     int64_t nax = 0;
     gdft_chem_caxes(m->natm, m->xyz, bl, m->tol, PG_MAXAX, dirs, &nax);
     int ndir = (int)nax;
+    add_dir(dirs, &ndir, 1.0, 0.0, 0.0);
+    add_dir(dirs, &ndir, 0.0, 1.0, 0.0);
+    add_dir(dirs, &ndir, 0.0, 0.0, 1.0);
     for (int a = 0; a < m->natm; a++)
         for (int b = 0; b < a; b++) {
             const double *p = m->xyz + 3 * a, *q = m->xyz + 3 * b;

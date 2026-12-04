@@ -25,7 +25,7 @@ static inline void mp2_blas_restore(const gdft_blas *bl, int saved) {
 
 #endif
 
-#define _MP2_GRAD_TOL 1e-13
+#define _MP2_GRAD_TOL 1e-11
 
 /* stage hook of the Hessian for tests/test_mp2_parts.c, which includes this file; the library defines none */
 #ifndef GDFT_MP2_PROBE

@@ -22,9 +22,9 @@ _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EX
 _Static_assert(sizeof(gjf_mod) == sizeof(gdft_mod) && offsetof(gjf_mod, x) == offsetof(gdft_mod, x),
     "gjf_mod must mirror gdft_mod: setup.c casts one to the other");
 
-static const double SCF_TIGHT_ERR = 1e-8;
+static const double SCF_TIGHT_ERR = 1e-7;
 /* correlated energies and their derivatives are not variational in the orbitals: first order in the SCF error */
-static const double SCF_CORR_ERR = 1e-9;
+static const double SCF_CORR_ERR = 1e-8;
 /* the all-electron range of the fitting sets, and the smallest core of a potential beyond it */
 enum { FIT_ZMAX = 36,
     FIT_NCORE = 28 };
