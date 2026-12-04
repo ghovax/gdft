@@ -1,7 +1,7 @@
-"""Single source of truth for SCF controller features, labels, and C ABI schema.
+"""Single source of truth for SCF controller v2 features, labels, and C ABI schema.
 
 C ABI contract (`src/scf/scf_ctrl.c` and `src/drv/scf/scf.c`):
-  Input `feat[12]` (float32):
+  Input `feat[16]` (float32):
     0: log10(max(err, 1e-12)) * 0.25
     1: log10(max(prev, 1e-12)) * 0.25
     2: clamp(log10(max(err, 1e-12) / max(prev, 1e-12)), -2.0, 2.0)
@@ -16,6 +16,10 @@ C ABI contract (`src/scf/scf_ctrl.c` and `src/drv/scf/scf.c`):
     9: clamp(ups / 4.0, 0.0, 1.0)
    10: crs (1.0f if coarse-grid phase else 0.0f)
    11: clamp(it / 30.0, 0.0, 2.0)
+   12: de_flip_rate in [0.0, 1.0] (energy-change sign-flip fraction over STALL_WIN when !crs)
+   13: clamp(ratio_cur - ratio_prev, -2.0, 2.0) * 0.5 (commutator-error log acceleration)
+   14: clamp((gap - gap_prev) * 20.0, -1.0, 1.0) (HOMO-LUMO gap compression/change)
+   15: regime_dft_rsh (0.0 HF, 0.5 LDA/GGA/hybrid DFT, 1.0 RSH/meta-GGA DFT)
 
   Output `ctrl_out[4]` (float32 probabilities in (0, 1)):
     0: mix   - ADIIS trigger (read in src/drv/scf/scf.c, threshold > 0.5f)
@@ -30,8 +34,9 @@ import math
 
 import numpy as np
 
-FEAT_DIM = 12
-HIDDEN_DIM = 24
+FEAT_DIM_V1 = 12
+FEAT_DIM = 16
+HIDDEN_DIM = 32
 OUT_DIM = 4
 STALL_WIN = 10
 
@@ -48,6 +53,10 @@ FEAT_NAMES: tuple[str, ...] = (
     "ups_scaled",
     "crs",
     "it_scaled",
+    "de_flip_rate",
+    "err_accel",
+    "gap_delta",
+    "regime_dft_rsh",
 )
 
 HEAD_NAMES: tuple[str, ...] = ("mix", "damp", "shift", "qc")
@@ -69,12 +78,20 @@ def make_feat(
     ups: int,
     crs: int,
     stall_ratio: float = 0.0,
+    de_flip_rate: float = 0.0,
+    err_accel: float = 0.0,
+    gap_delta: float = 0.0,
+    regime_dft_rsh: float = 0.5,
 ) -> np.ndarray:
-    """Build the 12-element float32 feature vector with exact C clamp parity."""
+    """Build the 16-element float32 feature vector with exact C clamp parity."""
     err_f = max(1e-12, err)
     prev_f = max(1e-12, prev)
     ratio = math.log10(err_f / prev_f)
     stall_f = _clamp(stall_ratio, -2.0, 2.0) * 0.5 if not crs else 0.0
+    flip_f = _clamp(de_flip_rate, 0.0, 1.0) if not crs else 0.0
+    accel_f = _clamp(err_accel, -2.0, 2.0) * 0.5
+    gdelta_f = _clamp(gap_delta * 20.0, -1.0, 1.0)
+    reg_f = _clamp(regime_dft_rsh, 0.0, 1.0)
     return np.array(
         [
             math.log10(err_f) * 0.25,
@@ -89,6 +106,10 @@ def make_feat(
             _clamp(ups / 4.0, 0.0, 1.0),
             1.0 if crs else 0.0,
             _clamp(it / 30.0, 0.0, 2.0),
+            flip_f,
+            accel_f,
+            gdelta_f,
+            reg_f,
         ],
         dtype=np.float32,
     )
@@ -105,9 +126,13 @@ def label_state(
     ups: int,
     crs: int,
     stall_ratio: float = 0.0,
+    de_flip_rate: float = 0.0,
+    err_accel: float = 0.0,
+    gap_delta: float = 0.0,
+    regime_dft_rsh: float = 0.5,
 ) -> np.ndarray:
     """Compute binary float32 control targets [mix, damp, shift, qc]."""
-    del is_uhf
+    del is_uhf, de_flip_rate, err_accel, gap_delta, regime_dft_rsh
     e_jump = it >= 1 and not crs and de > 0.1
     osc = it >= 3 and ((err > 2.0 and err > 1.5 * prev) or (not crs and excess > 2.0))
     big_stall = (

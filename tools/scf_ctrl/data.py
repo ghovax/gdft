@@ -312,6 +312,26 @@ OOD_MOLS: dict[str, tuple[str, int, int, str]] = {
         0,
         "def2-svp",
     ),
+    "feo_q": ("Fe 0.000 0.000 0.000\nO 0.000 0.000 1.620", 0, 4, "def2-svp"),
+    "crh_s": ("Cr 0.000 0.000 0.000\nH 0.000 0.000 1.656", 0, 5, "def2-svp"),
+    "cuo_d": ("Cu 0.000 0.000 0.000\nO 0.000 0.000 1.725", 0, 1, "def2-svp"),
+    "tio_t": ("Ti 0.000 0.000 0.000\nO 0.000 0.000 1.620", 0, 2, "def2-svp"),
+    "vo_q": ("V 0.000 0.000 0.000\nO 0.000 0.000 1.589", 0, 3, "def2-svp"),
+    "f_minus_aug": ("F 0.000 0.000 0.000", -1, 0, "aug-cc-pvdz"),
+    "no_plus": ("N 0.000 0.000 0.000\nO 0.000 0.000 1.063", 1, 0, "def2-svp"),
+    "ch3_plus": (
+        "C 0.000 0.000 0.000\nH 1.090 0.000 0.000\nH -0.545 0.944 0.000\nH -0.545 -0.944 0.000",
+        1,
+        0,
+        "def2-svp",
+    ),
+    "c2_str": ("C 0.000 0.000 0.000\nC 0.000 0.000 2.150", 0, 0, "def2-svp"),
+    "h2o_aug": (
+        "O 0.000 0.000 0.1173\nH 0.000 0.7572 -0.4692\nH 0.000 -0.7572 -0.4692",
+        0,
+        0,
+        "aug-cc-pvdz",
+    ),
 }
 
 ID_CASES: list[tuple[str, str, str]] = [
@@ -363,7 +383,7 @@ ID_CASES: list[tuple[str, str, str]] = [
     ("cf", "b3lyp", ""),
 ]
 
-OOD_CASES: list[tuple[str, str, str]] = [
+OOD_CASES_V1: list[tuple[str, str, str]] = [
     # 3d transition metals
     ("fe_co", "pbepbe", ""),
     ("fe_co", "b3lyp", ""),
@@ -400,6 +420,23 @@ OOD_CASES: list[tuple[str, str, str]] = [
     ("b2h6", "scan", ""),
     ("pf3", "cam-b3lyp", ""),
     ("thiophene", "m062x", ""),
+]
+OOD_CASES: list[tuple[str, str, str]] = [
+    *OOD_CASES_V1,
+    ("feo_q", "pbepbe", ""),
+    ("feo_q", "tpss", ""),
+    ("crh_s", "pbepbe", ""),
+    ("crh_s", "wb97xd", ""),
+    ("cuo_d", "pbepbe", ""),
+    ("tio_t", "b3lyp", ""),
+    ("vo_q", "pbepbe", ""),
+    ("f_minus_aug", "b3lyp", ""),
+    ("no_plus", "cam-b3lyp", ""),
+    ("ch3_plus", "m062x", ""),
+    ("c2_str", "pbepbe", ""),
+    ("c2_str", "b3lyp", ""),
+    ("h2o_aug", "wb97xd", ""),
+    ("h2o_aug", "scan", ""),
 ]
 
 
@@ -441,10 +478,20 @@ def assert_disjoint_splits() -> None:
             raise AssertionError(f"OOD_CASES references non-OOD molecule: {name}")
 
 
+def _func_regime(func: str) -> float:
+    """Return regime_dft_rsh matching src/drv/scf/scf.c: 0.0 HF, 0.5 GGA/hybrid, 1.0 mGGA/RSH."""
+    fl = func.lower().strip()
+    if fl in ("hf", "rhf", "uhf", "rohf"):
+        return 0.0
+    if fl in _MGGA_RSH:
+        return 1.0
+    return 0.5
+
+
 def _parse_trace_json(
-    trc_path: Path, is_uhf: float
+    trc_path: Path, is_uhf: float, regime: float = 0.5
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Extract live per-iteration (feat, label) rows from Chrome trace-event JSON."""
+    """Extract live per-iteration 16-feature (feat, label) rows from Chrome trace-event JSON."""
     if not trc_path.is_file():
         return []
     raw = json.loads(trc_path.read_text())
@@ -471,8 +518,10 @@ def _parse_trace_json(
         steps.append(cur)
 
     rows: list[tuple[np.ndarray, np.ndarray]] = []
-    e_best, e_last, prev_err = 1e30, 0.0, 1.0
+    e_best, e_last, prev_err, prev2_err = 1e30, 0.0, 1.0, 1.0
+    gap_prev = 0.15
     hist_err: list[float] = []
+    de_sgn_win: list[int] = []
     for it, st in enumerate(steps):
         if "scf_err" not in st:
             continue
@@ -481,6 +530,7 @@ def _parse_trace_json(
         gap = st.get("scf_gap", 0.15)
         dim = round(st.get("scf_dim", min(it, 8)))
         crs = round(st.get("scf_crs", 0.0))
+        reg = st.get("scf_reg", regime)
         if it >= 3 and not crs and err < 0.5 and e_tot < e_best:
             e_best = e_tot
         if not crs:
@@ -497,9 +547,29 @@ def _parse_trace_json(
             oldest = max(1e-12, hist_err[0])
             stall_ratio = math.log10(max(1e-12, err) / oldest)
         de = (e_tot - e_last) if (it > 0 and e_last != 0.0 and not crs) else 0.0
+        if not crs and it >= 1 and e_last != 0.0:
+            sgn = 1 if de > 1e-7 else (-1 if de < -1e-7 else 0)
+            de_sgn_win.append(sgn)
+            if len(de_sgn_win) > STALL_WIN:
+                de_sgn_win.pop(0)
+        de_flip_rate = 0.0
+        if not crs and len(de_sgn_win) >= 2:
+            flips = sum(
+                1
+                for k in range(1, len(de_sgn_win))
+                if de_sgn_win[k] * de_sgn_win[k - 1] < 0
+            )
+            de_flip_rate = flips / float(len(de_sgn_win) - 1)
         excess = (
             max(0.0, e_tot - e_best) if (it > 0 and not crs and e_best < 1e20) else 0.0
         )
+        err_f = max(1e-12, err)
+        prev_f = max(1e-12, prev_err)
+        prev2_f = max(1e-12, prev2_err)
+        r_cur = max(-2.0, min(2.0, math.log10(err_f / prev_f)))
+        r_prev = max(-2.0, min(2.0, math.log10(prev_f / prev2_f))) if it >= 2 else 0.0
+        err_accel = (r_cur - r_prev) if it >= 2 else 0.0
+        gap_delta = (gap - gap_prev) if it >= 2 else 0.0
         if it >= 1:
             rows.append(
                 (
@@ -515,6 +585,10 @@ def _parse_trace_json(
                         ups,
                         crs,
                         stall_ratio,
+                        de_flip_rate,
+                        err_accel,
+                        gap_delta,
+                        reg,
                     ),
                     label_state(
                         it,
@@ -527,12 +601,17 @@ def _parse_trace_json(
                         ups,
                         crs,
                         stall_ratio,
+                        de_flip_rate,
+                        err_accel,
+                        gap_delta,
+                        reg,
                     ),
                 )
             )
-        if not crs:
-            e_last = e_tot
+        e_last = e_tot
+        prev2_err = prev_err
         prev_err = err
+        gap_prev = gap
     return rows
 
 
@@ -545,6 +624,7 @@ def run_one_case(
     name, func, extra = item
     atoms, charge, spin, basis = mols[name]
     is_uhf = float(spin > 0)
+    reg = _func_regime(func)
     route = f"{'u' if spin else ''}{func}/{basis} NoSymm SCF=Tight {extra}".strip()
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
@@ -559,7 +639,7 @@ def run_one_case(
             check=False,
             timeout=45,
         )
-        rows = _parse_trace_json(trc, is_uhf)
+        rows = _parse_trace_json(trc, is_uhf, regime=reg)
     return name, rows
 
 
@@ -638,11 +718,12 @@ def stratified_split(
 def augment_full_state_space(
     rng: np.random.Generator, count: int, ood: bool = False
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Stratified space-filling coverage over SCF state space (and extreme OOD regimes)."""
+    """Stratified + boundary-enriched coverage over 16D SCF state space."""
     xs: list[np.ndarray] = []
     ys: list[np.ndarray] = []
     for k in range(count):
         u = (k + rng.random()) / count
+        near_boundary = (not ood) and (rng.random() < 0.30)
         if ood:
             err = 10.0 ** rng.uniform(-6.5, 1.3)
             prev = err * (10.0 ** rng.uniform(-1.5, 1.5))
@@ -665,6 +746,31 @@ def augment_full_state_space(
                 else rng.uniform(-2.0, -0.4)
             )
             it = int(rng.integers(0, 100))
+            reg = float(rng.choice([0.0, 0.5, 1.0], p=[0.15, 0.35, 0.50]))
+        elif near_boundary:
+            # Dense sampling near physical decision thresholds for sharp OOD generalization.
+            err_anchor = float(rng.choice([2e-4, 1e-3, 1e-2, 0.5, 2.0]))
+            err = err_anchor * (10.0 ** rng.uniform(-0.45, 0.45))
+            prev = err / float(
+                rng.choice([0.5, 0.8, 0.9, 1.05, 1.5]) * rng.uniform(0.75, 1.35)
+            )
+            de = (
+                float(rng.uniform(-0.05, 0.25))
+                if rng.random() < 0.55
+                else float(rng.uniform(-0.5, 1.5))
+            )
+            excess = (
+                float(rng.choice([0.0, 1e-3, 0.02, 1.8, 2.2]) + rng.uniform(0.0, 0.3))
+                if rng.random() < 0.45
+                else 0.0
+            )
+            gap = float(
+                rng.choice([0.005, 0.015, 0.025, 0.08, 0.15])
+                + rng.uniform(-0.015, 0.015)
+            )
+            stall_ratio = float(rng.uniform(-0.55, 0.25))
+            it = int(rng.choice([1, 2, 3, 4, 5, 8, 15, 30]))
+            reg = float(rng.choice([0.0, 0.5, 1.0], p=[0.25, 0.50, 0.25]))
         else:
             err = 10.0 ** (-5.5 + 6.2 * u)
             prev = err * (10.0 ** rng.uniform(-1.0, 1.0))
@@ -687,16 +793,63 @@ def augment_full_state_space(
                 else rng.uniform(-2.0, -0.4)
             )
             it = int(rng.integers(0, 60))
+            reg = float(rng.choice([0.0, 0.5, 1.0], p=[0.25, 0.50, 0.25]))
         is_uhf = float(rng.random() < 0.40)
         dim = int(rng.integers(1, 9))
         ups = int(rng.integers(0, 5))
-        crs = int(rng.random() < 0.15)
+        crs = int(rng.random() < 0.12)
+        # Physically correlated temporal/regime features matching real SCF trajectories.
+        osc_like = (ups >= 2) or (de > 0.05) or (excess > 0.1)
+        de_flip = (
+            float(np.clip(0.25 * ups + rng.uniform(-0.15, 0.35), 0.0, 1.0))
+            if osc_like
+            else float(rng.uniform(0.0, 0.25) if rng.random() < 0.25 else 0.0)
+        )
+        r_cur = max(-2.0, min(2.0, math.log10(max(1e-12, err) / max(1e-12, prev))))
+        err_accel = float(np.clip(0.5 * r_cur + rng.uniform(-0.6, 0.6), -2.0, 2.0))
+        gap_delta = float(
+            np.clip(
+                (-0.02 if gap < 0.04 and de > 0.0 else 0.0)
+                + rng.uniform(-0.025, 0.025),
+                -0.06,
+                0.06,
+            )
+        )
         xs.append(
             make_feat(
-                it, err, prev, de, excess, gap, is_uhf, dim, ups, crs, stall_ratio
+                it,
+                err,
+                prev,
+                de,
+                excess,
+                gap,
+                is_uhf,
+                dim,
+                ups,
+                crs,
+                stall_ratio,
+                de_flip,
+                err_accel,
+                gap_delta,
+                reg,
             )
         )
         ys.append(
-            label_state(it, err, prev, de, excess, gap, is_uhf, ups, crs, stall_ratio)
+            label_state(
+                it,
+                err,
+                prev,
+                de,
+                excess,
+                gap,
+                is_uhf,
+                ups,
+                crs,
+                stall_ratio,
+                de_flip,
+                err_accel,
+                gap_delta,
+                reg,
+            )
         )
     return np.stack(xs).astype(np.float32), np.stack(ys).astype(np.float32)
