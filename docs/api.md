@@ -103,3 +103,11 @@ gdft_trc_free();
 - `job->opt_conical` enables Levine-Coe-Martinez conical-intersection seam optimization (`gdft_nac_run` is quarantined and fails loudly).
 - `gdft_posthf_cc` and `gdft_eomcc_run` provide MP3, MP4, MP4(SDQ), CISD, QCISD, QCISD(T), EOM-CCSD, and SAC-CI correlation and excitation energies (`gdft_comp_run` is quarantined and fails loudly).
 - `gdft_pop_ext_run` computes ChelpG, MK, stockholder Hirshfeld, and CM5 atomic charges (AIM fails loud until QTAIM basins are implemented); `gdft_wfn_write` and `gdft_cube_write` format MOLDEN, WFN, WFX, and Gaussian Cube outputs. Additional driver helpers include `gdft_field_fd_run`, `gdft_irc_run`, `gdft_md_sample`, `gdft_solv_extit_done`, `gdft_solv_feps`, `gdft_solv_radius`, `gdft_solv_radius_model`, `gdft_stage_name`, and `gdft_vpt2_finalize`.
+
+## Dielectric Function, Orbital Localization, Fragment Coupling, and GMO
+
+- `gdft_diel_iexp` computes Obara-Saika plane-wave matrix elements `<mu | exp(i q.r) | nu>` in spherical GTO basis (l = 0..4), `gdft_diel_volume` integrates isodensity molecular volumes (`rho > 1e-3`), `gdft_diel_rpa` computes the Adler-Wiser RPA static dielectric constant `eps(q)` and atom-decomposed `eps_a(q)` for closed-shell and open-shell wave functions, and `gdft_diel_sos` computes the exact small-q dipole SOS polarizability and dielectric constant.
+- `gdft_ddh_params` and `gdft_ddh_run` implement Shimazaki self-consistent dielectric-dependent hybrid (DDH) and screened-exchange DFT (`DD-SVWN`, `DD-BLYP`, `DS-SVWN`, `DS-EX-VWN`, `DS-EX-LYP`, `DDFT-VWN`).
+- `gdft_boys_localize`, `gdft_boys_mulliken_pop`, and `gdft_boys_assign_bonds` provide Foster-Boys orbital localization with exact monotone 2x2 Jacobi sweeps and Mulliken bond/lone-pair center assignment.
+- `gdft_coupling_dipro` and `gdft_coupling_prune` compute fragment electronic coupling and charge-transfer integrals (`H`, `S`, pairwise Valeev-Bredas `J_eff`, and full Lowdin `S^(-1/2) H S^(-1/2)`) with optional H-cap removal for covalently linked fragments.
+- `gdft_gmo_overlap`, `gdft_gmo_orthonorm`, `gdft_gmo_proj_add`, `gdft_gmo_find_group_lmos`, `gdft_gmo_nn_intra`, and `gdft_gmo_nn_inter` implement Generalized Molecular Orbitals (GMO) fragment orthonormalization, Huzinaga-Cantu level-shift projection matrices, group LMO assignment, and nuclear repulsion kernels.

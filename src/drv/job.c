@@ -257,6 +257,10 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             status = gdft_nbo_run(&w, job, &m, res->spec);
         if ((job->prop_flags & (GDFT_PROP_CHELPG | GDFT_PROP_MK | GDFT_PROP_HIRSH | GDFT_PROP_CM5 | GDFT_PROP_AIM)) && !status)
             status = gdft_pop_ext_run(&w, job, &m, res->spec);
+        if ((job->prop_flags & GDFT_PROP_DIEL) && !status)
+            status = gdft_diel_prop_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->spec);
+        if ((job->prop_flags & GDFT_PROP_BOYS) && !status)
+            status = gdft_boys_prop_run(&w, job, &m, res->spec);
     }
     gdft_trc_flush();
     gdft_wfn_free(&w, job);
