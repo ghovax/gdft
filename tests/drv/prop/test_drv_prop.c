@@ -122,9 +122,37 @@ static void t_drv_fcht(void) {
     g16_func_close(hf);
 }
 
+static void t_drv_hirshfeld_cm5(void) {
+    const char *h2o = "# hf/sto-3g\n\nw\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n";
+    const char *cur = h2o;
+    ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 2, ERR, sizeof(ERR)), 0);
+    gdft_spec sh = { 0 }, sc = { 0 };
+    job.prop_flags = GDFT_PROP_HIRSH;
+    gdft_res rh = { .spec = &sh };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &rh), 0);
+    const double sum_h = sh.pop_chg[0] + sh.pop_chg[1] + sh.pop_chg[2];
+    ASSERT_NEAR(sum_h, 0.0, 1e-4);
+    ASSERT_TRUE(sh.pop_chg[0] < -0.10 && sh.pop_chg[1] > 0.05 && sh.pop_chg[2] > 0.05);
+    ASSERT_NEAR(sh.pop_chg[1], sh.pop_chg[2], 1e-3);
+
+    job.prop_flags = GDFT_PROP_CM5;
+    gdft_res rc = { .spec = &sc };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &rc), 0);
+    const double sum_c = sc.pop_chg[0] + sc.pop_chg[1] + sc.pop_chg[2];
+    ASSERT_NEAR(sum_c, 0.0, 1e-4);
+    ASSERT_TRUE(sc.pop_chg[0] < sh.pop_chg[0] - 0.15 && sc.pop_chg[1] > sh.pop_chg[1] + 0.08);
+    ASSERT_NEAR(sc.pop_chg[1], sc.pop_chg[2], 1e-3);
+    g16_func_close(hf);
+}
+
 int main(void) {
     t_drv_polar();
     t_drv_prop_suite();
     t_drv_fcht();
+    t_drv_hirshfeld_cm5();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

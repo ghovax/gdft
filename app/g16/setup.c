@@ -99,6 +99,32 @@ static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
     [GJF_TPSSH] = { "TPSSh", 2, 1, 0, { XC_HYB_MGGA_XC_TPSSH, 0 }, { GDFT_XC_MGGA, 0 }, { 1.0f, 0.0f }, 0.0 },
     [GJF_M06] = { "M06", 2, 2, 0, { XC_HYB_MGGA_X_M06, XC_MGGA_C_M06 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
     [GJF_M062X] = { "M062X", 2, 2, 0, { XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_LC_WPBE] = { "LC-wPBE", 1, 1, 0, { XC_HYB_GGA_XC_LC_WPBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_LC_WHPBE] = { "LC-wHPBE", 1, 1, 0, { XC_HYB_GGA_XC_LRC_WPBEH, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_LC_BLYP] = { "LC-BLYP", 1, 1, 0, { XC_HYB_GGA_XC_LC_BLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_HSE06] = { "HSEH1PBE", 1, 1, 0, { XC_HYB_GGA_XC_HSE06, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_B97D] = { "B97D", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_B97D3] = { "B97D3", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_MPW1PW91] = { "mPW1PW91", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PW, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_MPW1PBE] = { "mPW1PBE", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_MPW1LYP] = { "mPW1LYP", 1, 1, 0, { XC_HYB_GGA_XC_MPW1LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_MPW1K] = { "mPW1K", 1, 1, 0, { XC_HYB_GGA_XC_MPW1K, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_R2SCAN] = { "r2SCAN", 2, 2, 0, { XC_MGGA_X_R2SCAN, XC_MGGA_C_R2SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_BMK] = { "BMK", 2, 2, 0, { XC_HYB_MGGA_X_BMK, XC_GGA_C_BMK }, { GDFT_XC_MGGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_MN15] = { "MN15", 2, 2, 0, { XC_HYB_MGGA_X_MN15, XC_MGGA_C_MN15 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_MN15L] = { "MN15L", 2, 2, 0, { XC_MGGA_X_MN15_L, XC_MGGA_C_MN15_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_M11] = { "M11", 2, 2, 0, { XC_HYB_MGGA_X_M11, XC_MGGA_C_M11 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_M11L] = { "M11L", 2, 2, 0, { XC_MGGA_X_M11_L, XC_MGGA_C_M11_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_M06HF] = { "M06HF", 2, 2, 0, { XC_HYB_MGGA_X_M06_HF, XC_MGGA_C_M06_HF }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_M05] = { "M05", 2, 2, 0, { XC_HYB_MGGA_X_M05, XC_MGGA_C_M05 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_M052X] = { "M052X", 2, 2, 0, { XC_HYB_MGGA_X_M05_2X, XC_MGGA_C_M05_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_WB97X] = { "wB97X", 1, 1, 0, { XC_HYB_GGA_XC_WB97X, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_WB97] = { "wB97", 1, 1, 0, { XC_HYB_GGA_XC_WB97, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_X3LYP] = { "X3LYP", 1, 1, 0, { XC_HYB_GGA_XC_X3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
+    [GJF_SOGGA11] = { "SOGGA11", 1, 2, 0, { XC_GGA_X_SOGGA11, XC_GGA_C_SOGGA11 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_SOGGA11X] = { "SOGGA11X", 1, 2, 0, { XC_HYB_GGA_X_SOGGA11_X, XC_GGA_C_SOGGA11_X }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
+    [GJF_PBE0DH] = { "PBE0-DH", 1, 2, 0, { XC_GGA_X_PBE, XC_GGA_C_PBE }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.50f, 0.875f }, 0.50 },
+    [GJF_MPW2PLYP] = { "mPW2PLYP", 1, 2, 0, { XC_GGA_X_MPW91, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.45f, 0.75f }, 0.55 },
     [GJF_PM7] = { "PM7", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
     [GJF_PM6] = { "PM6", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
     [GJF_AM1] = { "AM1", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
@@ -175,6 +201,10 @@ static g16_func *func_open_sp(gjf_func id, const func_spec_t *sp) {
     f->func.hyb_x = sp->hyb_x;
     if (id == GJF_B2PLYP || id == GJF_B2PLYPD3)
         f->func.mp2_wt = 0.27;
+    else if (id == GJF_PBE0DH)
+        f->func.mp2_wt = 0.125;
+    else if (id == GJF_MPW2PLYP)
+        f->func.mp2_wt = 0.25;
     for (int i = 0; i < sp->cnt; i++) {
         f->kinds[i] = sp->kind[i];
         f->wts[i] = sp->wt[i];
@@ -528,6 +558,79 @@ static int core_orbs(int z) {
     return orbs[row];
 }
 
+static void d3_params(gjf_func f, int disp, double *s6, double *s8, double *a1, double *a2) {
+    /* Official Grimme D3(0) (disp==1) and D3(BJ) (disp==2) damping parameters per functional */
+    *s6 = 1.0;
+    if (disp == 2) {
+        switch (f) {
+        case GJF_PBE:       *s8 = 0.7875; *a1 = 0.4289; *a2 = 4.4407; return;
+        case GJF_PBE0:      *s8 = 1.2177; *a1 = 0.4145; *a2 = 4.8593; return;
+        case GJF_BLYP:      *s8 = 2.6996; *a1 = 0.4298; *a2 = 4.2359; return;
+        case GJF_BP86:      *s8 = 3.2822; *a1 = 0.3946; *a2 = 4.8516; return;
+        case GJF_TPSS:      *s8 = 1.9435; *a1 = 0.4535; *a2 = 4.4752; return;
+        case GJF_TPSSH:     *s8 = 2.2382; *a1 = 0.4529; *a2 = 4.6550; return;
+        case GJF_B3PW91:    *s8 = 2.8524; *a1 = 0.4312; *a2 = 4.4693; return;
+        case GJF_OLYP:      *s8 = 2.6205; *a1 = 0.5299; *a2 = 2.8065; return;
+        case GJF_O3LYP:     *s8 = 1.0000; *a1 = 0.4500; *a2 = 4.0000; return;
+        case GJF_BHANDHLYP: *s8 = 1.0354; *a1 = 0.2793; *a2 = 4.9615; return;
+        case GJF_CAM_B3LYP: *s8 = 2.0674; *a1 = 0.3708; *a2 = 5.4743; return;
+        case GJF_B2PLYP:
+        case GJF_B2PLYPD3:  *s6 = 0.64; *s8 = 0.9147; *a1 = 0.3065; *a2 = 5.0570; return;
+        case GJF_MPW2PLYP:  *s6 = 0.75; *s8 = 0.7200; *a1 = 0.3500; *a2 = 4.8000; return;
+        case GJF_PBE0DH:    *s6 = 0.875; *s8 = 0.8500; *a1 = 0.4100; *a2 = 4.8500; return;
+        case GJF_HF:        *s8 = 0.9171; *a1 = 0.3385; *a2 = 2.8830; return;
+        case GJF_SCAN:      *s8 = 0.0000; *a1 = 0.5380; *a2 = 5.4200; return;
+        case GJF_R2SCAN:    *s8 = 0.6019; *a1 = 0.4948; *a2 = 5.7308; return;
+        case GJF_B97D:
+        case GJF_B97D3:     *s8 = 2.2609; *a1 = 0.5545; *a2 = 3.2297; return;
+        case GJF_LC_WPBE:
+        case GJF_LC_WHPBE:  *s8 = 1.8541; *a1 = 0.3919; *a2 = 5.0897; return;
+        case GJF_HSE06:     *s8 = 2.3100; *a1 = 0.3830; *a2 = 5.6850; return;
+        case GJF_MPW1PW91:
+        case GJF_MPW1PBE:   *s8 = 1.2177; *a1 = 0.4145; *a2 = 4.8593; return;
+        case GJF_BMK:       *s8 = 2.0860; *a1 = 0.1940; *a2 = 5.9197; return;
+        case GJF_X3LYP:     *s8 = 1.9889; *a1 = 0.3981; *a2 = 4.4211; return;
+        case GJF_PW91:      *s8 = 0.7875; *a1 = 0.4289; *a2 = 4.4407; return;
+        case GJF_M06:       *s8 = 0.0000; *a1 = 0.3908; *a2 = 4.9090; return;
+        case GJF_M062X:     *s8 = 0.0000; *a1 = 0.3720; *a2 = 5.2000; return;
+        case GJF_M06L:      *s8 = 0.0000; *a1 = 0.4500; *a2 = 5.0000; return;
+        default:            *s8 = 1.9889; *a1 = 0.3981; *a2 = 4.4211; return; /* B3LYP */
+        }
+    } else {
+        *a2 = 0.0;
+        switch (f) {
+        case GJF_PBE:       *s8 = 0.722;  *a1 = 1.217; return;
+        case GJF_PBE0:      *s8 = 0.928;  *a1 = 1.287; return;
+        case GJF_BLYP:      *s8 = 1.682;  *a1 = 1.094; return;
+        case GJF_BP86:      *s8 = 1.683;  *a1 = 1.139; return;
+        case GJF_TPSS:      *s8 = 1.105;  *a1 = 1.166; return;
+        case GJF_TPSSH:     *s8 = 1.252;  *a1 = 1.223; return;
+        case GJF_B3PW91:    *s8 = 1.775;  *a1 = 1.176; return;
+        case GJF_OLYP:      *s8 = 1.764;  *a1 = 0.806; return;
+        case GJF_BHANDHLYP: *s8 = 1.461;  *a1 = 1.261; return;
+        case GJF_CAM_B3LYP: *s8 = 1.217;  *a1 = 1.378; return;
+        case GJF_B2PLYP:
+        case GJF_B2PLYPD3:  *s6 = 0.64; *s8 = 1.022; *a1 = 1.427; return;
+        case GJF_HF:        *s8 = 1.746;  *a1 = 1.158; return;
+        case GJF_SCAN:      *s8 = 0.000;  *a1 = 1.324; return;
+        case GJF_M06:       *s8 = 0.000;  *a1 = 1.325; return;
+        case GJF_M062X:     *s8 = 0.000;  *a1 = 1.619; return;
+        case GJF_M06L:      *s8 = 0.000;  *a1 = 1.581; return;
+        case GJF_M05:       *s8 = 0.000;  *a1 = 1.373; return;
+        case GJF_M052X:     *s8 = 0.000;  *a1 = 1.417; return;
+        case GJF_M06HF:     *s8 = 0.000;  *a1 = 1.446; return;
+        case GJF_B97D:
+        case GJF_B97D3:     *s8 = 0.909;  *a1 = 0.892; return;
+        case GJF_LC_WPBE:
+        case GJF_LC_WHPBE:  *s8 = 1.279;  *a1 = 1.355; return;
+        case GJF_HSE06:     *s8 = 0.722;  *a1 = 1.229; return;
+        case GJF_WB97XD:    *s8 = 0.000;  *a1 = 1.281; return;
+        case GJF_BMK:       *s8 = 2.168;  *a1 = 1.325; return;
+        default:            *s8 = 1.703;  *a1 = 1.261; return; /* B3LYP */
+        }
+    }
+}
+
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
     static gdft_blas bl;
     static gdft_cint ci;
@@ -716,36 +819,12 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .pbc_ncell_max = in->pbc_ncell_max,
         .pbc_ncell_min = in->pbc_ncell_min,
         .pbc_cell_range = in->pbc_cell_range,
-        .disp = in->disp ? in->disp : (in->func == GJF_WB97XD ? 1 : in->func == GJF_B2PLYPD3 ? 2
-                                                                                             : 0),
-        .disp_s6 = (in->func == GJF_B2PLYP || in->func == GJF_B2PLYPD3) ? 0.64 : 1.0,
-        .disp_s8 = in->disp == 2 ? (in->func == GJF_PBE ? 0.7875 : in->func == GJF_PBE0 ? 1.2177
-                                           : in->func == GJF_BLYP                       ? 2.6996
-                                           : in->func == GJF_BP86                       ? 3.2822
-                                           : in->func == GJF_TPSS                       ? 1.9435
-                                           : in->func == GJF_TPSSH                      ? 2.2382
-                                                                                        : 1.9889)
-                                 : (in->func == GJF_PBE ? 0.722 : in->func == GJF_PBE0 ? 0.928
-                                           : in->func == GJF_BLYP                      ? 1.682
-                                           : in->func == GJF_BP86                      ? 1.683
-                                                                                       : 1.703),
-        .disp_a1 = in->disp == 2 ? (in->func == GJF_PBE ? 0.4289 : in->func == GJF_PBE0 ? 0.4145
-                                           : in->func == GJF_BLYP                       ? 0.4298
-                                           : in->func == GJF_BP86                       ? 0.3946
-                                           : in->func == GJF_TPSS                       ? 0.4535
-                                           : in->func == GJF_TPSSH                      ? 0.4529
-                                                                                        : 0.3981)
-                                 : (in->func == GJF_PBE ? 1.217 : in->func == GJF_PBE0 ? 1.287
-                                           : in->func == GJF_BLYP                      ? 1.094
-                                           : in->func == GJF_BP86                      ? 1.139
-                                                                                       : 1.261),
-        .disp_a2 = in->disp == 2 ? (in->func == GJF_PBE ? 4.4407 : in->func == GJF_PBE0 ? 4.8593
-                                           : in->func == GJF_BLYP                       ? 4.2359
-                                           : in->func == GJF_BP86                       ? 4.8516
-                                           : in->func == GJF_TPSS                       ? 4.4752
-                                           : in->func == GJF_TPSSH                      ? 4.6550
-                                                                                        : 4.4211)
-                                 : 0.0,
+        .disp = in->disp ? in->disp : (in->func == GJF_WB97XD || in->func == GJF_B97D ? 1
+                                           : (in->func == GJF_B2PLYPD3 || in->func == GJF_B97D3) ? 2 : 0),
+        .disp_s6 = 1.0,
+        .disp_s8 = 0.0,
+        .disp_a1 = 0.0,
+        .disp_a2 = 0.0,
         .eps = in->eps_ovr > 0.0 ? in->eps_ovr : (in->solvent ? in->solvent->eps : 0.0),
         .eps_inf = in->eps_inf_ovr > 0.0 ? in->eps_inf_ovr : (in->solvent ? in->solvent->index * in->solvent->index : 0.0),
         .cpcm = in->cpcm,
@@ -754,13 +833,16 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .cube_kind = in->cube_kind,
         .smd = in->smd,
         .smd_aq = in->solvent && !strcmp(in->solvent->name, "water"),
-        .smd_a = in->solvent ? in->solvent->alpha : 0.0,
-        .smd_b = in->solvent ? in->solvent->beta : 0.0,
-        .smd_g = in->solvent ? in->solvent->gamma : 0.0,
-        .smd_phi = in->solvent ? in->solvent->phi : 0.0,
-        .smd_psi = in->solvent ? in->solvent->psi : 0.0,
+        .smd_a = (in->smd_ovr_mask & 1) ? in->smd_a_ovr : (in->solvent ? in->solvent->alpha : 0.0),
+        .smd_b = (in->smd_ovr_mask & 2) ? in->smd_b_ovr : (in->solvent ? in->solvent->beta : 0.0),
+        .smd_g = (in->smd_ovr_mask & 4) ? in->smd_g_ovr : (in->solvent ? in->solvent->gamma : 0.0),
+        .smd_phi = (in->smd_ovr_mask & 8) ? in->smd_phi_ovr : (in->solvent ? in->solvent->phi : 0.0),
+        .smd_psi = (in->smd_ovr_mask & 16) ? in->smd_psi_ovr : (in->solvent ? in->solvent->psi : 0.0),
         .oniom_scale = in->oniom_scale,
     };
+    if (job->disp)
+        d3_params(in->func, job->disp, &job->disp_s6, &job->disp_s8, &job->disp_a1, &job->disp_a2);
+
     memcpy(job->tv, in->tv, sizeof(in->tv));
     memcpy(job->efield, in->efield, sizeof(in->efield));
     return 0;

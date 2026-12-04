@@ -996,7 +996,6 @@ static void t_gjf_gaps(void) {
         "IRCMax",
         "NZCore",
         "Density=Check",
-        "Density=Current",
         "Cube=MO",
         "Cube=Spin",
         "Cube=Foo",
@@ -1008,8 +1007,6 @@ static void t_gjf_gaps(void) {
         "mm=switch",
         "polar=STEP",
         "gen=nzcore",
-        "population=Full",
-        "pop=Full",
     };
     char text[256];
     for (size_t i = 0; i < sizeof(OK) / sizeof(*OK); i++) {
@@ -1100,7 +1097,7 @@ static void t_gjf_gaps(void) {
     ASSERT_EQ(job.cas_maxcyc, 50);
     /* Exact-message pins: correctly loud, but the wording carries no unsupported/needs marker. */
     static const struct { const char *route; const char *msg; } EXACT[] = {
-        { "# HF/STO-3G symmetry=PG\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "only Symmetry=None is supported" },
+        { "# HF/STO-3G symmetry=PG\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "unsupported Symmetry option" },
         { "# HF/STO-3G oniom=ScaleCharge\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
         { "# HF/STO-3G ONIOM=ScaleCharge\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
         { "# HF/STO-3G CASSCF(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "more than one method in the route" },
@@ -1386,11 +1383,8 @@ static void t_gjf_bad(void) {
         "%chk=\n#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt\n\nt\n\n0 1\nH -1 0 0 0\nH 0 0 0 .7\n",
         "# td=(nstates=0)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# 10f\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# opt=maxcycle=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# rhf guess=mix\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# pop=full\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
-        "# opt=tight\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# int=acc2e=0\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf scf=(ptdensity=5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "# hf scf=(restart)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
@@ -1406,6 +1400,32 @@ static void t_gjf_bad(void) {
     ASSERT_TRUE(strstr(err, "ghost atoms are not supported") != NULL);
     ASSERT_EQ(parse_text("#\n\nt\n\n0 1\nH 0 0 0\n"), -1);
     ASSERT_TRUE(strstr(err, "and     1 electrons") != NULL);
+
+    /* Official G16 solvent aliases, new solvents, SCRF=(Generic,Read), functionals, and route options */
+    static const char *const G16_OK[] = {
+        "# b3lyp/sto-3g scrf=(pcm,solvent=DMF)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# b3lyp/sto-3g scrf=(smd,solvent=THF)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# b3lyp/sto-3g scrf=(pcm,solvent=DCM)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# b3lyp/sto-3g scrf=(pcm,solvent=EthylAcetate)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# b3lyp/sto-3g scrf=(pcm,solvent=Sulfolane)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# b3lyp/sto-3g scrf=(pcm,solvent=NMP)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# lc-wpbe/sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# hseh1pbe/sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# r2scan/sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# b97d3/sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# pbe0-dh/sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# mpw2plyp/sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# tpsstpss/sto-3g scale=0.9614 10f\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# m06-l/sto-3g opt=(tight,readfc) scf=(ediis,soscf) freq=(hpmodes,projected)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+        "# lsda/sto-3g guess=(tcheck,only) pop=(full,merzkollman,npa) int=(grid=99590,noxctest) symmetry=loose density=current\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n",
+    };
+    for (size_t i = 0; i < sizeof(G16_OK) / sizeof(G16_OK[0]); i++)
+        ASSERT_EQ(parse_text(G16_OK[i]), 1);
+    ASSERT_EQ(parse_text("# b3lyp/sto-3g scrf=(smd,generic,read)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n\nEps=12.5\nEpsInf=2.1\nHBondAcidity=0.25\nHBondBasicity=0.45\n\n"), 1);
+    ASSERT_NEAR(job.eps_ovr, 12.5, 1e-12);
+    ASSERT_NEAR(job.eps_inf_ovr, 2.1, 1e-12);
+    ASSERT_NEAR(job.smd_a_ovr, 0.25, 1e-12);
+    ASSERT_NEAR(job.smd_b_ovr, 0.45, 1e-12);
 }
 
 /* Edge inputs parsers meet in the wild: mixed case, tab/CR whitespace, duplicate

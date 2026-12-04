@@ -143,7 +143,19 @@ static void t_drv_smd_hess_and_td_solv_grad(void) {
     g16_func_close(hf);
 }
 
+static void t_drv_solv_heavy_radii(void) {
+    static const int ZHEAVY[5] = { 46, 47, 53, 78, 79 }; /* Pd, Ag, I, Pt, Au */
+    for (int i = 0; i < 5; i++) {
+        ASSERT_TRUE(gdft_solv_radius(ZHEAVY[i]) > 1.0);
+        ASSERT_TRUE(gdft_solv_radius_model(GDFT_SOLV_RADII_UFF, ZHEAVY[i], 0.0) > 1.0);
+        ASSERT_TRUE(gdft_solv_radius_model(GDFT_SOLV_RADII_BONDI, ZHEAVY[i], 0.0) > 1.5);
+        ASSERT_TRUE(gdft_solv_radius_model(GDFT_SOLV_RADII_SMD, ZHEAVY[i], 0.0) > 1.5);
+    }
+    ASSERT_NEAR(gdft_solv_radius(103), 0.0, 0.0);
+}
+
 int main(void) {
+    t_drv_solv_heavy_radii();
     t_drv_solv();
     t_drv_solv_suite();
     t_drv_smd_hess_and_td_solv_grad();

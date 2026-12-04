@@ -343,14 +343,16 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
     double vib_bot = 0.0, zpe = 0.0; /* zpe in kelvin */
     int count = 0, nimag = 0, nlow = 0;
     const double per_wnum = PLANCK * LIGHT / BOLTZMANN;
+    const double fscale = in->freq_scale > 0.0 ? in->freq_scale : 1.0;
     for (int k = 0; k < nmode; k++) {
         if (v->wnum[k] < 0.0f) {
             nimag++;
             continue;
         }
-        const double th = per_wnum * v->wnum[k], x = th / temp, decay = -expm1(-x);
+        const float w_sc = (float)((double)v->wnum[k] * fscale);
+        const double th = per_wnum * (double)w_sc, x = th / temp, decay = -expm1(-x);
         double e = 0.0, s = 0.0;
-        gdft_vib_terms(1, &v->wnum[k], temp, 0.0, PLANCK * LIGHT / HARTREE, HARTREE / PLANCK, &e, &s);
+        gdft_vib_terms(1, &w_sc, temp, 0.0, PLANCK * LIGHT / HARTREE, HARTREE / PLANCK, &e, &s);
         term_t *m = &mode[count];
         m->energy = e * HARTREE / BOLTZMANN, m->entropy = s * HARTREE / BOLTZMANN;
         m->heat = x * x * exp(-x) / (decay * decay);
@@ -438,6 +440,7 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
     print_part(out, "Rotational", rot.ln_q);
     fprintf(out, " \n");
     free(temps), free(mode), free(bottom);
+    fflush(out);
     return 0;
 }
 
@@ -547,5 +550,6 @@ int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, co
         free(bi);
     }
     vib_free(&v);
+    fflush(out);
     return 0;
 }

@@ -260,6 +260,7 @@ int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz
         for (size_t i = 0; i < e.len; i += WIDTH)
             fprintf(t->out, " %.*s\n", WIDTH, e.text + i);
         fprintf(t->out, "\n\n NATURE IS PLEASED WITH SIMPLICITY.\n\n                                   -- ISAAC NEWTON\n");
+        fflush(t->out);
     }
     free(e.text);
     return e.failed ? -1 : 0;

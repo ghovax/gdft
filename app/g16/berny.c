@@ -197,5 +197,6 @@ void g16_print_berny(FILE *out, int full, const gdft_opt_step *s) {
         print_table(out, stopped ? " Non-Optimized Parameters " : "   Optimized Parameters   ", l, m->crd, m->nq, m->q,
             m->grad);
     fprintf(out, "%s\n\n", RULE);
+    fflush(out);
     free(l);
 }

@@ -37,6 +37,7 @@ void g16_on_td(void *ctx, const gdft_td_iter *it) {
     }
     if (it->done)
         fprintf(out, " Convergence achieved on expansion vectors.\n");
+    fflush(out);
 #ifdef __EMSCRIPTEN__
     double maxd = 0.0;
     for (int s = 0; it->iter > 1 && s < it->nroot; s++)
@@ -60,5 +61,6 @@ void g16_print_td_iters(g16_trace *t, const gdft_res *res) {
     if (end >= 0 && !fseek(held, 0, SEEK_SET))
         for (long at = 0; at >= 0 && at < end && fgets(line, sizeof(line), held); at = ftell(held))
             fputs(line, out);
+    fflush(out);
     rewind(held); /* the next geometry writes over what was copied */
 }

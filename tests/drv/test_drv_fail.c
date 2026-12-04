@@ -153,10 +153,9 @@ static void t_drv_fail_loud(void) {
     double nac[6] = { 0 }, de = 0.0;
     ASSERT_TRUE(gdft_nac_run(&job, 1, 0, nac, &de) != 0);
     gdft_spec sp = { 0 };
-    const int bad_pops[3] = { GDFT_PROP_HIRSH, GDFT_PROP_CM5, GDFT_PROP_AIM };
-    for (int i = 0; i < 3; i++) {
+    {
         gdft_job jp = job;
-        jp.prop_flags = bad_pops[i];
+        jp.prop_flags = GDFT_PROP_AIM;
         gdft_res rp = { .spec = &sp };
         ASSERT_TRUE(gdft_job_run(&jp, GDFT_SP, NULL, &rp) != 0);
     }

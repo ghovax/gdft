@@ -184,6 +184,22 @@ static const gjf_solvent SOLVENTS[] = {
     { "water", 78.3553, 1.33336, 0.82, 0.35, -1.0, -1.0, -1.0 },
     { "xylene (mixture)", 2.3879, 1.4995, 0.0, 0.16, 41.38, 0.75, 0.0 },
     { "Z-1,2-dichloroethene", 9.2, 1.449, 0.11, 0.05, 39.8, 0.0, 0.5 },
+    /* Additional official G16 PCM/SMD solvents */
+    { "argon", 1.430, 1.233, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { "krypton", 1.519, 1.298, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { "xenon", 1.706, 1.385, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { "n-methylformamide", 181.56, 1.4319, 0.40, 0.55, 54.60, 0.0, 0.0 },
+    { "propylenecarbonate", 64.92, 1.4210, 0.0, 0.40, 59.10, 0.0, 0.0 },
+    { "sulfolane", 43.962, 1.4830, 0.0, 0.39, 51.10, 0.0, 0.0 },
+    { "nmp", 32.55, 1.4700, 0.0, 0.77, 58.65, 0.0, 0.0 },
+    { "glycerol", 42.50, 1.4746, 0.67, 0.78, 91.34, 0.0, 0.0 },
+    { "phenol", 12.40, 1.5425, 0.60, 0.30, 58.24, 0.8571, 0.0 },
+    { "quinoline", 9.16, 1.6273, 0.0, 0.64, 62.38, 0.90, 0.0 },
+    { "p-cresol", 12.40, 1.5395, 0.57, 0.31, 52.10, 0.75, 0.0 },
+    { "decalin", 2.196, 1.4740, 0.0, 0.0, 44.50, 0.0, 0.0 },
+    { "dimethylcarbonate", 3.087, 1.3687, 0.0, 0.43, 41.58, 0.0, 0.0 },
+    { "1-chlorobutane", 7.39, 1.4021, 0.0, 0.10, 33.24, 0.0, 0.20 },
+    { "generic", 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
 };
 
 /* the next letter or digit of a solvent name, in lower case; spellings differ in spaces, hyphens and commas */
@@ -193,11 +209,55 @@ static int next(const char **s) {
     return **s ? tolower((unsigned char)*(*s)++) : 0;
 }
 
+static int same_solv(const char *a, const char *b) {
+    int x, y;
+    do
+        x = next(&a), y = next(&b);
+    while (x && x == y);
+    return !x && !y;
+}
+
 const gjf_solvent *gjf_solvent_find(const char *name) {
     if (!name)
         return NULL;
-    if (!strcasecmp(name, "dmso"))
-        name = "dimethylsulfoxide";
+    static const struct { const char *alias, *canon; } ALIASES[] = {
+        { "dmso", "dimethylsulfoxide" },
+        { "dmf", "n,n-dimethylformamide" },
+        { "thf", "tetrahydrofuran" },
+        { "dcm", "dichloromethane" },
+        { "dma", "n,n-dimethylacetamide" },
+        { "ether", "diethylether" },
+        { "hexane", "n-hexane" },
+        { "heptane", "n-heptane" },
+        { "octane", "n-octane" },
+        { "decane", "n-decane" },
+        { "dodecane", "n-dodecane" },
+        { "hexadecane", "n-hexadecane" },
+        { "pentane", "n-pentane" },
+        { "octanol", "1-octanol" },
+        { "n-octanol", "1-octanol" },
+        { "propanol", "1-propanol" },
+        { "isopropanol", "2-propanol" },
+        { "butanol", "1-butanol" },
+        { "tert-butanol", "2-methyl-2-propanol" },
+        { "t-butanol", "2-methyl-2-propanol" },
+        { "dioxane", "1,4-dioxane" },
+        { "dichloroethane", "1,2-dichloroethane" },
+        { "ethyleneglycol", "1,2-ethanediol" },
+        { "trifluoroethanol", "2,2,2-trifluoroethanol" },
+        { "ethanoicacid", "acetic acid" },
+        { "dibutylether", "butylether" },
+        { "isooctane", "2,2,4-trimethylpentane" },
+        { "xylene", "xylene (mixture)" },
+        { "ethylacetate", "ethylethanoate" },
+        { "n-methyl-2-pyrrolidone", "nmp" },
+        { "1-methyl-2-pyrrolidone", "nmp" },
+    };
+    for (size_t i = 0; i < sizeof(ALIASES) / sizeof(ALIASES[0]); i++)
+        if (same_solv(name, ALIASES[i].alias)) {
+            name = ALIASES[i].canon;
+            break;
+        }
     for (size_t i = 0; i < sizeof(SOLVENTS) / sizeof(SOLVENTS[0]); i++) {
         const char *a = SOLVENTS[i].name, *b = name;
         int x, y;

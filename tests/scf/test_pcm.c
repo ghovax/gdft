@@ -240,7 +240,7 @@ int main(void) {
     ASSERT_NEAR(gdft_smd_radius(6, 0.0), 1.85, 1e-12);
     ASSERT_NEAR(gdft_smd_radius(8, 0.5), 1.52, 1e-12);
     ASSERT_NEAR(gdft_solv_radius_model(0, 0, 0.0), 0.0, 0.0);
-    ASSERT_NEAR(gdft_solv_radius_model(0, 37, 0.0), 0.0, 0.0);
+    ASSERT_NEAR(gdft_solv_radius_model(0, 103, 0.0), 0.0, 0.0);
     ASSERT_NEAR(gdft_solv_radius_model(9, 6, 0.0), gdft_solv_radius(6), 0.0);
 
     /* staged Radii/Alpha-OFac fields: zero keeps engine defaults byte-identically (UFF times RADII_SCALE,

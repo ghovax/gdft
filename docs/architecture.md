@@ -27,7 +27,7 @@
 | `core/gbs.c` | Reader of Gaussian general basis input; the shipped sets live in `basis/` |
 | `trc/` | Opt-in span and counter tracer with Perfetto JSON export |
 | `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint |
-| `scf/excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, excited-state gradients and NACs |
+| `scf/excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, and excited-state gradients |
 | `geom/geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
 | `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, effective core potential quadrature (`ecpq.c`), SAD guess, SCF, density fitting, gradients, TDA/RPA and excited gradients, subsystem trees (`scf/`, `opt/`, `hess/`, `td/`, `mp2/`, `cc/`, `solv/`, `prop/`, `disp/`), redundant-internal-coordinate optimizer (`opt/ic.c`, `opt/opt.c`), checkpoint state; libcint and libxc arrive as function pointers |
 
@@ -43,4 +43,4 @@
 - **Batched & screened kernels**: MO exchange (`scf/excited.c`), Krylov/Davidson subspaces (`scf/krylov.c`, `scf/excited.c`), and DF-Hessian channels (`integrals/dfhess.c`) batch contractions for cache locality; Schwarz bounds screen 3-center derivative blocks.
 - **Parallel validation & benchmarking**:
   - Run all CTest executables in parallel: `ctest --test-dir build --output-on-failure -j`
-  - Run the 133-case molecular suite: `./build/test_mol` (`--threads N`, `--trace-dir dir` on compute nodes).
+  - Run the 155-case molecular suite: `./build/test_mol` (`--threads N`, `--trace-dir dir` on compute nodes).
