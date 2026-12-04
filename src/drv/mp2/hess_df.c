@@ -75,9 +75,10 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *ctx, double *c_out) {
                     const int64_t blk_len = 3 * max_ao * max_ao * max_ax;
 #pragma omp parallel num_threads(nthreads) if (nthreads > 1)
                     {
-                        double *blk = malloc((size_t)blk_len * sizeof(double));
-                        double *work = malloc((size_t)(w1 > 0 ? w1 : 1) * sizeof(double));
-                        double *loc_r = calloc((size_t)(2 * nxu * naux), sizeof(double));
+                        const gdft_mark tmark = gdft_arena_mark();
+                        double *blk = gdft_take((size_t)blk_len * sizeof(double));
+                        double *work = gdft_take((size_t)(w1 > 0 ? w1 : 1) * sizeof(double));
+                        double *loc_r = gdft_take_zeros((size_t)(2 * nxu * naux) * sizeof(double));
                         if (blk && work && loc_r) {
 #pragma omp for schedule(dynamic, 1)
                             for (int64_t ksh = m->nbas; ksh < d->nsh; ksh++) {
@@ -131,7 +132,7 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *ctx, double *c_out) {
                             for (int64_t e = 0; e < 2 * nxu * naux; e++)
                                 rhs_c[e] += loc_r[e];
                         }
-                        free(blk), free(work), free(loc_r);
+                        gdft_arena_free(tmark);
                     }
                     if (opt_c) { ci->opt_del(&opt_c); opt_c = NULL; }
                     double *deriv2_c = calloc((size_t)(3 * naux * naux), sizeof(double));

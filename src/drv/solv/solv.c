@@ -2,6 +2,7 @@
  * Lebedev spheres, the conductor (CPCM) or integral-equation (IEFPCM) surface response, and its Fock
  * contribution and nuclear gradient. */
 #include "../priv.h"
+#include "gdft/gdft_arena.h"
 #include "gdft_hint.h"
 #include "../tbls.h"
 
@@ -536,7 +537,8 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
             /* each worker sums its own copy: LLVM crashes generating an array reduction for 64-bit WebAssembly */
 #pragma omp parallel num_threads(s->nthreads)
             {
-                double *mine = calloc((size_t)nb, sizeof(double));
+                const gdft_mark tmark = gdft_arena_mark();
+            double *mine = gdft_take_zeros((size_t)nb * sizeof(double));
 #pragma omp for nowait
                 for (int64_t e = 0; e < nn; e++) {
                     const double d = dmat[e];
@@ -556,7 +558,7 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
                         vp[p] += mine[p];
                     }
                 }
-                free(mine);
+                gdft_arena_free(tmark);
 #else
 #pragma omp parallel for num_threads(s->nthreads) reduction(+ : vp[ : nb])
             for (int64_t e = 0; e < nn; e++) {
@@ -732,7 +734,8 @@ static void elec_volt(const struct gdft_solv *s, const gdft_mol *m, const float 
         /* each worker sums its own copy: LLVM crashes generating an array reduction for 64-bit WebAssembly */
 #pragma omp parallel num_threads(s->nthreads)
         {
-            double *mine = calloc((size_t)nb, sizeof(double));
+            const gdft_mark tmark = gdft_arena_mark();
+            double *mine = gdft_take_zeros((size_t)nb * sizeof(double));
 #pragma omp for nowait
             for (int64_t e = 0; e < nn; e++) {
                 const double d = (double)dens[e];
@@ -752,7 +755,7 @@ static void elec_volt(const struct gdft_solv *s, const gdft_mol *m, const float 
                     vp[p] += mine[p];
                 }
             }
-            free(mine);
+            gdft_arena_free(tmark);
 #else
 #pragma omp parallel for num_threads(s->nthreads) reduction(+ : vp[ : nb])
         for (int64_t e = 0; e < nn; e++) {
@@ -994,7 +997,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, in
     if (!s)
         return -1;
     const int64_t np = s->np;
-    double *dens_d = malloc((size_t)nn * sizeof(double));
+    double *dens_d = calloc((size_t)nn, sizeof(double));
     double *f0 = calloc((size_t)nn, sizeof(double));
     if (!dens_d || !f0) {
         free(dens_d), free(f0), gdft_solv_close(s);
@@ -1011,8 +1014,8 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, in
     }
 
     const int64_t hh_sz = (int64_t)natm * natm * 9;
-    float *v0 = malloc((size_t)np * sizeof(float));
-    float *q0 = malloc((size_t)np * sizeof(float));
+    float *v0 = calloc((size_t)np, sizeof(float));
+    float *q0 = calloc((size_t)np, sizeof(float));
     float *v1 = calloc((size_t)(nx * np), sizeof(float));
     float *dF = calloc((size_t)(nx * np), sizeof(float));
     float *q1 = calloc((size_t)(nx * np), sizeof(float));

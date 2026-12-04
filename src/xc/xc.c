@@ -1,4 +1,5 @@
 #include "../../include/gdft/gdft_trc.h"
+#include "gdft/gdft_align.h"
 #include "gdft_hint.h"
 #include "../../include/gdft_drv.h"
 #include "gdft_align.h"
@@ -179,7 +180,7 @@ static inline int64_t run_end(const int64_t *fns, int64_t na, int64_t r0) {
 }
 
 /* out[j] = row[fns[j]] */
-static inline void gather_cols(const int64_t *fns, int64_t na, const float *row, float *out) {
+static inline void gather_cols(const int64_t *restrict fns, int64_t na, const float *restrict row, float *restrict out) {
     for (int64_t r0 = 0, r1; r0 < na; r0 = r1) {
         r1 = run_end(fns, na, r0);
         const float *restrict src = row + fns[r0];
@@ -189,7 +190,7 @@ static inline void gather_cols(const int64_t *fns, int64_t na, const float *row,
 }
 
 /* row[fns[j]] += src[j] */
-static inline void add_cols(const int64_t *fns, int64_t na, const float *src, float *row) {
+static inline void add_cols(const int64_t *restrict fns, int64_t na, const float *restrict src, float *restrict row) {
     for (int64_t r0 = 0, r1; r0 < na; r0 = r1) {
         r1 = run_end(fns, na, r0);
         float *restrict dst = row + fns[r0];
@@ -396,7 +397,7 @@ static void proj_wrk_gen(direct_job_t *job, int thr, int h1) {
             most = count;
         k = end;
     }
-    float *rows = job->parts + (size_t)thr * nrow * na;
+    float *rows = job->parts + (size_t)thr * gdft_rows((size_t)(nrow * na));
     float *phi = fscr(1, ncomp * most * CHUNK);
     float *monos = fscr(0, b->nmono_tot * CHUNK);
     if (!phi || !monos) {
@@ -484,13 +485,20 @@ int gdft_xc_bas_proj(const gdft_xcbas *b, const float *pts, int64_t npt, int64_t
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("npt", npt);
     const int64_t count = (h1 ? 6 : 3) * nact;
-    float *parts = fscr(2, nthreads * count);
+    const size_t stride = gdft_rows((size_t)count);
+    float *parts = fscr(2, (int64_t)((size_t)nthreads * stride));
     if (!parts)
         return 1;
-    memset(parts, 0, (size_t)(nthreads * count) * sizeof(float));
+    memset(parts, 0, (size_t)nthreads * stride * sizeof(float));
     direct_job_t job = { .b = b, .pts = pts, .npt = npt, .wid = width < CHUNK ? width : CHUNK, .nact_sh = nact_sh, .nact = nact, .shs = shs, .ord = order, .axes = axes, .nspin = nspin, .grad = grad, .hess = hess, .wts = wts, .axis_tgts = axis_tgts, .parts = parts, .thrs = nthreads };
     parallel_run(nthreads, h1 ? proj2_wrk : proj1_wrk, &job);
-    freduce(out, parts, count, nthreads);
+    memset(out, 0, (size_t)count * sizeof(float));
+    for (int t = 0; t < nthreads; t++) {
+        const float *restrict pt = parts + (size_t)t * stride;
+#pragma omp simd
+        for (int64_t i = 0; i < count; i++)
+            out[i] += pt[i];
+    }
     return job.failed;
 }
 
@@ -1127,9 +1135,9 @@ static void select_wrk(void *ctx, int thr) {
             float max = 0.0f;
             for (int c = 0; c < ncomp; c++) {
                 const float *restrict v = e.phi + (c * na + i) * np;
-GDFT_SIMD_GCC(omp simd reduction(max : max))
+#pragma omp simd reduction(max : max)
                 for (int64_t p = 0; p < np; p++)
-                    max = fabsf(v[p]) > max ? fabsf(v[p]) : max;
+                    max = fmaxf(max, fabsf(v[p]));
             }
             if (max > job->cut)
                 list[kept++] = e.geom[i];
@@ -1990,10 +1998,12 @@ static void vpot_wrk(void *ctx, int thr) {
             blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
                 job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, &v[spin]);
         float max = 0.0f;
+        const float *restrict r0 = v[0].rho;
+        const float *restrict r1 = nspin == 2 ? v[1].rho : NULL;
+#pragma omp simd reduction(max : max)
         for (int64_t p = 0; p < np; p++) {
-            const float t = v[0].rho[p] + (nspin == 2 ? v[1].rho[p] : 0.0f);
-            if (t > max)
-                max = t;
+            const float t = r0[p] + (r1 ? r1[p] : 0.0f);
+            max = fmaxf(max, t);
         }
         if (max < 1e-12f)
             continue;
@@ -2028,8 +2038,12 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
     const int64_t npt = grid->blks[grid->nblk];
     const int nc = level == 2 ? 5 : (level ? 4 : 1);
     const int order = level ? 2 : 1;
+    const int par_thr = (blas->set_threads || nthreads <= 1) ? nthreads : 1;
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads && par_thr > 1)
+        blas->set_threads(1);
     int failed = 0;
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#pragma omp parallel num_threads(par_thr) reduction(| : failed)
     {
         GDFT_SPAN_WORK("xc");
         const gdft_mark am = gdft_arena_mark();
@@ -2047,9 +2061,6 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
             float *ak = level ? gdft_take((size_t)(3 * n * CHUNK) * sizeof(float)) : NULL;
             float *z = gdft_take((size_t)(n * CHUNK) * sizeof(float));
             float *prod = gdft_take((size_t)(n * n) * sizeof(float));
-            const int saved = blas->get_threads ? blas->get_threads() : 0;
-            if (blas->set_threads && nthreads > 1)
-                blas->set_threads(1);
 #pragma omp for schedule(dynamic, 1)
             for (int64_t blk = 0; blk < grid->nblk; blk++) {
                 int64_t na, np;
@@ -2159,8 +2170,6 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
                     for (int64_t y = 0; y < nx; y++)
                         h_loc[x * nx + y] += (double)h_blk[x * nx + y] + (double)h_blk[y * nx + x];
             }
-            if (blas->set_threads && saved > 0 && nthreads > 1)
-                blas->set_threads(saved);
 #pragma omp critical
             {
                 for (int64_t A = 0; A < natom; A++)
@@ -2174,6 +2183,8 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
         }
         gdft_arena_free(am);
     }
+    if (blas->set_threads && saved > 0 && par_thr > 1)
+        blas->set_threads(saved);
     return failed;
 }
 
@@ -2817,10 +2828,10 @@ void eval_blk(const gdft_xcbas *b, const float *xyz, int64_t np, int order, floa
          * term loops below need no zero-times-infinity guard. */
         for (int a = 0; a < 3; a++)
             SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = r2[p] > 1.0e6f ? 0.0f : rel[a][p];
-        float near = r2[0];
+        float near = np > 0 ? r2[0] : 0.0f;
+#pragma omp simd reduction(min : near)
         for (int64_t p = 1; p < np; p++)
-            if (r2[p] < near)
-                near = r2[p];
+            near = fminf(near, r2[p]);
         const int64_t top = highest + order;
         for (int a = 0; a < 3; a++) {
             SIMD for (int64_t p = 0; p < np; p++) powers[a][0][p] = 1.0f;

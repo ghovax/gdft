@@ -1,5 +1,6 @@
 /* Seminumeric Chain-of-Spheres Exchange (COSX) in float32 with overlap-fitting Q matrix, far-field multipoles, and SIMD-batched OS near-field. */
 #include <math.h>
+#include "gdft/gdft_align.h"
 #include "gdft_hint.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -131,7 +132,9 @@ static void moment_1d(int a, int b, float p, float P, float A, float B, float P0
     out_k[2] = m2;
 }
 
-static inline void c2s_apply_1d(int l, const float *in, float *out, int stride) {
+_Static_assert(GDFT_CACHE_LINE == 64 && GDFT_FLINE == 16, "cache-line alignment ABI");
+
+static inline void c2s_apply_1d(int l, const float *restrict in, float *restrict out, int stride) {
     if (l == 0) {
         out[0] = (float)_C2S_0[0][0] * in[0];
         return;
@@ -150,7 +153,7 @@ static inline void c2s_apply_1d(int l, const float *in, float *out, int stride) 
     }
 }
 
-static void c2s_2d_f32(int la, int lb, const float *cart, float *sph) {
+static void c2s_2d_f32(int la, int lb, const float *restrict cart, float *restrict sph) {
     const int nca = (la + 1) * (la + 2) / 2, ncb = (lb + 1) * (lb + 2) / 2;
     const int nsb = 2 * lb + 1;
     float tmp[6 * 5];
@@ -469,26 +472,25 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
     const int64_t n = xcbas->nao, nn = n * n;
     cx->n = n;
     /* 1. Build overlap-fitting matrix Q = (M + 1e-7 I)^-1 S */
-    float *M = calloc((size_t)nn, sizeof(float));
+    const gdft_mark mark = gdft_arena_mark();
+    const int par_thr = (bl->set_threads || nthreads <= 1) ? nthreads : 1;
+    const size_t nn_pad = gdft_rows((size_t)nn);
+    float *M = gdft_take_zeros((size_t)nn * sizeof(float));
     float *Q = malloc((size_t)nn * sizeof(float));
-    int64_t *ipiv = malloc((size_t)n * sizeof(int64_t));
-    if (!M || !Q || !ipiv) {
-        free(M);
+    int64_t *ipiv = gdft_take((size_t)n * sizeof(int64_t));
+    float *M_parts = gdft_take_zeros((size_t)par_thr * nn_pad * sizeof(float));
+    if (!M || !Q || !ipiv || !M_parts) {
         free(Q);
-        free(ipiv);
+        gdft_arena_free(mark);
         return 1;
     }
-    float *M_parts = calloc((size_t)nthreads * (size_t)nn, sizeof(float));
-    if (!M_parts) {
-        free(M);
-        free(Q);
-        free(ipiv);
-        return 1;
-    }
-#pragma omp parallel num_threads(nthreads)
+    const int saved_thr = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads && par_thr > 1)
+        bl->set_threads(1);
+#pragma omp parallel num_threads(par_thr)
     {
         const int thr = thr_idx();
-        float *mine = M_parts + (size_t)thr * (size_t)nn;
+        float *mine = M_parts + (size_t)thr * nn_pad;
         float *F = gdft_scr(0, (size_t)(n * 256) * sizeof(float));
         float *loc = gdft_scr(1, (size_t)nn * sizeof(float));
 #pragma omp for schedule(dynamic, 1)
@@ -520,10 +522,14 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
             }
         }
     }
-    for (int t = 0; t < nthreads; t++)
+    if (bl->set_threads && saved_thr > 0 && par_thr > 1)
+        bl->set_threads(saved_thr);
+    for (int t = 0; t < par_thr; t++) {
+        const float *restrict mp_t = M_parts + (size_t)t * nn_pad;
+#pragma omp simd
         for (int64_t e = 0; e < nn; e++)
-            M[e] += M_parts[(size_t)t * (size_t)nn + e];
-    free(M_parts);
+            M[e] += mp_t[e];
+    }
     for (int64_t i = 0; i < n; i++) {
         M[i * n + i] += 1e-7f;
         for (int64_t j = 0; j < i; j++)
@@ -535,8 +541,7 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
     bl->sgetrf(&n, &n, M, &n, ipiv, &info);
     if (!info)
         bl->sgetrs("N", &n, &n, M, &n, ipiv, Q, &n, &info, 1);
-    free(M);
-    free(ipiv);
+    gdft_arena_free(mark);
     if (info) {
         free(Q);
         return 1;
@@ -776,17 +781,22 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
     const int64_t n = cx->n, nn = n * n;
     const cosx_pair_t *pairs = (const cosx_pair_t *)cx->pairs;
     const int64_t npair = cx->npair;
-    float *K_parts = gdft_scr(3, (size_t)nthreads * (size_t)nn * sizeof(float));
+    const int par_thr = (bl->set_threads || nthreads <= 1) ? nthreads : 1;
+    const size_t nn_pad = gdft_rows((size_t)nn);
+    float *K_parts = gdft_scr(3, (size_t)par_thr * nn_pad * sizeof(float));
     if (!K_parts)
         return 1;
-    memset(K_parts, 0, (size_t)nthreads * (size_t)nn * sizeof(float));
+    memset(K_parts, 0, (size_t)par_thr * nn_pad * sizeof(float));
+    const int saved_thr = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads && par_thr > 1)
+        bl->set_threads(1);
     int failed = 0;
 #ifdef __EMSCRIPTEN__
     /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
     int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
+#pragma omp parallel num_threads(par_thr)
 #else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#pragma omp parallel num_threads(par_thr) reduction(| : failed)
 #endif
     {
 #ifdef __EMSCRIPTEN__
@@ -794,14 +804,16 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
 #else
 #endif
         GDFT_SPAN_WORK("scf");
+        const gdft_mark tmark = gdft_arena_mark();
         const int thr = thr_idx();
-        float *K_mine = K_parts + (size_t)thr * (size_t)nn;
+        float *K_mine = K_parts + (size_t)thr * nn_pad;
         float *F_blk = gdft_scr(0, (size_t)(256 * n) * sizeof(float));
         float *D_sub = gdft_scr(1, (size_t)(2 * n * n) * sizeof(float));
         float *XY = gdft_scr(2, (size_t)(2 * COSX_BLK_NP * n) * sizeof(float));
-        double *cenv = cx->has_high_l ? malloc((size_t)env_len * sizeof(double)) : NULL;
-        double *cbuf = cx->has_high_l ? malloc(256 * sizeof(double)) : NULL;
-        if (!F_blk || !D_sub || !XY || (cx->has_high_l && (!cenv || !cbuf)))
+        float *col_max = gdft_take((size_t)(n > 0 ? n : 1) * sizeof(float));
+        double *cenv = cx->has_high_l ? gdft_take((size_t)env_len * sizeof(double)) : NULL;
+        double *cbuf = cx->has_high_l ? gdft_take(256 * sizeof(double)) : NULL;
+        if (!F_blk || !D_sub || !XY || !col_max || (cx->has_high_l && (!cenv || !cbuf)))
             failed = 1;
         if (cenv)
             memcpy(cenv, env, (size_t)env_len * sizeof(double));
@@ -848,15 +860,12 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                         brad2 = d2;
                 }
                 const float brad = sqrtf(brad2);
-                float col_max[n];
                 for (int64_t mu = 0; mu < n; mu++) {
                     const float *restrict xm = X + mu * np;
                     float mx = 0.0f;
-                    for (int64_t g = 0; g < np; g++) {
-                        const float ax = fabsf(xm[g]);
-                        if (ax > mx)
-                            mx = ax;
-                    }
+#pragma omp simd reduction(max : mx)
+                    for (int64_t g = 0; g < np; g++)
+                        mx = fmaxf(mx, fabsf(xm[g]));
                     col_max[mu] = mx;
                 }
                 for (int64_t ip = 0; ip < npair; ip++) {
@@ -880,23 +889,22 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                             continue;
                     }
                     const int same = (pr->sh_a == pr->sh_b);
-                    int all_far = (pr->rcut2 < 1e20f);
                     float rx[COSX_BLK_NP], ry[COSX_BLK_NP], rz[COSX_BLK_NP], r2[COSX_BLK_NP];
+                    const float ppx = pr->Px, ppy = pr->Py, ppz = pr->Pz;
                     float min_d2 = 1e30f;
+#pragma omp simd reduction(min : min_d2)
                     for (int64_t g = 0; g < np; g++) {
-                        const float dx = pts[3 * g + 0] - pr->Px;
-                        const float dy = pts[3 * g + 1] - pr->Py;
-                        const float dz = pts[3 * g + 2] - pr->Pz;
+                        const float dx = pts[3 * g + 0] - ppx;
+                        const float dy = pts[3 * g + 1] - ppy;
+                        const float dz = pts[3 * g + 2] - ppz;
                         const float d2 = dx * dx + dy * dy + dz * dz;
                         rx[g] = dx;
                         ry[g] = dy;
                         rz[g] = dz;
                         r2[g] = d2;
-                        if (d2 < min_d2)
-                            min_d2 = d2;
-                        if (d2 <= pr->rcut2)
-                            all_far = 0;
+                        min_d2 = fminf(min_d2, d2);
                     }
+                    const int all_far = (pr->rcut2 < 1e20f) && (min_d2 > pr->rcut2);
                     if (all_far) {
                         const float invr_max = 1.0f / sqrtf(min_d2), invr2_max = invr_max * invr_max;
                         const float est = xab * (pr->qmax * invr_max + pr->dmax * invr2_max + pr->m2max * invr2_max * invr_max);
@@ -1067,8 +1075,7 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                     km[nu] += ks[nu];
             }
         }
-        free(cenv);
-        free(cbuf);
+        gdft_arena_free(tmark);
 #ifdef __EMSCRIPTEN__
 #pragma omp atomic
         *failp |= failed;
@@ -1076,6 +1083,8 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
 #else
     }
 #endif
+    if (bl->set_threads && saved_thr > 0 && par_thr > 1)
+        bl->set_threads(saved_thr);
     if (failed)
         return 1;
     float *K_raw = gdft_scr(0, (size_t)nn * sizeof(float));
@@ -1083,8 +1092,8 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
     if (!K_raw || !K_fit)
         return 1;
     memset(K_raw, 0, (size_t)nn * sizeof(float));
-    for (int t = 0; t < nthreads; t++) {
-        const float *restrict kp = K_parts + (size_t)t * (size_t)nn;
+    for (int t = 0; t < par_thr; t++) {
+        const float *restrict kp = K_parts + (size_t)t * nn_pad;
 #pragma omp simd
         for (int64_t e = 0; e < nn; e++)
             K_raw[e] += kp[e];

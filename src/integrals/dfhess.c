@@ -1,4 +1,5 @@
 #include "../../include/gdft/gdft_trc.h"
+#include "gdft/gdft_align.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
@@ -550,12 +551,14 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
     GDFT_SPAN_N("nfit", nfit);
     const int64_t nx = 3 * natom, oo = o * o, widest = (blk < o ? blk : o) * o;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
-    double *pwide = malloc((size_t)(nfit * oo) * sizeof(double));
-    double *coeff = malloc((size_t)(naux * oo) * sizeof(double));
-    double *wts = malloc((size_t)(3 * naux * widest) * sizeof(double));
-    double *u = malloc((size_t)(naux * nx * widest) * sizeof(double));
-    double *f = malloc((size_t)(nfit * nx * widest) * sizeof(double));
-    float *df = malloc((size_t)(nx * nfit * widest) * sizeof(float));
+    const int par_blas_thr = (blas->set_threads || nthreads <= 1) ? nthreads : 1;
+    const gdft_mark mark = gdft_arena_mark();
+    double *pwide = gdft_take((size_t)(nfit * oo) * sizeof(double));
+    double *coeff = gdft_take((size_t)(naux * oo) * sizeof(double));
+    double *wts = gdft_take((size_t)(3 * naux * widest) * sizeof(double));
+    double *u = gdft_take((size_t)(naux * nx * widest) * sizeof(double));
+    double *f = gdft_take((size_t)(nfit * nx * widest) * sizeof(double));
+    float *df = gdft_take((size_t)(nx * nfit * widest) * sizeof(float));
     int failed = !pwide || !coeff || !wts || !u || !f || !df;
     if (!failed) {
         for (int64_t e = 0; e < nfit * oo; e++)
@@ -577,7 +580,7 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
             }
             if (blas->set_threads)
                 blas->set_threads(1);
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#pragma omp parallel num_threads(par_blas_thr) reduction(| : failed)
             {
                 GDFT_SPAN_WORK("ints");
                 float *part = gdft_scr(0, (size_t)np * sizeof(float));
@@ -635,20 +638,21 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
             if (blas->set_threads)
                 blas->set_threads(1);
             const int64_t k_tot = nfit * np;
-            const int n_chunks = nthreads > 1 ? nthreads : 1;
+            const int n_chunks = par_blas_thr > 1 ? par_blas_thr : 1;
+            const size_t g_stride = gdft_rows((size_t)(nx * nx));
             const gdft_mark gmark = gdft_arena_mark();
-            float *g_loc = gdft_take_zeros((size_t)(n_chunks * nx * nx) * sizeof(float));
+            float *g_loc = gdft_take_zeros((size_t)n_chunks * g_stride * sizeof(float));
             failed = !g_loc;
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1)
+#pragma omp parallel for num_threads(par_blas_thr) schedule(static) if (par_blas_thr > 1)
             for (int t = 0; t < n_chunks; t++) {
                 const int64_t k0 = (k_tot * t) / n_chunks;
                 const int64_t k1 = (k_tot * (t + 1)) / n_chunks;
                 if (g_loc && k1 > k0)
                     blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, nx, k1 - k0, 1.0F, df + k0, k_tot, 0.0F,
-                        g_loc + (int64_t)t * nx * nx, nx);
+                        g_loc + (size_t)t * g_stride, nx);
             }
             for (int t = 0; g_loc && t < n_chunks; t++) {
-                const float *gl = g_loc + (int64_t)t * nx * nx;
+                const float *gl = g_loc + (size_t)t * g_stride;
                 for (int64_t i = 0; i < nx; i++)
                     for (int64_t j = 0; j <= i; j++)
                         gram[i * nx + j] += gl[i * nx + j];
@@ -661,12 +665,7 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
             for (int64_t j = 0; j < i; j++)
                 gram[j * nx + i] = gram[i * nx + j];
     }
-    free(pwide);
-    free(coeff);
-    free(wts);
-    free(u);
-    free(f);
-    free(df);
+    gdft_arena_free(mark);
     return failed;
 }
 
@@ -698,7 +697,9 @@ typedef struct {
 } ctx_t;
 
 /* Add scale * value into component c of the (3, 3) block of two atoms of one thread's accumulator. */
-static void add_val(const ctx_t *ctx, double *tgt, int64_t h0, int64_t h1, int64_t c, double scl,
+_Static_assert(GDFT_CACHE_LINE == 64 && GDFT_FLINE == 16, "cache-line alignment ABI");
+
+static void add_val(const ctx_t *restrict ctx, double *restrict tgt, int64_t h0, int64_t h1, int64_t c, double scl,
     double val) {
     if (val == 0.0)
         return;
@@ -740,7 +741,7 @@ static double col_dot(const float *restrict a, const float *restrict b, int64_t 
 }
 
 /* One work item: component c of the rows of one atom mu. */
-static void item(ctx_t *ctx, double *mine, int64_t c, int64_t mu) {
+static void item(ctx_t *restrict ctx, double *restrict mine, int64_t c, int64_t mu) {
     const int64_t size = ctx->size, blk = ctx->blk;
     const int64_t plane = size * size * blk;
     const float *wt = ctx->wts + mu * size * blk; /* (nu, P) */

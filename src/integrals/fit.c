@@ -1,5 +1,6 @@
 /* density-fitting drivers: the setup and the nuclear gradient, composed from the integral and contraction kernels */
 #include "../../include/gdft/gdft_trc.h"
+#include "gdft/gdft_arena.h"
 #include "gdft.h"
 #include "gdft_blas.h"
 #include <math.h>
@@ -22,9 +23,12 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
     *mf = (gdft_metfac) { 0 };
     const int64_t n = offs[norb], naux = offs[nbas] - n, stride = n * (n + 1) / 2, aux_sh[2] = { norb, nbas };
     const int64_t npairs = norb * (norb + 1) / 2;
-    double *metric = calloc((size_t)(naux * naux), sizeof(double));
-    int64_t *sh0 = malloc((size_t)npairs * sizeof(int64_t)), *sh1 = malloc((size_t)npairs * sizeof(int64_t));
-    float *pair_q = malloc((size_t)npairs * sizeof(float)), *aux_q = malloc((size_t)(nbas - norb) * sizeof(float));
+    const gdft_mark mark = gdft_arena_mark();
+    double *metric = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
+    int64_t *sh0 = gdft_take((size_t)npairs * sizeof(int64_t));
+    int64_t *sh1 = gdft_take((size_t)npairs * sizeof(int64_t));
+    float *pair_q = gdft_take((size_t)npairs * sizeof(float));
+    float *aux_q = gdft_take((size_t)(nbas - norb) * sizeof(float));
     /* with exchange the integrals stay in double until the metric solve has run */
     void *raw = gdft_big_alloc((size_t)(naux * stride) * (pack ? sizeof(float) : sizeof(double)));
     int64_t kept = 0;
@@ -59,7 +63,7 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
             }
         }
     }
-    free(metric), free(sh0), free(sh1), free(pair_q), free(aux_q);
+    gdft_arena_free(mark);
     gdft_big_free(raw);
     return kept;
 }
@@ -77,13 +81,17 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
     if (pack && hyb_x != 0.0)
         return 1;
     const int64_t ao_sh[2] = { 0, norb }, aux_sh[2] = { norb, nbas };
-    float *dens_f = malloc((size_t)nn * sizeof(float)), *coeff = malloc((size_t)naux * sizeof(float));
+    const gdft_mark mark = gdft_arena_mark();
+    float *dens_f = gdft_take((size_t)nn * sizeof(float));
+    float *coeff = gdft_take((size_t)naux * sizeof(float));
     /* the three-index weights are only needed when exchange couples the products */
     float *wts = hyb_x != 0.0 ? gdft_big_alloc((size_t)(naux * nn) * sizeof(float)) : NULL;
-    float *schw = malloc((size_t)(norb * norb) * sizeof(float));
-    float *orb = calloc((size_t)(3 * norb), sizeof(float)), *aux = calloc((size_t)(3 * nax), sizeof(float));
-    double *metric = malloc((size_t)(naux * naux) * sizeof(double));
-    double *deriv = calloc((size_t)(3 * naux * naux), sizeof(double)), *rows = malloc((size_t)(3 * naux) * sizeof(double));
+    float *schw = gdft_take((size_t)(norb * norb) * sizeof(float));
+    float *orb = gdft_take_zeros((size_t)(3 * norb) * sizeof(float));
+    float *aux = gdft_take_zeros((size_t)(3 * nax) * sizeof(float));
+    double *metric = gdft_take((size_t)(naux * naux) * sizeof(double));
+    double *deriv = gdft_take_zeros((size_t)(3 * naux * naux) * sizeof(double));
+    double *rows = gdft_take((size_t)(3 * naux) * sizeof(double));
     int bad = !dens_f || !coeff || (hyb_x != 0.0 && !wts) || !schw || !orb || !aux || !metric || !deriv || !rows;
     if (!bad) {
         for (int64_t e = 0; e < nn; e++)
@@ -121,6 +129,6 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
         }
     }
     gdft_big_free(wts);
-    free(dens_f), free(coeff), free(schw), free(orb), free(aux), free(metric), free(deriv), free(rows);
+    gdft_arena_free(mark);
     return bad;
 }

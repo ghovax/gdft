@@ -1,4 +1,5 @@
 #include "../../include/gdft/gdft_trc.h"
+#include "gdft/gdft_align.h"
 #include "gdft_hint.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
@@ -1016,7 +1017,7 @@ static void grad_wrk(void *ctx, int thr) {
     grad_task_t *task = ctx;
     const atoms_t *atoms = task->atoms;
     const int64_t natom = atoms->atom_cnt, norb = atoms->offs[natom], spins = task->spins;
-    float *own = task->partial + (size_t)thr * natom * 3;
+    float *own = task->partial + (size_t)thr * gdft_rows((size_t)(natom * 3));
     pair_t pair, slp;
     dens_set_t loc, deriv;
     FOR_EACH(source, task->next, natom) {
@@ -1071,7 +1072,8 @@ void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *cfg, const core_cons
     prepare(atoms, &prepared, 1);
     gen_t gens;
     gen_build(atoms->diff_forms, &gens);
-    const size_t bytes = (size_t)(nthreads * natom * 3) * sizeof(float);
+    const size_t pstride = gdft_rows((size_t)(natom * 3));
+    const size_t bytes = (size_t)nthreads * pstride * sizeof(float);
     float *partial = gdft_scr(0, bytes);
     memset(partial, 0, bytes);
     grad_task_t task = { atoms, &prepared, cfg, csts, &gens, xyz,
@@ -1080,7 +1082,7 @@ void gdft_pair_grad(const atoms_t *atoms, const pair_set_t *cfg, const core_cons
     for (int64_t i = 0; i < 3 * natom; i++) {
         grad[i] = 0.0f;
         for (int t = 0; t < nthreads; t++)
-            grad[i] += partial[(size_t)t * natom * 3 + i];
+            grad[i] += partial[(size_t)t * pstride + i];
     }
 }
 
@@ -1695,12 +1697,9 @@ float expand_prod(const chg_t *charges, int a, int b, const float *inter) {
 enum { RADIAL = 20 };
 #define INLINE static inline __attribute__((always_inline))
 
-static float FACT[24];
-__attribute__((constructor)) static void fill_fact(void) {
-    FACT[0] = 1.0f;
-    for (int i = 1; i < 24; i++)
-        FACT[i] = FACT[i - 1] * i;
-}
+static const float FACT[24] = {
+    1.0f, 1.0f, 2.0f, 6.0f, 24.0f, 120.0f, 720.0f, 5040.0f, 40320.0f, 362880.0f, 3628800.0f, 39916800.0f, 479001600.0f, 6.22702080e+09f, 8.71782912e+10f, 1.30767437e+12f, 2.09227899e+13f, 3.55687428e+14f, 6.40237371e+15f, 1.21645100e+17f, 2.43290201e+18f, 5.10909422e+19f, 1.12400073e+21f, 2.58520167e+22f
+};
 
 INLINE float binomial(int total, int chosen) { return FACT[total] / (FACT[chosen] * FACT[total - chosen]); }
 

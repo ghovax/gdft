@@ -165,8 +165,8 @@ static inline double hsum_pd(v128_t v) {
     return wasm_f64x2_extract_lane(v, 0) + wasm_f64x2_extract_lane(v, 1);
 }
 #endif
-static void proj_rows(const float *blk, int64_t size, int64_t stride, int64_t n, int full, int64_t r0, int64_t r1,
-    const double *dens, double *partial) {
+static void proj_rows(const float *restrict blk, int64_t size, int64_t stride, int64_t n, int full, int64_t r0, int64_t r1,
+    const double *restrict dens, double *restrict partial) {
     int64_t p = 0;
     for (; p + 4 <= size; p += 4) {
         double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
@@ -225,8 +225,8 @@ static void proj_rows(const float *blk, int64_t size, int64_t stride, int64_t n,
 }
 
 /* own[pair - r0 (r0 + 1) / 2] += sum_p g[p] B_p over the orbital rows [r0, r1). */
-static void expand_rows(const float *blk, int64_t size, int64_t stride, int64_t n, int full, int64_t r0, int64_t r1,
-    const double *g, double *own) {
+static void expand_rows(const float *restrict blk, int64_t size, int64_t stride, int64_t n, int full, int64_t r0, int64_t r1,
+    const double *restrict g, double *restrict own) {
     const int64_t base = r0 * (r0 + 1) / 2;
     int64_t p = 0;
     for (; p + 4 <= size; p += 4) {
@@ -360,7 +360,7 @@ static void stream_facs(const gdft_blas *blas, const float *stor, int64_t naux, 
                 continue;
             if (cnt == 1) {
                 expand_rows(blk, size, stride, n, full, r0, r1, g, own);
-            } else {
+            } else if (cnt > 1 && wts) {
                 for (int64_t e = 0; e < cnt * size; e++)
                     wts[e] = (float)g[e];
                 mul_f(blas, 0, 0, cnt, wid, size, wts, size, bsrc, bld, 0.0f, prod, wid);
@@ -514,13 +514,15 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
     const float *full, const float *virt_, int64_t chunk, int nthreads, double *direct, double *trans) {
     GDFT_SPAN_FN("ints");
     const int saved = blas->get_threads ? blas->get_threads() : 0;
+    const int par_thr = (blas->set_threads || nthreads <= 1) ? nthreads : 1;
     if (blas->set_threads)
         blas->set_threads(1);
     const size_t size = (size_t)(count * o * v);
+    const size_t size_pad = (size + 7) & ~(size_t)7;
     const int64_t batch_cap = count < TRIAL_BATCH ? count : TRIAL_BATCH;
     int failed = 0;
-    double *direct_parts = gdft_scr(0, (size_t)nthreads * size * sizeof(double));
-    double *tparts = gdft_scr(1, (size_t)nthreads * size * sizeof(double));
+    double *direct_parts = gdft_scr(0, (size_t)par_thr * size_pad * sizeof(double));
+    double *tparts = gdft_scr(1, (size_t)par_thr * size_pad * sizeof(double));
     float *trial_ov = gdft_scr(7, (size_t)(o * count * v) * sizeof(float));
     float *trial_vo = gdft_scr(8, (size_t)(v * count * o) * sizeof(float));
     if (!direct_parts || !tparts || !trial_ov || !trial_vo) {
@@ -528,8 +530,8 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
             blas->set_threads(saved);
         return 1;
     }
-    memset(direct_parts, 0, (size_t)nthreads * size * sizeof(double));
-    memset(tparts, 0, (size_t)nthreads * size * sizeof(double));
+    memset(direct_parts, 0, (size_t)par_thr * size_pad * sizeof(double));
+    memset(tparts, 0, (size_t)par_thr * size_pad * sizeof(double));
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
@@ -550,9 +552,9 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
 #ifdef __EMSCRIPTEN__
     /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
     int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
+#pragma omp parallel num_threads(par_thr)
 #else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+#pragma omp parallel num_threads(par_thr) reduction(| : failed)
 #endif
     {
 #ifdef __EMSCRIPTEN__
@@ -560,8 +562,8 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
 #else
 #endif
         GDFT_SPAN_WORK("ints");
-        double *direct_rows = direct_parts + (size_t)thr_idx() * size;
-        double *trows = tparts + (size_t)thr_idx() * size;
+        double *direct_rows = direct_parts + (size_t)thr_idx() * size_pad;
+        double *trows = tparts + (size_t)thr_idx() * size_pad;
         float *direct_half = gdft_scr(2, (size_t)(batch_cap * o * chunk * v) * sizeof(float));
         float *thalf = gdft_scr(3, (size_t)(batch_cap * o * chunk * o) * sizeof(float));
         float *direct_part = gdft_scr(4, (size_t)(batch_cap * o * v) * sizeof(float));
@@ -625,8 +627,17 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
     }
 #endif
     if (!failed) {
-        reduce(direct, direct_parts, (int64_t)size, nthreads);
-        reduce(trans, tparts, (int64_t)size, nthreads);
+        memset(direct, 0, size * sizeof(double));
+        memset(trans, 0, size * sizeof(double));
+        for (int t = 0; t < par_thr; t++) {
+            const double *restrict dr = direct_parts + (size_t)t * size_pad;
+            const double *restrict tr = tparts + (size_t)t * size_pad;
+#pragma omp simd
+            for (size_t e = 0; e < size; e++) {
+                direct[e] += dr[e];
+                trans[e] += tr[e];
+            }
+        }
     }
     if (blas->set_threads)
         blas->set_threads(saved);
@@ -762,7 +773,7 @@ typedef int f32q_mask_t __attribute__((vector_size(16)));
 #define SHUFFLE(a, b, i, j, k, l) __builtin_shuffle(a, b, (f32q_mask_t) { i, j, k, l })
 #endif
 
-static inline void trans_quad(const f32q_t *in, f32q_t *out) {
+static inline void trans_quad(const f32q_t *restrict in, f32q_t *restrict out) {
     const f32q_t a = SHUFFLE(in[0], in[1], 0, 4, 1, 5), b = SHUFFLE(in[0], in[1], 2, 6, 3, 7);
     const f32q_t c = SHUFFLE(in[2], in[3], 0, 4, 1, 5), d = SHUFFLE(in[2], in[3], 2, 6, 3, 7);
     out[0] = SHUFFLE(a, c, 0, 1, 4, 5), out[1] = SHUFFLE(a, c, 2, 3, 6, 7);

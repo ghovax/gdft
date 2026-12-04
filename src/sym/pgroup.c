@@ -1,6 +1,7 @@
 /* Point group detection and the standard orientation: the operations found among the candidate axes of chem, closed
  * under multiplication, classified, and used to place the principal axis along z. */
 #include "../../include/gdft/gdft_chem.h"
+#include "gdft/gdft_arena.h"
 #include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include <math.h>
@@ -200,14 +201,17 @@ const char *gdft_pg_symbol(int z) { return z > 0 && z < (int)(sizeof(ELEMENT) / 
 float gdft_pg_mass(int z) { return z > 0 && z < PG_NMASS ? PG_MASS[z] : 0.0f; }
 
 int gdft_pg_rotc(int natm, const int *z, const float *xyz, const gdft_blas *bl, float *ghz) {
-    float *mass = malloc((size_t)natm * sizeof(float));
-    if (!mass)
+    const gdft_mark mark = gdft_arena_mark();
+    float *mass = gdft_take((size_t)natm * sizeof(float));
+    if (!mass) {
+        gdft_arena_free(mark);
         return -1;
+    }
     for (int a = 0; a < natm; a++)
         mass[a] = gdft_pg_mass(z[a]);
     float ctr[3], mom[3], axes[9];
     const int status = gdft_chem_iaxes(natm, xyz, mass, bl, ctr, mom, axes);
-    free(mass);
+    gdft_arena_free(mark);
     if (status)
         return -1;
     /* h / (8 pi^2 u a0^2) in GHz */
@@ -303,9 +307,12 @@ static void add_dir(float *dirs, int *ndir, float x, float y, float z) {
 
 /* candidate axes of chem, plus the midpoints and differences of equivalent atom pairs */
 static int find_ops(mol_t *m, const gdft_blas *bl) {
-    float *dirs = malloc((size_t)(6 * PG_MAXAX) * sizeof(float));
-    if (!dirs)
+    const gdft_mark mark = gdft_arena_mark();
+    float *dirs = gdft_take((size_t)(6 * PG_MAXAX) * sizeof(float));
+    if (!dirs) {
+        gdft_arena_free(mark);
         return -1;
+    }
     int64_t nax = 0;
     gdft_chem_caxes(m->natm, m->xyz, bl, m->tol, PG_MAXAX, dirs, &nax);
     int ndir = (int)nax;
@@ -332,7 +339,7 @@ static int find_ops(mol_t *m, const gdft_blas *bl) {
                 keep_op(m, rot);
             }
     }
-    free(dirs);
+    gdft_arena_free(mark);
     /* close under multiplication */
     for (int a = 0; a < m->nops; a++)
         for (int b = 0; b < m->nops; b++) {
@@ -514,14 +521,17 @@ static void frame_rows(float *rot, const float *z, const float *y) {
 
 /* C1 and Ci: axes of the charge-weighted inertia by ascending moment, signs giving y and z positive third moments */
 static int inertial_frame(const mol_t *m, const gdft_blas *bl, float *rot) {
-    float *w = malloc((size_t)m->natm * sizeof(float));
-    if (!w)
+    const gdft_mark mark = gdft_arena_mark();
+    float *w = gdft_take((size_t)m->natm * sizeof(float));
+    if (!w) {
+        gdft_arena_free(mark);
         return -1;
+    }
     for (int a = 0; a < m->natm; a++)
         w[a] = (float)m->z[a];
     float ctr[3], mom[3], axes[9];
     const int status = gdft_chem_iaxes(m->natm, m->xyz, w, bl, ctr, mom, axes);
-    free(w);
+    gdft_arena_free(mark);
     if (status)
         return -1;
     float y[3], z[3];
@@ -693,9 +703,12 @@ static int subgroups(const mol_t *m, gdft_pg *pg) {
         memcpy(pg->aop[pg->nabel++], sign, sizeof(sign));
     }
     snprintf(pg->abel, sizeof(pg->abel), "%s", abel_name((const int (*)[3])pg->aop, pg->nabel));
-    int *label = malloc((size_t)m->natm * sizeof(int));
-    if (!label)
+    const gdft_mark mark = gdft_arena_mark();
+    int *label = gdft_take((size_t)m->natm * sizeof(int));
+    if (!label) {
+        gdft_arena_free(mark);
         return -1;
+    }
     const int all = (1 << pg->nabel) - 1, want = count_orbits(m, pg, (const float (*)[9])std, all, label);
     int best = all, size = pg->nabel, turns = 0;
     for (int set = 1; set <= all; set += 2) {
@@ -727,7 +740,7 @@ static int subgroups(const mol_t *m, gdft_pg *pg) {
             memcpy(ops[cnt++], pg->aop[a], sizeof(ops[0]));
     pg->nconc = cnt;
     snprintf(pg->conc, sizeof(pg->conc), "%s", abel_name((const int (*)[3])ops, cnt));
-    free(label);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -823,9 +836,10 @@ static void frame_part(const mol_t *m, char *done, const float *dir, int kind, c
 }
 
 static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *pg) {
-    char *done = calloc((size_t)m->natm, 1), *take = calloc((size_t)m->natm, 1), label[32];
+    const gdft_mark mark = gdft_arena_mark();
+    char *done = gdft_take_zeros((size_t)m->natm), *take = gdft_take_zeros((size_t)m->natm), label[32];
     if (!done || !take) {
-        free(done), free(take);
+        gdft_arena_free(mark);
         return;
     }
     char *out = pg->frame;
@@ -877,7 +891,7 @@ static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *
     }
     const size_t at = strlen(out);
     snprintf(out + at, cap - at, "]");
-    free(done), free(take);
+    gdft_arena_free(mark);
 }
 
 int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, float tol, gdft_pg *pg) {
@@ -885,10 +899,11 @@ int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, 
     memset(pg, 0, sizeof(*pg));
     if (natm <= 0)
         return -1;
-    mol_t *m = calloc(1, sizeof(*m));
-    elems_t *e = calloc(1, sizeof(*e));
-    float *own = malloc((size_t)(3 * natm) * sizeof(float));
-    int64_t *nums = malloc((size_t)(2 * natm) * sizeof(int64_t));
+    const gdft_mark mark = gdft_arena_mark();
+    mol_t *m = gdft_take_zeros(sizeof(*m));
+    elems_t *e = gdft_take_zeros(sizeof(*e));
+    float *own = gdft_take((size_t)(3 * natm) * sizeof(float));
+    int64_t *nums = gdft_take((size_t)(2 * natm) * sizeof(int64_t));
     int status = !m || !e || !own || !nums ? -1 : 0;
     if (!status) {
         m->natm = natm, m->z = z, m->tol = tol, m->xyz = own, m->nums = nums, m->perm = nums + natm;
@@ -952,7 +967,7 @@ int gdft_pg_find(int natm, const int *z, const float *xyz, const gdft_blas *bl, 
             frame_grp(m, e, principal, pg);
         }
     }
-    free(m), free(e), free(own), free(nums);
+    gdft_arena_free(mark);
     return status;
 }
 
@@ -1025,9 +1040,12 @@ int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, f
     char name[GDFT_PG_ABEL][4];
     int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], trace[GDFT_PG_ABEL] = { 0 };
     const int n = gdft_pg_irreps(pg, name, chi);
-    char *fixed = malloc((size_t)natm);
-    if (!fixed)
+    const gdft_mark mark = gdft_arena_mark();
+    char *fixed = gdft_take((size_t)natm);
+    if (!fixed) {
+        gdft_arena_free(mark);
         return -1;
+    }
     for (int o = 0; o < n; o++) {
         /* atoms the operation leaves in place */
         for (int a = 0; a < natm; a++) {
@@ -1049,7 +1067,7 @@ int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, f
             sum += chi[r][o] * trace[o];
         cnt[r] = n ? sum / n : 0;
     }
-    free(fixed);
+    gdft_arena_free(mark);
     return 0;
 }
 
@@ -1075,7 +1093,8 @@ int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl
         return -1;
     }
     if (ok) {
-        float *std = malloc((size_t)(3 * natm) * sizeof(float));
+        const gdft_mark smark = gdft_arena_mark();
+        float *std = gdft_take((size_t)(3 * natm) * sizeof(float));
         if (!std) ok = 0;
         else {
             for (int A = 0; A < natm; A++) {
@@ -1107,8 +1126,8 @@ int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl
                     perm[g * natm + A] = hit;
                 }
             }
-            free(std);
         }
+        gdft_arena_free(smark);
     }
     if (!ok) {
         nabel = 1;
