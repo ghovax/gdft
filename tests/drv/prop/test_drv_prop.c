@@ -149,10 +149,10 @@ static void t_drv_hirshfeld_cm5(void) {
     g16_func_close(hf);
 }
 
-int main(void) {
-    t_drv_polar();
-    t_drv_prop_suite();
-    t_drv_fcht();
-    t_drv_hirshfeld_cm5();
-    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+int main(int argc, char **argv) {
+    GDFT_TEST_RUN(argc, argv,
+        GDFT_TEST_CASE(t_drv_polar),
+        GDFT_TEST_CASE(t_drv_prop_suite),
+        GDFT_TEST_CASE(t_drv_fcht),
+        GDFT_TEST_CASE(t_drv_hirshfeld_cm5));
 }

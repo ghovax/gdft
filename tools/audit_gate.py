@@ -11,9 +11,11 @@ import os
 import re
 import resource
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,6 +67,64 @@ def _rel(p: Path, root: Path) -> str:
         return str(p.relative_to(root))
     except ValueError:
         return str(p)
+
+
+def _find_py_tool(root: Path, name: str) -> list[str] | None:
+    """Locate a Python CLI tool (ruff/pytest) across PATH, active venv, repo .venv, git common .venv, or uv."""
+    found = shutil.which(name)
+    if found:
+        return [found]
+    candidates = [
+        Path(sys.executable).parent / name,
+        root / ".venv" / "bin" / name,
+    ]
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=root,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            common = Path(r.stdout.strip())
+            if not common.is_absolute():
+                common = (root / common).resolve()
+            candidates.append(common.parent / ".venv" / "bin" / name)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for cand in candidates:
+        if cand.exists() and os.access(cand, os.X_OK):
+            return [str(cand)]
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", name, "--version"],
+            cwd=root,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        if r.returncode == 0:
+            return [sys.executable, "-m", name]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if shutil.which("uv"):
+        try:
+            r = subprocess.run(
+                ["uv", "run", name, "--version"],
+                cwd=root,
+                check=False,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            if r.returncode == 0:
+                return ["uv", "run", name]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
 
 
 def check_hot_path_malloc(root: Path = ROOT) -> CheckResult:
@@ -154,20 +214,34 @@ def check_global_mutable_state(root: Path = ROOT) -> CheckResult:
 
 
 def check_disk_writes_in_tests(root: Path = ROOT) -> CheckResult:
-    """Check tests/ for stray .chk writes or shell rm commands."""
-    pat = re.compile(r'\.chk\b|\brm\s+-[rf]|\bfopen\s*\([^,]+,\s*"w')
+    """Check tests/ for unisolated disk/.chk writes, fopen('w'), or shell rm commands."""
+    rm_fopen = re.compile(r'\brm\s+-[rf]|\bfopen\s*\([^,]+,\s*"w')
+    chk_file = re.compile(r'["\'][^"\']*\.chk\b')
+    parser_only = {"tests/app/test_gjf.c", "tests/app/test_fuzz_gjf.c"}
     hits: list[str] = []
     tdir = root / "tests"
     if tdir.exists():
         for p in sorted(tdir.rglob("*")):
             if p.suffix not in (".c", ".py") or not p.is_file():
                 continue
-            for i, line in enumerate(p.read_text(errors="ignore").splitlines(), 1):
+            rel = _rel(p, root)
+            text = p.read_text(errors="ignore")
+            in_tempdir = p.suffix == ".py" and (
+                "TemporaryDirectory" in text or "tmp_path" in text
+            )
+            for i, line in enumerate(text.splitlines(), 1):
                 s = line.strip()
                 if s.startswith(("//", "#", "/*", "*")):
                     continue
-                if pat.search(line):
-                    hits.append(f"{_rel(p, root)}:{i}: {s[:90]}")
+                if rm_fopen.search(line):
+                    hits.append(f"{rel}:{i}: {s[:90]}")
+                    continue
+                if chk_file.search(line):
+                    if rel in parser_only or in_tempdir:
+                        continue
+                    if "/nonexistent/" in line or "/dev/null/" in line:
+                        continue
+                    hits.append(f"{rel}:{i}: {s[:90]}")
     status = "PASS" if not hits else "WARN"
     return CheckResult(
         "disk_writes_in_tests",
@@ -364,23 +438,285 @@ def check_ffi_freshness(root: Path = ROOT) -> CheckResult:
 
 def check_ruff(root: Path = ROOT) -> CheckResult:
     """Run ruff check (E,F,W) on tools/ and tests/."""
-    ruff = shutil.which("ruff") or str(Path(sys.executable).parent / "ruff")
-    cmd = (
-        [ruff, "check", "--select", "E,F,W", "tools", "tests"]
-        if Path(ruff).exists()
-        else ["uv", "run", "ruff", "check", "--select", "E,F,W", "tools", "tests"]
-    )
+    ruff_cmd = _find_py_tool(root, "ruff")
+    if not ruff_cmd:
+        return CheckResult("ruff_check", "SKIP", "ruff unavailable")
     try:
         r = subprocess.run(
-            cmd, check=False, cwd=root, text=True, capture_output=True, timeout=60
+            [*ruff_cmd, "check", "--exclude", "tools/gen_d3tbl.py", "tools", "tests"],
+            check=False,
+            cwd=root,
+            text=True,
+            capture_output=True,
+            timeout=60,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return CheckResult("ruff_check", "SKIP", f"ruff unavailable: {exc}")
     if r.returncode == 0:
-        return CheckResult("ruff_check", "PASS", "0 ruff E/F/W issues")
+        return CheckResult("ruff_check", "PASS", "0 ruff issues")
     lines = (r.stdout + r.stderr).strip().splitlines()
     return CheckResult(
         "ruff_check", "WARN", f"{len(lines)} ruff issue line(s)", lines[:20]
+    )
+
+
+def check_formatting(root: Path = ROOT) -> CheckResult:
+    """Verify Python formatting with ruff format --check (and clang-format when installed)."""
+    findings: list[str] = []
+    ruff_cmd = _find_py_tool(root, "ruff")
+    if ruff_cmd:
+        r = subprocess.run(
+            [
+                *ruff_cmd,
+                "format",
+                "--check",
+                "--exclude",
+                "tools/gen_d3tbl.py",
+                "tools",
+                "tests",
+            ],
+            check=False,
+            cwd=root,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        if r.returncode != 0:
+            lines = (r.stdout + r.stderr).strip().splitlines()
+            findings.extend(lines[:15])
+    cf_note = (
+        "clang-format available" if shutil.which("clang-format") else "clang-format n/a"
+    )
+    if findings:
+        return CheckResult(
+            "formatting",
+            "WARN",
+            f"{len(findings)} formatting issue(s) ({cf_note})",
+            findings,
+        )
+    return CheckResult("formatting", "PASS", f"ruff format clean ({cf_note})")
+
+
+def check_docs_sync(root: Path = ROOT) -> CheckResult:
+    """Verify every repo file path referenced in docs/*.md, README.md, and AGENTS.md exists."""
+    md_files = sorted((root / "docs").glob("*.md")) if (root / "docs").exists() else []
+    for extra in ("README.md", "AGENTS.md"):
+        p = root / extra
+        if p.exists():
+            md_files.append(p)
+    pat = re.compile(
+        r"(?:`|\()((?:src|include|app|tests|tools|docs|basis|ffi|python)/[A-Za-z0-9_./-]+)(?:`|\)|#)"
+    )
+    total = 0
+    missing: list[str] = []
+    for mp in md_files:
+        txt = mp.read_text(errors="ignore")
+        for ref in sorted(set(pat.findall(txt))):
+            if "*" in ref:
+                continue
+            total += 1
+            if not (root / ref).exists():
+                missing.append(f"{_rel(mp, root)}: missing {ref}")
+    status = "PASS" if not missing else "FAIL"
+    return CheckResult(
+        "docs_sync",
+        status,
+        f"{total} doc path ref(s) verified, {len(missing)} missing",
+        missing[:20],
+    )
+
+
+def check_llvm_ir_hot_loops(root: Path = ROOT, build_dir: str = "build") -> CheckResult:
+    """Inspect LLVM-IR fpext/fdiv counts and -Rpass-missed=loop-vectorize on hot C kernels."""
+    clang = shutil.which("clang")
+    if not clang:
+        return CheckResult("llvm_ir_hot_loops", "SKIP", "clang not found")
+    targets: list[tuple[str, int, int]] = [
+        ("src/drv/mp2/hess_df.c", 130, 5),
+        ("src/xc/xcfxc.c", 5, 220),
+        ("src/drv/mp2/mp2.c", 60, 75),
+        ("src/integrals/becke.c", 60, 20),
+        ("src/scf/pcm.c", 5, 50),
+        ("src/scf/nddo.c", 30, 260),
+    ]
+    inc_flags = ["-Iinclude", "-Iinclude/gdft", "-Iapp/g16"]
+    cache = root / build_dir / "CMakeCache.txt"
+    extra_incs: set[str] = set()
+    if cache.exists():
+        for ln in cache.read_text(errors="ignore").splitlines():
+            if ln.startswith(("CINT_INC:PATH=", "XC_INC:PATH=")):
+                val = ln.split("=", 1)[1].strip()
+                if val and Path(val).exists():
+                    extra_incs.add(val)
+    default_inc = Path.home() / ".cache" / "gdft" / "kernels" / "include"
+    if default_inc.exists():
+        extra_incs.add(str(default_inc))
+    for d in sorted(extra_incs):
+        inc_flags.append(f"-I{d}")
+
+    findings: list[str] = []
+    regressed: list[str] = []
+    failed = False
+    for rel, max_fpext, max_fdiv in targets:
+        p = root / rel
+        if not p.exists():
+            continue
+        r = subprocess.run(
+            [
+                clang,
+                "-O3",
+                "-std=c11",
+                *inc_flags,
+                "-Rpass-missed=loop-vectorize",
+                "-S",
+                "-emit-llvm",
+                "-o",
+                "-",
+                str(p),
+            ],
+            cwd=root,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        if r.returncode != 0:
+            failed = True
+            err = (r.stderr.strip().splitlines() or ["compile error"])[0]
+            findings.append(f"{rel}: FAIL ({err[:80]})")
+            continue
+        fpext = len(re.findall(r"\bfpext\b", r.stdout))
+        fdiv = len(re.findall(r"\bfdiv\b", r.stdout))
+        missed = len(re.findall(r"loop not vectorized", r.stderr))
+        findings.append(
+            f"{Path(rel).name}: fpext={fpext} fdiv={fdiv} missed_vec={missed}"
+        )
+        if fpext > max_fpext or fdiv > max_fdiv:
+            regressed.append(
+                f"{rel}: fpext={fpext}(>{max_fpext}) or fdiv={fdiv}(>{max_fdiv})"
+            )
+    if failed:
+        return CheckResult(
+            "llvm_ir_hot_loops", "FAIL", "LLVM-IR compile error", findings
+        )
+    if regressed:
+        return CheckResult(
+            "llvm_ir_hot_loops",
+            "WARN",
+            f"{len(regressed)} hot-loop IR regression(s)",
+            regressed,
+        )
+    return CheckResult(
+        "llvm_ir_hot_loops",
+        "PASS",
+        f"{len(findings)} hot kernels within IR fpext/fdiv budgets",
+        findings,
+    )
+
+
+def check_pgauss_roundtrip(
+    root: Path = ROOT,
+    g16_bin: str = "build/g16",
+    pgauss_bin: str | None = None,
+) -> CheckResult:
+    """Verify build/g16 log parses with state=complete in live pgauss when installed."""
+    pg = Path(
+        pgauss_bin
+        or os.environ.get(
+            "PGAUSS_BIN", "$HOME/Developer/pgauss/build/pgauss"
+        )
+    )
+    g16 = root / g16_bin
+    if not pg.exists() or not g16.exists():
+        return CheckResult(
+            "pgauss_roundtrip", "SKIP", "pgauss or build/g16 not present"
+        )
+    gjf = "#p hf/sto-3g sp\n\nh2o\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n"
+    with tempfile.TemporaryDirectory(prefix="gdft_pgauss_") as td:
+        inp = Path(td) / "h2o.gjf"
+        log = Path(td) / "h2o.log"
+        inp.write_text(gjf)
+        r1 = subprocess.run(
+            [str(g16), str(inp), str(log)],
+            cwd=td,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        if r1.returncode != 0 or not log.exists():
+            return CheckResult("pgauss_roundtrip", "FAIL", f"g16 rc={r1.returncode}")
+        r2 = subprocess.run(
+            [str(pg), str(log)],
+            cwd=td,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        out = r2.stdout + r2.stderr
+        ok = r2.returncode == 0 and "state=complete" in out
+        return CheckResult(
+            "pgauss_roundtrip",
+            "PASS" if ok else "FAIL",
+            "pgauss parsed state=complete" if ok else f"pgauss rc={r2.returncode}",
+            [] if ok else out.splitlines()[:10],
+        )
+
+
+def check_bench_serial(root: Path = ROOT, build_dir: str = "build") -> CheckResult:
+    """Run strictly isolated serial scaling benchmark (warmup + median of 3 across OMP=1,2,4,8)."""
+    exe = root / build_dir / "test_mol"
+    if not exe.exists():
+        return CheckResult("bench_serial", "SKIP", f"{exe} not built")
+    findings: list[str] = []
+    medians: dict[int, float] = {}
+    for nth in (1, 2, 4, 8):
+        env = {
+            **os.environ,
+            "OMP_NUM_THREADS": str(nth),
+            "VECLIB_MAXIMUM_THREADS": "1",
+        }
+        cmd = [str(exe), "--filter", "water_sp_b3lyp_631gss", "--threads", str(nth)]
+        # Warmup
+        w = subprocess.run(
+            cmd,
+            cwd=root,
+            env=env,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        if w.returncode != 0:
+            return CheckResult(
+                "bench_serial", "FAIL", f"warmup failed at nth={nth}", [w.stderr[:120]]
+            )
+        samples: list[float] = []
+        for _ in range(3):
+            t0 = time.monotonic()
+            r = subprocess.run(
+                cmd,
+                cwd=root,
+                env=env,
+                check=False,
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
+            dt = time.monotonic() - t0
+            if r.returncode != 0:
+                return CheckResult("bench_serial", "FAIL", f"run failed at nth={nth}")
+            samples.append(dt)
+        med = statistics.median(samples)
+        medians[nth] = med
+        speedup = medians[1] / med if med > 0 else 1.0
+        findings.append(f"nth={nth}: median={med * 1000.0:.1f} ms ({speedup:.2f}x)")
+    return CheckResult(
+        "bench_serial",
+        "PASS",
+        f"serial median@1t={medians[1] * 1000.0:.1f} ms, @8t={medians[8] * 1000.0:.1f} ms",
+        findings,
     )
 
 
@@ -722,15 +1058,32 @@ def check_ctest_fast(root: Path = ROOT, build_dir: str = "build") -> CheckResult
     )
 
 
-def check_pytest_fast(root: Path = ROOT, g16_bin: str = "build/g16") -> CheckResult:
-    """Run full fast PySCF pytest suite (-m 'not slow')."""
-    pytest_bin = shutil.which("pytest")
-    if not pytest_bin:
-        cand = Path(sys.executable).parent / "pytest"
-        pytest_bin = str(cand) if cand.exists() else "pytest"
+def check_pytest_fast(
+    root: Path = ROOT, g16_bin: str = "build/g16", parallel: bool = True
+) -> CheckResult:
+    """Run full fast PySCF pytest suite (-m 'not slow') deterministically."""
+    pytest_cmd = _find_py_tool(root, "pytest")
+    if not pytest_cmd:
+        return CheckResult("pytest_fast", "SKIP", "pytest unavailable")
+    cmd = [*pytest_cmd, "tests/", "-m", "not slow", "--g16", g16_bin, "-q", "--tb=line"]
+    env = {**os.environ}
+    if parallel:
+        env["OMP_NUM_THREADS"] = "1"
+        env["VECLIB_MAXIMUM_THREADS"] = "1"
+        probe = subprocess.run(
+            [*pytest_cmd, "--help"],
+            cwd=root,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+        if "-n numprocesses" in probe.stdout:
+            cmd.extend(["-n", "auto"])
     r = subprocess.run(
-        [pytest_bin, "tests/", "-m", "not slow", "--g16", g16_bin, "-q", "--tb=line"],
+        cmd,
         cwd=root,
+        env=env,
         check=False,
         text=True,
         capture_output=True,
@@ -750,8 +1103,11 @@ def run_audit(
     include_coverage: bool = False,
     include_tests: bool = False,
     include_analyzer: bool = False,
+    include_bench: bool = False,
 ) -> list[CheckResult]:
     """Run the configured audit checks and return structured CheckResult objects."""
+    if include_bench:
+        return [check_bench_serial(root)]
     results: list[CheckResult] = [
         check_hot_path_malloc(root),
         check_undocumented_double(root),
@@ -764,11 +1120,21 @@ def run_audit(
         check_portable_architecture(root),
         check_todo_fixme(root),
         check_ffi_freshness(root),
+        check_docs_sync(root),
         check_ruff(root),
+        check_formatting(root),
         check_cmake_release_warnings(root),
+        check_llvm_ir_hot_loops(root),
         check_thread_invariance(root),
         check_peak_rss(root),
     ]
+    pg = Path(
+        os.environ.get(
+            "PGAUSS_BIN", "$HOME/Developer/pgauss/build/pgauss"
+        )
+    )
+    if pg.exists():
+        results.append(check_pgauss_roundtrip(root))
     if include_analyzer:
         results.append(check_clang_static_analyzer(root))
     if include_coverage:
@@ -800,7 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Run libgdft static, coverage, HPC, and oracle audit gates."
     )
     parser.add_argument(
-        "--mode", choices=("static", "coverage", "full"), default="static"
+        "--mode", choices=("static", "coverage", "full", "bench"), default="static"
     )
     parser.add_argument(
         "--analyzer", action="store_true", help="Include clang --analyze on hot kernels"
@@ -811,6 +1177,7 @@ def main(argv: list[str] | None = None) -> int:
         include_coverage=args.mode in ("coverage", "full"),
         include_tests=args.mode == "full",
         include_analyzer=args.analyzer or args.mode == "full",
+        include_bench=args.mode == "bench",
     )
     print(format_report(res))
     return 1 if any(r.status == "FAIL" for r in res) else 0
