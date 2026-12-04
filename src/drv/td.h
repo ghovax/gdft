@@ -33,6 +33,9 @@ typedef struct {
 int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, int nthreads, td_kern *k);
 int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *tau, int nthreads, td_kern *k);
 void td_kern_free(td_kern *k);
+/* change dk of the LDA or GGA kernel k along (drho, dgrad); libxc components with kxc only */
+int td_kern_dir(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *drho,
+    const float *dgrad, int nthreads, const td_kern *k, td_kern *dk);
 int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, int nin, float sign, int nthreads,
     float *map);
 /* the lowest nfrozen occupied orbitals are left out of the excitations */

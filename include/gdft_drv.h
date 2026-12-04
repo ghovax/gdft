@@ -11,6 +11,10 @@
 extern "C" {
 #endif
 
+/* orbitals of one space closer than this (Hartree) are not rotated into each other canonically in the nuclear response;
+ * the correlated derivatives carry their off-diagonal perturbed Fock elements instead */
+#define GDFT_ROT_GAP 1e-3
+
 typedef struct {
     const float *ctrs; /* (nshell, 3) */
     const int64_t *atoms; /* (nshell,) */
@@ -104,12 +108,13 @@ typedef struct {
 
 /* second derivatives: component c adds wt[c] times its derivatives. Kinds GDFT_XC_SLATER, GDFT_XC_PBE_X,
  * GDFT_XC_PBE_C and GDFT_XC_B3LYP are built in and take no further entries; GDFT_XC_LDA and GDFT_XC_GGA go through a
- * spin-polarized libxc object with its xc_lda_vxc and xc_lda_fxc, or their gga forms */
+ * spin-polarized libxc object with its xc_lda_vxc and xc_lda_fxc, or their gga forms. kxc (xc_lda_kxc or xc_gga_kxc)
+ * is needed only by double-hybrid analytic Hessians and may be NULL otherwise */
 typedef struct {
     int cnt;
     const float *wt;
     const int *kind;
-    void *const *handle, *const *vxc, *const *fxc;
+    void *const *handle, *const *vxc, *const *fxc, *const *kxc;
 } gdft_xcfxc;
 
 typedef struct {

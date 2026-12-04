@@ -116,6 +116,80 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const f
     return status ? -1 : 0;
 }
 
+int td_kern_dir(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *drho,
+    const float *dgrad, int nthreads, const td_kern *k, td_kern *dk) {
+    for (int c = 0; c < f->cnt; c++)
+        if (f->kind[c] == GDFT_XC_MGGA || f->kind[c] == GDFT_XC_SLATER || !f->kxc || !f->kxc[c])
+            return -1;
+    dk->h0 = calloc((size_t)(35 * np), sizeof(float));
+    if (!dk->h0)
+        return -1;
+    dk->rr = dk->h0 + 3 * np, dk->rs = dk->rr + 3 * np, dk->ss = dk->rs + 6 * np, dk->v0 = dk->ss + 6 * np;
+    dk->t0 = dk->v0 + 2 * np, dk->rt = dk->t0 + 2 * np, dk->st = dk->rt + 4 * np, dk->tt = dk->st + 6 * np;
+    dk->np = np;
+    static const int SPIN[3][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 } };
+    static const int SYM[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
+    int status = 0;
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) reduction(| : status)
+    for (int64_t h0 = 0; h0 < np; h0 += XC_CHUNK) {
+        const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
+        const gdft_mark mark = gdft_arena_mark();
+        float *r = gdft_take((size_t)(25 * XC_CHUNK) * sizeof(float)), *dr = r + 2 * XC_CHUNK, *sg = dr + 2 * XC_CHUNK;
+        float *ds = sg + 3 * XC_CHUNK, *rr = ds + 3 * XC_CHUNK, *rs = rr + 3 * XC_CHUNK, *ss = rs + 6 * XC_CHUNK;
+        for (int64_t p = 0; p < len; p++) {
+            const int64_t at = h0 + p;
+            for (int s = 0; s < 2; s++) {
+                const float val = rho[s * np + at];
+                r[2 * p + s] = val > 0.0f ? val : 0.0f;
+                dr[2 * p + s] = drho[s * np + at];
+            }
+            for (int q = 0; q < 3; q++) {
+                float val = 0.0f, dval = 0.0f;
+                for (int x = 0; x < 3; x++) {
+                    const int64_t a = (SPIN[q][0] * 3 + x) * np + at, b = (SPIN[q][1] * 3 + x) * np + at;
+                    val += grad[a] * grad[b];
+                    dval += dgrad[a] * grad[b] + grad[a] * dgrad[b];
+                }
+                sg[3 * p + q] = val, ds[3 * p + q] = dval;
+            }
+        }
+        for (int c = 0; c < f->cnt; c++) {
+            const int gga = f->kind[c] != GDFT_XC_LDA;
+            memset(rs, 0, (size_t)(6 * len) * sizeof(float));
+            memset(ss, 0, (size_t)(6 * len) * sizeof(float));
+            if (gdft_xc_kxc_dir(f->handle[c], gga, len, r, sg, dr, ds, f->kxc[c], rr, rs, ss)) {
+                status |= 1;
+                break;
+            }
+            const struct {
+                const float *src;
+                float *dst;
+                int wide;
+            } part[3] = { { rr, dk->rr, 3 }, { rs, dk->rs, 6 }, { ss, dk->ss, 6 } };
+            for (int t = 0; t < (gga ? 3 : 1); t++)
+                for (int a = 0; a < part[t].wide; a++)
+                    for (int64_t p = 0; p < len; p++) {
+                        const float val = part[t].src[p * part[t].wide + a];
+                        const int keep = fabsf(val) <= 3.4e38f && r[2 * p] + r[2 * p + 1] >= KERN_CUT;
+                        part[t].dst[a * np + h0 + p] += keep ? f->wt[c] * val : 0.0f;
+                    }
+        }
+        for (int64_t p = 0; p < len; p++) {
+            const int64_t at = h0 + p;
+            if (!(r[2 * p] + r[2 * p + 1] >= KERN_CUT))
+                continue;
+            for (int s = 0; s < 3; s++) {
+                float val = k->rs[s * np + at] * dr[2 * p] + k->rs[(3 + s) * np + at] * dr[2 * p + 1];
+                for (int t = 0; t < 3; t++)
+                    val += k->ss[SYM[s][t] * np + at] * ds[3 * p + t];
+                dk->h0[s * np + at] = val;
+            }
+        }
+        gdft_arena_free(mark);
+    }
+    return status ? -1 : 0;
+}
+
 /* map (nin nc, nin nc, np) from a change of (density, gradient) of every spin to (potential, vector), read off unit
  * changes; one spin (nin 1) changes beta = sign * alpha */
 int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, int nin, float sign, int nthreads,
@@ -210,7 +284,7 @@ static int kernel_setup(td_op *op) {
     float *fields = malloc((size_t)(5 * np) * sizeof(float));
     float *tau = op->job->func->level == 2 ? malloc((size_t)(2 * np) * sizeof(float)) : NULL;
     op->ground = calloc((size_t)(6 * np), sizeof(float));
-    op->rho = malloc((size_t)(2 * np) * sizeof(float));
+    op->rho = calloc((size_t)(2 * np), sizeof(float));
     op->map[0] = malloc((size_t)(np * op->nc * op->nc) * sizeof(float));
     op->map[1] = malloc((size_t)(np * op->nc * op->nc) * sizeof(float));
     int status = !fields || (op->job->func->level == 2 && !tau) || !op->ground || !op->rho || !op->map[0] || !op->map[1];

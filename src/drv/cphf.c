@@ -17,6 +17,9 @@ enum { CPHF_BATCH = 64,
     _CPHF_RES_SLOP = 10 };
 /* preconditioned residual at convergence; the Hessian error is quadratic in it */
 static const float CPHF_ERR = 1e-4f;
+/* the correlated derivatives are first order in the error of the response vectors, not second: at CPHF_ERR the MP2
+ * Hessian of anthracene was off by 1e-3 along one mode (4 cm-1) */
+static const float CPHF_CORR_ERR = 1e-6f;
 /* directions below this share of the target or of the largest singular value are dropped */
 static const float DIR_FLR = 0.3f, RANK_FLR = 1e-10f;
 /* bytes of the Krylov basis and its products */
@@ -391,6 +394,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     if (gdft_skel_make(&sk, w, job, m, grid))
         return -1;
     int status = cphf_init(&c, w, job, m, grid, 3 * m->natm + 3);
+    if (!status && nuc_out && job->cphf_conv <= 0.0f)
+        c.err = CPHF_CORR_ERR;
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n, nx = sk.nx, nrhs = nx + 3, dim = status ? 0 : c.dim;
     const int ns = m->nspin;
@@ -407,8 +412,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         p->soo = malloc((size_t)(nx * o * o + 1) * sizeof(float));
         p->foo = malloc((size_t)(nx * o * o + 1) * sizeof(float));
         p->poo = malloc((size_t)(nx * o * o + 1) * sizeof(float));
-        p->sov = malloc((size_t)(nx * o * v + 1) * sizeof(float));
-        p->fov = malloc((size_t)(nx * o * v + 1) * sizeof(float));
+        p->sov = calloc((size_t)(nx * o * v + 1), sizeof(float));
+        p->fov = calloc((size_t)(nx * o * v + 1), sizeof(float));
         p->rot = calloc((size_t)(nx * o * nmo + 1), sizeof(float));
         status = !p->soo || !p->foo || !p->poo || !p->sov || !p->fov || !p->rot;
         if (status)
@@ -723,12 +728,18 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, n, 1.0f, tmp_mo_x, n, Cs, nmo, 0.0f, s_mo, nmo);
                     float *ux = nuc->u_mo + (s * nx + x) * nmo * nmo;
                     float *ed = nuc->eps_d + (s * nx + x) * nmo;
+                    /* an asymmetry of the float32 transforms would be divided by the orbital gaps below */
+                    for (int64_t p = 0; p < nmo; p++)
+                        for (int64_t q = p + 1; q < nmo; q++) {
+                            f_mo[p * nmo + q] = f_mo[q * nmo + p] = 0.5f * (f_mo[p * nmo + q] + f_mo[q * nmo + p]);
+                            s_mo[p * nmo + q] = s_mo[q * nmo + p] = 0.5f * (s_mo[p * nmo + q] + s_mo[q * nmo + p]);
+                        }
                     for (int64_t p = 0; p < nmo; p++)
                         ed[p] = f_mo[p * nmo + p] - (float)w->eps[s * n + p] * s_mo[p * nmo + p];
                     for (int64_t i = 0; i < o; i++)
                         for (int64_t j = 0; j < o; j++) {
                             const double de = w->eps[s * n + j] - w->eps[s * n + i];
-                            if (i != j && fabs(de) > 1e-3)
+                            if (i != j && fabs(de) > GDFT_ROT_GAP)
                                 ux[i * nmo + j] = (float)(((double)f_mo[i * nmo + j]
                                                               - w->eps[s * n + j] * (double)s_mo[i * nmo + j])
                                     / de);
@@ -739,7 +750,7 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                         for (int64_t b = 0; b < v; b++) {
                             const int64_t pa = o + a, pb = o + b;
                             const double de = w->eps[s * n + pb] - w->eps[s * n + pa];
-                            if (a != b && fabs(de) > 1e-3)
+                            if (a != b && fabs(de) > GDFT_ROT_GAP)
                                 ux[pa * nmo + pb] = (float)(((double)f_mo[pa * nmo + pb]
                                                                 - w->eps[s * n + pb] * (double)s_mo[pa * nmo + pb])
                                     / de);
@@ -961,7 +972,7 @@ int gdft_cphf_zvec_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     if (cphf_init(&c, w, job, m, grid, nrhs))
         return cphf_free(&c), -1;
     if (job->cphf_conv <= 0.0f)
-        c.err = 1e-5f;
+        c.err = CPHF_CORR_ERR;
     float *res = malloc((size_t)(nrhs * c.dim + 1) * sizeof(float));
     int status = !res;
     if (!status)

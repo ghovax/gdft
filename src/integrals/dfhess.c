@@ -3,6 +3,7 @@
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_parallel.h"
+#include "gdft_scratch.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -534,117 +535,137 @@ int gdft_df_mresp(const gdft_blas *blas, int64_t naux, int64_t k, int64_t natom,
     return 0;
 }
 
-/* root (naux, nfit), metric (3, naux, naux), half (3, naux, n, o), pairs (3, naux, o, o), coefficients (naux, o, o),
- * occupied (n, o), gram (3 natom, 3 natom) overwritten with sum_ij f^x_ij . f^y_ij. */
+/* metric (3, naux, naux), half (3, naux, n, o), pairs (3, naux, o, o), fitpair (nfit, o, o), occupied (n, o),
+ * gram (3 natom, 3 natom) overwritten with sum_ij f^x_ij . f^y_ij, f^x = R^T u^x. The auxiliary-space response u^x is
+ * assembled in double and solved once in double against the metric factor, an exception to the float32 rule: u^x is a
+ * difference of large terms that the inverse of the ill-conditioned metric amplifies, and float32 products of R left
+ * the exchange Hessian of anthracene wrong by 2e-2 and different from run to run. */
 int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
-    int64_t blk, int nthreads, const float *root, const float *metric, const float *half,
-    const float *pairs, const float *coeff, const float *occ,
+    int64_t blk, int nthreads, const gdft_metfac *mf, const double *metric, const float *half,
+    const float *pairs, const float *fitpair, const float *occ,
     const int64_t *aux_atm, const int64_t *fn_atm, float *gram) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
     GDFT_SPAN_N("nfit", nfit);
-    const int64_t nx = 3 * natom, widest = (blk < o ? blk : o) * o;
+    const int64_t nx = 3 * natom, oo = o * o, widest = (blk < o ? blk : o) * o;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
-    float *rmet = malloc((size_t)(3 * nfit * naux) * sizeof(float));
-    float *rot_half = malloc((size_t)(3 * nfit * n * o) * sizeof(float));
-    float *wts = malloc((size_t)(3 * naux * widest) * sizeof(float));
+    double *pwide = malloc((size_t)(nfit * oo) * sizeof(double));
+    double *coeff = malloc((size_t)(naux * oo) * sizeof(double));
+    double *wts = malloc((size_t)(3 * naux * widest) * sizeof(double));
+    double *u = malloc((size_t)(naux * nx * widest) * sizeof(double));
+    double *f = malloc((size_t)(nfit * nx * widest) * sizeof(double));
     float *df = malloc((size_t)(nx * nfit * widest) * sizeof(float));
-    const int failed = !rmet || !rot_half || !wts || !df;
+    int failed = !pwide || !coeff || !wts || !u || !f || !df;
     if (!failed) {
-        if (blas->set_threads)
-            blas->set_threads(1);
-        const int64_t q_tile = 32;
-        const int64_t q_nblk = (nfit + q_tile - 1) / q_tile;
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1)
-        for (int64_t axis = 0; axis < 3; axis++) {
-            for (int64_t bq = 0; bq < q_nblk; bq++) {
-                const int64_t q0 = bq * q_tile;
-                const int64_t nq = nfit - q0 < q_tile ? nfit - q0 : q_tile;
-                blas->sgemm(ROW_MAJOR, TRANS, TRANS, nq, naux, naux, 1.0F, root + q0, nfit,
-                    metric + axis * naux * naux, naux, 0.0F, rmet + (axis * nfit + q0) * naux, naux);
-                blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nq, n * o, naux, 1.0F, root + q0, nfit,
-                    half + axis * naux * n * o, n * o, 0.0F, rot_half + (axis * nfit + q0) * n * o, n * o);
-            }
-        }
+        for (int64_t e = 0; e < nfit * oo; e++)
+            pwide[e] = (double)fitpair[e];
+        failed = gdft_metfac_rx_d(blas, mf, oo, pwide, coeff);
+    }
+    if (!failed) {
         memset(gram, 0, (size_t)(nx * nx) * sizeof(float));
-        for (int64_t start = 0; start < o; start += blk) {
-            const int64_t nb = o - start < blk ? o - start : blk, np = nb * o;
-            const int64_t p_tile = 32;
-            const int64_t p_nblk = (naux + p_tile - 1) / p_tile;
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1)
-            for (int64_t axis = 0; axis < 3; axis++) {
-                for (int64_t bp = 0; bp < p_nblk; bp++) {
-                    const int64_t p0 = bp * p_tile;
-                    const int64_t np_blk = naux - p0 < p_tile ? naux - p0 : p_tile;
-                    float *w = wts + axis * naux * np + p0 * np;
-                    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np_blk, np, naux, 1.0F,
-                        metric + axis * naux * naux + p0 * naux, naux, coeff + start * o, o * o, 0.0F, w, np);
-                    const float *y = pairs + axis * naux * o * o + p0 * o * o + start * o;
-                    for (int64_t p = 0; p < np_blk; p++)
-                        for (int64_t q = 0; q < np; q++)
-                            w[p * np + q] -= y[p * o * o + q];
-                }
+        for (int64_t start = 0; start < o && !failed; start += blk) {
+            const int64_t nb = o - start < blk ? o - start : blk, np = nb * o, wide = nx * np;
+            for (int axis = 0; axis < 3; axis++) {
+                double *w = wts + axis * naux * np;
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, np, naux, 1.0, metric + axis * naux * naux, naux,
+                    coeff + start * o, oo, 0.0, w, np);
+                const float *y = pairs + axis * naux * oo + start * o;
+                for (int64_t p = 0; p < naux; p++)
+                    for (int64_t q = 0; q < np; q++)
+                        w[p * np + q] -= (double)y[p * oo + q];
             }
-            _Pragma("omp parallel num_threads(nthreads)") {
+            if (blas->set_threads)
+                blas->set_threads(1);
+#pragma omp parallel num_threads(nthreads) reduction(| : failed)
+            {
                 GDFT_SPAN_WORK("ints");
-                _Pragma("omp for schedule(dynamic, 1) nowait") for (int64_t x = 0; x < nx; x++) {
+                float *part = gdft_scr(0, (size_t)np * sizeof(float));
+                failed = !part;
+#pragma omp for schedule(dynamic, 1)
+                for (int64_t x = 0; x < nx; x++) {
+                    if (failed)
+                        continue;
                     const int64_t atom = x / 3, axis = x % 3;
-                    float *f = df + x * nfit * np;
-                    memset(f, 0, (size_t)(nfit * np) * sizeof(float));
+                    double *ux = u + x * np;
+                    for (int64_t p = 0; p < naux; p++)
+                        memset(ux + p * wide, 0, (size_t)np * sizeof(double));
                     for (int64_t begin = 0, end; begin < naux; begin = end) {
                         end = run_end(aux_atm, begin, naux);
                         if (aux_atm[begin] != atom)
                             continue;
-                        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, np, end - begin, 1.0F, root + begin * nfit, nfit,
-                            wts + axis * naux * np + begin * np, np, 1.0F, f, np);
-                        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, np, end - begin, 1.0F,
-                            rmet + axis * nfit * naux + begin, naux,
-                            coeff + begin * o * o + start * o, o * o, 1.0F, f, np);
+                        for (int64_t p = begin; p < end; p++)
+                            memcpy(ux + p * wide, wts + axis * naux * np + p * np, (size_t)np * sizeof(double));
+                    }
+                    for (int64_t begin = 0, end; begin < naux; begin = end) {
+                        end = run_end(aux_atm, begin, naux);
+                        if (aux_atm[begin] != atom)
+                            continue;
+                        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, naux, np, end - begin, 1.0,
+                            metric + axis * naux * naux + begin * naux, naux, coeff + begin * oo + start * o, oo, 1.0,
+                            ux, wide);
                     }
                     for (int64_t begin = 0, end; begin < n; begin = end) {
                         end = run_end(fn_atm, begin, n);
                         if (fn_atm[begin] != atom)
                             continue;
-                        for (int64_t q = 0; q < nfit; q++) {
-                            const float *h = rot_half + axis * nfit * n * o + q * n * o + begin * o;
-                            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, o, end - begin, -1.0F,
-                                occ + begin * o + start, o, h, o, 1.0F, f + q * np, o);
-                            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, o, end - begin, -1.0F, h + start, o,
-                                occ + begin * o, o, 1.0F, f + q * np, o);
+                        for (int64_t p = 0; p < naux; p++) {
+                            const float *h = half + (axis * naux + p) * n * o + begin * o;
+                            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, o, end - begin, 1.0F,
+                                occ + begin * o + start, o, h, o, 0.0F, part, o);
+                            blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, o, end - begin, 1.0F, h + start, o,
+                                occ + begin * o, o, 1.0F, part, o);
+                            for (int64_t q = 0; q < np; q++)
+                                ux[p * wide + q] -= (double)part[q];
                         }
                     }
                 }
             }
+            if (blas->set_threads)
+                blas->set_threads(saved);
+            if (failed || gdft_metfac_rtx_d(blas, mf, wide, u, f, nthreads)) {
+                failed = 1;
+                break;
+            }
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1)
+            for (int64_t x = 0; x < nx; x++)
+                for (int64_t q = 0; q < nfit; q++)
+                    for (int64_t k = 0; k < np; k++)
+                        df[(x * nfit + q) * np + k] = (float)f[q * wide + x * np + k];
+            if (blas->set_threads)
+                blas->set_threads(1);
             const int64_t k_tot = nfit * np;
             const int n_chunks = nthreads > 1 ? nthreads : 1;
             const gdft_mark gmark = gdft_arena_mark();
             float *g_loc = gdft_take_zeros((size_t)(n_chunks * nx * nx) * sizeof(float));
+            failed = !g_loc;
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1)
             for (int t = 0; t < n_chunks; t++) {
                 const int64_t k0 = (k_tot * t) / n_chunks;
                 const int64_t k1 = (k_tot * (t + 1)) / n_chunks;
-                if (k1 > k0)
+                if (g_loc && k1 > k0)
                     blas->ssyrk(ROW_MAJOR, LOWER, NO_TRANS, nx, k1 - k0, 1.0F, df + k0, k_tot, 0.0F,
                         g_loc + (int64_t)t * nx * nx, nx);
             }
-            for (int t = 0; t < n_chunks; t++) {
+            for (int t = 0; g_loc && t < n_chunks; t++) {
                 const float *gl = g_loc + (int64_t)t * nx * nx;
                 for (int64_t i = 0; i < nx; i++)
                     for (int64_t j = 0; j <= i; j++)
                         gram[i * nx + j] += gl[i * nx + j];
             }
             gdft_arena_free(gmark);
+            if (blas->set_threads)
+                blas->set_threads(saved);
         }
         for (int64_t i = 0; i < nx; i++)
             for (int64_t j = 0; j < i; j++)
                 gram[j * nx + i] = gram[i * nx + j];
-        if (blas->set_threads)
-            blas->set_threads(saved);
     }
-    free(rmet);
-    free(rot_half);
+    free(pwide);
+    free(coeff);
     free(wts);
+    free(u);
+    free(f);
     free(df);
     return failed;
 }

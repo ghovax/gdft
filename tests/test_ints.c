@@ -407,7 +407,11 @@ int main(void) {
         pairs_ex[i] = 0.03f * ((i % 5) + 1);
     for (int i = 0; i < 16; i++)
         coeff_ex[i] = 0.1f * ((i % 4) + 1);
-    ASSERT_EQ(gdft_df_gram(&bl, naux_df, nfit_df, n_df, o_df, natom_df, 1, 1, rm12_4, mderiv4, half_ex, pairs_ex, coeff_ex, df_occ, aux_atm4, fn_atm3, gram_ex), 0);
+    const gdft_metfac mf_ex = { .naux = 4, .nfit = 4, .rm12 = rm12_4 };
+    double dderiv4[3 * 16];
+    for (int i = 0; i < 3 * 16; i++)
+        dderiv4[i] = (double)mderiv4[i];
+    ASSERT_EQ(gdft_df_gram(&bl, naux_df, nfit_df, n_df, o_df, natom_df, 1, 1, &mf_ex, dderiv4, half_ex, pairs_ex, coeff_ex, df_occ, aux_atm4, fn_atm3, gram_ex), 0);
     ASSERT_NEAR(gram_ex[0 * 6 + 1], gram_ex[1 * 6 + 0], 1e-6);
 
     /* gdft_df_mhess with nonzero inputs */

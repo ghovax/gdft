@@ -119,6 +119,22 @@ void gdft_xc_eval(const void *xc, int64_t nspin, int64_t np, const float *rho, c
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *d2rho, float *drho_dsig, float *d2sig);
+/**
+ * @brief Directional third derivative of a spin-resolved LDA or GGA via libxc in double precision.
+ * @param[in] handle Opaque `xc_func_type` libxc functional handle.
+ * @param[in] gga Non-zero for GGA functional; 0 for LDA.
+ * @param[in] np Number of grid points.
+ * @param[in] rho Spin densities, shape `(np, 2)`.
+ * @param[in] sigma Contracted density gradients, shape `(np, 3)`.
+ * @param[in] drho Density direction, shape `(np, 2)`.
+ * @param[in] dsig Contracted gradient direction, shape `(np, 3)`.
+ * @param[in] kxc_fn Function pointer to `xc_lda_kxc` or `xc_gga_kxc`.
+ * @param[out] d_rr Change of the density second derivative, shape `(np, 3)`.
+ * @param[out] d_rs Change of the mixed derivative, shape `(np, 6)`.
+ * @param[out] d_ss Change of the gradient second derivative, shape `(np, 6)`.
+ * @return 0 on success, or `1` if scratch allocation fails.
+ */
+int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho, const float *dsig, const void *kxc_fn, float *d_rr, float *d_rs, float *d_ss);
 int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const float *sigma, const float *tau, const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *vtau, float *d2rho, float *drho_dsig, float *d2rhotau, float *d2sig, float *d2sigtau, float *d2tau2);
 /**
  * @brief Compute the XC nuclear gradient contribution by integrating on the molecular grid.

@@ -22,6 +22,8 @@ _Static_assert(sizeof(gjf_mod) == sizeof(gdft_mod) && offsetof(gjf_mod, x) == of
     "gjf_mod must mirror gdft_mod: setup.c casts one to the other");
 
 static const double SCF_TIGHT_ERR = 5e-5;
+/* correlated energies and their derivatives are not variational in the orbitals: first order in the SCF error */
+static const double SCF_CORR_ERR = 1e-5;
 /* the all-electron range of the fitting sets, and the smallest core of a potential beyond it */
 enum { FIT_ZMAX = 36,
     FIT_NCORE = 28 };
@@ -38,7 +40,7 @@ struct g16_func {
     int npol;
     xc_func_type pol[2];
     float pol_wts[2];
-    void *pol_handles[2], *vxc[2], *fxc[2];
+    void *pol_handles[2], *vxc[2], *fxc[2], *kxc[2];
     int fxc_kind[2];
     gdft_func func;
     /* the same functional over spin densities: spin-polarized libxc objects where libxc evaluates it */
@@ -145,9 +147,21 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
             f->pol_handles[i] = &f->pol[i];
             f->vxc[i] = sp->level == 0 ? (void *)xc_lda_vxc : (sp->level == 1 ? (void *)xc_gga_vxc : (void *)xc_mgga_vxc);
             f->fxc[i] = sp->level == 0 ? (void *)xc_lda_fxc : (sp->level == 1 ? (void *)xc_gga_fxc : (void *)xc_mgga_fxc);
+            if (sp->level < 2 && (f->pol[i].info->flags & XC_FLAGS_HAVE_KXC))
+                f->kxc[i] = sp->level == 0 ? (void *)xc_lda_kxc : (void *)xc_gga_kxc;
         }
     }
-    f->func.fxc = (gdft_xcfxc) { cnt, f->pol_wts, f->fxc_kind, f->pol_handles, f->vxc, f->fxc };
+    /* the built-in kernels stop at second derivatives: third derivatives come from the libxc twin of each component */
+    for (int i = 0; (sp->builtin || id == GJF_B3LYP) && i < cnt; i++) {
+        const int xc_id = id == GJF_B3LYP ? XC_HYB_GGA_XC_B3LYP : (i ? XC_GGA_C_PBE : XC_GGA_X_PBE);
+        if (xc_func_init(&f->pol[i], xc_id, XC_POLARIZED))
+            return -1;
+        f->npol = i + 1;
+        f->pol_handles[i] = &f->pol[i];
+        if (f->pol[i].info->flags & XC_FLAGS_HAVE_KXC)
+            f->kxc[i] = (void *)xc_gga_kxc;
+    }
+    f->func.fxc = (gdft_xcfxc) { cnt, f->pol_wts, f->fxc_kind, f->pol_handles, f->vxc, f->fxc, f->kxc };
     return 0;
 }
 
@@ -604,8 +618,10 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .aux = fit->elems,
         .naux = fit->nelem,
         /* a gradient or second derivative needs a tighter density than an energy */
-        .scf_err = in->scf_conv > 0.0 ? in->scf_conv : in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR
-                                                                                                                 : 0.0,
+        .scf_err = in->scf_conv > 0.0                    ? in->scf_conv
+            : in->func >= GJF_B2PLYP && in->func <= GJF_W1U ? SCF_CORR_ERR
+            : in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR
+                                                                        : 0.0,
         .nthreads = nthreads,
         .scf_maxit = in->scf_maxit,
         .scf_qc = in->scf_qc,

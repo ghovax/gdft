@@ -1,5 +1,6 @@
 /* Coulomb-metric factorization of density fitting and the solves that use it. Built without value-unsafe math: the
  * finiteness checks below must survive and the factorization is the one place the fit relies on IEEE double. */
+#include "gdft_hint.h"
 #ifdef _OPENMP
 #include "../../include/gdft/gdft_trc.h"
 #include <omp.h>
@@ -165,10 +166,18 @@ void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, i
 
 enum { TRSM_NB = 512 }; /* right-hand sides of one threaded triangular solve */
 
+static inline void put_raw(void *raw, int wide, int64_t at, double val) {
+    if (wide)
+        ((double *)raw)[at] = val;
+    else
+        ((float *)raw)[at] = (float)val;
+}
+
 /* facs transform raw <- L^-1 D raw (naux, pairs), threads owning column blocks. The block is solved in double against
  * the double factor and narrowed back, an exception to the float32 rule: a float32 solve moved the energy of indigo
  * (1688 fitting functions) by 4.6e-4 Eh, the double solve of the same float32 integrals by 1.8e-5 Eh. */
-static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs, float *raw, int64_t nthreads) {
+static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs, void *raw, int wide_in,
+    int64_t nthreads) {
     const int64_t n = mf->naux;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
@@ -199,14 +208,14 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
             unsigned char col_nz[TRSM_NB];
             memset(col_nz, 0, (size_t)wid);
             for (int64_t p = 0; p < n; p++) {
-                const float *restrict rp = raw + p * pairs + h0;
+                const int64_t at = p * pairs + h0;
                 const double sp = scl[p];
                 double *restrict bp = blk + p * wid;
-#pragma omp simd
+GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++) {
-                    const float v = rp[e];
-                    col_nz[e] |= (unsigned char)(v != 0.0f);
-                    bp[e] = sp * (double)v;
+                    const double v = wide_in ? ((const double *)raw)[at + e] : (double)((const float *)raw)[at + e];
+                    col_nz[e] |= (unsigned char)(v != 0.0);
+                    bp[e] = sp * v;
                 }
             }
             int nz_idx[TRSM_NB], n_nz = 0;
@@ -218,11 +227,9 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
             if (n_nz == wid) {
                 blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
                 for (int64_t p = 0; p < n; p++) {
-                    float *restrict rp = raw + p * pairs + h0;
                     const double *restrict bp = blk + p * wid;
-#pragma omp simd
                     for (int64_t e = 0; e < wid; e++)
-                        rp[e] = (float)bp[e];
+                        put_raw(raw, wide_in, p * pairs + h0 + e, bp[e]);
                 }
             } else {
                 for (int64_t p = 0; p < n; p++) {
@@ -233,10 +240,9 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 }
                 blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, n_nz, 1.0, mf->low, n, blk, n_nz);
                 for (int64_t p = 0; p < n; p++) {
-                    float *rp = raw + p * pairs + h0;
                     const double *bp = blk + p * n_nz;
                     for (int k = 0; k < n_nz; k++)
-                        rp[nz_idx[k]] = (float)bp[k];
+                        put_raw(raw, wide_in, p * pairs + h0 + nz_idx[k], bp[k]);
                 }
             }
         }
@@ -273,7 +279,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
                 for (int64_t p = 0; p < n; p++) {
                     const float s = (float)mf->scl[p];
                     float *restrict xp = x + p * m + h0;
-#pragma omp simd
+GDFT_SIMD_GCC(omp simd)
                     for (int64_t e = 0; e < wid; e++)
                         xp[e] *= s;
                 }
@@ -282,7 +288,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
             for (int64_t p = 0; p < n; p++) {
                 const float *restrict xp = x + p * m + h0;
                 double *restrict bp = blk + p * wid;
-#pragma omp simd
+GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++)
                     bp[e] = (double)xp[e];
             }
@@ -292,7 +298,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
                 const double sp = scl[p];
                 float *restrict xp = x + p * m + h0;
                 const double *restrict bp = blk + p * wid;
-#pragma omp simd
+GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++)
                     xp[e] = (float)(sp * bp[e]);
             }
@@ -312,8 +318,72 @@ int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, i
         gdft_df_facs(blas, raw, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
         return 0;
     }
-    if (raw_trsm(blas, mf, n * (n + 1) / 2, raw, nthreads))
+    if (raw_trsm(blas, mf, n * (n + 1) / 2, raw, 0, nthreads))
         return 1;
     gdft_unpack_ff(raw, mf->nfit, n, facs, nthreads);
+    return 0;
+}
+
+/* x (naux, m) <- R^T x and x <- R x in double, an exception to the float32 rule: both feed the exchange fitting
+ * response, whose differences along the near-null directions of the metric a float32 product loses entirely. The
+ * eigendecomposition fallback widens R. Both return 1 when scratch cannot be allocated. */
+static int rm12_apply(const gdft_blas *blas, const gdft_metfac *mf, int trans, int64_t m, const double *in,
+    double *out) {
+    const int64_t n = mf->naux, nfit = mf->nfit;
+    double *r = malloc((size_t)(n * nfit) * sizeof(double));
+    if (!r)
+        return 1;
+    for (int64_t e = 0; e < n * nfit; e++)
+        r[e] = (double)mf->rm12[e];
+    blas->dgemm(ROW_MAJOR, trans ? TRANS : NO_TRANS, NO_TRANS, trans ? nfit : n, m, trans ? n : nfit, 1.0, r, nfit,
+        in, m, 0.0, out, m);
+    free(r);
+    return 0;
+}
+
+int gdft_metfac_rtx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out,
+    int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    if (!mf->low)
+        return rm12_apply(blas, mf, 1, m, x, out);
+    if (raw_trsm(blas, mf, m, x, 1, nthreads))
+        return 1;
+    memcpy(out, x, (size_t)(mf->naux * m) * sizeof(double));
+    return 0;
+}
+
+int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out) {
+    GDFT_SPAN_FN("ints");
+    const int64_t n = mf->naux;
+    if (!mf->low)
+        return rm12_apply(blas, mf, 0, m, x, out);
+    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, m, 1.0, mf->low, n, x, m);
+    for (int64_t p = 0; p < n; p++)
+        for (int64_t e = 0; e < m; e++)
+            out[p * m + e] = mf->scl[p] * x[p * m + e];
+    return 0;
+}
+
+/* the same factors from raw integrals kept in double, which the solve needs: rounding them first is amplified by the
+ * inverse of the ill-conditioned metric into the two-electron weights of correlated second derivatives. raw is narrowed
+ * in place. */
+int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, float *facs,
+    int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    GDFT_SPAN_N("n", n);
+    const int64_t pairs = n * (n + 1) / 2;
+    if (mf->low && raw_trsm(blas, mf, pairs, raw, 1, nthreads))
+        return 1;
+    float *narrow = (float *)raw;
+    for (int64_t e = 0; e < mf->naux * pairs; e++) {
+        double val;
+        memcpy(&val, (const char *)raw + (size_t)e * sizeof(double), sizeof(val));
+        const float low = (float)val;
+        memcpy((char *)narrow + (size_t)e * sizeof(float), &low, sizeof(low));
+    }
+    if (!mf->low)
+        gdft_df_facs(blas, narrow, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
+    else
+        gdft_unpack_ff(narrow, mf->nfit, n, facs, nthreads);
     return 0;
 }

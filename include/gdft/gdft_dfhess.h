@@ -1,6 +1,7 @@
 /* Kernels of src/integrals/dfhess.c. */
 #pragma once
 #include "../gdft_drv.h"
+#include "gdft_blas.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -144,18 +145,18 @@ int gdft_df_mresp(const void *blas, int64_t naux, int64_t k, int64_t natom, int 
  * @param[in] natom Number of atoms.
  * @param[in] block Block size along the first occupied index @f$ i @f$.
  * @param[in] nthreads Number of OpenMP/BLAS threads.
- * @param[in] root Auxiliary metric inverse square root @f$ R @f$ (@f$ R R^\top = V^{-1} @f$), shape `(naux, nfit)`.
+ * @param[in] mf Auxiliary metric factor @f$ R @f$ (@f$ R R^\top = V^{-1} @f$).
  * @param[in] metric Auxiliary metric first derivatives @f$ D_x @f$, shape `(3, naux, naux)`.
  * @param[in] half Half-transformed 3-center derivatives, shape `(3, naux, n, o)`.
  * @param[in] pairs Occupied-pair 3-center derivatives, shape `(3, naux, o, o)`.
- * @param[in] coeff Occupied-pair fitting coefficients @f$ c_{P ij} @f$, shape `(naux, o, o)`.
+ * @param[in] fitpair Occupied pairs of the fitted factors @f$ (R^\top B)_{p ij} @f$, shape `(nfit, o, o)`.
  * @param[in] occ Occupied MO coefficients @f$ C_{\mu i} @f$, shape `(n, o)`.
  * @param[in] aux_atm Atom owner index for each auxiliary function, length `naux`.
  * @param[in] fn_atm Atom owner index for each AO function, length `n`.
  * @param[out] gram Symmetric exchange fitting-response Gram matrix, shape `(3 * natom, 3 * natom)` row-major.
  * @return 0 on success, or `1` if temporary allocation fails.
  */
-int gdft_df_gram(const void *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom, int64_t blk, int nthreads, const float *root, const float *metric, const float *half, const float *pairs, const float *coeff, const float *occ, const int64_t *aux_atm, const int64_t *fn_atm, float *gram);
+int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom, int64_t blk, int nthreads, const gdft_metfac *mf, const double *metric, const float *half, const float *pairs, const float *fitpair, const float *occ, const int64_t *aux_atm, const int64_t *fn_atm, float *gram);
 /**
  * @brief Accumulate 3-center and 2-center density-fitted second-derivative contributions into the nuclear Hessian.
  *

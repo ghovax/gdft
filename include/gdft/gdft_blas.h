@@ -65,6 +65,14 @@ void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, 
 void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, float *x, int64_t cnt);
 /** @brief x (naux, m) <- R x in place (Cholesky factors only). */
 void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, float *x, int64_t nthreads);
+/** @brief out (nfit, m) = R^T x of x (naux, m) in double; x is overwritten. Returns 0 on success. */
+int gdft_metfac_rtx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out,
+    int64_t nthreads);
+/** @brief out (naux, m) = R x of x (nfit, m) in double; x is overwritten. Returns 0 on success. */
+int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out);
 /** @brief facs (nfit, n, n) = R^T raw; the Cholesky path overwrites raw (naux, pairs). Returns 0 on success. */
 int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, int64_t n, float *facs,
+    int64_t nthreads);
+/** @brief gdft_metfac_facs with the raw integrals kept in double, the metric-solve exception to float32. */
+int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, float *facs,
     int64_t nthreads);

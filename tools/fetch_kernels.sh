@@ -153,6 +153,6 @@ build_lib "$XC_NAME" \
     -DDISABLE_FORTRAN=ON \
     -DENABLE_FORTRAN=OFF \
     -DENABLE_PYTHON=OFF \
-    -DDISABLE_KXC=ON \
+    -DDISABLE_KXC=OFF \
     -DDISABLE_LXC=ON
 if [ "$DRYRUN" -eq 0 ]; then log "installed libcint + libxc to $PREFIX (headers: include/cint.h include/xc.h)"; fi

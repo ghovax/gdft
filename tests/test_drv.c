@@ -340,8 +340,11 @@ static int run_input_text(const char *text, const char *scratch, char *log, size
     int status = 0, got;
     while (!status && (got = gjf_next(&cur, &in, err, sizeof(err))) != 0)
         status = got < 0 ? -1 : g16_run(out, &in, scratch, "/opt/gdft/g16", 2);
-    rewind(out);
-    const size_t n = fread(log, 1, cap - 1, out);
+    /* the status of a run that is meant to fail leaves its log to be read */
+    const int lost = fseek(out, 0, SEEK_SET) != 0;
+    const size_t n = lost ? 0 : fread(log, 1, cap - 1, out);
+    if (lost)
+        status = -1;
     log[n] = '\0';
     fclose(out);
     return status;
@@ -2604,6 +2607,21 @@ static void t_drv_td_suite(void) {
     printf("td_suite: 10 excitation + 10 gradient FD cases passed\n");
 }
 
+/* Cholesky of hess + shift I, n <= 15: fails exactly when an eigenvalue lies below -shift. */
+static int shifted_is_positive(const double *hess, int n, double shift) {
+    double low[15 * 15] = { 0 };
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j <= i; j++) {
+            double sum = hess[i * n + j] + (i == j ? shift : 0.0);
+            for (int k = 0; k < j; k++)
+                sum -= low[i * n + k] * low[j * n + k];
+            if (i == j && sum <= 0.0)
+                return 0;
+            low[i * n + j] = i == j ? sqrt(sum) : sum / low[j * n + j];
+        }
+    return 1;
+}
+
 static void t_drv_opt_ts_suite(void) {
     /* 10 varied minima optimizations */
     static const char *const OPT_ROUTES[] = {
@@ -2697,11 +2715,8 @@ static void t_drv_opt_ts_suite(void) {
         gdft_res fres = { .freq = &fq, .grad = grad };
         job.xyz = xyz;
         ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &fres), 0);
-        /* Verify saddle point: at least one negative Hessian diagonal or off-diag curvature */
-        double min_diag = 1e9;
-        for (int k = 0; k < nx; k++)
-            if (hess[k * nx + k] < min_diag) min_diag = hess[k * nx + k];
-        ASSERT_TRUE(min_diag < -1e-3);
+        /* a saddle point has an eigenvalue below -1e-3; its diagonal depends on how the optimizer left the molecule oriented */
+        ASSERT_TRUE(!shifted_is_positive(hess, nx, 1e-3));
         g16_func_close(fn);
     }
     printf("opt_ts_suite: 10 minima + 10 TS saddle points passed\n");
