@@ -16,6 +16,19 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 /* Types, limits, and small helpers shared by every unit of the library.
  *
@@ -135,8 +148,8 @@ INTERNAL void run_pass(pass_t *job, int nthreads, wrk_fn wrk);
 /* Small dense helpers for the nuclear Hessian. */
 
 /* out[i, f, p] = sum_k values[k, f, p] weights[i, k, p] over the leading ncomp components. */
-void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, const float *wts, int64_t nitem,
-    float *out) {
+void gdft_xc_combine(const float *restrict vals, int64_t ncomp, int64_t nf, int64_t np, const float *restrict wts, int64_t nitem,
+    float *restrict out) {
     GDFT_SPAN_FN("xc");
     for (int64_t i = 0; i < nitem; i++)
         for (int64_t f = 0; f < nf; f++) {
@@ -154,7 +167,7 @@ void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, c
 }
 
 /* target[ix_(indices, indices)] += block for every matrix of a stack. */
-void gdft_xc_sadd(float *tgt, int64_t n, const int64_t *idx, int64_t m, const float *blk,
+void gdft_xc_sadd(float *tgt, int64_t n, const int64_t *restrict idx, int64_t m, const float *blk,
     int64_t count) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("n", n);
@@ -208,19 +221,19 @@ static inline void occ_rows(const int64_t *fns, int64_t na, int64_t no, const fl
     }
 }
 
-static void scatter_square(const int64_t *fns, int64_t na, int64_t n, const float *blk, float *tgt) {
+static void scatter_square(const int64_t *restrict fns, int64_t na, int64_t n, const float *blk, float *tgt) {
     for (int64_t i = 0; i < na; i++)
         add_cols(fns, na, blk + i * na, tgt + fns[i] * n);
 }
 
-void xc_gather(const float *d, int64_t n, const int64_t *fns, int64_t na, float *out) {
+void xc_gather(const float *d, int64_t n, const int64_t *restrict fns, int64_t na, float *out) {
     for (int64_t i = 0; i < na; i++)
         gather_cols(fns, na, d + fns[i] * n, out + i * na);
 }
 
 /* rho, gradient, and tau of one symmetric density from basis values, in orbital space when that is cheaper. */
-void blk_dens(const gdft_blas *blas, const eval_t *e, dens_t *s, const float *phi, int64_t n, int64_t na,
-    int64_t np, int level, const float *d, const float *occ, int64_t no, vals_t *v) {
+void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *restrict s, const float *phi, int64_t n, int64_t na,
+    int64_t np, int level, const float *d, const float *occ, int64_t no, vals_t *restrict v) {
     const int ncomp = level ? 4 : 1;
     memset(v->rho, 0, sizeof(float) * (size_t)np);
     memset(v->tau, 0, sizeof(float) * (size_t)np);
@@ -319,7 +332,7 @@ static void dens_wrk(void *ctx, int thr) {
 }
 
 /* Densities, gradients, and kinetic-energy densities of symmetric matrices: output (nmat, 5, npoint). */
-int gdft_xc_dens(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nmat, int level,
+int gdft_xc_dens(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nmat, int level,
     const float *dens, int nthreads, float *output) {
     GDFT_SPAN_FN("xc");
     memset(output, 0, (size_t)(nmat * 5 * grid->blks[grid->nblk]) * sizeof(float));
@@ -347,7 +360,7 @@ typedef struct {
     int failed;
 } direct_job_t;
 
-static void direct_pts(const direct_job_t *job, int64_t batch, float *xyz, int64_t *h0, int64_t *np) {
+static void direct_pts(const direct_job_t *job, int64_t batch, float *xyz, int64_t *restrict h0, int64_t *restrict np) {
     *h0 = batch * job->wid;
     *np = job->npt - *h0 < job->wid ? job->npt - *h0 : job->wid;
     for (int a = 0; a < 3; a++)
@@ -374,8 +387,8 @@ static void eval_wrk(void *ctx, int thr) {
 }
 
 /* out: (ncomp, nactive, npoint); points: (3, npoint). */
-int gdft_xc_bas_eval(const gdft_xcbas *b, const float *pts, int64_t npt, int64_t width, int order,
-    const int64_t *shs, int64_t nact_sh, int64_t nact, int nthreads, float *out) {
+int gdft_xc_bas_eval(const gdft_xcbas *restrict b, const float *pts, int64_t npt, int64_t width, int order,
+    const int64_t *restrict shs, int64_t nact_sh, int64_t nact, int nthreads, float *out) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("npt", npt);
     direct_job_t job = { .b = b, .pts = pts, .npt = npt, .wid = width < CHUNK ? width : CHUNK, .nact_sh = nact_sh, .nact = nact, .shs = shs, .ord = order, .out = out };
@@ -478,8 +491,8 @@ static void proj2_wrk(void *ctx, int thr) { proj_wrk_gen(ctx, thr, 1); }
 
 /* second = 0: rows (3, nactive) of first (and, order 2, second) derivative sums;
  * second = 1: rows (6, nactive) of second (and, order 3, third) derivative sums. */
-int gdft_xc_bas_proj(const gdft_xcbas *b, const float *pts, int64_t npt, int64_t width, int order, int h1,
-    const int64_t *shs, int64_t nact_sh, int64_t nact, const int64_t *axes,
+int gdft_xc_bas_proj(const gdft_xcbas *restrict b, const float *pts, int64_t npt, int64_t width, int order, int h1,
+    const int64_t *restrict shs, int64_t nact_sh, int64_t nact, const int64_t *restrict axes,
     int64_t nspin, const float *grad, const float *hess, const float *wts,
     const float *axis_tgts, int nthreads, float *out) {
     GDFT_SPAN_FN("xc");
@@ -620,7 +633,7 @@ static void xcfun_wrk(void *ctx, int thr) {
 }
 
 /* Functional values on a whole grid, point-major. */
-void gdft_xc_eval(const gdft_xcfun *xc, int64_t nspin, int64_t np, const float *rho, const float *sigma,
+void gdft_xc_eval(const gdft_xcfun *restrict xc, int64_t nspin, int64_t np, const float *rho, const float *sigma,
     const float *tau, float *exc, float *vr, float *vs, float *vt, int nthreads) {
     GDFT_SPAN_FN("xc");
     func_job_t job = { xc, consts(), nspin, np, rho, sigma, tau, exc, vr, vs, vt, 0 };
@@ -631,8 +644,8 @@ void gdft_xc_eval(const gdft_xcfun *xc, int64_t nspin, int64_t np, const float *
  * rho (np, 2) and sigma (np, 3) in, and the potential (np, 2), gradient derivative (np, 3), density second
  * derivative (np, 3), density-gradient derivative (np, 6), and gradient second derivative (np, 6) out. The caller
  * zeroes what a level does not fill. The wide array below is the only double staging, forced by libxc's ABI. */
-int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, const float *sigma,
-    const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv,
+int gdft_xc_kernel(const void *restrict handle, int gga, int64_t np, const float *rho, const float *sigma,
+    const void *restrict vxc_fn, const void *restrict fxc_fn, float *vpot, float *grad_deriv,
     float *d2rho, float *drho_dsig,
     float *d2sig) {
     GDFT_SPAN_FN("xc");
@@ -689,8 +702,8 @@ typedef void (*lda_kxc_fn)(const void *, size_t, const double *, double *);
 typedef void (*gga_kxc_fn)(const void *, size_t, const double *, const double *, double *, double *, double *, double *);
 
 /* kxc contracted with one change of (rho, sigma), in libxc's polarized layout; the double staging is libxc's ABI */
-int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho,
-    const float *dsig, const void *kxc_fn, float *d_rr, float *d_rs, float *d_ss) {
+int gdft_xc_kxc_dir(const void *restrict handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho,
+    const float *dsig, const void *restrict kxc_fn, float *d_rr, float *d_rs, float *d_ss) {
     GDFT_SPAN_FN("xc");
     static const int R3[3][2] = { { 0, 1 }, { 1, 2 }, { 2, 3 } };
     static const int SYM[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
@@ -740,8 +753,8 @@ int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const float *rho, c
 }
 
 /* Directional derivative of fxc along (drho, dsig) via double-precision central FD of libxc fxc (libxc ABI exception). */
-int gdft_xc_kxc_dir_fd(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho,
-    const float *dsig, const void *fxc_fn, float *d_rr, float *d_rs, float *d_ss) {
+int gdft_xc_kxc_dir_fd(const void *restrict handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho,
+    const float *dsig, const void *restrict fxc_fn, float *d_rr, float *d_rs, float *d_ss) {
     GDFT_SPAN_FN("xc");
     const size_t pts = (size_t)np;
     /* Buffers: rp(2), rm(2), sp(3), sm(3), h(1), rr_p(3), rr_m(3), rs_p(6), rs_m(6), ss_p(6), ss_m(6) = 41 doubles/pt */
@@ -827,8 +840,8 @@ typedef void (*mgga_vxc_fn)(const void *, size_t, const double *, const double *
 typedef void (*mgga_fxc_fn)(const void *, size_t, const double *, const double *, const double *, const double *,
     double *, double *, double *, double *, double *, double *, double *, double *, double *, double *);
 
-int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const float *sigma, const float *tau,
-    const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *vtau, float *d2rho,
+int gdft_xc_mgga_kernel(const void *restrict handle, int64_t np, const float *rho, const float *sigma, const float *tau,
+    const void *restrict vxc_fn, const void *restrict fxc_fn, float *vpot, float *grad_deriv, float *vtau, float *d2rho,
     float *drho_dsig, float *d2rhotau, float *d2sig, float *d2sigtau, float *d2tau2) {
     GDFT_SPAN_FN("xc");
     const size_t pts = (size_t)np;
@@ -866,8 +879,8 @@ int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const 
     return 0;
 }
 
-void blk_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, int level, int64_t np,
-    const vals_t *v, deriv_t *d) {
+void blk_xcfun(const gdft_xcfun *restrict xc, const const_t *k, int64_t nspin, int level, int64_t np,
+    const vals_t *restrict v, deriv_t *restrict d) {
     float rho[2 * CHUNK], sigma[3 * CHUNK], tau[2 * CHUNK];
     for (int64_t s = 0; s < nspin; s++)
         for (int64_t p = 0; p < np; p++) {
@@ -894,8 +907,8 @@ static const int GRAD_PAIR[3][3] = { { 4, 5, 6 }, { 5, 7, 8 }, { 6, 8, 9 } };
 
 /* r_{mu a} += sum_p d_a phi_mu (D z)_mu + sum_b d_a d_b phi_mu (vg_b (D phi)_mu + vt/2 (D d_b phi)_mu).
  * s->dsub holds the block of D; z, t, h: (na, np); u: (3, na, np). */
-static void grad_blk(const gdft_blas *blas, const eval_t *e, const dens_t *s, const float *phi, int64_t na,
-    int64_t np, int level, const wtd_t *w, float *z, float *t, float *h, float *u,
+static void grad_blk(const gdft_blas *restrict blas, const eval_t *restrict e, const dens_t *restrict s, const float *phi, int64_t na,
+    int64_t np, int level, const wtd_t *restrict w, float *z, float *t, float *h, float *u,
     float *rows) {
     for (int64_t i = 0; i < na; i++) {
         float *restrict zr = z + i * np;
@@ -981,7 +994,7 @@ static void grad_wrk(void *ctx, int thr) {
     }
 }
 
-static int run_grad(pass_t *job, int nthreads, float *rows) {
+static int run_grad(pass_t *restrict job, int nthreads, float *rows) {
     const int64_t count = job->basis->nao * 3;
     job->parts = fscr(1, nthreads * count);
     job->stride = count;
@@ -994,8 +1007,8 @@ static int run_grad(pass_t *job, int nthreads, float *rows) {
 }
 
 /* Nuclear-gradient rows (n, 3) of the XC energy without grid-weight derivatives. */
-int gdft_xc_grad(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_xcfun *xc, const gdft_blas *blas, int64_t nspin,
-    int level, const float *dens, const float *const *occ_ptrs, const int64_t *nocc, int nthreads,
+int gdft_xc_grad(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin,
+    int level, const float *dens, const float *const *occ_ptrs, const int64_t *restrict nocc, int nthreads,
     float *rows) {
     GDFT_SPAN_FN("xc");
     pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc };
@@ -1003,7 +1016,7 @@ int gdft_xc_grad(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_xc
 }
 
 /* The same projection of nterm pairs of densities (nterm, n, n) and fields (nterm, 5, npoint). */
-int gdft_xc_gfld(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nterm, int level,
+int gdft_xc_gfld(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nterm, int level,
     const float *dens, const float *fields, int nthreads, float *rows) {
     GDFT_SPAN_FN("xc");
     pass_t job = { .basis = basis, .grid = grid, .blas = blas, .nmat = nterm, .level = level, .dens = dens, .fields = fields };
@@ -1014,7 +1027,7 @@ int gdft_xc_gfld(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_bl
  * cache. A block carries the functions whose value or gradient exceeds the value cutoff somewhere on it; every pass
  * works on that list, whether it reads the values from the cache or evaluates them. */
 
-int eval_scr(eval_t *e, const gdft_xcbas *b, int order) {
+int eval_scr(eval_t *restrict e, const gdft_xcbas *restrict b, int order) {
     e->phi = fscr(4, comp_cnt(order) * b->nao * CHUNK);
     e->mono = fscr(5, b->nmono_tot * CHUNK);
     e->fns = (int64_t *)iscr(6, b->nao);
@@ -1023,7 +1036,7 @@ int eval_scr(eval_t *e, const gdft_xcbas *b, int order) {
     return e->phi && e->mono && e->fns && e->shs && e->geom;
 }
 
-void blk_pts(const gdft_xcgrid *g, int64_t blk, float *xyz, int64_t *np) {
+void blk_pts(const gdft_xcgrid *restrict g, int64_t blk, float *xyz, int64_t *restrict np) {
     const int64_t h0 = g->blks[blk];
     *np = g->blks[blk + 1] - h0;
     for (int64_t p = 0; p < *np; p++)
@@ -1033,7 +1046,7 @@ void blk_pts(const gdft_xcgrid *g, int64_t blk, float *xyz, int64_t *np) {
 
 /* Move the kept rows of every component of phi (ncomp, from, np) to the front: (ncomp, to, np), kept a subsequence of
  * the evaluated list, so destinations never pass sources. */
-static void pack_idx(float *phi, int ncomp, const int64_t *eval, int64_t from, const int64_t *kept, int64_t to,
+static void pack_idx(float *phi, int ncomp, const int64_t *restrict eval, int64_t from, const int64_t *restrict kept, int64_t to,
     int64_t np) {
     if (from == to)
         return;
@@ -1046,7 +1059,7 @@ static void pack_idx(float *phi, int ncomp, const int64_t *eval, int64_t from, c
 }
 
 /* Evaluate one block into out (ncomp, kept, np), going through the wider geometric list when it differs. */
-static void eval_kept(const gdft_xcbas *b, const gdft_xcgrid *g, eval_t *e, int64_t blk, int order, float *out) {
+static void eval_kept(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, eval_t *restrict e, int64_t blk, int order, float *out) {
     float xyz[3 * CHUNK] __attribute__((aligned(64)));
     int64_t np, nshell = 0;
     blk_pts(g, blk, xyz, &np);
@@ -1104,7 +1117,7 @@ static void scr_wrk(void *ctx, int thr) {
 }
 
 /* Geometric screening: the function count of the shells reaching every block. */
-int gdft_xc_scr(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads, int64_t *act) {
+int gdft_xc_scr(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, int nthreads, int64_t *restrict act) {
     GDFT_SPAN_FN("xc");
     grid_job_t job = { .b = b, .g = g, .act = act };
     parallel_run(nthreads, scr_wrk, &job);
@@ -1148,7 +1161,7 @@ static void select_wrk(void *ctx, int thr) {
 
 /* Keep, per block, the functions whose value or gradient exceeds cutoff somewhere: functions (sum of geometric counts,
  * each block's list at g->starts[block]) and their counts in active. */
-int gdft_xc_select(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads, float cut, int64_t *fns, int64_t *act) {
+int gdft_xc_select(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, int nthreads, float cut, int64_t *restrict fns, int64_t *restrict act) {
     GDFT_SPAN_FN("xc");
     grid_job_t job = { .b = b, .g = g, .act = act, .fns = fns, .cut = cut };
     parallel_run(nthreads, select_wrk, &job);
@@ -1173,7 +1186,7 @@ static void fill_wrk(void *ctx, int thr) {
     }
 }
 
-int gdft_xc_cache(const gdft_xcbas *b, const gdft_xcgrid *g, int nthreads) {
+int gdft_xc_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, int nthreads) {
     GDFT_SPAN_FN("xc");
     grid_job_t job = { .b = b, .g = g };
     parallel_run(nthreads, fill_wrk, &job);
@@ -1556,7 +1569,7 @@ typedef struct {
 enum { MAP_DIM = 10 };
 
 /* out[mu, p] = sum_{k < nk} w[k][p] phi[k][mu][p] */
-static void wtd_sum(int nk, int64_t na, int64_t np, const float *const *w, const float *const *phi, float *out) {
+static void wtd_sum(int nk, int64_t na, int64_t np, const float *const *w, const float *const *phi, float *restrict out) {
     for (int64_t i = 0; i < na; i++) {
         float *restrict r = out + i * np;
         for (int k = 0; k < nk; k++) {
@@ -1569,7 +1582,7 @@ static void wtd_sum(int nk, int64_t na, int64_t np, const float *const *w, const
     }
 }
 /* All terms of one density channel on one block; its density changes go to s->rho (3 natom, nc, CHUNK). */
-static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int64_t spin, const float *phi,
+static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, nuc_scr_t *restrict s, int64_t spin, const float *phi,
     int64_t na, int64_t np, const float *wts, const float *h0, float *mine) {
     const gdft_blas *blas = job->pass.blas;
     const int level = job->pass.level, gga = level > 0, mgga = level == 2;
@@ -1721,7 +1734,7 @@ static void spin_terms(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, int6
         }
 }
 
-void gdft_xc_map(int64_t dim, int64_t np, const float *map, int64_t mstride, const float *const *in,
+void gdft_xc_map(int64_t dim, int64_t np, const float *restrict map, int64_t mstride, const float *const *in,
     float *const *out) {
     for (int64_t u = 0; u < dim; u++) {
         float *restrict y = out[u];
@@ -1735,7 +1748,7 @@ void gdft_xc_map(int64_t dim, int64_t np, const float *map, int64_t mstride, con
 
 /* The potential responses of one block: apply the pointwise map to the density changes, add the response Hessian, and
  * accumulate M_x (the potential derivative is M_x + M_x^T) for every coordinate with a change on this block. */
-static void respond(const nuc_job_t *job, const eval_t *e, nuc_scr_t *s, const float *phi, int64_t na,
+static void respond(const nuc_job_t *restrict job, const eval_t *restrict e, nuc_scr_t *restrict s, const float *phi, int64_t na,
     int64_t np, const float *map, int64_t mstride, const float *wts, float *mine) {
     const gdft_blas *blas = job->pass.blas;
     const int level = job->pass.level, nc = level == 2 ? 5 : (level ? 4 : 1);
@@ -1821,7 +1834,7 @@ static void nuc_wrk(void *ctx, int thr) {
 }
 
 /* Assemble the Hessian (natom, natom, 3, 3) and the potential derivatives (nspin, 3 natom, n, n) from the sums. */
-static void finish(const nuc_job_t *job, const float *tot, int nthreads, float *hess, float *vpot) {
+static void finish(const nuc_job_t *restrict job, const float *tot, int nthreads, float *hess, float *vpot) {
     const int64_t n = job->pass.basis->nao, natom = job->natom, nspin = job->nspin, count = 3 * natom;
     const float *resp_part = tot + job->resp, *pair = tot + job->pair, *diag_part = tot + job->diag;
     for (int64_t A = 0; A < natom; A++)
@@ -1866,8 +1879,8 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin) {
 /* first: (nspin, nc, npoint) dF/drho and dF/dgrad per spin; map: (nspin * nc, nspin * nc, npoint) second-derivative
  * map of density changes (closed shell: alpha changes to alpha potentials). hessian: (natom, natom, 3, 3);
  * potentials: (nspin, 3 natom, n, n). */
-int gdft_xc_nuc(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nspin, int gga, int64_t natom,
-    const int64_t *atoms, const float *dens, const float *h0, const float *map, int nthreads,
+int gdft_xc_nuc(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nspin, int gga, int64_t natom,
+    const int64_t *restrict atoms, const float *dens, const float *h0, const float *map, int nthreads,
     float *hess, float *vpot) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("natom", natom);
@@ -1916,8 +1929,8 @@ void run_pass(pass_t *job, int nthreads, wrk_fn wrk) {
 /* XC potential matrices: from a functional at given densities, or from pointwise fields. */
 
 /* Add M of one block to target (n, n); the potential is M + M^T. z, vsub: (na, np) and (na, na) scratch. */
-static void vpot_blk(const gdft_blas *blas, const eval_t *e, const float *phi, int64_t n, int64_t na, int64_t np,
-    int level, const wtd_t *w, float *z, float *vsub, float *tgt) {
+static void vpot_blk(const gdft_blas *restrict blas, const eval_t *restrict e, const float *phi, int64_t n, int64_t na, int64_t np,
+    int level, const wtd_t *restrict w, float *z, float *vsub, float *tgt) {
     for (int64_t i = 0; i < na; i++) {
         float *restrict zr = z + i * np;
         const float *restrict v = phi + i * np;
@@ -2027,8 +2040,8 @@ static void vpot_wrk(void *ctx, int thr) {
 }
 
 /* Becke weight-derivative cross Hessian (dw_x * de_xc_y + sym) and skeleton Fock (dw_x * v_xc * phi_mu * phi_nu). */
-int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nspin, int level,
-    int64_t natom, const int64_t *atoms, const float *atom_xyz, const int64_t *own, const float *rad_wts,
+int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nspin, int level,
+    int64_t natom, const int64_t *restrict atoms, const float *atom_xyz, const int64_t *restrict own, const float *rad_wts,
     const float *inv_dist, const float *adj, const float *dens, const float *pot, int nthreads,
     double *hess, float *vpot) {
     GDFT_SPAN_FN("xc");
@@ -2043,7 +2056,13 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
     if (blas->set_threads && par_thr > 1)
         blas->set_threads(1);
     int failed = 0;
-#pragma omp parallel num_threads(par_thr) reduction(| : failed)
+    const int nth = par_thr > 1 ? par_thr : 1;
+    const size_t h_stride = ((size_t)(nx * nx) + 7u) & ~(size_t)7u;
+    const size_t v_stride = ((size_t)(nspin * nx * nn) + 15u) & ~(size_t)15u;
+    const gdft_mark wmark = gdft_arena_mark();
+    double *h_parts = gdft_take_zeros((size_t)nth * h_stride * sizeof(double));
+    float *v_parts = gdft_take_zeros((size_t)nth * v_stride * sizeof(float));
+#pragma omp parallel num_threads(nth) reduction(| : failed)
     {
         GDFT_SPAN_WORK("xc");
         const gdft_mark am = gdft_arena_mark();
@@ -2051,11 +2070,12 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
         if (!eval_scr(&e, basis, order)) {
             failed = 1;
         } else {
+            const int tid = gdft_tid();
             float *dw = gdft_take((size_t)(nx * CHUNK) * sizeof(float));
             float *de_xc = gdft_take((size_t)(nx * CHUNK) * sizeof(float));
             float *h_blk = gdft_take((size_t)(nx * nx) * sizeof(float));
-            double *h_loc = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
-            float *v_loc = gdft_take_zeros((size_t)(nspin * nx * nn) * sizeof(float));
+            double *h_loc = h_parts + (size_t)tid * h_stride;
+            float *v_loc = v_parts + (size_t)tid * v_stride;
             float *psub = gdft_take((size_t)(n * n) * sizeof(float));
             float *a0 = gdft_take((size_t)(n * CHUNK) * sizeof(float));
             float *ak = level ? gdft_take((size_t)(3 * n * CHUNK) * sizeof(float)) : NULL;
@@ -2170,19 +2190,23 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
                     for (int64_t y = 0; y < nx; y++)
                         h_loc[x * nx + y] += (double)h_blk[x * nx + y] + (double)h_blk[y * nx + x];
             }
-#pragma omp critical
-            {
-                for (int64_t A = 0; A < natom; A++)
-                    for (int64_t B = 0; B < natom; B++)
-                        for (int a = 0; a < 3; a++)
-                            for (int b = 0; b < 3; b++)
-                                hess[((A * natom + B) * 3 + a) * 3 + b] += h_loc[(3 * A + a) * nx + (3 * B + b)];
-                for (int64_t e_i = 0; e_i < nspin * nx * nn; e_i++)
-                    vpot[e_i] += v_loc[e_i];
-            }
         }
         gdft_arena_free(am);
     }
+    if (!failed) {
+        for (int t = 0; t < nth; t++) {
+            const double *h_loc = h_parts + (size_t)t * h_stride;
+            const float *v_loc = v_parts + (size_t)t * v_stride;
+            for (int64_t A = 0; A < natom; A++)
+                for (int64_t B = 0; B < natom; B++)
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++)
+                            hess[((A * natom + B) * 3 + a) * 3 + b] += h_loc[(3 * A + a) * nx + (3 * B + b)];
+            for (int64_t e_i = 0; e_i < nspin * nx * nn; e_i++)
+                vpot[e_i] += v_loc[e_i];
+        }
+    }
+    gdft_arena_free(wmark);
     if (blas->set_threads && saved > 0 && par_thr > 1)
         blas->set_threads(saved);
     return failed;
@@ -2190,8 +2214,8 @@ int gdft_xc_wt_hess(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft
 
 /* Evaluate the XC potential on a grid
  * density: (nspin, n, n); occupied[s]: (n, nocc[s]) or NULL. potential: (nspin, n, n); totals: {energy, electrons}. */
-int gdft_xc_vpot(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_xcfun *xc, const gdft_blas *blas, int64_t nspin,
-    int level, const float *dens, const float *const *occ_ptrs, const int64_t *nocc,
+int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin,
+    int level, const float *dens, const float *const *occ_ptrs, const int64_t *restrict nocc,
     int nthreads, float *vpot, float *tot) {
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n;
@@ -2244,7 +2268,7 @@ static void integ_wrk(void *ctx, int thr) {
 }
 
 /* Matrices sum_p w_p [v0 phi phi + vg . grad(phi phi) + vt/2 grad phi . grad phi] of fields (nmat, 5, npoint). */
-int gdft_xc_integrate(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int64_t nmat, int level,
+int gdft_xc_integrate(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nmat, int level,
     const float *fields, int nthreads, float *out) {
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n;
@@ -2282,7 +2306,7 @@ typedef struct {
 } resp_job_t;
 
 /* d[k][p] += sum_i a_i[p] psi[k][i][p] over the ncomp components of the occupied orbitals (component stride o rows). */
-static void occ_dens(int ncomp, int64_t o, int64_t np, const float *a, const float *psi, float *d) {
+static void occ_dens(int ncomp, int64_t o, int64_t np, const float *restrict a, const float *restrict psi, float *restrict d) {
     for (int k = 0; k < ncomp; k++) {
         float *restrict out = d + (int64_t)k * CHUNK;
         const float *p = psi + (int64_t)k * o * CHUNK;
@@ -2303,7 +2327,7 @@ static void occ_dens(int ncomp, int64_t o, int64_t np, const float *a, const flo
 }
 
 /* q_i = 2 s0 psi_i + sum_k s_k d_k psi_i; s holds ncomp rows of CHUNK points. */
-static void occ_wts(int ncomp, int64_t o, int64_t np, const float *s, const float *psi, float *q) {
+static void occ_wts(int ncomp, int64_t o, int64_t np, const float *restrict s, const float *restrict psi, float *restrict q) {
     for (int64_t i = 0; i < o; i++) {
         float *restrict out = q + i * CHUNK;
         const float *restrict p0 = psi + i * CHUNK;
@@ -2320,7 +2344,7 @@ static void occ_wts(int ncomp, int64_t o, int64_t np, const float *s, const floa
 }
 
 /* q_i = s psi_i over CHUNK-strided rows of occupied orbitals */
-static void occ_scl(int64_t o, int64_t np, const float *s, const float *psi, float *q) {
+static void occ_scl(int64_t o, int64_t np, const float *restrict s, const float *restrict psi, float *restrict q) {
     for (int64_t i = 0; i < o; i++) {
         float *restrict out = q + i * CHUNK;
         const float *restrict p0 = psi + i * CHUNK;
@@ -2447,8 +2471,8 @@ static void resp_wrk(void *ctx, int thr) {
  * kernel: (nc * nchannel, nc * nchannel, npoint), nc = 4 (GGA) or 1, at most two channels; maps (drho, dgrad) of all channels to the
  * (potential, vector) of all channels. Weights are applied here, the potential halved; batch is the number of trial
  * vectors streamed together. */
-int gdft_xc_resp(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int gga, int64_t nchan,
-    const float *const *occ_ptrs, const int64_t *no, int64_t count, const float *const *left,
+int gdft_xc_resp(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int gga, int64_t nchan,
+    const float *const *occ_ptrs, const int64_t *restrict no, int64_t count, const float *const *left,
     const float *kernel, int nthreads, int64_t batch, float *const *out) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("count", count);
@@ -2641,7 +2665,7 @@ static void resp_ao_wrk(void *ctx, int thr) {
     }
 }
 
-int gdft_xc_resp_ao(const gdft_xcbas *basis, const gdft_xcgrid *grid, const gdft_blas *blas, int gga, int nspin,
+int gdft_xc_resp_ao(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int gga, int nspin,
     int64_t count, const double *sym, const float *kernel, int nthreads, int64_t batch, double *out) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("count", count);
@@ -2751,10 +2775,10 @@ static void vecs_wrk(void *ctx, int thr) {
 
 /* GGA response potentials and gradient vectors. nin = 2: independent alpha and beta changes; nin = 1: closed shell
  * with beta = sign * alpha, alpha outputs only. */
-void gdft_xc_rvec(const float *h0, const float *rr, const float *rs, const float *ss,
-    const float *ground, int64_t nin, int64_t count, int64_t np, float sign,
-    const float *rho, const float *grad, int nthreads, float *vpot,
-    float *vec) {
+void gdft_xc_rvec(const float *restrict h0, const float *restrict rr, const float *restrict rs, const float *restrict ss,
+    const float *restrict ground, int64_t nin, int64_t count, int64_t np, float sign,
+    const float *restrict rho, const float *restrict grad, int nthreads, float *restrict vpot,
+    float *restrict vec) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("count", count);
     vec_job_t job = { h0, rr, rs, ss, ground, rho, grad, vpot, vec, count, np, nin, sign, 0 };
@@ -2941,7 +2965,7 @@ static void pair_wrk(void *ctx, int thr) {
 }
 
 /* 1/2 sum_ij (w rho)_i (w rho)_j Phi_ij of the VV10 kernel. */
-float gdft_xc_vv10(const float *x, const float *dens, const float *omega, const float *kappa, int64_t n,
+float gdft_xc_vv10(const float *restrict x, const float *restrict dens, const float *restrict omega, const float *restrict kappa, int64_t n,
     int nthreads) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("n", n);
@@ -2957,8 +2981,8 @@ float gdft_xc_vv10(const float *x, const float *dens, const float *omega, const 
 
 /* Weighted potentials from functional derivatives or from caller-supplied fields. */
 
-void blk_wts(int64_t nspin, int64_t spin, int level, int64_t np, const float *w, const deriv_t *d,
-    const vals_t *v, wtd_t *out) {
+void blk_wts(int64_t nspin, int64_t spin, int level, int64_t np, const float *w, const deriv_t *restrict d,
+    const vals_t *restrict v, wtd_t *restrict out) {
     SIMD for (int64_t p = 0; p < np; p++) out->v0[p] = w[p] * d->vr[p * nspin + spin];
     SIMD for (int64_t p = 0; p < np; p++) out->vt[p] = w[p] * d->vt[p * nspin + spin];
     for (int a = 0; a < 3; a++) {
@@ -2975,7 +2999,7 @@ void blk_wts(int64_t nspin, int64_t spin, int level, int64_t np, const float *w,
 
 /* Fields (5, npoint) = value, gradient, tau coefficients; multiplied by the quadrature weights. */
 void field_wts(const float *fields, int64_t npt, int64_t h0, int level, int64_t np, const float *w,
-    wtd_t *out) {
+    wtd_t *restrict out) {
     SIMD for (int64_t p = 0; p < np; p++) out->v0[p] = w[p] * fields[h0 + p];
     for (int a = 0; a < 3; a++) {
         if (level)

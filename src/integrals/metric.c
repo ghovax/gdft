@@ -13,6 +13,19 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 void gdft_unpack_ff(const float *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
 void gdft_df_facs(const gdft_blas *blas, const float *stor, const float *rm12, int64_t naux, int64_t nfit,
@@ -77,6 +90,20 @@ int64_t gdft_metric_ifac(const gdft_blas *blas, const double *metric, int64_t n,
     return kept;
 }
 
+static void *met_alloc64(size_t bytes) {
+    void *p = NULL;
+    if (posix_memalign(&p, 64, bytes ? bytes : 64))
+        return NULL;
+    return p;
+}
+
+static void *met_zalloc64(size_t bytes) {
+    void *p = met_alloc64(bytes);
+    if (p && bytes)
+        memset(p, 0, bytes);
+    return p;
+}
+
 void gdft_metfac_free(gdft_metfac *mf) {
     GDFT_SPAN_FN("ints");
     free(mf->low), free(mf->scl), free(mf->lowf), free(mf->rm12);
@@ -95,8 +122,8 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
     if (naux <= 0 || !finmet(metric, naux))
         return 0;
     const size_t n = (size_t)naux;
-    double *low = malloc(n * n * sizeof(double)), *scl = malloc(n * sizeof(double));
-    float *lowf = malloc(n * n * sizeof(float));
+    double *low = met_alloc64(n * n * sizeof(double)), *scl = met_alloc64(n * sizeof(double));
+    float *lowf = met_alloc64(n * n * sizeof(float));
     if (low && scl && lowf) {
         for (size_t i = 0; i < n; i++)
             scl[i] = 1.0 / sqrt(metric[i * n + i]);
@@ -129,7 +156,7 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
         }
     }
     free(low), free(scl), free(lowf);
-    mf->rm12 = calloc(n * n, sizeof(float));
+    mf->rm12 = met_zalloc64(n * n * sizeof(float));
     if (mf->rm12)
         mf->nfit = gdft_metric_ifac(blas, metric, naux, tol, mf->rm12, nthreads);
     if (mf->nfit <= 0)
@@ -183,24 +210,18 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+    const int nth_f = nthreads > 1 ? (int)nthreads : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("ints");
         double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
-        failed = !blk;
+        loc_fail = !blk;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t h0 = 0; h0 < pairs; h0 += TRSM_NB) {
-            if (failed)
+            if (loc_fail)
                 continue;
             const int64_t wid = pairs - h0 < TRSM_NB ? pairs - h0 : TRSM_NB;
             /* Skip AO pairs screened to zero by gdft_3c_pack: L^-1 * 0 = 0 identically. */
@@ -246,13 +267,11 @@ GDFT_SIMD_GCC(omp simd)
                 }
             }
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[gdft_tid() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (blas->set_threads)
         blas->set_threads(saved);
     return failed;
@@ -330,14 +349,17 @@ int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, float *raw, i
 static int rm12_apply(const gdft_blas *blas, const gdft_metfac *mf, int trans, int64_t m, const double *in,
     double *out) {
     const int64_t n = mf->naux, nfit = mf->nfit;
-    double *r = malloc((size_t)(n * nfit) * sizeof(double));
-    if (!r)
+    const gdft_mark mark = gdft_arena_mark();
+    double *r = gdft_take((size_t)(n * nfit) * sizeof(double));
+    if (!r) {
+        gdft_arena_free(mark);
         return 1;
+    }
     for (int64_t e = 0; e < n * nfit; e++)
         r[e] = (double)mf->rm12[e];
     blas->dgemm(ROW_MAJOR, trans ? TRANS : NO_TRANS, NO_TRANS, trans ? nfit : n, m, trans ? n : nfit, 1.0, r, nfit,
         in, m, 0.0, out, m);
-    free(r);
+    gdft_arena_free(mark);
     return 0;
 }
 

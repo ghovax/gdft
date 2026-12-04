@@ -49,27 +49,21 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     int64_t eff_chunk = chunk;
     while (eff_chunk > 8 && (2 * (size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(float) > (256u << 10) || (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))
         eff_chunk >>= 1;
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+    const int nth_f = nthreads > 1 ? nthreads : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("scf");
         float *half = gdft_scr(0, (size_t)(n * eff_chunk * o) * sizeof(float));
         float *part = gdft_scr(1, (size_t)(n * n) * sizeof(float));
         float *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(float));
         double *mine = parts + (size_t)thr_idx() * (size_t)(n * n);
-        failed = !half || !part || !flat;
+        loc_fail = !half || !part || !flat;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
-            if (failed)
+            if (loc_fail)
                 continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1.0f, facs + start * n * n, n, c, o, 0.0f, flat, o);
@@ -94,13 +88,11 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                     mi[j] += (double)pi[j];
             }
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[thr_idx() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (!failed)
         reduce(ex, parts, (int64_t)(n * n), nthreads);
     for (int64_t i = 0; i < n; i++)
@@ -125,24 +117,18 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+    const int nth_f = nthreads > 1 ? nthreads : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("scf");
         double *part = gdft_scr(0, (size_t)ROWS * COLS * sizeof(double));
-        failed = !part;
+        loc_fail = !part;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t h0 = 0; h0 < m; h0 += COLS) {
-            if (failed)
+            if (loc_fail)
                 continue;
             const int64_t wid = m - h0 < COLS ? m - h0 : COLS;
             for (int64_t blk = (n - 1) / ROWS; blk >= 0; blk--) {
@@ -153,13 +139,11 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
                     memcpy(x + (start + i) * m + h0, part + i * wid, (size_t)wid * sizeof(double));
             }
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[thr_idx() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (blas->set_threads)
         blas->set_threads(saved);
     return failed;
@@ -598,67 +582,60 @@ void gdft_scf_roks_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t closed
 #define GDFT_MAX_TEAM 256
 #else
 #endif
-float gdft_scf_max_f(int64_t cnt, const float *a) {
-#ifdef __EMSCRIPTEN__
-    float best = 0.0f, part[GDFT_MAX_TEAM] = { 0.0f };
-#pragma omp parallel if (cnt > 4096) num_threads(omp_get_max_threads() < GDFT_MAX_TEAM ? omp_get_max_threads() : GDFT_MAX_TEAM)
-#else
-    float best = 0.0f;
-#pragma omp parallel if (cnt > 4096)
+#ifndef GDFT_MAX_TEAM
+#define GDFT_MAX_TEAM 256
 #endif
+float gdft_scf_max_f(int64_t cnt, const float *a) {
+    float best = 0.0f;
+    int nth = 1;
+#ifdef _OPENMP
+    nth = omp_get_max_threads();
+    if (nth > GDFT_MAX_TEAM)
+        nth = GDFT_MAX_TEAM;
+    if (nth < 1)
+        nth = 1;
+#endif
+    float part_pad[GDFT_MAX_TEAM * 16] = { 0.0f };
+#pragma omp parallel if (cnt > 4096) num_threads(nth)
     {
         GDFT_SPAN_WORK("scf");
-#ifdef __EMSCRIPTEN__
-        /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
         float mine = 0.0f;
 #pragma omp for nowait
-#else
-#pragma omp for reduction(max : best) nowait
-#endif
         for (int64_t i = 0; i < cnt; i++) {
             const float v = fabsf(a[i]);
-#ifdef __EMSCRIPTEN__
             if (v > mine)
                 mine = v;
-#else
-            if (v > best)
-                best = v;
-#endif
         }
-#ifdef __EMSCRIPTEN__
-        /* each worker's maximum in a slot of its own: LLVM also crashes generating a critical section */
-        part[omp_get_thread_num() % GDFT_MAX_TEAM] = mine;
-#else
-#endif
+        part_pad[thr_idx() * 16] = mine;
     }
-#ifdef __EMSCRIPTEN__
-    for (int k = 0; k < GDFT_MAX_TEAM; k++)
-        if (part[k] > best)
-            best = part[k];
-#else
-#endif
+    for (int k = 0; k < nth; k++)
+        if (part_pad[k * 16] > best)
+            best = part_pad[k * 16];
     return best;
 }
 
 double gdft_scf_tr_f(int64_t cnt, const float *a, const float *b) {
     double sum = 0.0;
-#pragma omp parallel if (cnt > 4096)
+    int nth = 1;
+#ifdef _OPENMP
+    nth = omp_get_max_threads();
+    if (nth > GDFT_MAX_TEAM)
+        nth = GDFT_MAX_TEAM;
+    if (nth < 1)
+        nth = 1;
+#endif
+    double sum_pad[GDFT_MAX_TEAM * 8] = { 0.0 };
+#pragma omp parallel if (cnt > 4096) num_threads(nth)
     {
         GDFT_SPAN_WORK("scf");
-#ifdef __EMSCRIPTEN__
-        /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
         double mine = 0.0;
 #pragma omp for nowait
         for (int64_t i = 0; i < cnt; i++)
             mine += (double)a[i] * (double)b[i];
-#pragma omp atomic
-        sum += mine;
-#else
-#pragma omp for reduction(+ : sum) nowait
-        for (int64_t i = 0; i < cnt; i++)
-            sum += (double)a[i] * (double)b[i];
-#endif
+        sum_pad[thr_idx() * 8] = mine;
     }
+    for (int k = 0; k < nth; k++)
+        sum += sum_pad[k * 8];
     return sum;
 }
 

@@ -203,33 +203,27 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
         const float *restrict rp = res0 + k * dim;
         const float *restrict rm = res1 + k * dim;
         double np = 0.0, nm = 0.0;
-#pragma omp parallel num_threads(nthreads)
+        const int nth_n = nthreads > 1 ? (int)nthreads : 1;
+        const gdft_mark nmark = gdft_arena_mark();
+        double *norm_pad = gdft_take_zeros((size_t)(nth_n * 8) * sizeof(double));
+#pragma omp parallel num_threads(nth_n)
         {
             GDFT_SPAN_WORK("excited");
-#ifdef __EMSCRIPTEN__
-            /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
             double np_mine = 0.0, nm_mine = 0.0;
 #pragma omp for schedule(static) nowait
-#else
-#pragma omp for reduction(+ : np, nm) schedule(static) nowait
-#endif
             for (int64_t j = 0; j < dim; j++) {
-#ifdef __EMSCRIPTEN__
                 np_mine += (double)rp[j] * (double)rp[j];
                 nm_mine += (double)rm[j] * (double)rm[j];
-#else
-                np += (double)rp[j] * (double)rp[j];
-                nm += (double)rm[j] * (double)rm[j];
-#endif
             }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-            np += np_mine;
-#pragma omp atomic
-            nm += nm_mine;
-#else
-#endif
+            const int tid = (int)THREAD_ID();
+            norm_pad[tid * 8] = np_mine;
+            norm_pad[tid * 8 + 1] = nm_mine;
         }
+        for (int t = 0; t < nth_n; t++) {
+            np += norm_pad[t * 8];
+            nm += norm_pad[t * 8 + 1];
+        }
+        gdft_arena_free(nmark);
         np = sqrt(np);
         nm = sqrt(nm);
         const int keep_p = np >= 0.5 * nm;

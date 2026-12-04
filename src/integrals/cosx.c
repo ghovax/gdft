@@ -464,9 +464,23 @@ double gdft_cosx_pair_tol(const gdft_job *job) {
     return job->int_acc2e > 0.0 ? job->int_acc2e : _COSX_PAIR_TOL;
 }
 
-int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
-    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
-    const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads, double pair_tol) {
+static void *cosx_alloc64(size_t bytes) {
+    void *p = NULL;
+    if (posix_memalign(&p, 64, bytes ? bytes : 64))
+        return NULL;
+    return p;
+}
+
+static void *cosx_zalloc64(size_t bytes) {
+    void *p = cosx_alloc64(bytes);
+    if (p && bytes)
+        memset(p, 0, bytes);
+    return p;
+}
+
+int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci, const gdft_xcbas *restrict xcbas,
+    const gdft_xcgrid *restrict grid, const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *env,
+    const int64_t *restrict ao_offs, const double *schwarz, const double *S_d, int nthreads, double pair_tol) {
     GDFT_SPAN_FN("ints");
     memset(cx, 0, sizeof(*cx));
     const int64_t n = xcbas->nao, nn = n * n;
@@ -476,7 +490,7 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
     const int par_thr = (bl->set_threads || nthreads <= 1) ? nthreads : 1;
     const size_t nn_pad = gdft_rows((size_t)nn);
     float *M = gdft_take_zeros((size_t)nn * sizeof(float));
-    float *Q = malloc((size_t)nn * sizeof(float));
+    float *Q = cosx_alloc64((size_t)nn * sizeof(float));
     int64_t *ipiv = gdft_take((size_t)n * sizeof(int64_t));
     float *M_parts = gdft_take_zeros((size_t)par_thr * nn_pad * sizeof(float));
     if (!M || !Q || !ipiv || !M_parts) {
@@ -555,7 +569,7 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
         for (int b = a; b < nbas; b++)
             if (schwarz[a * nbas + b] > ptol)
                 cap++;
-    cosx_pair_t *pairs = calloc((size_t)(cap ? cap : 1), sizeof(cosx_pair_t));
+    cosx_pair_t *pairs = cosx_zalloc64((size_t)(cap ? cap : 1) * sizeof(cosx_pair_t));
     if (!pairs)
         return 1;
     int64_t npair = 0;
@@ -588,8 +602,8 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
             pr->ABy = (float)(A[1] - B[1]);
             pr->ABz = (float)(A[2] - B[2]);
             const double ab2 = (A[0] - B[0]) * (A[0] - B[0]) + (A[1] - B[1]) * (A[1] - B[1]) + (A[2] - B[2]) * (A[2] - B[2]);
-            cosx_prim_t *pbuf = malloc((size_t)(npa * npb) * sizeof(cosx_prim_t));
-            float *mp = calloc((size_t)(10 * nsa * nsb), sizeof(float));
+            cosx_prim_t *pbuf = cosx_alloc64((size_t)(npa * npb) * sizeof(cosx_prim_t));
+            float *mp = cosx_zalloc64((size_t)(10 * nsa * nsb) * sizeof(float));
             if (!pbuf || !mp) {
                 free(pbuf);
                 free(mp);
@@ -774,8 +788,8 @@ COSX_INLINE void accum_mp_blk(const float *restrict mp, int nsa, int nsb, int sa
     }
 }
 
-int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
-    const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
+int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci, const gdft_xcgrid *restrict grid,
+    const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *env, int env_len,
     const float *D_f, int nthreads, double *ex) {
     GDFT_SPAN_FN("scf");
     const int64_t n = cx->n, nn = n * n;
@@ -791,18 +805,12 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
     if (bl->set_threads && par_thr > 1)
         bl->set_threads(1);
     int failed = 0;
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(par_thr)
-#else
-#pragma omp parallel num_threads(par_thr) reduction(| : failed)
-#endif
+    const int nth_f = par_thr > 1 ? par_thr : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("scf");
         const gdft_mark tmark = gdft_arena_mark();
         const int thr = thr_idx();
@@ -814,13 +822,13 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
         double *cenv = cx->has_high_l ? gdft_take((size_t)env_len * sizeof(double)) : NULL;
         double *cbuf = cx->has_high_l ? gdft_take(256 * sizeof(double)) : NULL;
         if (!F_blk || !D_sub || !XY || !col_max || (cx->has_high_l && (!cenv || !cbuf)))
-            failed = 1;
+            loc_fail = 1;
         if (cenv)
             memcpy(cenv, env, (size_t)env_len * sizeof(double));
         float *K_sub = D_sub + n * n, *X = XY, *Y = XY + COSX_BLK_NP * n;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t blk = 0; blk < grid->nblk; blk++) {
-            if (failed)
+            if (loc_fail)
                 continue;
             const int64_t na = grid->act[blk], np_tot = grid->blks[blk + 1] - grid->blks[blk];
             if (!na || !np_tot)
@@ -1076,13 +1084,11 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
             }
         }
         gdft_arena_free(tmark);
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[thr_idx() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (bl->set_threads && saved_thr > 0 && par_thr > 1)
         bl->set_threads(saved_thr);
     if (failed)
@@ -1107,8 +1113,8 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
     return 0;
 }
 
-void gdft_cosx_vecs(const void *blas_p, int64_t nspin, int64_t n, int64_t act, int64_t npts,
-    const float *dens, const int64_t *idx, const float *vals, const float *df,
+void gdft_cosx_vecs(const void *restrict blas_p, int64_t nspin, int64_t n, int64_t act, int64_t npts,
+    const float *dens, const int64_t *restrict idx, const float *vals, const float *df,
     float *vecs) {
     const gdft_blas *blas = blas_p;
     GDFT_SPAN_FN("scf");
@@ -1134,8 +1140,8 @@ void gdft_cosx_vecs(const void *blas_p, int64_t nspin, int64_t n, int64_t act, i
     gdft_arena_free(mark);
 }
 
-void gdft_cosx_acc(const void *blas_p, int64_t nspin, int64_t n, int64_t act, int64_t npts,
-    const int64_t *idx, const float *vals, const float *df_bas,
+void gdft_cosx_acc(const void *restrict blas_p, int64_t nspin, int64_t n, int64_t act, int64_t npts,
+    const int64_t *restrict idx, const float *vals, const float *df_bas,
     const float *wts, const float *ctr, float *out) {
     const gdft_blas *blas = blas_p;
     GDFT_SPAN_FN("scf");

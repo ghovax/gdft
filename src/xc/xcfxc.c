@@ -385,8 +385,8 @@ static void b3lyp_run(const fxc_t *io, float wt, int64_t first, int64_t last) {
     FXC_LOOP(vwnrpa_pt(&o, 0.19f * wt, rho); lyp_pt(&o, 0.81f * wt, rho, sigma))
 }
 
-int gdft_xc_fxc(int kind, float wt, int64_t np, const float *rho, const float *sigma, int64_t stride, float *v0,
-    float *h0, float *rr, float *rs, float *ss, int nthreads) {
+int gdft_xc_fxc(int kind, float wt, int64_t np, const float *restrict rho, const float *restrict sigma, int64_t stride, float *restrict v0,
+    float *restrict h0, float *restrict rr, float *restrict rs, float *restrict ss, int nthreads) {
     void (*run)(const fxc_t *, float, int64_t, int64_t) = kind == GDFT_XC_SLATER ? slater_run
         : kind == GDFT_XC_PBE_X                                                  ? pbex_run
         : kind == GDFT_XC_PBE_C                                                  ? pbec_run

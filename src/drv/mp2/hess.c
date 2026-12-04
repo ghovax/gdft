@@ -1,4 +1,17 @@
 #include "priv.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 
 /* Subtract from the amplitude derivative txij the non-canonical couplings of pair (i, j), i and a of channel 1, j and b of
@@ -1172,12 +1185,19 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                 const float kx_fac = (ns == 1 ? 0.5f : 1.0f) * hyb;
                 const int saved_ve = bl->get_threads ? bl->get_threads() : 0;
                 if (bl->set_threads) bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nb > 1)
+                const int nth_v = (nthreads > 1 && nb > 1) ? nthreads : 1;
+                const size_t v_stride = ((size_t)(nxu * ns * nn) + 15u) & ~(size_t)15u;
+                const size_t r_stride = ((size_t)(nxu * naux) + 15u) & ~(size_t)15u;
+                const gdft_mark vmark = gdft_arena_mark();
+                float *v_parts = gdft_take_zeros((size_t)nth_v * v_stride * sizeof(float));
+                float *r_parts = gdft_take_zeros((size_t)nth_v * r_stride * sizeof(float));
+#pragma omp parallel num_threads(nth_v) if (nth_v > 1)
                 {
+                    const int tid = gdft_tid();
                     const gdft_mark tam = gdft_arena_mark();
                     float *mat = gdft_take((size_t)nn * sizeof(float));
-                    float *loc_v = gdft_take_zeros((size_t)(nxu * ns * nn) * sizeof(float));
-                    float *loc_r = gdft_take_zeros((size_t)(nxu * naux) * sizeof(float));
+                    float *loc_v = v_parts + (size_t)tid * v_stride;
+                    float *loc_r = r_parts + (size_t)tid * r_stride;
                     float *t1 = hyb != 0.0f ? gdft_take((size_t)nn * sizeof(float)) : NULL;
                     float *t2 = hyb != 0.0f ? gdft_take((size_t)nn * sizeof(float)) : NULL;
                     float *b0p = hyb != 0.0f ? gdft_take((size_t)(n * n) * sizeof(float)) : NULL;
@@ -1222,14 +1242,16 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                             }
                         }
                     }
-#pragma omp critical
-                    {
-                        for (int64_t e = 0; e < nxu * ns * nn; e++) vtot_exp_all[e] += loc_v[e];
-                        for (int64_t e = 0; e < nxu * naux; e++) j_rhs_c[e] += loc_r[e];
-                    }
                     (void)t1; (void)t2; (void)b0p;
                     gdft_arena_free(tam);
                 }
+                for (int t = 0; t < nth_v; t++) {
+                    const float *loc_v = v_parts + (size_t)t * v_stride;
+                    const float *loc_r = r_parts + (size_t)t * r_stride;
+                    for (int64_t e = 0; e < nxu * ns * nn; e++) vtot_exp_all[e] += loc_v[e];
+                    for (int64_t e = 0; e < nxu * naux; e++) j_rhs_c[e] += loc_r[e];
+                }
+                gdft_arena_free(vmark);
                 if (bl->set_threads && saved_ve > 0) bl->set_threads(saved_ve);
                 (void)kx_fac;
             }
@@ -1899,13 +1921,20 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                 }
             }
             /* Precompute bko_all, xo_0, xv_0 once across all nthreads (single pass over w->dfb). */
-#pragma omp parallel num_threads(nthreads)
+            const int nth_x = nthreads > 1 ? nthreads : 1;
+            const size_t xo_stride = ((size_t)(n * os) + 15u) & ~(size_t)15u;
+            const size_t xv_stride = ((size_t)(n * vs) + 15u) & ~(size_t)15u;
+            const gdft_mark xmark = gdft_arena_mark();
+            float *xo_parts = gdft_take_zeros((size_t)nth_x * xo_stride * sizeof(float));
+            float *xv_parts = gdft_take_zeros((size_t)nth_x * xv_stride * sizeof(float));
+#pragma omp parallel num_threads(nth_x)
             {
+                const int tid = gdft_tid();
                 const gdft_mark tm = gdft_arena_mark();
                 float *gv0 = gdft_take((size_t)(os * vs) * sizeof(float));
                 float *gn = gdft_take((size_t)(os * n) * sizeof(float));
-                float *xo_loc = gdft_take_zeros((size_t)(n * os) * sizeof(float));
-                float *xv_loc = gdft_take_zeros((size_t)(n * vs) * sizeof(float));
+                float *xo_loc = xo_parts + (size_t)tid * xo_stride;
+                float *xv_loc = xv_parts + (size_t)tid * xv_stride;
 #pragma omp for schedule(dynamic, 1)
                 for (int64_t p = 0; p < nfit; p++) {
                     const float *bp = w->dfb + p * nn;
@@ -1917,15 +1946,17 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0f, bp, n, co, os, 0.0f, bko, os);
                     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, vs, os, 4.0f, bko, os, gv0, vs, 1.0f, xv_loc, vs);
                 }
-#pragma omp critical
-                {
-                    for (int64_t e = 0; e < n * os; e++)
-                        xo_0[e] += xo_loc[e];
-                    for (int64_t e = 0; e < n * vs; e++)
-                        xv_0[e] += xv_loc[e];
-                }
                 gdft_arena_free(tm);
             }
+            for (int t = 0; t < nth_x; t++) {
+                const float *xo_loc = xo_parts + (size_t)t * xo_stride;
+                const float *xv_loc = xv_parts + (size_t)t * xv_stride;
+                for (int64_t e = 0; e < n * os; e++)
+                    xo_0[e] += xo_loc[e];
+                for (int64_t e = 0; e < n * vs; e++)
+                    xv_0[e] += xv_loc[e];
+            }
+            gdft_arena_free(xmark);
             /* Compute xo_x_all and xv_x_all in parallel over (x, p_tile) saturating all nthreads. */
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && nxu * p_tiles > 1)
             for (int64_t x = 0; x < nxu; x++) {

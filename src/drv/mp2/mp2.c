@@ -1,4 +1,17 @@
 #include "priv.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o, int64_t v,
     const float *store, const float *C, float *b_ov, int nthreads) {
@@ -239,24 +252,29 @@ int mp2_fock_resp(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
                 return -1;
             if (bl->set_threads)
                 bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+            const int nth_k = nthreads > 1 ? nthreads : 1;
+            const size_t k_stride = ((size_t)nn + 15u) & ~(size_t)15u;
+            const gdft_mark kmark = gdft_arena_mark();
+            float *k_parts = gdft_take_zeros((size_t)nth_k * k_stride * sizeof(float));
+#pragma omp parallel num_threads(nth_k)
             {
                 const gdft_mark tmark = gdft_arena_mark();
                 float *tmp = gdft_take((size_t)nn * sizeof(float));
-                float *loc = gdft_take_zeros((size_t)nn * sizeof(float));
+                float *loc = k_parts + (size_t)gdft_tid() * k_stride;
 #pragma omp for schedule(static) nowait
                 for (int64_t p = 0; p < nfit; p++) {
                     const float *bp = w->dfb + p * nn;
                     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, bp, n, p_ao[s], n, 0.0f, tmp, n);
                     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, tmp, n, bp, n, 1.0f, loc, n);
                 }
-#pragma omp critical
-                {
-                    for (int64_t e = 0; e < nn; e++)
-                        k_mat[e] += loc[e];
-                }
                 gdft_arena_free(tmark);
             }
+            for (int t = 0; t < nth_k; t++) {
+                const float *loc = k_parts + (size_t)t * k_stride;
+                for (int64_t e = 0; e < nn; e++)
+                    k_mat[e] += loc[e];
+            }
+            gdft_arena_free(kmark);
             if (bl->set_threads && saved > 0)
                 bl->set_threads(saved);
             for (int64_t e = 0; e < nn; e++)
@@ -469,10 +487,14 @@ int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, in
         const float ej = (float)eps[core + j];
         if (bl->set_threads)
             bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+        const int nth_p = nthreads > 1 ? nthreads : 1;
+        const size_t pv_stride = ((size_t)vv2 + 15u) & ~(size_t)15u;
+        const gdft_mark pmark = gdft_arena_mark();
+        float *pv_parts = gdft_take_zeros((size_t)nth_p * pv_stride * sizeof(float));
+#pragma omp parallel num_threads(nth_p)
         {
             const gdft_mark tmark = gdft_arena_mark();
-            float *pv_loc = gdft_take_zeros((size_t)vv2 * sizeof(float));
+            float *pv_loc = pv_parts + (size_t)gdft_tid() * pv_stride;
             float *ev = gdft_take((size_t)vv * sizeof(float));
             for (int64_t a = 0; a < vv; a++)
                 ev[a] = (float)eps[core + oo + a];
@@ -500,13 +522,14 @@ int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, in
                 bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, vv, vv, 1.0f, bj, vv, tti, vv, 1.0f,
                     gamma + i * nfit * vv, vv);
             }
-#pragma omp critical
-            {
-                for (int64_t e = 0; e < vv2; e++)
-                    p_vv[e] += pv_loc[e];
-            }
             gdft_arena_free(tmark);
         }
+        for (int t = 0; t < nth_p; t++) {
+            const float *pv_loc = pv_parts + (size_t)t * pv_stride;
+            for (int64_t e = 0; e < vv2; e++)
+                p_vv[e] += pv_loc[e];
+        }
+        gdft_arena_free(pmark);
         if (bl->set_threads)
             bl->set_threads(saved > 0 ? saved : nthreads);
         bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, oo, oo, vv2, -2.0f, tt_buf, vv2, t_buf, vv2, 1.0f, p_oo, oo);
@@ -533,10 +556,14 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
             const float ej = (float)es[core + j];
             if (bl->set_threads)
                 bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+            const int nth_s = nthreads > 1 ? nthreads : 1;
+            const size_t pv_stride = ((size_t)vs2 + 15u) & ~(size_t)15u;
+            const gdft_mark pmark = gdft_arena_mark();
+            float *pv_parts = gdft_take_zeros((size_t)nth_s * pv_stride * sizeof(float));
+#pragma omp parallel num_threads(nth_s)
             {
                 const gdft_mark tmark = gdft_arena_mark();
-                float *pv_loc = gdft_take_zeros((size_t)vs2 * sizeof(float));
+                float *pv_loc = pv_parts + (size_t)gdft_tid() * pv_stride;
                 float *k_loc = gdft_take((size_t)vs2 * sizeof(float));
                 float *ev = gdft_take((size_t)vs * sizeof(float));
                 for (int64_t a = 0; a < vs; a++)
@@ -563,13 +590,14 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
                     bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, vs, vs, 0.5f, bj, vs, ti, vs, 1.0f,
                         gamma[s] + i * nfit * vs, vs);
                 }
-#pragma omp critical
-                {
-                    for (int64_t e = 0; e < vs2; e++)
-                        p_vv[s][e] += pv_loc[e];
-                }
                 gdft_arena_free(tmark);
             }
+            for (int t = 0; t < nth_s; t++) {
+                const float *pv_loc = pv_parts + (size_t)t * pv_stride;
+                for (int64_t e = 0; e < vs2; e++)
+                    p_vv[s][e] += pv_loc[e];
+            }
+            gdft_arena_free(pmark);
             if (bl->set_threads)
                 bl->set_threads(saved > 0 ? saved : nthreads);
             bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, os, os, vs2, -0.5f, t_buf, vs2, t_buf, vs2, 1.0f, p_oo[s], os);
@@ -586,11 +614,18 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
             const float ej = (float)eps[n + core + j];
             if (bl->set_threads)
                 bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+            const int nth_ab = nthreads > 1 ? nthreads : 1;
+            const size_t pva_stride = ((size_t)(va * va) + 15u) & ~(size_t)15u;
+            const size_t pvb_stride = ((size_t)(vb * vb) + 15u) & ~(size_t)15u;
+            const gdft_mark pmark = gdft_arena_mark();
+            float *pva_parts = gdft_take_zeros((size_t)nth_ab * pva_stride * sizeof(float));
+            float *pvb_parts = gdft_take_zeros((size_t)nth_ab * pvb_stride * sizeof(float));
+#pragma omp parallel num_threads(nth_ab)
             {
+                const int tid = gdft_tid();
                 const gdft_mark tmark = gdft_arena_mark();
-                float *pva_loc = gdft_take_zeros((size_t)(va * va) * sizeof(float));
-                float *pvb_loc = gdft_take_zeros((size_t)(vb * vb) * sizeof(float));
+                float *pva_loc = pva_parts + (size_t)tid * pva_stride;
+                float *pvb_loc = pvb_parts + (size_t)tid * pvb_stride;
                 float *evb = gdft_take((size_t)vb * sizeof(float));
                 for (int64_t b = 0; b < vb; b++)
                     evb[b] = (float)eps[n + core + ob + b];
@@ -612,15 +647,17 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
                     bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, va, vb, 0.5f, bj, vb, ti, vb, 1.0f,
                         gamma[0] + i * nfit * va, va);
                 }
-#pragma omp critical
-                {
-                    for (int64_t e = 0; e < va * va; e++)
-                        p_vv[0][e] += pva_loc[e];
-                    for (int64_t e = 0; e < vb * vb; e++)
-                        p_vv[1][e] += pvb_loc[e];
-                }
                 gdft_arena_free(tmark);
             }
+            for (int t = 0; t < nth_ab; t++) {
+                const float *pva_loc = pva_parts + (size_t)t * pva_stride;
+                const float *pvb_loc = pvb_parts + (size_t)t * pvb_stride;
+                for (int64_t e = 0; e < va * va; e++)
+                    p_vv[0][e] += pva_loc[e];
+                for (int64_t e = 0; e < vb * vb; e++)
+                    p_vv[1][e] += pvb_loc[e];
+            }
+            gdft_arena_free(pmark);
             if (bl->set_threads)
                 bl->set_threads(saved > 0 ? saved : nthreads);
             bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, oa, oa, vab, -1.0f, t_buf, vab, t_buf, vab, 1.0f, p_oo[0], oa);

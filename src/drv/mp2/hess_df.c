@@ -1,6 +1,19 @@
 #include "priv.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
-static int mp2_hess_df_resp_c(const mp2_hess_ctx *ctx, double *c_out) {
+static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, double *c_out) {
     const gdft_wfn *w = ctx->w;
     const gdft_mol *m = ctx->m;
     const gdft_grid *grid = ctx->grid;
@@ -73,12 +86,16 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *ctx, double *c_out) {
                     for (int64_t sh = m->nbas; sh < d->nsh; sh++)
                         if (d->offs[sh + 1] - d->offs[sh] > max_ax) max_ax = d->offs[sh + 1] - d->offs[sh];
                     const int64_t blk_len = 3 * max_ao * max_ao * max_ax;
-#pragma omp parallel num_threads(nthreads) if (nthreads > 1)
+                    const int nth_r = nthreads > 1 ? nthreads : 1;
+                    const size_t r_stride = ((size_t)(2 * nxu * naux) + 7u) & ~(size_t)7u;
+                    const gdft_mark rmark = gdft_arena_mark();
+                    double *r_parts = gdft_take_zeros((size_t)nth_r * r_stride * sizeof(double));
+#pragma omp parallel num_threads(nth_r) if (nth_r > 1)
                     {
                         const gdft_mark tmark = gdft_arena_mark();
                         double *blk = gdft_take((size_t)blk_len * sizeof(double));
                         double *work = gdft_take((size_t)(w1 > 0 ? w1 : 1) * sizeof(double));
-                        double *loc_r = gdft_take_zeros((size_t)(2 * nxu * naux) * sizeof(double));
+                        double *loc_r = r_parts + (size_t)gdft_tid() * r_stride;
                         if (blk && work && loc_r) {
 #pragma omp for schedule(dynamic, 1)
                             for (int64_t ksh = m->nbas; ksh < d->nsh; ksh++) {
@@ -128,12 +145,15 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *ctx, double *c_out) {
                                     }
                                 }
                             }
-#pragma omp critical
-                            for (int64_t e = 0; e < 2 * nxu * naux; e++)
-                                rhs_c[e] += loc_r[e];
                         }
                         gdft_arena_free(tmark);
                     }
+                    for (int t = 0; t < nth_r; t++) {
+                        const double *loc_r = r_parts + (size_t)t * r_stride;
+                        for (int64_t e = 0; e < 2 * nxu * naux; e++)
+                            rhs_c[e] += loc_r[e];
+                    }
+                    gdft_arena_free(rmark);
                     if (opt_c) { ci->opt_del(&opt_c); opt_c = NULL; }
                     double *deriv2_c = calloc((size_t)(3 * naux * naux), sizeof(double));
                     double *v2_dbl = calloc((size_t)(nxu * naux * naux), sizeof(double));
@@ -258,7 +278,7 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *ctx, double *c_out) {
     return 0;
 }
 
-static void mp2_hess_wts0_fit(const mp2_hess_ctx *ctx, float *wts_0_fit, float *wts_0_aux) {
+static void mp2_hess_wts0_fit(const mp2_hess_ctx *restrict ctx, float *wts_0_fit, float *wts_0_aux) {
     const gdft_wfn *w = ctx->w;
     const gdft_job *job = ctx->job;
     const gdft_grid *grid = ctx->grid;
@@ -366,7 +386,7 @@ static void mp2_hess_wts0_fit(const mp2_hess_ctx *ctx, float *wts_0_fit, float *
 
 }
 
-static int mp2_hess_df_3c_resp(const mp2_hess_ctx *ctx, const double *c_out, const float *wts_0_fit, const float *wts_0_aux,
+static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const double *c_out, const float *wts_0_fit, const float *wts_0_aux,
     float *wts_x_fit, float *wts_x_aux) {
     int status = 0;
     const gdft_wfn *w = ctx->w;
@@ -884,7 +904,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *ctx, const double *c_out, con
             return status;
 }
 
-static int mp2_hess_df_2c_resp(const mp2_hess_ctx *ctx, const double *c_out, double wt, double *hess, double *dipd) {
+static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const double *c_out, double wt, double *hess, double *dipd) {
     const gdft_wfn *w = ctx->w;
     const gdft_job *job = ctx->job;
     const gdft_mol *m = ctx->m;
@@ -1115,7 +1135,7 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *ctx, const double *c_out, dou
     return status ? -1 : 0;
 }
 
-int mp2_hess_contract(mp2_hess_ctx *ctx, double wt, double *hess, double *dipd) {
+int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, double *dipd) {
     const int64_t nn = ctx->nn, nfit = ctx->nfit, naux = ctx->naux, nxu = ctx->nx_u;
     int status = mp2_hess_ptotx_wmp2x(ctx);
     if (!status)

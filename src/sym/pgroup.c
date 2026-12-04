@@ -1072,6 +1072,13 @@ int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, f
 }
 
 
+static void *pg_alloc64(size_t bytes) {
+    void *p = NULL;
+    if (posix_memalign(&p, 64, bytes ? bytes : 64))
+        return NULL;
+    return p;
+}
+
 void gdft_pg_orbits_free(gdft_pg_orb *o) {
     if (!o) return;
     free(o->u_map), free(o->rep_atm), free(o->atm_orbit), free(o->atm_g), free(o->perm), free(o->r_mat);
@@ -1083,11 +1090,11 @@ int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl
     gdft_pg pg;
     int ok = gdft_pg_find(natm, z, xyz, bl, tol, &pg) == 0 && pg.nabel > 1;
     int nabel = ok ? pg.nabel : 1;
-    int *perm = malloc((size_t)(nabel * natm) * sizeof(int));
-    float *r_mat = malloc((size_t)(nabel * 9) * sizeof(float));
-    int *orb = malloc((size_t)natm * sizeof(int));
-    int *atm_g = malloc((size_t)natm * sizeof(int));
-    int *rep_atm = malloc((size_t)natm * sizeof(int));
+    int *perm = pg_alloc64((size_t)(nabel * natm) * sizeof(int));
+    float *r_mat = pg_alloc64((size_t)(nabel * 9) * sizeof(float));
+    int *orb = pg_alloc64((size_t)natm * sizeof(int));
+    int *atm_g = pg_alloc64((size_t)natm * sizeof(int));
+    int *rep_atm = pg_alloc64((size_t)natm * sizeof(int));
     if (!perm || !r_mat || !orb || !atm_g || !rep_atm) {
         free(perm), free(r_mat), free(orb), free(atm_g), free(rep_atm);
         return -1;
@@ -1146,7 +1153,7 @@ int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl
         }
         nu++;
     }
-    int *u_map = malloc((size_t)(3 * nu) * sizeof(int));
+    int *u_map = pg_alloc64((size_t)(3 * nu) * sizeof(int));
     if (!u_map) {
         free(perm), free(r_mat), free(orb), free(atm_g), free(rep_atm);
         return -1;

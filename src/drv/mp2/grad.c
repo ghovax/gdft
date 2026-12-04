@@ -1,4 +1,17 @@
 #include "priv.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core, const int64_t *O,
     const int64_t *o, const int64_t *v, const int64_t *off, float *const *p_oo, float *const *p_vv,
@@ -37,12 +50,16 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
                 const int64_t kb = nfit - k0 < K_BLK ? nfit - k0 : K_BLK;
                 if (bl->set_threads)
                     bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+                const int nth = nthreads > 1 ? nthreads : 1;
+                const size_t xo_stride = ((size_t)(n * os) + 15u) & ~(size_t)15u;
+                const gdft_mark pmark = gdft_arena_mark();
+                float *xo_parts = gdft_take_zeros((size_t)nth * xo_stride * sizeof(float));
+#pragma omp parallel num_threads(nth)
                 {
                     const gdft_mark tmark = gdft_arena_mark();
                     float *gv = gdft_take((size_t)(os * vs) * sizeof(float));
                     float *gn = gdft_take((size_t)(os * n) * sizeof(float));
-                    float *xo_loc = gdft_take_zeros((size_t)(n * os) * sizeof(float));
+                    float *xo_loc = xo_parts + (size_t)gdft_tid() * xo_stride;
 #pragma omp for schedule(static)
                     for (int64_t kk = 0; kk < kb; kk++) {
                         const int64_t p = k0 + kk;
@@ -55,13 +72,14 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
                         bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, os, n, 4.0f, bp, n, gn, n, 1.0f, xo_loc, os);
                         memcpy(g_blk + kk * os * vs, gv, (size_t)(os * vs) * sizeof(float));
                     }
-#pragma omp critical
-                    {
-                        for (int64_t e = 0; e < n * os; e++)
-                            x_occ[e] += xo_loc[e];
-                    }
                     gdft_arena_free(tmark);
                 }
+                for (int t = 0; t < nth; t++) {
+                    const float *xo_loc = xo_parts + (size_t)t * xo_stride;
+                    for (int64_t e = 0; e < n * os; e++)
+                        x_occ[e] += xo_loc[e];
+                }
+                gdft_arena_free(pmark);
                 if (bl->set_threads)
                     bl->set_threads(saved > 0 ? saved : nthreads);
                 for (int64_t kk = 0; kk < kb; kk++)
