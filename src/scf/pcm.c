@@ -70,14 +70,6 @@ static inline int thr_idx(void) {
 #endif
 }
 
-/* Squared length of a Cartesian triplet. */
-static inline float square_len(const float delta[3]) {
-    float tot = 0.0f;
-    for (int axis = 0; axis < 3; axis++)
-        tot += delta[axis] * delta[axis];
-    return tot;
-}
-
 static inline float square_dist(const float *a, const float *b) {
     const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
     return x * x + y * y + z * z;
@@ -143,22 +135,6 @@ static inline void fill_row(const cloud_t *c, int64_t i, row_t *row) {
     }
     row->inv[i] = 0.0f;
     row->xi[i] = row->shape[i] = row->slp[i] = 0.0f;
-}
-
-/* The normals in structure-of-arrays form, taken from the arena; the caller releases the mark. */
-typedef struct {
-    const float *x, *y, *z;
-} field_t;
-
-static inline field_t field_take(const float *vecs, int64_t count) {
-    float *stor = gdft_take((size_t)(3 * count) * sizeof(float));
-    float *const xyz[3] = { stor, stor + count, stor + 2 * count };
-    for (int64_t i = 0; i < count; i++) {
-        const float *vec = vecs + 3 * i;
-        for (int axis = 0; axis < 3; axis++)
-            xyz[axis][i] = vec[axis];
-    }
-    return (field_t) { xyz[0], xyz[1], xyz[2] };
 }
 
 /* Add per-thread (natom, natom, 3, 3) accumulators into the output. */
@@ -264,7 +240,7 @@ void gdft_coul_hess(const float *pts, const float *expn, const int64_t *owners, 
         GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = partial + (int64_t)thr_idx() * size;
-#pragma omp for schedule(static)
+#pragma omp for schedule(guided)
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
             const int64_t atom = owners[i];
@@ -307,7 +283,7 @@ void gdft_dl_hess(const float *pts, const float *nrms, const float *expn, const 
         GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = partial + (int64_t)thr_idx() * size;
-#pragma omp for schedule(static)
+#pragma omp for schedule(guided)
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
             const int64_t atom = owners[i];
@@ -523,7 +499,7 @@ void gdft_nuc_v1(const float *pts, const float *expn, const int64_t *own,
 #pragma omp parallel num_threads(threads)
     {
         GDFT_SPAN_WORK("pcm");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t p = 0; p < npt; p++) {
             const int64_t owner = own[p];
             for (int64_t atom = 0; atom < natom; atom++) {
@@ -558,7 +534,7 @@ void gdft_nuc_vh(const float *pts, const float *expn, const int64_t *owners,
 #pragma omp parallel num_threads(threads)
     {
         GDFT_SPAN_WORK("pcm");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t p = 0; p < npt; p++) {
             float *own = partial + (int64_t)thr_idx() * size;
             const int64_t owner = owners[p];
@@ -783,7 +759,7 @@ void gdft_swig_sw(const float *pts, const int64_t *own, const float *ctrs, const
 #pragma omp parallel num_threads(threads)
     {
         GDFT_SPAN_WORK("pcm");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t p = 0; p < npt; p++) {
             float val = 1.0f;
             for (int64_t atom = 0; atom < natom; atom++) {
@@ -821,7 +797,7 @@ void gdft_iswig_sw(const float *pts, const int64_t *own, const float *ctrs, cons
 #pragma omp parallel num_threads(threads)
     {
         GDFT_SPAN_WORK("pcm");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t p = 0; p < npt; p++) {
             float val = 1.0f;
             const float expn = alpha[p];
@@ -887,7 +863,7 @@ void gdft_switch_deriv(const float *pts, const int64_t *own, const float *ctrs,
 #pragma omp parallel num_threads(threads)
     {
         GDFT_SPAN_WORK("pcm");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t p = 0; p < npt; p++) {
             const int64_t owner = own[p];
             for (int64_t atom = 0; atom < natom; atom++) {
@@ -923,7 +899,7 @@ void gdft_sw_hess(const float *pts, const int64_t *owners, const float *ctrs, co
         GDFT_SPAN_WORK("pcm");
         float *own = partial + (int64_t)thr_idx() * size;
         float *slopes = gdft_take((size_t)(3 * natom) * sizeof(float)); /* grad ln F of this point */
-#pragma omp for schedule(static)
+#pragma omp for schedule(guided)
         for (int64_t p = 0; p < npt; p++) {
             const float wt = wtd[p];
             if (wt == 0.0f)
@@ -1106,7 +1082,7 @@ void gdft_coul_vec(const float *pts, const float *expn, const int64_t *owners, c
         GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = loc + (int64_t)thr_idx() * wid;
-#pragma omp for schedule(static)
+#pragma omp for schedule(guided)
         for (int64_t i = 0; i < n; i++) {
             fill_row(&c, i, &row);
             memset(own, 0, (size_t)wid * sizeof(float));
@@ -1184,7 +1160,7 @@ void gdft_dl_vec(const float *pts, const float *nrms, const float *expn, const i
         GDFT_SPAN_WORK("pcm");
         row_t row = row_take(n);
         float *own = loc + (int64_t)thr_idx() * wid;
-#pragma omp for schedule(static)
+#pragma omp for schedule(guided)
         for (int64_t i = 0; i < n; i++) {
             /* the loop index i names the output point; for the transpose it is the column of D */
             fill_row(&c, i, &row);

@@ -187,7 +187,7 @@ void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *h0,
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t grp = 0; grp < ngrp; grp++)
             for (int64_t pos = bnds[grp]; pos < bnds[grp + 1]; pos++) {
                 const int64_t triple = order[pos];
@@ -214,7 +214,7 @@ void gdft_near_field(const double *blks, const int64_t *blk0, const int64_t *h0,
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t grp = 0; grp < ngrp; grp++) {
             const int64_t start = bnds[grp];
             if (start == bnds[grp + 1])
@@ -386,7 +386,7 @@ void gdft_pair_moms(const double *ctrs, SHS, const int64_t *h0, const int64_t *h
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 4)
+#pragma omp for schedule(guided)
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair], l = lmom[s], m = lmom[t];
             const int64_t nc = cart_cnt(l), mc = cart_cnt(m), ns = 2 * l + 1, ms = 2 * m + 1;
@@ -469,7 +469,7 @@ void gdft_pmom_grad(const double *ctrs, const int64_t *ao_off, SHS, const int64_
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 4) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t pair = 0; pair < npairs; pair++) {
             const int64_t s = h0[pair], t = h1[pair], l = lmom[s], m = lmom[t];
             const int64_t nc = cart_cnt(l), mc = cart_cnt(m), ns = 2 * l + 1, ms = 2 * m + 1;
@@ -615,7 +615,7 @@ void gdft_gather_proj(const double *moms, const double *vpot, const int64_t *ato
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t p = 0; p < cnt; p++)
             out[p] = dot(moms + p * comp, vpot + atoms[p] * comp, comp);
     }
@@ -628,7 +628,7 @@ void gdft_sym_stack(const double *half, int64_t cnt, int64_t n, double *out, int
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) collapse(2) nowait
+#pragma omp for schedule(guided) collapse(2) nowait
         for (int64_t c = 0; c < cnt; c++)
             for (int64_t i = 0; i < n; i++)
                 for (int64_t j = 0; j <= i; j++) {
@@ -662,7 +662,7 @@ void gdft_sh_moms(const int64_t *ao_off, SHS, int64_t nshell, const int64_t *com
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t sh = 0; sh < nshell; sh++) {
             const int64_t l = lmom[sh], nc = cart_cnt(l), ns = 2 * l + 1;
             const int64_t stride = l + 1, axis_size = (order + 1) * stride;
@@ -708,7 +708,7 @@ void gdft_sh_mgrad(const int64_t *ao_off, SHS, int64_t nshell, const int64_t *co
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t sh = 0; sh < nshell; sh++) {
             const int64_t l = lmom[sh], nc = cart_cnt(l), ns = 2 * l + 1;
             const int64_t stride = l + 2, axis_size = (order + 1) * stride;
@@ -899,7 +899,7 @@ void gdft_trans_far(const int64_t *bnds, int64_t ntgt, const int64_t *srcs, cons
     {
         GDFT_SPAN_WORK("ints");
         double *levels = scr(7, (max + 1) * tensor_cnt * LANES), *moms = scr(8, cnt * LANES);
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(guided)
         for (int64_t tgt = 0; tgt < ntgt; tgt++) {
             for (int64_t start = bnds[tgt]; start < bnds[tgt + 1]; start += LANES) {
                 const int64_t left = bnds[tgt + 1] - start, used = left < LANES ? left : LANES;

@@ -572,7 +572,7 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
     float *tmp_no = gdft_take((size_t)(n * o) * sizeof(float));
     float *tmp_nv = gdft_take((size_t)(n * v) * sizeof(float));
 
-#pragma omp parallel num_threads(nthreads)
+#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && (ov >= 4096 || n2 >= 4096))
     {
         GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
@@ -580,10 +580,6 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
             xp[k] = exc[k] + deexc[k];
             xm[k] = exc[k] - deexc[k];
         }
-    }
-#pragma omp parallel num_threads(nthreads)
-    {
-        GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
         for (int64_t k = 0; k < n2; k++) {
             vpot_sum[k] = vpot_unrel[k] + d3exc[k];

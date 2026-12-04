@@ -170,30 +170,33 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
             free(d_x[i]), free(d_e[i]);
         return -1;
     }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && o2 * v2 >= 4096)
-    for (int64_t k = 0; k < o; k++) {
-        for (int64_t l = 0; l < o; l++)
-            for (int64_t c = 0; c < v; c++)
-                for (int64_t d = 0; d < v; d++) {
-                    const float val = ERI(k, o + c, l, o + d);
-                    e_oovv_cd[(k * o + l) * v2 + c * v + d] = val;
-                    e_ovov_j[(k * v + c) * ov + l * v + d] = val;
-                    e_ovov_k[(k * v + d) * ov + l * v + c] = val;
-                }
-    }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && o2 * o * v >= 4096)
-    for (int64_t k = 0; k < o; k++) {
-        for (int64_t i = 0; i < o; i++)
+#pragma omp parallel num_threads(nth) if (nth > 1 && (o2 * v2 >= 4096 || o2 * o * v >= 4096 || v2 * v * o >= 4096))
+    {
+#pragma omp for collapse(2) schedule(static) nowait
+        for (int64_t k = 0; k < o; k++) {
             for (int64_t l = 0; l < o; l++)
                 for (int64_t c = 0; c < v; c++)
-                    e_ooov[((k * o + i) * o + l) * v + c] = ERI(l, o + c, k, i);
-    }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && v2 * v * o >= 4096)
-    for (int64_t a = 0; a < v; a++) {
-        for (int64_t c = 0; c < v; c++)
-            for (int64_t d = 0; d < v; d++)
-                for (int64_t k = 0; k < o; k++)
-                    e_vvvo[((a * v + c) * v + d) * o + k] = ERI(k, o + d, o + a, o + c);
+                    for (int64_t d = 0; d < v; d++) {
+                        const float val = ERI(k, o + c, l, o + d);
+                        e_oovv_cd[(k * o + l) * v2 + c * v + d] = val;
+                        e_ovov_j[(k * v + c) * ov + l * v + d] = val;
+                        e_ovov_k[(k * v + d) * ov + l * v + c] = val;
+                    }
+        }
+#pragma omp for collapse(2) schedule(static) nowait
+        for (int64_t k = 0; k < o; k++) {
+            for (int64_t i = 0; i < o; i++)
+                for (int64_t l = 0; l < o; l++)
+                    for (int64_t c = 0; c < v; c++)
+                        e_ooov[((k * o + i) * o + l) * v + c] = ERI(l, o + c, k, i);
+        }
+#pragma omp for collapse(2) schedule(static) nowait
+        for (int64_t a = 0; a < v; a++) {
+            for (int64_t c = 0; c < v; c++)
+                for (int64_t d = 0; d < v; d++)
+                    for (int64_t k = 0; k < o; k++)
+                        e_vvvo[((a * v + c) * v + d) * o + k] = ERI(k, o + d, o + a, o + c);
+        }
     }
     for (int it = 0; it < maxit; it++) {
         for (int64_t i = 0; i < o; i++)
@@ -266,37 +269,42 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
         /* W_vvvv[a,b,c,d] via BLAS-3 */
         if (!cisd)
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v2 * v, v, o, 1.0f, e_vvvo, o, t1, v, 0.0f, cc_tmp_v4, v);
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && v2 * v2 >= 4096)
-        for (int64_t a = 0; a < v; a++) {
-            for (int64_t b = 0; b < v; b++)
-                for (int64_t c = 0; c < v; c++)
-                    for (int64_t d = 0; d < v; d++) {
-                        float s = ERI(o + a, o + c, o + b, o + d);
-                        if (!cisd)
-                            s -= cc_tmp_v4[((a * v + c) * v + d) * v + b] + cc_tmp_v4[((b * v + d) * v + c) * v + a];
-                        wvv[((a * v + b) * v + c) * v + d] = s;
-                    }
-        }
-
-        /* W_voov[a,k,i,c] and W_vovo[a,k,c,i] via BLAS-3 */
-        if (!cisd) {
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && ov * ov >= 4096)
-            for (int64_t i = 0; i < o; i++) {
-                for (int64_t a = 0; a < v; a++) {
-                    const int64_t row = (i * v + a) * ov;
-                    for (int64_t l = 0; l < o; l++) {
-                        const float tla = t1[l * v + a];
+#pragma omp parallel num_threads(nth) if (nth > 1 && (v2 * v2 >= 4096 || (!cisd && ov * ov >= 4096)))
+        {
+#pragma omp for collapse(2) schedule(static) nowait
+            for (int64_t a = 0; a < v; a++) {
+                for (int64_t b = 0; b < v; b++)
+                    for (int64_t c = 0; c < v; c++)
                         for (int64_t d = 0; d < v; d++) {
-                            const float t_ilda = t2[((i * o + l) * v + d) * v + a];
-                            const float t_ilad = t2[((i * o + l) * v + a) * v + d];
-                            const float t3 = 0.5f * t_ilda + t1[i * v + d] * tla;
-                            cc_a1[row + l * v + d] = t_ilad - t3;
-                            cc_a2[row + l * v + d] = t_ilad;
-                            cc_a3[row + l * v + d] = t3;
+                            float s = ERI(o + a, o + c, o + b, o + d);
+                            if (!cisd)
+                                s -= cc_tmp_v4[((a * v + c) * v + d) * v + b] + cc_tmp_v4[((b * v + d) * v + c) * v + a];
+                            wvv[((a * v + b) * v + c) * v + d] = s;
+                        }
+            }
+            if (!cisd) {
+#pragma omp for collapse(2) schedule(static) nowait
+                for (int64_t i = 0; i < o; i++) {
+                    for (int64_t a = 0; a < v; a++) {
+                        const int64_t row = (i * v + a) * ov;
+                        for (int64_t l = 0; l < o; l++) {
+                            const float tla = t1[l * v + a];
+                            for (int64_t d = 0; d < v; d++) {
+                                const float t_ilda = t2[((i * o + l) * v + d) * v + a];
+                                const float t_ilad = t2[((i * o + l) * v + a) * v + d];
+                                const float t3 = 0.5f * t_ilda + t1[i * v + d] * tla;
+                                cc_a1[row + l * v + d] = t_ilad - t3;
+                                cc_a2[row + l * v + d] = t_ilad;
+                                cc_a3[row + l * v + d] = t3;
+                            }
                         }
                     }
                 }
             }
+        }
+
+        /* W_voov[a,k,i,c] and W_vovo[a,k,c,i] via BLAS-3 */
+        if (!cisd) {
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ov, ov, ov, 1.0f, cc_a1, ov, e_ovov_j, ov, 0.0f, cc_s1, ov);
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ov, ov, ov, -0.5f, cc_a2, ov, e_ovov_k, ov, 1.0f, cc_s1, ov);
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ov, ov, ov, -1.0f, cc_a3, ov, e_ovov_k, ov, 0.0f, cc_s2, ov);

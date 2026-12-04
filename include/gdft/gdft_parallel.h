@@ -7,6 +7,8 @@
 #pragma once
 #include "gdft_trc.h"
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #ifdef _OPENMP
 #include <omp.h>
 #elif !defined(__wasm__) || defined(__EMSCRIPTEN_PTHREADS__)
@@ -20,6 +22,19 @@
  * @param thread  Zero-based worker thread index.
  */
 typedef void (*wrk_fn)(void *ctx, int thread);
+
+static inline int gdft_blas_single_thr(void) {
+    const char *v = getenv("VECLIB_MAXIMUM_THREADS");
+    if (v && strcmp(v, "1") == 0)
+        return 1;
+    const char *o = getenv("OPENBLAS_NUM_THREADS");
+    if (o && strcmp(o, "1") == 0)
+        return 1;
+    const char *m = getenv("MKL_NUM_THREADS");
+    if (m && strcmp(m, "1") == 0)
+        return 1;
+    return 0;
+}
 
 /**
  * @def FOR_EACH(index, counter, count)
@@ -63,8 +78,8 @@ static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN(gdft_wk, cat, omp_get_num_threads() > 1 ? name : 0);
-#pragma omp single
-        started = omp_get_num_threads();
+        if (omp_get_thread_num() == 0)
+            started = omp_get_num_threads();
         wrk(ctx, omp_get_thread_num());
     }
     for (int thr = started; thr < nthreads; thr++)

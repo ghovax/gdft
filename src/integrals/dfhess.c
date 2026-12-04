@@ -87,7 +87,7 @@ int gdft_df_jblk(const gdft_blas *restrict blas, int64_t n, int64_t nb, int64_t 
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t atom = 0; atom < natom; atom++) {
             for (int64_t begin = 0, end; begin < nb; begin = end) {
                 end = run_end(own, begin, nb);
@@ -151,11 +151,7 @@ int gdft_df_chacc(const gdft_blas *restrict blas, int64_t n, int64_t o, int64_t 
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 1.0F, occ, o, df_blk + p * no, o, 0.0F,
                 expd + p * nn, n);
         }
-    }
-    /* Pack fitted_block (nb, n, o) -> fitted_pack (n, nb * o) once across all three axes. */
-#pragma omp parallel num_threads(nthreads)
-    {
-        GDFT_SPAN_WORK("ints");
+        /* Pack fitted_block (nb, n, o) -> fitted_pack (n, nb * o) once across all three axes. */
 #pragma omp for schedule(static) nowait
         for (int64_t mu = 0; mu < n; mu++) {
             float *restrict dst = df_pack + mu * nb * o;
@@ -166,59 +162,44 @@ int gdft_df_chacc(const gdft_blas *restrict blas, int64_t n, int64_t o, int64_t 
 
     for (int64_t axis = 0; axis < 3; axis++) {
         trans_blk(h0 + axis * nn * nb, trn0, nn, nb, nthreads);
+        float *half_axis = half + (axis * naux + b0) * no;
+        float *pairs_axis = aux_pairs + (axis * naux + b0) * oo;
+        const int64_t mu_tile = 16;
+        const int64_t mu_nblk = (n + mu_tile - 1) / mu_tile;
+        if (blas->set_threads)
+            blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
         {
             GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(static)
             for (int64_t p = 0; p < nb; p++) {
                 const float *restrict src = trn0 + p * nn;
                 float *restrict dst = trn1 + p * nn;
                 for (int64_t mu = 0; mu < n; mu++)
                     for (int64_t nu = 0; nu < n; nu++)
                         dst[mu * n + nu] = -(src[mu * n + nu] + src[nu * n + mu]);
-            }
-        }
-        float *half_axis = half + (axis * naux + b0) * no;
-        float *pairs_axis = aux_pairs + (axis * naux + b0) * oo;
-        if (blas->set_threads)
-            blas->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
-        {
-            GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
-            for (int64_t p = 0; p < nb; p++) {
                 float *hp = half_axis + p * no;
                 float *pp = proj + p * no;
-                blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, trn0 + p * nn, n, occ, o, 0.0F, hp,
+                blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, src, n, occ, o, 0.0F, hp,
                     o);
-                blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, trn1 + p * nn, n, occ, o, 0.0F, pp,
+                blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0F, dst, n, occ, o, 0.0F, pp,
                     o);
                 blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0F, occ, o, pp, o, 0.0F, pairs_axis + p * oo, o);
             }
-        }
-#pragma omp parallel num_threads(nthreads)
-        {
-            GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(static)
             for (int64_t mu = 0; mu < n; mu++) {
                 float *restrict dst = half_pack + mu * nb * o;
                 for (int64_t p = 0; p < nb; p++)
                     memcpy(dst + p * o, half_axis + p * no + mu * o, (size_t)o * sizeof(float));
             }
-        }
-        const int64_t mu_tile = 16;
-        const int64_t mu_nblk = (n + mu_tile - 1) / mu_tile;
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1)
-        for (int64_t bm = 0; bm < mu_nblk; bm++) {
-            const int64_t mu0 = bm * mu_tile;
-            const int64_t nm = n - mu0 < mu_tile ? n - mu0 : mu_tile;
-            blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nm, n, nb * o, 1.0F, half_pack + mu0 * nb * o, nb * o, df_pack,
-                nb * o, 1.0F, orb_part + axis * nn + mu0 * n, n);
-        }
-#pragma omp parallel num_threads(nthreads)
-        {
-            GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
+            for (int64_t bm = 0; bm < mu_nblk; bm++) {
+                const int64_t mu0 = bm * mu_tile;
+                const int64_t nm = n - mu0 < mu_tile ? n - mu0 : mu_tile;
+                blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nm, n, nb * o, 1.0F, half_pack + mu0 * nb * o, nb * o, df_pack,
+                    nb * o, 1.0F, orb_part + axis * nn + mu0 * n, n);
+            }
+#pragma omp for schedule(guided) nowait
             for (int64_t atom = 0; atom < natom; atom++) {
                 const gdft_mark amark = gdft_arena_mark();
                 float *dst = atom_part + (atom * 3 + axis) * nn;
@@ -283,7 +264,7 @@ int gdft_df_chd(const gdft_blas *restrict blas, int64_t naux, int64_t n, int64_t
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) collapse(2) nowait
+#pragma omp for schedule(guided) collapse(2) nowait
         for (int64_t atom = 0; atom < natom; atom++)
             for (int64_t axis = 0; axis < 3; axis++) {
                 float *dst = out + (atom * 3 + axis) * nn;
@@ -300,7 +281,7 @@ int gdft_df_chd(const gdft_blas *restrict blas, int64_t naux, int64_t n, int64_t
     const int64_t p_tile = 32;
     const int64_t p_nblk = (naux + p_tile - 1) / p_tile;
     for (int64_t axis = 0; axis < 3; axis++) {
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(guided) if (nthreads > 1)
         for (int64_t bp = 0; bp < p_nblk; bp++) {
             const int64_t p0 = bp * p_tile;
             const int64_t np_blk = naux - p0 < p_tile ? naux - p0 : p_tile;
@@ -310,7 +291,7 @@ int gdft_df_chd(const gdft_blas *restrict blas, int64_t naux, int64_t n, int64_t
 #pragma omp parallel num_threads(nthreads)
         {
             GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
             for (int64_t atom = 0; atom < natom; atom++) {
                 float *dst = out + (atom * 3 + axis) * nn;
                 for (int64_t begin = 0, end; begin < naux; begin = end) {
@@ -445,7 +426,7 @@ int gdft_df_jd(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int64
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) collapse(2) nowait
+#pragma omp for schedule(guided) collapse(2) nowait
         for (int64_t atom = 0; atom < natom; atom++)
             for (int64_t axis = 0; axis < 3; axis++) {
                 float *dst = coul_out + (atom * 3 + axis) * nn;
@@ -503,7 +484,7 @@ int gdft_df_mresp(const gdft_blas *restrict blas, int64_t naux, int64_t k, int64
     memset(out, 0, (size_t)(3 * natom * naux * k) * sizeof(float));
     const int64_t p_tile = 32;
     const int64_t p_nblk = (naux + p_tile - 1) / p_tile;
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1)
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(guided) if (nthreads > 1)
     for (int64_t axis = 0; axis < 3; axis++) {
         for (int64_t bp = 0; bp < p_nblk; bp++) {
             const int64_t p0 = bp * p_tile;
@@ -513,7 +494,7 @@ int gdft_df_mresp(const gdft_blas *restrict blas, int64_t naux, int64_t k, int64
                 applied + (axis * naux + p0) * k, k);
         }
     }
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1)
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(guided) if (nthreads > 1)
     for (int64_t axis = 0; axis < 3; axis++) {
         for (int64_t atom = 0; atom < natom; atom++) {
             const float *deriv = metric + axis * naux * naux;
@@ -551,7 +532,7 @@ int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int
     GDFT_SPAN_N("nfit", nfit);
     const int64_t nx = 3 * natom, oo = o * o, widest = (blk < o ? blk : o) * o;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
-    const int par_blas_thr = (blas->set_threads || nthreads <= 1) ? nthreads : 1;
+    const int par_blas_thr = (blas->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? nthreads : 1;
     const gdft_mark mark = gdft_arena_mark();
     double *pwide = gdft_take((size_t)(nfit * oo) * sizeof(double));
     double *coeff = gdft_take((size_t)(naux * oo) * sizeof(double));
@@ -585,7 +566,7 @@ int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int
                 GDFT_SPAN_WORK("ints");
                 float *part = gdft_scr(0, (size_t)np * sizeof(float));
                 failed = !part;
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(guided)
                 for (int64_t x = 0; x < nx; x++) {
                     if (failed)
                         continue;

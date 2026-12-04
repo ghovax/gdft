@@ -83,7 +83,7 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             float *ev = gdft_take((size_t)v * sizeof(float));
             for (int64_t a = 0; a < v; a++)
                 ev[a] = (float)w->eps[core + o + a];
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
             for (int64_t idx = 0; idx < npairs; idx++) {
                 int64_t i = (int64_t)(0.5 * (double)(2 * o + 1 - sqrt((double)(2 * o + 1) * (2 * o + 1) - 8.0 * (double)idx)));
                 while (i * (2 * o - i + 1) / 2 > idx)
@@ -189,7 +189,7 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             float *ev = gdft_take((size_t)v * sizeof(float));
             for (int64_t a = 0; a < v; a++)
                 ev[a] = (float)es[core + o + a];
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
             for (int64_t idx = 0; idx < npairs; idx++) {
                 int64_t i = (int64_t)(0.5 * (double)(2 * o - 1 - sqrt((double)(2 * o - 1) * (2 * o - 1) - 8.0 * (double)idx)));
                 while (i * (2 * o - i - 1) / 2 > idx)
@@ -267,7 +267,7 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             float *evb = gdft_take((size_t)vb * sizeof(float));
             for (int64_t b = 0; b < vb; b++)
                 evb[b] = (float)w->eps[n + core + ob + b];
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
             for (int64_t idx = 0; idx < npairs; idx++) {
                 const int64_t i = idx / ob, j = idx % ob;
                 const float *bi = ba + i * nfit * va, *bj = bb + j * nfit * vb;
@@ -451,7 +451,7 @@ int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
             const gdft_mark tmark = gdft_arena_mark();
             float *tmp = gdft_take((size_t)nn * sizeof(float));
             float *loc = gdft_take((size_t)nn * sizeof(float));
-#pragma omp for schedule(dynamic)
+#pragma omp for schedule(static)
             for (int64_t xs = 0; xs < nx * ns; xs++) {
                 const float *px = p_all_xs + xs * nn;
                 float *vx = v_out_xs + xs * nn;
@@ -574,7 +574,7 @@ int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, in
             float *ev = gdft_take((size_t)vv * sizeof(float));
             for (int64_t a = 0; a < vv; a++)
                 ev[a] = (float)eps[core + oo + a];
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
             for (int64_t i = 0; i < oo; i++) {
                 const float *bi = b_ov + i * nfit * vv;
                 float *ti = t_buf + i * vv2, *tti = tt_buf + i * vv2;
@@ -644,7 +644,7 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
                 float *ev = gdft_take((size_t)vs * sizeof(float));
                 for (int64_t a = 0; a < vs; a++)
                     ev[a] = (float)es[core + os + a];
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
                 for (int64_t i = 0; i < os; i++) {
                     float *ti = t_buf + i * vs2;
                     if (i == j) {
@@ -705,7 +705,7 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
                 float *evb = gdft_take((size_t)vb * sizeof(float));
                 for (int64_t b = 0; b < vb; b++)
                     evb[b] = (float)eps[n + core + ob + b];
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
                 for (int64_t i = 0; i < oa; i++) {
                     const float *bi = b_ov[0] + i * nfit * va;
                     float *ti = t_buf + i * vab;
@@ -749,7 +749,7 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
                 float *eva = gdft_take((size_t)va * sizeof(float));
                 for (int64_t a = 0; a < va; a++)
                     eva[a] = (float)eps[core + oa + a];
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
                 for (int64_t j = 0; j < ob; j++) {
                     const float *bj = b_ov[1] + j * nfit * vb;
                     float *tj = t_buf + j * vab;

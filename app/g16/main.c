@@ -146,6 +146,9 @@ static int take_options(int *argc, char **argv, const char **trace) {
 }
 
 int main(int argc, char **argv) {
+#if defined(__APPLE__)
+    setenv("VECLIB_MAXIMUM_THREADS", "1", 0);
+#endif
     const char *trace = NULL;
     const int done = take_options(&argc, argv, &trace);
     if (done >= 0)

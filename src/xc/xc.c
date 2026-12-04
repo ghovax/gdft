@@ -2092,7 +2092,7 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
     const int64_t npt = grid->blks[grid->nblk];
     const int nc = level == 2 ? 5 : (level ? 4 : 1);
     const int order = level ? 2 : 1;
-    const int par_thr = (blas->set_threads || nthreads <= 1) ? nthreads : 1;
+    const int par_thr = (blas->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? nthreads : 1;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads && par_thr > 1)
         blas->set_threads(1);
@@ -2101,22 +2101,29 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
     const size_t h_stride = ((size_t)(nx * nx) + 7u) & ~(size_t)7u;
     const size_t v_stride = ((size_t)(nspin * nx * nn) + 15u) & ~(size_t)15u;
     const gdft_mark wmark = gdft_arena_mark();
-    double *h_parts = gdft_take_zeros((size_t)nth * h_stride * sizeof(double));
-    float *v_parts = gdft_take_zeros((size_t)nth * v_stride * sizeof(float));
+    double *h_parts = gdft_take((size_t)nth * h_stride * sizeof(double));
+    float *v_parts = gdft_take((size_t)nth * v_stride * sizeof(float));
+    int started = 1;
 #pragma omp parallel num_threads(nth) reduction(| : failed)
     {
         GDFT_SPAN_WORK("xc");
+        const int tid = gdft_tid();
+#ifdef _OPENMP
+        if (tid == 0)
+            started = omp_get_num_threads();
+#endif
+        double *h_loc = h_parts + (size_t)tid * h_stride;
+        float *v_loc = v_parts + (size_t)tid * v_stride;
+        memset(h_loc, 0, h_stride * sizeof(double));
+        memset(v_loc, 0, v_stride * sizeof(float));
         const gdft_mark am = gdft_arena_mark();
         eval_t e;
         if (!eval_scr(&e, basis, order)) {
             failed = 1;
         } else {
-            const int tid = gdft_tid();
             float *dw = gdft_take((size_t)(nx * CHUNK) * sizeof(float));
             float *de_xc = gdft_take((size_t)(nx * CHUNK) * sizeof(float));
             float *h_blk = gdft_take((size_t)(nx * nx) * sizeof(float));
-            double *h_loc = h_parts + (size_t)tid * h_stride;
-            float *v_loc = v_parts + (size_t)tid * v_stride;
             float *psub = gdft_take((size_t)(n * n) * sizeof(float));
             float *a0 = gdft_take((size_t)(n * CHUNK) * sizeof(float));
             float *ak = level ? gdft_take((size_t)(3 * n * CHUNK) * sizeof(float)) : NULL;
@@ -2235,7 +2242,7 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         gdft_arena_free(am);
     }
     if (!failed) {
-        for (int t = 0; t < nth; t++) {
+        for (int t = 0; t < started; t++) {
             const double *h_loc = h_parts + (size_t)t * h_stride;
             const float *v_loc = v_parts + (size_t)t * v_stride;
             for (int64_t A = 0; A < natom; A++)
@@ -2725,22 +2732,25 @@ int gdft_xc_resp_ao(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         return 1;
     run_pass(&job.pass, nthreads, resp_ao_wrk);
     const float *part = (const float *)job.pass.parts;
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-    for (int64_t i = 0; i < tot; i++) {
-        float sum = 0.0f;
-        for (int t = 0; t < nthreads; t++)
-            sum += part[t * tot + i];
-        sym_f[i] = sum;
-    }
-#pragma omp parallel for num_threads(nthreads) schedule(static)
-    for (int64_t ci = 0; ci < nmat * n; ci++) {
-        const int64_t c = ci / n, i = ci % n;
-        const float *restrict s = sym_f + c * nn;
-        const float *restrict si = s + i * n;
-        double *restrict oi = out + c * nn + i * n;
+#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && tot >= 4096)
+    {
+#pragma omp for schedule(static)
+        for (int64_t i = 0; i < tot; i++) {
+            float sum = 0.0f;
+            for (int t = 0; t < nthreads; t++)
+                sum += part[t * tot + i];
+            sym_f[i] = sum;
+        }
+#pragma omp for schedule(static) nowait
+        for (int64_t ci = 0; ci < nmat * n; ci++) {
+            const int64_t c = ci / n, i = ci % n;
+            const float *restrict s = sym_f + c * nn;
+            const float *restrict si = s + i * n;
+            double *restrict oi = out + c * nn + i * n;
 #pragma omp simd
-        for (int64_t j = 0; j < n; j++)
-            oi[j] = (double)(si[j] + s[j * n + i]);
+            for (int64_t j = 0; j < n; j++)
+                oi[j] = (double)(si[j] + s[j * n + i]);
+        }
     }
     return job.pass.failed;
 }
