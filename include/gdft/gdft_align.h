@@ -16,9 +16,9 @@ enum {
 };
 
 /**
- * @brief Round a row width in floats up to a whole number of cache lines.
- * @param wid Unpadded row width in float32 elements.
- * @return Padded row width in float32 elements (multiple of GDFT_FLINE).
+ * @brief Round a row width in doubles up to a whole number of cache lines.
+ * @param wid Unpadded row width in float64 elements.
+ * @return Padded row width in float64 elements (multiple of GDFT_FLINE).
  */
 static inline size_t gdft_rows(size_t wid) { return (wid + GDFT_FLINE - 1) & ~(size_t)(GDFT_FLINE - 1); }
 
