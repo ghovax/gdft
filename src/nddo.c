@@ -1,4 +1,5 @@
 #include "../include/gdft/gdft_trc.h"
+#include "gdft_hint.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "gdft_parallel.h"
@@ -339,7 +340,6 @@ void diis_xtrap(const gdft_blas *blas, const diis_t *diis, float *output) {
     const int64_t count = diis->cnt, n = count + 1, size = diis->size;
     const gdft_mark mark = gdft_arena_mark();
     float *system = gdft_take_zeros((size_t)(n * n) * sizeof(float));
-    float *vals = gdft_take((size_t)n * sizeof(float));
     float *coeffs = gdft_take_zeros((size_t)count * sizeof(float));
     float scl = 0.0f;
     for (int64_t i = 0; i < count; i++)
@@ -662,6 +662,7 @@ INLINE void fock_blk(const int ns, const int np, const float *restrict w, int64_
         const float *restrict ps = tot_src + set * WIDTH2, *restrict pp = tot_prt + set * WIDTH2;
         const float *restrict cross = spin_cross + set * WIDTH2;
         float js[WIDTH2], jp[WIDTH2], k[WIDTH2];
+        GDFT_ANALYZER_ZERO(js, sizeof(js));
         memset(jp, 0, (size_t)(np * np) * sizeof(float));
         memset(k, 0, (size_t)(ns * np) * sizeof(float));
         for (int a = 0; a < ns; a++)
@@ -2252,7 +2253,6 @@ static void converge(const model_t *model, const geom_t *geom, const float *init
     float *error = gdft_take((size_t)size * sizeof(float));
     float *prod = gdft_take((size_t)square * sizeof(float));
     float *zeff = gdft_take((size_t)size * sizeof(float));
-    float *upd = gdft_take((size_t)size * sizeof(float));
     float *fprev = gdft_take((size_t)size * sizeof(float));
     memcpy(state->dens, init, (size_t)size * sizeof(float));
     const float cst = geom->core_rep + geom->disp + geom->hbonds;
@@ -2456,6 +2456,7 @@ static float dav_lowest(const space_t *space, float *lowest) {
     const model_t *model = space->model;
     const scf_set_t *cfg = model->scf;
     const int64_t n = space->dim, norb = space->norb;
+    GDFT_ASSUME(n > 0);
     const int64_t seeds = n < 4 ? n : 4;
     const int64_t cap = cfg->max_sub > seeds ? cfg->max_sub : seeds;
     const gdft_mark mark = gdft_arena_mark();

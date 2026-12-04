@@ -2,6 +2,7 @@
  * Lebedev spheres, the conductor (CPCM) or integral-equation (IEFPCM) surface response, and its Fock
  * contribution and nuclear gradient. */
 #include "priv.h"
+#include "gdft_hint.h"
 #include "tbls.h"
 
 /* UFF van der Waals radii in angstrom, from hydrogen to krypton, and their scale in the cavity.
@@ -842,7 +843,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, in
     dm.xyz_d = malloc((size_t)nx * sizeof(double));
     dm.xyz_f = malloc((size_t)nx * sizeof(float));
     dm.env = malloc((size_t)m->env_len * sizeof(double));
-    double *dens_d = malloc((size_t)nn * sizeof(double));
+    double *dens_d = calloc((size_t)nn, sizeof(double));
     double *fp = malloc((size_t)nn * sizeof(double));
     double *fm = malloc((size_t)nn * sizeof(double));
     double *gp = malloc((size_t)nx * sizeof(double));
@@ -875,6 +876,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const float *dens, in
             double *f_tgt = sgn > 0 ? fp : fm;
             double *g_tgt = sgn > 0 ? gp : gm;
             double e_solv = 0.0;
+            GDFT_ASSUME(sv->n == n);
             memset(f_tgt, 0, (size_t)nn * sizeof(double));
             memset(g_tgt, 0, (size_t)nx * sizeof(double));
             status = gdft_solv_fock(sv, &dm, dens_d, f_tgt, &e_solv);

@@ -1,4 +1,5 @@
 #include "cint3c.h"
+#include "gdft_hint.h"
 #include "cint3c_tbl.h"
 #include <math.h>
 #include <string.h>
@@ -398,9 +399,12 @@ ALWAYS_INLINE void rys_roots(int nroots, double T, double *restrict roots, doubl
         return;
     }
     double F[10];
+    GDFT_ANALYZER_ZERO(F, sizeof(F));
     boys_arr(2 * nroots - 1, T, F);
     double sig0[10], sig1[10], sig2[10];
     double d[5], e[5], z[5];
+    GDFT_ANALYZER_ZERO(sig0, sizeof(sig0)), GDFT_ANALYZER_ZERO(sig1, sizeof(sig1)), GDFT_ANALYZER_ZERO(sig2, sizeof(sig2));
+    GDFT_ANALYZER_ZERO(d, sizeof(d)), GDFT_ANALYZER_ZERO(e, sizeof(e)), GDFT_ANALYZER_ZERO(z, sizeof(z));
     for (int l = 0; l < 2 * nroots; l++) {
         sig0[l] = 0.0;
         sig1[l] = F[l];
@@ -413,8 +417,10 @@ ALWAYS_INLINE void rys_roots(int nroots, double T, double *restrict roots, doubl
             sig2[l] = sig1[l + 1] - alpha_prev * sig1[l] - beta_prev * sig0[l];
         const double skk = sig2[k], sk1 = sig1[k - 1];
         if (skk <= 1e-30 * F[0]) {
-            d[k] = 0.5;
-            e[k - 1] = 0.0;
+            /* the recurrence ends here: the remaining nodes carry no weight */
+            for (int j = k; j < nroots; j++)
+                d[j] = 0.5, e[j - 1] = 0.0;
+            e[nroots - 1] = 0.0;
             break;
         }
         const double alpha = sig2[k + 1] / skk - sig1[k] / sk1;
@@ -439,6 +445,8 @@ ALWAYS_INLINE void rys_roots(int nroots, double T, double *restrict roots, doubl
 }
 
 ALWAYS_INLINE void c2s_apply_k(int lk, const double *restrict in, double *restrict out, int stride_k) {
+    GDFT_ANALYZER_ZERO(out, 0);
+    GDFT_ASSUME(lk >= 0 && lk <= 4);
     switch (lk) {
     case 0:
         out[0] = _C2S_0[0][0] * in[0];
@@ -476,6 +484,7 @@ ALWAYS_INLINE void c2s_apply_k(int lk, const double *restrict in, double *restri
 
 ALWAYS_INLINE void c2s_3d(int li, int lj, int lk, const double *restrict cart, double *restrict sph,
     int stride_i, int stride_j, int stride_k) {
+    GDFT_ASSUME(li >= 0 && li <= 2 && lj >= 0 && lj <= 2 && lk >= 0 && lk <= 4);
     const int nci_c = _CART_N[li], ncj_c = _CART_N[lj], nck_c = _CART_N[lk];
     const int nci_s = _SPH_N[li], ncj_s = _SPH_N[lj], nck_s = _SPH_N[lk];
     if (li == 0 && lj == 0 && lk == 0) {
@@ -484,14 +493,17 @@ ALWAYS_INLINE void c2s_3d(int li, int lj, int lk, const double *restrict cart, d
     }
     if (lk == 0) {
         double t2[6 * 5];
+        GDFT_ANALYZER_ZERO(t2, sizeof(t2));
         for (int a = 0; a < nci_c; a++) {
             double in_j[6];
+            GDFT_ANALYZER_ZERO(in_j, sizeof(in_j));
             for (int b = 0; b < ncj_c; b++)
                 in_j[b] = _C2S_0[0][0] * cart[a * ncj_c + b];
             c2s_apply_k(lj, in_j, t2 + a * ncj_s, 1);
         }
         for (int js = 0; js < ncj_s; js++) {
             double in_i[6], out_i[5];
+            GDFT_ANALYZER_ZERO(in_i, sizeof(in_i)), GDFT_ANALYZER_ZERO(out_i, sizeof(out_i));
             for (int a = 0; a < nci_c; a++)
                 in_i[a] = t2[a * ncj_s + js];
             c2s_apply_k(li, in_i, out_i, 1);
@@ -501,12 +513,15 @@ ALWAYS_INLINE void c2s_3d(int li, int lj, int lk, const double *restrict cart, d
         return;
     }
     double t1[6 * 6 * 9];
+    GDFT_ANALYZER_ZERO(t1, sizeof(t1));
     for (int a = 0; a < nci_c * ncj_c; a++)
         c2s_apply_k(lk, cart + a * nck_c, t1 + a * nck_s, 1);
     double t2[6 * 5 * 9];
+    GDFT_ANALYZER_ZERO(t2, sizeof(t2));
     for (int a = 0; a < nci_c; a++) {
         for (int ks = 0; ks < nck_s; ks++) {
             double in_j[6];
+            GDFT_ANALYZER_ZERO(in_j, sizeof(in_j));
             for (int b = 0; b < ncj_c; b++)
                 in_j[b] = t1[(a * ncj_c + b) * nck_s + ks];
             c2s_apply_k(lj, in_j, t2 + a * (ncj_s * nck_s) + ks, nck_s);
@@ -515,6 +530,7 @@ ALWAYS_INLINE void c2s_3d(int li, int lj, int lk, const double *restrict cart, d
     for (int js = 0; js < ncj_s; js++) {
         for (int ks = 0; ks < nck_s; ks++) {
             double in_i[6], out_i[5];
+            GDFT_ANALYZER_ZERO(in_i, sizeof(in_i)), GDFT_ANALYZER_ZERO(out_i, sizeof(out_i));
             for (int a = 0; a < nci_c; a++)
                 in_i[a] = t2[(a * ncj_s + js) * nck_s + ks];
             c2s_apply_k(li, in_i, out_i, 1);
@@ -608,6 +624,7 @@ static int int3c2e_pair_core(double *out, const gdft_3c_pair_t *pair, int sk, co
     }
 
     double cart_buf[9 * 6 * 6 * 15];
+    GDFT_ANALYZER_ZERO(cart_buf, sizeof(cart_buf));
     for (int t = 0; t < comp * blk_cart; t++)
         cart_buf[t] = 0.0;
 

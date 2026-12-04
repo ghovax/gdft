@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     char *text = read_all(in);
-    if (in != stdin)
+    if (argc > 1)
         fclose(in);
     if (!text) {
         fprintf(stderr, "g16: cannot read the input\n");

@@ -79,7 +79,7 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
     if (npr > nreal)
         nreal = npr;
     long *li = malloc((size_t)nlong * sizeof(long)), *order = malloc((size_t)nao * sizeof(long));
-    double *re = malloc((size_t)nreal * sizeof(double)), *scale = malloc((size_t)nao * sizeof(double));
+    double *re = calloc((size_t)nreal + 1, sizeof(double)), *scale = malloc((size_t)nao * sizeof(double));
     ckpt_mkdirp(path);
     FILE *fp = li && order && re && scale ? fopen(path, "w") : NULL;
     if (!fp)

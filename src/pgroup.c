@@ -470,17 +470,18 @@ static int name_grp(const mol_t *m, const elems_t *e, char *name) {
         horiz |= same_dir(e->mir[k], z);
         vert += fabsf(dot3(e->mir[k], z)) < PG_SAME;
     }
+    const int tag = n % 100; /* the label holds two digits; no finite group here comes near */
     if (nperp >= n)
-        snprintf(name, 8, "D%d%s", n, horiz ? "H" : vert ? "D"
+        snprintf(name, 8, "D%d%s", tag, horiz ? "H" : vert ? "D"
                                                          : "");
     else if (horiz)
-        snprintf(name, 8, "C%dH", n);
+        snprintf(name, 8, "C%dH", tag);
     else if (vert)
-        snprintf(name, 8, "C%dV", n);
+        snprintf(name, 8, "C%dV", tag);
     else if (e->sn == 2 * n)
-        snprintf(name, 8, "S%d", 2 * n);
+        snprintf(name, 8, "S%d", (2 * n) % 100);
     else
-        snprintf(name, 8, "C%d", n);
+        snprintf(name, 8, "C%d", tag);
     return principal;
 }
 

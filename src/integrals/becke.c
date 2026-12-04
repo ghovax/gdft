@@ -1,4 +1,5 @@
 #include "../../include/gdft/gdft_trc.h"
+#include "gdft_hint.h"
 #include "gdft_common.h"
 #include <math.h>
 
@@ -11,7 +12,7 @@ __attribute__((always_inline)) static inline void bpair(const float *restrict ra
     float adjust, const int64_t niter, float *ta,
     float *tb) {
     float ma = 0.0f, mb = 0.0f;
-#pragma omp simd reduction(max : ma, mb)
+GDFT_SIMD_GCC(omp simd reduction(max : ma, mb))
     for (int p = 0; p < WIDTH; p++) {
         const float confocal = (ra[p] - rb[p]) * inv;
         float m = confocal + adjust * (1.0f - confocal * confocal);

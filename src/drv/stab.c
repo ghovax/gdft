@@ -50,7 +50,7 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
         s->nv[sp] = nmo - s->no[sp];
         if (!s->triplet)
             s->dim += s->no[sp] * s->nv[sp];
-        s->all[sp] = malloc((size_t)(n * nmo) * sizeof(float));
+        s->all[sp] = calloc((size_t)(n * nmo), sizeof(float));
         s->occ[sp] = malloc((size_t)(n * (s->no[sp] > 0 ? s->no[sp] : 1)) * sizeof(float));
         if (!s->all[sp] || !s->occ[sp])
             return stab_free(s), -1;
@@ -342,7 +342,7 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
     int64_t dim = (m->nel[0] * (w->nmo - m->nel[0])) + (m->nspin == 2 ? m->nel[1] * (w->nmo - m->nel[1]) : 0);
     /* RHF -> UHF switches nspin from 1 to 2 and doubles the orbital-rotation dimension */
     const int64_t cap = m->nspin == 1 ? 2 * dim : dim;
-    float *vec = malloc((size_t)(cap > 0 ? cap : 1) * sizeof(float));
+    float *vec = calloc((size_t)(cap > 0 ? cap : 1), sizeof(float));
     if (!vec)
         return -1;
     int status = check_once(w, job, m, grid, &eig, &utype, vec, &dim);
