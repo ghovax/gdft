@@ -1,6 +1,7 @@
 /* Opt-in tracer. Spans and counters go to per-thread preallocated buffers; nothing is recorded until gdft_trc_start.
- * This is the one process-wide mutable state of the library. Start, stop, export and free require that no other thread
- * is inside a traced call. Names, categories and argument keys must outlive the trace (string literals, __func__).
+ * This is the one process-wide mutable state of the library. Start, stop, reset, export and free require that no other
+ * thread is inside a traced call. Names, categories and argument keys must outlive the trace (string literals, __func__).
+ * Canonical span naming uses "subsystem.stage" (see GDFT_SPAN_STAGE); worker spans append "/work".
  * Compile with GDFT_NO_TRACE (CMake -DGDFT_TRACE=OFF) to remove every span from the library. */
 #pragma once
 #include <stddef.h>
@@ -45,6 +46,7 @@ typedef int (*gdft_trc_visit)(void *ctx, const gdft_trc_ev *ev);
 /* Preallocates nslot buffers of cap events each (0 selects the defaults) and starts recording; 0 on success. */
 int gdft_trc_start(int nslot, int64_t cap);
 void gdft_trc_stop(void); /* recorded events stay readable */
+void gdft_trc_reset(void); /* clears recorded events, drop count, and memory counters; keeps buffers */
 void gdft_trc_free(void);
 double gdft_trc_now(void);
 int64_t gdft_trc_dropped(void); /* events lost to full buffers or more threads than slots */
@@ -113,14 +115,16 @@ static inline void gdft_scope_close(gdft_scope *s) {
 
 #ifndef GDFT_NO_TRACE
 /* a span from this line to the end of the enclosing block, closed on every exit path */
-#define GDFT_SPAN(var, cat, name) \
-    __attribute__((cleanup(gdft_scope_close), unused)) gdft_scope var = gdft_scope_open(cat, name)
+#define GDFT_SPAN(var, cat, name)     __attribute__((cleanup(gdft_scope_close), unused)) gdft_scope var = gdft_scope_open(cat, name)
+/* canonical subsystem.stage span using string literal concatenation */
+#define GDFT_SPAN_STAGE(var, sub, stage) GDFT_SPAN(var, sub, sub "." stage)
 #define GDFT_SPAN_ARG(var, key, val) gdft_scope_arg(&var, key, (double)(val))
 #define GDFT_COUNTER(name, val) (gdft_trc_on() ? gdft_trc_count(name, val) : (void)0)
 #define GDFT_MEM(kind, bytes) (gdft_trc_on() ? gdft_trc_mem(kind, bytes) : (void)0)
 #define GDFT_INTERVAL(cat, name, t0, t1) (gdft_trc_on() ? gdft_trc_span(cat, name, t0, t1) : (void)0)
 #else
 #define GDFT_SPAN(var, cat, name) ((void)0)
+#define GDFT_SPAN_STAGE(var, sub, stage) ((void)0)
 #define GDFT_SPAN_ARG(var, key, val) ((void)0)
 #define GDFT_COUNTER(name, val) ((void)0)
 #define GDFT_MEM(kind, bytes) ((void)0)
@@ -129,8 +133,7 @@ static inline void gdft_scope_close(gdft_scope *s) {
 #define GDFT_SPAN_FN(cat) GDFT_SPAN(gdft_sp, cat, __func__)
 /* one worker's share of a parallel region, recorded only when the team really has more than one thread */
 #ifdef _OPENMP
-#define GDFT_SPAN_WORK(cat) \
-    GDFT_SPAN(gdft_wk, cat, gdft_trc_on() && omp_get_num_threads() > 1 ? gdft_trc_work(__func__) : 0)
+#define GDFT_SPAN_WORK(cat)     GDFT_SPAN(gdft_wk, cat, gdft_trc_on() && omp_get_num_threads() > 1 ? gdft_trc_work(__func__) : 0)
 #else
 #define GDFT_SPAN_WORK(cat) ((void)0)
 #endif

@@ -200,9 +200,8 @@ int main(int argc, char **argv) {
         if (err[0])
             fprintf(out, " QPErr --- A syntax error was detected in the input line.\n %s\n", err);
         g16_print_end(out, 1, exe);
-    } else {
-        remove(scratch); /* kept after a failure for a restart */
     }
+    remove(scratch);
     free(text);
     if (out != stdout && fclose(out))
         status = -1;

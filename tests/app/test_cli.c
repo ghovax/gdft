@@ -456,6 +456,7 @@ static void t_solv_prop(void) {
     free(run_mem("# HF/STO-3G Pop=AIM\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", -1));
     free(run_mem("# HF/STO-3G Freq=VCD\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
     free(run_mem("# HF/STO-3G Freq=ROA\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
+    free(run_mem("# HF/STO-3G NAC\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
 
     char *s1 = run_mem("# rhf/sto-3g stable\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 2.5\n", 0);
     ASSERT_TRUE(s1 && strstr(s1, "instability") != NULL);
