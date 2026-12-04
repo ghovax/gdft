@@ -2,7 +2,7 @@
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
-#include "../include/gdft/gdft_trc.h"
+#include "../../include/gdft/gdft_trc.h"
 #include <sys/mman.h>
 #endif
 #include <stddef.h>

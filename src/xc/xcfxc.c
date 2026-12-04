@@ -6,8 +6,8 @@
  *
  * Jet variables are scaled by their natural size (a density by itself, a sigma by its density squared), so that the
  * intermediate derivatives of the far tail, where the unscaled ones leave single precision, stay representable. */
-#include "../include/gdft.h"
-#include "../include/gdft/gdft_trc.h"
+#include "../../include/gdft.h"
+#include "../../include/gdft/gdft_trc.h"
 #include "gdft_vmath.h"
 #include <math.h>
 #include <stdint.h>

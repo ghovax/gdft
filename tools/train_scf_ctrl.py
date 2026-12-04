@@ -751,7 +751,7 @@ def main() -> None:
     assert best_w is not None
     c_block = format_c_arrays(best_w)
     if "--write-c" in sys.argv:
-        sc = ROOT / "src/scf.c"
+        sc = ROOT / "src/scf/scf_ctrl.c"
         sct = sc.read_text()
         sct_new = re.sub(
             r"static const float _SCF_W1\[192\].*?static const float _SCF_B3\[4\] = \{[^}]+\};",
