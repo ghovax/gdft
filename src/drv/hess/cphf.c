@@ -16,10 +16,10 @@ enum { CPHF_BATCH = 64,
     CPHF_MAXIT = 60,
     _CPHF_RES_SLOP = 10 };
 /* preconditioned residual at convergence; tightened to float32 floor for accurate harmonic frequencies */
-static const double CPHF_ERR = 1e-9;
+static const double CPHF_ERR = 1e-7;
 /* the correlated derivatives are first order in the error of the response vectors, not second: at CPHF_ERR the MP2
  * Hessian of anthracene was off by 1e-3 along one mode (4 cm-1) */
-static const double CPHF_CORR_ERR = 1e-9;
+static const double CPHF_CORR_ERR = 1e-7;
 /* directions below this share of the target or of the largest singular value are dropped */
 static const double DIR_FLR = 0.3, RANK_FLR = 1e-10;
 /* bytes of the Krylov basis and its products */

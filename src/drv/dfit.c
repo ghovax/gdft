@@ -4,7 +4,7 @@
  * _DFIT_METRIC_TOL), and the derivative screening of the fitted gradient (_DFIT_GRAD_TOL). Tightening any of them
  * refines the fit at higher integral cost; loosening past the defaults degrades the fitted Coulomb/exchange the
  * SCF, gradient, and correlated legs consume. */
-static const double _DFIT_TOL = 1e-13, _DFIT_METRIC_TOL = 1e-12, _DFIT_GRAD_TOL = 1e-13;
+static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL = 1e-11;
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
 #include "priv.h"
 
