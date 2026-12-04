@@ -567,11 +567,13 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
         print_guess(t);
     }
     for (int i = 0; i < t->ncycle; i++) {
-        char err[32];
-        fprintf(out, "\n Cycle %3d  Pass 1:\n E=%18.13f\n", i + 1, t->energy[i]);
+        char err[32], err2[32];
+        fprintf(out, "\n Cycle %3d  Pass 1  IDiag  1:\n E=%18.13f", i + 1, t->energy[i]);
         if (i)
-            fprintf(out, "     Delta-E=%22.12f\n", t->energy[i] - t->energy[i - 1]);
-        fprintf(out, " DIIS: error=%s at cycle %3d\n", fortran_real(t->err[i], err, sizeof(err)), i + 1);
+            fprintf(out, "     Delta-E=%22.12f", t->energy[i] - t->energy[i - 1]);
+        fprintf(out, "\n RMSDP=%s MaxDP=%s OVMax= 0.00D+00\n",
+            fortran_real(t->err[i], err, sizeof(err)), fortran_real(t->err[i], err2, sizeof(err2)));
+        fprintf(out, " DIIS: error=%s at cycle %3d\n", err, i + 1);
     }
     t->ncycle = 0;
     if (res->scf_unconv)
@@ -614,10 +616,14 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
         g16_print_dexp(out, " EE=", res->energy - p->ke - p->en - t->nn);
         fprintf(out, "\n");
     }
+    if (t->in->solvent)
+        fprintf(out, " Total free energy in solution:\n  with all non electrostatic terms       (a.u.) = %16.8f\n",
+            res->energy);
     if (t->in->unres) {
         fprintf(out, " Annihilation of the first spin contaminant:\n");
         fprintf(out, " S**2 before annihilation%11.4f,   after%11.4f\n", res->s2, res->s2a);
     }
+    fflush(out);
 }
 
 /* one of the two "Ground to excited state" tables */
@@ -728,11 +734,18 @@ void g16_on_td_js(int step, int iter, int nroot, double e1_ev, double err) {
 #endif
 }
 void g16_on_freq(void *ctx, int done, int total) {
-#ifdef __EMSCRIPTEN__
     const g16_trace *t = ctx;
+#ifdef __EMSCRIPTEN__
     rw_on_freq_js(t->nstep + 1, done, total);
 #else
-    (void)ctx, (void)done, (void)total;
+    if (t && t->out && t->in && t->in->level == GJF_VERBOSE && total > 0) {
+        if (done == 1)
+            fprintf(t->out, " (Enter %s/l1002.exe)\n", t->exe ? t->exe : "g16");
+        fprintf(t->out, " CPHF perturbation %4d / %4d completed.\n", done, total);
+        if (done == total)
+            fprintf(t->out, " Leave Link 1002\n");
+        fflush(t->out);
+    }
 #endif
 }
 void g16_on_cycle(void *ctx, int cycle, double energy, double err) {

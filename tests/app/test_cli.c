@@ -257,7 +257,6 @@ static void t_cli_gaps(void) {
         "CC=Convergence",
         "Cube=MO",
         "Density=Check",
-        "Population=Full",
         "Freq=step",
         "SCRF=eps",
     };
@@ -451,8 +450,26 @@ static void t_solv_prop(void) {
     for (size_t i = 0; i < sizeof(SOLV) / sizeof(SOLV[0]); i++)
         run_ok(SOLV[i], h2o);
     /* Quarantined population and chiroptical stubs must fail loud. */
-    free(run_mem("# HF/STO-3G Pop=CM5\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", -1));
-    free(run_mem("# B3LYP/STO-3G Pop=Hirshfeld\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", -1));
+    {
+        char *h = run_mem("#P B3LYP/STO-3G Pop=Hirshfeld\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+        ASSERT_TRUE(h && strstr(h, "Extended atomic charges (Hirshfeld):") != NULL && strstr(h, "RMSDP=") != NULL);
+        free(h);
+        char *c = run_mem("# HF/STO-3G Pop=CM5\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", 0);
+        ASSERT_TRUE(c && strstr(c, "Extended atomic charges (CM5):") != NULL);
+        free(c);
+        char *m = run_mem("# HF/STO-3G Output=MOLDEN Cube=Density\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+        ASSERT_TRUE(m && strstr(m, "[Molden Format]") != NULL && strstr(m, "[GTO]") != NULL && strstr(m, "[MO]") != NULL && strstr(m, "GDFT Cube file (Density)") != NULL);
+        free(m);
+        char *w = run_mem("# HF/STO-3G Output=WFN\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+        ASSERT_TRUE(w && strstr(w, "CENTRE ASSIGNMENTS") != NULL && strstr(w, "EXPONENTS") != NULL && strstr(w, "THE SCF ENERGY =") != NULL);
+        free(w);
+        char *nm = run_mem("# HF/STO-3G NMR\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+        ASSERT_TRUE(nm && strstr(nm, "XX=") != NULL && strstr(nm, "Eigenvalues:") != NULL);
+        free(nm);
+        char *pc = run_mem("# HF/STO-3G SCRF=(PCM,Solvent=DMF)\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0);
+        ASSERT_TRUE(pc && strstr(pc, "Total free energy in solution:") != NULL);
+        free(pc);
+    }
     free(run_mem("# HF/STO-3G Pop=AIM\n\nw\n\n0 1\nO 0 0 0\nH 0 0.757 0.586\nH 0 -0.757 0.586\n", -1));
     free(run_mem("# HF/STO-3G Freq=VCD\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
     free(run_mem("# HF/STO-3G Freq=ROA\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));

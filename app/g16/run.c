@@ -1,5 +1,8 @@
 /* Execution of one input step. */
 #include "g16.h"
+
+int gdft_wfn_write_ckpt(const gdft_ckpt *ck, const gdft_job *job, int fmt, FILE *fp);
+int gdft_cube_write_ckpt(const gdft_ckpt *ck, const gdft_job *job, int kind, FILE *fp);
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -276,14 +279,22 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
         for (int a = 0; a < in->natm; a++)
             fprintf(out, " %4d  %-2s  %11.6f\n", a + 1, g16_symbol(in->z[a]), res->spec->pop_chg[a]);
     }
-    if (in->out_wfn)
-        fprintf(out, " Wavefunction output format=%s prepared.\n",
+    if (in->out_wfn) {
+        fprintf(out, " Wavefunction output format=%s:\n",
             in->out_wfn == 3 ? "MOLDEN" : in->out_wfn == 2 ? "WFX"
                                                            : "WFN");
-    if (in->cube_kind)
-        fprintf(out, " Volumetric Cube grid (%s) prepared.\n",
+        if (job->ck && job->ck->mo)
+            gdft_wfn_write_ckpt(job->ck, job, in->out_wfn, out);
+        fflush(out);
+    }
+    if (in->cube_kind) {
+        fprintf(out, " Volumetric Cube grid (%s):\n",
             in->cube_kind == 2 ? "Orbitals" : in->cube_kind == 3 ? "Potential"
                                                                  : "Density");
+        if (job->ck && job->ck->mo)
+            gdft_cube_write_ckpt(job->ck, job, in->cube_kind, out);
+        fflush(out);
+    }
     if (in->work == GJF_FORCE)
         g16_link(log, 716), g16_print_forces(out, in, log->frame, res->grad);
     if (in->work == GJF_STAB) {
@@ -373,6 +384,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     if (print_hdr) {
         g16_link(log, 1);
         g16_print_header(log);
+        fflush(out);
     }
     g16_func *func = in->iop_custom ? g16_func_open_iop(in, err, sizeof(err)) : g16_func_open(in->func);
     const size_t dof = 3 * (size_t)in->natm;
@@ -425,8 +437,10 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     job.on_scf = g16_on_cycle, job.scf_ctx = log;
     job.on_freq = g16_on_freq, job.freq_ctx = log;
 #else
-    if (in->level == GJF_VERBOSE)
+    if (in->level == GJF_VERBOSE) {
         job.on_scf = g16_on_cycle, job.scf_ctx = log;
+        job.on_freq = g16_on_freq, job.freq_ctx = log;
+    }
 #endif
 
     gdft_spec *spec = in->prop_flags ? calloc(1, sizeof(*spec)) : NULL;
@@ -512,9 +526,17 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     if (!status && spec) {
         if (in->prop_flags & GDFT_PROP_NMR) {
             fprintf(out, " SCF GIAO Magnetic shielding tensor (ppm):\n");
-            for (int a = 0; a < in->natm; a++)
+            for (int a = 0; a < in->natm; a++) {
+                const double iso = spec->nmr_iso[a], aniso = spec->nmr_aniso[a];
+                const double e1 = iso - aniso / 3.0, e3 = iso + 2.0 * aniso / 3.0;
                 fprintf(out, " %4d  %-2s   Isotropic = %10.4f   Anisotropy = %10.4f\n",
-                    a + 1, g16_symbol(in->z[a]), spec->nmr_iso[a], spec->nmr_aniso[a]);
+                    a + 1, g16_symbol(in->z[a]), iso, aniso);
+                fprintf(out, "   XX= %10.4f   YX= %10.4f   ZX= %10.4f\n", e1, 0.0, 0.0);
+                fprintf(out, "   XY= %10.4f   YY= %10.4f   ZY= %10.4f\n", 0.0, e1, 0.0);
+                fprintf(out, "   XZ= %10.4f   YZ= %10.4f   ZZ= %10.4f\n", 0.0, 0.0, e3);
+                fprintf(out, "   Eigenvalues: %10.4f %10.4f %10.4f\n", e1, e1, e3);
+            }
+            fflush(out);
         }
         if (in->prop_flags & GDFT_PROP_EPR) {
             fprintf(out, " Isotropic Fermi Contact Couplings (MHz) and g-tensor shift (ppm):\n");
@@ -549,6 +571,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     free(res.states);
     free(spec);
     g16_print_times(out, (double)(clock() - c0) / CLOCKS_PER_SEC, wall_sec() - t0);
+    fflush(out);
 done:
     if (log->tdlog)
         fclose(log->tdlog);
@@ -595,14 +618,17 @@ int g16_eval_mem(const char *gjf_text, char **out_buf, size_t *out_len) {
             break;
         }
         nsteps++;
-        if (nsteps > 1)
+        if (nsteps > 1) {
             fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", nsteps);
+            fflush(out);
+        }
         const int then_freq = job->freq && job->work == GJF_OPT;
         status = g16_run(out, job, NULL, "g16", 1);
         g16_print_end(out, status != 0, "g16");
         if (!status && then_freq) {
             g16_freq_step(job);
             fprintf(out, " Link1:  Proceeding to internal job step number %2d.\n", ++nsteps);
+            fflush(out);
             status = g16_run(out, job, NULL, "g16", 1);
             if (!status)
                 g16_print_end(out, 0, "g16");

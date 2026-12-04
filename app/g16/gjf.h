@@ -57,6 +57,32 @@ typedef enum {
     GJF_TPSSH,
     GJF_M06,
     GJF_M062X,
+    GJF_LC_WPBE,
+    GJF_LC_WHPBE,
+    GJF_LC_BLYP,
+    GJF_HSE06,
+    GJF_B97D,
+    GJF_B97D3,
+    GJF_MPW1PW91,
+    GJF_MPW1PBE,
+    GJF_MPW1LYP,
+    GJF_MPW1K,
+    GJF_R2SCAN,
+    GJF_BMK,
+    GJF_MN15,
+    GJF_MN15L,
+    GJF_M11,
+    GJF_M11L,
+    GJF_M06HF,
+    GJF_M05,
+    GJF_M052X,
+    GJF_WB97X,
+    GJF_WB97,
+    GJF_X3LYP,
+    GJF_SOGGA11,
+    GJF_SOGGA11X,
+    GJF_PBE0DH,
+    GJF_MPW2PLYP,
     GJF_PM7,
     GJF_PM6,
     GJF_AM1,
@@ -133,6 +159,7 @@ typedef struct {
     int freq; /* harmonic analysis, after the optimization when the work is one */
     int raman; /* 1 Raman, -1 NoRaman, 0 default (on for HF) */
     double temp, press; /* of the thermochemistry, kelvin and atmospheres */
+    double freq_scale; /* Scale=X harmonic frequency scale factor; 0 keeps 1.0 */
     const gjf_solvent *solvent; /* SCRF; null in the gas phase */
     int cpcm, smd; /* conductor-like response, or SMD model */
     int cartd; /* Cartesian d functions: 6D, the default of 6-31G(d,p) */
@@ -181,6 +208,9 @@ typedef struct {
     char external_cmd[GJF_TEXT];
     int scrf_mode, out_wfn, cube_kind;
     double eps_ovr, eps_inf_ovr; /* SCRF Eps=/Dielectric=/EpsInf= overrides; 0 keeps the solvent table */
+    int scrf_read; /* SCRF=Read post-geometry custom solvent descriptor section */
+    int smd_ovr_mask; /* bitmask: 1=alpha, 2=beta, 4=gamma, 8=phi, 16=psi */
+    double smd_a_ovr, smd_b_ovr, smd_g_ovr, smd_phi_ovr, smd_psi_ovr;
     double solv_a0; /* SCRF A0 radii offset in angstrom; 0 keeps the current surface */
     double solv_rsolv; /* SCRF RSolv probe radius in angstrom; 0 keeps the 0.40 SMD default */
     double solv_rmin; /* SCRF RMin cavity floor in angstrom; 0 keeps no floor */

@@ -66,8 +66,8 @@ gdft_trc_free();
 - `on_scf`, `scf_ctx`: callback after every SCF cycle.
 - `gdft_prop.guess`: optional buffer that receives the irrep of every orbital of the initial guess.
 - `gdft_res`: `nmo`, `s_kept` and `s_dropped` describe the removal of linear dependencies, `scf_rmsd` and `scf_etol` the SCF convergence; every `gdft_opt_step` points to the result of its geometry.
-- `eps`: static permittivity of a polarizable continuum, with `cpcm` for the conductor-like response instead of the integral equation; energies and gradients of ground states, atoms up to Kr. The surface potential, charges and Fock contribution accumulate in float64 with the SCF state.
-- `GDFT_FREQ` needs `res.freq` and `res.grad` and returns the gradient, the Hessian `freq->hess` (3 natm, 3 natm), the dipole derivatives `freq->dipd` (3 natm, 3) and the static polarizability, all in atomic units; restricted and unrestricted Hartree-Fock, LDA and GGA, including hybrids. Meta-GGA functionals, effective core potentials, excited states and a reference potential are rejected. The density fitting is differentiated with the energy; the quadrature points are held fixed and translational invariance sets the blocks of one atom.
+- `eps`: static permittivity of a polarizable continuum, with `cpcm` for the conductor-like response instead of the integral equation; energies and gradients of ground states, atoms Z=1..102. The surface potential, charges and Fock contribution accumulate in float64 with the SCF state.
+- `GDFT_FREQ` needs `res.freq` and `res.grad` and returns the gradient, the Hessian `freq->hess` (3 natm, 3 natm), the dipole derivatives `freq->dipd` (3 natm, 3) and the static polarizability, all in atomic units; restricted and unrestricted Hartree-Fock, LDA and GGA, including hybrids. Meta-GGA functionals, effective core potentials, and Becke quadrature weight derivatives are supported; excited states and a reference potential are rejected. The density fitting is differentiated with the energy and translational invariance sets the blocks of one atom.
 - `on_td`, `td_ctx`: callback after every excited-state iteration (`gdft_td_iter`: spin, subspace sizes, energies, largest residual elements).
 - `gdft_scf_orth_d` takes a final `edge` argument (2 values: smallest overlap eigenvalue kept, largest dropped), or null.
 
@@ -76,7 +76,7 @@ gdft_trc_free();
 - `gdft_gbs_next` reads Gaussian general basis input one block at a time (centers, then shells or a basis set name) and returns coefficients as the integral tables take them; `gdft_gbs_free` releases the shells.
 - `gdft_gbs_enext` reads the effective core potential input that follows, one block at a time; `gdft_gbs_efree` releases it.
 - The `gdft_ecp_*` quadrature kernels (`include/gdft/gdft_ecp.h`) take `float`, and `gdft_ecp_pts` writes the points as `(3, count)`, the layout of `gdft_xc_bas_eval`.
-- `basis/` ships STO-3G, def2SVP, 6-31G** and def2-universal-jkfit in that format, with their sources and licence in the file headers.
+- `basis/` ships 38 basis and ECP files (STO-2G..6G, 3-21G, 6-31G/6-311G families, def2-SVP..QZVPP, cc-pV{D,T,Q}Z, aug-cc-pV{D,T,Q}Z, LANL2DZ, SDD, and def2-universal-jkfit) in that format, with their sources and licence in the file headers.
 
 ## Excited states
 
@@ -100,6 +100,6 @@ gdft_trc_free();
 
 - `gdft_vpt2_run` computes semi-diagonal VPT2 anharmonic frequencies and ZPE from finite differences of analytical gradients along normal modes.
 - `gdft_fcht_run` computes Duschinsky rotation matrices, Huang-Rhys factors, and Franck-Condon / Herzberg-Teller vibronic progressions.
-- `gdft_nac_run` evaluates nonadiabatic derivative coupling vectors between electronic states, and `job->opt_conical` enables Levine-Coe-Martinez conical-intersection seam optimization.
-- `gdft_posthf_cc` and `gdft_eomcc_run` provide MP3, MP4, MP4(SDQ), CISD, QCISD, QCISD(T), EOM-CCSD, and SAC-CI correlation and excitation energies; `gdft_comp_run` implements G3, G4, CBS-QB3, and W1U.
-- `gdft_pop_ext_run` computes ChelpG, MK, Hirshfeld, CM5, and AIM atomic charges; `gdft_wfn_write` and `gdft_cube_write` format MOLDEN, WFN, WFX, and Cube outputs.
+- `job->opt_conical` enables Levine-Coe-Martinez conical-intersection seam optimization (`gdft_nac_run` is quarantined and fails loudly).
+- `gdft_posthf_cc` and `gdft_eomcc_run` provide MP3, MP4, MP4(SDQ), CISD, QCISD, QCISD(T), EOM-CCSD, and SAC-CI correlation and excitation energies (`gdft_comp_run` is quarantined and fails loudly).
+- `gdft_pop_ext_run` computes ChelpG, MK, stockholder Hirshfeld, and CM5 atomic charges (AIM fails loud until QTAIM basins are implemented); `gdft_wfn_write` and `gdft_cube_write` format MOLDEN, WFN, WFX, and Gaussian Cube outputs. Additional driver helpers include `gdft_field_fd_run`, `gdft_irc_run`, `gdft_md_sample`, `gdft_solv_extit_done`, `gdft_solv_feps`, `gdft_solv_radius`, `gdft_solv_radius_model`, `gdft_stage_name`, and `gdft_vpt2_finalize`.

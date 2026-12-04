@@ -819,9 +819,12 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
         float *D_sub = gdft_scr(1, (size_t)(2 * n * n) * sizeof(float));
         float *XY = gdft_scr(2, (size_t)(2 * COSX_BLK_NP * n) * sizeof(float));
         float *col_max = gdft_take((size_t)(n > 0 ? n : 1) * sizeof(float));
+        const int64_t rinv_w = (cx->has_high_l && ci && ci->rinv)
+            ? gdft_query_work(ci->rinv, 2, (int *)atm, natm, (int *)bas, nbas, (double *)env) : 0;
         double *cenv = cx->has_high_l ? gdft_take((size_t)env_len * sizeof(double)) : NULL;
         double *cbuf = cx->has_high_l ? gdft_take(256 * sizeof(double)) : NULL;
-        if (!F_blk || !D_sub || !XY || !col_max || (cx->has_high_l && (!cenv || !cbuf)))
+        double *ccache = (cx->has_high_l && rinv_w > 0) ? gdft_take((size_t)rinv_w * sizeof(double)) : NULL;
+        if (!F_blk || !D_sub || !XY || !col_max || (cx->has_high_l && (!cenv || !cbuf || (rinv_w > 0 && !ccache))))
             loc_fail = 1;
         if (cenv)
             memcpy(cenv, env, (size_t)env_len * sizeof(double));
@@ -1045,23 +1048,21 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
                                 }
                             }
                         }
-                    } else {
+                    } else if (ci && ci->rinv) {
+                        typedef int (*cint1e_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
                         GDFT_ASSUME(cenv && cbuf);
                         for (int64_t g = 0; g < np; g++) {
-                            float A[256];
                             cenv[PTR_RINV + 0] = (double)pts[3 * g + 0];
                             cenv[PTR_RINV + 1] = (double)pts[3 * g + 1];
                             cenv[PTR_RINV + 2] = (double)pts[3 * g + 2];
                             int shls[2] = { pr->sh_a, pr->sh_b };
-                            ((int (*)(double *, int *, int *, int, int *, int, double *, void *))ci->iprinv)(
-                                cbuf, shls, (int *)atm, natm, (int *)bas, nbas, cenv, NULL);
-                            for (int ij = 0; ij < nij; ij++)
-                                A[ij] = (float)cbuf[ij];
+                            if (!((cint1e_fn)ci->rinv)(cbuf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, cenv, NULL, ccache))
+                                memset(cbuf, 0, (size_t)nij * sizeof(double));
                             for (int i = 0; i < nsa; i++) {
                                 const float xi = X[(a0 + i) * np + g];
                                 float yi = 0.0f;
                                 for (int j = 0; j < nsb; j++) {
-                                    const float aij = A[i * nsb + j];
+                                    const float aij = (float)cbuf[j * nsa + i];
                                     Y[(b0 + j) * np + g] += xi * aij;
                                     if (!same)
                                         yi += X[(b0 + j) * np + g] * aij;

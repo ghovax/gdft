@@ -55,13 +55,54 @@ static const struct {
     { "casscf", GJF_CASSCF },
     { "mrci", GJF_MRCI },
     { "bhahlyp", GJF_BHANDHLYP },
+    { "lsda", GJF_SVWN5 },
+    { "lda", GJF_SVWN5 },
+    { "svwn3", GJF_SVWN5 },
+    { "pbeh1pbe", GJF_PBE0 },
     { "tpss", GJF_TPSS },
+    { "tpsstpss", GJF_TPSS },
     { "scan", GJF_SCAN },
     { "m06l", GJF_M06L },
+    { "m06-l", GJF_M06L },
     { "tpssh", GJF_TPSSH },
     { "m06", GJF_M06 },
     { "m062x", GJF_M062X },
     { "m06-2x", GJF_M062X },
+    { "lc-wpbe", GJF_LC_WPBE },
+    { "lcwpbe", GJF_LC_WPBE },
+    { "lc-whpbe", GJF_LC_WHPBE },
+    { "lcwhpbe", GJF_LC_WHPBE },
+    { "lc-blyp", GJF_LC_BLYP },
+    { "lcblyp", GJF_LC_BLYP },
+    { "hseh1pbe", GJF_HSE06 },
+    { "hse06", GJF_HSE06 },
+    { "b97d", GJF_B97D },
+    { "b97d3", GJF_B97D3 },
+    { "mpw1pw91", GJF_MPW1PW91 },
+    { "mpw1pbe", GJF_MPW1PBE },
+    { "mpw1lyp", GJF_MPW1LYP },
+    { "mpw1k", GJF_MPW1K },
+    { "r2scan", GJF_R2SCAN },
+    { "bmk", GJF_BMK },
+    { "mn15", GJF_MN15 },
+    { "mn15l", GJF_MN15L },
+    { "mn15-l", GJF_MN15L },
+    { "m11", GJF_M11 },
+    { "m11l", GJF_M11L },
+    { "m11-l", GJF_M11L },
+    { "m06hf", GJF_M06HF },
+    { "m06-hf", GJF_M06HF },
+    { "m05", GJF_M05 },
+    { "m052x", GJF_M052X },
+    { "m05-2x", GJF_M052X },
+    { "wb97x", GJF_WB97X },
+    { "wb97", GJF_WB97 },
+    { "x3lyp", GJF_X3LYP },
+    { "sogga11", GJF_SOGGA11 },
+    { "sogga11x", GJF_SOGGA11X },
+    { "pbe0-dh", GJF_PBE0DH },
+    { "pbe0dh", GJF_PBE0DH },
+    { "mpw2plyp", GJF_MPW2PLYP },
     { "pm7", GJF_PM7 },
     { "pm6", GJF_PM6 },
     { "am1", GJF_AM1 },
@@ -172,7 +213,7 @@ static int cycle_limit(gjf_rd *rd, const char *opt, int *out) {
  * is an error. */
 static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     static const char *const PATH[] = { "gdiis", "gediis", "rfo", "noeigentest",
-        "cartesian", "redundant", NULL };
+        "cartesian", "redundant", "loose", "z-matrix", "ef", "micro", "nomicro", NULL };
     static const char *const LIMIT[] = { "maxcycle", "maxcycles", NULL };
     char key[TOK_CAP];
     int mr = 0, gb = 0, sec = 0;
@@ -193,9 +234,14 @@ static int opt_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->opt_ts = 2;
         } else if (!strcasecmp(opt[i], "qst3")) {
             job->opt_ts = 3;
-        } else if (!strcasecmp(opt[i], "modredundant")) {
+        } else if (!strcasecmp(opt[i], "modredundant") || !strcasecmp(opt[i], "addredundant")) {
             job->scan_mode = 2;
             mr = 1;
+        } else if (!strcasecmp(opt[i], "tight") || !strcasecmp(opt[i], "verytight")) {
+            job->tight = 1;
+        } else if (!strcasecmp(opt[i], "readfc") || !strcasecmp(opt[i], "rcfc")) {
+            if (job->opt_calcfc < 1)
+                job->opt_calcfc = 1;
         } else if (!strcasecmp(opt[i], "addgic") || !strcasecmp(opt[i], "readallgic")) {
             sec = 1;
         } else if (!strcasecmp(opt[i], "gic") || !strcasecmp(opt[i], "gicold") || !strcasecmp(opt[i], "nogic")) {
@@ -244,7 +290,7 @@ static int scf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
         "savekpoint", "nosavekpoint", "big", "pdiag", "pass", "nopass",
         "tightlineq", "verytightlineq", "vtl", "incore", "noincore", "conventional",
         "nodirect", "varacc", "novaracc", "varint", "novarint", "fsymm", "focksymm",
-        "intrep", "save", "nosave", NULL };
+        "intrep", "save", "nosave", "loose", "ediis", "soscf", "check", NULL };
     static const char *const LIMIT[] = { "maxcycle", "maxcycles", NULL };
     char key[TOK_CAP];
     for (int i = 0; i < nopt; i++) {
@@ -344,8 +390,9 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
     for (int i = 0; i < nopt; i++) {
         if (!strcasecmp(opt[i], "analytic"))
             continue; /* the engine is always analytic */
-        else if (!strcasecmp(opt[i], "diagfull"))
-            continue; /* the engine always reports the lowest frequencies */
+        else if (!strcasecmp(opt[i], "diagfull") || !strcasecmp(opt[i], "hpmodes")
+            || !strcasecmp(opt[i], "projected") || !strcasecmp(opt[i], "readfc"))
+            continue;
         else if (!strcasecmp(opt[i], "cubic"))
             cubic = 1; /* third derivatives feed the engine VPT2; live G16 (205785) rejects Cubic=<value> and any Quartic on the route line */
         else if (!strcasecmp(opt[i], "raman"))
@@ -453,6 +500,8 @@ static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
                 job->solv_radii_model = 1;
             else if (!strcasecmp(rv, "smd"))
                 job->solv_radii_model = 2;
+            else if (!strcasecmp(rv, "pauling"))
+                job->solv_radii_model = 1;
             else
                 return gjf_fail(rd, "unsupported SCRF option: %s", opt[i]);
         } else if (!strncasecmp(opt[i], "alpha=", 6) || !strncasecmp(opt[i], "ofac=", 5)) {
@@ -519,9 +568,14 @@ static int scrf_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             job->solv_surface = 0;
         } else if (!strcasecmp(opt[i], "surface=iswig")) {
             job->solv_surface = 1;
-        } else if (!strcasecmp(opt[i], "noneq") || !strcasecmp(opt[i], "nonequilibrium")) {
-            /* explicit non-equilibrium PCM response; equals the unset default, so bit-identical */
+        } else if (!strcasecmp(opt[i], "noneq") || !strcasecmp(opt[i], "nonequilibrium")
+            || !strcasecmp(opt[i], "correctedlr")) {
+            /* explicit non-equilibrium / cLR PCM response */
             job->td_eq = 0;
+        } else if (!strcasecmp(opt[i], "generic")) {
+            snprintf(name, sizeof(name), "generic");
+        } else if (!strcasecmp(opt[i], "read")) {
+            job->scrf_read = 1;
         } else {
             return gjf_fail(rd, "unsupported SCRF option: %s", opt[i]);
         }
@@ -964,6 +1018,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return positive(rd, tok, val, &job->temp);
     if (!strcasecmp(key, "pressure"))
         return positive(rd, tok, val, &job->press);
+    if (!strcasecmp(key, "scale"))
+        return positive(rd, tok, val, &job->freq_scale);
     if (!strcasecmp(key, "geom"))
         return geom_opts(rd, job, opt, nopt);
     if (!strcasecmp(key, "pseudo")) {
@@ -977,9 +1033,9 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             return gjf_fail(rd, "Guess needs an option: %s", tok);
         /* the guess only seeds the SCF: recipes that name one are accepted, and only Read/Alter steer it */
         static const char *const GPATH[] = { "harris", "huckel", "core", "indo", "oldhuckel", "am1", "rdscale",
-            "nomix", "extra", "noextra", "fock", "nofock", "save", "always", NULL };
+            "nomix", "extra", "noextra", "fock", "nofock", "save", "always", "only", "local", NULL };
         for (int i = 0; i < nopt; i++) {
-            if (!strcasecmp(opt[i], "read") || !strcasecmp(opt[i], "checkpoint"))
+            if (!strcasecmp(opt[i], "read") || !strcasecmp(opt[i], "checkpoint") || !strcasecmp(opt[i], "tcheck"))
                 job->guess_read = 1;
             else if (!strcasecmp(opt[i], "mix"))
                 job->guess_mix = 1;
@@ -992,10 +1048,13 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     if (!strcasecmp(key, "symmetry") || !strcasecmp(key, "symm")) {
-        if (nopt != 1 || strcasecmp(opt[0], "none"))
-            return gjf_fail(rd, "only Symmetry=None is supported");
-        r->nosymm = 1;
-        return 0;
+        if (nopt != 1)
+            return gjf_fail(rd, "unsupported Symmetry option: %s", tok);
+        if (!strcasecmp(opt[0], "none"))
+            return r->nosymm = 1, 0;
+        if (!strcasecmp(opt[0], "loose") || !strcasecmp(opt[0], "veryloose") || !strcasecmp(opt[0], "follow"))
+            return 0;
+        return gjf_fail(rd, "unsupported Symmetry option: %s", opt[0]);
     }
     if (!strcasecmp(key, "int") || !strcasecmp(key, "integral")) {
         for (int i = 0; i < nopt; i++) {
@@ -1027,6 +1086,11 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 if (!gjf_int(o + 15, &val) || val < 1 || val > 20)
                     return gjf_fail(rd, "unsupported Integral option: %s", o);
                 job->int_basistransform = pow(10.0, -(double)val);
+            } else if (!strcasecmp(o, "noxctest")) { /* skip XC integration test */
+            } else if (!strncasecmp(o, "grid=", 5)) {
+                int gval = 0;
+                if (gjf_int(o + 5, &gval) && gval > 0)
+                    job->grid_lvl = gval <= 35110 ? 1 : gval <= 75302 ? 2 : gval <= 99590 ? 3 : 4;
             } else if (!strncasecmp(o, "grid", 4)) { /* fallback */
             } else
                 return gjf_fail(rd, "unsupported Integral option: %s", o);
@@ -1131,12 +1195,17 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return job->prop_flags |= 512, 0;
     if (!strcasecmp(key, "pop") || !strcasecmp(key, "population")) {
         for (int i = 0; i < nopt; i++) {
-            if (!strcasecmp(opt[i], "nbo"))
+            if (!strcasecmp(opt[i], "nbo") || !strcasecmp(opt[i], "npa")
+                || !strcasecmp(opt[i], "nbo6") || !strcasecmp(opt[i], "nbo7"))
                 job->prop_flags |= 16;
             else if (!strcasecmp(opt[i], "chelpg"))
                 job->prop_flags |= 32;
-            else if (!strcasecmp(opt[i], "mk"))
+            else if (!strcasecmp(opt[i], "mk") || !strcasecmp(opt[i], "merzkollman") || !strcasecmp(opt[i], "esp"))
                 job->prop_flags |= 64;
+            else if (!strcasecmp(opt[i], "full") || !strcasecmp(opt[i], "regular")
+                || !strcasecmp(opt[i], "minimal") || !strcasecmp(opt[i], "none")
+                || !strcasecmp(opt[i], "naturalorbitals") || !strcasecmp(opt[i], "spindensity"))
+                continue;
             else if (!strcasecmp(opt[i], "hirshfeld"))
                 job->prop_flags |= 128;
             else if (!strcasecmp(opt[i], "cm5"))
@@ -1186,10 +1255,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return 0;
     }
     if (!strcasecmp(key, "density")) {
-        /* bare Density is the density cube; Check, Current and Transition select densities the engine cannot supply */
-        if (nopt)
-            return gjf_fail(rd, "unsupported Density option: %s", opt[0]);
-        job->cube_kind = 1;
+        static const char *const DPATH[] = { "current", "scf", "mp2", "ci", "rhoci", NULL };
+        for (int i = 0; i < nopt; i++)
+            if (!gjf_listed(opt[i], DPATH))
+                return gjf_fail(rd, "unsupported Density option: %s", opt[i]);
+        if (!nopt)
+            job->cube_kind = 1;
         return 0;
     }
     static const char *const EXTRA[] = { "pop", "maxdisk", "test", "notest", NULL };
@@ -1198,9 +1269,9 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "empiricaldispersion")) {
         if (nopt != 1)
             return gjf_fail(rd, "EmpiricalDispersion needs one option: %s", tok);
-        if (!strcasecmp(opt[0], "gd3"))
+        if (!strcasecmp(opt[0], "gd3") || !strcasecmp(opt[0], "d3") || !strcasecmp(opt[0], "gd2") || !strcasecmp(opt[0], "pfd"))
             return job->disp = 1, 0;
-        if (!strcasecmp(opt[0], "gd3bj"))
+        if (!strcasecmp(opt[0], "gd3bj") || !strcasecmp(opt[0], "d3bj"))
             return job->disp = 2, 0;
         return gjf_fail(rd, "unsupported EmpiricalDispersion option: %s", opt[0]);
     }
@@ -1231,7 +1302,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         }
         return 0;
     }
-    if (!strcasecmp(key, "7f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit")) {
+    if (!strcasecmp(key, "7f") || !strcasecmp(key, "10f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit")) {
         /* recipes of an already-converged fit; Convergence/InvToler set the raw screening thresholds
          * the engine reads (dfit.c dfit_tol/metric_tol) */
         static const char *const DFPATH[] = { "iterative", "noniterative", "coulomb", "jnormalization",

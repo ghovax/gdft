@@ -24,10 +24,19 @@ static inline int gdft_tid(void) {
  * radii_table straight to gen_surface, which indexes rad[atomic_number] with coords in bohr --
  * so the harness table must be keyed by int Z with values in bohr (angstrom / BOHR). The engine
  * table here correctly stays in angstrom (BOHR_ANG applied at the cavity build below). */
-static const float UFF_RADII[36] = { 1.4430f, 1.1810f, 1.2255f, 1.3725f, 2.0415f, 1.9255f, 1.8300f, 1.7500f, 1.6820f,
-    1.6215f, 1.4915f, 1.5105f, 2.2495f, 2.1475f, 2.0735f, 2.0175f, 1.9735f, 1.9340f,
-    1.9060f, 1.6995f, 1.6475f, 1.5875f, 1.5720f, 1.5115f, 1.4805f, 1.4560f, 1.4360f,
-    1.4170f, 1.7475f, 1.3815f, 2.1915f, 2.1400f, 2.1150f, 2.1025f, 2.0945f, 2.0705f };
+static const float UFF_RADII[102] = {
+    1.4430f, 1.1810f, 1.2255f, 1.3725f, 2.0415f, 1.9255f, 1.8300f, 1.7500f, 1.6820f, 1.6215f,
+    1.4915f, 1.5105f, 2.2495f, 2.1475f, 2.0735f, 2.0175f, 1.9735f, 1.9340f, 1.9060f, 1.6995f,
+    1.6475f, 1.5875f, 1.5720f, 1.5115f, 1.4805f, 1.4560f, 1.4360f, 1.4170f, 1.7475f, 1.3815f,
+    2.1915f, 2.1400f, 2.1150f, 2.1025f, 2.0945f, 2.0705f, 2.0570f, 1.8205f, 1.6725f, 1.5620f,
+    1.5825f, 1.5260f, 1.4990f, 1.4815f, 1.4645f, 1.4495f, 1.5740f, 1.4240f, 2.2315f, 2.1960f,
+    2.2100f, 2.2350f, 2.2500f, 2.2020f, 2.2585f, 1.8515f, 1.7610f, 1.7780f, 1.8030f, 1.7875f,
+    1.7735f, 1.7600f, 1.7465f, 1.6840f, 1.7255f, 1.7140f, 1.7045f, 1.6955f, 1.6870f, 1.6775f,
+    1.8200f, 1.5705f, 1.5850f, 1.5345f, 1.4770f, 1.5600f, 1.4200f, 1.3770f, 1.6465f, 1.3525f,
+    2.1735f, 2.1485f, 2.1850f, 2.3545f, 2.3750f, 2.3825f, 2.4500f, 1.8385f, 1.7390f, 1.6980f,
+    1.7120f, 1.6975f, 1.7120f, 1.7120f, 1.6905f, 1.6630f, 1.6695f, 1.6565f, 1.6495f, 1.6430f,
+    1.6370f, 1.6240f
+};
 static const float RADII_SCALE = 1.1f;
 /* the Gaussian charge exponent of the 194-point rule and the switching parameters of Lange and Herbert */
 static const float ZETA_194 = 4.90337644248f, SWIG_POINTS = 14.0f, SWIG_OFFSET = 1.0f / 28.0f;
@@ -38,22 +47,31 @@ static const float SKIP_RAD = 1e-30f;
 /* surface integrals are kept in memory below this size and recomputed in blocks of it above */
 static const int64_t INT_BYTES = (int64_t)512 << 20;
 
-double gdft_solv_radius(int z) { return z >= 1 && z <= 36 ? (double)UFF_RADII[z - 1] : 0.0; }
+double gdft_solv_radius(int z) { return z >= 1 && z <= 102 ? (double)UFF_RADII[z - 1] : 0.0; }
 
 /* SCRF epsilon floor: a static permittivity below vacuum is unphysical and rejected loudly in gdft_solv_open
  * (eps == 0 means gas phase, which never opens a continuum); eps_inf <= 0 falls back to eps. */
 static const double _solv_eps_min = 1.0;
 
 /* Bondi (1964) van der Waals radii in angstrom, hydrogen to krypton, as in the SMD table of smd.c. */
-static const float _solv_bondi[36] = { 1.20f, 1.40f, 1.82f, 1.53f, 1.92f, 1.70f, 1.55f, 1.52f, 1.47f,
-    1.54f, 2.27f, 1.73f, 1.84f, 2.10f, 1.80f, 1.80f, 1.75f, 1.88f,
-    2.75f, 2.31f, 2.16f, 1.87f, 1.79f, 1.89f, 1.97f, 1.94f, 1.92f,
-    1.84f, 1.86f, 2.10f, 1.87f, 2.11f, 1.85f, 1.90f, 1.85f, 2.02f };
+static const float _solv_bondi[102] = {
+    1.20f, 1.40f, 1.82f, 1.53f, 1.92f, 1.70f, 1.55f, 1.52f, 1.47f, 1.54f,
+    2.27f, 1.73f, 1.84f, 2.10f, 1.80f, 1.80f, 1.75f, 1.88f, 2.75f, 2.31f,
+    2.16f, 1.87f, 1.79f, 1.89f, 1.97f, 1.94f, 1.92f, 1.84f, 1.86f, 2.10f,
+    1.87f, 2.11f, 1.85f, 1.90f, 1.85f, 2.02f, 3.03f, 2.49f, 2.19f, 1.86f,
+    2.07f, 2.09f, 2.09f, 2.07f, 1.95f, 2.02f, 2.03f, 2.30f, 1.93f, 2.17f,
+    2.06f, 2.06f, 1.98f, 2.16f, 3.43f, 2.68f, 2.40f, 2.35f, 2.39f, 2.29f,
+    2.36f, 2.29f, 2.33f, 2.37f, 2.21f, 2.29f, 2.16f, 2.35f, 2.27f, 2.42f,
+    2.21f, 2.12f, 2.17f, 2.10f, 2.17f, 2.16f, 2.02f, 2.09f, 2.17f, 2.09f,
+    1.96f, 2.02f, 2.07f, 1.97f, 2.02f, 2.20f, 3.48f, 2.83f, 2.60f, 2.37f,
+    2.43f, 2.40f, 2.21f, 2.43f, 2.44f, 2.45f, 2.44f, 2.45f, 2.45f, 2.45f,
+    2.46f, 2.46f
+};
 
 /* Unscaled cavity radius in angstrom for element z: UFF by default, Bondi, or the SMD Coulomb radius;
  * unknown elements and models fall back to UFF and 0.0 respectively; the caller applies the Alpha/OFac scale. */
 double gdft_solv_radius_model(int model, int z, double alpha) {
-    if (z < 1 || z > 36)
+    if (z < 1 || z > 102)
         return 0.0;
     if (model == GDFT_SOLV_RADII_BONDI)
         return (double)_solv_bondi[z - 1];

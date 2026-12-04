@@ -267,4 +267,5 @@ void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn) 
         g16_print_dexp(out, " KE=", p->sym_ke[r]);
         fprintf(out, "\n");
     }
+    fflush(out);
 }

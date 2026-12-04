@@ -869,6 +869,38 @@ static int read_step(gjf_rd *rd, gjf_job *job) {
         return -1;
     if (job->scrf_extra && read_extra_sph(rd, job))
         return -1;
+    if (job->scrf_read) {
+        while (gjf_line(rd, line) && !gjf_blank(line)) {
+            char *p = gjf_trim(line);
+            char *eq = strchr(p, '=');
+            if (!eq)
+                continue;
+            *eq = '\0';
+            char *k = gjf_trim(p), *v = gjf_trim(eq + 1);
+            double dv = 0.0;
+            if (!gjf_num(v, &dv))
+                continue;
+            if (!strcasecmp(k, "eps") || !strcasecmp(k, "dielectric")) {
+                if (dv < 1.0)
+                    return gjf_fail(rd, "SCRF Read Eps must be >= 1.0");
+                job->eps_ovr = dv;
+            } else if (!strcasecmp(k, "epsinf")) {
+                if (dv < 1.0)
+                    return gjf_fail(rd, "SCRF Read EpsInf must be >= 1.0");
+                job->eps_inf_ovr = dv;
+            } else if (!strcasecmp(k, "hbondacidity")) {
+                job->smd_a_ovr = dv, job->smd_ovr_mask |= 1;
+            } else if (!strcasecmp(k, "hbondbasicity")) {
+                job->smd_b_ovr = dv, job->smd_ovr_mask |= 2;
+            } else if (!strcasecmp(k, "surfacetensionatinterface")) {
+                job->smd_g_ovr = dv, job->smd_ovr_mask |= 4;
+            } else if (!strcasecmp(k, "carbonaromaticity")) {
+                job->smd_phi_ovr = dv, job->smd_ovr_mask |= 8;
+            } else if (!strcasecmp(k, "electronegativehalogenicity")) {
+                job->smd_psi_ovr = dv, job->smd_ovr_mask |= 16;
+            }
+        }
+    }
 
     /* what remains, such as a connectivity table or a molecule the checkpoint replaces, is not used */
     while (gjf_line(rd, line)) {
