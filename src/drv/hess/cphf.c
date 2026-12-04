@@ -232,12 +232,55 @@ static int potential(cphf_t *c, int64_t cnt, const float *const *rot, float *con
     return potential_ext(c, cnt, rot, out, NULL);
 }
 
-/* squared norm; the compiler splits the reduction over its vector lanes */
-static float norm2(const float *restrict x, int64_t n) {
-    float sum = 0.0f;
-    for (int64_t i = 0; i < n; i++)
-        sum += x[i] * x[i];
+/* Double-precision squared norm for accurate CPHF Krylov residual convergence checks. */
+static double norm2(const float *restrict x, int64_t n) {
+    double sum = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        const double v = (double)x[i];
+        sum += v * v;
+    }
     return sum;
+}
+
+/* Double-precision partial-pivoting LU solve for small CPHF Krylov reduced systems A (n,n) X = B (n,nrhs) col-major. */
+static int cphf_dsolve(int64_t n, int64_t nrhs, double *A, double *B) {
+    for (int64_t k = 0; k < n; k++) {
+        int64_t piv = k;
+        double mx = fabs(A[k * n + k]);
+        for (int64_t i = k + 1; i < n; i++) {
+            const double v = fabs(A[k * n + i]);
+            if (v > mx) { mx = v; piv = i; }
+        }
+        if (mx < 1e-30)
+            return 1;
+        if (piv != k) {
+            for (int64_t j = k; j < n; j++) {
+                const double t = A[j * n + k]; A[j * n + k] = A[j * n + piv]; A[j * n + piv] = t;
+            }
+            for (int64_t r = 0; r < nrhs; r++) {
+                const double t = B[r * n + k]; B[r * n + k] = B[r * n + piv]; B[r * n + piv] = t;
+            }
+        }
+        const double inv = 1.0 / A[k * n + k];
+        for (int64_t i = k + 1; i < n; i++) {
+            const double f = A[k * n + i] * inv;
+            A[k * n + i] = f;
+            for (int64_t j = k + 1; j < n; j++)
+                A[j * n + i] -= f * A[j * n + k];
+            for (int64_t r = 0; r < nrhs; r++)
+                B[r * n + i] -= f * B[r * n + k];
+        }
+    }
+    for (int64_t k = n - 1; k >= 0; k--) {
+        const double inv = 1.0 / A[k * n + k];
+        for (int64_t r = 0; r < nrhs; r++) {
+            double s = B[r * n + k];
+            for (int64_t j = k + 1; j < n; j++)
+                s -= A[j * n + k] * B[r * n + j];
+            B[r * n + k] = s * inv;
+        }
+    }
+    return 0;
 }
 
 /* (A + B) x for occupied-virtual vectors x (cnt, dim) */
@@ -293,10 +336,11 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
     float *proj = malloc((size_t)(cnt * dim + 1) * sizeof(float)), *left = malloc((size_t)(cnt * dim + 1) * sizeof(float));
     float *cand = malloc((size_t)(cnt * dim + 1) * sizeof(float)), *dirs = malloc((size_t)(cnt * dim + 1) * sizeof(float));
     float *basis = malloc((size_t)(cap * dim + 1) * sizeof(float)), *prod = malloc((size_t)(cap * dim + 1) * sizeof(float));
-    float *red = malloc((size_t)(cap * cap + 1) * sizeof(float)), *lu = malloc((size_t)(cap * cap + 1) * sizeof(float));
+    /* Double-precision Krylov reduced matrix and linear solve (size <= cap) for high-precision CPHF convergence. */
+    double *red = malloc((size_t)(cap * cap + 1) * sizeof(double)), *lu = malloc((size_t)(cap * cap + 1) * sizeof(double));
+    double *coeff_d = malloc((size_t)(cnt * cap + 1) * sizeof(double));
     float *coeff = malloc((size_t)(cnt * cap + 1) * sizeof(float));
-    int64_t *piv = malloc((size_t)(cap + 1) * sizeof(int64_t));
-    int status = !scl || !proj || !left || !cand || !dirs || !basis || !prod || !red || !lu || !coeff || !piv;
+    int status = !scl || !proj || !left || !cand || !dirs || !basis || !prod || !red || !lu || !coeff_d || !coeff;
     int64_t size = 0;
     if (!status) {
 #pragma omp simd
@@ -319,7 +363,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         int64_t nact = 0;
         float max_res = 0.0f;
         for (int64_t k = 0; k < cnt; k++) {
-            const float rk = sqrtf(norm2(left + k * dim, dim));
+            const float rk = (float)sqrt(norm2(left + k * dim, dim));
             if (rk > max_res)
                 max_res = rk;
             if (rk <= c->err)
@@ -364,23 +408,36 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         for (int64_t k = 0; k < got; k++)
             for (int64_t e = 0; e < dim; e++)
                 prod[(size + k) * dim + e] /= scl[e];
-        /* reduced matrix (size, size), kept in a (cap, cap) array */
+        /* reduced matrix (size, size) in double precision, kept in a (cap, cap) array */
         const int64_t total = size + got;
-        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, total, got, dim, 1.0f, basis, dim, prod + size * dim, dim, 0.0f,
-            red + size, cap);
-        for (int64_t i = 0; i < total; i++)
-            for (int64_t j = size; j < total; j++)
-                red[j * cap + i] = red[i * cap + j];
+        for (int64_t i = 0; i < total; i++) {
+            const float *restrict bi = basis + i * dim;
+            for (int64_t j = size; j < total; j++) {
+                const float *restrict pj = prod + j * dim;
+                double s = 0.0;
+                for (int64_t e = 0; e < dim; e++)
+                    s += (double)bi[e] * (double)pj[e];
+                red[i * cap + j] = s;
+                red[j * cap + i] = s;
+            }
+        }
         size = total;
         for (int64_t i = 0; i < size; i++)
-            memcpy(lu + i * size, red + i * cap, (size_t)size * sizeof(float));
-        /* column-major right-hand sides (size, cnt) */
-        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, size, dim, 1.0f, proj, dim, basis, dim, 0.0f, coeff, size);
-        int64_t info = 0;
-        bl->sgetrf(&size, &size, lu, &size, piv, &info);
-        if (!info)
-            bl->sgetrs("N", &size, &cnt, lu, &size, piv, coeff, &size, &info, 1);
-        status = info != 0;
+            memcpy(lu + i * size, red + i * cap, (size_t)size * sizeof(double));
+        /* column-major right-hand sides (size, cnt) in double precision */
+        for (int64_t k = 0; k < cnt; k++) {
+            const float *restrict pk = proj + k * dim;
+            for (int64_t i = 0; i < size; i++) {
+                const float *restrict bi = basis + i * dim;
+                double s = 0.0;
+                for (int64_t e = 0; e < dim; e++)
+                    s += (double)pk[e] * (double)bi[e];
+                coeff_d[k * size + i] = s;
+            }
+        }
+        status = cphf_dsolve(size, cnt, lu, coeff_d);
+        for (int64_t e = 0; e < cnt * size; e++)
+            coeff[e] = (float)coeff_d[e];
         memcpy(left, proj, (size_t)(cnt * dim) * sizeof(float));
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, -1.0f, coeff, size, prod, dim, 1.0f, left, dim);
     }
@@ -388,7 +445,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         if (size)
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0f, coeff, size, basis, dim, 1.0f, sol, dim);
         for (int64_t k = 0; k < cnt; k++) {
-            if (sqrtf(norm2(left + k * dim, dim)) > (float)_CPHF_RES_SLOP * c->err)
+            if ((float)sqrt(norm2(left + k * dim, dim)) > (float)_CPHF_RES_SLOP * c->err)
                 status = 1;
             for (int64_t e = 0; e < dim; e++) {
                 sol[k * dim + e] /= scl[e];
@@ -397,7 +454,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         }
     }
     free(scl), free(proj), free(left), free(cand), free(dirs), free(basis), free(prod), free(red), free(lu);
-    free(coeff), free(piv);
+    free(coeff_d), free(coeff);
     return status ? -1 : 0;
 }
 
@@ -555,12 +612,19 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                         weighted[xu * oo + i * o + j] = (float)(w->eps[s * n + i] + w->eps[s * n + j]) * p->soo[x * oo + i * o + j];
             }
             const float *f_lhs = use_sym ? fo_u : p->foo, *s_lhs = use_sym ? so_u : p->soo;
+            /* Accumulate each occupied-rotation Hessian term separately in double to avoid core-orbital cancellation. */
             bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, nx, oo, 1.0f, weighted, oo, p->soo, oo, 0.0f, sum, nx);
-            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, nx, oo, -1.0f, f_lhs, oo, p->soo, oo, 1.0f, sum, nx);
-            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, nx, oo, -1.0f, s_lhs, oo, p->foo, oo, 1.0f, sum, nx);
-            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, nx, oo, -1.0f, s_lhs, oo, p->poo, oo, 1.0f, sum, nx);
             for (int64_t e = 0; e < nxu * nx; e++)
                 h_tgt[e] += wgt * (double)sum[e];
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, nx, oo, 1.0f, f_lhs, oo, p->soo, oo, 0.0f, sum, nx);
+            for (int64_t e = 0; e < nxu * nx; e++)
+                h_tgt[e] -= wgt * (double)sum[e];
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, nx, oo, 1.0f, s_lhs, oo, p->foo, oo, 0.0f, sum, nx);
+            for (int64_t e = 0; e < nxu * nx; e++)
+                h_tgt[e] -= wgt * (double)sum[e];
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, nx, oo, 1.0f, s_lhs, oo, p->poo, oo, 0.0f, sum, nx);
+            for (int64_t e = 0; e < nxu * nx; e++)
+                h_tgt[e] -= wgt * (double)sum[e];
         }
         gdft_arena_free(hm);
     }

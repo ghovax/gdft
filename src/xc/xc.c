@@ -1555,6 +1555,9 @@ typedef struct {
     const int64_t *atoms; /* (nfunction,) */
     const float *h0, *map; /* (nspin, nc, npoint), (npoint, d, d) */
     int64_t vpots, basis, pair, diag, resp, size; /* offsets into a part, and its size */
+    /* Double-precision per-thread accumulators for O(natm^2) XC Hessian terms (avoids float32 cancellation). */
+    double *h_parts;
+    size_t h_stride, h_resp, h_diag;
 } nuc_job_t;
 
 /* Second derivative pair index of (a, b), and the third derivative component of a pair and an axis. */
@@ -1562,7 +1565,7 @@ static const int NUC_PAIR[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
 static const int NUC_THIRD[6][3] = { { 10, 11, 12 }, { 11, 13, 14 }, { 12, 14, 15 }, { 13, 16, 17 }, { 14, 17, 18 }, { 15, 18, 19 } };
 
 typedef struct {
-    float *loc, *c, *t, *dt, *curv, *u, *dc, *prod, *z, *rho, *change, *vpot;
+    float *loc, *c, *t, *dt, *curv, *u, *dc, *prod, *z, *rho, *change, *vpot, *resp_blk;
 } nuc_scr_t;
 
 /* components of two spin channels at gradient level, the largest kernel map */
@@ -1583,7 +1586,7 @@ static void wtd_sum(int nk, int64_t na, int64_t np, const float *const *w, const
 }
 /* All terms of one density channel on one block; its density changes go to s->rho (3 natom, nc, CHUNK). */
 static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, nuc_scr_t *restrict s, int64_t spin, const float *phi,
-    int64_t na, int64_t np, const float *wts, const float *h0, float *mine) {
+    int64_t na, int64_t np, const float *wts, const float *h0, float *mine, double *h_loc) {
     const gdft_blas *blas = job->pass.blas;
     const int level = job->pass.level, gga = level > 0, mgga = level == 2;
     const int64_t n = job->pass.basis->nao, natom = job->natom, area = na * np;
@@ -1642,35 +1645,37 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
         blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0f, s->loc, na, deriv, np, 0.0f,
             s->dc + a * area, np);
     }
-    /* same-function second derivatives */
-    float *diag_out = mine + job->diag;
+    /* same-function second derivatives (double accumulation avoids nuclear cancellation) */
+    double *diag_d = h_loc + job->h_diag;
     for (int pair = 0; pair < 6; pair++)
         for (int64_t i = 0; i < na; i++) {
-            float sum = fdot(phi + (4 + pair) * area + i * np, s->dt + i * np, np);
+            const float *restrict p2 = phi + (4 + pair) * area + i * np;
+            const float *restrict dt = s->dt + i * np;
+            double sum = 0.0;
+            for (int64_t p = 0; p < np; p++)
+                sum += (double)p2[p] * (double)dt[p];
             const float *restrict c = s->c + i * np;
             for (int k = 0; gga && k < 3; k++) {
                 const float *restrict h2 = phi + NUC_THIRD[pair][k] * area + i * np, *restrict w = wg[k];
-                float tot = 0.0f;
-#pragma omp simd reduction(+ : tot)
+                double tot = 0.0;
                 for (int64_t p = 0; p < np; p++)
-                    tot += h2[p] * w[p] * c[p];
+                    tot += (double)h2[p] * (double)w[p] * (double)c[p];
                 sum += tot;
             }
             if (mgga) {
                 for (int k = 0; k < 3; k++) {
                     const float *restrict h2 = phi + NUC_THIRD[pair][k] * area + i * np;
                     const float *restrict dk_i = s->dc + (3 + k) * area + i * np;
-                    float tot = 0.0f;
-#pragma omp simd reduction(+ : tot)
+                    double tot = 0.0;
                     for (int64_t p = 0; p < np; p++)
-                        tot += h2[p] * (0.5f * wts[p] * h0[4 * npt + p]) * dk_i[p];
+                        tot += (double)h2[p] * (0.5 * (double)wts[p] * (double)h0[4 * npt + p]) * (double)dk_i[p];
                     sum += tot;
                 }
             }
-            diag_out[fns[i] * 6 + pair] += sum;
+            diag_d[fns[i] * 6 + pair] += sum;
         }
     /* pair term: M^ab = d_a phi u_b^T + K_a d_b phi^T, and P[A, B, a, b] = P[B, A, b, a] */
-    float *pair = mine + job->pair;
+    double *pair_d = h_loc;
     for (int a = 0; a < 3; a++)
         for (int b = a; b < 3; b++) {
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0f, phi + (a + 1) * area, np, s->u + b * area, np,
@@ -1700,10 +1705,13 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                     const int64_t other = atoms[fns[j]];
                     for (end = j + 1; end < na && atoms[fns[end]] == other; end++) {
                     }
-                    const float term = 2.0f * fdot(d + j, m + j, end - j);
-                    pair[((atom * natom + other) * 3 + a) * 3 + b] += term;
+                    double dot = 0.0;
+                    for (int64_t k = j; k < end; k++)
+                        dot += (double)d[k] * (double)m[k];
+                    const double term = 2.0 * dot;
+                    pair_d[((atom * natom + other) * 3 + a) * 3 + b] += term;
                     if (a != b)
-                        pair[((other * natom + atom) * 3 + b) * 3 + a] += term;
+                        pair_d[((other * natom + atom) * 3 + b) * 3 + a] += term;
                 }
             }
         }
@@ -1749,7 +1757,7 @@ void gdft_xc_map(int64_t dim, int64_t np, const float *restrict map, int64_t mst
 /* The potential responses of one block: apply the pointwise map to the density changes, add the response Hessian, and
  * accumulate M_x (the potential derivative is M_x + M_x^T) for every coordinate with a change on this block. */
 static void respond(const nuc_job_t *restrict job, const eval_t *restrict e, nuc_scr_t *restrict s, const float *phi, int64_t na,
-    int64_t np, const float *map, int64_t mstride, const float *wts, float *mine) {
+    int64_t np, const float *map, int64_t mstride, const float *wts, float *mine, double *h_loc) {
     const gdft_blas *blas = job->pass.blas;
     const int level = job->pass.level, nc = level == 2 ? 5 : (level ? 4 : 1);
     const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom, area = na * np;
@@ -1768,9 +1776,13 @@ static void respond(const nuc_job_t *restrict job, const eval_t *restrict e, nuc
             SIMD for (int64_t p = 0; p < np; p++) y[p] *= scl * wts[p];
         }
     }
-    for (int64_t spin = 0; spin < nspin; spin++)
+    double *resp_d = h_loc + job->h_resp;
+    for (int64_t spin = 0; spin < nspin; spin++) {
         blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, count, count, stride, 1.0f, s->vpot + spin * count * stride, stride,
-            s->rho + spin * count * stride, stride, 1.0f, mine + job->resp, count);
+            s->rho + spin * count * stride, stride, 0.0f, s->resp_blk, count);
+        for (int64_t e_i = 0; e_i < count * count; e_i++)
+            resp_d[e_i] += (double)s->resp_blk[e_i];
+    }
     for (int64_t spin = 0; spin < nspin; spin++)
         for (int64_t x = 0; x < count; x++) {
             const float *vpot = s->vpot + (spin * count + x) * stride;
@@ -1809,9 +1821,10 @@ static void nuc_wrk(void *ctx, int thr) {
     const int64_t n = job->pass.basis->nao, nspin = job->nspin, count = 3 * job->natom;
     const int64_t npt = grid->blks[grid->nblk];
     float *mine = job->pass.parts + (size_t)thr * job->pass.stride;
+    double *h_loc = job->h_parts + (size_t)thr * job->h_stride;
     eval_t e;
     nuc_scr_t s;
-    float *base = fscr(0, 2 * n * n + 16 * n * CHUNK + 2 * nspin * count * nc * CHUNK);
+    float *base = fscr(0, 2 * n * n + 16 * n * CHUNK + 2 * nspin * count * nc * CHUNK + count * count);
     if (!eval_scr(&e, job->pass.basis, order) || !base) {
         job->pass.failed = 1;
         return;
@@ -1820,6 +1833,7 @@ static void nuc_wrk(void *ctx, int thr) {
     s.dt = s.t + n * CHUNK, s.curv = s.dt + n * CHUNK, s.u = s.curv + 3 * n * CHUNK;
     s.dc = s.u + 3 * n * CHUNK, s.z = s.dc + 6 * n * CHUNK;
     s.rho = s.z + n * CHUNK, s.vpot = s.rho + nspin * count * nc * CHUNK;
+    s.resp_blk = s.vpot + nspin * count * nc * CHUNK;
     FOR_EACH_STRIPED(blk, grid->nblk, thr, job->pass.thrs) {
         int64_t na, np;
         const float *phi = blk_bas(job->pass.basis, grid, &e, blk, order, &na, &np);
@@ -1828,26 +1842,37 @@ static void nuc_wrk(void *ctx, int thr) {
         const int64_t h0 = grid->blks[blk];
         const float *wts = grid->wts + h0;
         for (int64_t spin = 0; spin < nspin; spin++)
-            spin_terms(job, &e, &s, spin, phi, na, np, wts, job->h0 + spin * nc * npt + h0, mine);
-        respond(job, &e, &s, phi, na, np, job->map + h0, npt, wts, mine);
+            spin_terms(job, &e, &s, spin, phi, na, np, wts, job->h0 + spin * nc * npt + h0, mine, h_loc);
+        respond(job, &e, &s, phi, na, np, job->map + h0, npt, wts, mine, h_loc);
     }
 }
 
 /* Assemble the Hessian (natom, natom, 3, 3) and the potential derivatives (nspin, 3 natom, n, n) from the sums. */
 static void finish(const nuc_job_t *restrict job, const float *tot, int nthreads, float *hess, float *vpot) {
     const int64_t n = job->pass.basis->nao, natom = job->natom, nspin = job->nspin, count = 3 * natom;
-    const float *resp_part = tot + job->resp, *pair = tot + job->pair, *diag_part = tot + job->diag;
-    for (int64_t A = 0; A < natom; A++)
-        for (int64_t B = 0; B < natom; B++)
+    const gdft_mark fmark = gdft_arena_mark();
+    /* Double-precision reduction of pair + resp + 2*diag before casting cancelled O(1) Hessian to float. */
+    double *h_acc = gdft_take_zeros((size_t)(9 * natom * natom) * sizeof(double));
+    const int nth = job->pass.thrs > 0 ? job->pass.thrs : 1;
+    for (int t = 0; t < nth; t++) {
+        const double *h_loc = job->h_parts + (size_t)t * job->h_stride;
+        const double *pair_d = h_loc, *resp_d = h_loc + job->h_resp, *diag_d = h_loc + job->h_diag;
+        for (int64_t A = 0; A < natom; A++)
+            for (int64_t B = 0; B < natom; B++)
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++)
+                        h_acc[((A * natom + B) * 3 + a) * 3 + b] += pair_d[((A * natom + B) * 3 + a) * 3 + b]
+                            + resp_d[(3 * A + a) * count + 3 * B + b];
+        for (int64_t mu = 0; mu < n; mu++) {
+            const int64_t A = job->atoms[mu];
             for (int a = 0; a < 3; a++)
                 for (int b = 0; b < 3; b++)
-                    hess[((A * natom + B) * 3 + a) * 3 + b] = pair[((A * natom + B) * 3 + a) * 3 + b] + resp_part[(3 * A + a) * count + 3 * B + b];
-    for (int64_t mu = 0; mu < n; mu++) {
-        const int64_t A = job->atoms[mu];
-        for (int a = 0; a < 3; a++)
-            for (int b = 0; b < 3; b++)
-                hess[((A * natom + A) * 3 + a) * 3 + b] += 2.0f * diag_part[mu * 6 + NUC_PAIR[a][b]];
+                    h_acc[((A * natom + A) * 3 + a) * 3 + b] += 2.0 * diag_d[mu * 6 + NUC_PAIR[a][b]];
+        }
     }
+    for (int64_t e = 0; e < 9 * natom * natom; e++)
+        hess[e] = (float)h_acc[e];
+    gdft_arena_free(fmark);
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("xc");
@@ -1900,14 +1925,30 @@ int gdft_xc_nuc(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict gr
     float *tot = fscr(2, size);
     if (!parts || !tot)
         return 1;
+    const size_t h_resp = (size_t)(9 * natom * natom);
+    const size_t h_diag = h_resp + (size_t)(9 * natom * natom);
+    const size_t h_stride = ((h_diag + (size_t)(6 * n)) + 7u) & ~(size_t)7u;
+    const gdft_mark hmark = gdft_arena_mark();
+    double *h_parts = gdft_take_zeros((size_t)(nthreads > 0 ? nthreads : 1) * h_stride * sizeof(double));
+    if (!h_parts) {
+        gdft_arena_free(hmark);
+        return 1;
+    }
     memset(parts, 0, (size_t)(nthreads * size) * sizeof(float));
     job.pass.parts = parts;
     job.pass.stride = size;
+    job.h_parts = h_parts;
+    job.h_stride = h_stride;
+    job.h_resp = h_resp;
+    job.h_diag = h_diag;
     run_pass(&job.pass, nthreads, nuc_wrk);
-    if (job.pass.failed)
+    if (job.pass.failed) {
+        gdft_arena_free(hmark);
         return 1;
+    }
     freduce(tot, parts, size, nthreads);
     finish(&job, tot, nthreads, hess, vpot);
+    gdft_arena_free(hmark);
     return 0;
 }
 
