@@ -1,5 +1,6 @@
 /* Analytic Hessian, frequency, and derivative driver tests. */
 #include "drv_test.h"
+#include "../../../src/drv/priv.h"
 
 static void t_drv_hess(void) {
     /* PySCF density-fitted analytic Hessians, with finite differences for the dipole moment */
@@ -224,9 +225,64 @@ static void t_drv_hess_suite(void) {
     printf("hess_suite: 11 DFT/HF/UHF/PCM Hessian FD cases passed\n");
 }
 
+static void t_drv_hess_cphf_large_rhs(void) {
+    /* Direct regression for large-RHS float32 CPHF floor: scale a non-trivial RHS by 1, 100, 1000
+     * so ||rhs||_2 reaches ~1e3 (where unscaled 1e-5f absolute gate fails loudly in float32). */
+    const char *txt = "#p hf/cc-pvdz\n\ntest\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n";
+    const char *cur = txt;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(in.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+    job.scf_err = 1e-6;
+    job.cphf_conv = 1e-6f;
+    gdft_mol m;
+    ASSERT_EQ(gdft_mol_init(&m, &job), 0);
+    gdft_wfn w;
+    gdft_res res = { 0 };
+    double mark = 0.0;
+    ASSERT_EQ(gdft_scf_run(&w, &job, &m, NULL, NULL, 0, &res, &mark), 0);
+    const int64_t o = m.nel[0], v = w.nmo - o, dim = o * v;
+    ASSERT_TRUE(dim > 0);
+    const float scales[3] = { 1.0f, 100.0f, 1000.0f };
+    float *rhs = calloc((size_t)(3 * dim), sizeof(float));
+    float *sol = calloc((size_t)(3 * dim), sizeof(float));
+    ASSERT_TRUE(rhs != NULL && sol != NULL);
+    for (int64_t e = 0; e < dim; e++) {
+        const float base = 0.1f * sinf((float)(e + 1) * 0.37f);
+        for (int k = 0; k < 3; k++)
+            rhs[k * dim + e] = scales[k] * base;
+    }
+    ASSERT_EQ(gdft_cphf_zvec_batch(&w, &job, &m, NULL, 3, rhs, sol), 0);
+    double max_rel = 0.0, ref_norm = 0.0;
+    for (int64_t e = 0; e < dim; e++)
+        ref_norm += (double)sol[e] * (double)sol[e];
+    ref_norm = sqrt(ref_norm);
+    ASSERT_TRUE(ref_norm > 1e-3);
+    for (int k = 1; k < 3; k++) {
+        double err2 = 0.0;
+        for (int64_t e = 0; e < dim; e++) {
+            const double d = (double)sol[k * dim + e] / (double)scales[k] - (double)sol[e];
+            err2 += d * d;
+        }
+        const double rel = sqrt(err2) / ref_norm;
+        if (rel > max_rel)
+            max_rel = rel;
+    }
+    ASSERT_TRUE(max_rel < 2e-5);
+    free(rhs), free(sol);
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&m);
+    g16_func_close(fn);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         GDFT_TEST_CASE(t_drv_hess),
         GDFT_TEST_CASE(t_drv_hess_suite),
-        GDFT_TEST_CASE(t_drv_analytic_derivs));
+        GDFT_TEST_CASE(t_drv_analytic_derivs),
+        GDFT_TEST_CASE(t_drv_hess_cphf_large_rhs));
 }

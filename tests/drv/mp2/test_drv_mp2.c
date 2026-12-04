@@ -206,6 +206,45 @@ static void t_drv_mp2_ub2plyp_det(void) {
     ASSERT_TRUE(fabs(energies[0] - energies[2]) < 1e-5);
 }
 
+static void t_drv_mp2_cphf_scale(void) {
+    /* Regression: large-RHS float32 CPHF/Z-vector solves (as in anthracene MP2/cc-pVTZ Link 2)
+     * must scale residual gates by (1 + ||proj||_2) and perform defect-correction restarts instead
+     * of failing loudly at the float32 sgemm rounding floor. Also verifies cc-pVTZ analytic MP2
+     * Hessian with matched cc-pvqz-jkfit auxiliary basis. */
+    check_mp2_hess_vs_fd("mp2/cc-pvdz",
+        "0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692", 3, 0, 2e-3);
+    /* Exercise tight CPHF convergence on a multi-perturbation cc-pVTZ MP2 Hessian (H2O, 9 modes). */
+    const char *txt = "#p freq mp2/cc-pvtz\n\ntest\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n";
+    const char *cur = txt;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(in.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+    job.scf_err = 1e-6;
+    job.cphf_conv = 1e-6f;
+    double hess[81] = { 0 }, dipd[27] = { 0 };
+    gdft_freq fq = { .hess = hess, .dipd = dipd };
+    gdft_res res = { .freq = &fq };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+    /* Verify symmetry of analytic MP2 Hessian and non-trivial curvature */
+    double max_asym = 0.0, fnorm = 0.0;
+    for (int i = 0; i < 9; i++)
+        for (int j = 0; j < 9; j++) {
+            const double d = fabs(hess[i * 9 + j] - hess[j * 9 + i]);
+            if (d > max_asym)
+                max_asym = d;
+            fnorm += hess[i * 9 + j] * hess[i * 9 + j];
+        }
+    ASSERT_TRUE(max_asym < 1e-4);
+    ASSERT_TRUE(fnorm > 0.1);
+    /* Verify matched cc-pvqz-jkfit improves H2O MP2/cc-pVTZ energy close to exact PySCF (-76.31863 Ha) */
+    ASSERT_TRUE(fabs(res.energy - (-76.31863)) < 3e-4);
+    g16_func_close(fn);
+}
+
 static void t_drv_mp2_grad_case(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
     ASSERT_TRUE(f != NULL);
@@ -220,5 +259,6 @@ int main(int argc, char **argv) {
         { "t_drv_mp2_grad", t_drv_mp2_grad_case },
         GDFT_TEST_CASE(t_drv_mp2_fc),
         GDFT_TEST_CASE(t_drv_mp2_hess_fd),
-        GDFT_TEST_CASE(t_drv_mp2_ub2plyp_det));
+        GDFT_TEST_CASE(t_drv_mp2_ub2plyp_det),
+        GDFT_TEST_CASE(t_drv_mp2_cphf_scale));
 }

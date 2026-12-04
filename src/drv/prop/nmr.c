@@ -299,17 +299,21 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                     precond[a * o + i] = g > _NMR_GAP_CUT ? 1.0f / g : 0.0f;
                 }
             memset(u_vo, 0, (size_t)(3 * vo) * sizeof(float));
-            float gamma[3] = { 0.0f, 0.0f, 0.0f };
+            float gamma[3] = { 0.0f, 0.0f, 0.0f }, rhs_max = 0.0f;
             for (int b = 0; b < 3; b++) {
                 double g0 = 0.0;
                 for (int64_t k = 0; k < vo; k++) {
                     const float r0 = -rhs[b * vo + k];
+                    const float ar = fabsf(r0);
+                    if (ar > rhs_max)
+                        rhs_max = ar;
                     resid[b * vo + k] = r0;
                     dirn[b * vo + k] = r0 * precond[k];
                     g0 += (double)r0 * (double)dirn[b * vo + k];
                 }
                 gamma[b] = (float)g0;
             }
+            const float nmr_tol = _NMR_CPHF_TOL * (1.0f + rhs_max);
             for (int it = 0; it < _NMR_CPHF_MAXIT; it++) {
                 float rmax = 0.0f;
                 for (int64_t k = 0; k < 3 * vo; k++) {
@@ -317,7 +321,7 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
                     if (ar > rmax)
                         rmax = ar;
                 }
-                if (rmax < _NMR_CPHF_TOL)
+                if (rmax <= nmr_tol)
                     break;
                 for (int b = 0; b < 3; b++)
                     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, v, 1.0f, virt, v, dirn + b * vo, o, 0.0f,

@@ -106,12 +106,21 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             memcpy(ts_vec, hess, (size_t)dof * sizeof(double));
     }
 
+    /* Snapshot TS density so backward branch and curved-valley backtracks reuse the exact local SCF density. */
+    double *d_ts = (warm.dens && warm.size > 0) ? malloc((size_t)warm.size * sizeof(double)) : NULL;
+    double *d_prev = (warm.dens && warm.size > 0) ? malloc((size_t)warm.size * sizeof(double)) : NULL;
+    if (d_ts)
+        memcpy(d_ts, warm.dens, (size_t)warm.size * sizeof(double));
     const int dirs[2] = { 1, -1 };
     int tot_pts = 0;
     for (int di = 0; di < 2 && !status; di++) {
         const int d = dirs[di];
         if ((dir > 0 && d < 0) || (dir < 0 && d > 0))
             continue;
+        if (d_ts && warm.dens)
+            memcpy(warm.dens, d_ts, (size_t)warm.size * sizeof(double));
+        if (d_prev && d_ts)
+            memcpy(d_prev, d_ts, (size_t)warm.size * sizeof(double));
         const gdft_mark pm = gdft_arena_mark();
         double *q_prev = gdft_take((size_t)dof * sizeof(double));
         double *g_prev = gdft_take_zeros((size_t)dof * sizeof(double));
@@ -140,13 +149,17 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             }
             res->iters += pt_res.iters;
             if (p > 1 && pt_res.energy > e_prev + 1e-5 && cur_step > 0.05 * step) {
-                /* Backtrack and halve step on curved-valley overshoot */
+                /* Backtrack and halve step on curved-valley overshoot, restoring previous accepted density */
+                if (d_prev && warm.dens)
+                    memcpy(warm.dens, d_prev, (size_t)warm.size * sizeof(double));
                 cur_step *= 0.5;
                 for (int i = 0; i < dof; i++)
                     q[i] = q_prev[i] - cur_step * g_prev[i];
                 p--;
                 continue;
             }
+            if (d_prev && warm.dens)
+                memcpy(d_prev, warm.dens, (size_t)warm.size * sizeof(double));
             arc += cur_step;
             res->energy = pt_res.energy, res->grad_max = pt_res.grad_max;
             tot_pts++;
@@ -178,6 +191,11 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
                     for (int i = 0; i < dof; i++)
                         g_mw[i] /= dir_n;
             }
+            if (has_prev && gdot > 0.85 && cur_step < step) {
+                cur_step *= 1.25;
+                if (cur_step > step)
+                    cur_step = step;
+            }
             memcpy(q_prev, q, (size_t)dof * sizeof(double));
             memcpy(g_prev, g_mw, (size_t)dof * sizeof(double));
             has_prev = 1;
@@ -195,7 +213,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         res->steps = tot_pts;
         res->converged = 1;
     }
-    free(warm.dens);
+    free(d_ts), free(d_prev), free(warm.dens);
     gdft_arena_free(am);
     return status;
 }

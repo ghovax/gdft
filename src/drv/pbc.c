@@ -551,7 +551,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         }
 
         double e1 = 0.0, e2 = 0.0;
-#pragma omp parallel for schedule(static) reduction(+ : e1, e2) if (nr * nn > 4096)
+#pragma omp parallel for num_threads(nth) schedule(static) reduction(+ : e1, e2) if (nth > 1 && nr * nn > 4096)
         for (int m = 0; m < nr; m++) {
             for (int64_t i = 0; i < n; i++) {
                 const float *restrict drow = D_R + m * nn + i * n;

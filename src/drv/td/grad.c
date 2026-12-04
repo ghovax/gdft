@@ -74,12 +74,15 @@ static int third_fields(td_op *op, const float *f_sym, float sign, float *pot) {
     int status = 0;
     for (int dir = -1; dir <= 1 && !status; dir += 2) {
         const float h = (float)dir * XC3_STEP;
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
         for (int64_t e = 0; e < 2 * np; e++) {
             const float moved = op->rho[e] + h * in_rho[e];
             rho[e] = moved > 0.0f ? moved : 0.0f;
         }
-        for (int64_t e = 0; e < 6 * np; e++)
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
+        for (int64_t e = 0; e < 6 * np; e++) {
             ground[e] = op->ground[e] + h * in_grad[e];
+        }
         status = td_kern_make(&op->job->func->fxc, np, rho, ground, op->nthreads, &kern);
         if (status)
             break;
@@ -88,11 +91,12 @@ static int third_fields(td_op *op, const float *f_sym, float sign, float *pot) {
         if (nc > 1) {
             gdft_xc_rvec(kern.h0, kern.rr, kern.rs, kern.ss, ground, 2, 1, np, 1.0f, in_rho, in_grad, op->nthreads,
                 vpot, vec);
-            for (int64_t p = 0; p < np; p++)
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
+            for (int64_t p = 0; p < np; p++) {
                 pot[p] += wt * (vpot[p] + vpot[np + p]);
-            for (int x = 0; x < 3; x++)
-                for (int64_t p = 0; p < np; p++)
+                for (int x = 0; x < 3; x++)
                     pot[(1 + x) * np + p] += wt * (vec[x * np + p] + vec[(3 + x) * np + p]);
+            }
         } else {
             /* rr rows are aa, ab, bb */
             for (int64_t p = 0; p < np; p++)
@@ -234,18 +238,24 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
     int status = !dens || !fields || !dfield || !rows;
     if (!status) {
         float *delta = dfield, *pot = dfield + 5 * np;
-        for (int64_t e = 0; e < 5 * np; e++)
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
+        for (int64_t e = 0; e < 5 * np; e++) {
             delta[e] = b->f_unrel[e] + b->f_resp[e];
+        }
         /* ground potential: v_rho and (2 v_aa + v_ab) of the alpha gradient */
         float *ground = fields, *relax = fields + 5 * np, *trans = fields + 10 * np;
-        for (int64_t p = 0; p < np; p++)
-            ground[p] = op->kern.v0[p];
-        for (int x = 0; x < 3 && op->nc > 1; x++)
-            for (int64_t p = 0; p < np; p++)
-                ground[(1 + x) * np + p] = (2.0f * op->kern.h0[p] + op->kern.h0[np + p]) * op->ground[x * np + p];
+        memcpy(ground, op->kern.v0, (size_t)np * sizeof(float));
+        if (op->nc > 1) {
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
+            for (int64_t p = 0; p < np; p++) {
+                const float c0 = 2.0f * op->kern.h0[p] + op->kern.h0[np + p];
+                ground[1 * np + p] = c0 * op->ground[0 * np + p];
+                ground[2 * np + p] = c0 * op->ground[1 * np + p];
+                ground[3 * np + p] = c0 * op->ground[2 * np + p];
+            }
+        }
         if (op->nc == 5)
-            for (int64_t p = 0; p < np; p++)
-                ground[4 * np + p] = op->kern.t0[p];
+            memcpy(ground + 4 * np, op->kern.t0, (size_t)np * sizeof(float));
         map_fields(op, op->map[0], delta, pot);
         for (int64_t e = 0; e < 5 * np; e++)
             relax[e] = 0.5f * (pot[e] + b->vpot_third[e]);

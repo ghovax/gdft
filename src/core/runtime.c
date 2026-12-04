@@ -1,9 +1,15 @@
 #ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
 #include "../../include/gdft/gdft_trc.h"
+#include <fcntl.h>
+#include <sched.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 #include <stddef.h>
 #include <stdint.h>
@@ -592,3 +598,115 @@ void gdft_big_free(void *mem) {
         }
     free(mem);
 }
+
+#if defined(__linux__) && defined(_OPENMP)
+static _Thread_local int gdft_pinned_nt;
+
+typedef struct {
+    int id;
+    int pkg;
+    int core;
+    int smt;
+} cpu_topo_t;
+
+static int read_sysfs_int(int cpu, const char *leaf, int fallback) {
+    char path[128];
+    const char *pfx = "/sys/devices/system/cpu/cpu";
+    size_t pos = 0;
+    while (pfx[pos])
+        path[pos] = pfx[pos], pos++;
+    char num[16];
+    int n = 0, v = cpu;
+    do {
+        num[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v > 0 && n < 15);
+    while (n > 0)
+        path[pos++] = num[--n];
+    const char *mid = "/topology/";
+    for (size_t i = 0; mid[i]; i++)
+        path[pos++] = mid[i];
+    for (size_t i = 0; leaf[i] && pos < sizeof(path) - 1; i++)
+        path[pos++] = leaf[i];
+    path[pos] = '\0';
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return fallback;
+    char buf[32];
+    const ssize_t got = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (got <= 0)
+        return fallback;
+    buf[got] = '\0';
+    char *end = NULL;
+    const long val = strtol(buf, &end, 10);
+    return (end && end != buf) ? (int)val : fallback;
+}
+
+static int cpu_topo_less(cpu_topo_t a, cpu_topo_t b) {
+    if (a.smt != b.smt)
+        return a.smt < b.smt;
+    if (a.pkg != b.pkg)
+        return a.pkg < b.pkg;
+    if (a.core != b.core)
+        return a.core < b.core;
+    return a.id < b.id;
+}
+
+/* Cpuset-aware OpenMP thread pinning on Linux HPC nodes: respects Slurm cgroup/cpuset masks,
+ * fills distinct physical cores (socket 0 first) before SMT siblings, and never overrides
+ * explicit OMP_PROC_BIND or GDFT_NO_PIN. */
+void gdft_pin_threads(int nthreads) {
+    if (nthreads <= 1 || gdft_pinned_nt == nthreads)
+        return;
+    if (getenv("OMP_PROC_BIND") != NULL || getenv("GDFT_NO_PIN") != NULL)
+        return;
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0)
+        return;
+    cpu_topo_t cpus[CPU_SETSIZE];
+    int ncpu = 0;
+    for (int c = 0; c < CPU_SETSIZE; c++) {
+        if (!CPU_ISSET(c, &allowed))
+            continue;
+        const int pkg = read_sysfs_int(c, "physical_package_id", 0);
+        const int core = read_sysfs_int(c, "core_id", c);
+        int smt = 0;
+        for (int j = 0; j < ncpu; j++) {
+            if (cpus[j].pkg == pkg && cpus[j].core == core) {
+                smt = 1;
+                break;
+            }
+        }
+        cpus[ncpu++] = (cpu_topo_t) { c, pkg, core, smt };
+    }
+    if (ncpu <= 0)
+        return;
+    for (int i = 1; i < ncpu; i++) {
+        const cpu_topo_t key = cpus[i];
+        int j = i - 1;
+        while (j >= 0 && cpu_topo_less(key, cpus[j])) {
+            cpus[j + 1] = cpus[j];
+            j--;
+        }
+        cpus[j + 1] = key;
+    }
+    /* Pin worker threads tid=1..nthreads-1 to distinct physical cores; keep master thread tid=0
+     * with the full allowed cpuset so lazily-spawned BLAS worker pools (e.g. OpenBLAS) inherit
+     * all allowed cores instead of being trapped on CPU 0. */
+    #pragma omp parallel num_threads(nthreads)
+    {
+        const int tid = omp_get_thread_num();
+        if (tid > 0) {
+            cpu_set_t mask;
+            CPU_ZERO(&mask);
+            CPU_SET(cpus[tid % ncpu].id, &mask);
+            (void)sched_setaffinity(0, sizeof(mask), &mask);
+        }
+    }
+    gdft_pinned_nt = nthreads;
+}
+#else
+void gdft_pin_threads(int nthreads) { (void)nthreads; }
+#endif

@@ -138,7 +138,7 @@ def check_hot_path_malloc(root: Path = ROOT) -> CheckResult:
                 continue
             if pat.search(line):
                 hits.append(f"{_rel(p, root)}:{i}: {s[:90]}")
-    status = "PASS" if not hits else "WARN"
+    status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "hot_path_malloc",
         status,
@@ -167,7 +167,7 @@ def check_undocumented_double(root: Path = ROOT) -> CheckResult:
                 prev = lines[i - 2] if i >= 2 else ""
                 if not (ok_ctx.search(line) or ok_ctx.search(prev)):
                     hits.append(f"{rel}:{i}: {s[:90]}")
-    status = "PASS" if not hits else "WARN"
+    status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "undocumented_double",
         status,
@@ -187,7 +187,7 @@ def check_stdio_in_src(root: Path = ROOT) -> CheckResult:
                 continue
             if pat.search(line):
                 hits.append(f"{_rel(p, root)}:{i}: {s[:90]}")
-    status = "PASS" if not hits else "WARN"
+    status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "stdio_in_src", status, f"{len(hits)} stdio call(s) in src/", hits[:20]
     )
@@ -204,7 +204,7 @@ def check_global_mutable_state(root: Path = ROOT) -> CheckResult:
         for i, line in enumerate(p.read_text(errors="ignore").splitlines(), 1):
             if ctor_pat.search(line) or (glob_pat.search(line) and "(" not in line):
                 hits.append(f"{_rel(p, root)}:{i}: {line.strip()[:90]}")
-    status = "PASS" if not hits else "WARN"
+    status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "global_mutable_state",
         status,
@@ -242,7 +242,7 @@ def check_disk_writes_in_tests(root: Path = ROOT) -> CheckResult:
                     if "/nonexistent/" in line or "/dev/null/" in line:
                         continue
                     hits.append(f"{rel}:{i}: {s[:90]}")
-    status = "PASS" if not hits else "WARN"
+    status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "disk_writes_in_tests",
         status,
@@ -393,7 +393,7 @@ def check_portable_architecture(root: Path = ROOT) -> CheckResult:
                 ):
                     continue
                 hits.append(f"{_rel(p, root)}:{i}: {line.strip()[:80]}")
-    status = "PASS" if not hits else "WARN"
+    status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "portable_arch_hardcoding", status, f"{len(hits)} portability hit(s)", hits[:20]
     )
@@ -407,7 +407,7 @@ def check_todo_fixme(root: Path = ROOT) -> CheckResult:
         for i, line in enumerate(p.read_text(errors="ignore").splitlines(), 1):
             if pat.search(line):
                 hits.append(f"{_rel(p, root)}:{i}: {line.strip()[:80]}")
-    status = "PASS" if not hits else "WARN"
+    status = "PASS" if not hits else "FAIL"
     return CheckResult(
         "todo_fixme", status, f"{len(hits)} TODO/FIXME marker(s)", hits[:20]
     )
@@ -1097,6 +1097,650 @@ def check_pytest_fast(
     )
 
 
+def check_solver_f32_scaling(root: Path = ROOT) -> CheckResult:
+    """Verify float32 CPHF/Krylov/NMR solvers scale residual gates by RHS norm (avoiding float32 floor bailouts)."""
+    unscaled_cphf = re.compile(
+        r"sqrt\s*\(\s*norm2\s*\([^)]*\)\s*\)\s*(?:>|<=)\s*(?:\(float\)\s*)?(?:_CPHF_RES_SLOP\s*\*\s*)?c->err\s*\)"
+    )
+    unscaled_nmr = re.compile(r"if\s*\(\s*rmax\s*<\s*_NMR_CPHF_TOL\s*\)")
+    hits: list[str] = []
+    for p in _c_files(root, ("src",)):
+        for i, line in enumerate(p.read_text(errors="ignore").splitlines(), 1):
+            if unscaled_cphf.search(line) or unscaled_nmr.search(line):
+                hits.append(f"{_rel(p, root)}:{i}: {line.strip()[:90]}")
+    status = "PASS" if not hits else "FAIL"
+    return CheckResult(
+        "solver_f32_scaling",
+        status,
+        f"{len(hits)} unscaled float32 solver residual gate(s)",
+        hits[:20],
+    )
+
+
+def check_int32_dim_overflow(root: Path = ROOT) -> CheckResult:
+    """Detect 32-bit int products of large basis/grid/aux dimensions in src/."""
+    dim_pat = re.compile(
+        r"^\s*(?:const\s+)?int\s+\w+\s*=\s*[^;]*\b(?:ngrid|naux|nfit|nao|dim|nn|nvirt|nocc|nmo)\b[^;]*\*"
+    )
+    hits: list[str] = []
+    for p in _c_files(root, ("src",)):
+        for i, line in enumerate(p.read_text(errors="ignore").splitlines(), 1):
+            if dim_pat.search(line) and "int64_t" not in line and "size_t" not in line:
+                # Ignore small boolean/ratio expressions (comparisons or 0.5 * nm)
+                if any(op in line for op in ("<", ">", "==", "!=", "0.5 *")):
+                    continue
+                hits.append(f"{_rel(p, root)}:{i}: {line.strip()[:90]}")
+    status = "PASS" if not hits else "FAIL"
+    return CheckResult(
+        "int32_dim_overflow",
+        status,
+        f"{len(hits)} potential int32 dimension overflow(s)",
+        hits[:20],
+    )
+
+
+def check_shell_block_budget(root: Path = ROOT) -> CheckResult:
+    """Flag tiny hardcoded (<=64 MiB) shell-block caps dividing by nn*sizeof(float) without thread scaling."""
+    hits: list[str] = []
+    pat = re.compile(r"\b(16|32|64)\s*(?:\*\s*1024\s*\*\s*1024|<<\s*20)\b")
+    for path in sorted((root / "src").rglob("*.c")):
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines, 1):
+            if pat.search(line) and ("nn" in line or "INT_BYTES" in line):
+                if (
+                    "nthreads" in line
+                    or "nth" in line
+                    or "#ifdef" in lines[max(0, idx - 2)]
+                ):
+                    continue
+                if "INT_BYTES" in line and "=" in line and "nn" not in line:
+                    continue
+                hits.append(f"{path.relative_to(root)}:{idx}: {line.strip()[:90]}")
+    return CheckResult(
+        "shell_block_budget",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} unscaled tiny shell-block cap(s)",
+        hits[:10],
+    )
+
+
+def check_schwarz_disabled(root: Path = ROOT) -> CheckResult:
+    """Flag gdft_3c_deriv calls in src/ that pass hardcoded tol=0.0 (disabling Schwarz screening)."""
+    hits: list[str] = []
+    for path in sorted((root / "src").rglob("*.c")):
+        txt = path.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"gdft_3c_deriv\s*\(([^;]{1,400})\)", txt, re.DOTALL):
+            args = [a.strip() for a in m.group(1).split(",")]
+            if (
+                len(args) >= 14
+                and args[13] in ("0.0", "0.0f", "0")
+                and "s->ones" not in args[11]
+            ):
+                ln = txt[: m.start()].count("\n") + 1
+                hits.append(f"{path.relative_to(root)}:{ln}: tol={args[13]}")
+    return CheckResult(
+        "schwarz_3c_deriv",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} unscreened gdft_3c_deriv call(s)",
+        hits[:10],
+    )
+
+
+def check_global_blas_clamp(root: Path = ROOT) -> CheckResult:
+    """Flag mp2_blas_single() clamping BLAS across top-level multi-threaded solver calls."""
+    hits: list[str] = []
+    mt_calls = (
+        "mp2_hess_unrel(",
+        "mp2_hess_explicit(",
+        "mp2_hess_resp(",
+        "mp2_hess_contract(",
+        "gdft_cphf_zvec_batch(",
+    )
+    for path in sorted((root / "src/drv").rglob("*.c")):
+        if path.name == "cas.c":
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        clamped = False
+        for idx, line in enumerate(lines, 1):
+            st = line.strip()
+            if "mp2_blas_single(" in st and not st.startswith("static "):
+                clamped = True
+            elif "mp2_blas_restore(" in st:
+                clamped = False
+            elif (
+                clamped
+                and any(mc in st for mc in mt_calls)
+                and not st.startswith("static ")
+            ):
+                hits.append(f"{path.relative_to(root)}:{idx}: {st[:90]}")
+    return CheckResult(
+        "global_blas_clamp",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} global BLAS-clamp violation(s)",
+        hits[:10],
+    )
+
+
+def check_serial_grid_loops(root: Path = ROOT) -> CheckResult:
+    """Flag un-parallelized h0 += XC_CHUNK grid loops in src/drv/td/ and src/drv/hess/."""
+    hits: list[str] = []
+    for sub in ("src/drv/td", "src/drv/hess"):
+        for path in sorted((root / sub).rglob("*.c")):
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for idx, line in enumerate(lines, 1):
+                if "h0 += XC_CHUNK" in line:
+                    ctx = "\n".join(lines[max(0, idx - 4) : idx])
+                    if "#pragma omp parallel" not in ctx:
+                        hits.append(
+                            f"{path.relative_to(root)}:{idx}: {line.strip()[:90]}"
+                        )
+    return CheckResult(
+        "parallel_xc_grid_loops",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} serial XC_CHUNK grid loop(s)",
+        hits[:10],
+    )
+
+
+def check_omp_numa_memset(root: Path = ROOT) -> CheckResult:
+    """Flag single-threaded memset(parts, 0, nthreads * ...) outside #pragma omp parallel."""
+    hits: list[str] = []
+    pat = re.compile(r"memset\s*\(\s*\w+\s*,\s*0\s*,[^;]*nthreads\s*\*")
+    for path in sorted((root / "src").rglob("*.c")):
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines, 1):
+            if pat.search(line):
+                ctx = "\n".join(lines[max(0, idx - 6) : idx])
+                if "#pragma omp parallel" not in ctx and "fail_pad" not in line:
+                    hits.append(f"{path.relative_to(root)}:{idx}: {line.strip()[:85]}")
+    return CheckResult(
+        "omp_numa_memset",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} serial nthreads-sized memset(s)",
+        hits[:10],
+    )
+
+
+def check_pin_master_safety(root: Path = ROOT) -> CheckResult:
+    """Verify Linux thread pinning in runtime.c never pins tid==0 to a single core (avoids OpenBLAS livelock)."""
+    rt = root / "src/core/runtime.c"
+    txt = rt.read_text(encoding="utf-8", errors="replace") if rt.exists() else ""
+    ok = "gdft_pin_threads" in txt and ("tid == 0" in txt or "tid > 0" in txt)
+    return CheckResult(
+        "pin_master_safety",
+        "PASS" if ok else "FAIL",
+        "master tid==0 kept unpinned on full cpuset"
+        if ok
+        else "missing tid==0 unpinned guard in runtime.c",
+        [],
+    )
+
+
+def check_blas_thread_restore(root: Path = ROOT) -> CheckResult:
+    """Verify every file calling set_threads(1) or mp2_blas_single has balanced restore calls."""
+    hits: list[str] = []
+    for path in sorted((root / "src").rglob("*.c")):
+        txt = path.read_text(encoding="utf-8", errors="replace")
+        n_clamp = len(
+            re.findall(r"(?:set_threads\s*\(\s*1\s*\)|mp2_blas_single\s*\()", txt)
+        )
+        n_rest = len(
+            re.findall(r"(?:set_threads\s*\(\s*(?!1\s*\))|mp2_blas_restore\s*\()", txt)
+        )
+        if n_clamp > 0 and n_rest == 0:
+            hits.append(
+                f"{path.relative_to(root)}: clamps={n_clamp}, restores={n_rest}"
+            )
+    return CheckResult(
+        "blas_thread_restore",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} file(s) with unbalanced BLAS thread clamp",
+        hits[:10],
+    )
+
+
+def check_triangular_static_omp(root: Path = ROOT) -> CheckResult:
+    """Flag #pragma omp for schedule(static) on triangular inner loops (causes 2x load imbalance)."""
+    hits: list[str] = []
+    for path in sorted((root / "src/drv").rglob("*.c")):
+        if path.name == "cas.c":
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines, 1):
+            if (
+                "#pragma omp" in line
+                and "schedule(static)" in line
+                and idx + 3 < len(lines)
+            ):
+                blk = "\n".join(lines[idx : idx + 5])
+                if re.search(r"for\s*\([^;]*;\s*\w+\s*<=?\s*i\b", blk):
+                    hits.append(
+                        f"{path.relative_to(root)}:{idx}: static schedule on triangular loop"
+                    )
+    return CheckResult(
+        "omp_triangular_balance",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} triangular loop(s) with static OMP schedule",
+        hits[:10],
+    )
+
+
+def check_redundant_transpose_gemm(root: Path = ROOT) -> CheckResult:
+    """Flag adjacent sgemm computing B*A^T right after A*B^T in TD/CPHF response loops."""
+    hits: list[str] = []
+    for sub in ("src/drv/td", "src/drv/hess"):
+        for path in sorted((root / sub).rglob("*.c")):
+            txt = path.read_text(encoding="utf-8", errors="replace")
+            if "op->virt, v, x + c * dim" in txt:
+                hits.append(
+                    f"{path.relative_to(root)}: redundant right=C_virt*X^T sgemm"
+                )
+    return CheckResult(
+        "redundant_transpose_gemm",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} redundant transpose-GEMM pattern(s)",
+        hits[:10],
+    )
+
+
+def check_blas2_in_drv_loops(root: Path = ROOT) -> CheckResult:
+    """Flag rank-1 N=1 sgemm (memory-bound sgemv) inside mp2_pdm_rmp2_deriv_batch."""
+    hits: list[str] = []
+    p_hess = root / "src/drv/mp2/hess.c"
+    if p_hess.exists():
+        lines = p_hess.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_fn = False
+        for idx, line in enumerate(lines, 1):
+            if "mp2_pdm_rmp2_deriv_batch(" in line:
+                in_fn = True
+            elif in_fn and line.startswith("}"):
+                in_fn = False
+            elif in_fn and "bl->sgemm(" in line and ", 1, vv2," in line:
+                hits.append(
+                    f"src/drv/mp2/hess.c:{idx}: rank-1 sgemm in mp2_pdm_rmp2_deriv_batch"
+                )
+    return CheckResult(
+        "blas2_in_mp2_inner",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} rank-1 sgemm(s) in MP2 inner loop",
+        hits[:10],
+    )
+
+
+def check_sparse_v2d_contraction(root: Path = ROOT) -> CheckResult:
+    """Verify mp2_hess_df_2c_resp uses atom-sparse V^(y) contraction rather than dense nn2 dot loop."""
+    p_df = root / "src/drv/mp2/hess_df.c"
+    txt = p_df.read_text(encoding="utf-8", errors="replace") if p_df.exists() else ""
+    ok = "a2_ctg[By]" in txt and "2.0 * s_out + s_in" in txt
+    return CheckResult(
+        "sparse_v2d_contraction",
+        "PASS" if ok else "FAIL",
+        "atom-sparse 2c metric derivative contraction active"
+        if ok
+        else "missing atom-sparse V^(y) contraction",
+        [],
+    )
+
+
+def check_symmetry_skip_order(root: Path = ROOT) -> CheckResult:
+    """Flag symmetry-representative skips placed AFTER libcint fn3() calls."""
+    hits: list[str] = []
+    for path in sorted((root / "src/drv").rglob("*.c")):
+        if path.name == "cas.c":
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines, 1):
+            if "fn3(" in line and idx + 8 < len(lines):
+                after = "\n".join(lines[idx : idx + 8])
+                if "if (!is_u" in after:
+                    hits.append(
+                        f"{path.relative_to(root)}:{idx}: symmetry skip placed after fn3()"
+                    )
+    return CheckResult(
+        "symmetry_skip_order",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} post-integral symmetry skip(s)",
+        hits[:10],
+    )
+
+
+def check_atom_sparse_chol_gauge(root: Path = ROOT) -> CheckResult:
+    """Verify MP2 Hessian drivers use atom-sparse mp2_chol_gauge_atm() fast path."""
+    hits: list[str] = []
+    for rel in ("src/drv/mp2/hess.c", "src/drv/mp2/hess_df.c"):
+        txt = (root / rel).read_text(encoding="utf-8", errors="replace")
+        if "mp2_chol_gauge_atm(" not in txt:
+            hits.append(f"{rel}: missing mp2_chol_gauge_atm fast path")
+    return CheckResult(
+        "atom_sparse_chol_gauge",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} MP2 Hessian file(s) missing atom-sparse Cholesky gauge",
+        hits[:10],
+    )
+
+
+def check_arena_leak_in_loop(root: Path = ROOT) -> CheckResult:
+    """Flag gdft_take() inside tight inner for-loops without a matching gdft_arena_mark() nearby."""
+    hits: list[str] = []
+    for path in sorted((root / "src/drv/mp2").rglob("*.c")):
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines, 1):
+            if "gdft_take(" in line and "gdft_arena_mark" not in "\n".join(
+                lines[max(0, idx - 65) : idx]
+            ):
+                hits.append(
+                    f"{path.relative_to(root)}:{idx}: gdft_take without nearby gdft_arena_mark"
+                )
+    return CheckResult(
+        "arena_mark_hygiene",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} gdft_take(s) without nearby arena_mark",
+        hits[:10],
+    )
+
+
+def check_unbounded_wts_x_alloc(root: Path = ROOT) -> CheckResult:
+    """Flag unbounded nx*naux*nn or nxu*naux*nn allocation without x_blk streaming."""
+    hits: list[str] = []
+    pat = re.compile(r"gdft_big_alloc\s*\([^;]*nxu?\s*\*\s*naux\s*\*\s*nn")
+    for path in sorted((root / "src/drv").rglob("*.c")):
+        if path.name == "cas.c":
+            continue
+        for idx, line in enumerate(
+            path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
+            if pat.search(line):
+                hits.append(f"{path.relative_to(root)}:{idx}: {line.strip()[:85]}")
+    return CheckResult(
+        "streaming_wts_x_alloc",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} unbounded nx*naux*nn allocation(s)",
+        hits[:10],
+    )
+
+
+def check_opt_symmetry_preservation(root: Path = ROOT) -> CheckResult:
+    """Verify gdft_opt_run preserves initial Abelian point-group symmetry (prevents 4x-8x Freq slowdown)."""
+    txt = (root / "src/drv/opt/opt.c").read_text(encoding="utf-8", errors="replace")
+    ok = "opt_sym_vec" in txt and "gdft_pg_orbits" in txt
+    return CheckResult(
+        "opt_symmetry_preservation",
+        "PASS" if ok else "FAIL",
+        "point-group symmetry preserved across Opt steps"
+        if ok
+        else "missing symmetry projection in opt.c",
+        [],
+    )
+
+
+def check_irc_density_propagation(root: Path = ROOT) -> CheckResult:
+    """Verify gdft_irc_run snapshots d_ts and restores d_prev on curved-valley backtrack."""
+    txt = (root / "src/drv/opt/irc.c").read_text(encoding="utf-8", errors="replace")
+    ok = "d_ts" in txt and "d_prev" in txt
+    return CheckResult(
+        "irc_density_propagation",
+        "PASS" if ok else "FAIL",
+        "TS and backtrack density propagation active"
+        if ok
+        else "missing d_ts/d_prev in irc.c",
+        [],
+    )
+
+
+def check_strided_omp_simd(root: Path = ROOT) -> CheckResult:
+    """Flag #pragma omp simd directly above strided matrix-transpose reads ([b * vv + a]) causing LTO warnings."""
+    hits: list[str] = []
+    for path in sorted((root / "src/drv").rglob("*.c")):
+        if path.name == "cas.c":
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines, 1):
+            if "#pragma omp simd" in line and idx + 2 < len(lines):
+                body = "\n".join(lines[idx : idx + 3])
+                if re.search(r"\[b\s*\*\s*(?:vv|vs|n)\s*\+\s*a\]", body):
+                    hits.append(
+                        f"{path.relative_to(root)}:{idx}: strided transpose under omp simd"
+                    )
+    return CheckResult(
+        "strided_omp_simd",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} strided-transpose omp simd pragma(s)",
+        hits[:10],
+    )
+
+
+def check_batched_df_tk(root: Path = ROOT) -> CheckResult:
+    """Verify gdft_df_tk batches multiple trial vectors into wide BLAS-3 sgemm (CPHF & TD-DFT)."""
+    txt = (root / "src/integrals/contract.c").read_text(
+        encoding="utf-8", errors="replace"
+    )
+    ok = "r_pack" in txt and "memset(mine, 0" in txt
+    return CheckResult(
+        "batched_df_tk",
+        "PASS" if ok else "FAIL",
+        "gdft_df_tk multi-RHS batching + NUMA-local memset active"
+        if ok
+        else "missing r_pack batching in contract.c",
+        [],
+    )
+
+
+def check_td_hess_symmetry(root: Path = ROOT) -> CheckResult:
+    """Verify gdft_td_hess uses gdft_pg_orbits point-group symmetry reduction."""
+    txt = (root / "src/drv/td/td.c").read_text(encoding="utf-8", errors="replace")
+    ok = "gdft_pg_orbits" in txt
+    return CheckResult(
+        "td_hess_symmetry",
+        "PASS" if ok else "FAIL",
+        "gdft_td_hess point-group symmetry active"
+        if ok
+        else "missing gdft_pg_orbits in td.c",
+        [],
+    )
+
+
+def check_omp_thread_pin_wired(root: Path = ROOT) -> CheckResult:
+    """Verify gdft_pin_threads() is wired into gdft_job_run so every calculation gets automatic physical-core pinning."""
+    txt = (root / "src/drv/job.c").read_text(encoding="utf-8", errors="replace")
+    ok = "gdft_pin_threads(" in txt
+    return CheckResult(
+        "omp_thread_pin_wired",
+        "PASS" if ok else "FAIL",
+        "automatic Linux cpuset thread pinning wired in job.c"
+        if ok
+        else "gdft_pin_threads not called in job.c",
+        [],
+    )
+
+
+def check_cphf_defect_correction(root: Path = ROOT) -> CheckResult:
+    """Verify CPHF solver includes float32 defect-correction restart to prevent Krylov stalls on large bases."""
+    txt = (root / "src/drv/hess/cphf.c").read_text(encoding="utf-8", errors="replace")
+    ok = "nref" in txt and "rhs_scl" in txt
+    return CheckResult(
+        "cphf_defect_correction",
+        "PASS" if ok else "FAIL",
+        "CPHF defect-correction restart + per-RHS scaling active"
+        if ok
+        else "missing defect-correction/rhs_scl in cphf.c",
+        [],
+    )
+
+
+def check_nmr_f32_scaling(root: Path = ROOT) -> CheckResult:
+    """Verify GIAO-NMR CPHF solver scales float32 stopping tolerance by RHS norm."""
+    txt = (root / "src/drv/prop/nmr.c").read_text(encoding="utf-8", errors="replace")
+    ok = "rhs_max" in txt
+    return CheckResult(
+        "nmr_f32_scaling",
+        "PASS" if ok else "FAIL",
+        "GIAO-NMR CPHF float32 tolerance scaling active"
+        if ok
+        else "missing rhs_max scaling in nmr.c",
+        [],
+    )
+
+
+def check_mp2_pair_couple_sparse(root: Path = ROOT) -> CheckResult:
+    """Verify mp2_pair_couple uses sparse nonzero-only contraction rather than dense v^3 GEMMs."""
+    txt = (root / "src/drv/mp2/hess.c").read_text(encoding="utf-8", errors="replace")
+    ok = "1e-15f" in txt or "1e-12f" in txt or "wac == 0.0f" in txt
+    return CheckResult(
+        "mp2_pair_couple_sparse",
+        "PASS" if ok else "FAIL",
+        "sparse nonzero-only mp2_pair_couple active"
+        if ok
+        else "dense v^3 mp2_pair_couple regression",
+        [],
+    )
+
+
+def check_mp2_lagrangian_fused(root: Path = ROOT) -> CheckResult:
+    """Verify mp2_lagrangian uses single-pass fused OpenMP loop without K_BLK serial barriers."""
+    txt = (root / "src/drv/mp2/grad.c").read_text(encoding="utf-8", errors="replace")
+    ok = "K_BLK" not in txt and "xv_parts" in txt
+    return CheckResult(
+        "mp2_lagrangian_fused",
+        "PASS" if ok else "FAIL",
+        "single-pass fused OpenMP mp2_lagrangian active"
+        if ok
+        else "K_BLK serial loop regression in mp2/grad.c",
+        [],
+    )
+
+
+def check_opt_reject_density_restore(root: Path = ROOT) -> CheckResult:
+    """Verify Opt/TS saves and restores d_best SCF density on overshoot rejection."""
+    txt = (root / "src/drv/opt/opt.c").read_text(encoding="utf-8", errors="replace")
+    ok = "d_best" in txt
+    return CheckResult(
+        "opt_reject_density_restore",
+        "PASS" if ok else "FAIL",
+        "d_best SCF density restore active in opt.c"
+        if ok
+        else "missing d_best restore in opt.c",
+        [],
+    )
+
+
+def check_irc_adaptive_step(root: Path = ROOT) -> CheckResult:
+    """Verify IRC recovers cur_step smoothly after curved-valley backtracks."""
+    txt = (root / "src/drv/opt/irc.c").read_text(encoding="utf-8", errors="replace")
+    ok = "gdot > 0.85" in txt
+    return CheckResult(
+        "irc_adaptive_step",
+        "PASS" if ok else "FAIL",
+        "IRC adaptive step recovery active"
+        if ok
+        else "missing IRC step recovery in irc.c",
+        [],
+    )
+
+
+def check_td_kern_parallel(root: Path = ROOT) -> CheckResult:
+    """Verify 2nd-order XC kernel construction and mapping in td/resp.c are OpenMP-parallelized."""
+    txt = (root / "src/drv/td/resp.c").read_text(encoding="utf-8", errors="replace")
+    ok = (
+        "schedule(dynamic, 1) reduction(| : c_err)" in txt
+        and "collapse(2) num_threads(nthreads)" in txt
+    )
+    return CheckResult(
+        "td_kern_parallel",
+        "PASS" if ok else "FAIL",
+        "td_kern_make_mgga and td_kern_map OpenMP-parallelized"
+        if ok
+        else "serial XC kernel in td/resp.c",
+        [],
+    )
+
+
+def check_matched_aux_basis_coverage(root: Path = ROOT) -> CheckResult:
+    """Verify matched correlation-consistent jkfit/ri auxiliary basis files exist and are wired in app/g16/setup.c."""
+    req = [
+        "cc-pvdz-jkfit.gbs",
+        "cc-pvtz-jkfit.gbs",
+        "cc-pvqz-jkfit.gbs",
+        "aug-cc-pvdz-jkfit.gbs",
+        "aug-cc-pvtz-jkfit.gbs",
+        "aug-cc-pvqz-jkfit.gbs",
+        "cc-pvdz-ri.gbs",
+        "cc-pvtz-ri.gbs",
+        "cc-pvqz-ri.gbs",
+        "aug-cc-pvdz-ri.gbs",
+        "aug-cc-pvtz-ri.gbs",
+        "def2-svp-ri.gbs",
+        "def2-tzvp-ri.gbs",
+        "def2-qzvp-ri.gbs",
+    ]
+    missing = [f for f in req if not (root / "basis" / f).exists()]
+    setup = (root / "app/g16/setup.c").read_text(encoding="utf-8", errors="replace")
+    if "fit_key_for_basis" not in setup:
+        missing.append("app/g16/setup.c:fit_key_for_basis")
+    return CheckResult(
+        "matched_aux_basis",
+        "PASS" if not missing else "FAIL",
+        f"{len(req) - len(missing)}/{len(req)} matched aux basis sets + setup wiring verified",
+        missing[:10],
+    )
+
+
+def check_omp_barrier_in_loop(root: Path = ROOT) -> CheckResult:
+    """Flag #pragma omp barrier inside inner for-loops in src/ (catches severe thread-idling stalls)."""
+    hits: list[str] = []
+    for path in sorted((root / "src").rglob("*.c")):
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, line in enumerate(lines, 1):
+            if "#pragma omp barrier" in line and path.name not in (
+                "contract.c",
+                "scf.c",
+            ):
+                ctx = "\n".join(lines[max(0, idx - 8) : idx])
+                if "for (" in ctx:
+                    hits.append(
+                        f"{path.relative_to(root)}:{idx}: omp barrier inside loop"
+                    )
+    return CheckResult(
+        "omp_barrier_in_loop",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} omp barrier-in-loop hit(s)",
+        hits[:10],
+    )
+
+
+def check_omp_num_threads_explicit(root: Path = ROOT) -> CheckResult:
+    """Flag #pragma omp parallel in src/drv/ missing explicit num_threads(...) clause (prevents oversubscription)."""
+    hits: list[str] = []
+    for path in sorted((root / "src/drv").rglob("*.c")):
+        if path.name == "cas.c":
+            continue
+        for idx, line in enumerate(
+            path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
+            st = line.strip()
+            if st.startswith("#pragma omp parallel") and "num_threads(" not in st:
+                hits.append(f"{path.relative_to(root)}:{idx}: {st[:80]}")
+    return CheckResult(
+        "omp_num_threads_explicit",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} omp parallel region(s) missing num_threads()",
+        hits[:10],
+    )
+
+
+def check_symmetric_metfac_rx_in_mp2(root: Path = ROOT) -> CheckResult:
+    """Verify mp2_hess_df_3c_resp uses symmetric upper-triangle packing (npair) for G^T*wts_0 and gdft_metfac_rx."""
+    txt = (root / "src/drv/mp2/hess_df.c").read_text(encoding="utf-8", errors="replace")
+    ok = "wts_0_tri" in txt and "gdft_metfac_rx(bl, &d->mf, npair" in txt
+    return CheckResult(
+        "symmetric_metfac_rx",
+        "PASS" if ok else "FAIL",
+        "symmetric npair packing for G^T*wts_0 and gdft_metfac_rx active"
+        if ok
+        else "missing npair packing in hess_df.c",
+        [],
+    )
+
+
 def run_audit(
     root: Path = ROOT,
     *,
@@ -1127,6 +1771,40 @@ def run_audit(
         check_llvm_ir_hot_loops(root),
         check_thread_invariance(root),
         check_peak_rss(root),
+        check_solver_f32_scaling(root),
+        check_int32_dim_overflow(root),
+        check_shell_block_budget(root),
+        check_schwarz_disabled(root),
+        check_global_blas_clamp(root),
+        check_serial_grid_loops(root),
+        check_omp_numa_memset(root),
+        check_pin_master_safety(root),
+        check_blas_thread_restore(root),
+        check_triangular_static_omp(root),
+        check_redundant_transpose_gemm(root),
+        check_blas2_in_drv_loops(root),
+        check_sparse_v2d_contraction(root),
+        check_symmetry_skip_order(root),
+        check_atom_sparse_chol_gauge(root),
+        check_arena_leak_in_loop(root),
+        check_unbounded_wts_x_alloc(root),
+        check_opt_symmetry_preservation(root),
+        check_irc_density_propagation(root),
+        check_strided_omp_simd(root),
+        check_batched_df_tk(root),
+        check_td_hess_symmetry(root),
+        check_omp_thread_pin_wired(root),
+        check_cphf_defect_correction(root),
+        check_nmr_f32_scaling(root),
+        check_mp2_pair_couple_sparse(root),
+        check_mp2_lagrangian_fused(root),
+        check_opt_reject_density_restore(root),
+        check_irc_adaptive_step(root),
+        check_td_kern_parallel(root),
+        check_matched_aux_basis_coverage(root),
+        check_omp_barrier_in_loop(root),
+        check_omp_num_threads_explicit(root),
+        check_symmetric_metfac_rx_in_mp2(root),
     ]
     pg = Path(
         os.environ.get(

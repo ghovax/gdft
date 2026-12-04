@@ -404,10 +404,10 @@ int gdft_mo_ex(const gdft_blas *blas, int64_t naux, int64_t o, int64_t x, int64_
             blas->set_threads(saved);
         return 1;
     }
-    memset(parts, 0, (size_t)nthreads * size * sizeof(float));
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("excited");
+        memset(parts + (size_t)THREAD_ID() * size, 0, (size_t)size * sizeof(float));
 #pragma omp for schedule(static) nowait
         for (int64_t c = 0; c < cnt; c++) {
             const float *tc = trial + c * x * y;

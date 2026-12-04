@@ -111,7 +111,7 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
     gdft_df_bpq(bl, nfit, n, nmo, core, m, w->dfb, w->C_f, bpq);
     if (bl->ssyrk) {
         bl->ssyrk(ROW_MAJOR, UPPER, TRANS, m2, nfit, 1.0f, bpq, m2, 0.0f, eri, m2);
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && m2 > 64)
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 16) if (nth > 1 && m2 > 64)
         for (int64_t i = 0; i < m2; i++) {
             for (int64_t j = 0; j < i; j++)
                 eri[i * m2 + j] = eri[j * m2 + i];

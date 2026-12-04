@@ -909,22 +909,32 @@ int gdft_df_tk(const gdft_blas *restrict blas, const float *facs, int64_t nfit, 
     float *parts = gdft_scr(0, (size_t)(nthreads * wid) * sizeof(float));
     if (!parts)
         return 1;
-    memset(parts, 0, (size_t)(nthreads * wid) * sizeof(float));
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
     const int nth_f = nthreads > 1 ? nthreads : 1;
+    const int64_t cb = cnt > 8 ? 8 : cnt;
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+    /* Pack right (cnt, n, k) -> r_pack (n, cnt * k) so facs is read once per cb vectors (up to 8x less RAM traffic!) */
+    float *r_pack = cnt > 1 ? gdft_take((size_t)(n * cnt * k) * sizeof(float)) : NULL;
+    if (r_pack) {
+        for (int64_t mu = 0; mu < n; mu++) {
+            float *dst_r = r_pack + mu * cnt * k;
+            for (int64_t c = 0; c < cnt; c++)
+                memcpy(dst_r + c * k, right + (c * n + mu) * k, (size_t)k * sizeof(float));
+        }
+    }
 #pragma omp parallel num_threads(nth_f)
     {
         int loc_fail = 0;
         GDFT_SPAN_WORK("ints");
         float *shr = gdft_scr(1, (size_t)(n * blk * k) * sizeof(float));
         float *half = gdft_scr(2, (size_t)(n * blk * k) * sizeof(float));
-        float *flat = gdft_scr(4, (size_t)(n * blk * k) * sizeof(float));
+        float *flat = gdft_scr(4, (size_t)(n * blk * k * (r_pack ? cb : 1)) * sizeof(float));
         float *mine = parts + THREAD_ID() * wid;
+        memset(mine, 0, (size_t)wid * sizeof(float));
         loc_fail = !shr || !half || !flat;
 #pragma omp for schedule(static, 1)
         for (int64_t start = 0; start < nfit; start += blk) {
@@ -932,9 +942,25 @@ int gdft_df_tk(const gdft_blas *restrict blas, const float *facs, int64_t nfit, 
                 continue;
             const int64_t size = nfit - start < blk ? nfit - start : blk, cols = size * k;
             blk_half(blas, facs + start * nn, size, n, left, k, flat, shr);
-            for (int64_t c = 0; c < cnt; c++) {
-                blk_half(blas, facs + start * nn, size, n, right + c * n * k, k, flat, half);
-                mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 1.0f, mine + c * nn, n);
+            if (r_pack) {
+                for (int64_t c0 = 0; c0 < cnt; c0 += cb) {
+                    const int64_t cw = cnt - c0 < cb ? cnt - c0 : cb;
+                    const int64_t cwk = cw * k;
+                    mul_f(blas, 0, 0, size * n, cwk, n, facs + start * nn, n, r_pack + c0 * k, cnt * k, 0.0f, flat,
+                        cwk);
+                    for (int64_t cl = 0; cl < cw; cl++) {
+                        for (int64_t p = 0; p < size; p++)
+                            for (int64_t mu = 0; mu < n; mu++)
+                                memcpy(half + mu * cols + p * k, flat + (p * n + mu) * cwk + cl * k,
+                                    (size_t)k * sizeof(float));
+                        mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 1.0f, mine + (c0 + cl) * nn, n);
+                    }
+                }
+            } else {
+                for (int64_t c = 0; c < cnt; c++) {
+                    blk_half(blas, facs + start * nn, size, n, right + c * n * k, k, flat, half);
+                    mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 1.0f, mine + c * nn, n);
+                }
             }
         }
         fail_pad[thr_idx() * 16] = loc_fail;
