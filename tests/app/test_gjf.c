@@ -365,10 +365,10 @@ static void t_gjf_prp(void) {
     ASSERT_EQ(job.prop_flags, 1);
     ASSERT_EQ(parse_text("# UHF/STO-3G EPR\n\nt\n\n0 2\nH 0 0 0\n"), 1);
     ASSERT_EQ(job.prop_flags, 2);
-    ASSERT_EQ(parse_text("# HF/STO-3G Freq=VCD\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
-    ASSERT_EQ(job.prop_flags, 4);
-    ASSERT_EQ(parse_text("# HF/STO-3G Freq=ROA\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
-    ASSERT_EQ(job.prop_flags, 8);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=VCD\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "VCD/ROA") != NULL);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=ROA\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "VCD/ROA") != NULL);
     ASSERT_EQ(parse_text("# HF/STO-3G Pop=NBO\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(job.prop_flags, 16);
     /* NMR selective masking: staged 0-based indices; the engine stays all-atom (nmr.c fills
@@ -501,17 +501,18 @@ static void t_gjf_p4a(void) {
     ASSERT_TRUE(job.tight);
 }
 
-/* Verify ReadIsotopes, Anharmonic, FCHT, NAC, Conical, Counterpoise, Fragment, and External parsing. */
+/* Verify ReadIsotopes, Anharmonic, FCHT, Conical, Counterpoise, Fragment, and External parsing, and NAC rejection. */
 static void t_gjf_p4b(void) {
-    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(ReadIsotopes,Anharmonic,FCHT) NAC Counterpoise=2\n\nt\n\n0 1 0 1 0 1\nH(Fragment=1) 0 0 0\nH(Fragment=2) 0 0 0.74\n\n298.15 1.0\n2.014\n1.008\n"), 1);
+    ASSERT_EQ(parse_text("# HF/STO-3G Freq=(ReadIsotopes,Anharmonic,FCHT) Counterpoise=2\n\nt\n\n0 1 0 1 0 1\nH(Fragment=1) 0 0 0\nH(Fragment=2) 0 0 0.74\n\n298.15 1.0\n2.014\n1.008\n"), 1);
     ASSERT_EQ(job.freq_isotopes, 1);
     ASSERT_EQ(job.freq_anharm, 1);
     ASSERT_EQ(job.freq_fc, 2);
-    ASSERT_EQ(job.nac, 1);
     ASSERT_EQ(job.counterpoise, 2);
     ASSERT_EQ(job.frag_idx[0], 1);
     ASSERT_EQ(job.frag_idx[1], 2);
     ASSERT_TRUE(fabs(job.iso_mass[0] - 2.014) < 1e-6);
+    ASSERT_EQ(parse_text("# HF/STO-3G NAC\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), -1);
+    ASSERT_TRUE(strstr(err, "nonadiabatic coupling") != NULL);
     ASSERT_EQ(parse_text("# HF/STO-3G Opt=Conical External=myext.sh\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n"), 1);
     ASSERT_EQ(job.opt_conical, 1);
     ASSERT_EQ(strcmp(job.external_cmd, "myext.sh"), 0);
@@ -576,8 +577,8 @@ static void t_gjf_iop(void) {
     ASSERT_EQ(parse_text("# td=(add=2) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# td=read hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# td=restart hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
-    ASSERT_EQ(parse_text("# td=(nac) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
-    ASSERT_EQ(job.nac, 1);
+    ASSERT_EQ(parse_text("# td=(nac) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_TRUE(strstr(err, "nonadiabatic coupling") != NULL);
     ASSERT_EQ(parse_text("# cis=(sos) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# b3lyp iop(3/76=0586104139) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# blyp iop(3/77=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);

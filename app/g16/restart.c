@@ -7,8 +7,15 @@
 
 void g16_scratch_path(char *out, size_t cap) {
     const char *dir = getenv("GAUSS_SCRDIR");
-    const int named = dir && *dir;
-    snprintf(out, cap, "%s%sGau-%ld.chk", named ? dir : "", named ? "/" : "", (long)getpid());
+    if (!dir || !*dir)
+        dir = getenv("TMPDIR");
+    if (!dir || !*dir)
+        dir = "/tmp";
+    size_t len = strlen(dir);
+    while (len > 1 && dir[len - 1] == '/')
+        len--;
+    const char *sep = (len == 1 && dir[0] == '/') ? "" : "/";
+    snprintf(out, cap, "%.*s%sGau-%ld.chk", (int)len, dir, sep, (long)getpid());
 }
 
 /* same atoms and basis, so that the stored density is a density of this calculation */

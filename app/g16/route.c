@@ -350,10 +350,8 @@ static int freq_opts(gjf_rd *rd, gjf_job *job, char opt[][TOK_CAP], int nopt) {
             cubic = 1; /* third derivatives feed the engine VPT2; live G16 (205785) rejects Cubic=<value> and any Quartic on the route line */
         else if (!strcasecmp(opt[i], "raman"))
             job->raman = 1;
-        else if (!strcasecmp(opt[i], "vcd"))
-            job->prop_flags |= 4;
-        else if (!strcasecmp(opt[i], "roa"))
-            job->prop_flags |= 8;
+        else if (!strcasecmp(opt[i], "vcd") || !strcasecmp(opt[i], "roa"))
+            return gjf_fail(rd, "unsupported Freq option %s: chiroptical VCD/ROA is not supported", opt[i]);
         else if (!strcasecmp(opt[i], "noraman"))
             job->raman = -1;
         else if (!strcasecmp(opt[i], "readisotopes") || !strcasecmp(opt[i], "readiso"))
@@ -583,10 +581,9 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
             /* Davidson tuning of an already-converging solver */
         } else if (!strcasecmp(opt[i], "ivoguess") || !strcasecmp(opt[i], "noivoguess") || !strcasecmp(opt[i], "hfivoguess") || !strncasecmp(opt[i], "goccst=", 7) || !strncasecmp(opt[i], "goccend=", 8) || !strncasecmp(opt[i], "gdemin=", 7)) {
             /* initial-guess flavor of an already-converging solver */
-        } else if (!strcasecmp(opt[i], "nac") || !strcasecmp(opt[i], "nonadiabaticcoupling")) {
-            job->nac = 1;
-        } else if (!strcasecmp(opt[i], "nonac") || !strcasecmp(opt[i], "nononadiabaticcoupling")) {
-            job->nac = 0;
+        } else if (!strcasecmp(opt[i], "nac") || !strcasecmp(opt[i], "nonadiabaticcoupling") ||
+                   !strcasecmp(opt[i], "nonac") || !strcasecmp(opt[i], "nononadiabaticcoupling")) {
+            return gjf_fail(rd, "unsupported %s option %s: nonadiabatic coupling is not supported", key, opt[i]);
 
         } else if (strcasecmp(opt[i], "singlets") && strcasecmp(opt[i], "singlet")) {
             return gjf_fail(rd, "unsupported %s option: %s", key, opt[i]);
@@ -808,12 +805,8 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             return gjf_fail(rd, "MD NTraj>1 needs no ReadVelocity");
         return 0;
     }
-    if (!strcasecmp(key, "nac")) {
-        job->nac = 1;
-        if (!job->exc)
-            job->exc = 1;
-        return 0;
-    }
+    if (!strcasecmp(key, "nac") || !strcasecmp(key, "nonadiabaticcoupling"))
+        return gjf_fail(rd, "unsupported keyword %s: nonadiabatic coupling is not supported", key);
     if (!strcasecmp(key, "counterpoise")) {
         int nc = 2;
         if (nopt > 0 && (!gjf_int(opt[0], &nc) || nc < 2))

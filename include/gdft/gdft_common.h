@@ -11,6 +11,17 @@
 
 #include "gdft_scratch.h"
 
+/* CODATA 2018 SI physical constants shared across analysis and front ends. */
+#define GDFT_PLANCK_JS 6.62607015e-34
+#define GDFT_BOLTZMANN_JK 1.380649e-23
+#define GDFT_LIGHT_CMS 2.99792458e10 /* speed of light in cm/s */
+#define GDFT_HARTREE_J 4.3597447222071e-18
+#define GDFT_BOHR_M 5.29177210903e-11
+#define GDFT_DALTON_KG 1.66053906660e-27
+#define GDFT_AVOGADRO 6.02214076e23
+#define GDFT_ATM_PA 101325.0
+#define GDFT_CALORIE_J 4.184
+
 /**
  * @def THREAD_ID()
  * @brief Current OpenMP thread index, or 0 when compiled without OpenMP.

@@ -2,14 +2,15 @@
  * Gaussian's layout. */
 #include "g16.h"
 #include "gdft/gdft_analysis.h"
+#include "gdft/gdft_common.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* CODATA values in SI units */
-static const double PLANCK = 6.62607015e-34, BOLTZMANN = 1.380649e-23, LIGHT = 2.99792458e10; /* cm/s */
-static const double HARTREE = 4.3597447222071e-18, BOHR = 5.29177210903e-11, DALTON = 1.66053906660e-27;
-static const double AVOGADRO = 6.02214076e23, ATM_PA = 101325.0, CALORIE = 4.184;
+/* CODATA values in SI units, sourced from gdft_common.h */
+static const double PLANCK = GDFT_PLANCK_JS, BOLTZMANN = GDFT_BOLTZMANN_JK, LIGHT = GDFT_LIGHT_CMS;
+static const double HARTREE = GDFT_HARTREE_J, BOHR = GDFT_BOHR_M, DALTON = GDFT_DALTON_KG;
+static const double AVOGADRO = GDFT_AVOGADRO, ATM_PA = GDFT_ATM_PA, CALORIE = GDFT_CALORIE_J;
 /* km/mol of a squared dipole derivative per dalton, in atomic units */
 static const float IR_FAC = 974.88011f;
 /* a rigid motion below this share of the largest one vanishes, as the rotation about the axis of a linear molecule */
@@ -518,7 +519,9 @@ int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, co
     FILE *out = t->out;
     if (in->freq_anharm && v.nmode > 0) {
         double *aw = calloc((size_t)v.nmode, sizeof(double)), azpe = 0.0;
-        if (aw && gdft_vpt2_run(job, res->freq->hess, v.modes, v.wnum, v.nmode, v.mass, aw, &azpe) == 0) {
+        if (!aw)
+            return vib_free(&v), -1;
+        if (gdft_vpt2_run(job, res->freq->hess, v.modes, v.wnum, v.nmode, v.mass, aw, &azpe) == 0) {
             fprintf(out, "\n Anharmonic Frequencies (cm**-1):\n");
             for (int k = 0; k < v.nmode; k++)
                 fprintf(out, "   Mode %4d:   Harm = %10.4f   Anharm = %10.4f\n", k + 1, v.wnum[k], aw[k]);
@@ -529,7 +532,11 @@ int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, co
     if (in->freq_fc && v.nmode > 0) {
         double *hr = calloc((size_t)v.nmode, sizeof(double)), *bw = calloc((size_t)v.nmode, sizeof(double)),
                *bi = calloc((size_t)v.nmode, sizeof(double));
-        if (hr && bw && bi && gdft_fcht_run(t->bl, v.natm, v.nmode, v.mass, v.xyz, v.xyz, v.modes, v.modes, v.wnum, 0.1, in->freq_fc, hr, bw, bi) == 0) {
+        if (!hr || !bw || !bi) {
+            free(hr), free(bw), free(bi);
+            return vib_free(&v), -1;
+        }
+        if (gdft_fcht_run(t->bl, v.natm, v.nmode, v.mass, v.xyz, v.xyz, v.modes, v.modes, v.wnum, 0.1, in->freq_fc, hr, bw, bi) == 0) {
             fprintf(out, "\n Franck-Condon / Herzberg-Teller Vibronic Spectrum:\n");
             for (int k = 0; k < v.nmode; k++)
                 fprintf(out, "   Mode %4d:   Wnum = %10.2f   HR = %8.4f   Int = %10.4f\n",

@@ -8,12 +8,16 @@ enum { MAX_DEPTH = 128 };
 
 int gdft_trc_events(gdft_trc_visit fn, void *ctx) {
     const gdft_trc_state *g = &gdft_trc_g;
-    for (int s = 0; s < g->nslot; s++)
-        for (int64_t i = 0; i < g->bufs[s].n; i++) {
+    if (!fn || !g->bufs)
+        return 0;
+    for (int s = 0; s < g->nslot; s++) {
+        const int64_t n = __atomic_load_n(&g->bufs[s].n, __ATOMIC_ACQUIRE);
+        for (int64_t i = 0; i < n; i++) {
             const int stop = fn(ctx, &g->bufs[s].ev[i]);
             if (stop)
                 return stop;
         }
+    }
     return 0;
 }
 
@@ -33,18 +37,24 @@ static int order_stats(const void *a, const void *b) {
 }
 
 static int64_t find_stat(gdft_trc_stat *tab, int64_t *n, const gdft_trc_ev *ev) {
+    const char *name = ev->name ? ev->name : "unnamed";
+    const char *cat = ev->cat ? ev->cat : "gdft";
     for (int64_t i = 0; i < *n; i++)
-        if (!strcmp(tab[i].name, ev->name) && !strcmp(tab[i].cat, ev->cat))
+        if (!strcmp(tab[i].name, name) && !strcmp(tab[i].cat, cat))
             return i;
-    tab[*n] = (gdft_trc_stat) { ev->name, ev->cat, 0, 0.0, 0.0 };
+    tab[*n] = (gdft_trc_stat) { name, cat, 0, 0.0, 0.0 };
     return (*n)++;
 }
 
 int64_t gdft_trc_stats(double from, gdft_trc_stat *out, int64_t cap) {
+    if (cap < 0 || (cap > 0 && !out))
+        return -1;
     const gdft_trc_state *g = &gdft_trc_g;
+    if (!g->bufs)
+        return 0;
     int64_t total = 0;
     for (int s = 0; s < g->nslot; s++)
-        total += g->bufs[s].n;
+        total += __atomic_load_n(&g->bufs[s].n, __ATOMIC_ACQUIRE);
     if (!total)
         return 0;
     const gdft_trc_ev **sorted = malloc((size_t)total * sizeof(*sorted));
@@ -53,13 +63,15 @@ int64_t gdft_trc_stats(double from, gdft_trc_stat *out, int64_t cap) {
         return free(sorted), free(tab), -1;
     int64_t n = 0;
     for (int s = 0; s < g->nslot; s++) {
+        const int64_t sn = __atomic_load_n(&g->bufs[s].n, __ATOMIC_ACQUIRE);
         int64_t m = 0;
-        for (int64_t i = 0; i < g->bufs[s].n; i++) {
+        for (int64_t i = 0; i < sn; i++) {
             const gdft_trc_ev *ev = &g->bufs[s].ev[i];
             if (ev->kind == GDFT_TRC_SPAN && ev->ts >= from)
                 sorted[m++] = ev;
         }
-        qsort(sorted, (size_t)m, sizeof(*sorted), order_spans);
+        if (m > 1)
+            qsort(sorted, (size_t)m, sizeof(*sorted), order_spans);
         const gdft_trc_ev *open[MAX_DEPTH];
         int64_t row[MAX_DEPTH];
         int depth = 0;
@@ -75,7 +87,8 @@ int64_t gdft_trc_stats(double from, gdft_trc_stat *out, int64_t cap) {
                 open[depth] = ev, row[depth++] = k;
         }
     }
-    qsort(tab, (size_t)n, sizeof(*tab), order_stats);
+    if (n > 1)
+        qsort(tab, (size_t)n, sizeof(*tab), order_stats);
     for (int64_t i = 0; i < n && i < cap; i++)
         out[i] = tab[i];
     free(sorted), free(tab);
