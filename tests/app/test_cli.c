@@ -630,6 +630,91 @@ static void t_cli_cov_ext(void) {
     }
     g16_on_td_js(1, 1, 2, 5.0, 1e-4);
     g16_on_freq(NULL, 1, 3);
+
+}
+static void t_cli_cp(void) {
+    /* Mixed Cart+Z-matrix+X+Variables+Constants+Fragment=1/2+Counterpoise=2 verified against PySCF (< 1e-4 Ha) */
+    static const char *HF2_HF =
+        "#p hf/6-31g(d) counterpoise=2 sp\n\nHF dimer\n\n0 1 0 1 0 1\n"
+        "F(Fragment=1) 0  0.000000  0.000000  0.000000\n"
+        "H(Fragment=1) 0  0.000000  0.000000  0.920000\n"
+        "X(Fragment=1) 0  0.000000  1.000000  0.000000\n"
+        "F(Fragment=2) 2  R1        1  180.0  3  0.0\n"
+        "H(Fragment=2) 4  RHF       2  120.0  3  0.0\n"
+        "Variables:\nR1 1.85\nConstants:\nRHF=0.92\n";
+    char *o1 = run_mem(HF2_HF, 0);
+    ASSERT_TRUE(o1 != NULL);
+    const char *p_cp = strstr(o1, "Counterpoise corrected energy");
+    const char *p_bs = strstr(o1, "BSSE energy");
+    ASSERT_TRUE(p_cp && p_bs && strstr(o1, "Complexation energy (corr)") != NULL);
+    double e_cp = 0.0, bsse = 0.0;
+    ASSERT_EQ(sscanf(strchr(p_cp, '=') + 1, "%lf", &e_cp), 1);
+    ASSERT_EQ(sscanf(strchr(p_bs, '=') + 1, "%lf", &bsse), 1);
+    ASSERT_TRUE(fabs(e_cp - (-200.0127931580)) < 1e-4);
+    ASSERT_TRUE(fabs(bsse - 0.00220411) < 1e-4);
+    free(o1);
+
+    static const char *HF2_B3 =
+        "#p b3lyp/6-31g(d) counterpoise=2 sp\n\nHF dimer B3LYP\n\n0 1 0 1 0 1\n"
+        "F(Fragment=1) 0  0.000000  0.000000  0.000000\n"
+        "H(Fragment=1) 0  0.000000  0.000000  0.920000\n"
+        "X(Fragment=1) 0  0.000000  1.000000  0.000000\n"
+        "F(Fragment=2) 2  R1        1  180.0  3  0.0\n"
+        "H(Fragment=2) 4  RHF       2  120.0  3  0.0\n"
+        "Variables:\nR1 1.85\nConstants:\nRHF=0.92\n";
+    char *o2 = run_mem(HF2_B3, 0);
+    ASSERT_TRUE(o2 != NULL);
+    p_cp = strstr(o2, "Counterpoise corrected energy");
+    ASSERT_TRUE(p_cp != NULL && sscanf(strchr(p_cp, '=') + 1, "%lf", &e_cp) == 1);
+    ASSERT_TRUE(fabs(e_cp - (-200.8482504269)) < 1e-4);
+    free(o2);
+
+    /* Open-shell fragments (doublets) in closed-shell complex */
+    char *o3 = run_mem("# HF/STO-3G Counterpoise=2\n\nH2 open frags\n\n0 1 0 2 0 2\nH(Fragment=1) 0 0 0\nH(Fragment=2) 0 0 3.0\n", 0);
+    ASSERT_TRUE(o3 && strstr(o3, "Counterpoise corrected energy") != NULL);
+    free(o3);
+
+    /* Verify slipped-parallel benzene dimer b3lyp/aug-cc-pvtz parses and initializes basis cleanly in memory */
+    static const char *BENZ_DIMER =
+        "#p b3lyp/aug-cc-pvtz counterpoise=2 sp\n\nBenzene dimer\n\n0 1 0 1 0 1\n"
+        "C(Fragment=1) 0  0.0000000  1.3932800  0.0000000\n"
+        "C(Fragment=1) 0  1.2066160  0.6966400  0.0000000\n"
+        "C(Fragment=1) 0  1.2066160 -0.6966400  0.0000000\n"
+        "C(Fragment=1) 0  0.0000000 -1.3932800  0.0000000\n"
+        "C(Fragment=1) 0 -1.2066160 -0.6966400  0.0000000\n"
+        "C(Fragment=1) 0 -1.2066160  0.6966400  0.0000000\n"
+        "H(Fragment=1) 0  0.0000000  2.4742400  0.0000000\n"
+        "H(Fragment=1) 0  2.1427547  1.2371200  0.0000000\n"
+        "H(Fragment=1) 0  2.1427547 -1.2371200  0.0000000\n"
+        "H(Fragment=1) 0  0.0000000 -2.4742400  0.0000000\n"
+        "H(Fragment=1) 0 -2.1427547 -1.2371200  0.0000000\n"
+        "H(Fragment=1) 0 -2.1427547  1.2371200  0.0000000\n"
+        "X(Fragment=1) 0  0.0000000  0.0000000  0.0000000\n"
+        "X(Fragment=2) 13  R1        1   117.0       2   90.0\n"
+        "C(Fragment=2) 14  1.3932800 13  63.0        1   0.0\n"
+        "C(Fragment=2) 14  1.3932800 15  60.0       13  -90.0\n"
+        "C(Fragment=2) 14  1.3932800 15  120.0      16  0.0\n"
+        "C(Fragment=2) 14  1.3932800 16  120.0      17  0.0\n"
+        "C(Fragment=2) 14  1.3932800 17  120.0      18  0.0\n"
+        "C(Fragment=2) 14  1.3932800 18  120.0      19  0.0\n"
+        "H(Fragment=2) 15  1.0809600 14  180.0      16  0.0\n"
+        "H(Fragment=2) 16  1.0809600 14  180.0      17  0.0\n"
+        "H(Fragment=2) 17  1.0809600 14  180.0      18  0.0\n"
+        "H(Fragment=2) 18  1.0809600 14  180.0      19  0.0\n"
+        "H(Fragment=2) 19  1.0809600 14  180.0      20  0.0\n"
+        "H(Fragment=2) 20  1.0809600 14  180.0      15  0.0\n"
+        "Variables:\nR1 3.8\n";
+    gjf_job bj;
+    char berr[256] = "";
+    const char *cur = BENZ_DIMER;
+    ASSERT_EQ(gjf_next(&cur, &bj, berr, sizeof(berr)), 1);
+    ASSERT_EQ(bj.natm, 24);
+    g16_func *bf = g16_func_open(bj.func);
+    ASSERT_TRUE(bf != NULL);
+    gdft_job gjob;
+    ASSERT_EQ(g16_job_init(&gjob, &bj, bf, 1, berr, sizeof(berr)), 0);
+    ASSERT_TRUE(g16_nbas(&bj, &gjob) > 0);
+    g16_func_close(bf);
 }
 
 int main(int argc, char **argv) {
@@ -650,5 +735,6 @@ int main(int argc, char **argv) {
     t_cli_edge();
     t_cli_caps();
     t_cli_cov_ext();
+    t_cli_cp();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
