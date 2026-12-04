@@ -1,35 +1,121 @@
-"""Molecule suites, g16 SCF trace runner, stratified split, and synthetic OOD augmentation."""
+"""Chemically disjoint ID/OOD molecule suites, Chrome-trace SCF collector, and augmentation."""
 
 from __future__ import annotations
 
-import importlib.util
-import os
-import re
+import json
+import math
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import ModuleType
 
 import numpy as np
 
-from .features import label_state, make_feat
+from .features import STALL_WIN, label_state, make_feat
 
 ROOT = Path(__file__).resolve().parents[2]
 
-TRACE_RE = re.compile(
-    r"it=(\d+)\s+e=([-\d.]+)\s+err=([\deE.+-]+)\s+qc=\d+\s+dmix=\d+\s+alpha=[-\d.]+\s+"
-    r"cap=\d+\s+sosc=\d+\s+veto=\d+\s+dead=\d+\s+damp=\d+\s+lam=[-\d.]+\s+"
-    r"shift=[-\d.]+\s+sig=[-\deE.+-]+\s+gap=([-\deE.+-]+)\s+dim=(\d+)\s+tr=[-\d.]+\s+crs=(\d+)"
+_METALS_3D = frozenset({"Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn"})
+_MGGA_RSH = frozenset(
+    {"tpss", "tpssh", "scan", "m06l", "m06", "m062x", "wb97xd", "cam-b3lyp"}
 )
 
-EXTRA_MOLS: dict[str, tuple[str, int, int, str]] = {
+# In-distribution molecules: strictly neutral equilibrium main-group organics/inorganics
+# plus simple neutral radicals, using standard valence bases (def2-svp / 6-31g).
+ID_MOLS: dict[str, tuple[str, int, int, str]] = {
+    "water": (
+        "O 0.000 0.000 0.1173\nH 0.000 0.7572 -0.4692\nH 0.000 -0.7572 -0.4692",
+        0,
+        0,
+        "def2-svp",
+    ),
+    "methane": (
+        (
+            "C 0.000 0.000 0.000\nH 0.629 0.629 0.629\nH -0.629 -0.629 0.629\n"
+            "H -0.629 0.629 -0.629\nH 0.629 -0.629 -0.629"
+        ),
+        0,
+        0,
+        "def2-svp",
+    ),
+    "ammonia": (
+        (
+            "N 0.000 0.000 0.116\nH 0.000 0.939 -0.271\nH 0.813 -0.469 -0.271\n"
+            "H -0.813 -0.469 -0.271"
+        ),
+        0,
+        0,
+        "def2-svp",
+    ),
+    "co": ("C 0.000 0.000 0.000\nO 0.000 0.000 1.128", 0, 0, "def2-svp"),
+    "n2": ("N 0.000 0.000 0.000\nN 0.000 0.000 1.098", 0, 0, "def2-svp"),
+    "hf_mol": ("H 0.000 0.000 0.000\nF 0.000 0.000 0.917", 0, 0, "def2-svp"),
+    "h2co": (
+        (
+            "C 0.000 0.000 -0.530\nO 0.000 0.000 0.680\nH 0.000 0.940 -1.110\n"
+            "H 0.000 -0.940 -1.110"
+        ),
+        0,
+        0,
+        "def2-svp",
+    ),
+    "c2h4": (
+        (
+            "C 0.000 0.000 0.665\nC 0.000 0.000 -0.665\nH 0.000 0.923 1.233\n"
+            "H 0.000 -0.923 1.233\nH 0.000 0.923 -1.233\nH 0.000 -0.923 -1.233"
+        ),
+        0,
+        0,
+        "def2-svp",
+    ),
+    "hcn": (
+        "H 0.000 0.000 -1.066\nC 0.000 0.000 0.000\nN 0.000 0.000 1.153",
+        0,
+        0,
+        "def2-svp",
+    ),
+    "co2": (
+        "C 0.000 0.000 0.000\nO 0.000 0.000 1.162\nO 0.000 0.000 -1.162",
+        0,
+        0,
+        "def2-svp",
+    ),
+    "h2s": (
+        "S 0.000 0.000 0.103\nH 0.000 0.961 -0.824\nH 0.000 -0.961 -0.824",
+        0,
+        0,
+        "def2-svp",
+    ),
+    "ph3": (
+        (
+            "P 0.000 0.000 0.129\nH 0.000 1.189 -0.640\nH 1.030 -0.594 -0.640\n"
+            "H -1.030 -0.594 -0.640"
+        ),
+        0,
+        0,
+        "def2-svp",
+    ),
+    "ch3oh": (
+        (
+            "C -0.748 0.015 0.000\nO 0.656 -0.020 0.000\nH 1.010 0.878 0.000\n"
+            "H -1.090 1.050 0.000\nH -1.140 -0.490 0.890\nH -1.140 -0.490 -0.890"
+        ),
+        0,
+        0,
+        "def2-svp",
+    ),
+    "o3": (
+        "O 0.000 0.000 0.000\nO 1.000 0.000 0.500\nO 2.000 0.000 0.000",
+        0,
+        0,
+        "def2-svp",
+    ),
     "benzene": (
         (
             "C 0.000 1.396 0.000\nC 1.209 0.698 0.000\nC 1.209 -0.698 0.000\n"
             "C 0.000 -1.396 0.000\nC -1.209 -0.698 0.000\nC -1.209 0.698 0.000\n"
             "H 0.000 2.479 0.000\nH 2.147 1.240 0.000\nH 2.147 -1.240 0.000\n"
-            "H 0.000 -2.479 0.000\nH -2.147 -1.240 0.000\nH -2.147 0.698 0.000"
+            "H 0.000 -2.479 0.000\nH -2.147 -1.240 0.000\nH -2.147 1.240 0.000"
         ),
         0,
         0,
@@ -67,6 +153,17 @@ EXTRA_MOLS: dict[str, tuple[str, int, int, str]] = {
         0,
         "def2-svp",
     ),
+    "formic_dimer": (
+        (
+            "C -1.900 0.000 0.000\nO -1.250 1.070 0.000\nO -1.250 -1.070 0.000\n"
+            "H -3.000 0.000 0.000\nH -0.250 -1.020 0.000\n"
+            "C 1.900 0.000 0.000\nO 1.250 -1.070 0.000\nO 1.250 1.070 0.000\n"
+            "H 3.000 0.000 0.000\nH 0.250 1.020 0.000"
+        ),
+        0,
+        0,
+        "def2-svp",
+    ),
     "glycine_zwit": (
         (
             "N -1.340 0.140 0.000\nC -0.020 -0.520 0.000\nC 1.120 0.480 0.000\n"
@@ -78,15 +175,60 @@ EXTRA_MOLS: dict[str, tuple[str, int, int, str]] = {
         0,
         "def2-svp",
     ),
-    "formic_dimer": (
+    # Simple neutral open-shell radicals (equilibrium)
+    "oh": ("O 0.000 0.000 0.000\nH 0.000 0.000 0.970", 0, 1, "def2-svp"),
+    "no": ("N 0.000 0.000 0.000\nO 0.000 0.000 1.150", 0, 1, "def2-svp"),
+    "ch3": (
         (
-            "C -1.900 0.000 0.000\nO -1.250 1.070 0.000\nO -1.250 -1.070 0.000\n"
-            "H -3.000 0.000 0.000\nH -0.250 -1.020 0.000\n"
-            "C 1.900 0.000 0.000\nO 1.250 -1.070 0.000\nO 1.250 1.070 0.000\n"
-            "H 3.000 0.000 0.000\nH 0.250 1.020 0.000"
+            "C 0.000 0.000 0.000\nH 1.090 0.000 0.000\nH -0.545 0.944 0.000\n"
+            "H -0.545 -0.944 0.000"
         ),
         0,
+        1,
+        "def2-svp",
+    ),
+    "o2": ("O 0.000 0.000 0.000\nO 0.000 0.000 1.210", 0, 2, "def2-svp"),
+    "ho2": (
+        "H 0.000 0.880 -0.600\nO 0.000 0.000 0.000\nO 0.000 0.000 1.330",
         0,
+        1,
+        "def2-svp",
+    ),
+    "cf": ("C 0.000 0.000 0.000\nF 0.000 0.000 1.270", 0, 1, "def2-svp"),
+}
+
+# Strictly disjoint OOD molecules: 3d transition metals, stretched/dissociating bonds,
+# charged anions/cations, and diffuse-basis (aug-cc-pvdz) species.
+OOD_MOLS: dict[str, tuple[str, int, int, str]] = {
+    # 3d transition metals (atoms, hydrides, oxides, halides, complexes)
+    "fe_co": (
+        "Fe 0.000 0.000 0.000\nC 0.000 0.000 1.800\nO 0.000 0.000 2.950",
+        0,
+        2,
+        "def2-svp",
+    ),
+    "feh_q": ("Fe 0.000 0.000 0.000\nH 0.000 0.000 1.650", 0, 3, "def2-svp"),
+    "mno_q": ("Mn 0.000 0.000 0.000\nO 0.000 0.000 1.750", 0, 3, "def2-svp"),
+    "cuh": ("Cu 0.000 0.000 0.000\nH 0.000 0.000 1.500", 0, 0, "def2-svp"),
+    "cr_h2o": (
+        "Cr 0.000 0.000 0.000\nO 0.000 0.000 2.050\nH 0.000 0.760 2.650\nH 0.000 -0.760 2.650",
+        3,
+        3,
+        "def2-svp",
+    ),
+    "cu_nh3": (
+        (
+            "Cu 0.000 0.000 0.000\nN 0.000 0.000 2.020\nH 0.940 0.000 2.400\n"
+            "H -0.470 0.810 2.400\nH -0.470 -0.810 2.400"
+        ),
+        2,
+        1,
+        "def2-svp",
+    ),
+    "ti_cl2": (
+        "Ti 0.000 0.000 0.000\nCl 0.000 0.000 2.250\nCl 0.000 0.000 -2.250",
+        0,
+        2,
         "def2-svp",
     ),
     "zn_oh2": (
@@ -99,62 +241,51 @@ EXTRA_MOLS: dict[str, tuple[str, int, int, str]] = {
         0,
         "def2-svp",
     ),
-    "fe_t": ("Fe 0.000 0.000 0.000", 0, 4, "def2-svp"),
-    "fe_co": (
-        "Fe 0.000 0.000 0.000\nC 0.000 0.000 1.800\nO 0.000 0.000 2.950",
-        0,
-        2,
-        "def2-svp",
-    ),
-    "cu_nh3": (
-        (
-            "Cu 0.000 0.000 0.000\nN 0.000 0.000 2.020\nH 0.940 0.000 2.400\n"
-            "H -0.470 0.810 2.400\nH -0.470 -0.810 2.400"
-        ),
-        2,
-        1,
-        "def2-svp",
-    ),
-    "cr_h2o": (
-        "Cr 0.000 0.000 0.000\nO 0.000 0.000 2.050\nH 0.000 0.760 2.650\nH 0.000 -0.760 2.650",
-        3,
-        3,
-        "def2-svp",
-    ),
-    "ti_cl2": (
-        "Ti 0.000 0.000 0.000\nCl 0.000 0.000 2.250\nCl 0.000 0.000 -2.250",
-        0,
-        2,
-        "def2-svp",
-    ),
+    # Stretched / dissociating bonds (strong static correlation)
     "n2_25": ("N 0.000 0.000 0.000\nN 0.000 0.000 2.500", 0, 0, "def2-svp"),
     "co_str": ("C 0.000 0.000 0.000\nO 0.000 0.000 2.200", 0, 0, "def2-svp"),
     "o2_str": ("O 0.000 0.000 0.000\nO 0.000 0.000 2.300", 0, 2, "def2-svp"),
     "f2_str": ("F 0.000 0.000 0.000\nF 0.000 0.000 2.400", 0, 0, "def2-svp"),
-    "ho2": (
-        "H 0.000 0.880 -0.600\nO 0.000 0.000 0.000\nO 0.000 0.000 1.330",
+    "cl2_str": ("Cl 0.000 0.000 0.000\nCl 0.000 0.000 2.800", 0, 0, "def2-svp"),
+    "c2h2_str": (
+        "C 0.000 0.000 -1.100\nC 0.000 0.000 1.100\nH 0.000 0.000 -2.160\nH 0.000 0.000 2.160",
         0,
-        1,
+        0,
         "def2-svp",
     ),
-    "o2_minus": ("O 0.000 0.000 0.000\nO 0.000 0.000 1.350", -1, 1, "def2-svp"),
+    "h2o_str3x": (
+        "O 0.000 0.000 0.000\nH 0.000 0.000 2.200\nH 0.000 0.000 -2.200",
+        0,
+        0,
+        "def2-svp",
+    ),
+    # Anions and cations (charged species + diffuse bases)
+    "oh_minus": ("O 0.000 0.000 0.000\nH 0.000 0.000 0.970", -1, 0, "aug-cc-pvdz"),
+    "o2_minus": ("O 0.000 0.000 0.000\nO 0.000 0.000 1.350", -1, 1, "aug-cc-pvdz"),
+    "cn_minus": ("C 0.000 0.000 0.000\nN 0.000 0.000 1.170", -1, 0, "aug-cc-pvdz"),
     "h3o_plus": (
         "O 0.000 0.000 0.000\nH 0.940 0.000 0.280\nH -0.470 0.810 0.280\nH -0.470 -0.810 0.280",
         1,
         0,
+        "aug-cc-pvdz",
+    ),
+    "nh4_plus": (
+        (
+            "N 0.000 0.000 0.000\nH 0.629 0.629 0.629\nH -0.629 -0.629 0.629\n"
+            "H -0.629 0.629 -0.629\nH 0.629 -0.629 -0.629"
+        ),
+        1,
+        0,
         "def2-svp",
     ),
-}
-
-OOD_MOLS: dict[str, tuple[str, int, int, str]] = {
-    "so2": (
+    # Unseen sulfur/boron/phosphorus families with diffuse bases and meta-GGA/RSH
+    "so2_aug": (
         "S 0.000 0.000 0.360\nO 0.000 1.240 -0.360\nO 0.000 -1.240 -0.360",
         0,
         0,
-        "def2-svp",
+        "aug-cc-pvdz",
     ),
-    "s2_t": ("S 0.000 0.000 0.000\nS 0.000 0.000 1.900", 0, 2, "def2-svp"),
-    "cl2_str": ("Cl 0.000 0.000 0.000\nCl 0.000 0.000 2.800", 0, 0, "def2-svp"),
+    "s2_t": ("S 0.000 0.000 0.000\nS 0.000 0.000 1.900", 0, 2, "aug-cc-pvdz"),
     "b2h6": (
         (
             "B 0.000 0.000 0.880\nB 0.000 0.000 -0.880\nH 0.000 0.970 0.000\n"
@@ -165,20 +296,11 @@ OOD_MOLS: dict[str, tuple[str, int, int, str]] = {
         0,
         "def2-svp",
     ),
-    "c2h2_str": (
-        "C 0.000 0.000 -1.100\nC 0.000 0.000 1.100\nH 0.000 0.000 -2.160\nH 0.000 0.000 2.160",
-        0,
-        0,
-        "def2-svp",
-    ),
-    "mno_q": ("Mn 0.000 0.000 0.000\nO 0.000 0.000 1.750", 0, 3, "def2-svp"),
-    "feh_q": ("Fe 0.000 0.000 0.000\nH 0.000 0.000 1.650", 0, 3, "def2-svp"),
-    "cuh": ("Cu 0.000 0.000 0.000\nH 0.000 0.000 1.500", 0, 0, "def2-svp"),
     "pf3": (
         "P 0.000 0.000 0.450\nF 0.000 1.380 -0.350\nF 1.195 -0.690 -0.350\nF -1.195 -0.690 -0.350",
         0,
         0,
-        "def2-svp",
+        "aug-cc-pvdz",
     ),
     "thiophene": (
         (
@@ -192,210 +314,295 @@ OOD_MOLS: dict[str, tuple[str, int, int, str]] = {
     ),
 }
 
-EXTRA_CASES: list[tuple[str, str, str]] = [
-    ("water", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
-    ("water", "b3lyp", "SCRF=(SMD,Solvent=Water)"),
-    ("ohminus", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
-    ("ohminus", "b3lyp", "SCRF=(SMD,Solvent=Water)"),
-    ("ammonium", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
-    ("h3o_plus", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
-    ("o2", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
+ID_CASES: list[tuple[str, str, str]] = [
+    ("water", "hf", ""),
+    ("water", "pbepbe", ""),
+    ("water", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
+    ("methane", "hf", ""),
+    ("methane", "pbepbe", ""),
+    ("ammonia", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
+    ("ammonia", "b3lyp", ""),
+    ("co", "hf", ""),
+    ("co", "pbepbe", "Grid=Ultrafine"),
+    ("co", "b3lyp", ""),
+    ("n2", "hf", ""),
+    ("n2", "pbepbe", ""),
+    ("hf_mol", "b3lyp", ""),
+    ("h2co", "pbepbe", ""),
+    ("h2co", "b3lyp", ""),
+    ("c2h4", "pbepbe", ""),
+    ("c2h4", "b3lyp", ""),
+    ("hcn", "pbepbe", ""),
+    ("co2", "b3lyp", ""),
+    ("h2s", "pbepbe", ""),
+    ("ph3", "pbepbe", ""),
+    ("ch3oh", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
+    ("o3", "pbepbe", "Grid=Ultrafine"),
+    ("o3", "b3lyp", ""),
+    ("benzene", "pbepbe", ""),
+    ("benzene", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
+    ("pyridine", "pbepbe", ""),
+    ("pyridine", "b3lyp", "SCRF=(SMD,Solvent=Water)"),
+    ("pyrrole", "pbepbe", ""),
+    ("furan", "pbepbe", ""),
+    ("formic_dimer", "pbepbe", ""),
+    ("formic_dimer", "b3lyp", ""),
+    ("glycine_zwit", "pbepbe", ""),
+    ("glycine_zwit", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
+    ("oh", "pbepbe", ""),
+    ("oh", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
+    ("no", "pbepbe", ""),
+    ("no", "b3lyp", ""),
+    ("ch3", "pbepbe", ""),
+    ("ch3", "b3lyp", ""),
+    ("o2", "pbepbe", ""),
     ("o2", "b3lyp", "SCRF=(SMD,Solvent=Water)"),
-    ("o2_minus", "pbepbe", ""),
-    ("o2_minus", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
-    ("oh", "pbepbe", "SCRF=(PCM,Solvent=Water)"),
     ("ho2", "pbepbe", ""),
     ("ho2", "b3lyp", ""),
-    ("co", "pbepbe", "Grid=Ultrafine"),
-    ("co", "wb97xd", "Grid=Ultrafine"),
-    ("n2str", "pbepbe", ""),
-    ("n2str", "b3lyp", ""),
-    ("n2mid", "pbepbe", ""),
+    ("cf", "pbepbe", ""),
+    ("cf", "b3lyp", ""),
+]
+
+OOD_CASES: list[tuple[str, str, str]] = [
+    # 3d transition metals
+    ("fe_co", "pbepbe", ""),
+    ("fe_co", "b3lyp", ""),
+    ("feh_q", "pbepbe", ""),
+    ("feh_q", "tpss", ""),
+    ("mno_q", "pbepbe", ""),
+    ("mno_q", "b3lyp", ""),
+    ("cuh", "tpss", ""),
+    ("cuh", "wb97xd", ""),
+    ("cr_h2o", "pbepbe", ""),
+    ("cu_nh3", "pbepbe", ""),
+    ("ti_cl2", "pbepbe", ""),
+    ("zn_oh2", "b3lyp", ""),
+    # Stretched / dissociating bonds
     ("n2_25", "pbepbe", ""),
-    ("n2_25", "b3lyp", ""),
+    ("n2_25", "wb97xd", ""),
     ("co_str", "pbepbe", ""),
     ("co_str", "b3lyp", ""),
     ("o2_str", "pbepbe", ""),
     ("f2_str", "pbepbe", ""),
-    ("f2_str", "b3lyp", ""),
-    ("h2ostr3x", "pbepbe", ""),
-    ("h2ostr3x", "tpsstpss", ""),
-    ("o3", "pbepbe", "Grid=Ultrafine"),
-    ("o3", "tpsstpss", ""),
-    ("wstr", "pbepbe", ""),
-    ("fe_t", "pbepbe", ""),
-    ("fe_t", "b3lyp", ""),
-    ("ni_t", "pbepbe", ""),
-    ("ni_t", "b3lyp", ""),
-    ("cu_nh3", "pbepbe", ""),
-    ("cu_nh3", "b3lyp", ""),
-    ("cr_h2o", "pbepbe", ""),
-    ("cr_h2o", "b3lyp", ""),
-    ("ti_cl2", "pbepbe", ""),
-    ("ti_cl2", "b3lyp", ""),
-    ("benzene", "pbepbe", "Grid=Ultrafine"),
-    ("benzene", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
-    ("pyridine", "pbepbe", "Grid=Ultrafine"),
-    ("pyridine", "b3lyp", "SCRF=(SMD,Solvent=Water)"),
-    ("pyrrole", "pbepbe", ""),
-    ("furan", "pbepbe", ""),
-    ("glycine_zwit", "pbepbe", "Grid=Ultrafine"),
-    ("glycine_zwit", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
-    ("glycine_zwit", "pbepbe", "SCRF=(SMD,Solvent=Water)"),
-    ("formic_dimer", "pbepbe", "Grid=Ultrafine"),
-    ("formic_dimer", "b3lyp", ""),
-    ("zn_oh2", "pbepbe", "Grid=Ultrafine"),
-    ("zn_oh2", "b3lyp", ""),
-    ("fe_co", "pbepbe", ""),
-    ("fe_co", "b3lyp", ""),
-]
-
-OOD_CASES: list[tuple[str, str, str]] = [
-    ("so2", "pbepbe", "Grid=Ultrafine"),
-    ("so2", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
-    ("s2_t", "pbepbe", ""),
-    ("s2_t", "b3lyp", "SCRF=(SMD,Solvent=Water)"),
     ("cl2_str", "pbepbe", ""),
-    ("cl2_str", "b3lyp", ""),
-    ("b2h6", "pbepbe", "Grid=Ultrafine"),
-    ("c2h2_str", "pbepbe", ""),
-    ("c2h2_str", "b3lyp", ""),
-    ("mno_q", "pbepbe", ""),
-    ("mno_q", "b3lyp", ""),
-    ("feh_q", "pbepbe", ""),
-    ("cuh", "pbepbe", "Grid=Ultrafine"),
-    ("cuh", "b3lyp", ""),
-    ("pf3", "pbepbe", "SCRF=(SMD,Solvent=Water)"),
-    ("thiophene", "pbepbe", "Grid=Ultrafine"),
-    ("thiophene", "b3lyp", "SCRF=(PCM,Solvent=Water)"),
+    ("c2h2_str", "m062x", ""),
+    ("h2o_str3x", "pbepbe", ""),
+    ("h2o_str3x", "tpss", ""),
+    # Anions, cations, diffuse bases, meta-GGA / RSH
+    ("oh_minus", "b3lyp", ""),
+    ("oh_minus", "wb97xd", "SCRF=(PCM,Solvent=Water)"),
+    ("o2_minus", "pbepbe", ""),
+    ("cn_minus", "cam-b3lyp", ""),
+    ("h3o_plus", "wb97xd", ""),
+    ("nh4_plus", "m062x", ""),
+    ("so2_aug", "wb97xd", ""),
+    ("s2_t", "tpss", ""),
+    ("b2h6", "scan", ""),
+    ("pf3", "cam-b3lyp", ""),
+    ("thiophene", "m062x", ""),
 ]
 
 
-def load_scf_pyscf(root: Path = ROOT) -> ModuleType:
-    """Locate and load scf_pyscf.py from tests/ or tests/oracle/ cleanly."""
-    candidates = (
-        root / "tests" / "drv" / "scf" / "test_scf_pyscf.py",
-        root / "tests" / "oracle" / "scf_pyscf.py",
-        root / "tests" / "scf_pyscf.py",
-    )
-    for path in candidates:
-        if path.is_file():
-            spec = importlib.util.spec_from_file_location("scf_pyscf", path)
-            if spec is None or spec.loader is None:
-                raise ImportError(f"Could not create module spec for {path}")
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return mod
-    checked = ", ".join(str(p) for p in candidates)
-    raise FileNotFoundError(f"scf_pyscf.py not found in any expected path: {checked}")
+def _mol_elements(atoms: str) -> set[str]:
+    return {line.split()[0] for line in atoms.splitlines() if line.strip()}
+
+
+def assert_disjoint_splits() -> None:
+    """Enforce zero chemical/molecule/basis/functional leakage between ID and OOD suites."""
+    overlap = set(ID_MOLS) & set(OOD_MOLS)
+    if overlap:
+        raise AssertionError(f"ID/OOD molecule overlap: {sorted(overlap)}")
+
+    for name, (atoms, charge, _spin, basis) in ID_MOLS.items():
+        els = _mol_elements(atoms)
+        if els & _METALS_3D:
+            raise AssertionError(
+                f"3d transition metal leaked into ID_MOLS: {name} ({els & _METALS_3D})"
+            )
+        if charge != 0:
+            raise AssertionError(
+                f"Charged ion leaked into ID_MOLS: {name} (charge={charge})"
+            )
+        if "aug" in basis.lower():
+            raise AssertionError(f"Diffuse basis leaked into ID_MOLS: {name} ({basis})")
+        if "_str" in name or "str3x" in name or name.endswith("_25"):
+            raise AssertionError(f"Stretched bond leaked into ID_MOLS: {name}")
+
+    for name, func, _extra in ID_CASES:
+        if name not in ID_MOLS:
+            raise AssertionError(f"ID_CASES references non-ID molecule: {name}")
+        if func.lower() in _MGGA_RSH:
+            raise AssertionError(
+                f"Meta-GGA/RSH functional leaked into ID_CASES: {name}/{func}"
+            )
+
+    for name, _func, _extra in OOD_CASES:
+        if name not in OOD_MOLS:
+            raise AssertionError(f"OOD_CASES references non-OOD molecule: {name}")
+
+
+def _parse_trace_json(
+    trc_path: Path, is_uhf: float
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Extract live per-iteration (feat, label) rows from Chrome trace-event JSON."""
+    if not trc_path.is_file():
+        return []
+    raw = json.loads(trc_path.read_text())
+    evs = raw.get("traceEvents", raw) if isinstance(raw, dict) else raw
+    steps: list[dict[str, float]] = []
+    cur: dict[str, float] | None = None
+    for ev in evs:
+        if ev.get("ph") != "C":
+            continue
+        name = ev.get("name", "")
+        if not name.startswith("scf_"):
+            continue
+        args = ev.get("args", {})
+        if not args:
+            continue
+        val = float(next(iter(args.values())))
+        if name == "scf_e":
+            if cur is not None:
+                steps.append(cur)
+            cur = {"scf_e": val}
+        elif cur is not None:
+            cur[name] = val
+    if cur is not None:
+        steps.append(cur)
+
+    rows: list[tuple[np.ndarray, np.ndarray]] = []
+    e_best, e_last, prev_err = 1e30, 0.0, 1.0
+    hist_err: list[float] = []
+    for it, st in enumerate(steps):
+        if "scf_err" not in st:
+            continue
+        e_tot = st["scf_e"]
+        err = st["scf_err"]
+        gap = st.get("scf_gap", 0.15)
+        dim = round(st.get("scf_dim", min(it, 8)))
+        crs = round(st.get("scf_crs", 0.0))
+        if it >= 3 and not crs and err < 0.5 and e_tot < e_best:
+            e_best = e_tot
+        if not crs:
+            hist_err.append(err)
+            if len(hist_err) > STALL_WIN:
+                hist_err.pop(0)
+        ups = 0
+        if not crs and len(hist_err) >= 2:
+            for k in range(1, len(hist_err)):
+                if hist_err[-k] > 1.2 * hist_err[-k - 1]:
+                    ups += 1
+        stall_ratio = 0.0
+        if not crs and len(hist_err) >= 2:
+            oldest = max(1e-12, hist_err[0])
+            stall_ratio = math.log10(max(1e-12, err) / oldest)
+        de = (e_tot - e_last) if (it > 0 and e_last != 0.0 and not crs) else 0.0
+        excess = (
+            max(0.0, e_tot - e_best) if (it > 0 and not crs and e_best < 1e20) else 0.0
+        )
+        if it >= 1:
+            rows.append(
+                (
+                    make_feat(
+                        it,
+                        err,
+                        prev_err,
+                        de,
+                        excess,
+                        gap,
+                        is_uhf,
+                        dim,
+                        ups,
+                        crs,
+                        stall_ratio,
+                    ),
+                    label_state(
+                        it,
+                        err,
+                        prev_err,
+                        de,
+                        excess,
+                        gap,
+                        is_uhf,
+                        ups,
+                        crs,
+                        stall_ratio,
+                    ),
+                )
+            )
+        if not crs:
+            e_last = e_tot
+        prev_err = err
+    return rows
 
 
 def run_one_case(
     binary: Path,
     item: tuple[str, str, str],
     mols: dict[str, tuple[str, int, int, str]],
-) -> tuple[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]]:
-    """Run one g16 SCF trace case and extract (feature, label) rows."""
+) -> tuple[str, list[tuple[np.ndarray, np.ndarray]]]:
+    """Run one g16 job with --trace JSON and extract live (feature, label) rows."""
     name, func, extra = item
     atoms, charge, spin, basis = mols[name]
     is_uhf = float(spin > 0)
     route = f"{'u' if spin else ''}{func}/{basis} NoSymm SCF=Tight {extra}".strip()
-    rows: list[tuple[np.ndarray, np.ndarray]] = []
-    env = dict(os.environ, GDFT_SCF_TRACE="1")
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         gjf = d / "job.gjf"
         log = d / "job.log"
+        trc = d / "trace.json"
         gjf.write_text(f"# {route}\n\n{name}\n\n{charge} {spin + 1}\n{atoms}\n")
-        res = subprocess.run(
-            [str(binary), str(gjf), str(log)],
-            env=env,
+        subprocess.run(
+            [str(binary), f"--trace={trc}", str(gjf), str(log)],
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=45,
         )
-        e_best, e_last, prev_err = 1e30, 0.0, 1.0
-        hist_err: list[float] = []
-        for line in res.stderr.splitlines():
-            m = TRACE_RE.search(line)
-            if not m:
-                continue
-            it = int(m.group(1)) - 1
-            e_tot, err = float(m.group(2)), float(m.group(3))
-            gap, dim, crs = float(m.group(4)), int(m.group(5)), int(m.group(6))
-            if it > 0 and not crs and e_tot < e_best:
-                e_best = e_tot
-            hist_err.append(err)
-            ups = sum(
-                1
-                for k in range(1, min(len(hist_err), 8))
-                if hist_err[-k] > 1.2 * hist_err[-k - 1]
-            )
-            de = (e_tot - e_last) if (it > 0 and e_last != 0.0 and not crs) else 0.0
-            excess = max(0.0, e_tot - e_best) if (it > 0 and not crs) else 0.0
-            rows.append(
-                (
-                    make_feat(
-                        it, err, prev_err, de, excess, gap, is_uhf, dim, ups, crs
-                    ),
-                    label_state(it, err, prev_err, de, excess, gap, is_uhf, ups, crs),
-                )
-            )
-            if not crs:
-                e_last = e_tot
-            prev_err = err
-    return (int(is_uhf), int(bool(extra))), rows
+        rows = _parse_trace_json(trc, is_uhf)
+    return name, rows
 
 
 def collect_traces(
     binary: Path,
-    root: Path = ROOT,
-    max_workers: int = 8,
+    *,
+    max_workers: int = 6,
 ) -> tuple[
-    list[tuple[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]]],
-    list[tuple[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]]],
+    list[tuple[str, list[tuple[np.ndarray, np.ndarray]]]],
+    list[tuple[str, list[tuple[np.ndarray, np.ndarray]]]],
 ]:
-    """Run all standard + OOD g16 trace suites in parallel."""
-    sp = load_scf_pyscf(root)
-    mols = {**sp.MOLECULES, **EXTRA_MOLS, **OOD_MOLS}
-    all_items: list[tuple[str, str, str]] = [
-        (n, f, "") for (n, f) in sp.CASES if (n, f) not in sp.EXPECT_UNCONV
-    ] + EXTRA_CASES
+    """Collect live SCF traces for strictly disjoint ID and OOD suites."""
+    assert_disjoint_splits()
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        results = list(ex.map(lambda it: run_one_case(binary, it, mols), all_items))
-        ood_results = list(ex.map(lambda it: run_one_case(binary, it, mols), OOD_CASES))
-    return results, ood_results
+        id_res = list(ex.map(lambda it: run_one_case(binary, it, ID_MOLS), ID_CASES))
+        ood_res = list(ex.map(lambda it: run_one_case(binary, it, OOD_MOLS), OOD_CASES))
+    return id_res, ood_res
 
 
 def stratified_split(
-    results: list[tuple[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]]],
-    ood_results: list[tuple[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]]],
+    results: list[tuple[str, list[tuple[np.ndarray, np.ndarray]]]],
+    ood_results: list[tuple[str, list[tuple[np.ndarray, np.ndarray]]]],
     seed: int = 123,
 ) -> dict[str, np.ndarray | tuple[int, int, int, int]]:
-    """Molecule-stratified 70/15/15 split plus held-out OOD trajectories."""
-    buckets: dict[tuple[int, int], list[list[tuple[np.ndarray, np.ndarray]]]] = {}
-    for key, rows in results:
+    """Molecule-disjoint 70/15/15 ID split plus strictly held-out OOD trajectories."""
+    by_mol: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
+    for mol_name, rows in results:
         if rows:
-            buckets.setdefault(key, []).append(rows)
+            by_mol.setdefault(mol_name, []).extend(rows)
+
+    mols = sorted(by_mol)
     rng = np.random.default_rng(seed)
-    tr_rows: list[tuple[np.ndarray, np.ndarray]] = []
-    va_rows: list[tuple[np.ndarray, np.ndarray]] = []
-    te_rows: list[tuple[np.ndarray, np.ndarray]] = []
-    n_tr_m, n_va_m, n_te_m = 0, 0, 0
-    for grp in buckets.values():
-        perm = rng.permutation(len(grp))
-        c1 = max(1, int(0.70 * len(grp)))
-        c2 = max(c1 + 1, int(0.85 * len(grp))) if len(grp) >= 3 else len(grp)
-        for i in perm[:c1]:
-            tr_rows.extend(grp[i])
-            n_tr_m += 1
-        for i in perm[c1:c2]:
-            va_rows.extend(grp[i])
-            n_va_m += 1
-        for i in perm[c2:]:
-            te_rows.extend(grp[i])
-            n_te_m += 1
+    perm = rng.permutation(len(mols))
+    c1 = max(1, int(0.70 * len(mols)))
+    c2 = max(c1 + 1, int(0.85 * len(mols))) if len(mols) >= 3 else len(mols)
+
+    tr_mols = [mols[i] for i in perm[:c1]]
+    va_mols = [mols[i] for i in perm[c1:c2]]
+    te_mols = [mols[i] for i in perm[c2:]]
+
+    tr_rows = [r for m in tr_mols for r in by_mol[m]]
+    va_rows = [r for m in va_mols for r in by_mol[m]]
+    te_rows = [r for m in te_mols for r in by_mol[m]]
     ood_rows = [r for _, rows in ood_results for r in rows]
 
     def _stack(
@@ -424,7 +631,7 @@ def stratified_split(
         "y_te": y_te,
         "x_oo": x_oo,
         "y_oo": y_oo,
-        "counts": (n_tr_m, n_va_m, n_te_m, len(ood_rows)),
+        "counts": (len(tr_mols), len(va_mols), len(te_mols), len(ood_rows)),
     }
 
 
@@ -452,6 +659,11 @@ def augment_full_state_space(
                 if rng.random() < 0.6
                 else rng.uniform(0.08, 0.6)
             )
+            stall_ratio = (
+                rng.uniform(-0.4, 1.8)
+                if rng.random() < 0.55
+                else rng.uniform(-2.0, -0.4)
+            )
             it = int(rng.integers(0, 100))
         else:
             err = 10.0 ** (-5.5 + 6.2 * u)
@@ -469,11 +681,22 @@ def augment_full_state_space(
                 if rng.random() < 0.55
                 else rng.uniform(0.05, 0.4)
             )
+            stall_ratio = (
+                rng.uniform(-0.4, 1.2)
+                if rng.random() < 0.45
+                else rng.uniform(-2.0, -0.4)
+            )
             it = int(rng.integers(0, 60))
         is_uhf = float(rng.random() < 0.40)
         dim = int(rng.integers(1, 9))
         ups = int(rng.integers(0, 5))
         crs = int(rng.random() < 0.15)
-        xs.append(make_feat(it, err, prev, de, excess, gap, is_uhf, dim, ups, crs))
-        ys.append(label_state(it, err, prev, de, excess, gap, is_uhf, ups, crs))
+        xs.append(
+            make_feat(
+                it, err, prev, de, excess, gap, is_uhf, dim, ups, crs, stall_ratio
+            )
+        )
+        ys.append(
+            label_state(it, err, prev, de, excess, gap, is_uhf, ups, crs, stall_ratio)
+        )
     return np.stack(xs).astype(np.float32), np.stack(ys).astype(np.float32)

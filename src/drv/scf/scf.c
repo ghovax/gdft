@@ -908,6 +908,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             const float de_f = (e_last != 0.0 && !crs) ? (float)(e_tot - e_last) : 0.0f;
             const float exc_f = (e_best < 1e20 && !crs && e_tot > e_best) ? (float)(e_tot - e_best) : 0.0f;
             const float gap_f = (float)gap_cur * 10.0f;
+            const float oldest_f = (!crs && stall_fill >= 2 && stall_win[stall_oldest] > 1e-12) ? (float)stall_win[stall_oldest] : err_f;
+            const float stall_r = (!crs && stall_fill >= 2) ? log10f(err_f / oldest_f) : 0.0f;
+            const float stall_f = (stall_r > 2.0f ? 2.0f : (stall_r < -2.0f ? -2.0f : stall_r)) * 0.5f;
             const float feat[12] = {
                 log10f(err_f) * 0.25f,
                 log10f(prev_f) * 0.25f,
@@ -915,7 +918,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 de_f > 2.0f ? 2.0f : (de_f < -2.0f ? -2.0f : de_f),
                 (exc_f > 5.0f ? 5.0f : exc_f) * 0.2f,
                 gap_f > 3.0f ? 3.0f : (gap_f < -1.0f ? -1.0f : gap_f),
-                0.0f,
+                stall_f,
                 ns > 1 ? 1.0f : 0.0f,
                 (diis_cnt > 8 ? 8.0f : (diis_cnt < 0 ? 0.0f : (float)diis_cnt)) * 0.125f,
                 (ups > 4 ? 4.0f : (float)ups) * 0.25f,
@@ -924,6 +927,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             };
             gdft_scf_ctrl_f(feat, ctrl_out);
         }
+        GDFT_COUNTER("scf_dim", (double)diis_cnt);
+        GDFT_COUNTER("scf_crs", crs ? 1.0 : 0.0);
         GDFT_COUNTER("scf_sosc", sosc ? 1.0 : 0.0);
         /* SOSC diversion acceptance gate and veto latch until grid switch. */
         const int vetoed = sosc && last_sosc && e_tot > sosc_base;
@@ -946,7 +951,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             was_qc = 0;
         }
         const int qc_safe = (!crs && !qc_spike && !used_damp);
-        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && (gap_cur <= 0.001 || max_err > ((gap_cur > 0.005 && diis_cnt >= 6) ? 5e-3 : ((gap_cur > 0.001 && diis_cnt >= 6) ? 1e-3 : dtol)))) || ((stalled || (it >= 4 && e_tot > e_best + 0.25 && max_err > 0.1)) && max_err > (gap_cur <= 0.005 ? 2.0 * dtol : 1e-2)) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
+        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && (gap_cur <= 0.001 || max_err > ((gap_cur > 0.005 && diis_cnt >= 6) ? 5e-3 : ((gap_cur > 0.001 && diis_cnt >= 6) ? 1e-3 : dtol)))) || ((stalled || (it >= 4 && e_tot > e_best + 0.25 && max_err > 0.1) || (it >= 3 && ctrl_out[3] > 0.65f)) && max_err > (gap_cur <= 0.005 ? 2.0 * dtol : 1e-2)) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
         const int use_qc_it = !rohf && it > 0 && (job->scf_qc == 2 || (job->scf_qc == 1 && it >= max_it / 2 && max_err > 1e-3) || need_qc);
         int restored_best = 0;
         if (use_qc_it && !was_qc && has_best && e_tot > e_best + 0.05) {
