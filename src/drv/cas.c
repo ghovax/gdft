@@ -8,6 +8,7 @@
  * no diabatic overlap following). The space is fixed by (nelec, norb) (NPairs has no engine), and the SCF
  * orbitals seed every run (StateGuess has no engine): those legs stay rejected upstream. */
 #include "gdft_analysis.h"
+#include <float.h>
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
@@ -33,6 +34,25 @@ static const float _CAS_DFLOOR = 0.05f;
 /* improvement-test epsilon of the step controller: e_act is float32, so sub-ulp improvements are rounding
  * noise, and treating them as overshoot would halve the step and waste macros on every plateau. */
 static const float _CAS_ETOL = 5e-7f;
+
+/* Diagonal orbital Hessian of the rotation of orbital p (core or active) into the higher orbital q, with the integral
+ * derivatives of the active two-electron part neglected: F = F_core + F_act is the total Fock, n_t the active occupation
+ * and G the generalized Fock, all in the current orbitals. Core to virtual is 4 (F_qq - F_pp), active to virtual
+ * 2 (n_p F_qq - G_pp), core to active 4 (F_qq - F_pp) + 2 (n_q F_pp - G_qq). */
+static float rot_curv(const float *fcore, const float *fact, const float *fgen, const float *rdm1, int64_t nmo, int ncore,
+    int ncas, int64_t p, int64_t q) {
+    const float fpp = fcore[p * nmo + p] + (ncore ? fact[p * nmo + p] : 0.0f);
+    const float fqq = fcore[q * nmo + q] + (ncore ? fact[q * nmo + q] : 0.0f);
+    if (p >= ncore) {
+        const int64_t t = p - ncore;
+        const float act = ncore ? fqq : fcore[q * nmo + q];
+        return 2.0f * (rdm1[t * ncas + t] * act - fgen[p * nmo + p]);
+    }
+    if (q >= ncore + ncas)
+        return 4.0f * (fqq - fpp);
+    const int64_t t = q - ncore;
+    return 4.0f * (fqq - fpp) + 2.0f * (rdm1[t * ncas + t] * fpp - fgen[q * nmo + q]);
+}
 
 static int popcnt32(uint32_t x) { return __builtin_popcount(x); }
 
@@ -534,7 +554,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         }
         e_cas = e_core + (double)e_act;
         const int flat_e = (fabs(e_cas - e_best) < 2e-6);
-        if (e_cas <= e_best + (double)_CAS_ETOL) {
+        /* a rise within the rounding of the float32 active energy is not an overshoot */
+        const double noise = fmax((double)_CAS_ETOL, 4.0 * FLT_EPSILON * fabs((double)e_act));
+        if (e_cas <= e_best + noise) {
             const int improved = (e_cas < e_best - 1e-6);
             if (e_cas < e_best) {
                 e_best = e_cas;
@@ -637,11 +659,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                  * through a 0.0 maximum into false convergence below. */
                 if (!(ag <= gmax))
                     gmax = ag;
-                /* diagonal-Hessian preconditioner from the current-iteration core Fock: frozen HF orbital
-                 * energies go stale under ionic relaxation (LiH charge transfer shifts the Fock spectrum every
-                 * macro), mis-scaling each step into overshoot limit cycles or crawls that exhaust the macro
-                 * budget; the fcore diagonal tracks the true diagonal curvature. */
-                const float denom = fmaxf(2.0f * (fcore[q * nmo + q] - fcore[p * nmo + p]), _CAS_DFLOOR);
+                /* diagonal-Hessian preconditioner of this macro iteration; the magnitude with a floor keeps it positive
+                 * definite across the negative curvature of a saddle */
+                const float denom = fmaxf(fabsf(rot_curv(fcore, fact_m, fgen, rdm1, nmo, ncore, ncas, p, q)), _CAS_DFLOOR);
                 gvec[p * nmo + q] = g;
                 hdiag[p * nmo + q] = 1.0f / denom;
             }
