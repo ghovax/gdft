@@ -220,9 +220,9 @@ static void t_drv_hess_suite(void) {
 }
 
 
-int main(void) {
-    t_drv_hess();
-    t_drv_hess_suite();
-    t_drv_analytic_derivs();
-    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+int main(int argc, char **argv) {
+    GDFT_TEST_RUN(argc, argv,
+        GDFT_TEST_CASE(t_drv_hess),
+        GDFT_TEST_CASE(t_drv_hess_suite),
+        GDFT_TEST_CASE(t_drv_analytic_derivs));
 }

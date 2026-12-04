@@ -154,10 +154,10 @@ static void t_drv_solv_heavy_radii(void) {
     ASSERT_NEAR(gdft_solv_radius(103), 0.0, 0.0);
 }
 
-int main(void) {
-    t_drv_solv_heavy_radii();
-    t_drv_solv();
-    t_drv_solv_suite();
-    t_drv_smd_hess_and_td_solv_grad();
-    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+int main(int argc, char **argv) {
+    GDFT_TEST_RUN(argc, argv,
+        GDFT_TEST_CASE(t_drv_solv_heavy_radii),
+        GDFT_TEST_CASE(t_drv_solv),
+        GDFT_TEST_CASE(t_drv_solv_suite),
+        GDFT_TEST_CASE(t_drv_smd_hess_and_td_solv_grad));
 }

@@ -933,6 +933,7 @@ static void ensure_dir(const char *dir) {
 
 int main(int argc, char **argv) {
     const char *only_case = NULL, *trace_path = NULL, *trace_dir = NULL;
+    int list_only = 0, exact_filter = 0;
     int nthreads = 4, run_slow = (getenv("GDFT_TEST_SLOW") != NULL && strcmp(getenv("GDFT_TEST_SLOW"), "0") != 0);
 #ifdef _OPENMP
     nthreads = omp_get_max_threads();
@@ -940,9 +941,17 @@ int main(int argc, char **argv) {
         nthreads = 8;
 #endif
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--case") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "--list") == 0)
+            list_only = 1;
+        else if (strcmp(argv[i], "--case") == 0 && i + 1 < argc)
             only_case = argv[++i];
-        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc)
+        else if (strcmp(argv[i], "--filter") == 0 && i + 1 < argc) {
+            only_case = argv[++i];
+            exact_filter = 1;
+        } else if (strncmp(argv[i], "--filter=", 9) == 0) {
+            only_case = argv[i] + 9;
+            exact_filter = 1;
+        } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc)
             trace_path = argv[++i];
         else if (strcmp(argv[i], "--trace-dir") == 0 && i + 1 < argc)
             trace_dir = argv[++i];
@@ -951,13 +960,19 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--slow") == 0)
             run_slow = 1;
     }
+    if (list_only) {
+        for (int i = 0; i < NCASES; i++)
+            if (run_slow || CASES[i].quick)
+                printf("%s\n", CASES[i].name);
+        return 0;
+    }
 #ifdef _OPENMP
     omp_set_num_threads(nthreads);
 #endif
     int sel[NCASES], nsel = 0;
     for (int i = 0; i < NCASES; i++) {
         if (only_case) {
-            if (strstr(CASES[i].name, only_case))
+            if (exact_filter ? (strcmp(CASES[i].name, only_case) == 0) : (strstr(CASES[i].name, only_case) != NULL))
                 sel[nsel++] = i;
         } else if (run_slow || CASES[i].quick) {
             sel[nsel++] = i;

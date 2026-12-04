@@ -671,27 +671,27 @@ static void t_drv_cc_grad_cas(void) {
     g16_func_close(hf);
 }
 
-int main(void) {
-    t_drv_posthf_2e();
-    t_drv_cisd_norm();
-    t_drv_cc_caps();
-    t_drv_nzcore();
-    t_drv_cas();
-    t_drv_cas_caps();
-    t_drv_cas_conv();
-    t_drv_cas_nroot();
-    t_drv_posthf_n2stretch();
-    t_drv_posthf_n2tail();
-    t_drv_posthf_c2h4twist();
-    t_drv_posthf_beh2ins();
-    t_drv_posthf_f2tail();
-    t_drv_posthf_n2agree();
-    t_drv_posthf_cationloud();
-    t_drv_posthf_anionloud();
-    t_drv_posthf_nzcore();
-    t_drv_posthf_suite();
-    t_drv_eom();
-    t_drv_eom_caps();
-    t_drv_cc_grad_cas();
-    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+int main(int argc, char **argv) {
+    GDFT_TEST_RUN(argc, argv,
+        GDFT_TEST_CASE(t_drv_posthf_2e),
+        GDFT_TEST_CASE(t_drv_cisd_norm),
+        GDFT_TEST_CASE(t_drv_cc_caps),
+        GDFT_TEST_CASE(t_drv_nzcore),
+        GDFT_TEST_CASE(t_drv_cas),
+        GDFT_TEST_CASE(t_drv_cas_caps),
+        GDFT_TEST_CASE(t_drv_cas_conv),
+        GDFT_TEST_CASE(t_drv_cas_nroot),
+        GDFT_TEST_CASE(t_drv_posthf_n2stretch),
+        GDFT_TEST_CASE(t_drv_posthf_n2tail),
+        GDFT_TEST_CASE(t_drv_posthf_c2h4twist),
+        GDFT_TEST_CASE(t_drv_posthf_beh2ins),
+        GDFT_TEST_CASE(t_drv_posthf_f2tail),
+        GDFT_TEST_CASE(t_drv_posthf_n2agree),
+        GDFT_TEST_CASE(t_drv_posthf_cationloud),
+        GDFT_TEST_CASE(t_drv_posthf_anionloud),
+        GDFT_TEST_CASE(t_drv_posthf_nzcore),
+        GDFT_TEST_CASE(t_drv_posthf_suite),
+        GDFT_TEST_CASE(t_drv_eom),
+        GDFT_TEST_CASE(t_drv_eom_caps),
+        GDFT_TEST_CASE(t_drv_cc_grad_cas));
 }

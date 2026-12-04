@@ -178,13 +178,18 @@ static void t_drv_mp2_fc(void) {
 }
 
 
-int main(void) {
+static void t_drv_mp2_grad_case(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
-    if (!f)
-        return EXIT_FAILURE;
-    t_drv_mp2_grad(f);
-    t_drv_mp2_fc();
-    t_drv_mp2_hess_fd();
-    g16_func_close(f);
-    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+    ASSERT_TRUE(f != NULL);
+    if (f) {
+        t_drv_mp2_grad(f);
+        g16_func_close(f);
+    }
+}
+
+int main(int argc, char **argv) {
+    GDFT_TEST_RUN(argc, argv,
+        { "t_drv_mp2_grad", t_drv_mp2_grad_case },
+        GDFT_TEST_CASE(t_drv_mp2_fc),
+        GDFT_TEST_CASE(t_drv_mp2_hess_fd));
 }

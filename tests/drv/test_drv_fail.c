@@ -220,9 +220,9 @@ static void t_drv_fail_loud(void) {
 }
 
 
-int main(void) {
-    t_drv_cphf_caps();
-    t_drv_dfit_caps();
-    t_drv_fail_loud();
-    return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
+int main(int argc, char **argv) {
+    GDFT_TEST_RUN(argc, argv,
+        GDFT_TEST_CASE(t_drv_cphf_caps),
+        GDFT_TEST_CASE(t_drv_dfit_caps),
+        GDFT_TEST_CASE(t_drv_fail_loud));
 }
