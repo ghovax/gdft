@@ -562,6 +562,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     enum { SCF_STALL_WIN = 10 };
     double stall_win[SCF_STALL_WIN] = { 0 };
     int stall_pos = 0, stall_fill = 0, last_sosc = 0;
+    int de_sgn_win[SCF_STALL_WIN] = { 0 };
+    int de_sgn_pos = 0, de_sgn_fill = 0;
+    double prev2_err = 1.0, gap_prev = 0.15;
+    const float scf_reg_f = !fs.is_dft ? 0.0f : ((fs.omega > 0.0 || fs.level >= 2) ? 1.0f : 0.5f);
     double sosc_base = 0.0;
     int sosc_fails = 0;
     int tr_dmix = 0, tr_cap = 0, stab_escaped = 0;
@@ -879,8 +883,17 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int e_jump = (it >= 1 && !crs && e_last != 0.0 && e_tot > e_last + 0.1);
         const int osc = (it >= 3 && ((max_err > 2.0 && max_err > 1.5 * prev_err) || (!crs && e_tot > e_best + 2.0)));
         const int big_stall = (max_err > 0.5 && it >= 2 && !crs && (e_tot > e_best + 1e-3 || max_err > 1.05 * prev_err));
+        const double prev2_e_it = prev2_err;
         const double prev_e_it = prev_err;
+        prev2_err = prev_err;
         prev_err = max_err;
+        if (!crs && it >= 1 && e_last != 0.0) {
+            const double de_cur = e_tot - e_last;
+            de_sgn_win[de_sgn_pos] = de_cur > 1e-7 ? 1 : (de_cur < -1e-7 ? -1 : 0);
+            de_sgn_pos = (de_sgn_pos + 1) % SCF_STALL_WIN;
+            if (de_sgn_fill < SCF_STALL_WIN)
+                de_sgn_fill++;
+        }
         if (!crs) {
             stall_win[stall_pos] = max_err;
             stall_pos = (stall_pos + 1) % SCF_STALL_WIN;
@@ -904,17 +917,35 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (it >= 1 && !rohf) {
             const float err_f = max_err > 1e-12 ? (float)max_err : 1e-12f;
             const float prev_f = (it > 0 && prev_e_it > 1e-12) ? (float)prev_e_it : err_f;
-            const float ratio = log10f(err_f / prev_f);
+            const float prev2_f = (it >= 2 && prev2_e_it > 1e-12) ? (float)prev2_e_it : prev_f;
+            const float ratio_raw = log10f(err_f / prev_f);
+            const float ratio = ratio_raw > 2.0f ? 2.0f : (ratio_raw < -2.0f ? -2.0f : ratio_raw);
+            const float ratio_prev_raw = it >= 2 ? log10f(prev_f / prev2_f) : 0.0f;
+            const float ratio_prev = ratio_prev_raw > 2.0f ? 2.0f : (ratio_prev_raw < -2.0f ? -2.0f : ratio_prev_raw);
+            const float accel_raw = it >= 2 ? (ratio - ratio_prev) : 0.0f;
+            const float accel_f = (accel_raw > 2.0f ? 2.0f : (accel_raw < -2.0f ? -2.0f : accel_raw)) * 0.5f;
             const float de_f = (e_last != 0.0 && !crs) ? (float)(e_tot - e_last) : 0.0f;
             const float exc_f = (e_best < 1e20 && !crs && e_tot > e_best) ? (float)(e_tot - e_best) : 0.0f;
             const float gap_f = (float)gap_cur * 10.0f;
+            const float gdelta_raw = it >= 2 ? (float)(gap_cur - gap_prev) * 20.0f : 0.0f;
+            const float gdelta_f = gdelta_raw > 1.0f ? 1.0f : (gdelta_raw < -1.0f ? -1.0f : gdelta_raw);
             const float oldest_f = (!crs && stall_fill >= 2 && stall_win[stall_oldest] > 1e-12) ? (float)stall_win[stall_oldest] : err_f;
             const float stall_r = (!crs && stall_fill >= 2) ? log10f(err_f / oldest_f) : 0.0f;
             const float stall_f = (stall_r > 2.0f ? 2.0f : (stall_r < -2.0f ? -2.0f : stall_r)) * 0.5f;
-            const float feat[12] = {
+            int flips = 0;
+            if (!crs && de_sgn_fill >= 2) {
+                for (int k = 0; k + 1 < de_sgn_fill; k++) {
+                    const int s_new = de_sgn_win[(de_sgn_pos - 1 - k + 2 * SCF_STALL_WIN) % SCF_STALL_WIN];
+                    const int s_old = de_sgn_win[(de_sgn_pos - 2 - k + 2 * SCF_STALL_WIN) % SCF_STALL_WIN];
+                    if (s_new * s_old < 0)
+                        flips++;
+                }
+            }
+            const float flip_f = (!crs && de_sgn_fill >= 2) ? (float)flips / (float)(de_sgn_fill - 1) : 0.0f;
+            const float feat[16] = {
                 log10f(err_f) * 0.25f,
                 log10f(prev_f) * 0.25f,
-                ratio > 2.0f ? 2.0f : (ratio < -2.0f ? -2.0f : ratio),
+                ratio,
                 de_f > 2.0f ? 2.0f : (de_f < -2.0f ? -2.0f : de_f),
                 (exc_f > 5.0f ? 5.0f : exc_f) * 0.2f,
                 gap_f > 3.0f ? 3.0f : (gap_f < -1.0f ? -1.0f : gap_f),
@@ -924,9 +955,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 (ups > 4 ? 4.0f : (float)ups) * 0.25f,
                 crs ? 1.0f : 0.0f,
                 (it > 60 ? 60.0f : (float)it) / 30.0f,
+                flip_f,
+                accel_f,
+                gdelta_f,
+                scf_reg_f,
             };
-            gdft_scf_ctrl_f(feat, ctrl_out);
+            gdft_scf_ctrl_v2_f(feat, ctrl_out);
         }
+        gap_prev = gap_cur;
+        GDFT_COUNTER("scf_reg", (double)scf_reg_f);
         GDFT_COUNTER("scf_dim", (double)diis_cnt);
         GDFT_COUNTER("scf_crs", crs ? 1.0 : 0.0);
         GDFT_COUNTER("scf_sosc", sosc ? 1.0 : 0.0);
@@ -951,7 +988,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             was_qc = 0;
         }
         const int qc_safe = (!crs && !qc_spike && !used_damp);
-        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && (gap_cur <= 0.001 || max_err > ((gap_cur > 0.005 && diis_cnt >= 6) ? 5e-3 : ((gap_cur > 0.001 && diis_cnt >= 6) ? 1e-3 : dtol)))) || ((stalled || (it >= 4 && e_tot > e_best + 0.25 && max_err > 0.1) || (it >= 3 && ctrl_out[3] > 0.65f)) && max_err > (gap_cur <= 0.005 ? 2.0 * dtol : 1e-2)) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
+        const int need_qc = !rohf && !crs && !used_fermi && it > 0 && qc_safe && ((was_qc && (gap_cur <= 0.001 || max_err > ((gap_cur > 0.005 && diis_cnt >= 6) ? 5e-3 : ((gap_cur > 0.001 && diis_cnt >= 6) ? 1e-3 : dtol)))) || ((stalled || (it >= 4 && e_tot > e_best + 0.25 && max_err > 0.1) || (it >= 3 && max_err < 0.35 && ctrl_out[3] > 0.65f)) && max_err > (gap_cur <= 0.005 ? 2.0 * dtol : 1e-2)) || (!was_qc && it >= (3 * max_it) / 4 && max_err > 1e-2));
         const int use_qc_it = !rohf && it > 0 && (job->scf_qc == 2 || (job->scf_qc == 1 && it >= max_it / 2 && max_err > 1e-3) || need_qc);
         int restored_best = 0;
         if (use_qc_it && !was_qc && has_best && e_tot > e_best + 0.05) {
@@ -968,7 +1005,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int e_settling = (it < 2 || (!crs && e_last != 0.0 && e_tot < e_last - 0.05));
         if (use_qc_it) {
             last_sosc = 0;
-        } else if (!frozen_e && max_err > 0.25 && (osc || e_jump || big_stall || ctrl_out[0] > 0.5f)) {
+        } else if (!frozen_e && max_err > 0.25 && (osc || e_jump || big_stall || gap_cur < 0.0 || ctrl_out[0] > 0.5f)) {
             GDFT_COUNTER("scf_dmix", 2.0);
             scf_adiis_d(diis_cnt, ns_fock * nn, diis_f, diis_dh, F_d);
             last_sosc = 0;
@@ -1015,6 +1052,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             smear_done = 0;
             was_qc = 0;
             dyn_shift = 0.0;
+            de_sgn_pos = 0;
+            de_sgn_fill = 0;
             scf_lbfgs_reset(&lbfgs[0]);
             scf_lbfgs_reset(&lbfgs[1]);
         }
@@ -1045,7 +1084,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 dyn_shift = 0.0;
         }
         const double shift = (!rohf && !use_qc_it && tr_dmix != 2) ? dyn_shift : 0.0;
-        const int damp_d = !use_qc_it && ((it >= 1 && !frozen_e && max_err > 0.25 && (big_stall || ctrl_out[1] > 0.5f)) || (it >= 2 && (e_jump || osc || (!rohf && shift == 0.0 && (gap_cur < 0.015 || ctrl_out[1] > 0.65f) && max_err > 1e-2))));
+        const int damp_d = !use_qc_it && ((it >= 1 && !frozen_e && max_err > 0.25 && (big_stall || (it >= 2 && ctrl_out[1] > 0.5f))) || (it >= 2 && (e_jump || osc || (!rohf && shift == 0.0 && (gap_cur < 0.015 || ctrl_out[1] > 0.65f) && max_err > 1e-2))));
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
             if (shift > 0.0 && nel[0] > 0) {

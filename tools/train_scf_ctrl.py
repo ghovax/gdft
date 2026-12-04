@@ -1,25 +1,27 @@
-"""ML SCF convergence controller training, sparse WSP-LP refinement, and C parity."""
+"""Importable SCF ML controller v2 training library (no CLI entrypoint).
+
+Composes `tools.scf_ctrl.{features,data,model,wsp_lp,export}` for 5-seed ensemble
+distillation, sparse HiGHS WSP-LP margin refinement, Platt calibration, and C weight export.
+"""
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
 from tools.scf_ctrl.data import (
+    ID_CASES,
+    ID_MOLS,
     OOD_CASES,
+    OOD_MOLS,
     assert_disjoint_splits,
     augment_full_state_space,
     collect_traces,
     stratified_split,
 )
 from tools.scf_ctrl.export import (
-    format_c_arrays,
+    format_c_weights,
     parse_c_arrays,
     patch_c_weights,
     verify_c_parity,
@@ -27,15 +29,30 @@ from tools.scf_ctrl.export import (
 from tools.scf_ctrl.model import (
     compute_metrics,
     forward_f32,
+    hidden_f32,
+    train_distilled_mlp,
     train_mlp,
 )
 from tools.scf_ctrl.wsp_lp import wsp_mine_weak_spots, wsp_refine_lp
 
+ROOT = Path(__file__).resolve().parents[1]
+
 __all__ = [
-    "format_c_arrays",
+    "ID_CASES",
+    "ID_MOLS",
+    "OOD_CASES",
+    "OOD_MOLS",
+    "assert_disjoint_splits",
+    "collect_traces",
+    "compute_metrics",
+    "format_c_weights",
+    "forward_f32",
+    "hidden_f32",
     "parse_c_arrays",
     "patch_c_weights",
     "train",
+    "train_distilled_mlp",
+    "train_mlp",
     "verify_c_parity",
 ]
 
@@ -44,11 +61,12 @@ def train(
     binary: Path = ROOT / "build/g16",
     *,
     rounds: int = 3,
+    n_teachers: int = 5,
     seed: int = 42,
     calibrate: bool = True,
     write_c: bool = False,
 ) -> dict[str, np.ndarray]:
-    """Full multi-round training, sparse WSP-LP refinement, and optional C export."""
+    """Full multi-round ensemble distillation, sparse WSP-LP refinement, and optional C export."""
     assert_disjoint_splits()
     results, ood_results = collect_traces(binary)
     split = stratified_split(results, ood_results, seed=123)
@@ -72,16 +90,16 @@ def train(
     assert isinstance(x_oo_r, np.ndarray) and isinstance(y_oo_r, np.ndarray)
 
     aug_rng = np.random.default_rng(seed)
-    x_aug_tr, y_aug_tr = augment_full_state_space(aug_rng, 7000, ood=False)
-    x_aug_va, y_aug_va = augment_full_state_space(aug_rng, 1200, ood=False)
-    x_aug_te, y_aug_te = augment_full_state_space(aug_rng, 2000, ood=False)
-    x_aug_oo, y_aug_oo = augment_full_state_space(aug_rng, 3000, ood=True)
+    x_aug_tr, y_aug_tr = augment_full_state_space(aug_rng, 8000, ood=False)
+    x_aug_va, y_aug_va = augment_full_state_space(aug_rng, 1400, ood=False)
+    x_aug_te, y_aug_te = augment_full_state_space(aug_rng, 2200, ood=False)
+    x_aug_oo, y_aug_oo = augment_full_state_space(aug_rng, 4000, ood=True)
 
     x_tr = np.concatenate([x_tr_r, x_aug_tr], axis=0)
     y_tr = np.concatenate([y_tr_r, y_aug_tr], axis=0)
     sw_tr = np.concatenate(
         [
-            np.full(len(x_tr_r), 3.0, dtype=np.float32),
+            np.full(len(x_tr_r), 4.0, dtype=np.float32),
             np.ones(len(x_aug_tr), dtype=np.float32),
         ]
     )
@@ -96,7 +114,7 @@ def train(
     best_score = -1.0
     for rnd in range(1, rounds + 1):
         tag = f"R{rnd}"
-        w_cur = train_mlp(
+        w_cur = train_distilled_mlp(
             x_tr,
             y_tr,
             x_va,
@@ -104,10 +122,11 @@ def train(
             x_te,
             y_te,
             sample_w=sw_tr,
-            x_va_real=x_va_r if len(x_va_r) >= 200 else None,
-            y_va_real=y_va_r if len(y_va_r) >= 200 else None,
+            x_va_real=x_va_r if len(x_va_r) >= 100 else None,
+            y_va_real=y_va_r if len(y_va_r) >= 100 else None,
+            n_teachers=n_teachers,
             tag=tag,
-            seed=seed + rnd,
+            seed=seed + rnd * 17,
         )
         w_lp, margins = wsp_refine_lp(
             w_cur,
@@ -126,8 +145,12 @@ def train(
             tag=tag,
         )
         va_m = compute_metrics(forward_f32(x_va, w_lp), y_va)
-        if float(va_m["selection_score"]) >= best_score:
-            best_score = float(va_m["selection_score"])
+        score = float(va_m["selection_score"])
+        if len(x_va_r) >= 100:
+            vr_m = compute_metrics(forward_f32(x_va_r, w_lp), y_va_r)
+            score = 0.55 * score + 0.45 * float(vr_m["selection_score"])
+        if score >= best_score:
+            best_score = score
             best_w = w_lp
         if rnd < rounds:
             xw, yw = wsp_mine_weak_spots(x_tr, margins, aug_rng, count=2500)
@@ -139,14 +162,16 @@ def train(
     if len(x_oo_r) > 0:
         m_oo_live = compute_metrics(forward_f32(x_oo_r, best_w), y_oo_r)
         print(
-            f"[FINAL] Live OOD (n={len(x_oo_r)}): macroF1={m_oo_live['macro_f1']:.3f} "
-            f"minRec={m_oo_live['worst_recall']:.3f} ECE={m_oo_live['ece']:.4f} "
+            f"[FINAL] Live OOD (n={len(x_oo_r)}): macroF1={m_oo_live['macro_f1']:.4f} "
+            f"minRec={m_oo_live['worst_recall']:.4f} AUROC={m_oo_live['macro_auroc']:.4f} "
+            f"PRAUC={m_oo_live['macro_pr_auc']:.4f} ECE={m_oo_live['ece']:.4f} "
             f"Brier={m_oo_live['brier']:.4f}"
         )
     m_oo_all = compute_metrics(forward_f32(x_oo, best_w), y_oo)
     print(
-        f"[FINAL] Full OOD (n={len(x_oo)}): macroF1={m_oo_all['macro_f1']:.3f} "
-        f"minRec={m_oo_all['worst_recall']:.3f} ECE={m_oo_all['ece']:.4f} "
+        f"[FINAL] Full OOD (n={len(x_oo)}): macroF1={m_oo_all['macro_f1']:.4f} "
+        f"minRec={m_oo_all['worst_recall']:.4f} AUROC={m_oo_all['macro_auroc']:.4f} "
+        f"PRAUC={m_oo_all['macro_pr_auc']:.4f} ECE={m_oo_all['ece']:.4f} "
         f"Brier={m_oo_all['brier']:.4f}"
     )
 
