@@ -325,9 +325,9 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
     for (int64_t c = 0; c < comp; c++)
         memset(out + c * plane, 0, (size_t)plane * sizeof(float));
     if (d->env[8] == 0.0) {
-        /* keep holds ones: every shell pair and fitting shell survives the zero threshold */
-        gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, 0, keep, keep, 0.0, m->atm, m->natm, d->bas,
-            d->nsh, d->env, job->nthreads, ipmode);
+        const double tol3c = w->schwarz ? 1e-11 : 0.0;
+        gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, 0, keep, keep + m->nbas * m->nbas, tol3c,
+            m->atm, m->natm, d->bas, d->nsh, d->env, job->nthreads, ipmode);
         return;
     }
     int64_t max_sh = 1;
@@ -435,7 +435,8 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     }
     const int64_t naux = status ? 0 : f.nax;
     /* fitting blocks of whole shells */
-    int64_t limit = INT_BYTES / (9 * nn * (int64_t)sizeof(float)), widest = 0;
+    const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
+    int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(float)), widest = 0;
     int64_t *cut = malloc((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
     if (!status) {
@@ -461,8 +462,11 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     status |= !first || !same || !cross || !wts || !work || !keep || !proj || !df_orb || !df_aux || !aux_coul || !range;
     void *opt = NULL;
     if (!status) {
-        for (int64_t e = 0; e < m->nbas * m->nbas + d->nsh; e++)
-            keep[e] = 1.0f;
+        const int64_t n2s = (int64_t)m->nbas * m->nbas;
+        for (int64_t e = 0; e < n2s; e++)
+            keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
+        for (int64_t e = 0; e < d->nsh; e++)
+            keep[n2s + e] = 1.0f;
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
     }
     for (int64_t b = 0; b < ncut && !status; b++) {
@@ -636,7 +640,8 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
         used++;
     }
     const int64_t naux = status ? 0 : f.nax;
-    int64_t limit = INT_BYTES / (9 * nn * (int64_t)sizeof(float)), widest = 0;
+    const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
+    int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(float)), widest = 0;
     int64_t *cut = malloc((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
     if (!status) {
@@ -659,8 +664,11 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
     status |= !first || !same || !cross || !wts || !keep || !range;
     void *opt = NULL;
     if (!status) {
-        for (int64_t e = 0; e < m->nbas * m->nbas + d->nsh; e++)
-            keep[e] = 1.0f;
+        const int64_t n2s = (int64_t)m->nbas * m->nbas;
+        for (int64_t e = 0; e < n2s; e++)
+            keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
+        for (int64_t e = 0; e < d->nsh; e++)
+            keep[n2s + e] = 1.0f;
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
     }
     for (int64_t b = 0; b < ncut && !status; b++) {

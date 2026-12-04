@@ -558,58 +558,56 @@ int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, in
     if (!t_buf || !tt_buf)
         return gdft_big_free(t_buf), gdft_big_free(tt_buf), -1;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
+    /* Reuse pv_parts across all j (eliminates oo redundant zeroings & reductions) and use dynamic scheduling. */
+    const int nth_p = nthreads > 1 ? nthreads : 1;
+    const size_t pv_stride = ((size_t)vv2 + 15u) & ~(size_t)15u;
+    const gdft_mark pmark = gdft_arena_mark();
+    float *pv_parts = gdft_take_zeros((size_t)nth_p * pv_stride * sizeof(float));
+    float *ev_shared = gdft_take((size_t)vv * sizeof(float));
+    for (int64_t a = 0; a < vv; a++)
+        ev_shared[a] = (float)eps[core + oo + a];
     for (int64_t j = 0; j < oo; j++) {
         const float *bj = b_ov + j * nfit * vv;
         const float ej = (float)eps[core + j];
         if (bl->set_threads)
             bl->set_threads(1);
-        const int nth_p = nthreads > 1 ? nthreads : 1;
-        const size_t pv_stride = ((size_t)vv2 + 15u) & ~(size_t)15u;
-        const gdft_mark pmark = gdft_arena_mark();
-        float *pv_parts = gdft_take_zeros((size_t)nth_p * pv_stride * sizeof(float));
 #pragma omp parallel num_threads(nth_p)
         {
-            const gdft_mark tmark = gdft_arena_mark();
             float *pv_loc = pv_parts + (size_t)gdft_tid() * pv_stride;
-            float *ev = gdft_take((size_t)vv * sizeof(float));
-            for (int64_t a = 0; a < vv; a++)
-                ev[a] = (float)eps[core + oo + a];
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 1)
             for (int64_t i = 0; i < oo; i++) {
                 const float *bi = b_ov + i * nfit * vv;
                 float *ti = t_buf + i * vv2, *tti = tt_buf + i * vv2;
                 bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0f, bi, vv, bj, vv, 0.0f, ti, vv);
                 const float eij = (float)eps[core + i] + ej;
                 for (int64_t a = 0; a < vv; a++) {
-                    const float eija = eij - ev[a];
+                    const float eija = eij - ev_shared[a];
                     float *restrict tar = ti + a * vv;
 #pragma omp simd
                     for (int64_t b = 0; b < vv; b++)
-                        tar[b] /= (eija - ev[b]);
+                        tar[b] /= (eija - ev_shared[b]);
                 }
                 for (int64_t a = 0; a < vv; a++) {
                     const float *restrict tar = ti + a * vv;
                     float *restrict ttr = tti + a * vv;
-#pragma omp simd
-                    for (int64_t b = 0; b < vv; b++)
+for (int64_t b = 0; b < vv; b++)
                         ttr[b] = 2.0f * tar[b] - ti[b * vv + a];
                 }
                 bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, vv, vv, vv, 2.0f, tti, vv, ti, vv, 1.0f, pv_loc, vv);
                 bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, vv, vv, 1.0f, bj, vv, tti, vv, 1.0f,
                     gamma + i * nfit * vv, vv);
             }
-            gdft_arena_free(tmark);
         }
-        for (int t = 0; t < nth_p; t++) {
-            const float *pv_loc = pv_parts + (size_t)t * pv_stride;
-            for (int64_t e = 0; e < vv2; e++)
-                p_vv[e] += pv_loc[e];
-        }
-        gdft_arena_free(pmark);
         if (bl->set_threads)
             bl->set_threads(saved > 0 ? saved : nthreads);
         bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, oo, oo, vv2, -2.0f, tt_buf, vv2, t_buf, vv2, 1.0f, p_oo, oo);
     }
+    for (int t = 0; t < nth_p; t++) {
+        const float *pv_loc = pv_parts + (size_t)t * pv_stride;
+        for (int64_t e = 0; e < vv2; e++)
+            p_vv[e] += pv_loc[e];
+    }
+    gdft_arena_free(pmark);
     gdft_big_free(t_buf), gdft_big_free(tt_buf);
     return 0;
 }
@@ -658,7 +656,6 @@ int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, con
                         const float eija = eij - ev[a];
                         const float *restrict ka = k_loc + a * vs;
                         float *restrict tar = ti + a * vs;
-#pragma omp simd
                         for (int64_t b = 0; b < vs; b++)
                             tar[b] = (ka[b] - k_loc[b * vs + a]) / (eija - ev[b]);
                     }

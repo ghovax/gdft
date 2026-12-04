@@ -410,7 +410,9 @@ static void proj_wrk_gen(direct_job_t *job, int thr, int h1) {
             most = count;
         k = end;
     }
-    float *rows = job->parts + (size_t)thr * gdft_rows((size_t)(nrow * na));
+    const size_t rstr = gdft_rows((size_t)(nrow * na));
+    float *rows = job->parts + (size_t)thr * rstr;
+    memset(rows, 0, rstr * sizeof(float));
     float *phi = fscr(1, ncomp * most * CHUNK);
     float *monos = fscr(0, b->nmono_tot * CHUNK);
     if (!phi || !monos) {
@@ -502,7 +504,6 @@ int gdft_xc_bas_proj(const gdft_xcbas *restrict b, const float *pts, int64_t npt
     float *parts = fscr(2, (int64_t)((size_t)nthreads * stride));
     if (!parts)
         return 1;
-    memset(parts, 0, (size_t)nthreads * stride * sizeof(float));
     direct_job_t job = { .b = b, .pts = pts, .npt = npt, .wid = width < CHUNK ? width : CHUNK, .nact_sh = nact_sh, .nact = nact, .shs = shs, .ord = order, .axes = axes, .nspin = nspin, .grad = grad, .hess = hess, .wts = wts, .axis_tgts = axis_tgts, .parts = parts, .thrs = nthreads };
     parallel_run(nthreads, h1 ? proj2_wrk : proj1_wrk, &job);
     memset(out, 0, (size_t)count * sizeof(float));
@@ -970,6 +971,7 @@ static void grad_wrk(void *ctx, int thr) {
     const int64_t n = job->basis->nao, n2 = n * n, npt = grid->blks[grid->nblk];
     const int level = job->level, order = level ? 2 : 1;
     float *mine = job->parts + (size_t)thr * job->stride;
+    memset(mine, 0, (size_t)job->stride * sizeof(float));
     eval_t e;
     dens_t s;
     float *z = fscr(0, 6 * n * CHUNK);
@@ -1012,7 +1014,6 @@ static int run_grad(pass_t *restrict job, int nthreads, float *rows) {
     job->stride = count;
     if (!job->parts)
         return 1;
-    memset(job->parts, 0, (size_t)(nthreads * count) * sizeof(float));
     run_pass(job, nthreads, grad_wrk);
     freduce(rows, job->parts, count, nthreads);
     return job->failed;

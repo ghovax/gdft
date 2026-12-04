@@ -17,8 +17,7 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
     const int64_t *o, const int64_t *v, const int64_t *off, float *const *p_oo, float *const *p_vv,
     float *const *gamma, float **y_pi, float **y_pa, float *l_ov, float *const *p_oo_full,
     float *const *p_unrel) {
-    enum { K_BLK = 64 };
-    const gdft_blas *bl = job->bl;
+        const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n, nfit = w->df.nfit;
     const int nthreads = job->nthreads;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
@@ -35,9 +34,7 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
         float *cv = malloc((size_t)(n * vs) * sizeof(float));
         float *x_occ = calloc((size_t)(n * os), sizeof(float));
         float *x_vrt = calloc((size_t)(n * vs), sizeof(float));
-        float *bk_occ = malloc((size_t)(K_BLK * n * os) * sizeof(float));
-        float *g_blk = malloc((size_t)(K_BLK * os * vs) * sizeof(float));
-        if (!y_pi[s] || !y_pa[s] || !co || !cv || !x_occ || !x_vrt || !bk_occ || !g_blk)
+        if (!y_pi[s] || !y_pa[s] || !co || !cv || !x_occ || !x_vrt)
             status = -1;
         if (!status) {
             for (int64_t mu = 0; mu < n; mu++) {
@@ -46,46 +43,45 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
                 for (int64_t a = 0; a < vs; a++)
                     cv[mu * vs + a] = Cs[mu * nmo + Os + a];
             }
-            for (int64_t k0 = 0; k0 < nfit; k0 += K_BLK) {
-                const int64_t kb = nfit - k0 < K_BLK ? nfit - k0 : K_BLK;
-                if (bl->set_threads)
-                    bl->set_threads(1);
-                const int nth = nthreads > 1 ? nthreads : 1;
-                const size_t xo_stride = ((size_t)(n * os) + 15u) & ~(size_t)15u;
-                const gdft_mark pmark = gdft_arena_mark();
-                float *xo_parts = gdft_take_zeros((size_t)nth * xo_stride * sizeof(float));
+            if (bl->set_threads)
+                bl->set_threads(1);
+            const int nth = nthreads > 1 ? nthreads : 1;
+            const size_t xo_stride = ((size_t)(n * os) + 15u) & ~(size_t)15u;
+            const size_t xv_stride = ((size_t)(n * vs) + 15u) & ~(size_t)15u;
+            const gdft_mark pmark = gdft_arena_mark();
+            float *xo_parts = gdft_take_zeros((size_t)nth * xo_stride * sizeof(float));
+            float *xv_parts = gdft_take_zeros((size_t)nth * xv_stride * sizeof(float));
 #pragma omp parallel num_threads(nth)
-                {
-                    const gdft_mark tmark = gdft_arena_mark();
-                    float *gv = gdft_take((size_t)(os * vs) * sizeof(float));
-                    float *gn = gdft_take((size_t)(os * n) * sizeof(float));
-                    float *xo_loc = xo_parts + (size_t)gdft_tid() * xo_stride;
+            {
+                const gdft_mark tmark = gdft_arena_mark();
+                float *bko = gdft_take((size_t)(n * os) * sizeof(float));
+                float *gv = gdft_take((size_t)(os * vs) * sizeof(float));
+                float *gn = gdft_take((size_t)(os * n) * sizeof(float));
+                float *xo_loc = xo_parts + (size_t)gdft_tid() * xo_stride;
+                float *xv_loc = xv_parts + (size_t)gdft_tid() * xv_stride;
 #pragma omp for schedule(static)
-                    for (int64_t kk = 0; kk < kb; kk++) {
-                        const int64_t p = k0 + kk;
-                        const float *bp = w->dfb + p * nn;
-                        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0f, bp, n, co, os, 0.0f,
-                            bk_occ + kk * n * os, os);
-                        for (int64_t i = 0; i < os; i++)
-                            memcpy(gv + i * vs, gamma[s] + (i * nfit + p) * vs, (size_t)vs * sizeof(float));
-                        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, os, n, vs, 1.0f, gv, vs, cv, vs, 0.0f, gn, n);
-                        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, os, n, 4.0f, bp, n, gn, n, 1.0f, xo_loc, os);
-                        memcpy(g_blk + kk * os * vs, gv, (size_t)(os * vs) * sizeof(float));
-                    }
-                    gdft_arena_free(tmark);
+                for (int64_t p = 0; p < nfit; p++) {
+                    const float *bp = w->dfb + p * nn;
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0f, bp, n, co, os, 0.0f, bko, os);
+                    for (int64_t i = 0; i < os; i++)
+                        memcpy(gv + i * vs, gamma[s] + (i * nfit + p) * vs, (size_t)vs * sizeof(float));
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, os, n, vs, 1.0f, gv, vs, cv, vs, 0.0f, gn, n);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, os, n, 4.0f, bp, n, gn, n, 1.0f, xo_loc, os);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, vs, os, 4.0f, bko, os, gv, vs, 1.0f, xv_loc, vs);
                 }
-                for (int t = 0; t < nth; t++) {
-                    const float *xo_loc = xo_parts + (size_t)t * xo_stride;
-                    for (int64_t e = 0; e < n * os; e++)
-                        x_occ[e] += xo_loc[e];
-                }
-                gdft_arena_free(pmark);
-                if (bl->set_threads)
-                    bl->set_threads(saved > 0 ? saved : nthreads);
-                for (int64_t kk = 0; kk < kb; kk++)
-                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, vs, os, 4.0f, bk_occ + kk * n * os, os,
-                        g_blk + kk * os * vs, vs, 1.0f, x_vrt, vs);
+                gdft_arena_free(tmark);
             }
+            for (int t = 0; t < nth; t++) {
+                const float *xo_loc = xo_parts + (size_t)t * xo_stride;
+                const float *xv_loc = xv_parts + (size_t)t * xv_stride;
+                for (int64_t e = 0; e < n * os; e++)
+                    x_occ[e] += xo_loc[e];
+                for (int64_t e = 0; e < n * vs; e++)
+                    x_vrt[e] += xv_loc[e];
+            }
+            gdft_arena_free(pmark);
+            if (bl->set_threads)
+                bl->set_threads(saved > 0 ? saved : nthreads);
             bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, os, n, 1.0f, Cs, nmo, x_occ, os, 0.0f, y_pi[s], os);
             bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, vs, n, 1.0f, Cs, nmo, x_vrt, vs, 0.0f, y_pa[s], vs);
             for (int64_t m_idx = 0; m_idx < core; m_idx++) {
@@ -119,7 +115,7 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
             }
             free(c_full_o), free(tmp_no), free(tmp_nv);
         }
-        free(co), free(cv), free(x_occ), free(x_vrt), free(bk_occ), free(g_blk);
+        free(co), free(cv), free(x_occ), free(x_vrt);
     }
     return status;
 }

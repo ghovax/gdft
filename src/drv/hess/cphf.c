@@ -182,10 +182,16 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
             const int64_t o = c->no[s];
             if (!o)
                 continue;
-            float *half = c->tmp + nn;
+            const int par_k = nth > 1 && len > 1;
+            const int sv_k = (par_k && bl->get_threads) ? bl->get_threads() : 0;
+            if (par_k && bl->set_threads)
+                bl->set_threads(1);
+#pragma omp parallel for num_threads(nth) schedule(static) if (par_k)
             for (int64_t k = 0; k < len; k++) {
+                const gdft_mark km = gdft_arena_mark();
+                float *v = gdft_take((size_t)nn * sizeof(float));
+                float *half = gdft_take((size_t)(o * n) * sizeof(float));
                 const double *ex = c->ex + (s * c->batch + k) * nn, *j = c->coul + k * nn;
-                float *v = c->tmp;
                 if (has_k)
                     for (int64_t a = 0; a < n; a++)
                         for (int64_t b = 0; b < n; b++)
@@ -202,7 +208,10 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
                 if (c->job->func->is_dft)
                     bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 2.0f, c->xc[s] + k * o * n, n, c->all[s], nmo,
                         1.0f, dst, nmo);
+                gdft_arena_free(km);
             }
+            if (par_k && bl->set_threads && sv_k > 0)
+                bl->set_threads(sv_k);
         }
         if (ao_out && c->job->func->is_dft) {
             const gdft_mark xam = gdft_arena_mark();
@@ -340,6 +349,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
     if (cap > dim)
         cap = dim;
     float *scl = malloc((size_t)(dim + 1) * sizeof(float));
+    float *rhs_scl = malloc((size_t)(cnt + 1) * sizeof(float));
     float *proj = malloc((size_t)(cnt * dim + 1) * sizeof(float)), *left = malloc((size_t)(cnt * dim + 1) * sizeof(float));
     float *cand = malloc((size_t)(cnt * dim + 1) * sizeof(float)), *dirs = malloc((size_t)(cnt * dim + 1) * sizeof(float));
     float *basis = malloc((size_t)(cap * dim + 1) * sizeof(float)), *prod = malloc((size_t)(cap * dim + 1) * sizeof(float));
@@ -347,7 +357,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
     double *red = malloc((size_t)(cap * cap + 1) * sizeof(double)), *lu = malloc((size_t)(cap * cap + 1) * sizeof(double));
     double *coeff_d = malloc((size_t)(cnt * cap + 1) * sizeof(double));
     float *coeff = malloc((size_t)(cnt * cap + 1) * sizeof(float));
-    int status = !scl || !proj || !left || !cand || !dirs || !basis || !prod || !red || !lu || !coeff_d || !coeff;
+    int status = !scl || !rhs_scl || !proj || !left || !cand || !dirs || !basis || !prod || !red || !lu || !coeff_d || !coeff;
     int64_t size = 0;
     if (!status) {
 #pragma omp simd
@@ -359,46 +369,68 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
 #pragma omp simd
             for (int64_t e = 0; e < dim; e++)
                 pk[e] = rk[e] / scl[e];
+            /* Scale-invariant residual floor: float32 Krylov residuals cannot fall below O(eps * ||proj_k||_2). */
+            rhs_scl[k] = 1.0f + (float)sqrt(norm2(pk, dim));
         }
         memcpy(left, proj, (size_t)(cnt * dim) * sizeof(float));
         memset(sol, 0, (size_t)(cnt * dim) * sizeof(float));
     }
     int done = dim == 0;
     float best_res = 1e30f;
-    int stag = 0;
+    int stag = 0, nref = 0;
     for (int it = 0; it < c->maxit && !done && !status; it++) {
         int64_t nact = 0;
-        float max_res = 0.0f;
+        float max_rel = 0.0f;
         for (int64_t k = 0; k < cnt; k++) {
             const float rk = (float)sqrt(norm2(left + k * dim, dim));
-            if (rk > max_res)
-                max_res = rk;
-            if (rk <= c->err)
+            const float rel = rk / rhs_scl[k];
+            if (rel > max_rel)
+                max_rel = rel;
+            const float tol_k = c->err * rhs_scl[k];
+            if (rk <= tol_k)
                 continue;
             for (int64_t e = 0; e < dim; e++)
-                cand[nact * dim + e] = left[k * dim + e] / c->err;
+                cand[nact * dim + e] = left[k * dim + e] / tol_k;
             nact++;
         }
         if (!nact)
             break;
-        if (max_res < best_res * 0.99f) {
-            best_res = max_res;
+        if (max_rel < best_res * 0.99f) {
+            best_res = max_rel;
             stag = 0;
-        } else if (max_res <= (float)_CPHF_RES_SLOP * c->err && ++stag >= 3) {
+        } else if (max_rel <= (float)_CPHF_RES_SLOP * c->err && ++stag >= 3) {
             break;
         }
         int64_t got = 0;
         status = gdft_krylov_orth(bl, nact, size, dim, DIR_FLR, RANK_FLR, cand, basis, dirs, &got);
-        if (status || !got)
+        if (status)
             break;
+        if (!got) {
+            /* Defect-correction restart: fold sol and recompute true residual from rhs to clear float32 subspace drift. */
+            if (size > 0 && nref < 2) {
+                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0f, coeff, size, basis, dim, 1.0f, sol, dim);
+                for (int64_t k = 0; k < cnt; k++)
+                    for (int64_t e = 0; e < dim; e++)
+                        cand[k * dim + e] = sol[k * dim + e] / scl[e];
+                status = apply(c, cnt, cand, left);
+                if (!status) {
+                    for (int64_t k = 0; k < cnt; k++)
+                        for (int64_t e = 0; e < dim; e++)
+                            left[k * dim + e] = (rhs[k * dim + e] - left[k * dim + e]) / scl[e];
+                    memcpy(proj, left, (size_t)(cnt * dim) * sizeof(float));
+                }
+                size = 0;
+                nref++;
+                continue;
+            }
+            break;
+        }
         if (size + got > cap) {
             /* fold the subspace solution into sol and restart from the residual */
             if (!size)
                 got = cap;
             else {
-                for (int64_t k = 0; k < cnt; k++)
-                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, dim, 1, size, 1.0f, basis, dim, coeff + k * size, 1, 1.0f,
-                        sol + k * dim, 1);
+                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0f, coeff, size, basis, dim, 1.0f, sol, dim);
                 memcpy(proj, left, (size_t)(cnt * dim) * sizeof(float));
                 size = 0;
                 continue;
@@ -417,27 +449,31 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
                 prod[(size + k) * dim + e] /= scl[e];
         /* reduced matrix (size, size) in double precision, kept in a (cap, cap) array */
         const int64_t total = size + got;
+        const int nth_k = c->job->nthreads > 1 ? c->job->nthreads : 1;
+#pragma omp parallel for collapse(2) num_threads(nth_k) schedule(static) if (nth_k > 1 && total * got >= 16)
         for (int64_t i = 0; i < total; i++) {
-            const float *restrict bi = basis + i * dim;
             for (int64_t j = size; j < total; j++) {
+                const float *restrict bi = basis + i * dim;
                 const float *restrict pj = prod + j * dim;
                 double s = 0.0;
-                for (int64_t e = 0; e < dim; e++)
+for (int64_t e = 0; e < dim; e++)
                     s += (double)bi[e] * (double)pj[e];
                 red[i * cap + j] = s;
-                red[j * cap + i] = s;
+                if (i < size)
+                    red[j * cap + i] = s;
             }
         }
         size = total;
         for (int64_t i = 0; i < size; i++)
             memcpy(lu + i * size, red + i * cap, (size_t)size * sizeof(double));
         /* column-major right-hand sides (size, cnt) in double precision */
+#pragma omp parallel for collapse(2) num_threads(nth_k) schedule(static) if (nth_k > 1 && cnt * size >= 16)
         for (int64_t k = 0; k < cnt; k++) {
-            const float *restrict pk = proj + k * dim;
             for (int64_t i = 0; i < size; i++) {
+                const float *restrict pk = proj + k * dim;
                 const float *restrict bi = basis + i * dim;
                 double s = 0.0;
-                for (int64_t e = 0; e < dim; e++)
+for (int64_t e = 0; e < dim; e++)
                     s += (double)pk[e] * (double)bi[e];
                 coeff_d[k * size + i] = s;
             }
@@ -452,7 +488,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         if (size)
             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0f, coeff, size, basis, dim, 1.0f, sol, dim);
         for (int64_t k = 0; k < cnt; k++) {
-            if ((float)sqrt(norm2(left + k * dim, dim)) > (float)_CPHF_RES_SLOP * c->err)
+            if ((float)sqrt(norm2(left + k * dim, dim)) > (float)_CPHF_RES_SLOP * c->err * rhs_scl[k])
                 status = 1;
             for (int64_t e = 0; e < dim; e++) {
                 sol[k * dim + e] /= scl[e];
@@ -460,7 +496,7 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
             }
         }
     }
-    free(scl), free(proj), free(left), free(cand), free(dirs), free(basis), free(prod), free(red), free(lu);
+    free(scl), free(rhs_scl), free(proj), free(left), free(cand), free(dirs), free(basis), free(prod), free(red), free(lu);
     free(coeff_d), free(coeff);
     return status ? -1 : 0;
 }

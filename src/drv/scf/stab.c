@@ -229,7 +229,7 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
         if (!o || !v)
             continue;
         const double *ex = s->ex + sp * nn, *j = s->coul;
-#pragma omp parallel for schedule(static) if (nn > 4096)
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && nn > 4096)
         for (int64_t a = 0; a < n; a++) {
             float *restrict dst_row = s->tmp + a * n;
             const double *restrict j_row = j + a * n;
@@ -250,7 +250,7 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
         const float *xs = x + off;
         float *hxs = hx + off;
         const double *es = w->eps + (s->triplet ? 0 : sp * n);
-#pragma omp parallel for schedule(static) if (o * v > 4096)
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && o * v > 4096)
         for (int64_t i = 0; i < o; i++) {
             const float ei = (float)es[i];
             const float *restrict xrow = xs + i * v;

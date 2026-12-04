@@ -396,8 +396,31 @@ static libset SETS[] = {
     { "augccpvdz", "aug-cc-pvdz.gbs", NULL }, { "augccpvtz", "aug-cc-pvtz.gbs", NULL }, { "ccpvqz", "cc-pvqz.gbs", NULL }, { "augccpvqz", "aug-cc-pvqz.gbs", NULL }, { "def2svp", "def2svp.gbs", NULL },
     { "631gs", "6-31gss.gbs", NULL }, { "631gss", "6-31gss.gbs", NULL },
     { "sdd", "sdd.gbs", "sdd.ecp" }, { "lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp" },
-    { "jkfit", "def2-universal-jkfit.gbs", NULL }
+    { "jkfit", "def2-universal-jkfit.gbs", NULL },
+    { "ccpvdzjkfit", "cc-pvdz-jkfit.gbs", NULL },
+    { "ccpvtzjkfit", "cc-pvtz-jkfit.gbs", NULL },
+    { "ccpvqzjkfit", "cc-pvqz-jkfit.gbs", NULL },
+    { "augccpvdzjkfit", "aug-cc-pvdz-jkfit.gbs", NULL },
+    { "augccpvtzjkfit", "aug-cc-pvtz-jkfit.gbs", NULL },
+    { "augccpvqzjkfit", "aug-cc-pvqz-jkfit.gbs", NULL }
 };
+
+/* Select a matched correlation-consistent JKFIT auxiliary basis for Dunning orbital sets
+ * (one cardinal step up for cc-pVDZ/TZ so both SCF and MP2 DF errors stay sub-mHa), falling
+ * back to def2-universal-jkfit for def2/Pople/ECP sets or elements outside the set's coverage. */
+static const char *fit_key_for_basis(const char *basis) {
+    if (!basis)
+        return "jkfit";
+    if (!strcmp(basis, "ccpvdz"))
+        return "ccpvtzjkfit";
+    if (!strcmp(basis, "ccpvtz") || !strcmp(basis, "ccpvqz"))
+        return "ccpvqzjkfit";
+    if (!strcmp(basis, "augccpvdz"))
+        return "augccpvtzjkfit";
+    if (!strcmp(basis, "augccpvtz") || !strcmp(basis, "augccpvqz"))
+        return "augccpvqzjkfit";
+    return "jkfit";
+}
 
 static char *file_text(const char *path) {
     FILE *fp = fopen(path, "rb");
@@ -919,7 +942,18 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     }
     if (in->exc && f->func.is_dft && !f->func.fxc.cnt)
         return snprintf(err, cap, "excited states are not supported for meta-GGA functionals"), -1;
-    const libset *fit = load_set("jkfit", err, cap), *orb = NULL;
+    const char *fit_key = fit_key_for_basis(in->basis);
+    const libset *fit = load_set(fit_key, err, cap), *orb = NULL;
+    if (fit && strcmp(fit_key, "jkfit") != 0) {
+        for (int a = 0; a < in->natm; a++) {
+            if (!set_elem(fit->elems, fit->nelem, in->z[a])) {
+                fit = load_set("jkfit", err, cap);
+                break;
+            }
+        }
+    }
+    if (!fit && strcmp(fit_key, "jkfit") != 0)
+        fit = load_set("jkfit", err, cap);
     const gdft_elem *elems = GEN.elems;
     int nelem = 0;
     if (!fit)

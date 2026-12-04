@@ -42,10 +42,32 @@ static void mp2_pair_couple(const gdft_blas *bl, int64_t nfit, int64_t core, int
                     sum[x * v2 + y] += val * tk[x * v2 + y] / (eij - (float)e1[O1 + x] - (float)e2[O2 + y]);
         }
     }
-    if (w1)
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v1, v2, v1, -1.0f, w1, v1, tij, v2, 1.0f, sum, v2);
-    if (w2)
-        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, v1, v2, v2, -1.0f, tij, v2, w2, v2, 1.0f, sum, v2);
+    if (w1) {
+        for (int64_t a = 0; a < v1; a++) {
+            const float *restrict wa = w1 + a * v1;
+            float *restrict sa = sum + a * v2;
+            for (int64_t c = 0; c < v1; c++) {
+                const float wac = wa[c];
+                if (wac == 0.0f)
+                    continue;
+                const float *restrict tc = tij + c * v2;
+for (int64_t b = 0; b < v2; b++)
+                    sa[b] -= wac * tc[b];
+            }
+        }
+    }
+    if (w2) {
+        for (int64_t b = 0; b < v2; b++) {
+            const float *restrict wb = w2 + b * v2;
+            for (int64_t c = 0; c < v2; c++) {
+                const float wbc = wb[c];
+                if (wbc == 0.0f)
+                    continue;
+                for (int64_t a = 0; a < v1; a++)
+                    sum[a * v2 + b] -= wbc * tij[a * v2 + c];
+            }
+        }
+    }
     const float eij = (float)e1[core + i] + (float)e2[core + j];
     for (int64_t x = 0; x < v1; x++)
         for (int64_t y = 0; y < v2; y++)
@@ -58,6 +80,7 @@ static void mp2_pair_couple(const gdft_blas *bl, int64_t nfit, int64_t core, int
 static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv,
     int64_t nx, int64_t nmo, const double *eps, const float *eps_d_all, const float *b_ov, const float *b_ov_x_all,
     const float *a_oo_all, const float *a_vv_all, float *p_oo_x_all, float *p_vv_x_all, float *gamma_x_all, int nthreads) {
+    GDFT_SPAN_FN("mp2h");
     if (oo <= 0 || vv <= 0 || nx <= 0)
         return 0;
     const int64_t vv2 = vv * vv, oovv = oo * nfit * vv;
@@ -96,15 +119,16 @@ static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t c
                 }
                 float *restrict ttj = tt_buf + j * vv2;
                 for (int64_t a = 0; a < vv; a++) {
-#pragma omp simd
-                    for (int64_t b = 0; b < vv; b++)
+for (int64_t b = 0; b < vv; b++)
                         ttj[a * vv + b] = 2.0f * tj[a * vv + b] - tj[b * vv + a];
                 }
             }
             const gdft_mark tm = gdft_arena_mark();
-            float *txj = gdft_take((size_t)vv2 * sizeof(float));
-            float *ttxj = gdft_take((size_t)vv2 * sizeof(float));
-            float *poo_row = gdft_take((size_t)oo * sizeof(float));
+            const int64_t jblk = oo < 8 ? oo : 8;
+            const int64_t njb = (oo + jblk - 1) / jblk;
+            float *tx_b = gdft_take((size_t)(jblk * vv2) * sizeof(float));
+            float *ttx_b = gdft_take((size_t)(jblk * vv2) * sizeof(float));
+            float *poo_b = gdft_take((size_t)(oo * jblk) * sizeof(float));
             float *pvv_loc = gdft_take_zeros((size_t)vv2 * sizeof(float));
             float *poo_loc = gdft_take_zeros((size_t)(oo * oo) * sizeof(float));
             float *gam_loc = gdft_take_zeros((size_t)(nfit * vv) * sizeof(float));
@@ -112,7 +136,7 @@ static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t c
             int dirty = 0;
 #pragma omp for collapse(2) schedule(static)
             for (int64_t x = 0; x < nx; x++) {
-                for (int64_t j = 0; j < oo; j++) {
+                for (int64_t jb = 0; jb < njb; jb++) {
                     if (x != cur_x) {
                         if (dirty && cur_x >= 0) {
 #ifdef _OPENMP
@@ -138,46 +162,53 @@ static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t c
                         }
                         cur_x = x;
                     }
+                    const int64_t j0 = jb * jblk;
+                    const int64_t jw = oo - j0 < jblk ? oo - j0 : jblk;
                     const float *eps_d = eps_d_all + x * nmo;
                     const float *b_ov_x = b_ov_x_all + x * oovv;
                     const float *bix = b_ov_x + i * nfit * vv;
                     const float eix = eps_d[core + i];
-                    const float *bj = b_ov + j * nfit * vv;
-                    const float *bjx = b_ov_x + j * nfit * vv;
-                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0f, bjx, vv, bi, vv, 0.0f, txj, vv);
-                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0f, bj, vv, bix, vv, 1.0f, txj, vv);
-                    const float eij = ei + (float)eps[core + j];
-                    const float eijx = eix + eps_d[core + j];
-                    const float *restrict tj = t_buf + j * vv2;
-                    for (int64_t a = 0; a < vv; a++) {
-                        const float eija = eij - (float)eps[core + oo + a];
-                        const float eijax = eijx - eps_d[core + oo + a];
-                        float *restrict txja = txj + a * vv;
-                        const float *restrict tja = tj + a * vv;
-#pragma omp simd
-                        for (int64_t b = 0; b < vv; b++) {
-                            const float den = eija - (float)eps[core + oo + b];
-                            const float denx = eijax - eps_d[core + oo + b];
-                            txja[b] = (txja[b] - tja[b] * denx) / den;
-                        }
-                    }
                     const int64_t no = core + oo;
                     const float *aoo = a_oo_all ? a_oo_all + x * no * no : NULL, *avv = a_vv_all ? a_vv_all + x * vv * vv : NULL;
-                    mp2_pair_couple(bl, nfit, core, j, i, oo, vv, oo, vv, eps, eps, b_ov, b_ov, aoo, aoo, avv, avv, tj, txj);
-                    for (int64_t a = 0; a < vv; a++) {
+                    for (int64_t jl = 0; jl < jw; jl++) {
+                        const int64_t j = j0 + jl;
+                        float *txj = tx_b + jl * vv2;
+                        float *ttxj = ttx_b + jl * vv2;
+                        const float *bj = b_ov + j * nfit * vv;
+                        const float *bjx = b_ov_x + j * nfit * vv;
+                        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0f, bjx, vv, bi, vv, 0.0f, txj, vv);
+                        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0f, bj, vv, bix, vv, 1.0f, txj, vv);
+                        const float eij = ei + (float)eps[core + j];
+                        const float eijx = eix + eps_d[core + j];
+                        const float *restrict tj = t_buf + j * vv2;
+                        for (int64_t a = 0; a < vv; a++) {
+                            const float eija = eij - (float)eps[core + oo + a];
+                            const float eijax = eijx - eps_d[core + oo + a];
+                            float *restrict txja = txj + a * vv;
+                            const float *restrict tja = tj + a * vv;
 #pragma omp simd
-                        for (int64_t b = 0; b < vv; b++)
-                            ttxj[a * vv + b] = 2.0f * txj[a * vv + b] - txj[b * vv + a];
+                            for (int64_t b = 0; b < vv; b++) {
+                                const float den = eija - (float)eps[core + oo + b];
+                                const float denx = eijax - eps_d[core + oo + b];
+                                txja[b] = (txja[b] - tja[b] * denx) / den;
+                            }
+                        }
+                        mp2_pair_couple(bl, nfit, core, j, i, oo, vv, oo, vv, eps, eps, b_ov, b_ov, aoo, aoo, avv, avv, tj, txj);
+                        for (int64_t a = 0; a < vv; a++)
+                            for (int64_t b = 0; b < vv; b++)
+                                ttxj[a * vv + b] = 2.0f * txj[a * vv + b] - txj[b * vv + a];
+                        const float *ttj = tt_buf + j * vv2;
+                        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, vv, 2.0f, txj, vv, ttj, vv, 1.0f, pvv_loc, vv);
+                        bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, vv, 2.0f, tj, vv, ttxj, vv, 1.0f, pvv_loc, vv);
+                        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0f, bjx, vv, ttj, vv, 1.0f, gam_loc, vv);
+                        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0f, bj, vv, ttxj, vv, 1.0f, gam_loc, vv);
                     }
-                    const float *ttj = tt_buf + j * vv2;
-                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, vv, 2.0f, txj, vv, ttj, vv, 1.0f, pvv_loc, vv);
-                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, vv, 2.0f, tj, vv, ttxj, vv, 1.0f, pvv_loc, vv);
-                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, oo, 1, vv2, -2.0f, tt_buf, vv2, txj, 1, 1.0f, poo_loc + j, oo);
-                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, oo, 1, vv2, -2.0f, t_buf, vv2, ttxj, 1, 0.0f, poo_row, 1);
+                    /* BLAS-3 batched p_oo_x over jw pairs: replaces N=1 sgemv (8x less RAM traffic) */
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, oo, jw, vv2, -2.0f, tt_buf, vv2, tx_b, vv2, 0.0f, poo_b, jw);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, oo, jw, vv2, -2.0f, t_buf, vv2, ttx_b, vv2, 1.0f, poo_b, jw);
                     for (int64_t k = 0; k < oo; k++)
-                        poo_loc[k * oo + j] += poo_row[k];
-                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0f, bjx, vv, ttj, vv, 1.0f, gam_loc, vv);
-                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0f, bj, vv, ttxj, vv, 1.0f, gam_loc, vv);
+                        for (int64_t jl = 0; jl < jw; jl++)
+                            poo_loc[k * oo + j0 + jl] += poo_b[k * jw + jl];
                     dirty = 1;
                 }
             }
@@ -283,8 +314,7 @@ static int mp2_pdm_ump2_deriv(const gdft_blas *bl, int64_t n, int64_t nfit, int6
                         a_vv[s], a_vv[s], tj, txj);
                     float *restrict ttj = tt_buf + j * vs2, *restrict ttxj = ttx_buf + j * vs2;
                     for (int64_t a = 0; a < vs; a++) {
-#pragma omp simd
-                        for (int64_t b = 0; b < vs; b++) {
+for (int64_t b = 0; b < vs; b++) {
                             ttj[a * vs + b] = tj[a * vs + b] - tj[b * vs + a];
                             ttxj[a * vs + b] = txj[a * vs + b] - txj[b * vs + a];
                         }
@@ -441,6 +471,46 @@ void mp2_chol_gauge(const gdft_blas *bl, const gdft_metfac *mf, const float *vx,
             out[p * n + q] = q < p ? (float)-work[p * n + q] : (q == p ? (float)(-0.5 * work[p * n + q]) : 0.0f);
 }
 
+/* Atom-sparse Cholesky gauge when V^(x) is supported only on rows/cols [p0, p1) of atom A: 12-24x fewer FLOPs. */
+void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const float *vx, int64_t p0, int64_t p1,
+    double *work, float *out) {
+    const int64_t n = mf->naux, na = p1 - p0;
+    if (na <= 0 || na * 3 >= n) {
+        mp2_chol_gauge(bl, mf, vx, work, out);
+        return;
+    }
+    const gdft_mark am = gdft_arena_mark();
+    double *u1 = gdft_take_zeros((size_t)(n * na) * sizeof(double));
+    double *u2 = gdft_take((size_t)(n * na) * sizeof(double));
+    if (!u1 || !u2) {
+        gdft_arena_free(am);
+        mp2_chol_gauge(bl, mf, vx, work, out);
+        return;
+    }
+    for (int64_t r = 0; r < na; r++)
+        u1[(p0 + r) * na + r] = 1.0;
+    bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n - p0, na, 1.0, mf->low + p0 * n + p0, n,
+        u1 + p0 * na, na);
+    for (int64_t q = 0; q < n; q++) {
+        const double sq = mf->scl[q];
+        const double fac = (q >= p0 && q < p1) ? 0.5 : 1.0;
+        for (int64_t r = 0; r < na; r++)
+            u2[q * na + r] = fac * mf->scl[p0 + r] * (double)vx[(p0 + r) * n + q] * sq;
+    }
+    bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, na, 1.0, mf->low, n, u2, na);
+    memset(work, 0, (size_t)(p0 * n) * sizeof(double));
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n - p0, n, na, 1.0, u1 + p0 * na, na, u2, na, 0.0, work + p0 * n, n);
+    for (int64_t p = 0; p < n; p++) {
+        float *restrict op = out + p * n;
+        for (int64_t q = 0; q < p; q++)
+            op[q] = (float)-(work[p * n + q] + work[q * n + p]);
+        op[p] = (float)-work[p * n + p];
+        for (int64_t q = p + 1; q < n; q++)
+            op[q] = 0.0f;
+    }
+    gdft_arena_free(am);
+}
+
 /* Symmetrize, complete on-atom diagonal blocks via translational invariance, and accumulate weighted MP2 Hessian. */
 void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess) {
     for (int64_t x = 0; x < nx; x++)
@@ -499,6 +569,7 @@ static void mp2_hess_ctx_free(mp2_hess_ctx *ctx) {
 }
 
 static int mp2_hess_unrel(mp2_hess_ctx *ctx) {
+    GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;
     const gdft_job *job = ctx->job;
     const gdft_mol *m = ctx->m;
@@ -912,6 +983,7 @@ static int mp2_hess_xc_dir(const gdft_wfn *w, const gdft_job *job, const gdft_mo
 }
 
 static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
+    GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;
     const gdft_mol *m = ctx->m;
     const gdft_grid *grid = ctx->grid;
@@ -1125,7 +1197,8 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
 
     /* 3c 2nd derivatives + 3c 1st derivatives -> B^{Q,(x)}_{ia} (before metric correction). */
     if (!status) {
-        const int64_t limit = (16 * 1024 * 1024) / (9 * nn * (int64_t)sizeof(float));
+        const int64_t ibytes = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
+        const int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(float));
         const int64_t blk_lim = limit > 0 ? limit : 1;
         int64_t *cut = malloc((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0;
         status = !cut;
@@ -1184,10 +1257,38 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
         status |= !first || !same || !cross || !wts_b || !keep || !range || !part3;
         void *opt = NULL;
         if (!status) {
-            for (int64_t e = 0; e < m->nbas * m->nbas + d->nsh; e++)
-                keep[e] = 1.0f;
+            const int64_t n2s = (int64_t)m->nbas * m->nbas;
+            for (int64_t e = 0; e < n2s; e++)
+                keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
+            for (int64_t e = 0; e < d->nsh; e++)
+                keep[n2s + e] = 1.0f;
             ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
         }
+        /* Precompute per-atom AO index tables for O(n_A/n) sparse atom-row slicing. */
+        int64_t *atm_ao_off = status ? NULL : calloc((size_t)(natm + 1), sizeof(int64_t));
+        int64_t *atm_ao_idx = status ? NULL : malloc((size_t)(n + 1) * sizeof(int64_t));
+        int64_t max_na = 1;
+        if (atm_ao_off && atm_ao_idx) {
+            for (int64_t mu = 0; mu < n; mu++)
+                atm_ao_off[nuc->fn_atm[mu] + 1]++;
+            for (int A = 0; A < natm; A++) {
+                if (atm_ao_off[A + 1] > max_na)
+                    max_na = atm_ao_off[A + 1];
+                atm_ao_off[A + 1] += atm_ao_off[A];
+            }
+            int64_t *cur_pos = calloc((size_t)natm, sizeof(int64_t));
+            if (cur_pos) {
+                for (int64_t mu = 0; mu < n; mu++) {
+                    const int A = (int)nuc->fn_atm[mu];
+                    atm_ao_idx[atm_ao_off[A] + cur_pos[A]++] = mu;
+                }
+                free(cur_pos);
+            } else
+                status = -1;
+        } else
+            status = -1;
+        const double tol3c = w->schwarz ? 1e-11 : 0.0;
+        const float *qaux_keep = keep + (int64_t)m->nbas * m->nbas;
         for (int64_t b = 0; b < ncut && !status; b++) {
             const int64_t k0 = cut[b], k1 = cut[b + 1];
             const int64_t b0 = d->offs[k0] - n, nb = d->offs[k1] - d->offs[k0];
@@ -1197,13 +1298,13 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
             const int64_t w2 = gdft_query_work(ci->eri3c_ipip, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
             const int64_t w3 = gdft_query_work(ci->eri3c_ipvip, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
             memset(first, 0, (size_t)(3 * nn * nb) * sizeof(float));
-            gdft_3c_deriv(ci->iperi3c, (int64_t)opt, w1, first, d->offs, ao, aux, 3, n, nb, 0, keep, keep, 0.0,
+            gdft_3c_deriv(ci->iperi3c, (int64_t)opt, w1, first, d->offs, ao, aux, 3, n, nb, 0, keep, qaux_keep, tol3c,
                 m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 0);
             memset(same, 0, (size_t)(9 * nn * nb) * sizeof(float));
-            gdft_3c_deriv(ci->eri3c_ipip, 0, w2, same, d->offs, ao, aux, 9, n, nb, 0, keep, keep, 0.0,
+            gdft_3c_deriv(ci->eri3c_ipip, 0, w2, same, d->offs, ao, aux, 9, n, nb, 0, keep, qaux_keep, tol3c,
                 m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 1);
             memset(cross, 0, (size_t)(9 * nn * nb) * sizeof(float));
-            gdft_3c_deriv(ci->eri3c_ipvip, 0, w3, cross, d->offs, ao, aux, 9, n, nb, 0, keep, keep, 0.0,
+            gdft_3c_deriv(ci->eri3c_ipvip, 0, w3, cross, d->offs, ao, aux, 9, n, nb, 0, keep, qaux_keep, tol3c,
                 m->atm, m->natm, d->bas, d->nsh, d->env, nthreads, 2);
             for (int64_t p = 0; p < nb; p++)
                 for (int64_t e = 0; e < nn; e++)
@@ -1248,55 +1349,97 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     float *loc_v = v_parts + (size_t)tid * v_stride;
                     float *loc_r = r_parts + (size_t)tid * r_stride;
                     float *t1 = hyb != 0.0f ? gdft_take((size_t)nn * sizeof(float)) : NULL;
-                    float *t2 = hyb != 0.0f ? gdft_take((size_t)nn * sizeof(float)) : NULL;
-                    float *b0p = hyb != 0.0f ? gdft_take((size_t)(n * n) * sizeof(float)) : NULL;
+                    float *ha = gdft_take((size_t)(max_na * n) * sizeof(float));
+                    float *pba = hyb != 0.0f ? gdft_take((size_t)(max_na * n) * sizeof(float)) : NULL;
+                    float *tmp_a = hyb != 0.0f ? gdft_take((size_t)(max_na * n) * sizeof(float)) : NULL;
 #pragma omp for schedule(static)
                     for (int64_t p = 0; p < nb; p++) {
                         const int64_t gp = b0 + p, A_p = own[p];
-                        /* Reconstruct (mu nu | gp) in AO for K^{(x)} if hyb != 0 (via R^{-T} B? No, only if !d->mf.low we can use R) */
+                        const float cm = (float)ctx->c_mp2[gp];
+                        const float *restrict pts = ctx->p_tot_sum;
                         for (int k = 0; k < 3; k++) {
                             const float *h0k = first + k * nn * nb;
                             for (int64_t u = 0; u < ctx->nu; u++) {
                                 const int A = ctx->rep_atm[u];
-                                float dot_p = 0.0f;
-                                const float *restrict pts = ctx->p_tot_sum;
-                                for (int64_t mu = 0; mu < n; mu++) {
-                                    const int am = nuc->fn_atm[mu] == A;
-                                    const int ap = A_p == A;
-                                    for (int64_t nu = 0; nu < n; nu++) {
-                                        const float val = h0k[(mu * n + nu) * nb + p];
-                                        const float val_t = h0k[(nu * n + mu) * nb + p];
-                                        float acc = 0.0f;
-                                        if (am)
-                                            acc -= val;
-                                        if (nuc->fn_atm[nu] == A)
-                                            acc -= val_t;
-                                        if (ap)
-                                            acc += val + val_t;
-                                        mat[mu * n + nu] = acc;
-                                        dot_p += acc * pts[mu * n + nu];
-                                    }
-                                }
                                 const int64_t x = 3 * u + k;
-                                loc_r[x * naux + gp] += (float)dot_p;
-                                const float cm = (float)ctx->c_mp2[gp];
-                                for (int s = 0; s < ns; s++) {
-                                    float *dst = loc_v + (x * ns + s) * nn;
-                                    for (int64_t e = 0; e < nn; e++)
-                                        dst[e] += cm * mat[e];
-                                    if (hyb_ve != 0.0f && pb_aux[s]) {
-                                        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -kx_fac, mat, n, pb_aux[s] + gp * nn, n, 0.0f, t1, n);
-                                        for (int64_t a = 0; a < n; a++)
-                                            for (int64_t b = 0; b < n; b++)
-                                                dst[a * n + b] += t1[a * n + b] + t1[b * n + a];
+                                const int64_t a0 = atm_ao_off[A], na = atm_ao_off[A + 1] - a0;
+                                if (A != A_p) {
+                                    if (na <= 0)
+                                        continue;
+                                    const int64_t *rows = atm_ao_idx + a0;
+                                    float dot_p = 0.0f;
+                                    for (int64_t r = 0; r < na; r++) {
+                                        const int64_t mu = rows[r];
+                                        float *har = ha + r * n;
+                                        for (int64_t nu = 0; nu < n; nu++) {
+                                            const float val = h0k[(mu * n + nu) * nb + p];
+                                            har[nu] = val;
+                                            dot_p -= val * (pts[mu * n + nu] + pts[nu * n + mu]);
+                                        }
+                                    }
+                                    loc_r[x * naux + gp] += dot_p;
+                                    for (int s = 0; s < ns; s++) {
+                                        float *dst = loc_v + (x * ns + s) * nn;
+                                        for (int64_t r = 0; r < na; r++) {
+                                            const int64_t mu = rows[r];
+                                            const float *har = ha + r * n;
+                                            for (int64_t nu = 0; nu < n; nu++) {
+                                                const float vcm = -cm * har[nu];
+                                                dst[mu * n + nu] += vcm;
+                                                dst[nu * n + mu] += vcm;
+                                            }
+                                        }
+                                        if (hyb_ve != 0.0f && pb_aux[s]) {
+                                            const float *pbp = pb_aux[s] + gp * nn;
+                                            /* mat = -H_A - H_A^T => (-kx_fac) * mat * PB = +kx_fac * (H_A * PB + H_A^T * PB_A) */
+                                            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, n, n, kx_fac, ha, n, pbp, n, 0.0f, tmp_a, n);
+                                            for (int64_t r = 0; r < na; r++)
+                                                memcpy(pba + r * n, pbp + rows[r] * n, (size_t)n * sizeof(float));
+                                            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, na, kx_fac, ha, n, pba, n, 0.0f, t1, n);
+                                            for (int64_t r = 0; r < na; r++) {
+                                                const int64_t mu = rows[r];
+                                                const float *ta_r = tmp_a + r * n;
+                                                float *t1_r = t1 + mu * n;
+for (int64_t nu = 0; nu < n; nu++)
+                                                    t1_r[nu] += ta_r[nu];
+                                            }
+                                            for (int64_t a = 0; a < n; a++)
+                                                for (int64_t b = 0; b < n; b++)
+                                                    dst[a * n + b] += t1[a * n + b] + t1[b * n + a];
+                                        }
+                                    }
+                                } else {
+                                    float dot_p = 0.0f;
+                                    for (int64_t mu = 0; mu < n; mu++) {
+                                        const int am = nuc->fn_atm[mu] == A;
+                                        for (int64_t nu = 0; nu < n; nu++) {
+                                            const float val = h0k[(mu * n + nu) * nb + p];
+                                            const float val_t = h0k[(nu * n + mu) * nb + p];
+                                            float acc = val + val_t;
+                                            if (am)
+                                                acc -= val;
+                                            if (nuc->fn_atm[nu] == A)
+                                                acc -= val_t;
+                                            mat[mu * n + nu] = acc;
+                                            dot_p += acc * pts[mu * n + nu];
+                                        }
+                                    }
+                                    loc_r[x * naux + gp] += dot_p;
+                                    for (int s = 0; s < ns; s++) {
+                                        float *dst = loc_v + (x * ns + s) * nn;
+                                        for (int64_t e = 0; e < nn; e++)
+                                            dst[e] += cm * mat[e];
+                                        if (hyb_ve != 0.0f && pb_aux[s]) {
+                                            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -kx_fac, mat, n, pb_aux[s] + gp * nn, n, 0.0f, t1, n);
+                                            for (int64_t a = 0; a < n; a++)
+                                                for (int64_t b = 0; b < n; b++)
+                                                    dst[a * n + b] += t1[a * n + b] + t1[b * n + a];
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    (void)t1;
-                    (void)t2;
-                    (void)b0p;
                     gdft_arena_free(tam);
                 }
                 for (int t = 0; t < nth_v; t++) {
@@ -1312,7 +1455,8 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     bl->set_threads(saved_ve);
                 (void)kx_fac;
             }
-            /* Accumulate (ia | P)^(x) in MO basis for this block [b0, b0 + nb). */
+            /* Accumulate (ia | P)^(x) in MO basis + x_occ_exp/x_vrt_exp for block [b0, b0 + nb):
+             * parallel over p, hoisted gn_e, and O(n_A/n) atom-row slicing for A != A_p. */
             for (int s = 0; s < ns && !status; s++) {
                 if (o[s] <= 0 || v[s] <= 0)
                     continue;
@@ -1320,60 +1464,127 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                 const float *Cs = w->C_f + s * n * nmo;
                 const gdft_mark am = gdft_arena_mark();
                 float *co = gdft_take((size_t)(n * os) * sizeof(float)), *cv = gdft_take((size_t)(n * vs) * sizeof(float));
-                float *mat = gdft_take((size_t)nn * sizeof(float)), *tmp = gdft_take((size_t)(os * n) * sizeof(float));
-                float *mov = gdft_take((size_t)(os * vs) * sizeof(float));
                 for (int64_t mu = 0; mu < n; mu++) {
                     for (int64_t i = 0; i < os; i++)
                         co[mu * os + i] = Cs[mu * nmo + core + i];
                     for (int64_t a = 0; a < vs; a++)
                         cv[mu * vs + a] = Cs[mu * nmo + Os + a];
                 }
-                for (int64_t p = 0; p < nb; p++) {
-                    const int64_t gp = b0 + p, A_p = own[p];
-                    for (int k = 0; k < 3; k++) {
-                        const float *h0k = first + k * nn * nb;
-                        /* Accumulate by unique atom rep_atm[u] using translational invariance */
-                        for (int64_t u = 0; u < ctx->nu; u++) {
-                            const int A = ctx->rep_atm[u];
-                            int any = (A == A_p);
-                            for (int64_t mu = 0; mu < n && !any; mu++)
-                                if (nuc->fn_atm[mu] == A)
-                                    any = 1;
-                            if (!any)
-                                continue;
-                            memset(mat, 0, (size_t)nn * sizeof(float));
-                            for (int64_t mu = 0; mu < n; mu++)
-                                for (int64_t nu = 0; nu < n; nu++) {
-                                    const float val = h0k[(mu * n + nu) * nb + p];
-                                    const float val_t = h0k[(nu * n + mu) * nb + p];
-                                    float acc = 0.0f;
-                                    if (nuc->fn_atm[mu] == A)
-                                        acc -= val;
-                                    if (nuc->fn_atm[nu] == A)
-                                        acc -= val_t;
-                                    if (A_p == A)
-                                        acc += val + val_t;
-                                    mat[mu * n + nu] = acc;
+                const int nth_m = (nthreads > 1 && nb > 1) ? nthreads : 1;
+                const int sv_m = mp2_blas_single(bl, nth_m > 1);
+                const size_t xo_str = ((size_t)(nxu * n * os) + 15u) & ~(size_t)15u;
+                const size_t xv_str = ((size_t)(nxu * n * vs) + 15u) & ~(size_t)15u;
+                float *xo_parts = gdft_take_zeros((size_t)nth_m * xo_str * sizeof(float));
+                float *xv_parts = gdft_take_zeros((size_t)nth_m * xv_str * sizeof(float));
+#pragma omp parallel num_threads(nth_m) if (nth_m > 1)
+                {
+                    const int tid = gdft_tid();
+                    const gdft_mark tm = gdft_arena_mark();
+                    float *loc_xo = xo_parts + (size_t)tid * xo_str;
+                    float *loc_xv = xv_parts + (size_t)tid * xv_str;
+                    float *mat = gdft_take((size_t)nn * sizeof(float));
+                    float *tmp = gdft_take((size_t)(os * n) * sizeof(float));
+                    float *mov = gdft_take((size_t)(os * vs) * sizeof(float));
+                    float *gn_e = gdft_take((size_t)(os * n) * sizeof(float));
+                    float *ha = gdft_take((size_t)(max_na * n) * sizeof(float));
+                    float *co_a = gdft_take((size_t)(max_na * os) * sizeof(float));
+                    float *cv_a = gdft_take((size_t)(max_na * vs) * sizeof(float));
+                    float *gn_a = gdft_take((size_t)(os * max_na) * sizeof(float));
+                    float *h_co = gdft_take((size_t)(max_na * os) * sizeof(float));
+                    float *h_gn = gdft_take((size_t)(max_na * os) * sizeof(float));
+#pragma omp for schedule(static)
+                    for (int64_t p = 0; p < nb; p++) {
+                        const int64_t gp = b0 + p, A_p = own[p];
+                        const float *gv_e = g_aux[s] + gp * os * vs;
+                        /* Hoisted once per p (was recomputed 3*nu times!) */
+                        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, os, n, vs, 1.0f, gv_e, vs, cv, vs, 0.0f, gn_e, n);
+                        for (int k = 0; k < 3; k++) {
+                            const float *h0k = first + k * nn * nb;
+                            for (int64_t u = 0; u < ctx->nu; u++) {
+                                const int A = ctx->rep_atm[u];
+                                const int64_t x = 3 * u + k;
+                                const int64_t a0 = atm_ao_off[A], na = atm_ao_off[A + 1] - a0;
+                                if (A != A_p) {
+                                    if (na <= 0)
+                                        continue;
+                                    const int64_t *rows = atm_ao_idx + a0;
+                                    for (int64_t r = 0; r < na; r++) {
+                                        const int64_t mu = rows[r];
+                                        float *har = ha + r * n;
+                                        for (int64_t nu = 0; nu < n; nu++)
+                                            har[nu] = h0k[(mu * n + nu) * nb + p];
+                                        memcpy(co_a + r * os, co + mu * os, (size_t)os * sizeof(float));
+                                        memcpy(cv_a + r * vs, cv + mu * vs, (size_t)vs * sizeof(float));
+                                        for (int64_t i = 0; i < os; i++)
+                                            gn_a[i * na + r] = gn_e[i * n + mu];
+                                    }
+                                    /* mov = co^T * (-H_A - H_A^T) * cv = -(co_A^T * H_A) * cv - (H_A * co)^T * cv_A */
+                                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, os, n, na, -1.0f, co_a, os, ha, n, 0.0f, tmp, n);
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, os, vs, n, 1.0f, tmp, n, cv, vs, 0.0f, mov, vs);
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, os, n, 1.0f, ha, n, co, os, 0.0f, h_co, os);
+                                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, os, vs, na, -1.0f, h_co, os, cv_a, vs, 1.0f, mov, vs);
+                                    for (int64_t i = 0; i < os; i++)
+                                        memcpy(b_aux_exp[s] + ((x * os + i) * naux + gp) * vs, mov + i * vs,
+                                            (size_t)vs * sizeof(float));
+                                    /* x_occ_exp += 4 * (-H_A - H_A^T) * gn_e^T */
+                                    float *xo_x = loc_xo + x * n * os;
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, na, os, n, -4.0f, ha, n, gn_e, n, 0.0f, h_gn, os);
+                                    for (int64_t r = 0; r < na; r++) {
+                                        float *dst_r = xo_x + rows[r] * os;
+                                        const float *src_r = h_gn + r * os;
+for (int64_t i = 0; i < os; i++)
+                                            dst_r[i] += src_r[i];
+                                    }
+                                    bl->sgemm(ROW_MAJOR, TRANS, TRANS, n, os, na, -4.0f, ha, n, gn_a, na, 1.0f, xo_x, os);
+                                    /* tmp (n, os) = (-H_A - H_A^T) * co, then x_vrt_exp += 4 * tmp * gv_e */
+                                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, n, os, na, -1.0f, ha, n, co_a, os, 0.0f, tmp, os);
+                                    for (int64_t r = 0; r < na; r++) {
+                                        float *dst_r = tmp + rows[r] * os;
+                                        const float *src_r = h_co + r * os;
+for (int64_t i = 0; i < os; i++)
+                                            dst_r[i] -= src_r[i];
+                                    }
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, vs, os, 4.0f, tmp, os, gv_e, vs, 1.0f,
+                                        loc_xv + x * n * vs, vs);
+                                } else {
+                                    for (int64_t mu = 0; mu < n; mu++) {
+                                        const int am = nuc->fn_atm[mu] == A;
+                                        for (int64_t nu = 0; nu < n; nu++) {
+                                            const float val = h0k[(mu * n + nu) * nb + p];
+                                            const float val_t = h0k[(nu * n + mu) * nb + p];
+                                            float acc = val + val_t;
+                                            if (am)
+                                                acc -= val;
+                                            if (nuc->fn_atm[nu] == A)
+                                                acc -= val_t;
+                                            mat[mu * n + nu] = acc;
+                                        }
+                                    }
+                                    bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, os, n, n, 1.0f, co, os, mat, n, 0.0f, tmp, n);
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, os, vs, n, 1.0f, tmp, n, cv, vs, 0.0f, mov, vs);
+                                    for (int64_t i = 0; i < os; i++)
+                                        memcpy(b_aux_exp[s] + ((x * os + i) * naux + gp) * vs, mov + i * vs,
+                                            (size_t)vs * sizeof(float));
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, os, n, 4.0f, mat, n, gn_e, n, 1.0f,
+                                        loc_xo + x * n * os, os);
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0f, mat, n, co, os, 0.0f, tmp, os);
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, vs, os, 4.0f, tmp, os, gv_e, vs, 1.0f,
+                                        loc_xv + x * n * vs, vs);
                                 }
-                            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, os, n, n, 1.0f, co, os, mat, n, 0.0f, tmp, n);
-                            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, os, vs, n, 1.0f, tmp, n, cv, vs, 0.0f, mov, vs);
-                            const int64_t x = 3 * u + k;
-                            for (int64_t i = 0; i < os; i++)
-                                memcpy(b_aux_exp[s] + ((x * os + i) * naux + gp) * vs, mov + i * vs,
-                                    (size_t)vs * sizeof(float));
-                            {
-                                float *gn_e = gdft_take((size_t)(os * n) * sizeof(float));
-                                float *gv_e = g_aux[s] + gp * os * vs;
-                                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, os, n, vs, 1.0f, gv_e, vs, cv, vs, 0.0f, gn_e, n);
-                                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, os, n, 4.0f, mat, n, gn_e, n, 1.0f,
-                                    x_occ_exp[s] + x * n * os, os);
-                                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0f, mat, n, co, os, 0.0f, tmp, os);
-                                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, vs, os, 4.0f, tmp, os, gv_e, vs, 1.0f,
-                                    x_vrt_exp[s] + x * n * vs, vs);
                             }
                         }
                     }
+                    gdft_arena_free(tm);
                 }
+                for (int t = 0; t < nth_m; t++) {
+                    const float *lx = xo_parts + (size_t)t * xo_str;
+                    const float *lv = xv_parts + (size_t)t * xv_str;
+                    for (int64_t e = 0; e < nxu * n * os; e++)
+                        x_occ_exp[s][e] += lx[e];
+                    for (int64_t e = 0; e < nxu * n * vs; e++)
+                        x_vrt_exp[s][e] += lv[e];
+                }
+                mp2_blas_restore(bl, sv_m);
                 gdft_arena_free(am);
             }
         }
@@ -1402,7 +1613,21 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                             0.0f, m_x_fit, nfit);
                     } else {
                         double *dmx = gdft_take((size_t)(naux * naux) * sizeof(double));
-                        mp2_chol_gauge(bl, &d->mf, vx, dmx, m_x_fit);
+                        const int64_t A_g = ctx->u_map[x] / 3;
+                        int64_t gp0 = naux, gp1 = 0;
+                        int gctg = 1;
+                        for (int64_t p = 0; p < naux; p++) {
+                            if (aux_atm[p] == A_g) {
+                                if (p < gp0) gp0 = p;
+                                if (p + 1 > gp1) gp1 = p + 1;
+                            }
+                        }
+                        for (int64_t p = gp0; p < gp1; p++)
+                            if (aux_atm[p] != A_g) gctg = 0;
+                        if (gctg && gp1 > gp0)
+                            mp2_chol_gauge_atm(bl, &d->mf, vx, gp0, gp1, dmx, m_x_fit);
+                        else
+                            mp2_chol_gauge(bl, &d->mf, vx, dmx, m_x_fit);
                     }
                     gdft_arena_free(xam);
                 }
@@ -1493,7 +1718,23 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                             const gdft_mark dam = gdft_arena_mark();
                             double *work = gdft_take((size_t)(naux * naux) * sizeof(double));
                             float *gx = gdft_take((size_t)(nfit * nfit) * sizeof(float));
-                            mp2_chol_gauge(bl, &d->mf, vx, work, gx);
+                            {
+                                const int64_t A_g = ctx->u_map[x] / 3;
+                                int64_t gp0 = naux, gp1 = 0;
+                                int gctg = 1;
+                                for (int64_t p = 0; p < naux; p++) {
+                                    if (aux_atm[p] == A_g) {
+                                        if (p < gp0) gp0 = p;
+                                        if (p + 1 > gp1) gp1 = p + 1;
+                                    }
+                                }
+                                for (int64_t p = gp0; p < gp1; p++)
+                                    if (aux_atm[p] != A_g) gctg = 0;
+                                if (gctg && gp1 > gp0)
+                                    mp2_chol_gauge_atm(bl, &d->mf, vx, gp0, gp1, work, gx);
+                                else
+                                    mp2_chol_gauge(bl, &d->mf, vx, work, gx);
+                            }
                             for (int64_t i = 0; i < os; i++)
                                 bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, vs, nfit, 1.0f, gx, nfit,
                                     ctx->gamma[s] + i * nfit * vs, vs, 0.0f, vgf + i * vs, ov);
@@ -1575,42 +1816,78 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
             free(c_mp2_f), free(rhs_fit), free(add_j);
         }
         if (!status && hyb_ve != 0.0f) {
+            /* Atom-sparse metric derivative exchange: V^(x)[P,Q] is nonzero only for P in atom(A) or Q in atom(A).
+             * Using B_aux = R * w->dfb and pb_aux = R * pb_fit, split V^(x) = W + W^T with W nonzero only on
+             * rows P in atom(A) (n_A ~ naux/natm), reducing O(nxu * nfit^2 * n^2) by ~natm (~24x on anthracene). */
             const float kx_fac = (ns == 1 ? 0.5f : 1.0f) * hyb_ve;
-            const int saved_hv = bl->get_threads ? bl->get_threads() : 0;
-            if (bl->set_threads && nthreads > 1 && nxu > 1)
-                bl->set_threads(1);
+            float *b_aux = gdft_big_alloc((size_t)(naux * nn) * sizeof(float));
+            int64_t *ax_off = calloc((size_t)(natm + 1), sizeof(int64_t));
+            int64_t *ax_idx = malloc((size_t)(naux + 1) * sizeof(int64_t));
+            int64_t max_ax = 1;
+            if (!b_aux || !ax_off || !ax_idx) {
+                status = -1;
+            } else {
+                if (!d->mf.low) {
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, nfit, 1.0f, d->mf.rm12, nfit, w->dfb, nn, 0.0f, b_aux, nn);
+                } else {
+                    memcpy(b_aux, w->dfb, (size_t)(nfit * nn) * sizeof(float));
+                    gdft_metfac_rx(bl, &d->mf, nn, b_aux, nthreads);
+                }
+                for (int64_t p = 0; p < naux; p++)
+                    ax_off[aux_atm[p] + 1]++;
+                for (int A = 0; A < natm; A++) {
+                    if (ax_off[A + 1] > max_ax)
+                        max_ax = ax_off[A + 1];
+                    ax_off[A + 1] += ax_off[A];
+                }
+                int64_t *ax_pos = calloc((size_t)natm, sizeof(int64_t));
+                if (ax_pos) {
+                    for (int64_t p = 0; p < naux; p++) {
+                        const int A = (int)aux_atm[p];
+                        ax_idx[ax_off[A] + ax_pos[A]++] = p;
+                    }
+                    free(ax_pos);
+                } else
+                    status = -1;
+            }
+            if (!status) {
+                const int saved_hv = bl->get_threads ? bl->get_threads() : 0;
+                if (bl->set_threads && nthreads > 1 && nxu > 1)
+                    bl->set_threads(1);
 #pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nxu > 1)
-            {
-                const int64_t q_blk = nfit < 16 ? nfit : 16;
-                const gdft_mark ham = gdft_arena_mark();
-                float *m_x_fit = gdft_take((size_t)(nfit * nfit) * sizeof(float));
-                float *m_pb_blk = gdft_take((size_t)(q_blk * nn) * sizeof(float));
-                float *t1 = gdft_take((size_t)nn * sizeof(float));
-                if (m_x_fit && m_pb_blk && t1) {
+                {
+                    const int64_t q_blk = max_ax < 16 ? max_ax : 16;
+                    const gdft_mark ham = gdft_arena_mark();
+                    float *w_row = gdft_take((size_t)(max_ax * naux) * sizeof(float));
+                    float *y_blk = gdft_take((size_t)(q_blk * nn) * sizeof(float));
+                    float *t1 = gdft_take((size_t)nn * sizeof(float));
 #pragma omp for schedule(static)
                     for (int64_t x = 0; x < nxu; x++) {
+                        const int A = ctx->rep_atm[x / 3];
+                        const int64_t p0 = ax_off[A], np_a = ax_off[A + 1] - p0;
+                        if (np_a <= 0)
+                            continue;
+                        const int64_t *pids = ax_idx + p0;
                         const float *vx = v2_d + ctx->u_map[x] * naux * naux;
-                        if (!d->mf.low) {
-                            const gdft_mark vam = gdft_arena_mark();
-                            float *tmp_v = gdft_take((size_t)(naux * nfit) * sizeof(float));
-                            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, naux, naux, 1.0f, d->mf.rm12, nfit, vx, naux, 0.0f, tmp_v, naux);
-                            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nfit, naux, -0.5f, tmp_v, naux, d->mf.rm12, nfit, 0.0f, m_x_fit, nfit);
-                            gdft_arena_free(vam);
-                        } else {
-                            const gdft_mark vam = gdft_arena_mark();
-                            double *dmx = gdft_take((size_t)(naux * naux) * sizeof(double));
-                            mp2_chol_gauge(bl, &d->mf, vx, dmx, m_x_fit);
-                            gdft_arena_free(vam);
+                        for (int64_t r = 0; r < np_a; r++) {
+                            const int64_t P = pids[r];
+                            const float *vr = vx + P * naux;
+                            float *wr = w_row + r * naux;
+                            for (int64_t Q = 0; Q < naux; Q++)
+                                wr[Q] = (aux_atm[Q] == A ? 0.5f : 1.0f) * vr[Q];
                         }
                         for (int ss = 0; ss < ns; ss++) {
-                            if (!pb_fit[ss] || !pb_aux[ss])
+                            if (!pb_aux[ss])
                                 continue;
                             float *dst = vtot_exp_all + (x * ns + ss) * nn;
-                            for (int64_t q0 = 0; q0 < nfit; q0 += q_blk) {
-                                const int64_t qw = nfit - q0 < q_blk ? nfit - q0 : q_blk;
-                                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, qw, nn, nfit, 1.0f, m_x_fit + q0 * nfit, nfit, pb_fit[ss], nn, 0.0f, m_pb_blk, nn);
-                                for (int64_t qq = 0; qq < qw; qq++) {
-                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -kx_fac, w->dfb + (q0 + qq) * nn, n, m_pb_blk + qq * nn, n, 0.0f, t1, n);
+                            for (int64_t r0 = 0; r0 < np_a; r0 += q_blk) {
+                                const int64_t rw = np_a - r0 < q_blk ? np_a - r0 : q_blk;
+                                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rw, nn, naux, 1.0f, w_row + r0 * naux, naux,
+                                    pb_aux[ss], nn, 0.0f, y_blk, nn);
+                                for (int64_t rr = 0; rr < rw; rr++) {
+                                    const int64_t P = pids[r0 + rr];
+                                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, kx_fac, b_aux + P * nn, n,
+                                        y_blk + rr * nn, n, 0.0f, t1, n);
                                     for (int64_t a = 0; a < n; a++)
                                         for (int64_t b = 0; b < n; b++)
                                             dst[a * n + b] += t1[a * n + b] + t1[b * n + a];
@@ -1618,11 +1895,13 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                             }
                         }
                     }
+                    gdft_arena_free(ham);
                 }
-                gdft_arena_free(ham);
+                if (bl->set_threads && saved_hv > 0 && nthreads > 1 && nxu > 1)
+                    bl->set_threads(saved_hv);
             }
-            if (bl->set_threads && saved_hv > 0 && nthreads > 1 && nxu > 1)
-                bl->set_threads(saved_hv);
+            gdft_big_free(b_aux);
+            free(ax_off), free(ax_idx);
         }
         for (int ss = 0; ss < 2; ss++) {
             gdft_big_free(pb_fit[ss]);
@@ -1666,6 +1945,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
         }
         ctx->vtot_exp_all = vtot_exp_all;
         free(j_rhs_c);
+        free(atm_ao_off), free(atm_ao_idx);
         free(first), free(same), free(cross), free(wts_b), free(keep), free(range), free(part3), free(cut);
     }
 
@@ -1682,6 +1962,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
 }
 
 static int mp2_hess_resp(mp2_hess_ctx *ctx) {
+    GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;
     const gdft_job *job = ctx->job;
     const gdft_mol *m = ctx->m;
@@ -2193,8 +2474,11 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
         free(cxv_all);
     }
     /* p_unrel_x_all already holds the derivative of P_unrel and the orbital part of that of the response density */
-    if (!status)
+    if (!status) {
+        mp2_blas_restore(bl, sv_hr);
         status = mp2_fock_resp_batch(w, job, m, grid, nxu, p_unrel_x_all, xc_map, vunrx_all);
+        mp2_blas_single(bl, nthreads > 1);
+    }
 
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
@@ -2279,6 +2563,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
 }
 
 int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
+    GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;
     const gdft_job *job = ctx->job;
     const gdft_mol *m = ctx->m;
@@ -2399,8 +2684,11 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
                 psum[e] += ptotx[e];
         }
     }
-    if (!status)
+    if (!status) {
+        mp2_blas_restore(bl, sv_hr2);
         status = mp2_fock_resp_batch(w, job, m, grid, nxu, p_tot_x_s, xc_map, vtotx_all);
+        mp2_blas_single(bl, nthreads > 1);
+    }
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
         if (status)
@@ -2654,23 +2942,26 @@ int gdft_mp2_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         return 0;
     }
 
-    const int saved_mp2_bl = mp2_blas_single(ctx.bl, ctx.nthreads > 1);
+    /* Keep BLAS multi-threaded between OpenMP regions; each parallel loop guards BLAS locally. */
     int status = mp2_hess_unrel(&ctx);
+    gdft_trc_flush();
     if (!status)
         GDFT_MP2_PROBE("unrel", &ctx);
     if (!status)
         status = mp2_hess_explicit(&ctx);
+    gdft_trc_flush();
     if (!status)
         GDFT_MP2_PROBE("explicit", &ctx);
     if (!status)
         status = mp2_hess_resp(&ctx);
+    gdft_trc_flush();
     if (!status)
         GDFT_MP2_PROBE("resp", &ctx);
     if (!status)
         status = mp2_hess_contract(&ctx, wt, hess, dipd);
+    gdft_trc_flush();
     if (!status)
         GDFT_MP2_PROBE("final", &ctx);
-    mp2_blas_restore(ctx.bl, saved_mp2_bl);
     mp2_hess_ctx_free(&ctx);
     return status ? -1 : 0;
 }

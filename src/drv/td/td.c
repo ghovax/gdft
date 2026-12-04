@@ -2,6 +2,7 @@
 /* Block Davidson for singlet and triplet TDA and TD roots of a closed-shell wave function, their transition moments,
  * oscillator strengths and leading orbital pairs. */
 #include "gdft_arena.h"
+#include "../../../include/gdft/gdft_pg.h"
 #include "td.h"
 
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
@@ -420,9 +421,15 @@ int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
         free(wbuf), free(gp), free(gm), free(dh), free(dd), free(xyz);
         return -1;
     }
+    gdft_pg_orb pgo = { 0 };
+    const int use_sym = !job->nosymm && gdft_pg_orbits(m->natm, m->z, m->xyz_f, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < m->natm;
+    const int nxu = use_sym ? (int)pgo.nx_u : nx;
+    double *dh_u = use_sym ? calloc((size_t)(nxu * nx), sizeof(double)) : NULL;
+    double *dd_u = use_sym ? calloc((size_t)(3 * nxu), sizeof(double)) : NULL;
     memcpy(xyz, m->xyz_d, (size_t)nx * sizeof(double));
-    int status = 0;
-    for (int x = 0; x < nx && !status; x++) {
+    int status = (use_sym && (!dh_u || !dd_u)) ? -1 : 0;
+    for (int xu = 0; xu < nxu && !status; xu++) {
+        const int x = use_sym ? (int)pgo.u_map[xu] : xu;
         double dp_ex[3] = { 0.0, 0.0, 0.0 }, dm_ex[3] = { 0.0, 0.0, 0.0 };
         for (int sgn = -1; sgn <= 1 && !status; sgn += 2) {
             const double x0 = xyz[x];
@@ -480,10 +487,42 @@ int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
         }
         if (!status) {
             const double inv = 0.5 / h;
+            double *dh_row = use_sym ? dh_u + xu * nx : dh + x * nx;
+            double *dd_row = use_sym ? dd_u + 3 * xu : dd + 3 * x;
             for (int y = 0; y < nx; y++)
-                dh[x * nx + y] = inv * (gp[y] - gm[y]);
+                dh_row[y] = inv * (gp[y] - gm[y]);
             for (int k = 0; k < 3; k++)
-                dd[3 * x + k] = inv * (dp_ex[k] - dm_ex[k]);
+                dd_row[k] = inv * (dp_ex[k] - dm_ex[k]);
+        }
+    }
+    if (!status && use_sym) {
+        for (int A = 0; A < natm; A++) {
+            const int u = pgo.atm_orbit[A], g = pgo.atm_g[A];
+            const float *R = pgo.r_mat + g * 9;
+            for (int B = 0; B < natm; B++) {
+                int Bp = 0;
+                for (int t2 = 0; t2 < natm; t2++)
+                    if (pgo.perm[g * natm + t2] == B) {
+                        Bp = t2;
+                        break;
+                    }
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        double sum = 0.0;
+                        for (int c = 0; c < 3; c++)
+                            for (int d2 = 0; d2 < 3; d2++)
+                                sum += (double)R[a * 3 + c] * dh_u[(3 * u + c) * nx + 3 * Bp + d2] * (double)R[b * 3 + d2];
+                        dh[(3 * A + a) * nx + 3 * B + b] = sum;
+                    }
+            }
+            for (int a = 0; a < 3; a++)
+                for (int b = 0; b < 3; b++) {
+                    double sum = 0.0;
+                    for (int c = 0; c < 3; c++)
+                        for (int d2 = 0; d2 < 3; d2++)
+                            sum += (double)R[a * 3 + c] * dd_u[3 * (3 * u + c) + d2] * (double)R[b * 3 + d2];
+                    dd[3 * (3 * A + a) + b] = sum;
+                }
         }
     }
     if (!status) {
@@ -493,6 +532,8 @@ int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
         for (int e = 0; e < 3 * nx; e++)
             freq->dipd[e] += dd[e];
     }
+    gdft_pg_orbits_free(&pgo);
+    free(dh_u), free(dd_u);
     free(wbuf), free(gp), free(gm), free(dh), free(dd), free(xyz);
     return status;
 }

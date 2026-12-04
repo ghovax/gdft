@@ -1,3 +1,4 @@
+#include "gdft_pg.h"
 #include "priv.h"
 
 static void mdl_free(mdl_t *m) {
@@ -132,6 +133,32 @@ int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q) {
     return nq;
 }
 
+/* Project a 3*natm Cartesian vector (gradient or centered coordinates) onto the initial Abelian point group. */
+static void opt_sym_vec(const gdft_pg_orb *pgo, double *v) {
+    if (!pgo || pgo->nabel <= 1)
+        return;
+    const int natm = pgo->natm, ng = pgo->nabel;
+    const double inv = 1.0 / (double)ng;
+    double *tmp = malloc((size_t)(3 * natm) * sizeof(double));
+    if (!tmp)
+        return;
+    memset(tmp, 0, (size_t)(3 * natm) * sizeof(double));
+    for (int g = 0; g < ng; g++) {
+        const float *R = pgo->r_mat + g * 9;
+        const int *perm = pgo->perm + g * natm;
+        for (int A = 0; A < natm; A++) {
+            const int B = perm[A];
+            const double *vB = v + 3 * B;
+            double *tA = tmp + 3 * A;
+            for (int a = 0; a < 3; a++)
+                tA[a] += (double)R[0 * 3 + a] * vB[0] + (double)R[1 * 3 + a] * vB[1] + (double)R[2 * 3 + a] * vB[2];
+        }
+    }
+    for (int i = 0; i < 3 * natm; i++)
+        v[i] = inv * tmp[i];
+    free(tmp);
+}
+
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res) {
     GDFT_SPAN_FN("drv");
     const int natm = job->natm, dof = 3 * natm;
@@ -177,6 +204,22 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             at[i] = job->qst_xyz3[i], xyz[i] = (float)at[i];
     }
     mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof, .hess_upd = job->opt_hess_upd };
+    gdft_pg_orb pgo = { 0 };
+    const int use_pg = (!job->opt_ts && !job->opt_restart && !job->opt_conical && job->nmods == 0
+        && gdft_pg_orbits(natm, job->z, xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1);
+    double pg_com[3] = { 0.0, 0.0, 0.0 };
+    if (use_pg) {
+        double mtot = 0.0;
+        for (int a = 0; a < natm; a++) {
+            const double ma = (double)gdft_pg_mass(job->z[a]);
+            mtot += ma;
+            for (int k = 0; k < 3; k++)
+                pg_com[k] += ma * at[3 * a + k];
+        }
+        if (mtot > 0.0)
+            for (int k = 0; k < 3; k++)
+                pg_com[k] /= mtot;
+    }
     gdft_warm warm = { NULL, 0 };
     const float oc = job->opt_conv > 0.0f ? job->opt_conv : 1.0f;
     const float trmin = oc * GDFT_OPT_DMAX;
@@ -193,6 +236,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     double e_last = 0.0, e_best = 1e30;
     double *at_best = malloc((size_t)dof * sizeof(double));
     float *g_best = calloc((size_t)dof, sizeof(float));
+    double *d_best = NULL;
+    int64_t d_best_sz = 0;
     int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0, n_reject = 0;
     const int maxit = job->opt_maxit > 0 ? job->opt_maxit : GDFT_OPT_MAXIT;
     gdft_ckopt *keep = job->ck ? &job->ck->opt : NULL;
@@ -242,6 +287,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             }
             break;
         }
+        if (use_pg)
+            opt_sym_vec(&pgo, got);
         memcpy(last, at, (size_t)dof * sizeof(double));
         for (int i = 0; i < dof; i++)
             g_cart[i] = (float)got[i];
@@ -319,11 +366,22 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 memcpy(at_best, at, (size_t)dof * sizeof(double));
             if (g_best)
                 memcpy(g_best, g_proj, (size_t)dof * sizeof(float));
+            if (warm.dens && warm.size > 0) {
+                if (warm.size > d_best_sz) {
+                    free(d_best);
+                    d_best = malloc((size_t)warm.size * sizeof(double));
+                    d_best_sz = d_best ? warm.size : 0;
+                }
+                if (d_best)
+                    memcpy(d_best, warm.dens, (size_t)warm.size * sizeof(double));
+            }
         }
         if (reject) {
             trust = 0.35f * trust > trmin ? 0.35f * trust : trmin;
             update = 0;
             m.diis_n = 0;
+            if (d_best && warm.dens && warm.size > 0 && warm.size <= d_best_sz)
+                memcpy(warm.dens, d_best, (size_t)warm.size * sizeof(double));
         }
         e_last = value;
         if (m.ic && gdft_ic_stale(m.ic, m.nq, xyz)) {
@@ -400,9 +458,21 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             trace(ctx, &info);
         }
         /* the double geometry accumulates the steps, so rounding does not build up over an optimization */
-        if (!converged)
+        if (!converged) {
             for (int i = 0; i < dof; i++)
-                at[i] += (double)(next[i] - xyz[i]), xyz[i] = (float)at[i];
+                at[i] += (double)(next[i] - xyz[i]);
+            if (use_pg) {
+                for (int a = 0; a < natm; a++)
+                    for (int k = 0; k < 3; k++)
+                        at[3 * a + k] -= pg_com[k];
+                opt_sym_vec(&pgo, at);
+                for (int a = 0; a < natm; a++)
+                    for (int k = 0; k < 3; k++)
+                        at[3 * a + k] += pg_com[k];
+            }
+            for (int i = 0; i < dof; i++)
+                xyz[i] = (float)at[i];
+        }
         if (keep) {
             if (mdl_store(&m, at, keep)) {
                 res->ck_fail++;
@@ -415,7 +485,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         if (converged)
             break;
     }
-    free(at_best), free(g_best);
+    gdft_pg_orbits_free(&pgo);
+    free(at_best), free(g_best), free(d_best);
     memcpy(xyz_out, last, (size_t)dof * sizeof(double));
     if (g_user)
         memcpy(g_user, got, (size_t)dof * sizeof(double));

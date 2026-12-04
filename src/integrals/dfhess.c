@@ -768,6 +768,7 @@ static void wrk(void *arg, int thr) {
     ctx_t *ctx = arg;
     const int64_t wid = ctx->atom_cnt * ctx->atom_cnt * COMPS;
     double *mine = ctx->parts + (int64_t)thr * wid;
+    memset(mine, 0, (size_t)wid * sizeof(double));
     const int64_t tot = COMPS * ctx->size; /* (component, row) work items */
     const int64_t begin = tot * thr / ctx->nthreads, end = tot * (thr + 1) / ctx->nthreads;
     for (int64_t work = begin; work < end; work++)
@@ -786,7 +787,6 @@ int gdft_df_hess2(int64_t size, int64_t blk, int64_t atom_count, int64_t range_c
     double *tot = scr(0, wid);
     if (!parts || !tot)
         return 1;
-    memset(parts, 0, (size_t)nthreads * (size_t)wid * sizeof(double));
     ctx_t ctx = { size, blk, atom_count, range_count, nthreads, fn_atm,
         range_atoms, range_starts, range_stops, wts, same, pair,
         mixed, aux, parts };

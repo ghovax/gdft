@@ -80,24 +80,25 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const f
         k->np = np;
     }
     memset(k->h0, 0, (size_t)(35 * np) * sizeof(float));
-    float *work = malloc((size_t)(42 * XC_CHUNK) * sizeof(float));
     float *dens = malloc((size_t)(5 * np) * sizeof(float));
-    int status = !work || !dens;
+    int status = !dens;
     float *sigma = status ? NULL : dens + 2 * np;
     if (!status) {
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && np >= 4096)
         for (int64_t e = 0; e < 2 * np; e++)
             dens[e] = rho[e] > 0.0f ? rho[e] : 0.0f;
         static const int SPIN[3][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 } };
         for (int pair = 0; pair < 3; pair++) {
             float *restrict out = sigma + pair * np;
-            memset(out, 0, (size_t)np * sizeof(float));
-            for (int x = 0; x < 3; x++) {
-                const float *restrict a = grad + (SPIN[pair][0] * 3 + x) * np;
-                const float *restrict b = grad + (SPIN[pair][1] * 3 + x) * np;
-#pragma omp simd
-                for (int64_t p = 0; p < np; p++)
-                    out[p] += a[p] * b[p];
-            }
+            const float *restrict a0 = grad + (SPIN[pair][0] * 3 + 0) * np;
+            const float *restrict b0 = grad + (SPIN[pair][1] * 3 + 0) * np;
+            const float *restrict a1 = grad + (SPIN[pair][0] * 3 + 1) * np;
+            const float *restrict b1 = grad + (SPIN[pair][1] * 3 + 1) * np;
+            const float *restrict a2 = grad + (SPIN[pair][0] * 3 + 2) * np;
+            const float *restrict b2 = grad + (SPIN[pair][1] * 3 + 2) * np;
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && np >= 4096)
+            for (int64_t p = 0; p < np; p++)
+                out[p] = a0[p] * b0[p] + a1[p] * b1[p] + a2[p] * b2[p];
         }
     }
     for (int c = 0; c < f->cnt && !status; c++) {
@@ -105,21 +106,31 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const f
             status = gdft_xc_fxc(f->kind[c], f->wt[c], np, dens, sigma, np, k->v0, k->h0, k->rr, k->rs, k->ss, nthreads);
             continue;
         }
-        float *pair = work + 35 * XC_CHUNK, *inv = pair + 2 * XC_CHUNK, *tau_c = inv + 3 * XC_CHUNK;
-        for (int64_t h0 = 0; h0 < np && !status; h0 += XC_CHUNK) {
-            const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
-            for (int64_t p = 0; p < len; p++) {
-                for (int s = 0; s < 2; s++) {
-                    pair[2 * p + s] = dens[s * np + h0 + p];
-                    tau_c[2 * p + s] = tau ? tau[s * np + h0 + p] : 0.0f;
+        int c_err = 0;
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) reduction(| : c_err) if (nthreads > 1 && np > XC_CHUNK)
+        for (int64_t h0 = 0; h0 < np; h0 += XC_CHUNK) {
+            const gdft_mark wmark = gdft_arena_mark();
+            float *work = gdft_take((size_t)(42 * XC_CHUNK) * sizeof(float));
+            if (!work) {
+                c_err |= 1;
+            } else {
+                float *pair = work + 35 * XC_CHUNK, *inv = pair + 2 * XC_CHUNK, *tau_c = inv + 3 * XC_CHUNK;
+                const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
+                for (int64_t p = 0; p < len; p++) {
+                    for (int s = 0; s < 2; s++) {
+                        pair[2 * p + s] = dens[s * np + h0 + p];
+                        tau_c[2 * p + s] = tau ? tau[s * np + h0 + p] : 0.0f;
+                    }
+                    for (int s = 0; s < 3; s++)
+                        inv[3 * p + s] = sigma[s * np + h0 + p];
                 }
-                for (int s = 0; s < 3; s++)
-                    inv[3 * p + s] = sigma[s * np + h0 + p];
+                c_err |= kern_chunk(f, c, len, pair, inv, tau ? tau_c : NULL, work, h0, k) != 0;
             }
-            status = kern_chunk(f, c, len, pair, inv, tau ? tau_c : NULL, work, h0, k);
+            gdft_arena_free(wmark);
         }
+        status = c_err;
     }
-    free(work), free(dens);
+    free(dens);
     return status ? -1 : 0;
 }
 
@@ -231,6 +242,7 @@ int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, i
         }
     }
     gdft_xc_rvec(k->h0, k->rr, k->rs, k->ss, ground, nin, dim, np, sign, rho, grad, nthreads, vpot, vec);
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && np >= 4096)
     for (int64_t u = 0; u < dim; u++)
         for (int64_t j = 0; j < dim; j++) {
             const int64_t uc = u % nc, jc = j % nc, s = u / nc, t = j / nc;
@@ -440,17 +452,35 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
     for (int64_t first = 0; first < cnt; first += op->cap) {
         const int64_t len = cnt - first < op->cap ? cnt - first : op->cap;
         const float *x = vecs + first * dim;
-        /* left = X C_virt^T (o, n) and right = C_virt X^T (n, o) per vector */
+        /* left = X C_virt^T (o, n) and right = left^T (n, o) — avoids len redundant n*o*v sgemms! */
         bl->sgemm(101, 111, 112, len * o, n, v, 1.0f, x, v, op->virt, v, 0.0f, op->left, n);
-        for (int64_t c = 0; c < len; c++)
-            bl->sgemm(101, 111, 112, n, o, v, 1.0f, op->virt, v, x + c * dim, v, 0.0f, op->right + c * n * o, o);
-        if (with_j || !op->w->dfb)
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && len > 1)
+        for (int64_t c = 0; c < len; c++) {
+            const float *restrict lc = op->left + c * o * n;
+            float *restrict rc = op->right + c * n * o;
+            for (int64_t r = 0; r < n; r++)
+                for (int64_t i = 0; i < o; i++)
+                    rc[r * o + i] = lc[i * n + r];
+        }
+        if (with_j || !op->w->dfb) {
+            const int par_c = op->nthreads > 1 && len > 1;
+            const int sv_c = (par_c && bl->get_threads) ? bl->get_threads() : 0;
+            if (par_c && bl->set_threads)
+                bl->set_threads(1);
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (par_c)
             for (int64_t c = 0; c < len; c++) {
-                bl->sgemm(101, 111, 111, n, n, o, 1.0f, op->occ, o, op->left + c * o * n, n, 0.0f, op->tmp, n);
-                gdft_symz(n, op->tmp, 0.5f, 1.0f, 0, op->tmp + nn, op->nthreads);
-                for (int64_t e = 0; e < nn; e++)
-                    op->sym[c * nn + e] = op->tmp[nn + e];
+                const gdft_mark cm = gdft_arena_mark();
+                float *tmp_c = gdft_take((size_t)nn * sizeof(float));
+                bl->sgemm(101, 111, 111, n, n, o, 1.0f, op->occ, o, op->left + c * o * n, n, 0.0f, tmp_c, n);
+                double *restrict sc = op->sym + c * nn;
+                for (int64_t a = 0; a < n; a++)
+                    for (int64_t b = 0; b < n; b++)
+                        sc[a * n + b] = 0.5 * ((double)tmp_c[a * n + b] + (double)tmp_c[b * n + a]);
+                gdft_arena_free(cm);
             }
+            if (par_c && bl->set_threads && sv_c > 0)
+                bl->set_threads(sv_c);
+        }
         if ((with_j || with_k) && two_elec(op, len, with_j, with_k))
             return -1;
         const int ao_xc = with_xc && with_j && !triplet;

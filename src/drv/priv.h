@@ -288,6 +288,7 @@ int gdft_cosx_init(gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, cons
     const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
     const int64_t *ao_offs, const double *schwarz, const double *S_d, int nthreads, double pair_tol);
 void gdft_cosx_free(gdft_cosx *cx);
+void gdft_pin_threads(int nthreads);
 int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
     const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
     const float *D_f, int nthreads, double *ex);

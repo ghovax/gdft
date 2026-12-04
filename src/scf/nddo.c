@@ -805,6 +805,7 @@ static void fock_wrk(void *ctx, int thr) {
     const int64_t square = norb * norb, stride = natom * sets * WIDTH2;
     const float *packed = task->pack, *spin = task->spin;
     float *acc = task->accs + (size_t)thr * stride;
+    memset(acc, 0, (size_t)stride * sizeof(float));
     float *cross = task->bufs + (size_t)thr * 2 * sets * WIDTH2, *ex = cross + sets * WIDTH2;
     FOR_EACH(source, task->next, natom) {
         const int ns = (int)atoms->cnts[source];
@@ -857,7 +858,6 @@ void gdft_coul_ex(const atoms_t *atoms, const float *total, const float *spin, c
     pair_offs(atoms, offs);
     float *packed = mem, *acc = packed + stride, *bufs = acc + nthreads * stride;
     memset(output, 0, (size_t)(sets * square) * sizeof(float));
-    memset(acc, 0, (size_t)(nthreads * stride) * sizeof(float));
     for (int64_t atom = 0; atom < natom; atom++)
         for (int64_t set = 0; set < sets; set++)
             nddo_gather(total + set * square, norb, atoms->offs[atom], atoms->offs[atom], (int)atoms->cnts[atom],
