@@ -193,6 +193,7 @@ set(_gdft_unit_tests
     scf/test_nddo
     geom/test_geom
     analysis/test_analysis
+    analysis/test_lotus
 )
 foreach(_tpath ${_gdft_unit_tests})
     get_filename_component(tname "${_tpath}" NAME)

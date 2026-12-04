@@ -4,6 +4,10 @@
 #include <stdint.h>
 
 #include "gdft/gdft_analysis.h"
+#include "gdft/gdft_boys.h"
+#include "gdft/gdft_coupling.h"
+#include "gdft/gdft_diel.h"
+#include "gdft/gdft_gmo.h"
 #include "gdft/gdft_basis.h"
 #include "gdft/gdft_becke.h"
 #include "gdft/gdft_chem.h"

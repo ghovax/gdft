@@ -437,7 +437,9 @@ enum {
     GDFT_PROP_MK = 64,
     GDFT_PROP_HIRSH = 128,
     GDFT_PROP_CM5 = 256,
-    GDFT_PROP_AIM = 512
+    GDFT_PROP_AIM = 512,
+    GDFT_PROP_DIEL = 1024,
+    GDFT_PROP_BOYS = 2048
 };
 typedef struct {
     double nmr_iso[512]; /* GIAO isotropic shielding (ppm) per atom */
@@ -452,6 +454,15 @@ typedef struct {
     int nbo_b_atm[1024]; /* (nbo_nbond, 2) bonded atom pairs */
     double nbo_b_occ[512]; /* bond occupancies */
     double nbo_e2_max; /* largest E(2) donor-acceptor interaction (kcal/mol) */
+    double diel_eps_inf; /* Shimazaki RPA isotropic static dielectric constant eps_inf (q = 0.001 bohr^-1) */
+    double diel_eps_sos; /* exact q -> 0 dipole SOS static dielectric constant */
+    double diel_volume; /* isodensity molecular volume in bohr^3 (rho > 1e-3) */
+    double diel_eps_atm[512]; /* atom-decomposed local dielectric constants */
+    double boys_spread; /* Foster-Boys localization functional L = sum_i |<i|r|i>|^2 */
+    int boys_nocc; /* number of localized occupied orbitals */
+    int boys_iters; /* Jacobi sweeps performed by Foster-Boys localization */
+    int boys_ncent[512]; /* assigned atomic center count per LMO */
+    int boys_cent[1024]; /* (boys_nocc, 2) primary bonded atom centers per LMO */
 } gdft_spec;
 
 /* analytic second derivatives of GDFT_FREQ in atomic units, in caller buffers */
@@ -642,6 +653,26 @@ int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *spec, gdft_work w
 /* Run rigid or relaxed PES scan along internal coordinate(s); writes coords_out and e_out (len >= nsteps + 1).
  * Returns 0 on success. */
 int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double *xyz_out, gdft_res *res);
+
+/* Shimazaki self-consistent dielectric-dependent hybrid (DDH) SCF options and results */
+typedef struct {
+    int kind; /* gdft_ddh_kind (GDFT_DDH_SVWN .. GDFT_DDH_DDFT_VWN) */
+    int sc_eps; /* 1: self-consistent eps_inf outer loop, 0: fixed eps_init */
+    int max_outer; /* max outer dielectric iterations (<= 0 uses 12) */
+    double eps_init; /* initial static dielectric constant (<= 1 uses 2.0) */
+    double eps_tol; /* convergence threshold on |eps_new - eps_old| (<= 0 uses 1e-3) */
+    double b_bechstedt; /* Bechstedt screening constant (<= 0 uses method default) */
+} gdft_ddh_opt;
+
+typedef struct {
+    double eps_inf, eps_sos, volume, omega;
+    double hyb_x, hyb_lr;
+    float w_slater, w_b88, w_vwn, w_lyp;
+    int outer_iters, converged;
+    double eps_atm[512];
+} gdft_ddh_res;
+
+int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dres, gdft_res *res);
 
 #ifdef __cplusplus
 }

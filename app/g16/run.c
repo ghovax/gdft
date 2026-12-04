@@ -235,6 +235,25 @@ static int run_driver(const gjf_job *in, const gdft_job *job, const g16_func *fu
             return st;
         return gdft_field_fd_run(job, 0.0, res->freq->polar);
     }
+    if (in->func >= GJF_DD_SVWN && in->func <= GJF_DDFT_VWN && in->work == GJF_SP && !in->freq) {
+        const gdft_ddh_opt dopt = {
+            .kind = (int)(in->func - GJF_DD_SVWN) + 1,
+            .sc_eps = 1,
+            .max_outer = 12,
+            .eps_init = 2.0,
+            .eps_tol = 1.0e-3,
+            .b_bechstedt = 0.0
+        };
+        gdft_ddh_res dres = { 0 };
+        const int st = gdft_ddh_run(job, &dopt, &dres, res);
+        if (!st && log && log->out) {
+            fprintf(log->out,
+                " Shimazaki DDH (%s): outer=%d conv=%d eps_inf=%9.5f eps_sos=%9.5f vol=%10.4f bohr^3 omega=%.5f hyb_x=%.5f hyb_lr=%.5f\n",
+                g16_func_name(in->func), dres.outer_iters, dres.converged, dres.eps_inf, dres.eps_sos, dres.volume,
+                dres.omega, dres.hyb_x, dres.hyb_lr);
+        }
+        return st;
+    }
     const gdft_work work = in->freq ? GDFT_FREQ
         : in->work == GJF_FORCE     ? GDFT_FORCE
         : in->work == GJF_STAB      ? (in->stab_opt ? GDFT_STAB_OPT : GDFT_STAB)
@@ -558,6 +577,28 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
                     g16_symbol(in->z[spec->nbo_b_atm[2 * b]]), spec->nbo_b_atm[2 * b] + 1,
                     g16_symbol(in->z[spec->nbo_b_atm[2 * b + 1]]), spec->nbo_b_atm[2 * b + 1] + 1,
                     spec->nbo_b_occ[b]);
+        }
+        if (in->prop_flags & GDFT_PROP_DIEL) {
+            fprintf(out, " Shimazaki Static Dielectric Function (RPA, q=0.001 bohr^-1):\n");
+            fprintf(out, "   Molecular Volume (rho > 1e-3) = %12.5f bohr^3\n", spec->diel_volume);
+            fprintf(out, "   Isotropic eps_inf (RPA)       = %12.6f\n", spec->diel_eps_inf);
+            fprintf(out, "   Isotropic eps_inf (SOS q->0)  = %12.6f\n", spec->diel_eps_sos);
+            for (int a = 0; a < in->natm && a < 512; a++)
+                fprintf(out, "   Atom %4d  %-2s   eps_a = %10.5f\n",
+                    a + 1, g16_symbol(in->z[a]), spec->diel_eps_atm[a]);
+        }
+        if (in->prop_flags & GDFT_PROP_BOYS) {
+            fprintf(out, " Foster-Boys Orbital Localization (nocc=%d, sweeps=%d, L=%.6f bohr^2):\n",
+                spec->boys_nocc, spec->boys_iters, spec->boys_spread);
+            for (int i = 0; i < spec->boys_nocc && i < 512; i++) {
+                if (spec->boys_ncent[i] >= 2)
+                    fprintf(out, "   LMO %4d: BD (%2s%d - %2s%d)\n", i + 1,
+                        g16_symbol(in->z[spec->boys_cent[2 * i]]), spec->boys_cent[2 * i] + 1,
+                        g16_symbol(in->z[spec->boys_cent[2 * i + 1]]), spec->boys_cent[2 * i + 1] + 1);
+                else if (spec->boys_ncent[i] == 1)
+                    fprintf(out, "   LMO %4d: LP/CR (%2s%d)\n", i + 1,
+                        g16_symbol(in->z[spec->boys_cent[2 * i]]), spec->boys_cent[2 * i] + 1);
+            }
         }
     }
     if (!status) {

@@ -134,6 +134,12 @@ static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
     [GJF_INDO] = { "INDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
     [GJF_CNDO] = { "CNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
     [GJF_DFTB] = { "DFTB", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
+    [GJF_DD_SVWN] = { "DD-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5f, 0.7071f }, 0.5 },
+    [GJF_DD_BLYP] = { "DD-BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.5f, 0.7071f }, 0.5 },
+    [GJF_DS_SVWN] = { "DS-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5f, 0.7071f }, 0.5 },
+    [GJF_DS_EX_VWN] = { "DS-EX-VWN", 0, 1, 0, { XC_LDA_C_VWN, 0 }, { GDFT_XC_LDA, 0 }, { 0.7071f, 0.0f }, 1.0 },
+    [GJF_DS_EX_LYP] = { "DS-EX-LYP", 1, 1, 0, { XC_GGA_C_LYP, 0 }, { GDFT_XC_GGA, 0 }, { 0.7071f, 0.0f }, 1.0 },
+    [GJF_DDFT_VWN] = { "DDFT-VWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.1f, 0.7071f }, 0.9 },
 };
 
 static void *xc_eval_fn(int level) {
@@ -231,11 +237,11 @@ static g16_func *func_open_sp(gjf_func id, const func_spec_t *sp) {
 }
 
 g16_func *g16_func_open(gjf_func id) {
-    if (id == GJF_HF || (id >= GJF_MP2 && id <= GJF_W1U) || id >= GJF_PM7) {
+    if (id == GJF_HF || (id >= GJF_MP2 && id <= GJF_W1U) || (id >= GJF_PM7 && id <= GJF_DFTB)) {
         g16_func *f = calloc(1, sizeof(*f));
         if (!f)
             return NULL;
-        f->func.hyb_x = (id >= GJF_PM7) ? 0.0 : 1.0, f->ufunc = f->func;
+        f->func.hyb_x = ((id >= GJF_PM7 && id <= GJF_DFTB)) ? 0.0 : 1.0, f->ufunc = f->func;
         return f;
     }
     return func_open_sp(id, &FUNC_SPECS[id]);
@@ -243,10 +249,23 @@ g16_func *g16_func_open(gjf_func id) {
 
 /* overlay 3 over BLYP: HF fraction with scaled Becke exchange and LYP correlation, as GetDFT scales them */
 g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap) {
-    if (!in->iop_custom || in->func != GJF_BLYP) {
+    if (!in->iop_custom || (in->func != GJF_BLYP && in->func != GJF_SVWN5)) {
         if (err && cap)
-            snprintf(err, cap, "IOp(3/76,3/78) needs BLYP");
+            snprintf(err, cap, "IOp(3/76,3/78) needs BLYP or SVWN");
         return NULL;
+    }
+    if (in->func == GJF_SVWN5) {
+        const func_spec_t sp = { "S+HF-VWN", 0, 2, 0,
+            { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA },
+            { (float)in->iop_dfx[0], (float)in->iop_dfx[2] }, (double)(in->iop_hfx + in->iop_sr_hfx) };
+        g16_func *f = func_open_sp(GJF_SVWN5, &sp);
+        if (f && in->iop_sr_hfx > 0.0 && in->iop_omega > 0.0) {
+            f->func.hyb_lr = -in->iop_sr_hfx;
+            f->func.omega = in->iop_omega;
+            f->ufunc.hyb_lr = -in->iop_sr_hfx;
+            f->ufunc.omega = in->iop_omega;
+        }
+        return f;
     }
     const func_spec_t sp = { "B+HF-LYP", 1, 2, 0,
         { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA },

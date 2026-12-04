@@ -92,6 +92,12 @@ typedef enum {
     GJF_INDO,
     GJF_CNDO,
     GJF_DFTB,
+    GJF_DD_SVWN,
+    GJF_DD_BLYP,
+    GJF_DS_SVWN,
+    GJF_DS_EX_VWN,
+    GJF_DS_EX_LYP,
+    GJF_DDFT_VWN,
     GJF_FUNC_COUNT
 } gjf_func;
 typedef enum { GJF_SP = 0,
@@ -226,10 +232,10 @@ typedef struct {
     int nmr_nsel; /* staged NMR selection count; 0 keeps the all-atom default */
     int nmr_sel_idx[GJF_MAXATM]; /* staged 0-based NMR atom indices from route Atoms=/NotAtoms= or section lines */ /* SCRF QConv/PDens thresholds; 0 keeps the engine defaults */
     /* overlay options from IOp(ov/op=value): raw values, 0 when the route names none */
-    int iop376, iop377, iop378, iop17, iop1152;
-    /* resolved custom DFT (overlay 3 over BLYP): 1 with the HF fraction and ScaDFX when present */
+    int iop376, iop377, iop378, iop3107, iop3119, iop3130, iop17, iop1152;
+    /* resolved custom DFT (overlay 3 over BLYP/SVWN): 1 with the HF fraction and ScaDFX when present */
     int iop_custom;
-    double iop_hfx, iop_dfx[4];
+    double iop_hfx, iop_sr_hfx, iop_omega, iop_dfx[4];
     /* resolved opt convergence (overlay 1 op 7): RMS-force threshold, 0 for the 3e-4 default */
     double opt_conv;
 } gjf_job;
