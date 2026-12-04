@@ -449,12 +449,21 @@ from pyscf_oracle import GEOM as _ORACLE_GEOM
 from pyscf_oracle import assert_sp_matches_pyscf as _assert_sp
 
 UHF_ROHF_FAST_CASES = [
-    ("o2_uhf_sto3g", "#p uhf/sto-3g", "o2", "sto-3g", "uhf", 0, 3, 5e-4),
-    ("o2_rohf_sto3g", "#p rohf/sto-3g", "o2", "sto-3g", "rohf", 0, 3, 5e-4),
-    ("oh_uhf_631g", "#p uhf/6-31g", "oh", "6-31g", "uhf", 0, 2, 5e-4),
-    ("ch3_rohf_631g", "#p rohf/6-31g", "ch3", "6-31g", "rohf", 0, 2, 5e-4),
-    ("fe_quintet_uhf", "#p uhf/sto-3g", "fe_atom", "sto-3g", "uhf", 0, 5, 2e-3),
-    ("nh4_2p_rohf_def2svp", "#p rohf/def2svp", "nh4", "def2-svp", "rohf", 2, 2, 5e-4),
+    ("o2_uhf_sto3g", "#p uhf/sto-3g", "o2", "sto-3g", "uhf", 0, 3, 1e-4),
+    ("o2_rohf_sto3g", "#p rohf/sto-3g", "o2", "sto-3g", "rohf", 0, 3, 1e-4),
+    ("oh_uhf_631g", "#p uhf/6-31g", "oh", "6-31g", "uhf", 0, 2, 1e-4),
+    ("ch3_rohf_631g", "#p rohf/6-31g", "ch3", "6-31g", "rohf", 0, 2, 1e-4),
+    ("fe_quintet_uhf", "#p uhf/sto-3g", "fe_atom", "sto-3g", "uhf", 0, 5, 1e-4),
+    (
+        "nh4_2p_rohf_def2svp",
+        "#p rohf/def2svp",
+        "nh4_d2d",
+        "def2-svp",
+        "rohf",
+        2,
+        2,
+        1e-4,
+    ),
 ]
 
 

@@ -14,15 +14,15 @@ if str(_COMMON) not in sys.path:
 from pyscf_oracle import GEOM, assert_sp_matches_pyscf, parse_scf, run_g16
 
 XC_FAST_CASES = [
-    ("h2o_svwn_631g", "#p svwn/6-31g", "h2o", "6-31g", "svwn", 0, 1, 1e-3),
-    ("h2o_pbe_631g", "#p pbepbe/6-31g", "h2o", "6-31g", "pbe", 0, 1, 1e-3),
-    ("h2o_pbe_def2tzvp_f", "#p pbepbe/def2tzvp", "h2o", "def2-tzvp", "pbe", 0, 1, 2e-3),
-    ("h2o_pbe0_631g", "#p pbe1pbe/6-31g", "h2o", "6-31g", "pbe0", 0, 1, 1e-3),
-    ("h2o_b3lyp_631g", "#p b3lyp/6-31g", "h2o", "6-31g", "b3lyp", 0, 1, 1e-3),
-    ("h2o_tpss_631g", "#p tpss/6-31g", "h2o", "6-31g", "tpss", 0, 1, 2e-3),
-    ("oh_upbe_631g", "#p upbepbe/6-31g", "oh", "6-31g", "upbe", 0, 2, 1e-3),
-    ("oh_upbe0_631g", "#p upbe1pbe/6-31g", "oh", "6-31g", "upbe0", 0, 2, 1e-3),
-    ("oh_ub3lyp_631g", "#p ub3lyp/6-31g", "oh", "6-31g", "ub3lyp", 0, 2, 1e-3),
+    ("h2o_svwn_631g", "#p svwn/6-31g", "h2o", "6-31g", "svwn", 0, 1, 2e-4),
+    ("h2o_pbe_631g", "#p pbepbe/6-31g", "h2o", "6-31g", "pbe", 0, 1, 2e-4),
+    ("h2o_pbe_def2tzvp_f", "#p pbepbe/def2tzvp", "h2o", "def2-tzvp", "pbe", 0, 1, 5e-4),
+    ("h2o_pbe0_631g", "#p pbe1pbe/6-31g", "h2o", "6-31g", "pbe0", 0, 1, 2e-4),
+    ("h2o_b3lyp_631g", "#p b3lyp/6-31g", "h2o", "6-31g", "b3lyp", 0, 1, 2e-4),
+    ("h2o_tpss_631g", "#p tpss/6-31g", "h2o", "6-31g", "tpss", 0, 1, 5e-4),
+    ("oh_upbe_631g", "#p upbepbe/6-31g", "oh", "6-31g", "upbe", 0, 2, 2e-4),
+    ("oh_upbe0_631g", "#p upbe1pbe/6-31g", "oh", "6-31g", "upbe0", 0, 2, 2e-4),
+    ("oh_ub3lyp_631g", "#p ub3lyp/6-31g", "oh", "6-31g", "ub3lyp", 0, 2, 2e-4),
     (
         "h2o_camb3lyp_631g",
         "#p cam-b3lyp/6-31g",
@@ -33,12 +33,12 @@ XC_FAST_CASES = [
         1,
         2e-3,
     ),
-    ("hf_wb97xd_631g", "#p wb97xd/6-31g", "hf", "6-31g", "wb97xd", 0, 1, 2e-3),
+    ("hf_wb97xd_631g", "#p wb97xd/6-31g", "hf", "6-31g", "wb97xd", 0, 1, 5e-4),
 ]
 
 ANTHRACENE_XC_CASES = [
-    ("anthracene_pbe_ccpvdz", "#p pbepbe/cc-pvdz", "pbe", 0, 1, 3e-3),
-    ("anthracene_b3lyp_ccpvdz", "#p b3lyp/cc-pvdz", "b3lyp", 0, 1, 3e-3),
+    ("anthracene_pbe_ccpvdz", "#p pbepbe/cc-pvdz", "pbe", 0, 1, 2e-4),
+    ("anthracene_b3lyp_ccpvdz", "#p b3lyp/cc-pvdz", "b3lyp", 0, 1, 2e-4),
     ("anthracene_cat_ub3lyp_ccpvdz", "#p ub3lyp/cc-pvdz", "ub3lyp", 1, 2, 3e-3),
     ("anthracene_tpss_ccpvdz", "#p tpss/cc-pvdz", "tpss", 0, 1, 5e-3),
     ("anthracene_camb3lyp_ccpvdz", "#p cam-b3lyp/cc-pvdz", "cam-b3lyp", 0, 1, 5e-3),

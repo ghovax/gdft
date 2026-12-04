@@ -14,10 +14,10 @@ if str(_COMMON) not in sys.path:
 from pyscf_oracle import GEOM, assert_sp_matches_pyscf
 
 CORE_RHF_CASES = [
-    ("h2_rhf_sto3g", "#p hf/sto-3g", "h2", "sto-3g", "hf", 0, 1, 5e-4, None, False),
-    ("lih_rhf_sto3g", "#p hf/sto-3g", "lih", "sto-3g", "hf", 0, 1, 5e-4, None, False),
-    ("h2o_rhf_sto3g", "#p hf/sto-3g", "h2o", "sto-3g", "hf", 0, 1, 5e-4, None, False),
-    ("h2o_rhf_631g", "#p hf/6-31g", "h2o", "6-31g", "hf", 0, 1, 5e-4, None, False),
+    ("h2_rhf_sto3g", "#p hf/sto-3g", "h2", "sto-3g", "hf", 0, 1, 1e-4, None, False),
+    ("lih_rhf_sto3g", "#p hf/sto-3g", "lih", "sto-3g", "hf", 0, 1, 1e-4, None, False),
+    ("h2o_rhf_sto3g", "#p hf/sto-3g", "h2o", "sto-3g", "hf", 0, 1, 1e-4, None, False),
+    ("h2o_rhf_631g", "#p hf/6-31g", "h2o", "6-31g", "hf", 0, 1, 1e-4, None, False),
     (
         "h2o_rhf_def2svp",
         "#p hf/def2svp",
@@ -42,11 +42,11 @@ CORE_RHF_CASES = [
         None,
         False,
     ),
-    ("nh3_rhf_sto3g", "#p hf/sto-3g", "nh3", "sto-3g", "hf", 0, 1, 5e-4, None, False),
-    ("ch4_rhf_sto3g", "#p hf/sto-3g", "ch4", "sto-3g", "hf", 0, 1, 5e-4, None, False),
-    ("co_rhf_sto3g", "#p hf/sto-3g", "co", "sto-3g", "hf", 0, 1, 5e-4, None, False),
-    ("n2_rhf_sto3g", "#p hf/sto-3g", "n2", "sto-3g", "hf", 0, 1, 5e-4, None, False),
-    ("nacl_rhf_sto3g", "#p hf/sto-3g", "nacl", "sto-3g", "hf", 0, 1, 1e-3, None, False),
+    ("nh3_rhf_sto3g", "#p hf/sto-3g", "nh3", "sto-3g", "hf", 0, 1, 1e-4, None, False),
+    ("ch4_rhf_sto3g", "#p hf/sto-3g", "ch4", "sto-3g", "hf", 0, 1, 1e-4, None, False),
+    ("co_rhf_sto3g", "#p hf/sto-3g", "co", "sto-3g", "hf", 0, 1, 1e-4, None, False),
+    ("n2_rhf_sto3g", "#p hf/sto-3g", "n2", "sto-3g", "hf", 0, 1, 1e-4, None, False),
+    ("nacl_rhf_sto3g", "#p hf/sto-3g", "nacl", "sto-3g", "hf", 0, 1, 2e-4, None, False),
     (
         "sch_rhf_sto3g_3d",
         "#p hf/sto-3g",
@@ -83,7 +83,7 @@ CORE_RHF_CASES = [
         None,
         False,
     ),
-    ("nh4_cation_631g", "#p hf/6-31g", "nh4", "6-31g", "hf", 1, 1, 5e-4, None, False),
+    ("nh4_cation_631g", "#p hf/6-31g", "nh4", "6-31g", "hf", 1, 1, 1e-4, None, False),
     (
         "hcl_ecp_lanl2dz",
         "#p hf/lanl2dz",
@@ -162,6 +162,6 @@ def test_anthracene_rhf_ccpvdz(g16_bin: str) -> None:
         GEOM["anthracene"],
         "cc-pvdz",
         "hf",
-        tol=2e-3,
+        tol=1e-4,
         timeout=180,
     )

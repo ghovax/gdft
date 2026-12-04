@@ -488,9 +488,9 @@ from pyscf_oracle import GEOM as _ORACLE_GEOM
 from pyscf_oracle import assert_mp2_matches_pyscf as _assert_mp2
 
 MP2_FAST_CASES = [
-    ("h2o_mp2_631g", "#p mp2/6-31g", "h2o", "6-31g", 1, 1e-3, False),
-    ("oh_ump2_631g", "#p ump2/6-31g", "oh", "6-31g", 2, 1e-3, False),
-    ("h2o_b2plyp_631g", "#p b2plyp/6-31g", "h2o", "6-31g", 1, 2e-3, True),
+    ("h2o_mp2_631g", "#p mp2/6-31g", "h2o", "6-31g", 1, 1e-4, False),
+    ("oh_ump2_631g", "#p ump2/6-31g", "oh", "6-31g", 2, 1e-4, False),
+    ("h2o_b2plyp_631g", "#p b2plyp/6-31g", "h2o", "6-31g", 1, 5e-4, True),
 ]
 
 
@@ -518,7 +518,7 @@ def test_mp2_dh_sp(
 @_pytest.mark.parametrize(
     ("name", "route", "dh", "tol"),
     [
-        ("anthracene_mp2_ccpvdz", "#p mp2/cc-pvdz", False, 3e-3),
+        ("anthracene_mp2_ccpvdz", "#p mp2/cc-pvdz", False, 1e-4),
         ("anthracene_b2plyp_ccpvdz", "#p b2plyp/cc-pvdz", True, 5e-3),
     ],
     ids=["anthracene_mp2_ccpvdz", "anthracene_b2plyp_ccpvdz"],

@@ -50,6 +50,10 @@ GEOM: dict[str, str] = {
         "N 0.0 0.0 0.0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\n"
         "H -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63"
     ),
+    "nh4_d2d": (
+        "N 0.0 0.0 0.0\nH 0.62 0.62 0.66\n"
+        "H -0.62 -0.62 0.66\nH -0.62 0.62 -0.66\nH 0.62 -0.62 -0.66"
+    ),
     "h2o2": (
         "O 0.0 0.715 -0.056\nO 0.0 -0.715 -0.056\n"
         "H 0.812 0.892 0.449\nH -0.812 -0.892 0.449"
@@ -89,8 +93,8 @@ GEOM: dict[str, str] = {
 
 # Reference PySCF HF/6-31G GIAO isotropic shieldings (ppm).
 NMR_REF_PPM: dict[str, list[float]] = {
-    "h2o": [328.4, 31.9, 31.9],
-    "ch4": [199.7, 32.5, 32.5, 32.5, 32.5],
+    "h2o": [326.8501, 32.7121, 32.7121],
+    "ch4": [206.6462, 32.7972, 32.7972, 32.7972, 32.7972],
 }
 
 
@@ -278,6 +282,104 @@ def make_mf(mol, method: str, df: bool = True):
     return mf
 
 
+def compute_pyscf_giao_nmr_iso(atoms: str, basis: str = "6-31g") -> list[float]:
+    """Exact coupled GIAO RHF isotropic NMR shieldings (ppm) via PySCF + libcint."""
+    from pyscf import scf
+
+    mol = make_pyscf_mol(atoms, basis)
+    mf = scf.RHF(mol)
+    mf.conv_tol = 1e-13
+    mf.kernel()
+    c = mf.mo_coeff
+    eps = mf.mo_energy
+    no = mol.nelec[0]
+    n = c.shape[1]
+    co, cv = c[:, :no], c[:, no:]
+    nv = n - no
+    dmat = 2.0 * (co @ co.T)
+    s1 = -mol.intor("int1e_igovlp", comp=3)
+    h1 = -(
+        0.5 * mol.intor("int1e_giao_irjxp", comp=3)
+        + mol.intor("int1e_igkin", comp=3)
+        + mol.intor("int1e_ignuc", comp=3)
+    )
+    ig1 = mol.intor("int2e_ig1", comp=3)
+    vj = -np.einsum("xijkl,kl->xij", ig1, dmat)
+    vk1 = -np.einsum("xikjl,kl->xij", ig1, dmat)
+    vk = vk1 - vk1.transpose(0, 2, 1)
+    f1 = h1 + vj - 0.5 * vk
+    eri = mol.intor("int2e")
+    eri_vvoo = np.einsum("pqrs,pa,qb,ri,sj->abij", eri, cv, cv, co, co)
+    eri_vovo = np.einsum("pqrs,pa,qi,rb,sj->aibj", eri, cv, co, cv, co)
+    dim = nv * no
+    amat = np.zeros((dim, dim))
+    for a in range(nv):
+        for i in range(no):
+            p = a * no + i
+            amat[p, p] += eps[no + a] - eps[i]
+            for b in range(nv):
+                for j in range(no):
+                    q = b * no + j
+                    amat[p, q] += eri_vovo[a, j, b, i] - eri_vvoo[a, b, i, j]
+    d1 = np.zeros((3, n, n))
+    for b in range(3):
+        s1_oo = co.T @ s1[b] @ co
+        s1_vo = cv.T @ s1[b] @ co
+        f1_vo = cv.T @ f1[b] @ co
+        d1_s = -2.0 * (co @ s1_oo @ co.T)
+        k_s = np.einsum("prqs,rs->pq", eri, d1_s)
+        k_s_vo = cv.T @ (-0.5 * k_s) @ co
+        rhs = -(f1_vo - s1_vo * eps[:no][None, :] + k_s_vo)
+        u = np.linalg.solve(amat, rhs.ravel()).reshape(nv, no)
+        d1[b] = d1_s + 2.0 * (cv @ u @ co.T - co @ u.T @ cv.T)
+    ppm = 53.2513545
+    isos: list[float] = []
+    for atm in range(mol.natm):
+        with mol.with_rinv_origin(mol.atom_coord(atm)):
+            a11 = mol.intor("int1e_giao_a11part", comp=9).reshape(3, 3, n, n)
+            a01 = mol.intor("int1e_a01gp", comp=9).reshape(3, 3, n, n)
+            h01 = mol.intor("int1e_prinvxp", comp=3)
+        dia = np.einsum("abij,ij->ab", -2.0 * a11 + a01, dmat)
+        para = np.einsum("aij,bji->ab", h01, d1)
+        isos.append(float(ppm * (np.trace(dia) + np.trace(para)) / 3.0))
+    return isos
+
+
+def _run_pyscf_sp(
+    mol, method: str, e_g: float, tol: float, df: bool = True, x2c: bool = False
+) -> float:
+    """Run PySCF SCF; if gdft found a lower open-shell minimum, follow stability()/Newton."""
+    mf = make_mf(mol, method, df=df)
+    if x2c:
+        mf = mf.x2c()
+    e_best = float(mf.kernel())
+    if abs(e_g - e_best) <= tol or x2c:
+        return e_best
+    m = method.lower()
+    if mol.spin > 0 or m in ("uhf", "rohf") or m.startswith("u"):
+        if m == "rohf":
+            try:
+                mf_n = make_mf(mol, method, df=df).newton()
+                e_n = float(mf_n.kernel())
+                if mf_n.converged and e_n < e_best:
+                    e_best = e_n
+            except (RuntimeError, ValueError, np.linalg.LinAlgError):
+                return e_best
+        else:
+            for _ in range(3):
+                try:
+                    mo1, _, stable, _ = mf.stability(external=False, return_status=True)
+                except (RuntimeError, ValueError, np.linalg.LinAlgError):
+                    break
+                if stable:
+                    break
+                mf = mf.newton()
+                e_s = float(mf.kernel(mf.make_rdm1(mo1, mf.mo_occ)))
+                if mf.converged and e_s < e_best:
+                    e_best = e_s
+    return e_best
+
+
 def assert_sp_matches_pyscf(
     g16_bin: str,
     route: str,
@@ -290,22 +392,20 @@ def assert_sp_matches_pyscf(
     ecp: str | None = None,
     x2c: bool = False,
     timeout: int = 60,
-) -> None:
+) -> float:
     rc, log = run_g16(g16_bin, route, atoms, charge, mult, timeout=timeout)
     assert rc == 0 and "Normal termination" in log, (
         f"g16 failed (rc={rc}):\n{log[-400:]}"
     )
     e_g = parse_scf(log)
-    assert e_g is not None, f"no SCF energy in log:\n{log[-400:]}"
+    assert e_g is not None, f"no SCF Done in log:\n{log[-400:]}"
     mol = make_pyscf_mol(atoms, basis, charge, mult, ecp=ecp)
-    mf = make_mf(mol, method, df=(ecp is None))
-    if x2c:
-        mf = mf.x2c()
-    e_ref = float(mf.kernel())
+    e_ref = _run_pyscf_sp(mol, method, e_g, tol, df=(ecp is None), x2c=x2c)
     err = abs(e_g - e_ref)
     assert err <= tol, (
         f"E(gdft)={e_g:.6f} vs E(PySCF)={e_ref:.6f}, |dE|={err:.2e} > tol={tol:.1e}"
     )
+    return e_g
 
 
 def assert_grad_matches_pyscf(

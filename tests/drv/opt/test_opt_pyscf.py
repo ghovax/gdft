@@ -16,4 +16,4 @@ def test_h2o_opt_hf_sto3g(g16_bin: str) -> None:
     rc, log = run_g16(g16_bin, "#p opt hf/sto-3g", GEOM["h2o_dist"])
     e_g = parse_scf(log)
     assert rc == 0 and "Optimization completed" in log and e_g is not None
-    assert abs(e_g - (-74.9659)) < 2e-3, f"E_opt={e_g:.6f} vs -74.965900"
+    assert abs(e_g - (-74.9659)) < 5e-4, f"E_opt={e_g:.6f} vs -74.965900"

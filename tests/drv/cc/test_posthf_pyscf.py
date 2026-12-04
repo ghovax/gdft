@@ -697,8 +697,8 @@ from pyscf_oracle import (
 )
 
 CC_FAST_CASES = [
-    ("h2o_ccsd_sto3g", "#p ccsd/sto-3g", "h2o", "sto-3g", "ccsd", 5e-4),
-    ("h2o_ccsdt_sto3g", "#p ccsd(t)/sto-3g", "h2o", "sto-3g", "ccsd(t)", 5e-4),
+    ("h2o_ccsd_sto3g", "#p ccsd/sto-3g", "h2o", "sto-3g", "ccsd", 1e-4),
+    ("h2o_ccsdt_sto3g", "#p ccsd(t)/sto-3g", "h2o", "sto-3g", "ccsd(t)", 1e-4),
     ("lih_eomccsd_sto3g", "#p eomccsd/sto-3g", "lih", "sto-3g", "eom", 0.05),
 ]
 
