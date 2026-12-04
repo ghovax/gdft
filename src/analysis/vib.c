@@ -8,11 +8,6 @@
 #include <stdint.h>
 #include <string.h>
 
-static const double _KB_J = 1.380649e-23;
-static const double _H_JS = 6.62607015e-34;
-static const double _J_PER_EH = 4.3597447222071e-18;
-static const double _KG_PER_DA = 1.66053906660e-27;
-static const double _M_PER_BOHR = 5.29177210903e-11;
 static const double _GRIMME_B_AV = 1.0e-44;
 static const double _VIB_WN_CUT = 1.0;
 static const double _VIB_EXP_CUT = 500.0;
@@ -271,14 +266,14 @@ int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const float *masses, co
         *out_ent = 0.0;
         return 0;
     }
-    const double kb_eh = _KB_J / _J_PER_EH;
+    const double kb_eh = GDFT_BOLTZMANN_JK / GDFT_HARTREE_J;
 
     double prin[3], axes[9];
     if (gdft_inertia(blas, natom, masses, xyz, prin, axes))
         return 1;
 
-    const double inert_scl = _KG_PER_DA * (_M_PER_BOHR * _M_PER_BOHR);
-    const double fac = 8.0 * M_PI * M_PI * _KB_J * temp / (_H_JS * _H_JS);
+    const double inert_scl = GDFT_DALTON_KG * (GDFT_BOHR_M * GDFT_BOHR_M);
+    const double fac = 8.0 * M_PI * M_PI * GDFT_BOLTZMANN_JK * temp / (GDFT_PLANCK_JS * GDFT_PLANCK_JS);
     if (prin[0] < lin_tol) {
         const double q_rot = fac * (prin[2] * inert_scl) / (double)sym_num;
         *out_e = kb_eh * temp;
@@ -300,7 +295,7 @@ void gdft_vib_terms(int64_t nmodes, const float *wnums, double temp,
         *out_ent = 0.0;
         return;
     }
-    const double kb_eh = _KB_J / _J_PER_EH;
+    const double kb_eh = GDFT_BOLTZMANN_JK / GDFT_HARTREE_J;
     const double boltzmann_e = kb_eh * temp;
 
     double e_tot = 0.0;
@@ -321,9 +316,9 @@ void gdft_vib_terms(int64_t nmodes, const float *wnums, double temp,
         }
         if (quasi_rrho_cut > 0.0) {
             const double freq_hz = quantum * hz_per_eh;
-            const double ref_mom = _H_JS / (8.0 * M_PI * M_PI * freq_hz);
+            const double ref_mom = GDFT_PLANCK_JS / (8.0 * M_PI * M_PI * freq_hz);
             const double eff_mom = (ref_mom * _GRIMME_B_AV) / (ref_mom + _GRIMME_B_AV);
-            const double rotor_ent = kb_eh * (0.5 + log(sqrt(8.0 * M_PI * M_PI * M_PI * eff_mom * _KB_J * temp / (_H_JS * _H_JS))));
+            const double rotor_ent = kb_eh * (0.5 + log(sqrt(8.0 * M_PI * M_PI * M_PI * eff_mom * GDFT_BOLTZMANN_JK * temp / (GDFT_PLANCK_JS * GDFT_PLANCK_JS))));
             const double rat_cut = quasi_rrho_cut / wn;
             const double wt = 1.0 / (1.0 + rat_cut * rat_cut * rat_cut * rat_cut);
             ent_tot += wt * harm_ent + (1.0 - wt) * rotor_ent;

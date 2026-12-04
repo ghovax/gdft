@@ -201,6 +201,7 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const float *d0,
 void gdft_solv_close(struct gdft_solv *s);
 double gdft_smd_radius(int z, double alpha);
 int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
+int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess);
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
     int allow_cosx, gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);

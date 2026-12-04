@@ -312,8 +312,11 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
         return snprintf(err, cap, "unknown basis set %s", key), NULL;
     if (set->nelem)
         return set;
+    const char *bdir = getenv("GDFT_BASIS_DIR");
+    if (!bdir || !bdir[0])
+        bdir = G16_BASIS_DIR;
     char path[G16_PATH];
-    snprintf(path, sizeof(path), "%s/%s", G16_BASIS_DIR, set->file);
+    snprintf(path, sizeof(path), "%s/%s", bdir, set->file);
     char *text = file_text(path);
     if (!text)
         return snprintf(err, cap, "cannot read the basis set file %s", path), NULL;
@@ -331,7 +334,7 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
     if (got)
         return set->nelem = 0, NULL;
     if (set->ecp_file) {
-        snprintf(path, sizeof(path), "%s/%s", G16_BASIS_DIR, set->ecp_file);
+        snprintf(path, sizeof(path), "%s/%s", bdir, set->ecp_file);
         char *etext = file_text(path);
         if (!etext)
             return snprintf(err, cap, "cannot read the ECP file %s", path), set->nelem = 0, NULL;

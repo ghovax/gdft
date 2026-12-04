@@ -67,7 +67,7 @@ if(GDFT_OPT_REMARKS AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     target_compile_options(gdft PRIVATE -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-unroll)
 endif()
 # the metric factorization and the optimizer need the written order of operations
-set_source_files_properties(src/integrals/metric.c src/drv/opt.c src/drv/opt_hess.c src/drv/ic.c
+set_source_files_properties(src/integrals/metric.c src/drv/opt/opt.c src/drv/opt/hess.c src/drv/opt/ic.c
     PROPERTIES COMPILE_OPTIONS "-fno-associative-math;-fsigned-zeros;-ftrapping-math")
 
 # Direct binding inside the shared library: no interposition, no procedure-linkage calls between its own functions.
@@ -357,7 +357,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     # test and as the library the oracle loads
     if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/mp2/test_mp2_parts.c")
         get_target_property(_probe_lib gdft SOURCES)
-        list(FILTER _probe_lib EXCLUDE REGEX "drv/mp2_hess(_df)?\\.c$")
+        list(FILTER _probe_lib EXCLUDE REGEX "drv/mp2/hess(_df)?\\.c$")
         get_target_property(_probe_app gdft_app_obj SOURCES)
         get_target_property(_probe_gjf gdft_gjf SOURCES)
         add_library(mp2_probe_obj OBJECT ${_probe_lib} ${_probe_app} ${_probe_gjf})
