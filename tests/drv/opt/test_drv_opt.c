@@ -338,6 +338,48 @@ static void t_drv_irc_suite(void) {
 }
 
 
+static void t_drv_scan_dihedral(void) {
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    /* Rigid bond + angle scan on H2O, relaxed bond scan on H2, dihedral scan + GIC on H2O2 */
+    static const char *SCANS[4] = {
+        "# hf/sto-3g scan nosymm\n\nw\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\nB 1 2 S 2 0.05\n\n",
+        "# hf/sto-3g scan nosymm\n\nw\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\nA 2 1 3 S 2 5.0\n\n",
+        "# hf/sto-3g opt=modredundant nosymm\n\nh2o\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\nB 1 2 S 2 0.05\n\n",
+        "# hf/sto-3g scan nosymm\n\nh2o2\n\n0 1\nH 0.86 0.65 0.0\nO 0.0 0.72 0.0\nO 0.0 -0.72 0.0\nH -0.86 -0.65 0.4\n\nD 1 2 3 4 S 2 10.0\n\n",
+    };
+    for (int i = 0; i < 4; i++) {
+        const char *cur = SCANS[i];
+        gjf_job sin;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &sin, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &sin, hf, 2, err, sizeof(err)), 0);
+        job.opt_maxit = 3;
+        double coords[3] = { 0 }, energies[3] = { 0 }, xyz_out[3 * 12] = { 0 };
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_scan_run(&job, coords, energies, xyz_out, &res), 0);
+        ASSERT_TRUE(isfinite(energies[0]) && isfinite(energies[2]));
+    }
+    /* Dihedral GIC constraint (ic_dihedral in src/drv/opt/gic.c) */
+    {
+        const char *GIC_D = "# hf/sto-3g opt=(gic,maxcycles=2) nosymm\n\nh2o2\n\n0 1\n"
+                            "H 0.86 0.65 0.0\nO 0.0 0.72 0.0\nO 0.0 -0.72 0.0\nH -0.86 -0.65 0.4\n\n"
+                            "D(1,2,3,4) Freeze\n\n";
+        const char *cur = GIC_D;
+        gjf_job gin;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &gin, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &gin, hf, 2, err, sizeof(err)), 0);
+        double xyz_f[12] = { 0 };
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_opt_run(&job, xyz_f, NULL, NULL, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy));
+    }
+    g16_func_close(hf);
+}
+
 int main(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
     if (!f)
@@ -350,6 +392,7 @@ int main(void) {
     t_drv_irc();
     t_drv_irc_suite();
     opt_coords_match_geometry(f);
+    t_drv_scan_dihedral();
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

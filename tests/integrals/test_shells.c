@@ -359,5 +359,22 @@ int main(void) {
     ASSERT_TRUE(isfinite(out3_full[0]) && isfinite(out3_pack[0]) && isfinite(orb_r[0]));
 
     chk_fit_grad(&bl, atm, bas, env);
+    {
+        /* gdft_sum_mats and gdft_trans_dens */
+        const double ms[2 * 4] = { 1.0, 2.0, 3.0, 4.0, 5.0, -1.0, 0.5, 2.0 };
+        double tot[4] = { 0 };
+        gdft_sum_mats(ms, 2, 2, tot);
+        ASSERT_NEAR(tot[0], 6.0, 1e-12);
+        ASSERT_NEAR(tot[1], 1.0, 1e-12);
+        ASSERT_NEAR(tot[2], 3.5, 1e-12);
+        ASSERT_NEAR(tot[3], 6.0, 1e-12);
+        const double lft[2 * 4] = { 1.0, 0.0, 0.0, 2.0, 0.5, 1.0, -1.0, 0.5 };
+        const double rgt[2 * 4] = { 2.0, 1.0, 0.0, 1.0, 1.0, 0.0, 2.0, 1.0 };
+        double trns[2 * 4] = { 0 }, trans[2 * 4] = { 0 };
+        gdft_trans_dens(lft, rgt, 2, 2, 2, trns, trans, 2);
+        ASSERT_NEAR(trns[0], 2.0, 1e-12);
+        ASSERT_NEAR(trans[0], 2.0, 1e-12);
+        ASSERT_NEAR(trans[3], 2.0, 1e-12);
+    }
     return _gdft_nfail ? 1 : 0;
 }

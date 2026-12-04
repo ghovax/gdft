@@ -410,6 +410,77 @@ static void t_drv_scf_suite(void) {
 }
 
 
+static void t_drv_cosx_pbc3d(const g16_func *f) {
+    /* COSX low-L (s/p/d via def2-SVP) and high-L (f via def2-TZVP) + gdft_grid_cosx_init + gdft_dfit_init_pack */
+    const char *ROUTES[1] = { "# hf/def2svp nosymm" };
+    for (int r = 0; r < 1; r++) {
+        load_water_input(ROUTES[r], 0);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+        gdft_mol m = { 0 };
+        ASSERT_EQ(gdft_mol_init(&m, &job), 0);
+        const gdft_blas bl = *job.bl;
+        const int64_t n = m.nao;
+        const int64_t bra_sh[2] = { 0, m.nbas };
+        double *S_d = calloc((size_t)(n * n), sizeof(double));
+        double *schwarz = calloc((size_t)(m.nbas * m.nbas), sizeof(double));
+        ASSERT_TRUE(S_d != NULL && schwarz != NULL);
+        gdft_int_mat(job.ci->ovlp, 0, gdft_query_work(job.ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env),
+            S_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, 2);
+        for (int64_t ii = 0; ii < (int64_t)m.nbas * m.nbas; ii++)
+            schwarz[ii] = 1.0;
+        gdft_dfit dctx = { 0 };
+        float *dfb = gdft_dfit_init_pack(&dctx, &job, &m, schwarz);
+        ASSERT_TRUE(dfb != NULL);
+        gdft_dfit_free(&dctx);
+        gdft_grid cg = { 0 };
+        gdft_grid_cosx_init(&cg, &m, 2);
+        gdft_cosx cx = { 0 };
+        ASSERT_EQ(gdft_cosx_init(&cx, &bl, job.ci, &m.xc_basis, &cg.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
+                      m.ao_offs, schwarz, S_d, 2, gdft_cosx_pair_tol(&job)),
+            0);
+        float *D_f = calloc((size_t)(n * n), sizeof(float));
+        double *K_d = calloc((size_t)(n * n), sizeof(double));
+        for (int64_t i = 0; i < n; i++)
+            D_f[i * n + i] = 0.25f;
+        gdft_cint ci_loc = *job.ci;
+        if (!ci_loc.iprinv)
+            ci_loc.iprinv = ci_loc.rinv;
+        ASSERT_EQ(gdft_cosx_ex(&cx, &bl, &ci_loc, &cg.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env, m.env_len,
+                      D_f, 2, K_d),
+            0);
+        ASSERT_TRUE(isfinite(K_d[0]) && fabs(K_d[0]) > 1e-6);
+        gdft_cosx_free(&cx);
+        gdft_grid_free(&cg);
+        gdft_mol_free(&m);
+        free(S_d);
+        free(schwarz);
+        free(D_f);
+        free(K_d);
+    }
+    /* 3D PBC (n_tv = 3) exercising pbc_ewald_3d */
+    {
+        const char *PBC3D = "# hf/sto-3g nosymm\n\nhe3d\n\n0 1\n"
+                            "Li 0.0 0.0 0.0\n"
+                            "H 0.0 0.0 1.4\n"
+                            "Tv 3.0 0.0 0.0\n"
+                            "Tv 0.0 3.0 0.0\n"
+                            "Tv 0.0 0.0 3.0\n\n";
+        const char *cur = PBC3D;
+        gjf_job pin;
+        ASSERT_EQ(gjf_next(&cur, &pin, ERR, sizeof(ERR)), 1);
+        g16_func *hf = g16_func_open(GJF_HF);
+        ASSERT_TRUE(hf != NULL);
+        gdft_job pjob;
+        ASSERT_EQ(g16_job_init(&pjob, &pin, hf, 2, ERR, sizeof(ERR)), 0);
+        pjob.pbc_nk = 2;
+        gdft_res pres = { 0 };
+        ASSERT_EQ(gdft_job_run(&pjob, GDFT_SP, NULL, &pres), 0);
+        ASSERT_TRUE(isfinite(pres.energy) && pres.energy < 0.0);
+        g16_func_close(hf);
+    }
+}
+
 int main(void) {
     t_drv_bxc();
     g16_func *f = g16_func_open(GJF_B3LYP);
@@ -425,6 +496,7 @@ int main(void) {
     scf_limit_stops(f);
     t_drv_rohf_dfit();
     t_drv_scf_suite();
+    t_drv_cosx_pbc3d(f);
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

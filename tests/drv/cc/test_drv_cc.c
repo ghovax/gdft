@@ -609,6 +609,68 @@ static void t_drv_posthf_suite(void) {
 }
 
 
+static void t_drv_cc_grad_cas(void) {
+    /* CCSD, CISD, CCSD(T), and CAS(2,2) analytic gradients (cc_grad_core, gdft_posthf_cc_grad, gdft_posthf_grad_from_rdm) */
+    static const char *CASES[5] = {
+        "# ccsd/sto-3g force nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n",
+        "# cisd/sto-3g force nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n",
+        "# ccsd(t)/sto-3g force nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n",
+        "# ccsd/sto-3g force nosymm\n\nlih\n\n0 1\nLi 0 0 0\nH 0 0 1.60\n\n",
+        "# casscf(2,2)/sto-3g force nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.90\n\n",
+    };
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    for (int i = 0; i < 5; i++) {
+        const char *cur = CASES[i];
+        gjf_job cin;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &cin, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &cin, hf, 2, err, sizeof(err)), 0);
+        double grad[6] = { 0 };
+        gdft_res res = { .grad = grad };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy) && isfinite(grad[2]) && isfinite(grad[5]));
+        ASSERT_NEAR(grad[2] + grad[5], 0.0, 1e-4);
+    }
+    /* Finite-difference check on H2 CCSD/STO-3G gradient */
+    {
+        const double r0 = 0.74, dr = 1e-3;
+        double ep = 0.0, em = 0.0, ec = 0.0;
+        ASSERT_EQ(posthf_point(GJF_HF, "ccsd", "H", "H", r0 + dr, 0, &ep, &ec), 0);
+        ASSERT_EQ(posthf_point(GJF_HF, "ccsd", "H", "H", r0 - dr, 0, &em, &ec), 0);
+        const double fd = (ep - em) / (2.0 * dr * 1.8897261246257702);
+        const char *cur = CASES[0];
+        gjf_job cin;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &cin, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &cin, hf, 2, err, sizeof(err)), 0);
+        double grad[6] = { 0 };
+        gdft_res res = { .grad = grad };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+        ASSERT_TRUE(isfinite(grad[5]) && isfinite(fd) && fabs(grad[5] - fd) < 0.02);
+    }
+    /* CAS(6,7)/STO-3G on H2O (ndet = C(7,3)^2 = 1225 > 512 -> ci_hmatvec_blk block-Davidson) */
+    {
+        const char *CAS7 = "# casscf(8,7)/3-21g nosymm\n\nw\n\n0 1\n"
+                           "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n";
+        const char *cur = CAS7;
+        gjf_job cin;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &cin, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &cin, hf, 2, err, sizeof(err)), 0);
+        job.cas_maxcyc = 2;
+        job.cas_conv = 1.0f;
+        job.cas_nroot = 2;
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy) && res.energy < -74.0);
+    }
+    g16_func_close(hf);
+}
+
 int main(void) {
     t_drv_posthf_2e();
     t_drv_cisd_norm();
@@ -630,5 +692,6 @@ int main(void) {
     t_drv_posthf_suite();
     t_drv_eom();
     t_drv_eom_caps();
+    t_drv_cc_grad_cas();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
