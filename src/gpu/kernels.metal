@@ -126,6 +126,51 @@ kernel void gdft_transpose_pni(
     out_npi[dst] = in_pni[src];
 }
 
+kernel void gdft_transpose_onv(
+    device const float *in_onv [[buffer(0)]],
+    device float *out_ovn [[buffer(1)]],
+    constant uint &nocc [[buffer(2)]],
+    constant uint &naux [[buffer(3)]],
+    constant uint &nvirt [[buffer(4)]],
+    uint3 gid [[thread_position_in_grid]]) {
+    uint p = gid.x;
+    uint a = gid.y;
+    uint i = gid.z;
+    if (i >= nocc || a >= nvirt || p >= naux) return;
+    out_ovn[(i * nvirt + a) * naux + p] = in_onv[(i * naux + p) * nvirt + a];
+}
+
+kernel void gdft_pack_r_batch(
+    device const float *in_cnk [[buffer(0)]],
+    device float *out_nck [[buffer(1)]],
+    constant uint &cnt [[buffer(2)]],
+    constant uint &n [[buffer(3)]],
+    constant uint &k [[buffer(4)]],
+    uint3 gid [[thread_position_in_grid]]) {
+    uint j = gid.x;
+    uint c = gid.y;
+    uint mu = gid.z;
+    if (mu >= n || c >= cnt || j >= k) return;
+    out_nck[(mu * cnt + c) * k + j] = in_cnk[(c * n + mu) * k + j];
+}
+
+kernel void gdft_unpack_half_batch(
+    device const float *in_flat [[buffer(0)]],
+    device float *out_half [[buffer(1)]],
+    constant uint &naux [[buffer(2)]],
+    constant uint &n [[buffer(3)]],
+    constant uint &cw [[buffer(4)]],
+    constant uint &k [[buffer(5)]],
+    constant uint &cl [[buffer(6)]],
+    uint3 gid [[thread_position_in_grid]]) {
+    uint j = gid.x;
+    uint p = gid.y;
+    uint mu = gid.z;
+    if (mu >= n || p >= naux || j >= k) return;
+    uint cwk = cw * k;
+    out_half[(mu * naux + p) * k + j] = in_flat[(p * n + mu) * cwk + cl * k + j];
+}
+
 kernel void gdft_mp2_e2_reduce(
     device const float *k_batch [[buffer(0)]],
     device const int *pair_ij [[buffer(1)]],
@@ -157,8 +202,7 @@ kernel void gdft_mp2_e2_reduce(
         uint b = idx - a * nvirt;
         float kab = kmat[idx];
         float kba = kmat[b * nvirt + a];
-        float denom = eij - eps_virt[a] - eps_virt[b];
-        float inv_d = 1.0f / denom;
+        float inv_d = 1.0f / (eij - eps_virt[a] - eps_virt[b]);
         acc_os = fma(kab * kab, inv_d, acc_os);
         acc_ss = fma(kab * (kab - kba), inv_d, acc_ss);
     }
@@ -181,6 +225,116 @@ kernel void gdft_mp2_e2_reduce(
     }
 }
 
+kernel void gdft_mp2_e2_block(
+    device const float *k_blk [[buffer(0)]],
+    device const float *eps_occ [[buffer(1)]],
+    device const float *eps_virt [[buffer(2)]],
+    device float *out_os [[buffer(3)]],
+    device float *out_ss [[buffer(4)]],
+    constant uint &i0 [[buffer(5)]],
+    constant uint &bi [[buffer(6)]],
+    constant uint &j0 [[buffer(7)]],
+    constant uint &bj [[buffer(8)]],
+    constant uint &nvirt [[buffer(9)]],
+    constant uint &pair_offset [[buffer(10)]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint tg_size [[threads_per_threadgroup]],
+    uint simd_lane [[thread_index_in_simdgroup]],
+    uint simd_id [[simdgroup_index_in_threadgroup]],
+    uint num_simds [[simdgroups_per_threadgroup]]) {
+    uint li, lj;
+    if (i0 == j0) {
+        uint rem = tgid;
+        li = 0u;
+        while (li < bi && rem >= (bi - li)) {
+            rem -= (bi - li);
+            li++;
+        }
+        if (li >= bi) return;
+        lj = li + rem;
+    } else {
+        if (tgid >= bi * bj) return;
+        li = tgid / bj;
+        lj = tgid - li * bj;
+    }
+    threadgroup float sm_os[32];
+    threadgroup float sm_ss[32];
+    uint gi = i0 + li;
+    uint gj = j0 + lj;
+    float sym_wt = (gi == gj) ? 1.0f : 2.0f;
+    float eij = eps_occ[gi] + eps_occ[gj];
+    uint ldk = bj * nvirt;
+    uint row_base = li * nvirt;
+    uint col_base = lj * nvirt;
+    float acc_os = 0.0f;
+    float acc_ss = 0.0f;
+    for (uint a = simd_id; a < nvirt; a += num_simds) {
+        float eija = eij - eps_virt[a];
+        device const float *row_a = k_blk + (row_base + a) * ldk + col_base;
+        if (simd_lane == 0u) {
+            float kaa = row_a[a];
+            acc_os = fma(kaa * kaa, 1.0f / (eija - eps_virt[a]), acc_os);
+        }
+        for (uint b = a + 1u + simd_lane; b < nvirt; b += 32u) {
+            float kab = row_a[b];
+            float kba = k_blk[(row_base + b) * ldk + col_base + a];
+            float inv_d = 1.0f / (eija - eps_virt[b]);
+            float diff = kab - kba;
+            acc_os = fma(fma(kab, kab, kba * kba), inv_d, acc_os);
+            acc_ss = fma(diff * diff, inv_d, acc_ss);
+        }
+    }
+    acc_os = simd_sum(acc_os);
+    acc_ss = simd_sum(acc_ss);
+    if (simd_lane == 0u) {
+        sm_os[simd_id] = acc_os;
+        sm_ss[simd_id] = acc_ss;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (simd_id == 0u) {
+        float vos = (simd_lane < num_simds) ? sm_os[simd_lane] : 0.0f;
+        float vss = (simd_lane < num_simds) ? sm_ss[simd_lane] : 0.0f;
+        vos = simd_sum(vos);
+        vss = simd_sum(vss);
+        if (simd_lane == 0u) {
+            out_os[pair_offset + tgid] = sym_wt * vos;
+            out_ss[pair_offset + tgid] = sym_wt * vss;
+        }
+    }
+}
+
+kernel void gdft_mp2_pair_amp(
+    device const float *k_blk [[buffer(0)]],
+    device const float *eps_occ [[buffer(1)]],
+    device const float *eps_virt [[buffer(2)]],
+    device float *t_out [[buffer(3)]],
+    device float *tt_out [[buffer(4)]],
+    constant uint &i0 [[buffer(5)]],
+    constant uint &bi [[buffer(6)]],
+    constant uint &j0 [[buffer(7)]],
+    constant uint &bj [[buffer(8)]],
+    constant uint &nvirt [[buffer(9)]],
+    constant uint &has_tt [[buffer(10)]],
+    uint3 gid [[thread_position_in_grid]]) {
+    uint b = gid.x;
+    uint a = gid.y;
+    uint p = gid.z;
+    if (b >= nvirt || a >= nvirt || p >= bi * bj) return;
+    uint li = p / bj;
+    uint lj = p - li * bj;
+    uint ldk = bj * nvirt;
+    uint idx = (li * nvirt + a) * ldk + lj * nvirt + b;
+    float inv_d = 1.0f / (eps_occ[i0 + li] + eps_occ[j0 + lj] - eps_virt[a] - eps_virt[b]);
+    float tab = k_blk[idx] * inv_d;
+    t_out[idx] = tab;
+    if (has_tt) {
+        uint idx_t = (li * nvirt + b) * ldk + lj * nvirt + a;
+        float tba = k_blk[idx_t] * inv_d;
+        tt_out[idx] = fma(2.0f, tab, -tba);
+    }
+}
+
 kernel void gdft_xc_rho_grad(
     device const float *phi [[buffer(0)]],
     device const float *dphi_x [[buffer(1)]],
@@ -192,7 +346,37 @@ kernel void gdft_xc_rho_grad(
     constant uint &n [[buffer(7)]],
     constant uint &np [[buffer(8)]],
     constant uint &is_gga [[buffer(9)]],
-    uint p [[thread_position_in_grid]]) {
+    uint gid [[thread_position_in_grid]]) {
+    if ((np & 3u) == 0u) {
+        uint np4 = np >> 2u;
+        if (gid >= np4) return;
+        device const float4 *phi4 = (device const float4 *)phi;
+        device const float4 *dx4 = (device const float4 *)dphi_x;
+        device const float4 *dy4 = (device const float4 *)dphi_y;
+        device const float4 *dz4 = (device const float4 *)dphi_z;
+        device const float4 *xm4 = (device const float4 *)xmat;
+        float4 r = float4(0.0f);
+        float4 gx = float4(0.0f), gy = float4(0.0f), gz = float4(0.0f);
+        for (uint mu = 0u; mu < n; mu++) {
+            uint idx = mu * np4 + gid;
+            float4 xv = xm4[idx];
+            r = fma(phi4[idx], xv, r);
+            if (is_gga) {
+                gx = fma(dx4[idx], xv, gx);
+                gy = fma(dy4[idx], xv, gy);
+                gz = fma(dz4[idx], xv, gz);
+            }
+        }
+        ((device float4 *)rho_out)[gid] = r;
+        if (is_gga) {
+            device float4 *g4 = (device float4 *)grad_out;
+            g4[gid] = 2.0f * gx;
+            g4[np4 + gid] = 2.0f * gy;
+            g4[2u * np4 + gid] = 2.0f * gz;
+        }
+        return;
+    }
+    uint p = gid;
     if (p >= np) return;
     float r = 0.0f;
     float gx = 0.0f, gy = 0.0f, gz = 0.0f;
@@ -228,9 +412,28 @@ kernel void gdft_xc_weight_phi(
     constant uint &np [[buffer(10)]],
     constant uint &is_gga [[buffer(11)]],
     uint2 gid [[thread_position_in_grid]]) {
-    uint p = gid.x;
     uint mu = gid.y;
-    if (p >= np || mu >= n) return;
+    if (mu >= n) return;
+    if ((np & 3u) == 0u) {
+        uint np4 = np >> 2u;
+        uint p4 = gid.x;
+        if (p4 >= np4) return;
+        uint idx = mu * np4 + p4;
+        float4 wr = ((device const float4 *)w_rho)[p4];
+        float4 ph = ((device const float4 *)phi)[idx];
+        if (is_gga) {
+            float4 v = 0.5f * wr * ph;
+            v = fma(((device const float4 *)w_gx)[p4], ((device const float4 *)dphi_x)[idx], v);
+            v = fma(((device const float4 *)w_gy)[p4], ((device const float4 *)dphi_y)[idx], v);
+            v = fma(((device const float4 *)w_gz)[p4], ((device const float4 *)dphi_z)[idx], v);
+            ((device float4 *)wphi_out)[idx] = v;
+        } else {
+            ((device float4 *)wphi_out)[idx] = wr * ph;
+        }
+        return;
+    }
+    uint p = gid.x;
+    if (p >= np) return;
     uint idx = mu * np + p;
     if (is_gga) {
         float v = 0.5f * w_rho[p] * phi[idx];
@@ -248,8 +451,89 @@ kernel void gdft_symmetrize_add_t(
     device float *out_mat [[buffer(1)]],
     constant uint &n [[buffer(2)]],
     uint2 gid [[thread_position_in_grid]]) {
-    uint col = gid.x;
-    uint row = gid.y;
-    if (row >= n || col >= n) return;
-    out_mat[row * n + col] = in_mat[row * n + col] + in_mat[col * n + row];
+    uint j = gid.x;
+    uint i = gid.y;
+    if (i >= n || j >= n) return;
+    out_mat[i * n + j] = in_mat[i * n + j] + in_mat[j * n + i];
+}
+
+kernel void gdft_reduce_sum_sym(
+    device const float *partials [[buffer(0)]],
+    device float *out_mat [[buffer(1)]],
+    constant uint &n [[buffer(2)]],
+    constant uint &nchunks [[buffer(3)]],
+    constant uint &add_transpose [[buffer(4)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    uint j = gid.x;
+    uint i = gid.y;
+    if (i >= n || j >= n) return;
+    uint nn = n * n;
+    uint ij = i * n + j;
+    uint ji = j * n + i;
+    float acc = 0.0f;
+    for (uint c = 0u; c < nchunks; c++) {
+        acc += partials[c * nn + ij];
+        if (add_transpose) {
+            acc += partials[c * nn + ji];
+        }
+    }
+    out_mat[ij] = acc;
+}
+
+kernel void gdft_transpose_pin(
+    device const float *in_pnk [[buffer(0)]],
+    device float *out_pkn [[buffer(1)]],
+    constant uint &naux [[buffer(2)]],
+    constant uint &n [[buffer(3)]],
+    constant uint &k [[buffer(4)]],
+    uint3 gid [[thread_position_in_grid]]) {
+    uint mu = gid.x;
+    uint i = gid.y;
+    uint p = gid.z;
+    if (p >= naux || i >= k || mu >= n) return;
+    out_pkn[(p * k + i) * n + mu] = in_pnk[(p * n + mu) * k + i];
+}
+
+kernel void gdft_xc_weight_phi_t(
+    device const float *phi [[buffer(0)]],
+    device const float *dphi_x [[buffer(1)]],
+    device const float *dphi_y [[buffer(2)]],
+    device const float *dphi_z [[buffer(3)]],
+    device const float *w_rho [[buffer(4)]],
+    device const float *w_gx [[buffer(5)]],
+    device const float *w_gy [[buffer(6)]],
+    device const float *w_gz [[buffer(7)]],
+    device float *phi_t_out [[buffer(8)]],
+    device float *wphi_t_out [[buffer(9)]],
+    constant uint &n [[buffer(10)]],
+    constant uint &np [[buffer(11)]],
+    constant uint &is_gga [[buffer(12)]],
+    uint2 lid [[thread_position_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]]) {
+    threadgroup float tile_phi[16][17];
+    threadgroup float tile_wphi[16][17];
+    uint p_in = tgid.x * 16u + lid.x;
+    uint mu_in = tgid.y * 16u + lid.y;
+    if (p_in < np && mu_in < n) {
+        uint idx = mu_in * np + p_in;
+        float ph = phi[idx];
+        tile_phi[lid.y][lid.x] = ph;
+        if (is_gga) {
+            float v = 0.5f * w_rho[p_in] * ph;
+            v = fma(w_gx[p_in], dphi_x[idx], v);
+            v = fma(w_gy[p_in], dphi_y[idx], v);
+            v = fma(w_gz[p_in], dphi_z[idx], v);
+            tile_wphi[lid.y][lid.x] = v;
+        } else {
+            tile_wphi[lid.y][lid.x] = w_rho[p_in] * ph;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint mu_out = tgid.y * 16u + lid.x;
+    uint p_out = tgid.x * 16u + lid.y;
+    if (p_out < np && mu_out < n) {
+        uint oidx = p_out * n + mu_out;
+        phi_t_out[oidx] = tile_phi[lid.x][lid.y];
+        wphi_t_out[oidx] = tile_wphi[lid.x][lid.y];
+    }
 }
