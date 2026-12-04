@@ -93,19 +93,3 @@ int gdft_field_fd_run(const gdft_job *job, double field, double *alpha) {
     return 0;
 }
 
-int gdft_field_fd_richardson(const gdft_job *job, double field, double *alpha, double *err) {
-    if (!job || !alpha || !err)
-        return -1;
-    const double f = field_step(job, field);
-    if (f < _FIELD_FD_MIN)
-        return -1;
-    double a1[9] = { 0.0 }, a2[9] = { 0.0 };
-    if (gdft_field_fd_run(job, f, a1) || gdft_field_fd_run(job, 0.5 * f, a2))
-        return -1;
-    /* Richardson extrapolation for an O(f^2) central difference: err is the |a(f)-a(f/2)|/3 estimate */
-    for (int k = 0; k < 9; k++) {
-        alpha[k] = a2[k] + (a2[k] - a1[k]) / 3.0;
-        err[k] = fabs(a2[k] - a1[k]) / 3.0;
-    }
-    return 0;
-}

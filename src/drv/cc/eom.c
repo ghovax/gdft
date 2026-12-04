@@ -647,30 +647,33 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                     sl += (2.0f * ERI(k, o + d, o + a, o + c) - ERI(k, o + c, o + a, o + d)) * t1[k * v + d];
             lvv[a * v + c] = sl;
         }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && o2 * v2 >= 4096)
-    for (int64_t k = 0; k < o; k++) {
-        for (int64_t l = 0; l < o; l++)
-            for (int64_t c = 0; c < v; c++)
-                for (int64_t d = 0; d < v; d++) {
-                    const float val = ERI(k, o + c, l, o + d);
-                    e_oovv_cd[(k * o + l) * v2 + c * v + d] = val;
-                    e_ovov_j[(k * v + c) * nov + l * v + d] = val;
-                    e_ovov_k[(k * v + d) * nov + l * v + c] = val;
-                }
-    }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && o2 * o * v >= 4096)
-    for (int64_t k = 0; k < o; k++) {
-        for (int64_t i = 0; i < o; i++)
+#pragma omp parallel num_threads(nth) if (nth > 1 && (o2 * v2 >= 4096 || o2 * o * v >= 4096 || v2 * v * o >= 4096))
+    {
+#pragma omp for collapse(2) schedule(static) nowait
+        for (int64_t k = 0; k < o; k++) {
             for (int64_t l = 0; l < o; l++)
                 for (int64_t c = 0; c < v; c++)
-                    e_ooov[((k * o + i) * o + l) * v + c] = ERI(l, o + c, k, i);
-    }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && v2 * v * o >= 4096)
-    for (int64_t a = 0; a < v; a++) {
-        for (int64_t c = 0; c < v; c++)
-            for (int64_t d = 0; d < v; d++)
-                for (int64_t k = 0; k < o; k++)
-                    e_vvvo[((a * v + c) * v + d) * o + k] = ERI(k, o + d, o + a, o + c);
+                    for (int64_t d = 0; d < v; d++) {
+                        const float val = ERI(k, o + c, l, o + d);
+                        e_oovv_cd[(k * o + l) * v2 + c * v + d] = val;
+                        e_ovov_j[(k * v + c) * nov + l * v + d] = val;
+                        e_ovov_k[(k * v + d) * nov + l * v + c] = val;
+                    }
+        }
+#pragma omp for collapse(2) schedule(static) nowait
+        for (int64_t k = 0; k < o; k++) {
+            for (int64_t i = 0; i < o; i++)
+                for (int64_t l = 0; l < o; l++)
+                    for (int64_t c = 0; c < v; c++)
+                        e_ooov[((k * o + i) * o + l) * v + c] = ERI(l, o + c, k, i);
+        }
+#pragma omp for collapse(2) schedule(static) nowait
+        for (int64_t a = 0; a < v; a++) {
+            for (int64_t c = 0; c < v; c++)
+                for (int64_t d = 0; d < v; d++)
+                    for (int64_t k = 0; k < o; k++)
+                        e_vvvo[((a * v + c) * v + d) * o + k] = ERI(k, o + d, o + a, o + c);
+        }
     }
     {
         const gdft_mark gmark = gdft_arena_mark();
@@ -692,27 +695,30 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         }
         bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, o2, o2, v2, 1.0f, e_oovv_cd, v2, tau, v2, 1.0f, woo, o2);
         bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v2 * v, v, o, 1.0f, e_vvvo, o, t1, v, 0.0f, tmp_v4, v);
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && v2 * v2 >= 4096)
-        for (int64_t a = 0; a < v; a++) {
-            for (int64_t b = 0; b < v; b++)
-                for (int64_t c = 0; c < v; c++)
-                    for (int64_t d = 0; d < v; d++)
-                        wvv[((a * v + b) * v + c) * v + d] = ERI(o + a, o + c, o + b, o + d)
-                            - tmp_v4[((a * v + c) * v + d) * v + b] - tmp_v4[((b * v + d) * v + c) * v + a];
-        }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && nov * nov >= 4096)
-        for (int64_t i = 0; i < o; i++) {
+#pragma omp parallel num_threads(nth) if (nth > 1 && (v2 * v2 >= 4096 || nov * nov >= 4096))
+        {
+#pragma omp for collapse(2) schedule(static) nowait
             for (int64_t a = 0; a < v; a++) {
-                const int64_t row = (i * v + a) * nov;
-                for (int64_t l = 0; l < o; l++) {
-                    const float tla = t1[l * v + a];
-                    for (int64_t d = 0; d < v; d++) {
-                        const float t_ilda = t2[((i * o + l) * v + d) * v + a];
-                        const float t_ilad = t2[((i * o + l) * v + a) * v + d];
-                        const float t3 = 0.5f * t_ilda + t1[i * v + d] * tla;
-                        g_a1[row + l * v + d] = t_ilad - t3;
-                        g_a2[row + l * v + d] = t_ilad;
-                        g_a3[row + l * v + d] = t3;
+                for (int64_t b = 0; b < v; b++)
+                    for (int64_t c = 0; c < v; c++)
+                        for (int64_t d = 0; d < v; d++)
+                            wvv[((a * v + b) * v + c) * v + d] = ERI(o + a, o + c, o + b, o + d)
+                                - tmp_v4[((a * v + c) * v + d) * v + b] - tmp_v4[((b * v + d) * v + c) * v + a];
+            }
+#pragma omp for collapse(2) schedule(static) nowait
+            for (int64_t i = 0; i < o; i++) {
+                for (int64_t a = 0; a < v; a++) {
+                    const int64_t row = (i * v + a) * nov;
+                    for (int64_t l = 0; l < o; l++) {
+                        const float tla = t1[l * v + a];
+                        for (int64_t d = 0; d < v; d++) {
+                            const float t_ilda = t2[((i * o + l) * v + d) * v + a];
+                            const float t_ilad = t2[((i * o + l) * v + a) * v + d];
+                            const float t3 = 0.5f * t_ilda + t1[i * v + d] * tla;
+                            g_a1[row + l * v + d] = t_ilad - t3;
+                            g_a2[row + l * v + d] = t_ilad;
+                            g_a3[row + l * v + d] = t3;
+                        }
                     }
                 }
             }

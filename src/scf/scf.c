@@ -61,7 +61,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         float *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(float));
         double *mine = parts + (size_t)thr_idx() * (size_t)(n * n);
         loc_fail = !half || !part || !flat;
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (loc_fail)
                 continue;
@@ -126,7 +126,7 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
         GDFT_SPAN_WORK("scf");
         double *part = gdft_scr(0, (size_t)ROWS * COLS * sizeof(double));
         loc_fail = !part;
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
         for (int64_t h0 = 0; h0 < m; h0 += COLS) {
             if (loc_fail)
                 continue;
@@ -600,7 +600,7 @@ float gdft_scf_max_f(int64_t cnt, const float *a) {
     {
         GDFT_SPAN_WORK("scf");
         float mine = 0.0f;
-#pragma omp for nowait
+#pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < cnt; i++) {
             const float v = fabsf(a[i]);
             if (v > mine)
@@ -629,7 +629,7 @@ double gdft_scf_tr_f(int64_t cnt, const float *a, const float *b) {
     {
         GDFT_SPAN_WORK("scf");
         double mine = 0.0;
-#pragma omp for nowait
+#pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < cnt; i++)
             mine += (double)a[i] * (double)b[i];
         sum_pad[thr_idx() * 8] = mine;

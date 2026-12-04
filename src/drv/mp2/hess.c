@@ -1201,7 +1201,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     float *t1 = hyb != 0.0f ? gdft_take((size_t)nn * sizeof(float)) : NULL;
                     float *t2 = hyb != 0.0f ? gdft_take((size_t)nn * sizeof(float)) : NULL;
                     float *b0p = hyb != 0.0f ? gdft_take((size_t)(n * n) * sizeof(float)) : NULL;
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
                     for (int64_t p = 0; p < nb; p++) {
                         const int64_t gp = b0 + p, A_p = own[p];
                         /* Reconstruct (mu nu | gp) in AO for K^{(x)} if hyb != 0 (via R^{-T} B? No, only if !d->mf.low we can use R) */
@@ -1332,7 +1332,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
             if (!m_x_fit_all)
                 status = -1;
             else {
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu > 1)
                 for (int64_t x = 0; x < nxu; x++) {
                     const float *vx = v2_d + ctx->u_map[x] * naux * naux;
                     float *m_x_fit = m_x_fit_all + x * nfit * naux;
@@ -1353,7 +1353,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     if (o[s] <= 0 || v[s] <= 0)
                         continue;
                     const int64_t os = o[s], vs = v[s];
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && nxu * os > 1)
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu * os > 1)
                     for (int64_t x = 0; x < nxu; x++) {
                         for (int64_t i = 0; i < os; i++) {
                             const float *m_x_fit = m_x_fit_all + x * nfit * naux;
@@ -1397,7 +1397,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                         for (int64_t mu = 0; mu < n; mu++)
                             for (int64_t i = 0; i < os; i++)
                                 co0[mu * os + i] = Cs[mu * nmo + core + i];
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && nfit > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nfit > 1)
                         for (int64_t p = 0; p < nfit; p++)
                             bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0f, w->dfb + p * nn, n,
                                 co0, os, 0.0f, bco_all[s] + p * n * os, os);
@@ -1405,7 +1405,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     }
                 }
             }
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu > 1)
             for (int64_t x = 0; x < nxu; x++) {
                 const float *vx = v2_d + ctx->u_map[x] * naux * naux;
                 for (int s = 0; s < ns; s++) {
@@ -1526,7 +1526,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
             float *m_pb_blk = gdft_take((size_t)(q_blk * nn) * sizeof(float));
             float *t1 = gdft_take((size_t)nn * sizeof(float));
             if (m_x_fit && m_pb_blk && t1) {
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
                 for (int64_t x = 0; x < nxu; x++) {
                     const float *vx = v2_d + ctx->u_map[x] * naux * naux;
                     if (!d->mf.low) {
@@ -1669,7 +1669,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
 
     const int sv_hr = mp2_blas_single(bl, nthreads > 1);
     /* Precompute AO density derivative d_scf_x_all for all x */
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (!status && nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
         if (status)
             continue;
@@ -1736,7 +1736,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
             float *bp_cv = gdft_take((size_t)(n * vs) * sizeof(float));
             float *co_bp = gdft_take((size_t)(os * n) * sizeof(float));
             float *bv = gdft_take((size_t)(os * vs) * sizeof(float));
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
             for (int64_t p = 0; p < nfit; p++) {
                 const float *bp = w->dfb + p * nn;
                 bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, vs, n, 1.0f, bp, n, cv_0, vs, 0.0f, bp_cv, vs);
@@ -1818,7 +1818,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
 
     if (!status && ns == 2) {
         int par_err = 0;
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) reduction(| : par_err) if (nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) reduction(| : par_err) if (nthreads > 1 && nxu > 1)
         for (int64_t x = 0; x < nxu; x++) {
             const float *b_ov_x[2] = {
                 (o[0] > 0 && v[0] > 0) ? b_ov_exp[0] + x * o[0] * nfit * v[0] : NULL,
@@ -1848,7 +1848,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
         const int64_t m_tiles = (nthreads > nxu && nxu > 0) ? (nthreads + nxu - 1) / nxu : 1;
         const int64_t r_tile = (nfit + m_tiles - 1) / m_tiles;
         const int64_t nr_blk = r_tile > 0 ? (nfit + r_tile - 1) / r_tile : 1;
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && nxu * nr_blk > 1)
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu * nr_blk > 1)
         for (int64_t x = 0; x < nxu; x++) {
             for (int64_t br = 0; br < nr_blk; br++) {
                 const int64_t r0 = br * r_tile;
@@ -1935,7 +1935,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                 float *gn = gdft_take((size_t)(os * n) * sizeof(float));
                 float *xo_loc = xo_parts + (size_t)tid * xo_stride;
                 float *xv_loc = xv_parts + (size_t)tid * xv_stride;
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
                 for (int64_t p = 0; p < nfit; p++) {
                     const float *bp = w->dfb + p * nn;
                     float *bko = bko_all + p * n * os;
@@ -1958,7 +1958,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
             }
             gdft_arena_free(xmark);
             /* Compute xo_x_all and xv_x_all in parallel over (x, p_tile) saturating all nthreads. */
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && nxu * p_tiles > 1)
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu * p_tiles > 1)
             for (int64_t x = 0; x < nxu; x++) {
                 for (int64_t pt = 0; pt < p_tiles; pt++) {
                     const int64_t p0 = (nfit * pt) / p_tiles;
@@ -2111,7 +2111,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     if (!status)
         status = mp2_fock_resp_batch(w, job, m, grid, nxu, p_unrel_x_all, xc_map, vunrx_all);
 
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (!status && nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
         if (status)
             continue;
@@ -2238,7 +2238,7 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
     float *vtotx_all = status ? NULL : calloc((size_t)(nxu * ns * nn), sizeof(float));
     status |= !vtotx_all;
     const int sv_hr2 = mp2_blas_single(bl, nthreads > 1);
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (!status && nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
         if (status)
             continue;
@@ -2273,7 +2273,7 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
     }
     if (!status)
         status = mp2_fock_resp_batch(w, job, m, grid, nxu, p_tot_x_s, xc_map, vtotx_all);
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (!status && nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
         if (status)
             continue;

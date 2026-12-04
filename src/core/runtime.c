@@ -481,7 +481,7 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const f
 #pragma omp parallel if (!omp_in_parallel() && (double)n * (double)n * (double)k > 2.0 * THREAD_FLOPS)
     {
         GDFT_SPAN_WORK("runtime");
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t i0 = 0; i0 < n; i0 += BLK) {
             float tmp[BLK * BLK];
             const int64_t bi = n - i0 < BLK ? n - i0 : BLK;

@@ -11,6 +11,7 @@
 #include "../drv/priv.h"
 #include "../gdft/gdft_arena.h"
 #include "../gdft/gdft_scratch.h"
+#include "../include/gdft/gdft_parallel.h"
 #include "../include/gdft/gdft_trc.h"
 #include "cint3c_tbl.h"
 
@@ -487,7 +488,7 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
     cx->n = n;
     /* 1. Build overlap-fitting matrix Q = (M + 1e-7 I)^-1 S */
     const gdft_mark mark = gdft_arena_mark();
-    const int par_thr = (bl->set_threads || nthreads <= 1) ? nthreads : 1;
+    const int par_thr = (bl->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? nthreads : 1;
     const size_t nn_pad = gdft_rows((size_t)nn);
     float *M = gdft_take_zeros((size_t)nn * sizeof(float));
     float *Q = cosx_alloc64((size_t)nn * sizeof(float));
@@ -795,7 +796,7 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
     const int64_t n = cx->n, nn = n * n;
     const cosx_pair_t *pairs = (const cosx_pair_t *)cx->pairs;
     const int64_t npair = cx->npair;
-    const int par_thr = (bl->set_threads || nthreads <= 1) ? nthreads : 1;
+    const int par_thr = (bl->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? nthreads : 1;
     const size_t nn_pad = gdft_rows((size_t)nn);
     float *K_parts = gdft_scr(3, (size_t)par_thr * nn_pad * sizeof(float));
     if (!K_parts)

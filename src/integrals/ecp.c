@@ -444,7 +444,7 @@ void gdft_ecp_sym(float *mat, int64_t n, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = i + 1; j < n; j++) {
                 const float val = 0.5f * (mat[i * n + j] + mat[j * n + i]);

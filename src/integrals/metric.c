@@ -219,7 +219,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
         GDFT_SPAN_WORK("ints");
         double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
         loc_fail = !blk;
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static)
         for (int64_t h0 = 0; h0 < pairs; h0 += TRSM_NB) {
             if (loc_fail)
                 continue;
@@ -290,7 +290,7 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, flo
     {
         GDFT_SPAN_WORK("ints");
         double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
-#pragma omp for schedule(dynamic, 1) nowait
+#pragma omp for schedule(static) nowait
         for (int64_t h0 = 0; h0 < m; h0 += TRSM_NB) {
             const int64_t wid = m - h0 < TRSM_NB ? m - h0 : TRSM_NB;
             if (!blk) {

@@ -596,7 +596,7 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
             if (!ints)
                 surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
             const float *restrict q = chg + p0;
-#pragma omp parallel for num_threads(s->nthreads)
+#pragma omp parallel for num_threads(s->nthreads) schedule(static)
             for (int64_t e = 0; e < nn; e++) {
                 const float *restrict row = ints + e * nb;
                 double acc = 0.0;

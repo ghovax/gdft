@@ -58,7 +58,7 @@ void gdft_becke(const float *pts, const int64_t *own, int64_t npt, const float *
         const gdft_mark am_b = gdft_arena_mark();
         int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
         uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
-#pragma omp for schedule(dynamic, 4)
+#pragma omp for schedule(guided)
         for (int64_t bat = 0; bat < (npt + WIDTH - 1) / WIDTH; bat++) {
             const int64_t start = bat * WIDTH, np = npt - start < WIDTH ? npt - start : WIDTH;
             float px[WIDTH], py[WIDTH], pz[WIDTH];
