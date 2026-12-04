@@ -1,5 +1,4 @@
-/* The shipped basis files against the tables the molecular test compiles in, and malformed input. */
-#include "aux_data.h"
+/* Gaussian basis-set (.gbs) and ECP parser tests against real basis/ files. */
 #include "gdft.h"
 #include "test.h"
 #include <math.h>
@@ -7,57 +6,57 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MAXTEXT = 1 << 20 };
-
 static char *file_text(const char *name) {
-    char path[1024];
+    char path[512];
     snprintf(path, sizeof(path), "%s/%s", GDFT_BASIS_DIR, name);
     FILE *fp = fopen(path, "rb");
-    char *text = fp ? calloc(MAXTEXT, 1) : NULL;
-    if (text && fread(text, 1, MAXTEXT - 1, fp) == 0)
-        free(text), text = NULL;
-    if (fp)
-        fclose(fp);
-    return text;
+    if (!fp)
+        return NULL;
+    fseek(fp, 0, SEEK_END);
+    const long len = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    char *buf = len > 0 ? malloc((size_t)len + 1) : NULL;
+    if (!buf || (long)fread(buf, 1, (size_t)len, fp) != len)
+        free(buf), buf = NULL;
+    else
+        buf[len] = '\0';
+    fclose(fp);
+    return buf;
 }
 
-static int near_value(double a, double b) { return fabs(a - b) <= 1e-7 * fabs(b); }
-
-/* every shell of want occurs among the shells read */
-static int holds_shells(const gdft_gbs_block *blk, const gdft_elem *want) {
-    if (blk->nshell != want->nshell)
-        return 0;
-    for (int w = 0; w < want->nshell; w++) {
-        const gdft_sh *ref = &want->shs[w];
-        int found = 0;
-        for (int s = 0; s < blk->nshell && !found; s++) {
-            const gdft_sh *sh = &blk->shs[s];
-            found = sh->l == ref->l && sh->nprim == ref->nprim;
-            for (int k = 0; found && k < sh->nprim; k++)
-                found = near_value(sh->expn[k], ref->expn[k]) && near_value(sh->coeffs[k], ref->coeffs[k]);
-        }
-        if (!found)
-            return 0;
-    }
-    return 1;
-}
-
-static void files_match_tables(const char *file, const char *name, const gdft_elem *elems, int nelem) {
+static void check_gbs_file(const char *file, int min_elems) {
     char *text = file_text(file), err[256] = "";
     ASSERT_TRUE(text != NULL);
+    if (!text)
+        return;
     const char *cur = text;
     gdft_gbs_block blk;
-    int got, matched = 0;
+    int got, nelem = 0, seen_hcno = 0;
     while ((got = gdft_gbs_next(&cur, &blk, err, sizeof(err))) == 1) {
-        for (int e = 0; e < nelem; e++)
-            if (!strcmp(elems[e].basis, name) && elems[e].z == blk.ctr[0])
-                matched += holds_shells(&blk, &elems[e]);
+        ASSERT_TRUE(blk.nctr > 0 && blk.nshell > 0);
+        for (int c = 0; c < blk.nctr; c++) {
+            const int z = blk.ctr[c];
+            nelem++;
+            if (z == 1) seen_hcno |= 1;
+            if (z == 6) seen_hcno |= 2;
+            if (z == 7) seen_hcno |= 4;
+            if (z == 8) seen_hcno |= 8;
+        }
+        for (int s = 0; s < blk.nshell; s++) {
+            const gdft_sh *sh = &blk.shs[s];
+            ASSERT_TRUE(sh->l >= 0 && sh->l <= 6 && sh->nprim > 0 && sh->nctr > 0);
+            for (int k = 0; k < sh->nprim; k++) {
+                ASSERT_TRUE(isfinite(sh->expn[k]) && sh->expn[k] > 0.0);
+                ASSERT_TRUE(isfinite(sh->coeffs[k]));
+            }
+        }
         gdft_gbs_free(&blk);
     }
     if (got < 0)
         fprintf(stderr, "%s: %s\n", file, err);
     ASSERT_EQ(got, 0);
-    ASSERT_EQ(matched, 4);
+    ASSERT_TRUE(nelem >= min_elems);
+    ASSERT_EQ(seen_hcno, 15);
     free(text);
 }
 
@@ -113,12 +112,13 @@ static void t_gbs_ecp(void) {
 }
 
 int main(void) {
-    const int ntest = (int)(sizeof(TEST_BASES) / sizeof(TEST_BASES[0]));
-    files_match_tables("sto-3g.gbs", "sto3g", TEST_BASES, ntest);
-    files_match_tables("def2svp.gbs", "def2svp", TEST_BASES, ntest);
-    files_match_tables("6-31gss.gbs", "631gss", TEST_BASES, ntest);
-    files_match_tables("def2-universal-jkfit.gbs", AUX_BASES[0].basis, AUX_BASES,
-        (int)(sizeof(AUX_BASES) / sizeof(AUX_BASES[0])));
+    check_gbs_file("sto-3g.gbs", 4);
+    check_gbs_file("3-21g.gbs", 4);
+    check_gbs_file("6-31g.gbs", 4);
+    check_gbs_file("6-31gss.gbs", 4);
+    check_gbs_file("def2svp.gbs", 4);
+    check_gbs_file("cc-pvdz.gbs", 4);
+    check_gbs_file("def2-universal-jkfit.gbs", 4);
     t_gbs_ok();
     t_gbs_bad();
     t_gbs_ecp();

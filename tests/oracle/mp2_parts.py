@@ -18,7 +18,7 @@ from pyscf import df, gto, scf
 from pyscf.data.elements import ELEMENTS
 from scipy.linalg import cholesky, solve_triangular
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 ANG = 0.529177210903
 
 # name: (route basis, frozen core, atoms in angstrom)

@@ -7,9 +7,9 @@ static void probe(const char *tag, const void *ctx);
 #define GDFT_MP2_PROBE(tag, ctx) probe(tag, ctx)
 static void put_at(const char *name, int64_t at, char type, const void *p, int64_t cnt);
 #define GDFT_MP2_PROBE_AT(name, at, type, data, cnt) put_at(name, at, type, data, cnt)
-#include "../src/drv/mp2_hess.c"
-#include "../src/drv/mp2_hess_df.c"
-#include "../app/g16/g16.h"
+#include "../../../src/drv/mp2_hess.c"
+#include "../../../src/drv/mp2_hess_df.c"
+#include "../../../app/g16/g16.h"
 #include <math.h>
 
 enum { PROBE_MAX = 256, PROBE_NAME = 24 };

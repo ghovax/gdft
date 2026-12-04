@@ -170,9 +170,23 @@ else()
 endif()
 
 enable_testing()
-foreach(tname test_runtime test_scf test_xc test_ints test_analysis test_chem test_pcm test_nddo test_basis test_excited test_geom)
-    add_executable(${tname} "tests/${tname}.c")
-    target_include_directories(${tname} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+set(_gdft_unit_tests
+    core/test_runtime
+    core/test_basis
+    core/test_chem
+    integrals/test_ints
+    xc/test_xc
+    scf/test_scf
+    scf/test_excited
+    scf/test_pcm
+    scf/test_nddo
+    geom/test_geom
+    analysis/test_analysis
+)
+foreach(_tpath ${_gdft_unit_tests})
+    get_filename_component(tname "${_tpath}" NAME)
+    add_executable(${tname} "tests/${_tpath}.c")
+    target_include_directories(${tname} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
     target_link_libraries(${tname} PRIVATE gdft m ${GDFT_BLAS_LIBS})
     if(EMSCRIPTEN)
         target_link_options(${tname} PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sMAXIMUM_MEMORY=16GB -sSTACK_SIZE=4194304)
@@ -190,9 +204,17 @@ target_link_libraries(formchk PRIVATE gdft)
 if(EMSCRIPTEN)
     target_link_options(formchk PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sMAXIMUM_MEMORY=16GB -sSTACK_SIZE=4194304)
 endif()
-foreach(tname test_gjf test_trc test_ckpt test_gbs test_fuzz_gjf)
-    add_executable(${tname} "tests/${tname}.c")
-    target_include_directories(${tname} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+set(_gdft_aux_tests
+    app/test_gjf
+    app/test_fuzz_gjf
+    trc/test_trc
+    ckpt/test_ckpt
+    core/test_gbs
+)
+foreach(_tpath ${_gdft_aux_tests})
+    get_filename_component(tname "${_tpath}" NAME)
+    add_executable(${tname} "tests/${_tpath}.c")
+    target_include_directories(${tname} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
     target_link_libraries(${tname} PRIVATE gdft)
     if(EMSCRIPTEN)
         target_link_options(${tname} PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sMAXIMUM_MEMORY=16GB -sSTACK_SIZE=4194304)
@@ -205,7 +227,6 @@ target_link_libraries(test_fuzz_gjf PRIVATE gdft_gjf)
 target_link_libraries(test_trc PRIVATE m)
 target_link_libraries(test_ckpt PRIVATE m)
 target_link_libraries(test_gbs PRIVATE m)
-target_include_directories(test_gbs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 target_compile_definitions(test_gbs PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
 
 if(EMSCRIPTEN)
@@ -215,9 +236,9 @@ else()
 find_path(CINT_INC cint.h HINTS "$ENV{HOME}/.cache/gdft/kernels/include" "/tmp/gdft-cache-zen3/include")
 find_library(CINT_LIB cint HINTS "$ENV{HOME}/.cache/gdft/kernels/lib" "/tmp/gdft-cache-zen3/lib")
 endif()
-if(CINT_INC AND CINT_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shells.c")
-    add_executable(test_shells "tests/test_shells.c")
-    target_include_directories(test_shells PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}")
+if(CINT_INC AND CINT_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integrals/test_shells.c")
+    add_executable(test_shells "tests/integrals/test_shells.c")
+    target_include_directories(test_shells PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}")
     target_link_libraries(test_shells PRIVATE gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}")
     target_compile_options(test_shells PRIVATE ${GDFT_KERNEL_FLAGS})
     if(EMSCRIPTEN)
@@ -258,9 +279,10 @@ if(NOT EMSCRIPTEN AND GDFT_FETCH_KERNELS AND (NOT CINT_INC OR NOT CINT_LIB OR NO
     find_path(XC_INC xc.h HINTS "${CMAKE_BINARY_DIR}/kernels/include" NO_DEFAULT_PATH)
     find_library(XC_LIB xc HINTS "${CMAKE_BINARY_DIR}/kernels/lib" NO_DEFAULT_PATH)
 endif()
-if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mol.c")
-    add_executable(test_mol "tests/test_mol.c")
-    target_include_directories(test_mol PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
+if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/test_mol.c")
+    add_executable(test_mol "tests/drv/test_mol.c")
+    target_include_directories(test_mol PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}" "${XC_INC}")
+    target_compile_definitions(test_mol PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
     target_link_libraries(test_mol PRIVATE gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
     target_compile_options(test_mol PRIVATE ${GDFT_KERNEL_FLAGS})
     if(EMSCRIPTEN)
@@ -268,6 +290,8 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURC
     endif()
     add_test(NAME test_mol COMMAND test_mol)
     set_tests_properties(test_mol PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME test_mol_slow COMMAND test_mol --slow)
+    set_tests_properties(test_mol_slow PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" LABELS "slow")
 endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     # job setup, checkpoint reuse and step execution, shared by the g16 binary, shared library and driver test
@@ -282,7 +306,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     add_dependencies(gdft_app_obj g16_build_id)
     target_include_directories(gdft_app_obj PRIVATE "${G16_GEN}" "${CMAKE_CURRENT_SOURCE_DIR}/app/g16"
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}" "${XC_INC}")
     if(EMSCRIPTEN)
         target_compile_definitions(gdft_app_obj PRIVATE G16_BASIS_DIR="/basis")
     else()
@@ -331,21 +355,21 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     target_link_libraries(gdft_g16 PRIVATE gdft_app)
     # twin of tests/mp2_parts.py: the library and front end with mp2.c replaced by a copy that records its stages, as a
     # test and as the library the oracle loads
-    if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mp2_parts.c")
+    if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/mp2/test_mp2_parts.c")
         get_target_property(_probe_lib gdft SOURCES)
         list(FILTER _probe_lib EXCLUDE REGEX "drv/mp2_hess(_df)?\\.c$")
         get_target_property(_probe_app gdft_app_obj SOURCES)
         get_target_property(_probe_gjf gdft_gjf SOURCES)
         add_library(mp2_probe_obj OBJECT ${_probe_lib} ${_probe_app} ${_probe_gjf})
-        add_library(mp2_probe SHARED "tests/test_mp2_parts.c")
+        add_library(mp2_probe SHARED "tests/drv/mp2/test_mp2_parts.c")
         target_compile_definitions(mp2_probe PRIVATE GDFT_PROBE_LIB)
-        add_executable(test_mp2_parts "tests/test_mp2_parts.c")
+        add_executable(test_mp2_parts "tests/drv/mp2/test_mp2_parts.c")
         add_dependencies(mp2_probe_obj g16_build_id)
         foreach(_t mp2_probe_obj mp2_probe test_mp2_parts)
             set_target_properties(${_t} PROPERTIES POSITION_INDEPENDENT_CODE ON)
             target_include_directories(${_t} PRIVATE $<TARGET_PROPERTY:gdft,INCLUDE_DIRECTORIES>
                 $<TARGET_PROPERTY:gdft_app_obj,INCLUDE_DIRECTORIES> "${CMAKE_CURRENT_SOURCE_DIR}/include"
-                "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CINT_INC}" "${XC_INC}")
+                "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}" "${XC_INC}")
             target_compile_definitions(${_t} PRIVATE $<TARGET_PROPERTY:gdft,COMPILE_DEFINITIONS>
                 $<TARGET_PROPERTY:gdft_app_obj,COMPILE_DEFINITIONS>)
             target_compile_options(${_t} PRIVATE $<TARGET_PROPERTY:gdft,COMPILE_OPTIONS>)
@@ -358,12 +382,27 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         endforeach()
         add_test(NAME test_mp2_parts COMMAND test_mp2_parts)
     endif()
-    add_executable(test_drv "tests/test_drv.c")
-    target_include_directories(test_drv PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
-    target_link_libraries(test_drv PRIVATE gdft_app)
-    add_test(NAME test_drv COMMAND test_drv)
-    add_executable(test_cli "tests/test_cli.c")
-    target_include_directories(test_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/app/g16")
+    set(_gdft_drv_tests
+        drv/scf/test_drv_scf
+        drv/hess/test_drv_hess
+        drv/mp2/test_drv_mp2
+        drv/cc/test_drv_cc
+        drv/td/test_drv_td
+        drv/opt/test_drv_opt
+        drv/solv/test_drv_solv
+        drv/prop/test_drv_prop
+        drv/test_drv_env
+        drv/test_drv_fail
+    )
+    foreach(_tpath ${_gdft_drv_tests})
+        get_filename_component(tname "${_tpath}" NAME)
+        add_executable(${tname} "tests/${_tpath}.c")
+        target_include_directories(${tname} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(${tname} PRIVATE gdft_app)
+        add_test(NAME ${tname} COMMAND ${tname})
+    endforeach()
+    add_executable(test_cli "tests/app/test_cli.c")
+    target_include_directories(test_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CMAKE_CURRENT_SOURCE_DIR}/app/g16")
     target_link_libraries(test_cli PRIVATE gdft_app m)
     add_test(NAME test_cli COMMAND test_cli $<TARGET_FILE:gdft_g16>)
     if(OpenMP_C_FOUND)
