@@ -340,11 +340,11 @@ PT store(double *out, double val, int keep) { *out += keep && fabs(val) <= 3.4e3
 #if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
 #define POINT_SIMD
 #elif defined(__clang__) && defined(__AVX512F__)
-#define POINT_SIMD PRAGMA(clang loop vectorize(enable) vectorize_width(16) interleave_count(1))
-#elif defined(__clang__) && defined(__AVX__)
 #define POINT_SIMD PRAGMA(clang loop vectorize(enable) vectorize_width(8) interleave_count(1))
-#elif defined(__clang__)
+#elif defined(__clang__) && defined(__AVX__)
 #define POINT_SIMD PRAGMA(clang loop vectorize(enable) vectorize_width(4) interleave_count(1))
+#elif defined(__clang__)
+#define POINT_SIMD PRAGMA(clang loop vectorize(enable) vectorize_width(2) interleave_count(1))
 #else
 #define POINT_SIMD PRAGMA(omp simd)
 #endif

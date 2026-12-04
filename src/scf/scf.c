@@ -433,12 +433,7 @@ void gdft_scf_dens_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
         for (int64_t k = 0; k < occ_cnt; k++)
             fi[k] = ci[occ_idx[k]] * occ_wts[k];
     }
-#ifndef __APPLE__
-    (void)blas;
-    gdft_ssyrk(0, 0, n, occ_cnt, 1.0, fac, occ_cnt, 0.0, dens, n);
-#else
     blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0, fac, occ_cnt, 0.0, dens, n);
-#endif
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < i; j++)
             dens[j * n + i] = dens[i * n + j];
