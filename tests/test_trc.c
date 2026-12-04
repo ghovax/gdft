@@ -210,6 +210,8 @@ static void t_trc_stm(void) {
     ASSERT_EQ(gdft_trc_flush(), 0);
     FILE *sfp = fopen(spath, "rb");
     ASSERT_TRUE(sfp != NULL);
+    if (!sfp)
+        return;
     char sbuf[4096];
     const size_t sn = fread(sbuf, 1, sizeof(sbuf) - 1, sfp);
     fclose(sfp);

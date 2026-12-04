@@ -1,4 +1,5 @@
 #include "../include/gdft/gdft_trc.h"
+#include "gdft_hint.h"
 #include "gdft_common.h"
 #include "gdft_parallel.h"
 #include "gdft_vmath.h"
@@ -378,6 +379,7 @@ static void proj_wrk(void *ctx, int thr) {
                                 if (axis < 0) {
                                     rows[pair * na + f] += bas_dot(v, a, np);
                                 } else {
+                                    GDFT_ASSUME(h);
                                     const float *restrict w = job->wts + (spin * 3 + axis) * npt + h0;
                                     float tot = 0.0f;
 #pragma omp simd reduction(+ : tot)
@@ -393,6 +395,7 @@ static void proj_wrk(void *ctx, int thr) {
                             rows[axis * na + f] += bas_dot(v, a, np);
                             continue;
                         }
+                        GDFT_ASSUME(h);
                         const float *restrict wo = job->wts + (spin * 3 + other) * npt + h0;
                         const float *restrict wa = job->wts + (spin * 3 + axis) * npt + h0;
                         float along = 0.0f, across = 0.0f;

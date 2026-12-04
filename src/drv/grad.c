@@ -1,5 +1,6 @@
 /* Analytic nuclear gradient of a converged restricted or unrestricted wave function. */
 #include "priv.h"
+#include "gdft_hint.h"
 
 int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, const float *wdens, int nthreads,
     float *grad) {
@@ -79,10 +80,10 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     if (gp)
         grid = *gp;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
-    const int64_t bra_sh[2] = { 0, m.nbas };
-    double *C_d = w->C, *eps_d = w->eps, *D_d = w->D, *schwarz = w->schwarz;
+    double *eps_d = w->eps, *D_d = w->D, *schwarz = w->schwarz;
     float *C_f = w->C_f, *D_f = w->D_f, *C_occ = w->C_occ, *dfb = w->dfb;
     const int ns = m.nspin;
+    GDFT_ASSUME(ns >= 1 && ns <= 2);
     const double occ = ns == 1 ? 2.0 : 1.0; /* electrons per occupied orbital */
     const int64_t nel[2] = { m.nel[0], m.nel[1] };
     /* occupied orbitals of every set times the root of their occupation, one set after the other */
@@ -105,6 +106,8 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     }
     free(C_eps);
     double *grad = calloc((size_t)(3 * m.natm), sizeof(double));
+    if (!grad || !W || !occ_l)
+        return free(grad), free(W), free(occ_l), -1;
 
     /* Nuclear repulsion gradient */
     for (int a = 0; a < m.natm; a++) {
@@ -176,7 +179,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     if (fs.is_dft && !status) {
         float *xgrad = calloc((size_t)(3 * n), sizeof(float));
         status = !xgrad || gdft_xc_grad(&m.xc_basis, &grid.xc_grid, &fs.xc, &bl, ns, fs.level, w->Ds_f, nel[ns - 1] ? occ_ptrs : NULL, nel, nthreads, xgrad);
-        for (int64_t mu = 0; mu < n; mu++) {
+        for (int64_t mu = 0; mu < n && !status; mu++) {
             int64_t a = m.sh_atm[m.ao_sh[mu]];
             for (int ax = 0; ax < 3; ax++)
                 grad[3 * a + ax] -= 2.0 * (double)xgrad[3 * mu + ax];
@@ -188,7 +191,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         status = gdft_solv_grad(w->solv, &m, D_f, grad);
     lap_stage(res->stage_ms, GDFT_ST_GRADXC, mark);
     double gmax = 0.0;
-#pragma omp simd reduction(max : gmax)
+GDFT_SIMD_GCC(omp simd reduction(max : gmax))
     for (int i = 0; i < 3 * m.natm; i++) {
         double ag = fabs(grad[i]);
         if (ag > gmax)

@@ -7,8 +7,10 @@ static const double HARTREE_EV = 27.211386245988;
 void g16_on_td(void *ctx, const gdft_td_iter *it) {
     g16_trace *t = ctx;
     FILE *out = t->tdlog;
+    if (!out)
+        return;
     float *ha = realloc(t->tdha, (size_t)it->nroot * sizeof(float));
-    if (!out || !ha)
+    if (!ha)
         return;
     t->tdha = ha;
     if (it->iter == 1) {
@@ -54,9 +56,9 @@ void g16_print_td_iters(g16_trace *t, const gdft_res *res) {
     fprintf(out, " NBasis=%6d NAE=%6d NBE=%6d NFC=%6d NFV=%6d\n", g16_nbas(t->in, t->job), nocc, nocc, core, 0);
     fprintf(out, " NROrb=%7d NOA=%6d NOB=%6d NVA=%6d NVB=%6d\n", nmo - core, nocc - core, nocc - core, nmo - nocc, nmo - nocc);
     const long end = ftell(held);
-    rewind(held);
     char line[256];
-    while (ftell(held) < end && fgets(line, sizeof(line), held))
-        fputs(line, out);
+    if (end >= 0 && !fseek(held, 0, SEEK_SET))
+        for (long at = 0; at >= 0 && at < end && fgets(line, sizeof(line), held); at = ftell(held))
+            fputs(line, out);
     rewind(held); /* the next geometry writes over what was copied */
 }

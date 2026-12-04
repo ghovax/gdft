@@ -58,7 +58,9 @@ static int split(const char *line, char tok[][TOK]) {
 /* a number, with a Fortran D exponent or a plain one */
 static int number(const char *s, double *out) {
     char buf[TOK], *end;
-    snprintf(buf, sizeof(buf), "%s", s);
+    if (strlen(s) >= sizeof(buf))
+        return 0;
+    memcpy(buf, s, strlen(s) + 1);
     for (char *c = buf; *c; c++)
         if (*c == 'D' || *c == 'd')
             *c = 'E';
@@ -168,7 +170,7 @@ int gdft_gbs_next(const char **cur, gdft_gbs_block *blk, char *err, size_t cap) 
         if (!ntok)
             return gdft_gbs_free(blk), fail(err, cap, "block without ****", line);
         if (!blk->nshell && !blk->set[0] && (ntok == 1 || shell_type(tok[0]) == -1)) {
-            snprintf(blk->set, sizeof(blk->set), "%s", line);
+            snprintf(blk->set, sizeof(blk->set), "%.*s", (int)sizeof(blk->set) - 1, line);
         } else if (blk->set[0] || read_shell(cur, blk, tok, ntok, err, cap)) {
             if (blk->set[0])
                 fail(err, cap, "a basis set name takes no shells", line);

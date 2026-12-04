@@ -163,11 +163,11 @@ static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, do
         return st;
     }
     if (in->work == GJF_OPT)
-        return gdft_opt_run(job, fin, log ? g16_on_step : NULL, log, res);
+        return gdft_opt_run(job, fin, log->job ? g16_on_step : NULL, log, res);
     if (in->work == GJF_IRC) {
         irc_ctx_t ic = { .log = log };
-        const int st = gdft_irc_run(job, in->irc_dir, in->irc_maxpoints, in->irc_stepsize, log ? on_irc_pt : NULL, &ic, fin, res);
-        if (!st && log) {
+        const int st = gdft_irc_run(job, in->irc_dir, in->irc_maxpoints, in->irc_stepsize, log->job ? on_irc_pt : NULL, &ic, fin, res);
+        if (!st && log->job) {
             FILE *out = log->out;
             fprintf(out, " Summary of reaction path following\n");
             fprintf(out, " ---------------------------------------------------------------------\n");
@@ -409,6 +409,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         prop.guess[0] = -1;
     if (!prop.eps || !prop.irr || !prop.guess || !prop.cond) {
         fprintf(out, " Not enough memory to run at all.\n");
+        free(spec);
         goto done;
     }
     prop.eps_b = malloc((size_t)prop.cap * sizeof(*prop.eps_b));
@@ -421,6 +422,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         prop.guess_b[0] = -1;
     if (!prop.eps_b || !prop.irr_b || !prop.guess_b || !prop.spin || (in->pop_mo && !prop.mopop)) {
         fprintf(out, " Not enough memory to run at all.\n");
+        free(spec);
         goto done;
     }
     res.prop = &prop;
@@ -432,6 +434,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         freq.polard = want_raman ? malloc(dof * 9 * sizeof(double)) : NULL;
         if ((want_hess && (!freq.hess || !freq.dipd)) || (want_raman && !freq.polard)) {
             fprintf(out, " Not enough memory to run at all.\n");
+            free(spec);
             goto done;
         }
         res.freq = &freq;
@@ -444,6 +447,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
         res.states = calloc((size_t)res.state_cap, sizeof(*res.states));
         if (!res.states) {
             fprintf(out, " Not enough memory to run at all.\n");
+            free(spec);
             goto done;
         }
     }
@@ -710,7 +714,11 @@ int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char
         res->state_cap = in->spin == GDFT_BOTH ? 2 * in->nstates : in->nstates;
         res->states = calloc((size_t)res->state_cap, sizeof(*res->states));
     }
-    int status = run_driver(in, &job, NULL, fin, res);
+    /* the drivers report through a log; the library call has none */
+    g16_trace quiet = { .out = tmpfile() };
+    int status = quiet.out ? run_driver(in, &job, &quiet, fin, res) : -1;
+    if (quiet.out)
+        fclose(quiet.out);
     if (!status && out_xyz) {
         const double *src_xyz = (in->work == GJF_OPT || in->work == GJF_IRC) ? fin : in->xyz;
         g16_frame_back(&frame, in->natm, src_xyz, 1, out_xyz);

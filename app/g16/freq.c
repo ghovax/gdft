@@ -512,7 +512,7 @@ int g16_print_vib_ext(g16_trace *t, const gdft_job *job, const gdft_res *res, co
     const gjf_job *in = t->in;
     if (!in->freq_anharm && !in->freq_fc)
         return 0;
-    vib_t v;
+    vib_t v = { 0 };
     if (analyse(&v, t, res, xyz))
         return vib_free(&v), -1;
     FILE *out = t->out;

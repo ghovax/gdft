@@ -89,7 +89,7 @@ int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const float *c, int64_
     GDFT_SPAN_FN("drv");
     samp_t s;
     int status = sample(m, bl, nthreads, &s);
-    float *val = !status && s.nirr ? malloc((size_t)(nmo * s.np) * sizeof(float)) : NULL;
+    float *val = !status && s.nirr ? calloc((size_t)(nmo * s.np), sizeof(float)) : NULL;
     if (!status && s.nirr && !val)
         status = -1;
     if (val) {
@@ -126,7 +126,7 @@ int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const float *occ, cons
     if (!status && s.nirr) {
         po = malloc((size_t)((o + v) * s.np) * sizeof(float));
         half = malloc((size_t)(o * s.np) * sizeof(float));
-        rho = malloc((size_t)s.np * sizeof(float));
+        rho = calloc((size_t)s.np, sizeof(float));
         if (!po || !half || !rho)
             status = -1;
     }

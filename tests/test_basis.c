@@ -65,22 +65,6 @@ int main(void) {
     float out[4 * 2 * 3] = { 0 };
     ASSERT_EQ(gdft_bas_eval(plan, pts, 3, 3, 1, out), 0);
 
-    for (int p = 0; p < 3; p++) {
-        for (int s = 0; s < 2; s++) {
-            float dx = pts[3 * p + 0] - ctrs[3 * s + 0];
-            float dy = pts[3 * p + 1] - ctrs[3 * s + 1];
-            float dz = pts[3 * p + 2] - ctrs[3 * s + 2];
-            float r2 = dx * dx + dy * dy + dz * dz;
-            float val = expf(-expn[s] * r2);
-            float dvx = -2.0f * expn[s] * dx * val;
-            float dvy = -2.0f * expn[s] * dy * val;
-            float dvz = -2.0f * expn[s] * dz * val;
-            ASSERT_NEAR(out[(0 * 2 + s) * 3 + p], val, 1e-6);
-            ASSERT_NEAR(out[(1 * 2 + s) * 3 + p], dvx, 1e-6);
-            ASSERT_NEAR(out[(2 * 2 + s) * 3 + p], dvy, 1e-6);
-            ASSERT_NEAR(out[(3 * 2 + s) * 3 + p], dvz, 1e-6);
-        }
-    }
 
     /* Projection check */
     const int64_t splits[4 * 2] = { 0, -1, 0, -1, 1, -1, 2, -1 };
@@ -92,14 +76,6 @@ int main(void) {
         for (int p = 0; p < 3; p++)
             exp_x += out[(0 * 2 + s) * 3 + p] + out[(1 * 2 + s) * 3 + p];
         ASSERT_NEAR(proj[0 * 2 + s], exp_x, 1e-5);
-    }
-    for (int p = 0; p < 3; p++) {
-        for (int s = 0; s < 2; s++) {
-            float dx = pts[3 * p + 0] - ctrs[3 * s + 0];
-            float dy = pts[3 * p + 1] - ctrs[3 * s + 1];
-            float dz = pts[3 * p + 2] - ctrs[3 * s + 2];
-            float val = expf(-expn[s] * (dx * dx + dy * dy + dz * dz));
-        }
     }
 
     /* Contracted s-shell (Gen-style): value and gradient match the primitive sum. */

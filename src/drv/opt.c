@@ -3,6 +3,7 @@
  * Bofill updates, Farkas-Schlegel GDIIS, 1D cubic Hermite overshoot recovery, and iterative back-transformation.
  * Cartesians with the rigid motions projected out replace the internals when those do not span every vibration. */
 #include "../../include/gdft/gdft_contract.h"
+#include "gdft_hint.h"
 #include "../../include/gdft/gdft_linalg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "gdft_arena.h"
@@ -32,7 +33,7 @@ static int pinv_sym(const gdft_blas *bl, int n, float *a, float *w, float *out) 
         for (int i = 0; i < n; i++) {
             const float vi = v[i] * invw;
             float *restrict row = out + (size_t)i * (size_t)n;
-#pragma omp simd
+GDFT_SIMD_GCC(omp simd)
             for (int j = 0; j < n; j++)
                 row[j] += vi * v[j];
         }
@@ -48,7 +49,7 @@ static void matmul(int m, int k, int p, const float *restrict a, const float *re
         for (int l = 0; l < k; l++) {
             const float v = a[(size_t)i * (size_t)k + l];
             const float *restrict br = b + (size_t)l * (size_t)p;
-#pragma omp simd
+GDFT_SIMD_GCC(omp simd)
             for (int j = 0; j < p; j++)
                 row[j] += v * br[j];
         }

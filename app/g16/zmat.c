@@ -193,7 +193,7 @@ static int read_mat(gjf_rd *rd, gjf_job *job, char *line, zrow_t *rows, var_t *v
 }
 
 int gjf_zmat(gjf_rd *rd, gjf_job *job, char *line) {
-    zrow_t *rows = malloc(GJF_MAXATM * sizeof(*rows));
+    zrow_t *rows = calloc(GJF_MAXATM, sizeof(*rows));
     var_t *vars = malloc(MAXVAR * sizeof(*vars));
     double *pos = malloc(3 * GJF_MAXATM * sizeof(*pos));
     const int status = rows && vars && pos ? read_mat(rd, job, line, rows, vars, pos) : gjf_fail(rd, "out of memory");

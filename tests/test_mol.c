@@ -645,7 +645,10 @@ static int mol_gbs_load(const char *basis, mol_gbs_t *g) {
         return -1;
     fseek(fp, 0, SEEK_END);
     const long sz = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
+    if (sz < 0 || fseek(fp, 0, SEEK_SET)) {
+        fclose(fp);
+        return -1;
+    }
     g->text = malloc((size_t)sz + 1);
     if (!g->text || (long)fread(g->text, 1, (size_t)sz, fp) != sz) {
         fclose(fp);

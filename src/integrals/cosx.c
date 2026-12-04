@@ -1,5 +1,6 @@
 /* Seminumeric Chain-of-Spheres Exchange (COSX) in float32 with overlap-fitting Q matrix, far-field multipoles, and SIMD-batched OS near-field. */
 #include <math.h>
+#include "gdft_hint.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,12 +152,14 @@ static inline void c2s_apply_1d(int l, const float *in, float *out, int stride) 
 
 static void c2s_2d_f32(int la, int lb, const float *cart, float *sph) {
     const int nca = (la + 1) * (la + 2) / 2, ncb = (lb + 1) * (lb + 2) / 2;
-    const int nsa = 2 * la + 1, nsb = 2 * lb + 1;
+    const int nsb = 2 * lb + 1;
     float tmp[6 * 5];
+    GDFT_ANALYZER_ZERO(tmp, sizeof(tmp));
     for (int ia = 0; ia < nca; ia++)
         c2s_apply_1d(lb, cart + ia * ncb, tmp + ia * nsb, 1);
     for (int jb = 0; jb < nsb; jb++) {
         float col[6];
+        GDFT_ANALYZER_ZERO(col, sizeof(col));
         for (int ia = 0; ia < nca; ia++)
             col[ia] = tmp[ia * nsb + jb];
         c2s_apply_1d(la, col, sph + jb, nsb);
@@ -165,8 +168,8 @@ static void c2s_2d_f32(int la, int lb, const float *cart, float *sph) {
 
 /* SIMD-batched c2s_2d across ng <= COSX_BLK_NP points: cart[nca*ncb][COSX_BLK_NP] -> sph[nsa*nsb][COSX_BLK_NP] */
 static void c2s_2d_blk(int la, int lb, int ng, const float cart[][COSX_BLK_NP], float sph[][COSX_BLK_NP]) {
-    const int nca = (la + 1) * (la + 2) / 2, ncb = (lb + 1) * (lb + 2) / 2;
-    const int nsa = 2 * la + 1, nsb = 2 * lb + 1;
+    const int nca = (la + 1) * (la + 2) / 2;
+    const int nsb = 2 * lb + 1;
     if (la == 0 && lb == 0) {
         const float c = (float)(_C2S_0[0][0] * _C2S_0[0][0]);
 #pragma omp simd
@@ -175,6 +178,7 @@ static void c2s_2d_blk(int la, int lb, int ng, const float cart[][COSX_BLK_NP], 
         return;
     }
     float tmp[6 * 5][COSX_BLK_NP];
+    GDFT_ANALYZER_ZERO(tmp, sizeof(tmp));
     for (int ia = 0; ia < nca; ia++) {
         if (lb == 0) {
             const float c = (float)_C2S_0[0][0];
@@ -1026,6 +1030,7 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
                             }
                         }
                     } else {
+                        GDFT_ASSUME(cenv && cbuf);
                         for (int64_t g = 0; g < np; g++) {
                             float A[256];
                             cenv[PTR_RINV + 0] = (double)pts[3 * g + 0];
