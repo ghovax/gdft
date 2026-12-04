@@ -79,7 +79,7 @@ SSH keys are configured with passphrases in macOS Keychain (`ssh -o BatchMode=ye
 | Login node | `dell-01` | Dual-socket Intel Xeon Gold 5220R (24 cores/socket) | 48 physical (96 logical) | AVX-512, AVX2, FMA |
 | Compute nodes | `r6525-01`..`r6525-09` (`r01`..`r09`) | Dual-socket AMD EPYC 7443 (Milan / Zen 3, 24 cores/socket, 256 MiB L3 across 8 CCDs) | 48 physical (`ThreadsPerCore=1`), 190 GB RAM | AVX2, FMA3, BMI2 (no AVX-512) |
 
-- Always compile (`-march=native`) and benchmark on a compute node via `srun` or `sbatch`, never on `dell-01`, because `dell-01` is Intel Xeon (AVX-512) while compute nodes are AMD EPYC Zen 3 (AVX2 only).
+- Always compile (`-march=native`) and benchmark on a compute node exclusively via `sbatch` (never `srun`), never on `dell-01`, because `dell-01` is Intel Xeon (AVX-512) while compute nodes are AMD EPYC Zen 3 (AVX2 only).
 
 ### Pulling, Building, and Testing on Compute Nodes
 
@@ -91,7 +91,7 @@ The cluster checkout lives at `/nas3/home/giovanni/libraries/gdft`.
    ```
 2. Build natively (`-march=native`) on an idle EPYC 7443 compute node (`r01`..`r09`) and run tests/benchmarks inside a temporary `/tmp` directory:
    ```sh
-   ssh -o BatchMode=yes giovanni@163.212.114.10 "srun -p r05 -n 1 -c 48 --mem=64G -t 15 bash -c '
+   ssh -o BatchMode=yes giovanni@163.212.114.10 "sbatch --wait -p r05 -n 1 -c 48 --mem=64G -t 15 -o /tmp/gdft-build-%j.out --wrap='
      set -euo pipefail
      REPO=/nas3/home/giovanni/libraries/gdft
      WORK=\$(mktemp -d /tmp/gdft-XXXXXX)
