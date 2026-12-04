@@ -122,6 +122,7 @@ GJF_MAXATM = 512
 GJF_TEXT = 1024
 GJF_MAXMOD = 16
 GJF_MAXCHG = 256
+GJF_MAXIOP = 64
 GJF_HF = 0
 GJF_SVWN5 = 1
 GJF_PBE = 2
@@ -285,6 +286,7 @@ class gdft_xcbas(ctypes.Structure): pass
 class gdft_xcfun(ctypes.Structure): pass
 class gdft_xcfxc(ctypes.Structure): pass
 class gdft_xcgrid(ctypes.Structure): pass
+class gjf_iop(ctypes.Structure): pass
 class gjf_job(ctypes.Structure): pass
 class gjf_mod(ctypes.Structure): pass
 class gjf_solvent(ctypes.Structure): pass
@@ -690,6 +692,14 @@ gdft_job._fields_ = [
     ("vpt2_k12min", ctypes.c_double),
     ("vpt2_k13min", ctypes.c_double),
     ("vpt2_k13mini", ctypes.c_double),
+    ("scf_vshift", ctypes.c_double),
+    ("scf_diis_max", ctypes.c_int),
+    ("scf_diis_mode", ctypes.c_int),
+    ("td_print_cut", ctypes.c_float),
+    ("td_conv", ctypes.c_float),
+    ("td_maxit", ctypes.c_int),
+    ("opt_hess_upd", ctypes.c_int),
+    ("opt_cart", ctypes.c_int),
     ("vpt2_k22min", ctypes.c_double),
     ("vpt2_reddim_n", ctypes.c_int),
     ("vpt2_reddim_idx", ctypes.POINTER(ctypes.c_int)),
@@ -1004,6 +1014,11 @@ gdft_xcgrid._fields_ = [
     ("cache", ctypes.POINTER(ctypes.c_float)),
     ("cache_ord", ctypes.c_int64),
 ]
+gjf_iop._fields_ = [
+    ("ov", ctypes.c_int),
+    ("op", ctypes.c_int),
+    ("val", ctypes.c_int),
+]
 gjf_mod._fields_ = [
     ("kind", ctypes.c_int),
     ("atm", (ctypes.c_int * 4)),
@@ -1191,20 +1206,37 @@ gjf_job._fields_ = [
     ("nmr_sel", ctypes.c_int),
     ("nmr_nsel", ctypes.c_int),
     ("nmr_sel_idx", (ctypes.c_int * 512)),
-    ("iop376", ctypes.c_int),
-    ("iop377", ctypes.c_int),
-    ("iop378", ctypes.c_int),
-    ("iop3107", ctypes.c_int),
-    ("iop3119", ctypes.c_int),
-    ("iop3130", ctypes.c_int),
-    ("iop17", ctypes.c_int),
-    ("iop1152", ctypes.c_int),
+    ("iops", (gjf_iop * 64)),
+    ("niops", ctypes.c_int),
     ("iop_custom", ctypes.c_int),
     ("iop_hfx", ctypes.c_double),
     ("iop_sr_hfx", ctypes.c_double),
+    ("iop_lr_hfx", ctypes.c_double),
     ("iop_omega", ctypes.c_double),
     ("iop_dfx", (ctypes.c_double * 4)),
+    ("iop_pt2", ctypes.c_double),
     ("opt_conv", ctypes.c_double),
+    ("opt_hess_upd", ctypes.c_int),
+    ("opt_cart", ctypes.c_int),
+    ("opt_noeigentest", ctypes.c_int),
+    ("scf_noconv", ctypes.c_int),
+    ("scf_diis_max", ctypes.c_int),
+    ("scf_diis_mode", ctypes.c_int),
+    ("scf_vshift", ctypes.c_double),
+    ("disp_ovr_mask", ctypes.c_int),
+    ("disp_s6", ctypes.c_double),
+    ("disp_s8", ctypes.c_double),
+    ("disp_a1", ctypes.c_double),
+    ("disp_a2", ctypes.c_double),
+    ("guess_mode", ctypes.c_int),
+    ("pop_level", ctypes.c_int),
+    ("freq_hpmodes", ctypes.c_int),
+    ("freq_noprint_fc", ctypes.c_int),
+    ("td_print_cut", ctypes.c_double),
+    ("td_conv", ctypes.c_double),
+    ("td_maxit", ctypes.c_int),
+    ("no_archive", ctypes.c_int),
+    ("iop_print_dist", ctypes.c_int),
 ]
 gjf_solvent._fields_ = [
     ("name", ctypes.c_char_p),

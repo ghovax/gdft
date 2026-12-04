@@ -204,7 +204,10 @@ static void print_modes(const g16_trace *t, const vib_t *v) {
             fprintf(out, "%6d%4d", a + 1, t->in->z[a]);
             for (int k = 0; k < n; k++) {
                 const float *d = v->modes + (first + k) * v->nx + 3 * a;
-                fprintf(out, "  %7.2f%7.2f%7.2f", d[0], d[1], d[2]);
+                if (t->in->freq_hpmodes)
+                    fprintf(out, "  %9.5f%9.5f%9.5f", d[0], d[1], d[2]);
+                else
+                    fprintf(out, "  %7.2f%7.2f%7.2f", d[0], d[1], d[2]);
             }
             fprintf(out, "\n");
         }
@@ -506,7 +509,8 @@ int g16_print_freq(g16_trace *t, const gdft_res *res, const double *xyz) {
     int status = print_thermo(t, &v, res->energy);
     if (!status) {
         g16_print_forces(out, in, t->frame, res->grad);
-        print_constants(t, res, v.nx);
+        if (!in->freq_noprint_fc)
+            print_constants(t, res, v.nx);
     }
     vib_free(&v);
     return status;

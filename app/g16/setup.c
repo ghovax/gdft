@@ -30,31 +30,33 @@ enum { FIT_ZMAX = 36,
 
 typedef void cint_opt_fn(CINTOpt **, int *, int, int *, int, double *);
 
+enum { G16_MAX_XC = 4 };
+
 struct g16_func {
     int nxc;
-    xc_func_type xc[2];
-    int64_t kinds[2];
-    float wts[2];
-    void *handles[2], *fns[2];
+    xc_func_type xc[G16_MAX_XC];
+    int64_t kinds[G16_MAX_XC];
+    float wts[G16_MAX_XC];
+    void *handles[G16_MAX_XC], *fns[G16_MAX_XC];
     /* spin-polarized objects for the second derivatives of excited states */
     int npol;
-    xc_func_type pol[2];
-    float pol_wts[2];
-    void *pol_handles[2], *vxc[2], *fxc[2], *kxc[2];
-    int fxc_kind[2];
+    xc_func_type pol[G16_MAX_XC];
+    float pol_wts[G16_MAX_XC];
+    void *pol_handles[G16_MAX_XC], *vxc[G16_MAX_XC], *fxc[G16_MAX_XC], *kxc[G16_MAX_XC];
+    int fxc_kind[G16_MAX_XC];
     gdft_func func;
     /* the same functional over spin densities: spin-polarized libxc objects where libxc evaluates it */
     int nup;
-    xc_func_type up[2];
-    void *up_handles[2];
+    xc_func_type up[G16_MAX_XC];
+    void *up_handles[G16_MAX_XC];
     gdft_func ufunc;
 };
 
 typedef struct {
     const char *name;
     int level, cnt, builtin;
-    int xc_id[2], kind[2];
-    float wt[2];
+    int xc_id[G16_MAX_XC], kind[G16_MAX_XC];
+    float wt[G16_MAX_XC];
     double hyb_x;
 } func_spec_t;
 
@@ -142,6 +144,11 @@ static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
     [GJF_DDFT_VWN] = { "DDFT-VWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.1f, 0.7071f }, 0.9 },
 };
 
+static int xc_kind_lvl(int kind, int fallback) {
+    return kind == GDFT_XC_LDA ? 0 : (kind == GDFT_XC_GGA || kind == GDFT_XC_B3LYP) ? 1
+                                                                                    : fallback;
+}
+
 static void *xc_eval_fn(int level) {
     return level == 0 ? (void *)xc_lda_exc_vxc : level == 1 ? (void *)xc_gga_exc_vxc
                                                             : (void *)xc_mgga_exc_vxc;
@@ -165,26 +172,28 @@ static int open_unres(g16_func *f, const func_spec_t *sp) {
 
 static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
     int cnt = sp->cnt;
-    f->pol_wts[0] = sp->wt[0], f->pol_wts[1] = sp->wt[1];
-    if (id == GJF_B3LYP) {
+    for (int i = 0; i < cnt; i++)
+        f->pol_wts[i] = sp->wt[i];
+    if (id == GJF_B3LYP && sp->kind[0] == GDFT_XC_B3LYP) {
         cnt = 1, f->fxc_kind[0] = GDFT_XC_B3LYP;
     } else if (sp->builtin) {
         f->fxc_kind[0] = GDFT_XC_PBE_X, f->fxc_kind[1] = GDFT_XC_PBE_C;
     } else {
         for (int i = 0; i < cnt; i++) {
+            const int lvl = xc_kind_lvl(sp->kind[i], sp->level);
             if (xc_func_init(&f->pol[i], sp->xc_id[i], XC_POLARIZED))
                 return -1;
             f->npol = i + 1;
-            f->fxc_kind[i] = sp->level == 0 ? GDFT_XC_LDA : (sp->level == 1 ? GDFT_XC_GGA : GDFT_XC_MGGA);
+            f->fxc_kind[i] = lvl == 0 ? GDFT_XC_LDA : (lvl == 1 ? GDFT_XC_GGA : GDFT_XC_MGGA);
             f->pol_handles[i] = &f->pol[i];
-            f->vxc[i] = sp->level == 0 ? (void *)xc_lda_vxc : (sp->level == 1 ? (void *)xc_gga_vxc : (void *)xc_mgga_vxc);
-            f->fxc[i] = sp->level == 0 ? (void *)xc_lda_fxc : (sp->level == 1 ? (void *)xc_gga_fxc : (void *)xc_mgga_fxc);
-            if (sp->level < 2 && (f->pol[i].info->flags & XC_FLAGS_HAVE_KXC))
-                f->kxc[i] = sp->level == 0 ? (void *)xc_lda_kxc : (void *)xc_gga_kxc;
+            f->vxc[i] = lvl == 0 ? (void *)xc_lda_vxc : (lvl == 1 ? (void *)xc_gga_vxc : (void *)xc_mgga_vxc);
+            f->fxc[i] = lvl == 0 ? (void *)xc_lda_fxc : (lvl == 1 ? (void *)xc_gga_fxc : (void *)xc_mgga_fxc);
+            if (lvl < 2 && (f->pol[i].info->flags & XC_FLAGS_HAVE_KXC))
+                f->kxc[i] = lvl == 0 ? (void *)xc_lda_kxc : (void *)xc_gga_kxc;
         }
     }
     /* the built-in kernels stop at second derivatives: third derivatives come from the libxc twin of each component */
-    for (int i = 0; (sp->builtin || id == GJF_B3LYP) && i < cnt; i++) {
+    for (int i = 0; (sp->builtin || (id == GJF_B3LYP && sp->kind[0] == GDFT_XC_B3LYP)) && i < cnt; i++) {
         const int xc_id = id == GJF_B3LYP ? XC_HYB_GGA_XC_B3LYP : (i ? XC_GGA_C_PBE : XC_GGA_X_PBE);
         if (xc_func_init(&f->pol[i], xc_id, XC_POLARIZED))
             return -1;
@@ -219,7 +228,7 @@ static g16_func *func_open_sp(gjf_func id, const func_spec_t *sp) {
                 return g16_func_close(f), NULL;
             f->nxc = i + 1;
             f->handles[i] = &f->xc[i];
-            f->fns[i] = xc_eval_fn(sp->level);
+            f->fns[i] = xc_eval_fn(xc_kind_lvl(sp->kind[i], sp->level));
             if (f->xc[i].info->family & (XC_FAMILY_HYB_GGA | XC_FAMILY_HYB_MGGA)) {
                 double om = 0.0, al = 0.0, be = 0.0;
                 xc_hyb_cam_coef(&f->xc[i], &om, &al, &be);
@@ -247,30 +256,76 @@ g16_func *g16_func_open(gjf_func id) {
     return func_open_sp(id, &FUNC_SPECS[id]);
 }
 
-/* overlay 3 over BLYP: HF fraction with scaled Becke exchange and LYP correlation, as GetDFT scales them */
+/* Overlay 3 custom DFT remix over LDA/GGA/hybrid/double-hybrid bases via IOp(3/76..3/131). */
 g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap) {
-    if (!in->iop_custom || (in->func != GJF_BLYP && in->func != GJF_SVWN5)) {
+    if (!in->iop_custom) {
         if (err && cap)
-            snprintf(err, cap, "IOp(3/76,3/78) needs BLYP or SVWN");
+            snprintf(err, cap, "IOp custom functional not set");
         return NULL;
     }
+    func_spec_t sp = { 0 };
     if (in->func == GJF_SVWN5) {
-        const func_spec_t sp = { "S+HF-VWN", 0, 2, 0,
-            { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA },
-            { (float)in->iop_dfx[0], (float)in->iop_dfx[2] }, (double)(in->iop_hfx + in->iop_sr_hfx) };
-        g16_func *f = func_open_sp(GJF_SVWN5, &sp);
-        if (f && in->iop_sr_hfx > 0.0 && in->iop_omega > 0.0) {
-            f->func.hyb_lr = -in->iop_sr_hfx;
-            f->func.omega = in->iop_omega;
-            f->ufunc.hyb_lr = -in->iop_sr_hfx;
-            f->ufunc.omega = in->iop_omega;
-        }
+        sp.name = "S+HF-VWN";
+        sp.level = 0;
+        sp.hyb_x = in->iop_hfx + in->iop_sr_hfx;
+        if (fabs(in->iop_dfx[0]) > 1e-12)
+            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)in->iop_dfx[0], sp.cnt++;
+        if (fabs(in->iop_dfx[2]) > 1e-12)
+            sp.xc_id[sp.cnt] = XC_LDA_C_VWN, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)in->iop_dfx[2], sp.cnt++;
+    } else {
+        int gx = XC_GGA_X_B88, gc = XC_GGA_C_LYP, lc = XC_LDA_C_VWN_RPA;
+        if (in->func == GJF_PBE || in->func == GJF_PBE0 || in->func == GJF_PBE0DH)
+            gx = XC_GGA_X_PBE, gc = XC_GGA_C_PBE, lc = XC_LDA_C_PW;
+        else if (in->func == GJF_BP86 || in->func == GJF_B3P86)
+            gx = XC_GGA_X_B88, gc = XC_GGA_C_P86, lc = XC_LDA_C_VWN;
+        else if (in->func == GJF_OLYP || in->func == GJF_O3LYP)
+            gx = XC_GGA_X_OPTX, gc = XC_GGA_C_LYP, lc = XC_LDA_C_VWN_RPA;
+        else if (in->func == GJF_PW91 || in->func == GJF_B3PW91)
+            gx = XC_GGA_X_PW91, gc = XC_GGA_C_PW91, lc = XC_LDA_C_PW;
+        else if (in->func == GJF_MPW2PLYP)
+            gx = XC_GGA_X_MPW91, gc = XC_GGA_C_LYP, lc = XC_LDA_C_VWN_RPA;
+        sp.name = "B+HF-LYP";
+        sp.level = 1;
+        sp.hyb_x = in->iop_hfx + in->iop_sr_hfx;
+        /* LibXC GGA exchange includes Slater; split (P1*P4 - P1*P3)*Slater + (P1*P3)*GGA_X. */
+        const double w_lx = in->iop_dfx[0] - in->iop_dfx[1], w_gx = in->iop_dfx[1];
+        const double w_lc = in->iop_dfx[2] - in->iop_dfx[3], w_gc = in->iop_dfx[3];
+        if (fabs(w_lx) > 1e-12)
+            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)w_lx, sp.cnt++;
+        if (fabs(w_gx) > 1e-12)
+            sp.xc_id[sp.cnt] = gx, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (float)w_gx, sp.cnt++;
+        if (fabs(w_lc) > 1e-12)
+            sp.xc_id[sp.cnt] = lc, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)w_lc, sp.cnt++;
+        if (fabs(w_gc) > 1e-12)
+            sp.xc_id[sp.cnt] = gc, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (float)w_gc, sp.cnt++;
+    }
+    if (sp.cnt == 0) {
+        /* Pure HF via IOp(3/76=0000010000,3/78=0000000000) */
+        g16_func *f = calloc(1, sizeof(*f));
+        if (!f)
+            return NULL;
+        f->func.hyb_x = sp.hyb_x;
+        f->func.mp2_wt = in->iop_pt2;
+        f->ufunc = f->func;
         return f;
     }
-    const func_spec_t sp = { "B+HF-LYP", 1, 2, 0,
-        { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA },
-        { (float)in->iop_dfx[0], (float)in->iop_dfx[2] }, (double)in->iop_hfx };
-    return func_open_sp(GJF_BLYP, &sp);
+    g16_func *f = func_open_sp(in->func, &sp);
+    if (!f) {
+        if (err && cap)
+            snprintf(err, cap, "cannot initialize custom IOp functional");
+        return NULL;
+    }
+    if (in->iop_omega > 0.0 && (in->iop_sr_hfx > 0.0 || in->iop_lr_hfx > 0.0)) {
+        f->func.hyb_lr = in->iop_lr_hfx - in->iop_sr_hfx;
+        f->func.omega = in->iop_omega;
+        f->ufunc.hyb_lr = f->func.hyb_lr;
+        f->ufunc.omega = f->func.omega;
+    }
+    if (in->iop_pt2 > 0.0) {
+        f->func.mp2_wt = in->iop_pt2;
+        f->ufunc.mp2_wt = in->iop_pt2;
+    }
+    return f;
 }
 
 void g16_func_close(g16_func *f) {
@@ -939,7 +994,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .naux = fit->nelem,
         /* a gradient or second derivative needs a tighter density than an energy */
         .scf_err = in->scf_conv > 0.0                                   ? in->scf_conv
-            : in->func >= GJF_B2PLYP && in->func <= GJF_W1U             ? SCF_CORR_ERR
+            : (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0 ? SCF_CORR_ERR
             : in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR
                                                                         : 0.0,
         .nthreads = nthreads,
@@ -1005,6 +1060,14 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .vpt2_k12min = in->vpt2_k12min,
         .vpt2_k13min = in->vpt2_k13min,
         .vpt2_k13mini = in->vpt2_k13mini,
+        .scf_vshift = in->scf_vshift,
+        .scf_diis_max = in->scf_diis_max,
+        .scf_diis_mode = in->scf_diis_mode,
+        .td_print_cut = (float)in->td_print_cut,
+        .td_conv = (float)in->td_conv,
+        .td_maxit = in->td_maxit,
+        .opt_hess_upd = in->opt_hess_upd,
+        .opt_cart = in->opt_cart,
         .vpt2_k22min = in->vpt2_k22min,
         .vpt2_reddim_n = in->vpt2_reddim_n,
         .vpt2_reddim_idx = in->vpt2_reddim_n > 0 ? in->vpt2_reddim_idx : NULL,
@@ -1050,8 +1113,18 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .smd_psi = (in->smd_ovr_mask & 16) ? in->smd_psi_ovr : (in->solvent ? in->solvent->psi : 0.0),
         .oniom_scale = in->oniom_scale,
     };
+    if (in->disp_ovr_mask & 16)
+        job->disp = in->disp;
     if (job->disp)
         d3_params(in->func, job->disp, &job->disp_s6, &job->disp_s8, &job->disp_a1, &job->disp_a2);
+    if (in->disp_ovr_mask & 1)
+        job->disp_s6 = in->disp_s6;
+    if (in->disp_ovr_mask & 2)
+        job->disp_s8 = in->disp_s8;
+    if (in->disp_ovr_mask & 4)
+        job->disp_a1 = in->disp_a1;
+    if (in->disp_ovr_mask & 8)
+        job->disp_a2 = in->disp_a2;
 
     memcpy(job->tv, in->tv, sizeof(in->tv));
     memcpy(job->efield, in->efield, sizeof(in->efield));

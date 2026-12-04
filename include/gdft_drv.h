@@ -313,6 +313,14 @@ typedef struct {
                          * variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
     double vpt2_k13mini; /* VPT2 minimum-interaction floor in cm-1 for the 1-3 veto: weak-coupling pairs
                           * (|W| < k13mini) proceed despite the overlap (vib_ext.c gdft_vpt2_finalize) */
+    double scf_vshift; /* SCF virtual level shift in Hartree (IOp 5/14 in mHa); 0 keeps dynamic shift only */
+    int scf_diis_max; /* SCF DIIS subspace cap (IOp 5/32); 0 keeps SCF_DIIS_MAX */
+    int scf_diis_mode; /* SCF DIIS mode (IOp 5/22): 0 default, 1 NoDIIS/damp, 2 force DIIS */
+    float td_print_cut; /* TD-DFT orbital-pair print cutoff (IOp 9/40 = 10^-N); 0 keeps GDFT_EXC_CUT */
+    float td_conv; /* TD-DFT Davidson residual tolerance (IOp 9/42 = 10^-N); 0 keeps TD_RESID */
+    int td_maxit; /* TD-DFT Davidson iteration cap (IOp 9/6); 0 keeps TD_MAXIT */
+    int opt_hess_upd; /* Opt Hessian update (IOp 1/9): 0 default, 1 BFGS, 2 Bofill */
+    int opt_cart; /* Opt coordinate system (IOp 1/11): 0 default internals, 1 Cartesians */
     double vpt2_k22min; /* VPT2 Darling-Dennison threshold in cm-1 (|wi-wj|, route K22Min); flagged pairs
                          * veto variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
     int vpt2_reddim_n; /* VPT2 RedDim active-mode count; 0 (or NULL indices) means the full set, and the

@@ -21,7 +21,7 @@ H  0.000000  0.757200 -0.469200
 H  0.000000 -0.757200 -0.469200
 ```
 
-- **Screened-exchange `SVWN` `IOp` syntax:** `g16` accepts `IOp(3/76, 3/78, 3/107, 3/119, 3/130)` on `SVWN` (as well as `BLYP`) to specify custom Slater, VWN, $\omega$, short-range screened HF, and full HF mixing weights directly.
+- **Custom DFT and double-hybrid `IOp` syntax:** `g16` accepts `IOp(3/76, 3/77, 3/78, 3/107, 3/108, 3/119, 3/130, 3/131)` on `SVWN`, `BLYP`, `PBE`, `B3LYP`, `BP86`, `OLYP`, `PW91`, and double-hybrid bases (implemented in `app/g16/iop.c` and `app/g16/setup.c`) to specify custom Slater, non-local GGA exchange, local and non-local correlation, $\omega$, short-range or long-range HF exchange, full HF exchange, and double-hybrid MP2 correlation scaling $c_{\text{PT2}}$ directly.
 
 ```text
 #P SVWN/6-31G(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP

@@ -18,14 +18,14 @@ static const float TD_GUESS_TIE = 1e-4f;
 static const float TD_ORTH = 1e-5f;
 
 /* orbital pairs above the cut, X first and Y second, in orbital order */
-static void list_pairs(int64_t core, int64_t o, int64_t v, const float *sum, const float *diff, gdft_state *state) {
+static void list_pairs(int64_t core, int64_t o, int64_t v, const float *sum, const float *diff, float cut, gdft_state *state) {
     state->ncont = 0;
     for (int deexc = 0; deexc < (diff ? 2 : 1); deexc++)
         for (int64_t k = 0; k < o * v && state->ncont < GDFT_NCONT; k++) {
             /* X = (plus + minus) / 2 and Y = (plus - minus) / 2; TDA has X only */
             const float amp = !diff ? sum[k] : 0.5f * (deexc ? sum[k] - diff[k] : sum[k] + diff[k]);
             const float c = amp * (float)M_SQRT1_2;
-            if (fabsf(c) > GDFT_EXC_CUT)
+            if (fabsf(c) > cut)
                 state->cont[state->ncont++] = (gdft_excont) { (int32_t)(core + k / v), (int32_t)(core + o + k % v), deexc, c };
         }
 }
@@ -107,7 +107,9 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     track = size;
     float *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     float *c_plus = coeff, *c_minus = coeff + cap * gcap;
-    for (int it = 0; it < TD_MAXIT; it++) {
+    const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
+    const float resid_tol = op->job->td_conv > 0.0f ? op->job->td_conv : TD_RESID;
+    for (int it = 0; it < maxit; it++) {
         const int64_t nnew = size - fresh;
         if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
             goto done;
@@ -123,7 +125,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
             if (paired)
                 worst = fmaxf(worst, gdft_scf_max_f(dim, res_m + s * dim));
             delta[s] = worst;
-            pending[s] = worst > TD_RESID;
+            pending[s] = worst > resid_tol;
             open += pending[s];
         }
         out->unconv = open;
@@ -364,7 +366,8 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
             st->ha = (double)roots[mult].energy[r];
             st->mult = mult ? 3 : 1;
             slot[mult * total + r] = st;
-            list_pairs(core, o, v, roots[mult].plus + r * dim, paired ? roots[mult].minus + r * dim : NULL, st);
+            const float cut = job->td_print_cut > 0.0f ? job->td_print_cut : GDFT_EXC_CUT;
+            list_pairs(core, o, v, roots[mult].plus + r * dim, paired ? roots[mult].minus + r * dim : NULL, cut, st);
         }
         if (!status) {
             res->n_ex = (int)kept;

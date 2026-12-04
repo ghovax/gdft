@@ -1,4 +1,5 @@
 #include "gjf.h"
+#include "iop.h"
 #include "test.h"
 #include <stdio.h>
 #include <string.h>
@@ -573,7 +574,9 @@ static void t_gjf_iop(void) {
     ASSERT_TRUE(strstr(err, "only PM7 is parameterized") != NULL);
     ASSERT_EQ(parse_text("# pm7 iop(1/7=12000,1/152=1000) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_NEAR(job.opt_conv, 0.012, 1e-12);
-    ASSERT_EQ(job.iop1152, 1000);
+    int v1152 = 0;
+    ASSERT_TRUE(gjf_iop_find(&job, 1, 152, &v1152));
+    ASSERT_EQ(v1152, 1000);
     ASSERT_EQ(parse_text("# td=(ivoguess,goccst=2,goccend=5,gdemin=1000) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(parse_text("# cis=(noivoguess,hfivoguess) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
     ASSERT_EQ(parse_text("# td=(add=2) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
@@ -582,10 +585,99 @@ static void t_gjf_iop(void) {
     ASSERT_EQ(parse_text("# td=(nac) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_TRUE(strstr(err, "nonadiabatic coupling") != NULL);
     ASSERT_EQ(parse_text("# cis=(sos) hf sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
-    ASSERT_EQ(parse_text("# b3lyp iop(3/76=0586104139) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
-    ASSERT_EQ(parse_text("# blyp iop(3/77=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
-    ASSERT_EQ(parse_text("# blyp iop(3/78=0765607655) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    /* Custom B3LYP built purely via BLYP + IOp(3/76, 3/77, 3/78) */
+    ASSERT_EQ(parse_text("# blyp/sto-3g iop(3/76=1000002000,3/77=0720008000,3/78=0810010000)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.iop_custom);
+    ASSERT_NEAR(job.iop_hfx, 0.20, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[0], 0.80, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[1], 0.72, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[2], 1.00, 1e-12);
+    ASSERT_NEAR(job.iop_dfx[3], 0.81, 1e-12);
+    /* Custom double-hybrid B2PLYP via IOp(3/76, 3/78, 3/131) */
+    ASSERT_EQ(parse_text("# blyp/sto-3g iop(3/76=0470005300,3/78=0730007300,3/131=2700)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.iop_custom);
+    ASSERT_NEAR(job.iop_hfx, 0.53, 1e-12);
+    ASSERT_NEAR(job.iop_pt2, 0.27, 1e-12);
+    /* B3LYP and PBE base remixes */
+    ASSERT_EQ(parse_text("# b3lyp iop(3/76=0586104139) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_TRUE(job.iop_custom);
+    ASSERT_NEAR(job.iop_hfx, 0.4139, 1e-12);
+    /* Overlays 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99 comprehensive coverage */
+    ASSERT_EQ(parse_text("# blyp/sto-3g opt iop(1/6=40,1/7=-1,1/8=15,1/9=2,1/10=4,1/11=1,1/18=1,1/20=5,1/29=12,1/38=1) "
+                         "iop(2/9=1,2/12=3,2/15=3,2/16=1,2/17=1,2/18=1,2/40=1) "
+                         "iop(3/6=2,3/25=12,3/32=2,3/75=3,3/93=1,3/124=4,3/174=1000000,3/175=787500)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.opt_maxit, 40);
+    ASSERT_NEAR(job.opt_conv, 1.0 / 600.0, 1e-12);
+    ASSERT_NEAR(job.opt_maxstep, 0.15, 1e-12);
+    ASSERT_EQ(job.opt_hess_upd, 2);
+    ASSERT_EQ(job.opt_calcfc, 1);
+    ASSERT_EQ(job.opt_cart, 1);
+    ASSERT_EQ(job.opt_ts, 1);
+    ASSERT_NEAR(job.irc_stepsize, 0.05, 1e-12);
+    ASSERT_EQ(job.irc_maxpoints, 12);
+    ASSERT_EQ(job.opt_noeigentest, 1);
+    ASSERT_EQ(job.nosymm, 1);
+    ASSERT_EQ(job.cartd, 1);
+    ASSERT_NEAR(job.int_acc2e, 1e-12, 1e-18);
+    ASSERT_EQ(job.grid_lvl, 3);
+    ASSERT_EQ(job.rel, 1);
+    ASSERT_EQ(job.disp, 2);
+    ASSERT_NEAR(job.disp_s6, 1.0, 1e-12);
+    ASSERT_NEAR(job.disp_s8, 0.7875, 1e-12);
+    ASSERT_EQ(parse_text("# uhf/sto-3g iop(4/5=2,4/6=1,4/35=300)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.guess_mode, 2);
+    ASSERT_EQ(job.guess_mix, 1);
+    ASSERT_NEAR(job.scf_fermi, 300.0, 1e-12);
+    ASSERT_EQ(parse_text("# hf/sto-3g td iop(4/5=2,4/35=300) "
+                         "iop(5/6=8,5/7=90,5/8=2,5/13=1,5/14=200,5/22=1,5/32=10,5/38=1,5/87=400) "
+                         "iop(6/7=3,6/28=2,6/72=1,6/79=3,6/80=1) "
+                         "iop(7/10=350,7/11=2,7/12=9614,7/25=7,7/27=55,7/33=-1,7/40=1,7/116=1) "
+                         "iop(8/6=1,8/10=1) "
+                         "iop(9/6=50,9/7=7,9/28=5,9/40=4,9/41=2,9/42=6,9/44=1,9/73=1) "
+                         "iop(10/6=8,10/7=70,10/18=1,10/46=1) iop(11/42=11) iop(99/5=0,99/9=1)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_EQ(job.guess_mode, 2);
+    ASSERT_NEAR(job.scf_conv, 1e-8, 1e-14);
+    ASSERT_EQ(job.scf_maxit, 90);
+    ASSERT_EQ(job.scf_qc, 1);
+    ASSERT_EQ(job.scf_noconv, 1);
+    ASSERT_NEAR(job.scf_vshift, 0.2, 1e-12);
+    ASSERT_EQ(job.scf_diis_mode, 1);
+    ASSERT_EQ(job.scf_diis_max, 10);
+    ASSERT_NEAR(job.scf_fermi, 400.0, 1e-12);
+    ASSERT_EQ(job.pop_level, 2);
+    ASSERT_EQ(job.pop_mo, 1);
+    ASSERT_EQ(job.out_wfn, 3);
+    ASSERT_NEAR(job.temp, 350.0, 1e-12);
+    ASSERT_NEAR(job.press, 2.0, 1e-12);
+    ASSERT_NEAR(job.freq_scale, 0.9614, 1e-12);
+    ASSERT_EQ(job.freq_noprint_fc, 1);
+    ASSERT_EQ(job.freq_hpmodes, 1);
+    ASSERT_EQ(job.full, 1);
+    ASSERT_EQ(job.nstates, 5);
+    ASSERT_NEAR(job.td_print_cut, 1e-4, 1e-12);
+    ASSERT_EQ(job.root, 2);
+    ASSERT_NEAR(job.td_conv, 1e-6, 1e-12);
+    ASSERT_EQ(job.td_maxit, 50);
+    ASSERT_EQ(job.spin, 1);
+    ASSERT_EQ(job.exc, 2);
+    ASSERT_NEAR(job.cphf_conv, 1e-8, 1e-14);
+    ASSERT_EQ(job.cphf_maxit, 70);
+    ASSERT_EQ(job.cpcm, 1);
+    ASSERT_TRUE((job.prop_flags & 1) != 0);
+    ASSERT_EQ(job.no_archive, 1);
+    /* Dual short-range + long-range HF exchange via IOp(3/107, 3/119) */
+    ASSERT_EQ(parse_text("# blyp/sto-3g iop(3/107=0330000000,3/119=0650001900)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.iop_omega, 0.33, 1e-12);
+    ASSERT_NEAR(job.iop_sr_hfx, 0.19, 1e-12);
+    ASSERT_NEAR(job.iop_lr_hfx, 0.65, 1e-12);
+    /* Malformed, unknown, and explicitly unimplemented physics IOps fail loud */
+    ASSERT_EQ(parse_text("# blyp iop(3/76foo=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# blyp iop(3foo/76=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# blyp iop(2/3=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf iop(1/40=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf iop(7/41=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf iop(11/43=1) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf iop(3/76=0500005000) sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
     ASSERT_EQ(parse_text("# blyp iop sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n"), -1);
 }
 

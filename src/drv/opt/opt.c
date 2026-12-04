@@ -40,7 +40,7 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const float *x, int internal
     float *proj = gdft_take((size_t)(dof * dof) * sizeof(float));
     const int nvib = opt_rigid_proj(natm, x, proj);
     gdft_arena_free(amark);
-    m->nq = internals && natm > 1 ? gdft_ic_init(natm, job->z, x, &m->ic) : 0;
+    m->nq = internals && !job->opt_cart && natm > 1 ? gdft_ic_init(natm, job->z, x, &m->ic) : 0;
     if (m->nq) {
         const gdft_mark bmark = gdft_arena_mark();
         float *q = gdft_take((size_t)m->nq * sizeof(float)), *b = gdft_take((size_t)m->nq * (size_t)dof * sizeof(float));
@@ -112,7 +112,7 @@ int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, float *q) {
     float *x = malloc((size_t)dof * sizeof(float));
     if (!x || natm <= 0)
         return free(x), -1;
-    mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof };
+    mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof, .hess_upd = job->opt_hess_upd };
     const gdft_ckopt *keep = job->opt_restart && job->ck ? &job->ck->opt : NULL;
     for (int i = 0; i < dof; i++)
         x[i] = (float)(keep && keep->at ? keep->at[i] : job->xyz[i]);
@@ -176,7 +176,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         for (int i = 0; i < dof; i++)
             at[i] = job->qst_xyz3[i], xyz[i] = (float)at[i];
     }
-    mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof };
+    mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof, .hess_upd = job->opt_hess_upd };
     gdft_warm warm = { NULL, 0 };
     const float oc = job->opt_conv > 0.0f ? job->opt_conv : 1.0f;
     const float trmin = oc * GDFT_OPT_DMAX;

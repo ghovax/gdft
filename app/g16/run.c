@@ -276,7 +276,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (in->work != GJF_OPT && in->work != GJF_IRC)
         g16_print_scf(log, job, res);
     /* as Gaussian: an energy is reported with the warning line alone, anything derived from it is an error */
-    if (res->scf_unconv && in->work != GJF_SP)
+    if (res->scf_unconv && in->work != GJF_SP && !in->scf_noconv)
         return g16_print_scf_error(out), -1;
     /* roots that did not converge are not reported as results */
     if (res->td_unconv)
@@ -287,7 +287,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
             g16_link(log, 914), g16_print_td_iters(log, res);
         g16_print_states(out, in, res);
     }
-    if (in->work != GJF_OPT && !job->nddo && !in->oniom_layers && res->prop)
+    if (in->pop_level >= 0 && in->work != GJF_OPT && !job->nddo && !in->oniom_layers && res->prop)
         g16_link(log, 601), g16_print_pop(out, in, res->prop, log->nn);
     if (res->spec && (in->prop_flags & (32 | 64 | 128 | 256 | 512))) {
         fprintf(out, " Extended atomic charges (%s):\n",
@@ -365,12 +365,14 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
 void g16_freq_step(gjf_job *in) {
     const char *spin = in->rohf ? "RO" : in->unres ? "U"
                                                    : "R";
-    char iop[64] = "";
-    if (in->iop_custom) {
-        if (in->iop378)
-            snprintf(iop, sizeof(iop), " IOp(3/76=%010d,3/78=%010d)", in->iop376, in->iop378);
-        else
-            snprintf(iop, sizeof(iop), " IOp(3/76=%010d)", in->iop376);
+    char iop[256] = "";
+    if (in->niops > 0) {
+        size_t pos = (size_t)snprintf(iop, sizeof(iop), " IOp(");
+        for (int k = 0; k < in->niops && pos + 24 < sizeof(iop); k++)
+            pos += (size_t)snprintf(iop + pos, sizeof(iop) - pos, "%s%d/%d=%d",
+                k ? "," : "", in->iops[k].ov, in->iops[k].op, in->iops[k].val);
+        if (pos + 2 < sizeof(iop))
+            snprintf(iop + pos, sizeof(iop) - pos, ")");
     }
     snprintf(in->route, sizeof(in->route), "#%s%s Geom=AllCheck Guess=TCheck GenChk %s%s/%s%s Freq", iop,
         in->level == GJF_VERBOSE ? "P" : in->level == GJF_TERSE ? "T"
@@ -601,7 +603,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
             }
         }
     }
-    if (!status) {
+    if (!status && !in->no_archive) {
         g16_link(log, 9999);
         status = g16_print_archive(log, &res, in->work == GJF_OPT ? fin : in->xyz);
     }

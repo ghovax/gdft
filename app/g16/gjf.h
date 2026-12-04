@@ -6,7 +6,11 @@
 enum { GJF_MAXATM = 512,
     GJF_TEXT = 1024,
     GJF_MAXMOD = 16,
-    GJF_MAXCHG = 256 };
+    GJF_MAXCHG = 256,
+    GJF_MAXIOP = 64 };
+typedef struct {
+    int ov, op, val;
+} gjf_iop;
 typedef struct {
     int kind;
     int atm[4];
@@ -231,13 +235,26 @@ typedef struct {
     int nmr_sel; /* NMR atom selection: 0 all atoms, 1 Atoms list, 2 NotAtoms exclusion list */
     int nmr_nsel; /* staged NMR selection count; 0 keeps the all-atom default */
     int nmr_sel_idx[GJF_MAXATM]; /* staged 0-based NMR atom indices from route Atoms=/NotAtoms= or section lines */ /* SCRF QConv/PDens thresholds; 0 keeps the engine defaults */
-    /* overlay options from IOp(ov/op=value): raw values, 0 when the route names none */
-    int iop376, iop377, iop378, iop3107, iop3119, iop3130, iop17, iop1152;
-    /* resolved custom DFT (overlay 3 over BLYP/SVWN): 1 with the HF fraction and ScaDFX when present */
+    /* overlay options from IOp(ov/op=value) across Overlays 1-11 and 99 */
+    gjf_iop iops[GJF_MAXIOP];
+    int niops;
+    /* resolved custom DFT (overlay 3): 1 with HF/range-separated fractions, ScaDFX, and PT2 scaling */
     int iop_custom;
-    double iop_hfx, iop_sr_hfx, iop_omega, iop_dfx[4];
+    double iop_hfx, iop_sr_hfx, iop_lr_hfx, iop_omega, iop_dfx[4], iop_pt2;
     /* resolved opt convergence (overlay 1 op 7): RMS-force threshold, 0 for the 3e-4 default */
     double opt_conv;
+    /* additional IOp-controlled semantic knobs across Overlays 1-11 and 99 */
+    int opt_hess_upd, opt_cart, opt_noeigentest;
+    int scf_noconv, scf_diis_max, scf_diis_mode;
+    double scf_vshift;
+    int disp_ovr_mask; /* bitmask: 1=s6, 2=s8, 4=a1, 8=a2, 16=disp mode */
+    double disp_s6, disp_s8, disp_a1, disp_a2;
+    int guess_mode; /* 0 default/SAD, 2 Core, 3 Huckel, 4 Harris, 5 INDO */
+    int pop_level; /* 0 default/regular, -1 None, 1 Minimal, 2 Full */
+    int freq_hpmodes, freq_noprint_fc;
+    double td_print_cut, td_conv;
+    int td_maxit;
+    int no_archive, iop_print_dist;
 } gjf_job;
 
 /* library name of a basis set the route can name, or null */

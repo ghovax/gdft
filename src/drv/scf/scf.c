@@ -470,6 +470,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *F_best = malloc((size_t)(ns_fock * nn) * sizeof(double));
     int has_best = 0;
     int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT, it = 0, done = 0;
+    const int diis_cap = (job->scf_diis_max >= 2 && job->scf_diis_max <= SCF_DIIS_MAX) ? job->scf_diis_max : SCF_DIIS_MAX;
     /* the coarse quadrature never outlasts half the default limit, however large the limit is */
     /* Element-agnostic, scale-invariant SCF control driven by variational state. */
     const int crs_last = max_it > 16 ? 4 : max_it / 2;
@@ -839,18 +840,18 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
         if (rohf && it == 1 && diis_cnt == 1)
             diis_cnt = 0;
-        if (diis_cnt == SCF_DIIS_MAX) {
+        if (diis_cnt == diis_cap) {
             double *tf = diis_f[0], *te = diis_e[0];
             float *td = diis_dh[0];
-            for (int s = 0; s < SCF_DIIS_MAX - 1; s++) {
+            for (int s = 0; s < diis_cap - 1; s++) {
                 diis_f[s] = diis_f[s + 1];
                 diis_e[s] = diis_e[s + 1];
                 diis_dh[s] = diis_dh[s + 1];
                 diis_etot[s] = diis_etot[s + 1];
             }
-            diis_f[SCF_DIIS_MAX - 1] = tf;
-            diis_e[SCF_DIIS_MAX - 1] = te;
-            diis_dh[SCF_DIIS_MAX - 1] = td;
+            diis_f[diis_cap - 1] = tf;
+            diis_e[diis_cap - 1] = te;
+            diis_dh[diis_cap - 1] = td;
             if (crs_diis > 0)
                 crs_diis--;
         } else {
@@ -1017,7 +1018,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
         const int frozen_e = (it >= 2 && !crs && e_last != 0.0 && fabs(e_tot - e_last) < 1e-10);
         const int e_settling = (it < 2 || (!crs && e_last != 0.0 && e_tot < e_last - 0.05));
-        if (use_qc_it) {
+        if (use_qc_it || job->scf_diis_mode == 1) {
             last_sosc = 0;
         } else if (!frozen_e && max_err > 0.25 && (osc || e_jump || big_stall || gap_cur < 0.0 || ctrl_out[0] > 0.5f)) {
             GDFT_COUNTER("scf_dmix", 2.0);
@@ -1095,8 +1096,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             if (dyn_shift < 1e-2)
                 dyn_shift = 0.0;
         }
-        const double shift = (!rohf && !use_qc_it && tr_dmix != 2) ? dyn_shift : 0.0;
-        const int damp_d = !use_qc_it && ((it >= 1 && !frozen_e && max_err > 0.25 && (big_stall || (it >= 2 && ctrl_out[1] > 0.5f))) || (it >= 2 && (e_jump || osc || (!rohf && shift == 0.0 && (gap_cur < 0.015 || ctrl_out[1] > 0.65f) && max_err > 1e-2))));
+        const double base_shift = job->scf_vshift > 0.0 ? fmax(dyn_shift, job->scf_vshift) : dyn_shift;
+        const double shift = (!rohf && !use_qc_it && tr_dmix != 2) ? base_shift : 0.0;
+        const int damp_d = !use_qc_it && ((job->scf_diis_mode == 1 && it >= 1) || (it >= 1 && !frozen_e && max_err > 0.25 && (big_stall || (it >= 2 && ctrl_out[1] > 0.5f))) || (it >= 2 && (e_jump || osc || (!rohf && shift == 0.0 && (gap_cur < 0.015 || ctrl_out[1] > 0.65f) && max_err > 1e-2))));
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
             if (shift > 0.0 && nel[0] > 0) {

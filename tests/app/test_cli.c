@@ -737,6 +737,46 @@ static void t_cli_cp(void) {
     g16_func_close(bf);
 }
 
+/* Verify end-to-end execution of IOp-controlled DFT remixing, double-hybrid PT2, SCF vshift, TD 9/40, and 99/5. */
+static void t_cli_iops(void) {
+    /* Custom B3LYP built purely via BLYP + IOp(3/76, 3/77, 3/78) matches built-in B3LYP */
+    char *log1 = run_mem("# B3LYP/STO-3G SP\n\nh2o\n\n0 1\n"
+                         "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n", 0);
+    char *log2 = run_mem("# BLYP/STO-3G IOp(3/76=1000002000,3/77=0720008000,3/78=0810010000) SP\n\nh2o\n\n0 1\n"
+                         "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n", 0);
+    double e1 = 0.0, e2 = 0.0;
+    const char *p1 = strstr(log1, "SCF Done:"), *p2 = strstr(log2, "SCF Done:");
+    ASSERT_TRUE(p1 && p2);
+    ASSERT_EQ(sscanf(strchr(p1, '=') + 1, "%lf", &e1), 1);
+    ASSERT_EQ(sscanf(strchr(p2, '=') + 1, "%lf", &e2), 1);
+    ASSERT_NEAR(e1, e2, 5e-5);
+    /* TD-DFT with IOp(9/40=4), SCF level shift IOp(5/14=150), Pop=None IOp(6/7=1), and NoArchive IOp(99/5=0) */
+    char *log3 = run_mem("# HF/STO-3G TD(NStates=2) IOp(5/14=150,6/7=1,9/40=4,99/5=0)\n\nh2o\n\n0 1\n"
+                         "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n", 0);
+    ASSERT_TRUE(strstr(log3, "Excited State   1:") != NULL);
+    ASSERT_TRUE(strstr(log3, "Population analysis using the SCF Density.") == NULL);
+    ASSERT_TRUE(strstr(log3, "1\\1\\") == NULL);
+    /* Custom double-hybrid B2PLYP via IOp(3/76,3/78,3/131) matches built-in B2PLYP */
+    char *log4 = run_mem("# B2PLYP/STO-3G SP\n\nh2\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n", 0);
+    char *log5 = run_mem("# BLYP/STO-3G IOp(3/76=0470005300,3/78=0730007300,3/131=2700) SP\n\nh2\n\n0 1\n"
+                         "H 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n", 0);
+    double e4 = 0.0, e5 = 0.0;
+    const char *p4 = strstr(log4, "E(B2PLYP) ="), *p5 = strstr(log5, "E(B2PLYP) =");
+    if (!p4)
+        p4 = strstr(log4, "SCF Done:");
+    if (!p5)
+        p5 = strstr(log5, "SCF Done:");
+    ASSERT_TRUE(p4 && p5);
+    ASSERT_EQ(sscanf(strchr(p4, '=') + 1, "%lf", &e4), 1);
+    ASSERT_EQ(sscanf(strchr(p5, '=') + 1, "%lf", &e5), 1);
+    ASSERT_NEAR(e4, e5, 5e-5);
+    /* IOp(5/13=1) allows Force/non-SP to continue on SCF non-convergence */
+    char *log6 = run_mem("# HF/STO-3G Force IOp(5/7=1,5/13=1)\n\nh2o\n\n0 1\n"
+                         "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n", 0);
+    ASSERT_TRUE(strstr(log6, "Normal termination") != NULL);
+    free(log1), free(log2), free(log3), free(log4), free(log5), free(log6);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         GDFT_TEST_CASE(t_cli_bnr),
@@ -754,5 +794,6 @@ int main(int argc, char **argv) {
         GDFT_TEST_CASE(t_cli_edge),
         GDFT_TEST_CASE(t_cli_caps),
         GDFT_TEST_CASE(t_cli_cov_ext),
-        GDFT_TEST_CASE(t_cli_cp));
+        GDFT_TEST_CASE(t_cli_cp),
+        GDFT_TEST_CASE(t_cli_iops));
 }

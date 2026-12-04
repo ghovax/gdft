@@ -437,7 +437,8 @@ float mdl_step(mdl_t *m, const float *x, const float *gx, int update, float w_up
             proj[i * nq + j] = tot;
         }
     if (update) {
-        if (ts)
+        const int use_bofill = m->hess_upd == 2 ? 1 : (m->hess_upd == 1 ? 0 : ts);
+        if (use_bofill)
             bofill(m, w_upd);
         else
             bfgs(m, w_upd, m->n_bfgs == 0);
