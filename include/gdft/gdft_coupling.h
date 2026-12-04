@@ -46,11 +46,11 @@ extern "C" {
  * @param[out] heff_out Optional full Lowdin effective Hamiltonian S_mo^(-1/2) H S_mo^(-1/2), shape (ma + mb, ma + mb), or NULL.
  * @return 0 on success, < 0 on invalid input or singular overlap.
  */
-int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const float *restrict ca,
-    const float *restrict ea, const float *restrict sa, const int8_t *restrict cap_mask_a, int64_t nb, int64_t mb,
-    const float *restrict cb, const float *restrict eb, const float *restrict sb, const int8_t *restrict cap_mask_b,
-    int64_t nab, const float *restrict f_ab, const float *restrict s_ab, float *restrict h_out,
-    float *restrict s_out, float *restrict jeff_out, float *restrict heff_out);
+int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const double *restrict ca,
+    const double *restrict ea, const double *restrict sa, const int8_t *restrict cap_mask_a, int64_t nb, int64_t mb,
+    const double *restrict cb, const double *restrict eb, const double *restrict sb, const int8_t *restrict cap_mask_b,
+    int64_t nab, const double *restrict f_ab, const double *restrict s_ab, double *restrict h_out,
+    double *restrict s_out, double *restrict jeff_out, double *restrict heff_out);
 
 /**
  * @brief Prune orbitals with unphysically large inter-fragment overlap (|S_ij| > thresh).
@@ -68,9 +68,9 @@ int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const flo
  * @param[out] s_out Pruned overlap, shape (N_kept, N_kept) packed row-major (caller allocates N*N).
  * @return Number of kept orbitals N_kept >= 0, or < 0 on invalid input.
  */
-int64_t gdft_coupling_prune(int nfrag, const int64_t *restrict frag_nmo, const float *restrict h_in,
-    const float *restrict s_in, float thresh, int8_t *restrict keep_mask, float *restrict h_out,
-    float *restrict s_out);
+int64_t gdft_coupling_prune(int nfrag, const int64_t *restrict frag_nmo, const double *restrict h_in,
+    const double *restrict s_in, double thresh, int8_t *restrict keep_mask, double *restrict h_out,
+    double *restrict s_out);
 
 #ifdef __cplusplus
 }

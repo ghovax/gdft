@@ -33,9 +33,9 @@ static int eval_layer(const gdft_job *base, const gdft_oniom_spec *sp, int lay, 
     gdft_prop prop = { 0 };
     if (want_prop) {
         prop.cap = 64 * n_at + 16;
-        prop.eps = calloc((size_t)prop.cap, sizeof(float));
+        prop.eps = calloc((size_t)prop.cap, sizeof(double));
         prop.irr = calloc((size_t)prop.cap, sizeof(int));
-        prop.cond = calloc((size_t)(n_at * n_at), sizeof(float));
+        prop.cond = calloc((size_t)(n_at * n_at), sizeof(double));
         if (!prop.eps || !prop.irr || !prop.cond) {
             free(prop.eps), free(prop.irr), free(prop.cond);
             return -1;

@@ -57,7 +57,7 @@ static inline void *scr(int slot, int64_t cnt) {
  * @return 64-byte aligned pointer to at least @p cnt floats.
  */
 static inline void *fscr(int slot, int64_t cnt) {
-    void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(float));
+    void *pointer = gdft_scr(slot, (size_t)(cnt > 0 ? cnt : 1) * sizeof(double));
     if (!pointer)
         abort();
     return pointer;
@@ -84,7 +84,7 @@ static inline void *iscr(int slot, int64_t cnt) {
  */
 static inline void *fscr_zero(int slot, int64_t cnt) {
     void *pointer = fscr(slot, cnt);
-    memset(pointer, 0, (size_t)(cnt > 0 ? cnt : 1) * sizeof(float));
+    memset(pointer, 0, (size_t)(cnt > 0 ? cnt : 1) * sizeof(double));
     return pointer;
 }
 
@@ -95,13 +95,13 @@ static inline void *fscr_zero(int slot, int64_t cnt) {
  * @param cnt      Number of elements per thread buffer.
  * @param nthreads Number of thread buffers to reduce.
  */
-static inline void freduce(float *restrict out, const float *parts, int64_t cnt, int64_t nthreads) {
+static inline void freduce(double *restrict out, const double *parts, int64_t cnt, int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("linalg");
 #pragma omp for schedule(static) nowait
         for (int64_t t = 0; t < cnt; t++) {
-            float tot = 0.0f;
+            double tot = 0.0;
             for (int64_t thr = 0; thr < nthreads; thr++)
                 tot += parts[thr * cnt + t];
             out[t] = tot;
@@ -116,8 +116,8 @@ static inline void freduce(float *restrict out, const float *parts, int64_t cnt,
  * @param n Vector length.
  * @return Dot product sum_k a[k] * b[k].
  */
-static inline float fdot(const float *restrict a, const float *restrict b, int64_t n) {
-    float tot = 0.0f;
+static inline double fdot(const double *restrict a, const double *restrict b, int64_t n) {
+    double tot = 0.0;
 #pragma omp simd reduction(+ : tot)
     for (int64_t k = 0; k < n; k++)
         tot += a[k] * b[k];

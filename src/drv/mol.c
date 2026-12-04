@@ -43,7 +43,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->natm = natm;
     m->z = calloc((size_t)natm, sizeof(int));
     m->xyz_d = calloc((size_t)(3 * natm), sizeof(double));
-    m->xyz_f = calloc((size_t)(3 * natm), sizeof(float));
+    m->xyz_f = calloc((size_t)(3 * natm), sizeof(double));
     m->atm = calloc((size_t)(natm * ATM_SLOTS), sizeof(int));
     m->zval = calloc((size_t)natm, sizeof(int));
     m->ecp = calloc((size_t)natm, sizeof(*m->ecp));
@@ -65,7 +65,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     }
     for (int i = 0; i < 3 * natm; i++) {
         m->xyz_d[i] = job->xyz[i];
-        m->xyz_f[i] = (float)job->xyz[i];
+        m->xyz_f[i] = (double)job->xyz[i];
     }
     m->nelec = total_z - job->charge;
     const int unpaired = (job->smult > 1 ? job->smult : 1) - 1;
@@ -106,16 +106,16 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->ao_offs = calloc((size_t)(nbas + 1), sizeof(int64_t));
     m->ao_sh = calloc((size_t)nao, sizeof(int64_t));
     m->sh_atm = calloc((size_t)nbas, sizeof(int64_t));
-    m->ctrs = calloc((size_t)(3 * nbas), sizeof(float));
+    m->ctrs = calloc((size_t)(3 * nbas), sizeof(double));
     m->atoms = calloc((size_t)nbas, sizeof(int64_t));
     m->lmom = calloc((size_t)nbas, sizeof(int64_t));
     m->prim0 = calloc((size_t)nbas, sizeof(int64_t));
     m->nprim = calloc((size_t)nbas, sizeof(int64_t));
     m->c0 = calloc((size_t)nbas, sizeof(int64_t));
     m->nctr = calloc((size_t)nbas, sizeof(int64_t));
-    m->expn = calloc((size_t)nprim_tot, sizeof(float));
-    m->coeffs = calloc((size_t)ncoeff_tot, sizeof(float));
-    m->min_exp = calloc((size_t)nbas, sizeof(float));
+    m->expn = calloc((size_t)nprim_tot, sizeof(double));
+    m->coeffs = calloc((size_t)ncoeff_tot, sizeof(double));
+    m->min_exp = calloc((size_t)nbas, sizeof(double));
     m->fn0 = calloc((size_t)nbas, sizeof(int64_t));
     m->nfn = calloc((size_t)nbas, sizeof(int64_t));
 
@@ -129,17 +129,17 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
             m->bas[sh_idx * BAS_SLOTS + NPRIM_OF] = sh->nprim;
             m->bas[sh_idx * BAS_SLOTS + NCTR_OF] = sh->nctr;
             m->bas[sh_idx * BAS_SLOTS + PTR_EXP] = off;
-            float min_e = 1e30f;
+            double min_e = 1e30;
             for (int i = 0; i < sh->nprim; i++) {
                 m->env[off++] = sh->expn[i];
-                m->expn[p_off + i] = (float)sh->expn[i];
-                if ((float)sh->expn[i] < min_e)
-                    min_e = (float)sh->expn[i];
+                m->expn[p_off + i] = (double)sh->expn[i];
+                if ((double)sh->expn[i] < min_e)
+                    min_e = (double)sh->expn[i];
             }
             m->bas[sh_idx * BAS_SLOTS + PTR_COEFF] = off;
             for (int i = 0; i < sh->nprim * sh->nctr; i++) {
                 m->env[off++] = sh->coeffs[i];
-                m->coeffs[c_off + i] = (float)sh->coeffs[i];
+                m->coeffs[c_off + i] = (double)sh->coeffs[i];
             }
             int nf = sh->nctr * gdft_nfn(sh->l, job->cartd);
             m->ao_offs[sh_idx] = ao_cur;
@@ -171,7 +171,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
         m->ctrs, m->atoms, m->lmom, m->prim0, m->nprim, m->c0, m->nctr,
         m->expn, m->coeffs, m->min_exp, m->fn0, m->nfn,
         XC_NMONO, XC_MPOW, XC_ROW_OFFS, XC_TERM0, XC_TERM_C, XC_TERM_MONO, XC_TERM_NR,
-        nbas, nao, XC_NMONOMIAL, 30.0f, job->cartd ? XC_CARTD : 0
+        nbas, nao, XC_NMONOMIAL, 30.0, job->cartd ? XC_CARTD : 0
     };
     return 0;
 }

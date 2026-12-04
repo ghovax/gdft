@@ -24,7 +24,7 @@ extern "C" {
  * @param[out] out_cnt Number of linearly independent vectors written to `out`.
  * @return 0 on success, or `1` if Gram matrix eigendecomposition fails.
  */
-int gdft_dav_orth(const void *blas, int64_t m, int64_t k, int64_t dim, int nthreads, float tol, const float *dirs, const float *basis, float *out, int64_t *out_cnt);
+int gdft_dav_orth(const void *blas, int64_t m, int64_t k, int64_t dim, int nthreads, double tol, const double *dirs, const double *basis, double *out, int64_t *out_cnt);
 /**
  * @brief Solve the Tamm-Dancoff (Hermitian) Davidson subspace problem and form residuals.
  *
@@ -42,7 +42,7 @@ int gdft_dav_orth(const void *blas, int64_t m, int64_t k, int64_t dim, int nthre
  * @param[out] res Residual vectors @f$ R_k = A X_k - \omega_k X_k @f$, shape `(blk, dim)` row-major.
  * @return 0 on success, or `1` if subspace diagonalization fails.
  */
-int gdft_dav_tda(const void *blas, int64_t size, int64_t dim, int64_t blk, int nthreads, const float *basis, const float *image, float *energies, float *coeff, float *vecs, float *res);
+int gdft_dav_tda(const void *blas, int64_t size, int64_t dim, int64_t blk, int nthreads, const double *basis, const double *image, double *energies, double *coeff, double *vecs, double *res);
 /**
  * @brief Apply diagonal orbital-energy-gap preconditioner to pending Davidson residuals.
  *
@@ -61,7 +61,7 @@ int gdft_dav_tda(const void *blas, int64_t size, int64_t dim, int64_t blk, int n
  * @param[out] out_cnt Number of correction vectors written (`p_cnt` for TDA, `2 * p_cnt` for RPA).
  * @return 0 on success.
  */
-int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_val, const float *energies, const int8_t *pending, const float *gaps, const float *res0, const float *res1, float *out, int64_t *out_cnt);
+int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, double flr_val, const double *energies, const int8_t *pending, const double *gaps, const double *res0, const double *res1, double *out, int64_t *out_cnt);
 /**
  * @brief Solve the non-Hermitian Casida TDDFT/RPA Davidson subspace problem.
  *
@@ -83,7 +83,7 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, float flr_
  * @param[out] res_minus Residuals @f$ (A-B)(X-Y) - \omega (X+Y) @f$, shape `(blk, dim)`.
  * @return 0 on success, or `1` if matrix factorization or diagonalization fails.
  */
-int gdft_dav_rpa(const void *blas, int64_t size, int64_t dim, int64_t blk, int nthreads, const float *basis, const float *img_sum, const float *img_diff, float *e, float *plus_coeff, float *minus_coeff, float *plus, float *minus, float *res_plus, float *res_minus);
+int gdft_dav_rpa(const void *blas, int64_t size, int64_t dim, int64_t blk, int nthreads, const double *basis, const double *img_sum, const double *img_diff, double *e, double *plus_coeff, double *minus_coeff, double *plus, double *minus, double *res_plus, double *res_minus);
 /**
  * @brief Contract MO-space density-fitting factors with trial vectors for TDDFT/CPKS exchange.
  *
@@ -107,7 +107,7 @@ int gdft_dav_rpa(const void *blas, int64_t size, int64_t dim, int64_t blk, int n
  * @param[out] res Accumulated exchange contraction output, shape `(cnt, o, v)`.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_mo_ex(const void *blas, int64_t naux, int64_t o, int64_t x, int64_t y, int64_t v, int64_t cnt, const float *left, const float *trial, int trial_trans, const float *right, const float *full, const float *virt_, int64_t n, int64_t chunk, int nthreads, float *res);
+int gdft_mo_ex(const void *blas, int64_t naux, int64_t o, int64_t x, int64_t y, int64_t v, int64_t cnt, const double *left, const double *trial, int trial_trans, const double *right, const double *full, const double *virt_, int64_t n, int64_t chunk, int nthreads, double *res);
 /**
  * @brief Build unrelaxed excited-state density blocks and symmetric/antisymmetric transition densities.
  *
@@ -128,7 +128,7 @@ int gdft_mo_ex(const void *blas, int64_t naux, int64_t o, int64_t x, int64_t y, 
  * @param[out] asym_tr AO antisymmetrized transition density matrix, shape `(n, n)`.
  * @return 0 on success.
  */
-int gdft_exg_chblk(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const float *occ, const float *virt, const float *exc, const float *deexc, float *p_oo, float *p_vv, float *unrel, float *sym_tr, float *asym_tr);
+int gdft_exg_chblk(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const double *occ, const double *virt, const double *exc, const double *deexc, double *p_oo, double *p_vv, double *unrel, double *sym_tr, double *asym_tr);
 /**
  * @brief Assemble the right-hand side of the Z-vector (CPKS) equation for excited-state gradients.
  *
@@ -153,7 +153,7 @@ int gdft_exg_chblk(const void *blas, int64_t n, int64_t o, int64_t v, int nthrea
  * @param[out] rhs Z-vector right-hand side in MO space, shape `(o, v)`.
  * @return 0 on success.
  */
-int gdft_exg_zrhs(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const float *occ, const float *virt, const float *p_oo, const float *p_vv, const float *exc, const float *deexc, const float *vpot_unrel, const float *d3exc, const float *vpot_sym, const float *vpot_asym, float *half_occ, float *half_virt, float *rhs);
+int gdft_exg_zrhs(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const double *occ, const double *virt, const double *p_oo, const double *p_vv, const double *exc, const double *deexc, const double *vpot_unrel, const double *d3exc, const double *vpot_sym, const double *vpot_asym, double *half_occ, double *half_virt, double *rhs);
 /**
  * @brief Transform Z-vector orbital rotation amplitudes @f$ Z_{ia} @f$ into AO relaxed density matrices.
  *
@@ -171,7 +171,7 @@ int gdft_exg_zrhs(const void *blas, int64_t n, int64_t o, int64_t v, int nthread
  * @param[out] diff Total AO excited-state difference density @f$ P_{\text{unrel}} + P_Z @f$, shape `(n, n)`.
  * @return 0 on success.
  */
-int gdft_exg_zdm(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const float *occ, const float *virt, const float *rot, const float *unrel, float *resp_ao, float *diff);
+int gdft_exg_zdm(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const double *occ, const double *virt, const double *rot, const double *unrel, double *resp_ao, double *diff);
 /**
  * @brief Assemble the excited-state energy-weighted difference density matrix @f$ W @f$ in AO basis.
  *
@@ -193,7 +193,7 @@ int gdft_exg_zdm(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads
  * @param[out] ew Energy-weighted difference density matrix @f$ W @f$ in AO basis, shape `(n, n)`.
  * @return 0 on success.
  */
-int gdft_exg_w(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const float *eps, const float *occ, const float *virt, const float *p_oo, const float *p_vv, const float *rot, const float *half_occ, const float *half_virt, const float *vpot_resp, float *ew);
+int gdft_exg_w(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const double *eps, const double *occ, const double *virt, const double *p_oo, const double *p_vv, const double *rot, const double *half_occ, const double *half_virt, const double *vpot_resp, double *ew);
 /**
  * @brief Contract one-electron core and overlap derivatives with excited-state difference densities.
  *
@@ -209,14 +209,14 @@ int gdft_exg_w(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, 
  * @param[in,out] grad Nuclear gradient in Hartree/bohr accumulated in place, shape `(natoms, 3)`.
  * @return 0 on success.
  */
-int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads, const float *core_deriv, const float *ovlp_deriv, const float *tot_diff, const float *ew, const int64_t *ao_atm, float *grad);
+int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads, const double *core_deriv, const double *ovlp_deriv, const double *tot_diff, const double *ew, const int64_t *ao_atm, double *grad);
 /**
  * @brief Coulomb weights of an excited gradient from fit coefficients, for fitted and packed integral storage alike.
  *
  * Adds @f$ W_P = c^g_P P^{diff} + c^d_P D + c^t_P T @f$ and @f$ M = c^g c^{dT} + c^d c^{gT} + c^t c^{tT} @f$.
  * @p c_t and @p sym_trans are null together.
  */
-void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const float *c_g, const float *c_d, const float *c_t, const float *dens, const float *diff, const float *sym_trans, float *three_ctr, float *metric);
+void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const double *c_g, const double *c_d, const double *c_t, const double *dens, const double *diff, const double *sym_trans, double *three_ctr, double *metric);
 
 /**
  * @brief Compute density-fitted Coulomb 3-center and 2-center metric contraction weights for excited-state gradients.
@@ -236,7 +236,7 @@ void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const float *c_g, cons
  * @param[out] metric Two-center auxiliary metric contraction weights, shape `(naux, naux)`.
  * @return 0 on success.
  */
-int gdft_exg_dfjw(const void *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads, const float *facs, const float *inv_root, const float *dens, const float *diff, const float *sym_trans, float *three_ctr, float *metric);
+int gdft_exg_dfjw(const void *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads, const double *facs, const double *inv_root, const double *dens, const double *diff, const double *sym_trans, double *three_ctr, double *metric);
 /**
  * @brief Compute density-fitted exact-exchange 3-center and 2-center metric weights for excited-state gradients.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -259,7 +259,7 @@ int gdft_exg_dfjw(const void *blas, int64_t nfit, int64_t naux, int64_t n, int n
  * @param[out] metric Two-center auxiliary metric exchange weights, shape `(naux, naux)`.
  * @return 0 on success.
  */
-int gdft_exg_dfk(const void *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads, float xfrac, const float *facs, const float *inv_root, const float *occ, const float *virt, const float *diff, const float *exc, const float *deexc, int has_deexc, float *three_ctr, float *metric);
+int gdft_exg_dfk(const void *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads, double xfrac, const double *facs, const double *inv_root, const double *occ, const double *virt, const double *diff, const double *exc, const double *deexc, int has_deexc, double *three_ctr, double *metric);
 /**
  * @brief Solve spin-flip TDA excited states using a conventional 4-index AO ERI tensor.
  *
@@ -280,7 +280,7 @@ int gdft_exg_dfk(const void *blas, int64_t nfit, int64_t naux, int64_t n, int64_
  * @param[out] out_amps Spin-flip excitation amplitudes, shape `(cnt, o_a, v_b)`.
  * @return 0 on success, or non-zero if diagonalization fails.
  */
-int gdft_exg_sfconv(const void *blas, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads, float xfrac, const float *eri, const float *alpha_occ, const float *beta_virt, const float *alpha_e, const float *beta_e, float *out_e, float *out_amps);
+int gdft_exg_sfconv(const void *blas, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads, double xfrac, const double *eri, const double *alpha_occ, const double *beta_virt, const double *alpha_e, const double *beta_e, double *out_e, double *out_amps);
 /**
  * @brief Solve spin-flip TDA excited states using density-fitted 3-center factors.
  *
@@ -302,7 +302,7 @@ int gdft_exg_sfconv(const void *blas, int64_t n, int64_t o_a, int64_t v_b, int64
  * @param[out] out_amps Spin-flip excitation amplitudes, shape `(cnt, o_a, v_b)`.
  * @return 0 on success, or non-zero if diagonalization fails.
  */
-int gdft_exg_sfdf(const void *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads, float xfrac, const float *facs, const float *alpha_occ, const float *beta_virt, const float *alpha_e, const float *beta_e, float *out_e, float *out_amps);
+int gdft_exg_sfdf(const void *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads, double xfrac, const double *facs, const double *alpha_occ, const double *beta_virt, const double *alpha_e, const double *beta_e, double *out_e, double *out_amps);
 /**
  * @brief Accumulate the symmetrized transition density between two excited states for NACME.
  *
@@ -319,7 +319,7 @@ int gdft_exg_sfdf(const void *blas, int64_t naux, int64_t n, int64_t o_a, int64_
  * @param[in,out] sym_trans Symmetrized AO transition density accumulated in place, shape `(n, n)`.
  * @return 0 on success.
  */
-int gdft_exg_nacdm(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const float *occ, const float *virt, const float *amp1, const float *amp2, float *sym_trans);
+int gdft_exg_nacdm(const void *blas, int64_t n, int64_t o, int64_t v, int nthreads, const double *occ, const double *virt, const double *amp1, const double *amp2, double *sym_trans);
 /**
  * @brief Compute one atom's non-adiabatic coupling vector contribution from one-electron derivatives.
  *
@@ -334,7 +334,7 @@ int gdft_exg_nacdm(const void *blas, int64_t n, int64_t o, int64_t v, int nthrea
  * @param[out] out_atom_3 Atomic non-adiabatic coupling vector @f$ d_{IJ}^{(A)} @f$ in bohr@f$^{-1}@f$, length 3.
  * @return 0 on success.
  */
-int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t *ao_atm, const float *sym_trans, const float *core_dbra, const float *nuc_deriv, float *out_atom_3);
+int gdft_exg_nacatm(int64_t n, int64_t atom, double e_gap, const int64_t *ao_atm, const double *sym_trans, const double *core_dbra, const double *nuc_deriv, double *out_atom_3);
 /**
  * @brief Transform AO density-fitting factors into MO blocks @f$ B^{\text{oo}}, B^{\text{ov}}, B^{\text{vv}} @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -351,7 +351,7 @@ int gdft_exg_nacatm(int64_t n, int64_t atom, float e_gap, const int64_t *ao_atm,
  * @param[out] b_vv Optional virtual-virtual factors @f$ B^{\text{vv}} @f$, shape `(naux, v, v)`, or `NULL`.
  * @return 0 on success.
  */
-int gdft_mo_facs(const void *blas, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads, const float *stor, const float *occ, const float *virt, float *b_oo, float *b_ov, float *b_vv);
+int gdft_mo_facs(const void *blas, int64_t naux, int64_t n, int64_t o, int64_t v, int nthreads, const double *stor, const double *occ, const double *virt, double *b_oo, double *b_ov, double *b_vv);
 /**
  * @brief Compute density-fitted MO-space Coulomb contractions across one or more spin channels.
  *
@@ -373,7 +373,7 @@ int gdft_mo_facs(const void *blas, int64_t naux, int64_t n, int64_t o, int64_t v
  * @param[out] out_b Optional array of `nchannel` pointers to output B contractions, or `NULL`.
  * @return 0 on success.
  */
-int gdft_mo_coul(const void *blas, int64_t naux, int64_t cnt, int nchan, float wt, int nthreads, const int64_t *m_in, const float *const *b_in, const float *const *trials, const int64_t *m_a, const float *const *b_a, float *const *out_a, const int64_t *m_b, const float *const *b_b, float *const *out_b);
+int gdft_mo_coul(const void *blas, int64_t naux, int64_t cnt, int nchan, double wt, int nthreads, const int64_t *m_in, const double *const *b_in, const double *const *trials, const int64_t *m_a, const double *const *b_a, double *const *out_a, const int64_t *m_b, const double *const *b_b, double *const *out_b);
 /**
  * @brief Combine diagonal orbital-energy-gap and weighted Coulomb/exchange/XC trial products.
  *
@@ -394,7 +394,7 @@ int gdft_mo_coul(const void *blas, int64_t naux, int64_t cnt, int nchan, float w
  * @param[out] out Combined sigma vectors, shape `(cnt, dim)`.
  * @return 0 on success.
  */
-int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const float *gaps, const float *blk, float cw, const float *coul, float dw, const float *dir, float tw, const float *tr, float xw, const float *xc, float *out);
+int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const double *gaps, const double *blk, double cw, const double *coul, double dw, const double *dir, double tw, const double *tr, double xw, const double *xc, double *out);
 
 /**
  * @brief Transition moments @f$ m_{s k} = c \sum_{ia} Z_{s, ia} \langle i | O_k | a \rangle @f$ of a one-electron operator.
@@ -407,7 +407,7 @@ int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const float *gaps, cons
  * @param[out] out Moments, shape `(cnt, 3)`.
  * @return 0, or 1 for an empty problem.
  */
-int gdft_exg_tmom(const void *blas, int64_t n, int64_t o, int64_t v, int64_t cnt, int nthreads, const float *occ, const float *virt, const float *ints, int trans, const float *amps, float scl, float *out);
+int gdft_exg_tmom(const void *blas, int64_t n, int64_t o, int64_t v, int64_t cnt, int nthreads, const double *occ, const double *virt, const double *ints, int trans, const double *amps, double scl, double *out);
 
 #ifdef __cplusplus
 }

@@ -22,9 +22,9 @@ _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EX
 _Static_assert(sizeof(gjf_mod) == sizeof(gdft_mod) && offsetof(gjf_mod, x) == offsetof(gdft_mod, x),
     "gjf_mod must mirror gdft_mod: setup.c casts one to the other");
 
-static const double SCF_TIGHT_ERR = 5e-5;
+static const double SCF_TIGHT_ERR = 1e-8;
 /* correlated energies and their derivatives are not variational in the orbitals: first order in the SCF error */
-static const double SCF_CORR_ERR = 1e-5;
+static const double SCF_CORR_ERR = 1e-9;
 /* the all-electron range of the fitting sets, and the smallest core of a potential beyond it */
 enum { FIT_ZMAX = 36,
     FIT_NCORE = 28 };
@@ -37,12 +37,12 @@ struct g16_func {
     int nxc;
     xc_func_type xc[G16_MAX_XC];
     int64_t kinds[G16_MAX_XC];
-    float wts[G16_MAX_XC];
+    double wts[G16_MAX_XC];
     void *handles[G16_MAX_XC], *fns[G16_MAX_XC];
     /* spin-polarized objects for the second derivatives of excited states */
     int npol;
     xc_func_type pol[G16_MAX_XC];
-    float pol_wts[G16_MAX_XC];
+    double pol_wts[G16_MAX_XC];
     void *pol_handles[G16_MAX_XC], *vxc[G16_MAX_XC], *fxc[G16_MAX_XC], *kxc[G16_MAX_XC];
     int fxc_kind[G16_MAX_XC];
     gdft_func func;
@@ -57,92 +57,92 @@ typedef struct {
     const char *name;
     int level, cnt, builtin;
     int xc_id[G16_MAX_XC], kind[G16_MAX_XC];
-    float wt[G16_MAX_XC];
+    double wt[G16_MAX_XC];
     double hyb_x;
 } func_spec_t;
 
 static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
-    [GJF_HF] = { "HF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_SVWN5] = { "SVWN5", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_PBE] = { "PBEPBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_BLYP] = { "BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_BP86] = { "BP86", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_P86 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_OLYP] = { "OLYP", 1, 2, 0, { XC_GGA_X_OPTX, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_PW91] = { "PW91PW91", 1, 2, 0, { XC_GGA_X_PW91, XC_GGA_C_PW91 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_B3LYP] = { "B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_B3LYP, 0 }, { GDFT_XC_B3LYP, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_PBE0] = { "PBE1PBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 0.75f, 1.0f }, 0.25 },
-    [GJF_B3PW91] = { "B3PW91", 1, 1, 0, { XC_HYB_GGA_XC_B3PW91, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_B3P86] = { "B3P86", 1, 1, 0, { XC_HYB_GGA_XC_B3P86, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_O3LYP] = { "O3LYP", 1, 1, 0, { XC_HYB_GGA_XC_O3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_BHANDHLYP] = { "BHandHLYP", 1, 1, 0, { XC_HYB_GGA_XC_BHANDHLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_CAM_B3LYP] = { "CAM-B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_CAM_B3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_WB97XD] = { "wB97XD", 1, 1, 0, { XC_HYB_GGA_XC_WB97X_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_B2PLYP] = { "B2PLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47f, 0.73f }, 0.53 },
-    [GJF_B2PLYPD3] = { "B2PLYPD3", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47f, 0.73f }, 0.53 },
-    [GJF_MP2] = { "MP2", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_CCSD] = { "CCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_CCSDT] = { "CCSD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_CASSCF] = { "CASSCF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_MRCI] = { "MRCI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_MP3] = { "MP3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_MP4] = { "MP4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_MP4SDQ] = { "MP4(SDQ)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_CISD] = { "CISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_QCISD] = { "QCISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_QCISDT] = { "QCISD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_EOMCCSD] = { "EOMCCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_SACCI] = { "SAC-CI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_G3] = { "G3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_G4] = { "G4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_CBSQB3] = { "CBS-QB3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_W1U] = { "W1U", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 1.0 },
-    [GJF_TPSS] = { "TPSS", 2, 2, 0, { XC_MGGA_X_TPSS, XC_MGGA_C_TPSS }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_SCAN] = { "SCAN", 2, 2, 0, { XC_MGGA_X_SCAN, XC_MGGA_C_SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_M06L] = { "M06L", 2, 2, 0, { XC_MGGA_X_M06_L, XC_MGGA_C_M06_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_TPSSH] = { "TPSSh", 2, 1, 0, { XC_HYB_MGGA_XC_TPSSH, 0 }, { GDFT_XC_MGGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_M06] = { "M06", 2, 2, 0, { XC_HYB_MGGA_X_M06, XC_MGGA_C_M06 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_M062X] = { "M062X", 2, 2, 0, { XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_LC_WPBE] = { "LC-wPBE", 1, 1, 0, { XC_HYB_GGA_XC_LC_WPBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_LC_WHPBE] = { "LC-wHPBE", 1, 1, 0, { XC_HYB_GGA_XC_LRC_WPBEH, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_LC_BLYP] = { "LC-BLYP", 1, 1, 0, { XC_HYB_GGA_XC_LC_BLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_HSE06] = { "HSEH1PBE", 1, 1, 0, { XC_HYB_GGA_XC_HSE06, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_B97D] = { "B97D", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_B97D3] = { "B97D3", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_MPW1PW91] = { "mPW1PW91", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PW, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_MPW1PBE] = { "mPW1PBE", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_MPW1LYP] = { "mPW1LYP", 1, 1, 0, { XC_HYB_GGA_XC_MPW1LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_MPW1K] = { "mPW1K", 1, 1, 0, { XC_HYB_GGA_XC_MPW1K, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_R2SCAN] = { "r2SCAN", 2, 2, 0, { XC_MGGA_X_R2SCAN, XC_MGGA_C_R2SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_BMK] = { "BMK", 2, 2, 0, { XC_HYB_MGGA_X_BMK, XC_GGA_C_BMK }, { GDFT_XC_MGGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_MN15] = { "MN15", 2, 2, 0, { XC_HYB_MGGA_X_MN15, XC_MGGA_C_MN15 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_MN15L] = { "MN15L", 2, 2, 0, { XC_MGGA_X_MN15_L, XC_MGGA_C_MN15_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_M11] = { "M11", 2, 2, 0, { XC_HYB_MGGA_X_M11, XC_MGGA_C_M11 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_M11L] = { "M11L", 2, 2, 0, { XC_MGGA_X_M11_L, XC_MGGA_C_M11_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_M06HF] = { "M06HF", 2, 2, 0, { XC_HYB_MGGA_X_M06_HF, XC_MGGA_C_M06_HF }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_M05] = { "M05", 2, 2, 0, { XC_HYB_MGGA_X_M05, XC_MGGA_C_M05 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_M052X] = { "M052X", 2, 2, 0, { XC_HYB_MGGA_X_M05_2X, XC_MGGA_C_M05_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_WB97X] = { "wB97X", 1, 1, 0, { XC_HYB_GGA_XC_WB97X, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_WB97] = { "wB97", 1, 1, 0, { XC_HYB_GGA_XC_WB97, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_X3LYP] = { "X3LYP", 1, 1, 0, { XC_HYB_GGA_XC_X3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0f, 0.0f }, 0.0 },
-    [GJF_SOGGA11] = { "SOGGA11", 1, 2, 0, { XC_GGA_X_SOGGA11, XC_GGA_C_SOGGA11 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_SOGGA11X] = { "SOGGA11X", 1, 2, 0, { XC_HYB_GGA_X_SOGGA11_X, XC_GGA_C_SOGGA11_X }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0f, 1.0f }, 0.0 },
-    [GJF_PBE0DH] = { "PBE0-DH", 1, 2, 0, { XC_GGA_X_PBE, XC_GGA_C_PBE }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.50f, 0.875f }, 0.50 },
-    [GJF_MPW2PLYP] = { "mPW2PLYP", 1, 2, 0, { XC_GGA_X_MPW91, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.45f, 0.75f }, 0.55 },
-    [GJF_PM7] = { "PM7", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_PM6] = { "PM6", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_AM1] = { "AM1", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_MNDO] = { "MNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_PM3] = { "PM3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_ZINDO] = { "ZINDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_INDO] = { "INDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_CNDO] = { "CNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_DFTB] = { "DFTB", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0f, 0.0f }, 0.0 },
-    [GJF_DD_SVWN] = { "DD-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5f, 0.7071f }, 0.5 },
-    [GJF_DD_BLYP] = { "DD-BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.5f, 0.7071f }, 0.5 },
-    [GJF_DS_SVWN] = { "DS-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5f, 0.7071f }, 0.5 },
-    [GJF_DS_EX_VWN] = { "DS-EX-VWN", 0, 1, 0, { XC_LDA_C_VWN, 0 }, { GDFT_XC_LDA, 0 }, { 0.7071f, 0.0f }, 1.0 },
-    [GJF_DS_EX_LYP] = { "DS-EX-LYP", 1, 1, 0, { XC_GGA_C_LYP, 0 }, { GDFT_XC_GGA, 0 }, { 0.7071f, 0.0f }, 1.0 },
-    [GJF_DDFT_VWN] = { "DDFT-VWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.1f, 0.7071f }, 0.9 },
+    [GJF_HF] = { "HF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_SVWN5] = { "SVWN5", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_PBE] = { "PBEPBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 1.0, 1.0 }, 0.0 },
+    [GJF_BLYP] = { "BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_BP86] = { "BP86", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_P86 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_OLYP] = { "OLYP", 1, 2, 0, { XC_GGA_X_OPTX, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_PW91] = { "PW91PW91", 1, 2, 0, { XC_GGA_X_PW91, XC_GGA_C_PW91 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_B3LYP] = { "B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_B3LYP, 0 }, { GDFT_XC_B3LYP, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_PBE0] = { "PBE1PBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 0.75, 1.0 }, 0.25 },
+    [GJF_B3PW91] = { "B3PW91", 1, 1, 0, { XC_HYB_GGA_XC_B3PW91, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_B3P86] = { "B3P86", 1, 1, 0, { XC_HYB_GGA_XC_B3P86, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_O3LYP] = { "O3LYP", 1, 1, 0, { XC_HYB_GGA_XC_O3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_BHANDHLYP] = { "BHandHLYP", 1, 1, 0, { XC_HYB_GGA_XC_BHANDHLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_CAM_B3LYP] = { "CAM-B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_CAM_B3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_WB97XD] = { "wB97XD", 1, 1, 0, { XC_HYB_GGA_XC_WB97X_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_B2PLYP] = { "B2PLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47, 0.73 }, 0.53 },
+    [GJF_B2PLYPD3] = { "B2PLYPD3", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47, 0.73 }, 0.53 },
+    [GJF_MP2] = { "MP2", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_CCSD] = { "CCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_CCSDT] = { "CCSD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_CASSCF] = { "CASSCF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_MRCI] = { "MRCI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_MP3] = { "MP3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_MP4] = { "MP4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_MP4SDQ] = { "MP4(SDQ)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_CISD] = { "CISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_QCISD] = { "QCISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_QCISDT] = { "QCISD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_EOMCCSD] = { "EOMCCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_SACCI] = { "SAC-CI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_G3] = { "G3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_G4] = { "G4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_CBSQB3] = { "CBS-QB3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_W1U] = { "W1U", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GJF_TPSS] = { "TPSS", 2, 2, 0, { XC_MGGA_X_TPSS, XC_MGGA_C_TPSS }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_SCAN] = { "SCAN", 2, 2, 0, { XC_MGGA_X_SCAN, XC_MGGA_C_SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_M06L] = { "M06L", 2, 2, 0, { XC_MGGA_X_M06_L, XC_MGGA_C_M06_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_TPSSH] = { "TPSSh", 2, 1, 0, { XC_HYB_MGGA_XC_TPSSH, 0 }, { GDFT_XC_MGGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_M06] = { "M06", 2, 2, 0, { XC_HYB_MGGA_X_M06, XC_MGGA_C_M06 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_M062X] = { "M062X", 2, 2, 0, { XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_LC_WPBE] = { "LC-wPBE", 1, 1, 0, { XC_HYB_GGA_XC_LC_WPBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_LC_WHPBE] = { "LC-wHPBE", 1, 1, 0, { XC_HYB_GGA_XC_LRC_WPBEH, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_LC_BLYP] = { "LC-BLYP", 1, 1, 0, { XC_HYB_GGA_XC_LC_BLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_HSE06] = { "HSEH1PBE", 1, 1, 0, { XC_HYB_GGA_XC_HSE06, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_B97D] = { "B97D", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_B97D3] = { "B97D3", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_MPW1PW91] = { "mPW1PW91", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PW, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_MPW1PBE] = { "mPW1PBE", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_MPW1LYP] = { "mPW1LYP", 1, 1, 0, { XC_HYB_GGA_XC_MPW1LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_MPW1K] = { "mPW1K", 1, 1, 0, { XC_HYB_GGA_XC_MPW1K, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_R2SCAN] = { "r2SCAN", 2, 2, 0, { XC_MGGA_X_R2SCAN, XC_MGGA_C_R2SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_BMK] = { "BMK", 2, 2, 0, { XC_HYB_MGGA_X_BMK, XC_GGA_C_BMK }, { GDFT_XC_MGGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_MN15] = { "MN15", 2, 2, 0, { XC_HYB_MGGA_X_MN15, XC_MGGA_C_MN15 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_MN15L] = { "MN15L", 2, 2, 0, { XC_MGGA_X_MN15_L, XC_MGGA_C_MN15_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_M11] = { "M11", 2, 2, 0, { XC_HYB_MGGA_X_M11, XC_MGGA_C_M11 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_M11L] = { "M11L", 2, 2, 0, { XC_MGGA_X_M11_L, XC_MGGA_C_M11_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_M06HF] = { "M06HF", 2, 2, 0, { XC_HYB_MGGA_X_M06_HF, XC_MGGA_C_M06_HF }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_M05] = { "M05", 2, 2, 0, { XC_HYB_MGGA_X_M05, XC_MGGA_C_M05 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_M052X] = { "M052X", 2, 2, 0, { XC_HYB_MGGA_X_M05_2X, XC_MGGA_C_M05_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_WB97X] = { "wB97X", 1, 1, 0, { XC_HYB_GGA_XC_WB97X, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_WB97] = { "wB97", 1, 1, 0, { XC_HYB_GGA_XC_WB97, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_X3LYP] = { "X3LYP", 1, 1, 0, { XC_HYB_GGA_XC_X3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GJF_SOGGA11] = { "SOGGA11", 1, 2, 0, { XC_GGA_X_SOGGA11, XC_GGA_C_SOGGA11 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_SOGGA11X] = { "SOGGA11X", 1, 2, 0, { XC_HYB_GGA_X_SOGGA11_X, XC_GGA_C_SOGGA11_X }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GJF_PBE0DH] = { "PBE0-DH", 1, 2, 0, { XC_GGA_X_PBE, XC_GGA_C_PBE }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.50, 0.875 }, 0.50 },
+    [GJF_MPW2PLYP] = { "mPW2PLYP", 1, 2, 0, { XC_GGA_X_MPW91, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.45, 0.75 }, 0.55 },
+    [GJF_PM7] = { "PM7", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_PM6] = { "PM6", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_AM1] = { "AM1", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_MNDO] = { "MNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_PM3] = { "PM3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_ZINDO] = { "ZINDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_INDO] = { "INDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_CNDO] = { "CNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_DFTB] = { "DFTB", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GJF_DD_SVWN] = { "DD-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5, 0.7071 }, 0.5 },
+    [GJF_DD_BLYP] = { "DD-BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.5, 0.7071 }, 0.5 },
+    [GJF_DS_SVWN] = { "DS-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5, 0.7071 }, 0.5 },
+    [GJF_DS_EX_VWN] = { "DS-EX-VWN", 0, 1, 0, { XC_LDA_C_VWN, 0 }, { GDFT_XC_LDA, 0 }, { 0.7071, 0.0 }, 1.0 },
+    [GJF_DS_EX_LYP] = { "DS-EX-LYP", 1, 1, 0, { XC_GGA_C_LYP, 0 }, { GDFT_XC_GGA, 0 }, { 0.7071, 0.0 }, 1.0 },
+    [GJF_DDFT_VWN] = { "DDFT-VWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.1, 0.7071 }, 0.9 },
 };
 
 static int xc_kind_lvl(int kind, int fallback) {
@@ -270,9 +270,9 @@ g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap) {
         sp.level = 0;
         sp.hyb_x = in->iop_hfx + in->iop_sr_hfx;
         if (fabs(in->iop_dfx[0]) > 1e-12)
-            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)in->iop_dfx[0], sp.cnt++;
+            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)in->iop_dfx[0], sp.cnt++;
         if (fabs(in->iop_dfx[2]) > 1e-12)
-            sp.xc_id[sp.cnt] = XC_LDA_C_VWN, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)in->iop_dfx[2], sp.cnt++;
+            sp.xc_id[sp.cnt] = XC_LDA_C_VWN, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)in->iop_dfx[2], sp.cnt++;
     } else {
         int gx = XC_GGA_X_B88, gc = XC_GGA_C_LYP, lc = XC_LDA_C_VWN_RPA;
         if (in->func == GJF_PBE || in->func == GJF_PBE0 || in->func == GJF_PBE0DH)
@@ -292,13 +292,13 @@ g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap) {
         const double w_lx = in->iop_dfx[0] - in->iop_dfx[1], w_gx = in->iop_dfx[1];
         const double w_lc = in->iop_dfx[2] - in->iop_dfx[3], w_gc = in->iop_dfx[3];
         if (fabs(w_lx) > 1e-12)
-            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)w_lx, sp.cnt++;
+            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)w_lx, sp.cnt++;
         if (fabs(w_gx) > 1e-12)
-            sp.xc_id[sp.cnt] = gx, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (float)w_gx, sp.cnt++;
+            sp.xc_id[sp.cnt] = gx, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (double)w_gx, sp.cnt++;
         if (fabs(w_lc) > 1e-12)
-            sp.xc_id[sp.cnt] = lc, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (float)w_lc, sp.cnt++;
+            sp.xc_id[sp.cnt] = lc, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)w_lc, sp.cnt++;
         if (fabs(w_gc) > 1e-12)
-            sp.xc_id[sp.cnt] = gc, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (float)w_gc, sp.cnt++;
+            sp.xc_id[sp.cnt] = gc, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (double)w_gc, sp.cnt++;
     }
     if (sp.cnt == 0) {
         /* Pure HF via IOp(3/76=0000010000,3/78=0000000000) */
@@ -1038,8 +1038,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .scf_fermi = in->scf_fermi,
         .grid_lvl = in->grid_lvl,
         .opt_maxit = in->opt_maxit,
-        .opt_conv = in->opt_conv > 0.0 ? (float)(in->opt_conv / 3e-4) : 1.0f,
-        .opt_maxstep = (float)in->opt_maxstep,
+        .opt_conv = in->opt_conv > 0.0 ? (double)(in->opt_conv / 3e-4) : 1.0,
+        .opt_maxstep = (double)in->opt_maxstep,
         .opt_ts = in->opt_ts,
         .opt_conical = in->opt_conical,
         .nac = in->nac,
@@ -1077,9 +1077,9 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .eom_maxcyc = in->eom_maxcyc,
         .cas_maxcyc = in->cas_maxcyc,
         .cas_nroot = in->cas_nroot,
-        .cas_conv = (float)in->cas_conv,
-        .cc_tol = (float)in->cc_tol,
-        .eom_conv = (float)in->eom_conv,
+        .cas_conv = (double)in->cas_conv,
+        .cc_tol = (double)in->cc_tol,
+        .eom_conv = (double)in->eom_conv,
         .cphf_maxit = in->cphf_maxit,
         .dfit_tol = in->dfit_tol,
         .dfit_metric_tol = in->dfit_metric_tol,
@@ -1098,8 +1098,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .scf_vshift = in->scf_vshift,
         .scf_diis_max = in->scf_diis_max,
         .scf_diis_mode = in->scf_diis_mode,
-        .td_print_cut = (float)in->td_print_cut,
-        .td_conv = (float)in->td_conv,
+        .td_print_cut = (double)in->td_print_cut,
+        .td_conv = (double)in->td_conv,
         .td_maxit = in->td_maxit,
         .opt_hess_upd = in->opt_hess_upd,
         .opt_cart = in->opt_cart,
@@ -1122,7 +1122,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .solv_nextra = in->scrf_extra ? in->solv_nextra : 0,
         .solv_extra_xyz = in->scrf_extra && in->solv_nextra > 0 ? in->solv_extra_xyz : NULL,
         .solv_extra_rad = in->scrf_extra && in->solv_nextra > 0 ? in->solv_extra_rad : NULL,
-        .cphf_conv = (float)in->cphf_conv,
+        .cphf_conv = (double)in->cphf_conv,
         .pbc_ncell_dft = in->pbc_ncell_dft,
         .pbc_ncell_max = in->pbc_ncell_max,
         .pbc_ncell_min = in->pbc_ncell_min,

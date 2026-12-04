@@ -20,7 +20,7 @@ extern "C" {
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Per-point force vectors, shape `(n, 3)` row-major.
  */
-void gdft_coul_frc(const float *pts, const float *expn, const float *h0, const float *h1, int64_t n, int nthreads, float *out);
+void gdft_coul_frc(const double *pts, const double *expn, const double *h0, const double *h1, int64_t n, int nthreads, double *out);
 /**
  * @brief Compute per-point PCM double-layer forces between surface charges and dipoles.
  * @param[in] points Cavity surface tesserae coordinates in bohr, shape `(n, 3)` row-major.
@@ -32,7 +32,7 @@ void gdft_coul_frc(const float *pts, const float *expn, const float *h0, const f
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Per-point double-layer force vectors, shape `(n, 3)` row-major.
  */
-void gdft_dl_frc(const float *pts, const float *nrms, const float *expn, const float *h0, const float *h1, int64_t n, int nthreads, float *out);
+void gdft_dl_frc(const double *pts, const double *nrms, const double *expn, const double *h0, const double *h1, int64_t n, int nthreads, double *out);
 /**
  * @brief Accumulate second-derivative PCM Coulomb operator contributions into the nuclear Hessian.
  * @param[in] points Cavity surface coordinates in bohr, shape `(n, 3)`.
@@ -45,7 +45,7 @@ void gdft_dl_frc(const float *pts, const float *nrms, const float *expn, const f
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[in,out] out Nuclear Hessian accumulated in place, shape `(natom, natom, 3, 3)`.
  */
-void gdft_coul_hess(const float *pts, const float *expn, const int64_t *own, const float *h0, const float *h1, int64_t n, int64_t natom, int nthreads, float *out);
+void gdft_coul_hess(const double *pts, const double *expn, const int64_t *own, const double *h0, const double *h1, int64_t n, int64_t natom, int nthreads, double *out);
 /**
  * @brief Accumulate second-derivative PCM double-layer operator contributions into the nuclear Hessian.
  * @param[in] points Cavity surface coordinates in bohr, shape `(n, 3)`.
@@ -59,7 +59,7 @@ void gdft_coul_hess(const float *pts, const float *expn, const int64_t *own, con
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[in,out] out Nuclear Hessian accumulated in place, shape `(natom, natom, 3, 3)`.
  */
-void gdft_dl_hess(const float *pts, const float *nrms, const float *expn, const int64_t *own, const float *h0, const float *h1, int64_t n, int64_t natom, int nthreads, float *out);
+void gdft_dl_hess(const double *pts, const double *nrms, const double *expn, const int64_t *own, const double *h0, const double *h1, int64_t n, int64_t natom, int nthreads, double *out);
 /**
  * @brief Compute the LU factorization of the PCM system matrix via `sgetrf`.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgetrf`).
@@ -69,7 +69,7 @@ void gdft_dl_hess(const float *pts, const float *nrms, const float *expn, const 
  * @param[out] pivots Pivot indices from `sgetrf`, length `n`.
  * @return 0 on success, or non-zero LAPACK error code.
  */
-int gdft_pcm_fac(const void *blas, int64_t n, const float *mat, float *facs, int64_t *pivots);
+int gdft_pcm_fac(const void *blas, int64_t n, const double *mat, double *facs, int64_t *pivots);
 /**
  * @brief Solve a linear system using LU factors from `gdft_pcm_fac` via `sgetrs`.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgetrs`).
@@ -82,7 +82,7 @@ int gdft_pcm_fac(const void *blas, int64_t n, const float *mat, float *facs, int
  * @f$ A^\top x = b @f$.
  * @return 0 on success, or non-zero LAPACK error code.
  */
-int gdft_pcm_solve(const void *blas, int64_t n, int64_t count, const float *facs, const int64_t *pivots, float *right, int64_t trans);
+int gdft_pcm_solve(const void *blas, int64_t n, int64_t count, const double *facs, const int64_t *pivots, double *right, int64_t trans);
 /**
  * @brief Evaluate the Gaussian-smeared nuclear electrostatic potential at PCM cavity points.
  *
@@ -96,7 +96,7 @@ int gdft_pcm_solve(const void *blas, int64_t n, int64_t count, const float *facs
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Nuclear electrostatic potential at each point, length `npoint`.
  */
-void gdft_nuc_vpot(const float *pts, const float *expn, const float *ctrs, const float *chgs, int64_t npt, int64_t natom, int nthreads, float *out);
+void gdft_nuc_vpot(const double *pts, const double *expn, const double *ctrs, const double *chgs, int64_t npt, int64_t natom, int nthreads, double *out);
 /**
  * @brief Compute nuclear and cavity-point forces from the nuclear-PCM interaction.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -109,7 +109,7 @@ void gdft_nuc_vpot(const float *pts, const float *expn, const float *ctrs, const
  * @param[out] atom_rows Forces on nuclei, shape `(natom, 3)` row-major.
  * @param[out] pt_rows Forces on cavity points, shape `(npoint, 3)` row-major.
  */
-void gdft_nuc_frc(const float *pts, const float *expn, const float *ctrs, const float *chgs, const float *wts, int64_t npt, int64_t natom, float *atom_rows, float *pt_rows);
+void gdft_nuc_frc(const double *pts, const double *expn, const double *ctrs, const double *chgs, const double *wts, int64_t npt, int64_t natom, double *atom_rows, double *pt_rows);
 /**
  * @brief Evaluate first nuclear derivatives of the nuclear electrostatic potential at cavity points.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -122,7 +122,7 @@ void gdft_nuc_frc(const float *pts, const float *expn, const float *ctrs, const 
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Nuclear potential derivatives @f$ \partial V_p / \partial R_{Ax} @f$, shape `(3 * natom, npoint)`.
  */
-void gdft_nuc_v1(const float *pts, const float *expn, const int64_t *own, const float *ctrs, const float *chgs, int64_t npt, int64_t natom, int nthreads, float *out);
+void gdft_nuc_v1(const double *pts, const double *expn, const int64_t *own, const double *ctrs, const double *chgs, int64_t npt, int64_t natom, int nthreads, double *out);
 /**
  * @brief Accumulate second nuclear derivatives of the nuclear-PCM interaction into the Hessian.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -136,7 +136,7 @@ void gdft_nuc_v1(const float *pts, const float *expn, const int64_t *own, const 
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[in,out] out Nuclear Hessian accumulated in place, shape `(natom, natom, 3, 3)`.
  */
-void gdft_nuc_vh(const float *pts, const float *expn, const int64_t *own, const float *ctrs, const float *chgs, const float *wts, int64_t npt, int64_t natom, int nthreads, float *out);
+void gdft_nuc_vh(const double *pts, const double *expn, const int64_t *own, const double *ctrs, const double *chgs, const double *wts, int64_t npt, int64_t natom, int nthreads, double *out);
 /**
  * @brief Build the Gaussian-smeared PCM single-layer Coulomb matrix @f$ S_{ij} @f$.
  *
@@ -148,7 +148,7 @@ void gdft_nuc_vh(const float *pts, const float *expn, const int64_t *own, const 
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] output Symmetric Coulomb matrix @f$ S @f$, shape `(n, n)` row-major.
  */
-void gdft_coul_op(const float *pts, const float *expn, const float *sw, int64_t n, int nthreads, float *output);
+void gdft_coul_op(const double *pts, const double *expn, const double *sw, int64_t n, int nthreads, double *output);
 /**
  * @brief Build the Gaussian-smeared PCM double-layer (normal-derivative) matrix @f$ D_{ij} @f$.
  * @param[in] points Cavity surface coordinates in bohr, shape `(n, 3)`.
@@ -159,7 +159,7 @@ void gdft_coul_op(const float *pts, const float *expn, const float *sw, int64_t 
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] output Double-layer matrix @f$ D @f$, shape `(n, n)` row-major.
  */
-void gdft_dl_op(const float *pts, const float *nrms, const float *expn, const float *rad, int64_t n, int nthreads, float *output);
+void gdft_dl_op(const double *pts, const double *nrms, const double *expn, const double *rad, int64_t n, int nthreads, double *output);
 /**
  * @brief Evaluate SWIG polynomial switching functions, log-gradients, and curvatures for cavity points.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -175,7 +175,7 @@ void gdft_dl_op(const float *pts, const float *nrms, const float *expn, const fl
  * @param[out] ratios Log-derivative radial factors @f$ (1/r)\,\partial \ln F_p / \partial r @f$, shape `(npoint, natom)`.
  * @param[out] curv Second-derivative curvature factors, shape `(npoint, natom)`.
  */
-void gdft_swig_sw(const float *pts, const int64_t *own, const float *ctrs, const float *inner_rad, const float *widths, float cut, int64_t npt, int64_t natom, int nthreads, float *sw, float *ratios, float *curv);
+void gdft_swig_sw(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad, const double *widths, double cut, int64_t npt, int64_t natom, int nthreads, double *sw, double *ratios, double *curv);
 /**
  * @brief Evaluate ISWIG error-function switching functions, log-gradients, and curvatures.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -191,7 +191,7 @@ void gdft_swig_sw(const float *pts, const int64_t *own, const float *ctrs, const
  * @param[out] ratios Log-derivative radial factors, shape `(npoint, natom)`.
  * @param[out] curv Second-derivative curvature factors, shape `(npoint, natom)`.
  */
-void gdft_iswig_sw(const float *pts, const int64_t *own, const float *ctrs, const float *rad, const float *expn, float cut, int64_t npt, int64_t natom, int nthreads, float *sw, float *ratios, float *curv);
+void gdft_iswig_sw(const double *pts, const int64_t *own, const double *ctrs, const double *rad, const double *expn, double cut, int64_t npt, int64_t natom, int nthreads, double *sw, double *ratios, double *curv);
 /**
  * @brief Compute nuclear gradient contributions from the PCM cavity switching function.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -203,7 +203,7 @@ void gdft_iswig_sw(const float *pts, const int64_t *own, const float *ctrs, cons
  * @param[in] natom Number of atoms.
  * @param[out] out Switching-function nuclear gradient, shape `(natom, 3)` row-major.
  */
-void gdft_sw_grad(const float *pts, const int64_t *own, const float *ctrs, const float *wtd, const float *ratios, int64_t npt, int64_t natom, float *out);
+void gdft_sw_grad(const double *pts, const int64_t *own, const double *ctrs, const double *wtd, const double *ratios, int64_t npt, int64_t natom, double *out);
 /**
  * @brief Evaluate nuclear derivatives @f$ \partial F_p / \partial R_{Ax} @f$ of the switching function.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -216,7 +216,7 @@ void gdft_sw_grad(const float *pts, const int64_t *own, const float *ctrs, const
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Switching derivatives, shape `(3 * natom, npoint)` row-major.
  */
-void gdft_switch_deriv(const float *pts, const int64_t *own, const float *ctrs, const float *sw, const float *ratios, int64_t npt, int64_t natom, int nthreads, float *out);
+void gdft_switch_deriv(const double *pts, const int64_t *own, const double *ctrs, const double *sw, const double *ratios, int64_t npt, int64_t natom, int nthreads, double *out);
 /**
  * @brief Accumulate second nuclear derivatives of the PCM switching function into the Hessian.
  * @param[in] points Cavity surface coordinates in bohr, shape `(npoint, 3)`.
@@ -230,7 +230,7 @@ void gdft_switch_deriv(const float *pts, const int64_t *own, const float *ctrs, 
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[in,out] out Nuclear Hessian accumulated in place, shape `(natom, natom, 3, 3)`.
  */
-void gdft_sw_hess(const float *pts, const int64_t *own, const float *ctrs, const float *wtd, const float *ratios, const float *curv, int64_t npt, int64_t natom, int nthreads, float *out);
+void gdft_sw_hess(const double *pts, const int64_t *own, const double *ctrs, const double *wtd, const double *ratios, const double *curv, int64_t npt, int64_t natom, int nthreads, double *out);
 /**
  * @brief Assemble the IEF-PCM system matrix @f$ K = S - \text{scl} \cdot D A S @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -241,7 +241,7 @@ void gdft_sw_hess(const float *pts, const int64_t *own, const float *ctrs, const
  * @param[in] scl Dielectric factor @f$ (\varepsilon - 1) / (2\pi(\varepsilon + 1)) @f$.
  * @param[out] out IEF-PCM system matrix @f$ K @f$, shape `(n, n)` row-major.
  */
-void gdft_pcm_system(const void *blas, int64_t n, const float *coul, const float *dl, const float *areas, float scl, float *out);
+void gdft_pcm_system(const void *blas, int64_t n, const double *coul, const double *dl, const double *areas, double scl, double *out);
 /**
  * @brief Assemble the IEF-PCM right-hand-side reaction operator @f$ R_{ij} = \frac{\text{scl}}{2\pi} D_{ij} A_j - \text{scl}\,\delta_{ij} @f$.
  * @param[in] n Number of cavity surface points.
@@ -250,7 +250,7 @@ void gdft_pcm_system(const void *blas, int64_t n, const float *coul, const float
  * @param[in] scl Dielectric factor @f$ (\varepsilon - 1) / (\varepsilon + 1) @f$.
  * @param[out] out IEF-PCM reaction operator matrix @f$ R @f$, shape `(n, n)` row-major.
  */
-void gdft_pcm_rxn(int64_t n, const float *dl, const float *areas, float scl, float *out);
+void gdft_pcm_rxn(int64_t n, const double *dl, const double *areas, double scl, double *out);
 /**
  * @brief Apply the IEF-PCM reaction operator @f$ R @f$ (or @f$ R^\top @f$) in place to surface potential/charge vectors.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -262,7 +262,7 @@ void gdft_pcm_rxn(int64_t n, const float *dl, const float *areas, float scl, flo
  * @param[in] trans Non-zero to apply @f$ R^\top @f$; 0 to apply @f$ R @f$.
  * @param[in,out] vals Vectors transformed in place, shape `(count, n)` row-major.
  */
-void gdft_pcm_apply(const void *blas, int64_t n, int64_t count, const float *dl, const float *areas, float scl, int64_t trans, float *vals);
+void gdft_pcm_apply(const void *blas, int64_t n, int64_t count, const double *dl, const double *areas, double scl, int64_t trans, double *vals);
 /**
  * @brief Compute matrix-vector product @f$ \text{out} = \alpha \operatorname{op}(\text{mat}) \text{vec} + \beta \text{out} @f$ via `sgemm`.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -274,7 +274,7 @@ void gdft_pcm_apply(const void *blas, int64_t n, int64_t count, const float *dl,
  * @param[in] trans Non-zero to transpose `mat`.
  * @param[in,out] out Output vector, length `n`.
  */
-void gdft_pcm_mul(const void *blas, int64_t n, const float *mat, const float *vec, float alpha, float beta, int64_t trans, float *out);
+void gdft_pcm_mul(const void *blas, int64_t n, const double *mat, const double *vec, double alpha, double beta, int64_t trans, double *out);
 /**
  * @brief Contract nuclear derivatives of the PCM Coulomb matrix @f$ S @f$ with a surface vector.
  * @param[in] points Cavity surface coordinates in bohr, shape `(n, 3)`.
@@ -286,7 +286,7 @@ void gdft_pcm_mul(const void *blas, int64_t n, const float *mat, const float *ve
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Derivative contractions @f$ (\partial S / \partial R_{Ax}) v @f$, shape `(3 * natom, n)`.
  */
-void gdft_coul_vec(const float *pts, const float *expn, const int64_t *own, const float *vec, int64_t n, int64_t natom, int nthreads, float *out);
+void gdft_coul_vec(const double *pts, const double *expn, const int64_t *own, const double *vec, int64_t n, int64_t natom, int nthreads, double *out);
 /**
  * @brief Contract nuclear derivatives of the PCM double-layer matrix @f$ D @f$ (or @f$ D^\top @f$) with a surface vector.
  * @param[in] points Cavity surface coordinates in bohr, shape `(n, 3)`.
@@ -300,7 +300,7 @@ void gdft_coul_vec(const float *pts, const float *expn, const int64_t *own, cons
  * @param[in] nthreads Number of OpenMP worker threads.
  * @param[out] out Derivative contractions, shape `(3 * natom, n)`.
  */
-void gdft_dl_vec(const float *pts, const float *nrms, const float *expn, const int64_t *own, const float *vec, int64_t trans, int64_t n, int64_t natom, int nthreads, float *out);
+void gdft_dl_vec(const double *pts, const double *nrms, const double *expn, const int64_t *own, const double *vec, int64_t trans, int64_t n, int64_t natom, int nthreads, double *out);
 
 #ifdef __cplusplus
 }

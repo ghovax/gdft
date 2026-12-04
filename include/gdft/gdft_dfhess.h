@@ -31,7 +31,7 @@ extern "C" {
  * @param[in,out] aux_coul Atom-resolved auxiliary Coulomb derivative matrices, shape `(natom, 3, n, n)`.
  * @return 0 on success.
  */
-int gdft_df_jblk(const void *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const float *h0, const float *unused1, const float *dens, const float *coeff, const int64_t *own, float *proj, float *df_orb, float *df_aux, float *aux_coul);
+int gdft_df_jblk(const void *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const double *h0, const double *unused1, const double *dens, const double *coeff, const int64_t *own, double *proj, double *df_orb, double *df_aux, double *aux_coul);
 /**
  * @brief Accumulate one auxiliary block of density-fitted exchange derivative intermediates.
  *
@@ -56,7 +56,7 @@ int gdft_df_jblk(const void *blas, int64_t n, int64_t nb, int64_t naux, int64_t 
  * @param[in,out] atom_part Accumulated atom-resolved exchange derivative contribution, shape `(natom, 3, n, n)`.
  * @return 0 on success.
  */
-int gdft_df_chacc(const void *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const float *h0, const float *unused1, const float *occ, const float *df_blk, const int64_t *own, const int64_t *fn_atm, float *half, float *aux_pairs, float *orb_part, float *atom_part);
+int gdft_df_chacc(const void *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom, int64_t b0, int nthreads, const double *h0, const double *unused1, const double *occ, const double *df_blk, const int64_t *own, const int64_t *fn_atm, double *half, double *aux_pairs, double *orb_part, double *atom_part);
 /**
  * @brief Assemble the nuclear exchange-matrix derivative @f$ \partial K / \partial R_{Ax} @f$ for one spin channel.
  *
@@ -76,7 +76,7 @@ int gdft_df_chacc(const void *blas, int64_t n, int64_t o, int64_t nb, int64_t na
  * @param[out] out Assembled symmetric exchange derivatives @f$ \partial K / \partial R_{Ax} @f$, shape `(natom, 3, n, n)`.
  * @return 0 on success.
  */
-int gdft_df_chd(const void *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads, const float *metric, const float *df, const float *atom_part, const float *orb_part, const int64_t *fn_atm, const int64_t *aux_atm, float *out);
+int gdft_df_chd(const void *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads, const double *metric, const double *df, const double *atom_part, const double *orb_part, const int64_t *fn_atm, const int64_t *aux_atm, double *out);
 /**
  * @brief Accumulate two-center auxiliary metric second-derivative contributions into the nuclear Hessian.
  *
@@ -91,7 +91,7 @@ int gdft_df_chd(const void *blas, int64_t naux, int64_t n, int64_t o, int64_t na
  * @param[in,out] hess Nuclear Hessian in Hartree/bohr@f$^2@f$ accumulated in place, shape `(natom, natom, 3, 3)` row-major.
  * @return 0 on success.
  */
-int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_atm, const float *same, const float *mixed, const float *wts, double *hess);
+int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_atm, const double *same, const double *mixed, const double *wts, double *hess);
 /**
  * @brief Assemble nuclear Coulomb derivatives @f$ \partial J / \partial R_{Ax} @f$ and the Coulomb fitting-response Gram matrix.
  *
@@ -116,7 +116,7 @@ int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_
  * @param[out] gram_out Coulomb fitting-response Gram matrix, shape `(natom, natom, 3, 3)` row-major.
  * @return 0 on success.
  */
-int gdft_df_jd(const void *blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads, const float *rm12, const float *facs, const float *metric_deriv, const float *coeff, const float *df_orb, const float *df_aux, const float *projected, const float *aux_coul, const int64_t *fn_atm, const int64_t *aux_atm, float *coul_out, double *gram_out);
+int gdft_df_jd(const void *blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads, const double *rm12, const double *facs, const double *metric_deriv, const double *coeff, const double *df_orb, const double *df_aux, const double *projected, const double *aux_coul, const int64_t *fn_atm, const int64_t *aux_atm, double *coul_out, double *gram_out);
 /**
  * @brief Apply the nuclear derivative of the auxiliary metric @f$ V^x @f$ to a block of vectors.
  *
@@ -132,7 +132,7 @@ int gdft_df_jd(const void *blas, int64_t naux, int64_t nfit, int64_t n, int64_t 
  * @param[out] out Output metric-response tensor @f$ V^{Ax} v @f$, shape `(3 * natom, naux, k)` row-major.
  * @return 0 on success, or `1` if temporary allocation fails.
  */
-int gdft_df_mresp(const void *blas, int64_t naux, int64_t k, int64_t natom, int nthreads, const float *metric, const float *vecs, const int64_t *atoms, float *out);
+int gdft_df_mresp(const void *blas, int64_t naux, int64_t k, int64_t natom, int nthreads, const double *metric, const double *vecs, const int64_t *atoms, double *out);
 /**
  * @brief Compute the exchange fitting-response Gram matrix @f$ G_{Ax, By} = \sum_{ij} \mathbf{f}^{Ax}_{ij} \cdot \mathbf{f}^{By}_{ij} @f$.
  *
@@ -156,7 +156,7 @@ int gdft_df_mresp(const void *blas, int64_t naux, int64_t k, int64_t natom, int 
  * @param[out] gram Symmetric exchange fitting-response Gram matrix, shape `(3 * natom, 3 * natom)` row-major.
  * @return 0 on success, or `1` if temporary allocation fails.
  */
-int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom, int64_t blk, int nthreads, const gdft_metfac *mf, const double *metric, const float *half, const float *pairs, const float *fitpair, const float *occ, const int64_t *aux_atm, const int64_t *fn_atm, float *gram);
+int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom, int64_t blk, int nthreads, const gdft_metfac *mf, const double *metric, const double *half, const double *pairs, const double *fitpair, const double *occ, const int64_t *aux_atm, const int64_t *fn_atm, double *gram);
 /**
  * @brief Accumulate 3-center and 2-center density-fitted second-derivative contributions into the nuclear Hessian.
  *
@@ -178,7 +178,7 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
  * @param[in,out] hess Nuclear Hessian in Hartree/bohr@f$^2@f$ accumulated in place, shape `(atom_count, atom_count, 3, 3)`.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_df_hess2(int64_t size, int64_t blk, int64_t atom_count, int64_t range_count, int nthreads, const int64_t *fn_atm, const int64_t *range_atoms, const int64_t *range_starts, const int64_t *range_stops, const float *wts, const float *same, const float *pair, const float *mixed, const float *aux, double *hess);
+int gdft_df_hess2(int64_t size, int64_t blk, int64_t atom_count, int64_t range_count, int nthreads, const int64_t *fn_atm, const int64_t *range_atoms, const int64_t *range_starts, const int64_t *range_stops, const double *wts, const double *same, const double *pair, const double *mixed, const double *aux, double *hess);
 
 #ifdef __cplusplus
 }

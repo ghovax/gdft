@@ -93,7 +93,7 @@ void scf_lbfgs_transport(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nv, 
 
 /* Preconditioned Fletcher trust-region L-BFGS step in occupied-virtual MO rotation space. */
 void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_mo,
-    const double *eps, int e_up, double de_step, double gfac, float *p_out) {
+    const double *eps, int e_up, double de_step, double gfac, double *p_out) {
     const int64_t nv = nmo - no;
     const int64_t nov = no * nv;
     if (nov <= 0)
@@ -117,7 +117,7 @@ void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_
         for (int64_t i = 0; i < no; i++)
             for (int64_t a = no; a < nmo; a++) {
                 const double gap = fmax(eps[a] - eps[i], 0.05);
-                p_out[i * nv + (a - no)] = (float)fmax(fmin(-F_mo[i * nmo + a] / gap, 0.30), -0.30);
+                p_out[i * nv + (a - no)] = (double)fmax(fmin(-F_mo[i * nmo + a] / gap, 0.30), -0.30);
             }
         return;
     }
@@ -252,7 +252,7 @@ void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_
     lb->gp_prev = gfac * pg * scale;
     for (int64_t j = 0; j < nov; j++) {
         const double ps = p_d[j] * scale;
-        p_out[j] = (float)ps;
+        p_out[j] = (double)ps;
         lb->g_prev[j] = g[j];
         lb->s_prev[j] = ps;
     }

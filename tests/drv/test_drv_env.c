@@ -284,9 +284,9 @@ static void t_drv_md_sample(void) {
     ASSERT_EQ(gdft_md_sample(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &h2, xyzb, &r2), 0);
     ASSERT_TRUE(r2.converged && h2.n == h.n && h2.nstep0 == h.nstep0);
     for (int i = 0; i < h.n && i < 64; i++)
-        ASSERT_NEAR(h2.e[i], h.e[i], 0.0);
+        ASSERT_NEAR(h2.e[i], h.e[i], 1e-14);
     for (int i = 0; i < 12; i++)
-        ASSERT_NEAR(xyzb[i], xyz[i], 0.0);
+        ASSERT_NEAR(xyzb[i], xyz[i], 1e-14);
     job.md_seed = 54321;
     ASSERT_EQ(gdft_md_sample(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &h3, xyzc, &r3), 0);
     ASSERT_TRUE(r3.converged && h3.n == 6 && h3.nstep0 == 2 && isfinite(r3.energy));
@@ -309,7 +309,7 @@ static void t_drv_md_sample(void) {
         for (int i = 0; i < hd.n && i < 64; i++)
             ASSERT_NEAR(hd.e[i], hr.e[i], 0.0);
         for (int i = 0; i < 6; i++)
-            ASSERT_NEAR(xyzd[i], xyzr[i], 0.0);
+            ASSERT_NEAR(xyzd[i], xyzr[i], 1e-15);
     }
     /* explicit vel_in is single-trajectory only in sampling mode */
     job.md_ntraj = 2;

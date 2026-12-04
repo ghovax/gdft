@@ -20,7 +20,7 @@ extern "C" {
  * @param[in] nitem Number of output linear combinations.
  * @param[out] out Combined function arrays, shape `(nitem, nf, np)` row-major.
  */
-void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, const float *wts, int64_t nitem, float *out);
+void gdft_xc_combine(const double *vals, int64_t ncomp, int64_t nf, int64_t np, const double *wts, int64_t nitem, double *out);
 /**
  * @brief Scatter-add active sub-blocks into full square AO matrices.
  *
@@ -32,7 +32,7 @@ void gdft_xc_combine(const float *vals, int64_t ncomp, int64_t nf, int64_t np, c
  * @param[in] blk Active sub-blocks to scatter-add, shape `(count, m, m)` row-major.
  * @param[in] count Number of matrices in the stack.
  */
-void gdft_xc_sadd(float *tgt, int64_t n, const int64_t *idx, int64_t m, const float *blk, int64_t count);
+void gdft_xc_sadd(double *tgt, int64_t n, const int64_t *idx, int64_t m, const double *blk, int64_t count);
 /**
  * @brief Evaluate electron density @f$ \rho @f$, gradient @f$ \nabla\rho @f$, and kinetic energy density @f$ \tau @f$ on a DFT grid.
  *
@@ -47,7 +47,7 @@ void gdft_xc_sadd(float *tgt, int64_t n, const int64_t *idx, int64_t m, const fl
  * @param[out] output Grid density quantities `(rho, gx, gy, gz, tau)`, shape `(nmat, 5, npoint)`.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_xc_dens(const void *basis, const void *grid, const void *blas, int64_t nmat, int level, const float *dens, int nthreads, float *output);
+int gdft_xc_dens(const void *basis, const void *grid, const void *blas, int64_t nmat, int level, const double *dens, int nthreads, double *output);
 /**
  * @brief Evaluate a given list of active GTO shells and derivatives on a grid-point block.
  * @param[in] b Pointer to the `Basis` descriptor.
@@ -62,7 +62,7 @@ int gdft_xc_dens(const void *basis, const void *grid, const void *blas, int64_t 
  * @param[out] out Evaluated AO values and derivatives, shape `(ncomp, nactive, npoint)`.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_xc_bas_eval(const void *b, const float *pts, int64_t npt, int64_t width, int order, const int64_t *shs, int64_t nact_sh, int64_t nact, int nthreads, float *out);
+int gdft_xc_bas_eval(const void *b, const double *pts, int64_t npt, int64_t width, int order, const int64_t *shs, int64_t nact_sh, int64_t nact, int nthreads, double *out);
 /**
  * @brief Evaluate active GTO derivatives on the fly and project against XC grid targets.
  * @param[in] b Pointer to the `Basis` descriptor.
@@ -84,7 +84,7 @@ int gdft_xc_bas_eval(const void *b, const float *pts, int64_t npt, int64_t width
  * @param[out] out Reduced projection output, shape `(3, nactive)` or `(6, nactive)`.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_xc_bas_proj(const void *b, const float *pts, int64_t npt, int64_t width, int order, int h1, const int64_t *shs, int64_t nact_sh, int64_t nact, const int64_t *axes, int64_t nspin, const float *grad, const float *hess, const float *wts, const float *axis_tgts, int nthreads, float *out);
+int gdft_xc_bas_proj(const void *b, const double *pts, int64_t npt, int64_t width, int order, int h1, const int64_t *shs, int64_t nact_sh, int64_t nact, const int64_t *axes, int64_t nspin, const double *grad, const double *hess, const double *wts, const double *axis_tgts, int nthreads, double *out);
 /**
  * @brief Evaluate exchange-correlation energy density and functional derivatives via libxc.
  * @param[in] xc Pointer to the `Functionals` libxc descriptor.
@@ -99,7 +99,7 @@ int gdft_xc_bas_proj(const void *b, const float *pts, int64_t npt, int64_t width
  * @param[out] vt First derivative @f$ \partial (\rho\epsilon_{\text{xc}}) / \partial \tau_\sigma @f$, shape `(nspin, np)` (or `NULL` for LDA/GGA).
  * @param[in] nthreads Number of worker threads.
  */
-void gdft_xc_eval(const void *xc, int64_t nspin, int64_t np, const float *rho, const float *sigma, const float *tau, float *exc, float *vr, float *vs, float *vt, int nthreads);
+void gdft_xc_eval(const void *xc, int64_t nspin, int64_t np, const double *rho, const double *sigma, const double *tau, double *exc, double *vr, double *vs, double *vt, int nthreads);
 /**
  * @brief Evaluate first and second XC functional derivatives (`vxc`, `fxc`) via libxc in double precision.
  *
@@ -118,7 +118,7 @@ void gdft_xc_eval(const void *xc, int64_t nspin, int64_t np, const float *rho, c
  * @param[out] d2sig Second gradient derivative @f$ f_{\sigma\sigma} @f$, shape `(6, np)` (if `gga != 0`).
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *d2rho, float *drho_dsig, float *d2sig);
+int gdft_xc_kernel(const void *handle, int gga, int64_t np, const double *rho, const double *sigma, const void *vxc_fn, const void *fxc_fn, double *vpot, double *grad_deriv, double *d2rho, double *drho_dsig, double *d2sig);
 /**
  * @brief Directional third derivative of a spin-resolved LDA or GGA via libxc in double precision.
  * @param[in] handle Opaque `xc_func_type` libxc functional handle.
@@ -134,9 +134,9 @@ int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, co
  * @param[out] d_ss Change of the gradient second derivative, shape `(np, 6)`.
  * @return 0 on success, or `1` if scratch allocation fails.
  */
-int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho, const float *dsig, const void *kxc_fn, float *d_rr, float *d_rs, float *d_ss);
-int gdft_xc_kxc_dir_fd(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho, const float *dsig, const void *fxc_fn, float *d_rr, float *d_rs, float *d_ss);
-int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const float *sigma, const float *tau, const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *vtau, float *d2rho, float *drho_dsig, float *d2rhotau, float *d2sig, float *d2sigtau, float *d2tau2);
+int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const double *rho, const double *sigma, const double *drho, const double *dsig, const void *kxc_fn, double *d_rr, double *d_rs, double *d_ss);
+int gdft_xc_kxc_dir_fd(const void *handle, int gga, int64_t np, const double *rho, const double *sigma, const double *drho, const double *dsig, const void *fxc_fn, double *d_rr, double *d_rs, double *d_ss);
+int gdft_xc_mgga_kernel(const void *handle, int64_t np, const double *rho, const double *sigma, const double *tau, const void *vxc_fn, const void *fxc_fn, double *vpot, double *grad_deriv, double *vtau, double *d2rho, double *drho_dsig, double *d2rhotau, double *d2sig, double *d2sigtau, double *d2tau2);
 /**
  * @brief Compute the XC nuclear gradient contribution by integrating on the molecular grid.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -152,7 +152,7 @@ int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const 
  * @param[out] rows Per-AO XC nuclear gradient rows, shape `(n, 3)` row-major.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_xc_grad(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const float *dens, const float *const *occ, const int64_t *nocc, int nthreads, float *rows);
+int gdft_xc_grad(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc, int nthreads, double *rows);
 /**
  * @brief Compute the XC nuclear gradient contribution for a given set of grid-integrated scalar/vector fields.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -166,7 +166,7 @@ int gdft_xc_grad(const void *basis, const void *grid, const void *xc, const void
  * @param[out] rows Per-AO nuclear gradient rows, shape `(n, 3)` row-major.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_xc_gfld(const void *basis, const void *grid, const void *blas, int64_t nterm, int level, const float *dens, const float *fields, int nthreads, float *rows);
+int gdft_xc_gfld(const void *basis, const void *grid, const void *blas, int64_t nterm, int level, const double *dens, const double *fields, int nthreads, double *rows);
 /**
  * @brief Screen AO basis shells per grid block and record active function counts.
  * @param[in] b Pointer to the `Basis` descriptor.
@@ -186,7 +186,7 @@ int gdft_xc_scr(const void *b, const void *g, int nthreads, int64_t *act);
  * @param[out] active Active AO function count per grid block, length `nblocks`.
  * @return 0 on success, or non-zero if selection failed.
  */
-int gdft_xc_select(const void *b, const void *g, int nthreads, float cut, int64_t *fns, int64_t *act);
+int gdft_xc_select(const void *b, const void *g, int nthreads, double cut, int64_t *fns, int64_t *act);
 /**
  * @brief Precompute and cache screened AO basis values across all grid blocks.
  * @param[in] b Pointer to the `Basis` descriptor.
@@ -220,8 +220,8 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin);
  * @param[out] vpot Nuclear-derivative XC Fock matrices, shape `(nspin, 3 * natom, n, n)`.
  * @return 0 on success, or non-zero if a worker or allocation failed.
  */
-int gdft_xc_nuc(const void *basis, const void *grid, const void *blas, int64_t nspin, int gga, int64_t natom, const int64_t *atoms, const float *dens, const float *h0, const float *map, int nthreads, float *hess, float *vpot);
-int gdft_xc_wt_hess(const void *basis, const void *grid, const void *blas, int64_t nspin, int level, int64_t natom, const int64_t *atoms, const float *atom_xyz, const int64_t *own, const float *rad_wts, const float *inv_dist, const float *adj, const float *dens, const float *pot, int nthreads, double *hess, float *vpot);
+int gdft_xc_nuc(const void *basis, const void *grid, const void *blas, int64_t nspin, int gga, int64_t natom, const int64_t *atoms, const double *dens, const double *h0, const double *map, int nthreads, double *hess, double *vpot);
+int gdft_xc_wt_hess(const void *basis, const void *grid, const void *blas, int64_t nspin, int level, int64_t natom, const int64_t *atoms, const double *atom_xyz, const int64_t *own, const double *rad_wts, const double *inv_dist, const double *adj, const double *dens, const double *pot, int nthreads, double *hess, double *vpot);
 /**
  * @brief Integrate the AO exchange-correlation potential matrix @f$ V^{\text{XC}} @f$ and total XC energy.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -238,7 +238,7 @@ int gdft_xc_wt_hess(const void *basis, const void *grid, const void *blas, int64
  * @param[out] tot Two-element array receiving total XC energy in Hartree (`tot[0]`) and integrated electron count (`tot[1]`).
  * @return 0 on success, or non-zero if a worker or allocation failed.
  */
-int gdft_xc_vpot(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const float *dens, const float *const *occ, const int64_t *nocc, int nthreads, float *vpot, float *tot);
+int gdft_xc_vpot(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc, int nthreads, double *vpot, double *tot);
 /**
  * @brief Integrate arbitrary grid-evaluated scalar/gradient fields into symmetric AO matrices.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -251,7 +251,7 @@ int gdft_xc_vpot(const void *basis, const void *grid, const void *xc, const void
  * @param[out] out Integrated symmetric AO matrices, shape `(nmat, n, n)` row-major.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_xc_integrate(const void *basis, const void *grid, const void *blas, int64_t nmat, int level, const float *fields, int nthreads, float *out);
+int gdft_xc_integrate(const void *basis, const void *grid, const void *blas, int64_t nmat, int level, const double *fields, int nthreads, double *out);
 /**
  * @brief Compute the TDDFT/CPSCF XC response kernel contraction in MO space on the grid.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -269,8 +269,8 @@ int gdft_xc_integrate(const void *basis, const void *grid, const void *blas, int
  * @param[out] out Array of `nchannel` pointers to output MO-space XC response contractions.
  * @return 0 on success, or non-zero if a worker failed.
  */
-int gdft_xc_resp(const void *basis, const void *grid, const void *blas, int gga, int64_t nchan, const float *const *occ, const int64_t *no, int64_t count, const float *const *left, const float *kernel, int nthreads, int64_t batch, float *const *out);
-int gdft_xc_resp_ao(const void *basis, const void *grid, const void *blas, int gga, int nspin, int64_t count, const double *sym, const float *kernel, int nthreads, int64_t batch, double *out);
+int gdft_xc_resp(const void *basis, const void *grid, const void *blas, int gga, int64_t nchan, const double *const *occ, const int64_t *no, int64_t count, const double *const *left, const double *kernel, int nthreads, int64_t batch, double *const *out);
+int gdft_xc_resp_ao(const void *basis, const void *grid, const void *blas, int gga, int nspin, int64_t count, const double *sym, const double *kernel, int nthreads, int64_t batch, double *out);
 /**
  * @brief Add the spin-resolved first and second derivatives of one built-in functional.
  *
@@ -291,8 +291,8 @@ int gdft_xc_resp_ao(const void *basis, const void *grid, const void *blas, int g
  * @param[in] nthreads Number of worker threads.
  * @return 0 on success, or -1 for a kind without a built-in kernel.
  */
-int gdft_xc_fxc(int kind, float wt, int64_t np, const float *rho, const float *sigma, int64_t stride, float *v0,
-    float *h0, float *rr, float *rs, float *ss, int nthreads);
+int gdft_xc_fxc(int kind, double wt, int64_t np, const double *rho, const double *sigma, int64_t stride, double *v0,
+    double *h0, double *rr, double *rs, double *ss, int nthreads);
 /**
  * @brief Apply a pointwise kernel map: `out[u][p] = sum_v map[(u * dim + v) * mstride + p] * in[v][p]`.
  * @param[in] dim Number of input and output components.
@@ -302,7 +302,7 @@ int gdft_xc_fxc(int kind, float wt, int64_t np, const float *rho, const float *s
  * @param[in] in `dim` input arrays of `np` values.
  * @param[out] out `dim` output arrays of `np` values, distinct from the inputs.
  */
-void gdft_xc_map(int64_t dim, int64_t np, const float *map, int64_t mstride, const float *const *in, float *const *out);
+void gdft_xc_map(int64_t dim, int64_t np, const double *map, int64_t mstride, const double *const *in, double *const *out);
 /**
  * @brief Evaluate XC response potential and gradient vector on grid points from first-order densities.
  * @param[in] h0 First-derivative XC potential intermediates on the grid.
@@ -320,7 +320,7 @@ void gdft_xc_map(int64_t dim, int64_t np, const float *map, int64_t mstride, con
  * @param[out] potential Output perturbed scalar XC potential @f$ \delta v_\rho @f$ on the grid.
  * @param[out] vector Output perturbed GGA vector potential @f$ \delta \mathbf{v}_{\nabla\rho} @f$ on the grid.
  */
-void gdft_xc_rvec(const float *h0, const float *rr, const float *rs, const float *ss, const float *ground, int64_t nin, int64_t count, int64_t np, float sign, const float *rho, const float *grad, int nthreads, float *vpot, float *vec);
+void gdft_xc_rvec(const double *h0, const double *rr, const double *rs, const double *ss, const double *ground, int64_t nin, int64_t count, int64_t np, double sign, const double *rho, const double *grad, int nthreads, double *vpot, double *vec);
 /**
  * @brief Evaluate the VV10 non-local van der Waals correlation energy on a quadrature grid.
  *
@@ -333,7 +333,7 @@ void gdft_xc_rvec(const float *h0, const float *rr, const float *rs, const float
  * @param[in] nthreads Number of worker threads.
  * @return VV10 non-local correlation energy in Hartree.
  */
-float gdft_xc_vv10(const float *x, const float *dens, const float *omega, const float *kappa, int64_t n, int nthreads);
+double gdft_xc_vv10(const double *x, const double *dens, const double *omega, const double *kappa, int64_t n, int nthreads);
 
 /**
  * @brief Compute single-precision row-major general matrix multiplication inside `libgdft`.

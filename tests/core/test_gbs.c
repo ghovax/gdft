@@ -102,8 +102,8 @@ static void t_gbs_ecp(void) {
     ASSERT_EQ(gdft_gbs_enext(&cur, &blk, err, sizeof(err)), 1);
     ASSERT_TRUE(blk.nctr == 1 && blk.ctr[0] == 35 && blk.ecp.ncore == 28 && blk.ecp.lmax == 1 && blk.ecp.nterm == 3);
     ASSERT_TRUE(blk.ecp.ang[0] == 1 && blk.ecp.ang[2] == 0 && blk.ecp.power[1] == 2 && blk.ecp.power[2] == 0);
-    ASSERT_NEAR(blk.ecp.expn[1], 2.5f, 1e-6);
-    ASSERT_NEAR(blk.ecp.coeff[0], -28.0f, 1e-6);
+    ASSERT_NEAR(blk.ecp.expn[1], 2.5, 1e-6);
+    ASSERT_NEAR(blk.ecp.coeff[0], -28.0, 1e-6);
     gdft_gbs_efree(&blk);
     ASSERT_EQ(gdft_gbs_enext(&cur, &blk, err, sizeof(err)), 0);
     ASSERT_TRUE(!strcmp(cur, "rest"));

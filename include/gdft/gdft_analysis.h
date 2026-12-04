@@ -18,7 +18,7 @@ extern "C" {
  * @param[out] out Output matrix exponential @f$ \exp(K) @f$, shape `(n, n)` row-major.
  * @return 0 on success, or non-zero if Padé linear solve (`sgesv`) fails.
  */
-int gdft_skew_exp(const void *blas, int64_t n, const float *k_mat, float *out);
+int gdft_skew_exp(const void *blas, int64_t n, const double *k_mat, double *out);
 /**
  * @brief Perform one subspace projection and preconditioned Davidson update step.
  *
@@ -38,7 +38,7 @@ int gdft_skew_exp(const void *blas, int64_t n, const float *k_mat, float *out);
  * @param[out] out_conv Convergence flag (`1` if @f$ \|r\|_2 \le \text{tol} @f$, else `0`).
  * @return 0 on success, or `1` if subspace diagonalization (`gdft_eigh`) fails.
  */
-int gdft_dav_step(const void *blas, int64_t k, int64_t dim, const float *basis, const float *prods, const float *diag, float precond_flr, float tol, float *out_curv, float *out_lowest, float *out_cand, float *out_corr_norm, int *out_conv);
+int gdft_dav_step(const void *blas, int64_t k, int64_t dim, const double *basis, const double *prods, const double *diag, double precond_flr, double tol, double *out_curv, double *out_lowest, double *out_cand, double *out_corr_norm, int *out_conv);
 /**
  * @brief Perform one preconditioned conjugate-gradient (PCG) iteration.
  *
@@ -55,7 +55,7 @@ int gdft_dav_step(const void *blas, int64_t k, int64_t dim, const float *basis, 
  * @param[out] out_rho_next Updated preconditioned residual inner product @f$ \rho_{\text{next}} @f$.
  * @return 0 to continue, `2` if @f$ \|\mathbf{r}\|_2 \le \text{tgt\_norm} @f$ (converged), or `1` if curvature @f$ \mathbf{d} \cdot A\mathbf{d} \le 0 @f$.
  */
-int gdft_cg_step(int64_t dim, const float *dir_in, const float *prod, const float *diag, float rho, float tgt_norm, float *sol, float *res, float *dir_out, float *out_rho_next);
+int gdft_cg_step(int64_t dim, const double *dir_in, const double *prod, const double *diag, double rho, double tgt_norm, double *sol, double *res, double *dir_out, double *out_rho_next);
 /**
  * @brief Diagonalize the Fock matrix within an orbital subspace.
  *
@@ -69,7 +69,7 @@ int gdft_cg_step(int64_t dim, const float *dir_in, const float *prod, const floa
  * @param[out] out_evals Subspace orbital eigenvalues in Hartree, length `m`.
  * @return 0 on success, or `1` if eigensolver fails.
  */
-int gdft_sub_diag(const void *blas, int64_t n, int64_t m, const float *blk, const float *fock, float *out_blk, float *out_evals);
+int gdft_sub_diag(const void *blas, int64_t n, int64_t m, const double *blk, const double *fock, double *out_blk, double *out_evals);
 /**
  * @brief Compute the molecular electric dipole moment vector in atomic units.
  *
@@ -82,7 +82,7 @@ int gdft_sub_diag(const void *blas, int64_t n, int64_t m, const float *blk, cons
  * @param[in] dens Total AO density matrix @f$ D_{\mu\nu} @f$, shape `(nao, nao)` row-major.
  * @param[out] out_dip Dipole moment vector @f$ (\mu_x, \mu_y, \mu_z) @f$ in atomic units (@f$ e\,a_0 @f$), length 3.
  */
-void gdft_dip(int64_t natom, int64_t nao, const float *zeff, const float *xyz, const float *pos, const float *dens, float *out_dip);
+void gdft_dip(int64_t natom, int64_t nao, const double *zeff, const double *xyz, const double *pos, const double *dens, double *out_dip);
 /**
  * @brief Compute Mulliken atomic partial charges.
  *
@@ -95,7 +95,7 @@ void gdft_dip(int64_t natom, int64_t nao, const float *zeff, const float *xyz, c
  * @param[in] ovlp AO overlap matrix @f$ S_{\mu\nu} @f$, shape `(nao, nao)` row-major.
  * @param[out] q_out Mulliken atomic partial charges in @f$ e @f$, length `natom`.
  */
-void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const float *zeff, const float *dens, const float *ovlp, float *q_out);
+void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const double *zeff, const double *dens, const double *ovlp, double *q_out);
 /**
  * @brief Compute Löwdin symmetric-orthogonalized atomic partial charges.
  *
@@ -110,7 +110,7 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const float 
  * @param[out] q_out Löwdin atomic partial charges in @f$ e @f$, length `natom`.
  * @return 0 on success, or `1` if overlap eigendecomposition fails.
  */
-int gdft_lowdin_q(const void *blas, int64_t natom, int64_t nao, const int64_t *ao_atm, const float *zeff, const float *dens, const float *ovlp, float *q_out);
+int gdft_lowdin_q(const void *blas, int64_t natom, int64_t nao, const int64_t *ao_atm, const double *zeff, const double *dens, const double *ovlp, double *q_out);
 /**
  * @brief Compute Stockholder (Hirshfeld-like) atomic partial charges on a quadrature grid.
  *
@@ -132,7 +132,7 @@ int gdft_lowdin_q(const void *blas, int64_t natom, int64_t nao, const int64_t *a
  * @param[in] elec_tgt Target total electron count for grid-integration normalization.
  * @param[out] q_out Stockholder atomic partial charges in @f$ e @f$, length `natom`.
  */
-void gdft_stock_q(const void *blas, int64_t natom, int64_t ngrid, int64_t nidx, int64_t nao, const int64_t *idx, const float *vals, const float *grid_pts, const float *grid_wts, const float *dens, const float *xyz, const float *zeff, const float *decays, float wt_flr, float elec_tgt, float *q_out);
+void gdft_stock_q(const void *blas, int64_t natom, int64_t ngrid, int64_t nidx, int64_t nao, const int64_t *idx, const double *vals, const double *grid_pts, const double *grid_wts, const double *dens, const double *xyz, const double *zeff, const double *decays, double wt_flr, double elec_tgt, double *q_out);
 /**
  * @brief Fit CHELPG electrostatic-potential-derived atomic charges with total-charge constraint.
  *
@@ -146,7 +146,7 @@ void gdft_stock_q(const void *blas, int64_t natom, int64_t ngrid, int64_t nidx, 
  * @param[out] q_out Fitted CHELPG atomic charges in @f$ e @f$, length `natom`.
  * @return 0 on success, or `1` if the linear system solve (`gdft_solve`) fails.
  */
-int gdft_chelpg(const void *blas, int64_t natom, int64_t npts, const float *inv_dist, const float *tgt_vpot, float tot_chg, float *q_out);
+int gdft_chelpg(const void *blas, int64_t natom, int64_t npts, const double *inv_dist, const double *tgt_vpot, double tot_chg, double *q_out);
 /**
  * @brief Construct an orthonormal basis for the rigid-body translation and rotation modes.
  *
@@ -160,7 +160,7 @@ int gdft_chelpg(const void *blas, int64_t natom, int64_t npts, const float *inv_
  * @param[out] out_rank Number of linearly independent rigid-body modes found.
  * @return 0 on success, or `1` if Gram matrix eigendecomposition fails.
  */
-int gdft_rigid_modes(const void *blas, int64_t natom, const float *masses, const float *xyz, float rank_tol, float *out_bas, int64_t *out_rank);
+int gdft_rigid_modes(const void *blas, int64_t natom, const double *masses, const double *xyz, double rank_tol, double *out_bas, int64_t *out_rank);
 /**
  * @brief Perform harmonic vibrational frequency analysis from the Cartesian Hessian.
  *
@@ -181,7 +181,7 @@ int gdft_rigid_modes(const void *blas, int64_t natom, const float *masses, const
  * @param[out] out_ir Optional IR intensities in km/mol, length `3 * natom - rigid_rank`, or `NULL`.
  * @return 0 on success, or `1` if eigendecomposition fails.
  */
-int gdft_harm(const void *blas, int64_t natom, const float *masses, const float *hess, const float *rigid, int64_t rigid_rank, const float *dip_derivs, float wnum_fac, float wnum_e_val, float ir_fac, float *out_wnums, float *out_modes, float *out_zpe, float *out_ir);
+int gdft_harm(const void *blas, int64_t natom, const double *masses, const double *hess, const double *rigid, int64_t rigid_rank, const double *dip_derivs, double wnum_fac, double wnum_e_val, double ir_fac, double *out_wnums, double *out_modes, double *out_zpe, double *out_ir);
 /**
  * @brief Principal moments and axes of inertia about the center of mass.
  *
@@ -189,7 +189,7 @@ int gdft_harm(const void *blas, int64_t natom, const float *masses, const float 
  * @param[out] axes Their unit axes as rows, shape `(3, 3)`.
  * @return 0 on success, or `1` if the eigendecomposition fails.
  */
-int gdft_inertia(const void *blas, int64_t natom, const float *masses, const float *xyz, double *moments, double *axes);
+int gdft_inertia(const void *blas, int64_t natom, const double *masses, const double *xyz, double *moments, double *axes);
 /**
  * @brief Compute rigid-rotor rotational thermal energy and entropy contributions.
  *
@@ -205,7 +205,7 @@ int gdft_inertia(const void *blas, int64_t natom, const float *masses, const flo
  * @param[out] out_ent Rotational entropy @f$ S_{\text{rot}} @f$ in Hartree/K.
  * @return 0 on success, or `1` if inertia tensor diagonalization fails.
  */
-int gdft_rot_terms(const void *blas, int64_t natom, const float *masses, const float *xyz, double temp, int64_t sym_num, double lin_tol, double *out_e, double *out_ent);
+int gdft_rot_terms(const void *blas, int64_t natom, const double *masses, const double *xyz, double temp, int64_t sym_num, double lin_tol, double *out_e, double *out_ent);
 /**
  * @brief Compute harmonic vibrational thermal energy and quasi-RRHO entropy.
  *
@@ -219,7 +219,7 @@ int gdft_rot_terms(const void *blas, int64_t natom, const float *masses, const f
  * @param[out] out_e Total vibrational energy (ZPE + thermal) in Hartree.
  * @param[out] out_ent Vibrational entropy in Hartree/K.
  */
-void gdft_vib_terms(int64_t nmodes, const float *wnums, double temp, double quasi_rrho_cut, double wnum_e_val, double hz_per_eh, double *out_e, double *out_ent);
+void gdft_vib_terms(int64_t nmodes, const double *wnums, double temp, double quasi_rrho_cut, double wnum_e_val, double hz_per_eh, double *out_e, double *out_ent);
 /**
  * @brief Transform a 3-component AO operator into the occupied-virtual MO basis.
  *
@@ -233,7 +233,7 @@ void gdft_vib_terms(int64_t nmodes, const float *wnums, double temp, double quas
  * @param[in] op_ao 3-component AO operator matrices, shape `(3, nao, nao)` row-major.
  * @param[out] out_ov Transformed occupied-virtual MO blocks, shape `(3, nocc, nvirt)` row-major.
  */
-void gdft_ana_mov3(const void *blas, int64_t nao, int64_t nocc, int64_t nvirt, const float *occ, const float *virt, const float *op_ao, float *out_ov);
+void gdft_ana_mov3(const void *blas, int64_t nao, int64_t nocc, int64_t nvirt, const double *occ, const double *virt, const double *op_ao, double *out_ov);
 /**
  * @brief Compute isotropic average and anisotropy invariants of a 3x3 property tensor.
  *
@@ -245,7 +245,7 @@ void gdft_ana_mov3(const void *blas, int64_t nao, int64_t nocc, int64_t nvirt, c
  * @param[in] is_shielding Non-zero for NMR shielding anisotropy convention; 0 for general tensor anisotropy.
  * @return 0 on success, or `1` if 3x3 eigendecomposition fails.
  */
-int gdft_tensor_inv(const void *blas, float *tensor, float *out_iso, float *out_aniso, int is_shielding);
+int gdft_tensor_inv(const void *blas, double *tensor, double *out_iso, double *out_aniso, int is_shielding);
 /**
  * @brief Perform one batched 3-axis preconditioned conjugate-gradient step for magnetic response.
  *
@@ -259,7 +259,7 @@ int gdft_tensor_inv(const void *blas, float *tensor, float *out_iso, float *out_
  * @param[in,out] direction Conjugate search directions updated in place, shape `(3, dim)` row-major.
  * @param[in,out] gamma Preconditioned residual inner products @f$ \mathbf{r}_a^\top M^{-1} \mathbf{r}_a @f$, length 3.
  */
-void gdft_bpcg_step(int64_t dim, const float *precond, const float *mat_dir, float denom_flr, float *solution, float *resid, float *dir, float *gamma);
+void gdft_bpcg_step(int64_t dim, const double *precond, const double *mat_dir, double denom_flr, double *solution, double *resid, double *dir, double *gamma);
 /**
  * @brief Accumulate the GIAO magnetic-field first-order density matrix in the AO basis.
  *
@@ -275,7 +275,7 @@ void gdft_bpcg_step(int64_t dim, const float *precond, const float *mat_dir, flo
  * @param[in] amp CPHF magnetic response amplitudes @f$ U_a @f$, shape `(3, nocc, nvirt)` row-major.
  * @param[in,out] out_dens_mag First-order magnetic density matrices accumulated in place, shape `(3, nao, nao)` row-major.
  */
-void gdft_nmr_dens(const void *blas, int64_t nao, int64_t nocc, int64_t nvirt, float fac, const float *occ, const float *virt, const float *ovlp_mag, const float *amp, float *out_dens_mag);
+void gdft_nmr_dens(const void *blas, int64_t nao, int64_t nocc, int64_t nvirt, double fac, const double *occ, const double *virt, const double *ovlp_mag, const double *amp, double *out_dens_mag);
 /**
  * @brief Contract diamagnetic and paramagnetic NMR shielding integrals with AO densities.
  *
@@ -288,7 +288,7 @@ void gdft_nmr_dens(const void *blas, int64_t nao, int64_t nocc, int64_t nvirt, f
  * @param[in] dens_mag First-order magnetic density matrices @f$ D^B_b @f$, shape `(3, nao, nao)` row-major.
  * @param[out] out_tensor Nuclear magnetic shielding tensor @f$ \sigma_{ab} @f$ in ppm, shape `(3, 3)` row-major.
  */
-void gdft_nmr_contract(int64_t nao, float ppm, const float *dia_int, const float *tot_dens, const float *para_int, const float *dens_mag, float *out_tensor);
+void gdft_nmr_contract(int64_t nao, double ppm, const double *dia_int, const double *tot_dens, const double *para_int, const double *dens_mag, double *out_tensor);
 
 #ifdef __cplusplus
 }

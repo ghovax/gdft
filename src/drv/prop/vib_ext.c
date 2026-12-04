@@ -37,8 +37,8 @@ static char *vpt2_active_mask(const gdft_job *job, int nmode) {
 }
 
 /* Semi-diagonal VPT2 anharmonic frequencies from finite differences of analytic gradients along normal modes. */
-int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, const float *wnum, int nmode,
-    const float *masses, double *anharm_wnum, double *anharm_zpe) {
+int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
+    const double *masses, double *anharm_wnum, double *anharm_zpe) {
     (void)hess;
     if (!job || !modes || !wnum || !masses || !anharm_wnum || nmode <= 0)
         return -1;
@@ -146,7 +146,7 @@ int gdft_vpt2_run(const gdft_job *job, const double *hess, const float *modes, c
  * rediagonalizes the resonant 2x2 block with W = phi_iij / 4, the dimensionless cubic constant over the four
  * equivalent q_i^2 q_j permutations (<2|q^2|0><1|q|0> = 1/2). The overtone side enters deperturbed as twice the
  * fundamental plus 2*chi_ii; modes shared by two flagged pairs keep deperturbed values. */
-int gdft_vpt2_finalize(const gdft_job *job, int nmode, const float *wnum, const double *f3, const double *f4,
+int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const double *f3, const double *f4,
     double *anharm_wnum, double *anharm_zpe) {
     if (!wnum || !f3 || !f4 || !anharm_wnum || nmode <= 0)
         return -1;
@@ -335,24 +335,24 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const float *wnum, const 
 }
 
 /* Franck-Condon / Herzberg-Teller Duschinsky vibronic spectrum from GS & ES modes. */
-int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const float *masses, const float *xyz_gs,
-    const float *xyz_ex, const float *modes_gs, const float *modes_ex, const float *wnum_ex,
+int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses, const double *xyz_gs,
+    const double *xyz_ex, const double *modes_gs, const double *modes_ex, const double *wnum_ex,
     double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int) {
     if (!bl || !masses || !xyz_gs || !xyz_ex || !modes_gs || !modes_ex || !wnum_ex || !hr_fac || !band_wnum || !band_int || nmode <= 0)
         return -1;
     const int nx = 3 * natm;
     const gdft_mark mark = gdft_arena_mark();
-    float *jmat = gdft_take((size_t)(nmode * nmode) * sizeof(float));
-    float *dx = gdft_take((size_t)nx * sizeof(float));
-    float *kvec = gdft_take((size_t)nmode * sizeof(float));
+    double *jmat = gdft_take((size_t)(nmode * nmode) * sizeof(double));
+    double *dx = gdft_take((size_t)nx * sizeof(double));
+    double *kvec = gdft_take((size_t)nmode * sizeof(double));
     if (!jmat || !dx || !kvec) {
         gdft_arena_free(mark);
         return -1;
     }
-    bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nmode, nmode, nx, 1.0f, modes_ex, nx, modes_gs, nx, 0.0f, jmat, nmode);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmode, nmode, nx, 1.0, modes_ex, nx, modes_gs, nx, 0.0, jmat, nmode);
     for (int a = 0; a < nx; a++)
-        dx[a] = (xyz_gs[a] - xyz_ex[a]) * sqrtf(masses[a / 3] * (float)_AMU_TO_ME);
-    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmode, 1, nx, 1.0f, modes_ex, nx, dx, 1, 0.0f, kvec, 1);
+        dx[a] = (xyz_gs[a] - xyz_ex[a]) * sqrt(masses[a / 3] * (double)_AMU_TO_ME);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmode, 1, nx, 1.0, modes_ex, nx, dx, 1, 0.0, kvec, 1);
     double sum_s = 0.0;
     for (int i = 0; i < nmode; i++) {
         const double wi = fabs((double)wnum_ex[i]) / _AU_TO_CM;

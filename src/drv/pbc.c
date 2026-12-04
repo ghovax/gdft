@@ -328,7 +328,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     /* Unit-cell Becke quadrature grid for periodic DFT XC (when fs.is_dft). */
     gdft_mol m_uc = { 0 };
     gdft_grid uc_grid = { 0 };
-    float *d_sup_f = NULL, *vxc_sup_f = NULL;
+    double *d_sup_f = NULL, *vxc_sup_f = NULL;
     double *vxc_R = NULL;
     if (fs.is_dft) {
         gdft_job j_uc = *job;
@@ -343,8 +343,8 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
             return -1;
         }
         gdft_grid_init(&uc_grid, &m_uc, fs.level > 0, nth);
-        d_sup_f = malloc((size_t)(nsup * nsup) * sizeof(float));
-        vxc_sup_f = malloc((size_t)(nsup * nsup) * sizeof(float));
+        d_sup_f = malloc((size_t)(nsup * nsup) * sizeof(double));
+        vxc_sup_f = malloc((size_t)(nsup * nsup) * sizeof(double));
         vxc_R = malloc((size_t)(nr * nn) * sizeof(double));
         if (!d_sup_f || !vxc_sup_f || !vxc_R) {
             free(d_sup_f), free(vxc_sup_f), free(vxc_R);
@@ -374,10 +374,10 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         V_sup, msup.ao_offs, sh, sh, 0, 1, nsup, nsup, msup.atm, msup.natm, msup.bas, msup.nbas, msup.env, nth);
 
     /* Extract (0, m) blocks S_R, H_R (float32 storage for lattice matrices). */
-    float *S_R = calloc((size_t)(nr * nn), sizeof(float));
-    float *H_R = calloc((size_t)(nr * nn), sizeof(float));
-    float *F_R = calloc((size_t)(nr * nn), sizeof(float));
-    float *D_R = calloc((size_t)(nr * nn), sizeof(float));
+    double *S_R = calloc((size_t)(nr * nn), sizeof(double));
+    double *H_R = calloc((size_t)(nr * nn), sizeof(double));
+    double *F_R = calloc((size_t)(nr * nn), sizeof(double));
+    double *D_R = calloc((size_t)(nr * nn), sizeof(double));
     if (!S_R || !H_R || !F_R || !D_R) {
         free(S_sup), free(T_sup), free(V_sup), free(S_R), free(H_R), free(F_R), free(D_R);
         free(d_sup_f), free(vxc_sup_f), free(vxc_R);
@@ -388,8 +388,8 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     for (int m = 0; m < nr; m++)
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = 0; j < n; j++) {
-                S_R[m * nn + i * n + j] = (float)S_sup[i * nsup + (m * n + j)];
-                H_R[m * nn + i * n + j] = (float)(T_sup[i * nsup + (m * n + j)] + V_sup[i * nsup + (m * n + j)]);
+                S_R[m * nn + i * n + j] = (double)S_sup[i * nsup + (m * n + j)];
+                H_R[m * nn + i * n + j] = (double)(T_sup[i * nsup + (m * n + j)] + V_sup[i * nsup + (m * n + j)]);
             }
     free(S_sup), free(T_sup), free(V_sup);
 
@@ -419,7 +419,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     if (schw)
         for (int64_t i = 0; i < (int64_t)msup.nbas * msup.nbas; i++)
             schw[i] = 1.0;
-    float *dfb = schw ? gdft_dfit_init(&df, &j_sup, &msup, schw) : NULL;
+    double *dfb = schw ? gdft_dfit_init(&df, &j_sup, &msup, schw) : NULL;
     free(schw);
     int st_df = !dfb;
     double *D_sup = calloc((size_t)(nsup * nsup), sizeof(double));
@@ -443,13 +443,13 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     double *fa = malloc((size_t)nn * sizeof(double)), *fb = malloc((size_t)nn * sizeof(double));
     double *da = malloc((size_t)nn * sizeof(double)), *db = malloc((size_t)nn * sizeof(double));
     double *eps = malloc((size_t)n * sizeof(double));
-    memcpy(F_R, H_R, (size_t)(nr * nn) * sizeof(float));
+    memcpy(F_R, H_R, (size_t)(nr * nn) * sizeof(double));
 
     double e_tot = 0.0, e_prev = 0.0;
     const double hyb = fs.hyb_x;
     int it = 0;
     for (it = 1; it <= PBC_MAXIT; it++) {
-        memset(D_R, 0, (size_t)(nr * nn) * sizeof(float));
+        memset(D_R, 0, (size_t)(nr * nn) * sizeof(double));
         for (int k1 = 0; k1 < nk1; k1++)
             for (int k2 = 0; k2 < nk2; k2++)
                 for (int k3 = 0; k3 < nk3; k3++) {
@@ -478,7 +478,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                         const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
                         const double cs = cos(ph) / (double)nktot, sn = sin(ph) / (double)nktot;
                         for (int64_t i = 0; i < nn; i++)
-                            D_R[m * nn + i] += (float)(cs * da[i] + sn * db[i]);
+                            D_R[m * nn + i] += (double)(cs * da[i] + sn * db[i]);
                     }
                 }
 
@@ -517,11 +517,11 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                         npos++;
                     }
                 if (npos > 0) {
-                    float *occf = malloc((size_t)(nsup * npos) * sizeof(float));
+                    double *occf = malloc((size_t)(nsup * npos) * sizeof(double));
                     if (occf) {
                         for (int64_t i = 0; i < nsup; i++)
                             for (int k = 0; k < npos; k++)
-                                occf[i * npos + k] = (float)occ_sup[i * nsup + k];
+                                occf[i * npos + k] = (double)occ_sup[i * nsup + k];
                         gdft_df_ex_f(bl, df.nfit, nsup, npos, dfb, occf, 32, nth, JK_sup + nsup * nsup);
                         free(occf);
                     }
@@ -534,9 +534,9 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         double exc_val = 0.0;
         if (fs.is_dft) {
             for (int64_t k = 0; k < nsup * nsup; k++)
-                d_sup_f[k] = (float)D_sup[k];
-            memset(vxc_sup_f, 0, (size_t)(nsup * nsup) * sizeof(float));
-            float tot_xc[2] = { 0.0f, 0.0f };
+                d_sup_f[k] = (double)D_sup[k];
+            memset(vxc_sup_f, 0, (size_t)(nsup * nsup) * sizeof(double));
+            double tot_xc[2] = { 0.0, 0.0 };
             gdft_xc_vpot(&msup.xc_basis, &uc_grid.xc_grid, &fs.xc, bl, 1, fs.level, d_sup_f, NULL, NULL, nth, vxc_sup_f, tot_xc);
             exc_val = (double)tot_xc[0];
             memset(vxc_R, 0, (size_t)(nr * nn) * sizeof(double));
@@ -554,9 +554,9 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
 #pragma omp parallel for num_threads(nth) schedule(static) reduction(+ : e1, e2) if (nth > 1 && nr * nn > 4096)
         for (int m = 0; m < nr; m++) {
             for (int64_t i = 0; i < n; i++) {
-                const float *restrict drow = D_R + m * nn + i * n;
-                const float *restrict hrow = H_R + m * nn + i * n;
-                float *restrict frow = F_R + m * nn + i * n;
+                const double *restrict drow = D_R + m * nn + i * n;
+                const double *restrict hrow = H_R + m * nn + i * n;
+                double *restrict frow = F_R + m * nn + i * n;
                 const double *restrict jrow = JK_sup + i * nsup + m * n;
                 const double *restrict krow = JK_sup + nsup * nsup + i * nsup + m * n;
                 const double *restrict vrow = vxc_R ? vxc_R + m * nn + i * n : NULL;
@@ -567,7 +567,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                     const double vv = vrow ? vrow[j] : 0.0;
                     const double d = (double)drow[j], h = (double)hrow[j];
                     const double fnew = h + jv - kv + vv;
-                    frow[j] = (float)((it == 1) ? fnew : 0.5 * (double)frow[j] + 0.5 * fnew);
+                    frow[j] = (double)((it == 1) ? fnew : 0.5 * (double)frow[j] + 0.5 * fnew);
                     e1 += d * h;
                     e2 += 0.5 * d * (jv - kv);
                 }

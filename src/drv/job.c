@@ -92,7 +92,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     if (!status && res->prop) {
         status = gdft_prop_run(&w, job, &m, res->prop);
         if (!status) {
-            const float *mm = res->prop->mom;
+            const double *mm = res->prop->mom;
             GDFT_COUNTER("dip", sqrt((double)mm[0] * mm[0] + (double)mm[1] * mm[1] + (double)mm[2] * mm[2]) * 2.541746);
         }
     }

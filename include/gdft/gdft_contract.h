@@ -27,7 +27,7 @@ void gdft_mv_d(const double *mat, const double *vec, int64_t rows, int64_t cols,
  * @param[out] output Output double-precision vector @f$ y @f$, length `rows`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_mv_f(const float *mat, const double *vec, int64_t rows, int64_t cols, double *output, int64_t nthreads);
+void gdft_mv_f(const double *mat, const double *vec, int64_t rows, int64_t cols, double *output, int64_t nthreads);
 /**
  * @brief Compute double-precision transposed matrix-vector product @f$ y = A^\top x @f$.
  *
@@ -53,7 +53,7 @@ void gdft_trans_mv_d(const double *mat, const double *vec, int64_t rows, int64_t
  * @param[out] output Output double-precision vector @f$ y @f$, length `columns`.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_trans_mv_f(const float *mat, const double *vec, int64_t rows, int64_t cols, int64_t blk, double *output, int64_t nthreads);
+void gdft_trans_mv_f(const double *mat, const double *vec, int64_t rows, int64_t cols, int64_t blk, double *output, int64_t nthreads);
 /**
  * @brief Unpack row-major lower-triangular packed double matrices into full symmetric double matrices.
  * @param[in] packed Lower-triangular packed matrices, shape `(count, size * (size + 1) / 2)`.
@@ -71,7 +71,7 @@ void gdft_unpack_d(const double *packed, int64_t count, int64_t size, double *ou
  * @param[out] output Unpacked full symmetric float32 matrices, shape `(count, size, size)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_unpack_f(const double *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
+void gdft_unpack_f(const double *packed, int64_t count, int64_t size, double *output, int64_t nthreads);
 /**
  * @brief Unpack row-major lower-triangular packed float32 matrices into full symmetric float32 matrices.
  * @param[in] packed Lower-triangular packed float32 matrices, shape `(count, size * (size + 1) / 2)`.
@@ -80,7 +80,7 @@ void gdft_unpack_f(const double *packed, int64_t count, int64_t size, float *out
  * @param[out] output Unpacked full symmetric float32 matrices, shape `(count, size, size)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_unpack_ff(const float *packed, int64_t count, int64_t size, float *output, int64_t nthreads);
+void gdft_unpack_ff(const double *packed, int64_t count, int64_t size, double *output, int64_t nthreads);
 /**
  * @brief Contract a 4-center ERI tensor with a density matrix to form the exchange matrix.
  *
@@ -145,7 +145,7 @@ void gdft_conv_tk(const void *blas, const double *eri, const double *left, const
  * @param[out] coul Optional output Coulomb matrices @f$ J_c @f$, shape `(cnt, n, n)` row-major, or `NULL`.
  * @param[in] nthreads Number of OpenMP/BLAS threads.
  */
-void gdft_df_coul(const void *blas, const float *stor, const gdft_metfac *mf, int64_t n, int64_t pack, const double *dens, int64_t cnt, double *coeffs_out, double *coul, int64_t nthreads);
+void gdft_df_coul(const void *blas, const double *stor, const gdft_metfac *mf, int64_t n, int64_t pack, const double *dens, int64_t cnt, double *coeffs_out, double *coul, int64_t nthreads);
 /**
  * @brief Transform packed 3-center integrals into unpacked orthogonalized density-fitting factors.
  *
@@ -159,7 +159,7 @@ void gdft_df_coul(const void *blas, const float *stor, const gdft_metfac *mf, in
  * @param[out] facs Output full symmetric fitting factors @f$ B @f$, shape `(nfit, n, n)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_df_facs(const void *blas, const float *stor, const float *rm12, int64_t naux, int64_t nfit, int64_t n, float *facs, int64_t nthreads);
+void gdft_df_facs(const void *blas, const double *stor, const double *rm12, int64_t naux, int64_t nfit, int64_t n, double *facs, int64_t nthreads);
 /**
  * @brief Compute direct and transposed MO-basis exchange contractions in single precision with double accumulation.
  *
@@ -182,7 +182,7 @@ void gdft_df_facs(const void *blas, const float *stor, const float *rm12, int64_
  * @param[out] transposed Transposed exchange contraction output, shape `(count, o, v)` in double precision.
  * @return 0 on success, or non-zero if scratch allocation fails.
  */
-int gdft_mo_exf(const void *blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count, const float *boo, const float *bov, const float *trial, const float *bvv, const float *full, const float *virt_, int64_t chunk, int nthreads, double *direct, double *trans);
+int gdft_mo_exf(const void *blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count, const double *boo, const double *bov, const double *trial, const double *bvv, const double *full, const double *virt_, int64_t chunk, int nthreads, double *direct, double *trans);
 /**
  * @brief Compute single-precision transposed matrix product @f$ \text{out} = r^\top x @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).
@@ -194,7 +194,7 @@ int gdft_mo_exf(const void *blas, int64_t naux, int64_t o, int64_t v, int64_t n,
  * @param[out] out Output matrix @f$ r^\top x @f$, shape `(nfit, m)` row-major.
  * @param[in] nthreads Thread count parameter (unused; BLAS handles threading).
  */
-void gdft_trans_mul(const void *blas, const float *r, const float *x, int64_t naux, int64_t nfit, int64_t m, float *out, int64_t nthreads);
+void gdft_trans_mul(const void *blas, const double *r, const double *x, int64_t naux, int64_t nfit, int64_t m, double *out, int64_t nthreads);
 /**
  * @brief Factorize the symmetric Coulomb metric @f$ V @f$ into a float32 inverse square-root factor @f$ R @f$.
  *
@@ -207,7 +207,7 @@ void gdft_trans_mul(const void *blas, const float *r, const float *x, int64_t na
  * @param[in] nthreads Thread count parameter (unused).
  * @return Number of retained fitting columns `nfit`, or `0` on failure.
  */
-int64_t gdft_metric_ifac(const void *blas, const double *metric, int64_t n, double tol, float *fac, int64_t nthreads);
+int64_t gdft_metric_ifac(const void *blas, const double *metric, int64_t n, double tol, double *fac, int64_t nthreads);
 /**
  * @brief Transpose the leading two dimensions of a 3D double-precision array `(a, b, c) -> (b, a, c)`.
  * @param[in] vals Input array, shape `(a, b, c)` row-major.
@@ -227,7 +227,7 @@ void gdft_trans_ld_d(const double *vals, int64_t a, int64_t b, int64_t c, double
  * @param[out] out Transposed output array, shape `(b, a, c)` row-major.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_trans_ld_f(const float *vals, int64_t a, int64_t b, int64_t c, float *out, int64_t nthreads);
+void gdft_trans_ld_f(const double *vals, int64_t a, int64_t b, int64_t c, double *out, int64_t nthreads);
 /**
  * @brief Weighted sum of a square matrix and its transpose, @f$ O = \alpha (A + \beta A^\top) @f$.
  *
@@ -240,7 +240,7 @@ void gdft_trans_ld_f(const float *vals, int64_t a, int64_t b, int64_t c, float *
  * @param[in,out] out Result, shape `(n, n)`; may be @p a when @p add is zero.
  * @param[in] nthreads Number of OpenMP worker threads.
  */
-void gdft_symz(int64_t n, const float *a, float alpha, float beta, int add, float *out, int nthreads);
+void gdft_symz(int64_t n, const double *a, double alpha, double beta, int add, double *out, int nthreads);
 /**
  * @brief Density-fitted exchange for non-symmetric transition products @f$ T_c = L R_c^\top @f$.
  *
@@ -258,7 +258,7 @@ void gdft_symz(int64_t n, const float *a, float alpha, float beta, int add, floa
  * @param[in] nthreads Number of OpenMP worker threads.
  * @return 0 on success, 1 if scratch allocation fails.
  */
-int gdft_df_tk(const void *blas, const float *facs, int64_t nfit, int64_t n, const float *left, int64_t k, const float *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads);
+int gdft_df_tk(const void *blas, const double *facs, int64_t nfit, int64_t n, const double *left, int64_t k, const double *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads);
 
 /**
  * @brief Weights of the density-fitted Coulomb and exchange nuclear gradient.
@@ -276,7 +276,7 @@ int gdft_df_tk(const void *blas, const float *facs, int64_t nfit, int64_t n, con
  * @param[out] met Two-center weights @f$ M @f$, shape `(naux, naux)`.
  * @return 0 on success, 1 if scratch allocation fails.
  */
-int gdft_df_gwts(const void *blas, const float *facs, const gdft_metfac *mf, int64_t n, const float *dens, const float *const *occ, const int64_t *no, int64_t nset, float hyb_x, float *coeff, float *wts, double *metric, int64_t nthreads);
+int gdft_df_gwts(const void *blas, const double *facs, const gdft_metfac *mf, int64_t n, const double *dens, const double *const *occ, const int64_t *no, int64_t nset, double hyb_x, double *coeff, double *wts, double *metric, int64_t nthreads);
 
 #ifdef __cplusplus
 }

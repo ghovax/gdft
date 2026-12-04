@@ -57,8 +57,8 @@ static void trimmed(double x, char *buf, size_t cap) {
 }
 
 /* values in angstrom and degrees; grad is null before the first gradient */
-static void print_table(FILE *out, const char *title, const label_t *l, const gdft_coord *crd, int nq, const float *q,
-    const float *grad) {
+static void print_table(FILE *out, const char *title, const label_t *l, const gdft_coord *crd, int nq, const double *q,
+    const double *grad) {
     fprintf(out, "                           ----------------------------\n");
     fprintf(out, "                           !%s!\n", title);
     fprintf(out, "                           ! (Angstroms and Degrees)  !\n");
@@ -83,7 +83,7 @@ int g16_print_start(FILE *out, const gdft_job *job) {
     if (nq <= 0)
         return -1;
     gdft_coord *crd = malloc((size_t)nq * sizeof(*crd));
-    float *q = malloc((size_t)nq * sizeof(*q));
+    double *q = malloc((size_t)nq * sizeof(*q));
     label_t *l = NULL;
     const int ok = crd && q && gdft_opt_coords(job, nq, crd, q) == nq && (l = make_labels(crd, nq));
     if (ok) {
@@ -106,7 +106,7 @@ static const char *d_form(double x, int dec, char *buf, size_t cap) {
 }
 
 /* lower triangle of the model Hessian in blocks of five columns */
-static void print_hess(FILE *out, const label_t *l, int nq, const float *hess) {
+static void print_hess(FILE *out, const label_t *l, int nq, const double *hess) {
     fprintf(out, " The second derivative matrix:\n");
     for (int first = 0; first < nq; first += COLS) {
         fprintf(out, "%26s", "");
@@ -127,7 +127,7 @@ static void print_model(FILE *out, const label_t *l, const gdft_opt_step *s) {
     char a[32], b[32], c[32];
     if (s->step == 1)
         fprintf(out, " Second derivative matrix not updated -- first step.\n");
-    if (m->depred != 0.0f)
+    if (m->depred != 0.0)
         fprintf(out, " DE=%10s DEPred=%s R=%s\n", d_form(m->de, 2, a, sizeof(a)), d_form(m->depred, 2, b, sizeof(b)),
             d_form(m->de / m->depred, 2, c, sizeof(c)));
     print_hess(out, l, m->nq, m->hess);
@@ -138,12 +138,12 @@ static void print_model(FILE *out, const label_t *l, const gdft_opt_step *s) {
     }
     if (m->neig)
         fprintf(out, "\n");
-    if (m->lambda != 0.0f && m->neig)
+    if (m->lambda != 0.0 && m->neig)
         fprintf(out, " RFO step:  Lambda=%s EMin=%s\n", d_form(m->lambda, 8, a, sizeof(a)),
             d_form(m->eig[0], 8, b, sizeof(b)));
     if (s->step == 1)
         fprintf(out, " Linear search not attempted -- first point.\n");
-    if (m->scale < 1.0f)
+    if (m->scale < 1.0)
         fprintf(out, " Maximum step size (%8.3f) exceeded in Quadratic search.\n    -- Step size scaled by%8.3f\n",
             m->trust, m->scale);
     for (int i = 0; i < m->nbx; i++)
@@ -179,7 +179,7 @@ void g16_print_berny(FILE *out, int full, const gdft_opt_step *s) {
         print_model(out, l, s);
     }
     fprintf(out, "         Item               Value     Threshold  Converged?\n");
-    const float oc = s->opt_conv > 0.0f ? s->opt_conv : 1.0f;
+    const double oc = s->opt_conv > 0.0 ? s->opt_conv : 1.0;
     print_check(out, "Maximum Force", s->fmax, oc * GDFT_OPT_FMAX);
     print_check(out, "RMS     Force", s->frms, oc * GDFT_OPT_FRMS);
     print_check(out, "Maximum Displacement", s->dmax, oc * GDFT_OPT_DMAX);

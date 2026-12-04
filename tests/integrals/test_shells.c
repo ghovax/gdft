@@ -16,12 +16,12 @@ extern CINTIntegralFunction int2c2e_sph;
 
 /* fitted two-electron energy at fixed density, solved in double */
 static double fit_energy(int *atm, int *bas, double *env, const int64_t *offs, const double *dens, double hyb,
-    const int64_t *sh0, const int64_t *sh1, const float *ones) {
+    const int64_t *sh0, const int64_t *sh1, const double *ones) {
     enum { N = 6,
         NX = 3 };
     const int64_t aux_sh[2] = { 4, 7 };
     double v[NX * NX] = { 0 }, b[NX][N * N], x[NX][N * N], e = 0.0;
-    float raw[NX * 21] = { 0 };
+    double raw[NX * 21] = { 0 };
     const int64_t w2 = gdft_query_work((int64_t)int2c2e_sph, 2, atm, 3, bas, 7, env);
     const int64_t w3 = gdft_query_work((int64_t)int3c2e_sph, 3, atm, 3, bas, 7, env);
     gdft_int_mat((int64_t)int2c2e_sph, 0, w2, v, offs, aux_sh, aux_sh, 1, 1, NX, NX, atm, 3, bas, 7, env, 1);
@@ -66,16 +66,16 @@ static void chk_fit_grad(const gdft_blas *bl, int *atm, int *bas, double *env) {
     const int64_t offs[8] = { 0, 1, 4, 5, 6, 7, 8, 9 }, ao_sh[2] = { 0, 4 }, aux_sh[2] = { 4, 7 };
     int64_t sh0[10], sh1[10];
     gdft_sh_pairs(0, 4, sh0, sh1);
-    float ones[16], occ[N * NO], dens_f[N * N], raw[NX * 21] = { 0 }, rm12[NX * NX] = { 0 }, facs[NX * N * N];
+    double ones[16], occ[N * NO], dens_f[N * N], raw[NX * 21] = { 0 }, rm12[NX * NX] = { 0 }, facs[NX * N * N];
     double dens[N * N], metric[NX * NX], v[NX * NX] = { 0 }, deriv[3 * NX * NX] = { 0 }, mrows[NX * 3], grad[9] = { 0 };
     for (int i = 0; i < 16; i++)
-        ones[i] = 1.0f;
+        ones[i] = 1.0;
     for (int i = 0; i < N * NO; i++)
-        occ[i] = (float)(0.3 * sin(1.0 + 1.7 * i));
+        occ[i] = (double)(0.3 * sin(1.0 + 1.7 * i));
     for (int i = 0; i < N; i++)
         for (int j = 0; j < N; j++) {
             dens[i * N + j] = (double)occ[i * NO] * occ[j * NO] + (double)occ[i * NO + 1] * occ[j * NO + 1];
-            dens_f[i * N + j] = (float)dens[i * N + j];
+            dens_f[i * N + j] = (double)dens[i * N + j];
         }
     const double hyb = 0.4;
     const int64_t w2 = gdft_query_work((int64_t)int2c2e_sph, 2, atm, 3, bas, 7, env);
@@ -85,11 +85,11 @@ static void chk_fit_grad(const gdft_blas *bl, int *atm, int *bas, double *env) {
     const int64_t kept = gdft_metric_ifac(bl, v, NX, 1e-12, rm12, 1);
     ASSERT_TRUE(kept == NX);
     gdft_df_facs(bl, raw, rm12, NX, kept, N, facs, 1);
-    float coeff[NX], wts[NX * N * N], orb[4 * 3] = { 0 }, aux[NX * 3] = { 0 };
-    const float *const sets[1] = { occ };
+    double coeff[NX], wts[NX * N * N], orb[4 * 3] = { 0 }, aux[NX * 3] = { 0 };
+    const double *const sets[1] = { occ };
     const int64_t nset_occ[1] = { NO };
     ASSERT_TRUE(!gdft_df_gwts(bl, facs, &(const gdft_metfac) { .naux = NX, .nfit = kept, .rm12 = rm12 }, N, dens_f, sets,
-        nset_occ, 1, (float)hyb, coeff, wts, metric, 1));
+        nset_occ, 1, (double)hyb, coeff, wts, metric, 1));
     const int64_t w3d = gdft_query_work((int64_t)int3c2e_ip1_sph, 3, atm, 3, bas, 7, env);
     gdft_3c_grad((int64_t)int3c2e_ip1_sph, 0, w3d, offs, ao_sh, aux_sh, wts, NULL, NULL, N, ones, 0.0, orb, aux, atm, 3, bas, 7, env, 1);
     const int64_t w2d = gdft_query_work((int64_t)int2c2e_ip1_sph, 2, atm, 3, bas, 7, env);
@@ -237,16 +237,16 @@ int main(void) {
     ASSERT_TRUE(T[0] > 0.0 && V[0] < 0.0 && metric[0] > 0.0);
 
     /* nuc_grad, metric_grad, metric_grad_coeff */
-    float dens_f[36] = { 0 };
+    double dens_f[36] = { 0 };
     for (int i = 0; i < n; i++)
-        dens_f[i * n + i] = 0.5f;
-    dens_f[0 * n + 4] = dens_f[4 * n + 0] = 0.2f;
-    dens_f[0 * n + 5] = dens_f[5 * n + 0] = 0.2f;
-    float ngrad[3 * 3] = { 0 };
+        dens_f[i * n + i] = 0.5;
+    dens_f[0 * n + 4] = dens_f[4 * n + 0] = 0.2;
+    dens_f[0 * n + 5] = dens_f[5 * n + 0] = 0.2;
+    double ngrad[3 * 3] = { 0 };
     int64_t wnuc = gdft_query_work((int64_t)int1e_ipnuc_sph, 2, atm, natm, bas, nbas_orb, env);
     gdft_nuc_grad((int64_t)int1e_ipnuc_sph, 0, wnuc, ngrad, offs, dens_f, ao_sh, n, (int64_t)(sizeof(env) / sizeof(env[0])), atm, natm, bas, nbas_orb, env, 1);
     /* Symmetry in x: H1 and H2 are at x=0, O is at x=0 -> grad_x == 0 */
-    ASSERT_NEAR(ngrad[0], 0.0f, 1e-5);
+    ASSERT_NEAR(ngrad[0], 0.0, 1e-5);
 
     double ip2c[3 * 9] = { 0 };
     int64_t w2c = gdft_query_work((int64_t)int2c2e_ip1_sph, 2, atm, natm, bas, nbas_all, env);
@@ -296,7 +296,7 @@ int main(void) {
         gdft_chg_hess((int64_t)fn_ipip, (int64_t)int1e_grids_ipvip_sph, chess, offs, sh_atm, pt_own, sh0, sh1, npairs, blks_g, 1, grp, len_env + 9, dens_d, chgs, n, natm, atm, natm, bas, nbas_orb, env, 1);
 
     const int64_t row_off[11] = { 0, 1, 4, 5, 6, 9, 10, 11, 14, 15, 21 };
-    float chg_v[21 * 3] = { 0 };
+    double chg_v[21 * 3] = { 0 };
     gdft_chg_vpot((int64_t)int1e_grids_sph, 0, chg_v, 0, 3, row_off, offs, sh0, sh1, npairs, blks_g, 1, grp, len_env + 9, atm, natm, bas, nbas_orb, env, 1);
     double fn_rows[6 * 3] = { 0 }, pt_rows[3 * 3] = { 0 };
     gdft_chg_grad((int64_t)int1e_grids_ip_sph, 0, fn_rows, pt_rows, offs, sh0, sh1, npairs, blks_g, 1, grp, len_env + 9, dens_d, chgs, n, 3, atm, natm, bas, nbas_orb, env, 1);
@@ -322,11 +322,11 @@ int main(void) {
     ASSERT_TRUE(nact > 0);
     const int64_t rows = aroff[nact];
     int64_t ao0[36], ao1[36];
-    float off_d[36], pack_r[36], surf_v[3] = { 0 }, ints_s[36 * 3] = { 0 }, wts_s[3] = { 1, 1, 1 }, scat[36] = { 0 };
+    double off_d[36], pack_r[36], surf_v[3] = { 0 }, ints_s[36 * 3] = { 0 }, wts_s[3] = { 1, 1, 1 }, scat[36] = { 0 };
     gdft_row_fns(offs, kf, ks, nact, ao0, ao1, off_d);
     gdft_pack_rows(dens_f, 1, n, ao0, ao1, off_d, rows, pack_r, 1);
     for (int i = 0; i < rows * 3; i++)
-        ints_s[i] = 0.1f * (i + 1);
+        ints_s[i] = 0.1 * (i + 1);
     gdft_surf_vpot(&bl, pack_r, 1, ints_s, rows, 3, 0, 3, surf_v);
     gdft_surf_rows(&bl, wts_s, 1, 3, 0, ints_s, rows, 3, 0, pack_r);
     gdft_scatter_rows(pack_r, 1, rows, ao0, ao1, n, scat, 1);
@@ -342,18 +342,18 @@ int main(void) {
     gdft_3c_blk_grad((int64_t)int3c2e_ip2_sph, 0, w3ip2, out3_bg, bnds3, 1, sh0, sh1, aux_sh0, offs, offs[nbas_orb], cw, dens_d, n, atm, natm, bas, nbas_all, env, 1);
     gdft_3c_wts((int64_t)int3c2e_sph, 0, w3, out3_wts, offs, sh0, sh1, npairs, aux_sh, cw, n, atm, natm, bas, nbas_all, env, 1);
 
-    float out3_full[6 * 6 * 3] = { 0 }, out3_deriv[3 * 6 * 6 * 3] = { 0 }, out3_pack[3 * 21] = { 0 };
-    float schw_f[16], aux_bnd[3] = { 10.0f, 10.0f, 10.0f };
+    double out3_full[6 * 6 * 3] = { 0 }, out3_deriv[3 * 6 * 6 * 3] = { 0 }, out3_pack[3 * 21] = { 0 };
+    double schw_f[16], aux_bnd[3] = { 10.0, 10.0, 10.0 };
     for (int i = 0; i < 16; i++)
-        schw_f[i] = (float)schwarz[i];
+        schw_f[i] = (double)schwarz[i];
     gdft_3c_full((int64_t)int3c2e_sph, 0, w3, out3_full, offs, sh0, sh1, aux_sh, npairs, 1, n, naux, atm, natm, bas, nbas_all, env, 1);
     gdft_3c_deriv((int64_t)int3c2e_ip1_sph, 0, w3ip1, out3_deriv, offs, ao_sh, aux_sh, 3, n, naux, 1, schw_f, aux_bnd, 1e-12, atm, natm, bas, nbas_all, env, 1, 0);
     gdft_3c_mirror(out3_deriv, 3, n, naux, 0, 1);
-    float out3_deriv9[9 * 6 * 6 * 3] = { 0 };
+    double out3_deriv9[9 * 6 * 6 * 3] = { 0 };
     gdft_3c_mirror(out3_deriv9, 9, n, naux, 1, 1);
     gdft_3c_pack((int64_t)int3c2e_sph, 0, w3, out3_pack, offs, sh0, sh1, npairs, aux_sh, 21, schw_f, aux_bnd, 1e-12, atm, natm, bas, nbas_all, env, 1);
 
-    float wts3_f[3 * 6 * 6] = { 1, 0.5f, 0.5f }, cw_f[3] = { 1, 0.5f, 0.5f }, orb_r[6 * 3] = { 0 }, aux_r[3 * 3] = { 0 };
+    double wts3_f[3 * 6 * 6] = { 1, 0.5, 0.5 }, cw_f[3] = { 1, 0.5, 0.5 }, orb_r[6 * 3] = { 0 }, aux_r[3 * 3] = { 0 };
     gdft_3c_grad((int64_t)int3c2e_ip1_sph, 0, w3ip1, offs, ao_sh, aux_sh, wts3_f, cw_f, dens_f, n, schw_f, 1e-12, orb_r, aux_r, atm, natm, bas, nbas_all, env, 1);
     gdft_3c_grad((int64_t)int3c2e_ip1_sph, 0, w3ip1, offs, ao_sh, aux_sh, NULL, cw_f, dens_f, n, schw_f, 1e-12, orb_r, aux_r, atm, natm, bas, nbas_all, env, 1);
     ASSERT_TRUE(isfinite(out3_full[0]) && isfinite(out3_pack[0]) && isfinite(orb_r[0]));

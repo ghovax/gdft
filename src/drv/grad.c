@@ -2,25 +2,25 @@
 #include "gdft_hint.h"
 #include "priv.h"
 
-int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, const float *wdens, int nthreads,
-    float *grad) {
+int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const double *dens, const double *wdens, int nthreads,
+    double *grad) {
     const gdft_cint *ci = job->ci;
     const int64_t n = m->nao, nn = n * n, shs[2] = { 0, m->nbas }, fns[3] = { ci->ipovlp, ci->ipkin, ci->ipnuc };
     /* the integrals are libcint doubles; kinetic and attraction are summed before the contraction in float32 */
     double *wide = malloc((size_t)(9 * nn) * sizeof(double));
-    float *core = calloc((size_t)(6 * nn), sizeof(float)), *part = calloc((size_t)(3 * m->natm), sizeof(float));
+    double *core = calloc((size_t)(6 * nn), sizeof(double)), *part = calloc((size_t)(3 * m->natm), sizeof(double));
     int64_t *atom = malloc((size_t)n * sizeof(int64_t));
     int status = !wide || !core || !part || !atom;
     if (!status) {
-        float *ovlp = core + 3 * nn;
+        double *ovlp = core + 3 * nn;
         memset(wide, 0, (size_t)(9 * nn) * sizeof(double));
         for (int t = 0; t < 3; t++)
             gdft_int_mat(fns[t], 0, gdft_query_work(fns[t], 2, m->atm, m->natm, m->bas, m->nbas, m->env),
                 wide + t * 3 * nn, m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas, m->env,
                 nthreads);
         for (int64_t e = 0; e < 3 * nn; e++) {
-            ovlp[e] = (float)wide[e];
-            core[e] = (float)(wide[3 * nn + e] + wide[6 * nn + e]);
+            ovlp[e] = (double)wide[e];
+            core[e] = (double)(wide[3 * nn + e] + wide[6 * nn + e]);
         }
         const int64_t *restrict ao_sh = m->ao_sh, *restrict sh_atm = m->sh_atm;
         int64_t *restrict at = atom;
@@ -50,14 +50,14 @@ int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const float *dens, cons
                     memset(cw, 0, (size_t)(3 * nn) * sizeof(double));
                     gdft_int_mat(ci->iprinv, 0, wi, cw, m->ao_offs, shs, shs, 0, 3, n, n,
                         m->atm, m->natm, m->bas, m->nbas, cenv, nthreads);
-                    const float qk = (float)job->chg_q[k];
+                    const double qk = (double)job->chg_q[k];
                     for (int c = 0; c < 3; c++)
                         for (int64_t mu = 0; mu < n; mu++) {
                             const int64_t a = atom[mu];
-                            float s = 0.0f;
+                            double s = 0.0;
                             for (int64_t nu = 0; nu < n; nu++)
-                                s += dens[mu * n + nu] * (float)cw[c * nn + mu * n + nu];
-                            grad[3 * a + c] -= 2.0f * qk * s;
+                                s += dens[mu * n + nu] * (double)cw[c * nn + mu * n + nu];
+                            grad[3 * a + c] -= 2.0 * qk * s;
                         }
                 }
             }
@@ -81,28 +81,28 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         grid = *gp;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
     double *eps_d = w->eps, *D_d = w->D, *schwarz = w->schwarz;
-    float *C_f = w->C_f, *D_f = w->D_f, *C_occ = w->C_occ, *dfb = w->dfb;
+    double *C_f = w->C_f, *D_f = w->D_f, *C_occ = w->C_occ, *dfb = w->dfb;
     const int ns = m.nspin;
     GDFT_ASSUME(ns >= 1 && ns <= 2);
     const double occ = ns == 1 ? 2.0 : 1.0; /* electrons per occupied orbital */
     const int64_t nel[2] = { m.nel[0], m.nel[1] };
     /* occupied orbitals of every set times the root of their occupation, one set after the other */
-    float *occ_l = malloc((size_t)(ns * n * m.nocc + 1) * sizeof(float));
-    const float *occ_ptrs[2] = { occ_l, occ_l + n * m.nocc };
+    double *occ_l = malloc((size_t)(ns * n * m.nocc + 1) * sizeof(double));
+    const double *occ_ptrs[2] = { occ_l, occ_l + n * m.nocc };
     int status = 0;
-    float *W = calloc((size_t)nn, sizeof(float));
-    float *C_eps = malloc((size_t)(n * m.nocc + 1) * sizeof(float));
+    double *W = calloc((size_t)nn, sizeof(double));
+    double *C_eps = malloc((size_t)(n * m.nocc + 1) * sizeof(double));
     for (int s = 0; s < ns && W && occ_l && C_eps; s++) {
-        float *one = occ_l + s * n * m.nocc;
+        double *one = occ_l + s * n * m.nocc;
         for (int64_t mu = 0; mu < n; mu++)
             for (int64_t k = 0; k < nel[s]; k++) {
-                const float c = C_f[(s * n + mu) * nmo + k];
+                const double c = C_f[(s * n + mu) * nmo + k];
                 C_occ[mu * nel[s] + k] = c;
-                C_eps[mu * nel[s] + k] = (float)(occ * eps_d[s * n + k]) * c;
-                one[mu * nel[s] + k] = (float)(sqrt(occ) * w->C[(s * n + mu) * nmo + k]);
+                C_eps[mu * nel[s] + k] = (double)(occ * eps_d[s * n + k]) * c;
+                one[mu * nel[s] + k] = (double)(sqrt(occ) * w->C[(s * n + mu) * nmo + k]);
             }
         if (nel[s])
-            bl.sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nel[s], 1.0f, C_eps, nel[s], C_occ, nel[s], 1.0f, W, n);
+            bl.dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nel[s], 1.0, C_eps, nel[s], C_occ, nel[s], 1.0, W, n);
     }
     free(C_eps);
     double *grad = calloc((size_t)(3 * m.natm), sizeof(double));
@@ -146,7 +146,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
             grad[3 * a + c] -= (double)m.zval[a] * job->efield[c];
     }
 
-    float *one = calloc((size_t)(3 * m.natm), sizeof(float));
+    double *one = calloc((size_t)(3 * m.natm), sizeof(double));
     status = !W || !occ_l || !grad || !one || gdft_grad_1e(job, &m, D_f, W, nthreads, one);
     for (int e = 0; !status && e < 3 * m.natm; e++)
         grad[e] += (double)one[e];
@@ -177,7 +177,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     lap_stage(res->stage_ms, GDFT_ST_GRAD2, mark);
     /* XC gradient */
     if (fs.is_dft && !status) {
-        float *xgrad = calloc((size_t)(3 * n), sizeof(float));
+        double *xgrad = calloc((size_t)(3 * n), sizeof(double));
         status = !xgrad || gdft_xc_grad(&m.xc_basis, &grid.xc_grid, &fs.xc, &bl, ns, fs.level, w->Ds_f, nel[ns - 1] ? occ_ptrs : NULL, nel, nthreads, xgrad);
         for (int64_t mu = 0; mu < n && !status; mu++) {
             int64_t a = m.sh_atm[m.ao_sh[mu]];
@@ -189,48 +189,48 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         if (!status && m.natm > 1 && grid.npt > 0) {
             const int64_t np = grid.npt, nn_atm = (int64_t)m.natm * (int64_t)m.natm;
             const int64_t *own = grid.blks + grid.nblk + 1;
-            const float *rad_wts = grid.wts + np, *inv_dist = grid.wts + 2 * np, *adj = inv_dist + nn_atm;
+            const double *rad_wts = grid.wts + np, *inv_dist = grid.wts + 2 * np, *adj = inv_dist + nn_atm;
             const int nsig = ns == 1 ? 1 : 3;
-            float *fields = malloc((size_t)(ns * 5 * np) * sizeof(float));
-            float *rho = malloc((size_t)(ns * np) * sizeof(float));
-            float *sig = calloc((size_t)(nsig * np), sizeof(float));
-            float *tau = calloc((size_t)(ns * np), sizeof(float));
-            float *exc = calloc((size_t)np, sizeof(float));
-            float *vr = calloc((size_t)(ns * np), sizeof(float));
-            float *vs = calloc((size_t)(nsig * np), sizeof(float));
-            float *vt = calloc((size_t)(ns * np), sizeof(float));
+            double *fields = malloc((size_t)(ns * 5 * np) * sizeof(double));
+            double *rho = malloc((size_t)(ns * np) * sizeof(double));
+            double *sig = calloc((size_t)(nsig * np), sizeof(double));
+            double *tau = calloc((size_t)(ns * np), sizeof(double));
+            double *exc = calloc((size_t)np, sizeof(double));
+            double *vr = calloc((size_t)(ns * np), sizeof(double));
+            double *vs = calloc((size_t)(nsig * np), sizeof(double));
+            double *vt = calloc((size_t)(ns * np), sizeof(double));
             status = !fields || !rho || !sig || !tau || !exc || !vr || !vs || !vt
                 || gdft_xc_dens(&m.xc_basis, &grid.xc_grid, &bl, ns, fs.level, w->Ds_f, nthreads, fields);
             if (!status) {
                 for (int64_t p = 0; p < np; p++) {
                     if (ns == 1) {
-                        rho[p] = fields[p] > 0.0f ? fields[p] : 0.0f;
+                        rho[p] = fields[p] > 0.0 ? fields[p] : 0.0;
                         if (fs.level) {
-                            const float gx = fields[np + p], gy = fields[2 * np + p], gz = fields[3 * np + p];
+                            const double gx = fields[np + p], gy = fields[2 * np + p], gz = fields[3 * np + p];
                             sig[p] = gx * gx + gy * gy + gz * gz;
                         }
                         if (fs.level == 2)
-                            tau[p] = fields[4 * np + p] > 0.0f ? fields[4 * np + p] : 0.0f;
+                            tau[p] = fields[4 * np + p] > 0.0 ? fields[4 * np + p] : 0.0;
                     } else {
-                        const float ra = fields[p] > 0.0f ? fields[p] : 0.0f;
-                        const float rb = fields[5 * np + p] > 0.0f ? fields[5 * np + p] : 0.0f;
+                        const double ra = fields[p] > 0.0 ? fields[p] : 0.0;
+                        const double rb = fields[5 * np + p] > 0.0 ? fields[5 * np + p] : 0.0;
                         rho[2 * p] = ra, rho[2 * p + 1] = rb;
                         if (fs.level) {
-                            const float gax = fields[np + p], gay = fields[2 * np + p], gaz = fields[3 * np + p];
-                            const float gbx = fields[6 * np + p], gby = fields[7 * np + p], gbz = fields[8 * np + p];
+                            const double gax = fields[np + p], gay = fields[2 * np + p], gaz = fields[3 * np + p];
+                            const double gbx = fields[6 * np + p], gby = fields[7 * np + p], gbz = fields[8 * np + p];
                             sig[3 * p] = gax * gax + gay * gay + gaz * gaz;
                             sig[3 * p + 1] = gax * gbx + gay * gby + gaz * gbz;
                             sig[3 * p + 2] = gbx * gbx + gby * gby + gbz * gbz;
                         }
                         if (fs.level == 2) {
-                            tau[2 * p] = fields[4 * np + p] > 0.0f ? fields[4 * np + p] : 0.0f;
-                            tau[2 * p + 1] = fields[9 * np + p] > 0.0f ? fields[9 * np + p] : 0.0f;
+                            tau[2 * p] = fields[4 * np + p] > 0.0 ? fields[4 * np + p] : 0.0;
+                            tau[2 * p + 1] = fields[9 * np + p] > 0.0 ? fields[9 * np + p] : 0.0;
                         }
                     }
                 }
                 gdft_xc_eval(&fs.xc, ns, np, rho, sig, tau, exc, vr, vs, vt, nthreads);
                 for (int64_t p = 0; p < np; p++) {
-                    const float rtot = ns == 1 ? rho[p] : (rho[2 * p] + rho[2 * p + 1]);
+                    const double rtot = ns == 1 ? rho[p] : (rho[2 * p] + rho[2 * p + 1]);
                     exc[p] *= rtot;
                 }
                 gdft_becke_grad(grid.pts, own, rad_wts, np, m.xyz_f, m.natm, inv_dist, adj, 3, exc, grad, nthreads);

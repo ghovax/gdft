@@ -96,6 +96,25 @@ static void _ssyrk(int order, int uplo, int trans, int64_t n, int64_t k, float a
             *dst = (beta == 0.0f ? 0.0f : beta * (*dst)) + alpha * s;
         }
 }
+static void _dsyr2k(int order, int uplo, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
+    (void)order;
+    const int tr = trans != NO_TRANS;
+    for (int64_t i = 0; i < n; i++) {
+        const int64_t j0 = uplo == UPPER ? i : 0, j1 = uplo == UPPER ? n : i + 1;
+        for (int64_t j = j0; j < j1; j++) {
+            double s = 0.0;
+            for (int64_t p = 0; p < k; p++) {
+                const double aip = tr ? a[p * lda + i] : a[i * lda + p];
+                const double bjp = tr ? b[p * ldb + j] : b[j * ldb + p];
+                const double bip = tr ? b[p * ldb + i] : b[i * ldb + p];
+                const double ajp = tr ? a[p * lda + j] : a[j * lda + p];
+                s += aip * bjp + bip * ajp;
+            }
+            c[i * ldc + j] = beta * c[i * ldc + j] + alpha * s;
+        }
+    }
+}
 static void _ssyr2k(int order, int uplo, int trans, int64_t n, int64_t k, float alpha,
     const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
     const int row = order == ROW_MAJOR, t = trans != NO_TRANS, up = uplo == UPPER;
@@ -478,6 +497,80 @@ static void _dgesv(const int64_t *np, const int64_t *nrhsp, double *a, const int
         }
     *info = 0;
 }
+static void _dgetrf(const int64_t *mp, const int64_t *np, double *a, const int64_t *ldap, int64_t *ipiv, int64_t *info) {
+    const int64_t m = *mp, n = *np, lda = *ldap, mn = m < n ? m : n;
+    *info = 0;
+    for (int64_t k = 0; k < mn; k++) {
+        int64_t piv = k;
+        double mx = fabs(a[k * lda + k]);
+        for (int64_t i = k + 1; i < m; i++) {
+            const double v = fabs(a[k * lda + i]);
+            if (v > mx) mx = v, piv = i;
+        }
+        ipiv[k] = piv + 1;
+        if (mx == 0.0) { if (!*info) *info = k + 1; continue; }
+        if (piv != k)
+            for (int64_t j = 0; j < n; j++) {
+                const double t = a[j * lda + k];
+                a[j * lda + k] = a[j * lda + piv];
+                a[j * lda + piv] = t;
+            }
+        const double inv = 1.0 / a[k * lda + k];
+        for (int64_t i = k + 1; i < m; i++) {
+            a[k * lda + i] *= inv;
+            const double lik = a[k * lda + i];
+            for (int64_t j = k + 1; j < n; j++)
+                a[j * lda + i] -= lik * a[j * lda + k];
+        }
+    }
+}
+static void _dgetrs(const char *trans, const int64_t *np, const int64_t *nrhsp, const double *a, const int64_t *ldap,
+    const int64_t *ipiv, double *b, const int64_t *ldbp, int64_t *info, size_t tlen) {
+    (void)tlen;
+    const int64_t n = *np, nrhs = *nrhsp, lda = *ldap, ldb = *ldbp;
+    *info = 0;
+    if (*trans == 'N' || *trans == 'n') {
+        for (int64_t k = 0; k < n; k++) {
+            const int64_t piv = ipiv[k] - 1;
+            if (piv != k)
+                for (int64_t r = 0; r < nrhs; r++) {
+                    const double t = b[r * ldb + k];
+                    b[r * ldb + k] = b[r * ldb + piv];
+                    b[r * ldb + piv] = t;
+                }
+        }
+        for (int64_t r = 0; r < nrhs; r++) {
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < i; j++)
+                    b[r * ldb + i] -= a[j * lda + i] * b[r * ldb + j];
+            for (int64_t i = n - 1; i >= 0; i--) {
+                for (int64_t j = i + 1; j < n; j++)
+                    b[r * ldb + i] -= a[j * lda + i] * b[r * ldb + j];
+                b[r * ldb + i] /= a[i * lda + i];
+            }
+        }
+    } else {
+        for (int64_t r = 0; r < nrhs; r++) {
+            for (int64_t i = 0; i < n; i++) {
+                for (int64_t j = 0; j < i; j++)
+                    b[r * ldb + i] -= a[i * lda + j] * b[r * ldb + j];
+                b[r * ldb + i] /= a[i * lda + i];
+            }
+            for (int64_t i = n - 1; i >= 0; i--)
+                for (int64_t j = i + 1; j < n; j++)
+                    b[r * ldb + i] -= a[i * lda + j] * b[r * ldb + j];
+        }
+        for (int64_t k = n - 1; k >= 0; k--) {
+            const int64_t piv = ipiv[k] - 1;
+            if (piv != k)
+                for (int64_t r = 0; r < nrhs; r++) {
+                    const double t = b[r * ldb + k];
+                    b[r * ldb + k] = b[r * ldb + piv];
+                    b[r * ldb + piv] = t;
+                }
+        }
+    }
+}
 static void _sgetrf(const int64_t *mp, const int64_t *np, float *a, const int64_t *ldap, int64_t *ipiv, int64_t *info) {
     const int64_t m = *mp, n = *np, lda = *ldap, mn = m < n ? m : n;
     for (int64_t k = 0; k < mn; k++) {
@@ -592,6 +685,9 @@ void dsyevd_(const char *, const char *, const BLAS_INT *, double *, const BLAS_
 void dpotrf_(const char *, const BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *);
 void dtrtri_(const char *, const char *, const BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *);
 void dgesv_(const BLAS_INT *, const BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *);
+void dgetrf_(const BLAS_INT *, const BLAS_INT *, double *, const BLAS_INT *, BLAS_INT *, BLAS_INT *);
+void dgetrs_(const char *, const BLAS_INT *, const BLAS_INT *, const double *, const BLAS_INT *, const BLAS_INT *,
+    double *, const BLAS_INT *, BLAS_INT *);
 void sgetrf_(const BLAS_INT *, const BLAS_INT *, float *, const BLAS_INT *, BLAS_INT *, BLAS_INT *);
 void sgetrs_(const char *, const BLAS_INT *, const BLAS_INT *, const float *, const BLAS_INT *, const BLAS_INT *,
     float *, const BLAS_INT *, BLAS_INT *);
@@ -643,6 +739,11 @@ static void _strsm(int order, int side, int uplo, int trans, int diag, int64_t m
     const float *a, int64_t lda, float *b, int64_t ldb) {
     cblas_strsm((enum CBLAS_ORDER)order, (enum CBLAS_SIDE)side, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
         (enum CBLAS_DIAG)diag, (BLAS_INT)m, (BLAS_INT)n, alpha, a, (BLAS_INT)lda, b, (BLAS_INT)ldb);
+}
+static void _dsyr2k(int order, int uplo, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
+    cblas_dsyr2k((enum CBLAS_ORDER)order, (enum CBLAS_UPLO)uplo, (enum CBLAS_TRANSPOSE)trans,
+        (BLAS_INT)n, (BLAS_INT)k, alpha, a, (BLAS_INT)lda, b, (BLAS_INT)ldb, beta, c, (BLAS_INT)ldc);
 }
 static void _ssyr2k(int order, int uplo, int trans, int64_t n, int64_t k, float alpha,
     const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {
@@ -699,6 +800,25 @@ static void _dgesv(const int64_t *n, const int64_t *nrhs, double *a, const int64
     free(ip);
     *info = inf;
 }
+static void _dgetrf(const int64_t *m, const int64_t *n, double *a, const int64_t *lda, int64_t *ipiv, int64_t *info) {
+    BLAS_INT mi = (BLAS_INT)*m, ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, inf = 0;
+    const int64_t mn = *m < *n ? *m : *n;
+    BLAS_INT *ip = malloc((size_t)(mn + 1) * sizeof(BLAS_INT));
+    dgetrf_(&mi, &ni, a, &ldai, ip, &inf);
+    for (int64_t i = 0; i < mn; i++) ipiv[i] = (int64_t)ip[i];
+    free(ip);
+    *info = (int64_t)inf;
+}
+static void _dgetrs(const char *trans, const int64_t *n, const int64_t *nrhs, const double *a, const int64_t *lda,
+    const int64_t *ipiv, double *b, const int64_t *ldb, int64_t *info, size_t tlen) {
+    (void)tlen;
+    BLAS_INT ni = (BLAS_INT)*n, nr = (BLAS_INT)*nrhs, ldai = (BLAS_INT)*lda, ldbi = (BLAS_INT)*ldb, inf = 0;
+    BLAS_INT *ip = malloc((size_t)(*n + 1) * sizeof(BLAS_INT));
+    for (int64_t i = 0; i < *n; i++) ip[i] = (BLAS_INT)ipiv[i];
+    dgetrs_(trans, &ni, &nr, (double *)a, &ldai, ip, b, &ldbi, &inf);
+    free(ip);
+    *info = (int64_t)inf;
+}
 static void _sgetrf(const int64_t *m, const int64_t *n, float *a, const int64_t *lda, int64_t *ipiv, int64_t *info) {
     BLAS_INT mi = (BLAS_INT)*m, ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, inf = 0;
     BLAS_INT k = mi < ni ? mi : ni;
@@ -745,5 +865,8 @@ static inline gdft_blas test_blas(void) {
         .ssyr2k = _ssyr2k,
         .dtrsm = _dtrsm,
         .strsm = _strsm,
+        .dgetrf = _dgetrf,
+        .dgetrs = _dgetrs,
+        .dsyr2k = _dsyr2k,
     };
 }

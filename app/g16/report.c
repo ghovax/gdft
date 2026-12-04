@@ -317,9 +317,9 @@ void g16_print_geom(FILE *out, const gjf_job *in, const g16_frame *f, const gdft
     const int full = in->level != GJF_TERSE;
     double given[3 * GJF_MAXATM];
     g16_frame_back(f, in->natm, xyz, 1, given);
-    float now[3 * GJF_MAXATM], ghz[3] = { 0.0f, 0.0f, 0.0f };
+    double now[3 * GJF_MAXATM], ghz[3] = { 0.0, 0.0, 0.0 };
     for (int i = 0; i < 3 * in->natm; i++)
-        now[i] = (float)xyz[i];
+        now[i] = (double)xyz[i];
     gdft_pg pg;
     if (gdft_pg_find(in->natm, in->z, now, bl, GDFT_PG_TOL, &pg))
         pg = f->pg;
@@ -369,7 +369,7 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     t->nadapt = 0;
     enum { SHS = 64 * GJF_MAXATM };
     int *at = malloc(3 * SHS * sizeof(int));
-    float std[3 * GJF_MAXATM];
+    double std[3 * GJF_MAXATM];
     if (!at)
         return;
     int *l = at + SHS, *nctr = l + SHS, nsh = 0, nbas = 0, nprim = 0, ncart = 0;
@@ -383,17 +383,17 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
         }
         /* the standard frame of the group found for this geometry */
         for (int i = 0; i < 3; i++) {
-            float val = 0.0f;
+            double val = 0.0;
             for (int k = 0; k < 3; k++)
-                val += f->pg.rot[3 * i + k] * ((float)in->xyz[3 * a + k] - f->pg.ctr[k]);
+                val += f->pg.rot[3 * i + k] * ((double)in->xyz[3 * a + k] - f->pg.ctr[k]);
             std[3 * a + i] = val;
         }
     }
     /* the group of oriented coordinates may sit at another origin than the input one */
     gdft_pg pg;
-    float now[3 * GJF_MAXATM];
+    double now[3 * GJF_MAXATM];
     for (int i = 0; i < 3 * in->natm; i++)
-        now[i] = (float)in->xyz[i];
+        now[i] = (double)in->xyz[i];
     const int shown = in->level != GJF_TERSE;
     if (shown) {
         if (!strcmp(in->basis, "gen"))
@@ -406,7 +406,7 @@ static void print_basis(g16_trace *t, const gdft_job *job) {
     if (!in->nosymm && !gdft_pg_find(in->natm, in->z, now, job->bl, GDFT_PG_TOL, &pg)) {
         for (int a = 0; a < in->natm; a++)
             for (int i = 0; i < 3; i++) {
-                float val = 0.0f;
+                double val = 0.0;
                 for (int k = 0; k < 3; k++)
                     val += pg.rot[3 * i + k] * (now[3 * a + k] - pg.ctr[k]);
                 std[3 * a + i] = val;
@@ -597,7 +597,7 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
                 : g16_method_job(t->in, t->in->rohf ? 2 : t->in->unres),
         is_post ? (res->energy - res->e_corr) : res->energy, res->iters);
     const gdft_prop *p = t->prop;
-    const int props = p && p->ke != 0.0f;
+    const int props = p && p->ke != 0.0;
     if (props) {
         char conv[32];
         fprintf(out, "            NFock=%3d  Conv=%s     -V/T=%7.4f\n", res->iters,
@@ -632,16 +632,16 @@ void g16_print_scf(g16_trace *t, const gdft_job *job, const gdft_res *res) {
 static void print_dips(FILE *out, const char *name, int vel, const gdft_res *res) {
     fprintf(out, " Ground to excited state transition %s dipole moments (Au):\n", name);
     fprintf(out, "       state          X           Y           Z        Dip. S.      Osc.\n");
-    const float sign = vel ? -1.0f : 1.0f;
+    const double sign = vel ? -1.0 : 1.0;
     for (int s = 0; s < res->n_ex; s++) {
         const gdft_state *st = &res->states[s];
-        const float *m = vel ? st->vel : st->dip;
+        const double *m = vel ? st->vel : st->dip;
         fprintf(out, "%10d%15.4f%12.4f%12.4f%12.4f%12.4f\n", s + 1, sign * m[0], sign * m[1], sign * m[2],
             m[0] * m[0] + m[1] * m[1] + m[2] * m[2], vel ? st->oscv : st->osc);
     }
 }
 
-static void print_row(FILE *out, int state, const float *vals, int cnt, float sign) {
+static void print_row(FILE *out, int state, const double *vals, int cnt, double sign) {
     fprintf(out, "%10d%15.4f", state, sign * vals[0]);
     for (int k = 1; k < cnt; k++)
         fprintf(out, "%12.4f", sign * vals[k]);
@@ -652,9 +652,9 @@ static void print_rot(FILE *out, const gdft_res *res, int vel) {
     fprintf(out, vel ? "       state          XX          YY          ZZ    R(velocity)    E-M Angle\n" : "       state          XX          YY          ZZ     R(length)\n");
     for (int s = 0; s < res->n_ex; s++) {
         const gdft_state *st = &res->states[s];
-        const float *r = vel ? st->rot_vel : st->rot_len;
-        const float row[4] = { r[0], r[1], r[2], (r[0] + r[1] + r[2]) / 3.0f };
-        print_row(out, s + 1, row, 4, 1.0f);
+        const double *r = vel ? st->rot_vel : st->rot_len;
+        const double row[4] = { r[0], r[1], r[2], (r[0] + r[1] + r[2]) / 3.0 };
+        print_row(out, s + 1, row, 4, 1.0);
         if (vel)
             fprintf(out, "%12.2f", st->em_angle);
         fprintf(out, "\n");
@@ -667,11 +667,11 @@ static void print_moms(FILE *out, const gdft_res *res) {
     fprintf(out, " Ground to excited state transition magnetic dipole moments (Au):\n");
     fprintf(out, "       state          X           Y           Z\n");
     for (int s = 0; s < res->n_ex; s++)
-        print_row(out, s + 1, res->states[s].mag, 3, -1.0f), fprintf(out, "\n");
+        print_row(out, s + 1, res->states[s].mag, 3, -1.0), fprintf(out, "\n");
     fprintf(out, " Ground to excited state transition velocity quadrupole moments (Au):\n");
     fprintf(out, "       state          XX          YY          ZZ          XY          XZ          YZ\n");
     for (int s = 0; s < res->n_ex; s++)
-        print_row(out, s + 1, res->states[s].quad, 6, -1.0f), fprintf(out, "\n");
+        print_row(out, s + 1, res->states[s].quad, 6, -1.0), fprintf(out, "\n");
     fprintf(out, " <0|del|b> * <b|rxdel|0> + <0|del|b> * <b|delr+rdel|0>\n");
     print_rot(out, res, 1);
     fprintf(out, " 1/2[<0|r|b>*<b|rxdel|0> + (<0|rxdel|b>*<b|r|0>)*]\n");
@@ -680,12 +680,12 @@ static void print_moms(FILE *out, const gdft_res *res) {
     fprintf(out, "       state          X           Y           Z        Dip. S.   Osc.(frdel)\n");
     for (int s = 0; s < res->n_ex; s++) {
         const gdft_state *st = &res->states[s];
-        float row[5];
+        double row[5];
         for (int k = 0; k < 3; k++)
             row[k] = -st->dip[k] * st->vel[k];
         row[3] = -(row[0] + row[1] + row[2]);
-        row[4] = (2.0f / 3.0f) * row[3];
-        print_row(out, s + 1, row, 5, 1.0f);
+        row[4] = (2.0 / 3.0) * row[3];
+        print_row(out, s + 1, row, 5, 1.0);
         fprintf(out, "\n");
     }
 }

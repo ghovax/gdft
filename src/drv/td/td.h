@@ -5,9 +5,9 @@
 /* spin-resolved first and second XC derivatives on the grid, array-major */
 typedef struct {
     int64_t np;
-    float *h0, *rr, *rs, *ss; /* (3, np), (3, np), (6, np), (6, np) */
-    float *v0; /* (2, np) density potential */
-    float *t0, *rt, *st, *tt; /* (2, np), (4, np), (6, np), (3, np) meta-GGA terms */
+    double *h0, *rr, *rs, *ss; /* (3, np), (3, np), (6, np), (6, np) */
+    double *v0; /* (2, np) density potential */
+    double *t0, *rt, *st, *tt; /* (2, np), (4, np), (6, np), (3, np) meta-GGA terms */
 } td_kern;
 
 /* the response operator of one closed-shell wave function; buffers hold cap vectors */
@@ -21,28 +21,28 @@ typedef struct {
     int static_resp;
     int noneq;
     int nthreads;
-    float hyb, hyb_lr;
-    float *occ, *virt, *gaps;
+    double hyb, hyb_lr;
+    double *occ, *virt, *gaps;
     td_kern kern;
-    float *rho, *ground; /* (2, np), (2, 3, np) */
-    float *map[2]; /* singlet and triplet kernel maps (nc, nc, np) */
-    float *left, *right, *xcout, *tmp, *mo;
-    float *b_oo, *b_ov; /* precomputed MO-basis DF factors (nfit, o, o) and (nfit, o, v) */
+    double *rho, *ground; /* (2, np), (2, 3, np) */
+    double *map[2]; /* singlet and triplet kernel maps (nc, nc, np) */
+    double *left, *right, *xcout, *tmp, *mo;
+    double *b_oo, *b_ov; /* precomputed MO-basis DF factors (nfit, o, o) and (nfit, o, v) */
     double *sym, *coul, *ex;
 } td_op;
 
-int td_kern_make(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, int nthreads, td_kern *k);
-int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *tau, int nthreads, td_kern *k);
+int td_kern_make(const gdft_xcfxc *f, int64_t np, const double *rho, const double *grad, int nthreads, td_kern *k);
+int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const double *grad, const double *tau, int nthreads, td_kern *k);
 void td_kern_free(td_kern *k);
 /* change dk of the LDA or GGA kernel k along (drho, dgrad); libxc components with kxc only */
-int td_kern_dir(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *drho,
-    const float *dgrad, int nthreads, const td_kern *k, td_kern *dk);
-int td_kern_map(const td_kern *k, const float *ground, int64_t np, int64_t nc, int nin, float sign, int nthreads,
-    float *map);
+int td_kern_dir(const gdft_xcfxc *f, int64_t np, const double *rho, const double *grad, const double *drho,
+    const double *dgrad, int nthreads, const td_kern *k, td_kern *dk);
+int td_kern_map(const td_kern *k, const double *ground, int64_t np, int64_t nc, int nin, double sign, int nthreads,
+    double *map);
 /* the lowest nfrozen occupied orbitals are left out of the excitations */
 int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     int64_t cap, int64_t nfrozen);
 void td_op_free(td_op *op);
 /* diff may be null for the paired problem when only A + B is wanted */
-int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired, float *sum, float *diff);
-int td_grad(td_op *op, const float *x, const float *y, int triplet, int paired, double *grad);
+int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired, double *sum, double *diff);
+int td_grad(td_op *op, const double *x, const double *y, int triplet, int paired, double *grad);

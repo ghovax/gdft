@@ -26,10 +26,10 @@ static inline int64_t at_pair(int natm, int64_t i, int64_t j, int a, int b) {
 }
 
 /* derivative of nuclear attraction or overlap on the rows of one atom, symmetrized, added to out (3, n, n) */
-static void add_rows(int64_t n, const int64_t *fn_atm, int64_t atom, const float *first, float *out) {
+static void add_rows(int64_t n, const int64_t *fn_atm, int64_t atom, const double *first, double *out) {
     for (int x = 0; x < 3; x++) {
-        const float *restrict src = first + x * n * n;
-        float *restrict dst = out + x * n * n;
+        const double *restrict src = first + x * n * n;
+        double *restrict dst = out + x * n * n;
         for (int64_t i = 0; i < n; i++) {
             if (fn_atm[i] != atom)
                 continue;
@@ -71,7 +71,7 @@ static double *vec_ints_d(int64_t fn, const gdft_mol *m, double *env, int comp, 
 }
 
 /* one-electron and overlap terms; core receives h^x (nx, n, n) */
-static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, float *core) {
+static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *core) {
     const gdft_cint *ci = job->ci;
     const int64_t n = s->n, nn = n * n;
     const int natm = m->natm, nth = job->nthreads;
@@ -95,7 +95,7 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     }
     const double *D = w->D;
     double *kk = NULL, *vv = NULL, *pp = NULL;
-    float *dk = NULL, *dv = NULL, *dp = NULL;
+    double *dk = NULL, *dv = NULL, *dp = NULL;
     if (!status) {
         memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
         kk = vec_ints_d(ci->ipkinip, m, env, 9, nth), vv = vec_ints_d(ci->ipnucip, m, env, 9, nth);
@@ -130,11 +130,11 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     for (int A = 0; A < natm && !status; A++) {
         for (int a = 0; a < 3; a++)
             env[PTR_RINV + a] = m->xyz_d[3 * A + a];
-        float *first = gdft_vec_ints(ci->iprinv, m, env, 3, nth);
+        double *first = gdft_vec_ints(ci->iprinv, m, env, 3, nth);
         double *bra = vec_ints_d(ci->ipiprinv, m, env, 9, nth), *ket = vec_ints_d(ci->iprinvip, m, env, 9, nth);
         status = !first || !bra || !ket;
         if (!status) {
-            const float z = (float)m->zval[A];
+            const double z = (double)m->zval[A];
             const double zd = (double)m->zval[A];
             for (int x = 0; x < 3; x++)
                 for (int64_t i = 0; i < n; i++)
@@ -174,8 +174,8 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
 /* one set of occupied orbitals scaled by the roots of their occupations, and its fitted intermediates */
 typedef struct {
     int64_t o;
-    float *occ, *fitted, *coeff, *fitpair; /* (n, o), (naux, n, o), (naux, o, o), (nfit, o, o) */
-    float *half, *pairs, *orb_part, *atm_part; /* derivative accumulators */
+    double *occ, *fitted, *coeff, *fitpair; /* (n, o), (naux, n, o), (naux, o, o), (nfit, o, o) */
+    double *half, *pairs, *orb_part, *atm_part; /* derivative accumulators */
 } chan_t;
 
 static void chan_free(chan_t *c) {
@@ -184,7 +184,7 @@ static void chan_free(chan_t *c) {
 
 typedef struct {
     int64_t n, nax, nfit, natm, nax_sh;
-    float *facs, *root, *coul, *metric; /* (nfit, n, n), (naux, nfit), (naux,), (3, naux, naux) */
+    double *facs, *root, *coul, *metric; /* (nfit, n, n), (naux, nfit), (naux,), (3, naux, naux) */
     double *coul_d; /* (naux,) in double to avoid float32 truncation in 2c metric Hessian */
     double *dmetric; /* (3, naux, naux), unrounded for the exchange fitting response */
     int64_t *aux_atm;
@@ -223,37 +223,37 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nn = n * n, naux = d->naux, nfit = d->mf.nfit;
     *f = (fit_t) { .n = n, .nax = naux, .nfit = nfit, .natm = m->natm, .nax_sh = d->nsh - m->nbas };
-    f->facs = malloc((size_t)(nfit * nn) * sizeof(float));
-    f->root = calloc((size_t)(naux * naux), sizeof(float));
-    f->coul = malloc((size_t)naux * sizeof(float));
-    f->metric = malloc((size_t)(3 * naux * naux) * sizeof(float));
+    f->facs = malloc((size_t)(nfit * nn) * sizeof(double));
+    f->root = calloc((size_t)(naux * naux), sizeof(double));
+    f->coul = malloc((size_t)naux * sizeof(double));
+    f->metric = malloc((size_t)(3 * naux * naux) * sizeof(double));
     f->aux_atm = malloc((size_t)naux * sizeof(int64_t));
-    float *unit = calloc((size_t)(naux * naux), sizeof(float));
+    double *unit = calloc((size_t)(naux * naux), sizeof(double));
     double *fitc = malloc((size_t)naux * sizeof(double));
     double *wide = calloc((size_t)(3 * naux * naux), sizeof(double));
     int status = !f->facs || !f->root || !f->coul || !f->metric || !f->aux_atm || !unit || !fitc || !wide;
     if (!status && d->pack) {
         const int64_t len = naux * (n * (n + 1) / 2);
-        float *raw = malloc((size_t)len * sizeof(float));
+        double *raw = malloc((size_t)len * sizeof(double));
         status = !raw;
         if (!status)
-            memcpy(raw, d->store, (size_t)len * sizeof(float));
+            memcpy(raw, d->store, (size_t)len * sizeof(double));
         if (!status)
             status = gdft_metfac_facs(bl, &d->mf, raw, n, f->facs, job->nthreads);
         free(raw);
     } else if (!status) {
-        memcpy(f->facs, d->store, (size_t)(nfit * nn) * sizeof(float));
+        memcpy(f->facs, d->store, (size_t)(nfit * nn) * sizeof(double));
     }
     if (!status) {
         if (d->mf.low) {
             for (int64_t p = 0; p < naux; p++)
-                unit[p * naux + p] = 1.0f;
+                unit[p * naux + p] = 1.0;
             gdft_metfac_coeff(bl, &d->mf, unit, naux);
             for (int64_t p = 0; p < naux; p++)
                 for (int64_t q = 0; q < nfit; q++)
                     f->root[p * nfit + q] = unit[q * naux + p];
         } else {
-            memcpy(f->root, d->mf.rm12, (size_t)(naux * nfit) * sizeof(float));
+            memcpy(f->root, d->mf.rm12, (size_t)(naux * nfit) * sizeof(double));
         }
         /* The Coulomb coefficients come from the metric solve of the SCF, in double by that exception to the float32
          * rule: a float32 product left errors along the near-null directions of the metric, which the derivative
@@ -261,10 +261,10 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
         if (with_coul) {
             gdft_df_coul(bl, d->store, &d->mf, n, d->pack, w->D, 1, fitc, NULL, job->nthreads);
             for (int64_t p = 0; p < naux; p++)
-                f->coul[p] = (float)fitc[p];
+                f->coul[p] = (double)fitc[p];
         } else {
             memset(fitc, 0, (size_t)naux * sizeof(double));
-            memset(f->coul, 0, (size_t)naux * sizeof(float));
+            memset(f->coul, 0, (size_t)naux * sizeof(double));
         }
         for (int64_t sh = m->nbas; sh < d->nsh; sh++)
             for (int64_t p = d->offs[sh]; p < d->offs[sh + 1]; p++)
@@ -274,7 +274,7 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
         gdft_int_mat(job->ci->iperi2c, 0, wsize, wide, d->offs, shs, shs, 0, 3, naux, naux, m->atm, m->natm, d->bas,
             d->nsh, d->env, job->nthreads);
         for (int64_t e = 0; e < 3 * naux * naux; e++)
-            f->metric[e] = (float)wide[e];
+            f->metric[e] = (double)wide[e];
     }
     f->coul_d = fitc;
     f->dmetric = wide;
@@ -282,30 +282,30 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
     return status ? -1 : 0;
 }
 
-static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const float *occ, int64_t o) {
+static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const double *occ, int64_t o) {
     const int64_t n = f->n, nn = n * n, naux = f->nax, nfit = f->nfit, natm = f->natm;
     *c = (chan_t) { .o = o };
-    c->occ = malloc((size_t)(n * o) * sizeof(float));
-    c->fitted = malloc((size_t)(naux * n * o) * sizeof(float));
-    c->coeff = malloc((size_t)(naux * o * o) * sizeof(float));
-    c->half = calloc((size_t)(3 * naux * n * o), sizeof(float));
-    c->pairs = calloc((size_t)(3 * naux * o * o), sizeof(float));
-    c->orb_part = calloc((size_t)(3 * nn), sizeof(float));
-    c->atm_part = calloc((size_t)(3 * natm * nn), sizeof(float));
-    float *half = malloc((size_t)(nfit * n * o) * sizeof(float)), *pair = malloc((size_t)(nfit * o * o) * sizeof(float));
+    c->occ = malloc((size_t)(n * o) * sizeof(double));
+    c->fitted = malloc((size_t)(naux * n * o) * sizeof(double));
+    c->coeff = malloc((size_t)(naux * o * o) * sizeof(double));
+    c->half = calloc((size_t)(3 * naux * n * o), sizeof(double));
+    c->pairs = calloc((size_t)(3 * naux * o * o), sizeof(double));
+    c->orb_part = calloc((size_t)(3 * nn), sizeof(double));
+    c->atm_part = calloc((size_t)(3 * natm * nn), sizeof(double));
+    double *half = malloc((size_t)(nfit * n * o) * sizeof(double)), *pair = malloc((size_t)(nfit * o * o) * sizeof(double));
     c->fitpair = pair;
     const int status = !c->occ || !c->fitted || !c->coeff || !c->half || !c->pairs || !c->orb_part || !c->atm_part || !half || !pair;
     if (!status) {
-        memcpy(c->occ, occ, (size_t)(n * o) * sizeof(float));
+        memcpy(c->occ, occ, (size_t)(n * o) * sizeof(double));
         for (int64_t q = 0; q < nfit; q++) {
-            bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0f, f->facs + q * nn, n, occ, o, 0.0f,
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, f->facs + q * nn, n, occ, o, 0.0,
                 half + q * n * o, o);
-            bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0f, occ, o, half + q * n * o, o, 0.0f, pair + q * o * o,
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, occ, o, half + q * n * o, o, 0.0, pair + q * o * o,
                 o);
         }
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, n * o, nfit, 1.0f, f->root, nfit, half, n * o, 0.0f, c->fitted,
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, n * o, nfit, 1.0, f->root, nfit, half, n * o, 0.0, c->fitted,
             n * o);
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, o * o, nfit, 1.0f, f->root, nfit, pair, o * o, 0.0f, c->coeff,
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, o * o, nfit, 1.0, f->root, nfit, pair, o * o, 0.0, c->coeff,
             o * o);
     }
     free(half);
@@ -317,17 +317,17 @@ typedef int (*hess_cint_fn)(double *, const int *, const int *, const int *, int
 
 /* integrals (comp, n, n, nb) over the fitting shells [k0, k1); range-separated env[8]!=0 goes directly to libcint */
 static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, int64_t fn, int64_t opt,
-    int64_t k0, int64_t k1, int64_t comp, int64_t ipmode, const float *keep, float *out) {
+    int64_t k0, int64_t k1, int64_t comp, int64_t ipmode, const double *keep, double *out) {
     const int64_t n = w->n, nb = d->offs[k1] - d->offs[k0], ao[2] = { 0, m->nbas }, aux[2] = { k0, k1 };
     const int64_t wsize = gdft_query_work(fn, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t plane = n * n * nb;
 #pragma omp parallel for num_threads(job->nthreads) schedule(static) if (job->nthreads > 1 && comp * plane >= 65536)
     for (int64_t c = 0; c < comp; c++)
-        memset(out + c * plane, 0, (size_t)plane * sizeof(float));
+        memset(out + c * plane, 0, (size_t)plane * sizeof(double));
     if (d->env[8] == 0.0) {
         const double tol3c = w->schwarz ? 1e-11 : 0.0;
         const int64_t psym = (ipmode == 2 && comp == 9) ? 1 : 0;
-        const float *qaux = keep + (int64_t)m->nbas * m->nbas + (k0 - m->nbas);
+        const double *qaux = keep + (int64_t)m->nbas * m->nbas + (k0 - m->nbas);
         gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, psym, keep, qaux, tol3c,
             m->atm, m->natm, d->bas, d->nsh, d->env, job->nthreads, ipmode);
         if (psym)
@@ -360,14 +360,14 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
                     if (!cfn(blk, NULL, shs, m->atm, m->natm, d->bas, d->nsh, d->env, copt, work))
                         continue;
                     for (int64_t c = 0; c < comp; c++) {
-                        float *restrict c_out = out + ((c * n + i0) * n + j0) * nb + ko;
+                        double *restrict c_out = out + ((c * n + i0) * n + j0) * nb + ko;
                         const double *restrict c_blk = blk + c * nk * nji;
                         for (int64_t a = 0; a < ni; a++)
                             for (int64_t b = 0; b < nj; b++) {
-                                float *restrict dst = c_out + (a * n + b) * nb;
+                                double *restrict dst = c_out + (a * n + b) * nb;
                                 const double *restrict src = c_blk + b * ni + a;
                                 for (int64_t l = 0; l < nk; l++)
-                                    dst[l] = (float)src[l * nji];
+                                    dst[l] = (double)src[l * nji];
                             }
                     }
                 }
@@ -378,18 +378,18 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
 }
 
 /* Build wts-weighted symmetric shell-pair Schwarz bounds keep_w (nbas*nbas) from wts (n, n, nb). */
-static void wts_pair_bounds(const float *restrict keep, const float *restrict wts, const int64_t *restrict offs,
-    int64_t nbas, int64_t n, int64_t nb, int nthreads, float *restrict keep_w) {
+static void wts_pair_bounds(const double *restrict keep, const double *restrict wts, const int64_t *restrict offs,
+    int64_t nbas, int64_t n, int64_t nb, int nthreads, double *restrict keep_w) {
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && nbas >= 16)
     for (int64_t i = 0; i < nbas; i++) {
         for (int64_t j = 0; j < nbas; j++) {
             const int64_t i0 = offs[i], i1 = offs[i + 1], j0 = offs[j], j1 = offs[j + 1];
-            float mx = 0.0f;
+            double mx = 0.0;
             for (int64_t a = i0; a < i1; a++) {
                 for (int64_t b = j0; b < j1; b++) {
-                    const float *restrict row = wts + (a * n + b) * nb;
+                    const double *restrict row = wts + (a * n + b) * nb;
                     for (int64_t p = 0; p < nb; p++) {
-                        const float v = fabsf(row[p]);
+                        const double v = fabs(row[p]);
                         if (v > mx)
                             mx = v;
                     }
@@ -400,14 +400,14 @@ static void wts_pair_bounds(const float *restrict keep, const float *restrict wt
     }
     for (int64_t i = 0; i < nbas; i++)
         for (int64_t j = i + 1; j < nbas; j++) {
-            const float mx = fmaxf(keep_w[i * nbas + j], keep_w[j * nbas + i]);
+            const double mx = fmax(keep_w[i * nbas + j], keep_w[j * nbas + i]);
             keep_w[i * nbas + j] = mx, keep_w[j * nbas + i] = mx;
         }
 }
 
 /* weights W (n, n, nb) = c_P D + 2 lambda sum_s O c^P O^T of the second-derivative integrals */
-static void three_weights(const fit_t *f, const gdft_blas *bl, const float *dens, const chan_t *ch, int nch,
-    float lambda, int64_t b0, int64_t nb, int nthreads, float *wts) {
+static void three_weights(const fit_t *f, const gdft_blas *bl, const double *dens, const chan_t *ch, int nch,
+    double lambda, int64_t b0, int64_t nb, int nthreads, double *wts) {
     const int64_t n = f->n, nn = n * n;
     if (n <= 0 || nn <= 0 || nb <= 0)
         return;
@@ -417,19 +417,19 @@ static void three_weights(const fit_t *f, const gdft_blas *bl, const float *dens
 #pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nb > 1)
     {
         const gdft_mark am = gdft_arena_mark();
-        float *one = gdft_take((size_t)(nn + 1) * sizeof(float));
-        float *half = gdft_take((size_t)nn * sizeof(float));
+        double *one = gdft_take((size_t)(nn + 1) * sizeof(double));
+        double *half = gdft_take((size_t)nn * sizeof(double));
 #pragma omp for schedule(dynamic, 1)
         for (int64_t p = 0; p < nb; p++) {
-            const float c = f->coul[b0 + p];
+            const double c = f->coul[b0 + p];
 #pragma omp simd
             for (int64_t e = 0; e < nn; e++)
                 one[e] = c * dens[e];
             for (int s = 0; s < nch; s++) {
                 const int64_t o = ch[s].o;
-                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0f, ch[s].occ, o, ch[s].coeff + (b0 + p) * o * o,
-                    o, 0.0f, half, o);
-                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 2.0f * lambda, half, o, ch[s].occ, o, 1.0f, one, n);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0, ch[s].occ, o, ch[s].coeff + (b0 + p) * o * o,
+                    o, 0.0, half, o);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 2.0 * lambda, half, o, ch[s].occ, o, 1.0, one, n);
             }
             for (int64_t e = 0; e < nn; e++)
                 wts[e * nb + p] = one[e];
@@ -447,12 +447,12 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     const gdft_dfit *d = &w->df;
     const int64_t n = s->n, nn = n * n, nx = s->nx;
     const int natm = m->natm, ns = m->nspin, nth = job->nthreads;
-    const float hyb = (float)job->func->hyb_x, kfac = ns == 1 ? 0.5f : 1.0f, lambda = -0.5f * kfac * hyb;
-    const int nch = hyb != 0.0f ? ns : 0;
+    const double hyb = (double)job->func->hyb_x, kfac = ns == 1 ? 0.5 : 1.0, lambda = -0.5 * kfac * hyb;
+    const int nch = hyb != 0.0 ? ns : 0;
     fit_t f;
     chan_t ch[2] = { { 0 }, { 0 } };
     int status = fit_make(&f, w, d, job, m, 1);
-    float *occ = malloc((size_t)(n * m->nocc + 1) * sizeof(float));
+    double *occ = malloc((size_t)(n * m->nocc + 1) * sizeof(double));
     status |= !occ;
     int used = 0;
     for (int t = 0; t < nch && !status; t++) {
@@ -461,14 +461,14 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
             continue;
         for (int64_t mu = 0; mu < n; mu++)
             for (int64_t k = 0; k < no; k++)
-                occ[mu * no + k] = (float)(sqrt(ns == 1 ? 2.0 : 1.0) * w->C[(t * n + mu) * w->nmo + k]);
+                occ[mu * no + k] = (double)(sqrt(ns == 1 ? 2.0 : 1.0) * w->C[(t * n + mu) * w->nmo + k]);
         status = chan_make(&ch[used], &f, bl, occ, no);
         used++;
     }
     const int64_t naux = status ? 0 : f.nax;
     /* fitting blocks of whole shells */
     const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
-    int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(float)), widest = 0;
+    int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(double)), widest = 0;
     int64_t *cut = malloc((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
     if (!status) {
@@ -482,28 +482,28 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 widest = nb;
         }
     }
-    float *first = status ? NULL : malloc((size_t)(3 * nn * widest) * sizeof(float));
-    float *same = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(float));
-    float *cross = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(float));
-    float *wts = status ? NULL : malloc((size_t)(nn * widest + 1) * sizeof(float));
-    float *work = malloc((size_t)(2 * nn) * sizeof(float));
-    float *keep = malloc((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(float));
-    float *proj = calloc((size_t)(3 * nn), sizeof(float)), *df_orb = calloc((size_t)(3 * n * naux + 1), sizeof(float));
-    float *df_aux = calloc((size_t)(3 * naux + 1), sizeof(float)), *aux_coul = calloc((size_t)(nx * nn), sizeof(float));
+    double *first = status ? NULL : malloc((size_t)(3 * nn * widest) * sizeof(double));
+    double *same = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
+    double *cross = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
+    double *wts = status ? NULL : malloc((size_t)(nn * widest + 1) * sizeof(double));
+    double *work = malloc((size_t)(2 * nn) * sizeof(double));
+    double *keep = malloc((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
+    double *proj = calloc((size_t)(3 * nn), sizeof(double)), *df_orb = calloc((size_t)(3 * n * naux + 1), sizeof(double));
+    double *df_aux = calloc((size_t)(3 * naux + 1), sizeof(double)), *aux_coul = calloc((size_t)(nx * nn), sizeof(double));
     int64_t *range = malloc((size_t)(3 * (naux + 1)) * sizeof(int64_t));
     status |= !first || !same || !cross || !wts || !work || !keep || !proj || !df_orb || !df_aux || !aux_coul || !range;
     void *opt = NULL;
     if (!status) {
         const int64_t n2s = (int64_t)m->nbas * m->nbas;
         for (int64_t e = 0; e < n2s; e++)
-            keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
+            keep[e] = w->schwarz ? (double)w->schwarz[e] : 1.0;
         for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
-            float qk = 1.0f;
+            double qk = 1.0;
             if (d->mf.scl) {
-                qk = 0.0f;
+                qk = 0.0;
                 const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
                 for (int64_t p = p0; p < p1; p++) {
-                    const float vp = d->mf.scl[p] > 0.0 ? (float)(1.0 / d->mf.scl[p]) : 1.0f;
+                    const double vp = d->mf.scl[p] > 0.0 ? (double)(1.0 / d->mf.scl[p]) : 1.0;
                     if (vp > qk)
                         qk = vp;
                 }
@@ -526,12 +526,12 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
             break;
         three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, nth, wts);
         const gdft_mark kwm = gdft_arena_mark();
-        float *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(float));
-        const float *kuse = keep;
+        double *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(double));
+        const double *kuse = keep;
         if (keep_w && w->schwarz) {
             wts_pair_bounds(keep, wts, d->offs, m->nbas, n, nb, nth, keep_w);
             memcpy(keep_w + (int64_t)m->nbas * m->nbas, keep + (int64_t)m->nbas * m->nbas,
-                (size_t)(d->nsh - m->nbas) * sizeof(float));
+                (size_t)(d->nsh - m->nbas) * sizeof(double));
             kuse = keep_w;
         }
         three_center(w, d, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, kuse, same);
@@ -563,7 +563,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     if (!status) {
         double *dd = calloc((size_t)(18 * naux * naux), sizeof(double));
         double *mw_d = calloc((size_t)(naux * naux), sizeof(double));
-        float *mw = used ? malloc((size_t)(naux * naux) * sizeof(float)) : NULL;
+        double *mw = used ? malloc((size_t)(naux * naux) * sizeof(double)) : NULL;
         status = !dd || !mw_d || (used && !mw);
         const int64_t fns[2] = { ci->eri2c_ipip, ci->eri2c_ipvip }, shs[2] = { m->nbas, d->nsh };
         for (int t = 0; t < 2 && !status; t++)
@@ -579,8 +579,8 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
             }
             for (int t = 0; t < used; t++) {
                 const int64_t oo = ch[t].o * ch[t].o;
-                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, oo, 2.0f * lambda, ch[t].coeff, oo, ch[t].coeff, oo,
-                    0.0f, mw, naux);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, oo, 2.0 * lambda, ch[t].coeff, oo, ch[t].coeff, oo,
+                    0.0, mw, naux);
                 for (int64_t e = 0; e < naux * naux; e++)
                     mw_d[e] += (double)mw[e];
             }
@@ -588,7 +588,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         }
         free(dd), free(mw_d), free(mw);
     }
-    float *coul = status ? NULL : malloc((size_t)(nx * nn) * sizeof(float));
+    double *coul = status ? NULL : malloc((size_t)(nx * nn) * sizeof(double));
     double *gram = status ? NULL : malloc((size_t)(9 * natm * natm) * sizeof(double));
     status |= !coul || !gram;
     if (!status)
@@ -602,8 +602,8 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 s->fock[t * nx * nn + e] += coul[e];
     }
     /* exchange: derivative matrices and the Gram matrix of the fitting responses, one channel per occupied set */
-    float *kder = status || !used ? NULL : malloc((size_t)(nx * nn) * sizeof(float));
-    float *kgram = status || !used ? NULL : malloc((size_t)(nx * nx) * sizeof(float));
+    double *kder = status || !used ? NULL : malloc((size_t)(nx * nn) * sizeof(double));
+    double *kgram = status || !used ? NULL : malloc((size_t)(nx * nx) * sizeof(double));
     status |= used && (!kder || !kgram);
     for (int t = 0, c = 0; t < nch && !status; t++) {
         if (!m->nel[t])
@@ -631,10 +631,10 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
 /* Exchange-only DF skeleton Hessian and Fock derivatives for range-separated long-range exchange (d->env has omega). */
 /* Trim near-null eigendecomposition columns (1/lambda > 1e6) of a rank-deficient LR metric so float32
  * second-derivative contractions stay well-conditioned (energies agree to <1e-7 Ha). */
-static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, float hyb, const gdft_job *job, const gdft_mol *m) {
+static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, double hyb, const gdft_job *job, const gdft_mol *m) {
     static const double _LR_INV_EIG_MAX = 1.0e8;
     gdft_dfit d_trim = *d_in;
-    float *trim_rm12 = NULL, *trim_store = NULL;
+    double *trim_rm12 = NULL, *trim_store = NULL;
     if (!d_in->mf.low && d_in->mf.rm12 && !d_in->pack) {
         const int64_t naux = d_in->naux, nfit = d_in->mf.nfit, nn = s->n * s->n;
         int64_t *keep_col = malloc((size_t)(nfit + 1) * sizeof(int64_t));
@@ -650,14 +650,14 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
                     keep_col[nkeep++] = k;
             }
             if (nkeep < nfit && nkeep > 0) {
-                trim_rm12 = malloc((size_t)(naux * nkeep) * sizeof(float));
-                trim_store = malloc((size_t)(nkeep * nn) * sizeof(float));
+                trim_rm12 = malloc((size_t)(naux * nkeep) * sizeof(double));
+                trim_store = malloc((size_t)(nkeep * nn) * sizeof(double));
                 if (trim_rm12 && trim_store) {
                     for (int64_t p = 0; p < naux; p++)
                         for (int64_t j = 0; j < nkeep; j++)
                             trim_rm12[p * nkeep + j] = d_in->mf.rm12[p * nfit + keep_col[j]];
                     for (int64_t j = 0; j < nkeep; j++)
-                        memcpy(trim_store + j * nn, d_in->store + keep_col[j] * nn, (size_t)nn * sizeof(float));
+                        memcpy(trim_store + j * nn, d_in->store + keep_col[j] * nn, (size_t)nn * sizeof(double));
                     d_trim.mf.rm12 = trim_rm12;
                     d_trim.mf.nfit = nkeep;
                     d_trim.nfit = nkeep;
@@ -675,11 +675,11 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
     const gdft_cint *ci = job->ci;
     const int64_t n = s->n, nn = n * n, nx = s->nx;
     const int natm = m->natm, ns = m->nspin, nth = job->nthreads;
-    const float kfac = ns == 1 ? 0.5f : 1.0f, lambda = -0.5f * kfac * hyb;
+    const double kfac = ns == 1 ? 0.5 : 1.0, lambda = -0.5 * kfac * hyb;
     fit_t f;
     chan_t ch[2] = { { 0 }, { 0 } };
     int status = fit_make(&f, w, d, job, m, 0);
-    float *occ = malloc((size_t)(n * m->nocc + 1) * sizeof(float));
+    double *occ = malloc((size_t)(n * m->nocc + 1) * sizeof(double));
     status |= !occ;
     int used = 0;
     for (int t = 0; t < ns && !status; t++) {
@@ -688,13 +688,13 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
             continue;
         for (int64_t mu = 0; mu < n; mu++)
             for (int64_t k = 0; k < no; k++)
-                occ[mu * no + k] = (float)(sqrt(ns == 1 ? 2.0 : 1.0) * w->C[(t * n + mu) * w->nmo + k]);
+                occ[mu * no + k] = (double)(sqrt(ns == 1 ? 2.0 : 1.0) * w->C[(t * n + mu) * w->nmo + k]);
         status = chan_make(&ch[used], &f, bl, occ, no);
         used++;
     }
     const int64_t naux = status ? 0 : f.nax;
     const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
-    int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(float)), widest = 0;
+    int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(double)), widest = 0;
     int64_t *cut = malloc((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
     if (!status) {
@@ -708,25 +708,25 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
                 widest = nb;
         }
     }
-    float *first = status ? NULL : malloc((size_t)(3 * nn * widest) * sizeof(float));
-    float *same = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(float));
-    float *cross = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(float));
-    float *wts = status ? NULL : malloc((size_t)(nn * widest + 1) * sizeof(float));
-    float *keep = malloc((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(float));
+    double *first = status ? NULL : malloc((size_t)(3 * nn * widest) * sizeof(double));
+    double *same = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
+    double *cross = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
+    double *wts = status ? NULL : malloc((size_t)(nn * widest + 1) * sizeof(double));
+    double *keep = malloc((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
     int64_t *range = malloc((size_t)(3 * (naux + 1)) * sizeof(int64_t));
     status |= !first || !same || !cross || !wts || !keep || !range;
     void *opt = NULL;
     if (!status) {
         const int64_t n2s = (int64_t)m->nbas * m->nbas;
         for (int64_t e = 0; e < n2s; e++)
-            keep[e] = w->schwarz ? (float)w->schwarz[e] : 1.0f;
+            keep[e] = w->schwarz ? (double)w->schwarz[e] : 1.0;
         for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
-            float qk = 1.0f;
+            double qk = 1.0;
             if (d->mf.scl) {
-                qk = 0.0f;
+                qk = 0.0;
                 const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
                 for (int64_t p = p0; p < p1; p++) {
-                    const float vp = d->mf.scl[p] > 0.0 ? (float)(1.0 / d->mf.scl[p]) : 1.0f;
+                    const double vp = d->mf.scl[p] > 0.0 ? (double)(1.0 / d->mf.scl[p]) : 1.0;
                     if (vp > qk)
                         qk = vp;
                 }
@@ -747,12 +747,12 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
             break;
         three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, nth, wts);
         const gdft_mark kwm = gdft_arena_mark();
-        float *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(float));
-        const float *kuse = keep;
+        double *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(double));
+        const double *kuse = keep;
         if (keep_w && w->schwarz) {
             wts_pair_bounds(keep, wts, d->offs, m->nbas, n, nb, nth, keep_w);
             memcpy(keep_w + (int64_t)m->nbas * m->nbas, keep + (int64_t)m->nbas * m->nbas,
-                (size_t)(d->nsh - m->nbas) * sizeof(float));
+                (size_t)(d->nsh - m->nbas) * sizeof(double));
             kuse = keep_w;
         }
         three_center(w, d, job, m, ci->eri3c_ipip, 0, cut[b], cut[b + 1], 9, 1, kuse, same);
@@ -784,7 +784,7 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
     if (!status && used) {
         double *dd = calloc((size_t)(18 * naux * naux), sizeof(double));
         double *mw_d = calloc((size_t)(naux * naux), sizeof(double));
-        float *mw = malloc((size_t)(naux * naux) * sizeof(float));
+        double *mw = malloc((size_t)(naux * naux) * sizeof(double));
         status = !dd || !mw_d || !mw;
         const int64_t fns[2] = { ci->eri2c_ipip, ci->eri2c_ipvip }, shs[2] = { m->nbas, d->nsh };
         for (int t = 0; t < 2 && !status; t++)
@@ -794,8 +794,8 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
         if (!status) {
             for (int t = 0; t < used; t++) {
                 const int64_t oo = ch[t].o * ch[t].o;
-                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, oo, 2.0f * lambda, ch[t].coeff, oo, ch[t].coeff, oo,
-                    0.0f, mw, naux);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, oo, 2.0 * lambda, ch[t].coeff, oo, ch[t].coeff, oo,
+                    0.0, mw, naux);
                 for (int64_t e = 0; e < naux * naux; e++)
                     mw_d[e] += (double)mw[e];
             }
@@ -803,8 +803,8 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
         }
         free(dd), free(mw_d), free(mw);
     }
-    float *kder = status || !used ? NULL : malloc((size_t)(nx * nn) * sizeof(float));
-    float *kgram = status || !used ? NULL : malloc((size_t)(nx * nx) * sizeof(float));
+    double *kder = status || !used ? NULL : malloc((size_t)(nx * nn) * sizeof(double));
+    double *kgram = status || !used ? NULL : malloc((size_t)(nx * nx) * sizeof(double));
     status |= used && (!kder || !kgram);
     for (int t = 0, c = 0; t < ns && !status; t++) {
         if (!m->nel[t])
@@ -830,17 +830,17 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, f
 }
 
 /* ground-state spin densities rho (2, np), gradients (2, 3, np) and the kernels at them */
-int td_xc_ground(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, float *rho,
-    float *grad, td_kern *k) {
+int td_xc_ground(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *rho,
+    double *grad, td_kern *k) {
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk];
     const int ns = m->nspin, level = job->func->level;
-    float *fields = malloc((size_t)(ns * 5 * np) * sizeof(float));
-    float *tau = level == 2 ? malloc((size_t)(2 * np) * sizeof(float)) : NULL;
+    double *fields = malloc((size_t)(ns * 5 * np) * sizeof(double));
+    double *tau = level == 2 ? malloc((size_t)(2 * np) * sizeof(double)) : NULL;
     if (!fields || (level == 2 && !tau) || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, w->Ds_f, job->nthreads, fields))
         return free(fields), free(tau), -1;
     for (int s = 0; s < 2; s++) {
-        const float *src = fields + (ns == 2 ? s : 0) * 5 * np;
-        const float part = ns == 2 ? 1.0f : 0.5f;
+        const double *src = fields + (ns == 2 ? s : 0) * 5 * np;
+        const double part = ns == 2 ? 1.0 : 0.5;
         for (int64_t p = 0; p < np; p++)
             rho[s * np + p] = part * src[p];
         if (tau)
@@ -849,7 +849,7 @@ int td_xc_ground(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
         for (int x = 0; x < 3; x++)
 #pragma omp simd
             for (int64_t p = 0; p < np; p++)
-                grad[(s * 3 + x) * np + p] = level ? part * src[(1 + x) * np + p] : 0.0f;
+                grad[(s * 3 + x) * np + p] = level ? part * src[(1 + x) * np + p] : 0.0;
     }
     int st = td_kern_make_mgga(&job->func->fxc, np, rho, grad, tau, job->nthreads, k);
     free(fields), free(tau);
@@ -859,29 +859,29 @@ int td_xc_ground(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
 static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid) {
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk], n = s->n, nx = s->nx;
     const int ns = m->nspin, natm = m->natm, level = job->func->level, nc = level == 2 ? 5 : (level ? 4 : 1);
-    float *rho = malloc((size_t)(8 * np) * sizeof(float)), *grad = rho ? rho + 2 * np : NULL;
-    float *pot = malloc((size_t)(ns * nc * np) * sizeof(float));
-    float *map = malloc((size_t)(ns * nc * ns * nc * np) * sizeof(float));
-    float *hess = malloc((size_t)(9 * natm * natm) * sizeof(float));
-    float *vx = malloc((size_t)(ns * nx * n * n) * sizeof(float));
+    double *rho = malloc((size_t)(8 * np) * sizeof(double)), *grad = rho ? rho + 2 * np : NULL;
+    double *pot = malloc((size_t)(ns * nc * np) * sizeof(double));
+    double *map = malloc((size_t)(ns * nc * ns * nc * np) * sizeof(double));
+    double *hess = malloc((size_t)(9 * natm * natm) * sizeof(double));
+    double *vx = malloc((size_t)(ns * nx * n * n) * sizeof(double));
     td_kern k = { 0 };
     int status = !rho || !pot || !map || !hess || !vx || td_xc_ground(w, job, m, grid, rho, grad, &k);
     if (!status)
-        status = td_kern_map(&k, grad, np, nc, ns, 1.0f, job->nthreads, map);
+        status = td_kern_map(&k, grad, np, nc, ns, 1.0, job->nthreads, map);
     if (!status) {
         for (int t = 0; t < ns; t++) {
-            float *out = pot + t * nc * np;
-            memcpy(out, k.v0 + t * np, (size_t)np * sizeof(float));
+            double *out = pot + t * nc * np;
+            memcpy(out, k.v0 + t * np, (size_t)np * sizeof(double));
             for (int x = 0; x < 3 && level; x++) {
-                const float *restrict own = k.h0 + 2 * t * np, *restrict mix = k.h0 + np;
-                const float *restrict a = grad + (t * 3 + x) * np, *restrict b = grad + ((1 - t) * 3 + x) * np;
-                float *restrict v = out + (1 + x) * np;
+                const double *restrict own = k.h0 + 2 * t * np, *restrict mix = k.h0 + np;
+                const double *restrict a = grad + (t * 3 + x) * np, *restrict b = grad + ((1 - t) * 3 + x) * np;
+                double *restrict v = out + (1 + x) * np;
 #pragma omp simd
                 for (int64_t p = 0; p < np; p++)
-                    v[p] = 2.0f * own[p] * a[p] + mix[p] * b[p];
+                    v[p] = 2.0 * own[p] * a[p] + mix[p] * b[p];
             }
             if (level == 2)
-                memcpy(out + 4 * np, k.t0 + t * np, (size_t)np * sizeof(float));
+                memcpy(out + 4 * np, k.t0 + t * np, (size_t)np * sizeof(double));
         }
         status = gdft_xc_nuc(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, natm, s->fn_atm,
             ns == 1 ? w->D_f : w->Ds_f, pot, map, job->nthreads, hess, vx);
@@ -895,48 +895,48 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
         if (natm > 1 && np > 0) {
             const int64_t nn_atm = (int64_t)natm * (int64_t)natm;
             const int64_t *own = grid->blks + grid->nblk + 1;
-            const float *rad_wts = grid->wts + np, *inv_dist = grid->wts + 2 * np, *adj = inv_dist + nn_atm;
+            const double *rad_wts = grid->wts + np, *inv_dist = grid->wts + 2 * np, *adj = inv_dist + nn_atm;
             const int nsig = ns == 1 ? 1 : 3;
-            float *fld = malloc((size_t)(ns * 5 * np) * sizeof(float));
-            float *erho = malloc((size_t)(ns * np) * sizeof(float));
-            float *esig = calloc((size_t)(nsig * np), sizeof(float));
-            float *etau = calloc((size_t)(ns * np), sizeof(float));
-            float *exc = calloc((size_t)np, sizeof(float));
-            float *vr = calloc((size_t)(ns * np), sizeof(float));
-            float *vs = calloc((size_t)(nsig * np), sizeof(float));
-            float *vt = calloc((size_t)(ns * np), sizeof(float));
+            double *fld = malloc((size_t)(ns * 5 * np) * sizeof(double));
+            double *erho = malloc((size_t)(ns * np) * sizeof(double));
+            double *esig = calloc((size_t)(nsig * np), sizeof(double));
+            double *etau = calloc((size_t)(ns * np), sizeof(double));
+            double *exc = calloc((size_t)np, sizeof(double));
+            double *vr = calloc((size_t)(ns * np), sizeof(double));
+            double *vs = calloc((size_t)(nsig * np), sizeof(double));
+            double *vt = calloc((size_t)(ns * np), sizeof(double));
             status = !fld || !erho || !esig || !etau || !exc || !vr || !vs || !vt
                 || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, w->Ds_f, job->nthreads, fld);
             if (!status) {
                 for (int64_t p = 0; p < np; p++) {
                     if (ns == 1) {
-                        erho[p] = fld[p] > 0.0f ? fld[p] : 0.0f;
+                        erho[p] = fld[p] > 0.0 ? fld[p] : 0.0;
                         if (level) {
-                            const float gx = fld[np + p], gy = fld[2 * np + p], gz = fld[3 * np + p];
+                            const double gx = fld[np + p], gy = fld[2 * np + p], gz = fld[3 * np + p];
                             esig[p] = gx * gx + gy * gy + gz * gz;
                         }
                         if (level == 2)
-                            etau[p] = fld[4 * np + p] > 0.0f ? fld[4 * np + p] : 0.0f;
+                            etau[p] = fld[4 * np + p] > 0.0 ? fld[4 * np + p] : 0.0;
                     } else {
-                        const float ra = fld[p] > 0.0f ? fld[p] : 0.0f;
-                        const float rb = fld[5 * np + p] > 0.0f ? fld[5 * np + p] : 0.0f;
+                        const double ra = fld[p] > 0.0 ? fld[p] : 0.0;
+                        const double rb = fld[5 * np + p] > 0.0 ? fld[5 * np + p] : 0.0;
                         erho[2 * p] = ra, erho[2 * p + 1] = rb;
                         if (level) {
-                            const float gax = fld[np + p], gay = fld[2 * np + p], gaz = fld[3 * np + p];
-                            const float gbx = fld[6 * np + p], gby = fld[7 * np + p], gbz = fld[8 * np + p];
+                            const double gax = fld[np + p], gay = fld[2 * np + p], gaz = fld[3 * np + p];
+                            const double gbx = fld[6 * np + p], gby = fld[7 * np + p], gbz = fld[8 * np + p];
                             esig[3 * p] = gax * gax + gay * gay + gaz * gaz;
                             esig[3 * p + 1] = gax * gbx + gay * gby + gaz * gbz;
                             esig[3 * p + 2] = gbx * gbx + gby * gby + gbz * gbz;
                         }
                         if (level == 2) {
-                            etau[2 * p] = fld[4 * np + p] > 0.0f ? fld[4 * np + p] : 0.0f;
-                            etau[2 * p + 1] = fld[9 * np + p] > 0.0f ? fld[9 * np + p] : 0.0f;
+                            etau[2 * p] = fld[4 * np + p] > 0.0 ? fld[4 * np + p] : 0.0;
+                            etau[2 * p + 1] = fld[9 * np + p] > 0.0 ? fld[9 * np + p] : 0.0;
                         }
                     }
                 }
                 gdft_xc_eval(&job->func->xc, ns, np, erho, esig, etau, exc, vr, vs, vt, job->nthreads);
                 for (int64_t p = 0; p < np; p++) {
-                    const float rtot = ns == 1 ? erho[p] : (erho[2 * p] + erho[2 * p + 1]);
+                    const double rtot = ns == 1 ? erho[p] : (erho[2 * p] + erho[2 * p + 1]);
                     exc[p] *= rtot;
                 }
                 gdft_becke_hess(grid->pts, own, rad_wts, np, m->xyz_f, natm, inv_dist, adj, 3, exc, s->hess, job->nthreads);
@@ -958,10 +958,10 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
     const int ns = m->nspin;
     *s = (gdft_skel) { .n = n, .nx = nx };
     s->hess = calloc((size_t)(9 * m->natm * m->natm), sizeof(double));
-    s->fock = calloc((size_t)(ns * nx * nn), sizeof(float));
-    s->ovlp = calloc((size_t)(nx * nn), sizeof(float));
+    s->fock = calloc((size_t)(ns * nx * nn), sizeof(double));
+    s->ovlp = calloc((size_t)(nx * nn), sizeof(double));
     s->fn_atm = malloc((size_t)n * sizeof(int64_t));
-    float *core = calloc((size_t)(nx * nn), sizeof(float));
+    double *core = calloc((size_t)(nx * nn), sizeof(double));
     int status = !s->hess || !s->fock || !s->ovlp || !s->fn_atm || !core;
     if (!status) {
         const int64_t *restrict ao_sh = m->ao_sh, *restrict sh_atm = m->sh_atm;
@@ -973,12 +973,12 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
         status = one_elec(s, w, job, m, core);
     }
     for (int t = 0; t < ns && !status; t++)
-        memcpy(s->fock + t * nx * nn, core, (size_t)(nx * nn) * sizeof(float));
+        memcpy(s->fock + t * nx * nn, core, (size_t)(nx * nn) * sizeof(double));
     free(core);
     if (!status)
         status = two_elec(s, w, job, m);
     if (!status && job->func->hyb_lr != 0.0 && w->df_lr.store)
-        status = two_elec_ex(s, w, &w->df_lr, (float)job->func->hyb_lr, job, m);
+        status = two_elec_ex(s, w, &w->df_lr, (double)job->func->hyb_lr, job, m);
     if (!status && job->func->is_dft)
         status = xc_part(s, w, job, m, grid);
     if (!status && w->solv)

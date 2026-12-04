@@ -20,12 +20,12 @@
 #define CC_VEC_REDUCE
 #endif
 
-enum { CC_MAXIT = 80,
+enum { CC_MAXIT = 150,
     CC_DIIS = 8 };
-#define CC_TOL 1e-6f
+#define CC_TOL 1e-7
 
-void cc_diis(int cnt, int64_t n, float *const *restrict xs, float *const *restrict es, float *restrict x_out);
+void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *restrict es, double *restrict x_out);
 int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int maxit_cap,
-    float tol, double *e_corr, float **out_t1, float **out_t2, float **out_eri);
+    double tol, double *e_corr, double **out_t1, double **out_t2, double **out_eri);
 int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int64_t core,
-    int64_t o, int64_t v, const float *t1, const float *t2, const float *eri, double *grad);
+    int64_t o, int64_t v, const double *t1, const double *t2, const double *eri, double *grad);

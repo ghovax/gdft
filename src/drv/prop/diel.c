@@ -23,14 +23,14 @@ int gdft_diel_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
 
     const gdft_mark mark = gdft_arena_mark();
     const int64_t np = g->npt;
-    float *fields = gdft_take((size_t)(ns * 5 * np) * sizeof(float));
-    float *rho_pack = gdft_take((size_t)(ns * np) * sizeof(float));
+    double *fields = gdft_take((size_t)(ns * 5 * np) * sizeof(double));
+    double *rho_pack = gdft_take((size_t)(ns * np) * sizeof(double));
     int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
-    float *evals_f = gdft_take((size_t)(ns * nmo) * sizeof(float));
-    float *iexp_re = gdft_take((size_t)(n * n) * sizeof(float));
-    float *iexp_im = gdft_take((size_t)(n * n) * sizeof(float));
-    float *eps_a_ax = gdft_take((size_t)natm * sizeof(float));
-    float *eps_a_sum = gdft_take_zeros((size_t)natm * sizeof(float));
+    double *evals_f = gdft_take((size_t)(ns * nmo) * sizeof(double));
+    double *iexp_re = gdft_take((size_t)(n * n) * sizeof(double));
+    double *iexp_im = gdft_take((size_t)(n * n) * sizeof(double));
+    double *eps_a_ax = gdft_take((size_t)natm * sizeof(double));
+    double *eps_a_sum = gdft_take_zeros((size_t)natm * sizeof(double));
     if (!fields || !rho_pack || !ao_atm || !evals_f || !iexp_re || !iexp_im || !eps_a_ax || !eps_a_sum) {
         gdft_arena_free(mark);
         if (g == &tmp_grid)
@@ -41,15 +41,15 @@ int gdft_diel_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     int status = gdft_xc_dens(&m->xc_basis, &g->xc_grid, job->bl, ns, 0, w->Ds_f, job->nthreads, fields);
     if (!status) {
         for (int s = 0; s < ns; s++)
-            memcpy(rho_pack + (size_t)s * (size_t)np, fields + (size_t)(s * 5) * (size_t)np, (size_t)np * sizeof(float));
-        const double vol = gdft_diel_volume(rho_pack, g->xc_grid.wts, NULL, np, ns, natm, 1.0e-3f, NULL); /* api double */
+            memcpy(rho_pack + (size_t)s * (size_t)np, fields + (size_t)(s * 5) * (size_t)np, (size_t)np * sizeof(double));
+        const double vol = gdft_diel_volume(rho_pack, g->xc_grid.wts, NULL, np, ns, natm, 1.0e-3, NULL); /* api double */
         spec->diel_volume = vol;
 
         for (int64_t mu = 0; mu < n; mu++)
             ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
         for (int s = 0; s < ns; s++) {
             for (int64_t k = 0; k < nmo; k++)
-                evals_f[(size_t)s * (size_t)nmo + (size_t)k] = (float)w->eps[(size_t)s * (size_t)n + (size_t)k];
+                evals_f[(size_t)s * (size_t)nmo + (size_t)k] = (double)w->eps[(size_t)s * (size_t)n + (size_t)k];
         }
         int64_t nocc[2] = { m->nel[0], m->nel[1] };
         const double q_len = 1.0e-3; /* api double */
@@ -71,9 +71,9 @@ int gdft_diel_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
             spec->diel_eps_inf = eps_sum / 3.0;
             const int cap = natm < 512 ? natm : 512;
             for (int a = 0; a < cap; a++)
-                spec->diel_eps_atm[a] = (double)(eps_a_sum[a] / 3.0f); /* api double */
+                spec->diel_eps_atm[a] = (double)(eps_a_sum[a] / 3.0); /* api double */
             if (job->ci && job->ci->r) {
-                float *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
+                double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
                 if (dip) {
                     spec->diel_eps_sos = gdft_diel_sos(job->bl, n, nmo, ns, nocc, w->C_f, evals_f, dip, vol, NULL);
                     free(dip);
@@ -97,8 +97,8 @@ int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     if (no <= 0)
         return 0;
 
-    float *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
-    float *ovlp = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
+    double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
+    double *ovlp = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
     if (!dip || !ovlp) {
         free(dip);
         free(ovlp);
@@ -106,24 +106,24 @@ int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     }
 
     const gdft_mark mark = gdft_arena_mark();
-    float *c_occ = gdft_take((size_t)(n * no) * sizeof(float));
-    float *lmo = gdft_take((size_t)(n * no) * sizeof(float));
-    float *pop = gdft_take((size_t)(no * natm) * sizeof(float));
+    double *c_occ = gdft_take((size_t)(n * no) * sizeof(double));
+    double *lmo = gdft_take((size_t)(n * no) * sizeof(double));
+    double *pop = gdft_take((size_t)(no * natm) * sizeof(double));
     int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
     int *ncent = gdft_take((size_t)no * sizeof(int));
     int *cent = gdft_take((size_t)(no * 2) * sizeof(int));
 
     for (int64_t mu = 0; mu < n; mu++) {
         ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
-        memcpy(c_occ + mu * no, w->C_f + mu * nmo, (size_t)no * sizeof(float));
+        memcpy(c_occ + mu * no, w->C_f + mu * nmo, (size_t)no * sizeof(double));
     }
 
-    float spread = 0.0f;
+    double spread = 0.0;
     int iters = 0;
-    int st = gdft_boys_localize(job->bl, n, no, c_occ, dip, 100, 1.0e-6f, lmo, NULL, &spread, &iters);
+    int st = gdft_boys_localize(job->bl, n, no, c_occ, dip, 100, 1.0e-6, lmo, NULL, &spread, &iters);
     if (st >= 0) {
         gdft_boys_mulliken_pop(job->bl, n, no, natm, ao_atm, lmo, ovlp, pop);
-        gdft_boys_assign_bonds(pop, no, natm, 0.2f, 2, ncent, cent);
+        gdft_boys_assign_bonds(pop, no, natm, 0.2, 2, ncent, cent);
         spec->boys_spread = (double)spread; /* api double */
         spec->boys_nocc = (int)no;
         spec->boys_iters = iters;
@@ -180,7 +180,7 @@ int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dre
         fn.hyb_lr = dp.hyb_lr;
         fn.omega = dp.omega;
 
-        float wt_buf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        double wt_buf[4] = { 0.0, 0.0, 0.0, 0.0 };
         if (kind == GDFT_DDH_SVWN || kind == GDFT_DDH_DS_SVWN || kind == GDFT_DDH_DDFT_VWN) {
             if (fn.xc.cnt < 2) {
                 ret = -2;

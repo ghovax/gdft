@@ -19,7 +19,7 @@ extern "C" {
  * @param[in] items Number of input rows.
  * @param[in] wid Row width (number of columns per row).
  */
-void gdft_grp_sum(float *out, int64_t grps, const int64_t *own, const float *rows, int64_t items, int64_t wid);
+void gdft_grp_sum(double *out, int64_t grps, const int64_t *own, const double *rows, int64_t items, int64_t wid);
 
 #ifdef __cplusplus
 }

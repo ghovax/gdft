@@ -60,14 +60,14 @@ void gdft_arena_arm(void) {
 /* Reductions that turn per-item rows into per-group rows, such as per-function gradient rows into per-atom rows. */
 
 /* Accumulate rows (items, width) into output (groups, width) by the owner of each row, zeroing the output first. */
-void gdft_grp_sum(float *out, int64_t grps, const int64_t *own, const float *rows, int64_t items,
+void gdft_grp_sum(double *out, int64_t grps, const int64_t *own, const double *rows, int64_t items,
     int64_t wid) {
     GDFT_SPAN_FN("runtime");
-    memset(out, 0, (size_t)(grps * wid) * sizeof(float));
+    memset(out, 0, (size_t)(grps * wid) * sizeof(double));
     for (int64_t item = 0; item < items; item++) {
         const int64_t grp = own[item];
-        const float *restrict src = rows + item * wid;
-        float *restrict tgt = out + grp * wid;
+        const double *restrict src = rows + item * wid;
+        double *restrict tgt = out + grp * wid;
 #pragma omp simd
         for (int64_t col = 0; col < wid; col++)
             tgt[col] += src[col];

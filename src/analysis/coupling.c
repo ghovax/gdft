@@ -7,26 +7,26 @@
 #include <math.h>
 #include <string.h>
 
-static void _strip_and_norm(const gdft_blas *blas, int64_t n, int64_t m, const float *restrict c_in,
-    const float *restrict s_mon, const int8_t *restrict cap_mask, float *restrict c_out) {
-    memcpy(c_out, c_in, (size_t)(n * m) * sizeof(float));
+static void _strip_and_norm(const gdft_blas *blas, int64_t n, int64_t m, const double *restrict c_in,
+    const double *restrict s_mon, const int8_t *restrict cap_mask, double *restrict c_out) {
+    memcpy(c_out, c_in, (size_t)(n * m) * sizeof(double));
     if (!cap_mask)
         return;
     for (int64_t i = 0; i < n; i++) {
         if (cap_mask[i])
-            memset(c_out + i * m, 0, (size_t)m * sizeof(float));
+            memset(c_out + i * m, 0, (size_t)m * sizeof(double));
     }
     if (!s_mon)
         return;
     const gdft_mark mark = gdft_arena_mark();
-    float *sc = gdft_take((size_t)(n * m) * sizeof(float));
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0f, s_mon, n, c_out, m, 0.0f, sc, m);
+    double *sc = gdft_take((size_t)(n * m) * sizeof(double));
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, s_mon, n, c_out, m, 0.0, sc, m);
     for (int64_t j = 0; j < m; j++) {
-        float norm2 = 0.0f;
+        double norm2 = 0.0;
         for (int64_t i = 0; i < n; i++)
             norm2 += c_out[i * m + j] * sc[i * m + j];
-        if (norm2 > 1.0e-12f) {
-            const float inv = 1.0f / sqrtf(norm2);
+        if (norm2 > 1.0e-12) {
+            const double inv = 1.0 / sqrt(norm2);
             for (int64_t i = 0; i < n; i++)
                 c_out[i * m + j] *= inv;
         }
@@ -34,11 +34,11 @@ static void _strip_and_norm(const gdft_blas *blas, int64_t n, int64_t m, const f
     gdft_arena_free(mark);
 }
 
-int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const float *restrict ca,
-    const float *restrict ea, const float *restrict sa, const int8_t *restrict cap_mask_a, int64_t nb, int64_t mb,
-    const float *restrict cb, const float *restrict eb, const float *restrict sb, const int8_t *restrict cap_mask_b,
-    int64_t nab, const float *restrict f_ab, const float *restrict s_ab, float *restrict h_out,
-    float *restrict s_out, float *restrict jeff_out, float *restrict heff_out) {
+int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const double *restrict ca,
+    const double *restrict ea, const double *restrict sa, const int8_t *restrict cap_mask_a, int64_t nb, int64_t mb,
+    const double *restrict cb, const double *restrict eb, const double *restrict sb, const int8_t *restrict cap_mask_b,
+    int64_t nab, const double *restrict f_ab, const double *restrict s_ab, double *restrict h_out,
+    double *restrict s_out, double *restrict jeff_out, double *restrict heff_out) {
     GDFT_SPAN_FN("analysis");
     if (!blas || !ca || !cb || !f_ab || !s_ab || !h_out || !s_out || !jeff_out || na <= 0 || ma <= 0 || nb <= 0
         || mb <= 0 || nab <= 0)
@@ -55,62 +55,62 @@ int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const flo
     const int64_t ntot = na + nb;
     const int64_t mtot = ma + mb;
 
-    float *ca_w = gdft_take((size_t)(na * ma) * sizeof(float));
-    float *cb_w = gdft_take((size_t)(nb * mb) * sizeof(float));
+    double *ca_w = gdft_take((size_t)(na * ma) * sizeof(double));
+    double *cb_w = gdft_take((size_t)(nb * mb) * sizeof(double));
     _strip_and_norm(blas, na, ma, ca, sa, cap_mask_a, ca_w);
     _strip_and_norm(blas, nb, mb, cb, sb, cap_mask_b, cb_w);
 
     /* Build compact block-diagonal C_blk of shape (nab x mtot) skipping cap rows directly */
-    float *c_blk = gdft_take_zeros((size_t)(nab * mtot) * sizeof(float));
+    double *c_blk = gdft_take_zeros((size_t)(nab * mtot) * sizeof(double));
     int64_t row = 0;
     for (int64_t i = 0; i < na; i++) {
         if (cap_mask_a && cap_mask_a[i])
             continue;
-        memcpy(c_blk + row * mtot, ca_w + i * ma, (size_t)ma * sizeof(float));
+        memcpy(c_blk + row * mtot, ca_w + i * ma, (size_t)ma * sizeof(double));
         row++;
     }
     for (int64_t i = 0; i < nb; i++) {
         if (cap_mask_b && cap_mask_b[i])
             continue;
-        memcpy(c_blk + row * mtot + ma, cb_w + i * mb, (size_t)mb * sizeof(float));
+        memcpy(c_blk + row * mtot + ma, cb_w + i * mb, (size_t)mb * sizeof(double));
         row++;
     }
     (void)ntot;
 
-    float *tmp = gdft_take((size_t)(nab * mtot) * sizeof(float));
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nab, mtot, nab, 1.0f, f_ab, nab, c_blk, mtot, 0.0f, tmp, mtot);
-    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, mtot, mtot, nab, 1.0f, c_blk, mtot, tmp, mtot, 0.0f, h_out, mtot);
+    double *tmp = gdft_take((size_t)(nab * mtot) * sizeof(double));
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nab, mtot, nab, 1.0, f_ab, nab, c_blk, mtot, 0.0, tmp, mtot);
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mtot, mtot, nab, 1.0, c_blk, mtot, tmp, mtot, 0.0, h_out, mtot);
 
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nab, mtot, nab, 1.0f, s_ab, nab, c_blk, mtot, 0.0f, tmp, mtot);
-    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, mtot, mtot, nab, 1.0f, c_blk, mtot, tmp, mtot, 0.0f, s_out, mtot);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nab, mtot, nab, 1.0, s_ab, nab, c_blk, mtot, 0.0, tmp, mtot);
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mtot, mtot, nab, 1.0, c_blk, mtot, tmp, mtot, 0.0, s_out, mtot);
 
     /* If monomer orbital energies are provided, enforce exact monomer diagonal blocks (matching lotus) */
     if (ea) {
         for (int64_t i = 0; i < ma; i++) {
             for (int64_t j = 0; j < ma; j++) {
-                h_out[i * mtot + j] = (i == j) ? ea[i] : 0.0f;
-                s_out[i * mtot + j] = (i == j) ? 1.0f : 0.0f;
+                h_out[i * mtot + j] = (i == j) ? ea[i] : 0.0;
+                s_out[i * mtot + j] = (i == j) ? 1.0 : 0.0;
             }
         }
     }
     if (eb) {
         for (int64_t i = 0; i < mb; i++) {
             for (int64_t j = 0; j < mb; j++) {
-                h_out[(ma + i) * mtot + (ma + j)] = (i == j) ? eb[i] : 0.0f;
-                s_out[(ma + i) * mtot + (ma + j)] = (i == j) ? 1.0f : 0.0f;
+                h_out[(ma + i) * mtot + (ma + j)] = (i == j) ? eb[i] : 0.0;
+                s_out[(ma + i) * mtot + (ma + j)] = (i == j) ? 1.0 : 0.0;
             }
         }
     }
 
     /* Pairwise Valeev-Bredas effective transfer integrals J_eff[i, j] */
     for (int64_t i = 0; i < ma; i++) {
-        const float ei = h_out[i * mtot + i];
+        const double ei = h_out[i * mtot + i];
         for (int64_t j = 0; j < mb; j++) {
-            const float ej = h_out[(ma + j) * mtot + (ma + j)];
-            const float hij = h_out[i * mtot + (ma + j)];
-            const float sij = s_out[i * mtot + (ma + j)];
-            const float denom = 1.0f - sij * sij;
-            jeff_out[i * mb + j] = fabsf(denom) > 1.0e-12f ? (hij - 0.5f * (ei + ej) * sij) / denom : 0.0f;
+            const double ej = h_out[(ma + j) * mtot + (ma + j)];
+            const double hij = h_out[i * mtot + (ma + j)];
+            const double sij = s_out[i * mtot + (ma + j)];
+            const double denom = 1.0 - sij * sij;
+            jeff_out[i * mb + j] = fabs(denom) > 1.0e-12 ? (hij - 0.5 * (ei + ej) * sij) / denom : 0.0;
         }
     }
 
@@ -125,37 +125,37 @@ int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const flo
             gdft_arena_free(mark);
             return -3;
         }
-        float *v = gdft_take(mm * sizeof(float));
-        float *vs = gdft_take(mm * sizeof(float));
-        float *smh = gdft_take(mm * sizeof(float));
-        float *t2 = gdft_take(mm * sizeof(float));
+        double *v = gdft_take(mm * sizeof(double));
+        double *vs = gdft_take(mm * sizeof(double));
+        double *smh = gdft_take(mm * sizeof(double));
+        double *t2 = gdft_take(mm * sizeof(double));
         for (int64_t k = 0; k < mtot; k++) {
             if (wd[k] <= 1.0e-10) {
                 gdft_arena_free(mark);
                 return -4;
             }
-            const float inv_sq = (float)(1.0 / sqrt(wd[k]));
+            const double inv_sq = (double)(1.0 / sqrt(wd[k]));
             for (int64_t j = 0; j < mtot; j++) {
-                const float vj = (float)sd[k * mtot + j];
+                const double vj = (double)sd[k * mtot + j];
                 v[k * mtot + j] = vj;
                 vs[k * mtot + j] = vj * inv_sq;
             }
         }
-        blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, mtot, mtot, mtot, 1.0f, v, mtot, vs, mtot, 0.0f, smh, mtot);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mtot, mtot, mtot, 1.0f, smh, mtot, h_out, mtot, 0.0f, t2, mtot);
-        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mtot, mtot, mtot, 1.0f, t2, mtot, smh, mtot, 0.0f, heff_out, mtot);
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mtot, mtot, mtot, 1.0, v, mtot, vs, mtot, 0.0, smh, mtot);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mtot, mtot, mtot, 1.0, smh, mtot, h_out, mtot, 0.0, t2, mtot);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mtot, mtot, mtot, 1.0, t2, mtot, smh, mtot, 0.0, heff_out, mtot);
     }
 
     gdft_arena_free(mark);
     return 0;
 }
 
-int64_t gdft_coupling_prune(int nfrag, const int64_t *restrict frag_nmo, const float *restrict h_in,
-    const float *restrict s_in, float thresh, int8_t *restrict keep_mask, float *restrict h_out,
-    float *restrict s_out) {
+int64_t gdft_coupling_prune(int nfrag, const int64_t *restrict frag_nmo, const double *restrict h_in,
+    const double *restrict s_in, double thresh, int8_t *restrict keep_mask, double *restrict h_out,
+    double *restrict s_out) {
     if (!frag_nmo || !h_in || !s_in || !keep_mask || !h_out || !s_out || nfrag <= 0)
         return -1;
-    const float cut = thresh > 0.0f ? thresh : 0.15f;
+    const double cut = thresh > 0.0 ? thresh : 0.15;
     int64_t ntot = 0;
     for (int f = 0; f < nfrag; f++) {
         if (frag_nmo[f] < 0)
@@ -180,7 +180,7 @@ int64_t gdft_coupling_prune(int nfrag, const int64_t *restrict frag_nmo, const f
         for (int64_t j = i + 1; j < ntot; j++) {
             if (orb_frag[i] == orb_frag[j])
                 continue;
-            if (fabsf(s_in[i * ntot + j]) > cut) {
+            if (fabs(s_in[i * ntot + j]) > cut) {
                 keep_mask[i] = 0;
                 keep_mask[j] = 0;
             }

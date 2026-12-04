@@ -44,10 +44,10 @@ static int posthf_point(int func_id, const char *method, const char *a, const ch
 }
 
 static void cap_cc1(gdft_job *job) { job->cc_maxcyc = 1; }
-static void tol_cc_huge(gdft_job *job) { job->cc_tol = 10.0f; }
+static void tol_cc_huge(gdft_job *job) { job->cc_tol = 10.0; }
 static void cap_eom1(gdft_job *job) { job->eom_maxcyc = 1; }
 static void cap_cas1(gdft_job *job) { job->cas_maxcyc = 1; }
-static void tol_cas_huge(gdft_job *job) { job->cas_conv = 1e10f; }
+static void tol_cas_huge(gdft_job *job) { job->cas_conv = 1e10; }
 static void nroot_one(gdft_job *job) { job->cas_nroot = 1; }
 static void nroot_two(gdft_job *job) { job->cas_nroot = 2; }
 static void nroot_over(gdft_job *job) { job->cas_nroot = 5; } /* H2 CAS(2,2) spans 4 determinants */
@@ -99,7 +99,7 @@ static void t_drv_eom_caps(void) {
         return;
     gdft_job job;
     ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
-    job.eom_conv = 10.0f;
+    job.eom_conv = 10.0;
     gdft_state st[4];
     gdft_res res = { .states = st, .state_cap = 4 };
     ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
@@ -688,7 +688,7 @@ static void t_drv_cc_grad_cas(void) {
         gdft_job job;
         ASSERT_EQ(g16_job_init(&job, &cin, hf, 2, err, sizeof(err)), 0);
         job.cas_maxcyc = 2;
-        job.cas_conv = 1.0f;
+        job.cas_conv = 1.0;
         job.cas_nroot = 2;
         gdft_res res = { 0 };
         ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);

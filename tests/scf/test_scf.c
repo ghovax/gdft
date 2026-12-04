@@ -51,32 +51,32 @@ int main(void) {
     ASSERT_NEAR(max_err, 0.0, 1e-12);
 
     /* Float32 path + trace_product + sum_spins + max_abs */
-    float S_f[9], F_f[9], X_f[9], C_f[9], E_f[3], D_f[9], fac_f[3];
+    double S_f[9], F_f[9], X_f[9], C_f[9], E_f[3], D_f[9], fac_f[3];
     for (int i = 0; i < 9; i++) {
-        S_f[i] = (float)S[i];
-        F_f[i] = (float)F[i];
+        S_f[i] = (double)S[i];
+        F_f[i] = (double)F[i];
     }
-    ASSERT_EQ(gdft_scf_orth_f(&bl, 3, S_f, 1e-6f, X_f), 3);
+    ASSERT_EQ(gdft_scf_orth_f(&bl, 3, S_f, 1e-6, X_f), 3);
     ASSERT_EQ(gdft_scf_diag_f(&bl, 1, 3, 3, F_f, X_f, C_f, E_f), 0);
-    const float wt_f[1] = { sqrtf(2.0f) };
+    const double wt_f[1] = { sqrt(2.0) };
     gdft_scf_dens_f(&bl, 3, 3, 1, C_f, occ_idx, wt_f, fac_f, D_f);
     double nelec = gdft_scf_tr_f(9, D_f, S_f);
     ASSERT_NEAR(nelec, 2.0, 1e-5);
-    ASSERT_NEAR(gdft_scf_max_f(9, F_f), 1.2f, 1e-6);
+    ASSERT_NEAR(gdft_scf_max_f(9, F_f), 1.2, 1e-6);
 
-    float spin_pair[2 * 4] = { 1, 2, 3, 4, 5, 6, 7, 8 }, spin_sum[4] = { 0 };
+    double spin_pair[2 * 4] = { 1, 2, 3, 4, 5, 6, 7, 8 }, spin_sum[4] = { 0 };
     gdft_scf_sspin_f(2, 4, spin_pair, spin_sum);
-    ASSERT_NEAR(spin_sum[0], 6.0f, 1e-6);
-    ASSERT_NEAR(spin_sum[3], 12.0f, 1e-6);
+    ASSERT_NEAR(spin_sum[0], 6.0, 1e-6);
+    ASSERT_NEAR(spin_sum[3], 12.0, 1e-6);
 
     /* Level shift & orth_occ */
-    float f_sh[9] = { 0 };
-    gdft_scf_lsh_f(&bl, 1, 3, F_f, D_f, S_f, 0.5f, 2.0f, f_sh);
+    double f_sh[9] = { 0 };
+    gdft_scf_lsh_f(&bl, 1, 3, F_f, D_f, S_f, 0.5, 2.0, f_sh);
     for (int i = 0; i < 3; i++)
         for (int j = i + 1; j < 3; j++)
             ASSERT_NEAR(f_sh[i * 3 + j], f_sh[j * 3 + i], 1e-5);
 
-    float C_orth[9] = { 0 };
+    double C_orth[9] = { 0 };
     ASSERT_EQ(gdft_scf_oocc_f(&bl, 3, 3, 1, C_f, S_f, C_orth), 0);
 
     /* Triangular transpose multiply: X <- R^T * X */
@@ -98,12 +98,12 @@ int main(void) {
     ASSERT_NEAR(vout[1], 3.0, 1e-10);
     ASSERT_NEAR(vout[2], 4.5, 1e-10);
     /* Float DIIS, grad_f (nspin=2), diag_f/d (nspin=2), orth_occ_f (occ=0) */
-    float fv0[3] = { 1.0f, 2.0f, 3.0f }, fv1[3] = { 2.0f, 4.0f, 6.0f };
-    float fe0[3] = { 1.0f, 0.0f, 0.0f }, fe1[3] = { -1.0f, 0.0f, 0.0f };
-    const float *fvs[2] = { fv0, fv1 }, *fes[2] = { fe0, fe1 };
-    float fvout[3] = { 0 };
+    double fv0[3] = { 1.0, 2.0, 3.0 }, fv1[3] = { 2.0, 4.0, 6.0 };
+    double fe0[3] = { 1.0, 0.0, 0.0 }, fe1[3] = { -1.0, 0.0, 0.0 };
+    const double *fvs[2] = { fv0, fv1 }, *fes[2] = { fe0, fe1 };
+    double fvout[3] = { 0 };
     ASSERT_EQ(gdft_scf_diis_f(&bl, 2, 3, 3, fvs, fes, fvout), 0);
-    ASSERT_NEAR(fvout[0], 1.5f, 1e-5);
+    ASSERT_NEAR(fvout[0], 1.5, 1e-5);
 
     /* DIIS with collinear errors takes the small-eigenvalue cutoff path and stays finite */
     double w0[3] = { 1.0, 0.0, 0.0 }, w1[3] = { 0.0, 1.0, 0.0 };
@@ -222,7 +222,7 @@ int main(void) {
      * measurably. Fail-if-unread: if the SCF call site stopped consulting job->int_acc2e through this
      * mapper, the default-identity below breaks. */
     gdft_job jq = { 0 };
-    ASSERT_NEAR(gdft_cosx_pair_tol(&jq), 1e-7, 0.0);
+    ASSERT_NEAR(gdft_cosx_pair_tol(&jq), 1e-12, 0.0);
     jq.int_acc2e = 1e-9;
     ASSERT_NEAR(gdft_cosx_pair_tol(&jq), 1e-9, 0.0);
 
@@ -250,12 +250,12 @@ int main(void) {
 
     /* ECPAcc kernel: tighter screen drops weak radial shells measurably (|1e-9|,|1e-6|,|1| kept at 1e-12;
      * only |1| survives 1e-6, since the comparison is strict). */
-    float erad[4] = { 0.5f, 1.0f, 2.0f, 4.0f }, erwt[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    float eloc[4] = { 1e-13f, 1e-9f, 1e-6f, 1.0f }, eproj[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    float eshr[4], eshw[4], elstr[4], estr[4];
+    double erad[4] = { 0.5, 1.0, 2.0, 4.0 }, erwt[4] = { 1.0, 1.0, 1.0, 1.0 };
+    double eloc[4] = { 1e-13, 1e-9, 1e-6, 1.0 }, eproj[4] = { 0.0, 0.0, 0.0, 0.0 };
+    double eshr[4], eshw[4], elstr[4], estr[4];
     int8_t eact[4];
-    ASSERT_EQ(gdft_ecp_act(erad, erwt, 4, eloc, eproj, 1, 1e-12f, eshr, eshw, elstr, eact, estr, 1), 3);
-    ASSERT_EQ(gdft_ecp_act(erad, erwt, 4, eloc, eproj, 1, 1e-6f, eshr, eshw, elstr, eact, estr, 1), 1);
+    ASSERT_EQ(gdft_ecp_act(erad, erwt, 4, eloc, eproj, 1, 1e-12, eshr, eshw, elstr, eact, estr, 1), 3);
+    ASSERT_EQ(gdft_ecp_act(erad, erwt, 4, eloc, eproj, 1, 1e-6, eshr, eshw, elstr, eact, estr, 1), 1);
 
     /* BasisTransform kernel: the LINDEP tolerance decides whether the near-null direction (eigenvalue
      * 5e-10) survives orthogonalization. */
@@ -263,19 +263,19 @@ int main(void) {
     double ox[4] = { 0.0, 0.0, 0.0, 0.0 };
     ASSERT_EQ(gdft_scf_orth_d(&bl, 2, olt, 1e-7, ox, NULL), 1);
     ASSERT_EQ(gdft_scf_orth_d(&bl, 2, olt, 1e-12, ox, NULL), 2);
-    ASSERT_NEAR(fvout[1], 3.0f, 1e-5);
+    ASSERT_NEAR(fvout[1], 3.0, 1e-5);
 
-    const float fock2f[8] = { 1.0f, 0.2f, 0.2f, 2.0f, 0.5f, -0.1f, -0.1f, 1.5f };
-    const float x2f[8] = { 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f };
-    const float ovlp2f[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
-    const float dm2f[8] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
-    float coeff2f[8] = { 0 }, evals2f[4] = { 0 }, grad2f[8] = { 0 };
+    const double fock2f[8] = { 1.0, 0.2, 0.2, 2.0, 0.5, -0.1, -0.1, 1.5 };
+    const double x2f[8] = { 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0 };
+    const double ovlp2f[4] = { 1.0, 0.0, 0.0, 1.0 };
+    const double dm2f[8] = { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0 };
+    double coeff2f[8] = { 0 }, evals2f[4] = { 0 }, grad2f[8] = { 0 };
     ASSERT_EQ(gdft_scf_diag_f(&bl, 2, 2, 2, fock2f, x2f, coeff2f, evals2f), 0);
     ASSERT_TRUE(evals2f[0] < evals2f[1] && evals2f[2] < evals2f[3]);
     gdft_scf_grad_f(&bl, 2, 2, 2, fock2f, dm2f, ovlp2f, x2f, grad2f);
-    ASSERT_NEAR(grad2f[0], 0.0f, 1e-6);
-    ASSERT_NEAR(grad2f[1], -0.2f, 1e-5);
-    ASSERT_NEAR(grad2f[2], 0.2f, 1e-5);
+    ASSERT_NEAR(grad2f[0], 0.0, 1e-6);
+    ASSERT_NEAR(grad2f[1], -0.2, 1e-5);
+    ASSERT_NEAR(grad2f[2], 0.2, 1e-5);
 
     const double fock2d[8] = { 1.0, 0.2, 0.2, 2.0, 0.5, -0.1, -0.1, 1.5 };
     const double x2d[8] = { 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0 };
@@ -283,18 +283,18 @@ int main(void) {
     ASSERT_EQ(gdft_scf_diag_d(&bl, 2, 2, 2, fock2d, x2d, coeff2d, evals2d), 0);
     ASSERT_TRUE(evals2d[0] < evals2d[1] && evals2d[2] < evals2d[3]);
 
-    float orth0[4] = { 0 };
+    double orth0[4] = { 0 };
     ASSERT_EQ(gdft_scf_oocc_f(&bl, 2, 2, 0, x2f, ovlp2f, orth0), 0);
-    ASSERT_NEAR(orth0[0], 1.0f, 1e-6);
+    ASSERT_NEAR(orth0[0], 1.0, 1e-6);
 
     /* ROKS effective Fock & gradient (n=3, m=3, closed=1, open_stop=2) */
-    const float fa3[9] = { 1.0f, 0.1f, 0.2f, 0.1f, 2.0f, 0.3f, 0.2f, 0.3f, 3.0f };
-    const float fb3[9] = { 1.2f, 0.2f, 0.1f, 0.2f, 2.5f, 0.4f, 0.1f, 0.4f, 3.2f };
-    const float id3[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    float eff3[9] = { 0 }, roks_err[9] = { 0 };
+    const double fa3[9] = { 1.0, 0.1, 0.2, 0.1, 2.0, 0.3, 0.2, 0.3, 3.0 };
+    const double fb3[9] = { 1.2, 0.2, 0.1, 0.2, 2.5, 0.4, 0.1, 0.4, 3.2 };
+    const double id3[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    double eff3[9] = { 0 }, roks_err[9] = { 0 };
     gdft_scf_roks_f(&bl, 3, 3, 1, 2, fa3, fb3, id3, id3, id3, eff3, roks_err);
     for (int i = 0; i < 3; i++) {
-        ASSERT_NEAR(roks_err[i * 3 + i], 0.0f, 1e-6);
+        ASSERT_NEAR(roks_err[i * 3 + i], 0.0, 1e-6);
         for (int j = 0; j < i; j++) {
             ASSERT_NEAR(eff3[i * 3 + j], eff3[j * 3 + i], 1e-6);
             ASSERT_NEAR(roks_err[i * 3 + j], -roks_err[j * 3 + i], 1e-6);
@@ -302,8 +302,8 @@ int main(void) {
     }
 
     /* DF exchange (gdft_df_ex_f) */
-    const float df_facs[8] = { 1.0f, 0.0f, 0.0f, 0.5f, 0.0f, 1.0f, 1.0f, 0.0f };
-    const float df_c[2] = { 1.0f, 1.0f };
+    const double df_facs[8] = { 1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 1.0, 0.0 };
+    const double df_c[2] = { 1.0, 1.0 };
     double df_ex[4] = { 0 };
     ASSERT_EQ(gdft_df_ex_f(&bl, 2, 2, 1, df_facs, df_c, 1, 1, df_ex), 0);
     ASSERT_NEAR(df_ex[0], 2.0, 1e-5);
@@ -312,25 +312,25 @@ int main(void) {
 
     /* COSX vecs, acc, sym, scr_pairs */
     const int64_t cosx_idx[2] = { 0, 1 };
-    const float cosx_vals[6] = { 1.0f, 0.5f, 0.2f, 0.1f, 1.0f, 0.3f };
-    const float cosx_df[6] = { 0.8f, 0.4f, 0.1f, 0.2f, 0.9f, 0.4f };
-    const float cosx_wts[3] = { 0.5f, 0.5f, 0.5f };
-    float cosx_vecs[2 * 2 * 2 * 3] = { 0 };
+    const double cosx_vals[6] = { 1.0, 0.5, 0.2, 0.1, 1.0, 0.3 };
+    const double cosx_df[6] = { 0.8, 0.4, 0.1, 0.2, 0.9, 0.4 };
+    const double cosx_wts[3] = { 0.5, 0.5, 0.5 };
+    double cosx_vecs[2 * 2 * 2 * 3] = { 0 };
     gdft_cosx_vecs(&bl, 2, 2, 2, 3, dm2f, cosx_idx, cosx_vals, cosx_df, cosx_vecs);
-    float cosx_out[8] = { 0 };
+    double cosx_out[8] = { 0 };
     gdft_cosx_acc(&bl, 2, 2, 2, 3, cosx_idx, cosx_vals, cosx_df, cosx_wts, cosx_vecs, cosx_out);
     gdft_cosx_sym(2, 2, cosx_out);
     ASSERT_NEAR(cosx_out[1], cosx_out[2], 1e-6);
     const int64_t fn_sh[2] = { 0, 1 }, sh0[3] = { 0, 0, 1 }, sh1[3] = { 0, 1, 1 };
-    const float pbounds[4] = { 1.0f, 0.5f, 0.5f, 1.0f }; /* (nshells, nshells) */
+    const double pbounds[4] = { 1.0, 0.5, 0.5, 1.0 }; /* (nshells, nshells) */
     int64_t kept0[3] = { 0 }, kept1[3] = { 0 };
-    int64_t nkept = gdft_cosx_pairs(4, 2, 3, cosx_vecs, 2, fn_sh, 3, sh0, sh1, pbounds, 1e-4f, kept0, kept1);
+    int64_t nkept = gdft_cosx_pairs(4, 2, 3, cosx_vecs, 2, fn_sh, 3, sh0, sh1, pbounds, 1e-4, kept0, kept1);
     ASSERT_TRUE(nkept > 0 && nkept <= 3);
 
     /* sum_spins nspin=0 branch */
-    float sum_dummy[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+    double sum_dummy[4] = { 1.0, 2.0, 3.0, 4.0 };
     gdft_scf_sspin_f(0, 4, sum_dummy, sum_dummy);
-    ASSERT_NEAR(sum_dummy[0], 1.0f, 1e-6);
+    ASSERT_NEAR(sum_dummy[0], 1.0, 1e-6);
 
     /* Oscillatory fixed-point pin (stretched-bond proxy: the error flips sign each cycle, the
      * DIIS failure mode of dissociating UHF). Map f(x) = -x + 0.5 (x* = 0.25) is exactly linear,
@@ -358,31 +358,31 @@ int main(void) {
     ASSERT_NEAR(qx[1], 0.25, 1e-9);
 
     /* Level shift, UHF two-channel form: symmetric inputs must remain Hermitian per channel. */
-    float f2ch[18], d2ch[18] = { 0 }, sov3[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, o2ch[18] = { 0 };
+    double f2ch[18], d2ch[18] = { 0 }, sov3[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, o2ch[18] = { 0 };
     for (int i = 0; i < 18; i++)
-        f2ch[i] = (float)(i + 1) * 0.1f;
+        f2ch[i] = (double)(i + 1) * 0.1;
     for (int sch = 0; sch < 2; sch++)
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < i; j++)
                 f2ch[sch * 9 + j * 3 + i] = f2ch[sch * 9 + i * 3 + j];
-    gdft_scf_lsh_f(&bl, 2, 3, f2ch, d2ch, sov3, 0.5f, 2.0f, o2ch);
+    gdft_scf_lsh_f(&bl, 2, 3, f2ch, d2ch, sov3, 0.5, 2.0, o2ch);
     for (int sch = 0; sch < 2; sch++)
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < i; j++)
                 ASSERT_NEAR(o2ch[sch * 9 + i * 3 + j], o2ch[sch * 9 + j * 3 + i], 1e-6);
     for (int i = 0; i < 18; i++)
-        ASSERT_NEAR(o2ch[i], f2ch[i] + ((i % 9) % 4 == 0 ? 0.5f : 0.0f), 1e-6);
+        ASSERT_NEAR(o2ch[i], f2ch[i] + ((i % 9) % 4 == 0 ? 0.5 : 0.0), 1e-6);
 
     /* ROKS all-open partition (closed=0: high-spin-atom kernel analog with no closed shell).
      * The effective Fock stays symmetric and the orbital gradient vanishes bit-identically. */
-    float ropen_eff[9] = { 0 }, ropen_err[9] = { 0 };
+    double ropen_eff[9] = { 0 }, ropen_err[9] = { 0 };
     gdft_scf_roks_f(&bl, 3, 3, 0, 3, fa3, fb3, id3, id3, id3, ropen_eff, ropen_err);
     for (int i = 0; i < 3; i++) {
-        ASSERT_NEAR(ropen_err[i * 3 + i], 0.0f, 1e-6);
+        ASSERT_NEAR(ropen_err[i * 3 + i], 0.0, 1e-6);
         for (int j = 0; j < i; j++) {
             ASSERT_NEAR(ropen_eff[i * 3 + j], ropen_eff[j * 3 + i], 1e-6);
-            ASSERT_NEAR(ropen_err[i * 3 + j], 0.0f, 1e-6);
-            ASSERT_NEAR(ropen_err[j * 3 + i], 0.0f, 1e-6);
+            ASSERT_NEAR(ropen_err[i * 3 + j], 0.0, 1e-6);
+            ASSERT_NEAR(ropen_err[j * 3 + i], 0.0, 1e-6);
         }
     }
 
@@ -416,13 +416,13 @@ int main(void) {
      * eigenvalues and eigenvectors unchanged, so (eps_sh[lumo] - eps_sh[homo] - b) == true_gap. */
     double f_conv[9] = { -1.0, 0.0, 0.0, 0.0, 0.015, 0.0, 0.0, 0.0, 0.5 };
     double d_conv[9] = { 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-    float f_sh_in[9], d_sh_in[9], s_sh_in[9], f_sh_out[9];
+    double f_sh_in[9], d_sh_in[9], s_sh_in[9], f_sh_out[9];
     for (int i = 0; i < 9; i++) {
-        f_sh_in[i] = (float)f_conv[i];
-        d_sh_in[i] = (float)d_conv[i];
-        s_sh_in[i] = (float)id3[i];
+        f_sh_in[i] = (double)f_conv[i];
+        d_sh_in[i] = (double)d_conv[i];
+        s_sh_in[i] = (double)id3[i];
     }
-    gdft_scf_lsh_f(&bl, 1, 3, f_sh_in, d_sh_in, s_sh_in, 0.35f, 2.0f, f_sh_out);
+    gdft_scf_lsh_f(&bl, 1, 3, f_sh_in, d_sh_in, s_sh_in, 0.35, 2.0, f_sh_out);
     double f_sh_d[9], c_sh_d[9], e_sh_d[3];
     for (int i = 0; i < 9; i++)
         f_sh_d[i] = (double)f_sh_out[i];
@@ -438,17 +438,17 @@ int main(void) {
 
     /* Embedded float32 ML SCF controller: finite outputs in (0, 1), activates shift on small-gap stall,
      * stays quiet on healthy monotonic large-gap convergence. */
-    const float feat_ok[12] = { -1.0f, -0.75f, -1.0f, -0.02f, 0.0f, 3.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.15f };
-    const float feat_sg[12] = { -0.6f, -0.6f, 0.0f, 0.0f, 0.0f, 0.15f, 0.0f, 0.0f, 1.0f, 0.75f, 0.0f, 0.5f };
+    const float feat_ok[12] = { -1.0, -0.75, -1.0, -0.02, 0.0, 3.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.15 };
+    const float feat_sg[12] = { -0.6, -0.6, 0.0, 0.0, 0.0, 0.15, 0.0, 0.0, 1.0, 0.75, 0.0, 0.5 };
     float out_ok[4] = { 0 }, out_sg[4] = { 0 };
     gdft_scf_ctrl_f(feat_ok, out_ok);
     gdft_scf_ctrl_f(feat_sg, out_sg);
     for (int i = 0; i < 4; i++) {
-        ASSERT_TRUE(isfinite(out_ok[i]) && out_ok[i] > 0.0f && out_ok[i] < 1.0f);
-        ASSERT_TRUE(isfinite(out_sg[i]) && out_sg[i] > 0.0f && out_sg[i] < 1.0f);
+        ASSERT_TRUE(isfinite(out_ok[i]) && out_ok[i] > 0.0 && out_ok[i] < 1.0);
+        ASSERT_TRUE(isfinite(out_sg[i]) && out_sg[i] > 0.0 && out_sg[i] < 1.0);
     }
-    ASSERT_TRUE(out_ok[2] < 0.3f);
-    ASSERT_TRUE(out_sg[2] > 0.5f);
+    ASSERT_TRUE(out_ok[2] < 0.3);
+    ASSERT_TRUE(out_sg[2] > 0.5);
 
     /* Adversarial in-memory SCF stress: near-singular collinear DIIS + negative-gap level shift. */
     {
@@ -465,11 +465,11 @@ int main(void) {
         ASSERT_TRUE(isfinite(col_out) && fabs(col_out + 2.5) < 1e-4);
 
         /* Negative-gap 3x3 Fock matrix shifted by b=0.35 restores positive gap > 0.30. */
-        float f_neg[9] = { -0.50f, 0.0f, 0.0f, 0.0f, -0.55f, 0.0f, 0.0f, 0.0f, 0.40f };
-        float d_neg[9] = { 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float s_id[9] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
-        float f_neg_out[9];
-        gdft_scf_lsh_f(&bl, 1, 3, f_neg, d_neg, s_id, 0.35f, 2.0f, f_neg_out);
+        double f_neg[9] = { -0.50, 0.0, 0.0, 0.0, -0.55, 0.0, 0.0, 0.0, 0.40 };
+        double d_neg[9] = { 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+        double s_id[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+        double f_neg_out[9];
+        gdft_scf_lsh_f(&bl, 1, 3, f_neg, d_neg, s_id, 0.35, 2.0, f_neg_out);
         double fn_d[9], cn_d[9], en_d[3];
         for (int i = 0; i < 9; i++)
             fn_d[i] = (double)f_neg_out[i];

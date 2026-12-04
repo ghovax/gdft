@@ -27,10 +27,10 @@ typedef struct {
     double hyb_x; /**< Full Coulomb HF exchange weight (a_0 + a_sr for erfc-screened hybrids). */
     double hyb_lr; /**< Long-range erf(omega r)/r HF exchange weight (-a_sr for erfc-screened hybrids). */
     double omega; /**< Range-separation parameter omega in bohr^-1 (0 for global hybrids). */
-    float w_slater; /**< Slater LDA exchange weight. */
-    float w_b88; /**< Becke88 GGA exchange weight. */
-    float w_vwn; /**< VWN5 LDA correlation weight. */
-    float w_lyp; /**< LYP GGA correlation weight. */
+    double w_slater; /**< Slater LDA exchange weight. */
+    double w_b88; /**< Becke88 GGA exchange weight. */
+    double w_vwn; /**< VWN5 LDA correlation weight. */
+    double w_lyp; /**< LYP GGA correlation weight. */
     double k_f; /**< Fermi wavevector k_F = (3 pi^2 rho)^(1/3). */
     double k_tf; /**< Thomas-Fermi wavevector k_TF = 2 sqrt(k_F / pi). */
     double k_tf_tilde; /**< Screened Thomas-Fermi wavevector. */
@@ -58,7 +58,7 @@ typedef struct {
  */
 int gdft_diel_iexp(const int *restrict atm, int natm, const int *restrict bas, int nbas,
     const double *restrict env, const int64_t *restrict ao_offs, const double qvec[3], int nthreads,
-    float *restrict out_re, float *restrict out_im);
+    double *restrict out_re, double *restrict out_im);
 
 /**
  * @brief Integrate isodensity molecular volume on a DFT quadrature grid.
@@ -75,8 +75,8 @@ int gdft_diel_iexp(const int *restrict atm, int natm, const int *restrict bas, i
  * @param[out] vol_atm Optional per-atom volumes of length natm, or NULL.
  * @return Total molecular volume in bohr^3.
  */
-double gdft_diel_volume(const float *restrict rho, const float *restrict wt, const int *restrict pt_atm,
-    int64_t np, int nspin, int natm, float rho_cut, float *restrict vol_atm);
+double gdft_diel_volume(const double *restrict rho, const double *restrict wt, const int *restrict pt_atm,
+    int64_t np, int nspin, int natm, double rho_cut, double *restrict vol_atm);
 
 /**
  * @brief Compute Adler-Wiser independent-particle static dielectric function eps(q) and atom-resolved eps_a(q).
@@ -101,9 +101,9 @@ double gdft_diel_volume(const float *restrict rho, const float *restrict wt, con
  * @return Macroscopic static dielectric constant eps(q), or 0.0 on invalid input.
  */
 double gdft_diel_rpa(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin, const int64_t *restrict nocc,
-    const float *restrict mo, const float *restrict evals, const float *restrict iexp_re,
-    const float *restrict iexp_im, double q_len, double volume, int natm, const int64_t *restrict ao_atm,
-    float *restrict eps_atm);
+    const double *restrict mo, const double *restrict evals, const double *restrict iexp_re,
+    const double *restrict iexp_im, double q_len, double volume, int natm, const int64_t *restrict ao_atm,
+    double *restrict eps_atm);
 
 /**
  * @brief Compute exact q -> 0 dipole Sum-Over-States (SOS) static polarizability tensor and dielectric constant.
@@ -124,8 +124,8 @@ double gdft_diel_rpa(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin,
  * @return Isotropic SOS dielectric constant eps_inf in the exact q -> 0 limit.
  */
 double gdft_diel_sos(const gdft_blas *blas, int64_t nao, int64_t nmo, int nspin, const int64_t *restrict nocc,
-    const float *restrict mo, const float *restrict evals, const float *restrict dip_ao, double volume,
-    float *restrict alpha_out);
+    const double *restrict mo, const double *restrict evals, const double *restrict dip_ao, double volume,
+    double *restrict alpha_out);
 
 /** @brief Fermi wavevector k_F = (3 pi^2 rho)^(1/3). */
 double gdft_ddh_k_f(double rho);

@@ -80,16 +80,16 @@ static double kinetic_energy(int natm, const double *mass, const double *v) {
 }
 
 /* McWeeny purification P <- 3 P^2 - 2 P^3 in float32 using gdft_arena */
-static void mcweeny_purify(const gdft_blas *bl, int64_t n, float *p) {
+static void mcweeny_purify(const gdft_blas *bl, int64_t n, double *p) {
     const gdft_mark amark = gdft_arena_mark();
     const int64_t nn = n * n;
-    float *p2 = gdft_take((size_t)nn * sizeof(float));
-    float *p3 = gdft_take((size_t)nn * sizeof(float));
+    double *p2 = gdft_take((size_t)nn * sizeof(double));
+    double *p3 = gdft_take((size_t)nn * sizeof(double));
     for (int it = 0; it < 3; it++) {
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, p, n, p, n, 0.0f, p2, n);
-        bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0f, p2, n, p, n, 0.0f, p3, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, p, n, p, n, 0.0, p2, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, p2, n, p, n, 0.0, p3, n);
         for (int64_t i = 0; i < nn; i++)
-            p[i] = 3.0f * p2[i] - 2.0f * p3[i];
+            p[i] = 3.0 * p2[i] - 2.0 * p3[i];
     }
     gdft_arena_free(amark);
 }
@@ -131,16 +131,16 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
 
     /* ADMP fictitious density matrix state (in orthonormal basis, dimension n_ao) */
     int64_t n_ao = 0;
-    float *p_mat = NULL, *vp_mat = NULL, *p_old = NULL;
+    double *p_mat = NULL, *vp_mat = NULL, *p_old = NULL;
     if (!status && admp && res->prop && res->prop->nmo > 0) {
         n_ao = res->prop->nmo;
         const int64_t nn = n_ao * n_ao;
-        p_mat = calloc((size_t)nn, sizeof(float));
-        vp_mat = calloc((size_t)nn, sizeof(float));
-        p_old = calloc((size_t)nn, sizeof(float));
+        p_mat = calloc((size_t)nn, sizeof(double));
+        vp_mat = calloc((size_t)nn, sizeof(double));
+        p_old = calloc((size_t)nn, sizeof(double));
         if (p_mat && vp_mat && p_old) {
             for (int64_t i = 0; i < res->prop->nocc && i < n_ao; i++)
-                p_mat[i * n_ao + i] = 1.0f;
+                p_mat[i * n_ao + i] = 1.0;
         } else {
             free(p_mat), free(vp_mat), free(p_old);
             p_mat = vp_mat = p_old = NULL;
@@ -164,14 +164,14 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
             }
         if (p_mat) {
             const int64_t nn = n_ao * n_ao;
-            memcpy(p_old, p_mat, (size_t)nn * sizeof(float));
+            memcpy(p_old, p_mat, (size_t)nn * sizeof(double));
             /* Propagate density projector with fictitious mass mu_e and McWeeny purification */
             for (int64_t i = 0; i < nn; i++)
-                p_mat[i] += (float)dt * vp_mat[i];
+                p_mat[i] += (double)dt * vp_mat[i];
             mcweeny_purify(job->bl, n_ao, p_mat);
             double vp2 = 0.0;
             for (int64_t i = 0; i < nn; i++) {
-                vp_mat[i] = (p_mat[i] - p_old[i]) / (float)dt;
+                vp_mat[i] = (p_mat[i] - p_old[i]) / (double)dt;
                 vp2 += (double)vp_mat[i] * (double)vp_mat[i];
             }
             efict = 0.5 * mu_e * vp2;

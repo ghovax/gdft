@@ -61,7 +61,7 @@ typedef struct {
     int ncycle; /* SCF cycles held back until the section that precedes them is printed */
     double energy[G16_MAXCYC], err[G16_MAXCYC];
     FILE *tdlog; /* excited-state iterations, held back until the SCF is printed */
-    float *tdha; /* energies of the previous iteration */
+    double *tdha; /* energies of the previous iteration */
     int nimag;
     double zpe, thermal; /* corrections of the harmonic analysis, hartree */
 } g16_trace;

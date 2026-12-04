@@ -125,7 +125,7 @@ static void add_derivs(entry_t *e, const g16_trace *t, const gdft_res *res) {
 }
 
 /* the map of frame f applied to the rows and columns of a symmetric tensor */
-static void tensor_back(const g16_frame *f, const float *std, double *out) {
+static void tensor_back(const g16_frame *f, const double *std, double *out) {
     const int at[3][3] = { { 0, 3, 4 }, { 3, 1, 5 }, { 4, 5, 2 } }; /* order XX, YY, ZZ, XY, XZ, YZ */
     double full[9], half[9], turned[9];
     for (int i = 0; i < 3; i++)
@@ -179,10 +179,10 @@ static void add_properties(entry_t *e, const g16_trace *t, const gdft_res *res) 
         add_num(e, given[k], 7), add(e, "%s", k < 2 ? "," : "");
     if (freq)
         add_response(e, t, res);
-    float traceless[6];
-    const float avg = (p->mom[3] + p->mom[4] + p->mom[5]) / 3.0f;
+    double traceless[6];
+    const double avg = (p->mom[3] + p->mom[4] + p->mom[5]) / 3.0;
     for (int k = 0; k < 6; k++)
-        traceless[k] = p->mom[3 + k] - (k < 3 ? avg : 0.0f);
+        traceless[k] = p->mom[3 + k] - (k < 3 ? avg : 0.0);
     tensor_back(t->frame, traceless, quad);
     add(e, "\\Quadrupole=");
     for (int k = 0; k < 6; k++)
@@ -238,9 +238,9 @@ int g16_print_archive(const g16_trace *t, const gdft_res *res, const double *xyz
     add(&e, "\\\\Version=%s", G16_BUILD);
     add_properties(&e, t, res);
 
-    float now_xyz[3 * GJF_MAXATM];
+    double now_xyz[3 * GJF_MAXATM];
     for (int i = 0; i < 3 * in->natm; i++)
-        now_xyz[i] = (float)xyz[i];
+        now_xyz[i] = (double)xyz[i];
     gdft_pg pg;
     add(&e, "\\PG=");
     if (in->nosymm) {

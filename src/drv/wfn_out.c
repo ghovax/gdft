@@ -68,7 +68,7 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             const double *Cs = w->C + (size_t)s * (size_t)n * (size_t)nmo; /* api C */
             const double *es = w->eps + (size_t)s * (size_t)nmo; /* api eps */
             for (int p = 0; p < nmo; p++) {
-                const float occ = p < m->nel[s] ? (ns == 1 ? 2.0f : 1.0f) : 0.0f;
+                const double occ = p < m->nel[s] ? (ns == 1 ? 2.0 : 1.0) : 0.0;
                 wfn_fmt(fp, " Sym= A\n Ene= %12.6f\n Spin= %s\n Occup= %8.4f\n",
                     es[p], s == 0 ? "Alpha" : "Beta", (double)occ);
                 for (int mu = 0; mu < n; mu++)
@@ -165,7 +165,7 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                     const int a0 = (int)m->ao_offs[sh];
                     const int nf = (int)(m->ao_offs[sh + 1] - m->ao_offs[sh]);
                     for (int f = 0; f < nf; f++) {
-                        const float cm = (float)Cs[(size_t)(a0 + f) * (size_t)nmo + (size_t)p];
+                        const double cm = (double)Cs[(size_t)(a0 + f) * (size_t)nmo + (size_t)p];
                         for (int k = 0; k < np; k++)
                             wfn_fmt(fp, " %18.10E\n", (double)cm * m->env[pc + k]);
                     }
@@ -239,7 +239,7 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                 const int a0 = (int)m->ao_offs[sh];
                 const int nf = (int)(m->ao_offs[sh + 1] - m->ao_offs[sh]);
                 for (int f = 0; f < nf; f++) {
-                    const float cm = (float)Cs[(size_t)(a0 + f) * (size_t)nmo + (size_t)p];
+                    const double cm = (double)Cs[(size_t)(a0 + f) * (size_t)nmo + (size_t)p];
                     for (int k = 0; k < np; k++) {
                         wfn_fmt(fp, "%16.8E", (double)cm * m->env[pc + k]);
                         if (++kcol % 5 == 0)
@@ -263,29 +263,29 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     if (!w || !job || !m || !fp || m->natm <= 0)
         return -1;
     const int n = (int)w->n, nmo = (int)w->nmo;
-    float rmin[3] = { 1e30f, 1e30f, 1e30f }, rmax[3] = { -1e30f, -1e30f, -1e30f };
+    double rmin[3] = { 1e30, 1e30, 1e30 }, rmax[3] = { -1e30, -1e30, -1e30 };
     for (int a = 0; a < m->natm; a++) {
         for (int c = 0; c < 3; c++) {
-            const float v = m->xyz_f[3 * a + c];
+            const double v = m->xyz_f[3 * a + c];
             if (v < rmin[c])
                 rmin[c] = v;
             if (v > rmax[c])
                 rmax[c] = v;
         }
     }
-    const float pad = 4.0f, h = 0.5f;
+    const double pad = 4.0, h = 0.5;
     int ng[3];
-    float org[3], step[3];
+    double org[3], step[3];
     for (int c = 0; c < 3; c++) {
         org[c] = rmin[c] - pad;
-        const float span = (rmax[c] + pad) - org[c];
-        int cnt = (int)ceilf(span / h) + 1;
+        const double span = (rmax[c] + pad) - org[c];
+        int cnt = (int)ceil(span / h) + 1;
         if (cnt < 12)
             cnt = 12;
         if (cnt > 28)
             cnt = 28;
         ng[c] = cnt;
-        step[c] = span / (float)(cnt - 1);
+        step[c] = span / (double)(cnt - 1);
     }
     wfn_fmt(fp, "GDFT Cube file (%s)\nGenerated on real 3D molecular grid (bohr)\n",
         kind == 2 ? "Orbitals" : kind == 3 ? "Potential"
@@ -301,17 +301,17 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     const gdft_mark mark = gdft_arena_mark();
     const int64_t nplane = (int64_t)ng[1] * ng[2];
     int64_t *all_sh = gdft_take((size_t)m->nbas * sizeof(int64_t));
-    float *pts = gdft_take((size_t)(3 * nplane) * sizeof(float));
-    float *ao = gdft_take((size_t)((int64_t)n * nplane) * sizeof(float));
-    float *tmp = gdft_take((size_t)((int64_t)n * nplane) * sizeof(float));
-    float *vals = gdft_take((size_t)nplane * sizeof(float));
-    float *df_buf = NULL;
-    const float *D_use = w->D_f;
+    double *pts = gdft_take((size_t)(3 * nplane) * sizeof(double));
+    double *ao = gdft_take((size_t)((int64_t)n * nplane) * sizeof(double));
+    double *tmp = gdft_take((size_t)((int64_t)n * nplane) * sizeof(double));
+    double *vals = gdft_take((size_t)nplane * sizeof(double));
+    double *df_buf = NULL;
+    const double *D_use = w->D_f;
     if (!D_use && w->D) {
-        df_buf = gdft_take((size_t)((int64_t)n * n) * sizeof(float));
+        df_buf = gdft_take((size_t)((int64_t)n * n) * sizeof(double));
         if (df_buf) {
             for (int64_t i = 0; i < (int64_t)n * n; i++)
-                df_buf[i] = (float)w->D[i];
+                df_buf[i] = (double)w->D[i];
             D_use = df_buf;
         }
     }
@@ -324,36 +324,36 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     const int homo = m->nel[0] > 0 ? m->nel[0] - 1 : 0;
 
     for (int ix = 0; ix < ng[0]; ix++) {
-        const float x = org[0] + (float)ix * step[0];
+        const double x = org[0] + (double)ix * step[0];
         for (int iy = 0; iy < ng[1]; iy++) {
-            const float y = org[1] + (float)iy * step[1];
+            const double y = org[1] + (double)iy * step[1];
             for (int iz = 0; iz < ng[2]; iz++) {
                 const int64_t p = (int64_t)iy * ng[2] + iz;
                 pts[p] = x;
                 pts[nplane + p] = y;
-                pts[2 * nplane + p] = org[2] + (float)iz * step[2];
+                pts[2 * nplane + p] = org[2] + (double)iz * step[2];
             }
         }
         if (kind == 3) {
             /* Electrostatic potential: nuclear + smooth promolecular/Mulliken electronic potential */
             for (int64_t p = 0; p < nplane; p++) {
-                const float gx = pts[p], gy = pts[nplane + p], gz = pts[2 * nplane + p];
-                float v = 0.0f;
+                const double gx = pts[p], gy = pts[nplane + p], gz = pts[2 * nplane + p];
+                double v = 0.0;
                 for (int a = 0; a < m->natm; a++) {
-                    const float dx = gx - m->xyz_f[3 * a + 0];
-                    const float dy = gy - m->xyz_f[3 * a + 1];
-                    const float dz = gz - m->xyz_f[3 * a + 2];
-                    const float r = sqrtf(dx * dx + dy * dy + dz * dz);
-                    v += (float)m->zval[a] / (r > 0.25f ? r : 0.25f);
+                    const double dx = gx - m->xyz_f[3 * a + 0];
+                    const double dy = gy - m->xyz_f[3 * a + 1];
+                    const double dz = gz - m->xyz_f[3 * a + 2];
+                    const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                    v += (double)m->zval[a] / (r > 0.25 ? r : 0.25);
                 }
                 vals[p] = v;
             }
             if (gdft_xc_bas_eval(&m->xc_basis, pts, nplane, 64, 0, all_sh, m->nbas, n, job->nthreads, ao) == 0 && D_use) {
                 for (int64_t p = 0; p < nplane; p++) {
-                    float rho = 0.0f;
+                    double rho = 0.0;
                     for (int mu = 0; mu < n; mu++) {
-                        const float pm = ao[(int64_t)mu * nplane + p];
-                        float s = 0.0f;
+                        const double pm = ao[(int64_t)mu * nplane + p];
+                        double s = 0.0;
                         for (int nu = 0; nu < n; nu++)
                             s += D_use[mu * n + nu] * ao[(int64_t)nu * nplane + p];
                         rho += pm * s;
@@ -364,28 +364,28 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
         } else if (gdft_xc_bas_eval(&m->xc_basis, pts, nplane, 64, 0, all_sh, m->nbas, n, job->nthreads, ao) == 0) {
             if (kind == 2 && w->C) {
                 for (int64_t p = 0; p < nplane; p++) {
-                    float psi = 0.0f;
+                    double psi = 0.0;
                     for (int mu = 0; mu < n; mu++)
-                        psi += (float)w->C[(size_t)mu * (size_t)nmo + (size_t)homo] * ao[(int64_t)mu * nplane + p];
+                        psi += (double)w->C[(size_t)mu * (size_t)nmo + (size_t)homo] * ao[(int64_t)mu * nplane + p];
                     vals[p] = psi;
                 }
             } else if (D_use) {
                 /* Density: rho(p) = sum_mu ao(mu, p) * (D * ao)(mu, p) */
-                if (job->bl && job->bl->sgemm) {
-                    job->bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nplane, n, 1.0f, D_use, n, ao, nplane, 0.0f, tmp, nplane);
-                    memset(vals, 0, (size_t)nplane * sizeof(float));
+                if (job->bl && job->bl->dgemm) {
+                    job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nplane, n, 1.0, D_use, n, ao, nplane, 0.0, tmp, nplane);
+                    memset(vals, 0, (size_t)nplane * sizeof(double));
                     for (int mu = 0; mu < n; mu++) {
-                        const float *am = ao + (int64_t)mu * nplane;
-                        const float *tm = tmp + (int64_t)mu * nplane;
+                        const double *am = ao + (int64_t)mu * nplane;
+                        const double *tm = tmp + (int64_t)mu * nplane;
                         for (int64_t p = 0; p < nplane; p++)
                             vals[p] += am[p] * tm[p];
                     }
                 } else {
                     for (int64_t p = 0; p < nplane; p++) {
-                        float rho = 0.0f;
+                        double rho = 0.0;
                         for (int mu = 0; mu < n; mu++) {
-                            const float pm = ao[(int64_t)mu * nplane + p];
-                            float s = 0.0f;
+                            const double pm = ao[(int64_t)mu * nplane + p];
+                            double s = 0.0;
                             for (int nu = 0; nu < n; nu++)
                                 s += D_use[mu * n + nu] * ao[(int64_t)nu * nplane + p];
                             rho += pm * s;
@@ -394,10 +394,10 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
                     }
                 }
             } else {
-                memset(vals, 0, (size_t)nplane * sizeof(float));
+                memset(vals, 0, (size_t)nplane * sizeof(double));
             }
         } else {
-            memset(vals, 0, (size_t)nplane * sizeof(float));
+            memset(vals, 0, (size_t)nplane * sizeof(double));
         }
         for (int iy = 0; iy < ng[1]; iy++) {
             int col = 0;

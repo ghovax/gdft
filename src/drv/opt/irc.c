@@ -8,7 +8,7 @@ static const double IRC_DEF_STEP = 0.10;
 static const double IRC_GTOL = 5e-4;
 enum { IRC_DEF_PTS = 10 };
 
-static void proj_mw(int natm, const float *rigid, int64_t rank, double *v) {
+static void proj_mw(int natm, const double *rigid, int64_t rank, double *v) {
     const int dof = 3 * natm;
     for (int64_t r = 0; r < rank; r++) {
         double dot = 0.0;
@@ -33,9 +33,9 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     res->grad = g_user, res->prop = prop;
 
     const gdft_mark am = gdft_arena_mark();
-    float *masses = gdft_take((size_t)natm * sizeof(float));
-    float *xyz_f = gdft_take((size_t)dof * sizeof(float));
-    float *rigid = gdft_take_zeros((size_t)(6 * dof) * sizeof(float));
+    double *masses = gdft_take((size_t)natm * sizeof(double));
+    double *xyz_f = gdft_take((size_t)dof * sizeof(double));
+    double *rigid = gdft_take_zeros((size_t)(6 * dof) * sizeof(double));
     double *sqrt_m = gdft_take((size_t)dof * sizeof(double));
     double *q0 = gdft_take((size_t)dof * sizeof(double));
     double *q = gdft_take((size_t)dof * sizeof(double));
@@ -52,16 +52,16 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     }
     for (int a = 0; a < natm; a++) {
         masses[a] = gdft_pg_mass(job->z[a]);
-        const double sm = sqrt(masses[a] > 0.0f ? (double)masses[a] : 1.0);
+        const double sm = sqrt(masses[a] > 0.0 ? (double)masses[a] : 1.0);
         for (int k = 0; k < 3; k++) {
             const int i = 3 * a + k;
             sqrt_m[i] = sm;
             q0[i] = job->xyz[i] * sm;
-            xyz_f[i] = (float)job->xyz[i];
+            xyz_f[i] = (double)job->xyz[i];
         }
     }
     int64_t rank = 0;
-    gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6f, rigid, &rank);
+    gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6, rigid, &rank);
 
     gdft_warm warm = { NULL, 0 };
     gdft_freq freq_buf = { .hess = hess, .dipd = dipd };
@@ -137,7 +137,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         for (int p = 1; p <= maxpts && !status; p++) {
             for (int i = 0; i < dof; i++) {
                 at[i] = q[i] / sqrt_m[i];
-                xyz_f[i] = (float)at[i];
+                xyz_f[i] = (double)at[i];
             }
             gdft_job pt_job = *job;
             pt_job.xyz = at;
@@ -167,7 +167,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
                 const gdft_irc_pt pt = { p, d, d > 0 ? 1 : 2, pt_res.energy, (double)d * arc, pt_res.grad_max, at };
                 trace(ctx, &pt);
             }
-            gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6f, rigid, &rank);
+            gdft_rigid_modes(job->bl, natm, masses, xyz_f, 1e-6, rigid, &rank);
             for (int i = 0; i < dof; i++)
                 g_mw[i] = grad[i] / sqrt_m[i];
             proj_mw(natm, rigid, rank, g_mw);

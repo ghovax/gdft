@@ -147,3 +147,127 @@ __attribute__((always_inline)) static inline float gdft_cbrt_f(float val) {
     const float root = (2.0f * est + val / (est * est)) * (1.0f / 3.0f);
     return subnormal ? root * 3.90625e-3f : root; /* /256 */
 }
+
+/* Exact IEEE-754 double-precision vectorizable math kernels (< 1e-14 relative error, zero libm calls). */
+__attribute__((always_inline)) static inline uint64_t gdft_to_bits_d(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof(bits));
+    return bits;
+}
+
+__attribute__((always_inline)) static inline double gdft_from_bits_d(uint64_t bits) {
+    double x;
+    memcpy(&x, &bits, sizeof(x));
+    return x;
+}
+
+__attribute__((always_inline)) static inline double gdft_exp_d(double x) {
+    const int under = x < -708.0;
+    const double xc = x > 709.0 ? 709.0 : (under ? -708.0 : x);
+    const double scaled = xc * 1.44269504088896340736;
+    const double kf = __builtin_floor(scaled + 0.5);
+    const int64_t k = (int64_t)kf;
+    double r = __builtin_fma(-kf, 0.69314718055994530942, xc);
+    r = __builtin_fma(-kf, 2.31904681384629955842e-17, r);
+    double p = 1.0 / 39916800.0;
+    p = __builtin_fma(p, r, 1.0 / 3628800.0);
+    p = __builtin_fma(p, r, 1.0 / 362880.0);
+    p = __builtin_fma(p, r, 1.0 / 40320.0);
+    p = __builtin_fma(p, r, 1.0 / 5040.0);
+    p = __builtin_fma(p, r, 1.0 / 720.0);
+    p = __builtin_fma(p, r, 1.0 / 120.0);
+    p = __builtin_fma(p, r, 1.0 / 24.0);
+    p = __builtin_fma(p, r, 1.0 / 6.0);
+    p = __builtin_fma(p, r, 0.5);
+    p = __builtin_fma(p, r, 1.0);
+    p = __builtin_fma(p, r, 1.0);
+    const double res = p * gdft_from_bits_d((uint64_t)(k + 1023) << 52);
+    return under ? 0.0 : res;
+}
+
+__attribute__((always_inline)) static inline double gdft_log_d(double x) {
+    const int subnormal = x < 2.2250738585072014e-308;
+    x = subnormal ? x * 1.8014398509481984e16 : x; /* 2^54 */
+    const uint64_t bits = gdft_to_bits_d(x);
+    const uint64_t shft = bits - 0x3fe6a09e667f3bcdULL + (1023ULL << 52);
+    const int64_t expn = (int64_t)(shft >> 52) - 1023;
+    const double m = gdft_from_bits_d(bits - ((uint64_t)expn << 52));
+    const double f = (m - 1.0) / (m + 1.0), s = f * f;
+    double p = 1.0 / 19.0;
+    p = __builtin_fma(p, s, 1.0 / 17.0);
+    p = __builtin_fma(p, s, 1.0 / 15.0);
+    p = __builtin_fma(p, s, 1.0 / 13.0);
+    p = __builtin_fma(p, s, 1.0 / 11.0);
+    p = __builtin_fma(p, s, 1.0 / 9.0);
+    p = __builtin_fma(p, s, 1.0 / 7.0);
+    p = __builtin_fma(p, s, 1.0 / 5.0);
+    p = __builtin_fma(p, s, 1.0 / 3.0);
+    const double ser = __builtin_fma(2.0 * f * s, p, 2.0 * f);
+    const double val = __builtin_fma((double)expn, 0.69314718055994530942,
+        __builtin_fma((double)expn, 2.31904681384629955842e-17, ser));
+    return subnormal ? val - 37.429947750237047 : val; /* 54 * ln(2) */
+}
+
+__attribute__((always_inline)) static inline double gdft_log1p_d(double x) {
+    const int ok = x > -0.29 && x < 0.41;
+    const double f = ok ? x / (2.0 + x) : 0.0, s = f * f;
+    double p = 1.0 / 19.0;
+    p = __builtin_fma(p, s, 1.0 / 17.0);
+    p = __builtin_fma(p, s, 1.0 / 15.0);
+    p = __builtin_fma(p, s, 1.0 / 13.0);
+    p = __builtin_fma(p, s, 1.0 / 11.0);
+    p = __builtin_fma(p, s, 1.0 / 9.0);
+    p = __builtin_fma(p, s, 1.0 / 7.0);
+    p = __builtin_fma(p, s, 1.0 / 5.0);
+    p = __builtin_fma(p, s, 1.0 / 3.0);
+    const double ser = __builtin_fma(2.0 * f * s, p, 2.0 * f);
+    const double lg = gdft_log_d(ok ? 2.0 : 1.0 + x);
+    return ok ? ser : lg;
+}
+
+__attribute__((always_inline)) static inline double gdft_atan_d(double x) {
+    const int far = x > 2.4142135623730950488, mid = x > 0.4142135623730950488;
+    const double base = far ? 1.57079632679489661923 : (mid ? 0.78539816339744830962 : 0.0);
+    const double t = far ? -1.0 / (x > 0.5 ? x : 0.5) : (mid ? (x - 1.0) / (x + 1.0) : x);
+    const double z = t * t;
+    double p = -1.0 / 35.0;
+    p = __builtin_fma(p, z, 1.0 / 33.0);
+    p = __builtin_fma(p, z, -1.0 / 31.0);
+    p = __builtin_fma(p, z, 1.0 / 29.0);
+    p = __builtin_fma(p, z, -1.0 / 27.0);
+    p = __builtin_fma(p, z, 1.0 / 25.0);
+    p = __builtin_fma(p, z, -1.0 / 23.0);
+    p = __builtin_fma(p, z, 1.0 / 21.0);
+    p = __builtin_fma(p, z, -1.0 / 19.0);
+    p = __builtin_fma(p, z, 1.0 / 17.0);
+    p = __builtin_fma(p, z, -1.0 / 15.0);
+    p = __builtin_fma(p, z, 1.0 / 13.0);
+    p = __builtin_fma(p, z, -1.0 / 11.0);
+    p = __builtin_fma(p, z, 1.0 / 9.0);
+    p = __builtin_fma(p, z, -1.0 / 7.0);
+    p = __builtin_fma(p, z, 1.0 / 5.0);
+    p = __builtin_fma(p, z, -1.0 / 3.0);
+    return base + __builtin_fma(p * z, t, t);
+}
+
+__attribute__((always_inline)) static inline double gdft_cbrt_d(double val) {
+    const int subnormal = val < 2.2250738585072014e-308;
+    val = subnormal ? val * 1.8014398509481984e16 : val; /* 2^54, cbrt = 2^18 */
+    const uint64_t bits = gdft_to_bits_d(val);
+    const int64_t expn = (int64_t)(bits >> 52) - 1023;
+    const int64_t quotient = expn >= 0 ? expn / 3 : -((-expn + 2) / 3);
+    const int64_t rest = expn - 3 * quotient;
+    const double m = gdft_from_bits_d((bits & 0x800fffffffffffffULL) | (1023ULL << 52));
+    double p = -1.018009265e-02;
+    p = __builtin_fma(p, m, 8.337199228e-02);
+    p = __builtin_fma(p, m, -2.941968546e-01);
+    p = __builtin_fma(p, m, 7.115675455e-01);
+    p = __builtin_fma(p, m, 5.094611874e-01);
+    const double scl = rest == 0 ? 1.0 : (rest == 1 ? 1.25992104989487316477 : 1.58740105196819947475);
+    double r = p * scl * gdft_from_bits_d((uint64_t)(quotient + 1023) << 52);
+    double r3 = r * r * r;
+    r *= (r3 + 2.0 * val) / (2.0 * r3 + val);
+    r3 = r * r * r;
+    r *= (r3 + 2.0 * val) / (2.0 * r3 + val);
+    return subnormal ? r * 3.814697265625e-6 : r; /* 2^-18 */
+}

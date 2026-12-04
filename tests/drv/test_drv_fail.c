@@ -43,7 +43,7 @@ static int posthf_point(int func_id, const char *method, const char *a, const ch
     return posthf_point_tweak(func_id, method, a, b, r, charge, e_tot, e_corr, NULL);
 }
 
-static void conv_cphf_huge(gdft_job *job) { job->cphf_conv = 1e10f; }
+static void conv_cphf_huge(gdft_job *job) { job->cphf_conv = 1e10; }
 
 static void tol_dfit_coarse(gdft_job *job) { job->dfit_tol = 1.0; }
 static void metric_dfit_coarse(gdft_job *job) { job->dfit_metric_tol = 0.99; }
@@ -60,13 +60,13 @@ static void t_drv_cphf_caps(void) {
         return;
     gdft_job job;
     ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
-    job.cphf_conv = 1e10f;
+    job.cphf_conv = 1e10;
     gdft_freq freq = { 0 };
     gdft_res res = { .freq = &freq };
     ASSERT_EQ(gdft_job_run(&job, GDFT_POLAR, NULL, &res), 0);
     check_scf_ok(&res);
     if (!res.scf_unconv)
-        ASSERT_TRUE(isfinite(freq.polar[4]) && freq.polar[4] < 1.0f);
+        ASSERT_TRUE(isfinite(freq.polar[4]) && freq.polar[4] < 1.0);
     g16_func_close(f);
 }
 

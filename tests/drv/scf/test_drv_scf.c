@@ -19,7 +19,7 @@ static void std_frame_matches_gaussian(const g16_func *f) {
     gdft_job job;
     ASSERT_EQ(g16_job_init(&job, &in, f, 1, ERR, sizeof(ERR)), 0);
     /* water in the xy plane, oxygen away from the origin along x */
-    static const float XYZ[9] = { 1.0f, 2.0f, 0.5f, -0.10823f, 3.43090f, 0.5f, -0.10823f, 0.56910f, 0.5f };
+    static const double XYZ[9] = { 1.0, 2.0, 0.5, -0.10823, 3.43090, 0.5, -0.10823, 0.56910, 0.5 };
     static const int Z[3] = { 8, 1, 1 };
     gdft_pg pg;
     ASSERT_EQ(gdft_pg_find(3, Z, XYZ, job.bl, GDFT_PG_TOL, &pg), 0);
@@ -28,19 +28,19 @@ static void std_frame_matches_gaussian(const g16_func *f) {
     ASSERT_EQ(pg.nop, 4);
     ASSERT_EQ(pg.dof, 2);
     for (int a = 0; a < 3; a++) {
-        float std[3] = { 0 };
+        double std[3] = { 0 };
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 3; k++)
                 std[i] += pg.rot[3 * i + k] * (XYZ[3 * a + k] - pg.ctr[k]);
-        ASSERT_NEAR(std[0], 0.0f, 1e-4f);
-        ASSERT_TRUE(a ? std[2] < 0.0f : std[2] > 0.0f);
+        ASSERT_NEAR(std[0], 0.0, 1e-4);
+        ASSERT_TRUE(a ? std[2] < 0.0 : std[2] > 0.0);
     }
 }
 
 /* an atom with f functions and a filled d shell: both the integrals and the exchange-correlation grid */
 static void heavy_atoms_match_reference(const g16_func *f) {
     /* PySCF with the same fitting basis; its B3LYP on grid level 5 */
-    static const float REF[2] = { -1777.561391f, -1779.185437f }, TOL[2] = { 3e-4f, 2e-3f };
+    static const double REF[2] = { -1777.561391, -1779.185437 }, TOL[2] = { 3e-4, 2e-3 };
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     const char *cur = "# hf/def2svp\n\nzn\n\n0 1\nZn 0 0 0\n\n";
@@ -51,7 +51,7 @@ static void heavy_atoms_match_reference(const g16_func *f) {
         gdft_res res = { 0 };
         ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
         printf("Zn %s: %.6f\n", dft ? "B3LYP" : "HF", res.energy);
-        ASSERT_NEAR((float)res.energy, REF[dft], TOL[dft]);
+        ASSERT_NEAR((double)res.energy, REF[dft], TOL[dft]);
     }
     g16_func_close(hf);
 }
@@ -59,7 +59,7 @@ static void heavy_atoms_match_reference(const g16_func *f) {
 /* HBr with the LANL2DZ valence basis and potential on bromine, through Gen and the potential input */
 static void t_drv_pot(void) {
     /* PySCF RHF with def2-universal-jkfit fitting */
-    static const float ENERGY = -13.512114f, GRAD[3] = { 0.0016951f, 0.0033901f, 0.0245783f };
+    static const double ENERGY = -13.512114, GRAD[3] = { 0.0016951, 0.0033901, 0.0245783 };
     static const char *const INPUT = "# hf/genecp\n\nhbr\n\n0 1\nH 0 0 0\nBr 0.1 0.2 1.45\n\n"
                                      "H 0\nS 3 1.00\n13.010701 0.019682158\n1.9622572 0.13796524\n0.44453796 0.47831935\n"
                                      "S 1 1.00\n0.12194962 1.0\nP 1 1.00\n0.8 1.0\n****\n"
@@ -85,10 +85,10 @@ static void t_drv_pot(void) {
     gdft_res res = { .grad = grad };
     ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
     printf("HBr potential: %.6f, gradient %.6f %.6f %.6f\n", res.energy, grad[3], grad[4], grad[5]);
-    ASSERT_NEAR((float)res.energy, ENERGY, 5e-5f);
+    ASSERT_NEAR((double)res.energy, ENERGY, 5e-5);
     for (int k = 0; k < 3; k++) {
-        ASSERT_NEAR((float)grad[3 + k], GRAD[k], 5e-5f);
-        ASSERT_NEAR((float)grad[k], -GRAD[k], 5e-5f);
+        ASSERT_NEAR((double)grad[3 + k], GRAD[k], 5e-5);
+        ASSERT_NEAR((double)grad[k], -GRAD[k], 5e-5);
     }
     ASSERT_TRUE(ck.ncore && ck.ncore[0] == 0 && ck.ncore[1] == 28);
     gdft_ckpt_free(&ck);
@@ -98,15 +98,15 @@ static void t_drv_pot(void) {
 /* distorted NH2 in def2SVP, a doublet */
 static void t_drv_uhf(void) {
     /* PySCF UHF and UKS (B3LYP) with def2-universal-jkfit fitting */
-    static const float ENERGY[2] = { -55.517511f, -55.830072f }, SQR[2] = { 0.757552f, 0.752631f };
-    static const float GRAD[2][9] = { { 0.0000167f, 0.0035716f, 0.0029748f, -0.0001028f, -0.0020597f, -0.0028714f,
-                                          0.0000862f, -0.0015119f, -0.0001034f },
-        { 0.0018599f, 0.0035391f, 0.0258120f, -0.0003332f, -0.0130912f, -0.0142772f,
-            -0.0015273f, 0.0095525f, -0.0115347f } };
+    static const double ENERGY[2] = { -55.517511, -55.830072 }, SQR[2] = { 0.757552, 0.752631 };
+    static const double GRAD[2][9] = { { 0.0000167, 0.0035716, 0.0029748, -0.0001028, -0.0020597, -0.0028714,
+                                          0.0000862, -0.0015119, -0.0001034 },
+        { 0.0018599, 0.0035391, 0.0258120, -0.0003332, -0.0130912, -0.0142772,
+            -0.0015273, 0.0095525, -0.0115347 } };
     static const char *const INPUT[2] = { "# hf/def2svp nosymm scf=tight\n\nnh2\n\n0 2\nN 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n",
         "# ub3lyp/def2svp nosymm scf=tight\n\nnh2\n\n0 2\nN 0 0 0\nH 0 0.80 0.62\nH 0.1 -0.80 0.62\n\n" };
     static const gjf_func FUNC[2] = { GJF_HF, GJF_B3LYP };
-    static const float TOL[2] = { 5e-5f, 2e-4f };
+    static const double TOL[2] = { 5e-5, 2e-4 };
     for (int k = 0; k < 2; k++) {
         g16_func *f = g16_func_open(FUNC[k]);
         ASSERT_TRUE(f != NULL);
@@ -120,11 +120,11 @@ static void t_drv_uhf(void) {
         gdft_res res = { .grad = grad };
         ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
         printf("NH2 spin: %.6f, <S**2> %.6f, annihilated %.6f\n", res.energy, res.s2, res.s2a);
-        ASSERT_NEAR((float)res.energy, ENERGY[k], TOL[k]);
-        ASSERT_NEAR((float)res.s2, SQR[k], 1e-4f);
-        ASSERT_NEAR((float)res.s2a, 0.75f, 1e-4f);
+        ASSERT_NEAR((double)res.energy, ENERGY[k], TOL[k]);
+        ASSERT_NEAR((double)res.s2, SQR[k], 1e-4);
+        ASSERT_NEAR((double)res.s2a, 0.75, 1e-4);
         for (int i = 0; i < 9; i++)
-            ASSERT_NEAR((float)grad[i], GRAD[k][i], TOL[k]);
+            ASSERT_NEAR((double)grad[i], GRAD[k][i], TOL[k]);
         ASSERT_TRUE(ck.mult == 2 && ck.mo_b && ck.eps_b && ck.spin_dens);
         /* excited states are restricted */
         gdft_res none = { 0 };
@@ -137,9 +137,9 @@ static void t_drv_uhf(void) {
 /* H2S in 6-31G(d,p), whose d functions are Cartesian */
 static void t_drv_cart(void) {
     /* PySCF RHF with Cartesian orbitals and def2-universal-jkfit fitting */
-    static const float ENERGY = -398.674677f;
-    static const float GRAD[9] = { -0.0007955f, 0.0014767f, -0.0133657f, 0.0002656f, 0.0010614f,
-        0.0059676f, 0.0005299f, -0.0025381f, 0.0073981f };
+    static const double ENERGY = -398.674677;
+    static const double GRAD[9] = { -0.0007955, 0.0014767, -0.0133657, 0.0002656, 0.0010614,
+        0.0059676, 0.0005299, -0.0025381, 0.0073981 };
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     const char *cur = "# hf/6-31g** scf=tight\n\nh2s\n\n0 1\nS 0 0 0\nH 0 0.96 0.93\nH 0.1 -0.96 0.93\n\n";
@@ -152,9 +152,9 @@ static void t_drv_cart(void) {
     gdft_res res = { .grad = grad };
     ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
     ASSERT_EQ(res.nmo, 29);
-    ASSERT_NEAR((float)res.energy, ENERGY, 1e-4f);
+    ASSERT_NEAR((double)res.energy, ENERGY, 1e-4);
     for (int k = 0; k < 9; k++)
-        ASSERT_NEAR((float)grad[k], GRAD[k], 5e-5f);
+        ASSERT_NEAR((double)grad[k], GRAD[k], 5e-5);
     ASSERT_TRUE(ck.cartd && ck.nao == 29);
     gdft_ckpt_free(&ck);
     g16_func_close(hf);
@@ -194,8 +194,8 @@ static void t_drv_d3xc(void) {
         NAO = 64,
         ALL = 20 * NAO * NP,
         LOW = 10 * NAO * NP };
-    const float h = 2e-3f;
-    static float val[ALL], side[2][LOW];
+    const double h = 2e-3;
+    static double val[ALL], side[2][LOW];
     g16_func *f = g16_func_open(GJF_HF);
     ASSERT_TRUE(f != NULL);
     for (int k = 0; k < 2; k++) {
@@ -209,13 +209,13 @@ static void t_drv_d3xc(void) {
         int64_t shs[NAO];
         for (int s = 0; s < m.nbas; s++)
             shs[s] = s;
-        float pts[3 * NP], moved[3 * NP];
+        double pts[3 * NP], moved[3 * NP];
         /* (3, point) */
         for (int i = 0; i < 3 * NP; i++)
-            pts[i] = 0.9f * sinf(1.7f * (float)i + 0.4f);
+            pts[i] = 0.9 * sin(1.7 * (double)i + 0.4);
         ASSERT_EQ(gdft_xc_bas_eval(&m.xc_basis, pts, NP, NP, 3, shs, m.nbas, m.nao, 1, val), 0);
         const int stride = m.nao * NP;
-        float worst = 0.0f;
+        double worst = 0.0;
         for (int a = 0; a < 3; a++) {
             for (int dir = 0; dir < 2; dir++) {
                 memcpy(moved, pts, sizeof(pts));
@@ -225,18 +225,18 @@ static void t_drv_d3xc(void) {
             }
             for (int d = 0; d < 6; d++)
                 for (int mu = 0; mu < m.nao; mu++) {
-                    float norm = 1.0f, err = 0.0f;
+                    double norm = 1.0, err = 0.0;
                     for (int p = 0; p < NP; p++) {
                         const int at = mu * NP + p;
-                        const float want = val[(10 + NEXT[d][a]) * stride + at];
-                        const float have = (side[0][(4 + d) * stride + at] - side[1][(4 + d) * stride + at]) / (2.0f * h);
-                        norm = fmaxf(norm, fabsf(want)), err = fmaxf(err, fabsf(want - have));
+                        const double want = val[(10 + NEXT[d][a]) * stride + at];
+                        const double have = (side[0][(4 + d) * stride + at] - side[1][(4 + d) * stride + at]) / (2.0 * h);
+                        norm = fmax(norm, fabs(want)), err = fmax(err, fabs(want - have));
                     }
-                    worst = fmaxf(worst, err / norm);
+                    worst = fmax(worst, err / norm);
                 }
         }
         printf("third derivatives, basis %d: worst %.2e\n", k, worst);
-        ASSERT_TRUE(worst < 3e-3f);
+        ASSERT_TRUE(worst < 3e-3);
         gdft_mol_free(&m);
     }
     g16_func_close(f);
@@ -252,7 +252,7 @@ static void t_drv_bxc(void) {
     /* libxc loses digits at exactly zero gradient, so its comparison starts just above */
     static const double RED[NS] = { 1e-4, 0.1, 0.7, 2.0, 6.0 };
     static double rho[2 * NP], sigma[3 * NP], ref[20 * NP], part[20 * NP];
-    static float frho[2 * NP], fsigma[3 * NP], got[20 * NP];
+    static double frho[2 * NP], fsigma[3 * NP], got[20 * NP];
     for (int p = 0; p < NP; p++) {
         const double n = DENS[p / (NZ * NS)], z = ZETA[p / NS % NZ];
         const double scl = RED[p % NS] * 2.0 * 3.09366775 * cbrt(n) * n;
@@ -260,9 +260,9 @@ static void t_drv_bxc(void) {
         rho[2 * p] = a, rho[2 * p + 1] = b;
         sigma[3 * p] = ga * ga, sigma[3 * p + 1] = 0.8 * ga * gb, sigma[3 * p + 2] = gb * gb;
         for (int s = 0; s < 2; s++)
-            frho[s * NP + p] = (float)rho[2 * p + s], rho[2 * p + s] = frho[s * NP + p];
+            frho[s * NP + p] = (double)rho[2 * p + s], rho[2 * p + s] = frho[s * NP + p];
         for (int s = 0; s < 3; s++)
-            fsigma[s * NP + p] = (float)sigma[3 * p + s], sigma[3 * p + s] = fsigma[s * NP + p];
+            fsigma[s * NP + p] = (double)sigma[3 * p + s], sigma[3 * p + s] = fsigma[s * NP + p];
     }
     static const int KIND[4] = { GDFT_XC_SLATER, GDFT_XC_PBE_X, GDFT_XC_PBE_C, GDFT_XC_B3LYP };
     static const int ID[4] = { XC_LDA_X, XC_GGA_X_PBE, XC_GGA_C_PBE, XC_HYB_GGA_XC_B3LYP };
@@ -282,7 +282,7 @@ static void t_drv_bxc(void) {
         }
         xc_func_end(&fn);
         memset(got, 0, sizeof(got));
-        ASSERT_EQ(gdft_xc_fxc(KIND[k], 1.0f, NP, frho, fsigma, NP, got, got + 2 * NP, got + 5 * NP, got + 8 * NP,
+        ASSERT_EQ(gdft_xc_fxc(KIND[k], 1.0, NP, frho, fsigma, NP, got, got + 2 * NP, got + 5 * NP, got + 8 * NP,
                       got + 14 * NP, 2),
             0);
         double worst[5] = { 0 };
@@ -428,7 +428,7 @@ static void t_drv_cosx_pbc3d(const g16_func *f) {
         for (int64_t ii = 0; ii < (int64_t)m.nbas * m.nbas; ii++)
             schwarz[ii] = 1.0;
         gdft_dfit dctx = { 0 };
-        float *dfb = gdft_dfit_init_pack(&dctx, &job, &m, schwarz);
+        double *dfb = gdft_dfit_init_pack(&dctx, &job, &m, schwarz);
         ASSERT_TRUE(dfb != NULL);
         gdft_dfit_free(&dctx);
         gdft_grid cg = { 0 };
@@ -437,10 +437,10 @@ static void t_drv_cosx_pbc3d(const g16_func *f) {
         ASSERT_EQ(gdft_cosx_init(&cx, &bl, job.ci, &m.xc_basis, &cg.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
                       m.ao_offs, schwarz, S_d, 2, gdft_cosx_pair_tol(&job)),
             0);
-        float *D_f = calloc((size_t)(n * n), sizeof(float));
+        double *D_f = calloc((size_t)(n * n), sizeof(double));
         double *K_d = calloc((size_t)(n * n), sizeof(double));
         for (int64_t i = 0; i < n; i++)
-            D_f[i * n + i] = 0.25f;
+            D_f[i * n + i] = 0.25;
         gdft_cint ci_loc = *job.ci;
         if (!ci_loc.iprinv)
             ci_loc.iprinv = ci_loc.rinv;

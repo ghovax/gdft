@@ -21,8 +21,8 @@ extern "C" {
  * @param[out] s_gmo Output orbital overlap matrix, shape (norb, norb) row-major.
  * @return 0 on success, < 0 on invalid input.
  */
-int gdft_gmo_overlap(const gdft_blas *blas, int64_t nao, int64_t norb, const float *restrict gmo,
-    const float *restrict ovlp, float *restrict s_gmo);
+int gdft_gmo_overlap(const gdft_blas *blas, int64_t nao, int64_t norb, const double *restrict gmo,
+    const double *restrict ovlp, double *restrict s_gmo);
 
 /**
  * @brief Orthonormalize group molecular orbitals via symmetric Lowdin or canonical orthogonalization.
@@ -39,8 +39,8 @@ int gdft_gmo_overlap(const gdft_blas *blas, int64_t nao, int64_t norb, const flo
  * @param[out] gmo_orth Output orthonormalized MO coefficients, shape (nao, norb) row-major.
  * @return 0 on success, < 0 on invalid input or singular overlap.
  */
-int gdft_gmo_orthonorm(const gdft_blas *blas, int64_t nao, int64_t norb, const float *restrict gmo,
-    const float *restrict ovlp, int lowdin, float *restrict gmo_orth);
+int gdft_gmo_orthonorm(const gdft_blas *blas, int64_t nao, int64_t norb, const double *restrict gmo,
+    const double *restrict ovlp, int lowdin, double *restrict gmo_orth);
 
 /**
  * @brief Accumulate Huzinaga-Cantu / Adams-Gilbert level-shift projection matrix for one overlapping group.
@@ -60,8 +60,8 @@ int gdft_gmo_orthonorm(const gdft_blas *blas, int64_t nao, int64_t norb, const f
  * @return 0 on success, < 0 on invalid input.
  */
 int gdft_gmo_proj_add(const gdft_blas *blas, int64_t nao_g, int64_t nao_j, const int64_t *restrict map_idx,
-    const float *restrict s_j, const float *restrict d_j, const float *restrict f_j, float alpha,
-    float *restrict p_g);
+    const double *restrict s_j, const double *restrict d_j, const double *restrict f_j, double alpha,
+    double *restrict p_g);
 
 /**
  * @brief Classify which localized orbitals belong to a fragment group using Mulliken populations.
@@ -82,9 +82,9 @@ int gdft_gmo_proj_add(const gdft_blas *blas, int64_t nao_g, int64_t nao_j, const
  * @param[out] is_grp Output mask of length norb (1 = belongs to group, 0 = external).
  * @return Number of orbitals assigned to the group, or < 0 on invalid input.
  */
-int64_t gdft_gmo_find_group_lmos(const float *restrict pop, int64_t norb, int natm,
+int64_t gdft_gmo_find_group_lmos(const double *restrict pop, int64_t norb, int natm,
     const int8_t *restrict grp_mask, const int8_t *restrict bd_mask, const int8_t *restrict ba_mask,
-    float thre_pop, float thre_b1, float thre_b2, int8_t *restrict is_grp);
+    double thre_pop, double thre_b1, double thre_b2, int8_t *restrict is_grp);
 
 /**
  * @brief Compute intra-group nuclear-nuclear repulsion energy in Hartree.
@@ -94,7 +94,7 @@ int64_t gdft_gmo_find_group_lmos(const float *restrict pop, int64_t norb, int na
  * @param[in] xyz Atomic coordinates in bohr, shape (natm, 3) row-major.
  * @return Intra-group nuclear repulsion energy sum_{a < b} Z_a Z_b / |R_a - R_b|.
  */
-double gdft_gmo_nn_intra(int natm, const float *restrict z, const float *restrict xyz);
+double gdft_gmo_nn_intra(int natm, const double *restrict z, const double *restrict xyz);
 
 /**
  * @brief Compute inter-group nuclear-nuclear repulsion energy between two disjoint atom groups in Hartree.
@@ -107,8 +107,8 @@ double gdft_gmo_nn_intra(int natm, const float *restrict z, const float *restric
  * @param[in] xyz_b Coordinates of group B in bohr, shape (natm_b, 3).
  * @return Inter-group nuclear repulsion energy sum_{a in A, b in B} Z_a Z_b / |R_a - R_b|.
  */
-double gdft_gmo_nn_inter(int natm_a, const float *restrict z_a, const float *restrict xyz_a, int natm_b,
-    const float *restrict z_b, const float *restrict xyz_b);
+double gdft_gmo_nn_inter(int natm_a, const double *restrict z_a, const double *restrict xyz_a, int natm_b,
+    const double *restrict z_b, const double *restrict xyz_b);
 
 #ifdef __cplusplus
 }

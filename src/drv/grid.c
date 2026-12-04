@@ -54,7 +54,7 @@ void gdft_grid_free(gdft_grid *g) {
 /* radial node counts of hydrogen and of heavier atoms, and the angular rule of the unpruned shells */
 typedef struct {
     int rad_h, rad_x, nang;
-    const float (*ang)[4];
+    const double (*ang)[4];
 } qgrid_t;
 
 /* radial nodes by period: the core of a heavier atom needs more of them */
@@ -94,16 +94,16 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         atom_off[a + 1] = atom_off[a] + cnt;
     }
     const int64_t np_raw = atom_off[m->natm];
-    float *raw_pts = malloc((size_t)(3 * np_raw) * sizeof(float));
-    float *raw_wts = malloc((size_t)np_raw * sizeof(float));
+    double *raw_pts = malloc((size_t)(3 * np_raw) * sizeof(double));
+    double *raw_wts = malloc((size_t)np_raw * sizeof(double));
     int64_t *raw_own = malloc((size_t)np_raw * sizeof(int64_t));
     /* Exact 26-point Lebedev (L=7) weights for core/far-tail radial pruning (reuses LEB_PTS[0..25]). */
-    static const float LEB26_W[3] = {
-        (float)(4.0 * M_PI / 21.0),
-        (float)(4.0 * M_PI * 4.0 / 105.0),
-        (float)(4.0 * M_PI * 9.0 / 280.0)
+    static const double LEB26_W[3] = {
+        (double)(4.0 * M_PI / 21.0),
+        (double)(4.0 * M_PI * 4.0 / 105.0),
+        (double)(4.0 * M_PI * 9.0 / 280.0)
     };
-    static const float LEB6_W = (float)(4.0 * M_PI / 6.0);
+    static const double LEB6_W = (double)(4.0 * M_PI / 6.0);
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("drv");
@@ -123,18 +123,18 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
                 int use_tiny, use_small;
                 prune(m->z[a], r, ra, &use_tiny, &use_small);
                 int nang = use_tiny ? 6 : (use_small ? 26 : q->nang);
-                const float (*rule)[4] = use_tiny || use_small ? LEB_PTS : q->ang;
+                const double (*rule)[4] = use_tiny || use_small ? LEB_PTS : q->ang;
                 for (int il = 0; il < nang; il++) {
-                    float x = m->xyz_f[3 * a + 0] + (float)r * rule[il][0];
-                    float y = m->xyz_f[3 * a + 1] + (float)r * rule[il][1];
-                    float z = m->xyz_f[3 * a + 2] + (float)r * rule[il][2];
-                    float aw = use_tiny ? LEB6_W
+                    double x = m->xyz_f[3 * a + 0] + (double)r * rule[il][0];
+                    double y = m->xyz_f[3 * a + 1] + (double)r * rule[il][1];
+                    double z = m->xyz_f[3 * a + 2] + (double)r * rule[il][2];
+                    double aw = use_tiny ? LEB6_W
                                         : ((use_small || q->nang == 26) ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
                                                                         : rule[il][3]);
                     raw_pts[3 * pos + 0] = x;
                     raw_pts[3 * pos + 1] = y;
                     raw_pts[3 * pos + 2] = z;
-                    raw_wts[pos] = (float)(wr * (double)aw);
+                    raw_wts[pos] = (double)(wr * (double)aw);
                     raw_own[pos] = a;
                     pos++;
                 }
@@ -143,38 +143,38 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     }
     free(atom_off);
 
-    float *inv_dist = calloc((size_t)(m->natm * m->natm), sizeof(float));
-    float *adjust = calloc((size_t)(m->natm * m->natm), sizeof(float));
+    double *inv_dist = calloc((size_t)(m->natm * m->natm), sizeof(double));
+    double *adjust = calloc((size_t)(m->natm * m->natm), sizeof(double));
     for (int a = 0; a < m->natm; a++) {
-        float ra = bs_rad(m->z[a]);
+        double ra = bs_rad(m->z[a]);
         for (int b = 0; b < m->natm; b++) {
             if (a == b)
                 continue;
-            float dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
-            float dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
-            float dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
-            float d = sqrtf(dx * dx + dy * dy + dz * dz);
-            inv_dist[a * m->natm + b] = d > 1e-12f ? 1.0f / d : 0.0f;
-            float rb = bs_rad(m->z[b]);
-            float chi = sqrtf(ra / rb);
-            float u = (chi - 1.0f) / (chi + 1.0f);
-            float aab = u / (u * u - 1.0f);
-            if (aab > 0.5f)
-                aab = 0.5f;
-            if (aab < -0.5f)
-                aab = -0.5f;
+            double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
+            double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
+            double dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
+            double d = sqrt(dx * dx + dy * dy + dz * dz);
+            inv_dist[a * m->natm + b] = d > 1e-12 ? 1.0 / d : 0.0;
+            double rb = bs_rad(m->z[b]);
+            double chi = sqrt(ra / rb);
+            double u = (chi - 1.0) / (chi + 1.0);
+            double aab = u / (u * u - 1.0);
+            if (aab > 0.5)
+                aab = 0.5;
+            if (aab < -0.5)
+                aab = -0.5;
             adjust[a * m->natm + b] = aab;
         }
     }
-    float *becke_w = malloc((size_t)np_raw * sizeof(float));
-    float *raw_rad = malloc((size_t)np_raw * sizeof(float));
+    double *becke_w = malloc((size_t)np_raw * sizeof(double));
+    double *raw_rad = malloc((size_t)np_raw * sizeof(double));
     gdft_becke(raw_pts, raw_own, np_raw, m->xyz_f, m->natm, inv_dist, adjust, 3, becke_w, nthreads);
 
     int64_t nkeep = 0;
-    float pmin[3] = { 1e30f, 1e30f, 1e30f }, pmax[3] = { -1e30f, -1e30f, -1e30f };
+    double pmin[3] = { 1e30, 1e30, 1e30 }, pmax[3] = { -1e30, -1e30, -1e30 };
     for (int64_t i = 0; i < np_raw; i++) {
-        float w = raw_wts[i] * becke_w[i];
-        if (w > 1e-12f) {
+        double w = raw_wts[i] * becke_w[i];
+        if (w > 1e-12) {
             raw_rad[nkeep] = raw_wts[i];
             raw_wts[nkeep] = w;
             raw_own[nkeep] = raw_own[i];
@@ -193,24 +193,24 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     free(becke_w);
 
     morton_t *items = malloc((size_t)(2 * nkeep) * sizeof(morton_t));
-    float scl[3];
+    double scl[3];
     for (int k = 0; k < 3; k++) {
-        float span = pmax[k] - pmin[k];
-        scl[k] = span > 1e-6f ? (1023.0f / span) : 0.0f;
+        double span = pmax[k] - pmin[k];
+        scl[k] = span > 1e-6 ? (1023.0 / span) : 0.0;
     }
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("drv");
 #pragma omp for schedule(static) nowait
         for (int64_t i = 0; i < nkeep; i++) {
-            float fx = (raw_pts[3 * i + 0] - pmin[0]) * scl[0];
-            float fy = (raw_pts[3 * i + 1] - pmin[1]) * scl[1];
-            float fz = (raw_pts[3 * i + 2] - pmin[2]) * scl[2];
-            uint32_t ix = fx <= 0.0f ? 0u : fx >= 1023.0f ? 1023u
+            double fx = (raw_pts[3 * i + 0] - pmin[0]) * scl[0];
+            double fy = (raw_pts[3 * i + 1] - pmin[1]) * scl[1];
+            double fz = (raw_pts[3 * i + 2] - pmin[2]) * scl[2];
+            uint32_t ix = fx <= 0.0 ? 0u : fx >= 1023.0 ? 1023u
                                                           : (uint32_t)fx;
-            uint32_t iy = fy <= 0.0f ? 0u : fy >= 1023.0f ? 1023u
+            uint32_t iy = fy <= 0.0 ? 0u : fy >= 1023.0 ? 1023u
                                                           : (uint32_t)fy;
-            uint32_t iz = fz <= 0.0f ? 0u : fz >= 1023.0f ? 1023u
+            uint32_t iz = fz <= 0.0 ? 0u : fz >= 1023.0 ? 1023u
                                                           : (uint32_t)fz;
             items[i].code = (spread3(ix) << 2) | (spread3(iy) << 1) | spread3(iz);
             items[i].idx = (int32_t)i;
@@ -220,9 +220,9 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
 
     g->npt = nkeep;
     const int64_t nn_atm = (int64_t)m->natm * (int64_t)m->natm;
-    g->pts = malloc((size_t)(3 * nkeep) * sizeof(float));
+    g->pts = malloc((size_t)(3 * nkeep) * sizeof(double));
     /* wts layout: [0..nkeep) total weights, [nkeep..2*nkeep) rad_wts, [2*nkeep..+nn_atm) inv_dist, [+nn_atm..+2*nn_atm) adjust */
-    g->wts = malloc((size_t)(2 * nkeep + 2 * nn_atm) * sizeof(float));
+    g->wts = malloc((size_t)(2 * nkeep + 2 * nn_atm) * sizeof(double));
     const int64_t CHUNK = 256;
     g->nblk = (nkeep + CHUNK - 1) / CHUNK;
     /* blks layout: [0..nblk] block offsets, [nblk+1..nblk+1+nkeep) owner atom index per point */
@@ -231,7 +231,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         g->blks[b] = b * CHUNK;
     g->blks[g->nblk] = nkeep;
     int64_t *own_dst = g->blks + g->nblk + 1;
-    float *rad_dst = g->wts + nkeep;
+    double *rad_dst = g->wts + nkeep;
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("drv");
@@ -246,8 +246,8 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
             own_dst[i] = raw_own[src];
         }
     }
-    memcpy(g->wts + 2 * nkeep, inv_dist, (size_t)nn_atm * sizeof(float));
-    memcpy(g->wts + 2 * nkeep + nn_atm, adjust, (size_t)nn_atm * sizeof(float));
+    memcpy(g->wts + 2 * nkeep, inv_dist, (size_t)nn_atm * sizeof(double));
+    memcpy(g->wts + 2 * nkeep + nn_atm, adjust, (size_t)nn_atm * sizeof(double));
     free(items);
     free(raw_pts);
     free(raw_wts);
@@ -263,7 +263,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         g->starts[b] = b * m->nao;
     int64_t *tmp_fns = malloc((size_t)(g->nblk * m->nao) * sizeof(int64_t));
     g->xc_grid = (gdft_xcgrid) { g->nblk, g->blks, g->pts, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord };
-    gdft_xc_select(&m->xc_basis, &g->xc_grid, nthreads, 1e-10f, tmp_fns, g->act);
+    gdft_xc_select(&m->xc_basis, &g->xc_grid, nthreads, 1e-10, tmp_fns, g->act);
 
     int64_t tot_fns = 0;
     for (int64_t b = 0; b < g->nblk; b++)
@@ -281,7 +281,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     }
     free(tmp_fns);
     g->xc_grid.fns = g->fns;
-    g->cache = malloc((size_t)(cache_elems > 0 ? cache_elems : 1) * sizeof(float));
+    g->cache = malloc((size_t)(cache_elems > 0 ? cache_elems : 1) * sizeof(double));
     g->xc_grid.cache = g->cache;
     gdft_xc_cache(&m->xc_basis, &g->xc_grid, nthreads);
 }
@@ -296,57 +296,57 @@ void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthread
     mkgrid(g, m, &coarse, cache_ord, nthreads);
 }
 
-static const float LEB50[50][4] = {
-    { 1.000000000f, 0.000000000f, 0.000000000f, 0.159572960f },
-    { -1.000000000f, 0.000000000f, 0.000000000f, 0.159572960f },
-    { 0.000000000f, 1.000000000f, 0.000000000f, 0.159572960f },
-    { 0.000000000f, -1.000000000f, 0.000000000f, 0.159572960f },
-    { 0.000000000f, 0.000000000f, 1.000000000f, 0.159572960f },
-    { 0.000000000f, 0.000000000f, -1.000000000f, 0.159572960f },
-    { 0.000000000f, 0.707106781f, 0.707106781f, 0.283685263f },
-    { 0.000000000f, -0.707106781f, 0.707106781f, 0.283685263f },
-    { 0.000000000f, 0.707106781f, -0.707106781f, 0.283685263f },
-    { 0.000000000f, -0.707106781f, -0.707106781f, 0.283685263f },
-    { 0.707106781f, 0.000000000f, 0.707106781f, 0.283685263f },
-    { -0.707106781f, 0.000000000f, 0.707106781f, 0.283685263f },
-    { 0.707106781f, 0.000000000f, -0.707106781f, 0.283685263f },
-    { -0.707106781f, 0.000000000f, -0.707106781f, 0.283685263f },
-    { 0.707106781f, 0.707106781f, 0.000000000f, 0.283685263f },
-    { -0.707106781f, 0.707106781f, 0.000000000f, 0.283685263f },
-    { 0.707106781f, -0.707106781f, 0.000000000f, 0.283685263f },
-    { -0.707106781f, -0.707106781f, 0.000000000f, 0.283685263f },
-    { 0.577350269f, 0.577350269f, 0.577350269f, 0.265071880f },
-    { -0.577350269f, 0.577350269f, 0.577350269f, 0.265071880f },
-    { 0.577350269f, -0.577350269f, 0.577350269f, 0.265071880f },
-    { -0.577350269f, -0.577350269f, 0.577350269f, 0.265071880f },
-    { 0.577350269f, 0.577350269f, -0.577350269f, 0.265071880f },
-    { -0.577350269f, 0.577350269f, -0.577350269f, 0.265071880f },
-    { 0.577350269f, -0.577350269f, -0.577350269f, 0.265071880f },
-    { -0.577350269f, -0.577350269f, -0.577350269f, 0.265071880f },
-    { 0.301511345f, 0.301511345f, 0.904534034f, 0.253505611f },
-    { -0.301511345f, 0.301511345f, 0.904534034f, 0.253505611f },
-    { 0.301511345f, -0.301511345f, 0.904534034f, 0.253505611f },
-    { -0.301511345f, -0.301511345f, 0.904534034f, 0.253505611f },
-    { 0.301511345f, 0.301511345f, -0.904534034f, 0.253505611f },
-    { -0.301511345f, 0.301511345f, -0.904534034f, 0.253505611f },
-    { 0.301511345f, -0.301511345f, -0.904534034f, 0.253505611f },
-    { -0.301511345f, -0.301511345f, -0.904534034f, 0.253505611f },
-    { 0.301511345f, 0.904534034f, 0.301511345f, 0.253505611f },
-    { -0.301511345f, 0.904534034f, 0.301511345f, 0.253505611f },
-    { 0.301511345f, -0.904534034f, 0.301511345f, 0.253505611f },
-    { -0.301511345f, -0.904534034f, 0.301511345f, 0.253505611f },
-    { 0.301511345f, 0.904534034f, -0.301511345f, 0.253505611f },
-    { -0.301511345f, 0.904534034f, -0.301511345f, 0.253505611f },
-    { 0.301511345f, -0.904534034f, -0.301511345f, 0.253505611f },
-    { -0.301511345f, -0.904534034f, -0.301511345f, 0.253505611f },
-    { 0.904534034f, 0.301511345f, 0.301511345f, 0.253505611f },
-    { -0.904534034f, 0.301511345f, 0.301511345f, 0.253505611f },
-    { 0.904534034f, -0.301511345f, 0.301511345f, 0.253505611f },
-    { -0.904534034f, -0.301511345f, 0.301511345f, 0.253505611f },
-    { 0.904534034f, 0.301511345f, -0.301511345f, 0.253505611f },
-    { -0.904534034f, 0.301511345f, -0.301511345f, 0.253505611f },
-    { 0.904534034f, -0.301511345f, -0.301511345f, 0.253505611f },
-    { -0.904534034f, -0.301511345f, -0.301511345f, 0.253505611f },
+static const double LEB50[50][4] = {
+    { 1.000000000, 0.000000000, 0.000000000, 0.159572960 },
+    { -1.000000000, 0.000000000, 0.000000000, 0.159572960 },
+    { 0.000000000, 1.000000000, 0.000000000, 0.159572960 },
+    { 0.000000000, -1.000000000, 0.000000000, 0.159572960 },
+    { 0.000000000, 0.000000000, 1.000000000, 0.159572960 },
+    { 0.000000000, 0.000000000, -1.000000000, 0.159572960 },
+    { 0.000000000, 0.707106781, 0.707106781, 0.283685263 },
+    { 0.000000000, -0.707106781, 0.707106781, 0.283685263 },
+    { 0.000000000, 0.707106781, -0.707106781, 0.283685263 },
+    { 0.000000000, -0.707106781, -0.707106781, 0.283685263 },
+    { 0.707106781, 0.000000000, 0.707106781, 0.283685263 },
+    { -0.707106781, 0.000000000, 0.707106781, 0.283685263 },
+    { 0.707106781, 0.000000000, -0.707106781, 0.283685263 },
+    { -0.707106781, 0.000000000, -0.707106781, 0.283685263 },
+    { 0.707106781, 0.707106781, 0.000000000, 0.283685263 },
+    { -0.707106781, 0.707106781, 0.000000000, 0.283685263 },
+    { 0.707106781, -0.707106781, 0.000000000, 0.283685263 },
+    { -0.707106781, -0.707106781, 0.000000000, 0.283685263 },
+    { 0.577350269, 0.577350269, 0.577350269, 0.265071880 },
+    { -0.577350269, 0.577350269, 0.577350269, 0.265071880 },
+    { 0.577350269, -0.577350269, 0.577350269, 0.265071880 },
+    { -0.577350269, -0.577350269, 0.577350269, 0.265071880 },
+    { 0.577350269, 0.577350269, -0.577350269, 0.265071880 },
+    { -0.577350269, 0.577350269, -0.577350269, 0.265071880 },
+    { 0.577350269, -0.577350269, -0.577350269, 0.265071880 },
+    { -0.577350269, -0.577350269, -0.577350269, 0.265071880 },
+    { 0.301511345, 0.301511345, 0.904534034, 0.253505611 },
+    { -0.301511345, 0.301511345, 0.904534034, 0.253505611 },
+    { 0.301511345, -0.301511345, 0.904534034, 0.253505611 },
+    { -0.301511345, -0.301511345, 0.904534034, 0.253505611 },
+    { 0.301511345, 0.301511345, -0.904534034, 0.253505611 },
+    { -0.301511345, 0.301511345, -0.904534034, 0.253505611 },
+    { 0.301511345, -0.301511345, -0.904534034, 0.253505611 },
+    { -0.301511345, -0.301511345, -0.904534034, 0.253505611 },
+    { 0.301511345, 0.904534034, 0.301511345, 0.253505611 },
+    { -0.301511345, 0.904534034, 0.301511345, 0.253505611 },
+    { 0.301511345, -0.904534034, 0.301511345, 0.253505611 },
+    { -0.301511345, -0.904534034, 0.301511345, 0.253505611 },
+    { 0.301511345, 0.904534034, -0.301511345, 0.253505611 },
+    { -0.301511345, 0.904534034, -0.301511345, 0.253505611 },
+    { 0.301511345, -0.904534034, -0.301511345, 0.253505611 },
+    { -0.301511345, -0.904534034, -0.301511345, 0.253505611 },
+    { 0.904534034, 0.301511345, 0.301511345, 0.253505611 },
+    { -0.904534034, 0.301511345, 0.301511345, 0.253505611 },
+    { 0.904534034, -0.301511345, 0.301511345, 0.253505611 },
+    { -0.904534034, -0.301511345, 0.301511345, 0.253505611 },
+    { 0.904534034, 0.301511345, -0.301511345, 0.253505611 },
+    { -0.904534034, 0.301511345, -0.301511345, 0.253505611 },
+    { 0.904534034, -0.301511345, -0.301511345, 0.253505611 },
+    { -0.904534034, -0.301511345, -0.301511345, 0.253505611 },
 };
 void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
     const qgrid_t cosx = { 28, 32, 50, LEB50 };
