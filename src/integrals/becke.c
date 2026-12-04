@@ -55,6 +55,9 @@ void gdft_becke(const float *pts, const int64_t *own, int64_t npt, const float *
         float *dist = fscr(0, natom * WIDTH);
         float *cell = fscr(1, natom * WIDTH);
         float *top = fscr(2, natom); /* largest cell product of each atom over the batch */
+        const gdft_mark am_b = gdft_arena_mark();
+        int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
+        uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
 #pragma omp for schedule(dynamic, 4)
         for (int64_t bat = 0; bat < (npt + WIDTH - 1) / WIDTH; bat++) {
             const int64_t start = bat * WIDTH, np = npt - start < WIDTH ? npt - start : WIDTH;
@@ -100,13 +103,22 @@ void gdft_becke(const float *pts, const int64_t *own, int64_t npt, const float *
                 else
                     bpair(ra, rb, ca, cb, inv, adjust, niter, &top[seed], &top[b]);
             }
+            /* Compact active atoms after seed pass: only O(1) neighbors survive */
+            int64_t nact = 0;
+            const float cut_base = same_own ? 1e-10f : 0.0f;
             for (int64_t a = 0; a < natom; a++) {
-                if (a == seed)
+                const int keep = (a != seed) && ((same_own && a == own0) || top[a] > cut_base);
+                is_act[a] = (uint8_t)keep;
+                if (keep)
+                    act[nact++] = a;
+            }
+            for (int64_t ia = 0; ia < nact; ia++) {
+                const int64_t a = act[ia];
+                const float cut_a = (same_own && a != own0) ? 1e-10f : 0.0f;
+                if (top[a] <= cut_a)
                     continue;
-                for (int64_t b = 0; b < a; b++) {
-                    if (b == seed)
-                        continue;
-                    /* non-owner cells below 1e-10 cannot affect float32 tot = O(1) */
+                for (int64_t ib = 0; ib < ia; ib++) {
+                    const int64_t b = act[ib];
                     const float cut = (same_own && a != own0 && b != own0) ? 1e-10f : 0.0f;
                     if (top[a] <= cut && top[b] <= cut)
                         continue;
@@ -118,14 +130,29 @@ void gdft_becke(const float *pts, const int64_t *own, int64_t npt, const float *
                     else
                         bpair(ra, rb, ca, cb, inv, adjust, niter, &top[a], &top[b]);
                 }
+                for (int64_t b = 0; b < natom; b++) {
+                    if (b == seed || is_act[b])
+                        continue;
+                    const float cut = (same_own && a != own0 && b != own0) ? 1e-10f : 0.0f;
+                    if (top[a] <= cut)
+                        break;
+                    const float inv = inv_dist[a * natom + b], adjust = adj[a * natom + b];
+                    const float *restrict ra = dist + a * WIDTH, *restrict rb = dist + b * WIDTH;
+                    float *restrict ca = cell + a * WIDTH, *restrict cb = cell + b * WIDTH;
+                    if (niter == 3)
+                        bpair(ra, rb, ca, cb, inv, adjust, 3, &top[a], &top[b]);
+                    else
+                        bpair(ra, rb, ca, cb, inv, adjust, niter, &top[a], &top[b]);
+                }
             }
             for (int64_t p = 0; p < np; p++) {
-                float tot = 0.0f;
-                for (int64_t a = 0; a < natom; a++)
-                    tot += cell[a * WIDTH + p];
+                float tot = cell[seed * WIDTH + p];
+                for (int64_t ia = 0; ia < nact; ia++)
+                    tot += cell[act[ia] * WIDTH + p];
                 out[start + p] = tot > 0.0f ? cell[own[start + p] * WIDTH + p] / tot : 0.0f;
             }
         }
+        gdft_arena_free(am_b);
     }
 }
 
@@ -146,17 +173,20 @@ static const float _BECKE_R_CUT = 1e-12f;
 static const float _BECKE_S_CUT = 1e-15f;
 static const float _BECKE_W_CUT = 1e-14f;
 
-/* Compute dW_p / dR_{C,a} (length 3*natom, moving-grid translational invariance) for one grid point p. */
-static void becke_pt_d1(const float pt[3], int64_t I, float rad_w, const float *atoms, int64_t natom,
+/* Build cell products P[0..natom-1] for one grid point using seed-first screening: O(nact * natom). */
+static inline void becke_pt_cells(const float pt[3], const float *atoms, int64_t natom,
     const float *inv_dist, const float *adj, int64_t niter,
-    float *r, float *u, float *P, float *G, float *gmean, float *dw_pt) {
-    memset(dw_pt, 0, (size_t)(3 * natom) * sizeof(float));
-    if (natom <= 1 || rad_w == 0.0f)
-        return;
+    float *r, float *u, float *P, int64_t *act, uint8_t *is_act) {
+    int64_t seed = 0;
+    float best_r = 1e30f;
     for (int64_t a = 0; a < natom; a++) {
         const float dx = pt[0] - atoms[3 * a], dy = pt[1] - atoms[3 * a + 1], dz = pt[2] - atoms[3 * a + 2];
         const float ra = sqrtf(dx * dx + dy * dy + dz * dz);
         r[a] = ra;
+        if (ra < best_r) {
+            best_r = ra;
+            seed = a;
+        }
         if (ra > _BECKE_R_CUT) {
             const float inv_r = 1.0f / ra;
             u[3 * a] = dx * inv_r, u[3 * a + 1] = dy * inv_r, u[3 * a + 2] = dz * inv_r;
@@ -165,8 +195,35 @@ static void becke_pt_d1(const float pt[3], int64_t I, float rad_w, const float *
         }
         P[a] = 1.0f;
     }
+    for (int64_t b = 0; b < natom; b++) {
+        if (b == seed)
+            continue;
+        const float inv_R = inv_dist[seed * natom + b];
+        if (inv_R == 0.0f)
+            continue;
+        const float mu = (r[seed] - r[b]) * inv_R;
+        const float nu = mu + adj[seed * natom + b] * (1.0f - mu * mu);
+        float fk, dfk, d2fk;
+        becke_poly(nu, niter, &fk, &dfk, &d2fk);
+        P[seed] *= 0.5f * (1.0f - fk);
+        P[b] *= 0.5f * (1.0f + fk);
+    }
+    int64_t nact = 0;
+    const float p_cut = 1e-30f;
     for (int64_t a = 0; a < natom; a++) {
-        for (int64_t b = a + 1; b < natom; b++) {
+        const int keep = (a != seed) && (P[a] > p_cut);
+        is_act[a] = (uint8_t)keep;
+        if (keep)
+            act[nact++] = a;
+    }
+    for (int64_t ia = 0; ia < nact; ia++) {
+        const int64_t a = act[ia];
+        if (P[a] <= p_cut)
+            continue;
+        for (int64_t ib = 0; ib < ia; ib++) {
+            const int64_t b = act[ib];
+            if (P[a] <= p_cut && P[b] <= p_cut)
+                continue;
             const float inv_R = inv_dist[a * natom + b];
             if (inv_R == 0.0f)
                 continue;
@@ -177,27 +234,85 @@ static void becke_pt_d1(const float pt[3], int64_t I, float rad_w, const float *
             P[a] *= 0.5f * (1.0f - fk);
             P[b] *= 0.5f * (1.0f + fk);
         }
+        for (int64_t b = 0; b < natom; b++) {
+            if (b == seed || is_act[b])
+                continue;
+            if (P[a] <= p_cut)
+                break;
+            const float inv_R = inv_dist[a * natom + b];
+            if (inv_R == 0.0f)
+                continue;
+            const float mu = (r[a] - r[b]) * inv_R;
+            const float nu = mu + adj[a * natom + b] * (1.0f - mu * mu);
+            float fk, dfk, d2fk;
+            becke_poly(nu, niter, &fk, &dfk, &d2fk);
+            P[a] *= 0.5f * (1.0f - fk);
+        }
     }
+}
+
+static inline int64_t becke_add_act(int64_t atom, int64_t *pos, int64_t *act_g, int64_t *nact_g) {
+    int64_t idx = pos[atom];
+    if (idx < 0) {
+        idx = (*nact_g)++;
+        pos[atom] = idx;
+        act_g[idx] = atom;
+    }
+    return idx;
+}
+
+/* Compute compact dW_p / dR_{C,a} on active atoms act_g[0..nact_g-1] for one grid point p. */
+static int64_t becke_pt_d1_compact(const float pt[3], int64_t I, float rad_w, const float *atoms, int64_t natom,
+    const float *inv_dist, const float *adj, int64_t niter,
+    float *r, float *u, float *P, int64_t *act, uint8_t *is_act, int64_t *pos, int64_t *act_g,
+    float *G, float *gmean, float *dw_c) {
+    if (natom <= 1 || rad_w == 0.0f)
+        return 0;
+    becke_pt_cells(pt, atoms, natom, inv_dist, adj, niter, r, u, P, act, is_act);
     float Z = 0.0f;
     for (int64_t a = 0; a < natom; a++)
         Z += P[a];
     if (Z <= 0.0f)
-        return;
+        return 0;
     const float inv_Z = 1.0f / Z;
     const float WI = P[I] * inv_Z;
     if (WI <= _BECKE_W_CUT)
-        return;
-    memset(gmean, 0, (size_t)(3 * natom) * sizeof(float));
-    float *GI = G; /* reuse G[0..3*natom-1] for owner I, and G[3*natom..6*natom-1] for active A */
-    memset(GI, 0, (size_t)(3 * natom) * sizeof(float));
+        return 0;
+    /* First collect all active atoms and neighbors with nonzero dfk into compact act_g[0..nact_g-1] */
+    int64_t nact_w = 0;
+    int64_t nact_g = 0;
     for (int64_t a = 0; a < natom; a++) {
-        const float Wa = P[a] * inv_Z;
-        if (Wa <= _BECKE_W_CUT)
+        if (P[a] * inv_Z <= _BECKE_W_CUT)
             continue;
-        float *Ga = (a == I) ? GI : (G + 3 * natom);
-        if (a != I)
-            memset(Ga, 0, (size_t)(3 * natom) * sizeof(float));
+        act[nact_w++] = a;
+        becke_add_act(a, pos, act_g, &nact_g);
         for (int64_t b = 0; b < natom; b++) {
+            if (b == a)
+                continue;
+            const float inv_R = inv_dist[a * natom + b];
+            if (inv_R == 0.0f)
+                continue;
+            const float mu = (r[a] - r[b]) * inv_R;
+            const float nu = mu + adj[a * natom + b] * (1.0f - mu * mu);
+            float fk, dfk, d2fk;
+            becke_poly(nu, niter, &fk, &dfk, &d2fk);
+            if (0.5f * (1.0f - fk) > _BECKE_S_CUT && dfk != 0.0f)
+                becke_add_act(b, pos, act_g, &nact_g);
+        }
+    }
+    const int64_t mx = 3 * nact_g;
+    memset(gmean, 0, (size_t)mx * sizeof(float));
+    float *GI = G;
+    memset(GI, 0, (size_t)mx * sizeof(float));
+    for (int64_t ia = 0; ia < nact_w; ia++) {
+        const int64_t a = act[ia];
+        const float Wa = P[a] * inv_Z;
+        const int64_t ua = pos[a];
+        float *Ga = (a == I) ? GI : (G + mx);
+        if (a != I)
+            memset(Ga, 0, (size_t)mx * sizeof(float));
+        for (int64_t ib = 0; ib < nact_g; ib++) {
+            const int64_t b = act_g[ib];
             if (b == a)
                 continue;
             const float inv_R = inv_dist[a * natom + b];
@@ -209,7 +324,7 @@ static void becke_pt_d1(const float pt[3], int64_t I, float rad_w, const float *
             float fk, dfk, d2fk;
             becke_poly(nu, niter, &fk, &dfk, &d2fk);
             const float s_ab = 0.5f * (1.0f - fk);
-            if (s_ab <= _BECKE_S_CUT)
+            if (s_ab <= _BECKE_S_CUT || dfk == 0.0f)
                 continue;
             const float dt_dnu = -dfk / (1.0f - fk);
             const float g_ab = dt_dnu * (1.0f - 2.0f * aab * mu);
@@ -219,16 +334,19 @@ static void becke_pt_d1(const float pt[3], int64_t I, float rad_w, const float *
             const float dmu_a[3] = { (-u[3 * a] - mu * ex) * inv_R, (-u[3 * a + 1] - mu * ey) * inv_R, (-u[3 * a + 2] - mu * ez) * inv_R };
             const float dmu_b[3] = { (u[3 * b] + mu * ex) * inv_R, (u[3 * b + 1] + mu * ey) * inv_R, (u[3 * b + 2] + mu * ez) * inv_R };
             for (int x = 0; x < 3; x++) {
-                Ga[3 * a + x] += g_ab * dmu_a[x];
-                Ga[3 * b + x] += g_ab * dmu_b[x];
+                Ga[3 * ua + x] += g_ab * dmu_a[x];
+                Ga[3 * ib + x] += g_ab * dmu_b[x];
             }
         }
-        for (int64_t c = 0; c < 3 * natom; c++)
+        for (int64_t c = 0; c < mx; c++)
             gmean[c] += Wa * Ga[c];
     }
     const float w_tot = rad_w * WI;
-    for (int64_t c = 0; c < 3 * natom; c++)
-        dw_pt[c] = w_tot * (GI[c] - gmean[c]);
+    for (int64_t c = 0; c < mx; c++)
+        dw_c[c] = w_tot * (GI[c] - gmean[c]);
+    for (int64_t u_i = 0; u_i < nact_g; u_i++)
+        pos[act_g[u_i]] = -1;
+    return nact_g;
 }
 
 void gdft_becke_pts_d1(const float *pts, const int64_t *own, const float *rad_wts, int64_t npt,
@@ -241,13 +359,24 @@ void gdft_becke_pts_d1(const float *pts, const int64_t *own, const float *rad_wt
     float *r = gdft_take((size_t)natom * sizeof(float));
     float *u = gdft_take((size_t)nx * sizeof(float));
     float *P = gdft_take((size_t)natom * sizeof(float));
+    int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
+    uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
+    int64_t *pos = gdft_take((size_t)natom * sizeof(int64_t));
+    int64_t *act_g = gdft_take((size_t)natom * sizeof(int64_t));
     float *G = gdft_take((size_t)(2 * nx) * sizeof(float));
     float *gmean = gdft_take((size_t)nx * sizeof(float));
-    float *dw_pt = gdft_take((size_t)nx * sizeof(float));
+    float *dw_c = gdft_take((size_t)nx * sizeof(float));
+    for (int64_t a = 0; a < natom; a++)
+        pos[a] = -1;
     for (int64_t p = 0; p < npt; p++) {
-        becke_pt_d1(pts + 3 * p, own[p], rad_wts[p], atoms, natom, inv_dist, adj, niter, r, u, P, G, gmean, dw_pt);
-        for (int64_t c = 0; c < nx; c++)
-            dw[c * npt + p] = dw_pt[c];
+        const int64_t nact_g = becke_pt_d1_compact(pts + 3 * p, own[p], rad_wts[p], atoms, natom, inv_dist, adj,
+            niter, r, u, P, act, is_act, pos, act_g, G, gmean, dw_c);
+        for (int64_t ui = 0; ui < nact_g; ui++) {
+            const int64_t A = act_g[ui];
+            dw[(3 * A + 0) * npt + p] = dw_c[3 * ui + 0];
+            dw[(3 * A + 1) * npt + p] = dw_c[3 * ui + 1];
+            dw[(3 * A + 2) * npt + p] = dw_c[3 * ui + 2];
+        }
     }
     gdft_arena_free(am);
 }
@@ -270,18 +399,30 @@ void gdft_becke_grad(const float *pts, const int64_t *own, const float *rad_wts,
         float *r = gdft_take((size_t)natom * sizeof(float));
         float *u = gdft_take((size_t)nx * sizeof(float));
         float *P = gdft_take((size_t)natom * sizeof(float));
+        int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
+        uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
+        int64_t *pos = gdft_take((size_t)natom * sizeof(int64_t));
+        int64_t *act_g = gdft_take((size_t)natom * sizeof(int64_t));
         float *G = gdft_take((size_t)(2 * nx) * sizeof(float));
         float *gmean = gdft_take((size_t)nx * sizeof(float));
-        float *dw_pt = gdft_take((size_t)nx * sizeof(float));
+        float *dw_c = gdft_take((size_t)nx * sizeof(float));
+        for (int64_t a = 0; a < natom; a++)
+            pos[a] = -1;
         double *g_loc = g_parts + (size_t)gdft_tid() * g_stride;
 #pragma omp for schedule(dynamic, 64) nowait
         for (int64_t p = 0; p < npt; p++) {
             const float val = vals[p];
             if (val == 0.0f)
                 continue;
-            becke_pt_d1(pts + 3 * p, own[p], rad_wts[p], atoms, natom, inv_dist, adj, niter, r, u, P, G, gmean, dw_pt);
-            for (int64_t c = 0; c < nx; c++)
-                g_loc[c] += (double)dw_pt[c] * (double)val;
+            const int64_t nact_g = becke_pt_d1_compact(pts + 3 * p, own[p], rad_wts[p], atoms, natom, inv_dist, adj,
+                niter, r, u, P, act, is_act, pos, act_g, G, gmean, dw_c);
+            const double vd = (double)val;
+            for (int64_t ui = 0; ui < nact_g; ui++) {
+                const int64_t A = act_g[ui];
+                g_loc[3 * A + 0] += (double)dw_c[3 * ui + 0] * vd;
+                g_loc[3 * A + 1] += (double)dw_c[3 * ui + 1] * vd;
+                g_loc[3 * A + 2] += (double)dw_c[3 * ui + 2] * vd;
+            }
         }
         gdft_arena_free(am);
     }
@@ -293,38 +434,15 @@ void gdft_becke_grad(const float *pts, const int64_t *own, const float *rad_wts,
     gdft_arena_free(gmark);
 }
 
-/* Accumulate d^2 W_p / (dR_{C,a} dR_{D,b}) * val into h_loc (nx, nx) for one grid point p. */
+/* Accumulate d^2 W_p / (dR_{C,a} dR_{D,b}) * val into h_loc (nx, nx) using compact O(1) active atoms. */
 static void becke_pt_d2(const float pt[3], int64_t I, float rad_w, float val, const float *atoms, int64_t natom,
     const float *inv_dist, const float *adj, int64_t niter,
-    float *r, float *u, float *P, float *G_all, float *gmean, float *H_acc, double *h_loc) {
+    float *r, float *u, float *P, int64_t *act, uint8_t *is_act, int64_t *pos, int64_t *act_g,
+    float *G_all, float *gmean, float *H_acc, double *h_loc) {
     const int64_t nx = 3 * natom;
     if (natom <= 1 || rad_w == 0.0f || val == 0.0f)
         return;
-    for (int64_t a = 0; a < natom; a++) {
-        const float dx = pt[0] - atoms[3 * a], dy = pt[1] - atoms[3 * a + 1], dz = pt[2] - atoms[3 * a + 2];
-        const float ra = sqrtf(dx * dx + dy * dy + dz * dz);
-        r[a] = ra;
-        if (ra > _BECKE_R_CUT) {
-            const float inv_r = 1.0f / ra;
-            u[3 * a] = dx * inv_r, u[3 * a + 1] = dy * inv_r, u[3 * a + 2] = dz * inv_r;
-        } else {
-            u[3 * a] = u[3 * a + 1] = u[3 * a + 2] = 0.0f;
-        }
-        P[a] = 1.0f;
-    }
-    for (int64_t a = 0; a < natom; a++) {
-        for (int64_t b = a + 1; b < natom; b++) {
-            const float inv_R = inv_dist[a * natom + b];
-            if (inv_R == 0.0f)
-                continue;
-            const float mu = (r[a] - r[b]) * inv_R;
-            const float nu = mu + adj[a * natom + b] * (1.0f - mu * mu);
-            float fk, dfk, d2fk;
-            becke_poly(nu, niter, &fk, &dfk, &d2fk);
-            P[a] *= 0.5f * (1.0f - fk);
-            P[b] *= 0.5f * (1.0f + fk);
-        }
-    }
+    becke_pt_cells(pt, atoms, natom, inv_dist, adj, niter, r, u, P, act, is_act);
     float Z = 0.0f;
     for (int64_t a = 0; a < natom; a++)
         Z += P[a];
@@ -334,21 +452,45 @@ static void becke_pt_d2(const float pt[3], int64_t I, float rad_w, float val, co
     const float WI = P[I] * inv_Z;
     if (WI <= _BECKE_W_CUT)
         return;
-    /* H_acc holds (H_I - sum_A W_A H_A) - sum_A W_A G_A G_A^T, shape (nx, nx) */
-    memset(gmean, 0, (size_t)nx * sizeof(float));
-    memset(H_acc, 0, (size_t)(nx * nx) * sizeof(float));
-    float *GI = G_all;
-    memset(GI, 0, (size_t)nx * sizeof(float));
+    /* Collect compact active atom list act_g[0..nact_g-1] (nact_g = O(1)) */
+    int64_t nact_w = 0;
+    int64_t nact_g = 0;
     for (int64_t a = 0; a < natom; a++) {
-        const float Wa = P[a] * inv_Z;
-        if (Wa <= _BECKE_W_CUT)
+        if (P[a] * inv_Z <= _BECKE_W_CUT)
             continue;
-        float *Ga = (a == I) ? GI : (G_all + nx);
+        act[nact_w++] = a;
+        becke_add_act(a, pos, act_g, &nact_g);
+        for (int64_t b = 0; b < natom; b++) {
+            if (b == a)
+                continue;
+            const float inv_R = inv_dist[a * natom + b];
+            if (inv_R == 0.0f)
+                continue;
+            const float mu = (r[a] - r[b]) * inv_R;
+            const float nu = mu + adj[a * natom + b] * (1.0f - mu * mu);
+            float fk, dfk, d2fk;
+            becke_poly(nu, niter, &fk, &dfk, &d2fk);
+            if (0.5f * (1.0f - fk) > _BECKE_S_CUT && (dfk != 0.0f || d2fk != 0.0f))
+                becke_add_act(b, pos, act_g, &nact_g);
+        }
+    }
+    const int64_t mx = 3 * nact_g;
+    /* H_acc holds (H_I - sum_A W_A H_A) - sum_A W_A G_A G_A^T, compact shape (mx, mx) */
+    memset(gmean, 0, (size_t)mx * sizeof(float));
+    memset(H_acc, 0, (size_t)(mx * mx) * sizeof(float));
+    float *GI = G_all;
+    memset(GI, 0, (size_t)mx * sizeof(float));
+    for (int64_t ia = 0; ia < nact_w; ia++) {
+        const int64_t a = act[ia];
+        const float Wa = P[a] * inv_Z;
+        const int64_t ua = pos[a];
+        float *Ga = (a == I) ? GI : (G_all + mx);
         if (a != I)
-            memset(Ga, 0, (size_t)nx * sizeof(float));
+            memset(Ga, 0, (size_t)mx * sizeof(float));
         const float h_wt = (a == I ? 1.0f : 0.0f) - Wa;
         const float inv_ra = r[a] > _BECKE_R_CUT ? 1.0f / r[a] : 0.0f;
-        for (int64_t b = 0; b < natom; b++) {
+        for (int64_t ib = 0; ib < nact_g; ib++) {
+            const int64_t b = act_g[ib];
             if (b == a)
                 continue;
             const float inv_R = inv_dist[a * natom + b];
@@ -360,7 +502,7 @@ static void becke_pt_d2(const float pt[3], int64_t I, float rad_w, float val, co
             float fk, dfk, d2fk;
             becke_poly(nu, niter, &fk, &dfk, &d2fk);
             const float one_m_f = 1.0f - fk;
-            if (0.5f * one_m_f <= _BECKE_S_CUT)
+            if (0.5f * one_m_f <= _BECKE_S_CUT || (dfk == 0.0f && d2fk == 0.0f))
                 continue;
             const float dt_dnu = -dfk / one_m_f;
             const float d2t_dnu2 = -d2fk / one_m_f - dt_dnu * dt_dnu;
@@ -375,8 +517,8 @@ static void becke_pt_d2(const float pt[3], int64_t I, float rad_w, float val, co
             const float dmu_a[3] = { (-u[3 * a] - mu * e[0]) * inv_R, (-u[3 * a + 1] - mu * e[1]) * inv_R, (-u[3 * a + 2] - mu * e[2]) * inv_R };
             const float dmu_b[3] = { (u[3 * b] + mu * e[0]) * inv_R, (u[3 * b + 1] + mu * e[1]) * inv_R, (u[3 * b + 2] + mu * e[2]) * inv_R };
             for (int x = 0; x < 3; x++) {
-                Ga[3 * a + x] += g_ab * dmu_a[x];
-                Ga[3 * b + x] += g_ab * dmu_b[x];
+                Ga[3 * ua + x] += g_ab * dmu_a[x];
+                Ga[3 * ib + x] += g_ab * dmu_b[x];
             }
             if (h_wt == 0.0f)
                 continue;
@@ -389,42 +531,55 @@ static void becke_pt_d2(const float pt[3], int64_t I, float rad_w, float val, co
                     {
                         const float d2_aa = (dxy - u[3 * a + x] * u[3 * a + y]) * inv_ra * inv_R
                             - mu * p_ee * inv_R2 - (dmu_a[x] * e[y] + e[x] * dmu_a[y]) * inv_R;
-                        H_acc[(3 * a + x) * nx + (3 * a + y)] += h_wt * (h_ab * dmu_a[x] * dmu_a[y] + g_ab * d2_aa);
+                        H_acc[(3 * ua + x) * mx + (3 * ua + y)] += h_wt * (h_ab * dmu_a[x] * dmu_a[y] + g_ab * d2_aa);
                     }
                     {
                         const float d2_bb = -(dxy - u[3 * b + x] * u[3 * b + y]) * inv_rb * inv_R
                             - mu * p_ee * inv_R2 + (dmu_b[x] * e[y] + e[x] * dmu_b[y]) * inv_R;
-                        H_acc[(3 * b + x) * nx + (3 * b + y)] += h_wt * (h_ab * dmu_b[x] * dmu_b[y] + g_ab * d2_bb);
+                        H_acc[(3 * ib + x) * mx + (3 * ib + y)] += h_wt * (h_ab * dmu_b[x] * dmu_b[y] + g_ab * d2_bb);
                     }
                     {
                         const float d2_ab = mu * p_ee * inv_R2 - e[x] * dmu_b[y] * inv_R + dmu_a[x] * e[y] * inv_R;
                         const float t_ab = h_wt * (h_ab * dmu_a[x] * dmu_b[y] + g_ab * d2_ab);
-                        H_acc[(3 * a + x) * nx + (3 * b + y)] += t_ab;
-                        H_acc[(3 * b + y) * nx + (3 * a + x)] += t_ab;
+                        H_acc[(3 * ua + x) * mx + (3 * ib + y)] += t_ab;
+                        H_acc[(3 * ib + y) * mx + (3 * ua + x)] += t_ab;
                     }
                 }
             }
         }
-        for (int64_t c = 0; c < nx; c++)
+        for (int64_t c = 0; c < mx; c++)
             gmean[c] += Wa * Ga[c];
-        for (int64_t c = 0; c < nx; c++) {
+        for (int64_t c = 0; c < mx; c++) {
             if (Ga[c] == 0.0f)
                 continue;
             const float wgc = Wa * Ga[c];
-            float *row = H_acc + c * nx;
-            for (int64_t d = 0; d < nx; d++)
+            float *restrict row = H_acc + c * mx;
+            for (int64_t d = 0; d < mx; d++)
                 row[d] -= wgc * Ga[d];
         }
     }
     const double scale = (double)rad_w * (double)WI * (double)val;
-    for (int64_t c = 0; c < nx; c++) {
+    for (int64_t c = 0; c < mx; c++) {
         const float dgc = GI[c] - gmean[c], gmc = gmean[c];
-        float *row = H_acc + c * nx;
-        for (int64_t d = 0; d < nx; d++)
+        float *restrict row = H_acc + c * mx;
+        for (int64_t d = 0; d < mx; d++)
             row[d] += dgc * (GI[d] - gmean[d]) + gmc * gmean[d];
     }
-    for (int64_t e = 0; e < nx * nx; e++)
-        h_loc[e] += scale * (double)H_acc[e];
+    for (int64_t ui = 0; ui < nact_g; ui++) {
+        const int64_t A = act_g[ui];
+        for (int64_t vi = 0; vi < nact_g; vi++) {
+            const int64_t B = act_g[vi];
+            for (int x = 0; x < 3; x++) {
+                double *restrict dst = h_loc + (3 * A + x) * nx + 3 * B;
+                const float *restrict src = H_acc + (3 * ui + x) * mx + 3 * vi;
+                dst[0] += scale * (double)src[0];
+                dst[1] += scale * (double)src[1];
+                dst[2] += scale * (double)src[2];
+            }
+        }
+    }
+    for (int64_t ui = 0; ui < nact_g; ui++)
+        pos[act_g[ui]] = -1;
 }
 
 void gdft_becke_hess(const float *pts, const int64_t *own, const float *rad_wts, int64_t npt,
@@ -445,14 +600,20 @@ void gdft_becke_hess(const float *pts, const int64_t *own, const float *rad_wts,
         float *r = gdft_take((size_t)natom * sizeof(float));
         float *u = gdft_take((size_t)nx * sizeof(float));
         float *P = gdft_take((size_t)natom * sizeof(float));
+        int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
+        uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
+        int64_t *pos = gdft_take((size_t)natom * sizeof(int64_t));
+        int64_t *act_g = gdft_take((size_t)natom * sizeof(int64_t));
         float *G_all = gdft_take((size_t)(2 * nx) * sizeof(float));
         float *gmean = gdft_take((size_t)nx * sizeof(float));
         float *H_acc = gdft_take((size_t)(nx * nx) * sizeof(float));
+        for (int64_t a = 0; a < natom; a++)
+            pos[a] = -1;
         double *h_loc = h_parts + (size_t)gdft_tid() * h_stride;
 #pragma omp for schedule(dynamic, 64) nowait
         for (int64_t p = 0; p < npt; p++)
             becke_pt_d2(pts + 3 * p, own[p], rad_wts[p], vals[p], atoms, natom, inv_dist, adj, niter,
-                r, u, P, G_all, gmean, H_acc, h_loc);
+                r, u, P, act, is_act, pos, act_g, G_all, gmean, H_acc, h_loc);
         gdft_arena_free(am);
     }
     for (int t = 0; t < nth; t++) {

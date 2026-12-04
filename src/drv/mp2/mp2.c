@@ -96,16 +96,55 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                 const float eij = (float)w->eps[core + i] + (float)w->eps[core + j];
                 const double sym_wt = i == j ? 1.0 : 2.0;
                 double pair_e = 0.0;
-                for (int64_t a = 0; a < v; a++) {
-                    const float eija = eij - ev[a];
-                    const float *restrict ka = k_ab + a * v;
-                    double row_e = 0.0;
-#pragma omp simd reduction(+ : row_e)
-                    for (int64_t b = 0; b < v; b++) {
-                        const float kab = ka[b], kba = k_ab[b * v + a];
-                        row_e += (double)(kab * (2.0f * kab - kba) / (eija - ev[b]));
+                enum { MP2_TILE = 16 };
+                float kt[MP2_TILE * MP2_TILE];
+                for (int64_t a0 = 0; a0 < v; a0 += MP2_TILE) {
+                    const int64_t na = v - a0 < MP2_TILE ? v - a0 : MP2_TILE;
+                    /* Diagonal tile [a0..a0+na) x [a0..a0+na) */
+                    for (int64_t bi = 0; bi < na; bi++) {
+                        const float *restrict kb = k_ab + (a0 + bi) * v + a0;
+                        for (int64_t ai = 0; ai < na; ai++)
+                            kt[ai * MP2_TILE + bi] = kb[ai];
                     }
-                    pair_e += row_e;
+                    float diag_e = 0.0f;
+                    for (int64_t ai = 0; ai < na; ai++) {
+                        const float eija = eij - ev[a0 + ai];
+                        const float *restrict ka = k_ab + (a0 + ai) * v + a0;
+                        const float *restrict ktr = kt + ai * MP2_TILE;
+                        const float *restrict evb = ev + a0;
+                        float row_e = 0.0f;
+#pragma omp simd reduction(+ : row_e)
+                        for (int64_t bi = 0; bi < na; bi++) {
+                            const float kab = ka[bi], kba = ktr[bi];
+                            row_e += kab * (2.0f * kab - kba) / (eija - evb[bi]);
+                        }
+                        diag_e += row_e;
+                    }
+                    pair_e += (double)diag_e;
+                    /* Off-diagonal tiles: combine (a,b) and (b,a) with shared denominator */
+                    for (int64_t b0 = a0 + MP2_TILE; b0 < v; b0 += MP2_TILE) {
+                        const int64_t nb = v - b0 < MP2_TILE ? v - b0 : MP2_TILE;
+                        for (int64_t bi = 0; bi < nb; bi++) {
+                            const float *restrict kb = k_ab + (b0 + bi) * v + a0;
+                            for (int64_t ai = 0; ai < na; ai++)
+                                kt[ai * MP2_TILE + bi] = kb[ai];
+                        }
+                        float tile_e = 0.0f;
+                        for (int64_t ai = 0; ai < na; ai++) {
+                            const float eija = eij - ev[a0 + ai];
+                            const float *restrict ka = k_ab + (a0 + ai) * v + b0;
+                            const float *restrict ktr = kt + ai * MP2_TILE;
+                            const float *restrict evb = ev + b0;
+                            float row_e = 0.0f;
+#pragma omp simd reduction(+ : row_e)
+                            for (int64_t bi = 0; bi < nb; bi++) {
+                                const float kab = ka[bi], kba = ktr[bi];
+                                row_e += 2.0f * (kab * kab + kba * kba - kab * kba) / (eija - evb[bi]);
+                            }
+                            tile_e += row_e;
+                        }
+                        pair_e += (double)tile_e;
+                    }
                 }
                 ec += sym_wt * pair_e;
             }
@@ -162,16 +201,53 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                 bl->sgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0f, bi, v, bj, v, 0.0f, k_ab, v);
                 const float eij = (float)es[core + i] + (float)es[core + j];
                 double pair_e = 0.0;
-                for (int64_t a = 0; a < v; a++) {
-                    const float eija = eij - ev[a];
-                    const float *restrict ka = k_ab + a * v;
-                    double row_e = 0.0;
-#pragma omp simd reduction(+ : row_e)
-                    for (int64_t b = a + 1; b < v; b++) {
-                        const float diff = ka[b] - k_ab[b * v + a];
-                        row_e += (double)(diff * diff / (eija - ev[b]));
+                enum { MP2_TILE = 16 };
+                float kt[MP2_TILE * MP2_TILE];
+                for (int64_t a0 = 0; a0 < v; a0 += MP2_TILE) {
+                    const int64_t na = v - a0 < MP2_TILE ? v - a0 : MP2_TILE;
+                    for (int64_t bi = 0; bi < na; bi++) {
+                        const float *restrict kb = k_ab + (a0 + bi) * v + a0;
+                        for (int64_t ai = 0; ai < na; ai++)
+                            kt[ai * MP2_TILE + bi] = kb[ai];
                     }
-                    pair_e += row_e;
+                    float diag_e = 0.0f;
+                    for (int64_t ai = 0; ai < na; ai++) {
+                        const float eija = eij - ev[a0 + ai];
+                        const float *restrict ka = k_ab + (a0 + ai) * v + a0;
+                        const float *restrict ktr = kt + ai * MP2_TILE;
+                        const float *restrict evb = ev + a0;
+                        float row_e = 0.0f;
+#pragma omp simd reduction(+ : row_e)
+                        for (int64_t bi = ai + 1; bi < na; bi++) {
+                            const float diff = ka[bi] - ktr[bi];
+                            row_e += diff * diff / (eija - evb[bi]);
+                        }
+                        diag_e += row_e;
+                    }
+                    pair_e += (double)diag_e;
+                    for (int64_t b0 = a0 + MP2_TILE; b0 < v; b0 += MP2_TILE) {
+                        const int64_t nb = v - b0 < MP2_TILE ? v - b0 : MP2_TILE;
+                        for (int64_t bi = 0; bi < nb; bi++) {
+                            const float *restrict kb = k_ab + (b0 + bi) * v + a0;
+                            for (int64_t ai = 0; ai < na; ai++)
+                                kt[ai * MP2_TILE + bi] = kb[ai];
+                        }
+                        float tile_e = 0.0f;
+                        for (int64_t ai = 0; ai < na; ai++) {
+                            const float eija = eij - ev[a0 + ai];
+                            const float *restrict ka = k_ab + (a0 + ai) * v + b0;
+                            const float *restrict ktr = kt + ai * MP2_TILE;
+                            const float *restrict evb = ev + b0;
+                            float row_e = 0.0f;
+#pragma omp simd reduction(+ : row_e)
+                            for (int64_t bi = 0; bi < nb; bi++) {
+                                const float diff = ka[bi] - ktr[bi];
+                                row_e += diff * diff / (eija - evb[bi]);
+                            }
+                            tile_e += row_e;
+                        }
+                        pair_e += (double)tile_e;
+                    }
                 }
                 ss_e += pair_e;
             }
@@ -201,11 +277,11 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                 for (int64_t a = 0; a < va; a++) {
                     const float eija = eij - (float)w->eps[core + oa + a];
                     const float *restrict ka = k_ab + a * vb;
-                    double row_e = 0.0;
+                    float row_e = 0.0f;
 #pragma omp simd reduction(+ : row_e)
                     for (int64_t b = 0; b < vb; b++)
-                        row_e += (double)(ka[b] * ka[b] / (eija - evb[b]));
-                    pair_e += row_e;
+                        row_e += ka[b] * ka[b] / (eija - evb[b]);
+                    pair_e += (double)row_e;
                 }
                 ab_e += pair_e;
             }

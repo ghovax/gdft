@@ -36,41 +36,56 @@ void gdft_inter_levels(const double sep[3][LANES], const int64_t *comp, const in
 void gdft_axis_tbls(const double *ict0, const double *ict1, const double *expnd,
     double ex0, double ex1, int64_t pw0, int64_t pw1,
     int64_t order, double *tbls) {
-    const double tot = ex0 + ex1, red = ex0 * ex1 / tot;
-    const double half = 0.5 / tot;
+    const double inv_tot = 1.0 / (ex0 + ex1), red = ex0 * ex1 * inv_tot;
+    const double half = 0.5 * inv_tot, sqrt_pi_inv = sqrt(M_PI * inv_tot);
     const int64_t right_size = pw1 + 1, mom_size = (pw0 + 1) * right_size;
     for (int axis = 0; axis < 3; axis++) {
-        const double prod = (ex0 * ict0[axis] + ex1 * ict1[axis]) / tot;
+        const double prod = (ex0 * ict0[axis] + ex1 * ict1[axis]) * inv_tot;
         const double dist = ict0[axis] - ict1[axis];
-        const double pref = sqrt(M_PI / tot) * exp(-red * dist * dist);
+        const double pref = sqrt_pi_inv * exp(-red * dist * dist);
         const double left_off = prod - ict0[axis], right_off = prod - ict1[axis];
         const double ctr_off = prod - expnd[axis];
-        double *tbl = tbls + axis * (order + 1) * mom_size;
+        double *restrict tbl = tbls + axis * (order + 1) * mom_size;
 #define T(m, i, j) tbl[(m) * mom_size + (i) * right_size + (j)]
-        for (int64_t mom = 0; mom <= order; mom++)
-            for (int64_t left = 0; left <= pw0; left++)
-                for (int64_t right = 0; right <= pw1; right++) {
-                    if (!mom && !left && !right) {
-                        T(0, 0, 0) = pref;
-                        continue;
-                    }
-                    int64_t m = mom, i = left, j = right;
-                    double off;
-                    if (left > 0)
-                        i--, off = left_off;
-                    else if (right > 0)
-                        j--, off = right_off;
-                    else
-                        m--, off = ctr_off;
-                    double lowered = 0.0;
-                    if (i > 0)
-                        lowered += (double)i * T(m, i - 1, j);
-                    if (j > 0)
-                        lowered += (double)j * T(m, i, j - 1);
-                    if (m > 0)
-                        lowered += (double)m * T(m - 1, i, j);
-                    T(mom, left, right) = off * T(m, i, j) + half * lowered;
-                }
+        /* Stage 1: m = 0, i = 0 */
+        T(0, 0, 0) = pref;
+        if (pw1 >= 1)
+            T(0, 0, 1) = right_off * pref;
+        for (int64_t j = 2; j <= pw1; j++)
+            T(0, 0, j) = right_off * T(0, 0, j - 1) + half * (double)(j - 1) * T(0, 0, j - 2);
+        /* Stage 2: m = 0, i = 1..pw0 */
+        if (pw0 >= 1) {
+            T(0, 1, 0) = left_off * T(0, 0, 0);
+            for (int64_t j = 1; j <= pw1; j++)
+                T(0, 1, j) = left_off * T(0, 0, j) + half * (double)j * T(0, 0, j - 1);
+        }
+        for (int64_t i = 2; i <= pw0; i++) {
+            const double hi = half * (double)(i - 1);
+            T(0, i, 0) = left_off * T(0, i - 1, 0) + hi * T(0, i - 2, 0);
+            for (int64_t j = 1; j <= pw1; j++)
+                T(0, i, j) = left_off * T(0, i - 1, j) + hi * T(0, i - 2, j) + half * (double)j * T(0, i - 1, j - 1);
+        }
+        /* Stage 3: m = 1..order */
+        for (int64_t m = 1; m <= order; m++) {
+            const double hm = half * (double)m;
+            T(m, 0, 0) = ctr_off * T(m - 1, 0, 0) + (m > 1 ? half * (double)(m - 1) * T(m - 2, 0, 0) : 0.0);
+            if (pw1 >= 1)
+                T(m, 0, 1) = right_off * T(m, 0, 0) + hm * T(m - 1, 0, 0);
+            for (int64_t j = 2; j <= pw1; j++)
+                T(m, 0, j) = right_off * T(m, 0, j - 1) + half * (double)(j - 1) * T(m, 0, j - 2) + hm * T(m - 1, 0, j - 1);
+            if (pw0 >= 1) {
+                T(m, 1, 0) = left_off * T(m, 0, 0) + hm * T(m - 1, 0, 0);
+                for (int64_t j = 1; j <= pw1; j++)
+                    T(m, 1, j) = left_off * T(m, 0, j) + half * (double)j * T(m, 0, j - 1) + hm * T(m - 1, 0, j);
+            }
+            for (int64_t i = 2; i <= pw0; i++) {
+                const double hi = half * (double)(i - 1);
+                T(m, i, 0) = left_off * T(m, i - 1, 0) + hi * T(m, i - 2, 0) + hm * T(m - 1, i - 1, 0);
+                for (int64_t j = 1; j <= pw1; j++)
+                    T(m, i, j) = left_off * T(m, i - 1, j) + hi * T(m, i - 2, j)
+                        + half * (double)j * T(m, i - 1, j - 1) + hm * T(m - 1, i - 1, j);
+            }
+        }
 #undef T
     }
 }
