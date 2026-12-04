@@ -259,6 +259,29 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, float *grad) {
             for (int x = 0; x < 3; x++)
                 grad[3 * a + x] -= 2.0f * rows[3 * mu + x];
         }
+        /* Becke weight derivative of excitation XC energy: sum_i (dw_i / dR_A) * (v_xc . delta + 0.5 * f_sym . K . f_sym) */
+        if (!status && m->natm > 1 && np > 0) {
+            const int64_t nn_atm = (int64_t)m->natm * (int64_t)m->natm;
+            const int64_t *own = op->grid->blks + op->grid->nblk + 1;
+            const float *rad_wts = op->grid->wts + np, *inv_dist = op->grid->wts + 2 * np, *adj = inv_dist + nn_atm;
+            float *eps_td = calloc((size_t)np, sizeof(float));
+            double *wgrad = calloc((size_t)(3 * m->natm), sizeof(double));
+            if (!eps_td || !wgrad) {
+                status = -1;
+            } else {
+                const int64_t ncomp = op->nc > 1 ? 4 : 1;
+                for (int64_t c = 0; c < ncomp; c++) {
+                    const float *gc = ground + c * np, *dc = delta + c * np;
+                    const float *tc = trans + c * np, *sc = b->f_sym + c * np;
+                    for (int64_t p = 0; p < np; p++)
+                        eps_td[p] += gc[p] * dc[p] + tc[p] * sc[p];
+                }
+                gdft_becke_grad(op->grid->pts, own, rad_wts, np, m->xyz_f, m->natm, inv_dist, adj, 3, eps_td, wgrad, op->nthreads);
+                for (int e = 0; e < 3 * m->natm; e++)
+                    grad[e] += (float)wgrad[e];
+            }
+            free(eps_td), free(wgrad);
+        }
     }
     free(dens), free(fields), free(dfield), free(rows);
     return status ? -1 : 0;

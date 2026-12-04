@@ -167,16 +167,17 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         }
     }
     float *becke_w = malloc((size_t)np_raw * sizeof(float));
+    float *raw_rad = malloc((size_t)np_raw * sizeof(float));
     gdft_becke(raw_pts, raw_own, np_raw, m->xyz_f, m->natm, inv_dist, adjust, 3, becke_w, nthreads);
-    free(inv_dist);
-    free(adjust);
 
     int64_t nkeep = 0;
     float pmin[3] = { 1e30f, 1e30f, 1e30f }, pmax[3] = { -1e30f, -1e30f, -1e30f };
     for (int64_t i = 0; i < np_raw; i++) {
         float w = raw_wts[i] * becke_w[i];
         if (w > 1e-12f) {
+            raw_rad[nkeep] = raw_wts[i];
             raw_wts[nkeep] = w;
+            raw_own[nkeep] = raw_own[i];
             raw_pts[3 * nkeep + 0] = raw_pts[3 * i + 0];
             raw_pts[3 * nkeep + 1] = raw_pts[3 * i + 1];
             raw_pts[3 * nkeep + 2] = raw_pts[3 * i + 2];
@@ -190,7 +191,6 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         }
     }
     free(becke_w);
-    free(raw_own);
 
     morton_t *items = malloc((size_t)(2 * nkeep) * sizeof(morton_t));
     float scl[3];
@@ -219,8 +219,19 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     const morton_t *order = rsort(items, items + nkeep, nkeep);
 
     g->npt = nkeep;
+    const int64_t nn_atm = (int64_t)m->natm * (int64_t)m->natm;
     g->pts = malloc((size_t)(3 * nkeep) * sizeof(float));
-    g->wts = malloc((size_t)nkeep * sizeof(float));
+    /* wts layout: [0..nkeep) total weights, [nkeep..2*nkeep) rad_wts, [2*nkeep..+nn_atm) inv_dist, [+nn_atm..+2*nn_atm) adjust */
+    g->wts = malloc((size_t)(2 * nkeep + 2 * nn_atm) * sizeof(float));
+    const int64_t CHUNK = 256;
+    g->nblk = (nkeep + CHUNK - 1) / CHUNK;
+    /* blks layout: [0..nblk] block offsets, [nblk+1..nblk+1+nkeep) owner atom index per point */
+    g->blks = malloc((size_t)(g->nblk + 1 + nkeep) * sizeof(int64_t));
+    for (int64_t b = 0; b < g->nblk; b++)
+        g->blks[b] = b * CHUNK;
+    g->blks[g->nblk] = nkeep;
+    int64_t *own_dst = g->blks + g->nblk + 1;
+    float *rad_dst = g->wts + nkeep;
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("drv");
@@ -231,18 +242,19 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
             g->pts[3 * i + 1] = raw_pts[3 * src + 1];
             g->pts[3 * i + 2] = raw_pts[3 * src + 2];
             g->wts[i] = raw_wts[src];
+            rad_dst[i] = raw_rad[src];
+            own_dst[i] = raw_own[src];
         }
     }
+    memcpy(g->wts + 2 * nkeep, inv_dist, (size_t)nn_atm * sizeof(float));
+    memcpy(g->wts + 2 * nkeep + nn_atm, adjust, (size_t)nn_atm * sizeof(float));
     free(items);
     free(raw_pts);
     free(raw_wts);
-
-    const int64_t CHUNK = 256;
-    g->nblk = (nkeep + CHUNK - 1) / CHUNK;
-    g->blks = malloc((size_t)(g->nblk + 1) * sizeof(int64_t));
-    for (int64_t b = 0; b < g->nblk; b++)
-        g->blks[b] = b * CHUNK;
-    g->blks[g->nblk] = nkeep;
+    free(raw_rad);
+    free(raw_own);
+    free(inv_dist);
+    free(adjust);
 
     g->act = calloc((size_t)g->nblk, sizeof(int64_t));
     g->starts = calloc((size_t)g->nblk, sizeof(int64_t));

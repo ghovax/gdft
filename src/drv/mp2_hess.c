@@ -419,7 +419,7 @@ void mp2_chol_gauge(const gdft_blas *bl, const gdft_metfac *mf, const float *vx,
             out[p * n + q] = q < p ? (float)-work[p * n + q] : (q == p ? (float)(-0.5 * work[p * n + q]) : 0.0f);
 }
 
-/* Symmetrize, enforce acoustic sum rule, and accumulate weighted MP2 Hessian. */
+/* Symmetrize, complete on-atom diagonal blocks via translational invariance, and accumulate weighted MP2 Hessian. */
 void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess) {
     for (int64_t x = 0; x < nx; x++)
         for (int64_t y = x + 1; y < nx; y++) {

@@ -25,6 +25,20 @@ extern "C" {
  */
 void gdft_becke(const float *pts, const int64_t *own, int64_t npt, const float *atoms, int64_t natom, const float *inv_dist, const float *adj, int64_t niter, float *out, int64_t nthreads);
 
+/* First derivatives dw[(3*C + a)*npt + p] of Becke quadrature weights w_p = rad_wts[p] * W_own(r_p) for a block of points. */
+void gdft_becke_pts_d1(const float *pts, const int64_t *own, const float *rad_wts, int64_t npt,
+    const float *atoms, int64_t natom, const float *inv_dist, const float *adj, int64_t niter, float *dw);
+
+/* Accumulate sum_p (dw_p / dR_{C,a}) * vals[p] into grad[3*C + a]. */
+void gdft_becke_grad(const float *pts, const int64_t *own, const float *rad_wts, int64_t npt,
+    const float *atoms, int64_t natom, const float *inv_dist, const float *adj, int64_t niter,
+    const float *vals, double *grad, int64_t nthreads);
+
+/* Accumulate sum_p (d^2 w_p / (dR_{C,a} dR_{D,b})) * vals[p] into hess[((C*natom + D)*3 + a)*3 + b]. */
+void gdft_becke_hess(const float *pts, const int64_t *own, const float *rad_wts, int64_t npt,
+    const float *atoms, int64_t natom, const float *inv_dist, const float *adj, int64_t niter,
+    const float *vals, double *hess, int64_t nthreads);
+
 #ifdef __cplusplus
 }
 #endif

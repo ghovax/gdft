@@ -36,7 +36,7 @@ typedef struct {
     float err; /* residual tolerance resolved from job->cphf_conv in cphf_init */
     int64_t n, nmo, dim; /* dim: occupied-virtual pairs of all sets */
     int64_t no[2], nv[2], off[3];
-    float hyb, *occ[2], *virt[2], *all[2], *gaps, *map;
+    float hyb, hyb_lr, *occ[2], *virt[2], *all[2], *gaps, *map;
     float *left, *right[2], *xc[2], *tmp;
     double *sym, *coul, *ex;
 } cphf_t;
@@ -54,6 +54,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     c->err = job->cphf_conv > 0.0f ? job->cphf_conv : CPHF_ERR;
     c->batch = max_batch > 0 && max_batch < CPHF_BATCH ? max_batch : CPHF_BATCH;
     c->hyb = (float)job->func->hyb_x;
+    c->hyb_lr = (float)job->func->hyb_lr;
     const int64_t n = c->n, nmo = c->nmo, nn = n * n;
     int64_t most = 1;
     for (int s = 0; s < c->ns; s++) {
@@ -114,9 +115,11 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
         const int64_t len = cnt - first < c->batch ? cnt - first : c->batch;
         float *lefts[2] = { NULL, NULL };
         /* J of the density change of all sets; restricted sets stand for both spins */
+        const int has_lr = c->hyb_lr != 0.0f && w->df_lr.store != NULL;
+        const int has_k = c->hyb != 0.0f || has_lr;
         memset(c->coul, 0, (size_t)(len * nn) * sizeof(double));
-        for (int64_t e = 0; e < len * nn; e++)
-            c->sym[e] = 0.0;
+        memset(c->sym, 0, (size_t)(len * (ns + 1) * nn) * sizeof(double));
+        double *sym_s = c->sym + len * nn;
         for (int s = 0; s < ns; s++) {
             const int64_t o = c->no[s];
             lefts[s] = c->left + s * c->batch * (o > c->no[0] ? o : c->no[0]) * n;
@@ -133,11 +136,34 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
                     c->tmp, n);
                 gdft_symz(n, c->tmp, 1.0f, 1.0f, 0, c->tmp + nn, nth);
                 const double both = ns == 1 ? 2.0 : 1.0;
-                for (int64_t e = 0; e < nn; e++)
-                    c->sym[k * nn + e] += both * (double)c->tmp[nn + e];
+                for (int64_t e = 0; e < nn; e++) {
+                    const double v_sym = (double)c->tmp[nn + e];
+                    c->sym[k * nn + e] += both * v_sym;
+                    sym_s[(s * len + k) * nn + e] = v_sym;
+                }
             }
-            if (c->hyb != 0.0f && gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, c->ex + s * c->batch * nn, nth))
-                return -1;
+            if (has_k) {
+                double *exs = c->ex + s * c->batch * nn;
+                if (c->hyb != 0.0f) {
+                    if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth))
+                        return -1;
+                    for (int64_t e = 0; e < len * nn; e++)
+                        exs[e] *= (double)c->hyb;
+                } else {
+                    memset(exs, 0, (size_t)(len * nn) * sizeof(double));
+                }
+                if (has_lr) {
+                    const gdft_mark lrm = gdft_arena_mark();
+                    double *ex_lr = gdft_take((size_t)(len * nn) * sizeof(double));
+                    if (!ex_lr || gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, ex_lr, nth)) {
+                        gdft_arena_free(lrm);
+                        return -1;
+                    }
+                    for (int64_t e = 0; e < len * nn; e++)
+                        exs[e] += (double)c->hyb_lr * ex_lr[e];
+                    gdft_arena_free(lrm);
+                }
+            }
         }
         gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, c->sym, len, NULL, c->coul, nth);
         if (w->solv && gdft_solv_resp(w->solv, c->m, len, c->sym, c->coul, 0))
@@ -160,10 +186,10 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
             for (int64_t k = 0; k < len; k++) {
                 const double *ex = c->ex + (s * c->batch + k) * nn, *j = c->coul + k * nn;
                 float *v = c->tmp;
-                if (c->hyb != 0.0f)
+                if (has_k)
                     for (int64_t a = 0; a < n; a++)
                         for (int64_t b = 0; b < n; b++)
-                            v[a * n + b] = (float)(j[a * n + b] - c->hyb * (ex[a * n + b] + ex[b * n + a]));
+                            v[a * n + b] = (float)(j[a * n + b] - (ex[a * n + b] + ex[b * n + a]));
                 else
                     for (int64_t e = 0; e < nn; e++)
                         v[e] = (float)j[e];
@@ -178,17 +204,21 @@ static int potential_ext(cphf_t *c, int64_t cnt, const float *const *rot, float 
                         1.0f, dst, nmo);
             }
         }
-        if (ao_out && c->job->func->is_dft && c->ns == 1) {
+        if (ao_out && c->job->func->is_dft) {
             const gdft_mark xam = gdft_arena_mark();
-            double *xc_ao = gdft_take_zeros((size_t)(len * nn) * sizeof(double));
+            double *xc_ao = gdft_take_zeros((size_t)(ns * len * nn) * sizeof(double));
             if (!xc_ao)
                 return -1;
-            int xst = gdft_xc_resp_ao(&c->m->xc_basis, &c->grid->xc_grid, bl, c->job->func->level, len,
-                c->sym, c->map, nth, len, xc_ao);
+            const double *xc_in = ns == 1 ? c->sym : sym_s;
+            int xst = gdft_xc_resp_ao(&c->m->xc_basis, &c->grid->xc_grid, bl, c->job->func->level, ns, len,
+                xc_in, c->map, nth, len, xc_ao);
             if (!xst) {
-                float *dst = ao_out + (first)*nn;
-                for (int64_t e = 0; e < len * nn; e++)
-                    dst[e] += (float)xc_ao[e];
+                for (int s = 0; s < ns; s++) {
+                    float *dst = ao_out + (s * cnt + first) * nn;
+                    const double *src = xc_ao + s * len * nn;
+                    for (int64_t e = 0; e < len * nn; e++)
+                        dst[e] += (float)src[e];
+                }
             }
             gdft_arena_free(xam);
             if (xst)

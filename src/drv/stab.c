@@ -14,7 +14,7 @@ typedef struct {
     const gdft_grid *grid;
     int ns, triplet;
     int64_t n, nmo, no[2], nv[2], dim;
-    float hyb;
+    float hyb, hyb_lr;
     float *all[2], *occ[2], *map;
     double *sym, *coul, *ex;
     float *left, *right, *xc, *tmp;
@@ -43,6 +43,7 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
     s->triplet = triplet && m->nspin == 1;
     s->ns = s->triplet ? 2 : m->nspin;
     s->hyb = (float)job->func->hyb_x;
+    s->hyb_lr = (float)job->func->hyb_lr;
     const int64_t n = s->n, nmo = s->nmo, nn = n * n;
     for (int sp = 0; sp < s->ns; sp++) {
         const int src = s->triplet ? 0 : sp;
@@ -189,8 +190,24 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
             for (int64_t e = 0; e < nn; e++)
                 s->sym[e] += both * (double)half[e];
         }
-        if (s->hyb != 0.0f && gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, s->ex + sp * nn, nth))
-            return gdft_arena_free(amark), -1;
+        if (s->hyb != 0.0f || (s->hyb_lr != 0.0f && w->df_lr.store)) {
+            double *exs = s->ex + sp * nn;
+            if (s->hyb != 0.0f) {
+                if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, exs, nth))
+                    return gdft_arena_free(amark), -1;
+                for (int64_t e = 0; e < nn; e++)
+                    exs[e] *= (double)s->hyb;
+            } else {
+                memset(exs, 0, (size_t)nn * sizeof(double));
+            }
+            if (s->hyb_lr != 0.0f && w->df_lr.store) {
+                double *ex_lr = gdft_take((size_t)nn * sizeof(double));
+                if (!ex_lr || gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, ex_lr, nth))
+                    return gdft_arena_free(amark), -1;
+                for (int64_t e = 0; e < nn; e++)
+                    exs[e] += (double)s->hyb_lr * ex_lr[e];
+            }
+        }
         off += o * v;
     }
     if (!s->triplet) {
@@ -220,8 +237,8 @@ static int stab_hvp(stab_t *s, const float *x, float *hx) {
 #pragma omp simd
             for (int64_t b = 0; b < n; b++) {
                 double val = s->triplet ? 0.0 : j_row[b];
-                if (s->hyb != 0.0f)
-                    val -= (double)s->hyb * (ex_row[b] + ex[b * n + a]);
+                if (s->hyb != 0.0f || (s->hyb_lr != 0.0f && w->df_lr.store))
+                    val -= (ex_row[b] + ex[b * n + a]);
                 dst_row[b] = (float)val;
             }
         }

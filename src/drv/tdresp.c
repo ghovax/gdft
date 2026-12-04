@@ -118,9 +118,14 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const float *rho, const f
 
 int td_kern_dir(const gdft_xcfxc *f, int64_t np, const float *rho, const float *grad, const float *drho,
     const float *dgrad, int nthreads, const td_kern *k, td_kern *dk) {
-    for (int c = 0; c < f->cnt; c++)
-        if (f->kind[c] == GDFT_XC_MGGA || f->kind[c] == GDFT_XC_SLATER || !f->kxc || !f->kxc[c])
+    for (int c = 0; c < f->cnt; c++) {
+        if (f->kind[c] == GDFT_XC_MGGA)
             return -1;
+        const int has_kxc = f->kxc && f->kxc[c];
+        const int has_fxc = f->fxc && f->fxc[c];
+        if (!has_kxc && !has_fxc)
+            return -1;
+    }
     dk->h0 = calloc((size_t)(35 * np), sizeof(float));
     if (!dk->h0)
         return -1;
@@ -157,7 +162,10 @@ int td_kern_dir(const gdft_xcfxc *f, int64_t np, const float *rho, const float *
             const int gga = f->kind[c] != GDFT_XC_LDA;
             memset(rs, 0, (size_t)(6 * len) * sizeof(float));
             memset(ss, 0, (size_t)(6 * len) * sizeof(float));
-            if (gdft_xc_kxc_dir(f->handle[c], gga, len, r, sg, dr, ds, f->kxc[c], rr, rs, ss)) {
+            const int kst = (f->kxc && f->kxc[c])
+                ? gdft_xc_kxc_dir(f->handle[c], gga, len, r, sg, dr, ds, f->kxc[c], rr, rs, ss)
+                : gdft_xc_kxc_dir_fd(f->handle[c], gga, len, r, sg, dr, ds, f->fxc[c], rr, rs, ss);
+            if (kst) {
                 status |= 1;
                 break;
             }
@@ -323,7 +331,7 @@ int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol
     op->w = w, op->job = job, op->m = m, op->grid = grid, op->nthreads = job->nthreads, op->cap = cap;
     op->noneq = job->td_noneq;
     const int64_t n = w->n, o = m->nocc - nfrozen, v = w->nmo - m->nocc, nn = n * n, dim = o * v;
-    op->n = n, op->o = o, op->v = v, op->hyb = (float)job->func->hyb_x;
+    op->n = n, op->o = o, op->v = v, op->hyb = (float)job->func->hyb_x, op->hyb_lr = (float)job->func->hyb_lr;
     op->occ = malloc((size_t)(n * o) * sizeof(float));
     op->virt = malloc((size_t)(n * v) * sizeof(float));
     op->gaps = malloc((size_t)dim * sizeof(float));
@@ -380,7 +388,8 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         op->job->ref->resp(w->ref, op->sym, tr, tr + cnt * nn, cnt, with_k, jk);
         memcpy(op->coul, jk, (size_t)(cnt * nn) * sizeof(double));
         if (with_k)
-            memcpy(op->ex, jk + cnt * nn, (size_t)(cnt * nn) * sizeof(double));
+            for (int64_t e = 0; e < cnt * nn; e++)
+                op->ex[e] = (double)op->hyb * jk[cnt * nn + e];
         free(jk), free(tr);
         return 0;
     }
@@ -388,8 +397,28 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, op->sym, cnt, NULL, op->coul, op->nthreads);
     if (with_j && w->solv && gdft_solv_resp(w->solv, op->m, cnt, op->sym, op->coul, op->noneq && !op->static_resp))
         return -1;
-    if (with_k)
-        return gdft_df_tk(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads);
+    if (with_k) {
+        const int has_lr = op->hyb_lr != 0.0f && w->df_lr.store != NULL;
+        if (op->hyb != 0.0f) {
+            if (gdft_df_tk(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads))
+                return -1;
+            for (int64_t e = 0; e < cnt * nn; e++)
+                op->ex[e] *= (double)op->hyb;
+        } else {
+            memset(op->ex, 0, (size_t)(cnt * nn) * sizeof(double));
+        }
+        if (has_lr) {
+            const gdft_mark lrm = gdft_arena_mark();
+            double *ex_lr = gdft_take((size_t)(cnt * nn) * sizeof(double));
+            if (!ex_lr || gdft_df_tk(bl, w->df_lr.store, w->df_lr.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, ex_lr, op->nthreads)) {
+                gdft_arena_free(lrm);
+                return -1;
+            }
+            for (int64_t e = 0; e < cnt * nn; e++)
+                op->ex[e] += (double)op->hyb_lr * ex_lr[e];
+            gdft_arena_free(lrm);
+        }
+    }
     return 0;
 }
 
@@ -399,7 +428,7 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
     GDFT_SPAN_N("count", cnt);
     const gdft_blas *bl = op->job->bl;
     const int64_t n = op->n, o = op->o, v = op->v, nn = n * n, dim = o * v;
-    const int with_j = !triplet, with_k = op->hyb != 0.0f, with_xc = op->job->func->is_dft;
+    const int with_j = !triplet, with_k = op->hyb != 0.0f || (op->hyb_lr != 0.0f && op->w->df_lr.store != NULL), with_xc = op->job->func->is_dft;
     float *coul = op->mo, *dir = coul + op->cap * dim, *tr = dir + op->cap * dim, *xc = tr + op->cap * dim;
     for (int64_t first = 0; first < cnt; first += op->cap) {
         const int64_t len = cnt - first < op->cap ? cnt - first : op->cap;
@@ -429,7 +458,7 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
         } else if (ao_xc) {
             const gdft_mark tmark = gdft_arena_mark();
             double *xcao = gdft_take((size_t)(len * nn) * sizeof(double));
-            if (gdft_xc_resp_ao(&op->m->xc_basis, &op->grid->xc_grid, bl, op->nc > 1, len, op->sym,
+            if (gdft_xc_resp_ao(&op->m->xc_basis, &op->grid->xc_grid, bl, op->nc > 1, 1, len, op->sym,
                     op->map[triplet], op->nthreads, RESP_BATCH, xcao)) {
                 gdft_arena_free(tmark);
                 return -1;
@@ -447,7 +476,7 @@ int td_apply(td_op *op, int64_t cnt, const float *vecs, int triplet, int paired,
                     ao_to_mo(op, op->ex + c * nn, 1, tr + c * dim);
             }
         }
-        const float cx = op->hyb, *j = with_j ? coul : NULL, *k = with_k ? dir : NULL, *kt = with_k ? tr : NULL;
+        const float cx = with_k ? 1.0f : 0.0f, *j = with_j ? coul : NULL, *k = with_k ? dir : NULL, *kt = with_k ? tr : NULL;
         const float *f = (with_xc && !ao_xc) ? xc : NULL;
         if (!paired) {
             gdft_mo_comb(len, dim, op->nthreads, op->gaps, x, 2.0f, j, -cx, k, 0.0f, NULL, 1.0f, f, sum + first * dim);

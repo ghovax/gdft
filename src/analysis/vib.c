@@ -8,6 +8,15 @@
 #include <stdint.h>
 #include <string.h>
 
+static const double _KB_J = 1.380649e-23;
+static const double _H_JS = 6.62607015e-34;
+static const double _J_PER_EH = 4.3597447222071e-18;
+static const double _KG_PER_DA = 1.66053906660e-27;
+static const double _M_PER_BOHR = 5.29177210903e-11;
+static const double _GRIMME_B_AV = 1.0e-44;
+static const double _VIB_WN_CUT = 1.0;
+static const double _VIB_EXP_CUT = 500.0;
+
 int gdft_rigid_modes(const gdft_blas *blas, int64_t natom, const float *masses, const float *xyz,
     float rank_tol, float *out_bas, int64_t *out_rank) {
     GDFT_SPAN_FN("analysis");
@@ -23,10 +32,18 @@ int gdft_rigid_modes(const gdft_blas *blas, int64_t natom, const float *masses, 
     double com[3] = { 0.0, 0.0, 0.0 };
     for (int64_t a = 0; a < natom; a++) {
         const double m = (double)masses[a];
+        if (m <= 0.0) {
+            gdft_arena_free(mark);
+            return 1;
+        }
         tot_mass += m;
         com[0] += m * (double)xyz[a * 3 + 0];
         com[1] += m * (double)xyz[a * 3 + 1];
         com[2] += m * (double)xyz[a * 3 + 2];
+    }
+    if (tot_mass <= 0.0) {
+        gdft_arena_free(mark);
+        return 1;
     }
     com[0] /= tot_mass;
     com[1] /= tot_mass;
@@ -89,27 +106,32 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
         return 0;
     }
     const gdft_mark mark = gdft_arena_mark();
+    /* Small 3N x 3N harmonic eigensolve exception: keep projector, internal basis, and mass-weighted Hessian in double. */
     double *proj = gdft_take((size_t)(ncoord * ncoord) * sizeof(double));
     double *p_evals = gdft_take((size_t)ncoord * sizeof(double));
-    float *root = gdft_take((size_t)ncoord * sizeof(float));
-    float *wtd = gdft_take((size_t)(ncoord * ncoord) * sizeof(float));
-    float *internal = gdft_take((size_t)(nmodes * ncoord) * sizeof(float));
-    float *half = gdft_take((size_t)(nmodes * ncoord) * sizeof(float));
-    float *h_int = gdft_take((size_t)(nmodes * nmodes) * sizeof(float));
+    double *root = gdft_take((size_t)ncoord * sizeof(double));
+    double *wtd = gdft_take((size_t)(ncoord * ncoord) * sizeof(double));
+    double *internal = gdft_take((size_t)(nmodes * ncoord) * sizeof(double));
+    double *half = gdft_take((size_t)(nmodes * ncoord) * sizeof(double));
     double *h_int_d = gdft_take((size_t)(nmodes * nmodes) * sizeof(double));
     double *evals_d = gdft_take((size_t)nmodes * sizeof(double));
-    float *evecs = gdft_take((size_t)(nmodes * nmodes) * sizeof(float));
+    double *evecs_d = gdft_take((size_t)(nmodes * nmodes) * sizeof(double));
+    double *mwc_d = gdft_take((size_t)(ncoord * nmodes) * sizeof(double));
     float *mwc = gdft_take((size_t)(ncoord * nmodes) * sizeof(float));
 
     for (int64_t a = 0; a < natom; a++) {
-        const float r = sqrtf(masses[a]);
+        if (masses[a] <= 0.0f) {
+            gdft_arena_free(mark);
+            return 1;
+        }
+        const double r = sqrt((double)masses[a]);
         root[a * 3 + 0] = r;
         root[a * 3 + 1] = r;
         root[a * 3 + 2] = r;
     }
     for (int64_t i = 0; i < ncoord; i++) {
         for (int64_t j = 0; j < ncoord; j++) {
-            wtd[i * ncoord + j] = hess[i * ncoord + j] / (root[i] * root[j]);
+            wtd[i * ncoord + j] = (double)hess[i * ncoord + j] / (root[i] * root[j]);
         }
     }
 
@@ -127,21 +149,16 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
         gdft_arena_free(mark);
         return 1;
     }
-    for (int64_t m = 0; m < nmodes; m++) {
-        const double *src = proj + (rigid_rank + m) * ncoord;
-        float *dst = internal + m * ncoord;
-        for (int64_t c = 0; c < ncoord; c++)
-            dst[c] = (float)src[c];
-    }
+    memcpy(internal, proj + rigid_rank * ncoord, (size_t)(nmodes * ncoord) * sizeof(double));
 
-    /* h_int = internal @ weighted @ internal^T */
-    blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmodes, ncoord, ncoord, 1.0F, internal, ncoord, wtd, ncoord, 0.0F,
+    /* h_int_d = internal @ weighted @ internal^T */
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmodes, ncoord, ncoord, 1.0, internal, ncoord, wtd, ncoord, 0.0,
         half, ncoord);
-    blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nmodes, nmodes, ncoord, 1.0F, half, ncoord, internal, ncoord, 0.0F, h_int,
+    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmodes, nmodes, ncoord, 1.0, half, ncoord, internal, ncoord, 0.0, h_int_d,
         nmodes);
     for (int64_t i = 0; i < nmodes; i++) {
         for (int64_t j = 0; j <= i; j++) {
-            const double val = 0.5 * ((double)h_int[i * nmodes + j] + (double)h_int[j * nmodes + i]);
+            const double val = 0.5 * (h_int_d[i * nmodes + j] + h_int_d[j * nmodes + i]);
             h_int_d[i * nmodes + j] = val;
             h_int_d[j * nmodes + i] = val;
         }
@@ -161,19 +178,19 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const float *masses, const f
     }
     *out_zpe = (float)(0.5 * zpe_sum * (double)wnum_e_val);
 
-    /* evecs has eigenvectors as columns (transpose of h_int_d) */
+    /* evecs_d has eigenvectors as columns (transpose of h_int_d) */
     for (int64_t m = 0; m < nmodes; m++) {
         for (int64_t j = 0; j < nmodes; j++) {
-            evecs[j * nmodes + m] = (float)h_int_d[m * nmodes + j];
+            evecs_d[j * nmodes + m] = h_int_d[m * nmodes + j];
         }
     }
-    /* mwc (ncoord, nmodes) = internal^T @ evecs */
-    blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, ncoord, nmodes, nmodes, 1.0F, internal, ncoord, evecs, nmodes, 0.0F, mwc,
+    /* mwc_d (ncoord, nmodes) = internal^T @ evecs_d */
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ncoord, nmodes, nmodes, 1.0, internal, ncoord, evecs_d, nmodes, 0.0, mwc_d,
         nmodes);
     for (int64_t i = 0; i < ncoord; i++) {
-        const float inv_r = 1.0F / root[i];
+        const double inv_r = 1.0 / root[i];
         for (int64_t m = 0; m < nmodes; m++) {
-            mwc[i * nmodes + m] *= inv_r;
+            mwc[i * nmodes + m] = (float)(mwc_d[i * nmodes + m] * inv_r);
         }
     }
 
@@ -215,10 +232,14 @@ int gdft_inertia(const gdft_blas *blas, int64_t natom, const float *masses, cons
     double com[3] = { 0.0, 0.0, 0.0 };
     for (int64_t a = 0; a < natom; a++) {
         const double m = (double)masses[a];
+        if (m < 0.0)
+            return 1;
         tot_mass += m;
         for (int k = 0; k < 3; k++)
             com[k] += m * (double)xyz[a * 3 + k];
     }
+    if (tot_mass <= 0.0)
+        return 1;
     for (int k = 0; k < 3; k++)
         com[k] /= tot_mass;
     double inert[9] = { 0.0 };
@@ -245,32 +266,27 @@ int gdft_rot_terms(const gdft_blas *blas, int64_t natom, const float *masses, co
     double *out_ent) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("natom", natom);
-    if (natom <= 1) {
+    if (natom <= 1 || temp <= 0.0 || sym_num <= 0) {
         *out_e = 0.0;
         *out_ent = 0.0;
         return 0;
     }
-    const double kb_j = 1.380649e-23;
-    const double h_js = 6.62607015e-34;
-    const double j_per_eh = 4.3597447222071e-18;
-    const double kb_eh = kb_j / j_per_eh;
-    const double kg_per_da = 1.66053906660e-27;
-    const double m_per_bohr = 5.29177210903e-11;
+    const double kb_eh = _KB_J / _J_PER_EH;
 
     double prin[3], axes[9];
     if (gdft_inertia(blas, natom, masses, xyz, prin, axes))
         return 1;
 
-    const double inert_scl = kg_per_da * (m_per_bohr * m_per_bohr);
-    const double fac = 8.0 * M_PI * M_PI * kb_j * temp / (h_js * h_js);
+    const double inert_scl = _KG_PER_DA * (_M_PER_BOHR * _M_PER_BOHR);
+    const double fac = 8.0 * M_PI * M_PI * _KB_J * temp / (_H_JS * _H_JS);
     if (prin[0] < lin_tol) {
         const double q_rot = fac * (prin[2] * inert_scl) / (double)sym_num;
         *out_e = kb_eh * temp;
-        *out_ent = kb_eh * (log(q_rot > 1.0 ? q_rot : 1.0) + 1.0);
+        *out_ent = q_rot > 0.0 ? kb_eh * (log(q_rot) + 1.0) : 0.0;
     } else {
         const double q_rot = sqrt(M_PI) * sqrt((fac * prin[0] * inert_scl) * (fac * prin[1] * inert_scl) * (fac * prin[2] * inert_scl)) / (double)sym_num;
         *out_e = 1.5 * kb_eh * temp;
-        *out_ent = kb_eh * (log(q_rot > 1.0 ? q_rot : 1.0) + 1.5);
+        *out_ent = q_rot > 0.0 ? kb_eh * (log(q_rot) + 1.5) : 0.0;
     }
     return 0;
 }
@@ -279,23 +295,24 @@ void gdft_vib_terms(int64_t nmodes, const float *wnums, double temp,
     double quasi_rrho_cut, double wnum_e_val, double hz_per_eh,
     double *out_e, double *out_ent) {
     GDFT_SPAN_FN("analysis");
-    const double kb_j = 1.380649e-23;
-    const double h_js = 6.62607015e-34;
-    const double j_per_eh = 4.3597447222071e-18;
-    const double kb_eh = kb_j / j_per_eh;
-    const double b_av = 1.0e-44;
+    if (temp <= 0.0) {
+        *out_e = 0.0;
+        *out_ent = 0.0;
+        return;
+    }
+    const double kb_eh = _KB_J / _J_PER_EH;
     const double boltzmann_e = kb_eh * temp;
 
     double e_tot = 0.0;
     double ent_tot = 0.0;
     for (int64_t i = 0; i < nmodes; i++) {
         const double wn = (double)wnums[i];
-        if (wn <= 1.0)
+        if (wn <= _VIB_WN_CUT)
             continue;
         const double quantum = wn * wnum_e_val;
         const double rat = quantum / boltzmann_e;
         double harm_ent = 0.0;
-        if (rat > 500.0) {
+        if (rat > _VIB_EXP_CUT) {
             e_tot += 0.5 * quantum;
         } else {
             const double exp_rat = exp(rat);
@@ -304,9 +321,9 @@ void gdft_vib_terms(int64_t nmodes, const float *wnums, double temp,
         }
         if (quasi_rrho_cut > 0.0) {
             const double freq_hz = quantum * hz_per_eh;
-            const double ref_mom = h_js / (8.0 * M_PI * M_PI * freq_hz);
-            const double eff_mom = (ref_mom * b_av) / (ref_mom + b_av);
-            const double rotor_ent = kb_eh * (0.5 + log(sqrt(8.0 * M_PI * M_PI * M_PI * eff_mom * kb_j * temp / (h_js * h_js))));
+            const double ref_mom = _H_JS / (8.0 * M_PI * M_PI * freq_hz);
+            const double eff_mom = (ref_mom * _GRIMME_B_AV) / (ref_mom + _GRIMME_B_AV);
+            const double rotor_ent = kb_eh * (0.5 + log(sqrt(8.0 * M_PI * M_PI * M_PI * eff_mom * _KB_J * temp / (_H_JS * _H_JS))));
             const double rat_cut = quasi_rrho_cut / wn;
             const double wt = 1.0 / (1.0 + rat_cut * rat_cut * rat_cut * rat_cut);
             ent_tot += wt * harm_ent + (1.0 - wt) * rotor_ent;

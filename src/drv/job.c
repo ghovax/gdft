@@ -44,11 +44,9 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     /* second derivatives: fitted LDA, GGA, hybrids and MP2/DH over all-electron atoms */
     if (work == GDFT_FREQ && (!freq || !job->ci->ipkinip || !job->ci->r || !job->ci->irp || job->ref || job->chk || job->post_hf >= 2))
         return -1;
-    /* range-separated hybrid response/post-HF is not implemented; fail loud instead of dropping hyb_lr */
+    /* range-separated hybrid excited gradients and post-HF are not implemented; fail loud instead of dropping hyb_lr */
     if (job->func && job->func->hyb_lr != 0.0
-        && (work == GDFT_FREQ || work == GDFT_POLAR || work == GDFT_TDA || work == GDFT_RPA
-            || work == GDFT_STAB || work == GDFT_STAB_OPT || job->root > 0
-            || job->post_hf > 0 || job->func->mp2_wt != 0.0))
+        && (job->root > 0 || job->post_hf > 0 || job->func->mp2_wt != 0.0))
         return -1;
 
     double mark = now_sec();
