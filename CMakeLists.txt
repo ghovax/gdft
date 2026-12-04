@@ -142,7 +142,7 @@ else()
         target_link_libraries(gdft PRIVATE OpenMP::OpenMP_C)
     endif()
 endif()
-target_link_libraries(gdft PRIVATE m)
+target_link_libraries(gdft PRIVATE m ${CMAKE_DL_LIBS})
 
 if(EMSCRIPTEN)
     set(GDFT_BLAS_LIBS "")

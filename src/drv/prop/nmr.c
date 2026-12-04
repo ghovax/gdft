@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* Coupled GIAO nuclear magnetic shielding tensors (NMR=GIAO) in float32. */
 #include "../priv.h"
 #include "gdft_analysis.h"
