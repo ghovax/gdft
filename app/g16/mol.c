@@ -10,8 +10,8 @@
 
 const char *g16_symbol(int z) { return *gdft_pg_symbol(z) ? gdft_pg_symbol(z) : "X"; }
 
-/* Removes "(Iso=13,Fragment=1,...)" from an atom label: bookkeeping that no available job type reads. */
-static int atom_params(gjf_rd *rd, gjf_job *job, char *head) {
+/* Parses and strips "(Fragment=1,Iso=13,Spin=...,Freeze,...)" from an atom label. */
+static int atom_params(gjf_rd *rd, gjf_job *job, char *head, gjf_ameta *meta) {
     static const char *const INERT[] = { "fragment", "pdbname", "pdbatom", "resname", "resnum", NULL };
     char *open = strchr(head, '('), *close = open ? strrchr(open, ')') : NULL;
     if (!open)
@@ -25,11 +25,31 @@ static int atom_params(gjf_rd *rd, gjf_job *job, char *head) {
         return gjf_fail(rd, "malformed atom parameters: %s", head);
     for (int i = 0; i < n; i++) {
         gjf_key(opt[i], key, sizeof(key));
-        if (!strcasecmp(key, "fragment") && strchr(opt[i], '=')) {
+        const char *eq = strchr(opt[i], '=');
+        if (!strcasecmp(key, "fragment") && eq) {
             int fid = 0;
-            if (!gjf_int(strchr(opt[i], '=') + 1, &fid) || fid < 1)
+            if (!gjf_int(eq + 1, &fid) || fid < 1)
                 return gjf_fail(rd, "bad Fragment index: %s", opt[i]);
-            job->frag_idx[job->natm] = fid;
+            if (meta)
+                meta->frag_idx = fid;
+        } else if (!strcasecmp(key, "iso") && eq) {
+            double mass = 0.0;
+            if (!gjf_num(eq + 1, &mass) || !(mass > 0.0))
+                return gjf_fail(rd, "bad Iso value: %s", opt[i]);
+            if (meta)
+                meta->iso_mass = mass;
+        } else if (!strcasecmp(key, "spin") && eq) {
+            int sp = 0;
+            if (!gjf_int(eq + 1, &sp))
+                return gjf_fail(rd, "bad Spin value: %s", opt[i]);
+        } else if (!strcasecmp(key, "freeze")) {
+            int frz = -1;
+            if (eq && (!gjf_int(eq + 1, &frz) || (frz != 0 && frz != -1)))
+                return gjf_fail(rd, "bad Freeze value: %s", opt[i]);
+            if (frz && job->work == GJF_OPT)
+                return gjf_fail(rd, "frozen atoms are not supported in Opt");
+            if (meta)
+                meta->frozen = frz;
         } else if (!gjf_listed(key, INERT)) {
             return gjf_fail(rd, "unsupported atom parameter: %s", opt[i]);
         }
@@ -38,11 +58,13 @@ static int atom_params(gjf_rd *rd, gjf_job *job, char *head) {
     return 0;
 }
 
-/* Element of a label such as "C", "6", "C12" or "C-CT--0.1". */
-int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
+/* Element of a label such as "C", "6", "C12", "X", "XX", or "C-CT--0.1". */
+int gjf_elem_meta(gjf_rd *rd, gjf_job *job, const char *tok, gjf_ameta *meta) {
+    if (meta)
+        memset(meta, 0, sizeof(*meta));
     char head[TOK_CAP];
     snprintf(head, sizeof(head), "%s", tok);
-    if (atom_params(rd, job, head))
+    if (atom_params(rd, job, head, meta))
         return -1;
     char *dash = strchr(head, '-');
     if (dash) {
@@ -61,13 +83,27 @@ int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
             if (!isdigit((unsigned char)head[i]))
                 return gjf_fail(rd, "unknown atom label: %s", tok);
         head[len] = '\0';
-        /* z = 0, "X", names a dummy atom */
+        /* z = 0 ("X" or "XX") names a dummy atom */
+        if (!strcasecmp(head, "xx"))
+            return 0;
         for (z = 0; strcasecmp(head, g16_symbol(z));)
             if (!*gdft_pg_symbol(++z))
                 return gjf_fail(rd, "unknown element: %s", tok);
     }
     if (z != 0 && !*gdft_pg_symbol(z))
         return gjf_fail(rd, "unknown element: %s", tok);
+    return z;
+}
+
+int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
+    gjf_ameta meta;
+    const int z = gjf_elem_meta(rd, job, tok, &meta);
+    if (z > 0 && job->natm < GJF_MAXATM) {
+        if (meta.frag_idx)
+            job->frag_idx[job->natm] = meta.frag_idx;
+        if (meta.iso_mass > 0.0)
+            job->iso_mass[job->natm] = meta.iso_mass;
+    }
     return z;
 }
 

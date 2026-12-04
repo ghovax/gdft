@@ -128,7 +128,9 @@ static void t_gjf_crlf(void) {
     ASSERT_EQ(job.natm, 2);
     ASSERT_EQ(job.opt_maxit, 200);
     ASSERT_EQ(job.level, GJF_VERBOSE);
-    ASSERT_EQ(parse_text("# hf sto-3g\n\nt\n\n0 1\nH(Iso=2) 0 0 0\nH 0 0 .74\n"), -1);
+    ASSERT_EQ(parse_text("# hf sto-3g\n\nt\n\n0 1\nH(Iso=2) 0 0 0\nH 0 0 .74\n"), 1);
+    ASSERT_NEAR(job.iso_mass[0], 2.0, 1e-12);
+    ASSERT_EQ(parse_text("# hf sto-3g\n\nt\n\n0 1\nH(BadParam=2) 0 0 0\nH 0 0 .74\n"), -1);
 }
 
 /* Verify Opt=Restart and Geom=Check/AllCheck parsing. */
@@ -1491,6 +1493,109 @@ static void t_gjf_edge(void) {
     }
 }
 
+
+/* Verify mixed Cartesian + Z-matrix, dummy atoms (X/XX), Variables/Constants, -var, and atom qualifiers. */
+static void t_gjf_mixed(void) {
+    static const char *BENZ_DIMER =
+        "%chk=benzene-slippedparalell-38_b3lyp_aug-cc-pvtz_sp.chk\n"
+        "#p b3lyp/aug-cc-pvtz counterpoise=2 sp\n"
+        "\n"
+        "Title Card Required\n"
+        "\n"
+        "0 1 0 1 0 1\n"
+        "C(Fragment=1) 0  0.0000000  1.3932800  0.0000000\n"
+        "C(Fragment=1) 0  1.2066160  0.6966400  0.0000000\n"
+        "C(Fragment=1) 0  1.2066160 -0.6966400  0.0000000\n"
+        "C(Fragment=1) 0  0.0000000 -1.3932800  0.0000000\n"
+        "C(Fragment=1) 0 -1.2066160 -0.6966400  0.0000000\n"
+        "C(Fragment=1) 0 -1.2066160  0.6966400  0.0000000\n"
+        "H(Fragment=1) 0  0.0000000  2.4742400  0.0000000\n"
+        "H(Fragment=1) 0  2.1427547  1.2371200  0.0000000\n"
+        "H(Fragment=1) 0  2.1427547 -1.2371200  0.0000000\n"
+        "H(Fragment=1) 0  0.0000000 -2.4742400  0.0000000\n"
+        "H(Fragment=1) 0 -2.1427547 -1.2371200  0.0000000\n"
+        "H(Fragment=1) 0 -2.1427547  1.2371200  0.0000000\n"
+        "X(Fragment=1) 0  0.0000000  0.0000000  0.0000000\n"
+        "X(Fragment=2) 13  R1        1   117.0       2   90.0\n"
+        "C(Fragment=2) 14  1.3932800 13  63.0        1   0.0\n"
+        "C(Fragment=2) 14  1.3932800 15  60.0       13  -90.0\n"
+        "C(Fragment=2) 14  1.3932800 15  120.0      16  0.0\n"
+        "C(Fragment=2) 14  1.3932800 16  120.0      17  0.0\n"
+        "C(Fragment=2) 14  1.3932800 17  120.0      18  0.0\n"
+        "C(Fragment=2) 14  1.3932800 18  120.0      19  0.0\n"
+        "H(Fragment=2) 15  1.0809600 14  180.0      16  0.0\n"
+        "H(Fragment=2) 16  1.0809600 14  180.0      17  0.0\n"
+        "H(Fragment=2) 17  1.0809600 14  180.0      18  0.0\n"
+        "H(Fragment=2) 18  1.0809600 14  180.0      19  0.0\n"
+        "H(Fragment=2) 19  1.0809600 14  180.0      20  0.0\n"
+        "H(Fragment=2) 20  1.0809600 14  180.0      15  0.0\n"
+        "Variables:\n"
+        "R1 3.8\n";
+    ASSERT_EQ(parse_text(BENZ_DIMER), 1);
+    ASSERT_EQ(job.natm, 24);
+    ASSERT_EQ(job.counterpoise, 2);
+    ASSERT_EQ(job.frag_count, 2);
+    ASSERT_EQ(job.func, GJF_B3LYP);
+    ASSERT_EQ(job.work, GJF_SP);
+    ASSERT_TRUE(!strcmp(job.basis, "augccpvtz"));
+    ASSERT_EQ(job.charge, 0);
+    ASSERT_EQ(job.mult, 1);
+    ASSERT_EQ(job.frag_chg[0], 0);
+    ASSERT_EQ(job.frag_mult[0], 1);
+    ASSERT_EQ(job.frag_chg[1], 0);
+    ASSERT_EQ(job.frag_mult[1], 1);
+    for (int i = 0; i < 12; i++) {
+        ASSERT_EQ(job.frag_idx[i], 1);
+        ASSERT_EQ(job.z[i], i < 6 ? 6 : 1);
+    }
+    for (int i = 12; i < 24; i++) {
+        ASSERT_EQ(job.frag_idx[i], 2);
+        ASSERT_EQ(job.z[i], i < 18 ? 6 : 1);
+    }
+    /* C-C = 1.39328 A, C-H = 1.08096 A in both rings */
+    for (int r = 0; r < 2; r++) {
+        const int off = 12 * r;
+        for (int k = 0; k < 6; k++) {
+            ASSERT_NEAR(atom_dist(off + k, off + (k + 1) % 6), 1.39328, 1e-5);
+            ASSERT_NEAR(atom_dist(off + k, off + 6 + k), 1.08096, 1e-5);
+        }
+    }
+    /* Ring 1 at z=0, Ring 2 parallel at z=3.8*sin(63 deg), centroid distance = 3.8 A */
+    double c1[3] = { 0, 0, 0 }, c2[3] = { 0, 0, 0 };
+    const double ang_per_bohr = 1.0 / 1.8897261246257702;
+    const double z_sep = 3.8 * sin(63.0 * 0.017453292519943295);
+    for (int k = 0; k < 6; k++) {
+        for (int d = 0; d < 3; d++) {
+            c1[d] += job.xyz[3 * k + d] * ang_per_bohr / 6.0;
+            c2[d] += job.xyz[3 * (12 + k) + d] * ang_per_bohr / 6.0;
+        }
+        ASSERT_NEAR(job.xyz[3 * k + 2] * ang_per_bohr, 0.0, 1e-5);
+        ASSERT_NEAR(job.xyz[3 * (12 + k) + 2] * ang_per_bohr, z_sep, 1e-5);
+    }
+    const double dc = sqrt((c2[0] - c1[0]) * (c2[0] - c1[0]) + (c2[1] - c1[1]) * (c2[1] - c1[1]) + (c2[2] - c1[2]) * (c2[2] - c1[2]));
+    ASSERT_NEAR(dc, 3.8, 1e-5);
+
+    /* XX dummy atom, symbolic Cartesians with unary -var/+var, case-insensitive Variables/Constants */
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\n\nxx\n\n0 1\nXX 0 0 0\nH(Fragment=1,Iso=2,Spin=1,Freeze=0) 0 0 -z0\nH(Fragment=2) 0 0 +Z0\nVariables:\nz0 0.37\n"), 1);
+    ASSERT_EQ(job.natm, 2);
+    ASSERT_EQ(job.frag_idx[0], 1);
+    ASSERT_EQ(job.frag_idx[1], 2);
+    ASSERT_NEAR(job.iso_mass[0], 2.0, 1e-12);
+    ASSERT_NEAR(atom_dist(0, 1), 0.74, 1e-9);
+
+    /* Freeze qualifier in Opt stays rejected */
+    ASSERT_EQ(parse_text("# HF/STO-3G Opt\n\nfrz\n\n0 1\nH(Freeze) 0 0 0\nH 0 0 0.74\n"), -1);
+
+    /* Z-matrix two-bond-angle format (format = 1 and -1) */
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\n\ntet\n\n0 1\nC\nH 1 1.09\nH 1 1.09 2 109.4712206\nH 1 1.09 2 109.4712206 3 109.4712206 1\nH 1 1.09 2 109.4712206 3 109.4712206 -1\n"), 1);
+    ASSERT_EQ(job.natm, 5);
+    for (int i = 1; i < 5; i++)
+        ASSERT_NEAR(atom_dist(0, i), 1.09, 1e-6);
+    for (int i = 1; i < 5; i++)
+        for (int j = i + 1; j < 5; j++)
+            ASSERT_NEAR(atom_dist(i, j), 1.09 * sqrt(8.0 / 3.0), 1e-5);
+}
+
 int main(void) {
     t_gjf_cart();
     t_gjf_rte();
@@ -1543,5 +1648,6 @@ int main(void) {
         ASSERT_NEAR(job.md_vel[0], 0.01, 1e-12);
         ASSERT_NEAR(job.md_vel[3], -0.01, 1e-12);
     }
+    t_gjf_mixed();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

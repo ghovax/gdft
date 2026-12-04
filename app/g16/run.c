@@ -104,10 +104,10 @@ cleanup:
     return status;
 }
 
-static int run_counterpoise(const gjf_job *in, const gdft_job *job, FILE *out, gdft_res *res) {
+static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_func *func, FILE *out, gdft_res *res) {
     const int nf = in->counterpoise;
     int ghost[GJF_MAXATM] = { 0 };
-    double e_dimer = 0.0, bsse = 0.0;
+    double e_dimer = 0.0, bsse = 0.0, e_mono_sum = 0.0, e_cp_sum = 0.0;
     if (gdft_job_run(job, GDFT_SP, NULL, res) != 0)
         return -1;
     e_dimer = res->energy;
@@ -118,36 +118,59 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, FILE *out, g
             const int in_f = (in->frag_idx[a] ? in->frag_idx[a] : (a % nf) + 1) == f;
             ghost[a] = !in_f;
             if (in_f) {
-                z_f[nat_f] = in->z[a];
-                memcpy(&xyz_f[3 * nat_f], &in->xyz[3 * a], 3 * sizeof(double));
+                z_f[nat_f] = job->z[a];
+                memcpy(&xyz_f[3 * nat_f], &job->xyz[3 * a], 3 * sizeof(double));
                 nat_f++;
             }
         }
         gdft_job j_cp = *job, j_mono = *job;
+        const int fchg = (f - 1 < 16) ? in->frag_chg[f - 1] : 0;
+        const int fmult = (f - 1 < 16 && in->frag_mult[f - 1] > 0) ? in->frag_mult[f - 1] : 1;
+        const int funp = (fmult > 1 ? fmult : 1) - 1;
+        const int frohf = (in->spin_flag == -2) && funp > 0;
+        const int funres = !frohf && (funp > 0 || in->spin_flag > 0 || in->guess_mix);
         j_cp.ghost = ghost;
-        j_cp.charge = (f - 1 < 16) ? in->frag_chg[f - 1] : 0;
-        j_cp.smult = (f - 1 < 16 && in->frag_mult[f - 1] > 0) ? in->frag_mult[f - 1] : 1;
+        j_cp.charge = fchg;
+        j_cp.smult = fmult;
+        j_cp.unres = funres;
+        j_cp.rohf = frohf;
+        j_cp.func = g16_func_get(func, funres || frohf);
+        j_cp.on_scf = NULL;
+        j_cp.on_td = NULL;
+        j_mono.ghost = NULL;
         j_mono.natm = nat_f;
         j_mono.z = z_f;
         j_mono.xyz = xyz_f;
-        j_mono.charge = j_cp.charge;
-        j_mono.smult = j_cp.smult;
+        j_mono.charge = fchg;
+        j_mono.smult = fmult;
+        j_mono.unres = funres;
+        j_mono.rohf = frohf;
+        j_mono.func = j_cp.func;
+        j_mono.on_scf = NULL;
+        j_mono.on_td = NULL;
         gdft_res r_cp = { 0 }, r_mono = { 0 };
         if (nat_f == 0 || gdft_job_run(&j_cp, GDFT_SP, NULL, &r_cp) != 0 || gdft_job_run(&j_mono, GDFT_SP, NULL, &r_mono) != 0)
             return -1;
+        e_cp_sum += r_cp.energy;
+        e_mono_sum += r_mono.energy;
         bsse += r_mono.energy - r_cp.energy;
     }
     res->energy = e_dimer + bsse;
-    fprintf(out, " Counterpoise corrected energy = %18.12f\n", res->energy);
-    fprintf(out, " BSSE energy                   = %18.12f\n", bsse);
+    if (out) {
+        const double ha_kcal = 627.5094740631;
+        fprintf(out, " Counterpoise corrected energy = %18.12f\n", res->energy);
+        fprintf(out, " BSSE energy                   = %18.12f\n", bsse);
+        fprintf(out, " Complexation energy (raw)     = %12.4f kcal/mole\n", (e_dimer - e_mono_sum) * ha_kcal);
+        fprintf(out, " Complexation energy (corr)    = %12.4f kcal/mole\n", (e_dimer - e_cp_sum) * ha_kcal);
+    }
     return 0;
 }
 
-static int run_driver(const gjf_job *in, const gdft_job *job, g16_trace *log, double *fin, gdft_res *res) {
+static int run_driver(const gjf_job *in, const gdft_job *job, const g16_func *func, g16_trace *log, double *fin, gdft_res *res) {
     if (in->external_cmd[0])
         return run_external(in, log->out, res);
     if (in->counterpoise > 1)
-        return run_counterpoise(in, job, log->out, res);
+        return run_counterpoise(in, job, func, log->out, res);
     if (in->n_tv > 0) {
         const gdft_work w = in->work == GJF_FORCE ? GDFT_FORCE : GDFT_SP;
         const int st = gdft_pbc_run(job, w, res);
@@ -473,7 +496,7 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
     if (print_hdr)
         g16_print_system(log, &job);
     fflush(out);
-    const int drv_st = run_driver(in, &job, log, fin, &res);
+    const int drv_st = run_driver(in, &job, func, log, fin, &res);
     if (!drv_st && single_opt_step && in->work == GJF_OPT && !res.converged && !res.scf_unconv) {
         const int max_opt = orig_opt_maxit;
         if (res.steps < max_opt) {
@@ -750,7 +773,7 @@ int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char
     res->states = states;
     /* the drivers report through a log; the library call has none */
     g16_trace quiet = { .out = tmpfile() };
-    int status = quiet.out ? run_driver(in, &job, &quiet, fin, res) : -1;
+    int status = quiet.out ? run_driver(in, &job, func, &quiet, fin, res) : -1;
     if (quiet.out)
         fclose(quiet.out);
     if (!status && out_xyz) {

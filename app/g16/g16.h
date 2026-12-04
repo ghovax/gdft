@@ -14,6 +14,7 @@ typedef struct g16_func g16_func;
 g16_func *g16_func_open(gjf_func id);
 g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap);
 void g16_func_close(g16_func *f);
+const gdft_func *g16_func_get(const g16_func *f, int unres);
 /* tables of job point into static storage and f; in must outlive the job. The basis sets are read from the shipped
  * files, and in takes the core electrons of its potentials; 0, or -1 with a message in err when a file or an element
  * of the molecule is missing. */

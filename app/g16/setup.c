@@ -240,6 +240,10 @@ const char *g16_func_name(gjf_func id) {
     return (unsigned)id < GJF_FUNC_COUNT ? FUNC_SPECS[id].name : "HF";
 }
 
+const gdft_func *g16_func_get(const g16_func *f, int unres) {
+    return unres ? &f->ufunc : &f->func;
+}
+
 const char *g16_method(gjf_func id, int unres) {
     static char buf[3][GJF_FUNC_COUNT][24];
     const int u = unres == 2 ? 2 : unres != 0;
