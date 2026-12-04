@@ -18,7 +18,7 @@ enum { BXF_ITERS = 30,
 
 typedef struct {
     const gdft_blas *bl;
-    int natm, dof, nq; /* nq counts the coordinates of the model: internals, or 3 natm Cartesians */
+    int natm, dof, nq, hess_upd; /* nq counts the coordinates of the model: internals, or 3 natm Cartesians */
     gdft_ic *ic; /* null in Cartesian mode */
     float *hess; /* (nq, nq) */
     float *q, *q_prev, *g, *g_prev, *pg;

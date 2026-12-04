@@ -232,9 +232,9 @@ void g16_print_pop(FILE *out, const gjf_job *in, const gdft_prop *p, double nn) 
         print_eigs(out, "  Beta", p->eps_b + p->nbeta, p->nmo - p->nbeta, "virt.");
     }
     fprintf(out, "          Condensed to atoms (all electrons):\n");
-    if (in->level != GJF_TERSE)
+    if (in->level != GJF_TERSE && in->pop_level != 1)
         print_atoms(out, in, p->cond);
-    if (unres && in->level != GJF_TERSE) {
+    if (unres && in->level != GJF_TERSE && in->pop_level != 1) {
         fprintf(out, "          Atomic-Atomic Spin Densities.\n");
         print_atoms(out, in, p->spin);
     }
