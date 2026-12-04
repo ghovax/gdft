@@ -81,25 +81,27 @@ SSH keys are configured with passphrases in macOS Keychain (`ssh -o BatchMode=ye
 
 - Always compile (`-march=native`) and benchmark on a compute node via `srun` or `sbatch`, never on `dell-01`, because `dell-01` is Intel Xeon (AVX-512) while compute nodes are AMD EPYC Zen 3 (AVX2 only).
 
-### Streaming, Building, and Testing on Compute Nodes
+### Pulling, Building, and Testing on Compute Nodes
 
-1. Inspect idle partitions before submitting:
+The cluster checkout lives at `/nas3/home/giovanni/libraries/gdft`.
+
+1. Inspect idle partitions and fast-forward the cluster checkout on `main`:
    ```sh
-   ssh -o BatchMode=yes giovanni@163.212.114.10 "sinfo -o '%P %a %l %D %C %m %N'"
+   ssh -o BatchMode=yes giovanni@163.212.114.10 "sinfo -o '%P %a %l %D %C %m %N' && git -C /nas3/home/giovanni/libraries/gdft pull --ff-only origin main"
    ```
-2. Stream the clean repository tree from macOS (stripping AppleDouble `._*` metadata, `.git`, `.venv`, and local `build*` directories) into a compute-node `/tmp` workspace, configure and build `Release` targets (`gdft`, `g16`, C tests), and run `ctest`:
+2. Build natively (`-march=native`) on an idle EPYC 7443 compute node (`r01`..`r09`) and run tests/benchmarks inside a temporary `/tmp` directory:
    ```sh
-   COPYFILE_DISABLE=1 tar --no-xattrs --exclude='.git' --exclude='.venv' --exclude='build' --exclude='build_*' --exclude='._*' -czf - . | \
-     ssh -o BatchMode=yes giovanni@163.212.114.10 "srun -p r05 -n 1 -c 32 --mem=64G -t 15 bash -c '
-       set -euo pipefail
-       WORK=\$(mktemp -d /tmp/gdft-XXXXXX)
-       trap \"rm -rf \$WORK\" EXIT
-       tar xzf - -C \"\$WORK\"
-       cd \"\$WORK\"
-       cmake -B build -DCMAKE_BUILD_TYPE=Release
-       cmake --build build -j
-       OMP_WAIT_POLICY=PASSIVE OPENBLAS_NUM_THREADS=4 ctest --test-dir build --output-on-failure -j
-     '"
+   ssh -o BatchMode=yes giovanni@163.212.114.10 "srun -p r05 -n 1 -c 48 --mem=64G -t 15 bash -c '
+     set -euo pipefail
+     REPO=/nas3/home/giovanni/libraries/gdft
+     WORK=\$(mktemp -d /tmp/gdft-XXXXXX)
+     trap \"rm -rf \$WORK\" EXIT
+     cmake -S \"\$REPO\" -B \"\$REPO/build\" -DCMAKE_BUILD_TYPE=Release
+     cmake --build \"\$REPO/build\" -j 48
+     cd \"\$WORK\"
+     OMP_WAIT_POLICY=PASSIVE OPENBLAS_NUM_THREADS=4 ctest --test-dir \"\$REPO/build\" --output-on-failure -j 24 -LE \"slow|per_case\"
+     OMP_WAIT_POLICY=PASSIVE ctest --test-dir \"\$REPO/build\" --output-on-failure -j 48 -L per_case
+   '"
    ```
 - Always set `OMP_WAIT_POLICY=PASSIVE` and cap `OPENBLAS_NUM_THREADS=4` when running parallel `ctest -j` or multi-process workloads on EPYC 7443 so OpenBLAS and `libgomp` do not spin-wait thrash across CCDs.
 
