@@ -1036,8 +1036,53 @@ void gdft_pcm_mul(const gdft_blas *blas, int64_t n, const float *mat, const floa
     int64_t trans, float *out) {
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("n", n);
-    blas->sgemm(ROW_MAJOR, trans ? TRANS : NO_TRANS, NO_TRANS, n, 1, n, alpha, mat, n, vec, 1, beta, out,
-        1);
+    (void)blas;
+    if (!trans) {
+        for (int64_t i = 0; i < n; i++) {
+            const float *restrict row = mat + i * n;
+            float acc = 0.0f;
+#pragma omp simd reduction(+ : acc)
+            for (int64_t j = 0; j < n; j++)
+                acc += row[j] * vec[j];
+            out[i] = beta == 0.0f ? alpha * acc : alpha * acc + beta * out[i];
+        }
+    } else {
+        if (beta == 0.0f) {
+            memset(out, 0, (size_t)n * sizeof(float));
+        } else if (beta != 1.0f) {
+            for (int64_t j = 0; j < n; j++)
+                out[j] *= beta;
+        }
+        for (int64_t i = 0; i < n; i++) {
+            const float a = alpha * vec[i];
+            if (a == 0.0f)
+                continue;
+            const float *restrict row = mat + i * n;
+#pragma omp simd
+            for (int64_t j = 0; j < n; j++)
+                out[j] += a * row[j];
+        }
+    }
+}
+
+/* Check whether owners[0..n-1] groups points into one contiguous [off0[b], off1[b]) range per atom. */
+static int pcm_atom_ranges(const int64_t *owners, int64_t n, int64_t natom, int64_t *off0, int64_t *off1) {
+    for (int64_t b = 0; b < natom; b++)
+        off0[b] = n, off1[b] = 0;
+    int64_t prev = -1;
+    for (int64_t j = 0; j < n; j++) {
+        const int64_t b = owners[j];
+        if (b < 0 || b >= natom)
+            return 0;
+        if (b != prev) {
+            if (off1[b] > 0)
+                return 0;
+            off0[b] = j;
+            prev = b;
+        }
+        off1[b] = j + 1;
+    }
+    return 1;
 }
 
 /* Nuclear derivatives of S and D applied to a vector. */
@@ -1052,6 +1097,9 @@ void gdft_coul_vec(const float *pts, const float *expn, const int64_t *owners, c
     const gdft_mark mark = gdft_arena_mark();
     const cloud_t c = cloud_take(pts, expn, n);
     float *loc = gdft_take_zeros((size_t)(nthreads * wid) * sizeof(float));
+    int64_t *off0 = gdft_take((size_t)natom * sizeof(int64_t));
+    int64_t *off1 = gdft_take((size_t)natom * sizeof(int64_t));
+    const int contig = pcm_atom_ranges(owners, n, natom, off0, off1);
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
     {
@@ -1063,22 +1111,51 @@ void gdft_coul_vec(const float *pts, const float *expn, const int64_t *owners, c
             fill_row(&c, i, &row);
             memset(own, 0, (size_t)wid * sizeof(float));
             const int64_t home = owners[i];
-            float tot[3] = { 0.0f, 0.0f, 0.0f };
-            for (int64_t j = 0; j < n; j++) {
-                const int64_t other = owners[j];
-                if (other == home)
-                    continue;
-                const float rinv = row.inv[j], cube = rinv * rinv * rinv;
-                const float scl = -row.shape[j] * cube * vec[j];
-                const float sep[3] = { row.dx[j], row.dy[j], row.dz[j] };
-                for (int axis = 0; axis < 3; axis++) {
-                    const float term = scl * sep[axis];
-                    tot[axis] += term;
-                    own[3 * other + axis] -= term;
+            if (contig) {
+                float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f;
+                const float *restrict r_inv = row.inv, *restrict r_shp = row.shape;
+                const float *restrict r_dx = row.dx, *restrict r_dy = row.dy, *restrict r_dz = row.dz;
+                for (int64_t b = 0; b < natom; b++) {
+                    if (b == home)
+                        continue;
+                    const int64_t j0 = off0[b], j1 = off1[b];
+                    if (j0 >= j1)
+                        continue;
+                    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+#pragma omp simd reduction(+ : s0, s1, s2)
+                    for (int64_t j = j0; j < j1; j++) {
+                        const float rinv = r_inv[j], cube = rinv * rinv * rinv;
+                        const float scl = -r_shp[j] * cube * vec[j];
+                        s0 += scl * r_dx[j];
+                        s1 += scl * r_dy[j];
+                        s2 += scl * r_dz[j];
+                    }
+                    t0 += s0, t1 += s1, t2 += s2;
+                    own[3 * b + 0] -= s0;
+                    own[3 * b + 1] -= s1;
+                    own[3 * b + 2] -= s2;
                 }
+                own[3 * home + 0] += t0;
+                own[3 * home + 1] += t1;
+                own[3 * home + 2] += t2;
+            } else {
+                float tot[3] = { 0.0f, 0.0f, 0.0f };
+                for (int64_t j = 0; j < n; j++) {
+                    const int64_t other = owners[j];
+                    if (other == home)
+                        continue;
+                    const float rinv = row.inv[j], cube = rinv * rinv * rinv;
+                    const float scl = -row.shape[j] * cube * vec[j];
+                    const float sep[3] = { row.dx[j], row.dy[j], row.dz[j] };
+                    for (int axis = 0; axis < 3; axis++) {
+                        const float term = scl * sep[axis];
+                        tot[axis] += term;
+                        own[3 * other + axis] -= term;
+                    }
+                }
+                for (int axis = 0; axis < 3; axis++)
+                    own[3 * home + axis] += tot[axis];
             }
-            for (int axis = 0; axis < 3; axis++)
-                own[3 * home + axis] += tot[axis];
             for (int64_t row_idx = 0; row_idx < wid; row_idx++)
                 out[row_idx * n + i] += own[row_idx];
         }
@@ -1097,6 +1174,9 @@ void gdft_dl_vec(const float *pts, const float *nrms, const float *expn, const i
     const gdft_mark mark = gdft_arena_mark();
     const cloud_t c = cloud_take(pts, expn, n);
     float *loc = gdft_take_zeros((size_t)(nthreads * wid) * sizeof(float));
+    int64_t *off0 = gdft_take((size_t)natom * sizeof(int64_t));
+    int64_t *off1 = gdft_take((size_t)natom * sizeof(int64_t));
+    const int contig = pcm_atom_ranges(owners, n, natom, off0, off1);
     const float sign = trans ? -1.0f : 1.0f; /* separation r_row - r_column */
     const int threads __attribute__((unused)) = fork_thrs(n * n, nthreads);
 #pragma omp parallel num_threads(threads)
@@ -1110,24 +1190,86 @@ void gdft_dl_vec(const float *pts, const float *nrms, const float *expn, const i
             fill_row(&c, i, &row);
             memset(own, 0, (size_t)wid * sizeof(float));
             const int64_t home = owners[i];
-            for (int64_t j = 0; j < n; j++) {
-                const int64_t other = owners[j];
-                if (other == home)
-                    continue;
-                const float rinv = row.inv[j], cube = rinv * rinv * rinv;
-                const float phi = row.shape[j] * cube;
-                const float psi = (row.r[j] * row.slp[j] - 3.0f * row.shape[j]) * cube * rinv * rinv;
-                const float sep[3] = { sign * row.dx[j], sign * row.dy[j], sign * row.dz[j] };
-                const float *const dir = nrms + 3 * (trans ? i : j);
-                float proj = 0.0f;
-                for (int axis = 0; axis < 3; axis++)
-                    proj += sep[axis] * dir[axis];
-                /* d/dR of the row owner is +term, of the column owner -term */
-                const int64_t row_own = trans ? other : home, col_own = trans ? home : other;
-                for (int axis = 0; axis < 3; axis++) {
-                    const float term = vec[j] * (phi * dir[axis] + psi * proj * sep[axis]);
-                    own[3 * row_own + axis] += term;
-                    own[3 * col_own + axis] -= term;
+            if (contig) {
+                float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f;
+                const float *restrict r_inv = row.inv, *restrict r_shp = row.shape;
+                const float *restrict r_r = row.r, *restrict r_slp = row.slp;
+                const float *restrict r_dx = row.dx, *restrict r_dy = row.dy, *restrict r_dz = row.dz;
+                if (trans) {
+                    const float d0 = nrms[3 * i + 0], d1 = nrms[3 * i + 1], d2 = nrms[3 * i + 2];
+                    for (int64_t b = 0; b < natom; b++) {
+                        if (b == home)
+                            continue;
+                        const int64_t j0 = off0[b], j1 = off1[b];
+                        if (j0 >= j1)
+                            continue;
+                        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+#pragma omp simd reduction(+ : s0, s1, s2)
+                        for (int64_t j = j0; j < j1; j++) {
+                            const float rinv = r_inv[j], rinv2 = rinv * rinv, cube = rinv2 * rinv;
+                            const float phi = r_shp[j] * cube;
+                            const float psi = (r_r[j] * r_slp[j] - 3.0f * r_shp[j]) * cube * rinv2;
+                            const float sx = -r_dx[j], sy = -r_dy[j], sz = -r_dz[j];
+                            const float proj = sx * d0 + sy * d1 + sz * d2;
+                            const float vj = vec[j], vp = vj * psi * proj, vf = vj * phi;
+                            s0 += vf * d0 + vp * sx;
+                            s1 += vf * d1 + vp * sy;
+                            s2 += vf * d2 + vp * sz;
+                        }
+                        own[3 * b + 0] += s0;
+                        own[3 * b + 1] += s1;
+                        own[3 * b + 2] += s2;
+                        t0 -= s0, t1 -= s1, t2 -= s2;
+                    }
+                } else {
+                    for (int64_t b = 0; b < natom; b++) {
+                        if (b == home)
+                            continue;
+                        const int64_t j0 = off0[b], j1 = off1[b];
+                        if (j0 >= j1)
+                            continue;
+                        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+#pragma omp simd reduction(+ : s0, s1, s2)
+                        for (int64_t j = j0; j < j1; j++) {
+                            const float rinv = r_inv[j], rinv2 = rinv * rinv, cube = rinv2 * rinv;
+                            const float phi = r_shp[j] * cube;
+                            const float psi = (r_r[j] * r_slp[j] - 3.0f * r_shp[j]) * cube * rinv2;
+                            const float sx = r_dx[j], sy = r_dy[j], sz = r_dz[j];
+                            const float d0 = nrms[3 * j + 0], d1 = nrms[3 * j + 1], d2 = nrms[3 * j + 2];
+                            const float proj = sx * d0 + sy * d1 + sz * d2;
+                            const float vj = vec[j], vp = vj * psi * proj, vf = vj * phi;
+                            s0 += vf * d0 + vp * sx;
+                            s1 += vf * d1 + vp * sy;
+                            s2 += vf * d2 + vp * sz;
+                        }
+                        own[3 * b + 0] -= s0;
+                        own[3 * b + 1] -= s1;
+                        own[3 * b + 2] -= s2;
+                        t0 += s0, t1 += s1, t2 += s2;
+                    }
+                }
+                own[3 * home + 0] += t0;
+                own[3 * home + 1] += t1;
+                own[3 * home + 2] += t2;
+            } else {
+                for (int64_t j = 0; j < n; j++) {
+                    const int64_t other = owners[j];
+                    if (other == home)
+                        continue;
+                    const float rinv = row.inv[j], cube = rinv * rinv * rinv;
+                    const float phi = row.shape[j] * cube;
+                    const float psi = (row.r[j] * row.slp[j] - 3.0f * row.shape[j]) * cube * rinv * rinv;
+                    const float sep[3] = { sign * row.dx[j], sign * row.dy[j], sign * row.dz[j] };
+                    const float *const dir = nrms + 3 * (trans ? i : j);
+                    float proj = 0.0f;
+                    for (int axis = 0; axis < 3; axis++)
+                        proj += sep[axis] * dir[axis];
+                    const int64_t row_own = trans ? other : home, col_own = trans ? home : other;
+                    for (int axis = 0; axis < 3; axis++) {
+                        const float term = vec[j] * (phi * dir[axis] + psi * proj * sep[axis]);
+                        own[3 * row_own + axis] += term;
+                        own[3 * col_own + axis] -= term;
+                    }
                 }
             }
             for (int64_t row_idx = 0; row_idx < wid; row_idx++)

@@ -173,7 +173,7 @@ PT slater_pt(point_t *o, float wt, const float *rho) {
 /* PBE exchange by spin scaling: half the unpolarized energy of twice each spin density */
 PT pbex_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     UNROLL for (int s = 0; s < 2; s++) {
-        const float ds = rho[s], gs = rho[s] * rho[s], inv[NVAR] = { 1.0f / ds, 1.0f / gs, 0.0f };
+        const float ds = rho[s], gs = ds * ds, inv_ds = 1.0f / ds, inv[NVAR] = { inv_ds, inv_ds * inv_ds, 0.0f };
         const jet_t n = j_scl(2.0f, j_var(rho[s], 0, ds), 0.0f), g = j_scl(4.0f, j_var(sigma[2 * s], 1, gs), 0.0f);
         const jet_t c = j_cbrt(n), den = j_inv(j_scl(2.0f * FERMI, j_mul(c, n), 0.0f));
         const jet_t s2 = j_mul(g, j_mul(den, den));
@@ -201,7 +201,7 @@ JET zeta_jet(jet_t a, jet_t b, jet_t inv_n) {
 /* PBE correlation in (density a, density b, total sigma) */
 PT pbec_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const float total = sigma[0] + 2.0f * sigma[1] + sigma[2];
-    const float ds = rho[0] + rho[1], gs = ds * ds, inv[NVAR] = { 1.0f / ds, 1.0f / ds, 1.0f / gs };
+    const float ds = rho[0] + rho[1], gs = ds * ds, inv_ds = 1.0f / ds, inv[NVAR] = { inv_ds, inv_ds, inv_ds * inv_ds };
     const jet_t a = j_var(rho[0], 0, ds), b = j_var(rho[1], 1, ds), g = j_var(total, 2, gs);
     const jet_t n = j_add(a, b), inv_n = j_inv(n), z = zeta_jet(a, b, inv_n);
     const jet_t c = j_cbrt(n), r = j_scl(WIGNER, j_inv(c), 0.0f), h = j_sqrt(r);
@@ -247,8 +247,10 @@ JET xasinh_jet(jet_t x) {
     const float f0 = S * (1.0f + S * (-1.0f / 6.0f + S * (3.0f / 40.0f + S * (-5.0f / 112.0f + S * (35.0f / 1152.0f)))));
     const float f1 = 1.0f + S * (-1.0f / 3.0f + S * (9.0f / 40.0f + S * (-5.0f / 28.0f + S * (175.0f / 1152.0f))));
     const float f2 = -1.0f / 3.0f + S * (9.0f / 20.0f + S * (-15.0f / 28.0f + S * (175.0f / 288.0f)));
-    const float g0 = y * ash, g1 = ash / (2.0f * y) + 0.5f / q;
-    const float g2 = 1.0f / (4.0f * Y * q) - ash / (4.0f * Y * y) - 0.25f / (q * q * q);
+    const float inv_y = 1.0f / y, inv_q = 1.0f / q, inv_Y = inv_y * inv_y;
+    const float ash_iy = ash * inv_y;
+    const float g0 = y * ash, g1 = 0.5f * (ash_iy + inv_q);
+    const float g2 = 0.25f * (inv_Y * (inv_q - ash_iy) - inv_q * inv_q * inv_q);
     return j_fn(x, low ? f0 : g0, low ? f1 : g1, low ? f2 : g2);
 }
 
@@ -256,7 +258,7 @@ JET xasinh_jet(jet_t x) {
 PT b88_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const float beta = 0.0042f, lda = 0.9305257364f;
     UNROLL for (int s = 0; s < 2; s++) {
-        const float ds = rho[s], gs = ds * ds, inv[NVAR] = { 1.0f / ds, 1.0f / gs, 0.0f };
+        const float ds = rho[s], gs = ds * ds, inv_ds = 1.0f / ds, inv[NVAR] = { inv_ds, inv_ds * inv_ds, 0.0f };
         const jet_t n = j_var(rho[s], 0, ds), g = j_var(sigma[2 * s], 1, gs);
         const jet_t r43 = j_mul(n, j_cbrt(n)), rinv = j_inv(r43), X = j_mul(g, j_mul(rinv, rinv));
         const jet_t enh = j_mul(X, j_inv(j_scl(6.0f * beta, xasinh_jet(X), 1.0f)));
@@ -264,26 +266,26 @@ PT b88_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     }
 }
 
-/* one Vosko-Wilk-Nusair fit in x = sqrt(rs) */
-JET vwn_jet(jet_t x, float amp, float b, float c, float x0) {
-    const float q = sqrtf(4.0f * c - b * b), x00 = x0 * x0 + b * x0 + c, mx = b * x0 / x00;
-    const jet_t xx = j_add(j_mul(x, x), j_scl(b, x, c)), ix = j_inv(xx);
+/* one Vosko-Wilk-Nusair fit in x = sqrt(rs) with precomputed x2 = x*x and inv_x2 = 1/x^2 */
+JET vwn_jet(jet_t x, jet_t x2, jet_t inv_x2, float amp, float b, float c, float x0) {
+    const float q = sqrtf(4.0f * c - b * b), inv_q = 1.0f / q, x00 = x0 * x0 + b * x0 + c, mx = b * x0 / x00;
+    const jet_t xx = j_add(x2, j_scl(b, x, c)), ix = j_inv(xx);
     const jet_t at = j_atan(j_scl(q, j_inv(j_scl(2.0f, x, b)), 0.0f));
-    const jet_t l0 = j_scl(-1.0f, j_log1p(j_div(j_scl(b, x, c), j_mul(x, x))), 0.0f);
+    const jet_t l0 = j_scl(-1.0f, j_log1p(j_mul(j_scl(b, x, c), inv_x2)), 0.0f);
     const jet_t l1 = j_log1p(j_mul(j_scl(-(b + 2.0f * x0), x, x0 * x0 - c), ix));
-    const jet_t main = j_add(l0, j_scl(2.0f * b / q, at, 0.0f));
-    const jet_t shift = j_add(l1, j_scl(2.0f * (b + 2.0f * x0) / q, at, 0.0f));
+    const jet_t main = j_add(l0, j_scl(2.0f * b * inv_q, at, 0.0f));
+    const jet_t shift = j_add(l1, j_scl(2.0f * (b + 2.0f * x0) * inv_q, at, 0.0f));
     return j_scl(amp, j_lin(1.0f, main, -mx, shift, 0.0f), 0.0f);
 }
 
 /* the random-phase fit of Vosko, Wilk and Nusair, interpolated between the para- and ferromagnetic limits */
 PT vwnrpa_pt(point_t *o, float wt, const float *rho) {
-    const float ds = rho[0] + rho[1], inv[NVAR] = { 1.0f / ds, 1.0f / ds, 0.0f };
+    const float ds = rho[0] + rho[1], inv_ds = 1.0f / ds, inv[NVAR] = { inv_ds, inv_ds, 0.0f };
     const jet_t a = j_var(rho[0], 0, ds), b = j_var(rho[1], 1, ds);
     const jet_t n = j_add(a, b), inv_n = j_inv(n), z = zeta_jet(a, b, inv_n);
-    const jet_t x = j_sqrt(j_scl(WIGNER, j_inv(j_cbrt(n)), 0.0f));
-    const jet_t para = vwn_jet(x, 0.0310907f, 13.0720f, 42.7198f, -0.409286f);
-    const jet_t ferro = vwn_jet(x, 0.01554535f, 20.1231f, 101.578f, -0.743294f);
+    const jet_t x2 = j_scl(WIGNER, j_inv(j_cbrt(n)), 0.0f), x = j_sqrt(x2), inv_x2 = j_inv(x2);
+    const jet_t para = vwn_jet(x, x2, inv_x2, 0.0310907f, 13.0720f, 42.7198f, -0.409286f);
+    const jet_t ferro = vwn_jet(x, x2, inv_x2, 0.01554535f, 20.1231f, 101.578f, -0.743294f);
     const jet_t up = j_scl(1.0f, z, 1.0f), dn = j_scl(-1.0f, z, 1.0f);
     const jet_t f = j_scl(1.0f / 0.519842088f,
         j_lin(1.0f, j_mul(up, j_cbrt(up)), 1.0f, j_mul(dn, j_cbrt(dn)), -2.0f), 0.0f);
@@ -293,7 +295,7 @@ PT vwnrpa_pt(point_t *o, float wt, const float *rho) {
 /* Lee-Yang-Parr correlation: linear in the three sigmas, so only the density dependence needs jets */
 PT lyp_pt(point_t *o, float wt, const float *rho, const float *sigma) {
     const float A = 0.04918f, B = 0.132f, C = 0.2533f, D = 0.349f, CF = 2.871234f, TWO113 = 12.699208f;
-    const float ds = rho[0] + rho[1], inv[NVAR] = { 1.0f / ds, 1.0f / ds, 0.0f };
+    const float ds = rho[0] + rho[1], inv_ds = 1.0f / ds, inv[NVAR] = { inv_ds, inv_ds, 0.0f };
     const jet_t a = j_var(rho[0], 0, ds), b = j_var(rho[1], 1, ds);
     const jet_t n = j_add(a, b), inv_n = j_inv(n), ta = j_mul(a, inv_n), tb = j_mul(b, inv_n), tt = j_mul(ta, tb);
     const jet_t r = j_inv(j_cbrt(n)), q = j_inv(j_scl(D, r, 1.0f));

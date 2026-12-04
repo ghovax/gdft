@@ -649,6 +649,53 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const double *c
                 }
                 /* Assemble wts_x_all (nx, naux, nn) */
                 double *vm_d = calloc((size_t)(naux * nn), sizeof(double));
+                float *v_inv_3c = NULL;
+                int64_t *atm_p0 = NULL, *atm_p1 = NULL;
+                uint8_t *atm_contig = NULL;
+                if (!d->mf.low && vm_d) {
+                    v_inv_3c = malloc((size_t)(naux * naux) * sizeof(float));
+                    atm_p0 = malloc((size_t)natm * sizeof(int64_t));
+                    atm_p1 = malloc((size_t)natm * sizeof(int64_t));
+                    atm_contig = malloc((size_t)natm * sizeof(uint8_t));
+                    if (v_inv_3c && atm_p0 && atm_p1 && atm_contig) {
+                        if (bl->ssyrk) {
+                            bl->ssyrk(ROW_MAJOR, UPPER, NO_TRANS, naux, nfit, 1.0f, d->mf.rm12, nfit, 0.0f, v_inv_3c, naux);
+                            for (int64_t i = 0; i < naux; i++)
+                                for (int64_t j = 0; j < i; j++)
+                                    v_inv_3c[i * naux + j] = v_inv_3c[j * naux + i];
+                        } else {
+                            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, nfit, 1.0f, d->mf.rm12, nfit, d->mf.rm12, nfit,
+                                0.0f, v_inv_3c, naux);
+                        }
+                        for (int64_t A = 0; A < natm; A++) {
+                            atm_p0[A] = naux;
+                            atm_p1[A] = 0;
+                            atm_contig[A] = 1;
+                        }
+                        for (int64_t p = 0; p < naux; p++) {
+                            const int64_t A = aux_atm[p];
+                            if (A >= 0 && A < natm) {
+                                if (p < atm_p0[A])
+                                    atm_p0[A] = p;
+                                if (p + 1 > atm_p1[A])
+                                    atm_p1[A] = p + 1;
+                            }
+                        }
+                        for (int64_t p = 0; p < naux; p++) {
+                            const int64_t A = aux_atm[p];
+                            if (A >= 0 && A < natm) {
+                                /* verify no other atom lies inside [atm_p0[A], atm_p1[A]) */
+                                for (int64_t B = 0; B < natm; B++) {
+                                    if (B != A && p >= atm_p0[B] && p < atm_p1[B])
+                                        atm_contig[B] = 0;
+                                }
+                            }
+                        }
+                    } else {
+                        free(v_inv_3c), free(atm_p0), free(atm_p1), free(atm_contig);
+                        v_inv_3c = NULL, atm_p0 = atm_p1 = NULL, atm_contig = NULL;
+                    }
+                }
                 for (int64_t x = 0; x < nxu; x++) {
                     memset(wts_x_fit, 0, (size_t)(nfit * nn) * sizeof(float));
                     for (int s = 0; s < ns; s++) {
@@ -808,18 +855,37 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const double *c
                             memcpy(wts_x_aux, wts_x_fit, (size_t)(naux * nn) * sizeof(float));
                         gdft_metfac_rx(bl, &d->mf, nn, wts_x_aux, nthreads);
                     }
-            if (!d->mf.low && vm_d) {
-                const float *vxf = v2_d + ctx->u_map[x] * naux * naux;
+            if (!d->mf.low && vm_d && v_inv_3c) {
+                const int64_t coord = ctx->u_map[x];
+                const int64_t A = coord / 3;
+                const float *vxf = v2_d + coord * naux * naux;
                 const gdft_mark am = gdft_arena_mark();
-                float *vx_w0 = gdft_take((size_t)(naux * nn) * sizeof(float));
-                float *tmp_v = gdft_take((size_t)(naux * naux) * sizeof(float));
-                float *vx_v = gdft_take((size_t)(naux * nn) * sizeof(float));
-                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, naux, 1.0f, vxf, naux, wts_0_aux, nn, 0.0f, vx_w0, nn);
-                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, nfit, 1.0f, d->mf.rm12, nfit, d->mf.rm12, nfit, 0.0f,
-                    tmp_v, naux);
-                bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, naux, 1.0f, tmp_v, naux, vx_w0, nn, 0.0f, vx_v, nn);
-                for (int64_t e = 0; e < naux * nn; e++)
-                    wts_x_aux[e] -= 0.5f * vx_v[e];
+                if (A >= 0 && A < natm && atm_contig[A] && atm_p1[A] > atm_p0[A]) {
+                    const int64_t p0 = atm_p0[A], p1 = atm_p1[A], na = p1 - p0;
+                    /* V^(x) = E_A R_A + C_A E_A^T where R_A = vxf[p0:p1, :], C_A = vxf[:, p0:p1] with rows [p0:p1) zeroed */
+                    float *t1 = gdft_take((size_t)(na * nn) * sizeof(float));
+                    float *ca = gdft_take((size_t)(naux * na) * sizeof(float));
+                    float *u2 = gdft_take((size_t)(naux * na) * sizeof(float));
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, nn, naux, 1.0f, vxf + p0 * naux, naux,
+                        wts_0_aux, nn, 0.0f, t1, nn);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, na, -0.5f, v_inv_3c + p0, naux,
+                        t1, nn, 1.0f, wts_x_aux, nn);
+                    for (int64_t p = 0; p < naux; p++) {
+                        float *restrict dst = ca + p * na;
+                        if (p >= p0 && p < p1) {
+                            memset(dst, 0, (size_t)na * sizeof(float));
+                        } else {
+                            memcpy(dst, vxf + p * naux + p0, (size_t)na * sizeof(float));
+                        }
+                    }
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, na, naux, 1.0f, v_inv_3c, naux, ca, na, 0.0f, u2, na);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, na, -0.5f, u2, na,
+                        wts_0_aux + p0 * nn, nn, 1.0f, wts_x_aux, nn);
+                } else {
+                    float *vi_vx = gdft_take((size_t)(naux * naux) * sizeof(float));
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, naux, naux, 1.0f, v_inv_3c, naux, vxf, naux, 0.0f, vi_vx, naux);
+                    bl->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, naux, -0.5f, vi_vx, naux, wts_0_aux, nn, 1.0f, wts_x_aux, nn);
+                }
                 gdft_arena_free(am);
             }
                     const double *cmp2x = c_out + x * naux, *cscfx = c_out + (nxu + x) * naux;
@@ -836,6 +902,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const double *c
                 }
                 for (int s = 0; s < 2; s++)
                     gdft_big_free(xk_exp[s]), gdft_big_free(gn0_all[s]);
+                free(v_inv_3c), free(atm_p0), free(atm_p1), free(atm_contig);
                 free(vm_d);
 
         GDFT_MP2_PROBE_AT("dwts", 0, 'f', wts_x_all, nxu * naux * nn);

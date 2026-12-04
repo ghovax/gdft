@@ -15,8 +15,8 @@ enum { CPHF_BATCH = 64,
     CPHF_TK = 32,
     CPHF_MAXIT = 60,
     _CPHF_RES_SLOP = 10 };
-/* preconditioned residual at convergence; the Hessian error is quadratic in it */
-static const float CPHF_ERR = 1e-4f;
+/* preconditioned residual at convergence; tightened to float32 floor for accurate harmonic frequencies */
+static const float CPHF_ERR = 1e-6f;
 /* the correlated derivatives are first order in the error of the response vectors, not second: at CPHF_ERR the MP2
  * Hessian of anthracene was off by 1e-3 along one mode (4 cm-1) */
 static const float CPHF_CORR_ERR = 1e-6f;
@@ -313,10 +313,16 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         memset(sol, 0, (size_t)(cnt * dim) * sizeof(float));
     }
     int done = dim == 0;
+    float best_res = 1e30f;
+    int stag = 0;
     for (int it = 0; it < c->maxit && !done && !status; it++) {
         int64_t nact = 0;
+        float max_res = 0.0f;
         for (int64_t k = 0; k < cnt; k++) {
-            if (sqrtf(norm2(left + k * dim, dim)) <= c->err)
+            const float rk = sqrtf(norm2(left + k * dim, dim));
+            if (rk > max_res)
+                max_res = rk;
+            if (rk <= c->err)
                 continue;
             for (int64_t e = 0; e < dim; e++)
                 cand[nact * dim + e] = left[k * dim + e] / c->err;
@@ -324,6 +330,12 @@ static int solve(cphf_t *c, int64_t cnt, const float *rhs, float *sol, float *re
         }
         if (!nact)
             break;
+        if (max_res < best_res * 0.99f) {
+            best_res = max_res;
+            stag = 0;
+        } else if (max_res <= (float)_CPHF_RES_SLOP * c->err && ++stag >= 3) {
+            break;
+        }
         int64_t got = 0;
         status = gdft_krylov_orth(bl, nact, size, dim, DIR_FLR, RANK_FLR, cand, basis, dirs, &got);
         if (status || !got)

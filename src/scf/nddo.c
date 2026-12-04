@@ -2508,7 +2508,7 @@ static float dav_lowest(const space_t *space, float *lowest) {
             break;
         for (int64_t i = 0; i < n; i++) {
             const float sh = diag[i] - curv;
-            const float denom = fabsf(sh) > cfg->precond_flr ? sh : copysign(cfg->precond_flr, sh);
+            const float denom = fabsf(sh) > cfg->precond_flr ? sh : copysignf(cfg->precond_flr, sh);
             res[i] = -res[i] / denom;
         }
         for (int64_t k = 0; k < count; k++) {
