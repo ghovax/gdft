@@ -288,7 +288,7 @@ static int print_thermo(g16_trace *t, const vib_t *v, double energy) {
             fprintf(out, "           %c%19.5f%10.5f%10.5f\n", "XYZ"[k], axes[k], axes[3 + k], axes[6 + k]);
     }
     gdft_pg pg;
-    if (gdft_pg_find(natm, in->z, v->xyz, t->bl, GDFT_PG_TOL, &pg))
+    if (gdft_pg_find(natm, in->z, v->xyz, t->bl, GDFT_PG_THERMO_TOL, &pg))
         return -1;
     const int linear = natm > 1 && moments[0] < LINEAR_TOL;
     const int sigma = in->nosymm ? 1 : symmetry_number(pg.name);

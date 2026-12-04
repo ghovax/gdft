@@ -658,8 +658,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int ns = m->nspin;
     const double wgt = ns == 1 ? 2.0 : 1.0;
     part_t part[2] = { { 0 }, { 0 } };
-    float *rhs = calloc((size_t)(nrhs * dim + 1), sizeof(float)), *sol = malloc((size_t)(nrhs * dim + 1) * sizeof(float));
-    float *res = malloc((size_t)(nrhs * dim + 1) * sizeof(float));
+    float *rhs = calloc((size_t)(nrhs * dim + 1), sizeof(float)), *sol = calloc((size_t)(nrhs * dim + 1), sizeof(float));
+    float *res = calloc((size_t)(nrhs * dim + 1), sizeof(float));
     double *hess = calloc((size_t)(nx * nx), sizeof(double));
     float *dip = status ? NULL : gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
     status |= !rhs || !sol || !res || !hess || !dip;
@@ -715,7 +715,7 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         free(mo);
     }
     gdft_pg_orb pgo = { 0 };
-    const int use_sym = !out->polard && gdft_pg_orbits(m->natm, m->z, m->xyz_f, bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < m->natm;
+    const int use_sym = !job->nosymm && !out->polard && gdft_pg_orbits(m->natm, m->z, m->xyz_f, bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < m->natm;
     const int64_t nxu = use_sym ? pgo.nx_u : nx, nrhs_u = nxu + 3;
     if (!status) {
         if (use_sym) {
@@ -921,9 +921,34 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     }
     if (!status && dim) {
         const float *field = sol + nx * dim;
-        bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, dim, 1.0f, res, dim, field, dim, 0.0f, over, 3);
-        for (int64_t e = 0; e < 3 * nx; e++)
-            out->dipd[e] -= 2.0 * wgt * (double)over[e];
+        if (use_sym) {
+            float *res_u = malloc((size_t)(nxu * dim + 1) * sizeof(float));
+            float *ov_u = malloc((size_t)(3 * nxu + 1) * sizeof(float));
+            if (!res_u || !ov_u)
+                status = -1;
+            else {
+                for (int64_t xu = 0; xu < nxu; xu++)
+                    memcpy(res_u + xu * dim, res + pgo.u_map[xu] * dim, (size_t)dim * sizeof(float));
+                bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, 3, dim, 1.0f, res_u, dim, field, dim, 0.0f, ov_u, 3);
+                for (int A = 0; A < m->natm; A++) {
+                    const int u = pgo.atm_orbit[A], g = pgo.atm_g[A];
+                    const float *R = pgo.r_mat + g * 9;
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++) {
+                            double sum = 0.0;
+                            for (int c2 = 0; c2 < 3; c2++)
+                                for (int d2 = 0; d2 < 3; d2++)
+                                    sum += (double)R[a * 3 + c2] * (double)ov_u[(3 * u + c2) * 3 + d2] * (double)R[b * 3 + d2];
+                            out->dipd[3 * (3 * A + a) + b] -= 2.0 * wgt * sum;
+                        }
+                }
+            }
+            free(res_u), free(ov_u);
+        } else {
+            bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, dim, 1.0f, res, dim, field, dim, 0.0f, over, 3);
+            for (int64_t e = 0; e < 3 * nx; e++)
+                out->dipd[e] -= 2.0 * wgt * (double)over[e];
+        }
         bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0f, rhs + nx * dim, dim, field, dim, 0.0f, over, 3);
         bl->sgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0f, field, dim, res + nx * dim, dim, 1.0f, over, 3);
         for (int e = 0; e < 9; e++)
