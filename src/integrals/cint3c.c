@@ -540,7 +540,7 @@ ALWAYS_INLINE void c2s_3d(int li, int lj, int lk, const double *restrict cart, d
     }
 }
 
-int gdft_3c_pair_init(gdft_3c_pair_t *pair, int si, int sj, const int *atm, const int *bas, const double *env,
+int gdft_3c_pair_init(gdft_3c_pair_t *restrict pair, int si, int sj, const int *restrict atm, const int *restrict bas, const double *env,
     gdft_3c_prim_t *buf) {
     const int ia = bas[si * _BAS_SLOTS + _ATOM_OF], ib = bas[sj * _BAS_SLOTS + _ATOM_OF];
     const int li = bas[si * _BAS_SLOTS + _ANG_OF], lj = bas[sj * _BAS_SLOTS + _ANG_OF];
@@ -1170,23 +1170,23 @@ done_cart:;
     return 1;
 }
 
-int gdft_int3c2e_pair_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+int gdft_int3c2e_pair_sph(double *out, const gdft_3c_pair_t *restrict pair, int sk, const int *restrict atm, const int *restrict bas,
     const double *env) {
     return int3c2e_pair_core(out, pair, sk, atm, bas, env, 0);
 }
 
-int gdft_int3c2e_pair_ip1_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+int gdft_int3c2e_pair_ip1_sph(double *out, const gdft_3c_pair_t *restrict pair, int sk, const int *restrict atm, const int *restrict bas,
     const double *env) {
     return int3c2e_pair_core(out, pair, sk, atm, bas, env, 1);
 }
 
-int gdft_int3c2e_pair_ip2_sph(double *out, const gdft_3c_pair_t *pair, int sk, const int *atm, const int *bas,
+int gdft_int3c2e_pair_ip2_sph(double *out, const gdft_3c_pair_t *restrict pair, int sk, const int *restrict atm, const int *restrict bas,
     const double *env) {
     return int3c2e_pair_core(out, pair, sk, atm, bas, env, 2);
 }
 
-void gdft_int3c2e_pcm4(double *out0, double *out1, double *out2, double *out3, const gdft_3c_pair_t *pair,
-    const int *sk4, int ip1, const int *atm, const int *bas, const double *env) {
+void gdft_int3c2e_pcm4(double *out0, double *out1, double *out2, double *out3, const gdft_3c_pair_t *restrict pair,
+    const int *restrict sk4, int ip1, const int *restrict atm, const int *restrict bas, const double *env) {
 #ifdef __AVX2__
     const int npr = pair->nprim;
     const int li = pair->li, lj = pair->lj;

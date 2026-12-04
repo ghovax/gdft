@@ -6,6 +6,7 @@
 #include "../../include/gdft_drv.h"
 #include "mkdirp.h"
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -13,20 +14,30 @@ static const double PI_D = 3.14159265358979323846;
 /* shell type of the format: l, negated for spherical d and above */
 static int sh_type(int l, int cart) { return l < 2 || cart ? l : -l; }
 
-static void put_int(FILE *fp, const char *name, long v) { fprintf(fp, "%-40s   I     %12ld\n", name, v); }
+static void put_fmt(FILE *fp, const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0)
+        fwrite(buf, 1, (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1, fp);
+}
 
-static void put_real(FILE *fp, const char *name, double v) { fprintf(fp, "%-40s   R     %22.15E\n", name, v); }
+static void put_int(FILE *fp, const char *name, long v) { put_fmt(fp, "%-40s   I     %12ld\n", name, v); }
+
+static void put_real(FILE *fp, const char *name, double v) { put_fmt(fp, "%-40s   R     %22.15E\n", name, v); }
 
 static void put_ints(FILE *fp, const char *name, const long *v, long n) {
-    fprintf(fp, "%-40s   I   N=%12ld\n", name, n);
+    put_fmt(fp, "%-40s   I   N=%12ld\n", name, n);
     for (long i = 0; i < n; i++)
-        fprintf(fp, "%12ld%s", v[i], i % 6 == 5 || i == n - 1 ? "\n" : "");
+        put_fmt(fp, "%12ld%s", v[i], i % 6 == 5 || i == n - 1 ? "\n" : "");
 }
 
 static void put_reals(FILE *fp, const char *name, const double *v, long n) {
-    fprintf(fp, "%-40s   R   N=%12ld\n", name, n);
+    put_fmt(fp, "%-40s   R   N=%12ld\n", name, n);
     for (long i = 0; i < n; i++)
-        fprintf(fp, "%16.8E%s", v[i], i % 5 == 4 || i == n - 1 ? "\n" : "");
+        put_fmt(fp, "%16.8E%s", v[i], i % 5 == 4 || i == n - 1 ? "\n" : "");
 }
 
 double gdft_prim_norm(int l, double a) {
@@ -86,7 +97,7 @@ int gdft_fchk_save(const gdft_ckpt *c, const char *path) {
         return free(li), free(order), free(re), free(scale), GDFT_CK_EWRITE;
     fn_order(c, order, scale);
 
-    fprintf(fp, "%.72s\n%-10.10s%-30.30s%30.30s\n", c->title, c->jobtype, c->method, c->label);
+    put_fmt(fp, "%.72s\n%-10.10s%-30.30s%30.30s\n", c->title, c->jobtype, c->method, c->label);
     put_int(fp, "Number of atoms", natm);
     put_int(fp, "Charge", c->charge);
     put_int(fp, "Multiplicity", c->mult);

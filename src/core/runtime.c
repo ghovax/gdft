@@ -28,23 +28,25 @@
 
 /* The arena is one weak instance shared by every translation unit, so one key owns its per-thread
  * destructor: whichever unit armed the thread, the single destructor frees its chunks exactly once. */
-static pthread_key_t gdft_arena_key;
-static pthread_once_t gdft_arena_once = PTHREAD_ONCE_INIT;
+static struct {
+    pthread_key_t key;
+    pthread_once_t once;
+} gdft_arena_sync = { .once = PTHREAD_ONCE_INIT };
 static _Thread_local int gdft_arena_armed;
 
 static inline void gdft_arena_done(void *p) {
     (void)p;
     gdft_arena_release();
     gdft_arena_armed = 0;
-    pthread_setspecific(gdft_arena_key, NULL);
+    pthread_setspecific(gdft_arena_sync.key, NULL);
 }
 
-static inline void gdft_arena_key_init(void) { pthread_key_create(&gdft_arena_key, gdft_arena_done); }
+static inline void gdft_arena_key_init(void) { pthread_key_create(&gdft_arena_sync.key, gdft_arena_done); }
 
 void gdft_arena_arm(void) {
-    pthread_once(&gdft_arena_once, gdft_arena_key_init);
+    pthread_once(&gdft_arena_sync.once, gdft_arena_key_init);
     if (!gdft_arena_armed) {
-        pthread_setspecific(gdft_arena_key, (void *)(uintptr_t)1);
+        pthread_setspecific(gdft_arena_sync.key, (void *)(uintptr_t)1);
         gdft_arena_armed = 1;
     }
 }

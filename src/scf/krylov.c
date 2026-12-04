@@ -8,6 +8,19 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 /* Per-fitting-function MO projections and back-expansions for the density-fitted exchange gradient: parallel over the
  * fitting index with single-threaded GEMMs and no intermediate transposes. */
@@ -22,35 +35,27 @@ int gdft_proj_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, con
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+    const int nth_f = nthreads > 1 ? (int)nthreads : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("geom");
         float *half = gdft_scr(0, (size_t)(n * o) * sizeof(float));
-        failed = !half;
+        loc_fail = !half;
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
-            if (failed)
+            if (loc_fail)
                 continue;
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0f, facs + p * n * n, n, c, o, 0.0f, half, o);
             blas->sgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0f, c, o, half, o, 0.0f, out + p * o * o, o);
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[gdft_tid() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (blas->set_threads)
         blas->set_threads(saved);
     return failed;
@@ -66,35 +71,27 @@ int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, c
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+    const int nth_f = nthreads > 1 ? (int)nthreads : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("geom");
         float *half = gdft_scr(1, (size_t)(n * o) * sizeof(float));
-        failed = !half;
+        loc_fail = !half;
 #pragma omp for schedule(static)
         for (int64_t q = 0; q < naux; q++) {
-            if (failed)
+            if (loc_fail)
                 continue;
             blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0f, c, o, d + q * o * o, o, 0.0f, half, o);
             blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, scl, half, o, c, o, 1.0f, wts + q * n * n, n);
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[gdft_tid() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (blas->set_threads)
         blas->set_threads(saved);
     return failed;

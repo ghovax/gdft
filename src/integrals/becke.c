@@ -4,6 +4,19 @@
 #include "gdft_common.h"
 #include <math.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 enum { WIDTH = 64 }; /* points per batch */
 
@@ -246,7 +259,11 @@ void gdft_becke_grad(const float *pts, const int64_t *own, const float *rad_wts,
     if (natom <= 1 || npt <= 0)
         return;
     const int64_t nx = 3 * natom;
-#pragma omp parallel num_threads(nthreads)
+    const int nth = nthreads > 1 ? (int)nthreads : 1;
+    const size_t g_stride = ((size_t)nx + 7u) & ~(size_t)7u;
+    const gdft_mark gmark = gdft_arena_mark();
+    double *g_parts = gdft_take_zeros((size_t)nth * g_stride * sizeof(double));
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         const gdft_mark am = gdft_arena_mark();
@@ -256,8 +273,8 @@ void gdft_becke_grad(const float *pts, const int64_t *own, const float *rad_wts,
         float *G = gdft_take((size_t)(2 * nx) * sizeof(float));
         float *gmean = gdft_take((size_t)nx * sizeof(float));
         float *dw_pt = gdft_take((size_t)nx * sizeof(float));
-        double *g_loc = gdft_take_zeros((size_t)nx * sizeof(double));
-#pragma omp for schedule(dynamic, 64)
+        double *g_loc = g_parts + (size_t)gdft_tid() * g_stride;
+#pragma omp for schedule(dynamic, 64) nowait
         for (int64_t p = 0; p < npt; p++) {
             const float val = vals[p];
             if (val == 0.0f)
@@ -266,11 +283,14 @@ void gdft_becke_grad(const float *pts, const int64_t *own, const float *rad_wts,
             for (int64_t c = 0; c < nx; c++)
                 g_loc[c] += (double)dw_pt[c] * (double)val;
         }
-#pragma omp critical
-        for (int64_t c = 0; c < nx; c++)
-            grad[c] += g_loc[c];
         gdft_arena_free(am);
     }
+    for (int t = 0; t < nth; t++) {
+        const double *g_loc = g_parts + (size_t)t * g_stride;
+        for (int64_t c = 0; c < nx; c++)
+            grad[c] += g_loc[c];
+    }
+    gdft_arena_free(gmark);
 }
 
 /* Accumulate d^2 W_p / (dR_{C,a} dR_{D,b}) * val into h_loc (nx, nx) for one grid point p. */
@@ -414,7 +434,11 @@ void gdft_becke_hess(const float *pts, const int64_t *own, const float *rad_wts,
     if (natom <= 1 || npt <= 0)
         return;
     const int64_t nx = 3 * natom;
-#pragma omp parallel num_threads(nthreads)
+    const int nth = nthreads > 1 ? (int)nthreads : 1;
+    const size_t h_stride = ((size_t)(nx * nx) + 7u) & ~(size_t)7u;
+    const gdft_mark hmark = gdft_arena_mark();
+    double *h_parts = gdft_take_zeros((size_t)nth * h_stride * sizeof(double));
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         const gdft_mark am = gdft_arena_mark();
@@ -424,17 +448,20 @@ void gdft_becke_hess(const float *pts, const int64_t *own, const float *rad_wts,
         float *G_all = gdft_take((size_t)(2 * nx) * sizeof(float));
         float *gmean = gdft_take((size_t)nx * sizeof(float));
         float *H_acc = gdft_take((size_t)(nx * nx) * sizeof(float));
-        double *h_loc = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
-#pragma omp for schedule(dynamic, 64)
+        double *h_loc = h_parts + (size_t)gdft_tid() * h_stride;
+#pragma omp for schedule(dynamic, 64) nowait
         for (int64_t p = 0; p < npt; p++)
             becke_pt_d2(pts + 3 * p, own[p], rad_wts[p], vals[p], atoms, natom, inv_dist, adj, niter,
                 r, u, P, G_all, gmean, H_acc, h_loc);
-#pragma omp critical
+        gdft_arena_free(am);
+    }
+    for (int t = 0; t < nth; t++) {
+        const double *h_loc = h_parts + (size_t)t * h_stride;
         for (int64_t A = 0; A < natom; A++)
             for (int64_t B = 0; B < natom; B++)
                 for (int a = 0; a < 3; a++)
                     for (int b = 0; b < 3; b++)
                         hess[((A * natom + B) * 3 + a) * 3 + b] += h_loc[(3 * A + a) * nx + (3 * B + b)];
-        gdft_arena_free(am);
     }
+    gdft_arena_free(hmark);
 }

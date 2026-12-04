@@ -5,6 +5,19 @@
 #include "gdft/gdft_arena.h"
 #include "gdft_hint.h"
 #include "../tbls.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
 
 /* UFF van der Waals radii in angstrom, from hydrogen to krypton, and their scale in the cavity.
  * PySCF-harness mirror note (tests/solv_pyscf.py): pyscf/solvent/pcm.py PCM.build passes
@@ -533,41 +546,27 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
             if (!ints)
                 surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
             double *restrict vp = s->volt_work + p0;
-#ifdef __EMSCRIPTEN__
-            /* each worker sums its own copy: LLVM crashes generating an array reduction for 64-bit WebAssembly */
-#pragma omp parallel num_threads(s->nthreads)
+            const int nth = s->nthreads > 1 ? s->nthreads : 1;
+            const size_t vp_stride = ((size_t)nb + 7u) & ~(size_t)7u;
+            const gdft_mark vmark = gdft_arena_mark();
+            double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
+#pragma omp parallel num_threads(nth)
             {
-                const gdft_mark tmark = gdft_arena_mark();
-            double *mine = gdft_take_zeros((size_t)nb * sizeof(double));
-#pragma omp for nowait
+                double *mine = vp_parts + (size_t)gdft_tid() * vp_stride;
+#pragma omp for schedule(static) nowait
                 for (int64_t e = 0; e < nn; e++) {
                     const double d = dmat[e];
                     const float *restrict row = ints + e * nb;
-                    if (mine)
-                        for (int64_t p = 0; p < nb; p++)
-                            mine[p] -= d * (double)row[p];
-                    else
-                        for (int64_t p = 0; p < nb; p++) {
-#pragma omp atomic
-                            vp[p] -= d * (double)row[p];
-                        }
+                    for (int64_t p = 0; p < nb; p++)
+                        mine[p] -= d * (double)row[p];
                 }
-                if (mine) {
-                    for (int64_t p = 0; p < nb; p++) {
-#pragma omp atomic
-                        vp[p] += mine[p];
-                    }
-                }
-                gdft_arena_free(tmark);
-#else
-#pragma omp parallel for num_threads(s->nthreads) reduction(+ : vp[ : nb])
-            for (int64_t e = 0; e < nn; e++) {
-                const double d = dmat[e];
-                const float *restrict row = ints + e * nb;
-                for (int64_t p = 0; p < nb; p++)
-                    vp[p] -= d * (double)row[p];
-#endif
             }
+            for (int t = 0; t < nth; t++) {
+                const double *src = vp_parts + (size_t)t * vp_stride;
+                for (int64_t p = 0; p < nb; p++)
+                    vp[p] += src[p];
+            }
+            gdft_arena_free(vmark);
         }
         for (int64_t p = 0; p < np; p++)
             volt[p] = (float)s->volt_work[p];
@@ -730,41 +729,27 @@ static void elec_volt(const struct gdft_solv *s, const gdft_mol *m, const float 
         if (!ints)
             surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
         double *restrict vp = s->volt_work + p0;
-#ifdef __EMSCRIPTEN__
-        /* each worker sums its own copy: LLVM crashes generating an array reduction for 64-bit WebAssembly */
-#pragma omp parallel num_threads(s->nthreads)
+        const int nth = s->nthreads > 1 ? s->nthreads : 1;
+        const size_t vp_stride = ((size_t)nb + 7u) & ~(size_t)7u;
+        const gdft_mark vmark = gdft_arena_mark();
+        double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
+#pragma omp parallel num_threads(nth)
         {
-            const gdft_mark tmark = gdft_arena_mark();
-            double *mine = gdft_take_zeros((size_t)nb * sizeof(double));
-#pragma omp for nowait
+            double *mine = vp_parts + (size_t)gdft_tid() * vp_stride;
+#pragma omp for schedule(static) nowait
             for (int64_t e = 0; e < nn; e++) {
                 const double d = (double)dens[e];
                 const float *restrict row = ints + e * nb;
-                if (mine)
-                    for (int64_t p = 0; p < nb; p++)
-                        mine[p] -= d * (double)row[p];
-                else
-                    for (int64_t p = 0; p < nb; p++) {
-#pragma omp atomic
-                        vp[p] -= d * (double)row[p];
-                    }
+                for (int64_t p = 0; p < nb; p++)
+                    mine[p] -= d * (double)row[p];
             }
-            if (mine) {
-                for (int64_t p = 0; p < nb; p++) {
-#pragma omp atomic
-                    vp[p] += mine[p];
-                }
-            }
-            gdft_arena_free(tmark);
-#else
-#pragma omp parallel for num_threads(s->nthreads) reduction(+ : vp[ : nb])
-        for (int64_t e = 0; e < nn; e++) {
-            const double d = (double)dens[e];
-            const float *restrict row = ints + e * nb;
-            for (int64_t p = 0; p < nb; p++)
-                vp[p] -= d * (double)row[p];
-#endif
         }
+        for (int t = 0; t < nth; t++) {
+            const double *src = vp_parts + (size_t)t * vp_stride;
+            for (int64_t p = 0; p < nb; p++)
+                vp[p] += src[p];
+        }
+        gdft_arena_free(vmark);
     }
     for (int64_t p = 0; p < np; p++)
         volt_f[p] = (float)s->volt_work[p];

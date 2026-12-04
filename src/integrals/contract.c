@@ -85,7 +85,7 @@ static inline void narrow(const double *src, int64_t cnt, float *out, int64_t nt
 
 /* Coulomb and exchange of density stacks from the in-core four-center tensor (n, n, n, n). */
 
-void gdft_conv_coul(const gdft_blas *blas, const double *eri, const double *dens, int64_t cnt, int64_t n,
+void gdft_conv_coul(const gdft_blas *restrict blas, const double *eri, const double *dens, int64_t cnt, int64_t n,
     double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -93,7 +93,7 @@ void gdft_conv_coul(const gdft_blas *blas, const double *eri, const double *dens
     mul(blas, 0, 0, cnt, n * n, n * n, dens, n * n, eri, n * n, 0.0, out, n * n);
 }
 
-void gdft_conv_k(const double *eri, const double *dens, int64_t cnt, int64_t n, double *out,
+void gdft_conv_k(const double *restrict eri, const double *restrict dens, int64_t cnt, int64_t n, double *restrict out,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -102,7 +102,7 @@ void gdft_conv_k(const double *eri, const double *dens, int64_t cnt, int64_t n, 
 }
 
 /* K(L R_c^T): left (n, k), right (count, n, k) */
-void gdft_conv_tk(const gdft_blas *blas, const double *eri, const double *left,
+void gdft_conv_tk(const gdft_blas *restrict blas, const double *eri, const double *left,
     const double *right, int64_t cnt, int64_t n, int64_t k, double *out,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
@@ -128,7 +128,7 @@ enum { OWN_BYTES = 1 << 20,
     ROWS_MOST = 64 }; /* cache footprint of one block per thread */
 
 /* Lower triangle in tril order with off-diagonal elements doubled, so packed dot products equal full ones. */
-static void pack_dens(const double *dens, int64_t cnt, int64_t n, double *pack, int64_t nthreads) {
+static void pack_dens(const double *restrict dens, int64_t cnt, int64_t n, double *restrict pack, int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
 #pragma omp parallel num_threads(nthreads)
     {
@@ -285,7 +285,7 @@ static void expand_rows(const float *restrict blk, int64_t size, int64_t stride,
  * sum_P gamma_mP B_P. With both, each block is projected and expanded before the next one is read. A density stack uses
  * single-precision matrix products on a thread-private contiguous copy of the block; one density runs on the stored
  * rows. */
-static void stream_facs(const gdft_blas *blas, const float *stor, int64_t naux, int64_t stride, int64_t n, int full,
+static void stream_facs(const gdft_blas *restrict blas, const float *stor, int64_t naux, int64_t stride, int64_t n, int full,
     const double *dens, int64_t cnt, double *gamma, int proj, double *coul,
     int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
@@ -393,7 +393,7 @@ static void stream_facs(const gdft_blas *blas, const float *stor, int64_t naux, 
 /* x (count, naux) <- x R R^T = x V^-1 with R (naux, nfit) float32. The projections are the cross-block accumulator and
  * stay float64, so a single density runs the two matvecs straight into it and a density stack narrows once, multiplies
  * in float32, and widens the result back. */
-static void apply_imet(const gdft_blas *blas, const float *r, int64_t naux, int64_t nfit, int64_t cnt,
+static void apply_imet(const gdft_blas *restrict blas, const float *r, int64_t naux, int64_t nfit, int64_t cnt,
     double *x, int64_t nthreads) {
     double *half = scr(4, cnt * nfit);
     if (cnt == 1) {
@@ -414,7 +414,7 @@ static void apply_imet(const gdft_blas *blas, const float *r, int64_t naux, int6
  * packed storage holds raw (P|mu nu), whose projections need V^-1 between two passes. coefficients_out
  * (count, naux) receives V^-1 (P|D) when not null. Packed storage streams one density at a time: its coefficients are
  * large and cancel, so both halves accumulate in double. */
-void gdft_df_coul(const gdft_blas *blas, const float *stor, const gdft_metfac *mf, int64_t n, int64_t pack,
+void gdft_df_coul(const gdft_blas *restrict blas, const float *stor, const gdft_metfac *restrict mf, int64_t n, int64_t pack,
     const double *dens, int64_t cnt, double *coeffs_out, double *coul, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -459,7 +459,7 @@ void gdft_df_coul(const gdft_blas *blas, const float *stor, const gdft_metfac *m
 
 /* factors (nfit, n, n) = R^T storage of packed storage (naux, pairs). The product runs in double because R has entries
  * far above the factors and stays double in Python (measured: a single-precision transform loses 2.7e-4 relative). */
-void gdft_df_facs(const gdft_blas *blas, const float *stor, const float *rm12, int64_t naux,
+void gdft_df_facs(const gdft_blas *restrict blas, const float *stor, const float *rm12, int64_t naux,
     int64_t nfit, int64_t n, float *facs, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -509,7 +509,7 @@ static inline int thr_idx(void) {
  * order stay double for the CPKS solve. Factors (naux, o, o) and (naux, o, v), trial (count, o, v).
  * Direct right operand: bvv (naux, v, v), or built from full (naux, n, n) with virtual (n, v).
  * Outputs (count, o, v), overwritten. */
-int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count,
+int gdft_mo_exf(const gdft_blas *restrict blas, int64_t naux, int64_t o, int64_t v, int64_t n, int64_t count,
     const float *boo, const float *bov, const float *trial, const float *bvv,
     const float *full, const float *virt_, int64_t chunk, int nthreads, double *direct, double *trans) {
     GDFT_SPAN_FN("ints");
@@ -549,18 +549,12 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
             }
         }
     }
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(par_thr)
-#else
-#pragma omp parallel num_threads(par_thr) reduction(| : failed)
-#endif
+    const int nth_f = par_thr > 1 ? par_thr : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("ints");
         double *direct_rows = direct_parts + (size_t)thr_idx() * size_pad;
         double *trows = tparts + (size_t)thr_idx() * size_pad;
@@ -572,10 +566,10 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
         float *tmp_oo = gdft_scr(10, (size_t)(o * batch_cap * o) * sizeof(float));
         float *built = bvv ? NULL : gdft_scr(6, (size_t)(chunk * v * v + n * v) * sizeof(float));
         float *half = built ? built + chunk * v * v : NULL;
-        failed = !direct_half || !thalf || !direct_part || !tpart || !tmp_ov || !tmp_oo || (!bvv && !built);
+        loc_fail = !direct_half || !thalf || !direct_part || !tpart || !tmp_ov || !tmp_oo || (!bvv && !built);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += chunk) {
-            if (failed)
+            if (loc_fail)
                 continue;
             const int64_t nb = naux - start < chunk ? naux - start : chunk;
             const float *right = bvv ? bvv + start * v * v : built;
@@ -619,13 +613,11 @@ int gdft_mo_exf(const gdft_blas *blas, int64_t naux, int64_t o, int64_t v, int64
                 }
             }
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[thr_idx() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (!failed) {
         memset(direct, 0, size * sizeof(double));
         memset(trans, 0, size * sizeof(double));
@@ -650,7 +642,7 @@ enum { ROWS = 128,
     COLS = 384 };
 
 /* output (nfit, m) = r^T x with r (naux, nfit), x (naux, m) */
-void gdft_trans_mul(const gdft_blas *blas, const float *r, const float *x, int64_t naux, int64_t nfit, int64_t m,
+void gdft_trans_mul(const gdft_blas *restrict blas, const float *r, const float *x, int64_t naux, int64_t nfit, int64_t m,
     float *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("naux", naux);
@@ -738,7 +730,7 @@ NCTR_KIND(double, d)
 NCTR_KIND(float, f)
 
 /* Row-major lower float32 triangles (tril order) to full symmetric float32 matrices, mirrored tile by tile. */
-void gdft_unpack_ff(const float *pack, int64_t cnt, int64_t size, float *out, int64_t nthreads) {
+void gdft_unpack_ff(const float *restrict pack, int64_t cnt, int64_t size, float *restrict out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t pairs = size * (size + 1) / 2;
 #pragma omp parallel num_threads(nthreads)
@@ -803,9 +795,36 @@ static inline void symz_tile(int64_t n, const float *a, float alpha, float beta,
     }
 }
 
-void gdft_symz(int64_t n, const float *a, float alpha, float beta, int add, float *out, int nthreads) {
+static void symz_inplace(int64_t n, float *out, float alpha, float beta, int add, int nthreads) {
+    const int64_t whole = n - n % 4;
+#pragma omp parallel num_threads(nthreads)
+    {
+        GDFT_SPAN_WORK("linalg");
+#pragma omp for schedule(dynamic, 1) nowait
+        for (int64_t top = 0; top < whole; top += TILE)
+            for (int64_t left = 0; left <= top; left += TILE)
+                for (int64_t i = top; i < top + TILE && i < whole; i += 4)
+                    for (int64_t j = left; j < left + TILE && j <= i; j += 4)
+                        symz_tile(n, out, alpha, beta, add, out, i, j);
+    }
+    for (int64_t i = whole; i < n; i++)
+        for (int64_t j = 0; j <= i; j++) {
+            const float x = out[i * n + j], y = out[j * n + i];
+            const float u = alpha * (x + beta * y) + (add ? x : 0.0f);
+            const float v = alpha * (y + beta * x) + (add ? y : 0.0f);
+            out[i * n + j] = u;
+            if (i != j)
+                out[j * n + i] = v;
+        }
+}
+
+void gdft_symz(int64_t n, const float *restrict a, float alpha, float beta, int add, float *restrict out, int nthreads) {
     GDFT_SPAN_FN("linalg");
     GDFT_SPAN_N("n", n);
+    if (a == out) {
+        symz_inplace(n, out, alpha, beta, add, nthreads);
+        return;
+    }
     const int64_t whole = n - n % 4;
 #pragma omp parallel num_threads(nthreads)
     {
@@ -829,7 +848,7 @@ void gdft_symz(int64_t n, const float *a, float alpha, float beta, int add, floa
 }
 
 /* K_ij = sum_kl (ik|jl) D_kl */
-void gdft_ex_tensor(const double *eri, const double *dens, int64_t n, double *out, int64_t nthreads) {
+void gdft_ex_tensor(const double *restrict eri, const double *restrict dens, int64_t n, double *restrict out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -854,7 +873,7 @@ void gdft_ex_tensor(const double *eri, const double *dens, int64_t n, double *ou
 
 /* out (n, size k) holding B_p L side by side, from one product over the contiguous block so that L is packed once;
  * flat (size n, k) is scratch. */
-static void blk_half(const gdft_blas *blas, const float *facs, int64_t size, int64_t n, const float *left, int64_t k,
+static void blk_half(const gdft_blas *restrict blas, const float *facs, int64_t size, int64_t n, const float *left, int64_t k,
     float *flat, float *out) {
     mul_f(blas, 0, 0, size * n, k, n, facs, n, left, k, 0.0f, flat, k);
     for (int64_t p = 0; p < size; p++)
@@ -864,7 +883,7 @@ static void blk_half(const gdft_blas *blas, const float *facs, int64_t size, int
 
 /* K_c = sum_P (B_P L)(B_P R_c)^T. Each thread owns blocks of auxiliaries: B_P L is written once per block and shared by
  * every state; products and running sums are float32 and the output is widened for the double Davidson stacks. */
-int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n, const float *left, int64_t k,
+int gdft_df_tk(const gdft_blas *restrict blas, const float *facs, int64_t nfit, int64_t n, const float *left, int64_t k,
     const float *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -878,27 +897,21 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-#ifdef __EMSCRIPTEN__
-    /* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-    int *const failp = &failed;
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+    const int nth_f = nthreads > 1 ? nthreads : 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("ints");
         float *shr = gdft_scr(1, (size_t)(n * blk * k) * sizeof(float));
         float *half = gdft_scr(2, (size_t)(n * blk * k) * sizeof(float));
         float *flat = gdft_scr(4, (size_t)(n * blk * k) * sizeof(float));
         float *mine = parts + THREAD_ID() * wid;
-        failed = !shr || !half || !flat;
+        loc_fail = !shr || !half || !flat;
 #pragma omp for schedule(static, 1)
         for (int64_t start = 0; start < nfit; start += blk) {
-            if (failed)
+            if (loc_fail)
                 continue;
             const int64_t size = nfit - start < blk ? nfit - start : blk, cols = size * k;
             blk_half(blas, facs + start * nn, size, n, left, k, flat, shr);
@@ -907,13 +920,11 @@ int gdft_df_tk(const gdft_blas *blas, const float *facs, int64_t nfit, int64_t n
                 mul_f(blas, 0, 1, n, n, cols, shr, cols, half, cols, 1.0f, mine + c * nn, n);
             }
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad[thr_idx() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmark);
     if (!failed) {
 #pragma omp parallel num_threads(nthreads)
         {
@@ -936,7 +947,7 @@ enum { WTS_NB = 32 }; /* fitting functions half-transformed by one product */
 
 /* exchange of one orbital set, D_s = occ occ^T: M loses hyb_x / 2 d d^T and W_P loses hyb_x / 2 occ d_P occ^T; the
  * first set also writes the Coulomb part c_P D of the weights */
-static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf, int64_t n, const float *dens,
+static int set_wts(const gdft_blas *restrict blas, const float *facs, const gdft_metfac *restrict mf, int64_t n, const float *dens,
     const float *occ, int64_t no, float hyb_x, int64_t first, const float *coeff, float *wts,
     double *metric, int64_t nthreads) {
     const int64_t naux = mf->naux, nfit = mf->nfit, nn = n * n, oo = no * no;
@@ -951,40 +962,30 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-#ifdef __EMSCRIPTEN__
-    /* shared with the parallel regions below, whose inner `failed` shadows this one */
-    int *const failp = &failed;
-#endif
-#ifdef __EMSCRIPTEN__
-/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+
+    const int nth_f0 = nthreads > 1 ? nthreads : 1;
+    const gdft_mark fmark0 = gdft_arena_mark();
+    int *fail_pad0 = gdft_take_zeros((size_t)(nth_f0 * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f0)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("ints");
         float *half = gdft_scr(13, (size_t)(WTS_NB * n * no) * sizeof(float));
-        failed = !half;
+        loc_fail = !half;
 #pragma omp for schedule(static)
         for (int64_t start = 0; start < nfit; start += WTS_NB) {
-            if (failed)
+            if (loc_fail)
                 continue;
             const int64_t size = nfit - start < WTS_NB ? nfit - start : WTS_NB;
             mul_f(blas, 0, 0, size * n, no, n, facs + start * nn, n, occ, no, 0.0f, half, no);
             for (int64_t k = 0; k < size; k++)
                 mul_f(blas, 1, 0, no, no, n, occ, no, half + k * n * no, no, 0.0f, x + (start + k) * oo, no);
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad0[thr_idx() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f0; t++)
+        failed |= fail_pad0[t * 16];
+    gdft_arena_free(fmark0);
     if (blas->set_threads)
         blas->set_threads(saved);
     if (failed)
@@ -1003,23 +1004,18 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
     }
     if (blas->set_threads)
         blas->set_threads(1);
-#ifdef __EMSCRIPTEN__
-/* not a reduction clause: LLVM crashes generating one for 64-bit WebAssembly */
-#pragma omp parallel num_threads(nthreads)
-#else
-#pragma omp parallel num_threads(nthreads) reduction(| : failed)
-#endif
+    const int nth_f1 = nthreads > 1 ? nthreads : 1;
+    const gdft_mark fmark1 = gdft_arena_mark();
+    int *fail_pad1 = gdft_take_zeros((size_t)(nth_f1 * 16) * sizeof(int));
+#pragma omp parallel num_threads(nth_f1)
     {
-#ifdef __EMSCRIPTEN__
-        int failed = 0;
-#else
-#endif
+        int loc_fail = 0;
         GDFT_SPAN_WORK("ints");
         float *half = gdft_scr(13, (size_t)(n * no) * sizeof(float));
-        failed = !half;
+        loc_fail = !half;
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
-            if (failed)
+            if (loc_fail)
                 continue;
             float *restrict w = wts + p * nn;
             const float c = coeff[p];
@@ -1029,13 +1025,11 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
             mul_f(blas, 0, 0, n, no, no, occ, no, d + p * oo, no, 0.0f, half, no);
             mul_f_add(blas, n, n, no, -0.5f * hyb_x, half, no, occ, no, w, n);
         }
-#ifdef __EMSCRIPTEN__
-#pragma omp atomic
-        *failp |= failed;
+        fail_pad1[thr_idx() * 16] = loc_fail;
     }
-#else
-    }
-#endif
+    for (int t = 0; t < nth_f1; t++)
+        failed |= fail_pad1[t * 16];
+    gdft_arena_free(fmark1);
     if (blas->set_threads)
         blas->set_threads(saved);
     return failed;
@@ -1043,8 +1037,8 @@ static int set_wts(const gdft_blas *blas, const float *facs, const gdft_metfac *
 
 /* fitted derivative weights: dE = sum_P W_P . d(P|..) - 1/2 sum_PQ M_PQ dV_PQ */
 
-int gdft_df_gwts(const gdft_blas *blas, const float *facs, const gdft_metfac *mf, int64_t n, const float *dens,
-    const float *const *occ, const int64_t *no, int64_t nset, float hyb_x, float *coeff, float *wts,
+int gdft_df_gwts(const gdft_blas *restrict blas, const float *facs, const gdft_metfac *restrict mf, int64_t n, const float *dens,
+    const float *const *occ, const int64_t *restrict no, int64_t nset, float hyb_x, float *coeff, float *wts,
     double *metric, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);

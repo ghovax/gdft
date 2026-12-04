@@ -39,9 +39,9 @@ static void trans_blk(const float *restrict src, float *restrict dst, int64_t ro
 
 /* Contract first-derivative Coulomb terms for one auxiliary block [b0, b0 + nb), using translational invariance
  * second[axis, mu, nu, p] = -(first[axis, mu, nu, p] + first[axis, nu, mu, p]) without an int3c2e_ip2 pass. */
-int gdft_df_jblk(const gdft_blas *blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0,
+int gdft_df_jblk(const gdft_blas *restrict blas, int64_t n, int64_t nb, int64_t naux, int64_t natom, int64_t b0,
     int nthreads, const float *h0, const float *unused1, const float *dens,
-    const float *coeff, const int64_t *own, float *proj, float *df_orb,
+    const float *coeff, const int64_t *restrict own, float *proj, float *df_orb,
     float *df_aux, float *aux_coul) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -121,10 +121,10 @@ int gdft_df_jblk(const gdft_blas *blas, int64_t n, int64_t nb, int64_t naux, int
  * first, second: (3, n, n, nb); occupied: (n, o); fitted_block: (nb, n, o);
  * owners: (nb,); fn_atm: (n,);
  * half: (3, naux, n, o); aux_pairs: (3, naux, o, o); orbital_part: (3, n, n); atom_part: (natom, 3, n, n). */
-int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom,
+int gdft_df_chacc(const gdft_blas *restrict blas, int64_t n, int64_t o, int64_t nb, int64_t naux, int64_t natom,
     int64_t b0, int nthreads, const float *h0, const float *unused1,
-    const float *occ, const float *df_blk, const int64_t *own,
-    const int64_t *fn_atm, float *half, float *aux_pairs, float *orb_part,
+    const float *occ, const float *df_blk, const int64_t *restrict own,
+    const int64_t *restrict fn_atm, float *half, float *aux_pairs, float *orb_part,
     float *atom_part) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
@@ -266,10 +266,10 @@ int gdft_df_chacc(const gdft_blas *blas, int64_t n, int64_t o, int64_t nb, int64
 }
 
 /* Assemble dK/dR_x for one spin channel from atom_part, orbital_part, metric, and fitted. */
-int gdft_df_chd(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads,
+int gdft_df_chd(const gdft_blas *restrict blas, int64_t naux, int64_t n, int64_t o, int64_t natom, int nthreads,
     const float *metric, const float *df, const float *atom_part,
-    const float *orb_part, const int64_t *fn_atm,
-    const int64_t *aux_atm, float *out) {
+    const float *orb_part, const int64_t *restrict fn_atm,
+    const int64_t *restrict aux_atm, float *out) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -340,7 +340,7 @@ int gdft_df_chd(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int64
 }
 
 /* Accumulate -1/2 sum_{PQ} V^{xy}_{PQ} M_{PQ} into double hessian (natom, natom, 3, 3). */
-int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_atm,
+int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *restrict aux_atm,
     const float *same, const float *mixed, const float *wts, double *hess) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("naux", naux);
@@ -387,12 +387,12 @@ int gdft_df_mhess(int64_t naux, int64_t natom, int nthreads, const int64_t *aux_
 }
 
 /* Assemble dJ/dR_x (3*natom, n, n) and the Coulomb fitting-response Gram matrix (natom, natom, 3, 3). */
-int gdft_df_jd(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads,
+int gdft_df_jd(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int64_t n, int64_t natom, int nthreads,
     const float *rm12, const float *facs, const float *metric_deriv,
     const float *coeff, const float *df_orb,
     const float *df_aux, const float *projected,
-    const float *aux_coul, const int64_t *fn_atm,
-    const int64_t *aux_atm, float *coul_out, double *gram_out) {
+    const float *aux_coul, const int64_t *restrict fn_atm,
+    const int64_t *restrict aux_atm, float *coul_out, double *gram_out) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -490,8 +490,8 @@ int gdft_df_jd(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int
 /* run_end from channel.c */
 
 /* metric (3, naux, naux), vectors (naux, k), output (3 natom, naux, k) overwritten with V^x v. */
-int gdft_df_mresp(const gdft_blas *blas, int64_t naux, int64_t k, int64_t natom, int nthreads,
-    const float *metric, const float *vecs, const int64_t *atoms, float *out) {
+int gdft_df_mresp(const gdft_blas *restrict blas, int64_t naux, int64_t k, int64_t natom, int nthreads,
+    const float *metric, const float *vecs, const int64_t *restrict atoms, float *out) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("naux", naux);
     GDFT_SPAN_N("natom", natom);
@@ -541,10 +541,10 @@ int gdft_df_mresp(const gdft_blas *blas, int64_t naux, int64_t k, int64_t natom,
  * assembled in double and solved once in double against the metric factor, an exception to the float32 rule: u^x is a
  * difference of large terms that the inverse of the ill-conditioned metric amplifies, and float32 products of R left
  * the exchange Hessian of anthracene wrong by 2e-2 and different from run to run. */
-int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
-    int64_t blk, int nthreads, const gdft_metfac *mf, const double *metric, const float *half,
+int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
+    int64_t blk, int nthreads, const gdft_metfac *restrict mf, const double *metric, const float *half,
     const float *pairs, const float *fitpair, const float *occ,
-    const int64_t *aux_atm, const int64_t *fn_atm, float *gram) {
+    const int64_t *restrict aux_atm, const int64_t *restrict fn_atm, float *gram) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -631,10 +631,11 @@ int gdft_df_gram(const gdft_blas *blas, int64_t naux, int64_t nfit, int64_t n, i
                 break;
             }
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1)
-            for (int64_t x = 0; x < nx; x++)
+            for (int64_t x = 0; x < nx; x++) {
                 for (int64_t q = 0; q < nfit; q++)
                     for (int64_t k = 0; k < np; k++)
                         df[(x * nfit + q) * np + k] = (float)f[q * wide + x * np + k];
+            }
             if (blas->set_threads)
                 blas->set_threads(1);
             const int64_t k_tot = nfit * np;
@@ -793,8 +794,8 @@ static void wrk(void *arg, int thr) {
 }
 
 int gdft_df_hess2(int64_t size, int64_t blk, int64_t atom_count, int64_t range_count, int nthreads,
-    const int64_t *fn_atm, const int64_t *range_atoms, const int64_t *range_starts,
-    const int64_t *range_stops, const float *wts, const float *same, const float *pair,
+    const int64_t *restrict fn_atm, const int64_t *restrict range_atoms, const int64_t *restrict range_starts,
+    const int64_t *restrict range_stops, const float *wts, const float *same, const float *pair,
     const float *mixed, const float *aux, double *hess) {
     GDFT_SPAN_FN("ints");
     const int64_t wid = atom_count * atom_count * COMPS;

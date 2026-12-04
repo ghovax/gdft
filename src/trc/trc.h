@@ -13,6 +13,7 @@ typedef struct {
     unsigned gen;
     int64_t cap, lost, mem[GDFT_MEM_KINDS];
     double epoch;
+    int state_lock;
 } gdft_trc_state;
 
 extern gdft_trc_state gdft_trc_g;

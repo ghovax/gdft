@@ -23,14 +23,12 @@ static _Thread_local struct {
 } mine;
 
 /* lifecycle spinlock; hot-path recording is lock-free */
-static int state_lock;
-
 void trc_lock(void) {
-    while (__atomic_exchange_n(&state_lock, 1, __ATOMIC_ACQUIRE))
+    while (__atomic_exchange_n(&gdft_trc_g.state_lock, 1, __ATOMIC_ACQUIRE))
         continue;
 }
 
-void trc_unlock(void) { __atomic_store_n(&state_lock, 0, __ATOMIC_RELEASE); }
+void trc_unlock(void) { __atomic_store_n(&gdft_trc_g.state_lock, 0, __ATOMIC_RELEASE); }
 
 /* worker span names, kept for the life of the process because recorded events point at them */
 enum { WORK_NAMES = 512,
