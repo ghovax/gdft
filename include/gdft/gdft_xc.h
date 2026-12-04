@@ -135,6 +135,7 @@ int gdft_xc_kernel(const void *handle, int gga, int64_t np, const float *rho, co
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho, const float *dsig, const void *kxc_fn, float *d_rr, float *d_rs, float *d_ss);
+int gdft_xc_kxc_dir_fd(const void *handle, int gga, int64_t np, const float *rho, const float *sigma, const float *drho, const float *dsig, const void *fxc_fn, float *d_rr, float *d_rs, float *d_ss);
 int gdft_xc_mgga_kernel(const void *handle, int64_t np, const float *rho, const float *sigma, const float *tau, const void *vxc_fn, const void *fxc_fn, float *vpot, float *grad_deriv, float *vtau, float *d2rho, float *drho_dsig, float *d2rhotau, float *d2sig, float *d2sigtau, float *d2tau2);
 /**
  * @brief Compute the XC nuclear gradient contribution by integrating on the molecular grid.
@@ -220,6 +221,7 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin);
  * @return 0 on success, or non-zero if a worker or allocation failed.
  */
 int gdft_xc_nuc(const void *basis, const void *grid, const void *blas, int64_t nspin, int gga, int64_t natom, const int64_t *atoms, const float *dens, const float *h0, const float *map, int nthreads, float *hess, float *vpot);
+int gdft_xc_wt_hess(const void *basis, const void *grid, const void *blas, int64_t nspin, int level, int64_t natom, const int64_t *atoms, const float *atom_xyz, const int64_t *own, const float *rad_wts, const float *inv_dist, const float *adj, const float *dens, const float *pot, int nthreads, double *hess, float *vpot);
 /**
  * @brief Integrate the AO exchange-correlation potential matrix @f$ V^{\text{XC}} @f$ and total XC energy.
  * @param[in] basis Pointer to the `Basis` descriptor.
@@ -268,7 +270,7 @@ int gdft_xc_integrate(const void *basis, const void *grid, const void *blas, int
  * @return 0 on success, or non-zero if a worker failed.
  */
 int gdft_xc_resp(const void *basis, const void *grid, const void *blas, int gga, int64_t nchan, const float *const *occ, const int64_t *no, int64_t count, const float *const *left, const float *kernel, int nthreads, int64_t batch, float *const *out);
-int gdft_xc_resp_ao(const void *basis, const void *grid, const void *blas, int gga, int64_t count, const double *sym, const float *kernel, int nthreads, int64_t batch, double *out);
+int gdft_xc_resp_ao(const void *basis, const void *grid, const void *blas, int gga, int nspin, int64_t count, const double *sym, const float *kernel, int nthreads, int64_t batch, double *out);
 /**
  * @brief Add the spin-resolved first and second derivatives of one built-in functional.
  *

@@ -21,7 +21,7 @@ typedef struct {
     int static_resp;
     int noneq;
     int nthreads;
-    float hyb;
+    float hyb, hyb_lr;
     float *occ, *virt, *gaps;
     td_kern kern;
     float *rho, *ground; /* (2, np), (2, 3, np) */

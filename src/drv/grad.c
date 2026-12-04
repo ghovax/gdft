@@ -185,6 +185,58 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
                 grad[3 * a + ax] -= 2.0 * (double)xgrad[3 * mu + ax];
         }
         free(xgrad);
+        /* Becke quadrature weight gradient: sum_i (dw_i / dR_A) * eps_xc_i */
+        if (!status && m.natm > 1 && grid.npt > 0) {
+            const int64_t np = grid.npt, nn_atm = (int64_t)m.natm * (int64_t)m.natm;
+            const int64_t *own = grid.blks + grid.nblk + 1;
+            const float *rad_wts = grid.wts + np, *inv_dist = grid.wts + 2 * np, *adj = inv_dist + nn_atm;
+            const int nsig = ns == 1 ? 1 : 3;
+            float *fields = malloc((size_t)(ns * 5 * np) * sizeof(float));
+            float *rho = malloc((size_t)(ns * np) * sizeof(float));
+            float *sig = calloc((size_t)(nsig * np), sizeof(float));
+            float *tau = calloc((size_t)(ns * np), sizeof(float));
+            float *exc = calloc((size_t)np, sizeof(float));
+            float *vr = calloc((size_t)(ns * np), sizeof(float));
+            float *vs = calloc((size_t)(nsig * np), sizeof(float));
+            float *vt = calloc((size_t)(ns * np), sizeof(float));
+            status = !fields || !rho || !sig || !tau || !exc || !vr || !vs || !vt
+                || gdft_xc_dens(&m.xc_basis, &grid.xc_grid, &bl, ns, fs.level, w->Ds_f, nthreads, fields);
+            if (!status) {
+                for (int64_t p = 0; p < np; p++) {
+                    if (ns == 1) {
+                        rho[p] = fields[p] > 0.0f ? fields[p] : 0.0f;
+                        if (fs.level) {
+                            const float gx = fields[np + p], gy = fields[2 * np + p], gz = fields[3 * np + p];
+                            sig[p] = gx * gx + gy * gy + gz * gz;
+                        }
+                        if (fs.level == 2)
+                            tau[p] = fields[4 * np + p] > 0.0f ? fields[4 * np + p] : 0.0f;
+                    } else {
+                        const float ra = fields[p] > 0.0f ? fields[p] : 0.0f;
+                        const float rb = fields[5 * np + p] > 0.0f ? fields[5 * np + p] : 0.0f;
+                        rho[2 * p] = ra, rho[2 * p + 1] = rb;
+                        if (fs.level) {
+                            const float gax = fields[np + p], gay = fields[2 * np + p], gaz = fields[3 * np + p];
+                            const float gbx = fields[6 * np + p], gby = fields[7 * np + p], gbz = fields[8 * np + p];
+                            sig[3 * p] = gax * gax + gay * gay + gaz * gaz;
+                            sig[3 * p + 1] = gax * gbx + gay * gby + gaz * gbz;
+                            sig[3 * p + 2] = gbx * gbx + gby * gby + gbz * gbz;
+                        }
+                        if (fs.level == 2) {
+                            tau[2 * p] = fields[4 * np + p] > 0.0f ? fields[4 * np + p] : 0.0f;
+                            tau[2 * p + 1] = fields[9 * np + p] > 0.0f ? fields[9 * np + p] : 0.0f;
+                        }
+                    }
+                }
+                gdft_xc_eval(&fs.xc, ns, np, rho, sig, tau, exc, vr, vs, vt, nthreads);
+                for (int64_t p = 0; p < np; p++) {
+                    const float rtot = ns == 1 ? rho[p] : (rho[2 * p] + rho[2 * p + 1]);
+                    exc[p] *= rtot;
+                }
+                gdft_becke_grad(grid.pts, own, rad_wts, np, m.xyz_f, m.natm, inv_dist, adj, 3, exc, grad, nthreads);
+            }
+            free(fields), free(rho), free(sig), free(tau), free(exc), free(vr), free(vs), free(vt);
+        }
     }
 
     if (w->solv && !status)
