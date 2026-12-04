@@ -19,6 +19,7 @@
 #include "gdft/gdft_fmm.h"
 #include "gdft/gdft_gbs.h"
 #include "gdft/gdft_geom.h"
+#include "gdft/gdft_gpu.h"
 #include "gdft/gdft_nddo.h"
 #include "gdft/gdft_pcm.h"
 #include "gdft/gdft_pg.h"
