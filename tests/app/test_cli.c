@@ -558,6 +558,80 @@ static void t_cli_edge(void) {
     free(o);
 }
 
+static void t_cli_cov_ext(void) {
+    static const char *JOBS[] = {
+        "# hf/sto-3g gfprint gfinput nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n",
+        "# hf/sto-3g gfprint gfinput nosymm\n\nw\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n",
+        "# blyp/sto-3g iop(3/76=0586104139,3/78=0765607656) nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n",
+        "# blyp/sto-3g iop(3/76=0538504615) nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n",
+        "# hf/sto-3g freq nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n",
+        "# hf/sto-3g scan nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\nB 1 2 S 2 0.05\n\n",
+        "# hf/sto-3g td=(nstates=2) nosymm\n\nw\n\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n",
+    };
+    for (size_t i = 0; i < sizeof(JOBS) / sizeof(JOBS[0]); i++) {
+        char *buf = NULL;
+        size_t len = 0;
+        ASSERT_EQ(g16_eval_mem(JOBS[i], &buf, &len), 0);
+        ASSERT_TRUE(buf != NULL && len > 0 && strstr(buf, "Normal termination") != NULL);
+        free(buf);
+    }
+    char spath[256] = "";
+    g16_scratch_path(spath, sizeof(spath));
+    ASSERT_TRUE(spath[0] != '\0');
+    ASSERT_TRUE(strcmp(g16_func_name(GJF_HF), "HF") == 0);
+    ASSERT_TRUE(strcmp(g16_func_name((gjf_func)999), "HF") == 0);
+    gjf_job j;
+    const char *cur = JOBS[1];
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &j, err, sizeof(err)), 1);
+    g16_freq_step(&j);
+    ASSERT_TRUE(strstr(j.route, "Freq") != NULL);
+    gjf_job jbad = j;
+    jbad.func = GJF_HF;
+    ASSERT_TRUE(g16_func_open_iop(&jbad, err, sizeof(err)) == NULL);
+    cur = JOBS[0];
+    ASSERT_EQ(gjf_next(&cur, &j, err, sizeof(err)), 1);
+    {
+        char *mbuf = NULL;
+        size_t mlen = 0;
+        FILE *mf = open_memstream(&mbuf, &mlen);
+        ASSERT_TRUE(mf != NULL);
+        int pv = 0;
+        ASSERT_EQ(g16_run_step(mf, &j, NULL, "g16", 1, 1, &pv), 0);
+        fclose(mf);
+        ASSERT_TRUE(mbuf != NULL && mlen > 0);
+        free(mbuf);
+    }
+    {
+        g16_func *hf = g16_func_open(GJF_HF);
+        gdft_job gj;
+        ASSERT_EQ(g16_job_init(&gj, &j, hf, 1, err, sizeof(err)), 0);
+        gdft_ckpt ck = { 0 };
+        ASSERT_EQ(g16_same_shells(&j, &gj, &ck), 0);
+        int sh_atm[2] = { 0, 1 }, sh_l[2] = { 0, 0 }, sh_np[2] = { 3, 3 };
+        double expn[6], coeffs[6];
+        const gdft_elem *el = g16_elem(&gj, 1);
+        ASSERT_TRUE(el != NULL);
+        for (int s = 0; s < 2; s++)
+            for (int p = 0; p < 3; p++) {
+                expn[3 * s + p] = el->shs[0].expn[p];
+                coeffs[3 * s + p] = el->shs[0].coeffs[p];
+            }
+        ck.nshell = 2;
+        ck.sh_atom = sh_atm;
+        ck.sh_l = sh_l;
+        ck.sh_nprim = sh_np;
+        ck.expn = expn;
+        ck.coeffs = coeffs;
+        ASSERT_EQ(g16_same_shells(&j, &gj, &ck), 1);
+        expn[0] *= 2.0;
+        ASSERT_EQ(g16_same_shells(&j, &gj, &ck), 0);
+        g16_func_close(hf);
+    }
+    g16_on_td_js(1, 1, 2, 5.0, 1e-4);
+    g16_on_freq(NULL, 1, 3);
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -575,5 +649,6 @@ int main(int argc, char **argv) {
     t_cli_closure();
     t_cli_edge();
     t_cli_caps();
+    t_cli_cov_ext();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

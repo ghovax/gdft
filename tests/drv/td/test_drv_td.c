@@ -231,6 +231,18 @@ static void t_drv_td_suite(void) {
 
 /* Cholesky of hess + shift I, n <= 15: fails exactly when an eigenvalue lies below -shift. */
 
+static void t_drv_td_restart(const g16_func *f) {
+    /* Request enough roots on H2O/def2-SVP to trigger Davidson thick-restart (rotate_rows) */
+    load_water_input("# b3lyp/def2svp td=(nstates=8) nosymm", 0);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    gdft_state st[8];
+    gdft_res res = { .states = st, .state_cap = 8 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &res), 0);
+    ASSERT_EQ(res.n_ex, 8);
+    ASSERT_TRUE(isfinite(st[0].ha) && st[0].ha > 0.0);
+}
+
 int main(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
     if (!f)
@@ -246,6 +258,7 @@ int main(void) {
     root_grad_matches_differences(plain, 4, "HF");
     g16_func_close(plain);
     t_drv_td_suite();
+    t_drv_td_restart(f);
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -98,8 +98,33 @@ static void t_drv_prop_suite(void) {
 }
 
 
+static void t_drv_fcht(void) {
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    const char *INP = "# hf/sto-3g nosymm\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n";
+    const char *cur = INP;
+    gjf_job pin;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &pin, err, sizeof(err)), 1);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &pin, hf, 1, err, sizeof(err)), 0);
+    const float masses[2] = { 1.007825f, 1.007825f };
+    const float xyz_gs[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.4f };
+    const float xyz_ex[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.6f };
+    const float modes_gs[6] = { 0.0f, 0.0f, -0.70710678f, 0.0f, 0.0f, 0.70710678f };
+    const float modes_ex[6] = { 0.0f, 0.0f, -0.70710678f, 0.0f, 0.0f, 0.70710678f };
+    const float wnum_ex[1] = { 4400.0f };
+    double hr[1] = { 0 }, bwn[8] = { 0 }, bint[8] = { 0 };
+    ASSERT_EQ(gdft_fcht_run(job.bl, 2, 1, masses, xyz_gs, xyz_ex, modes_gs, modes_ex, wnum_ex, 25000.0, 0, hr, bwn, bint), 0);
+    ASSERT_TRUE(isfinite(hr[0]) && hr[0] > 0.0 && isfinite(bint[0]) && bint[0] > 0.0);
+    ASSERT_EQ(gdft_fcht_run(job.bl, 2, 1, masses, xyz_gs, xyz_ex, modes_gs, modes_ex, wnum_ex, 25000.0, 1, hr, bwn, bint), 0);
+    ASSERT_TRUE(isfinite(bwn[0]) && isfinite(bint[0]));
+    g16_func_close(hf);
+}
+
 int main(void) {
     t_drv_polar();
     t_drv_prop_suite();
+    t_drv_fcht();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

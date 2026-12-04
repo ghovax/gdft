@@ -71,6 +71,31 @@ static void mock_gga_vxc(const void *h, size_t np, const double *rho, const doub
     }
 }
 
+static void mock_lda_kxc(const void *h, size_t np, const double *rho, double *rrr) {
+    (void)h;
+    for (size_t i = 0; i < np; i++) {
+        rrr[4 * i + 0] = 0.5 + 0.1 * rho[2 * i];
+        rrr[4 * i + 1] = 0.2;
+        rrr[4 * i + 2] = 0.2;
+        rrr[4 * i + 3] = 0.5 + 0.1 * rho[2 * i + 1];
+    }
+}
+
+static void mock_gga_kxc(const void *h, size_t np, const double *rho, const double *sig,
+    double *rrr, double *rrs, double *rss, double *sss) {
+    (void)h;
+    for (size_t i = 0; i < np; i++) {
+        for (int k = 0; k < 4; k++)
+            rrr[4 * i + k] = 0.1 * (double)(k + 1) + 0.05 * rho[2 * i];
+        for (int k = 0; k < 9; k++)
+            rrs[9 * i + k] = 0.02 * (double)(k + 1);
+        for (int k = 0; k < 12; k++)
+            rss[12 * i + k] = 0.01 * (double)(k + 1) + 0.005 * sig[3 * i];
+        for (int k = 0; k < 10; k++)
+            sss[10 * i + k] = 0.005 * (double)(k + 1);
+    }
+}
+
 static void mock_gga_fxc(const void *h, size_t np, const double *rho, const double *sig, double *v2r, double *v2rs, double *v2s) {
     (void)h;
     (void)rho;
@@ -200,6 +225,17 @@ int main(void) {
     ASSERT_EQ(gdft_xc_kernel(NULL, 0, 2, k_rho, NULL, NULL, (void *)mock_lda_fxc, k_vr, k_vs, k_rr, k_rs, k_ss), 0);
     ASSERT_NEAR(k_rr[3], 0.0f, 1e-6);
     ASSERT_EQ(gdft_xc_kernel(NULL, 1, 2, k_rho, k_sig, (void *)mock_gga_vxc, (void *)mock_gga_fxc, k_vr, k_vs, k_rr, k_rs, k_ss), 0);
+    {
+        const float drho[4] = { 0.1f, -0.05f, 0.02f, 0.03f }, dsig[6] = { 0.01f, 0.02f, -0.01f, 0.03f, 0.01f, 0.02f };
+        float d_rr[6] = { 0 }, d_rs[12] = { 0 }, d_ss[12] = { 0 };
+        ASSERT_EQ(gdft_xc_kxc_dir(NULL, 0, 2, k_rho, NULL, drho, NULL, (void *)mock_lda_kxc, d_rr, d_rs, d_ss), 0);
+        ASSERT_TRUE(isfinite(d_rr[0]) && fabsf(d_rr[0]) > 1e-4f);
+        ASSERT_EQ(gdft_xc_kxc_dir(NULL, 1, 2, k_rho, k_sig, drho, dsig, (void *)mock_gga_kxc, d_rr, d_rs, d_ss), 0);
+        ASSERT_TRUE(isfinite(d_rr[0]) && isfinite(d_rs[0]) && isfinite(d_ss[0]));
+        const float zrho[2] = { 0.0f, 0.0f }, zsig[3] = { 0.0f, 0.0f, 0.0f };
+        ASSERT_EQ(gdft_xc_kxc_dir(NULL, 1, 1, zrho, zsig, drho, dsig, (void *)mock_gga_kxc, d_rr, d_rs, d_ss), 0);
+        ASSERT_NEAR(d_rr[0], 0.0f, 1e-12);
+    }
     ASSERT_NEAR(k_rr[0], 0.5f, 1e-6);
     ASSERT_NEAR(k_rr[3], 0.0f, 1e-6);
 

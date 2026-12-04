@@ -83,8 +83,69 @@ static void t_drv_solv_suite(void) {
 }
 
 
+static void t_drv_smd_hess_and_td_solv_grad(void) {
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    /* SMD analytic Hessian (gdft_smd_cds_hess, sasa_sph_hess, smd_sts_hess, smd_pair_hess_add, smd_exp_d2, smd_cot_d2) */
+    {
+        const char *INP = "# hf/sto-3g freq scrf=(smd,solvent=water) nosymm\n\nw\n\n0 1\n"
+                          "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n";
+        const char *cur = INP;
+        gjf_job sin;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &sin, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &sin, hf, 2, err, sizeof(err)), 0);
+        double hess[9 * 9] = { 0 }, dipd[9 * 3] = { 0 };
+        gdft_freq fr = { .hess = hess, .dipd = dipd };
+        gdft_res res = { .freq = &fr };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy) && isfinite(hess[0]));
+    }
+    /* Formaldehyde (C, O, H) SMD Hessian to exercise smd_pair_hess_add for C-O and C-H CDS terms */
+    {
+        const char *INP2 = "# hf/sto-3g freq scrf=(smd,solvent=water) nosymm\n\nh2co\n\n0 1\n"
+                           "C 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58\n\n";
+        const char *cur = INP2;
+        gjf_job sin;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &sin, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &sin, hf, 2, err, sizeof(err)), 0);
+        double hess[12 * 12] = { 0 }, dipd[12 * 3] = { 0 };
+        gdft_freq fr = { .hess = hess, .dipd = dipd };
+        gdft_res res = { .freq = &fr };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy) && isfinite(hess[0]));
+    }
+    /* TD-DFT excited-state gradient with PCM & CPCM (gdft_solv_grad_resp, elec_volt) */
+    {
+        static const char *TD_SOLV[2] = {
+            "# hf/sto-3g td=(nstates=2,root=1) force scrf=(pcm,solvent=water) nosymm\n\nw\n\n0 1\n"
+            "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n",
+            "# hf/sto-3g td=(triplets,nstates=2,root=1) force scrf=(cpcm,solvent=water) nosymm\n\nw\n\n0 1\n"
+            "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\n",
+        };
+        for (int i = 0; i < 2; i++) {
+            const char *cur = TD_SOLV[i];
+            gjf_job sin;
+            char err[256] = "";
+            ASSERT_EQ(gjf_next(&cur, &sin, err, sizeof(err)), 1);
+            gdft_job job;
+            ASSERT_EQ(g16_job_init(&job, &sin, hf, 2, err, sizeof(err)), 0);
+            double grad[9] = { 0 };
+            gdft_state st[2];
+            gdft_res res = { .grad = grad, .states = st, .state_cap = 2 };
+            ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
+            ASSERT_TRUE(isfinite(res.energy) && isfinite(grad[0]));
+        }
+    }
+    g16_func_close(hf);
+}
+
 int main(void) {
     t_drv_solv();
     t_drv_solv_suite();
+    t_drv_smd_hess_and_td_solv_grad();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

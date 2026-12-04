@@ -1,6 +1,7 @@
 #include "gdft.h"
 #include "gdft_arena.h"
 #include "test.h"
+#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -91,6 +92,16 @@ static void test_big(void) {
     gdft_big_free(again), gdft_big_free(h1), gdft_big_free(small), gdft_big_free(NULL);
 }
 
+static void *t_arena_thr(void *arg) {
+    (void)arg;
+    const gdft_mark m = gdft_arena_mark();
+    float *p = (float *)gdft_take(64 * sizeof(float));
+    if (p)
+        p[0] = 1.0f;
+    gdft_arena_free(m);
+    return NULL;
+}
+
 int main(void) {
     const int64_t own[5] = { 0, 1, 0, 2, 1 };
     const float rows[5 * 2] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f };
@@ -117,5 +128,10 @@ int main(void) {
     test_ssyrk(1, 3);
     test_ssyrk(150, 70);
     test_big();
+    {
+        pthread_t th;
+        ASSERT_EQ(pthread_create(&th, NULL, t_arena_thr, NULL), 0);
+        ASSERT_EQ(pthread_join(th, NULL), 0);
+    }
     return _gdft_nfail ? 1 : 0;
 }

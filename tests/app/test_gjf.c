@@ -1534,5 +1534,14 @@ int main(void) {
     t_gjf_gaps();
     t_gjf_bad();
     t_gjf_edge();
+    {
+        const char *VEL = "# hf/sto-3g bomd=readvelocity\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n0.01 0.0 0.0\n-0.01 0.0 0.0\n\n";
+        const char *cur = VEL;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &job, err, sizeof(err)), 1);
+        ASSERT_EQ(job.md_readv, 1);
+        ASSERT_NEAR(job.md_vel[0], 0.01, 1e-12);
+        ASSERT_NEAR(job.md_vel[3], -0.01, 1e-12);
+    }
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
