@@ -274,6 +274,7 @@ OOD_CASES: list[tuple[str, str, str]] = [
 def load_scf_pyscf(root: Path = ROOT) -> ModuleType:
     """Locate and load scf_pyscf.py from tests/ or tests/oracle/ cleanly."""
     candidates = (
+        root / "tests" / "drv" / "scf" / "test_scf_pyscf.py",
         root / "tests" / "oracle" / "scf_pyscf.py",
         root / "tests" / "scf_pyscf.py",
     )
