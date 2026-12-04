@@ -1,7 +1,7 @@
 /* Reader of Gaussian general basis input. */
-#include "../include/gdft/gdft_ckpt.h"
-#include "../include/gdft/gdft_gbs.h"
-#include "../include/gdft/gdft_pg.h"
+#include "../../include/gdft/gdft_ckpt.h"
+#include "../../include/gdft/gdft_gbs.h"
+#include "../../include/gdft/gdft_pg.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>

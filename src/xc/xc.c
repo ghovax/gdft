@@ -1,6 +1,6 @@
-#include "../include/gdft/gdft_trc.h"
+#include "../../include/gdft/gdft_trc.h"
 #include "gdft_hint.h"
-#include "../include/gdft_drv.h"
+#include "../../include/gdft_drv.h"
 #include "gdft_align.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"

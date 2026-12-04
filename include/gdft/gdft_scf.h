@@ -301,6 +301,13 @@ void gdft_scf_grad_d(const void *blas, int64_t nspin, int64_t n, int64_t m, cons
  */
 void gdft_scf_dens_d(const void *blas, int64_t n, int64_t m, int64_t occ_cnt, const double *c, const int64_t *occ_idx, const double *occ_wts, double *fac, double *dens);
 
+/**
+ * @brief Evaluate the compact float32 MLP SCF damping/mixing controller.
+ * @param[in] feat Input feature vector of length 12.
+ * @param[out] out Output control probabilities of length 4.
+ */
+void gdft_scf_ctrl_f(const float *feat, float *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,4 +1,4 @@
-#include "../include/gdft/gdft_trc.h"
+#include "../../include/gdft/gdft_trc.h"
 #include "gdft_hint.h"
 #include "gdft_common.h"
 #include "gdft_parallel.h"

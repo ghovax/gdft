@@ -1,8 +1,8 @@
 /* Point group detection and the standard orientation: the operations found among the candidate axes of chem, closed
  * under multiplication, classified, and used to place the principal axis along z. */
-#include "../include/gdft/gdft_chem.h"
-#include "../include/gdft/gdft_pg.h"
-#include "../include/gdft/gdft_trc.h"
+#include "../../include/gdft/gdft_chem.h"
+#include "../../include/gdft/gdft_pg.h"
+#include "../../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

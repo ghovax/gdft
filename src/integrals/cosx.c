@@ -1097,3 +1097,121 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
         }
     return 0;
 }
+
+void gdft_cosx_vecs(const void *blas_p, int64_t nspin, int64_t n, int64_t act, int64_t npts,
+    const float *dens, const int64_t *idx, const float *vals, const float *df,
+    float *vecs) {
+    const gdft_blas *blas = blas_p;
+    GDFT_SPAN_FN("scf");
+    GDFT_SPAN_N("n", n);
+    GDFT_SPAN_N("npts", npts);
+    const gdft_mark mark = gdft_arena_mark();
+    float *d_sub = gdft_take((size_t)(n * act) * sizeof(float));
+    for (int64_t s = 0; s < nspin; s++) {
+        const float *ds = dens + s * n * n;
+        float *plain_out = vecs + (2 * s) * n * npts;
+        float *df_out = vecs + (2 * s + 1) * n * npts;
+        for (int64_t i = 0; i < n; i++) {
+            const float *di = ds + i * n;
+            float *sub_i = d_sub + i * act;
+            for (int64_t a = 0; a < act; a++)
+                sub_i[a] = di[idx[a]];
+        }
+        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npts, act, 1.0f, d_sub, act, vals, npts,
+            0.0f, plain_out, npts);
+        blas->sgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npts, n, 1.0f, ds, n, df, npts, 0.0f,
+            df_out, npts);
+    }
+    gdft_arena_free(mark);
+}
+
+void gdft_cosx_acc(const void *blas_p, int64_t nspin, int64_t n, int64_t act, int64_t npts,
+    const int64_t *idx, const float *vals, const float *df_bas,
+    const float *wts, const float *ctr, float *out) {
+    const gdft_blas *blas = blas_p;
+    GDFT_SPAN_FN("scf");
+    GDFT_SPAN_N("n", n);
+    GDFT_SPAN_N("npts", npts);
+    const gdft_mark mark = gdft_arena_mark();
+    float *wtd = gdft_take((size_t)(n * npts) * sizeof(float));
+    float *tmp_an = gdft_take((size_t)(act * n) * sizeof(float));
+    for (int64_t s = 0; s < nspin; s++) {
+        const float *plain = ctr + (2 * s) * n * npts;
+        const float *df = ctr + (2 * s + 1) * n * npts;
+        float *out_s = out + s * n * n;
+
+        for (int64_t i = 0; i < n; i++) {
+            const float *pi = plain + i * npts;
+            float *wi = wtd + i * npts;
+            for (int64_t p = 0; p < npts; p++)
+                wi[p] = pi[p] * wts[p];
+        }
+        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, npts, 1.0f, df_bas, npts, wtd,
+            npts, 1.0f, out_s, n);
+
+        for (int64_t i = 0; i < n; i++) {
+            const float *fi = df + i * npts;
+            float *wi = wtd + i * npts;
+            for (int64_t p = 0; p < npts; p++)
+                wi[p] = fi[p] * wts[p];
+        }
+        blas->sgemm(ROW_MAJOR, NO_TRANS, TRANS, act, n, npts, 1.0f, vals, npts, wtd,
+            npts, 0.0f, tmp_an, n);
+        for (int64_t a = 0; a < act; a++) {
+            float *dst = out_s + idx[a] * n;
+            const float *src = tmp_an + a * n;
+            for (int64_t j = 0; j < n; j++)
+                dst[j] += src[j];
+        }
+    }
+    gdft_arena_free(mark);
+}
+
+void gdft_cosx_sym(int64_t nspin, int64_t n, float *out) {
+    GDFT_SPAN_FN("scf");
+    GDFT_SPAN_N("n", n);
+    for (int64_t s = 0; s < nspin; s++)
+        gdft_symz(n, out + s * n * n, 0.25f, 1.0f, 0, out + s * n * n, 1);
+}
+
+int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const float *vecs, int64_t nshell,
+    const int64_t *fn_shs, int64_t npairs, const int64_t *sh0,
+    const int64_t *sh1, const float *pair_bounds, float tol,
+    int64_t *kp0, int64_t *kp1) {
+    GDFT_SPAN_FN("scf");
+    GDFT_SPAN_N("n", n);
+    GDFT_SPAN_N("npts", npts);
+    const gdft_mark mark = gdft_arena_mark();
+    float *max = gdft_take_zeros((size_t)nshell * sizeof(float));
+    const int64_t stride = n * npts;
+    for (int64_t f = 0; f < n; f++) {
+        float fmax = 0.0f;
+        for (int64_t c = 0; c < nch; c++) {
+            const float *row = vecs + c * stride + f * npts;
+            for (int64_t p = 0; p < npts; p++) {
+                const float av = fabsf(row[p]);
+                if (av > fmax)
+                    fmax = av;
+            }
+        }
+        const int64_t sh = fn_shs[f];
+        if (fmax > max[sh])
+            max[sh] = fmax;
+    }
+    int64_t kept = 0;
+    for (int64_t k = 0; k < npairs; k++) {
+        const int64_t i = sh0[k];
+        const int64_t j = sh1[k];
+        const float li = max[i];
+        const float lj = max[j];
+        const float b = pair_bounds[i * nshell + j] * (li > lj ? li : lj);
+        if (b >= tol) {
+            kp0[kept] = i;
+            kp1[kept] = j;
+            kept++;
+        }
+    }
+    gdft_arena_free(mark);
+    return kept;
+}
+
