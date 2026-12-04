@@ -11,7 +11,7 @@ enum { GDFT_PG_ABEL = 8 };
 /* default distance (bohr) below which an atom and its image coincide */
 #define GDFT_PG_TOL 2e-4
 /* looser distance tolerance (bohr) for thermochemistry rotational symmetry number */
-#define GDFT_PG_THERMO_TOL 2e-2
+#define GDFT_PG_THERMO_TOL 2e-3
 
 typedef struct {
     char name[8], abel[8], conc[8]; /* full group, largest abelian subgroup, smallest one with the same atom orbits */
