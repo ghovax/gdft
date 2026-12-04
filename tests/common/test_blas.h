@@ -98,22 +98,20 @@ static void _ssyrk(int order, int uplo, int trans, int64_t n, int64_t k, float a
 }
 static void _dsyr2k(int order, int uplo, int trans, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
-    (void)order;
-    const int tr = trans != NO_TRANS;
-    for (int64_t i = 0; i < n; i++) {
-        const int64_t j0 = uplo == UPPER ? i : 0, j1 = uplo == UPPER ? n : i + 1;
-        for (int64_t j = j0; j < j1; j++) {
+    const int row = order == ROW_MAJOR, t = trans != NO_TRANS, up = uplo == UPPER;
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = up ? i : 0; j < (up ? n : i + 1); j++) {
             double s = 0.0;
             for (int64_t p = 0; p < k; p++) {
-                const double aip = tr ? a[p * lda + i] : a[i * lda + p];
-                const double bjp = tr ? b[p * ldb + j] : b[j * ldb + p];
-                const double bip = tr ? b[p * ldb + i] : b[i * ldb + p];
-                const double ajp = tr ? a[p * lda + j] : a[j * lda + p];
-                s += aip * bjp + bip * ajp;
+                const double ai = row ? (t ? a[p * lda + i] : a[i * lda + p]) : (t ? a[i * lda + p] : a[p * lda + i]);
+                const double bj = row ? (t ? b[p * ldb + j] : b[j * ldb + p]) : (t ? b[j * ldb + p] : b[p * ldb + j]);
+                const double bi = row ? (t ? b[p * ldb + i] : b[i * ldb + p]) : (t ? b[i * ldb + p] : b[p * ldb + i]);
+                const double aj = row ? (t ? a[p * lda + j] : a[j * lda + p]) : (t ? a[j * lda + p] : a[p * lda + j]);
+                s += ai * bj + bi * aj;
             }
-            c[i * ldc + j] = beta * c[i * ldc + j] + alpha * s;
+            double *dst = row ? &c[i * ldc + j] : &c[j * ldc + i];
+            *dst = (beta == 0.0 ? 0.0 : beta * (*dst)) + alpha * s;
         }
-    }
 }
 static void _ssyr2k(int order, int uplo, int trans, int64_t n, int64_t k, float alpha,
     const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc) {

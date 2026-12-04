@@ -191,7 +191,7 @@ ALWAYS_INLINE v128_t w2_exp_neg(v128_t x) {
     int nn0 = wasm_i32x4_extract_lane(ni32, 0), nn1 = wasm_i32x4_extract_lane(ni32, 1);
     v128_t pow2n = W2SET(ldexp(1.0, nn1), ldexp(1.0, nn0));
     v128_t res = wasm_f64x2_mul(p, pow2n);
-    return wasm_v128_andnot(mask_zero, res);
+    return wasm_v128_andnot(res, mask_zero);
 }
 
 ALWAYS_INLINE void boys2_wasm(int mmax, v128_t T, v128_t *restrict F) {
