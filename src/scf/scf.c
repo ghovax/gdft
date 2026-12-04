@@ -13,8 +13,6 @@
 #include "gdft_scratch.h"
 #include <math.h>
 
-void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, double alpha,
-    const double *a, int64_t lda, double beta, double *c, int64_t ldc);
 
 /* DF exchange K = sum_P (B_P C)(B_P C)^T; each thread writes a private slice reduced after. */
 
