@@ -1,0 +1,201 @@
+/**
+ * @file gdft_gpu.h
+ * @brief Thin C11 GPU backend-vtable ABI for libgdft (Metal, CUDA, HIP, and CPU fallback).
+ *
+ * Exposes strictly pure C11 types with zero C++, Objective-C, Metal, CUDA, or HIP
+ * leakage into core headers. All device state is caller-owned via opaque handles.
+ */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum {
+    GDFT_GPU_BACKEND_AUTO = 0,
+    GDFT_GPU_BACKEND_NONE = 1,
+    GDFT_GPU_BACKEND_METAL = 2,
+    GDFT_GPU_BACKEND_CUDA = 3,
+    GDFT_GPU_BACKEND_HIP = 4
+} gdft_gpu_backend;
+
+typedef enum {
+    GDFT_GPU_OK = 0,
+    GDFT_GPU_UNAVAILABLE = 1,
+    GDFT_GPU_OOM = 2,
+    GDFT_GPU_INVALID = 3,
+    GDFT_GPU_BACKEND_ERR = 4
+} gdft_gpu_status;
+
+typedef struct gdft_gpu_dev gdft_gpu_dev;
+typedef struct gdft_gpu_buf gdft_gpu_buf;
+
+typedef struct {
+    int backend;
+    int device_index;
+    int unified_memory;
+    int compute_units;
+    int max_threads_per_group;
+    int fp16_supported;
+    int simdgroup_matrix;
+    int mps_supported;
+    uint64_t vram_bytes;
+    uint64_t max_buffer_bytes;
+    float peak_fp32_gflops;
+    float peak_fp16_gflops;
+    char name[128];
+} gdft_gpu_info;
+
+typedef struct {
+    uint64_t h2d_bytes;
+    uint64_t d2h_bytes;
+    uint64_t kernel_launches;
+    uint64_t blas_launches;
+    uint64_t gpu_time_ns;
+    uint64_t fallback_count;
+    uint64_t active_alloc_bytes;
+    uint64_t peak_alloc_bytes;
+} gdft_gpu_stats;
+
+typedef enum {
+    GDFT_GPU_OP_SGEMM = 0,
+    GDFT_GPU_OP_SSYRK = 1,
+    GDFT_GPU_OP_SGEMM_BATCHED = 2,
+    GDFT_GPU_OP_VMATH = 3,
+    GDFT_GPU_OP_PACK = 4,
+    GDFT_GPU_OP_DF_J = 5,
+    GDFT_GPU_OP_DF_K = 6,
+    GDFT_GPU_OP_MP2_E2 = 7,
+    GDFT_GPU_OP_XC_RHO = 8,
+    GDFT_GPU_OP_XC_VXC = 9,
+    GDFT_GPU_OP_COUNT = 10
+} gdft_gpu_op_kind;
+
+typedef struct {
+    uint64_t calls;
+    uint64_t flops;
+    uint64_t bytes;
+    uint64_t host_ns;
+    uint64_t gpu_ns;
+    float gflops;
+    float bw_gbs;
+    float ai_flop_per_byte;
+} gdft_gpu_op_prof;
+
+typedef struct {
+    int la;
+    int lb;
+    int64_t offset;
+    int64_t count;
+} gdft_gpu_shell_bin;
+
+typedef struct {
+    int nshells;
+    int max_l;
+    int nbins;
+    int64_t npairs;
+    gdft_gpu_shell_bin *bins;
+    int32_t *pair_i;
+    int32_t *pair_j;
+} gdft_gpu_shell_bins;
+
+typedef struct gdft_gpu_ops {
+    int backend_id;
+    int (*init)(int device_index, void **out_ctx, gdft_gpu_info *out_info, char *err, size_t err_cap);
+    void (*shutdown)(void *ctx);
+    int (*sync)(void *ctx, uint64_t *out_gpu_ns, char *err, size_t err_cap);
+    int (*alloc)(void *ctx, size_t bytes, void **out_handle, void **out_host_ptr, char *err, size_t err_cap);
+    int (*wrap_host)(void *ctx, void *host_ptr, size_t bytes, void **out_handle, void **out_mapped_ptr, char *err,
+        size_t err_cap);
+    void (*free_buf)(void *ctx, void *handle);
+    int (*upload)(void *ctx, void *dst_handle, const void *src, size_t bytes, char *err, size_t err_cap);
+    int (*download)(void *ctx, void *dst, void *src_handle, size_t bytes, uint64_t *out_gpu_ns, char *err,
+        size_t err_cap);
+    int (*zero)(void *ctx, void *handle, size_t bytes, char *err, size_t err_cap);
+    int (*copy)(void *ctx, void *dst_handle, void *src_handle, size_t bytes, char *err, size_t err_cap);
+    int (*copy_offset)(void *ctx, void *dst_handle, size_t dst_off, void *src_handle, size_t src_off, size_t bytes, char *err, size_t err_cap);
+    int (*sgemm)(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, float alpha, void *a,
+        int64_t lda, void *b, int64_t ldb, float beta, void *c, int64_t ldc, char *err, size_t err_cap);
+    int (*ssyrk)(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, float alpha, void *a, int64_t lda,
+        float beta, void *c, int64_t ldc, char *err, size_t err_cap);
+    int (*sgemm_strided_batched)(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, float alpha,
+        void *a, int64_t lda, int64_t stride_a, void *b, int64_t ldb, int64_t stride_b, float beta, void *c,
+        int64_t ldc, int64_t stride_c, int64_t batch_count, char *err, size_t err_cap);
+    int (*axpy)(void *ctx, int64_t n, float alpha, void *x, void *y, char *err, size_t err_cap);
+    int (*scale)(void *ctx, int64_t n, float alpha, void *x, char *err, size_t err_cap);
+    int (*hadamard)(void *ctx, int64_t n, void *a, void *b, void *c, char *err, size_t err_cap);
+    int (*inv_sqrt)(void *ctx, int64_t n, void *x, void *y, char *err, size_t err_cap);
+    int (*reduce_dot)(void *ctx, int64_t n, void *x, void *y, float *out_dot, uint64_t *out_gpu_ns, char *err,
+        size_t err_cap);
+    int (*sym_unpack)(void *ctx, int64_t n, int64_t nbatch, void *packed, void *full, char *err, size_t err_cap);
+    int (*sym_pack)(void *ctx, int64_t n, int64_t nbatch, void *full, void *packed, char *err, size_t err_cap);
+    int (*transpose_pni)(void *ctx, int64_t naux, int64_t n, int64_t nocc, void *in_pni, void *out_npi, char *err,
+        size_t err_cap);
+    int (*mp2_e2_reduce)(void *ctx, int64_t nvirt, int64_t npairs, void *k_batch, void *pair_ij, void *eps_occ,
+        void *eps_virt, double *out_e_os, double *out_e_ss, uint64_t *out_gpu_ns, char *err, size_t err_cap);
+    int (*xc_rho_grad)(void *ctx, int64_t n, int64_t np, int is_gga, void *phi, void *dphi_x, void *dphi_y,
+        void *dphi_z, void *xmat, void *rho_out, void *grad_out, char *err, size_t err_cap);
+    int (*xc_weight_phi)(void *ctx, int64_t n, int64_t np, int is_gga, void *phi, void *dphi_x, void *dphi_y,
+        void *dphi_z, void *w_rho, void *w_gx, void *w_gy, void *w_gz, void *wphi_out, char *err, size_t err_cap);
+    int (*symmetrize_add_t)(void *ctx, int64_t n, void *in_mat, void *out_mat, char *err, size_t err_cap);
+} gdft_gpu_ops;
+
+/* Lifecycle, discovery, and telemetry */
+int gdft_gpu_available(int backend);
+int gdft_gpu_init(int backend, int device_index, gdft_gpu_dev **out_dev);
+void gdft_gpu_shutdown(gdft_gpu_dev *dev);
+int gdft_gpu_sync(gdft_gpu_dev *dev);
+int gdft_gpu_get_info(const gdft_gpu_dev *dev, gdft_gpu_info *out_info);
+int gdft_gpu_get_stats(const gdft_gpu_dev *dev, gdft_gpu_stats *out_stats);
+void gdft_gpu_reset_stats(gdft_gpu_dev *dev);
+int gdft_gpu_get_op_prof(const gdft_gpu_dev *dev, int op_kind, gdft_gpu_op_prof *out_prof);
+const char *gdft_gpu_last_error(const gdft_gpu_dev *dev);
+const gdft_gpu_ops *gdft_gpu_get_ops(const gdft_gpu_dev *dev);
+
+/* Memory and zero-copy unified-memory buffers */
+int gdft_gpu_alloc(gdft_gpu_dev *dev, size_t bytes, gdft_gpu_buf **out_buf);
+int gdft_gpu_wrap_host(gdft_gpu_dev *dev, void *host_ptr, size_t bytes, gdft_gpu_buf **out_buf);
+void gdft_gpu_free(gdft_gpu_dev *dev, gdft_gpu_buf *buf);
+void *gdft_gpu_host_ptr(const gdft_gpu_buf *buf);
+size_t gdft_gpu_buf_bytes(const gdft_gpu_buf *buf);
+int gdft_gpu_upload(gdft_gpu_dev *dev, gdft_gpu_buf *dst, const void *src, size_t bytes);
+int gdft_gpu_download(gdft_gpu_dev *dev, void *dst, const gdft_gpu_buf *src, size_t bytes);
+int gdft_gpu_zero(gdft_gpu_dev *dev, gdft_gpu_buf *buf, size_t bytes);
+int gdft_gpu_copy(gdft_gpu_dev *dev, gdft_gpu_buf *dst, const gdft_gpu_buf *src, size_t bytes);
+
+/* BLAS-3 and strided batched GEMM (row-major float32) */
+int gdft_gpu_sgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, float alpha,
+    const gdft_gpu_buf *a, int64_t lda, const gdft_gpu_buf *b, int64_t ldb, float beta, gdft_gpu_buf *c, int64_t ldc);
+int gdft_gpu_ssyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, float alpha,
+    const gdft_gpu_buf *a, int64_t lda, float beta, gdft_gpu_buf *c, int64_t ldc);
+int gdft_gpu_sgemm_strided_batched(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    float alpha, const gdft_gpu_buf *a, int64_t lda, int64_t stride_a, const gdft_gpu_buf *b, int64_t ldb,
+    int64_t stride_b, float beta, gdft_gpu_buf *c, int64_t ldc, int64_t stride_c, int64_t batch_count);
+
+/* Elementwise vector math and symmetric pack/unpack */
+int gdft_gpu_axpy(gdft_gpu_dev *dev, int64_t n, float alpha, const gdft_gpu_buf *x, gdft_gpu_buf *y);
+int gdft_gpu_scale(gdft_gpu_dev *dev, int64_t n, float alpha, gdft_gpu_buf *x);
+int gdft_gpu_hadamard(gdft_gpu_dev *dev, int64_t n, const gdft_gpu_buf *a, const gdft_gpu_buf *b, gdft_gpu_buf *c);
+int gdft_gpu_inv_sqrt(gdft_gpu_dev *dev, int64_t n, const gdft_gpu_buf *x, gdft_gpu_buf *y);
+int gdft_gpu_reduce_dot(gdft_gpu_dev *dev, int64_t n, const gdft_gpu_buf *x, const gdft_gpu_buf *y, float *out_dot);
+int gdft_gpu_sym_unpack(gdft_gpu_dev *dev, int64_t n, int64_t nbatch, const gdft_gpu_buf *packed, gdft_gpu_buf *full);
+int gdft_gpu_sym_pack(gdft_gpu_dev *dev, int64_t n, int64_t nbatch, const gdft_gpu_buf *full, gdft_gpu_buf *packed);
+
+/* Quantum-chemistry device-resident kernels */
+int gdft_gpu_df_j_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, const gdft_gpu_buf *b_full, const gdft_gpu_buf *dens,
+    gdft_gpu_buf *j_out, gdft_gpu_buf *scratch);
+int gdft_gpu_df_k_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc, const gdft_gpu_buf *b_full,
+    const gdft_gpu_buf *c_occ, gdft_gpu_buf *k_out, gdft_gpu_buf *scratch);
+int gdft_gpu_mp2_e2_f(gdft_gpu_dev *dev, int64_t naux, int64_t nocc, int64_t nvirt, const gdft_gpu_buf *b_ov,
+    const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, gdft_gpu_buf *scratch, double *out_e_os,
+    double *out_e_ss);
+int gdft_gpu_xc_rho_f(gdft_gpu_dev *dev, int64_t n, int64_t np, int is_gga, const gdft_gpu_buf *phi,
+    const gdft_gpu_buf *dphi_x, const gdft_gpu_buf *dphi_y, const gdft_gpu_buf *dphi_z, const gdft_gpu_buf *dens,
+    gdft_gpu_buf *rho_out, gdft_gpu_buf *grad_out, gdft_gpu_buf *scratch);
+int gdft_gpu_xc_vxc_f(gdft_gpu_dev *dev, int64_t n, int64_t np, int is_gga, const gdft_gpu_buf *phi,
+    const gdft_gpu_buf *dphi_x, const gdft_gpu_buf *dphi_y, const gdft_gpu_buf *dphi_z, const gdft_gpu_buf *w_rho,
+    const gdft_gpu_buf *w_gx, const gdft_gpu_buf *w_gy, const gdft_gpu_buf *w_gz, gdft_gpu_buf *vxc_out,
+    gdft_gpu_buf *scratch);
+
+/* Angular-momentum shell-pair binning plan for GPU 3c-ERI and derivatives */
+int gdft_gpu_shell_bins_build(int nshells, const int *shell_l, const float *pair_screen, float thresh,
+    gdft_gpu_shell_bins *out_bins);
+void gdft_gpu_shell_bins_free(gdft_gpu_shell_bins *bins);
