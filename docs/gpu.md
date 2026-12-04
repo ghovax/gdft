@@ -1,41 +1,27 @@
-# GPU Backend Architecture and Performance Guide
+# GPU Backend Architecture
 
-`libgdft` provides an optional, pure-C11 GPU acceleration layer with native Apple Silicon Metal (plus Metal Performance Shaders), NVIDIA CUDA (plus cuBLAS), AMD HIP (plus rocBLAS), and a graceful CPU fallback backend.
+The `libgdft` GPU layer provides a pure-C11 backend-vtable interface in `include/gdft/gdft_gpu.h` with native implementations for Apple Silicon Metal (`MPSMatrixMultiplication` and MSL compute shaders), NVIDIA CUDA (`cuBLAS`), AMD HIP (`rocBLAS`), and a deterministic CPU fallback (`GDFT_GPU_BACKEND_NONE`).
 
-## Architecture and C11 Vtable ABI
+## Module Layout
 
-- Public interface lives exclusively in [include/gdft/gdft_gpu.h](include/gdft/gdft_gpu.h) and is re-exported by [include/gdft.h](include/gdft.h).
-- Zero C++, Objective-C, Metal, CUDA, or HIP types appear in any public header.
-- All device and buffer state is caller-owned through opaque handles (`gdft_gpu_dev` and `gdft_gpu_buf`), with zero global mutable state and zero `stdio` calls in [src/gpu/gpu.c](src/gpu/gpu.c).
-- Runtime dispatch flows through `gdft_gpu_ops` in [src/gpu/priv.h](src/gpu/priv.h), selecting Metal on Apple platforms, CUDA on NVIDIA GPUs, HIP on AMD GPUs, or the CPU fallback (`GDFT_GPU_BACKEND_NONE`) when `GDFT_GPU_BACKEND_AUTO` is requested.
-- Every entry point returns a `gdft_gpu_status` code (`GDFT_GPU_OK`, `GDFT_GPU_UNAVAILABLE`, `GDFT_GPU_OOM`, `GDFT_GPU_INVALID`, `GDFT_GPU_BACKEND_ERR`), records per-device diagnostics via `gdft_gpu_last_error`, and emits spans through [include/gdft/gdft_trc.h](include/gdft/gdft_trc.h).
+- `include/gdft/gdft_gpu.h`: Public C11 ABI, opaque device and buffer handles, auxiliary basis roles (`GDFT_GPU_AUX_JKFIT` and `GDFT_GPU_AUX_RIFIT`), vtable `gdft_gpu_ops`, and device-resident quantum chemistry entry points.
+- `src/gpu/priv.h`: Internal device state, workspace pool (`GDFT_GPU_WS_SLOTS`), profiling counters, and backend vtable declarations.
+- `src/gpu/gpu.c`: Lifecycle (`gdft_gpu_init`, `gdft_gpu_shutdown`, `gdft_gpu_sync`), telemetry, memory management (`alloc`, `wrap_host`, `copy_offset`), BLAS-3 dispatch (`sgemm`, `sgemm_offset`, `ssyrk`, `sgemm_strided_batched`), and vector math dispatch.
+- `src/gpu/cpu.c`: Pure-C11 CPU fallback backend (`GDFT_GPU_BACKEND_NONE`) implementing every `gdft_gpu_ops` entry point for portability and deterministic reference testing.
+- `src/gpu/chem.c`: Device-resident quantum chemistry drivers covering DF-J, DF-K, 8x-batched DF-tK (`r_pack` layout), blocked DF-MP2 correlation energy, DF-MP2 pair amplitudes and 1-PDM/2-PDM contractions, `float4`-vectorized XC density and potential evaluation, TD-DFT response (`gdft_gpu_td_apply_f`), and Krylov CPHF (`gdft_gpu_cphf_solve_f`) with per-RHS relative residual scaling and defect-correction restarts.
+- `src/gpu/bins.c`: Angular-momentum shell-pair `(la, lb)` binning plan (`gdft_gpu_shell_bins_build` and `gdft_gpu_shell_bins_free`) for GPU 3-center ERI and derivative kernels.
+- `src/gpu/metal.m` and `src/gpu/kernels.metal`: Apple Silicon unified-memory Metal backend with command-buffer pipelining, `MPSMatrixMultiplication` offset and strided-batched dispatch, tiled transposes, and `float4`-vectorized XC and MP2 reduction kernels.
+- `src/gpu/cuda.cu` and `src/gpu/hip.hip`: Feature-parity NVIDIA CUDA and AMD HIP backends implementing the identical `gdft_gpu_ops` vtable.
 
-## Backends and Kernels
+## Performance Strategies
 
-- **Apple Silicon Metal ([src/gpu/metal.m](src/gpu/metal.m) and [src/gpu/kernels.metal](src/gpu/kernels.metal)):**
-  - Uses `MTLResourceStorageModeShared` unified memory on Apple Silicon; `gdft_gpu_wrap_host` uses `newBufferWithBytesNoCopy` for page-aligned host buffers to eliminate H2D and D2H copies.
-  - Embeds [src/gpu/kernels.metal](src/gpu/kernels.metal) at build time and compiles shaders in memory via `newLibraryWithSource` with fast-math enabled.
-  - Batches consecutive compute and `MPSMatrixMultiplication` dispatches into a single `MTLCommandBuffer` and accumulates hardware GPU timestamps (`GPUEndTime` minus `GPUStartTime`) into `gdft_gpu_stats.gpu_time_ns`.
-- **NVIDIA CUDA ([src/gpu/cuda.cu](src/gpu/cuda.cu)):**
-  - Pairs `cuBLAS` (`cublasSgemm`, `cublasSgemmStridedBatched`) with 1:1 CUDA compute kernels on a dedicated `cudaStream_t`.
-- **AMD HIP ([src/gpu/hip.hip](src/gpu/hip.hip)):**
-  - Pairs `rocBLAS` (`rocblas_sgemm`, `rocblas_sgemm_strided_batched`) with 1:1 HIP compute kernels on a dedicated `hipStream_t`.
-- **Quantum-Chemistry Device-Resident Drivers ([src/gpu/gpu.c](src/gpu/gpu.c)):**
-  - `gdft_gpu_df_j_f`: device-resident density-fitted Coulomb contraction over `(naux, n, n)` tensors without host roundtrips across SCF iterations.
-  - `gdft_gpu_df_k_f`: device-resident MO-factored density-fitted exchange (`W = B * C_occ`, `transpose_pni` reorder, and single `ssyrk` contraction).
-  - `gdft_gpu_mp2_e2_f`: chunked strided-batched GEMM for `(ia|jb)` tiles paired with a fused SIMD-group MP2 denominator reduction kernel returning opposite-spin and same-spin correlation energies.
-  - `gdft_gpu_xc_rho_f` and `gdft_gpu_xc_vxc_f`: batched LDA and GGA density, density gradient, and exchange-correlation potential quadrature contractions.
-  - `gdft_gpu_shell_bins_build`: groups screened shell pairs into canonical `(la, lb)` angular-momentum bins (`la >= lb`) for SIMD-group-coherent 3-center integral evaluation.
+- **Blocked DF-MP2 contractions**: `gdft_gpu_mp2_e2_f` transposes `B_ov` once to `(nocc * nvirt, naux)` and executes large upper-triangular occupied-block GEMMs paired with a fused SIMD-group denominator reduction kernel, keeping all blocks pipelined in a single command stream with one final synchronization.
+- **Batched Split-K TN contractions**: Tall-K, small-square-output products in `gdft_gpu_df_k_f` and `gdft_gpu_xc_vxc_f` transpose into contiguous `(K, n)` layout and dispatch a single `sgemm_strided_batched` followed by a fused `reduce_sum_sym` kernel (combining chunk reduction and GGA symmetrization in one pass).
+- **8x-batched `df_tk` (`r_pack`)**: `gdft_gpu_df_tk_f` packs up to 8 response vectors together and blocks over auxiliary functions so `B_full` is streamed once per batch while keeping scratch memory bounded.
+- **Dual auxiliary basis roles**: `GDFT_GPU_AUX_JKFIT` serves Coulomb, exchange, CPHF, and TD-DFT contractions while `GDFT_GPU_AUX_RIFIT` serves DF-MP2 energy, amplitude, and PDM contractions.
 
-## Build Configuration
+## Verification and Profiling
 
-- Configure via `-DGDFT_GPU=AUTO|METAL|CUDA|HIP|OFF` in [CMakeLists.txt](CMakeLists.txt) (default `AUTO`).
-- On macOS, `AUTO` enables Metal and links Foundation, Metal, and MetalPerformanceShaders automatically.
-- WebAssembly and `OFF` builds compile only [src/gpu/gpu.c](src/gpu/gpu.c) with the CPU fallback backend.
-
-## Verification, Profiling, and Performance Analysis
-
-- Unit and hardware integration suite: [tests/gpu/test_gpu.c](tests/gpu/test_gpu.c) (registered as CTest target `test_gpu`).
-- PySCF oracle parity suite: [tests/gpu/test_gpu_pyscf.py](tests/gpu/test_gpu_pyscf.py) validating Metal GPU DF-J, DF-K, DF-MP2, and XC LDA/GGA against PySCF on real molecules.
-- Per-operation roofline telemetry: `gdft_gpu_get_op_prof` records call counts, FLOPs, memory traffic bytes, host and GPU nanoseconds, achieved GFLOP/s, memory bandwidth (GB/s), and arithmetic intensity (FLOP per byte) per kernel class.
-- Standalone GPU performance and roofline harness: [tools/gpu_perf.py](tools/gpu_perf.py) measures memory bandwidth sweeps, SGEMM roofline curves, quantum-chemistry kernel throughput vs CPU, command-buffer batching efficiency, and JSON regression reports.
+- Unit and parity tests: `tests/gpu/test_gpu.c` exercises every public API, kernel, error branch, and fallback path on both the active GPU backend and `GDFT_GPU_BACKEND_NONE`.
+- PySCF oracle tests: `tests/gpu/test_gpu_pyscf.py` validates DF-J, DF-K, dual-auxiliary RI-MP2, MP2-PDM, batched DF-tK, XC, TD-DFT, and CPHF directly against PySCF on real molecules.
+- Roofline benchmark suite: `tools/gpu_perf.py` measures wall time, hardware GPU time, GFLOP/s, effective bandwidth, and speedup versus CPU across all kernels.

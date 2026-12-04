@@ -1,7 +1,13 @@
+/**
+ * @file priv.h
+ * @brief Internal GPU device state, buffer wrapper, and backend vtable declarations.
+ */
 #pragma once
 #include "gdft/gdft_gpu.h"
 #include <stddef.h>
 #include <stdint.h>
+
+#define GDFT_GPU_WS_SLOTS 8
 
 struct gdft_gpu_dev {
     gdft_gpu_info info;
@@ -9,9 +15,7 @@ struct gdft_gpu_dev {
     gdft_gpu_op_prof op_prof[GDFT_GPU_OP_COUNT];
     const gdft_gpu_ops *ops;
     void *ctx;
-    gdft_gpu_buf *ws[4];
-    int *host_pairs;
-    size_t host_pairs_cap;
+    gdft_gpu_buf *ws[GDFT_GPU_WS_SLOTS];
     char err[256];
 };
 
@@ -33,6 +37,11 @@ static inline void gdft_gpu_set_err(char *err, size_t cap, const char *msg) {
     }
     err[i] = '\0';
 }
+
+uint64_t gdft_gpu_host_ns(void);
+void gdft_gpu_prof_record(
+    gdft_gpu_dev *dev, int kind, uint64_t flops, uint64_t bytes, uint64_t host_ns, uint64_t gpu_ns);
+int gdft_gpu_ensure_ws(gdft_gpu_dev *dev, int slot, size_t need, gdft_gpu_buf **out_buf);
 
 const gdft_gpu_ops *gdft_gpu_none_ops(void);
 #ifdef GDFT_GPU_METAL

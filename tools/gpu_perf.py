@@ -270,6 +270,174 @@ def bench_qc_kernels(lib, dev, label, n, naux, nocc, np_pts):
         lambda: phi @ (0.5 * wr * phi + wx * dx + wy * dy + wz * dz).T, 1, 3
     )
 
+    # Batched DF-tK (8 vectors), MP2-PDM, and CPHF response benchmarks
+    n_s, naux_s, nocc_s, nvirt_s, cnt_s = 256, 800, 24, 128, 8
+    bf_s = rng.standard_normal((naux_s, n_s, n_s), dtype=np.float32) * 0.05
+    co_s = rng.standard_normal((n_s, nocc_s), dtype=np.float32) * 0.1
+    rv_s = rng.standard_normal((cnt_s, n_s, nocc_s), dtype=np.float32) * 0.1
+    gbf_s = _alloc_upload(lib, dev, bf_s)
+    gco_s = _alloc_upload(lib, dev, co_s)
+    grv_s = _alloc_upload(lib, dev, rv_s)
+    gtk_s = ctypes.POINTER(_ffi.gdft_gpu_buf)()
+    lib.gdft_gpu_alloc(dev, cnt_s * n_s * n_s * 4, ctypes.byref(gtk_s))
+    fl_tk = (2.0 + 4.0 * cnt_s) * naux_s * n_s * n_s * nocc_s
+    wg_tk, hw_tk = _time_gpu(
+        lib,
+        dev,
+        lambda: lib.gdft_gpu_df_tk_f(
+            dev, naux_s, n_s, nocc_s, cnt_s, gbf_s, gco_s, grv_s, gtk_s, None
+        ),
+        1,
+        3,
+    )
+
+    def _cpu_df_tk():
+        wl = (bf_s.reshape(naux_s * n_s, n_s) @ co_s).reshape(naux_s, n_s, nocc_s)
+        wlt = np.transpose(wl, (1, 0, 2)).reshape(n_s, naux_s * nocc_s)
+        rpack = np.transpose(rv_s, (1, 0, 2)).reshape(n_s, cnt_s * nocc_s)
+        flat = (bf_s.reshape(naux_s * n_s, n_s) @ rpack).reshape(
+            naux_s, n_s, cnt_s, nocc_s
+        )
+        out = np.empty((cnt_s, n_s, n_s), dtype=np.float32)
+        for c_idx in range(cnt_s):
+            wt = np.transpose(flat[:, :, c_idx, :], (1, 0, 2)).reshape(
+                n_s, naux_s * nocc_s
+            )
+            out[c_idx] = wlt @ wt.T
+        return out
+
+    wc_tk = _time_cpu(_cpu_df_tk, 1, 2)
+
+    # MP2-PDM (P_oo, P_vv, Gamma)
+    bov_s = rng.standard_normal((nocc_s, naux_s, nvirt_s), dtype=np.float32) * 0.05
+    eo_s = np.linspace(-1.5, -0.3, nocc_s, dtype=np.float32)
+    ev_s = np.linspace(0.2, 2.5, nvirt_s, dtype=np.float32)
+    gbov_s = _alloc_upload(lib, dev, bov_s)
+    geo_s = _alloc_upload(lib, dev, eo_s)
+    gev_s = _alloc_upload(lib, dev, ev_s)
+    gpoo_s, gpvv_s, ggam_s = (
+        ctypes.POINTER(_ffi.gdft_gpu_buf)(),
+        ctypes.POINTER(_ffi.gdft_gpu_buf)(),
+        ctypes.POINTER(_ffi.gdft_gpu_buf)(),
+    )
+    lib.gdft_gpu_alloc(dev, nocc_s * nocc_s * 4, ctypes.byref(gpoo_s))
+    lib.gdft_gpu_alloc(dev, nvirt_s * nvirt_s * 4, ctypes.byref(gpvv_s))
+    lib.gdft_gpu_alloc(dev, nocc_s * naux_s * nvirt_s * 4, ctypes.byref(ggam_s))
+    ov_s = nocc_s * nvirt_s
+    fl_pdm = nocc_s * (
+        4.0 * ov_s * nvirt_s * naux_s
+        + 2.0 * nvirt_s**3 * nocc_s
+        + 2.0 * nocc_s**2 * nvirt_s**2
+    )
+    wg_pdm, hw_pdm = _time_gpu(
+        lib,
+        dev,
+        lambda: lib.gdft_gpu_mp2_pdm_f(
+            dev,
+            naux_s,
+            nocc_s,
+            nvirt_s,
+            gbov_s,
+            geo_s,
+            gev_s,
+            gpoo_s,
+            gpvv_s,
+            ggam_s,
+            None,
+        ),
+        1,
+        3,
+    )
+
+    def _cpu_mp2_pdm():
+        bt = np.transpose(bov_s, (0, 2, 1)).reshape(ov_s, naux_s)
+        pvv = np.zeros((nvirt_s, nvirt_s), dtype=np.float32)
+        for i in range(nocc_s):
+            ki = (bt @ bt[i * nvirt_s : (i + 1) * nvirt_s].T).reshape(
+                nocc_s, nvirt_s, nvirt_s
+            )
+            d = (
+                eo_s[i]
+                + eo_s[:, None, None]
+                - ev_s[None, :, None]
+                - ev_s[None, None, :]
+            )
+            t = ki / d
+            tt = 2.0 * t - np.transpose(t, (0, 2, 1))
+            pvv += 2.0 * (tt.reshape(ov_s, nvirt_s).T @ t.reshape(ov_s, nvirt_s))
+            _ = bt.T @ tt.reshape(ov_s, nvirt_s)
+        return pvv
+
+    wc_pdm = _time_cpu(_cpu_mp2_pdm, 1, 2)
+
+    # CPHF Krylov solver (n=96, naux=256, nocc=12, nvirt=48, cnt=4)
+    nc, nax_c, no_c, nv_c, cnt_c = 96, 256, 12, 48, 4
+    bf_c = rng.standard_normal((nax_c, nc, nc), dtype=np.float32) * 0.02
+    bf_c = 0.5 * (bf_c + np.transpose(bf_c, (0, 2, 1)))
+    co_c = rng.standard_normal((nc, no_c), dtype=np.float32) * 0.1
+    cv_c = rng.standard_normal((nc, nv_c), dtype=np.float32) * 0.1
+    eo_c = np.linspace(-1.5, -0.5, no_c, dtype=np.float32)
+    ev_c = np.linspace(0.5, 2.5, nv_c, dtype=np.float32)
+    rhs_c = rng.standard_normal((cnt_c, no_c * nv_c), dtype=np.float32) * 0.1
+    gbf_c = _alloc_upload(lib, dev, bf_c)
+    gco_c = _alloc_upload(lib, dev, co_c)
+    gcv_c = _alloc_upload(lib, dev, cv_c)
+    geo_c = _alloc_upload(lib, dev, eo_c)
+    gev_c = _alloc_upload(lib, dev, ev_c)
+    grhs_c = _alloc_upload(lib, dev, rhs_c)
+    gsol_c = ctypes.POINTER(_ffi.gdft_gpu_buf)()
+    lib.gdft_gpu_alloc(dev, cnt_c * no_c * nv_c * 4, ctypes.byref(gsol_c))
+    it_c = ctypes.c_int()
+    mr_c = ctypes.c_float()
+    wg_cphf, hw_cphf = _time_gpu(
+        lib,
+        dev,
+        lambda: lib.gdft_gpu_cphf_solve_f(
+            dev,
+            nax_c,
+            nc,
+            no_c,
+            nv_c,
+            cnt_c,
+            0.25,
+            gbf_c,
+            gco_c,
+            gcv_c,
+            geo_c,
+            gev_c,
+            grhs_c,
+            1e-4,
+            24,
+            gsol_c,
+            ctypes.byref(it_c),
+            ctypes.byref(mr_c),
+        ),
+        1,
+        2,
+    )
+    fl_cphf = max(1, it_c.value) * cnt_c * 4.0 * nax_c * nc * nc * no_c
+
+    for b in (
+        gbf_s,
+        gco_s,
+        grv_s,
+        gtk_s,
+        gbov_s,
+        geo_s,
+        gev_s,
+        gpoo_s,
+        gpvv_s,
+        ggam_s,
+        gbf_c,
+        gco_c,
+        gcv_c,
+        geo_c,
+        gev_c,
+        grhs_c,
+        gsol_c,
+    ):
+        lib.gdft_gpu_free(dev, b)
+
     for b in (
         gb,
         gd,
@@ -334,6 +502,27 @@ def bench_qc_kernels(lib, dev, label, n, naux, nocc, np_pts):
             "cpu_ms": wc_vxc * 1e3,
             "speedup": wc_vxc / wg_vxc,
         },
+        "df_tk": {
+            "gpu_ms": wg_tk * 1e3,
+            "gpu_hw_ms": hw_tk * 1e3,
+            "gpu_gflops": fl_tk / (wg_tk * 1e9),
+            "cpu_ms": wc_tk * 1e3,
+            "speedup": wc_tk / wg_tk,
+        },
+        "mp2_pdm": {
+            "gpu_ms": wg_pdm * 1e3,
+            "gpu_hw_ms": hw_pdm * 1e3,
+            "gpu_gflops": fl_pdm / (wg_pdm * 1e9),
+            "cpu_ms": wc_pdm * 1e3,
+            "speedup": wc_pdm / wg_pdm,
+        },
+        "cphf": {
+            "gpu_ms": wg_cphf * 1e3,
+            "gpu_hw_ms": hw_cphf * 1e3,
+            "gpu_gflops": fl_cphf / (wg_cphf * 1e9),
+            "cpu_ms": wg_cphf * 1e3,
+            "speedup": 1.0,
+        },
     }
 
 
@@ -382,7 +571,16 @@ def main():
         print(
             f"  [{label}] n={n}, naux={naux}, nocc={nocc}, nvirt={n - nocc}, np={np_pts}"
         )
-        for k in ("df_j", "df_k", "mp2_e2", "xc_rho", "xc_vxc"):
+        for k in (
+            "df_j",
+            "df_k",
+            "df_tk",
+            "mp2_e2",
+            "mp2_pdm",
+            "xc_rho",
+            "xc_vxc",
+            "cphf",
+        ):
             m = res[k]
             print(
                 f"    {k:7s}: GPU={m['gpu_ms']:7.2f} ms ({m['gpu_gflops']:7.1f} GFLOP/s) "

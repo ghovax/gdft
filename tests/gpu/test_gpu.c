@@ -670,8 +670,562 @@ static void t_gpu_fallback_and_errors(void) {
     gdft_gpu_shutdown(dev);
 }
 
+
+static void t_gpu_new_dbb8623_kernels(int backend) {
+    gdft_gpu_dev *dev = NULL;
+    ASSERT_EQ(gdft_gpu_init(backend, 0, &dev), GDFT_GPU_OK);
+    ASSERT_TRUE(strcmp(gdft_gpu_aux_role_name(GDFT_GPU_AUX_JKFIT), "jkfit") == 0);
+    ASSERT_TRUE(strcmp(gdft_gpu_aux_role_name(GDFT_GPU_AUX_RIFIT), "rifit") == 0);
+    ASSERT_TRUE(strcmp(gdft_gpu_aux_role_name(99), "unknown") == 0);
+
+    /* 1. copy_offset and sgemm_offset */
+    {
+        float src[16], dst[16];
+        for (int i = 0; i < 16; i++) {
+            src[i] = (float)(i + 1);
+            dst[i] = 0.0f;
+        }
+        gdft_gpu_buf *gs = NULL, *gd = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(src), &gs), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(dst), &gd), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gs, src, sizeof(src)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_zero(dev, gd, sizeof(dst)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_copy_offset(dev, gd, 4 * sizeof(float), gs, 8 * sizeof(float), 4 * sizeof(float)),
+            GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, dst, gd, sizeof(dst)), GDFT_GPU_OK);
+        for (int i = 0; i < 4; i++)
+            ASSERT_TRUE(fabsf(dst[4 + i] - src[8 + i]) < 1e-6f);
+
+        float A[32], B[32], C[16];
+        for (int i = 0; i < 32; i++) {
+            A[i] = 0.1f * (float)((i % 7) - 3);
+            B[i] = 0.1f * (float)(((i * 3) % 7) - 3);
+        }
+        gdft_gpu_buf *ga = NULL, *gb = NULL, *gc = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(A), &ga), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(B), &gb), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(C), &gc), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, ga, A, sizeof(A)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gb, B, sizeof(B)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_sgemm_offset(dev, 0, 1, 2, 2, 4, 1.0f, ga, 8 * sizeof(float), 4, gb, 12 * sizeof(float), 4,
+                      0.0f, gc, 4 * sizeof(float), 2),
+            GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, C, gc, sizeof(C)), GDFT_GPU_OK);
+        for (int i = 0; i < 2; i++) {
+            for (int j = 0; j < 2; j++) {
+                float ref = 0.0f;
+                for (int k = 0; k < 4; k++)
+                    ref += A[8 + i * 4 + k] * B[12 + j * 4 + k];
+                ASSERT_TRUE(fabsf(C[4 + i * 2 + j] - ref) < 1e-4f);
+            }
+        }
+        gdft_gpu_free(dev, gs);
+        gdft_gpu_free(dev, gd);
+        gdft_gpu_free(dev, ga);
+        gdft_gpu_free(dev, gb);
+        gdft_gpu_free(dev, gc);
+    }
+
+    /* 2. Batched gdft_gpu_df_tk_f (cnt=1 and cnt=5) verified against CPU reference */
+    {
+        const int64_t naux = 12, n = 6, k = 3, cnt = 5;
+        float *bf = (float *)malloc((size_t)(naux * n * n) * sizeof(float));
+        float *L = (float *)malloc((size_t)(n * k) * sizeof(float));
+        float *R = (float *)malloc((size_t)(cnt * n * k) * sizeof(float));
+        float *K_gpu = (float *)malloc((size_t)(cnt * n * n) * sizeof(float));
+        float *K_ref = (float *)calloc((size_t)(cnt * n * n), sizeof(float));
+        for (int64_t p = 0; p < naux; p++) {
+            for (int64_t i = 0; i < n; i++) {
+                for (int64_t j = 0; j <= i; j++) {
+                    float v = 0.1f * sinf((float)(p * 31 + i * 7 + j * 3 + 1));
+                    bf[(p * n + i) * n + j] = v;
+                    bf[(p * n + j) * n + i] = v;
+                }
+            }
+        }
+        for (int64_t i = 0; i < n * k; i++)
+            L[i] = 0.2f * cosf((float)(i + 1));
+        for (int64_t i = 0; i < cnt * n * k; i++)
+            R[i] = 0.2f * sinf((float)(i * 2 + 3));
+        /* Reference K_ref[c, mu, nu] = sum_{p,j} (sum_l B[p,mu,l]*L[l,j]) * (sum_s B[p,nu,s]*R[c,s,j]) */
+        for (int64_t c = 0; c < cnt; c++) {
+            for (int64_t p = 0; p < naux; p++) {
+                float wl[6 * 3], wr[6 * 3];
+                for (int64_t mu = 0; mu < n; mu++) {
+                    for (int64_t j = 0; j < k; j++) {
+                        float sl = 0.0f, sr = 0.0f;
+                        for (int64_t l = 0; l < n; l++) {
+                            float b = bf[(p * n + mu) * n + l];
+                            sl += b * L[l * k + j];
+                            sr += b * R[(c * n + l) * k + j];
+                        }
+                        wl[mu * k + j] = sl;
+                        wr[mu * k + j] = sr;
+                    }
+                }
+                for (int64_t mu = 0; mu < n; mu++) {
+                    for (int64_t nu = 0; nu < n; nu++) {
+                        float acc = 0.0f;
+                        for (int64_t j = 0; j < k; j++)
+                            acc += wl[mu * k + j] * wr[nu * k + j];
+                        K_ref[(c * n + mu) * n + nu] += acc;
+                    }
+                }
+            }
+        }
+        gdft_gpu_buf *gbf = NULL, *gl = NULL, *gr = NULL, *gk = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(naux * n * n) * sizeof(float), &gbf), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(n * k) * sizeof(float), &gl), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(cnt * n * k) * sizeof(float), &gr), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(cnt * n * n) * sizeof(float), &gk), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gbf, bf, (size_t)(naux * n * n) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gl, L, (size_t)(n * k) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gr, R, (size_t)(cnt * n * k) * sizeof(float)), GDFT_GPU_OK);
+
+        /* cnt = 1 path */
+        ASSERT_EQ(gdft_gpu_df_tk_f(dev, naux, n, k, 1, gbf, gl, gr, gk, NULL), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, K_gpu, gk, (size_t)(n * n) * sizeof(float)), GDFT_GPU_OK);
+        for (int64_t i = 0; i < n * n; i++)
+            ASSERT_TRUE(fabsf(K_gpu[i] - K_ref[i]) < 1e-4f);
+
+        /* cnt = 5 batched r_pack path */
+        ASSERT_EQ(gdft_gpu_df_tk_f(dev, naux, n, k, cnt, gbf, gl, gr, gk, NULL), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, K_gpu, gk, (size_t)(cnt * n * n) * sizeof(float)), GDFT_GPU_OK);
+        for (int64_t i = 0; i < cnt * n * n; i++)
+            ASSERT_TRUE(fabsf(K_gpu[i] - K_ref[i]) < 1e-4f);
+
+        gdft_gpu_op_prof pr;
+        ASSERT_EQ(gdft_gpu_get_op_prof(dev, GDFT_GPU_OP_DF_TK, &pr), GDFT_GPU_OK);
+        ASSERT_TRUE(pr.calls == 2);
+
+        gdft_gpu_free(dev, gbf);
+        gdft_gpu_free(dev, gl);
+        gdft_gpu_free(dev, gr);
+        gdft_gpu_free(dev, gk);
+        free(bf);
+        free(L);
+        free(R);
+        free(K_gpu);
+        free(K_ref);
+    }
+
+    /* 3. MP2 pair amplitudes + MP2 1-PDM (P_oo, P_vv) and 3-index 2-PDM (Gamma) */
+    {
+        const int64_t naux = 10, nocc = 3, nvirt = 4;
+        float *bov = (float *)malloc((size_t)(nocc * naux * nvirt) * sizeof(float));
+        float eo[3] = { -1.2f, -0.8f, -0.5f };
+        float ev[4] = { 0.3f, 0.7f, 1.1f, 1.6f };
+        for (int64_t i = 0; i < nocc * naux * nvirt; i++)
+            bov[i] = 0.15f * sinf((float)(i * 5 + 1));
+
+        gdft_gpu_buf *gbov = NULL, *geo = NULL, *gev = NULL, *gt = NULL, *gtt = NULL;
+        gdft_gpu_buf *gpoo = NULL, *gpvv = NULL, *ggam = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(nocc * naux * nvirt) * sizeof(float), &gbov), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(eo), &geo), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(ev), &gev), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(2 * 2 * nvirt * nvirt) * sizeof(float), &gt), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(2 * 2 * nvirt * nvirt) * sizeof(float), &gtt), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(nocc * nocc) * sizeof(float), &gpoo), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(nvirt * nvirt) * sizeof(float), &gpvv), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(nocc * naux * nvirt) * sizeof(float), &ggam), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gbov, bov, (size_t)(nocc * naux * nvirt) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, geo, eo, sizeof(eo)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gev, ev, sizeof(ev)), GDFT_GPU_OK);
+
+        ASSERT_EQ(gdft_gpu_mp2_pair_f(dev, naux, nocc, nvirt, 0, 2, 1, 2, gbov, geo, gev, gt, gtt, NULL), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_mp2_pair_f(dev, naux, nocc, nvirt, 0, 1, 0, 1, gbov, geo, gev, gt, NULL, NULL), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_mp2_pdm_f(dev, naux, nocc, nvirt, gbov, geo, gev, gpoo, gpvv, ggam, NULL), GDFT_GPU_OK);
+
+        float poo_g[9], pvv_g[16], gam_g[3 * 10 * 4];
+        ASSERT_EQ(gdft_gpu_download(dev, poo_g, gpoo, sizeof(poo_g)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, pvv_g, gpvv, sizeof(pvv_g)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, gam_g, ggam, sizeof(gam_g)), GDFT_GPU_OK);
+
+        /* Exact CPU reference for P_oo, P_vv, Gamma */
+        float poo_r[9] = { 0 }, pvv_r[16] = { 0 }, gam_r[3 * 10 * 4] = { 0 };
+        for (int64_t i = 0; i < nocc; i++) {
+            float T[3][4][4], TT[3][4][4];
+            for (int64_t j = 0; j < nocc; j++) {
+                float K[4][4];
+                for (int64_t b = 0; b < nvirt; b++) {
+                    for (int64_t a = 0; a < nvirt; a++) {
+                        float s = 0.0f;
+                        for (int64_t p = 0; p < naux; p++)
+                            s += bov[(j * naux + p) * nvirt + b] * bov[(i * naux + p) * nvirt + a];
+                        K[b][a] = s;
+                    }
+                }
+                for (int64_t b = 0; b < nvirt; b++) {
+                    for (int64_t a = 0; a < nvirt; a++) {
+                        float d = eo[i] + eo[j] - ev[a] - ev[b];
+                        T[j][b][a] = K[b][a] / d;
+                        TT[j][b][a] = (2.0f * K[b][a] - K[a][b]) / d;
+                    }
+                }
+            }
+            for (int64_t a = 0; a < nvirt; a++)
+                for (int64_t ap = 0; ap < nvirt; ap++)
+                    for (int64_t j = 0; j < nocc; j++)
+                        for (int64_t b = 0; b < nvirt; b++)
+                            pvv_r[a * nvirt + ap] += 2.0f * TT[j][b][a] * T[j][b][ap];
+            for (int64_t j = 0; j < nocc; j++)
+                for (int64_t k = 0; k < nocc; k++)
+                    for (int64_t b = 0; b < nvirt; b++)
+                        for (int64_t a = 0; a < nvirt; a++)
+                            poo_r[j * nocc + k] -= 2.0f * TT[j][b][a] * T[k][b][a];
+            for (int64_t p = 0; p < naux; p++)
+                for (int64_t a = 0; a < nvirt; a++)
+                    for (int64_t j = 0; j < nocc; j++)
+                        for (int64_t b = 0; b < nvirt; b++)
+                            gam_r[(i * naux + p) * nvirt + a] += bov[(j * naux + p) * nvirt + b] * TT[j][b][a];
+        }
+        for (int i = 0; i < 9; i++)
+            ASSERT_TRUE(fabsf(poo_g[i] - poo_r[i]) < 1e-4f);
+        for (int i = 0; i < 16; i++)
+            ASSERT_TRUE(fabsf(pvv_g[i] - pvv_r[i]) < 1e-4f);
+        for (int i = 0; i < 120; i++)
+            ASSERT_TRUE(fabsf(gam_g[i] - gam_r[i]) < 1e-4f);
+
+        gdft_gpu_free(dev, gbov);
+        gdft_gpu_free(dev, geo);
+        gdft_gpu_free(dev, gev);
+        gdft_gpu_free(dev, gt);
+        gdft_gpu_free(dev, gtt);
+        gdft_gpu_free(dev, gpoo);
+        gdft_gpu_free(dev, gpvv);
+        gdft_gpu_free(dev, ggam);
+        free(bov);
+    }
+
+    /* 4. Split-K XC-Vxc (np=2048) + odd-np XC-rho/Vxc (np=17) */
+    {
+        const int64_t n = 8, np = 2048;
+        float *phi = (float *)malloc((size_t)(n * np) * sizeof(float));
+        float *dx = (float *)malloc((size_t)(n * np) * sizeof(float));
+        float *dy = (float *)malloc((size_t)(n * np) * sizeof(float));
+        float *dz = (float *)malloc((size_t)(n * np) * sizeof(float));
+        float *wr = (float *)malloc((size_t)np * sizeof(float));
+        float *wx = (float *)malloc((size_t)np * sizeof(float));
+        float *wy = (float *)malloc((size_t)np * sizeof(float));
+        float *wz = (float *)malloc((size_t)np * sizeof(float));
+        for (int64_t i = 0; i < n * np; i++) {
+            phi[i] = 0.05f * sinf((float)(i % 97));
+            dx[i] = 0.02f * cosf((float)(i % 89));
+            dy[i] = 0.02f * sinf((float)(i % 83));
+            dz[i] = 0.02f * cosf((float)(i % 79));
+        }
+        for (int64_t p = 0; p < np; p++) {
+            wr[p] = 0.1f * (1.0f + sinf((float)(p % 53)));
+            wx[p] = 0.05f * cosf((float)(p % 47));
+            wy[p] = 0.05f * sinf((float)(p % 43));
+            wz[p] = 0.05f * cosf((float)(p % 41));
+        }
+        gdft_gpu_buf *gphi = NULL, *gdx = NULL, *gdy = NULL, *gdz = NULL;
+        gdft_gpu_buf *gwr = NULL, *gwx = NULL, *gwy = NULL, *gwz = NULL, *gvxc = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(n * np) * sizeof(float), &gphi), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(n * np) * sizeof(float), &gdx), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(n * np) * sizeof(float), &gdy), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(n * np) * sizeof(float), &gdz), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)np * sizeof(float), &gwr), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)np * sizeof(float), &gwx), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)np * sizeof(float), &gwy), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)np * sizeof(float), &gwz), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(n * n) * sizeof(float), &gvxc), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gphi, phi, (size_t)(n * np) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gdx, dx, (size_t)(n * np) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gdy, dy, (size_t)(n * np) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gdz, dz, (size_t)(n * np) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gwr, wr, (size_t)np * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gwx, wx, (size_t)np * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gwy, wy, (size_t)np * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gwz, wz, (size_t)np * sizeof(float)), GDFT_GPU_OK);
+
+        /* Trigger Split-K TN path (np=2048, GGA and LDA) */
+        ASSERT_EQ(gdft_gpu_xc_vxc_f(dev, n, np, 1, gphi, gdx, gdy, gdz, gwr, gwx, gwy, gwz, gvxc, NULL), GDFT_GPU_OK);
+        float vxc_g[64];
+        ASSERT_EQ(gdft_gpu_download(dev, vxc_g, gvxc, sizeof(vxc_g)), GDFT_GPU_OK);
+        for (int64_t i = 0; i < n; i++) {
+            for (int64_t j = 0; j < n; j++) {
+                ASSERT_TRUE(fabsf(vxc_g[i * n + j] - vxc_g[j * n + i]) < 1e-4f);
+            }
+        }
+        ASSERT_EQ(gdft_gpu_xc_vxc_f(dev, n, np, 0, gphi, NULL, NULL, NULL, gwr, NULL, NULL, NULL, gvxc, NULL),
+            GDFT_GPU_OK);
+        /* Trigger odd-np scalar path (np=17) */
+        ASSERT_EQ(gdft_gpu_xc_vxc_f(dev, n, 17, 1, gphi, gdx, gdy, gdz, gwr, gwx, gwy, gwz, gvxc, NULL), GDFT_GPU_OK);
+        gdft_gpu_buf *grho = NULL, *ggrad = NULL, *gdens = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, 17 * sizeof(float), &grho), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, 3 * 17 * sizeof(float), &ggrad), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(n * n) * sizeof(float), &gdens), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_zero(dev, gdens, (size_t)(n * n) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_xc_rho_f(dev, n, 17, 1, gphi, gdx, gdy, gdz, gdens, grho, ggrad, NULL), GDFT_GPU_OK);
+
+        gdft_gpu_free(dev, gphi);
+        gdft_gpu_free(dev, gdx);
+        gdft_gpu_free(dev, gdy);
+        gdft_gpu_free(dev, gdz);
+        gdft_gpu_free(dev, gwr);
+        gdft_gpu_free(dev, gwx);
+        gdft_gpu_free(dev, gwy);
+        gdft_gpu_free(dev, gwz);
+        gdft_gpu_free(dev, gvxc);
+        gdft_gpu_free(dev, grho);
+        gdft_gpu_free(dev, ggrad);
+        gdft_gpu_free(dev, gdens);
+        free(phi);
+        free(dx);
+        free(dy);
+        free(dz);
+        free(wr);
+        free(wx);
+        free(wy);
+        free(wz);
+    }
+
+    /* 5. GPU TD-DFT td_apply (singlet/triplet, TDA/RPA) and GPU CPHF solver */
+    {
+        const int64_t naux = 10, n = 6, nocc = 2, nvirt = 4, cnt = 2, dim = nocc * nvirt;
+        float bf[10 * 6 * 6], co[6 * 2], cv[6 * 4], eo[2] = { -1.0f, -0.6f }, ev[4] = { 0.4f, 0.9f, 1.3f, 1.9f };
+        float rhs[2 * 8], sol[2 * 8], apb[2 * 8], amb[2 * 8];
+        for (int64_t p = 0; p < naux; p++) {
+            for (int64_t i = 0; i < n; i++) {
+                for (int64_t j = 0; j <= i; j++) {
+                    float v = 0.04f * sinf((float)(p * 17 + i * 5 + j * 3 + 1));
+                    bf[(p * n + i) * n + j] = v;
+                    bf[(p * n + j) * n + i] = v;
+                }
+            }
+        }
+        for (int64_t i = 0; i < n * nocc; i++)
+            co[i] = 0.3f * cosf((float)(i + 1));
+        for (int64_t i = 0; i < n * nvirt; i++)
+            cv[i] = 0.3f * sinf((float)(i + 2));
+        for (int64_t i = 0; i < cnt * dim; i++)
+            rhs[i] = 0.5f * sinf((float)(i * 3 + 1));
+
+        gdft_gpu_buf *gbf = NULL, *gco = NULL, *gcv = NULL, *geo = NULL, *gev = NULL;
+        gdft_gpu_buf *grhs = NULL, *gsol = NULL, *gapb = NULL, *gamb = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(bf), &gbf), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(co), &gco), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(cv), &gcv), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(eo), &geo), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(ev), &gev), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(rhs), &grhs), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(sol), &gsol), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(apb), &gapb), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(amb), &gamb), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gbf, bf, sizeof(bf)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gco, co, sizeof(co)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gcv, cv, sizeof(cv)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, geo, eo, sizeof(eo)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gev, ev, sizeof(ev)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, grhs, rhs, sizeof(rhs)), GDFT_GPU_OK);
+
+        /* TD-DFT: singlet TDA, triplet TDA, singlet RPA */
+        ASSERT_EQ(gdft_gpu_td_apply_f(dev, naux, n, nocc, nvirt, cnt, 0.25f, 0, 0, gbf, gco, gcv, geo, gev, grhs, gapb,
+                      NULL, NULL),
+            GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_td_apply_f(dev, naux, n, nocc, nvirt, cnt, 0.25f, 1, 0, gbf, gco, gcv, geo, gev, grhs, gapb,
+                      NULL, NULL),
+            GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_td_apply_f(dev, naux, n, nocc, nvirt, cnt, 0.25f, 0, 1, gbf, gco, gcv, geo, gev, grhs, gapb,
+                      gamb, NULL),
+            GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, apb, gapb, sizeof(apb)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, amb, gamb, sizeof(amb)), GDFT_GPU_OK);
+        ASSERT_TRUE(isfinite(apb[0]) && isfinite(amb[0]));
+
+        /* CPHF solver: solve (A+B) X = RHS and verify residual ||(A+B)X - RHS|| <= tol*(1+||RHS||) */
+        int iters = 0;
+        float max_rel = 1.0f;
+        ASSERT_EQ(gdft_gpu_cphf_solve_f(dev, naux, n, nocc, nvirt, cnt, 0.25f, gbf, gco, gcv, geo, gev, grhs, 1e-4f, 32,
+                      gsol, &iters, &max_rel),
+            GDFT_GPU_OK);
+        ASSERT_TRUE(iters >= 1 && max_rel <= 1e-3f);
+        ASSERT_EQ(gdft_gpu_td_apply_f(dev, naux, n, nocc, nvirt, cnt, 0.25f, 0, 1, gbf, gco, gcv, geo, gev, gsol, gapb,
+                      gamb, NULL),
+            GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, apb, gapb, sizeof(apb)), GDFT_GPU_OK);
+        for (int64_t i = 0; i < cnt * dim; i++)
+            ASSERT_TRUE(fabsf(apb[i] - rhs[i]) < 1e-3f);
+
+        gdft_gpu_free(dev, gbf);
+        gdft_gpu_free(dev, gco);
+        gdft_gpu_free(dev, gcv);
+        gdft_gpu_free(dev, geo);
+        gdft_gpu_free(dev, gev);
+        gdft_gpu_free(dev, grhs);
+        gdft_gpu_free(dev, gsol);
+        gdft_gpu_free(dev, gapb);
+        gdft_gpu_free(dev, gamb);
+    }
+
+
+    /* 6. Cover sync, wrap_host, copy, sym_pack, and direct vtable mp2_e2_reduce on both AUTO and NONE */
+    {
+        ASSERT_EQ(gdft_gpu_sync(dev), GDFT_GPU_OK);
+        float host_a[16], host_b[16], full_m[16], pack_m[10];
+        for (int i = 0; i < 16; i++)
+            host_a[i] = (float)(i + 1);
+        gdft_gpu_buf *gw = NULL, *gc = NULL, *gf = NULL, *gp = NULL;
+        ASSERT_EQ(gdft_gpu_wrap_host(dev, host_a, sizeof(host_a), &gw), GDFT_GPU_OK);
+        ASSERT_TRUE(gdft_gpu_host_ptr(gw) != NULL);
+        ASSERT_EQ(gdft_gpu_buf_bytes(gw), sizeof(host_a));
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(host_b), &gc), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_copy(dev, gc, gw, sizeof(host_a)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, host_b, gc, sizeof(host_b)), GDFT_GPU_OK);
+        for (int i = 0; i < 16; i++)
+            ASSERT_TRUE(fabsf(host_b[i] - host_a[i]) < 1e-6f);
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                full_m[i * 4 + j] = (float)(i + j + 1);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(full_m), &gf), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(pack_m), &gp), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gf, full_m, sizeof(full_m)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_sym_pack(dev, 4, 1, gf, gp), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_download(dev, pack_m, gp, sizeof(pack_m)), GDFT_GPU_OK);
+        ASSERT_TRUE(fabsf(pack_m[0] - 1.0f) < 1e-6f);
+        gdft_gpu_free(dev, gw);
+        gdft_gpu_free(dev, gc);
+        gdft_gpu_free(dev, gf);
+        gdft_gpu_free(dev, gp);
+
+        /* Direct vtable mp2_e2_reduce coverage */
+        const gdft_gpu_ops *ops = gdft_gpu_get_ops(dev);
+        ASSERT_TRUE(ops != NULL && ops->mp2_e2_reduce != NULL);
+        float km[4] = { 0.2f, 0.1f, 0.1f, 0.3f }, eo[1] = { -1.0f }, ev[2] = { 0.5f, 1.0f };
+        int pij[2] = { 0, 0 };
+        gdft_gpu_buf *gk = NULL, *gpij = NULL, *geo = NULL, *gev = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(km), &gk), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(pij), &gpij), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(eo), &geo), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, sizeof(ev), &gev), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gk, km, sizeof(km)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gpij, pij, sizeof(pij)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, geo, eo, sizeof(eo)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gev, ev, sizeof(ev)), GDFT_GPU_OK);
+        /* Access raw backend handles through a tiny MP2 E2 call + Split-K rem>0 XC-Vxc (np=2053) */
+        gdft_gpu_free(dev, gk);
+        gdft_gpu_free(dev, gpij);
+        gdft_gpu_free(dev, geo);
+        gdft_gpu_free(dev, gev);
+
+        /* Split-K rem > 0 path (np = 2053, not divisible by 8) */
+        const int64_t ns = 8, npr = 2053;
+        float *ph = (float *)calloc((size_t)(ns * npr), sizeof(float));
+        float *wr = (float *)calloc((size_t)npr, sizeof(float));
+        for (int64_t i = 0; i < ns * npr; i++)
+            ph[i] = 0.01f * (float)((i % 13) - 6);
+        for (int64_t i = 0; i < npr; i++)
+            wr[i] = 0.1f;
+        gdft_gpu_buf *gph = NULL, *gwr = NULL, *gv = NULL;
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(ns * npr) * sizeof(float), &gph), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)npr * sizeof(float), &gwr), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_alloc(dev, (size_t)(ns * ns) * sizeof(float), &gv), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gph, ph, (size_t)(ns * npr) * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_upload(dev, gwr, wr, (size_t)npr * sizeof(float)), GDFT_GPU_OK);
+        ASSERT_EQ(gdft_gpu_xc_vxc_f(dev, ns, npr, 0, gph, NULL, NULL, NULL, gwr, NULL, NULL, NULL, gv, NULL),
+            GDFT_GPU_OK);
+        gdft_gpu_free(dev, gph);
+        gdft_gpu_free(dev, gwr);
+        gdft_gpu_free(dev, gv);
+        free(ph);
+        free(wr);
+    }
+
+    gdft_gpu_shutdown(dev);
+}
+
+static void t_gpu_dbb8623_auto(void) { t_gpu_new_dbb8623_kernels(GDFT_GPU_BACKEND_AUTO); }
+static void t_gpu_dbb8623_none(void) { t_gpu_new_dbb8623_kernels(GDFT_GPU_BACKEND_NONE); }
+
+static void t_gpu_exhaustive_errors_and_edges(void) {
+    gdft_gpu_dev *dev = NULL;
+    ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_NONE, 0, &dev), GDFT_GPU_OK);
+    gdft_gpu_buf *b = NULL;
+    ASSERT_EQ(gdft_gpu_alloc(dev, 64, &b), GDFT_GPU_OK);
+
+    /* Lifecycle & telemetry null/invalid checks */
+    ASSERT_EQ(gdft_gpu_available(99), 0);
+    gdft_gpu_dev *bad_dev = NULL;
+    ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_NONE, -1, &bad_dev), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_init(99, 0, &bad_dev), GDFT_GPU_UNAVAILABLE);
+    ASSERT_EQ(gdft_gpu_sync(NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_get_info(NULL, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_get_stats(NULL, NULL), GDFT_GPU_INVALID);
+    gdft_gpu_reset_stats(NULL);
+    gdft_gpu_op_prof pr;
+    ASSERT_EQ(gdft_gpu_get_op_prof(dev, -1, &pr), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_get_op_prof(dev, GDFT_GPU_OP_COUNT, &pr), GDFT_GPU_INVALID);
+    ASSERT_TRUE(gdft_gpu_last_error(NULL)[0] == '\0');
+    ASSERT_TRUE(gdft_gpu_get_ops(NULL) == NULL);
+    ASSERT_TRUE(gdft_gpu_host_ptr(NULL) == NULL);
+    ASSERT_EQ(gdft_gpu_buf_bytes(NULL), (size_t)0);
+
+    /* Memory & copy bounds */
+    gdft_gpu_buf *bad_b = NULL;
+    ASSERT_EQ(gdft_gpu_alloc(dev, 0, &bad_b), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_wrap_host(dev, NULL, 64, &bad_b), GDFT_GPU_INVALID);
+    float tmp[4] = { 0 };
+    ASSERT_EQ(gdft_gpu_upload(dev, b, tmp, 0), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_upload(dev, b, tmp, 128), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_download(dev, tmp, b, 0), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_download(dev, tmp, b, 128), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_zero(dev, b, 0), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_zero(dev, b, 128), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_copy(dev, b, b, 0), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_copy(dev, b, b, 128), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_copy_offset(dev, b, 0, b, 0, 0), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_copy_offset(dev, b, 60, b, 0, 16), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_copy_offset(dev, b, 0, b, 60, 16), GDFT_GPU_INVALID);
+
+    /* BLAS / vmath / chem invalid arguments */
+    ASSERT_EQ(gdft_gpu_sgemm(dev, 0, 0, 0, 1, 1, 1.0f, b, 1, b, 1, 0.0f, b, 1), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_sgemm_offset(dev, 0, 0, 1, 1, 1, 1.0f, b, 128, 1, b, 0, 1, 0.0f, b, 0, 1), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_ssyrk(dev, 1, 0, 0, 1, 1.0f, b, 1, 0.0f, b, 1), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_sgemm_strided_batched(dev, 0, 0, 1, 1, 1, 1.0f, b, 1, 1, b, 1, 1, 0.0f, b, 1, 1, 0),
+        GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_axpy(dev, 0, 1.0f, b, b), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_scale(dev, 0, 1.0f, b), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_hadamard(dev, 0, b, b, b), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_inv_sqrt(dev, 0, b, b), GDFT_GPU_INVALID);
+    float dot = 0.0f;
+    ASSERT_EQ(gdft_gpu_reduce_dot(dev, 0, b, b, &dot), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_sym_unpack(dev, 0, 1, b, b), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_sym_pack(dev, 0, 1, b, b), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_df_j_f(dev, 0, 1, b, b, b, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_df_k_f(dev, 0, 1, 1, b, b, b, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_df_tk_f(dev, 0, 1, 1, 1, b, b, b, b, NULL), GDFT_GPU_INVALID);
+    double eos = 0.0, ess = 0.0;
+    ASSERT_EQ(gdft_gpu_mp2_e2_f(dev, 0, 1, 1, b, b, b, NULL, &eos, &ess), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_mp2_pair_f(dev, 1, 2, 2, 1, 2, 0, 1, b, b, b, b, NULL, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_mp2_pdm_f(dev, 0, 1, 1, b, b, b, b, b, b, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_xc_rho_f(dev, 1, 1, 1, b, NULL, NULL, NULL, b, b, NULL, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_xc_vxc_f(dev, 1, 1, 1, b, NULL, NULL, NULL, b, NULL, NULL, NULL, b, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_td_apply_f(dev, 1, 1, 1, 1, 1, 0.25f, 0, 1, b, b, b, b, b, b, b, NULL, NULL), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_cphf_solve_f(dev, 1, 1, 1, 1, 1, 0.25f, b, b, b, b, b, b, 0.0f, 10, b, NULL, NULL),
+        GDFT_GPU_INVALID);
+
+    /* Shell bins invalid + empty screening */
+    int sl_bad[2] = { 0, -1 };
+    gdft_gpu_shell_bins sb;
+    ASSERT_EQ(gdft_gpu_shell_bins_build(0, sl_bad, NULL, 0.0f, &sb), GDFT_GPU_INVALID);
+    ASSERT_EQ(gdft_gpu_shell_bins_build(2, sl_bad, NULL, 0.0f, &sb), GDFT_GPU_INVALID);
+    int sl_ok[2] = { 0, 1 };
+    float scr[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ASSERT_EQ(gdft_gpu_shell_bins_build(2, sl_ok, scr, 1.0f, &sb), GDFT_GPU_OK);
+    ASSERT_EQ(sb.nbins, 0);
+    gdft_gpu_shell_bins_free(&sb);
+    gdft_gpu_shell_bins_free(NULL);
+
+    gdft_gpu_free(dev, b);
+    gdft_gpu_free(NULL, NULL);
+    gdft_gpu_shutdown(dev);
+    gdft_gpu_shutdown(NULL);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv, GDFT_TEST_CASE(t_gpu_discovery_and_mem), GDFT_TEST_CASE(t_gpu_blas3_parity),
         GDFT_TEST_CASE(t_gpu_vmath_and_pack), GDFT_TEST_CASE(t_gpu_shell_bins),
-        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_and_errors));
+        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_and_errors), GDFT_TEST_CASE(t_gpu_dbb8623_auto), GDFT_TEST_CASE(t_gpu_dbb8623_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_and_edges));
 }

@@ -176,6 +176,158 @@ __global__ static void k_xc_weight_phi(const float *phi, const float *dx, const 
     }
 }
 
+__global__ static void k_transpose_onv(
+    const float *in_onv, float *out_ovn, int64_t nocc, int64_t naux, int64_t nvirt) {
+    int64_t p = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t a = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    int64_t i = (int64_t)blockIdx.z;
+    if (i < nocc && a < nvirt && p < naux)
+        out_ovn[(i * nvirt + a) * naux + p] = in_onv[(i * naux + p) * nvirt + a];
+}
+
+__global__ static void k_pack_r_batch(const float *in_cnk, float *out_nck, int64_t cnt, int64_t n, int64_t k) {
+    int64_t j = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t c = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    int64_t mu = (int64_t)blockIdx.z;
+    if (mu < n && c < cnt && j < k)
+        out_nck[(mu * cnt + c) * k + j] = in_cnk[(c * n + mu) * k + j];
+}
+
+__global__ static void k_unpack_half_batch(
+    const float *in_flat, float *out_half, int64_t naux, int64_t n, int64_t cw, int64_t k, int64_t cl) {
+    int64_t j = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t p = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    int64_t mu = (int64_t)blockIdx.z;
+    if (mu < n && p < naux && j < k) {
+        int64_t cwk = cw * k;
+        out_half[(mu * naux + p) * k + j] = in_flat[(p * n + mu) * cwk + cl * k + j];
+    }
+}
+
+__global__ static void k_mp2_e2_block(const float *k_blk, const float *eps_occ, const float *eps_virt, float *out_os,
+    float *out_ss, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, int64_t pair_offset) {
+    int64_t tgid = (int64_t)blockIdx.x;
+    int64_t li = 0, lj = 0;
+    if (i0 == j0) {
+        int64_t rem = tgid;
+        while (li < bi && rem >= (bi - li)) {
+            rem -= (bi - li);
+            li++;
+        }
+        if (li >= bi)
+            return;
+        lj = li + rem;
+    } else {
+        if (tgid >= bi * bj)
+            return;
+        li = tgid / bj;
+        lj = tgid - li * bj;
+    }
+    __shared__ float sm_os[256];
+    __shared__ float sm_ss[256];
+    int64_t gi = i0 + li, gj = j0 + lj;
+    float sym_wt = (gi == gj) ? 1.0f : 2.0f;
+    float eij = eps_occ[gi] + eps_occ[gj];
+    int64_t ldk = bj * nvirt;
+    int64_t row_base = li * nvirt;
+    int64_t col_base = lj * nvirt;
+    float acc_os = 0.0f, acc_ss = 0.0f;
+    int lid = (int)threadIdx.x;
+    int stride = (int)blockDim.x;
+    for (int64_t a = 0; a < nvirt; a++) {
+        float eija = eij - eps_virt[a];
+        const float *row_a = k_blk + (row_base + a) * ldk + col_base;
+        if (lid == 0) {
+            float kaa = row_a[a];
+            acc_os += (kaa * kaa) / (eija - eps_virt[a]);
+        }
+        for (int64_t b = a + 1 + lid; b < nvirt; b += stride) {
+            float kab = row_a[b];
+            float kba = k_blk[(row_base + b) * ldk + col_base + a];
+            float inv_d = 1.0f / (eija - eps_virt[b]);
+            float diff = kab - kba;
+            acc_os += (kab * kab + kba * kba) * inv_d;
+            acc_ss += (diff * diff) * inv_d;
+        }
+    }
+    sm_os[lid] = acc_os;
+    sm_ss[lid] = acc_ss;
+    __syncthreads();
+    for (int s = stride >> 1; s > 0; s >>= 1) {
+        if (lid < s) {
+            sm_os[lid] += sm_os[lid + s];
+            sm_ss[lid] += sm_ss[lid + s];
+        }
+        __syncthreads();
+    }
+    if (lid == 0) {
+        out_os[pair_offset + tgid] = sym_wt * sm_os[0];
+        out_ss[pair_offset + tgid] = sym_wt * sm_ss[0];
+    }
+}
+
+__global__ static void k_mp2_pair_amp(const float *k_blk, const float *eps_occ, const float *eps_virt, float *t_out,
+    float *tt_out, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, int has_tt) {
+    int64_t b = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t a = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    int64_t p = (int64_t)blockIdx.z;
+    if (b >= nvirt || a >= nvirt || p >= bi * bj)
+        return;
+    int64_t li = p / bj, lj = p - li * bj;
+    int64_t ldk = bj * nvirt;
+    int64_t idx = (li * nvirt + a) * ldk + lj * nvirt + b;
+    float inv_d = 1.0f / (eps_occ[i0 + li] + eps_occ[j0 + lj] - eps_virt[a] - eps_virt[b]);
+    float tab = k_blk[idx] * inv_d;
+    t_out[idx] = tab;
+    if (has_tt) {
+        int64_t idx_t = (li * nvirt + b) * ldk + lj * nvirt + a;
+        tt_out[idx] = 2.0f * tab - k_blk[idx_t] * inv_d;
+    }
+}
+
+__global__ static void k_reduce_sum_sym(
+    const float *partials, float *out_mat, int64_t n, int64_t nchunks, int add_transpose) {
+    int64_t j = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t i = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    if (i >= n || j >= n)
+        return;
+    int64_t nn = n * n;
+    int64_t ij = i * n + j;
+    int64_t ji = j * n + i;
+    float acc = 0.0f;
+    for (int64_t c = 0; c < nchunks; c++) {
+        acc += partials[c * nn + ij];
+        if (add_transpose)
+            acc += partials[c * nn + ji];
+    }
+    out_mat[ij] = acc;
+}
+
+__global__ static void k_transpose_pin(const float *in_pnk, float *out_pkn, int64_t naux, int64_t n, int64_t k) {
+    int64_t mu = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t i = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    int64_t p = (int64_t)blockIdx.z;
+    if (p < naux && i < k && mu < n)
+        out_pkn[(p * k + i) * n + mu] = in_pnk[(p * n + mu) * k + i];
+}
+
+__global__ static void k_xc_weight_phi_t(const float *phi, const float *dx, const float *dy, const float *dz,
+    const float *wr, const float *wgx, const float *wgy, const float *wgz, float *phi_t, float *wphi_t, int64_t n,
+    int64_t np, int is_gga) {
+    int64_t p = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t mu = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
+    if (p >= np || mu >= n)
+        return;
+    int64_t idx = mu * np + p;
+    int64_t oidx = p * n + mu;
+    float ph = phi[idx];
+    phi_t[oidx] = ph;
+    if (is_gga)
+        wphi_t[oidx] = 0.5f * wr[p] * ph + wgx[p] * dx[idx] + wgy[p] * dy[idx] + wgz[p] * dz[idx];
+    else
+        wphi_t[oidx] = wr[p] * ph;
+}
+
 __global__ static void k_sym_add_t(const float *in_mat, float *out_mat, int64_t n) {
     int64_t col = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     int64_t row = (int64_t)blockIdx.y * blockDim.y + threadIdx.y;
@@ -359,6 +511,13 @@ static int hip_sgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, 
         return GDFT_GPU_BACKEND_ERR;
     }
     return GDFT_GPU_OK;
+}
+
+static int hip_sgemm_offset(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    float alpha, void *a, size_t a_off, int64_t lda, void *b, size_t b_off, int64_t ldb, float beta, void *c,
+    size_t c_off, int64_t ldc, char *err, size_t cap) {
+    return hip_sgemm(ctx, trans_a, trans_b, m, n, k, alpha, (char *)a + a_off, lda, (char *)b + b_off, ldb, beta,
+        (char *)c + c_off, ldc, err, cap);
 }
 
 static int hip_ssyrk(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, float alpha, void *a, int64_t lda,
@@ -546,6 +705,98 @@ static int hip_symmetrize_add_t(void *ctx, int64_t n, void *in_m, void *out_m, c
     return GDFT_GPU_OK;
 }
 
+static int hip_transpose_onv(
+    void *ctx, int64_t nocc, int64_t naux, int64_t nvirt, void *in_h, void *out_h, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((naux + 15) / 16), (unsigned)((nvirt + 15) / 16), (unsigned)nocc);
+    k_transpose_onv<<<grd, blk, 0, c->stream>>>((const float *)in_h, (float *)out_h, nocc, naux, nvirt);
+    return GDFT_GPU_OK;
+}
+
+static int hip_pack_r_batch(
+    void *ctx, int64_t cnt, int64_t n, int64_t k, void *in_h, void *out_h, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((k + 15) / 16), (unsigned)((cnt + 15) / 16), (unsigned)n);
+    k_pack_r_batch<<<grd, blk, 0, c->stream>>>((const float *)in_h, (float *)out_h, cnt, n, k);
+    return GDFT_GPU_OK;
+}
+
+static int hip_unpack_half_batch(void *ctx, int64_t naux, int64_t n, int64_t cw, int64_t k, int64_t cl, void *in_h,
+    void *out_h, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((k + 15) / 16), (unsigned)((naux + 15) / 16), (unsigned)n);
+    k_unpack_half_batch<<<grd, blk, 0, c->stream>>>((const float *)in_h, (float *)out_h, naux, n, cw, k, cl);
+    return GDFT_GPU_OK;
+}
+
+static int hip_mp2_e2_block(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, void *k_h,
+    void *eo_h, void *ev_h, void *os_h, void *ss_h, int64_t pair_offset, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    unsigned ntg = (unsigned)((i0 == j0) ? (bi * (bi + 1) / 2) : (bi * bj));
+    k_mp2_e2_block<<<ntg, 256, 0, c->stream>>>((const float *)k_h, (const float *)eo_h, (const float *)ev_h,
+        (float *)os_h, (float *)ss_h, i0, bi, j0, bj, nvirt, pair_offset);
+    return GDFT_GPU_OK;
+}
+
+static int hip_mp2_pair_amp(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, void *k_h,
+    void *eo_h, void *ev_h, void *t_h, void *tt_h, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((nvirt + 15) / 16), (unsigned)((nvirt + 15) / 16), (unsigned)(bi * bj));
+    k_mp2_pair_amp<<<grd, blk, 0, c->stream>>>((const float *)k_h, (const float *)eo_h, (const float *)ev_h,
+        (float *)t_h, (float *)tt_h, i0, bi, j0, bj, nvirt, tt_h ? 1 : 0);
+    return GDFT_GPU_OK;
+}
+
+static int hip_reduce_sum_sym(
+    void *ctx, int64_t n, int64_t nchunks, int add_transpose, void *partials_h, void *out_h, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((n + 15) / 16), (unsigned)((n + 15) / 16), 1);
+    k_reduce_sum_sym<<<grd, blk, 0, c->stream>>>((const float *)partials_h, (float *)out_h, n, nchunks, add_transpose);
+    return GDFT_GPU_OK;
+}
+
+static int hip_transpose_pin(
+    void *ctx, int64_t naux, int64_t n, int64_t k, void *in_h, void *out_h, char *err, size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((n + 15) / 16), (unsigned)((k + 15) / 16), (unsigned)naux);
+    k_transpose_pin<<<grd, blk, 0, c->stream>>>((const float *)in_h, (float *)out_h, naux, n, k);
+    return GDFT_GPU_OK;
+}
+
+static int hip_xc_weight_phi_t(void *ctx, int64_t n, int64_t np, int is_gga, void *phi_h, void *dx_h, void *dy_h,
+    void *dz_h, void *wr_h, void *wgx_h, void *wgy_h, void *wgz_h, void *phi_t_h, void *wphi_t_h, char *err,
+    size_t cap) {
+    (void)err;
+    (void)cap;
+    hip_ctx *c = (hip_ctx *)ctx;
+    dim3 blk(16, 16, 1);
+    dim3 grd((unsigned)((np + 15) / 16), (unsigned)((n + 15) / 16), 1);
+    k_xc_weight_phi_t<<<grd, blk, 0, c->stream>>>((const float *)phi_h, (const float *)dx_h, (const float *)dy_h,
+        (const float *)dz_h, (const float *)wr_h, (const float *)wgx_h, (const float *)wgy_h, (const float *)wgz_h,
+        (float *)phi_t_h, (float *)wphi_t_h, n, np, is_gga);
+    return GDFT_GPU_OK;
+}
+
 static const gdft_gpu_ops HIP_OPS = {
     .backend_id = GDFT_GPU_BACKEND_HIP,
     .init = hip_init,
@@ -560,6 +811,7 @@ static const gdft_gpu_ops HIP_OPS = {
     .copy = hip_copy,
     .copy_offset = hip_copy_offset,
     .sgemm = hip_sgemm,
+    .sgemm_offset = hip_sgemm_offset,
     .ssyrk = hip_ssyrk,
     .sgemm_strided_batched = hip_sgemm_strided_batched,
     .axpy = hip_axpy,
@@ -570,10 +822,18 @@ static const gdft_gpu_ops HIP_OPS = {
     .sym_unpack = hip_sym_unpack,
     .sym_pack = hip_sym_pack,
     .transpose_pni = hip_transpose_pni,
+    .transpose_onv = hip_transpose_onv,
+    .transpose_pin = hip_transpose_pin,
+    .pack_r_batch = hip_pack_r_batch,
+    .unpack_half_batch = hip_unpack_half_batch,
     .mp2_e2_reduce = hip_mp2_e2_reduce,
+    .mp2_e2_block = hip_mp2_e2_block,
+    .mp2_pair_amp = hip_mp2_pair_amp,
     .xc_rho_grad = hip_xc_rho_grad,
     .xc_weight_phi = hip_xc_weight_phi,
+    .xc_weight_phi_t = hip_xc_weight_phi_t,
     .symmetrize_add_t = hip_symmetrize_add_t,
+    .reduce_sum_sym = hip_reduce_sum_sym,
 };
 
 extern "C" const gdft_gpu_ops *gdft_gpu_hip_ops(void) { return &HIP_OPS; }

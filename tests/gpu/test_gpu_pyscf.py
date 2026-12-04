@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "ffi" / "python"))
 from gdft import _ffi
 
 pyscf = pytest.importorskip("pyscf")
-from pyscf import df, dft, gto, mp, scf
+from pyscf import df, dft, gto, mp, scf, tdscf
 
 
 def _load_lib():
@@ -234,5 +234,291 @@ def test_gpu_df_jk_mp2_xc_vs_pyscf(name, atom, basis):
             gvxc,
         ):
             lib.gdft_gpu_free(dev, b)
+    finally:
+        lib.gdft_gpu_shutdown(dev)
+
+
+@pytest.mark.parametrize(
+    "name,atom,basis,jk_aux,ri_aux",
+    [
+        (
+            "H2O",
+            "O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587",
+            "cc-pVDZ",
+            "cc-pVDZ-jkfit",
+            "cc-pVDZ-ri",
+        ),
+        (
+            "benzene",
+            (
+                "C 1.39 0 0; C 0.695 1.2038 0; C -0.695 1.2038 0; "
+                "C -1.39 0 0; C -0.695 -1.2038 0; C 0.695 -1.2038 0; "
+                "H 2.47 0 0; H 1.235 2.1391 0; H -1.235 2.1391 0; "
+                "H -2.47 0 0; H -1.235 -2.1391 0; H 1.235 -2.1391 0"
+            ),
+            "sto-3g",
+            "cc-pVDZ-jkfit",
+            "cc-pVDZ-ri",
+        ),
+        (
+            "anthracene",
+            (
+                "C 0.0000 1.4041 0; C 0.0000 -1.4041 0; "
+                "C 1.2244 0.7153 0; C 1.2244 -0.7153 0; "
+                "C -1.2244 0.7153 0; C -1.2244 -0.7153 0; "
+                "C 2.4785 1.4024 0; C 2.4785 -1.4024 0; "
+                "C -2.4785 1.4024 0; C -2.4785 -1.4024 0; "
+                "C 3.6584 0.7128 0; C 3.6584 -0.7128 0; "
+                "C -3.6584 0.7128 0; C -3.6584 -0.7128 0; "
+                "H 0.0000 2.4900 0; H 0.0000 -2.4900 0; "
+                "H 2.4762 2.4876 0; H 2.4762 -2.4876 0; "
+                "H -2.4762 2.4876 0; H -2.4762 -2.4876 0; "
+                "H 4.6054 1.2423 0; H 4.6054 -1.2423 0; "
+                "H -4.6054 1.2423 0; H -4.6054 -1.2423 0"
+            ),
+            "sto-3g",
+            "cc-pVDZ-jkfit",
+            "cc-pVDZ-ri",
+        ),
+    ],
+)
+def test_gpu_dbb8623_subsystems_vs_pyscf(name, atom, basis, jk_aux, ri_aux):
+    """Verify dual jkfit/rifit MP2, MP2-PDM, batched DF-tK, TD-DFT, and CPHF against PySCF."""
+    lib = _load_lib()
+    mol = gto.M(atom=atom, basis=basis, unit="Angstrom", verbose=0)
+    mf = scf.RHF(mol).density_fit(auxbasis=jk_aux).run()
+    nao = mol.nao_nr()
+    mo_c = np.asarray(mf.mo_coeff, dtype=np.float32)
+    mo_e = np.asarray(mf.mo_energy, dtype=np.float32)
+    nocc = int(np.sum(mf.mo_occ > 0))
+    nvirt = nao - nocc
+    c_occ = np.ascontiguousarray(mo_c[:, :nocc], dtype=np.float32)
+    c_virt = np.ascontiguousarray(mo_c[:, nocc:], dtype=np.float32)
+    eps_occ = np.ascontiguousarray(mo_e[:nocc], dtype=np.float32)
+    eps_virt = np.ascontiguousarray(mo_e[nocc:], dtype=np.float32)
+
+    b_jk, _ = _build_df_3c_full(mol, auxbasis=jk_aux)
+    b_ri, _ = _build_df_3c_full(mol, auxbasis=ri_aux)
+    naux_jk = b_jk.shape[0]
+    naux_ri = b_ri.shape[0]
+
+    dev = ctypes.POINTER(_ffi.gdft_gpu_dev)()
+    assert lib.gdft_gpu_init(_ffi.GDFT_GPU_BACKEND_AUTO, 0, ctypes.byref(dev)) == 0
+    try:
+        # 1. Dual rifit MP2 E2 + MP2 1-PDM (P_oo, P_vv) and 3-index Gamma
+        b_ov_ri = np.einsum(
+            "pmn,mi,na->ipa", b_ri, c_occ, c_virt, optimize=True
+        ).astype(np.float32)
+        gbov = _gpu_buf_from_f32(lib, dev, b_ov_ri)
+        geo = _gpu_buf_from_f32(lib, dev, eps_occ)
+        gev = _gpu_buf_from_f32(lib, dev, eps_virt)
+        eos, ess = ctypes.c_double(), ctypes.c_double()
+        assert (
+            lib.gdft_gpu_mp2_e2_f(
+                dev,
+                naux_ri,
+                nocc,
+                nvirt,
+                gbov,
+                geo,
+                gev,
+                None,
+                ctypes.byref(eos),
+                ctypes.byref(ess),
+            )
+            == 0
+        )
+        e_mp2_gpu = float(eos.value + ess.value)
+        pt = mp.MP2(mf).density_fit(auxbasis=ri_aux)
+        e_mp2_ref, _ = pt.kernel()
+        assert abs(e_mp2_gpu - e_mp2_ref) < 2e-4, (
+            f"{name} RI-MP2: gpu={e_mp2_gpu} ref={e_mp2_ref}"
+        )
+
+        gpoo = _gpu_buf_from_f32(lib, dev, np.zeros((nocc, nocc), dtype=np.float32))
+        gpvv = _gpu_buf_from_f32(lib, dev, np.zeros((nvirt, nvirt), dtype=np.float32))
+        ggam = _gpu_buf_from_f32(
+            lib, dev, np.zeros((nocc, naux_ri, nvirt), dtype=np.float32)
+        )
+        assert (
+            lib.gdft_gpu_mp2_pdm_f(
+                dev, naux_ri, nocc, nvirt, gbov, geo, gev, gpoo, gpvv, ggam, None
+            )
+            == 0
+        )
+        poo = _gpu_download_f32(lib, dev, gpoo, (nocc, nocc))
+        pvv = _gpu_download_f32(lib, dev, gpvv, (nvirt, nvirt))
+        # Trace neutrality of MP2 unrelaxed 1-PDM: Tr(P_oo) + Tr(P_vv) == 0
+        assert abs(float(np.trace(poo) + np.trace(pvv))) < 1e-4
+
+        # 2. Batched DF-tK (cnt=4) vs exact contraction
+        rng = np.random.default_rng(7)
+        cnt = 4
+        r_vecs = rng.standard_normal((cnt, nao, nocc)).astype(np.float32) * 0.2
+        gbjk = _gpu_buf_from_f32(lib, dev, b_jk)
+        gco = _gpu_buf_from_f32(lib, dev, c_occ)
+        gcv = _gpu_buf_from_f32(lib, dev, c_virt)
+        gr = _gpu_buf_from_f32(lib, dev, r_vecs)
+        gtk = _gpu_buf_from_f32(lib, dev, np.zeros((cnt, nao, nao), dtype=np.float32))
+        assert (
+            lib.gdft_gpu_df_tk_f(dev, naux_jk, nao, nocc, cnt, gbjk, gco, gr, gtk, None)
+            == 0
+        )
+        tk_gpu = _gpu_download_f32(lib, dev, gtk, (cnt, nao, nao))
+        wl = np.einsum("pmn,ni->pmi", b_jk, c_occ, optimize=True)
+        for c_idx in range(cnt):
+            wr = np.einsum("pmn,ni->pmi", b_jk, r_vecs[c_idx], optimize=True)
+            tk_ref = np.einsum("pmi,pni->mn", wl, wr, optimize=True)
+            assert np.max(np.abs(tk_gpu[c_idx] - tk_ref)) < 1e-3
+
+        # 3. GPU TD-DFT td_apply (TDA A, RPA A+B, RPA A-B) vs PySCF tdscf.rhf.get_ab
+        a_ref, b_ref = tdscf.rhf.get_ab(mf)
+        a_mat = a_ref.reshape(nocc * nvirt, nocc * nvirt)
+        b_mat = b_ref.reshape(nocc * nvirt, nocc * nvirt)
+        dim = nocc * nvirt
+        x_trial = rng.standard_normal((2, dim)).astype(np.float32) * 0.1
+        gx = _gpu_buf_from_f32(lib, dev, x_trial)
+        gtda = _gpu_buf_from_f32(lib, dev, np.zeros((2, dim), dtype=np.float32))
+        grpa_p = _gpu_buf_from_f32(lib, dev, np.zeros((2, dim), dtype=np.float32))
+        grpa_m = _gpu_buf_from_f32(lib, dev, np.zeros((2, dim), dtype=np.float32))
+        assert (
+            lib.gdft_gpu_td_apply_f(
+                dev,
+                naux_jk,
+                nao,
+                nocc,
+                nvirt,
+                2,
+                1.0,
+                0,
+                0,
+                gbjk,
+                gco,
+                gcv,
+                geo,
+                gev,
+                gx,
+                gtda,
+                None,
+                None,
+            )
+            == 0
+        )
+        assert (
+            lib.gdft_gpu_td_apply_f(
+                dev,
+                naux_jk,
+                nao,
+                nocc,
+                nvirt,
+                2,
+                1.0,
+                0,
+                1,
+                gbjk,
+                gco,
+                gcv,
+                geo,
+                gev,
+                gx,
+                grpa_p,
+                grpa_m,
+                None,
+            )
+            == 0
+        )
+        tda_gpu = _gpu_download_f32(lib, dev, gtda, (2, dim))
+        apb_gpu = _gpu_download_f32(lib, dev, grpa_p, (2, dim))
+        amb_gpu = _gpu_download_f32(lib, dev, grpa_m, (2, dim))
+        for vec_i in range(2):
+            xv = x_trial[vec_i]
+            assert np.max(np.abs(tda_gpu[vec_i] - a_mat @ xv)) < 1e-3, (
+                f"{name} TDA A mismatch"
+            )
+            assert np.max(np.abs(apb_gpu[vec_i] - (a_mat + b_mat) @ xv)) < 1e-3, (
+                f"{name} RPA A+B mismatch"
+            )
+            assert np.max(np.abs(amb_gpu[vec_i] - (a_mat - b_mat) @ xv)) < 1e-3, (
+                f"{name} RPA A-B mismatch"
+            )
+        for buf in (gx, gtda, grpa_p, grpa_m):
+            lib.gdft_gpu_free(dev, buf)
+
+        # 4. GPU CPHF solver self-consistent residual check
+        rhs = rng.standard_normal((2, dim)).astype(np.float32) * 0.1
+        grhs = _gpu_buf_from_f32(lib, dev, rhs)
+        gsol = _gpu_buf_from_f32(lib, dev, np.zeros((2, dim), dtype=np.float32))
+        gapb = _gpu_buf_from_f32(lib, dev, np.zeros((2, dim), dtype=np.float32))
+        gamb = _gpu_buf_from_f32(lib, dev, np.zeros((2, dim), dtype=np.float32))
+        iters = ctypes.c_int()
+        max_rel = ctypes.c_float()
+        assert (
+            lib.gdft_gpu_cphf_solve_f(
+                dev,
+                naux_jk,
+                nao,
+                nocc,
+                nvirt,
+                2,
+                1.0,
+                gbjk,
+                gco,
+                gcv,
+                geo,
+                gev,
+                grhs,
+                1e-4,
+                32,
+                gsol,
+                ctypes.byref(iters),
+                ctypes.byref(max_rel),
+            )
+            == 0
+        )
+        assert iters.value >= 1 and max_rel.value < 5e-4
+        assert (
+            lib.gdft_gpu_td_apply_f(
+                dev,
+                naux_jk,
+                nao,
+                nocc,
+                nvirt,
+                2,
+                1.0,
+                0,
+                1,
+                gbjk,
+                gco,
+                gcv,
+                geo,
+                gev,
+                gsol,
+                gapb,
+                gamb,
+                None,
+            )
+            == 0
+        )
+        ax = _gpu_download_f32(lib, dev, gapb, (2, dim))
+        assert np.max(np.abs(ax - rhs)) < 1e-3
+
+        for buf in (
+            gbov,
+            geo,
+            gev,
+            gpoo,
+            gpvv,
+            ggam,
+            gbjk,
+            gco,
+            gcv,
+            gr,
+            gtk,
+            grhs,
+            gsol,
+            gapb,
+            gamb,
+        ):
+            lib.gdft_gpu_free(dev, buf)
     finally:
         lib.gdft_gpu_shutdown(dev)

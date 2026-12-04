@@ -20,10 +20,18 @@ typedef struct {
     id<MTLComputePipelineState> p_sym_unpack;
     id<MTLComputePipelineState> p_sym_pack;
     id<MTLComputePipelineState> p_transpose_pni;
+    id<MTLComputePipelineState> p_transpose_onv;
+    id<MTLComputePipelineState> p_transpose_pin;
+    id<MTLComputePipelineState> p_pack_r_batch;
+    id<MTLComputePipelineState> p_unpack_half_batch;
     id<MTLComputePipelineState> p_mp2_e2;
+    id<MTLComputePipelineState> p_mp2_e2_block;
+    id<MTLComputePipelineState> p_mp2_pair_amp;
     id<MTLComputePipelineState> p_xc_rho_grad;
     id<MTLComputePipelineState> p_xc_weight_phi;
+    id<MTLComputePipelineState> p_xc_weight_phi_t;
     id<MTLComputePipelineState> p_sym_add_t;
+    id<MTLComputePipelineState> p_reduce_sum_sym;
     id<MTLBuffer> dot_partials;
     id<MTLBuffer> mp2_os_buf;
     id<MTLBuffer> mp2_ss_buf;
@@ -93,7 +101,7 @@ static int metal_flush(metal_ctx *m, uint64_t *out_gpu_ns, char *err, size_t cap
 
 static int metal_maybe_flush(metal_ctx *m, char *err, size_t cap) {
     m->pending_ops++;
-    if (m->pending_ops >= 64u)
+    if (m->pending_ops >= 128u)
         return metal_flush(m, NULL, err, cap);
     return GDFT_GPU_OK;
 }
@@ -154,13 +162,22 @@ static int metal_init(int device_index, void **out_ctx, gdft_gpu_info *info, cha
         m->p_sym_unpack = metal_make_pipe(dev, lib, "gdft_sym_unpack", err, cap);
         m->p_sym_pack = metal_make_pipe(dev, lib, "gdft_sym_pack", err, cap);
         m->p_transpose_pni = metal_make_pipe(dev, lib, "gdft_transpose_pni", err, cap);
+        m->p_transpose_onv = metal_make_pipe(dev, lib, "gdft_transpose_onv", err, cap);
+        m->p_transpose_pin = metal_make_pipe(dev, lib, "gdft_transpose_pin", err, cap);
+        m->p_pack_r_batch = metal_make_pipe(dev, lib, "gdft_pack_r_batch", err, cap);
+        m->p_unpack_half_batch = metal_make_pipe(dev, lib, "gdft_unpack_half_batch", err, cap);
         m->p_mp2_e2 = metal_make_pipe(dev, lib, "gdft_mp2_e2_reduce", err, cap);
+        m->p_mp2_e2_block = metal_make_pipe(dev, lib, "gdft_mp2_e2_block", err, cap);
+        m->p_mp2_pair_amp = metal_make_pipe(dev, lib, "gdft_mp2_pair_amp", err, cap);
         m->p_xc_rho_grad = metal_make_pipe(dev, lib, "gdft_xc_rho_grad", err, cap);
         m->p_xc_weight_phi = metal_make_pipe(dev, lib, "gdft_xc_weight_phi", err, cap);
+        m->p_xc_weight_phi_t = metal_make_pipe(dev, lib, "gdft_xc_weight_phi_t", err, cap);
         m->p_sym_add_t = metal_make_pipe(dev, lib, "gdft_symmetrize_add_t", err, cap);
+        m->p_reduce_sum_sym = metal_make_pipe(dev, lib, "gdft_reduce_sum_sym", err, cap);
         if (!m->p_axpy || !m->p_scale || !m->p_hadamard || !m->p_inv_sqrt || !m->p_reduce_dot || !m->p_sym_unpack ||
-            !m->p_sym_pack || !m->p_transpose_pni || !m->p_mp2_e2 || !m->p_xc_rho_grad || !m->p_xc_weight_phi ||
-            !m->p_sym_add_t) {
+            !m->p_sym_pack || !m->p_transpose_pni || !m->p_transpose_onv || !m->p_pack_r_batch ||
+            !m->p_unpack_half_batch || !m->p_mp2_e2 || !m->p_mp2_e2_block || !m->p_mp2_pair_amp || !m->p_xc_rho_grad ||
+            !m->p_xc_weight_phi || !m->p_sym_add_t || !m->p_reduce_sum_sym || !m->p_transpose_pin || !m->p_xc_weight_phi_t) {
             metal_shutdown(m);
             return GDFT_GPU_BACKEND_ERR;
         }
@@ -225,7 +242,15 @@ static void metal_shutdown(void *ctx) {
         m->p_mp2_e2 = nil;
         m->p_xc_rho_grad = nil;
         m->p_xc_weight_phi = nil;
+        m->p_transpose_onv = nil;
+        m->p_transpose_pin = nil;
+        m->p_xc_weight_phi_t = nil;
+        m->p_pack_r_batch = nil;
+        m->p_unpack_half_batch = nil;
+        m->p_mp2_e2_block = nil;
+        m->p_mp2_pair_amp = nil;
         m->p_sym_add_t = nil;
+        m->p_reduce_sum_sym = nil;
         m->lib = nil;
         m->queue = nil;
         m->dev = nil;
@@ -440,6 +465,49 @@ static int metal_sgemm(void *ctx, int trans_a, int trans_b, int64_t m_dim, int64
         MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:ba descriptor:da];
         MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bb descriptor:db];
         MPSMatrix *mc = [[MPSMatrix alloc] initWithBuffer:bc descriptor:dc];
+        /* double API parameters required by MPSMatrixMultiplication */
+        MPSMatrixMultiplication *mm =
+            [[MPSMatrixMultiplication alloc] initWithDevice:m->dev
+                                              transposeLeft:(trans_a ? YES : NO)
+                                             transposeRight:(trans_b ? YES : NO)
+                                                 resultRows:(NSUInteger)m_dim
+                                              resultColumns:(NSUInteger)n_dim
+                                            interiorColumns:(NSUInteger)k_dim
+                                                      alpha:(double)alpha
+                                                       beta:(double)beta];
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        [mm encodeToCommandBuffer:cb leftMatrix:ma rightMatrix:mb resultMatrix:mc];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_sgemm_offset(void *ctx, int trans_a, int trans_b, int64_t m_dim, int64_t n_dim, int64_t k_dim,
+    float alpha, void *a_h, size_t a_off, int64_t lda, void *b_h, size_t b_off, int64_t ldb, float beta, void *c_h,
+    size_t c_off, int64_t ldc, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        id<MTLBuffer> ba = (__bridge id<MTLBuffer>)a_h;
+        id<MTLBuffer> bb = (__bridge id<MTLBuffer>)b_h;
+        id<MTLBuffer> bc = (__bridge id<MTLBuffer>)c_h;
+        NSUInteger a_rows = (NSUInteger)(trans_a ? k_dim : m_dim);
+        NSUInteger a_cols = (NSUInteger)(trans_a ? m_dim : k_dim);
+        NSUInteger b_rows = (NSUInteger)(trans_b ? n_dim : k_dim);
+        NSUInteger b_cols = (NSUInteger)(trans_b ? k_dim : n_dim);
+        MPSMatrixDescriptor *da = [MPSMatrixDescriptor matrixDescriptorWithRows:a_rows
+                                                                        columns:a_cols
+                                                                       rowBytes:(NSUInteger)lda * sizeof(float)
+                                                                       dataType:MPSDataTypeFloat32];
+        MPSMatrixDescriptor *db = [MPSMatrixDescriptor matrixDescriptorWithRows:b_rows
+                                                                        columns:b_cols
+                                                                       rowBytes:(NSUInteger)ldb * sizeof(float)
+                                                                       dataType:MPSDataTypeFloat32];
+        MPSMatrixDescriptor *dc = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m_dim
+                                                                        columns:(NSUInteger)n_dim
+                                                                       rowBytes:(NSUInteger)ldc * sizeof(float)
+                                                                       dataType:MPSDataTypeFloat32];
+        MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:ba offset:(NSUInteger)a_off descriptor:da];
+        MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bb offset:(NSUInteger)b_off descriptor:db];
+        MPSMatrix *mc = [[MPSMatrix alloc] initWithBuffer:bc offset:(NSUInteger)c_off descriptor:dc];
         /* double API parameters required by MPSMatrixMultiplication */
         MPSMatrixMultiplication *mm =
             [[MPSMatrixMultiplication alloc] initWithDevice:m->dev
@@ -761,7 +829,8 @@ static int metal_xc_rho_grad(void *ctx, int64_t n, int64_t np, int is_gga, void 
         [enc setBytes:&nu length:sizeof(uint32_t) atIndex:7];
         [enc setBytes:&npu length:sizeof(uint32_t) atIndex:8];
         [enc setBytes:&gga length:sizeof(uint32_t) atIndex:9];
-        [enc dispatchThreads:MTLSizeMake(npu, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        uint32_t g_np = ((npu & 3u) == 0u) ? (npu >> 2u) : npu;
+        [enc dispatchThreads:MTLSizeMake(g_np, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         return metal_maybe_flush(m, err, cap);
     }
@@ -789,7 +858,8 @@ static int metal_xc_weight_phi(void *ctx, int64_t n, int64_t np, int is_gga, voi
         [enc setBytes:&nu length:sizeof(uint32_t) atIndex:9];
         [enc setBytes:&npu length:sizeof(uint32_t) atIndex:10];
         [enc setBytes:&gga length:sizeof(uint32_t) atIndex:11];
-        [enc dispatchThreads:MTLSizeMake(npu, nu, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+        uint32_t g_np = ((npu & 3u) == 0u) ? (npu >> 2u) : npu;
+        [enc dispatchThreads:MTLSizeMake(g_np, nu, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
         [enc endEncoding];
         return metal_maybe_flush(m, err, cap);
     }
@@ -811,6 +881,189 @@ static int metal_symmetrize_add_t(void *ctx, int64_t n, void *in_h, void *out_h,
     }
 }
 
+static int metal_transpose_onv(
+    void *ctx, int64_t nocc, int64_t naux, int64_t nvirt, void *in_h, void *out_h, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t no = (uint32_t)nocc, na = (uint32_t)naux, nv = (uint32_t)nvirt;
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_transpose_onv];
+        [enc setBuffer:(__bridge id<MTLBuffer>)in_h offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out_h offset:0 atIndex:1];
+        [enc setBytes:&no length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&na length:sizeof(uint32_t) atIndex:3];
+        [enc setBytes:&nv length:sizeof(uint32_t) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake(na, nv, no) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_pack_r_batch(
+    void *ctx, int64_t cnt, int64_t n, int64_t k, void *in_h, void *out_h, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t cu = (uint32_t)cnt, nu = (uint32_t)n, ku = (uint32_t)k;
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_pack_r_batch];
+        [enc setBuffer:(__bridge id<MTLBuffer>)in_h offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out_h offset:0 atIndex:1];
+        [enc setBytes:&cu length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&nu length:sizeof(uint32_t) atIndex:3];
+        [enc setBytes:&ku length:sizeof(uint32_t) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake(ku, cu, nu) threadsPerThreadgroup:MTLSizeMake(16, 4, 4)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_unpack_half_batch(void *ctx, int64_t naux, int64_t n, int64_t cw, int64_t k, int64_t cl, void *in_h,
+    void *out_h, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t na = (uint32_t)naux, nu = (uint32_t)n, cwu = (uint32_t)cw, ku = (uint32_t)k, clu = (uint32_t)cl;
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_unpack_half_batch];
+        [enc setBuffer:(__bridge id<MTLBuffer>)in_h offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out_h offset:0 atIndex:1];
+        [enc setBytes:&na length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&nu length:sizeof(uint32_t) atIndex:3];
+        [enc setBytes:&cwu length:sizeof(uint32_t) atIndex:4];
+        [enc setBytes:&ku length:sizeof(uint32_t) atIndex:5];
+        [enc setBytes:&clu length:sizeof(uint32_t) atIndex:6];
+        [enc dispatchThreads:MTLSizeMake(ku, na, nu) threadsPerThreadgroup:MTLSizeMake(16, 8, 2)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_mp2_e2_block(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, void *k_h,
+    void *eo_h, void *ev_h, void *os_h, void *ss_h, int64_t pair_offset, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t i0u = (uint32_t)i0, biu = (uint32_t)bi, j0u = (uint32_t)j0, bju = (uint32_t)bj;
+        uint32_t nvu = (uint32_t)nvirt, pou = (uint32_t)pair_offset;
+        NSUInteger ntg = (NSUInteger)((i0 == j0) ? (bi * (bi + 1) / 2) : (bi * bj));
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_mp2_e2_block];
+        [enc setBuffer:(__bridge id<MTLBuffer>)k_h offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)eo_h offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)ev_h offset:0 atIndex:2];
+        [enc setBuffer:(__bridge id<MTLBuffer>)os_h offset:0 atIndex:3];
+        [enc setBuffer:(__bridge id<MTLBuffer>)ss_h offset:0 atIndex:4];
+        [enc setBytes:&i0u length:sizeof(uint32_t) atIndex:5];
+        [enc setBytes:&biu length:sizeof(uint32_t) atIndex:6];
+        [enc setBytes:&j0u length:sizeof(uint32_t) atIndex:7];
+        [enc setBytes:&bju length:sizeof(uint32_t) atIndex:8];
+        [enc setBytes:&nvu length:sizeof(uint32_t) atIndex:9];
+        [enc setBytes:&pou length:sizeof(uint32_t) atIndex:10];
+        [enc dispatchThreadgroups:MTLSizeMake(ntg, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_mp2_pair_amp(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, void *k_h,
+    void *eo_h, void *ev_h, void *t_h, void *tt_h, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t i0u = (uint32_t)i0, biu = (uint32_t)bi, j0u = (uint32_t)j0, bju = (uint32_t)bj;
+        uint32_t nvu = (uint32_t)nvirt, htt = tt_h ? 1u : 0u;
+        id<MTLBuffer> tb = (__bridge id<MTLBuffer>)t_h;
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_mp2_pair_amp];
+        [enc setBuffer:(__bridge id<MTLBuffer>)k_h offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)eo_h offset:0 atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)ev_h offset:0 atIndex:2];
+        [enc setBuffer:tb offset:0 atIndex:3];
+        [enc setBuffer:(tt_h ? (__bridge id<MTLBuffer>)tt_h : tb) offset:0 atIndex:4];
+        [enc setBytes:&i0u length:sizeof(uint32_t) atIndex:5];
+        [enc setBytes:&biu length:sizeof(uint32_t) atIndex:6];
+        [enc setBytes:&j0u length:sizeof(uint32_t) atIndex:7];
+        [enc setBytes:&bju length:sizeof(uint32_t) atIndex:8];
+        [enc setBytes:&nvu length:sizeof(uint32_t) atIndex:9];
+        [enc setBytes:&htt length:sizeof(uint32_t) atIndex:10];
+        [enc dispatchThreads:MTLSizeMake(nvu, nvu, biu * bju) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_reduce_sum_sym(
+    void *ctx, int64_t n, int64_t nchunks, int add_transpose, void *partials_h, void *out_h, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t nu = (uint32_t)n, nc = (uint32_t)nchunks, at = add_transpose ? 1u : 0u;
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_reduce_sum_sym];
+        [enc setBuffer:(__bridge id<MTLBuffer>)partials_h offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out_h offset:0 atIndex:1];
+        [enc setBytes:&nu length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&nc length:sizeof(uint32_t) atIndex:3];
+        [enc setBytes:&at length:sizeof(uint32_t) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake(nu, nu, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_transpose_pin(
+    void *ctx, int64_t naux, int64_t n, int64_t k, void *in_h, void *out_h, char *err, size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t na = (uint32_t)naux, nu = (uint32_t)n, ku = (uint32_t)k;
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_transpose_pin];
+        [enc setBuffer:(__bridge id<MTLBuffer>)in_h offset:0 atIndex:0];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out_h offset:0 atIndex:1];
+        [enc setBytes:&na length:sizeof(uint32_t) atIndex:2];
+        [enc setBytes:&nu length:sizeof(uint32_t) atIndex:3];
+        [enc setBytes:&ku length:sizeof(uint32_t) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake(nu, ku, na) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
+static int metal_xc_weight_phi_t(void *ctx, int64_t n, int64_t np, int is_gga, void *phi_h, void *dx_h, void *dy_h,
+    void *dz_h, void *wr_h, void *wgx_h, void *wgy_h, void *wgz_h, void *phi_t_h, void *wphi_t_h, char *err,
+    size_t cap) {
+    @autoreleasepool {
+        metal_ctx *m = (metal_ctx *)ctx;
+        uint32_t nu = (uint32_t)n, npu = (uint32_t)np, gga = is_gga ? 1u : 0u;
+        id<MTLBuffer> phi = (__bridge id<MTLBuffer>)phi_h;
+        id<MTLBuffer> wr = (__bridge id<MTLBuffer>)wr_h;
+        id<MTLCommandBuffer> cb = metal_ensure_cb(m);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:m->p_xc_weight_phi_t];
+        [enc setBuffer:phi offset:0 atIndex:0];
+        [enc setBuffer:(dx_h ? (__bridge id<MTLBuffer>)dx_h : phi) offset:0 atIndex:1];
+        [enc setBuffer:(dy_h ? (__bridge id<MTLBuffer>)dy_h : phi) offset:0 atIndex:2];
+        [enc setBuffer:(dz_h ? (__bridge id<MTLBuffer>)dz_h : phi) offset:0 atIndex:3];
+        [enc setBuffer:wr offset:0 atIndex:4];
+        [enc setBuffer:(wgx_h ? (__bridge id<MTLBuffer>)wgx_h : wr) offset:0 atIndex:5];
+        [enc setBuffer:(wgy_h ? (__bridge id<MTLBuffer>)wgy_h : wr) offset:0 atIndex:6];
+        [enc setBuffer:(wgz_h ? (__bridge id<MTLBuffer>)wgz_h : wr) offset:0 atIndex:7];
+        [enc setBuffer:(__bridge id<MTLBuffer>)phi_t_h offset:0 atIndex:8];
+        [enc setBuffer:(__bridge id<MTLBuffer>)wphi_t_h offset:0 atIndex:9];
+        [enc setBytes:&nu length:sizeof(uint32_t) atIndex:10];
+        [enc setBytes:&npu length:sizeof(uint32_t) atIndex:11];
+        [enc setBytes:&gga length:sizeof(uint32_t) atIndex:12];
+        NSUInteger gx = (NSUInteger)((npu + 15u) / 16u);
+        NSUInteger gy = (NSUInteger)((nu + 15u) / 16u);
+        [enc dispatchThreadgroups:MTLSizeMake(gx, gy, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc endEncoding];
+        return metal_maybe_flush(m, err, cap);
+    }
+}
+
 static const gdft_gpu_ops METAL_OPS = {
     .backend_id = GDFT_GPU_BACKEND_METAL,
     .init = metal_init,
@@ -825,6 +1078,7 @@ static const gdft_gpu_ops METAL_OPS = {
     .copy = metal_copy,
     .copy_offset = metal_copy_offset,
     .sgemm = metal_sgemm,
+    .sgemm_offset = metal_sgemm_offset,
     .ssyrk = metal_ssyrk,
     .sgemm_strided_batched = metal_sgemm_strided_batched,
     .axpy = metal_axpy,
@@ -835,10 +1089,18 @@ static const gdft_gpu_ops METAL_OPS = {
     .sym_unpack = metal_sym_unpack,
     .sym_pack = metal_sym_pack,
     .transpose_pni = metal_transpose_pni,
+    .transpose_onv = metal_transpose_onv,
+    .transpose_pin = metal_transpose_pin,
+    .pack_r_batch = metal_pack_r_batch,
+    .unpack_half_batch = metal_unpack_half_batch,
     .mp2_e2_reduce = metal_mp2_e2_reduce,
+    .mp2_e2_block = metal_mp2_e2_block,
+    .mp2_pair_amp = metal_mp2_pair_amp,
     .xc_rho_grad = metal_xc_rho_grad,
     .xc_weight_phi = metal_xc_weight_phi,
+    .xc_weight_phi_t = metal_xc_weight_phi_t,
     .symmetrize_add_t = metal_symmetrize_add_t,
+    .reduce_sum_sym = metal_reduce_sum_sym,
 };
 
 const gdft_gpu_ops *gdft_gpu_metal_ops(void) { return &METAL_OPS; }
