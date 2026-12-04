@@ -729,4 +729,3 @@ void gdft_scf_dens_d(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
             dens[j * n + i] = dens[i * n + j];
     }
 }
-

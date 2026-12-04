@@ -431,4 +431,3 @@ int gdft_chem_pexp(int64_t cnt, const int64_t *label, const float *sign, const f
     }
     return 0;
 }
-

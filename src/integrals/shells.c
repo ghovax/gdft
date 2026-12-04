@@ -1,9 +1,9 @@
 #include "shells.h"
-#include "gdft_hint.h"
 #include "cint3c.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
+#include "gdft_hint.h"
 #include <math.h>
 
 static inline int is_sph_3c(const int *bas, const int64_t *offs, int64_t s) {
@@ -710,7 +710,7 @@ int64_t gdft_act_pairs(const float *dens, const int64_t *offs, int64_t n, const 
             float peak = 0.0f;
             for (int64_t a = offs[i]; a < offs[i + 1]; a++) {
                 const float *restrict row = dens + a * n;
-GDFT_SIMD_GCC(omp simd reduction(max : peak))
+                GDFT_SIMD_GCC(omp simd reduction(max : peak))
                 for (int64_t b = offs[j]; b < offs[j + 1]; b++) {
                     const float v = fabsf(row[b]);
                     peak = v > peak ? v : peak;
@@ -1180,7 +1180,7 @@ static void dens_pair_max(const float *dens, const int64_t *offs, int64_t nshell
                 float peak = 0.0f;
                 for (int64_t a = offs[i]; a < offs[i + 1]; a++) {
                     const float *restrict row = dens + a * n;
-GDFT_SIMD_GCC(omp simd reduction(max : peak))
+                    GDFT_SIMD_GCC(omp simd reduction(max : peak))
                     for (int64_t b = offs[j]; b < offs[j + 1]; b++) {
                         const float v = fabsf(row[b]);
                         peak = v > peak ? v : peak;
@@ -1301,7 +1301,7 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
                         for (int64_t b = 0; b < nj; b++) {
                             float *restrict to = loc + (c * nj + b) * ni;
                             const float *restrict from = wts + ((k0 + c) * nao + j0 + b) * nao + i0;
-GDFT_SIMD_GCC(omp simd reduction(max : max_loc))
+                            GDFT_SIMD_GCC(omp simd reduction(max : max_loc))
                             for (int64_t a = 0; a < ni; a++) {
                                 const float v = from[a];
                                 to[a] = v;

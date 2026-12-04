@@ -82,12 +82,18 @@ static void pbc_ewald_3d(int natm, const double *q, const double *xyz, const dou
     int ng1 = (int)ceil(gcut / (b0 > _PBC_A2_TOL ? b0 : 1.0)) + 1;
     int ng2 = (int)ceil(gcut / (b1 > _PBC_A2_TOL ? b1 : 1.0)) + 1;
     int ng3 = (int)ceil(gcut / (b2 > _PBC_A2_TOL ? b2 : 1.0)) + 1;
-    if (nr1 > 8) nr1 = 8;
-    if (nr2 > 8) nr2 = 8;
-    if (nr3 > 8) nr3 = 8;
-    if (ng1 > 8) ng1 = 8;
-    if (ng2 > 8) ng2 = 8;
-    if (ng3 > 8) ng3 = 8;
+    if (nr1 > 8)
+        nr1 = 8;
+    if (nr2 > 8)
+        nr2 = 8;
+    if (nr3 > 8)
+        nr3 = 8;
+    if (ng1 > 8)
+        ng1 = 8;
+    if (ng2 > 8)
+        ng2 = 8;
+    if (ng3 > 8)
+        ng3 = 8;
 
     double e_real = 0.0, xi_real = 0.0;
     for (int n1 = -nr1; n1 <= nr1; n1++)
@@ -240,7 +246,8 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     if (job->pbc_ncell_max > 0 && job->pbc_ncell_max < mlim)
         mlim = job->pbc_ncell_max;
     {
-        const int cap = n_tv == 1 ? _PBC_MLIM_CAP_1D : n_tv == 2 ? _PBC_MLIM_CAP_2D : _PBC_MLIM_CAP_3D;
+        const int cap = n_tv == 1 ? _PBC_MLIM_CAP_1D : n_tv == 2 ? _PBC_MLIM_CAP_2D
+                                                                 : _PBC_MLIM_CAP_3D;
         if (mlim > cap)
             mlim = cap;
     }

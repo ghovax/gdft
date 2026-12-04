@@ -6,9 +6,9 @@
  * Hessian/polarizability caller fails loudly like Gaussian. The Grid leg refines the quadrature through
  * the grid the caller builds at job->grid_lvl (gdft_grid_init_job), which the Hessian and polarizability paths
  * already honor. */
-#include "hess.h"
 #include "../../../include/gdft/gdft_pg.h"
 #include "gdft_arena.h"
+#include "hess.h"
 
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
 enum { CPHF_BATCH = 64,
@@ -249,16 +249,23 @@ static int cphf_dsolve(int64_t n, int64_t nrhs, double *A, double *B) {
         double mx = fabs(A[k * n + k]);
         for (int64_t i = k + 1; i < n; i++) {
             const double v = fabs(A[k * n + i]);
-            if (v > mx) { mx = v; piv = i; }
+            if (v > mx) {
+                mx = v;
+                piv = i;
+            }
         }
         if (mx < 1e-30)
             return 1;
         if (piv != k) {
             for (int64_t j = k; j < n; j++) {
-                const double t = A[j * n + k]; A[j * n + k] = A[j * n + piv]; A[j * n + piv] = t;
+                const double t = A[j * n + k];
+                A[j * n + k] = A[j * n + piv];
+                A[j * n + piv] = t;
             }
             for (int64_t r = 0; r < nrhs; r++) {
-                const double t = B[r * n + k]; B[r * n + k] = B[r * n + piv]; B[r * n + piv] = t;
+                const double t = B[r * n + k];
+                B[r * n + k] = B[r * n + piv];
+                B[r * n + piv] = t;
             }
         }
         const double inv = 1.0 / A[k * n + k];
@@ -588,7 +595,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     /* Hessian: the terms of the occupied rotations, then the variational response correction */
     double *h_u = (use_sym && !status) ? calloc((size_t)(nxu * nx), sizeof(double)) : NULL;
     double *h_tgt = h_u ? h_u : hess;
-    if (use_sym && !status && !h_u) status = -1;
+    if (use_sym && !status && !h_u)
+        status = -1;
     for (int s = 0; s < ns && !status; s++) {
         const part_t *p = &part[s];
         const int64_t o = c.no[s], oo = o * o;
@@ -635,7 +643,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         if (dim) {
             if (use_sym) {
                 float *sol_u = malloc((size_t)(nxu * dim + 1) * sizeof(float));
-                if (!sol_u) status = -1;
+                if (!sol_u)
+                    status = -1;
                 else {
                     for (int64_t xu = 0; xu < nxu; xu++)
                         memcpy(sol_u + xu * dim, sol + pgo.u_map[xu] * dim, (size_t)dim * sizeof(float));
@@ -656,7 +665,10 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                 for (int B = 0; B < m->natm; B++) {
                     int Bp = 0;
                     for (int t = 0; t < m->natm; t++)
-                        if (pgo.perm[g * m->natm + t] == B) { Bp = t; break; }
+                        if (pgo.perm[g * m->natm + t] == B) {
+                            Bp = t;
+                            break;
+                        }
                     for (int a = 0; a < 3; a++)
                         for (int b = 0; b < 3; b++) {
                             double sum = 0.0;
@@ -728,7 +740,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             if (use_sym) {
                 float *rot_u = malloc((size_t)(nxu * o * nmo + 1) * sizeof(float));
                 float *ov_u = malloc((size_t)(3 * nxu + 1) * sizeof(float));
-                if (!rot_u || !ov_u) status = -1;
+                if (!rot_u || !ov_u)
+                    status = -1;
                 else {
                     for (int64_t xu = 0; xu < nxu; xu++)
                         memcpy(rot_u + xu * o * nmo, part[s].rot + pgo.u_map[xu] * o * nmo, (size_t)(o * nmo) * sizeof(float));
@@ -787,26 +800,31 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             if (use_sym) {
                 float *rots_u[2] = { NULL, NULL }, *pot_u[2] = { NULL, NULL };
                 float *fd_u = malloc((size_t)(ns * nxu * nn + 1) * sizeof(float));
-                if (!fd_u) status = -1;
+                if (!fd_u)
+                    status = -1;
                 for (int s = 0; s < ns && !status; s++) {
                     const int64_t o = c.no[s];
                     rots_u[s] = malloc((size_t)(nxu * o * nmo + 1) * sizeof(float));
                     pot_u[s] = malloc((size_t)(nxu * o * nmo + 1) * sizeof(float));
-                    if (!rots_u[s] || !pot_u[s]) status = -1;
+                    if (!rots_u[s] || !pot_u[s])
+                        status = -1;
                     else
                         for (int64_t xu = 0; xu < nxu; xu++)
                             memcpy(rots_u[s] + xu * o * nmo, rots[s] + pgo.u_map[xu] * o * nmo, (size_t)(o * nmo) * sizeof(float));
                 }
-                if (!status) status = potential_ext(&c, nxu, (const float *const *)rots_u, pot_u, fd_u);
+                if (!status)
+                    status = potential_ext(&c, nxu, (const float *const *)rots_u, pot_u, fd_u);
                 for (int s = 0; s < ns && !status; s++)
                     for (int64_t xu = 0; xu < nxu; xu++) {
                         const int64_t x = pgo.u_map[xu];
                         const float *src = fd_u + (s * nxu + xu) * nn;
                         const float *skf = sk.fock + (s * nx + x) * nn;
                         float *dst = nuc->fock_d + (s * nx + x) * nn;
-                        for (int64_t e = 0; e < nn; e++) dst[e] = src[e] + skf[e];
+                        for (int64_t e = 0; e < nn; e++)
+                            dst[e] = src[e] + skf[e];
                     }
-                for (int s = 0; s < 2; s++) free(rots_u[s]), free(pot_u[s]);
+                for (int s = 0; s < 2; s++)
+                    free(rots_u[s]), free(pot_u[s]);
                 free(fd_u);
             } else {
                 status = potential_ext(&c, nx, (const float *const *)rots, pot, nuc->fock_d);

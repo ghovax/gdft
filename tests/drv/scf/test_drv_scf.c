@@ -14,7 +14,6 @@ static void scf_limit_stops(const g16_func *f) {
     ASSERT_EQ(res.scf_unconv, 1);
 }
 
-
 static void std_frame_matches_gaussian(const g16_func *f) {
     load_water_input("# b3lyp/def2svp", 1);
     gdft_job job;
@@ -347,7 +346,6 @@ static int rohf_point(const char *text, double tol, double metric_tol, double *e
     return st;
 }
 
-
 static void t_drv_rohf_dfit(void) {
     double e0 = 0.0, e1 = 0.0;
     ASSERT_EQ(rohf_point(NH4_TEXT, 0.0, 0.0, &e0), 0);
@@ -372,18 +370,18 @@ static void t_drv_rohf_dfit(void) {
 
 static void t_drv_scf_suite(void) {
     static const drv_sp_case CASES[] = {
-        { "#p hf/sto-3g",          "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", -1.0 },
-        { "#p svwn/6-31g",         "0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63", -1.0 },
-        { "#p pbe/6-31g",          "0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16", -1.0 },
-        { "#p blyp/6-31g",         "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33", -1.0 },
-        { "#p b3lyp/6-31g(d)",     "0 1\nC 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58", -1.0 },
-        { "#p pbe0/6-31g",         "0 1\nH 0 0 -1.06\nC 0 0 0\nN 0 0 1.16", -1.0 },
-        { "#p m062x/sto-3g",       "0 1\nC 0 0 -0.67\nC 0 0 0.67\nH 0.93 0 -1.24\nH -0.93 0 -1.24\nH 0.93 0 1.24\nH -0.93 0 1.24", -1.0 },
-        { "#p wb97xd/sto-3g",      "0 1\nH 0 0 0\nF 0 0 0.92", -1.0 },
-        { "#p cam-b3lyp/6-31g",    "1 1\nO 0 0 0.08\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25", -1.0 },
-        { "#p ub3lyp/6-31g",       "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45", 0.75 },
-        { "#p uhf/6-31g",          "0 3\nO 0 0 -0.61\nO 0 0 0.61", 2.0 },
-        { "#p rohf/6-31g",         "0 2\nC 0 0 0\nH 0 1.08 0\nH 0.935 -0.54 0\nH -0.935 -0.54 0", 0.75 },
+        { "#p hf/sto-3g", "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", -1.0 },
+        { "#p svwn/6-31g", "0 1\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\nH 0.63 -0.63 -0.63", -1.0 },
+        { "#p pbe/6-31g", "0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16", -1.0 },
+        { "#p blyp/6-31g", "0 1\nN 0 0 0\nH 0 0.94 -0.33\nH 0.815 -0.47 -0.33\nH -0.815 -0.47 -0.33", -1.0 },
+        { "#p b3lyp/6-31g(d)", "0 1\nC 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58", -1.0 },
+        { "#p pbe0/6-31g", "0 1\nH 0 0 -1.06\nC 0 0 0\nN 0 0 1.16", -1.0 },
+        { "#p m062x/sto-3g", "0 1\nC 0 0 -0.67\nC 0 0 0.67\nH 0.93 0 -1.24\nH -0.93 0 -1.24\nH 0.93 0 1.24\nH -0.93 0 1.24", -1.0 },
+        { "#p wb97xd/sto-3g", "0 1\nH 0 0 0\nF 0 0 0.92", -1.0 },
+        { "#p cam-b3lyp/6-31g", "1 1\nO 0 0 0.08\nH 0 0.94 -0.25\nH 0.81 -0.47 -0.25\nH -0.81 -0.47 -0.25", -1.0 },
+        { "#p ub3lyp/6-31g", "0 2\nN 0 0 0.14\nH 0 0.80 -0.45\nH 0 -0.80 -0.45", 0.75 },
+        { "#p uhf/6-31g", "0 3\nO 0 0 -0.61\nO 0 0 0.61", 2.0 },
+        { "#p rohf/6-31g", "0 2\nC 0 0 0\nH 0 1.08 0\nH 0.935 -0.54 0\nH -0.935 -0.54 0", 0.75 },
     };
     for (int i = 0; i < (int)(sizeof(CASES) / sizeof(CASES[0])); i++) {
         char buf[1024];
@@ -393,7 +391,8 @@ static void t_drv_scf_suite(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         ASSERT_TRUE(fn != NULL);
         gdft_job job;
@@ -408,7 +407,6 @@ static void t_drv_scf_suite(void) {
     }
     printf("scf_suite: %d cases passed\n", (int)(sizeof(CASES) / sizeof(CASES[0])));
 }
-
 
 static void t_drv_cosx_pbc3d(const g16_func *f) {
     /* COSX low-L (s/p/d via def2-SVP) and high-L (f via def2-TZVP) + gdft_grid_cosx_init + gdft_dfit_init_pack */

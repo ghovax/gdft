@@ -1,13 +1,13 @@
 #pragma once
 /* Density-fitted MP2 (RMP2 and UMP2) correlation energy and analytic nuclear gradient in float32. */
 #include "../../../include/gdft/gdft_fit.h"
-#include "../../../include/gdft/gdft_trc.h"
 #include "../../../include/gdft/gdft_pg.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include "gdft_arena.h"
+#include "../../../include/gdft/gdft_trc.h"
 #include "../hess/hess.h"
 #include "../priv.h"
+#include "gdft_arena.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 static inline int mp2_blas_single(const gdft_blas *bl, int active) {
     const int saved = (active && bl->get_threads) ? bl->get_threads() : 0;
@@ -71,7 +71,6 @@ typedef struct {
     float *p_unrel_x_all, *cx_all, *p_oo_full_x_all, *p_vv_x_all, *y_pi_x_all, *y_pa_x_all;
     float *vtot_exp_all, *vxc_exp_d, *fxc_ptot_exp, *a_oo[2], *a_vv[2];
 } mp2_hess_ctx;
-
 
 int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o, int64_t v,
     const float *store, const float *C, float *b_ov, int nthreads);

@@ -587,4 +587,3 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     free(m_fit), free(rhs), free(z_sol), free(l_ov), free(xc_map), free(xc_ground), free(p_tot_sum), free(w_mp2), free(part);
     return status ? -1 : 0;
 }
-

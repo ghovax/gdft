@@ -41,7 +41,6 @@ const char *gdft_pg_symbol(int z);
 /* mass of the most abundant isotope in daltons, 0 for an unknown element */
 float gdft_pg_mass(int z);
 
-
 typedef struct {
     int natm, nabel;
     int64_t nu, nx_u;

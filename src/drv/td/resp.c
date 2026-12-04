@@ -36,8 +36,15 @@ static int kern_chunk(const gdft_xcfxc *f, int c, int64_t np, const float *rho, 
         float *dst;
         int wide;
     } part[9] = {
-        { vgrad, k->h0, 3 }, { rr, k->rr, 3 }, { rs, k->rs, 6 }, { ss, k->ss, 6 }, { vpot, k->v0, 2 },
-        { vtau, k->t0, 2 }, { rt, k->rt, 4 }, { st, k->st, 6 }, { tt, k->tt, 3 },
+        { vgrad, k->h0, 3 },
+        { rr, k->rr, 3 },
+        { rs, k->rs, 6 },
+        { ss, k->ss, 6 },
+        { vpot, k->v0, 2 },
+        { vtau, k->t0, 2 },
+        { rt, k->rt, 4 },
+        { st, k->st, 6 },
+        { tt, k->tt, 3 },
     };
     for (int t = 0; t < (mgga ? 9 : 5); t++) {
         if (!gga && t != 1 && t != 4)

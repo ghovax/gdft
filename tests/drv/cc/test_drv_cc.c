@@ -413,13 +413,29 @@ static void t_drv_cisd_norm(void) {
  * convergence instead of equality. MP2 correlation is a sum of non-positive terms, so its sign is exact. Cost per
  * point: one tiny SCF plus a scalar-amplitude solve. */
 static void t_drv_posthf_2e(void) {
-    static const struct { const char *a, *b; double r; int chg; } SYS[] = {
-        { "H", "H", 0.74, 0 }, { "H", "H", 2.12, 0 }, { "He", "H", 1.50, 1 },
+    static const struct {
+        const char *a, *b;
+        double r;
+        int chg;
+    } SYS[] = {
+        { "H", "H", 0.74, 0 },
+        { "H", "H", 2.12, 0 },
+        { "He", "H", 1.50, 1 },
     };
-    static const struct { int id; const char *m; int exact; } METH[] = {
-        { GJF_CISD, "cisd", 1 }, { GJF_QCISD, "qcisd", 1 }, { GJF_CCSD, "ccsd", 1 },
-        { GJF_CCSDT, "ccsd(t)", 1 }, { GJF_QCISDT, "qcisd(t)", 1 },
-        { GJF_MP2, "mp2", 0 }, { GJF_MP3, "mp3", 0 }, { GJF_MP4, "mp4", 0 }, { GJF_MP4SDQ, "mp4sdq", 0 },
+    static const struct {
+        int id;
+        const char *m;
+        int exact;
+    } METH[] = {
+        { GJF_CISD, "cisd", 1 },
+        { GJF_QCISD, "qcisd", 1 },
+        { GJF_CCSD, "ccsd", 1 },
+        { GJF_CCSDT, "ccsd(t)", 1 },
+        { GJF_QCISDT, "qcisd(t)", 1 },
+        { GJF_MP2, "mp2", 0 },
+        { GJF_MP3, "mp3", 0 },
+        { GJF_MP4, "mp4", 0 },
+        { GJF_MP4SDQ, "mp4sdq", 0 },
     };
     for (size_t s = 0; s < sizeof(SYS) / sizeof(SYS[0]); s++) {
         double e_cc = 0.0, c_cc = 0.0;
@@ -440,8 +456,13 @@ static void t_drv_posthf_2e(void) {
 /* CASSCF(2,2) on the two-electron set: variational against HF and FCI-equal to CCSD. Cost: one SCF plus a
  * handful of four-determinant macro iterations. */
 static void t_drv_cas(void) {
-    static const struct { const char *a, *b; double r; int chg; } SYS[] = {
-        { "H", "H", 2.12, 0 }, { "He", "H", 1.50, 1 },
+    static const struct {
+        const char *a, *b;
+        double r;
+        int chg;
+    } SYS[] = {
+        { "H", "H", 2.12, 0 },
+        { "He", "H", 1.50, 1 },
     };
     for (size_t s = 0; s < sizeof(SYS) / sizeof(SYS[0]); s++) {
         double e_hf = 0.0, c_hf = 0.0, e_cas = 0.0, c_cas = 0.0, e_cc = 0.0, c_cc = 0.0;
@@ -510,8 +531,15 @@ static void t_drv_cas(void) {
  * HeH+, H2O, and SAC-CI. Pins PySCF EOMEESinglet agreement on the two-electron systems (within 5e-3 Ha) and
  * ordered positive excitations on H2O. */
 static void t_drv_eom(void) {
-    static const struct { const char *a, *b; double r; int chg; double ref_ha; } SYS[] = {
-        { "H", "H", 0.74, 0, 0.96893 }, { "H", "H", 2.12, 0, 0.54685 }, { "He", "H", 1.50, 1, 0.48715 },
+    static const struct {
+        const char *a, *b;
+        double r;
+        int chg;
+        double ref_ha;
+    } SYS[] = {
+        { "H", "H", 0.74, 0, 0.96893 },
+        { "H", "H", 2.12, 0, 0.54685 },
+        { "He", "H", 1.50, 1, 0.48715 },
     };
     g16_func *f = g16_func_open(GJF_EOMCCSD);
     ASSERT_TRUE(f != NULL);
@@ -536,7 +564,7 @@ static void t_drv_eom(void) {
     }
     /* H2O EOM-CCSD (nstates=3) + SAC-CI: ordered positive singlet excitations */
     static const char H2O_IN[] = "# eomccsd/sto-3g\n\nh2o\n\n0 1\n"
-        "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+                                 "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
     const char *cur = H2O_IN;
     ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
     gdft_job job;
@@ -560,7 +588,6 @@ static void t_drv_eom(void) {
     }
     g16_func_close(f);
 }
-
 
 static void t_drv_posthf_suite(void) {
     static const char *const ROUTES[] = {
@@ -607,7 +634,6 @@ static void t_drv_posthf_suite(void) {
     }
     printf("posthf_suite: 10 CISD/CCSD/CCSD(T)/QCISD/MP3/MP4/CAS/EOM cases passed\n");
 }
-
 
 static void t_drv_cc_grad_cas(void) {
     /* CCSD, CISD, CCSD(T), and CAS(2,2) analytic gradients (cc_grad_core, gdft_posthf_cc_grad, gdft_posthf_grad_from_rdm) */

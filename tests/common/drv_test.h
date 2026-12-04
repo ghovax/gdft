@@ -84,8 +84,10 @@ static inline void check_hess_zz_run(const char *route, double z, double *h_zz, 
         ASSERT_TRUE(isfinite(hess[i * 6 + i]));
         tr += hess[i * 6 + i];
     }
-    if (h_zz) *h_zz = hess[5 * 6 + 5];
-    if (tr_out) *tr_out = tr;
+    if (h_zz)
+        *h_zz = hess[5 * 6 + 5];
+    if (tr_out)
+        *tr_out = tr;
     g16_func_close(fn);
 }
 
@@ -120,7 +122,8 @@ static inline void check_mp2_hess_vs_fd(const char *route, const char *geom, int
         double n2 = 0.0;
         for (int i = 0; i < nx; i++) {
             double s = 0.0;
-            for (int j = k; j < nx; j += 3) s += hess[i * nx + j];
+            for (int j = k; j < nx; j += 3)
+                s += hess[i * nx + j];
             n2 += s * s;
         }
         ASSERT_TRUE(sqrt(n2) < 1e-3);
@@ -152,7 +155,8 @@ static inline void check_mp2_hess_vs_fd(const char *route, const char *geom, int
     for (int i = 0; i < nx; i++)
         for (int j = 0; j < nx; j++) {
             double df = fabs(hess[i * nx + j] - 0.5 * (hfd[i * nx + j] + hfd[j * nx + i]));
-            if (df > max_dh) max_dh = df;
+            if (df > max_dh)
+                max_dh = df;
         }
     printf("hess_fd %-16s max|dH|=%.2e h00=(%.5f,%.5f) h03=(%.5f,%.5f)\n",
         route, max_dh, hess[0], hfd[0], hess[3], hfd[3]);

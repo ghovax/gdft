@@ -437,6 +437,5 @@ int main(void) {
         }
     }
 
-
     return _gdft_nfail ? 1 : 0;
 }

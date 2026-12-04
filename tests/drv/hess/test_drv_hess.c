@@ -88,8 +88,11 @@ static void t_drv_analytic_derivs(void) {
             double g[6];
             gdft_res res = { .grad = g };
             ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
-            if (sgn > 0) gp = g[5]; else gm = g[5];
-                    g16_func_close(fn);
+            if (sgn > 0)
+                gp = g[5];
+            else
+                gm = g[5];
+            g16_func_close(fn);
         }
         const double fd = (gp - gm) / (2.0 * hb);
         ASSERT_TRUE(fabs(h_zz - fd) < 2e-3);
@@ -127,7 +130,8 @@ static void t_drv_analytic_derivs(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         gdft_job job;
         ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
@@ -136,9 +140,10 @@ static void t_drv_analytic_derivs(void) {
         gdft_res res = { .freq = &freq, .grad = grad };
         ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
         double tr = 0.0;
-        for (int i = 0; i < 6; i++) tr += hess[i * 6 + i];
+        for (int i = 0; i < 6; i++)
+            tr += hess[i * 6 + i];
         ASSERT_TRUE(isfinite(tr) && tr > 0.05);
-            g16_func_close(fn);
+        g16_func_close(fn);
     }
     /* 7. Analytic Raman polard HF/STO-3G H2O */
     {
@@ -148,7 +153,8 @@ static void t_drv_analytic_derivs(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         gdft_job job;
         ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
@@ -162,7 +168,7 @@ static void t_drv_analytic_derivs(void) {
             pnorm += polard[i] * polard[i];
         }
         ASSERT_TRUE(pnorm > 1e-4);
-            g16_func_close(fn);
+        g16_func_close(fn);
     }
     /* 8. CASSCF(2,2)/6-31G H2 analytic gradient vs central FD */
     {
@@ -173,14 +179,15 @@ static void t_drv_analytic_derivs(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         gdft_job job;
         ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
         double grad[6];
         gdft_res res = { .grad = grad };
         ASSERT_EQ(gdft_job_run(&job, GDFT_FORCE, NULL, &res), 0);
-            g16_func_close(fn);
+        g16_func_close(fn);
         const double h = 0.002, hb = h / 0.529177210903;
         const double ep = run_sp_energy("#p casscf(2,2)/6-31g", 0.85 + h);
         const double em = run_sp_energy("#p casscf(2,2)/6-31g", 0.85 - h);
@@ -189,8 +196,6 @@ static void t_drv_analytic_derivs(void) {
         printf("cas_grad h2/6-31g an=%.6f fd=%.6f err=%.2e\n", grad[5], fd, fabs(grad[5] - fd));
     }
 }
-
-
 
 static void t_drv_hess_suite(void) {
     /* 11 varied DFT/HF/UHF/PCM analytic Hessians vs central FD */
@@ -218,7 +223,6 @@ static void t_drv_hess_suite(void) {
         "0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47", 3, 0, 3e-3);
     printf("hess_suite: 11 DFT/HF/UHF/PCM Hessian FD cases passed\n");
 }
-
 
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,

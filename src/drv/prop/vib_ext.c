@@ -1,6 +1,6 @@
 /* VPT2 anharmonic frequencies, Franck-Condon/Herzberg-Teller vibronic spectra, and NAC vectors. */
-#include "gdft_arena.h"
 #include "../priv.h"
+#include "gdft_arena.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

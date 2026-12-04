@@ -1,7 +1,7 @@
 #include "gdft_linalg.h"
 /* Natural Atomic Orbitals (NAO), Natural Bond Orbitals (NBO), and E(2) perturbation analysis in float32. */
-#include "gdft_arena.h"
 #include "../priv.h"
+#include "gdft_arena.h"
 
 enum { _NBO_MAXBOND = 512 };
 static const float _NBO_S_CUT = 1e-10f;

@@ -190,8 +190,10 @@ int gdft_posthf_grad_from_rdm(const gdft_wfn *w, const gdft_job *job, const gdft
             for (int64_t i = 0; i < O; i++)
                 for (int64_t j = 0; j < O; j++) {
                     float yij = 0.0f;
-                    if (j >= core) yij += y_pq[i * nact + (j - core)];
-                    if (i >= core) yij += y_pq[j * nact + (i - core)];
+                    if (j >= core)
+                        yij += y_pq[i * nact + (j - core)];
+                    if (i >= core)
+                        yij += y_pq[j * nact + (i - core)];
                     w_mo[i * nmo + j] = 0.25f * yij + (goo[i * O + j] + goo[j * O + i])
                         + 0.5f * (float)(w->eps[i] + w->eps[j]) * p_oo_full[i * O + j];
                 }

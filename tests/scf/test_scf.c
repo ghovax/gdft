@@ -396,7 +396,6 @@ int main(void) {
             fne += fdens[i * 3 + j] * S[i * 3 + j];
     ASSERT_NEAR(fne, 2.0, 1e-10);
 
-
     /* Ill-conditioned 8-vector DIIS history pruning: nearly collinear error vectors must not
      * produce NaN/Inf or blow up the extrapolated step. */
     double ill_f[8], ill_e[8];
@@ -450,7 +449,6 @@ int main(void) {
     }
     ASSERT_TRUE(out_ok[2] < 0.3f);
     ASSERT_TRUE(out_sg[2] > 0.5f);
-
 
     /* Adversarial in-memory SCF stress: near-singular collinear DIIS + negative-gap level shift. */
     {

@@ -747,8 +747,7 @@ int g16_step_raw(gjf_job *in, int nthreads, gdft_res *res, double *out_xyz, char
     prop->irr_b = malloc(ncap * sizeof(*prop->irr_b));
     prop->guess_b = malloc(ncap * sizeof(*prop->guess_b));
     prop->spin = malloc(na2 * sizeof(*prop->spin));
-    if (!prop->eps || !prop->irr || !prop->guess || !prop->cond ||
-        !prop->eps_b || !prop->irr_b || !prop->guess_b || !prop->spin) {
+    if (!prop->eps || !prop->irr || !prop->guess || !prop->cond || !prop->eps_b || !prop->irr_b || !prop->guess_b || !prop->spin) {
         free(prop->eps), free(prop->irr), free(prop->guess), free(prop->cond);
         free(prop->eps_b), free(prop->irr_b), free(prop->guess_b), free(prop->spin);
         free(prop), free(spec), free(grad), free(fin);

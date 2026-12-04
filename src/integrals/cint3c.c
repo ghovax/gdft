@@ -1,6 +1,6 @@
 #include "cint3c.h"
-#include "gdft_hint.h"
 #include "cint3c_tbl.h"
+#include "gdft_hint.h"
 #include <math.h>
 #include <string.h>
 #ifdef __AVX2__

@@ -46,7 +46,8 @@ static void check_mp2_grad_fd(g16_func *f, const char *route, const char *atoms,
     }
     printf("mp2_grad_fd %-22s nfrz=%d max_err=%.3e (tol=%.1e) g0=%.3e g2=%.3e\n", route, nfrz, max_err, tol, grad[0], grad[2]);
     ASSERT_TRUE(max_err < tol);
-    if (f_use != f) g16_func_close(f_use);
+    if (f_use != f)
+        g16_func_close(f_use);
     free(grad), free(xyz);
 }
 
@@ -63,7 +64,7 @@ static void t_drv_mp2_grad(g16_func *f) {
 
     /* MP2 Hessian check on H2O/6-31G */
     static const char H2O_FREQ[] = "#p freq mp2/6-31g\n\nh2o freq\n\n0 1\n"
-        "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+                                   "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
     const char *cur = H2O_FREQ;
     gjf_job in;
     char err[256] = "";
@@ -85,7 +86,7 @@ static void t_drv_mp2_grad(g16_func *f) {
 
     /* MP2 geometry optimization check on H2O/STO-3G */
     static const char H2O_OPT[] = "#p opt mp2/sto-3g\n\nh2o opt\n\n0 1\n"
-        "O 0.0 0.0 0.15\nH 0.0 0.80 -0.50\nH 0.0 -0.80 -0.50\n\n";
+                                  "O 0.0 0.0 0.15\nH 0.0 0.80 -0.50\nH 0.0 -0.80 -0.50\n\n";
     cur = H2O_OPT;
     ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
     ASSERT_EQ(g16_job_init(&job, &in, f, 2, err, sizeof(err)), 0);
@@ -96,14 +97,12 @@ static void t_drv_mp2_grad(g16_func *f) {
     double gmax = 0.0;
     for (int i = 0; i < 9; i++) {
         double a = fabs(grad[i]);
-        if (a > gmax) gmax = a;
+        if (a > gmax)
+            gmax = a;
     }
     ASSERT_TRUE(gmax < 1e-4);
     printf("mp2_opt h2o/sto-3g E=%.8f gmax=%.2e\n", res_opt.energy, gmax);
 }
-
-
-
 
 static double run_h2o_mp2_energy(const char *route) {
     char buf[512];
@@ -124,11 +123,8 @@ static double run_h2o_mp2_energy(const char *route) {
     return e;
 }
 
-
 /* Unit test: synthetic finite difference of the unrelaxed RMP2 1-PDM/2-PDM against the
  * batched analytic derivative. No SCF, so orbital-basis ambiguity cannot hide a term. */
-
-
 
 static void t_drv_mp2_hess_fd(void) {
     /* Restricted MP2=FC and MP2=Full across C3v, Td, D2h, C2 */
@@ -176,7 +172,6 @@ static void t_drv_mp2_fc(void) {
     ASSERT_TRUE(fabs(fc - (-76.3186)) < 2e-3);
     printf("mp2_fc: default=%.8f fc=%.8f full=%.8f\n", fc, fc_explicit, full);
 }
-
 
 static void t_drv_mp2_grad_case(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);

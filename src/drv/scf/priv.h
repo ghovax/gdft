@@ -1,6 +1,6 @@
 #pragma once
-#include "gdft_arena.h"
 #include "../priv.h"
+#include "gdft_arena.h"
 
 enum { SCF_DIIS_MAX = 8 };
 #define SCF_LBFGS_M 6
@@ -19,7 +19,6 @@ typedef struct {
     int64_t nov;
     double tr_rad;
 } scf_lbfgs_t;
-
 
 int scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double *const *es, double *F_out,
     int allow_cap);

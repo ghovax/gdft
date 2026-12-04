@@ -71,8 +71,8 @@ static inline int gdft_test_run(int argc, char **argv, const gdft_test_case_t *c
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
-#define GDFT_TEST_RUN(argc, argv, ...)                                                                        \
-    do {                                                                                                      \
-        static const gdft_test_case_t _gdft_cases[] = { __VA_ARGS__ };                                        \
-        return gdft_test_run((argc), (argv), _gdft_cases, sizeof(_gdft_cases) / sizeof(_gdft_cases[0]));      \
+#define GDFT_TEST_RUN(argc, argv, ...)                                                                   \
+    do {                                                                                                 \
+        static const gdft_test_case_t _gdft_cases[] = { __VA_ARGS__ };                                   \
+        return gdft_test_run((argc), (argv), _gdft_cases, sizeof(_gdft_cases) / sizeof(_gdft_cases[0])); \
     } while (0)

@@ -496,7 +496,7 @@ int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                     for (int t = 0; t < 2; t++)
                         for (int64_t a = 0; a < nc; a++)
                             from[t * nc + a] = f_in + ((x * 2 + t) * 5 + a) * np,
-                            to[t * nc + a] = f_out + ((x * 2 + t) * 5 + a) * np;
+                                          to[t * nc + a] = f_out + ((x * 2 + t) * 5 + a) * np;
                     gdft_xc_map(2 * nc, np, xc_map, np, from, to);
                     for (int t = 0; t < 2; t++)
                         memset(f_out + ((x * 2 + t) * 5 + nc) * np, 0, (size_t)((5 - nc) * np) * sizeof(float));

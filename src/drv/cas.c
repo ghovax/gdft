@@ -8,10 +8,10 @@
  * no diabatic overlap following). The space is fixed by (nelec, norb) (NPairs has no engine), and the SCF
  * orbitals seed every run (StateGuess has no engine): those legs stay rejected upstream. */
 #include "gdft_analysis.h"
-#include <float.h>
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
+#include <float.h>
 
 #ifndef __has_feature
 #define __has_feature(x) 0
@@ -557,7 +557,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit, nn = n * n;
     const int cas_nt = (n * nfit < 4096) ? 1 : (job->nthreads > 0 ? job->nthreads : 1);
     const int saved_bl_thr = (cas_nt == 1 && bl->get_threads) ? bl->get_threads() : 0;
-    if (cas_nt == 1 && bl->set_threads) bl->set_threads(1);
+    if (cas_nt == 1 && bl->set_threads)
+        bl->set_threads(1);
     const int nelec_cas = job->cas_elec > 0 ? job->cas_elec : (m->nelec >= 2 ? 2 : m->nelec);
     const int ncas = job->cas_orb > 0 ? job->cas_orb : (nmo >= 2 ? 2 : (int)nmo);
     const int ncore = (m->nelec - nelec_cas) / 2;
@@ -590,7 +591,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int ndet = nsa * nsb;
     if (ndet > CAS_MAXDET)
         return free(H_ao), free(C), -1;
-    if (ndet <= 0) return free(H_ao), free(C), -1;
+    if (ndet <= 0)
+        return free(H_ao), free(C), -1;
     uint32_t *da = calloc((size_t)ndet, sizeof(uint32_t)), *db = calloc((size_t)ndet, sizeof(uint32_t));
     float *c_ci = malloc((size_t)ndet * sizeof(float));
     if (!da || !db || !c_ci)
@@ -654,7 +656,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     float *C_best = malloc((size_t)(n * nmo) * sizeof(float));
     if (!C_best) {
         free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m),
-        free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
+            free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
             free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
             free(fgen), free(kmat), free(rot), free(cnew), free(gvec), free(gprev), free(kprev), free(hdiag),
             free(qvec), free(l_s), free(l_y);
@@ -671,8 +673,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         r2t = malloc((size_t)(nc2 * nc2) * sizeof(float));
         if (!e_roots || !c_roots || !r1t || !r2t) {
             free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m),
-            free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y),
-            free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas),
+                free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y),
+                free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas),
                 free(fcore), free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d),
                 free(occ_c), free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew), free(e_roots),
                 free(c_roots), free(r1t), free(r2t);
@@ -893,7 +895,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             double dot = 0.0;
             const float *sk = l_s + (size_t)s * (size_t)mm;
             const float *yk = l_y + (size_t)s * (size_t)mm;
-        CAS_VEC_REDUCE
+            CAS_VEC_REDUCE
             for (int64_t idx = 0; idx < mm; idx++)
                 dot += (double)sk[idx] * (double)qvec[idx];
             l_alpha[s] = l_rho[s] * (float)dot;
@@ -906,7 +908,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             double dot = 0.0;
             const float *sk = l_s + (size_t)s * (size_t)mm;
             const float *yk = l_y + (size_t)s * (size_t)mm;
-        CAS_VEC_REDUCE
+            CAS_VEC_REDUCE
             for (int64_t idx = 0; idx < mm; idx++)
                 dot += (double)yk[idx] * (double)qvec[idx];
             const float beta = l_rho[s] * (float)dot;
@@ -950,7 +952,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
             free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
             free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew);
-        if (bl->set_threads && saved_bl_thr > 0) bl->set_threads(saved_bl_thr);
+        if (bl->set_threads && saved_bl_thr > 0)
+            bl->set_threads(saved_bl_thr);
         return -1;
     }
 
@@ -1220,11 +1223,13 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
                 free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
                 free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew);
-            if (bl->set_threads && saved_bl_thr > 0) bl->set_threads(saved_bl_thr);
+            if (bl->set_threads && saved_bl_thr > 0)
+                bl->set_threads(saved_bl_thr);
             return -1;
         }
     }
-    if (bl->set_threads && saved_bl_thr > 0) bl->set_threads(saved_bl_thr);
+    if (bl->set_threads && saved_bl_thr > 0)
+        bl->set_threads(saved_bl_thr);
     *e_tot = e_cas;
     *e_corr = e_cas - w->eps[0] * 0.0; /* caller sets e_corr = e_cas - e_hf */
     free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m),

@@ -6,9 +6,9 @@
  * driver fails loudly like Gaussian instead of reporting an unconverged correlation energy. EOM-CCSD and SAC-CI
  * reuse this ground-state solve through their own job->eom_maxcyc/job->eom_conv caps (0 keeps the same defaults);
  * Brueckner (BD) orbitals have no engine and stay rejected upstream. */
+#include "../priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
-#include "../priv.h"
 #include <stdio.h>
 
 #ifndef __has_feature
@@ -23,7 +23,6 @@
 enum { CC_MAXIT = 80,
     CC_DIIS = 8 };
 #define CC_TOL 1e-6f
-
 
 void cc_diis(int cnt, int64_t n, float *const *restrict xs, float *const *restrict es, float *restrict x_out);
 int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int maxit_cap,

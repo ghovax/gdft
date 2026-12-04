@@ -135,7 +135,10 @@ static void t_drv_gicx(void) {
 
 /* diatomics in angstrom for the correlated legs */
 
-typedef struct { int n; double e[8]; } irc_hist_t;
+typedef struct {
+    int n;
+    double e[8];
+} irc_hist_t;
 
 static void on_irc_hist(void *ctx, const gdft_irc_pt *pt) {
     irc_hist_t *h = ctx;
@@ -170,8 +173,6 @@ static void t_drv_irc(void) {
     ASSERT_TRUE(fwd.n >= 1 && fwd.n <= 2);
     g16_func_close(f);
 }
-
-
 
 static int shifted_is_positive(const double *hess, int n, double shift) {
     double low[15 * 15] = { 0 };
@@ -221,7 +222,8 @@ static void t_drv_opt_ts_suite(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         ASSERT_TRUE(fn != NULL);
         gdft_job job;
@@ -265,7 +267,8 @@ static void t_drv_opt_ts_suite(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         ASSERT_TRUE(fn != NULL);
         gdft_job job;
@@ -320,7 +323,8 @@ static void t_drv_irc_suite(void) {
         char err[256] = "";
         const int gjf_ok = gjf_next(&cur, &in, err, sizeof(err));
         ASSERT_EQ(gjf_ok, 1);
-        if (gjf_ok != 1) return;
+        if (gjf_ok != 1)
+            return;
         g16_func *fn = g16_func_open(in.func);
         ASSERT_TRUE(fn != NULL);
         gdft_job job;
@@ -336,7 +340,6 @@ static void t_drv_irc_suite(void) {
     }
     printf("irc_suite: 10 reaction paths passed\n");
 }
-
 
 static void t_drv_scan_dihedral(void) {
     g16_func *hf = g16_func_open(GJF_HF);

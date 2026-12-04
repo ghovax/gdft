@@ -1,9 +1,9 @@
 /* Point group detection and the standard orientation: the operations found among the candidate axes of chem, closed
  * under multiplication, classified, and used to place the principal axis along z. */
 #include "../../include/gdft/gdft_chem.h"
-#include "gdft/gdft_arena.h"
 #include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
+#include "gdft/gdft_arena.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -480,7 +480,7 @@ static int name_grp(const mol_t *m, const elems_t *e, char *name) {
     const int tag = n % 100; /* the label holds two digits; no finite group here comes near */
     if (nperp >= n)
         snprintf(name, 8, "D%d%s", tag, horiz ? "H" : vert ? "D"
-                                                         : "");
+                                                           : "");
     else if (horiz)
         snprintf(name, 8, "C%dH", tag);
     else if (vert)
@@ -1071,7 +1071,6 @@ int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const float *std, f
     return 0;
 }
 
-
 static void *pg_alloc64(size_t bytes) {
     void *p = NULL;
     if (posix_memalign(&p, 64, bytes ? bytes : 64))
@@ -1080,7 +1079,8 @@ static void *pg_alloc64(size_t bytes) {
 }
 
 void gdft_pg_orbits_free(gdft_pg_orb *o) {
-    if (!o) return;
+    if (!o)
+        return;
     free(o->u_map), free(o->rep_atm), free(o->atm_orbit), free(o->atm_g), free(o->perm), free(o->r_mat);
     memset(o, 0, sizeof(*o));
 }
@@ -1102,34 +1102,40 @@ int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl
     if (ok) {
         const gdft_mark smark = gdft_arena_mark();
         float *std = gdft_take((size_t)(3 * natm) * sizeof(float));
-        if (!std) ok = 0;
+        if (!std)
+            ok = 0;
         else {
             for (int A = 0; A < natm; A++) {
-                float dx[3] = { xyz[3*A] - pg.ctr[0], xyz[3*A+1] - pg.ctr[1], xyz[3*A+2] - pg.ctr[2] };
+                float dx[3] = { xyz[3 * A] - pg.ctr[0], xyz[3 * A + 1] - pg.ctr[1], xyz[3 * A + 2] - pg.ctr[2] };
                 for (int i = 0; i < 3; i++)
-                    std[3*A+i] = pg.rot[3*i]*dx[0] + pg.rot[3*i+1]*dx[1] + pg.rot[3*i+2]*dx[2];
+                    std[3 * A + i] = pg.rot[3 * i] * dx[0] + pg.rot[3 * i + 1] * dx[1] + pg.rot[3 * i + 2] * dx[2];
             }
             for (int g = 0; g < nabel && ok; g++) {
                 for (int i = 0; i < 3; i++)
                     for (int j = 0; j < 3; j++) {
                         float s = 0.0f;
                         for (int k = 0; k < 3; k++)
-                            s += pg.rot[3*k+i] * (float)pg.aop[g][k] * pg.rot[3*k+j];
-                        r_mat[g*9 + 3*i + j] = s;
+                            s += pg.rot[3 * k + i] * (float)pg.aop[g][k] * pg.rot[3 * k + j];
+                        r_mat[g * 9 + 3 * i + j] = s;
                     }
                 for (int A = 0; A < natm && ok; A++) {
                     int hit = -1;
                     float best = 4.0f * tol;
                     for (int B = 0; B < natm; B++) {
-                        if (z[B] != z[A]) continue;
+                        if (z[B] != z[A])
+                            continue;
                         float d2 = 0.0f;
                         for (int k = 0; k < 3; k++) {
-                            float df = std[3*B+k] - (float)pg.aop[g][k] * std[3*A+k];
+                            float df = std[3 * B + k] - (float)pg.aop[g][k] * std[3 * A + k];
                             d2 += df * df;
                         }
-                        if (d2 < best * best) { best = sqrtf(d2); hit = B; }
+                        if (d2 < best * best) {
+                            best = sqrtf(d2);
+                            hit = B;
+                        }
                     }
-                    if (hit < 0) ok = 0;
+                    if (hit < 0)
+                        ok = 0;
                     perm[g * natm + A] = hit;
                 }
             }
@@ -1138,18 +1144,24 @@ int gdft_pg_orbits(int natm, const int *z, const float *xyz, const gdft_blas *bl
     }
     if (!ok) {
         nabel = 1;
-        for (int A = 0; A < natm; A++) perm[A] = A;
+        for (int A = 0; A < natm; A++)
+            perm[A] = A;
         memset(r_mat, 0, 9 * sizeof(float));
         r_mat[0] = r_mat[4] = r_mat[8] = 1.0f;
     }
-    for (int A = 0; A < natm; A++) orb[A] = -1;
+    for (int A = 0; A < natm; A++)
+        orb[A] = -1;
     int64_t nu = 0;
     for (int A = 0; A < natm; A++) {
-        if (orb[A] >= 0) continue;
+        if (orb[A] >= 0)
+            continue;
         rep_atm[nu] = A;
         for (int g = 0; g < nabel; g++) {
             int B = perm[g * natm + A];
-            if (orb[B] < 0) { orb[B] = (int)nu; atm_g[B] = g; }
+            if (orb[B] < 0) {
+                orb[B] = (int)nu;
+                atm_g[B] = g;
+            }
         }
         nu++;
     }

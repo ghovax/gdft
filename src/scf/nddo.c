@@ -1,7 +1,7 @@
 #include "../../include/gdft/gdft_trc.h"
 #include "gdft/gdft_align.h"
-#include "gdft_hint.h"
 #include "gdft_arena.h"
+#include "gdft_hint.h"
 #include "gdft_linalg.h"
 #include "gdft_parallel.h"
 #include "gdft_scratch.h"

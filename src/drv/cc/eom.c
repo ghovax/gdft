@@ -749,7 +749,8 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     }
 
     /* Seed subspace with CIS eigenvectors */
-    enum { EOM_MSUB = 48, EOM_MAXDAV = 60 };
+    enum { EOM_MSUB = 48,
+        EOM_MAXDAV = 60 };
     const int max_sub = (int)namp < EOM_MSUB ? (int)namp : EOM_MSUB;
     int k0 = nst + 4;
     if (k0 > (int)nov)

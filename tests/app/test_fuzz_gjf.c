@@ -35,7 +35,13 @@ static const char *const MOL[] = { "t\n\n0 1\nH 0 0 0\nH 0 0 .74\n", "t\n\n0 1\n
 
 /* deterministic expectations for the new branches: exact rc, and the named err fragment on reject.
  * Accept rows optionally pin the parsed field (NULL skips). Molecule is H2/0-1 throughout. */
-static const struct { const char *input; int rc; const char *errsub; const char *field; double want; } EXPECT[] = {
+static const struct {
+    const char *input;
+    int rc;
+    const char *errsub;
+    const char *field;
+    double want;
+} EXPECT[] = {
     { "# CCSD/STO-3G CC(MaxCyc=200)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_maxcyc", 200.0 },
     { "# QCISD/STO-3G QCI(MaxCyc=150)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_maxcyc", 150.0 },
     { "# CISD/STO-3G CI(MaxCyc=150)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_maxcyc", 150.0 },
@@ -71,7 +77,12 @@ static const struct { const char *input; int rc; const char *errsub; const char 
 
 /* multi-step Link1 jobs: driven with repeated gjf_next to exhaustion (rc 0 ends); nsteps counts rc 1,
  * fail_at names the 1-based step expected to reject with errsub (0 means every step parses). H2 throughout. */
-static const struct { const char *input; int nsteps; int fail_at; const char *errsub; } MULTI[] = {
+static const struct {
+    const char *input;
+    int nsteps;
+    int fail_at;
+    const char *errsub;
+} MULTI[] = {
     { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G Freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 2, 0, NULL },
     { "# HF/STO-3G Opt\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G Freq\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 2, 0, NULL },
     { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 2, 0, NULL },
@@ -83,7 +94,13 @@ static const struct { const char *input; int nsteps; int fail_at; const char *er
     { "# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n--Link1--\n# HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH-Ghost 0 0 3\n", 1, 2, "ghost atoms are not supported" },
 };
 
-static const struct { const char *input; int rc; const char *errsub; const char *field; double want; } EXPECT2[] = {
+static const struct {
+    const char *input;
+    int rc;
+    const char *errsub;
+    const char *field;
+    double want;
+} EXPECT2[] = {
     { "# CCSD/STO-3G CC(Convergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cc_tol", 1e-5 },
     { "# EOMCCSD/STO-3G EOM(CCConvergence=1e-5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "eom_conv", 1e-5 },
     { "# HF/STO-3G CPHF(MaxCyc=100,Grid=Fine)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "cphf_maxit", 100.0 },
@@ -170,7 +187,13 @@ static const struct { const char *input; int rc; const char *errsub; const char 
     { "# HF/STO-3G SCRF(RMin=-0.5)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", -1, "SCRF RMin needs", NULL, 0.0 },
 };
 
-static const struct { const char *input; int rc; const char *errsub; const char *field; double want; } EXPECT3[] = {
+static const struct {
+    const char *input;
+    int rc;
+    const char *errsub;
+    const char *field;
+    double want;
+} EXPECT3[] = {
     { "# hF/sTo-3G sP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, NULL, 0.0 },
     { "# HF/STO-3G\tSP\n\nt\n\n0\t1\nH\t0 0 0\nH 0 0 .74\n", 1, NULL, NULL, 0.0 },
     { "# HF/STO-3G SCF=(MaxCycle=50,MaxCycle=100)\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .74\n", 1, NULL, "scf_maxit", 100.0 },
@@ -197,8 +220,6 @@ static const struct { const char *input; int rc; const char *errsub; const char 
     { "# HF/STO-3G\n\nt\n\n0 1\n", -1, "missing molecule specification", NULL, 0.0 },
     { "# HF/STO-3G\n\nt\n\n\nH 0 0 0\nH 0 0 .74\n", -1, "expected the charge and multiplicity", NULL, 0.0 },
 };
-
-
 
 static double expect_field(const gjf_job *job, const char *field) {
     if (!strcmp(field, "cc_maxcyc"))

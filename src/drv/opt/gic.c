@@ -1,6 +1,6 @@
 /* Linear bends and RPN expression coordinates for scans and constraints. */
-#include "gdft_arena.h"
 #include "../priv.h"
+#include "gdft_arena.h"
 
 static double ic_bond(const double *x, int a, int b, double *g, int dof) {
     const double dx = x[3 * a + 0] - x[3 * b + 0];
@@ -96,9 +96,9 @@ static double ic_dihedral(const double *x, int a, int b, int c, int d, double *g
     }
     return phi;
 } /* Linear bends and RPN expression coordinates for scans and constraints. */
+#include "../priv.h"
 #include "gdft/gdft_gic.h"
 #include "gdft_arena.h"
-#include "../priv.h"
 
 static double ic_linear(const double *x, int a, int b, int c, double *g, int dof) {
     double u[3], v[3];

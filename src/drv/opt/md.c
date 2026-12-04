@@ -7,9 +7,9 @@
  * NSample/NTraj/Sample/Update/RTemp legs have no engine (one trajectory; NVT only rescales to the target
  * temperature): those legs stay rejected upstream. */
 static const double _ADMP_MU_E = 180.0;
+#include "../priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
-#include "../priv.h"
 
 static const double AMU_ME = 1822.888486209;
 static const double FS_AU = 41.341373335;
