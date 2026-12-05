@@ -83,6 +83,7 @@ int gdft_pcm_fac(const void *blas, int64_t n, const double *mat, double *facs, i
  * @return 0 on success, or non-zero LAPACK error code.
  */
 int gdft_pcm_solve(const void *blas, int64_t n, int64_t count, const double *facs, const int64_t *pivots, double *right, int64_t trans);
+int gdft_pcm_solve_iter(const void *blas, int64_t n, int64_t count, const double *mat, double *right, double tol, int maxit, int64_t trans);
 /**
  * @brief Evaluate the Gaussian-smeared nuclear electrostatic potential at PCM cavity points.
  *

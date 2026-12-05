@@ -403,7 +403,7 @@ int gdft_pcm_fac(const gdft_blas *blas, int64_t n, const double *mat, double *fa
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("n", n);
     memcpy(facs, mat, (size_t)(n * n) * sizeof(double));
-    if (n <= 1024 && blas->dtrsm && blas->dgemm) {
+    if (n <= 192 && blas->dtrsm && blas->dgemm) {
         const int saved = blas->get_threads ? blas->get_threads() : 0;
         if (blas->set_threads)
             blas->set_threads(1);
@@ -429,6 +429,121 @@ int gdft_pcm_solve(const gdft_blas *blas, int64_t n, int64_t count, const double
     int64_t info = 0;
     blas->dgetrs(&side, &n, &count, facs, &n, pivots, right, &n, &info, 1);
     return (int)info;
+}
+
+/* B16: Jacobi-preconditioned BiCGSTAB iterative solver for large PCM/COSMO systems (O(N^2) vs O(N^3) LU).
+ * Solves mat * x = b (trans == 0) or mat^T * x = b (trans != 0) for count right-hand sides in place. */
+int gdft_pcm_solve_iter(const gdft_blas *blas, int64_t n, int64_t count, const double *mat,
+    double *right, double tol, int maxit, int64_t trans) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("n", n);
+    if (!blas || !mat || !right || n <= 0 || count <= 0)
+        return -1;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    const int cap = maxit > 0 ? maxit : 100;
+    const int tr = trans ? TRANS : NO_TRANS;
+    const gdft_mark mark = gdft_arena_mark();
+    double *invd = gdft_take((size_t)n * sizeof(double));
+    double *x = gdft_take((size_t)n * sizeof(double));
+    double *r = gdft_take((size_t)n * sizeof(double));
+    double *r0 = gdft_take((size_t)n * sizeof(double));
+    double *p = gdft_take((size_t)n * sizeof(double));
+    double *v = gdft_take((size_t)n * sizeof(double));
+    double *s = gdft_take((size_t)n * sizeof(double));
+    double *t = gdft_take((size_t)n * sizeof(double));
+    double *ph = gdft_take((size_t)n * sizeof(double));
+    double *sh = gdft_take((size_t)n * sizeof(double));
+    if (!invd || !x || !r || !r0 || !p || !v || !s || !t || !ph || !sh) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        const double d = mat[i * n + i];
+        invd[i] = fabs(d) > 1e-14 ? (1.0 / d) : 1.0;
+    }
+    int status = 0;
+    for (int64_t c = 0; c < count && !status; c++) {
+        double *b = right + c * n;
+        double bn2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            bn2 += b[i] * b[i];
+            x[i] = b[i] * invd[i];
+        }
+        const double bnorm = sqrt(bn2);
+        if (bnorm <= 1e-15) {
+            memset(b, 0, (size_t)n * sizeof(double));
+            continue;
+        }
+        /* r = b - A x */
+        blas->dgemm(ROW_MAJOR, tr, NO_TRANS, n, 1, n, -1.0, mat, n, x, 1, 0.0, r, 1);
+        for (int64_t i = 0; i < n; i++) {
+            r[i] += b[i];
+            r0[i] = r[i];
+            p[i] = 0.0;
+            v[i] = 0.0;
+        }
+        double rho = 1.0, alpha = 1.0, omega = 1.0;
+        int conv = 0;
+        for (int it = 0; it < cap; it++) {
+            double rn2 = 0.0;
+            for (int64_t i = 0; i < n; i++)
+                rn2 += r[i] * r[i];
+            if (sqrt(rn2) <= eps * bnorm) {
+                conv = 1;
+                break;
+            }
+            double rho_new = 0.0;
+            for (int64_t i = 0; i < n; i++)
+                rho_new += r0[i] * r[i];
+            if (fabs(rho_new) < 1e-30)
+                break;
+            const double beta = (it == 0) ? 0.0 : (rho_new / rho) * (alpha / omega);
+            rho = rho_new;
+            for (int64_t i = 0; i < n; i++) {
+                p[i] = r[i] + beta * (p[i] - omega * v[i]);
+                ph[i] = p[i] * invd[i];
+            }
+            blas->dgemm(ROW_MAJOR, tr, NO_TRANS, n, 1, n, 1.0, mat, n, ph, 1, 0.0, v, 1);
+            double r0v = 0.0;
+            for (int64_t i = 0; i < n; i++)
+                r0v += r0[i] * v[i];
+            if (fabs(r0v) < 1e-30)
+                break;
+            alpha = rho / r0v;
+            double sn2 = 0.0;
+            for (int64_t i = 0; i < n; i++) {
+                s[i] = r[i] - alpha * v[i];
+                sn2 += s[i] * s[i];
+            }
+            if (sqrt(sn2) <= eps * bnorm) {
+                for (int64_t i = 0; i < n; i++)
+                    x[i] += alpha * ph[i];
+                conv = 1;
+                break;
+            }
+            for (int64_t i = 0; i < n; i++)
+                sh[i] = s[i] * invd[i];
+            blas->dgemm(ROW_MAJOR, tr, NO_TRANS, n, 1, n, 1.0, mat, n, sh, 1, 0.0, t, 1);
+            double ts = 0.0, tt = 0.0;
+            for (int64_t i = 0; i < n; i++) {
+                ts += t[i] * s[i];
+                tt += t[i] * t[i];
+            }
+            if (tt < 1e-30)
+                break;
+            omega = ts / tt;
+            for (int64_t i = 0; i < n; i++) {
+                x[i] += alpha * ph[i] + omega * sh[i];
+                r[i] = s[i] - omega * t[i];
+            }
+        }
+        if (!conv)
+            status = 1;
+        else
+            memcpy(b, x, (size_t)n * sizeof(double));
+    }
+    gdft_arena_free(mark);
+    return status;
 }
 
 /* Potential of the point nuclei at the surface charges and its derivatives. */
