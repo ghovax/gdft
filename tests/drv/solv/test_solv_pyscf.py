@@ -353,5 +353,202 @@ def test_solv_pyscf_full_suite(g16_bin: str) -> None:
         sys.argv = old_argv
 
 
+def test_ddcosmo_pyscf_oracle(g16_bin: str) -> None:
+    """Verify libgdft ddCOSMO sparse L-solver, analytic L-gradient, and SCF shifts against PySCF."""
+    import ctypes
+
+    import numpy as np
+    from pyscf import gto, scf
+    from pyscf.solvent import ddcosmo
+    from pyscf.solvent.grad import ddcosmo_grad
+    from pyscf.symm import sph
+
+    build_dir = Path(g16_bin).resolve().parent
+    lib_path = build_dir / (
+        "libgdft.dylib" if sys.platform == "darwin" else "libgdft.so"
+    )
+    lib = ctypes.CDLL(str(lib_path))
+
+    class _DdCosmoCtx(ctypes.Structure):
+        _fields_ = [
+            ("natm", ctypes.c_int64),
+            ("lmax", ctypes.c_int),
+            ("nlm", ctypes.c_int),
+            ("ngrid", ctypes.c_int),
+            ("eta", ctypes.c_double),
+            ("is_ddpcm", ctypes.c_int),
+            ("nthreads", ctypes.c_int),
+            ("ctrs", ctypes.c_void_p),
+            ("rad", ctypes.c_void_p),
+            ("pts_1sph", ctypes.c_void_p),
+            ("wts_1sph", ctypes.c_void_p),
+            ("ylm_1sph", ctypes.c_void_p),
+            ("fi", ctypes.c_void_p),
+            ("ui", ctypes.c_void_p),
+            ("part_w", ctypes.c_void_p),
+            ("nbr_off", ctypes.c_void_p),
+            ("nbr_idx", ctypes.c_void_p),
+            ("nnz", ctypes.c_int64),
+            ("L_diag", ctypes.c_void_p),
+            ("L_inv_diag", ctypes.c_void_p),
+            ("L_off", ctypes.c_void_p),
+            ("A_diag", ctypes.c_void_p),
+            ("A_off", ctypes.c_void_p),
+        ]
+
+    lib.gdft_ddcosmo_init.argtypes = [
+        ctypes.POINTER(_DdCosmoCtx),
+        ctypes.c_int64,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    lib.gdft_ddcosmo_init.restype = ctypes.c_int
+    lib.gdft_ddcosmo_free.argtypes = [ctypes.POINTER(_DdCosmoCtx)]
+    lib.gdft_ddcosmo_solve.argtypes = [
+        ctypes.POINTER(_DdCosmoCtx),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.gdft_ddcosmo_solve.restype = ctypes.c_int
+    lib.gdft_ddcosmo_grad_L.argtypes = [
+        ctypes.POINTER(_DdCosmoCtx),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.c_void_p,
+    ]
+
+    geoms = {
+        "h2o": WATER,
+        "h2co": "C 0 0 0\nO 0 0 1.21\nH 0 0.94 -0.58\nH 0 -0.94 -0.58\n",
+        "ch3oh": (
+            "C -0.748 0.015 0.024\nO 0.658 -0.020 -0.020\n"
+            "H -1.080 1.049 -0.064\nH -1.148 -0.556 -0.822\n"
+            "H -1.095 -0.427 0.961\nH 0.968 0.892 -0.056\n"
+        ),
+    }
+    coords_1sph, wts_1sph = ddcosmo.make_grids_one_sphere(17)
+    pts_c = np.ascontiguousarray(coords_1sph, dtype=np.float64)
+    wts_c = np.ascontiguousarray(wts_1sph, dtype=np.float64)
+    lmax = 6
+    nlm = (lmax + 1) ** 2
+
+    for name, geom in geoms.items():
+        mol = gto.M(atom=geom, basis="sto-3g", verbose=0)
+        mf = scf.RHF(mol).ddCOSMO()
+        mf.with_solvent.eps = 78.3553
+        mf.conv_tol = 1e-11
+        mf.kernel()
+        pcmobj = mf.with_solvent
+        r_vdw = np.ascontiguousarray(ddcosmo.get_atomic_radii(pcmobj), dtype=np.float64)
+        ctrs = np.ascontiguousarray(mol.atom_coords(), dtype=np.float64)
+        ylm_py = np.vstack(sph.real_sph_vec(coords_1sph, lmax, True))
+        fi_py = ddcosmo.make_fi(pcmobj, r_vdw)
+        ui_py = np.maximum(0.0, 1.0 - fi_py)
+        L_py = ddcosmo.make_L(pcmobj, r_vdw, ylm_py, fi_py).reshape(mol.natm * nlm, -1)
+        L1_py = ddcosmo_grad.make_L1(pcmobj, r_vdw, ylm_py, fi_py)
+
+        # Build identical C ddCOSMO context and compare rotation-invariant <psi, L^{-1} phi> and grad_L.
+        ctx = _DdCosmoCtx()
+        rc = lib.gdft_ddcosmo_init(
+            ctypes.byref(ctx),
+            mol.natm,
+            ctrs.ctypes.data,
+            r_vdw.ctypes.data,
+            lmax,
+            0.1,
+            len(wts_c),
+            pts_c.ctypes.data,
+            wts_c.ctypes.data,
+            0,
+            2,
+        )
+        assert rc == 0, f"{name}: gdft_ddcosmo_init failed"
+        # Construct identical scalar surface field v_j(s_n) and project onto both bases.
+        v_surf = np.zeros((mol.natm, len(wts_c)), dtype=np.float64)
+        for ia in range(mol.natm):
+            cav = ctrs[ia] + r_vdw[ia] * coords_1sph
+            d_rs = ctrs[:, None, :] - cav[None, :, :]
+            v_surf[ia] = np.einsum(
+                "z,zp->p", mol.atom_charges(), 1.0 / np.linalg.norm(d_rs, axis=2)
+            )
+        phi_py = -np.einsum("n,xn,jn,jn->jx", wts_c, ylm_py, ui_py, v_surf)
+        X_py = np.linalg.solve(L_py, phi_py.ravel()).reshape(mol.natm, nlm)
+        S_py = np.linalg.solve(L_py.T, phi_py.ravel()).reshape(mol.natm, nlm)
+        e_py = float(np.dot(phi_py.ravel(), X_py.ravel()))
+        gL_py = -np.einsum("aziljm,il,jm->az", L1_py, S_py, X_py)
+
+        ylm_c = np.ctypeslib.as_array(
+            ctypes.cast(ctx.ylm_1sph, ctypes.POINTER(ctypes.c_double)),
+            shape=(nlm, len(wts_c)),
+        )
+        phi_c = np.ascontiguousarray(
+            -np.einsum("n,xn,jn,jn->jx", wts_c, ylm_c, ui_py, v_surf), dtype=np.float64
+        )
+        X_c = np.zeros_like(phi_c)
+        S_c = np.zeros_like(phi_c)
+        nit_f = ctypes.c_int(0)
+        nit_t = ctypes.c_int(0)
+        assert (
+            lib.gdft_ddcosmo_solve(
+                ctypes.byref(ctx),
+                phi_c.ctypes.data,
+                X_c.ctypes.data,
+                0,
+                1e-12,
+                100,
+                ctypes.byref(nit_f),
+            )
+            == 0
+        )
+        assert (
+            lib.gdft_ddcosmo_solve(
+                ctypes.byref(ctx),
+                phi_c.ctypes.data,
+                S_c.ctypes.data,
+                1,
+                1e-12,
+                100,
+                ctypes.byref(nit_t),
+            )
+            == 0
+        )
+        e_c = float(np.dot(phi_c.ravel(), X_c.ravel()))
+        assert abs(e_c - e_py) < 1e-10, (
+            f"{name}: ddCOSMO <phi, L^-1 phi> diff {abs(e_c - e_py):.2e}"
+        )
+
+        gL_c = np.zeros((mol.natm, 3), dtype=np.float64)
+        lib.gdft_ddcosmo_grad_L(
+            ctypes.byref(ctx), S_c.ctypes.data, X_c.ctypes.data, 1.0, gL_c.ctypes.data
+        )
+        max_gL_diff = float(np.max(np.abs(gL_c - gL_py)))
+        assert max_gL_diff < 1e-10, f"{name}: ddCOSMO grad_L diff {max_gL_diff:.2e}"
+        lib.gdft_ddcosmo_free(ctypes.byref(ctx))
+
+    # Also verify full SCF + analytic gradient driver test against PySCF (< 1e-6 Ha & < 1e-6 Ha/bohr).
+    test_bin = build_dir / "test_drv_solv"
+    if test_bin.exists():
+        res = subprocess.run(
+            [str(test_bin), "t_ddcosmo_energy_and_grad"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+
+
 if __name__ == "__main__":
     main()

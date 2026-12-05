@@ -1,5 +1,6 @@
 /* Analytic DF-MP2 gradient, frozen-core, and Hessian driver tests. */
 #include "drv_test.h"
+#include "../../../src/drv/mp2/priv.h"
 
 static void check_mp2_grad_fd(g16_func *f, const char *route, const char *atoms, double tol, int nfrz) {
     char buf[1024];
@@ -254,11 +255,228 @@ static void t_drv_mp2_grad_case(void) {
     }
 }
 
+static void setup_mp2_wfn(const char *route, const char *atoms, int nfrz, int nthreads,
+    g16_func **fn_out, gdft_job *job_out, gdft_mol *m_out, gdft_wfn *w_out) {
+    char buf[4096];
+    snprintf(buf, sizeof(buf), "#p %s\n\nmp2 test\n\n%s\n\n", route, atoms);
+    const char *cur = buf;
+    gjf_job j_in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &j_in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(j_in.func);
+    ASSERT_TRUE(fn != NULL);
+    ASSERT_EQ(g16_job_init(job_out, &j_in, fn, nthreads, err, sizeof(err)), 0);
+    if (nfrz >= 0)
+        job_out->nfrozen = nfrz;
+    job_out->scf_err = 1e-8;
+    ASSERT_EQ(gdft_mol_init(m_out, job_out), 0);
+    gdft_res res = { 0 };
+    double mark = now_sec();
+    ASSERT_EQ(gdft_scf_run(w_out, job_out, m_out, NULL, NULL, 0, &res, &mark), 0);
+    ASSERT_EQ(res.scf_unconv, 0);
+    *fn_out = fn;
+}
+
+static void free_mp2_wfn(g16_func *fn, const gdft_job *job, gdft_mol *m, gdft_wfn *w) {
+    gdft_wfn_free(w, job);
+    gdft_mol_free(m);
+    g16_func_close(fn);
+}
+
+static void check_lt_case(const char *label, const char *route, const char *atoms, int nfrz) {
+    g16_func *fn = NULL;
+    gdft_job job = { 0 };
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    setup_mp2_wfn(route, atoms, nfrz, 2, &fn, &job, &m, &w);
+    double e_can = 0.0, e_os = 0.0, e_ss = 0.0, e_lt = 0.0, e_sos = 0.0;
+    double t0 = now_sec();
+    ASSERT_EQ(gdft_mp2_run(&w, &job, &m, &e_can), 0);
+    double dt_can = (now_sec() - t0) * 1000.0;
+    ASSERT_EQ(gdft_mp2_os_ss_run(&w, &job, &m, &e_os, &e_ss), 0);
+    ASSERT_TRUE(fabs((e_os + e_ss) - e_can) < 1e-11);
+    t0 = now_sec();
+    ASSERT_EQ(gdft_lt_dfmp2_energy(&w, &job, &m, 0, &e_lt), 0);
+    double dt_lt = (now_sec() - t0) * 1000.0;
+    ASSERT_EQ(gdft_sos_mp2_run(&w, &job, &m, 1.3, 0, &e_sos), 0);
+    ASSERT_TRUE(fabs(e_sos - 1.3 * e_lt) < 1e-12);
+    const double err = fabs(e_lt - e_os);
+    printf("lt_dfmp2 %-16s E_os=%.8f E_lt=%.8f err=%.2e Ha (can=%.2fms lt=%.2fms)\n",
+        label, e_os, e_lt, err, dt_can, dt_lt);
+    ASSERT_TRUE(err < 1.0e-7);
+    free_mp2_wfn(fn, &job, &m, &w);
+}
+
+static void t_drv_mp2_laplace(void) {
+    double tq[10], wq[10];
+    int k = gdft_mp2_laplace_quad(20.0, 7, tq, wq);
+    ASSERT_EQ(k, 7);
+    double max_e = 0.0;
+    for (int s = 0; s <= 200; s++) {
+        const double x = 1.0 + 19.0 * (double)s / 200.0;
+        double approx = 0.0;
+        for (int a = 0; a < k; a++)
+            approx += wq[a] * exp(-tq[a] * x);
+        const double e = fabs(1.0 / x - approx);
+        if (e > max_e)
+            max_e = e;
+    }
+    ASSERT_TRUE(max_e < 1.0e-6);
+
+    static const char H2O[] = "0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692";
+    static const char H2OP[] = "1 2\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692";
+    static const char BENZENE[] =
+        "0 1\n"
+        "C  1.3949  0.0000  0.0000\nC  0.6975  1.2080  0.0000\nC -0.6975  1.2080  0.0000\n"
+        "C -1.3949  0.0000  0.0000\nC -0.6975 -1.2080  0.0000\nC  0.6975 -1.2080  0.0000\n"
+        "H  2.4819  0.0000  0.0000\nH  1.2410  2.1494  0.0000\nH -1.2410  2.1494  0.0000\n"
+        "H -2.4819  0.0000  0.0000\nH -1.2410 -2.1494  0.0000\nH  1.2410 -2.1494  0.0000";
+    static const char BUTANE[] =
+        "0 1\n"
+        "C -1.918 -0.256  0.000\nC -0.640  0.580  0.000\nC  0.640 -0.256  0.000\nC  1.918  0.580  0.000\n"
+        "H -2.815  0.371  0.000\nH -1.966 -0.902  0.885\nH -1.966 -0.902 -0.885\n"
+        "H -0.640  1.235  0.880\nH -0.640  1.235 -0.880\n"
+        "H  0.640 -0.911  0.880\nH  0.640 -0.911 -0.880\n"
+        "H  2.815 -0.047  0.000\nH  1.966  1.226  0.885\nH  1.966  1.226 -0.885";
+
+    check_lt_case("h2o/cc-pvdz", "mp2/cc-pvdz", H2O, -1);
+    check_lt_case("h2o+/6-31g", "ump2/6-31g", H2OP, -1);
+    check_lt_case("benzene/6-31gd", "mp2/6-31g(d)", BENZENE, -1);
+    check_lt_case("butane/6-31gd", "mp2/6-31g(d)", BUTANE, -1);
+}
+
+static void check_dlpno_case(const char *label, const char *route, const char *atoms, double tight_tol_ha) {
+    g16_func *fn = NULL;
+    gdft_job job = { 0 };
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    setup_mp2_wfn(route, atoms, -1, 2, &fn, &job, &m, &w);
+    double e_can = 0.0, e_tight = 0.0, e_norm = 0.0;
+    double t0 = now_sec();
+    ASSERT_EQ(gdft_mp2_run(&w, &job, &m, &e_can), 0);
+    double dt_can = (now_sec() - t0) * 1000.0;
+
+    gdft_dlpno_mp2_opts tight = {
+        .t_cut_pairs = 1.0e-5, .t_cut_pno = 1.0e-7, .t_cut_do = 3.0e-3, .t_cut_mkn = 1.0e-4, .max_iter = 40, .conv = 1.0e-8
+    };
+    gdft_dlpno_mp2_stats st_t = { 0 };
+    t0 = now_sec();
+    ASSERT_EQ(gdft_dlpno_mp2_run(&w, &job, &m, &tight, &e_tight, &st_t), 0);
+    double dt_tight = (now_sec() - t0) * 1000.0;
+
+    gdft_dlpno_mp2_opts norm = {
+        .t_cut_pairs = 1.0e-4, .t_cut_pno = 3.33e-7, .t_cut_do = 1.0e-2, .t_cut_mkn = 1.0e-3, .max_iter = 40, .conv = 1.0e-8
+    };
+    gdft_dlpno_mp2_stats st_n = { 0 };
+    t0 = now_sec();
+    ASSERT_EQ(gdft_dlpno_mp2_run(&w, &job, &m, &norm, &e_norm, &st_n), 0);
+    double dt_norm = (now_sec() - t0) * 1000.0;
+
+    const double err_t = fabs(e_tight - e_can);
+    const double err_n = fabs(e_norm - e_can);
+    const double rec_t = 100.0 * (e_tight / e_can);
+    const double rec_n = 100.0 * (e_norm / e_can);
+    printf("dlpno %-14s can=%.6f tight=%.6f (err=%.2e Ha / %.3f kcal/mol, %.3f%%, sp=%d/%d, pno=%.1f, it=%d, %.1fms vs %.1fms)\n",
+        label, e_can, e_tight, err_t, err_t * 627.5095, rec_t, st_t.n_pairs_strong, st_t.n_pairs_tot, st_t.avg_pno,
+        st_t.lmp2_iters, dt_tight, dt_can);
+    printf("      %-14s norm =%.6f (err=%.2e Ha / %.3f kcal/mol, %.3f%%, sp=%d/%d, pno=%.1f, %.1fms)\n",
+        "", e_norm, err_n, err_n * 627.5095, rec_n, st_n.n_pairs_strong, st_n.n_pairs_tot, st_n.avg_pno, dt_norm);
+    ASSERT_TRUE(err_t < tight_tol_ha);
+    ASSERT_TRUE(rec_t > 99.9);
+    free_mp2_wfn(fn, &job, &m, &w);
+}
+
+static void t_drv_mp2_dlpno(void) {
+    static const char H2O_DIMER[] =
+        "0 1\n"
+        "O -1.4500  0.0000  0.0000\nH -1.8000  0.7600  0.4500\nH -1.8000 -0.7600  0.4500\n"
+        "O  1.4500  0.0000  0.0000\nH  0.4800  0.0000  0.0000\nH  1.7800  0.0000 -0.9000";
+    static const char BUTANE[] =
+        "0 1\n"
+        "C -1.918 -0.256  0.000\nC -0.640  0.580  0.000\nC  0.640 -0.256  0.000\nC  1.918  0.580  0.000\n"
+        "H -2.815  0.371  0.000\nH -1.966 -0.902  0.885\nH -1.966 -0.902 -0.885\n"
+        "H -0.640  1.235  0.880\nH -0.640  1.235 -0.880\n"
+        "H  0.640 -0.911  0.880\nH  0.640 -0.911 -0.880\n"
+        "H  2.815 -0.047  0.000\nH  1.966  1.226  0.885\nH  1.966  1.226 -0.885";
+    static const char HEXANE[] =
+        "0 1\n"
+        "C -3.197 -0.256  0.000\nC -1.918  0.580  0.000\nC -0.640 -0.256  0.000\n"
+        "C  0.640  0.580  0.000\nC  1.918 -0.256  0.000\nC  3.197  0.580  0.000\n"
+        "H -4.094  0.371  0.000\nH -3.245 -0.902  0.885\nH -3.245 -0.902 -0.885\n"
+        "H -1.918  1.235  0.880\nH -1.918  1.235 -0.880\n"
+        "H -0.640 -0.911  0.880\nH -0.640 -0.911 -0.880\n"
+        "H  0.640  1.235  0.880\nH  0.640  1.235 -0.880\n"
+        "H  1.918 -0.911  0.880\nH  1.918 -0.911 -0.880\n"
+        "H  4.094 -0.047  0.000\nH  3.245  1.226  0.885\nH  3.245  1.226 -0.885";
+    static const char BENZENE[] =
+        "0 1\n"
+        "C  1.3949  0.0000  0.0000\nC  0.6975  1.2080  0.0000\nC -0.6975  1.2080  0.0000\n"
+        "C -1.3949  0.0000  0.0000\nC -0.6975 -1.2080  0.0000\nC  0.6975 -1.2080  0.0000\n"
+        "H  2.4819  0.0000  0.0000\nH  1.2410  2.1494  0.0000\nH -1.2410  2.1494  0.0000\n"
+        "H -2.4819  0.0000  0.0000\nH -1.2410 -2.1494  0.0000\nH  1.2410 -2.1494  0.0000";
+
+    check_dlpno_case("h2o_dimer", "mp2/cc-pvdz", H2O_DIMER, 1.59e-4);
+    check_dlpno_case("butane", "mp2/6-31g(d)", BUTANE, 1.59e-4);
+    check_dlpno_case("hexane", "mp2/6-31g(d)", HEXANE, 1.59e-4);
+    check_dlpno_case("benzene", "mp2/6-31g(d)", BENZENE, 1.59e-4);
+
+    /* Extended linear alkane scaling check: C4 -> C8 -> C12 in 6-31G */
+    const int ncs[3] = { 4, 8, 12 };
+    double sp_frac[3] = { 0.0, 0.0, 0.0 };
+    double pao_frac[3] = { 0.0, 0.0, 0.0 };
+    for (int ci = 0; ci < 3; ci++) {
+        const int nc = ncs[ci];
+        char geom[4096];
+        int pos = snprintf(geom, sizeof(geom), "0 1\n");
+        for (int c = 0; c < nc; c++) {
+            const double x = (double)c * 1.278;
+            const double y = (c % 2 == 0) ? -0.418 : 0.418;
+            pos += snprintf(geom + pos, sizeof(geom) - (size_t)pos, "C %.4f %.4f 0.0000\n", x, y);
+            const double hy = (c % 2 == 0) ? -1.073 : 1.073;
+            pos += snprintf(geom + pos, sizeof(geom) - (size_t)pos, "H %.4f %.4f 0.8800\n", x, hy);
+            pos += snprintf(geom + pos, sizeof(geom) - (size_t)pos, "H %.4f %.4f -0.8800\n", x, hy);
+            if (c == 0)
+                pos += snprintf(geom + pos, sizeof(geom) - (size_t)pos, "H %.4f %.4f 0.0000\n", x - 0.897, y + 0.627);
+            if (c == nc - 1)
+                pos += snprintf(geom + pos, sizeof(geom) - (size_t)pos, "H %.4f %.4f 0.0000\n", x + 0.897, y - 0.627);
+        }
+        g16_func *fn = NULL;
+        gdft_job job = { 0 };
+        gdft_mol m = { 0 };
+        gdft_wfn w = { 0 };
+        setup_mp2_wfn("mp2/6-31g", geom, -1, 2, &fn, &job, &m, &w);
+        double e_can = 0.0, e_dlpno = 0.0;
+        gdft_dlpno_mp2_opts norm = {
+            .t_cut_pairs = 1.0e-4, .t_cut_pno = 3.33e-7, .t_cut_do = 1.0e-2, .t_cut_mkn = 1.0e-3, .max_iter = 40, .conv = 1.0e-8
+        };
+        gdft_dlpno_mp2_stats st = { 0 };
+        double t0 = now_sec();
+        ASSERT_EQ(gdft_mp2_run(&w, &job, &m, &e_can), 0);
+        double dt_can = (now_sec() - t0) * 1000.0;
+        t0 = now_sec();
+        ASSERT_EQ(gdft_dlpno_mp2_run(&w, &job, &m, &norm, &e_dlpno, &st), 0);
+        double dt_dlp = (now_sec() - t0) * 1000.0;
+        sp_frac[ci] = (double)st.n_pairs_strong / (double)st.n_pairs_tot;
+        pao_frac[ci] = st.avg_pao / (double)w.n;
+        const double rec = 100.0 * (e_dlpno / e_can);
+        printf("dlpno_scale C%-2d/6-31g sp=%d/%d (%.1f%%) avg_pao=%.1f/%lld (%.1f%%) avg_pno=%.1f rec=%.3f%% boys_it=%d (can=%.1fms dlp=%.1fms)\n",
+            nc, st.n_pairs_strong, st.n_pairs_tot, 100.0 * sp_frac[ci], st.avg_pao, (long long)w.n,
+            100.0 * pao_frac[ci], st.avg_pno, rec, st.boys_iters, dt_can, dt_dlp);
+        ASSERT_TRUE(rec > 99.85);
+        free_mp2_wfn(fn, &job, &m, &w);
+    }
+    /* Verify sub-quadratic pair screening & domain saturation on extended chains */
+    ASSERT_TRUE(sp_frac[2] < sp_frac[1] && sp_frac[1] < sp_frac[0]);
+    ASSERT_TRUE(pao_frac[2] < pao_frac[1] && pao_frac[2] < 0.90);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         { "t_drv_mp2_grad", t_drv_mp2_grad_case },
         GDFT_TEST_CASE(t_drv_mp2_fc),
         GDFT_TEST_CASE(t_drv_mp2_hess_fd),
         GDFT_TEST_CASE(t_drv_mp2_ub2plyp_det),
-        GDFT_TEST_CASE(t_drv_mp2_cphf_scale));
+        GDFT_TEST_CASE(t_drv_mp2_cphf_scale),
+        GDFT_TEST_CASE(t_drv_mp2_laplace),
+        GDFT_TEST_CASE(t_drv_mp2_dlpno));
 }
