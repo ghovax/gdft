@@ -68,9 +68,20 @@ static int rad_count(const qgrid_t *q, int z) {
 /* Shells near the nucleus and far out carry little angular structure and take the 6 or 26 point rules; pruning the
  * tail closer than 8 radii moved excitation energies by up to 8 meV. From
  * potassium on, d shells reach into both regions, so every shell takes the full rule. */
-static void prune(int z, double r, double ra, int *tiny, int *small) {
-    *tiny = z <= 18 && (r < 0.12 * ra || r > 12.0 * ra);
-    *small = z <= 18 && !*tiny && (r < 0.30 * ra || r > 8.0 * ra);
+static const double LEB50[50][4];
+
+/* Dasgupta-Herbert SG-2/SG-3 style radial-zone pruning: 6-pt deep core/far tail,
+ * 26-pt inner/outer shell, 50-pt intermediate transition shell, full rule in valence. */
+static int prune_nang(int z, double r, double ra, int full_nang) {
+    if (z > 18)
+        return full_nang;
+    if (r < 0.12 * ra || r > 12.0 * ra)
+        return 6 < full_nang ? 6 : full_nang;
+    if (r < 0.30 * ra || r > 8.5 * ra)
+        return 26 < full_nang ? 26 : full_nang;
+    if (full_nang > 50 && (r < 0.50 * ra || r > 6.5 * ra))
+        return 50;
+    return full_nang;
 }
 
 static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
@@ -87,9 +98,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         for (int ir = 1; ir <= nrad; ir++) {
             double node = cos(step * (double)ir);
             double r = -pow(1.0 + node, 0.6) * log((1.0 - node) / 2.0) / ln2;
-            int use_tiny, use_small;
-            prune(m->z[a], r, ra, &use_tiny, &use_small);
-            cnt += use_tiny ? 6 : (use_small ? 26 : q->nang);
+            cnt += prune_nang(m->z[a], r, ra, q->nang);
         }
         atom_off[a + 1] = atom_off[a] + cnt;
     }
@@ -120,17 +129,15 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
                 double r = -pow(1.0 + node, 0.6) * logt / ln2;
                 double dr = step * sin(ang) * pow(1.0 + node, 0.6) / ln2 * (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
                 double wr = r * r * dr;
-                int use_tiny, use_small;
-                prune(m->z[a], r, ra, &use_tiny, &use_small);
-                int nang = use_tiny ? 6 : (use_small ? 26 : q->nang);
-                const double (*rule)[4] = use_tiny || use_small ? LEB_PTS : q->ang;
+                const int nang = prune_nang(m->z[a], r, ra, q->nang);
+                const double (*rule)[4] = (nang == 6 || nang == 26) ? LEB_PTS : (nang == 50 ? LEB50 : q->ang);
                 for (int il = 0; il < nang; il++) {
                     double x = m->xyz_f[3 * a + 0] + (double)r * rule[il][0];
                     double y = m->xyz_f[3 * a + 1] + (double)r * rule[il][1];
                     double z = m->xyz_f[3 * a + 2] + (double)r * rule[il][2];
-                    double aw = use_tiny ? LEB6_W
-                                        : ((use_small || q->nang == 26) ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
-                                                                        : rule[il][3]);
+                    double aw = (nang == 6) ? LEB6_W
+                                            : (nang == 26 ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
+                                                          : rule[il][3]);
                     raw_pts[3 * pos + 0] = x;
                     raw_pts[3 * pos + 1] = y;
                     raw_pts[3 * pos + 2] = z;
