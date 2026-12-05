@@ -14,7 +14,8 @@ typedef enum {
     GDFT_GPU_BACKEND_NONE = 1,
     GDFT_GPU_BACKEND_METAL = 2,
     GDFT_GPU_BACKEND_CUDA = 3,
-    GDFT_GPU_BACKEND_HIP = 4
+    GDFT_GPU_BACKEND_HIP = 4,
+    GDFT_GPU_BACKEND_WEBGPU = 5
 } gdft_gpu_backend;
 
 typedef enum {
