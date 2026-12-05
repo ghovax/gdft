@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import ctypes
 import json
+import re
 from typing import Any
 
 import numpy as np
@@ -248,6 +249,14 @@ class Mole:
         return len(self._z)
 
     @property
+    def nbas(self) -> int:
+        """Total number of contracted Gaussian basis shells."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        return _build_cint_tables(self).nbas
+
+    @property
     def nao(self) -> int:
         """Total number of atomic orbital basis functions."""
         from ._intor import mol_nao
@@ -262,12 +271,124 @@ class Mole:
         self._ensure_built()
         return mol_nao(self, cart=cart)
 
+    def nao_cart(self) -> int:
+        """Return total number of Cartesian AO basis functions (PySCF convention)."""
+        from ._intor import mol_nao
+
+        self._ensure_built()
+        return mol_nao(self, cart=True)
+
+    def atom_nelec_core(self, atm_id: int) -> int:
+        """Return number of ECP core electrons on atom atm_id."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        idx = int(atm_id)
+        if idx < 0 or idx >= self.natm:
+            raise GDFTValidationError(
+                f"atom index {idx} out of range [0, {self.natm})",
+                code=ffi.GDFT_ERR_PARAM,
+                field="atm_id",
+            )
+        return int(_build_cint_tables(self).ncore[idx])
+
     def intor(self, intor_name: str, comp: int | None = None, hermi: int = 0) -> np.ndarray:
-        """Evaluate 1-electron AO integrals via compiled C11 gdft_int_mat (zero Python loops)."""
+        """Evaluate AO integrals via compiled C11 kernels (zero Python loops)."""
         from ._intor import eval_intor
 
         self._ensure_built()
         return eval_intor(self, intor_name, comp=comp, hermi=hermi)
+
+    def intor_symmetric(self, intor_name: str, comp: int | None = None) -> np.ndarray:
+        """Evaluate a symmetric 1-electron AO integral matrix via compiled C11 kernels."""
+        return self.intor(intor_name, comp=comp, hermi=1)
+
+    def intor_by_shell(
+        self, intor_name: str, shells: tuple[int, ...] | list[int], comp: int | None = None
+    ) -> np.ndarray:
+        """Evaluate a shell block of an AO integral via compiled C11 kernels."""
+        from ._intor import eval_intor_by_shell
+
+        self._ensure_built()
+        return eval_intor_by_shell(self, intor_name, shells, comp=comp)
+
+    def aoslice_by_atom(self) -> np.ndarray:
+        """Return (natm, 4) integer array of [sh0, sh1, ao0, ao1] ranges per atom."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        out = np.zeros((self.natm, 4), dtype=np.int64)
+        for a in range(self.natm):
+            mask = np.nonzero(tbl.sh_atom == a)[0]
+            if len(mask) > 0:
+                sh0 = int(mask[0])
+                sh1 = int(mask[-1]) + 1
+                out[a] = [sh0, sh1, int(tbl.ao_offs[sh0]), int(tbl.ao_offs[sh1])]
+        return out
+
+    def ao_labels(self, fmt: bool = True) -> list[Any]:
+        """Return AO labels matching pyscf.gto.Mole.ao_labels(fmt=...)."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        ang_sym = "spdfghijkl"
+        sph_comp: dict[int, tuple[str, ...]] = {
+            0: ("",),
+            1: ("x", "y", "z"),
+            2: ("xy", "yz", "z^2", "xz", "x2-y2"),
+            3: ("-3", "-2", "-1", "+0", "+1", "+2", "+3"),
+        }
+        cart_comp: dict[int, tuple[str, ...]] = {
+            0: ("",),
+            1: ("x", "y", "z"),
+            2: ("xx", "xy", "xz", "yy", "yz", "zz"),
+            3: ("xxx", "xxy", "xxz", "xyy", "xyz", "xzz", "yyy", "yyz", "yzz", "zzz"),
+        }
+        labels: list[Any] = []
+        n_count: dict[tuple[int, int], int] = {}
+        for sh in range(tbl.nbas):
+            a = int(tbl.sh_atom[sh])
+            ang = int(tbl.sh_l[sh])
+            nctr = int(tbl.sh_nctr[sh])
+            sym = self.atom_symbol(a)
+            lsym = ang_sym[ang] if ang < len(ang_sym) else f"l{ang}"
+            comp_tbl = cart_comp if tbl.use_cart else sph_comp
+            comps = comp_tbl.get(ang)
+            if comps is None:
+                nfn = (ang + 1) * (ang + 2) // 2 if tbl.use_cart else (2 * ang + 1)
+                comps = tuple(str(m) for m in range(nfn))
+            key = (a, ang)
+            base_n = n_count.get(key, ang + 1)
+            entries = [(a, sym, f"{base_n + c}{lsym}", comp) for c in range(nctr) for comp in comps]
+            n_count[key] = base_n + nctr
+            if fmt:
+                labels.extend(f"{ia} {isym} {ish}{ic:<4s}".rstrip() for ia, isym, ish, ic in entries)
+            else:
+                labels.extend(entries)
+        return labels
+
+    def search_ao_label(self, label: str | list[str]) -> np.ndarray:
+        """Return 1D int array of AO indices matching regex pattern(s) (PySCF convention)."""
+        labels = self.ao_labels(fmt=True)
+        patterns = [label] if isinstance(label, str) else list(label)
+        compiled = [re.compile(p) for p in patterns]
+        hits = [i for i, lbl in enumerate(labels) if any(rx.search(lbl) for rx in compiled)]
+        return np.array(hits, dtype=np.int64)
+
+    def spinor_labels(self, fmt: bool = True) -> list[Any]:
+        """Return 2-component spinor AO labels (alpha/beta doubled)."""
+        base = self.ao_labels(fmt=False)
+        out: list[Any] = []
+        for ia, isym, ish, ic in base:
+            if fmt:
+                out.append(f"{ia} {isym} {ish}{ic} a".strip())
+                out.append(f"{ia} {isym} {ish}{ic} b".strip())
+            else:
+                out.append((ia, isym, ish, ic, "a"))
+                out.append((ia, isym, ish, ic, "b"))
+        return out
 
     def tostring(self, format: str = "xyz") -> str:
         """Format molecular geometry in memory as an XYZ or raw string (matching pyscf.gto.Mole.tostring)."""
@@ -420,6 +541,10 @@ class Mole:
     def TDA(self, xc: str = "b3lyp", nstates: int = 3, **kwargs: Any) -> Any:
         mf = self.RKS(xc=xc, **kwargs) if self.spin == 0 else self.UKS(xc=xc, **kwargs)
         return mf.TDA(nstates=nstates)
+
+    def CASSCF(self, ncas: int, nelecas: int | tuple[int, int], **kwargs: Any) -> Any:
+        mf = self.RHF(**kwargs) if self.spin == 0 else self.UHF(**kwargs)
+        return mf.CASSCF(ncas, nelecas)
 
     def Gradients(self, **kwargs: Any) -> Any:
         mf = self.RHF(**kwargs) if self.spin == 0 else self.UHF(**kwargs)

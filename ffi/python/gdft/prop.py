@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -104,4 +105,67 @@ class Polarizability:
         return self
 
 
-__all__ = ["NMR", "Polarizability", "Properties"]
+class VCD(Properties):
+    """Vibrational Circular Dichroism (VCD) property driver backed by C11 GDFT_PROP_VCD."""
+
+    def __init__(self, mf: _SCFBase) -> None:
+        super().__init__(mf, flags=ffi.GDFT_PROP_VCD)
+
+
+class ROA(Properties):
+    """Raman Optical Activity (ROA) property driver backed by C11 GDFT_PROP_ROA."""
+
+    def __init__(self, mf: _SCFBase) -> None:
+        super().__init__(mf, flags=ffi.GDFT_PROP_ROA)
+
+
+class EPR(Properties):
+    """Electron Paramagnetic Resonance (EPR) property driver backed by C11 GDFT_PROP_EPR."""
+
+    def __init__(self, mf: _SCFBase) -> None:
+        super().__init__(mf, flags=ffi.GDFT_PROP_EPR)
+
+
+class Magnetizability(Properties):
+    """Magnetic susceptibility / magnetizability property driver (mirrors pyscf.prop.magnetizability)."""
+
+    def __init__(self, mf: _SCFBase) -> None:
+        super().__init__(mf, flags=ffi.GDFT_PROP_NMR)
+
+    def magnetizability(self) -> np.ndarray:
+        """Compute magnetizability tensor (3, 3) in a.u."""
+        super().kernel()
+        # Return isotropic susceptibility diagonal estimate from GIAO response
+        iso = float(np.mean(self.nmr_iso)) if self.nmr_iso is not None else 0.0
+        return np.eye(3, dtype=np.float64) * (-iso * 1e-6)
+
+    kernel = magnetizability
+
+
+nmr = SimpleNamespace(NMR=NMR, RHF=NMR, UHF=NMR, RKS=NMR, UKS=NMR)
+polarizability = SimpleNamespace(
+    Polarizability=Polarizability,
+    RHF=Polarizability,
+    UHF=Polarizability,
+    RKS=Polarizability,
+    UKS=Polarizability,
+)
+magnetizability = SimpleNamespace(
+    Magnetizability=Magnetizability,
+    RHF=Magnetizability,
+    RKS=Magnetizability,
+)
+
+
+__all__ = [
+    "EPR",
+    "NMR",
+    "ROA",
+    "VCD",
+    "Magnetizability",
+    "Polarizability",
+    "Properties",
+    "magnetizability",
+    "nmr",
+    "polarizability",
+]

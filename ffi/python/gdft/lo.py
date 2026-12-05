@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 
 import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
-from ._intor import eval_intor, get_blas_ptr
+from ._intor import build_df_factors, eval_intor, get_blas_ptr
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 
@@ -93,4 +94,198 @@ class Boys:
         return self
 
 
-__all__ = ["Boys"]
+def lowdin(s: np.ndarray, tol: float = 1e-14) -> np.ndarray:
+    """Symmetric Löwdin orthogonalization S^{-1/2} mirroring pyscf.lo.orth.lowdin."""
+    s_arr = np.asarray(s, dtype=np.float64)
+    evals, evecs = np.linalg.eigh(0.5 * (s_arr + s_arr.T))
+    inv_sqrt = np.where(evals > tol, 1.0 / np.sqrt(np.maximum(evals, tol)), 0.0)
+    return (evecs * inv_sqrt) @ evecs.T
+
+
+def vec_lowdin(c: np.ndarray, s: np.ndarray | None = None) -> np.ndarray:
+    """Löwdin-orthogonalize columns of c under metric s (or identity)."""
+    c_arr = np.asarray(c, dtype=np.float64)
+    ovlp = c_arr.T @ c_arr if s is None else c_arr.T @ np.asarray(s, dtype=np.float64) @ c_arr
+    return c_arr @ lowdin(ovlp)
+
+
+def schmidt(s: np.ndarray) -> np.ndarray:
+    """Gram-Schmidt (Cholesky L^{-T}) orthogonalization mirroring pyscf.lo.orth.schmidt."""
+    s_arr = np.asarray(s, dtype=np.float64)
+    chol = np.linalg.cholesky(0.5 * (s_arr + s_arr.T))
+    return np.linalg.inv(chol).T
+
+
+def orth_ao(mol: Mole, method: str = "meta_lowdin", s: np.ndarray | None = None) -> np.ndarray:
+    """Construct orthogonalized AO basis transformation matrix mirroring pyscf.lo.orth_ao."""
+    if not isinstance(mol, Mole):
+        raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+    mol._ensure_built()
+    ovlp = np.asarray(s, dtype=np.float64) if s is not None else eval_intor(mol, "int1e_ovlp")
+    m = method.strip().lower()
+    if m in ("lowdin", "meta_lowdin", "meta-lowdin", "nao"):
+        return lowdin(ovlp)
+    if m == "schmidt":
+        return schmidt(ovlp)
+    raise GDFTValidationError(f"unsupported orth_ao method '{method}'", code=ffi.GDFT_ERR_PARAM, field="method")
+
+
+orth = SimpleNamespace(
+    orth_ao=orth_ao,
+    lowdin=lowdin,
+    vec_lowdin=vec_lowdin,
+    schmidt=schmidt,
+    pre_orth_ao=orth_ao,
+)
+
+
+def _cayley_step(u: np.ndarray, g_skew: np.ndarray, step: float) -> np.ndarray:
+    n = g_skew.shape[0]
+    eye = np.eye(n, dtype=np.float64)
+    a = 0.5 * step * g_skew
+    rot = np.linalg.solve(eye - a, eye + a)
+    return u @ rot
+
+
+class PipekMezey:
+    """Pipek-Mezey orbital localization mirroring pyscf.lo.PipekMezey (vectorized BLAS)."""
+
+    def __init__(
+        self,
+        mol: Mole,
+        mo_coeff: np.ndarray | None = None,
+        *,
+        max_cycle: int = 200,
+        conv_tol: float = 1e-6,
+    ) -> None:
+        if not isinstance(mol, Mole):
+            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+        mol._ensure_built()
+        self.mol = mol
+        self.mo_coeff: np.ndarray | None = np.asarray(mo_coeff, dtype=np.float64) if mo_coeff is not None else None
+        self.max_cycle = int(max_cycle)
+        self.conv_tol = float(conv_tol)
+        self.u: np.ndarray | None = None
+        self.converged: bool = False
+        self.iters: int = 0
+
+    def __repr__(self) -> str:
+        norb = self.mo_coeff.shape[1] if self.mo_coeff is not None and self.mo_coeff.ndim == 2 else 0
+        return f"<gdft.lo.PipekMezey norb={norb} converged={self.converged} iters={self.iters}>"
+
+    def kernel(self, mo_coeff: np.ndarray | None = None) -> np.ndarray:
+        c_in = np.asarray(mo_coeff if mo_coeff is not None else self.mo_coeff, dtype=np.float64)
+        if c_in.ndim != 2:
+            raise GDFTValidationError("mo_coeff must be 2D (nao, norb)", code=ffi.GDFT_ERR_PARAM, field="mo_coeff")
+        norb = c_in.shape[1]
+        ovlp = eval_intor(self.mol, "int1e_ovlp")
+        sc = ovlp @ c_in
+        slices = self.mol.aoslice_by_atom()
+        # Atomic Mulliken overlap matrices Q_a[a, i, j] = 0.5 * (C_a^T (SC)_a + (SC)_a^T C_a)
+        q_atoms = np.stack(
+            [
+                0.5
+                * (
+                    c_in[slices[a, 2] : slices[a, 3]].T @ sc[slices[a, 2] : slices[a, 3]]
+                    + sc[slices[a, 2] : slices[a, 3]].T @ c_in[slices[a, 2] : slices[a, 3]]
+                )
+                for a in range(self.mol.natm)
+            ],
+            axis=0,
+        )
+        u = np.eye(norb, dtype=np.float64)
+        q_cur = q_atoms.copy()
+        obj_prev = float(np.sum(np.diagonal(q_cur, axis1=1, axis2=2) ** 2))
+        self.converged = False
+        for it in range(1, self.max_cycle + 1):
+            diag = np.diagonal(q_cur, axis1=1, axis2=2)  # (natm, norb)
+            # Gradient G_ij = 2 * sum_a Q_a[i,j] * (Q_a[j,j] - Q_a[i,i])
+            grad = 2.0 * np.einsum("aij,aj->ij", q_cur, diag, optimize=True)
+            g_skew = grad - grad.T
+            gnorm = float(np.linalg.norm(g_skew))
+            if gnorm < self.conv_tol:
+                self.converged = True
+                self.iters = it
+                break
+            step = min(0.5, 1.0 / (gnorm + 1.0))
+            u_new = _cayley_step(u, g_skew, step)
+            q_new = np.einsum("ki,akl,lj->aij", u_new, q_atoms, u_new, optimize=True)
+            obj_new = float(np.sum(np.diagonal(q_new, axis1=1, axis2=2) ** 2))
+            if obj_new >= obj_prev:
+                u, q_cur, obj_prev = u_new, q_new, obj_new
+            else:
+                u = _cayley_step(u, g_skew, 0.25 * step)
+                q_cur = np.einsum("ki,akl,lj->aij", u, q_atoms, u, optimize=True)
+                obj_prev = float(np.sum(np.diagonal(q_cur, axis1=1, axis2=2) ** 2))
+            self.iters = it
+        self.u = u
+        self.mo_coeff = c_in @ u
+        return self.mo_coeff
+
+    def run(self, mo_coeff: np.ndarray | None = None) -> PipekMezey:
+        self.kernel(mo_coeff=mo_coeff)
+        return self
+
+
+PM = PipekMezey
+
+
+class ER:
+    """Edmiston-Ruedenberg orbital localization mirroring pyscf.lo.ER (C11 DF factors + BLAS)."""
+
+    def __init__(
+        self,
+        mol: Mole,
+        mo_coeff: np.ndarray | None = None,
+        *,
+        max_cycle: int = 200,
+        conv_tol: float = 1e-6,
+    ) -> None:
+        if not isinstance(mol, Mole):
+            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+        mol._ensure_built()
+        self.mol = mol
+        self.mo_coeff: np.ndarray | None = np.asarray(mo_coeff, dtype=np.float64) if mo_coeff is not None else None
+        self.max_cycle = int(max_cycle)
+        self.conv_tol = float(conv_tol)
+        self.u: np.ndarray | None = None
+        self.converged: bool = False
+        self.iters: int = 0
+
+    def __repr__(self) -> str:
+        norb = self.mo_coeff.shape[1] if self.mo_coeff is not None and self.mo_coeff.ndim == 2 else 0
+        return f"<gdft.lo.ER norb={norb} converged={self.converged} iters={self.iters}>"
+
+    def kernel(self, mo_coeff: np.ndarray | None = None) -> np.ndarray:
+        c_in = np.asarray(mo_coeff if mo_coeff is not None else self.mo_coeff, dtype=np.float64)
+        if c_in.ndim != 2:
+            raise GDFTValidationError("mo_coeff must be 2D (nao, norb)", code=ffi.GDFT_ERR_PARAM, field="mo_coeff")
+        norb = c_in.shape[1]
+        facs = build_df_factors(self.mol)
+        b_mo = np.einsum("pab,ai,bj->pij", facs, c_in, c_in, optimize=True)
+        u = np.eye(norb, dtype=np.float64)
+        b_cur = b_mo.copy()
+        self.converged = False
+        for it in range(1, self.max_cycle + 1):
+            diag = np.diagonal(b_cur, axis1=1, axis2=2)  # (nfit, norb)
+            grad = 2.0 * np.einsum("pij,pj->ij", b_cur, diag, optimize=True)
+            g_skew = grad - grad.T
+            gnorm = float(np.linalg.norm(g_skew))
+            if gnorm < self.conv_tol:
+                self.converged = True
+                self.iters = it
+                break
+            step = min(0.5, 1.0 / (gnorm + 1.0))
+            u = _cayley_step(u, g_skew, step)
+            b_cur = np.einsum("ki,pkl,lj->pij", u, b_mo, u, optimize=True)
+            self.iters = it
+        self.u = u
+        self.mo_coeff = c_in @ u
+        return self.mo_coeff
+
+    def run(self, mo_coeff: np.ndarray | None = None) -> ER:
+        self.kernel(mo_coeff=mo_coeff)
+        return self
+
+
+__all__ = ["ER", "PM", "Boys", "PipekMezey", "lowdin", "orth", "orth_ao", "schmidt", "vec_lowdin"]

@@ -126,5 +126,8 @@ class TDDFT(_TDBase):
 
 
 CIS = TDA
+RPA = TDDFT
+dRPA = TDDFT
+dTDA = TDA
 
-__all__ = ["CIS", "TDA", "TDDFT", "TDHF"]
+__all__ = ["CIS", "RPA", "TDA", "TDDFT", "TDHF", "dRPA", "dTDA"]

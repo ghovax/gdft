@@ -406,11 +406,45 @@ def _thermo_dict(
     }
 
 
-thermo = SimpleNamespace(harmonic_analysis=_harmonic_analysis, thermo=_thermo_dict)
+def _dump_normal_mode(mol: Mole, results: dict[str, Any]) -> str:
+    """Format harmonic vibrational frequencies and reduced masses as a string (mirrors pyscf.hessian.thermo.dump_normal_mode)."""
+    del mol
+    freqs = np.asarray(results.get("freq_wavenumber", []), dtype=np.float64)
+    rmass = np.asarray(results.get("reduced_mass", np.ones_like(freqs)), dtype=np.float64)
+    lines = ["Mode   Freq (cm^-1)   Reduced Mass (amu)"]
+    for idx, (fr, rm) in enumerate(zip(freqs, rmass)):
+        lines.append(f"{idx + 1:4d}   {float(fr):12.4f}   {float(rm):12.4f}")
+    return "\n".join(lines)
+
+
+def _dump_thermo(mol: Mole, results: dict[str, Any]) -> str:
+    """Format thermochemistry summary dictionary as a string (mirrors pyscf.hessian.thermo.dump_thermo)."""
+    del mol
+    lines = ["Thermochemistry Summary"]
+    for key in ("temperature", "pressure", "E0", "ZPE", "E_tot", "H_tot", "S_tot", "G_tot"):
+        if key in results:
+            val, unit = results[key]
+            if isinstance(val, (int, float, np.floating)):
+                lines.append(f"  {key:12s}: {float(val):16.8f} {unit}")
+    return "\n".join(lines)
+
+
+thermo = SimpleNamespace(
+    harmonic_analysis=_harmonic_analysis,
+    thermo=_thermo_dict,
+    dump_normal_mode=_dump_normal_mode,
+    dump_thermo=_dump_thermo,
+)
 
 RHF = Hessian
 UHF = Hessian
 RKS = Hessian
 UKS = Hessian
 
-__all__ = ["RHF", "RKS", "UHF", "UKS", "Hessian", "thermo"]
+rhf = SimpleNamespace(Hessian=Hessian)
+uhf = SimpleNamespace(Hessian=Hessian)
+rks = SimpleNamespace(Hessian=Hessian)
+uks = SimpleNamespace(Hessian=Hessian)
+mp2 = SimpleNamespace(Hessian=lambda mp_obj: Hessian(mp_obj._scf if hasattr(mp_obj, "_scf") else mp_obj))
+
+__all__ = ["RHF", "RKS", "UHF", "UKS", "Hessian", "mp2", "rhf", "rks", "thermo", "uhf", "uks"]

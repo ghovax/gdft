@@ -41,6 +41,11 @@ class _CintTables:
     bas: np.ndarray
     env: np.ndarray
     ao_offs: np.ndarray
+    ncore: np.ndarray
+    sh_atom: np.ndarray
+    sh_l: np.ndarray
+    sh_nctr: np.ndarray
+    use_cart: bool
     ci: ffi.gdft_cint
     bl: Any
 
@@ -128,11 +133,16 @@ def _build_cint_tables(mol: Mole, *, cart: bool | None = None) -> _CintTables:
         bas = np.zeros(nbas * _BAS_SLOTS, dtype=np.int32)
         env = np.zeros(_PTR_ENV_START + 3 * natm + nprim_tot + ncoeff_tot + 64, dtype=np.float64)
         ao_offs = np.zeros(nbas + 1, dtype=np.int64)
+        ncore_arr = np.zeros(natm, dtype=np.int32)
+        sh_atom = np.zeros(nbas, dtype=np.int32)
+        sh_l = np.zeros(nbas, dtype=np.int32)
+        sh_nctr = np.zeros(nbas, dtype=np.int32)
 
         off = _PTR_ENV_START
         for a in range(natm):
             eb = elem_map[int(z_arr[a])]
             ncore = int(eb.ecp.contents.ncore) if bool(eb.ecp) else 0
+            ncore_arr[a] = ncore
             zval = 0 if int(ghost_arr[a]) else (int(z_arr[a]) - ncore)
             atm[a * _ATM_SLOTS + _CHARGE_OF] = zval
             atm[a * _ATM_SLOTS + _PTR_COORD] = off
@@ -148,6 +158,9 @@ def _build_cint_tables(mol: Mole, *, cart: bool | None = None) -> _CintTables:
                 npr = int(sh.nprim)
                 nct = int(sh.nctr)
                 ang = int(sh.l)
+                sh_atom[sh_idx] = a
+                sh_l[sh_idx] = ang
+                sh_nctr[sh_idx] = nct
                 bas[sh_idx * _BAS_SLOTS + _ATOM_OF] = a
                 bas[sh_idx * _BAS_SLOTS + _ANG_OF] = ang
                 bas[sh_idx * _BAS_SLOTS + _NPRIM_OF] = npr
@@ -175,6 +188,11 @@ def _build_cint_tables(mol: Mole, *, cart: bool | None = None) -> _CintTables:
             bas=bas,
             env=env,
             ao_offs=ao_offs,
+            ncore=ncore_arr,
+            sh_atom=sh_atom,
+            sh_l=sh_l,
+            sh_nctr=sh_nctr,
+            use_cart=use_cart,
             ci=ci_copy,
             bl=bl_ptr,
         )
@@ -199,25 +217,35 @@ _INTOR_MAP: dict[str, tuple[str, int, int]] = {
     "int1e_r": ("r", 3, 0),
     "int1e_rr": ("rr", 9, 0),
     "int1e_rinv": ("rinv", 1, 1),
+    "int1e_pnucp": ("pnucp", 1, 1),
+    "int1e_ipovlp": ("ipovlp", 3, 0),
+    "int1e_ipkin": ("ipkin", 3, 0),
+    "int1e_ipnuc": ("ipnuc", 3, 0),
+    "int1e_iprinv": ("iprinv", 3, 0),
+    "int1e_rxp": ("rxp", 3, 0),
+    "int1e_giao_irjxp": ("giao_irjxp", 3, 0),
 }
 
 
-def eval_intor(mol: Mole, intor_name: str, *, comp: int | None = None, hermi: int = 0) -> np.ndarray:
-    """Evaluate a 1-electron AO integral matrix via compiled C11 gdft_int_mat."""
+def _parse_intor_name(intor_name: str) -> tuple[str, bool | None]:
     raw = intor_name.strip().lower()
-    cart_override: bool | None = None
     if raw.endswith("_cart"):
-        cart_override = True
-        base = raw[:-5]
-    elif raw.endswith("_sph"):
-        cart_override = False
-        base = raw[:-4]
-    else:
-        base = raw
+        return raw[:-5], True
+    if raw.endswith("_sph"):
+        return raw[:-4], False
+    return raw, None
+
+
+def eval_intor(mol: Mole, intor_name: str, *, comp: int | None = None, hermi: int = 0) -> np.ndarray:
+    """Evaluate a 1-electron AO integral matrix (or int2e ERI tensor) via compiled C11 kernels."""
+    base, cart_override = _parse_intor_name(intor_name)
+    if base == "int2e":
+        facs = build_df_factors(mol, cart=cart_override)
+        return np.einsum("pij,pkl->ijkl", facs, facs, optimize=True)
 
     spec = _INTOR_MAP.get(base)
     if spec is None:
-        supported = ", ".join(sorted(_INTOR_MAP))
+        supported = ", ".join(sorted([*_INTOR_MAP, "int2e"]))
         raise GDFTValidationError(
             f"unsupported integral '{intor_name}' (supported: {supported})",
             code=ffi.GDFT_ERR_PARAM,
@@ -267,4 +295,237 @@ def eval_intor(mol: Mole, intor_name: str, *, comp: int | None = None, hermi: in
     return out[0] if ncomp == 1 else out
 
 
-__all__ = ["eval_intor", "get_blas_ptr", "mol_nao"]
+def eval_intor_by_shell(
+    mol: Mole,
+    intor_name: str,
+    shells: tuple[int, ...] | list[int],
+    *,
+    comp: int | None = None,
+) -> np.ndarray:
+    """Evaluate a single shell block of a 1-electron or 2-electron integral via C11."""
+    base, cart_override = _parse_intor_name(intor_name)
+    tbl = _build_cint_tables(mol, cart=cart_override)
+    sh_list = [int(s) for s in shells]
+    for s in sh_list:
+        if s < 0 or s >= tbl.nbas:
+            raise GDFTValidationError(
+                f"shell index {s} out of range [0, {tbl.nbas})",
+                code=ffi.GDFT_ERR_PARAM,
+                field="shells",
+            )
+    if base == "int2e":
+        if len(sh_list) != 4:
+            raise GDFTValidationError("int2e requires 4 shell indices", code=ffi.GDFT_ERR_PARAM, field="shells")
+        i, j, k, l_idx = sh_list
+        facs = build_df_factors(mol, cart=cart_override)
+        bi = slice(int(tbl.ao_offs[i]), int(tbl.ao_offs[i + 1]))
+        bj = slice(int(tbl.ao_offs[j]), int(tbl.ao_offs[j + 1]))
+        bk = slice(int(tbl.ao_offs[k]), int(tbl.ao_offs[k + 1]))
+        bl = slice(int(tbl.ao_offs[l_idx]), int(tbl.ao_offs[l_idx + 1]))
+        return np.einsum("pij,pkl->ijkl", facs[:, bi, bj], facs[:, bk, bl], optimize=True)
+
+    if len(sh_list) != 2:
+        raise GDFTValidationError(
+            "1-electron integral requires 2 shell indices", code=ffi.GDFT_ERR_PARAM, field="shells"
+        )
+    i, j = sh_list
+    full = eval_intor(mol, intor_name, comp=comp)
+    bi = slice(int(tbl.ao_offs[i]), int(tbl.ao_offs[i + 1]))
+    bj = slice(int(tbl.ao_offs[j]), int(tbl.ao_offs[j + 1]))
+    return np.ascontiguousarray(full[..., bi, bj])
+
+
+def build_df_factors(
+    mol: Mole,
+    *,
+    auxbasis: str | None = None,
+    cart: bool | None = None,
+    tol: float = 1e-12,
+    metric_tol: float = 1e-10,
+) -> np.ndarray:
+    """Build Cholesky density-fitting 3-center factors (nfit, nao, nao) via C11 gdft_df_make."""
+    job, fn_handle, lib16, _keep = _init_c_job(mol, cart=cart)
+    lib = require_lib_gdft()
+    auto_elems: list[ffi.gdft_elem] = []
+    try:
+        use_cart = bool(job.cartd)
+        basis_name = job.basis
+        elem_map: dict[int, ffi.gdft_elem] = {}
+        for idx in range(int(job.nelem)):
+            eb = job.elems[idx]
+            if eb.basis == basis_name:
+                elem_map[int(eb.z)] = eb
+
+        # Build AutoAux fitting shells per unique element via C11 gdft_autoaux_build
+        aux_map: dict[int, ffi.gdft_elem] = {}
+        for z_val in sorted({int(z) for z in mol._z}):
+            eb = elem_map.get(z_val)
+            if eb is None:
+                raise GDFTValidationError(
+                    f"basis '{mol.basis}' has no definition for Z={z_val}",
+                    code=ffi.GDFT_ERR_BASIS,
+                    field="basis",
+                )
+            aux_eb = ffi.gdft_elem()
+            rc = lib.gdft_autoaux_build(ctypes.byref(eb), ctypes.byref(aux_eb))
+            if rc != 0:
+                raise GDFTError(f"gdft_autoaux_build failed for Z={z_val} (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
+            auto_elems.append(aux_eb)
+            aux_map[z_val] = aux_eb
+
+        natm = int(mol.natm)
+        z_arr = mol._z
+        xyz_arr = mol._xyz_bohr
+        ghost_arr = mol._ghost
+
+        norb_sh = 0
+        naux_sh = 0
+        nprim_tot = 0
+        ncoeff_tot = 0
+        for a in range(natm):
+            eb = elem_map[int(z_arr[a])]
+            aeb = aux_map[int(z_arr[a])]
+            norb_sh += int(eb.nshell)
+            naux_sh += int(aeb.nshell)
+            for s in range(int(eb.nshell)):
+                sh = eb.shs[s]
+                nprim_tot += int(sh.nprim)
+                ncoeff_tot += int(sh.nprim) * int(sh.nctr)
+            for s in range(int(aeb.nshell)):
+                sh = aeb.shs[s]
+                nprim_tot += int(sh.nprim)
+                ncoeff_tot += int(sh.nprim) * int(sh.nctr)
+
+        nbas_tot = norb_sh + naux_sh
+        atm = np.zeros(natm * _ATM_SLOTS, dtype=np.int32)
+        bas = np.zeros(nbas_tot * _BAS_SLOTS, dtype=np.int32)
+        env = np.zeros(_PTR_ENV_START + 3 * natm + nprim_tot + ncoeff_tot + 64, dtype=np.float64)
+        offs = np.zeros(nbas_tot + 1, dtype=np.int64)
+
+        off = _PTR_ENV_START
+        for a in range(natm):
+            eb = elem_map[int(z_arr[a])]
+            ncore = int(eb.ecp.contents.ncore) if bool(eb.ecp) else 0
+            zval = 0 if int(ghost_arr[a]) else (int(z_arr[a]) - ncore)
+            atm[a * _ATM_SLOTS + _CHARGE_OF] = zval
+            atm[a * _ATM_SLOTS + _PTR_COORD] = off
+            env[off : off + 3] = xyz_arr[a]
+            off += 3
+
+        sh_idx = 0
+        ao_cur = 0
+        for a in range(natm):
+            eb = elem_map[int(z_arr[a])]
+            for s in range(int(eb.nshell)):
+                sh = eb.shs[s]
+                npr, nct, ang = int(sh.nprim), int(sh.nctr), int(sh.l)
+                bas[sh_idx * _BAS_SLOTS + _ATOM_OF] = a
+                bas[sh_idx * _BAS_SLOTS + _ANG_OF] = ang
+                bas[sh_idx * _BAS_SLOTS + _NPRIM_OF] = npr
+                bas[sh_idx * _BAS_SLOTS + _NCTR_OF] = nct
+                bas[sh_idx * _BAS_SLOTS + _PTR_EXP] = off
+                env[off : off + npr] = np.ctypeslib.as_array(sh.expn, shape=(npr,))
+                off += npr
+                bas[sh_idx * _BAS_SLOTS + _PTR_COEFF] = off
+                nc = npr * nct
+                env[off : off + nc] = np.ctypeslib.as_array(sh.coeffs, shape=(nc,))
+                off += nc
+                offs[sh_idx] = ao_cur
+                ao_cur += nct * _nfn(ang, use_cart)
+                sh_idx += 1
+        nao = ao_cur
+        for a in range(natm):
+            aeb = aux_map[int(z_arr[a])]
+            for s in range(int(aeb.nshell)):
+                sh = aeb.shs[s]
+                npr, nct, ang = int(sh.nprim), int(sh.nctr), int(sh.l)
+                bas[sh_idx * _BAS_SLOTS + _ATOM_OF] = a
+                bas[sh_idx * _BAS_SLOTS + _ANG_OF] = ang
+                bas[sh_idx * _BAS_SLOTS + _NPRIM_OF] = npr
+                bas[sh_idx * _BAS_SLOTS + _NCTR_OF] = nct
+                bas[sh_idx * _BAS_SLOTS + _PTR_EXP] = off
+                env[off : off + npr] = np.ctypeslib.as_array(sh.expn, shape=(npr,))
+                off += npr
+                bas[sh_idx * _BAS_SLOTS + _PTR_COEFF] = off
+                nc = npr * nct
+                env[off : off + nc] = np.ctypeslib.as_array(sh.coeffs, shape=(nc,))
+                off += nc
+                offs[sh_idx] = ao_cur
+                ao_cur += nct * _nfn(ang, use_cart)
+                sh_idx += 1
+        offs[nbas_tot] = ao_cur
+
+        ci = job.ci.contents
+        atm_p = atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        bas_p = bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        env_p = env.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        offs_p = offs.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
+
+        w4 = int(lib.gdft_query_work(int(ci.eri), 4, atm_p, natm, bas_p, norb_sh, env_p))
+        w2 = int(lib.gdft_query_work(int(ci.eri2c), 2, atm_p, natm, bas_p, nbas_tot, env_p))
+        w3 = int(lib.gdft_query_work(int(ci.eri3c), 3, atm_p, natm, bas_p, nbas_tot, env_p))
+
+        sh0_idx, sh1_idx = np.triu_indices(norb_sh)
+        sh0 = np.ascontiguousarray(sh0_idx, dtype=np.int64)
+        sh1 = np.ascontiguousarray(sh1_idx, dtype=np.int64)
+        npairs = len(sh0)
+        schwarz = np.zeros((norb_sh, norb_sh), dtype=np.float64)
+        lib.gdft_schwarz(
+            int(ci.eri),
+            0,
+            w4,
+            schwarz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            offs_p,
+            sh0.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            sh1.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            npairs,
+            norb_sh,
+            atm_p,
+            natm,
+            bas_p,
+            norb_sh,
+            env_p,
+            0,
+        )
+
+        mf_c = ffi.gdft_metfac()
+        store_p = ctypes.POINTER(ctypes.c_double)()
+        nfit = int(
+            lib.gdft_df_make(
+                job.bl,
+                int(ci.eri2c),
+                w2,
+                int(ci.eri3c),
+                0,
+                w3,
+                offs_p,
+                norb_sh,
+                schwarz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                float(tol),
+                float(metric_tol),
+                atm_p,
+                natm,
+                bas_p,
+                nbas_tot,
+                env_p,
+                0,
+                ctypes.byref(mf_c),
+                ctypes.byref(store_p),
+                0,
+            )
+        )
+        if nfit <= 0 or not store_p:
+            raise GDFTError("gdft_df_make failed to construct density-fitting factors", code=ffi.GDFT_ERR_RUNTIME)
+        try:
+            arr = np.ctypeslib.as_array(store_p, shape=(nfit, nao, nao)).copy()
+        finally:
+            lib.gdft_big_free(store_p)
+            lib.gdft_metfac_free(ctypes.byref(mf_c))
+        return arr
+    finally:
+        for aeb in auto_elems:
+            lib.gdft_autoaux_free(ctypes.byref(aeb))
+        lib16.g16_func_close(fn_handle)
+
+
+__all__ = ["build_df_factors", "eval_intor", "eval_intor_by_shell", "get_blas_ptr", "mol_nao"]

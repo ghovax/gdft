@@ -1,0 +1,141 @@
+"""Periodic unit cell specification mirroring pyscf.pbc.gto."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from .. import _ffi as ffi
+from .._bridge import BOHR_PER_ANG
+from ..errors import GDFTValidationError
+from ..gto import Mole
+
+
+def _parse_lattice(a: Any, unit: str) -> np.ndarray:
+    scale = BOHR_PER_ANG if unit.strip().lower().startswith("a") else 1.0
+    if isinstance(a, str):
+        rows = [
+            [float(tok) for tok in line.replace(",", " ").split()]
+            for line in a.replace(";", "\n").splitlines()
+            if line.strip()
+        ]
+        arr = np.asarray(rows, dtype=np.float64)
+    else:
+        arr = np.asarray(a, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 3 or arr.shape[0] not in (1, 2, 3):
+        raise GDFTValidationError(
+            "lattice vectors 'a' must have shape (1..3, 3)",
+            code=ffi.GDFT_ERR_PARAM,
+            field="a",
+        )
+    return np.ascontiguousarray(arr * scale, dtype=np.float64)
+
+
+class Cell(Mole):
+    """Periodic unit cell mirroring pyscf.pbc.gto.Cell (backed by C11 gdft_pbc_run)."""
+
+    def __init__(
+        self,
+        atom: Any = "",
+        a: Any = None,
+        basis: str = "sto-3g",
+        *,
+        charge: int = 0,
+        spin: int = 0,
+        unit: str = "Angstrom",
+        dimension: int | None = None,
+        pbc_nk: int = 1,
+        cart: bool = False,
+        ecp: str | None = None,
+        verbose: int = 0,
+    ) -> None:
+        super().__init__(
+            atom=atom,
+            basis=basis,
+            charge=charge,
+            spin=spin,
+            unit=unit,
+            symmetry=False,
+            cart=cart,
+            ecp=ecp,
+            verbose=verbose,
+        )
+        self.a = a if a is not None else np.eye(3, dtype=np.float64) * 10.0
+        self.dimension = dimension
+        self.pbc_nk = int(pbc_nk)
+        self._a_bohr = np.zeros((3, 3), dtype=np.float64)
+        self._n_tv = 0
+
+    def build(self, **kwargs: Any) -> Cell:
+        if "a" in kwargs:
+            self.a = kwargs.pop("a")
+        if "dimension" in kwargs:
+            self.dimension = kwargs.pop("dimension")
+        if "pbc_nk" in kwargs:
+            self.pbc_nk = int(kwargs.pop("pbc_nk"))
+        super().build(**kwargs)
+        lat = _parse_lattice(self.a, self.unit)
+        self._n_tv = int(self.dimension) if self.dimension is not None else int(lat.shape[0])
+        if self._n_tv < 1 or self._n_tv > 3 or self._n_tv > lat.shape[0]:
+            raise GDFTValidationError("dimension must be in 1..len(a)", code=ffi.GDFT_ERR_PARAM, field="dimension")
+        self._a_bohr = lat[: self._n_tv].copy()
+        return self
+
+    def lattice_vectors(self) -> np.ndarray:
+        """Return periodic lattice vectors in Bohr, shape (dimension, 3)."""
+        self._ensure_built()
+        return self._a_bohr.copy()
+
+    @property
+    def vol(self) -> float:
+        """Unit cell volume (3D), area (2D), or length (1D) in atomic units."""
+        self._ensure_built()
+        if self._n_tv == 3:
+            return float(abs(np.linalg.det(self._a_bohr)))
+        if self._n_tv == 2:
+            return float(np.linalg.norm(np.cross(self._a_bohr[0], self._a_bohr[1])))
+        return float(np.linalg.norm(self._a_bohr[0]))
+
+    def reciprocal_vectors(self) -> np.ndarray:
+        """Return reciprocal lattice vectors b = 2*pi * (a^{-1})^T in Bohr^{-1}."""
+        self._ensure_built()
+        if self._n_tv == 3:
+            return 2.0 * np.pi * np.linalg.inv(self._a_bohr).T
+        gram = self._a_bohr @ self._a_bohr.T
+        return 2.0 * np.pi * (np.linalg.inv(gram) @ self._a_bohr)
+
+    def make_kpts(self, nks: tuple[int, ...] | list[int]) -> np.ndarray:
+        """Build a uniform Gamma-centered k-point mesh in Cartesian reciprocal coordinates (Bohr^-1)."""
+        self._ensure_built()
+        counts = [int(n) for n in nks]
+        if len(counts) != self._n_tv:
+            counts = counts[: self._n_tv] + [1] * max(0, self._n_tv - len(counts))
+        grids = [np.arange(n, dtype=np.float64) / max(n, 1) for n in counts]
+        mesh = np.meshgrid(*grids, indexing="ij")
+        scaled = np.stack([g.ravel() for g in mesh], axis=1)
+        return scaled @ self.reciprocal_vectors()
+
+    def _to_c_spec(self) -> tuple[ffi.gdft_mol_spec, list[Any]]:
+        spec, keep = super()._to_c_spec()
+        spec.n_tv = int(self._n_tv)
+        spec.pbc_nk = int(max(1, self.pbc_nk))
+        flat = self._a_bohr.reshape(-1)
+        for i in range(min(len(flat), 9)):
+            spec.tv[i] = float(flat[i])
+        return spec, keep
+
+    def to_dict(self) -> dict[str, Any]:
+        d = super().to_dict()
+        d["a"] = self.lattice_vectors().tolist()
+        d["dimension"] = int(self._n_tv)
+        d["pbc_nk"] = int(self.pbc_nk)
+        return d
+
+
+def M(**kwargs: Any) -> Cell:
+    """Build and return a validated periodic Cell (exact mirror of pyscf.pbc.gto.M)."""
+    return Cell(**kwargs).build()
+
+
+__all__ = ["Cell", "M"]

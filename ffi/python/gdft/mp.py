@@ -76,4 +76,8 @@ def DFMP2(mf: _SCFBase, *, frozen: int = 0, auxbasis: str | None = None) -> MP2:
     return MP2(mf, frozen=frozen, density_fit=True, auxbasis=auxbasis)
 
 
-__all__ = ["DFMP2", "MP2", "RMP2", "UMP2"]
+DFRMP2 = DFMP2
+DFUMP2 = DFMP2
+
+
+__all__ = ["DFMP2", "DFRMP2", "DFUMP2", "MP2", "RMP2", "UMP2"]
