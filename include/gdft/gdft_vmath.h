@@ -271,3 +271,98 @@ __attribute__((always_inline)) static inline double gdft_cbrt_d(double val) {
     r *= (r3 + 2.0 * val) / (2.0 * r3 + val);
     return subnormal ? r * 3.814697265625e-6 : r; /* 2^-18 */
 }
+
+#include <math.h>
+/* Native double-precision SIMD vector math kernels (AVX-512 / AVX2 / ARM64 NEON, zero scalar unpack). */
+#if defined(__AVX512F__)
+#include <immintrin.h>
+#elif defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
+static inline void gdft_vexp_d(int64_t n, const double *restrict x, double *restrict out) {
+    int64_t i = 0;
+#if defined(__AVX512F__)
+    const __m512d inv_ln2 = _mm512_set1_pd(1.44269504088896340736);
+    const __m512d ln2_hi  = _mm512_set1_pd(6.93147180369123816490e-1);
+    const __m512d ln2_lo  = _mm512_set1_pd(1.90821492927058770002e-10);
+    const __m512d c1 = _mm512_set1_pd(1.0);
+    const __m512d c2 = _mm512_set1_pd(0.5);
+    const __m512d c3 = _mm512_set1_pd(1.66666666666666657415e-1);
+    const __m512d c4 = _mm512_set1_pd(4.16666666666666643537e-2);
+    const __m512d c5 = _mm512_set1_pd(8.33333333333333321769e-3);
+    const __m512d c6 = _mm512_set1_pd(1.38888888888888894190e-3);
+    const __m512d lo_cl = _mm512_set1_pd(-700.0), hi_cl = _mm512_set1_pd(700.0);
+    const __m512i bias = _mm512_set1_epi64(1023);
+    for (; i + 8 <= n; i += 8) {
+        __m512d xv = _mm512_min_pd(_mm512_max_pd(_mm512_loadu_pd(x + i), lo_cl), hi_cl);
+        __m512d kf = _mm512_roundscale_pd(_mm512_mul_pd(xv, inv_ln2), _MM_FROUND_TO_NEAREST_INT);
+        __m512d r = _mm512_fnmadd_pd(kf, ln2_lo, _mm512_fnmadd_pd(kf, ln2_hi, xv));
+        __m512d p = _mm512_fmadd_pd(c6, r, c5);
+        p = _mm512_fmadd_pd(p, r, c4);
+        p = _mm512_fmadd_pd(p, r, c3);
+        p = _mm512_fmadd_pd(p, r, c2);
+        p = _mm512_fmadd_pd(p, r, c1);
+        p = _mm512_fmadd_pd(p, r, c1);
+        __m512i ki = _mm512_cvtpd_epi64(kf);
+        __m512d pow2k = _mm512_castsi512_pd(_mm512_slli_epi64(_mm512_add_epi64(ki, bias), 52));
+        _mm512_storeu_pd(out + i, _mm512_mul_pd(p, pow2k));
+    }
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    const float64x2_t inv_ln2 = vdupq_n_f64(1.44269504088896340736);
+    const float64x2_t ln2_hi  = vdupq_n_f64(6.93147180369123816490e-1);
+    const float64x2_t ln2_lo  = vdupq_n_f64(1.90821492927058770002e-10);
+    const float64x2_t c1 = vdupq_n_f64(1.0);
+    const float64x2_t c2 = vdupq_n_f64(0.5);
+    const float64x2_t c3 = vdupq_n_f64(1.66666666666666657415e-1);
+    const float64x2_t c4 = vdupq_n_f64(4.16666666666666643537e-2);
+    const float64x2_t c5 = vdupq_n_f64(8.33333333333333321769e-3);
+    const float64x2_t c6 = vdupq_n_f64(1.38888888888888894190e-3);
+    const float64x2_t c7 = vdupq_n_f64(1.98412698412698412698e-4);
+    const float64x2_t lo_cl = vdupq_n_f64(-700.0), hi_cl = vdupq_n_f64(700.0);
+    const int64x2_t bias = vdupq_n_s64(1023);
+    for (; i + 2 <= n; i += 2) {
+        float64x2_t xv = vminq_f64(vmaxq_f64(vld1q_f64(x + i), lo_cl), hi_cl);
+        float64x2_t kf = vrndnq_f64(vmulq_f64(xv, inv_ln2));
+        float64x2_t r = vfmsq_f64(vfmsq_f64(xv, kf, ln2_hi), kf, ln2_lo);
+        float64x2_t p = vfmaq_f64(c6, c7, r);
+        p = vfmaq_f64(c5, p, r);
+        p = vfmaq_f64(c4, p, r);
+        p = vfmaq_f64(c3, p, r);
+        p = vfmaq_f64(c2, p, r);
+        p = vfmaq_f64(c1, p, r);
+        p = vfmaq_f64(c1, p, r);
+        int64x2_t ki = vcvtq_s64_f64(kf);
+        float64x2_t pow2k = vreinterpretq_f64_s64(vshlq_n_s64(vaddq_s64(ki, bias), 52));
+        vst1q_f64(out + i, vmulq_f64(p, pow2k));
+    }
+#endif
+    for (; i < n; i++)
+        out[i] = exp(x[i]);
+}
+
+static inline void gdft_vboys0_d(int64_t n, const double *restrict T, double *restrict out) {
+    int64_t i = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    const float64x2_t half_sqrt_pi = vdupq_n_f64(0.88622692545275801365);
+    const float64x2_t t_big = vdupq_n_f64(30.0);
+    for (; i + 2 <= n; i += 2) {
+        float64x2_t tv = vld1q_f64(T + i);
+        uint64x2_t is_big = vcgeq_f64(tv, t_big);
+        if (vgetq_lane_u64(is_big, 0) && vgetq_lane_u64(is_big, 1)) {
+            float64x2_t res = vdivq_f64(half_sqrt_pi, vsqrtq_f64(tv));
+            vst1q_f64(out + i, res);
+            continue;
+        }
+        const double t0 = T[i], t1 = T[i + 1];
+        out[i] = (t0 < 1e-8) ? (1.0 - t0 / 3.0 + t0 * t0 / 10.0) : (0.88622692545275801365 * erf(sqrt(t0)) / sqrt(t0));
+        out[i + 1] = (t1 < 1e-8) ? (1.0 - t1 / 3.0 + t1 * t1 / 10.0) : (0.88622692545275801365 * erf(sqrt(t1)) / sqrt(t1));
+    }
+#endif
+    for (; i < n; i++) {
+        const double t = T[i];
+        out[i] = (t < 1e-8) ? (1.0 - t / 3.0 + t * t / 10.0) : (0.88622692545275801365 * erf(sqrt(t)) / sqrt(t));
+    }
+}

@@ -39,6 +39,10 @@ void gdft_becke_hess(const double *pts, const int64_t *own, const double *rad_wt
     const double *atoms, int64_t natom, const double *inv_dist, const double *adj, int64_t niter,
     const double *vals, double *hess, int64_t nthreads);
 
+
+void gdft_becke_octree(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
+    const double *inv_dist, const double *adj, int64_t niter, double *out, int64_t nthreads);
+
 #ifdef __cplusplus
 }
 #endif

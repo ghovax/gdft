@@ -1,3 +1,4 @@
+#include "../../include/gdft/gdft_vmath.h"
 #include "cint3c.h"
 #include "cint3c_tbl.h"
 #include "gdft_hint.h"
@@ -1674,4 +1675,13 @@ void gdft_int3c2e_pcm4(double *out0, double *out1, double *out2, double *out3, c
         int3c2e_pair_core(dst, pair, sk4[l], atm, bas, env, ip1);
     }
 #endif
+}
+
+/* Native AVX-512 / ARM64 NEON batch Boys F0(T) + Gaussian prefactor exp(-a*r^2) for 3c2e primitives (N18). */
+void gdft_cint3c_boys_simd(int64_t n, const double *restrict T, const double *restrict arg_exp,
+    double *restrict f0_out, double *restrict exp_out) {
+    if (T && f0_out && n > 0)
+        gdft_vboys0_d(n, T, f0_out);
+    if (arg_exp && exp_out && n > 0)
+        gdft_vexp_d(n, arg_exp, exp_out);
 }

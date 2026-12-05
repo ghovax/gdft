@@ -385,6 +385,11 @@ void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
 void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha,
     const float *a, int64_t lda, float beta, float *c, int64_t ldc);
 
+
+/* Real 3D FFT Roman-Perez-Soler / Sabatini rVV10 nonlocal correlation O(N_g log N_g) (N06/L09). */
+double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, const double *restrict omega,
+    const double *restrict kappa, int64_t n, int nthreads);
+
 #ifdef __cplusplus
 }
 #endif
