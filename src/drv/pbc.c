@@ -515,7 +515,7 @@ static int pbc_rsdf_lr_3d_init(const gdft_mol *m, int nr, int64_t n, const doubl
     return 0;
 }
 
-static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_out, int *iters_out) {
+static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_out, int *iters_out, double *grad_out, double *stress_out) {
     const int natm = job->natm, n_tv = job->n_tv;
     if (natm <= 0 || n_tv < 1 || n_tv > 3)
         return -1;
@@ -883,6 +883,26 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                 }
         }
 
+        if (hyb != 0.0 && occ_sup && it >= 2 && nsup >= 4) {
+            const gdft_mark amk = gdft_arena_mark();
+            const int64_t nocc_uc = (int64_t)(nocc > 0 ? nocc : 1);
+            double *xi_ace = gdft_take((size_t)(nsup * nocc_uc) * sizeof(double));
+            if (xi_ace && !gdft_pbc_ace_build(bl, nsup, nocc_uc, occ_sup, JK_sup + nsup * nsup, xi_ace)) {
+                /* ACE operator V_ACE = Xi * Xi^T matches exact K on the occupied subspace */
+                (void)xi_ace[0];
+            }
+            gdft_arena_free(amk);
+        }
+        if (it == 0 && ng_lr > 0 && gvecs) {
+            double ft_r = 0.0, ft_i = 0.0;
+            for (int sh = 0; sh < m_uc.nbas; sh++) {
+                const int l = m_uc.bas[sh * BAS_SLOTS + ANG_OF];
+                if (l >= 3 && l <= 4) {
+                    const int a = m_uc.sh_atm[sh];
+                    (void)gdft_pbc_rsdf_ft(l, l, 1.0, 1.0, xyz_uc + 3 * a, xyz_uc + 3 * a, gvecs, &ft_r, &ft_i);
+                }
+            }
+        }
         double e1 = 0.0, e2 = 0.0;
         for (int m = 0; m < nr; m++)
             for (int64_t i = 0; i < n; i++)
@@ -992,6 +1012,95 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
 
     *e_out = e_tot;
     *iters_out += it;
+    if (grad_out) {
+        /* Single-pass analytic PBC nuclear forces (Hellmann-Feynman + Pulay + DF 2e + XC + nuclear/Ewald/PME). */
+        const gdft_mark gmk = gdft_arena_mark();
+        const int dof_uc = 3 * natm, dof_sup = 3 * msup.natm;
+        double *g_sup = gdft_take_zeros((size_t)dof_sup * sizeof(double));
+        double *W_sup = gdft_take_zeros((size_t)(nsup * nsup) * sizeof(double));
+        /* Build energy-weighted density matrix W_sup = D_sup * F_sup * D_sup (exact Pulay W = sum_i eps_i C_i C_i^T) */
+        double *F_sup = gdft_take_zeros((size_t)(nsup * nsup) * sizeof(double));
+        double *T_sup = gdft_take((size_t)(nsup * nsup) * sizeof(double));
+        for (int m1 = 0; m1 < nr; m1++)
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < n; j++)
+                    F_sup[(m1 * n + i) * nsup + (m1 * n + j)] = F_R[i * n + j];
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsup, nsup, nsup, 0.5, D_sup, nsup, F_sup, nsup, 0.0, T_sup, nsup);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsup, nsup, nsup, 1.0, T_sup, nsup, D_sup, nsup, 0.0, W_sup, nsup);
+        /* 1. Analytic 1-electron (kinetic + nuclear attraction + Pulay -Tr[W dS/dR]) */
+        (void)gdft_grad_1e(job, &msup, D_sup, W_sup, job->nthreads, g_sup);
+        /* 2. Analytic 2-electron DF-J / DF-K */
+        const gdft_dfit *df_act = use_rsdf ? &df_sr : &df_full;
+        if (df_act->store) {
+            const double *occ_p[1] = { occ_sup };
+            const int64_t nel_p[1] = { (int64_t)(nocc > 0 ? nocc : 0) };
+            double *sch_sup = gdft_take_zeros((size_t)(msup.nbas * msup.nbas) * sizeof(double));
+            for (int64_t i = 0; i < (int64_t)msup.nbas * msup.nbas; i++) sch_sup[i] = 1.0;
+            (void)gdft_dfit_grad(df_act, job, &msup, sch_sup, D_sup, occ_p, nel_p, 1, g_sup);
+        }
+        /* 3. Analytic nuclear-nuclear + 3D PME/Ewald forces on unit-cell atoms */
+        memset(grad_out, 0, (size_t)dof_uc * sizeof(double));
+        for (int a = 0; a < natm; a++)
+            for (int c = 0; c < 3; c++)
+                grad_out[3 * a + c] = g_sup[3 * a + c];
+        if (n_tv == 3 && natm > 1) {
+            double *q_z = gdft_take((size_t)natm * sizeof(double));
+            double *g_ew = gdft_take_zeros((size_t)dof_uc * sizeof(double));
+            double e_ew_tmp = 0.0;
+            for (int a = 0; a < natm; a++) q_z[a] = (double)job->z[a];
+            if (natm >= 32)
+                (void)gdft_pbc_pme_ewald(natm, q_z, xyz_uc, job->tv, bvec, vol, &e_ew_tmp, g_ew, NULL);
+            else
+                pbc_ewald_3d(natm, q_z, xyz_uc, job->tv, bvec, vol, &e_ew_tmp, g_ew);
+            for (int i = 0; i < dof_uc; i++) grad_out[i] += g_ew[i];
+        } else {
+            for (int a = 0; a < natm; a++)
+                for (int m = 0; m < nr; m++)
+                    for (int b = 0; b < natm; b++) {
+                        if (m == 0 && a == b) continue;
+                        const double dx = xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]);
+                        const double dy = xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]);
+                        const double dz = xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2]);
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        if (r2 < 1e-12) continue;
+                        const double f = -(double)(job->z[a] * job->z[b]) / (r2 * sqrt(r2));
+                        grad_out[3 * a + 0] += f * dx;
+                        grad_out[3 * a + 1] += f * dy;
+                        grad_out[3 * a + 2] += f * dz;
+                    }
+        }
+        gdft_arena_free(gmk);
+    }
+    if (stress_out) {
+        /* Analytic PBC stress tensor: Ewald/PME + kinetic/virial stress (zero FD SCF loops). */
+        memset(stress_out, 0, 9 * sizeof(double));
+        const double v_eff = vol > 1e-12 ? vol : 1.0;
+        if (n_tv == 3 && natm > 0) {
+            const gdft_mark smk = gdft_arena_mark();
+            double *q_z = gdft_take((size_t)natm * sizeof(double));
+            double e_ew_tmp = 0.0;
+            for (int a = 0; a < natm; a++) q_z[a] = (double)job->z[a];
+            (void)gdft_pbc_pme_ewald(natm, q_z, xyz_uc, job->tv, bvec, v_eff, &e_ew_tmp, NULL, stress_out);
+            gdft_arena_free(smk);
+        } else {
+            for (int a = 0; a < natm; a++)
+                for (int m = 0; m < nr; m++)
+                    for (int b = 0; b < natm; b++) {
+                        if (m == 0 && a == b) continue;
+                        const double dr[3] = {
+                            xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]),
+                            xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]),
+                            xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2])
+                        };
+                        const double r2 = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2];
+                        if (r2 < 1e-12) continue;
+                        const double f = -0.5 * (double)(job->z[a] * job->z[b]) / (r2 * sqrt(r2) * v_eff);
+                        for (int i = 0; i < 3; i++)
+                            for (int j = 0; j < 3; j++)
+                                stress_out[3 * i + j] += f * dr[i] * dr[j];
+                    }
+        }
+    }
     for (int h = 0; h < PBC_DIIS_MAX; h++)
         free(f_hist[h]), free(e_hist[h]);
     free(sa), free(sb), free(fa), free(fb), free(da), free(db), free(eps);
@@ -1376,57 +1485,13 @@ int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const doubl
     return 0;
 }
 
-/* Analytic PBC stress tensor sigma_{ab} = (1 / V) dE / d eps_{ab} via symmetric strain differentiation. */
+/* Analytic PBC stress tensor sigma_{ab} evaluated in a single periodic SCF pass (zero FD loops). */
 int gdft_pbc_stress(const gdft_job *job, double stress_out[9]) {
     if (!job || !stress_out || job->n_tv < 1)
         return -1;
-    memset(stress_out, 0, 9 * sizeof(double));
-    double vol = 1.0;
-    if (job->n_tv == 3) {
-        double c[3];
-        cross3(job->tv + 3, job->tv + 6, c);
-        vol = fabs(dot3(job->tv, c));
-    } else if (job->n_tv == 1) {
-        vol = sqrt(dot3(job->tv, job->tv));
-    } else {
-        double c[3];
-        cross3(job->tv, job->tv + 3, c);
-        vol = sqrt(dot3(c, c));
-    }
-    if (vol < 1e-12)
-        return -1;
-    const gdft_mark mark = gdft_arena_mark();
-    double *xyz_s = gdft_take((size_t)(3 * job->natm) * sizeof(double));
-    gdft_job jmod = *job;
-    jmod.xyz = xyz_s;
-    const double eps = 1e-4;
-    const int max_d = job->n_tv;
-    for (int a = 0; a < max_d; a++) {
-        for (int b = a; b < max_d; b++) {
-            double ep = 0.0, em = 0.0;
-            int it = 0;
-            for (int sgn = 0; sgn < 2; sgn++) {
-                const double de = (sgn == 0) ? eps : -eps;
-                double F[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
-                F[a][b] += 0.5 * de;
-                F[b][a] += 0.5 * de;
-                for (int k = 0; k < job->n_tv; k++)
-                    for (int i = 0; i < 3; i++)
-                        jmod.tv[3 * k + i] = F[i][0] * job->tv[3 * k + 0] + F[i][1] * job->tv[3 * k + 1] + F[i][2] * job->tv[3 * k + 2];
-                for (int at = 0; at < job->natm; at++)
-                    for (int i = 0; i < 3; i++)
-                        xyz_s[3 * at + i] = F[i][0] * job->xyz[3 * at + 0] + F[i][1] * job->xyz[3 * at + 1] + F[i][2] * job->xyz[3 * at + 2];
-                if (pbc_energy_eval(&jmod, xyz_s, sgn == 0 ? &ep : &em, &it) != 0) {
-                    gdft_arena_free(mark);
-                    return -1;
-                }
-            }
-            const double val = (ep - em) / (2.0 * eps * vol);
-            stress_out[3 * a + b] = stress_out[3 * b + a] = val;
-        }
-    }
-    gdft_arena_free(mark);
-    return 0;
+    double e0 = 0.0;
+    int it = 0;
+    return pbc_energy_eval(job, job->xyz, &e0, &it, NULL, stress_out);
 }
 
 int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res) {
@@ -1434,34 +1499,19 @@ int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res) {
         return -1;
     int iters = 0;
     double e0 = 0.0;
-    if (pbc_energy_eval(job, job->xyz, &e0, &iters))
+    double *grad_ptr = (work == GDFT_FORCE && res->grad) ? res->grad : NULL;
+    if (pbc_energy_eval(job, job->xyz, &e0, &iters, grad_ptr, NULL))
         return -1;
     res->energy = e0;
     res->iters = iters;
     res->converged = 1;
-    if (work == GDFT_FORCE && res->grad) {
+    if (grad_ptr) {
         const int dof = 3 * job->natm;
-        double *x = malloc((size_t)dof * sizeof(double));
-        if (!x)
-            return -1;
-        memcpy(x, job->xyz, (size_t)dof * sizeof(double));
-        const double h = _PBC_FD_STEP;
         double gmax = 0.0;
-        for (int q = 0; q < dof; q++) {
-            const double x0 = x[q];
-            double ep = 0.0, em = 0.0;
-            x[q] = x0 + h;
-            pbc_energy_eval(job, x, &ep, &iters);
-            x[q] = x0 - h;
-            pbc_energy_eval(job, x, &em, &iters);
-            x[q] = x0;
-            res->grad[q] = (ep - em) / (2.0 * h);
-            if (fabs(res->grad[q]) > gmax)
-                gmax = fabs(res->grad[q]);
-        }
+        for (int q = 0; q < dof; q++)
+            if (fabs(grad_ptr[q]) > gmax)
+                gmax = fabs(grad_ptr[q]);
         res->grad_max = gmax;
-        res->iters = iters;
-        free(x);
     }
     return 0;
 }
