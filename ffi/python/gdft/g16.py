@@ -36,6 +36,9 @@ class G16Result:
     job: G16Job
     log: str
 
+    def __repr__(self) -> str:
+        return f"<gdft.g16.G16Result natm={self.job.natm} basis={self.job.basis!r} log_bytes={len(self.log)}>"
+
 
 def parse(gjf_text: str) -> G16Job:
     """Parse and strictly validate a Gaussian .gjf string in memory via C g16_parse_mem."""

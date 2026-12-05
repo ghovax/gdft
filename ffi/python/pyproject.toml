@@ -5,10 +5,20 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gdft"
 version = "0.1.0"
-description = "Python FFI and IO-free programmatic interface to libgdft and libgdft_g16"
+description = "PySCF-compatible Python library and zero-IO programmatic interface to libgdft and libgdft_g16"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+ase = [
+    "ase>=3.22",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "pyscf>=2.6",
 ]
 
 [project.scripts]
@@ -16,6 +26,9 @@ gdft-gen-ffi = "gdft._gen:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+gdft = ["py.typed"]
 
 [tool.ruff]
 line-length = 120

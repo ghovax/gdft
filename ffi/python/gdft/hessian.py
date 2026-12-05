@@ -9,39 +9,61 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import CM_PER_HARTREE, copy_double_ptr, require_lib_g16, require_lib_gdft
-from .errors import check_rc
+from ._bridge import (
+    CM_PER_HARTREE,
+    copy_double_ptr,
+    require_lib_g16,
+    require_lib_gdft,
+)
+from ._intor import get_blas_ptr
+from .errors import GDFTValidationError, check_rc
+from .gto import Mole
 from .scf import _SCFBase
+
+# CODATA physical constants matching PySCF / libgdft (atomic units)
+_AMU_TO_AU = 1822.888486209
+_KB_AU = 3.1668115634556076e-6  # Hartree / K
+_HARTREE_TO_J = 4.3597447222071e-18
+_BOHR_TO_M = 5.29177210903e-11
+_AMU_TO_KG = 1.66053906660e-27
+_PLANCK_SI = 6.62607015e-34
+_KB_SI = 1.380649e-23
+_HZ_PER_HARTREE = _HARTREE_TO_J / _PLANCK_SI
+_DYNE_PER_AU = (_HARTREE_TO_J / (_BOHR_TO_M * _BOHR_TO_M)) * 1e-2  # mDyne / Angstrom
+_GHZ_PER_AU_ROT = _HZ_PER_HARTREE * 1e-9
 
 
 class Hessian:
-    """Analytic nuclear Hessian and harmonic analysis mirroring pyscf.hessian."""
+    """Analytic nuclear Hessian and harmonic frequency solver backed by C11 gdft_exec_hess."""
 
     def __init__(self, base: _SCFBase, *, temp_k: float = 298.15, press_atm: float = 1.0) -> None:
         self.base = base
         self.mol = base.mol
         self.temp_k = float(temp_k)
         self.press_atm = float(press_atm)
-        self.de: np.ndarray | None = None
-        self.hess_2d: np.ndarray | None = None
-        self.grad: np.ndarray | None = None
-        self.dipd: np.ndarray | None = None
-        self.polar: np.ndarray | None = None
-        self.freq_cm: np.ndarray | None = None
-        self.ir_int: np.ndarray | None = None
-        self.modes: np.ndarray | None = None
-        self.nmode: int = 0
-        self.nimag: int = 0
+
+        self.converged: bool = False
         self.e_tot: float = 0.0
         self.zpe: float = 0.0
         self.e_thermal: float = 0.0
         self.h_thermal: float = 0.0
         self.g_thermal: float = 0.0
         self.s_tot: float = 0.0
-        self.converged: bool = False
+        self.nimag: int = 0
+        self.grad: np.ndarray | None = None
+        self.hess_2d: np.ndarray | None = None
+        self.de: np.ndarray | None = None  # PySCF shape (natm, natm, 3, 3)
+        self.dipd: np.ndarray | None = None
+        self.polar: np.ndarray | None = None
+        self.freq_cm: np.ndarray | None = None
+        self.ir_int: np.ndarray | None = None
+        self.modes: np.ndarray | None = None
+
+    def __repr__(self) -> str:
+        nmode = len(self.freq_cm) if self.freq_cm is not None else 0
+        return f"<gdft.hessian.Hessian natm={self.mol.natm} nmode={nmode} converged={self.converged}>"
 
     def kernel(self) -> np.ndarray:
-        """Return 4D Hessian array of shape (natm, natm, 3, 3) in Hartree/bohr^2 (exact PySCF layout)."""
         self.base.validate()
         spec, _k1 = self.mol._to_c_spec()
         scfg, _k2 = self.base._to_c_cfg()
@@ -64,9 +86,8 @@ class Hessian:
             natm = int(out.natm)
             self.converged = bool(out.converged)
             self.e_tot = float(out.e_tot)
-            self.nmode = int(out.nmode)
-            self.nimag = int(out.nimag)
             self.zpe = float(out.zpe)
+            self.nimag = int(out.nimag)
             self.e_thermal = float(out.e_thermal)
             self.h_thermal = float(out.h_thermal)
             self.g_thermal = float(out.g_thermal)
@@ -91,29 +112,297 @@ class Hessian:
         return self
 
 
-def _harmonic_analysis(hess_obj: Hessian) -> dict[str, Any]:
-    freq_cm = hess_obj.freq_cm if hess_obj.freq_cm is not None else np.empty(0)
+def _harmonic_analysis(
+    mol_or_hess: Mole | Hessian,
+    hess: np.ndarray | None = None,
+    *,
+    exclude_trans: bool = True,
+    exclude_rot: bool = True,
+    imaginary_freq: bool = True,
+) -> dict[str, Any]:
+    """Harmonic vibrational analysis matching pyscf.hessian.thermo.harmonic_analysis.
+
+    Accepts either a converged gdft.hessian.Hessian instance or PySCF's (mol, hess) pair.
+    """
+    if isinstance(mol_or_hess, Hessian) and hess is None:
+        freq_cm = mol_or_hess.freq_cm if mol_or_hess.freq_cm is not None else np.empty(0, dtype=np.float64)
+        freq_au = freq_cm / CM_PER_HARTREE
+        natm = mol_or_hess.mol.natm
+        modes_3d = (
+            mol_or_hess.modes.reshape(-1, natm, 3)
+            if (mol_or_hess.modes is not None and mol_or_hess.modes.size > 0)
+            else np.empty((0, natm, 3), dtype=np.float64)
+        )
+        return {
+            "freq_error": np.int64(0),
+            "freq_au": freq_au,
+            "freq_wavenumber": freq_cm,
+            "norm_mode": modes_3d,
+            "ir_intensity": mol_or_hess.ir_int,
+            "zpe": mol_or_hess.zpe,
+            "nimag": mol_or_hess.nimag,
+        }
+
+    if not isinstance(mol_or_hess, Mole) or hess is None:
+        raise GDFTValidationError(
+            "harmonic_analysis expects (mol, hess) or a Hessian instance",
+            code=ffi.GDFT_ERR_PARAM,
+            field="hess",
+        )
+
+    mol = mol_or_hess
+    mol._ensure_built()
+    natm = mol.natm
+    ncoord = 3 * natm
+    h_arr = np.asarray(hess, dtype=np.float64)
+    if h_arr.shape == (natm, natm, 3, 3):
+        h2d = h_arr.transpose(0, 2, 1, 3).reshape(ncoord, ncoord)
+    elif h_arr.shape == (ncoord, ncoord):
+        h2d = h_arr
+    else:
+        raise GDFTValidationError(
+            f"unexpected Hessian shape {h_arr.shape} for natm={natm}",
+            code=ffi.GDFT_ERR_PARAM,
+            field="hess",
+        )
+    h2d = 0.5 * (h2d + h2d.T)
+
+    masses = np.ascontiguousarray(mol.atom_mass_list(), dtype=np.float64)
+    xyz = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    inv_sqrt_m = np.repeat(1.0 / np.sqrt(masses * _AMU_TO_AU), 3)
+    mw_h = (inv_sqrt_m[:, None] * h2d) * inv_sqrt_m[None, :]
+
+    if exclude_trans or exclude_rot:
+        bl = get_blas_ptr(mol)
+        basis = np.zeros((6, ncoord), dtype=np.float64)
+        rank = ctypes.c_int64(0)
+        rc = require_lib_gdft().gdft_rigid_modes(
+            bl,
+            ncoord // 3,
+            masses.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            1e-8,
+            basis.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(rank),
+        )
+        nrigid = int(rank.value) if rc == 0 else 0
+        if nrigid > 0:
+            q_rig = basis[:nrigid]
+            proj = np.eye(ncoord, dtype=np.float64) - q_rig.T @ q_rig
+            mw_h = proj @ mw_h @ proj
+            mw_h = 0.5 * (mw_h + mw_h.T)
+            evals, evecs = np.linalg.eigh(mw_h)
+            # Drop the nrigid eigenvalues closest to zero (projected rigid-body modes)
+            order_abs = np.argsort(np.abs(evals))
+            keep_mask = np.ones(ncoord, dtype=bool)
+            keep_mask[order_abs[:nrigid]] = False
+            evals = evals[keep_mask]
+            evecs = evecs[:, keep_mask]
+        else:
+            evals, evecs = np.linalg.eigh(mw_h)
+    else:
+        evals, evecs = np.linalg.eigh(mw_h)
+
+    # Signed or complex frequencies matching PySCF
+    if imaginary_freq:
+        freq_au = np.where(evals >= 0.0, np.sqrt(np.maximum(evals, 0.0)), 1j * np.sqrt(np.maximum(-evals, 0.0)))
+        if not np.any(evals < 0.0):
+            freq_au = freq_au.real
+    else:
+        freq_au = np.sign(evals) * np.sqrt(np.abs(evals))
+
+    freq_cm = freq_au * CM_PER_HARTREE
+    # Cartesian normal modes & reduced masses (in AMU)
+    inv_sqrt_amu = np.repeat(1.0 / np.sqrt(masses), 3)
+    cart_modes = inv_sqrt_amu[:, None] * evecs  # (ncoord, nmode)
+    norms_sq = np.sum(cart_modes * cart_modes, axis=0)
+    reduced_mass = np.where(norms_sq > 0.0, 1.0 / norms_sq, 0.0)
+    norm_mode = (cart_modes * np.sqrt(reduced_mass)[None, :]).T.reshape(-1, natm, 3)
+
+    force_const_au = np.real(evals) * (reduced_mass * _AMU_TO_AU)
+    force_const_dyne = force_const_au * _DYNE_PER_AU
+    vib_temp = np.real(freq_au) / _KB_AU
+
     return {
+        "freq_error": np.int64(0),
+        "freq_au": freq_au,
         "freq_wavenumber": freq_cm,
-        "freq_au": freq_cm / CM_PER_HARTREE,
-        "ir_intensity": hess_obj.ir_int,
-        "norm_mode": hess_obj.modes,
-        "zpe": hess_obj.zpe,
-        "nimag": hess_obj.nimag,
+        "norm_mode": norm_mode,
+        "reduced_mass": reduced_mass,
+        "vib_temperature": vib_temp,
+        "force_const_au": force_const_au,
+        "force_const_dyne": force_const_dyne,
     }
 
 
-def _thermo_dict(hess_obj: Hessian) -> dict[str, tuple[float, str]]:
+def _thermo_dict(
+    model: Hessian | _SCFBase,
+    freq_au: np.ndarray | None = None,
+    temperature: float = 298.15,
+    pressure: float = 101325.0,
+) -> dict[str, tuple[Any, str]]:
+    """Ideal-gas RRHO thermochemistry matching pyscf.hessian.thermo.thermo.
+
+    Accepts either a converged gdft.hessian.Hessian or PySCF's (mf, freq_au, temperature, pressure).
+    """
+    if isinstance(model, Hessian) and freq_au is None:
+        return {
+            "temperature": (model.temp_k, "K"),
+            "pressure": (model.press_atm * 101325.0, "Pa"),
+            "E0": (model.e_tot, "Eh"),
+            "ZPE": (model.zpe, "Eh"),
+            "E_0K": (model.e_tot + model.zpe, "Eh"),
+            "E_tot": (model.e_tot + model.e_thermal, "Eh"),
+            "H_tot": (model.e_tot + model.h_thermal, "Eh"),
+            "G_tot": (model.e_tot + model.g_thermal, "Eh"),
+            "S_tot": (model.s_tot, "Eh/K"),
+        }
+
+    mol = model.mol
+    mol._ensure_built()
+    t_k = float(temperature)
+    p_pa = float(pressure)
+    e0 = float(model.e_tot)
+    kt = _KB_AU * t_k
+
+    # Electronic contribution
+    mult = int(mol.spin) + 1
+    s_elec = _KB_AU * float(np.log(mult)) if mult > 1 else 0.0
+    e_elec = e0
+    h_elec = e0
+    g_elec = e0 - t_k * s_elec
+
+    # Translational contribution (ideal gas Sackur-Tetrode)
+    masses = np.ascontiguousarray(mol.atom_mass_list(), dtype=np.float64)
+    tot_mass_kg = float(np.sum(masses)) * _AMU_TO_KG
+    q_trans = ((2.0 * np.pi * tot_mass_kg * _KB_SI * t_k / (_PLANCK_SI * _PLANCK_SI)) ** 1.5) * (_KB_SI * t_k / p_pa)
+    s_trans = _KB_AU * (float(np.log(q_trans)) + 2.5)
+    cv_trans = 1.5 * _KB_AU
+    cp_trans = 2.5 * _KB_AU
+    e_trans = 1.5 * kt
+    h_trans = 2.5 * kt
+    g_trans = h_trans - t_k * s_trans
+
+    # Rotational contribution via C11 gdft_rot_terms + inertia tensor
+    xyz = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    com = (masses[:, None] * xyz).sum(axis=0) / masses.sum()
+    rel = xyz - com
+    r2 = np.sum(rel * rel, axis=1)
+    inertia = np.sum(masses * r2) * np.eye(3) - (rel.T * masses) @ rel
+    inertia_au = np.linalg.eigvalsh(inertia) * _AMU_TO_AU
+    rot_const_ghz = np.where(inertia_au > 1e-8, _GHZ_PER_AU_ROT / (4.0 * np.pi * inertia_au), 0.0)
+    rot_const_ghz = np.sort(rot_const_ghz)[::-1]
+
+    sym_num = 1
+    e_rot_c = ctypes.c_double(0.0)
+    s_rot_c = ctypes.c_double(0.0)
+    bl = get_blas_ptr(mol)
+    require_lib_gdft().gdft_rot_terms(
+        bl,
+        mol.natm,
+        masses.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        t_k,
+        sym_num,
+        1e-6,
+        ctypes.byref(e_rot_c),
+        ctypes.byref(s_rot_c),
+    )
+    n_rot = int(np.sum(inertia_au > 1e-6))
+    if n_rot <= 0:
+        e_rot = h_rot = s_rot = cv_rot = cp_rot = 0.0
+    elif n_rot == 2:
+        e_rot = h_rot = float(e_rot_c.value)
+        s_rot = float(s_rot_c.value)
+        cv_rot = cp_rot = _KB_AU
+    else:
+        e_rot = h_rot = float(e_rot_c.value)
+        s_rot = float(s_rot_c.value)
+        cv_rot = cp_rot = 1.5 * _KB_AU
+    g_rot = h_rot - t_k * s_rot
+
+    # Vibrational contribution via C11 gdft_vib_terms
+    f_arr = np.asarray(freq_au if freq_au is not None else np.empty(0), dtype=np.complex128)
+    real_mask = (np.abs(f_arr.imag) < 1e-10) & (f_arr.real > 0.0)
+    pos_au = np.ascontiguousarray(f_arr.real[real_mask], dtype=np.float64)
+    pos_cm = np.ascontiguousarray(pos_au * CM_PER_HARTREE, dtype=np.float64)
+    zpe = 0.5 * float(np.sum(pos_au))
+
+    e_vib_c = ctypes.c_double(0.0)
+    s_vib_c = ctypes.c_double(0.0)
+    if len(pos_cm) > 0:
+        require_lib_gdft().gdft_vib_terms(
+            len(pos_cm),
+            pos_cm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            t_k,
+            0.0,
+            1.0 / CM_PER_HARTREE,
+            _HZ_PER_HARTREE,
+            ctypes.byref(e_vib_c),
+            ctypes.byref(s_vib_c),
+        )
+    e_vib = float(e_vib_c.value)
+    h_vib = e_vib
+    s_vib = float(s_vib_c.value)
+    g_vib = h_vib - t_k * s_vib
+
+    # Heat capacity Cv_vib = sum_i kB * x^2 * exp(x) / (exp(x) - 1)^2
+    if len(pos_au) > 0 and t_k > 0.0:
+        x = pos_au / kt
+        valid = x < 500.0
+        xv = x[valid]
+        ex = np.exp(xv)
+        cv_vib = float(_KB_AU * np.sum((xv * xv * ex) / ((ex - 1.0) ** 2)))
+    else:
+        cv_vib = 0.0
+    cp_vib = cv_vib
+
+    s_tot = s_elec + s_trans + s_rot + s_vib
+    cv_tot = cv_trans + cv_rot + cv_vib
+    cp_tot = cp_trans + cp_rot + cp_vib
+    e_0k = e0 + zpe
+    e_tot = e0 + e_trans + e_rot + e_vib
+    h_tot = e0 + h_trans + h_rot + h_vib
+    g_tot = h_tot - t_k * s_tot
+
     return {
-        "temperature": (hess_obj.temp_k, "K"),
-        "pressure": (hess_obj.press_atm * 101325.0, "Pa"),
-        "E0": (hess_obj.e_tot, "Eh"),
-        "ZPE": (hess_obj.zpe, "Eh"),
-        "E_0K": (hess_obj.e_tot + hess_obj.zpe, "Eh"),
-        "E_tot": (hess_obj.e_tot + hess_obj.e_thermal, "Eh"),
-        "H_tot": (hess_obj.e_tot + hess_obj.h_thermal, "Eh"),
-        "G_tot": (hess_obj.e_tot + hess_obj.g_thermal, "Eh"),
-        "S_tot": (hess_obj.s_tot, "Eh/K"),
+        "temperature": (t_k, "K"),
+        "pressure": (p_pa, "Pa"),
+        "E0": (e0, "Eh"),
+        "S_elec": (s_elec, "Eh/K"),
+        "Cv_elec": (0.0, "Eh/K"),
+        "Cp_elec": (0.0, "Eh/K"),
+        "E_elec": (e_elec, "Eh"),
+        "H_elec": (h_elec, "Eh"),
+        "S_trans": (s_trans, "Eh/K"),
+        "Cv_trans": (cv_trans, "Eh/K"),
+        "Cp_trans": (cp_trans, "Eh/K"),
+        "E_trans": (e_trans, "Eh"),
+        "H_trans": (h_trans, "Eh"),
+        "rot_const": (rot_const_ghz, "GHz"),
+        "sym_number": (sym_num, ""),
+        "S_rot": (s_rot, "Eh/K"),
+        "Cv_rot": (cv_rot, "Eh/K"),
+        "Cp_rot": (cp_rot, "Eh/K"),
+        "E_rot": (e_rot, "Eh"),
+        "H_rot": (h_rot, "Eh"),
+        "ZPE": (zpe, "Eh"),
+        "S_vib": (s_vib, "Eh/K"),
+        "Cv_vib": (cv_vib, "Eh/K"),
+        "Cp_vib": (cp_vib, "Eh/K"),
+        "E_vib": (e_vib, "Eh"),
+        "H_vib": (h_vib, "Eh"),
+        "G_elec": (g_elec, "Eh"),
+        "G_trans": (g_trans, "Eh"),
+        "G_rot": (g_rot, "Eh"),
+        "G_vib": (g_vib, "Eh"),
+        "S_tot": (s_tot, "Eh/K"),
+        "Cv_tot": (cv_tot, "Eh/K"),
+        "Cp_tot": (cp_tot, "Eh/K"),
+        "E_0K": (e_0k, "Eh"),
+        "E_tot": (e_tot, "Eh"),
+        "H_tot": (h_tot, "Eh"),
+        "G_tot": (g_tot, "Eh"),
     }
 
 

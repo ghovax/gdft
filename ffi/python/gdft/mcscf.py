@@ -70,6 +70,9 @@ class CASSCF:
             require_lib_gdft().gdft_cas_res_free(ctypes.byref(out))
         return self.e_tot, self.e_cas, None, None, None
 
+    def __repr__(self) -> str:
+        return f"<gdft.mcscf.{type(self).__name__} ncas={self.ncas} nelecas={self.nelecas} e_tot={self.e_tot:.8f}>"
+
     def run(self) -> CASSCF:
         self.kernel()
         return self

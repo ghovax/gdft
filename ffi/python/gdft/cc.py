@@ -69,6 +69,9 @@ class CCSD:
         self.e_hf, self.e_corr, self.e_tot, self.converged, self.exc_ha = self._exec_kind(self._cc_kind)
         return self.e_corr, None, None
 
+    def __repr__(self) -> str:
+        return f"<gdft.cc.{type(self).__name__} frozen={self.frozen} converged={self.converged} e_tot={self.e_tot:.8f}>"
+
     def run(self) -> CCSD:
         self.kernel()
         return self
