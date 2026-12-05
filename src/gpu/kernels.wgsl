@@ -1050,22 +1050,22 @@ fn gdft_sym_dot_rows(
 var<workgroup> sm_dfa: array<vec2<f32>, 528>; /* 16 * 33 */
 var<workgroup> sm_dfb: array<vec2<f32>, 528>; /* 16 * 33 */
 
-fn two_sum(a: f32, b: f32) -> vec2<f32> {
-    let s = a + b;
-    let v = s - a;
-    let e = (a - (s - v)) + (b - v);
+fn two_sum(a: f32, b: f32, one: f32) -> vec2<f32> {
+    let s = fma(a, one, b);
+    let v = fma(s, one, -a);
+    let e = fma(a, one, -fma(s, one, -v)) + fma(b, one, -v);
     return vec2<f32>(s, e);
 }
 
-fn df64_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let s = two_sum(a.x, b.x);
-    return two_sum(s.x, s.y + a.y + b.y);
+fn df64_add(a: vec2<f32>, b: vec2<f32>, one: f32) -> vec2<f32> {
+    let s = two_sum(a.x, b.x, one);
+    return two_sum(s.x, fma(s.y, one, a.y + b.y), one);
 }
 
-fn df64_fma(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> vec2<f32> {
+fn df64_fma(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, one: f32) -> vec2<f32> {
     let p_hi = a.x * b.x;
     let p_lo = fma(a.x, b.x, -p_hi) + fma(a.x, b.y, a.y * b.x);
-    return df64_add(c, vec2<f32>(p_hi, p_lo));
+    return df64_add(c, vec2<f32>(p_hi, p_lo), one);
 }
 
 @compute @workgroup_size(16, 16, 1)
@@ -1128,10 +1128,11 @@ fn gdft_dgemm_df64(
             let a1 = sm_dfa[kk * 33u + am + 1u];
             let b0 = sm_dfb[kk * 33u + bn];
             let b1 = sm_dfb[kk * 33u + bn + 1u];
-            c00 = df64_fma(a0, b0, c00);
-            c01 = df64_fma(a0, b1, c01);
-            c10 = df64_fma(a1, b0, c10);
-            c11 = df64_fma(a1, b1, c11);
+            let one = df_p.alpha;
+            c00 = df64_fma(a0, b0, c00, one);
+            c01 = df64_fma(a0, b1, c01, one);
+            c10 = df64_fma(a1, b0, c10, one);
+            c11 = df64_fma(a1, b1, c11, one);
         }
         workgroupBarrier();
     }
