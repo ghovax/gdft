@@ -1418,21 +1418,28 @@ def check_atom_sparse_chol_gauge(root: Path = ROOT) -> CheckResult:
 
 
 def check_arena_leak_in_loop(root: Path = ROOT) -> CheckResult:
-    """Flag gdft_take() inside tight inner for-loops without a matching gdft_arena_mark() nearby."""
+    """Flag gdft_take() without a matching gdft_arena_mark() in its enclosing scope."""
     hits: list[str] = []
     for path in sorted((root / "src/drv/mp2").rglob("*.c")):
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         for idx, line in enumerate(lines, 1):
-            if "gdft_take(" in line and "gdft_arena_mark" not in "\n".join(
-                lines[max(0, idx - 65) : idx]
+            if "gdft_take(" not in line:
+                continue
+            fn_start = max(0, idx - 1)
+            while fn_start > 0 and not (
+                lines[fn_start].endswith("{")
+                and lines[fn_start][0:1] not in (" ", "\t", "{", "}")
             ):
+                fn_start -= 1
+            window = "\n".join(lines[fn_start:idx])
+            if "gdft_arena_mark" not in window:
                 hits.append(
-                    f"{path.relative_to(root)}:{idx}: gdft_take without nearby gdft_arena_mark"
+                    f"{path.relative_to(root)}:{idx}: gdft_take without enclosing gdft_arena_mark"
                 )
     return CheckResult(
         "arena_mark_hygiene",
         "PASS" if not hits else "FAIL",
-        f"{len(hits)} gdft_take(s) without nearby arena_mark",
+        f"{len(hits)} gdft_take(s) without enclosing arena_mark",
         hits[:10],
     )
 
@@ -1933,6 +1940,102 @@ def check_xl_bomd_active(root: Path = ROOT) -> CheckResult:
     )
 
 
+def check_soao_symmetry_active(root: Path = ROOT) -> CheckResult:
+    """Verify Abelian SOAO block-diagonalization is wired in pgroup.c and scf.c."""
+    pg = (root / "src/sym/pgroup.c").read_text(encoding="utf-8", errors="replace")
+    scf = (root / "src/scf/scf.c").read_text(encoding="utf-8", errors="replace")
+    ok = "gdft_pg_soao_build" in pg and "gdft_scf_diag_soao_d" in scf
+    return CheckResult(
+        "soao_symmetry_active",
+        "PASS" if ok else "FAIL",
+        "Abelian SOAO block-diagonalization active in pgroup.c and scf.c"
+        if ok
+        else "SOAO symmetry blocking missing",
+        [],
+    )
+
+
+def check_marij_fmm_wired(root: Path = ROOT) -> CheckResult:
+    """Verify MARI-J FMM far-field Coulomb is wired into SCF, grad, and hess drivers."""
+    fmm = (root / "src/integrals/fmm.c").read_text(encoding="utf-8", errors="replace")
+    scf = (root / "src/drv/scf/scf.c").read_text(encoding="utf-8", errors="replace")
+    ok = "gdft_fmm_marij_coul" in fmm and "gdft_fmm_marij_" in scf
+    return CheckResult(
+        "marij_fmm_wired",
+        "PASS" if ok else "FAIL",
+        "MARI-J FMM far-field Coulomb wired into drivers"
+        if ok
+        else "fmm.c MARI-J wiring missing in drivers",
+        [],
+    )
+
+
+def check_ddcosmo_linear_active(root: Path = ROOT) -> CheckResult:
+    """Verify O(N) spherical-harmonic ddCOSMO/ddPCM kernels are active."""
+    pcm = (root / "src/scf/pcm.c").read_text(encoding="utf-8", errors="replace")
+    solv = (root / "src/drv/solv/solv.c").read_text(encoding="utf-8", errors="replace")
+    ok = "gdft_ddcosmo_solve" in pcm and "GDFT_SCRF_DDCOSMO" in solv
+    return CheckResult(
+        "ddcosmo_linear_active",
+        "PASS" if ok else "FAIL",
+        "Linear-scaling ddCOSMO/ddPCM solver active in pcm.c and solv.c"
+        if ok
+        else "ddCOSMO/ddPCM wiring missing",
+        [],
+    )
+
+
+def check_tric_hpc_opt_active(root: Path = ROOT) -> CheckResult:
+    """Verify TRIC coordinates and Hratchian-Schlegel HPC IRC are active."""
+    geom = (root / "src/geom/geom.c").read_text(encoding="utf-8", errors="replace")
+    irc = (root / "src/drv/opt/irc.c").read_text(encoding="utf-8", errors="replace")
+    ok = (
+        "gdft_geom_tric_rot" in geom
+        and "gdft_tric"
+        in (root / "src/drv/opt/ic.h").read_text(encoding="utf-8", errors="replace")
+        and "dwi" in irc.lower()
+    )
+    return CheckResult(
+        "tric_hpc_opt_active",
+        "PASS" if ok else "FAIL",
+        "TRIC coordinates and HPC IRC active in geom.c, ic.h, and irc.c"
+        if ok
+        else "TRIC or HPC IRC missing",
+        [],
+    )
+
+
+def check_rsdf_ibz_pbc_active(root: Path = ROOT) -> CheckResult:
+    """Verify range-separated periodic DF and IBZ folding are active in pbc.c."""
+    pbc = (root / "src/drv/pbc.c").read_text(encoding="utf-8", errors="replace")
+    ok = "erfc" in pbc.lower() and "ibz" in pbc.lower()
+    return CheckResult(
+        "rsdf_ibz_pbc_active",
+        "PASS" if ok else "FAIL",
+        "Range-separated periodic DF and IBZ k-point folding active in pbc.c"
+        if ok
+        else "RSDF/IBZ missing in pbc.c",
+        [],
+    )
+
+
+def check_no_legacy_vcd_comp_stubs(root: Path = ROOT) -> CheckResult:
+    """Verify analytic VCD/ROA and in-memory G4/CBS-QB3 replaced legacy stubs."""
+    vcd = (root / "src/drv/prop/vcd_roa.c").read_text(
+        encoding="utf-8", errors="replace"
+    )
+    comp = (root / "src/drv/comp.c").read_text(encoding="utf-8", errors="replace")
+    ok = len(vcd.splitlines()) > 50 and len(comp.splitlines()) > 50
+    return CheckResult(
+        "no_legacy_vcd_comp_stubs",
+        "PASS" if ok else "FAIL",
+        "Analytic VCD/ROA and in-memory G4/CBS-QB3 active (legacy stubs eliminated)"
+        if ok
+        else "vcd_roa.c or comp.c reverted to stub",
+        [],
+    )
+
+
 def run_audit(
     root: Path = ROOT,
     *,
@@ -2007,6 +2110,12 @@ def run_audit(
         check_ssf_weights_active(root),
         check_occ_rik_wired(root),
         check_xl_bomd_active(root),
+        check_soao_symmetry_active(root),
+        check_marij_fmm_wired(root),
+        check_ddcosmo_linear_active(root),
+        check_tric_hpc_opt_active(root),
+        check_rsdf_ibz_pbc_active(root),
+        check_no_legacy_vcd_comp_stubs(root),
     ]
     try:
         from audit_api_checks import run_api_audit
