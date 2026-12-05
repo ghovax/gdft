@@ -408,11 +408,12 @@ int td_op_init_ris(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft
             env_len = end;
     }
     const int64_t nsh = m->nbas + m->natm;
-    double *env = calloc((size_t)(env_len + 2 * m->natm), sizeof(double));
-    int *bas = calloc((size_t)(nsh * BAS_SLOTS), sizeof(int));
-    int64_t *offs = calloc((size_t)(nsh + 1), sizeof(int64_t));
+    const gdft_mark rismark = gdft_arena_mark();
+    double *env = gdft_take_zeros((size_t)(env_len + 2 * m->natm) * sizeof(double));
+    int *bas = gdft_take_zeros((size_t)(nsh * BAS_SLOTS) * sizeof(int));
+    int64_t *offs = gdft_take_zeros((size_t)(nsh + 1) * sizeof(int64_t));
     if (!env || !bas || !offs) {
-        free(env), free(bas), free(offs);
+        gdft_arena_free(rismark);
         return -1;
     }
     memcpy(env, m->env, (size_t)env_len * sizeof(double));
@@ -444,7 +445,7 @@ int td_op_init_ris(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft
     const int64_t kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
         w->schwarz, _TD_RIS_TOL, _TD_RIS_METRIC_TOL, (int *)m->atm, m->natm, bas, nsh, env, 0, &mf, &store, op->nthreads);
     ci->opt_del(&opt);
-    free(env), free(bas), free(offs);
+    gdft_arena_free(rismark);
     gdft_metfac_free(&mf);
     if (kept <= 0 || !store) {
         gdft_big_free(store);
@@ -688,10 +689,13 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
     const int64_t n = op->n, o = op->o, nn = n * n;
     if (!w->dfb) {
         /* the reference backend takes the products themselves: J(sym), K(tr), K(tr^T) */
-        double *jk = malloc((size_t)(3 * cnt * nn) * sizeof(double));
-        double *tr = malloc((size_t)(2 * cnt * nn) * sizeof(double));
-        if (!jk || !tr)
-            return free(jk), free(tr), -1;
+        const gdft_mark refmark = gdft_arena_mark();
+        double *jk = gdft_take((size_t)(3 * cnt * nn) * sizeof(double));
+        double *tr = gdft_take((size_t)(2 * cnt * nn) * sizeof(double));
+        if (!jk || !tr) {
+            gdft_arena_free(refmark);
+            return -1;
+        }
         for (int64_t c = 0; c < cnt; c++) {
             bl->dgemm(101, 111, 111, n, n, o, 1.0, op->occ, o, op->left + c * o * n, n, 0.0, op->tmp, n);
             for (int64_t i = 0; i < n; i++)
@@ -703,7 +707,7 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         if (with_k)
             for (int64_t e = 0; e < cnt * nn; e++)
                 op->ex[e] = (double)op->hyb * jk[cnt * nn + e];
-        free(jk), free(tr);
+        gdft_arena_free(refmark);
         return 0;
     }
     if (with_j)

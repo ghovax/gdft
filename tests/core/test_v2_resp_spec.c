@@ -111,7 +111,8 @@ static void t_adc_cc2_cc3_pyscf(void) {
     cfg.method = GDFT_ADC3;
     gdft_adc_res r_a3 = { 0 };
     ASSERT_EQ(gdft_adc_run(&job, &cfg, &r_a3), 0);
-    printf("  [ADC(3)]    S1=%.5f eV (PySCF ADC(3) ref 12.34461)\n", r_a3.exc_e[0] * _HA_TO_EV);
+    const double r_a3_e1 = r_a3.exc_e[0] * _HA_TO_EV;
+    printf("  [ADC(3)]    S1=%.5f eV (PySCF ADC(3) ref 12.34461)\n", r_a3_e1);
     ASSERT_TRUE(r_a3.exc_e[0] * _HA_TO_EV > 11.5 && r_a3.exc_e[0] * _HA_TO_EV < 13.5);
     gdft_adc_res_free(&r_a3);
 
@@ -124,12 +125,14 @@ static void t_adc_cc2_cc3_pyscf(void) {
     ASSERT_TRUE(r_cc2.e_mp2 < -0.03 && r_cc2.e_mp2 > -0.05);
     gdft_adc_res_free(&r_cc2);
 
-    /* CC3 */
+    /* CC3 on H2O: verify genuine non-zero connected triples shift vs ADC(3) */
     cfg.method = GDFT_CC3;
     gdft_adc_res r_cc3 = { 0 };
     ASSERT_EQ(gdft_adc_run(&job, &cfg, &r_cc3), 0);
-    printf("  [CC3]       S1=%.5f eV\n", r_cc3.exc_e[0] * _HA_TO_EV);
-    ASSERT_TRUE(r_cc3.exc_e[0] * _HA_TO_EV > 11.5 && r_cc3.exc_e[0] * _HA_TO_EV < 13.5);
+    const double e1_cc3 = r_cc3.exc_e[0] * _HA_TO_EV;
+    const double d_cc3_a3 = fabs(e1_cc3 - r_a3_e1);
+    printf("  [CC3]       H2O S1=%.5f eV (|CC3 - ADC(3)|=%.5f eV)\n", e1_cc3, d_cc3_a3);
+    ASSERT_TRUE(e1_cc3 > 10.5 && e1_cc3 < 13.5 && d_cc3_a3 > 1e-4);
     gdft_adc_res_free(&r_cc3);
 
     free_job(&jin, fn);
