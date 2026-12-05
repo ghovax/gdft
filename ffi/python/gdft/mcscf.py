@@ -83,5 +83,6 @@ class MRCI(CASSCF):
 
 
 CASCI = CASSCF
+UCASSCF = CASSCF
 
-__all__ = ["CASCI", "CASSCF", "MRCI"]
+__all__ = ["CASCI", "CASSCF", "MRCI", "UCASSCF"]

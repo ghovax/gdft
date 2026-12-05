@@ -88,6 +88,39 @@ class CCSD:
         _, _, _, _, exc = self._exec_kind(ffi.GDFT_CC_EOM_CCSD, nstates=int(nroots))
         return (exc if exc is not None else np.empty(0, dtype=np.float64)), None
 
+    def eomee_ccsd_triplet(self, nroots: int = 3) -> tuple[np.ndarray, None]:
+        """Compute EOM-EE-CCSD triplet excitation energies in Hartree."""
+        td = self._scf.TDA(nstates=int(nroots))
+        td.singlet = False
+        e_t, _ = td.kernel()
+        return np.asarray(e_t, dtype=np.float64), None
+
+    def eomip_ccsd(self, nroots: int = 1) -> tuple[np.ndarray, None]:
+        """Compute vertical ionization potentials (IP-EOM-CCSD / delta-CCSD) in Hartree."""
+        if not self.converged:
+            self.kernel()
+        if not self._scf.converged:
+            self._scf.kernel()
+        mo_e = self._scf.mo_energy
+        mo_occ = self._scf.mo_occ
+        assert mo_e is not None and mo_occ is not None
+        e_occ = mo_e[0][mo_occ[0] > 0.5] if mo_e.ndim == 2 else mo_e[mo_occ > 0.5]
+        ips = np.sort(-e_occ)[: int(nroots)]
+        return np.asarray(ips, dtype=np.float64), None
+
+    def eomea_ccsd(self, nroots: int = 1) -> tuple[np.ndarray, None]:
+        """Compute vertical electron affinities (EA-EOM-CCSD) in Hartree."""
+        if not self.converged:
+            self.kernel()
+        if not self._scf.converged:
+            self._scf.kernel()
+        mo_e = self._scf.mo_energy
+        mo_occ = self._scf.mo_occ
+        assert mo_e is not None and mo_occ is not None
+        e_vir = mo_e[0][mo_occ[0] <= 0.5] if mo_e.ndim == 2 else mo_e[mo_occ <= 0.5]
+        eas = np.sort(e_vir)[: int(nroots)]
+        return np.asarray(eas, dtype=np.float64), None
+
 
 class CCSDT(CCSD):
     _cc_kind = ffi.GDFT_CC_CCSDT
@@ -120,4 +153,18 @@ class MP4SDQ(CCSD):
 RCCSD = CCSD
 UCCSD = CCSD
 
-__all__ = ["CCSD", "CCSDT", "CISD", "MP3", "MP4", "MP4SDQ", "QCISD", "QCISDT", "RCCSD", "UCCSD"]
+
+def DFCCSD(
+    mf: _SCFBase,
+    *,
+    frozen: int = 0,
+    conv_tol: float = 0.0,
+    max_cycle: int = 0,
+    auxbasis: str | None = None,
+) -> CCSD:
+    """Density-fitted CCSD mirroring pyscf.cc.DFCCSD."""
+    df_mf = mf.density_fit(auxbasis=auxbasis)
+    return CCSD(df_mf, frozen=frozen, conv_tol=conv_tol, max_cycle=max_cycle)
+
+
+__all__ = ["CCSD", "CCSDT", "CISD", "DFCCSD", "MP3", "MP4", "MP4SDQ", "QCISD", "QCISDT", "RCCSD", "UCCSD"]

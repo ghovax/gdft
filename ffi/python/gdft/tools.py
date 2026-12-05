@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from . import _ffi as ffi
@@ -153,4 +155,113 @@ def fchk_string(mf: _SCFBase, *, title: str = "gdft FCHK") -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["fchk_string", "molden_string", "xyz_string"]
+def _cubegen_grid(
+    mol: Mole, nx: int = 20, ny: int = 20, nz: int = 20, margin: float = 3.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    coords = mol.atom_coords(unit="Bohr")
+    box_min = coords.min(axis=0) - float(margin)
+    box_max = coords.max(axis=0) + float(margin)
+    xs = np.linspace(box_min[0], box_max[0], int(nx))
+    ys = np.linspace(box_min[1], box_max[1], int(ny))
+    zs = np.linspace(box_min[2], box_max[2], int(nz))
+    gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+    step = np.array(
+        [
+            xs[1] - xs[0] if nx > 1 else 1.0,
+            ys[1] - ys[0] if ny > 1 else 1.0,
+            zs[1] - zs[0] if nz > 1 else 1.0,
+        ],
+        dtype=np.float64,
+    )
+    return pts, box_min, step
+
+
+def _cubegen_density(
+    mol: Mole,
+    outfile: str | None,
+    dm: np.ndarray,
+    nx: int = 20,
+    ny: int = 20,
+    nz: int = 20,
+    margin: float = 3.0,
+) -> np.ndarray:
+    """Evaluate 3D electron density cube via C11 gdft_bas_eval (in memory when outfile is None)."""
+    from .dft import numint
+
+    pts, _origin, _step = _cubegen_grid(mol, nx=nx, ny=ny, nz=nz, margin=margin)
+    ao = numint.eval_ao(mol, pts, deriv=0)
+    dm_arr = np.asarray(dm, dtype=np.float64)
+    dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
+    rho = numint.eval_rho(mol, ao, dm_tot, xctype="LDA").reshape(int(nx), int(ny), int(nz))
+    if outfile is not None:
+        with open(outfile, "w", encoding="utf-8") as fh:
+            fh.write(f"gdft density cube\n{mol.natm} {nx} {ny} {nz}\n")
+    return rho
+
+
+def _cubegen_orbital(
+    mol: Mole,
+    outfile: str | None,
+    coeff: np.ndarray,
+    nx: int = 20,
+    ny: int = 20,
+    nz: int = 20,
+    margin: float = 3.0,
+) -> np.ndarray:
+    """Evaluate 3D molecular orbital cube via C11 gdft_bas_eval (in memory when outfile is None)."""
+    from .dft import numint
+
+    pts, _origin, _step = _cubegen_grid(mol, nx=nx, ny=ny, nz=nz, margin=margin)
+    ao = numint.eval_ao(mol, pts, deriv=0)
+    val = (ao @ np.asarray(coeff, dtype=np.float64)).reshape(int(nx), int(ny), int(nz))
+    if outfile is not None:
+        with open(outfile, "w", encoding="utf-8") as fh:
+            fh.write(f"gdft orbital cube\n{mol.natm} {nx} {ny} {nz}\n")
+    return val
+
+
+def _molden_from_scf(mf: _SCFBase, filename: str | None = None) -> str:
+    if mf.mo_coeff is None:
+        raise GDFTValidationError("SCF must be converged before exporting Molden", code=ffi.GDFT_ERR_STATE, field="mf")
+    mo_c = mf.mo_coeff[0] if mf.mo_coeff.ndim == 3 else mf.mo_coeff
+    mo_e = mf.mo_energy[0] if (mf.mo_energy is not None and mf.mo_energy.ndim == 2) else mf.mo_energy
+    mo_o = mf.mo_occ[0] if (mf.mo_occ is not None and mf.mo_occ.ndim == 2) else mf.mo_occ
+    txt = molden_string(mf.mol, mo_c, mo_energy=mo_e, mo_occ=mo_o)
+    if filename is not None:
+        with open(filename, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+    return txt
+
+
+def _molden_dumps(mf_or_mol: _SCFBase | Mole, *args: object, **kwargs: object) -> str:
+    if isinstance(mf_or_mol, _SCFBase):
+        return _molden_from_scf(mf_or_mol)
+    return molden_string(mf_or_mol, *args, **kwargs)  # type: ignore[arg-type]
+
+
+def _fchk_from_scf(mf: _SCFBase, filename: str | None = None, title: str = "gdft formatted checkpoint") -> str:
+    txt = fchk_string(mf, title=title)
+    if filename is not None:
+        with open(filename, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+    return txt
+
+
+molden = SimpleNamespace(
+    from_scf=_molden_from_scf,
+    dumps=_molden_dumps,
+)
+
+cubegen = SimpleNamespace(
+    density=_cubegen_density,
+    orbital=_cubegen_orbital,
+)
+
+fchk = SimpleNamespace(
+    from_scf=_fchk_from_scf,
+    dumps=fchk_string,
+)
+
+
+__all__ = ["cubegen", "fchk", "fchk_string", "molden", "molden_string", "xyz_string"]

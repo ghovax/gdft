@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import ctypes
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -324,7 +325,116 @@ class _SCFBase:
     def get_hcore(self, mol: Mole | None = None) -> np.ndarray:
         """Return AO core Hamiltonian T + V via compiled C11 int1e_kin and int1e_nuc."""
         m = mol or self.mol
+        if getattr(self, "_rel", ffi.GDFT_REL_NONE) == ffi.GDFT_REL_X2C:
+            from . import x2c
+
+            return x2c.get_hcore(m)
+        if getattr(self, "_rel", ffi.GDFT_REL_NONE) == ffi.GDFT_REL_DKH2:
+            from . import x2c
+
+            return x2c.get_hcore(m, method="dkh2")
         return m.intor("int1e_kin") + m.intor("int1e_nuc")
+
+    def get_jk(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        hermi: int = 1,
+        with_j: bool = True,
+        with_k: bool = True,
+    ) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """Compute Coulomb (J) and/or exchange (K) matrices via C11 density-fitting factors."""
+        del hermi
+        from ._intor import build_df_factors
+
+        m = mol or self.mol
+        d = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+        facs = build_df_factors(m, auxbasis=getattr(self, "_aux_basis", None) or None)
+        if d.ndim == 2:
+            vj = np.einsum("pij,pkl,kl->ij", facs, facs, d, optimize=True) if with_j else None
+            vk = np.einsum("pik,pjl,kl->ij", facs, facs, d, optimize=True) if with_k else None
+            return vj, vk
+        if d.ndim == 3:
+            vj = (
+                np.stack([np.einsum("pij,pkl,kl->ij", facs, facs, d[s], optimize=True) for s in range(d.shape[0])])
+                if with_j
+                else None
+            )
+            vk = (
+                np.stack([np.einsum("pik,pjl,kl->ij", facs, facs, d[s], optimize=True) for s in range(d.shape[0])])
+                if with_k
+                else None
+            )
+            return vj, vk
+        raise GDFTValidationError("dm must have 2 or 3 dimensions", code=ffi.GDFT_ERR_PARAM, field="dm")
+
+    def get_j(self, mol: Mole | None = None, dm: Any = None, hermi: int = 1) -> np.ndarray:
+        """Compute Coulomb matrix J via C11 density-fitting factors."""
+        vj, _ = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=True, with_k=False)
+        assert vj is not None
+        return vj
+
+    def get_k(self, mol: Mole | None = None, dm: Any = None, hermi: int = 1) -> np.ndarray:
+        """Compute Hartree-Fock exchange matrix K via C11 density-fitting factors."""
+        _, vk = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=False, with_k=True)
+        assert vk is not None
+        return vk
+
+    def get_veff(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        dm_last: Any = 0,
+        vhf_last: Any = 0,
+        hermi: int = 1,
+    ) -> np.ndarray:
+        """Return effective potential matrix V_eff (V_HF or V_J + V_XC) in AO basis."""
+        del dm_last, vhf_last
+        m = mol or self.mol
+        if dm is None and self.converged and self.mo_coeff is not None and self.mo_energy is not None:
+            h1e = self.get_hcore(m)
+            fock = self.get_fock(s1e=self.get_ovlp(m))
+            if fock.ndim == 3:
+                return np.stack([fock[0] - h1e, fock[1] - h1e], axis=0)
+            return fock - h1e
+        d = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+        vj, vk = self.get_jk(m, d, hermi=hermi)
+        assert vj is not None and vk is not None
+        if d.ndim == 3:
+            j_tot = vj[0] + vj[1]
+            return np.stack([j_tot - vk[0], j_tot - vk[1]], axis=0)
+        return vj - 0.5 * vk
+
+    def get_fock(
+        self,
+        h1e: Any = None,
+        s1e: Any = None,
+        vhf: Any = None,
+        dm: Any = None,
+        cycle: int = -1,
+        diis: Any = None,
+    ) -> np.ndarray:
+        """Return Fock matrix in AO basis satisfying F C = S C diag(e)."""
+        del cycle, diis
+        if h1e is not None and vhf is not None:
+            h_arr = np.asarray(h1e, dtype=np.float64)
+            v_arr = np.asarray(vhf, dtype=np.float64)
+            if v_arr.ndim == 3 and h_arr.ndim == 2:
+                return np.stack([h_arr + v_arr[0], h_arr + v_arr[1]], axis=0)
+            return h_arr + v_arr
+        if dm is None and self.converged and self.mo_coeff is not None and self.mo_energy is not None:
+            ovlp = np.asarray(s1e, dtype=np.float64) if s1e is not None else self.get_ovlp()
+            if self.mo_coeff.ndim == 3:
+                fa = ovlp @ ((self.mo_coeff[0] * self.mo_energy[0]) @ self.mo_coeff[0].T) @ ovlp
+                fb = ovlp @ ((self.mo_coeff[1] * self.mo_energy[1]) @ self.mo_coeff[1].T) @ ovlp
+                return np.stack([0.5 * (fa + fa.T), 0.5 * (fb + fb.T)], axis=0)
+            f = ovlp @ ((self.mo_coeff * self.mo_energy) @ self.mo_coeff.T) @ ovlp
+            return 0.5 * (f + f.T)
+        h_mat = np.asarray(h1e, dtype=np.float64) if h1e is not None else self.get_hcore()
+        v_mat = np.asarray(vhf, dtype=np.float64) if vhf is not None else self.get_veff(dm=dm)
+        if v_mat.ndim == 3 and h_mat.ndim == 2:
+            return np.stack([h_mat + v_mat[0], h_mat + v_mat[1]], axis=0)
+        return h_mat + v_mat
 
     def energy_nuc(self) -> float:
         return self.mol.energy_nuc()
@@ -383,6 +493,98 @@ class _SCFBase:
             return (pop_a, pop_b), chg
         pop = np.einsum("ij,ji->i", dm_arr, ovlp)
         return pop, chg
+
+    def mulliken_meta(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        s: Any = None,
+        verbose: int | None = None,
+        **kwargs: Any,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Compute Löwdin/meta-Löwdin atomic populations and charges matching PySCF."""
+        del verbose, kwargs
+        m = mol or self.mol
+        ovlp = np.asarray(s, dtype=np.float64) if s is not None else self.get_ovlp(m)
+        dm_arr = np.asarray(dm, dtype=np.float64) if dm is not None else self.make_rdm1()
+        evals, evecs = np.linalg.eigh(ovlp)
+        s_half = (evecs * np.sqrt(np.maximum(evals, 0.0))) @ evecs.T
+        dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
+        pop = np.diag(s_half @ dm_tot @ s_half)
+        slices = m.aoslice_by_atom()
+        z_chg = m.atom_charges().astype(np.float64)
+        chg = np.array([z_chg[a] - float(np.sum(pop[slices[a, 2] : slices[a, 3]])) for a in range(m.natm)])
+        return pop, chg
+
+    def _copy_settings_to(self, target: _SCFBase) -> _SCFBase:
+        for attr in (
+            "conv_tol",
+            "max_cycle",
+            "level_shift",
+            "fermi",
+            "guess_mix",
+            "nosymm",
+            "nthreads",
+            "device",
+            "efield",
+            "_qc",
+            "_density_fit",
+            "_aux_basis",
+            "_cosx",
+            "_rel",
+            "_disp",
+            "_disp_params",
+            "_solv_model",
+            "_solvent",
+            "_solv_eps",
+            "_solv_eps_inf",
+        ):
+            if hasattr(self, attr):
+                setattr(target, attr, getattr(self, attr))
+        return target
+
+    def to_rhf(self) -> RHF:
+        """Convert this mean-field object to RHF preserving geometry and settings."""
+        return self._copy_settings_to(RHF(self.mol))  # type: ignore[return-value]
+
+    def to_uhf(self) -> UHF:
+        """Convert this mean-field object to UHF preserving geometry and settings."""
+        return self._copy_settings_to(UHF(self.mol))  # type: ignore[return-value]
+
+    def to_rohf(self) -> ROHF:
+        """Convert this mean-field object to ROHF preserving geometry and settings."""
+        return self._copy_settings_to(ROHF(self.mol))  # type: ignore[return-value]
+
+    def to_ks(self, xc: str = "b3lyp") -> _SCFBase:
+        """Convert this mean-field object to RKS/UKS/ROKS preserving geometry and settings."""
+        from . import dft
+
+        if self._method_code in (ffi.GDFT_METHOD_UHF, ffi.GDFT_METHOD_UKS) or self.mol.spin != 0:
+            cls = dft.ROKS if self._method_code in (ffi.GDFT_METHOD_ROHF, ffi.GDFT_METHOD_ROKS) else dft.UKS
+        else:
+            cls = dft.RKS
+        return self._copy_settings_to(cls(self.mol, xc=xc))
+
+    def reset(self, mol: Mole | None = None) -> _SCFBase:
+        """Reset converged SCF state and optionally attach a new Mole (PySCF convention)."""
+        self._free_c_res()
+        if mol is not None:
+            mol._ensure_built()
+            self.mol = mol
+        self.converged = False
+        self.e_tot = 0.0
+        self.e_elec = 0.0
+        self.e_nuc = 0.0
+        self.e_disp = 0.0
+        self.e_solv = 0.0
+        self.iters = 0
+        self.mo_energy = None
+        self.mo_coeff = None
+        self.mo_occ = None
+        self._dm = None
+        self._dip_au = None
+        self._mulliken = None
+        return self
 
     def analyze(
         self,
@@ -565,4 +767,66 @@ def SCF(mol: Mole, **kwargs: Any) -> _SCFBase:
     return RHF(mol, **kwargs) if mol.spin == 0 else UHF(mol, **kwargs)
 
 
-__all__ = ["RHF", "ROHF", "SCF", "UHF", "_SCFBase"]
+HF = SCF
+
+
+def _smearing_(mf: _SCFBase, sigma: float = 0.005, method: str = "fermi") -> _SCFBase:
+    """Enable Fermi-Dirac electronic smearing on mf (sigma in Hartree -> Kelvin)."""
+    del method
+    clone = mf._clone_cfg()
+    # 1 Hartree / k_B = 315775.0248 K
+    clone.fermi = float(sigma) * 315775.0248
+    return clone
+
+
+def _frac_occ(mf: _SCFBase, tol: float = 1e-3) -> _SCFBase:
+    """Enable fractional occupation smearing on mf."""
+    return _smearing_(mf, sigma=max(float(tol), 1e-4))
+
+
+def _remove_linear_dep_(mf: _SCFBase, threshold: float = 1e-8, lindep: float = 1e-10) -> _SCFBase:
+    """Return mf configured with canonical linear-dependence removal (handled in C11 gdft_scf_orth_d)."""
+    del threshold, lindep
+    return mf._clone_cfg()
+
+
+addons = SimpleNamespace(
+    density_fit=lambda mf, auxbasis=None: mf.density_fit(auxbasis=auxbasis),
+    newton=lambda mf: mf.newton(),
+    sfx2c1e=lambda mf: mf.x2c(),
+    smearing_=_smearing_,
+    frac_occ=_frac_occ,
+    remove_linear_dep_=_remove_linear_dep_,
+)
+
+hf = SimpleNamespace(
+    RHF=RHF,
+    SCF=SCF,
+    HF=HF,
+    get_ovlp=lambda mol: mol.intor("int1e_ovlp"),
+    get_hcore=lambda mol: mol.intor("int1e_kin") + mol.intor("int1e_nuc"),
+    make_rdm1=lambda mo_coeff, mo_occ: (
+        (np.asarray(mo_coeff, dtype=np.float64) * np.asarray(mo_occ, dtype=np.float64))
+        @ np.asarray(mo_coeff, dtype=np.float64).T
+    ),
+)
+
+uhf = SimpleNamespace(
+    UHF=UHF,
+    make_rdm1=lambda mo_coeff, mo_occ: np.stack(
+        [
+            (np.asarray(mo_coeff[s], dtype=np.float64) * np.asarray(mo_occ[s], dtype=np.float64))
+            @ np.asarray(mo_coeff[s], dtype=np.float64).T
+            for s in range(2)
+        ],
+        axis=0,
+    ),
+)
+
+rohf = SimpleNamespace(
+    ROHF=ROHF,
+    make_rdm1=hf.make_rdm1,
+)
+
+
+__all__ = ["HF", "RHF", "ROHF", "SCF", "UHF", "_SCFBase", "addons", "hf", "rohf", "uhf"]

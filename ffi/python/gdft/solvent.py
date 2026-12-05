@@ -18,6 +18,11 @@ def ddCOSMO(mf: _SCFBase, *, solvent: str = "water", eps: float = 0.0) -> _SCFBa
 DDCOSMO = ddCOSMO
 
 
+def ddPCM(mf: _SCFBase, *, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
+    """Attach a ddPCM/IEFPCM continuum solvent model to a mean-field object."""
+    return mf.PCM(solvent=solvent, method="IEFPCM", eps=eps)
+
+
 def CPCM(mf: _SCFBase, *, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
     """Attach a C-PCM continuum solvent model to a mean-field object."""
     return mf.CPCM(solvent=solvent, eps=eps)
@@ -28,4 +33,4 @@ def SMD(mf: _SCFBase, *, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
     return mf.SMD(solvent=solvent, eps=eps)
 
 
-__all__ = ["CPCM", "DDCOSMO", "PCM", "SMD", "ddCOSMO"]
+__all__ = ["CPCM", "DDCOSMO", "PCM", "SMD", "ddCOSMO", "ddPCM"]

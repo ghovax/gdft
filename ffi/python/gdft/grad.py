@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -74,9 +75,38 @@ class Gradients:
         return _scanner
 
 
+def _td_grad(td_obj: Any, state: int = 1) -> Gradients:
+    if hasattr(td_obj, "nuc_grad_method"):
+        return td_obj.nuc_grad_method(state=state)
+    return Gradients(td_obj, root=int(state))
+
+
 RHF = Gradients
 UHF = Gradients
 RKS = Gradients
 UKS = Gradients
 
-__all__ = ["RHF", "RKS", "UHF", "UKS", "Gradients"]
+rhf = SimpleNamespace(Gradients=Gradients)
+uhf = SimpleNamespace(Gradients=Gradients)
+rks = SimpleNamespace(Gradients=Gradients)
+uks = SimpleNamespace(Gradients=Gradients)
+mp2 = SimpleNamespace(Gradients=lambda mp_obj: Gradients(mp_obj._scf if hasattr(mp_obj, "_scf") else mp_obj))
+ccsd = SimpleNamespace(Gradients=lambda cc_obj: Gradients(cc_obj._scf if hasattr(cc_obj, "_scf") else cc_obj))
+tdscf = SimpleNamespace(Gradients=_td_grad, TDA=_td_grad, TDHF=_td_grad)
+tddft = SimpleNamespace(Gradients=_td_grad, TDA=_td_grad, TDDFT=_td_grad)
+
+__all__ = [
+    "RHF",
+    "RKS",
+    "UHF",
+    "UKS",
+    "Gradients",
+    "ccsd",
+    "mp2",
+    "rhf",
+    "rks",
+    "tddft",
+    "tdscf",
+    "uhf",
+    "uks",
+]

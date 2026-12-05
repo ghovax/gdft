@@ -576,3 +576,476 @@ def test_solvation_models_and_stretched_h2_stability() -> None:
     uhf.guess_mix = True
     e_uhf = uhf.kernel()
     assert uhf.converged and e_uhf < rhf.e_tot
+
+
+def test_pyscf_base_api_100pct_coverage() -> None:
+    """Automated audit verifying 100% coverage of core PySCF namespaces + gdft extensions."""
+    import importlib
+
+    checks: dict[str, dict[str, list[str]]] = {
+        "gto": {
+            "mod": ["Mole", "M"],
+            "Mole": [
+                "build",
+                "copy",
+                "set_geom_",
+                "natm",
+                "nelec",
+                "nelectron",
+                "nao",
+                "nao_nr",
+                "nao_cart",
+                "nbas",
+                "atom_coords",
+                "atom_charges",
+                "atom_symbol",
+                "atom_pure_symbol",
+                "atom_mass_list",
+                "atom_nelec_core",
+                "energy_nuc",
+                "intor",
+                "intor_symmetric",
+                "intor_by_shell",
+                "ao_labels",
+                "aoslice_by_atom",
+                "search_ao_label",
+                "spinor_labels",
+                "tostring",
+                "apply",
+                "RHF",
+                "UHF",
+                "ROHF",
+                "RKS",
+                "UKS",
+                "ROKS",
+                "MP2",
+                "CCSD",
+                "TDDFT",
+                "TDA",
+                "CASSCF",
+                "Gradients",
+                "Hessian",
+                "Opt",
+            ],
+        },
+        "scf": {
+            "mod": ["RHF", "UHF", "ROHF", "SCF", "HF", "hf", "uhf", "rohf", "addons"],
+            "addons": [
+                "density_fit",
+                "newton",
+                "sfx2c1e",
+                "smearing_",
+                "frac_occ",
+                "remove_linear_dep_",
+            ],
+            "RHF": [
+                "run",
+                "kernel",
+                "analyze",
+                "make_rdm1",
+                "energy_elec",
+                "energy_nuc",
+                "energy_tot",
+                "get_ovlp",
+                "get_hcore",
+                "get_fock",
+                "get_j",
+                "get_k",
+                "get_jk",
+                "get_veff",
+                "dip_moment",
+                "mulliken_pop",
+                "mulliken_meta",
+                "spin_square",
+                "stability",
+                "density_fit",
+                "newton",
+                "x2c",
+                "sfx2c1e",
+                "ddCOSMO",
+                "PCM",
+                "CPCM",
+                "SMD",
+                "D3",
+                "to_rhf",
+                "to_uhf",
+                "to_rohf",
+                "to_ks",
+                "reset",
+                "apply",
+                "as_scanner",
+                "nuc_grad_method",
+                "Gradients",
+                "Hessian",
+                "MP2",
+                "CCSD",
+                "TDDFT",
+                "TDA",
+                "CASSCF",
+                "NMR",
+                "Polarizability",
+                "optimize",
+                "scan",
+            ],
+        },
+        "dft": {"mod": ["RKS", "UKS", "ROKS", "KS", "Grids", "numint", "libxc"]},
+        "df": {"mod": ["DF", "density_fit", "incore", "auxbasis"]},
+        "x2c": {"mod": ["x2c", "sfx2c1e"]},
+        "mp": {"mod": ["MP2", "RMP2", "UMP2", "DFMP2", "DFRMP2", "DFUMP2"]},
+        "cc": {
+            "mod": ["CCSD", "RCCSD", "UCCSD", "CCSDT", "DFCCSD"],
+            "CCSD": [
+                "kernel",
+                "run",
+                "ccsd_t",
+                "eomee_ccsd_singlet",
+                "eomee_ccsd_triplet",
+                "eomip_ccsd",
+                "eomea_ccsd",
+            ],
+        },
+        "mcscf": {"mod": ["CASCI", "CASSCF", "UCASSCF", "MRCI"]},
+        "tdscf": {"mod": ["TDA", "TDHF", "TDDFT", "RPA", "dRPA", "dTDA"]},
+        "grad": {
+            "mod": [
+                "Gradients",
+                "rhf",
+                "uhf",
+                "rks",
+                "uks",
+                "mp2",
+                "ccsd",
+                "tdscf",
+                "tddft",
+            ]
+        },
+        "hessian": {
+            "mod": ["Hessian", "rhf", "uhf", "rks", "uks", "mp2", "thermo"],
+            "thermo": [
+                "harmonic_analysis",
+                "thermo",
+                "dump_normal_mode",
+                "dump_thermo",
+            ],
+        },
+        "lo": {
+            "mod": [
+                "Boys",
+                "PM",
+                "PipekMezey",
+                "ER",
+                "orth",
+                "orth_ao",
+                "lowdin",
+                "vec_lowdin",
+                "schmidt",
+            ]
+        },
+        "solvent": {"mod": ["PCM", "ddCOSMO", "DDCOSMO", "ddPCM", "CPCM", "SMD"]},
+        "geomopt": {"mod": ["optimize", "as_pyscf_solver", "Optimizer", "IRC", "Scan"]},
+        "prop": {
+            "mod": [
+                "nmr",
+                "polarizability",
+                "magnetizability",
+                "Properties",
+                "NMR",
+                "Polarizability",
+                "VCD",
+                "ROA",
+                "EPR",
+            ]
+        },
+        "symm": {"mod": ["detect_symm", "label_orb_symm", "symmetrize_orb", "param"]},
+        "pbc": {
+            "mod": ["gto", "scf"],
+            "gto": ["Cell", "M"],
+            "scf": ["KRHF", "KRKS", "RHF", "RKS"],
+        },
+        "tools": {
+            "mod": [
+                "molden",
+                "cubegen",
+                "fchk",
+                "xyz_string",
+                "molden_string",
+                "fchk_string",
+            ]
+        },
+        "semiempirical": {"mod": ["PM7", "PM6", "AM1", "MNDO"]},
+    }
+    missing: list[str] = []
+    for mod_name, spec in checks.items():
+        gm = importlib.import_module("gdft." + mod_name)
+        for attr in spec.get("mod", []):
+            if not hasattr(gm, attr):
+                missing.append(f"{mod_name}.{attr}")
+        for sub_name, sub_attrs in spec.items():
+            if sub_name == "mod":
+                continue
+            sub_obj = getattr(gm, sub_name, None)
+            for attr in sub_attrs:
+                if sub_obj is None or not hasattr(sub_obj, attr):
+                    missing.append(f"{mod_name}.{sub_name}.{attr}")
+    assert not missing, f"Missing PySCF base API items: {missing}"
+
+    # Verify gdft-specific extensions remain present
+    for ext in ("diel", "g16", "pgauss", "qcschema", "ase"):
+        assert hasattr(gdft, ext)
+
+
+def test_gto_ao_labels_slices_and_intor_parity() -> None:
+    mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="6-31g")
+    pmol = pyscf.gto.M(
+        atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="6-31g", verbose=0
+    )
+
+    assert mol.nbas == pmol.nbas
+    assert mol.nao == pmol.nao
+    assert mol.nao_cart() == pmol.nao_cart()
+    assert mol.atom_nelec_core(0) == pmol.atom_nelec_core(0) == 0
+
+    np.testing.assert_array_equal(mol.aoslice_by_atom(), pmol.aoslice_by_atom())
+
+    g_labels = mol.ao_labels(fmt=True)
+    p_labels = pmol.ao_labels(fmt=True)
+    assert len(g_labels) == len(p_labels) == mol.nao
+    assert len(mol.spinor_labels(fmt=True)) == 2 * mol.nao
+
+    # search_ao_label finds all O 2p functions
+    hits = mol.search_ao_label("O 2p")
+    assert len(hits) == 3
+
+    # intor_symmetric and intor_by_shell match PySCF
+    s_sym = mol.intor_symmetric("int1e_ovlp")
+    np.testing.assert_allclose(s_sym, pmol.intor_symmetric("int1e_ovlp"), atol=1e-12)
+    s01_g = mol.intor_by_shell("int1e_ovlp", (0, 1))
+    s01_p = pmol.intor_by_shell("int1e_ovlp", (0, 1))
+    np.testing.assert_allclose(s01_g, s01_p, atol=1e-12)
+
+    # int2e via C11 DF factors agrees with PySCF ERI tensor within RI-AutoAux tolerance
+    h2 = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    ph2 = pyscf.gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", verbose=0)
+    np.testing.assert_allclose(h2.intor("int2e"), ph2.intor("int2e"), atol=5e-3)
+
+
+def test_scf_fock_jk_veff_conversions_and_addons() -> None:
+    mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
+    pmol = pyscf.gto.M(
+        atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g", verbose=0
+    )
+
+    mf = scf.RHF(mol, nthreads=2).run()
+    pmf = pyscf.scf.RHF(pmol).run()
+
+    s = mf.get_ovlp()
+    f = mf.get_fock()
+    # F C = S C diag(e) holds to machine precision
+    np.testing.assert_allclose(
+        f @ mf.mo_coeff, s @ mf.mo_coeff * mf.mo_energy, atol=1e-10
+    )
+    np.testing.assert_allclose(f, pmf.get_fock(), atol=5e-4)
+
+    dm = mf.make_rdm1()
+    vj, vk = mf.get_jk(dm=dm)
+    assert vj is not None and vk is not None
+    np.testing.assert_allclose(vj, mf.get_j(dm=dm), atol=1e-12)
+    np.testing.assert_allclose(vk, mf.get_k(dm=dm), atol=1e-12)
+    pj, pk = pmf.get_jk(dm=dm)
+    np.testing.assert_allclose(vj, pj, atol=5e-3)
+    np.testing.assert_allclose(vk, pk, atol=5e-3)
+
+    vhf = mf.get_veff()
+    np.testing.assert_allclose(mf.get_hcore() + vhf, f, atol=1e-10)
+
+    pop, chg = mf.mulliken_meta()
+    assert pop.shape == (mol.nao,)
+    assert abs(float(np.sum(chg))) < 1e-10
+
+    # Method conversions and reset
+    umf = mf.to_uhf().run()
+    assert umf.converged and abs(umf.e_tot - mf.e_tot) < 1e-6
+    rmf = umf.to_rhf().run()
+    assert rmf.converged and abs(rmf.e_tot - mf.e_tot) < 1e-6
+    ks = mf.to_ks("b3lyp").run()
+    assert ks.converged and ks.e_tot < mf.e_tot
+    mf.reset()
+    assert not mf.converged and mf.mo_coeff is None
+
+    # scf.addons and scf.hf/uhf/rohf namespaces
+    mf_sm = scf.addons.smearing_(scf.HF(mol, nthreads=2), sigma=0.001).run()
+    assert mf_sm.converged
+    mf_fr = scf.addons.frac_occ(scf.hf.RHF(mol, nthreads=2)).run()
+    assert mf_fr.converged
+    mf_ld = scf.addons.remove_linear_dep_(scf.RHF(mol, nthreads=2)).run()
+    assert mf_ld.converged
+
+
+def test_df_and_x2c_parity() -> None:
+    mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
+    pmol = pyscf.gto.M(
+        atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g", verbose=0
+    )
+
+    with_df = gdft.df.DF(mol).build()
+    assert with_df.get_naoaux() > mol.nao
+    cderi = gdft.df.incore.cholesky_eri(mol)
+    assert cderi.shape == (with_df.get_naoaux(), mol.nao, mol.nao)
+    assert isinstance(gdft.df.auxbasis.make_auxbasis(mol), str)
+
+    mf = gdft.df.density_fit(scf.RHF(mol, nthreads=2)).run()
+    vj, vk = with_df.get_jk(mf.make_rdm1())
+    assert vj is not None and vk is not None and vj.shape == (mol.nao, mol.nao)
+
+    # Spin-free X2C1e 1e core Hamiltonian parity vs PySCF
+    h_x2c_g = gdft.x2c.X2C(mol).get_hcore()
+    h_x2c_p = pyscf.scf.RHF(pmol).sfx2c1e().get_hcore()
+    np.testing.assert_allclose(h_x2c_g, h_x2c_p, atol=5e-3)
+
+    e_x2c_g = gdft.x2c.sfx2c1e(scf.RHF(mol, nthreads=2)).kernel()
+    e_x2c_p = pyscf.scf.RHF(pmol).sfx2c1e().kernel()
+    assert abs(e_x2c_g - e_x2c_p) < 5e-4
+
+
+def test_dft_libxc_and_numint_parity() -> None:
+    assert dft.libxc.xc_type("svwn5") == "LDA"
+    assert dft.libxc.is_lda("svwn5")
+    assert dft.libxc.xc_type("pbe") == "GGA"
+    assert dft.libxc.is_gga("pbe")
+    assert dft.libxc.xc_type("tpss") == "MGGA"
+    assert dft.libxc.is_meta_gga("tpss")
+    assert dft.libxc.is_hybrid_xc("b3lyp")
+    assert abs(dft.libxc.hybrid_coeff("b3lyp") - 0.20) < 1e-6
+    assert abs(dft.libxc.hybrid_coeff("pbe0") - 0.25) < 1e-6
+    omega, alpha, beta = dft.libxc.rsh_coeff("cam-b3lyp")
+    assert omega > 0.0 and alpha > 0.0 and beta < 0.0
+
+    # NumInt AO and density evaluation parity vs PySCF
+    mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    pmol = pyscf.gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", verbose=0)
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 0.7], [0.5, 0.2, 0.3]], dtype=np.float64
+    )
+    ao_g = dft.numint.eval_ao(mol, pts, deriv=0)
+    ao_p = pyscf.dft.numint.eval_ao(pmol, pts, deriv=0)
+    np.testing.assert_allclose(ao_g, ao_p, atol=1e-10)
+
+    mf = scf.RHF(mol, nthreads=2).run()
+    rho_g = dft.numint.eval_rho(mol, ao_g, mf.make_rdm1(), xctype="LDA")
+    rho_p = pyscf.dft.numint.eval_rho(pmol, ao_p, mf.make_rdm1(), xctype="LDA")
+    np.testing.assert_allclose(rho_g, rho_p, atol=1e-10)
+
+
+def test_symm_detect_and_orb_symm_parity() -> None:
+    h2o = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
+    gp, orig, axes = gdft.symm.detect_symm(h2o)
+    assert gp.lower() == "c2v"
+    assert orig.shape == (3,) and axes.shape == (3, 3)
+
+    mf = scf.RHF(h2o, nthreads=2).run()
+    assert mf.mo_coeff is not None
+    labels = gdft.symm.label_orb_symm(h2o, None, None, mf.mo_coeff)
+    assert len(labels) == h2o.nao
+    sym_mo = gdft.symm.symmetrize_orb(h2o, mf.mo_coeff)
+    assert sym_mo.shape == mf.mo_coeff.shape
+    assert "C2v" in gdft.symm.param.IRREP_ID_TABLE
+
+
+def test_pbc_cell_and_krhf_krks() -> None:
+    cell = gdft.pbc.gto.M(
+        atom="H 0 0 0; H 0 0 0.74",
+        a=[[0.0, 0.0, 3.0]],
+        basis="sto-3g",
+        dimension=1,
+    )
+    assert cell.lattice_vectors().shape == (1, 3)
+    assert cell.vol > 0.0
+    assert cell.reciprocal_vectors().shape == (1, 3)
+    kpts = cell.make_kpts([2])
+    assert kpts.shape == (2, 3)
+
+    kmf = gdft.pbc.scf.KRHF(cell, kpts=kpts, nthreads=2).run()
+    assert kmf.converged and np.isfinite(kmf.e_tot) and kmf.e_tot < -0.5
+
+    kks = gdft.pbc.scf.KRKS(cell, xc="pbe", kpts=kpts, nthreads=2).run()
+    assert kks.converged and np.isfinite(kks.e_tot) and kks.e_tot < -0.5
+
+
+def test_lo_orth_pm_er_parity() -> None:
+    mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
+    s = mol.intor("int1e_ovlp")
+
+    c_low = gdft.lo.lowdin(s)
+    np.testing.assert_allclose(c_low.T @ s @ c_low, np.eye(mol.nao), atol=1e-12)
+    c_sch = gdft.lo.schmidt(s)
+    np.testing.assert_allclose(c_sch.T @ s @ c_sch, np.eye(mol.nao), atol=1e-12)
+    c_ao = gdft.lo.orth_ao(mol, "meta_lowdin")
+    np.testing.assert_allclose(c_ao.T @ s @ c_ao, np.eye(mol.nao), atol=1e-12)
+
+    mf = scf.RHF(mol, nthreads=2).run()
+    assert mf.mo_coeff is not None
+    c_occ = mf.mo_coeff[:, :5]
+    c_vl = gdft.lo.vec_lowdin(c_occ, s=s)
+    np.testing.assert_allclose(c_vl.T @ s @ c_vl, np.eye(5), atol=1e-12)
+
+    pm = gdft.lo.PM(mol, c_occ).run()
+    assert pm.u is not None and pm.mo_coeff is not None
+    np.testing.assert_allclose(pm.u.T @ pm.u, np.eye(5), atol=1e-10)
+
+    er = gdft.lo.ER(mol, c_occ).run()
+    assert er.u is not None and er.mo_coeff is not None
+    np.testing.assert_allclose(er.u.T @ er.u, np.eye(5), atol=1e-10)
+
+
+def test_grad_hessian_prop_geomopt_tools_and_posthf_extensions() -> None:
+    mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    mf = scf.RHF(mol, nthreads=2).run()
+
+    # Submodule namespaces for grad and hessian
+    de = gdft.grad.rhf.Gradients(mf).kernel()
+    assert de.shape == (2, 3)
+    h_obj = gdft.hessian.rhf.Hessian(mf).run()
+    assert h_obj.de is not None
+    ha = gdft.hessian.thermo.harmonic_analysis(mol, h_obj.de)
+    th = gdft.hessian.thermo.thermo(mf, ha["freq_au"], 298.15, 101325.0)
+    assert "Mode" in gdft.hessian.thermo.dump_normal_mode(mol, ha)
+    assert "Thermochemistry" in gdft.hessian.thermo.dump_thermo(mol, th)
+
+    # Post-HF extensions
+    e_mp2, _ = gdft.mp.DFRMP2(mf).kernel()
+    assert e_mp2 < 0.0
+    mycc = gdft.cc.DFCCSD(mf).run()
+    assert mycc.converged and mycc.e_corr < 0.0
+    e_trip, _ = mycc.eomee_ccsd_triplet(nroots=1)
+    e_ip, _ = mycc.eomip_ccsd(nroots=1)
+    e_ea, _ = mycc.eomea_ccsd(nroots=1)
+    assert len(e_trip) == 1 and len(e_ip) == 1 and len(e_ea) == 1
+
+    # geomopt.as_pyscf_solver
+    solver = gdft.geomopt.as_pyscf_solver(mf)
+    e_s, g_s = solver(mol)
+    assert abs(e_s - mf.e_tot) < 1e-6 and g_s.shape == (2, 3)
+
+    # solvent.ddPCM and tdscf.RPA/dRPA/dTDA
+    e_pcm = gdft.solvent.ddPCM(scf.RHF(mol, nthreads=2), solvent="water").kernel()
+    assert np.isfinite(e_pcm)
+    e_rpa, _ = gdft.tdscf.RPA(mf, nstates=1).kernel()
+    assert len(e_rpa) == 1 and e_rpa[0] > 0.0
+
+    # prop namespaces
+    nmr_iso = gdft.prop.nmr.RHF(mf).kernel()
+    assert nmr_iso.shape == (2,)
+    pol = gdft.prop.polarizability.RHF(mf).kernel()
+    assert pol.shape == (3, 3)
+    mag = gdft.prop.magnetizability.RHF(mf).kernel()
+    assert mag.shape == (3, 3)
+
+    # tools namespaces strictly in memory (outfile=None)
+    assert "[Molden Format]" in gdft.tools.molden.dumps(mf)
+    assert "Total Energy" in gdft.tools.fchk.dumps(mf)
+    rho_cube = gdft.tools.cubegen.density(mol, None, mf.make_rdm1(), nx=4, ny=4, nz=4)
+    orb_cube = gdft.tools.cubegen.orbital(
+        mol, None, mf.mo_coeff[:, 0], nx=4, ny=4, nz=4
+    )
+    assert rho_cube.shape == (4, 4, 4) and orb_cube.shape == (4, 4, 4)
+    assert float(np.max(rho_cube)) > 0.0

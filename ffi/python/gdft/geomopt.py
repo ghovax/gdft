@@ -256,4 +256,25 @@ def dihedral_scan_mod(
     return m
 
 
-__all__ = ["IRC", "Optimizer", "Scan", "angle_scan_mod", "bond_scan_mod", "dihedral_scan_mod", "optimize"]
+def as_pyscf_solver(mf: _SCFBase) -> Any:
+    """Return a PySCF-compatible geometry-optimization solver wrapping mf.nuc_grad_method().as_scanner()."""
+    g_scanner = mf.nuc_grad_method().as_scanner()
+
+    def _solver(mol_or_geom: Any) -> tuple[float, np.ndarray]:
+        return g_scanner(mol_or_geom)
+
+    _solver.mol = mf.mol  # type: ignore[attr-defined]
+    _solver.base = mf  # type: ignore[attr-defined]
+    return _solver
+
+
+__all__ = [
+    "IRC",
+    "Optimizer",
+    "Scan",
+    "angle_scan_mod",
+    "as_pyscf_solver",
+    "bond_scan_mod",
+    "dihedral_scan_mod",
+    "optimize",
+]
