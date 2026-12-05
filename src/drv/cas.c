@@ -22,10 +22,11 @@
 #define CAS_VEC_REDUCE
 #endif
 
-enum { CAS_MAXORB = 12,
-    CAS_MAXDET = 4096,
+enum { CAS_MAXORB = 14,
+    CAS_MAXDET = 65536,
     CAS_MAXIT = 80,
-    CAS_LBFGS = 6 };
+    CAS_AH_MAXSUB = 24,
+    CAS_AH_MAXIT = 20 };
 static const double _CAS_GTOL = 1e-4;
 /* denominator floor of the diagonal orbital-rotation preconditioner: the 0.35 step cap plus the halve-on-rise
  * backtracking already contain overshoot, so the floor only needs to regularize genuinely degenerate pairs,
@@ -221,222 +222,6 @@ static int solve_ci(const gdft_blas *bl, int ndet, const uint32_t *da, const uin
     return 0;
 }
 
-/* Block matrix-vector product W[b, i] = sum_j H[i, j] V[b, j] for b = 0..nvec-1, amortizing Slater-Condon
- * element evaluation across the block of trial vectors in chunks of 16. */
-static void ci_hmatvec_blk(int ndet, const uint32_t *restrict da, const uint32_t *restrict db, int norb,
-    const double *restrict h1, const double *restrict eri, const double *restrict diag,
-    int nvec, const double *restrict V, double *restrict W) {
-    for (int b0 = 0; b0 < nvec; b0 += 16) {
-        const int nb = nvec - b0 < 16 ? nvec - b0 : 16;
-#pragma omp parallel for schedule(dynamic, 8) if (ndet > 64)
-        for (int i = 0; i < ndet; i++) {
-            double acc[16];
-            const double di = diag[i];
-            for (int b = 0; b < nb; b++)
-                acc[b] = di * V[(size_t)(b0 + b) * (size_t)ndet + (size_t)i];
-            for (int j = 0; j < ndet; j++) {
-                if (j == i)
-                    continue;
-                const double hij = det_h_elem(da[i], db[i], da[j], db[j], norb, h1, eri);
-                if (hij != 0.0) {
-                    for (int b = 0; b < nb; b++)
-                        acc[b] += hij * V[(size_t)(b0 + b) * (size_t)ndet + (size_t)j];
-                }
-            }
-            for (int b = 0; b < nb; b++)
-                W[(size_t)(b0 + b) * (size_t)ndet + (size_t)i] = acc[b];
-        }
-    }
-}
-
-/* Lowest-k roots of the CI Hamiltonian over dets (da[ndet], db[ndet]): e_out[k] ascending,
- * c_out[k * ndet] row-wise (row s holds root s, matching the gdft_eigh_f32 row convention).
- * Uses dense eigh for ndet <= 512 and preconditioned k-root block-Davidson with thick restart above. */
-static int solve_ci_roots(const gdft_blas *bl, int ndet, const uint32_t *da, const uint32_t *db, int norb,
-    int k, const double *h1, const double *eri, double *e_out, double *c_out) {
-    if (k <= 0 || k > ndet)
-        return -1; /* NRoot above the computed states has no engine */
-    if (ndet == 1) {
-        *e_out = det_h_elem(da[0], db[0], da[0], db[0], norb, h1, eri);
-        c_out[0] = 1.0;
-        return 0;
-    }
-    const gdft_mark smark = gdft_arena_mark();
-    if (ndet <= 512) {
-        double *hmat = gdft_take((size_t)(ndet * ndet) * sizeof(double));
-        double *eval = gdft_take((size_t)ndet * sizeof(double));
-        if (!hmat || !eval)
-            return gdft_arena_free(smark), -1;
-#pragma omp parallel for schedule(dynamic, 4) if (ndet > 32)
-        for (int i = 0; i < ndet; i++) {
-            hmat[i * ndet + i] = det_h_elem(da[i], db[i], da[i], db[i], norb, h1, eri);
-            for (int j = i + 1; j < ndet; j++) {
-                const double v = det_h_elem(da[i], db[i], da[j], db[j], norb, h1, eri);
-                hmat[i * ndet + j] = hmat[j * ndet + i] = v;
-            }
-        }
-        const int bad = gdft_eigh(bl, ndet, hmat, eval);
-        if (!bad) {
-            for (int s = 0; s < k; s++) {
-                e_out[s] = eval[s];
-                memcpy(c_out + (size_t)s * (size_t)ndet, hmat + (size_t)s * (size_t)ndet,
-                    (size_t)ndet * sizeof(double));
-            }
-        }
-        gdft_arena_free(smark);
-        return bad ? -1 : 0;
-    }
-
-    /* Preconditioned k-root block-Davidson with thick restart for ndet > 512 */
-    const int max_sub_raw = 6 * k > 48 ? 6 * k : 48;
-    const int max_sub = max_sub_raw < ndet ? max_sub_raw : ndet;
-    int keep_sub = 2 * k > k + 4 ? 2 * k : k + 4;
-    if (keep_sub > max_sub - k)
-        keep_sub = max_sub - k > k ? max_sub - k : k;
-    const int m0 = keep_sub < ndet ? keep_sub : ndet;
-    const double rtol = 1e-4, precond_flr = 1e-2, orth_tol = 1e-5;
-    const int max_iter = 80;
-
-    double *diag = gdft_take((size_t)ndet * sizeof(double));
-    double *V = gdft_take((size_t)max_sub * (size_t)ndet * sizeof(double));
-    double *W = gdft_take((size_t)max_sub * (size_t)ndet * sizeof(double));
-    double *hsub = gdft_take((size_t)max_sub * (size_t)max_sub * sizeof(double));
-    double *eval = gdft_take((size_t)max_sub * sizeof(double));
-    double *X = gdft_take((size_t)k * (size_t)ndet * sizeof(double));
-    double *HX = gdft_take((size_t)k * (size_t)ndet * sizeof(double));
-    double *cand = gdft_take((size_t)k * (size_t)ndet * sizeof(double));
-    double *tmp = gdft_take((size_t)keep_sub * (size_t)ndet * sizeof(double));
-    int *seed = gdft_take((size_t)m0 * sizeof(int));
-    if (!diag || !V || !W || !hsub || !eval || !X || !HX || !cand || !tmp || !seed)
-        return gdft_arena_free(smark), -1;
-
-#pragma omp parallel for schedule(static) if (ndet > 64)
-    for (int i = 0; i < ndet; i++)
-        diag[i] = det_h_elem(da[i], db[i], da[i], db[i], norb, h1, eri);
-
-    /* Select lowest-m0 diagonal determinants as initial orthonormal guess */
-    for (int s = 0; s < m0; s++) {
-        int best = -1;
-        for (int i = 0; i < ndet; i++) {
-            int used = 0;
-            for (int p = 0; p < s; p++)
-                if (seed[p] == i) {
-                    used = 1;
-                    break;
-                }
-            if (!used && (best < 0 || diag[i] < diag[best]))
-                best = i;
-        }
-        seed[s] = best;
-    }
-    memset(V, 0, (size_t)m0 * (size_t)ndet * sizeof(double));
-    for (int s = 0; s < m0; s++)
-        V[(size_t)s * (size_t)ndet + (size_t)seed[s]] = 1.0;
-
-    int m = m0, n_new = m0, ok = 0;
-    for (int iter = 0; iter < max_iter; iter++) {
-        ci_hmatvec_blk(ndet, da, db, norb, h1, eri, diag, n_new,
-            V + (size_t)(m - n_new) * (size_t)ndet,
-            W + (size_t)(m - n_new) * (size_t)ndet);
-
-        /* Rayleigh-Ritz projection: hsub = V W^T (symmetrized) */
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m, m, ndet, 1.0, V, ndet, W, ndet, 0.0, hsub, m);
-        for (int a = 0; a < m; a++)
-            for (int b = a + 1; b < m; b++) {
-                const double avg = 0.5 * (hsub[a * m + b] + hsub[b * m + a]);
-                hsub[a * m + b] = hsub[b * m + a] = avg;
-            }
-        if (gdft_eigh(bl, m, hsub, eval)) {
-            gdft_arena_free(smark);
-            return -1;
-        }
-
-        /* Lowest k Ritz pairs: X = hsub[0..k-1] V, HX = hsub[0..k-1] W */
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k, ndet, m, 1.0, hsub, m, V, ndet, 0.0, X, ndet);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k, ndet, m, 1.0, hsub, m, W, ndet, 0.0, HX, ndet);
-
-        /* Residuals and Davidson diagonal preconditioning */
-        int n_cand = 0;
-        double max_res = 0.0;
-        for (int s = 0; s < k; s++) {
-            const double es = eval[s];
-            const double *restrict xs = X + (size_t)s * (size_t)ndet;
-            const double *restrict hxs = HX + (size_t)s * (size_t)ndet;
-            double r2 = 0.0;
-            for (int i = 0; i < ndet; i++) {
-                const double ri = hxs[i] - es * xs[i];
-                r2 += ri * ri;
-            }
-            const double rn = sqrt(r2);
-            if (rn > max_res)
-                max_res = rn;
-            if (rn > rtol) {
-                double *restrict tc = cand + (size_t)n_cand * (size_t)ndet;
-                for (int i = 0; i < ndet; i++) {
-                    const double ri = hxs[i] - es * xs[i];
-                    const double d = diag[i] - es;
-                    const double den = fabs(d) < precond_flr ? (d >= 0.0 ? precond_flr : -precond_flr) : d;
-                    tc[i] = ri / den;
-                }
-                n_cand++;
-            }
-        }
-        if (max_res <= rtol || n_cand == 0) {
-            ok = 1;
-            break;
-        }
-
-        /* Thick restart if subspace would overflow max_sub */
-        if (m + n_cand > max_sub) {
-            const int keep = keep_sub < m ? keep_sub : m;
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, ndet, m, 1.0, hsub, m, V, ndet, 0.0, tmp, ndet);
-            memcpy(V, tmp, (size_t)keep * (size_t)ndet * sizeof(double));
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, ndet, m, 1.0, hsub, m, W, ndet, 0.0, tmp, ndet);
-            memcpy(W, tmp, (size_t)keep * (size_t)ndet * sizeof(double));
-            m = keep;
-        }
-
-        /* Two-pass Modified Gram-Schmidt orthogonalization against V[0..m-1] */
-        n_new = 0;
-        for (int c = 0; c < n_cand && m < max_sub; c++) {
-            double *restrict tc = cand + (size_t)c * (size_t)ndet;
-            for (int pass = 0; pass < 2; pass++) {
-                for (int a = 0; a < m; a++) {
-                    const double *restrict va = V + (size_t)a * (size_t)ndet;
-                    double dot = 0.0;
-                    for (int i = 0; i < ndet; i++)
-                        dot += va[i] * tc[i];
-                    for (int i = 0; i < ndet; i++)
-                        tc[i] -= dot * va[i];
-                }
-            }
-            double n2 = 0.0;
-            for (int i = 0; i < ndet; i++)
-                n2 += tc[i] * tc[i];
-            const double nrm = sqrt(n2);
-            if (nrm > orth_tol) {
-                const double inv = 1.0 / nrm;
-                double *restrict dst = V + (size_t)m * (size_t)ndet;
-                for (int i = 0; i < ndet; i++)
-                    dst[i] = tc[i] * inv;
-                m++;
-                n_new++;
-            }
-        }
-        if (n_new == 0) {
-            ok = (max_res < 1e-2);
-            break;
-        }
-    }
-
-    for (int s = 0; s < k; s++) {
-        e_out[s] = eval[s];
-        memcpy(c_out + (size_t)s * (size_t)ndet, X + (size_t)s * (size_t)ndet, (size_t)ndet * sizeof(double));
-    }
-    gdft_arena_free(smark);
-    return ok ? 0 : -1;
-}
-
 /* Compute active-space 1-RDM rdm1 (ncas, ncas) and 2-RDM rdm2 (ncas^4) from CI vector c. */
 static void compute_rdm(int ndet, const uint32_t *da, const uint32_t *db, int ncas, const double *c,
     double *rdm1, double *rdm2) {
@@ -527,21 +312,737 @@ static void compute_rdm(int ndet, const uint32_t *da, const uint32_t *db, int nc
     }
 }
 
-/* Equal-weight average of the lowest-k CI states' RDMs into rdm1/rdm2 (r1t/r2t scratch): the SA-RDMs
- * feeding fgen/gradient when job->cas_nroot > 1. */
-static void sa_average_rdm(int ndet, const uint32_t *restrict da, const uint32_t *restrict db, int ncas, int k,
-    const double *restrict c_all, double *restrict rdm1, double *restrict rdm2, double *restrict r1t, double *restrict r2t) {
-    const int n2 = ncas * ncas, n4 = n2 * n2;
-    const double w = 1.0 / (double)k;
+/* Knowles-Handy single-excitation lookup entry: <dst | E_pq | src> = sign. */
+typedef struct {
+    int src;
+    int dst;
+    int8_t sign;
+} kh_exc;
+
+typedef struct {
+    int norb;
+    int nsa;
+    int nsb;
+    int ndet;
+    int *la_off;
+    int *lb_off;
+    kh_exc *la;
+    kh_exc *lb;
+} kh_table;
+
+static void kh_table_free(kh_table *t) {
+    free(t->la_off), free(t->lb_off), free(t->la), free(t->lb);
+    memset(t, 0, sizeof(*t));
+}
+
+static int kh_build_spin_links(int norb, int nstr, const uint32_t *strs, int **off_out, kh_exc **exc_out) {
+    const int n2 = norb * norb;
+    const int lim = 1 << norb;
+    int *lut = malloc((size_t)lim * sizeof(int));
+    int *off = calloc((size_t)(n2 + 1), sizeof(int));
+    if (!lut || !off)
+        return free(lut), free(off), -1;
+    for (int i = 0; i < lim; i++)
+        lut[i] = -1;
+    for (int i = 0; i < nstr; i++)
+        lut[strs[i]] = i;
+
+    for (int i = 0; i < nstr; i++) {
+        const uint32_t s = strs[i];
+        for (int q = 0; q < norb; q++) {
+            if (!((s >> q) & 1u))
+                continue;
+            const uint32_t s1 = s ^ (1u << q);
+            for (int p = 0; p < norb; p++) {
+                if ((s1 >> p) & 1u)
+                    continue;
+                off[p * norb + q + 1]++;
+            }
+        }
+    }
+    for (int pq = 0; pq < n2; pq++)
+        off[pq + 1] += off[pq];
+    kh_exc *exc = malloc((size_t)(off[n2] > 0 ? off[n2] : 1) * sizeof(kh_exc));
+    int *cur = malloc((size_t)n2 * sizeof(int));
+    if (!exc || !cur)
+        return free(lut), free(off), free(exc), free(cur), -1;
+    memcpy(cur, off, (size_t)n2 * sizeof(int));
+    for (int i = 0; i < nstr; i++) {
+        const uint32_t s = strs[i];
+        for (int q = 0; q < norb; q++) {
+            if (!((s >> q) & 1u))
+                continue;
+            const double ph_q = slater_phase(s, q);
+            const uint32_t s1 = s ^ (1u << q);
+            for (int p = 0; p < norb; p++) {
+                if ((s1 >> p) & 1u)
+                    continue;
+                const uint32_t dst_bits = s1 | (1u << p);
+                const int dst = lut[dst_bits];
+                const double ph = ph_q * slater_phase(s1, p);
+                const int pq = p * norb + q;
+                const int pos = cur[pq]++;
+                exc[pos].src = i;
+                exc[pos].dst = dst;
+                exc[pos].sign = ph > 0.0 ? 1 : -1;
+            }
+        }
+    }
+    free(lut), free(cur);
+    *off_out = off;
+    *exc_out = exc;
+    return 0;
+}
+
+static int kh_table_init(kh_table *t, int norb, int nsa, const uint32_t *astr, int nsb, const uint32_t *bstr) {
+    memset(t, 0, sizeof(*t));
+    t->norb = norb;
+    t->nsa = nsa;
+    t->nsb = nsb;
+    t->ndet = nsa * nsb;
+    if (kh_build_spin_links(norb, nsa, astr, &t->la_off, &t->la)
+        || kh_build_spin_links(norb, nsb, bstr, &t->lb_off, &t->lb)) {
+        kh_table_free(t);
+        return -1;
+    }
+    return 0;
+}
+
+/* Build Knowles-Handy resolution-of-identity buffer D(pq, J) = <J | E_pq | C>, shape (n2, ndet). */
+static void kh_build_D(const kh_table *restrict t, const double *restrict c, double *restrict D) {
+    const int n2 = t->norb * t->norb;
+    const int nsa = t->nsa, nsb = t->nsb, ndet = t->ndet;
+#pragma omp parallel for schedule(static) if (ndet > 256)
+    for (int pq = 0; pq < n2; pq++) {
+        double *restrict dpq = D + (size_t)pq * (size_t)ndet;
+        memset(dpq, 0, (size_t)ndet * sizeof(double));
+        const int a0 = t->la_off[pq], a1 = t->la_off[pq + 1];
+        for (int e = a0; e < a1; e++) {
+            const double s = (double)t->la[e].sign;
+            const double *restrict src = c + (size_t)t->la[e].src * (size_t)nsb;
+            double *restrict dst = dpq + (size_t)t->la[e].dst * (size_t)nsb;
+            for (int jb = 0; jb < nsb; jb++)
+                dst[jb] += s * src[jb];
+        }
+        const int b0 = t->lb_off[pq], b1 = t->lb_off[pq + 1];
+        for (int e = b0; e < b1; e++) {
+            const double s = (double)t->lb[e].sign;
+            const int src_b = t->lb[e].src, dst_b = t->lb[e].dst;
+            for (int ja = 0; ja < nsa; ja++)
+                dpq[(size_t)ja * (size_t)nsb + (size_t)dst_b] += s * c[(size_t)ja * (size_t)nsb + (size_t)src_b];
+        }
+    }
+}
+
+/* Knowles-Handy string-driven sigma vector: sigma = H * c via BLAS-3 dgemm.
+ * k1[n2] = h1[p,q] - 0.5 * sum_r (pr|rq), g2[n2*n2] = 0.5 * (pq|rs).
+ * Caller supplies scratch D[n2*ndet] and F[n2*ndet]. */
+static void kh_sigma(const gdft_blas *bl, const kh_table *restrict t, const double *restrict k1,
+    const double *restrict g2, const double *restrict c, double *restrict sigma, double *restrict D,
+    double *restrict F) {
+    const int norb = t->norb, n2 = norb * norb;
+    const int nsa = t->nsa, nsb = t->nsb, ndet = t->ndet;
+    kh_build_D(t, c, D);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n2, ndet, n2, 1.0, g2, n2, D, ndet, 0.0, F, ndet);
+    /* One-electron contribution: sigma[J] = sum_{pq} k1[pq] * D(pq, J) */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, ndet, n2, 1.0, k1, n2, D, ndet, 0.0, sigma, ndet);
+    /* Two-electron scatter: sigma[I] += sum_{pq} <I | E_pq | J> F(pq, J) using <I | E_pq | J> = <J | E_qp | I>. */
+    for (int p = 0; p < norb; p++) {
+        for (int q = 0; q < norb; q++) {
+            const int pq = p * norb + q, qp = q * norb + p;
+            const double *restrict fpq = F + (size_t)pq * (size_t)ndet;
+            const int a0 = t->la_off[qp], a1 = t->la_off[qp + 1];
+            for (int e = a0; e < a1; e++) {
+                const double s = (double)t->la[e].sign;
+                double *restrict dst = sigma + (size_t)t->la[e].src * (size_t)nsb;
+                const double *restrict src = fpq + (size_t)t->la[e].dst * (size_t)nsb;
+                for (int jb = 0; jb < nsb; jb++)
+                    dst[jb] += s * src[jb];
+            }
+            const int b0 = t->lb_off[qp], b1 = t->lb_off[qp + 1];
+            for (int e = b0; e < b1; e++) {
+                const double s = (double)t->lb[e].sign;
+                const int dst_b = t->lb[e].src, src_b = t->lb[e].dst;
+                for (int ja = 0; ja < nsa; ja++)
+                    sigma[(size_t)ja * (size_t)nsb + (size_t)dst_b] += s * fpq[(size_t)ja * (size_t)nsb + (size_t)src_b];
+            }
+        }
+    }
+}
+
+/* Knowles-Handy BLAS-3 active-space 1-RDM and 2-RDM from CI vector c. */
+static void kh_compute_rdm(const gdft_blas *bl, const kh_table *restrict t, const double *restrict c,
+    double *restrict rdm1, double *restrict rdm2) {
+    const int norb = t->norb, n2 = norb * norb, ndet = t->ndet;
+    const gdft_mark mark = gdft_arena_mark();
+    double *D = gdft_take((size_t)n2 * (size_t)ndet * sizeof(double));
+    double *raw2 = gdft_take((size_t)n2 * (size_t)n2 * sizeof(double));
+    if (!D || !raw2) {
+        gdft_arena_free(mark);
+        return;
+    }
+    kh_build_D(t, c, D);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n2, 1, ndet, 1.0, D, ndet, c, 1, 0.0, rdm1, 1);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n2, n2, ndet, 1.0, D, ndet, D, ndet, 0.0, raw2, n2);
+    for (int p = 0; p < norb; p++)
+        for (int q = 0; q < norb; q++) {
+            const int pq = p * norb + q, qp = q * norb + p;
+            for (int r = 0; r < norb; r++)
+                for (int s = 0; s < norb; s++) {
+                    const int rs = r * norb + s;
+                    double v = raw2[(size_t)qp * (size_t)n2 + (size_t)rs];
+                    if (q == r)
+                        v -= rdm1[p * norb + s];
+                    rdm2[(size_t)pq * (size_t)n2 + (size_t)rs] = v;
+                }
+        }
+    gdft_arena_free(mark);
+}
+
+/* String-driven Knowles-Handy Davidson solver for lowest-k roots of the CASCI Hamiltonian. */
+static int kh_solve_ci_roots(const gdft_blas *bl, const kh_table *t, const uint32_t *da, const uint32_t *db,
+    int k, const double *h1, const double *eri, double *e_out, double *c_out) {
+    const int norb = t->norb, n2 = norb * norb, ndet = t->ndet;
+    if (k <= 0 || k > ndet)
+        return -1;
+    if (ndet == 1) {
+        e_out[0] = det_h_elem(da[0], db[0], da[0], db[0], norb, h1, eri);
+        c_out[0] = 1.0;
+        return 0;
+    }
+    const gdft_mark smark = gdft_arena_mark();
+    double *k1 = gdft_take((size_t)n2 * sizeof(double));
+    double *g2 = gdft_take((size_t)n2 * (size_t)n2 * sizeof(double));
+    double *D = gdft_take((size_t)n2 * (size_t)ndet * sizeof(double));
+    double *F = gdft_take((size_t)n2 * (size_t)ndet * sizeof(double));
+    double *diag = gdft_take((size_t)ndet * sizeof(double));
+    if (!k1 || !g2 || !D || !F || !diag)
+        return gdft_arena_free(smark), -1;
+
+    for (int p = 0; p < norb; p++)
+        for (int q = 0; q < norb; q++) {
+            double s = h1[p * norb + q];
+            for (int r = 0; r < norb; r++)
+                s -= 0.5 * eri[((size_t)p * (size_t)norb + (size_t)r) * (size_t)n2 + (size_t)r * (size_t)norb + (size_t)q];
+            k1[p * norb + q] = s;
+        }
+    for (int i = 0; i < n2 * n2; i++)
+        g2[i] = 0.5 * eri[i];
+
+    for (int i = 0; i < ndet; i++)
+        diag[i] = det_h_elem(da[i], db[i], da[i], db[i], norb, h1, eri);
+
+    /* Exact dense diagonalization for tiny active spaces (ndet <= 64) where O(ndet^3) is negligible. */
+    if (ndet <= 64) {
+        double *hmat = gdft_take((size_t)ndet * (size_t)ndet * sizeof(double));
+        double *eval = gdft_take((size_t)ndet * sizeof(double));
+        double *evec = gdft_take((size_t)ndet * sizeof(double));
+        if (!hmat || !eval || !evec)
+            return gdft_arena_free(smark), -1;
+        for (int i = 0; i < ndet; i++) {
+            memset(evec, 0, (size_t)ndet * sizeof(double));
+            evec[i] = 1.0;
+            kh_sigma(bl, t, k1, g2, evec, hmat + (size_t)i * (size_t)ndet, D, F);
+        }
+        for (int i = 0; i < ndet; i++)
+            for (int j = i + 1; j < ndet; j++) {
+                const double avg = 0.5 * (hmat[i * ndet + j] + hmat[j * ndet + i]);
+                hmat[i * ndet + j] = hmat[j * ndet + i] = avg;
+            }
+        const int bad = gdft_eigh(bl, ndet, hmat, eval);
+        if (!bad) {
+            for (int s = 0; s < k; s++) {
+                e_out[s] = eval[s];
+                memcpy(c_out + (size_t)s * (size_t)ndet, hmat + (size_t)s * (size_t)ndet, (size_t)ndet * sizeof(double));
+            }
+        }
+        gdft_arena_free(smark);
+        return bad ? -1 : 0;
+    }
+
+    int init_sub = k < 4 ? 4 : k + 2;
+    if (init_sub > ndet)
+        init_sub = ndet;
+    int max_sub = 4 * k + 24;
+    if (max_sub < 32)
+        max_sub = 32;
+    if (max_sub > ndet)
+        max_sub = ndet;
+    int keep_sub = 2 * k + 4;
+    if (keep_sub >= max_sub)
+        keep_sub = k;
+
+    double *V = gdft_take((size_t)max_sub * (size_t)ndet * sizeof(double));
+    double *W = gdft_take((size_t)max_sub * (size_t)ndet * sizeof(double));
+    double *X = gdft_take((size_t)k * (size_t)ndet * sizeof(double));
+    double *HX = gdft_take((size_t)k * (size_t)ndet * sizeof(double));
+    double *cand = gdft_take((size_t)k * (size_t)ndet * sizeof(double));
+    double *tmp = gdft_take((size_t)keep_sub * (size_t)ndet * sizeof(double));
+    double *hsub = gdft_take((size_t)max_sub * (size_t)max_sub * sizeof(double));
+    double *eval = gdft_take((size_t)max_sub * sizeof(double));
+    int *pick = gdft_take((size_t)init_sub * sizeof(int));
+    if (!V || !W || !X || !HX || !cand || !tmp || !hsub || !eval || !pick)
+        return gdft_arena_free(smark), -1;
+
+    for (int s = 0; s < init_sub; s++) {
+        int best = -1;
+        for (int i = 0; i < ndet; i++) {
+            int used = 0;
+            for (int u = 0; u < s; u++)
+                if (pick[u] == i) {
+                    used = 1;
+                    break;
+                }
+            if (!used && (best < 0 || diag[i] < diag[best]))
+                best = i;
+        }
+        pick[s] = best;
+        double *vs = V + (size_t)s * (size_t)ndet;
+        memset(vs, 0, (size_t)ndet * sizeof(double));
+        vs[best] = 1.0;
+    }
+
+    int m = init_sub, n_new = init_sub, ok = 0;
+    const double rtol = 1e-8, precond_flr = 1e-2, orth_tol = 1e-10;
+    const int max_iter = 100;
+    for (int it = 0; it < max_iter; it++) {
+        const int b0 = m - n_new;
+        for (int b = b0; b < m; b++)
+            kh_sigma(bl, t, k1, g2, V + (size_t)b * (size_t)ndet, W + (size_t)b * (size_t)ndet, D, F);
+
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m, m, ndet, 1.0, V, ndet, W, ndet, 0.0, hsub, m);
+        for (int a = 0; a < m; a++)
+            for (int b = a + 1; b < m; b++) {
+                const double avg = 0.5 * (hsub[a * m + b] + hsub[b * m + a]);
+                hsub[a * m + b] = hsub[b * m + a] = avg;
+            }
+        if (gdft_eigh(bl, m, hsub, eval)) {
+            gdft_arena_free(smark);
+            return -1;
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k, ndet, m, 1.0, hsub, m, V, ndet, 0.0, X, ndet);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k, ndet, m, 1.0, hsub, m, W, ndet, 0.0, HX, ndet);
+
+        int n_cand = 0;
+        double max_res = 0.0;
+        for (int s = 0; s < k; s++) {
+            const double es = eval[s];
+            const double *restrict xs = X + (size_t)s * (size_t)ndet;
+            const double *restrict hxs = HX + (size_t)s * (size_t)ndet;
+            double r2 = 0.0;
+            for (int i = 0; i < ndet; i++) {
+                const double ri = hxs[i] - es * xs[i];
+                r2 += ri * ri;
+            }
+            const double rn = sqrt(r2);
+            if (rn > max_res)
+                max_res = rn;
+            if (rn > rtol) {
+                double *restrict tc = cand + (size_t)n_cand * (size_t)ndet;
+                for (int i = 0; i < ndet; i++) {
+                    const double ri = hxs[i] - es * xs[i];
+                    const double d = diag[i] - es;
+                    const double den = fabs(d) < precond_flr ? (d >= 0.0 ? precond_flr : -precond_flr) : d;
+                    tc[i] = ri / den;
+                }
+                n_cand++;
+            }
+        }
+        if (max_res <= rtol || n_cand == 0) {
+            ok = 1;
+            break;
+        }
+        if (m + n_cand > max_sub) {
+            const int keep = keep_sub < m ? keep_sub : m;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, ndet, m, 1.0, hsub, m, V, ndet, 0.0, tmp, ndet);
+            memcpy(V, tmp, (size_t)keep * (size_t)ndet * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, ndet, m, 1.0, hsub, m, W, ndet, 0.0, tmp, ndet);
+            memcpy(W, tmp, (size_t)keep * (size_t)ndet * sizeof(double));
+            m = keep;
+        }
+        n_new = 0;
+        for (int c = 0; c < n_cand && m < max_sub; c++) {
+            double *restrict tc = cand + (size_t)c * (size_t)ndet;
+            for (int pass = 0; pass < 2; pass++) {
+                for (int a = 0; a < m; a++) {
+                    const double *restrict va = V + (size_t)a * (size_t)ndet;
+                    double dot = 0.0;
+                    for (int i = 0; i < ndet; i++)
+                        dot += va[i] * tc[i];
+                    for (int i = 0; i < ndet; i++)
+                        tc[i] -= dot * va[i];
+                }
+            }
+            double n2 = 0.0;
+            for (int i = 0; i < ndet; i++)
+                n2 += tc[i] * tc[i];
+            const double nrm = sqrt(n2);
+            if (nrm > orth_tol) {
+                const double inv = 1.0 / nrm;
+                double *restrict dst = V + (size_t)m * (size_t)ndet;
+                for (int i = 0; i < ndet; i++)
+                    dst[i] = tc[i] * inv;
+                m++;
+                n_new++;
+            }
+        }
+        if (n_new == 0) {
+            ok = (max_res < 1e-3);
+            break;
+        }
+    }
+    for (int s = 0; s < k; s++) {
+        e_out[s] = eval[s];
+        memcpy(c_out + (size_t)s * (size_t)ndet, X + (size_t)s * (size_t)ndet, (size_t)ndet * sizeof(double));
+    }
+    gdft_arena_free(smark);
+    return ok ? 0 : -1;
+}
+
+static void kh_sa_average_rdm(const gdft_blas *bl, const kh_table *t, int k, const double *restrict c_all,
+    double *restrict rdm1, double *restrict rdm2, double *restrict r1t, double *restrict r2t) {
+    const int n2 = t->norb * t->norb, n4 = n2 * n2, ndet = t->ndet;
     memset(rdm1, 0, (size_t)n2 * sizeof(double));
     memset(rdm2, 0, (size_t)n4 * sizeof(double));
+    const double inv_k = 1.0 / (double)k;
     for (int s = 0; s < k; s++) {
-        compute_rdm(ndet, da, db, ncas, c_all + (size_t)s * (size_t)ndet, r1t, r2t);
+        kh_compute_rdm(bl, t, c_all + (size_t)s * (size_t)ndet, r1t, r2t);
         for (int i = 0; i < n2; i++)
-            rdm1[i] += w * r1t[i];
+            rdm1[i] += inv_k * r1t[i];
         for (int i = 0; i < n4; i++)
-            rdm2[i] += w * r2t[i];
+            rdm2[i] += inv_k * r2t[i];
     }
+}
+
+/* Exact MO-basis orbital Hessian-vector product H_orb * kappa using 3-index DF integrals bpq.
+ * kappa_full is skew-symmetric (nmo, nmo) with non-redundant rotations (core-act, core-virt, act-virt).
+ * Outputs H_orb * kappa in the packed non-redundant vector hv[nrot]. */
+static int cas_orb_hvec(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, int64_t nfit,
+    const double *restrict bpq, const double *restrict fcore, const double *restrict fact,
+    const double *restrict fgen, const double *restrict rdm1, const double *restrict rdm2,
+    const double *restrict g_cas, int nrot, const int *restrict rot_p, const int *restrict rot_q,
+    const double *restrict x, double *restrict hv) {
+    const gdft_mark mark = gdft_arena_mark();
+    const int64_t mm = nmo * nmo, nc2 = (int64_t)ncas * ncas;
+    double *K = gdft_take((size_t)mm * sizeof(double));
+    double *dfcore = gdft_take((size_t)mm * sizeof(double));
+    double *dfact = gdft_take((size_t)mm * sizeof(double));
+    double *dfgen = gdft_take((size_t)mm * sizeof(double));
+    double *db_act = gdft_take((size_t)(nfit * ncas * nmo) * sizeof(double));
+    double *db_cas = gdft_take((size_t)(nfit * nc2) * sizeof(double));
+    double *dg_cas = gdft_take((size_t)(nfit * nc2) * sizeof(double));
+    double *t1 = gdft_take((size_t)mm * sizeof(double));
+    double *wcore = gdft_take((size_t)(nmo * (ncore > 0 ? ncore : 1)) * sizeof(double));
+    double *wact = gdft_take((size_t)(nmo * ncas) * sizeof(double));
+    double *vact = gdft_take((size_t)(nmo * ncas) * sizeof(double));
+    if (!K || !dfcore || !dfact || !dfgen || !db_act || !db_cas || !dg_cas || !t1 || !wcore || !wact || !vact) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    memset(K, 0, (size_t)mm * sizeof(double));
+    for (int r = 0; r < nrot; r++) {
+        const int p = rot_p[r], q = rot_q[r];
+        K[(int64_t)p * nmo + q] = x[r];
+        K[(int64_t)q * nmo + p] = -x[r];
+    }
+
+    /* 1. [fcore, K] = fcore * K - K * fcore = fcore * K + (fcore * K)^T (since fcore sym, K skew) */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, nmo, 1.0, fcore, nmo, K, nmo, 0.0, t1, nmo);
+    for (int64_t p = 0; p < nmo; p++)
+        for (int64_t q = 0; q < nmo; q++)
+            dfcore[p * nmo + q] = t1[p * nmo + q] + t1[q * nmo + p];
+
+    if (ncore > 0) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, nmo, 1.0, fact, nmo, K, nmo, 0.0, t1, nmo);
+        for (int64_t p = 0; p < nmo; p++)
+            for (int64_t q = 0; q < nmo; q++)
+                dfact[p * nmo + q] = t1[p * nmo + q] + t1[q * nmo + p];
+    } else {
+        memset(dfact, 0, (size_t)mm * sizeof(double));
+    }
+
+    /* 2. Two-electron response of fcore (core-density response) and fact (active-density response),
+     * plus dB^P_{uq} for u in active, q in all MOs, and dB^P_{vw} for v, w in active. */
+    for (int64_t P = 0; P < nfit; P++) {
+        const double *BP = bpq + P * mm;
+        if (ncore > 0) {
+            /* wcore(p, i) = sum_r B^P(p, r) * K(r, i) for i < ncore */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, ncore, nmo, 1.0, BP, nmo, K, nmo, 0.0, wcore, ncore);
+            double jc = 0.0;
+            for (int i = 0; i < ncore; i++)
+                jc += wcore[(int64_t)i * ncore + i];
+            const double j4 = 4.0 * jc;
+            for (int64_t idx = 0; idx < mm; idx++)
+                dfcore[idx] += j4 * BP[idx];
+            /* Exchange: -sum_i (BP(p, i) * wcore(q, i) + BP(q, i) * wcore(p, i)) */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nmo, ncore, -1.0, BP, nmo, wcore, ncore, 1.0, dfcore, nmo);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nmo, ncore, -1.0, wcore, ncore, BP, nmo, 1.0, dfcore, nmo);
+        }
+
+        /* wact(p, t) = sum_r B^P(p, r) * K(r, ncore + t) for t < ncas */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, ncas, nmo, 1.0, BP, nmo, K + ncore, nmo, 0.0, wact, ncas);
+        if (ncore > 0) {
+            /* vact(p, u) = sum_t wact(p, t) * rdm1(t, u) */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, ncas, ncas, 1.0, wact, ncas, rdm1, ncas, 0.0, vact, ncas);
+            double ja = 0.0;
+            for (int u = 0; u < ncas; u++)
+                ja += vact[(int64_t)(ncore + u) * ncas + u];
+            const double j2 = 2.0 * ja;
+            for (int64_t idx = 0; idx < mm; idx++)
+                dfact[idx] += j2 * BP[idx];
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nmo, ncas, -0.5, BP + ncore, nmo, vact, ncas, 1.0, dfact, nmo);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nmo, ncas, -0.5, vact, ncas, BP + ncore, nmo, 1.0, dfact, nmo);
+        }
+
+        /* dB^P(ncore + u, q) = sum_r (BP(ncore + u, r) K(r, q) - K(ncore + u, r) BP(r, q))
+         * = sum_r BP(ncore + u, r) K(r, q) + wact(q, u) */
+        double *dbp = db_act + P * (int64_t)ncas * nmo;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ncas, nmo, nmo, 1.0, BP + (int64_t)ncore * nmo, nmo, K, nmo, 0.0, dbp, nmo);
+        for (int u = 0; u < ncas; u++)
+            for (int64_t q = 0; q < nmo; q++)
+                dbp[(int64_t)u * nmo + q] += wact[q * ncas + u];
+
+        double *dbc = db_cas + P * nc2;
+        for (int v = 0; v < ncas; v++)
+            for (int w = 0; w < ncas; w++)
+                dbc[(int64_t)v * ncas + w] = dbp[(int64_t)v * nmo + ncore + w];
+    }
+
+    /* 3. Assemble dfgen */
+    memset(dfgen, 0, (size_t)mm * sizeof(double));
+    for (int i = 0; i < ncore; i++)
+        for (int64_t q = 0; q < nmo; q++)
+            dfgen[(int64_t)i * nmo + q] = 2.0 * (dfcore[(int64_t)i * nmo + q] + dfact[(int64_t)i * nmo + q]);
+
+    /* dG^P(t, u) = sum_{v, w} rdm2(t, u, v, w) * dB^P(v, w) */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nc2, nc2, 1.0, db_cas, nc2, rdm2, nc2, 0.0, dg_cas, nc2);
+
+    /* Active rows of dfgen */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ncas, nmo, ncas, 1.0, rdm1, ncas, dfcore + (int64_t)ncore * nmo, nmo,
+        0.0, dfgen + (int64_t)ncore * nmo, nmo);
+    for (int64_t P = 0; P < nfit; P++) {
+        const double *gp = g_cas + P * nc2;
+        const double *dgp = dg_cas + P * nc2;
+        const double *dbp = db_act + P * (int64_t)ncas * nmo;
+        const double *bpa = bpq + P * mm + (int64_t)ncore * nmo;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ncas, nmo, ncas, 1.0, gp, ncas, dbp, nmo, 1.0,
+            dfgen + (int64_t)ncore * nmo, nmo);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ncas, nmo, ncas, 1.0, dgp, ncas, bpa, nmo, 1.0,
+            dfgen + (int64_t)ncore * nmo, nmo);
+    }
+
+    /* 4. Symmetric Hessian action: H_orb * kappa = -2*(dfgen - dfgen^T) - 0.5*[g_skew, K]
+     * (Wait: for E(C*exp(K)) = E0 - g^T K + 0.5 K^T H K, g_skew[p,q] = 2*(fgen[p,q] - fgen[q,p])). */
+    for (int r = 0; r < nrot; r++) {
+        const int p = rot_p[r], q = rot_q[r];
+        double val = -2.0 * (dfgen[(int64_t)p * nmo + q] - dfgen[(int64_t)q * nmo + p]);
+        /* Symmetrizing BCH term: +0.5 * sum_s ((fgen[p,s]-fgen[s,p])*K[s,q] - K[p,s]*(fgen[s,q]-fgen[q,s])) * 2 */
+        double bch = 0.0;
+        for (int64_t s = 0; s < nmo; s++) {
+            const double gps = fgen[(int64_t)p * nmo + s] - fgen[s * nmo + p];
+            const double gsq = fgen[s * nmo + q] - fgen[(int64_t)q * nmo + s];
+            bch += gps * K[s * nmo + q] - K[(int64_t)p * nmo + s] * gsq;
+        }
+        hv[r] = val + bch;
+    }
+
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Second-order Augmented Hessian orbital step via matrix-free preconditioned Davidson microiterations.
+ * Solves [0, alpha*g^T; alpha*g, H_orb] [1; kappa] = mu [1; kappa] with trust-radius scaling so
+ * ||kappa||_2 <= h_trust. Returns 0 on success, writing packed step kappa_out[nrot] and predicted dE. */
+static int cas_ah_step(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, int64_t nfit,
+    const double *restrict bpq, const double *restrict fcore, const double *restrict fact,
+    const double *restrict fgen, const double *restrict rdm1, const double *restrict rdm2,
+    const double *restrict g_cas, int nrot, const int *restrict rot_p, const int *restrict rot_q,
+    const double *restrict g_pack, const double *restrict hdiag_pack, double h_trust,
+    double *restrict kappa_out, double *de_pred_out) {
+    if (nrot <= 0) {
+        *de_pred_out = 0.0;
+        return 0;
+    }
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_sub = nrot + 1 < CAS_AH_MAXSUB ? nrot + 1 : CAS_AH_MAXSUB;
+    double *V = gdft_take((size_t)max_sub * (size_t)nrot * sizeof(double));
+    double *HV = gdft_take((size_t)max_sub * (size_t)nrot * sizeof(double));
+    double *hsub = gdft_take((size_t)(max_sub + 1) * (size_t)(max_sub + 1) * sizeof(double));
+    double *eval = gdft_take((size_t)(max_sub + 1) * sizeof(double));
+    double *v_g = gdft_take((size_t)max_sub * sizeof(double));
+    double *kvec = gdft_take((size_t)nrot * sizeof(double));
+    double *hkvec = gdft_take((size_t)nrot * sizeof(double));
+    double *res = gdft_take((size_t)nrot * sizeof(double));
+    if (!V || !HV || !hsub || !eval || !v_g || !kvec || !hkvec || !res)
+        return gdft_arena_free(mark), -1;
+
+    /* Initial Krylov vector: diagonally preconditioned gradient */
+    double nrm = 0.0;
+    for (int r = 0; r < nrot; r++) {
+        V[r] = g_pack[r] / hdiag_pack[r];
+        nrm += V[r] * V[r];
+    }
+    nrm = sqrt(nrm);
+    if (nrm < 1e-15) {
+        memset(kappa_out, 0, (size_t)nrot * sizeof(double));
+        *de_pred_out = 0.0;
+        gdft_arena_free(mark);
+        return 0;
+    }
+    for (int r = 0; r < nrot; r++)
+        V[r] /= nrm;
+
+    double gnorm = 0.0;
+    for (int r = 0; r < nrot; r++)
+        gnorm += g_pack[r] * g_pack[r];
+    gnorm = sqrt(gnorm);
+    const double rtol = fmax(1e-7, 1e-3 * gnorm);
+
+    int m = 1;
+    double mu_best = 0.0;
+    double alpha = 1.0;
+
+    for (int it = 0; it < CAS_AH_MAXIT; it++) {
+        /* Compute H_orb * V[m-1] */
+        if (cas_orb_hvec(bl, nmo, ncore, ncas, nfit, bpq, fcore, fact, fgen, rdm1, rdm2, g_cas, nrot,
+                rot_p, rot_q, V + (size_t)(m - 1) * (size_t)nrot, HV + (size_t)(m - 1) * (size_t)nrot)) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        double vg = 0.0;
+        for (int r = 0; r < nrot; r++)
+            vg += V[(size_t)(m - 1) * (size_t)nrot + r] * g_pack[r];
+        v_g[m - 1] = vg;
+
+        /* Solve reduced (m+1) x (m+1) Augmented Hessian with trust-radius scaling alpha */
+        const int dim = m + 1;
+        alpha = 1.0;
+        double knorm = 0.0;
+        for (int tr = 0; tr < 12; tr++) {
+            memset(hsub, 0, (size_t)dim * (size_t)dim * sizeof(double));
+            /* Note: E(K) = E0 - g^T K + 0.5 K^T H K, so gradient w.r.t. K is -g. */
+            for (int a = 0; a < m; a++) {
+                hsub[0 * dim + (a + 1)] = -alpha * v_g[a];
+                hsub[(a + 1) * dim + 0] = -alpha * v_g[a];
+            }
+            for (int a = 0; a < m; a++) {
+                for (int b = a; b < m; b++) {
+                    double dot = 0.0;
+                    const double *va = V + (size_t)a * (size_t)nrot;
+                    const double *hvb = HV + (size_t)b * (size_t)nrot;
+                    for (int r = 0; r < nrot; r++)
+                        dot += va[r] * hvb[r];
+                    hsub[(a + 1) * dim + (b + 1)] = dot;
+                    hsub[(b + 1) * dim + (a + 1)] = dot;
+                }
+            }
+            if (gdft_eigh(bl, dim, hsub, eval)) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+            /* Lowest eigenpair: row 0 of hsub */
+            const double c0 = hsub[0];
+            mu_best = eval[0];
+            if (fabs(c0) < 1e-6) {
+                alpha *= 0.25;
+                continue;
+            }
+            double s2 = 0.0;
+            for (int a = 0; a < m; a++) {
+                const double ca = hsub[a + 1] / (c0 * alpha);
+                s2 += ca * ca;
+            }
+            knorm = sqrt(s2);
+            if (knorm <= h_trust * 1.02 || alpha < 1e-4)
+                break;
+            alpha *= fmin(0.8, h_trust / knorm);
+        }
+
+        /* Reconstruct kappa and H * kappa */
+        const double c0 = fabs(hsub[0]) > 1e-10 ? hsub[0] : (hsub[0] >= 0.0 ? 1e-10 : -1e-10);
+        memset(kvec, 0, (size_t)nrot * sizeof(double));
+        memset(hkvec, 0, (size_t)nrot * sizeof(double));
+        for (int a = 0; a < m; a++) {
+            const double ca = hsub[a + 1] / (c0 * alpha);
+            const double *va = V + (size_t)a * (size_t)nrot;
+            const double *hva = HV + (size_t)a * (size_t)nrot;
+            for (int r = 0; r < nrot; r++) {
+                kvec[r] += ca * va[r];
+                hkvec[r] += ca * hva[r];
+            }
+        }
+
+        /* Residual of (H_orb - mu * I) kappa - g = 0 (since mu*kappa = -alpha*g + H*kappa / alpha -> H*kappa - mu*kappa = g) */
+        double r2 = 0.0;
+        for (int r = 0; r < nrot; r++) {
+            const double ri = hkvec[r] - mu_best * kvec[r] - g_pack[r];
+            res[r] = ri;
+            r2 += ri * ri;
+        }
+        const double rn = sqrt(r2);
+        if (rn <= rtol || m >= max_sub || it == CAS_AH_MAXIT - 1)
+            break;
+
+        /* Precondition residual and orthogonalize against V[0..m-1] */
+        for (int r = 0; r < nrot; r++) {
+            const double d = hdiag_pack[r] - mu_best;
+            const double den = fabs(d) < _CAS_DFLOOR ? _CAS_DFLOOR : d;
+            res[r] /= den;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            for (int a = 0; a < m; a++) {
+                const double *va = V + (size_t)a * (size_t)nrot;
+                double dot = 0.0;
+                for (int r = 0; r < nrot; r++)
+                    dot += va[r] * res[r];
+                for (int r = 0; r < nrot; r++)
+                    res[r] -= dot * va[r];
+            }
+        }
+        double rnrm = 0.0;
+        for (int r = 0; r < nrot; r++)
+            rnrm += res[r] * res[r];
+        rnrm = sqrt(rnrm);
+        if (rnrm < 1e-11)
+            break;
+        double *vm = V + (size_t)m * (size_t)nrot;
+        for (int r = 0; r < nrot; r++)
+            vm[r] = res[r] / rnrm;
+        m++;
+    }
+
+    /* Cap norm strictly to h_trust and compute predicted quadratic energy change */
+    double kn2 = 0.0, g_dot_k = 0.0, k_hk = 0.0;
+    for (int r = 0; r < nrot; r++)
+        kn2 += kvec[r] * kvec[r];
+    const double kn = sqrt(kn2);
+    const double sc = (kn > h_trust && kn > 0.0) ? (h_trust / kn) : 1.0;
+    for (int r = 0; r < nrot; r++) {
+        kappa_out[r] = sc * kvec[r];
+        g_dot_k += g_pack[r] * kappa_out[r];
+        k_hk += kappa_out[r] * (sc * hkvec[r]);
+    }
+    /* Ensure descent direction: if -g^T k >= 0, fall back to preconditioned steepest descent. */
+    if (g_dot_k <= 0.0) {
+        double sn2 = 0.0;
+        for (int r = 0; r < nrot; r++) {
+            kappa_out[r] = g_pack[r] / hdiag_pack[r];
+            sn2 += kappa_out[r] * kappa_out[r];
+        }
+        const double sn = sqrt(sn2);
+        const double s2 = (sn > h_trust && sn > 0.0) ? (h_trust / sn) : 1.0;
+        g_dot_k = 0.0;
+        for (int r = 0; r < nrot; r++) {
+            kappa_out[r] *= s2;
+            g_dot_k += g_pack[r] * kappa_out[r];
+        }
+        *de_pred_out = -0.5 * g_dot_k;
+    } else {
+        *de_pred_out = -g_dot_k + 0.5 * k_hk;
+    }
+    gdft_arena_free(mark);
+    return 0;
 }
 
 int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr) {
@@ -584,10 +1085,10 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
 
     const double enuc = gdft_enuc(m->natm, m->zval, m->xyz_d);
 
-    /* Enumerate active-space determinants */
-    uint32_t astr[1 << 12], bstr[1 << 12];
-    const int nsa = gen_strings(ncas, na_cas, astr, 1 << 12);
-    const int nsb = gen_strings(ncas, nb_cas, bstr, 1 << 12);
+    /* Enumerate active-space determinants and Knowles-Handy excitation lookup tables */
+    uint32_t astr[1 << 14], bstr[1 << 14];
+    const int nsa = gen_strings(ncas, na_cas, astr, 1 << 14);
+    const int nsb = gen_strings(ncas, nb_cas, bstr, 1 << 14);
     const int ndet = nsa * nsb;
     if (ndet > CAS_MAXDET)
         return free(H_ao), free(C), -1;
@@ -610,6 +1111,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     for (int ia = 0; ia < nsa; ia++)
         for (int ib = 0; ib < nsb; ib++)
             da[ia * nsb + ib] = astr[ia], db[ia * nsb + ib] = bstr[ib];
+    kh_table kh;
+    if (kh_table_init(&kh, ncas, nsa, astr, nsb, bstr))
+        return free(H_ao), free(C), free(da), free(db), free(c_ci), -1;
 
     const int64_t mm = nmo * nmo, nc2 = (int64_t)ncas * ncas;
     double *bpq = malloc((size_t)(nfit * mm) * sizeof(double));
@@ -622,11 +1126,18 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     double *tmp_mo = malloc((size_t)(n * nmo) * sizeof(double));
     double *fgen = malloc((size_t)mm * sizeof(double)), *kmat = malloc((size_t)mm * sizeof(double));
     double *rot = malloc((size_t)mm * sizeof(double)), *cnew = malloc((size_t)(n * nmo) * sizeof(double));
-    double *gvec = calloc((size_t)mm, sizeof(double)), *gprev = calloc((size_t)mm, sizeof(double));
-    double *kprev = calloc((size_t)mm, sizeof(double)), *hdiag = calloc((size_t)mm, sizeof(double));
-    double *qvec = calloc((size_t)mm, sizeof(double));
-    double *l_s = calloc((size_t)(CAS_LBFGS * mm), sizeof(double));
-    double *l_y = calloc((size_t)(CAS_LBFGS * mm), sizeof(double));
+    int nrot = 0;
+    for (int64_t p = 0; p < ncore + ncas; p++) {
+        const int64_t q0 = p < ncore ? ncore : ncore + ncas;
+        for (int64_t q = q0; q < nmo; q++)
+            nrot++;
+    }
+    const int nrot_sz = nrot > 0 ? nrot : 1;
+    int *rot_p = malloc((size_t)nrot_sz * sizeof(int));
+    int *rot_q = malloc((size_t)nrot_sz * sizeof(int));
+    double *g_pack = calloc((size_t)nrot_sz, sizeof(double));
+    double *hdiag_pack = calloc((size_t)nrot_sz, sizeof(double));
+    double *kappa_pack = calloc((size_t)nrot_sz, sizeof(double));
     double *b_cas_m = malloc((size_t)(nfit * nc2) * sizeof(double));
     double *g_cas_m = malloc((size_t)(nfit * nc2) * sizeof(double));
     double *b_q_act = malloc((size_t)(nmo * nfit * ncas) * sizeof(double));
@@ -637,29 +1148,41 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     double *no_occ_m = malloc((size_t)ncas * sizeof(double));
     double *occ_a_m = malloc((size_t)(n * ncas) * sizeof(double));
     double *fact_m = malloc((size_t)mm * sizeof(double));
-    double l_rho[CAS_LBFGS] = { 0 };
-    int l_cnt = 0, l_have_prev = 0, just_backtracked = 0, flat_cnt = 0;
+    int flat_cnt = 0;
     if (!bpq || !eri_cas || !fcore || !h_cas || !rdm1 || !rdm2 || !D_ao || !F_ao || !D_d || !jk_d || !occ_c
-        || !tmp_mo || !fgen || !kmat || !rot || !cnew || !gvec || !gprev || !kprev || !hdiag || !qvec || !l_s || !l_y
+        || !tmp_mo || !fgen || !kmat || !rot || !cnew || !rot_p || !rot_q || !g_pack || !hdiag_pack || !kappa_pack
         || !b_cas_m || !g_cas_m || !b_q_act || !d_cas_ao_m || !ca_m || !ct_m || !no_vec_m || !no_occ_m
         || !occ_a_m || !fact_m) {
+        kh_table_free(&kh);
         free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
             free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
-            free(fgen), free(kmat), free(rot), free(cnew), free(gvec), free(gprev), free(kprev), free(hdiag),
-            free(qvec), free(l_s), free(l_y), free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m),
+            free(fgen), free(kmat), free(rot), free(cnew), free(rot_p), free(rot_q), free(g_pack), free(hdiag_pack),
+            free(kappa_pack), free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m),
             free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
         return -1;
     }
+    {
+        int r = 0;
+        for (int64_t p = 0; p < ncore + ncas; p++) {
+            const int64_t q0 = p < ncore ? ncore : ncore + ncas;
+            for (int64_t q = q0; q < nmo; q++) {
+                rot_p[r] = (int)p;
+                rot_q[r] = (int)q;
+                r++;
+            }
+        }
+    }
 
     double e_cas = 0.0, e_best = 1e30, e_obj = 0.0, e_obj_best = 1e30;
-    double step_scale = 1.0;
+    double h_trust = 0.4, de_pred = 0.0;
     double *C_best = malloc((size_t)(n * nmo) * sizeof(double));
     if (!C_best) {
+        kh_table_free(&kh);
         free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m),
             free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
             free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
-            free(fgen), free(kmat), free(rot), free(cnew), free(gvec), free(gprev), free(kprev), free(hdiag),
-            free(qvec), free(l_s), free(l_y);
+            free(fgen), free(kmat), free(rot), free(cnew), free(rot_p), free(rot_q), free(g_pack), free(hdiag_pack),
+            free(kappa_pack);
         return -1;
     }
     memcpy(C_best, C, (size_t)(n * nmo) * sizeof(double));
@@ -672,8 +1195,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         r1t = malloc((size_t)nc2 * sizeof(double));
         r2t = malloc((size_t)(nc2 * nc2) * sizeof(double));
         if (!e_roots || !c_roots || !r1t || !r2t) {
+            kh_table_free(&kh);
             free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m), free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m),
-                free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y),
+                free(rot_p), free(rot_q), free(g_pack), free(hdiag_pack), free(kappa_pack),
                 free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas),
                 free(fcore), free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d),
                 free(occ_c), free(tmp_mo), free(fgen), free(kmat), free(rot), free(cnew), free(e_roots),
@@ -718,45 +1242,43 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             for (int u = 0; u < ncas; u++)
                 h_cas[t * ncas + u] = fcore[(ncore + t) * nmo + ncore + u];
 
-        /* 3. Solve CASCI: nroot == 1 runs the legacy lowest-root solve verbatim; nroot > 1 solves
-         * the lowest k roots and reports the selected (k-th) root at the SA orbitals. */
+        /* 3. Solve CASCI via Knowles-Handy string-driven Davidson */
         double e_act = 0.0, e_sa_act = 0.0;
         if (nroot == 1) {
-            if (solve_ci(bl, ndet, da, db, ncas, h_cas, eri_cas, &e_act, c_ci))
+            if (kh_solve_ci_roots(bl, &kh, da, db, 1, h_cas, eri_cas, &e_act, c_ci))
                 break;
             e_sa_act = e_act;
         } else {
-            if (solve_ci_roots(bl, ndet, da, db, ncas, nroot, h_cas, eri_cas, e_roots, c_roots))
+            if (kh_solve_ci_roots(bl, &kh, da, db, nroot, h_cas, eri_cas, e_roots, c_roots))
                 break;
             e_act = e_roots[nroot - 1];
             double sa_sum = 0.0;
             for (int s = 0; s < nroot; s++)
-                sa_sum += (double)e_roots[s];
-            e_sa_act = (double)(sa_sum / (double)nroot);
+                sa_sum += e_roots[s];
+            e_sa_act = sa_sum / (double)nroot;
         }
-        e_cas = e_core + (double)e_act;
-        e_obj = e_core + (double)e_sa_act;
+        e_cas = e_core + e_act;
+        e_obj = e_core + e_sa_act;
         const int flat_e = (fabs(e_obj - e_obj_best) < 2e-6);
-        /* a rise within the rounding of the float32 active energy is not an overshoot */
-        const double noise = fmax((double)_CAS_ETOL, 4.0 * DBL_EPSILON * fabs((double)e_sa_act));
+        const double noise = fmax(_CAS_ETOL, 8.0 * DBL_EPSILON * fabs(e_sa_act));
         if (e_obj <= e_obj_best + noise) {
-            const int improved = (e_obj < e_obj_best - 1e-6);
+            const double de_act = e_obj - e_obj_best;
+            if (it > 0 && de_pred < -1e-12) {
+                const double rho = de_act / de_pred;
+                if (rho > 0.75)
+                    h_trust = fmin(0.8, h_trust * 1.4);
+                else if (rho < 0.25)
+                    h_trust = fmax(0.02, h_trust * 0.5);
+            }
             if (e_obj < e_obj_best) {
                 e_obj_best = e_obj;
                 e_best = e_cas;
                 memcpy(C_best, C, (size_t)(n * nmo) * sizeof(double));
             }
-            if (it > 0 && !just_backtracked && (improved || step_scale < 1.0) && step_scale < 2.0)
-                step_scale *= 1.15;
-            just_backtracked = 0;
         } else {
-            step_scale *= 0.5;
-            l_cnt = 0;
-            l_have_prev = 0;
-            just_backtracked = 1;
+            h_trust *= 0.4;
             memcpy(C, C_best, (size_t)(n * nmo) * sizeof(double));
-            if (step_scale < 1e-3) {
-                /* energy-stationary at the best orbitals: no smaller step improves */
+            if (h_trust < 1e-4) {
                 e_cas = e_best;
                 conv = 1;
                 break;
@@ -769,9 +1291,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         /* 4. 1-RDM, 2-RDM, and orbital gradient via generalized Fock matrix: single-state RDMs for
          * nroot == 1 (legacy), equal-weight SA-RDMs over the lowest k roots otherwise. */
         if (nroot == 1)
-            compute_rdm(ndet, da, db, ncas, c_ci, rdm1, rdm2);
+            kh_compute_rdm(bl, &kh, c_ci, rdm1, rdm2);
         else
-            sa_average_rdm(ndet, da, db, ncas, nroot, c_roots, rdm1, rdm2, r1t, r2t);
+            kh_sa_average_rdm(bl, &kh, nroot, c_roots, rdm1, rdm2, r1t, r2t);
         /* Build active density D_act in AO basis and J[D_act], K[D_act] */
         memset(D_d, 0, (size_t)nn * sizeof(double));
         memset(fgen, 0, (size_t)mm * sizeof(double));
@@ -829,26 +1351,16 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
 
         /* Orbital gradient g_pq = 2 * (fgen[p,q] - fgen[q,p]) */
         memset(kmat, 0, (size_t)mm * sizeof(double));
-        memset(gvec, 0, (size_t)mm * sizeof(double));
-        memset(hdiag, 0, (size_t)mm * sizeof(double));
-        /* CASSCF Convergence override; non-positive keeps _CAS_GTOL */
         const double gtol = job->cas_conv > 0 ? job->cas_conv : _CAS_GTOL;
         double gmax = 0.0;
-        for (int64_t p = 0; p < ncore + ncas; p++) {
-            const int64_t q0 = p < ncore ? ncore : ncore + ncas;
-            for (int64_t q = q0; q < nmo; q++) {
-                const double g = 2.0 * (fgen[p * nmo + q] - fgen[q * nmo + p]);
-                const double ag = fabs(g);
-                /* NaN-aware maximum like the CC residual: a NaN gradient must poison gmax, not compare-false
-                 * through a 0.0 maximum into false convergence below. */
-                if (!(ag <= gmax))
-                    gmax = ag;
-                /* diagonal-Hessian preconditioner of this macro iteration; the magnitude with a floor keeps it positive
-                 * definite across the negative curvature of a saddle */
-                const double denom = fmax(fabs(rot_curv(fcore, fact_m, fgen, rdm1, nmo, ncore, ncas, p, q)), _CAS_DFLOOR);
-                gvec[p * nmo + q] = g;
-                hdiag[p * nmo + q] = 1.0 / denom;
-            }
+        for (int r = 0; r < nrot; r++) {
+            const int64_t p = rot_p[r], q = rot_q[r];
+            const double g = 2.0 * (fgen[p * nmo + q] - fgen[q * nmo + p]);
+            const double ag = fabs(g);
+            if (!(ag <= gmax))
+                gmax = ag;
+            g_pack[r] = g;
+            hdiag_pack[r] = fmax(fabs(rot_curv(fcore, fact_m, fgen, rdm1, nmo, ncore, ncas, p, q)), _CAS_DFLOOR);
         }
         if (flat_e && gmax < 5.0 * gtol)
             flat_cnt++;
@@ -860,94 +1372,25 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             conv = 1;
             break;
         }
-        if (l_have_prev) {
-            double sy = 0.0, ss = 0.0, yy = 0.0;
-            for (int64_t idx = 0; idx < mm; idx++) {
-                if (hdiag[idx] > 0.0) {
-                    const double s = (double)kprev[idx], y = (double)(gvec[idx] - gprev[idx]);
-                    sy += s * y;
-                    ss += s * s;
-                    yy += y * y;
-                }
-            }
-            if (sy > 1e-6 && sy * sy > 1e-4 * ss * yy) {
-                if (l_cnt == CAS_LBFGS) {
-                    for (int s = 0; s < CAS_LBFGS - 1; s++) {
-                        memcpy(l_s + (size_t)s * (size_t)mm, l_s + (size_t)(s + 1) * (size_t)mm, (size_t)mm * sizeof(double));
-                        memcpy(l_y + (size_t)s * (size_t)mm, l_y + (size_t)(s + 1) * (size_t)mm, (size_t)mm * sizeof(double));
-                        l_rho[s] = l_rho[s + 1];
-                    }
-                    l_cnt--;
-                }
-                double *sn = l_s + (size_t)l_cnt * (size_t)mm;
-                double *yn = l_y + (size_t)l_cnt * (size_t)mm;
-                for (int64_t idx = 0; idx < mm; idx++) {
-                    sn[idx] = kprev[idx];
-                    yn[idx] = gvec[idx] - gprev[idx];
-                }
-                l_rho[l_cnt] = (double)(1.0 / sy);
-                l_cnt++;
-            }
+        if (cas_ah_step(bl, nmo, ncore, ncas, nfit, bpq, fcore, fact_m, fgen, rdm1, rdm2, g_cas_m, nrot,
+                rot_p, rot_q, g_pack, hdiag_pack, h_trust, kappa_pack, &de_pred))
+            break;
+        for (int r = 0; r < nrot; r++) {
+            const int64_t p = rot_p[r], q = rot_q[r];
+            const double step = fmax(fmin(kappa_pack[r], 0.4), -0.4);
+            kmat[p * nmo + q] = step;
+            kmat[q * nmo + p] = -step;
         }
-        memcpy(qvec, gvec, (size_t)mm * sizeof(double));
-        double l_alpha[CAS_LBFGS] = { 0 };
-        for (int s = l_cnt - 1; s >= 0; s--) {
-            double dot = 0.0;
-            const double *sk = l_s + (size_t)s * (size_t)mm;
-            const double *yk = l_y + (size_t)s * (size_t)mm;
-            CAS_VEC_REDUCE
-            for (int64_t idx = 0; idx < mm; idx++)
-                dot += (double)sk[idx] * (double)qvec[idx];
-            l_alpha[s] = l_rho[s] * (double)dot;
-            for (int64_t idx = 0; idx < mm; idx++)
-                qvec[idx] -= l_alpha[s] * yk[idx];
-        }
-        for (int64_t idx = 0; idx < mm; idx++)
-            qvec[idx] *= hdiag[idx];
-        for (int s = 0; s < l_cnt; s++) {
-            double dot = 0.0;
-            const double *sk = l_s + (size_t)s * (size_t)mm;
-            const double *yk = l_y + (size_t)s * (size_t)mm;
-            CAS_VEC_REDUCE
-            for (int64_t idx = 0; idx < mm; idx++)
-                dot += (double)yk[idx] * (double)qvec[idx];
-            const double beta = l_rho[s] * (double)dot;
-            for (int64_t idx = 0; idx < mm; idx++)
-                qvec[idx] += (l_alpha[s] - beta) * sk[idx];
-        }
-        double dir_g = 0.0, qn2 = 0.0, gn2 = 0.0;
-        CAS_VEC_REDUCE
-        for (int64_t idx = 0; idx < mm; idx++) {
-            dir_g += (double)qvec[idx] * (double)gvec[idx];
-            qn2 += (double)qvec[idx] * (double)qvec[idx];
-            const double hg = (double)gvec[idx] * (double)hdiag[idx];
-            gn2 += hg * hg;
-        }
-        if (!(dir_g > 0.0) || qn2 > 16.0 * gn2) {
-            l_cnt = 0;
-            for (int64_t idx = 0; idx < mm; idx++)
-                qvec[idx] = gvec[idx] * hdiag[idx];
-        }
-        for (int64_t p = 0; p < ncore + ncas; p++) {
-            const int64_t q0 = p < ncore ? ncore : ncore + ncas;
-            for (int64_t q = q0; q < nmo; q++) {
-                const double step = fmax(fmin(-step_scale * qvec[p * nmo + q], 0.35), -0.35);
-                kprev[p * nmo + q] = step;
-                kmat[p * nmo + q] = -step;
-                kmat[q * nmo + p] = step;
-            }
-        }
-        memcpy(gprev, gvec, (size_t)mm * sizeof(double));
-        l_have_prev = 1;
         if (gdft_skew_exp(bl, nmo, kmat, rot))
             break;
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, C, nmo, rot, nmo, 0.0, cnew, nmo);
         memcpy(C, cnew, (size_t)(n * nmo) * sizeof(double));
     }
     if (!mrci && !conv) {
+        kh_table_free(&kh);
         free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m),
             free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
-        free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
+        free(rot_p), free(rot_q), free(g_pack), free(hdiag_pack), free(kappa_pack);
         free(e_roots), free(c_roots), free(r1t), free(r2t);
         free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
             free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
@@ -1070,9 +1513,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                     if (!gbad)
                         compute_rdm(ndet, da, db, ncas, c_ci, rdm1, rdm2);
                 } else {
-                    gbad |= solve_ci_roots(bl, ndet, da, db, ncas, nroot, h_cas, eri_cas, e_roots, c_roots);
+                    gbad |= kh_solve_ci_roots(bl, &kh, da, db, nroot, h_cas, eri_cas, e_roots, c_roots);
                     if (!gbad)
-                        sa_average_rdm(ndet, da, db, ncas, nroot, c_roots, rdm1, rdm2, r1t, r2t);
+                        kh_sa_average_rdm(bl, &kh, nroot, c_roots, rdm1, rdm2, r1t, r2t);
                 }
                 if (!gbad) {
                     double *ca = malloc((size_t)(n * ncas) * sizeof(double)), *ct = malloc((size_t)(n * ncas) * sizeof(double));
@@ -1218,7 +1661,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         if (gbad) {
             free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m),
                 free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
-            free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
+            kh_table_free(&kh);
+    free(rot_p), free(rot_q), free(g_pack), free(hdiag_pack), free(kappa_pack);
             free(e_roots), free(c_roots), free(r1t), free(r2t);
             free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore),
                 free(h_cas), free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c),
@@ -1234,7 +1678,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     *e_corr = e_cas - w->eps[0] * 0.0; /* caller sets e_corr = e_cas - e_hf */
     free(b_cas_m), free(g_cas_m), free(b_q_act), free(d_cas_ao_m), free(ca_m), free(ct_m),
         free(no_vec_m), free(no_occ_m), free(occ_a_m), free(fact_m);
-    free(gvec), free(gprev), free(kprev), free(hdiag), free(qvec), free(l_s), free(l_y);
+    kh_table_free(&kh);
+    free(rot_p), free(rot_q), free(g_pack), free(hdiag_pack), free(kappa_pack);
     free(e_roots), free(c_roots), free(r1t), free(r2t);
     free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
         free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
