@@ -318,6 +318,28 @@ void gdft_geom_nebs(int64_t n_images, int64_t n_dof, double *xyz, const double *
  * @param[out] out_node Relaxed node coordinates, length `n_dof`.
  */
 void gdft_geom_perp(int64_t n_dof, const double *new_node, const double *dir, const double *grad, double step_size, double max_disp, double *out_node);
+/**
+ * @brief Compute the TRIC quaternion exponential-map rotation vector and its analytic Cartesian Jacobian.
+ *
+ * Aligns fragment reference coordinates @p x_ref to current coordinates @p x_cur using the optimal unit
+ * quaternion, converts to the scaled exponential-map vector @f$ \mathbf{v} = R_f \theta \hat{\mathbf{u}} @f$,
+ * and optionally writes the exact Jacobian @f$ \partial v_k / \partial x_{a,\alpha} @f$ of shape `(3, 3 * n_frag)`.
+ * @param[in] n_frag Number of atoms in the fragment (`>= 2`).
+ * @param[in] x_ref Reference fragment coordinates in bohr, length `3 * n_frag`.
+ * @param[in] x_cur Current fragment coordinates in bohr, length `3 * n_frag`.
+ * @param[out] rot_vec Scaled exponential-map rotation vector, length 3.
+ * @param[out] jac Optional analytic Jacobian `(3, 3 * n_frag)`, or NULL.
+ * @return Characteristic fragment radius @f$ R_f @f$ in bohr.
+ */
+double gdft_geom_tric_rot(int64_t n_frag, const double *x_ref, const double *x_cur, double *rot_vec, double *jac);
+/**
+ * @brief Kabsch-align coordinates @p x_mov onto @p x_ref by optimal rigid translation and rotation.
+ * @param[in] n_atoms Number of atoms.
+ * @param[in] x_ref Reference geometry in bohr, length `3 * n_atoms`.
+ * @param[in] x_mov Geometry to align in bohr, length `3 * n_atoms`.
+ * @param[out] x_out Aligned geometry in bohr, length `3 * n_atoms`.
+ */
+void gdft_geom_kabsch(int64_t n_atoms, const double *x_ref, const double *x_mov, double *x_out);
 
 #ifdef __cplusplus
 }

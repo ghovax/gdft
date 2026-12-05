@@ -910,3 +910,225 @@ void gdft_geom_perp(int64_t n_dof, const double *new_node, const double *dir,
         out_node[k] = new_node[k] + scl * perp[k];
     gdft_arena_free(mark);
 }
+
+/* Symmetric 4x4 Jacobi eigensolver returning eigenvalues ascending and row-major eigenvectors. */
+static void geom_eigh4(double a[16], double w[4], double v[16]) {
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+            v[i * 4 + j] = (i == j) ? 1.0 : 0.0;
+    for (int sweep = 0; sweep < 32; sweep++) {
+        double off = 0.0;
+        for (int p = 0; p < 3; p++)
+            for (int q = p + 1; q < 4; q++)
+                off += fabs(a[p * 4 + q]);
+        if (off < 1e-15)
+            break;
+        for (int p = 0; p < 3; p++) {
+            for (int q = p + 1; q < 4; q++) {
+                const double apq = a[p * 4 + q];
+                if (fabs(apq) < 1e-16)
+                    continue;
+                const double app = a[p * 4 + p], aqq = a[q * 4 + q];
+                const double tau = (aqq - app) / (2.0 * apq);
+                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
+                const double c = 1.0 / sqrt(1.0 + t * t);
+                const double s = t * c;
+                a[p * 4 + p] = app - t * apq;
+                a[q * 4 + q] = aqq + t * apq;
+                a[p * 4 + q] = a[q * 4 + p] = 0.0;
+                for (int r = 0; r < 4; r++) {
+                    if (r == p || r == q)
+                        continue;
+                    const double arp = a[r * 4 + p], arq = a[r * 4 + q];
+                    a[r * 4 + p] = a[p * 4 + r] = c * arp - s * arq;
+                    a[r * 4 + q] = a[q * 4 + r] = s * arp + c * arq;
+                }
+                for (int r = 0; r < 4; r++) {
+                    const double vrp = v[r * 4 + p], vrq = v[r * 4 + q];
+                    v[r * 4 + p] = c * vrp - s * vrq;
+                    v[r * 4 + q] = s * vrp + c * vrq;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 4; i++)
+        w[i] = a[i * 4 + i];
+    /* Sort ascending and store eigenvectors as rows of v_row -> overwrite a then copy back. */
+    int ord[4] = { 0, 1, 2, 3 };
+    for (int i = 0; i < 3; i++)
+        for (int j = i + 1; j < 4; j++)
+            if (w[ord[j]] < w[ord[i]]) {
+                const int tmp = ord[i];
+                ord[i] = ord[j], ord[j] = tmp;
+            }
+    double w_s[4], v_s[16];
+    for (int i = 0; i < 4; i++) {
+        w_s[i] = w[ord[i]];
+        for (int r = 0; r < 4; r++)
+            v_s[i * 4 + r] = v[r * 4 + ord[i]];
+    }
+    memcpy(w, w_s, sizeof(w_s));
+    memcpy(v, v_s, sizeof(v_s));
+}
+
+/* Compute (dF / d r_{i, alpha}) * q for Davenport matrix F(C), where C_{a,b} = sum_i r_{i,a} y_{i,b}. */
+static void geom_df_q(int alpha, const double y[3], const double q[4], double dq_out[4]) {
+    /* Row alpha of dC is y^T, other rows are 0. */
+    double c[3][3] = { { 0 } };
+    c[alpha][0] = y[0], c[alpha][1] = y[1], c[alpha][2] = y[2];
+    const double f00 = c[0][0] + c[1][1] + c[2][2];
+    const double f01 = c[2][1] - c[1][2];
+    const double f02 = c[0][2] - c[2][0];
+    const double f03 = c[1][0] - c[0][1];
+    const double f11 = c[0][0] - c[1][1] - c[2][2];
+    const double f12 = c[0][1] + c[1][0];
+    const double f13 = c[0][2] + c[2][0];
+    const double f22 = -c[0][0] + c[1][1] - c[2][2];
+    const double f23 = c[1][2] + c[2][1];
+    const double f33 = -c[0][0] - c[1][1] + c[2][2];
+    dq_out[0] = f00 * q[0] + f01 * q[1] + f02 * q[2] + f03 * q[3];
+    dq_out[1] = f01 * q[0] + f11 * q[1] + f12 * q[2] + f13 * q[3];
+    dq_out[2] = f02 * q[0] + f12 * q[1] + f22 * q[2] + f23 * q[3];
+    dq_out[3] = f03 * q[0] + f13 * q[1] + f23 * q[2] + f33 * q[3];
+}
+
+double gdft_geom_tric_rot(int64_t n_frag, const double *x_ref, const double *x_cur, double *rot_vec, double *jac) {
+    GDFT_SPAN_FN("geom");
+    rot_vec[0] = rot_vec[1] = rot_vec[2] = 0.0;
+    if (jac)
+        memset(jac, 0, (size_t)(9 * n_frag) * sizeof(double));
+    if (n_frag < 2)
+        return 0.0;
+    double cref[3] = { 0.0, 0.0, 0.0 }, ccur[3] = { 0.0, 0.0, 0.0 };
+    const double inv_n = 1.0 / (double)n_frag;
+    for (int64_t i = 0; i < n_frag; i++) {
+        for (int k = 0; k < 3; k++) {
+            cref[k] += x_ref[3 * i + k] * inv_n;
+            ccur[k] += x_cur[3 * i + k] * inv_n;
+        }
+    }
+    double r2_sum = 0.0;
+    double C[3][3] = { { 0 } };
+    for (int64_t i = 0; i < n_frag; i++) {
+        const double y[3] = { x_ref[3 * i] - cref[0], x_ref[3 * i + 1] - cref[1], x_ref[3 * i + 2] - cref[2] };
+        const double r[3] = { x_cur[3 * i] - ccur[0], x_cur[3 * i + 1] - ccur[1], x_cur[3 * i + 2] - ccur[2] };
+        r2_sum += y[0] * y[0] + y[1] * y[1] + y[2] * y[2];
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+                C[a][b] += r[a] * y[b];
+    }
+    const double rf = sqrt(r2_sum * inv_n);
+    if (rf < 1e-8)
+        return 0.0;
+    double F[16] = {
+        C[0][0] + C[1][1] + C[2][2], C[2][1] - C[1][2], C[0][2] - C[2][0], C[1][0] - C[0][1],
+        C[2][1] - C[1][2], C[0][0] - C[1][1] - C[2][2], C[0][1] + C[1][0], C[0][2] + C[2][0],
+        C[0][2] - C[2][0], C[0][1] + C[1][0], -C[0][0] + C[1][1] - C[2][2], C[1][2] + C[2][1],
+        C[1][0] - C[0][1], C[0][2] + C[2][0], C[1][2] + C[2][1], -C[0][0] - C[1][1] + C[2][2]
+    };
+    double eval[4], evec[16];
+    geom_eigh4(F, eval, evec);
+    double q[4] = { evec[12], evec[13], evec[14], evec[15] };
+    if (q[0] < 0.0) {
+        for (int k = 0; k < 4; k++)
+            q[k] = -q[k];
+    }
+    const double s2 = q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    const double s = sqrt(s2);
+    double c_scl, dc_dq0;
+    if (s < 1e-6) {
+        c_scl = 2.0 + s2 / 3.0 + (2.0 / 15.0) * s2 * s2;
+        dc_dq0 = -(2.0 / 3.0) * q[0] - (8.0 / 15.0) * q[0] * s2;
+    } else {
+        const double q0c = q[0] > 1.0 ? 1.0 : q[0];
+        const double theta = 2.0 * acos(q0c);
+        c_scl = theta / s;
+        dc_dq0 = (-2.0 + q0c * c_scl) / s2;
+    }
+    for (int k = 0; k < 3; k++)
+        rot_vec[k] = rf * c_scl * q[k + 1];
+    if (!jac)
+        return rf;
+    /* Pseudo-inverse P = (lambda_3 I - F)^+ = sum_{m<3} (1 / (eval[3] - eval[m])) u_m u_m^T */
+    double Pinv[16] = { 0 };
+    const double lmax = eval[3];
+    for (int m = 0; m < 3; m++) {
+        const double gap = lmax - eval[m];
+        if (gap < 1e-10 * (1.0 + fabs(lmax)))
+            continue;
+        const double invg = 1.0 / gap;
+        const double *um = evec + 4 * m;
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 4; c++)
+                Pinv[r * 4 + c] += invg * um[r] * um[c];
+    }
+    const int64_t ncol = 3 * n_frag;
+    double mean[3][3] = { { 0 } };
+    for (int64_t i = 0; i < n_frag; i++) {
+        const double y[3] = { x_ref[3 * i] - cref[0], x_ref[3 * i + 1] - cref[1], x_ref[3 * i + 2] - cref[2] };
+        for (int alpha = 0; alpha < 3; alpha++) {
+            double dfq[4], dq[4] = { 0 };
+            geom_df_q(alpha, y, q, dfq);
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++)
+                    dq[r] += Pinv[r * 4 + c] * dfq[c];
+            for (int k = 0; k < 3; k++) {
+                const double dv = rf * (c_scl * dq[k + 1] + dc_dq0 * q[k + 1] * dq[0]);
+                jac[(size_t)k * (size_t)ncol + (size_t)(3 * i + alpha)] = dv;
+                mean[k][alpha] += dv * inv_n;
+            }
+        }
+    }
+    /* Centering chain rule: d/dx_{i,alpha} = d/dr_{i,alpha} - (1/N) sum_j d/dr_{j,alpha}. */
+    for (int k = 0; k < 3; k++) {
+        double *row = jac + (size_t)k * (size_t)ncol;
+        for (int64_t i = 0; i < n_frag; i++)
+            for (int alpha = 0; alpha < 3; alpha++)
+                row[3 * i + alpha] -= mean[k][alpha];
+    }
+    return rf;
+}
+
+void gdft_geom_kabsch(int64_t n_atoms, const double *x_ref, const double *x_mov, double *x_out) {
+    GDFT_SPAN_FN("geom");
+    if (n_atoms <= 0)
+        return;
+    if (n_atoms == 1) {
+        memcpy(x_out, x_ref, 3 * sizeof(double));
+        return;
+    }
+    double cref[3] = { 0.0, 0.0, 0.0 }, cmov[3] = { 0.0, 0.0, 0.0 };
+    const double inv_n = 1.0 / (double)n_atoms;
+    for (int64_t i = 0; i < n_atoms; i++)
+        for (int k = 0; k < 3; k++) {
+            cref[k] += x_ref[3 * i + k] * inv_n;
+            cmov[k] += x_mov[3 * i + k] * inv_n;
+        }
+    double C[3][3] = { { 0 } };
+    for (int64_t i = 0; i < n_atoms; i++) {
+        const double r[3] = { x_ref[3 * i] - cref[0], x_ref[3 * i + 1] - cref[1], x_ref[3 * i + 2] - cref[2] };
+        const double y[3] = { x_mov[3 * i] - cmov[0], x_mov[3 * i + 1] - cmov[1], x_mov[3 * i + 2] - cmov[2] };
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+                C[a][b] += r[a] * y[b];
+    }
+    double F[16] = {
+        C[0][0] + C[1][1] + C[2][2], C[2][1] - C[1][2], C[0][2] - C[2][0], C[1][0] - C[0][1],
+        C[2][1] - C[1][2], C[0][0] - C[1][1] - C[2][2], C[0][1] + C[1][0], C[0][2] + C[2][0],
+        C[0][2] - C[2][0], C[0][1] + C[1][0], -C[0][0] + C[1][1] - C[2][2], C[1][2] + C[2][1],
+        C[1][0] - C[0][1], C[0][2] + C[2][0], C[1][2] + C[2][1], -C[0][0] - C[1][1] + C[2][2]
+    };
+    double eval[4], evec[16];
+    geom_eigh4(F, eval, evec);
+    const double q0 = evec[12], q1 = evec[13], q2 = evec[14], q3 = evec[15];
+    const double R[3][3] = {
+        { 1.0 - 2.0 * (q2 * q2 + q3 * q3), 2.0 * (q1 * q2 - q0 * q3), 2.0 * (q1 * q3 + q0 * q2) },
+        { 2.0 * (q1 * q2 + q0 * q3), 1.0 - 2.0 * (q1 * q1 + q3 * q3), 2.0 * (q2 * q3 - q0 * q1) },
+        { 2.0 * (q1 * q3 - q0 * q2), 2.0 * (q2 * q3 + q0 * q1), 1.0 - 2.0 * (q1 * q1 + q2 * q2) }
+    };
+    for (int64_t i = 0; i < n_atoms; i++) {
+        const double y[3] = { x_mov[3 * i] - cmov[0], x_mov[3 * i + 1] - cmov[1], x_mov[3 * i + 2] - cmov[2] };
+        for (int a = 0; a < 3; a++)
+            x_out[3 * i + a] = cref[a] + R[a][0] * y[0] + R[a][1] * y[1] + R[a][2] * y[2];
+    }
+}

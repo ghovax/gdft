@@ -2,11 +2,12 @@
 #include "priv.h"
 
 static void mdl_free(mdl_t *m) {
+    gdft_tric_free(&m->tric);
     free(m->ic), free(m->hess), free(m->q), free(m->q_prev), free(m->g), free(m->g_prev), free(m->pg);
-    free(m->crd), free(m->dq), free(m->eig), free(m->diis_q), free(m->diis_g);
+    free(m->crd), free(m->dq), free(m->eig), free(m->diis_q), free(m->diis_g), free(m->diis_e), free(m->ts_mode);
     m->ic = NULL, m->hess = m->q = m->q_prev = m->g = m->g_prev = m->pg = NULL;
-    m->crd = NULL, m->dq = m->eig = m->diis_q = m->diis_g = NULL;
-    m->diis_n = 0, m->n_bfgs = 0;
+    m->crd = NULL, m->dq = m->eig = m->diis_q = m->diis_g = m->diis_e = m->ts_mode = NULL;
+    m->diis_n = 0, m->n_bfgs = 0, m->has_ts_mode = 0;
 }
 
 static void mdl_coords(const mdl_t *m, gdft_coord *crd) {
@@ -14,8 +15,14 @@ static void mdl_coords(const mdl_t *m, gdft_coord *crd) {
         crd[i] = (gdft_coord) { .kind = GDFT_IC_CART, .at = { i / 3, i % 3 } };
         if (!m->ic)
             continue;
-        crd[i].kind = m->ic[i].kind;
-        memcpy(crd[i].at, m->ic[i].at, sizeof(crd[i].at));
+        if (m->ic[i].kind == OPT_IC_TRANS || m->ic[i].kind == OPT_IC_ROT) {
+            crd[i].kind = GDFT_IC_CART;
+            crd[i].at[0] = m->ic[i].at[0];
+            crd[i].at[1] = m->ic[i].at[1];
+        } else {
+            crd[i].kind = m->ic[i].kind;
+            memcpy(crd[i].at, m->ic[i].at, sizeof(crd[i].at));
+        }
     }
 }
 
@@ -25,8 +32,10 @@ static int mdl_record(mdl_t *m) {
     m->crd = malloc(nq * sizeof(*m->crd)), m->dq = calloc(nq, sizeof(double)), m->eig = calloc(nq, sizeof(double));
     m->diis_q = calloc((size_t)OPT_DIIS_MAX * nq, sizeof(double));
     m->diis_g = calloc((size_t)OPT_DIIS_MAX * nq, sizeof(double));
-    m->diis_n = 0, m->n_bfgs = 0;
-    if (!m->crd || !m->dq || !m->eig || !m->diis_q || !m->diis_g)
+    m->diis_e = calloc((size_t)OPT_DIIS_MAX, sizeof(double));
+    m->ts_mode = calloc(nq, sizeof(double));
+    m->diis_n = 0, m->n_bfgs = 0, m->has_ts_mode = 0;
+    if (!m->crd || !m->dq || !m->eig || !m->diis_q || !m->diis_g || !m->diis_e || !m->ts_mode)
         return -1;
     mdl_coords(m, m->crd);
     return 0;
@@ -41,7 +50,7 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const double *x, int interna
     double *proj = gdft_take((size_t)(dof * dof) * sizeof(double));
     const int nvib = opt_rigid_proj(natm, x, proj);
     gdft_arena_free(amark);
-    m->nq = internals && !job->opt_cart && natm > 1 ? gdft_ic_init(natm, job->z, x, &m->ic) : 0;
+    m->nq = internals && !job->opt_cart && natm > 1 ? gdft_ic_init_tric(natm, job->z, x, &m->ic, &m->tric) : 0;
     if (m->nq) {
         const gdft_mark bmark = gdft_arena_mark();
         double *q = gdft_take((size_t)m->nq * sizeof(double)), *b = gdft_take((size_t)m->nq * (size_t)dof * sizeof(double));
@@ -179,26 +188,77 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     double *proj = malloc((size_t)(dof * dof) * sizeof(double));
     for (int i = 0; i < dof; i++)
         at[i] = job->xyz[i], xyz[i] = (double)job->xyz[i];
-    if (!job->opt_restart && job->opt_ts == 2 && job->qst_xyz2) {
-        /* LST/QST2 synchronous transit: scan t in (0,1) along reactant->product to locate TS guess */
-        static const double TS_T[5] = { 0.2, 0.35, 0.5, 0.65, 0.8 };
-        double e_best = -1e30, t_best = 0.5;
+    double *qst_tang = NULL;
+    if (!job->opt_restart && (job->opt_ts == 2 || job->opt_ts == 3) && job->qst_xyz2) {
+        /* Peng-Schlegel QST2/QST3: Kabsch-align endpoints, maximize along transit curve, hand off TS tangent. */
+        double *x_p = malloc((size_t)dof * sizeof(double));
+        double *x_m = malloc((size_t)dof * sizeof(double));
         double *qpt = malloc((size_t)dof * sizeof(double));
-        if (qpt) {
-            for (int k = 0; k < 5; k++) {
-                const double t = TS_T[k];
+        double *qg = malloc((size_t)dof * sizeof(double));
+        qst_tang = calloc((size_t)dof, sizeof(double));
+        if (x_p && x_m && qpt && qg && qst_tang) {
+            gdft_geom_kabsch(natm, job->xyz, job->qst_xyz2, x_p);
+            if (job->opt_ts == 3 && job->qst_xyz3) {
+                double *x_g = malloc((size_t)dof * sizeof(double));
+                if (x_g) {
+                    gdft_geom_kabsch(natm, job->xyz, job->qst_xyz3, x_g);
+                    for (int i = 0; i < dof; i++)
+                        x_m[i] = 2.0 * x_g[i] - 0.5 * (job->xyz[i] + x_p[i]);
+                    free(x_g);
+                } else {
+                    for (int i = 0; i < dof; i++)
+                        x_m[i] = 0.5 * (job->xyz[i] + x_p[i]);
+                }
+            } else {
                 for (int i = 0; i < dof; i++)
-                    qpt[i] = (1.0 - t) * job->xyz[i] + t * job->qst_xyz2[i];
+                    x_m[i] = 0.5 * (job->xyz[i] + x_p[i]);
+            }
+            double t_lo = 0.15, t_hi = 0.85, t_best = 0.5, e_best = -1e30;
+            double t_cur = 0.5;
+            for (int iter = 0; iter < 4; iter++) {
+                const double omt = 1.0 - t_cur;
+                double tnorm = 0.0;
+                for (int i = 0; i < dof; i++) {
+                    qpt[i] = omt * omt * job->xyz[i] + 2.0 * t_cur * omt * x_m[i] + t_cur * t_cur * x_p[i];
+                    const double dx = 2.0 * omt * (x_m[i] - job->xyz[i]) + 2.0 * t_cur * (x_p[i] - x_m[i]);
+                    qst_tang[i] = dx;
+                    tnorm += dx * dx;
+                }
+                tnorm = sqrt(tnorm);
                 gdft_job qp = *job;
                 qp.xyz = qpt;
-                gdft_res qr = { 0 };
-                if (gdft_job_run(&qp, GDFT_SP, NULL, &qr) == 0 && !qr.scf_unconv && qr.energy > e_best)
-                    e_best = qr.energy, t_best = t;
+                gdft_res qr = { .grad = qg };
+                if (gdft_job_run(&qp, GDFT_FORCE, NULL, &qr) != 0 || qr.scf_unconv)
+                    break;
+                if (qr.energy > e_best)
+                    e_best = qr.energy, t_best = t_cur;
+                double dEdt = 0.0;
+                for (int i = 0; i < dof; i++)
+                    dEdt += qg[i] * qst_tang[i];
+                if (fabs(dEdt) < 1e-3 * (tnorm > 1.0 ? tnorm : 1.0))
+                    break;
+                if (dEdt > 0.0)
+                    t_lo = t_cur;
+                else
+                    t_hi = t_cur;
+                t_cur = 0.5 * (t_lo + t_hi);
             }
-            for (int i = 0; i < dof; i++)
-                at[i] = (1.0 - t_best) * job->xyz[i] + t_best * job->qst_xyz2[i], xyz[i] = (double)at[i];
-            free(qpt);
+            const double omt = 1.0 - t_best;
+            double tnorm = 0.0;
+            for (int i = 0; i < dof; i++) {
+                at[i] = omt * omt * job->xyz[i] + 2.0 * t_best * omt * x_m[i] + t_best * t_best * x_p[i];
+                xyz[i] = at[i];
+                qst_tang[i] = 2.0 * omt * (x_m[i] - job->xyz[i]) + 2.0 * t_best * (x_p[i] - x_m[i]);
+                tnorm += qst_tang[i] * qst_tang[i];
+            }
+            tnorm = sqrt(tnorm);
+            if (tnorm > 1e-10)
+                for (int i = 0; i < dof; i++)
+                    qst_tang[i] /= tnorm;
+            else
+                free(qst_tang), qst_tang = NULL;
         }
+        free(x_p), free(x_m), free(qpt), free(qg);
     } else if (!job->opt_restart && job->opt_ts == 3 && job->qst_xyz3) {
         for (int i = 0; i < dof; i++)
             at[i] = job->qst_xyz3[i], xyz[i] = (double)at[i];
@@ -247,6 +307,13 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         } else {
             for (int i = 0; i < dof; i++)
                 at[i] = keep->at[i], xyz[i] = (double)at[i];
+            if (m.ic) {
+                for (int i = 0; i < m.nq; i++)
+                    if (m.ic[i].kind == OPT_IC_TRANS || m.ic[i].kind == OPT_IC_ROT) {
+                        gdft_tric_init_ref(&m.tric, natm, job->z, xyz);
+                        break;
+                    }
+            }
             done = keep->nstep, update = keep->update, clamped = keep->clamped;
             trust = keep->trust, pred = keep->pred, fmax = keep->fmax, e_last = keep->e_last;
         }
@@ -254,7 +321,10 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         if (keep)
             gdft_ckopt_free(keep);
         mdl_init(&m, job, xyz, 1);
+        if (qst_tang)
+            mdl_seed_ts_tangent(&m, xyz, qst_tang);
     }
+    free(qst_tang);
     if (trust > trmax)
         trust = trmax;
     memcpy(last, at, (size_t)dof * sizeof(double));
@@ -384,7 +454,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 memcpy(warm.dens, d_best, (size_t)warm.size * sizeof(double));
         }
         e_last = value;
-        if (m.ic && gdft_ic_stale(m.ic, m.nq, xyz)) {
+        if (m.ic && gdft_ic_stale_tric(m.ic, &m.tric, m.nq, xyz)) {
             mdl_init(&m, job, xyz, 1);
             update = 0;
         }
@@ -418,7 +488,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             pred = 0.0;
             clamped = 1;
         } else {
-            pred = mdl_step(&m, xyz, g_proj, update, w_upd, job->opt_ts, trust, gdiis_gmax, next, &clamped);
+            pred = mdl_step(&m, xyz, g_proj, value, update, w_upd, job->opt_ts, trust, gdiis_gmax, next, &clamped);
         }
         update = 1;
         const int nf = m.ic ? m.nq : dof;
