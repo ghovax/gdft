@@ -24,6 +24,7 @@ extern "C" {
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_df_ex_f(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, int64_t chunk, int nthreads, double *ex);
+int gdft_df_occ_rik_d(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex);
 /**
  * @brief Apply an upper-triangular transpose @f$ R^\top @f$ in place to a double-precision matrix @f$ X @f$.
  *

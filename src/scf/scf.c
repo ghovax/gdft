@@ -135,6 +135,103 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     return failed;
 }
 
+/* Occupied-orbital RI-K (Manzer et al., JCP 143, 024113, 2015):
+ * Computes exact occupied-occupied and occupied-virtual exchange blocks in O(naux * n * o^2)
+ * instead of O(naux * n^2 * o) dsyrk, then reconstructs the symmetric effective AO exchange:
+ *   K_eff = Q (S L)^T + (S L) Q^T,  Q = (1/alpha) K_L - (1/(2 alpha^2)) (S L) (L^T K_L)
+ * where L = sqrt(alpha) C_occ satisfies L^T S L = alpha I_o and K_L = K L. */
+int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
+    const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex) {
+    if (n <= 0 || o <= 0 || naux <= 0 || occ_scale <= 0.0) {
+        if (n > 0)
+            memset(ex, 0, (size_t)(n * n) * sizeof(double));
+        return 0;
+    }
+    if (2 * o >= n)
+        return gdft_df_ex_f(blas, naux, n, o, facs, c, chunk, nthreads, ex);
+    GDFT_SPAN_FN("scf");
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads)
+        blas->set_threads(1);
+    const int nth_f = nthreads > 1 ? nthreads : 1;
+    const size_t no_sz = ((size_t)(n * o) + 7u) & ~(size_t)7u;
+    double *parts = gdft_scr(3, (size_t)nth_f * no_sz * sizeof(double));
+    if (!parts) {
+        if (blas->set_threads)
+            blas->set_threads(saved);
+        return 1;
+    }
+    int64_t eff_chunk = chunk;
+    while (eff_chunk > 8 && ((size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(double) > (256u << 10) || (nthreads > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nthreads)))
+        eff_chunk >>= 1;
+    const gdft_mark fmark = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+    double *kl = gdft_take((size_t)(n * o) * sizeof(double));
+    double *sl = gdft_take((size_t)(n * o) * sizeof(double));
+    double *moo = gdft_take((size_t)(o * o) * sizeof(double));
+    double *qmat = gdft_take((size_t)(n * o) * sizeof(double));
+    int failed = !fail_pad || !kl || !sl || !moo || !qmat;
+    int nact = 1;
+    if (!failed) {
+#pragma omp parallel num_threads(nth_f)
+        {
+            int loc_fail = 0;
+            GDFT_SPAN_WORK("scf");
+#ifdef _OPENMP
+            if (thr_idx() == 0)
+                nact = omp_get_num_threads();
+#endif
+            double *flat = gdft_scr(0, (size_t)(n * eff_chunk * o) * sizeof(double));
+            double *boo = gdft_scr(1, (size_t)(o * o) * sizeof(double));
+            double *mine = parts + (size_t)thr_idx() * no_sz;
+            memset(mine, 0, no_sz * sizeof(double));
+            loc_fail = !flat || !boo;
+            int has_work = 0;
+#pragma omp for schedule(static)
+            for (int64_t start = 0; start < naux; start += eff_chunk) {
+                if (loc_fail)
+                    continue;
+                const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1.0, facs + start * n * n, n, c, o, 0.0, flat, o);
+                for (int64_t p = 0; p < nb; p++) {
+                    const double *bp = flat + p * n * o;
+                    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, c, o, bp, o, 0.0, boo, o);
+                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0, bp, o, boo, o, has_work ? 1.0 : 0.0, mine, o);
+                    has_work = 1;
+                }
+            }
+            fail_pad[thr_idx() * 16] = loc_fail;
+        }
+        for (int t = 0; t < nact; t++)
+            failed |= fail_pad[t * 16];
+    }
+    if (blas->set_threads)
+        blas->set_threads(saved);
+    if (!failed) {
+        const int64_t no_tot = n * o;
+        memset(kl, 0, (size_t)no_tot * sizeof(double));
+        for (int t = 0; t < nact; t++) {
+            const double *restrict mt = parts + (size_t)t * no_sz;
+#pragma omp simd
+            for (int64_t idx = 0; idx < no_tot; idx++)
+                kl[idx] += mt[idx];
+        }
+        const double inv_a = 1.0 / occ_scale;
+        /* sl = S L (n, o), moo = L^T K_L (o, o) */
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, ovlp, n, c, o, 0.0, sl, o);
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, c, o, kl, o, 0.0, moo, o);
+        /* qmat = (1/alpha) K_L - (1/(2 alpha^2)) (S L) (L^T K_L) */
+        for (int64_t idx = 0; idx < no_tot; idx++)
+            qmat[idx] = inv_a * kl[idx];
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, -0.5 * inv_a * inv_a, sl, o, moo, o, 1.0, qmat, o);
+        /* ex = qmat * (S L)^T + (S L) * qmat^T */
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 1.0, qmat, o, sl, o, 0.0, ex, n);
+        gdft_symz(n, ex, 1.0, 1.0, 0, ex, nthreads);
+    }
+    gdft_arena_free(fmark);
+    return failed;
+}
+
 /* In-place X <- R^T X for upper-triangular R (column-blocked OpenMP). */
 
 enum { ROWS = 128,
