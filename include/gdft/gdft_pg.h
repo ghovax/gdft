@@ -79,6 +79,32 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
 void gdft_pg_soao_free(gdft_soao *so);
 void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out);
 
+
+/* Direct-Product Decomposition (DPD) Abelian XOR symmetry block engine (Stanton et al. 1991) (N04). */
+typedef struct {
+    int nirr;               /* Abelian group order in {1, 2, 4, 8} */
+    int64_t nmo;            /* Total MOs */
+    int64_t nocc;           /* Occupied MOs */
+    int64_t nvirt;          /* Virtual MOs */
+    int *mo_irrep;          /* (nmo,) irrep label in [0, nirr) */
+    int64_t *mo_loc;        /* (nmo,) local index within its irrep */
+    int64_t occ_n[8];       /* Occupied count per irrep */
+    int64_t vir_n[8];       /* Virtual count per irrep */
+    int64_t occ_off[9];     /* Prefix sum of occ_n */
+    int64_t vir_off[9];     /* Prefix sum of vir_n */
+    int64_t ov_cnt[8];      /* Number of (i, a) pairs with Gamma_i ^ Gamma_a == G */
+    int64_t oo_cnt[8];      /* Number of (i, j) pairs with Gamma_i ^ Gamma_j == G */
+    int64_t vv_cnt[8];      /* Number of (a, b) pairs with Gamma_a ^ Gamma_b == G */
+} gdft_dpd_table;
+
+int gdft_dpd_init(gdft_dpd_table *dpd, int nirr, int64_t nmo, int64_t nocc, const int *mo_irrep);
+void gdft_dpd_free(gdft_dpd_table *dpd);
+int gdft_dpd_irrep_from_soao(int nirr, const int64_t *mo_off, const int64_t *mo_n, int64_t nmo, int *mo_irrep_out);
+int gdft_dpd_block_3c(const gdft_dpd_table *dpd, int64_t naux, const int *aux_irrep, const double *B_full,
+    int target_g, double *B_blk_out, int64_t *nrows_out, int64_t *ncols_out);
+int gdft_dpd_contract_ov(const gdft_dpd_table *dpd, const void *blas, const double *A_ov, const double *B_ov,
+    double *C_out);
+
 #ifdef __cplusplus
 }
 #endif

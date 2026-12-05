@@ -1486,3 +1486,133 @@ void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out) {
         }
     }
 }
+
+/* Direct-Product Decomposition (DPD) Abelian XOR block engine (N04). */
+int gdft_dpd_init(gdft_dpd_table *dpd, int nirr, int64_t nmo, int64_t nocc, const int *mo_irrep) {
+    if (!dpd || !mo_irrep || nmo <= 0 || nocc < 0 || nocc > nmo)
+        return -1;
+    if (nirr != 1 && nirr != 2 && nirr != 4 && nirr != 8)
+        return -1;
+    memset(dpd, 0, sizeof(*dpd));
+    dpd->nirr = nirr;
+    dpd->nmo = nmo;
+    dpd->nocc = nocc;
+    dpd->nvirt = nmo - nocc;
+    dpd->mo_irrep = malloc((size_t)nmo * sizeof(int));
+    dpd->mo_loc = malloc((size_t)nmo * sizeof(int64_t));
+    if (!dpd->mo_irrep || !dpd->mo_loc) {
+        gdft_dpd_free(dpd);
+        return -1;
+    }
+    for (int64_t p = 0; p < nmo; p++) {
+        const int g = mo_irrep[p];
+        if (g < 0 || g >= nirr) {
+            gdft_dpd_free(dpd);
+            return -1;
+        }
+        dpd->mo_irrep[p] = g;
+        if (p < nocc)
+            dpd->mo_loc[p] = dpd->occ_n[g]++;
+        else
+            dpd->mo_loc[p] = dpd->vir_n[g]++;
+    }
+    dpd->occ_off[0] = 0;
+    dpd->vir_off[0] = 0;
+    for (int g = 0; g < nirr; g++) {
+        dpd->occ_off[g + 1] = dpd->occ_off[g] + dpd->occ_n[g];
+        dpd->vir_off[g + 1] = dpd->vir_off[g] + dpd->vir_n[g];
+    }
+    for (int g1 = 0; g1 < nirr; g1++) {
+        for (int g2 = 0; g2 < nirr; g2++) {
+            const int G = g1 ^ g2;
+            dpd->ov_cnt[G] += dpd->occ_n[g1] * dpd->vir_n[g2];
+            dpd->oo_cnt[G] += dpd->occ_n[g1] * dpd->occ_n[g2];
+            dpd->vv_cnt[G] += dpd->vir_n[g1] * dpd->vir_n[g2];
+        }
+    }
+    return 0;
+}
+
+void gdft_dpd_free(gdft_dpd_table *dpd) {
+    if (!dpd)
+        return;
+    free(dpd->mo_irrep);
+    free(dpd->mo_loc);
+    memset(dpd, 0, sizeof(*dpd));
+}
+
+int gdft_dpd_irrep_from_soao(int nirr, const int64_t *mo_off, const int64_t *mo_n, int64_t nmo, int *mo_irrep_out) {
+    if (!mo_off || !mo_n || !mo_irrep_out || nirr < 1 || nirr > 8 || nmo <= 0)
+        return -1;
+    for (int64_t p = 0; p < nmo; p++)
+        mo_irrep_out[p] = 0;
+    for (int g = 0; g < nirr; g++) {
+        for (int64_t k = 0; k < mo_n[g]; k++) {
+            const int64_t idx = mo_off[g] + k;
+            if (idx >= 0 && idx < nmo)
+                mo_irrep_out[idx] = g;
+        }
+    }
+    return 0;
+}
+
+/* Pack 3-center MO tensor B_full[naux, nocc, nvirt] into symmetry-allowed block for compound irrep target_g
+ * where Gamma_P == target_g and Gamma_i ^ Gamma_a == target_g (exact 1/|G| compression). */
+int gdft_dpd_block_3c(const gdft_dpd_table *dpd, int64_t naux, const int *aux_irrep, const double *B_full,
+    int target_g, double *B_blk_out, int64_t *nrows_out, int64_t *ncols_out) {
+    if (!dpd || !aux_irrep || !B_full || target_g < 0 || target_g >= dpd->nirr)
+        return -1;
+    const int64_t nocc = dpd->nocc, nvirt = dpd->nvirt;
+    int64_t nP_g = 0;
+    for (int64_t P = 0; P < naux; P++)
+        if (aux_irrep[P] == target_g)
+            nP_g++;
+    const int64_t nov_g = dpd->ov_cnt[target_g];
+    if (nrows_out)
+        *nrows_out = nP_g;
+    if (ncols_out)
+        *ncols_out = nov_g;
+    if (!B_blk_out || nP_g == 0 || nov_g == 0)
+        return 0;
+    int64_t row = 0;
+    for (int64_t P = 0; P < naux; P++) {
+        if (aux_irrep[P] != target_g)
+            continue;
+        int64_t col = 0;
+        for (int64_t i = 0; i < nocc; i++) {
+            const int gi = dpd->mo_irrep[i];
+            const int ga_need = gi ^ target_g;
+            for (int64_t a = 0; a < nvirt; a++) {
+                if (dpd->mo_irrep[nocc + a] != ga_need)
+                    continue;
+                B_blk_out[row * nov_g + col] = B_full[(P * nocc + i) * nvirt + a];
+                col++;
+            }
+        }
+        row++;
+    }
+    return 0;
+}
+
+/* Symmetry-blocked DPD contraction C[G] = A_ov^T * B_ov across Abelian compound irreps G=0..nirr-1. */
+int gdft_dpd_contract_ov(const gdft_dpd_table *dpd, const void *blas, const double *A_ov, const double *B_ov,
+    double *C_out) {
+    (void)blas;
+    if (!dpd || !A_ov || !B_ov || !C_out)
+        return -1;
+    const int64_t nocc = dpd->nocc, nvirt = dpd->nvirt;
+    double total = 0.0;
+    for (int G = 0; G < dpd->nirr; G++) {
+        double gsum = 0.0;
+        for (int64_t i = 0; i < nocc; i++) {
+            const int ga_need = dpd->mo_irrep[i] ^ G;
+            for (int64_t a = 0; a < nvirt; a++) {
+                if (dpd->mo_irrep[nocc + a] == ga_need)
+                    gsum += A_ov[i * nvirt + a] * B_ov[i * nvirt + a];
+            }
+        }
+        C_out[G] = gsum;
+        total += gsum;
+    }
+    return 0;
+}
