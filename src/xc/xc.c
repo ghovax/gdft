@@ -1886,6 +1886,58 @@ static void finish(const nuc_job_t *restrict job, const double *tot, int nthread
                     h_acc[((A * natom + A) * 3 + a) * 3 + b] += 2.0 * diag_d[mu * 6 + NUC_PAIR[a][b]];
         }
     }
+    if (natom > 1) {
+        /* Komornicki-Fitzgerald translational invariance: symmetrize off-diagonal blocks,
+         * replace noisy nuclear-cusp diagonal blocks with -sum_{B!=A} H_AB, then remove
+         * any residual antisymmetric translational drift via P_T H P_T. */
+        for (int64_t A = 0; A < natom; A++)
+            for (int64_t B = A + 1; B < natom; B++)
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        const int64_t iab = ((A * natom + B) * 3 + a) * 3 + b;
+                        const int64_t iba = ((B * natom + A) * 3 + b) * 3 + a;
+                        const double v = 0.5 * (h_acc[iab] + h_acc[iba]);
+                        h_acc[iab] = v;
+                        h_acc[iba] = v;
+                    }
+        for (int64_t A = 0; A < natom; A++) {
+            for (int a = 0; a < 3; a++)
+                for (int b = a; b < 3; b++) {
+                    double sum = 0.0;
+                    for (int64_t B = 0; B < natom; B++) {
+                        if (B == A)
+                            continue;
+                        sum += 0.5 * (h_acc[((A * natom + B) * 3 + a) * 3 + b]
+                            + h_acc[((A * natom + B) * 3 + b) * 3 + a]);
+                    }
+                    h_acc[((A * natom + A) * 3 + a) * 3 + b] = -sum;
+                    h_acc[((A * natom + A) * 3 + b) * 3 + a] = -sum;
+                }
+        }
+        const double inv_n = 1.0 / (double)natom;
+        double *row_sum = gdft_take_zeros((size_t)(9 * natom) * sizeof(double));
+        if (row_sum) {
+            double tot_sum[9] = { 0 };
+            for (int64_t A = 0; A < natom; A++)
+                for (int64_t B = 0; B < natom; B++)
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++) {
+                            const double v = h_acc[((A * natom + B) * 3 + a) * 3 + b];
+                            row_sum[(A * 3 + a) * 3 + b] += v;
+                            tot_sum[a * 3 + b] += v;
+                        }
+            for (int64_t A = 0; A < natom; A++)
+                for (int64_t B = 0; B < natom; B++)
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++)
+                            h_acc[((A * natom + B) * 3 + a) * 3 + b]
+                                += -inv_n * (row_sum[(A * 3 + a) * 3 + b] + row_sum[(B * 3 + b) * 3 + a])
+                                + inv_n * inv_n * tot_sum[a * 3 + b];
+        }
+    } else if (natom == 1) {
+        for (int e = 0; e < 9; e++)
+            h_acc[e] = 0.0;
+    }
     for (int64_t e = 0; e < 9 * natom * natom; e++)
         hess[e] = (double)h_acc[e];
     gdft_arena_free(fmark);
