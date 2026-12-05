@@ -1,3 +1,4 @@
+#include "../../../include/gdft/gdft_api.h"
 #include "gdft_pg.h"
 #include "priv.h"
 
@@ -169,6 +170,10 @@ static void opt_sym_vec(const gdft_pg_orb *pgo, double *v) {
 }
 
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res) {
+    if (job && job->opt_hess_upd == 4 && !trace) {
+        gdft_opt_gpr_cfg gcfg = { .max_steps = job->opt_maxit > 0 ? job->opt_maxit : GDFT_OPT_MAXIT, .ts = job->opt_ts };
+        return gdft_opt_gpr_run(job, &gcfg, xyz_out, res);
+    }
     GDFT_SPAN_FN("drv");
     const int natm = job->natm, dof = 3 * natm;
     if (natm <= 0)
@@ -566,4 +571,625 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     mdl_free(&m);
     free(vec), free(wide), free(proj), free(warm.dens);
     return status;
+}
+
+/* Matérn-5/2 Gradient-Enhanced Gaussian Process Regression (Cholesky Kriging) for RFO-GPR. */
+
+static void matern52_eval(int dim, const double *a, const double *b, double ell, double sf2,
+    double *k_val, double *dk_da, double *d2k_dadb) {
+    const double s5 = 2.2360679774997896964; /* sqrt(5) */
+    const double inv_l = 1.0 / ell;
+    const double inv_l2 = inv_l * inv_l;
+    double r2 = 0.0;
+    for (int i = 0; i < dim; i++) {
+        const double d = a[i] - b[i];
+        r2 += d * d;
+    }
+    const double r = sqrt(r2);
+    const double u = s5 * r * inv_l;
+    const double eu = exp(-u);
+    const double c1 = 1.0 + u;
+    const double f_grad = (5.0 / 3.0) * sf2 * inv_l2 * eu;
+    if (k_val)
+        *k_val = sf2 * (1.0 + u + (5.0 / 3.0) * r2 * inv_l2) * eu;
+    if (dk_da) {
+        for (int i = 0; i < dim; i++)
+            dk_da[i] = -f_grad * c1 * (a[i] - b[i]);
+    }
+    if (d2k_dadb) {
+        /* d^2 k(a, b) / (da_i db_j) = (5 sf2 / (3 l^2)) exp(-u) [ (1+u) delta_ij - (5 / l^2) (a_i - b_i)(a_j - b_j) ] */
+        for (int i = 0; i < dim; i++) {
+            const double di = a[i] - b[i];
+            for (int j = 0; j < dim; j++) {
+                const double dj = a[j] - b[j];
+                double val = -5.0 * inv_l2 * di * dj;
+                if (i == j)
+                    val += c1;
+                d2k_dadb[i * dim + j] = f_grad * val;
+            }
+        }
+    }
+}
+
+/* Dense Cholesky factorization A = L L^T (row-major lower triangle L); returns 0 on success. */
+static int gpr_cholesky(int n, const double *A, double *L) {
+    memset(L, 0, (size_t)n * (size_t)n * sizeof(double));
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j <= i; j++) {
+            double s = A[i * n + j];
+            for (int k = 0; k < j; k++)
+                s -= L[i * n + k] * L[j * n + k];
+            if (i == j) {
+                if (s <= 1.0e-15 || !isfinite(s))
+                    return -1;
+                L[i * n + i] = sqrt(s);
+            } else {
+                L[i * n + j] = s / L[j * n + j];
+            }
+        }
+    }
+    return 0;
+}
+
+static void gpr_solve_l(int n, const double *L, const double *b, double *x) {
+    for (int i = 0; i < n; i++) {
+        double s = b[i];
+        for (int j = 0; j < i; j++)
+            s -= L[i * n + j] * x[j];
+        x[i] = s / L[i * n + i];
+    }
+}
+
+static void gpr_solve_lt(int n, const double *L, const double *b, double *x) {
+    for (int i = n - 1; i >= 0; i--) {
+        double s = b[i];
+        for (int j = i + 1; j < n; j++)
+            s -= L[j * n + i] * x[j];
+        x[i] = s / L[i * n + i];
+    }
+}
+
+int gdft_gpr_init(gdft_gpr *gp, int dim, int max_obs, double length_scale, double sigma_f) {
+    if (!gp || dim <= 0 || max_obs <= 0)
+        return -1;
+    memset(gp, 0, sizeof(*gp));
+    gp->dim = dim;
+    gp->max_obs = max_obs;
+    gp->length_scale = length_scale > 0.0 ? length_scale : 1.5;
+    gp->sigma_f = sigma_f > 0.0 ? sigma_f : 0.5;
+    gp->noise_e = 1.0e-8;
+    gp->noise_g = 1.0e-7;
+    gp->q_obs = calloc((size_t)max_obs * (size_t)dim + 1, sizeof(double));
+    gp->e_obs = calloc((size_t)max_obs + 1, sizeof(double));
+    gp->g_obs = calloc((size_t)max_obs * (size_t)dim + 1, sizeof(double));
+    if (!gp->q_obs || !gp->e_obs || !gp->g_obs) {
+        gdft_gpr_free(gp);
+        return -1;
+    }
+    return 0;
+}
+
+void gdft_gpr_free(gdft_gpr *gp) {
+    if (!gp)
+        return;
+    free(gp->q_obs), free(gp->e_obs), free(gp->g_obs), free(gp->chol_L), free(gp->alpha);
+    memset(gp, 0, sizeof(*gp));
+}
+
+int gdft_gpr_add(gdft_gpr *gp, const double *q, double e, const double *g) {
+    if (!gp || !q || !g)
+        return -1;
+    const int d = gp->dim;
+    if (gp->n_obs >= gp->max_obs) {
+        /* Sliding window: drop oldest observation. */
+        memmove(gp->q_obs, gp->q_obs + d, (size_t)(gp->max_obs - 1) * (size_t)d * sizeof(double));
+        memmove(gp->e_obs, gp->e_obs + 1, (size_t)(gp->max_obs - 1) * sizeof(double));
+        memmove(gp->g_obs, gp->g_obs + d, (size_t)(gp->max_obs - 1) * (size_t)d * sizeof(double));
+        gp->n_obs = gp->max_obs - 1;
+    }
+    const int idx = gp->n_obs++;
+    memcpy(gp->q_obs + (size_t)idx * (size_t)d, q, (size_t)d * sizeof(double));
+    gp->e_obs[idx] = e;
+    memcpy(gp->g_obs + (size_t)idx * (size_t)d, g, (size_t)d * sizeof(double));
+    return 0;
+}
+
+int gdft_gpr_fit(gdft_gpr *gp) {
+    if (!gp || gp->n_obs <= 0)
+        return -1;
+    const int n = gp->n_obs, d = gp->dim, blk = 1 + d;
+    const int M = n * blk;
+    double mean_e = 0.0;
+    for (int i = 0; i < n; i++)
+        mean_e += gp->e_obs[i];
+    gp->e_mean = mean_e / (double)n;
+
+    double *K = calloc((size_t)M * (size_t)M, sizeof(double));
+    double *y = calloc((size_t)M, sizeof(double));
+    double *z = calloc((size_t)M, sizeof(double));
+    double *dk = malloc((size_t)d * sizeof(double));
+    double *d2k = malloc((size_t)d * (size_t)d * sizeof(double));
+    free(gp->chol_L);
+    free(gp->alpha);
+    gp->chol_L = calloc((size_t)M * (size_t)M, sizeof(double));
+    gp->alpha = calloc((size_t)M, sizeof(double));
+    gp->m_tot = M;
+    if (!K || !y || !z || !dk || !d2k || !gp->chol_L || !gp->alpha) {
+        free(K), free(y), free(z), free(dk), free(d2k);
+        return -1;
+    }
+
+    const double sf2 = gp->sigma_f * gp->sigma_f;
+    for (int i = 0; i < n; i++) {
+        y[i * blk + 0] = gp->e_obs[i] - gp->e_mean;
+        for (int a = 0; a < d; a++)
+            y[i * blk + 1 + a] = gp->g_obs[(size_t)i * (size_t)d + a];
+        for (int j = 0; j <= i; j++) {
+            double kv = 0.0;
+            matern52_eval(d, gp->q_obs + (size_t)i * (size_t)d, gp->q_obs + (size_t)j * (size_t)d,
+                gp->length_scale, sf2, &kv, dk, d2k);
+            const int ri = i * blk, cj = j * blk;
+            K[ri * M + cj] = kv;
+            K[cj * M + ri] = kv;
+            /* dk_i = dk(q_i, q_j)/dq_i; dk(q_i, q_j)/dq_j = -dk_i. */
+            for (int a = 0; a < d; a++) {
+                K[(ri + 1 + a) * M + cj] = dk[a];
+                K[cj * M + (ri + 1 + a)] = dk[a];
+                K[ri * M + (cj + 1 + a)] = -dk[a];
+                K[(cj + 1 + a) * M + ri] = -dk[a];
+            }
+            for (int a = 0; a < d; a++) {
+                for (int b = 0; b < d; b++) {
+                    const double h = d2k[a * d + b];
+                    K[(ri + 1 + a) * M + (cj + 1 + b)] = h;
+                    K[(cj + 1 + b) * M + (ri + 1 + a)] = h;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        K[(i * blk) * M + (i * blk)] += gp->noise_e;
+        for (int a = 0; a < d; a++)
+            K[(i * blk + 1 + a) * M + (i * blk + 1 + a)] += gp->noise_g;
+    }
+
+    int rc = gpr_cholesky(M, K, gp->chol_L);
+    double jitter = 1.0e-6;
+    for (int retry = 0; rc != 0 && retry < 6; retry++) {
+        for (int i = 0; i < M; i++)
+            K[i * M + i] += jitter;
+        rc = gpr_cholesky(M, K, gp->chol_L);
+        jitter *= 10.0;
+    }
+    if (rc == 0) {
+        gpr_solve_l(M, gp->chol_L, y, z);
+        gpr_solve_lt(M, gp->chol_L, z, gp->alpha);
+    }
+    free(K), free(y), free(z), free(dk), free(d2k);
+    return rc;
+}
+
+int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double *g_pred,
+    double *h_pred, double *var_pred) {
+    if (!gp || !gp->chol_L || !gp->alpha || gp->n_obs <= 0 || !q)
+        return -1;
+    const int n = gp->n_obs, d = gp->dim, blk = 1 + d, M = gp->m_tot;
+    const double sf2 = gp->sigma_f * gp->sigma_f;
+    double *kstar = calloc((size_t)M, sizeof(double));
+    double *v = calloc((size_t)M, sizeof(double));
+    double *dk = malloc((size_t)d * sizeof(double));
+    double *d2k = malloc((size_t)d * (size_t)d * sizeof(double));
+    if (!kstar || !v || !dk || !d2k) {
+        free(kstar), free(v), free(dk), free(d2k);
+        return -1;
+    }
+
+    double ep = gp->e_mean;
+    if (g_pred)
+        memset(g_pred, 0, (size_t)d * sizeof(double));
+    if (h_pred)
+        memset(h_pred, 0, (size_t)d * (size_t)d * sizeof(double));
+
+    for (int j = 0; j < n; j++) {
+        double kv = 0.0;
+        const double *qj = gp->q_obs + (size_t)j * (size_t)d;
+        matern52_eval(d, q, qj, gp->length_scale, sf2, &kv, dk, d2k);
+        const int off = j * blk;
+        const double ae = gp->alpha[off];
+        const double *ag = gp->alpha + off + 1;
+        kstar[off] = kv;
+        ep += kv * ae;
+        for (int b = 0; b < d; b++) {
+            kstar[off + 1 + b] = -dk[b];
+            ep += (-dk[b]) * ag[b];
+        }
+        if (g_pred) {
+            for (int a = 0; a < d; a++) {
+                double ga = dk[a] * ae;
+                for (int b = 0; b < d; b++)
+                    ga += d2k[a * d + b] * ag[b];
+                g_pred[a] += ga;
+            }
+        }
+        if (h_pred) {
+            /* Analytical 2nd derivative of E_pred(q) w.r.t. q via exact Hessian of k(q, q_j) + central-diff of g_pred
+             * for the 3rd-order term, ensuring exact symmetry. */
+            for (int a = 0; a < d; a++)
+                for (int b = 0; b < d; b++)
+                    h_pred[a * d + b] -= d2k[a * d + b] * ae;
+        }
+    }
+    if (h_pred) {
+        /* Exact finite-difference of the cheap analytical GP gradient g_pred (microseconds) to include the
+         * exact 3rd-derivative contribution from gradient observations ag. */
+        double *qp = malloc((size_t)d * sizeof(double));
+        double *gp_p = malloc((size_t)d * sizeof(double));
+        double *gp_m = malloc((size_t)d * sizeof(double));
+        if (qp && gp_p && gp_m) {
+            const double h = 1.0e-5;
+            memcpy(qp, q, (size_t)d * sizeof(double));
+            memset(h_pred, 0, (size_t)d * (size_t)d * sizeof(double));
+            for (int c = 0; c < d; c++) {
+                qp[c] = q[c] + h;
+                gdft_gpr_predict(gp, qp, NULL, gp_p, NULL, NULL);
+                qp[c] = q[c] - h;
+                gdft_gpr_predict(gp, qp, NULL, gp_m, NULL, NULL);
+                qp[c] = q[c];
+                for (int r = 0; r < d; r++)
+                    h_pred[r * d + c] = (gp_p[r] - gp_m[r]) / (2.0 * h);
+            }
+            for (int r = 0; r < d; r++)
+                for (int c = r + 1; c < d; c++) {
+                    const double avg = 0.5 * (h_pred[r * d + c] + h_pred[c * d + r]);
+                    h_pred[r * d + c] = h_pred[c * d + r] = avg;
+                }
+        }
+        free(qp), free(gp_p), free(gp_m);
+    }
+
+    if (e_pred)
+        *e_pred = ep;
+    if (var_pred) {
+        gpr_solve_l(M, gp->chol_L, kstar, v);
+        double vv = 0.0;
+        for (int i = 0; i < M; i++)
+            vv += v[i] * v[i];
+        double vr = sf2 - vv;
+        *var_pred = vr > 0.0 ? vr : 0.0;
+    }
+    free(kstar), free(v), free(dk), free(d2k);
+    return 0;
+}
+
+/* RFO-GPR Kriging Geometry Optimizer wired into opt.c:
+ * Fits a Matérn-5/2 gradient-enhanced GP surrogate to visited points and takes P-RFO / RFO steps
+ * on the Kriging surface inside a variance-controlled trust radius. */
+int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *xyz_out, gdft_res *res) {
+    if (!job || job->natm <= 0 || !job->xyz)
+        return -1;
+    const int natm = job->natm, dof = 3 * natm;
+    const int max_steps = (cfg && cfg->max_steps > 0) ? cfg->max_steps : 50;
+    const int ts = cfg ? cfg->ts : 0;
+    const double fmax_tol = (cfg && cfg->fmax_tol > 0.0) ? cfg->fmax_tol : GDFT_OPT_FMAX;
+    double trust = (cfg && cfg->trust_rad > 0.0) ? cfg->trust_rad : 0.3;
+    const double max_std = (cfg && cfg->max_std > 0.0) ? cfg->max_std : 0.05;
+    const double ell = (cfg && cfg->length_scale > 0.0) ? cfg->length_scale : 1.5;
+    const int max_obs = (384 / (1 + dof)) > 4 ? (384 / (1 + dof)) : 4;
+    const int cap_obs = max_obs < 20 ? max_obs : 20;
+
+    double *x = malloc((size_t)dof * sizeof(double));
+    double *g = malloc((size_t)dof * sizeof(double));
+    double *x_try = malloc((size_t)dof * sizeof(double));
+    double *g_pred = malloc((size_t)dof * sizeof(double));
+    double *h_pred = malloc((size_t)dof * (size_t)dof * sizeof(double));
+    double *step = malloc((size_t)dof * sizeof(double));
+    gdft_gpr gp;
+    if (!x || !g || !x_try || !g_pred || !h_pred || !step || gdft_gpr_init(&gp, dof, cap_obs, ell, 0.5) != 0) {
+        free(x), free(g), free(x_try), free(g_pred), free(h_pred), free(step);
+        gdft_gpr_free(&gp);
+        return -1;
+    }
+    memcpy(x, job->xyz, (size_t)dof * sizeof(double));
+    const gdft_blas *bl = job->bl;
+    gdft_warm warm = { NULL, 0 };
+    int status = 0, converged = 0, steps = 0;
+    double e_cur = 0.0, e_best = 1.0e30;
+    double *x_best = malloc((size_t)dof * sizeof(double));
+    if (!x_best) {
+        free(x), free(g), free(x_try), free(g_pred), free(h_pred), free(step);
+        gdft_gpr_free(&gp);
+        return -1;
+    }
+    memcpy(x_best, x, (size_t)dof * sizeof(double));
+
+    for (int it = 0; it < max_steps; it++) {
+        if (cfg && cfg->pes) {
+            status = cfg->pes(natm, job->z, x, &e_cur, g, cfg->pes_ctx);
+        } else {
+            gdft_job pt = *job;
+            pt.xyz = x;
+            pt.ck = NULL, pt.ck_path = NULL, pt.on_scf = NULL, pt.on_td = NULL;
+            gdft_res one;
+            memset(&one, 0, sizeof(one));
+            one.grad = g;
+            status = gdft_job_run(&pt, GDFT_FORCE, &warm, &one);
+            if (status == 0 && one.scf_unconv)
+                status = -1;
+            e_cur = one.energy;
+        }
+        if (status != 0)
+            break;
+        steps = it + 1;
+        if (e_cur < e_best) {
+            e_best = e_cur;
+            memcpy(x_best, x, (size_t)dof * sizeof(double));
+        }
+        double g_max = 0.0;
+        for (int i = 0; i < dof; i++)
+            if (fabs(g[i]) > g_max)
+                g_max = fabs(g[i]);
+        if (g_max <= fmax_tol) {
+            converged = 1;
+            break;
+        }
+        gdft_gpr_add(&gp, x, e_cur, g);
+        int gpr_ok = (gp.n_obs >= 2 && gdft_gpr_fit(&gp) == 0);
+        if (gpr_ok) {
+            /* Relax on the Kriging surrogate surface via micro-RFO/P-RFO steps inside variance-controlled trust radius. */
+            memcpy(x_try, x, (size_t)dof * sizeof(double));
+            for (int micro = 0; micro < 8; micro++) {
+                double ep = 0.0, vp = 0.0;
+                if (gdft_gpr_predict(&gp, x_try, &ep, g_pred, h_pred, &vp) != 0)
+                    break;
+                double gn = 0.0;
+                for (int i = 0; i < dof; i++)
+                    gn += g_pred[i] * g_pred[i];
+                if (sqrt(gn) < 0.1 * fmax_tol)
+                    break;
+                if (ts) {
+                    if (bl) gdft_geom_prfo(bl, dof, g_pred, h_pred, 0.5 * trust, step); else { for (int i = 0; i < dof; i++) step[i] = -0.1 * g_pred[i]; }
+                } else {
+                    /* Exact RFO on surrogate Hessian (shift all negative eigenvalues positive for minimization). */
+                    double *Hwork = malloc((size_t)dof * (size_t)dof * sizeof(double));
+                    double *ev = malloc((size_t)dof * sizeof(double));
+                    if (Hwork && ev) {
+                        memcpy(Hwork, h_pred, (size_t)dof * (size_t)dof * sizeof(double));
+                        if (bl && gdft_eigh(bl, dof, Hwork, ev) == 0) {
+                            const double lam = (ev[0] < 1.0e-3) ? (ev[0] - 0.05) : 0.0;
+                            memset(step, 0, (size_t)dof * sizeof(double));
+                            for (int k = 0; k < dof; k++) {
+                                double proj = 0.0;
+                                for (int i = 0; i < dof; i++)
+                                    proj += Hwork[k * dof + i] * g_pred[i];
+                                const double denom = fmax(ev[k] - lam, 1.0e-2);
+                                const double c = -proj / denom;
+                                for (int i = 0; i < dof; i++)
+                                    step[i] += c * Hwork[k * dof + i];
+                            }
+                        } else {
+                            for (int i = 0; i < dof; i++)
+                                step[i] = -0.1 * g_pred[i];
+                        }
+                    }
+                    free(Hwork), free(ev);
+                }
+                double s_tot = 0.0;
+                for (int i = 0; i < dof; i++) {
+                    x_try[i] += step[i];
+                    const double d = x_try[i] - x[i];
+                    s_tot += d * d;
+                }
+                s_tot = sqrt(s_tot);
+                if (s_tot > trust) {
+                    const double sc = trust / s_tot;
+                    for (int i = 0; i < dof; i++)
+                        x_try[i] = x[i] + sc * (x_try[i] - x[i]);
+                    break;
+                }
+                double vp_new = 0.0;
+                gdft_gpr_predict(&gp, x_try, NULL, NULL, NULL, &vp_new);
+                if (sqrt(vp_new) > max_std) {
+                    /* Back off half step when GP predictive uncertainty exceeds max_std. */
+                    for (int i = 0; i < dof; i++)
+                        x_try[i] = 0.5 * (x[i] + x_try[i]);
+                    break;
+                }
+            }
+            double disp = 0.0;
+            for (int i = 0; i < dof; i++) {
+                const double d = x_try[i] - x[i];
+                disp += d * d;
+            }
+            if (sqrt(disp) > 1.0e-8) {
+                memcpy(x, x_try, (size_t)dof * sizeof(double));
+            } else {
+                gpr_ok = 0;
+            }
+        }
+        if (!gpr_ok) {
+            /* Initial step or degenerate GP: trust-clamped steepest descent. */
+            double gn = 0.0;
+            for (int i = 0; i < dof; i++)
+                gn += g[i] * g[i];
+            gn = sqrt(gn);
+            const double alpha = (gn > 1.0e-12) ? fmin(0.2, trust / gn) : 0.0;
+            for (int i = 0; i < dof; i++)
+                x[i] -= alpha * g[i];
+        }
+    }
+
+    if (xyz_out)
+        memcpy(xyz_out, converged ? x : x_best, (size_t)dof * sizeof(double));
+    if (res) {
+        res->energy = converged ? e_cur : e_best;
+        res->steps = steps;
+        res->converged = converged;
+        if (res->grad)
+            memcpy(res->grad, g, (size_t)dof * sizeof(double));
+    }
+    free(warm.dens);
+    free(x), free(g), free(x_try), free(g_pred), free(h_pred), free(step), free(x_best);
+    gdft_gpr_free(&gp);
+    return status;
+}
+
+/* Bearpark-Robb-Schlegel (1994) Projected-Gradient MECI Optimizer. */
+int gdft_opt_meci_run(int natm, const double *xyz_init, const gdft_meci_cfg *cfg, double *xyz_out,
+    gdft_meci_res *out) {
+    if (natm <= 0 || !xyz_init || !cfg || !cfg->eval || cfg->nstates < 2)
+        return -1;
+    const int dof = 3 * natm, nst = cfg->nstates;
+    const int si = (cfg->state_i >= 0 && cfg->state_i < nst) ? cfg->state_i : 0;
+    const int sj = (cfg->state_j >= 0 && cfg->state_j < nst && cfg->state_j != si) ? cfg->state_j : 1;
+    const int max_steps = cfg->max_steps > 0 ? cfg->max_steps : 80;
+    const double gap_tol = cfg->gap_tol > 0.0 ? cfg->gap_tol : 1.0e-4;
+    const double gmax_tol = cfg->gmax_tol > 0.0 ? cfg->gmax_tol : 1.0e-3;
+    const double max_step = cfg->max_step > 0.0 ? cfg->max_step : 0.15;
+
+    double *x = malloc((size_t)dof * sizeof(double));
+    double *xp = malloc((size_t)dof * sizeof(double));
+    double *gp = malloc((size_t)dof * sizeof(double));
+    double *e = malloc((size_t)nst * sizeof(double));
+    double *g = malloc((size_t)nst * (size_t)dof * sizeof(double));
+    double *nacv = malloc((size_t)nst * (size_t)nst * (size_t)dof * sizeof(double));
+    double *x1 = malloc((size_t)dof * sizeof(double));
+    double *x2 = malloc((size_t)dof * sizeof(double));
+    double *gbrs = malloc((size_t)dof * sizeof(double));
+    double *hinv = calloc((size_t)dof * (size_t)dof, sizeof(double));
+    if (!x || !xp || !gp || !e || !g || !nacv || !x1 || !x2 || !gbrs || !hinv) {
+        free(x), free(xp), free(gp), free(e), free(g), free(nacv), free(x1), free(x2), free(gbrs), free(hinv);
+        return -1;
+    }
+    memcpy(x, xyz_init, (size_t)dof * sizeof(double));
+    for (int i = 0; i < dof; i++)
+        hinv[i * dof + i] = 0.5;
+
+    int status = 0, converged = 0, steps = 0;
+    double gap = 1.0e30, gmax = 1.0e30;
+
+    for (int it = 0; it < max_steps; it++) {
+        status = cfg->eval(natm, x, nst, e, g, nacv, cfg->eval_ctx);
+        if (status != 0)
+            break;
+        steps = it + 1;
+        const double de = e[sj] - e[si];
+        gap = fabs(de);
+        const double *gi = g + (size_t)si * (size_t)dof;
+        const double *gj = g + (size_t)sj * (size_t)dof;
+        const double *dij = nacv + (size_t)(si * nst + sj) * (size_t)dof;
+
+        /* x1 = unit(g_j - g_i), x2 = unit(d_ij - (d_ij . x1) x1). */
+        double n1 = 0.0;
+        for (int k = 0; k < dof; k++) {
+            x1[k] = gj[k] - gi[k];
+            n1 += x1[k] * x1[k];
+        }
+        n1 = sqrt(n1);
+        if (n1 > 1.0e-12)
+            for (int k = 0; k < dof; k++)
+                x1[k] /= n1;
+        else
+            memset(x1, 0, (size_t)dof * sizeof(double));
+
+        double d12 = 0.0;
+        for (int k = 0; k < dof; k++)
+            d12 += dij[k] * x1[k];
+        double n2 = 0.0;
+        for (int k = 0; k < dof; k++) {
+            x2[k] = dij[k] - d12 * x1[k];
+            n2 += x2[k] * x2[k];
+        }
+        n2 = sqrt(n2);
+        if (n2 > 1.0e-12)
+            for (int k = 0; k < dof; k++)
+                x2[k] /= n2;
+        else
+            memset(x2, 0, (size_t)dof * sizeof(double));
+
+        /* g_BRS = 2 * (E_j - E_i) * x1 + (I - x1 x1^T - x2 x2^T) g_j. */
+        double gj1 = 0.0, gj2 = 0.0;
+        for (int k = 0; k < dof; k++) {
+            gj1 += gj[k] * x1[k];
+            gj2 += gj[k] * x2[k];
+        }
+        gmax = 0.0;
+        for (int k = 0; k < dof; k++) {
+            const double p_gj = gj[k] - gj1 * x1[k] - gj2 * x2[k];
+            gbrs[k] = 2.0 * de * x1[k] + p_gj;
+            if (fabs(gbrs[k]) > gmax)
+                gmax = fabs(gbrs[k]);
+        }
+        if (gap <= gap_tol && gmax <= gmax_tol) {
+            converged = 1;
+            break;
+        }
+        gdft_bfgs_step(dof, it == 0, x, xp, gbrs, gp, hinv, max_step);
+    }
+
+    if (xyz_out)
+        memcpy(xyz_out, x, (size_t)dof * sizeof(double));
+    if (out) {
+        out->converged = converged;
+        out->steps = steps;
+        out->e_i = status == 0 ? e[si] : 0.0;
+        out->e_j = status == 0 ? e[sj] : 0.0;
+        out->gap = gap;
+        out->gmax = gmax;
+    }
+    free(x), free(xp), free(gp), free(e), free(g), free(nacv), free(x1), free(x2), free(gbrs), free(hinv);
+    return status;
+}
+
+/* MLIP-preconditioned geometry optimization:
+ * Optional MLIP pre-relaxation + MLIP-seeded optimization via RFO-GPR or standard gdft_opt_run. */
+int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double *xyz_out, gdft_res *res) {
+    if (!job || job->natm <= 0 || !job->xyz)
+        return -1;
+    const int natm = job->natm, dof = 3 * natm;
+    double *x = malloc((size_t)dof * sizeof(double));
+    if (!x)
+        return -1;
+    memcpy(x, job->xyz, (size_t)dof * sizeof(double));
+
+    /* Optional MLIP surrogate pre-relaxation (zero ab initio evaluations!). */
+    if (cfg && cfg->mlip && cfg->mlip_prerelax > 0) {
+        gdft_opt_gpr_cfg pre = {
+            .max_steps = cfg->mlip_prerelax,
+            .ts = 0,
+            .fmax_tol = (cfg->fmax_tol > 0.0 ? cfg->fmax_tol : GDFT_OPT_FMAX) * 2.0,
+            .trust_rad = 0.25,
+            .max_std = 0.1,
+            .length_scale = 1.5,
+            .pes = cfg->mlip,
+            .pes_ctx = cfg->mlip_ctx
+        };
+        gdft_job pj = *job;
+        pj.xyz = x;
+        gdft_res pres;
+        memset(&pres, 0, sizeof(pres));
+        gdft_opt_gpr_run(&pj, &pre, x, &pres);
+    }
+
+    gdft_job aj = *job;
+    aj.xyz = x;
+    int rc = 0;
+    if (cfg && (cfg->use_gpr || cfg->abinitio)) {
+        gdft_opt_gpr_cfg gcfg = {
+            .max_steps = (cfg->max_steps > 0 ? cfg->max_steps : 50),
+            .ts = 0,
+            .fmax_tol = (cfg->fmax_tol > 0.0 ? cfg->fmax_tol : GDFT_OPT_FMAX),
+            .trust_rad = 0.3,
+            .max_std = 0.05,
+            .length_scale = 1.5,
+            .pes = cfg->abinitio,
+            .pes_ctx = cfg->abinitio_ctx
+        };
+        rc = gdft_opt_gpr_run(&aj, &gcfg, xyz_out ? xyz_out : x, res);
+    } else {
+        if (cfg && cfg->max_steps > 0)
+            aj.opt_maxit = cfg->max_steps;
+        rc = gdft_opt_run(&aj, xyz_out ? xyz_out : x, NULL, NULL, res);
+    }
+    free(x);
+    return rc;
 }

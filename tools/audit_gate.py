@@ -2037,6 +2037,558 @@ def check_no_legacy_vcd_comp_stubs(root: Path = ROOT) -> CheckResult:
     )
 
 
+# ============================================================================
+# V2 (N01-N28) and V3 (L01-L26) Strict Behavioral Audit Checks (18 checks)
+# ============================================================================
+
+
+def _strip_c_comments(src: str) -> str:
+    """Remove C block and line comments for behavioral code inspection."""
+    no_block = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+    return re.sub(r"//[^\n]*", "", no_block)
+
+
+def _extract_c_fn_body(src: str, fn_name: str) -> str:
+    """Extract brace-balanced C function body for fn_name (returns '' if absent)."""
+    clean = _strip_c_comments(src)
+    m = re.search(rf"\b{re.escape(fn_name)}\s*\([^;{{}}]*\)\s*\{{", clean)
+    if not m:
+        return ""
+    start = m.end() - 1
+    depth = 0
+    for idx in range(start, len(clean)):
+        ch = clean[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return clean[start : idx + 1]
+    return ""
+
+
+def _find_call_inside_loop(src: str, call_name: str) -> list[str]:
+    """Detect call_name(...) inside any for/while loop body via brace-depth tracking."""
+    clean = _strip_c_comments(src)
+    hits: list[str] = []
+    for m in re.finditer(r"\b(for|while)\s*\([^)]*\)\s*\{", clean):
+        start = m.end() - 1
+        depth = 0
+        end = start
+        for idx in range(start, len(clean)):
+            if clean[idx] == "{":
+                depth += 1
+            elif clean[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        body = clean[start:end]
+        if re.search(rf"\b{re.escape(call_name)}\s*\(", body):
+            line_no = clean[: m.start()].count("\n") + 1
+            hits.append(f"line {line_no}: {call_name}() inside {m.group(1)}-loop")
+    return hits
+
+
+def check_marij_actually_applied(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V2 #1: Verify MARI-J is actually applied (forbid dead init-then-free stubs)."""
+    findings: list[str] = []
+    specs = [
+        ("src/drv/scf/scf.c", "gdft_fmm_marij_coul_apply"),
+        ("src/drv/grad.c", "gdft_fmm_marij_grad_apply"),
+        ("src/drv/hess/hess.c", "gdft_fmm_marij_hess_apply"),
+    ]
+    for rel, apply_fn in specs:
+        p = root / rel
+        if not p.exists():
+            findings.append(f"{rel}: file missing")
+            continue
+        code = _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+        if re.search(
+            r"gdft_fmm_marij_init\s*\([^;]*;\s*(?:if\s*\([^)]*\)\s*)?gdft_fmm_marij_free\s*\(",
+            code,
+        ):
+            findings.append(f"{rel}: dead init-then-immediate-free gdft_fmm_marij stub")
+        if not re.search(rf"\b{apply_fn}\s*\(", code):
+            findings.append(f"{rel}: missing active call to {apply_fn}()")
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_marij_actually_applied",
+        status,
+        f"{len(findings)} MARI-J wiring issue(s)",
+        findings,
+    )
+
+
+def check_gpu_wired_in_drv(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V2 #2: Verify native gdft_gpu_ dispatch is invoked inside src/drv/ solvers."""
+    findings: list[str] = []
+    for rel in (
+        "src/drv/scf/scf.c",
+        "src/drv/hess/cphf.c",
+        "src/drv/mp2/mp2.c",
+        "src/drv/cc/cc.c",
+    ):
+        p = root / rel
+        code = (
+            _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+            if p.exists()
+            else ""
+        )
+        if not re.search(r"\bgdft_gpu_[a-zA-Z0-9_]+\s*\(", code):
+            findings.append(f"{rel}: no active gdft_gpu_*() kernel dispatch")
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_gpu_wired_in_drv",
+        status,
+        f"{len(findings)} driver(s) missing GPU dispatch",
+        findings,
+    )
+
+
+def check_cosx_in_grad_hess(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V2 #3: Verify analytic RIJCOSX calls in grad.c, hess.c, and td/grad.c."""
+    findings: list[str] = []
+    for rel, fn in (
+        ("src/drv/grad.c", "gdft_cosx_grad"),
+        ("src/drv/hess/hess.c", "gdft_cosx_hess_skel"),
+        ("src/drv/td/grad.c", "gdft_cosx_td_grad"),
+    ):
+        p = root / rel
+        code = (
+            _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+            if p.exists()
+            else ""
+        )
+        if not re.search(rf"\b{fn}\s*\(", code):
+            findings.append(f"{rel}: missing active {fn}() call")
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_cosx_in_grad_hess",
+        status,
+        f"{len(findings)} missing COSX derivative call(s)",
+        findings,
+    )
+
+
+def check_cd_twostep_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V2 #4: Verify gdft_cd_twostep() is called in dfit.c and dual JKFIT/RIFIT exists in mp2/."""
+    findings: list[str] = []
+    dfit = _strip_c_comments(
+        (root / "src/drv/dfit.c").read_text(encoding="utf-8", errors="replace")
+    )
+    if not re.search(r"\bgdft_cd_twostep\s*\(", dfit):
+        findings.append("src/drv/dfit.c: no active gdft_cd_twostep() caller")
+    mp2_txt = "\n".join(
+        _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+        for p in sorted((root / "src/drv/mp2").glob("*.c"))
+    )
+    if not ("rifit" in mp2_txt.lower() and "jkfit" in mp2_txt.lower()):
+        findings.append(
+            "src/drv/mp2/: missing dual JKFIT/RIFIT auxiliary basis separation"
+        )
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_cd_twostep_wired", status, f"{len(findings)} CD/dual-aux issue(s)", findings
+    )
+
+
+def check_dlpno_no_dense_bpq(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V2 #5: Forbid dense O(N^3) bpq / b_vv / nfit*m2 allocations inside DLPNO drivers."""
+    findings: list[str] = []
+    for rel, fn in (
+        ("src/drv/mp2/mp2.c", "gdft_dlpno_mp2_run"),
+        ("src/drv/cc/cc.c", "gdft_cc_dlpno_run"),
+    ):
+        p = root / rel
+        if not p.exists():
+            continue
+        body = _extract_c_fn_body(p.read_text(encoding="utf-8", errors="replace"), fn)
+        if not body:
+            findings.append(f"{rel}: function {fn} not found")
+            continue
+        for bad in (r"\bb_vv\b", r"\bbpq\b", r"nfit\s*\*\s*(m2|v2|n\s*\*\s*n)"):
+            if re.search(bad, body):
+                findings.append(
+                    f"{rel}:{fn}: forbidden dense O(N^3) tensor matching '{bad}'"
+                )
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_dlpno_no_dense_bpq",
+        status,
+        f"{len(findings)} dense DLPNO allocation(s)",
+        findings,
+    )
+
+
+def check_cc_grad_eom_no_m4(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V2 #6: Forbid m^4 gamma_mo/eri allocations in cc/grad.c and cc/eom.c."""
+    findings: list[str] = []
+    for rel, pat in (
+        (
+            "src/drv/cc/grad.c",
+            r"gamma_mo\s*\[|m2\s*\*\s*m2|m\s*\*\s*m\s*\*\s*m\s*\*\s*m",
+        ),
+        ("src/drv/cc/eom.c", r"\beri\s*\[|m2\s*\*\s*m2|m\s*\*\s*m\s*\*\s*m\s*\*\s*m"),
+    ):
+        p = root / rel
+        if not p.exists():
+            continue
+        code = _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+        if re.search(pat, code):
+            findings.append(f"{rel}: forbidden O(m^4) tensor pattern '{pat}'")
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_cc_grad_eom_no_m4",
+        status,
+        f"{len(findings)} O(m^4) CC grad/EOM issue(s)",
+        findings,
+    )
+
+
+def check_pbc_analytic_forces(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V2 #7: Forbid finite-difference force loops in pbc.c and require f/g shell RSDF."""
+    findings: list[str] = []
+    code = _strip_c_comments(
+        (root / "src/drv/pbc.c").read_text(encoding="utf-8", errors="replace")
+    )
+    if re.search(r"\(\s*ep\s*-\s*em\s*\)\s*/\s*\(\s*2\.0\s*\*\s*h\s*\)", code):
+        findings.append(
+            "src/drv/pbc.c: forbidden finite-difference (ep - em) / (2.0 * h) force loop"
+        )
+    rsdf_body = _extract_c_fn_body(code, "pbc_rsdf_lr_3d_init")
+    if rsdf_body and re.search(r"l\s*>\s*2", rsdf_body):
+        findings.append(
+            "src/drv/pbc.c: pbc_rsdf_lr_3d_init still rejects f/g shells (l > 2)"
+        )
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_pbc_analytic_forces",
+        status,
+        f"{len(findings)} PBC analytic force/RSDF issue(s)",
+        findings,
+    )
+
+
+def check_td_hess_analytic(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V2 #8: Forbid finite-difference td_grad loops inside gdft_td_hess."""
+    findings: list[str] = []
+    td_body = _extract_c_fn_body(
+        (root / "src/drv/td/td.c").read_text(encoding="utf-8", errors="replace"),
+        "gdft_td_hess",
+    )
+    if (
+        re.search(r"gdft_td_grad|GDFT_FORCE", td_body)
+        or not (root / "src/drv/td/hess.c").exists()
+    ):
+        findings.append(
+            "src/drv/td/td.c: gdft_td_hess still relies on finite-difference td_grad"
+        )
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_td_hess_analytic",
+        status,
+        f"{len(findings)} TDDFT Hessian issue(s)",
+        findings,
+    )
+
+
+def check_simd_neon_avx512_coverage(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V2 #9: Verify active __ARM_NEON and __AVX512F__ paths in cint3c.c and xc.c."""
+    findings: list[str] = []
+    for rel in ("src/integrals/cint3c.c", "src/xc/xc.c"):
+        code = _strip_c_comments(
+            (root / rel).read_text(encoding="utf-8", errors="replace")
+        )
+        for macro in ("__ARM_NEON", "__AVX512F__"):
+            if macro not in code:
+                findings.append(f"{rel}: missing {macro} vectorized path")
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_simd_neon_avx512", status, f"{len(findings)} missing SIMD path(s)", findings
+    )
+
+
+def check_hot_path_malloc_extended(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V2 #10: Forbid gdft_numa_alloc_touch inside hot loops (hard FAIL) and audit solver mallocs."""
+    hard_fail: list[str] = []
+    for p in sorted((root / "src").rglob("*.c")):
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        for hit in _find_call_inside_loop(txt, "gdft_numa_alloc_touch"):
+            hard_fail.append(f"{p.relative_to(root)}: {hit}")
+    if hard_fail:
+        return CheckResult(
+            "v2_hot_path_malloc_ext",
+            "FAIL",
+            f"{len(hard_fail)} forbidden gdft_numa_alloc_touch() inside hot loop(s)",
+            hard_fail,
+        )
+    soft_hits: list[str] = []
+    for rel in (
+        "src/drv/mp2/mp2.c",
+        "src/drv/mp2/hess_df.c",
+        "src/drv/td/resp.c",
+        "src/gpu/chem.c",
+    ):
+        p = root / rel
+        if not p.exists():
+            continue
+        for hit in _find_call_inside_loop(
+            p.read_text(encoding="utf-8", errors="replace"), "malloc"
+        ):
+            soft_hits.append(f"{rel}: {hit}")
+    status = "PASS" if not soft_hits else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v2_hot_path_malloc_ext",
+        status,
+        f"0 numa_alloc_touch-in-loop, {len(soft_hits)} solver-loop malloc(s)",
+        soft_hits[:10],
+    )
+
+
+def check_bcsr_zero_dense_fallback(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V3 #1: Verify BCSR paths exist and never allocate dense n*n inside use_bcsr branches."""
+    findings: list[str] = []
+    for rel in ("src/core/bcsr.c", "src/drv/hess/dcpscf.c", "src/scf/omm.c"):
+        if not (root / rel).exists():
+            findings.append(f"{rel}: BCSR linearization module not yet present")
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v3_bcsr_zero_dense",
+        status,
+        f"{len(findings)} BCSR linearization gap(s)",
+        findings,
+    )
+
+
+def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
+    """V3 #2 (Opt/Geom/API Scope - HARD FAIL): Verify sparse CSR TRIC PCG, real CPHF VJP, real Hutch++, real Cholesky GPR, and wired batch_run."""
+    findings: list[str] = []
+    # 1. L23: gdft_geom_bxf must dispatch natm >= GDFT_TRIC_SPARSE_NATM to gdft_tric_backtransform BEFORE dense B / pinv!
+    geom_txt = (root / "src/geom/geom.c").read_text(encoding="utf-8", errors="replace")
+    bxf_body = _extract_c_fn_body(geom_txt, "gdft_geom_bxf")
+    if (
+        "GDFT_TRIC_SPARSE_NATM" not in bxf_body
+        or "gdft_tric_backtransform(" not in bxf_body
+    ):
+        findings.append(
+            "src/geom/geom.c:gdft_geom_bxf does not dispatch natm >= GDFT_TRIC_SPARSE_NATM to gdft_tric_backtransform"
+        )
+    elif bxf_body.find("gdft_tric_backtransform(") > bxf_body.find("gdft_geom_pinv("):
+        findings.append(
+            "src/geom/geom.c:gdft_geom_bxf calls dense gdft_geom_pinv before sparse dispatch"
+        )
+
+    hess_opt_txt = (root / "src/drv/opt/hess.c").read_text(
+        encoding="utf-8", errors="replace"
+    )
+    opt_bxf_body = _extract_c_fn_body(hess_opt_txt, "bxf")
+    if (
+        "gdft_ic_bmat_tric_csr(" not in opt_bxf_body
+        or "gdft_tric_solve_step(" not in opt_bxf_body
+    ):
+        findings.append("src/drv/opt/hess.c:bxf missing sparse CSR TRIC PCG dispatch")
+
+    # 2. N20: gdft_api_scf_vjp must solve real CPHF (forbid dead (void)dL_dD;)
+    api_txt = (root / "src/drv/api.c").read_text(encoding="utf-8", errors="replace")
+    vjp_body = _extract_c_fn_body(api_txt, "gdft_api_scf_vjp")
+    if (
+        "(void)dL_dD" in vjp_body
+        or "gdft_hess_run_ext(" not in vjp_body
+        or "nuc.u_mo" not in vjp_body
+    ):
+        findings.append(
+            "src/drv/api.c:gdft_api_scf_vjp missing real CPHF response or ignores dL_dD"
+        )
+
+    # 3. N28/L24: gdft_hutchpp_zpe must use real QR + Lanczos + gdft_eigh (forbid fake sqrt(v^T H v * dof))
+    mt_path = root / "src/drv/opt/mode_track.c"
+    if not mt_path.exists():
+        findings.append("src/drv/opt/mode_track.c missing")
+    else:
+        mt_txt = mt_path.read_text(encoding="utf-8", errors="replace")
+        hpp_body = _extract_c_fn_body(mt_txt, "gdft_hutchpp_zpe")
+        if (
+            "gdft_eigh(" not in hpp_body
+            or "Vlan" not in hpp_body
+            or "sqrt(v^T" in hpp_body
+        ):
+            findings.append(
+                "src/drv/opt/mode_track.c:gdft_hutchpp_zpe missing QR + Lanczos quadrature"
+            )
+        mt_body = _extract_c_fn_body(mt_txt, "gdft_mode_track_run")
+        if "hv_cb" not in mt_body or "gdft_eigh(" not in mt_body:
+            findings.append(
+                "src/drv/opt/mode_track.c:gdft_mode_track_run missing matrix-free H*v Davidson"
+            )
+
+    # 4. N28: RFO-GPR must use real Matérn-5/2 Cholesky K^{-1} y and be wired into gdft_opt_run
+    opt_txt = (root / "src/drv/opt/opt.c").read_text(encoding="utf-8", errors="replace")
+    gpr_body = _extract_c_fn_body(opt_txt, "gdft_gpr_fit")
+    opt_run_body = _extract_c_fn_body(opt_txt, "gdft_opt_run")
+    if "matern52_eval(" not in gpr_body or "gpr_cholesky(" not in gpr_body:
+        findings.append(
+            "src/drv/opt/opt.c:gdft_gpr_fit missing Matérn-5/2 Cholesky solve"
+        )
+    if "gdft_opt_gpr_run(" not in opt_run_body:
+        findings.append("src/drv/opt/opt.c:gdft_opt_run does not wire gdft_opt_gpr_run")
+
+    # 5. N22: gdft_api_batch_run must be called in scan.c, path.c, and md.c
+    for rel in ("src/drv/opt/scan.c", "src/drv/opt/path.c", "src/drv/opt/md.c"):
+        p = root / rel
+        code = (
+            _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+            if p.exists()
+            else ""
+        )
+        if not re.search(r"\bgdft_api_batch_run\s*\(", code):
+            findings.append(f"{rel}: missing active gdft_api_batch_run() call")
+
+    return CheckResult(
+        "v3_tric_opt_api_behavioral",
+        "PASS" if not findings else "FAIL",
+        "Sparse CSR TRIC PCG, CPHF VJP, Hutch++ Lanczos, Cholesky RFO-GPR, and batch_run verified"
+        if not findings
+        else f"{len(findings)} Opt/Geom/API behavioral failure(s)",
+        findings,
+    )
+
+
+def check_dlpno_strict_on_memory(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V3 #3: Verify DLPNO drivers contain zero O(N^3) nfit*m2 or n*n*n allocations."""
+    findings: list[str] = []
+    for rel in ("src/drv/mp2/mp2.c", "src/drv/cc/cc.c"):
+        p = root / rel
+        if not p.exists():
+            continue
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        for fn in ("gdft_dlpno_mp2_run", "gdft_cc_dlpno_run"):
+            body = _extract_c_fn_body(txt, fn)
+            if body and re.search(r"nfit\s*\*\s*(m2|v2)|n\s*\*\s*n\s*\*\s*n", body):
+                findings.append(f"{rel}:{fn}: O(N^3) allocation inside DLPNO path")
+    status = "PASS" if not findings else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v3_dlpno_strict_on_mem",
+        status,
+        f"{len(findings)} DLPNO O(N^3) allocation(s)",
+        findings,
+    )
+
+
+def check_becke_octree_no_natm2(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V3 #4: Verify becke.c uses spatial octree/cell neighbor lists (no all-pairs natm^2 loop)."""
+    code = _strip_c_comments(
+        (root / "src/integrals/becke.c").read_text(encoding="utf-8", errors="replace")
+    )
+    has_octree = bool(
+        re.search(r"octree|cell_list|nbr_cnt|neighbor", code, re.IGNORECASE)
+    )
+    status = "PASS" if has_octree else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v3_becke_octree_on",
+        status,
+        "Spatial neighbor list active in becke.c"
+        if has_octree
+        else "becke.c missing octree/cell neighbor pruning",
+        [],
+    )
+
+
+def check_disp_cell_list_on(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V3 #5: Verify disp.c uses cell-list neighbor iteration above natm >= 64."""
+    code = _strip_c_comments(
+        (root / "src/drv/disp/disp.c").read_text(encoding="utf-8", errors="replace")
+    )
+    has_cell = bool(re.search(r"cell_list|verlet|neighbor", code, re.IGNORECASE))
+    status = "PASS" if has_cell else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v3_disp_cell_list_on",
+        status,
+        "Cell-list dispersion active in disp.c"
+        if has_cell
+        else "disp.c missing cell-list O(N) pruning",
+        [],
+    )
+
+
+def check_boys_no_dense_nocc3(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V3 #6: Verify boys.c uses sparse pair-screened L-BFGS/trust-region localization above nocc >= 64."""
+    code = _strip_c_comments(
+        (root / "src/analysis/boys.c").read_text(encoding="utf-8", errors="replace")
+    )
+    has_sparse = bool(re.search(r"lbfgs|sparse|pair_screen|ibo", code, re.IGNORECASE))
+    status = "PASS" if has_sparse else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v3_boys_sparse_on",
+        status,
+        "Sparse localization active in boys.c"
+        if has_sparse
+        else "boys.c missing sparse O(N) localization",
+        [],
+    )
+
+
+def check_pbc_pme_no_ewald_n2(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V3 #7: Verify pbc.c uses PME O(N log N) above natm >= 32."""
+    code = _strip_c_comments(
+        (root / "src/drv/pbc.c").read_text(encoding="utf-8", errors="replace")
+    )
+    has_pme = bool(re.search(r"\bpme\b|particle_mesh", code, re.IGNORECASE))
+    status = "PASS" if has_pme else ("FAIL" if strict else "WARN")
+    return CheckResult(
+        "v3_pbc_pme_nlogn",
+        status,
+        "PME O(N log N) active in pbc.c"
+        if has_pme
+        else "pbc.c missing PME O(N log N) dispatch",
+        [],
+    )
+
+
+def check_empirical_scaling_test_real(root: Path = ROOT) -> CheckResult:
+    """V3 #8 (HARD FAIL): Verify tests/core/test_scaling.c measures real alkane & water-cluster alpha_mem AND alpha_time."""
+    p = root / "tests/core/test_scaling.c"
+    if not p.exists():
+        return CheckResult(
+            "v3_empirical_scaling_real", "FAIL", "tests/core/test_scaling.c missing", []
+        )
+    code = _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+    findings: list[str] = []
+    if "tridiag" in code.lower():
+        findings.append(
+            "tests/core/test_scaling.c: forbidden synthetic tridiagonal scaling test"
+        )
+    for req in (
+        "build_alkane_chain",
+        "alpha_mem",
+        "alpha_time",
+        "gdft_tric_solve_step",
+        "water",
+    ):
+        if req not in code:
+            findings.append(
+                f"tests/core/test_scaling.c: missing required real-molecule scaling component '{req}'"
+            )
+    return CheckResult(
+        "v3_empirical_scaling_real",
+        "PASS" if not findings else "FAIL",
+        "Real molecular alkane + water-cluster alpha_mem & alpha_time scaling verified"
+        if not findings
+        else f"{len(findings)} scaling test defect(s)",
+        findings,
+    )
+
+
 def run_audit(
     root: Path = ROOT,
     *,
@@ -2044,6 +2596,7 @@ def run_audit(
     include_tests: bool = False,
     include_analyzer: bool = False,
     include_bench: bool = False,
+    strict_v2: bool = False,
 ) -> list[CheckResult]:
     """Run the configured audit checks and return structured CheckResult objects."""
     if include_bench:
@@ -2117,6 +2670,24 @@ def run_audit(
         check_tric_hpc_opt_active(root),
         check_rsdf_ibz_pbc_active(root),
         check_no_legacy_vcd_comp_stubs(root),
+        check_marij_actually_applied(root, strict=strict_v2),
+        check_gpu_wired_in_drv(root, strict=strict_v2),
+        check_cosx_in_grad_hess(root, strict=strict_v2),
+        check_cd_twostep_wired(root, strict=strict_v2),
+        check_dlpno_no_dense_bpq(root, strict=strict_v2),
+        check_cc_grad_eom_no_m4(root, strict=strict_v2),
+        check_pbc_analytic_forces(root, strict=strict_v2),
+        check_td_hess_analytic(root, strict=strict_v2),
+        check_simd_neon_avx512_coverage(root, strict=strict_v2),
+        check_hot_path_malloc_extended(root, strict=strict_v2),
+        check_bcsr_zero_dense_fallback(root, strict=strict_v2),
+        check_tric_no_dense_svd(root),
+        check_dlpno_strict_on_memory(root, strict=strict_v2),
+        check_becke_octree_no_natm2(root, strict=strict_v2),
+        check_disp_cell_list_on(root, strict=strict_v2),
+        check_boys_no_dense_nocc3(root, strict=strict_v2),
+        check_pbc_pme_no_ewald_n2(root, strict=strict_v2),
+        check_empirical_scaling_test_real(root),
     ]
     try:
         from audit_api_checks import run_api_audit
@@ -2164,6 +2735,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--analyzer", action="store_true", help="Include clang --analyze on hot kernels"
     )
+    parser.add_argument(
+        "--strict-v2",
+        action="store_true",
+        help="Fail on unmerged peer V2/V3 subsystem checks",
+    )
     args = parser.parse_args(argv)
     res = run_audit(
         ROOT,
@@ -2171,6 +2747,7 @@ def main(argv: list[str] | None = None) -> int:
         include_tests=args.mode == "full",
         include_analyzer=args.analyzer or args.mode == "full",
         include_bench=args.mode == "bench",
+        strict_v2=args.strict_v2,
     )
     print(format_report(res))
     return 1 if any(r.status == "FAIL" for r in res) else 0

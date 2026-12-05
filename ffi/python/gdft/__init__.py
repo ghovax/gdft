@@ -33,14 +33,18 @@ from . import (
 )
 from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
 from .gto import M, Mole
+from .interop import GDFTDLPackTensor, as_dlpack, batch_run, scf_vjp
 
 __all__ = [
     "GDFTConvergenceError",
+    "GDFTDLPackTensor",
     "GDFTError",
     "GDFTValidationError",
     "M",
     "Mole",
+    "as_dlpack",
     "ase",
+    "batch_run",
     "cc",
     "df",
     "dft",
@@ -61,6 +65,7 @@ __all__ = [
     "prop",
     "qcschema",
     "scf",
+    "scf_vjp",
     "semiempirical",
     "solvent",
     "symm",
