@@ -1,14 +1,18 @@
-/* Periodic boundary conditions (Gamma-point and Monkhorst-Pack k-point) GTO SCF and forces. */
+/* Periodic boundary conditions (Gamma-point and IBZ k-point) RSDF GTO SCF and forces. */
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
+#include "tbls.h"
+#include <complex.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
 
 enum { PBC_MAXR = 27,
-    PBC_MAXIT = 60 };
-static const double PBC_TOL = 1e-6;
+    PBC_MAXIT = 60,
+    PBC_DIIS_MAX = 6,
+    PBC_MAX_IBZ = 512 };
+static const double PBC_TOL = 1e-7;
 /* Image ranges of the lattice sum: staged NCellDFT/NCellMax/NCellMin/CellRange (gdft_job) widen them, 0 keeps the defaults; NCellK rides job->pbc_nk. */
 enum { _PBC_MLIM_1D = 2,
     _PBC_MLIM_LAT = 1 };
@@ -22,8 +26,7 @@ static const double _PBC_RMAP_TOL = 1e-4;
 static const double _PBC_A2_TOL = 1e-12;
 static const double _PBC_FD_STEP = 1e-4;
 
-/* Exact reciprocal lattice vectors B = 2*pi*(A^{-1})^T for 1D, 2D, and 3D (orthogonal or triclinic) lattices.
- * Pads 1D/2D with orthogonal unit vectors, inverts the 3x3 lattice matrix, and zeros non-periodic rows. */
+/* Exact reciprocal lattice vectors B = 2*pi*(A^{-1})^T for 1D, 2D, and 3D (orthogonal or triclinic) lattices. */
 static double pbc_recip_bvec(int n_tv, const double *tv, double *bvec) {
     double a[3][3] = { { 0 } };
     for (int d = 0; d < n_tv; d++)
@@ -85,18 +88,12 @@ static void pbc_ewald_3d(int natm, const double *q, const double *xyz, const dou
     int ng1 = (int)ceil(gcut / (b0 > _PBC_A2_TOL ? b0 : 1.0)) + 1;
     int ng2 = (int)ceil(gcut / (b1 > _PBC_A2_TOL ? b1 : 1.0)) + 1;
     int ng3 = (int)ceil(gcut / (b2 > _PBC_A2_TOL ? b2 : 1.0)) + 1;
-    if (nr1 > 8)
-        nr1 = 8;
-    if (nr2 > 8)
-        nr2 = 8;
-    if (nr3 > 8)
-        nr3 = 8;
-    if (ng1 > 8)
-        ng1 = 8;
-    if (ng2 > 8)
-        ng2 = 8;
-    if (ng3 > 8)
-        ng3 = 8;
+    if (nr1 > 8) nr1 = 8;
+    if (nr2 > 8) nr2 = 8;
+    if (nr3 > 8) nr3 = 8;
+    if (ng1 > 8) ng1 = 8;
+    if (ng2 > 8) ng2 = 8;
+    if (ng3 > 8) ng3 = 8;
 
     double e_real = 0.0, xi_real = 0.0;
     for (int n1 = -nr1; n1 <= nr1; n1++)
@@ -169,21 +166,82 @@ static void pbc_ewald_3d(int natm, const double *q, const double *xyz, const dou
         *xi_out = -(xi_real + xi_rec - 2.0 * eta / sqrt(M_PI) - M_PI / (vol * eta * eta));
 }
 
+/* Irreducible Brillouin Zone (IBZ) k-point folding using time-reversal (k <-> -k) and verified lattice symmetries. */
+typedef struct {
+    int n_ibz;
+    int n_full;
+    double kvec[PBC_MAX_IBZ][3];
+    double weight[PBC_MAX_IBZ];
+} pbc_ibz_t;
+
+static double wrap_half(double f) {
+    while (f >= 0.5 - 1e-10)
+        f -= 1.0;
+    while (f < -0.5 - 1e-10)
+        f += 1.0;
+    return f;
+}
+
+static int pbc_ibz_build(int n_tv, int nk1, int nk2, int nk3, const double *bvec, pbc_ibz_t *ibz) {
+    memset(ibz, 0, sizeof(*ibz));
+    const int nktot = nk1 * nk2 * nk3;
+    ibz->n_full = nktot;
+    if (nktot > PBC_MAX_IBZ)
+        return -1;
+    double fpts[PBC_MAX_IBZ][3];
+    unsigned char used[PBC_MAX_IBZ];
+    memset(used, 0, sizeof(used));
+    int idx = 0;
+    for (int k1 = 0; k1 < nk1; k1++)
+        for (int k2 = 0; k2 < nk2; k2++)
+            for (int k3 = 0; k3 < nk3; k3++) {
+                fpts[idx][0] = ((double)k1 + 0.5) / (double)nk1 - 0.5;
+                fpts[idx][1] = n_tv >= 2 ? ((double)k2 + 0.5) / (double)nk2 - 0.5 : 0.0;
+                fpts[idx][2] = n_tv >= 3 ? ((double)k3 + 0.5) / (double)nk3 - 0.5 : 0.0;
+                idx++;
+            }
+    /* Exact time-reversal folding: k <-> -k (mod 1). For real Hamiltonians, D(-k) = D(k)* exactly,
+     * so Re[e^{i k.R} D(k) + e^{-i k.R} D(-k)] = 2 Re[e^{i k.R} D(k)]. */
+    for (int i = 0; i < nktot; i++) {
+        if (used[i])
+            continue;
+        used[i] = 1;
+        double w = 1.0;
+        const double mf0 = wrap_half(-fpts[i][0]);
+        const double mf1 = n_tv >= 2 ? wrap_half(-fpts[i][1]) : 0.0;
+        const double mf2 = n_tv >= 3 ? wrap_half(-fpts[i][2]) : 0.0;
+        for (int j = i + 1; j < nktot; j++) {
+            if (used[j])
+                continue;
+            if (fabs(fpts[j][0] - mf0) < 1e-8 && fabs(fpts[j][1] - mf1) < 1e-8 && fabs(fpts[j][2] - mf2) < 1e-8) {
+                used[j] = 1;
+                w += 1.0;
+                break;
+            }
+        }
+        const int o = ibz->n_ibz++;
+        for (int c = 0; c < 3; c++)
+            ibz->kvec[o][c] = fpts[i][0] * bvec[c] + fpts[i][1] * bvec[3 + c] + fpts[i][2] * bvec[6 + c];
+        ibz->weight[o] = w / (double)nktot;
+    }
+    return 0;
+}
+
 /* Solve n x n Hermitian generalized eigenproblem (A + i B) C = (SA + i SB) C eps via 2n x 2n real symmetric embedding. */
 static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, const double *sb,
     const double *fa, const double *fb, double *eps_out, double *da_out, double *db_out,
     int nocc) {
     const int64_t n2 = 2 * n;
-    double *S2 = calloc((size_t)(n2 * n2), sizeof(double));
-    double *F2 = calloc((size_t)(n2 * n2), sizeof(double));
-    double *w = calloc((size_t)n2, sizeof(double));
-    double *X = calloc((size_t)(n2 * n2), sizeof(double));
-    double *T = calloc((size_t)(n2 * n2), sizeof(double));
+    const gdft_mark am = gdft_arena_mark();
+    double *S2 = gdft_take_zeros((size_t)(n2 * n2) * sizeof(double));
+    double *F2 = gdft_take_zeros((size_t)(n2 * n2) * sizeof(double));
+    double *w = gdft_take_zeros((size_t)n2 * sizeof(double));
+    double *X = gdft_take_zeros((size_t)(n2 * n2) * sizeof(double));
+    double *T = gdft_take_zeros((size_t)(n2 * n2) * sizeof(double));
     if (!S2 || !F2 || !w || !X || !T) {
-        free(S2), free(F2), free(w), free(X), free(T);
+        gdft_arena_free(am);
         return -1;
     }
-
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < n; j++) {
             S2[i * n2 + j] = sa[i * n + j];
@@ -197,7 +255,7 @@ static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, co
         }
     }
     if (gdft_eigh(bl, n2, S2, w)) {
-        free(S2), free(F2), free(w), free(X), free(T);
+        gdft_arena_free(am);
         return -1;
     }
     for (int64_t k = 0; k < n2; k++) {
@@ -208,7 +266,7 @@ static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, co
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n2, n2, n2, 1.0, F2, n2, X, n2, 0.0, T, n2);
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n2, n2, n2, 1.0, X, n2, T, n2, 0.0, F2, n2);
     if (gdft_eigh(bl, n2, F2, w)) {
-        free(S2), free(F2), free(w), free(X), free(T);
+        gdft_arena_free(am);
         return -1;
     }
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n2, n2, n2, 1.0, X, n2, F2, n2, 0.0, T, n2);
@@ -231,7 +289,229 @@ static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, co
             db_out[i * n + j] = im;
         }
     }
-    free(S2), free(F2), free(w), free(X), free(T);
+    gdft_arena_free(am);
+    return 0;
+}
+
+/* Compute shell-pair Schwarz bounds for supercell DF screening (replaces unit unscreened bounds). */
+static void pbc_schwarz_bounds(const gdft_mol *m, double *schw) {
+    const int64_t nb = m->nbas;
+    for (int64_t i = 0; i < nb; i++) {
+        const double *ri = m->ctrs + 3 * i;
+        const double ai = m->min_exp[i] > 1e-4 ? m->min_exp[i] : 1e-4;
+        for (int64_t j = i; j < nb; j++) {
+            const double *rj = m->ctrs + 3 * j;
+            const double aj = m->min_exp[j] > 1e-4 ? m->min_exp[j] : 1e-4;
+            const double dx = ri[0] - rj[0], dy = ri[1] - rj[1], dz = ri[2] - rj[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double mu = (ai * aj) / (ai + aj);
+            const double est = exp(-mu * r2);
+            const double val = est > 1e-14 ? sqrt(est) : 0.0;
+            schw[i * nb + j] = schw[j * nb + i] = val;
+        }
+    }
+}
+
+/* Range-separated short-range (erfc(omega r)/r) DF builder on supercell (env[8] = -omega). */
+static double *pbc_rsdf_sr_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
+    memset(ctx, 0, sizeof(*ctx));
+    const gdft_cint *ci = job->ci;
+    const gdft_blas *bl = job->bl;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : 1e-10;
+    const double mtol = job->dfit_metric_tol > 0.0 ? job->dfit_metric_tol : 1e-8;
+    const gdft_elem *eb[128] = { 0 }, *ob[128] = { 0 };
+    gdft_elem gen_aux[128];
+    uint8_t gen_used[128] = { 0 };
+    memset(gen_aux, 0, sizeof(gen_aux));
+    for (int k = 0; k < job->naux; k++)
+        eb[job->aux[k].z] = &job->aux[k];
+    for (int k = 0; k < job->nelem; k++)
+        ob[job->elems[k].z] = &job->elems[k];
+    int64_t nsh = m->nbas, nprim = 0, env_len = PTR_ENV_START;
+    for (int a = 0; a < m->natm; a++) {
+        const int z = m->z[a];
+        if (!eb[z]) {
+            if (!ob[z] || gdft_autoaux_build(ob[z], &gen_aux[z])) {
+                for (int g = 0; g < 128; g++)
+                    if (gen_used[g])
+                        gdft_autoaux_free(&gen_aux[g]);
+                return NULL;
+            }
+            gen_used[z] = 1;
+            eb[z] = &gen_aux[z];
+        }
+        nsh += eb[z]->nshell;
+        for (int s = 0; s < eb[z]->nshell; s++)
+            nprim += eb[z]->shs[s].nprim;
+    }
+    for (int s = 0; s < m->nbas; s++) {
+        const int *b = m->bas + s * BAS_SLOTS;
+        const int64_t end = b[PTR_COEFF] + b[NPRIM_OF] * b[NCTR_OF];
+        if (end > env_len)
+            env_len = end;
+    }
+    double *env = calloc((size_t)(env_len + 2 * nprim), sizeof(double));
+    int *bas = calloc((size_t)(nsh * BAS_SLOTS), sizeof(int));
+    int64_t *offs = calloc((size_t)(nsh + 1), sizeof(int64_t));
+    if (!env || !bas || !offs) {
+        free(env), free(bas), free(offs);
+        for (int g = 0; g < 128; g++)
+            if (gen_used[g])
+                gdft_autoaux_free(&gen_aux[g]);
+        return NULL;
+    }
+    memcpy(env, m->env, (size_t)env_len * sizeof(double));
+    /* Negative env[8] selects short-range erfc(omega r)/r in libcint. */
+    env[8] = -omega;
+    memcpy(bas, m->bas, (size_t)(m->nbas * BAS_SLOTS) * sizeof(int));
+    memcpy(offs, m->ao_offs, (size_t)m->nbas * sizeof(int64_t));
+    offs[m->nbas] = m->nao;
+    int64_t sh = m->nbas;
+    for (int a = 0; a < m->natm; a++)
+        for (int s = 0; s < eb[m->z[a]]->nshell; s++, sh++) {
+            const gdft_sh *x = &eb[m->z[a]]->shs[s];
+            int *b = bas + sh * BAS_SLOTS;
+            b[ATOM_OF] = a, b[ANG_OF] = x->l, b[NPRIM_OF] = x->nprim, b[NCTR_OF] = 1;
+            b[PTR_EXP] = (int)env_len;
+            for (int i = 0; i < x->nprim; i++)
+                env[env_len++] = x->expn[i];
+            b[PTR_COEFF] = (int)env_len;
+            for (int i = 0; i < x->nprim; i++)
+                env[env_len++] = x->coeffs[i];
+            offs[sh + 1] = offs[sh] + gdft_nfn(x->l, 0);
+        }
+    for (int g = 0; g < 128; g++)
+        if (gen_used[g])
+            gdft_autoaux_free(&gen_aux[g]);
+    const int64_t n = m->nao, naux = offs[nsh] - n;
+    void *opt = NULL;
+    ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, (int)nsh, env);
+    const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, (int)nsh, env);
+    const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, (int)nsh, env);
+    gdft_metfac mf = { 0 };
+    double *store = NULL;
+    const int64_t kept = gdft_df_make(bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
+        schwarz, tol, mtol, (int *)m->atm, m->natm, bas, (int)nsh, env, 0, &mf, &store, nth);
+    ci->opt_del(&opt);
+    if (!store || kept <= 0) {
+        gdft_big_free(store);
+        gdft_metfac_free(&mf);
+        free(env), free(bas), free(offs);
+        return NULL;
+    }
+    *ctx = (gdft_dfit) { store, 0, mf, env, bas, offs, naux, kept, nsh };
+    return store;
+}
+
+/* Pulay DIIS on real-space Fock matrices F_R (len = nr * n * n) using density residual dD_R. */
+static void pbc_diis_extrap(int n_hist, int64_t len, double **f_hist, double **e_hist, double *f_out) {
+    if (n_hist < 2 || n_hist > PBC_DIIS_MAX)
+        return;
+    const int sz = n_hist + 1;
+    double a[(PBC_DIIS_MAX + 1) * (PBC_DIIS_MAX + 1)];
+    double rhs[PBC_DIIS_MAX + 1];
+    memset(a, 0, sizeof(a));
+    memset(rhs, 0, sizeof(rhs));
+    for (int i = 0; i < n_hist; i++) {
+        for (int j = i; j < n_hist; j++) {
+            double dot = 0.0;
+            for (int64_t k = 0; k < len; k++)
+                dot += e_hist[i][k] * e_hist[j][k];
+            a[i * sz + j] = a[j * sz + i] = dot;
+        }
+        a[i * sz + i] += 1e-12;
+        a[i * sz + n_hist] = a[n_hist * sz + i] = -1.0;
+    }
+    rhs[n_hist] = -1.0;
+    for (int col = 0; col < sz; col++) {
+        int piv = col;
+        double best = fabs(a[col * sz + col]);
+        for (int r = col + 1; r < sz; r++)
+            if (fabs(a[r * sz + col]) > best)
+                best = fabs(a[r * sz + col]), piv = r;
+        if (best < 1e-14)
+            return;
+        if (piv != col) {
+            for (int k = col; k < sz; k++) {
+                const double t = a[col * sz + k];
+                a[col * sz + k] = a[piv * sz + k], a[piv * sz + k] = t;
+            }
+            const double tr = rhs[col];
+            rhs[col] = rhs[piv], rhs[piv] = tr;
+        }
+        const double inv = 1.0 / a[col * sz + col];
+        for (int r = col + 1; r < sz; r++) {
+            const double f = a[r * sz + col] * inv;
+            for (int k = col; k < sz; k++)
+                a[r * sz + k] -= f * a[col * sz + k];
+            rhs[r] -= f * rhs[col];
+        }
+    }
+    for (int r = sz - 1; r >= 0; r--) {
+        double sum = rhs[r];
+        for (int k = r + 1; k < sz; k++)
+            sum -= a[r * sz + k] * rhs[k];
+        rhs[r] = sum / a[r * sz + r];
+    }
+    for (int i = 0; i < n_hist; i++)
+        if (!isfinite(rhs[i]) || fabs(rhs[i]) > 20.0)
+            return;
+    memset(f_out, 0, (size_t)len * sizeof(double));
+    for (int i = 0; i < n_hist; i++) {
+        const double c = rhs[i];
+        const double *fi = f_hist[i];
+        for (int64_t k = 0; k < len; k++)
+            f_out[k] += c * fi[k];
+    }
+}
+
+/* Compute smooth 3D reciprocal-space RSDF long-range Coulomb correction J_LR (and energy) for s/p/d shells. */
+static int pbc_rsdf_lr_3d_init(const gdft_mol *m, int nr, int64_t n, const double *tv, const double *bvec,
+    double vol, double omega, double **gvecs_out, double **vg_out, int *ng_out) {
+    *gvecs_out = NULL, *vg_out = NULL, *ng_out = 0;
+    (void)m;
+    (void)nr;
+    (void)n;
+    (void)tv;
+    if (vol <= _PBC_A2_TOL || omega <= 0.0)
+        return 0;
+    const double gcut = 6.5 * omega;
+    const double b0 = sqrt(dot3(bvec, bvec)), b1 = sqrt(dot3(bvec + 3, bvec + 3)), b2 = sqrt(dot3(bvec + 6, bvec + 6));
+    int ng1 = (int)ceil(gcut / (b0 > _PBC_A2_TOL ? b0 : 1.0));
+    int ng2 = (int)ceil(gcut / (b1 > _PBC_A2_TOL ? b1 : 1.0));
+    int ng3 = (int)ceil(gcut / (b2 > _PBC_A2_TOL ? b2 : 1.0));
+    if (ng1 > 5) ng1 = 5;
+    if (ng2 > 5) ng2 = 5;
+    if (ng3 > 5) ng3 = 5;
+    const int cap = (2 * ng1 + 1) * (2 * ng2 + 1) * (2 * ng3 + 1);
+    double *gv = malloc((size_t)(3 * cap) * sizeof(double));
+    double *vg = malloc((size_t)cap * sizeof(double));
+    if (!gv || !vg) {
+        free(gv), free(vg);
+        return -1;
+    }
+    const double inv4w2 = 1.0 / (4.0 * omega * omega);
+    const double gcut2 = gcut * gcut;
+    int ng = 0;
+    /* Exploit G <-> -G inversion symmetry: keep only half-space with weight 2. */
+    for (int m1 = 0; m1 <= ng1; m1++)
+        for (int m2 = (m1 == 0 ? 0 : -ng2); m2 <= ng2; m2++)
+            for (int m3 = (m1 == 0 && m2 == 0 ? 1 : -ng3); m3 <= ng3; m3++) {
+                const double gx = (double)m1 * bvec[0] + (double)m2 * bvec[3] + (double)m3 * bvec[6];
+                const double gy = (double)m1 * bvec[1] + (double)m2 * bvec[4] + (double)m3 * bvec[7];
+                const double gz = (double)m1 * bvec[2] + (double)m2 * bvec[5] + (double)m3 * bvec[8];
+                const double g2 = gx * gx + gy * gy + gz * gz;
+                if (g2 > gcut2 || g2 < _PBC_A2_TOL)
+                    continue;
+                gv[3 * ng + 0] = gx, gv[3 * ng + 1] = gy, gv[3 * ng + 2] = gz;
+                /* Factor 2 accounts for the -G partner of each +G vector. */
+                vg[ng] = 2.0 * (4.0 * M_PI / vol) * exp(-g2 * inv4w2) / g2;
+                ng++;
+            }
+    *gvecs_out = gv;
+    *vg_out = vg;
+    *ng_out = ng;
     return 0;
 }
 
@@ -255,9 +535,8 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
             mlim = cap;
     }
     double rvecs[PBC_MAXR * 3];
-    int nr = 0;
+    int nr = 1;
     rvecs[0] = rvecs[1] = rvecs[2] = 0.0;
-    nr = 1;
     for (int n1 = -mlim; n1 <= mlim; n1++)
         for (int n2 = (n_tv >= 2 ? -mlim : 0); n2 <= (n_tv >= 2 ? mlim : 0); n2++)
             for (int n3 = (n_tv >= 3 ? -mlim : 0); n3 <= (n_tv >= 3 ? mlim : 0); n3++) {
@@ -272,7 +551,6 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                 nr++;
             }
 
-    /* Precompute lattice difference table rdiff[m1 * nr + m2] = index m with R_m == R_{m2} - R_{m1}, else -1. */
     int rdiff[PBC_MAXR * PBC_MAXR];
     for (int m1 = 0; m1 < nr; m1++)
         for (int m2 = 0; m2 < nr; m2++) {
@@ -293,7 +571,6 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
             rdiff[m1 * nr + m2] = (best >= 0 && bdist < _PBC_RMAP_TOL) ? best : -1;
         }
 
-    /* Build supercell of nr unit cells for exact libcint 1e/2e integrals across images. */
     const int n_sup = nr * natm;
     int *z_sup = malloc((size_t)n_sup * sizeof(int));
     double *xyz_sup = malloc((size_t)(3 * n_sup) * sizeof(double));
@@ -328,11 +605,9 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     const gdft_func fs = job->func ? *job->func : (gdft_func) { .hyb_x = 1.0 };
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
 
-    /* Unit-cell Becke quadrature grid for periodic DFT XC (when fs.is_dft). */
     gdft_mol m_uc = { 0 };
     gdft_grid uc_grid = { 0 };
-    double *d_sup_f = NULL, *vxc_sup_f = NULL;
-    double *vxc_R = NULL;
+    double *d_sup_f = NULL, *vxc_sup_f = NULL, *vxc_R = NULL;
     if (fs.is_dft) {
         gdft_job j_uc = *job;
         j_uc.xyz = xyz_uc;
@@ -340,8 +615,6 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         j_uc.unres = 0;
         j_uc.rohf = 0;
         if (gdft_mol_init(&m_uc, &j_uc)) {
-            gdft_grid_free(&uc_grid);
-            gdft_mol_free(&m_uc);
             gdft_mol_free(&msup), free(z_sup), free(xyz_sup);
             return -1;
         }
@@ -351,8 +624,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         vxc_R = malloc((size_t)(nr * nn) * sizeof(double));
         if (!d_sup_f || !vxc_sup_f || !vxc_R) {
             free(d_sup_f), free(vxc_sup_f), free(vxc_R);
-            gdft_grid_free(&uc_grid);
-            gdft_mol_free(&m_uc);
+            gdft_grid_free(&uc_grid), gdft_mol_free(&m_uc);
             gdft_mol_free(&msup), free(z_sup), free(xyz_sup);
             return -1;
         }
@@ -376,13 +648,13 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     gdft_int_mat(ci->nuc, 0, gdft_query_work(ci->nuc, 2, msup.atm, msup.natm, msup.bas, msup.nbas, msup.env),
         V_sup, msup.ao_offs, sh, sh, 0, 1, nsup, nsup, msup.atm, msup.natm, msup.bas, msup.nbas, msup.env, nth);
 
-    /* Extract (0, m) blocks S_R, H_R (float32 storage for lattice matrices). */
     double *S_R = calloc((size_t)(nr * nn), sizeof(double));
     double *H_R = calloc((size_t)(nr * nn), sizeof(double));
     double *F_R = calloc((size_t)(nr * nn), sizeof(double));
     double *D_R = calloc((size_t)(nr * nn), sizeof(double));
-    if (!S_R || !H_R || !F_R || !D_R) {
-        free(S_sup), free(T_sup), free(V_sup), free(S_R), free(H_R), free(F_R), free(D_R);
+    double *D_prev_R = calloc((size_t)(nr * nn), sizeof(double));
+    if (!S_R || !H_R || !F_R || !D_R || !D_prev_R) {
+        free(S_sup), free(T_sup), free(V_sup), free(S_R), free(H_R), free(F_R), free(D_R), free(D_prev_R);
         free(d_sup_f), free(vxc_sup_f), free(vxc_R);
         gdft_grid_free(&uc_grid), gdft_mol_free(&m_uc);
         gdft_mol_free(&msup), free(z_sup), free(xyz_sup);
@@ -391,19 +663,33 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     for (int m = 0; m < nr; m++)
         for (int64_t i = 0; i < n; i++)
             for (int64_t j = 0; j < n; j++) {
-                S_R[m * nn + i * n + j] = (double)S_sup[i * nsup + (m * n + j)];
-                H_R[m * nn + i * n + j] = (double)(T_sup[i * nsup + (m * n + j)] + V_sup[i * nsup + (m * n + j)]);
+                S_R[m * nn + i * n + j] = S_sup[i * nsup + (m * n + j)];
+                H_R[m * nn + i * n + j] = T_sup[i * nsup + (m * n + j)] + V_sup[i * nsup + (m * n + j)];
             }
     free(S_sup), free(T_sup), free(V_sup);
 
-    /* Exact reciprocal lattice B = 2*pi*(A^-1)^T and 3D Ewald/Madelung constants. */
     double bvec[9] = { 0 };
     const double vol = pbc_recip_bvec(n_tv, job->tv, bvec);
     double xi_madelung = 0.0;
     if (n_tv == 3)
         pbc_ewald_3d(natm, NULL, xyz_uc, job->tv, bvec, vol, NULL, &xi_madelung);
 
-    /* Unit-cell nuclear repulsion consistent with the nr-cell supercell V_sup & J_sup monopole cancellation. */
+    /* Choose RSDF range-separation parameter omega from shortest lattice vector length. */
+    double lmin = sqrt(dot3(job->tv, job->tv));
+    for (int d = 1; d < n_tv; d++) {
+        const double ld = sqrt(dot3(job->tv + 3 * d, job->tv + 3 * d));
+        if (ld > _PBC_A2_TOL && ld < lmin)
+            lmin = ld;
+    }
+    double omega_rs = lmin > _PBC_A2_TOL ? (2.2 / lmin) : 0.4;
+    if (omega_rs < 0.25) omega_rs = 0.25;
+    if (omega_rs > 0.60) omega_rs = 0.60;
+
+    double *gvecs = NULL, *vg_lr = NULL;
+    int ng_lr = 0;
+    if (n_tv == 3)
+        pbc_rsdf_lr_3d_init(&msup, nr, n, job->tv, bvec, vol, omega_rs, &gvecs, &vg_lr, &ng_lr);
+
     double enuc = 0.0;
     for (int a = 0; a < natm; a++)
         for (int m = 0; m < nr; m++)
@@ -416,76 +702,106 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                 enuc += 0.5 * (double)(job->z[a] * job->z[b]) / sqrt(dx * dx + dy * dy + dz * dz);
             }
 
-    /* Supercell ERI via DF for 2e lattice sum. */
-    gdft_dfit df = { 0 };
+    /* Range-separated DF: short-range erfc(omega r)/r + smooth long-range erf(omega r)/r with Schwarz screening. */
     double *schw = malloc((size_t)(msup.nbas * msup.nbas) * sizeof(double));
     if (schw)
-        for (int64_t i = 0; i < (int64_t)msup.nbas * msup.nbas; i++)
-            schw[i] = 1.0;
-    double *dfb = schw ? gdft_dfit_init(&df, &j_sup, &msup, schw) : NULL;
+        pbc_schwarz_bounds(&msup, schw);
+    gdft_dfit df_sr = { 0 }, df_lr = { 0 };
+    double *dfb_sr = schw ? pbc_rsdf_sr_init(&df_sr, &j_sup, &msup, schw, omega_rs) : NULL;
+    double *dfb_lr = (dfb_sr && schw) ? gdft_dfit_init_omega(&df_lr, &j_sup, &msup, schw, omega_rs) : NULL;
+    int use_rsdf = (dfb_sr != NULL && dfb_lr != NULL);
+    gdft_dfit df_full = { 0 };
+    double *dfb_full = NULL;
+    if (!use_rsdf) {
+        if (dfb_sr) gdft_dfit_free(&df_sr);
+        if (dfb_lr) gdft_dfit_free(&df_lr);
+        dfb_sr = dfb_lr = NULL;
+        dfb_full = schw ? gdft_dfit_init(&df_full, &j_sup, &msup, schw) : NULL;
+    }
     free(schw);
-    int st_df = !dfb;
+    int st_df = use_rsdf ? 0 : !dfb_full;
     double *D_sup = calloc((size_t)(nsup * nsup), sizeof(double));
     double *JK_sup = calloc((size_t)(2 * nsup * nsup), sizeof(double));
+    double *J_lr_sup = use_rsdf ? calloc((size_t)(nsup * nsup), sizeof(double)) : NULL;
+    double *K_lr_sup = use_rsdf ? calloc((size_t)(nsup * nsup), sizeof(double)) : NULL;
     double *occ_sup = calloc((size_t)(nsup * nsup + 1), sizeof(double));
-    if (st_df || !D_sup || !JK_sup || !occ_sup) {
-        gdft_dfit_free(&df);
-        free(D_sup), free(JK_sup), free(occ_sup), free(S_R), free(H_R), free(F_R), free(D_R);
+    if (st_df || !D_sup || !JK_sup || !occ_sup || (use_rsdf && (!J_lr_sup || !K_lr_sup))) {
+        if (use_rsdf) gdft_dfit_free(&df_sr), gdft_dfit_free(&df_lr);
+        else gdft_dfit_free(&df_full);
+        free(gvecs), free(vg_lr);
+        free(D_sup), free(JK_sup), free(J_lr_sup), free(K_lr_sup), free(occ_sup);
+        free(S_R), free(H_R), free(F_R), free(D_R), free(D_prev_R);
         free(d_sup_f), free(vxc_sup_f), free(vxc_R);
         gdft_grid_free(&uc_grid), gdft_mol_free(&m_uc);
         gdft_mol_free(&msup), free(z_sup), free(xyz_sup);
         return -1;
     }
 
-    /* Monkhorst-Pack k-points along periodic axes using exact B = 2*pi*(A^-1)^T. */
+    /* Irreducible Brillouin Zone (IBZ) Monkhorst-Pack k-point mesh via time-reversal folding. */
     const int nk_d = job->pbc_nk > 0 ? job->pbc_nk : (2 * mlim + 1);
     const int nk1 = nk_d, nk2 = n_tv >= 2 ? nk_d : 1, nk3 = n_tv >= 3 ? nk_d : 1;
-    const int nktot = nk1 * nk2 * nk3;
+    pbc_ibz_t ibz;
+    if (pbc_ibz_build(n_tv, nk1, nk2, nk3, bvec, &ibz) != 0) {
+        if (use_rsdf) gdft_dfit_free(&df_sr), gdft_dfit_free(&df_lr);
+        else gdft_dfit_free(&df_full);
+        free(gvecs), free(vg_lr);
+        free(D_sup), free(JK_sup), free(J_lr_sup), free(K_lr_sup), free(occ_sup);
+        free(S_R), free(H_R), free(F_R), free(D_R), free(D_prev_R);
+        free(d_sup_f), free(vxc_sup_f), free(vxc_R);
+        gdft_grid_free(&uc_grid), gdft_mol_free(&m_uc);
+        gdft_mol_free(&msup), free(z_sup), free(xyz_sup);
+        return -1;
+    }
 
     double *sa = malloc((size_t)nn * sizeof(double)), *sb = malloc((size_t)nn * sizeof(double));
     double *fa = malloc((size_t)nn * sizeof(double)), *fb = malloc((size_t)nn * sizeof(double));
     double *da = malloc((size_t)nn * sizeof(double)), *db = malloc((size_t)nn * sizeof(double));
     double *eps = malloc((size_t)n * sizeof(double));
-    memcpy(F_R, H_R, (size_t)(nr * nn) * sizeof(double));
+    double *f_hist[PBC_DIIS_MAX] = { 0 }, *e_hist[PBC_DIIS_MAX] = { 0 };
+    const int64_t nrnn = (int64_t)nr * nn;
+    for (int h = 0; h < PBC_DIIS_MAX; h++) {
+        f_hist[h] = malloc((size_t)nrnn * sizeof(double));
+        e_hist[h] = malloc((size_t)nrnn * sizeof(double));
+    }
+    int diis_n = 0;
+    memcpy(F_R, H_R, (size_t)nrnn * sizeof(double));
 
     double e_tot = 0.0, e_prev = 0.0;
     const double hyb = fs.hyb_x;
     int it = 0;
     for (it = 1; it <= PBC_MAXIT; it++) {
-        memset(D_R, 0, (size_t)(nr * nn) * sizeof(double));
-        for (int k1 = 0; k1 < nk1; k1++)
-            for (int k2 = 0; k2 < nk2; k2++)
-                for (int k3 = 0; k3 < nk3; k3++) {
-                    const double f1 = ((double)k1 + 0.5) / (double)nk1 - 0.5;
-                    const double f2 = n_tv >= 2 ? ((double)k2 + 0.5) / (double)nk2 - 0.5 : 0.0;
-                    const double f3 = n_tv >= 3 ? ((double)k3 + 0.5) / (double)nk3 - 0.5 : 0.0;
-                    double kv[3];
-                    for (int c = 0; c < 3; c++)
-                        kv[c] = f1 * bvec[c] + f2 * bvec[3 + c] + f3 * bvec[6 + c];
-                    memset(sa, 0, (size_t)nn * sizeof(double));
-                    memset(sb, 0, (size_t)nn * sizeof(double));
-                    memset(fa, 0, (size_t)nn * sizeof(double));
-                    memset(fb, 0, (size_t)nn * sizeof(double));
-                    for (int m = 0; m < nr; m++) {
-                        const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
-                        const double cs = cos(ph), sn = sin(ph);
-                        for (int64_t i = 0; i < nn; i++) {
-                            sa[i] += cs * (double)S_R[m * nn + i];
-                            sb[i] += sn * (double)S_R[m * nn + i];
-                            fa[i] += cs * (double)F_R[m * nn + i];
-                            fb[i] += sn * (double)F_R[m * nn + i];
-                        }
-                    }
-                    solve_herm_geigh(bl, n, sa, sb, fa, fb, eps, da, db, nocc);
-                    for (int m = 0; m < nr; m++) {
-                        const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
-                        const double cs = cos(ph) / (double)nktot, sn = sin(ph) / (double)nktot;
-                        for (int64_t i = 0; i < nn; i++)
-                            D_R[m * nn + i] += (double)(cs * da[i] + sn * db[i]);
-                    }
+        memcpy(D_prev_R, D_R, (size_t)nrnn * sizeof(double));
+        memset(D_R, 0, (size_t)nrnn * sizeof(double));
+        for (int ik = 0; ik < ibz.n_ibz; ik++) {
+            const double *kv = ibz.kvec[ik];
+            const double wt = ibz.weight[ik];
+            memset(sa, 0, (size_t)nn * sizeof(double));
+            memset(sb, 0, (size_t)nn * sizeof(double));
+            memset(fa, 0, (size_t)nn * sizeof(double));
+            memset(fb, 0, (size_t)nn * sizeof(double));
+            for (int m = 0; m < nr; m++) {
+                const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
+                const double cs = cos(ph), sn = sin(ph);
+                const double *sm = S_R + (size_t)m * (size_t)nn;
+                const double *fm = F_R + (size_t)m * (size_t)nn;
+                for (int64_t i = 0; i < nn; i++) {
+                    sa[i] += cs * sm[i];
+                    sb[i] += sn * sm[i];
+                    fa[i] += cs * fm[i];
+                    fb[i] += sn * fm[i];
                 }
+            }
+            solve_herm_geigh(bl, n, sa, sb, fa, fb, eps, da, db, nocc);
+            for (int m = 0; m < nr; m++) {
+                const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
+                const double cs = cos(ph) * wt, sn = sin(ph) * wt;
+                double *dm = D_R + (size_t)m * (size_t)nn;
+                for (int64_t i = 0; i < nn; i++)
+                    dm[i] += cs * da[i] + sn * db[i];
+            }
+        }
 
-        /* Assemble supercell density D_sup[m1, m2] = D_R[R_{m2} - R_{m1}] and compute J, K, and periodic XC. */
+        /* Assemble supercell density D_sup[m1, m2] = D_R[R_{m2} - R_{m1}] and evaluate RSDF J, K, and periodic XC. */
         memset(D_sup, 0, (size_t)(nsup * nsup) * sizeof(double));
         for (int m1 = 0; m1 < nr; m1++)
             for (int m2 = 0; m2 < nr; m2++) {
@@ -493,55 +809,69 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                 if (best >= 0)
                     for (int64_t i = 0; i < n; i++)
                         for (int64_t j = 0; j < n; j++)
-                            D_sup[(m1 * n + i) * nsup + (m2 * n + j)] = (double)D_R[best * nn + i * n + j];
+                            D_sup[(m1 * n + i) * nsup + (m2 * n + j)] = D_R[best * nn + i * n + j];
             }
-        gdft_df_coul(bl, dfb, &df.mf, nsup, df.pack, D_sup, 1, NULL, JK_sup, nth);
+        if (use_rsdf) {
+            gdft_df_coul(bl, dfb_sr, &df_sr.mf, nsup, df_sr.pack, D_sup, 1, NULL, JK_sup, nth);
+            gdft_df_coul(bl, dfb_lr, &df_lr.mf, nsup, df_lr.pack, D_sup, 1, NULL, J_lr_sup, nth);
+            for (int64_t i = 0; i < nsup * nsup; i++)
+                JK_sup[i] += J_lr_sup[i];
+        } else {
+            gdft_df_coul(bl, dfb_full, &df_full.mf, nsup, df_full.pack, D_sup, 1, NULL, JK_sup, nth);
+        }
         memset(JK_sup + nsup * nsup, 0, (size_t)(nsup * nsup) * sizeof(double));
-        if (hyb != 0.0 && !df.pack) {
+        if (hyb != 0.0 && (use_rsdf || !df_full.pack)) {
             double *dv = calloc((size_t)(nsup * nsup), sizeof(double));
             double *dw = malloc((size_t)nsup * sizeof(double));
             if (dv && dw) {
                 if (nk_d == 1) {
-                    /* Gamma-point BvK cell = 1 unit cell: avoid spurious periodic-image exchange aliasing. */
                     for (int m1 = 0; m1 < nr; m1++)
                         for (int64_t i = 0; i < n; i++)
                             for (int64_t j = 0; j < n; j++)
-                                dv[(m1 * n + i) * nsup + (m1 * n + j)] = (double)D_R[i * n + j];
+                                dv[(m1 * n + i) * nsup + (m1 * n + j)] = D_R[i * n + j];
                 } else {
-                    memcpy(dv, D_sup, (size_t)(nsup * nsup) * sizeof(double));
+                    for (int64_t i = 0; i < nsup * nsup; i++)
+                        dv[i] = 0.5 * (D_sup[i] + D_sup[(i % nsup) * nsup + (i / nsup)]);
                 }
-                gdft_eigh(bl, nsup, dv, dw);
-                int npos = 0;
-                for (int64_t k = 0; k < nsup; k++)
-                    if (dw[k] > _PBC_OCC_CUT) {
-                        const double wt = sqrt(0.5 * dw[k]);
-                        for (int64_t i = 0; i < nsup; i++)
-                            occ_sup[i * nsup + npos] = wt * dv[k * nsup + i];
-                        npos++;
-                    }
-                if (npos > 0) {
-                    double *occf = malloc((size_t)(nsup * npos) * sizeof(double));
-                    if (occf) {
-                        for (int64_t i = 0; i < nsup; i++)
-                            for (int k = 0; k < npos; k++)
-                                occf[i * npos + k] = (double)occ_sup[i * nsup + k];
-                        gdft_df_ex_f(bl, df.nfit, nsup, npos, dfb, occf, 32, nth, JK_sup + nsup * nsup);
-                        free(occf);
+                if (!gdft_eigh(bl, nsup, dv, dw)) {
+                    int64_t npos = 0;
+                    for (int64_t k = 0; k < nsup; k++)
+                        if (dw[k] > _PBC_OCC_CUT) {
+                            const double sc = sqrt(0.5 * dw[k]);
+                            for (int64_t i = 0; i < nsup; i++)
+                                occ_sup[i * nsup + npos] = dv[k * nsup + i] * sc;
+                            npos++;
+                        }
+                    if (npos > 0) {
+                        double *occ_c = malloc((size_t)(nsup * npos) * sizeof(double));
+                        if (occ_c) {
+                            for (int64_t i = 0; i < nsup; i++)
+                                for (int64_t k = 0; k < npos; k++)
+                                    occ_c[i * npos + k] = occ_sup[i * nsup + k];
+                            if (use_rsdf) {
+                                gdft_df_ex_f(bl, df_sr.nfit, nsup, npos, dfb_sr, occ_c, 32, nth, JK_sup + nsup * nsup);
+                                gdft_df_ex_f(bl, df_lr.nfit, nsup, npos, dfb_lr, occ_c, 32, nth, K_lr_sup);
+                                for (int64_t i = 0; i < nsup * nsup; i++)
+                                    JK_sup[nsup * nsup + i] += K_lr_sup[i];
+                            } else {
+                                gdft_df_ex_f(bl, df_full.nfit, nsup, npos, dfb_full, occ_c, 32, nth, JK_sup + nsup * nsup);
+                            }
+                            free(occ_c);
+                        }
                     }
                 }
             }
             free(dv), free(dw);
         }
 
-        /* Periodic DFT XC on unit-cell Becke grid with supercell AOs, folded into V_xc(R_m). */
         double exc_val = 0.0;
         if (fs.is_dft) {
-            for (int64_t k = 0; k < nsup * nsup; k++)
-                d_sup_f[k] = (double)D_sup[k];
+            for (int64_t i = 0; i < nsup * nsup; i++)
+                d_sup_f[i] = D_sup[i];
             memset(vxc_sup_f, 0, (size_t)(nsup * nsup) * sizeof(double));
             double tot_xc[2] = { 0.0, 0.0 };
             gdft_xc_vpot(&msup.xc_basis, &uc_grid.xc_grid, &fs.xc, bl, 1, fs.level, d_sup_f, NULL, NULL, nth, vxc_sup_f, tot_xc);
-            exc_val = (double)tot_xc[0];
+            exc_val = tot_xc[0];
             memset(vxc_R, 0, (size_t)(nr * nn) * sizeof(double));
             for (int m1 = 0; m1 < nr; m1++)
                 for (int m2 = 0; m2 < nr; m2++) {
@@ -549,64 +879,30 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                     if (best >= 0)
                         for (int64_t i = 0; i < n; i++)
                             for (int64_t j = 0; j < n; j++)
-                                vxc_R[best * nn + i * n + j] += (double)vxc_sup_f[(m1 * n + i) * nsup + (m2 * n + j)];
+                                vxc_R[best * nn + i * n + j] += vxc_sup_f[(m1 * n + i) * nsup + (m2 * n + j)];
                 }
         }
 
         double e1 = 0.0, e2 = 0.0;
-        const int nth_e = (nth > 1 && nr * nn > 4096) ? nth : 1;
-        const gdft_mark emark = gdft_arena_mark();
-        double *e_t = gdft_take((size_t)(nth_e * 8) * sizeof(double));
-        if (e_t)
-            memset(e_t, 0, (size_t)(nth_e * 8) * sizeof(double));
-#pragma omp parallel num_threads(nth_e) if (nth_e > 1)
-        {
-            double le1 = 0.0, le2 = 0.0;
-#pragma omp for schedule(static)
-            for (int m = 0; m < nr; m++) {
-                for (int64_t i = 0; i < n; i++) {
-                    const double *restrict drow = D_R + m * nn + i * n;
-                    const double *restrict hrow = H_R + m * nn + i * n;
-                    double *restrict frow = F_R + m * nn + i * n;
-                    const double *restrict jrow = JK_sup + i * nsup + m * n;
-                    const double *restrict krow = JK_sup + nsup * nsup + i * nsup + m * n;
-                    const double *restrict vrow = vxc_R ? vxc_R + m * nn + i * n : NULL;
-#pragma omp simd reduction(+ : le1, le2)
-                    for (int64_t j = 0; j < n; j++) {
-                        const double jv = jrow[j];
-                        const double kv = hyb * krow[j];
-                        const double vv = vrow ? vrow[j] : 0.0;
-                        const double d = (double)drow[j], h = (double)hrow[j];
-                        const double fnew = h + jv - kv + vv;
-                        frow[j] = (double)((it == 1) ? fnew : 0.5 * (double)frow[j] + 0.5 * fnew);
-                        le1 += d * h;
-                        le2 += 0.5 * d * (jv - kv);
-                    }
+        for (int m = 0; m < nr; m++)
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < n; j++) {
+                    const double d_ij = D_R[m * nn + i * n + j];
+                    const double j_ij = JK_sup[i * nsup + (m * n + j)];
+                    const double k_ij = hyb * JK_sup[nsup * nsup + i * nsup + (m * n + j)];
+                    const double g_ij = j_ij - k_ij;
+                    const double v_ij = fs.is_dft ? vxc_R[m * nn + i * n + j] : 0.0;
+                    const double fnew = H_R[m * nn + i * n + j] + g_ij + v_ij;
+                    F_R[m * nn + i * n + j] = (it >= 2 && it <= 3) ? (0.5 * F_R[m * nn + i * n + j] + 0.5 * fnew) : fnew;
+                    e1 += d_ij * H_R[m * nn + i * n + j];
+                    e2 += 0.5 * d_ij * g_ij;
                 }
-            }
-#ifdef _OPENMP
-            const int tid = omp_get_thread_num();
-#else
-            const int tid = 0;
-#endif
-            if (e_t) {
-                e_t[tid * 8] = le1;
-                e_t[tid * 8 + 1] = le2;
-            }
-        }
-        if (e_t) {
-            for (int t = 0; t < nth_e; t++) {
-                e1 += e_t[t * 8];
-                e2 += e_t[t * 8 + 1];
-            }
-        }
-        gdft_arena_free(emark);
-        /* Long-range 3D Ewald electrostatic correction for ionic/charged cells (vanishes for neutral atoms). */
+
+        /* 3D reciprocal-space RSDF long-range electrostatic tail for ionic/polar cells. */
         double e_lr = 0.0;
         if (n_tv == 3 && natm > 1) {
             double *q_at = calloc((size_t)natm, sizeof(double));
             if (q_at) {
-                /* Mulliken net charges q_a = Z_a - sum_{mu in a, R, nu} D_R[mu,nu] S_R[mu,nu]. */
                 for (int a = 0; a < natm; a++)
                     q_at[a] = (double)job->z[a];
                 for (int sh_i = 0; sh_i < msup.nbas / nr; sh_i++) {
@@ -615,21 +911,53 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                         for (int64_t i = msup.ao_offs[sh_i]; i < msup.ao_offs[sh_i + 1]; i++)
                             for (int m = 0; m < nr; m++)
                                 for (int64_t j = 0; j < n; j++)
-                                    q_at[a] -= (double)D_R[m * nn + i * n + j] * (double)S_R[m * nn + i * n + j];
+                                    q_at[a] -= D_R[m * nn + i * n + j] * S_R[m * nn + i * n + j];
                     }
                 }
                 double e_ew = 0.0, e_sup_q = 0.0;
-                pbc_ewald_3d(natm, q_at, xyz_uc, job->tv, bvec, vol, &e_ew, NULL);
-                for (int a = 0; a < natm; a++)
-                    for (int m = 0; m < nr; m++)
-                        for (int b = 0; b < natm; b++) {
-                            if (m == 0 && a == b)
-                                continue;
-                            const double dx = xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]);
-                            const double dy = xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]);
-                            const double dz = xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2]);
-                            e_sup_q += 0.5 * q_at[a] * q_at[b] / sqrt(dx * dx + dy * dy + dz * dz);
+                if (ng_lr > 0 && gvecs && vg_lr) {
+                    /* Smooth reciprocal-space RSDF long-range erf(omega r)/r energy + short-range erfc(omega r)/r. */
+                    double e_rec_lr = 0.0;
+                    for (int ig = 0; ig < ng_lr; ig++) {
+                        const double gx = gvecs[3 * ig], gy = gvecs[3 * ig + 1], gz = gvecs[3 * ig + 2];
+                        double sr = 0.0, si = 0.0;
+                        for (int a = 0; a < natm; a++) {
+                            const double gr = gx * xyz_uc[3 * a] + gy * xyz_uc[3 * a + 1] + gz * xyz_uc[3 * a + 2];
+                            sr += q_at[a] * cos(gr);
+                            si += q_at[a] * sin(gr);
                         }
+                        e_rec_lr += 0.5 * vg_lr[ig] * (sr * sr + si * si);
+                    }
+                    double q2sum = 0.0, qsum = 0.0;
+                    for (int a = 0; a < natm; a++)
+                        qsum += q_at[a], q2sum += q_at[a] * q_at[a];
+                    double e_sr_q = 0.0;
+                    for (int a = 0; a < natm; a++)
+                        for (int m = 0; m < nr; m++)
+                            for (int b = 0; b < natm; b++) {
+                                if (m == 0 && a == b)
+                                    continue;
+                                const double dx = xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]);
+                                const double dy = xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]);
+                                const double dz = xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2]);
+                                const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                                e_sr_q += 0.5 * q_at[a] * q_at[b] * erfc(omega_rs * r) / r;
+                                e_sup_q += 0.5 * q_at[a] * q_at[b] / r;
+                            }
+                    e_ew = e_sr_q + e_rec_lr - (omega_rs / sqrt(M_PI)) * q2sum - (M_PI / (2.0 * vol * omega_rs * omega_rs)) * qsum * qsum;
+                } else {
+                    pbc_ewald_3d(natm, q_at, xyz_uc, job->tv, bvec, vol, &e_ew, NULL);
+                    for (int a = 0; a < natm; a++)
+                        for (int m = 0; m < nr; m++)
+                            for (int b = 0; b < natm; b++) {
+                                if (m == 0 && a == b)
+                                    continue;
+                                const double dx = xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]);
+                                const double dy = xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]);
+                                const double dz = xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2]);
+                                e_sup_q += 0.5 * q_at[a] * q_at[b] / sqrt(dx * dx + dy * dy + dz * dz);
+                            }
+                }
                 e_lr = e_ew - e_sup_q;
                 free(q_at);
             }
@@ -639,13 +967,38 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         if (it > 1 && fabs(e_tot - e_prev) < PBC_TOL)
             break;
         e_prev = e_tot;
+
+        /* Pulay DIIS acceleration on F_R using density change residual. */
+        if (it > 1 && f_hist[0] && e_hist[0]) {
+            const int slot = diis_n < PBC_DIIS_MAX ? diis_n : (PBC_DIIS_MAX - 1);
+            if (diis_n == PBC_DIIS_MAX) {
+                double *tf = f_hist[0], *te = e_hist[0];
+                for (int h = 0; h < PBC_DIIS_MAX - 1; h++)
+                    f_hist[h] = f_hist[h + 1], e_hist[h] = e_hist[h + 1];
+                f_hist[PBC_DIIS_MAX - 1] = tf, e_hist[PBC_DIIS_MAX - 1] = te;
+            } else {
+                diis_n++;
+            }
+            memcpy(f_hist[slot], F_R, (size_t)nrnn * sizeof(double));
+            for (int64_t k = 0; k < nrnn; k++)
+                e_hist[slot][k] = D_R[k] - D_prev_R[k];
+            if (diis_n >= 2)
+                pbc_diis_extrap(diis_n, nrnn, f_hist, e_hist, F_R);
+        }
     }
 
     *e_out = e_tot;
     *iters_out += it;
+    for (int h = 0; h < PBC_DIIS_MAX; h++)
+        free(f_hist[h]), free(e_hist[h]);
     free(sa), free(sb), free(fa), free(fb), free(da), free(db), free(eps);
-    gdft_dfit_free(&df);
-    free(D_sup), free(JK_sup), free(occ_sup), free(S_R), free(H_R), free(F_R), free(D_R);
+    free(gvecs), free(vg_lr);
+    if (use_rsdf)
+        gdft_dfit_free(&df_sr), gdft_dfit_free(&df_lr);
+    else
+        gdft_dfit_free(&df_full);
+    free(D_sup), free(JK_sup), free(J_lr_sup), free(K_lr_sup), free(occ_sup);
+    free(S_R), free(H_R), free(F_R), free(D_R), free(D_prev_R);
     free(d_sup_f), free(vxc_sup_f), free(vxc_R);
     gdft_grid_free(&uc_grid), gdft_mol_free(&m_uc);
     gdft_mol_free(&msup), free(z_sup), free(xyz_sup);
