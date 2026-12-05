@@ -1180,3 +1180,302 @@ int gdft_pg_orbits(int natm, const int *z, const double *xyz, const gdft_blas *b
     o->u_map = u_map, o->rep_atm = rep_atm, o->atm_orbit = orb, o->atm_g = atm_g, o->perm = perm, o->r_mat = r_mat;
     return 0;
 }
+
+static int ao_sph_parity(int l, int m_idx, int sx, int sy, int sz) {
+    /* libcint real spherical harmonic parity under axis reflections (sx, sy, sz) in {-1, +1}^3 */
+    switch (l) {
+    case 0: return 1;
+    case 1: return m_idx == 0 ? sx : (m_idx == 1 ? sy : sz);
+    case 2: {
+        /* d-2(xy), d-1(yz), d0(3z^2-r^2), d+1(xz), d+2(x^2-y^2) */
+        const int p[5] = { sx * sy, sy * sz, 1, sx * sz, 1 };
+        return (m_idx >= 0 && m_idx < 5) ? p[m_idx] : 0;
+    }
+    case 3: {
+        /* f-3..f+3 */
+        const int p[7] = { sy, sx * sy * sz, sy, sz, sx, sz, sx };
+        return (m_idx >= 0 && m_idx < 7) ? p[m_idx] : 0;
+    }
+    case 4: {
+        /* g-4..g+4 */
+        const int p[9] = { sx * sy, sy * sz, sx * sy, sy * sz, 1, sx * sz, 1, sx * sz, 1 };
+        return (m_idx >= 0 && m_idx < 9) ? p[m_idx] : 0;
+    }
+    default: return 0;
+    }
+}
+
+static int ao_cart_parity(int l, int idx, int sx, int sy, int sz) {
+    int k = 0;
+    for (int lx = l; lx >= 0; lx--)
+        for (int ly = l - lx; ly >= 0; ly--) {
+            const int lz = l - lx - ly;
+            if (k == idx) {
+                int p = 1;
+                if (lx & 1) p *= sx;
+                if (ly & 1) p *= sy;
+                if (lz & 1) p *= sz;
+                return p;
+            }
+            k++;
+        }
+    return 0;
+}
+
+void gdft_pg_soao_free(gdft_soao *so) {
+    if (!so)
+        return;
+    free(so->U_so);
+    free(so->ao_perm);
+    free(so->ao_sign);
+    free(so->atm_orbit);
+    free(so->rep_atm);
+    free(so->orb_mult);
+    memset(so, 0, sizeof(*so));
+}
+
+int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const int *bas,
+    const int64_t *ao_offs, int64_t nao, int cart, const double *S_d, const gdft_blas *bl,
+    double tol, gdft_soao *so) {
+    memset(so, 0, sizeof(*so));
+    so->nirr = 1;
+    so->nao = nao;
+    so->blk_off[0] = 0;
+    so->blk_off[1] = nao;
+    so->blk_n[0] = nao;
+    if (natm <= 1 || nao <= 1 || !z || !xyz || !bas || !ao_offs || !S_d || !bl)
+        return 0;
+
+    gdft_pg pg;
+    if (gdft_pg_find(natm, z, xyz, bl, tol, &pg) != 0 || pg.nabel <= 1)
+        return 0;
+    gdft_pg_orb orb;
+    if (gdft_pg_orbits(natm, z, xyz, bl, tol, &orb) != 0 || orb.nabel <= 1) {
+        gdft_pg_orbits_free(&orb);
+        return 0;
+    }
+    const int nabel = orb.nabel;
+    char names[GDFT_PG_ABEL][4];
+    int chi[GDFT_PG_ABEL][GDFT_PG_ABEL];
+    if (gdft_pg_irreps(&pg, names, chi) != nabel) {
+        gdft_pg_orbits_free(&orb);
+        return 0;
+    }
+
+    /* Verify all Abelian ops are axis-aligned reflections/inversions in the molecular frame */
+    int sg[GDFT_PG_ABEL][3];
+    for (int g = 0; g < nabel; g++) {
+        const double *R = orb.r_mat + g * 9;
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++) {
+                if (i == j) {
+                    if (fabs(fabs(R[3 * i + j]) - 1.0) > 1e-7) {
+                        gdft_pg_orbits_free(&orb);
+                        return 0;
+                    }
+                    sg[g][i] = R[3 * i + j] > 0.0 ? 1 : -1;
+                } else if (fabs(R[3 * i + j]) > 1e-7) {
+                    gdft_pg_orbits_free(&orb);
+                    return 0;
+                }
+            }
+    }
+
+    /* Map each atom to its first shell index and shell count */
+    int *atm_sh0 = malloc((size_t)natm * sizeof(int));
+    int *atm_nsh = calloc((size_t)natm, sizeof(int));
+    int64_t *ao_perm = malloc((size_t)(nabel * nao) * sizeof(int64_t));
+    signed char *ao_sign = malloc((size_t)(nabel * nao) * sizeof(signed char));
+    if (!atm_sh0 || !atm_nsh || !ao_perm || !ao_sign) {
+        free(atm_sh0); free(atm_nsh); free(ao_perm); free(ao_sign);
+        gdft_pg_orbits_free(&orb);
+        return 0;
+    }
+    for (int a = 0; a < natm; a++)
+        atm_sh0[a] = -1;
+    for (int s = 0; s < nsh; s++) {
+        const int a = bas[s * 8 + 0];
+        if (a < 0 || a >= natm) {
+            free(atm_sh0); free(atm_nsh); free(ao_perm); free(ao_sign);
+            gdft_pg_orbits_free(&orb);
+            return 0;
+        }
+        if (atm_sh0[a] < 0)
+            atm_sh0[a] = s;
+        atm_nsh[a]++;
+    }
+
+    /* Build signed AO permutation for every Abelian op g */
+    int ok = 1;
+    for (int g = 0; g < nabel && ok; g++) {
+        for (int s = 0; s < nsh && ok; s++) {
+            const int a = bas[s * 8 + 0];
+            const int l = bas[s * 8 + 1];
+            const int nctr = bas[s * 8 + 3];
+            const int b = orb.perm[g * natm + a];
+            const int local_s = s - atm_sh0[a];
+            if (b < 0 || b >= natm || local_s < 0 || local_s >= atm_nsh[b]) {
+                ok = 0;
+                break;
+            }
+            const int sb = atm_sh0[b] + local_s;
+            if (bas[sb * 8 + 1] != l || bas[sb * 8 + 3] != nctr) {
+                ok = 0;
+                break;
+            }
+            const int64_t off_a = ao_offs[s], off_b = ao_offs[sb];
+            const int64_t nf = (ao_offs[s + 1] - off_a) / (nctr > 0 ? nctr : 1);
+            if (ao_offs[sb + 1] - off_b != nctr * nf || l > 4) {
+                ok = 0;
+                break;
+            }
+            for (int c = 0; c < nctr; c++)
+                for (int64_t m = 0; m < nf; m++) {
+                    const int sh_cart = cart || (l >= 2 && nf == (int64_t)((l + 1) * (l + 2) / 2));
+                    const int par = sh_cart ? ao_cart_parity(l, (int)m, sg[g][0], sg[g][1], sg[g][2])
+                                         : ao_sph_parity(l, (int)m, sg[g][0], sg[g][1], sg[g][2]);
+                    if (par == 0) {
+                        ok = 0;
+                        break;
+                    }
+                    const int64_t mu = off_a + c * nf + m;
+                    const int64_t nu = off_b + c * nf + m;
+                    ao_perm[g * nao + mu] = nu;
+                    ao_sign[g * nao + mu] = (signed char)par;
+                }
+        }
+    }
+    free(atm_sh0);
+    free(atm_nsh);
+
+    /* Exact algebraic self-verification: D_g^T S D_g == S to < 1e-10 */
+    if (ok) {
+        double max_s_err = 0.0;
+        for (int g = 1; g < nabel && ok; g++) {
+            const int64_t *pg_ao = ao_perm + g * nao;
+            const signed char *sg_ao = ao_sign + g * nao;
+            for (int64_t i = 0; i < nao; i++) {
+                const int64_t pi = pg_ao[i];
+                const double si = (double)sg_ao[i];
+                for (int64_t j = 0; j <= i; j++) {
+                    const double d = fabs(S_d[pi * nao + pg_ao[j]] * si * (double)sg_ao[j] - S_d[i * nao + j]);
+                    if (d > max_s_err)
+                        max_s_err = d;
+                }
+            }
+        }
+        if (max_s_err > 1e-9)
+            ok = 0;
+    }
+
+    if (!ok) {
+        free(ao_perm);
+        free(ao_sign);
+        gdft_pg_orbits_free(&orb);
+        return 0;
+    }
+
+    /* Build orthonormal SOAO matrix U_so (nao, nao), column-blocked by Abelian irrep */
+    double *U_so = calloc((size_t)(nao * nao), sizeof(double));
+    unsigned char *seen = calloc((size_t)nao, 1);
+    double *vec = malloc((size_t)nao * sizeof(double));
+    if (!U_so || !seen || !vec) {
+        free(U_so); free(seen); free(vec); free(ao_perm); free(ao_sign);
+        gdft_pg_orbits_free(&orb);
+        return 0;
+    }
+
+    int64_t col = 0;
+    for (int r = 0; r < nabel; r++) {
+        so->blk_off[r] = col;
+        memset(seen, 0, (size_t)nao);
+        for (int64_t mu = 0; mu < nao; mu++) {
+            if (seen[mu])
+                continue;
+            /* Mark entire AO orbit of mu */
+            int64_t orb_ao[GDFT_PG_ABEL];
+            int norb = 0;
+            for (int g = 0; g < nabel; g++) {
+                const int64_t nu = ao_perm[g * nao + mu];
+                if (!seen[nu]) {
+                    seen[nu] = 1;
+                    orb_ao[norb++] = nu;
+                }
+            }
+            /* Project mu onto irrep r: v = sum_g chi[r][g] * sign_g(mu) * e_{perm_g(mu)} */
+            for (int k = 0; k < norb; k++)
+                vec[orb_ao[k]] = 0.0;
+            for (int g = 0; g < nabel; g++) {
+                const int64_t nu = ao_perm[g * nao + mu];
+                vec[nu] += (double)(chi[r][g] * (int)ao_sign[g * nao + mu]);
+            }
+            double n2 = 0.0;
+            for (int k = 0; k < norb; k++)
+                n2 += vec[orb_ao[k]] * vec[orb_ao[k]];
+            if (n2 > 1e-8) {
+                const double inv = 1.0 / sqrt(n2);
+                if (col < nao) {
+                    for (int k = 0; k < norb; k++)
+                        U_so[orb_ao[k] * nao + col] = vec[orb_ao[k]] * inv;
+                    col++;
+                }
+            }
+        }
+        so->blk_n[r] = col - so->blk_off[r];
+    }
+    so->blk_off[nabel] = col;
+    free(seen);
+    free(vec);
+
+    if (col != nao) {
+        free(U_so); free(ao_perm); free(ao_sign);
+        gdft_pg_orbits_free(&orb);
+        so->nirr = 1;
+        so->blk_off[0] = 0;
+        so->blk_off[1] = nao;
+        so->blk_n[0] = nao;
+        return 0;
+    }
+
+    so->nirr = nabel;
+    memcpy(so->chi, chi, sizeof(chi));
+    so->U_so = U_so;
+    so->ao_perm = ao_perm;
+    so->ao_sign = ao_sign;
+    so->natm = natm;
+    so->nu = (int)orb.nu;
+    so->atm_orbit = malloc((size_t)natm * sizeof(int));
+    so->rep_atm = malloc((size_t)orb.nu * sizeof(int));
+    so->orb_mult = calloc((size_t)orb.nu, sizeof(int));
+    if (so->atm_orbit && so->rep_atm && so->orb_mult) {
+        memcpy(so->atm_orbit, orb.atm_orbit, (size_t)natm * sizeof(int));
+        memcpy(so->rep_atm, orb.rep_atm, (size_t)orb.nu * sizeof(int));
+        for (int a = 0; a < natm; a++)
+            so->orb_mult[orb.atm_orbit[a]]++;
+    }
+    gdft_pg_orbits_free(&orb);
+    return 0;
+}
+
+void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out) {
+    if (!so || !in || !out || so->nirr <= 1 || !so->ao_perm || !so->ao_sign) {
+        if (in && out && in != out && so)
+            memcpy(out, in, (size_t)(so->nao * so->nao) * sizeof(double));
+        return;
+    }
+    const int64_t n = so->nao;
+    const int ng = so->nirr;
+    const double inv_g = 1.0 / (double)ng;
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            double s = 0.0;
+            for (int g = 0; g < ng; g++) {
+                const int64_t pi = so->ao_perm[g * n + i];
+                const int64_t pj = so->ao_perm[g * n + j];
+                const int sgn = (int)so->ao_sign[g * n + i] * (int)so->ao_sign[g * n + j];
+                s += (double)sgn * in[pi * n + pj];
+            }
+            out[i * n + j] = s * inv_g;
+        }
+    }
+}
