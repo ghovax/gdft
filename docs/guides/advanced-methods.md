@@ -19,7 +19,7 @@ H  0.000000  0.757200 -0.469200
 H  0.000000 -0.757200 -0.469200
 ```
 
-**How the outer loop works:** In each outer iteration, `g16` converges the Kohn-Sham SCF, integrates the Becke isodensity molecular volume ($\rho > 10^{-3}\text{ e/bohr}^3$), evaluates the static RPA dielectric constant $\varepsilon_\infty$, updates the screened-exchange mixing weights and range-separation parameter $\omega$, and repeats until $\varepsilon_\infty$ converges. The log prints a summary line containing `outer`, `conv`, `eps_inf`, `eps_sos`, `vol`, `omega`, `hyb_x`, and `hyb_lr`.
+**How the outer loop works:** In each outer iteration, `g16` converges the Kohn-Sham SCF, integrates the Becke isodensity molecular volume ($\rho > 10^{-3}\text{ e/bohr}^3$), evaluates the static RPA dielectric constant $\varepsilon_\infty$, updates the screened-exchange mixing weights and range-separation parameter $\omega$, and repeats until $\varepsilon_\infty$ converges. The log prints a Gaussian-styled `Dielectric-Dependent Hybrid` summary block reporting the outer iteration count, convergence status (`Yes`/`No`), molecular volume in `Bohr**3`, static RPA and SOS dielectric constants, range-separation parameter in `Bohr**-1`, and short-range and long-range Hartree-Fock exchange fractions.
 
 ### Custom Hybrid and Double-Hybrid Mixing with `IOp`
 

@@ -247,10 +247,15 @@ static int run_driver(const gjf_job *in, const gdft_job *job, const g16_func *fu
         gdft_ddh_res dres = { 0 };
         const int st = gdft_ddh_run(job, &dopt, &dres, res);
         if (!st && log && log->out) {
-            fprintf(log->out,
-                " Shimazaki DDH (%s): outer=%d conv=%d eps_inf=%9.5f eps_sos=%9.5f vol=%10.4f bohr^3 omega=%.5f hyb_x=%.5f hyb_lr=%.5f\n",
-                g16_func_name(in->func), dres.outer_iters, dres.converged, dres.eps_inf, dres.eps_sos, dres.volume,
-                dres.omega, dres.hyb_x, dres.hyb_lr);
+            fprintf(log->out, " Dielectric-Dependent Hybrid (%s) Summary:\n", g16_func_name(in->func));
+            fprintf(log->out, "   Outer iterations               = %12d (Converged: %s)\n",
+                dres.outer_iters, dres.converged ? "Yes" : "No");
+            fprintf(log->out, "   Molecular volume               = %12.4f Bohr**3\n", dres.volume);
+            fprintf(log->out, "   Dielectric constant (RPA)      = %12.6f\n", dres.eps_inf);
+            fprintf(log->out, "   Dielectric constant (SOS, q=0) = %12.6f\n", dres.eps_sos);
+            fprintf(log->out, "   Range-separation omega         = %12.6f Bohr**-1\n", dres.omega);
+            fprintf(log->out, "   Short-range HF exchange        = %12.6f\n", dres.hyb_x);
+            fprintf(log->out, "   Long-range HF exchange         = %12.6f\n", dres.hyb_lr);
         }
         return st;
     }
@@ -581,17 +586,20 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
                     spec->nbo_b_occ[b]);
         }
         if (in->prop_flags & GDFT_PROP_DIEL) {
-            fprintf(out, " Shimazaki Static Dielectric Function (RPA, q=0.001 bohr^-1):\n");
-            fprintf(out, "   Molecular Volume (rho > 1e-3) = %12.5f bohr^3\n", spec->diel_volume);
-            fprintf(out, "   Isotropic eps_inf (RPA)       = %12.6f\n", spec->diel_eps_inf);
-            fprintf(out, "   Isotropic eps_inf (SOS q->0)  = %12.6f\n", spec->diel_eps_sos);
+            fprintf(out, " Static Dielectric Function (RPA, q = 0.001 Bohr**-1):\n");
+            fprintf(out, "   Molecular volume               = %12.5f Bohr**3\n", spec->diel_volume);
+            fprintf(out, "   Dielectric constant (RPA)      = %12.6f\n", spec->diel_eps_inf);
+            fprintf(out, "   Dielectric constant (SOS, q=0) = %12.6f\n", spec->diel_eps_sos);
+            fprintf(out, " Atomic Dielectric Contributions:\n");
             for (int a = 0; a < in->natm && a < 512; a++)
-                fprintf(out, "   Atom %4d  %-2s   eps_a = %10.5f\n",
+                fprintf(out, " %4d  %-2s   %10.5f\n",
                     a + 1, g16_symbol(in->z[a]), spec->diel_eps_atm[a]);
         }
         if (in->prop_flags & GDFT_PROP_BOYS) {
-            fprintf(out, " Foster-Boys Orbital Localization (nocc=%d, sweeps=%d, L=%.6f bohr^2):\n",
-                spec->boys_nocc, spec->boys_iters, spec->boys_spread);
+            fprintf(out, " Foster-Boys Orbital Localization:\n");
+            fprintf(out, "   Occupied orbitals              = %12d\n", spec->boys_nocc);
+            fprintf(out, "   Jacobi sweeps                  = %12d\n", spec->boys_iters);
+            fprintf(out, "   Localization spread            = %12.6f Bohr**2\n", spec->boys_spread);
             for (int i = 0; i < spec->boys_nocc && i < 512; i++) {
                 if (spec->boys_ncent[i] >= 2)
                     fprintf(out, "   LMO %4d: BD (%2s%d - %2s%d)\n", i + 1,
