@@ -1,0 +1,16 @@
+#pragma once
+/* Unified public C interface of libpgauss: one header per module under pgauss/. */
+#include "pgauss/pg_mem.h"
+#include "pgauss/pg_val.h"
+#include "pgauss/pg_re.h"
+#include "pgauss/pg_text.h"
+#include "pgauss/pg_la.h"
+#include "pgauss/pg_mol.h"
+#include "pgauss/pg_route.h"
+#include "pgauss/pg_inp.h"
+#include "pgauss/pg_log.h"
+#include "pgauss/pg_ckpt.h"
+#include "pgauss/pg_cube.h"
+#include "pgauss/pg_npz.h"
+#include "pgauss/pg_num.h"
+#include "pgauss/pg_sym.h"

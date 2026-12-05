@@ -27,6 +27,7 @@
 | `core/gbs.c` | Reader of Gaussian general basis input; the shipped sets live in `basis/` |
 | `trc/` | Opt-in span and counter tracer with Perfetto JSON export |
 | `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint |
+| `pgauss/` | Native arena-backed C11 parsers (`core/`, `chem/`, `ckpt/`, `inp/`, `log/`, `sym/`, `data/pgauss/`) for Gaussian logs, formatted checkpoints, cubes, `.npz` archives, `.gjf` inputs, route lines, GIC formulas, Molfiles/SDFs, and orbital/point-group symmetry |
 | `scf/excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, and excited-state gradients |
 | `geom/geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
 | `analysis/{diel,boys,coupling,gmo}.c` | Shimazaki RPA dielectric function and DDH parameterization, Foster-Boys localization, DIPRO fragment electronic coupling, and GMO fragment kernels |

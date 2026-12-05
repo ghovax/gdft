@@ -1,0 +1,14 @@
+# Generic numbered tables, tried last
+
+[[rule]]
+id = "hessian-update"
+start = '\s+(?:\d+\s+){0,4}\d+\s*$'
+rows = '\s*(?:ITU=.*|[A-Z]{1,2}\d+\s+(?:-?\d+\.\d+\s*)+|\s+(?:\d+\s+){0,4}\d+\s*)$'
+ignore = "trace"
+
+[[rule]]
+id = "hessian-eigenvectors"
+start = '\s+(?:[A-Z]{1,2}\d+\s*){1,5}$'
+rows = '\s+(?:\d+\s+(?:-?\d+\.\d+\s*)+|(?:[A-Z]{1,2}\d+\s*){1,5}|[A-Z]{1,2}\d+\s+(?:-?\d+\.\d+\s*)+)$'
+ignore = "trace"
+

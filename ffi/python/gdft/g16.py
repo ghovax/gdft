@@ -12,13 +12,12 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
+from . import pgauss as _pgauss
 from ._bridge import ANG_PER_BOHR, ELEMENTS, require_lib_g16
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 
 _DISP_NAMES = {1: "gd3", 2: "gd3bj", 3: "gd4"}
-_RE_SCF_DONE = re.compile(r"SCF Done:\s+E\([^)]+\)\s*=\s*([+-]?\d+\.\d+(?:[Ee][+-]?\d+)?)")
-_RE_FREQ_LINE = re.compile(r"^\s*Frequencies\s+--\s+(.+)$", re.MULTILINE)
 _RE_ROUTE_METHOD = re.compile(r"^#[PNTpnTt]?\s+([A-Za-z0-9_+-]+)(?:/([A-Za-z0-9_()*+,-]+))?")
 
 
@@ -359,6 +358,13 @@ class G16Result:
     e_tot: float | None = None
     converged: bool = False
     frequencies: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    _parsed: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+
+    def parse(self) -> dict[str, Any]:
+        """Parse the Gaussian log text with the compiled C11 pgauss parser."""
+        if self._parsed is None:
+            self._parsed = _pgauss.parse_log(self.log)
+        return self._parsed
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this G16Result into a JSON-compatible dictionary."""
@@ -399,21 +405,26 @@ class G16Result:
 
 
 def _make_result(job: G16Job, log: str) -> G16Result:
-    scf_matches = _RE_SCF_DONE.findall(log)
-    e_tot = float(scf_matches[-1]) if scf_matches else None
-    freqs: list[float] = []
-    for m in _RE_FREQ_LINE.findall(log):
-        for tok in m.split():
-            try:
-                freqs.append(float(tok))
-            except ValueError:
-                pass
+    parsed = _pgauss.parse_log(log)
+    jobs = parsed.get("jobs") or []
+    last_job = jobs[-1] if jobs else {}
+    energies = last_job.get("energies") or []
+    e_tot: float | None = None
+    for entry in reversed(energies):
+        val = entry.get("energy")
+        if val is not None:
+            e_tot = float(val)
+            break
+    status_state = (parsed.get("status") or {}).get("state")
+    converged = bool(status_state == "complete" or last_job.get("normal_termination"))
+    freqs = last_job.get("frequencies") or []
     return G16Result(
         job=job,
         log=log,
         e_tot=e_tot,
-        converged="Normal termination of Gaussian 16" in log,
+        converged=converged,
         frequencies=np.asarray(freqs, dtype=np.float64),
+        _parsed=parsed,
     )
 
 

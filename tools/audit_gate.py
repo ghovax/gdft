@@ -213,7 +213,13 @@ def check_disk_writes_in_tests(root: Path = ROOT) -> CheckResult:
     """Check tests/ for unisolated disk/.chk writes, fopen('w'), or shell rm commands."""
     rm_fopen = re.compile(r'\brm\s+-[rf]|\bfopen\s*\([^,]+,\s*"w')
     chk_file = re.compile(r'["\'][^"\']*\.chk\b')
-    parser_only = {"tests/app/test_gjf.c", "tests/app/test_fuzz_gjf.c"}
+    parser_only = {
+        "tests/app/test_gjf.c",
+        "tests/app/test_fuzz_gjf.c",
+        "tests/pgauss/test_inp.c",
+        "tests/pgauss/test_log.c",
+        "tests/pgauss/test_route.c",
+    }
     hits: list[str] = []
     tdir = root / "tests"
     if tdir.exists():
@@ -616,12 +622,7 @@ def check_pgauss_roundtrip(
     pgauss_bin: str | None = None,
 ) -> CheckResult:
     """Verify build/g16 log parses with state=complete in live pgauss when installed."""
-    pg = Path(
-        pgauss_bin
-        or os.environ.get(
-            "PGAUSS_BIN", "$HOME/Developer/pgauss/build/pgauss"
-        )
-    )
+    pg = Path(pgauss_bin or os.environ.get("PGAUSS_BIN", str(root / "build/pgauss")))
     g16 = root / g16_bin
     if not pg.exists() or not g16.exists():
         return CheckResult(
@@ -2124,11 +2125,7 @@ def run_audit(
 
     for ar in run_api_audit(root):
         results.append(CheckResult(ar.name, ar.status, ar.summary, list(ar.details)))
-    pg = Path(
-        os.environ.get(
-            "PGAUSS_BIN", "$HOME/Developer/pgauss/build/pgauss"
-        )
-    )
+    pg = Path(os.environ.get("PGAUSS_BIN", str(root / "build/pgauss")))
     if pg.exists():
         results.append(check_pgauss_roundtrip(root))
     if include_analyzer:

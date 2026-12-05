@@ -182,27 +182,49 @@ def generate() -> str:
         if sm:
             sname = sm.group(3)
             structs.add(sname)
-            struct_bodies[sname] = sm.group(2)
+            if "union" not in sm.group(2):
+                struct_bodies[sname] = sm.group(2)
             continue
         om = re.match(r"^typedef\s+struct\s+\w+\s+(\w+)\s*;$", d)
         if om:
             structs.add(om.group(1))
             continue
 
+    def split_args(s: str) -> list[str]:
+        out, cur, depth = [], [], 0
+        for ch in s:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif ch == "," and depth == 0:
+                out.append("".join(cur).strip())
+                cur = []
+                continue
+            cur.append(ch)
+        if cur:
+            out.append("".join(cur).strip())
+        return out
+
     for d in decls:
         if d.startswith(("typedef ", "struct ", "enum ")):
             continue
         # Function prototype
-        pm = re.match(r"^(?:extern\s+)?(.*?)(\b(?:gdft|g16|gjf)_\w+)\s*\((.*)\)\s*;$", d, re.DOTALL)
+        pm = re.match(r"^(?:extern\s+)?(.*?)(\b(?:gdft|g16|gjf|pg)_\w+)\s*\((.*)\)\s*;$", d, re.DOTALL)
         if not pm:
             continue
         ret_t = clean_type(pm.group(1))
         fname = pm.group(2)
         args_s = pm.group(3).strip()
+        if "..." in args_s:
+            continue
         arg_types = []
         if args_s and args_s != "void":
-            for a in args_s.split(","):
+            for a in split_args(args_s):
                 a = a.strip()
+                if "(*" in a:
+                    arg_types.append("ctypes.c_void_p")
+                    continue
                 # Strip parameter name if present
                 am = re.match(r"^(.*?)(\b\w+)(\s*\[[^\]]*\])?$", a)
                 if am and not a.endswith("*"):

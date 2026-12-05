@@ -31,3 +31,4 @@
 #include "gdft/gdft_xc.h"
 #include "gdft_drv.h"
 #include "gdft/gdft_api.h"
+#include "pgauss.h"
