@@ -933,9 +933,23 @@ void gdft_trans_far(const int64_t *bnds, int64_t ntgt, const int64_t *srcs, cons
     }
 }
 
+static void *fmm_alloc64(size_t bytes) {
+    void *p = NULL;
+    if (posix_memalign(&p, 64, bytes ? bytes : 64))
+        return NULL;
+    return p;
+}
+
+static void *fmm_zalloc64(size_t bytes) {
+    void *p = fmm_alloc64(bytes);
+    if (p && bytes)
+        memset(p, 0, bytes);
+    return p;
+}
+
 static int64_t marij_build_comps(int64_t lmax, int64_t **out_comp) {
     const int64_t cnt = (lmax + 1) * (lmax + 2) * (lmax + 3) / 6;
-    int64_t *c = malloc((size_t)(cnt * 3) * sizeof(int64_t));
+    int64_t *c = fmm_alloc64((size_t)(cnt * 3) * sizeof(int64_t));
     if (!c)
         return -1;
     int64_t idx = 0;
@@ -988,13 +1002,13 @@ int gdft_fmm_marij_init(gdft_marij *mj, int64_t natm, const double *xyz, const d
         gdft_fmm_marij_free(mj);
         return -1;
     }
-    mj->tlo = malloc((size_t)(3 * mj->ntens) * sizeof(int64_t));
-    mj->tld = malloc((size_t)mj->ntens * sizeof(int64_t));
-    mj->sum_idx = malloc((size_t)(mj->ncomp * mj->ncomp) * sizeof(int64_t));
-    mj->parity = malloc((size_t)mj->ncomp * sizeof(double));
-    mj->extents = malloc((size_t)natm * sizeof(double));
-    mj->far_bnds = calloc((size_t)(natm + 1), sizeof(int64_t));
-    mj->atom_xyz = malloc((size_t)(3 * natm) * sizeof(double));
+    mj->tlo = fmm_alloc64((size_t)(3 * mj->ntens) * sizeof(int64_t));
+    mj->tld = fmm_alloc64((size_t)mj->ntens * sizeof(int64_t));
+    mj->sum_idx = fmm_alloc64((size_t)(mj->ncomp * mj->ncomp) * sizeof(int64_t));
+    mj->parity = fmm_alloc64((size_t)mj->ncomp * sizeof(double));
+    mj->extents = fmm_alloc64((size_t)natm * sizeof(double));
+    mj->far_bnds = fmm_zalloc64((size_t)(natm + 1) * sizeof(int64_t));
+    mj->atom_xyz = fmm_alloc64((size_t)(3 * natm) * sizeof(double));
     if (!mj->tlo || !mj->tld || !mj->sum_idx || !mj->parity || !mj->extents || !mj->far_bnds || !mj->atom_xyz) {
         gdft_fmm_marij_free(mj);
         return -1;
@@ -1037,7 +1051,7 @@ int gdft_fmm_marij_init(gdft_marij *mj, int64_t natm, const double *xyz, const d
     mj->far_bnds[natm] = nfar;
     mj->n_far_pairs = nfar;
     if (nfar > 0) {
-        mj->far_srcs = malloc((size_t)nfar * sizeof(int64_t));
+        mj->far_srcs = fmm_alloc64((size_t)nfar * sizeof(int64_t));
         if (!mj->far_srcs) {
             gdft_fmm_marij_free(mj);
             return -1;

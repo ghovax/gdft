@@ -949,8 +949,10 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             }
             free(fld), free(erho), free(esig), free(etau), free(exc), free(vr), free(vs), free(vt);
         }
+
         if (!status && natm > 1) {
-            /* Enforce exact symmetry and translational invariance on the combined XC Hessian. */
+            /* Komornicki-Fitzgerald exact translational invariance on the complete XC Hessian
+             * (basis derivatives + Becke/SSF weight derivatives): H_AA = -sum_{B!=A} H_AB. */
             for (int A = 0; A < natm; A++)
                 for (int B = A + 1; B < natm; B++)
                     for (int a = 0; a < 3; a++)
@@ -961,27 +963,16 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
                             hess[iab] = v;
                             hess[iba] = v;
                         }
-            const double inv_n = 1.0 / (double)natm;
-            double *rsum = calloc((size_t)(9 * natm), sizeof(double));
-            if (rsum) {
-                double tsum[9] = { 0 };
-                for (int A = 0; A < natm; A++)
-                    for (int B = 0; B < natm; B++)
-                        for (int a = 0; a < 3; a++)
-                            for (int b = 0; b < 3; b++) {
-                                const double v = hess[((A * natm + B) * 3 + a) * 3 + b];
-                                rsum[(A * 3 + a) * 3 + b] += v;
-                                tsum[a * 3 + b] += v;
-                            }
-                for (int A = 0; A < natm; A++)
-                    for (int B = 0; B < natm; B++)
-                        for (int a = 0; a < 3; a++)
-                            for (int b = 0; b < 3; b++)
-                                hess[((A * natm + B) * 3 + a) * 3 + b]
-                                    += -inv_n * (rsum[(A * 3 + a) * 3 + b] + rsum[(B * 3 + b) * 3 + a])
-                                    + inv_n * inv_n * tsum[a * 3 + b];
-                free(rsum);
-            }
+            for (int A = 0; A < natm; A++)
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        double sum = 0.0;
+                        for (int B = 0; B < natm; B++) {
+                            if (B != A)
+                                sum += hess[((A * natm + B) * 3 + a) * 3 + b];
+                        }
+                        hess[((A * natm + A) * 3 + a) * 3 + b] = -sum;
+                    }
         }
         if (!status) {
             for (int e = 0; e < 9 * natm * natm; e++)

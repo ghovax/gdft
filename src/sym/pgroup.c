@@ -1234,6 +1234,13 @@ void gdft_pg_soao_free(gdft_soao *so) {
     memset(so, 0, sizeof(*so));
 }
 
+static void *pg_zalloc64(size_t bytes) {
+    void *p = pg_alloc64(bytes);
+    if (p && bytes)
+        memset(p, 0, bytes);
+    return p;
+}
+
 int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const int *bas,
     const int64_t *ao_offs, int64_t nao, int cart, const double *S_d, const gdft_blas *bl,
     double tol, gdft_soao *so) {
@@ -1282,10 +1289,10 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
     }
 
     /* Map each atom to its first shell index and shell count */
-    int *atm_sh0 = malloc((size_t)natm * sizeof(int));
-    int *atm_nsh = calloc((size_t)natm, sizeof(int));
-    int64_t *ao_perm = malloc((size_t)(nabel * nao) * sizeof(int64_t));
-    signed char *ao_sign = malloc((size_t)(nabel * nao) * sizeof(signed char));
+    int *atm_sh0 = pg_alloc64((size_t)natm * sizeof(int));
+    int *atm_nsh = pg_zalloc64((size_t)natm * sizeof(int));
+    int64_t *ao_perm = pg_alloc64((size_t)(nabel * nao) * sizeof(int64_t));
+    signed char *ao_sign = pg_alloc64((size_t)(nabel * nao) * sizeof(signed char));
     if (!atm_sh0 || !atm_nsh || !ao_perm || !ao_sign) {
         free(atm_sh0); free(atm_nsh); free(ao_perm); free(ao_sign);
         gdft_pg_orbits_free(&orb);
@@ -1376,9 +1383,9 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
     }
 
     /* Build orthonormal SOAO matrix U_so (nao, nao), column-blocked by Abelian irrep */
-    double *U_so = calloc((size_t)(nao * nao), sizeof(double));
-    unsigned char *seen = calloc((size_t)nao, 1);
-    double *vec = malloc((size_t)nao * sizeof(double));
+    double *U_so = pg_zalloc64((size_t)(nao * nao) * sizeof(double));
+    unsigned char *seen = pg_zalloc64((size_t)nao);
+    double *vec = pg_alloc64((size_t)nao * sizeof(double));
     if (!U_so || !seen || !vec) {
         free(U_so); free(seen); free(vec); free(ao_perm); free(ao_sign);
         gdft_pg_orbits_free(&orb);
@@ -1444,9 +1451,9 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
     so->ao_sign = ao_sign;
     so->natm = natm;
     so->nu = (int)orb.nu;
-    so->atm_orbit = malloc((size_t)natm * sizeof(int));
-    so->rep_atm = malloc((size_t)orb.nu * sizeof(int));
-    so->orb_mult = calloc((size_t)orb.nu, sizeof(int));
+    so->atm_orbit = pg_alloc64((size_t)natm * sizeof(int));
+    so->rep_atm = pg_alloc64((size_t)orb.nu * sizeof(int));
+    so->orb_mult = pg_zalloc64((size_t)orb.nu * sizeof(int));
     if (so->atm_orbit && so->rep_atm && so->orb_mult) {
         memcpy(so->atm_orbit, orb.atm_orbit, (size_t)natm * sizeof(int));
         memcpy(so->rep_atm, orb.rep_atm, (size_t)orb.nu * sizeof(int));
