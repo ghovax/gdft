@@ -368,7 +368,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     # job setup, checkpoint reuse and step execution, shared by the g16 binary, shared library and driver test
     add_library(gdft_app_obj OBJECT app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c
         app/g16/berny.c app/g16/archive.c app/g16/basis.c app/g16/tdlog.c
-        app/g16/mixed.c app/g16/freq.c)
+        app/g16/mixed.c app/g16/freq.c app/g16/api_exec.c)
     set_target_properties(gdft_app_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
     set(G16_GEN "${CMAKE_CURRENT_BINARY_DIR}/gen")
     add_custom_target(g16_build_id BYPRODUCTS "${G16_GEN}/build_id.h"
@@ -417,6 +417,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         COMMAND "${GDFT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
         DEPENDS
           "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_api.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/app/g16/g16.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
         COMMENT "Generating Python FFI bindings (ffi/python/gdft/_ffi.py)"
@@ -426,6 +427,11 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     add_executable(gdft_g16 "app/g16/main.c")
     set_target_properties(gdft_g16 PROPERTIES OUTPUT_NAME g16)
     target_link_libraries(gdft_g16 PRIVATE gdft_app)
+    add_executable(test_api "tests/drv/test_api.c")
+    target_include_directories(test_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+    target_link_libraries(test_api PRIVATE gdft_app)
+    add_test(NAME test_api COMMAND test_api)
+    set_tests_properties(test_api PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     # twin of tests/drv/mp2/test_mp2_parts.py: the library and front end with mp2.c replaced by a copy that records its stages, as a
     # test and as the library the oracle loads
     if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/mp2/test_mp2_parts.c")
