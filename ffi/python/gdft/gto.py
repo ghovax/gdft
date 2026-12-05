@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import json
 from typing import Any
 
 import numpy as np
@@ -431,6 +432,37 @@ class Mole:
     def Opt(self, **kwargs: Any) -> Any:
         mf = self.RHF() if self.spin == 0 else self.UHF()
         return mf.Optimizer(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this Mole into a JSON-compatible dictionary."""
+        self._ensure_built()
+        return {
+            "atom": [
+                [self.atom_symbol(i), [float(c) for c in self.atom_coords(unit="Angstrom")[i]]]
+                for i in range(self.natm)
+            ],
+            "basis": self.basis,
+            "charge": int(self.charge),
+            "spin": int(self.spin),
+            "unit": "Angstrom",
+            "symmetry": bool(self.symmetry),
+            "cart": bool(self.cart),
+            "ecp": self.ecp,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Mole:
+        """Reconstruct and build a Mole from a dictionary created by to_dict()."""
+        return cls(**d).build()
+
+    def to_json(self) -> str:
+        """Serialize this Mole to a JSON string."""
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_json(cls, payload: str) -> Mole:
+        """Deserialize and build a Mole from a JSON string."""
+        return cls.from_dict(json.loads(payload))
 
 
 def M(**kwargs: Any) -> Mole:

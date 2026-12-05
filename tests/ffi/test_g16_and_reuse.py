@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import pathlib as P
+import pickle
 import sys
 
 import numpy as np
@@ -66,3 +68,68 @@ def test_custom_scan_zero_waste_wfn_reuse() -> None:
     assert abs(energies[-1] - mf_cold.e_tot) < 1e-8
     assert warm_iters[-1] <= mf_cold.iters
     assert np.all(np.isfinite(energies))
+
+
+def test_g16_structured_configure_copy_and_from_mol() -> None:
+    """Parse into a mutable G16Job, edit structured options, clone, validate, and run."""
+    gjf = "#P HF/STO-3G SP\n\nh2 structured\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n"
+    job = g16.parse(gjf)
+    assert job.method == "HF"
+    assert job.basis.upper() == "STO-3G"
+    assert not job.freq
+
+    # Mutate structured options and clone with overrides
+    job.configure(method="B3LYP", basis="def2-svp", freq=True, nproc=2)
+    assert job.freq is True
+    assert "Freq" in job.to_gjf()
+    assert "%NProcShared=2" in job.to_gjf()
+
+    res = job.validate().run()
+    assert res.converged is True
+    assert res.e_tot is not None and np.isfinite(res.e_tot)
+    assert res.frequencies.size == 1 and res.frequencies[0] > 3000.0
+
+    # Construct directly from gdft.gto.Mole and clone with solvation
+    mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    j_mol = g16.G16Job.from_mol(mol, method="HF", nproc=2)
+    j_solv = j_mol.copy(solvent="water", scrf="iefpcm")
+    r_gas = j_mol.run()
+    r_solv = g16.run(j_solv)
+    assert r_gas.converged and r_solv.converged
+    assert r_gas.e_tot is not None and r_solv.e_tot is not None
+    assert "SCRF=(IEFPCM,Solvent=water)" in j_solv.to_gjf()
+
+    # Unknown configuration key fails loud
+    with pytest.raises(GDFTValidationError):
+        job.configure(not_a_real_option=123)
+
+
+def test_serialization_json_and_pickle() -> None:
+    """Verify Mole, SCF, WorkflowResult, G16Job, and G16Result are fully JSON- and pickle-serializable."""
+    mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    mol_rt = gto.Mole.from_json(mol.to_json())
+    assert mol_rt.natm == mol.natm
+    assert np.allclose(mol_rt.atom_coords(unit="Bohr"), mol.atom_coords(unit="Bohr"))
+    assert pickle.loads(pickle.dumps(mol)).natm == mol.natm
+
+    mf = scf.RHF(mol, nthreads=2).run()
+    mf_data = json.loads(mf.to_json())
+    assert mf_data["converged"] is True
+    assert abs(mf_data["e_tot"] - mf.e_tot) < 1e-12
+    mf_unpickled = pickle.loads(pickle.dumps(mf))
+    assert abs(mf_unpickled.e_tot - mf.e_tot) < 1e-12
+
+    wf_res = gdft.workflow.opt_freq(mol, scf.RHF(mol, nthreads=2))
+    wf_data = json.loads(wf_res.to_json())
+    assert wf_data["order"] == ["opt", "freq"]
+    assert pickle.loads(pickle.dumps(wf_res)).order == ["opt", "freq"]
+
+    job = g16.G16Job.from_mol(mol, method="HF", freq=True, nproc=2)
+    job_rt = g16.G16Job.from_json(job.to_json())
+    assert job_rt.freq is True and job_rt.method == "HF"
+    res = job_rt.run()
+    res_rt = g16.G16Result.from_json(res.to_json())
+    assert res_rt.converged is True
+    assert res_rt.e_tot == pytest.approx(res.e_tot)
+    assert np.allclose(res_rt.frequencies, res.frequencies)
+    assert pickle.loads(pickle.dumps(res)).converged is True

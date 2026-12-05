@@ -1,8 +1,8 @@
 # Getting Started
 
-This guide gets you productive immediately with the **Python API** (primary interface) and the **Gaussian 16 (`g16`)** front end (secondary interface). For compiling from source, CTest verification, binary checkpoints, and Perfetto profiling, see [Building, Checkpoints, and Profiling](../building.md).
+This guide walks through the Python API and the structured Gaussian 16 (`g16`) interface. For compiling from source, CTest verification, binary checkpoints, and Perfetto profiling, see [Building, Checkpoints, and Profiling](../building.md).
 
-## 1. The Python API (Primary Interface)
+## Python API
 
 `gdft` (`ffi/python/gdft/`) mirrors PySCF conventions while executing every numerical kernel in compiled double-precision C11 with strict upfront validation and zero disk I/O.
 
@@ -82,19 +82,23 @@ res = workflow.opt_freq(mol, ks)
 - **Strict validation:** Malformed geometries, spin-parity mismatches, unknown bases/functionals, or ill-posed workflows raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
 - **ASE calculator:** Attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object for seamless ASE optimizations, NEB, and MD.
 
-## 2. The Gaussian 16 (`g16`) Interface (Secondary)
+## Gaussian 16 (`g16`) Interface
 
-Run standard `.gjf` / `.com` inputs directly in memory from Python (`gdft.g16.run`) or via the standalone `g16` CLI:
+`gdft.g16` provides a structured, mutable Python interface to Gaussian 16 jobs (`G16Job`) alongside the standalone `g16` CLI.
+
+### Parse, Configure, and Run in Python
+
+Parse an existing `.gjf` string into a `G16Job`, inspect or modify any structured setting (`method`, `basis`, `opt`, `freq`, `solvent`, `scrf`, `dispersion`, `nstates`, `nproc`, `temperature`, `freq_scale`, `extra_keywords`), validate upfront, and execute in memory:
 
 ```python
 from gdft import g16
 
-res = g16.run(
+job = g16.parse(
     """\
 %NProcShared=8
-#P B3LYP/def2-SVP Opt Freq
+#P B3LYP/def2-SVP Opt
 
-Water optimization and frequencies
+Water optimization
 
 0 1
 O  0.000000  0.000000  0.117300
@@ -102,10 +106,28 @@ H  0.000000  0.757200 -0.469200
 H  0.000000 -0.757200 -0.469200
 """
 )
-print(res.e_tot, res.converged)
+
+# Mutate structured options directly or clone with overrides
+job.configure(freq=True, solvent="water", scrf="iefpcm", dispersion="gd3bj")
+tz_job = job.copy(basis="def2-tzvp", opt=False)
+print(tz_job.to_gjf())
+
+res = job.run()
+print(res.e_tot, res.converged, res.frequencies)
 ```
 
-Or from the shell:
+You can also construct a `G16Job` directly from a `gdft.gto.Mole` without writing any raw `.gjf` text:
+
+```python
+import gdft
+from gdft import g16
+
+mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
+job = g16.G16Job.from_mol(mol, method="B3LYP", opt=True, freq=True, nproc=8)
+res = job.run()
+```
+
+### Standalone `g16` CLI
 
 ```gjf
 %NProcShared=8

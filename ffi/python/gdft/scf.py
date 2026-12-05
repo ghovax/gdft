@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import json
 from typing import Any
 
 import numpy as np
@@ -507,6 +508,43 @@ class _SCFBase:
         from . import geomopt
 
         return geomopt.Scan(self, mods, **kwargs).kernel()
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        state["_c_res"] = None
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._c_res = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize mean-field configuration and converged results to a JSON-compatible dict."""
+
+        def _arr(x: Any) -> Any:
+            return x.tolist() if isinstance(x, np.ndarray) else x
+
+        return {
+            "class": type(self).__name__,
+            "mol": self.mol.to_dict(),
+            "xc": getattr(self, "xc", ""),
+            "conv_tol": float(self.conv_tol),
+            "max_cycle": int(self.max_cycle),
+            "converged": bool(self.converged),
+            "e_tot": float(self.e_tot) if self.e_tot is not None else None,
+            "e_elec": float(self.e_elec) if self.e_elec is not None else None,
+            "e_nuc": float(self.e_nuc) if self.e_nuc is not None else None,
+            "iters": int(self.iters),
+            "mo_energy": _arr(self.mo_energy),
+            "mo_coeff": _arr(self.mo_coeff),
+            "mo_occ": _arr(self.mo_occ),
+            "dipole": _arr(getattr(self, "dipole", None)),
+            "mulliken_charges": _arr(getattr(self, "mulliken_charges", None)),
+        }
+
+    def to_json(self) -> str:
+        """Serialize mean-field configuration and results to a JSON string."""
+        return json.dumps(self.to_dict())
 
 
 class RHF(_SCFBase):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,18 @@ class _StepSpec:
     cfg: Any = None
 
 
+def _json_val(v: Any) -> Any:
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    if isinstance(v, dict):
+        return {str(k): _json_val(val) for k, val in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_json_val(x) for x in v]
+    if isinstance(v, (np.floating, np.integer)):
+        return v.item()
+    return v
+
+
 @dataclass
 class StepResult:
     id: str
@@ -38,12 +51,39 @@ class StepResult:
     e_corr: float = 0.0
     data: dict[str, Any] = field(default_factory=dict)
 
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this StepResult into a JSON-compatible dictionary."""
+        return {
+            "id": self.id,
+            "kind": int(self.kind),
+            "converged": bool(self.converged),
+            "e_tot": float(self.e_tot),
+            "e_corr": float(self.e_corr),
+            "data": _json_val(self.data),
+        }
+
+    def to_json(self) -> str:
+        """Serialize this StepResult to a JSON string."""
+        return json.dumps(self.to_dict())
+
 
 @dataclass
 class WorkflowResult:
     steps: dict[str, StepResult]
     order: list[str]
     final_mol: Mole
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this WorkflowResult into a JSON-compatible dictionary."""
+        return {
+            "order": list(self.order),
+            "final_mol": self.final_mol.to_dict(),
+            "steps": {k: v.to_dict() for k, v in self.steps.items()},
+        }
+
+    def to_json(self) -> str:
+        """Serialize this WorkflowResult to a JSON string."""
+        return json.dumps(self.to_dict())
 
 
 class Workflow:

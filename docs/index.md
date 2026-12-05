@@ -1,8 +1,8 @@
 # `gdft` Documentation
 
-`gdft` is a fast, composable double-precision C11 quantum chemistry library built around a **PySCF-compatible Python API** as its primary interface, with a **Gaussian 16 compatible front end (`g16`)** and orthogonal C11 API as secondary interfaces.
+`gdft` is a fast, composable double-precision C11 quantum chemistry library with a PySCF-compatible Python API, a structured Gaussian 16 (`g16`) interface, an orthogonal C11 API, ASE interoperability, and a WebAssembly/WebGPU browser build.
 
-## Quickstart: Python API (Primary Interface)
+## Quickstart: Python API
 
 Every calculation executes in compiled double-precision C11 with upfront input validation and zero disk I/O. Standard PySCF scripts run directly by swapping `pyscf` for `gdft`:
 
@@ -15,7 +15,7 @@ mol = gdft.M(
     basis="def2-svp",
 )
 
-# Standard PySCF-style single point, properties, gradient, and analytic Hessian
+# Single point, properties, gradient, and analytic Hessian
 mf = mol.RKS(xc="b3lyp").density_fit().run()
 print("Energy (Ha):", mf.e_tot)
 print("Dipole (Debye):", mf.dip_moment())
@@ -30,9 +30,32 @@ res = workflow.opt_freq(mol, dft.RKS(mol, xc="b3lyp").density_fit())
 print("Optimized frequencies (cm^-1):", res.steps["freq"].data["freq_cm"])
 ```
 
-## Secondary Interface: Gaussian 16 (`g16`)
+## Gaussian 16 (`g16`) Interface
 
-`gdft` also runs standard Gaussian 16 `.gjf` inputs — either strictly in memory from Python (`gdft.g16.run(gjf_text)`) or via the standalone `g16` CLI — including `ddCOSMO`/`PCM`/`SMD`, `DF-MP2`/`CCSD(T)`, `TD`/`TDDFT-ris`, `NMR=GIAO`, analytic `VCD`/`ROA`, `G4`/`CBS-QB3`, `DD-SVWN`, `Pop=Dielectric`, and `Pop=Boys`:
+Parse `.gjf` inputs into a structured, editable `G16Job` (or construct one directly from a `Mole`), modify any option in Python, and execute in memory — or run `.gjf` files directly with the `g16` CLI:
+
+```python
+from gdft import g16
+
+job = g16.parse(
+    """\
+%NProcShared=8
+#P B3LYP/def2-SVP Opt
+
+Water optimization
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+"""
+)
+
+# Configure structured options before running
+job.configure(freq=True, solvent="water", scrf="smd", dispersion="gd3bj")
+res = job.run()
+print(res.e_tot, res.converged, res.frequencies)
+```
 
 ```gjf
 %NProcShared=8
@@ -53,7 +76,7 @@ H  0.000000 -0.757200 -0.469200
 
 ## How This Documentation Is Organized
 
-- **User Guides** focus on running science with the **Python API** first (single points, optimizations, frequencies, zero-waste PES scans, composable workflows, post-HF, excited states, solvation, ASE), followed by the **Gaussian 16 (`g16`)** interface and custom dielectric/localization methods.
+- **User Guides** cover the Python API (single points, optimizations, frequencies, zero-waste PES scans, composable workflows, post-HF, excited states, solvation, ASE), the structured `g16` interface, and custom dielectric/localization methods.
 - **Technical Reference** covers the Python and C11 APIs, the complete `g16` keyword and `IOp` matrix, building/checkpoints/profiling, library architecture, performance, and GPU backends.
 
 ```{toctree}
