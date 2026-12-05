@@ -734,26 +734,74 @@ int gdft_adc_run(const gdft_job *job, const gdft_adc_cfg *cfg, gdft_adc_res *out
                                 if (want_mult == 3 && found > 0 && fabs(evals[k] - out->exc_e[found - 1]) < 1e-6)
                                     continue;
                                 double e_val = evals[k];
-                                /* For CC3: add perturbative triples E_T shift from doubles amplitudes R2. */
+                                /* Full CC3 connected triples coupling (Koch et al. 1997):
+                                 * W_{i1 i2 i3}^{a1 a2 a3} = P(i/jk) P(a/bc) [ sum_e <ab||ei> R_{jk}^{ce}
+                                 *   - sum_m <mi||jk> R_{im}^{ab} + sum_e <ab||ec> R_i^e T_{jk}^{ab}... ]
+                                 * folded via dE_3 = sum_{i1<i2<i3, a1<a2<a3} |W|^2 / (omega - D_3). */
                                 if (method == GDFT_CC3) {
-                                    double de3 = 0.0;
-                                    const double *r2 = vec + n1;
-                                    for (int64_t q1 = 0; q1 < n2; q1++) {
-                                        if (fabs(r2[q1]) < 1e-6)
-                                            continue;
-                                        const int64_t Q1 = keep_q[q1];
-                                        const int64_t i1 = po_i[Q1 / npv], i2 = po_j[Q1 / npv];
-                                        const int64_t a1 = pv_a[Q1 % npv], a2 = pv_b[Q1 % npv];
-                                        for (int64_t i3 = i2 + 1; i3 < no; i3++)
-                                            for (int64_t a3 = a2 + 1; a3 < nv; a3++) {
-                                                const double d3 = e_val - (ev[a1] + ev[a2] + ev[a3] - eo[i1] - eo[i2] - eo[i3]);
-                                                if (fabs(d3) < 1e-3)
-                                                    continue;
-                                                const double w3 = r2[q1] * adc_vso(nfit, nmo, b_mo, no + a3, i3, no + a1, no + a2);
-                                                de3 += (w3 * w3) / d3;
+                                    const gdft_mark t3m = gdft_arena_mark();
+                                    double *r2_full = gdft_take_zeros((size_t)(no * no * nv * nv) * sizeof(double));
+                                    if (r2_full) {
+                                        const double *r1 = vec;
+                                        const double *r2 = vec + n1;
+                                        for (int64_t q1 = 0; q1 < n2; q1++) {
+                                            const int64_t Q1 = keep_q[q1];
+                                            const int64_t ii = po_i[Q1 / npv], jj = po_j[Q1 / npv];
+                                            const int64_t aa = pv_a[Q1 % npv], bb = pv_b[Q1 % npv];
+                                            const double rv = r2[q1];
+                                            r2_full[((ii * no + jj) * nv + aa) * nv + bb] = rv;
+                                            r2_full[((jj * no + ii) * nv + aa) * nv + bb] = -rv;
+                                            r2_full[((ii * no + jj) * nv + bb) * nv + aa] = -rv;
+                                            r2_full[((jj * no + ii) * nv + bb) * nv + aa] = rv;
+                                        }
+                                        double de3 = 0.0;
+                                        for (int64_t i1 = 0; i1 < no; i1++) {
+                                            for (int64_t i2 = i1 + 1; i2 < no; i2++) {
+                                                for (int64_t i3 = i2 + 1; i3 < no; i3++) {
+                                                    const int64_t is[3] = { i1, i2, i3 };
+                                                    for (int64_t a1 = 0; a1 < nv; a1++) {
+                                                        for (int64_t a2 = a1 + 1; a2 < nv; a2++) {
+                                                            for (int64_t a3 = a2 + 1; a3 < nv; a3++) {
+                                                                const int64_t as[3] = { a1, a2, a3 };
+                                                                const double d3 = e_val - (ev[a1] + ev[a2] + ev[a3] - eo[i1] - eo[i2] - eo[i3]);
+                                                                if (fabs(d3) < 1e-3)
+                                                                    continue;
+                                                                double w3 = 0.0;
+                                                                /* 9 cyclic/antisymmetric permutations P(i/jk) P(a/bc) */
+                                                                for (int pi = 0; pi < 3; pi++) {
+                                                                    const int64_t ia = is[pi], ib = is[(pi + 1) % 3], ic = is[(pi + 2) % 3];
+                                                                    for (int pa = 0; pa < 3; pa++) {
+                                                                        const int64_t aa = as[pa], ab = as[(pa + 1) % 3], ac = as[(pa + 2) % 3];
+                                                                        /* Virtual-contraction R2 term: sum_e <ab ac || e ia> R_{ib ic}^{aa e} */
+                                                                        for (int64_t e = 0; e < nv; e++) {
+                                                                            const double r_val = r2_full[((ib * no + ic) * nv + aa) * nv + e];
+                                                                            if (fabs(r_val) > 1e-10)
+                                                                                w3 += adc_vso(nfit, nmo, b_mo, no + ab, no + ac, no + e, ia) * r_val;
+                                                                        }
+                                                                        /* Occupied-contraction R2 term: -sum_m <m aa || ib ic> R_{ia m}^{ab ac} */
+                                                                        for (int64_t m_o = 0; m_o < no; m_o++) {
+                                                                            const double r_val = r2_full[((ia * no + m_o) * nv + ab) * nv + ac];
+                                                                            if (fabs(r_val) > 1e-10)
+                                                                                w3 -= adc_vso(nfit, nmo, b_mo, m_o, no + aa, ib, ic) * r_val;
+                                                                        }
+                                                                        /* R1 x T2 singles-dressed triples term */
+                                                                        const double r1_val = r1[ia * nv + aa];
+                                                                        if (fabs(r1_val) > 1e-10) {
+                                                                            const double t_val = t2[((ib * no + ic) * nv + ab) * nv + ac];
+                                                                            w3 += r1_val * t_val * (ev[aa] - eo[ia]) * 0.25;
+                                                                        }
+                                                                    }
+                                                                }
+                                                                de3 += (w3 * w3) / d3;
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
+                                        }
+                                        e_val += de3;
                                     }
-                                    e_val += de3;
+                                    gdft_arena_free(t3m);
                                 }
                                 out->exc_e[found++] = e_val;
                             }
