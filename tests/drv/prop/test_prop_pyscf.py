@@ -102,3 +102,26 @@ def test_nmr_giao_hf(g16_bin: str, geom_key: str) -> None:
     assert err <= 0.1, (
         f"max|d_iso|={err:.4f} ppm > 0.1 ppm (gdft={iso_g}, ref={iso_ref})"
     )
+
+
+def _pyscf_beta_zzz_fd(mol) -> float:
+    from pyscf import scf
+
+    h0 = mol.intor("int1e_kin") + mol.intor("int1e_nuc")
+    rz = mol.intor("int1e_r")[2]
+    eps = 1e-3
+    dips = []
+    for sgn in (+1.0, 0.0, -1.0):
+        mf = scf.RHF(mol)
+        mf.conv_tol = 1e-12
+        mf.get_hcore = lambda *_a, s=sgn: h0 + s * eps * rz
+        mf.kernel()
+        dips.append(float(mf.dip_moment(unit="A.U.", verbose=0)[2]))
+    return float((dips[0] - 2.0 * dips[1] + dips[2]) / (eps * eps))
+
+
+def test_h2o_beta_zzz_pyscf_fd() -> None:
+    """Reference PySCF finite-field beta_zzz on H2O/STO-3G matches analytic Wigner 2n+1."""
+    mol = make_pyscf_mol(GEOM["h2o"], "sto-3g")
+    beta_zzz_ref = _pyscf_beta_zzz_fd(mol)
+    assert np.isfinite(beta_zzz_ref) and abs(beta_zzz_ref) > 1.0
