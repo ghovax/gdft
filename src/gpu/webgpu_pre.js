@@ -434,8 +434,20 @@ function gdftWebgpuWorkerMain() {
 }
 
 if ((typeof ENVIRONMENT_IS_PTHREAD === 'undefined' || !ENVIRONMENT_IS_PTHREAD) && typeof navigator !== 'undefined' && navigator.gpu && typeof Worker !== 'undefined' && typeof SharedArrayBuffer !== 'undefined') {
+    Module.disposeWebGPU = function() {
+        var pre = globalThis.__gdftWgpuPrewarmed;
+        if (!pre) return;
+        globalThis.__gdftWgpuPrewarmed = null;
+        try {
+            Atomics.store(pre.ctrlI32, 1, 5);
+            Atomics.notify(pre.ctrlI32, 1);
+        } catch (e) {}
+        try { pre.worker.terminate(); } catch (e) {}
+        try { URL.revokeObjectURL(pre.url); } catch (e) {}
+    };
     Module.preRun = Module.preRun || [];
     Module.preRun.push(function() {
+        if (Module.enableWebGPU === false) return;
         if (globalThis.__gdftWgpuPrewarmed) return;
         addRunDependency('gdft_webgpu_worker');
         var DATA_BYTES = 16 * 1024 * 1024;

@@ -184,7 +184,7 @@ if(EMSCRIPTEN)
     # Work around LLVM 22 wasm64 + -fopenmp emitGlobalVariable crash in src/analysis/diel.c
     set_source_files_properties(
         src/analysis/diel.c src/drv/mp2/mp2.c src/drv/mp2/hess.c src/drv/pbc.c
-        src/drv/td/resp.c src/integrals/dfhess.c src/xc/xc.c
+        src/drv/td/resp.c src/integrals/dfhess.c
         PROPERTIES COMPILE_OPTIONS "-fno-openmp")
     target_link_libraries(gdft PUBLIC "${GDFT_WASM_OMP}")
     target_link_options(gdft PUBLIC -pthread)
