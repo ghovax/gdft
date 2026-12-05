@@ -5,7 +5,7 @@
 #include "../../../include/gdft/gdft_trc.h"
 #include "../hess/hess.h"
 #include "../priv.h"
-#include "gdft_arena.h"
+#include "../../../include/gdft/gdft_arena.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -99,3 +99,36 @@ void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const double
 void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess);
 int mp2_hess_contract(mp2_hess_ctx *ctx, double wt, double *hess, double *dipd);
 int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx);
+
+/* Minimax Laplace-Transformed DF-MP2 (O(N^4) opposite-spin and SOS-MP2) */
+int gdft_mp2_laplace_quad(double r_ratio, int ntau, double *t_out, double *w_out);
+int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_os, double *e_ss);
+int gdft_lt_dfmp2_energy(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int ntau, double *e_os);
+int gdft_sos_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double c_os, int ntau, double *e_sos);
+
+/* Local Pair Natural Orbital MP2 (DLPNO-MP2) options, diagnostics, and driver */
+typedef struct {
+    double t_cut_pairs; /* pair prescreening threshold (Normal 1e-4, Tight 1e-5) */
+    double t_cut_pno;   /* PNO occupation threshold (Normal 3.33e-7, Tight 1e-7) */
+    double t_cut_do;    /* differential-overlap domain threshold (Normal 1e-2, Tight 3e-3) */
+    double t_cut_mkn;   /* Mulliken atomic population threshold (Normal 1e-3, Tight 1e-4) */
+    int max_iter;       /* max PNO-LMP2 iterations (<= 0 uses 40) */
+    double conv;        /* LMP2 energy convergence tolerance (<= 0 uses 1e-8) */
+} gdft_dlpno_mp2_opts;
+
+typedef struct {
+    double e_corr;      /* total DLPNO-MP2 correlation energy */
+    double e_strong;    /* converged iterative PNO-LMP2 strong-pair energy */
+    double e_pno_corr;  /* semicanonical PNO truncation correction */
+    double e_weak;      /* weak-pair energy */
+    int n_pairs_tot;    /* total unique occupied pairs */
+    int n_pairs_strong; /* surviving strong pairs */
+    int n_pairs_weak;   /* weak pairs */
+    double avg_pao;     /* average PAO domain size per strong pair */
+    double avg_pno;     /* average PNO count per strong pair */
+    int lmp2_iters;     /* PNO-LMP2 iterations performed */
+    int boys_iters;     /* Foster-Boys localization sweeps */
+} gdft_dlpno_mp2_stats;
+
+int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const gdft_dlpno_mp2_opts *opts, double *e_corr, gdft_dlpno_mp2_stats *stats);

@@ -14,8 +14,9 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
     GDFT_SPAN_N("norb", norb);
     if (!blas || !cmo_in || !dip_ao || !lmo_out || nao <= 0 || norb <= 0)
         return -1;
-    const int lim = maxiter > 0 ? maxiter : 100;
-    const double eps = tol > 0.0 ? tol : 1.0e-6;
+    const int lim = maxiter > 0 ? maxiter : 400;
+    const double eps = tol > 0.0 ? tol : 1.0e-7;
+    const double skip_s = eps * 1.0e-3 < 1.0e-12 ? eps * 1.0e-3 : 1.0e-12;
     const gdft_mark mark = gdft_arena_mark();
     const size_t nn = (size_t)(nao * nao);
     const size_t mm = (size_t)(norb * norb);
@@ -35,6 +36,12 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
 
     int converged = (norb <= 1);
     int it = 0;
+    double prev_l = 0.0;
+    for (int64_t i = 0; i < norb; i++)
+        for (int ax = 0; ax < 3; ax++) {
+            const double d = dmo[ax][i * norb + i];
+            prev_l += d * d;
+        }
     for (it = 0; it < lim && !converged; it++) {
         double max_s = 0.0;
         for (int64_t i = 0; i < norb; i++) {
@@ -49,14 +56,14 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
                     a_ij += dij * dij - 0.25 * diff * diff;
                     b_ij += dij * diff;
                 }
-                if (fabs(b_ij) < 1.0e-12 && a_ij <= 0.0)
+                if (fabs(b_ij) < 1.0e-14 && a_ij <= 0.0)
                     continue;
                 const double theta = 0.25 * atan2(b_ij, -a_ij);
                 const double s = sin(theta);
                 const double c = cos(theta);
                 if (fabs(s) > max_s)
                     max_s = fabs(s);
-                if (fabs(s) < 1.0e-10)
+                if (fabs(s) < skip_s)
                     continue;
                 /* Update MO dipole matrices: D' = R^T D R */
                 for (int ax = 0; ax < 3; ax++) {
@@ -88,7 +95,15 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
                 }
             }
         }
-        if (max_s < eps) {
+        double cur_l = 0.0;
+        for (int64_t i = 0; i < norb; i++)
+            for (int ax = 0; ax < 3; ax++) {
+                const double d = dmo[ax][i * norb + i];
+                cur_l += d * d;
+            }
+        const double dl = fabs(cur_l - prev_l);
+        prev_l = cur_l;
+        if (max_s < eps || (max_s < 1.0e-4 && dl <= 1.0e-13 * (1.0 + cur_l))) {
             converged = 1;
             it++;
             break;
@@ -166,5 +181,28 @@ int gdft_boys_assign_bonds(const double *restrict pop, int64_t norb, int natm, d
         for (int k = n; k < max_centers; k++)
             dst[k] = -1;
     }
+    return 0;
+}
+
+int gdft_boys_centers(const gdft_blas *blas, int64_t nao, int64_t norb, const double *restrict mo,
+    const double *restrict dip_ao, double *restrict centers_out) {
+    GDFT_SPAN_FN("analysis");
+    if (!blas || !mo || !dip_ao || !centers_out || nao <= 0 || norb <= 0)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    const size_t nn = (size_t)(nao * nao);
+    double *tmp = gdft_take((size_t)(nao * norb) * sizeof(double));
+    memset(centers_out, 0, (size_t)(norb * 3) * sizeof(double));
+    for (int ax = 0; ax < 3; ax++) {
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, norb, nao, 1.0, dip_ao + (size_t)ax * nn, nao, mo, norb,
+            0.0, tmp, norb);
+        for (int64_t mu = 0; mu < nao; mu++) {
+            const double *cm = mo + mu * norb;
+            const double *tm = tmp + mu * norb;
+            for (int64_t i = 0; i < norb; i++)
+                centers_out[i * 3 + ax] += cm[i] * tm[i];
+        }
+    }
+    gdft_arena_free(mark);
     return 0;
 }
