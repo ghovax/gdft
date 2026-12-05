@@ -8,7 +8,7 @@ In condensed-phase and molecular-crystal electronic structure, the optimal fract
 
 Supported route keywords are `DD-SVWN`, `DD-BLYP`, `DS-SVWN`, `DS-EX-VWN`, `DS-EX-LYP`, and `DDFT-VWN` (all available in both restricted and unrestricted spin variants).
 
-```text
+```gjf
 #P DD-SVWN/def2-SVP SP
 
 Water self-consistent Shimazaki DD-SVWN
@@ -25,7 +25,7 @@ H  0.000000 -0.757200 -0.469200
 
 To construct a custom global, range-separated, or double-hybrid functional without modifying C code, combine a base DFT keyword (`SVWN`, `BLYP`, `PBE`, `B3LYP`, `BP86`, `OLYP`, `PW91`, `B2PLYP`) with `IOp(3/76, 3/77, 3/78, 3/107, 3/108, 3/119, 3/130, 3/131)`:
 
-```text
+```gjf
 #P SVWN/6-31G(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
 
 Custom screened-exchange SVWN via IOp
@@ -40,7 +40,7 @@ H  0.000000 -0.757200 -0.469200
 
 Add `Pop=Dielectric` (or `Dielectric`) to any converged HF or DFT route to compute the molecular static dielectric constant $\varepsilon(\mathbf{q})$ and its per-atom decomposition $\varepsilon_a$:
 
-```text
+```gjf
 #P B3LYP/def2-SVP Pop=Dielectric
 
 Water static RPA dielectric function and atomic decomposition
@@ -57,7 +57,7 @@ H  0.000000 -0.757200 -0.469200
 
 Add `Pop=Boys` (alias `Pop=LMO`) to transform canonical occupied orbitals into spatially localized Foster-Boys orbitals via monotone 2x2 Jacobi sweeps with exact saddle-point escape for symmetric molecules ($C_{2v}$, $D_{2h}$, etc.):
 
-```text
+```gjf
 #P HF/6-31G(d) Pop=Boys
 
 Water Foster-Boys localized orbitals and bond assignment

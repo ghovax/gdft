@@ -10,7 +10,7 @@ This guide explains the custom scientific methods, front-end extensions, analysi
 - **Self-consistent outer loop:** each outer cycle converges Kohn-Sham SCF, computes the Becke isodensity molecular volume $\Omega$ ($\rho > 10^{-3}\text{ e/bohr}^3$) and static RPA dielectric constant $\varepsilon_\infty$, updates the screened-exchange mixing parameters (exact exchange fraction, range-separation $\omega$, screened Slater $F(x)$ and $G(x)$, and Coulomb-hole term), and repeats until $\varepsilon_\infty$ converges.
 - **Example `.gjf` input:**
 
-```text
+```gjf
 #P DD-SVWN/def2-SVP SP
 
 Water self-consistent Shimazaki DD-SVWN
@@ -23,7 +23,7 @@ H  0.000000 -0.757200 -0.469200
 
 - **Custom DFT and double-hybrid `IOp` syntax:** `g16` accepts `IOp(3/76, 3/77, 3/78, 3/107, 3/108, 3/119, 3/130, 3/131)` on `SVWN`, `BLYP`, `PBE`, `B3LYP`, `BP86`, `OLYP`, `PW91`, and double-hybrid bases (implemented in `app/g16/iop.c` and `app/g16/setup.c`) to specify custom Slater, non-local GGA exchange, local and non-local correlation, $\omega$, short-range or long-range HF exchange, full HF exchange, and double-hybrid MP2 correlation scaling $c_{\text{PT2}}$ directly.
 
-```text
+```gjf
 #P SVWN/6-31G(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
 
 Custom screened-exchange SVWN via IOp
@@ -44,7 +44,7 @@ H  0.000000 -0.757200 -0.469200
 - **Reported quantities:** Becke isodensity volume $\Omega$, isotropic Adler-Wiser RPA $\varepsilon_\infty$ at small $q$, the exact $q \to 0$ dipole sum-over-states (SOS) limit, and per-atom $\varepsilon_a$ contributions.
 - **Example `.gjf` input:**
 
-```text
+```gjf
 #P B3LYP/def2-SVP Pop=Dielectric
 
 Water static RPA dielectric function and atomic decomposition
@@ -65,7 +65,7 @@ H  0.000000 -0.757200 -0.469200
 - **Reported quantities:** total Boys localization functional $L = \sum_i |\langle i|\mathbf{r}|i\rangle|^2$, orbital centroids, Mulliken atomic populations per LMO, and assigned bond or lone-pair centers.
 - **Example `.gjf` input:**
 
-```text
+```gjf
 #P HF/6-31G(d) Pop=Boys
 
 Water Foster-Boys localized orbitals
@@ -96,7 +96,7 @@ H  0.000000 -0.757200 -0.469200
 
 - **Example `.gjf` input:**
 
-```text
+```gjf
 #P B3LYP/6-31G(d) EmpiricalDispersion=GD3BJ Counterpoise=2
 
 Helium dimer counterpoise interaction energy
@@ -115,7 +115,7 @@ RHe 2.97
 
 - **Custom generic solvents (`SCRF=(...)` inline parameters):** supply custom dielectric, cavity, and surface parameters directly inline inside `SCRF=(...)` on the `#` route line (`Eps=`, `Dielectric=`, `EpsInf=`, `RSolv=`, `Radii=UFF|Bondi|SMD`, `Alpha=`, `A0=`, `NSph=`, `RMin=`, `Surface=SWIG|ISWIG`, `SphereOnH=Yes|No`, `NonEq`), without trailing parameter blocks.
 
-```text
+```gjf
 #P B3LYP/def2-SVP SCRF=(IEFPCM,Solvent=Generic,Eps=32.613,EpsInf=1.765,RSolv=1.855)
 
 Water in custom dielectric medium
