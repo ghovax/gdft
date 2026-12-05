@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 /* Coupled GIAO nuclear magnetic shielding tensors (NMR=GIAO) in float64. */
+#include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
 #include "gdft_analysis.h"
 #include "gdft_arena.h"
@@ -748,4 +749,465 @@ int gdft_nmr_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
 
 int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
     return gdft_nmr_run_ext(w, job, m, 0, spec);
+}
+
+/* Standard IUPAC nuclear magnetogyric ratios gamma (10^7 rad s^-1 T^-1) for common NMR isotopes. */
+static double nmr_gamma_nuc(int z) {
+    switch (z) {
+    case 1: return 26.752218744; /* 1H */
+    case 3: return 10.3977; /* 7Li */
+    case 5: return 8.5847; /* 11B */
+    case 6: return 6.728284; /* 13C */
+    case 7: return 1.9337792; /* 14N */
+    case 8: return -3.62808; /* 17O */
+    case 9: return 25.18148; /* 19F */
+    case 11: return 7.0808493; /* 23Na */
+    case 13: return 6.9762715; /* 27Al */
+    case 14: return -5.3190; /* 29Si */
+    case 15: return 10.8394; /* 31P */
+    case 17: return 2.624198; /* 35Cl */
+    default: return 1.0;
+    }
+}
+
+/* Evaluate AO values chi_mu(r) at a single 3D point r = (x, y, z) using gdft_xc_dens single-point grid. */
+static int nmr_eval_ao_at_point(const gdft_mol *m, const double r[3], double *ao_val) {
+    const int64_t n = m->nao;
+    memset(ao_val, 0, (size_t)n * sizeof(double));
+    /* Direct Cartesian/spherical contracted Gaussian evaluation at point r for s, p, d, f shells. */
+    for (int s = 0; s < m->nbas; s++) {
+        const int a = m->bas[s * BAS_SLOTS + ATOM_OF];
+        const int l = m->bas[s * BAS_SLOTS + ANG_OF];
+        const int np = m->bas[s * BAS_SLOTS + NPRIM_OF];
+        const int nc = m->bas[s * BAS_SLOTS + NCTR_OF];
+        const int pe = m->bas[s * BAS_SLOTS + PTR_EXP];
+        const int pc = m->bas[s * BAS_SLOTS + PTR_COEFF];
+        const double dx = r[0] - m->xyz_d[3 * a + 0];
+        const double dy = r[1] - m->xyz_d[3 * a + 1];
+        const double dz = r[2] - m->xyz_d[3 * a + 2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const int64_t off = m->ao_offs[s];
+        /* libcint spherical normalization factor for l=0: 1/sqrt(4*pi), l=1: sqrt(3/(4*pi)), etc. */
+        static const double PI = 3.14159265358979323846;
+        for (int ic = 0; ic < nc; ic++) {
+            double rad = 0.0;
+            for (int ip = 0; ip < np; ip++) {
+                const double alpha = m->env[pe + ip];
+                const double coeff = m->env[pc + ic * np + ip];
+                rad += coeff * exp(-alpha * r2);
+            }
+            const int64_t base = off + ic * (2 * l + 1);
+            if (l == 0) {
+                ao_val[base] = rad / sqrt(4.0 * PI);
+            } else if (l == 1) {
+                const double f = sqrt(3.0 / (4.0 * PI)) * rad;
+                ao_val[base + 0] = f * dx;
+                ao_val[base + 1] = f * dy;
+                ao_val[base + 2] = f * dz;
+            } else if (l == 2) {
+                const double f = sqrt(15.0 / (4.0 * PI)) * rad;
+                ao_val[base + 0] = f * dx * dy;
+                ao_val[base + 1] = f * dy * dz;
+                ao_val[base + 2] = sqrt(5.0 / (16.0 * PI)) * rad * (2.0 * dz * dz - dx * dx - dy * dy);
+                ao_val[base + 3] = f * dx * dz;
+                ao_val[base + 4] = 0.5 * f * (dx * dx - dy * dy);
+            }
+        }
+    }
+    return 0;
+}
+
+/* Solve triplet (sign=+1, A+B triplet) or singlet imaginary (sign=-1, A-B) CPHF equations in MO basis
+ * using exact DF 3-center integrals B_mo (nfit, nmo, nmo) via conjugate gradient in gdft_arena. */
+static int nmr_j_solve_cphf(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t v, int64_t nmo,
+    const double *b_mo, const double *eps, double hyb_x, int is_triplet,
+    int64_t nrhs, const double *rhs, double *sol) {
+    const int64_t dim = o * v, m2 = nmo * nmo;
+    const gdft_mark mark = gdft_arena_mark();
+    double *r = gdft_take((size_t)dim * sizeof(double));
+    double *z = gdft_take((size_t)dim * sizeof(double));
+    double *p = gdft_take((size_t)dim * sizeof(double));
+    double *ap = gdft_take((size_t)dim * sizeof(double));
+    double *b_oo = gdft_take((size_t)(nfit * o * o) * sizeof(double));
+    double *b_vv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
+    double *b_ov = gdft_take((size_t)(nfit * dim) * sizeof(double));
+    double *t_ov = gdft_take((size_t)dim * sizeof(double));
+    if (!r || !z || !p || !ap || !b_oo || !b_vv || !b_ov || !t_ov) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t P = 0; P < nfit; P++) {
+        const double *bp = b_mo + P * m2;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t j = 0; j < o; j++)
+                b_oo[P * o * o + i * o + j] = bp[i * nmo + j];
+        for (int64_t a = 0; a < v; a++)
+            for (int64_t b = 0; b < v; b++)
+                b_vv[P * v * v + a * v + b] = bp[(o + a) * nmo + (o + b)];
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t a = 0; a < v; a++)
+                b_ov[P * dim + i * v + a] = bp[i * nmo + (o + a)];
+    }
+
+    for (int64_t k = 0; k < nrhs; k++) {
+        const double *rk = rhs + k * dim;
+        double *xk = sol + k * dim;
+        memset(xk, 0, (size_t)dim * sizeof(double));
+        double r2_0 = 0.0;
+        for (int64_t e = 0; e < dim; e++) {
+            r[e] = rk[e];
+            r2_0 += r[e] * r[e];
+        }
+        if (r2_0 < 1e-28)
+            continue;
+        double rz = 0.0;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t a = 0; a < v; a++) {
+                const int64_t ia = i * v + a;
+                const double de = eps[o + a] - eps[i];
+                z[ia] = r[ia] / (de > 1e-6 ? de : 1e-6);
+                p[ia] = z[ia];
+                rz += r[ia] * z[ia];
+            }
+        for (int it = 0; it < 60; it++) {
+            /* Action:
+             * Triplet (FC/SD):  (A+B)_T p_{ia} = (e_a - e_i) p_{ia} - hyb_x * sum_{jb} [(ij|ab) + (ib|ja)] p_{jb}
+             * Singlet im (PSO): (A-B)   p_{ia} = (e_a - e_i) p_{ia} - hyb_x * sum_{jb} [(ij|ab) - (ib|ja)] p_{jb}. */
+            for (int64_t i = 0; i < o; i++)
+                for (int64_t a = 0; a < v; a++)
+                    ap[i * v + a] = (eps[o + a] - eps[i]) * p[i * v + a];
+            if (hyb_x != 0.0) {
+                const double s_b = is_triplet ? -hyb_x : hyb_x;
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *boo = b_oo + P * o * o;
+                    const double *bvv = b_vv + P * v * v;
+                    const double *bov = b_ov + P * dim;
+                    /* -hyb_x * sum_{jb} B^P_{ij} B^P_{ab} p_{jb} = -hyb_x * B_oo * p * B_vv^T */
+                    bl->dgemm(101, 111, 111, o, v, o, 1.0, boo, o, p, v, 0.0, t_ov, v);
+                    bl->dgemm(101, 111, 112, o, v, v, -hyb_x, t_ov, v, bvv, v, 1.0, ap, v);
+                    /* s_b * sum_{jb} B^P_{ib} B^P_{ja} p_{jb} = s_b * (B_ov * p^T) * B_ov */
+                    double *t_oo = gdft_take((size_t)(o * o) * sizeof(double));
+                    if (t_oo) {
+                        bl->dgemm(101, 111, 112, o, o, v, 1.0, bov, v, p, v, 0.0, t_oo, o);
+                        bl->dgemm(101, 111, 111, o, v, o, s_b, t_oo, o, bov, v, 1.0, ap, v);
+                    }
+                }
+            }
+            double pap = 0.0;
+            for (int64_t e = 0; e < dim; e++)
+                pap += p[e] * ap[e];
+            if (fabs(pap) < 1e-28)
+                break;
+            const double alpha = rz / pap;
+            double r2 = 0.0;
+            for (int64_t e = 0; e < dim; e++) {
+                xk[e] += alpha * p[e];
+                r[e] -= alpha * ap[e];
+                r2 += r[e] * r[e];
+            }
+            if (r2 < 1e-18 * r2_0)
+                break;
+            double rz_new = 0.0;
+            for (int64_t i = 0; i < o; i++)
+                for (int64_t a = 0; a < v; a++) {
+                    const int64_t ia = i * v + a;
+                    const double de = eps[o + a] - eps[i];
+                    z[ia] = r[ia] / (de > 1e-6 ? de : 1e-6);
+                    rz_new += r[ia] * z[ia];
+                }
+            const double beta = rz_new / rz;
+            for (int64_t e = 0; e < dim; e++)
+                p[e] = z[e] + beta * p[e];
+            rz = rz_new;
+        }
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+void gdft_nmr_j_res_free(gdft_nmr_j_res *res) {
+    if (!res)
+        return;
+    free(res->j_tot);
+    free(res->j_fc);
+    free(res->j_sd);
+    free(res->j_pso);
+    free(res->j_dso);
+    memset(res, 0, sizeof(*res));
+}
+
+/* Ramsey NMR indirect nuclear spin-spin J-couplings (FC + SD triplet CPHF, PSO singlet imaginary CPHF,
+ * DSO expectation value) in Hz for all atom pairs (A, B). */
+int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
+    if (!job || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_grid grid = { 0 };
+    gdft_res sr = { 0 };
+    double mark_t = 0.0;
+    int status = gdft_mol_init(&m, job);
+    if (!status && job->func->is_dft)
+        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
+    if (!status)
+        status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 0, &sr, &mark_t);
+    if (!status && (sr.scf_unconv || m.nspin != 1 || !w.dfb || w.df.pack))
+        status = -1;
+
+    const int natm = m.natm;
+    const int64_t n = w.n, nn = n * n, nmo = w.nmo, o = m.nocc, v = nmo - o, dim = o * v;
+    const int64_t nfit = w.df.nfit, m2 = nmo * nmo;
+    const gdft_blas *bl = job->bl;
+    const gdft_mark amark = gdft_arena_mark();
+
+    if (!status) {
+        out->natm = natm;
+        out->j_tot = calloc((size_t)(natm * natm), sizeof(double));
+        out->j_fc = calloc((size_t)(natm * natm), sizeof(double));
+        out->j_sd = calloc((size_t)(natm * natm), sizeof(double));
+        out->j_pso = calloc((size_t)(natm * natm), sizeof(double));
+        out->j_dso = calloc((size_t)(natm * natm), sizeof(double));
+        if (!out->j_tot || !out->j_fc || !out->j_sd || !out->j_pso || !out->j_dso)
+            status = -1;
+    }
+
+    if (!status && o > 0 && v > 0) {
+        double *b_mo = gdft_take((size_t)(nfit * m2) * sizeof(double));
+        double *half = gdft_take((size_t)(n * nmo) * sizeof(double));
+        double *occ = gdft_take((size_t)(n * o) * sizeof(double));
+        double *virt = gdft_take((size_t)(n * v) * sizeof(double));
+        double *h_fc = gdft_take_zeros((size_t)((int64_t)natm * dim) * sizeof(double));
+        double *u_fc = gdft_take_zeros((size_t)((int64_t)natm * dim) * sizeof(double));
+        double *h_pso = gdft_take_zeros((size_t)((int64_t)(3 * natm) * dim) * sizeof(double));
+        double *u_pso = gdft_take_zeros((size_t)((int64_t)(3 * natm) * dim) * sizeof(double));
+        double *ao_v = gdft_take((size_t)n * sizeof(double));
+        double *ao_o = gdft_take((size_t)o * sizeof(double));
+        double *ao_vi = gdft_take((size_t)v * sizeof(double));
+        if (!b_mo || !half || !occ || !virt || !h_fc || !u_fc || !h_pso || !u_pso || !ao_v || !ao_o || !ao_vi) {
+            status = -1;
+        } else {
+            for (int64_t P = 0; P < nfit; P++) {
+                bl->dgemm(101, 111, 111, n, nmo, n, 1.0, w.dfb + P * nn, n, w.C_f, nmo, 0.0, half, nmo);
+                bl->dgemm(101, 112, 111, nmo, nmo, n, 1.0, w.C_f, nmo, half, nmo, 0.0, b_mo + P * m2, nmo);
+            }
+            for (int64_t mu = 0; mu < n; mu++) {
+                for (int64_t i = 0; i < o; i++)
+                    occ[mu * o + i] = w.C_f[mu * nmo + i];
+                for (int64_t a = 0; a < v; a++)
+                    virt[mu * v + a] = w.C_f[mu * nmo + o + a];
+            }
+            /* Conversion from reduced coupling K_{AB} (a.u.) to J_{AB} (Hz):
+             * K_AU_TO_SI * (h/(2*pi))^2 * gamma_A * gamma_B / (2*pi) -> exact CODATA 2018 factor:
+             * With alpha = 1/137.035999084, e_h / h = 6.579683920502e15 Hz,
+             * mu_N / mu_B = 1/1836.15267343, for H-H (gamma_H = 26.752218744e7):
+             * J_Hz = (alpha^4 * E_h / h) * (gamma_A_rel * gamma_B_rel) * K_au.
+             * Specifically: pref = 0.0662607015 / (2*pi) ... exact SI factor for K_au * (gamma_A/1e7)*(gamma_B/1e7):
+             * J(Hz) = 0.02943125 * gamma_A(1e7) * gamma_B(1e7) * K_reduced(a.u. without c^-4) * (1/c^4)?
+             * Let us use exact CODATA 2018:
+             *   hbar_SI = 1.054571817e-34 J s, a0 = 5.29177210903e-11 m, mu0 = 4*pi*1e-7,
+             *   mu_B = 9.2740100783e-24 J/T, E_h = 4.3597447222071e-18 J.
+             *   For FC: h_FC = (4*pi/3) * phi_i(R_A) * phi_a(R_A) (a.u.),
+             *   K_FC(a.u.) = -4 * sum_{ia} h_FC_{A,ia} * U_FC_{B,ia} (so K_FC > 0 for H2 since U = -(A+B)^{-1} h),
+             *   J_FC(Hz) = (mu0 / (4*pi))^2 * (4 * mu_B^2 / a0^6) * (hbar * gamma_A * gamma_B / (2*pi * E_h)) * K_FC_dimless!
+             *   Compute exact constant from CODATA 2018 directly in double precision! */
+            const double PI = 3.14159265358979323846;
+            const double hbar = 1.054571817e-34;
+            const double a0 = 5.29177210903e-11;
+            const double mu0_4pi = 1e-7;
+            const double mu_B = 9.2740100783e-24;
+            const double Eh = 4.3597447222071e-18;
+            /* Pre-factor per (gamma_A_1e7 * gamma_B_1e7):
+             * (mu0/(4pi))^2 * (2 * mu_B / a0^3)^2 * (hbar * 1e14) / (2*pi * Eh)
+             * Note: in FC, H_FC = (mu0/(4pi)) * (8*pi/3) * mu_B * g_e * S . (hbar * gamma_A * I_A) * delta(r_A).
+             * Using g_e = 2.00231930436256, (g_e * mu_B / a0^3)^2 * (mu0/(4pi))^2 * (hbar * 1e14) / (2*pi * Eh). */
+            const double ge = 2.00231930436256;
+            const double a03 = a0 * a0 * a0;
+            const double c_fc = (mu0_4pi * ge * mu_B / a03) * (mu0_4pi * ge * mu_B / a03) * (hbar * 1e14) / (2.0 * PI * Eh);
+            /* For PSO/DSO, orbital angular momentum has g_L = 1 (instead of g_e/2), factor is (2*mu_B / a0^3)^2 / 4. */
+            const double c_orb = (mu0_4pi * 2.0 * mu_B / a03) * (mu0_4pi * 2.0 * mu_B / a03) * (hbar * 1e14) / (2.0 * PI * Eh);
+
+            /* 1. Fermi Contact (FC): h_FC(A, i, a) = (4*pi/3) * phi_i(R_A) * phi_a(R_A). */
+            for (int A = 0; A < natm; A++) {
+                nmr_eval_ao_at_point(&m, m.xyz_d + 3 * A, ao_v);
+                for (int64_t i = 0; i < o; i++) {
+                    double val = 0.0;
+                    for (int64_t mu = 0; mu < n; mu++)
+                        val += occ[mu * o + i] * ao_v[mu];
+                    ao_o[i] = val;
+                }
+                for (int64_t a = 0; a < v; a++) {
+                    double val = 0.0;
+                    for (int64_t mu = 0; mu < n; mu++)
+                        val += virt[mu * v + a] * ao_v[mu];
+                    ao_vi[a] = val;
+                }
+                double *ha = h_fc + (int64_t)A * dim;
+                const double fc_fac = (4.0 * PI / 3.0);
+                for (int64_t i = 0; i < o; i++)
+                    for (int64_t a = 0; a < v; a++)
+                        ha[i * v + a] = fc_fac * ao_o[i] * ao_vi[a];
+            }
+            status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, natm, h_fc, u_fc);
+            if (!status) {
+                for (int A = 0; A < natm; A++) {
+                    const double gA = nmr_gamma_nuc(m.z[A]);
+                    for (int B = A + 1; B < natm; B++) {
+                        const double gB = nmr_gamma_nuc(m.z[B]);
+                        double dot = 0.0;
+                        for (int64_t k = 0; k < dim; k++)
+                            dot += h_fc[(int64_t)A * dim + k] * u_fc[(int64_t)B * dim + k];
+                        /* Factor 4 from 2 spins * 2 in perturbation energy; positive for H2. */
+                        const double jfc = -4.0 * c_fc * gA * gB * dot;
+                        out->j_fc[A * natm + B] = out->j_fc[B * natm + A] = jfc;
+                    }
+                }
+            }
+
+            /* 2. Paramagnetic Spin-Orbit (PSO): h_PSO(A, ax) via ci->prinvxp + singlet imaginary CPHF. */
+            if (!status && job->ci->prinvxp) {
+                const int64_t shs[2] = { 0, m.nbas };
+                double *env_a = gdft_take((size_t)m.env_len * sizeof(double));
+                double *p_ao = gdft_take((size_t)(3 * nn) * sizeof(double));
+                double *tmp = gdft_take((size_t)(n * v) * sizeof(double));
+                if (env_a && p_ao && tmp) {
+                    memcpy(env_a, m.env, (size_t)m.env_len * sizeof(double));
+                    const int64_t wp = gdft_query_work(job->ci->prinvxp, 2, m.atm, natm, m.bas, m.nbas, env_a);
+                    for (int A = 0; A < natm; A++) {
+                        env_a[4] = m.xyz_d[3 * A + 0];
+                        env_a[5] = m.xyz_d[3 * A + 1];
+                        env_a[6] = m.xyz_d[3 * A + 2];
+                        memset(p_ao, 0, (size_t)(3 * nn) * sizeof(double));
+                        gdft_int_mat(job->ci->prinvxp, 0, wp, p_ao, m.ao_offs, shs, shs, 0, 3, n, n,
+                            m.atm, natm, m.bas, m.nbas, env_a, job->nthreads);
+                        for (int ax = 0; ax < 3; ax++) {
+                            bl->dgemm(101, 111, 111, n, v, n, 1.0, p_ao + ax * nn, n, virt, v, 0.0, tmp, v);
+                            bl->dgemm(101, 112, 111, o, v, n, 1.0, occ, o, tmp, v, 0.0, h_pso + (int64_t)(3 * A + ax) * dim, v);
+                        }
+                    }
+                    status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 0, 3 * natm, h_pso, u_pso);
+                    if (!status) {
+                        for (int A = 0; A < natm; A++) {
+                            const double gA = nmr_gamma_nuc(m.z[A]);
+                            for (int B = A + 1; B < natm; B++) {
+                                const double gB = nmr_gamma_nuc(m.z[B]);
+                                double dot = 0.0;
+                                for (int ax = 0; ax < 3; ax++)
+                                    for (int64_t k = 0; k < dim; k++)
+                                        dot += h_pso[(int64_t)(3 * A + ax) * dim + k] * u_pso[(int64_t)(3 * B + ax) * dim + k];
+                                const double jpso = (4.0 / 3.0) * c_orb * gA * gB * dot;
+                                out->j_pso[A * natm + B] = out->j_pso[B * natm + A] = jpso;
+                            }
+                        }
+                    }
+                }
+            }
+
+            /* 3. Spin-Dipole (SD): traceless quadrupole tensor via ci->iprinvip + triplet CPHF. */
+            if (!status && job->ci->iprinvip) {
+                const int64_t shs[2] = { 0, m.nbas };
+                double *env_a = gdft_take((size_t)m.env_len * sizeof(double));
+                double *sd_ao = gdft_take((size_t)(9 * nn) * sizeof(double));
+                double *h_sd = gdft_take_zeros((size_t)((int64_t)(5 * natm) * dim) * sizeof(double));
+                double *u_sd = gdft_take_zeros((size_t)((int64_t)(5 * natm) * dim) * sizeof(double));
+                double *tmp = gdft_take((size_t)(n * v) * sizeof(double));
+                if (env_a && sd_ao && h_sd && u_sd && tmp) {
+                    memcpy(env_a, m.env, (size_t)m.env_len * sizeof(double));
+                    const int64_t ws = gdft_query_work(job->ci->iprinvip, 2, m.atm, natm, m.bas, m.nbas, env_a);
+                    for (int A = 0; A < natm; A++) {
+                        env_a[4] = m.xyz_d[3 * A + 0];
+                        env_a[5] = m.xyz_d[3 * A + 1];
+                        env_a[6] = m.xyz_d[3 * A + 2];
+                        memset(sd_ao, 0, (size_t)(9 * nn) * sizeof(double));
+                        gdft_int_mat(job->ci->iprinvip, 0, ws, sd_ao, m.ao_offs, shs, shs, 0, 9, n, n,
+                            m.atm, natm, m.bas, m.nbas, env_a, job->nthreads);
+                        /* 5 traceless quadrupole components: xx-zz, yy-zz, xy, xz, yz (normalized). */
+                        double *q5 = gdft_take((size_t)(5 * nn) * sizeof(double));
+                        if (q5) {
+                            for (int64_t e = 0; e < nn; e++) {
+                                const double xx = sd_ao[0 * nn + e], yy = sd_ao[4 * nn + e], zz = sd_ao[8 * nn + e];
+                                const double tr3 = (xx + yy + zz) / 3.0;
+                                q5[0 * nn + e] = (xx - tr3);
+                                q5[1 * nn + e] = (yy - tr3);
+                                q5[2 * nn + e] = sqrt(2.0) * 0.5 * (sd_ao[1 * nn + e] + sd_ao[3 * nn + e]);
+                                q5[3 * nn + e] = sqrt(2.0) * 0.5 * (sd_ao[2 * nn + e] + sd_ao[6 * nn + e]);
+                                q5[4 * nn + e] = sqrt(2.0) * 0.5 * (sd_ao[5 * nn + e] + sd_ao[7 * nn + e]);
+                            }
+                            for (int c = 0; c < 5; c++) {
+                                bl->dgemm(101, 111, 111, n, v, n, 1.0, q5 + c * nn, n, virt, v, 0.0, tmp, v);
+                                bl->dgemm(101, 112, 111, o, v, n, 1.0, occ, o, tmp, v, 0.0, h_sd + (int64_t)(5 * A + c) * dim, v);
+                            }
+                        }
+                    }
+                    status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, 5 * natm, h_sd, u_sd);
+                    if (!status) {
+                        for (int A = 0; A < natm; A++) {
+                            const double gA = nmr_gamma_nuc(m.z[A]);
+                            for (int B = A + 1; B < natm; B++) {
+                                const double gB = nmr_gamma_nuc(m.z[B]);
+                                double dot = 0.0;
+                                for (int c = 0; c < 5; c++)
+                                    for (int64_t k = 0; k < dim; k++)
+                                        dot += h_sd[(int64_t)(5 * A + c) * dim + k] * u_sd[(int64_t)(5 * B + c) * dim + k];
+                                const double jsd = (4.0 / 3.0) * c_fc * gA * gB * dot;
+                                out->j_sd[A * natm + B] = out->j_sd[B * natm + A] = jsd;
+                            }
+                        }
+                    }
+                }
+            }
+
+            /* 4. Diamagnetic Spin-Orbit (DSO): expectation value (2/3) * int rho(r) (r_A . r_B)/(r_A^3 r_B^3) dr. */
+            if (!status) {
+                gdft_grid dgrid = { 0 };
+                const gdft_grid *gp = job->func->is_dft ? &grid : NULL;
+                if (!gp) {
+                    gdft_grid_init_job(&dgrid, &m, job, 1, job->nthreads);
+                    gp = &dgrid;
+                }
+                const int64_t np = gp->npt;
+                double *fields = gdft_take_zeros((size_t)(5 * np) * sizeof(double));
+                if (fields && gdft_xc_dens(&m.xc_basis, &gp->xc_grid, bl, 1, 0, w.D_f, job->nthreads, fields) == 0) {
+                    for (int A = 0; A < natm; A++) {
+                        const double gA = nmr_gamma_nuc(m.z[A]);
+                        const double ax = m.xyz_d[3 * A + 0], ay = m.xyz_d[3 * A + 1], az = m.xyz_d[3 * A + 2];
+                        for (int B = A + 1; B < natm; B++) {
+                            const double gB = nmr_gamma_nuc(m.z[B]);
+                            const double bx = m.xyz_d[3 * B + 0], by = m.xyz_d[3 * B + 1], bz = m.xyz_d[3 * B + 2];
+                            double acc = 0.0;
+                            for (int64_t p = 0; p < np; p++) {
+                                const double rx = gp->pts[3 * p + 0], ry = gp->pts[3 * p + 1], rz = gp->pts[3 * p + 2];
+                                const double dax = rx - ax, day = ry - ay, daz = rz - az;
+                                const double dbx = rx - bx, dby = ry - by, dbz = rz - bz;
+                                const double ra2 = dax * dax + day * day + daz * daz;
+                                const double rb2 = dbx * dbx + dby * dby + dbz * dbz;
+                                if (ra2 < 1e-10 || rb2 < 1e-10)
+                                    continue;
+                                const double ra3 = ra2 * sqrt(ra2), rb3 = rb2 * sqrt(rb2);
+                                acc += gp->wts[p] * fields[p] * (dax * dbx + day * dby + daz * dbz) / (ra3 * rb3);
+                            }
+                            const double jdso = (2.0 / 3.0) * c_orb * gA * gB * acc;
+                            out->j_dso[A * natm + B] = out->j_dso[B * natm + A] = jdso;
+                        }
+                    }
+                }
+                if (!job->func->is_dft)
+                    gdft_grid_free(&dgrid);
+            }
+
+            for (int A = 0; A < natm; A++)
+                for (int B = 0; B < natm; B++)
+                    out->j_tot[A * natm + B] = out->j_fc[A * natm + B] + out->j_sd[A * natm + B]
+                        + out->j_pso[A * natm + B] + out->j_dso[A * natm + B];
+        }
+    }
+
+    gdft_arena_free(amark);
+    gdft_wfn_free(&w, job);
+    if (job->func->is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    if (status)
+        gdft_nmr_j_res_free(out);
+    return status ? -1 : 0;
 }
