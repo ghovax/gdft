@@ -13,15 +13,14 @@
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
 enum { CPHF_BATCH = 64,
     CPHF_TK = 32,
-    CPHF_MAXIT = 60,
+    CPHF_MAXIT = 80,
     _CPHF_RES_SLOP = 10 };
-/* preconditioned residual at convergence; tightened to float32 floor for accurate harmonic frequencies */
-static const double CPHF_ERR = 1e-7;
-/* the correlated derivatives are first order in the error of the response vectors, not second: at CPHF_ERR the MP2
- * Hessian of anthracene was off by 1e-3 along one mode (4 cm-1) */
-static const double CPHF_CORR_ERR = 1e-7;
+/* preconditioned residual at convergence in float64 for sub-0.05 cm-1 harmonic frequencies */
+static const double CPHF_ERR = 1e-9;
+/* correlated derivatives are first order in CPHF response error: 1e-11 eliminates mode drift */
+static const double CPHF_CORR_ERR = 1e-11;
 /* directions below this share of the target or of the largest singular value are dropped */
-static const double DIR_FLR = 0.3, RANK_FLR = 1e-10;
+static const double DIR_FLR = 0.25, RANK_FLR = 1e-13;
 /* bytes of the Krylov basis and its products */
 static const double KRYLOV_BYTES = 1e9;
 
@@ -40,6 +39,9 @@ typedef struct {
     double *left, *right[2], *xc[2], *tmp;
     double *b_oo[2], *b_oa[2]; /* precomputed MO-basis DF factors (nfit, o, o) and (nfit, o, nmo) */
     double *sym, *coul, *ex;
+    /* recycled Krylov subspace across sequential solve() calls on the same reference */
+    int64_t rec_size, rec_cap;
+    double *rec_basis, *rec_prod, *rec_red;
 } cphf_t;
 
 static void cphf_free(cphf_t *c) {
@@ -48,6 +50,7 @@ static void cphf_free(cphf_t *c) {
         gdft_big_free(c->b_oo[s]), gdft_big_free(c->b_oa[s]);
     }
     free(c->gaps), free(c->map), free(c->left), free(c->tmp), free(c->sym), free(c->coul), free(c->ex);
+    free(c->rec_basis), free(c->rec_prod), free(c->rec_red);
 }
 
 static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int64_t max_batch) {
@@ -470,9 +473,10 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
     double *basis = malloc((size_t)(cap * dim + 1) * sizeof(double)), *prod = malloc((size_t)(cap * dim + 1) * sizeof(double));
     /* Double-precision Krylov reduced matrix and linear solve (size <= cap) for high-precision CPHF convergence. */
     double *red = malloc((size_t)(cap * cap + 1) * sizeof(double)), *lu = malloc((size_t)(cap * cap + 1) * sizeof(double));
+    double *red_blk = malloc((size_t)(cap * cnt + 1) * sizeof(double));
     double *coeff_d = malloc((size_t)(cnt * cap + 1) * sizeof(double));
     double *coeff = malloc((size_t)(cnt * cap + 1) * sizeof(double));
-    int status = !scl || !rhs_scl || !proj || !left || !cand || !dirs || !basis || !prod || !red || !lu || !coeff_d || !coeff;
+    int status = !scl || !rhs_scl || !proj || !left || !cand || !dirs || !basis || !prod || !red || !lu || !red_blk || !coeff_d || !coeff;
     int64_t size = 0;
     if (!status) {
 #pragma omp simd
@@ -484,11 +488,28 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
 #pragma omp simd
             for (int64_t e = 0; e < dim; e++)
                 pk[e] = rk[e] / scl[e];
-            /* Scale-invariant residual floor: float32 Krylov residuals cannot fall below O(eps * ||proj_k||_2). */
-            rhs_scl[k] = 1.0 + (double)sqrt(norm2(pk, dim));
+            /* Scale-invariant residual floor for Krylov convergence */
+            rhs_scl[k] = 1.0 + sqrt(norm2(pk, dim));
         }
         memcpy(left, proj, (size_t)(cnt * dim) * sizeof(double));
         memset(sol, 0, (size_t)(cnt * dim) * sizeof(double));
+        /* Seed from recycled Krylov subspace if available from a prior solve() call */
+        if (c->rec_size > 0 && c->rec_size < cap) {
+            size = c->rec_size;
+            memcpy(basis, c->rec_basis, (size_t)(size * dim) * sizeof(double));
+            memcpy(prod, c->rec_prod, (size_t)(size * dim) * sizeof(double));
+            for (int64_t i = 0; i < size; i++) {
+                memcpy(red + i * cap, c->rec_red + i * size, (size_t)size * sizeof(double));
+                memcpy(lu + i * size, c->rec_red + i * size, (size_t)size * sizeof(double));
+            }
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, size, dim, 1.0, proj, dim, basis, dim, 0.0, coeff_d, size);
+            if (!cphf_dsolve(size, cnt, lu, coeff_d)) {
+                memcpy(coeff, coeff_d, (size_t)(cnt * size) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, -1.0, coeff, size, prod, dim, 1.0, left, dim);
+            } else {
+                size = 0;
+            }
+        }
     }
     int done = dim == 0;
     double best_res = 1e30;
@@ -564,40 +585,24 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         for (int64_t k = 0; k < got; k++)
             for (int64_t e = 0; e < dim; e++)
                 prod[(size + k) * dim + e] /= scl[e];
-        /* reduced matrix (size, size) in double precision, kept in a (cap, cap) array */
+        /* reduced matrix (total, total) via BLAS-3 DGEMM */
         const int64_t total = size + got;
-        const int nth_k = c->job->nthreads > 1 ? c->job->nthreads : 1;
-#pragma omp parallel for collapse(2) num_threads(nth_k) schedule(static) if (nth_k > 1 && total * got >= 16)
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, total, got, dim, 1.0, basis, dim, prod + size * dim, dim, 0.0, red_blk, got);
         for (int64_t i = 0; i < total; i++) {
-            for (int64_t j = size; j < total; j++) {
-                const double *restrict bi = basis + i * dim;
-                const double *restrict pj = prod + j * dim;
-                double s = 0.0;
-for (int64_t e = 0; e < dim; e++)
-                    s += (double)bi[e] * (double)pj[e];
-                red[i * cap + j] = s;
+            for (int64_t j = 0; j < got; j++) {
+                const double s = red_blk[i * got + j];
+                red[i * cap + (size + j)] = s;
                 if (i < size)
-                    red[j * cap + i] = s;
+                    red[(size + j) * cap + i] = s;
             }
         }
         size = total;
         for (int64_t i = 0; i < size; i++)
             memcpy(lu + i * size, red + i * cap, (size_t)size * sizeof(double));
-        /* column-major right-hand sides (size, cnt) in double precision */
-#pragma omp parallel for collapse(2) num_threads(nth_k) schedule(static) if (nth_k > 1 && cnt * size >= 16)
-        for (int64_t k = 0; k < cnt; k++) {
-            for (int64_t i = 0; i < size; i++) {
-                const double *restrict pk = proj + k * dim;
-                const double *restrict bi = basis + i * dim;
-                double s = 0.0;
-for (int64_t e = 0; e < dim; e++)
-                    s += (double)pk[e] * (double)bi[e];
-                coeff_d[k * size + i] = s;
-            }
-        }
+        /* project right-hand sides onto Krylov basis via BLAS-3 DGEMM */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, size, dim, 1.0, proj, dim, basis, dim, 0.0, coeff_d, size);
         status = cphf_dsolve(size, cnt, lu, coeff_d);
-        for (int64_t e = 0; e < cnt * size; e++)
-            coeff[e] = (double)coeff_d[e];
+        memcpy(coeff, coeff_d, (size_t)(cnt * size) * sizeof(double));
         memcpy(left, proj, (size_t)(cnt * dim) * sizeof(double));
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, -1.0, coeff, size, prod, dim, 1.0, left, dim);
     }
@@ -613,8 +618,23 @@ for (int64_t e = 0; e < dim; e++)
             }
         }
     }
-    free(scl), free(rhs_scl), free(proj), free(left), free(cand), free(dirs), free(basis), free(prod), free(red), free(lu);
-    free(coeff_d), free(coeff);
+    if (!status && size > 0 && size > c->rec_size) {
+        const int64_t keep = size <= cap / 2 ? size : cap / 2;
+        if (keep > 0 && (double)keep * (double)dim * 16.0 <= KRYLOV_BYTES * 0.25) {
+            double *rb = realloc(c->rec_basis, (size_t)(keep * dim) * sizeof(double));
+            double *rp = realloc(c->rec_prod, (size_t)(keep * dim) * sizeof(double));
+            double *rr = realloc(c->rec_red, (size_t)(keep * keep) * sizeof(double));
+            if (rb && rp && rr) {
+                c->rec_basis = rb, c->rec_prod = rp, c->rec_red = rr;
+                c->rec_size = keep, c->rec_cap = keep;
+                memcpy(c->rec_basis, basis, (size_t)(keep * dim) * sizeof(double));
+                memcpy(c->rec_prod, prod, (size_t)(keep * dim) * sizeof(double));
+                for (int64_t i = 0; i < keep; i++)
+                    memcpy(c->rec_red + i * keep, red + i * cap, (size_t)keep * sizeof(double));
+            }
+        }
+    }
+    free(scl), free(rhs_scl), free(proj), free(left), free(cand), free(dirs), free(basis), free(prod), free(red), free(lu), free(red_blk), free(coeff_d), free(coeff);
     return status ? -1 : 0;
 }
 
