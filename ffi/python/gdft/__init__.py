@@ -1,4 +1,4 @@
-"""libgdft Python API: PySCF-compatible interface, composable workflows, G16 front end, and ASE calculator."""
+"""libgdft Python API: PySCF-compatible interface, Shimazaki/Lotus kernels, MolSSI QCSchema, G16, and ASE."""
 
 from __future__ import annotations
 
@@ -14,15 +14,16 @@ from . import (
     gto,
     hessian,
     lo,
+    lotus,
     mcscf,
     mp,
     prop,
+    qcschema,
     scf,
     semiempirical,
     solvent,
     tdscf,
     tools,
-    workflow,
 )
 from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
 from .gto import M, Mole
@@ -44,13 +45,14 @@ __all__ = [
     "gto",
     "hessian",
     "lo",
+    "lotus",
     "mcscf",
     "mp",
     "prop",
+    "qcschema",
     "scf",
     "semiempirical",
     "solvent",
     "tdscf",
     "tools",
-    "workflow",
 ]

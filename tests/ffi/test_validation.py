@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(P.Path(__file__).resolve().parents[2] / "ffi" / "python"))
 
-from gdft import GDFTValidationError, dft, geomopt, gto, scf, workflow
+from gdft import GDFTValidationError, dft, geomopt, gto, qcschema, scf
 from gdft import _ffi as ffi
 
 H2O_ATOM = "O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587"
@@ -125,29 +125,12 @@ def test_reject_invalid_posthf_and_workflows() -> None:
         geomopt.IRC(hf, has_ts_or_hess=False).kernel()
     assert exc.value.code == ffi.GDFT_ERR_WORKFLOW
 
-    # Empty workflow
-    with pytest.raises(GDFTValidationError) as exc:
-        workflow.Workflow(mol, default_scf=hf).validate()
-    assert exc.value.code == ffi.GDFT_ERR_WORKFLOW
-
-    # Duplicate step IDs
-    with pytest.raises(GDFTValidationError) as exc:
-        workflow.Workflow(mol, default_scf=hf).add_scf("s1").add_grad("s1").validate()
-    assert exc.value.code == ffi.GDFT_ERR_WORKFLOW
-
-    # Cyclic workflow
-    with pytest.raises(GDFTValidationError) as exc:
-        (
-            workflow.Workflow(mol, default_scf=hf)
-            .add_scf("a", depends_on=1)
-            .add_grad("b", depends_on=0)
-            .validate()
+    # QCSchema unsupported driver
+    with pytest.raises(GDFTValidationError):
+        qcschema.compute(
+            {
+                "driver": "bogus",
+                "model": {"method": "hf", "basis": "sto-3g"},
+                "molecule": qcschema.mol_to_qcschema(mol),
+            }
         )
-    assert exc.value.code == ffi.GDFT_ERR_WORKFLOW
-
-    # IRC wired after plain minimum Opt (no TS/Hessian)
-    with pytest.raises(GDFTValidationError) as exc:
-        workflow.Workflow(mol, default_scf=hf).add_opt("opt").add_irc(
-            "irc", depends_on="opt"
-        ).validate()
-    assert exc.value.code == ffi.GDFT_ERR_WORKFLOW

@@ -173,27 +173,24 @@ RHe 2.97
 
 **What to expect in the log:** `g16` evaluates the dimer, each monomer in the dimer ghost basis, and each monomer in its own basis, reporting `Counterpoise corrected energy` and `BSSE energy`.
 
-## Composable Python Workflows and Zero-Waste PES Scans
+## Python Composition, Ecosystem Standards, and Zero-Waste PES Scans
 
-Every electronic-structure stage can be composed programmatically in C (`gdft_wf_plan`, `gdft_exec_workflow`) or Python (`gdft.workflow.Workflow`) with automatic in-memory geometry and wavefunction handoff.
+Compose multi-step jobs in plain Python using standard PySCF objects, **ASE** (`gdft.ase.GDFTCalculator`), or **MolSSI QCSchema** (`gdft.qcschema.compute`) with zero disk I/O:
 
-- Branching DAG workflows: optimize a geometry once and fan out harmonic frequencies, MP2, CCSD(T), TDDFT, and NMR from the converged structure without writing checkpoint files to disk.
+- Plain Python chaining: optimize once with `mol_opt = mf.optimize()`, then run `Hessian()`, `MP2()`, `CCSD()`, `TDDFT()`, or `NMR()` on `mol_opt` while carrying `guess=mf`.
 - PySCF-style thermochemistry and scanners: compute harmonic modes with `gdft.hessian.thermo.harmonic_analysis(mol, hess)`, RRHO thermochemistry with `gdft.hessian.thermo.thermo(mf, freq_au, temperature=298.15, pressure=101325.0)`, and one-line PES scanners with `mf.as_scanner()`.
 - Custom PES scans with zero-waste state reuse: pass `guess=prev_mf` into `mf.kernel(guess=prev_mf)` or `Optimizer.kernel(guess=prev_mf)` to carry the converged density matrix from scan point `k` into point `k + 1`.
 - Built-in internal-coordinate scans and semiempirical screening: use `mf.scan([geomopt.bond_scan_mod(0, 1, nsteps=5, step_bohr=0.1)], relaxed=True)` for rigid or relaxed scans, `gdft.semiempirical.PM7(mol).run()` for fast in-memory PM7 energies and gradients, and `gdft.tools.xyz_string` / `molden_string` / `fchk_string` for zero-disk wavefunction formatting.
 
 ```python
-from gdft import gto, scf, workflow
+from gdft import gto, hessian, scf
 
 mol = gto.M(atom="H 0 0 0; H 0 0 0.85", basis="def2-svp")
 hf = scf.RHF(mol)
-res = (
-    workflow.Workflow(mol, default_scf=hf)
-    .add_opt("opt")
-    .add_hess("freq", depends_on="opt")
-    .add_mp2("mp2", depends_on="opt")
-    .run()
-)
+mol_opt = hf.optimize()
+mf_opt = scf.RHF(mol_opt).run(guess=hf)
+harm = hessian.thermo.harmonic_analysis(mol_opt, mf_opt.Hessian().kernel())
+e_mp2 = mf_opt.MP2().kernel()
 
 prev = None
 for r_ang in (0.72, 0.74, 0.76, 0.78):

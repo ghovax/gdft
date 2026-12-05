@@ -53,14 +53,14 @@ nmr = mf.NMR().kernel()
 boys_mo = lo.Boys(mol, mf.mo_coeff[:, mf.mo_occ > 0]).kernel()
 ```
 
-### Composable Workflows and Zero-Waste PES Scans
+### Zero-Waste PES Scans, Ecosystem Workflows, and Shimazaki/Lotus Kernels
 
-Pass converged mean-field objects (`guess=prev_mf`) across scan points or compose arbitrary branching DAGs in `gdft.workflow.Workflow` with zero redundant recalculation:
+Compose multi-step calculations in plain Python by passing converged `Mole` and `mf` objects (`guess=prev_mf`), or plug `gdft` into standard ecosystem tools via **ASE** (`gdft.ase.GDFTCalculator`) and **MolSSI QCSchema** (`gdft.qcschema.compute`):
 
 ```python
 import numpy as np
 import gdft
-from gdft import dft, workflow
+from gdft import dft, lotus, qcschema
 
 # Rigid PES scan with warm wavefunction reuse across geometries
 prev_mf = None
@@ -71,16 +71,26 @@ for r in np.linspace(0.85, 1.25, 9):
     energies.append(mf.e_tot)
     prev_mf = mf
 
-# Multi-step Opt and Freq workflow in memory
+# Shimazaki DD-DFT, static RPA dielectric, DIPRO coupling, and GMO kernels
 mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
-ks = dft.RKS(mol, xc="b3lyp").density_fit()
-res = workflow.opt_freq(mol, ks)
+diel = lotus.dielectric(mol, method="B3LYP")
+dd = lotus.dd_dft(mol, method="DD-SVWN")
+
+# MolSSI QCSchema AtomicInput/AtomicResult (JSON-serializable)
+qc_res = qcschema.compute(
+    {
+        "driver": "gradient",
+        "model": {"method": "b3lyp", "basis": "def2-svp"},
+        "molecule": qcschema.mol_to_qcschema(mol),
+    }
+)
 ```
 
-### Upfront Validation and ASE Integration
+### Upfront Validation, Serialization, and ASE Integration
 
-- **Strict validation:** Malformed geometries, spin-parity mismatches, unknown bases/functionals, or ill-posed workflows raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
-- **ASE calculator:** Attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object for seamless ASE optimizations, NEB, and MD.
+- **Strict validation:** Malformed geometries, spin-parity mismatches, or unknown bases/functionals raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
+- **Full serialization:** `Mole`, mean-field objects (`RHF`, `RKS`, `UHF`, `UKS`), `G16Job`, `G16Result`, and `lotus` results support `.to_dict()`, `.to_json()`, and `pickle`.
+- **ASE calculator:** Attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object for ASE `BFGS`/`LBFGS` optimizations, NEB, vibrations, and MD.
 
 ## Gaussian 16 (`g16`) Interface
 

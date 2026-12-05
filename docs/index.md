@@ -8,7 +8,7 @@ Every calculation executes in compiled double-precision C11 with upfront input v
 
 ```python
 import gdft
-from gdft import dft, hessian, workflow
+from gdft import hessian, qcschema
 
 mol = gdft.M(
     atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
@@ -25,9 +25,18 @@ hess = mf.Hessian().kernel()
 harm = hessian.thermo.harmonic_analysis(mol, hess)
 thermo = hessian.thermo.thermo(mf, harm["freq_au"])
 
-# Composable multi-step Opt + Freq workflow in memory
-res = workflow.opt_freq(mol, dft.RKS(mol, xc="b3lyp").density_fit())
-print("Optimized frequencies (cm^-1):", res.steps["freq"].data["freq_cm"])
+# Optimize geometry and reuse the converged structure in plain Python
+mol_opt = mf.optimize()
+mf_opt = mol_opt.RKS(xc="b3lyp").density_fit().run(guess=mf)
+
+# Or dispatch standard MolSSI QCSchema AtomicInput (for QCEngine, QuAcc, Jobflow)
+res = qcschema.compute(
+    {
+        "driver": "energy",
+        "model": {"method": "b3lyp", "basis": "def2-svp"},
+        "molecule": qcschema.mol_to_qcschema(mol_opt),
+    }
+)
 ```
 
 ## Gaussian 16 (`g16`) Interface
