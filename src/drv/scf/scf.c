@@ -575,6 +575,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
     for (it = 0; !status && it < scf_lim; it++) {
         const double iter0 = *mark;
+        int used_occ_rik = 0;
         int64_t nk_need = (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0) ? 1 : 0;
         if (ns == 2)
             for (int64_t i = 0; i < nn; i++)
@@ -616,16 +617,29 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     gdft_arena_free(dmark);
                 }
                 double *ex = jk_d + (1 + s) * nn;
-                if (df_no[s] && fs.hyb_x != 0.0)
-                    status |= gdft_df_ex_f(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], 32, nthreads, ex);
-                else
+                const int can_occ_rik = (it > 0 && !used_damp && !used_fermi && !rohf && df_no[s] > 0 && 2 * df_no[s] < n);
+                if (df_no[s] && fs.hyb_x != 0.0) {
+                    if (can_occ_rik) {
+                        status |= gdft_df_occ_rik_d(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], S_d, occ, 32, nthreads, ex);
+                        used_occ_rik = 1;
+                    } else {
+                        status |= gdft_df_ex_f(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], 32, nthreads, ex);
+                    }
+                } else {
                     memset(ex, 0, (size_t)nn * sizeof(double));
+                }
                 if (jk_lr && dfb_lr) {
                     double *exl = jk_lr + s * nn;
-                    if (df_no[s])
-                        status |= gdft_df_ex_f(&bl, nfit_lr, n, df_no[s], dfb_lr, df_occ + df_at[s], 32, nthreads, exl);
-                    else
+                    if (df_no[s]) {
+                        if (can_occ_rik) {
+                            status |= gdft_df_occ_rik_d(&bl, nfit_lr, n, df_no[s], dfb_lr, df_occ + df_at[s], S_d, occ, 32, nthreads, exl);
+                            used_occ_rik = 1;
+                        } else {
+                            status |= gdft_df_ex_f(&bl, nfit_lr, n, df_no[s], dfb_lr, df_occ + df_at[s], 32, nthreads, exl);
+                        }
+                    } else {
                         memset(exl, 0, (size_t)nn * sizeof(double));
+                    }
                 }
             }
         } else {
@@ -722,6 +736,23 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const double rmsd_cut = dtol < 1e-6 ? 1e-9 : 1e-5;
         const int conv_err = max_err < dtol || (it >= 10 && fabs(e_tot - e_prev) < 0.1 * e_tol && rmsd < rmsd_cut && max_err < 2.0 * dtol);
         if (it >= (carried ? 1 : 2) && !crs && fabs(e_tot - e_prev) < e_tol && conv_err) {
+            /* Refresh exact full-AO exchange once at convergence so virtual orbital energies are exact. */
+            if (used_occ_rik && dfb && !use_cosx && !rohf) {
+                for (int s = 0; s < ns; s++) {
+                    double *ex = jk_d + (1 + s) * nn;
+                    if (df_no[s] && fs.hyb_x != 0.0)
+                        status |= gdft_df_ex_f(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], 32, nthreads, ex);
+                    if (jk_lr && dfb_lr && df_no[s])
+                        status |= gdft_df_ex_f(&bl, nfit_lr, n, df_no[s], dfb_lr, df_occ + df_at[s], 32, nthreads, jk_lr + s * nn);
+                    double *restrict Fs = F_d + s * nn;
+                    const double *restrict Ks = ex;
+                    const double *restrict Kls = jk_lr ? jk_lr + s * nn : NULL;
+                    const double *restrict Vs = vxc_f + s * nn;
+#pragma omp simd
+                    for (int64_t i = 0; i < nn; i++)
+                        Fs[i] = H_d[i] + jk_d[i] - kfac * Ks[i] - kfac_lr * (Kls ? Kls[i] : 0.0) + (double)Vs[i] + (solv ? v_solv[i] : 0.0);
+                }
+            }
             /* Refresh C_d/eps_d with an unshifted diag of converged F[D] before exiting. */
             if (!rohf) {
                 for (int s = 0; s < ns; s++)
