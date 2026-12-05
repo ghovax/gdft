@@ -1254,7 +1254,6 @@ void gdft_coul_vec(const double *pts, const double *expn, const int64_t *owners,
     gdft_arena_free(mark);
 }
 
-/* (dD/dR) v when transposed is 0 (output indexed by row), (dD^T/dR) v otherwise (indexed by column). */
 void gdft_dl_vec(const double *pts, const double *nrms, const double *expn, const int64_t *owners,
     const double *vec, int64_t trans, int64_t n, int64_t natom, int nthreads,
     double *out) {
@@ -1365,6 +1364,1369 @@ void gdft_dl_vec(const double *pts, const double *nrms, const double *expn, cons
             }
             for (int64_t row_idx = 0; row_idx < wid; row_idx++)
                 out[row_idx * n + i] += own[row_idx];
+        }
+    }
+    gdft_arena_free(mark);
+}
+
+/* Linear-scaling domain-decomposition COSMO / PCM kernels (Cances-Maday-Stamm 2013, Lipparini et al. 2013/2014). */
+
+typedef struct gdft_ddcosmo {
+    int64_t natm;
+    int lmax;
+    int nlm;
+    int ngrid;
+    double eta;
+    int is_ddpcm;
+    int nthreads;
+    double *ctrs;
+    double *rad;
+    double *pts_1sph;
+    double *wts_1sph;
+    double *ylm_1sph;
+    double *fi;
+    double *ui;
+    double *part_w;
+    int64_t *nbr_off;
+    int64_t *nbr_idx;
+    int64_t nnz;
+    double *L_diag;
+    double *L_inv_diag;
+    double *L_off;
+    double *A_diag;
+    double *A_off;
+} gdft_ddcosmo_t;
+
+enum {
+    _DDC_LMAX_CAP = 12,
+    _DDC_NLM_CAP = (_DDC_LMAX_CAP + 1) * (_DDC_LMAX_CAP + 1),
+    _DDC_DIIS_MAX = 10
+};
+
+static inline int _ddc_lm_idx(int l, int m) {
+    return l * l + l + m;
+}
+
+static inline int _ddc_tri_idx(int l, int m) {
+    return (l * (l + 1)) / 2 + m;
+}
+
+void gdft_ddcosmo_solid_harm(double x, double y, double z, int lmax, double *rlm, double *drlm, double *d2rlm) {
+    if (lmax < 0)
+        return;
+    if (lmax > _DDC_LMAX_CAP)
+        lmax = _DDC_LMAX_CAP;
+    const int nlm = (lmax + 1) * (lmax + 1);
+    const double r2 = x * x + y * y + z * z;
+    const double rvec[3] = { x, y, z };
+    enum { TRI_CAP = ((_DDC_LMAX_CAP + 1) * (_DDC_LMAX_CAP + 2)) / 2 };
+
+    double C[TRI_CAP], S[TRI_CAP];
+    double dC[3][TRI_CAP], dS[3][TRI_CAP];
+    double d2C[6][TRI_CAP], d2S[6][TRI_CAP];
+    const int need_d1 = (drlm != NULL || d2rlm != NULL);
+    const int need_d2 = (d2rlm != NULL);
+    static const int PA[6] = { 0, 0, 0, 1, 1, 2 };
+    static const int PB[6] = { 0, 1, 2, 1, 2, 2 };
+
+    C[0] = 1.0;
+    S[0] = 0.0;
+    if (need_d1) {
+        for (int a = 0; a < 3; a++)
+            dC[a][0] = 0.0, dS[a][0] = 0.0;
+    }
+    if (need_d2) {
+        for (int p = 0; p < 6; p++)
+            d2C[p][0] = 0.0, d2S[p][0] = 0.0;
+    }
+
+    for (int l = 1; l <= lmax; l++) {
+        /* Sectorial m = l */
+        const int cur_ll = _ddc_tri_idx(l, l);
+        const int prev_ll = _ddc_tri_idx(l - 1, l - 1);
+        const double f_sec = sqrt((double)(2 * l - 1) / (double)(2 * l));
+        C[cur_ll] = f_sec * (x * C[prev_ll] - y * S[prev_ll]);
+        S[cur_ll] = f_sec * (y * C[prev_ll] + x * S[prev_ll]);
+        if (need_d1) {
+            for (int a = 0; a < 3; a++) {
+                const double da0 = (a == 0) ? 1.0 : 0.0;
+                const double da1 = (a == 1) ? 1.0 : 0.0;
+                dC[a][cur_ll] = f_sec * (da0 * C[prev_ll] + x * dC[a][prev_ll] - da1 * S[prev_ll] - y * dS[a][prev_ll]);
+                dS[a][cur_ll] = f_sec * (da1 * C[prev_ll] + y * dC[a][prev_ll] + da0 * S[prev_ll] + x * dS[a][prev_ll]);
+            }
+        }
+        if (need_d2) {
+            for (int p = 0; p < 6; p++) {
+                const int a = PA[p], b = PB[p];
+                const double da0 = (a == 0) ? 1.0 : 0.0, db0 = (b == 0) ? 1.0 : 0.0;
+                const double da1 = (a == 1) ? 1.0 : 0.0, db1 = (b == 1) ? 1.0 : 0.0;
+                d2C[p][cur_ll] = f_sec * (da0 * dC[b][prev_ll] + db0 * dC[a][prev_ll] + x * d2C[p][prev_ll]
+                    - da1 * dS[b][prev_ll] - db1 * dS[a][prev_ll] - y * d2S[p][prev_ll]);
+                d2S[p][cur_ll] = f_sec * (da1 * dC[b][prev_ll] + db1 * dC[a][prev_ll] + y * d2C[p][prev_ll]
+                    + da0 * dS[b][prev_ll] + db0 * dS[a][prev_ll] + x * d2S[p][prev_ll]);
+            }
+        }
+
+        /* Sub-sectorial m = l - 1 */
+        const int cur_sub = _ddc_tri_idx(l, l - 1);
+        const double f_sub = sqrt((double)(2 * l - 1));
+        C[cur_sub] = f_sub * z * C[prev_ll];
+        S[cur_sub] = f_sub * z * S[prev_ll];
+        if (need_d1) {
+            for (int a = 0; a < 3; a++) {
+                const double da2 = (a == 2) ? 1.0 : 0.0;
+                dC[a][cur_sub] = f_sub * (da2 * C[prev_ll] + z * dC[a][prev_ll]);
+                dS[a][cur_sub] = f_sub * (da2 * S[prev_ll] + z * dS[a][prev_ll]);
+            }
+        }
+        if (need_d2) {
+            for (int p = 0; p < 6; p++) {
+                const int a = PA[p], b = PB[p];
+                const double da2 = (a == 2) ? 1.0 : 0.0, db2 = (b == 2) ? 1.0 : 0.0;
+                d2C[p][cur_sub] = f_sub * (da2 * dC[b][prev_ll] + db2 * dC[a][prev_ll] + z * d2C[p][prev_ll]);
+                d2S[p][cur_sub] = f_sub * (da2 * dS[b][prev_ll] + db2 * dS[a][prev_ll] + z * d2S[p][prev_ll]);
+            }
+        }
+
+        /* General 0 <= m <= l - 2 */
+        for (int m = 0; m <= l - 2; m++) {
+            const int cur = _ddc_tri_idx(l, m);
+            const int p1 = _ddc_tri_idx(l - 1, m);
+            const int p2 = _ddc_tri_idx(l - 2, m);
+            const double inv_den = 1.0 / sqrt((double)(l * l - m * m));
+            const double c1 = (double)(2 * l - 1) * inv_den;
+            const double c2 = sqrt((double)((l - 1) * (l - 1) - m * m)) * inv_den;
+            C[cur] = c1 * z * C[p1] - c2 * r2 * C[p2];
+            S[cur] = c1 * z * S[p1] - c2 * r2 * S[p2];
+            if (need_d1) {
+                for (int a = 0; a < 3; a++) {
+                    const double da2 = (a == 2) ? 1.0 : 0.0;
+                    dC[a][cur] = c1 * (da2 * C[p1] + z * dC[a][p1]) - c2 * (2.0 * rvec[a] * C[p2] + r2 * dC[a][p2]);
+                    dS[a][cur] = c1 * (da2 * S[p1] + z * dS[a][p1]) - c2 * (2.0 * rvec[a] * S[p2] + r2 * dS[a][p2]);
+                }
+            }
+            if (need_d2) {
+                for (int p = 0; p < 6; p++) {
+                    const int a = PA[p], b = PB[p];
+                    const double da2 = (a == 2) ? 1.0 : 0.0, db2 = (b == 2) ? 1.0 : 0.0;
+                    const double dab = (a == b) ? 2.0 : 0.0;
+                    d2C[p][cur] = c1 * (da2 * dC[b][p1] + db2 * dC[a][p1] + z * d2C[p][p1])
+                        - c2 * (dab * C[p2] + 2.0 * rvec[a] * dC[b][p2] + 2.0 * rvec[b] * dC[a][p2] + r2 * d2C[p][p2]);
+                    d2S[p][cur] = c1 * (da2 * dS[b][p1] + db2 * dS[a][p1] + z * d2S[p][p1])
+                        - c2 * (dab * S[p2] + 2.0 * rvec[a] * dS[b][p2] + 2.0 * rvec[b] * dS[a][p2] + r2 * d2S[p][p2]);
+                }
+            }
+        }
+    }
+
+    const double inv_4pi = 1.0 / (4.0 * M_PI);
+    const double inv_2pi = 1.0 / (2.0 * M_PI);
+    for (int l = 0; l <= lmax; l++) {
+        const double n0 = sqrt((double)(2 * l + 1) * inv_4pi);
+        const double nm = sqrt((double)(2 * l + 1) * inv_2pi);
+        const int t0 = _ddc_tri_idx(l, 0);
+        const int i0 = _ddc_lm_idx(l, 0);
+        rlm[i0] = n0 * C[t0];
+        if (drlm) {
+            for (int a = 0; a < 3; a++)
+                drlm[a * nlm + i0] = n0 * dC[a][t0];
+        }
+        if (d2rlm) {
+            for (int p = 0; p < 6; p++)
+                d2rlm[p * nlm + i0] = n0 * d2C[p][t0];
+        }
+        for (int m = 1; m <= l; m++) {
+            const int tm = _ddc_tri_idx(l, m);
+            const int ip = _ddc_lm_idx(l, m);
+            const int im = _ddc_lm_idx(l, -m);
+            rlm[ip] = nm * C[tm];
+            rlm[im] = nm * S[tm];
+            if (drlm) {
+                for (int a = 0; a < 3; a++) {
+                    drlm[a * nlm + ip] = nm * dC[a][tm];
+                    drlm[a * nlm + im] = nm * dS[a][tm];
+                }
+            }
+            if (d2rlm) {
+                for (int p = 0; p < 6; p++) {
+                    d2rlm[p * nlm + ip] = nm * d2C[p][tm];
+                    d2rlm[p * nlm + im] = nm * d2S[p][tm];
+                }
+            }
+        }
+    }
+}
+
+void gdft_ddcosmo_switch(double t, double eta, double *val, double *d1, double *d2) {
+    if (t <= 1.0 - eta) {
+        if (val)
+            *val = 1.0;
+        if (d1)
+            *d1 = 0.0;
+        if (d2)
+            *d2 = 0.0;
+        return;
+    }
+    if (t >= 1.0) {
+        if (val)
+            *val = 0.0;
+        if (d1)
+            *d1 = 0.0;
+        if (d2)
+            *d2 = 0.0;
+        return;
+    }
+    const double inv_e = 1.0 / eta;
+    const double inv_e5 = inv_e * inv_e * inv_e * inv_e * inv_e;
+    const double om = 1.0 - t;
+    const double oe = 1.0 - eta - t;
+    if (val)
+        *val = inv_e5 * om * om * om * (6.0 * t * t + (15.0 * eta - 12.0) * t + 10.0 * eta * eta - 15.0 * eta + 6.0);
+    if (d1)
+        *d1 = -30.0 * inv_e5 * om * om * oe * oe;
+    if (d2)
+        *d2 = 60.0 * inv_e5 * om * oe * (2.0 - eta - 2.0 * t);
+}
+
+void gdft_ddcosmo_free(gdft_ddcosmo_t *ctx) {
+    if (!ctx)
+        return;
+    free(ctx->ctrs);
+    free(ctx->rad);
+    free(ctx->pts_1sph);
+    free(ctx->wts_1sph);
+    free(ctx->ylm_1sph);
+    free(ctx->fi);
+    free(ctx->ui);
+    free(ctx->part_w);
+    free(ctx->nbr_off);
+    free(ctx->nbr_idx);
+    free(ctx->L_diag);
+    free(ctx->L_inv_diag);
+    free(ctx->L_off);
+    free(ctx->A_diag);
+    free(ctx->A_off);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+int gdft_ddcosmo_init(gdft_ddcosmo_t *ctx, int64_t natm, const double *ctrs, const double *rad, int lmax,
+    double eta, int ngrid, const double *pts_1sph, const double *wts_1sph, int is_ddpcm, int nthreads) {
+    GDFT_SPAN_FN("pcm");
+    if (!ctx || natm <= 0 || !ctrs || !rad || !pts_1sph || !wts_1sph || ngrid <= 0)
+        return -1;
+    if (lmax < 0 || lmax > _DDC_LMAX_CAP || !(eta > 0.0 && eta < 1.0))
+        return -1;
+    memset(ctx, 0, sizeof(*ctx));
+    const int nlm = (lmax + 1) * (lmax + 1);
+    ctx->natm = natm;
+    ctx->lmax = lmax;
+    ctx->nlm = nlm;
+    ctx->ngrid = ngrid;
+    ctx->eta = eta;
+    ctx->is_ddpcm = is_ddpcm ? 1 : 0;
+    ctx->nthreads = nthreads > 0 ? nthreads : 1;
+
+    ctx->ctrs = malloc((size_t)(3 * natm) * sizeof(double));
+    ctx->rad = malloc((size_t)natm * sizeof(double));
+    ctx->pts_1sph = malloc((size_t)(3 * ngrid) * sizeof(double));
+    ctx->wts_1sph = malloc((size_t)ngrid * sizeof(double));
+    ctx->ylm_1sph = malloc((size_t)(nlm * ngrid) * sizeof(double));
+    ctx->fi = calloc((size_t)(natm * ngrid), sizeof(double));
+    ctx->ui = calloc((size_t)(natm * ngrid), sizeof(double));
+    ctx->part_w = malloc((size_t)(natm * ngrid) * sizeof(double));
+    ctx->nbr_off = calloc((size_t)(natm + 1), sizeof(int64_t));
+    ctx->L_diag = malloc((size_t)(natm * nlm) * sizeof(double));
+    ctx->L_inv_diag = malloc((size_t)(natm * nlm) * sizeof(double));
+    if (!ctx->ctrs || !ctx->rad || !ctx->pts_1sph || !ctx->wts_1sph || !ctx->ylm_1sph || !ctx->fi || !ctx->ui
+        || !ctx->part_w || !ctx->nbr_off || !ctx->L_diag || !ctx->L_inv_diag) {
+        gdft_ddcosmo_free(ctx);
+        return -1;
+    }
+    memcpy(ctx->ctrs, ctrs, (size_t)(3 * natm) * sizeof(double));
+    memcpy(ctx->rad, rad, (size_t)natm * sizeof(double));
+    memcpy(ctx->pts_1sph, pts_1sph, (size_t)(3 * ngrid) * sizeof(double));
+    memcpy(ctx->wts_1sph, wts_1sph, (size_t)ngrid * sizeof(double));
+
+    /* Precompute real orthonormal spherical harmonics Y_lm on unit sphere (nlm, ngrid). */
+    for (int n = 0; n < ngrid; n++) {
+        double tmp[_DDC_NLM_CAP];
+        gdft_ddcosmo_solid_harm(pts_1sph[3 * n], pts_1sph[3 * n + 1], pts_1sph[3 * n + 2], lmax, tmp, NULL, NULL);
+        for (int lm = 0; lm < nlm; lm++)
+            ctx->ylm_1sph[(size_t)lm * (size_t)ngrid + (size_t)n] = tmp[lm];
+    }
+
+    /* Build sparse CSR overlapping-sphere neighbor list: ||R_j - R_k|| < r_j + r_k. */
+    for (int64_t j = 0; j < natm; j++) {
+        int64_t cnt = 0;
+        const double rj = rad[j];
+        const double jx = ctrs[3 * j], jy = ctrs[3 * j + 1], jz = ctrs[3 * j + 2];
+        for (int64_t k = 0; k < natm; k++) {
+            if (k == j)
+                continue;
+            const double dx = jx - ctrs[3 * k], dy = jy - ctrs[3 * k + 1], dz = jz - ctrs[3 * k + 2];
+            const double rsum = rj + rad[k];
+            if (dx * dx + dy * dy + dz * dz < rsum * rsum)
+                cnt++;
+        }
+        ctx->nbr_off[j + 1] = ctx->nbr_off[j] + cnt;
+    }
+    ctx->nnz = ctx->nbr_off[natm];
+    const size_t nnz_alloc = ctx->nnz > 0 ? (size_t)ctx->nnz : 1u;
+    ctx->nbr_idx = malloc(nnz_alloc * sizeof(int64_t));
+    ctx->L_off = calloc(nnz_alloc * (size_t)nlm * (size_t)nlm, sizeof(double));
+    if (!ctx->nbr_idx || !ctx->L_off) {
+        gdft_ddcosmo_free(ctx);
+        return -1;
+    }
+    if (ctx->is_ddpcm) {
+        ctx->A_diag = calloc((size_t)natm * (size_t)nlm * (size_t)nlm, sizeof(double));
+        ctx->A_off = calloc(nnz_alloc * (size_t)nlm * (size_t)nlm, sizeof(double));
+        if (!ctx->A_diag || !ctx->A_off) {
+            gdft_ddcosmo_free(ctx);
+            return -1;
+        }
+    }
+    for (int64_t j = 0; j < natm; j++) {
+        int64_t pos = ctx->nbr_off[j];
+        const double rj = rad[j];
+        const double jx = ctrs[3 * j], jy = ctrs[3 * j + 1], jz = ctrs[3 * j + 2];
+        for (int64_t k = 0; k < natm; k++) {
+            if (k == j)
+                continue;
+            const double dx = jx - ctrs[3 * k], dy = jy - ctrs[3 * k + 1], dz = jz - ctrs[3 * k + 2];
+            const double rsum = rj + rad[k];
+            if (dx * dx + dy * dy + dz * dz < rsum * rsum)
+                ctx->nbr_idx[pos++] = k;
+        }
+    }
+
+    /* Diagonal L_{jj} = 4*pi / ((2l+1) * R_j) I. */
+    for (int64_t j = 0; j < natm; j++) {
+        const double inv_r = 1.0 / rad[j];
+        for (int l = 0; l <= lmax; l++) {
+            const double dval = (4.0 * M_PI / (double)(2 * l + 1)) * inv_r;
+            const double idval = 1.0 / dval;
+            for (int m = -l; m <= l; m++) {
+                const int lm = _ddc_lm_idx(l, m);
+                ctx->L_diag[j * nlm + lm] = dval;
+                ctx->L_inv_diag[j * nlm + lm] = idval;
+            }
+        }
+    }
+
+    /* Evaluate overlap sums fi, exposed weights ui, partition weights part_w, and sparse L_off (and A for ddPCM). */
+#pragma omp parallel for num_threads(ctx->nthreads) schedule(dynamic, 1)
+    for (int64_t j = 0; j < natm; j++) {
+        const double rj = rad[j];
+        const double jx = ctrs[3 * j], jy = ctrs[3 * j + 1], jz = ctrs[3 * j + 2];
+        double *fij = ctx->fi + j * ngrid;
+        double *uij = ctx->ui + j * ngrid;
+        double *pwj = ctx->part_w + j * ngrid;
+        const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+
+        for (int64_t e = e0; e < e1; e++) {
+            const int64_t k = ctx->nbr_idx[e];
+            const double inv_rk = 1.0 / rad[k];
+            const double ox = jx - ctrs[3 * k], oy = jy - ctrs[3 * k + 1], oz = jz - ctrs[3 * k + 2];
+            for (int n = 0; n < ngrid; n++) {
+                const double vx = rj * pts_1sph[3 * n] + ox;
+                const double vy = rj * pts_1sph[3 * n + 1] + oy;
+                const double vz = rj * pts_1sph[3 * n + 2] + oz;
+                const double t = sqrt(vx * vx + vy * vy + vz * vz) * inv_rk;
+                double chi;
+                gdft_ddcosmo_switch(t, eta, &chi, NULL, NULL);
+                fij[n] += chi;
+            }
+        }
+        for (int n = 0; n < ngrid; n++) {
+            if (fij[n] < 1e-20)
+                fij[n] = 0.0;
+            uij[n] = fij[n] < 1.0 ? (1.0 - fij[n]) : 0.0;
+            pwj[n] = fij[n] > 1.0 ? (wts_1sph[n] / fij[n]) : wts_1sph[n];
+        }
+
+        /* Sparse off-diagonal blocks L_{jk}. */
+        for (int64_t e = e0; e < e1; e++) {
+            const int64_t k = ctx->nbr_idx[e];
+            const double rk = rad[k], inv_rk = 1.0 / rk;
+            const double ox = jx - ctrs[3 * k], oy = jy - ctrs[3 * k + 1], oz = jz - ctrs[3 * k + 2];
+            double *blk = ctx->L_off + (size_t)e * (size_t)nlm * (size_t)nlm;
+            double lfac[_DDC_LMAX_CAP + 1];
+            double rpow = inv_rk;
+            for (int l = 0; l <= lmax; l++) {
+                lfac[l] = -(4.0 * M_PI / (double)(2 * l + 1)) * rpow;
+                rpow *= inv_rk;
+            }
+            for (int n = 0; n < ngrid; n++) {
+                const double vx = rj * pts_1sph[3 * n] + ox;
+                const double vy = rj * pts_1sph[3 * n + 1] + oy;
+                const double vz = rj * pts_1sph[3 * n + 2] + oz;
+                const double t = sqrt(vx * vx + vy * vy + vz * vz) * inv_rk;
+                double chi;
+                gdft_ddcosmo_switch(t, eta, &chi, NULL, NULL);
+                if (chi == 0.0)
+                    continue;
+                const double w = pwj[n] * chi;
+                double pol[_DDC_NLM_CAP];
+                gdft_ddcosmo_solid_harm(vx, vy, vz, lmax, pol, NULL, NULL);
+                for (int l = 0; l <= lmax; l++) {
+                    const double sc = w * lfac[l];
+                    for (int m = -l; m <= l; m++)
+                        pol[_ddc_lm_idx(l, m)] *= sc;
+                }
+                for (int a = 0; a < nlm; a++) {
+                    const double ya = ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n];
+                    double *restrict row = blk + (size_t)a * (size_t)nlm;
+                    for (int b = 0; b < nlm; b++)
+                        row[b] += ya * pol[b];
+                }
+            }
+        }
+
+        /* Optional ddPCM sparse A operator blocks. */
+        if (ctx->is_ddpcm) {
+            double *adiag = ctx->A_diag + (size_t)j * (size_t)nlm * (size_t)nlm;
+            for (int n = 0; n < ngrid; n++) {
+                const double wu = wts_1sph[n] * uij[n];
+                if (wu == 0.0)
+                    continue;
+                double ycol[_DDC_NLM_CAP];
+                for (int l = 0; l <= lmax; l++) {
+                    const double fac = -2.0 * M_PI / (double)(2 * l + 1) * wu;
+                    for (int m = -l; m <= l; m++) {
+                        const int b = _ddc_lm_idx(l, m);
+                        ycol[b] = fac * ctx->ylm_1sph[(size_t)b * (size_t)ngrid + (size_t)n];
+                    }
+                }
+                for (int a = 0; a < nlm; a++) {
+                    const double ya = ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n];
+                    double *restrict row = adiag + (size_t)a * (size_t)nlm;
+                    for (int b = 0; b < nlm; b++)
+                        row[b] += ya * ycol[b];
+                }
+            }
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                const double rk = rad[k];
+                const double ox = jx - ctrs[3 * k], oy = jy - ctrs[3 * k + 1], oz = jz - ctrs[3 * k + 2];
+                double *ablk = ctx->A_off + (size_t)e * (size_t)nlm * (size_t)nlm;
+                for (int n = 0; n < ngrid; n++) {
+                    const double wu = wts_1sph[n] * uij[n];
+                    if (wu == 0.0)
+                        continue;
+                    const double vx = rj * pts_1sph[3 * n] + ox;
+                    const double vy = rj * pts_1sph[3 * n + 1] + oy;
+                    const double vz = rj * pts_1sph[3 * n + 2] + oz;
+                    const double rjk = sqrt(vx * vx + vy * vy + vz * vz);
+                    if (rjk <= 1e-12)
+                        continue;
+                    double pol[_DDC_NLM_CAP];
+                    gdft_ddcosmo_solid_harm(vx, vy, vz, lmax, pol, NULL, NULL);
+                    pol[0] = 0.0; /* l = 0 factor 4*pi*l/(2l+1) is 0 */
+                    const double inv_r2 = 1.0 / (rjk * rjk);
+                    double inv_r2l1 = inv_r2 / rjk; /* rjk^-3 for l=1 */
+                    double rk_pow = rk * rk;        /* rk^2 for l=1 */
+                    for (int l = 1; l <= lmax; l++) {
+                        const double fac = -(4.0 * M_PI * (double)l / (double)(2 * l + 1)) * rk_pow * wu * inv_r2l1;
+                        for (int m = -l; m <= l; m++)
+                            pol[_ddc_lm_idx(l, m)] *= fac;
+                        inv_r2l1 *= inv_r2;
+                        rk_pow *= rk;
+                    }
+                    for (int a = 0; a < nlm; a++) {
+                        const double ya = ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n];
+                        double *restrict row = ablk + (size_t)a * (size_t)nlm;
+                        for (int b = 0; b < nlm; b++)
+                            row[b] += ya * pol[b];
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+void gdft_ddcosmo_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int trans, double *y) {
+    const int64_t natm = ctx->natm;
+    const int nlm = ctx->nlm;
+    const int64_t ndim = natm * (int64_t)nlm;
+
+    if (!trans) {
+#pragma omp parallel for num_threads(ctx->nthreads) schedule(static)
+        for (int64_t j = 0; j < natm; j++) {
+            double *restrict yj = y + j * nlm;
+            const double *restrict dj = ctx->L_diag + j * nlm;
+            const double *restrict xj = x + j * nlm;
+            for (int a = 0; a < nlm; a++)
+                yj[a] = dj[a] * xj[a];
+            const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                const double *restrict xk = x + k * nlm;
+                const double *restrict blk = ctx->L_off + (size_t)e * (size_t)nlm * (size_t)nlm;
+                for (int a = 0; a < nlm; a++) {
+                    const double *restrict row = blk + (size_t)a * (size_t)nlm;
+                    double acc = 0.0;
+                    for (int b = 0; b < nlm; b++)
+                        acc += row[b] * xk[b];
+                    yj[a] += acc;
+                }
+            }
+        }
+    } else {
+        for (int64_t i = 0; i < ndim; i++)
+            y[i] = ctx->L_diag[i] * x[i];
+        /* Transpose scatter: each edge (j -> k) adds L_{jk}^T x_j into y_k. */
+        for (int64_t j = 0; j < natm; j++) {
+            const double *restrict xj = x + j * nlm;
+            const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                double *restrict yk = y + k * nlm;
+                const double *restrict blk = ctx->L_off + (size_t)e * (size_t)nlm * (size_t)nlm;
+                for (int a = 0; a < nlm; a++) {
+                    const double xa = xj[a];
+                    const double *restrict row = blk + (size_t)a * (size_t)nlm;
+                    for (int b = 0; b < nlm; b++)
+                        yk[b] += row[b] * xa;
+                }
+            }
+        }
+    }
+}
+
+/* Solve tiny (m+1) x (m+1) Pulay DIIS system B c = [0..0, -1]^T via Gaussian elimination with partial pivoting. */
+static int _ddc_diis_coeffs(const double *B, int m, double *c) {
+    const int n = m + 1;
+    double A[(_DDC_DIIS_MAX + 1) * (_DDC_DIIS_MAX + 1)];
+    double rhs[_DDC_DIIS_MAX + 1];
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++)
+            A[i * n + j] = B[i * n + j];
+        rhs[i] = (i == m) ? -1.0 : 0.0;
+    }
+    /* Diagonal ridge for numerical stability near convergence. */
+    double dmax = 0.0;
+    for (int i = 0; i < m; i++)
+        if (fabs(A[i * n + i]) > dmax)
+            dmax = fabs(A[i * n + i]);
+    const double ridge = dmax > 0.0 ? 1e-14 * dmax : 1e-30;
+    for (int i = 0; i < m; i++)
+        A[i * n + i] += ridge;
+
+    for (int k = 0; k < n; k++) {
+        int piv = k;
+        double vmax = fabs(A[k * n + k]);
+        for (int i = k + 1; i < n; i++) {
+            const double v = fabs(A[i * n + k]);
+            if (v > vmax)
+                vmax = v, piv = i;
+        }
+        if (vmax < 1e-30)
+            return -1;
+        if (piv != k) {
+            for (int j = k; j < n; j++) {
+                const double tmp = A[k * n + j];
+                A[k * n + j] = A[piv * n + j];
+                A[piv * n + j] = tmp;
+            }
+            const double tr = rhs[k];
+            rhs[k] = rhs[piv];
+            rhs[piv] = tr;
+        }
+        const double inv = 1.0 / A[k * n + k];
+        for (int i = k + 1; i < n; i++) {
+            const double f = A[i * n + k] * inv;
+            for (int j = k + 1; j < n; j++)
+                A[i * n + j] -= f * A[k * n + j];
+            rhs[i] -= f * rhs[k];
+        }
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        double s = rhs[i];
+        for (int j = i + 1; j < n; j++)
+            s -= A[i * n + j] * rhs[j];
+        rhs[i] = s / A[i * n + i];
+    }
+    for (int i = 0; i < m; i++) {
+        if (!isfinite(rhs[i]))
+            return -1;
+        c[i] = rhs[i];
+    }
+    return 0;
+}
+
+int gdft_ddcosmo_solve(const gdft_ddcosmo_t *ctx, const double *rhs, double *x, int trans, double tol,
+    int maxit, int *niter_out) {
+    GDFT_SPAN_FN("pcm");
+    if (!ctx || !rhs || !x)
+        return -1;
+    const int64_t ndim = ctx->natm * (int64_t)ctx->nlm;
+    if (tol <= 0.0)
+        tol = 1e-11;
+    if (maxit <= 0)
+        maxit = 100;
+
+    double rhs_norm = 0.0;
+    for (int64_t i = 0; i < ndim; i++) {
+        rhs_norm += rhs[i] * rhs[i];
+        x[i] = ctx->L_inv_diag[i] * rhs[i];
+    }
+    rhs_norm = sqrt(rhs_norm);
+    if (rhs_norm == 0.0) {
+        if (niter_out)
+            *niter_out = 0;
+        return 0;
+    }
+    const double scale_norm = rhs_norm > 1.0 ? rhs_norm : 1.0;
+
+    const gdft_mark mark = gdft_arena_mark();
+    double *y = gdft_take((size_t)ndim * sizeof(double));
+    double *x_hist = gdft_take((size_t)(_DDC_DIIS_MAX * ndim) * sizeof(double));
+    double *e_hist = gdft_take((size_t)(_DDC_DIIS_MAX * ndim) * sizeof(double));
+    if (!y || !x_hist || !e_hist) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    int m_hist = 0, slot = 0;
+    int converged = 0, iter = 0;
+    for (iter = 0; iter < maxit; iter++) {
+        gdft_ddcosmo_apply_L(ctx, x, trans, y);
+        double res2 = 0.0;
+        double *xs = x_hist + (size_t)slot * (size_t)ndim;
+        double *es = e_hist + (size_t)slot * (size_t)ndim;
+        for (int64_t i = 0; i < ndim; i++) {
+            const double r = rhs[i] - y[i];
+            res2 += r * r;
+            const double e = ctx->L_inv_diag[i] * r;
+            es[i] = e;
+            xs[i] = x[i] + e;
+        }
+        if (sqrt(res2) / scale_norm < tol) {
+            for (int64_t i = 0; i < ndim; i++)
+                x[i] = xs[i];
+            converged = 1;
+            iter++;
+            break;
+        }
+        if (m_hist < _DDC_DIIS_MAX)
+            m_hist++;
+        slot = (slot + 1) % _DDC_DIIS_MAX;
+
+        if (m_hist >= 2) {
+            const int n = m_hist + 1;
+            double B[(_DDC_DIIS_MAX + 1) * (_DDC_DIIS_MAX + 1)];
+            double c[_DDC_DIIS_MAX];
+            for (int a = 0; a < m_hist; a++) {
+                const double *ea = e_hist + (size_t)a * (size_t)ndim;
+                for (int b = a; b < m_hist; b++) {
+                    const double *eb = e_hist + (size_t)b * (size_t)ndim;
+                    double dot = 0.0;
+                    for (int64_t i = 0; i < ndim; i++)
+                        dot += ea[i] * eb[i];
+                    B[a * n + b] = dot;
+                    B[b * n + a] = dot;
+                }
+                B[a * n + m_hist] = -1.0;
+                B[m_hist * n + a] = -1.0;
+            }
+            B[m_hist * n + m_hist] = 0.0;
+            if (_ddc_diis_coeffs(B, m_hist, c) == 0) {
+                memset(x, 0, (size_t)ndim * sizeof(double));
+                for (int a = 0; a < m_hist; a++) {
+                    const double ca = c[a];
+                    const double *xa = x_hist + (size_t)a * (size_t)ndim;
+                    for (int64_t i = 0; i < ndim; i++)
+                        x[i] += ca * xa[i];
+                }
+            } else {
+                memcpy(x, xs, (size_t)ndim * sizeof(double));
+            }
+        } else {
+            memcpy(x, xs, (size_t)ndim * sizeof(double));
+        }
+    }
+
+    if (niter_out)
+        *niter_out = iter;
+    gdft_arena_free(mark);
+    return converged ? 0 : -1;
+}
+
+static void _ddpcm_apply_A_shift(const gdft_ddcosmo_t *ctx, double shift, const double *x, int trans, double *y) {
+    const int64_t natm = ctx->natm;
+    const int nlm = ctx->nlm;
+    const int64_t ndim = natm * (int64_t)nlm;
+    if (!trans) {
+#pragma omp parallel for num_threads(ctx->nthreads) schedule(static)
+        for (int64_t j = 0; j < natm; j++) {
+            double *restrict yj = y + j * nlm;
+            const double *restrict xj = x + j * nlm;
+            const double *restrict ad = ctx->A_diag + (size_t)j * (size_t)nlm * (size_t)nlm;
+            for (int a = 0; a < nlm; a++) {
+                const double *restrict row = ad + (size_t)a * (size_t)nlm;
+                double acc = shift * xj[a];
+                for (int b = 0; b < nlm; b++)
+                    acc += row[b] * xj[b];
+                yj[a] = acc;
+            }
+            const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                const double *restrict xk = x + k * nlm;
+                const double *restrict ab = ctx->A_off + (size_t)e * (size_t)nlm * (size_t)nlm;
+                for (int a = 0; a < nlm; a++) {
+                    const double *restrict row = ab + (size_t)a * (size_t)nlm;
+                    double acc = 0.0;
+                    for (int b = 0; b < nlm; b++)
+                        acc += row[b] * xk[b];
+                    yj[a] += acc;
+                }
+            }
+        }
+    } else {
+        for (int64_t i = 0; i < ndim; i++)
+            y[i] = shift * x[i];
+        for (int64_t j = 0; j < natm; j++) {
+            const double *restrict xj = x + j * nlm;
+            double *restrict yj = y + j * nlm;
+            const double *restrict ad = ctx->A_diag + (size_t)j * (size_t)nlm * (size_t)nlm;
+            for (int a = 0; a < nlm; a++) {
+                const double xa = xj[a];
+                const double *restrict row = ad + (size_t)a * (size_t)nlm;
+                for (int b = 0; b < nlm; b++)
+                    yj[b] += row[b] * xa;
+            }
+            const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                double *restrict yk = y + k * nlm;
+                const double *restrict ab = ctx->A_off + (size_t)e * (size_t)nlm * (size_t)nlm;
+                for (int a = 0; a < nlm; a++) {
+                    const double xa = xj[a];
+                    const double *restrict row = ab + (size_t)a * (size_t)nlm;
+                    for (int b = 0; b < nlm; b++)
+                        yk[b] += row[b] * xa;
+                }
+            }
+        }
+    }
+}
+
+int gdft_ddpcm_apply_A_ratio(const gdft_ddcosmo_t *ctx, double eps, const double *rhs, double *out,
+    int trans, double tol, int maxit, int *niter_out) {
+    GDFT_SPAN_FN("pcm");
+    if (!ctx || !ctx->is_ddpcm || !rhs || !out || !(eps > 1.0))
+        return -1;
+    const int64_t natm = ctx->natm;
+    const int nlm = ctx->nlm;
+    const int64_t ndim = natm * (int64_t)nlm;
+    if (tol <= 0.0)
+        tol = 1e-11;
+    if (maxit <= 0)
+        maxit = 100;
+
+    const double shift_diele = 2.0 * M_PI * (eps + 1.0) / (eps - 1.0);
+    const double shift_inf = 2.0 * M_PI;
+    const gdft_mark mark = gdft_arena_mark();
+    double *b = gdft_take((size_t)ndim * sizeof(double));
+    double *y = gdft_take((size_t)ndim * sizeof(double));
+    double *inv_d = gdft_take((size_t)ndim * sizeof(double));
+    double *x_hist = gdft_take((size_t)(_DDC_DIIS_MAX * ndim) * sizeof(double));
+    double *e_hist = gdft_take((size_t)(_DDC_DIIS_MAX * ndim) * sizeof(double));
+    if (!b || !y || !inv_d || !x_hist || !e_hist) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    for (int64_t j = 0; j < natm; j++) {
+        const double *ad = ctx->A_diag + (size_t)j * (size_t)nlm * (size_t)nlm;
+        for (int a = 0; a < nlm; a++)
+            inv_d[j * nlm + a] = 1.0 / (shift_diele + ad[(size_t)a * (size_t)nlm + (size_t)a]);
+    }
+
+    /* Forward: solve A_diele * out = A_inf * rhs. Transpose: out = A_inf^T * (A_diele^{-T} rhs). */
+    if (!trans)
+        _ddpcm_apply_A_shift(ctx, shift_inf, rhs, 0, b);
+    else
+        memcpy(b, rhs, (size_t)ndim * sizeof(double));
+
+    double bnorm = 0.0;
+    for (int64_t i = 0; i < ndim; i++) {
+        bnorm += b[i] * b[i];
+        out[i] = inv_d[i] * b[i];
+    }
+    bnorm = sqrt(bnorm);
+    if (bnorm == 0.0) {
+        if (niter_out)
+            *niter_out = 0;
+        gdft_arena_free(mark);
+        return 0;
+    }
+    const double scale_norm = bnorm > 1.0 ? bnorm : 1.0;
+
+    int m_hist = 0, slot = 0, converged = 0, iter = 0;
+    for (iter = 0; iter < maxit; iter++) {
+        _ddpcm_apply_A_shift(ctx, shift_diele, out, trans, y);
+        double res2 = 0.0;
+        double *xs = x_hist + (size_t)slot * (size_t)ndim;
+        double *es = e_hist + (size_t)slot * (size_t)ndim;
+        for (int64_t i = 0; i < ndim; i++) {
+            const double r = b[i] - y[i];
+            res2 += r * r;
+            const double e = inv_d[i] * r;
+            es[i] = e;
+            xs[i] = out[i] + e;
+        }
+        if (sqrt(res2) / scale_norm < tol) {
+            memcpy(out, xs, (size_t)ndim * sizeof(double));
+            converged = 1;
+            iter++;
+            break;
+        }
+        if (m_hist < _DDC_DIIS_MAX)
+            m_hist++;
+        slot = (slot + 1) % _DDC_DIIS_MAX;
+        if (m_hist >= 2) {
+            const int n = m_hist + 1;
+            double B[(_DDC_DIIS_MAX + 1) * (_DDC_DIIS_MAX + 1)];
+            double c[_DDC_DIIS_MAX];
+            for (int a = 0; a < m_hist; a++) {
+                const double *ea = e_hist + (size_t)a * (size_t)ndim;
+                for (int bb = a; bb < m_hist; bb++) {
+                    const double *eb = e_hist + (size_t)bb * (size_t)ndim;
+                    double dot = 0.0;
+                    for (int64_t i = 0; i < ndim; i++)
+                        dot += ea[i] * eb[i];
+                    B[a * n + bb] = dot;
+                    B[bb * n + a] = dot;
+                }
+                B[a * n + m_hist] = -1.0;
+                B[m_hist * n + a] = -1.0;
+            }
+            B[m_hist * n + m_hist] = 0.0;
+            if (_ddc_diis_coeffs(B, m_hist, c) == 0) {
+                memset(out, 0, (size_t)ndim * sizeof(double));
+                for (int a = 0; a < m_hist; a++) {
+                    const double ca = c[a];
+                    const double *xa = x_hist + (size_t)a * (size_t)ndim;
+                    for (int64_t i = 0; i < ndim; i++)
+                        out[i] += ca * xa[i];
+                }
+            } else {
+                memcpy(out, xs, (size_t)ndim * sizeof(double));
+            }
+        } else {
+            memcpy(out, xs, (size_t)ndim * sizeof(double));
+        }
+    }
+
+    if (trans && converged) {
+        _ddpcm_apply_A_shift(ctx, shift_inf, out, 1, y);
+        memcpy(out, y, (size_t)ndim * sizeof(double));
+    }
+    if (niter_out)
+        *niter_out = iter;
+    gdft_arena_free(mark);
+    return converged ? 0 : -1;
+}
+
+void gdft_ddcosmo_grad_L(const gdft_ddcosmo_t *ctx, const double *S, const double *X, double scale, double *grad) {
+    GDFT_SPAN_FN("pcm");
+    if (!ctx || !S || !X || !grad || scale == 0.0)
+        return;
+    const int64_t natm = ctx->natm;
+    const int lmax = ctx->lmax, nlm = ctx->nlm, ngrid = ctx->ngrid;
+    const double eta = ctx->eta;
+    const gdft_mark mark = gdft_arena_mark();
+    double *x_scl = gdft_take((size_t)(natm * nlm) * sizeof(double));
+    double *s_grid = gdft_take((size_t)(natm * ngrid) * sizeof(double));
+    double *c_part = gdft_take_zeros((size_t)(natm * ngrid) * sizeof(double));
+    if (!x_scl || !s_grid || !c_part) {
+        gdft_arena_free(mark);
+        return;
+    }
+
+    for (int64_t k = 0; k < natm; k++) {
+        const double inv_rk = 1.0 / ctx->rad[k];
+        double rpow = inv_rk;
+        for (int l = 0; l <= lmax; l++) {
+            const double fac = (4.0 * M_PI / (double)(2 * l + 1)) * rpow;
+            for (int m = -l; m <= l; m++) {
+                const int lm = _ddc_lm_idx(l, m);
+                x_scl[k * nlm + lm] = fac * X[k * nlm + lm];
+            }
+            rpow *= inv_rk;
+        }
+        const double *Sk = S + k * nlm;
+        double *sg = s_grid + k * ngrid;
+        for (int n = 0; n < ngrid; n++) {
+            double acc = 0.0;
+            for (int a = 0; a < nlm; a++)
+                acc += ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n] * Sk[a];
+            sg[n] = acc;
+        }
+    }
+
+    for (int64_t j = 0; j < natm; j++) {
+        const double rj = ctx->rad[j];
+        const double jx = ctx->ctrs[3 * j], jy = ctx->ctrs[3 * j + 1], jz = ctx->ctrs[3 * j + 2];
+        const double *fij = ctx->fi + j * ngrid;
+        const double *pwj = ctx->part_w + j * ngrid;
+        const double *sgj = s_grid + j * ngrid;
+        double *cpj = c_part + j * ngrid;
+        const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+
+        for (int64_t e = e0; e < e1; e++) {
+            const int64_t k = ctx->nbr_idx[e];
+            const double inv_rk = 1.0 / ctx->rad[k];
+            const double ox = jx - ctx->ctrs[3 * k], oy = jy - ctx->ctrs[3 * k + 1], oz = jz - ctx->ctrs[3 * k + 2];
+            const double *xk = x_scl + k * nlm;
+            double gj[3] = { 0.0, 0.0, 0.0 };
+            for (int n = 0; n < ngrid; n++) {
+                const double vx = rj * ctx->pts_1sph[3 * n] + ox;
+                const double vy = rj * ctx->pts_1sph[3 * n + 1] + oy;
+                const double vz = rj * ctx->pts_1sph[3 * n + 2] + oz;
+                const double r = sqrt(vx * vx + vy * vy + vz * vz);
+                const double t = r * inv_rk;
+                double chi, chi1;
+                gdft_ddcosmo_switch(t, eta, &chi, &chi1, NULL);
+                if (chi == 0.0 && chi1 == 0.0)
+                    continue;
+                double pol[_DDC_NLM_CAP], dpol[3 * _DDC_NLM_CAP];
+                gdft_ddcosmo_solid_harm(vx, vy, vz, lmax, pol, dpol, NULL);
+                double p0 = 0.0, dp0 = 0.0, dp1 = 0.0, dp2 = 0.0;
+                for (int b = 0; b < nlm; b++) {
+                    const double xb = xk[b];
+                    p0 += pol[b] * xb;
+                    dp0 += dpol[b] * xb;
+                    dp1 += dpol[nlm + b] * xb;
+                    dp2 += dpol[2 * nlm + b] * xb;
+                }
+                const double base = scale * sgj[n] * pwj[n];
+                const double dw_fac = (r > 1e-14 && chi1 != 0.0) ? (chi1 * inv_rk / r) * p0 : 0.0;
+                gj[0] += base * (dw_fac * vx + chi * dp0);
+                gj[1] += base * (dw_fac * vy + chi * dp1);
+                gj[2] += base * (dw_fac * vz + chi * dp2);
+                if (fij[n] > 1.0 && chi != 0.0)
+                    cpj[n] -= scale * sgj[n] * (ctx->wts_1sph[n] / (fij[n] * fij[n])) * chi * p0;
+            }
+            for (int a = 0; a < 3; a++) {
+                grad[3 * j + a] += gj[a];
+                grad[3 * k + a] -= gj[a];
+            }
+        }
+
+        /* Partition-weight derivative for points with fi[j, n] > 1. */
+        for (int64_t e = e0; e < e1; e++) {
+            const int64_t k = ctx->nbr_idx[e];
+            const double inv_rk = 1.0 / ctx->rad[k];
+            const double ox = jx - ctx->ctrs[3 * k], oy = jy - ctx->ctrs[3 * k + 1], oz = jz - ctx->ctrs[3 * k + 2];
+            double gj[3] = { 0.0, 0.0, 0.0 };
+            for (int n = 0; n < ngrid; n++) {
+                if (cpj[n] == 0.0)
+                    continue;
+                const double vx = rj * ctx->pts_1sph[3 * n] + ox;
+                const double vy = rj * ctx->pts_1sph[3 * n + 1] + oy;
+                const double vz = rj * ctx->pts_1sph[3 * n + 2] + oz;
+                const double r = sqrt(vx * vx + vy * vy + vz * vz);
+                if (r <= 1e-14)
+                    continue;
+                double chi1;
+                gdft_ddcosmo_switch(r * inv_rk, eta, NULL, &chi1, NULL);
+                if (chi1 == 0.0)
+                    continue;
+                const double f = cpj[n] * (chi1 * inv_rk / r);
+                gj[0] += f * vx;
+                gj[1] += f * vy;
+                gj[2] += f * vz;
+            }
+            for (int a = 0; a < 3; a++) {
+                grad[3 * j + a] += gj[a];
+                grad[3 * k + a] -= gj[a];
+            }
+        }
+    }
+    gdft_arena_free(mark);
+}
+
+void gdft_ddcosmo_grad_ui(const gdft_ddcosmo_t *ctx, const double *S, const double *v_phi, double scale, double *grad) {
+    GDFT_SPAN_FN("pcm");
+    if (!ctx || !S || !v_phi || !grad || scale == 0.0)
+        return;
+    const int64_t natm = ctx->natm;
+    const int nlm = ctx->nlm, ngrid = ctx->ngrid;
+    const double eta = ctx->eta;
+
+    for (int64_t j = 0; j < natm; j++) {
+        const double rj = ctx->rad[j];
+        const double jx = ctx->ctrs[3 * j], jy = ctx->ctrs[3 * j + 1], jz = ctx->ctrs[3 * j + 2];
+        const double *uij = ctx->ui + j * ngrid;
+        const double *fij = ctx->fi + j * ngrid;
+        const double *vj = v_phi + j * ngrid;
+        const double *Sj = S + j * nlm;
+        const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+        if (e0 == e1)
+            continue;
+
+        for (int n = 0; n < ngrid; n++) {
+            if (!(uij[n] > 0.0 && fij[n] > 0.0))
+                continue;
+            double s_val = 0.0;
+            for (int a = 0; a < nlm; a++)
+                s_val += ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n] * Sj[a];
+            const double c = scale * ctx->wts_1sph[n] * s_val * vj[n];
+            if (c == 0.0)
+                continue;
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                const double inv_rk = 1.0 / ctx->rad[k];
+                const double vx = rj * ctx->pts_1sph[3 * n] + jx - ctx->ctrs[3 * k];
+                const double vy = rj * ctx->pts_1sph[3 * n + 1] + jy - ctx->ctrs[3 * k + 1];
+                const double vz = rj * ctx->pts_1sph[3 * n + 2] + jz - ctx->ctrs[3 * k + 2];
+                const double r = sqrt(vx * vx + vy * vy + vz * vz);
+                if (r <= 1e-14)
+                    continue;
+                double chi1;
+                gdft_ddcosmo_switch(r * inv_rk, eta, NULL, &chi1, NULL);
+                if (chi1 == 0.0)
+                    continue;
+                const double f = c * (chi1 * inv_rk / r);
+                grad[3 * j + 0] += f * vx;
+                grad[3 * j + 1] += f * vy;
+                grad[3 * j + 2] += f * vz;
+                grad[3 * k + 0] -= f * vx;
+                grad[3 * k + 1] -= f * vy;
+                grad[3 * k + 2] -= f * vz;
+            }
+        }
+    }
+}
+
+void gdft_ddcosmo_L1_vec(const gdft_ddcosmo_t *ctx, const double *vec, int trans, int64_t atom, int axis, double *out) {
+    GDFT_SPAN_FN("pcm");
+    if (!ctx || !vec || !out || atom < 0 || atom >= ctx->natm || axis < 0 || axis > 2)
+        return;
+    const int64_t natm = ctx->natm;
+    const int lmax = ctx->lmax, nlm = ctx->nlm, ngrid = ctx->ngrid;
+    const double eta = ctx->eta;
+    memset(out, 0, (size_t)(natm * nlm) * sizeof(double));
+
+    /* Only spheres j == atom OR j having atom as a neighbor can have nonzero dL_{jk}/dR_{atom,axis}. */
+    for (int64_t j = 0; j < natm; j++) {
+        const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+        int has_atom = (j == atom);
+        if (!has_atom) {
+            for (int64_t e = e0; e < e1; e++)
+                if (ctx->nbr_idx[e] == atom) {
+                    has_atom = 1;
+                    break;
+                }
+        }
+        if (!has_atom)
+            continue;
+
+        const double rj = ctx->rad[j];
+        const double jx = ctx->ctrs[3 * j], jy = ctx->ctrs[3 * j + 1], jz = ctx->ctrs[3 * j + 2];
+        const double *fij = ctx->fi + j * ngrid;
+        const double *pwj = ctx->part_w + j * ngrid;
+
+        /* Precompute df_j(n) / dR_{atom,axis} for this sphere j. */
+        double df_j[512];
+        double *df_buf = (ngrid <= 512) ? df_j : NULL;
+        const gdft_mark mark = gdft_arena_mark();
+        if (!df_buf)
+            df_buf = gdft_take((size_t)ngrid * sizeof(double));
+        memset(df_buf, 0, (size_t)ngrid * sizeof(double));
+        for (int64_t e = e0; e < e1; e++) {
+            const int64_t k = ctx->nbr_idx[e];
+            const double sgn = (j == atom ? 1.0 : 0.0) - (k == atom ? 1.0 : 0.0);
+            if (sgn == 0.0)
+                continue;
+            const double inv_rk = 1.0 / ctx->rad[k];
+            const double ox = jx - ctx->ctrs[3 * k], oy = jy - ctx->ctrs[3 * k + 1], oz = jz - ctx->ctrs[3 * k + 2];
+            for (int n = 0; n < ngrid; n++) {
+                if (!(fij[n] > 1.0))
+                    continue;
+                const double v[3] = {
+                    rj * ctx->pts_1sph[3 * n] + ox,
+                    rj * ctx->pts_1sph[3 * n + 1] + oy,
+                    rj * ctx->pts_1sph[3 * n + 2] + oz
+                };
+                const double r = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                if (r <= 1e-14)
+                    continue;
+                double chi1;
+                gdft_ddcosmo_switch(r * inv_rk, eta, NULL, &chi1, NULL);
+                df_buf[n] += sgn * (chi1 * inv_rk / r) * v[axis];
+            }
+        }
+
+        for (int64_t e = e0; e < e1; e++) {
+            const int64_t k = ctx->nbr_idx[e];
+            const double sgn = (j == atom ? 1.0 : 0.0) - (k == atom ? 1.0 : 0.0);
+            const double inv_rk = 1.0 / ctx->rad[k];
+            const double ox = jx - ctx->ctrs[3 * k], oy = jy - ctx->ctrs[3 * k + 1], oz = jz - ctx->ctrs[3 * k + 2];
+            double lfac[_DDC_LMAX_CAP + 1];
+            double rpow = inv_rk;
+            for (int l = 0; l <= lmax; l++) {
+                lfac[l] = -(4.0 * M_PI / (double)(2 * l + 1)) * rpow;
+                rpow *= inv_rk;
+            }
+            for (int n = 0; n < ngrid; n++) {
+                const double v[3] = {
+                    rj * ctx->pts_1sph[3 * n] + ox,
+                    rj * ctx->pts_1sph[3 * n + 1] + oy,
+                    rj * ctx->pts_1sph[3 * n + 2] + oz
+                };
+                const double r = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                double chi, chi1;
+                gdft_ddcosmo_switch(r * inv_rk, eta, &chi, &chi1, NULL);
+                const double dpw = (fij[n] > 1.0) ? -(ctx->wts_1sph[n] / (fij[n] * fij[n])) * df_buf[n] : 0.0;
+                const double dchi = (sgn != 0.0 && r > 1e-14) ? sgn * (chi1 * inv_rk / r) * v[axis] : 0.0;
+                const double w0 = pwj[n] * chi;
+                const double dw = dpw * chi + pwj[n] * dchi;
+                if (dw == 0.0 && (w0 == 0.0 || sgn == 0.0))
+                    continue;
+                double pol[_DDC_NLM_CAP], dpol[3 * _DDC_NLM_CAP];
+                gdft_ddcosmo_solid_harm(v[0], v[1], v[2], lmax, pol, sgn != 0.0 ? dpol : NULL, NULL);
+                double col[_DDC_NLM_CAP];
+                for (int l = 0; l <= lmax; l++) {
+                    const double lf = lfac[l];
+                    for (int m = -l; m <= l; m++) {
+                        const int b = _ddc_lm_idx(l, m);
+                        col[b] = lf * (dw * pol[b] + (sgn != 0.0 ? w0 * sgn * dpol[axis * nlm + b] : 0.0));
+                    }
+                }
+                if (!trans) {
+                    const double *vk = vec + k * nlm;
+                    double dot = 0.0;
+                    for (int b = 0; b < nlm; b++)
+                        dot += col[b] * vk[b];
+                    double *oj = out + j * nlm;
+                    for (int a = 0; a < nlm; a++)
+                        oj[a] += ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n] * dot;
+                } else {
+                    const double *vj = vec + j * nlm;
+                    double dot = 0.0;
+                    for (int a = 0; a < nlm; a++)
+                        dot += ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n] * vj[a];
+                    double *ok = out + k * nlm;
+                    for (int b = 0; b < nlm; b++)
+                        ok[b] += dot * col[b];
+                }
+            }
+        }
+        gdft_arena_free(mark);
+    }
+}
+
+void gdft_ddcosmo_hess_L(const gdft_ddcosmo_t *ctx, const double *S, const double *X, double scale, double *hess) {
+    GDFT_SPAN_FN("pcm");
+    if (!ctx || !S || !X || !hess || scale == 0.0)
+        return;
+    const int64_t natm = ctx->natm;
+    const int lmax = ctx->lmax, nlm = ctx->nlm, ngrid = ctx->ngrid;
+    const double eta = ctx->eta;
+    static const int SYM_MAP[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
+
+    const gdft_mark mark = gdft_arena_mark();
+    double *x_scl = gdft_take((size_t)(natm * nlm) * sizeof(double));
+    double *s_grid = gdft_take((size_t)(natm * ngrid) * sizeof(double));
+    if (!x_scl || !s_grid) {
+        gdft_arena_free(mark);
+        return;
+    }
+    for (int64_t k = 0; k < natm; k++) {
+        const double inv_rk = 1.0 / ctx->rad[k];
+        double rpow = inv_rk;
+        for (int l = 0; l <= lmax; l++) {
+            const double fac = (4.0 * M_PI / (double)(2 * l + 1)) * rpow;
+            for (int m = -l; m <= l; m++) {
+                const int lm = _ddc_lm_idx(l, m);
+                x_scl[k * nlm + lm] = fac * X[k * nlm + lm];
+            }
+            rpow *= inv_rk;
+        }
+        const double *Sk = S + k * nlm;
+        double *sg = s_grid + k * ngrid;
+        for (int n = 0; n < ngrid; n++) {
+            double acc = 0.0;
+            for (int a = 0; a < nlm; a++)
+                acc += ctx->ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)n] * Sk[a];
+            sg[n] = acc;
+        }
+    }
+
+    for (int64_t j = 0; j < natm; j++) {
+        const double rj = ctx->rad[j];
+        const double jx = ctx->ctrs[3 * j], jy = ctx->ctrs[3 * j + 1], jz = ctx->ctrs[3 * j + 2];
+        const double *fij = ctx->fi + j * ngrid;
+        const double *pwj = ctx->part_w + j * ngrid;
+        const double *sgj = s_grid + j * ngrid;
+        const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+        const int64_t deg = e1 - e0;
+        if (deg == 0)
+            continue;
+
+        for (int n = 0; n < ngrid; n++) {
+            const double sj = scale * sgj[n];
+            if (sj == 0.0)
+                continue;
+            const double wn = ctx->wts_1sph[n];
+            const int has_part = (fij[n] > 1.0);
+            const double inv_f = has_part ? (1.0 / fij[n]) : 0.0;
+            const double inv_f2 = inv_f * inv_f;
+            const double inv_f3 = inv_f2 * inv_f;
+
+            double sum_chi_p = 0.0;
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                const double inv_rk = 1.0 / ctx->rad[k];
+                const double v[3] = {
+                    rj * ctx->pts_1sph[3 * n] + jx - ctx->ctrs[3 * k],
+                    rj * ctx->pts_1sph[3 * n + 1] + jy - ctx->ctrs[3 * k + 1],
+                    rj * ctx->pts_1sph[3 * n + 2] + jz - ctx->ctrs[3 * k + 2]
+                };
+                const double r = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                double chi, chi1, chi2;
+                gdft_ddcosmo_switch(r * inv_rk, eta, &chi, &chi1, &chi2);
+                if (chi == 0.0 && chi1 == 0.0 && chi2 == 0.0)
+                    continue;
+                double pol[_DDC_NLM_CAP], dpol[3 * _DDC_NLM_CAP], d2pol[6 * _DDC_NLM_CAP];
+                gdft_ddcosmo_solid_harm(v[0], v[1], v[2], lmax, pol, dpol, d2pol);
+                const double *xk = x_scl + k * nlm;
+                double p0 = 0.0, dp[3] = { 0, 0, 0 }, d2p[6] = { 0, 0, 0, 0, 0, 0 };
+                for (int b = 0; b < nlm; b++) {
+                    const double xb = xk[b];
+                    p0 += pol[b] * xb;
+                    dp[0] += dpol[b] * xb;
+                    dp[1] += dpol[nlm + b] * xb;
+                    dp[2] += dpol[2 * nlm + b] * xb;
+                    for (int q = 0; q < 6; q++)
+                        d2p[q] += d2pol[q * nlm + b] * xb;
+                }
+                sum_chi_p += chi * p0;
+
+                double g_chi[3] = { 0, 0, 0 }, h_chi[3][3] = { { 0 } };
+                if (r > 1e-14 && (chi1 != 0.0 || chi2 != 0.0)) {
+                    const double inv_r = 1.0 / r, inv_r2 = inv_r * inv_r;
+                    const double c1_fac = chi1 * inv_rk * inv_r;
+                    const double c2_fac = (chi2 * inv_rk * inv_rk - chi1 * inv_rk * inv_r) * inv_r2;
+                    for (int a = 0; a < 3; a++) {
+                        g_chi[a] = c1_fac * v[a];
+                        for (int b = 0; b < 3; b++)
+                            h_chi[a][b] = (a == b ? c1_fac : 0.0) + c2_fac * v[a] * v[b];
+                    }
+                }
+                /* Direct 2nd derivative of chi(v_jk) * p(v_jk) at fixed w_part. */
+                const double pref = sj * pwj[n];
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        const double h_ab = pref * (h_chi[a][b] * p0 + g_chi[a] * dp[b] + g_chi[b] * dp[a] + chi * d2p[SYM_MAP[a][b]]);
+                        hess[((j * natm + j) * 3 + a) * 3 + b] += h_ab;
+                        hess[((k * natm + k) * 3 + a) * 3 + b] += h_ab;
+                        hess[((j * natm + k) * 3 + a) * 3 + b] -= h_ab;
+                        hess[((k * natm + j) * 3 + a) * 3 + b] -= h_ab;
+                    }
+                /* Cross term between d(w_part) and d(chi * p) when fi > 1. */
+                if (has_part) {
+                    const double df_pref = -sj * wn * inv_f2;
+                    double g_cp[3];
+                    for (int a = 0; a < 3; a++)
+                        g_cp[a] = g_chi[a] * p0 + chi * dp[a];
+                    for (int64_t em = e0; em < e1; em++) {
+                        const int64_t m = ctx->nbr_idx[em];
+                        const double inv_rm = 1.0 / ctx->rad[m];
+                        const double vm[3] = {
+                            rj * ctx->pts_1sph[3 * n] + jx - ctx->ctrs[3 * m],
+                            rj * ctx->pts_1sph[3 * n + 1] + jy - ctx->ctrs[3 * m + 1],
+                            rj * ctx->pts_1sph[3 * n + 2] + jz - ctx->ctrs[3 * m + 2]
+                        };
+                        const double rm = sqrt(vm[0] * vm[0] + vm[1] * vm[1] + vm[2] * vm[2]);
+                        if (rm <= 1e-14)
+                            continue;
+                        double cm1;
+                        gdft_ddcosmo_switch(rm * inv_rm, eta, NULL, &cm1, NULL);
+                        if (cm1 == 0.0)
+                            continue;
+                        const double mf = df_pref * (cm1 * inv_rm / rm);
+                        for (int a = 0; a < 3; a++)
+                            for (int b = 0; b < 3; b++) {
+                                const double t_ab = mf * vm[a] * g_cp[b];
+                                /* (m_pair = j - m) x (k_pair = j - k) + symmetric transpose */
+                                hess[((j * natm + j) * 3 + a) * 3 + b] += t_ab + mf * g_cp[a] * vm[b];
+                                hess[((j * natm + k) * 3 + a) * 3 + b] -= t_ab;
+                                hess[((k * natm + j) * 3 + a) * 3 + b] -= mf * g_cp[a] * vm[b];
+                                hess[((m * natm + j) * 3 + a) * 3 + b] -= t_ab;
+                                hess[((j * natm + m) * 3 + a) * 3 + b] -= mf * g_cp[a] * vm[b];
+                                hess[((m * natm + k) * 3 + a) * 3 + b] += t_ab;
+                                hess[((k * natm + m) * 3 + a) * 3 + b] += mf * g_cp[a] * vm[b];
+                            }
+                    }
+                }
+            }
+
+            /* Pure 2nd derivative of w_part = wn / fi: (-f''/f^2 + 2 f' f' / f^3) * sum_chi_p. */
+            if (has_part && sum_chi_p != 0.0) {
+                const double w_f2 = -sj * wn * inv_f2 * sum_chi_p;
+                const double w_f3 = 2.0 * sj * wn * inv_f3 * sum_chi_p;
+                for (int64_t e1i = e0; e1i < e1; e1i++) {
+                    const int64_t m1 = ctx->nbr_idx[e1i];
+                    const double inv_r1 = 1.0 / ctx->rad[m1];
+                    const double v1[3] = {
+                        rj * ctx->pts_1sph[3 * n] + jx - ctx->ctrs[3 * m1],
+                        rj * ctx->pts_1sph[3 * n + 1] + jy - ctx->ctrs[3 * m1 + 1],
+                        rj * ctx->pts_1sph[3 * n + 2] + jz - ctx->ctrs[3 * m1 + 2]
+                    };
+                    const double r1 = sqrt(v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2]);
+                    if (r1 <= 1e-14)
+                        continue;
+                    double c1, c2;
+                    gdft_ddcosmo_switch(r1 * inv_r1, eta, NULL, &c1, &c2);
+                    if (c1 == 0.0 && c2 == 0.0)
+                        continue;
+                    const double inv_r = 1.0 / r1, inv_r2 = inv_r * inv_r;
+                    const double f1 = c1 * inv_r1 * inv_r;
+                    const double f2 = (c2 * inv_r1 * inv_r1 - c1 * inv_r1 * inv_r) * inv_r2;
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++) {
+                            const double h_ab = w_f2 * ((a == b ? f1 : 0.0) + f2 * v1[a] * v1[b]);
+                            hess[((j * natm + j) * 3 + a) * 3 + b] += h_ab;
+                            hess[((m1 * natm + m1) * 3 + a) * 3 + b] += h_ab;
+                            hess[((j * natm + m1) * 3 + a) * 3 + b] -= h_ab;
+                            hess[((m1 * natm + j) * 3 + a) * 3 + b] -= h_ab;
+                        }
+                    if (c1 == 0.0)
+                        continue;
+                    for (int64_t e2i = e0; e2i < e1; e2i++) {
+                        const int64_t m2 = ctx->nbr_idx[e2i];
+                        const double inv_r2m = 1.0 / ctx->rad[m2];
+                        const double v2[3] = {
+                            rj * ctx->pts_1sph[3 * n] + jx - ctx->ctrs[3 * m2],
+                            rj * ctx->pts_1sph[3 * n + 1] + jy - ctx->ctrs[3 * m2 + 1],
+                            rj * ctx->pts_1sph[3 * n + 2] + jz - ctx->ctrs[3 * m2 + 2]
+                        };
+                        const double r2m = sqrt(v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2]);
+                        if (r2m <= 1e-14)
+                            continue;
+                        double cm1;
+                        gdft_ddcosmo_switch(r2m * inv_r2m, eta, NULL, &cm1, NULL);
+                        if (cm1 == 0.0)
+                            continue;
+                        const double f2m = w_f3 * f1 * (cm1 * inv_r2m / r2m);
+                        for (int a = 0; a < 3; a++)
+                            for (int b = 0; b < 3; b++) {
+                                const double t_ab = f2m * v1[a] * v2[b];
+                                hess[((j * natm + j) * 3 + a) * 3 + b] += t_ab;
+                                hess[((j * natm + m2) * 3 + a) * 3 + b] -= t_ab;
+                                hess[((m1 * natm + j) * 3 + a) * 3 + b] -= t_ab;
+                                hess[((m1 * natm + m2) * 3 + a) * 3 + b] += t_ab;
+                            }
+                    }
+                }
+            }
         }
     }
     gdft_arena_free(mark);

@@ -727,6 +727,70 @@ def test_h2_cas22_631g(g16_bin: str) -> None:
     )
 
 
+def test_cc_fno_isdf_dlpno_pyscf(g16_bin: str) -> None:
+    """Verify FNO-CCSD(T), ISDF/THC-CCSD(T), and DLPNO-CCSD(T0) against PySCF CCSD(T)."""
+    import pyscf
+    from pyscf import cc as pyscf_cc
+    from pyscf import gto as pyscf_gto
+    from pyscf import scf as pyscf_scf
+
+    test_bin = Path(g16_bin).resolve().parent / "test_drv_cc"
+    if not test_bin.exists():
+        _pytest.skip(f"test_drv_cc binary not found at {test_bin}")
+
+    proc = subprocess.run(
+        [str(test_bin)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = proc.stdout
+
+    # Reference PySCF RHF + CCSD(T) on H2O/def2-SVP (in-memory, no chkfile)
+    mol = pyscf_gto.M(
+        atom=_ORACLE_GEOM["h2o"],
+        basis="def2-svp",
+        unit="Angstrom",
+        verbose=0,
+    )
+    mf = pyscf_scf.RHF(mol).density_fit(auxbasis="def2-svp-ri")
+    mf.conv_tol = 1e-11
+    mf.kernel()
+    mycc = pyscf_cc.CCSD(mf, frozen=1)
+    mycc.conv_tol = 1e-10
+    mycc.kernel()
+    e_ccsd_ref = float(mycc.e_corr)
+    e_ccsdt_ref = e_ccsd_ref + float(mycc.ccsd_t())
+
+    m_can = re.search(
+        r"FNO H2O/def2-SVP.*canon_CCSD=([+-]?\d+\.\d+).*canon_CCSD\(T\)=([+-]?\d+\.\d+)",
+        out,
+    )
+    assert m_can is not None, (
+        f"missing FNO H2O/def2-SVP output in test_drv_cc:\n{out[-1000:]}"
+    )
+    e_can_ccsd = float(m_can.group(1))
+    e_can_ccsdt = float(m_can.group(2))
+    assert abs(e_can_ccsd - e_ccsd_ref) < 5e-4, (
+        f"canonical DF-CCSD mismatch vs PySCF: {e_can_ccsd} vs {e_ccsd_ref}"
+    )
+    assert abs(e_can_ccsdt - e_ccsdt_ref) < 5e-4, (
+        f"canonical DF-CCSD(T) mismatch vs PySCF: {e_can_ccsdt} vs {e_ccsdt_ref}"
+    )
+
+    # Verify tight thresholds stay within 0.1 kcal/mol (1.6e-4 Ha) of canonical DF-CCSD(T)
+    for pat, label in [
+        (r"FNO Tight \(1e-5\):.*dE=([0-9.eE+-]+) Ha", "FNO Tight"),
+        (r"ISDF/THC H2O/def2-SVP.*CCSD\(T\) dE=([0-9.eE+-]+) Ha", "ISDF/THC"),
+        (r"DLPNO Tight H2O/def2-SVP.*dE=([0-9.eE+-]+) Ha", "DLPNO Tight"),
+    ]:
+        m = re.search(pat, out)
+        assert m is not None, f"missing {label} output in test_drv_cc"
+        de = float(m.group(1))
+        assert de < 1.6e-4, f"{label} error {de:.2e} Ha exceeds 0.1 kcal/mol"
+    _ = pyscf.__version__
+
+
 @_pytest.mark.slow
 def test_posthf_pyscf_full_suite(g16_bin: str) -> None:
     old_argv = sys.argv[:]
