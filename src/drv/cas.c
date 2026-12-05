@@ -11,6 +11,7 @@
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
+#include "gdft/gdft_posthf.h"
 #include <float.h>
 
 #ifndef __has_feature
@@ -1684,5 +1685,620 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     free(C_best), free(H_ao), free(C), free(da), free(db), free(c_ci), free(bpq), free(eri_cas), free(fcore), free(h_cas),
         free(rdm1), free(rdm2), free(D_ao), free(F_ao), free(D_d), free(jk_d), free(occ_c), free(tmp_mo),
         free(fgen), free(kmat), free(rot), free(cnew);
+    return 0;
+}
+
+/* Compute exact symmetric transition 1-RDM and 2-RDM between CI vectors c_i and c_j:
+ *   trdm1[p, q] = 0.5 * (<I| E_{pq} |J> + <J| E_{pq} |I>)
+ *   trdm2[p, q, r, s] = 0.5 * (<I| e_{pqrs} |J> + <J| e_{pqrs} |I>) */
+static void cas_compute_trdm(const gdft_blas *bl, const kh_table *t, const double *ci, const double *cj,
+    double *trdm1, double *trdm2) {
+    const int norb = t->norb, n2 = norb * norb, nd = t->ndet;
+    const gdft_mark mark = gdft_arena_mark();
+    double *Di = gdft_take((size_t)((int64_t)n2 * nd) * sizeof(double));
+    double *Dj = gdft_take((size_t)((int64_t)n2 * nd) * sizeof(double));
+    kh_build_D(t, ci, Di);
+    kh_build_D(t, cj, Dj);
+    for (int pq = 0; pq < n2; pq++) {
+        double s = 0.0;
+        const double *di = Di + (size_t)pq * nd;
+        const double *dj = Dj + (size_t)pq * nd;
+        for (int k = 0; k < nd; k++)
+            s += 0.5 * (ci[k] * dj[k] + cj[k] * di[k]);
+        trdm1[pq] = s;
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n2, n2, nd, 0.5, Di, nd, Dj, nd, 0.0, trdm2, n2);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n2, n2, nd, 0.5, Dj, nd, Di, nd, 1.0, trdm2, n2);
+    for (int p = 0; p < norb; p++)
+        for (int q = 0; q < norb; q++)
+            for (int r = 0; r < norb; r++)
+                trdm2[((p * norb + r) * norb + r) * norb + q] -= trdm1[p * norb + q];
+    gdft_arena_free(mark);
+}
+
+/* Solve CP-MCSCF orbital Z-vector equation H_SA_orb * z = -rhs via preconditioned CG calling cas_orb_hvec. */
+static int cas_solve_zvec(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, int64_t nfit,
+    const double *fcore, const double *fact_sa, const double *fgen_sa, const double *rdm1_sa, const double *rdm2_sa,
+    const double *g_cas_m, const double *bpq, int nrot, const int *rot_p, const int *rot_q, const double *hdiag, const double *rhs,
+    double *z_out, int nth) {
+    (void)nth;
+    const gdft_mark mark = gdft_arena_mark();
+    double *r = gdft_take((size_t)nrot * sizeof(double));
+    double *p = gdft_take((size_t)nrot * sizeof(double));
+    double *w = gdft_take((size_t)nrot * sizeof(double));
+    double *ap = gdft_take((size_t)nrot * sizeof(double));
+    memset(z_out, 0, (size_t)nrot * sizeof(double));
+    double rz = 0.0;
+    for (int k = 0; k < nrot; k++) {
+        r[k] = -rhs[k];
+        const double d = (fabs(hdiag[k]) > 1e-2) ? hdiag[k] : ((hdiag[k] >= 0.0) ? 1e-2 : -1e-2);
+        w[k] = r[k] / d;
+        p[k] = w[k];
+        rz += r[k] * w[k];
+    }
+    for (int it = 0; it < 60; it++) {
+        double rnorm = 0.0;
+        for (int k = 0; k < nrot; k++)
+            rnorm += r[k] * r[k];
+        if (sqrt(rnorm) < 1e-9)
+            break;
+        if (cas_orb_hvec(bl, nmo, ncore, ncas, nfit, bpq, fcore, fact_sa, fgen_sa, rdm1_sa, rdm2_sa, g_cas_m,
+                nrot, rot_p, rot_q, p, ap) != 0)
+            break;
+        double pap = 0.0;
+        for (int k = 0; k < nrot; k++)
+            pap += p[k] * ap[k];
+        if (fabs(pap) < 1e-18)
+            break;
+        const double alpha = rz / pap;
+        double rz_new = 0.0;
+        for (int k = 0; k < nrot; k++) {
+            z_out[k] += alpha * p[k];
+            r[k] -= alpha * ap[k];
+            const double d = (fabs(hdiag[k]) > 1e-2) ? hdiag[k] : ((hdiag[k] >= 0.0) ? 1e-2 : -1e-2);
+            w[k] = r[k] / d;
+            rz_new += r[k] * w[k];
+        }
+        const double beta = (fabs(rz) > 1e-30) ? (rz_new / rz) : 0.0;
+        for (int k = 0; k < nrot; k++)
+            p[k] = w[k] + beta * p[k];
+        rz = rz_new;
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Contract a state-specific (or transition) 1-RDM, 2-RDM, and CP-MCSCF orbital Z-vector into an analytic nuclear gradient
+ * (or interstate coupling vector h_IJ when include_nuc == 0). */
+static int cas_contract_sa_vec(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    int ncore, int ncas, const double *C, const double *bpq, const double *fcore,
+    const double *rdm1_sa, const double *rdm1_t, const double *rdm2_t, const double *z_orb,
+    int nrot, const int *rot_p, const int *rot_q, int include_nuc, int nth, double *grad_out) {
+    const int64_t n = m->nao, nmo = w->nmo, nfit = w->df.nfit, nn = n * n, mm = nmo * nmo;
+    const int nc2 = ncas * ncas;
+    const gdft_blas *bl = job->bl;
+    const gdft_mark mark = gdft_arena_mark();
+
+    double *D_core = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *D_act = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *D_z = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *P_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *W_mo = gdft_take_zeros((size_t)mm * sizeof(double));
+    double *W_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *fgen = gdft_take_zeros((size_t)mm * sizeof(double));
+    double *fact = gdft_take_zeros((size_t)mm * sizeof(double));
+    double *ca = gdft_take((size_t)(n * ncas) * sizeof(double));
+    double *ct = gdft_take((size_t)(n * ncas) * sizeof(double));
+    double *tmp_mo = gdft_take((size_t)(n * nmo) * sizeof(double));
+    double *occ_c = (ncore > 0) ? gdft_take((size_t)(n * ncore) * sizeof(double)) : NULL;
+
+    for (int64_t mu = 0; mu < n; mu++) {
+        for (int i = 0; i < ncore; i++)
+            occ_c[mu * ncore + i] = C[mu * nmo + i];
+        for (int t = 0; t < ncas; t++)
+            ca[mu * ncas + t] = C[mu * nmo + ncore + t];
+    }
+    if (include_nuc && ncore > 0)
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncore, 2.0, occ_c, ncore, occ_c, ncore, 0.0, D_core, n);
+
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncas, ncas, 1.0, ca, ncas, rdm1_t, ncas, 0.0, ct, ncas);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncas, 1.0, ct, ncas, ca, ncas, 0.0, D_act, n);
+
+    /* Add orbital Z-vector response density D_z = C * (Z * D_sa - D_sa * Z) * C^T */
+    double *d_sa_mo = gdft_take_zeros((size_t)mm * sizeof(double));
+    for (int i = 0; i < ncore; i++)
+        d_sa_mo[i * nmo + i] = 2.0;
+    for (int t = 0; t < ncas; t++)
+        for (int u = 0; u < ncas; u++)
+            d_sa_mo[(ncore + t) * nmo + (ncore + u)] = rdm1_sa[t * ncas + u];
+    double *z_mat = gdft_take_zeros((size_t)mm * sizeof(double));
+    for (int k = 0; k < nrot; k++) {
+        z_mat[rot_p[k] * nmo + rot_q[k]] = z_orb[k];
+        z_mat[rot_q[k] * nmo + rot_p[k]] = -z_orb[k];
+    }
+    double *dz_mo = gdft_take_zeros((size_t)mm * sizeof(double));
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, nmo, 1.0, z_mat, nmo, d_sa_mo, nmo, 0.0, dz_mo, nmo);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, nmo, -1.0, d_sa_mo, nmo, z_mat, nmo, 1.0, dz_mo, nmo);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, C, nmo, dz_mo, nmo, 0.0, tmp_mo, nmo);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0, tmp_mo, nmo, C, nmo, 0.0, D_z, n);
+
+    for (int64_t e = 0; e < nn; e++)
+        P_ao[e] = D_core[e] + D_act[e] + D_z[e];
+
+    /* Build generalized Fock fgen for Lagrangian W_ao */
+    double *b_cas = gdft_take((size_t)(nfit * nc2) * sizeof(double));
+    double *g_cas = gdft_take((size_t)(nfit * nc2) * sizeof(double));
+    for (int64_t P = 0; P < nfit; P++) {
+        const double *bp = bpq + P * mm;
+        for (int t = 0; t < ncas; t++)
+            for (int u = 0; u < ncas; u++)
+                b_cas[P * nc2 + t * ncas + u] = bp[(ncore + t) * nmo + (ncore + u)];
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nc2, nc2, 1.0, b_cas, nc2, rdm2_t, nc2, 0.0, g_cas, nc2);
+
+    /* Active + Z-response Coulomb/Exchange in MO basis for core block of fgen */
+    double *j_aux = gdft_take_zeros((size_t)nfit * sizeof(double));
+    for (int64_t P = 0; P < nfit; P++) {
+        double s = 0.0;
+        const double *bp = bpq + P * mm;
+        for (int t = 0; t < ncas; t++)
+            for (int u = 0; u < ncas; u++)
+                s += rdm1_t[t * ncas + u] * bp[(ncore + t) * nmo + (ncore + u)];
+        for (int64_t p = 0; p < nmo; p++)
+            for (int64_t q = 0; q < nmo; q++)
+                s += dz_mo[p * nmo + q] * bp[p * nmo + q];
+        j_aux[P] = s;
+    }
+    for (int64_t p = 0; p < nmo; p++)
+        for (int64_t q = 0; q < nmo; q++) {
+            double v = 0.0;
+            for (int64_t P = 0; P < nfit; P++) {
+                const double *bp = bpq + P * mm;
+                v += bp[p * nmo + q] * j_aux[P];
+                for (int t = 0; t < ncas; t++)
+                    for (int u = 0; u < ncas; u++)
+                        v -= 0.5 * rdm1_t[t * ncas + u] * bp[p * nmo + (ncore + t)] * bp[(ncore + u) * nmo + q];
+            }
+            fact[p * nmo + q] = v;
+        }
+    for (int i = 0; i < ncore; i++)
+        for (int64_t q = 0; q < nmo; q++)
+            fgen[i * nmo + q] = 2.0 * ((include_nuc ? fcore[i * nmo + q] : 0.0) + fact[i * nmo + q]);
+    for (int t = 0; t < ncas; t++)
+        for (int64_t q = 0; q < nmo; q++) {
+            double s = 0.0;
+            for (int u = 0; u < ncas; u++)
+                s += rdm1_t[t * ncas + u] * fcore[(ncore + u) * nmo + q];
+            for (int64_t P = 0; P < nfit; P++) {
+                const double *gp = g_cas + P * nc2 + t * ncas;
+                const double *bp = bpq + P * mm + q * nmo + ncore;
+                for (int u = 0; u < ncas; u++)
+                    s += gp[u] * bp[u];
+            }
+            fgen[(ncore + t) * nmo + q] = s;
+        }
+    /* Add Z-vector contribution to energy-weighted density W_mo and symmetrize */
+    for (int64_t p = 0; p < nmo; p++)
+        for (int64_t q = 0; q < nmo; q++) {
+            double wz = 0.0;
+            for (int64_t r = 0; r < nmo; r++)
+                wz += dz_mo[p * nmo + r] * fcore[r * nmo + q];
+            W_mo[p * nmo + q] = 0.5 * (fgen[p * nmo + q] + fgen[q * nmo + p]) + wz;
+        }
+    for (int64_t p = 0; p < nmo; p++)
+        for (int64_t q = p + 1; q < nmo; q++)
+            W_mo[p * nmo + q] = W_mo[q * nmo + p] = 0.5 * (W_mo[p * nmo + q] + W_mo[q * nmo + p]);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, C, nmo, W_mo, nmo, 0.0, tmp_mo, nmo);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0, tmp_mo, nmo, C, nmo, 0.0, W_ao, n);
+
+    memset(grad_out, 0, (size_t)(3 * m->natm) * sizeof(double));
+    if (include_nuc) {
+        for (int A = 0; A < m->natm; A++)
+            for (int B = A + 1; B < m->natm; B++) {
+                const double dx = m->xyz_d[3 * A + 0] - m->xyz_d[3 * B + 0];
+                const double dy = m->xyz_d[3 * A + 1] - m->xyz_d[3 * B + 1];
+                const double dz = m->xyz_d[3 * A + 2] - m->xyz_d[3 * B + 2];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double inv_r3 = m->zval[A] * m->zval[B] / (r2 * sqrt(r2));
+                grad_out[3 * A + 0] -= inv_r3 * dx;
+                grad_out[3 * A + 1] -= inv_r3 * dy;
+                grad_out[3 * A + 2] -= inv_r3 * dz;
+                grad_out[3 * B + 0] += inv_r3 * dx;
+                grad_out[3 * B + 1] += inv_r3 * dy;
+                grad_out[3 * B + 2] += inv_r3 * dz;
+            }
+    }
+    double *part = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
+    if (gdft_grad_1e(job, m, P_ao, W_ao, nth, part) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int i = 0; i < 3 * m->natm; i++)
+        grad_out[i] += part[i];
+
+    /* 2e DF gradient contraction */
+    double *wts_fit = gdft_big_alloc((size_t)(nfit * nn) * sizeof(double));
+    double *m_fit = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
+    double *c_core = gdft_take_zeros((size_t)nfit * sizeof(double));
+    double *c_act = gdft_take_zeros((size_t)nfit * sizeof(double));
+    double *gn = gdft_take((size_t)(ncas * n) * sizeof(double));
+    double *ao = gdft_take((size_t)nn * sizeof(double));
+    double *p_sum = gdft_take((size_t)nn * sizeof(double));
+    if (!wts_fit) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, nc2, 1.0, g_cas, nc2, b_cas, nc2, 0.0, m_fit, nfit);
+    for (int64_t P = 0; P < nfit; P++) {
+        double sc = 0.0, sa = 0.0;
+        for (int64_t e = 0; e < nn; e++) {
+            sc += w->dfb[P * nn + e] * D_core[e];
+            sa += w->dfb[P * nn + e] * (D_act[e] + D_z[e]);
+        }
+        c_core[P] = sc;
+        c_act[P] = sa;
+    }
+    if (include_nuc && ncore > 0) {
+        for (int64_t P = 0; P < nfit; P++)
+            for (int64_t Q = 0; Q < nfit; Q++)
+                m_fit[P * nfit + Q] += c_core[P] * (c_core[Q] + c_act[Q]) + c_act[P] * c_core[Q];
+    }
+    for (int64_t e = 0; e < nn; e++)
+        p_sum[e] = 0.5 * D_core[e] + D_act[e] + D_z[e];
+    double *x_c = (include_nuc && ncore > 0) ? gdft_take((size_t)(n * ncore) * sizeof(double)) : NULL;
+    double *y_c = (include_nuc && ncore > 0) ? gdft_take((size_t)(n * ncore) * sizeof(double)) : NULL;
+    double *xk = (include_nuc && ncore > 0) ? gdft_big_alloc((size_t)(nfit * n * ncore) * sizeof(double)) : NULL;
+    double *yk = (include_nuc && ncore > 0) ? gdft_big_alloc((size_t)(nfit * n * ncore) * sizeof(double)) : NULL;
+    for (int64_t P = 0; P < nfit; P++) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, n, ncas, 1.0, g_cas + P * nc2, ncas, ca, ncas, 0.0, gn, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, ncas, 1.0, ca, ncas, gn, n, 0.0, ao, n);
+        double *dst = wts_fit + P * nn;
+        for (int64_t e = 0; e < nn; e++)
+            dst[e] = ao[e] + c_core[P] * (D_core[e] + D_act[e] + D_z[e]) + c_act[P] * D_core[e];
+        if (include_nuc && ncore > 0) {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncore, n, 1.0, w->dfb + P * nn, n, occ_c, ncore, 0.0, x_c, ncore);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncore, n, 1.0, p_sum, n, x_c, ncore, 0.0, y_c, ncore);
+            memcpy(xk + P * n * ncore, x_c, (size_t)(n * ncore) * sizeof(double));
+            memcpy(yk + P * n * ncore, y_c, (size_t)(n * ncore) * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncore, 1.0, y_c, ncore, occ_c, ncore, 0.0, ao, n);
+            for (int64_t a = 0; a < n; a++)
+                for (int64_t b = 0; b < n; b++)
+                    dst[a * n + b] -= ao[a * n + b] + ao[b * n + a];
+        }
+    }
+    if (include_nuc && ncore > 0)
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, n * ncore, -1.0, xk, n * ncore, yk, n * ncore, 1.0, m_fit, nfit);
+    const int rc = gdft_df_grad_2e_raw(w, job, m, wts_fit, m_fit, 1.0, grad_out);
+    gdft_big_free(wts_fit), gdft_big_free(xk), gdft_big_free(yk);
+    gdft_arena_free(mark);
+    return rc;
+}
+
+int gdft_cas_sa_grad_nac(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    int n_states, int state_i, int state_j, double *e_states_out,
+    double *grad_i_out, double *grad_j_out, double *nac_ij_out) {
+    if (!w || !job || !m || n_states < 2 || state_i < 0 || state_j < 0 || state_i >= n_states || state_j >= n_states)
+        return -1;
+    const int ncas = (job->cas_orb > 0) ? job->cas_orb : 2;
+    const int nele = (job->cas_elec > 0) ? job->cas_elec : 2;
+    const int mult = ((job->smult > 0 ? job->smult : 1) > 0) ? (job->smult > 0 ? job->smult : 1) : 1;
+    const int na = (nele + (mult - 1)) / 2, nb = nele - na;
+    const int ncore = (m->nelec - nele) / 2;
+    const int64_t n = m->nao, nmo = w->nmo, nfit = w->df.nfit, nn = n * n, mm = nmo * nmo;
+    if (ncore < 0 || ncas > CAS_MAXORB || na < 0 || nb < 0 || na > ncas || nb > ncas || ncore + ncas > nmo)
+        return -1;
+
+    const gdft_blas *bl = job->bl;
+    const int nth = (job->nthreads > 0) ? job->nthreads : 1;
+    const gdft_mark mark = gdft_arena_mark();
+
+    /* 1. Build AO core Hamiltonian and run SA-CASSCF orbital optimization */
+    double *H_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *h_nuc = gdft_take_zeros((size_t)nn * sizeof(double));
+    if (gdft_1e_mat(job, m, job->ci->kin, H_ao) != 0 || gdft_1e_mat(job, m, job->ci->nuc, h_nuc) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < nn; i++)
+        H_ao[i] += h_nuc[i];
+
+    uint32_t *astr = gdft_take((size_t)(1 << 14) * sizeof(uint32_t));
+    uint32_t *bstr = gdft_take((size_t)(1 << 14) * sizeof(uint32_t));
+    const int nsa = gen_strings(ncas, na, astr, 1 << 14);
+    const int nsb = gen_strings(ncas, nb, bstr, 1 << 14);
+    const int ndet = nsa * nsb;
+    if (ndet < n_states || ndet > CAS_MAXDET) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    uint32_t *da = gdft_take((size_t)ndet * sizeof(uint32_t));
+    uint32_t *db = gdft_take((size_t)ndet * sizeof(uint32_t));
+    for (int ia = 0; ia < nsa; ia++)
+        for (int ib = 0; ib < nsb; ib++) {
+            da[ia * nsb + ib] = astr[ia];
+            db[ia * nsb + ib] = bstr[ib];
+        }
+    kh_table kh;
+    if (kh_table_init(&kh, ncas, nsa, astr, nsb, bstr) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    const int nc2 = ncas * ncas, nc4 = nc2 * nc2;
+    double *C = gdft_take((size_t)(n * nmo) * sizeof(double));
+    memcpy(C, w->C, (size_t)(n * nmo) * sizeof(double));
+    double *bpq = gdft_big_alloc((size_t)(nfit * mm) * sizeof(double));
+    double *fcore = gdft_take((size_t)mm * sizeof(double));
+    double *fact_sa = gdft_take_zeros((size_t)mm * sizeof(double));
+    double *fgen_sa = gdft_take_zeros((size_t)mm * sizeof(double));
+    double *h_cas = gdft_take((size_t)nc2 * sizeof(double));
+    double *eri_cas = gdft_take((size_t)nc4 * sizeof(double));
+    double *e_roots = gdft_take((size_t)n_states * sizeof(double));
+    double *c_roots = gdft_take_zeros((size_t)(n_states * ndet) * sizeof(double));
+    double *rdm1_sa = gdft_take_zeros((size_t)nc2 * sizeof(double));
+    double *rdm2_sa = gdft_take_zeros((size_t)nc4 * sizeof(double));
+    double *r1t = gdft_take((size_t)nc2 * sizeof(double));
+    double *r2t = gdft_take((size_t)nc4 * sizeof(double));
+    double *tmp_mo = gdft_take((size_t)(n * nmo) * sizeof(double));
+    double *b_cas = gdft_take((size_t)(nfit * nc2) * sizeof(double));
+    double *g_cas_m = gdft_take((size_t)(nfit * nc2) * sizeof(double));
+
+    /* Build non-redundant orbital rotation pairs (core-act, core-virt, act-virt) */
+    int nrot = 0;
+    for (int64_t p = 0; p < nmo; p++) {
+        const int sp = (p < ncore) ? 0 : (p < ncore + ncas) ? 1 : 2;
+        for (int64_t q = p + 1; q < nmo; q++) {
+            const int sq = (q < ncore) ? 0 : (q < ncore + ncas) ? 1 : 2;
+            if (sp != sq)
+                nrot++;
+        }
+    }
+    int *rot_p = gdft_take((size_t)(nrot > 0 ? nrot : 1) * sizeof(int));
+    int *rot_q = gdft_take((size_t)(nrot > 0 ? nrot : 1) * sizeof(int));
+    int ridx = 0;
+    for (int64_t p = 0; p < nmo; p++) {
+        const int sp = (p < ncore) ? 0 : (p < ncore + ncas) ? 1 : 2;
+        for (int64_t q = p + 1; q < nmo; q++) {
+            const int sq = (q < ncore) ? 0 : (q < ncore + ncas) ? 1 : 2;
+            if (sp != sq) {
+                rot_p[ridx] = (int)p;
+                rot_q[ridx] = (int)q;
+                ridx++;
+            }
+        }
+    }
+    double *g_pack = gdft_take((size_t)(nrot > 0 ? nrot : 1) * sizeof(double));
+    double *hdiag = gdft_take((size_t)(nrot > 0 ? nrot : 1) * sizeof(double));
+    double *kappa = gdft_take((size_t)(nrot > 0 ? nrot : 1) * sizeof(double));
+    double *kmat = gdft_take((size_t)mm * sizeof(double));
+    double *rot = gdft_take((size_t)mm * sizeof(double));
+    double *cnew = gdft_take((size_t)(n * nmo) * sizeof(double));
+    double e_core = gdft_enuc(m->natm, m->zval, m->xyz_d);
+
+    const int maxit = (job->cas_maxcyc > 0) ? job->cas_maxcyc : 40;
+    for (int iter = 0; iter < maxit; iter++) {
+        if (gdft_df_3idx(w, job, m, C, nmo, C, nmo, bpq) != 0)
+            break;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, H_ao, n, C, nmo, 0.0, tmp_mo, nmo);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C, nmo, tmp_mo, nmo, 0.0, fcore, nmo);
+        double *h_mo_diag = gdft_take((size_t)(ncore > 0 ? ncore : 1) * sizeof(double));
+        for (int i = 0; i < ncore; i++)
+            h_mo_diag[i] = fcore[i * nmo + i];
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *bp = bpq + P * mm;
+            double jc = 0.0;
+            for (int i = 0; i < ncore; i++)
+                jc += bp[i * nmo + i];
+            for (int64_t p = 0; p < nmo; p++)
+                for (int64_t q = 0; q < nmo; q++) {
+                    double v = 2.0 * bp[p * nmo + q] * jc;
+                    for (int i = 0; i < ncore; i++)
+                        v -= bp[p * nmo + i] * bp[i * nmo + q];
+                    fcore[p * nmo + q] += v;
+                }
+        }
+        e_core = gdft_enuc(m->natm, m->zval, m->xyz_d);
+        for (int i = 0; i < ncore; i++)
+            e_core += h_mo_diag[i] + fcore[i * nmo + i];
+
+        for (int t = 0; t < ncas; t++)
+            for (int u = 0; u < ncas; u++)
+                h_cas[t * ncas + u] = fcore[(ncore + t) * nmo + (ncore + u)];
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *bp = bpq + P * mm;
+            for (int t = 0; t < ncas; t++)
+                for (int u = 0; u < ncas; u++)
+                    b_cas[P * nc2 + t * ncas + u] = bp[(ncore + t) * nmo + (ncore + u)];
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nc2, nc2, nfit, 1.0, b_cas, nc2, b_cas, nc2, 0.0, eri_cas, nc2);
+        if (kh_solve_ci_roots(bl, &kh, da, db, n_states, h_cas, eri_cas, e_roots, c_roots) != 0)
+            break;
+        kh_sa_average_rdm(bl, &kh, n_states, c_roots, rdm1_sa, rdm2_sa, r1t, r2t);
+
+        /* Build SA active Fock fact_sa and generalized Fock fgen_sa */
+        memset(fact_sa, 0, (size_t)mm * sizeof(double));
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *bp = bpq + P * mm;
+            double ja = 0.0;
+            for (int t = 0; t < ncas; t++)
+                for (int u = 0; u < ncas; u++)
+                    ja += rdm1_sa[t * ncas + u] * bp[(ncore + t) * nmo + (ncore + u)];
+            for (int64_t p = 0; p < nmo; p++)
+                for (int64_t q = 0; q < nmo; q++) {
+                    double v = bp[p * nmo + q] * ja;
+                    for (int t = 0; t < ncas; t++)
+                        for (int u = 0; u < ncas; u++)
+                            v -= 0.5 * rdm1_sa[t * ncas + u] * bp[p * nmo + (ncore + t)] * bp[(ncore + u) * nmo + q];
+                    fact_sa[p * nmo + q] += v;
+                }
+        }
+        memset(fgen_sa, 0, (size_t)mm * sizeof(double));
+        for (int i = 0; i < ncore; i++)
+            for (int64_t q = 0; q < nmo; q++)
+                fgen_sa[i * nmo + q] = 2.0 * (fcore[i * nmo + q] + fact_sa[i * nmo + q]);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nc2, nc2, 1.0, b_cas, nc2, rdm2_sa, nc2, 0.0, g_cas_m, nc2);
+        for (int t = 0; t < ncas; t++)
+            for (int64_t q = 0; q < nmo; q++) {
+                double s = 0.0;
+                for (int u = 0; u < ncas; u++)
+                    s += rdm1_sa[t * ncas + u] * fcore[(ncore + u) * nmo + q];
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *gp = g_cas_m + P * nc2 + t * ncas;
+                    const double *bp = bpq + P * mm + q * nmo + ncore;
+                    for (int u = 0; u < ncas; u++)
+                        s += gp[u] * bp[u];
+                }
+                fgen_sa[(ncore + t) * nmo + q] = s;
+            }
+
+        double gmax = 0.0;
+        for (int k = 0; k < nrot; k++) {
+            const int p = rot_p[k], q = rot_q[k];
+            const double g = 2.0 * (fgen_sa[p * nmo + q] - fgen_sa[q * nmo + p]);
+            g_pack[k] = g;
+            if (fabs(g) > gmax)
+                gmax = fabs(g);
+            hdiag[k] = rot_curv(fcore, fact_sa, fgen_sa, rdm1_sa, nmo, ncore, ncas, p, q);
+        }
+        if (gmax < 1e-6 || nrot == 0)
+            break;
+
+        double de_pred = 0.0;
+        if (cas_ah_step(bl, nmo, ncore, ncas, nfit, bpq, fcore, fact_sa, fgen_sa, rdm1_sa, rdm2_sa, g_cas_m,
+                nrot, rot_p, rot_q, g_pack, hdiag, 0.25, kappa, &de_pred) != 0)
+            break;
+        memset(kmat, 0, (size_t)mm * sizeof(double));
+        for (int k = 0; k < nrot; k++) {
+            kmat[rot_p[k] * nmo + rot_q[k]] = kappa[k];
+            kmat[rot_q[k] * nmo + rot_p[k]] = -kappa[k];
+        }
+        /* Cayley/matrix exponential update rot = exp(kmat) via (I + k/2)(I - k/2)^-1 or Taylor order 6 */
+        memset(rot, 0, (size_t)mm * sizeof(double));
+        for (int64_t p = 0; p < nmo; p++)
+            rot[p * nmo + p] = 1.0;
+        double *kpow = gdft_take((size_t)mm * sizeof(double));
+        double *ktmp = gdft_take((size_t)mm * sizeof(double));
+        memcpy(kpow, kmat, (size_t)mm * sizeof(double));
+        double invf = 1.0;
+        for (int ord = 1; ord <= 6; ord++) {
+            invf /= (double)ord;
+            for (int64_t e = 0; e < mm; e++)
+                rot[e] += invf * kpow[e];
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, nmo, 1.0, kpow, nmo, kmat, nmo, 0.0, ktmp, nmo);
+            memcpy(kpow, ktmp, (size_t)mm * sizeof(double));
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, C, nmo, rot, nmo, 0.0, cnew, nmo);
+        memcpy(C, cnew, (size_t)(n * nmo) * sizeof(double));
+    }
+
+    if (e_states_out) {
+        for (int s = 0; s < n_states; s++)
+            e_states_out[s] = e_core + e_roots[s];
+    }
+
+    /* 2. State-specific analytic gradients with CP-MCSCF Z-vector */
+    double *z_orb = gdft_take_zeros((size_t)(nrot > 0 ? nrot : 1) * sizeof(double));
+    double *rhs = gdft_take_zeros((size_t)(nrot > 0 ? nrot : 1) * sizeof(double));
+    double *fgen_t = gdft_take_zeros((size_t)mm * sizeof(double));
+    const int targets[2] = { state_i, state_j };
+    double *g_outs[2] = { grad_i_out, grad_j_out };
+    for (int st = 0; st < 2; st++) {
+        if (!g_outs[st])
+            continue;
+        kh_compute_rdm(bl, &kh, c_roots + (size_t)targets[st] * ndet, r1t, r2t);
+        /* Build state-specific orbital gradient rhs[k] = 2 * (fgen_t[p, q] - fgen_t[q, p]) */
+        memset(fgen_t, 0, (size_t)mm * sizeof(double));
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *bp = bpq + P * mm;
+            double ja = 0.0;
+            for (int t = 0; t < ncas; t++)
+                for (int u = 0; u < ncas; u++)
+                    ja += r1t[t * ncas + u] * bp[(ncore + t) * nmo + (ncore + u)];
+            for (int i = 0; i < ncore; i++)
+                for (int64_t q = 0; q < nmo; q++) {
+                    double v = bp[i * nmo + q] * ja;
+                    for (int t = 0; t < ncas; t++)
+                        for (int u = 0; u < ncas; u++)
+                            v -= 0.5 * r1t[t * ncas + u] * bp[i * nmo + (ncore + t)] * bp[(ncore + u) * nmo + q];
+                    fgen_t[i * nmo + q] += 2.0 * v;
+                }
+        }
+        for (int i = 0; i < ncore; i++)
+            for (int64_t q = 0; q < nmo; q++)
+                fgen_t[i * nmo + q] += 2.0 * fcore[i * nmo + q];
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nc2, nc2, 1.0, b_cas, nc2, r2t, nc2, 0.0, g_cas_m, nc2);
+        for (int t = 0; t < ncas; t++)
+            for (int64_t q = 0; q < nmo; q++) {
+                double s = 0.0;
+                for (int u = 0; u < ncas; u++)
+                    s += r1t[t * ncas + u] * fcore[(ncore + u) * nmo + q];
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *gp = g_cas_m + P * nc2 + t * ncas;
+                    const double *bp = bpq + P * mm + q * nmo + ncore;
+                    for (int u = 0; u < ncas; u++)
+                        s += gp[u] * bp[u];
+                }
+                fgen_t[(ncore + t) * nmo + q] = s;
+            }
+        for (int k = 0; k < nrot; k++)
+            rhs[k] = 2.0 * (fgen_t[rot_p[k] * nmo + rot_q[k]] - fgen_t[rot_q[k] * nmo + rot_p[k]]);
+        if (nrot > 0)
+            cas_solve_zvec(bl, nmo, ncore, ncas, nfit, fcore, fact_sa, fgen_sa, rdm1_sa, rdm2_sa, g_cas_m, bpq,
+                nrot, rot_p, rot_q, hdiag, rhs, z_orb, nth);
+        cas_contract_sa_vec(w, job, m, ncore, ncas, C, bpq, fcore, rdm1_sa, r1t, r2t, z_orb,
+            nrot, rot_p, rot_q, 1, nth, g_outs[st]);
+    }
+
+    /* 3. Non-adiabatic derivative coupling vector NAC d_IJ = h_IJ / (E_J - E_I) */
+    if (nac_ij_out && state_i != state_j) {
+        cas_compute_trdm(bl, &kh, c_roots + (size_t)state_i * ndet, c_roots + (size_t)state_j * ndet, r1t, r2t);
+        memset(fgen_t, 0, (size_t)mm * sizeof(double));
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *bp = bpq + P * mm;
+            double ja = 0.0;
+            for (int t = 0; t < ncas; t++)
+                for (int u = 0; u < ncas; u++)
+                    ja += r1t[t * ncas + u] * bp[(ncore + t) * nmo + (ncore + u)];
+            for (int i = 0; i < ncore; i++)
+                for (int64_t q = 0; q < nmo; q++) {
+                    double v = bp[i * nmo + q] * ja;
+                    for (int t = 0; t < ncas; t++)
+                        for (int u = 0; u < ncas; u++)
+                            v -= 0.5 * r1t[t * ncas + u] * bp[i * nmo + (ncore + t)] * bp[(ncore + u) * nmo + q];
+                    fgen_t[i * nmo + q] += 2.0 * v;
+                }
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nc2, nc2, 1.0, b_cas, nc2, r2t, nc2, 0.0, g_cas_m, nc2);
+        for (int t = 0; t < ncas; t++)
+            for (int64_t q = 0; q < nmo; q++) {
+                double s = 0.0;
+                for (int u = 0; u < ncas; u++)
+                    s += r1t[t * ncas + u] * fcore[(ncore + u) * nmo + q];
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *gp = g_cas_m + P * nc2 + t * ncas;
+                    const double *bp = bpq + P * mm + q * nmo + ncore;
+                    for (int u = 0; u < ncas; u++)
+                        s += gp[u] * bp[u];
+                }
+                fgen_t[(ncore + t) * nmo + q] = s;
+            }
+        for (int k = 0; k < nrot; k++)
+            rhs[k] = 2.0 * (fgen_t[rot_p[k] * nmo + rot_q[k]] - fgen_t[rot_q[k] * nmo + rot_p[k]]);
+        if (nrot > 0)
+            cas_solve_zvec(bl, nmo, ncore, ncas, nfit, fcore, fact_sa, fgen_sa, rdm1_sa, rdm2_sa, g_cas_m, bpq,
+                nrot, rot_p, rot_q, hdiag, rhs, z_orb, nth);
+        cas_contract_sa_vec(w, job, m, ncore, ncas, C, bpq, fcore, rdm1_sa, r1t, r2t, z_orb,
+            nrot, rot_p, rot_q, 0, nth, nac_ij_out);
+        const double dE = e_roots[state_j] - e_roots[state_i];
+        if (fabs(dE) > 1e-10) {
+            const double inv_dE = 1.0 / dE;
+            for (int k = 0; k < 3 * m->natm; k++)
+                nac_ij_out[k] *= inv_dE;
+        }
+    }
+
+    kh_table_free(&kh);
+    gdft_big_free(bpq);
+    gdft_arena_free(mark);
     return 0;
 }
