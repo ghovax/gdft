@@ -182,6 +182,128 @@ static const double *dense_root(const td_op *op, double **owned) {
 }
 
 /* two-electron part: fitted Coulomb and exchange derivatives of the excitation densities, added into grad */
+/* Seminumerical RIJCOSX nuclear gradient for excited-state hybrid exchange:
+ * differentiates E_K^COSX = -hyb * (Tr[P K[D0]] + 0.5*Tr[T_sym K[T_sym]] + (paired?0.5:0)*Tr[T_asym K[T_asym]])
+ * via overlap-fitted Q*G*X^T with iprinv point-charge derivatives and ipovlp overlap-fitting derivatives. */
+int gdft_cosx_td_grad(const td_op *op, const double *d0, const double *p_diff,
+    const double *t_sym, const double *t_asym, int paired, double *grad) {
+    if (!op || !op->use_cosx || !op->job->ci->rinv || !op->job->ci->iprinv || !op->job->ci->ipovlp)
+        return -1;
+    const gdft_mol *m = op->m;
+    const gdft_blas *bl = op->job->bl;
+    const gdft_cint *ci = op->job->ci;
+    const int64_t n = op->n, nn = n * n, npt = op->cosx_grid.npt;
+    const int natm = m->natm, nth = op->nthreads;
+    if (npt <= 0)
+        return 0;
+
+    const gdft_mark mark = gdft_arena_mark();
+    double *k_d0 = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *k_p = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *k_ts = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *k_ta = paired ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+    double *ipov = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    double *w_ov = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *env_g = gdft_take((size_t)m->env_len * sizeof(double));
+    double *a_ip = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    if (!k_d0 || !k_p || !k_ts || (paired && !k_ta) || !ipov || !w_ov || !env_g || !a_ip) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    int status = gdft_cosx_tk_batch(&op->cosx, bl, ci, &op->cosx_grid.xc_grid, m->atm, natm, m->bas, m->nbas,
+        m->env, m->env_len, d0, 1, 1, nth, k_d0);
+    if (!status)
+        status = gdft_cosx_tk_batch(&op->cosx, bl, ci, &op->cosx_grid.xc_grid, m->atm, natm, m->bas, m->nbas,
+            m->env, m->env_len, p_diff, 1, 1, nth, k_p);
+    if (!status)
+        status = gdft_cosx_tk_batch(&op->cosx, bl, ci, &op->cosx_grid.xc_grid, m->atm, natm, m->bas, m->nbas,
+            m->env, m->env_len, t_sym, 1, 1, nth, k_ts);
+    if (!status && paired && t_asym)
+        status = gdft_cosx_tk_batch(&op->cosx, bl, ci, &op->cosx_grid.xc_grid, m->atm, natm, m->bas, m->nbas,
+            m->env, m->env_len, t_asym, 1, 0, nth, k_ta);
+
+    if (!status) {
+        const int64_t shs[2] = { 0, m->nbas };
+        const int64_t w_ipov = gdft_query_work(ci->ipovlp, 2, m->atm, natm, m->bas, m->nbas, m->env);
+        gdft_int_mat(ci->ipovlp, 0, w_ipov, ipov, m->ao_offs, shs, shs, 0, 3, n, n,
+            m->atm, natm, m->bas, m->nbas, m->env, nth);
+        bl->dgemm(101, 111, 111, n, n, n, 0.5, p_diff, n, k_d0, n, 0.0, w_ov, n);
+        bl->dgemm(101, 111, 111, n, n, n, 0.5, d0, n, k_p, n, 1.0, w_ov, n);
+        bl->dgemm(101, 111, 111, n, n, n, 0.5, t_sym, n, k_ts, n, 1.0, w_ov, n);
+        if (paired && t_asym)
+            bl->dgemm(101, 111, 111, n, n, n, 0.5, t_asym, n, k_ta, n, 1.0, w_ov, n);
+        const double hyb = op->hyb;
+        for (int64_t mu = 0; mu < n; mu++) {
+            const int amu = (int)m->sh_atm[m->ao_sh[mu]];
+            for (int64_t nu = 0; nu < n; nu++) {
+                const double wmn = w_ov[mu * n + nu] + w_ov[nu * n + mu];
+                for (int c = 0; c < 3; c++)
+                    grad[3 * amu + c] += hyb * wmn * ipov[c * nn + mu * n + nu];
+            }
+        }
+    }
+
+    if (!status) {
+        const int64_t shs[2] = { 0, m->nbas };
+        memcpy(env_g, m->env, (size_t)m->env_len * sizeof(double));
+        const int64_t w_ipr = gdft_query_work(ci->iprinv, 2, m->atm, natm, m->bas, m->nbas, env_g);
+        const double hyb = op->hyb;
+        const double *pts = op->cosx_grid.pts;
+        const double *wts = op->cosx_grid.wts;
+        const double *qmat = op->cosx.qmat;
+        double *vp = gdft_take((size_t)n * sizeof(double));
+        double *vd = gdft_take((size_t)n * sizeof(double));
+        double *vs = gdft_take((size_t)n * sizeof(double));
+        double *va = (paired && t_asym) ? gdft_take((size_t)n * sizeof(double)) : NULL;
+        for (int64_t g = 0; g < npt && vp && vd && vs; g++) {
+            const double wg = wts[g];
+            if (fabs(wg) < 1e-14)
+                continue;
+            const double *qg = qmat + g * n;
+            double m_norm = 0.0;
+            for (int64_t mu = 0; mu < n; mu++) {
+                double sp = 0.0, sd = 0.0, ss = 0.0, sa = 0.0;
+                for (int64_t nu = 0; nu < n; nu++) {
+                    const double qn = qg[nu];
+                    sp += p_diff[mu * n + nu] * qn;
+                    sd += d0[mu * n + nu] * qn;
+                    ss += t_sym[mu * n + nu] * qn;
+                    if (va)
+                        sa += t_asym[mu * n + nu] * qn;
+                }
+                vp[mu] = sp;
+                vd[mu] = sd;
+                vs[mu] = ss;
+                if (va)
+                    va[mu] = sa;
+                m_norm += sp * sp + sd * sd + ss * ss + sa * sa;
+            }
+            if (m_norm < 1e-22)
+                continue;
+            env_g[4] = pts[3 * g + 0];
+            env_g[5] = pts[3 * g + 1];
+            env_g[6] = pts[3 * g + 2];
+            memset(a_ip, 0, (size_t)(3 * nn) * sizeof(double));
+            gdft_int_mat(ci->iprinv, 0, w_ipr, a_ip, m->ao_offs, shs, shs, 0, 3, n, n,
+                m->atm, natm, m->bas, m->nbas, env_g, 1);
+            for (int64_t mu = 0; mu < n; mu++) {
+                const int amu = (int)m->sh_atm[m->ao_sh[mu]];
+                for (int64_t nu = 0; nu < n; nu++) {
+                    const double m_mn = vp[mu] * vd[nu] + vd[mu] * vp[nu] + vs[mu] * vs[nu]
+                        + (va ? va[mu] * va[nu] : 0.0);
+                    if (fabs(m_mn) < 1e-18)
+                        continue;
+                    for (int c = 0; c < 3; c++)
+                        grad[3 * amu + c] += 2.0 * hyb * wg * m_mn * a_ip[c * nn + mu * n + nu];
+                }
+            }
+        }
+    }
+    gdft_arena_free(mark);
+    return status;
+}
+
 static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double *y, int triplet, int paired,
     double *grad) {
     GDFT_SPAN_FN("excited");
@@ -207,7 +329,11 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
         memset(wts, 0, (size_t)(naux * nn) * sizeof(double));
         gdft_exg_jwts(naux, n, nthreads, coeff, coeff + naux, triplet ? NULL : coeff + 2 * naux, dens, b->diff,
             triplet ? NULL : b->sym, wts, met);
-        if (op->hyb != 0.0) {
+        const char *cg_env = getenv("GDFT_TD_COSX_GRAD");
+        const int use_cosx_grad = op->use_cosx && op->hyb != 0.0 && op->hyb_lr == 0.0 && (cg_env && cg_env[0] == '1');
+        if (use_cosx_grad) {
+            status = gdft_cosx_td_grad(op, dens, b->diff, b->sym, b->asym, paired, grad);
+        } else if (op->hyb != 0.0) {
             const double *root = dense_root(op, &owned);
             status = !root || gdft_exg_dfk(op->job->bl, d->nfit, naux, n, op->o, op->v, nthreads, op->hyb, op->w->dfb, root, op->occ, op->virt, b->diff, x, y, paired, wts, met);
         }

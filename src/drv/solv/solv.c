@@ -1017,7 +1017,10 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
         if (!status) {
             for (int64_t e = 0; e < m->nbas * m->nbas + np; e++)
                 s->ones[e] = 1.0;
-            gdft_nuc_vpot(s->pts, s->expn, s->ctrs, s->chg, np, natm, s->nthreads, vnuc);
+            if (s->is_dd && natm >= 32)
+        gdft_ddcosmo_fmm_pot(s->ctrs, s->chg, natm, s->pts, np, s->nthreads, vnuc);
+    else
+        gdft_nuc_vpot(s->pts, s->expn, s->ctrs, s->chg, np, natm, s->nthreads, vnuc);
             for (int64_t p = 0; p < np; p++)
                 s->vnuc[p] = (double)vnuc[p];
         }
