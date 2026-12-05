@@ -86,3 +86,20 @@ Every major kernel in `gdft` records lightweight timing spans. Pass `--trace=tra
 ```
 
 Open `water_trace.json` in [Perfetto UI](https://ui.perfetto.dev/) to inspect per-thread timelines and stage breakdowns. The trace is still written if a calculation fails, and it does not alter the `.log` file.
+
+## Using the Python API (`ffi/python/gdft/`)
+
+The Python package mirrors PySCF conventions while executing all numerical kernels in compiled C11 with upfront validation and zero disk I/O.
+
+- Build a validated molecule with `gdft.gto.M(atom=..., basis=..., charge=0, spin=0)` (malformed geometries, spin-parity errors, or unknown basis sets raise `GDFTValidationError` immediately).
+- Compose mean-field and post-HF methods with fluent chaining: `scf.RHF(mol).density_fit().run()`, `dft.RKS(mol, xc="b3lyp").PCM(solvent="water").dispersion("d3bj").kernel()`, `mf.nuc_grad_method().kernel()`, `mf.Hessian().run()`, `mf.MP2().run()`, `mf.CCSD().run()`, and `mf.TDDFT(nstates=4).run()`.
+- Run Gaussian `.gjf` strings in memory through `gdft.g16.run(gjf_text)` or convert them into a `Mole` via `gdft.g16.to_mol(gjf_text)`.
+
+```python
+from gdft import dft, gto, workflow
+
+mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
+ks = dft.RKS(mol, xc="b3lyp").density_fit()
+res = workflow.opt_freq(mol, ks)
+print(res.steps["opt"].e_tot, res.steps["freq"].data["freq_cm"])
+```
