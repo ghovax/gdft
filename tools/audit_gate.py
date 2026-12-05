@@ -2008,6 +2008,13 @@ def run_audit(
         check_occ_rik_wired(root),
         check_xl_bomd_active(root),
     ]
+    try:
+        from audit_api_checks import run_api_audit
+    except ImportError:
+        from tools.audit_api_checks import run_api_audit
+
+    for ar in run_api_audit(root):
+        results.append(CheckResult(ar.name, ar.status, ar.summary, list(ar.details)))
     pg = Path(
         os.environ.get(
             "PGAUSS_BIN", "/Users/giovannigravili/Developer/pgauss/build/pgauss"
