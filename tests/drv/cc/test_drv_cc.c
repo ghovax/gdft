@@ -1,5 +1,7 @@
 /* Post-HF (CCSD, CCSD(T), EOM-CCSD, CISD, CASSCF) driver tests. */
 #include "drv_test.h"
+#include "../../../src/drv/cc/priv.h"
+#include <time.h>
 
 /* one post-HF single point; tweak optionally overrides staged job caps before the run */
 static int posthf_point_tweak(int func_id, const char *method, const char *a, const char *b, double r, int charge,
@@ -697,6 +699,287 @@ static void t_drv_cc_grad_cas(void) {
     g16_func_close(hf);
 }
 
+
+static double cc_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
+}
+
+static int cc_setup_scf(const char *gjf_text, g16_func **out_hf, gdft_job *job, gdft_mol *mol, gdft_wfn *w) {
+    const char *cur = gjf_text;
+    gjf_job cin;
+    char err[256] = "";
+    if (gjf_next(&cur, &cin, err, sizeof(err)) != 1)
+        return -1;
+    g16_func *hf = g16_func_open(GJF_HF);
+    if (!hf)
+        return -1;
+    if (g16_job_init(job, &cin, hf, 2, err, sizeof(err)) != 0) {
+        g16_func_close(hf);
+        return -1;
+    }
+    job->scf_err = 1e-10;
+    job->cc_tol = 1e-9;
+    memset(mol, 0, sizeof(*mol));
+    memset(w, 0, sizeof(*w));
+    if (gdft_mol_init(mol, job) != 0) {
+        g16_func_close(hf);
+        return -1;
+    }
+    gdft_res res = { 0 };
+    double mark = 0.0;
+    if (gdft_scf_run(w, job, mol, NULL, NULL, 0, &res, &mark) != 0 || res.scf_unconv) {
+        gdft_wfn_free(w, job);
+        gdft_mol_free(mol);
+        g16_func_close(hf);
+        return -1;
+    }
+    *out_hf = hf;
+    return 0;
+}
+
+static const char *CC_H2O_SVP =
+    "# ccsd/def2-svp nosymm\n\nh2o\n\n0 1\n"
+    "O 0.0000 0.0000 0.1173\nH 0.0000 0.7572 -0.4692\nH 0.0000 -0.7572 -0.4692\n\n";
+
+static const char *CC_H2O_TZVP =
+    "# ccsd/def2-tzvp nosymm\n\nh2o_tz\n\n0 1\n"
+    "O 0.0000 0.0000 0.1173\nH 0.0000 0.7572 -0.4692\nH 0.0000 -0.7572 -0.4692\n\n";
+
+static const char *CC_C2H4_SVP =
+    "# ccsd/def2-svp nosymm\n\nc2h4\n\n0 1\n"
+    "C 0.0000 0.0000  0.6695\nC 0.0000 0.0000 -0.6695\n"
+    "H 0.0000 0.9289  1.2321\nH 0.0000 -0.9289  1.2321\n"
+    "H 0.0000 0.9289 -1.2321\nH 0.0000 -0.9289 -1.2321\n\n";
+
+static void t_drv_cc_fno(void) {
+    g16_func *hf = NULL;
+    gdft_job job;
+    gdft_mol mol;
+    gdft_wfn w;
+    ASSERT_EQ(cc_setup_scf(CC_H2O_SVP, &hf, &job, &mol, &w), 0);
+    const int64_t v = w.nmo - mol.nel[0];
+
+    double ec_ccsd = 0.0, ec_ccsdt = 0.0;
+    double t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_ccsd), 0);
+    double t_ccsd = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 1, &ec_ccsdt), 0);
+    double t_ccsdt = cc_now_ms() - t0;
+
+    /* Exact limit tau_fno = 0 */
+    double ef0 = 0.0, eft0 = 0.0;
+    int64_t vk = 0;
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 0, 0.0, &ef0, &vk), 0);
+    ASSERT_EQ(vk, v);
+    ASSERT_TRUE(fabs(ef0 - ec_ccsd) < 1e-12);
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 1, 0.0, &eft0, &vk), 0);
+    ASSERT_EQ(vk, v);
+    ASSERT_TRUE(fabs(eft0 - ec_ccsdt) < 1e-12);
+
+    /* Tight FNO (1e-5) and Normal FNO (1e-4) */
+    double ef_tight = 0.0, ef_norm = 0.0;
+    int64_t vk_tight = 0, vk_norm = 0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 1, 1e-5, &ef_tight, &vk_tight), 0);
+    double t_fno_tight = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 1, 1e-4, &ef_norm, &vk_norm), 0);
+    double t_fno_norm = cc_now_ms() - t0;
+    printf("FNO H2O/def2-SVP (v=%lld): canon_CCSD=%.8f (%.1fms) canon_CCSD(T)=%.8f (%.1fms)\n",
+        (long long)v, ec_ccsd, t_ccsd, ec_ccsdt, t_ccsdt);
+    printf("  FNO Tight (1e-5): vk=%lld dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)vk_tight, fabs(ef_tight - ec_ccsdt), fabs(ef_tight - ec_ccsdt) * 627.509474, t_fno_tight);
+    printf("  FNO Norm  (1e-4): vk=%lld dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)vk_norm, fabs(ef_norm - ec_ccsdt), fabs(ef_norm - ec_ccsdt) * 627.509474, t_fno_norm);
+    ASSERT_TRUE(vk_norm < v);
+    ASSERT_TRUE(vk_norm <= vk_tight);
+    ASSERT_TRUE(fabs(ef_tight - ec_ccsdt) < 1.6e-4);
+    ASSERT_TRUE(fabs(ef_norm - ec_ccsdt) < 1.0e-3);
+
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&mol);
+    g16_func_close(hf);
+
+    /* Triple-zeta basis: H2O/def2-TZVP (strong FNO virtual compression and CCSD(T) speedup) */
+    ASSERT_EQ(cc_setup_scf(CC_H2O_TZVP, &hf, &job, &mol, &w), 0);
+    const int64_t vtz = w.nmo - mol.nel[0];
+    double ec_tz = 0.0, ef_tz_t = 0.0, ef_tz_n = 0.0;
+    int64_t vktz_t = 0, vktz_n = 0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 1, &ec_tz), 0);
+    double ttz_can = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 1, 1e-5, &ef_tz_t, &vktz_t), 0);
+    double ttz_ft = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 1, 1e-4, &ef_tz_n, &vktz_n), 0);
+    double ttz_fn = cc_now_ms() - t0;
+    printf("FNO H2O/def2-TZVP (v=%lld): canon_CCSD(T)=%.8f (%.1fms)\n", (long long)vtz, ec_tz, ttz_can);
+    printf("  FNO Tight (1e-5): vk=%lld dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)vktz_t, fabs(ef_tz_t - ec_tz), fabs(ef_tz_t - ec_tz) * 627.509474, ttz_ft);
+    printf("  FNO Norm  (1e-4): vk=%lld dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)vktz_n, fabs(ef_tz_n - ec_tz), fabs(ef_tz_n - ec_tz) * 627.509474, ttz_fn);
+    ASSERT_TRUE(vktz_n < vtz);
+    ASSERT_TRUE(vktz_t < vtz);
+    ASSERT_TRUE(fabs(ef_tz_t - ec_tz) < 1.6e-4);
+    ASSERT_TRUE(fabs(ef_tz_n - ec_tz) < 5.0e-4);
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&mol);
+    g16_func_close(hf);
+
+    /* Larger system: C2H4/def2-SVP */
+    ASSERT_EQ(cc_setup_scf(CC_C2H4_SVP, &hf, &job, &mol, &w), 0);
+    const int64_t vc = w.nmo - mol.nel[0];
+    double ec_c2 = 0.0, ef_c2_t = 0.0, ef_c2_n = 0.0;
+    int64_t vkc_t = 0, vkc_n = 0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_c2), 0);
+    double tc_can = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 0, 1e-5, &ef_c2_t, &vkc_t), 0);
+    double tc_ft = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 0, 1e-4, &ef_c2_n, &vkc_n), 0);
+    double tc_fn = cc_now_ms() - t0;
+    printf("FNO C2H4/def2-SVP (v=%lld): canon=%.8f (%.1fms) Tight vk=%lld dE=%.2e (%.1fms) Norm vk=%lld dE=%.2e (%.1fms)\n",
+        (long long)vc, ec_c2, tc_can, (long long)vkc_t, fabs(ef_c2_t - ec_c2), tc_ft,
+        (long long)vkc_n, fabs(ef_c2_n - ec_c2), tc_fn);
+    ASSERT_TRUE(vkc_n < vc);
+    ASSERT_TRUE(fabs(ef_c2_t - ec_c2) < 1.6e-4);
+    ASSERT_TRUE(fabs(ef_c2_n - ec_c2) < 1.0e-3);
+
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&mol);
+    g16_func_close(hf);
+}
+
+static void t_drv_cc_isdf(void) {
+    g16_func *hf = NULL;
+    gdft_job job;
+    gdft_mol mol;
+    gdft_wfn w;
+    ASSERT_EQ(cc_setup_scf(CC_H2O_SVP, &hf, &job, &mol, &w), 0);
+
+    double ec_ccsd = 0.0, ec_ccsdt = 0.0;
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_ccsd), 0);
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 1, &ec_ccsdt), 0);
+
+    double ei_ccsd = 0.0, ei_ccsdt = 0.0;
+    int64_t n_thc = 0;
+    double t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_isdf_run(&w, &job, &mol, 0, 0, 1e-10, &ei_ccsd, &n_thc), 0);
+    double t_isdf = cc_now_ms() - t0;
+    ASSERT_EQ(gdft_cc_isdf_run(&w, &job, &mol, 1, 0, 1e-10, &ei_ccsdt, &n_thc), 0);
+    printf("ISDF/THC H2O/def2-SVP (n_thc=%lld): CCSD dE=%.2e Ha (%.3f kcal/mol) %.1fms, CCSD(T) dE=%.2e Ha\n",
+        (long long)n_thc, fabs(ei_ccsd - ec_ccsd), fabs(ei_ccsd - ec_ccsd) * 627.509474, t_isdf,
+        fabs(ei_ccsdt - ec_ccsdt));
+    ASSERT_TRUE(n_thc > 0);
+    ASSERT_TRUE(fabs(ei_ccsd - ec_ccsd) < 1.6e-4);
+    ASSERT_TRUE(fabs(ei_ccsdt - ec_ccsdt) < 1.6e-4);
+
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&mol);
+    g16_func_close(hf);
+
+    ASSERT_EQ(cc_setup_scf(CC_C2H4_SVP, &hf, &job, &mol, &w), 0);
+    double ec_c2 = 0.0, ei_c2_lo = 0.0, ei_c2_hi = 0.0;
+    int64_t nthc_lo = 0, nthc_hi = 0;
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_c2), 0);
+    ASSERT_EQ(gdft_cc_isdf_run(&w, &job, &mol, 0, 480, 1e-10, &ei_c2_lo, &nthc_lo), 0);
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_isdf_run(&w, &job, &mol, 0, 720, 1e-10, &ei_c2_hi, &nthc_hi), 0);
+    double ti_c2 = cc_now_ms() - t0;
+    printf("ISDF/THC C2H4/def2-SVP: rank=%lld dE=%.2e Ha, rank=%lld dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)nthc_lo, fabs(ei_c2_lo - ec_c2), (long long)nthc_hi, fabs(ei_c2_hi - ec_c2),
+        fabs(ei_c2_hi - ec_c2) * 627.509474, ti_c2);
+    ASSERT_TRUE(nthc_hi > nthc_lo && nthc_lo > 0);
+    ASSERT_TRUE(fabs(ei_c2_hi - ec_c2) < fabs(ei_c2_lo - ec_c2));
+    ASSERT_TRUE(fabs(ei_c2_hi - ec_c2) < 1.6e-4);
+
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&mol);
+    g16_func_close(hf);
+}
+
+static void t_drv_cc_dlpno(void) {
+    g16_func *hf = NULL;
+    gdft_job job;
+    gdft_mol mol;
+    gdft_wfn w;
+    ASSERT_EQ(cc_setup_scf(CC_H2O_SVP, &hf, &job, &mol, &w), 0);
+    const int64_t v = w.nmo - mol.nel[0];
+
+    double ec_ccsd = 0.0, ec_ccsdt = 0.0;
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_ccsd), 0);
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 1, &ec_ccsdt), 0);
+
+    /* Exact limit: tcut_pno = 0, tcut_pairs = 0, tcut_tno = 0 */
+    const gdft_dlpno_opts opt_exact = { .tcut_pno = 0.0, .tcut_pairs = 0.0, .tcut_tno = 0.0, .tcut_do = 0.0 };
+    double ed_ex = 0.0, edt_ex = 0.0;
+    gdft_dlpno_stats st_ex = { 0 };
+    ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 0, &opt_exact, &ed_ex, &st_ex), 0);
+    ASSERT_TRUE(fabs(ed_ex - ec_ccsd) < 1e-8);
+    ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 1, &opt_exact, &edt_ex, &st_ex), 0);
+    printf("DLPNO Exact H2O/def2-SVP: CCSD dE=%.2e Ha, CCSD(T0) dE=%.2e Ha (%.3f kcal/mol)\n",
+        fabs(ed_ex - ec_ccsd), fabs(edt_ex - ec_ccsdt), fabs(edt_ex - ec_ccsdt) * 627.509474);
+    ASSERT_TRUE(fabs(edt_ex - ec_ccsdt) < 1.6e-4);
+
+    /* TightPNO and NormalPNO */
+    const gdft_dlpno_opts opt_tight = { .tcut_pno = 1e-7, .tcut_pairs = 1e-5, .tcut_tno = 1e-9, .tcut_do = 1e-10 };
+    const gdft_dlpno_opts opt_norm = { .tcut_pno = 3.33e-7, .tcut_pairs = 1e-4, .tcut_tno = 1e-9, .tcut_do = 1e-10 };
+    double edt_tight = 0.0, edt_norm = 0.0;
+    gdft_dlpno_stats st_t = { 0 }, st_n = { 0 };
+    double t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 1, &opt_tight, &edt_tight, &st_t), 0);
+    double tt_t = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 1, &opt_norm, &edt_norm, &st_n), 0);
+    double tt_n = cc_now_ms() - t0;
+    printf("DLPNO Tight H2O/def2-SVP (v=%lld): strong=%lld/%lld avg_pno=%.1f dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)v, (long long)st_t.n_pairs_strong, (long long)st_t.n_pairs_total, st_t.avg_pno,
+        fabs(edt_tight - ec_ccsdt), fabs(edt_tight - ec_ccsdt) * 627.509474, tt_t);
+    printf("DLPNO Norm  H2O/def2-SVP (v=%lld): strong=%lld/%lld avg_pno=%.1f dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)v, (long long)st_n.n_pairs_strong, (long long)st_n.n_pairs_total, st_n.avg_pno,
+        fabs(edt_norm - ec_ccsdt), fabs(edt_norm - ec_ccsdt) * 627.509474, tt_n);
+    ASSERT_TRUE(st_t.avg_pno < (double)v);
+    ASSERT_TRUE(st_n.avg_pno <= st_t.avg_pno + 1e-9);
+    ASSERT_TRUE(fabs(edt_tight - ec_ccsdt) < 1.6e-4);
+    ASSERT_TRUE(fabs(edt_norm - ec_ccsdt) < 5.0e-4);
+
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&mol);
+    g16_func_close(hf);
+
+    /* C2H4/def2-SVP DLPNO-CCSD */
+    ASSERT_EQ(cc_setup_scf(CC_C2H4_SVP, &hf, &job, &mol, &w), 0);
+    const int64_t vc = w.nmo - mol.nel[0];
+    double ec_c2 = 0.0, ed_c2_t = 0.0, ed_c2_n = 0.0;
+    gdft_dlpno_stats stc_t = { 0 }, stc_n = { 0 };
+    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_c2), 0);
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 0, &opt_tight, &ed_c2_t, &stc_t), 0);
+    double tct = cc_now_ms() - t0;
+    t0 = cc_now_ms();
+    ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 0, &opt_norm, &ed_c2_n, &stc_n), 0);
+    double tcn = cc_now_ms() - t0;
+    printf("DLPNO Tight C2H4/def2-SVP (v=%lld): strong=%lld/%lld avg_pno=%.1f dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)vc, (long long)stc_t.n_pairs_strong, (long long)stc_t.n_pairs_total, stc_t.avg_pno,
+        fabs(ed_c2_t - ec_c2), fabs(ed_c2_t - ec_c2) * 627.509474, tct);
+    printf("DLPNO Norm  C2H4/def2-SVP (v=%lld): strong=%lld/%lld avg_pno=%.1f dE=%.2e Ha (%.3f kcal/mol) %.1fms\n",
+        (long long)vc, (long long)stc_n.n_pairs_strong, (long long)stc_n.n_pairs_total, stc_n.avg_pno,
+        fabs(ed_c2_n - ec_c2), fabs(ed_c2_n - ec_c2) * 627.509474, tcn);
+    ASSERT_TRUE(stc_t.avg_pno < (double)vc);
+    ASSERT_TRUE(fabs(ed_c2_t - ec_c2) < 1.6e-4);
+    ASSERT_TRUE(fabs(ed_c2_n - ec_c2) < 5.0e-4);
+
+    gdft_wfn_free(&w, &job);
+    gdft_mol_free(&mol);
+    g16_func_close(hf);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         GDFT_TEST_CASE(t_drv_posthf_2e),
@@ -719,5 +1002,8 @@ int main(int argc, char **argv) {
         GDFT_TEST_CASE(t_drv_posthf_suite),
         GDFT_TEST_CASE(t_drv_eom),
         GDFT_TEST_CASE(t_drv_eom_caps),
-        GDFT_TEST_CASE(t_drv_cc_grad_cas));
+        GDFT_TEST_CASE(t_drv_cc_grad_cas),
+        GDFT_TEST_CASE(t_drv_cc_fno),
+        GDFT_TEST_CASE(t_drv_cc_isdf),
+        GDFT_TEST_CASE(t_drv_cc_dlpno));
 }
