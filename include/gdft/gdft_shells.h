@@ -604,6 +604,11 @@ static inline double gdft_qqr_bound(double q_ij, double q_kl, double dist, doubl
     return eff > 1.0 ? (q_ij * q_kl / eff) : (q_ij * q_kl);
 }
 
+
+/* LinK integral-direct Schwarz/QQR-screened exchange matrix build K[mu,nu] = sum_{la,si} (mu la|nu si) D[la,si] (N02/L07/N25). */
+int gdft_link_k(int64_t n, int64_t nsh, const int64_t *sh_off, const double *schwarz,
+    const double *eri_4c, const double *D, double tol, int nthreads, double *K_out, int64_t *n_eval_out);
+
 #ifdef __cplusplus
 }
 #endif

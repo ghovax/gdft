@@ -1164,3 +1164,46 @@ int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_
     }
     return 0;
 }
+
+/* Lock-free sparse CSR occ-RI-K exchange build:
+ * b_vals stores sparse entries (P, nu) for each AO row mu via row_ptr[mu..mu+1] and col_idx[k] = P*n + nu.
+ * Step 1: L[P, i, mu] = sum_{nu in row(mu)} B[P, mu, nu] * C[nu, i] (lock-free over mu).
+ * Step 2: K[mu, nu] = occ_scale * sum_{P, i} L[P, i, mu] * L[P, i, nu] via BLAS-3 dsyrk (zero omp critical!). */
+int gdft_df_csr_occ_rik(const void *blas, int64_t nfit, int64_t n, int64_t nocc,
+    const int64_t *row_ptr, const int64_t *col_idx, const double *b_vals,
+    const double *c_occ, double occ_scale, int nthreads, double *K_out) {
+    GDFT_SPAN_FN("contract");
+    if (!blas || !row_ptr || !col_idx || !b_vals || !c_occ || !K_out || nfit <= 0 || n <= 0 || nocc <= 0)
+        return -1;
+    const gdft_blas *bl = (const gdft_blas *)blas;
+    const int64_t pi_dim = nfit * nocc;
+    const gdft_mark mark = gdft_arena_mark();
+    /* L stored as (n, pi_dim) row-major so each AO row mu is written exclusively by one thread! */
+    double *L = gdft_take_zeros((size_t)(n * pi_dim) * sizeof(double));
+    const int nth = nthreads > 0 ? nthreads : 1;
+
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && n >= 8)
+    for (int64_t mu = 0; mu < n; mu++) {
+        double *L_mu = L + mu * pi_dim;
+        for (int64_t idx = row_ptr[mu]; idx < row_ptr[mu + 1]; idx++) {
+            const int64_t code = col_idx[idx];
+            const int64_t p = code / n;
+            const int64_t nu = code % n;
+            const double val = b_vals[idx];
+            const double *c_nu = c_occ + nu * nocc;
+            double *dst = L_mu + p * nocc;
+            for (int64_t i = 0; i < nocc; i++)
+                dst[i] += val * c_nu[i];
+        }
+    }
+
+    /* K = occ_scale * L * L^T via BLAS-3 dsyrk (strictly lock-free, symmetric!) */
+    memset(K_out, 0, (size_t)(n * n) * sizeof(double));
+    bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, n, pi_dim, occ_scale, L, pi_dim, 0.0, K_out, n);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = i + 1; j < n; j++)
+            K_out[j * n + i] = K_out[i * n + j];
+
+    gdft_arena_free(mark);
+    return 0;
+}
