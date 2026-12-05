@@ -1,4 +1,5 @@
 /* VPT2 anharmonic frequencies, Franck-Condon/Herzberg-Teller vibronic spectra, and NAC vectors. */
+#include "../../../include/gdft/gdft_pg.h"
 #include "../priv.h"
 #include "gdft_arena.h"
 #include <math.h>
@@ -10,6 +11,9 @@ static const double _AU_TO_CM3 = 1.0571898498038378e+16; /* cube of _AU_TO_CM */
 static const double _AMU_TO_ME = 1822.888486209;
 static const double _VPT2_DQ = 0.05;
 static const double _VPT2_WMIN_CM = 10.0;
+static const double _VPT2_SYM_TOL = 1e-4;
+static const double _GVPT2_DEF_K11 = 200.0;
+static const double _GVPT2_DEF_K22 = 100.0;
 
 /* Membership mask of the RedDim active set; NULL job, non-positive count or NULL indices mean every mode is
  * active. Returns NULL on OOM or out-of-range indices (caller frees). */
@@ -36,38 +40,67 @@ static char *vpt2_active_mask(const gdft_job *job, int nmode) {
     return active;
 }
 
-/* Semi-diagonal VPT2 anharmonic frequencies from finite differences of analytic gradients along normal modes. */
-int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
-    const double *masses, double *anharm_wnum, double *anharm_zpe) {
-    (void)hess;
-    if (!job || !modes || !wnum || !masses || !anharm_wnum || nmode <= 0)
-        return -1;
+/* Apply Abelian point-group operation g to a 3N Cartesian vector (displacement or gradient):
+ * dst[3 * perm[g, A] + i] = sum_j R_g[i, j] * src[3 * A + j]. */
+static void vpt2_apply_sym(const gdft_pg_orb *orb, int g, const double *src, double *dst) {
+    const int natm = orb->natm;
+    const int *perm = orb->perm + g * natm;
+    const double *R = orb->r_mat + g * 9;
+    for (int A = 0; A < natm; A++) {
+        const int B = perm[A];
+        const double *va = src + 3 * A;
+        double *vb = dst + 3 * B;
+        vb[0] = R[0] * va[0] + R[1] * va[1] + R[2] * va[2];
+        vb[1] = R[3] * va[0] + R[4] * va[1] + R[5] * va[2];
+        vb[2] = R[6] * va[0] + R[7] * va[1] + R[8] * va[2];
+    }
+}
+
+/* Check whether a == sign * b within _VPT2_SYM_TOL relative to ||a||_inf. */
+static int vpt2_vec_match(int nx, const double *a, const double *b, double sign) {
+    double amax = 0.0, dmax = 0.0;
+    for (int k = 0; k < nx; k++) {
+        const double aa = fabs(a[k]);
+        if (aa > amax)
+            amax = aa;
+        const double dd = fabs(a[k] - sign * b[k]);
+        if (dd > dmax)
+            dmax = dd;
+    }
+    return dmax <= _VPT2_SYM_TOL * (1.0 + amax);
+}
+
+/* Compute semi-diagonal cubic f3 and diagonal quartic f4 force constants from displaced analytic gradients,
+ * exploiting molecular point-group symmetry (skipping -Q when O_g q_i = -q_i and skipping modes equivalent to
+ * an already-computed mode under O_g). Stores the number of displaced gradient evaluations in *n_disp_out if non-NULL. */
+static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const double *wnum, int nmode,
+    const double *masses, double *f3, double *f4, int *n_disp_out) {
     const int natm = job->natm, nx = 3 * natm;
     double *xyz_p = malloc((size_t)nx * sizeof(double)), *xyz_m = malloc((size_t)nx * sizeof(double));
     double *gp = malloc((size_t)nx * sizeof(double)), *gm = malloc((size_t)nx * sizeof(double));
-    double *g0 = malloc((size_t)nx * sizeof(double)), *f3 = calloc((size_t)(nmode * nmode), sizeof(double));
-    double *f4 = calloc((size_t)(nmode * nmode), sizeof(double));
-    if (!xyz_p || !xyz_m || !gp || !gm || !g0 || !f3 || !f4) {
-        free(xyz_p);
-        free(xyz_m);
-        free(gp);
-        free(gm);
-        free(g0);
-        free(f3);
-        free(f4);
+    double *g0 = malloc((size_t)nx * sizeof(double));
+    double *step_v = malloc((size_t)nx * sizeof(double)), *sym_v = malloc((size_t)nx * sizeof(double));
+    double *gp_all = calloc((size_t)(nmode * nx), sizeof(double));
+    double *gm_all = calloc((size_t)(nmode * nx), sizeof(double));
+    char *done = calloc((size_t)nmode, sizeof(char));
+    if (!xyz_p || !xyz_m || !gp || !gm || !g0 || !step_v || !sym_v || !gp_all || !gm_all || !done) {
+        free(xyz_p), free(xyz_m), free(gp), free(gm), free(g0), free(step_v), free(sym_v);
+        free(gp_all), free(gm_all), free(done);
         return -1;
     }
     char *active = vpt2_active_mask(job, nmode);
     if (!active) {
-        free(xyz_p);
-        free(xyz_m);
-        free(gp);
-        free(gm);
-        free(g0);
-        free(f3);
-        free(f4);
+        free(xyz_p), free(xyz_m), free(gp), free(gm), free(g0), free(step_v), free(sym_v);
+        free(gp_all), free(gm_all), free(done);
         return -1;
     }
+    gdft_pg_orb pgo = { 0 };
+    int use_sym = 0;
+    if (!job->nosymm && job->z && job->xyz && job->bl) {
+        if (gdft_pg_orbits(natm, job->z, job->xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1)
+            use_sym = 1;
+    }
+
     gdft_job dj = *job;
     dj.ck = NULL;
     dj.ck_path = NULL;
@@ -76,66 +109,178 @@ int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, 
     if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
         dj.scf_err = 1e-6;
     gdft_res r0 = { .grad = g0 };
-    if (gdft_job_run(&dj, GDFT_FORCE, NULL, &r0) != 0) {
-        free(active);
-        free(xyz_p);
-        free(xyz_m);
-        free(gp);
-        free(gm);
-        free(g0);
-        free(f3);
-        free(f4);
-        return -1;
-    }
-    int status = 0;
+    int status = gdft_job_run(&dj, GDFT_FORCE, NULL, &r0) != 0 ? -1 : 0;
+    int n_disp = 0;
+
     for (int i = 0; i < nmode && !status; i++) {
         if (!active[i])
             continue;
-        const double wi_cm = (double)wnum[i];
+        const double wi_cm = wnum[i];
         if (wi_cm < _VPT2_WMIN_CM)
             continue;
         const double wi = wi_cm / _AU_TO_CM;
         const double dq = _VPT2_DQ / sqrt(wi * _AMU_TO_ME);
-        for (int a = 0; a < nx; a++) {
-            const double step = dq * (double)modes[i * nx + a] / sqrt((double)masses[a / 3]);
-            xyz_p[a] = job->xyz[a] + step;
-            xyz_m[a] = job->xyz[a] - step;
+        for (int a = 0; a < nx; a++)
+            step_v[a] = dq * modes[i * nx + a] / sqrt(masses[a / 3]);
+
+        /* Check if mode i is symmetry-equivalent to an already-evaluated mode k < i. */
+        int mapped = 0;
+        if (use_sym) {
+            for (int k = 0; k < i && !mapped; k++) {
+                if (!done[k] || fabs(wnum[k] - wi_cm) > 0.5)
+                    continue;
+                const double wk = wnum[k] / _AU_TO_CM;
+                const double dqk = _VPT2_DQ / sqrt(wk * _AMU_TO_ME);
+                for (int a = 0; a < nx; a++)
+                    xyz_p[a] = dqk * modes[k * nx + a] / sqrt(masses[a / 3]);
+                for (int g = 1; g < pgo.nabel && !mapped; g++) {
+                    vpt2_apply_sym(&pgo, g, xyz_p, sym_v);
+                    if (vpt2_vec_match(nx, sym_v, step_v, 1.0)) {
+                        vpt2_apply_sym(&pgo, g, gp_all + (size_t)k * (size_t)nx, gp);
+                        vpt2_apply_sym(&pgo, g, gm_all + (size_t)k * (size_t)nx, gm);
+                        mapped = 1;
+                    } else if (vpt2_vec_match(nx, sym_v, step_v, -1.0)) {
+                        vpt2_apply_sym(&pgo, g, gm_all + (size_t)k * (size_t)nx, gp);
+                        vpt2_apply_sym(&pgo, g, gp_all + (size_t)k * (size_t)nx, gm);
+                        mapped = 1;
+                    }
+                }
+            }
         }
-        gdft_res rp = { .grad = gp }, rm = { .grad = gm };
-        dj.xyz = xyz_p;
-        if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rp) != 0) {
-            status = -1;
-            break;
+
+        if (!mapped) {
+            /* Check if +Q_i and -Q_i are symmetry-equivalent under some operation g (O_g step_v = -step_v). */
+            int inv_g = -1;
+            if (use_sym) {
+                for (int g = 1; g < pgo.nabel; g++) {
+                    vpt2_apply_sym(&pgo, g, step_v, sym_v);
+                    if (vpt2_vec_match(nx, sym_v, step_v, -1.0)) {
+                        inv_g = g;
+                        break;
+                    }
+                }
+            }
+            for (int a = 0; a < nx; a++) {
+                xyz_p[a] = job->xyz[a] + step_v[a];
+                xyz_m[a] = job->xyz[a] - step_v[a];
+            }
+            gdft_res rp = { .grad = gp };
+            dj.xyz = xyz_p;
+            if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rp) != 0) {
+                status = -1;
+                break;
+            }
+            n_disp++;
+            if (inv_g >= 0) {
+                /* Exact symmetry map: g(-Q_i) = O_g g(+Q_i), saving 50% of gradient evaluations. */
+                vpt2_apply_sym(&pgo, inv_g, gp, gm);
+            } else {
+                gdft_res rm = { .grad = gm };
+                dj.xyz = xyz_m;
+                if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rm) != 0) {
+                    status = -1;
+                    break;
+                }
+                n_disp++;
+            }
         }
-        dj.xyz = xyz_m;
-        if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rm) != 0) {
-            status = -1;
-            break;
-        }
+
+        memcpy(gp_all + (size_t)i * (size_t)nx, gp, (size_t)nx * sizeof(double));
+        memcpy(gm_all + (size_t)i * (size_t)nx, gm, (size_t)nx * sizeof(double));
+        done[i] = 1;
+
         for (int j = 0; j < nmode; j++) {
             double gp_j = 0.0, gm_j = 0.0, g0_j = 0.0;
             for (int a = 0; a < nx; a++) {
-                const double w = (double)modes[j * nx + a] / sqrt((double)masses[a / 3] * _AMU_TO_ME);
+                const double w = modes[j * nx + a] / sqrt(masses[a / 3] * _AMU_TO_ME);
                 gp_j += gp[a] * w;
                 gm_j += gm[a] * w;
                 g0_j += g0[a] * w;
             }
-            const double d2q = (dq * sqrt(_AMU_TO_ME));
+            const double d2q = dq * sqrt(_AMU_TO_ME);
             f3[j * nmode + i] = (gp_j + gm_j - 2.0 * g0_j) / (d2q * d2q);
             if (j == i)
                 f4[i * nmode + i] = (gp_j - gm_j - 2.0 * wi * wi * d2q) / (d2q * d2q * d2q / 3.0);
         }
     }
+    if (n_disp_out)
+        *n_disp_out = n_disp;
+    gdft_pg_orbits_free(&pgo);
     free(active);
+    free(xyz_p), free(xyz_m), free(gp), free(gm), free(g0), free(step_v), free(sym_v);
+    free(gp_all), free(gm_all), free(done);
+    return status;
+}
+
+/* Semi-diagonal VPT2 anharmonic frequencies with optional displacement count report. */
+int gdft_vpt2_run_ext(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
+    const double *masses, double *anharm_wnum, double *anharm_zpe, int *n_disp_out) {
+    (void)hess;
+    if (!job || !modes || !wnum || !masses || !anharm_wnum || nmode <= 0)
+        return -1;
+    double *f3 = calloc((size_t)(nmode * nmode), sizeof(double));
+    double *f4 = calloc((size_t)(nmode * nmode), sizeof(double));
+    if (!f3 || !f4) {
+        free(f3), free(f4);
+        return -1;
+    }
+    int status = vpt2_compute_f3f4(job, modes, wnum, nmode, masses, f3, f4, n_disp_out);
     if (!status && gdft_vpt2_finalize(job, nmode, wnum, f3, f4, anharm_wnum, anharm_zpe))
         status = -1;
-    free(xyz_p);
-    free(xyz_m);
-    free(gp);
-    free(gm);
-    free(g0);
-    free(f3);
-    free(f4);
+    free(f3), free(f4);
+    return status;
+}
+
+/* Semi-diagonal VPT2 anharmonic frequencies from finite differences of analytic gradients along normal modes. */
+int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
+    const double *masses, double *anharm_wnum, double *anharm_zpe) {
+    return gdft_vpt2_run_ext(job, hess, modes, wnum, nmode, masses, anharm_wnum, anharm_zpe, NULL);
+}
+
+/* Dual-level GVPT2 combining high-level harmonic frequencies wnum_hl with symmetry-reduced DFT anharmonic
+ * cubic/quartic force constants and Fermi (k11) / Darling-Dennison (k22) resonance deperturbation. */
+int gdft_vpt2_dual_level(const gdft_job *dft_job, const double *hess_dft, const double *modes_dft,
+    const double *wnum_dft, const double *wnum_hl, int nmode, const double *masses, double *anharm_wnum,
+    double *anharm_zpe) {
+    (void)hess_dft;
+    if (!dft_job || !modes_dft || !wnum_dft || !wnum_hl || !masses || !anharm_wnum || nmode <= 0)
+        return -1;
+    double *f3 = calloc((size_t)(nmode * nmode), sizeof(double));
+    double *f4 = calloc((size_t)(nmode * nmode), sizeof(double));
+    double *f3_hl = calloc((size_t)(nmode * nmode), sizeof(double));
+    double *f4_hl = calloc((size_t)(nmode * nmode), sizeof(double));
+    if (!f3 || !f4 || !f3_hl || !f4_hl) {
+        free(f3), free(f4), free(f3_hl), free(f4_hl);
+        return -1;
+    }
+    int status = vpt2_compute_f3f4(dft_job, modes_dft, wnum_dft, nmode, masses, f3, f4, NULL);
+    if (!status) {
+        /* Transfer dimensionless anharmonic constants phi_{iij} and phi_{iiii} from DFT onto wnum_hl. */
+        for (int i = 0; i < nmode; i++) {
+            const double wi_d = wnum_dft[i], wi_h = wnum_hl[i];
+            if (wi_d < _VPT2_WMIN_CM || wi_h < _VPT2_WMIN_CM)
+                continue;
+            const double wi_d_au = wi_d / _AU_TO_CM, wi_h_au = wi_h / _AU_TO_CM;
+            const double phi_iiii = f4[i * nmode + i] / (wi_d_au * wi_d_au);
+            f4_hl[i * nmode + i] = phi_iiii * (wi_h_au * wi_h_au);
+            for (int j = 0; j < nmode; j++) {
+                const double wj_d = wnum_dft[j], wj_h = wnum_hl[j];
+                if (wj_d < _VPT2_WMIN_CM || wj_h < _VPT2_WMIN_CM)
+                    continue;
+                const double wj_d_au = wj_d / _AU_TO_CM, wj_h_au = wj_h / _AU_TO_CM;
+                const double phi_iij = f3[j * nmode + i] / (wi_d_au * sqrt(wj_d_au));
+                f3_hl[j * nmode + i] = phi_iij * (wi_h_au * sqrt(wj_h_au));
+            }
+        }
+        gdft_job gj = *dft_job;
+        if (gj.vpt2_k11min <= 0.0)
+            gj.vpt2_k11min = _GVPT2_DEF_K11;
+        if (gj.vpt2_k22min <= 0.0)
+            gj.vpt2_k22min = _GVPT2_DEF_K22;
+        if (gdft_vpt2_finalize(&gj, nmode, wnum_hl, f3_hl, f4_hl, anharm_wnum, anharm_zpe))
+            status = -1;
+    }
+    free(f3), free(f4), free(f3_hl), free(f4_hl);
     return status;
 }
 
