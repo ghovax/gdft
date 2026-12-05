@@ -1698,6 +1698,8 @@ static int _ddc_diis_coeffs(const double *B, int m, double *c) {
     return 0;
 }
 
+int gdft_ddcosmo_fmm_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int trans, double *y);
+
 int gdft_ddcosmo_solve(const gdft_ddcosmo_t *ctx, const double *rhs, double *x, int trans, double tol,
     int maxit, int *niter_out) {
     GDFT_SPAN_FN("pcm");
@@ -1734,7 +1736,10 @@ int gdft_ddcosmo_solve(const gdft_ddcosmo_t *ctx, const double *rhs, double *x, 
     int m_hist = 0, slot = 0;
     int converged = 0, iter = 0;
     for (iter = 0; iter < maxit; iter++) {
-        gdft_ddcosmo_apply_L(ctx, x, trans, y);
+        if (ctx->natm >= 32)
+            gdft_ddcosmo_fmm_apply_L(ctx, x, trans, y);
+        else
+            gdft_ddcosmo_apply_L(ctx, x, trans, y);
         double res2 = 0.0;
         double *xs = x_hist + (size_t)slot * (size_t)ndim;
         double *es = e_hist + (size_t)slot * (size_t)ndim;
