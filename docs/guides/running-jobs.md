@@ -178,8 +178,9 @@ RHe 2.97
 Every electronic-structure stage can be composed programmatically in C (`gdft_wf_plan`, `gdft_exec_workflow`) or Python (`gdft.workflow.Workflow`) with automatic in-memory geometry and wavefunction handoff.
 
 - Branching DAG workflows: optimize a geometry once and fan out harmonic frequencies, MP2, CCSD(T), TDDFT, and NMR from the converged structure without writing checkpoint files to disk.
+- PySCF-style thermochemistry and scanners: compute harmonic modes with `gdft.hessian.thermo.harmonic_analysis(mol, hess)`, RRHO thermochemistry with `gdft.hessian.thermo.thermo(mf, freq_au, temperature=298.15, pressure=101325.0)`, and one-line PES scanners with `mf.as_scanner()`.
 - Custom PES scans with zero-waste state reuse: pass `guess=prev_mf` into `mf.kernel(guess=prev_mf)` or `Optimizer.kernel(guess=prev_mf)` to carry the converged density matrix from scan point `k` into point `k + 1`.
-- Built-in internal-coordinate scans: use `geomopt.Scan(mf, [geomopt.bond_scan_mod(0, 1, nsteps=5, step_bohr=0.1)], relaxed=True)` for rigid or relaxed bond, angle, and dihedral scans.
+- Built-in internal-coordinate scans and semiempirical screening: use `mf.scan([geomopt.bond_scan_mod(0, 1, nsteps=5, step_bohr=0.1)], relaxed=True)` for rigid or relaxed scans, `gdft.semiempirical.PM7(mol).run()` for fast in-memory PM7 energies and gradients, and `gdft.tools.xyz_string` / `molden_string` / `fchk_string` for zero-disk wavefunction formatting.
 
 ```python
 from gdft import gto, scf, workflow

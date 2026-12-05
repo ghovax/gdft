@@ -91,9 +91,10 @@ Open `water_trace.json` in [Perfetto UI](https://ui.perfetto.dev/) to inspect pe
 
 The Python package mirrors PySCF conventions while executing all numerical kernels in compiled C11 with upfront validation and zero disk I/O.
 
-- Build a validated molecule with `gdft.gto.M(atom=..., basis=..., charge=0, spin=0)` (malformed geometries, spin-parity errors, or unknown basis sets raise `GDFTValidationError` immediately).
-- Compose mean-field and post-HF methods with fluent chaining: `scf.RHF(mol).density_fit().run()`, `dft.RKS(mol, xc="b3lyp").PCM(solvent="water").dispersion("d3bj").kernel()`, `mf.nuc_grad_method().kernel()`, `mf.Hessian().run()`, `mf.MP2().run()`, `mf.CCSD().run()`, and `mf.TDDFT(nstates=4).run()`.
-- Run Gaussian `.gjf` strings in memory through `gdft.g16.run(gjf_text)` or convert them into a `Mole` via `gdft.g16.to_mol(gjf_text)`.
+- Drop-in PySCF ergonomics: scripts written with `M(...)`, `mol.RHF().run()`, `mol.RKS(xc="b3lyp").density_fit().run()`, `mol.intor("int1e_ovlp")`, `mf.dip_moment()`, `mf.mulliken_pop()`, `mf.Gradients().kernel()`, `mf.Hessian().kernel()`, `hessian.thermo.harmonic_analysis(mol, hess)`, `hessian.thermo.thermo(mf, freq_au)`, and `lo.Boys(mol, mo_occ).kernel()` run identically against `pyscf` and `gdft` by swapping only the imported module.
+- Upfront validation: malformed geometries, spin-parity mismatches, or unknown basis sets raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
+- Fluent modifiers and chaining: attach solvation (`.PCM()`, `.ddCOSMO()`, `.SMD()`), dispersion (`.D3()`), relativity (`.x2c()`), or Newton-Raphson convergence (`.newton()`) on any mean-field object, then chain `.Gradients()`, `.Hessian()`, `.MP2()`, `.CCSD()`, `.TDDFT()`, `.NMR()`, `.Polarizability()`, or `.optimize()`.
+- Gaussian and ASE interoperability: run `.gjf` inputs strictly in memory via `gdft.g16.run(gjf_text)` or attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object.
 
 ```python
 from gdft import dft, gto, workflow
