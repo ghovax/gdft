@@ -1,33 +1,81 @@
 # `gdft`
 
-`gdft` is a pure C11 library (`libgdft`) implementing single-precision molecular DFT, HF, TD-DFT/TDA, analytic gradients and Hessians, PCM solvation, X2C/DKH2 relativistic Hamiltonians, seminumeric COSX exchange, and NDDO/PM7 semiempirical kernels, with an IO-free G16 driver (`libgdft_g16`) and an auto-generated Python FFI package (`gdft`).
+`gdft` is a fast, composable double-precision (`float64`) C11 quantum chemistry library with a PySCF-compatible Python API (`ffi/python/gdft/`), a structured Gaussian 16 (`g16`) interface, an orthogonal C11 API (`include/gdft.h`), ASE interoperability, and MolSSI QCSchema v1 support.
 
-## Layout
+## Quickstart (Python)
 
-- [CMakeLists.txt](CMakeLists.txt): CMake build for `libgdft`, `libgdft_g16`, `g16`, `formchk`, `gdft_python_ffi`, and `ctest` targets
-- [include/gdft.h](include/gdft.h): Umbrella public C11 API header
-- [include/gdft/](include/gdft/): Per-module public headers, and internal arena, scratch, BLAS/LAPACK ABI, SIMD, and threading headers
-- [src/](src/): Consolidated C11 domain modules (`basis.c`, `chem.c`, `scf.c`, `xc.c`, `xcfxc.c`, `pcm.c`, `nddo.c`, `excited.c`, `geom.c`, `runtime.c`, `analysis/`, `integrals/`, `drv/`, `trc/`, `ckpt/`)
-- [tests/](tests/): Pure C test suite (`ctest`), including the 155-case molecular regression suite (`test_mol.c`, inline geometries in `mol_xyz.h`)
-- [ffi/python/gdft/](ffi/python/gdft/): Auto-generated `ctypes` FFI package (`_gen.py` generates `_ffi.py` from `include/gdft.h` and `app/g16/g16.h` during CMake builds) with IO-free `gdft.run_raw(...)` and `gdft.eval_gjf_mem(...)`
-- [ffi/python/pyproject.toml](ffi/python/pyproject.toml): `uv`-managed Python package configuration for `gdft`
-- [app/g16/](app/g16/): `g16` CLI (`build/g16`) and shared library (`libgdft_g16`) exposing `g16_gjf_parse_str`, `g16_step_raw`, `g16_eval_mem`, and `g16_res_free`
-- [app/formchk/](app/formchk/): `formchk`, converting a checkpoint to the Gaussian formatted form
-- [docs/architecture.md](docs/architecture.md): Design, numerics, memory model, performance, and validation
-- [docs/api.md](docs/api.md): Public C ABI, naming conventions, and `gdft_blas` table contract
-- [docs/g16.md](docs/g16.md): Supported Gaussian input features and differences from Gaussian
-- [docs/performance.md](docs/performance.md): Reasoning behind the hot paths
+```python
+import gdft
+from gdft import diel, g16, hessian, qcschema
 
-## Build, Test, and Python FFI
+mol = gdft.M(
+    atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+    basis="def2-svp",
+)
 
-- Configure and build C targets and auto-generate `ffi/python/gdft/_ffi.py`:
-  - `cmake -B build && cmake --build build -j`
-  - Fetch and build the libcint/libxc kernels first with `tools/fetch_kernels.sh` (installs to `~/.cache/gdft/kernels`; `--dry-run` previews).
-- Run the unit test suite (excluding the long cluster molecular suite locally):
-  - `ctest --test-dir build -E test_mol --output-on-failure`
-- Run the 155-case molecular suite with opt-in per-case Chrome tracing (`<dir>/<case>.json`):
-  - `./build/test_mol --threads 32 --trace-dir /path/to/traces`
-- Tracing is strictly opt-in (`gdft_trc_start` or `--trace-dir` / `--trace` / `GDFT_TRC_JSON=1` in `test_mol`) with zero overhead when disabled; spans without `/work` measure the full function on the calling thread, while `<fn>/work` spans measure per-worker parallel execution, alongside memory (`arena_bytes`, `scratch_bytes`, `test_rss_mb`, `test_maxrss_mb`), disk I/O (`test_io_in`, `test_io_out`), and BLAS `flops` counters.
-- Exercise the Python FFI package via `uv`:
-  - `uv pip install -e ffi/python --no-build-isolation --offline`
-  - `uv run --no-sync python -c "import gdft; print(gdft.run_raw(['O','H','H'], [[0,0,0.1173],[0,0.7572,-0.4692],[0,-0.7572,-0.4692]]))"`
+# PySCF-compatible SCF/DFT, modifiers, gradients, analytic Hessian, and RRHO thermo
+mf = mol.RKS(xc="b3lyp").density_fit().ddCOSMO(solvent="water").D3().run()
+grad = mf.Gradients().kernel()
+hess = mf.Hessian().kernel()
+harm = hessian.thermo.harmonic_analysis(mol, hess)
+thermo = hessian.thermo.thermo(mf, harm["freq_au"])
+
+# Post-HF, excited states, and Shimazaki dielectric/DDH kernels
+hf = mol.RHF().density_fit().run()
+e_mp2_corr, _ = hf.MP2().kernel()
+mycc = hf.CCSD().run()
+e_ccsd_t = mycc.e_tot + mycc.ccsd_t()
+diel_res = diel.dielectric(mol, method="B3LYP")
+
+# Structured, editable, JSON-serializable G16Job
+job = g16.G16Job.from_mol(mol, method="B3LYP", opt=True, freq=True, nproc=8)
+res = job.run()
+
+# MolSSI QCSchema v1 AtomicInput / AtomicResult
+qc_res = qcschema.compute(
+    {
+        "driver": "energy",
+        "model": {"method": "b3lyp", "basis": "def2-svp"},
+        "molecule": qcschema.mol_to_qcschema(mol),
+    }
+)
+```
+
+## Highlights
+
+- **Double-precision (`float64`) C11 core:** All CPU kernels execute in double precision with zero hot-path heap allocations (`gdft_arena.h`, `gdft_scratch.h`), OpenMP multithreading, AVX2 and ARM64 NEON 3-center integral SIMD, and optional Metal/WebGPU acceleration.
+- **SCF, DFT, and Symmetry:** `RHF`/`UHF`/`ROHF`/`RKS`/`UKS`/`ROKS`, `occ-RI-K`, incremental Fock builds, `MARI-J` FMM far-field Coulomb, `RIJCOSX` seminumerical exchange, Abelian `SOAO` symmetry blocking, `SAP` guess, `TRAH` second-order SCF, `SSF` compact-support weights with `SG-2` pruning, Komornicki-Fitzgerald translational invariance in XC Hessians, scalar `X2C`/`DKH2`, `ECP`, and `D3`/`D4` dispersion.
+- **Post-HF and Excited States:** `DF-MP2` energy, analytic gradients, and analytic Hessians, minimax `LT-DF-MP2`, `DLPNO-MP2`, direct `DF-CCSD(T)`, `FNO-CCSD(T)`, `ISDF`/`THC-CCSD(T)`, `DLPNO-CCSD(T0)`, `EOM-CCSD`, Knowles-Handy string CI + Augmented Hessian `CASSCF`, `TDA`/`TDDFT`, `TDDFT-ris`, and symmetry-blocked Davidson.
+- **Solvation, Spectroscopy, and Geometry:** Linear-scaling spherical-harmonic `ddCOSMO`/`ddPCM` alongside `IEFPCM`/`CPCM`/`SMD`, `GIAO-NMR`, analytic `VCD`/`ROA`, Wigner `2n+1` analytic hyperpolarizabilities, symmetry-reduced dual-level `GVPT2`, `TRIC`/`GEDIIS`/`P-RFO`/`QST2`/`QST3`, Hratchian-Schlegel `HPC` IRC, Niklasson `XL-BOMD`, `RSDF`/`IBZ` periodic systems, in-memory `G4`/`CBS-QB3` composite thermochemistry, and Shimazaki DDH/dielectric, Foster-Boys, DIPRO coupling, and GMO fragment kernels.
+- **Strict Validation and Serialization:** Upfront C validation rejects malformed geometries, spin-parity errors, and incompatible options before execution; Python objects (`Mole`, mean-field results, `G16Job`, `G16Result`, `diel` results) support `.to_dict()`, `.to_json()`, and `pickle`.
+
+## Repository Layout
+
+- [CMakeLists.txt](CMakeLists.txt): CMake build for `libgdft`, `libgdft_g16`, `g16`, `formchk`, and `ctest` targets.
+- [include/gdft.h](include/gdft.h) and [include/gdft/](include/gdft/): Public umbrella header, orthogonal C API (`gdft_api.h`), and per-module kernel headers.
+- [src/](src/): Compiled C11 core (`core/`, `integrals/`, `scf/`, `xc/`, `sym/`, `geom/`, `analysis/`, `drv/`, `ckpt/`, `trc/`, `gpu/`).
+- [ffi/python/gdft/](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `g16`, `qcschema`, `ase`, `tools`) backed by auto-generated `_ffi.py`.
+- [app/g16/](app/g16/) and [app/formchk/](app/formchk/): Standalone Gaussian 16 compatible front end (`build/g16`), validated in-memory C API (`libgdft_g16`), and formatted checkpoint converter (`build/formchk`).
+- [tests/](tests/): Strictly in-memory C (`ctest`) and Python/PySCF oracle suites (`tests/ffi/`, `tests/drv/`).
+- [docs/](docs/): Sphinx User Guides (`docs/guides/`) and Technical Reference (`api.md`, `g16.md`, `custom.md`, `building.md`, `architecture.md`, `performance.md`, `gpu.md`).
+
+## Build and Test
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build -LE slow -j 6 --output-on-failure
+uv run pytest tests/ffi/ -v
+uv run python tools/audit_gate.py --mode static
+```
+
+## Documentation
+
+- [Getting Started](docs/guides/getting-started.md)
+- [Running Calculations in Python](docs/guides/running-jobs.md)
+- [Dielectric-Dependent Hybrids, Localization, and Fragment Methods](docs/guides/advanced-methods.md)
+- [API Reference](docs/api.md)
+- [Gaussian 16 Front End Reference](docs/g16.md)
+- [Building, Checkpoints, and Profiling](docs/building.md)
+- [Architecture and Numerics](docs/architecture.md)
+- [Performance](docs/performance.md)
