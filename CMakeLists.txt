@@ -23,6 +23,24 @@ if(GDFT_TSAN)
     add_link_options(-fsanitize=thread)
 endif()
 
+# pgauss line and message catalogues compiled to C tables at build time
+add_executable(pg_gentbl app/gentbl/main.c)
+if(EMSCRIPTEN)
+    target_link_options(pg_gentbl PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
+endif()
+set(PG_TBL "${CMAKE_CURRENT_BINARY_DIR}/gen/pg_tbl.c")
+file(GLOB PG_LINES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/lines/*.toml")
+list(SORT PG_LINES)
+set(PG_CORE "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/lines/core.toml")
+set(PG_GENERIC "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/lines/generic.toml")
+list(REMOVE_ITEM PG_LINES "${PG_CORE}" "${PG_GENERIC}")
+set(PG_LINES "${PG_CORE}" ${PG_LINES} "${PG_GENERIC}")
+add_custom_command(OUTPUT "${PG_TBL}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/gen"
+    COMMAND pg_gentbl "${PG_TBL}" "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/catalogue.toml" ${PG_LINES}
+    DEPENDS pg_gentbl "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/catalogue.toml" ${PG_LINES}
+    VERBATIM)
+file(GLOB_RECURSE PG_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/pgauss/*.c")
 file(GLOB_RECURSE GDFT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
 if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
     option(GDFT_SHARED "Build shared library" OFF)
@@ -37,9 +55,9 @@ if(EMSCRIPTEN)
     set_source_files_properties(src/core/runtime.c src/integrals/cint3c.c src/integrals/contract.c PROPERTIES COMPILE_OPTIONS "-mrelaxed-simd")
 endif()
 if(GDFT_SHARED)
-add_library(gdft SHARED ${GDFT_SOURCES})
+add_library(gdft SHARED ${GDFT_SOURCES} "${PG_TBL}")
 else()
-    add_library(gdft STATIC ${GDFT_SOURCES})
+    add_library(gdft STATIC ${GDFT_SOURCES} "${PG_TBL}")
 endif()
 
 target_include_directories(gdft
@@ -127,6 +145,10 @@ endif()
 # the metric factorization and the optimizer need the written order of operations
 set_source_files_properties(src/integrals/metric.c src/drv/opt/opt.c src/drv/opt/hess.c src/drv/opt/ic.c
     PROPERTIES COMPILE_OPTIONS "-fno-associative-math;-fsigned-zeros;-ftrapping-math")
+set_source_files_properties(${PG_SOURCES} "${PG_TBL}"
+    PROPERTIES
+        COMPILE_OPTIONS "-Wall;-Wextra;-fno-associative-math;-fsigned-zeros"
+        COMPILE_DEFINITIONS "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE")
 
 # Direct binding inside the shared library: no interposition, no procedure-linkage calls between its own functions.
 include(CheckCCompilerFlag)
@@ -201,6 +223,15 @@ else()
     endif()
 endif()
 target_link_libraries(gdft PRIVATE m ${CMAKE_DL_LIBS})
+
+add_executable(pgauss_cli app/pgauss/main.c)
+set_target_properties(pgauss_cli PROPERTIES OUTPUT_NAME pgauss)
+target_compile_definitions(pgauss_cli PRIVATE _GNU_SOURCE _DEFAULT_SOURCE _DARWIN_C_SOURCE)
+target_compile_options(pgauss_cli PRIVATE -Wall -Wextra)
+target_link_libraries(pgauss_cli PRIVATE gdft m)
+if(EMSCRIPTEN)
+    target_link_options(pgauss_cli PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
+endif()
 
 if(EMSCRIPTEN)
     set(GDFT_BLAS_LIBS "")
@@ -299,6 +330,34 @@ target_link_libraries(test_trc PRIVATE m)
 target_link_libraries(test_ckpt PRIVATE m)
 target_link_libraries(test_gbs PRIVATE m)
 target_compile_definitions(test_gbs PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
+
+set(_pg_unit_tests
+    test_chem
+    test_ckpt
+    test_cli
+    test_core
+    test_inp
+    test_log
+    test_re
+    test_route
+    test_sym
+)
+foreach(_pgt ${_pg_unit_tests})
+    string(REPLACE "test_" "test_pg_" _pgt_target "${_pgt}")
+    add_executable(${_pgt_target} "tests/pgauss/${_pgt}.c")
+    target_include_directories(${_pgt_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/pgauss")
+    target_compile_definitions(${_pgt_target} PRIVATE _GNU_SOURCE _DEFAULT_SOURCE _DARWIN_C_SOURCE)
+    target_compile_options(${_pgt_target} PRIVATE -Wall -Wextra)
+    target_link_libraries(${_pgt_target} PRIVATE gdft m)
+    if(EMSCRIPTEN)
+        target_link_options(${_pgt_target} PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
+    endif()
+    if(_pgt STREQUAL "test_cli")
+        add_test(NAME ${_pgt_target} COMMAND ${_pgt_target} $<TARGET_FILE:pgauss_cli>)
+    else()
+        add_test(NAME ${_pgt_target} COMMAND ${_pgt_target})
+    endif()
+endforeach()
 
 if(EMSCRIPTEN)
 find_path(CINT_INC cint.h HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build_wasm_deps/install/include" NO_CMAKE_FIND_ROOT_PATH)
@@ -410,6 +469,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     add_library(gdft_g16_lib SHARED $<TARGET_OBJECTS:gdft_app_obj>)
     set_target_properties(gdft_g16_lib PROPERTIES OUTPUT_NAME gdft_g16)
     target_link_libraries(gdft_g16_lib PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
+    file(GLOB PG_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/pgauss/*.h")
     find_program(GDFT_PYTHON python3)
     if(GDFT_PYTHON)
       add_custom_command(
@@ -418,6 +478,8 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         DEPENDS
           "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_api.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/pgauss.h"
+          ${PG_HEADERS}
           "${CMAKE_CURRENT_SOURCE_DIR}/app/g16/g16.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
         COMMENT "Generating Python FFI bindings (ffi/python/gdft/_ffi.py)"

@@ -1,0 +1,831 @@
+# Every kind of line a Gaussian log prints, in the order the rules are tried.
+#
+# A rule starts at a line its `start` pattern matches from the line's beginning, then takes the following lines
+# while they match `rows`, or up to and including the line that closes each `until` stage in turn; with neither it
+# takes one line. A rule with `within` gives up after that many lines and takes its first line alone. `field` names
+# the linked job's result fields that decode the lines, and every decimal printed on them must be held by one of
+# those fields, on the joined text of the block when `joined` is set; `ignore` sets the lines aside for one of the
+# reasons below. Patterns use only non-capturing groups.
+
+[reasons]
+trace = "Iterations of an algorithm whose converged outcome a result field holds"
+derived = "Values computed from others the result already holds, or a plot of them"
+setting = "Program settings, thresholds, memory, resources and algorithm choices"
+diagnostic = "Numerical and runtime checks behind a result, and the program's crash reports"
+boilerplate = "Banners, citations, headings, separators, blank lines and quotations"
+echo = "Input read back as Gaussian echoes it"
+checkpoint = "Coefficient and derivative matrices printed on request, which the checkpoint holds in full precision"
+unused = "Properties Gaussian prints by default that no calculation here relies on, listed in the coverage limits"
+
+# Layout
+
+[[rule]]
+id = "blank"
+start = '\s*$'
+ignore = "boilerplate"
+
+[[rule]]
+id = "separator"
+start = '\s*(?:-{3,}|={3,}|\*{3,}|(?:Grad){2,}|(?:IRC-)+IRC|(?:-{3,}\s+){1,}-{3,})\s*$'
+ignore = "boilerplate"
+
+[[rule]]
+id = "archive"
+start = '\s*1[\\|]1[\\|]'
+until = '.*@\s*$'
+joined = true
+# The quotation Gaussian prints after the entry, up to the timing lines.
+epilogue = { until = '\s*(?:Job cpu time|Error termination|Normal termination|Leave Link)', ignore = "boilerplate" }
+field = "archives"
+
+# Program start and end
+
+[[rule]]
+id = "banner"
+start = '\s*Entering Gaussian System'
+ignore = "boilerplate"
+
+[[rule]]
+id = "invocation"
+start = '\s*(?:Input=|Output=|Initial command:|/\S+/l1\.exe |Default is to use a total of|Default route:)'
+ignore = "echo"
+
+[[rule]]
+id = "copyright"
+start = '\s*Copyright \(c\) \d+-\d+, Gaussian'
+until = '\s*\*{10,}\s*$'
+ignore = "boilerplate"
+
+[[rule]]
+id = "version"
+start = '\s*Gaussian \d+:\s+\S+'
+field = "version"
+
+[[rule]]
+id = "run-date"
+start = '\s*\d{1,2}-[A-Z][a-z]{2}-\d{4}\s*$'
+ignore = "boilerplate"
+
+[[rule]]
+id = "link0"
+start = '\s*%[A-Za-z]+'
+field = "links"
+
+[[rule]]
+id = "processors"
+start = '\s*Will use up to\s+\d+ processors'
+field = "processors"
+
+[[rule]]
+id = "route"
+start = '\s*#'
+rows = '(?!\s*-{3,}\s*$)\s+\S.*'
+field = "route"
+
+[[rule]]
+id = "overlays"
+start = '\s*1/[-\d=,]*/[\d,()]+;\s*$'
+until = ['\s*-{3,}\s*$', '\s*-{3,}\s*$']
+within = 80
+ignore = "setting"
+
+[[rule]]
+id = "overlay"
+start = '\s*\d+/[-\d=,]*/[-\d,()]+;\s*$'
+ignore = "setting"
+
+[[rule]]
+id = "link-exit"
+start = '\s*Leave Link\s+\d+ at '
+field = "links"
+
+[[rule]]
+id = "final-link"
+start = '\s*\(Enter \S+/l9999\.exe\)'
+# The quotation of a job that prints no archive entry, up to the archive or the end.
+epilogue = { until = '\s*(?:1[\\|]1[\\|]|Job cpu time|Error termination|Normal termination)', ignore = "boilerplate" }
+field = "links"
+
+[[rule]]
+id = "link-entry"
+start = '\s*(?:\(Enter \S+\)|Entering Link\s+\d+\s*=)'
+field = "links"
+
+[[rule]]
+id = "next-step"
+start = '\s*Link1:\s+Proceeding to internal job step'
+ignore = "boilerplate"
+
+[[rule]]
+id = "timing"
+start = '\s*(?:Job cpu time|Elapsed time):'
+# The field holds the total in seconds, summed from the printed days, hours, minutes and seconds.
+skip = '.+'
+field = "timing"
+
+[[rule]]
+id = "file-lengths"
+start = '\s*File lengths \(MBytes\):'
+ignore = "setting"
+
+[[rule]]
+id = "termination"
+start = '\s*(?:Normal termination of Gaussian|Error termination)'
+ignore = "boilerplate"
+
+[[rule]]
+id = "crash"
+start = '\s*(?:Error: segmentation violation|Aborted \(core dumped\)|--- traceback not available|r[a-z0-9]{1,3}\s+[0-9a-f]{16})'
+ignore = "diagnostic"
+
+# Geometry input and orientation
+
+[[rule]]
+id = "zmatrix-echo"
+start = '\s*Symbolic Z-matrix:'
+ignore = "echo"
+
+[[rule]]
+id = "charge-multiplicity"
+start = '\s*Charge\s*=\s*-?\d+\s+Multiplicity\s*=\s*\d+'
+field = ["charge", "multiplicity"]
+
+[[rule]]
+id = "input-atom"
+start = '\s*[A-Z][a-z]?(?:\(\S+\))?(?:,0)?(?:\s+|,)-?\d+\.\d*(?:\s+|,)-?\d+\.\d*(?:\s+|,)-?\d+\.\d*\s*$'
+ignore = "echo"
+
+[[rule]]
+id = "orientation"
+start = '\s*(?:Standard|Input|Z-Matrix) orientation:'
+rows = '\s*(?:-{5,}|Center\s+Atomic.*|Number\s+Number.*|\d+\s+\d+\s+-?\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s+-?\d+\.\d+|\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s+-?\d+\.\d+)\s*$'
+field = "geometries"
+
+[[rule]]
+id = "dipole-orientation"
+start = '\s*Dipole orientation:'
+rows = '\s+\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s*$'
+ignore = "derived"
+
+[[rule]]
+id = "distance-matrix"
+start = '\s*Distance matrix \(angstroms\):'
+rows = '\s+\d+(?:\s+\d+)*\s*$|\s+\d+\s+[A-Z][a-z]?\s+(?:-?\d+\.\d+\s*)+$'
+ignore = "derived"
+
+[[rule]]
+id = "symmetry-notes"
+start = '\s*(?:Symmetry turned off|Stoichiometry|Framework group|Full point group|Largest (?:concise )?Abelian subgroup|Deg\. of freedom|Two-electron integral symmetry|One-electron integral symmetry|Symmetry not used|Integral symmetry usage|The electronic state is|This molecule is an?)'
+field = ["point_group", "atom_count"]
+
+[[rule]]
+id = "rotational-constants"
+start = '\s*Rotational constants \(GHZ\):'
+ignore = "derived"
+
+[[rule]]
+id = "orientation-transform"
+start = '\s*(?:B after Tr=|Rot=\s+-?\d)'
+ignore = "derived"
+
+[[rule]]
+id = "guess-notes"
+start = '\s*(?:Initial guess from the checkpoint file|Structure from the checkpoint file|Guess basis will be translated|Redundant internal coordinates found|Recover connectivity data|Generating alternative initial guess|Harris functional with|HarFok:|Harris En=|JPrj=)'
+ignore = "setting"
+
+[[rule]]
+id = "isotopes"
+start = '\s*Isotopes and Nuclear Properties:'
+until = '\s*\(Nuclear quadrupole moments'
+ignore = "setting"
+
+[[rule]]
+id = "atomic-weights"
+start = '\s*AtmWgt='
+field = "atomic_masses"
+
+[[rule]]
+id = "nuclear-properties"
+start = '\s*(?:in nuclear magnetons\)|Atom\s+\d+(?:\s+\d+)*\s*$|IAtWgt=|NucSpn=|AtZEff=|NQMom=|NMagM=|AtZNuc=)'
+ignore = "setting"
+
+# Basis and integral setup
+
+[[rule]]
+id = "basis-label"
+start = '\s*Standard basis:'
+field = "basis"
+
+[[rule]]
+id = "basis-size"
+start = '\s*\d+ basis functions,\s+\d+ primitive gaussians'
+field = "basis_count"
+
+[[rule]]
+id = "electrons"
+start = '\s*\d+ alpha electrons\s+\d+ beta electrons'
+field = "electron_counts"
+
+[[rule]]
+id = "nuclear-repulsion"
+start = '\s*(?:nuclear repulsion energy\s|Nuclear repulsion after empirical dispersion)'
+ignore = "derived"
+
+[[rule]]
+id = "overlap"
+start = '\s*NBasis=\s*\d+ RedAO='
+ignore = "diagnostic"
+
+[[rule]]
+id = "integral-settings"
+start = '\s*(?:Ernie:|NAtoms=|NPDir=|NCelK=|One-electron integrals computed|Integral buffers will be|Raffenetti \d|Regular integral format|IRaf=|Keep (?:J|R1|R1 and R2) ints in memory|FoFCou:|FoFJK:|NFxFlg=|wScrn=|IRadAn=|NMat0=|NMic=|NGot=|Two-electron integral|Calling FoFJK|Calling FoFCou|Symmetry not used in FoFCou|Overlap will be assumed|Do NDO integrals|Do as many integral derivatives|Precomputing XC quadrature|Generated NRdTot=|IXCGrd=|NSgBfM=|\d+ words used for storage|ExpMin=|ScaDFX=|ICtDFT=|DoSCS=|NBsUse=|Swapping is turned off|Using compressed storage)'
+ignore = "setting"
+
+[[rule]]
+id = "exchange-correlation"
+start = '\s*IExCor=\s*\d+ DFT='
+field = "exact_exchange"
+
+# SCF
+
+[[rule]]
+id = "scf-setup"
+start = '\s*(?:Requested convergence on|Closed shell SCF:|Open shell SCF:|Using DIIS extrapolation|No special actions if energy rises|Fock matrices will be formed|Integral accuracy reduced|Initial convergence to|Restarting incremental Fock|SCF Done:\s+E\(\S+\)\s+=\s+\S+\s+A\.U\. after|Keep R1|Copying SCF densities|QCSCF skips out)'
+ignore = "setting"
+
+[[rule]]
+id = "scf-cycle"
+start = '\s*(?:Cycle\s+\d+\s+Pass\s+\d+\s+IDiag|E=\s*-?\d+\.\d+|NSaved=|ErrMax=|DIIS: error=|Coeff(?:-Com|-En)?:|Gap=\s|GapD=|IDIUse=|RMSU=|CP:|Damping current iteration|Inv3:|Large coefficients:|Recover alternate guess|Switch densities|Inversion failed|EnCoef did|Rare condition)'
+ignore = "trace"
+
+[[rule]]
+id = "scf-residual"
+start = '\s*RMSDP='
+# OVMax, the largest orbital-rotation overlap, is a diagnostic.
+skip = 'OVMax=\s*\S+'
+field = "scf_history"
+
+[[rule]]
+id = "scf-done"
+start = '\s*SCF Done:'
+field = "scf_history"
+
+[[rule]]
+id = "scf-energies"
+start = '\s*(?:NFock=|KE=\s*-?\d)'
+field = "scf_history"
+
+[[rule]]
+id = "scf-energies-repeat"
+start = '\s*N-N='
+ignore = "derived"
+
+# Orbitals and populations
+
+[[rule]]
+id = "orbital-symmetries"
+start = '\s*Orbital symmetries:'
+rows = '\s+(?:Occupied|Virtual)?\s*(?:\(\S+\)\s*)+$'
+ignore = "derived"
+
+[[rule]]
+id = "orbital-energies"
+start = '\s*(?:Alpha|Beta)\s+(?:occ|virt)\. eigenvalues --'
+field = ["orbital_data", "nto_holes", "nto_particles"]
+
+[[rule]]
+id = "population-heading"
+start = '\s*(?:\*{5,}\s*)?Population analysis using the'
+ignore = "boilerplate"
+
+[[rule]]
+id = "condensed"
+start = '\s*Condensed to atoms \(all electrons\):'
+rows = '\s+\d+(?:\s+\d+)*\s*$|\s+\d+\s+[A-Z][a-z]?\s+(?:-?\d+\.\d+\s*)+$'
+ignore = "derived"
+
+[[rule]]
+id = "atomic-charges"
+start = '\s*(?:Mulliken|APT|Hirshfeld|CM5) (?:charges|atomic charges)(?! with hydrogens)'
+rows = '\s+\d+(?:\s+\d+)*\s*$|\s+\d+\s+[A-Z][a-z]?\s+(?:-?\d+\.\d+\s*)+$|\s+(?:Q-H|S-H|Q-CM5|Hirshfeld|CM5).*$'
+field = "populations"
+
+[[rule]]
+id = "charge-sums"
+start = '\s*Electronic spatial extent'
+field = "populations"
+
+[[rule]]
+id = "charge-totals"
+start = '\s*(?:Sum of (?:Mulliken|APT|Hirshfeld|CM5) (?:charges|atomic charges)|Charge=\s+-?\d+\.\d+ electrons)'
+ignore = "derived"
+
+[[rule]]
+id = "multipoles"
+start = '\s*(?:Dipole moment|Quadrupole moment|Traceless Quadrupole moment|Octapole moment|Hexadecapole moment) \(field-independent basis'
+rows = '\s+(?:[XYZ]{1,4}=\s+-?\d+\.\d+\s*|Tot=\s+-?\d+\.\d+\s*)+$'
+field = "populations"
+
+[[rule]]
+id = "spin-density"
+start = '\s*(?:Atomic-Atomic Spin Densities|Mulliken atomic spin densities)'
+rows = '\s+\d+(?:\s+\d+)*\s*$|\s+\d+\s+[A-Z][a-z]?\s+(?:-?\d+\.\d+\s*)+$'
+ignore = "derived"
+
+# Gradients and optimization
+
+[[rule]]
+id = "forces"
+start = '\s*Center\s+Atomic\s+Forces \(Hartrees/Bohr\)'
+rows = '\s*(?:-{5,}|Number\s+Number.*|\d+\s+\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s+-?\d+\.\d+)\s*$'
+field = "forces"
+
+[[rule]]
+id = "force-summary"
+start = '\s*(?:Cartesian Forces:|Internal\s+Forces:|Cartesian Nonad\. Coup\.:)'
+ignore = "derived"
+
+[[rule]]
+id = "gradient-setup"
+start = '\s*(?:DipDrv:|L702 exits|Integral derivatives from|Compute integral (?:first|second) derivatives|\.\.\. and contract with generalized density|Forming Gx\(P\)|G2DrvN:|Will process\s+\d+ centers|AX will form|Direct CPHF|End of (?:Minotr|G2Drv) F\.D\. properties|MDV=|Requested convergence is|Secondary convergence is|There are\s+\d+ degrees of freedom|Differentiating once|with respect to dipole field|IDoAtm=|Solving linear equations|Symmetrizing basis deriv|IMax=\d|Z-matrix is all fixed cartesians|FullF1:|Electric field/nuclear overlap|Linear equations converged|LinEq1:|InvSVY:|InvSVX:|\d+ vectors produced by pass|Solved reduced A of dimension|NewPWx=|Minotr:|Computing CIS/TDA/TD derivatives)'
+ignore = "setting"
+
+[[rule]]
+id = "polarizability-derivatives"
+start = '\s*(?:Dipole\s+=|Polarizability=|HyperPolar\s+=|DipoleDeriv\s+=)'
+rows = '\s{5,}(?:-?\d+\.\d+D[-+]\d+\s*){1,3}$'
+ignore = "derived"
+
+[[rule]]
+id = "berny-notes"
+start = '\s*(?:Berny optimization\.|Initialization pass\.|All quantities printed in internal units|Search for a (?:local minimum|saddle point)|Step number\s+\d+ out of|Number of steps in this run|Trust Radius=|Mixed Optimization|Second derivative matrix not updated|Update second derivatives|ITU=|FormGI is forming|Red2BG is reusing|Linear search not attempted|Quartic linear search|Use linear search instead|Using GEDIIS|En-DIIS/RFO-DIIS|DidBck=|NNeg=|NRisDI=|TightC=|Trust test=|DE=\s*-?\d|RFO step:|RMS Force =|Maximum step size|-- Step size scaled|Angle between quadratic step|Iteration\s*\d+ RMS\(Cart\)=|RedQX1 iteration|New curvilinear step|GSVD:|ITry=|Eigenvectors required to have|Eigenvalue\s+\d+ is|Add virtual bond|Lowest energy point so far|Largest change from initial coordinates|RMS Error=|Predicted change in Energy=|Variable\s+Old X)'
+ignore = "trace"
+
+[[rule]]
+id = "berny-step"
+start = '\s*(?:[A-Za-z]+\d*\s+(?:-?\d+\.\d+\s*){5}-?\d+\.\d+|\(Linear\)\s+\(Quad\)\s+\(Total\))\s*$'
+ignore = "trace"
+
+[[rule]]
+id = "hessian-eigenvalues"
+start = '\s*Eigenvalues ---\s'
+field = "optimization_history"
+
+[[rule]]
+id = "convergence-table"
+start = '\s*Item\s+Value\s+Threshold\s+Converged\?'
+rows = '\s*(?:Maximum|RMS)\s+(?:Force|Displacement)\s+-?\d+\.\d+\s+-?\d+\.\d+\s+(?:YES|NO)\s*$'
+field = "optimization_checks"
+
+[[rule]]
+id = "optimization-end"
+start = '\s*(?:Optimization completed|Optimization stopped|-- Stationary point found|-- Number of steps exceeded|-- Flag reset to prevent archiving|Error termination request processed by link 9999)'
+field = "optimization_complete"
+
+[[rule]]
+id = "initial-parameters"
+start = '\s*!\s+Initial Parameters\s+!'
+repeat = "derived"
+rows = '\s*(?:!.*!|-{5,}(?:\s+-{5,})*)\s*$'
+field = "internal_coordinates"
+
+[[rule]]
+id = "later-parameters"
+start = '\s*!\s+(?:Optimized|Current|Non-Optimized) Parameters\s+!'
+rows = '\s*(?:!.*!|-{5,}(?:\s+-{5,})*)\s*$'
+ignore = "derived"
+
+
+# Excited states
+
+[[rule]]
+id = "davidson"
+start = '\s*(?:CISGrd:|CISSec:|SavDET:|Excitation Energies \[eV\] at current iteration:|Root\s+\d+\s*(?::|not converged|has converged)|New state\s+\d+ was old state|Iteration\s+\d+ Dimension|CISAX will form|NMat=\s*\d+ NSing=|Raff kept on since|Convergence achieved on expansion vectors|Making orbital integer symmetry|\d+ initial guesses have been made|Convergence on wavefunction:|Davidson Disk Diagonalization|Max sub-space:|Excited state symmetry could not be determined|1PDM for each excited state|Ground to excited state transition densities written|Copying the excited state density|MDV=\s+\d+ DFT=|RHF ground state|UHF ground state|Doing stability rather than CIS|NEqPCM:|Range of M\.O\.s used for correlation|NROrb=|NBasis=\s+\d+ NAE=|DIIS inversion failure|Iteration\s+\d+ A\*A\^-1 deviation)'
+ignore = "trace"
+
+[[rule]]
+id = "excited-state"
+start = '\s*(?:Excited states from <AA,BB:AA,BB> singles matrix:|Excitation energies and oscillator strengths:|Excited State\s+\d+:|This state for optimization)'
+field = "excitations"
+
+[[rule]]
+id = "configuration"
+start = '\s*\d+[AB]?\s*(?:->|<-)\s*\d+[AB]?\s+-?\d+\.\d+\s*$'
+field = "excitations"
+
+[[rule]]
+id = "excited-total"
+start = '\s*Total Energy, E\((?:TD-HF/TD-DFT|CIS|TD-HF|RPA)\)'
+field = "excited_energies"
+
+[[rule]]
+id = "transition-electric"
+start = '\s*Ground to excited state transition electric dipole moments'
+rows = '\s+(?:state\s+X.*|\d+\s+(?:-?\d+\.\d+\s*)+)$'
+field = ["length_moments", "excitations"]
+
+[[rule]]
+id = "transition-velocity"
+start = '\s*Ground to excited state transition velocity dipole moments'
+rows = '\s+(?:state\s+X.*|\d+\s+(?:-?\d+\.\d+\s*)+)$'
+field = ["velocity_moments", "excitations"]
+
+[[rule]]
+id = "transition-magnetic"
+start = '\s*Ground to excited state transition magnetic dipole moments'
+rows = '\s+(?:state\s+X.*|\d+\s+(?:-?\d+\.\d+\s*)+)$'
+field = ["magnetic_moments", "excitations"]
+
+[[rule]]
+id = "transition-quadrupole"
+start = '\s*Ground to excited state transition velocity quadrupole moments'
+rows = '\s+(?:state\s+XX.*|\d+\s+(?:-?\d+\.\d+\s*)+)$'
+ignore = "unused"
+
+[[rule]]
+id = "rotatory-strengths"
+start = '\s*(?:<0\|del\|b>|1/2\[<0\|(?:del|r)\|b>|Rotatory Strengths)'
+rows = '\s+(?:state\s+.*|\d+\s+(?:-?\d+\.\d+\s*)+)$|\s*(?:<0\||1/2\[<0\||Rotatory Strengths).*$'
+ignore = "unused"
+
+[[rule]]
+id = "transition-elements"
+start = '\s*Electronic transition elements'
+rows = '\s+(?:\d+\s+)*\d+\s*$|\s+\d+\s+(?:-?\d+\.\d+D?[-+]?\d*\s*)+$'
+ignore = "checkpoint"
+
+[[rule]]
+id = "nto-coefficients"
+start = '\s*Natural Transition Orbital Coefficients:'
+rows = '(?:\s+(?:\d+\s+)*\d+|\s+(?:(?:\(\S+\)--)?[OV]\s+)*(?:\(\S+\)--)?[OV]|\s+Eigenvalues --.*|\s+\d+\s+(?:\d+\s+[A-Z][a-z]?\s+)?\d+[A-Z][A-Z0-9+-]*\s+(?:-?\d+\.\d+\s*)+)\s*$'
+ignore = "checkpoint"
+
+[[rule]]
+id = "orbital-coefficients"
+start = '\s*(?:Molecular Orbital Coefficients:|Alpha Molecular Orbital Coefficients:|Beta Molecular Orbital Coefficients:)'
+rows = '(?:\s+(?:\d+\s+)*\d+|\s+(?:(?:\(\S+\)--)?[OV]\s+)*(?:\(\S+\)--)?[OV]|\s+Eigenvalues --.*|\s+\d+\s+(?:\d+\s+[A-Z][a-z]?\s+)?\d+[A-Z][A-Z0-9+-]*\s+(?:-?\d+\.\d+\s*)+)\s*$'
+field = "orbital_data"
+
+# Solvent
+
+[[rule]]
+id = "pcm"
+start = '\s*(?:Model\s+:|Atomic radii\s+:|Polarization charges\s*:|Charge compensation\s*:|Solution method\s*:|Cavity\s*:|Cavity algorithm\s*:|Electrostatic scaling|1st derivatives\s*:|Cavity 1st derivative|Solvent\s+:|Eps\s+=|Eps\(inf\)\s+=|RSolv\s+=|---\s*Static Electrostatic|PCM non-electrostatic|Polarizable Continuum Model)'
+field = "solvent"
+
+[[rule]]
+id = "pcm-cavity"
+start = '\s*(?:GePol:|Default sphere list|Using Inverse|Inv3:\s+Mode|point-specific exponents|Lebedev-Laikov grids|Smoothing algorithm|Self-potential|SLEqS3 Cycle:|Iteration\s+\d+ A\^?-?1?\*A)'
+ignore = "setting"
+
+# Spin
+
+[[rule]]
+id = "spin"
+start = '\s*(?:<Sx>=|Annihilation of the first spin contaminant|S\*\*2 before annihilation)'
+# The spin components and S, which follows from S**2, are not kept.
+skip = '<S[xyz]>=\s*\S+|\sS=\s*\S+'
+field = "spin_squared"
+
+[[rule]]
+id = "spin-setup"
+start = '\s*(?:<L\.S>=|UHF open shell SCF:|ROHF open shell SCF:|Initial guess <Sx>=|Mixing orbitals, IMix=)'
+ignore = "setting"
+
+# Semiempirical
+
+[[rule]]
+id = "semiempirical-parts"
+start = '\s*(?:NNHCO=|EC=|EHC=|EPDDG=)'
+ignore = "diagnostic"
+
+# Dispersion
+
+[[rule]]
+id = "dispersion"
+start = '\s*R6Disp:\s+Grimme-D3 Dispersion energy='
+field = "energies"
+
+[[rule]]
+id = "dispersion-gradient"
+start = '\s*R6Disp: Adding Grimme-D3'
+ignore = "setting"
+
+[[rule]]
+id = "ecp"
+start = '\s*(?:\d+ Symmetry operations used in ECPInt|ECPInt:)'
+ignore = "setting"
+
+# Scan
+
+[[rule]]
+id = "scan-summary"
+start = '\s*Summary of Optimized Potential Surface Scan'
+rows = '\s+(?:\d+\s+)*\d+\s*$|\s+Eigenvalues --.*$|\s+[A-Za-z]+\d*\s+(?:-?\d+\.\d+\s*)+$'
+ignore = "derived"
+
+[[rule]]
+id = "stability-eigenvector"
+start = '\s*Eigenvector\s+\d+:'
+rows = '\s*\d+[AB]?\s*(?:->|<-)\s*\d+[AB]?\s+-?\d+\.\d+\s*$'
+ignore = "diagnostic"
+
+[[rule]]
+id = "stability-notes"
+start = '\s*(?:Eigenvectors of the stability matrix|Stability analysis using|The wavefunction is stable|The wavefunction has an? (?:RHF|UHF|internal|RHF -> UHF)|Doing stability)'
+field = "stability"
+
+# Charges summed onto heavy atoms and couplings no calculation here uses
+
+[[rule]]
+id = "summed-charges"
+start = '\s*(?:Mulliken|APT|Hirshfeld|CM5)?\s*(?:charges|atomic charges|charges and spin densities) with hydrogens summed into heavy atoms:'
+rows = '\s+(?:\d+(?:\s+\d+)*|Q-H\s+Q-CM5|\d+\s+[A-Z][a-z]?\s+(?:-?\d+\.\d+\s*)+)\s*$'
+ignore = "derived"
+
+[[rule]]
+id = "nonadiabatic"
+start = '\s*Center\s+Atomic\s+Nonadiabatic Coup\.'
+rows = '\s*(?:-{5,}|Number\s+Number.*|\d+\s+\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s+-?\d+\.\d+)\s*$'
+ignore = "unused"
+
+[[rule]]
+id = "hyperfine"
+start = '\s*(?:Isotropic Fermi Contact Couplings|Anisotropic Spin Dipole Couplings|Center\s+-+\s*Spin Dipole Couplings)'
+rows = '\s+(?:Atom\s+.*|\d+\s+[A-Z][a-z]?\(\d+\).*|(?:Baa|Bbb|Bcc)\s.*|\d+\s+\d+\s+[A-Z].*|3XX-RR.*|XY\s+XZ\s+YZ.*|-{5,}.*)$'
+ignore = "unused"
+
+# Frequencies and thermochemistry
+
+[[rule]]
+id = "frequency-heading"
+start = '\s*(?:Harmonic frequencies \(cm\*\*-1\)|activities \(A\*\*4/AMU\)|incident light, reduced masses|and normal coordinates:|Harmonic frequencies \(cm\*\*-1\), IR intensities)'
+ignore = "boilerplate"
+
+[[rule]]
+id = "frequency-table"
+start = '\s+\d+(?:\s+\d+){0,4}\s*$'
+# A row of mode numbers is a frequency table when its symmetry row is followed by the frequencies.
+ahead = '[^\n]*\n\s*Frequencies\s+--'
+rows = '\s*(?:\d+(?:\s+\d+){0,4}|(?:[?A-Z][A-Za-z0-9\x27"?]*\s*){1,5}|(?:Frequencies|Red\. masses|Frc consts|IR Inten|Raman Activ|Depolar \(P\)|Depolar \(U\)|Reduced masses|Force constants|IR Intensities|Raman Activities)\s+---?.*|Atom\s+AN\s+X.*|Coord Atom Element:.*|\d+\s+\d+(?:\s+-?\d+\.\d+)+|\d+\s+\d+\s+\d+(?:\s+-?\d+\.\d+)+)\s*$'
+field = "frequency_sets"
+
+[[rule]]
+id = "frequency-diagnostics"
+start = '\s*(?:Low frequencies ---|Full mass-weighted force constant matrix:|\d+ imaginary frequencies ignored|\*{3,}\s+\d+ imaginary frequencies \(negative Signs\))'
+ignore = "diagnostic"
+
+[[rule]]
+id = "thermochemistry"
+start = '\s*(?:Temperature\s+\d+\.\d+ Kelvin\.\s+Pressure|Zero-point correction=|Thermal correction to|Sum of electronic and)'
+field = "thermochemistry"
+
+[[rule]]
+id = "thermal-components"
+start = '\s*E \(Thermal\)\s+CV\s+S'
+rows = '\s+(?:KCal/Mol.*|(?:Total|Electronic|Translational|Rotational|Vibrational|Vibration\s+\d+)\s+(?:-?\d+\.\d+\s*)+)$'
+field = "thermal_components"
+
+[[rule]]
+id = "partition-functions"
+start = '\s*Q\s+Log10\(Q\)\s+Ln\(Q\)'
+rows = '\s+(?:Total Bot|Total V=0|Vib \(Bot\)|Vib \(V=0\)|Electronic|Translational|Rotational|Vib \(Bot\)\s+\d+|Vib \(V=0\)\s+\d+)\s.*$'
+ignore = "derived"
+
+[[rule]]
+id = "thermochemistry-notes"
+start = '\s*(?:- Thermochemistry -|Atom\s+\d+ has atomic number|Molecular mass:|This molecule is|Rotational symmetry number|Rotational temperatures|Rotational constants \(GHZ\)|Zero-point vibrational energy|\d+\.\d+ \(Kcal/Mol\)|Warning -- explicit consideration|vibrations may cause|Warning -- assumption of classical|may cause significant error)'
+ignore = "derived"
+
+[[rule]]
+id = "polarizability"
+start = '\s*Exact polarizability:'
+field = "polarizability"
+
+[[rule]]
+id = "polarizability-estimates"
+start = '\s*(?:Approx polarizability:|Isotropic polarizability for W=|Diagonal vibrational (?:hyper)?polarizability:)'
+rows = '\s+(?:-?\d+\.\d+\s*){3}$'
+ignore = "derived"
+
+[[rule]]
+id = "response-tables"
+start = '\s*(?:Dipole polarizability, Alpha \((?:input|dipole) orientation\)\.|First dipole hyperpolarizability, Beta \((?:input|dipole) orientation\)\.)'
+rows = '\s*(?:\((?:Debye|esu).*\)|\(au\).*|Alpha\(0;0\):|Beta\(0;0,0\):|\|\|, _\|_.*|vector components.*|(?:iso|aniso|xx|yx|yy|zx|zy|zz|\|\|\s*\(?z?\)?|_\|_\(z\)|[xyz]{1,3})\s+(?:-?\d+\.\d+D[-+]\d+\s*)+)\s*$'
+# The field keeps the atomic-unit column; the esu and SI columns are conversions of it, and the parallel and
+# perpendicular components and the vector part of the hyperpolarizability follow from its tensor.
+skip = '(?:\|\|\s*\(z\)|_\|_\(z\)|^\s*[xyz]\s).*|\s-?\d+\.\d+D[-+]\d+\s+-?\d+\.\d+D[-+]\d+\s*$'
+field = ["populations", "polarizability", "hyperpolarizability"]
+
+[[rule]]
+id = "force-constants"
+start = '\s*Force constants in Cartesian coordinates:'
+rows = '\s+(?:(?:\d+\s+)*\d+|\d+\s+(?:-?\d+\.\d+D[-+]\d+\s*)+)\s*$'
+field = "hessians"
+
+# IRC
+
+[[rule]]
+id = "irc-trace"
+start = '\s*(?:Pt\s*\d+ Step number\s+\d+ out of|Using modified Bulirsch-Stoer|Error in corrector energy|Magnitude of corrector gradient|Magnitude of analytic gradient|Magnitude of difference|Calculating another point on the path|Reaction path inflection point|Previous lowest Hessian eigenvalue|Current lowest Hessian eigenvalue|Step\s+\d+ in ReCalcFC=)'
+ignore = "trace"
+
+[[rule]]
+id = "irc-point"
+start = '\s*(?:Point Number\s*\d+ in (?:FORWARD|REVERSE) path direction|Point Number:\s*\d+\s+Path Number:|NET REACTION COORDINATE UP TO THIS POINT)'
+field = ["irc_points", "irc_summary"]
+
+[[rule]]
+id = "irc-geometry"
+start = '\s*Center\s+Atomic\s+Coordinates \(Angstroms\)'
+rows = '\s*(?:-{5,}|Number\s+Number.*|\d+\s+\d+\s+-?\d+\.\d+\s+-?\d+\.\d+\s+-?\d+\.\d+)\s*$'
+field = ["irc_points", "geometries"]
+
+# Program internals
+
+[[rule]]
+id = "internals"
+start = '\s*(?:IWarn =|LDataN:|ITRead=|MicOpt=)'
+ignore = "setting"
+
+[[rule]]
+id = "principal-axes"
+start = '\s*Principal axes and moments of inertia'
+rows = '\s+(?:(?:\d+\s+)*\d+|Eigenvalues --.*|[XYZ]\s+(?:-?\d+\.\d+\s*)+)$'
+ignore = "derived"
+
+[[rule]]
+id = "dipole-table"
+start = '\s*Electric dipole moment \((?:input|dipole) orientation\):'
+rows = '\s*(?:\(Debye.*\)|\(au\).*|(?:Tot|x|y|z)\s+(?:-?\d+\.\d+D[-+]\d+\s*)+)\s*$'
+ignore = "derived"
+
+[[rule]]
+id = "irc-step"
+start = '\s*CHANGE IN THE REACTION COORDINATE'
+ignore = "derived"
+
+[[rule]]
+id = "irc-summary"
+start = '\s*Summary of reaction path following'
+rows = '\s*(?:-{5,}|Energy\s+RxCoord|\d+\s+-?\d+\.\d+\s+-?\d+\.\d+)\s*$'
+field = "irc_summary"
+
+[[rule]]
+id = "irc-notes"
+start = '\s*(?:Using distance weighted interpolants|PreDWI:|Using LQA Reaction Path Following|Angle between gradients|PES minimum detected|Magnitude of the gradient|Reaction path calculation complete|Energies reported relative to the TS energy|Current Structure is TS|Recovering Hessian eigenvectors|\*+ Start new reaction path calculation|RCFC Option Requested|GENERAL PARAMETERS:|Follow reaction path|Maximum points per path|Step size\s*=|Initial step|Calculation of|Integration scheme|Redo corrector|DWI Weight|DWI will|DWI|Corrector integration|Maximum # of|Use (?:pre|mass)|Using mass|I=\s+\d+ (?:Eig=|Stepn=))'
+ignore = "trace"
+
+# Wavefunction matrices printed on request
+
+[[rule]]
+id = "density-matrix"
+start = '\s*(?:Density Matrix:|Alpha Density Matrix:|Beta Density Matrix:|Full Mulliken population analysis:|Gross orbital populations:|Alpha\s+Gross orbital populations:)'
+rows = '(?:\s+(?:\d+\s+)*\d+|\s+\d+\s+(?:\d+\s+[A-Z][a-z]?\s+)?\d+[A-Z][A-Z0-9+-]*(?:\s+-?\d+\.\d+)+)\s*$'
+ignore = "checkpoint"
+
+[[rule]]
+id = "derivative-matrices"
+start = '\s*(?:Force constants in internal coordinates:|Electronic Transition Derivatives|Final forces over variables)'
+rows = '\s+(?:(?:\d+\s+)*\d+|\d+\s+(?:-?\d+\.\d+D[-+]\d+\s*)+)\s*$'
+ignore = "checkpoint"
+
+[[rule]]
+id = "orbital-kinetic"
+start = '\s*Orbital energies and kinetic energies \((?:alpha|beta)\):'
+rows = '\s+(?:(?:\d+\s+)*\d+|\d+\s+[OV]\s+-?\d+\.\d+\s+-?\d+\.\d+)\s*$'
+ignore = "unused"
+
+[[rule]]
+id = "symmetry-kinetic"
+start = '\s*Symmetry\s+\S+\s+KE=\s*-?\d'
+ignore = "derived"
+
+[[rule]]
+id = "orbital-symmetry-headings"
+start = '\s*(?:Alpha\s+Orbitals:|Beta\s+Orbitals:|Initial guess orbital symmetries:)'
+rows = '\s+(?:Occupied|Virtual)?\s*(?:\(\S+\)\s*)+$'
+ignore = "derived"
+
+# Hyperfine rows not caught by their headings
+
+[[rule]]
+id = "hyperfine-rows"
+start = '\s*(?:\d+\s+Atom\s+-?\d+\.\d+|Atom\s+a\.u\.\s+MegaHertz|(?:\d+\s+[A-Z][a-z]?\(\d+\)\s+)?(?:Baa|Bbb|Bcc)\s|XY\s+XZ\s+YZ\s*$)'
+rows = '\s*(?:\d+\s+Atom(?:\s+-?\d+\.\d+)+|(?:\d+\s+[A-Z][a-z]?\(\d+\)\s+)?(?:Baa|Bbb|Bcc)\s.*)$'
+ignore = "unused"
+
+# Plots of a spectrum Gaussian draws in characters
+
+[[rule]]
+id = "spectrum-plot"
+start = '\s*(?:IR|Raman|VCD|ROA) Spectrum\s*$'
+rows = '[\sX\d.]*$'
+ignore = "derived"
+
+[[rule]]
+id = "vibrational-temperatures"
+start = '\s*Vibrational temperatures:'
+rows = '\s+(?:\(Kelvin\)\s*(?:-?\d+\.\d+\s*)*|(?:-?\d+\.\d+\s*)+)$'
+ignore = "derived"
+
+# Single-line notes, by reason
+
+[[rule]]
+id = "trace-notes"
+start = '\s*(?:Old DIIS coefficients|RFO-DIIS uses|RFO-DIIS coefs:|En-DIIS coefs:|Energies =|Tx\.T =|Old curvilinear step not converged|SCX=|The selected state is a|Generating guess from densities|Hirshfeld populations at iteration|SavETr:|Point number\s+\d+ has|Mixed\s+\d+ eigenvectors in step|RFO eigenvector is Hessian eigenvector|Skip linear search|Quadratic step=|Angle between NR and scaled steps|LQA: T_Est iteration)'
+rows = '\s+(?:(?:\d+\s+)*\d+|\d+\s+(?:[A-Z][a-z]?\s+)?(?:-?\d+\.\d+\s*)+|(?:-?\d+\.\d+\s*)+)$'
+ignore = "trace"
+
+[[rule]]
+id = "setting-notes"
+start = '\s*(?:IWarn =|Number of input entries/lines|Number of (?:additional|initial|redundant) coordinates|Number of optimizations in scan|2nd derivatives\s+:|Cavity (?:1st|2nd) derivative terms|FoF2E skips out|CalDSu exits|Simple Huckel Guess|Copying data from|Using densities on the checkpoint|The electronic state of the initial guess|Z-Matrix found in chk file|Force inversion solution in PCM|G2PCM:|D2PCM:|Using symmetry in CPHF|\d+ via (?:shared-memory|Linda)|No NMR shielding tensors so no spin-rotation|This structure is nearly, but not quite|Consider Symm=Loose|Cavity type\s+:|Self-field\s+:|D1PCM:|Force PCM|Using Z-Vector|Skipping F1 and S1|Frozen-core window|There are\s+\d+ symmetry adapted|Petite list used|Initializing the GIC definitions|Number of (?:initial|redundant|GIC) coordinates|This link is doing|Form MO integral derivatives|NOTE: GIC-type coordinates)'
+ignore = "setting"
+
+[[rule]]
+id = "warning-notes"
+start = '\s*\*{4} Warning!!:'
+field = "warnings"
+
+[[rule]]
+id = "diagnostic-notes"
+start = '\s*(?:Error on total polarization charges|Largest (?:valence|core) mixing|GSVD:\s+LWork|DSYEVD-\d returned|ClnCor:|RotChk:|WARNING: TS HAS MORE THAN|Warning!\s+Basis set taken from checkpoint|No density basis found|CkInt1:|Max alpha theta=|ElSum from|There are a total of\s+\d+ grid points)'
+ignore = "diagnostic"
+
+[[rule]]
+id = "boilerplate-notes"
+start = '\s*(?:Test job not archived|This type of calculation cannot be archived|\*+ Axes restored to original set \*+)'
+ignore = "boilerplate"
+
+[[rule]]
+id = "irc-parameters"
+start = '\s*INPUT DATA FOR L123'
+until = ['\s*GENERAL PARAMETERS:', '\s*-{5,}\s*$']
+within = 40
+ignore = "setting"
+
+[[rule]]
+id = "irc-start"
+start = '\s*(?:"[^"]+\.chk"|Energy From Chk =|Setting the phase of the TS vector|Supplied step size of|Integration on MW PES will use step size|Beginning calculation of the (?:FORWARD|REVERSE) path|Calculation of (?:FORWARD|REVERSE) path complete|CURRENT STRUCTURE|Cartesian Coordinates \(Ang\):|Total number of (?:points|gradient calculations|Hessian calculations):)'
+ignore = "setting"
+
+[[rule]]
+id = "irc-corrector"
+start = '\s*Modified Bulirsch-Stoer Extrapolation Cycles:'
+until = '\s*Delta-x Convergence (?:Met|NOT Met)'
+within = 400
+ignore = "trace"
+
+[[rule]]
+id = "zmatrix-table"
+start = '\s*Z-MATRIX \(ANGSTROMS AND DEGREES\)'
+rows = '\s*(?:-{5,}|CD\s+Cent\s+Atom.*|\d+\s+\d+\s+[A-Z][a-z]?\s+.*)\s*$'
+ignore = "echo"
+
+[[rule]]
+id = "spectrum-title"
+start = '\s{8,}\S.*$'
+# A title Gaussian centres above the infrared spectrum it draws, wrapped onto a second line when long.
+ahead = '(?:[^\n]*\n){0,2}\s*(?:IR|Raman|VCD|ROA) Spectrum\s*(?:\n|$)'
+until = '\s*(?:IR|Raman|VCD|ROA) Spectrum\s*$'
+within = 5
+rows = '[\sX\d.]*$'
+ignore = "derived"
+
+[[rule]]
+id = "rebuild-notes"
+start = 'g16 (?:\(rebuilt Gaussian\):|speed settings:)'
+ignore = "setting"
+
+[[rule]]
+id = "modredundant-echo"
+start = '\s*The following ModRedundant input section has been read:'
+rows = '\s+[BADLXYZ]\s+(?:\d+\s+)*[A-Z].*$|\s+[BADLXYZ](?:\s+\d+)+\s*.*$'
+field = "modredundant_input"
+
+[[rule]]
+id = "nto-saving"
+start = '\s*Saving (?:Alpha|Beta) spin NTOs for state'
+# The scratch file number is not a result.
+skip = 'to file.*'
+field = "nto_states"
+
+[[rule]]
+id = "more-settings"
+start = '\s*(?:IOpt=\s+\d+ FromEx=|Number of (?:removed|frozen) coordinates|Doing TD-HF/TD-DFT second derivatives|Frozen orbitals handled with|TDDxLx will form|Interchange theorem applied|Basis read from chk:|No pseudopotential information|Generating guess from checkpoint file densities|Using compressed Sx|Use density number|Forming Gx\(T\)|Saving first derivative matrices|CISGrX:|No Z-matrix variables, so optimization|No Z-Matrix found in chk file|Lowest energy guess from the checkpoint file|PxScal for G2LodP|Will reuse\s+\d+ saved solutions|Re-initializing GIC definitions|Reading GIC derivative info|Would need an additional\s+\d+ words|Skip diagonalization as|Number of final active and frozen coordinates|Diagonalizing Hessian)'
+ignore = "setting"
+
+[[rule]]
+id = "more-trace"
+start = '\s*(?:Steepest descent|Linear search step of|Taking step of|Add atom\s+\d+ valence|Problem detected with inexpensive integrals|Switching to full accuracy|The second derivative matrix:|Warning:\s+LQA convergence difficult|-- Step size not scaled|Energy rises -- skip|Maximum number of steps reached)'
+ignore = "trace"
+
+[[rule]]
+id = "more-derived"
+start = '\s*(?:Total kinetic energy from orbitals|Dip from Atomic Chgs|Total Dipole\s+-?\d|EQQ=|EQQ\+QD\+DD=)'
+ignore = "derived"
+
+[[rule]]
+id = "irc-failure"
+start = '\s*Max(?:imum number of)? corrector steps ex(?:c|s)e{1,2}ded'
+field = "errors"

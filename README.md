@@ -51,11 +51,11 @@ qc_res = qcschema.compute(
 
 ## Repository Layout
 
-- [CMakeLists.txt](CMakeLists.txt): CMake build for `libgdft`, `libgdft_g16`, `g16`, `formchk`, and `ctest` targets.
-- [include/gdft.h](include/gdft.h) and [include/gdft/](include/gdft/): Public umbrella header, orthogonal C API (`gdft_api.h`), and per-module kernel headers.
-- [src/](src/): Compiled C11 core (`core/`, `integrals/`, `scf/`, `xc/`, `sym/`, `geom/`, `analysis/`, `drv/`, `ckpt/`, `trc/`, `gpu/`).
-- [ffi/python/gdft/](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `g16`, `qcschema`, `ase`, `tools`) backed by auto-generated `_ffi.py`.
-- [app/g16/](app/g16/) and [app/formchk/](app/formchk/): Standalone Gaussian 16 compatible front end (`build/g16`), validated in-memory C API (`libgdft_g16`), and formatted checkpoint converter (`build/formchk`).
+- [CMakeLists.txt](CMakeLists.txt): CMake build for `libgdft`, `libgdft_g16`, `g16`, `pgauss`, `formchk`, and `ctest` targets.
+- [include/gdft.h](include/gdft.h), [include/gdft/](include/gdft/), [include/pgauss.h](include/pgauss.h), and [include/pgauss/](include/pgauss/): Public umbrella headers, orthogonal C API (`gdft_api.h`), integrated Gaussian parser API (`pgauss.h`), and per-module kernel headers.
+- [src/](src/): Compiled C11 core (`core/`, `integrals/`, `scf/`, `xc/`, `sym/`, `geom/`, `analysis/`, `drv/`, `ckpt/`, `pgauss/`, `trc/`, `gpu/`).
+- [ffi/python/gdft/](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `g16`, `pgauss`, `qcschema`, `ase`, `tools`) backed by auto-generated `_ffi.py`.
+- [app/g16/](app/g16/), [app/pgauss/](app/pgauss/), and [app/formchk/](app/formchk/): Standalone Gaussian 16 compatible front end (`build/g16`), validated in-memory C API (`libgdft_g16`), integrated Gaussian file parser CLI (`build/pgauss`), and formatted checkpoint converter (`build/formchk`).
 - [tests/](tests/): Strictly in-memory C (`ctest`) and Python/PySCF oracle suites (`tests/ffi/`, `tests/drv/`).
 - [docs/](docs/): Sphinx User Guides (`docs/guides/`) and Technical Reference (`api.md`, `g16.md`, `custom.md`, `building.md`, `architecture.md`, `performance.md`, `gpu.md`).
 

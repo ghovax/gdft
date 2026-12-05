@@ -206,6 +206,20 @@ GDFT_STEP_IRC = 9
 GDFT_STEP_SCAN = 10
 GDFT_STEP_STAB = 11
 GDFT_STEP_PROP = 12
+PG_NULL = 0
+PG_BOOL = 1
+PG_INT = 2
+PG_NUM = 3
+PG_STR = 4
+PG_ARR = 5
+PG_OBJ = 6
+PG_VEC = 7
+PG_IVEC = 8
+PG_RE_I = 1
+PG_RE_M = 2
+PG_RE_S = 4
+PG_RE_MAXG = 12
+PG_NELEM = 118
 GJF_MAXATM = 512
 GJF_TEXT = 1024
 GJF_MAXMOD = 16
@@ -422,6 +436,33 @@ class gjf_iop(ctypes.Structure): pass
 class gjf_job(ctypes.Structure): pass
 class gjf_mod(ctypes.Structure): pass
 class gjf_solvent(ctypes.Structure): pass
+class pg_arena(ctypes.Structure): pass
+class pg_class(ctypes.Structure): pass
+class pg_class_geom(ctypes.Structure): pass
+class pg_classes(ctypes.Structure): pass
+class pg_config(ctypes.Structure): pass
+class pg_cube(ctypes.Structure): pass
+class pg_cube_stats(ctypes.Structure): pass
+class pg_element(ctypes.Structure): pass
+class pg_fchk(ctypes.Structure): pass
+class pg_frec(ctypes.Structure): pass
+class pg_geom(ctypes.Structure): pass
+class pg_group(ctypes.Structure): pass
+class pg_irc(ctypes.Structure): pass
+class pg_irrep(ctypes.Structure): pass
+class pg_kv(ctypes.Structure): pass
+class pg_logopt(ctypes.Structure): pass
+class pg_match(ctypes.Structure): pass
+class pg_matrix(ctypes.Structure): pass
+class pg_npy(ctypes.Structure): pass
+class pg_npz(ctypes.Structure): pass
+class pg_orbset(ctypes.Structure): pass
+class pg_orbsym(ctypes.Structure): pass
+class pg_re(ctypes.Structure): pass
+class pg_span(ctypes.Structure): pass
+class pg_text(ctypes.Structure): pass
+class pg_val(ctypes.Structure): pass
+class pg_vib(ctypes.Structure): pass
 
 FILE._fields_ = [
     ("_p", ctypes.POINTER(ctypes.c_ubyte)),
@@ -1841,6 +1882,186 @@ gjf_solvent._fields_ = [
     ("gamma", ctypes.c_double),
     ("phi", ctypes.c_double),
     ("psi", ctypes.c_double),
+]
+pg_class._fields_ = [
+    ("label", ctypes.c_char_p),
+    ("symbol", ctypes.c_char_p),
+    ("count", ctypes.c_int),
+    ("operations", ctypes.POINTER(ctypes.c_int)),
+]
+pg_class_geom._fields_ = [
+    ("kind", ctypes.c_char_p),
+    ("relation", ctypes.c_char_p),
+    ("coordinate", ctypes.c_char_p),
+    ("count", ctypes.c_int),
+    ("lines", ctypes.c_int),
+    ("both", ctypes.c_int),
+    ("order", ctypes.c_int),
+    ("nwithin", ctypes.c_int),
+    ("ncontaining", ctypes.c_int),
+    ("angle", ctypes.c_double),
+    ("within", ctypes.POINTER(ctypes.c_int)),
+    ("containing", ctypes.POINTER(ctypes.c_int)),
+]
+pg_classes._fields_ = [
+    ("v", ctypes.POINTER(pg_class)),
+    ("n", ctypes.c_int),
+]
+pg_config._fields_ = [
+    ("occupied", ctypes.c_int),
+    ("virtual_", ctypes.c_int),
+    ("amplitude", ctypes.c_double),
+]
+pg_cube._fields_ = [
+    ("comment", (ctypes.c_char_p * 2)),
+    ("natom", ctypes.c_int),
+    ("nval", ctypes.c_int),
+    ("angstrom", ctypes.c_int),
+    ("origin", (ctypes.c_double * 3)),
+    ("axis", ((ctypes.c_double * 3) * 3)),
+    ("n", (ctypes.c_int * 3)),
+    ("z", ctypes.POINTER(ctypes.c_int)),
+    ("charge", ctypes.POINTER(ctypes.c_double)),
+    ("xyz", ctypes.POINTER(ctypes.c_double)),
+    ("nid", ctypes.c_int),
+    ("ids", ctypes.POINTER(ctypes.c_int)),
+    ("ndata", ctypes.c_size_t),
+    ("data", ctypes.POINTER(ctypes.c_double)),
+]
+pg_cube_stats._fields_ = [
+    ("minimum", ctypes.c_double),
+    ("maximum", ctypes.c_double),
+    ("sum", ctypes.c_double),
+    ("integral", ctypes.c_double),
+    ("boundary_max", ctypes.c_double),
+    ("finite", ctypes.c_int),
+]
+pg_element._fields_ = [
+    ("kind", ctypes.c_int),
+    ("direction", (ctypes.c_double * 3)),
+    ("order", ctypes.c_int),
+    ("operation", ctypes.c_int),
+    ("symmetry_class", ctypes.c_int),
+]
+pg_fchk._fields_ = [
+    ("title", ctypes.c_char_p),
+    ("type", ctypes.c_char_p),
+    ("method", ctypes.c_char_p),
+    ("basis", ctypes.c_char_p),
+    ("rec", ctypes.POINTER(pg_frec)),
+    ("nrec", ctypes.c_size_t),
+    ("hash", ctypes.POINTER(ctypes.c_int)),
+    ("nhash", ctypes.c_int),
+]
+pg_frec._fields_ = [
+    ("name", ctypes.c_char_p),
+    ("type", ctypes.c_char),
+    ("array", ctypes.c_int),
+    ("n", ctypes.c_size_t),
+    ("i", ctypes.POINTER(ctypes.c_int64)),
+    ("r", ctypes.POINTER(ctypes.c_double)),
+]
+pg_geom._fields_ = [
+    ("natom", ctypes.c_int),
+    ("numbers", ctypes.POINTER(ctypes.c_int64)),
+    ("xyz", ctypes.POINTER(ctypes.c_double)),
+]
+pg_group._fields_ = [
+    ("name", ctypes.c_char_p),
+    ("order", ctypes.c_int),
+    ("natom", ctypes.c_int),
+    ("nirrep", ctypes.c_int),
+    ("linear", ctypes.c_int),
+    ("planar", ctypes.c_int),
+    ("operations", ctypes.POINTER(ctypes.c_double)),
+    ("permutations", ctypes.POINTER(ctypes.c_int)),
+    ("frame", (ctypes.c_double * 9)),
+    ("normal", (ctypes.c_double * 3)),
+    ("irreps", ctypes.POINTER(pg_irrep)),
+]
+pg_irc._fields_ = [
+    ("natom", ctypes.c_int),
+    ("npoint", ctypes.c_int),
+    ("numbers", ctypes.POINTER(ctypes.c_int64)),
+    ("xyz", ctypes.POINTER(ctypes.c_double)),
+    ("coordinate", ctypes.POINTER(ctypes.c_double)),
+    ("energy", ctypes.POINTER(ctypes.c_double)),
+    ("gradient", ctypes.POINTER(ctypes.c_double)),
+    ("rms", ctypes.POINTER(ctypes.c_double)),
+]
+pg_irrep._fields_ = [
+    ("label", ctypes.c_char_p),
+    ("dimension", ctypes.c_int),
+    ("characters", ctypes.POINTER(ctypes.c_double)),
+    ("dipole", ctypes.c_char_p),
+]
+pg_kv._fields_ = [
+    ("k", ctypes.c_char_p),
+    ("v", ctypes.POINTER(pg_val)),
+]
+pg_logopt._fields_ = [
+    ("job_id", ctypes.c_char_p),
+    ("process_id", ctypes.c_long),
+    ("expected_jobs", ctypes.c_int),
+]
+pg_match._fields_ = [
+    ("b", (ctypes.c_size_t * 12)),
+    ("e", (ctypes.c_size_t * 12)),
+]
+pg_matrix._fields_ = [
+    ("m", ctypes.POINTER(ctypes.c_double)),
+    ("rows", ctypes.c_int),
+    ("cols", ctypes.c_int),
+    ("labels", ctypes.POINTER(ctypes.c_char_p)),
+    ("end", ctypes.c_size_t),
+]
+pg_npy._fields_ = [
+    ("name", ctypes.c_char_p),
+    ("ndim", ctypes.c_int),
+    ("shape", (ctypes.c_size_t * 4)),
+    ("n", ctypes.c_size_t),
+    ("data", ctypes.POINTER(ctypes.c_double)),
+]
+pg_npz._fields_ = [
+    ("v", ctypes.POINTER(pg_npy)),
+    ("n", ctypes.c_int),
+]
+pg_orbset._fields_ = [
+    ("first", ctypes.c_int),
+    ("count", ctypes.c_int),
+    ("energy", ctypes.c_double),
+    ("occupied", ctypes.c_int),
+    ("homo", ctypes.c_int),
+    ("irrep", ctypes.c_int),
+    ("number", ctypes.c_int),
+    ("character", ctypes.c_char_p),
+    ("matrices", ctypes.POINTER(ctypes.c_double)),
+    ("components", ctypes.POINTER(ctypes.c_char_p)),
+    ("rotation", ctypes.POINTER(ctypes.c_double)),
+]
+pg_orbsym._fields_ = [
+    ("group", ctypes.POINTER(pg_group)),
+    ("sets", ctypes.POINTER(pg_orbset)),
+    ("nset", ctypes.c_int),
+]
+pg_span._fields_ = [
+    ("s", ctypes.c_char_p),
+    ("n", ctypes.c_size_t),
+]
+pg_text._fields_ = [
+    ("s", ctypes.c_char_p),
+    ("n", ctypes.c_size_t),
+    ("off", ctypes.POINTER(ctypes.c_size_t)),
+    ("nl", ctypes.c_size_t),
+]
+pg_vib._fields_ = [
+    ("geom", pg_geom),
+    ("nmode", ctypes.c_int),
+    ("frequency", ctypes.POINTER(ctypes.c_double)),
+    ("mass", ctypes.POINTER(ctypes.c_double)),
+    ("constant", ctypes.POINTER(ctypes.c_double)),
+    ("intensity", ctypes.POINTER(ctypes.c_double)),
+    ("modes", ctypes.POINTER(ctypes.c_double)),
 ]
 
 def _bind():
@@ -3723,7 +3944,7 @@ def _bind():
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_scope_open"):
         fn = getattr(LIB_GDFT, "gdft_scope_open")
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.c_int64]
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_scope_push"):
         fn = getattr(LIB_GDFT, "gdft_scope_push")
         fn.restype = None
@@ -4168,4 +4389,692 @@ def _bind():
         fn = getattr(LIB_G16, "gjf_solvent_find")
         fn.restype = ctypes.POINTER(gjf_solvent)
         fn.argtypes = [ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_account"):
+        fn = getattr(LIB_GDFT, "pg_account")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_add"):
+        fn = getattr(LIB_GDFT, "pg_add")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.c_char_p, ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_alloc"):
+        fn = getattr(LIB_GDFT, "pg_alloc")
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_alloc_raw"):
+        fn = getattr(LIB_GDFT, "pg_alloc_raw")
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_archive_entry"):
+        fn = getattr(LIB_GDFT, "pg_archive_entry")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_arena_free"):
+        fn = getattr(LIB_GDFT, "pg_arena_free")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_arena)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_arena_in"):
+        fn = getattr(LIB_GDFT, "pg_arena_in")
+        fn.restype = ctypes.POINTER(pg_arena)
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_arena_new"):
+        fn = getattr(LIB_GDFT, "pg_arena_new")
+        fn.restype = ctypes.POINTER(pg_arena)
+        fn.argtypes = []
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_arena_reset"):
+        fn = getattr(LIB_GDFT, "pg_arena_reset")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_arena)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_arena_used"):
+        fn = getattr(LIB_GDFT, "pg_arena_used")
+        fn.restype = ctypes.c_size_t
+        fn.argtypes = [ctypes.POINTER(pg_arena)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_arr"):
+        fn = getattr(LIB_GDFT, "pg_arr")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_at"):
+        fn = getattr(LIB_GDFT, "pg_at")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_val), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_atod"):
+        fn = getattr(LIB_GDFT, "pg_atod")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_atoi"):
+        fn = getattr(LIB_GDFT, "pg_atoi")
+        fn.restype = ctypes.c_int64
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_atom_selection"):
+        fn = getattr(LIB_GDFT, "pg_atom_selection")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_span), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_atom_values"):
+        fn = getattr(LIB_GDFT, "pg_atom_values")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_atomic_number"):
+        fn = getattr(LIB_GDFT, "pg_atomic_number")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_b"):
+        fn = getattr(LIB_GDFT, "pg_b")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_balanced"):
+        fn = getattr(LIB_GDFT, "pg_balanced")
+        fn.restype = ctypes.c_long
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_basis_move"):
+        fn = getattr(LIB_GDFT, "pg_basis_move")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.POINTER(pg_group), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_blocked_matrix"):
+        fn = getattr(LIB_GDFT, "pg_blocked_matrix")
+        fn.restype = pg_matrix
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_text), ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_bool"):
+        fn = getattr(LIB_GDFT, "pg_bool")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cholesky"):
+        fn = getattr(LIB_GDFT, "pg_cholesky")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_class_geometry"):
+        fn = getattr(LIB_GDFT, "pg_class_geometry")
+        fn.restype = ctypes.POINTER(pg_class_geom)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_group), ctypes.POINTER(pg_classes)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_collapse"):
+        fn = getattr(LIB_GDFT, "pg_collapse")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_connectivity"):
+        fn = getattr(LIB_GDFT, "pg_connectivity")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_span), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_contains"):
+        fn = getattr(LIB_GDFT, "pg_contains")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cube_measure"):
+        fn = getattr(LIB_GDFT, "pg_cube_measure")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_cube), ctypes.POINTER(pg_cube_stats)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cube_parse"):
+        fn = getattr(LIB_GDFT, "pg_cube_parse")
+        fn.restype = ctypes.POINTER(pg_cube)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cube_read"):
+        fn = getattr(LIB_GDFT, "pg_cube_read")
+        fn.restype = ctypes.POINTER(pg_cube)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cube_registration"):
+        fn = getattr(LIB_GDFT, "pg_cube_registration")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.POINTER(pg_cube), ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cube_same_grid"):
+        fn = getattr(LIB_GDFT, "pg_cube_same_grid")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_cube), ctypes.POINTER(pg_cube)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cube_value"):
+        fn = getattr(LIB_GDFT, "pg_cube_value")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_cube)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_cube_write"):
+        fn = getattr(LIB_GDFT, "pg_cube_write")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_cube), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_describe"):
+        fn = getattr(LIB_GDFT, "pg_describe")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_dihedral"):
+        fn = getattr(LIB_GDFT, "pg_dihedral")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_doubles"):
+        fn = getattr(LIB_GDFT, "pg_doubles")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_val), ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_dup"):
+        fn = getattr(LIB_GDFT, "pg_dup")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_eigh"):
+        fn = getattr(LIB_GDFT, "pg_eigh")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_eq"):
+        fn = getattr(LIB_GDFT, "pg_eq")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [pg_span, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_f"):
+        fn = getattr(LIB_GDFT, "pg_f")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_find"):
+        fn = getattr(LIB_GDFT, "pg_fchk_find")
+        fn.restype = ctypes.POINTER(pg_frec)
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_geometry"):
+        fn = getattr(LIB_GDFT, "pg_fchk_geometry")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.POINTER(pg_geom)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_int"):
+        fn = getattr(LIB_GDFT, "pg_fchk_int")
+        fn.restype = ctypes.c_int64
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.c_char_p, ctypes.c_int64]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_ints"):
+        fn = getattr(LIB_GDFT, "pg_fchk_ints")
+        fn.restype = ctypes.POINTER(ctypes.c_int64)
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.c_char_p, ctypes.POINTER(ctypes.c_size_t)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_irc"):
+        fn = getattr(LIB_GDFT, "pg_fchk_irc")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_fchk), ctypes.POINTER(pg_irc)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_is_nto"):
+        fn = getattr(LIB_GDFT, "pg_fchk_is_nto")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_fchk)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_nspin"):
+        fn = getattr(LIB_GDFT, "pg_fchk_nspin")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_fchk)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_parse"):
+        fn = getattr(LIB_GDFT, "pg_fchk_parse")
+        fn.restype = ctypes.POINTER(pg_fchk)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_read"):
+        fn = getattr(LIB_GDFT, "pg_fchk_read")
+        fn.restype = ctypes.POINTER(pg_fchk)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_real"):
+        fn = getattr(LIB_GDFT, "pg_fchk_real")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.c_char_p, ctypes.c_double]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_reals"):
+        fn = getattr(LIB_GDFT, "pg_fchk_reals")
+        fn.restype = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.c_char_p, ctypes.POINTER(ctypes.c_size_t)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_spin"):
+        fn = getattr(LIB_GDFT, "pg_fchk_spin")
+        fn.restype = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.c_int, ctypes.c_char_p, ctypes.POINTER(ctypes.c_size_t)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_value"):
+        fn = getattr(LIB_GDFT, "pg_fchk_value")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_fchk)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fchk_vibrations"):
+        fn = getattr(LIB_GDFT, "pg_fchk_vibrations")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_fchk), ctypes.POINTER(pg_vib)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_fi"):
+        fn = getattr(LIB_GDFT, "pg_fi")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.POINTER(pg_val), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_frontier_label"):
+        fn = getattr(LIB_GDFT, "pg_frontier_label")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_int, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_get"):
+        fn = getattr(LIB_GDFT, "pg_get")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_val), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_gic_latex"):
+        fn = getattr(LIB_GDFT, "pg_gic_latex")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_gic_line"):
+        fn = getattr(LIB_GDFT, "pg_gic_line")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_gic_merge"):
+        fn = getattr(LIB_GDFT, "pg_gic_merge")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_gic_mode"):
+        fn = getattr(LIB_GDFT, "pg_gic_mode")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_gic_problems"):
+        fn = getattr(LIB_GDFT, "pg_gic_problems")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.c_long]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_gic_section"):
+        fn = getattr(LIB_GDFT, "pg_gic_section")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_span), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_gic_values"):
+        fn = getattr(LIB_GDFT, "pg_gic_values")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_group_assign"):
+        fn = getattr(LIB_GDFT, "pg_group_assign")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_group), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_double]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_group_reduce"):
+        fn = getattr(LIB_GDFT, "pg_group_reduce")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_group), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_group_value"):
+        fn = getattr(LIB_GDFT, "pg_group_value")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_group)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_grow"):
+        fn = getattr(LIB_GDFT, "pg_grow")
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_i"):
+        fn = getattr(LIB_GDFT, "pg_i")
+        fn.restype = ctypes.c_int64
+        fn.argtypes = [ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_identifier"):
+        fn = getattr(LIB_GDFT, "pg_identifier")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_ieq"):
+        fn = getattr(LIB_GDFT, "pg_ieq")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_index"):
+        fn = getattr(LIB_GDFT, "pg_index")
+        fn.restype = pg_text
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_inflate"):
+        fn = getattr(LIB_GDFT, "pg_inflate")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_input_routes"):
+        fn = getattr(LIB_GDFT, "pg_input_routes")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_int"):
+        fn = getattr(LIB_GDFT, "pg_int")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_int64]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_irc_frames"):
+        fn = getattr(LIB_GDFT, "pg_irc_frames")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_irc)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_isdigits"):
+        fn = getattr(LIB_GDFT, "pg_isdigits")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_isint"):
+        fn = getattr(LIB_GDFT, "pg_isint")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_isnum"):
+        fn = getattr(LIB_GDFT, "pg_isnum")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_ivec"):
+        fn = getattr(LIB_GDFT, "pg_ivec")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_json"):
+        fn = getattr(LIB_GDFT, "pg_json")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(ctypes.c_size_t)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_json_write"):
+        fn = getattr(LIB_GDFT, "pg_json_write")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_val), ctypes.c_void_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_keyword_options"):
+        fn = getattr(LIB_GDFT, "pg_keyword_options")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_len"):
+        fn = getattr(LIB_GDFT, "pg_len")
+        fn.restype = ctypes.c_size_t
+        fn.argtypes = [ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_line"):
+        fn = getattr(LIB_GDFT, "pg_line")
+        fn.restype = pg_span
+        fn.argtypes = [ctypes.POINTER(pg_text), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_line_coverage"):
+        fn = getattr(LIB_GDFT, "pg_line_coverage")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_lineno"):
+        fn = getattr(LIB_GDFT, "pg_lineno")
+        fn.restype = ctypes.c_size_t
+        fn.argtypes = [ctypes.POINTER(pg_text), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_lower"):
+        fn = getattr(LIB_GDFT, "pg_lower")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_mark"):
+        fn = getattr(LIB_GDFT, "pg_mark")
+        fn.restype = ctypes.c_size_t
+        fn.argtypes = [ctypes.POINTER(pg_arena)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_measure"):
+        fn = getattr(LIB_GDFT, "pg_measure")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_memfind"):
+        fn = getattr(LIB_GDFT, "pg_memfind")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_merge"):
+        fn = getattr(LIB_GDFT, "pg_merge")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_mm"):
+        fn = getattr(LIB_GDFT, "pg_mm")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_modredundant_echo"):
+        fn = getattr(LIB_GDFT, "pg_modredundant_echo")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_modredundant_line"):
+        fn = getattr(LIB_GDFT, "pg_modredundant_line")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_modredundant_merge"):
+        fn = getattr(LIB_GDFT, "pg_modredundant_merge")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_modredundant_problems"):
+        fn = getattr(LIB_GDFT, "pg_modredundant_problems")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.c_long]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_modredundant_section"):
+        fn = getattr(LIB_GDFT, "pg_modredundant_section")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_span), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_modredundant_values"):
+        fn = getattr(LIB_GDFT, "pg_modredundant_values")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_npz_find"):
+        fn = getattr(LIB_GDFT, "pg_npz_find")
+        fn.restype = ctypes.POINTER(pg_npy)
+        fn.argtypes = [ctypes.POINTER(pg_npz), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_npz_parse"):
+        fn = getattr(LIB_GDFT, "pg_npz_parse")
+        fn.restype = ctypes.POINTER(pg_npz)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_npz_read"):
+        fn = getattr(LIB_GDFT, "pg_npz_read")
+        fn.restype = ctypes.POINTER(pg_npz)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_null"):
+        fn = getattr(LIB_GDFT, "pg_null")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_num"):
+        fn = getattr(LIB_GDFT, "pg_num")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_double]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_numlen"):
+        fn = getattr(LIB_GDFT, "pg_numlen")
+        fn.restype = ctypes.c_size_t
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_nums"):
+        fn = getattr(LIB_GDFT, "pg_nums")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_numvec"):
+        fn = getattr(LIB_GDFT, "pg_numvec")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_obj"):
+        fn = getattr(LIB_GDFT, "pg_obj")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_orbital_label"):
+        fn = getattr(LIB_GDFT, "pg_orbital_label")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_orbital_symmetry"):
+        fn = getattr(LIB_GDFT, "pg_orbital_symmetry")
+        fn.restype = ctypes.POINTER(pg_orbsym)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_fchk), ctypes.c_double, ctypes.c_double, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_orbset_character"):
+        fn = getattr(LIB_GDFT, "pg_orbset_character")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_orbset)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_orbset_label"):
+        fn = getattr(LIB_GDFT, "pg_orbset_label")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_orbsym), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_parse_gjf"):
+        fn = getattr(LIB_GDFT, "pg_parse_gjf")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_parse_job"):
+        fn = getattr(LIB_GDFT, "pg_parse_job")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_parse_log"):
+        fn = getattr(LIB_GDFT, "pg_parse_log")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.POINTER(pg_logopt)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_parse_sdf"):
+        fn = getattr(LIB_GDFT, "pg_parse_sdf")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_parse_xyz"):
+        fn = getattr(LIB_GDFT, "pg_parse_xyz")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.POINTER(ctypes.c_int)), ctypes.POINTER(ctypes.POINTER(ctypes.c_double))]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_partners"):
+        fn = getattr(LIB_GDFT, "pg_partners")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_group), ctypes.c_int, ctypes.POINTER(ctypes.POINTER(ctypes.c_char_p)), ctypes.POINTER(ctypes.POINTER(ctypes.c_double))]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_path"):
+        fn = getattr(LIB_GDFT, "pg_path")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_val), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_pf"):
+        fn = getattr(LIB_GDFT, "pg_pf")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_pinv"):
+        fn = getattr(LIB_GDFT, "pg_pinv")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_plane_angle"):
+        fn = getattr(LIB_GDFT, "pg_plane_angle")
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_point_group"):
+        fn = getattr(LIB_GDFT, "pg_point_group")
+        fn.restype = ctypes.POINTER(pg_group)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_double]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_push"):
+        fn = getattr(LIB_GDFT, "pg_push")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_rank"):
+        fn = getattr(LIB_GDFT, "pg_rank")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_double]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_re_at"):
+        fn = getattr(LIB_GDFT, "pg_re_at")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_re), ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(pg_match)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_re_first"):
+        fn = getattr(LIB_GDFT, "pg_re_first")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_re), ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_int)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_re_free"):
+        fn = getattr(LIB_GDFT, "pg_re_free")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_re)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_re_has"):
+        fn = getattr(LIB_GDFT, "pg_re_has")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_re_new"):
+        fn = getattr(LIB_GDFT, "pg_re_new")
+        fn.restype = ctypes.POINTER(pg_re)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_re_search"):
+        fn = getattr(LIB_GDFT, "pg_re_search")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_re), ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(pg_match)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_read_gjf"):
+        fn = getattr(LIB_GDFT, "pg_read_gjf")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_read_log"):
+        fn = getattr(LIB_GDFT, "pg_read_log")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.POINTER(pg_logopt)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_read_sdf"):
+        fn = getattr(LIB_GDFT, "pg_read_sdf")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_read_xyz"):
+        fn = getattr(LIB_GDFT, "pg_read_xyz")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_int)), ctypes.POINTER(ctypes.POINTER(ctypes.c_double))]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_release"):
+        fn = getattr(LIB_GDFT, "pg_release")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_request"):
+        fn = getattr(LIB_GDFT, "pg_request")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_resolve_selection"):
+        fn = getattr(LIB_GDFT, "pg_resolve_selection")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_rfind"):
+        fn = getattr(LIB_GDFT, "pg_rfind")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_route_keywords"):
+        fn = getattr(LIB_GDFT, "pg_route_keywords")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_route_sections"):
+        fn = getattr(LIB_GDFT, "pg_route_sections")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_rx"):
+        fn = getattr(LIB_GDFT, "pg_rx")
+        fn.restype = ctypes.POINTER(pg_re)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_s"):
+        fn = getattr(LIB_GDFT, "pg_s")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_set"):
+        fn = getattr(LIB_GDFT, "pg_set")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_val), ctypes.c_char_p, ctypes.POINTER(pg_val)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_sha256"):
+        fn = getattr(LIB_GDFT, "pg_sha256")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_slurp"):
+        fn = getattr(LIB_GDFT, "pg_slurp")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.POINTER(ctypes.c_size_t)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_solve"):
+        fn = getattr(LIB_GDFT, "pg_solve")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_sort"):
+        fn = getattr(LIB_GDFT, "pg_sort")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_speed_level"):
+        fn = getattr(LIB_GDFT, "pg_speed_level")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_split_items"):
+        fn = getattr(LIB_GDFT, "pg_split_items")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_starts"):
+        fn = getattr(LIB_GDFT, "pg_starts")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [pg_span, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_state_symmetry"):
+        fn = getattr(LIB_GDFT, "pg_state_symmetry")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_orbsym), ctypes.POINTER(ctypes.POINTER(pg_config)), ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_double]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_str"):
+        fn = getattr(LIB_GDFT, "pg_str")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_strip"):
+        fn = getattr(LIB_GDFT, "pg_strip")
+        fn.restype = pg_span
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_strn"):
+        fn = getattr(LIB_GDFT, "pg_strn")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_svd"):
+        fn = getattr(LIB_GDFT, "pg_svd")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_symbol"):
+        fn = getattr(LIB_GDFT, "pg_symbol")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_symmetry_classes"):
+        fn = getattr(LIB_GDFT, "pg_symmetry_classes")
+        fn.restype = pg_classes
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_group)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_symmetry_elements"):
+        fn = getattr(LIB_GDFT, "pg_symmetry_elements")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_group), ctypes.POINTER(pg_classes), ctypes.POINTER(ctypes.POINTER(pg_element))]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_symmetry_value"):
+        fn = getattr(LIB_GDFT, "pg_symmetry_value")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_fchk), ctypes.c_double]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_tfree"):
+        fn = getattr(LIB_GDFT, "pg_tfree")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_void_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_tmalloc"):
+        fn = getattr(LIB_GDFT, "pg_tmalloc")
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_tmp"):
+        fn = getattr(LIB_GDFT, "pg_tmp")
+        fn.restype = ctypes.POINTER(pg_arena)
+        fn.argtypes = []
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_trealloc"):
+        fn = getattr(LIB_GDFT, "pg_trealloc")
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_tzalloc"):
+        fn = getattr(LIB_GDFT, "pg_tzalloc")
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_unwrap"):
+        fn = getattr(LIB_GDFT, "pg_unwrap")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_vec"):
+        fn = getattr(LIB_GDFT, "pg_vec")
+        fn.restype = ctypes.POINTER(pg_val)
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(ctypes.c_double), ctypes.c_size_t, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_vib_trajectory"):
+        fn = getattr(LIB_GDFT, "pg_vib_trajectory")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(pg_vib), ctypes.c_int, ctypes.c_double, ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_warning_code"):
+        fn = getattr(LIB_GDFT, "pg_warning_code")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.c_char_p, ctypes.c_char_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_words"):
+        fn = getattr(LIB_GDFT, "pg_words")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(pg_span), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "pg_xyz_frames"):
+        fn = getattr(LIB_GDFT, "pg_xyz_frames")
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.POINTER(pg_arena), ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
 _bind()

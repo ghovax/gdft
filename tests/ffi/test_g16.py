@@ -251,3 +251,93 @@ def test_shimazaki_ddh_dielectric_dipro_gmo() -> None:
 def test_no_bespoke_workflow_dsl() -> None:
     """Ensure the bespoke Workflow.add_* DSL is purged in favor of Python/ASE/QCSchema."""
     assert not hasattr(gdft, "workflow")
+
+
+def test_pgauss_native_parsers_and_g16_roundtrip() -> None:
+    """Verify compiled C11 gdft.pgauss parsers and G16Result.parse() end-to-end roundtrip."""
+    h2o_gjf = (
+        "#p hf/sto-3g sp\n\n"
+        "water\n\n"
+        "0 1\n"
+        "O 0.0000 0.0000 0.1173\n"
+        "H 0.0000 0.7572 -0.4692\n"
+        "H 0.0000 -0.7572 -0.4692\n\n"
+    )
+    # 1. End-to-end g16.run() into G16Result.parse() and gdft.pgauss.parse_log()
+    res = g16.run(h2o_gjf)
+    assert res.converged is True
+    assert res.e_tot is not None
+    parsed = res.parse()
+    assert parsed["status"]["state"] == "complete"
+    assert len(parsed["jobs"]) == 1
+    assert parsed["jobs"][0]["normal_termination"] is True
+    assert parsed["jobs"][0]["energies"][-1]["energy"] == pytest.approx(
+        res.e_tot, abs=1e-12
+    )
+
+    direct = gdft.pgauss.parse_log(res.log)
+    assert direct["status"]["state"] == "complete"
+    assert direct["jobs"][0]["energies"][-1]["energy"] == pytest.approx(
+        res.e_tot, abs=1e-12
+    )
+
+    # 2. Frequency log parsing through G16Result (no regex scraping)
+    freq_gjf = h2o_gjf.replace("#p hf/sto-3g sp", "#p hf/sto-3g freq")
+    res_freq = g16.run(freq_gjf)
+    assert res_freq.converged is True
+    assert res_freq.frequencies.shape == (3,)
+    assert np.all(res_freq.frequencies > 1000.0)
+    assert res_freq.parse()["jobs"][0]["frequencies"] == pytest.approx(
+        res_freq.frequencies.tolist()
+    )
+
+    # 3. Route parser
+    route = gdft.pgauss.parse_route(
+        "#p b3lyp/def2-svp opt freq scrf=(smd,solvent=water)"
+    )
+    assert "jobs" in route and "keywords" in route and "sections" in route
+    kw_names = [kw[0].lower() for kw in route["keywords"]]
+    assert "opt" in kw_names and "freq" in kw_names
+
+    # 4. GJF parser
+    gjf_parsed = gdft.pgauss.parse_gjf(h2o_gjf)
+    assert len(gjf_parsed["jobs"]) == 1
+    assert gjf_parsed["jobs"][0]["charge"] == 0
+    assert gjf_parsed["jobs"][0]["multiplicity"] == 1
+
+    # 5. Formatted checkpoint (.fchk) parser in memory
+    fchk_text = (
+        "Water HF/STO-3G\n"
+        "SP        RHF                                                         STO-3G\n"
+        "Number of atoms                            I                3\n"
+        "Charge                                     I                0\n"
+        "Multiplicity                               I                1\n"
+        "Total Energy                               R    -7.496310991100000E+01\n"
+        "Atomic numbers                             I   N=           3\n"
+        "           8           1           1\n"
+    )
+    fchk = gdft.pgauss.parse_fchk(fchk_text)
+    assert fchk["Type"] == "SP"
+    assert fchk["Method"] == "RHF"
+    assert fchk["Basis"] == "STO-3G"
+    assert fchk["Number of atoms"] == 3
+    assert fchk["Total Energy"] == pytest.approx(-74.963109911, abs=1e-12)
+    assert fchk["Atomic numbers"] == [8, 1, 1]
+
+    # 6. Cube parser in memory
+    cube_text = (
+        "test cube\n"
+        "density\n"
+        "    1  0.000000  0.000000  0.000000\n"
+        "    2  0.500000  0.000000  0.000000\n"
+        "    2  0.000000  0.500000  0.000000\n"
+        "    2  0.000000  0.000000  0.500000\n"
+        "    1  1.000000  0.000000  0.000000  0.000000\n"
+        " 1.0 2.0 3.0 4.0 5.0 6.0\n"
+        " 7.0 8.0\n"
+    )
+    cube = gdft.pgauss.parse_cube(cube_text)
+    assert cube["atomic_numbers"] == [1]
+    assert cube["dimensions"] == [2, 2, 2]
+    assert cube["statistics"]["minimum"] == pytest.approx(1.0)
+    assert cube["statistics"]["maximum"] == pytest.approx(8.0)
