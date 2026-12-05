@@ -2,6 +2,7 @@
  * Oracle: gjf_next returns +1/-1, err[] non-empty on -1; ASan/UBSan must stay silent.
  * Seeds: curated human inputs x cross-products of the parity option universe. */
 #include "gjf.h"
+#include "pgauss.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -484,5 +485,183 @@ int main(int argc, char **argv) {
         }
     }
     printf("fuzz_gjf: %ld cases accept=%ld reject=%ld empty=%ld\n", n, naccept, nreject, nempty);
+
+    /* Structured mutation fuzzing: Z-matrices, ModRedundant/GIC, IOp(...), --Link1-- chains */
+    static const char *const ZMAT[] = {
+        "t\n\n0 1\nH\nH 1 R1\n\nR1=0.74\n",
+        "t\n\n0 1\nO\nH 1 rOH\nH 1 rOH 2 aHOH\n\nrOH 0.96\naHOH 104.5\n",
+        "t\n\n0 1\nC\nO 1 1.13\nH 1 1.10 2 121.0\nH 1 1.10 2 121.0 3 180.0\n",
+        "t\n\n0 1\nX\nH 1 0.5\nH 1 0.5 2 180.0\n",
+        "t\n\n0 1\nH\nH 1 R_UNDEF\n",
+        "t\n\n0 1\nH\nH 2 0.74\n",
+        "t\n\n0 1\nH\nH 1 -0.5\n",
+        "t\n\n0 1\nO\nH 1 0.96\nH 1 0.96 2 0.0\n",
+    };
+    static const char *const MODRED_GIC[] = {
+        "",
+        "\nB 1 2 F\n",
+        "\nB 1 2 S 3 0.1\nA 1 2 3 F\n",
+        "\nD 1 2 3 4 F\nX 1 F\n",
+        "\nR1=R(1,2) Freeze\nA1=A(1,2,3)\n",
+        "\nB 999 1000 F\n",
+        "\nR1=R(1,2)+R(2,3) Scan 4 0.05\n",
+        "\nGIC_BOGUS(((\n",
+    };
+    static const char *const IOPS[] = {
+        "",
+        " IOp(3/76=1000005000)",
+        " IOp(5/13=1,6/7=3)",
+        " IOp(3/74=-24)",
+        " IOp(99/99=-1)",
+        " IOp(3/)",
+        " IOp(/)",
+        " IOp(3/76=99999999999999999999)",
+    };
+    static const char *const ROUTE_TAIL[] = {
+        "#P HF/STO-3G Opt=ModRedundant",
+        "#P B3LYP/STO-3G Opt=GIC",
+        "#P HF/STO-3G SP",
+        "#P MP2/STO-3G Freq",
+        "#P HF/STO-3G SCRF=(IEFPCM,Solvent=Water)",
+    };
+
+    long nchain = 0, nchain_steps = 0;
+    long nstruct = n / 2 > 0 ? n / 2 : 500;
+    for (long i = 0; i < nstruct; i++) {
+        int steps_in_buf = 1 + (int)(rnd() % 3);
+        size_t pos = 0;
+        buf[0] = '\0';
+        for (int s = 0; s < steps_in_buf; s++) {
+            if (s > 0) {
+                int w = snprintf(buf + pos, sizeof(buf) - pos, "--Link1--\n");
+                if (w < 0 || pos + (size_t)w >= sizeof(buf))
+                    break;
+                pos += (size_t)w;
+            }
+            const char *l = LINK0[rnd() % (sizeof(LINK0) / sizeof(*LINK0))];
+            const char *r = ROUTE_TAIL[rnd() % (sizeof(ROUTE_TAIL) / sizeof(*ROUTE_TAIL))];
+            const char *iop = IOPS[rnd() % (sizeof(IOPS) / sizeof(*IOPS))];
+            const char *zm = ZMAT[rnd() % (sizeof(ZMAT) / sizeof(*ZMAT))];
+            const char *mr = MODRED_GIC[rnd() % (sizeof(MODRED_GIC) / sizeof(*MODRED_GIC))];
+            int w = snprintf(buf + pos, sizeof(buf) - pos, "%s%s%s\n\n%s%s\n", l, r, iop, zm, mr);
+            if (w < 0 || pos + (size_t)w >= sizeof(buf))
+                break;
+            pos += (size_t)w;
+        }
+        /* Apply random mutations (truncation, byte flip, paren corruption, CRLF) */
+        if (pos > 4) {
+            switch (rnd() % 6) {
+            case 0:
+                buf[rnd() % pos] = '\0';
+                break;
+            case 1:
+                buf[rnd() % pos] = (char)('!' + rnd() % 90);
+                break;
+            case 2:
+                buf[rnd() % pos] = '(';
+                break;
+            case 3:
+                buf[rnd() % pos] = ')';
+                break;
+            case 4:
+                for (size_t k = 0; k < pos && buf[k]; k++)
+                    if (buf[k] == '\n' && (rnd() & 1))
+                        buf[k] = '\r';
+                break;
+            default:
+                break;
+            }
+        }
+        const char *cur = buf;
+        for (int guard = 0; guard < 16; guard++) {
+            err[0] = 0;
+            int rc = gjf_next(&cur, &job, err, sizeof(err));
+            if (rc != 1 && rc != -1 && rc != 0) {
+                printf("CHAIN_BAD_RC %d seed=%ld\n", rc, i);
+                return 8;
+            }
+            if (rc == 1) {
+                nchain_steps++;
+                continue;
+            }
+            if (rc == -1 && !err[0]) {
+                printf("CHAIN_EMPTY_ERR seed=%ld\n", i);
+                return 8;
+            }
+            break;
+        }
+        nchain++;
+    }
+    printf("fuzz_chain_zmat_modred_iop: %ld jobs steps=%ld\n", nchain, nchain_steps);
+
+    /* pgauss C11 parser fuzzing: pg_parse_gjf, pg_route_*, pg_parse_log, pg_fchk_parse */
+    static const char *const LOG_SEEDS[] = {
+        " Entering Link 1\n #P HF/STO-3G SP\n SCF Done:  E(RHF) =  -74.963109911     A.U. after    6 cycles\n Normal termination of Gaussian 16\n",
+        " #P HF/STO-3G Freq\n Frequencies --   1700.1234   3800.5678   3900.9012\n Error termination via Lnk1e\n",
+        " 1\\1\\GINC-NODE\\SP\\RHF\\STO-3G\\H2\\USER\\01-Jan-2026\\0\\\\#P HF/STO-3G\\\\t\\\\0,1\\H,0,0,0\\H,0,0,0.74\\\\HF=-1.1167593\\\\@\n Normal termination\n",
+        " Center     Atomic                   Forces (Hartrees/Bohr)\n Number     Number              X              Y              Z\n -------------------------------------------------------------------\n      1        8           0.000000000    0.000000000    0.061451309\n",
+    };
+    static const char *const FCHK_SEEDS[] = {
+        "Water HF/STO-3G\nSP        RHF                                                         STO-3G\nNumber of atoms                            I                3\nCharge                                     I                0\nMultiplicity                               I                1\nTotal Energy                               R    -7.496310991100000E+01\nAtomic numbers                             I   N=           3\n           8           1           1\nCurrent cartesian coordinates              R   N=           9\n  0.0  0.0  0.22  0.0  1.43 -0.88  0.0 -1.43 -0.88\n",
+        "Bad FCHK\nSP RHF STO-3G\nAtomic numbers                             I   N=     -5\nTotal Energy                               R    NaN\n",
+        "Truncated\nOPT UB3LYP def2-SVP\nCurrent cartesian coordinates              R   N=      999999\n  1.0 2.0\n",
+    };
+    pg_arena *arena = pg_arena_new();
+    if (!arena) {
+        printf("PG_ARENA_NEW_FAILED\n");
+        return 9;
+    }
+    long npg = n / 2 > 0 ? n / 2 : 500;
+    for (long i = 0; i < npg; i++) {
+        pg_arena_reset(arena);
+        /* 1. pgauss GJF + route + modredundant + GIC */
+        const char *r = ROUTE[rnd() % (sizeof(ROUTE) / sizeof(*ROUTE))];
+        const char *m = ZMAT[rnd() % (sizeof(ZMAT) / sizeof(*ZMAT))];
+        const char *mr = MODRED_GIC[rnd() % (sizeof(MODRED_GIC) / sizeof(*MODRED_GIC))];
+        int p = snprintf(buf, sizeof(buf), "%s\n%s%s\n", r, m, mr);
+        if (p > 2 && p < (int)sizeof(buf)) {
+            if ((rnd() % 3) == 0)
+                buf[rnd() % p] = (char)('!' + rnd() % 90);
+            if ((rnd() % 4) == 0)
+                buf[rnd() % p] = '\0';
+            size_t blen = strlen(buf);
+            (void)pg_parse_gjf(arena, buf, blen);
+            (void)pg_input_routes(arena, buf);
+            (void)pg_route_keywords(arena, buf);
+            (void)pg_request(arena, buf);
+            (void)pg_route_sections(arena, buf);
+            (void)pg_modredundant_line(arena, mr, strlen(mr), 1);
+            (void)pg_gic_line(arena, mr, strlen(mr), 1);
+        }
+        /* 2. pgauss log parser */
+        const char *lg = LOG_SEEDS[rnd() % (sizeof(LOG_SEEDS) / sizeof(*LOG_SEEDS))];
+        p = snprintf(buf, sizeof(buf), "%s", lg);
+        if (p > 2 && p < (int)sizeof(buf)) {
+            if ((rnd() % 2) == 0)
+                buf[rnd() % p] = (char)(' ' + rnd() % 94);
+            if ((rnd() % 3) == 0)
+                buf[rnd() % p] = '\0';
+            (void)pg_parse_log(arena, buf, strlen(buf), NULL, NULL);
+        }
+        /* 3. pgauss fchk parser */
+        const char *fc = FCHK_SEEDS[rnd() % (sizeof(FCHK_SEEDS) / sizeof(*FCHK_SEEDS))];
+        p = snprintf(buf, sizeof(buf), "%s", fc);
+        if (p > 2 && p < (int)sizeof(buf)) {
+            if ((rnd() % 2) == 0)
+                buf[rnd() % p] = (char)(' ' + rnd() % 94);
+            if ((rnd() % 3) == 0)
+                buf[rnd() % p] = '\0';
+            pg_fchk *f = pg_fchk_parse(arena, buf, strlen(buf));
+            if (f) {
+                (void)pg_fchk_value(arena, f);
+                pg_geom geom;
+                (void)pg_fchk_geometry(f, &geom);
+                pg_vib vib;
+                (void)pg_fchk_vibrations(f, &vib);
+            }
+        }
+    }
+    pg_arena_free(arena);
+    printf("fuzz_pgauss: %ld iterations ok\n", npg);
     return 0;
 }
