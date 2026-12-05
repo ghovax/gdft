@@ -24,6 +24,10 @@
 typedef void (*wrk_fn)(void *ctx, int thread);
 
 static inline int gdft_blas_single_thr(void) {
+#ifdef __EMSCRIPTEN__
+    /* runtime.c BLAS checks !omp_in_parallel() and is automatically single-threaded inside OpenMP regions. */
+    return 1;
+#endif
     const char *v = getenv("VECLIB_MAXIMUM_THREADS");
     if (v && strcmp(v, "1") == 0)
         return 1;

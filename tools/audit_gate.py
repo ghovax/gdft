@@ -1640,8 +1640,8 @@ def check_td_kern_parallel(root: Path = ROOT) -> CheckResult:
     txt = (root / "src/drv/td/resp.c").read_text(encoding="utf-8", errors="replace")
     ok = (
         "schedule(dynamic, 1) reduction(| : c_err)" in txt
-        and "collapse(2) num_threads(nthreads)" in txt
-    )
+        or "schedule(dynamic, 1) if (nthreads > 1 && np > XC_CHUNK)" in txt
+    ) and "collapse(2) num_threads(nthreads)" in txt
     return CheckResult(
         "td_kern_parallel",
         "PASS" if ok else "FAIL",

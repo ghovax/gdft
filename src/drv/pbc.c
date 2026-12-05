@@ -2,6 +2,9 @@
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "priv.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 enum { PBC_MAXR = 27,
     PBC_MAXIT = 60 };
@@ -551,28 +554,53 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         }
 
         double e1 = 0.0, e2 = 0.0;
-#pragma omp parallel for num_threads(nth) schedule(static) reduction(+ : e1, e2) if (nth > 1 && nr * nn > 4096)
-        for (int m = 0; m < nr; m++) {
-            for (int64_t i = 0; i < n; i++) {
-                const double *restrict drow = D_R + m * nn + i * n;
-                const double *restrict hrow = H_R + m * nn + i * n;
-                double *restrict frow = F_R + m * nn + i * n;
-                const double *restrict jrow = JK_sup + i * nsup + m * n;
-                const double *restrict krow = JK_sup + nsup * nsup + i * nsup + m * n;
-                const double *restrict vrow = vxc_R ? vxc_R + m * nn + i * n : NULL;
-#pragma omp simd reduction(+ : e1, e2)
-                for (int64_t j = 0; j < n; j++) {
-                    const double jv = jrow[j];
-                    const double kv = hyb * krow[j];
-                    const double vv = vrow ? vrow[j] : 0.0;
-                    const double d = (double)drow[j], h = (double)hrow[j];
-                    const double fnew = h + jv - kv + vv;
-                    frow[j] = (double)((it == 1) ? fnew : 0.5 * (double)frow[j] + 0.5 * fnew);
-                    e1 += d * h;
-                    e2 += 0.5 * d * (jv - kv);
+        const int nth_e = (nth > 1 && nr * nn > 4096) ? nth : 1;
+        const gdft_mark emark = gdft_arena_mark();
+        double *e_t = gdft_take((size_t)(nth_e * 8) * sizeof(double));
+        if (e_t)
+            memset(e_t, 0, (size_t)(nth_e * 8) * sizeof(double));
+#pragma omp parallel num_threads(nth_e) if (nth_e > 1)
+        {
+            double le1 = 0.0, le2 = 0.0;
+#pragma omp for schedule(static)
+            for (int m = 0; m < nr; m++) {
+                for (int64_t i = 0; i < n; i++) {
+                    const double *restrict drow = D_R + m * nn + i * n;
+                    const double *restrict hrow = H_R + m * nn + i * n;
+                    double *restrict frow = F_R + m * nn + i * n;
+                    const double *restrict jrow = JK_sup + i * nsup + m * n;
+                    const double *restrict krow = JK_sup + nsup * nsup + i * nsup + m * n;
+                    const double *restrict vrow = vxc_R ? vxc_R + m * nn + i * n : NULL;
+#pragma omp simd reduction(+ : le1, le2)
+                    for (int64_t j = 0; j < n; j++) {
+                        const double jv = jrow[j];
+                        const double kv = hyb * krow[j];
+                        const double vv = vrow ? vrow[j] : 0.0;
+                        const double d = (double)drow[j], h = (double)hrow[j];
+                        const double fnew = h + jv - kv + vv;
+                        frow[j] = (double)((it == 1) ? fnew : 0.5 * (double)frow[j] + 0.5 * fnew);
+                        le1 += d * h;
+                        le2 += 0.5 * d * (jv - kv);
+                    }
                 }
             }
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            if (e_t) {
+                e_t[tid * 8] = le1;
+                e_t[tid * 8 + 1] = le2;
+            }
         }
+        if (e_t) {
+            for (int t = 0; t < nth_e; t++) {
+                e1 += e_t[t * 8];
+                e2 += e_t[t * 8 + 1];
+            }
+        }
+        gdft_arena_free(emark);
         /* Long-range 3D Ewald electrostatic correction for ionic/charged cells (vanishes for neutral atoms). */
         double e_lr = 0.0;
         if (n_tv == 3 && natm > 1) {

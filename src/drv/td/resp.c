@@ -107,12 +107,12 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const 
             continue;
         }
         int c_err = 0;
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) reduction(| : c_err) if (nthreads > 1 && np > XC_CHUNK)
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) if (nthreads > 1 && np > XC_CHUNK)
         for (int64_t h0 = 0; h0 < np; h0 += XC_CHUNK) {
             const gdft_mark wmark = gdft_arena_mark();
             double *work = gdft_take((size_t)(42 * XC_CHUNK) * sizeof(double));
             if (!work) {
-                c_err |= 1;
+                __atomic_store_n(&c_err, 1, __ATOMIC_RELAXED);
             } else {
                 double *pair = work + 35 * XC_CHUNK, *inv = pair + 2 * XC_CHUNK, *tau_c = inv + 3 * XC_CHUNK;
                 const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
@@ -124,7 +124,8 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const 
                     for (int s = 0; s < 3; s++)
                         inv[3 * p + s] = sigma[s * np + h0 + p];
                 }
-                c_err |= kern_chunk(f, c, len, pair, inv, tau ? tau_c : NULL, work, h0, k) != 0;
+                if (kern_chunk(f, c, len, pair, inv, tau ? tau_c : NULL, work, h0, k) != 0)
+                    __atomic_store_n(&c_err, 1, __ATOMIC_RELAXED);
             }
             gdft_arena_free(wmark);
         }
@@ -153,7 +154,7 @@ int td_kern_dir(const gdft_xcfxc *f, int64_t np, const double *rho, const double
     static const int SPIN[3][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 } };
     static const int SYM[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
     int status = 0;
-#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1) reduction(| : status)
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1)
     for (int64_t h0 = 0; h0 < np; h0 += XC_CHUNK) {
         const int64_t len = np - h0 < XC_CHUNK ? np - h0 : XC_CHUNK;
         const gdft_mark mark = gdft_arena_mark();
@@ -184,7 +185,7 @@ int td_kern_dir(const gdft_xcfxc *f, int64_t np, const double *rho, const double
                 ? gdft_xc_kxc_dir(f->handle[c], gga, len, r, sg, dr, ds, f->kxc[c], rr, rs, ss)
                 : gdft_xc_kxc_dir_fd(f->handle[c], gga, len, r, sg, dr, ds, f->fxc[c], rr, rs, ss);
             if (kst) {
-                status |= 1;
+                __atomic_store_n(&status, 1, __ATOMIC_RELAXED);
                 break;
             }
             const struct {

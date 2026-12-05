@@ -493,6 +493,11 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
     int done = dim == 0;
     double best_res = 1e30;
     int stag = 0, nref = 0;
+    int prog_last = 0;
+    if (!status && !done && c->job->on_freq && cnt > 0) {
+        c->job->on_freq(c->job->freq_ctx, 1, (int)cnt);
+        prog_last = 1;
+    }
     for (int it = 0; it < c->maxit && !done && !status; it++) {
         int64_t nact = 0;
         double max_rel = 0.0;
@@ -507,6 +512,15 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
             for (int64_t e = 0; e < dim; e++)
                 cand[nact * dim + e] = left[k * dim + e] / tol_k;
             nact++;
+        }
+        if (c->job->on_freq && cnt > 0) {
+            int conv = (int)(cnt - nact);
+            if (nact > 0 && it > 0 && conv <= prog_last && prog_last < (int)cnt - 1)
+                conv = prog_last + 1;
+            if (conv > prog_last) {
+                c->job->on_freq(c->job->freq_ctx, conv, (int)cnt);
+                prog_last = conv;
+            }
         }
         if (!nact)
             break;
@@ -648,6 +662,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     GDFT_SPAN_FN("drv");
     gdft_skel sk = { 0 };
     cphf_t c;
+    if (job->on_freq)
+        job->on_freq(job->freq_ctx, 0, 3 * m->natm + 3);
     if (gdft_skel_make(&sk, w, job, m, grid))
         return -1;
     int status = cphf_init(&c, w, job, m, grid, 3 * m->natm + 3);

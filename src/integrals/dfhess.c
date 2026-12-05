@@ -561,14 +561,16 @@ int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int
             }
             if (blas->set_threads)
                 blas->set_threads(1);
-#pragma omp parallel num_threads(par_blas_thr) reduction(| : failed)
+#pragma omp parallel num_threads(par_blas_thr)
             {
                 GDFT_SPAN_WORK("ints");
                 double *part = gdft_scr(0, (size_t)np * sizeof(double));
-                failed = !part;
+                const int local_fail = !part;
+                if (local_fail)
+                    __atomic_store_n(&failed, 1, __ATOMIC_RELAXED);
 #pragma omp for schedule(guided)
                 for (int64_t x = 0; x < nx; x++) {
-                    if (failed)
+                    if (local_fail)
                         continue;
                     const int64_t atom = x / 3, axis = x % 3;
                     double *ux = u + x * np;

@@ -738,7 +738,7 @@ void g16_on_freq(void *ctx, int done, int total) {
 #ifdef __EMSCRIPTEN__
     rw_on_freq_js(t->nstep + 1, done, total);
 #else
-    if (t && t->out && t->in && t->in->level == GJF_VERBOSE && total > 0) {
+    if (t && t->out && t->in && t->in->level == GJF_VERBOSE && total > 0 && done > 0) {
         if (done == 1)
             fprintf(t->out, " (Enter %s/l1002.exe)\n", t->exe ? t->exe : "g16");
         fprintf(t->out, " CPHF perturbation %4d / %4d completed.\n", done, total);
