@@ -756,7 +756,7 @@ def test_cc_fno_isdf_dlpno_pyscf(g16_bin: str) -> None:
     mf = pyscf_scf.RHF(mol).density_fit(auxbasis="def2-svp-ri")
     mf.conv_tol = 1e-11
     mf.kernel()
-    mycc = pyscf_cc.CCSD(mf)
+    mycc = pyscf_cc.CCSD(mf, frozen=1)
     mycc.conv_tol = 1e-10
     mycc.kernel()
     e_ccsd_ref = float(mycc.e_corr)
@@ -766,7 +766,9 @@ def test_cc_fno_isdf_dlpno_pyscf(g16_bin: str) -> None:
         r"FNO H2O/def2-SVP.*canon_CCSD=([+-]?\d+\.\d+).*canon_CCSD\(T\)=([+-]?\d+\.\d+)",
         out,
     )
-    assert m_can is not None, f"missing FNO H2O/def2-SVP output in test_drv_cc:\n{out[-1000:]}"
+    assert m_can is not None, (
+        f"missing FNO H2O/def2-SVP output in test_drv_cc:\n{out[-1000:]}"
+    )
     e_can_ccsd = float(m_can.group(1))
     e_can_ccsdt = float(m_can.group(2))
     assert abs(e_can_ccsd - e_ccsd_ref) < 5e-4, (

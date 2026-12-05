@@ -103,7 +103,7 @@ def test_pyscf_oracle_optional() -> None:
         verbose=0,
     )
     mf = scf.RHF(mol).density_fit(auxbasis="cc-pvdz-ri").run()
-    pt = mp.DFMP2(mf).set(frozen=1).run()
+    pt = mp.MP2(mf, frozen=1).density_fit(auxbasis="cc-pvdz-ri").run()
     assert math.isfinite(pt.e_corr) and pt.e_corr < -0.15
 
 
