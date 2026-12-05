@@ -520,8 +520,23 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_grid cosx_grid = { 0 };
     gdft_cosx cosx = { 0 };
     gdft_marij marij = { 0 };
-    const int use_marij = (!job->ref && dfb && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
-        && !gdft_fmm_marij_init(&marij, m.natm, m.xyz_f, NULL, 4) && marij.n_far_pairs > 0);
+    const int use_marij = (!job->ref && dfb && !dctx.pack && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
+        && !gdft_fmm_marij_init(&marij, m.natm, m.xyz_f, NULL, 8) && marij.n_far_pairs > 0);
+    int64_t *marij_aux_atm = NULL, *marij_ao_atm = NULL;
+    if (use_marij && dctx.nfit > 0) {
+        marij_aux_atm = calloc((size_t)dctx.nfit, sizeof(int64_t));
+        marij_ao_atm = calloc((size_t)n, sizeof(int64_t));
+        if (marij_ao_atm)
+            for (int64_t mu = 0; mu < n; mu++)
+                marij_ao_atm[mu] = m.sh_atm[m.ao_sh[mu]];
+        if (marij_aux_atm) {
+            for (int64_t sh = 0; sh < dctx.nsh; sh++) {
+                const int64_t at = (int64_t)dctx.bas[sh * 8 + 0];
+                for (int64_t p = dctx.offs[sh]; p < dctx.offs[sh + 1] && p < dctx.nfit; p++)
+                    marij_aux_atm[p] = at;
+            }
+        }
+    }
     if (use_cosx) {
         gdft_grid_cosx_init(&cosx_grid, &m, nthreads);
         if (gdft_cosx_init(&cosx, &bl, ci, &m.xc_basis, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
@@ -637,7 +652,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             }
             if (do_inc) {
                 if (dd_max > 1e-14) {
-                    gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, inc_dD, 1, NULL, inc_dJ, nthreads);
+                    if (use_marij && marij_aux_atm && marij_ao_atm)
+                        gdft_fmm_marij_coul_apply(&marij, &bl, n, dctx.nfit, dfb, marij_ao_atm, marij_aux_atm, S_d, inc_dD, nthreads, inc_dJ);
+                    else
+                        gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, inc_dD, 1, NULL, inc_dJ, nthreads);
 #pragma omp simd
                     for (int64_t i = 0; i < nn; i++)
                         jk_d[i] = inc_J[i] + inc_dJ[i];
@@ -648,7 +666,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 memcpy(inc_J, jk_d, (size_t)nn * sizeof(double));
                 inc_steps++;
             } else {
-                gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
+                if (use_marij && marij_aux_atm && marij_ao_atm)
+                    gdft_fmm_marij_coul_apply(&marij, &bl, n, dctx.nfit, dfb, marij_ao_atm, marij_aux_atm, S_d, Dt_d, nthreads, jk_d);
+                else
+                    gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
                 if (inc_Dt && inc_J) {
                     memcpy(inc_Dt, Dt_d, (size_t)nn * sizeof(double));
                     memcpy(inc_J, jk_d, (size_t)nn * sizeof(double));
@@ -1570,7 +1591,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     free(B_d);
     gdft_pg_soao_free(&soao);
     if (use_marij || marij.natm > 0)
-        gdft_fmm_marij_free(&marij);
+        free(marij_aux_atm);
+    free(marij_ao_atm);
+    gdft_fmm_marij_free(&marij);
     if (use_cosx) {
         gdft_cosx_free(&cosx);
         gdft_grid_free(&cosx_grid);

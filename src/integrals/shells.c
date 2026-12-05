@@ -1410,3 +1410,80 @@ void gdft_shell_extents(const int *atm, int64_t natm, const int *bas, int64_t nb
         }
     }
 }
+
+/* LinK (Ochsenfeld-White-Head-Gordon 1998) shell-pair screened exchange matrix build:
+ * Screens quartets by Q_{mu,la} * Q_{nu,si} * max(|D_{la,si}|) >= tol and partitions output
+ * rows mu lock-free across OpenMP threads. */
+int gdft_link_k(int64_t n, int64_t nsh, const int64_t *sh_off, const double *schwarz,
+    const double *eri_4c, const double *D, double tol, int nthreads, double *K_out, int64_t *n_eval_out) {
+    GDFT_SPAN_FN("shells");
+    if (!sh_off || !schwarz || !eri_4c || !D || !K_out || n <= 0 || nsh <= 0)
+        return -1;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    const gdft_mark mark = gdft_arena_mark();
+    /* Precompute shell-block max |D[la_sh, si_sh]| */
+    double *dsh_max = gdft_take_zeros((size_t)(nsh * nsh) * sizeof(double));
+    for (int64_t sl = 0; sl < nsh; sl++) {
+        for (int64_t ss = 0; ss < nsh; ss++) {
+            double mx = 0.0;
+            for (int64_t la = sh_off[sl]; la < sh_off[sl + 1]; la++)
+                for (int64_t si = sh_off[ss]; si < sh_off[ss + 1]; si++) {
+                    const double v = fabs(D[la * n + si]);
+                    if (v > mx)
+                        mx = v;
+                }
+            dsh_max[sl * nsh + ss] = mx;
+        }
+    }
+    /* Per-shell row max_si (dsh_max[sl, ss] * Q[sn, ss]) for O(1) outer screening */
+    double *d_row_max = gdft_take_zeros((size_t)nsh * sizeof(double));
+    for (int64_t sl = 0; sl < nsh; sl++) {
+        double mx = 0.0;
+        for (int64_t ss = 0; ss < nsh; ss++)
+            if (dsh_max[sl * nsh + ss] > mx)
+                mx = dsh_max[sl * nsh + ss];
+        d_row_max[sl] = mx;
+    }
+
+    memset(K_out, 0, (size_t)(n * n) * sizeof(double));
+    const int nth = nthreads > 0 ? nthreads : 1;
+    int64_t eval_cnt = 0;
+    const int64_t n2 = n * n, n3 = n2 * n;
+
+    #pragma omp parallel for schedule(dynamic, 1) reduction(+:eval_cnt) num_threads(nth) if(nth > 1 && nsh >= 8)
+    for (int64_t sm = 0; sm < nsh; sm++) {
+        for (int64_t sn = sm; sn < nsh; sn++) {
+            for (int64_t sl = 0; sl < nsh; sl++) {
+                const double q_ml = schwarz[sm * nsh + sl];
+                if (q_ml * d_row_max[sl] < eps)
+                    continue;
+                for (int64_t ss = 0; ss < nsh; ss++) {
+                    const double d_ls = dsh_max[sl * nsh + ss];
+                    const double q_ns = schwarz[sn * nsh + ss];
+                    if (q_ml * q_ns * d_ls < eps)
+                        continue;
+                    eval_cnt++;
+                    for (int64_t mu = sh_off[sm]; mu < sh_off[sm + 1]; mu++) {
+                        for (int64_t nu = (sn == sm ? mu : sh_off[sn]); nu < sh_off[sn + 1]; nu++) {
+                            double acc = 0.0;
+                            for (int64_t la = sh_off[sl]; la < sh_off[sl + 1]; la++) {
+                                const double *e_base = eri_4c + mu * n3 + la * n2 + nu * n;
+                                const double *d_base = D + la * n;
+                                for (int64_t si = sh_off[ss]; si < sh_off[ss + 1]; si++)
+                                    acc += e_base[si] * d_base[si];
+                            }
+                            K_out[mu * n + nu] += acc;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = i + 1; j < n; j++)
+            K_out[j * n + i] = K_out[i * n + j];
+    if (n_eval_out)
+        *n_eval_out = eval_cnt;
+    gdft_arena_free(mark);
+    return 0;
+}

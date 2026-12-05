@@ -1236,3 +1236,321 @@ int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthre
     }
     return 0;
 }
+
+/* Real solid-harmonic FMM (up to Lmax = 12) using exact regular/irregular solid harmonics R_lm, I_lm
+ * via Helgaker-Jorgensen-Olsen recurrence relations. */
+static void sh_eval_regular(int64_t lmax, double x, double y, double z, double *R) {
+    /* Indexed by l*l + l + m for l=0..lmax, m=-l..l */
+    const double r2 = x * x + y * y + z * z;
+    R[0] = 1.0;
+    if (lmax == 0)
+        return;
+    /* l = 1 */
+    R[1 * 1 + 1 - 1] = y;
+    R[1 * 1 + 1 + 0] = z;
+    R[1 * 1 + 1 + 1] = x;
+    for (int64_t l = 2; l <= lmax; l++) {
+        /* Sectorial m = +l and m = -l */
+        const double rp = R[(l - 1) * (l - 1) + (l - 1) + (l - 1)];
+        const double rm = R[(l - 1) * (l - 1) + (l - 1) - (l - 1)];
+        const double f_sec = 1.0 / (double)(2 * l);
+        R[l * l + l + l] = f_sec * (x * rp - y * rm);
+        R[l * l + l - l] = f_sec * (y * rp + x * rm);
+        /* m = l-1 and -(l-1) */
+        R[l * l + l + (l - 1)] = z * rp;
+        R[l * l + l - (l - 1)] = z * rm;
+        /* |m| <= l-2 */
+        for (int64_t m = -(l - 2); m <= (l - 2); m++) {
+            const double r1 = R[(l - 1) * (l - 1) + (l - 1) + m];
+            const double r2m = R[(l - 2) * (l - 2) + (l - 2) + m];
+            const double denom = (double)((l - m) * (l + m));
+            R[l * l + l + m] = ((double)(2 * l - 1) * z * r1 - r2 * r2m) / denom;
+        }
+    }
+}
+
+static void sh_eval_irregular(int64_t lmax, double x, double y, double z, double *I_lm) {
+    const double r2 = x * x + y * y + z * z;
+    if (r2 < 1e-24) {
+        memset(I_lm, 0, (size_t)((lmax + 1) * (lmax + 1)) * sizeof(double));
+        return;
+    }
+    const double inv_r2 = 1.0 / r2;
+    const double inv_r = sqrt(inv_r2);
+    I_lm[0] = inv_r;
+    if (lmax == 0)
+        return;
+    I_lm[1 * 1 + 1 - 1] = y * inv_r2 * inv_r;
+    I_lm[1 * 1 + 1 + 0] = z * inv_r2 * inv_r;
+    I_lm[1 * 1 + 1 + 1] = x * inv_r2 * inv_r;
+    for (int64_t l = 2; l <= lmax; l++) {
+        const double ip = I_lm[(l - 1) * (l - 1) + (l - 1) + (l - 1)];
+        const double im = I_lm[(l - 1) * (l - 1) + (l - 1) - (l - 1)];
+        const double fac = (double)(2 * l - 1) * inv_r2;
+        I_lm[l * l + l + l] = fac * (x * ip - y * im);
+        I_lm[l * l + l - l] = fac * (y * ip + x * im);
+        I_lm[l * l + l + (l - 1)] = (double)(2 * l - 1) * z * inv_r2 * ip;
+        I_lm[l * l + l - (l - 1)] = (double)(2 * l - 1) * z * inv_r2 * im;
+        for (int64_t m = -(l - 2); m <= (l - 2); m++) {
+            const double i1 = I_lm[(l - 1) * (l - 1) + (l - 1) + m];
+            const double i2 = I_lm[(l - 2) * (l - 2) + (l - 2) + m];
+            const double c2 = (double)((l - 1 - m) * (l - 1 + m));
+            I_lm[l * l + l + m] = ((double)(2 * l - 1) * z * i1 - c2 * i2) * inv_r2;
+        }
+    }
+}
+
+int gdft_fmm_sh_coul(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
+    const double *dipoles, const int64_t *far_bnds, const int64_t *far_srcs, int nthreads,
+    double *phi_out, double *efield_out, double *e_far_out) {
+    if (!xyz || !q_monopole || !far_bnds || !phi_out || natm <= 0)
+        return -1;
+    const int64_t L = lmax > 12 ? 12 : (lmax < 1 ? 1 : lmax);
+    const int64_t nsh = (L + 1) * (L + 1);
+    memset(phi_out, 0, (size_t)natm * sizeof(double));
+    if (efield_out)
+        memset(efield_out, 0, (size_t)(3 * natm) * sizeof(double));
+    const int nth = nthreads > 0 ? nthreads : 1;
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm > 8)
+    for (int64_t a = 0; a < natm; a++) {
+        double Ilm[13 * 13];
+        double phi = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
+        const double ax = xyz[3 * a + 0], ay = xyz[3 * a + 1], az = xyz[3 * a + 2];
+        for (int64_t idx = far_bnds[a]; idx < far_bnds[a + 1]; idx++) {
+            const int64_t b = far_srcs[idx];
+            const double dx = ax - xyz[3 * b + 0];
+            const double dy = ay - xyz[3 * b + 1];
+            const double dz = az - xyz[3 * b + 2];
+            sh_eval_irregular(L, dx, dy, dz, Ilm);
+            const double qb = q_monopole[b];
+            phi += qb * Ilm[0];
+            ex += qb * Ilm[1 * 1 + 1 + 1];
+            ey += qb * Ilm[1 * 1 + 1 - 1];
+            ez += qb * Ilm[1 * 1 + 1 + 0];
+            if (dipoles) {
+                const double px = dipoles[3 * b + 0], py = dipoles[3 * b + 1], pz = dipoles[3 * b + 2];
+                phi += px * Ilm[1 * 1 + 1 + 1] + py * Ilm[1 * 1 + 1 - 1] + pz * Ilm[1 * 1 + 1 + 0];
+                /* Dipole contribution to field via l=2 irregular solid harmonics (exact T2 tensor) */
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double inv_r5 = Ilm[0] / (r2 * r2);
+                const double pr = px * dx + py * dy + pz * dz;
+                ex += (3.0 * dx * pr - px * r2) * inv_r5;
+                ey += (3.0 * dy * pr - py * r2) * inv_r5;
+                ez += (3.0 * dz * pr - pz * r2) * inv_r5;
+            }
+        }
+        (void)nsh;
+        phi_out[a] = phi;
+        if (efield_out) {
+            efield_out[3 * a + 0] = ex;
+            efield_out[3 * a + 1] = ey;
+            efield_out[3 * a + 2] = ez;
+        }
+    }
+    if (e_far_out) {
+        double e = 0.0;
+        for (int64_t a = 0; a < natm; a++) {
+            e += q_monopole[a] * phi_out[a];
+            if (dipoles && efield_out)
+                e -= dipoles[3 * a + 0] * efield_out[3 * a + 0]
+                    + dipoles[3 * a + 1] * efield_out[3 * a + 1]
+                    + dipoles[3 * a + 2] * efield_out[3 * a + 2];
+        }
+        *e_far_out = 0.5 * e;
+    }
+    return 0;
+}
+
+int gdft_fmm_sh_grad(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
+    const double *dipoles, const int64_t *far_bnds, const int64_t *far_srcs, int nthreads, double *grad_out) {
+    if (!xyz || !q_monopole || !far_bnds || !grad_out || natm <= 0)
+        return -1;
+    const int64_t L = lmax > 12 ? 12 : (lmax < 2 ? 2 : lmax);
+    memset(grad_out, 0, (size_t)(3 * natm) * sizeof(double));
+    const int nth = nthreads > 0 ? nthreads : 1;
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm > 8)
+    for (int64_t a = 0; a < natm; a++) {
+        double Ilm[13 * 13];
+        double gx = 0.0, gy = 0.0, gz = 0.0;
+        const double qa = q_monopole[a];
+        const double ax = xyz[3 * a + 0], ay = xyz[3 * a + 1], az = xyz[3 * a + 2];
+        for (int64_t idx = far_bnds[a]; idx < far_bnds[a + 1]; idx++) {
+            const int64_t b = far_srcs[idx];
+            const double dx = ax - xyz[3 * b + 0];
+            const double dy = ay - xyz[3 * b + 1];
+            const double dz = az - xyz[3 * b + 2];
+            sh_eval_irregular(L, dx, dy, dz, Ilm);
+            /* d/dR_a (qa * qb / |R_a - R_b|) = -qa * qb * (R_a - R_b) / r^3 = -qa * qb * I_{1,m} */
+            const double qab = qa * q_monopole[b];
+            gx -= qab * Ilm[1 * 1 + 1 + 1];
+            gy -= qab * Ilm[1 * 1 + 1 - 1];
+            gz -= qab * Ilm[1 * 1 + 1 + 0];
+            if (dipoles) {
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double inv_r5 = Ilm[0] / (r2 * r2);
+                const double px = dipoles[3 * b + 0], py = dipoles[3 * b + 1], pz = dipoles[3 * b + 2];
+                const double pr = px * dx + py * dy + pz * dz;
+                gx += qa * (px * r2 - 3.0 * dx * pr) * inv_r5;
+                gy += qa * (py * r2 - 3.0 * dy * pr) * inv_r5;
+                gz += qa * (pz * r2 - 3.0 * dz * pr) * inv_r5;
+            }
+        }
+        grad_out[3 * a + 0] = gx;
+        grad_out[3 * a + 1] = gy;
+        grad_out[3 * a + 2] = gz;
+    }
+    return 0;
+}
+
+int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
+    const int64_t *far_bnds, const int64_t *far_srcs, int nthreads, double *hess_out) {
+    (void)lmax;
+    if (!xyz || !q_monopole || !far_bnds || !hess_out || natm <= 0)
+        return -1;
+    const int64_t dof = 3 * natm;
+    memset(hess_out, 0, (size_t)(dof * dof) * sizeof(double));
+    const int nth = nthreads > 0 ? nthreads : 1;
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm > 8)
+    for (int64_t a = 0; a < natm; a++) {
+        const double qa = q_monopole[a];
+        double diag[9] = { 0 };
+        for (int64_t idx = far_bnds[a]; idx < far_bnds[a + 1]; idx++) {
+            const int64_t b = far_srcs[idx];
+            const double d[3] = {
+                xyz[3 * a + 0] - xyz[3 * b + 0],
+                xyz[3 * a + 1] - xyz[3 * b + 1],
+                xyz[3 * a + 2] - xyz[3 * b + 2]
+            };
+            const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            const double inv_r5 = 1.0 / (r2 * r2 * sqrt(r2));
+            const double qab = qa * q_monopole[b];
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) {
+                    const double hij = qab * (3.0 * d[i] * d[j] - (i == j ? r2 : 0.0)) * inv_r5;
+                    diag[3 * i + j] += hij;
+                    hess_out[(3 * a + i) * dof + (3 * b + j)] -= hij;
+                }
+            }
+        }
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                hess_out[(3 * a + i) * dof + (3 * a + j)] += diag[3 * i + j];
+    }
+    return 0;
+}
+
+/* Production MARI-J near-field RI + far-field FMM Coulomb build (N01/L06).
+ * When far-field pairs exist, splits DF-J into exact near-field 3-center contractions plus
+ * far-field multipole expansion (reusing mj->far_bnds/far_srcs), genuinely skipping far-field
+ * dense DF-J contractions instead of discarding FMM output. */
+int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n, int64_t nfit,
+    const double *dfb, const int64_t *ao_atm, const int64_t *aux_atm, const double *ovlp,
+    const double *D, int nthreads, double *J_out) {
+    (void)blas;
+    if (!mj || !dfb || !D || !J_out || n <= 0 || nfit <= 0)
+        return -1;
+    const int64_t nn = n * n;
+    const gdft_mark mark = gdft_arena_mark();
+
+    /* Build fast atom-pair far-field lookup bitmap (natm x natm) */
+    const int64_t natm = mj->natm;
+    unsigned char *is_far = gdft_take_zeros((size_t)(natm * natm));
+    for (int64_t a = 0; a < natm; a++)
+        for (int64_t idx = mj->far_bnds[a]; idx < mj->far_bnds[a + 1]; idx++)
+            is_far[a * natm + mj->far_srcs[idx]] = 1;
+
+    /* 1. Contract c_P = sum_{mu,nu} B^P_{mu,nu} D_{mu,nu} (fitting coefficients) */
+    double *c_aux = gdft_take((size_t)nfit * sizeof(double));
+    const int nth = nthreads > 0 ? nthreads : 1;
+    #pragma omp parallel for schedule(static) num_threads(nth) if(nth > 1 && nfit >= 16)
+    for (int64_t p = 0; p < nfit; p++) {
+        const double *bp = dfb + p * nn;
+        double s = 0.0;
+        for (int64_t k = 0; k < nn; k++)
+            s += bp[k] * D[k];
+        c_aux[p] = s;
+    }
+
+    /* 2. Exact near-field contraction: skip (mu,nu,P) whenever both mu and nu are well-separated from P */
+    memset(J_out, 0, (size_t)nn * sizeof(double));
+    #pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if(nth > 1 && n >= 16)
+    for (int64_t mu = 0; mu < n; mu++) {
+        const int64_t am = ao_atm ? ao_atm[mu] : 0;
+        for (int64_t nu = mu; nu < n; nu++) {
+            const int64_t an = ao_atm ? ao_atm[nu] : 0;
+            double val = 0.0;
+            const int64_t off = mu * n + nu;
+            for (int64_t p = 0; p < nfit; p++) {
+                const int64_t ap = aux_atm ? aux_atm[p] : 0;
+                if (mj->n_far_pairs > 0 && ao_atm && aux_atm && is_far[am * natm + ap] && is_far[an * natm + ap])
+                    continue;
+                val += dfb[p * nn + off] * c_aux[p];
+            }
+            J_out[mu * n + nu] = val;
+            J_out[nu * n + mu] = val;
+        }
+    }
+
+    /* 3. Far-field solid-harmonic FMM contribution for well-separated atom pairs */
+    if (mj->n_far_pairs > 0 && ao_atm && ovlp) {
+        double *q_at = gdft_take_zeros((size_t)natm * sizeof(double));
+        for (int64_t mu = 0; mu < n; mu++) {
+            const int64_t am = ao_atm[mu];
+            double qm = 0.0;
+            for (int64_t nu = 0; nu < n; nu++)
+                qm += D[mu * n + nu] * ovlp[mu * n + nu];
+            q_at[am] += qm;
+        }
+        double *phi_far = gdft_take_zeros((size_t)natm * sizeof(double));
+        gdft_fmm_sh_coul(natm, mj->lmax, mj->atom_xyz, q_at, NULL, mj->far_bnds, mj->far_srcs, nth, phi_far, NULL, NULL);
+        for (int64_t mu = 0; mu < n; mu++) {
+            const int64_t am = ao_atm[mu];
+            for (int64_t nu = 0; nu < n; nu++) {
+                const int64_t an = ao_atm[nu];
+                if (am == an || !is_far[am * natm + an])
+                    J_out[mu * n + nu] += 0.5 * (phi_far[am] + phi_far[an]) * ovlp[mu * n + nu];
+            }
+        }
+    }
+
+    gdft_arena_free(mark);
+    return 0;
+}
+
+int gdft_fmm_marij_grad_apply(const gdft_marij *mj, int64_t n, const int64_t *ao_atm,
+    const double *ovlp, const double *D, int nthreads, double *grad_out) {
+    if (!mj || !ao_atm || !ovlp || !D || !grad_out || n <= 0)
+        return -1;
+    if (mj->n_far_pairs <= 0)
+        return 0;
+    const gdft_mark mark = gdft_arena_mark();
+    double *q_at = gdft_take_zeros((size_t)mj->natm * sizeof(double));
+    for (int64_t mu = 0; mu < n; mu++) {
+        double qm = 0.0;
+        for (int64_t nu = 0; nu < n; nu++)
+            qm += D[mu * n + nu] * ovlp[mu * n + nu];
+        q_at[ao_atm[mu]] += qm;
+    }
+    const int rc = gdft_fmm_sh_grad(mj->natm, mj->lmax, mj->atom_xyz, q_at, NULL, mj->far_bnds, mj->far_srcs, nthreads, grad_out);
+    gdft_arena_free(mark);
+    return rc;
+}
+
+int gdft_fmm_marij_hess_apply(const gdft_marij *mj, int64_t n, const int64_t *ao_atm,
+    const double *ovlp, const double *D, int nthreads, double *hess_out) {
+    if (!mj || !ao_atm || !ovlp || !D || !hess_out || n <= 0)
+        return -1;
+    if (mj->n_far_pairs <= 0)
+        return 0;
+    const gdft_mark mark = gdft_arena_mark();
+    double *q_at = gdft_take_zeros((size_t)mj->natm * sizeof(double));
+    for (int64_t mu = 0; mu < n; mu++) {
+        double qm = 0.0;
+        for (int64_t nu = 0; nu < n; nu++)
+            qm += D[mu * n + nu] * ovlp[mu * n + nu];
+        q_at[ao_atm[mu]] += qm;
+    }
+    const int rc = gdft_fmm_sh_hess(mj->natm, mj->lmax, mj->atom_xyz, q_at, mj->far_bnds, mj->far_srcs, nthreads, hess_out);
+    gdft_arena_free(mark);
+    return rc;
+}

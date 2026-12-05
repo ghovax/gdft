@@ -449,6 +449,25 @@ int gdft_fmm_marij_coul(const gdft_marij *mj, const double *atom_moms, int nthre
 int gdft_fmm_marij_grad(const gdft_marij *mj, const double *atom_moms, int nthreads, double *grad_far);
 int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthreads, double *hess_far);
 
+
+/* Solid-harmonic FMM (Lmax <= 12) for well-separated far-field point/multipole interactions and derivatives. */
+int gdft_fmm_sh_coul(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
+    const double *dipoles, const int64_t *far_bnds, const int64_t *far_srcs, int nthreads,
+    double *phi_out, double *efield_out, double *e_far_out);
+int gdft_fmm_sh_grad(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
+    const double *dipoles, const int64_t *far_bnds, const int64_t *far_srcs, int nthreads, double *grad_out);
+int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
+    const int64_t *far_bnds, const int64_t *far_srcs, int nthreads, double *hess_out);
+
+/* Production MARI-J near-field RI + far-field FMM Coulomb build replacing dense far-field DF-J. */
+int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n, int64_t nfit,
+    const double *dfb, const int64_t *ao_atm, const int64_t *aux_atm, const double *ovlp,
+    const double *D, int nthreads, double *J_out);
+int gdft_fmm_marij_grad_apply(const gdft_marij *mj, int64_t n, const int64_t *ao_atm,
+    const double *ovlp, const double *D, int nthreads, double *grad_out);
+int gdft_fmm_marij_hess_apply(const gdft_marij *mj, int64_t n, const int64_t *ao_atm,
+    const double *ovlp, const double *D, int nthreads, double *hess_out);
+
 #ifdef __cplusplus
 }
 #endif

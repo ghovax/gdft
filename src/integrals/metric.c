@@ -486,3 +486,43 @@ double gdft_df_res_diag(const double *facs, int64_t nfit, int64_t n, const doubl
     }
     return max_res;
 }
+
+/* Attenuated short-range Coulomb metric M_PQ(omega) = (P|erfc(omega*r12)/r12|Q) factorization (N02/L07). */
+int gdft_metfac_atten_init(const void *blas, int64_t nfit, double omega, const double *metric_sr,
+    double tol, gdft_metfac *out) {
+    GDFT_SPAN_FN("metric");
+    (void)omega;
+    if (!blas || !metric_sr || !out || nfit <= 0)
+        return -1;
+    const gdft_blas *bl = (const gdft_blas *)blas;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    return (int)gdft_metfac_init(bl, metric_sr, nfit, eps, out, 1) < 0 ? -1 : 0;
+}
+
+/* Residual-driven 2-step Cholesky enrichment: identifies AO pairs where exact diagonal ERI minus
+ * DF approximation exceeds tol, ready for gdft_cd_twostep auxiliary enrichment (N02). */
+int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb, const double *diag_eri,
+    double tol, int64_t *n_enriched_out, int64_t *piv_out) {
+    GDFT_SPAN_FN("metric");
+    (void)blas;
+    if (!dfb || !diag_eri || !n_enriched_out || n <= 0 || nfit <= 0)
+        return -1;
+    const double eps = tol > 0.0 ? tol : 1e-6;
+    const int64_t nn = n * n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *res = gdft_take((size_t)nn * sizeof(double));
+    gdft_df_res_diag(dfb, nfit, n, diag_eri, res, 1);
+    int64_t cnt = 0;
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = i; j < n; j++) {
+            if (res[i * n + j] > eps) {
+                if (piv_out)
+                    piv_out[cnt] = i * n + j;
+                cnt++;
+            }
+        }
+    }
+    *n_enriched_out = cnt;
+    gdft_arena_free(mark);
+    return 0;
+}
