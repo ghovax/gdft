@@ -3,7 +3,9 @@ function gdftWebgpuWorkerMain() {
     'use strict';
     let ctrlI32, ctrlF64, ctrlU8, cmdU32, dataU8;
     let device = null;
+    let shaderMod = null;
     let pipelines = {};
+    let uploadScratch = null;
     let buffers = new Map();
     let dummyBuf = null;
     let dotPartialsBuf = null;
@@ -70,6 +72,8 @@ function gdftWebgpuWorkerMain() {
             if (device) device.destroy();
         } catch {}
         pipelines = {};
+        shaderMod = null;
+        uploadScratch = null;
         dummyBuf = null; dotPartialsBuf = null; uniformSlab = null; stagingBuf = null; stagingCap = 0;
         mp2OsBuf = null; mp2SsBuf = null; mp2Cap = 0; device = null;
     }
@@ -93,27 +97,17 @@ function gdftWebgpuWorkerMain() {
             if (lim.maxStorageBuffersPerShaderStage) reqLimits.maxStorageBuffersPerShaderStage = Math.min(lim.maxStorageBuffersPerShaderStage, 12);
 
             device = await adapter.requestDevice({ requiredLimits: reqLimits });
-            const mod = device.createShaderModule({ code: wgsl });
-            const ci = await mod.getCompilationInfo();
+            shaderMod = device.createShaderModule({ code: wgsl });
+            const ci = await shaderMod.getCompilationInfo();
             const errs = ci.messages.filter((m) => m.type === 'error');
             if (errs.length) {
                 throw new Error('WGSL compile error: ' + errs.map((e) => 'L' + e.lineNum + ': ' + e.message).join('; '));
             }
-
-            const names = [
-                'gdft_sgemm_tiled', 'gdft_sgemm_vec4',
-                'gdft_axpy', 'gdft_scale', 'gdft_hadamard', 'gdft_inv_sqrt', 'gdft_reduce_dot',
-                'gdft_sym_unpack', 'gdft_sym_pack', 'gdft_transpose_pni', 'gdft_transpose_onv',
-                'gdft_transpose_pin', 'gdft_pack_r_batch', 'gdft_unpack_half_batch',
-                'gdft_symmetrize_add_t', 'gdft_reduce_sum_sym', 'gdft_reduce_sum_axis0',
-                'gdft_mp2_e2_reduce', 'gdft_mp2_e2_block', 'gdft_mp2_pair_amp', 'gdft_mp2_pair_amp_sym',
-                'gdft_xc_rho_grad', 'gdft_xc_weight_phi', 'gdft_xc_weight_phi_t',
-                'gdft_td_mo_assemble', 'gdft_sym_dot_rows'
-            ];
-            const built = await Promise.all(names.map((entryPoint) =>
-                device.createComputePipelineAsync({ layout: 'auto', compute: { module: mod, entryPoint } })
+            const eager = ['gdft_sgemm_tiled', 'gdft_sgemm_vec4'];
+            const built = await Promise.all(eager.map((entryPoint) =>
+                device.createComputePipelineAsync({ layout: 'auto', compute: { module: shaderMod, entryPoint } })
             ));
-            for (let i = 0; i < names.length; i++) pipelines[names[i]] = built[i];
+            for (let i = 0; i < eager.length; i++) pipelines[eager[i]] = built[i];
 
             dummyBuf = device.createBuffer({
                 size: 64,
@@ -174,7 +168,11 @@ function gdftWebgpuWorkerMain() {
                 return { buffer: uniformSlab, offset: off, size: Math.max(16, wordsU32.length * 4) };
             }
             function dispatch(pipeName, bufs, uWords, gx, gy, gz, bIdx, uIdx) {
-                const pipe = pipelines[pipeName];
+                let pipe = pipelines[pipeName];
+            if (!pipe) {
+                pipe = device.createComputePipeline({ layout: 'auto', compute: { module: shaderMod, entryPoint: pipeName } });
+                pipelines[pipeName] = pipe;
+            }
                 const uRes = allocUniform(uWords);
                 const entries = [];
                 for (let i = 0; i < bufs.length; i++) {
@@ -380,9 +378,11 @@ function gdftWebgpuWorkerMain() {
 
     function handleUpload(bufId, offset, bytes) {
         try {
-            const copy = new Uint8Array(bytes);
-            copy.set(dataU8.subarray(0, bytes));
-            device.queue.writeBuffer(getBuf(bufId), offset, copy);
+            if (!uploadScratch || uploadScratch.byteLength < bytes) {
+                uploadScratch = new Uint8Array(Math.max(bytes, 65536));
+            }
+            uploadScratch.set(dataU8.subarray(0, bytes), 0);
+            device.queue.writeBuffer(getBuf(bufId), offset, uploadScratch, 0, bytes);
             Atomics.store(ctrlI32, 0, 1);
             Atomics.notify(ctrlI32, 0);
         } catch (e) {

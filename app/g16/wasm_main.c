@@ -5,89 +5,95 @@
 #include <math.h>
 
 #include <pthread.h>
+#include <emscripten.h>
+#include <emscripten/heap.h>
+#include <emscripten/threading.h>
+#include <malloc.h>
+#include <omp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
 
 static pthread_mutex_t g_wgpu_blas_mtx = PTHREAD_MUTEX_INITIALIZER;
 static gdft_gpu_dev *g_wgpu_blas_dev = NULL;
 static pthread_t g_wgpu_owner_tid;
-static gdft_gpu_buf *g_wbuf[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
-static float *g_host_a_hi = NULL, *g_host_a_lo = NULL;
-static float *g_host_b_hi = NULL, *g_host_b_lo = NULL;
-static float *g_host_c_hi = NULL, *g_host_c_lo = NULL;
-static size_t g_cap_a = 0, g_cap_b = 0, g_cap_c = 0;
+static gdft_gpu_buf *g_wbuf_in = NULL;
+static gdft_gpu_buf *g_wbuf_out = NULL;
+static float *g_host_in = NULL;
+static float *g_host_out = NULL;
+static size_t g_cap_in = 0;
+static size_t g_cap_out = 0;
 
 static void gdft_webgpu_set_active_dev(gdft_gpu_dev *dev) {
     pthread_mutex_lock(&g_wgpu_blas_mtx);
     if (g_wgpu_blas_dev) {
-        for (int i = 0; i < 6; i++) {
-            if (g_wbuf[i]) {
-                gdft_gpu_free(g_wgpu_blas_dev, g_wbuf[i]);
-                g_wbuf[i] = NULL;
-            }
-        }
+        if (g_wbuf_in) { gdft_gpu_free(g_wgpu_blas_dev, g_wbuf_in); g_wbuf_in = NULL; }
+        if (g_wbuf_out) { gdft_gpu_free(g_wgpu_blas_dev, g_wbuf_out); g_wbuf_out = NULL; }
     }
     g_wgpu_blas_dev = dev;
-    if (dev) g_wgpu_owner_tid = pthread_self();
-    if (!dev) {
-        free(g_host_a_hi); g_host_a_hi = NULL;
-        free(g_host_a_lo); g_host_a_lo = NULL;
-        free(g_host_b_hi); g_host_b_hi = NULL;
-        free(g_host_b_lo); g_host_b_lo = NULL;
-        free(g_host_c_hi); g_host_c_hi = NULL;
-        free(g_host_c_lo); g_host_c_lo = NULL;
-        g_cap_a = g_cap_b = g_cap_c = 0;
+    if (dev)
+        g_wgpu_owner_tid = pthread_self();
+    else {
+        free(g_host_in); g_host_in = NULL; g_cap_in = 0;
+        free(g_host_out); g_host_out = NULL; g_cap_out = 0;
     }
     pthread_mutex_unlock(&g_wgpu_blas_mtx);
 }
 
-static int ensure_host_pair(float **hi, float **lo, size_t *cap, size_t need) {
+static int ensure_host_buf(float **buf, size_t *cap, size_t need) {
     if (*cap >= need) return 1;
-    float *nh = (float *)realloc(*hi, need * sizeof(float));
-    if (!nh) return 0;
-    *hi = nh;
-    float *nl = (float *)realloc(*lo, need * sizeof(float));
-    if (!nl) return 0;
-    *lo = nl;
+    float *nb = (float *)realloc(*buf, need * sizeof(float));
+    if (!nb) return 0;
+    *buf = nb;
     *cap = need;
     return 1;
 }
 
-static int ensure_wbuf(gdft_gpu_dev *dev, int idx, size_t bytes) {
-    if (g_wbuf[idx] && gdft_gpu_buf_bytes(g_wbuf[idx]) >= bytes) return 1;
-    if (g_wbuf[idx]) {
-        gdft_gpu_free(dev, g_wbuf[idx]);
-        g_wbuf[idx] = NULL;
+static int ensure_gpu_buf(gdft_gpu_dev *dev, gdft_gpu_buf **buf, size_t bytes) {
+    if (*buf && gdft_gpu_buf_bytes(*buf) >= bytes) return 1;
+    if (*buf) {
+        gdft_gpu_free(dev, *buf);
+        *buf = NULL;
     }
-    return gdft_gpu_alloc(dev, bytes, &g_wbuf[idx]) == GDFT_GPU_OK;
+    return gdft_gpu_alloc(dev, bytes, buf) == GDFT_GPU_OK;
 }
 
 int gdft_webgpu_dgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
-    if (!g_wgpu_blas_dev || !pthread_equal(pthread_self(), g_wgpu_owner_tid) || m < 48 || n < 48 || k < 48)
+    if (!g_wgpu_blas_dev || !pthread_equal(pthread_self(), g_wgpu_owner_tid) || m < 64 || n < 64 || k < 64)
         return 0;
-    if (2.0 * (double)m * (double)n * (double)k < 1.5e6)
-        return 0;
-    size_t na = (size_t)m * (size_t)k;
-    size_t nb = (size_t)k * (size_t)n;
-    size_t nc = (size_t)m * (size_t)n;
+    /* Align each packed slab to 4 floats (16 bytes) for vec4 fast-path compatibility */
+    size_t na = ((size_t)m * (size_t)k + 3u) & ~(size_t)3u;
+    size_t nb = ((size_t)k * (size_t)n + 3u) & ~(size_t)3u;
+    size_t nc = ((size_t)m * (size_t)n + 3u) & ~(size_t)3u;
+    size_t tot_in = 2u * na + 2u * nb;
+    size_t tot_out = 2u * nc;
     gdft_gpu_info info;
     if (gdft_gpu_get_info(g_wgpu_blas_dev, &info) != GDFT_GPU_OK)
         return 0;
     size_t max_bytes = (size_t)info.max_buffer_bytes;
-    if (na * sizeof(float) > max_bytes || nb * sizeof(float) > max_bytes || nc * sizeof(float) > max_bytes)
+    if (tot_in * sizeof(float) > max_bytes || tot_out * sizeof(float) > max_bytes)
         return 0;
 
     pthread_mutex_lock(&g_wgpu_blas_mtx);
     gdft_gpu_dev *dev = g_wgpu_blas_dev;
-    if (!dev || !ensure_host_pair(&g_host_a_hi, &g_host_a_lo, &g_cap_a, na) ||
-        !ensure_host_pair(&g_host_b_hi, &g_host_b_lo, &g_cap_b, nb) ||
-        !ensure_host_pair(&g_host_c_hi, &g_host_c_lo, &g_cap_c, nc)) {
+    if (!dev || !ensure_host_buf(&g_host_in, &g_cap_in, tot_in) ||
+        !ensure_host_buf(&g_host_out, &g_cap_out, tot_out)) {
         pthread_mutex_unlock(&g_wgpu_blas_mtx);
         return 0;
     }
+
+    float *a_hi = g_host_in;
+    float *a_lo = g_host_in + na;
+    float *b_hi = g_host_in + 2u * na;
+    float *b_lo = g_host_in + 2u * na + nb;
+
     if (!ta) {
         for (int64_t i = 0; i < m; i++) {
             const double *src = a + i * lda;
-            float *dh = g_host_a_hi + i * k, *dl = g_host_a_lo + i * k;
+            float *dh = a_hi + i * k, *dl = a_lo + i * k;
             for (int64_t p = 0; p < k; p++) {
                 double v = src[p]; float h = (float)v;
                 dh[p] = h; dl[p] = (float)(v - (double)h);
@@ -95,7 +101,7 @@ int gdft_webgpu_dgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, double al
         }
     } else {
         for (int64_t i = 0; i < m; i++) {
-            float *dh = g_host_a_hi + i * k, *dl = g_host_a_lo + i * k;
+            float *dh = a_hi + i * k, *dl = a_lo + i * k;
             for (int64_t p = 0; p < k; p++) {
                 double v = a[p * lda + i]; float h = (float)v;
                 dh[p] = h; dl[p] = (float)(v - (double)h);
@@ -105,7 +111,7 @@ int gdft_webgpu_dgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, double al
     if (!tb) {
         for (int64_t p = 0; p < k; p++) {
             const double *src = b + p * ldb;
-            float *dh = g_host_b_hi + p * n, *dl = g_host_b_lo + p * n;
+            float *dh = b_hi + p * n, *dl = b_lo + p * n;
             for (int64_t j = 0; j < n; j++) {
                 double v = src[j]; float h = (float)v;
                 dh[j] = h; dl[j] = (float)(v - (double)h);
@@ -113,31 +119,34 @@ int gdft_webgpu_dgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, double al
         }
     } else {
         for (int64_t p = 0; p < k; p++) {
-            float *dh = g_host_b_hi + p * n, *dl = g_host_b_lo + p * n;
+            float *dh = b_hi + p * n, *dl = b_lo + p * n;
             for (int64_t j = 0; j < n; j++) {
                 double v = b[j * ldb + p]; float h = (float)v;
                 dh[j] = h; dl[j] = (float)(v - (double)h);
             }
         }
     }
-    int ok = ensure_wbuf(dev, 0, na * 4) && ensure_wbuf(dev, 1, na * 4) &&
-             ensure_wbuf(dev, 2, nb * 4) && ensure_wbuf(dev, 3, nb * 4) &&
-             ensure_wbuf(dev, 4, nc * 4) && ensure_wbuf(dev, 5, nc * 4);
+
+    int ok = ensure_gpu_buf(dev, &g_wbuf_in, tot_in * sizeof(float)) &&
+             ensure_gpu_buf(dev, &g_wbuf_out, tot_out * sizeof(float));
     if (ok) {
-        ok = (gdft_gpu_upload(dev, g_wbuf[0], g_host_a_hi, na * 4) == GDFT_GPU_OK &&
-              gdft_gpu_upload(dev, g_wbuf[1], g_host_a_lo, na * 4) == GDFT_GPU_OK &&
-              gdft_gpu_upload(dev, g_wbuf[2], g_host_b_hi, nb * 4) == GDFT_GPU_OK &&
-              gdft_gpu_upload(dev, g_wbuf[3], g_host_b_lo, nb * 4) == GDFT_GPU_OK &&
-              gdft_gpu_sgemm(dev, 0, 0, m, n, k, 1.0f, g_wbuf[0], k, g_wbuf[2], n, 0.0f, g_wbuf[4], n) == GDFT_GPU_OK &&
-              gdft_gpu_sgemm(dev, 0, 0, m, n, k, 1.0f, g_wbuf[0], k, g_wbuf[3], n, 0.0f, g_wbuf[5], n) == GDFT_GPU_OK &&
-              gdft_gpu_sgemm(dev, 0, 0, m, n, k, 1.0f, g_wbuf[1], k, g_wbuf[2], n, 1.0f, g_wbuf[5], n) == GDFT_GPU_OK &&
-              gdft_gpu_download(dev, g_host_c_hi, g_wbuf[4], nc * 4) == GDFT_GPU_OK &&
-              gdft_gpu_download(dev, g_host_c_lo, g_wbuf[5], nc * 4) == GDFT_GPU_OK);
+        size_t off_a_lo = na * sizeof(float);
+        size_t off_b_hi = (2u * na) * sizeof(float);
+        size_t off_b_lo = (2u * na + nb) * sizeof(float);
+        size_t off_c_lo = nc * sizeof(float);
+        /* 1 packed upload + 3 batched SGEMMs in 1 encoder + 1 packed download */
+        ok = (gdft_gpu_upload(dev, g_wbuf_in, g_host_in, tot_in * sizeof(float)) == GDFT_GPU_OK &&
+              gdft_gpu_sgemm_offset(dev, 0, 0, m, n, k, 1.0f, g_wbuf_in, 0, k, g_wbuf_in, off_b_hi, n, 0.0f, g_wbuf_out, 0, n) == GDFT_GPU_OK &&
+              gdft_gpu_sgemm_offset(dev, 0, 0, m, n, k, 1.0f, g_wbuf_in, 0, k, g_wbuf_in, off_b_lo, n, 0.0f, g_wbuf_out, off_c_lo, n) == GDFT_GPU_OK &&
+              gdft_gpu_sgemm_offset(dev, 0, 0, m, n, k, 1.0f, g_wbuf_in, off_a_lo, k, g_wbuf_in, off_b_hi, n, 1.0f, g_wbuf_out, off_c_lo, n) == GDFT_GPU_OK &&
+              gdft_gpu_download(dev, g_host_out, g_wbuf_out, tot_out * sizeof(float)) == GDFT_GPU_OK);
     }
     if (ok) {
+        const float *c_hi = g_host_out;
+        const float *c_lo = g_host_out + nc;
         for (int64_t i = 0; i < m; i++) {
             double *dst = c + i * ldc;
-            const float *ch = g_host_c_hi + i * n, *cl = g_host_c_lo + i * n;
+            const float *ch = c_hi + i * n, *cl = c_lo + i * n;
             if (beta == 0.0) {
                 for (int64_t j = 0; j < n; j++) dst[j] = alpha * ((double)ch[j] + (double)cl[j]);
             } else {
@@ -148,15 +157,6 @@ int gdft_webgpu_dgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, double al
     pthread_mutex_unlock(&g_wgpu_blas_mtx);
     return ok ? 1 : 0;
 }
-#include <emscripten.h>
-#include <emscripten/heap.h>
-#include <emscripten/threading.h>
-#include <malloc.h>
-#include <omp.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
 
 /* stage is an int code: a C string pointer would arrive as BigInt under MEMORY64, which this Emscripten glue cannot decode */
 EM_JS(void, rw_on_stage_js, (int stage, int step, int work), {
