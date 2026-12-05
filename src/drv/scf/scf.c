@@ -573,7 +573,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     if (C_prev)
         memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
-    /* Incremental Fock state (B05): tracks previous total/spin densities and J/COSX matrices */
+    /* Incremental Fock state: tracks previous total/spin densities and J/COSX matrices */
     const gdft_mark inc_mark = gdft_arena_mark();
     double *inc_Dt = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
     double *inc_J = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;

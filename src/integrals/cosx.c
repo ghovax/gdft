@@ -1116,7 +1116,7 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
     return 0;
 }
 
-/* B02: Multi-RHS batched seminumerical COSX exchange for response densities P_batch[cnt, n, n]
+/* Multi-RHS batched seminumerical COSX exchange for response densities P_batch[cnt, n, n]
  * (CPHF/CPKS, TDDFT, stability, GIAO-NMR). Supports symmetric (sym != 0) and unsymmetric (sym == 0)
  * transition/perturbed densities with overlap-fitted Q projection. */
 int gdft_cosx_tk_batch(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci,

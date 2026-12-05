@@ -431,7 +431,7 @@ int gdft_pcm_solve(const gdft_blas *blas, int64_t n, int64_t count, const double
     return (int)info;
 }
 
-/* B16: Jacobi-preconditioned BiCGSTAB iterative solver for large PCM/COSMO systems (O(N^2) vs O(N^3) LU).
+/* Jacobi-preconditioned BiCGSTAB iterative solver for large PCM/COSMO systems (O(N^2) vs O(N^3) LU).
  * Solves mat * x = b (trans == 0) or mat^T * x = b (trans != 0) for count right-hand sides in place. */
 int gdft_pcm_solve_iter(const gdft_blas *blas, int64_t n, int64_t count, const double *mat,
     double *right, double tol, int maxit, int64_t trans) {

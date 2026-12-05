@@ -9,7 +9,7 @@ static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL 
 #include "gdft_gbs.h"
 #include "priv.h"
 
-/* B21: Geometry- and basis-keyed in-memory DF cache (2-slot LRU, thread-safe, atexit-cleaned).
+/* Geometry- and basis-keyed in-memory DF cache (2-slot LRU, thread-safe, atexit-cleaned).
  * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM. */
 enum { _DF_CACHE_SLOTS = 2 };
 typedef struct {
@@ -157,7 +157,7 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     gdft_metfac mf = { 0 };
     int64_t kept = 0;
 
-    /* Check geometry+basis-keyed in-memory DF cache (B21) */
+    /* Check geometry+basis-keyed in-memory DF cache */
     uint64_t key_h = 14695981039346656037ULL;
     key_h = fnv1a_bytes(key_h, &nsh, sizeof(nsh));
     key_h = fnv1a_bytes(key_h, &env_len, sizeof(env_len));
