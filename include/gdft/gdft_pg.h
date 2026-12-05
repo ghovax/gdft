@@ -54,6 +54,31 @@ typedef struct {
 int gdft_pg_orbits(int natm, const int *z, const double *xyz, const gdft_blas *bl, double tol, gdft_pg_orb *orb);
 void gdft_pg_orbits_free(gdft_pg_orb *orb);
 
+
+/* Abelian point-group Symmetry-Adapted Atomic Orbital (SOAO) descriptor. */
+typedef struct gdft_soao {
+    int nirr;                         /* number of Abelian irreps (1, 2, 4, or 8) */
+    int64_t nao;                      /* number of atomic orbitals */
+    int64_t blk_off[GDFT_PG_ABEL + 1];/* column offset of each irrep block in U_so */
+    int64_t blk_n[GDFT_PG_ABEL];      /* number of SOAOs in each irrep block */
+    int64_t mo_off[GDFT_PG_ABEL + 1]; /* orthogonalized MO offset per irrep block */
+    int64_t mo_n[GDFT_PG_ABEL];       /* orthogonalized MOs kept per irrep block */
+    int chi[GDFT_PG_ABEL][GDFT_PG_ABEL]; /* character table */
+    double *U_so;                     /* (nao, nao) orthogonal AO->SOAO matrix, column-blocked by irrep */
+    int64_t *ao_perm;                 /* (nirr, nao) AO permutation under Abelian op g */
+    signed char *ao_sign;             /* (nirr, nao) AO parity (+1/-1) under Abelian op g */
+    int *atm_orbit;                   /* (natm,) orbit index per atom */
+    int *rep_atm;                     /* (nu,) representative atom index per orbit */
+    int *orb_mult;                    /* (nu,) multiplicity of each atom orbit */
+    int natm, nu;
+} gdft_soao;
+
+int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const int *bas,
+    const int64_t *ao_offs, int64_t nao, int cart, const double *S_d, const gdft_blas *bl,
+    double tol, gdft_soao *so);
+void gdft_pg_soao_free(gdft_soao *so);
+void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out);
+
 #ifdef __cplusplus
 }
 #endif

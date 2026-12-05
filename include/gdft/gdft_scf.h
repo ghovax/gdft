@@ -302,6 +302,14 @@ void gdft_scf_grad_d(const void *blas, int64_t nspin, int64_t n, int64_t m, cons
  */
 /* Recursive second-order trace-correcting spectral projection (SP2) density-matrix purification
  * in the orthogonalized basis: maps symmetric F_orth (n, n) to idempotent P_orth (n, n) with Tr(P_orth) = nocc. */
+/* Abelian point-group SOAO block-diagonal orthogonalization and Fock diagonalization. */
+int64_t gdft_scf_orth_soao_d(const gdft_blas *blas, int64_t n, const double *S, double tol,
+    int nirr, const int64_t *blk_off, const int64_t *blk_n, const double *U_so,
+    double *X_out, int64_t *mo_off, int64_t *mo_n, double *edge);
+int gdft_scf_diag_soao_d(const gdft_blas *blas, int64_t n, int64_t nmo, const double *F,
+    const double *X_so, int nirr, const int64_t *mo_off, const int64_t *mo_n,
+    double *C_out, double *eps_out);
+
 int gdft_scf_purify_sp2_d(const gdft_blas *blas, int64_t n, int64_t nocc, const double *F_orth,
     double *P_orth, int max_iter, double tol, int *out_iters);
 

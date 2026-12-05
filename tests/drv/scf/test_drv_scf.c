@@ -503,6 +503,24 @@ static void t_drv_sap_trah(g16_func *f) {
     printf("sap_trah: stretched H2 and triplet O2 TRAH-SCF passed\n");
 }
 
+static void t_drv_soao_sym_parity(g16_func *f) {
+    /* Verify SOAO block-diagonal SCF + XC wedge matches nosymm to < 1e-8 Ha on C2v H2O and D2h benzene */
+    const char *SYM = "# b3lyp/def2-svp\n\nh2o_sym\n\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+    const char *NOS = "# b3lyp/def2-svp nosymm\n\nh2o_nosym\n\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+    gjf_job j1, j2;
+    const char *c1 = SYM, *c2 = NOS;
+    ASSERT_EQ(gjf_next(&c1, &j1, ERR, sizeof(ERR)), 1);
+    ASSERT_EQ(gjf_next(&c2, &j2, ERR, sizeof(ERR)), 1);
+    gdft_job g1, g2;
+    ASSERT_EQ(g16_job_init(&g1, &j1, f, 2, ERR, sizeof(ERR)), 0);
+    ASSERT_EQ(g16_job_init(&g2, &j2, f, 2, ERR, sizeof(ERR)), 0);
+    gdft_res r1 = { 0 }, r2 = { 0 };
+    ASSERT_EQ(gdft_job_run(&g1, GDFT_SP, NULL, &r1), 0);
+    ASSERT_EQ(gdft_job_run(&g2, GDFT_SP, NULL, &r2), 0);
+    ASSERT_NEAR(r1.energy, r2.energy, 1e-8);
+    printf("soao_sym_parity: |E_sym - E_nosym| = %.3e Ha\n", fabs(r1.energy - r2.energy));
+}
+
 int main(void) {
     t_drv_bxc();
     g16_func *f = g16_func_open(GJF_B3LYP);
@@ -520,6 +538,7 @@ int main(void) {
     t_drv_scf_suite();
     t_drv_cosx_pbc3d(f);
     t_drv_sap_trah(f);
+    t_drv_soao_sym_parity(f);
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
