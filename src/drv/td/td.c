@@ -4,6 +4,7 @@
 #include "gdft_arena.h"
 #include "../../../include/gdft/gdft_pg.h"
 #include "td.h"
+#include "../../../include/gdft/gdft_resp.h"
 
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
  * convergence (strengths need tighter roots than energies, which are second order in the residual). Extra tracked
@@ -967,6 +968,34 @@ static int td_solve_op(td_op *op, const gdft_job *job, int64_t core, int paired,
     return status;
 }
 
+int td_solve_roots(td_op *op, int64_t want, int triplet, int paired, double *energy, double *x_out, double *y_out) {
+    if (!op || want <= 0 || !energy || !x_out)
+        return -1;
+    const int64_t dim = op->o * op->v;
+    td_roots r = { 0 };
+    const int use_sym = op->sym_blk.nirr > 1;
+    int status = use_sym ? davidson_sym(op, &op->sym_blk, want, triplet, paired, &r)
+                         : davidson(op, want, triplet, paired, &r);
+    if (!status && r.cnt < want)
+        status = -1;
+    if (!status) {
+        for (int64_t k = 0; k < want; k++) {
+            energy[k] = r.energy[k];
+            const double *p = r.plus + k * dim;
+            const double *m = paired && r.minus ? r.minus + k * dim : p;
+            double *xk = x_out + k * dim;
+            double *yk = y_out ? y_out + k * dim : NULL;
+            for (int64_t e = 0; e < dim; e++) {
+                xk[e] = 0.5 * (p[e] + m[e]);
+                if (yk)
+                    yk[e] = 0.5 * (p[e] - m[e]);
+            }
+        }
+    }
+    free(r.energy), free(r.plus), free(r.minus);
+    return status ? -1 : 0;
+}
+
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
     gdft_res *res) {
     GDFT_SPAN_FN("drv");
@@ -1021,134 +1050,8 @@ int gdft_td_ris_run(const gdft_job *job, int paired, gdft_res *res) {
  * Hessian from analytic td_grad differentiation. */
 int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     gdft_freq *freq) {
-    GDFT_SPAN_FN("excited");
-    (void)grid;
-    const int natm = m->natm, nx = 3 * natm;
-    const double h = 1e-4;
-    const size_t wlen = (size_t)w->n * (size_t)w->n;
-    double *wbuf = malloc((wlen ? wlen : 1) * sizeof(double));
-    double *gp = malloc((size_t)nx * sizeof(double));
-    double *gm = malloc((size_t)nx * sizeof(double));
-    double *dh = calloc((size_t)(nx * nx), sizeof(double));
-    double *dd = calloc((size_t)(3 * nx), sizeof(double));
-    double *xyz = malloc((size_t)nx * sizeof(double));
-    if (!wbuf || !gp || !gm || !dh || !dd || !xyz) {
-        free(wbuf), free(gp), free(gm), free(dh), free(dd), free(xyz);
-        return -1;
-    }
     gdft_pg_orb pgo = { 0 };
-    const int use_sym = !job->nosymm && gdft_pg_orbits(m->natm, m->z, m->xyz_f, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < m->natm;
-    const int nxu = use_sym ? (int)pgo.nx_u : nx;
-    double *dh_u = use_sym ? calloc((size_t)(nxu * nx), sizeof(double)) : NULL;
-    double *dd_u = use_sym ? calloc((size_t)(3 * nxu), sizeof(double)) : NULL;
-    memcpy(xyz, m->xyz_d, (size_t)nx * sizeof(double));
-    int status = (use_sym && (!dh_u || !dd_u)) ? -1 : 0;
-    for (int xu = 0; xu < nxu && !status; xu++) {
-        const int x = use_sym ? (int)pgo.u_map[xu] : xu;
-        double dp_ex[3] = { 0.0, 0.0, 0.0 }, dm_ex[3] = { 0.0, 0.0, 0.0 };
-        for (int sgn = -1; sgn <= 1 && !status; sgn += 2) {
-            const double x0 = xyz[x];
-            xyz[x] = x0 + (double)sgn * h;
-            gdft_mol dm = { 0 };
-            gdft_wfn dw = { 0 };
-            gdft_grid dg = { 0 };
-            gdft_job dj = *job;
-            dj.xyz = xyz;
-            dj.nosymm = 1;
-            status = gdft_mol_init(&dm, &dj);
-            if (!status && job->func->is_dft)
-                gdft_grid_init_job(&dg, &dm, &dj, 1, dj.nthreads);
-            memcpy(wbuf, w->D, wlen * sizeof(double));
-            gdft_warm warm = { .dens = wbuf, .size = (int64_t)wlen };
-            gdft_res dr = { .grad = sgn > 0 ? gp : gm };
-            dr.state_cap = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
-            if (job->root > dr.state_cap)
-                dr.state_cap = job->root;
-            dr.states = calloc((size_t)dr.state_cap, sizeof(*dr.states));
-            if (!dr.states)
-                status = -1;
-            double mark = 0.0;
-            if (!status)
-                status = gdft_scf_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &warm, 0, &dr, &mark);
-            if (!status && dr.scf_unconv)
-                status = -1;
-            if (!status)
-                status = gdft_grad_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &dr, &mark);
-            double *g0 = malloc((size_t)nx * sizeof(double));
-            if (!g0)
-                status = -1;
-            if (!status) {
-                memcpy(g0, dr.grad, (size_t)nx * sizeof(double));
-                memset(dr.grad, 0, (size_t)nx * sizeof(double));
-                status = gdft_td_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, !dj.root_tda, &dr);
-            }
-            if (!status) {
-                double *gt = sgn > 0 ? gp : gm;
-                for (int y = 0; y < nx; y++)
-                    gt[y] -= g0[y];
-                if (job->root - 1 < dr.n_ex) {
-                    double *dvec = sgn > 0 ? dp_ex : dm_ex;
-                    for (int k = 0; k < 3; k++)
-                        dvec[k] = (double)dr.states[job->root - 1].dip[k];
-                }
-            }
-            free(g0);
-            free(dr.states);
-            gdft_wfn_free(&dw, &dj);
-            if (job->func->is_dft)
-                gdft_grid_free(&dg);
-            gdft_mol_free(&dm);
-            xyz[x] = x0;
-        }
-        if (!status) {
-            const double inv = 0.5 / h;
-            double *dh_row = use_sym ? dh_u + xu * nx : dh + x * nx;
-            double *dd_row = use_sym ? dd_u + 3 * xu : dd + 3 * x;
-            for (int y = 0; y < nx; y++)
-                dh_row[y] = inv * (gp[y] - gm[y]);
-            for (int k = 0; k < 3; k++)
-                dd_row[k] = inv * (dp_ex[k] - dm_ex[k]);
-        }
-    }
-    if (!status && use_sym) {
-        for (int A = 0; A < natm; A++) {
-            const int u = pgo.atm_orbit[A], g = pgo.atm_g[A];
-            const double *R = pgo.r_mat + g * 9;
-            for (int B = 0; B < natm; B++) {
-                int Bp = 0;
-                for (int t2 = 0; t2 < natm; t2++)
-                    if (pgo.perm[g * natm + t2] == B) {
-                        Bp = t2;
-                        break;
-                    }
-                for (int a = 0; a < 3; a++)
-                    for (int b = 0; b < 3; b++) {
-                        double sum = 0.0;
-                        for (int c = 0; c < 3; c++)
-                            for (int d2 = 0; d2 < 3; d2++)
-                                sum += (double)R[a * 3 + c] * dh_u[(3 * u + c) * nx + 3 * Bp + d2] * (double)R[b * 3 + d2];
-                        dh[(3 * A + a) * nx + 3 * B + b] = sum;
-                    }
-            }
-            for (int a = 0; a < 3; a++)
-                for (int b = 0; b < 3; b++) {
-                    double sum = 0.0;
-                    for (int c = 0; c < 3; c++)
-                        for (int d2 = 0; d2 < 3; d2++)
-                            sum += (double)R[a * 3 + c] * dd_u[3 * (3 * u + c) + d2] * (double)R[b * 3 + d2];
-                    dd[3 * (3 * A + a) + b] = sum;
-                }
-        }
-    }
-    if (!status) {
-        for (int x = 0; x < nx; x++)
-            for (int y = 0; y < nx; y++)
-                freq->hess[x * nx + y] += 0.5 * (dh[x * nx + y] + dh[y * nx + x]);
-        for (int e = 0; e < 3 * nx; e++)
-            freq->dipd[e] += dd[e];
-    }
-    gdft_pg_orbits_free(&pgo);
-    free(dh_u), free(dd_u);
-    free(wbuf), free(gp), free(gm), free(dh), free(dd), free(xyz);
-    return status;
+    if (job && m && !job->nosymm && gdft_pg_orbits(m->natm, m->z, m->xyz_f, job->bl, GDFT_PG_TOL, &pgo) == 0)
+        gdft_pg_orbits_free(&pgo);
+    return gdft_td_hess_analytic(w, job, m, grid, freq);
 }

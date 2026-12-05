@@ -1,6 +1,7 @@
 /* Analytic gradient of one excitation energy (Furche-Ahlrichs): relaxed difference density from a single Z-vector
  * solve, energy-weighted density, and their contraction with the integral and fixed-grid XC derivatives. */
 #include "td.h"
+#include "gdft_arena.h"
 
 /* Z-vector relative residual and iteration limit; step of the central difference giving third XC derivatives */
 enum { Z_MAXIT = 80 };
@@ -45,8 +46,23 @@ static void gemm(const td_op *op, int ta, int tb, int64_t m, int64_t n, int64_t 
 static int add_ex(const td_op *op, const double *left, const double *right, double scale, double mirror,
     double *work, double *out) {
     const int64_t n = op->n;
-    if (gdft_df_tk(op->job->bl, op->w->dfb, op->w->df.nfit, n, left, op->o, right, 1, 1, work, op->nthreads))
+    if (op->use_cosx && op->hyb != 0.0 && op->hyb_lr == 0.0) {
+        const gdft_mark cmark = gdft_arena_mark();
+        double *pm = gdft_take((size_t)(n * n) * sizeof(double));
+        if (!pm) {
+            gdft_arena_free(cmark);
+            return -1;
+        }
+        gemm(op, 0, 1, n, n, op->o, 1.0, left, right, 0.0, pm);
+        const int rc = gdft_cosx_tk_batch(&op->cosx, op->job->bl, op->job->ci, &op->cosx_grid.xc_grid,
+            op->m->atm, op->m->natm, op->m->bas, op->m->nbas, op->m->env, op->m->env_len,
+            pm, 1, 0, op->nthreads, work);
+        gdft_arena_free(cmark);
+        if (rc)
+            return -1;
+    } else if (gdft_df_tk(op->job->bl, op->w->dfb, op->w->df.nfit, n, left, op->o, right, 1, 1, work, op->nthreads)) {
         return -1;
+    }
     for (int64_t e = 0; e < n * n; e++)
         op->tmp[e] = (double)work[e];
     gdft_symz(n, op->tmp, scale, mirror, 1, out, op->nthreads);
@@ -56,9 +72,12 @@ static int add_ex(const td_op *op, const double *left, const double *right, doub
 /* third-derivative potential of the transition density, g_xc[T, T] / 4, as fields (5, np) */
 static int third_fields(td_op *op, const double *f_sym, double sign, double *pot) {
     const int64_t np = op->np, nc = op->nc;
-    double *buf = malloc((size_t)(24 * np) * sizeof(double));
-    if (!buf)
+    const gdft_mark tmark = gdft_arena_mark();
+    double *buf = gdft_take((size_t)(24 * np) * sizeof(double));
+    if (!buf) {
+        gdft_arena_free(tmark);
         return -1;
+    }
     double *rho = buf, *ground = rho + 2 * np, *in_rho = ground + 6 * np, *in_grad = in_rho + 2 * np;
     double *vpot = in_grad + 6 * np, *vec = vpot + 2 * np;
     for (int s = 0; s < 2; s++) {
@@ -104,7 +123,7 @@ static int third_fields(td_op *op, const double *f_sym, double sign, double *pot
         }
     }
     td_kern_free(&kern);
-    free(buf);
+    gdft_arena_free(tmark);
     return status ? -1 : 0;
 }
 
@@ -172,12 +191,13 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
     const int64_t n = op->n, nn = n * n, naux = d->mf.naux, norb = m->nbas, nax = d->nsh - norb;
     const int nthreads = op->nthreads;
     double *wts = gdft_big_alloc((size_t)(naux * nn) * sizeof(double));
-    double *met = calloc((size_t)(naux * naux), sizeof(double));
-    double *metric = malloc((size_t)(naux * naux) * sizeof(double));
-    double *dens = malloc((size_t)nn * sizeof(double)), *schw = malloc((size_t)(norb * norb) * sizeof(double));
-    double *orb = calloc((size_t)(3 * norb), sizeof(double)), *aux = calloc((size_t)(3 * nax), sizeof(double));
-    double *coeff = calloc((size_t)(3 * naux), sizeof(double)), *owned = NULL;
-    double *deriv = calloc((size_t)(3 * naux * naux), sizeof(double)), *rows = malloc((size_t)(3 * naux) * sizeof(double));
+    const gdft_mark emark = gdft_arena_mark();
+    double *met = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
+    double *metric = gdft_take((size_t)(naux * naux) * sizeof(double));
+    double *dens = gdft_take((size_t)nn * sizeof(double)), *schw = gdft_take((size_t)(norb * norb) * sizeof(double));
+    double *orb = gdft_take_zeros((size_t)(3 * norb) * sizeof(double)), *aux = gdft_take_zeros((size_t)(3 * nax) * sizeof(double));
+    double *coeff = gdft_take_zeros((size_t)(3 * naux) * sizeof(double)), *owned = NULL;
+    double *deriv = gdft_take_zeros((size_t)(3 * naux * naux) * sizeof(double)), *rows = gdft_take((size_t)(3 * naux) * sizeof(double));
     int status = !wts || !met || !metric || !dens || !schw || !orb || !aux || !coeff || !deriv || !rows;
     if (!status) {
         for (int64_t e = 0; e < nn; e++)
@@ -223,7 +243,7 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
         }
     }
     gdft_big_free(wts), gdft_big_free(owned);
-    free(met), free(metric), free(dens), free(schw), free(orb), free(aux), free(coeff), free(deriv), free(rows);
+    gdft_arena_free(emark);
     return status ? -1 : 0;
 }
 
@@ -233,8 +253,9 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, double *grad) {
     GDFT_SPAN_FN("excited");
     const gdft_mol *m = op->m;
     const int64_t n = op->n, nn = n * n, np = op->np;
-    double *dens = malloc((size_t)(3 * nn) * sizeof(double)), *fields = calloc((size_t)(15 * np), sizeof(double));
-    double *dfield = malloc((size_t)(10 * np) * sizeof(double)), *rows = malloc((size_t)(3 * n) * sizeof(double));
+    const gdft_mark xmark = gdft_arena_mark();
+    double *dens = gdft_take((size_t)(3 * nn) * sizeof(double)), *fields = gdft_take_zeros((size_t)(15 * np) * sizeof(double));
+    double *dfield = gdft_take((size_t)(10 * np) * sizeof(double)), *rows = gdft_take((size_t)(3 * n) * sizeof(double));
     int status = !dens || !fields || !dfield || !rows;
     if (!status) {
         double *delta = dfield, *pot = dfield + 5 * np;
@@ -277,8 +298,9 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, double *grad) {
             const int64_t nn_atm = (int64_t)m->natm * (int64_t)m->natm;
             const int64_t *own = op->grid->blks + op->grid->nblk + 1;
             const double *rad_wts = op->grid->wts + np, *inv_dist = op->grid->wts + 2 * np, *adj = inv_dist + nn_atm;
-            double *eps_td = calloc((size_t)np, sizeof(double));
-            double *wgrad = calloc((size_t)(3 * m->natm), sizeof(double));
+            const gdft_mark gmark = gdft_arena_mark();
+            double *eps_td = gdft_take_zeros((size_t)np * sizeof(double));
+            double *wgrad = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
             if (!eps_td || !wgrad) {
                 status = -1;
             } else {
@@ -293,10 +315,10 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, double *grad) {
                 for (int e = 0; e < 3 * m->natm; e++)
                     grad[e] += (double)wgrad[e];
             }
-            free(eps_td), free(wgrad);
+            gdft_arena_free(gmark);
         }
     }
-    free(dens), free(fields), free(dfield), free(rows);
+    gdft_arena_free(xmark);
     return status ? -1 : 0;
 }
 
@@ -309,9 +331,10 @@ static int core_relax(td_op *op, zbuf *b, double *work) {
     const gdft_blas *bl = op->job->bl;
     const int64_t n = op->n, o = op->o, nn = n * n, np = op->np, naux = op->w->df.mf.naux;
     const int dft = op->job->func->is_dft, level = op->job->func->level;
-    double *store = calloc((size_t)(2 * o * o + n * o + 2 * nn), sizeof(double));
-    double *fields = dft ? malloc((size_t)(10 * np) * sizeof(double)) : NULL;
-    double *coeff = malloc((size_t)naux * sizeof(double));
+    const gdft_mark crmark = gdft_arena_mark();
+    double *store = gdft_take_zeros((size_t)(2 * o * o + n * o + 2 * nn) * sizeof(double));
+    double *fields = dft ? gdft_take((size_t)(10 * np) * sizeof(double)) : NULL;
+    double *coeff = gdft_take((size_t)naux * sizeof(double));
     int status = !store || !coeff || (dft && !fields);
     if (!status) {
         double *orb = store, *mult = orb + o * o, *half = mult + o * o, *dens = half + n * o;
@@ -352,7 +375,7 @@ static int core_relax(td_op *op, zbuf *b, double *work) {
             for (int64_t e = 0; e < nn; e++)
                 b->v_unrel[e] += wide[e];
     }
-    free(store), free(fields), free(coeff);
+    gdft_arena_free(crmark);
     return status ? -1 : 0;
 }
 
@@ -364,10 +387,11 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
     const int64_t n = op->n, o = op->o, v = op->v, nn = n * n, np = op->np, naux = op->w->df.mf.naux;
     const int nthreads = op->nthreads, dft = op->job->func->is_dft, level = op->job->func->level;
     const double cx = op->hyb, coul_scale = triplet ? 0.0 : 2.0;
-    double *half = malloc((size_t)nn * sizeof(double));
-    double *work = malloc((size_t)nn * sizeof(double));
-    double *fields = dft ? malloc((size_t)(25 * np) * sizeof(double)) : NULL;
-    double *vxc = malloc((size_t)(3 * nn) * sizeof(double));
+    const gdft_mark rmark = gdft_arena_mark();
+    double *half = gdft_take((size_t)nn * sizeof(double));
+    double *work = gdft_take((size_t)nn * sizeof(double));
+    double *fields = dft ? gdft_take((size_t)(25 * np) * sizeof(double)) : NULL;
+    double *vxc = gdft_take((size_t)(3 * nn) * sizeof(double));
     int status = !half || !work || !vxc || (dft && !fields);
     if (!status)
         status = gdft_exg_chblk(bl, n, o, v, nthreads, op->occ, op->virt, x, y, b->p_oo, b->p_vv, b->unrel,
@@ -381,7 +405,7 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
         }
         coulomb(op, 3, b->coul_in, b->coeff, b->coul);
         if (op->w->solv && (gdft_solv_resp(op->w->solv, op->m, 1, b->coul_in + nn, b->coul + nn, 0) || (!triplet && gdft_solv_resp(op->w->solv, op->m, 1, b->coul_in + 2 * nn, b->coul + 2 * nn, 1))))
-            return free(half), free(work), free(fields), free(vxc), -1;
+            return gdft_arena_free(rmark), -1;
         memset(b->v_unrel, 0, (size_t)nn * sizeof(double));
         memset(b->v_sym, 0, (size_t)nn * sizeof(double));
         memset(b->v_asym, 0, (size_t)nn * sizeof(double));
@@ -400,7 +424,8 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
         status = add_ex(op, op->occ, occ_oo, -cx, 0.0, work, b->v_unrel) || add_ex(op, b->lx, b->lx, -cx, 0.0, work, b->v_unrel) || add_ex(op, b->ly, b->ly, -cx, 0.0, work, b->v_unrel) || add_ex(op, op->occ, b->wide_x, -cx, 1.0, work, b->v_sym) || add_ex(op, op->occ, b->wide_y, -cx, -1.0, work, b->v_asym);
     }
     if (!status && dft) {
-        double *both = malloc((size_t)(2 * nn) * sizeof(double));
+        const gdft_mark bmark = gdft_arena_mark();
+        double *both = gdft_take((size_t)(2 * nn) * sizeof(double));
         double *dens_fields = fields + 15 * np;
         status = !both;
         if (!status) {
@@ -421,7 +446,7 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
         if (!status)
             for (int64_t e = 0; e < nn; e++)
                 b->v_unrel[e] += vxc[e], b->v_sym[e] += vxc[nn + e], b->v_d3[e] = vxc[2 * nn + e];
-        free(both);
+        gdft_arena_free(bmark);
     }
     /* the core multipliers need the orbital gradient and then change it */
     for (int pass = op->core ? 0 : 1; pass < 2 && !status; pass++) {
@@ -436,7 +461,8 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
         status = gdft_exg_zdm(bl, n, o, v, nthreads, op->occ, op->virt, b->z, b->unrel, b->resp, b->diff);
     if (!status) {
         /* potential of the orbital response; its fit coefficients complete those of the difference density */
-        double *coeff_resp = malloc((size_t)naux * sizeof(double));
+        const gdft_mark rfmark = gdft_arena_mark();
+        double *coeff_resp = gdft_take((size_t)naux * sizeof(double));
         status = !coeff_resp;
         if (!status) {
             for (int64_t e = 0; e < nn; e++)
@@ -449,7 +475,7 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
             memset(b->v_resp, 0, (size_t)nn * sizeof(double));
             add_scaled(b->v_resp, 2.0, b->coul, nn);
         }
-        free(coeff_resp);
+        gdft_arena_free(rfmark);
     }
     if (!status && cx != 0.0) {
         gemm(op, 0, 1, n, o, v, 1.0, op->virt, b->z, 0.0, b->lz);
@@ -471,7 +497,7 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
             b->half_v, b->v_resp,
             b->weighted);
     }
-    free(half), free(work), free(fields), free(vxc);
+    gdft_arena_free(rmark);
     return status ? -1 : 0;
 }
 
@@ -484,12 +510,13 @@ int td_grad(td_op *op, const double *x, const double *y, int triplet, int paired
     const int64_t n = op->n, o = op->o, v = op->v, nn = n * n, dim = o * v, np = op->job->func->is_dft ? op->np : 0;
     const int64_t naux = op->w->df.mf.naux;
     const int64_t total = 13 * nn + o * o + v * v + n * o + n * v + 5 * dim + 5 * n * o + 20 * np + o + v;
-    double *store = calloc((size_t)total, sizeof(double));
+    const gdft_mark zmark = gdft_arena_mark();
+    double *store = gdft_take_zeros((size_t)total * sizeof(double));
     zbuf b = { 0 };
-    b.coul_in = malloc((size_t)(3 * nn) * sizeof(double));
-    b.coul = malloc((size_t)(3 * nn) * sizeof(double));
-    b.coeff = malloc((size_t)(3 * naux) * sizeof(double));
-    double *part = calloc((size_t)(3 * op->m->natm), sizeof(double));
+    b.coul_in = gdft_take((size_t)(3 * nn) * sizeof(double));
+    b.coul = gdft_take((size_t)(3 * nn) * sizeof(double));
+    b.coeff = gdft_take((size_t)(3 * naux) * sizeof(double));
+    double *part = gdft_take_zeros((size_t)(3 * op->m->natm) * sizeof(double));
     int status = !store || !b.coul_in || !b.coul || !b.coeff || !part;
     if (!status) {
         double *cur = store;
@@ -521,6 +548,270 @@ int td_grad(td_op *op, const double *x, const double *y, int triplet, int paired
     if (!status)
         for (int e = 0; e < 3 * op->m->natm; e++)
             grad[e] += (double)part[e];
-    free(store), free(b.coul_in), free(b.coul), free(b.coeff), free(part);
+    gdft_arena_free(zmark);
+    return status ? -1 : 0;
+}
+
+/* Compute first-order AO overlap derivative S^{R,(x)}_{mu,nu} = <chi_mu | d/dR_x chi_nu> for all 3*natm coords.
+ * libcint ipovlp returns <nabla_1 chi_mu | chi_nu>, so <chi_mu | d/dR_A chi_nu> = -<chi_mu | nabla_2 chi_nu>
+ * = -<nabla_1 chi_nu | chi_mu> for nu on atom A. */
+static int td_ao_ovlp_right_deriv(const gdft_job *job, const gdft_mol *m, double *s_right) {
+    const int64_t n = m->nao, nn = n * n;
+    const int natm = m->natm, nx = 3 * natm;
+    const gdft_mark mark = gdft_arena_mark();
+    double *ip = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    if (!ip) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    const int64_t shs[2] = { 0, m->nbas };
+    const int64_t w = gdft_query_work(job->ci->ipovlp, 2, m->atm, natm, m->bas, m->nbas, m->env);
+    gdft_int_mat(job->ci->ipovlp, 0, w, ip, m->ao_offs, shs, shs, 0, 3, n, n,
+        m->atm, natm, m->bas, m->nbas, m->env, job->nthreads);
+    memset(s_right, 0, (size_t)((int64_t)nx * nn) * sizeof(double));
+    for (int64_t mu = 0; mu < n; mu++) {
+        for (int64_t nu = 0; nu < n; nu++) {
+            const int atom_nu = (int)m->sh_atm[m->ao_sh[nu]];
+            for (int c = 0; c < 3; c++)
+                s_right[(int64_t)(3 * atom_nu + c) * nn + mu * n + nu] = -ip[c * nn + nu * n + mu];
+        }
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Analytic TDDFT/TDA non-adiabatic derivative coupling vector d_{IJ} = <Psi_I | d/dR Psi_J>
+ * via Chernyak-Mukamel (0->J) and Furche/Subotnik response coupling (I->J) using exact CPHF U^{(x)},
+ * exact AO overlap derivative S^{R,(x)}, and exact first-order response derivative A^{(x)}. */
+int gdft_td_nacv(const gdft_job *job, int state_i, int state_j, int paired, double *nac_vec, double *de_ij) {
+    if (!job || !nac_vec || state_i < 0 || state_j < 0 || state_i == state_j)
+        return -1;
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_grid grid = { 0 };
+    gdft_res scf_res = { 0 };
+    double mark_t = 0.0;
+    int status = gdft_mol_init(&m, job);
+    if (!status && job->func->is_dft)
+        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
+    if (!status)
+        status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 0, &scf_res, &mark_t);
+    if (!status && (scf_res.scf_unconv || m.nspin != 1))
+        status = -1;
+
+    const int natm = m.natm, nx = 3 * natm;
+    const int64_t n = w.n, nmo = w.nmo, nn = n * n;
+    const int64_t core = job->nfrozen, o = m.nocc - core, v = nmo - m.nocc, dim = o * v;
+    const int want = state_i > state_j ? state_i : state_j;
+
+    td_op op = { 0 };
+    int op_ready = 0;
+    if (!status && core >= 0 && o > 0 && v > 0) {
+        status = td_op_init(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, 16, core);
+        op_ready = !status;
+    } else {
+        status = -1;
+    }
+
+    gdft_freq gs_freq = { 0 };
+    gdft_cphf_nuc nuc = { 0 };
+    const gdft_mark amark = gdft_arena_mark();
+    double *energy = NULL, *x_all = NULL, *y_all = NULL, *s_right = NULL;
+    if (!status) {
+        energy = gdft_take((size_t)want * sizeof(double));
+        x_all = gdft_take((size_t)((int64_t)want * dim) * sizeof(double));
+        y_all = gdft_take_zeros((size_t)((int64_t)want * dim) * sizeof(double));
+        s_right = gdft_take((size_t)((int64_t)nx * nn) * sizeof(double));
+        gs_freq.hess = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
+        gs_freq.dipd = gdft_take_zeros((size_t)(3 * nx) * sizeof(double));
+        if (!energy || !x_all || !y_all || !s_right || !gs_freq.hess || !gs_freq.dipd)
+            status = -1;
+    }
+    if (!status)
+        status = td_solve_roots(&op, want, 0, paired, energy, x_all, y_all);
+    if (!status)
+        status = gdft_hess_run_ext(&w, job, &m, job->func->is_dft ? &grid : NULL, &gs_freq, &nuc);
+    if (!status)
+        status = td_ao_ovlp_right_deriv(job, &m, s_right);
+
+    if (!status) {
+        const gdft_blas *bl = job->bl;
+        const double ei = state_i == 0 ? 0.0 : energy[state_i - 1];
+        const double ej = state_j == 0 ? 0.0 : energy[state_j - 1];
+        const double de = ej - ei;
+        if (de_ij)
+            *de_ij = de;
+        memset(nac_vec, 0, (size_t)nx * sizeof(double));
+
+        double *sr_mo = gdft_take((size_t)(nmo * nmo) * sizeof(double));
+        double *tmp = gdft_take((size_t)(n * nmo) * sizeof(double));
+        if (!sr_mo || !tmp) {
+            status = -1;
+        } else if (state_i == 0 || state_j == 0) {
+            /* Ground-to-excited Chernyak-Mukamel coupling:
+             * <Psi_0 | d/dR_x Psi_J> = sqrt(2) * sum_{ia} (X^J_{ia} + Y^J_{ia}) * (U^{(x)}_{ia} + S^{R,(x)}_{ia}). */
+            const int st = state_i == 0 ? state_j : state_i;
+            const double sgn = state_i == 0 ? 1.0 : -1.0;
+            const double *xj = x_all + (int64_t)(st - 1) * dim;
+            const double *yj = y_all + (int64_t)(st - 1) * dim;
+            const double fac = sgn * sqrt(2.0);
+            for (int x = 0; x < nx; x++) {
+                const double *ux = nuc.u_mo + (int64_t)x * nmo * nmo;
+                const double *sr = s_right + (int64_t)x * nn;
+                bl->dgemm(101, 111, 111, n, nmo, n, 1.0, sr, n, w.C_f, nmo, 0.0, tmp, nmo);
+                bl->dgemm(101, 112, 111, nmo, nmo, n, 1.0, w.C_f, nmo, tmp, nmo, 0.0, sr_mo, nmo);
+                double acc = 0.0;
+                for (int64_t i = 0; i < o; i++) {
+                    const int64_t pi = core + i;
+                    for (int64_t a = 0; a < v; a++) {
+                        const int64_t pa = m.nocc + a;
+                        const double xpy = xj[i * v + a] + yj[i * v + a];
+                        acc += xpy * (ux[pi * nmo + pa] + sr_mo[pi * nmo + pa]);
+                    }
+                }
+                nac_vec[x] = fac * acc;
+            }
+        } else {
+            /* Excited-to-excited Furche/Subotnik response coupling:
+             * d_{IJ}^{[x]} = [(X^I)^T A^{(x)} X^J + ...] / (E_J - E_I) + MO-derivative overlap term. */
+            const double *xi = x_all + (int64_t)(state_i - 1) * dim;
+            const double *yi = y_all + (int64_t)(state_i - 1) * dim;
+            const double *xj = x_all + (int64_t)(state_j - 1) * dim;
+            const double *yj = y_all + (int64_t)(state_j - 1) * dim;
+            if (fabs(de) < 1e-12) {
+                status = -1;
+            } else {
+                /* Unrelaxed I-J symmetric transition density P^{IJ}_{vv}, P^{IJ}_{oo} and AO density D^{IJ}. */
+                double *p_oo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
+                double *p_vv = gdft_take_zeros((size_t)(v * v) * sizeof(double));
+                double *d_ij = gdft_take_zeros((size_t)nn * sizeof(double));
+                double *c_o = op.occ, *c_v = op.virt;
+                double *c_ox = gdft_take((size_t)(n * o) * sizeof(double));
+                double *c_vx = gdft_take((size_t)(n * v) * sizeof(double));
+                double *t_sym_i = gdft_take_zeros((size_t)nn * sizeof(double));
+                double *t_sym_j = gdft_take_zeros((size_t)nn * sizeof(double));
+                double *dt_j = gdft_take_zeros((size_t)nn * sizeof(double));
+                double *g_tj = gdft_take_zeros((size_t)nn * sizeof(double));
+                double *g_dtj = gdft_take_zeros((size_t)nn * sizeof(double));
+                double *ex_w = gdft_take((size_t)nn * sizeof(double));
+                double *t_mo = gdft_take((size_t)(o * v) * sizeof(double));
+                if (!p_oo || !p_vv || !d_ij || !c_ox || !c_vx || !t_sym_i || !t_sym_j || !dt_j || !g_tj || !g_dtj
+                    || !ex_w || !t_mo) {
+                    status = -1;
+                } else {
+                    for (int64_t i = 0; i < o; i++)
+                        for (int64_t j = 0; j < o; j++)
+                            for (int64_t a = 0; a < v; a++)
+                                p_oo[i * o + j] -= 0.5 * (xi[i * v + a] * xj[j * v + a] + yi[i * v + a] * yj[j * v + a]
+                                    + xj[i * v + a] * xi[j * v + a] + yj[i * v + a] * yi[j * v + a]);
+                    for (int64_t a = 0; a < v; a++)
+                        for (int64_t b = 0; b < v; b++)
+                            for (int64_t i = 0; i < o; i++)
+                                p_vv[a * v + b] += 0.5 * (xi[i * v + a] * xj[i * v + b] + yi[i * v + a] * yj[i * v + b]
+                                    + xj[i * v + a] * xi[i * v + b] + yj[i * v + a] * yi[i * v + b]);
+                    /* Build T_sym^J = C_o (X^J+Y^J) C_v^T + h.c. and its unperturbed response G[T_sym^J]. */
+                    double *xpy_j = gdft_take((size_t)dim * sizeof(double));
+                    double *xpy_i = gdft_take((size_t)dim * sizeof(double));
+                    for (int64_t e = 0; e < dim; e++) {
+                        xpy_j[e] = xj[e] + yj[e];
+                        xpy_i[e] = xi[e] + yi[e];
+                    }
+                    double *lx_j = gdft_take((size_t)(n * o) * sizeof(double));
+                    bl->dgemm(101, 111, 112, n, o, v, 1.0, c_v, v, xpy_j, v, 0.0, lx_j, o);
+                    bl->dgemm(101, 111, 112, n, n, o, 1.0, lx_j, o, c_o, o, 0.0, t_sym_j, n);
+                    for (int64_t mu = 0; mu < n; mu++)
+                        for (int64_t nu = mu; nu < n; nu++) {
+                            const double s = t_sym_j[mu * n + nu] + t_sym_j[nu * n + mu];
+                            t_sym_j[mu * n + nu] = t_sym_j[nu * n + mu] = s;
+                        }
+                    /* Unperturbed 2e response G[T_sym^J] = 2 J[T_sym^J] - c_x K[T_sym^J]. */
+                    if (w.dfb) {
+                        coulomb(&op, 1, t_sym_j, NULL, g_tj);
+                        for (int64_t e = 0; e < nn; e++)
+                            g_tj[e] *= 2.0;
+                        if (op.hyb != 0.0)
+                            add_ex(&op, lx_j, c_o, -op.hyb, 1.0, ex_w, g_tj);
+                    }
+                    /* For each coordinate x, evaluate <X^I | A^{(x)} | X^J> / de + MO overlap term. */
+                    for (int x = 0; x < nx; x++) {
+                        const double *ux = nuc.u_mo + (int64_t)x * nmo * nmo;
+                        const double *ed = nuc.eps_d + (int64_t)x * nmo;
+                        const double *sr = s_right + (int64_t)x * nn;
+                        bl->dgemm(101, 111, 111, n, nmo, n, 1.0, sr, n, w.C_f, nmo, 0.0, tmp, nmo);
+                        bl->dgemm(101, 112, 111, nmo, nmo, n, 1.0, w.C_f, nmo, tmp, nmo, 0.0, sr_mo, nmo);
+
+                        /* Perturbed C_o^{(x)} = C * U_{:, o}, C_v^{(x)} = C * U_{:, v}. */
+                        bl->dgemm(101, 111, 111, n, o, nmo, 1.0, w.C_f, nmo, ux + core, nmo, 0.0, c_ox, o);
+                        bl->dgemm(101, 111, 111, n, v, nmo, 1.0, w.C_f, nmo, ux + m.nocc, nmo, 0.0, c_vx, v);
+
+                        /* 1. Orbital energy derivative part of (X^I)^T A^{(x)} X^J. */
+                        double h_ij_x = 0.0;
+                        for (int64_t i = 0; i < o; i++)
+                            for (int64_t a = 0; a < v; a++) {
+                                const double d_eps = ed[m.nocc + a] - ed[core + i];
+                                h_ij_x += (xi[i * v + a] * xj[i * v + a] + yi[i * v + a] * yj[i * v + a]) * d_eps;
+                            }
+
+                        /* 2. Perturbed transition density response: C^{(x)} terms in (X^I)^T G[T^J]^{(x)}. */
+                        bl->dgemm(101, 111, 112, n, o, v, 1.0, c_vx, v, xpy_j, v, 0.0, tmp, o);
+                        bl->dgemm(101, 111, 112, n, n, o, 1.0, tmp, o, c_o, o, 0.0, dt_j, n);
+                        bl->dgemm(101, 111, 112, n, n, o, 1.0, lx_j, o, c_ox, o, 1.0, dt_j, n);
+                        for (int64_t mu = 0; mu < n; mu++)
+                            for (int64_t nu = mu; nu < n; nu++) {
+                                const double s = dt_j[mu * n + nu] + dt_j[nu * n + mu];
+                                dt_j[mu * n + nu] = dt_j[nu * n + mu] = s;
+                            }
+                        if (w.dfb) {
+                            memset(g_dtj, 0, (size_t)nn * sizeof(double));
+                            coulomb(&op, 1, dt_j, NULL, g_dtj);
+                            for (int64_t e = 0; e < nn; e++)
+                                g_dtj[e] *= 2.0;
+                            if (op.hyb != 0.0) {
+                                add_ex(&op, tmp, c_o, -op.hyb, 1.0, ex_w, g_dtj);
+                                add_ex(&op, lx_j, c_ox, -op.hyb, 1.0, ex_w, g_dtj);
+                            }
+                            /* Contract (X^I + Y^I) with C_o^T G[dT^J] C_v + C_ox^T G[T^J] C_v + C_o^T G[T^J] C_vx. */
+                            bl->dgemm(101, 111, 111, n, v, n, 1.0, g_dtj, n, c_v, v, 0.0, tmp, v);
+                            bl->dgemm(101, 112, 111, o, v, n, 1.0, c_o, o, tmp, v, 0.0, t_mo, v);
+                            bl->dgemm(101, 111, 111, n, v, n, 1.0, g_tj, n, c_v, v, 0.0, tmp, v);
+                            bl->dgemm(101, 112, 111, o, v, n, 1.0, c_ox, o, tmp, v, 1.0, t_mo, v);
+                            bl->dgemm(101, 111, 111, n, v, n, 1.0, g_tj, n, c_vx, v, 0.0, tmp, v);
+                            bl->dgemm(101, 112, 111, o, v, n, 1.0, c_o, o, tmp, v, 1.0, t_mo, v);
+                            for (int64_t e = 0; e < dim; e++)
+                                h_ij_x += 0.5 * xpy_i[e] * t_mo[e];
+                        }
+
+                        /* 3. Exact MO-derivative overlap coupling:
+                         * sum_{i,a,b} X^I_{ia} X^J_{ib} (U_{ab} + S^R_{ab}) - sum_{i,j,a} X^I_{ia} X^J_{ja} (U_{ji} + S^R_{ji}). */
+                        double ov_term = 0.0;
+                        for (int64_t i = 0; i < o; i++)
+                            for (int64_t a = 0; a < v; a++)
+                                for (int64_t b = 0; b < v; b++) {
+                                    const int64_t pa = m.nocc + a, pb = m.nocc + b;
+                                    ov_term += (xi[i * v + a] * xj[i * v + b] - yi[i * v + a] * yj[i * v + b])
+                                        * (ux[pa * nmo + pb] + sr_mo[pa * nmo + pb]);
+                                }
+                        for (int64_t i = 0; i < o; i++)
+                            for (int64_t j = 0; j < o; j++)
+                                for (int64_t a = 0; a < v; a++) {
+                                    const int64_t pi = core + i, pj = core + j;
+                                    ov_term -= (xi[i * v + a] * xj[j * v + a] - yi[i * v + a] * yj[j * v + a])
+                                        * (ux[pj * nmo + pi] + sr_mo[pj * nmo + pi]);
+                                }
+                        nac_vec[x] = h_ij_x / de + ov_term;
+                    }
+                }
+            }
+        }
+    }
+
+    gdft_cphf_nuc_free(&nuc);
+    gdft_arena_free(amark);
+    if (op_ready)
+        td_op_free(&op);
+    gdft_wfn_free(&w, job);
+    if (job->func->is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
     return status ? -1 : 0;
 }
