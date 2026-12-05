@@ -223,6 +223,9 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
 int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_disp_d3_hess(const gdft_job *job, const gdft_mol *m, double *hess);
+int gdft_disp_d4(const gdft_mol *m, const gdft_job *job, double *e_out, double *grad_out, double *q_eeq_out);
+int gdft_disp_d4_hess(const gdft_mol *m, const gdft_job *job, double *hess_out);
+
 void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
     const double *store, const double *C, double *bpq);
 int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr);

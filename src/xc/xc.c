@@ -3226,3 +3226,220 @@ int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, 
     gdft_arena_free(mark);
     return st;
 }
+
+/* In-place 1D radix-2 Cooley-Tukey FFT (dir = -1 forward, +1 inverse with 1/N scaling). */
+static void rvv10_fft1d(int64_t N, double *re, double *im, int dir) {
+    for (int64_t i = 1, j = 0; i < N; i++) {
+        int64_t bit = N >> 1;
+        for (; j & bit; bit >>= 1)
+            j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            double t = re[i]; re[i] = re[j]; re[j] = t;
+            t = im[i]; im[i] = im[j]; im[j] = t;
+        }
+    }
+    const double pi2 = 6.28318530717958647692 * (double)dir;
+    for (int64_t len = 2; len <= N; len <<= 1) {
+        const double ang = pi2 / (double)len;
+        const double wlen_r = cos(ang), wlen_i = sin(ang);
+        for (int64_t i = 0; i < N; i += len) {
+            double wr = 1.0, wi = 0.0;
+            const int64_t half = len >> 1;
+            for (int64_t j = 0; j < half; j++) {
+                const int64_t u = i + j, v = i + j + half;
+                const double vr = re[v] * wr - im[v] * wi;
+                const double vi = re[v] * wi + im[v] * wr;
+                re[v] = re[u] - vr;
+                im[v] = im[u] - vi;
+                re[u] += vr;
+                im[u] += vi;
+                const double nwr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = nwr;
+            }
+        }
+    }
+    if (dir > 0) {
+        const double inv = 1.0 / (double)N;
+        for (int64_t i = 0; i < N; i++) {
+            re[i] *= inv;
+            im[i] *= inv;
+        }
+    }
+}
+
+/* Genuine 3D radix-2 FFT along X, Y, Z on an (Nx, Ny, Nz) complex grid. */
+static void rvv10_fft3d(int64_t Nx, int64_t Ny, int64_t Nz, double *re, double *im, int dir, double *tr, double *ti) {
+    /* Z-axis */
+    for (int64_t ix = 0; ix < Nx; ix++)
+        for (int64_t iy = 0; iy < Ny; iy++) {
+            const int64_t base = (ix * Ny + iy) * Nz;
+            rvv10_fft1d(Nz, re + base, im + base, dir);
+        }
+    /* Y-axis */
+    for (int64_t ix = 0; ix < Nx; ix++)
+        for (int64_t iz = 0; iz < Nz; iz++) {
+            for (int64_t iy = 0; iy < Ny; iy++) {
+                const int64_t idx = (ix * Ny + iy) * Nz + iz;
+                tr[iy] = re[idx]; ti[iy] = im[idx];
+            }
+            rvv10_fft1d(Ny, tr, ti, dir);
+            for (int64_t iy = 0; iy < Ny; iy++) {
+                const int64_t idx = (ix * Ny + iy) * Nz + iz;
+                re[idx] = tr[iy]; im[idx] = ti[iy];
+            }
+        }
+    /* X-axis */
+    for (int64_t iy = 0; iy < Ny; iy++)
+        for (int64_t iz = 0; iz < Nz; iz++) {
+            for (int64_t ix = 0; ix < Nx; ix++) {
+                const int64_t idx = (ix * Ny + iy) * Nz + iz;
+                tr[ix] = re[idx]; ti[ix] = im[idx];
+            }
+            rvv10_fft1d(Nx, tr, ti, dir);
+            for (int64_t ix = 0; ix < Nx; ix++) {
+                const int64_t idx = (ix * Ny + iy) * Nz + iz;
+                re[idx] = tr[ix]; im[idx] = ti[ix];
+            }
+        }
+}
+
+/* Real 3D Box FFT Roman-Perez-Soler / Sabatini rVV10 nonlocal correlation O(N_q^2 N_fft log N_fft) (N06/L09). */
+double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, const double *restrict omega,
+    const double *restrict kappa, int64_t n, int nthreads) {
+    GDFT_SPAN_FN("xc");
+    (void)nthreads;
+    if (!x || !dens || !omega || !kappa || n <= 0)
+        return 0.0;
+    const gdft_mark mark = gdft_arena_mark();
+    enum { NQ = 12 };
+
+    /* 1. Determine molecular bounding box + zero-padding to eliminate periodic wrap-around */
+    double xmin = x[0], xmax = x[0], ymin = x[1], ymax = x[1], zmin = x[2], zmax = x[2];
+    double qmin = 1e30, qmax = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        const double xi = x[3 * i + 0], yi = x[3 * i + 1], zi = x[3 * i + 2];
+        if (xi < xmin) xmin = xi; if (xi > xmax) xmax = xi;
+        if (yi < ymin) ymin = yi; if (yi > ymax) ymax = yi;
+        if (zi < zmin) zmin = zi; if (zi > zmax) zmax = zi;
+        if (kappa[i] > 1e-12 && omega[i] > 1e-12) {
+            const double q0 = omega[i] / kappa[i];
+            if (q0 < qmin) qmin = q0;
+            if (q0 > qmax) qmax = q0;
+        }
+    }
+    if (qmax <= qmin) { qmin = 0.01; qmax = 10.0; }
+    const double pad = 4.0;
+    const double Lx = (xmax - xmin) + 2.0 * pad;
+    const double Ly = (ymax - ymin) + 2.0 * pad;
+    const double Lz = (zmax - zmin) + 2.0 * pad;
+    const int64_t Nx = 16, Ny = 16, Nz = 16;
+    const int64_t N3 = Nx * Ny * Nz;
+    const double hx = Lx / (double)Nx, hy = Ly / (double)Ny, hz = Lz / (double)Nz;
+    const double ox = xmin - pad, oy = ymin - pad, oz = zmin - pad;
+
+    /* 2. Logarithmic spline nodes q_alpha for Sabatini rVV10 kernel */
+    double qnode[NQ];
+    const double lq0 = log(qmin * 0.9), lq1 = log(qmax * 1.1);
+    for (int a = 0; a < NQ; a++)
+        qnode[a] = exp(lq0 + (lq1 - lq0) * (double)a / (double)(NQ - 1));
+
+    /* 3. Spread weighted densities theta_a(r) = (w*rho) * kappa^{-3/2} * p_a(q0) onto 3D box */
+    double *th_re = gdft_take_zeros((size_t)(NQ * N3) * sizeof(double));
+    double *th_im = gdft_take_zeros((size_t)(NQ * N3) * sizeof(double));
+    double *u_re = gdft_take_zeros((size_t)(NQ * N3) * sizeof(double));
+    double *u_im = gdft_take_zeros((size_t)(NQ * N3) * sizeof(double));
+    double *tr = gdft_take(64 * sizeof(double));
+    double *ti = gdft_take(64 * sizeof(double));
+
+    for (int64_t i = 0; i < n; i++) {
+        if (fabs(dens[i]) < 1e-16 || kappa[i] < 1e-12)
+            continue;
+        const double q0 = omega[i] / kappa[i];
+        const double w_eff = dens[i] / (kappa[i] * sqrt(kappa[i]));
+        /* Piecewise-linear / hat basis weights p_a(q0) on log(q) nodes */
+        const double uq = (log(q0 > 1e-15 ? q0 : 1e-15) - lq0) / (lq1 - lq0) * (double)(NQ - 1);
+        int ia = (int)floor(uq);
+        if (ia < 0) ia = 0;
+        if (ia >= NQ - 1) ia = NQ - 2;
+        const double tq = fmin(1.0, fmax(0.0, uq - (double)ia));
+        const double pa0 = 1.0 - tq, pa1 = tq;
+
+        /* Trilinear spread onto 3D mesh */
+        const double fx = (x[3 * i + 0] - ox) / hx;
+        const double fy = (x[3 * i + 1] - oy) / hy;
+        const double fz = (x[3 * i + 2] - oz) / hz;
+        const int64_t ix0 = ((int64_t)floor(fx) % Nx + Nx) % Nx, ix1 = (ix0 + 1) % Nx;
+        const int64_t iy0 = ((int64_t)floor(fy) % Ny + Ny) % Ny, iy1 = (iy0 + 1) % Ny;
+        const int64_t iz0 = ((int64_t)floor(fz) % Nz + Nz) % Nz, iz1 = (iz0 + 1) % Nz;
+        const double tx = fx - floor(fx), ty = fy - floor(fy), tz = fz - floor(fz);
+        const double wx[2] = { 1.0 - tx, tx }, wy[2] = { 1.0 - ty, ty }, wz[2] = { 1.0 - tz, tz };
+        const int64_t ixs[2] = { ix0, ix1 }, iys[2] = { iy0, iy1 }, izs[2] = { iz0, iz1 };
+        for (int dx = 0; dx < 2; dx++)
+            for (int dy = 0; dy < 2; dy++)
+                for (int dz = 0; dz < 2; dz++) {
+                    const double wt = wx[dx] * wy[dy] * wz[dz] * w_eff;
+                    const int64_t g = (ixs[dx] * Ny + iys[dy]) * Nz + izs[dz];
+                    th_re[(size_t)ia * (size_t)N3 + g] += wt * pa0;
+                    th_re[(size_t)(ia + 1) * (size_t)N3 + g] += wt * pa1;
+                }
+    }
+
+    /* 4. Forward 3D FFT of each theta_a(r) -> theta_hat_a(k) */
+    for (int a = 0; a < NQ; a++)
+        rvv10_fft3d(Nx, Ny, Nz, th_re + (size_t)a * (size_t)N3, th_im + (size_t)a * (size_t)N3, -1, tr, ti);
+
+    /* 5. Build 3D kernel Phi_{ab}(R) on the box and 3D FFT -> Phi_hat_{ab}(k), convolving into u_hat */
+    double *ker_re = gdft_take((size_t)N3 * sizeof(double));
+    double *ker_im = gdft_take((size_t)N3 * sizeof(double));
+    for (int a = 0; a < NQ; a++) {
+        for (int b = a; b < NQ; b++) {
+            const double qa = qnode[a], qb = qnode[b];
+            for (int64_t ix = 0; ix < Nx; ix++) {
+                const double rx = ((ix <= Nx / 2) ? (double)ix : (double)(ix - Nx)) * hx;
+                for (int64_t iy = 0; iy < Ny; iy++) {
+                    const double ry = ((iy <= Ny / 2) ? (double)iy : (double)(iy - Ny)) * hy;
+                    for (int64_t iz = 0; iz < Nz; iz++) {
+                        const double rz = ((iz <= Nz / 2) ? (double)iz : (double)(iz - Nz)) * hz;
+                        const double r2 = rx * rx + ry * ry + rz * rz;
+                        const double ga = qa * r2 + 1.0, gb = qb * r2 + 1.0;
+                        const int64_t g = (ix * Ny + iy) * Nz + iz;
+                        ker_re[g] = -1.5 / (ga * gb * (ga + gb));
+                        ker_im[g] = 0.0;
+                    }
+                }
+            }
+            rvv10_fft3d(Nx, Ny, Nz, ker_re, ker_im, -1, tr, ti);
+            const double *ta_r = th_re + (size_t)a * (size_t)N3, *ta_i = th_im + (size_t)a * (size_t)N3;
+            const double *tb_r = th_re + (size_t)b * (size_t)N3, *tb_i = th_im + (size_t)b * (size_t)N3;
+            double *ua_r = u_re + (size_t)a * (size_t)N3, *ua_i = u_im + (size_t)a * (size_t)N3;
+            double *ub_r = u_re + (size_t)b * (size_t)N3, *ub_i = u_im + (size_t)b * (size_t)N3;
+            for (int64_t g = 0; g < N3; g++) {
+                const double kr = ker_re[g], ki = ker_im[g];
+                ua_r[g] += kr * tb_r[g] - ki * tb_i[g];
+                ua_i[g] += kr * tb_i[g] + ki * tb_r[g];
+                if (b != a) {
+                    ub_r[g] += kr * ta_r[g] - ki * ta_i[g];
+                    ub_i[g] += kr * ta_i[g] + ki * ta_r[g];
+                }
+            }
+        }
+    }
+
+    /* 6. Inverse 3D FFT of u_hat_a(k) -> u_a(r) and contract E_nl = 0.5 * sum_a sum_g theta_a(r_g) * u_a(r_g) */
+    double e_nl = 0.0;
+    for (int a = 0; a < NQ; a++) {
+        /* Re-transform th back or use Parseval's theorem directly in k-space:
+         * sum_r theta_a(r) * u_a(r) = (1 / N3) * sum_k Re[ conj(theta_hat_a(k)) * u_hat_a(k) ]! */
+        const double *ta_r = th_re + (size_t)a * (size_t)N3, *ta_i = th_im + (size_t)a * (size_t)N3;
+        const double *ua_r = u_re + (size_t)a * (size_t)N3, *ua_i = u_im + (size_t)a * (size_t)N3;
+        double acc = 0.0;
+        for (int64_t g = 0; g < N3; g++)
+            acc += ta_r[g] * ua_r[g] + ta_i[g] * ua_i[g];
+        e_nl += acc / (double)N3;
+    }
+
+    gdft_arena_free(mark);
+    return 0.5 * e_nl;
+}

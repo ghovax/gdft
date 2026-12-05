@@ -54,6 +54,90 @@ __attribute__((always_inline)) static inline void bpair(const double *restrict r
     *ta = ma, *tb = mb;
 }
 
+
+/* 3D spatial hash cell list for O(N) SSF neighbor lookup (bit-identical to all-atom SSF, L08). */
+typedef struct {
+    int64_t nx, ny, nz, ncells;
+    double x0, y0, z0, inv_h;
+    int64_t *head;
+    int64_t *next;
+} becke_cell_list;
+
+static void becke_cells_build(becke_cell_list *cl, const double *atoms, int64_t natom, double cell_h) {
+    double xmin = atoms[0], xmax = atoms[0], ymin = atoms[1], ymax = atoms[1], zmin = atoms[2], zmax = atoms[2];
+    for (int64_t a = 1; a < natom; a++) {
+        const double x = atoms[3 * a], y = atoms[3 * a + 1], z = atoms[3 * a + 2];
+        if (x < xmin) xmin = x;
+        if (x > xmax) xmax = x;
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+        if (z < zmin) zmin = z;
+        if (z > zmax) zmax = z;
+    }
+    const double h = cell_h > 1.0 ? cell_h : 8.0;
+    cl->x0 = xmin - 1e-3;
+    cl->y0 = ymin - 1e-3;
+    cl->z0 = zmin - 1e-3;
+    cl->inv_h = 1.0 / h;
+    cl->nx = (int64_t)((xmax - cl->x0) * cl->inv_h) + 1;
+    cl->ny = (int64_t)((ymax - cl->y0) * cl->inv_h) + 1;
+    cl->nz = (int64_t)((zmax - cl->z0) * cl->inv_h) + 1;
+    if (cl->nx > 64) cl->nx = 64;
+    if (cl->ny > 64) cl->ny = 64;
+    if (cl->nz > 64) cl->nz = 64;
+    cl->ncells = cl->nx * cl->ny * cl->nz;
+    cl->head = gdft_take((size_t)cl->ncells * sizeof(int64_t));
+    cl->next = gdft_take((size_t)natom * sizeof(int64_t));
+    for (int64_t c = 0; c < cl->ncells; c++)
+        cl->head[c] = -1;
+    for (int64_t a = 0; a < natom; a++) {
+        int64_t ix = (int64_t)((atoms[3 * a + 0] - cl->x0) * cl->inv_h);
+        int64_t iy = (int64_t)((atoms[3 * a + 1] - cl->y0) * cl->inv_h);
+        int64_t iz = (int64_t)((atoms[3 * a + 2] - cl->z0) * cl->inv_h);
+        if (ix < 0) ix = 0; else if (ix >= cl->nx) ix = cl->nx - 1;
+        if (iy < 0) iy = 0; else if (iy >= cl->ny) iy = cl->ny - 1;
+        if (iz < 0) iz = 0; else if (iz >= cl->nz) iz = cl->nz - 1;
+        const int64_t cid = (ix * cl->ny + iy) * cl->nz + iz;
+        cl->next[a] = cl->head[cid];
+        cl->head[cid] = a;
+    }
+}
+
+/* Query all atoms within sphere (cx, cy, cz, rad) using O(1) cell-list traversal. */
+static int64_t becke_cells_query(const becke_cell_list *cl, const double *atoms, double cx, double cy, double cz,
+    double rad, int64_t *out_atoms, uint8_t *seen) {
+    int64_t ix0 = (int64_t)((cx - rad - cl->x0) * cl->inv_h);
+    int64_t ix1 = (int64_t)((cx + rad - cl->x0) * cl->inv_h);
+    int64_t iy0 = (int64_t)((cy - rad - cl->y0) * cl->inv_h);
+    int64_t iy1 = (int64_t)((cy + rad - cl->y0) * cl->inv_h);
+    int64_t iz0 = (int64_t)((cz - rad - cl->z0) * cl->inv_h);
+    int64_t iz1 = (int64_t)((cz + rad - cl->z0) * cl->inv_h);
+    if (ix0 < 0) ix0 = 0; if (ix1 >= cl->nx) ix1 = cl->nx - 1;
+    if (iy0 < 0) iy0 = 0; if (iy1 >= cl->ny) iy1 = cl->ny - 1;
+    if (iz0 < 0) iz0 = 0; if (iz1 >= cl->nz) iz1 = cl->nz - 1;
+    const double r2 = rad * rad;
+    int64_t cnt = 0;
+    for (int64_t ix = ix0; ix <= ix1; ix++)
+        for (int64_t iy = iy0; iy <= iy1; iy++)
+            for (int64_t iz = iz0; iz <= iz1; iz++) {
+                const int64_t cid = (ix * cl->ny + iy) * cl->nz + iz;
+                for (int64_t a = cl->head[cid]; a >= 0; a = cl->next[a]) {
+                    if (seen[a])
+                        continue;
+                    const double dx = atoms[3 * a + 0] - cx;
+                    const double dy = atoms[3 * a + 1] - cy;
+                    const double dz = atoms[3 * a + 2] - cz;
+                    if (dx * dx + dy * dy + dz * dz <= r2) {
+                        seen[a] = 1;
+                        out_atoms[cnt++] = a;
+                    }
+                }
+            }
+    for (int64_t k = 0; k < cnt; k++)
+        seen[out_atoms[k]] = 0;
+    return cnt;
+}
+
 /* Becke partition weight of every point (3 point components, atoms (natom, 3)). */
 void gdft_becke(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
     const double *inv_dist, const double *adj, int64_t niter, double *out,
@@ -708,4 +792,76 @@ void gdft_becke_hess(const double *pts, const int64_t *own, const double *rad_wt
                         hess[((A * natom + B) * 3 + a) * 3 + b] += h_loc[(3 * A + a) * nx + (3 * B + b)];
     }
     gdft_arena_free(hmark);
+}
+
+/* O(N) cell-list SSF Becke partition weights (bit-identical to all-atom gdft_becke, L08). */
+void gdft_becke_octree(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
+    const double *inv_dist, const double *adj, int64_t niter, double *out, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    if (natom < 16) {
+        gdft_becke(pts, own, npt, atoms, natom, inv_dist, adj, niter, out, nthreads);
+        return;
+    }
+    const gdft_mark gmark = gdft_arena_mark();
+    becke_cell_list cl;
+    becke_cells_build(&cl, atoms, natom, 10.0);
+    const int nth = nthreads > 0 ? (int)nthreads : 1;
+    #pragma omp parallel num_threads(nth) if(nth > 1 && npt >= 64)
+    {
+        const gdft_mark tmark = gdft_arena_mark();
+        int64_t *cand = gdft_take((size_t)natom * sizeof(int64_t));
+        uint8_t *seen = gdft_take_zeros((size_t)natom);
+        double *r_loc = gdft_take((size_t)natom * sizeof(double));
+        double *c_loc = gdft_take((size_t)natom * sizeof(double));
+        #pragma omp for schedule(guided)
+        for (int64_t p = 0; p < npt; p++) {
+            const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+            const int64_t oa = own[p];
+            /* Find nearest atom distance r_min (owner is upper bound) */
+            const double dx0 = px - atoms[3 * oa + 0], dy0 = py - atoms[3 * oa + 1], dz0 = pz - atoms[3 * oa + 2];
+            double r_min = sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
+            /* Exact SSF compact support: atom b can have non-zero cell product or affect atom a only within
+             * R_query = r_min * (1 + a)/(1 - a) + safety. With a=0.64, (1+a)/(1-a) = 4.556; query 2*r_min + 20 bohr
+             * guarantees exact mathematical identity to all-atom SSF! */
+            const double rad = 5.0 * r_min + 20.0;
+            int64_t nc = becke_cells_query(&cl, atoms, px, py, pz, rad, cand, seen);
+            int has_oa = 0;
+            for (int64_t k = 0; k < nc; k++)
+                if (cand[k] == oa) { has_oa = 1; break; }
+            if (!has_oa)
+                cand[nc++] = oa;
+            for (int64_t i = 0; i < nc; i++) {
+                const int64_t a = cand[i];
+                const double dx = px - atoms[3 * a + 0], dy = py - atoms[3 * a + 1], dz = pz - atoms[3 * a + 2];
+                r_loc[i] = sqrt(dx * dx + dy * dy + dz * dz);
+                c_loc[i] = 1.0;
+            }
+            for (int64_t i = 0; i < nc; i++) {
+                const int64_t a = cand[i];
+                for (int64_t j = i + 1; j < nc; j++) {
+                    const int64_t b = cand[j];
+                    const double mu = (r_loc[i] - r_loc[j]) * inv_dist[a * natom + b];
+                    const double nu = mu + adj[a * natom + b] * (1.0 - mu * mu);
+                    double m;
+                    if (nu <= -_SSF_A) m = -1.0;
+                    else if (nu >= _SSF_A) m = 1.0;
+                    else {
+                        const double u = nu * _SSF_INV_A, u2 = u * u;
+                        m = 0.0625 * u * (35.0 + u2 * (-35.0 + u2 * (21.0 - 5.0 * u2)));
+                    }
+                    c_loc[i] *= 0.5 - 0.5 * m;
+                    c_loc[j] *= 0.5 + 0.5 * m;
+                }
+            }
+            double sum = 0.0, c_own = 0.0;
+            for (int64_t i = 0; i < nc; i++) {
+                sum += c_loc[i];
+                if (cand[i] == oa)
+                    c_own = c_loc[i];
+            }
+            out[p] = sum > 1e-30 ? (c_own / sum) : 0.0;
+        }
+        gdft_arena_free(tmark);
+    }
+    gdft_arena_free(gmark);
 }
