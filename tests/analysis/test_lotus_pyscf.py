@@ -35,12 +35,22 @@ def test_dielectric_pop_vs_pyscf(g16_bin):
     """Verify g16 Pop=Dielectric (volume, RPA eps_inf, SOS eps_inf, atom sum) against PySCF."""
     gjf = f"#p HF/6-31G* Pop=Dielectric\n\nH2O dielectric\n\n{H2O_XYZ}\n"
     out = _run_g16(g16_bin, gjf)
-    m_vol = re.search(r"Molecular Volume \(rho > 1e-3\)\s*=\s*([0-9.]+)", out)
-    m_rpa = re.search(r"Isotropic eps_inf \(RPA\)\s*=\s*([0-9.]+)", out)
-    m_sos = re.search(r"Isotropic eps_inf \(SOS q->0\)\s*=\s*([0-9.]+)", out)
-    atm_vals = [
-        float(x) for x in re.findall(r"Atom\s+\d+\s+\w+\s+eps_a\s*=\s*([0-9.]+)", out)
-    ]
+    m_vol = re.search(r"Molecular volume\s*=\s*([0-9.]+)", out)
+    m_rpa = re.search(r"Dielectric constant \(RPA\)\s*=\s*([0-9.]+)", out)
+    m_sos = re.search(r"Dielectric constant \(SOS, q=0\)\s*=\s*([0-9.]+)", out)
+    m_blk = re.search(
+        r"Atomic Dielectric Contributions:\n((?:\s+\d+\s+[A-Za-z]+\s+[0-9.-]+\n)+)", out
+    )
+    atm_vals = (
+        [
+            float(x)
+            for x in re.findall(
+                r"^\s+\d+\s+[A-Za-z]+\s+([0-9.-]+)$", m_blk.group(1), re.MULTILINE
+            )
+        ]
+        if m_blk
+        else []
+    )
     assert m_vol and m_rpa and m_sos and len(atm_vals) == 3
 
     vol = float(m_vol.group(1))
@@ -79,13 +89,12 @@ def test_boys_pop_vs_pyscf(g16_bin):
     """Verify g16 Pop=Boys localization spread and O-H / lone-pair assignments against PySCF."""
     gjf = f"#p HF/6-31G* NoSymm Pop=Boys\n\nH2O boys\n\n{H2O_XYZ}\n"
     out = _run_g16(g16_bin, gjf)
-    m = re.search(
-        r"Foster-Boys Orbital Localization \(nocc=(\d+), sweeps=(\d+), L=([0-9.]+) bohr\^2\)",
-        out,
-    )
-    assert m, f"Missing Boys block in output:\n{out[-800:]}"
-    nocc = int(m.group(1))
-    l_gdft = float(m.group(3))
+    m_nocc = re.search(r"Occupied orbitals\s*=\s*(\d+)", out)
+    m_swp = re.search(r"Jacobi sweeps\s*=\s*(\d+)", out)
+    m_spr = re.search(r"Localization spread\s*=\s*([0-9.]+)\s+Bohr\*\*2", out)
+    assert m_nocc and m_swp and m_spr, f"Missing Boys block in output:\n{out[-800:]}"
+    nocc = int(m_nocc.group(1))
+    l_gdft = float(m_spr.group(1))
     assert nocc == 5
 
     # Two O-H bonds should be detected
@@ -121,18 +130,18 @@ def test_ddh_self_consistent_vs_pyscf(g16_bin, method):
     """Verify Shimazaki self-consistent DDH functionals converge and match PySCF at converged weights."""
     gjf = f"#p {method}/STO-3G\n\nH2O {method}\n\n{H2O_XYZ}\n"
     out = _run_g16(g16_bin, gjf)
-    m_ddh = re.search(
-        r"Shimazaki DDH \([^)]+\): outer=(\d+) conv=(\d+) eps_inf=\s*([0-9.]+) eps_sos=\s*([0-9.]+) "
-        r"vol=\s*([0-9.]+) bohr\^3 omega=([0-9.]+) hyb_x=([0-9.-]+) hyb_lr=([0-9.-]+)",
-        out,
-    )
+    m_out = re.search(r"Outer iterations\s*=\s*(\d+)\s*\(Converged:\s*(Yes|No)\)", out)
+    m_eps = re.search(r"Dielectric constant \(RPA\)\s*=\s*([0-9.]+)", out)
+    m_omg = re.search(r"Range-separation omega\s*=\s*([0-9.]+)\s+Bohr\*\*-1", out)
+    m_hx = re.search(r"Short-range HF exchange\s*=\s*([0-9.-]+)", out)
+    m_hl = re.search(r"Long-range HF exchange\s*=\s*([0-9.-]+)", out)
     m_e = re.search(r"SCF Done:\s+E\([^)]+\)\s*=\s*([0-9.-]+)", out)
-    assert m_ddh and m_e
-    assert int(m_ddh.group(2)) == 1
-    eps_inf = float(m_ddh.group(3))
-    omega = float(m_ddh.group(6))
-    hyb_x = float(m_ddh.group(7))
-    hyb_lr = float(m_ddh.group(8))
+    assert m_out and m_eps and m_omg and m_hx and m_hl and m_e, out[-800:]
+    assert m_out.group(2) == "Yes"
+    eps_inf = float(m_eps.group(1))
+    omega = float(m_omg.group(1))
+    hyb_x = float(m_hx.group(1))
+    hyb_lr = float(m_hl.group(1))
     e_gdft = float(m_e.group(1))
     assert eps_inf > 1.0
 
