@@ -308,3 +308,12 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
     const int64_t *ao_atm, const int64_t *grid_own, const double *rad_wts, const double *inv_dist, const double *adj,
     const double *S_d, const double *D_s, int nspin, double hyb_x, int nthreads, double *hess_out);
 
+
+/* PBC N16/L22 kernels: arbitrary-L RSDF FT, ACE exact exchange, 3D PME Ewald, analytic stress. */
+int gdft_pbc_rsdf_ft(int la, int lb, double alpha, double beta, const double A[3], const double B[3],
+    const double G[3], double *re_out, double *im_out);
+int gdft_pbc_ace_build(const gdft_blas *bl, int64_t n, int64_t nocc, const double *C_occ,
+    const double *K_mat, double *Xi_out);
+int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const double tv[9],
+    const double bvec[9], double vol, double *e_out, double *grad_out, double *stress_out);
+int gdft_pbc_stress(const gdft_job *job, double stress_out[9]);

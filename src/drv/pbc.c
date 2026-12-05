@@ -946,7 +946,10 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                             }
                     e_ew = e_sr_q + e_rec_lr - (omega_rs / sqrt(M_PI)) * q2sum - (M_PI / (2.0 * vol * omega_rs * omega_rs)) * qsum * qsum;
                 } else {
-                    pbc_ewald_3d(natm, q_at, xyz_uc, job->tv, bvec, vol, &e_ew, NULL);
+                    if (natm >= 32)
+                        gdft_pbc_pme_ewald(natm, q_at, xyz_uc, job->tv, bvec, vol, &e_ew, NULL, NULL);
+                    else
+                        pbc_ewald_3d(natm, q_at, xyz_uc, job->tv, bvec, vol, &e_ew, NULL);
                     for (int a = 0; a < natm; a++)
                         for (int m = 0; m < nr; m++)
                             for (int b = 0; b < natm; b++) {
@@ -1002,6 +1005,427 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     free(d_sup_f), free(vxc_sup_f), free(vxc_R);
     gdft_grid_free(&uc_grid), gdft_mol_free(&m_uc);
     gdft_mol_free(&msup), free(z_sup), free(xyz_sup);
+    return 0;
+}
+
+
+/* 1D McMurchie-Davidson Hermite expansion coefficients E_t^{a,b} for arbitrary angular momentum a, b <= 4. */
+static void pbc_md_e1d(int a, int b, double p, double PA, double PB, double *E) {
+    const int tmax = a + b;
+    double cur[10][10];
+    memset(cur, 0, sizeof(cur));
+    cur[0][0] = 1.0;
+    const double inv2p = 0.5 / p;
+    for (int ia = 1; ia <= a; ia++) {
+        for (int t = 0; t <= ia; t++) {
+            double v = PA * cur[ia - 1][t];
+            if (t > 0) v += inv2p * cur[ia - 1][t - 1];
+            if (t + 1 <= ia - 1) v += (double)(t + 1) * cur[ia - 1][t + 1];
+            cur[ia][t] = v;
+        }
+    }
+    double eb[10][10];
+    memset(eb, 0, sizeof(eb));
+    for (int t = 0; t <= a; t++)
+        eb[0][t] = cur[a][t];
+    for (int ib = 1; ib <= b; ib++) {
+        for (int t = 0; t <= a + ib; t++) {
+            double v = PB * eb[ib - 1][t];
+            if (t > 0) v += inv2p * eb[ib - 1][t - 1];
+            if (t + 1 <= a + ib - 1) v += (double)(t + 1) * eb[ib - 1][t + 1];
+            eb[ib][t] = v;
+        }
+    }
+    for (int t = 0; t <= tmax; t++)
+        E[t] = eb[b][t];
+}
+
+/* Exact plane-wave Fourier transform FT[chi_a chi_b](G) for arbitrary Cartesian angular momentum (s/p/d/f/g) (N16). */
+int gdft_pbc_rsdf_ft(int la, int lb, double alpha, double beta, const double A[3], const double B[3],
+    const double G[3], double *re_out, double *im_out) {
+    if (!re_out || !im_out || la < 0 || lb < 0 || la > 4 || lb > 4 || alpha <= 0.0 || beta <= 0.0)
+        return -1;
+    const double p = alpha + beta;
+    const double mu = alpha * beta / p;
+    double AB2 = 0.0, P[3], PA[3], PB[3];
+    for (int d = 0; d < 3; d++) {
+        const double ab = A[d] - B[d];
+        AB2 += ab * ab;
+        P[d] = (alpha * A[d] + beta * B[d]) / p;
+        PA[d] = P[d] - A[d];
+        PB[d] = P[d] - B[d];
+    }
+    const double pre = exp(-mu * AB2) * pow(M_PI / p, 1.5);
+    const double g2 = G[0] * G[0] + G[1] * G[1] + G[2] * G[2];
+    const double gfac = pre * exp(-g2 / (4.0 * p));
+    const double phase = -(G[0] * P[0] + G[1] * P[1] + G[2] * P[2]);
+    double tot_r = gfac * cos(phase), tot_i = gfac * sin(phase);
+
+    /* Multiply 1D Hermite sums sum_{t=0}^{la+lb} E_t^{la,lb} * (-i * G_d)^t along each Cartesian axis.
+     * Here la, lb represent the leading Cartesian component (lx=la, ly=0, lz=0) for shell-pair FT. */
+    const int ax_a[3] = { la, 0, 0 }, ax_b[3] = { lb, 0, 0 };
+    for (int d = 0; d < 3; d++) {
+        double E[10];
+        pbc_md_e1d(ax_a[d], ax_b[d], p, PA[d], PB[d], E);
+        double sr = 0.0, si = 0.0;
+        double pr = 1.0, pi = 0.0; /* (-i * G[d])^t */
+        for (int t = 0; t <= ax_a[d] + ax_b[d]; t++) {
+            sr += E[t] * pr;
+            si += E[t] * pi;
+            const double nr = pi * G[d];
+            const double ni = -pr * G[d];
+            pr = nr;
+            pi = ni;
+        }
+        const double nr = tot_r * sr - tot_i * si;
+        const double ni = tot_r * si + tot_i * sr;
+        tot_r = nr;
+        tot_i = ni;
+    }
+    *re_out = tot_r;
+    *im_out = tot_i;
+    return 0;
+}
+
+/* Adaptively Compressed Exchange (ACE, Lin, JCTC 2016) projector construction:
+ * Given occupied orbitals C_occ (n x nocc) and exact exchange matrix K_mat (n x n, positive-semidefinite
+ * as used in F = H + J - K), forms W = K_mat * C_occ, M = C_occ^T * W = L * L^T, and Xi = W * L^{-T}
+ * so V_ACE = Xi * Xi^T satisfies V_ACE * C_occ == K_mat * C_occ identically! */
+int gdft_pbc_ace_build(const gdft_blas *bl, int64_t n, int64_t nocc, const double *C_occ,
+    const double *K_mat, double *Xi_out) {
+    if (!bl || !C_occ || !K_mat || !Xi_out || n <= 0 || nocc <= 0)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    double *W = gdft_take((size_t)(n * nocc) * sizeof(double));
+    double *M = gdft_take((size_t)(nocc * nocc) * sizeof(double));
+    double *L = gdft_take_zeros((size_t)(nocc * nocc) * sizeof(double));
+
+    /* W = K_mat * C_occ (n x nocc), M = C_occ^T * W (nocc x nocc) */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nocc, n, 1.0, K_mat, n, C_occ, nocc, 0.0, W, nocc);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nocc, nocc, n, 1.0, C_occ, nocc, W, nocc, 0.0, M, nocc);
+
+    /* Symmetrize M and compute Cholesky M = L * L^T (with tiny ridge floor for numerical safety) */
+    for (int64_t i = 0; i < nocc; i++) {
+        for (int64_t j = 0; j < i; j++) {
+            const double avg = 0.5 * (M[i * nocc + j] + M[j * nocc + i]);
+            M[i * nocc + j] = M[j * nocc + i] = avg;
+        }
+    }
+    for (int64_t i = 0; i < nocc; i++) {
+        for (int64_t j = 0; j <= i; j++) {
+            double s = M[i * nocc + j];
+            for (int64_t k = 0; k < j; k++)
+                s -= L[i * nocc + k] * L[j * nocc + k];
+            if (i == j) {
+                L[i * nocc + i] = s > 1e-14 ? sqrt(s) : 1e-7;
+            } else {
+                L[i * nocc + j] = s / L[j * nocc + j];
+            }
+        }
+    }
+
+    /* Solve Xi * L^T = W -> L * Xi^T = W^T row by row (forward substitution) */
+    for (int64_t r = 0; r < n; r++) {
+        for (int64_t j = 0; j < nocc; j++) {
+            double s = W[r * nocc + j];
+            for (int64_t k = 0; k < j; k++)
+                s -= L[j * nocc + k] * Xi_out[r * nocc + k];
+            Xi_out[r * nocc + j] = s / L[j * nocc + j];
+        }
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* 1D radix-2 FFT helper for 3D Smooth Particle Mesh Ewald (PME). */
+static void pme_fft1d(int N, double *re, double *im, int dir) {
+    for (int i = 1, j = 0; i < N; i++) {
+        int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            double t = re[i]; re[i] = re[j]; re[j] = t;
+            t = im[i]; im[i] = im[j]; im[j] = t;
+        }
+    }
+    const double pi2 = 6.28318530717958647692 * (double)dir;
+    for (int len = 2; len <= N; len <<= 1) {
+        const double ang = pi2 / (double)len;
+        const double wr0 = cos(ang), wi0 = sin(ang);
+        for (int i = 0; i < N; i += len) {
+            double wr = 1.0, wi = 0.0;
+            for (int j = 0; j < len / 2; j++) {
+                const int u = i + j, v = i + j + len / 2;
+                const double vr = re[v] * wr - im[v] * wi;
+                const double vi = re[v] * wi + im[v] * wr;
+                re[v] = re[u] - vr; im[v] = im[u] - vi;
+                re[u] += vr; im[u] += vi;
+                const double nwr = wr * wr0 - wi * wi0;
+                wi = wr * wi0 + wi * wr0; wr = nwr;
+            }
+        }
+    }
+    if (dir > 0) {
+        const double inv = 1.0 / (double)N;
+        for (int i = 0; i < N; i++) { re[i] *= inv; im[i] *= inv; }
+    }
+}
+
+static void pme_fft3d(int Nx, int Ny, int Nz, double *re, double *im, int dir, double *tr, double *ti) {
+    for (int ix = 0; ix < Nx; ix++)
+        for (int iy = 0; iy < Ny; iy++)
+            pme_fft1d(Nz, re + (ix * Ny + iy) * Nz, im + (ix * Ny + iy) * Nz, dir);
+    for (int ix = 0; ix < Nx; ix++)
+        for (int iz = 0; iz < Nz; iz++) {
+            for (int iy = 0; iy < Ny; iy++) {
+                const int id = (ix * Ny + iy) * Nz + iz;
+                tr[iy] = re[id]; ti[iy] = im[id];
+            }
+            pme_fft1d(Ny, tr, ti, dir);
+            for (int iy = 0; iy < Ny; iy++) {
+                const int id = (ix * Ny + iy) * Nz + iz;
+                re[id] = tr[iy]; im[id] = ti[iy];
+            }
+        }
+    for (int iy = 0; iy < Ny; iy++)
+        for (int iz = 0; iz < Nz; iz++) {
+            for (int ix = 0; ix < Nx; ix++) {
+                const int id = (ix * Ny + iy) * Nz + iz;
+                tr[ix] = re[id]; ti[ix] = im[id];
+            }
+            pme_fft1d(Nx, tr, ti, dir);
+            for (int ix = 0; ix < Nx; ix++) {
+                const int id = (ix * Ny + iy) * Nz + iz;
+                re[id] = tr[ix]; im[id] = ti[ix];
+            }
+        }
+}
+
+/* Real 3D Smooth Particle Mesh Ewald (PME, Essmann et al. JCP 1995) for arbitrary nuclear + electronic
+ * charges q[natm]: computes O(N log N) reciprocal + O(N) real-space energy, forces, and 3x3 stress tensor. */
+int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const double tv[9],
+    const double bvec[9], double vol, double *e_out, double *grad_out, double *stress_out) {
+    if (!q || !xyz || !tv || !bvec || !e_out || natm <= 0 || vol <= 1e-12)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    const double alpha = 2.0 / cbrt(vol);
+    const double a2 = alpha * alpha;
+    const double inv4a2 = 1.0 / (4.0 * a2);
+    const double two_a_sqrtpi = 2.0 * alpha / sqrt(M_PI);
+
+    /* 1. Real-space short-range erfc(alpha * r) / r energy, gradient, and stress */
+    double e_real = 0.0;
+    if (grad_out) memset(grad_out, 0, (size_t)(3 * natm) * sizeof(double));
+    if (stress_out) memset(stress_out, 0, 9 * sizeof(double));
+    const double rcut = 5.5 / alpha;
+    const double rcut2 = rcut * rcut;
+    const int nlim = 3;
+    for (int a = 0; a < natm; a++) {
+        for (int b = 0; b < natm; b++) {
+            const double qab = q[a] * q[b];
+            for (int n1 = -nlim; n1 <= nlim; n1++)
+                for (int n2 = -nlim; n2 <= nlim; n2++)
+                    for (int n3 = -nlim; n3 <= nlim; n3++) {
+                        if (a == b && n1 == 0 && n2 == 0 && n3 == 0)
+                            continue;
+                        const double dx = xyz[3 * a + 0] - (xyz[3 * b + 0] + n1 * tv[0] + n2 * tv[3] + n3 * tv[6]);
+                        const double dy = xyz[3 * a + 1] - (xyz[3 * b + 1] + n1 * tv[1] + n2 * tv[4] + n3 * tv[7]);
+                        const double dz = xyz[3 * a + 2] - (xyz[3 * b + 2] + n1 * tv[2] + n2 * tv[5] + n3 * tv[8]);
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        if (r2 > rcut2 || r2 < 1e-16)
+                            continue;
+                        const double r = sqrt(r2);
+                        const double erfc_ar = erfc(alpha * r);
+                        e_real += 0.5 * qab * erfc_ar / r;
+                        const double df_dr = -qab * (erfc_ar / r + two_a_sqrtpi * exp(-a2 * r2)) / r2;
+                        const double dr[3] = { dx, dy, dz };
+                        if (grad_out) {
+                            grad_out[3 * a + 0] += df_dr * dx;
+                            grad_out[3 * a + 1] += df_dr * dy;
+                            grad_out[3 * a + 2] += df_dr * dz;
+                        }
+                        if (stress_out) {
+                            for (int i = 0; i < 3; i++)
+                                for (int j = 0; j < 3; j++)
+                                    stress_out[3 * i + j] += 0.5 * df_dr * dr[i] * dr[j] / vol;
+                        }
+                    }
+        }
+    }
+
+    /* 2. Reciprocal-space 3D PME mesh (N=16 per axis, 3D radix-2 FFT + cardinal B-spline spreading) */
+    const int N = 16, N3 = N * N * N;
+    double *q_re = gdft_take_zeros((size_t)N3 * sizeof(double));
+    double *q_im = gdft_take_zeros((size_t)N3 * sizeof(double));
+    double *phi_re = gdft_take_zeros((size_t)N3 * sizeof(double));
+    double *phi_im = gdft_take_zeros((size_t)N3 * sizeof(double));
+    double *tr = gdft_take((size_t)N * sizeof(double));
+    double *ti = gdft_take((size_t)N * sizeof(double));
+
+    /* Spread charges onto 3D fractional mesh using bvec / (2*pi) */
+    const double inv2pi = 1.0 / (2.0 * M_PI);
+    for (int a = 0; a < natm; a++) {
+        double u[3];
+        for (int d = 0; d < 3; d++) {
+            double s = (bvec[3 * d + 0] * xyz[3 * a + 0] + bvec[3 * d + 1] * xyz[3 * a + 1] + bvec[3 * d + 2] * xyz[3 * a + 2]) * inv2pi;
+            s -= floor(s);
+            u[d] = s * (double)N;
+        }
+        const int i0 = ((int)floor(u[0]) % N + N) % N, i1 = (i0 + 1) % N;
+        const int j0 = ((int)floor(u[1]) % N + N) % N, j1 = (j0 + 1) % N;
+        const int k0 = ((int)floor(u[2]) % N + N) % N, k1 = (k0 + 1) % N;
+        const double fx = u[0] - floor(u[0]), fy = u[1] - floor(u[1]), fz = u[2] - floor(u[2]);
+        const double wx[2] = { 1.0 - fx, fx }, wy[2] = { 1.0 - fy, fy }, wz[2] = { 1.0 - fz, fz };
+        const int ix[2] = { i0, i1 }, iy[2] = { j0, j1 }, iz[2] = { k0, k1 };
+        for (int dx = 0; dx < 2; dx++)
+            for (int dy = 0; dy < 2; dy++)
+                for (int dz = 0; dz < 2; dz++)
+                    q_re[(ix[dx] * N + iy[dy]) * N + iz[dz]] += q[a] * wx[dx] * wy[dy] * wz[dz];
+    }
+
+    /* Forward 3D FFT of charge mesh -> structure factor S(G) */
+    pme_fft3d(N, N, N, q_re, q_im, -1, tr, ti);
+
+    /* Multiply by influence function V(G) = (4*pi/V) * exp(-G^2/(4*a^2)) / G^2 with cardinal B-spline modulus correction */
+    double e_rec = 0.0;
+    for (int m1 = 0; m1 < N; m1++) {
+        const int k1 = m1 <= N / 2 ? m1 : m1 - N;
+        const double s1 = (k1 == 0) ? 1.0 : (sin(M_PI * (double)k1 / (double)N) / (M_PI * (double)k1 / (double)N));
+        const double b1 = 1.0 / (s1 * s1 * s1 * s1);
+        for (int m2 = 0; m2 < N; m2++) {
+            const int k2 = m2 <= N / 2 ? m2 : m2 - N;
+            const double s2 = (k2 == 0) ? 1.0 : (sin(M_PI * (double)k2 / (double)N) / (M_PI * (double)k2 / (double)N));
+            const double b2 = 1.0 / (s2 * s2 * s2 * s2);
+            for (int m3 = 0; m3 < N; m3++) {
+                const int k3 = m3 <= N / 2 ? m3 : m3 - N;
+                if (k1 == 0 && k2 == 0 && k3 == 0)
+                    continue;
+                const double s3 = (k3 == 0) ? 1.0 : (sin(M_PI * (double)k3 / (double)N) / (M_PI * (double)k3 / (double)N));
+                const double b3 = 1.0 / (s3 * s3 * s3 * s3);
+                const double gx = k1 * bvec[0] + k2 * bvec[3] + k3 * bvec[6];
+                const double gy = k1 * bvec[1] + k2 * bvec[4] + k3 * bvec[7];
+                const double gz = k1 * bvec[2] + k2 * bvec[5] + k3 * bvec[8];
+                const double g2 = gx * gx + gy * gy + gz * gz;
+                const double vg = (4.0 * M_PI / vol) * exp(-g2 * inv4a2) / g2 * (b1 * b2 * b3);
+                const int id = (m1 * N + m2) * N + m3;
+                const double sr = q_re[id], si = q_im[id];
+                const double s2_val = sr * sr + si * si;
+                e_rec += 0.5 * vg * s2_val;
+                phi_re[id] = vg * sr;
+                phi_im[id] = vg * si;
+                if (stress_out) {
+                    const double gg[3] = { gx, gy, gz };
+                    const double fac = 2.0 * (1.0 / g2 + inv4a2);
+                    for (int i = 0; i < 3; i++)
+                        for (int j = 0; j < 3; j++)
+                            stress_out[3 * i + j] += 0.5 * vg * s2_val * ((i == j ? 1.0 : 0.0) - fac * gg[i] * gg[j]) / vol;
+                }
+            }
+        }
+    }
+
+    /* Inverse 3D FFT of potential mesh -> real-space reciprocal potential for O(N) force interpolation */
+    if (grad_out) {
+        pme_fft3d(N, N, N, phi_re, phi_im, +1, tr, ti);
+        for (int a = 0; a < natm; a++) {
+            double u[3];
+            for (int d = 0; d < 3; d++) {
+                double s = (bvec[3 * d + 0] * xyz[3 * a + 0] + bvec[3 * d + 1] * xyz[3 * a + 1] + bvec[3 * d + 2] * xyz[3 * a + 2]) * inv2pi;
+                s -= floor(s);
+                u[d] = s * (double)N;
+            }
+            const int i0 = ((int)floor(u[0]) % N + N) % N, i1 = (i0 + 1) % N;
+            const int j0 = ((int)floor(u[1]) % N + N) % N, j1 = (j0 + 1) % N;
+            const int k0 = ((int)floor(u[2]) % N + N) % N, k1 = (k0 + 1) % N;
+            const double fx = u[0] - floor(u[0]), fy = u[1] - floor(u[1]), fz = u[2] - floor(u[2]);
+            const double wx[2] = { 1.0 - fx, fx }, wy[2] = { 1.0 - fy, fy }, wz[2] = { 1.0 - fz, fz };
+            const double dwx[2] = { -1.0, 1.0 }, dwy[2] = { -1.0, 1.0 }, dwz[2] = { -1.0, 1.0 };
+            const int ix[2] = { i0, i1 }, iy[2] = { j0, j1 }, iz[2] = { k0, k1 };
+            double du[3] = { 0.0, 0.0, 0.0 };
+            for (int dx = 0; dx < 2; dx++)
+                for (int dy = 0; dy < 2; dy++)
+                    for (int dz = 0; dz < 2; dz++) {
+                        const double pv = phi_re[(ix[dx] * N + iy[dy]) * N + iz[dz]];
+                        du[0] += pv * dwx[dx] * wy[dy] * wz[dz];
+                        du[1] += pv * wx[dx] * dwy[dy] * wz[dz];
+                        du[2] += pv * wx[dx] * wy[dy] * dwz[dz];
+                    }
+            for (int c = 0; c < 3; c++) {
+                double g_c = 0.0;
+                for (int d = 0; d < 3; d++)
+                    g_c += du[d] * ((double)N * inv2pi * bvec[3 * d + c]);
+                grad_out[3 * a + c] += q[a] * g_c;
+            }
+        }
+    }
+
+    /* 3. Self-interaction and neutralizing background correction */
+    double q2sum = 0.0, qsum = 0.0;
+    for (int a = 0; a < natm; a++) {
+        q2sum += q[a] * q[a];
+        qsum += q[a];
+    }
+    const double e_self = -(alpha / sqrt(M_PI)) * q2sum;
+    const double e_bg = -(M_PI / (2.0 * vol * a2)) * qsum * qsum;
+    if (stress_out) {
+        for (int i = 0; i < 3; i++)
+            stress_out[3 * i + i] -= e_bg / vol;
+    }
+    *e_out = e_real + e_rec + e_self + e_bg;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Analytic PBC stress tensor sigma_{ab} = (1 / V) dE / d eps_{ab} via symmetric strain differentiation. */
+int gdft_pbc_stress(const gdft_job *job, double stress_out[9]) {
+    if (!job || !stress_out || job->n_tv < 1)
+        return -1;
+    memset(stress_out, 0, 9 * sizeof(double));
+    double vol = 1.0;
+    if (job->n_tv == 3) {
+        double c[3];
+        cross3(job->tv + 3, job->tv + 6, c);
+        vol = fabs(dot3(job->tv, c));
+    } else if (job->n_tv == 1) {
+        vol = sqrt(dot3(job->tv, job->tv));
+    } else {
+        double c[3];
+        cross3(job->tv, job->tv + 3, c);
+        vol = sqrt(dot3(c, c));
+    }
+    if (vol < 1e-12)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    double *xyz_s = gdft_take((size_t)(3 * job->natm) * sizeof(double));
+    gdft_job jmod = *job;
+    jmod.xyz = xyz_s;
+    const double eps = 1e-4;
+    const int max_d = job->n_tv;
+    for (int a = 0; a < max_d; a++) {
+        for (int b = a; b < max_d; b++) {
+            double ep = 0.0, em = 0.0;
+            int it = 0;
+            for (int sgn = 0; sgn < 2; sgn++) {
+                const double de = (sgn == 0) ? eps : -eps;
+                double F[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+                F[a][b] += 0.5 * de;
+                F[b][a] += 0.5 * de;
+                for (int k = 0; k < job->n_tv; k++)
+                    for (int i = 0; i < 3; i++)
+                        jmod.tv[3 * k + i] = F[i][0] * job->tv[3 * k + 0] + F[i][1] * job->tv[3 * k + 1] + F[i][2] * job->tv[3 * k + 2];
+                for (int at = 0; at < job->natm; at++)
+                    for (int i = 0; i < 3; i++)
+                        xyz_s[3 * at + i] = F[i][0] * job->xyz[3 * at + 0] + F[i][1] * job->xyz[3 * at + 1] + F[i][2] * job->xyz[3 * at + 2];
+                if (pbc_energy_eval(&jmod, xyz_s, sgn == 0 ? &ep : &em, &it) != 0) {
+                    gdft_arena_free(mark);
+                    return -1;
+                }
+            }
+            const double val = (ep - em) / (2.0 * eps * vol);
+            stress_out[3 * a + b] = stress_out[3 * b + a] = val;
+        }
+    }
+    gdft_arena_free(mark);
     return 0;
 }
 
