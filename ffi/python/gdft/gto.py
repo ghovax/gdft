@@ -1,0 +1,371 @@
+"""Molecular geometry and basis specification mirroring pyscf.gto."""
+
+from __future__ import annotations
+
+import copy
+import ctypes
+from typing import Any
+
+import numpy as np
+
+from . import _ffi as ffi
+from ._bridge import (
+    ANG_PER_BOHR,
+    BOHR_PER_ANG,
+    ELEMENTS,
+    STANDARD_MASSES,
+    SYMBOL_TO_Z,
+    c_str,
+    ptr_double,
+    ptr_int,
+    require_lib_g16,
+    require_lib_gdft,
+)
+from .errors import GDFTValidationError, check_rc
+
+
+def _parse_symbol(raw: str | int) -> tuple[int, int]:
+    """Return (atomic_number, is_ghost)."""
+    if isinstance(raw, (int, np.integer)):
+        return int(raw), 0
+    s = str(raw).strip()
+    if not s:
+        raise GDFTValidationError("empty atomic symbol", code=ffi.GDFT_ERR_ATOM_Z, field="atom")
+    ghost = 0
+    low = s.lower()
+    if low.startswith(("ghost-", "ghost:")):
+        ghost = 1
+        s = s[6:].strip()
+    elif low.startswith(("x-", "x:")):
+        ghost = 1
+        s = s[2:].strip()
+    elif low == "bq":
+        return 1, 1
+    # Strip trailing atom labels like C1, O_2
+    sym_letters = ""
+    for ch in s:
+        if ch.isalpha():
+            sym_letters += ch
+        else:
+            break
+    z = SYMBOL_TO_Z.get(sym_letters.lower())
+    if z is None:
+        raise GDFTValidationError(f"unknown element symbol '{raw}'", code=ffi.GDFT_ERR_ATOM_Z, field="atom")
+    return z, ghost
+
+
+def _parse_atoms(atom: Any, unit: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Parse PySCF-format atom specification into (z, xyz_bohr, ghost)."""
+    u = unit.strip().lower()
+    if u in ("a", "ang", "angstrom", "angstroms"):
+        scale = BOHR_PER_ANG
+    elif u in ("b", "bohr", "au", "a.u."):
+        scale = 1.0
+    else:
+        raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+
+    entries: list[tuple[int, float, float, float, int]] = []
+    if isinstance(atom, str):
+        raw_lines = atom.replace(";", "\n").splitlines()
+        for line in raw_lines:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.replace(",", " ").split()
+            if len(parts) != 4:
+                raise GDFTValidationError(
+                    f"malformed atom line '{s}' (expected 'Symbol x y z')",
+                    code=ffi.GDFT_ERR_GEOM_EMPTY,
+                    field="atom",
+                )
+            z, gh = _parse_symbol(parts[0])
+            try:
+                x, y, zc = float(parts[1]), float(parts[2]), float(parts[3])
+            except ValueError as exc:
+                raise GDFTValidationError(
+                    f"non-numeric coordinate in atom line '{s}'",
+                    code=ffi.GDFT_ERR_GEOM_NONFINITE,
+                    field="atom",
+                ) from exc
+            entries.append((z, x * scale, y * scale, zc * scale, gh))
+    elif isinstance(atom, (list, tuple)):
+        for item in atom:
+            if isinstance(item, str):
+                parts = item.replace(",", " ").split()
+                if len(parts) != 4:
+                    raise GDFTValidationError(
+                        f"malformed atom entry '{item}'",
+                        code=ffi.GDFT_ERR_GEOM_EMPTY,
+                        field="atom",
+                    )
+                z, gh = _parse_symbol(parts[0])
+                x, y, zc = float(parts[1]), float(parts[2]), float(parts[3])
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                z, gh = _parse_symbol(item[0])
+                coords = item[1]
+                if len(coords) != 3:
+                    raise GDFTValidationError(
+                        "atom coordinate tuple must have length 3",
+                        code=ffi.GDFT_ERR_GEOM_NONFINITE,
+                        field="atom",
+                    )
+                x, y, zc = float(coords[0]), float(coords[1]), float(coords[2])
+            elif isinstance(item, (list, tuple)) and len(item) == 4:
+                z, gh = _parse_symbol(item[0])
+                x, y, zc = float(item[1]), float(item[2]), float(item[3])
+            else:
+                raise GDFTValidationError(
+                    f"unsupported atom entry format: {item!r}",
+                    code=ffi.GDFT_ERR_PARAM,
+                    field="atom",
+                )
+            entries.append((z, x * scale, y * scale, zc * scale, gh))
+    else:
+        raise GDFTValidationError("atom must be a string or sequence of atoms", code=ffi.GDFT_ERR_PARAM, field="atom")
+
+    natm = len(entries)
+    z_arr = np.array([e[0] for e in entries], dtype=np.int32)
+    xyz_arr = np.array([[e[1], e[2], e[3]] for e in entries], dtype=np.float64).reshape(natm, 3)
+    ghost_arr = np.array([e[4] for e in entries], dtype=np.int32)
+    return z_arr, xyz_arr, ghost_arr
+
+
+class Mole:
+    """Molecular specification mirroring pyscf.gto.Mole."""
+
+    def __init__(
+        self,
+        atom: Any = "",
+        basis: str = "sto-3g",
+        charge: int = 0,
+        spin: int = 0,
+        unit: str = "Angstrom",
+        cart: bool = False,
+        ecp: str | None = None,
+        symmetry: bool = False,
+        verbose: int = 0,
+        point_charges: tuple[np.ndarray, np.ndarray] | None = None,
+        lattice: np.ndarray | None = None,
+        kmesh: int = 0,
+    ) -> None:
+        self.atom = atom
+        self.basis = basis
+        self.charge = int(charge)
+        self.spin = int(spin)
+        self.unit = unit
+        self.cart = bool(cart)
+        self.ecp = ecp
+        self.symmetry = bool(symmetry)
+        self.verbose = int(verbose)
+        self.point_charges = point_charges
+        self.lattice = lattice
+        self.kmesh = int(kmesh)
+
+        self._z = np.empty(0, dtype=np.int32)
+        self._xyz_bohr = np.empty((0, 3), dtype=np.float64)
+        self._ghost = np.empty(0, dtype=np.int32)
+        self._built = False
+
+    def build(self, **kwargs: Any) -> Mole:
+        """Parse and validate molecule specification through C libgdft upfront."""
+        for k, v in kwargs.items():
+            if hasattr(self, k):
+                setattr(self, k, v)
+            else:
+                raise GDFTValidationError(f"unknown Mole keyword '{k}'", code=ffi.GDFT_ERR_PARAM, field=k)
+
+        self._z, self._xyz_bohr, self._ghost = _parse_atoms(self.atom, self.unit)
+        spec, _keep = self._to_c_spec()
+        diag = ffi.gdft_diag()
+        rc = require_lib_gdft().gdft_validate_mol(ctypes.byref(spec), ctypes.byref(diag))
+        check_rc(rc, diag)
+        if not require_lib_g16().gdft_basis_exists(c_str(self.basis)):
+            raise GDFTValidationError(
+                f"unknown basis set '{self.basis}'",
+                code=ffi.GDFT_ERR_BASIS,
+                field="basis",
+            )
+        self._built = True
+        return self
+
+    def _ensure_built(self) -> None:
+        if not self._built:
+            self.build()
+
+    def _to_c_spec(self) -> tuple[ffi.gdft_mol_spec, list[Any]]:
+        z_arr = np.ascontiguousarray(self._z, dtype=np.int32)
+        xyz_arr = np.ascontiguousarray(self._xyz_bohr, dtype=np.float64)
+        ghost_arr = np.ascontiguousarray(self._ghost, dtype=np.int32)
+        basis_b = c_str(self.basis) if self.basis is not None else b""
+        ecp_b = c_str(self.ecp)
+        keep: list[Any] = [z_arr, xyz_arr, ghost_arr, basis_b, ecp_b]
+
+        spec = ffi.gdft_mol_spec()
+        spec.natm = len(z_arr)
+        spec.z = ptr_int(z_arr) if len(z_arr) > 0 else None
+        spec.xyz = ptr_double(xyz_arr) if len(z_arr) > 0 else None
+        spec.charge = int(self.charge)
+        spec.spin = int(self.spin)
+        spec.cart = 1 if self.cart else 0
+        spec.basis = basis_b
+        spec.ecp = ecp_b
+        spec.ghost = ptr_int(ghost_arr) if np.any(ghost_arr) else None
+
+        if self.point_charges is not None:
+            c_xyz, c_q = self.point_charges
+            c_xyz_arr = np.ascontiguousarray(c_xyz, dtype=np.float64).reshape(-1, 3)
+            c_q_arr = np.ascontiguousarray(c_q, dtype=np.float64).reshape(-1)
+            if len(c_xyz_arr) != len(c_q_arr):
+                raise GDFTValidationError(
+                    "point_charges coordinates and charges length mismatch",
+                    code=ffi.GDFT_ERR_PARAM,
+                    field="point_charges",
+                )
+            keep.extend([c_xyz_arr, c_q_arr])
+            spec.nchg = len(c_q_arr)
+            spec.chg_xyz = ptr_double(c_xyz_arr)
+            spec.chg_q = ptr_double(c_q_arr)
+
+        if self.lattice is not None:
+            lat = np.ascontiguousarray(self.lattice, dtype=np.float64).reshape(-1, 3)
+            spec.n_tv = len(lat)
+            spec.pbc_nk = int(self.kmesh)
+            for i in range(min(3, len(lat))):
+                for j in range(3):
+                    spec.tv[3 * i + j] = float(lat[i, j])
+
+        return spec, keep
+
+    @property
+    def natm(self) -> int:
+        self._ensure_built()
+        return len(self._z)
+
+    @property
+    def nelectron(self) -> int:
+        self._ensure_built()
+        real_z = int(np.sum(self._z[self._ghost == 0]))
+        return real_z - self.charge
+
+    @property
+    def nelec(self) -> tuple[int, int]:
+        ne = self.nelectron
+        na = (ne + self.spin) // 2
+        nb = (ne - self.spin) // 2
+        return (na, nb)
+
+    def atom_coords(self, unit: str = "Bohr") -> np.ndarray:
+        self._ensure_built()
+        u = unit.strip().lower()
+        if u in ("b", "bohr", "au", "a.u."):
+            return self._xyz_bohr.copy()
+        if u in ("a", "ang", "angstrom", "angstroms"):
+            return self._xyz_bohr * ANG_PER_BOHR
+        raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+
+    def atom_charges(self) -> np.ndarray:
+        self._ensure_built()
+        return np.where(self._ghost == 0, self._z, 0).astype(np.int32)
+
+    def atom_symbol(self, atm_id: int) -> str:
+        self._ensure_built()
+        sym = ELEMENTS[int(self._z[atm_id])]
+        return f"Ghost-{sym}" if self._ghost[atm_id] else sym
+
+    def atom_pure_symbol(self, atm_id: int) -> str:
+        self._ensure_built()
+        return ELEMENTS[int(self._z[atm_id])]
+
+    def atom_mass_list(self) -> np.ndarray:
+        self._ensure_built()
+        masses = []
+        for zi in self._z:
+            z = int(zi)
+            masses.append(STANDARD_MASSES[z] if z < len(STANDARD_MASSES) else float(2 * z))
+        return np.array(masses, dtype=np.float64)
+
+    def energy_nuc(self) -> float:
+        self._ensure_built()
+        xyz = self._xyz_bohr
+        q = self.atom_charges().astype(np.float64)
+        n = len(q)
+        enuc = 0.0
+        for i in range(n):
+            for j in range(i + 1, n):
+                if q[i] == 0.0 or q[j] == 0.0:
+                    continue
+                d = float(np.linalg.norm(xyz[i] - xyz[j]))
+                enuc += (q[i] * q[j]) / d
+        return enuc
+
+    def set_geom_(self, atoms_or_coords: Any, unit: str | None = None, inplace: bool = True) -> Mole:
+        target = self if inplace else self.copy()
+        u = unit if unit is not None else target.unit
+        if isinstance(atoms_or_coords, np.ndarray) or (
+            isinstance(atoms_or_coords, (list, tuple))
+            and len(atoms_or_coords) == target.natm
+            and isinstance(atoms_or_coords[0], (list, tuple, np.ndarray))
+            and len(atoms_or_coords[0]) == 3
+            and isinstance(atoms_or_coords[0][0], (int, float, np.floating, np.integer))
+        ):
+            arr = np.asarray(atoms_or_coords, dtype=np.float64).reshape(target.natm, 3)
+            scale = BOHR_PER_ANG if u.strip().lower().startswith("a") else 1.0
+            target._xyz_bohr = arr * scale
+            target.atom = [
+                (target.atom_symbol(i), tuple(target._xyz_bohr[i] * ANG_PER_BOHR)) for i in range(target.natm)
+            ]
+            target.unit = "Angstrom"
+        else:
+            target.atom = atoms_or_coords
+            target.unit = u
+        target._built = False
+        return target.build()
+
+    def copy(self) -> Mole:
+        return copy.deepcopy(self)
+
+    # PySCF-style convenience method constructors on Mole
+    def RHF(self, **kwargs: Any) -> Any:
+        from . import scf
+
+        return scf.RHF(self, **kwargs)
+
+    def UHF(self, **kwargs: Any) -> Any:
+        from . import scf
+
+        return scf.UHF(self, **kwargs)
+
+    def ROHF(self, **kwargs: Any) -> Any:
+        from . import scf
+
+        return scf.ROHF(self, **kwargs)
+
+    def RKS(self, xc: str = "lda,vwn", **kwargs: Any) -> Any:
+        from . import dft
+
+        return dft.RKS(self, xc=xc, **kwargs)
+
+    def UKS(self, xc: str = "lda,vwn", **kwargs: Any) -> Any:
+        from . import dft
+
+        return dft.UKS(self, xc=xc, **kwargs)
+
+    def ROKS(self, xc: str = "lda,vwn", **kwargs: Any) -> Any:
+        from . import dft
+
+        return dft.ROKS(self, xc=xc, **kwargs)
+
+    def MP2(self, frozen: int = 0) -> Any:
+        return self.RHF().run().MP2(frozen=frozen) if self.spin == 0 else self.UHF().run().MP2(frozen=frozen)
+
+    def CCSD(self, frozen: int = 0) -> Any:
+        return self.RHF().run().CCSD(frozen=frozen) if self.spin == 0 else self.UHF().run().CCSD(frozen=frozen)
+
+
+def M(**kwargs: Any) -> Mole:
+    """Build and return a validated Mole object (exact mirror of pyscf.gto.M)."""
+    mol = Mole(**kwargs)
+    return mol.build()
+
+
+__all__ = ["M", "Mole"]

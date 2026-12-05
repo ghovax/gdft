@@ -1,0 +1,255 @@
+"""Geometry optimization, transition states, IRC, and PES scans mirroring pyscf.geomopt + Gaussian extensions."""
+
+from __future__ import annotations
+
+import ctypes
+from typing import Any
+
+import numpy as np
+
+from . import _ffi as ffi
+from ._bridge import ANG_PER_BOHR, copy_double_ptr, require_lib_g16, require_lib_gdft
+from .errors import check_rc
+from .gto import Mole
+from .scf import _SCFBase
+
+
+class Optimizer:
+    """Internal-coordinate geometry and transition-state optimizer backed by C11 gdft_opt_run."""
+
+    def __init__(
+        self,
+        mf: _SCFBase,
+        *,
+        ts: bool = False,
+        conical: bool = False,
+        max_steps: int = 100,
+        max_step: float = 0.0,
+        fmax: float = 0.0,
+        frms: float = 0.0,
+        calcfc: int = 0,
+        root: int = 0,
+        root_tda: bool = False,
+        mods: list[ffi.gdft_mod] | None = None,
+    ) -> None:
+        self.mf = mf
+        self.mol = mf.mol
+        self.ts = bool(ts)
+        self.conical = bool(conical)
+        self.max_steps = int(max_steps)
+        self.max_step = float(max_step)
+        self.fmax = float(fmax)
+        self.frms = float(frms)
+        self.calcfc = int(calcfc)
+        self.root = int(root)
+        self.root_tda = bool(root_tda)
+        self.mods = mods or []
+
+        self.converged: bool = False
+        self.nsteps: int = 0
+        self.e_tot: float = 0.0
+        self.grad_max: float = 0.0
+        self.xyz_bohr: np.ndarray | None = None
+        self.grad: np.ndarray | None = None
+        self.mol_eq: Mole | None = None
+
+    def kernel(self, guess: _SCFBase | None = None) -> Mole:
+        self.mf.validate()
+        spec, _k1 = self.mol._to_c_spec()
+        scfg, _k2 = self.mf._to_c_cfg()
+        ocfg = ffi.gdft_opt_cfg()
+        require_lib_gdft().gdft_opt_cfg_default(ctypes.byref(ocfg))
+        ocfg.ts = 1 if self.ts else 0
+        ocfg.conical = 1 if self.conical else 0
+        ocfg.max_steps = self.max_steps
+        ocfg.max_step = self.max_step
+        if self.fmax > 0.0:
+            ocfg.fmax = self.fmax
+        if self.frms > 0.0:
+            ocfg.frms = self.frms
+        ocfg.calcfc = self.calcfc
+        ocfg.root = self.root
+        ocfg.root_tda = 1 if self.root_tda else 0
+        mods_arr = None
+        if self.mods:
+            mods_arr = (ffi.gdft_mod * len(self.mods))(*self.mods)
+            ocfg.mods = mods_arr
+            ocfg.nmods = len(self.mods)
+
+        out = ffi.gdft_opt_res()
+        diag = ffi.gdft_diag()
+        guess_ptr = ctypes.byref(guess._c_res.ckpt) if (guess is not None and guess._c_res is not None) else None
+        rc = require_lib_g16().gdft_exec_opt(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            guess_ptr,
+            ctypes.byref(ocfg),
+            ctypes.byref(out),
+            ctypes.byref(diag),
+        )
+        try:
+            check_rc(rc, diag)
+            self.converged = bool(out.converged)
+            self.nsteps = int(out.nsteps)
+            self.e_tot = float(out.e_tot)
+            self.grad_max = float(out.grad_max)
+            self.xyz_bohr = copy_double_ptr(out.xyz_out, (out.natm, 3))
+            self.grad = copy_double_ptr(out.grad_out, (out.natm, 3))
+            assert self.xyz_bohr is not None
+            self.mol_eq = self.mol.set_geom_(self.xyz_bohr * ANG_PER_BOHR, unit="Angstrom", inplace=False)
+        finally:
+            require_lib_gdft().gdft_opt_res_free(ctypes.byref(out))
+        assert self.mol_eq is not None
+        return self.mol_eq
+
+    def run(self) -> Optimizer:
+        self.kernel()
+        return self
+
+
+def optimize(mf: _SCFBase, maxsteps: int = 100, **kwargs: Any) -> Mole:
+    """Optimize geometry and return the relaxed Mole (exact mirror of pyscf.geomopt.optimize)."""
+    opt = Optimizer(mf, max_steps=maxsteps, **kwargs)
+    return opt.kernel()
+
+
+class IRC:
+    """Mass-weighted intrinsic reaction coordinate follower backed by C11 gdft_irc_run."""
+
+    def __init__(
+        self,
+        mf: _SCFBase,
+        *,
+        direction: int = 0,
+        max_points: int = 10,
+        step_size: float = 0.1,
+        has_ts_or_hess: bool = False,
+    ) -> None:
+        self.mf = mf
+        self.mol = mf.mol
+        self.direction = int(direction)
+        self.max_points = int(max_points)
+        self.step_size = float(step_size)
+        self.has_ts_or_hess = bool(has_ts_or_hess)
+        self.s_pts: np.ndarray = np.empty(0, dtype=np.float64)
+        self.e_pts: np.ndarray = np.empty(0, dtype=np.float64)
+        self.xyz_pts: np.ndarray = np.empty((0, 0, 3), dtype=np.float64)
+        self.converged: bool = False
+
+    def kernel(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        self.mf.validate()
+        spec, _k1 = self.mol._to_c_spec()
+        scfg, _k2 = self.mf._to_c_cfg()
+        icfg = ffi.gdft_irc_cfg()
+        icfg.dir = self.direction
+        icfg.max_points = self.max_points
+        icfg.step_size = self.step_size
+        out = ffi.gdft_irc_res()
+        diag = ffi.gdft_diag()
+        rc = require_lib_g16().gdft_exec_irc(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            ctypes.byref(icfg),
+            1 if self.has_ts_or_hess else 0,
+            ctypes.byref(out),
+            ctypes.byref(diag),
+        )
+        try:
+            check_rc(rc, diag)
+            self.converged = bool(out.converged)
+            n = int(out.npts)
+            self.s_pts = copy_double_ptr(out.s_pts, (n,)) if n > 0 else np.empty(0)
+            self.e_pts = copy_double_ptr(out.e_pts, (n,)) if n > 0 else np.empty(0)
+            self.xyz_pts = copy_double_ptr(out.xyz_pts, (n, out.natm, 3)) if n > 0 else np.empty((0, out.natm, 3))
+        finally:
+            require_lib_gdft().gdft_irc_res_free(ctypes.byref(out))
+        assert self.s_pts is not None and self.e_pts is not None and self.xyz_pts is not None
+        return self.s_pts, self.e_pts, self.xyz_pts
+
+
+class Scan:
+    """Rigid or relaxed internal-coordinate PES scan backed by C11 gdft_scan_run."""
+
+    def __init__(self, mf: _SCFBase, mods: list[ffi.gdft_mod], *, relaxed: bool = False) -> None:
+        self.mf = mf
+        self.mol = mf.mol
+        self.mods = mods
+        self.relaxed = bool(relaxed)
+        self.coords: np.ndarray = np.empty(0, dtype=np.float64)
+        self.energies: np.ndarray = np.empty(0, dtype=np.float64)
+        self.xyz_pts: np.ndarray = np.empty((0, 0, 3), dtype=np.float64)
+
+    def kernel(self) -> tuple[np.ndarray, np.ndarray]:
+        self.mf.validate()
+        spec, _k1 = self.mol._to_c_spec()
+        scfg, _k2 = self.mf._to_c_cfg()
+        sc = ffi.gdft_scan_cfg()
+        sc.relaxed = 1 if self.relaxed else 0
+        mods_arr = (ffi.gdft_mod * len(self.mods))(*self.mods) if self.mods else None
+        sc.mods = mods_arr
+        sc.nmods = len(self.mods)
+        out = ffi.gdft_scan_res()
+        diag = ffi.gdft_diag()
+        rc = require_lib_g16().gdft_exec_scan(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            ctypes.byref(sc),
+            ctypes.byref(out),
+            ctypes.byref(diag),
+        )
+        try:
+            check_rc(rc, diag)
+            n = int(out.npts)
+            self.coords = copy_double_ptr(out.coords, (n,)) if n > 0 else np.empty(0)
+            self.energies = copy_double_ptr(out.energies, (n,)) if n > 0 else np.empty(0)
+            self.xyz_pts = copy_double_ptr(out.xyz_pts, (n, out.natm, 3)) if n > 0 else np.empty((0, out.natm, 3))
+        finally:
+            require_lib_gdft().gdft_scan_res_free(ctypes.byref(out))
+        assert self.coords is not None and self.energies is not None
+        return self.coords, self.energies
+
+
+def bond_scan_mod(atom_i: int, atom_j: int, nsteps: int, step_bohr: float) -> ffi.gdft_mod:
+    """Create a gdft_mod descriptor for a bond-length scan (0-based atom indices)."""
+    m = ffi.gdft_mod()
+    m.kind = ord("B")
+    m.atm[0] = int(atom_i)
+    m.atm[1] = int(atom_j)
+    m.nsteps = int(nsteps)
+    m.step = float(step_bohr)
+    return m
+
+
+def angle_scan_mod(atom_i: int, atom_j: int, atom_k: int, nsteps: int, step_rad: float) -> ffi.gdft_mod:
+    """Create a gdft_mod descriptor for a bond-angle scan (0-based atom indices, step in radians)."""
+    m = ffi.gdft_mod()
+    m.kind = ord("A")
+    m.atm[0] = int(atom_i)
+    m.atm[1] = int(atom_j)
+    m.atm[2] = int(atom_k)
+    m.nsteps = int(nsteps)
+    m.step = float(step_rad)
+    return m
+
+
+def dihedral_scan_mod(
+    atom_i: int,
+    atom_j: int,
+    atom_k: int,
+    atom_l: int,
+    nsteps: int,
+    step_rad: float,
+) -> ffi.gdft_mod:
+    """Create a gdft_mod descriptor for a dihedral scan (0-based atom indices, step in radians)."""
+    m = ffi.gdft_mod()
+    m.kind = ord("D")
+    m.atm[0] = int(atom_i)
+    m.atm[1] = int(atom_j)
+    m.atm[2] = int(atom_k)
+    m.atm[3] = int(atom_l)
+    m.nsteps = int(nsteps)
+    m.step = float(step_rad)
+    return m
+
+
+__all__ = ["IRC", "Optimizer", "Scan", "angle_scan_mod", "bond_scan_mod", "dihedral_scan_mod", "optimize"]
