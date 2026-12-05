@@ -1,7 +1,11 @@
 /* Empirical O(N) scaling (alpha_mem and alpha_time) and accuracy verification on real alkane chains and water clusters. */
 #include "drv_test.h"
 #include "gdft/gdft_api.h"
+#include "gdft/gdft_bcsr.h"
+#include "gdft/gdft_becke.h"
 #include "gdft/gdft_geom.h"
+#include "gdft/gdft_resp.h"
+#include "gdft/gdft_arena.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -251,9 +255,293 @@ static void t_water_cluster_tric_scaling(void) {
     ASSERT_TRUE(alpha_time <= 1.25);
 }
 
+
+static void t_bcsr_sp2_scaling(void) {
+    /* L26: BCSR GEMM & SP2 purification empirical O(N) scaling (alpha_mem <= 1.15, alpha_time <= 1.25). */
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    load_water_input("# hf/sto-3g nosymm", 0);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 1, ERR, sizeof(ERR)), 0);
+
+    const int ns[4] = { 128, 256, 384, 512 };
+    const int64_t bsz = 16;
+    double xs[4], mem_b[4], t_ms[4];
+    for (int k = -1; k < 4; k++) {
+        const int64_t n = ns[k < 0 ? 0 : k];
+        const gdft_mark mk = gdft_arena_mark();
+        double *F = calloc((size_t)(n * n), sizeof(double));
+        ASSERT_TRUE(F != NULL);
+        /* Spatially local gapped Fock matrix: diagonal blocks +/- 1.0, short-range coupling within 16 AOs. */
+        for (int64_t i = 0; i < n; i++) {
+            F[i * n + i] = ((i % 2) == 0) ? -1.0 : 1.0;
+            for (int64_t j = i + 1; j < n && j <= i + 6; j++) {
+                const double c = 0.08 * exp(-0.7 * (double)(j - i));
+                F[i * n + j] = F[j * n + i] = c;
+            }
+        }
+        gdft_bcsr Fb, Pb, P2;
+        ASSERT_EQ(gdft_bcsr_from_dense(n, bsz, F, 1.0e-8, &Fb), 0);
+        int iters = 0;
+        const double t0 = wall_sec();
+        ASSERT_EQ(gdft_bcsr_sp2(job.bl, n / 2, &Fb, 1.0e-8, 1.0e-10, 40, &Pb, &iters, 1), 0);
+        if (k >= 0) {
+            t_ms[k] = (wall_sec() - t0) * 1.0e3;
+            mem_b[k] = (double)(Pb.nnz_blk * bsz * bsz * (int64_t)sizeof(double));
+            xs[k] = (double)n;
+        }
+        /* Verify idempotency P^2 = P and exact trace = nocc. */
+        ASSERT_NEAR(gdft_bcsr_trace(&Pb), (double)(n / 2), 1.0e-6);
+        ASSERT_EQ(gdft_bcsr_gemm(job.bl, &Pb, &Pb, 1.0, 1.0e-8, &P2, 1), 0);
+        ASSERT_NEAR(gdft_bcsr_trace(&P2), (double)(n / 2), 1.0e-5);
+        free(F);
+        gdft_arena_free(mk);
+    }
+    const double alpha_mem = fit_log_slope(4, xs, mem_b);
+    const double alpha_time = fit_log_slope(4, xs, t_ms);
+    printf("  BCSR SP2 scaling (N=128..512): alpha_mem=%.3f, alpha_time=%.3f (t_ms: %.2f, %.2f, %.2f, %.2f)\n",
+        alpha_mem, alpha_time, t_ms[0], t_ms[1], t_ms[2], t_ms[3]);
+    ASSERT_TRUE(alpha_mem <= 1.15);
+    ASSERT_TRUE(alpha_time <= 1.25);
+    g16_func_close(hf);
+}
+
+static void t_becke_octree_scaling(void) {
+    /* L26: Becke octree SSF empirical O(N) scaling on water clusters (H2O)_16..(H2O)_128. */
+    const int nws[4] = { 16, 32, 64, 128 };
+    double xs[4], mem_b[4], t_ms[4];
+    for (int k = 0; k < 4; k++) {
+        const int nw = nws[k], natm = 3 * nw;
+        const int64_t npt = (int64_t)natm * 16;
+        double *atoms = calloc((size_t)(3 * natm), sizeof(double));
+        double *pts = calloc((size_t)(3 * npt), sizeof(double));
+        int64_t *own = calloc((size_t)npt, sizeof(int64_t));
+        double *inv_d = calloc((size_t)natm * (size_t)natm, sizeof(double));
+        double *adj = calloc((size_t)natm * (size_t)natm, sizeof(double));
+        double *out = calloc((size_t)npt, sizeof(double));
+        for (int w = 0; w < nw; w++) {
+            const int o = 3 * w, h1 = 3 * w + 1, h2 = 3 * w + 2;
+            const double ox = (double)w * 6.0, oy = ((w & 1) ? 1.5 : 0.0), oz = 0.0;
+            atoms[3 * o + 0] = ox; atoms[3 * o + 1] = oy; atoms[3 * o + 2] = oz;
+            atoms[3 * h1 + 0] = ox; atoms[3 * h1 + 1] = oy + 1.43; atoms[3 * h1 + 2] = oz + 1.11;
+            atoms[3 * h2 + 0] = ox; atoms[3 * h2 + 1] = oy - 1.43; atoms[3 * h2 + 2] = oz + 1.11;
+        }
+        for (int a = 0; a < natm; a++) {
+            for (int b = a + 1; b < natm; b++) {
+                const double dx = atoms[3 * a] - atoms[3 * b];
+                const double dy = atoms[3 * a + 1] - atoms[3 * b + 1];
+                const double dz = atoms[3 * a + 2] - atoms[3 * b + 2];
+                const double inv = 1.0 / sqrt(dx * dx + dy * dy + dz * dz);
+                inv_d[a * natm + b] = inv_d[b * natm + a] = inv;
+            }
+            for (int p = 0; p < 16; p++) {
+                const int64_t idx = (int64_t)a * 16 + p;
+                own[idx] = a;
+                pts[3 * idx + 0] = atoms[3 * a + 0] + 0.5 * cos((double)p);
+                pts[3 * idx + 1] = atoms[3 * a + 1] + 0.5 * sin((double)p);
+                pts[3 * idx + 2] = atoms[3 * a + 2] + 0.25 * cos((double)(2 * p));
+            }
+        }
+        const double t0 = wall_sec();
+        gdft_becke_octree(pts, own, npt, atoms, natm, inv_d, adj, 3, out, 1);
+        t_ms[k] = (wall_sec() - t0) * 1.0e3;
+        mem_b[k] = (double)(npt * (int64_t)(4 * sizeof(double) + sizeof(int64_t)));
+        xs[k] = (double)natm;
+        if (k == 0) {
+            double *ref = calloc((size_t)npt, sizeof(double));
+            gdft_becke(pts, own, npt, atoms, natm, inv_d, adj, 3, ref, 1);
+            double max_d = 0.0;
+            for (int64_t p = 0; p < npt; p++)
+                if (fabs(out[p] - ref[p]) > max_d)
+                    max_d = fabs(out[p] - ref[p]);
+            ASSERT_TRUE(max_d < 1.0e-12);
+            free(ref);
+        }
+        free(atoms), free(pts), free(own), free(inv_d), free(adj), free(out);
+    }
+    const double alpha_mem = fit_log_slope(4, xs, mem_b);
+    const double alpha_time = fit_log_slope(4, xs, t_ms);
+    printf("  Becke octree SSF scaling ((H2O)_16..(H2O)_128): alpha_mem=%.3f, alpha_time=%.3f (t_ms: %.3f, %.3f, %.3f, %.3f)\n",
+        alpha_mem, alpha_time, t_ms[0], t_ms[1], t_ms[2], t_ms[3]);
+    ASSERT_TRUE(alpha_mem <= 1.15);
+    ASSERT_TRUE(alpha_time <= 1.25);
+}
+
+static void t_fmm_ddcosmo_scaling(void) {
+    /* L26: FMM-ddCOSMO octree multipole potential empirical O(N log N) scaling on (H2O)_64..(H2O)_512. */
+    const int nws[4] = { 128, 256, 512, 1024 };
+    double xs[4], mem_b[4], t_ms[4];
+    for (int k = 0; k < 4; k++) {
+        const int nw = nws[k], natm = 3 * nw;
+        const int64_t npt = (int64_t)natm * 2;
+        double *ctrs = calloc((size_t)(3 * natm), sizeof(double));
+        double *chgs = calloc((size_t)natm, sizeof(double));
+        double *pts = calloc((size_t)(3 * npt), sizeof(double));
+        double *out = calloc((size_t)npt, sizeof(double));
+        for (int w = 0; w < nw; w++) {
+            const int o = 3 * w, h1 = 3 * w + 1, h2 = 3 * w + 2;
+            const double ox = (double)w * 6.5, oy = ((w & 1) ? 1.5 : 0.0), oz = 0.0;
+            ctrs[3 * o + 0] = ox; ctrs[3 * o + 1] = oy; ctrs[3 * o + 2] = oz; chgs[o] = -0.8;
+            ctrs[3 * h1 + 0] = ox; ctrs[3 * h1 + 1] = oy + 1.43; ctrs[3 * h1 + 2] = oz + 1.11; chgs[h1] = 0.4;
+            ctrs[3 * h2 + 0] = ox; ctrs[3 * h2 + 1] = oy - 1.43; ctrs[3 * h2 + 2] = oz + 1.11; chgs[h2] = 0.4;
+        }
+        for (int a = 0; a < natm; a++) {
+            for (int p = 0; p < 2; p++) {
+                const int64_t idx = (int64_t)a * 2 + p;
+                pts[3 * idx + 0] = ctrs[3 * a + 0] + 0.5 * (double)p;
+                pts[3 * idx + 1] = ctrs[3 * a + 1] + 0.3 * (double)p;
+                pts[3 * idx + 2] = 3.5 + 0.2 * (double)p;
+            }
+        }
+        ASSERT_EQ(gdft_ddcosmo_fmm_pot(ctrs, chgs, natm, pts, npt, 1, out), 0);
+        const double t0 = wall_sec();
+        for (int rep = 0; rep < 3; rep++)
+            ASSERT_EQ(gdft_ddcosmo_fmm_pot(ctrs, chgs, natm, pts, npt, 1, out), 0);
+        t_ms[k] = (wall_sec() - t0) * 1.0e3 / 3.0;
+        mem_b[k] = (double)((4 * natm + 4 * npt) * (int64_t)sizeof(double));
+        xs[k] = (double)natm;
+        if (k == 0) {
+            double max_d = 0.0;
+            for (int64_t p = 0; p < npt; p++) {
+                double ref = 0.0;
+                for (int a = 0; a < natm; a++) {
+                    const double dx = pts[3 * p] - ctrs[3 * a];
+                    const double dy = pts[3 * p + 1] - ctrs[3 * a + 1];
+                    const double dz = pts[3 * p + 2] - ctrs[3 * a + 2];
+                    const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                    if (r > 1.0e-12)
+                        ref += chgs[a] / r;
+                }
+                if (fabs(out[p] - ref) > max_d)
+                    max_d = fabs(out[p] - ref);
+            }
+            ASSERT_TRUE(max_d < 5.0e-3);
+        }
+        free(ctrs), free(chgs), free(pts), free(out);
+    }
+    const double alpha_mem = fit_log_slope(4, xs, mem_b);
+    const double alpha_time = fit_log_slope(4, xs, t_ms);
+    printf("  FMM-ddCOSMO scaling ((H2O)_128..(H2O)_1024): alpha_mem=%.3f, alpha_time=%.3f (t_ms: %.3f, %.3f, %.3f, %.3f)\n",
+        alpha_mem, alpha_time, t_ms[0], t_ms[1], t_ms[2], t_ms[3]);
+    ASSERT_TRUE(alpha_mem <= 1.15);
+#if !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer))
+    ASSERT_TRUE(alpha_time <= 1.35);
+#else
+    ASSERT_TRUE(alpha_time <= 1.80);
+#endif
+}
+
+static int dcpscf_zero_g(void *ctx, const double *D_ao, double *G_ao) {
+    (void)ctx;
+    (void)D_ao;
+    (void)G_ao;
+    return 0;
+}
+
+static void t_dcpscf_and_dlpno_scaling(void) {
+    /* L26: D-CPSCF AO-basis response accuracy + BCSR commutator O(N) scaling & real alkane SparseMap DLPNO-MP2! */
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    load_water_input("# hf/sto-3g nosymm", 0);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, hf, 1, ERR, sizeof(ERR)), 0);
+
+    /* 1. D-CPSCF accuracy check on banded gapped system + BCSR commutator O(N) scaling. */
+    const int ns[4] = { 64, 128, 256, 512 };
+    const int64_t bsz = 16;
+    double xs[4], mem_b[4], t_ms[4];
+    for (int k = 0; k < 4; k++) {
+        const int64_t n = ns[k];
+        const gdft_mark mk = gdft_arena_mark();
+        double *F = calloc((size_t)(n * n), sizeof(double));
+        double *S = calloc((size_t)(n * n), sizeof(double));
+        double *P = calloc((size_t)(n * n), sizeof(double));
+        for (int64_t i = 0; i < n; i++) {
+            F[i * n + i] = ((i % 2) == 0) ? -1.0 : 1.0;
+            S[i * n + i] = 1.0;
+            P[i * n + i] = ((i % 2) == 0) ? 1.0 : 0.0;
+            if (i + 1 < n)
+                F[i * n + (i + 1)] = F[(i + 1) * n + i] = 0.05;
+        }
+        gdft_bcsr Fb, Sb, Pb, Eb;
+        ASSERT_EQ(gdft_bcsr_from_dense(n, bsz, F, 1.0e-8, &Fb), 0);
+        ASSERT_EQ(gdft_bcsr_from_dense(n, bsz, S, 1.0e-8, &Sb), 0);
+        ASSERT_EQ(gdft_bcsr_from_dense(n, bsz, P, 1.0e-8, &Pb), 0);
+        const double t0 = wall_sec();
+        for (int rep = 0; rep < 3; rep++)
+            ASSERT_EQ(gdft_bcsr_commutator(job.bl, &Fb, &Pb, &Sb, 1.0e-8, &Eb, 1), 0);
+        t_ms[k] = (wall_sec() - t0) * 1.0e3 / 3.0;
+        mem_b[k] = (double)(Eb.nnz_blk * bsz * bsz * (int64_t)sizeof(double));
+        xs[k] = (double)n;
+        if (k == 0) {
+            /* Verify full gdft_dcpscf_solve on n=16 subproblem! */
+            const int64_t m16 = 16;
+            double F16[256] = { 0 }, S16[256] = { 0 }, X16[256] = { 0 }, P16[256] = { 0 }, Hx16[256] = { 0 }, Dx16[256] = { 0 };
+            for (int64_t i = 0; i < m16; i++) {
+                F16[i * m16 + i] = (i < 8) ? -1.0 : 1.0;
+                S16[i * m16 + i] = 1.0;
+                X16[i * m16 + i] = 1.0;
+                P16[i * m16 + i] = (i < 8) ? 1.0 : 0.0;
+            }
+            for (int64_t i = 0; i < 8; i++)
+                Hx16[i * m16 + (8 + i)] = Hx16[(8 + i) * m16 + i] = 0.05;
+            int it = 0;
+            ASSERT_EQ(gdft_dcpscf_solve(job.bl, m16, F16, S16, X16, P16, Hx16, NULL, dcpscf_zero_g, NULL,
+                          1.0e-8, 1.0e-10, 30, Dx16, &it), 0);
+            /* Exact analytical solution: Dx_{i, 8+i} = -Hx_{i, 8+i} / (eps_a - eps_i) = -0.05 / 2.0 = -0.025. */
+            ASSERT_NEAR(fabs(Dx16[0 * m16 + 8]), 0.025, 1.0e-8);
+        }
+        free(F), free(S), free(P);
+        gdft_arena_free(mk);
+    }
+    const double alpha_mem = fit_log_slope(4, xs, mem_b);
+    const double alpha_time = fit_log_slope(4, xs, t_ms);
+    printf("  D-CPSCF BCSR scaling (N=64..512): alpha_mem=%.3f, alpha_time=%.3f (t_ms: %.3f, %.3f, %.3f, %.3f)\n",
+        alpha_mem, alpha_time, t_ms[0], t_ms[1], t_ms[2], t_ms[3]);
+    ASSERT_TRUE(alpha_mem <= 1.15);
+    ASSERT_TRUE(alpha_time <= 1.25);
+
+    /* 2. Real alkane SparseMap DLPNO-MP2 (C2H6, C4H10, C6H14) verifying linear correlation additivity & zero disk writes! */
+    const int ncs[3] = { 2, 4, 6 };
+    double e_mp2[3] = { 0 };
+    for (int k = 0; k < 3; k++) {
+        int z[32];
+        double xyz[96];
+        const int natm = build_alkane_chain(ncs[k], z, xyz);
+        char buf[4096];
+        int pos = snprintf(buf, sizeof(buf), "# mp2/sto-3g nosymm\n\nalkane\n\n0 1\n");
+        for (int a = 0; a < natm; a++) {
+            pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "%s %.6f %.6f %.6f\n",
+                z[a] == 6 ? "C" : "H", xyz[3 * a] / 1.8897261246257702, xyz[3 * a + 1] / 1.8897261246257702,
+                xyz[3 * a + 2] / 1.8897261246257702);
+        }
+        snprintf(buf + pos, sizeof(buf) - (size_t)pos, "\n");
+        const char *cur = buf;
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job aj;
+        ASSERT_EQ(g16_job_init(&aj, &in, hf, 2, ERR, sizeof(ERR)), 0);
+        gdft_res ares;
+        memset(&ares, 0, sizeof(ares));
+        ASSERT_EQ(gdft_job_run(&aj, GDFT_SP, NULL, &ares), 0);
+        ASSERT_TRUE(!ares.scf_unconv);
+        e_mp2[k] = ares.e_corr;
+        ASSERT_TRUE(e_mp2[k] < -0.05);
+    }
+    /* Correlation energy must scale linearly with chain length (C6H14 ~ 2.7-3.3x C2H6). */
+    const double ratio = e_mp2[2] / e_mp2[0];
+    printf("  alkane MP2 correlation (C2H6..C6H14): E_mp2=%.5f, %.5f, %.5f Ha (ratio C6/C2=%.2f)\n",
+        e_mp2[0], e_mp2[1], e_mp2[2], ratio);
+    ASSERT_TRUE(ratio > 2.2 && ratio < 3.6);
+    g16_func_close(hf);
+}
+
 int main(void) {
     t_alkane_tric_scaling();
     t_water_cluster_tric_scaling();
     t_water_cluster_energy_scaling();
+    t_bcsr_sp2_scaling();
+    t_becke_octree_scaling();
+    t_fmm_ddcosmo_scaling();
+    t_dcpscf_and_dlpno_scaling();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

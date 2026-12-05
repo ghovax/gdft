@@ -558,6 +558,7 @@ typedef struct {
     int track_lowest;  /* 1 = track lowest eigenvalue (TS mode), 0 = maximize overlap with guess */
     double res_tol;    /* residual norm tolerance in mass-weighted a.u. (default 1e-6) */
     double fd_step;    /* central-difference step in bohr when hv_cb is NULL (default 1e-4) */
+    int use_analytic_hv; /* 1 = analytic CPHF/D-CPSCF directional H*v, 0 = central-diff fallback */
     gdft_hv_cb hv_cb;  /* optional matrix-free H*v callback; NULL uses central-diff analytic gradients */
     void *hv_ctx;
 } gdft_mode_track_cfg;

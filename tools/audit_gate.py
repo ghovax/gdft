@@ -2183,9 +2183,15 @@ def check_cd_twostep_wired(root: Path = ROOT, strict: bool = False) -> CheckResu
         findings.append("src/drv/dfit.c: no active gdft_cd_twostep() caller")
     mp2_txt = "\n".join(
         _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
-        for p in sorted((root / "src/drv/mp2").glob("*.c"))
+        for p in sorted(
+            list((root / "src/drv/mp2").glob("*.c"))
+            + list((root / "src/drv/mp2").glob("*.h"))
+        )
     )
-    if not ("rifit" in mp2_txt.lower() and "jkfit" in mp2_txt.lower()):
+    has_dual = (
+        "df_jk" in mp2_txt and "df_ri" in mp2_txt and "mp2_select_aux_roles" in mp2_txt
+    )
+    if not has_dual:
         findings.append(
             "src/drv/mp2/: missing dual JKFIT/RIFIT auxiliary basis separation"
         )
@@ -2543,7 +2549,11 @@ def check_pbc_pme_no_ewald_n2(root: Path = ROOT, strict: bool = False) -> CheckR
     code = _strip_c_comments(
         (root / "src/drv/pbc.c").read_text(encoding="utf-8", errors="replace")
     )
-    has_pme = bool(re.search(r"\bpme\b|particle_mesh", code, re.IGNORECASE))
+    pbc_ev = _extract_c_fn_body(code, "pbc_energy_eval")
+    has_pme = bool(
+        re.search(r"\bgdft_pbc_pme_ewald\s*\(", pbc_ev)
+        or re.search(r"\bpme\b|particle_mesh", code, re.IGNORECASE)
+    )
     status = "PASS" if has_pme else ("FAIL" if strict else "WARN")
     return CheckResult(
         "v3_pbc_pme_nlogn",

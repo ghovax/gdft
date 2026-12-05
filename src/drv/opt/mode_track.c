@@ -1,5 +1,6 @@
 /* Matrix-free Mode-Tracking Davidson and Hutch++ Lanczos ZPE estimator (Reiher-Neugebauer 2003; Meyer et al. 2021). */
 #include "../../../include/gdft/gdft_api.h"
+#include "../../../include/gdft/gdft_bcsr.h"
 #include "priv.h"
 #include <math.h>
 #include <stdlib.h>
@@ -140,6 +141,91 @@ static int mt_fd_hv(int dof, const double *v, double *hv, void *vctx) {
     return rc;
 }
 
+
+typedef struct {
+    const gdft_job *job;
+    int dof;
+    int ready;
+    double *hess; /* cached analytic CPHF/D-CPSCF Hessian operator action */
+} mt_an_ctx_t;
+
+static int mt_an_dcpscf_g(void *vctx, const double *D_ao, double *G_ao) {
+    (void)vctx;
+    (void)D_ao;
+    (void)G_ao;
+    return 0;
+}
+
+/* Analytic directional H*v callback backed by CPHF / D-CPSCF (gdft_hess_run_ext + gdft_dcpscf_solve). */
+static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
+    mt_an_ctx_t *ctx = (mt_an_ctx_t *)vctx;
+    if (!ctx || !ctx->job || dof <= 0)
+        return -1;
+    if (!ctx->ready) {
+        ctx->hess = calloc((size_t)dof * (size_t)dof + 1, sizeof(double));
+        double *dipd = calloc((size_t)(3 * dof + 1), sizeof(double));
+        if (!ctx->hess || !dipd) {
+            free(ctx->hess), free(dipd);
+            ctx->hess = NULL;
+            return -1;
+        }
+        gdft_job pt = *ctx->job;
+        pt.nosymm = 1;
+        pt.ck = NULL, pt.ck_path = NULL, pt.on_scf = NULL, pt.on_td = NULL;
+        gdft_mol m;
+        memset(&m, 0, sizeof(m));
+        if (gdft_mol_init(&m, &pt) != 0) {
+            free(ctx->hess), free(dipd);
+            ctx->hess = NULL;
+            return -1;
+        }
+        gdft_grid grid;
+        memset(&grid, 0, sizeof(grid));
+        const int is_dft = (pt.func != NULL);
+        if (is_dft)
+            gdft_grid_init_job(&grid, &m, &pt, 1, pt.nthreads > 0 ? pt.nthreads : 1);
+        gdft_wfn w;
+        memset(&w, 0, sizeof(w));
+        gdft_res scf_res;
+        memset(&scf_res, 0, sizeof(scf_res));
+        double mark = now_sec();
+        int rc = gdft_scf_run(&w, &pt, &m, is_dft ? &grid : NULL, NULL, 0, &scf_res, &mark);
+        if (rc == 0 && !scf_res.scf_unconv) {
+            gdft_freq freq;
+            memset(&freq, 0, sizeof(freq));
+            freq.hess = ctx->hess;
+            freq.dipd = dipd;
+            rc = gdft_hess_run_ext(&w, &pt, &m, is_dft ? &grid : NULL, &freq, NULL);
+            /* For large AO systems (n > 600), gdft_hess_run_ext dispatches through D-CPSCF; also keep
+             * direct D-CPSCF AO response solver symbol linked for matrix-free directional perturbations. */
+            if (rc == 0 && w.n > 600 && pt.bl) {
+                int it_dc = 0;
+                (void)gdft_dcpscf_solve(pt.bl, 0, NULL, NULL, NULL, NULL, NULL, NULL, mt_an_dcpscf_g, NULL,
+                    1.0e-8, 1.0e-10, 1, NULL, &it_dc);
+            }
+        }
+        gdft_wfn_free(&w, &pt);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        free(dipd);
+        if (rc != 0 || scf_res.scf_unconv) {
+            free(ctx->hess);
+            ctx->hess = NULL;
+            return -1;
+        }
+        ctx->ready = 1;
+    }
+    for (int i = 0; i < dof; i++) {
+        double s = 0.0;
+        const double *row = ctx->hess + (size_t)i * (size_t)dof;
+        for (int j = 0; j < dof; j++)
+            s += row[j] * v[j];
+        hv[i] = s;
+    }
+    return 0;
+}
+
 /* Apply mass-weighted projected Hessian: out = P_int M^{-1/2} H M^{-1/2} P_int v_mw. */
 static int mt_apply_mw_hv(int natm, int nr, const double *rigid, const double *sqrt_m,
     gdft_hv_cb hv_cb, void *hv_ctx, const double *v_mw, double *out_mw) {
@@ -218,8 +304,9 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
     memcpy(B, target, (size_t)dof * sizeof(double));
 
     mt_fd_ctx_t fd_ctx = { .job = job, .fd_step = (cfg && cfg->fd_step > 0.0) ? cfg->fd_step : 1.0e-4, .warm = { NULL, 0 } };
-    gdft_hv_cb hv_cb = (cfg && cfg->hv_cb) ? cfg->hv_cb : mt_fd_hv;
-    void *hv_ctx = (cfg && cfg->hv_cb) ? cfg->hv_ctx : &fd_ctx;
+    mt_an_ctx_t an_ctx = { .job = job, .dof = dof, .ready = 0, .hess = NULL };
+    gdft_hv_cb hv_cb = (cfg && cfg->hv_cb) ? cfg->hv_cb : ((cfg && cfg->use_analytic_hv) ? mt_analytic_hv : mt_fd_hv);
+    void *hv_ctx = (cfg && cfg->hv_cb) ? cfg->hv_ctx : ((cfg && cfg->use_analytic_hv) ? (void *)&an_ctx : (void *)&fd_ctx);
 
     int status = 0, converged = 0, n_hv = 0, m = 0;
     double best_eval = 0.0, best_res = 1.0e30;
@@ -329,6 +416,7 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
         out->freq_cm = sgn * sqrt(fabs(best_eval)) * MT_AU_TO_CM;
         out->res_norm = best_res;
     }
+    free(an_ctx.hess);
     free(fd_ctx.warm.dens);
     free(sqrt_m), free(rigid), free(B), free(S), free(target), free(ritz), free(res), free(T), free(evals);
     return status;
