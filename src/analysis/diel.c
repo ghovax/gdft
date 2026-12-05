@@ -160,7 +160,7 @@ int gdft_diel_iexp(const int *restrict atm, int natm, const int *restrict bas, i
 
     int err = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(guided) num_threads(nth) reduction(| : err)
+#pragma omp parallel for schedule(guided) num_threads(nth)
 #endif
     for (int p = 0; p < nbas; p++) {
         const int at_p = bas[p * _BAS_SLOTS + _ATOM_OF];

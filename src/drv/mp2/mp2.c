@@ -76,11 +76,17 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         if (bl->set_threads)
             bl->set_threads(1);
         double ec = 0.0;
-#pragma omp parallel num_threads(nthreads) reduction(+ : ec)
+        const int nth_mp2 = nthreads > 1 ? nthreads : 1;
+        const gdft_mark rmark = gdft_arena_mark();
+        double *tid_e = gdft_take((size_t)(nth_mp2 * 8) * sizeof(double));
+        if (tid_e)
+            memset(tid_e, 0, (size_t)(nth_mp2 * 8) * sizeof(double));
+#pragma omp parallel num_threads(nth_mp2)
         {
             const gdft_mark tmark = gdft_arena_mark();
             double *k_ab = gdft_take((size_t)(v * v) * sizeof(double));
             double *ev = gdft_take((size_t)v * sizeof(double));
+            double local_e = 0.0;
             for (int64_t a = 0; a < v; a++)
                 ev[a] = (double)w->eps[core + o + a];
 #pragma omp for schedule(static)
@@ -146,10 +152,17 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                         pair_e += (double)tile_e;
                     }
                 }
-                ec += sym_wt * pair_e;
+                local_e += sym_wt * pair_e;
             }
+            if (tid_e)
+                tid_e[gdft_tid() * 8] = local_e;
             gdft_arena_free(tmark);
         }
+        if (tid_e) {
+            for (int t = 0; t < nth_mp2; t++)
+                ec += tid_e[t * 8];
+        }
+        gdft_arena_free(rmark);
         if (bl->set_threads && saved > 0)
             bl->set_threads(saved);
         *e_corr = ec;
@@ -182,11 +195,17 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         const int64_t npairs = o * (o - 1) / 2;
         double ss_e = 0.0;
         const int sv_ss = mp2_blas_single(bl, nthreads > 1);
-#pragma omp parallel num_threads(nthreads) reduction(+ : ss_e)
+        const int nth_ss = nthreads > 1 ? nthreads : 1;
+        const gdft_mark rmark_ss = gdft_arena_mark();
+        double *tid_ss = gdft_take((size_t)(nth_ss * 8) * sizeof(double));
+        if (tid_ss)
+            memset(tid_ss, 0, (size_t)(nth_ss * 8) * sizeof(double));
+#pragma omp parallel num_threads(nth_ss)
         {
             const gdft_mark tmark = gdft_arena_mark();
             double *k_ab = gdft_take((size_t)(v * v) * sizeof(double));
             double *ev = gdft_take((size_t)v * sizeof(double));
+            double local_e = 0.0;
             for (int64_t a = 0; a < v; a++)
                 ev[a] = (double)es[core + o + a];
 #pragma omp for schedule(static)
@@ -249,10 +268,17 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                         pair_e += (double)tile_e;
                     }
                 }
-                ss_e += pair_e;
+                local_e += pair_e;
             }
+            if (tid_ss)
+                tid_ss[gdft_tid() * 8] = local_e;
             gdft_arena_free(tmark);
         }
+        if (tid_ss) {
+            for (int t = 0; t < nth_ss; t++)
+                ss_e += tid_ss[t * 8];
+        }
+        gdft_arena_free(rmark_ss);
         mp2_blas_restore(bl, sv_ss);
         ec += ss_e;
     }
@@ -260,11 +286,17 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         const int64_t npairs = oa * ob;
         double ab_e = 0.0;
         const int sv_ab = mp2_blas_single(bl, nthreads > 1);
-#pragma omp parallel num_threads(nthreads) reduction(+ : ab_e)
+        const int nth_ab = nthreads > 1 ? nthreads : 1;
+        const gdft_mark rmark_ab = gdft_arena_mark();
+        double *tid_ab = gdft_take((size_t)(nth_ab * 8) * sizeof(double));
+        if (tid_ab)
+            memset(tid_ab, 0, (size_t)(nth_ab * 8) * sizeof(double));
+#pragma omp parallel num_threads(nth_ab)
         {
             const gdft_mark tmark = gdft_arena_mark();
             double *k_ab = gdft_take((size_t)(va * vb) * sizeof(double));
             double *evb = gdft_take((size_t)vb * sizeof(double));
+            double local_e = 0.0;
             for (int64_t b = 0; b < vb; b++)
                 evb[b] = (double)w->eps[n + core + ob + b];
 #pragma omp for schedule(static)
@@ -283,10 +315,17 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                         row_e += ka[b] * ka[b] / (eija - evb[b]);
                     pair_e += (double)row_e;
                 }
-                ab_e += pair_e;
+                local_e += pair_e;
             }
+            if (tid_ab)
+                tid_ab[gdft_tid() * 8] = local_e;
             gdft_arena_free(tmark);
         }
+        if (tid_ab) {
+            for (int t = 0; t < nth_ab; t++)
+                ab_e += tid_ab[t * 8];
+        }
+        gdft_arena_free(rmark_ab);
         mp2_blas_restore(bl, sv_ab);
         ec += ab_e;
     }

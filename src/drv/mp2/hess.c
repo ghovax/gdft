@@ -2481,7 +2481,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
 
     if (!status && ns == 2) {
         int par_err = 0;
-#pragma omp parallel for num_threads(nthreads) schedule(static) reduction(| : par_err) if (nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu > 1)
         for (int64_t x = 0; x < nxu; x++) {
             const double *b_ov_x[2] = {
                 (o[0] > 0 && v[0] > 0) ? b_ov_exp[0] + x * o[0] * nfit * v[0] : NULL,
@@ -2501,7 +2501,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     (const double *const[2]) { ctx->a_vv[0] ? ctx->a_vv[0] + x * v[0] * v[0] : NULL,
                         ctx->a_vv[1] ? ctx->a_vv[1] + x * v[1] * v[1] : NULL },
                     nxu > 1 ? 1 : nthreads))
-                par_err = 1;
+                __atomic_store_n(&par_err, 1, __ATOMIC_RELAXED);
         }
         if (par_err)
             status = -1;
