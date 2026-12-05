@@ -303,6 +303,103 @@ void gdft_coul_vec(const double *pts, const double *expn, const int64_t *own, co
  */
 void gdft_dl_vec(const double *pts, const double *nrms, const double *expn, const int64_t *own, const double *vec, int64_t trans, int64_t n, int64_t natom, int nthreads, double *out);
 
+enum {
+    GDFT_SCRF_DDCOSMO = 6,
+    GDFT_SCRF_DDPCM = 7
+};
+
+/**
+ * @brief Sparse domain-decomposition COSMO/PCM cavity and spherical-harmonic operator context.
+ */
+typedef struct gdft_ddcosmo {
+    int64_t natm;
+    int lmax;
+    int nlm;
+    int ngrid;
+    double eta;
+    int is_ddpcm;
+    int nthreads;
+    double *ctrs;
+    double *rad;
+    double *pts_1sph;
+    double *wts_1sph;
+    double *ylm_1sph;
+    double *fi;
+    double *ui;
+    double *part_w;
+    int64_t *nbr_off;
+    int64_t *nbr_idx;
+    int64_t nnz;
+    double *L_diag;
+    double *L_inv_diag;
+    double *L_off;
+    double *A_diag;
+    double *A_off;
+} gdft_ddcosmo_t;
+
+/**
+ * @brief Evaluate orthonormal real regular solid harmonics r^l Y_l^m(r_hat) and optional 1st/2nd derivatives.
+ * @param[in] x, y, z Cartesian coordinates of vector v.
+ * @param[in] lmax Maximum angular momentum (0 <= lmax <= 12).
+ * @param[out] rlm Solid harmonics, length (lmax+1)^2.
+ * @param[out] drlm Optional first derivatives (3, nlm) row-major, or NULL.
+ * @param[out] d2rlm Optional symmetric second derivatives (6, nlm) ordered (xx,xy,xz,yy,yz,zz), or NULL.
+ */
+void gdft_ddcosmo_solid_harm(double x, double y, double z, int lmax, double *rlm, double *drlm, double *d2rlm);
+
+/**
+ * @brief Evaluate smooth C^2 quintic ddCOSMO switching function chi_eta(t) and optional 1st/2nd derivatives.
+ */
+void gdft_ddcosmo_switch(double t, double eta, double *val, double *d1, double *d2);
+
+/**
+ * @brief Initialize sparse O(N) domain-decomposition COSMO/PCM context and assemble sparse L (and A for ddPCM).
+ */
+int gdft_ddcosmo_init(gdft_ddcosmo_t *ctx, int64_t natm, const double *ctrs, const double *rad, int lmax,
+    double eta, int ngrid, const double *pts_1sph, const double *wts_1sph, int is_ddpcm, int nthreads);
+
+/**
+ * @brief Release all memory held by a gdft_ddcosmo_t context.
+ */
+void gdft_ddcosmo_free(gdft_ddcosmo_t *ctx);
+
+/**
+ * @brief Apply sparse block operator L (trans == 0) or L^T (trans != 0) to vector x in O(N) time.
+ */
+void gdft_ddcosmo_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int trans, double *y);
+
+/**
+ * @brief Solve L x = rhs (trans == 0) or L^T x = rhs (trans != 0) in O(N) time using Jacobi + DIIS.
+ */
+int gdft_ddcosmo_solve(const gdft_ddcosmo_t *ctx, const double *rhs, double *x, int trans, double tol,
+    int maxit, int *niter_out);
+
+/**
+ * @brief Apply ddPCM dielectric operator (A + 2*pi*(eps+1)/(eps-1) I)^{-1} (A + 2*pi I) (or transpose) in O(N) time.
+ */
+int gdft_ddpcm_apply_A_ratio(const gdft_ddcosmo_t *ctx, double eps, const double *rhs, double *out,
+    int trans, double tol, int maxit, int *niter_out);
+
+/**
+ * @brief Accumulate -scale * S^T (dL / dR_A) X into nuclear gradient grad (natm, 3) in O(N) time.
+ */
+void gdft_ddcosmo_grad_L(const gdft_ddcosmo_t *ctx, const double *S, const double *X, double scale, double *grad);
+
+/**
+ * @brief Accumulate switching-weight derivative contribution of scale * S . dPhi/dR into grad (natm, 3) in O(N) time.
+ */
+void gdft_ddcosmo_grad_ui(const gdft_ddcosmo_t *ctx, const double *S, const double *v_phi, double scale, double *grad);
+
+/**
+ * @brief Apply nuclear derivative (dL / dR_{atom,axis}) vec (or transpose) into out (natm * nlm) in O(1) time per atom.
+ */
+void gdft_ddcosmo_L1_vec(const gdft_ddcosmo_t *ctx, const double *vec, int trans, int64_t atom, int axis, double *out);
+
+/**
+ * @brief Accumulate -scale * S^T (d^2 L / (dR_A dR_B)) X into nuclear Hessian hess (natm, natm, 3, 3) in O(N) time.
+ */
+void gdft_ddcosmo_hess_L(const gdft_ddcosmo_t *ctx, const double *S, const double *X, double scale, double *hess);
+
 #ifdef __cplusplus
 }
 #endif
