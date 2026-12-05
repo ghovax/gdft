@@ -1037,3 +1037,111 @@ fn gdft_sym_dot_rows(
         }
     }
 }
+
+/* Emulated double-precision (df64 = hi+lo vec2<f32>, ~48-bit mantissa) tiled DGEMM
+ * using hardware FMA twoProd + Knuth twoSum so SCF/MP2/Opt converge identically to FP64.
+ * Tile: BM=32, BN=32, BK=16, TM=2, TN=2 (@workgroup_size(16, 16, 1)).
+ */
+@group(0) @binding(0) var<storage, read> df_a: array<vec2<f32>>;
+@group(0) @binding(1) var<storage, read> df_b: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read_write> df_c: array<vec2<f32>>;
+@group(0) @binding(3) var<uniform> df_p: GemmParams;
+
+var<workgroup> sm_dfa: array<vec2<f32>, 528>; /* 16 * 33 */
+var<workgroup> sm_dfb: array<vec2<f32>, 528>; /* 16 * 33 */
+
+fn two_sum(a: f32, b: f32) -> vec2<f32> {
+    let s = a + b;
+    let v = s - a;
+    let e = (a - (s - v)) + (b - v);
+    return vec2<f32>(s, e);
+}
+
+fn df64_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let s = two_sum(a.x, b.x);
+    return two_sum(s.x, s.y + a.y + b.y);
+}
+
+fn df64_fma(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> vec2<f32> {
+    let p_hi = a.x * b.x;
+    let p_lo = fma(a.x, b.x, -p_hi) + fma(a.x, b.y, a.y * b.x);
+    return df64_add(c, vec2<f32>(p_hi, p_lo));
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn gdft_dgemm_df64(
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wgid: vec3<u32>,
+) {
+    let m = df_p.m;
+    let n = df_p.n;
+    let k = df_p.k;
+    let lda = df_p.lda;
+    let ldb = df_p.ldb;
+    let ldc = df_p.ldc;
+    let a_base = df_p.a_off;
+    let b_base = df_p.b_off;
+    let c_base = df_p.c_off;
+
+    let row0 = wgid.y * 32u;
+    let col0 = wgid.x * 32u;
+    let tx = lid.x;
+    let ty = lid.y;
+    let tid = ty * 16u + tx;
+
+    var c00 = vec2<f32>(0.0, 0.0);
+    var c01 = vec2<f32>(0.0, 0.0);
+    var c10 = vec2<f32>(0.0, 0.0);
+    var c11 = vec2<f32>(0.0, 0.0);
+
+    let num_tiles = (k + 15u) >> 4u;
+    for (var t = 0u; t < num_tiles; t = t + 1u) {
+        let k0 = t * 16u;
+        for (var e = 0u; e < 2u; e = e + 1u) {
+            let idx = tid + e * 256u;
+            let lm = idx >> 4u;
+            let lk = idx & 15u;
+            let gm = row0 + lm;
+            let gk = k0 + lk;
+            var va = vec2<f32>(0.0, 0.0);
+            if (gm < m && gk < k) {
+                va = df_a[a_base + gm * lda + gk];
+            }
+            sm_dfa[lk * 33u + lm] = va;
+
+            let bk = idx >> 5u;
+            let bn = idx & 31u;
+            let gbk = k0 + bk;
+            let gbn = col0 + bn;
+            var vb = vec2<f32>(0.0, 0.0);
+            if (gbk < k && gbn < n) {
+                vb = df_b[b_base + gbk * ldb + gbn];
+            }
+            sm_dfb[bk * 33u + bn] = vb;
+        }
+        workgroupBarrier();
+
+        let am = ty * 2u;
+        let bn = tx * 2u;
+        for (var kk = 0u; kk < 16u; kk = kk + 1u) {
+            let a0 = sm_dfa[kk * 33u + am];
+            let a1 = sm_dfa[kk * 33u + am + 1u];
+            let b0 = sm_dfb[kk * 33u + bn];
+            let b1 = sm_dfb[kk * 33u + bn + 1u];
+            c00 = df64_fma(a0, b0, c00);
+            c01 = df64_fma(a0, b1, c01);
+            c10 = df64_fma(a1, b0, c10);
+            c11 = df64_fma(a1, b1, c11);
+        }
+        workgroupBarrier();
+    }
+
+    let r0 = row0 + ty * 2u;
+    let r1 = r0 + 1u;
+    let col_a = col0 + tx * 2u;
+    let col_b = col_a + 1u;
+    if (r0 < m && col_a < n) { df_c[c_base + r0 * ldc + col_a] = c00; }
+    if (r0 < m && col_b < n) { df_c[c_base + r0 * ldc + col_b] = c01; }
+    if (r1 < m && col_a < n) { df_c[c_base + r1 * ldc + col_a] = c10; }
+    if (r1 < m && col_b < n) { df_c[c_base + r1 * ldc + col_b] = c11; }
+}

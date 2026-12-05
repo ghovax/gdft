@@ -60,97 +60,89 @@ static int ensure_gpu_buf(gdft_gpu_dev *dev, gdft_gpu_buf **buf, size_t bytes) {
     return gdft_gpu_alloc(dev, bytes, buf) == GDFT_GPU_OK;
 }
 
+int gdft_webgpu_dgemm_df64_dispatch(gdft_gpu_dev *dev, int64_t m, int64_t n, int64_t k,
+    const gdft_gpu_buf *in_buf, uint32_t b_off_vec2, gdft_gpu_buf *out_buf);
+
 int gdft_webgpu_dgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
     if (!g_wgpu_blas_dev || !pthread_equal(pthread_self(), g_wgpu_owner_tid) || m < 64 || n < 64 || k < 64)
         return 0;
-    /* Align each packed slab to 4 floats (16 bytes) for vec4 fast-path compatibility */
-    size_t na = ((size_t)m * (size_t)k + 3u) & ~(size_t)3u;
-    size_t nb = ((size_t)k * (size_t)n + 3u) & ~(size_t)3u;
-    size_t nc = ((size_t)m * (size_t)n + 3u) & ~(size_t)3u;
-    size_t tot_in = 2u * na + 2u * nb;
-    size_t tot_out = 2u * nc;
+    size_t na = (size_t)m * (size_t)k;
+    size_t nb = (size_t)k * (size_t)n;
+    size_t nc = (size_t)m * (size_t)n;
+    size_t tot_in_f32 = 2u * (na + nb);
+    size_t tot_out_f32 = 2u * nc;
     gdft_gpu_info info;
     if (gdft_gpu_get_info(g_wgpu_blas_dev, &info) != GDFT_GPU_OK)
         return 0;
     size_t max_bytes = (size_t)info.max_buffer_bytes;
-    if (tot_in * sizeof(float) > max_bytes || tot_out * sizeof(float) > max_bytes)
+    if (tot_in_f32 * sizeof(float) > max_bytes || tot_out_f32 * sizeof(float) > max_bytes)
         return 0;
 
     pthread_mutex_lock(&g_wgpu_blas_mtx);
     gdft_gpu_dev *dev = g_wgpu_blas_dev;
-    if (!dev || !ensure_host_buf(&g_host_in, &g_cap_in, tot_in) ||
-        !ensure_host_buf(&g_host_out, &g_cap_out, tot_out)) {
+    if (!dev || !ensure_host_buf(&g_host_in, &g_cap_in, tot_in_f32) ||
+        !ensure_host_buf(&g_host_out, &g_cap_out, tot_out_f32)) {
         pthread_mutex_unlock(&g_wgpu_blas_mtx);
         return 0;
     }
 
-    float *a_hi = g_host_in;
-    float *a_lo = g_host_in + na;
-    float *b_hi = g_host_in + 2u * na;
-    float *b_lo = g_host_in + 2u * na + nb;
-
+    float *dst_a = g_host_in;
+    float *dst_b = g_host_in + 2u * na;
     if (!ta) {
         for (int64_t i = 0; i < m; i++) {
             const double *src = a + i * lda;
-            float *dh = a_hi + i * k, *dl = a_lo + i * k;
+            float *d = dst_a + (size_t)i * (size_t)k * 2u;
             for (int64_t p = 0; p < k; p++) {
                 double v = src[p]; float h = (float)v;
-                dh[p] = h; dl[p] = (float)(v - (double)h);
+                d[2 * p] = h; d[2 * p + 1] = (float)(v - (double)h);
             }
         }
     } else {
         for (int64_t i = 0; i < m; i++) {
-            float *dh = a_hi + i * k, *dl = a_lo + i * k;
+            float *d = dst_a + (size_t)i * (size_t)k * 2u;
             for (int64_t p = 0; p < k; p++) {
                 double v = a[p * lda + i]; float h = (float)v;
-                dh[p] = h; dl[p] = (float)(v - (double)h);
+                d[2 * p] = h; d[2 * p + 1] = (float)(v - (double)h);
             }
         }
     }
     if (!tb) {
         for (int64_t p = 0; p < k; p++) {
             const double *src = b + p * ldb;
-            float *dh = b_hi + p * n, *dl = b_lo + p * n;
+            float *d = dst_b + (size_t)p * (size_t)n * 2u;
             for (int64_t j = 0; j < n; j++) {
                 double v = src[j]; float h = (float)v;
-                dh[j] = h; dl[j] = (float)(v - (double)h);
+                d[2 * j] = h; d[2 * j + 1] = (float)(v - (double)h);
             }
         }
     } else {
         for (int64_t p = 0; p < k; p++) {
-            float *dh = b_hi + p * n, *dl = b_lo + p * n;
+            float *d = dst_b + (size_t)p * (size_t)n * 2u;
             for (int64_t j = 0; j < n; j++) {
                 double v = b[j * ldb + p]; float h = (float)v;
-                dh[j] = h; dl[j] = (float)(v - (double)h);
+                d[2 * j] = h; d[2 * j + 1] = (float)(v - (double)h);
             }
         }
     }
 
-    int ok = ensure_gpu_buf(dev, &g_wbuf_in, tot_in * sizeof(float)) &&
-             ensure_gpu_buf(dev, &g_wbuf_out, tot_out * sizeof(float));
+    int ok = ensure_gpu_buf(dev, &g_wbuf_in, tot_in_f32 * sizeof(float)) &&
+             ensure_gpu_buf(dev, &g_wbuf_out, tot_out_f32 * sizeof(float));
     if (ok) {
-        size_t off_a_lo = na * sizeof(float);
-        size_t off_b_hi = (2u * na) * sizeof(float);
-        size_t off_b_lo = (2u * na + nb) * sizeof(float);
-        size_t off_c_lo = nc * sizeof(float);
-        /* 1 packed upload + 3 batched SGEMMs in 1 encoder + 1 packed download */
-        ok = (gdft_gpu_upload(dev, g_wbuf_in, g_host_in, tot_in * sizeof(float)) == GDFT_GPU_OK &&
-              gdft_gpu_sgemm_offset(dev, 0, 0, m, n, k, 1.0f, g_wbuf_in, 0, k, g_wbuf_in, off_b_hi, n, 0.0f, g_wbuf_out, 0, n) == GDFT_GPU_OK &&
-              gdft_gpu_sgemm_offset(dev, 0, 0, m, n, k, 1.0f, g_wbuf_in, 0, k, g_wbuf_in, off_b_lo, n, 0.0f, g_wbuf_out, off_c_lo, n) == GDFT_GPU_OK &&
-              gdft_gpu_sgemm_offset(dev, 0, 0, m, n, k, 1.0f, g_wbuf_in, off_a_lo, k, g_wbuf_in, off_b_hi, n, 1.0f, g_wbuf_out, off_c_lo, n) == GDFT_GPU_OK &&
-              gdft_gpu_download(dev, g_host_out, g_wbuf_out, tot_out * sizeof(float)) == GDFT_GPU_OK);
+        ok = (gdft_gpu_upload(dev, g_wbuf_in, g_host_in, tot_in_f32 * sizeof(float)) == GDFT_GPU_OK &&
+              gdft_webgpu_dgemm_df64_dispatch(dev, m, n, k, g_wbuf_in, (uint32_t)na, g_wbuf_out) == GDFT_GPU_OK &&
+              gdft_gpu_download(dev, g_host_out, g_wbuf_out, tot_out_f32 * sizeof(float)) == GDFT_GPU_OK);
     }
     if (ok) {
-        const float *c_hi = g_host_out;
-        const float *c_lo = g_host_out + nc;
         for (int64_t i = 0; i < m; i++) {
             double *dst = c + i * ldc;
-            const float *ch = c_hi + i * n, *cl = c_lo + i * n;
+            const float *src = g_host_out + (size_t)i * (size_t)n * 2u;
             if (beta == 0.0) {
-                for (int64_t j = 0; j < n; j++) dst[j] = alpha * ((double)ch[j] + (double)cl[j]);
+                for (int64_t j = 0; j < n; j++)
+                    dst[j] = alpha * ((double)src[2 * j] + (double)src[2 * j + 1]);
             } else {
-                for (int64_t j = 0; j < n; j++) dst[j] = beta * dst[j] + alpha * ((double)ch[j] + (double)cl[j]);
+                for (int64_t j = 0; j < n; j++)
+                    dst[j] = beta * dst[j] + alpha * ((double)src[2 * j] + (double)src[2 * j + 1]);
             }
         }
     }
