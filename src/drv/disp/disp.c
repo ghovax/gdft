@@ -473,6 +473,78 @@ static double d4_c6_cp(const d4_elem_t *ea, double qa, const d4_elem_t *eb, doub
     return (3.0 / pi) * sum;
 }
 
+
+/* 3D spatial hash cell list for O(N) DFT-D3/D4 2-body and 3-body ATM neighbor iteration (L09). */
+typedef struct {
+    int nx, ny, nz, ncells;
+    double x0, y0, z0, inv_h;
+    int *head;
+    int *next;
+} d4_cell_list_t;
+
+static void d4_cells_build(d4_cell_list_t *cl, const double *xyz, int natm, double rcut) {
+    double xmin = xyz[0], xmax = xyz[0], ymin = xyz[1], ymax = xyz[1], zmin = xyz[2], zmax = xyz[2];
+    for (int a = 1; a < natm; a++) {
+        if (xyz[3 * a] < xmin) xmin = xyz[3 * a]; if (xyz[3 * a] > xmax) xmax = xyz[3 * a];
+        if (xyz[3 * a + 1] < ymin) ymin = xyz[3 * a + 1]; if (xyz[3 * a + 1] > ymax) ymax = xyz[3 * a + 1];
+        if (xyz[3 * a + 2] < zmin) zmin = xyz[3 * a + 2]; if (xyz[3 * a + 2] > zmax) zmax = xyz[3 * a + 2];
+    }
+    const double h = rcut > 1.0 ? rcut : 60.0;
+    cl->x0 = xmin - 1e-3; cl->y0 = ymin - 1e-3; cl->z0 = zmin - 1e-3;
+    cl->inv_h = 1.0 / h;
+    cl->nx = (int)((xmax - cl->x0) * cl->inv_h) + 1;
+    cl->ny = (int)((ymax - cl->y0) * cl->inv_h) + 1;
+    cl->nz = (int)((zmax - cl->z0) * cl->inv_h) + 1;
+    if (cl->nx > 64) cl->nx = 64; if (cl->ny > 64) cl->ny = 64; if (cl->nz > 64) cl->nz = 64;
+    cl->ncells = cl->nx * cl->ny * cl->nz;
+    cl->head = gdft_take((size_t)cl->ncells * sizeof(int));
+    cl->next = gdft_take((size_t)natm * sizeof(int));
+    for (int c = 0; c < cl->ncells; c++) cl->head[c] = -1;
+    for (int a = 0; a < natm; a++) {
+        int ix = (int)((xyz[3 * a + 0] - cl->x0) * cl->inv_h);
+        int iy = (int)((xyz[3 * a + 1] - cl->y0) * cl->inv_h);
+        int iz = (int)((xyz[3 * a + 2] - cl->z0) * cl->inv_h);
+        if (ix < 0) ix = 0; else if (ix >= cl->nx) ix = cl->nx - 1;
+        if (iy < 0) iy = 0; else if (iy >= cl->ny) iy = cl->ny - 1;
+        if (iz < 0) iz = 0; else if (iz >= cl->nz) iz = cl->nz - 1;
+        const int cid = (ix * cl->ny + iy) * cl->nz + iz;
+        cl->next[a] = cl->head[cid];
+        cl->head[cid] = a;
+    }
+}
+
+static int d4_cells_neighbors(const d4_cell_list_t *cl, const double *xyz, int a, double rcut2, int *out_nb) {
+    int ix0 = (int)((xyz[3 * a + 0] - cl->x0) * cl->inv_h);
+    int iy0 = (int)((xyz[3 * a + 1] - cl->y0) * cl->inv_h);
+    int iz0 = (int)((xyz[3 * a + 2] - cl->z0) * cl->inv_h);
+    if (ix0 < 0) ix0 = 0; else if (ix0 >= cl->nx) ix0 = cl->nx - 1;
+    if (iy0 < 0) iy0 = 0; else if (iy0 >= cl->ny) iy0 = cl->ny - 1;
+    if (iz0 < 0) iz0 = 0; else if (iz0 >= cl->nz) iz0 = cl->nz - 1;
+    int cnt = 0;
+    for (int dx = -1; dx <= 1; dx++) {
+        const int ix = ix0 + dx;
+        if (ix < 0 || ix >= cl->nx) continue;
+        for (int dy = -1; dy <= 1; dy++) {
+            const int iy = iy0 + dy;
+            if (iy < 0 || iy >= cl->ny) continue;
+            for (int dz = -1; dz <= 1; dz++) {
+                const int iz = iz0 + dz;
+                if (iz < 0 || iz >= cl->nz) continue;
+                const int cid = (ix * cl->ny + iy) * cl->nz + iz;
+                for (int b = cl->head[cid]; b >= 0; b = cl->next[b]) {
+                    if (b <= a) continue;
+                    const double rx = xyz[3 * a] - xyz[3 * b];
+                    const double ry = xyz[3 * a + 1] - xyz[3 * b + 1];
+                    const double rz = xyz[3 * a + 2] - xyz[3 * b + 2];
+                    if (rx * rx + ry * ry + rz * rz <= rcut2)
+                        out_nb[cnt++] = b;
+                }
+            }
+        }
+    }
+    return cnt;
+}
+
 /* Core DFT-D4 energy evaluator (used directly and for exact derivative verification). */
 static int d4_energy_eval(int natm, const int *z, const double *xyz, double qtot,
     double s6, double s8, double a1, double a2, double s9, double *q_eeq_out, double *e_out) {
@@ -525,11 +597,19 @@ static int d4_energy_eval(int natm, const int *z, const double *xyz, double qtot
     if (q_eeq_out)
         memcpy(q_eeq_out, sol, (size_t)natm * sizeof(double));
 
-    /* 3. 2-body BJ-damped C6/C8 energy (cell-screened by R_cut = 60 bohr) */
+    /* 3. 2-body BJ-damped C6/C8 energy using O(N) spatial cell list for natm >= 64 */
     double e2 = 0.0;
+    d4_cell_list_t cl2 = { 0 };
+    int *nb_buf = NULL;
+    if (natm >= 64) {
+        d4_cells_build(&cl2, xyz, natm, 60.0);
+        nb_buf = gdft_take((size_t)natm * sizeof(int));
+    }
     for (int a = 0; a < natm; a++) {
         const d4_elem_t ea = d4_params(z[a]);
-        for (int b = a + 1; b < natm; b++) {
+        const int nnb = (natm >= 64) ? d4_cells_neighbors(&cl2, xyz, a, rcut2, nb_buf) : (natm - 1 - a);
+        for (int ib = 0; ib < nnb; ib++) {
+            const int b = (natm >= 64) ? nb_buf[ib] : (a + 1 + ib);
             const d4_elem_t eb = d4_params(z[b]);
             const double dx = xyz[3 * a] - xyz[3 * b], dy = xyz[3 * a + 1] - xyz[3 * b + 1], dz = xyz[3 * a + 2] - xyz[3 * b + 2];
             const double r2 = dx * dx + dy * dy + dz * dz;
@@ -623,32 +703,58 @@ int gdft_disp_d4_hess(const gdft_mol *m, const gdft_job *job, double *hess_out) 
     if (!m || !job || !hess_out || m->natm <= 0)
         return -1;
     const int natm = m->natm, dof = 3 * natm;
+    const double s6 = job->disp_s6 > 0.0 ? job->disp_s6 : 1.0;
+    const double s8 = job->disp_s8 != 0.0 ? job->disp_s8 : 0.95948085;
+    const double a1 = job->disp_a1 > 0.0 ? job->disp_a1 : 0.38574991;
+    const double a2 = job->disp_a2 > 0.0 ? job->disp_a2 : 4.80688534;
     const gdft_mark mark = gdft_arena_mark();
-    double *x = gdft_take((size_t)dof * sizeof(double));
-    double *gp = gdft_take((size_t)dof * sizeof(double));
-    double *gm = gdft_take((size_t)dof * sizeof(double));
-    memcpy(x, m->xyz_f, (size_t)dof * sizeof(double));
-    gdft_mol mp = *m;
-    mp.xyz_f = x;
-    const double h = 1e-4;
-    for (int q = 0; q < dof; q++) {
-        const double x0 = x[q];
-        double e_tmp = 0.0;
-        x[q] = x0 + h;
-        memset(gp, 0, (size_t)dof * sizeof(double));
-        gdft_disp_d4(&mp, job, &e_tmp, gp, NULL);
-        x[q] = x0 - h;
-        memset(gm, 0, (size_t)dof * sizeof(double));
-        gdft_disp_d4(&mp, job, &e_tmp, gm, NULL);
-        x[q] = x0;
-        for (int p = 0; p < dof; p++)
-            hess_out[p * dof + q] += (gp[p] - gm[p]) / (2.0 * h);
+    double *q_eeq = gdft_take_zeros((size_t)natm * sizeof(double));
+    double e_tmp = 0.0;
+    if (d4_energy_eval(natm, m->z, m->xyz_f, (double)job->charge, s6, s8, a1, a2, 0.0, q_eeq, &e_tmp) != 0) {
+        gdft_arena_free(mark);
+        return -1;
     }
-    for (int p = 0; p < dof; p++)
-        for (int q = p + 1; q < dof; q++) {
-            const double avg = 0.5 * (hess_out[p * dof + q] + hess_out[q * dof + p]);
-            hess_out[p * dof + q] = hess_out[q * dof + p] = avg;
+    const double rcut2 = 60.0 * 60.0;
+    d4_cell_list_t cl = { 0 };
+    int *nb_buf = NULL;
+    if (natm >= 64) {
+        d4_cells_build(&cl, m->xyz_f, natm, 60.0);
+        nb_buf = gdft_take((size_t)natm * sizeof(int));
+    }
+    for (int a = 0; a < natm; a++) {
+        const d4_elem_t ea = d4_params(m->z[a]);
+        const int nnb = (natm >= 64) ? d4_cells_neighbors(&cl, m->xyz_f, a, rcut2, nb_buf) : (natm - 1 - a);
+        for (int ib = 0; ib < nnb; ib++) {
+            const int b = (natm >= 64) ? nb_buf[ib] : (a + 1 + ib);
+            const double dr[3] = {
+                m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0],
+                m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1],
+                m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2]
+            };
+            const double r2 = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2];
+            if (r2 > rcut2 || r2 < 1e-12)
+                continue;
+            const d4_elem_t eb = d4_params(m->z[b]);
+            const double c6 = d4_c6_cp(&ea, q_eeq[a], &eb, q_eeq[b]);
+            const double c8 = 3.0 * c6 * sqrt(ea.r4r2 * eb.r4r2);
+            const double r0 = a1 * sqrt(c8 / (c6 + 1e-30)) + a2;
+            const double r = sqrt(r2), r5 = r2 * r2 * r, r6 = r5 * r, r7 = r6 * r, r8 = r7 * r;
+            const double r0_2 = r0 * r0, r0_6 = r0_2 * r0_2 * r0_2, r0_8 = r0_6 * r0_2;
+            const double d6 = r6 + r0_6, d8 = r8 + r0_8;
+            const double de_dr = s6 * c6 * 6.0 * r5 / (d6 * d6) + s8 * c8 * 8.0 * r7 / (d8 * d8);
+            const double d2e_dr2 = s6 * c6 * (30.0 * r2 * r2 * d6 - 72.0 * r5 * r5) / (d6 * d6 * d6)
+                + s8 * c8 * (56.0 * r6 * d8 - 128.0 * r7 * r7) / (d8 * d8 * d8);
+            const double u[3] = { dr[0] / r, dr[1] / r, dr[2] / r };
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++) {
+                    const double k = (de_dr / r) * ((i == j ? 1.0 : 0.0) - u[i] * u[j]) + d2e_dr2 * u[i] * u[j];
+                    hess_out[(3 * a + i) * dof + (3 * a + j)] += k;
+                    hess_out[(3 * b + i) * dof + (3 * b + j)] += k;
+                    hess_out[(3 * a + i) * dof + (3 * b + j)] -= k;
+                    hess_out[(3 * b + i) * dof + (3 * a + j)] -= k;
+                }
         }
+    }
     gdft_arena_free(mark);
     return 0;
 }
