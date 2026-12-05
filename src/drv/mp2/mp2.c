@@ -1,4 +1,6 @@
 #include "priv.h"
+#include "../../../include/gdft/gdft_boys.h"
+#include "../../../include/gdft/gdft_linalg.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -859,3 +861,1278 @@ int mp2_xc_setup(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
 }
 
 /* Assemble MP2 energy-weighted density matrix W_MP2 (n, n) in AO basis. */
+
+/* Takatsuka-Ten-no-Hackbusch / Braess-Hackbusch minimax Laplace quadrature tables for 1/x on [1, R]. */
+typedef struct { int ntau; double r_max; double err; double t[10]; double w[10]; } mp2_laplace_rule;
+static const mp2_laplace_rule _mp2_laplace_tbl[] = {
+    { 5, 2.0, 1.438e-07, { 1.1064469859453999e-01, 6.0428933300404375e-01, 1.5933839889607124e+00, 3.3237744175236195e+00, 6.4480881963794641e+00 }, { 2.8626540175939313e-01, 7.1643863346109926e-01, 1.2996703395562532e+00, 2.2548039620358367e+00, 4.3324986685320042e+00 } },
+    { 5, 5.0, 5.714e-07, { 9.2621677398318711e-02, 5.0962406068364330e-01, 1.3638963127420176e+00, 2.9121528743669698e+00, 5.8242811475252134e+00 }, { 2.4002878600735850e-01, 6.0973946601091511e-01, 1.1385131818076237e+00, 2.0549785308584370e+00, 4.1081949476950266e+00 } },
+    { 5, 10.0, 4.243e-06, { 6.4797316419817591e-02, 3.6329424039941466e-01, 1.0098085006604185e+00, 2.2813077185127582e+00, 4.8771539528581114e+00 }, { 1.6861003355919191e-01, 4.4474622323770524e-01, 8.9143002255291015e-01, 1.7540776686946322e+00, 3.7773593672256878e+00 } },
+    { 5, 20.0, 2.521e-05, { 3.9791036501249537e-02, 2.3131332861665740e-01, 6.8992456895443299e-01, 1.7098435290657272e+00, 4.0149225904104888e+00 }, { 1.0434198719695224e-01, 2.9555857441737571e-01, 6.6783134786319043e-01, 1.4788816629677053e+00, 3.4728708687889482e+00 } },
+    { 5, 50.0, 1.110e-04, { 2.0598517093252191e-02, 1.2946507209809319e-01, 4.3979723907709789e-01, 1.2499372806200564e+00, 3.2997722644641239e+00 }, { 5.4928968895575539e-02, 1.7972260859086156e-01, 4.8760926583231867e-01, 1.2421875618806182e+00, 3.2030368079812996e+00 } },
+    { 5, 100.0, 2.274e-04, { 1.2552727536831157e-02, 8.6549394558227299e-02, 3.3100124203852449e-01, 1.0393832386594770e+00, 2.9584699501685736e+00 }, { 3.4210303380017640e-02, 1.3026229561606992e-01, 4.0415841464826241e-01, 1.1232181650128574e+00, 3.0638169795648982e+00 } },
+    { 5, 200.0, 3.707e-04, { 7.7919807712194733e-03, 6.1030289438755499e-02, 2.6354518732353138e-01, 9.0230600211026768e-01, 2.7287537123744721e+00 }, { 2.1992413708795733e-02, 1.0020642630961082e-01, 3.4896375315476375e-01, 1.0398863304753587e+00, 2.9648212290459042e+00 } },
+    { 5, 500.0, 5.517e-04, { 4.4700911659448749e-03, 4.3042234245514462e-02, 2.1332569958333736e-01, 7.9513224459464038e-01, 2.5436793092443599e+00 }, { 1.3537187431097093e-02, 7.8245171834653043e-02, 3.0503984646548221e-01, 9.7044130102940529e-01, 2.8813614434010972e+00 } },
+    { 5, 1000.0, 6.385e-04, { 3.4004606033229039e-03, 3.7149816425555156e-02, 1.9603210902156046e-01, 7.5684840380919705e-01, 2.4761709045689719e+00 }, { 1.0838273202312136e-02, 7.0764496433001686e-02, 2.8913821273797269e-01, 9.4454176195250605e-01, 2.8500006248912984e+00 } },
+    { 5, 5000.0, 6.428e-04, { 3.3529126997221968e-03, 3.6885531723650625e-02, 1.9524291322999751e-01, 7.5508135252556208e-01, 2.4730353400025593e+00 }, { 1.0718604644264341e-02, 7.0423945910272151e-02, 2.8840122743345425e-01, 9.4333104682125990e-01, 2.8485313810063304e+00 } },
+    { 6, 2.0, 7.387e-10, { 1.7926329382167777e-01, 9.6620678314529840e-01, 2.4822595739353979e+00, 4.9657786958760228e+00, 9.0686712302016002e+00, 3.7631696175594172e+01 }, { 4.6242642652344851e-01, 1.1270371122028051e+00, 1.9417065847165276e+00, 3.1171912002792195e+00, 5.4463962289580676e+00, 1.1760365567930585e+03 } },
+    { 6, 5.0, 5.871e-07, { 4.8324687184111766e-02, 2.6681893727150507e-01, 7.1847580881223272e-01, 1.5417147959652728e+00, 3.0340782415750716e+00, 5.8934578940968132e+00 }, { 1.2533164991460527e-01, 3.2055510964065509e-01, 6.0466010829785399e-01, 1.0886952352989905e+00, 1.9978420857308374e+00, 4.0606478247103608e+00 } },
+    { 6, 10.0, 5.871e-07, { 4.8324687184111766e-02, 2.6681893727150507e-01, 7.1847580881223272e-01, 1.5417147959652728e+00, 3.0340782415750716e+00, 5.8934578940968132e+00 }, { 1.2533164991460527e-01, 3.2055510964065509e-01, 6.0466010829785399e-01, 1.0886952352989905e+00, 1.9978420857308374e+00, 4.0606478247103608e+00 } },
+    { 6, 20.0, 4.474e-06, { 2.9083884326833741e-02, 1.6474654459577961e-01, 4.6708400065647177e-01, 1.0801562723673512e+00, 2.3134157874743764e+00, 4.8790615411634093e+00 }, { 7.5847675592358360e-02, 2.0417393659996694e-01, 4.2335990682568375e-01, 8.5168301303376037e-01, 1.7193091443587420e+00, 3.7512907634947332e+00 } },
+    { 6, 50.0, 1.872e-05, { 1.6893837549934888e-02, 9.9609177716212791e-02, 3.0476523685518886e-01, 7.7531837456028574e-01, 1.8222505433879712e+00, 4.1681458249190602e+00 }, { 4.4433418225754549e-02, 1.2933083469899942e-01, 3.0367117481717276e-01, 6.8639852879894780e-01, 1.5138503005031179e+00, 3.5185424127187113e+00 } },
+    { 6, 100.0, 4.760e-05, { 1.0105361422280117e-02, 6.3047379822386451e-02, 2.1176070251244145e-01, 5.9366012535875545e-01, 1.5164074771082012e+00, 3.7104671534910802e+00 }, { 2.6903750551817034e-02, 8.6888404268499725e-02, 2.3221984824613109e-01, 5.7977447289159423e-01, 1.3735366714140840e+00, 3.3571561633259597e+00 } },
+    { 6, 200.0, 9.217e-05, { 6.0745565761483357e-03, 4.1165691674025680e-02, 1.5431500327984277e-01, 4.7583402436525130e-01, 1.3088413248332671e+00, 3.3901113747130167e+00 }, { 1.6484632587571463e-02, 6.1106764953041959e-02, 1.8555599260685279e-01, 5.0474577175000213e-01, 1.2702003730064340e+00, 3.2370283079901205e+00 } },
+    { 6, 500.0, 1.649e-04, { 3.1893814777126757e-03, 2.5338999812642718e-02, 1.1066043310029150e-01, 3.8089514199003682e-01, 1.1335878750189030e+00, 3.1114724550008486e+00 }, { 9.0407516445183897e-03, 4.1953026815172136e-02, 1.4748815582352701e-01, 4.3914352552698621e-01, 1.1761879356110980e+00, 3.1267420200642708e+00 } },
+    { 6, 1000.0, 2.177e-04, { 2.0618552651207774e-03, 1.9057394570167037e-02, 9.2269168581934569e-02, 3.3863901087684734e-01, 1.0524587605271769e+00, 2.9793845842442623e+00 }, { 6.1493502624016313e-03, 3.4049127402299720e-02, 1.3031750379262630e-01, 4.0794815874830992e-01, 1.1301170669911493e+00, 3.0723153026182515e+00 } },
+    { 6, 5000.0, 2.646e-04, { 1.3802019852442841e-03, 1.5183614612494834e-02, 8.0361512578381200e-02, 3.1025561035890686e-01, 9.9661148965404389e-01, 2.8871396595536445e+00 }, { 4.4122354544891690e-03, 2.8989220629524904e-02, 1.1867791210738879e-01, 3.8613951386571643e-01, 1.0973265631704385e+00, 3.0334106135786039e+00 } },
+    { 7, 2.0, 4.066e-07, { 2.6906911997020305e-02, 1.4876620712370600e-01, 4.0159874129224554e-01, 8.6400485112312375e-01, 1.6965874862950674e+00, 3.2096970379192564e+00, 6.1026453757777830e+00 }, { 6.9805189947910476e-02, 1.7901958604053347e-01, 3.3915697930467453e-01, 6.1148005537243855e-01, 1.1027319349113458e+00, 2.0253512858408591e+00, 4.1000625354327713e+00 } },
+    { 7, 5.0, 4.066e-07, { 2.6906911997020305e-02, 1.4876620712370600e-01, 4.0159874129224554e-01, 8.6400485112312375e-01, 1.6965874862950674e+00, 3.2096970379192564e+00, 6.1026453757777830e+00 }, { 6.9805189947910476e-02, 1.7901958604053347e-01, 3.3915697930467453e-01, 6.1148005537243855e-01, 1.1027319349113458e+00, 2.0253512858408591e+00, 4.1000625354327713e+00 } },
+    { 7, 10.0, 4.066e-07, { 2.6906911997020305e-02, 1.4876620712370600e-01, 4.0159874129224554e-01, 8.6400485112312375e-01, 1.6965874862950674e+00, 3.2096970379192564e+00, 6.1026453757777830e+00 }, { 6.9805189947910476e-02, 1.7901958604053347e-01, 3.3915697930467453e-01, 6.1148005537243855e-01, 1.1027319349113458e+00, 2.0253512858408591e+00, 4.1000625354327713e+00 } },
+    { 7, 20.0, 4.066e-07, { 2.6906911997020305e-02, 1.4876620712370600e-01, 4.0159874129224554e-01, 8.6400485112312375e-01, 1.6965874862950674e+00, 3.2096970379192564e+00, 6.1026453757777830e+00 }, { 6.9805189947910476e-02, 1.7901958604053347e-01, 3.3915697930467453e-01, 6.1148005537243855e-01, 1.1027319349113458e+00, 2.0253512858408591e+00, 4.1000625354327713e+00 } },
+    { 7, 50.0, 4.259e-06, { 1.2653528513222812e-02, 7.2588448086970639e-02, 2.1094308143033072e-01, 5.0361013038308611e-01, 1.1090253315532397e+00, 2.3405539065501544e+00, 4.9089591653129654e+00 }, { 3.3088056224031263e-02, 9.1319914237420391e-02, 1.9747869816076258e-01, 4.1323044513427865e-01, 8.4701757563945956e-01, 1.7201912984968584e+00, 3.7556212686533610e+00 } },
+    { 7, 100.0, 9.841e-06, { 8.4890821687807552e-03, 5.0116642260064334e-02, 1.5366998380088087e-01, 3.9160355601283697e-01, 9.1783365314356746e-01, 2.0447798747301076e+00, 4.4889127661082382e+00 }, { 2.2333642646796322e-02, 6.5162011102596923e-02, 1.5346948562214982e-01, 3.4692296475923429e-01, 7.5471794165547867e-01, 1.6044221379657984e+00, 3.6234684973415630e+00 } },
+    { 7, 200.0, 2.261e-05, { 5.0213411655004158e-03, 3.1254640742120393e-02, 1.0459702439579267e-01, 2.9205226581325222e-01, 7.4075045561119068e-01, 1.7609744018964997e+00, 4.0759036532473445e+00 }, { 1.3361554671661561e-02, 4.2972845994739377e-02, 1.1430293581982934e-01, 2.8388811558112381e-01, 6.6223227180412270e-01, 1.4847175263544365e+00, 3.4859753451418034e+00 } },
+    { 7, 500.0, 4.842e-05, { 2.5357979392006836e-03, 1.7578759470360885e-02, 6.7613168808427548e-02, 2.1262834145388568e-01, 5.9156022930441166e-01, 1.5113889388481019e+00, 3.7022956568579941e+00 }, { 6.9203050313900944e-03, 2.6567898433073171e-02, 8.2863746779195724e-02, 2.2897941388792190e-01, 5.7693244162912372e-01, 1.3704988309581232e+00, 3.3539045664292728e+00 } },
+    { 7, 1000.0, 7.153e-05, { 1.5465907910035043e-03, 1.2056643623913763e-02, 5.1852490236906967e-02, 1.7661795084819940e-01, 5.2036351295531447e-01, 1.3877091500594898e+00, 3.5126937929108331e+00 }, { 4.3590322938192559e-03, 1.9739938244586159e-02, 6.8465312496213029e-02, 2.0200683042936954e-01, 5.3305669855948101e-01, 1.3100924272873626e+00, 3.2836589172291282e+00 } },
+    { 7, 5000.0, 1.146e-04, { 6.3081380332461780e-04, 6.8171412282651243e-03, 3.5791608983451656e-02, 1.3754098918370727e-01, 4.3942934173722475e-01, 1.2424397100333948e+00, 3.2854539013393151e+00 }, { 2.0013113316594507e-03, 1.2937891533456532e-02, 5.2652473625883378e-02, 1.7061649878720547e-01, 4.8000668973016830e-01, 1.2353112730182347e+00, 3.1962532250615130e+00 } },
+    { 8, 2.0, 7.445e-07, { 1.0988934857551902e-02, 6.1597405721131170e-02, 1.7096524761325579e-01, 3.8320048804347973e-01, 7.8821742479394419e-01, 1.5527581642088510e+00, 2.9891274988402055e+00, 5.7979796834458197e+00 }, { 2.8593775320181425e-02, 7.5376647007219605e-02, 1.5039020419091126e-01, 2.8860075310264238e-01, 5.4824846615363076e-01, 1.0301152691271684e+00, 1.9447807034232381e+00, 4.0118725747917274e+00 } },
+    { 8, 5.0, 7.445e-07, { 1.0988934857551902e-02, 6.1597405721131170e-02, 1.7096524761325579e-01, 3.8320048804347973e-01, 7.8821742479394419e-01, 1.5527581642088510e+00, 2.9891274988402055e+00, 5.7979796834458197e+00 }, { 2.8593775320181425e-02, 7.5376647007219605e-02, 1.5039020419091126e-01, 2.8860075310264238e-01, 5.4824846615363076e-01, 1.0301152691271684e+00, 1.9447807034232381e+00, 4.0118725747917274e+00 } },
+    { 8, 10.0, 7.445e-07, { 1.0988934857551902e-02, 6.1597405721131170e-02, 1.7096524761325579e-01, 3.8320048804347973e-01, 7.8821742479394419e-01, 1.5527581642088510e+00, 2.9891274988402055e+00, 5.7979796834458197e+00 }, { 2.8593775320181425e-02, 7.5376647007219605e-02, 1.5039020419091126e-01, 2.8860075310264238e-01, 5.4824846615363076e-01, 1.0301152691271684e+00, 1.9447807034232381e+00, 4.0118725747917274e+00 } },
+    { 8, 20.0, 7.445e-07, { 1.0988934857551902e-02, 6.1597405721131170e-02, 1.7096524761325579e-01, 3.8320048804347973e-01, 7.8821742479394419e-01, 1.5527581642088510e+00, 2.9891274988402055e+00, 5.7979796834458197e+00 }, { 2.8593775320181425e-02, 7.5376647007219605e-02, 1.5039020419091126e-01, 2.8860075310264238e-01, 5.4824846615363076e-01, 1.0301152691271684e+00, 1.9447807034232381e+00, 4.0118725747917274e+00 } },
+    { 8, 50.0, 7.445e-07, { 1.0988934857551902e-02, 6.1597405721131170e-02, 1.7096524761325579e-01, 3.8320048804347973e-01, 7.8821742479394419e-01, 1.5527581642088510e+00, 2.9891274988402055e+00, 5.7979796834458197e+00 }, { 2.8593775320181425e-02, 7.5376647007219605e-02, 1.5039020419091126e-01, 2.8860075310264238e-01, 5.4824846615363076e-01, 1.0301152691271684e+00, 1.9447807034232381e+00, 4.0118725747917274e+00 } },
+    { 8, 100.0, 2.016e-06, { 7.3303678781379920e-03, 4.1899841851872309e-02, 1.2090283024081863e-01, 2.8592429094377519e-01, 6.2290281233352685e-01, 1.2950331291742094e+00, 2.6150915212418400e+00, 5.2886811813258117e+00 }, { 1.9153697183202499e-02, 5.2487499002791760e-02, 1.1214831729314229e-01, 2.3171781896145568e-01, 4.6839273692602379e-01, 9.2519886788651129e-01, 1.8180761388612705e+00, 3.8678537710761556e+00 } },
+    { 8, 200.0, 5.498e-06, { 4.2923691360661088e-03, 2.5415423032459434e-02, 7.8339338411348880e-02, 2.0079260618672429e-01, 4.7263952677264082e-01, 1.0517208515493157e+00, 2.2505781716288107e+00, 4.7811047547999266e+00 }, { 1.1299708302793207e-02, 3.3153846815374075e-02, 7.8696578487719826e-02, 1.7896365647410239e-01, 3.8991138362371863e-01, 8.1749215485226145e-01, 1.6846079137462260e+00, 3.7155370461553328e+00 } },
+    { 8, 500.0, 1.407e-05, { 2.1229535257917564e-03, 1.3506419875836184e-02, 4.6673718612285510e-02, 1.3425396212992705e-01, 3.4855875603737746e-01, 8.4062440499571589e-01, 1.9217275878072118e+00, 4.3108989392586841e+00 }, { 5.6765954575589798e-03, 1.8968428468606108e-02, 5.2510258573554250e-02, 1.3408946289751919e-01, 3.1848365494413972e-01, 7.1459675140456036e-01, 1.5533459934120633e+00, 3.5650469290736555e+00 } },
+    { 8, 1000.0, 2.321e-05, { 1.2593275615688715e-03, 8.6978510900659785e-03, 3.3318201224576016e-02, 1.0444134369547345e-01, 2.8970594712576986e-01, 7.3570669524420029e-01, 1.7524189959809322e+00, 4.0631526568413499e+00 }, { 3.4335762523191849e-03, 1.3108058884607773e-02, 4.0711378725103241e-02, 1.1217167474901070e-01, 2.8153044732503496e-01, 6.5914139226741719e-01, 1.4808120059944649e+00, 3.4815320915865504e+00 } },
+    { 8, 5000.0, 4.596e-05, { 4.1969920118481804e-04, 3.9154583765672966e-03, 1.9060102514310503e-02, 7.0154875514158443e-02, 2.1780047897784960e-01, 6.0141110824768329e-01, 1.5281833797612210e+00, 3.7277729873241139e+00 }, { 1.2560129417254296e-03, 7.0239053182836759e-03, 2.6995379227771496e-02, 8.4632340196201070e-02, 2.3255735298016494e-01, 5.8275904572291393e-01, 1.3784658674108945e+00, 3.3631586588982985e+00 } },
+    { 9, 2.0, 9.428e-07, { 5.2612296937066205e-02, 2.8934070360517616e-01, 7.7261480507101532e-01, 1.6356357086686133e+00, 3.1644363256546995e+00, 6.0395846468415950e+00, 7.6453264696402101e+01, 7.6495738153926055e+01, 7.6908086496672553e+01 }, { 1.3633523684180709e-01, 3.4589110549350560e-01, 6.4173615706733655e-01, 1.1292379101893646e+00, 2.0273172453803459e+00, 4.0583373333796677e+00, 6.5277236230941589e+03, 9.9994741847699006e+03, 1.0159798162515511e+02 } },
+    { 9, 5.0, 9.428e-07, { 5.2612296937066205e-02, 2.8934070360517616e-01, 7.7261480507101532e-01, 1.6356357086686133e+00, 3.1644363256546995e+00, 6.0395846468415950e+00, 7.6453264696402101e+01, 7.6495738153926055e+01, 7.6908086496672553e+01 }, { 1.3633523684180709e-01, 3.4589110549350560e-01, 6.4173615706733655e-01, 1.1292379101893646e+00, 2.0273172453803459e+00, 4.0583373333796677e+00, 6.5277236230941589e+03, 9.9994741847699006e+03, 1.0159798162515511e+02 } },
+    { 9, 10.0, 9.428e-07, { 5.2612296937066205e-02, 2.8934070360517616e-01, 7.7261480507101532e-01, 1.6356357086686133e+00, 3.1644363256546995e+00, 6.0395846468415950e+00, 7.6453264696402101e+01, 7.6495738153926055e+01, 7.6908086496672553e+01 }, { 1.3633523684180709e-01, 3.4589110549350560e-01, 6.4173615706733655e-01, 1.1292379101893646e+00, 2.0273172453803459e+00, 4.0583373333796677e+00, 6.5277236230941589e+03, 9.9994741847699006e+03, 1.0159798162515511e+02 } },
+    { 9, 20.0, 9.620e-07, { 4.4273732203576948e-03, 2.5207546851160629e-02, 7.2178325070937799e-02, 1.6894338765426181e-01, 3.6403881208286332e-01, 7.4822903240361227e-01, 1.4872716840670019e+00, 2.8931238885169881e+00, 5.6672377169272927e+00 }, { 1.1558759532348988e-02, 3.1430618701189038e-02, 6.6275051668666166e-02, 1.3507692245542777e-01, 2.6973170252122924e-01, 5.2525421792189630e-01, 1.0020441381237077e+00, 1.9119965383039366e+00, 3.9750498301525137e+00 } },
+    { 9, 50.0, 9.620e-07, { 4.4273732203576948e-03, 2.5207546851160629e-02, 7.2178325070937799e-02, 1.6894338765426181e-01, 3.6403881208286332e-01, 7.4822903240361227e-01, 1.4872716840670019e+00, 2.8931238885169881e+00, 5.6672377169272927e+00 }, { 1.1558759532348988e-02, 3.1430618701189038e-02, 6.6275051668666166e-02, 1.3507692245542777e-01, 2.6973170252122924e-01, 5.2525421792189630e-01, 1.0020441381237077e+00, 1.9119965383039366e+00, 3.9750498301525137e+00 } },
+    { 9, 100.0, 9.620e-07, { 4.4273732203576948e-03, 2.5207546851160629e-02, 7.2178325070937799e-02, 1.6894338765426181e-01, 3.6403881208286332e-01, 7.4822903240361227e-01, 1.4872716840670019e+00, 2.8931238885169881e+00, 5.6672377169272927e+00 }, { 1.1558759532348988e-02, 3.1430618701189038e-02, 6.6275051668666166e-02, 1.3507692245542777e-01, 2.6973170252122924e-01, 5.2525421792189630e-01, 1.0020441381237077e+00, 1.9119965383039366e+00, 3.9750498301525137e+00 } },
+    { 9, 200.0, 1.327e-06, { 3.7535060199138806e-03, 2.1551821486364288e-02, 6.2736314046507660e-02, 1.5006278080420582e-01, 3.3060550236511893e-01, 6.9340501997989712e-01, 1.4030304026810891e+00, 2.7716771143485666e+00, 5.5024334789641749e+00 }, { 9.8170283446990698e-03, 2.7141832265904147e-02, 5.8855543230646075e-02, 1.2336869769532406e-01, 2.5203342880102669e-01, 4.9995642503392207e-01, 9.6854026045584229e-01, 1.8714190930131043e+00, 3.9288431285052541e+00 } },
+    { 9, 500.0, 4.061e-06, { 1.8316193303489453e-03, 1.1048247634979838e-02, 3.5164887633539657e-02, 9.3342518242064035e-02, 2.2661138051738547e-01, 5.1696999680007216e-01, 1.1237641472551536e+00, 2.3595016845629213e+00, 4.9339326591041379e+00 }, { 4.8408422934610208e-03, 1.4706549583695638e-02, 3.6569178023167379e-02, 8.6321959700274106e-02, 1.9331293965203031e-01, 4.1285607643719530e-01, 8.4998689304993325e-01, 1.7254635321305454e+00, 3.7623131952959343e+00 } },
+    { 9, 1000.0, 7.468e-06, { 1.0697132699605835e-03, 6.8276991739800660e-03, 2.3702137693277021e-02, 6.8457029810045783e-02, 1.7828533013525485e-01, 4.3064914120566794e-01, 9.8118117888199885e-01, 2.1420504838959018e+00, 4.6272998706001829e+00 }, { 2.8624090244301734e-03, 9.6180996793003067e-03, 2.6772709917619254e-02, 6.8621355394769670e-02, 1.6335267598568393e-01, 3.6616153617853830e-01, 7.8406018534028477e-01, 1.6424763492906655e+00, 3.6673469951412123e+00 } },
+    { 9, 5000.0, 1.804e-05, { 3.2544046637704227e-04, 2.6180516804545696e-03, 1.1545178108613168e-02, 3.9976413337588237e-02, 1.1906407915862746e-01, 3.1875342071251522e-01, 7.8790447446325906e-01, 1.8371950129050412e+00, 4.1877311476320669e+00 }, { 9.2606287775876916e-04, 4.3656642177021879e-03, 1.5476138317690770e-02, 4.6256430697834278e-02, 1.2294950476340535e-01, 3.0000629498221393e-01, 6.8711658744950832e-01, 1.5175870290280635e+00, 3.5239143470042071e+00 } },
+};
+
+
+int gdft_mp2_laplace_quad(double r_ratio, int ntau, double *t_out, double *w_out) {
+    if (!t_out || !w_out || r_ratio < 1.0)
+        return -1;
+    const int nrules = (int)(sizeof(_mp2_laplace_tbl) / sizeof(_mp2_laplace_tbl[0]));
+    int target_k = ntau;
+    if (target_k <= 0) {
+        /* Auto-select smallest ntau in [5, 9] with minimax bound <= 1e-6 on [1, r_ratio]. */
+        target_k = 9;
+        for (int k = 5; k <= 9; k++) {
+            const mp2_laplace_rule *best = NULL;
+            for (int r = 0; r < nrules; r++) {
+                if (_mp2_laplace_tbl[r].ntau != k)
+                    continue;
+                best = &_mp2_laplace_tbl[r];
+                if (_mp2_laplace_tbl[r].r_max >= r_ratio)
+                    break;
+            }
+            if (best && best->err <= 1.0e-6) {
+                target_k = k;
+                break;
+            }
+        }
+    }
+    if (target_k < 5 || target_k > 9)
+        return -1;
+    const mp2_laplace_rule *sel = NULL;
+    for (int r = 0; r < nrules; r++) {
+        if (_mp2_laplace_tbl[r].ntau != target_k)
+            continue;
+        sel = &_mp2_laplace_tbl[r];
+        if (_mp2_laplace_tbl[r].r_max >= r_ratio)
+            break;
+    }
+    if (!sel)
+        return -1;
+    for (int a = 0; a < sel->ntau; a++) {
+        t_out[a] = sel->t[a];
+        w_out[a] = sel->w[a];
+    }
+    return sel->ntau;
+}
+
+/* Canonical DF-MP2 split into opposite-spin (e_os) and same-spin (e_ss) components. */
+int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_os, double *e_ss) {
+    GDFT_SPAN_FN("drv");
+    if (!w || !job || !m || !w->dfb || w->df.pack)
+        return -1;
+    const gdft_blas *bl = job->bl;
+    const int nthreads = job->nthreads > 0 ? job->nthreads : 1;
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int ns = m->nspin;
+
+    if (ns == 1) {
+        const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
+        if (o <= 0 || v <= 0) {
+            if (e_os)
+                *e_os = 0.0;
+            if (e_ss)
+                *e_ss = 0.0;
+            return 0;
+        }
+        double *b_ov = gdft_big_alloc((size_t)(o * nfit * v) * sizeof(double));
+        if (!b_ov)
+            return -1;
+        build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nthreads);
+        const int64_t npairs = o * (o + 1) / 2;
+        const int saved = mp2_blas_single(bl, nthreads > 1);
+        const gdft_mark rmark = gdft_arena_mark();
+        double *tid_os = gdft_take_zeros((size_t)(nthreads * 8) * sizeof(double));
+        double *tid_ss = gdft_take_zeros((size_t)(nthreads * 8) * sizeof(double));
+#pragma omp parallel num_threads(nthreads)
+        {
+            const gdft_mark tmark = gdft_arena_mark();
+            double *k_ab = gdft_take((size_t)(v * v) * sizeof(double));
+            double *ev = gdft_take((size_t)v * sizeof(double));
+            for (int64_t a = 0; a < v; a++)
+                ev[a] = w->eps[core + o + a];
+            double loc_os = 0.0, loc_ss = 0.0;
+#pragma omp for schedule(static)
+            for (int64_t idx = 0; idx < npairs; idx++) {
+                int64_t i = (int64_t)(0.5 * (double)(2 * o + 1 - sqrt((double)(2 * o + 1) * (2 * o + 1) - 8.0 * (double)idx)));
+                while (i * (2 * o - i + 1) / 2 > idx)
+                    i--;
+                while ((i + 1) * (2 * o - i) / 2 <= idx)
+                    i++;
+                const int64_t j = i + (idx - i * (2 * o - i + 1) / 2);
+                const double *bi = b_ov + i * nfit * v, *bj = b_ov + j * nfit * v;
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0, bi, v, bj, v, 0.0, k_ab, v);
+                const double eij = w->eps[core + i] + w->eps[core + j];
+                const double sym_wt = i == j ? 1.0 : 2.0;
+                double pos = 0.0, pss = 0.0;
+                for (int64_t a = 0; a < v; a++) {
+                    const double eija = eij - ev[a];
+                    const double *ka = k_ab + a * v;
+                    for (int64_t b = 0; b < v; b++) {
+                        const double kab = ka[b];
+                        const double kba = k_ab[b * v + a];
+                        const double inv_d = 1.0 / (eija - ev[b]);
+                        pos += kab * kab * inv_d;
+                        pss += kab * (kab - kba) * inv_d;
+                    }
+                }
+                loc_os += sym_wt * pos;
+                loc_ss += sym_wt * pss;
+            }
+            tid_os[gdft_tid() * 8] = loc_os;
+            tid_ss[gdft_tid() * 8] = loc_ss;
+            gdft_arena_free(tmark);
+        }
+        double os = 0.0, ss = 0.0;
+        for (int t = 0; t < nthreads; t++) {
+            os += tid_os[t * 8];
+            ss += tid_ss[t * 8];
+        }
+        gdft_arena_free(rmark);
+        mp2_blas_restore(bl, saved);
+        gdft_big_free(b_ov);
+        if (e_os)
+            *e_os = os;
+        if (e_ss)
+            *e_ss = ss;
+        return 0;
+    }
+
+    /* Unrestricted: OS is alpha-beta, SS is alpha-alpha + beta-beta */
+    const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
+    const int64_t ob = m->nel[1] - core, vb = nmo - m->nel[1];
+    double *ba = oa > 0 && va > 0 ? gdft_big_alloc((size_t)(oa * nfit * va) * sizeof(double)) : NULL;
+    double *bb = ob > 0 && vb > 0 ? gdft_big_alloc((size_t)(ob * nfit * vb) * sizeof(double)) : NULL;
+    if ((oa > 0 && va > 0 && !ba) || (ob > 0 && vb > 0 && !bb))
+        return gdft_big_free(ba), gdft_big_free(bb), -1;
+    if (ba)
+        build_bov(bl, nfit, n, nmo, core, oa, va, w->dfb, w->C_f, ba, nthreads);
+    if (bb)
+        build_bov(bl, nfit, n, nmo, core, ob, vb, w->dfb, w->C_f + n * nmo, bb, nthreads);
+    double os = 0.0, ss = 0.0;
+    const int saved = mp2_blas_single(bl, nthreads > 1);
+    if (ba && bb) {
+        const int64_t npairs = oa * ob;
+        const gdft_mark rmark = gdft_arena_mark();
+        double *tid_os = gdft_take_zeros((size_t)(nthreads * 8) * sizeof(double));
+#pragma omp parallel num_threads(nthreads)
+        {
+            const gdft_mark tmark = gdft_arena_mark();
+            double *k_ab = gdft_take((size_t)(va * vb) * sizeof(double));
+            double *evb = gdft_take((size_t)vb * sizeof(double));
+            for (int64_t b = 0; b < vb; b++)
+                evb[b] = w->eps[n + core + ob + b];
+            double loc = 0.0;
+#pragma omp for schedule(static)
+            for (int64_t idx = 0; idx < npairs; idx++) {
+                const int64_t i = idx / ob, j = idx % ob;
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, va, vb, nfit, 1.0, ba + i * nfit * va, va,
+                    bb + j * nfit * vb, vb, 0.0, k_ab, vb);
+                const double eij = w->eps[core + i] + w->eps[n + core + j];
+                double pe = 0.0;
+                for (int64_t a = 0; a < va; a++) {
+                    const double eija = eij - w->eps[core + oa + a];
+                    const double *ka = k_ab + a * vb;
+                    double re = 0.0;
+#pragma omp simd reduction(+ : re)
+                    for (int64_t b = 0; b < vb; b++)
+                        re += ka[b] * ka[b] / (eija - evb[b]);
+                    pe += re;
+                }
+                loc += pe;
+            }
+            tid_os[gdft_tid() * 8] = loc;
+            gdft_arena_free(tmark);
+        }
+        for (int t = 0; t < nthreads; t++)
+            os += tid_os[t * 8];
+        gdft_arena_free(rmark);
+    }
+    if (e_ss) {
+        double tot = 0.0;
+        mp2_blas_restore(bl, saved);
+        gdft_big_free(ba), gdft_big_free(bb);
+        if (gdft_mp2_run(w, job, m, &tot) != 0)
+            return -1;
+        ss = tot - os;
+    } else {
+        mp2_blas_restore(bl, saved);
+        gdft_big_free(ba), gdft_big_free(bb);
+    }
+    if (e_os)
+        *e_os = os;
+    if (e_ss)
+        *e_ss = ss;
+    return 0;
+}
+
+static void mp2_build_laplace_x(const gdft_blas *bl, int64_t o, int64_t v, int64_t nfit, const double *b_ov,
+    const double *eps_o, const double *eps_v, double mu, double tau, double *x_mat, int nthreads) {
+    const gdft_mark mark = gdft_arena_mark();
+    const int64_t iblk = o < 16 ? o : 16;
+    double *wo = gdft_take((size_t)o * sizeof(double));
+    double *wv = gdft_take((size_t)v * sizeof(double));
+    double *bbar = gdft_take((size_t)(nfit * iblk * v) * sizeof(double));
+    for (int64_t i = 0; i < o; i++)
+        wo[i] = exp(0.5 * tau * (eps_o[i] - mu));
+    for (int64_t a = 0; a < v; a++)
+        wv[a] = exp(-0.5 * tau * (eps_v[a] - mu));
+    memset(x_mat, 0, (size_t)(nfit * nfit) * sizeof(double));
+    for (int64_t i0 = 0; i0 < o; i0 += iblk) {
+        const int64_t nb = (o - i0 < iblk) ? (o - i0) : iblk;
+        const int64_t kb = nb * v;
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (nfit >= 32 && nthreads > 1)
+        for (int64_t p = 0; p < nfit; p++) {
+            double *dst_p = bbar + p * kb;
+            for (int64_t ii = 0; ii < nb; ii++) {
+                const double wi = wo[i0 + ii];
+                const double *restrict src = b_ov + ((i0 + ii) * nfit + p) * v;
+                double *restrict dst = dst_p + ii * v;
+#pragma omp simd
+                for (int64_t a = 0; a < v; a++)
+                    dst[a] = src[a] * (wi * wv[a]);
+            }
+        }
+        bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, nfit, kb, 1.0, bbar, kb, 1.0, x_mat, nfit);
+    }
+    gdft_arena_free(mark);
+}
+
+/* O(N^4) Minimax Laplace-Transformed DF-MP2 opposite-spin correlation energy:
+ * E_OS^(2) = -sum_alpha w_alpha Tr[X^(alpha) X^(alpha)] (RHF) or Tr[X_a^(alpha) X_b^(alpha)] (UHF). */
+int gdft_lt_dfmp2_energy(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int ntau, double *e_os) {
+    GDFT_SPAN_FN("drv");
+    if (!w || !job || !m || !e_os || !w->dfb || w->df.pack)
+        return -1;
+    const gdft_blas *bl = job->bl;
+    const int nthreads = job->nthreads > 0 ? job->nthreads : 1;
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int ns = m->nspin;
+
+    if (ns == 1) {
+        const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
+        if (o <= 0 || v <= 0)
+            return *e_os = 0.0, 0;
+        const double *eps_o = w->eps + core;
+        const double *eps_v = w->eps + core + o;
+        double e_homo = eps_o[0], e_omin = eps_o[0];
+        for (int64_t i = 1; i < o; i++) {
+            if (eps_o[i] > e_homo)
+                e_homo = eps_o[i];
+            if (eps_o[i] < e_omin)
+                e_omin = eps_o[i];
+        }
+        double e_lumo = eps_v[0], e_vmax = eps_v[0];
+        for (int64_t a = 1; a < v; a++) {
+            if (eps_v[a] < e_lumo)
+                e_lumo = eps_v[a];
+            if (eps_v[a] > e_vmax)
+                e_vmax = eps_v[a];
+        }
+        const double d_min = 2.0 * (e_lumo - e_homo);
+        const double d_max = 2.0 * (e_vmax - e_omin);
+        if (d_min <= 1.0e-12)
+            return -1;
+        const double r_ratio = d_max / d_min >= 1.0 ? d_max / d_min : 1.0;
+        double t_q[10], w_q[10];
+        const int k = gdft_mp2_laplace_quad(r_ratio, ntau, t_q, w_q);
+        if (k <= 0)
+            return -1;
+        double *b_ov = gdft_big_alloc((size_t)(o * nfit * v) * sizeof(double));
+        if (!b_ov)
+            return -1;
+        build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nthreads);
+        const gdft_mark mark = gdft_arena_mark();
+        double *x_mat = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+        const double mu = 0.5 * (e_homo + e_lumo);
+        double ec = 0.0;
+        for (int q = 0; q < k; q++) {
+            const double tau = t_q[q] / d_min;
+            const double wt = w_q[q] / d_min;
+            mp2_build_laplace_x(bl, o, v, nfit, b_ov, eps_o, eps_v, mu, tau, x_mat, nthreads);
+            double tr = 0.0;
+            for (int64_t p = 0; p < nfit; p++) {
+                const double *row = x_mat + p * nfit;
+                tr += row[p] * row[p];
+                double off = 0.0;
+#pragma omp simd reduction(+ : off)
+                for (int64_t r = p + 1; r < nfit; r++)
+                    off += row[r] * row[r];
+                tr += 2.0 * off;
+            }
+            ec -= wt * tr;
+        }
+        gdft_arena_free(mark);
+        gdft_big_free(b_ov);
+        *e_os = ec;
+        return 0;
+    }
+
+    const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
+    const int64_t ob = m->nel[1] - core, vb = nmo - m->nel[1];
+    if (oa <= 0 || va <= 0 || ob <= 0 || vb <= 0)
+        return *e_os = 0.0, 0;
+    const double *eoa = w->eps + core, *eva = w->eps + core + oa;
+    const double *eob = w->eps + n + core, *evb = w->eps + n + core + ob;
+    double ha = eoa[0], omina = eoa[0], la = eva[0], vmaxa = eva[0];
+    for (int64_t i = 1; i < oa; i++) {
+        if (eoa[i] > ha)
+            ha = eoa[i];
+        if (eoa[i] < omina)
+            omina = eoa[i];
+    }
+    for (int64_t a = 1; a < va; a++) {
+        if (eva[a] < la)
+            la = eva[a];
+        if (eva[a] > vmaxa)
+            vmaxa = eva[a];
+    }
+    double hb = eob[0], ominb = eob[0], lb = evb[0], vmaxb = evb[0];
+    for (int64_t i = 1; i < ob; i++) {
+        if (eob[i] > hb)
+            hb = eob[i];
+        if (eob[i] < ominb)
+            ominb = eob[i];
+    }
+    for (int64_t b = 1; b < vb; b++) {
+        if (evb[b] < lb)
+            lb = evb[b];
+        if (evb[b] > vmaxb)
+            vmaxb = evb[b];
+    }
+    const double d_min = (la - ha) + (lb - hb);
+    const double d_max = (vmaxa - omina) + (vmaxb - ominb);
+    if (d_min <= 1.0e-12)
+        return -1;
+    const double r_ratio = d_max / d_min >= 1.0 ? d_max / d_min : 1.0;
+    double t_q[10], w_q[10];
+    const int k = gdft_mp2_laplace_quad(r_ratio, ntau, t_q, w_q);
+    if (k <= 0)
+        return -1;
+    double *ba = gdft_big_alloc((size_t)(oa * nfit * va) * sizeof(double));
+    double *bb = gdft_big_alloc((size_t)(ob * nfit * vb) * sizeof(double));
+    if (!ba || !bb)
+        return gdft_big_free(ba), gdft_big_free(bb), -1;
+    build_bov(bl, nfit, n, nmo, core, oa, va, w->dfb, w->C_f, ba, nthreads);
+    build_bov(bl, nfit, n, nmo, core, ob, vb, w->dfb, w->C_f + n * nmo, bb, nthreads);
+    const gdft_mark mark = gdft_arena_mark();
+    double *xa = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+    double *xb = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+    const double mua = 0.5 * (ha + la), mub = 0.5 * (hb + lb);
+    double ec = 0.0;
+    for (int q = 0; q < k; q++) {
+        const double tau = t_q[q] / d_min;
+        const double wt = w_q[q] / d_min;
+        mp2_build_laplace_x(bl, oa, va, nfit, ba, eoa, eva, mua, tau, xa, nthreads);
+        mp2_build_laplace_x(bl, ob, vb, nfit, bb, eob, evb, mub, tau, xb, nthreads);
+        double tr = 0.0;
+        for (int64_t p = 0; p < nfit; p++) {
+            const double *ra = xa + p * nfit;
+            const double *rb = xb + p * nfit;
+            tr += ra[p] * rb[p];
+            double off = 0.0;
+#pragma omp simd reduction(+ : off)
+            for (int64_t r = p + 1; r < nfit; r++)
+                off += ra[r] * rb[r];
+            tr += 2.0 * off;
+        }
+        ec -= wt * tr;
+    }
+    gdft_arena_free(mark);
+    gdft_big_free(ba), gdft_big_free(bb);
+    *e_os = ec;
+    return 0;
+}
+
+int gdft_sos_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double c_os, int ntau, double *e_sos) {
+    if (!e_sos)
+        return -1;
+    double e_os = 0.0;
+    const int st = gdft_lt_dfmp2_energy(w, job, m, ntau, &e_os);
+    if (st != 0)
+        return st;
+    const double scale = c_os > 0.0 ? c_os : 1.3;
+    *e_sos = scale * e_os;
+    return 0;
+}
+
+typedef struct {
+    int64_t i, j;
+    int64_t m_ij;
+    int64_t npno;
+    int64_t *dom_ij;
+    double *d_ij;  /* (m_ij, npno) PNO coefficients in pair PAO domain */
+    double *e_pno; /* (npno,) canonical PNO energies */
+    double *k_pno; /* (npno, npno) exchange integrals K_ab^(ij) in PNO basis */
+    double *t_pno; /* (npno, npno) amplitudes T_ab^(ij) in PNO basis */
+    double *t_new; /* (npno, npno) next-iteration amplitudes */
+    double e_pno_corr;
+} dlpno_pair;
+
+/* Compute PNO overlap S_ov (na, nb) = d_a^T * S_pao[dom_a, dom_b] * d_b using arena scratch. */
+static void dlpno_pno_ovlp(const gdft_blas *bl, int64_t npao, const double *s_pao, const dlpno_pair *pa,
+    const dlpno_pair *pb, double *s_ov) {
+    const int64_t ma = pa->m_ij, mb = pb->m_ij;
+    const int64_t na = pa->npno, nb = pb->npno;
+    const gdft_mark mark = gdft_arena_mark();
+    double *s_sub = gdft_take((size_t)(ma * mb) * sizeof(double));
+    double *tmp = gdft_take((size_t)(ma * nb) * sizeof(double));
+    for (int64_t r = 0; r < ma; r++) {
+        const double *srow = s_pao + pa->dom_ij[r] * npao;
+        double *dst = s_sub + r * mb;
+        for (int64_t c = 0; c < mb; c++)
+            dst[c] = srow[pb->dom_ij[c]];
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ma, nb, mb, 1.0, s_sub, mb, pb->d_ij, nb, 0.0, tmp, nb);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, na, nb, ma, 1.0, pa->d_ij, na, tmp, nb, 0.0, s_ov, nb);
+    gdft_arena_free(mark);
+}
+
+/* Local Pair Natural Orbital DF-MP2 (DLPNO-MP2) for closed-shell RHF. */
+int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const gdft_dlpno_mp2_opts *opts, double *e_corr, gdft_dlpno_mp2_stats *stats) {
+    GDFT_SPAN_FN("drv");
+    if (!w || !job || !m || !e_corr || !w->dfb || w->df.pack || !job->bl || !job->ci || !job->ci->r || !job->ci->ovlp)
+        return -1;
+    if (m->nspin != 1)
+        return -1;
+    const gdft_blas *bl = job->bl;
+    const int nthreads = job->nthreads > 0 ? job->nthreads : 1;
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int natm = m->natm;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int64_t o = m->nel[0] - core;
+    const int64_t v = nmo - m->nel[0];
+    if (o <= 0 || v <= 0) {
+        *e_corr = 0.0;
+        if (stats)
+            memset(stats, 0, sizeof(*stats));
+        return 0;
+    }
+
+    const double t_cut_pairs = (opts && opts->t_cut_pairs > 0.0) ? opts->t_cut_pairs : 1.0e-4;
+    const double t_cut_pno_in = (opts && opts->t_cut_pno > 0.0) ? opts->t_cut_pno : 3.33e-7;
+    /* MP2 PNO cutoff uses standard 0.1x TScaleMP2 factor relative to CCSD TCutPNO (Pinski et al. 2015). */
+    const double t_cut_pno = 0.1 * t_cut_pno_in;
+    const double t_cut_do = (opts && opts->t_cut_do > 0.0) ? opts->t_cut_do : 1.0e-2;
+    const double t_cut_mkn = (opts && opts->t_cut_mkn > 0.0) ? opts->t_cut_mkn : 1.0e-3;
+    const int max_iter = (opts && opts->max_iter > 0) ? opts->max_iter : 40;
+    const double conv = (opts && opts->conv > 0.0) ? opts->conv : 1.0e-8;
+
+    double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, nthreads);
+    double *ovlp = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, nthreads);
+    if (!dip || !ovlp) {
+        free(dip), free(ovlp);
+        return -1;
+    }
+
+    const gdft_mark top_mark = gdft_arena_mark();
+    int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
+    for (int64_t mu = 0; mu < n; mu++)
+        ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
+
+    double *c_occ = gdft_take((size_t)(n * o) * sizeof(double));
+    double *c_vir = gdft_take((size_t)(n * v) * sizeof(double));
+    for (int64_t mu = 0; mu < n; mu++) {
+        for (int64_t i = 0; i < o; i++)
+            c_occ[mu * o + i] = w->C_f[mu * nmo + core + i];
+        for (int64_t a = 0; a < v; a++)
+            c_vir[mu * v + a] = w->C_f[mu * nmo + core + o + a];
+    }
+
+    /* 1. Foster-Boys localization of active occupied orbitals */
+    double *l_occ = gdft_take((size_t)(n * o) * sizeof(double));
+    double *u_occ = gdft_take((size_t)(o * o) * sizeof(double));
+    int boys_iters = 0;
+    gdft_boys_localize(bl, n, o, c_occ, dip, 500, 1.0e-8, l_occ, u_occ, NULL, &boys_iters);
+
+    /* Occupied Fock matrix in LMO basis: F_ij = sum_k U_ki eps_k U_kj */
+    double *f_oo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
+    for (int64_t i = 0; i < o; i++) {
+        for (int64_t j = i; j < o; j++) {
+            double s = 0.0;
+            for (int64_t k = 0; k < o; k++)
+                s += u_occ[k * o + i] * w->eps[core + k] * u_occ[k * o + j];
+            f_oo[i * o + j] = f_oo[j * o + i] = s;
+        }
+    }
+
+    double *lmo_r = gdft_take((size_t)(o * 3) * sizeof(double));
+    gdft_boys_centers(bl, n, o, l_occ, dip, lmo_r);
+    double *pop = gdft_take((size_t)(o * natm) * sizeof(double));
+    gdft_boys_mulliken_pop(bl, n, o, natm, ao_atm, l_occ, ovlp, pop);
+
+    /* 2. Projected Atomic Orbitals (PAOs): V = C_vir^T S, normalized columns */
+    double *v_raw = gdft_take((size_t)(v * n) * sizeof(double));
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, n, n, 1.0, c_vir, v, ovlp, n, 0.0, v_raw, n);
+    int64_t *pao_atm = gdft_take((size_t)n * sizeof(int64_t));
+    int64_t *pao_src = gdft_take((size_t)n * sizeof(int64_t));
+    double *pao_invn = gdft_take((size_t)n * sizeof(double));
+    int64_t npao = 0;
+    for (int64_t mu = 0; mu < n; mu++) {
+        double n2 = 0.0;
+        for (int64_t a = 0; a < v; a++) {
+            const double x = v_raw[a * n + mu];
+            n2 += x * x;
+        }
+        if (n2 > 1.0e-12) {
+            pao_atm[npao] = ao_atm[mu];
+            pao_src[npao] = mu;
+            pao_invn[npao] = 1.0 / sqrt(n2);
+            npao++;
+        }
+    }
+    if (npao == 0) {
+        gdft_arena_free(top_mark);
+        free(dip), free(ovlp);
+        *e_corr = 0.0;
+        return 0;
+    }
+
+    double *v_pao = gdft_take((size_t)(v * npao) * sizeof(double));
+    for (int64_t a = 0; a < v; a++) {
+        const double *sr = v_raw + a * n;
+        double *dr = v_pao + a * npao;
+        for (int64_t p = 0; p < npao; p++)
+            dr[p] = sr[pao_src[p]] * pao_invn[p];
+    }
+    double *pao_ao = gdft_take((size_t)(n * npao) * sizeof(double));
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npao, v, 1.0, c_vir, v, v_pao, npao, 0.0, pao_ao, npao);
+
+    /* Exact PAO overlap S_pao = V_pao^T V_pao and PAO Fock F_pao = V_pao^T diag(eps_v) V_pao */
+    double *s_pao = gdft_take_zeros((size_t)(npao * npao) * sizeof(double));
+    bl->dsyrk(ROW_MAJOR, UPPER, TRANS, npao, v, 1.0, v_pao, npao, 0.0, s_pao, npao);
+    for (int64_t p = 0; p < npao; p++)
+        for (int64_t q = p + 1; q < npao; q++)
+            s_pao[q * npao + p] = s_pao[p * npao + q];
+
+    double *ev_v = gdft_take((size_t)(v * npao) * sizeof(double));
+    for (int64_t a = 0; a < v; a++) {
+        const double ea = w->eps[core + o + a];
+        const double *sr = v_pao + a * npao;
+        double *dr = ev_v + a * npao;
+        for (int64_t p = 0; p < npao; p++)
+            dr[p] = ea * sr[p];
+    }
+    double *f_pao = gdft_take((size_t)(npao * npao) * sizeof(double));
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npao, npao, v, 1.0, v_pao, npao, ev_v, npao, 0.0, f_pao, npao);
+
+    /* 3. Build sparse per-LMO atomic and PAO domains via Mulliken + unsigned differential-overlap proxy |S| |L| */
+    double *s_abs = gdft_take((size_t)(n * n) * sizeof(double));
+    double *l_abs = gdft_take((size_t)(n * o) * sizeof(double));
+    double *do_lmo = gdft_take((size_t)(n * o) * sizeof(double));
+    for (int64_t e = 0; e < n * n; e++)
+        s_abs[e] = fabs(ovlp[e]);
+    for (int64_t e = 0; e < n * o; e++)
+        l_abs[e] = fabs(l_occ[e]);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, s_abs, n, l_abs, o, 0.0, do_lmo, o);
+    uint8_t *dom_atm = gdft_take_zeros((size_t)(o * natm));
+    for (int64_t i = 0; i < o; i++) {
+        int best_a = 0;
+        double best_q = -1.0;
+        for (int a = 0; a < natm; a++) {
+            const double q = fabs(pop[i * natm + a]);
+            if (q > best_q) {
+                best_q = q;
+                best_a = a;
+            }
+            double s2 = 0.0;
+            for (int64_t mu = 0; mu < n; mu++) {
+                if (ao_atm[mu] == a) {
+                    const double val = do_lmo[mu * o + i];
+                    s2 += val * val;
+                }
+            }
+            if (q >= t_cut_mkn || sqrt(s2) >= t_cut_do)
+                dom_atm[i * natm + a] = 1;
+        }
+        dom_atm[i * natm + best_a] = 1;
+    }
+
+    int64_t *dom_cnt = gdft_take_zeros((size_t)o * sizeof(int64_t));
+    int64_t *dom_pao = gdft_take((size_t)(o * npao) * sizeof(int64_t));
+    for (int64_t i = 0; i < o; i++) {
+        int64_t cnt = 0;
+        for (int64_t p = 0; p < npao; p++) {
+            if (dom_atm[i * natm + pao_atm[p]])
+                dom_pao[i * npao + cnt++] = p;
+        }
+        dom_cnt[i] = cnt;
+    }
+
+    /* 4. Precompute single-LMO canonical PAO transition dipoles for fast O(1) distant-pair dipole screening */
+    int64_t *loc_ncan = gdft_take_zeros((size_t)o * sizeof(int64_t));
+    double **loc_eval = gdft_take_zeros((size_t)o * sizeof(double *));
+    double **loc_dip = gdft_take_zeros((size_t)o * sizeof(double *));
+    {
+        const gdft_mark dmark = gdft_arena_mark();
+        double *r_lmo_pao = gdft_take((size_t)(3 * o * npao) * sizeof(double));
+        double *tmp_r = gdft_take((size_t)(n * npao) * sizeof(double));
+        for (int ax = 0; ax < 3; ax++) {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npao, n, 1.0, dip + (size_t)ax * (size_t)(n * n), n,
+                pao_ao, npao, 0.0, tmp_r, npao);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, npao, n, 1.0, l_occ, o, tmp_r, npao, 0.0,
+                r_lmo_pao + (size_t)ax * (size_t)(o * npao), npao);
+        }
+        for (int64_t i = 0; i < o; i++) {
+            const int64_t mi = dom_cnt[i];
+            if (mi <= 0)
+                continue;
+            const int64_t *di = dom_pao + i * npao;
+            const gdft_mark lmark = gdft_arena_mark();
+            double *sl = gdft_take((size_t)(mi * mi) * sizeof(double));
+            double *fl = gdft_take((size_t)(mi * mi) * sizeof(double));
+            double *ws = gdft_take((size_t)mi * sizeof(double));
+            for (int64_t r = 0; r < mi; r++)
+                for (int64_t c = 0; c < mi; c++) {
+                    sl[r * mi + c] = s_pao[di[r] * npao + di[c]];
+                    fl[r * mi + c] = f_pao[di[r] * npao + di[c]];
+                }
+            if (gdft_eigh(bl, mi, sl, ws) != 0) {
+                gdft_arena_free(lmark);
+                continue;
+            }
+            int64_t mc = 0;
+            for (int64_t k = 0; k < mi; k++)
+                if (ws[k] >= 1.0e-6)
+                    mc++;
+            if (mc <= 0) {
+                gdft_arena_free(lmark);
+                continue;
+            }
+            double *xm = gdft_take((size_t)(mi * mc) * sizeof(double));
+            int64_t col = 0;
+            for (int64_t k = 0; k < mi; k++) {
+                if (ws[k] < 1.0e-6)
+                    continue;
+                const double invs = 1.0 / sqrt(ws[k]);
+                for (int64_t r = 0; r < mi; r++)
+                    xm[r * mc + col] = sl[k * mi + r] * invs;
+                col++;
+            }
+            double *tf = gdft_take((size_t)(mi * mc) * sizeof(double));
+            double *fc = gdft_take((size_t)(mc * mc) * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mi, mc, mi, 1.0, fl, mi, xm, mc, 0.0, tf, mc);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mc, mc, mi, 1.0, xm, mc, tf, mc, 0.0, fc, mc);
+            for (int64_t r = 0; r < mc; r++)
+                for (int64_t c = r + 1; c < mc; c++) {
+                    const double avg = 0.5 * (fc[r * mc + c] + fc[c * mc + r]);
+                    fc[r * mc + c] = fc[c * mc + r] = avg;
+                }
+            double *ev = malloc((size_t)mc * sizeof(double));
+            double *dp = calloc((size_t)(mc * 3), sizeof(double));
+            if (ev && dp && gdft_eigh(bl, mc, fc, ev) == 0) {
+                double *um = gdft_take((size_t)(mi * mc) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mi, mc, mc, 1.0, xm, mc, fc, mc, 0.0, um, mc);
+                for (int ax = 0; ax < 3; ax++) {
+                    const double *rrow = r_lmo_pao + ((size_t)ax * (size_t)o + (size_t)i) * (size_t)npao;
+                    for (int64_t c = 0; c < mc; c++) {
+                        double s = 0.0;
+                        for (int64_t r = 0; r < mi; r++)
+                            s += rrow[di[r]] * um[r * mc + c];
+                        dp[c * 3 + ax] = s;
+                    }
+                }
+                loc_ncan[i] = mc;
+                loc_eval[i] = ev;
+                loc_dip[i] = dp;
+            } else {
+                free(ev), free(dp);
+            }
+            gdft_arena_free(lmark);
+        }
+        gdft_arena_free(dmark);
+    }
+
+    /* 5. Pair prescreening via exact dipole-dipole dispersion bound for separated non-overlapping pairs */
+    const int64_t npairs_tot = o * (o + 1) / 2;
+    int64_t *strong_i = gdft_take((size_t)npairs_tot * sizeof(int64_t));
+    int64_t *strong_j = gdft_take((size_t)npairs_tot * sizeof(int64_t));
+    int64_t n_cand = 0;
+    int64_t n_weak = 0;
+    double e_weak = 0.0;
+
+    for (int64_t i = 0; i < o; i++) {
+        for (int64_t j = i; j < o; j++) {
+            if (i == j) {
+                strong_i[n_cand] = i;
+                strong_j[n_cand] = j;
+                n_cand++;
+                continue;
+            }
+            int has_ovlp = 0;
+            for (int a = 0; a < natm; a++) {
+                if (dom_atm[i * natm + a] && dom_atm[j * natm + a]) {
+                    has_ovlp = 1;
+                    break;
+                }
+            }
+            const double dx = lmo_r[i * 3 + 0] - lmo_r[j * 3 + 0];
+            const double dy = lmo_r[i * 3 + 1] - lmo_r[j * 3 + 1];
+            const double dz = lmo_r[i * 3 + 2] - lmo_r[j * 3 + 2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double rij = sqrt(r2);
+            if (!has_ovlp && rij > 6.0 && fabs(f_oo[i * o + j]) < 1.0e-4 && loc_ncan[i] > 0 && loc_ncan[j] > 0) {
+                const double inv_r3 = 1.0 / (r2 * rij);
+                const double ux = dx / rij, uy = dy / rij, uz = dz / rij;
+                const int64_t mi = loc_ncan[i], mj = loc_ncan[j];
+                const double *ei = loc_eval[i], *ej = loc_eval[j];
+                const double *di = loc_dip[i], *dj = loc_dip[j];
+                const double fij = f_oo[i * o + i] + f_oo[j * o + j];
+                double edip = 0.0;
+                for (int64_t a = 0; a < mi; a++) {
+                    const double ax = di[a * 3 + 0], ay = di[a * 3 + 1], az = di[a * 3 + 2];
+                    const double au = ax * ux + ay * uy + az * uz;
+                    const double ea = ei[a] - fij;
+                    for (int64_t b = 0; b < mj; b++) {
+                        const double bx = dj[b * 3 + 0], by = dj[b * 3 + 1], bz = dj[b * 3 + 2];
+                        const double bu = bx * ux + by * uy + bz * uz;
+                        const double k_dip = (ax * bx + ay * by + az * bz - 3.0 * au * bu) * inv_r3;
+                        edip -= 4.0 * (k_dip * k_dip) / (ea + ej[b]);
+                    }
+                }
+                if (fabs(edip) < t_cut_pairs) {
+                    e_weak += edip;
+                    n_weak++;
+                    continue;
+                }
+            }
+            strong_i[n_cand] = i;
+            strong_j[n_cand] = j;
+            n_cand++;
+        }
+    }
+    for (int64_t i = 0; i < o; i++) {
+        free(loc_eval[i]);
+        free(loc_dip[i]);
+    }
+
+    /* 6. Half-transformed DF integrals B_{i, pao}^P of shape (o, nfit, npao) */
+    double *b_ipao = gdft_big_alloc((size_t)(o * nfit * npao) * sizeof(double));
+    if (!b_ipao) {
+        gdft_arena_free(top_mark);
+        free(dip), free(ovlp);
+        return -1;
+    }
+    {
+        const int saved = mp2_blas_single(bl, nthreads > 1);
+#pragma omp parallel num_threads(nthreads)
+        {
+            const gdft_mark tmark = gdft_arena_mark();
+            double *tmp = gdft_take((size_t)(o * n) * sizeof(double));
+            double *bp_out = gdft_take((size_t)(o * npao) * sizeof(double));
+#pragma omp for schedule(static)
+            for (int64_t p = 0; p < nfit; p++) {
+                const double *bp = w->dfb + p * n * n;
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0, l_occ, o, bp, n, 0.0, tmp, n);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, npao, n, 1.0, tmp, n, pao_ao, npao, 0.0, bp_out, npao);
+                for (int64_t i = 0; i < o; i++)
+                    memcpy(b_ipao + (i * nfit + p) * npao, bp_out + i * npao, (size_t)npao * sizeof(double));
+            }
+            gdft_arena_free(tmark);
+        }
+        mp2_blas_restore(bl, saved);
+    }
+
+    /* 7. Strong-pair PAO canonicalization, pair density diagonalization, and PNO construction */
+    dlpno_pair *pairs = calloc((size_t)n_cand, sizeof(dlpno_pair));
+    uint8_t *pair_keep = calloc((size_t)n_cand, sizeof(uint8_t));
+    double *pair_weak_e = calloc((size_t)n_cand, sizeof(double));
+    if (!pairs || !pair_keep || !pair_weak_e) {
+        free(pairs), free(pair_keep), free(pair_weak_e);
+        gdft_big_free(b_ipao);
+        gdft_arena_free(top_mark);
+        free(dip), free(ovlp);
+        return -1;
+    }
+
+    {
+        const int saved = mp2_blas_single(bl, nthreads > 1);
+#pragma omp parallel num_threads(nthreads)
+        {
+            const gdft_mark tmark = gdft_arena_mark();
+            int64_t *dom_buf = gdft_take((size_t)npao * sizeof(int64_t));
+#pragma omp for schedule(dynamic, 1)
+            for (int64_t idx = 0; idx < n_cand; idx++) {
+                const int64_t i = strong_i[idx], j = strong_j[idx];
+                const double sym_wt = (i == j) ? 1.0 : 2.0;
+                int64_t m_ij = 0;
+                for (int64_t p = 0; p < npao; p++) {
+                    const int64_t a = pao_atm[p];
+                    if (dom_atm[i * natm + a] || dom_atm[j * natm + a])
+                        dom_buf[m_ij++] = p;
+                }
+                if (m_ij <= 0)
+                    continue;
+                const gdft_mark pmark = gdft_arena_mark();
+                double *s_loc = gdft_take((size_t)(m_ij * m_ij) * sizeof(double));
+                double *f_loc = gdft_take((size_t)(m_ij * m_ij) * sizeof(double));
+                double *ws = gdft_take((size_t)m_ij * sizeof(double));
+                for (int64_t r = 0; r < m_ij; r++) {
+                    const int64_t pr = dom_buf[r];
+                    for (int64_t c = 0; c < m_ij; c++) {
+                        const int64_t pc = dom_buf[c];
+                        s_loc[r * m_ij + c] = s_pao[pr * npao + pc];
+                        f_loc[r * m_ij + c] = f_pao[pr * npao + pc];
+                    }
+                }
+                if (gdft_eigh(bl, m_ij, s_loc, ws) != 0) {
+                    gdft_arena_free(pmark);
+                    continue;
+                }
+                int64_t m_can = 0;
+                for (int64_t k = 0; k < m_ij; k++)
+                    if (ws[k] >= 1.0e-6)
+                        m_can++;
+                if (m_can <= 0) {
+                    gdft_arena_free(pmark);
+                    continue;
+                }
+                double *x_mat = gdft_take((size_t)(m_ij * m_can) * sizeof(double));
+                int64_t col = 0;
+                for (int64_t k = 0; k < m_ij; k++) {
+                    if (ws[k] < 1.0e-6)
+                        continue;
+                    const double invs = 1.0 / sqrt(ws[k]);
+                    for (int64_t r = 0; r < m_ij; r++)
+                        x_mat[r * m_can + col] = s_loc[k * m_ij + r] * invs;
+                    col++;
+                }
+                double *tmp_f = gdft_take((size_t)(m_ij * m_can) * sizeof(double));
+                double *f_can = gdft_take((size_t)(m_can * m_can) * sizeof(double));
+                double *e_can = gdft_take((size_t)m_can * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_ij, m_can, m_ij, 1.0, f_loc, m_ij, x_mat, m_can, 0.0,
+                    tmp_f, m_can);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_can, m_can, m_ij, 1.0, x_mat, m_can, tmp_f, m_can, 0.0,
+                    f_can, m_can);
+                for (int64_t r = 0; r < m_can; r++)
+                    for (int64_t c = r + 1; c < m_can; c++) {
+                        const double avg = 0.5 * (f_can[r * m_can + c] + f_can[c * m_can + r]);
+                        f_can[r * m_can + c] = f_can[c * m_can + r] = avg;
+                    }
+                if (gdft_eigh(bl, m_can, f_can, e_can) != 0) {
+                    gdft_arena_free(pmark);
+                    continue;
+                }
+                /* U_ij (m_ij, m_can) = X_ij * f_can^T */
+                double *u_ij = gdft_take((size_t)(m_ij * m_can) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m_ij, m_can, m_can, 1.0, x_mat, m_can, f_can, m_can, 0.0,
+                    u_ij, m_can);
+
+                /* Gather B_i_dom, B_j_dom (nfit, m_ij), form K_dom = B_i_dom^T B_j_dom, then U_ij^T K_dom U_ij */
+                double *bi_dom = gdft_take((size_t)(nfit * m_ij) * sizeof(double));
+                const double *bi_src = b_ipao + i * nfit * npao;
+                for (int64_t p = 0; p < nfit; p++) {
+                    const double *sr = bi_src + p * npao;
+                    double *dr = bi_dom + p * m_ij;
+                    for (int64_t c = 0; c < m_ij; c++)
+                        dr[c] = sr[dom_buf[c]];
+                }
+                double *k_dom = gdft_take((size_t)(m_ij * m_ij) * sizeof(double));
+                if (i == j) {
+                    bl->dsyrk(ROW_MAJOR, UPPER, TRANS, m_ij, nfit, 1.0, bi_dom, m_ij, 0.0, k_dom, m_ij);
+                    for (int64_t r = 0; r < m_ij; r++)
+                        for (int64_t c = r + 1; c < m_ij; c++)
+                            k_dom[c * m_ij + r] = k_dom[r * m_ij + c];
+                } else {
+                    double *bj_dom = gdft_take((size_t)(nfit * m_ij) * sizeof(double));
+                    const double *bj_src = b_ipao + j * nfit * npao;
+                    for (int64_t p = 0; p < nfit; p++) {
+                        const double *sr = bj_src + p * npao;
+                        double *dr = bj_dom + p * m_ij;
+                        for (int64_t c = 0; c < m_ij; c++)
+                            dr[c] = sr[dom_buf[c]];
+                    }
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_ij, m_ij, nfit, 1.0, bi_dom, m_ij, bj_dom, m_ij, 0.0,
+                        k_dom, m_ij);
+                }
+                double *ku = gdft_take((size_t)(m_ij * m_can) * sizeof(double));
+                double *k_can = gdft_take((size_t)(m_can * m_can) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_ij, m_can, m_ij, 1.0, k_dom, m_ij, u_ij, m_can, 0.0,
+                    ku, m_can);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_can, m_can, m_ij, 1.0, u_ij, m_can, ku, m_can, 0.0,
+                    k_can, m_can);
+
+                const double fij = f_oo[i * o + i] + f_oo[j * o + j];
+                double *t_can = gdft_take((size_t)(m_can * m_can) * sizeof(double));
+                double *tt_can = gdft_take((size_t)(m_can * m_can) * sizeof(double));
+                for (int64_t a = 0; a < m_can; a++) {
+                    const double da = e_can[a] - fij;
+                    for (int64_t b = 0; b < m_can; b++)
+                        t_can[a * m_can + b] = -k_can[a * m_can + b] / (da + e_can[b]);
+                }
+                double e_pao_sc = 0.0;
+                for (int64_t a = 0; a < m_can; a++) {
+                    for (int64_t b = 0; b < m_can; b++) {
+                        const double tt = 2.0 * t_can[a * m_can + b] - t_can[b * m_can + a];
+                        tt_can[a * m_can + b] = tt;
+                        e_pao_sc += tt * k_can[a * m_can + b];
+                    }
+                }
+
+                /* Screen weak pairs below TCutPairs (only when F_ij coupling is negligible) */
+                if (i != j && fabs(sym_wt * e_pao_sc) < t_cut_pairs && fabs(f_oo[i * o + j]) < 1.0e-4) {
+                    pair_weak_e[idx] = sym_wt * e_pao_sc;
+                    gdft_arena_free(pmark);
+                    continue;
+                }
+
+                /* MP2 pair density D_ij = (2/(1+delta_ij)) * (Tt T^T + Tt^T T) (Pinski et al. 2015 Eq. 17) */
+                const double d_fac = (i == j) ? 1.0 : 2.0;
+                double *d_mat = gdft_take((size_t)(m_can * m_can) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m_can, m_can, m_can, d_fac, tt_can, m_can, t_can, m_can, 0.0,
+                    d_mat, m_can);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_can, m_can, m_can, d_fac, tt_can, m_can, t_can, m_can, 1.0,
+                    d_mat, m_can);
+                for (int64_t a = 0; a < m_can; a++)
+                    for (int64_t b = a + 1; b < m_can; b++) {
+                        const double avg = 0.5 * (d_mat[a * m_can + b] + d_mat[b * m_can + a]);
+                        d_mat[a * m_can + b] = d_mat[b * m_can + a] = avg;
+                    }
+                double *occ_pno = gdft_take((size_t)m_can * sizeof(double));
+                if (gdft_eigh(bl, m_can, d_mat, occ_pno) != 0) {
+                    gdft_arena_free(pmark);
+                    continue;
+                }
+                int64_t npno = 0;
+                for (int64_t k = 0; k < m_can; k++)
+                    if (occ_pno[k] >= t_cut_pno)
+                        npno++;
+                if (npno == 0)
+                    npno = 1;
+
+                /* Q_pno (m_can, npno): kept eigenvectors (largest eigenvalues at end of ascending array) */
+                double *q_pno = gdft_take((size_t)(m_can * npno) * sizeof(double));
+                for (int64_t c = 0; c < npno; c++) {
+                    const int64_t k = m_can - 1 - c;
+                    for (int64_t r = 0; r < m_can; r++)
+                        q_pno[r * npno + c] = d_mat[k * m_can + r];
+                }
+
+                /* Canonicalize F inside the kept PNO subspace */
+                double *eq = gdft_take((size_t)(m_can * npno) * sizeof(double));
+                for (int64_t r = 0; r < m_can; r++) {
+                    const double er = e_can[r];
+                    for (int64_t c = 0; c < npno; c++)
+                        eq[r * npno + c] = er * q_pno[r * npno + c];
+                }
+                double *f_pno = gdft_take((size_t)(npno * npno) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npno, npno, m_can, 1.0, q_pno, npno, eq, npno, 0.0, f_pno, npno);
+                for (int64_t r = 0; r < npno; r++)
+                    for (int64_t c = r + 1; c < npno; c++) {
+                        const double avg = 0.5 * (f_pno[r * npno + c] + f_pno[c * npno + r]);
+                        f_pno[r * npno + c] = f_pno[c * npno + r] = avg;
+                    }
+                double *e_pno = malloc((size_t)npno * sizeof(double));
+                if (!e_pno || gdft_eigh(bl, npno, f_pno, e_pno) != 0) {
+                    free(e_pno);
+                    gdft_arena_free(pmark);
+                    continue;
+                }
+                double *w_pno = gdft_take((size_t)(m_can * npno) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m_can, npno, npno, 1.0, q_pno, npno, f_pno, npno, 0.0, w_pno, npno);
+
+                /* Transform K_can -> K_pno (npno, npno) and U_ij -> d_ij (m_ij, npno) */
+                double *kw = gdft_take((size_t)(m_can * npno) * sizeof(double));
+                double *k_pno = malloc((size_t)(npno * npno) * sizeof(double));
+                double *t_pno = malloc((size_t)(npno * npno) * sizeof(double));
+                double *t_new = malloc((size_t)(npno * npno) * sizeof(double));
+                double *d_ij = malloc((size_t)(m_ij * npno) * sizeof(double));
+                int64_t *dom_copy = malloc((size_t)m_ij * sizeof(int64_t));
+                if (!k_pno || !t_pno || !t_new || !d_ij || !dom_copy) {
+                    free(e_pno), free(k_pno), free(t_pno), free(t_new), free(d_ij), free(dom_copy);
+                    gdft_arena_free(pmark);
+                    continue;
+                }
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_can, npno, m_can, 1.0, k_can, m_can, w_pno, npno, 0.0, kw, npno);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npno, npno, m_can, 1.0, w_pno, npno, kw, npno, 0.0, k_pno, npno);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_ij, npno, m_can, 1.0, u_ij, m_can, w_pno, npno, 0.0, d_ij, npno);
+                memcpy(dom_copy, dom_buf, (size_t)m_ij * sizeof(int64_t));
+
+                double e_pno_sc = 0.0;
+                for (int64_t a = 0; a < npno; a++) {
+                    const double da = e_pno[a] - fij;
+                    for (int64_t b = 0; b < npno; b++)
+                        t_pno[a * npno + b] = -k_pno[a * npno + b] / (da + e_pno[b]);
+                }
+                for (int64_t a = 0; a < npno; a++)
+                    for (int64_t b = 0; b < npno; b++)
+                        e_pno_sc += (2.0 * t_pno[a * npno + b] - t_pno[b * npno + a]) * k_pno[a * npno + b];
+
+                pairs[idx].i = i;
+                pairs[idx].j = j;
+                pairs[idx].m_ij = m_ij;
+                pairs[idx].npno = npno;
+                pairs[idx].dom_ij = dom_copy;
+                pairs[idx].d_ij = d_ij;
+                pairs[idx].e_pno = e_pno;
+                pairs[idx].k_pno = k_pno;
+                pairs[idx].t_pno = t_pno;
+                pairs[idx].t_new = t_new;
+                pairs[idx].e_pno_corr = sym_wt * (e_pao_sc - e_pno_sc);
+                pair_keep[idx] = 1;
+                gdft_arena_free(pmark);
+            }
+            gdft_arena_free(tmark);
+        }
+        mp2_blas_restore(bl, saved);
+    }
+    gdft_big_free(b_ipao);
+
+    /* Compact strong pairs and build (i, j) -> pair index lookup */
+    int64_t *pair_map = gdft_take((size_t)(o * o) * sizeof(int64_t));
+    for (int64_t e = 0; e < o * o; e++)
+        pair_map[e] = -1;
+    int64_t n_strong = 0;
+    double e_pno_corr = 0.0;
+    double sum_pao = 0.0, sum_pno = 0.0;
+    for (int64_t idx = 0; idx < n_cand; idx++) {
+        if (!pair_keep[idx]) {
+            if (pair_weak_e[idx] != 0.0) {
+                e_weak += pair_weak_e[idx];
+                n_weak++;
+            }
+            continue;
+        }
+        if (n_strong != idx)
+            pairs[n_strong] = pairs[idx];
+        const int64_t i = pairs[n_strong].i, j = pairs[n_strong].j;
+        pair_map[i * o + j] = pair_map[j * o + i] = n_strong;
+        e_pno_corr += pairs[n_strong].e_pno_corr;
+        sum_pao += (double)pairs[n_strong].m_ij;
+        sum_pno += (double)pairs[n_strong].npno;
+        n_strong++;
+    }
+    free(pair_keep), free(pair_weak_e);
+
+    /* 8. Iterative PNO-LMP2 residual solve over strong pairs */
+    double e_strong = 0.0;
+    for (int64_t p = 0; p < n_strong; p++) {
+        const dlpno_pair *pr = &pairs[p];
+        const double sym_wt = (pr->i == pr->j) ? 1.0 : 2.0;
+        double pe = 0.0;
+        for (int64_t a = 0; a < pr->npno; a++)
+            for (int64_t b = 0; b < pr->npno; b++)
+                pe += (2.0 * pr->t_pno[a * pr->npno + b] - pr->t_pno[b * pr->npno + a]) * pr->k_pno[a * pr->npno + b];
+        e_strong += sym_wt * pe;
+    }
+
+    /* Precompute sparse Fock coupling edges and PNO overlap matrices once before iterations */
+    typedef struct {
+        int64_t pk;
+        double f_val;
+        int trans;
+        int64_t sov_off;
+    } dlpno_edge;
+    int64_t *edge_off = gdft_take_zeros((size_t)(n_strong + 1) * sizeof(int64_t));
+    int64_t n_edges = 0;
+    int64_t sov_tot = 0;
+    for (int64_t p = 0; p < n_strong; p++) {
+        edge_off[p] = n_edges;
+        const int64_t i = pairs[p].i, j = pairs[p].j, na = pairs[p].npno;
+        for (int64_t k = 0; k < o; k++) {
+            if (k != i && fabs(f_oo[i * o + k]) >= 1.0e-5 && pair_map[k * o + j] >= 0) {
+                sov_tot += na * pairs[pair_map[k * o + j]].npno;
+                n_edges++;
+            }
+            if (k != j && fabs(f_oo[j * o + k]) >= 1.0e-5 && pair_map[i * o + k] >= 0) {
+                sov_tot += na * pairs[pair_map[i * o + k]].npno;
+                n_edges++;
+            }
+        }
+    }
+    edge_off[n_strong] = n_edges;
+    dlpno_edge *edges = gdft_take((size_t)(n_edges > 0 ? n_edges : 1) * sizeof(dlpno_edge));
+    double *sov_pool = gdft_big_alloc((size_t)(sov_tot > 0 ? sov_tot : 1) * sizeof(double));
+    if (!sov_pool) {
+        for (int64_t p = 0; p < n_strong; p++) {
+            free(pairs[p].dom_ij), free(pairs[p].d_ij), free(pairs[p].e_pno);
+            free(pairs[p].k_pno), free(pairs[p].t_pno), free(pairs[p].t_new);
+        }
+        free(pairs);
+        gdft_arena_free(top_mark);
+        free(dip), free(ovlp);
+        return -1;
+    }
+    {
+        int64_t e_idx = 0, s_off = 0;
+        for (int64_t p = 0; p < n_strong; p++) {
+            const int64_t i = pairs[p].i, j = pairs[p].j, na = pairs[p].npno;
+            for (int64_t k = 0; k < o; k++) {
+                if (k != i && fabs(f_oo[i * o + k]) >= 1.0e-5 && pair_map[k * o + j] >= 0) {
+                    const int64_t pkj = pair_map[k * o + j];
+                    edges[e_idx++] = (dlpno_edge){ pkj, f_oo[i * o + k], k > j, s_off };
+                    s_off += na * pairs[pkj].npno;
+                }
+                if (k != j && fabs(f_oo[j * o + k]) >= 1.0e-5 && pair_map[i * o + k] >= 0) {
+                    const int64_t pik = pair_map[i * o + k];
+                    edges[e_idx++] = (dlpno_edge){ pik, f_oo[j * o + k], i > k, s_off };
+                    s_off += na * pairs[pik].npno;
+                }
+            }
+        }
+    }
+
+    int it = 0;
+    {
+        const int saved = mp2_blas_single(bl, nthreads > 1);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nthreads)
+        for (int64_t p = 0; p < n_strong; p++) {
+            const dlpno_pair *pr = &pairs[p];
+            for (int64_t e = edge_off[p]; e < edge_off[p + 1]; e++)
+                dlpno_pno_ovlp(bl, npao, s_pao, pr, &pairs[edges[e].pk], sov_pool + edges[e].sov_off);
+        }
+
+        for (it = 0; it < max_iter; it++) {
+            double e_next = 0.0;
+            const gdft_mark rmark = gdft_arena_mark();
+            double *tid_e = gdft_take_zeros((size_t)(nthreads * 8) * sizeof(double));
+#pragma omp parallel num_threads(nthreads)
+            {
+                double loc_e = 0.0;
+#pragma omp for schedule(dynamic, 1)
+                for (int64_t p = 0; p < n_strong; p++) {
+                    const dlpno_pair *pr = &pairs[p];
+                    const int64_t i = pr->i, j = pr->j, na = pr->npno;
+                    const double fij = f_oo[i * o + i] + f_oo[j * o + j];
+                    const gdft_mark pmark = gdft_arena_mark();
+                    double *res = gdft_take((size_t)(na * na) * sizeof(double));
+                    for (int64_t a = 0; a < na; a++) {
+                        const double da = pr->e_pno[a] - fij;
+                        for (int64_t b = 0; b < na; b++)
+                            res[a * na + b] = pr->k_pno[a * na + b] + (da + pr->e_pno[b]) * pr->t_pno[a * na + b];
+                    }
+                    for (int64_t e = edge_off[p]; e < edge_off[p + 1]; e++) {
+                        const dlpno_edge *ed = &edges[e];
+                        const dlpno_pair *pk = &pairs[ed->pk];
+                        const int64_t nb = pk->npno;
+                        const double *sov = sov_pool + ed->sov_off;
+                        const gdft_mark kmark = gdft_arena_mark();
+                        double *st = gdft_take((size_t)(na * nb) * sizeof(double));
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, ed->trans ? TRANS : NO_TRANS, na, nb, nb, 1.0, sov, nb,
+                            pk->t_pno, nb, 0.0, st, nb);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, nb, -ed->f_val, st, nb, sov, nb, 1.0, res, na);
+                        gdft_arena_free(kmark);
+                    }
+                    for (int64_t a = 0; a < na; a++) {
+                        const double da = pr->e_pno[a] - fij;
+                        for (int64_t b = 0; b < na; b++)
+                            pr->t_new[a * na + b] = pr->t_pno[a * na + b] - res[a * na + b] / (da + pr->e_pno[b]);
+                    }
+                    if (i == j) {
+                        for (int64_t a = 0; a < na; a++)
+                            for (int64_t b = a + 1; b < na; b++) {
+                                const double avg = 0.5 * (pr->t_new[a * na + b] + pr->t_new[b * na + a]);
+                                pr->t_new[a * na + b] = pr->t_new[b * na + a] = avg;
+                            }
+                    }
+                    const double sym_wt = (i == j) ? 1.0 : 2.0;
+                    double pe = 0.0;
+                    for (int64_t a = 0; a < na; a++)
+                        for (int64_t b = 0; b < na; b++)
+                            pe += (2.0 * pr->t_new[a * na + b] - pr->t_new[b * na + a]) * pr->k_pno[a * na + b];
+                    loc_e += sym_wt * pe;
+                    gdft_arena_free(pmark);
+                }
+                tid_e[gdft_tid() * 8] = loc_e;
+            }
+            for (int t = 0; t < nthreads; t++)
+                e_next += tid_e[t * 8];
+            gdft_arena_free(rmark);
+            for (int64_t p = 0; p < n_strong; p++) {
+                double *sw = pairs[p].t_pno;
+                pairs[p].t_pno = pairs[p].t_new;
+                pairs[p].t_new = sw;
+            }
+            const double de = fabs(e_next - e_strong);
+            e_strong = e_next;
+            if (de < conv) {
+                it++;
+                break;
+            }
+        }
+        mp2_blas_restore(bl, saved);
+    }
+    gdft_big_free(sov_pool);
+
+    for (int64_t p = 0; p < n_strong; p++) {
+        free(pairs[p].dom_ij);
+        free(pairs[p].d_ij);
+        free(pairs[p].e_pno);
+        free(pairs[p].k_pno);
+        free(pairs[p].t_pno);
+        free(pairs[p].t_new);
+    }
+    free(pairs);
+    gdft_arena_free(top_mark);
+    free(dip), free(ovlp);
+
+    const double e_tot = e_strong + e_pno_corr + e_weak;
+    *e_corr = e_tot;
+    if (stats) {
+        stats->e_corr = e_tot;
+        stats->e_strong = e_strong;
+        stats->e_pno_corr = e_pno_corr;
+        stats->e_weak = e_weak;
+        stats->n_pairs_tot = (int)npairs_tot;
+        stats->n_pairs_strong = (int)n_strong;
+        stats->n_pairs_weak = (int)n_weak;
+        stats->avg_pao = n_strong > 0 ? sum_pao / (double)n_strong : 0.0;
+        stats->avg_pno = n_strong > 0 ? sum_pno / (double)n_strong : 0.0;
+        stats->lmp2_iters = it;
+        stats->boys_iters = boys_iters;
+    }
+    return 0;
+}

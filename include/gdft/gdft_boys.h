@@ -68,6 +68,20 @@ int gdft_boys_mulliken_pop(const gdft_blas *blas, int64_t nao, int64_t norb, int
 int gdft_boys_assign_bonds(const double *restrict pop, int64_t norb, int natm, double thresh, int max_centers,
     int *restrict ncenters, int *restrict centers);
 
+/**
+ * @brief Compute orbital centroids R_i = <i|r|i> for a set of MOs or LMOs.
+ *
+ * @param[in] blas BLAS dispatch table.
+ * @param[in] nao Number of atomic orbitals.
+ * @param[in] norb Number of orbitals.
+ * @param[in] mo Orbital coefficients, shape (nao, norb) row-major.
+ * @param[in] dip_ao AO dipole integrals <mu|r_a|nu>, shape (3, nao, nao) row-major.
+ * @param[out] centers_out Orbital centroids <i|r_a|i>, shape (norb, 3) row-major.
+ * @return 0 on success, < 0 on invalid input.
+ */
+int gdft_boys_centers(const gdft_blas *blas, int64_t nao, int64_t norb, const double *restrict mo,
+    const double *restrict dip_ao, double *restrict centers_out);
+
 #ifdef __cplusplus
 }
 #endif
