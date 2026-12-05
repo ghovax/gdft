@@ -1,4 +1,4 @@
-"""Molecular properties (NMR, EPR, population analysis, dielectric, Foster-Boys) mirroring pyscf.prop."""
+"""Molecular properties (NMR, Polarizability, EPR, population analysis, dielectric, Boys) mirroring pyscf.prop."""
 
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ class Properties:
         self.nmr_iso: np.ndarray | None = None
         self.nmr_aniso: np.ndarray | None = None
         self.esp_q: np.ndarray | None = None
+
+    def __repr__(self) -> str:
+        return f"<gdft.prop.{type(self).__name__} natm={self.mol.natm} flags={self.flags}>"
 
     def kernel(self) -> dict[str, np.ndarray | None]:
         self.mf.validate()
@@ -72,4 +75,33 @@ class NMR(Properties):
         return self.nmr_iso
 
 
-__all__ = ["NMR", "Properties"]
+class Polarizability:
+    """Static electric dipole polarizability tensor (3, 3) in a.u. backed by C11 CPHF."""
+
+    def __init__(self, mf: _SCFBase) -> None:
+        self.mf = mf
+        self.mol = mf.mol
+        self.polar: np.ndarray | None = None
+
+    def __repr__(self) -> str:
+        iso = float(np.trace(self.polar) / 3.0) if self.polar is not None else 0.0
+        return f"<gdft.prop.Polarizability natm={self.mol.natm} iso={iso:.4f}>"
+
+    def polarizability(self) -> np.ndarray:
+        """Compute and return the (3, 3) static polarizability tensor in atomic units."""
+        from . import hessian
+
+        h = hessian.Hessian(self.mf)
+        h.kernel()
+        assert h.polar is not None
+        self.polar = h.polar.copy()
+        return self.polar
+
+    kernel = polarizability
+
+    def run(self) -> Polarizability:
+        self.kernel()
+        return self
+
+
+__all__ = ["NMR", "Polarizability", "Properties"]

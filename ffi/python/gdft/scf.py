@@ -73,6 +73,13 @@ class _SCFBase:
         self._mulliken: np.ndarray | None = None
         self._c_res: ffi.gdft_mf_res | None = None
 
+    def __repr__(self) -> str:
+        cls = f"{type(self).__module__}.{type(self).__name__}"
+        xc_s = f" xc={self.xc!r}" if self.xc else ""
+        if self.converged:
+            return f"<{cls}{xc_s} basis={self.mol.basis!r} converged=True e_tot={self.e_tot:.8f}>"
+        return f"<{cls}{xc_s} basis={self.mol.basis!r} converged=False>"
+
     def __del__(self) -> None:
         self._free_c_res()
 
@@ -217,6 +224,22 @@ class _SCFBase:
             )
         return out
 
+    def D3(self, bj: bool = True) -> _SCFBase:
+        """Enable Grimme D3BJ (default) or D3(0) dispersion correction."""
+        return self.dispersion("d3bj" if bj else "d3")
+
+    def D4(self) -> _SCFBase:
+        """Grimme D4 dispersion (fail-loud until parameterized in libgdft)."""
+        raise GDFTValidationError(
+            "D4 dispersion is not yet implemented in libgdft; use .D3(bj=True) for Grimme D3BJ",
+            code=ffi.GDFT_ERR_METHOD_COMPAT,
+            field="disp",
+        )
+
+    def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Apply a downstream method/class factory to this mean-field object (PySCF convention)."""
+        return cls(self, *args, **kwargs)
+
     def _populate_from_c_res(self, c_res: ffi.gdft_mf_res) -> None:
         self._free_c_res()
         self._c_res = c_res
@@ -253,8 +276,10 @@ class _SCFBase:
             self.mo_occ = copy_double_ptr(c_res.mo_occ, (c_res.nmo,))
             self._dm = copy_double_ptr(c_res.dm, (c_res.nao, c_res.nao))
 
-    def kernel(self, guess: _SCFBase | None = None) -> float:
+    def kernel(self, dm0: Any = None, *, guess: _SCFBase | None = None) -> float:
         """Run SCF in C11 and return total energy in Hartree (exact PySCF convention)."""
+        if guess is None and isinstance(dm0, _SCFBase):
+            guess = dm0
         self.validate()
         spec, _k1 = self.mol._to_c_spec()
         cfg, _k2 = self._to_c_cfg()
@@ -280,10 +305,25 @@ class _SCFBase:
         self.kernel(*args, **kwargs)
         return self
 
-    def make_rdm1(self) -> np.ndarray:
+    def make_rdm1(self, mo_coeff: Any = None, mo_occ: Any = None) -> np.ndarray:
+        if mo_coeff is not None and mo_occ is not None:
+            c = np.asarray(mo_coeff, dtype=np.float64)
+            o = np.asarray(mo_occ, dtype=np.float64)
+            if c.ndim == 3:
+                return np.stack([(c[s] * o[s]) @ c[s].T for s in range(c.shape[0])], axis=0)
+            return (c * o) @ c.T
         if self._dm is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
         return self._dm.copy()
+
+    def get_ovlp(self, mol: Mole | None = None) -> np.ndarray:
+        """Return AO overlap matrix via compiled C11 int1e_ovlp."""
+        return (mol or self.mol).intor("int1e_ovlp")
+
+    def get_hcore(self, mol: Mole | None = None) -> np.ndarray:
+        """Return AO core Hamiltonian T + V via compiled C11 int1e_kin and int1e_nuc."""
+        m = mol or self.mol
+        return m.intor("int1e_kin") + m.intor("int1e_nuc")
 
     def energy_nuc(self) -> float:
         return self.mol.energy_nuc()
@@ -294,7 +334,25 @@ class _SCFBase:
     def energy_tot(self) -> float:
         return self.e_tot
 
-    def dip_moment(self, unit: str = "Debye") -> np.ndarray:
+    def spin_square(self, mo_coeff: Any = None, s: Any = None) -> tuple[float, float]:
+        """Return (<S^2>, 2S+1) matching PySCF's mf.spin_square()."""
+        if self._c_res is None:
+            raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+        if self._method_code in (ffi.GDFT_METHOD_RHF, ffi.GDFT_METHOD_RKS):
+            return (0.0, 1.0)
+        s2 = float(self.s2)
+        mult = float(np.sqrt(max(0.0, 1.0 + 4.0 * s2)))
+        return (s2, mult)
+
+    def dip_moment(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        unit: str = "Debye",
+        verbose: int | None = None,
+        **kwargs: Any,
+    ) -> np.ndarray:
+        del mol, dm, verbose, kwargs
         if self._dip_au is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
         u = unit.strip().lower()
@@ -304,12 +362,38 @@ class _SCFBase:
             return self._dip_au.copy()
         raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
 
-    def mulliken_pop(self) -> tuple[np.ndarray, np.ndarray]:
-        if self._mulliken is None:
+    def mulliken_pop(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        s: Any = None,
+        verbose: int | None = None,
+        **kwargs: Any,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        del verbose, kwargs
+        if self._mulliken is None or self._dm is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
         chg = self._mulliken.copy()
-        pop = self.mol.atom_charges().astype(np.float64) - chg
+        ovlp = np.asarray(s, dtype=np.float64) if s is not None else self.get_ovlp(mol)
+        dm_arr = np.asarray(dm, dtype=np.float64) if dm is not None else self._dm
+        if dm_arr.ndim == 3:
+            pop_a = np.einsum("ij,ji->i", dm_arr[0], ovlp)
+            pop_b = np.einsum("ij,ji->i", dm_arr[1], ovlp)
+            return (pop_a, pop_b), chg
+        pop = np.einsum("ij,ji->i", dm_arr, ovlp)
         return pop, chg
+
+    def analyze(
+        self,
+        verbose: int | None = None,
+        with_meta_lowdin: bool = False,
+        **kwargs: Any,
+    ) -> tuple[tuple[np.ndarray, np.ndarray], np.ndarray]:
+        """Run population and dipole analysis, returning ((pop, chg), dip_debye) matching PySCF."""
+        del with_meta_lowdin, kwargs
+        if not self.converged:
+            self.kernel()
+        return self.mulliken_pop(verbose=verbose), self.dip_moment(unit="Debye", verbose=verbose)
 
     def stability(self, *, opt: bool = False) -> tuple[int, float]:
         """Check wavefunction stability (and optionally re-optimize with opt=True)."""
@@ -402,10 +486,27 @@ class _SCFBase:
 
         return prop.NMR(self)
 
+    def Polarizability(self) -> Any:
+        from . import prop
+
+        return prop.Polarizability(self)
+
     def Optimizer(self, **kwargs: Any) -> Any:
         from . import geomopt
 
         return geomopt.Optimizer(self, **kwargs)
+
+    def optimize(self, **kwargs: Any) -> Mole:
+        """Optimize molecular geometry and return the converged Mole."""
+        from . import geomopt
+
+        return geomopt.optimize(self, **kwargs)
+
+    def scan(self, mods: list[Any], **kwargs: Any) -> tuple[np.ndarray, np.ndarray, Mole]:
+        """Run a rigid or relaxed PES scan and return (coords, energies, final_mol)."""
+        from . import geomopt
+
+        return geomopt.Scan(self, mods, **kwargs).kernel()
 
 
 class RHF(_SCFBase):

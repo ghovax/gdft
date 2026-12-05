@@ -304,6 +304,10 @@ class Workflow:
             plan.nsteps = n
         return plan, keep
 
+    def __repr__(self) -> str:
+        ids = [s.id for s in self._steps]
+        return f"<gdft.workflow.Workflow steps={ids!r} basis={self.mol.basis!r}>"
+
     def validate(self) -> None:
         """Validate the complete workflow DAG upfront in C."""
         plan, _keep = self._build_c_plan()

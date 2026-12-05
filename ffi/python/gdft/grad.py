@@ -55,6 +55,9 @@ class Gradients:
         assert self.de is not None
         return self.de
 
+    def __repr__(self) -> str:
+        return f"<gdft.grad.Gradients natm={self.mol.natm} converged={self.converged}>"
+
     def run(self) -> Gradients:
         self.kernel()
         return self

@@ -92,6 +92,9 @@ class _TDBase:
             require_lib_gdft().gdft_td_res_free(ctypes.byref(out))
         return self.e, None
 
+    def __repr__(self) -> str:
+        return f"<gdft.tdscf.{type(self).__name__} nstates={self.nstates} converged={self.converged}>"
+
     def run(self, *args: Any, **kwargs: Any) -> _TDBase:
         self.kernel(*args, **kwargs)
         return self

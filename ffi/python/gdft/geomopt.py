@@ -102,6 +102,9 @@ class Optimizer:
         assert self.mol_eq is not None
         return self.mol_eq
 
+    def __repr__(self) -> str:
+        return f"<gdft.geomopt.Optimizer ts={self.ts} converged={self.converged} nsteps={self.nsteps}>"
+
     def run(self) -> Optimizer:
         self.kernel()
         return self

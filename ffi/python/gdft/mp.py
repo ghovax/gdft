@@ -60,6 +60,9 @@ class MP2:
             require_lib_gdft().gdft_mp2_res_free(ctypes.byref(out))
         return self.e_corr, None
 
+    def __repr__(self) -> str:
+        return f"<gdft.mp.MP2 frozen={self.frozen} e_corr={self.e_corr:.8f} e_tot={self.e_tot:.8f}>"
+
     def run(self) -> MP2:
         self.kernel()
         return self

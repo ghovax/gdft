@@ -236,10 +236,61 @@ class Mole:
 
         return spec, keep
 
+    def __repr__(self) -> str:
+        if not self._built:
+            return f"<gdft.gto.Mole unbuilt basis={self.basis!r} charge={self.charge} spin={self.spin}>"
+        return f"<gdft.gto.Mole natm={len(self._z)} basis={self.basis!r} charge={self.charge} spin={self.spin}>"
+
     @property
     def natm(self) -> int:
         self._ensure_built()
         return len(self._z)
+
+    @property
+    def nao(self) -> int:
+        """Total number of atomic orbital basis functions."""
+        from ._intor import mol_nao
+
+        self._ensure_built()
+        return mol_nao(self)
+
+    def nao_nr(self, cart: bool | None = None) -> int:
+        """Return total number of non-relativistic AO basis functions (PySCF convention)."""
+        from ._intor import mol_nao
+
+        self._ensure_built()
+        return mol_nao(self, cart=cart)
+
+    def intor(self, intor_name: str, comp: int | None = None, hermi: int = 0) -> np.ndarray:
+        """Evaluate 1-electron AO integrals via compiled C11 gdft_int_mat (zero Python loops)."""
+        from ._intor import eval_intor
+
+        self._ensure_built()
+        return eval_intor(self, intor_name, comp=comp, hermi=hermi)
+
+    def tostring(self, format: str = "xyz") -> str:
+        """Format molecular geometry in memory as an XYZ or raw string (matching pyscf.gto.Mole.tostring)."""
+        self._ensure_built()
+        fmt = format.strip().lower()
+        coords = self.atom_coords(unit="Angstrom")
+        lines = [
+            f"{self.atom_symbol(i):<4s} {coords[i, 0]:16.8f} {coords[i, 1]:16.8f} {coords[i, 2]:16.8f}"
+            for i in range(self.natm)
+        ]
+        if fmt == "xyz":
+            return f"{self.natm}\nXYZ from gdft\n" + "\n".join(lines)
+        if fmt == "raw":
+            return "\n".join(lines)
+        raise GDFTValidationError(
+            f"unsupported tostring format '{format}' (expected 'xyz' or 'raw')",
+            code=ffi.GDFT_ERR_PARAM,
+            field="format",
+        )
+
+    def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Apply a method/class factory to this Mole (PySCF convention: cls(self, *args, **kwargs))."""
+        self._ensure_built()
+        return cls(self, *args, **kwargs)
 
     @property
     def nelectron(self) -> int:
@@ -360,6 +411,26 @@ class Mole:
 
     def CCSD(self, frozen: int = 0) -> Any:
         return self.RHF().run().CCSD(frozen=frozen) if self.spin == 0 else self.UHF().run().CCSD(frozen=frozen)
+
+    def TDDFT(self, xc: str = "b3lyp", nstates: int = 3, **kwargs: Any) -> Any:
+        mf = self.RKS(xc=xc, **kwargs) if self.spin == 0 else self.UKS(xc=xc, **kwargs)
+        return mf.TDDFT(nstates=nstates)
+
+    def TDA(self, xc: str = "b3lyp", nstates: int = 3, **kwargs: Any) -> Any:
+        mf = self.RKS(xc=xc, **kwargs) if self.spin == 0 else self.UKS(xc=xc, **kwargs)
+        return mf.TDA(nstates=nstates)
+
+    def Gradients(self, **kwargs: Any) -> Any:
+        mf = self.RHF(**kwargs) if self.spin == 0 else self.UHF(**kwargs)
+        return mf.Gradients()
+
+    def Hessian(self, **kwargs: Any) -> Any:
+        mf = self.RHF(**kwargs) if self.spin == 0 else self.UHF(**kwargs)
+        return mf.Hessian()
+
+    def Opt(self, **kwargs: Any) -> Any:
+        mf = self.RHF() if self.spin == 0 else self.UHF()
+        return mf.Optimizer(**kwargs)
 
 
 def M(**kwargs: Any) -> Mole:
