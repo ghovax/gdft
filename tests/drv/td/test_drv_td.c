@@ -250,6 +250,111 @@ static void t_drv_td_restart(const g16_func *f) {
     ASSERT_TRUE(isfinite(st[0].ha) && st[0].ha > 0.0);
 }
 
+static void t_drv_td_sym_block(const g16_func *f) {
+    static const char *const GEOMS[3] = {
+        "0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692",
+        "0 1\nC 0 0 -0.6695\nC 0 0 0.6695\nH 0 0.9289 -1.2321\nH 0 -0.9289 -1.2321\nH 0 0.9289 1.2321\nH 0 -0.9289 1.2321",
+        "0 1\nC 1.395000 0.000000 0.0\nH 2.482000 0.000000 0.0\n"
+        "C 0.697500 1.208106 0.0\nH 1.241000 2.149475 0.0\n"
+        "C -0.697500 1.208106 0.0\nH -1.241000 2.149475 0.0\n"
+        "C -1.395000 0.000000 0.0\nH -2.482000 0.000000 0.0\n"
+        "C -0.697500 -1.208106 0.0\nH -1.241000 -2.149475 0.0\n"
+        "C 0.697500 -1.208106 0.0\nH 1.241000 -2.149475 0.0",
+    };
+    static const char *const BASES[3] = { "def2svp", "def2svp", "6-31g" };
+    static const char *const NAMES[3] = { "H2O(C2v)", "C2H4(D2h)", "C6H6(D6h/D2h)" };
+    const double EV = 27.211386245988;
+    for (int m = 0; m < 3; m++) {
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "# b3lyp/%s td=(nstates=6)\n\nsym\n\n%s\n\n", BASES[m], GEOMS[m]);
+        const char *cur = buf;
+        gjf_job gi;
+        char err[256] = "";
+        ASSERT_EQ(gjf_next(&cur, &gi, err, sizeof(err)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &gi, f, 2, err, sizeof(err)), 0);
+        gdft_state st_sym[6], st_no[6];
+        gdft_res r_sym = { .states = st_sym, .state_cap = 6 };
+        gdft_res r_no = { .states = st_no, .state_cap = 6 };
+        job.nosymm = 0;
+        ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &r_sym), 0);
+        ASSERT_EQ(r_sym.td_unconv, 0);
+        ASSERT_EQ(r_sym.n_ex, 6);
+        job.nosymm = 1;
+        ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &r_no), 0);
+        ASSERT_EQ(r_no.td_unconv, 0);
+        ASSERT_EQ(r_no.n_ex, 6);
+        double max_ev = 0.0;
+        for (int s = 0; s < 6; s++)
+            max_ev = fmax(max_ev, fabs(st_sym[s].ha - st_no[s].ha) * EV);
+        printf("sym-blocked Davidson %s: max_diff=%.2e eV\n", NAMES[m], max_ev);
+        ASSERT_TRUE(max_ev < 1e-6);
+    }
+}
+
+static void t_drv_td_cosx(const g16_func *f) {
+    load_water_input("# b3lyp/def2svp td=(nstates=4)", 0);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, f, 2, ERR, sizeof(ERR)), 0);
+    const double EV = 27.211386245988;
+    for (int rpa = 0; rpa < 2; rpa++) {
+        gdft_state st_df[4], st_cx[4];
+        gdft_res r_df = { .states = st_df, .state_cap = 4 };
+        gdft_res r_cx = { .states = st_cx, .state_cap = 4 };
+        setenv("GDFT_TD_COSX", "0", 1);
+        ASSERT_EQ(gdft_job_run(&job, rpa ? GDFT_RPA : GDFT_TDA, NULL, &r_df), 0);
+        ASSERT_EQ(r_df.td_unconv, 0);
+        setenv("GDFT_TD_COSX", "1", 1);
+        ASSERT_EQ(gdft_job_run(&job, rpa ? GDFT_RPA : GDFT_TDA, NULL, &r_cx), 0);
+        unsetenv("GDFT_TD_COSX");
+        ASSERT_EQ(r_cx.td_unconv, 0);
+        ASSERT_EQ(r_cx.n_ex, 4);
+        double max_ev = 0.0;
+        for (int s = 0; s < 4; s++) {
+            max_ev = fmax(max_ev, fabs(st_cx[s].ha - st_df[s].ha) * EV);
+            ASSERT_NEAR(st_cx[s].osc, st_df[s].osc, 5e-4);
+        }
+        printf("RIJCOSX-%s H2O/B3LYP/def2-SVP: max_diff=%.2e eV\n", rpa ? "TDDFT" : "TDA", max_ev);
+        ASSERT_TRUE(max_ev < 1e-3);
+    }
+}
+
+static void t_drv_td_ris(const g16_func *f) {
+    static const char *const BENZENE =
+        "# b3lyp/def2svp td=(nstates=6)\n\nbenzene\n\n0 1\n"
+        "C 1.395000 0.000000 0.0\nH 2.482000 0.000000 0.0\n"
+        "C 0.697500 1.208106 0.0\nH 1.241000 2.149475 0.0\n"
+        "C -0.697500 1.208106 0.0\nH -1.241000 2.149475 0.0\n"
+        "C -1.395000 0.000000 0.0\nH -2.482000 0.000000 0.0\n"
+        "C -0.697500 -1.208106 0.0\nH -1.241000 -2.149475 0.0\n"
+        "C 0.697500 -1.208106 0.0\nH 1.241000 -2.149475 0.0\n\n";
+    const char *cur = BENZENE;
+    gjf_job gi;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &gi, err, sizeof(err)), 1);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &gi, f, 2, err, sizeof(err)), 0);
+    gdft_state st_full[6], st_ris[6];
+    gdft_res r_full = { .states = st_full, .state_cap = 6 };
+    gdft_res r_ris = { .states = st_ris, .state_cap = 6 };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_RPA, NULL, &r_full), 0);
+    ASSERT_EQ(r_full.td_unconv, 0);
+    ASSERT_EQ(gdft_td_ris_run(&job, 1, &r_ris), 0);
+    ASSERT_EQ(r_ris.td_unconv, 0);
+    ASSERT_EQ(r_ris.n_ex, 6);
+    const double EV = 27.211386245988;
+    double mae = 0.0;
+    for (int s = 0; s < 6; s++)
+        mae += fabs(st_ris[s].ha - st_full[s].ha) * EV;
+    mae /= 6.0;
+    printf("TDDFT-ris Benzene/B3LYP/def2-SVP: MAE=%.4f eV (e1=%.3f vs %.3f)\n",
+        mae, st_ris[0].ha * EV, st_full[0].ha * EV);
+    ASSERT_TRUE(mae < 0.15);
+    /* Verify degenerate E1u/E2g pairs stay degenerate in TDDFT-ris */
+    ASSERT_NEAR(st_ris[2].ha * EV, st_ris[3].ha * EV, 1e-4);
+    ASSERT_NEAR(st_ris[4].ha * EV, st_ris[5].ha * EV, 1e-4);
+}
+
 int main(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
     if (!f)
@@ -266,6 +371,9 @@ int main(void) {
     g16_func_close(plain);
     t_drv_td_suite();
     t_drv_td_restart(f);
+    t_drv_td_sym_block(f);
+    t_drv_td_cosx(f);
+    t_drv_td_ris(f);
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

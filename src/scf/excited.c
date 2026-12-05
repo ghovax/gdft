@@ -1384,3 +1384,129 @@ int gdft_exg_tmom(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int64_
         blas->set_threads(saved);
     return 0;
 }
+
+int gdft_ris_apply(const void *blas_p, int64_t naux, int64_t o, int64_t v, int64_t cnt, int triplet, int paired,
+    int nthreads, double hyb, const double *gaps, const double *b_oo, const double *b_ov, const double *b_vv,
+    const double *vecs, double *sum, double *diff) {
+    const gdft_blas *blas = blas_p;
+    GDFT_SPAN_FN("excited");
+    GDFT_SPAN_N("count", cnt);
+    const int64_t dim = o * v;
+    if (naux <= 0 || o <= 0 || v <= 0 || cnt <= 0 || !blas || !gaps || !b_ov || !vecs || !sum)
+        return 1;
+    const int with_j = !triplet;
+    const int with_k = hyb != 0.0 && b_oo != NULL && b_vv != NULL;
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const gdft_mark am = gdft_arena_mark();
+    double *coul = with_j ? gdft_take((size_t)(cnt * dim) * sizeof(double)) : NULL;
+    double *gamma = with_j ? gdft_take((size_t)(cnt * naux) * sizeof(double)) : NULL;
+    double *dir = with_k ? gdft_take_zeros((size_t)(cnt * dim) * sizeof(double)) : NULL;
+    double *tr = (with_k && paired) ? gdft_take_zeros((size_t)(cnt * dim) * sizeof(double)) : NULL;
+    if ((with_j && (!coul || !gamma)) || (with_k && (!dir || (paired && !tr)))) {
+        gdft_arena_free(am);
+        return 1;
+    }
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (with_j) {
+        if (blas->set_threads)
+            blas->set_threads(nth);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, naux, dim, 1.0, vecs, dim, b_ov, dim, 0.0, gamma, naux);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, naux, 1.0, gamma, naux, b_ov, dim, 0.0, coul, dim);
+    }
+    if (with_k) {
+        const int64_t lo = cnt * o, lod = cnt * dim;
+        const int par = nth > 1 && naux >= 4;
+        const int pthr = par ? (nth < (int)naux ? nth : (int)naux) : 1;
+        double *dir_parts = par ? gdft_take_zeros((size_t)pthr * (size_t)lod * sizeof(double)) : dir;
+        double *tr_parts = (paired && par) ? gdft_take_zeros((size_t)pthr * (size_t)lod * sizeof(double)) : tr;
+        if (!dir_parts || (paired && !tr_parts)) {
+            if (blas->set_threads && saved > 0)
+                blas->set_threads(saved);
+            gdft_arena_free(am);
+            return 1;
+        }
+        if (blas->set_threads)
+            blas->set_threads(par ? 1 : nth);
+#pragma omp parallel num_threads(pthr) if (par)
+        {
+#ifdef _OPENMP
+            const int tid = par ? omp_get_thread_num() : 0;
+#else
+            const int tid = 0;
+#endif
+            const gdft_mark tm = gdft_arena_mark();
+            double *w_blk = gdft_take((size_t)lod * sizeof(double));
+            double *m_blk = paired ? gdft_take((size_t)(o * lo) * sizeof(double)) : NULL;
+            double *d_loc = dir_parts + (size_t)tid * (size_t)lod;
+            double *t_loc = paired ? tr_parts + (size_t)tid * (size_t)lod : NULL;
+#pragma omp for schedule(static)
+            for (int64_t p = 0; p < naux; p++) {
+                const double *boo_p = b_oo + p * o * o;
+                const double *bvv_p = b_vv + p * v * v;
+                for (int64_t c = 0; c < cnt; c++) {
+                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, boo_p, o, vecs + c * dim, v, 0.0,
+                        w_blk + c * dim, v);
+                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, v, hyb, w_blk + c * dim, v, bvv_p, v, 1.0,
+                        d_loc + c * dim, v);
+                }
+                if (paired) {
+                    const double *bov_p = b_ov + p * o * v;
+                    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, lo, v, 1.0, bov_p, v, vecs, v, 0.0, m_blk, lo);
+                    for (int64_t c = 0; c < cnt; c++)
+                        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, hyb, m_blk + c * o, lo, bov_p, v, 1.0,
+                            t_loc + c * dim, v);
+                }
+            }
+            gdft_arena_free(tm);
+        }
+        if (par) {
+#pragma omp parallel for num_threads(nth) schedule(static) if (lod >= 4096)
+            for (int64_t e = 0; e < lod; e++) {
+                double acc = dir_parts[e];
+                for (int t = 1; t < pthr; t++)
+                    acc += dir_parts[(size_t)t * (size_t)lod + e];
+                dir[e] = acc;
+            }
+            if (paired) {
+#pragma omp parallel for num_threads(nth) schedule(static) if (lod >= 4096)
+                for (int64_t e = 0; e < lod; e++) {
+                    double acc = tr_parts[e];
+                    for (int t = 1; t < pthr; t++)
+                        acc += tr_parts[(size_t)t * (size_t)lod + e];
+                    tr[e] = acc;
+                }
+            }
+        }
+    }
+    if (blas->set_threads && saved > 0)
+        blas->set_threads(saved);
+    const double cx = with_k ? 1.0 : 0.0;
+    if (!paired) {
+        gdft_mo_comb(cnt, dim, nth, gaps, vecs, 2.0, coul, -cx, dir, 0.0, NULL, 0.0, NULL, sum);
+    } else {
+        gdft_mo_comb(cnt, dim, nth, gaps, vecs, 4.0, coul, -cx, dir, -cx, tr, 0.0, NULL, sum);
+        if (diff)
+            gdft_mo_comb(cnt, dim, nth, gaps, vecs, 0.0, NULL, -cx, dir, cx, tr, 0.0, NULL, diff);
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+void gdft_dav_scatter(int64_t cnt, int64_t sub_dim, int64_t full_dim, const int64_t *idx, const double *src, double *dst) {
+    memset(dst, 0, (size_t)(cnt * full_dim) * sizeof(double));
+    for (int64_t c = 0; c < cnt; c++) {
+        const double *restrict s = src + c * sub_dim;
+        double *restrict d = dst + c * full_dim;
+        for (int64_t k = 0; k < sub_dim; k++)
+            d[idx[k]] = s[k];
+    }
+}
+
+void gdft_dav_gather(int64_t cnt, int64_t sub_dim, int64_t full_dim, const int64_t *idx, const double *src, double *dst) {
+    for (int64_t c = 0; c < cnt; c++) {
+        const double *restrict s = src + c * full_dim;
+        double *restrict d = dst + c * sub_dim;
+        for (int64_t k = 0; k < sub_dim; k++)
+            d[k] = s[idx[k]];
+    }
+}
