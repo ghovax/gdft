@@ -543,6 +543,8 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         drv/prop/test_drv_prop
         drv/test_drv_env
         drv/test_drv_fail
+        core/test_v2_opt_api
+        core/test_scaling
     )
     foreach(_tpath ${_gdft_drv_tests})
         get_filename_component(tname "${_tpath}" NAME)

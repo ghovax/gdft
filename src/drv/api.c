@@ -1,5 +1,6 @@
 /* Orthogonal C API defaults, strict upfront validation, and result lifecycle management. */
 #include "gdft/gdft_api.h"
+#include "priv.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -803,4 +804,174 @@ void gdft_wf_res_free(gdft_wf_res *res) {
     }
     free(res->final_xyz);
     memset(res, 0, sizeof(*res));
+}
+
+/* Zero-copy DLPack buffer descriptor for contiguous float64 CPU or GPU tensors. */
+int gdft_api_dlpack_view(void *data, int device_type, int device_id, int ndim, const int64_t *shape,
+    gdft_dlpack_view *out) {
+    if (!data || !shape || !out || ndim < 1 || ndim > 4)
+        return GDFT_ERR_PARAM;
+    if (device_type != GDFT_DL_CPU && device_type != GDFT_DL_CUDA && device_type != GDFT_DL_METAL
+        && device_type != GDFT_DL_ROCM)
+        return GDFT_ERR_PARAM;
+    memset(out, 0, sizeof(*out));
+    out->data = data;
+    out->device_type = device_type;
+    out->device_id = device_id;
+    out->ndim = ndim;
+    out->dtype_code = 2; /* kDLFloat */
+    out->dtype_bits = 64;
+    out->dtype_lanes = 1;
+    int64_t stride = 1;
+    for (int d = ndim - 1; d >= 0; d--) {
+        if (shape[d] < 0)
+            return GDFT_ERR_PARAM;
+        out->shape[d] = shape[d];
+        out->strides[d] = stride;
+        stride *= shape[d];
+    }
+    return GDFT_OK;
+}
+
+/* Exact CPHF-adjoint VJP for differentiable SCF/DFT:
+ * Computes dL/dR = dL_dE * (dE/dR) + Tr(dL_dD * dD/dR) using exact nuclear CPHF response. */
+int gdft_api_scf_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, double *dL_dR) {
+    if (!job || !dL_dR || job->natm <= 0)
+        return GDFT_ERR_NULL;
+    const int natm = job->natm, dof = 3 * natm;
+    memset(dL_dR, 0, (size_t)dof * sizeof(double));
+
+    gdft_job pt = *job;
+    pt.nosymm = 1;
+    if (pt.cphf_conv <= 0.0 || pt.cphf_conv > 1.0e-10)
+        pt.cphf_conv = 1.0e-11;
+    pt.ck = NULL;
+    pt.ck_path = NULL;
+    pt.on_scf = NULL;
+    pt.on_td = NULL;
+
+    gdft_mol m;
+    memset(&m, 0, sizeof(m));
+    if (gdft_mol_init(&m, &pt) != 0)
+        return GDFT_ERR_RUNTIME;
+
+    gdft_grid grid;
+    memset(&grid, 0, sizeof(grid));
+    const int is_dft = (pt.func != NULL);
+    if (is_dft)
+        gdft_grid_init_job(&grid, &m, &pt, 1, pt.nthreads > 0 ? pt.nthreads : 1);
+
+    gdft_wfn w;
+    memset(&w, 0, sizeof(w));
+    gdft_res scf_res;
+    memset(&scf_res, 0, sizeof(scf_res));
+    double mark = now_sec();
+    int rc = gdft_scf_run(&w, &pt, &m, is_dft ? &grid : NULL, NULL, 0, &scf_res, &mark);
+    if (rc != 0 || scf_res.scf_unconv) {
+        gdft_wfn_free(&w, &pt);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        return scf_res.scf_unconv ? GDFT_ERR_NOT_CONVERGED : GDFT_ERR_RUNTIME;
+    }
+
+    int status = GDFT_OK;
+    if (fabs(dL_dE) > 0.0) {
+        double *g_e = calloc((size_t)dof, sizeof(double));
+        if (!g_e) {
+            status = GDFT_ERR_ALLOC;
+        } else {
+            gdft_res gres;
+            memset(&gres, 0, sizeof(gres));
+            gres.grad = g_e;
+            if (gdft_grad_run(&w, &pt, &m, is_dft ? &grid : NULL, &gres, &mark) != 0) {
+                status = GDFT_ERR_RUNTIME;
+            } else {
+                for (int x = 0; x < dof; x++)
+                    dL_dR[x] += dL_dE * g_e[x];
+            }
+            free(g_e);
+        }
+    }
+
+    if (status == GDFT_OK && dL_dD != NULL) {
+        const int64_t n = w.n, nmo = w.nmo;
+        const int ns = m.nspin;
+        const gdft_blas *bl = pt.bl;
+        double *G = malloc((size_t)(n * n) * sizeof(double));
+        double *tmp = malloc((size_t)(n * nmo) * sizeof(double));
+        double *G_mo = malloc((size_t)(nmo * nmo) * sizeof(double));
+        double *hess_buf = calloc((size_t)(dof * dof), sizeof(double));
+        double *dipd_buf = calloc((size_t)(3 * dof), sizeof(double));
+        if (!G || !tmp || !G_mo || !hess_buf || !dipd_buf) {
+            status = GDFT_ERR_ALLOC;
+        } else {
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < n; j++)
+                    G[i * n + j] = 0.5 * (dL_dD[i * n + j] + dL_dD[j * n + i]);
+
+            gdft_freq freq;
+            memset(&freq, 0, sizeof(freq));
+            freq.hess = hess_buf;
+            freq.dipd = dipd_buf;
+            gdft_cphf_nuc nuc;
+            memset(&nuc, 0, sizeof(nuc));
+            if (gdft_hess_run_ext(&w, &pt, &m, is_dft ? &grid : NULL, &freq, &nuc) != 0 || !nuc.u_mo) {
+                status = GDFT_ERR_RUNTIME;
+            } else {
+                const double w_occ = (ns == 1) ? 2.0 : 1.0;
+                for (int s = 0; s < ns; s++) {
+                    const int64_t o = m.nel[s];
+                    const double *Cs = w.C + (size_t)s * (size_t)(n * nmo);
+                    /* G_mo = Cs^T * G * Cs (nmo, nmo) */
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, Cs, nmo, G, n, 0.0, tmp, n);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, n, 1.0, tmp, n, Cs, nmo, 0.0, G_mo, nmo);
+                    for (int x = 0; x < dof; x++) {
+                        const double *ux = nuc.u_mo + ((size_t)s * (size_t)dof + (size_t)x) * (size_t)(nmo * nmo);
+                        double tr = 0.0;
+                        for (int64_t p = 0; p < nmo; p++)
+                            for (int64_t i = 0; i < o; i++)
+                                tr += G_mo[p * nmo + i] * ux[p * nmo + i];
+                        dL_dR[x] += 2.0 * w_occ * tr;
+                    }
+                }
+            }
+            gdft_cphf_nuc_free(&nuc);
+        }
+        free(G), free(tmp), free(G_mo), free(hess_buf), free(dipd_buf);
+    }
+
+    gdft_wfn_free(&w, &pt);
+    if (is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    return status;
+}
+
+/* OpenMP team batch scheduler for concurrent multi-geometry execution. */
+int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_threads, gdft_res *results) {
+    if (!jobs || !results || n_jobs <= 0)
+        return GDFT_ERR_NULL;
+    const int tot = total_threads > 0 ? total_threads : 1;
+    /* Partition total_threads into W disjoint worker teams sitting in the high-efficiency regime. */
+    const int t_opt = (jobs[0].natm < 12) ? 1 : (jobs[0].natm < 35 ? 2 : 4);
+    int W = tot / t_opt;
+    if (W < 1)
+        W = 1;
+    if (W > n_jobs)
+        W = n_jobs;
+    const int t_per = (tot / W) > 0 ? (tot / W) : 1;
+    int fail = 0;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(W) reduction(| : fail)
+    for (int i = 0; i < n_jobs; i++) {
+        gdft_job pt = jobs[i];
+        pt.nthreads = t_per;
+        pt.ck = NULL;
+        pt.ck_path = NULL;
+        pt.on_scf = NULL;
+        pt.on_td = NULL;
+        if (gdft_job_run(&pt, task, NULL, &results[i]) != 0 || results[i].scf_unconv)
+            fail = 1;
+    }
+    return fail ? GDFT_ERR_RUNTIME : GDFT_OK;
 }

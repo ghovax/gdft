@@ -9,6 +9,7 @@ duck-typed protocols.
 
 from __future__ import annotations
 
+import ctypes
 import io
 import json
 from collections.abc import Callable
@@ -16,8 +17,9 @@ from typing import Any
 
 import numpy as np
 
+from . import _ffi as ffi
 from . import dft, g16, geomopt, pgauss, qcschema, scf, tools
-from ._bridge import ANG_PER_BOHR, BOHR_PER_ANG, ELEMENTS, HARTREE_TO_EV
+from ._bridge import ANG_PER_BOHR, BOHR_PER_ANG, ELEMENTS, HARTREE_TO_EV, require_lib_g16, require_lib_gdft
 from .ase import GDFTCalculator
 from .errors import GDFTValidationError
 from .gto import Mole
@@ -1374,9 +1376,270 @@ def to_molden(mf: _SCFBase, *, title: str = "gdft") -> str:
     return tools.molden_string(mf.mol, mo_c, mo_energy=mo_e, mo_occ=mo_o, title=title)
 
 
+# Zero-Copy DLPack (CPU & GPU), Differentiable SCF VJP, and Multi-Geometry Batch Scheduler
+
+
+class _DLDevice(ctypes.Structure):
+    _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
+
+
+class _DLDataType(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint8),
+        ("bits", ctypes.c_uint8),
+        ("lanes", ctypes.c_uint16),
+    ]
+
+
+class _DLTensor(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device", _DLDevice),
+        ("ndim", ctypes.c_int32),
+        ("dtype", _DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+class _DLManagedTensor(ctypes.Structure):
+    pass
+
+
+_DL_DELETER = ctypes.CFUNCTYPE(None, ctypes.POINTER(_DLManagedTensor))
+_DLManagedTensor._fields_ = [
+    ("dl_tensor", _DLTensor),
+    ("manager_ctx", ctypes.c_void_p),
+    ("deleter", _DL_DELETER),
+]
+
+_PYCAPSULE_NEW = ctypes.pythonapi.PyCapsule_New
+_PYCAPSULE_NEW.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+_PYCAPSULE_NEW.restype = ctypes.py_object
+
+_DLPACK_LIVE: dict[int, tuple[Any, ...]] = {}
+
+
+def _dlpack_deleter(ptr: Any) -> None:
+    if ptr:
+        ctx_id = ptr.contents.manager_ctx
+        if ctx_id is not None:
+            _DLPACK_LIVE.pop(int(ctx_id), None)
+
+
+_DL_DELETER_CB = _DL_DELETER(_dlpack_deleter)
+
+
+class GDFTDLPackTensor:
+    """Zero-copy DLPack view over a contiguous C11 CPU or GPU float64 buffer."""
+
+    def __init__(
+        self,
+        owner: Any,
+        data_ptr: int,
+        shape: tuple[int, ...],
+        *,
+        device_type: int = 1,
+        device_id: int = 0,
+    ) -> None:
+        if len(shape) < 1 or len(shape) > 4:
+            raise GDFTValidationError("DLPack tensor ndim must be in 1..4", field="shape")
+        c_shape = (ctypes.c_int64 * len(shape))(*shape)
+        view = ffi.gdft_dlpack_view()
+        rc = require_lib_gdft().gdft_api_dlpack_view(
+            ctypes.c_void_p(int(data_ptr)),
+            int(device_type),
+            int(device_id),
+            len(shape),
+            c_shape,
+            ctypes.byref(view),
+        )
+        if rc != 0:
+            raise GDFTValidationError(f"gdft_api_dlpack_view failed (rc={rc})", field="dlpack")
+        self._owner = owner
+        self._view = view
+        self.shape = tuple(int(view.shape[i]) for i in range(view.ndim))
+        self.strides = tuple(int(view.strides[i]) for i in range(view.ndim))
+        self.data_ptr = int(data_ptr)
+        self.device_type = int(view.device_type)
+        self.device_id = int(view.device_id)
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return (self.device_type, self.device_id)
+
+    def __dlpack__(self, *, stream: Any = None) -> Any:
+        del stream
+        ndim = len(self.shape)
+        c_shape = (ctypes.c_int64 * ndim)(*self.shape)
+        c_strides = (ctypes.c_int64 * ndim)(*self.strides)
+        managed = _DLManagedTensor()
+        managed.dl_tensor.data = ctypes.c_void_p(self.data_ptr)
+        managed.dl_tensor.device = _DLDevice(self.device_type, self.device_id)
+        managed.dl_tensor.ndim = ndim
+        managed.dl_tensor.dtype = _DLDataType(2, 64, 1)
+        managed.dl_tensor.shape = c_shape
+        managed.dl_tensor.strides = c_strides
+        managed.dl_tensor.byte_offset = 0
+        ctx_id = id(managed)
+        managed.manager_ctx = ctypes.c_void_p(ctx_id)
+        managed.deleter = _DL_DELETER_CB
+        _DLPACK_LIVE[ctx_id] = (self._owner, managed, c_shape, c_strides)
+        return _PYCAPSULE_NEW(ctypes.byref(managed), b"dltensor", None)
+
+
+def as_dlpack(
+    array_or_ptr: np.ndarray | int,
+    *,
+    device_type: int = 1,
+    device_id: int = 0,
+    shape: tuple[int, ...] | None = None,
+) -> GDFTDLPackTensor:
+    """Wrap a C-contiguous float64 NumPy array or raw CPU/GPU pointer as a zero-copy DLPack tensor."""
+    if isinstance(array_or_ptr, np.ndarray):
+        arr = np.ascontiguousarray(array_or_ptr, dtype=np.float64)
+        return GDFTDLPackTensor(
+            arr,
+            int(arr.__array_interface__["data"][0]),
+            tuple(arr.shape),
+            device_type=device_type,
+            device_id=device_id,
+        )
+    if shape is None:
+        raise GDFTValidationError("shape is required when wrapping a raw pointer", field="shape")
+    return GDFTDLPackTensor(
+        None,
+        int(array_or_ptr),
+        tuple(shape),
+        device_type=device_type,
+        device_id=device_id,
+    )
+
+
+def _mf_to_gjf_text(mf: _SCFBase) -> str:
+    """Format a Mole + SCF/DFT object as an in-memory Gaussian route string for C11 gdft_job setup."""
+    mol = mf.mol
+    xc = getattr(mf, "xc", None)
+    method = xc if xc else "hf"
+    if getattr(mf, "_method_kind", 0) in (1, 4):
+        method = f"u{method}"
+    basis = mol.basis if isinstance(mol.basis, str) else "sto-3g"
+    scf_kw = " scf=verytight" if getattr(mf, "conv_tol", 0.0) and float(mf.conv_tol) <= 1e-10 else ""
+    lines = [f"# {method}/{basis} nosymm{scf_kw}", "", "gdft", "", f"{mol.charge} {mol.spin + 1}"]
+    coords_ang = mol.atom_coords(unit="Angstrom")
+    for i in range(mol.natm):
+        sym = mol.atom_symbol(i)
+        x, y, z = coords_ang[i]
+        lines.append(f"{sym} {x:.12f} {y:.12f} {z:.12f}")
+    lines.extend(["", ""])
+    return "\n".join(lines)
+
+
+def _init_c_job_from_mf(mf: _SCFBase, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
+    """Build a C11 gdft_job backed by libgdft_g16 from a Python SCF/DFT object (strictly in memory)."""
+    lib_g16 = require_lib_g16()
+    text = _mf_to_gjf_text(mf).encode("utf-8")
+    buf = ctypes.create_string_buffer(text)
+    cur = ctypes.c_char_p(ctypes.addressof(buf))
+    inp = ffi.gjf_job()
+    err = ctypes.create_string_buffer(256)
+    rc = lib_g16.gjf_next(ctypes.byref(cur), ctypes.byref(inp), err, 256)
+    if rc != 1:
+        raise GDFTValidationError(f"failed to build in-memory job: {err.value.decode()}", field="mf")
+    func = lib_g16.g16_func_open(inp.func)
+    if not func:
+        raise GDFTValidationError("failed to open XC/HF functional handle", field="xc")
+    job = ffi.gdft_job()
+    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, int(nthreads), err, 256)
+    if rc2 != 0:
+        lib_g16.g16_func_close(func)
+        raise GDFTValidationError(f"g16_job_init failed: {err.value.decode()}", field="mf")
+    return job, inp, func, buf
+
+
+def scf_vjp(
+    mf: _SCFBase,
+    *,
+    dL_dE: float = 0.0,
+    dL_dD: np.ndarray | None = None,
+    nthreads: int = 1,
+) -> np.ndarray:
+    """Exact CPHF-adjoint vector-Jacobian product dL/dR (natm, 3) via C11 gdft_api_scf_vjp."""
+    mf.validate()
+    lib = require_lib_gdft()
+    lib_g16 = require_lib_g16()
+    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nthreads)
+    try:
+        natm = mf.mol.natm
+        out = np.zeros((natm, 3), dtype=np.float64)
+        dD_ptr = None
+        dD_arr = None
+        if dL_dD is not None:
+            dD_arr = np.ascontiguousarray(dL_dD, dtype=np.float64)
+            dD_ptr = dD_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        rc = lib.gdft_api_scf_vjp(
+            ctypes.byref(job),
+            ctypes.c_double(float(dL_dE)),
+            dD_ptr,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        if rc != 0:
+            raise GDFTValidationError(f"gdft_api_scf_vjp failed (rc={rc})", field="scf_vjp")
+        return out
+    finally:
+        lib_g16.g16_func_close(func)
+
+
+def batch_run(
+    mfs: list[_SCFBase],
+    *,
+    task: str = "sp",
+    total_threads: int = 4,
+) -> list[dict[str, Any]]:
+    """Run a batch of SCF/DFT jobs concurrently via C11 gdft_api_batch_run OpenMP teams."""
+    if not mfs:
+        return []
+    task_code = 0 if task == "sp" else 1  # GDFT_SP=0, GDFT_FORCE=1
+    lib = require_lib_gdft()
+    lib_g16 = require_lib_g16()
+    n = len(mfs)
+    jobs = (ffi.gdft_job * n)()
+    results = (ffi.gdft_res * n)()
+    grads = [np.zeros((m.mol.natm, 3), dtype=np.float64) for m in mfs]
+    keepers: list[tuple[Any, Any, Any]] = []
+    try:
+        for i, mf in enumerate(mfs):
+            mf.validate()
+            j, inp, func, buf = _init_c_job_from_mf(mf, nthreads=1)
+            jobs[i] = j
+            if task_code == 1:
+                results[i].grad = grads[i].ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            keepers.append((inp, func, buf))
+        rc = lib.gdft_api_batch_run(jobs, n, int(task_code), int(total_threads), results)
+        if rc != 0:
+            raise GDFTValidationError(f"gdft_api_batch_run failed (rc={rc})", field="batch_run")
+        out: list[dict[str, Any]] = []
+        for i in range(n):
+            item: dict[str, Any] = {
+                "e_tot": float(results[i].energy),
+                "iters": int(results[i].iters),
+                "converged": not bool(results[i].scf_unconv),
+            }
+            if task_code == 1:
+                item["grad"] = grads[i].copy()
+            out.append(item)
+        return out
+    finally:
+        for _inp, func, _buf in keepers:
+            lib_g16.g16_func_close(func)
+
+
 __all__ = [
+    "GDFTDLPackTensor",
     "QCEngineHarness",
+    "as_dlpack",
     "ase_calculator",
+    "batch_run",
     "from_ase",
     "from_fchk",
     "from_hdf5_bytes",
@@ -1391,6 +1654,7 @@ __all__ = [
     "from_sdf",
     "from_xyz",
     "jax_energy_and_grad",
+    "scf_vjp",
     "scipy_objective",
     "to_ase",
     "to_cclib",

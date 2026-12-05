@@ -32,6 +32,8 @@ int gdft_ic_init(int natm, const int *z, const double *x, gdft_ic **out);
 /* Values q (nq) and, when b is not null, the Wilson matrix b (nq, 3 natm). */
 void gdft_ic_bmat_tric(const gdft_ic *ic, const gdft_tric *tr, int nq, int natm, const double *x, double *q, double *b);
 void gdft_ic_bmat(const gdft_ic *ic, int nq, int natm, const double *x, double *q, double *b);
+#include "../../../include/gdft/gdft_geom.h"
+int gdft_ic_bmat_tric_csr(const gdft_ic *ic, const gdft_tric *tr, int nq, int natm, const double *x, double *q, gdft_csr *B_csr);
 /* d = qa - qb with torsions wrapped into (-pi, pi]. */
 void gdft_ic_dq(const gdft_ic *ic, int nq, const double *qa, const double *qb, double *d);
 /* Non-zero when an angle turned linear, a linear bend opened, or a TRIC fragment rotated > ~60 deg. */
