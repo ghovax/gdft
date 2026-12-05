@@ -9,11 +9,19 @@
 
 void gdft_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, float alpha,
     const float *a, int64_t lda, const float *b, int64_t ldb, float beta, float *c, int64_t ldc);
+#ifdef __EMSCRIPTEN__
+__attribute__((weak)) int gdft_webgpu_dgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc);
+#endif
 
 static void _dgemm(int order, int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
     GDFT_COUNTER("flops", 2.0 * (double)m * (double)n * (double)(k > 0 ? k : 0));
     const int row = order == ROW_MAJOR, tA = ta != NO_TRANS, tB = tb != NO_TRANS;
+#ifdef __EMSCRIPTEN__
+    if (row && gdft_webgpu_dgemm && gdft_webgpu_dgemm(tA, tB, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc))
+        return;
+#endif
     if (row && !tB) {
         for (int64_t i = 0; i < m; i++) {
             double *__restrict ci = c + i * ldc;
@@ -68,6 +76,10 @@ static void _dsyrk(int order, int uplo, int trans, int64_t n, int64_t k, double 
     const double *a, int64_t lda, double beta, double *c, int64_t ldc) {
     GDFT_COUNTER("flops", (double)n * (double)n * (double)(k > 0 ? k : 0));
     const int row = order == ROW_MAJOR, t = trans != NO_TRANS, up = uplo == UPPER;
+#ifdef __EMSCRIPTEN__
+    if (row && gdft_webgpu_dgemm && gdft_webgpu_dgemm(t, !t, n, n, k, alpha, a, lda, a, lda, beta, c, ldc))
+        return;
+#endif
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = up ? i : 0; j < (up ? n : i + 1); j++) {
             double s = 0.0;

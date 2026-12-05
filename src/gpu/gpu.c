@@ -87,6 +87,13 @@ int gdft_gpu_available(int backend) {
         return 0;
 #endif
     }
+    if (backend == GDFT_GPU_BACKEND_WEBGPU) {
+#ifdef GDFT_GPU_WEBGPU
+        return gdft_gpu_webgpu_available();
+#else
+        return 0;
+#endif
+    }
     if (backend == GDFT_GPU_BACKEND_AUTO) {
 #ifdef GDFT_GPU_METAL
         if (gdft_gpu_metal_available())
@@ -98,6 +105,10 @@ int gdft_gpu_available(int backend) {
 #endif
 #ifdef GDFT_GPU_HIP
         if (gdft_gpu_hip_available())
+            return 1;
+#endif
+#ifdef GDFT_GPU_WEBGPU
+        if (gdft_gpu_webgpu_available())
             return 1;
 #endif
         return 0;
@@ -129,6 +140,13 @@ static const gdft_gpu_ops *select_ops(int backend) {
         return NULL;
 #endif
     }
+    if (backend == GDFT_GPU_BACKEND_WEBGPU) {
+#ifdef GDFT_GPU_WEBGPU
+        return gdft_gpu_webgpu_available() ? gdft_gpu_webgpu_ops() : NULL;
+#else
+        return NULL;
+#endif
+    }
     if (backend == GDFT_GPU_BACKEND_AUTO) {
 #ifdef GDFT_GPU_METAL
         if (gdft_gpu_metal_available())
@@ -141,6 +159,10 @@ static const gdft_gpu_ops *select_ops(int backend) {
 #ifdef GDFT_GPU_HIP
         if (gdft_gpu_hip_available())
             return gdft_gpu_hip_ops();
+#endif
+#ifdef GDFT_GPU_WEBGPU
+        if (gdft_gpu_webgpu_available())
+            return gdft_gpu_webgpu_ops();
 #endif
         return gdft_gpu_none_ops();
     }

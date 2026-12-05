@@ -56,3 +56,7 @@ int gdft_gpu_cuda_available(void);
 const gdft_gpu_ops *gdft_gpu_hip_ops(void);
 int gdft_gpu_hip_available(void);
 #endif
+#ifdef GDFT_GPU_WEBGPU
+const gdft_gpu_ops *gdft_gpu_webgpu_ops(void);
+int gdft_gpu_webgpu_available(void);
+#endif

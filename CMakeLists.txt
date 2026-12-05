@@ -47,10 +47,20 @@ target_include_directories(gdft
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft"
 )
 
-# Optional GPU backend (Metal on Apple Silicon, CUDA on NVIDIA, HIP on AMD, CPU fallback otherwise)
-set(GDFT_GPU "AUTO" CACHE STRING "GPU backend: AUTO, METAL, CUDA, HIP, or OFF")
+# Optional GPU backend (Metal on Apple Silicon, CUDA on NVIDIA, HIP on AMD, WebGPU in WASM, CPU fallback otherwise)
+set(GDFT_GPU "AUTO" CACHE STRING "GPU backend: AUTO, METAL, CUDA, HIP, WEBGPU, or OFF")
 set(GDFT_GPU_LIBS "")
-if(NOT EMSCRIPTEN AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI" AND NOT GDFT_GPU STREQUAL "OFF")
+if(EMSCRIPTEN AND NOT GDFT_GPU STREQUAL "OFF" AND (GDFT_GPU STREQUAL "AUTO" OR GDFT_GPU STREQUAL "WEBGPU"))
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/kernels.wgsl")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/kernels.wgsl" _gdft_wgsl_hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _gdft_wgsl_bytes "${_gdft_wgsl_hex}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gdft_wgsl_src.h"
+        "static const char GDFT_WGSL_KERNEL_SRC[] = { ${_gdft_wgsl_bytes} 0x00 };
+")
+    target_include_directories(gdft PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(gdft PUBLIC GDFT_GPU_WEBGPU)
+    message(STATUS "gdft GPU backend: WebGPU (WGSL compute shaders)")
+elseif(NOT EMSCRIPTEN AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI" AND NOT GDFT_GPU STREQUAL "OFF")
     if(APPLE AND (GDFT_GPU STREQUAL "AUTO" OR GDFT_GPU STREQUAL "METAL"))
         enable_language(OBJC)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/kernels.metal")
@@ -171,6 +181,11 @@ if(EMSCRIPTEN)
                         COMMAND_ERROR_IS_FATAL ANY)
     endif()
     target_compile_options(gdft PUBLIC -fopenmp -pthread)
+    # Work around LLVM 22 wasm64 + -fopenmp emitGlobalVariable crash in src/analysis/diel.c
+    set_source_files_properties(
+        src/analysis/diel.c src/drv/mp2/mp2.c src/drv/mp2/hess.c src/drv/pbc.c
+        src/drv/td/resp.c src/integrals/dfhess.c src/xc/xc.c
+        PROPERTIES COMPILE_OPTIONS "-fno-openmp")
     target_link_libraries(gdft PUBLIC "${GDFT_WASM_OMP}")
     target_link_options(gdft PUBLIC -pthread)
 else()
@@ -380,6 +395,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     if(EMSCRIPTEN)
         add_executable(gdft_g16_wasm "app/g16/wasm_main.c")
         set_target_properties(gdft_g16_wasm PROPERTIES OUTPUT_NAME gdft_g16 SUFFIX ".mjs")
+        set_property(TARGET gdft_g16_wasm APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/webgpu_pre.js")
         target_link_libraries(gdft_g16_wasm PRIVATE gdft_app m)
         target_link_options(gdft_g16_wasm PRIVATE
             -O3 -msimd128 -mrelaxed-simd
@@ -390,8 +406,9 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
             -pthread -sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency -sENVIRONMENT=web,worker,node
             # a refused allocation is reported by size (wasm_main.c)
             -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign
-            "-sEXPORTED_FUNCTIONS=['_rw_g16_start','_rw_g16_step','_rw_g16_free']"
+            "-sEXPORTED_FUNCTIONS=['_rw_g16_start','_rw_g16_step','_rw_g16_free','_rw_g16_set_device','_rw_g16_gpu_selftest']"
             "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap']"
+            --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/webgpu_pre.js"
             --embed-file "${CMAKE_CURRENT_SOURCE_DIR}/basis@/basis"
         )
     else()
