@@ -479,6 +479,30 @@ static void t_drv_cosx_pbc3d(const g16_func *f) {
     }
 }
 
+static void t_drv_sap_trah(g16_func *f) {
+    /* TRAH second-order SCF on stretched H2 (3.5 A) and triplet O2 */
+    const char *CASES[2] = {
+        "# uhf/6-31g scf=qc guess=mix\n\nstretched_h2\n\n0 1\nH 0 0 0\nH 0 0 3.5\n\n",
+        "# ub3lyp/6-31g scf=qc\n\no2_triplet\n\n0 3\nO 0 0 -0.605\nO 0 0 0.605\n\n"
+    };
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    for (int k = 0; k < 2; k++) {
+        const char *cur = CASES[k];
+        gjf_job in;
+        ASSERT_EQ(gjf_next(&cur, &in, ERR, sizeof(ERR)), 1);
+        gdft_job job;
+        ASSERT_EQ(g16_job_init(&job, &in, k == 0 ? hf : f, 2, ERR, sizeof(ERR)), 0);
+        job.scf_qc = 1;
+        gdft_res res = { 0 };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_SP, NULL, &res), 0);
+        ASSERT_TRUE(isfinite(res.energy) && res.energy < 0.0);
+        ASSERT_TRUE(res.iters > 0 && res.iters <= 40);
+    }
+    g16_func_close(hf);
+    printf("sap_trah: stretched H2 and triplet O2 TRAH-SCF passed\n");
+}
+
 int main(void) {
     t_drv_bxc();
     g16_func *f = g16_func_open(GJF_B3LYP);
@@ -495,6 +519,7 @@ int main(void) {
     t_drv_rohf_dfit();
     t_drv_scf_suite();
     t_drv_cosx_pbc3d(f);
+    t_drv_sap_trah(f);
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

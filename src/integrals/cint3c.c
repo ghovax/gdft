@@ -1076,15 +1076,16 @@ static int int3c2e_pair_core(double *restrict out, const gdft_3c_pair_t *restric
                                 for (int kc_c = 0; kc_c < nck_c; kc_c++) {
                                     const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
                                     const float64x2_t ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
-                                    float64x2_t dx = vmulq_f64(two_a, I[0][ax + 1][bx][cx]);
+                                    const float64x2_t neg_two_a = vnegq_f64(two_a);
+                                    float64x2_t dx = vmulq_f64(neg_two_a, I[0][ax + 1][bx][cx]);
                                     if (ax > 0)
-                                        dx = vfmsq_f64(dx, vdupq_n_f64((double)ax), I[0][ax - 1][bx][cx]);
-                                    float64x2_t dy = vmulq_f64(two_a, I[1][ay + 1][by][cy]);
+                                        dx = vfmaq_f64(dx, vdupq_n_f64((double)ax), I[0][ax - 1][bx][cx]);
+                                    float64x2_t dy = vmulq_f64(neg_two_a, I[1][ay + 1][by][cy]);
                                     if (ay > 0)
-                                        dy = vfmsq_f64(dy, vdupq_n_f64((double)ay), I[1][ay - 1][by][cy]);
-                                    float64x2_t dz = vmulq_f64(two_a, I[2][az + 1][bz][cz]);
+                                        dy = vfmaq_f64(dy, vdupq_n_f64((double)ay), I[1][ay - 1][by][cy]);
+                                    float64x2_t dz = vmulq_f64(neg_two_a, I[2][az + 1][bz][cz]);
                                     if (az > 0)
-                                        dz = vfmsq_f64(dz, vdupq_n_f64((double)az), I[2][az - 1][bz][cz]);
+                                        dz = vfmaq_f64(dz, vdupq_n_f64((double)az), I[2][az - 1][bz][cz]);
                                     cart2[off + kc_c] = vfmaq_f64(cart2[off + kc_c], w, vmulq_f64(dx, vmulq_f64(iy, iz)));
                                     cart2[blk_cart + off + kc_c] = vfmaq_f64(cart2[blk_cart + off + kc_c], w, vmulq_f64(ix, vmulq_f64(dy, iz)));
                                     cart2[2 * blk_cart + off + kc_c] = vfmaq_f64(cart2[2 * blk_cart + off + kc_c], w, vmulq_f64(ix, vmulq_f64(iy, dz)));
@@ -1147,9 +1148,9 @@ static int int3c2e_pair_core(double *restrict out, const gdft_3c_pair_t *restric
                                 for (int kc_c = 0; kc_c < nck_c; kc_c++) {
                                     const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
                                     const double ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
-                                    const double dx = two_a * I[0][ax + 1][bx][cx] - (ax > 0 ? ax * I[0][ax - 1][bx][cx] : 0.0);
-                                    const double dy = two_a * I[1][ay + 1][by][cy] - (ay > 0 ? ay * I[1][ay - 1][by][cy] : 0.0);
-                                    const double dz = two_a * I[2][az + 1][bz][cz] - (az > 0 ? az * I[2][az - 1][bz][cz] : 0.0);
+                                    const double dx = -two_a * I[0][ax + 1][bx][cx] + (ax > 0 ? ax * I[0][ax - 1][bx][cx] : 0.0);
+                                    const double dy = -two_a * I[1][ay + 1][by][cy] + (ay > 0 ? ay * I[1][ay - 1][by][cy] : 0.0);
+                                    const double dz = -two_a * I[2][az + 1][bz][cz] + (az > 0 ? az * I[2][az - 1][bz][cz] : 0.0);
                                     dst[kc_c] += w * dx * iy * iz;
                                     dy_dst[kc_c] += w * ix * dy * iz;
                                     dz_dst[kc_c] += w * ix * iy * dz;

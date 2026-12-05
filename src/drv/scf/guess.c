@@ -188,3 +188,94 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
         free(atom_d[z]);
     return status;
 }
+
+/* Superposition of Atomic Potentials (SAP) initial guess (Lehtola, JCTC 2019):
+ * evaluates analytical Salvat-Moliere atomic effective potentials V_A^eff(r) = -Z_A/r * phi(r/a_A)
+ * on a coarse molecular grid, projects V_sap into the AO basis in O(N), and diagonalizes T + V_sap. */
+static inline double sap_atom_pot(int z, double r) {
+    if (z <= 0)
+        return 0.0;
+    const double rc = r > 1e-8 ? r : 1e-8;
+    if (z == 1)
+        return -(1.0 / rc + 1.0) * exp(-2.0 * rc);
+    if (z == 2) {
+        const double x = 1.6875 * rc;
+        return -2.0 * (1.0 / rc + 0.84375) * exp(-2.0 * x);
+    }
+    const double a_tf = 0.88534138 * pow((double)z, -1.0 / 3.0);
+    const double x = rc / a_tf;
+    const double phi = 0.35 * exp(-0.3 * x) + 0.55 * exp(-1.2 * x) + 0.10 * exp(-6.0 * x);
+    return -((double)z / rc) * phi;
+}
+
+int gdft_sap_guess(const gdft_mol *m, const gdft_job *job, const double *T_d, const double *X_d,
+    int64_t nmo, double *D_d) {
+    if (!m || !job || !T_d || !X_d || !D_d || nmo <= 0)
+        return -1;
+    const gdft_blas *bl = job->bl;
+    const int64_t n = m->nao, nn = n * n;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    gdft_grid grid = { 0 };
+    gdft_grid_cosx_init(&grid, m, nth);
+    const int64_t np = grid.xc_grid.blks ? grid.xc_grid.blks[grid.xc_grid.nblk] : 0;
+    if (np <= 0) {
+        gdft_grid_free(&grid);
+        return -1;
+    }
+    double *vpot_g = malloc((size_t)np * sizeof(double));
+    double *V_sap = calloc((size_t)nn, sizeof(double));
+    double *H_sap = malloc((size_t)nn * sizeof(double));
+    double *C_sap = malloc((size_t)(n * nmo) * sizeof(double));
+    double *eps_sap = malloc((size_t)nmo * sizeof(double));
+    double *fac = malloc((size_t)(n * nmo) * sizeof(double));
+    int status = (!vpot_g || !V_sap || !H_sap || !C_sap || !eps_sap || !fac) ? -1 : 0;
+    if (!status) {
+        const double *pts = grid.pts;
+        const int natm = m->natm;
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && np > 1024)
+        for (int64_t p = 0; p < np; p++) {
+            const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+            double v = 0.0;
+            for (int a = 0; a < natm; a++) {
+                const double dx = px - m->xyz_f[3 * a + 0];
+                const double dy = py - m->xyz_f[3 * a + 1];
+                const double dz = pz - m->xyz_f[3 * a + 2];
+                const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                v += sap_atom_pot(m->z[a], r);
+            }
+            vpot_g[p] = v;
+        }
+        status = gdft_xc_integrate(&m->xc_basis, &grid.xc_grid, bl, 1, 0, vpot_g, nth, V_sap);
+    }
+    if (!status) {
+        for (int64_t e = 0; e < nn; e++)
+            H_sap[e] = T_d[e] + V_sap[e];
+        status = gdft_scf_diag_d(bl, 1, n, nmo, H_sap, X_d, C_sap, eps_sap);
+    }
+    if (!status) {
+        const int64_t nocc_a = m->nel[0];
+        const int64_t nocc_b = m->nspin == 1 ? m->nel[0] : m->nel[1];
+        const int64_t max_occ = nocc_a > nocc_b ? nocc_a : nocc_b;
+        int64_t *idx = malloc((size_t)(max_occ > 0 ? max_occ : 1) * sizeof(int64_t));
+        double *wt = malloc((size_t)(max_occ > 0 ? max_occ : 1) * sizeof(double));
+        if (!idx || !wt) {
+            status = -1;
+        } else {
+            for (int64_t i = 0; i < max_occ; i++) {
+                idx[i] = i;
+                wt[i] = (i < nocc_a && i < nocc_b) ? sqrt(2.0) : 1.0;
+            }
+            gdft_scf_dens_d(bl, n, nmo, max_occ, C_sap, idx, wt, fac, D_d);
+        }
+        free(idx);
+        free(wt);
+    }
+    free(vpot_g);
+    free(V_sap);
+    free(H_sap);
+    free(C_sap);
+    free(eps_sap);
+    free(fac);
+    gdft_grid_free(&grid);
+    return status;
+}
