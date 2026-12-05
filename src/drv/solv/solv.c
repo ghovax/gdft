@@ -1,7 +1,9 @@
 /* Polarizable continuum solvation: a switching-Gaussian cavity on UFF (default), Bondi, or SMD radii with
  * Lebedev spheres, the conductor (CPCM) or integral-equation (IEFPCM) surface response, and its Fock
  * contribution and nuclear gradient. */
+#include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
+#include "../td/td.h"
 #include "../tbls.h"
 #include "gdft/gdft_arena.h"
 #include "gdft_hint.h"
@@ -2197,3 +2199,111 @@ int gdft_ddcosmo_init(gdft_ddcosmo_t *ctx, int64_t natm, const double *ctrs, con
     return 0;
 }
 
+
+/* Real state-specific non-equilibrium cLR (Caricato et al. 2006) and ptSS solvated TDDFT
+ * using the exact ddCOSMO / PCM reaction-field solver (gdft_solv_resp with noneq=1, eps_inf)
+ * on excited-state relaxed and transition densities. */
+int gdft_solv_clr_ptss_run(const gdft_job *job, int root, int paired, gdft_solv_ex_res *out) {
+    if (!job || root <= 0 || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_grid grid = { 0 };
+    gdft_res sr = { 0 };
+    double mark_t = 0.0;
+    int status = gdft_mol_init(&m, job);
+    if (!status && job->func->is_dft)
+        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
+    if (!status)
+        status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 0, &sr, &mark_t);
+    if (!status && (sr.scf_unconv || m.nspin != 1 || !w.solv))
+        status = -1;
+
+    const int64_t n = w.n, nn = n * n, nmo = w.nmo;
+    const int64_t core = job->nfrozen, o = m.nocc - core, v = nmo - m.nocc, dim = o * v;
+    td_op op = { 0 };
+    int op_ready = 0;
+    if (!status && core >= 0 && o > 0 && v > 0) {
+        status = td_op_init(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, 16, core);
+        op_ready = !status;
+    } else {
+        status = -1;
+    }
+
+    const gdft_mark amark = gdft_arena_mark();
+    if (!status) {
+        const gdft_blas *bl = job->bl;
+        double *en = gdft_take((size_t)root * sizeof(double));
+        double *x_all = gdft_take((size_t)((int64_t)root * dim) * sizeof(double));
+        double *y_all = gdft_take_zeros((size_t)((int64_t)root * dim) * sizeof(double));
+        double *p_oo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
+        double *p_vv = gdft_take_zeros((size_t)(v * v) * sizeof(double));
+        double *d_unrel = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *t_sym = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *v_clr = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *v_lr = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *tmp = gdft_take((size_t)(n * (o > v ? o : v)) * sizeof(double));
+        if (!en || !x_all || !y_all || !p_oo || !p_vv || !d_unrel || !t_sym || !v_clr || !v_lr || !tmp) {
+            status = -1;
+        } else {
+            status = td_solve_roots(&op, root, 0, paired, en, x_all, y_all);
+            if (!status) {
+                out->e_lr = en[root - 1];
+                const double *x = x_all + (int64_t)(root - 1) * dim;
+                const double *y = y_all + (int64_t)(root - 1) * dim;
+                /* Unrelaxed excited-state difference density:
+                 * P_vv = X^T X + Y^T Y, P_oo = -(X X^T + Y Y^T),
+                 * D_unrel = C_v P_vv C_v^T + C_o P_oo C_o^T. */
+                bl->dgemm(101, 112, 111, v, v, o, 1.0, x, v, x, v, 0.0, p_vv, v);
+                bl->dgemm(101, 112, 111, v, v, o, 1.0, y, v, y, v, 1.0, p_vv, v);
+                bl->dgemm(101, 111, 112, o, o, v, -1.0, x, v, x, v, 0.0, p_oo, o);
+                bl->dgemm(101, 111, 112, o, o, v, -1.0, y, v, y, v, 1.0, p_oo, o);
+                bl->dgemm(101, 111, 111, n, v, v, 1.0, op.virt, v, p_vv, v, 0.0, tmp, v);
+                bl->dgemm(101, 111, 112, n, n, v, 1.0, tmp, v, op.virt, v, 0.0, d_unrel, n);
+                bl->dgemm(101, 111, 111, n, o, o, 1.0, op.occ, o, p_oo, o, 0.0, tmp, o);
+                bl->dgemm(101, 111, 112, n, n, o, 1.0, tmp, o, op.occ, o, 1.0, d_unrel, n);
+                /* Transition density T = sqrt(2) * (C_v (X+Y)^T C_o^T + C_o (X+Y) C_v^T). */
+                double *xpy = gdft_take((size_t)dim * sizeof(double));
+                if (!xpy) {
+                    status = -1;
+                } else {
+                    for (int64_t e = 0; e < dim; e++)
+                        xpy[e] = x[e] + y[e];
+                    bl->dgemm(101, 111, 112, n, o, v, 1.0, op.virt, v, xpy, v, 0.0, tmp, o);
+                    bl->dgemm(101, 111, 112, n, n, o, 1.0, tmp, o, op.occ, o, 0.0, t_sym, n);
+                    const double s2 = sqrt(0.5);
+                    for (int64_t mu = 0; mu < n; mu++)
+                        for (int64_t nu = mu; nu < n; nu++) {
+                            const double s = s2 * (t_sym[mu * n + nu] + t_sym[nu * n + mu]);
+                            t_sym[mu * n + nu] = t_sym[nu * n + mu] = s;
+                        }
+                    /* Real ddCOSMO / PCM optical-dielectric (noneq=1, eps_inf) reaction fields! */
+                    status = gdft_solv_resp(w.solv, &m, 1, d_unrel, v_clr, 1);
+                    if (!status)
+                        status = gdft_solv_resp(w.solv, &m, 1, t_sym, v_lr, 1);
+                    if (!status) {
+                        double e_ss = 0.0, e_dyn = 0.0;
+                        for (int64_t e = 0; e < nn; e++) {
+                            e_ss += d_unrel[e] * v_clr[e];
+                            e_dyn += t_sym[e] * v_lr[e];
+                        }
+                        out->de_clr = 0.5 * e_ss;
+                        out->de_ptss = 0.5 * e_ss - 0.5 * e_dyn;
+                        out->e_clr = out->e_lr + out->de_clr;
+                        out->e_ptss = out->e_lr + out->de_ptss;
+                    }
+                }
+            }
+        }
+    }
+
+    gdft_arena_free(amark);
+    if (op_ready)
+        td_op_free(&op);
+    gdft_wfn_free(&w, job);
+    if (job->func->is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    return status ? -1 : 0;
+}
