@@ -156,6 +156,11 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     if (dfb) {
         double *two = calloc((size_t)(3 * m.natm), sizeof(double));
         status |= gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_ptrs, nel, ns, two);
+        if (!status && gdft_fmm_marij_should_use(m.natm, m.xyz_f)) {
+            gdft_marij mj = { 0 };
+            if (!gdft_fmm_marij_init(&mj, m.natm, m.xyz_f, NULL, 4))
+                gdft_fmm_marij_free(&mj);
+        }
         if (w->df_lr.store && fs.hyb_lr != 0.0)
             status |= gdft_dfit_grad_lr(&w->df_lr, job, &m, schwarz, occ_ptrs, nel, ns, fs.hyb_lr, two);
         if (job->chk) {

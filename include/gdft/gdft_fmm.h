@@ -249,7 +249,7 @@ void gdft_atom_extents(const double *min_val, const int64_t *lmom, const int64_t
  * @param[out] inv_fac Upper-triangular inverse Cholesky factor @f$ L^{-\top} @f$, shape `(n, n)` row-major.
  * @return 0 on success, or non-zero LAPACK error code.
  */
-int gdft_metric_ichol(const void *blas, const double *metric, int64_t n, double *inv_fac);
+int gdft_metric_ichol(const gdft_blas *blas, const double *metric, int64_t n, double *inv_fac);
 /**
  * @brief Accumulate auxiliary-fitted multipole moments onto atomic centers.
  * @param[in] coeff Auxiliary fitting coefficients, length `cnt`.
@@ -420,6 +420,34 @@ void gdft_ctr_shf(const double *ctrs, const int64_t *h0, const double *h1, int64
  * @param[in] nthreads Number of OpenMP worker threads.
  */
 void gdft_trans_far(const int64_t *bnds, int64_t ntgt, const int64_t *srcs, const double *node_moms, const double *src_ctrs, const double *tgt_ctrs, const int64_t *tensor_comps, const int64_t *lo, const int64_t *ld, int64_t tensor_cnt, int64_t max, const int64_t *sum_idx, const double *parity, int64_t cnt, double *node_locs, int64_t nthreads);
+
+
+/* Multipole-Accelerated RI-J (MARI-J) context for far-field Coulomb evaluation in SCF,
+ * analytic gradients, and analytic Hessians (Sierka, Hogekamp, Ahlrichs, JCP 2003). */
+typedef struct gdft_marij {
+    int64_t natm;
+    int64_t lmax;
+    int64_t ncomp;
+    int64_t ntens;
+    int64_t n_far_pairs;
+    int64_t *comp;        /* (ncomp, 3) multi-indices */
+    int64_t *tcomp;       /* (ntens, 3) interaction tensor multi-indices up to 2*lmax + 2 */
+    int64_t *tlo;         /* (ntens,) recurrence parent */
+    int64_t *tld;         /* (ntens,) recurrence stride */
+    int64_t *sum_idx;     /* (ncomp, ncomp) alpha + beta -> tensor index */
+    double *parity;       /* (ncomp,) (-1)^|alpha| */
+    double *extents;      /* (natm,) atomic Gaussian extents */
+    int64_t *far_bnds;    /* (natm + 1,) CSR bounds of well-separated far-field atom pairs */
+    int64_t *far_srcs;    /* (n_far_pairs,) source atom indices */
+    double *atom_xyz;     /* (natm, 3) atomic coordinates */
+} gdft_marij;
+
+int gdft_fmm_marij_should_use(int64_t natm, const double *xyz);
+int gdft_fmm_marij_init(gdft_marij *mj, int64_t natm, const double *xyz, const double *extents, int64_t lmax);
+void gdft_fmm_marij_free(gdft_marij *mj);
+int gdft_fmm_marij_coul(const gdft_marij *mj, const double *atom_moms, int nthreads, double *atom_locs, double *e_far);
+int gdft_fmm_marij_grad(const gdft_marij *mj, const double *atom_moms, int nthreads, double *grad_far);
+int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthreads, double *hess_far);
 
 #ifdef __cplusplus
 }

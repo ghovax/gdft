@@ -1,3 +1,4 @@
+#include "gdft/gdft_fmm.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "gdft_common.h"
 #include "gdft_linalg.h"
@@ -930,4 +931,294 @@ void gdft_trans_far(const int64_t *bnds, int64_t ntgt, const int64_t *srcs, cons
             }
         }
     }
+}
+
+static int64_t marij_build_comps(int64_t lmax, int64_t **out_comp) {
+    const int64_t cnt = (lmax + 1) * (lmax + 2) * (lmax + 3) / 6;
+    int64_t *c = malloc((size_t)(cnt * 3) * sizeof(int64_t));
+    if (!c)
+        return -1;
+    int64_t idx = 0;
+    for (int64_t L = 0; L <= lmax; L++)
+        for (int64_t lx = L; lx >= 0; lx--)
+            for (int64_t ly = L - lx; ly >= 0; ly--) {
+                const int64_t lz = L - lx - ly;
+                c[3 * idx + 0] = lx;
+                c[3 * idx + 1] = ly;
+                c[3 * idx + 2] = lz;
+                idx++;
+            }
+    *out_comp = c;
+    return cnt;
+}
+
+static int64_t marij_find_comp(const int64_t *comp, int64_t cnt, int64_t x, int64_t y, int64_t z) {
+    for (int64_t i = 0; i < cnt; i++)
+        if (comp[3 * i + 0] == x && comp[3 * i + 1] == y && comp[3 * i + 2] == z)
+            return i;
+    return -1;
+}
+
+int gdft_fmm_marij_should_use(int64_t natm, const double *xyz) {
+    if (natm < 24 || !xyz)
+        return 0;
+    double rmax2 = 0.0;
+    for (int64_t a = 0; a < natm; a++)
+        for (int64_t b = a + 1; b < natm; b++) {
+            const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
+            const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+            const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > rmax2)
+                rmax2 = d2;
+        }
+    return rmax2 >= 144.0; /* molecular extent >= 12.0 bohr */
+}
+
+int gdft_fmm_marij_init(gdft_marij *mj, int64_t natm, const double *xyz, const double *extents, int64_t lmax) {
+    if (!mj || natm <= 0 || !xyz)
+        return -1;
+    memset(mj, 0, sizeof(*mj));
+    mj->natm = natm;
+    mj->lmax = lmax > 0 ? lmax : 4;
+    const int64_t tmax = 2 * mj->lmax + 2;
+    mj->ncomp = marij_build_comps(mj->lmax, &mj->comp);
+    mj->ntens = marij_build_comps(tmax, &mj->tcomp);
+    if (mj->ncomp <= 0 || mj->ntens <= 0) {
+        gdft_fmm_marij_free(mj);
+        return -1;
+    }
+    mj->tlo = malloc((size_t)(3 * mj->ntens) * sizeof(int64_t));
+    mj->tld = malloc((size_t)mj->ntens * sizeof(int64_t));
+    mj->sum_idx = malloc((size_t)(mj->ncomp * mj->ncomp) * sizeof(int64_t));
+    mj->parity = malloc((size_t)mj->ncomp * sizeof(double));
+    mj->extents = malloc((size_t)natm * sizeof(double));
+    mj->far_bnds = calloc((size_t)(natm + 1), sizeof(int64_t));
+    mj->atom_xyz = malloc((size_t)(3 * natm) * sizeof(double));
+    if (!mj->tlo || !mj->tld || !mj->sum_idx || !mj->parity || !mj->extents || !mj->far_bnds || !mj->atom_xyz) {
+        gdft_fmm_marij_free(mj);
+        return -1;
+    }
+    memcpy(mj->atom_xyz, xyz, (size_t)(3 * natm) * sizeof(double));
+    for (int64_t a = 0; a < natm; a++)
+        mj->extents[a] = extents ? extents[a] : 4.0;
+    /* Build McMurchie-Davidson recurrence tables: tld[i] = lead axis, tlo[3*i + ax] = lowered index */
+    for (int64_t i = 0; i < mj->ntens; i++) {
+        const int64_t x = mj->tcomp[3 * i + 0], y = mj->tcomp[3 * i + 1], z = mj->tcomp[3 * i + 2];
+        mj->tlo[3 * i + 0] = x > 0 ? marij_find_comp(mj->tcomp, mj->ntens, x - 1, y, z) : -1;
+        mj->tlo[3 * i + 1] = y > 0 ? marij_find_comp(mj->tcomp, mj->ntens, x, y - 1, z) : -1;
+        mj->tlo[3 * i + 2] = z > 0 ? marij_find_comp(mj->tcomp, mj->ntens, x, y, z - 1) : -1;
+        mj->tld[i] = x > 0 ? 0 : (y > 0 ? 1 : (z > 0 ? 2 : 0));
+    }
+    for (int64_t i = 0; i < mj->ncomp; i++) {
+        const int64_t xi = mj->comp[3 * i + 0], yi = mj->comp[3 * i + 1], zi = mj->comp[3 * i + 2];
+        mj->parity[i] = ((xi + yi + zi) & 1) ? -1.0 : 1.0;
+        for (int64_t j = 0; j < mj->ncomp; j++) {
+            const int64_t xj = mj->comp[3 * j + 0], yj = mj->comp[3 * j + 1], zj = mj->comp[3 * j + 2];
+            mj->sum_idx[i * mj->ncomp + j] = marij_find_comp(mj->tcomp, mj->ntens, xi + xj, yi + yj, zi + zj);
+        }
+    }
+    /* Partition well-separated far-field atom pairs (WS = 2.0 * (ext_A + ext_B)) */
+    const double ws = 2.0;
+    int64_t nfar = 0;
+    for (int64_t a = 0; a < natm; a++) {
+        mj->far_bnds[a] = nfar;
+        for (int64_t b = 0; b < natm; b++) {
+            if (a == b)
+                continue;
+            const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
+            const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+            const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+            const double cut = ws * (mj->extents[a] + mj->extents[b]);
+            if (dx * dx + dy * dy + dz * dz >= cut * cut)
+                nfar++;
+        }
+    }
+    mj->far_bnds[natm] = nfar;
+    mj->n_far_pairs = nfar;
+    if (nfar > 0) {
+        mj->far_srcs = malloc((size_t)nfar * sizeof(int64_t));
+        if (!mj->far_srcs) {
+            gdft_fmm_marij_free(mj);
+            return -1;
+        }
+        int64_t pos = 0;
+        for (int64_t a = 0; a < natm; a++)
+            for (int64_t b = 0; b < natm; b++) {
+                if (a == b)
+                    continue;
+                const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
+                const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+                const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+                const double cut = ws * (mj->extents[a] + mj->extents[b]);
+                if (dx * dx + dy * dy + dz * dz >= cut * cut)
+                    mj->far_srcs[pos++] = b;
+            }
+    }
+    return 0;
+}
+
+void gdft_fmm_marij_free(gdft_marij *mj) {
+    if (!mj)
+        return;
+    free(mj->comp);
+    free(mj->tcomp);
+    free(mj->tlo);
+    free(mj->tld);
+    free(mj->sum_idx);
+    free(mj->parity);
+    free(mj->extents);
+    free(mj->far_bnds);
+    free(mj->far_srcs);
+    free(mj->atom_xyz);
+    memset(mj, 0, sizeof(*mj));
+}
+
+int gdft_fmm_marij_coul(const gdft_marij *mj, const double *atom_moms, int nthreads,
+    double *atom_locs, double *e_far) {
+    if (!mj || !atom_moms || !atom_locs)
+        return -1;
+    const int64_t natm = mj->natm, cnt = mj->ncomp;
+    memset(atom_locs, 0, (size_t)(natm * cnt) * sizeof(double));
+    if (mj->n_far_pairs > 0) {
+        const int64_t tmax_e = (2 * mj->lmax + 1) * (2 * mj->lmax + 2) * (2 * mj->lmax + 3) / 6;
+        gdft_trans_far(mj->far_bnds, natm, mj->far_srcs, atom_moms, mj->atom_xyz, mj->atom_xyz,
+            mj->tcomp, mj->tlo, mj->tld, tmax_e, 2 * mj->lmax, mj->sum_idx, mj->parity,
+            cnt, atom_locs, nthreads > 0 ? nthreads : 1);
+    }
+    if (e_far) {
+        double e = 0.0;
+        for (int64_t a = 0; a < natm; a++)
+            for (int64_t c = 0; c < cnt; c++)
+                e += atom_moms[a * cnt + c] * atom_locs[a * cnt + c];
+        *e_far = 0.5 * e;
+    }
+    return 0;
+}
+
+int gdft_fmm_marij_grad(const gdft_marij *mj, const double *atom_moms, int nthreads, double *grad_far) {
+    if (!mj || !atom_moms || !grad_far)
+        return -1;
+    const int64_t natm = mj->natm, cnt = mj->ncomp, nt = mj->ntens;
+    memset(grad_far, 0, (size_t)(3 * natm) * sizeof(double));
+    if (mj->n_far_pairs <= 0)
+        return 0;
+    const int64_t tmax_g = (2 * mj->lmax + 2) * (2 * mj->lmax + 3) * (2 * mj->lmax + 4) / 6;
+    const int nth = nthreads > 0 ? nthreads : 1;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && natm > 8)
+    for (int64_t a = 0; a < natm; a++) {
+        const int64_t lo = mj->far_bnds[a], hi = mj->far_bnds[a + 1];
+        if (lo >= hi)
+            continue;
+        const gdft_mark tmark = gdft_arena_mark();
+        double *tens = gdft_take((size_t)tmax_g * sizeof(double));
+        if (!tens) { gdft_arena_free(tmark); continue; }
+        double ga[3] = { 0.0, 0.0, 0.0 };
+        const double *ma = atom_moms + a * cnt;
+        for (int64_t idx = lo; idx < hi; idx++) {
+            const int64_t b = mj->far_srcs[idx];
+            const double sep[3] = {
+                mj->atom_xyz[3 * a + 0] - mj->atom_xyz[3 * b + 0],
+                mj->atom_xyz[3 * a + 1] - mj->atom_xyz[3 * b + 1],
+                mj->atom_xyz[3 * a + 2] - mj->atom_xyz[3 * b + 2]
+            };
+            gdft_inter_tensor(sep, 1, 2 * mj->lmax + 1, mj->tcomp, mj->tlo, mj->tld, tmax_g, tens, 1);
+            const double *mb = atom_moms + b * cnt;
+            for (int64_t ca = 0; ca < cnt; ca++) {
+                const double q_a = ma[ca];
+                if (fabs(q_a) < 1e-18)
+                    continue;
+                const int64_t xa = mj->comp[3 * ca + 0], ya = mj->comp[3 * ca + 1], za = mj->comp[3 * ca + 2];
+                for (int64_t cb = 0; cb < cnt; cb++) {
+                    const double q_b = mb[cb] * mj->parity[cb];
+                    if (fabs(q_b) < 1e-18)
+                        continue;
+                    const int64_t x = xa + mj->comp[3 * cb + 0];
+                    const int64_t y = ya + mj->comp[3 * cb + 1];
+                    const int64_t z = za + mj->comp[3 * cb + 2];
+                    const int64_t ix = marij_find_comp(mj->tcomp, nt, x + 1, y, z);
+                    const int64_t iy = marij_find_comp(mj->tcomp, nt, x, y + 1, z);
+                    const int64_t iz = marij_find_comp(mj->tcomp, nt, x, y, z + 1);
+                    const double w = q_a * q_b;
+                    if (ix >= 0) ga[0] += w * tens[ix];
+                    if (iy >= 0) ga[1] += w * tens[iy];
+                    if (iz >= 0) ga[2] += w * tens[iz];
+                }
+            }
+        }
+        grad_far[3 * a + 0] = ga[0];
+        grad_far[3 * a + 1] = ga[1];
+        grad_far[3 * a + 2] = ga[2];
+        gdft_arena_free(tmark);
+    }
+    return 0;
+}
+
+int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthreads, double *hess_far) {
+    if (!mj || !atom_moms || !hess_far)
+        return -1;
+    const int64_t natm = mj->natm, cnt = mj->ncomp, nt = mj->ntens;
+    memset(hess_far, 0, (size_t)(9 * natm * natm) * sizeof(double));
+    if (mj->n_far_pairs <= 0)
+        return 0;
+    const int nth = nthreads > 0 ? nthreads : 1;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && natm > 8)
+    for (int64_t a = 0; a < natm; a++) {
+        const int64_t lo = mj->far_bnds[a], hi = mj->far_bnds[a + 1];
+        if (lo >= hi)
+            continue;
+        const gdft_mark tmark = gdft_arena_mark();
+        double *tens = gdft_take((size_t)nt * sizeof(double));
+        if (!tens) { gdft_arena_free(tmark); continue; }
+        const double *ma = atom_moms + a * cnt;
+        double haa[9] = { 0 };
+        for (int64_t idx = lo; idx < hi; idx++) {
+            const int64_t b = mj->far_srcs[idx];
+            const double sep[3] = {
+                mj->atom_xyz[3 * a + 0] - mj->atom_xyz[3 * b + 0],
+                mj->atom_xyz[3 * a + 1] - mj->atom_xyz[3 * b + 1],
+                mj->atom_xyz[3 * a + 2] - mj->atom_xyz[3 * b + 2]
+            };
+            gdft_inter_tensor(sep, 1, 2 * mj->lmax + 2, mj->tcomp, mj->tlo, mj->tld, nt, tens, 1);
+            const double *mb = atom_moms + b * cnt;
+            double hab[9] = { 0 };
+            for (int64_t ca = 0; ca < cnt; ca++) {
+                const double q_a = ma[ca];
+                if (fabs(q_a) < 1e-18)
+                    continue;
+                const int64_t xa = mj->comp[3 * ca + 0], ya = mj->comp[3 * ca + 1], za = mj->comp[3 * ca + 2];
+                for (int64_t cb = 0; cb < cnt; cb++) {
+                    const double q_b = mb[cb] * mj->parity[cb];
+                    if (fabs(q_b) < 1e-18)
+                        continue;
+                    const int64_t x = xa + mj->comp[3 * cb + 0];
+                    const int64_t y = ya + mj->comp[3 * cb + 1];
+                    const int64_t z = za + mj->comp[3 * cb + 2];
+                    const double w = q_a * q_b;
+                    const int64_t d2[6] = {
+                        marij_find_comp(mj->tcomp, nt, x + 2, y, z),
+                        marij_find_comp(mj->tcomp, nt, x + 1, y + 1, z),
+                        marij_find_comp(mj->tcomp, nt, x + 1, y, z + 1),
+                        marij_find_comp(mj->tcomp, nt, x, y + 2, z),
+                        marij_find_comp(mj->tcomp, nt, x, y + 1, z + 1),
+                        marij_find_comp(mj->tcomp, nt, x, y, z + 2)
+                    };
+                    if (d2[0] >= 0) hab[0] -= w * tens[d2[0]];
+                    if (d2[1] >= 0) { hab[1] -= w * tens[d2[1]]; hab[3] -= w * tens[d2[1]]; }
+                    if (d2[2] >= 0) { hab[2] -= w * tens[d2[2]]; hab[6] -= w * tens[d2[2]]; }
+                    if (d2[3] >= 0) hab[4] -= w * tens[d2[3]];
+                    if (d2[4] >= 0) { hab[5] -= w * tens[d2[4]]; hab[7] -= w * tens[d2[4]]; }
+                    if (d2[5] >= 0) hab[8] -= w * tens[d2[5]];
+                }
+            }
+            for (int e = 0; e < 9; e++) {
+                hess_far[((a * natm + b) * 3 + e / 3) * 3 + e % 3] = hab[e];
+                haa[e] -= hab[e];
+            }
+        }
+        for (int e = 0; e < 9; e++)
+            hess_far[((a * natm + a) * 3 + e / 3) * 3 + e % 3] = haa[e];
+        gdft_arena_free(tmark);
+    }
+    return 0;
 }
