@@ -46,6 +46,8 @@ typedef struct {
     const gdft_blas *bl;
     const gdft_cint *ci;
     const gdft_dfit *d;
+    const gdft_dfit *df_jk;
+    const gdft_dfit *df_ri;
     int nthreads, ns, natm;
     int64_t n, nmo, nn, nfit, naux, nx, core, dim;
     int64_t O[2], o[2], v[2], off[3];
@@ -97,6 +99,7 @@ int mp2_weighted_dens(const gdft_wfn *w, const gdft_job *job, int ns, int64_t co
 void mp2_chol_gauge(const gdft_blas *bl, const gdft_metfac *mf, const double *vx, double *work, double *out);
 void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const double *vx, int64_t p0, int64_t p1, double *work, double *out);
 void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess);
+int mp2_select_aux_roles(const gdft_wfn *w, const gdft_dfit **df_jk, const gdft_dfit **df_ri);
 int mp2_hess_contract(mp2_hess_ctx *ctx, double wt, double *hess, double *dipd);
 int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx);
 
