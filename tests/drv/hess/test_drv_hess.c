@@ -279,10 +279,55 @@ static void t_drv_hess_cphf_large_rhs(void) {
     g16_func_close(fn);
 }
 
+static void t_drv_hess_xc_invariance(void) {
+    const char *txt = "#p b3lyp/def2-svp\n\nwater\n\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+    const char *cur = txt;
+    gjf_job in;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &in, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(in.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &in, fn, 2, err, sizeof(err)), 0);
+    double hess_buf[81] = { 0 }, dipd[27] = { 0 }, grad[9] = { 0 };
+    gdft_freq fr = { .hess = hess_buf, .dipd = dipd };
+    gdft_res res = { .freq = &fr, .grad = grad };
+    ASSERT_EQ(gdft_job_run(&job, GDFT_FREQ, NULL, &res), 0);
+    /* Verify acoustic translational sum rule: max |sum_B H_{AB,ab}| and pre-projection translational freq. */
+    const double mass[3] = { 15.99491462, 1.00782503, 1.00782503 };
+    double max_sum = 0.0;
+    for (int A = 0; A < 3; A++)
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++) {
+                double sum = 0.0;
+                for (int B = 0; B < 3; B++)
+                    sum += hess_buf[(3 * A + a) * 9 + (3 * B + b)];
+                if (fabs(sum) > max_sum)
+                    max_sum = fabs(sum);
+            }
+    double m_tot = mass[0] + mass[1] + mass[2];
+    double max_trans_cm = 0.0;
+    const double HA_TO_CM = 5140.487;
+    for (int a = 0; a < 3; a++) {
+        double rq = 0.0;
+        for (int A = 0; A < 3; A++)
+            for (int B = 0; B < 3; B++)
+                rq += hess_buf[(3 * A + a) * 9 + (3 * B + a)];
+        double cm = HA_TO_CM * sqrt(fabs(rq / m_tot));
+        if (cm > max_trans_cm)
+            max_trans_cm = cm;
+    }
+    printf("xc_invariance: max_sum=%.3e max_trans_cm=%.6f cm^-1\n", max_sum, max_trans_cm);
+    ASSERT_TRUE(max_sum < 1e-4);
+    ASSERT_TRUE(max_trans_cm < 0.01);
+    g16_func_close(fn);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         GDFT_TEST_CASE(t_drv_hess),
         GDFT_TEST_CASE(t_drv_hess_suite),
         GDFT_TEST_CASE(t_drv_analytic_derivs),
-        GDFT_TEST_CASE(t_drv_hess_cphf_large_rhs));
+        GDFT_TEST_CASE(t_drv_hess_cphf_large_rhs),
+        GDFT_TEST_CASE(t_drv_hess_xc_invariance));
 }
