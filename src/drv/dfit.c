@@ -6,6 +6,7 @@
  * SCF, gradient, and correlated legs consume. */
 static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL = 1e-11;
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
+#include "gdft_gbs.h"
 #include "priv.h"
 
 void gdft_dfit_free(gdft_dfit *d) {
@@ -21,15 +22,30 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : _DFIT_TOL;
     const double metric_tol = job->dfit_metric_tol > 0.0 ? job->dfit_metric_tol : _DFIT_METRIC_TOL;
     const gdft_elem *eb[128] = { 0 };
+    const gdft_elem *ob[128] = { 0 };
+    gdft_elem gen_aux[128];
+    uint8_t gen_used[128] = { 0 };
+    memset(gen_aux, 0, sizeof(gen_aux));
     int64_t nsh = m->nbas, nprim = 0, env_len = PTR_ENV_START;
     for (int k = 0; k < job->naux; k++)
         eb[job->aux[k].z] = &job->aux[k];
+    for (int k = 0; k < job->nelem; k++)
+        ob[job->elems[k].z] = &job->elems[k];
     for (int a = 0; a < m->natm; a++) {
-        if (!eb[m->z[a]])
-            return NULL;
-        nsh += eb[m->z[a]]->nshell;
-        for (int s = 0; s < eb[m->z[a]]->nshell; s++)
-            nprim += eb[m->z[a]]->shs[s].nprim;
+        const int z = m->z[a];
+        if (!eb[z]) {
+            if (!ob[z] || gdft_autoaux_build(ob[z], &gen_aux[z])) {
+                for (int g = 0; g < 128; g++)
+                    if (gen_used[g])
+                        gdft_autoaux_free(&gen_aux[g]);
+                return NULL;
+            }
+            gen_used[z] = 1;
+            eb[z] = &gen_aux[z];
+        }
+        nsh += eb[z]->nshell;
+        for (int s = 0; s < eb[z]->nshell; s++)
+            nprim += eb[z]->shs[s].nprim;
     }
     for (int s = 0; s < m->nbas; s++) {
         const int *b = m->bas + s * BAS_SLOTS;
@@ -71,6 +87,9 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     const int64_t kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
         schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
     ci->opt_del(&opt);
+    for (int g = 0; g < 128; g++)
+        if (gen_used[g])
+            gdft_autoaux_free(&gen_aux[g]);
     *ctx = (gdft_dfit) { store, pack, mf, env, bas, offs, naux, kept, nsh };
     return store;
 }

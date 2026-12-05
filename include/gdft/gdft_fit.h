@@ -53,6 +53,32 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
  */
 int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2, const double *store, const gdft_metfac *mf, int64_t pack, const int64_t *offs, int64_t norb, const double *schwarz, const double *dens, const double *const *occ, const int64_t *no, int64_t nset, double hyb_x, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, double *grad, int64_t nthreads);
 
+
+/**
+ * @brief Two-step pivoted Cholesky decomposition (Folkestad-Kjonstad-Koch 2019) of a symmetric PSD matrix.
+ * @param[in] mat Symmetric positive-semidefinite matrix, shape `(n, n)` row-major.
+ * @param[in] n Matrix dimension.
+ * @param[in] tau Diagonal residual cutoff threshold.
+ * @param[in] max_piv Maximum number of Cholesky vectors to retain (`<= n`).
+ * @param[out] piv Selected pivot indices, length `max_piv`.
+ * @param[out] chol Output Cholesky vectors, shape `(*n_piv, n)` row-major (`chol^T chol ~= mat`).
+ * @param[out] n_piv Number of retained Cholesky vectors.
+ * @return 0 on success, -1 on invalid input or allocation failure.
+ */
+int gdft_cd_twostep(const double *mat, int64_t n, double tau, int64_t max_piv, int64_t *piv, double *chol, int64_t *n_piv);
+
+/**
+ * @brief Compute DF residual diagonal D_res(mu,nu) = (mu nu | mu nu) - sum_P B(P, mu, nu)^2.
+ * @param[in] facs Fitting factors, shape `(nfit, n, n)`.
+ * @param[in] nfit Number of fitting modes.
+ * @param[in] n Number of AO basis functions.
+ * @param[in] eri_diag Exact diagonal ERIs `(mu nu | mu nu)`, shape `(n, n)`.
+ * @param[out] res_diag Output residual diagonal, shape `(n, n)`.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @return Maximum absolute residual diagonal entry.
+ */
+double gdft_df_res_diag(const double *facs, int64_t nfit, int64_t n, const double *eri_diag, double *res_diag, int64_t nthreads);
+
 #ifdef __cplusplus
 }
 #endif
