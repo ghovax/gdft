@@ -45,3 +45,14 @@
 - **Parallel validation & benchmarking**:
   - Run all CTest executables in parallel: `ctest --test-dir build --output-on-failure -j`
   - Run the 155-case molecular suite: `./build/test_mol` (`--threads N`, `--trace-dir dir` on compute nodes).
+
+## Algorithmic Breakthroughs
+
+- **Occupied-orbital RI-K (`occ-RI-K`)**: `gdft_df_occ_rik_d` in `src/scf/scf.c` evaluates exact occupied-occupied and occupied-virtual exchange blocks in `O(N_aux N N_occ^2)` during intermediate SCF cycles and refreshes exact full-AO exchange once at convergence so virtual orbital energies remain exact.
+- **AutoAux and Two-Step Pivoted Cholesky**: `gdft_autoaux_build` in `src/core/gbs.c` generates Stoychev-Auer-Neese even-tempered auxiliary bases automatically when curated auxiliary elements are absent, and `gdft_cd_twostep` plus `gdft_df_res_diag` in `src/integrals/metric.c` provide error-controlled pivoted Cholesky factorization and DF residual diagonal auditing.
+- **SSF Compact-Support Weights and SG-2 Radial Pruning**: `src/integrals/becke.c` uses the C^2-smooth Stratmann-Scuseria-Frisch polynomial (`a = 0.64`) uniformly across weights, first derivatives, and second derivatives; `src/drv/grid.c` adds an intermediate 50-point Lebedev transition zone.
+- **Float64 CPHF with BLAS-3 Projection and Krylov Recycling**: `src/drv/hess/cphf.c` enforces float64 residual tolerances (`1e-9` for SCF Hessians and `1e-11` for correlated Hessians), evaluates reduced-matrix and RHS projections via BLAS-3 `dgemm`, and recycles converged Krylov subspaces across sequential solves.
+- **Direct DF-CCSD(T) with OpenMP BLAS-3 Triples**: `src/drv/cc/cc.c` eliminates dense `m^4` ERI and `v^4` ladder tensors during CCSD/CCSD(T) iterations, contracting the particle-particle ladder directly from 3-index MO factors and parallelizing `(T)` via OpenMP BLAS-3 `dgemm`.
+- **Incremental Fock Builds and QQR Shell Extents**: `src/drv/scf/scf.c` builds Coulomb and COSX exchange incrementally from `Delta D` with periodic and norm-drop full refreshes; `src/integrals/shells.c` provides `gdft_shell_extents` and `gdft_qqr_bound`.
+- **Thread-Local Geometry-Keyed DF Cache**: `src/drv/dfit.c` caches factored metrics and 3-center tensors in a thread-local 2-slot LRU cache keyed by exact geometry, basis, and tolerance hashes, with `atexit` cleanup for zero leaks.
+- **Dynamics, Solvation, and Seminumerical Response**: `src/drv/opt/md.c` implements Niklasson `XL-BOMD` dissipative Verlet density propagation (`K = 5`), `src/scf/pcm.c` adds Jacobi-preconditioned BiCGSTAB (`gdft_pcm_solve_iter`), and `src/integrals/cosx.c` provides batched response exchange (`gdft_cosx_tk_batch`).
