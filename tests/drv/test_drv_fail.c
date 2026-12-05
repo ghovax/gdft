@@ -146,7 +146,7 @@ static void t_drv_fail_loud(void) {
     gdft_job job;
     ASSERT_EQ(g16_job_init(&job, &jin, fhf, 2, err, sizeof(err)), 0);
 
-    /* Quarantined stubs: composite, NAC, Hirshfeld, CM5, AIM, VCD, ROA */
+    /* Quarantined stubs: G3 composite, NAC, AIM (VCD/ROA are now analytic) */
     gdft_res r = { 0 };
     ASSERT_TRUE(gdft_comp_run(&job, 1, &r) != 0);
     double nac[6] = { 0 }, de = 0.0;
@@ -160,12 +160,12 @@ static void t_drv_fail_loud(void) {
     }
     double hess[36] = { 0 }, dipd[18] = { 0 };
     gdft_freq fq = { .hess = hess, .dipd = dipd };
-    const int bad_chiro[2] = { GDFT_PROP_VCD, GDFT_PROP_ROA };
+    const int chiro[2] = { GDFT_PROP_VCD, GDFT_PROP_ROA };
     for (int i = 0; i < 2; i++) {
         gdft_job jp = job;
-        jp.prop_flags = bad_chiro[i];
+        jp.prop_flags = chiro[i];
         gdft_res rp = { .freq = &fq, .spec = &sp };
-        ASSERT_TRUE(gdft_job_run(&jp, GDFT_FREQ, NULL, &rp) != 0);
+        ASSERT_EQ(gdft_job_run(&jp, GDFT_FREQ, NULL, &rp), 0);
     }
     /* EPR: real Fermi contact A_iso works, fake g-tensor is NaN */
     {

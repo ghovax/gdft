@@ -208,9 +208,9 @@ static void t_posthf_opt(void) {
         if (i % 3 == 0)
             run_ok(POST[i], "0 1\nLi 0 0 0\nH 0 0 1.595\n");
     }
-    /* Composite thermochemistry protocols are quarantined and must fail loud. */
+    /* G3 remains quarantined (fail loud); CBS-QB3 and G4 now run in memory. */
     free(run_mem("# G3\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
-    free(run_mem("# CBS-QB3\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", -1));
+    free(run_mem("# CBS-QB3\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n", 0));
     /* Geometry optimization stress cases (far-from-equilibrium geometries) */
     run_ok("# HF/STO-3G Opt", "0 1\nO 0 0 0\nH 0 0.95 0.08\nH 0 -0.95 0.08\n");
     run_ok("# PBEPBE/STO-3G Opt", "0 1\nH 0 0 0\nH 0 0 0.90\n");
