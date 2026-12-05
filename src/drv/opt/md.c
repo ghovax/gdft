@@ -129,7 +129,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         status = -1;
     iters += one.iters;
 
-    /* B18: Niklasson XL-BOMD (PRL 100, 123004, 2008; JCP 147, 054103, 2017) dissipative
+    /* Niklasson XL-BOMD (PRL 100, 123004, 2008; JCP 147, 054103, 2017) dissipative
      * time-reversible Verlet auxiliary density matrix propagation (K = 5). */
     enum { XL_K = 6 };
     static const double xl_kappa = 1.82;
