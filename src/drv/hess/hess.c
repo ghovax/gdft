@@ -277,38 +277,6 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
         for (int64_t e = 0; e < 3 * naux * naux; e++)
             f->metric[e] = (double)wide[e];
     }
-    if (with_coul && m->natm >= 200 && gdft_fmm_marij_should_use(m->natm, m->xyz_f)) {
-        gdft_marij mj = { 0 };
-        if (!gdft_fmm_marij_init(&mj, m->natm, m->xyz_f, NULL, 8) && mj.n_far_pairs > 0) {
-            const gdft_mark mjm = gdft_arena_mark();
-            int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
-            double *h_far = gdft_take_zeros((size_t)(3 * m->natm * 3 * m->natm) * sizeof(double));
-            for (int64_t mu = 0; mu < n; mu++)
-                ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
-            (void)gdft_fmm_marij_hess_apply(&mj, n, ao_atm, NULL, w->D, job->nthreads, h_far);
-            gdft_arena_free(mjm);
-        }
-        gdft_fmm_marij_free(&mj);
-    }
-    if (job->func->hyb_x != 0.0 && getenv("GDFT_COSX_HESS") != NULL && m->natm > 0) {
-        gdft_grid cg = { 0 };
-        gdft_cosx cx_h = { 0 };
-        gdft_grid_cosx_init(&cg, m, job->nthreads);
-        if (!gdft_cosx_init(&cx_h, bl, job->ci, &m->xc_basis, &cg.xc_grid, m->atm, m->natm, m->bas, m->nbas, m->env,
-                m->ao_offs, w->schwarz, NULL, job->nthreads, gdft_cosx_pair_tol(job))) {
-            const gdft_mark cxm = gdft_arena_mark();
-            int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
-            double *h_cx = gdft_take_zeros((size_t)(3 * m->natm * 3 * m->natm) * sizeof(double));
-            for (int64_t mu = 0; mu < n; mu++)
-                ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
-            (void)gdft_cosx_hess_skel(&cx_h, bl, job->ci, &m->xc_basis, &cg.xc_grid, m->atm, m->natm, m->bas, m->nbas,
-                m->env, (int)m->env_len, ao_atm, NULL, NULL, NULL, NULL, NULL, w->Ds_f, (job->mult > 1 ? 2 : 1), job->func->hyb_x,
-                job->nthreads, h_cx);
-            gdft_arena_free(cxm);
-            gdft_cosx_free(&cx_h);
-        }
-        gdft_grid_free(&cg);
-    }
     f->coul_d = fitc;
     f->dmetric = wide;
     free(unit);
@@ -654,6 +622,45 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         for (int64_t i = 0; i < nx; i++)
             for (int64_t j = 0; j < nx; j++)
                 s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += 2.0 * lambda * (double)kgram[i * nx + j];
+    }
+    if (!status && m->natm >= 200 && gdft_fmm_marij_should_use(m->natm, m->xyz_f)) {
+        gdft_marij mj = { 0 };
+        if (!gdft_fmm_marij_init(&mj, m->natm, m->xyz_f, NULL, 8) && mj.n_far_pairs > 0) {
+            const gdft_mark mjm = gdft_arena_mark();
+            int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
+            double *h_far = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
+            for (int64_t mu = 0; mu < n; mu++)
+                ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
+            if (gdft_fmm_marij_hess_apply(&mj, n, ao_atm, NULL, w->D, nth, h_far) == 0) {
+                for (int64_t i = 0; i < nx; i++)
+                    for (int64_t j = 0; j < nx; j++)
+                        s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += h_far[i * nx + j];
+            }
+            gdft_arena_free(mjm);
+        }
+        gdft_fmm_marij_free(&mj);
+    }
+    if (!status && hyb != 0.0 && getenv("GDFT_COSX_HESS") != NULL && m->natm > 0) {
+        gdft_grid cg = { 0 };
+        gdft_cosx cx_h = { 0 };
+        gdft_grid_cosx_init(&cg, m, nth);
+        if (!gdft_cosx_init(&cx_h, bl, ci, &m->xc_basis, &cg.xc_grid, m->atm, m->natm, m->bas, m->nbas, m->env,
+                m->ao_offs, w->schwarz, NULL, nth, gdft_cosx_pair_tol(job))) {
+            const gdft_mark cxm = gdft_arena_mark();
+            int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
+            double *h_cx = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
+            for (int64_t mu = 0; mu < n; mu++)
+                ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
+            if (gdft_cosx_hess_skel(&cx_h, bl, ci, &m->xc_basis, &cg.xc_grid, m->atm, m->natm, m->bas, m->nbas,
+                    m->env, (int)m->env_len, ao_atm, NULL, NULL, NULL, NULL, NULL, w->Ds_f, ns, hyb, nth, h_cx) == 0) {
+                for (int64_t i = 0; i < nx; i++)
+                    for (int64_t j = 0; j < nx; j++)
+                        s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += h_cx[i * nx + j];
+            }
+            gdft_arena_free(cxm);
+            gdft_cosx_free(&cx_h);
+        }
+        gdft_grid_free(&cg);
     }
     free(coul), free(gram), free(kder), free(kgram), free(occ), free(proj), free(df_orb), free(df_aux), free(aux_coul);
     chan_free(&ch[0]), chan_free(&ch[1]);
