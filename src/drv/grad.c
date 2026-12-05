@@ -1,3 +1,4 @@
+#include "gdft_arena.h"
 /* Analytic nuclear gradient of a converged restricted or unrestricted wave function. */
 #include "gdft_hint.h"
 #include "priv.h"
@@ -156,6 +157,42 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
     if (dfb) {
         double *two = calloc((size_t)(3 * m.natm), sizeof(double));
         status |= gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_ptrs, nel, ns, two);
+        if (!status && m.natm >= 200 && gdft_fmm_marij_should_use(m.natm, m.xyz_f)) {
+            gdft_marij mj = { 0 };
+            if (!gdft_fmm_marij_init(&mj, m.natm, m.xyz_f, NULL, 8) && mj.n_far_pairs > 0) {
+                const gdft_mark mjm = gdft_arena_mark();
+                int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
+                double *g_far = gdft_take_zeros((size_t)(3 * m.natm) * sizeof(double));
+                for (int64_t mu = 0; mu < n; mu++)
+                    ao_atm[mu] = m.sh_atm[m.ao_sh[mu]];
+                if (!gdft_fmm_marij_grad_apply(&mj, n, ao_atm, NULL, D_d, nthreads, g_far))
+                    for (int i = 0; i < 3 * m.natm; i++)
+                        two[i] += g_far[i];
+                gdft_arena_free(mjm);
+            }
+            gdft_fmm_marij_free(&mj);
+        }
+        if (!status && fs.hyb_x != 0.0 && getenv("GDFT_COSX_GRAD") != NULL && grid.npt > 0) {
+            gdft_cosx cx_g = { 0 };
+            if (!gdft_cosx_init(&cx_g, &bl, ci, &m.xc_basis, &grid.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
+                    m.ao_offs, schwarz, NULL, nthreads, gdft_cosx_pair_tol(job))) {
+                const gdft_mark cxm = gdft_arena_mark();
+                int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
+                double *g_cx = gdft_take_zeros((size_t)(3 * m.natm) * sizeof(double));
+                for (int64_t mu = 0; mu < n; mu++)
+                    ao_atm[mu] = m.sh_atm[m.ao_sh[mu]];
+                const int64_t *own_g = grid.blks + grid.nblk + 1;
+                const double *rad_w = grid.wts + grid.npt;
+                const double *inv_d = grid.wts + 2 * grid.npt;
+                const double *adj_g = inv_d + (int64_t)m.natm * (int64_t)m.natm;
+                if (!gdft_cosx_grad(&cx_g, &bl, ci, &m.xc_basis, &grid.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
+                        (int)m.env_len, ao_atm, own_g, rad_w, inv_d, adj_g, NULL, w->Ds_f, ns, fs.hyb_x, nthreads, g_cx))
+                    for (int i = 0; i < 3 * m.natm; i++)
+                        two[i] += g_cx[i];
+                gdft_arena_free(cxm);
+                gdft_cosx_free(&cx_g);
+            }
+        }
 
         if (w->df_lr.store && fs.hyb_lr != 0.0)
             status |= gdft_dfit_grad_lr(&w->df_lr, job, &m, schwarz, occ_ptrs, nel, ns, fs.hyb_lr, two);
