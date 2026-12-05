@@ -25,3 +25,11 @@
 
 - `app/g16/main.c` caps OpenBLAS to 1 thread by default on Linux (`openblas_set_num_threads(1)`) so BLAS worker pthreads never oversubscribe active OpenMP teams; large out-of-region LAPACK and BLAS-3 calls (`dpotrf`, `dsyevd`, `dgemm`) temporarily scale BLAS threads and restore them on return.
 - Large density-fitting and XC scratch tensors use parallel NUMA first-touch initialization (`gdft_unpack_df` in `src/integrals/contract.c`, per-thread zeroing in `src/scf/scf.c` and `src/xc/xc.c`) and L2/L3-resident block sizes (`TRSM_NB=64` in `src/integrals/metric.c`, `INT_BYTES=16 MB` in `src/drv/hess/hess.c`) to reduce cross-socket traffic and minor page faults on dual-socket EPYC nodes.
+
+## Recent Algorithmic Optimizations
+
+- **SCF Exchange (`occ-RI-K` and Incremental Fock)**: Eliminates the `O(N_aux N^2 N_occ)` `dsyrk` bottleneck on large-basis hybrid SCF iterations via `gdft_df_occ_rik_d` and avoids redundant full Coulomb/COSX contractions via incremental `Delta D` updates in `src/drv/scf/scf.c`.
+- **DFT Quadrature (`SSF` and `SG-2`)**: Compact-support SSF weights (`a = 0.64`) zero out distant atom pairs identically in `O(1)` neighbor evaluations for both energies and analytic 1st/2nd weight derivatives, while SG-2 50-point radial-zone pruning reduces grid point counts.
+- **CPHF/CPKS Response**: BLAS-3 `dgemm` Krylov projections and cross-solve subspace recycling reduce linear-algebra overhead while tightening residuals to `1e-9` (SCF) and `1e-11` (correlated Hessians).
+- **Direct DF-CCSD(T)**: Removing dense `m^4` and `v^4` allocations cuts peak CCSD(T) memory from `O(N^4)` to `O(N_aux N^2 + N_occ N_virt^3)`, lifts the active orbital cap from 128 to 512, and accelerates `(T)` triples via OpenMP BLAS-3 `dgemm`.
+- **Cross-Stage Reuse and Solvers**: Thread-local geometry-keyed DF caching eliminates redundant integral rebuilds across chained stages; `XL-BOMD` reduces SCF iterations per MD step; multi-threaded LAPACK LU (`n > 192`) and iterative BiCGSTAB (`gdft_pcm_solve_iter`) accelerate large PCM cavities.

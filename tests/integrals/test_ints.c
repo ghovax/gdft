@@ -1,3 +1,7 @@
+#include "gdft/gdft_fit.h"
+#include "gdft/gdft_pcm.h"
+#include "gdft/gdft_scf.h"
+#include "gdft/gdft_gbs.h"
 #include "gdft.h"
 #include "test.h"
 #include "test_blas.h"
@@ -602,6 +606,81 @@ int main(void) {
     double node_l[4] = { 0 };
     gdft_trans_far(tf_bnds, 1, tf_srcs, node_m, sh_ctrs, sh_ctrs, comp10, lo10, ld10, 10, 2, sum_idx, parity4, 4, node_l, 1);
     ASSERT_NEAR(node_l[0], 1.0, 1e-12);
+
+
+    /* Two-step pivoted Cholesky decomposition exact PSD reconstruction */
+    {
+        const double mat[16] = {
+            4.0, 1.0, 0.5, 0.2,
+            1.0, 3.0, 0.4, 0.1,
+            0.5, 0.4, 2.5, 0.3,
+            0.2, 0.1, 0.3, 2.0
+        };
+        int64_t piv[4] = { 0 }, npiv = 0;
+        double chol[16] = { 0 };
+        ASSERT_EQ(gdft_cd_twostep(mat, 4, 1e-12, 4, piv, chol, &npiv), 0);
+        ASSERT_EQ(npiv, 4);
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++) {
+                double s = 0.0;
+                for (int k = 0; k < npiv; k++)
+                    s += chol[k * 4 + i] * chol[k * 4 + j];
+                ASSERT_NEAR(s, mat[i * 4 + j], 1e-11);
+            }
+    }
+
+    /* Stoychev-Auer-Neese AutoAux generator */
+    {
+        const double ex_s[2] = { 10.0, 0.5 }, cf_s[2] = { 0.5, 0.5 };
+        const double ex_p[1] = { 0.8 }, cf_p[1] = { 1.0 };
+        const gdft_sh shs[2] = { { 0, 2, 1, ex_s, cf_s }, { 1, 1, 1, ex_p, cf_p } };
+        const gdft_elem orb = { .z = 6, .nshell = 2, .shs = shs };
+        gdft_elem aux = { 0 };
+        ASSERT_EQ(gdft_autoaux_build(&orb, &aux), 0);
+        ASSERT_TRUE(aux.nshell > 4);
+        for (int i = 0; i < aux.nshell; i++) {
+            ASSERT_TRUE(aux.shs[i].expn[0] > 0.0);
+            ASSERT_TRUE(aux.shs[i].coeffs[0] > 0.0);
+        }
+        gdft_autoaux_free(&aux);
+    }
+
+    /* occ-RI-K matches exact RI-K on occupied-occupied and occupied-virtual blocks */
+    {
+        const int64_t n = 4, o = 1, naux = 2;
+        double facs[2 * 16] = { 0 };
+        for (int64_t p = 0; p < naux; p++)
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < n; j++)
+                    facs[p * 16 + i * 4 + j] = 0.1 * (double)(1 + p) / (double)(1 + (i - j) * (i - j));
+        const double S[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+        const double L[4] = { 1.0, 0.0, 0.0, 0.0 }; /* alpha = 1.0, L^T S L = 1 */
+        double k_full[16] = { 0 }, k_occ[16] = { 0 };
+        ASSERT_EQ(gdft_df_ex_f(&bl, naux, n, o, facs, L, 4, 1, k_full), 0);
+        ASSERT_EQ(gdft_df_occ_rik_d(&bl, naux, n, o, facs, L, S, 1.0, 4, 1, k_occ), 0);
+        /* Column 0 and Row 0 (oo + ov + vo blocks) must be bit-identical */
+        for (int64_t i = 0; i < n; i++) {
+            ASSERT_NEAR(k_occ[i * 4 + 0], k_full[i * 4 + 0], 1e-12);
+            ASSERT_NEAR(k_occ[0 * 4 + i], k_full[0 * 4 + i], 1e-12);
+        }
+    }
+
+    /* Jacobi-preconditioned BiCGSTAB iterative PCM solver matches LU */
+    {
+        const double A[16] = {
+            5.0, 0.4, 0.2, 0.1,
+            0.3, 4.5, 0.5, 0.2,
+            0.1, 0.3, 6.0, 0.4,
+            0.2, 0.1, 0.3, 5.5
+        };
+        double facs[16] = { 0 }, b_lu[4] = { 1.0, -2.0, 3.0, -0.5 }, b_it[4] = { 1.0, -2.0, 3.0, -0.5 };
+        int64_t piv[4] = { 0 };
+        ASSERT_EQ(gdft_pcm_fac(&bl, 4, A, facs, piv), 0);
+        ASSERT_EQ(gdft_pcm_solve(&bl, 4, 1, facs, piv, b_lu, 0), 0);
+        ASSERT_EQ(gdft_pcm_solve_iter(&bl, 4, 1, A, b_it, 1e-12, 50, 0), 0);
+        for (int i = 0; i < 4; i++)
+            ASSERT_NEAR(b_it[i], b_lu[i], 1e-10);
+    }
 
     return _gdft_nfail ? 1 : 0;
 }

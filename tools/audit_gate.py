@@ -1853,6 +1853,86 @@ def check_3c_deriv_psym_and_wts_schwarz(root: Path) -> CheckResult:
     )
 
 
+def check_cc_no_m4_eri(root: Path = ROOT) -> CheckResult:
+    """Enforce direct DF-CCSD(T): forbid dense m^4 eri or v^4 wvv allocations in CC iteration loop."""
+    txt = (root / "src/drv/cc/cc.c").read_text(encoding="utf-8", errors="replace")
+    bad = []
+    if "*wvv = malloc" in txt or "*cc_tmp_v4" in txt:
+        bad.append("v^4 wvv/cc_tmp_v4 allocation present in cc.c")
+    if "double *eri = malloc" in txt:
+        bad.append("unconditional m^4 eri allocation present in cc.c")
+    ok = not bad and "b_vv_a" in txt and "ek_dbc" in txt
+    return CheckResult(
+        "cc_no_m4_eri",
+        "PASS" if ok else "FAIL",
+        "Direct DF-CCSD(T) active with zero m^4/v^4 iteration tensors"
+        if ok
+        else "CC direct DF invariant violated",
+        bad,
+    )
+
+
+def check_cphf_f64_tolerances(root: Path = ROOT) -> CheckResult:
+    """Forbid regression to legacy float32 1e-7 CPHF convergence tolerances."""
+    txt = (root / "src/drv/hess/cphf.c").read_text(encoding="utf-8", errors="replace")
+    ok = (
+        "CPHF_ERR = 1e-9" in txt
+        and "CPHF_CORR_ERR = 1e-11" in txt
+        and "rec_basis" in txt
+    )
+    return CheckResult(
+        "cphf_f64_tolerances",
+        "PASS" if ok else "FAIL",
+        "CPHF float64 tolerances (1e-9 / 1e-11) and Krylov recycling active"
+        if ok
+        else "CPHF tolerances or Krylov recycling missing in cphf.c",
+        [],
+    )
+
+
+def check_ssf_weights_active(root: Path = ROOT) -> CheckResult:
+    """Verify Stratmann-Scuseria-Frisch compact-support weights are active in becke.c."""
+    txt = (root / "src/integrals/becke.c").read_text(encoding="utf-8", errors="replace")
+    ok = "_SSF_A = 0.64" in txt and "35.0 / 16.0" in txt
+    return CheckResult(
+        "ssf_weights_active",
+        "PASS" if ok else "FAIL",
+        "SSF (a=0.64) compact-support weights and C^2 derivatives active"
+        if ok
+        else "SSF compact-support weights missing in becke.c",
+        [],
+    )
+
+
+def check_occ_rik_wired(root: Path = ROOT) -> CheckResult:
+    """Verify occupied-orbital RI-K is implemented in scf.c and wired into drv/scf/scf.c."""
+    t1 = (root / "src/scf/scf.c").read_text(encoding="utf-8", errors="replace")
+    t2 = (root / "src/drv/scf/scf.c").read_text(encoding="utf-8", errors="replace")
+    ok = "gdft_df_occ_rik_d(" in t1 and "gdft_df_occ_rik_d(" in t2
+    return CheckResult(
+        "occ_rik_wired",
+        "PASS" if ok else "FAIL",
+        "occ-RI-K exchange kernel wired into SCF driver"
+        if ok
+        else "gdft_df_occ_rik_d missing from scf kernel or driver",
+        [],
+    )
+
+
+def check_xl_bomd_active(root: Path = ROOT) -> CheckResult:
+    """Verify Niklasson XL-BOMD dissipative Verlet density propagation is active in md.c."""
+    txt = (root / "src/drv/opt/md.c").read_text(encoding="utf-8", errors="replace")
+    ok = "xl_kappa" in txt and "xl_alpha" in txt
+    return CheckResult(
+        "xl_bomd_active",
+        "PASS" if ok else "FAIL",
+        "Niklasson XL-BOMD density propagation active in md.c"
+        if ok
+        else "XL-BOMD propagation missing in md.c",
+        [],
+    )
+
+
 def run_audit(
     root: Path = ROOT,
     *,
@@ -1922,6 +2002,11 @@ def run_audit(
         check_mp2_pair_symmetry(root),
         check_mo_hybrid_exchange(root),
         check_3c_deriv_psym_and_wts_schwarz(root),
+        check_cc_no_m4_eri(root),
+        check_cphf_f64_tolerances(root),
+        check_ssf_weights_active(root),
+        check_occ_rik_wired(root),
+        check_xl_bomd_active(root),
     ]
     pg = Path(
         os.environ.get(
