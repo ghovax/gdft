@@ -382,6 +382,12 @@ static void t_mode_track_and_hutchpp(void) {
     ASSERT_TRUE(mt_res.converged);
     ASSERT_TRUE(mt_res.n_hv < 9);
     ASSERT_TRUE(fabs(mt_res.freq_cm - exact_top_cm) < 0.1 || fabs(mt_res.freq_cm - exact_sym_cm) < 0.1);
+    /* 1b. Analytic CPHF/D-CPSCF directional H*v Mode-Tracking (< 0.1 cm^-1 vs full Hessian). */
+    gdft_mode_track_cfg mt_an_cfg = { .max_iter = 8, .track_lowest = 0, .res_tol = 1.0e-6, .use_analytic_hv = 1 };
+    gdft_mode_track_res mt_an_res;
+    ASSERT_EQ(gdft_mode_track_run(&job, NULL, guess, &mt_an_cfg, mode_out, &mt_an_res), 0);
+    ASSERT_TRUE(mt_an_res.converged);
+    ASSERT_TRUE(fabs(mt_an_res.freq_cm - exact_top_cm) < 0.1 || fabs(mt_an_res.freq_cm - exact_sym_cm) < 0.1);
 
     /* 2. Hutch++ Lanczos ZPE on H2O matrix-free H*v callback: assert < 1% error! */
     mat_hv_ctx_t hctx = { .dof = 9, .H = hess };
