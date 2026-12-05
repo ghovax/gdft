@@ -346,8 +346,9 @@ static int trah_solve_red(gdft_blas bl, int k, double alpha, const double *g_r, 
 }
 
 /* Trust-Region Augmented Hessian (TRAH) second-order SCF orbital step (Host 2008; Helmich-Paris 2021). */
-void scf_trah_step_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, const double *F_mo,
-    const double *eps, int e_up, double de_step, double gfac, double *p_out) {
+void scf_trah_step_exact_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, const double *F_mo,
+    const double *eps, int e_up, double de_step, double gfac, scf_trah_sigma_fn sigma_fn, void *sigma_ctx,
+    double *p_out) {
     const int64_t nv = nmo - no, nov = no * nv;
     if (nov <= 0)
         return;
@@ -456,7 +457,10 @@ void scf_trah_step_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, con
     for (; k < maxk; k++) {
         const double *vk = V + (int64_t)k * nov;
         double *hvk = HV + (int64_t)k * nov;
-        trah_hess_apply(lb, nov, h0, vk, hvk);
+        if (sigma_fn)
+            sigma_fn(sigma_ctx, vk, hvk);
+        else
+            trah_hess_apply(lb, nov, h0, vk, hvk);
         double gv = 0.0;
         for (int64_t e = 0; e < nov; e++)
             gv += g[e] * vk[e];
@@ -572,4 +576,9 @@ void scf_trah_step_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, con
     lb->gp_prev = gp;
     lb->has_prev = 1;
     gdft_arena_free(mark);
+}
+
+void scf_trah_step_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, const double *F_mo,
+    const double *eps, int e_up, double de_step, double gfac, double *p_out) {
+    scf_trah_step_exact_d(lb, bl, no, nmo, F_mo, eps, e_up, de_step, gfac, NULL, NULL, p_out);
 }

@@ -1,4 +1,5 @@
 #include "../../include/gdft/gdft_trc.h"
+#include "../../include/gdft/gdft_bcsr.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1092,5 +1093,184 @@ int gdft_scf_diag_soao_d(const gdft_blas *blas, int64_t n, int64_t nmo, const do
             dst[j] = src[ord[j]];
     }
     gdft_arena_free(mark);
+    return 0;
+}
+
+/* Benzi-Meyer-Tuma sparse approximate inverse Cholesky (AINV): S^{-1} ~ Z D^{-1} Z^T. */
+int gdft_bcsr_ainv(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, gdft_bcsr *Z_out, double *D_inv_out,
+    int nthreads) {
+    (void)blas;
+    (void)nthreads;
+    if (!S || !Z_out || !D_inv_out || S->n <= 0)
+        return -1;
+    const int64_t n = S->n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *Sd = gdft_take((size_t)(n * n) * sizeof(double));
+    double *Z = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+    double *p = gdft_take((size_t)n * sizeof(double));
+    gdft_bcsr_to_dense(S, Sd);
+    for (int64_t i = 0; i < n; i++)
+        Z[i * n + i] = 1.0;
+
+    /* Left-looking A-orthogonalization with drop tolerance tau_blk */
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = i; j < n; j++) {
+            double s = 0.0;
+            for (int64_t k = 0; k <= j; k++)
+                s += Sd[i * n + k] * Z[k * n + j];
+            p[j] = s;
+        }
+        const double di = p[i];
+        if (fabs(di) < 1e-14) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        D_inv_out[i] = 1.0 / di;
+        for (int64_t j = i + 1; j < n; j++) {
+            const double mult = p[j] * D_inv_out[i];
+            if (fabs(mult) < tau_blk)
+                continue;
+            for (int64_t k = 0; k <= i; k++) {
+                const double zki = Z[k * n + i];
+                if (zki != 0.0) {
+                    double v = Z[k * n + j] - mult * zki;
+                    Z[k * n + j] = fabs(v) >= tau_blk ? v : 0.0;
+                }
+            }
+        }
+    }
+    const int rc = gdft_bcsr_from_dense(n, S->blk_sz, Z, tau_blk, Z_out);
+    /* Copy Z_out outside mark? Caller owns arena, so allocate Z_out cleanly after freeing scratch */
+    (void)mark;
+    return rc;
+}
+
+/* Coupled Newton-Schulz iteration in BCSR for S^{-1/2}:
+ * Y_0 = alpha * S, Z_0 = sqrt(alpha) * I;
+ * T_k = 0.5 * (3*I - Y_k), Z_{k+1} = Z_k * T_k, Y_{k+1} = T_k * Y_k * T_k. */
+int gdft_bcsr_sinvhalf(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, double tol, int max_iter,
+    gdft_bcsr *Z_out, int *iters_out, int nthreads) {
+    GDFT_SPAN_FN("scf");
+    if (!blas || !S || !Z_out || S->n <= 0)
+        return -1;
+    const int lim = max_iter > 0 ? max_iter : 40;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    double emin = 0.0, emax = 1.0;
+    gdft_bcsr_gershgorin(S, &emin, &emax);
+    const double alpha = emax > 1e-12 ? (1.0 / emax) : 1.0;
+
+    gdft_bcsr I_mat, Y, Z;
+    gdft_bcsr_eye(S->n, S->blk_sz, 1.0, &I_mat);
+    gdft_bcsr_eye(S->n, S->blk_sz, sqrt(alpha), &Z);
+    gdft_bcsr_axpy(alpha, S, 0.0, &I_mat, tau_blk, &Y);
+
+    int it = 0;
+    for (it = 0; it < lim; it++) {
+        gdft_bcsr diff, T, Znext, TY, Ynext;
+        gdft_bcsr_axpy(1.0, &Y, -1.0, &I_mat, 0.0, &diff);
+        if (gdft_bcsr_frob(&diff) < eps)
+            break;
+        gdft_bcsr_axpy(1.5, &I_mat, -0.5, &Y, tau_blk, &T);
+        gdft_bcsr_gemm(blas, &Z, &T, 1.0, tau_blk, &Znext, nthreads);
+        gdft_bcsr_gemm(blas, &T, &Y, 1.0, tau_blk, &TY, nthreads);
+        gdft_bcsr_gemm(blas, &TY, &T, 1.0, tau_blk, &Ynext, nthreads);
+        Z = Znext;
+        Y = Ynext;
+    }
+    *Z_out = Z;
+    if (iters_out)
+        *iters_out = it;
+    return 0;
+}
+
+/* Error-controlled block-sparse SP2 density matrix purification (Niklasson 2002; Rubensson 2008). */
+int gdft_bcsr_sp2(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tau_blk, double tol,
+    int max_iter, gdft_bcsr *P_out, int *iters_out, int nthreads) {
+    GDFT_SPAN_FN("scf");
+    if (!blas || !F_orth || !P_out || F_orth->n <= 0 || nocc < 0 || nocc > F_orth->n)
+        return -1;
+    const int lim = max_iter > 0 ? max_iter : 80;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    double emin = 0.0, emax = 1.0;
+    gdft_bcsr_gershgorin(F_orth, &emin, &emax);
+    const double span = (emax - emin) > 1e-12 ? (emax - emin) : 1.0;
+
+    gdft_bcsr I_mat, X;
+    gdft_bcsr_eye(F_orth->n, F_orth->blk_sz, 1.0, &I_mat);
+    gdft_bcsr_axpy(emax / span, &I_mat, -1.0 / span, F_orth, tau_blk, &X);
+
+    int it = 0;
+    for (it = 0; it < lim; it++) {
+        gdft_bcsr X2, diff;
+        gdft_bcsr_gemm(blas, &X, &X, 1.0, tau_blk, &X2, nthreads);
+        gdft_bcsr_axpy(1.0, &X, -1.0, &X2, 0.0, &diff);
+        const double idem = gdft_bcsr_frob(&diff);
+        const double tr = gdft_bcsr_trace(&X);
+        if (idem < eps && fabs(tr - (double)nocc) < eps * 10.0)
+            break;
+        if (tr > (double)nocc) {
+            X = X2;
+        } else {
+            gdft_bcsr Xnext;
+            gdft_bcsr_axpy(2.0, &X, -1.0, &X2, tau_blk, &Xnext);
+            X = Xnext;
+        }
+    }
+    *P_out = X;
+    if (iters_out)
+        *iters_out = it;
+    return 0;
+}
+
+/* 4th-order Trace-Resetting Purification (TRS4, Niklasson-Tymczak-Challacombe 2003) in BCSR. */
+int gdft_bcsr_trs4(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tau_blk, double tol,
+    int max_iter, gdft_bcsr *P_out, int *iters_out, int nthreads) {
+    GDFT_SPAN_FN("scf");
+    if (!blas || !F_orth || !P_out || F_orth->n <= 0 || nocc < 0 || nocc > F_orth->n)
+        return -1;
+    const int lim = max_iter > 0 ? max_iter : 60;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    double emin = 0.0, emax = 1.0;
+    gdft_bcsr_gershgorin(F_orth, &emin, &emax);
+    const double span = (emax - emin) > 1e-12 ? (emax - emin) : 1.0;
+
+    gdft_bcsr I_mat, X;
+    gdft_bcsr_eye(F_orth->n, F_orth->blk_sz, 1.0, &I_mat);
+    gdft_bcsr_axpy(emax / span, &I_mat, -1.0 / span, F_orth, tau_blk, &X);
+
+    int it = 0;
+    for (it = 0; it < lim; it++) {
+        gdft_bcsr X2, diff;
+        gdft_bcsr_gemm(blas, &X, &X, 1.0, tau_blk, &X2, nthreads);
+        gdft_bcsr_axpy(1.0, &X, -1.0, &X2, 0.0, &diff);
+        const double idem = gdft_bcsr_frob(&diff);
+        const double tr = gdft_bcsr_trace(&X);
+        if (idem < eps && fabs(tr - (double)nocc) < eps * 10.0)
+            break;
+
+        /* F(X) = X^2 * (4*X - 3*X^2), G(X) = (X - X^2)^2 */
+        gdft_bcsr T43, FX, GX;
+        gdft_bcsr_axpy(4.0, &X, -3.0, &X2, tau_blk, &T43);
+        gdft_bcsr_gemm(blas, &X2, &T43, 1.0, tau_blk, &FX, nthreads);
+        gdft_bcsr_gemm(blas, &diff, &diff, 1.0, tau_blk, &GX, nthreads);
+
+        const double trF = gdft_bcsr_trace(&FX);
+        const double trG = gdft_bcsr_trace(&GX);
+        const double gamma = (trG > 1e-15) ? ((double)nocc - trF) / trG : -1.0;
+        if (gamma >= 0.0 && gamma <= 6.0) {
+            gdft_bcsr Xnext;
+            gdft_bcsr_axpy(1.0, &FX, gamma, &GX, tau_blk, &Xnext);
+            X = Xnext;
+        } else if (tr > (double)nocc) {
+            X = X2;
+        } else {
+            gdft_bcsr Xnext;
+            gdft_bcsr_axpy(2.0, &X, -1.0, &X2, tau_blk, &Xnext);
+            X = Xnext;
+        }
+    }
+    *P_out = X;
+    if (iters_out)
+        *iters_out = it;
     return 0;
 }

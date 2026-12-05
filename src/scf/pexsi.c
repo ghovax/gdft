@@ -1,0 +1,355 @@
+/* Chebyshev Fermi-Operator Expansion (FOE) and PEXSI pole-expansion density matrix solvers. */
+#include "../../include/gdft/gdft_bcsr.h"
+#include "../../include/gdft/gdft_arena.h"
+#include "../../include/gdft/gdft_trc.h"
+#include <complex.h>
+#include <math.h>
+#include <string.h>
+
+static void dense_gershgorin(int64_t n, const double *H, double *emin_out, double *emax_out) {
+    double emin = 1e300, emax = -1e300;
+    for (int64_t i = 0; i < n; i++) {
+        const double d = H[i * n + i];
+        double rad = 0.0;
+        for (int64_t j = 0; j < n; j++)
+            if (j != i)
+                rad += fabs(H[i * n + j]);
+        if (d - rad < emin)
+            emin = d - rad;
+        if (d + rad > emax)
+            emax = d + rad;
+    }
+    *emin_out = emin;
+    *emax_out = emax;
+}
+
+static double fermi_dirac(double e, double mu, double beta) {
+    const double x = beta * (e - mu);
+    if (x > 40.0)
+        return 0.0;
+    if (x < -40.0)
+        return 1.0;
+    return 1.0 / (1.0 + exp(x));
+}
+
+/* Compute Jackson-damped Chebyshev expansion coefficients of Fermi-Dirac f(c + w*x; mu, beta). */
+static void cheb_fd_coeffs(int n_cheb, double c, double w, double mu, double beta, double *ck) {
+    const double pi = 3.14159265358979323846;
+    const int M = n_cheb * 2;
+    const double inv_m = 1.0 / (double)M;
+    for (int k = 0; k < n_cheb; k++) {
+        double sum = 0.0;
+        for (int j = 0; j < M; j++) {
+            const double th = pi * ((double)j + 0.5) * inv_m;
+            const double e = c + w * cos(th);
+            sum += fermi_dirac(e, mu, beta) * cos((double)k * th);
+        }
+        const double raw = (k == 0 ? 1.0 : 2.0) * sum * inv_m;
+        /* Jackson kernel damping eliminates Gibbs oscillation at sharp Fermi steps */
+        const double Np = (double)(n_cheb + 1);
+        const double kp = pi * (double)k / Np;
+        const double jk = ((Np - (double)k) * cos(kp) + sin(kp) / tan(pi / Np)) / Np;
+        ck[k] = raw * jk;
+    }
+}
+
+int gdft_foe_chebyshev(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict H_orth, double beta,
+    int n_cheb, double *restrict P_out, double *mu_out) {
+    GDFT_SPAN_FN("pexsi");
+    if (!blas || !H_orth || !P_out || n <= 0 || nocc < 0 || nocc > n || beta <= 0.0)
+        return -1;
+    const int nc = n_cheb > 8 ? n_cheb : 64;
+    const size_t nn = (size_t)(n * n);
+    const gdft_mark mark = gdft_arena_mark();
+
+    double emin = 0.0, emax = 0.0;
+    dense_gershgorin(n, H_orth, &emin, &emax);
+    const double pad = 0.05 * (emax - emin) + 1e-6;
+    emin -= pad;
+    emax += pad;
+    const double ctr = 0.5 * (emax + emin);
+    const double wid = 0.5 * (emax - emin);
+    const double inv_w = 1.0 / wid;
+
+    double *Hs = gdft_take(nn * sizeof(double));
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++)
+            Hs[i * n + j] = (H_orth[i * n + j] - (i == j ? ctr : 0.0)) * inv_w;
+    }
+
+    /* Pass 1: build Chebyshev polynomials T_0 = I, T_1 = Hs, T_{k+1} = 2*Hs*T_k - T_{k-1}
+     * and record exact traces Tr(T_k) so mu can be solved in O(n_cheb) before assembling P. */
+    double *T0 = gdft_take_zeros(nn * sizeof(double));
+    double *T1 = gdft_take(nn * sizeof(double));
+    double *T2 = gdft_take(nn * sizeof(double));
+    double *tr_t = gdft_take((size_t)nc * sizeof(double));
+    double *ck = gdft_take((size_t)nc * sizeof(double));
+
+    for (int64_t i = 0; i < n; i++)
+        T0[i * n + i] = 1.0;
+    memcpy(T1, Hs, nn * sizeof(double));
+    tr_t[0] = (double)n;
+    double tr1 = 0.0;
+    for (int64_t i = 0; i < n; i++)
+        tr1 += T1[i * n + i];
+    tr_t[1] = tr1;
+
+    for (int k = 2; k < nc; k++) {
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 2.0, Hs, n, T1, n, 0.0, T2, n);
+        for (size_t q = 0; q < nn; q++)
+            T2[q] -= T0[q];
+        double trk = 0.0;
+        for (int64_t i = 0; i < n; i++)
+            trk += T2[i * n + i];
+        tr_t[k] = trk;
+        double *sw = T0;
+        T0 = T1;
+        T1 = T2;
+        T2 = sw;
+    }
+
+    /* Bisection for chemical potential mu satisfying sum_k c_k(mu) Tr(T_k) == nocc */
+    double lo = emin, hi = emax, mu = ctr;
+    for (int bi = 0; bi < 60; bi++) {
+        mu = 0.5 * (lo + hi);
+        cheb_fd_coeffs(nc, ctr, wid, mu, beta, ck);
+        double ne = 0.0;
+        for (int k = 0; k < nc; k++)
+            ne += ck[k] * tr_t[k];
+        if (ne < (double)nocc)
+            lo = mu;
+        else
+            hi = mu;
+    }
+    cheb_fd_coeffs(nc, ctr, wid, mu, beta, ck);
+
+    /* Pass 2: assemble P = sum_{k=0}^{nc-1} c_k(mu) T_k(Hs) with T_0 = I */
+    memset(T0, 0, nn * sizeof(double));
+    for (int64_t i = 0; i < n; i++)
+        T0[i * n + i] = 1.0;
+    memcpy(T1, Hs, nn * sizeof(double));
+    for (size_t q = 0; q < nn; q++)
+        P_out[q] = ck[0] * T0[q] + ck[1] * T1[q];
+    for (int k = 2; k < nc; k++) {
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 2.0, Hs, n, T1, n, 0.0, T2, n);
+        for (size_t q = 0; q < nn; q++) {
+            T2[q] -= T0[q];
+            P_out[q] += ck[k] * T2[q];
+        }
+        double *sw = T0;
+        T0 = T1;
+        T1 = T2;
+        T2 = sw;
+    }
+    /* Symmetrize */
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = i + 1; j < n; j++) {
+            const double avg = 0.5 * (P_out[i * n + j] + P_out[j * n + i]);
+            P_out[i * n + j] = P_out[j * n + i] = avg;
+        }
+    if (mu_out)
+        *mu_out = mu;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Gauss-Legendre nodes and weights on [-1, 1] via Newton iteration on P_m(x). */
+static void gauss_legendre(int m, double *x, double *w) {
+    const double pi = 3.14159265358979323846;
+    const int half = (m + 1) / 2;
+    for (int i = 0; i < half; i++) {
+        double z = cos(pi * ((double)i + 0.75) / ((double)m + 0.5));
+        double pp = 1.0;
+        for (int it = 0; it < 20; it++) {
+            double p1 = 1.0, p2 = 0.0;
+            for (int j = 1; j <= m; j++) {
+                const double p3 = p2;
+                p2 = p1;
+                p1 = ((2.0 * (double)j - 1.0) * z * p2 - ((double)j - 1.0) * p3) / (double)j;
+            }
+            pp = (double)m * (z * p1 - p2) / (z * z - 1.0);
+            const double dz = p1 / pp;
+            z -= dz;
+            if (fabs(dz) < 1e-15)
+                break;
+        }
+        x[i] = -z;
+        x[m - 1 - i] = z;
+        w[i] = w[m - 1 - i] = 2.0 / ((1.0 - z * z) * pp * pp);
+    }
+}
+
+/* Complex Gaussian elimination with partial pivoting to invert A (n x n) into invA. */
+static int complex_inv(int64_t n, double _Complex *A, double _Complex *invA, int64_t *piv) {
+    for (int64_t i = 0; i < n; i++)
+        piv[i] = i;
+    for (int64_t k = 0; k < n; k++) {
+        int64_t best = k;
+        double bval = cabs(A[k * n + k]);
+        for (int64_t i = k + 1; i < n; i++) {
+            const double v = cabs(A[i * n + k]);
+            if (v > bval) {
+                bval = v;
+                best = i;
+            }
+        }
+        if (bval < 1e-30)
+            return -1;
+        if (best != k) {
+            const int64_t tp = piv[k];
+            piv[k] = piv[best];
+            piv[best] = tp;
+            for (int64_t j = 0; j < n; j++) {
+                const double _Complex t = A[k * n + j];
+                A[k * n + j] = A[best * n + j];
+                A[best * n + j] = t;
+            }
+        }
+        const double _Complex inv_d = 1.0 / A[k * n + k];
+        for (int64_t i = k + 1; i < n; i++) {
+            const double _Complex f = A[i * n + k] * inv_d;
+            A[i * n + k] = f;
+            for (int64_t j = k + 1; j < n; j++)
+                A[i * n + j] -= f * A[k * n + j];
+        }
+    }
+    /* Solve L U X = P I column by column */
+    for (int64_t col = 0; col < n; col++) {
+        for (int64_t i = 0; i < n; i++) {
+            double _Complex s = (piv[i] == col) ? 1.0 : 0.0;
+            for (int64_t j = 0; j < i; j++)
+                s -= A[i * n + j] * invA[j * n + col];
+            invA[i * n + col] = s;
+        }
+        for (int64_t i = n - 1; i >= 0; i--) {
+            double _Complex s = invA[i * n + col];
+            for (int64_t j = i + 1; j < n; j++)
+                s -= A[i * n + j] * invA[j * n + col];
+            invA[i * n + col] = s / A[i * n + i];
+        }
+    }
+    return 0;
+}
+
+/* PEXSI contour pole expansion in the upper half-plane enclosing occupied eigenvalues:
+ * P = (1 / (2*pi*i)) * oint f_FD(z; mu, beta) (z S - H)^{-1} dz
+ *   = -(1 / pi) * Im [ sum_{l=1}^{P} w_l * f_FD(z_l; mu, beta) * (z_l S - H)^{-1} ]
+ * where z_l lies on a smooth semicircle contour around [emin - pad, mu] with Matsubara residue
+ * handling for poles inside the contour (exact Cauchy residue theorem!). */
+static int pexsi_eval_mu(int64_t n, const double *H, const double *S, double emin, double mu, double beta,
+    int n_poles, double *P_out, double *ne_out, double _Complex *A_buf, double _Complex *inv_buf, int64_t *piv) {
+    const double pi = 3.14159265358979323846;
+    const size_t nn = (size_t)(n * n);
+    const double xl = emin - 2.0;
+    const double xr = mu + 0.5 * (20.0 / beta);
+    const double c = 0.5 * (xl + xr);
+    const double R = 0.5 * (xr - xl);
+
+    double x_gl[128], w_gl[128];
+    const int np = n_poles > 128 ? 128 : (n_poles < 16 ? 16 : n_poles);
+    gauss_legendre(np, x_gl, w_gl);
+
+    memset(P_out, 0, nn * sizeof(double));
+
+    /* 1. Upper semicircular arc z(theta) = c + R * exp(i*theta), theta in [0, pi]
+     * dz/dtheta = i * R * exp(i*theta). Since H, S are real symmetric, the lower arc is the
+     * complex conjugate of the upper arc, so (1/(2*pi*i)) oint = (1/pi) Re [ int_0^pi f(z) (zS-H)^{-1} R e^{i th} dth ]. */
+    for (int l = 0; l < np; l++) {
+        const double th = 0.5 * pi * (x_gl[l] + 1.0);
+        const double dth = 0.5 * pi * w_gl[l];
+        const double _Complex eith = cos(th) + I * sin(th);
+        const double _Complex zl = c + R * eith;
+        const double _Complex arg = beta * (zl - mu);
+        const double _Complex fl = (creal(arg) > 50.0) ? 0.0 : ((creal(arg) < -50.0) ? 1.0 : (1.0 / (1.0 + cexp(arg))));
+        const double _Complex wt = (dth / pi) * fl * R * eith;
+        for (size_t q = 0; q < nn; q++)
+            A_buf[q] = zl * S[q] - H[q];
+        if (complex_inv(n, A_buf, inv_buf, piv) != 0)
+            return -1;
+        for (size_t q = 0; q < nn; q++)
+            P_out[q] += creal(wt * inv_buf[q]);
+    }
+
+    /* 2. Subtract exact residues of Matsubara poles z_m = mu + i*(2m+1)*pi/beta that fall inside the semicircle */
+    const double dx_m = mu - c;
+    const double y_max = (R * R > dx_m * dx_m) ? sqrt(R * R - dx_m * dx_m) : 0.0;
+    for (int m = 0;; m++) {
+        const double ym = (2.0 * (double)m + 1.0) * pi / beta;
+        if (ym >= y_max)
+            break;
+        const double _Complex zm = mu + I * ym;
+        /* Residue of f_FD(z) = 1/(1+e^{beta(z-mu)}) at z_m is -1/beta.
+         * Upper+lower conjugate poles contribute -2 * Re( (-1/beta) * (z_m S - H)^{-1} ) = +(2/beta) Re((z_m S - H)^{-1})
+         * to the contour integral, so subtracting them gives P_out -= -(2/beta) Re(...) = +(2/beta) Re(...)?
+         * Wait: oint = 2*pi*i * (sum_eig f(e_k) |k><k| + sum_m Res(f, z_m) (z_m S - H)^{-1})
+         * => P_exact = (1/(2*pi*i)) oint - sum_{m inside} (-1/beta) [(z_m S - H)^{-1} + (z_m^* S - H)^{-1}]
+         *            = contour_part + (2/beta) * Re[(z_m S - H)^{-1}]. */
+        for (size_t q = 0; q < nn; q++)
+            A_buf[q] = zm * S[q] - H[q];
+        if (complex_inv(n, A_buf, inv_buf, piv) != 0)
+            return -1;
+        const double fac = 2.0 / beta;
+        for (size_t q = 0; q < nn; q++)
+            P_out[q] += fac * creal(inv_buf[q]);
+    }
+
+    /* Symmetrize and compute electron count Tr(P S) */
+    double ne = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        ne += P_out[i * n + i] * S[i * n + i];
+        for (int64_t j = i + 1; j < n; j++) {
+            const double avg = 0.5 * (P_out[i * n + j] + P_out[j * n + i]);
+            P_out[i * n + j] = P_out[j * n + i] = avg;
+            ne += 2.0 * avg * S[i * n + j];
+        }
+    }
+    *ne_out = ne;
+    return 0;
+}
+
+int gdft_pexsi_density(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict H,
+    const double *restrict S, double beta, int n_poles, double *restrict P_out, double *mu_out) {
+    GDFT_SPAN_FN("pexsi");
+    (void)blas;
+    if (!H || !S || !P_out || n <= 0 || nocc < 0 || nocc > n || beta <= 0.0)
+        return -1;
+    const size_t nn = (size_t)(n * n);
+    const gdft_mark mark = gdft_arena_mark();
+    double _Complex *A_buf = gdft_take(nn * sizeof(double _Complex));
+    double _Complex *inv_buf = gdft_take(nn * sizeof(double _Complex));
+    int64_t *piv = gdft_take((size_t)n * sizeof(int64_t));
+
+    double emin = 0.0, emax = 0.0;
+    dense_gershgorin(n, H, &emin, &emax);
+    /* Scale bounds conservatively for non-unit S */
+    double smin = 1e300;
+    for (int64_t i = 0; i < n; i++)
+        if (S[i * n + i] > 0.0 && S[i * n + i] < smin)
+            smin = S[i * n + i];
+    if (smin < 1e-6)
+        smin = 1e-6;
+    const double scale = 1.0 / smin;
+    const double lo_init = (emin < 0.0 ? emin * scale : emin) - 5.0;
+    const double hi_init = (emax > 0.0 ? emax * scale : emax) + 5.0;
+
+    double lo = lo_init, hi = hi_init, mu = 0.5 * (lo + hi);
+    const int np = n_poles > 0 ? n_poles : 40;
+    for (int bi = 0; bi < 45; bi++) {
+        mu = 0.5 * (lo + hi);
+        double ne = 0.0;
+        if (pexsi_eval_mu(n, H, S, lo_init, mu, beta, np, P_out, &ne, A_buf, inv_buf, piv) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        if (fabs(ne - (double)nocc) < 1e-11)
+            break;
+        if (ne < (double)nocc)
+            lo = mu;
+        else
+            hi = mu;
+    }
+    if (mu_out)
+        *mu_out = mu;
+    gdft_arena_free(mark);
+    return 0;
+}

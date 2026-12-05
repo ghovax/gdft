@@ -1,0 +1,72 @@
+/**
+ * @file gdft_bcsr.h
+ * @brief Arena-backed Block-Compressed Sparse Row (BCSR) matrix engine and transpose-free tensor kernels.
+ */
+#pragma once
+#include "gdft_blas.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** @brief Arena-backed block-compressed sparse row matrix in float64. */
+typedef struct {
+    int64_t n;       /**< Global matrix dimension (square n x n). */
+    int64_t nblk;    /**< Number of row/column blocks. */
+    int64_t blk_sz;  /**< Maximum block dimension. */
+    int64_t nnz_blk; /**< Number of stored nonzero blocks. */
+    int64_t *blk_off; /**< Block starting indices, length nblk + 1. */
+    int64_t *blk_dim; /**< Block dimensions, length nblk. */
+    int64_t *row_ptr; /**< CSR row block pointers, length nblk + 1. */
+    int64_t *col_idx; /**< CSR column block indices, length nnz_blk. */
+    int64_t *val_off; /**< Offset into data[] for each stored block, length nnz_blk + 1. */
+    double *frob;     /**< Precomputed Frobenius norm of each stored block, length nnz_blk. */
+    double *data;     /**< Contiguous float64 block payloads. */
+} gdft_bcsr;
+
+int gdft_bcsr_from_dense(int64_t n, int64_t blk_sz, const double *restrict A, double tau_blk, gdft_bcsr *out);
+int gdft_bcsr_to_dense(const gdft_bcsr *A, double *restrict out);
+int gdft_bcsr_eye(int64_t n, int64_t blk_sz, double scale, gdft_bcsr *out);
+int gdft_bcsr_copy(const gdft_bcsr *A, gdft_bcsr *out);
+int gdft_bcsr_transpose(const gdft_bcsr *A, gdft_bcsr *At);
+int gdft_bcsr_axpy(double alpha, const gdft_bcsr *A, double beta, const gdft_bcsr *B, double tau_blk, gdft_bcsr *C);
+int gdft_bcsr_gemm(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B, double alpha, double tau_blk,
+    gdft_bcsr *C, int nthreads);
+int gdft_bcsr_commutator(const gdft_blas *blas, const gdft_bcsr *F, const gdft_bcsr *D, const gdft_bcsr *S,
+    double tau_blk, gdft_bcsr *E, int nthreads);
+double gdft_bcsr_trace(const gdft_bcsr *A);
+double gdft_bcsr_trace_prod(const gdft_bcsr *A, const gdft_bcsr *B);
+double gdft_bcsr_frob(const gdft_bcsr *A);
+double gdft_bcsr_max_abs(const gdft_bcsr *A);
+void gdft_bcsr_gershgorin(const gdft_bcsr *A, double *emin_out, double *emax_out);
+
+/* Sparse orthogonalization, purification, PEXSI/FOE, and OMM solvers. */
+int gdft_bcsr_ainv(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, gdft_bcsr *Z_out, double *D_inv_out,
+    int nthreads);
+int gdft_bcsr_sinvhalf(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, double tol, int max_iter,
+    gdft_bcsr *Z_out, int *iters_out, int nthreads);
+int gdft_bcsr_sp2(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tau_blk, double tol,
+    int max_iter, gdft_bcsr *P_out, int *iters_out, int nthreads);
+int gdft_bcsr_trs4(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tau_blk, double tol,
+    int max_iter, gdft_bcsr *P_out, int *iters_out, int nthreads);
+
+int gdft_foe_chebyshev(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict H_orth, double beta,
+    int n_cheb, double *restrict P_out, double *mu_out);
+int gdft_pexsi_density(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict H,
+    const double *restrict S, double beta, int n_poles, double *restrict P_out, double *mu_out);
+int gdft_omm_solve(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict F, const double *restrict S,
+    double *restrict C_occ, double tau_blk, double tol, int max_iter, double *e_out, int *iters_out);
+
+/* Transpose-free TBLIS-style strided tensor contraction and randomized SVD. */
+int gdft_tensor_contract(int ndim_m, const int64_t *dims_m, const int64_t *str_am, const int64_t *str_cm,
+    int ndim_n, const int64_t *dims_n, const int64_t *str_bn, const int64_t *str_cn,
+    int ndim_k, const int64_t *dims_k, const int64_t *str_ak, const int64_t *str_bk,
+    double alpha, const double *restrict A, const double *restrict B, double beta, double *restrict C, int nthreads);
+int gdft_tensor_rsvd(const gdft_blas *blas, int64_t m, int64_t n, const double *restrict A, int64_t rank,
+    int oversample, int power_iters, double *restrict U, double *restrict S, double *restrict Vt);
+
+#ifdef __cplusplus
+}
+#endif

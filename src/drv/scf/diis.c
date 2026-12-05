@@ -1,3 +1,4 @@
+#include "gdft_bcsr.h"
 #include "priv.h"
 
 static const double _SCF_DIIS_CMAX = 10.0;
@@ -324,3 +325,22 @@ void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, cons
 }
 
 /* Standard spherical/Cartesian GTO normalization factor used by libcint PTR_COEFF. */
+
+/* Linear-scaling BCSR commutator error E = F*D*S - S*D*F for DIIS (L25). */
+int scf_diis_err_bcsr(const gdft_blas *bl, int64_t n, const double *F, const double *D, const double *S,
+    double tau_blk, double *E_out, int nthreads) {
+    if (!bl || !F || !D || !S || !E_out || n <= 0)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    gdft_bcsr Fb, Db, Sb, Eb;
+    if (gdft_bcsr_from_dense(n, 16, F, tau_blk, &Fb) != 0 || gdft_bcsr_from_dense(n, 16, D, tau_blk, &Db) != 0
+        || gdft_bcsr_from_dense(n, 16, S, tau_blk, &Sb) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    const int rc = gdft_bcsr_commutator(bl, &Fb, &Db, &Sb, tau_blk, &Eb, nthreads);
+    if (rc == 0)
+        gdft_bcsr_to_dense(&Eb, E_out);
+    gdft_arena_free(mark);
+    return rc;
+}

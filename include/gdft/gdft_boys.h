@@ -82,6 +82,17 @@ int gdft_boys_assign_bonds(const double *restrict pop, int64_t norb, int natm, d
 int gdft_boys_centers(const gdft_blas *blas, int64_t nao, int64_t norb, const double *restrict mo,
     const double *restrict dip_ao, double *restrict centers_out);
 
+
+/* Pair-screened sparse O(N) Foster-Boys localization (exact full off-diagonal dmo updates). */
+int gdft_boys_localize_sparse(const gdft_blas *blas, int64_t nao, int64_t norb, const double *restrict cmo_in,
+    const double *restrict dip_ao, double pair_tol, int maxiter, double tol, double *restrict lmo_out,
+    double *restrict u_out, double *restrict spread_out, int *restrict iters_out);
+
+/* Pipek-Mezey / IBO orbital localization maximizing sum_i sum_A (Q_ii^A)^2. */
+int gdft_ibo_localize(const gdft_blas *blas, int64_t nao, int64_t norb, int natm, const int64_t *restrict ao_atm,
+    const double *restrict cmo_in, const double *restrict ovlp, int maxiter, double tol, double *restrict lmo_out,
+    double *restrict u_out, double *restrict spread_out, int *restrict iters_out);
+
 #ifdef __cplusplus
 }
 #endif
