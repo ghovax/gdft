@@ -100,7 +100,7 @@ int bmat_pinv(const mdl_t *m, const double *x, double *q, double *b, double *gi)
         memcpy(gi, b, (size_t)(dof * dof) * sizeof(double));
         return rank;
     }
-    gdft_ic_bmat(m->ic, nq, m->natm, x, q, b);
+    gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, x, q, b);
     const gdft_mark amark = gdft_arena_mark();
     double *gram = gdft_take_zeros((size_t)(dof * dof) * sizeof(double)), *w = gdft_take((size_t)dof * sizeof(double));
     for (int p = 0; p < nq; p++)
@@ -207,9 +207,13 @@ static void bofill(mdl_t *m, double w_upd) {
         js += j[i] * s[i];
     }
     if (ss > 1e-12 && jj > 1e-12) {
-        const double phi = 1.0 - (js * js) / (jj * ss);
-        const double inv_js = fabs(js) > 1e-12 ? phi / js : 0.0;
-        const double c_psb = (1.0 - phi) / ss, c_ss = (1.0 - phi) * js / (ss * ss);
+        /* Bofill (1994): dH = phi_sr1 * dH_MS + (1 - phi_sr1) * dH_PSB, phi_sr1 = (j.s)^2 / (||j||^2 ||s||^2). */
+        double phi_sr1 = (js * js) / (jj * ss);
+        if (phi_sr1 > 1.0)
+            phi_sr1 = 1.0;
+        const double phi_psb = 1.0 - phi_sr1;
+        const double inv_js = fabs(js) > 1e-12 ? phi_sr1 / js : 0.0;
+        const double c_psb = phi_psb / ss, c_ss = phi_psb * js / (ss * ss);
         double *restrict h = m->hess;
         const double *restrict jp = j, *restrict sp = s;
         for (int r = 0; r < nq; r++) {
@@ -235,6 +239,30 @@ void mdl_set_cart_hess(mdl_t *m, const double *x, const double *h_cart) {
         m->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nq, dof, dof, 1.0, bgi, dof, hc, dof, 0.0, tmp, dof);
         m->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nq, nq, dof, 1.0, tmp, dof, bgi, dof, 0.0, m->hess, nq);
         gdft_symz(nq, m->hess, 0.5, 1.0, 0, m->hess, 1);
+    }
+    gdft_arena_free(amark);
+}
+
+void mdl_seed_ts_tangent(mdl_t *m, const double *x, const double *tang_cart) {
+    if (!m || !m->ts_mode || !tang_cart)
+        return;
+    const int dof = m->dof, nq = m->nq;
+    const gdft_mark amark = gdft_arena_mark();
+    double *q = gdft_take((size_t)nq * sizeof(double));
+    double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double));
+    double *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
+    bmat_pinv(m, x, q, b, gi);
+    opt_matmul(nq, dof, 1, b, tang_cart, m->ts_mode);
+    double nrm = 0.0;
+    for (int i = 0; i < nq; i++)
+        nrm += m->ts_mode[i] * m->ts_mode[i];
+    nrm = sqrt(nrm);
+    if (nrm > 1e-10) {
+        for (int i = 0; i < nq; i++)
+            m->ts_mode[i] /= nrm;
+        m->has_ts_mode = 1;
+    } else {
+        m->has_ts_mode = 0;
     }
     gdft_arena_free(amark);
 }
@@ -285,7 +313,7 @@ static void bxf(mdl_t *m, const double *x, const double *dq, double *out) {
     double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
     double *work = gdft_take((size_t)(3 * dof) * sizeof(double)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
     memcpy(out, x, (size_t)dof * sizeof(double));
-    gdft_ic_bmat(m->ic, nq, m->natm, x, q, NULL);
+    gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, x, q, NULL);
     for (int i = 0; i < nq; i++)
         tgt[i] = q[i] + dq[i];
     double last = 1e30;
@@ -314,7 +342,7 @@ static void bxf(mdl_t *m, const double *x, const double *dq, double *out) {
         last = rms;
     }
     if (m->nbx) {
-        gdft_ic_bmat(m->ic, nq, m->natm, out, q, NULL);
+        gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, out, q, NULL);
         q_diff(m, tgt, q, res);
         m->bx_int[m->nbx - 1] = rms_of(res, nq);
     }
@@ -413,9 +441,153 @@ static int gdiis_step(const mdl_t *m, const double *pg, const double *curv, doub
     return down < 0.0 ? 0 : -1;
 }
 
+/* Solve dense (sz x sz) linear system with partial pivoting; returns 0 on success. */
+static int solve_small_lin(int sz, double *a, double *rhs) {
+    for (int col = 0; col < sz; col++) {
+        int piv = col;
+        double best = fabs(a[col * sz + col]);
+        for (int r = col + 1; r < sz; r++)
+            if (fabs(a[r * sz + col]) > best)
+                best = fabs(a[r * sz + col]), piv = r;
+        if (best < 1e-12)
+            return -1;
+        if (piv != col) {
+            for (int k = col; k < sz; k++) {
+                const double t = a[col * sz + k];
+                a[col * sz + k] = a[piv * sz + k], a[piv * sz + k] = t;
+            }
+            const double tr = rhs[col];
+            rhs[col] = rhs[piv], rhs[piv] = tr;
+        }
+        const double inv = 1.0 / a[col * sz + col];
+        for (int r = col + 1; r < sz; r++) {
+            const double f = a[r * sz + col] * inv;
+            for (int k = col; k < sz; k++)
+                a[r * sz + k] -= f * a[col * sz + k];
+            rhs[r] -= f * rhs[col];
+        }
+    }
+    for (int r = sz - 1; r >= 0; r--) {
+        double sum = rhs[r];
+        for (int k = r + 1; k < sz; k++)
+            sum -= a[r * sz + k] * rhs[k];
+        rhs[r] = sum / a[r * sz + r];
+    }
+    return 0;
+}
+
+/* Li & Frisch (2006) GEDIIS: minimize E(c) = sum c_i E_i - 1/2 sum c_i c_j (g_i - g_j).(q_i - q_j)
+ * subject to sum c_i = 1, c_i >= 0 (active-set convex hull), then take quasi-Newton step from interpolated state. */
+static int gediis_step(const mdl_t *m, double e_cur, const double *pg, const double *curv, double *s_out) {
+    const int nd = m->diis_n, nq = m->nq;
+    if (nd < 2 || nd > OPT_DIIS_MAX || !m->diis_q || !m->diis_g || !m->diis_e)
+        return -1;
+    const gdft_mark amark = gdft_arena_mark();
+    double *dq_ij = gdft_take((size_t)nq * sizeof(double));
+    double M[OPT_DIIS_MAX * OPT_DIIS_MAX];
+    memset(M, 0, sizeof(M));
+    for (int i = 0; i < nd; i++) {
+        for (int j = i + 1; j < nd; j++) {
+            q_diff(m, m->diis_q + (size_t)i * (size_t)nq, m->diis_q + (size_t)j * (size_t)nq, dq_ij);
+            const double *gi = m->diis_g + (size_t)i * (size_t)nq;
+            const double *gj = m->diis_g + (size_t)j * (size_t)nq;
+            double dot = 0.0;
+            for (int k = 0; k < nq; k++)
+                dot += (gi[k] - gj[k]) * dq_ij[k];
+            M[i * nd + j] = M[j * nd + i] = -dot;
+        }
+    }
+    /* Active-set convex solve: enforce c_i >= 0, sum c_i = 1. */
+    int active[OPT_DIIS_MAX];
+    for (int i = 0; i < nd; i++)
+        active[i] = 1;
+    double c[OPT_DIIS_MAX] = { 0 };
+    int ok = 0;
+    for (int iter = 0; iter < nd; iter++) {
+        int idx[OPT_DIIS_MAX], na = 0;
+        for (int i = 0; i < nd; i++)
+            if (active[i])
+                idx[na++] = i;
+        if (na < 2)
+            break;
+        const int sz = na + 1;
+        double a[(OPT_DIIS_MAX + 1) * (OPT_DIIS_MAX + 1)];
+        double rhs[OPT_DIIS_MAX + 1];
+        memset(a, 0, sizeof(a));
+        memset(rhs, 0, sizeof(rhs));
+        for (int r = 0; r < na; r++) {
+            for (int k = 0; k < na; k++)
+                a[r * sz + k] = M[idx[r] * nd + idx[k]];
+            a[r * sz + r] -= 1e-10;
+            a[r * sz + na] = a[na * sz + r] = 1.0;
+            rhs[r] = -(m->diis_e[idx[r]] - e_cur);
+        }
+        rhs[na] = 1.0;
+        if (solve_small_lin(sz, a, rhs) != 0)
+            break;
+        int worst = -1;
+        double min_c = 0.0;
+        for (int r = 0; r < na; r++) {
+            if (!isfinite(rhs[r])) {
+                worst = -2;
+                break;
+            }
+            if (rhs[r] < min_c)
+                min_c = rhs[r], worst = idx[r];
+        }
+        if (worst == -2)
+            break;
+        if (worst < 0) {
+            memset(c, 0, sizeof(c));
+            for (int r = 0; r < na; r++)
+                c[idx[r]] = rhs[r];
+            ok = 1;
+            break;
+        }
+        active[worst] = 0;
+    }
+    if (!ok) {
+        gdft_arena_free(amark);
+        return -1;
+    }
+    double *qi = gdft_take_zeros((size_t)nq * sizeof(double));
+    double *gi = gdft_take_zeros((size_t)nq * sizeof(double));
+    for (int i = 0; i < nd; i++) {
+        if (c[i] <= 0.0)
+            continue;
+        q_diff(m, m->diis_q + (size_t)i * (size_t)nq, m->q, dq_ij);
+        const double *gptr = m->diis_g + (size_t)i * (size_t)nq;
+        for (int k = 0; k < nq; k++)
+            qi[k] += c[i] * dq_ij[k], gi[k] += c[i] * gptr[k];
+    }
+    double *ht = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *ew = gdft_take((size_t)nq * sizeof(double));
+    memcpy(ht, curv, (size_t)nq * (size_t)nq * sizeof(double));
+    gdft_symz(nq, ht, 0.5, 1.0, 0, ht, 1);
+    double down = 0.0;
+    if (!gdft_eigh(m->bl, nq, ht, ew)) {
+        memset(s_out, 0, (size_t)nq * sizeof(double));
+        for (int k = 0; k < nq; k++) {
+            const double ev = ew[k] > 1e-3 ? ew[k] : 1e-3;
+            const double *vk = ht + (size_t)k * (size_t)nq;
+            double dot = 0.0;
+            for (int i = 0; i < nq; i++)
+                dot += vk[i] * gi[i];
+            const double sc = dot / ev;
+            for (int i = 0; i < nq; i++)
+                s_out[i] -= sc * vk[i];
+        }
+        for (int k = 0; k < nq; k++)
+            s_out[k] += qi[k], down += s_out[k] * pg[k];
+    } else {
+        down = 1.0;
+    }
+    gdft_arena_free(amark);
+    return down < 0.0 ? 0 : -1;
+}
+
 /* One rational-function step from x with Cartesian gradient gx: writes the new Cartesians and returns the energy
  * change the quadratic model predicts. */
-double mdl_step(mdl_t *m, const double *x, const double *gx, int update, double w_upd, int ts, double trust,
+double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int update, double w_upd, int ts, double trust,
     double gdiis_gmax, double *next, int *clamped) {
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
@@ -462,7 +634,7 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, int update, double 
     if (ts && nq > 1) {
         gdft_symz(nq, curv, 0.5, 1.0, 0, curv, 1);
         double *eval = gdft_take((size_t)nq * sizeof(double)), *gv = gdft_take((size_t)nq * sizeof(double));
-        double *sk = gdft_take_zeros((size_t)nq * sizeof(double)), *aug_m = gdft_take_zeros((size_t)(nq * nq) * sizeof(double));
+        double *sk = gdft_take_zeros((size_t)nq * sizeof(double));
         if (!gdft_eigh(m->bl, nq, curv, eval)) {
             for (int k = 0; k < nq; k++) {
                 double dot = 0.0;
@@ -470,25 +642,58 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, int update, double 
                     dot += curv[k * nq + i] * pg[i];
                 gv[k] = dot;
             }
-            /* mode 0: maximize */
-            const double mu_p = 0.5 * (eval[0] + sqrt(eval[0] * eval[0] + 4.0 * gv[0] * gv[0]));
-            const double denom_p = mu_p - eval[0];
-            sk[0] = denom_p > 1e-6 * (1.0 + fabs(eval[0])) ? gv[0] / denom_p : (eval[0] < 0.0 ? -gv[0] / eval[0] : gv[0] / 0.1);
-            if (fabs(sk[0]) > trust)
-                sk[0] = copysign(trust, sk[0]);
+            /* Mode following: follow prior TS mode among negative/soft modes (never abandon a clear sole negative mode). */
+            int k_max = 0;
+            if (m->has_ts_mode && m->ts_mode) {
+                double best_ov = 0.6;
+                int lim = nq < 4 ? nq : 4;
+                for (int k = 0; k < lim; k++) {
+                    if (k > 0 && eval[k] > 0.01 && eval[0] < -1e-4)
+                        break;
+                    double ov = 0.0;
+                    for (int i = 0; i < nq; i++)
+                        ov += curv[k * nq + i] * m->ts_mode[i];
+                    if (fabs(ov) > best_ov)
+                        best_ov = fabs(ov), k_max = k;
+                }
+            }
+            if (m->ts_mode) {
+                memcpy(m->ts_mode, curv + (size_t)k_max * (size_t)nq, (size_t)nq * sizeof(double));
+                m->has_ts_mode = 1;
+            }
+            /* Mode k_max: maximize via exact 1D RFO */
+            const double ek = eval[k_max], gk = gv[k_max];
+            const double mu_p = 0.5 * (ek + sqrt(ek * ek + 4.0 * gk * gk));
+            const double dp = mu_p - ek;
+            sk[k_max] = dp > 1e-6 * (1.0 + fabs(ek)) ? (gk / dp) : (ek < 0.0 ? -gk / ek : gk / 0.1);
+            if (fabs(sk[k_max]) > trust)
+                sk[k_max] = copysign(trust, sk[k_max]);
             m->lambda = mu_p;
-            /* modes 1..nq-1: minimize */
+            /* Modes k != k_max: minimize via exact (nq-1) augmented RFO eigensolve */
             const int nm = nq - 1;
-            for (int i = 0; i < nm; i++) {
-                aug_m[i * nq + i] = eval[i + 1];
-                aug_m[i * nq + nm] = aug_m[nm * nq + i] = gv[i + 1];
+            double *aug_m = gdft_take_zeros((size_t)(nq * nq) * sizeof(double));
+            int pos = 0;
+            for (int k = 0; k < nq; k++) {
+                if (k == k_max)
+                    continue;
+                aug_m[pos * nq + pos] = eval[k];
+                aug_m[pos * nq + nm] = aug_m[nm * nq + pos] = gv[k];
+                pos++;
             }
             if (!gdft_eigh(m->bl, nq, aug_m, w) && fabs(aug_m[nm]) > 1e-4) {
-                for (int i = 0; i < nm; i++)
-                    sk[i + 1] = aug_m[i] / aug_m[nm];
+                pos = 0;
+                for (int k = 0; k < nq; k++) {
+                    if (k == k_max)
+                        continue;
+                    sk[k] = aug_m[pos] / aug_m[nm];
+                    pos++;
+                }
             } else {
-                for (int i = 1; i < nq; i++)
-                    sk[i] = eval[i] > 1e-3 ? -gv[i] / eval[i] : -gv[i];
+                for (int k = 0; k < nq; k++) {
+                    if (k == k_max)
+                        continue;
+                    sk[k] = eval[k] > 1e-3 ? -gv[k] / eval[k] : -gv[k];
+                }
             }
             for (int i = 0; i < nq; i++) {
                 double sum = 0.0;
@@ -523,26 +728,38 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, int update, double 
     double pg_max = 0.0;
     for (int i = 0; i < nq; i++)
         pg_max = fabs(pg[i]) > pg_max ? fabs(pg[i]) : pg_max;
-    /* Blend Farkas-Schlegel GDIIS when in the quadratic basin */
-    if (!ts && m->diis_n >= 3 && pg_max < gdiis_gmax && gdiis_step(m, pg, curv, hs) == 0) {
-        opt_matmul(nq, nq, 1, proj, hs, s_diis);
-        double d_down = 0.0, sd2 = 0.0, sr2 = 0.0;
-        for (int i = 0; i < nq; i++)
-            d_down += s_diis[i] * pg[i], sd2 += s_diis[i] * s_diis[i], sr2 += s[i] * s[i];
-        if (d_down < 0.0 && sd2 <= 2.0 * sr2 + 1e-8) {
-            const double wd = 0.5 + 0.5 * (1.0 - pg_max / gdiis_gmax);
+    /* Hybrid GEDIIS (Li-Frisch 2006) / GDIIS (Farkas-Schlegel) acceleration for minima.
+     * Single-fragment molecules activate in the quadratic basin (pg_max < gdiis_gmax) to preserve exact checkpoint
+     * restart parity; multi-fragment TRIC complexes activate GEDIIS early on flat non-covalent PESs. */
+    const int allow_diis = (m->tric.nfrag > 1) ? 1 : (pg_max < gdiis_gmax);
+    if (!ts && allow_diis && m->diis_n >= (m->tric.nfrag > 1 ? 2 : 3)) {
+        int diis_ok = -1;
+        if (m->tric.nfrag > 1 && m->diis_e)
+            diis_ok = gediis_step(m, e_cur, pg, curv, hs);
+        if (diis_ok != 0 && pg_max < gdiis_gmax && m->diis_n >= 3)
+            diis_ok = gdiis_step(m, pg, curv, hs);
+        if (diis_ok == 0) {
+            opt_matmul(nq, nq, 1, proj, hs, s_diis);
+            double d_down = 0.0, sd2 = 0.0, sr2 = 0.0;
             for (int i = 0; i < nq; i++)
-                s[i] = (1.0 - wd) * s[i] + wd * s_diis[i];
+                d_down += s_diis[i] * pg[i], sd2 += s_diis[i] * s_diis[i], sr2 += s[i] * s[i];
+            if (d_down < 0.0 && sd2 <= 2.25 * sr2 + 1e-8) {
+                const double wd = pg_max < gdiis_gmax ? (0.5 + 0.5 * (1.0 - pg_max / gdiis_gmax)) : 0.5;
+                for (int i = 0; i < nq; i++)
+                    s[i] = (1.0 - wd) * s[i] + wd * s_diis[i];
+            }
         }
     }
-    if (!ts && m->diis_q && m->diis_g && pg_max < gdiis_gmax) {
+    if (!ts && allow_diis && m->diis_q && m->diis_g && m->diis_e) {
         if (m->diis_n == OPT_DIIS_MAX) {
             memmove(m->diis_q, m->diis_q + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(double));
             memmove(m->diis_g, m->diis_g + nq, (size_t)(OPT_DIIS_MAX - 1) * (size_t)nq * sizeof(double));
+            memmove(m->diis_e, m->diis_e + 1, (size_t)(OPT_DIIS_MAX - 1) * sizeof(double));
             m->diis_n--;
         }
         memcpy(m->diis_q + (size_t)m->diis_n * (size_t)nq, m->q, (size_t)nq * sizeof(double));
         memcpy(m->diis_g + (size_t)m->diis_n * (size_t)nq, pg, (size_t)nq * sizeof(double));
+        m->diis_e[m->diis_n] = e_cur;
         m->diis_n++;
     }
     len = 0.0;
@@ -550,15 +767,15 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, int update, double 
         len += s[i] * s[i];
     len = sqrt(len);
     *clamped = len > trust;
-    m->scale = len > trust ? trust / len : 1.0;
-    if (len > trust)
-        for (int i = 0; i < nq; i++)
-            s[i] *= trust / len;
+    const double scale = *clamped ? trust / len : 1.0;
+    m->scale = scale;
+    for (int i = 0; i < nq; i++)
+        s[i] *= scale;
+    memcpy(m->dq, s, (size_t)nq * sizeof(double));
     opt_matmul(nq, nq, 1, curv, s, hs);
     double pred = 0.0;
     for (int i = 0; i < nq; i++)
-        pred += s[i] * (pg[i] + 0.5 * hs[i]);
-    memcpy(m->dq, s, (size_t)nq * sizeof(double));
+        pred += s[i] * pg[i] + 0.5 * s[i] * hs[i];
     m->pred = pred;
     bxf(m, x, s, next);
     memcpy(m->q_prev, m->q, (size_t)nq * sizeof(double));
