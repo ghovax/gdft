@@ -1,4 +1,4 @@
-/* Compact heading font scale only; preserve Furo's native spacing and layout */
+/* Compact heading and code font scale only; preserve Furo's native spacing and layout */
 
 article h1 {
   font-size: 1.65rem;
@@ -19,6 +19,14 @@ article h4 {
 article h5,
 article h6 {
   font-size: 0.92rem;
+}
+
+article code {
+  font-size: 0.86em;
+}
+
+article .highlight pre {
+  font-size: 0.85rem;
 }
 
 .sidebar-brand-text {

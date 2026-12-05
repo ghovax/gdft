@@ -8,7 +8,7 @@ A single-point calculation (`SP`, the default when no job type is specified) eva
 
 ### Hybrid DFT with Dispersion (`B3LYP` and `wB97XD`)
 
-```text
+```gjf
 #P B3LYP/def2-TZVP EmpiricalDispersion=GD3BJ
 
 Water single-point energy with D3(BJ) dispersion
@@ -23,7 +23,7 @@ H  0.000000 -0.757200 -0.469200
 
 ### Correlated Wavefunction (`MP2/cc-pVTZ` and `CCSD(T)`)
 
-```text
+```gjf
 #P MP2/cc-pVTZ
 
 Water RI-MP2 single-point energy
@@ -44,7 +44,7 @@ Singlets default to restricted (`R`) wavefunctions and higher spin multiplicitie
 
 Add `Opt` to minimize the nuclear energy in redundant internal coordinates using the Berny optimizer.
 
-```text
+```gjf
 #P B3LYP/6-31G(d) Opt
 
 Water equilibrium geometry optimization
@@ -66,7 +66,7 @@ H  0.000000 -0.800000 -0.450000
 
 Combine `Opt Freq` in a single route to optimize the geometry and immediately run an analytic second-derivative calculation at the stationary point. `g16` automatically splits `Opt Freq` into two internal steps.
 
-```text
+```gjf
 #P B3LYP/def2-SVP Opt Freq Scale=0.9614
 
 Water optimization, analytic frequencies, and scaled thermochemistry
@@ -83,7 +83,7 @@ H  0.000000 -0.757200 -0.469200
 
 Use `TD` for full linear-response TD-DFT (Casida equations) or `TDA` for the Tamm-Dancoff approximation.
 
-```text
+```gjf
 #P CAM-B3LYP/def2-SVP TD=(NStates=6,Singlets)
 
 Formaldehyde vertical singlet excitations
@@ -103,7 +103,7 @@ H   0.000000  -0.935000  -1.115000
 
 ### Built-In Solvent (`SMD`)
 
-```text
+```gjf
 #P B3LYP/def2-SVP SCRF=(SMD,Solvent=Water) Opt
 
 Water optimized in SMD aqueous continuum
@@ -118,7 +118,7 @@ H  0.000000 -0.757200 -0.469200
 
 Instead of appending a trailing parameter block, `g16` accepts custom dielectric and cavity parameters directly inline inside `SCRF=(...)`:
 
-```text
+```gjf
 #P B3LYP/def2-SVP SCRF=(IEFPCM,Solvent=Generic,Eps=32.613,EpsInf=1.765,RSolv=1.855)
 
 Water in a custom dielectric medium
@@ -135,7 +135,7 @@ Supported inline parameters include `Eps`, `Dielectric`, `EpsInf`, `RSolv`, `Rad
 
 ### GIAO NMR Chemical Shielding
 
-```text
+```gjf
 #P B3LYP/def2-TZVP NMR=GIAO
 
 Water GIAO NMR shielding tensors
@@ -158,7 +158,7 @@ H  0.000000 -0.757200 -0.469200
 
 Compute Boys-Bernardi basis-set superposition error (BSSE) corrected interaction energies by tagging atoms with `Fragment=N` and listing the complex and fragment charge/multiplicity pairs on the charge line:
 
-```text
+```gjf
 #P B3LYP/6-31G(d) EmpiricalDispersion=GD3BJ Counterpoise=2
 
 Helium dimer counterpoise interaction energy
