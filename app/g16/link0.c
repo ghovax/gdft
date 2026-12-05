@@ -1,6 +1,9 @@
 /* Link 0 commands. */
 #include "parse.h"
+#include <ctype.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -49,7 +52,25 @@ int gjf_link0(gjf_rd *rd, gjf_job *job, char *line) {
         job->nproc = count;
         return 0;
     }
-    static const char *const SCRATCH[] = { "mem", "rwf", "int", "d2e", "nosave", "save", "errorsave", NULL };
+    if (strcmp(key, "mem") == 0) {
+        if (!val || !*val)
+            return gjf_fail(rd, "empty %%mem value");
+        char *end = NULL;
+        double amt = strtod(val, &end);
+        if (end == val || !(amt > 0.0) || !isfinite(amt))
+            return gjf_fail(rd, "bad %%mem value: %s", val);
+        char unit[8];
+        size_t ulen = strlen(end);
+        if (ulen >= sizeof(unit))
+            return gjf_fail(rd, "bad %%mem unit: %s", val);
+        for (size_t i = 0; i <= ulen; i++)
+            unit[i] = (char)tolower((unsigned char)end[i]);
+        static const char *const MEM_UNITS[] = { "", "b", "w", "kb", "kw", "mb", "mw", "gb", "gw", "tb", "tw", NULL };
+        if (!gjf_listed(unit, MEM_UNITS))
+            return gjf_fail(rd, "bad %%mem unit: %s", val);
+        return 0;
+    }
+    static const char *const SCRATCH[] = { "rwf", "int", "d2e", "nosave", "save", "errorsave", NULL };
     if (gjf_listed(key, SCRATCH))
         return 0; /* resource and file commands that do not change the result */
     return gjf_fail(rd, "unsupported Link 0 command: %%%s", key);

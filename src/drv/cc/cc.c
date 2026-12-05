@@ -232,9 +232,6 @@ static int cc_df_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64
                     for (int64_t c = 0; c < v; c++)
                         sl += (2.0 * OOOV(l, c, k, i) - OOOV(k, c, l, i)) * t1[l * v + c];
                 loo[k * o + i] = sl;
-                if (!linear)
-                    for (int64_t c = 0; c < v; c++)
-                        foo[k * o + i] += fov[k * v + c] * t1[i * v + c];
             }
         for (int64_t a = 0; a < v; a++)
             for (int64_t c = 0; c < v; c++) {
@@ -249,9 +246,6 @@ static int cc_df_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64
                     for (int64_t d = 0; d < v; d++)
                         sl += (2.0 * VVVO(a, c, k, d) - VVVO(a, d, k, c)) * t1[k * v + d];
                 lvv[a * v + c] = sl;
-                if (!linear)
-                    for (int64_t k = 0; k < o; k++)
-                        fvv[a * v + c] -= fov[k * v + c] * t1[k * v + a];
             }
 
         if (!cisd)
@@ -479,8 +473,8 @@ static int cc_df_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64
                     for (int64_t b = 0; b < v; b++) {
                         double r = r2[((i * o + j) * v + a) * v + b] + OVOV(i, a, j, b);
                         for (int64_t c = 0; c < v; c++) {
-                            double abic = VVVO(a, c, i, b);
-                            double bajc = VVVO(b, c, j, a);
+                            double abic = VVVO(b, c, i, a);
+                            double bajc = VVVO(a, c, j, b);
                             if (!cisd) {
                                 for (int64_t k = 0; k < o; k++) {
                                     abic -= OOVV(k, i, b, c) * t1[k * v + a];
@@ -491,8 +485,8 @@ static int cc_df_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64
                             r += abic * t1[j * v + c] + bajc * t1[i * v + c];
                         }
                         for (int64_t k = 0; k < o; k++) {
-                            double akij = OOOV(j, a, k, i);
-                            double bkji = OOOV(i, b, k, j);
+                            double akij = OOOV(i, a, k, j);
+                            double bkji = OOOV(j, b, k, i);
                             if (!cisd) {
                                 for (int64_t c = 0; c < v; c++) {
                                     akij += OVOV(k, c, i, a) * t1[j * v + c];
@@ -1717,8 +1711,6 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         for (int64_t c = 0; c < v; c++)
                             sl += (2.0 * OOOV(l, c, k, i) - OOOV(k, c, l, i)) * t1_can[l * v + c];
                     loo[k * o + i] = sl;
-                    for (int64_t c = 0; c < v; c++)
-                        foo[k * o + i] += fov[k * v + c] * t1_can[i * v + c];
                 }
             for (int64_t a = 0; a < v; a++)
                 for (int64_t c = 0; c < v; c++) {
@@ -1733,8 +1725,6 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         for (int64_t d = 0; d < v; d++)
                             sl += (2.0 * VVVO(a, c, k, d) - VVVO(a, d, k, c)) * t1_can[k * v + d];
                     lvv[a * v + c] = sl;
-                    for (int64_t k = 0; k < o; k++)
-                        fvv[a * v + c] -= fov[k * v + c] * t1_can[k * v + a];
                 }
 
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o2 * o, o, v, 1.0, e_ooov, v, t1_can, v, 0.0, cc_tmp_o4, o);
@@ -1864,8 +1854,8 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         double r = r2_can[((i * o + j) * v + a) * v + b] + OVOV(i, a, j, b)
                             - cc_y_ijab[((i * o + j) * v + a) * v + b] - cc_y_ijab[((j * o + i) * v + b) * v + a];
                         for (int64_t c = 0; c < v; c++) {
-                            double abic = VVVO(a, c, i, b);
-                            double bajc = VVVO(b, c, j, a);
+                            double abic = VVVO(b, c, i, a);
+                            double bajc = VVVO(a, c, j, b);
                             for (int64_t k = 0; k < o; k++) {
                                 abic -= OOVV(k, i, b, c) * t1_can[k * v + a];
                                 bajc -= OOVV(k, j, a, c) * t1_can[k * v + b];
@@ -1875,8 +1865,8 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                                 + abic * t1_can[j * v + c] + bajc * t1_can[i * v + c];
                         }
                         for (int64_t k = 0; k < o; k++) {
-                            double akij = OOOV(j, a, k, i);
-                            double bkji = OOOV(i, b, k, j);
+                            double akij = OOOV(i, a, k, j);
+                            double bkji = OOOV(j, b, k, i);
                             for (int64_t c = 0; c < v; c++) {
                                 akij += OVOV(k, c, i, a) * t1_can[j * v + c];
                                 bkji += OVOV(k, c, j, b) * t1_can[i * v + c];
