@@ -408,3 +408,81 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
     gdft_df_facs(blas, narrow, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
     return 0;
 }
+
+/* Two-step pivoted Cholesky decomposition (Folkestad, Kjonstad, Koch, JCP 150, 194112, 2019).
+ * Step 1 selects pivots solely from updated diagonals; Step 2 builds orthogonal Cholesky vectors
+ * in row-major layout chol(k, n) with guaranteed ||mat - chol^T chol||_max <= tau. */
+int gdft_cd_twostep(const double *mat, int64_t n, double tau, int64_t max_piv, int64_t *piv, double *chol, int64_t *n_piv) {
+    if (!mat || !piv || !chol || !n_piv || n <= 0 || max_piv <= 0 || !(tau > 0.0))
+        return -1;
+    const int64_t cap = max_piv < n ? max_piv : n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *diag = gdft_take((size_t)n * sizeof(double));
+    uint8_t *used = gdft_take_zeros((size_t)n * sizeof(uint8_t));
+    if (!diag || !used) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++)
+        diag[i] = mat[i * n + i];
+    int64_t k = 0;
+    while (k < cap) {
+        int64_t best = -1;
+        double dmax = tau;
+        for (int64_t i = 0; i < n; i++) {
+            if (!used[i] && diag[i] > dmax) {
+                dmax = diag[i];
+                best = i;
+            }
+        }
+        if (best < 0)
+            break;
+        used[best] = 1;
+        piv[k] = best;
+        const double inv_s = 1.0 / sqrt(dmax);
+        double *restrict lk = chol + k * n;
+        const double *restrict mrow = mat + best * n;
+        for (int64_t j = 0; j < n; j++)
+            lk[j] = mrow[j];
+        for (int64_t p = 0; p < k; p++) {
+            const double *restrict lp = chol + p * n;
+            const double lpb = lp[best];
+#pragma omp simd
+            for (int64_t j = 0; j < n; j++)
+                lk[j] -= lpb * lp[j];
+        }
+#pragma omp simd
+        for (int64_t j = 0; j < n; j++) {
+            lk[j] *= inv_s;
+            diag[j] -= lk[j] * lk[j];
+            if (diag[j] < 0.0)
+                diag[j] = 0.0;
+        }
+        diag[best] = 0.0;
+        k++;
+    }
+    *n_piv = k;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+double gdft_df_res_diag(const double *facs, int64_t nfit, int64_t n, const double *eri_diag, double *res_diag, int64_t nthreads) {
+    const int64_t nn = n * n;
+    const int nth = nthreads > 1 ? (int)nthreads : 1;
+    double max_res = 0.0;
+#pragma omp parallel for num_threads(nth) schedule(static) reduction(max : max_res)
+    for (int64_t idx = 0; idx < nn; idx++) {
+        double fit = 0.0;
+        for (int64_t p = 0; p < nfit; p++) {
+            const double v = facs[p * nn + idx];
+            fit += v * v;
+        }
+        const double r = eri_diag[idx] - fit;
+        if (res_diag)
+            res_diag[idx] = r;
+        const double ar = fabs(r);
+        if (ar > max_res)
+            max_res = ar;
+    }
+    return max_res;
+}

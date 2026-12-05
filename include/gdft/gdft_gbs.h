@@ -37,6 +37,10 @@ typedef struct {
 int gdft_gbs_enext(const char **cur, gdft_gbs_eblock *blk, char *err, size_t cap);
 void gdft_gbs_efree(gdft_gbs_eblock *blk);
 
+/* Stoychev-Auer-Neese (JCTC 13, 554, 2017) AutoAux even-tempered auxiliary basis generator. */
+int gdft_autoaux_build(const gdft_elem *orb, gdft_elem *aux);
+void gdft_autoaux_free(gdft_elem *aux);
+
 #ifdef __cplusplus
 }
 #endif

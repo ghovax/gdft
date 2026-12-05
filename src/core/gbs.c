@@ -246,3 +246,118 @@ void gdft_gbs_efree(gdft_gbs_eblock *blk) {
     free((void *)blk->ecp.expn), free((void *)blk->ecp.coeff);
     memset(&blk->ecp, 0, sizeof(blk->ecp));
 }
+
+/* Stoychev-Auer-Neese (JCTC 13, 554, 2017) even-tempered AutoAux generator for arbitrary orbital bases. */
+int gdft_autoaux_build(const gdft_elem *orb, gdft_elem *aux) {
+    static const double beta_l[6] = { 1.8, 1.8, 2.0, 2.2, 2.3, 2.3 };
+    if (!orb || !aux || orb->nshell <= 0)
+        return -1;
+    memset(aux, 0, sizeof(*aux));
+    aux->z = orb->z;
+    double lmin[8], lmax[8];
+    int lhas[8] = { 0 };
+    int orb_lmax = 0;
+    for (int l = 0; l < 8; l++) {
+        lmin[l] = 1e30;
+        lmax[l] = 0.0;
+    }
+    for (int s = 0; s < orb->nshell; s++) {
+        const gdft_sh *sh = &orb->shs[s];
+        const int l = sh->l;
+        if (l < 0 || l >= 8)
+            continue;
+        if (l > orb_lmax)
+            orb_lmax = l;
+        for (int p = 0; p < sh->nprim; p++) {
+            const double a = sh->expn[p];
+            if (a <= 0.0)
+                continue;
+            lhas[l] = 1;
+            if (a < lmin[l])
+                lmin[l] = a;
+            if (a > lmax[l])
+                lmax[l] = a;
+        }
+    }
+    int aux_lmax = 2 * orb_lmax;
+    if (aux_lmax > 5)
+        aux_lmax = 5;
+    if (aux_lmax < 1)
+        aux_lmax = 1;
+    int cap = 0;
+    double amin[6], amax[6];
+    int ngen[6] = { 0 };
+    for (int la = 0; la <= aux_lmax; la++) {
+        double emin = 1e30, emax = 0.0;
+        for (int l1 = 0; l1 <= orb_lmax; l1++) {
+            if (!lhas[l1])
+                continue;
+            for (int l2 = l1; l2 <= orb_lmax; l2++) {
+                if (!lhas[l2])
+                    continue;
+                if (la < l2 - l1 || la > l1 + l2)
+                    continue;
+                const double lo = lmin[l1] + lmin[l2];
+                const double hi = lmax[l1] + lmax[l2];
+                if (lo < emin)
+                    emin = lo;
+                if (hi > emax)
+                    emax = hi;
+            }
+        }
+        if (emin >= 1e29 || emax <= 0.0)
+            continue;
+        /* cap very tight core exponents for higher angular momenta (Stoychev et al. 2017) */
+        const double max_cap = (la == 0) ? emax * 1.5 : (la == 1 ? emax : emax * 0.5);
+        const double hi = emax < max_cap ? emax : max_cap;
+        const double lo = emin * 0.85;
+        const double beta = beta_l[la];
+        int n = 1;
+        if (hi > lo)
+            n = (int)ceil(log(hi / lo) / log(beta)) + 1;
+        if (n < 1)
+            n = 1;
+        if (n > 32)
+            n = 32;
+        amin[la] = lo;
+        amax[la] = hi;
+        ngen[la] = n;
+        cap += n;
+    }
+    if (cap <= 0)
+        return -1;
+    gdft_sh *shs = calloc((size_t)cap, sizeof(*shs));
+    double *buf = malloc((size_t)(2 * cap) * sizeof(double));
+    if (!shs || !buf) {
+        free(shs), free(buf);
+        return -1;
+    }
+    int idx = 0;
+    for (int la = 0; la <= aux_lmax; la++) {
+        const int n = ngen[la];
+        if (n <= 0)
+            continue;
+        const double beta = (n > 1 && amax[la] > amin[la]) ? pow(amax[la] / amin[la], 1.0 / (double)(n - 1)) : 1.0;
+        double e = amin[la];
+        for (int k = 0; k < n; k++) {
+            double *ep = buf + 2 * idx;
+            double *cp = ep + 1;
+            *ep = e;
+            *cp = gdft_prim_norm(la, e);
+            shs[idx++] = (gdft_sh) { la, 1, 1, ep, cp };
+            e *= beta;
+        }
+    }
+    aux->nshell = idx;
+    aux->shs = shs;
+    return 0;
+}
+
+void gdft_autoaux_free(gdft_elem *aux) {
+    if (!aux)
+        return;
+    if (aux->shs && aux->nshell > 0)
+        free((void *)aux->shs[0].expn);
+    free((void *)aux->shs);
+    memset(aux, 0, sizeof(*aux));
+}
