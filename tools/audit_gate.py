@@ -643,7 +643,7 @@ def check_pgauss_roundtrip(
         if r1.returncode != 0 or not log.exists():
             return CheckResult("pgauss_roundtrip", "FAIL", f"g16 rc={r1.returncode}")
         r2 = subprocess.run(
-            [str(pg), str(log)],
+            [str(pg), "log", str(log)],
             cwd=td,
             check=False,
             text=True,
@@ -651,7 +651,9 @@ def check_pgauss_roundtrip(
             timeout=30,
         )
         out = r2.stdout + r2.stderr
-        ok = r2.returncode == 0 and "state=complete" in out
+        ok = r2.returncode == 0 and (
+            '"state":"complete"' in out or '"state": "complete"' in out
+        )
         return CheckResult(
             "pgauss_roundtrip",
             "PASS" if ok else "FAIL",
