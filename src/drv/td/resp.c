@@ -100,7 +100,8 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const 
         k->np = np;
     }
     memset(k->h0, 0, (size_t)(35 * np) * sizeof(double));
-    double *dens = malloc((size_t)(5 * np) * sizeof(double));
+    const gdft_mark dmark = gdft_arena_mark();
+    double *dens = gdft_take((size_t)(5 * np) * sizeof(double));
     int status = !dens;
     double *sigma = status ? NULL : dens + 2 * np;
     if (!status) {
@@ -151,7 +152,7 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const 
         }
         status = c_err;
     }
-    free(dens);
+    gdft_arena_free(dmark);
     return status ? -1 : 0;
 }
 
@@ -250,9 +251,12 @@ int td_kern_map(const td_kern *k, const double *ground, int64_t np, int64_t nc, 
                 memcpy(map + (s * 2 + t) * np, k->rr + (s + t) * np, (size_t)np * sizeof(double));
         return 0;
     }
-    double *unit = calloc((size_t)(8 * nin * dim * np), sizeof(double));
-    if (!unit)
+    const gdft_mark umark = gdft_arena_mark();
+    double *unit = gdft_take_zeros((size_t)(8 * nin * dim * np) * sizeof(double));
+    if (!unit) {
+        gdft_arena_free(umark);
         return -1;
+    }
     double *rho = unit, *grad = rho + nin * dim * np, *vpot = grad + 3 * nin * dim * np, *vec = vpot + nin * dim * np;
     for (int64_t j = 0; j < dim; j++) {
         const int64_t t = j / nc, q = j % nc;
@@ -322,15 +326,16 @@ int td_kern_map(const td_kern *k, const double *ground, int64_t np, int64_t nc, 
                 }
             }
         }
-    free(unit);
+    gdft_arena_free(umark);
     return 0;
 }
 
 static int kernel_setup(td_op *op) {
     const int64_t np = op->grid->xc_grid.blks[op->grid->xc_grid.nblk];
     op->np = np, op->nc = op->job->func->level == 2 ? 5 : (op->job->func->level ? 4 : 1);
-    double *fields = malloc((size_t)(5 * np) * sizeof(double));
-    double *tau = op->job->func->level == 2 ? malloc((size_t)(2 * np) * sizeof(double)) : NULL;
+    const gdft_mark kmark = gdft_arena_mark();
+    double *fields = gdft_take((size_t)(5 * np) * sizeof(double));
+    double *tau = op->job->func->level == 2 ? gdft_take((size_t)(2 * np) * sizeof(double)) : NULL;
     op->ground = calloc((size_t)(6 * np), sizeof(double));
     op->rho = calloc((size_t)(2 * np), sizeof(double));
     op->map[0] = malloc((size_t)(np * op->nc * op->nc) * sizeof(double));
@@ -352,7 +357,7 @@ static int kernel_setup(td_op *op) {
     }
     for (int t = 0; t < 2 && !status; t++)
         status = td_kern_map(&op->kern, op->ground, np, op->nc, 1, t ? -1.0 : 1.0, op->nthreads, op->map[t]);
-    free(fields), free(tau);
+    gdft_arena_free(kmark);
     return status ? -1 : 0;
 }
 

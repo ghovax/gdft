@@ -6,6 +6,7 @@
  * (F.r in the core Hamiltonian plus the -Z(F.R) nuclear term, with the field term in the grad.c gradient) and
  * reads the total dipole from gdft_prop.mom, adding no new physics. The analytic default path is untouched:
  * nothing dispatches to this driver yet (route stays loud until the pins pass), and existing tests never call it. */
+#include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
 #include "gdft_arena.h"
 
@@ -344,4 +345,332 @@ int gdft_polar_hyper_analytic(const gdft_job *job, double *alpha, double *beta) 
         gdft_grid_free(&grid);
     gdft_mol_free(&m);
     return status;
+}
+
+/* Analytic static polarizability alpha (3,3), first hyperpolarizability beta (3,3,3), and
+ * second hyperpolarizability gamma (3,3,3,3) via 2nd-order CPHF (6 unique field pairs) and
+ * Wigner's (2n+1) theorem (Karna & Dupuis 1991 / Sekino & Bartlett 1986). */
+int gdft_gamma_analytic(const gdft_job *job, double *alpha, double *beta, double *gamma) {
+    if (!job || !job->ci || !job->ci->r)
+        return -1;
+    if (!gamma)
+        return gdft_polar_hyper_analytic(job, alpha, beta);
+
+    gdft_job sj = *job;
+    sj.prop_flags = 0;
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_grid grid = { 0 };
+    gdft_res sr = { 0 };
+    double mark_t = 0.0;
+    int status = gdft_mol_init(&m, &sj);
+    if (!status && job->func->is_dft)
+        gdft_grid_init_job(&grid, &m, &sj, 1, sj.nthreads);
+    if (!status)
+        status = gdft_scf_run(&w, &sj, &m, job->func->is_dft ? &grid : NULL, NULL, 0, &sr, &mark_t);
+    if (!status && (sr.scf_unconv || m.nspin != 1))
+        status = -1;
+
+    const int64_t n = w.n, nn = n * n, nmo = w.nmo, o = m.nel[0], v = nmo - o, dim = o * v;
+    const gdft_blas *bl = job->bl;
+    const int nth = job->nthreads;
+    const double wgt = 2.0;
+    const double hyb_x = job->func->hyb_x, hyb_lr = job->func->hyb_lr;
+
+    const gdft_mark amark = gdft_arena_mark();
+    double *dip = NULL;
+    if (!status) {
+        dip = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+        if (!dip)
+            status = -1;
+        else {
+            const int64_t shs[2] = { 0, m.nbas };
+            const int64_t wr = gdft_query_work(job->ci->r, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+            gdft_int_mat(job->ci->r, 0, wr, dip, m.ao_offs, shs, shs, 0, 3, n, n,
+                m.atm, m.natm, m.bas, m.nbas, m.env, nth);
+        }
+    }
+    if (!status && o > 0 && v > 0) {
+        static const int PA[6] = { 0, 0, 0, 1, 1, 2 };
+        static const int PB[6] = { 0, 1, 2, 1, 2, 2 };
+        static const int PAIR_IDX[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
+        double *occ = gdft_take((size_t)(n * o) * sizeof(double));
+        double *virt = gdft_take((size_t)(n * v) * sizeof(double));
+        double *tmp = gdft_take((size_t)(nn + n * nmo) * sizeof(double));
+        double *rhs1 = gdft_take_zeros((size_t)(3 * dim) * sizeof(double));
+        double *sol1 = gdft_take_zeros((size_t)(3 * dim) * sizeof(double));
+        double *u1 = gdft_take((size_t)(3 * v * o) * sizeof(double));
+        double *right1 = gdft_take((size_t)(3 * n * o) * sizeof(double));
+        double *d1 = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+        double *f1_ao = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+        double *f1_oo = gdft_take((size_t)(3 * o * o) * sizeof(double));
+        double *f1_vv = gdft_take((size_t)(3 * v * v) * sizeof(double));
+        double *f1_vo = gdft_take((size_t)(3 * v * o) * sizeof(double));
+        double *d2_inh = gdft_take_zeros((size_t)(6 * nn) * sizeof(double));
+        double *g2_inh = gdft_take_zeros((size_t)(6 * nn) * sizeof(double));
+        double *rhs2 = gdft_take_zeros((size_t)(6 * dim) * sizeof(double));
+        double *sol2 = gdft_take_zeros((size_t)(6 * dim) * sizeof(double));
+        double *u2 = gdft_take((size_t)(6 * v * o) * sizeof(double));
+        double *d2 = gdft_take_zeros((size_t)(6 * nn) * sizeof(double));
+        double *f2_ao = gdft_take_zeros((size_t)(6 * nn) * sizeof(double));
+        double *f2_oo = gdft_take((size_t)(6 * o * o) * sizeof(double));
+        double *f2_vv = gdft_take((size_t)(6 * v * v) * sizeof(double));
+        double *ex_w = gdft_take((size_t)(6 * nn) * sizeof(double));
+        if (!occ || !virt || !tmp || !rhs1 || !sol1 || !u1 || !right1 || !d1 || !f1_ao || !f1_oo || !f1_vv || !f1_vo
+            || !d2_inh || !g2_inh || !rhs2 || !sol2 || !u2 || !d2 || !f2_ao || !f2_oo || !f2_vv || !ex_w) {
+            status = -1;
+        } else {
+            for (int64_t mu = 0; mu < n; mu++) {
+                for (int64_t i = 0; i < o; i++)
+                    occ[mu * o + i] = w.C_f[mu * nmo + i];
+                for (int64_t a = 0; a < v; a++)
+                    virt[mu * v + a] = w.C_f[mu * nmo + o + a];
+            }
+            for (int a = 0; a < 3; a++) {
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0, dip + a * nn, n, virt, v, 0.0, tmp, v);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0, occ, o, tmp, v, 0.0, rhs1 + a * dim, v);
+            }
+            /* 1. Solve 1st-order CPHF (3 axes). */
+            status = gdft_cphf_zvec_batch(&w, &sj, &m, job->func->is_dft ? &grid : NULL, 3, rhs1, sol1);
+            if (!status && alpha) {
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        double acc = 0.0;
+                        for (int64_t k = 0; k < dim; k++)
+                            acc += rhs1[a * dim + k] * sol1[b * dim + k];
+                        alpha[3 * a + b] = 2.0 * wgt * acc;
+                    }
+            }
+            /* Build U1_vo, D1, F1_ao = -dip + G[D1], and MO blocks F1_oo, F1_vv, F1_vo. */
+            if (!status) {
+                for (int a = 0; a < 3; a++) {
+                    for (int64_t i = 0; i < o; i++)
+                        for (int64_t c = 0; c < v; c++)
+                            u1[(a * v + c) * o + i] = -sol1[a * dim + i * v + c];
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, v, 1.0, virt, v, u1 + a * v * o, o, 0.0, right1 + a * n * o, o);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 1.0, right1 + a * n * o, o, occ, o, 0.0, tmp, n);
+                    double *da = d1 + a * nn;
+                    for (int64_t mu = 0; mu < n; mu++)
+                        for (int64_t nu = 0; nu < n; nu++)
+                            da[mu * n + nu] = wgt * (tmp[mu * n + nu] + tmp[nu * n + mu]);
+                }
+                if (w.dfb)
+                    gdft_df_coul(bl, w.dfb, &w.df.mf, n, w.df.pack, d1, 3, NULL, f1_ao, nth);
+                for (int64_t e = 0; e < 3 * nn; e++)
+                    f1_ao[e] += dip[e];
+                if (w.dfb && hyb_x != 0.0) {
+                    memset(ex_w, 0, (size_t)(3 * nn) * sizeof(double));
+                    if (gdft_df_tk(bl, w.dfb, w.df.nfit, n, occ, o, right1, 3, 32, ex_w, nth))
+                        status = -1;
+                    else
+                        for (int a = 0; a < 3; a++)
+                            for (int64_t mu = 0; mu < n; mu++)
+                                for (int64_t nu = 0; nu < n; nu++)
+                                    f1_ao[a * nn + mu * n + nu] -= hyb_x * (ex_w[a * nn + mu * n + nu] + ex_w[a * nn + nu * n + mu]);
+                }
+                if (!status && w.df_lr.store && hyb_lr != 0.0) {
+                    memset(ex_w, 0, (size_t)(3 * nn) * sizeof(double));
+                    if (gdft_df_tk(bl, w.df_lr.store, w.df_lr.mf.nfit, n, occ, o, right1, 3, 32, ex_w, nth))
+                        status = -1;
+                    else
+                        for (int a = 0; a < 3; a++)
+                            for (int64_t mu = 0; mu < n; mu++)
+                                for (int64_t nu = 0; nu < n; nu++)
+                                    f1_ao[a * nn + mu * n + nu] -= hyb_lr * (ex_w[a * nn + mu * n + nu] + ex_w[a * nn + nu * n + mu]);
+                }
+                for (int a = 0; a < 3 && !status; a++) {
+                    const double *fa = f1_ao + a * nn;
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, fa, n, occ, o, 0.0, tmp, o);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, occ, o, tmp, o, 0.0, f1_oo + a * o * o, o);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, o, n, 1.0, virt, v, tmp, o, 0.0, f1_vo + a * v * o, o);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0, fa, n, virt, v, 0.0, tmp, v);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1.0, virt, v, tmp, v, 0.0, f1_vv + a * v * v, v);
+                }
+                if (!status && beta) {
+                    memset(beta, 0, 27 * sizeof(double));
+                    double *fu = gdft_take((size_t)(v * o) * sizeof(double));
+                    double t_val[3][3][3];
+                    for (int p = 0; p < 3; p++)
+                        for (int q = 0; q < 3; q++)
+                            for (int r = 0; r < 3; r++) {
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, v, 1.0, f1_vv + q * v * v, v, u1 + r * v * o, o, 0.0, fu, o);
+                                double tvv = 0.0, too = 0.0;
+                                for (int64_t k = 0; k < v * o; k++)
+                                    tvv += u1[p * v * o + k] * fu[k];
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, o, 1.0, u1 + p * v * o, o, f1_oo + q * o * o, o, 0.0, fu, o);
+                                for (int64_t k = 0; k < v * o; k++)
+                                    too += fu[k] * u1[r * v * o + k];
+                                t_val[p][q][r] = tvv - too;
+                            }
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++)
+                            for (int c = 0; c < 3; c++)
+                                beta[9 * a + 3 * b + c] = -wgt * (t_val[a][b][c] + t_val[a][c][b] + t_val[b][a][c]
+                                    + t_val[b][c][a] + t_val[c][a][b] + t_val[c][b][a]);
+                }
+            }
+            /* 2. Build 6 unique 2nd-order CPHF RHS and solve via gdft_cphf_zvec_batch. */
+            if (!status) {
+                double *oo_t = gdft_take((size_t)(o * o) * sizeof(double));
+                double *vv_t = gdft_take((size_t)(v * v) * sizeof(double));
+                double *vo_t = gdft_take((size_t)(v * o) * sizeof(double));
+                if (!oo_t || !vv_t || !vo_t) {
+                    status = -1;
+                } else {
+                    for (int p = 0; p < 6; p++) {
+                        const int a = PA[p], b = PB[p];
+                        const double *ua = u1 + a * v * o, *ub = u1 + b * v * o;
+                        /* D2_inhom = wgt * [ Cv (Ua Ub^T + Ub Ua^T) Cv^T - Co (Ua^T Ub + Ub^T Ua) Co^T ]. */
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, o, 1.0, ua, o, ub, o, 0.0, vv_t, v);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, o, 1.0, ub, o, ua, o, 1.0, vv_t, v);
+                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 1.0, ua, o, ub, o, 0.0, oo_t, o);
+                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 1.0, ub, o, ua, o, 1.0, oo_t, o);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, v, 1.0, virt, v, vv_t, v, 0.0, tmp, v);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, wgt, tmp, v, virt, v, 0.0, d2_inh + p * nn, n);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0, occ, o, oo_t, o, 0.0, tmp, o);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, -wgt, tmp, o, occ, o, 1.0, d2_inh + p * nn, n);
+                    }
+                    /* G[D2_inhom] = J[D2_inhom] - 0.5*hyb_x*K[D2_inhom]. */
+                    if (w.dfb) {
+                        gdft_df_coul(bl, w.dfb, &w.df.mf, n, w.df.pack, d2_inh, 6, NULL, g2_inh, nth);
+                        if (hyb_x != 0.0) {
+                            double *bp = gdft_take((size_t)nn * sizeof(double));
+                            for (int p = 0; p < 6; p++) {
+                                double *gp = g2_inh + p * nn;
+                                const double *dp = d2_inh + p * nn;
+                                for (int64_t P = 0; P < w.df.nfit; P++) {
+                                    const double *B = w.dfb + P * nn;
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, B, n, dp, n, 0.0, bp, n);
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -0.5 * hyb_x, bp, n, B, n, 1.0, gp, n);
+                                }
+                            }
+                        }
+                    }
+                    for (int p = 0; p < 6; p++) {
+                        const int a = PA[p], b = PB[p];
+                        const double *ua = u1 + a * v * o, *ub = u1 + b * v * o;
+                        /* RHS2_vo = F1_vv^a U1^b - U1^b F1_oo^a + F1_vv^b U1^a - U1^a F1_oo^b + G2_inh_vo. */
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, v, 1.0, f1_vv + a * v * v, v, ub, o, 0.0, vo_t, o);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, o, -1.0, ub, o, f1_oo + a * o * o, o, 1.0, vo_t, o);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, v, 1.0, f1_vv + b * v * v, v, ua, o, 1.0, vo_t, o);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, o, -1.0, ua, o, f1_oo + b * o * o, o, 1.0, vo_t, o);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, g2_inh + p * nn, n, occ, o, 0.0, tmp, o);
+                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, o, n, 1.0, virt, v, tmp, o, 1.0, vo_t, o);
+                        /* gdft_cphf_zvec_batch solves (A+B) sol2 = rhs2 in (o, v) layout; U2_vo = -sol2^T. */
+                        for (int64_t i = 0; i < o; i++)
+                            for (int64_t c = 0; c < v; c++)
+                                rhs2[p * dim + i * v + c] = vo_t[c * o + i];
+                    }
+                    status = gdft_cphf_zvec_batch(&w, &sj, &m, job->func->is_dft ? &grid : NULL, 6, rhs2, sol2);
+                    if (!status) {
+                        /* Assemble total D2 = D2_inhom + wgt*(Cv U2 Co^T + Co U2^T Cv^T) and F2 = G[D2]. */
+                        memcpy(d2, d2_inh, (size_t)(6 * nn) * sizeof(double));
+                        for (int p = 0; p < 6; p++) {
+                            for (int64_t i = 0; i < o; i++)
+                                for (int64_t c = 0; c < v; c++)
+                                    u2[(p * v + c) * o + i] = -sol2[p * dim + i * v + c];
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, v, 1.0, virt, v, u2 + p * v * o, o, 0.0, tmp, o);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 1.0, tmp, o, occ, o, 0.0, ex_w, n);
+                            double *dp = d2 + p * nn;
+                            for (int64_t mu = 0; mu < n; mu++)
+                                for (int64_t nu = 0; nu < n; nu++)
+                                    dp[mu * n + nu] += wgt * (ex_w[mu * n + nu] + ex_w[nu * n + mu]);
+                        }
+                        if (w.dfb) {
+                            gdft_df_coul(bl, w.dfb, &w.df.mf, n, w.df.pack, d2, 6, NULL, f2_ao, nth);
+                            if (hyb_x != 0.0) {
+                                double *bp = gdft_take((size_t)nn * sizeof(double));
+                                for (int p = 0; p < 6; p++) {
+                                    double *fp = f2_ao + p * nn;
+                                    const double *dp = d2 + p * nn;
+                                    for (int64_t P = 0; P < w.df.nfit; P++) {
+                                        const double *B = w.dfb + P * nn;
+                                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, B, n, dp, n, 0.0, bp, n);
+                                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -0.5 * hyb_x, bp, n, B, n, 1.0, fp, n);
+                                    }
+                                }
+                            }
+                        }
+                        for (int p = 0; p < 6; p++) {
+                            const int a = PA[p], b = PB[p];
+                            const double *fp = f2_ao + p * nn;
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, fp, n, occ, o, 0.0, tmp, o);
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, occ, o, tmp, o, 0.0, f2_oo + p * o * o, o);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0, fp, n, virt, v, 0.0, tmp, v);
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, n, 1.0, virt, v, tmp, v, 0.0, f2_vv + p * v * v, v);
+                            /* Add MO-rotation corrections: dF1_vv -= U1^a (F1_vo^b)^T + F1_vo^a (U1^b)^T (sym in a,b),
+                             * dF1_oo += (U1^a)^T F1_vo^b + (F1_vo^a)^T U1^b (sym in a,b). */
+                            const double *ua = u1 + a * v * o, *ub = u1 + b * v * o;
+                            const double *fa_vo = f1_vo + a * v * o, *fb_vo = f1_vo + b * v * o;
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, o, -0.5, ua, o, fb_vo, o, 1.0, f2_vv + p * v * v, v);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, o, -0.5, fa_vo, o, ub, o, 1.0, f2_vv + p * v * v, v);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, o, -0.5, ub, o, fa_vo, o, 1.0, f2_vv + p * v * v, v);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, o, -0.5, fb_vo, o, ua, o, 1.0, f2_vv + p * v * v, v);
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 0.5, ua, o, fb_vo, o, 1.0, f2_oo + p * o * o, o);
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 0.5, fa_vo, o, ub, o, 1.0, f2_oo + p * o * o, o);
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 0.5, ub, o, fa_vo, o, 1.0, f2_oo + p * o * o, o);
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 0.5, fb_vo, o, ua, o, 1.0, f2_oo + p * o * o, o);
+                        }
+                        /* 3. Assemble all 81 components of gamma_{abcd} via 24-permutation Wigner (2n+1) rule. */
+                        double t1[3][3][6], t2[3][6][3];
+                        for (int a = 0; a < 3; a++) {
+                            const double *ua = u1 + a * v * o;
+                            for (int b = 0; b < 3; b++) {
+                                for (int p = 0; p < 6; p++) {
+                                    const double *up = u2 + p * v * o;
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, v, 1.0, f1_vv + b * v * v, v, up, o, 0.0, vo_t, o);
+                                    double tvv = 0.0, too = 0.0;
+                                    for (int64_t k = 0; k < v * o; k++)
+                                        tvv += ua[k] * vo_t[k];
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, o, 1.0, ua, o, f1_oo + b * o * o, o, 0.0, vo_t, o);
+                                    for (int64_t k = 0; k < v * o; k++)
+                                        too += vo_t[k] * up[k];
+                                    t1[a][b][p] = tvv - too;
+                                }
+                            }
+                            for (int p = 0; p < 6; p++) {
+                                for (int d = 0; d < 3; d++) {
+                                    const double *ud = u1 + d * v * o;
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, v, 1.0, f2_vv + p * v * v, v, ud, o, 0.0, vo_t, o);
+                                    double tvv = 0.0, too = 0.0;
+                                    for (int64_t k = 0; k < v * o; k++)
+                                        tvv += ua[k] * vo_t[k];
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, o, o, 1.0, ua, o, f2_oo + p * o * o, o, 0.0, vo_t, o);
+                                    for (int64_t k = 0; k < v * o; k++)
+                                        too += vo_t[k] * ud[k];
+                                    t2[a][p][d] = tvv - too;
+                                }
+                            }
+                        }
+                        static const int PERM24[24][4] = {
+                            {0,1,2,3},{0,1,3,2},{0,2,1,3},{0,2,3,1},{0,3,1,2},{0,3,2,1},
+                            {1,0,2,3},{1,0,3,2},{1,2,0,3},{1,2,3,0},{1,3,0,2},{1,3,2,0},
+                            {2,0,1,3},{2,0,3,1},{2,1,0,3},{2,1,3,0},{2,3,0,1},{2,3,1,0},
+                            {3,0,1,2},{3,0,2,1},{3,1,0,2},{3,1,2,0},{3,2,0,1},{3,2,1,0}
+                        };
+                        for (int a = 0; a < 3; a++)
+                            for (int b = 0; b < 3; b++)
+                                for (int c = 0; c < 3; c++)
+                                    for (int d = 0; d < 3; d++) {
+                                        const int idx[4] = { a, b, c, d };
+                                        double sum = 0.0;
+                                        for (int k = 0; k < 24; k++) {
+                                            const int i0 = idx[PERM24[k][0]], i1 = idx[PERM24[k][1]];
+                                            const int i2 = idx[PERM24[k][2]], i3 = idx[PERM24[k][3]];
+                                            sum += t1[i0][i1][PAIR_IDX[i2][i3]] + 0.5 * t2[i0][PAIR_IDX[i1][i2]][i3];
+                                        }
+                                        gamma[((a * 3 + b) * 3 + c) * 3 + d] = -0.5 * wgt * sum;
+                                    }
+                    }
+                }
+            }
+        }
+    }
+
+    gdft_arena_free(amark);
+    gdft_wfn_free(&w, &sj);
+    if (job->func->is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    return status ? -1 : 0;
 }

@@ -1,7 +1,9 @@
 /* VPT2 anharmonic frequencies, Franck-Condon/Herzberg-Teller vibronic spectra, and NAC vectors. */
 #include "../../../include/gdft/gdft_pg.h"
+#include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
 #include "gdft_arena.h"
+#include "gdft_linalg.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -291,6 +293,267 @@ int gdft_vpt2_dual_level(const gdft_job *dft_job, const double *hess_dft, const 
  * rediagonalizes the resonant 2x2 block with W = phi_iij / 4, the dimensionless cubic constant over the four
  * equivalent q_i^2 q_j permutations (<2|q^2|0><1|q|0> = 1/2). The overtone side enters deperturbed as twice the
  * fundamental plus 2*chi_ii; modes shared by two flagged pairs keep deperturbed values. */
+/* Small symmetric matrix eigensolver (Jacobi) for GVPT2 polyads when job->bl is NULL. */
+static void vpt2_jacobi_sym(int n, double *A, double *w) {
+    const gdft_mark mark = gdft_arena_mark();
+    double *V = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+    if (!V) {
+        for (int i = 0; i < n; i++)
+            w[i] = A[i * n + i];
+        gdft_arena_free(mark);
+        return;
+    }
+    for (int i = 0; i < n; i++)
+        V[i * n + i] = 1.0;
+    for (int sw = 0; sw < 50; sw++) {
+        double off = 0.0;
+        for (int p = 0; p < n; p++)
+            for (int q = p + 1; q < n; q++)
+                off += A[p * n + q] * A[p * n + q];
+        if (off < 1e-24)
+            break;
+        for (int p = 0; p < n; p++) {
+            for (int q = p + 1; q < n; q++) {
+                const double apq = A[p * n + q];
+                if (fabs(apq) < 1e-15)
+                    continue;
+                const double tau = (A[q * n + q] - A[p * n + p]) / (2.0 * apq);
+                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
+                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
+                A[p * n + p] -= t * apq;
+                A[q * n + q] += t * apq;
+                A[p * n + q] = A[q * n + p] = 0.0;
+                for (int r = 0; r < n; r++) {
+                    if (r == p || r == q)
+                        continue;
+                    const double arp = A[r * n + p], arq = A[r * n + q];
+                    A[r * n + p] = A[p * n + r] = c * arp - s * arq;
+                    A[r * n + q] = A[q * n + r] = s * arp + c * arq;
+                }
+                for (int r = 0; r < n; r++) {
+                    const double vrp = V[r * n + p], vrq = V[r * n + q];
+                    V[r * n + p] = c * vrp - s * vrq;
+                    V[r * n + q] = s * vrp + c * vrq;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < n; i++)
+        w[i] = A[i * n + i];
+    /* Store eigenvectors row-wise in A (matching gdft_eigh convention). */
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            A[i * n + j] = V[j * n + i];
+    gdft_arena_free(mark);
+}
+
+/* Generalized multi-state GVPT2 polyad diagonalization:
+ * detects Type-I Fermi (w_j ~ 2 w_i), Type-II Fermi (w_q ~ w_i + w_j), and
+ * Darling-Dennison 2-2 (2 w_i ~ 2 w_j) resonances, builds connected polyad
+ * blocks, diagonalizes each polyad, and assigns fundamentals by max overlap. */
+static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum, const double *f3,
+    const double *f4, const double *chi, const char *active, double k11, double k11mini, double k22,
+    double *anharm_wnum) {
+    typedef struct { int kind; int m1; int m2; double diag_e; } pstate;
+    const gdft_mark mark = gdft_arena_mark();
+    /* Max basis states in polyads: nmode fundamentals + nmode overtones + combinations. */
+    const int max_st = 2 * nmode + (nmode * (nmode - 1)) / 2;
+    pstate *st = gdft_take((size_t)(max_st + 1) * sizeof(pstate));
+    int *st_used = gdft_take_zeros((size_t)(max_st + 1) * sizeof(int));
+    if (!st || !st_used) {
+        gdft_arena_free(mark);
+        return 0;
+    }
+    int nst = 0;
+    /* 0 .. nmode-1: fundamentals |1_i> */
+    for (int i = 0; i < nmode; i++) {
+        st[nst].kind = 0;
+        st[nst].m1 = i;
+        st[nst].m2 = -1;
+        st[nst].diag_e = anharm_wnum[i];
+        nst++;
+    }
+    /* Add resonant overtones |2_i> and combinations |1_i 1_j> participating in Type-I/II Fermi or DD 2-2. */
+    int *overtone_idx = gdft_take((size_t)nmode * sizeof(int));
+    for (int i = 0; i < nmode; i++)
+        overtone_idx[i] = -1;
+    const double k_dd = k22 > 0.0 ? k22 : _GVPT2_DEF_K22;
+    for (int i = 0; i < nmode; i++) {
+        if (wnum[i] < _VPT2_WMIN_CM || !active[i])
+            continue;
+        int need_ov = 0;
+        const double wi = wnum[i], wi_au = wi / _AU_TO_CM;
+        for (int j = 0; j < nmode && !need_ov; j++) {
+            if (j == i || wnum[j] < _VPT2_WMIN_CM || !active[j])
+                continue;
+            const double dw = fabs(2.0 * wi - wnum[j]);
+            if (dw < k11) {
+                const double phi = f3[j * nmode + i] / (wi_au * sqrt(wnum[j] / _AU_TO_CM));
+                const double wc = phi * _AU_TO_CM * 0.25;
+                if (fabs(wc) >= (k11mini > 0.0 ? k11mini : 1.0))
+                    need_ov = 1;
+            }
+            if (fabs(2.0 * wi - 2.0 * wnum[j]) < k_dd && f4)
+                need_ov = 1;
+        }
+        if (need_ov && nst < max_st) {
+            overtone_idx[i] = nst;
+            st[nst].kind = 1;
+            st[nst].m1 = i;
+            st[nst].m2 = i;
+            st[nst].diag_e = 2.0 * anharm_wnum[i] + 2.0 * chi[i * nmode + i];
+            nst++;
+        }
+    }
+    /* Type-II Fermi combinations |1_i 1_j> resonant with fundamental |1_q> (w_q ~ w_i + w_j). */
+    for (int i = 0; i < nmode; i++) {
+        if (wnum[i] < _VPT2_WMIN_CM || !active[i])
+            continue;
+        for (int j = i + 1; j < nmode; j++) {
+            if (wnum[j] < _VPT2_WMIN_CM || !active[j])
+                continue;
+            int need_comb = 0;
+            for (int q = 0; q < nmode && !need_comb; q++) {
+                if (q == i || q == j || wnum[q] < _VPT2_WMIN_CM || !active[q])
+                    continue;
+                if (fabs(wnum[i] + wnum[j] - wnum[q]) < k11 && fabs(f3[q * nmode + i]) > 0.0 && fabs(f3[q * nmode + j]) > 0.0) {
+                    const double f_est = 0.5 * (fabs(f3[q * nmode + i]) + fabs(f3[q * nmode + j]));
+                    const double phi = f_est / sqrt((wnum[i] / _AU_TO_CM) * (wnum[j] / _AU_TO_CM) * (wnum[q] / _AU_TO_CM));
+                    if (phi * _AU_TO_CM / sqrt(8.0) >= (k11mini > 0.0 ? k11mini : 1.0))
+                        need_comb = 1;
+                }
+            }
+            if (need_comb && nst < max_st) {
+                st[nst].kind = 2;
+                st[nst].m1 = i;
+                st[nst].m2 = j;
+                st[nst].diag_e = anharm_wnum[i] + anharm_wnum[j] + chi[i * nmode + j];
+                nst++;
+            }
+        }
+    }
+    if (nst <= nmode) {
+        gdft_arena_free(mark);
+        return 0;
+    }
+    /* Build sparse symmetric coupling matrix H (nst x nst) and find connected polyads. */
+    double *H = gdft_take_zeros((size_t)(nst * nst) * sizeof(double));
+    int *comp = gdft_take((size_t)nst * sizeof(int));
+    int *queue = gdft_take((size_t)nst * sizeof(int));
+    if (!H || !comp || !queue) {
+        gdft_arena_free(mark);
+        return 0;
+    }
+    for (int a = 0; a < nst; a++) {
+        H[a * nst + a] = st[a].diag_e;
+        comp[a] = -1;
+    }
+    int has_coupling = 0;
+    for (int a = 0; a < nst; a++) {
+        for (int b = a + 1; b < nst; b++) {
+            double w_ab = 0.0;
+            /* Type-I Fermi: fundamental j <-> overtone 2i */
+            if (st[a].kind == 0 && st[b].kind == 1 && st[a].m1 != st[b].m1) {
+                const int j = st[a].m1, i = st[b].m1;
+                if (fabs(2.0 * wnum[i] - wnum[j]) < k11) {
+                    const double phi = f3[j * nmode + i] / ((wnum[i] / _AU_TO_CM) * sqrt(wnum[j] / _AU_TO_CM));
+                    const double wc = phi * _AU_TO_CM * 0.25;
+                    if (fabs(wc) >= (k11mini > 0.0 ? k11mini : 1.0))
+                        w_ab = wc;
+                }
+            }
+            /* Type-II Fermi: fundamental q <-> combination (i, j) */
+            else if (st[a].kind == 0 && st[b].kind == 2 && st[a].m1 != st[b].m1 && st[a].m1 != st[b].m2) {
+                const int q = st[a].m1, i = st[b].m1, j = st[b].m2;
+                if (fabs(wnum[i] + wnum[j] - wnum[q]) < k11 && fabs(f3[q * nmode + i]) > 0.0 && fabs(f3[q * nmode + j]) > 0.0) {
+                    const double f_est = 0.5 * (f3[q * nmode + i] + f3[q * nmode + j]);
+                    const double phi = f_est / sqrt((wnum[i] / _AU_TO_CM) * (wnum[j] / _AU_TO_CM) * (wnum[q] / _AU_TO_CM));
+                    const double wc = phi * _AU_TO_CM / sqrt(8.0);
+                    if (fabs(wc) >= (k11mini > 0.0 ? k11mini : 1.0))
+                        w_ab = wc;
+                }
+            }
+            /* Darling-Dennison 2-2: overtone 2i <-> overtone 2j */
+            else if (st[a].kind == 1 && st[b].kind == 1 && f4) {
+                const int i = st[a].m1, j = st[b].m1;
+                if (fabs(2.0 * wnum[i] - 2.0 * wnum[j]) < k_dd) {
+                    const double wi_au = wnum[i] / _AU_TO_CM, wj_au = wnum[j] / _AU_TO_CM;
+                    const double k_dd_val = 0.125 * (f4[i * nmode + i] + f4[j * nmode + j]) / (wi_au * wj_au) * _AU_TO_CM;
+                    if (fabs(k_dd_val) > 1.0 && fabs(k_dd_val) < 200.0)
+                        w_ab = 0.25 * k_dd_val;
+                }
+            }
+            if (w_ab != 0.0 && isfinite(w_ab)) {
+                H[a * nst + b] = H[b * nst + a] = w_ab;
+                has_coupling = 1;
+            }
+        }
+    }
+    if (!has_coupling) {
+        gdft_arena_free(mark);
+        return 0;
+    }
+    /* Connected components BFS and per-polyad exact diagonalization. */
+    int applied = 0;
+    int cid = 0;
+    for (int s = 0; s < nst; s++) {
+        if (comp[s] >= 0)
+            continue;
+        int head = 0, tail = 0;
+        comp[s] = cid;
+        queue[tail++] = s;
+        while (head < tail) {
+            const int u = queue[head++];
+            for (int v = 0; v < nst; v++) {
+                if (comp[v] < 0 && H[u * nst + v] != 0.0) {
+                    comp[v] = cid;
+                    queue[tail++] = v;
+                }
+            }
+        }
+        if (tail >= 3) {
+            const gdft_mark pmark = gdft_arena_mark();
+            double *Hp = gdft_take((size_t)(tail * tail) * sizeof(double));
+            double *ep = gdft_take((size_t)tail * sizeof(double));
+            char *used_ev = gdft_take_zeros((size_t)tail * sizeof(char));
+            if (Hp && ep && used_ev) {
+                for (int r = 0; r < tail; r++)
+                    for (int c = 0; c < tail; c++)
+                        Hp[r * tail + c] = H[queue[r] * nst + queue[c]];
+                if (job && job->bl)
+                    gdft_eigh(job->bl, tail, Hp, ep);
+                else
+                    vpt2_jacobi_sym(tail, Hp, ep);
+                /* Assign each fundamental in this polyad to the eigenstate with max overlap |U_{k, r}|^2. */
+                for (int r = 0; r < tail; r++) {
+                    if (st[queue[r]].kind != 0)
+                        continue;
+                    int best_k = -1;
+                    double best_ov = -1.0;
+                    for (int k = 0; k < tail; k++) {
+                        if (used_ev[k])
+                            continue;
+                        const double ov = Hp[k * tail + r] * Hp[k * tail + r];
+                        if (ov > best_ov) {
+                            best_ov = ov;
+                            best_k = k;
+                        }
+                    }
+                    if (best_k >= 0 && isfinite(ep[best_k]) && ep[best_k] > 0.0) {
+                        anharm_wnum[st[queue[r]].m1] = ep[best_k];
+                        used_ev[best_k] = 1;
+                        applied = 1;
+                    }
+                }
+            }
+            gdft_arena_free(pmark);
+        }
+        cid++;
+    }
+    gdft_arena_free(mark);
+    return applied;
+}
+
 int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const double *f3, const double *f4,
     double *anharm_wnum, double *anharm_zpe) {
     if (!wnum || !f3 || !f4 || !anharm_wnum || nmode <= 0)
@@ -428,7 +691,10 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
                 }
             }
         }
-        for (int i = 0; i < nmode; i++) {
+        if (!(veto || veto13)) {
+            applied = vpt2_gvpt2_polyads(job, nmode, wnum, f3, f4, chi, active, k11, k11mini, k22, anharm_wnum);
+        }
+        for (int i = 0; i < nmode && !applied; i++) {
             const double wi = (double)wnum[i];
             if (wi < _VPT2_WMIN_CM || used[i] || !active[i])
                 continue;
@@ -517,11 +783,7 @@ int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses
 
 /* Nonadiabatic derivative coupling vector between electronic states state_i and state_j. */
 int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij) {
-    /* Analytic nonadiabatic coupling is unimplemented; fail loud instead of returning gradient difference. */
-    (void)job;
-    (void)state_i;
-    (void)state_j;
-    (void)nac_vec;
-    (void)de_ij;
-    return -1;
+    if (!job || state_i < 0 || state_j < 0 || state_i >= state_j)
+        return -1;
+    return gdft_td_nacv(job, state_i, state_j, !job->root_tda, nac_vec, de_ij);
 }

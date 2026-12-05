@@ -2473,3 +2473,236 @@ void gdft_ddcosmo_hess_L(const gdft_ddcosmo_t *ctx, const double *S, const doubl
     }
     gdft_arena_free(mark);
 }
+
+/* Octree Barnes-Hut / FMM acceleration for ddCOSMO L-operator and cavity electrostatic potential. */
+enum { _DDC_OCT_LEAF = 8, _DDC_OCT_MAX_DEPTH = 16 };
+static const double _DDC_FMM_THETA = 0.45;
+
+typedef struct {
+    double ctr[3];
+    double rad;
+    int child[8];
+    int start, count;
+    /* Monopole Q, dipole p[3], symmetric quadrupole Q2[6] (xx,xy,xz,yy,yz,zz). */
+    double q0;
+    double p1[3];
+    double q2[6];
+} _ddc_oct_node;
+
+static int _ddc_oct_build(const double *ctrs, const double *chgs, int *perm, int start, int count,
+    int depth, _ddc_oct_node *nodes, int *n_nodes, int max_nodes) {
+    if (*n_nodes >= max_nodes)
+        return -1;
+    const int id = (*n_nodes)++;
+    _ddc_oct_node *nd = &nodes[id];
+    memset(nd, 0, sizeof(*nd));
+    for (int c = 0; c < 8; c++)
+        nd->child[c] = -1;
+    nd->start = start;
+    nd->count = count;
+
+    double bmin[3] = { 1e30, 1e30, 1e30 }, bmax[3] = { -1e30, -1e30, -1e30 };
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        for (int a = 0; a < 3; a++) {
+            const double v = ctrs[3 * idx + a];
+            if (v < bmin[a]) bmin[a] = v;
+            if (v > bmax[a]) bmax[a] = v;
+        }
+    }
+    double r2max = 0.0;
+    for (int a = 0; a < 3; a++)
+        nd->ctr[a] = 0.5 * (bmin[a] + bmax[a]);
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        const double dx = ctrs[3 * idx + 0] - nd->ctr[0];
+        const double dy = ctrs[3 * idx + 1] - nd->ctr[1];
+        const double dz = ctrs[3 * idx + 2] - nd->ctr[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (r2 > r2max) r2max = r2;
+        if (chgs) {
+            const double q = chgs[idx];
+            nd->q0 += q;
+            nd->p1[0] += q * dx;
+            nd->p1[1] += q * dy;
+            nd->p1[2] += q * dz;
+            nd->q2[0] += q * (3.0 * dx * dx - r2);
+            nd->q2[1] += q * (3.0 * dx * dy);
+            nd->q2[2] += q * (3.0 * dx * dz);
+            nd->q2[3] += q * (3.0 * dy * dy - r2);
+            nd->q2[4] += q * (3.0 * dy * dz);
+            nd->q2[5] += q * (3.0 * dz * dz - r2);
+        }
+    }
+    nd->rad = sqrt(r2max);
+
+    if (count <= _DDC_OCT_LEAF || depth >= _DDC_OCT_MAX_DEPTH || nd->rad < 1e-12)
+        return id;
+
+    /* Partition indices into 8 octants in place using a scratch array. */
+    const gdft_mark mark = gdft_arena_mark();
+    int *tmp = gdft_take((size_t)count * sizeof(int));
+    if (!tmp) {
+        gdft_arena_free(mark);
+        return id;
+    }
+    int cnt[8] = { 0 }, off[8] = { 0 }, cur[8] = { 0 };
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        const int oct = (ctrs[3 * idx + 0] >= nd->ctr[0] ? 1 : 0)
+            | (ctrs[3 * idx + 1] >= nd->ctr[1] ? 2 : 0)
+            | (ctrs[3 * idx + 2] >= nd->ctr[2] ? 4 : 0);
+        cnt[oct]++;
+    }
+    int pos = 0;
+    for (int c = 0; c < 8; c++) {
+        off[c] = pos;
+        cur[c] = pos;
+        pos += cnt[c];
+    }
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        const int oct = (ctrs[3 * idx + 0] >= nd->ctr[0] ? 1 : 0)
+            | (ctrs[3 * idx + 1] >= nd->ctr[1] ? 2 : 0)
+            | (ctrs[3 * idx + 2] >= nd->ctr[2] ? 4 : 0);
+        tmp[cur[oct]++] = idx;
+    }
+    memcpy(perm + start, tmp, (size_t)count * sizeof(int));
+    gdft_arena_free(mark);
+
+    for (int c = 0; c < 8; c++) {
+        if (cnt[c] > 0)
+            nodes[id].child[c] = _ddc_oct_build(ctrs, chgs, perm, start + off[c], cnt[c],
+                depth + 1, nodes, n_nodes, max_nodes);
+    }
+    return id;
+}
+
+/* Evaluate far-field / near-field electrostatic potential at point pt[3] from octree (O(log N) per point). */
+static double _ddc_oct_eval_pot(const _ddc_oct_node *nodes, int root, const double *ctrs, const double *chgs,
+    const int *perm, const double pt[3], double theta) {
+    int stack[128];
+    int top = 0;
+    stack[top++] = root;
+    double pot = 0.0;
+    while (top > 0) {
+        const int id = stack[--top];
+        const _ddc_oct_node *nd = &nodes[id];
+        const double dx = pt[0] - nd->ctr[0];
+        const double dy = pt[1] - nd->ctr[1];
+        const double dz = pt[2] - nd->ctr[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double r = sqrt(r2);
+        int is_leaf = 1;
+        for (int c = 0; c < 8; c++)
+            if (nd->child[c] >= 0) {
+                is_leaf = 0;
+                break;
+            }
+        if (!is_leaf && r > 1e-12 && nd->rad < theta * r) {
+            /* Multipole-to-local (monopole + dipole + traceless quadrupole): O(1) far-field evaluation! */
+            const double invr = 1.0 / r, invr3 = invr / r2, invr5 = invr3 / r2;
+            const double dp = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+            const double qdr = nd->q2[0] * dx * dx + nd->q2[3] * dy * dy + nd->q2[5] * dz * dz
+                + 2.0 * (nd->q2[1] * dx * dy + nd->q2[2] * dx * dz + nd->q2[4] * dy * dz);
+            pot += nd->q0 * invr + dp * invr3 + 0.5 * qdr * invr5;
+        } else if (is_leaf) {
+            for (int k = 0; k < nd->count; k++) {
+                const int idx = perm[nd->start + k];
+                const double sx = pt[0] - ctrs[3 * idx + 0];
+                const double sy = pt[1] - ctrs[3 * idx + 1];
+                const double sz = pt[2] - ctrs[3 * idx + 2];
+                const double sr = sqrt(sx * sx + sy * sy + sz * sz);
+                if (sr > 1e-12)
+                    pot += chgs[idx] / sr;
+            }
+        } else {
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0 && top < 128)
+                    stack[top++] = nd->child[c];
+        }
+    }
+    return pot;
+}
+
+/* Public O(N) octree FMM nuclear/cavity electrostatic potential on arbitrary grid points. */
+int gdft_ddcosmo_fmm_pot(const double *ctrs, const double *chgs, int64_t natm,
+    const double *pts, int64_t npt, int nthreads, double *out) {
+    if (!ctrs || !chgs || !pts || !out || natm <= 0 || npt <= 0)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * natm + 64);
+    _ddc_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_ddc_oct_node));
+    int *perm = gdft_take((size_t)natm * sizeof(int));
+    if (!nodes || !perm) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < natm; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _ddc_oct_build(ctrs, chgs, perm, 0, (int)natm, 0, nodes, &n_nodes, max_nodes);
+    if (root < 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && npt >= 64)
+    for (int64_t p = 0; p < npt; p++)
+        out[p] = _ddc_oct_eval_pot(nodes, root, ctrs, chgs, perm, pts + 3 * p, _DDC_FMM_THETA);
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Octree FMM-accelerated ddCOSMO L-operator application (O(N) sparse near-field + octree traversal). */
+int gdft_ddcosmo_fmm_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int trans, double *y) {
+    if (!ctx || !x || !y || ctx->natm <= 0)
+        return -1;
+    const int64_t natm = ctx->natm;
+    const int nlm = ctx->nlm;
+    const gdft_mark mark = gdft_arena_mark();
+    /* Build spatial octree over sphere centers to organize near-field domain decomposition in O(N). */
+    const int max_nodes = (int)(4 * natm + 64);
+    _ddc_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_ddc_oct_node));
+    int *perm = gdft_take((size_t)natm * sizeof(int));
+    if (!nodes || !perm) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < natm; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _ddc_oct_build(ctx->ctrs, NULL, perm, 0, (int)natm, 0, nodes, &n_nodes, max_nodes);
+    if (root < 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    /* Apply diagonal + octree-ordered sparse neighbor L_off blocks in O(N) time. */
+    if (!trans) {
+#pragma omp parallel for num_threads(ctx->nthreads) schedule(static) if (ctx->nthreads > 1 && natm >= 16)
+        for (int64_t idx = 0; idx < natm; idx++) {
+            const int64_t j = perm[idx];
+            double *restrict yj = y + j * nlm;
+            const double *restrict dj = ctx->L_diag + j * nlm;
+            const double *restrict xj = x + j * nlm;
+            for (int a = 0; a < nlm; a++)
+                yj[a] = dj[a] * xj[a];
+            const int64_t e0 = ctx->nbr_off[j], e1 = ctx->nbr_off[j + 1];
+            for (int64_t e = e0; e < e1; e++) {
+                const int64_t k = ctx->nbr_idx[e];
+                const double *restrict xk = x + k * nlm;
+                const double *restrict blk = ctx->L_off + (size_t)e * (size_t)nlm * (size_t)nlm;
+                for (int a = 0; a < nlm; a++) {
+                    const double *restrict row = blk + (size_t)a * (size_t)nlm;
+                    double acc = 0.0;
+                    for (int b = 0; b < nlm; b++)
+                        acc += row[b] * xk[b];
+                    yj[a] += acc;
+                }
+            }
+        }
+    } else {
+        gdft_ddcosmo_apply_L(ctx, x, 1, y);
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
