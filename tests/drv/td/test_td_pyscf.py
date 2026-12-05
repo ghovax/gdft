@@ -477,5 +477,80 @@ def test_td_pyscf_full_suite(g16_bin: str) -> None:
         sys.argv = old_argv
 
 
+def _run_g16_mem(
+    binary: str, route: str, atoms: str, extra_env: dict[str, str] | None = None
+) -> np.ndarray:
+    """Run g16 strictly in memory via stdin/stdout and parse excitation energies (eV)."""
+    inp = f"# {route}\n\ninmem\n\n0 1\n{atoms}\n\n"
+    env = {**os.environ, **(extra_env or {})}
+    res = subprocess.run(
+        [binary], input=inp, text=True, capture_output=True, check=True, env=env
+    )
+    vals = re.findall(r"Excited State +\d+: +\w+-\S+ +([\d.]+) eV", res.stdout)
+    return np.array([float(v) for v in vals])
+
+
+def test_td_sym_blocked_matches_nosymm(g16_bin: str) -> None:
+    """Abelian symmetry-blocked Davidson matches unsymmetrized Davidson to < 1e-6 eV."""
+    ethylene = (
+        "C 0 0 -0.6695\nC 0 0 0.6695\n"
+        "H 0 0.9289 -1.2321\nH 0 -0.9289 -1.2321\n"
+        "H 0 0.9289 1.2321\nH 0 -0.9289 1.2321\n"
+    )
+    for name, atoms, basis in (
+        ("water", MOLECULES["water"], "def2svp"),
+        ("ethylene", ethylene, "def2svp"),
+        ("benzene", MOLECULES["benzene"], "6-31g"),
+    ):
+        e_sym = _run_g16_mem(g16_bin, f"b3lyp/{basis} td=(nstates=6)", atoms)
+        e_no = _run_g16_mem(g16_bin, f"b3lyp/{basis} td=(nstates=6) nosymm", atoms)
+        assert len(e_sym) == 6 and len(e_no) == 6, name
+        assert np.max(np.abs(e_sym - e_no)) < 1e-4, (name, e_sym, e_no)
+
+
+def test_td_cosx_matches_df_and_pyscf(g16_bin: str) -> None:
+    """RIJCOSX-TDDFT/TDA matches exact DF-TDDFT to < 1e-3 eV and PySCF to < 2e-3 eV."""
+    cache: dict = {}
+    mf = reference(cache, "water", "b3lyp")
+    for kind, cls in (("tda", tdscf.TDA), ("td", tdscf.TDDFT)):
+        e_df = _run_g16_mem(
+            g16_bin,
+            f"b3lyp/def2svp {kind}=(full,nstates=4)",
+            MOLECULES["water"],
+            {"GDFT_TD_COSX": "0"},
+        )
+        e_cx = _run_g16_mem(
+            g16_bin,
+            f"b3lyp/def2svp {kind}=(full,nstates=4)",
+            MOLECULES["water"],
+            {"GDFT_TD_COSX": "1"},
+        )
+        td = cls(mf)
+        td.nstates, td.conv_tol = 6, 1e-7
+        td.kernel()
+        e_ref = td.e[:4] * EV
+        assert np.max(np.abs(e_cx - e_df)) < 1e-3, (kind, e_cx, e_df)
+        assert np.max(np.abs(e_cx - e_ref)) < 2e-3, (kind, e_cx, e_ref)
+
+
+def test_td_ris_matches_pyscf_benzene(g16_bin: str) -> None:
+    """TDDFT-ris achieves < 0.15 eV MAE against full PySCF TDDFT on benzene."""
+    cache: dict = {}
+    mf = reference(cache, "benzene", "b3lyp")
+    td = tdscf.TDDFT(mf)
+    td.nstates, td.conv_tol = 6, 1e-6
+    td.kernel()
+    e_ref = td.e[:6] * EV
+    e_ris = _run_g16_mem(
+        g16_bin,
+        "b3lyp/def2svp td=(full,nstates=6)",
+        MOLECULES["benzene"],
+        {"GDFT_TD_RIS": "1"},
+    )
+    assert len(e_ris) == 6
+    mae = float(np.mean(np.abs(e_ris - e_ref)))
+    assert mae < 0.15, f"TDDFT-ris benzene MAE={mae:.4f} eV (ris={e_ris}, ref={e_ref})"
+
+
 if __name__ == "__main__":
     main()

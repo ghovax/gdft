@@ -409,6 +409,64 @@ int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const double *gaps, con
  */
 int gdft_exg_tmom(const void *blas, int64_t n, int64_t o, int64_t v, int64_t cnt, int nthreads, const double *occ, const double *virt, const double *ints, int trans, const double *amps, double scl, double *out);
 
+/**
+ * @brief Apply the TDDFT-ris minimal-auxiliary-basis response operator in MO space.
+ *
+ * Evaluates @f$ (A+B) X @f$ and @f$ (A-B) X @f$ (when @p paired != 0) or @f$ A X @f$ (when @p paired == 0)
+ * using the minimal @f$ N_{\text{at}} @f$-mode Coulomb-metric MO factors @p b_oo, @p b_ov, @p b_vv with no grid XC term.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
+ * @param[in] naux Number of minimal auxiliary fitting modes.
+ * @param[in] o Number of active occupied MOs.
+ * @param[in] v Number of virtual MOs.
+ * @param[in] cnt Number of trial vectors.
+ * @param[in] triplet Non-zero for triplet response (omits Coulomb term).
+ * @param[in] paired Non-zero for full RPA `(A+B)` / `(A-B)`; 0 for TDA `A`.
+ * @param[in] nthreads Number of OpenMP/BLAS threads.
+ * @param[in] hyb Exact-exchange mixing fraction.
+ * @param[in] gaps Orbital energy differences @f$ \varepsilon_a - \varepsilon_i @f$, length `o * v`.
+ * @param[in] b_oo Occupied-occupied auxiliary factors, shape `(naux, o, o)` (may be NULL when `hyb == 0`).
+ * @param[in] b_ov Occupied-virtual auxiliary factors, shape `(naux, o, v)`.
+ * @param[in] b_vv Virtual-virtual auxiliary factors, shape `(naux, v, v)` (may be NULL when `hyb == 0`).
+ * @param[in] vecs Trial vectors, shape `(cnt, o * v)`.
+ * @param[out] sum Output `(A+B) X` (paired) or `A X` (TDA), shape `(cnt, o * v)`.
+ * @param[out] diff Optional output `(A-B) X` (paired only), shape `(cnt, o * v)`, or NULL.
+ * @return 0 on success, or non-zero on error.
+ */
+int gdft_ris_apply(const void *blas, int64_t naux, int64_t o, int64_t v, int64_t cnt, int triplet, int paired,
+    int nthreads, double hyb, const double *gaps, const double *b_oo, const double *b_ov, const double *b_vv,
+    const double *vecs, double *sum, double *diff);
+
+/**
+ * @brief Scatter compact irrep-block trial vectors into full particle-hole space.
+ * @param[in] cnt Number of vectors.
+ * @param[in] sub_dim Irrep subspace dimension.
+ * @param[in] full_dim Full `o * v` dimension.
+ * @param[in] idx Mapping from compact index to full index, length `sub_dim`.
+ * @param[in] src Compact vectors, shape `(cnt, sub_dim)`.
+ * @param[out] dst Zero-initialized full vectors, shape `(cnt, full_dim)`.
+ */
+void gdft_dav_scatter(int64_t cnt, int64_t sub_dim, int64_t full_dim, const int64_t *idx, const double *src, double *dst);
+
+/**
+ * @brief Gather compact irrep-block response vectors from full particle-hole space.
+ * @param[in] cnt Number of vectors.
+ * @param[in] sub_dim Irrep subspace dimension.
+ * @param[in] full_dim Full `o * v` dimension.
+ * @param[in] idx Mapping from compact index to full index, length `sub_dim`.
+ * @param[in] src Full vectors, shape `(cnt, full_dim)`.
+ * @param[out] dst Compact vectors, shape `(cnt, sub_dim)`.
+ */
+void gdft_dav_gather(int64_t cnt, int64_t sub_dim, int64_t full_dim, const int64_t *idx, const double *src, double *dst);
+
+/**
+ * @brief Run ground-state SCF followed by minimal-auxiliary-basis TDDFT-ris (Zhou, Della Sala, Parker 2023).
+ * @param[in] job Job specification.
+ * @param[in] paired Non-zero for full RPA TDDFT-ris; 0 for TDA-ris.
+ * @param[in,out] res Result structure populated with ground-state energy and excited states.
+ * @return 0 on success, non-zero on failure.
+ */
+int gdft_td_ris_run(const gdft_job *job, int paired, gdft_res *res);
+
 #ifdef __cplusplus
 }
 #endif
