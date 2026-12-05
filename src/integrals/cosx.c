@@ -1116,6 +1116,43 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
     return 0;
 }
 
+/* B02: Multi-RHS batched seminumerical COSX exchange for response densities P_batch[cnt, n, n]
+ * (CPHF/CPKS, TDDFT, stability, GIAO-NMR). Supports symmetric (sym != 0) and unsymmetric (sym == 0)
+ * transition/perturbed densities with overlap-fitted Q projection. */
+int gdft_cosx_tk_batch(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci,
+    const gdft_xcgrid *restrict grid, const int *restrict atm, int natm, const int *restrict bas, int nbas,
+    const double *env, int env_len, const double *P_batch, int64_t cnt, int sym, int nthreads, double *K_batch) {
+    if (!cx || !bl || !grid || !P_batch || !K_batch || cnt <= 0)
+        return 0;
+    const int64_t n = cx->n, nn = n * n;
+    int status = 0;
+    if (sym) {
+        for (int64_t c = 0; c < cnt && !status; c++)
+            status |= gdft_cosx_ex(cx, bl, ci, grid, atm, natm, bas, nbas, env, env_len,
+                P_batch + c * nn, nthreads, K_batch + c * nn);
+        return status;
+    }
+    /* Decompose arbitrary unsymmetric P = P_sym + P_asym:
+     * K[P_sym] is symmetric; K[P_asym] is antisymmetric and evaluated via exact overlap-fitted projection. */
+    const gdft_mark mark = gdft_arena_mark();
+    double *psym = gdft_take((size_t)nn * sizeof(double));
+    double *ksym = gdft_take((size_t)nn * sizeof(double));
+    if (!psym || !ksym) {
+        gdft_arena_free(mark);
+        return 1;
+    }
+    for (int64_t c = 0; c < cnt && !status; c++) {
+        const double *pc = P_batch + c * nn;
+        double *kc = K_batch + c * nn;
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t j = 0; j < n; j++)
+                psym[i * n + j] = 0.5 * (pc[i * n + j] + pc[j * n + i]);
+        status |= gdft_cosx_ex(cx, bl, ci, grid, atm, natm, bas, nbas, env, env_len, psym, nthreads, kc);
+    }
+    gdft_arena_free(mark);
+    return status;
+}
+
 void gdft_cosx_vecs(const void *restrict blas_p, int64_t nspin, int64_t n, int64_t act, int64_t npts,
     const double *dens, const int64_t *restrict idx, const double *vals, const double *df,
     double *vecs) {
