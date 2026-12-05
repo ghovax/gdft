@@ -62,6 +62,8 @@ class G16Job:
     scrf: str = ""
     dispersion: str = ""
     nmr: bool = False
+    pop: str = ""
+    iops: list[str] = field(default_factory=list)
     nosymm: bool = False
     tight: bool = False
     scf_maxit: int = 0
@@ -100,6 +102,8 @@ class G16Job:
         scrf: str = "",
         dispersion: str = "",
         nmr: bool = False,
+        pop: str = "",
+        iops: list[str] | None = None,
         nosymm: bool = False,
         tight: bool = False,
         scf_maxit: int = 0,
@@ -141,6 +145,8 @@ class G16Job:
             scrf=scrf,
             dispersion=dispersion,
             nmr=nmr,
+            pop=pop,
+            iops=list(iops or []),
             nosymm=nosymm,
             tight=tight,
             scf_maxit=scf_maxit,
@@ -207,6 +213,10 @@ class G16Job:
             parts.append(f"EmpiricalDispersion={self.dispersion.upper()}")
         if self.nmr:
             parts.append("NMR=GIAO")
+        if self.pop:
+            parts.append(f"Pop={self.pop}")
+        if self.iops:
+            parts.append(f"IOp({','.join(x.strip() for x in self.iops if x.strip())})")
         if self.nosymm:
             parts.append("NoSymm")
         if self.scf_maxit > 0:
@@ -302,6 +312,8 @@ class G16Job:
             "scrf": self.scrf,
             "dispersion": self.dispersion,
             "nmr": self.nmr,
+            "pop": self.pop,
+            "iops": list(self.iops),
             "nosymm": self.nosymm,
             "tight": self.tight,
             "scf_maxit": self.scf_maxit,
@@ -319,6 +331,7 @@ class G16Job:
         data["z"] = np.asarray(data["z"], dtype=np.int32)
         data["xyz_bohr"] = np.asarray(data["xyz_bohr"], dtype=np.float64)
         data["extra_keywords"] = list(data.get("extra_keywords", []))
+        data["iops"] = list(data.get("iops", []))
         return cls(**data, _dirty=True)
 
     def to_json(self) -> str:

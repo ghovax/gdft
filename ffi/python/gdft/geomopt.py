@@ -112,7 +112,8 @@ class Optimizer:
 
 def optimize(mf: _SCFBase, maxsteps: int = 100, **kwargs: Any) -> Mole:
     """Optimize geometry and return the relaxed Mole (exact mirror of pyscf.geomopt.optimize)."""
-    opt = Optimizer(mf, max_steps=maxsteps, **kwargs)
+    steps = int(kwargs.pop("max_steps", maxsteps))
+    opt = Optimizer(mf, max_steps=steps, **kwargs)
     return opt.kernel()
 
 
