@@ -12,6 +12,10 @@ EM_JS(void, rw_on_freq_js, (int step, int done, int total), {
     if (Module.onProgress)
         Module.onProgress({ stage : "freq", step, done, total });
 });
+EM_JS(void, rw_on_cphf_js, (int phase, int iter, double err, double tol, int conv, int total), {
+    if (Module.onProgress)
+        Module.onProgress({ stage : phase < 4 ? "hess" : "cphf", phase, iter, err, tol, conv, total });
+});
 EM_JS(void, rw_on_opt_js, (int step, int maxstep, double energy, double fmax, double frms, int converged), {
     if (Module.onProgress)
         Module.onProgress({ stage : "opt", step, maxstep, energy, fmax, frms, converged : !!converged });
@@ -746,6 +750,14 @@ void g16_on_freq(void *ctx, int done, int total) {
             fprintf(t->out, " Leave Link 1002\n");
         fflush(t->out);
     }
+#endif
+}
+void g16_on_cphf(void *ctx, int phase, int iter, double err, double tol, int conv, int total) {
+    (void)ctx;
+#ifdef __EMSCRIPTEN__
+    rw_on_cphf_js(phase, iter, err, tol, conv, total);
+#else
+    (void)phase, (void)iter, (void)err, (void)tol, (void)conv, (void)total;
 #endif
 }
 void g16_on_cycle(void *ctx, int cycle, double energy, double err) {

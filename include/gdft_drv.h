@@ -166,6 +166,7 @@ typedef struct {
 } gdft_td_iter;
 
 typedef void (*gdft_td_hook)(void *ctx, const gdft_td_iter *it);
+typedef void (*gdft_cphf_hook)(void *ctx, int phase, int iter, double err, double tol, int conv, int total);
 
 /* excited states of a closed-shell reference: singlets, triplets, or nstates of each */
 typedef enum { GDFT_SINGLET = 0,
@@ -340,6 +341,8 @@ typedef struct {
     void *td_ctx;
     void (*on_freq)(void *ctx, int done, int total); /* called after each finite-difference Hessian displacement */
     void *freq_ctx;
+    gdft_cphf_hook on_cphf; /* called per analytic Hessian sub-phase and CPHF Krylov iteration */
+    void *cphf_ctx;
     double opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
 } gdft_job;
 

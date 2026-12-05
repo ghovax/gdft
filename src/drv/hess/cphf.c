@@ -493,11 +493,6 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
     int done = dim == 0;
     double best_res = 1e30;
     int stag = 0, nref = 0;
-    int prog_last = 0;
-    if (!status && !done && c->job->on_freq && cnt > 0) {
-        c->job->on_freq(c->job->freq_ctx, 1, (int)cnt);
-        prog_last = 1;
-    }
     for (int it = 0; it < c->maxit && !done && !status; it++) {
         int64_t nact = 0;
         double max_rel = 0.0;
@@ -513,15 +508,8 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
                 cand[nact * dim + e] = left[k * dim + e] / tol_k;
             nact++;
         }
-        if (c->job->on_freq && cnt > 0) {
-            int conv = (int)(cnt - nact);
-            if (nact > 0 && it > 0 && conv <= prog_last && prog_last < (int)cnt - 1)
-                conv = prog_last + 1;
-            if (conv > prog_last) {
-                c->job->on_freq(c->job->freq_ctx, conv, (int)cnt);
-                prog_last = conv;
-            }
-        }
+        if (c->job->on_cphf && cnt > 0)
+            c->job->on_cphf(c->job->cphf_ctx, 4, it + 1, max_rel, c->err, (int)(cnt - nact), (int)cnt);
         if (!nact)
             break;
         if (max_rel < best_res * 0.99) {
@@ -662,10 +650,10 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     GDFT_SPAN_FN("drv");
     gdft_skel sk = { 0 };
     cphf_t c;
-    if (job->on_freq)
-        job->on_freq(job->freq_ctx, 0, 3 * m->natm + 3);
     if (gdft_skel_make(&sk, w, job, m, grid))
         return -1;
+    if (job->on_cphf)
+        job->on_cphf(job->cphf_ctx, 3, 0, 0.0, 0.0, 0, 3 * m->natm + 3);
     int status = cphf_init(&c, w, job, m, grid, 3 * m->natm + 3);
     if (!status && nuc_out && job->cphf_conv <= 0.0)
         c.err = CPHF_CORR_ERR;
@@ -759,6 +747,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             status = solve(&c, nrhs, rhs, sol, res);
         }
     }
+    if (!status && job->on_cphf)
+        job->on_cphf(job->cphf_ctx, 5, 0, 0.0, c.err, (int)nrhs_u, (int)nrhs_u);
     /* Hessian: the terms of the occupied rotations, then the variational response correction */
     double *h_u = (use_sym && !status) ? calloc((size_t)(nxu * nx), sizeof(double)) : NULL;
     double *h_tgt = h_u ? h_u : hess;
