@@ -36,3 +36,10 @@ void scf_trah_step_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, con
 void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_mo,
     const double *eps, int e_up, double de_step, double gfac, double *p_out);
 void scf_lbfgs_transport_mat(gdft_blas bl, int64_t no, int64_t nv, const double *Foo, const double *Fvv, double *M, double *tmp);
+
+typedef void (*scf_trah_sigma_fn)(void *ctx, const double *v, double *hv);
+void scf_trah_step_exact_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, const double *F_mo,
+    const double *eps, int e_up, double de_step, double gfac, scf_trah_sigma_fn sigma_fn, void *sigma_ctx,
+    double *p_out);
+int scf_diis_err_bcsr(const gdft_blas *bl, int64_t n, const double *F, const double *D, const double *S,
+    double tau_blk, double *E_out, int nthreads);
