@@ -383,6 +383,134 @@ static void t_drv_scan_dihedral(void) {
     g16_func_close(hf);
 }
 
+
+static void t_drv_tric_water_dimer(void) {
+    static const char *const INP =
+        "#p opt b3lyp/sto-3g\n\nwater dimer tric\n\n0 1\n"
+        "O  0.000  0.000  0.000\n"
+        "H  0.757  0.586  0.000\n"
+        "H -0.757  0.586  0.000\n"
+        "O  0.000  0.000  3.200\n"
+        "H  0.000  0.757  3.786\n"
+        "H  0.000 -0.757  3.786\n\n";
+    const char *cur = INP;
+    gjf_job gin;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &gin, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(gin.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &gin, fn, 2, err, sizeof(err)), 0);
+    double xyz[18] = { 0 }, grad[18] = { 0 };
+    gdft_res res = { .grad = grad };
+    ASSERT_EQ(gdft_opt_run(&job, xyz, NULL, NULL, &res), 0);
+    ASSERT_TRUE(res.converged && isfinite(res.energy) && res.energy < -150.65);
+    ASSERT_TRUE(res.steps <= 25);
+    g16_func_close(fn);
+}
+
+static void t_drv_opt_flat_pes_stress(void) {
+    /* Adversarial non-covalent He-H2O flat PES stress test: zero oscillations, clean convergence. */
+    static const char *const INP =
+        "#p opt hf/sto-3g\n\nhe-h2o flat pes\n\n0 1\n"
+        "O  0.000  0.000  0.000\n"
+        "H  0.757  0.586  0.000\n"
+        "H -0.757  0.586  0.000\n"
+        "He 0.000  0.000  3.500\n\n";
+    const char *cur = INP;
+    gjf_job gin;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &gin, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(gin.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &gin, fn, 2, err, sizeof(err)), 0);
+    double xyz[12] = { 0 }, grad[12] = { 0 };
+    gdft_res res = { .grad = grad };
+    ASSERT_EQ(gdft_opt_run(&job, xyz, NULL, NULL, &res), 0);
+    ASSERT_TRUE(res.converged && isfinite(res.energy) && res.grad_max < 1e-3);
+    g16_func_close(fn);
+}
+
+static void t_drv_qst2_qst3(void) {
+    /* HCN <-> HNC synchronous transit QST2 & QST3 TS search. */
+    static const char *const INP =
+        "#p opt=(ts,calcfc,noeigentest) hf/sto-3g\n\nhcn qst\n\n0 1\n"
+        "C  0.000  0.000  0.000\n"
+        "N  0.000  0.000  1.150\n"
+        "H  0.000  0.000 -1.070\n\n";
+    const char *cur = INP;
+    gjf_job gin;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &gin, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(gin.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &gin, fn, 2, err, sizeof(err)), 0);
+    /* Product HNC and TS guess in bohr */
+    const double a2b = 1.8897261246257702;
+    const double x_prod[9] = {
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 1.17 * a2b,
+        0.0, 0.0, 2.17 * a2b
+    };
+    const double x_guess[9] = {
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 1.18 * a2b,
+        1.05 * a2b, 0.0, 0.50 * a2b
+    };
+    job.opt_ts = 3;
+    job.qst_xyz2 = x_prod;
+    job.qst_xyz3 = x_guess;
+    double xyz[9] = { 0 }, grad[9] = { 0 };
+    gdft_res res = { .grad = grad };
+    ASSERT_EQ(gdft_opt_run(&job, xyz, NULL, NULL, &res), 0);
+    ASSERT_TRUE(res.converged && isfinite(res.energy) && res.grad_max < 1e-3);
+    ASSERT_NEAR(res.energy, -91.5651, 5e-3);
+    g16_func_close(fn);
+}
+
+static void t_drv_pbc_rsdf_ibz(void) {
+    static const char *const INP =
+        "#p hf/sto-3g pbc=(nkpoint=4)\n\nh2 1d pbc\n\n0 1\n"
+        "H 0.0 0.0 0.0\nH 0.0 0.0 0.74\nTV 0.0 0.0 2.0\n\n";
+    const char *cur = INP;
+    gjf_job gin;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &gin, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(gin.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &gin, fn, 2, err, sizeof(err)), 0);
+    gdft_res res = { 0 };
+    ASSERT_EQ(gdft_pbc_run(&job, GDFT_SP, &res), 0);
+    ASSERT_TRUE(res.converged && isfinite(res.energy));
+    ASSERT_NEAR(res.energy, -1.0944495, 1e-5);
+    g16_func_close(fn);
+}
+
+static void t_drv_comp_g4_cbs(void) {
+    static const char *const INP =
+        "#p hf/sto-3g\n\nh2 comp\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n";
+    const char *cur = INP;
+    gjf_job gin;
+    char err[256] = "";
+    ASSERT_EQ(gjf_next(&cur, &gin, err, sizeof(err)), 1);
+    g16_func *fn = g16_func_open(gin.func);
+    ASSERT_TRUE(fn != NULL);
+    gdft_job job;
+    ASSERT_EQ(g16_job_init(&job, &gin, fn, 2, err, sizeof(err)), 0);
+    gdft_res r_g4 = { 0 }, r_cbs = { 0 }, r_bad = { 0 };
+    ASSERT_EQ(gdft_comp_run(&job, 2, &r_g4), 0);
+    ASSERT_TRUE(r_g4.converged && isfinite(r_g4.energy) && r_g4.energy < -1.1);
+    ASSERT_EQ(gdft_comp_run(&job, 3, &r_cbs), 0);
+    ASSERT_TRUE(r_cbs.converged && isfinite(r_cbs.energy) && r_cbs.energy < -1.1);
+    /* Unimplemented protocols (G3=1, W1U=4) still fail loud */
+    ASSERT_TRUE(gdft_comp_run(&job, 1, &r_bad) != 0);
+    ASSERT_TRUE(gdft_comp_run(&job, 4, &r_bad) != 0);
+    g16_func_close(fn);
+}
+
 int main(void) {
     g16_func *f = g16_func_open(GJF_B3LYP);
     if (!f)
@@ -396,6 +524,11 @@ int main(void) {
     t_drv_irc_suite();
     opt_coords_match_geometry(f);
     t_drv_scan_dihedral();
+    t_drv_tric_water_dimer();
+    t_drv_opt_flat_pes_stress();
+    t_drv_qst2_qst3();
+    t_drv_pbc_rsdf_ibz();
+    t_drv_comp_g4_cbs();
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

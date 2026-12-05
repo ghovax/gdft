@@ -288,5 +288,53 @@ int main(void) {
     ASSERT_EQ(gdft_geom_minm(&bl, 4, 2, ibas, sq_m4, H_deg, &low_ev, low_md), 0);
     ASSERT_TRUE(isfinite(low_ev));
 
+
+    /* TRIC quaternion exponential-map rotation vector and exact analytic Jacobian vs central FD */
+    {
+        const double x_ref[9] = {
+            0.0, 0.0, 0.0,
+            1.43, 1.11, 0.0,
+            -1.43, 1.11, 0.0
+        };
+        /* Rotate by 35 deg around (1, 2, -1)/sqrt(6) and translate by (0.5, -0.3, 1.2) */
+        const double ang = 0.610865238198;
+        const double ux = 1.0 / sqrt(6.0), uy = 2.0 / sqrt(6.0), uz = -1.0 / sqrt(6.0);
+        const double c = cos(ang), s = sin(ang), omc = 1.0 - c;
+        const double R[3][3] = {
+            { c + ux * ux * omc, ux * uy * omc - uz * s, ux * uz * omc + uy * s },
+            { uy * ux * omc + uz * s, c + uy * uy * omc, uy * uz * omc - ux * s },
+            { uz * ux * omc - uy * s, uz * uy * omc + ux * s, c + uz * uz * omc }
+        };
+        double x_cur[9];
+        for (int a = 0; a < 3; a++) {
+            x_cur[3 * a + 0] = 0.5 + R[0][0] * x_ref[3 * a] + R[0][1] * x_ref[3 * a + 1] + R[0][2] * x_ref[3 * a + 2];
+            x_cur[3 * a + 1] = -0.3 + R[1][0] * x_ref[3 * a] + R[1][1] * x_ref[3 * a + 1] + R[1][2] * x_ref[3 * a + 2];
+            x_cur[3 * a + 2] = 1.2 + R[2][0] * x_ref[3 * a] + R[2][1] * x_ref[3 * a + 1] + R[2][2] * x_ref[3 * a + 2];
+        }
+        double rv[3] = { 0 }, jac[27] = { 0 };
+        const double rf = gdft_geom_tric_rot(3, x_ref, x_cur, rv, jac);
+        ASSERT_TRUE(rf > 1.0);
+        ASSERT_NEAR(rv[0], rf * ang * ux, 1e-10);
+        ASSERT_NEAR(rv[1], rf * ang * uy, 1e-10);
+        ASSERT_NEAR(rv[2], rf * ang * uz, 1e-10);
+        const double h = 1e-6;
+        for (int col = 0; col < 9; col++) {
+            double xp[9], xm[9], rvp[3], rvm[3];
+            memcpy(xp, x_cur, sizeof(xp));
+            memcpy(xm, x_cur, sizeof(xm));
+            xp[col] += h;
+            xm[col] -= h;
+            gdft_geom_tric_rot(3, x_ref, xp, rvp, NULL);
+            gdft_geom_tric_rot(3, x_ref, xm, rvm, NULL);
+            for (int k = 0; k < 3; k++)
+                ASSERT_NEAR(jac[k * 9 + col], (rvp[k] - rvm[k]) / (2.0 * h), 1e-7);
+        }
+        /* Kabsch alignment recovers x_ref from rotated+translated x_cur to machine precision */
+        double x_aln[9] = { 0 };
+        gdft_geom_kabsch(3, x_ref, x_cur, x_aln);
+        for (int i = 0; i < 9; i++)
+            ASSERT_NEAR(x_aln[i], x_ref[i], 1e-11);
+    }
+
     return _gdft_nfail ? 1 : 0;
 }
