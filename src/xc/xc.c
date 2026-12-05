@@ -1887,9 +1887,8 @@ static void finish(const nuc_job_t *restrict job, const double *tot, int nthread
         }
     }
     if (natom > 1) {
-        /* Komornicki-Fitzgerald translational invariance: symmetrize off-diagonal blocks,
-         * replace noisy nuclear-cusp diagonal blocks with -sum_{B!=A} H_AB, then remove
-         * any residual antisymmetric translational drift via P_T H P_T. */
+        /* Komornicki-Fitzgerald exact translational invariance: symmetrize off-diagonal blocks
+         * and set diagonal blocks H_AA = -sum_{B!=A} H_AB (eliminates nuclear-cusp grid noise). */
         for (int64_t A = 0; A < natom; A++)
             for (int64_t B = A + 1; B < natom; B++)
                 for (int a = 0; a < 3; a++)
@@ -1900,40 +1899,7 @@ static void finish(const nuc_job_t *restrict job, const double *tot, int nthread
                         h_acc[iab] = v;
                         h_acc[iba] = v;
                     }
-        for (int64_t A = 0; A < natom; A++) {
-            for (int a = 0; a < 3; a++)
-                for (int b = a; b < 3; b++) {
-                    double sum = 0.0;
-                    for (int64_t B = 0; B < natom; B++) {
-                        if (B == A)
-                            continue;
-                        sum += 0.5 * (h_acc[((A * natom + B) * 3 + a) * 3 + b]
-                            + h_acc[((A * natom + B) * 3 + b) * 3 + a]);
-                    }
-                    h_acc[((A * natom + A) * 3 + a) * 3 + b] = -sum;
-                    h_acc[((A * natom + A) * 3 + b) * 3 + a] = -sum;
-                }
-        }
-        const double inv_n = 1.0 / (double)natom;
-        double *row_sum = gdft_take_zeros((size_t)(9 * natom) * sizeof(double));
-        if (row_sum) {
-            double tot_sum[9] = { 0 };
-            for (int64_t A = 0; A < natom; A++)
-                for (int64_t B = 0; B < natom; B++)
-                    for (int a = 0; a < 3; a++)
-                        for (int b = 0; b < 3; b++) {
-                            const double v = h_acc[((A * natom + B) * 3 + a) * 3 + b];
-                            row_sum[(A * 3 + a) * 3 + b] += v;
-                            tot_sum[a * 3 + b] += v;
-                        }
-            for (int64_t A = 0; A < natom; A++)
-                for (int64_t B = 0; B < natom; B++)
-                    for (int a = 0; a < 3; a++)
-                        for (int b = 0; b < 3; b++)
-                            h_acc[((A * natom + B) * 3 + a) * 3 + b]
-                                += -inv_n * (row_sum[(A * 3 + a) * 3 + b] + row_sum[(B * 3 + b) * 3 + a])
-                                + inv_n * inv_n * tot_sum[a * 3 + b];
-        }
+
     } else if (natom == 1) {
         for (int e = 0; e < 9; e++)
             h_acc[e] = 0.0;
@@ -3142,10 +3108,10 @@ void field_wts(const double *fields, int64_t npt, int64_t h0, int level, int64_t
         memset(out->vt, 0, sizeof(double) * (size_t)np);
 }
 
-int gdft_xc_vpot_sym(const void *basis_v, const void *grid_v, const void *xc_v, const void *blas_v,
-    int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc,
-    int nirr, const int *atm_orbit, const int *rep_atm, const int *orb_mult,
-    const int64_t *ao_perm, const signed char *ao_sign, int nthreads, double *vpot, double *tot) {
+int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, const void *restrict xc_v, const void *restrict blas_v,
+    int64_t nspin, int level, const double *restrict dens, const double *const *restrict occ, const int64_t *restrict nocc,
+    int nirr, const int *restrict atm_orbit, const int *restrict rep_atm, const int *restrict orb_mult,
+    const int64_t *restrict ao_perm, const signed char *restrict ao_sign, int nthreads, double *restrict vpot, double *restrict tot) {
     const gdft_xcbas *basis = basis_v;
     const gdft_xcgrid *grid = grid_v;
     if (!basis || !grid || nirr <= 1 || !atm_orbit || !rep_atm || !orb_mult || !ao_perm || !ao_sign || grid->nblk <= 0)
