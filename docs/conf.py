@@ -37,6 +37,12 @@ html_static_path = ["_static"]
 html_css_files = ["custom.css"]
 pygments_style = "tango"
 pygments_dark_style = "monokai"
+mathjax4_config = {
+    "chtml": {
+        "scale": 1.0,
+        "matchFontHeight": True,
+    },
+}
 html_theme_options = {
     "sidebar_hide_name": False,
     "navigation_with_keys": True,

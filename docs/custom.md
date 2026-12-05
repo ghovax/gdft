@@ -130,13 +130,12 @@ H  0.000000 -0.757200 -0.469200
 - **Wavefunction and volumetric cube exports:** `Output=WFN`, `Output=WFX`, `Output=MOLDEN`, and `Cube=(Density|Orbitals|Potential)` write real wavefunction and Gaussian cube files (provide the output filename on the trailing line after the geometry).
 - **Atomic charge schemes:** `Pop=(Hirshfeld,CM5,ChelpG,MK,NBO)` computes stockholder Hirshfeld, CM5, grid-fitted ESP (CHELPG and Merz-Kollman), and NBO/NPA charges.
 
-## Runtime Controls, Tracing, Python FFI, and WebAssembly
+## Runtime Controls, Tracing, and Python FFI
 
 - **Environment variables:**
   - `GDFT_BASIS_DIR`: override the lookup directory for `.gbs` and `.ecp` basis files (defaults to `basis/`).
   - `GDFT_NTHREADS`, `OMP_NUM_THREADS`, `SLURM_CPUS_PER_TASK`: control OpenMP thread count (if unset, `g16` uses available hardware concurrency).
   - `GAUSS_SCRDIR` or `TMPDIR`: directory for temporary unnamed scratch checkpoints (unlinked automatically on exit).
 - **Perfetto span tracing:** pass `--trace=out.json` to `g16` (or call `gdft_trc_start` / `gdft_trc_file` from C) to export per-stage and per-thread Chrome trace-event JSON loadable directly in Perfetto.
-- **Python FFI and ASE calculator:** import from `ffi/python/gdft/` to call `libgdft` C kernels directly via `ctypes` (`ffi/python/gdft/_ffi.py`) or run geometry optimizations and molecular dynamics through the ASE calculator protocol.
+- **Python API, QCSchema, and ASE:** `ffi/python/gdft/` provides the PySCF-compatible Python API, `gdft.diel`, `gdft.qcschema`, `gdft.g16`, and `gdft.ase.GDFTCalculator`.
 - **Neural SCF controller:** `src/scf/scf_ctrl.c` embeds a compiled single-precision Pre-LN residual MLP (`tools/scf_ctrl/`) alongside DIIS, damping, level-shifting, and quadratic convergence (`SCF=QC`/`XQC`/`YQC`) to prevent SCF oscillation on difficult open-shell and transition-metal systems.
-- **WebAssembly (`gdft_g16.wasm`):** the multithreaded Emscripten build exposes the full `g16` driver (including DDH, `Pop=Dielectric`, `Pop=Boys`, TD-DFT, PCM/SMD, and post-HF) to browser applications such as `research-workspace`.

@@ -1,6 +1,6 @@
 # `gdft` Documentation
 
-`gdft` is a fast, composable double-precision C11 quantum chemistry library with a PySCF-compatible Python API, a structured Gaussian 16 (`g16`) interface, an orthogonal C11 API, ASE interoperability, and a WebAssembly/WebGPU browser build.
+`gdft` is a fast, composable double-precision C11 quantum chemistry library with a PySCF-compatible Python API, a structured Gaussian 16 (`g16`) interface, an orthogonal C11 API, and ASE / MolSSI QCSchema interoperability.
 
 ## Quickstart: Python API
 

@@ -1,4 +1,4 @@
-/* Compact heading, code, and LaTeX font scale only; preserve Furo's native spacing and layout */
+/* Compact heading and code font scale; natural sans-serif-matched MathJax sizing */
 
 article h1 {
   font-size: 1.65rem;
@@ -30,11 +30,17 @@ article .highlight pre {
 }
 
 article mjx-container[jax="CHTML"] {
-  font-size: 92% !important;
+  font-size: 1.02em;
 }
 
 article mjx-container[jax="CHTML"][display="true"] {
-  font-size: 97% !important;
+  font-size: 1.08em;
+}
+
+article mjx-container[jax="CHTML"] mjx-mi,
+article mjx-container[jax="CHTML"] mjx-mn,
+article mjx-container[jax="CHTML"] mjx-mtext {
+  font-family: var(--font-stack), sans-serif;
 }
 
 .sidebar-brand-text {

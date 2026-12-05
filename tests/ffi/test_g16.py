@@ -1,4 +1,4 @@
-"""Tests for structured G16Job, serialization, PES scan reuse, MolSSI QCSchema, and Shimazaki/Lotus kernels."""
+"""Tests for structured G16Job, serialization, PES scan reuse, MolSSI QCSchema, and Shimazaki dielectric/DDH and fragment kernels."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(P.Path(__file__).resolve().parents[2] / "ffi" / "python"))
 
 import gdft
-from gdft import GDFTValidationError, g16, gto, hessian, lotus, qcschema, scf
+from gdft import GDFTValidationError, diel, g16, gto, hessian, qcschema, scf
 
 
 def test_legacy_shims_purged() -> None:
@@ -198,10 +198,10 @@ def test_qcschema_energy_gradient_hessian_and_json() -> None:
     assert res_mp2["properties"]["mp2_correlation_energy"] < 0.0
 
 
-def test_lotus_shimazaki_ddh_dielectric_dipro_and_gmo() -> None:
+def test_shimazaki_ddh_dielectric_dipro_gmo() -> None:
     """Exercise compiled C11 Shimazaki DDH/dielectric, DIPRO coupling, and GMO fragment kernels."""
     # 1. Analytical DDH parameters (Shimazaki)
-    p = lotus.ddh_params(eps_inf=4.0, kind="dd-svwn")
+    p = diel.ddh_params(eps_inf=4.0, kind="dd-svwn")
     assert p.hyb_x == pytest.approx(0.25, abs=1e-12)
     assert json.loads(p.to_json())["kind"] == "dd-svwn"
 
@@ -209,10 +209,10 @@ def test_lotus_shimazaki_ddh_dielectric_dipro_and_gmo() -> None:
     mol = gto.M(
         atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", basis="sto-3g"
     )
-    r_dd = lotus.dd_dft(mol, method="DD-SVWN", nproc=2)
+    r_dd = diel.dd_dft(mol, method="DD-SVWN", nproc=2)
     assert r_dd.converged and r_dd.e_tot is not None and np.isfinite(r_dd.e_tot)
 
-    r_diel = lotus.dielectric(mol, method="B3LYP", nproc=2)
+    r_diel = diel.dielectric(mol, method="B3LYP", nproc=2)
     assert r_diel.converged and r_diel.e_tot is not None
     assert json.loads(r_diel.to_json())["converged"] is True
 
@@ -226,7 +226,7 @@ def test_lotus_shimazaki_ddh_dielectric_dipro_and_gmo() -> None:
     cb = np.array([[1.0]], dtype=np.float64)
     f_ab = np.array([[-0.5, -0.08], [-0.08, -0.5]], dtype=np.float64)
     s_ab = np.array([[1.0, 0.1], [0.1, 1.0]], dtype=np.float64)
-    cpl = lotus.dipro_coupling(ca, cb, f_ab, s_ab)
+    cpl = diel.dipro_coupling(ca, cb, f_ab, s_ab)
     assert cpl.j_eff.shape == (1, 1)
     assert cpl.j_eff[0, 0] == pytest.approx((-0.08 + 0.05) / (1.0 - 0.01), abs=1e-12)
     assert json.loads(cpl.to_json())["j_eff"][0][0] == pytest.approx(cpl.j_eff[0, 0])
@@ -235,17 +235,17 @@ def test_lotus_shimazaki_ddh_dielectric_dipro_and_gmo() -> None:
     ovlp = mol.intor("int1e_ovlp")
     mf = scf.RHF(mol, nthreads=2).run()
     c_occ = mf.mo_coeff[:, mf.mo_occ > 0]
-    s_gmo = lotus.gmo_overlap(c_occ, ovlp)
+    s_gmo = diel.gmo_overlap(c_occ, ovlp)
     assert np.allclose(s_gmo, np.eye(c_occ.shape[1]), atol=1e-10)
-    c_orth = lotus.gmo_orthonorm(c_occ * 1.3, ovlp, lowdin=True)
+    c_orth = diel.gmo_orthonorm(c_occ * 1.3, ovlp, lowdin=True)
     assert np.allclose(
-        lotus.gmo_overlap(c_orth, ovlp), np.eye(c_occ.shape[1]), atol=1e-10
+        diel.gmo_overlap(c_orth, ovlp), np.eye(c_occ.shape[1]), atol=1e-10
     )
-    assert lotus.gmo_nn_intra(mol) == pytest.approx(mol.energy_nuc(), abs=1e-10)
+    assert diel.gmo_nn_intra(mol) == pytest.approx(mol.energy_nuc(), abs=1e-10)
 
     h_a = gto.M(atom="H 0 0 0", basis="sto-3g", spin=1)
     h_b = gto.M(atom="H 0 0 1.0", basis="sto-3g", spin=1)
-    assert lotus.gmo_nn_inter(h_a, h_b) > 0.5
+    assert diel.gmo_nn_inter(h_a, h_b) > 0.5
 
 
 def test_no_bespoke_workflow_dsl() -> None:
