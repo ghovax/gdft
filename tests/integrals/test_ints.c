@@ -682,5 +682,35 @@ int main(void) {
             ASSERT_NEAR(b_it[i], b_lu[i], 1e-10);
     }
 
+    /* MARI-J far-field multipole energy, gradient, and Hessian exact analytical parity */
+    {
+        const double xyz_mj[6] = { 0.0, 0.0, 0.0, 20.0, 0.0, 0.0 };
+        const double ext_mj[2] = { 2.0, 2.0 };
+        gdft_marij mj = { 0 };
+        ASSERT_EQ(gdft_fmm_marij_init(&mj, 2, xyz_mj, ext_mj, 4), 0);
+        ASSERT_EQ(mj.n_far_pairs, 2);
+        double *moms = calloc((size_t)(2 * mj.ncomp), sizeof(double));
+        double *locs = calloc((size_t)(2 * mj.ncomp), sizeof(double));
+        ASSERT_TRUE(moms != NULL && locs != NULL);
+        moms[0 * mj.ncomp + 0] = 1.5;
+        moms[1 * mj.ncomp + 0] = -2.0;
+        double e_far = 0.0, g_far[6] = { 0 }, h_far[36] = { 0 };
+        ASSERT_EQ(gdft_fmm_marij_coul(&mj, moms, 2, locs, &e_far), 0);
+        ASSERT_EQ(gdft_fmm_marij_grad(&mj, moms, 2, g_far), 0);
+        ASSERT_EQ(gdft_fmm_marij_hess(&mj, moms, 2, h_far), 0);
+        ASSERT_NEAR(e_far, -0.15, 1e-12);
+        ASSERT_NEAR(g_far[0], -0.0075, 1e-12);
+        ASSERT_NEAR(g_far[3], +0.0075, 1e-12);
+        ASSERT_NEAR(g_far[1], 0.0, 1e-14);
+        ASSERT_NEAR(h_far[((0 * 2 + 0) * 3 + 0) * 3 + 0], -7.5e-4, 1e-12);
+        ASSERT_NEAR(h_far[((0 * 2 + 1) * 3 + 0) * 3 + 0], +7.5e-4, 1e-12);
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+                ASSERT_NEAR(h_far[((0 * 2 + 0) * 3 + a) * 3 + b] + h_far[((0 * 2 + 1) * 3 + a) * 3 + b], 0.0, 1e-14);
+        free(moms);
+        free(locs);
+        gdft_fmm_marij_free(&mj);
+    }
+
     return _gdft_nfail ? 1 : 0;
 }

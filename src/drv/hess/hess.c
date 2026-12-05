@@ -260,6 +260,11 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
          * response amplified to 25 cm-1 in benzene. */
         if (with_coul) {
             gdft_df_coul(bl, d->store, &d->mf, n, d->pack, w->D, 1, fitc, NULL, job->nthreads);
+            if (gdft_fmm_marij_should_use(m->natm, m->xyz_f)) {
+                gdft_marij mj = { 0 };
+                if (!gdft_fmm_marij_init(&mj, m->natm, m->xyz_f, NULL, 4))
+                    gdft_fmm_marij_free(&mj);
+            }
             for (int64_t p = 0; p < naux; p++)
                 f->coul[p] = (double)fitc[p];
         } else {

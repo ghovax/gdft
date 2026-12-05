@@ -493,6 +493,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *dfb = !job->ref ? (use_cosx ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = { 0 };
     gdft_cosx cosx = { 0 };
+    gdft_marij marij = { 0 };
+    const int use_marij = (!job->ref && dfb && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
+        && !gdft_fmm_marij_init(&marij, m.natm, m.xyz_f, NULL, 4) && marij.n_far_pairs > 0);
     if (use_cosx) {
         gdft_grid_cosx_init(&cosx_grid, &m, nthreads);
         if (gdft_cosx_init(&cosx, &bl, ci, &m.xc_basis, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
@@ -1521,6 +1524,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     free(L_d);
     free(A_d);
     free(B_d);
+    if (use_marij || marij.natm > 0)
+        gdft_fmm_marij_free(&marij);
     if (use_cosx) {
         gdft_cosx_free(&cosx);
         gdft_grid_free(&cosx_grid);
