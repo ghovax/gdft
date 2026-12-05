@@ -1498,12 +1498,8 @@ int gdft_dpd_init(gdft_dpd_table *dpd, int nirr, int64_t nmo, int64_t nocc, cons
     dpd->nmo = nmo;
     dpd->nocc = nocc;
     dpd->nvirt = nmo - nocc;
-    dpd->mo_irrep = malloc((size_t)nmo * sizeof(int));
-    dpd->mo_loc = malloc((size_t)nmo * sizeof(int64_t));
-    if (!dpd->mo_irrep || !dpd->mo_loc) {
-        gdft_dpd_free(dpd);
-        return -1;
-    }
+    dpd->mo_irrep = gdft_take((size_t)nmo * sizeof(int));
+    dpd->mo_loc = gdft_take((size_t)nmo * sizeof(int64_t));
     for (int64_t p = 0; p < nmo; p++) {
         const int g = mo_irrep[p];
         if (g < 0 || g >= nirr) {
@@ -1536,8 +1532,6 @@ int gdft_dpd_init(gdft_dpd_table *dpd, int nirr, int64_t nmo, int64_t nocc, cons
 void gdft_dpd_free(gdft_dpd_table *dpd) {
     if (!dpd)
         return;
-    free(dpd->mo_irrep);
-    free(dpd->mo_loc);
     memset(dpd, 0, sizeof(*dpd));
 }
 
