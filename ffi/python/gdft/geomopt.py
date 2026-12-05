@@ -9,7 +9,7 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import ANG_PER_BOHR, copy_double_ptr, require_lib_g16, require_lib_gdft
-from .errors import check_rc
+from .errors import GDFTError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
 
@@ -31,6 +31,9 @@ class Optimizer:
         root: int = 0,
         root_tda: bool = False,
         mods: list[ffi.gdft_mod] | None = None,
+        use_gpr: bool = False,
+        mlip_fn: Any = None,
+        mlip_prerelax: int = 0,
     ) -> None:
         self.mf = mf
         self.mol = mf.mol
@@ -44,6 +47,9 @@ class Optimizer:
         self.root = int(root)
         self.root_tda = bool(root_tda)
         self.mods = mods or []
+        self.use_gpr = bool(use_gpr)
+        self.mlip_fn = mlip_fn
+        self.mlip_prerelax = int(mlip_prerelax)
 
         self.converged: bool = False
         self.nsteps: int = 0
@@ -55,6 +61,75 @@ class Optimizer:
 
     def kernel(self, guess: _SCFBase | None = None) -> Mole:
         self.mf.validate()
+        if self.use_gpr or self.mlip_fn is not None:
+            from .interop import _init_c_job_from_mf
+
+            lib = require_lib_gdft()
+            lib_g16 = require_lib_g16()
+            job, _inp, func, _buf = _init_c_job_from_mf(self.mf, nthreads=max(1, int(self.mf.nthreads or 1)))
+            try:
+                natm = self.mol.natm
+                xyz_out = np.zeros((natm, 3), dtype=np.float64)
+                grad_out = np.zeros((natm, 3), dtype=np.float64)
+                res = ffi.gdft_res()
+                res.grad = grad_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+                if self.mlip_fn is not None:
+                    cb_type = ctypes.CFUNCTYPE(
+                        ctypes.c_int,
+                        ctypes.c_int,
+                        ctypes.POINTER(ctypes.c_int),
+                        ctypes.POINTER(ctypes.c_double),
+                        ctypes.POINTER(ctypes.c_double),
+                        ctypes.POINTER(ctypes.c_double),
+                        ctypes.c_void_p,
+                    )
+
+                    def _wrap_mlip(n_a: int, z_p: Any, x_p: Any, e_p: Any, g_p: Any, _ctx: Any) -> int:
+                        del z_p
+                        coords = np.ctypeslib.as_array(x_p, shape=(n_a, 3)).copy()
+                        e_val, g_val = self.mlip_fn(coords)
+                        e_p[0] = float(e_val)
+                        g_arr = np.ascontiguousarray(g_val, dtype=np.float64).reshape(n_a * 3)
+                        ctypes.memmove(g_p, g_arr.ctypes.data, n_a * 3 * 8)
+                        return 0
+
+                    c_cb = cb_type(_wrap_mlip)
+                    mcfg = ffi.gdft_mlip_opt_cfg()
+                    mcfg.max_steps = self.max_steps
+                    mcfg.fmax_tol = self.fmax if self.fmax > 0.0 else 4.5e-4
+                    mcfg.mlip = ctypes.cast(c_cb, ctypes.c_void_p)
+                    mcfg.mlip_prerelax = self.mlip_prerelax if self.mlip_prerelax > 0 else 5
+                    mcfg.use_gpr = 1 if self.use_gpr else 0
+                    rc = lib.gdft_opt_mlip_run(
+                        ctypes.byref(job),
+                        ctypes.byref(mcfg),
+                        xyz_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                        ctypes.byref(res),
+                    )
+                else:
+                    gcfg = ffi.gdft_opt_gpr_cfg()
+                    gcfg.max_steps = self.max_steps
+                    gcfg.ts = 1 if self.ts else 0
+                    gcfg.fmax_tol = self.fmax if self.fmax > 0.0 else 4.5e-4
+                    gcfg.trust_rad = self.max_step if self.max_step > 0.0 else 0.3
+                    rc = lib.gdft_opt_gpr_run(
+                        ctypes.byref(job),
+                        ctypes.byref(gcfg),
+                        xyz_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                        ctypes.byref(res),
+                    )
+                if rc != 0:
+                    raise GDFTError(f"GPR/MLIP geometry optimization failed (rc={rc})")
+                self.converged = bool(res.converged)
+                self.nsteps = int(res.steps)
+                self.e_tot = float(res.energy)
+                self.grad_max = float(np.max(np.abs(grad_out)))
+                self.xyz_bohr = xyz_out
+                self.grad = grad_out
+                self.mol_eq = self.mol.set_geom_(self.xyz_bohr * ANG_PER_BOHR, unit="Angstrom", inplace=False)
+                return self.mol_eq
+            finally:
+                lib_g16.g16_func_close(func)
         spec, _k1 = self.mol._to_c_spec()
         scfg, _k2 = self.mf._to_c_cfg()
         ocfg = ffi.gdft_opt_cfg()
