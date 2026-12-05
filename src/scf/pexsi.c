@@ -45,11 +45,7 @@ static void cheb_fd_coeffs(int n_cheb, double c, double w, double mu, double bet
             sum += fermi_dirac(e, mu, beta) * cos((double)k * th);
         }
         const double raw = (k == 0 ? 1.0 : 2.0) * sum * inv_m;
-        /* Jackson kernel damping eliminates Gibbs oscillation at sharp Fermi steps */
-        const double Np = (double)(n_cheb + 1);
-        const double kp = pi * (double)k / Np;
-        const double jk = ((Np - (double)k) * cos(kp) + sin(kp) / tan(pi / Np)) / Np;
-        ck[k] = raw * jk;
+        ck[k] = raw;
     }
 }
 
@@ -240,50 +236,69 @@ static int pexsi_eval_mu(int64_t n, const double *H, const double *S, double emi
     int n_poles, double *P_out, double *ne_out, double _Complex *A_buf, double _Complex *inv_buf, int64_t *piv) {
     const double pi = 3.14159265358979323846;
     const size_t nn = (size_t)(n * n);
+    /* Exact upper half-rectangle contour:
+     * Seg 1 (right vertical): x = xr, y in [0, H] upward (dz = +i dy)
+     * Seg 2 (top horizontal): y = H,  x in [xr, xl] leftward (dz = -dx)
+     * Seg 3 (left vertical):  x = xl, y in [H, 0] downward (dz = -i dy)
+     * Choose H = 2 * m_enc * pi / beta so NO Matsubara pole (2m+1)*pi/beta lies near the contour! */
+    const double xr = mu + 34.0 / beta;
     const double xl = emin - 2.0;
-    const double xr = mu + 0.5 * (20.0 / beta);
-    const double c = 0.5 * (xl + xr);
-    const double R = 0.5 * (xr - xl);
+    const int m_enc = 4;
+    const double Hy = (2.0 * (double)m_enc) * pi / beta;
 
-    double x_gl[128], w_gl[128];
-    const int np = n_poles > 128 ? 128 : (n_poles < 16 ? 16 : n_poles);
+    double x_gl[64], w_gl[64];
+    int np = n_poles / 2;
+    if (np < 16) np = 16;
+    if (np > 48) np = 48;
     gauss_legendre(np, x_gl, w_gl);
 
     memset(P_out, 0, nn * sizeof(double));
 
-    /* 1. Upper semicircular arc z(theta) = c + R * exp(i*theta), theta in [0, pi]
-     * dz/dtheta = i * R * exp(i*theta). Since H, S are real symmetric, the lower arc is the
-     * complex conjugate of the upper arc, so (1/(2*pi*i)) oint = (1/pi) Re [ int_0^pi f(z) (zS-H)^{-1} R e^{i th} dth ]. */
-    for (int l = 0; l < np; l++) {
-        const double th = 0.5 * pi * (x_gl[l] + 1.0);
-        const double dth = 0.5 * pi * w_gl[l];
-        const double _Complex eith = cos(th) + I * sin(th);
-        const double _Complex zl = c + R * eith;
-        const double _Complex arg = beta * (zl - mu);
-        const double _Complex fl = (creal(arg) > 50.0) ? 0.0 : ((creal(arg) < -50.0) ? 1.0 : (1.0 / (1.0 + cexp(arg))));
-        const double _Complex wt = (dth / pi) * fl * R * eith;
-        for (size_t q = 0; q < nn; q++)
-            A_buf[q] = zl * S[q] - H[q];
-        if (complex_inv(n, A_buf, inv_buf, piv) != 0)
-            return -1;
-        for (size_t q = 0; q < nn; q++)
-            P_out[q] += creal(wt * inv_buf[q]);
+    /* Helper macro to add one contour node (zl, dz_wt) */
+    const double xm = (mu - 34.0 / beta > xl) ? (mu - 34.0 / beta) : 0.5 * (xl + mu);
+    for (int seg = 0; seg < 5; seg++) {
+        const int nseg = (seg == 1 || seg == 2) ? np : (np / 2 > 12 ? np / 2 : 12);
+        double xs[64], ws[64];
+        gauss_legendre(nseg, xs, ws);
+        for (int l = 0; l < nseg; l++) {
+            const double t = 0.5 * (xs[l] + 1.0);
+            const double dt = 0.5 * ws[l];
+            double _Complex zl, dz;
+            if (seg == 0) {
+                zl = xr + I * (t * Hy);
+                dz = I * (dt * Hy);
+            } else if (seg == 1) {
+                /* Right half of Fermi window [xr, mu]: GL clusters densely at x=mu! */
+                zl = (xr + t * (mu - xr)) + I * Hy;
+                dz = (mu - xr) * dt;
+            } else if (seg == 2) {
+                /* Left half of Fermi window [mu, xm]: GL clusters densely at x=mu! */
+                zl = (mu + t * (xm - mu)) + I * Hy;
+                dz = (xm - mu) * dt;
+            } else if (seg == 3) {
+                /* Flat plateau [xm, xl] where f_FD == 1 */
+                zl = (xm + t * (xl - xm)) + I * Hy;
+                dz = (xl - xm) * dt;
+            } else {
+                zl = xl + I * ((1.0 - t) * Hy);
+                dz = -I * (dt * Hy);
+            }
+            const double _Complex arg = beta * (zl - mu);
+            const double _Complex fl = (creal(arg) > 50.0) ? 0.0 : ((creal(arg) < -50.0) ? 1.0 : (1.0 / (1.0 + cexp(arg))));
+            const double _Complex wt = (1.0 / pi) * fl * dz;
+            for (size_t q = 0; q < nn; q++)
+                A_buf[q] = zl * S[q] - H[q];
+            if (complex_inv(n, A_buf, inv_buf, piv) != 0)
+                return -1;
+            for (size_t q = 0; q < nn; q++)
+                P_out[q] += cimag(wt * inv_buf[q]);
+        }
     }
 
-    /* 2. Subtract exact residues of Matsubara poles z_m = mu + i*(2m+1)*pi/beta that fall inside the semicircle */
-    const double dx_m = mu - c;
-    const double y_max = (R * R > dx_m * dx_m) ? sqrt(R * R - dx_m * dx_m) : 0.0;
-    for (int m = 0;; m++) {
+    /* Exact Matsubara residue subtraction for the m_enc poles inside [xl, xr] x [-Hy, Hy] */
+    for (int m = 0; m < m_enc; m++) {
         const double ym = (2.0 * (double)m + 1.0) * pi / beta;
-        if (ym >= y_max)
-            break;
         const double _Complex zm = mu + I * ym;
-        /* Residue of f_FD(z) = 1/(1+e^{beta(z-mu)}) at z_m is -1/beta.
-         * Upper+lower conjugate poles contribute -2 * Re( (-1/beta) * (z_m S - H)^{-1} ) = +(2/beta) Re((z_m S - H)^{-1})
-         * to the contour integral, so subtracting them gives P_out -= -(2/beta) Re(...) = +(2/beta) Re(...)?
-         * Wait: oint = 2*pi*i * (sum_eig f(e_k) |k><k| + sum_m Res(f, z_m) (z_m S - H)^{-1})
-         * => P_exact = (1/(2*pi*i)) oint - sum_{m inside} (-1/beta) [(z_m S - H)^{-1} + (z_m^* S - H)^{-1}]
-         *            = contour_part + (2/beta) * Re[(z_m S - H)^{-1}]. */
         for (size_t q = 0; q < nn; q++)
             A_buf[q] = zm * S[q] - H[q];
         if (complex_inv(n, A_buf, inv_buf, piv) != 0)
@@ -293,7 +308,6 @@ static int pexsi_eval_mu(int64_t n, const double *H, const double *S, double emi
             P_out[q] += fac * creal(inv_buf[q]);
     }
 
-    /* Symmetrize and compute electron count Tr(P S) */
     double ne = 0.0;
     for (int64_t i = 0; i < n; i++) {
         ne += P_out[i * n + i] * S[i * n + i];

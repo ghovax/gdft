@@ -272,6 +272,7 @@ endif()
 enable_testing()
 set(_gdft_unit_tests
     core/test_runtime
+    core/test_v2_ints_scf
     core/test_basis
     core/test_chem
     integrals/test_ints
