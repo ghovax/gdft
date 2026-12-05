@@ -153,6 +153,31 @@ int gdft_geom_pinv(int64_t m, int64_t n, const double *A, double rcond, double *
  * @return 0 on convergence, or `1` if `max_iter` is reached without converging.
  */
 int gdft_geom_bxf(const void *blas, int64_t n_atoms, double *xyz, int64_t n_int, const int32_t *specs, const double *delta_int, int max_iter, double tol, double rcond);
+
+#define GDFT_TRIC_SPARSE_NATM 40
+#define GDFT_TRIC_PCG_TOL 1.0e-12
+#define GDFT_TRIC_PCG_MAXIT 1000
+
+/**
+ * @brief Compressed Sparse Row (CSR) matrix for O(N) TRIC/internal coordinate B-matrices.
+ */
+typedef struct {
+    int64_t nrows;
+    int64_t ncols;
+    int64_t nnz;
+    int64_t *row_ptr;
+    int32_t *col_idx;
+    double *val;
+} gdft_csr;
+
+void gdft_csr_free(gdft_csr *A);
+void gdft_csr_matvec(const gdft_csr *A, const double *x, double *y);
+void gdft_csr_rmatvec(const gdft_csr *A, const double *y, double *x);
+int gdft_geom_bmat_csr(int64_t n_atoms, const double *xyz, int64_t n_int, const int32_t *specs, gdft_csr *B_csr);
+int gdft_tric_solve_step(const gdft_csr *B, const double *xyz, const double *delta_int, double tol, int max_iter, double *dx);
+int gdft_tric_project(const gdft_csr *B, const double *xyz, const double *g_cart, double tol, int max_iter, double *g_int);
+int gdft_tric_backtransform(int64_t n_atoms, double *xyz, int64_t n_int, const int32_t *specs, const double *delta_int, int max_iter, double tol);
+
 /**
  * @brief Build a model initial inverse Hessian for a geometry minimization.
  *
