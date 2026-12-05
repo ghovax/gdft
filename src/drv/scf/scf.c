@@ -391,6 +391,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     else if (guessed)
         for (int64_t i = 0; i < nn; i++)
             D_d[i] = (double)job->guess->dens[i];
+    else if (m.natm >= 16 && !gdft_sap_guess(&m, job, T_d, X_d, nmo, D_d)) { /* SAP initial guess */ }
     else if (gdft_sad_guess(&m, job, D_d))
         status = -1;
     if (!carried && ns == 2) {
@@ -1310,7 +1311,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                             for (int64_t p = 0; p < nmo; p++)
                                 eps_d[s * n + p] = T2_d[p * nmo + p];
                         }
-                        scf_lbfgs_step_d(&lbfgs[s], no, nmo, T2_d, eps_d + s * n, !crs && e_last != 0.0 && e_tot > e_last, (!crs && e_last != 0.0) ? (e_tot - e_last) : 0.0, 2.0 * occ, pvec);
+                        scf_trah_step_d(&lbfgs[s], bl, no, nmo, T2_d, eps_d + s * n, !crs && e_last != 0.0 && e_tot > e_last, (!crs && e_last != 0.0) ? (e_tot - e_last) : 0.0, 2.0 * occ, pvec);
                         memset(kd, 0, (size_t)(nmo * nmo) * sizeof(double));
                         for (int64_t i = 0; i < no; i++)
                             for (int64_t a = no; a < nmo; a++) {

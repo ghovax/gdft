@@ -18,6 +18,9 @@ typedef struct {
     double *all[2], *occ[2], *map;
     double *sym, *coul, *ex;
     double *left, *right, *xc, *tmp;
+    int use_cosx;
+    gdft_grid cosx_grid;
+    gdft_cosx cosx;
 } stab_t;
 
 static void stab_free(stab_t *s) {
@@ -33,6 +36,10 @@ static void stab_free(stab_t *s) {
     free(s->right);
     free(s->xc);
     free(s->tmp);
+    if (s->use_cosx) {
+        gdft_cosx_free(&s->cosx);
+        gdft_grid_free(&s->cosx_grid);
+    }
 }
 
 static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
@@ -60,6 +67,23 @@ static int stab_init(stab_t *s, const gdft_wfn *w, const gdft_job *job, const gd
                 s->all[sp][mu * nmo + k] = w->C_f[(src * n + mu) * nmo + k];
             for (int64_t k = 0; k < s->no[sp]; k++)
                 s->occ[sp][mu * s->no[sp] + k] = s->all[sp][mu * nmo + k];
+        }
+    }
+    if (w->dfb && s->hyb != 0.0 && s->hyb_lr == 0.0 && w->df.pack) {
+        double *ovlp = calloc((size_t)nn, sizeof(double));
+        if (ovlp) {
+            const int64_t sh_rng[2] = { 0, m->nbas };
+            const int64_t wk = gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env);
+            gdft_int_mat(job->ci->ovlp, 0, wk, ovlp, m->ao_offs, sh_rng, sh_rng, 1, 1, n, n,
+                m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+            gdft_grid_cosx_init(&s->cosx_grid, m, job->nthreads);
+            if (!gdft_cosx_init(&s->cosx, job->bl, job->ci, &m->xc_basis, &s->cosx_grid.xc_grid,
+                    m->atm, m->natm, m->bas, m->nbas, m->env, m->ao_offs, w->schwarz, ovlp,
+                    job->nthreads, gdft_cosx_pair_tol(job)))
+                s->use_cosx = 1;
+            else
+                gdft_grid_free(&s->cosx_grid);
+            free(ovlp);
         }
     }
     if (s->triplet)
@@ -193,10 +217,29 @@ static int stab_hvp(stab_t *s, const double *x, double *hx) {
         if (s->hyb != 0.0 || (s->hyb_lr != 0.0 && w->df_lr.store)) {
             double *exs = s->ex + sp * nn;
             if (s->hyb != 0.0) {
-                if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, exs, nth))
-                    return gdft_arena_free(amark), -1;
-                for (int64_t e = 0; e < nn; e++)
-                    exs[e] *= (double)s->hyb;
+                if (s->use_cosx) {
+                    if (s->triplet) {
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, o, 1.0, s->occ[sp], o, ls, n, 0.0, s->tmp, n);
+                        if (gdft_cosx_tk_batch(&s->cosx, bl, s->job->ci, &s->cosx_grid.xc_grid,
+                                s->m->atm, s->m->natm, s->m->bas, s->m->nbas, s->m->env, s->m->env_len,
+                                s->tmp, 1, 0, nth, exs))
+                            return gdft_arena_free(amark), -1;
+                        for (int64_t e = 0; e < nn; e++)
+                            exs[e] *= (double)s->hyb;
+                    } else {
+                        if (gdft_cosx_tk_batch(&s->cosx, bl, s->job->ci, &s->cosx_grid.xc_grid,
+                                s->m->atm, s->m->natm, s->m->bas, s->m->nbas, s->m->env, s->m->env_len,
+                                half, 1, 1, nth, exs))
+                            return gdft_arena_free(amark), -1;
+                        for (int64_t e = 0; e < nn; e++)
+                            exs[e] *= 0.5 * (double)s->hyb;
+                    }
+                } else {
+                    if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, exs, nth))
+                        return gdft_arena_free(amark), -1;
+                    for (int64_t e = 0; e < nn; e++)
+                        exs[e] *= (double)s->hyb;
+                }
             } else {
                 memset(exs, 0, (size_t)nn * sizeof(double));
             }
