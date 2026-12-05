@@ -843,10 +843,6 @@ def test_fuzz_malformed_geometry_and_spin_rejected(bad_geom: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Bug #1: g16._make_result picks last energy entry (archive RHF) instead of RCCSD/CCSD(T)",
-)
 def test_known_bug_g16_ccsd_e_tot_reports_rhf() -> None:
     gjf = (
         "%NProcShared=2\n#P CCSD/STO-3G SP NoSymm\n\nwater\n\n"
@@ -859,24 +855,12 @@ def test_known_bug_g16_ccsd_e_tot_reports_rhf() -> None:
     assert res.e_tot is not None and abs(res.e_tot - e_ccsd) < 1e-8
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Bug #2: app/g16/link0.c ignores %Mem without validating its argument (%Mem=garbage accepted)",
-)
 def test_known_bug_g16_link0_mem_accepts_garbage() -> None:
     gjf = "%Mem=garbage\n#P HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n"
     with pytest.raises(GDFTValidationError):
         g16.parse(gjf)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug #3: Rotated linear OH radical (0 2) UKS fails to converge (degenerate pi HOMO oscillation) "
-        "on both SVWN/STO-3G and CAM-B3LYP/6-31G(d) and still prints Normal termination "
-        "(res.converged=True while pgauss state='failed')"
-    ),
-)
 @pytest.mark.parametrize(
     "gjf",
     [
@@ -897,13 +881,6 @@ def test_known_bug_oh_uks_scf_oscillation_and_normal_term(gjf: str) -> None:
     assert res.parse()["status"]["state"] == "complete"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug #4: CO CCSD/STO-3G (and CCSD(T)) differs from PySCF DF-CCSD by 4.47 mHa "
-        "(RHF matches to 4.2e-12 Ha and MP2 to 1.3e-7 Ha; likely missing/incorrect T1 term in src/drv/cc/cc.c)"
-    ),
-)
 def test_known_bug_co_ccsd_4mha_discrepancy() -> None:
     gjf = (
         "%NProcShared=2\n#P CCSD/STO-3G SP NoSymm\n\nco\n\n"

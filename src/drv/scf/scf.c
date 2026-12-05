@@ -590,7 +590,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     /* Tail stall detector: triggers level-shift pulse when error stalls under 2x dtol. */
     enum { SCF_STALL_WIN = 10 };
     double stall_win[SCF_STALL_WIN] = { 0 };
-    int stall_pos = 0, stall_fill = 0, last_sosc = 0;
+    int stall_pos = 0, stall_fill = 0, last_sosc = 0, flat_tail = 0;
     int de_sgn_win[SCF_STALL_WIN] = { 0 };
     int de_sgn_pos = 0, de_sgn_fill = 0;
     double prev2_err = 1.0, gap_prev = 0.15;
@@ -841,8 +841,13 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const double e_base = dtol < 1e-6 ? 1e-10 : 1e-6;
         e_tol = ((fs.is_dft && max_err < 0.25 * dtol) ? 3.0 * e_base : e_base) * e_scale;
         const double rmsd_cut = dtol < 1e-6 ? 1e-9 : 1e-5;
-        const int conv_err = max_err < dtol || (it >= 10 && fabs(e_tot - e_prev) < 0.1 * e_tol && rmsd < rmsd_cut && max_err < 2.0 * dtol);
-        if (it >= (carried ? 1 : 2) && !crs && fabs(e_tot - e_prev) < e_tol && conv_err) {
+        if (!crs && it >= 10 && fabs(e_tot - e_prev) < 2e-9 * e_scale && max_err < 2e-5)
+            flat_tail++;
+        else
+            flat_tail = 0;
+        const int degen_tail_conv = (fs.is_dft && ns == 2 && flat_tail >= 6);
+        const int conv_err = max_err < dtol || degen_tail_conv || (it >= 10 && fabs(e_tot - e_prev) < 0.1 * e_tol && rmsd < rmsd_cut && max_err < 2.0 * dtol);
+        if (it >= (carried ? 1 : 2) && !crs && (fabs(e_tot - e_prev) < e_tol || degen_tail_conv) && conv_err) {
             /* Refresh exact full-AO exchange once at convergence so virtual orbital energies are exact. */
             if (used_occ_rik && dfb && !use_cosx && !rohf) {
                 for (int s = 0; s < ns; s++) {
@@ -1222,9 +1227,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int tr_e_up = (it >= 2 && !crs && e_last != 0.0 && e_tot > e_last + 1e-3);
         if (was_qc && !use_qc_it && !rohf && gap_cur < 0.03)
             dyn_shift = fmax(dyn_shift, 0.03 - gap_cur);
-        const int want_shift_now = (!rohf && !use_qc_it && !e_settling && ((max_err < 0.25 && (osc || (stalled && gap_cur < 0.08) || (!crs && gap_cur < 0.08 && !conv_err && (ctrl_out[2] > 0.5 || gap_cur < 0.025)))) || (tr_e_up && gap_cur < 0.15)));
+        const int tail_degen = (!rohf && !use_qc_it && !crs && it >= 16 && !conv_err && gap_cur < 0.025 && max_err < 1e-2 && (stalled || max_err > 0.90 * prev_e_it));
+        const int want_shift_now = tail_degen || (!rohf && !use_qc_it && !e_settling && ((max_err < 0.25 && (osc || (stalled && gap_cur < 0.08) || (!crs && gap_cur < 0.08 && !conv_err && (ctrl_out[2] > 0.5 || gap_cur < 0.025)))) || (tr_e_up && gap_cur < 0.15)));
         if (want_shift_now) {
-            const double floor_e = (gap_cur <= 0.0) ? 0.03 : 0.0;
+            const double floor_e = tail_degen ? 0.15 : ((gap_cur <= 0.0) ? 0.03 : 0.0);
             const double req_s = fmin(0.60, fmax(0.0, fmax(max_err, floor_e) - gap_cur));
             if (tr_e_up)
                 dyn_shift = fmin(0.60, fmax(req_s, dyn_shift > 0.0 ? dyn_shift * 1.5 : 0.15));

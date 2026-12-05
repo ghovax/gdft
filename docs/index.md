@@ -94,6 +94,7 @@ H  0.000000 -0.757200 -0.469200
 
 guides/getting-started
 guides/running-jobs
+guides/ecosystem
 guides/advanced-methods
 ```
 

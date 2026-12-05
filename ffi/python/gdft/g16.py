@@ -410,13 +410,21 @@ def _make_result(job: G16Job, log: str) -> G16Result:
     last_job = jobs[-1] if jobs else {}
     energies = last_job.get("energies") or []
     e_tot: float | None = None
-    for entry in reversed(energies):
+    _corr_tags = ("ccsd(t)", "ccsd", "qcisd", "cisd", "mp4", "mp3", "mp2", "e(corr)", "eump")
+    for entry in energies:
         val = entry.get("energy")
-        if val is not None:
+        lbl = str(entry.get("method") or entry.get("label") or entry.get("kind") or "").lower()
+        if val is not None and any(tag in lbl for tag in _corr_tags):
             e_tot = float(val)
             break
+    if e_tot is None:
+        for entry in reversed(energies):
+            val = entry.get("energy")
+            if val is not None:
+                e_tot = float(val)
+                break
     status_state = (parsed.get("status") or {}).get("state")
-    converged = bool(status_state == "complete" or last_job.get("normal_termination"))
+    converged = bool(status_state == "complete")
     freqs = last_job.get("frequencies") or []
     return G16Result(
         job=job,
