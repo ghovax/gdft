@@ -1371,3 +1371,42 @@ int64_t gdft_query_work(int64_t fn, int64_t ctrs, TABLES) {
     }
     return max;
 }
+
+/* Maurer-Lambrecht-Flaig-Ochsenfeld (JCP 136, 144107, 2012) shell-pair centroids and QQR extents. */
+void gdft_shell_extents(const int *atm, int64_t natm, const int *bas, int64_t nbas, const double *env,
+    double tol, double *ctr, double *ext) {
+    (void)natm;
+    const double log_inv = tol > 0.0 && tol < 1.0 ? -log(tol) : 23.025850929940457;
+    for (int64_t i = 0; i < nbas; i++) {
+        const int *bi = bas + i * 8;
+        const double *ri = env + atm[bi[0] * 6 + 1];
+        const int npi = bi[2];
+        const double *ei = env + bi[5];
+        double amin_i = ei[0];
+        for (int p = 1; p < npi; p++)
+            if (ei[p] < amin_i)
+                amin_i = ei[p];
+        for (int64_t j = 0; j < nbas; j++) {
+            const int *bj = bas + j * 8;
+            const double *rj = env + atm[bj[0] * 6 + 1];
+            const int npj = bj[2];
+            const double *ej = env + bj[5];
+            double amin_j = ej[0];
+            for (int q = 1; q < npj; q++)
+                if (ej[q] < amin_j)
+                    amin_j = ej[q];
+            const double zeta = amin_i + amin_j;
+            const double inv_z = zeta > 0.0 ? 1.0 / zeta : 0.0;
+            const int64_t idx = i * nbas + j;
+            if (ctr) {
+                ctr[3 * idx + 0] = (amin_i * ri[0] + amin_j * rj[0]) * inv_z;
+                ctr[3 * idx + 1] = (amin_i * ri[1] + amin_j * rj[1]) * inv_z;
+                ctr[3 * idx + 2] = (amin_i * ri[2] + amin_j * rj[2]) * inv_z;
+            }
+            if (ext) {
+                const double r2 = 2.0 * log_inv * inv_z;
+                ext[idx] = r2 > 0.0 ? sqrt(r2) : 0.0;
+            }
+        }
+    }
+}

@@ -573,6 +573,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
     if (C_prev)
         memcpy(C_prev, C_d, (size_t)(ns * nn) * sizeof(double));
+    /* Incremental Fock state (B05): tracks previous total/spin densities and J/COSX matrices */
+    const gdft_mark inc_mark = gdft_arena_mark();
+    double *inc_Dt = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+    double *inc_J = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+    double *inc_dD = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+    double *inc_dJ = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+    double *inc_Ds = (dfb && use_cosx) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
+    double *inc_Kc = (dfb && use_cosx) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
+    int inc_valid = 0, inc_steps = 0;
+    double inc_base_norm = 0.0;
     for (it = 0; !status && it < scf_lim; it++) {
         const double iter0 = *mark;
         int used_occ_rik = 0;
@@ -581,13 +591,74 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             for (int64_t i = 0; i < nn; i++)
                 Dt_d[i] = D_d[i] + D_d[nn + i];
         if (dfb) {
-            gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
+            /* Incremental Coulomb J[Delta D] with periodic/norm-drop full refresh to prevent drift */
+            int do_inc = (inc_valid && inc_Dt && inc_J && inc_dD && inc_dJ && inc_steps < 8);
+            double dd_max = 0.0;
+            if (do_inc) {
+                for (int64_t i = 0; i < nn; i++) {
+                    const double dv = Dt_d[i] - inc_Dt[i];
+                    inc_dD[i] = dv;
+                    const double av = fabs(dv);
+                    if (av > dd_max)
+                        dd_max = av;
+                }
+                if (inc_base_norm > 0.0 && dd_max < 1e-3 * inc_base_norm)
+                    do_inc = 0;
+            }
+            if (do_inc) {
+                if (dd_max > 1e-14) {
+                    gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, inc_dD, 1, NULL, inc_dJ, nthreads);
+#pragma omp simd
+                    for (int64_t i = 0; i < nn; i++)
+                        jk_d[i] = inc_J[i] + inc_dJ[i];
+                } else {
+                    memcpy(jk_d, inc_J, (size_t)nn * sizeof(double));
+                }
+                memcpy(inc_Dt, Dt_d, (size_t)nn * sizeof(double));
+                memcpy(inc_J, jk_d, (size_t)nn * sizeof(double));
+                inc_steps++;
+            } else {
+                gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
+                if (inc_Dt && inc_J) {
+                    memcpy(inc_Dt, Dt_d, (size_t)nn * sizeof(double));
+                    memcpy(inc_J, jk_d, (size_t)nn * sizeof(double));
+                    inc_valid = 1;
+                    inc_steps = 0;
+                    inc_base_norm = dd_max > 0.0 ? dd_max : 1.0;
+                }
+            }
             for (int s = 0; nk_need && s < ns; s++) {
                 if (use_cosx && fs.hyb_x != 0.0) {
-                    for (int64_t i = 0; i < nn; i++)
-                        Ds_f[i] = (double)D_d[s * nn + i];
-                    status |= gdft_cosx_ex(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
-                        m.env, m.env_len, Ds_f, nthreads, jk_d + (1 + s) * nn);
+                    if (do_inc && inc_Ds && inc_Kc) {
+                        double ds_max = 0.0;
+                        for (int64_t i = 0; i < nn; i++) {
+                            const double dv = D_d[s * nn + i] - inc_Ds[s * nn + i];
+                            Ds_f[i] = dv;
+                            const double av = fabs(dv);
+                            if (av > ds_max)
+                                ds_max = av;
+                        }
+                        if (ds_max > 1e-14) {
+                            status |= gdft_cosx_ex(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
+                                m.env, m.env_len, Ds_f, nthreads, jk_d + (1 + s) * nn);
+#pragma omp simd
+                            for (int64_t i = 0; i < nn; i++)
+                                jk_d[(1 + s) * nn + i] += inc_Kc[s * nn + i];
+                        } else {
+                            memcpy(jk_d + (1 + s) * nn, inc_Kc + s * nn, (size_t)nn * sizeof(double));
+                        }
+                        memcpy(inc_Ds + s * nn, D_d + s * nn, (size_t)nn * sizeof(double));
+                        memcpy(inc_Kc + s * nn, jk_d + (1 + s) * nn, (size_t)nn * sizeof(double));
+                    } else {
+                        for (int64_t i = 0; i < nn; i++)
+                            Ds_f[i] = D_d[s * nn + i];
+                        status |= gdft_cosx_ex(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
+                            m.env, m.env_len, Ds_f, nthreads, jk_d + (1 + s) * nn);
+                        if (inc_Ds && inc_Kc) {
+                            memcpy(inc_Ds + s * nn, D_d + s * nn, (size_t)nn * sizeof(double));
+                            memcpy(inc_Kc + s * nn, jk_d + (1 + s) * nn, (size_t)nn * sizeof(double));
+                        }
+                    }
                     continue;
                 }
                 if (it > 0 && !used_damp && !used_fermi) {
@@ -1453,6 +1524,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         gdft_cosx_free(&cosx);
         gdft_grid_free(&cosx_grid);
     }
+    gdft_arena_free(inc_mark);
     if (cg.pts)
         gdft_grid_free(&cg);
     free(S_d);
