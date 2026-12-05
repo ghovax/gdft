@@ -2121,7 +2121,7 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
     double *h_parts = gdft_take((size_t)nth * h_stride * sizeof(double));
     double *v_parts = gdft_take((size_t)nth * v_stride * sizeof(double));
     int started = 1;
-#pragma omp parallel num_threads(nth) reduction(| : failed)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("xc");
         const int tid = gdft_tid();
@@ -2136,7 +2136,7 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         const gdft_mark am = gdft_arena_mark();
         eval_t e;
         if (!eval_scr(&e, basis, order)) {
-            failed = 1;
+            __atomic_store_n(&failed, 1, __ATOMIC_RELAXED);
         } else {
             double *dw = gdft_take((size_t)(nx * CHUNK) * sizeof(double));
             double *de_xc = gdft_take((size_t)(nx * CHUNK) * sizeof(double));
