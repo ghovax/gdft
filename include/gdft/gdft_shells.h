@@ -582,6 +582,28 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs, c
  */
 int64_t gdft_query_work(int64_t fn, int64_t ctrs, int *atm, int64_t natm, int *bas, int64_t nbas, double *env);
 
+
+/**
+ * @brief Compute shell-pair centroids and QQR spatial extents (Maurer-Lambrecht-Flaig-Ochsenfeld 2012).
+ * @param[in] atm libcint `atm` table.
+ * @param[in] natm Number of atoms.
+ * @param[in] bas libcint `bas` table.
+ * @param[in] nbas Number of shells.
+ * @param[in] env libcint `env` buffer.
+ * @param[in] tol Extent cutoff threshold (e.g. `1e-10`).
+ * @param[out] ctr Output shell-pair centroids, shape `(nbas, nbas, 3)`.
+ * @param[out] ext Output shell-pair spatial extents in bohr, shape `(nbas, nbas)`.
+ */
+void gdft_shell_extents(const int *atm, int64_t natm, const int *bas, int64_t nbas, const double *env, double tol, double *ctr, double *ext);
+
+/**
+ * @brief Distance-extended QQR Schwarz upper bound estimate for two shell pairs.
+ */
+static inline double gdft_qqr_bound(double q_ij, double q_kl, double dist, double ext_ij, double ext_kl) {
+    const double eff = dist - ext_ij - ext_kl;
+    return eff > 1.0 ? (q_ij * q_kl / eff) : (q_ij * q_kl);
+}
+
 #ifdef __cplusplus
 }
 #endif
