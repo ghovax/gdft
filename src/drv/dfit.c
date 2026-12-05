@@ -9,6 +9,81 @@ static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL 
 #include "gdft_gbs.h"
 #include "priv.h"
 
+/* B21: Geometry- and basis-keyed in-memory DF cache (2-slot LRU, thread-safe, atexit-cleaned).
+ * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM. */
+enum { _DF_CACHE_SLOTS = 2 };
+typedef struct {
+    int valid;
+    uint64_t hash;
+    int64_t nsh, env_len, naux, kept, store_len;
+    int pack;
+    double omega, tol, metric_tol;
+    int *bas;
+    double *env;
+    int64_t *offs;
+    gdft_metfac mf;
+    double *store;
+    uint64_t stamp;
+} df_cache_slot_t;
+
+static _Thread_local df_cache_slot_t _df_cache[_DF_CACHE_SLOTS];
+static _Thread_local uint64_t _df_cache_tick = 0;
+static _Thread_local int _df_cache_atexit_set = 0;
+
+static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static void df_cache_slot_free(df_cache_slot_t *s) {
+    if (!s->valid)
+        return;
+    free(s->bas), free(s->env), free(s->offs);
+    gdft_metfac_free(&s->mf);
+    free(s->store);
+    memset(s, 0, sizeof(*s));
+}
+
+static void df_cache_clear(void) {
+    for (int i = 0; i < _DF_CACHE_SLOTS; i++)
+        df_cache_slot_free(&_df_cache[i]);
+}
+
+static int metfac_clone(const gdft_metfac *src, gdft_metfac *dst) {
+    memset(dst, 0, sizeof(*dst));
+    dst->naux = src->naux;
+    dst->nfit = src->nfit;
+    const size_t n = (size_t)src->naux;
+    if (src->low) {
+        dst->low = malloc(n * n * sizeof(double));
+        dst->scl = malloc(n * sizeof(double));
+        dst->lowf = src->lowf ? malloc(n * n * sizeof(double)) : NULL;
+        if (!dst->low || !dst->scl || (src->lowf && !dst->lowf)) {
+            gdft_metfac_free(dst);
+            return -1;
+        }
+        memcpy(dst->low, src->low, n * n * sizeof(double));
+        memcpy(dst->scl, src->scl, n * sizeof(double));
+        if (src->lowf)
+            memcpy(dst->lowf, src->lowf, n * n * sizeof(double));
+    }
+    if (src->rm12) {
+        const size_t sz = n * (size_t)src->nfit;
+        dst->rm12 = malloc(sz * sizeof(double));
+        if (!dst->rm12) {
+            gdft_metfac_free(dst);
+            return -1;
+        }
+        memcpy(dst->rm12, src->rm12, sz * sizeof(double));
+    }
+    return 0;
+}
+
+
 void gdft_dfit_free(gdft_dfit *d) {
     gdft_big_free(d->store);
     gdft_metfac_free(&d->mf);
@@ -80,13 +155,88 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     const int pack = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
     double *store = NULL;
     gdft_metfac mf = { 0 };
-    void *opt = NULL;
-    ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, nsh, env);
-    const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
-    const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
-    const int64_t kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
-        schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
-    ci->opt_del(&opt);
+    int64_t kept = 0;
+
+    /* Check geometry+basis-keyed in-memory DF cache (B21) */
+    uint64_t key_h = 14695981039346656037ULL;
+    key_h = fnv1a_bytes(key_h, &nsh, sizeof(nsh));
+    key_h = fnv1a_bytes(key_h, &env_len, sizeof(env_len));
+    key_h = fnv1a_bytes(key_h, &naux, sizeof(naux));
+    key_h = fnv1a_bytes(key_h, &pack, sizeof(pack));
+    key_h = fnv1a_bytes(key_h, &omega, sizeof(omega));
+    key_h = fnv1a_bytes(key_h, &tol, sizeof(tol));
+    key_h = fnv1a_bytes(key_h, &metric_tol, sizeof(metric_tol));
+    key_h = fnv1a_bytes(key_h, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int));
+    key_h = fnv1a_bytes(key_h, env, (size_t)env_len * sizeof(double));
+    int cache_hit = 0;
+    for (int i = 0; i < _DF_CACHE_SLOTS; i++) {
+        df_cache_slot_t *sl = &_df_cache[i];
+        if (sl->valid && sl->hash == key_h && sl->nsh == nsh && sl->env_len == env_len
+            && sl->naux == naux && sl->pack == pack && sl->omega == omega
+            && sl->tol == tol && sl->metric_tol == metric_tol
+            && memcmp(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int)) == 0
+            && memcmp(sl->env, env, (size_t)env_len * sizeof(double)) == 0) {
+            store = gdft_big_alloc((size_t)sl->store_len * sizeof(double));
+            if (store && metfac_clone(&sl->mf, &mf) == 0) {
+                memcpy(store, sl->store, (size_t)sl->store_len * sizeof(double));
+                kept = sl->kept;
+                sl->stamp = ++_df_cache_tick;
+                cache_hit = 1;
+            } else {
+                gdft_big_free(store);
+                store = NULL;
+            }
+            break;
+        }
+    }
+
+    if (!cache_hit) {
+        void *opt = NULL;
+        ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, nsh, env);
+        const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
+        const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
+        kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
+            schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
+        ci->opt_del(&opt);
+        /* Cache moderate-sized DF tensors (<= 256 MiB) for instant reuse across Opt Freq / Link1 / Counterpoise */
+        const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
+        if (store && kept > 0 && (size_t)store_len * sizeof(double) <= (256u << 20)) {
+                    if (!_df_cache_atexit_set) {
+                atexit(df_cache_clear);
+                _df_cache_atexit_set = 1;
+            }
+            int victim = 0;
+            for (int i = 0; i < _DF_CACHE_SLOTS; i++) {
+                if (!_df_cache[i].valid) {
+                    victim = i;
+                    break;
+                }
+                if (_df_cache[i].stamp < _df_cache[victim].stamp)
+                    victim = i;
+            }
+            df_cache_slot_t *sl = &_df_cache[victim];
+            df_cache_slot_free(sl);
+            sl->bas = malloc((size_t)(nsh * BAS_SLOTS) * sizeof(int));
+            sl->env = malloc((size_t)env_len * sizeof(double));
+            sl->offs = malloc((size_t)(nsh + 1) * sizeof(int64_t));
+            sl->store = malloc((size_t)store_len * sizeof(double));
+            if (sl->bas && sl->env && sl->offs && sl->store && metfac_clone(&mf, &sl->mf) == 0) {
+                memcpy(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int));
+                memcpy(sl->env, env, (size_t)env_len * sizeof(double));
+                memcpy(sl->offs, offs, (size_t)(nsh + 1) * sizeof(int64_t));
+                memcpy(sl->store, store, (size_t)store_len * sizeof(double));
+                sl->hash = key_h, sl->nsh = nsh, sl->env_len = env_len, sl->naux = naux;
+                sl->kept = kept, sl->store_len = store_len, sl->pack = pack;
+                sl->omega = omega, sl->tol = tol, sl->metric_tol = metric_tol;
+                sl->stamp = ++_df_cache_tick;
+                sl->valid = 1;
+            } else {
+                free(sl->bas), free(sl->env), free(sl->offs), free(sl->store);
+                gdft_metfac_free(&sl->mf);
+                memset(sl, 0, sizeof(*sl));
+            }
+                }
+    }
     for (int g = 0; g < 128; g++)
         if (gen_used[g])
             gdft_autoaux_free(&gen_aux[g]);
