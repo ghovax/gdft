@@ -462,10 +462,12 @@ static int g16_run_ex(FILE *out, gjf_job *in, const char *scratch, const char *e
 #ifdef __EMSCRIPTEN__
     job.on_scf = g16_on_cycle, job.scf_ctx = log;
     job.on_freq = g16_on_freq, job.freq_ctx = log;
+    job.on_cphf = g16_on_cphf, job.cphf_ctx = log;
 #else
     if (in->level == GJF_VERBOSE) {
         job.on_scf = g16_on_cycle, job.scf_ctx = log;
         job.on_freq = g16_on_freq, job.freq_ctx = log;
+        job.on_cphf = g16_on_cphf, job.cphf_ctx = log;
     }
 #endif
 

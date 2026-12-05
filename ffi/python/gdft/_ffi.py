@@ -253,6 +253,7 @@ GJF_GEOM_ALL = 2
 G16_PATH = 4096
 G16_MAXCYC = 512
 
+gdft_cphf_hook = ctypes.c_void_p
 gdft_irc_trace = ctypes.c_void_p
 gdft_md_trace = ctypes.c_void_p
 gdft_opt_trace = ctypes.c_void_p
@@ -853,6 +854,8 @@ gdft_job._fields_ = [
     ("td_ctx", ctypes.c_void_p),
     ("on_freq", ctypes.c_void_p),
     ("freq_ctx", ctypes.c_void_p),
+    ("on_cphf", gdft_cphf_hook),
+    ("cphf_ctx", ctypes.c_void_p),
     ("opt_conv", ctypes.c_double),
 ]
 gdft_md_pt._fields_ = [
@@ -1461,6 +1464,10 @@ def _bind():
         fn = getattr(LIB_G16, "g16_nn_energy")
         fn.restype = ctypes.c_double
         fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.POINTER(ctypes.c_double)]
+    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_cphf"):
+        fn = getattr(LIB_G16, "g16_on_cphf")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_cycle"):
         fn = getattr(LIB_G16, "g16_on_cycle")
         fn.restype = None

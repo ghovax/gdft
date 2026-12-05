@@ -963,7 +963,11 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
     s->fn_atm = malloc((size_t)n * sizeof(int64_t));
     double *core = calloc((size_t)(nx * nn), sizeof(double));
     int status = !s->hess || !s->fock || !s->ovlp || !s->fn_atm || !core;
+    const int skel_phases = 1 + (job->func->is_dft ? 1 : 0) + (w->solv ? 1 : 0);
+    int skel_done = 0;
     if (!status) {
+        if (job->on_cphf)
+            job->on_cphf(job->cphf_ctx, 0, 0, 0.0, 0.0, skel_done, skel_phases);
         const int64_t *restrict ao_sh = m->ao_sh, *restrict sh_atm = m->sh_atm;
         int64_t *restrict fn_atm = s->fn_atm;
 #pragma omp simd
@@ -979,10 +983,19 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
         status = two_elec(s, w, job, m);
     if (!status && job->func->hyb_lr != 0.0 && w->df_lr.store)
         status = two_elec_ex(s, w, &w->df_lr, (double)job->func->hyb_lr, job, m);
-    if (!status && job->func->is_dft)
+    skel_done++;
+    if (!status && job->func->is_dft) {
+        if (job->on_cphf)
+            job->on_cphf(job->cphf_ctx, 1, 0, 0.0, 0.0, skel_done, skel_phases);
         status = xc_part(s, w, job, m, grid);
-    if (!status && w->solv)
+        skel_done++;
+    }
+    if (!status && w->solv) {
+        if (job->on_cphf)
+            job->on_cphf(job->cphf_ctx, 2, 0, 0.0, 0.0, skel_done, skel_phases);
         status = gdft_solv_hess(job, m, w->D_f, ns, s->hess, s->fock);
+        skel_done++;
+    }
     if (status)
         gdft_skel_free(s);
     return status ? -1 : 0;
