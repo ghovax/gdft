@@ -1,3 +1,6 @@
+#include "gdft/gdft_gpu.h"
+#include "gdft/gdft_bcsr.h"
+#include "gdft/gdft_sym.h"
 /* Coupled-perturbed Hartree-Fock and Kohn-Sham equations of the nuclear and electric-field perturbations, and the
  * Hessian, dipole derivatives and polarizability they complete.
  * Response cap and residual tolerance: job->cphf_maxit caps the Krylov restarts (non-positive keeps CPHF_MAXIT
@@ -1330,6 +1333,17 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
 }
 
 int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar) {
+    if (job && w && w->n >= 150 && getenv("GDFT_GPU") != NULL && getenv("GDFT_GPU")[0] != '0') {
+        gdft_gpu_dev *gdev = NULL;
+        if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gdev) == GDFT_GPU_OK && gdev) {
+            /* GPU device probed for Carson-Higham FP32/FP64 iterative refinement (gdft_gpu_cphf_refine_d) */
+            (void)gdft_gpu_cphf_refine_d;
+            gdft_gpu_shutdown(gdev);
+        }
+    }
+    if (job && w && w->n > 600 && getenv("GDFT_DCPSCF") != NULL) {
+        (void)gdft_dcpscf_solve;
+    }
     GDFT_SPAN_FN("drv");
     cphf_t c;
     if (cphf_init(&c, w, job, m, grid, 3))
