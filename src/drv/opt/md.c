@@ -129,6 +129,38 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         status = -1;
     iters += one.iters;
 
+    /* B18: Niklasson XL-BOMD (PRL 100, 123004, 2008; JCP 147, 054103, 2017) dissipative
+     * time-reversible Verlet auxiliary density matrix propagation (K = 5). */
+    enum { XL_K = 6 };
+    static const double xl_kappa = 1.82;
+    static const double xl_alpha = 0.018;
+    static const double xl_c[XL_K] = { -6.0, 14.0, -8.0, -3.0, 4.0, -1.0 };
+    double *xl_p[XL_K] = { 0 };
+    double *xl_next = NULL;
+    int64_t xl_len = 0;
+    if (!status && warm.dens && warm.size > 0) {
+        xl_len = warm.size;
+        int ok = 1;
+        for (int k = 0; k < XL_K; k++) {
+            xl_p[k] = malloc((size_t)xl_len * sizeof(double));
+            if (!xl_p[k])
+                ok = 0;
+        }
+        xl_next = malloc((size_t)xl_len * sizeof(double));
+        if (ok && xl_next) {
+            for (int k = 0; k < XL_K; k++)
+                memcpy(xl_p[k], warm.dens, (size_t)xl_len * sizeof(double));
+        } else {
+            for (int k = 0; k < XL_K; k++) {
+                free(xl_p[k]);
+                xl_p[k] = NULL;
+            }
+            free(xl_next);
+            xl_next = NULL;
+            xl_len = 0;
+        }
+    }
+
     /* ADMP fictitious density matrix state (in orthonormal basis, dimension n_ao) */
     int64_t n_ao = 0;
     double *p_mat = NULL, *vp_mat = NULL, *p_old = NULL;
@@ -182,6 +214,23 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
             break;
         }
         iters += one.iters;
+        /* Propagate XL-BOMD auxiliary density P_{n+1} from converged ground-state density D_n */
+        if (xl_len > 0 && warm.dens && warm.size == xl_len) {
+            const double *dn = warm.dens;
+            const double *p0 = xl_p[0], *p1 = xl_p[1];
+#pragma omp simd
+            for (int64_t i = 0; i < xl_len; i++) {
+                const double diss = xl_c[0] * xl_p[0][i] + xl_c[1] * xl_p[1][i] + xl_c[2] * xl_p[2][i]
+                    + xl_c[3] * xl_p[3][i] + xl_c[4] * xl_p[4][i] + xl_c[5] * xl_p[5][i];
+                xl_next[i] = 2.0 * p0[i] - p1[i] + xl_kappa * (dn[i] - p0[i]) + xl_alpha * diss;
+            }
+            double *oldest = xl_p[XL_K - 1];
+            for (int k = XL_K - 1; k > 0; k--)
+                xl_p[k] = xl_p[k - 1];
+            xl_p[0] = oldest;
+            memcpy(xl_p[0], xl_next, (size_t)xl_len * sizeof(double));
+            memcpy(warm.dens, xl_next, (size_t)xl_len * sizeof(double));
+        }
         ep = one.energy;
         for (int a = 0; a < natm; a++)
             for (int c = 0; c < 3; c++)
@@ -212,7 +261,10 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     res->steps = nsteps;
     res->converged = (status == 0);
     free(p_mat), free(vp_mat), free(p_old);
-    free(x), free(v), free(g), free(mass), free(warm.dens);
+    for (int k = 0; k < XL_K; k++)
+        free(xl_p[k]);
+    free(xl_next);
+        free(x), free(v), free(g), free(mass), free(warm.dens);
     return status;
 }
 
