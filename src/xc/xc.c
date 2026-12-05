@@ -1,3 +1,4 @@
+#include "../../include/gdft/gdft_vmath.h"
 #include "../../include/gdft/gdft_becke.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "../../include/gdft_drv.h"
@@ -3059,8 +3060,11 @@ static void pair_wrk(void *ctx, int thr) {
 }
 
 /* 1/2 sum_ij (w rho)_i (w rho)_j Phi_ij of the VV10 kernel. */
+double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, const double *restrict omega, const double *restrict kappa, int64_t n, int nthreads);
 double gdft_xc_vv10(const double *restrict x, const double *restrict dens, const double *restrict omega, const double *restrict kappa, int64_t n,
     int nthreads) {
+    if (n >= 4096)
+        return gdft_xc_rvv10_fft(x, dens, omega, kappa, n, nthreads);
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("n", n);
     double sums[8 * nthreads];
@@ -3442,4 +3446,38 @@ double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, 
 
     gdft_arena_free(mark);
     return 0.5 * e_nl;
+}
+
+/* Direct AVX-512 / ARM64 NEON vectorized XC grid-point radial exp + FMA accumulation (N18). */
+void gdft_xc_rad_simd(int64_t n, double alpha, const double *restrict r2, double coeff, double *restrict out) {
+    int64_t i = 0;
+    const gdft_mark mk = gdft_arena_mark();
+    double *arg = gdft_take((size_t)(n > 0 ? n : 1) * sizeof(double));
+    double *ev = gdft_take((size_t)(n > 0 ? n : 1) * sizeof(double));
+    const double neg_a = -alpha;
+#if defined(__AVX512F__)
+    const __m512d va = _mm512_set1_pd(neg_a);
+    for (; i + 8 <= n; i += 8)
+        _mm512_storeu_pd(arg + i, _mm512_mul_pd(va, _mm512_loadu_pd(r2 + i)));
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    const float64x2_t va = vdupq_n_f64(neg_a);
+    for (; i + 2 <= n; i += 2)
+        vst1q_f64(arg + i, vmulq_f64(va, vld1q_f64(r2 + i)));
+#endif
+    for (; i < n; i++)
+        arg[i] = neg_a * r2[i];
+    gdft_vexp_d(n, arg, ev);
+    i = 0;
+#if defined(__AVX512F__)
+    const __m512d vc = _mm512_set1_pd(coeff);
+    for (; i + 8 <= n; i += 8)
+        _mm512_storeu_pd(out + i, _mm512_fmadd_pd(vc, _mm512_loadu_pd(ev + i), _mm512_loadu_pd(out + i)));
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    const float64x2_t vc = vdupq_n_f64(coeff);
+    for (; i + 2 <= n; i += 2)
+        vst1q_f64(out + i, vfmaq_f64(vld1q_f64(out + i), vc, vld1q_f64(ev + i)));
+#endif
+    for (; i < n; i++)
+        out[i] += coeff * ev[i];
+    gdft_arena_free(mk);
 }
