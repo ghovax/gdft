@@ -1,4 +1,4 @@
-"""libgdft Python API: PySCF-compatible interface, Shimazaki/Lotus kernels, MolSSI QCSchema, G16, and ASE."""
+"""libgdft Python API: PySCF-compatible interface, Shimazaki dielectric/DDH and fragment kernels, MolSSI QCSchema, G16, and ASE."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from . import (
     ase,
     cc,
     dft,
+    diel,
     errors,
     g16,
     geomopt,
@@ -14,7 +15,6 @@ from . import (
     gto,
     hessian,
     lo,
-    lotus,
     mcscf,
     mp,
     prop,
@@ -37,6 +37,7 @@ __all__ = [
     "ase",
     "cc",
     "dft",
+    "diel",
     "errors",
     "ffi",
     "g16",
@@ -45,7 +46,6 @@ __all__ = [
     "gto",
     "hessian",
     "lo",
-    "lotus",
     "mcscf",
     "mp",
     "prop",

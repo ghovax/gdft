@@ -53,14 +53,14 @@ nmr = mf.NMR().kernel()
 boys_mo = lo.Boys(mol, mf.mo_coeff[:, mf.mo_occ > 0]).kernel()
 ```
 
-### Zero-Waste PES Scans, Ecosystem Workflows, and Shimazaki/Lotus Kernels
+### Zero-Waste PES Scans, Ecosystem Integration, and Dielectric/Fragment Kernels
 
 Compose multi-step calculations in plain Python by passing converged `Mole` and `mf` objects (`guess=prev_mf`), or plug `gdft` into standard ecosystem tools via **ASE** (`gdft.ase.GDFTCalculator`) and **MolSSI QCSchema** (`gdft.qcschema.compute`):
 
 ```python
 import numpy as np
 import gdft
-from gdft import dft, lotus, qcschema
+from gdft import dft, diel, qcschema
 
 # Rigid PES scan with warm wavefunction reuse across geometries
 prev_mf = None
@@ -73,8 +73,8 @@ for r in np.linspace(0.85, 1.25, 9):
 
 # Shimazaki DD-DFT, static RPA dielectric, DIPRO coupling, and GMO kernels
 mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
-diel = lotus.dielectric(mol, method="B3LYP")
-dd = lotus.dd_dft(mol, method="DD-SVWN")
+diel_res = diel.dielectric(mol, method="B3LYP")
+dd = diel.dd_dft(mol, method="DD-SVWN")
 
 # MolSSI QCSchema AtomicInput/AtomicResult (JSON-serializable)
 qc_res = qcschema.compute(
@@ -89,7 +89,7 @@ qc_res = qcschema.compute(
 ### Upfront Validation, Serialization, and ASE Integration
 
 - **Strict validation:** Malformed geometries, spin-parity mismatches, or unknown bases/functionals raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
-- **Full serialization:** `Mole`, mean-field objects (`RHF`, `RKS`, `UHF`, `UKS`), `G16Job`, `G16Result`, and `lotus` results support `.to_dict()`, `.to_json()`, and `pickle`.
+- **Full serialization:** `Mole`, mean-field objects (`RHF`, `RKS`, `UHF`, `UKS`), `G16Job`, `G16Result`, and `diel` results support `.to_dict()`, `.to_json()`, and `pickle`.
 - **ASE calculator:** Attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object for ASE `BFGS`/`LBFGS` optimizations, NEB, vibrations, and MD.
 
 ## Gaussian 16 (`g16`) Interface

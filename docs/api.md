@@ -159,11 +159,11 @@ The Python package generated from `ffi/python/gdft/_gen.py` and `ffi/python/gdft
 - Mean-field and DFT: `ffi/python/gdft/scf.py` (`RHF`, `UHF`, `ROHF`, `SCF`) and `ffi/python/gdft/dft.py` (`RKS`, `UKS`, `ROKS`, `Grids`) support fluent chaining (`density_fit()`, `newton()`, `x2c()`, `dkh2()`, `PCM()`, `ddCOSMO()`, `CPCM()`, `SMD()`, `D3()`, `dispersion()`, `apply()`), `run()` (returns `self`), `kernel()` (returns `e_tot`), `analyze()`, `make_rdm1()`, `energy_elec()`, `energy_nuc()`, `energy_tot()`, `dip_moment(unit="Debye" | "AU")`, `mulliken_pop()`, `spin_square()`, `get_ovlp()`, `get_hcore()`, `stability()`, `Polarizability()`, `optimize()`, `scan()`, and `as_scanner()`.
 - Derivatives, thermochemistry, correlated methods, and excited states: `ffi/python/gdft/grad.py`, `ffi/python/gdft/hessian.py` (with PySCF-compatible `hessian.thermo.harmonic_analysis(mol, hess)` and `hessian.thermo.thermo(mf, freq_au, temperature=298.15, pressure=101325.0)` backed by C11 `gdft_rigid_modes`, `gdft_rot_terms`, and `gdft_vib_terms`), `ffi/python/gdft/mp.py`, `ffi/python/gdft/cc.py` (`CCSD`, `ccsd_t()`, `eomee_ccsd_singlet()`), `ffi/python/gdft/tdscf.py` (`TDA`, `TDHF`, `TDDFT`), `ffi/python/gdft/mcscf.py` (`CASSCF`, `MRCI`), and `ffi/python/gdft/prop.py` (`NMR`, `Polarizability`, `Properties`).
 - Additional PySCF-compatible submodules: `ffi/python/gdft/lo.py` (`Boys` Foster-Boys localization via compiled C11 `gdft_boys_localize`), `ffi/python/gdft/solvent.py` (`PCM`, `ddCOSMO`, `CPCM`, `SMD`), `ffi/python/gdft/semiempirical.py` (`PM7` in-memory C11 solver plus fail-loud guards for unparameterized `PM6`, `AM1`, `MNDO`), `ffi/python/gdft/tools.py` (in-memory `xyz_string`, `molden_string`, `fchk_string` with zero disk writes), and PEP 561 `py.typed` typing support.
-- Geometry optimization, ecosystem standards, Shimazaki/Lotus, G16, and ASE: `ffi/python/gdft/geomopt.py` (`optimize`, `Optimizer`, `IRC`, `Scan`, `bond_scan_mod`, `angle_scan_mod`, `dihedral_scan_mod`), `ffi/python/gdft/qcschema.py` (`compute`, `mol_to_qcschema`, `mol_from_qcschema`), `ffi/python/gdft/lotus.py` (`ddh_params`, `dielectric`, `dd_dft`, `dipro_coupling`, `gmo_overlap`, `gmo_orthonorm`, `gmo_nn_intra`, `gmo_nn_inter`), `ffi/python/gdft/g16.py` (`G16Job`, `G16Result`, `parse`, `run`, `eval_mem`, `to_mol`), and `ffi/python/gdft/ase.py` (`GDFTCalculator`).
-- Zero-waste state reuse and serialization: `mf.kernel(guess=prev_mf)` and `Optimizer.kernel(guess=prev_mf)` pass converged in-memory densities directly into `gdft_exec_scf` and `gdft_exec_opt`; `Mole`, mean-field objects, `G16Job`, `G16Result`, and `lotus` results support `.to_dict()`, `.to_json()`, and `pickle`.
+- Geometry optimization, ecosystem standards, dielectric/fragment kernels, G16, and ASE: `ffi/python/gdft/geomopt.py` (`optimize`, `Optimizer`, `IRC`, `Scan`, `bond_scan_mod`, `angle_scan_mod`, `dihedral_scan_mod`), `ffi/python/gdft/qcschema.py` (`compute`, `mol_to_qcschema`, `mol_from_qcschema`), `ffi/python/gdft/diel.py` (`ddh_params`, `dielectric`, `dd_dft`, `dipro_coupling`, `gmo_overlap`, `gmo_orthonorm`, `gmo_nn_intra`, `gmo_nn_inter`), `ffi/python/gdft/g16.py` (`G16Job`, `G16Result`, `parse`, `run`, `eval_mem`, `to_mol`), and `ffi/python/gdft/ase.py` (`GDFTCalculator`).
+- Zero-waste state reuse and serialization: `mf.kernel(guess=prev_mf)` and `Optimizer.kernel(guess=prev_mf)` pass converged in-memory densities directly into `gdft_exec_scf` and `gdft_exec_opt`; `Mole`, mean-field objects, `G16Job`, `G16Result`, and `diel` results support `.to_dict()`, `.to_json()`, and `pickle`.
 
 ```python
-from gdft import dft, g16, gto, hessian, lotus, qcschema, scf
+from gdft import dft, diel, g16, gto, hessian, qcschema, scf
 
 mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
 mf = scf.RHF(mol).density_fit().run()
@@ -177,9 +177,9 @@ mol_opt = ks.optimize()
 mf_opt = dft.RKS(mol_opt, xc="b3lyp").PCM(solvent="water").run(guess=ks)
 harm = hessian.thermo.harmonic_analysis(mol_opt, mf_opt.Hessian().kernel())
 
-# Structured G16Job, Shimazaki/Lotus, and MolSSI QCSchema
+# Structured G16Job, Shimazaki dielectric/DDH, and MolSSI QCSchema
 job = g16.G16Job.from_mol(mol_opt, method="B3LYP", freq=True)
-diel = lotus.dielectric(mol_opt, method="B3LYP")
+diel_res = diel.dielectric(mol_opt, method="B3LYP")
 qc_res = qcschema.compute(
     {"driver": "energy", "model": {"method": "b3lyp", "basis": "def2-svp"}, "molecule": qcschema.mol_to_qcschema(mol_opt)}
 )
