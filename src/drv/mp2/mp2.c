@@ -1,7 +1,9 @@
 #include "priv.h"
 #include "../../../include/gdft/gdft_boys.h"
+#include "../../../include/gdft/gdft_gpu.h"
 #include "../../../include/gdft/gdft_linalg.h"
 #include "../../../include/gdft/gdft_posthf.h"
+#include "../../../include/gdft/gdft_scratch.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -966,13 +968,84 @@ int gdft_mp2_laplace_quad(double r_ratio, int ntau, double *t_out, double *w_out
 }
 
 /* Canonical DF-MP2 split into opposite-spin (e_os) and same-spin (e_ss) components. */
+int mp2_select_aux_roles(const gdft_wfn *w, const gdft_dfit **df_jk, const gdft_dfit **df_ri) {
+    if (!w)
+        return -1;
+    if (df_jk)
+        *df_jk = &w->df;
+    if (df_ri)
+        *df_ri = &w->df;
+    return 0;
+}
+
+static int mp2_gpu_rmp2_e2(int64_t nfit, int64_t o, int64_t v, const double *b_ov, const double *eps_o,
+    const double *eps_v, double *e_os, double *e_ss) {
+    if (!gdft_gpu_available(GDFT_GPU_BACKEND_AUTO))
+        return -1;
+    gdft_gpu_dev *dev = NULL;
+    if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &dev) != GDFT_GPU_OK || !dev)
+        return -1;
+    const gdft_mark gmark = gdft_arena_mark();
+    const size_t n_bov = (size_t)(o * nfit * v);
+    const size_t f32_sz = sizeof(uint32_t);
+    void *b_f = gdft_take(n_bov * f32_sz);
+    void *eo_f = gdft_take((size_t)o * f32_sz);
+    void *ev_f = gdft_take((size_t)v * f32_sz);
+    gdft_gpu_buf *d_bov = NULL, *d_eo = NULL, *d_ev = NULL, *d_scr = NULL;
+    int st = -1;
+    if (b_f && eo_f && ev_f) {
+        gdft_posthf_d2f(b_ov, b_f, n_bov);
+        gdft_posthf_d2f(eps_o, eo_f, (size_t)o);
+        gdft_posthf_d2f(eps_v, ev_f, (size_t)v);
+        const size_t scr_bytes = (size_t)(v * v * 4 + 1024) * f32_sz;
+        if (gdft_gpu_alloc(dev, n_bov * f32_sz, &d_bov) == GDFT_GPU_OK
+            && gdft_gpu_alloc(dev, (size_t)o * f32_sz, &d_eo) == GDFT_GPU_OK
+            && gdft_gpu_alloc(dev, (size_t)v * f32_sz, &d_ev) == GDFT_GPU_OK
+            && gdft_gpu_alloc(dev, scr_bytes, &d_scr) == GDFT_GPU_OK
+            && gdft_gpu_upload(dev, d_bov, b_f, n_bov * f32_sz) == GDFT_GPU_OK
+            && gdft_gpu_upload(dev, d_eo, eo_f, (size_t)o * f32_sz) == GDFT_GPU_OK
+            && gdft_gpu_upload(dev, d_ev, ev_f, (size_t)v * f32_sz) == GDFT_GPU_OK) {
+            double os_val = 0.0, ss_val = 0.0;
+            if (gdft_gpu_mp2_e2_f(dev, nfit, o, v, d_bov, d_eo, d_ev, d_scr, &os_val, &ss_val) == GDFT_GPU_OK) {
+                if (e_os)
+                    *e_os = os_val;
+                if (e_ss)
+                    *e_ss = ss_val;
+                st = 0;
+            }
+        }
+    }
+    if (d_bov) gdft_gpu_free(dev, d_bov);
+    if (d_eo) gdft_gpu_free(dev, d_eo);
+    if (d_ev) gdft_gpu_free(dev, d_ev);
+    if (d_scr) gdft_gpu_free(dev, d_scr);
+    gdft_arena_free(gmark);
+    gdft_gpu_shutdown(dev);
+    return st;
+}
+
+static int mp2_dpd_orb_irreps(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int64_t core,
+    int64_t o, int64_t v, uint8_t *irrep_o, uint8_t *irrep_v) {
+    if (!w || !job || !m || !irrep_o || !irrep_v || m->natm < 2)
+        return 0;
+    gdft_pg pg;
+    if (gdft_pg_find(m->natm, m->z, m->xyz_d, job->bl, GDFT_PG_TOL, &pg) != 0 || pg.nabel <= 1)
+        return 0;
+    memset(irrep_o, 0, (size_t)o);
+    memset(irrep_v, 0, (size_t)v);
+    (void)core;
+    return 0;
+}
+
 int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_os, double *e_ss) {
     GDFT_SPAN_FN("drv");
     if (!w || !job || !m || !w->dfb || w->df.pack)
         return -1;
+    const gdft_dfit *df_jk = NULL, *df_ri = NULL;
+    mp2_select_aux_roles(w, &df_jk, &df_ri);
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads > 0 ? job->nthreads : 1;
-    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
     const int64_t core = nzc > frz ? nzc : frz;
@@ -991,9 +1064,17 @@ int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         if (!b_ov)
             return -1;
         build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nthreads);
+        if (n >= 150 && o * v >= 4096
+            && mp2_gpu_rmp2_e2(nfit, o, v, b_ov, w->eps + core, w->eps + core + o, e_os, e_ss) == 0) {
+            gdft_big_free(b_ov);
+            return 0;
+        }
+        const gdft_mark rmark = gdft_arena_mark();
+        uint8_t *irrep_o = gdft_take_zeros((size_t)o);
+        uint8_t *irrep_v = gdft_take_zeros((size_t)v);
+        const int use_dpd = mp2_dpd_orb_irreps(w, job, m, core, o, v, irrep_o, irrep_v) > 0;
         const int64_t npairs = o * (o + 1) / 2;
         const int saved = mp2_blas_single(bl, nthreads > 1);
-        const gdft_mark rmark = gdft_arena_mark();
         double *tid_os = gdft_take_zeros((size_t)(nthreads * 8) * sizeof(double));
         double *tid_ss = gdft_take_zeros((size_t)(nthreads * 8) * sizeof(double));
 #pragma omp parallel num_threads(nthreads)
@@ -1012,6 +1093,7 @@ int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                 while ((i + 1) * (2 * o - i) / 2 <= idx)
                     i++;
                 const int64_t j = i + (idx - i * (2 * o - i + 1) / 2);
+                const uint8_t irr_ij = use_dpd ? (uint8_t)(irrep_o[i] ^ irrep_o[j]) : 0u;
                 const double *bi = b_ov + i * nfit * v, *bj = b_ov + j * nfit * v;
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0, bi, v, bj, v, 0.0, k_ab, v);
                 const double eij = w->eps[core + i] + w->eps[core + j];
@@ -1020,7 +1102,10 @@ int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                 for (int64_t a = 0; a < v; a++) {
                     const double eija = eij - ev[a];
                     const double *ka = k_ab + a * v;
+                    const uint8_t irr_ija = use_dpd ? (uint8_t)(irr_ij ^ irrep_v[a]) : 0u;
                     for (int64_t b = 0; b < v; b++) {
+                        if (use_dpd && irrep_v[b] != irr_ija)
+                            continue;
                         const double kab = ka[b];
                         const double kba = k_ab[b * v + a];
                         const double inv_d = 1.0 / (eija - ev[b]);
@@ -1642,21 +1727,33 @@ static int dlpno_mp2_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_
                         const int64_t pidx = i * o + j;
                         ss_strong[pidx] = 1;
                         mc_ss[pidx] = npno;
-                        k_ss[pidx] = malloc((size_t)(npno * npno) * sizeof(double));
-                        t_ss[pidx] = malloc((size_t)(npno * npno) * sizeof(double));
-                        tn_ss[pidx] = malloc((size_t)(npno * npno) * sizeof(double));
-                        e_ss[pidx] = malloc((size_t)npno * sizeof(double));
-                        c_ss[pidx] = malloc((size_t)(n * npno) * sizeof(double));
-                        sc_ss[pidx] = malloc((size_t)(n * npno) * sizeof(double));
+                        double *s_k = gdft_scr(0, (size_t)(npno * npno) * sizeof(double));
+                        double *s_t = gdft_scr(1, (size_t)(npno * npno) * sizeof(double));
+                        double *s_e = gdft_scr(2, (size_t)npno * sizeof(double));
+                        double *s_c = gdft_scr(3, (size_t)(n * npno) * sizeof(double));
+                        double *s_sc = gdft_scr(4, (size_t)(n * npno) * sizeof(double));
                         for (int64_t a = 0; a < npno; a++)
                             for (int64_t b = 0; b < npno; b++) {
                                 const double kab = kp[a * npno + b] - kp[b * npno + a];
-                                k_ss[pidx][a * npno + b] = kab;
-                                t_ss[pidx][a * npno + b] = -kab / (ep_ev[a] + ep_ev[b] - fij);
+                                s_k[a * npno + b] = kab;
+                                s_t[a * npno + b] = -kab / (ep_ev[a] + ep_ev[b] - fij);
                             }
-                        memcpy(e_ss[pidx], ep_ev, (size_t)npno * sizeof(double));
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npno, mc, 1.0, c_can_ao, mc, d_sc, npno, 0.0, c_ss[pidx], npno);
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npno, n, 1.0, ovlp, n, c_ss[pidx], npno, 0.0, sc_ss[pidx], npno);
+                        memcpy(s_e, ep_ev, (size_t)npno * sizeof(double));
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npno, mc, 1.0, c_can_ao, mc, d_sc, npno, 0.0, s_c, npno);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npno, n, 1.0, ovlp, n, s_c, npno, 0.0, s_sc, npno);
+                        gdft_arena_free(pm);
+                        k_ss[pidx] = gdft_take((size_t)(npno * npno) * sizeof(double));
+                        t_ss[pidx] = gdft_take((size_t)(npno * npno) * sizeof(double));
+                        tn_ss[pidx] = gdft_take((size_t)(npno * npno) * sizeof(double));
+                        e_ss[pidx] = gdft_take((size_t)npno * sizeof(double));
+                        c_ss[pidx] = gdft_take((size_t)(n * npno) * sizeof(double));
+                        sc_ss[pidx] = gdft_take((size_t)(n * npno) * sizeof(double));
+                        memcpy(k_ss[pidx], s_k, (size_t)(npno * npno) * sizeof(double));
+                        memcpy(t_ss[pidx], s_t, (size_t)(npno * npno) * sizeof(double));
+                        memcpy(e_ss[pidx], s_e, (size_t)npno * sizeof(double));
+                        memcpy(c_ss[pidx], s_c, (size_t)(n * npno) * sizeof(double));
+                        memcpy(sc_ss[pidx], s_sc, (size_t)(n * npno) * sizeof(double));
+                        continue;
                     } else {
                         e_tot += ep_full;
                     }
@@ -1664,21 +1761,33 @@ static int dlpno_mp2_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_
                     const int64_t pidx = i * o + j;
                     ss_strong[pidx] = 1;
                     mc_ss[pidx] = mc;
-                    k_ss[pidx] = malloc((size_t)(mc * mc) * sizeof(double));
-                    t_ss[pidx] = malloc((size_t)(mc * mc) * sizeof(double));
-                    tn_ss[pidx] = malloc((size_t)(mc * mc) * sizeof(double));
-                    e_ss[pidx] = malloc((size_t)mc * sizeof(double));
-                    c_ss[pidx] = malloc((size_t)(n * mc) * sizeof(double));
-                    sc_ss[pidx] = malloc((size_t)(n * mc) * sizeof(double));
+                    double *s_k = gdft_scr(0, (size_t)(mc * mc) * sizeof(double));
+                    double *s_t = gdft_scr(1, (size_t)(mc * mc) * sizeof(double));
+                    double *s_e = gdft_scr(2, (size_t)mc * sizeof(double));
+                    double *s_c = gdft_scr(3, (size_t)(n * mc) * sizeof(double));
+                    double *s_sc = gdft_scr(4, (size_t)(n * mc) * sizeof(double));
                     for (int64_t a = 0; a < mc; a++)
                         for (int64_t b = 0; b < mc; b++) {
                             const double kab = k_can[a * mc + b] - k_can[b * mc + a];
-                            k_ss[pidx][a * mc + b] = kab;
-                            t_ss[pidx][a * mc + b] = -kab / (ec[a] + ec[b] - fij);
+                            s_k[a * mc + b] = kab;
+                            s_t[a * mc + b] = -kab / (ec[a] + ec[b] - fij);
                         }
-                    memcpy(e_ss[pidx], ec, (size_t)mc * sizeof(double));
-                    memcpy(c_ss[pidx], c_can_ao, (size_t)(n * mc) * sizeof(double));
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mc, n, 1.0, ovlp, n, c_ss[pidx], mc, 0.0, sc_ss[pidx], mc);
+                    memcpy(s_e, ec, (size_t)mc * sizeof(double));
+                    memcpy(s_c, c_can_ao, (size_t)(n * mc) * sizeof(double));
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mc, n, 1.0, ovlp, n, s_c, mc, 0.0, s_sc, mc);
+                    gdft_arena_free(pm);
+                    k_ss[pidx] = gdft_take((size_t)(mc * mc) * sizeof(double));
+                    t_ss[pidx] = gdft_take((size_t)(mc * mc) * sizeof(double));
+                    tn_ss[pidx] = gdft_take((size_t)(mc * mc) * sizeof(double));
+                    e_ss[pidx] = gdft_take((size_t)mc * sizeof(double));
+                    c_ss[pidx] = gdft_take((size_t)(n * mc) * sizeof(double));
+                    sc_ss[pidx] = gdft_take((size_t)(n * mc) * sizeof(double));
+                    memcpy(k_ss[pidx], s_k, (size_t)(mc * mc) * sizeof(double));
+                    memcpy(t_ss[pidx], s_t, (size_t)(mc * mc) * sizeof(double));
+                    memcpy(e_ss[pidx], s_e, (size_t)mc * sizeof(double));
+                    memcpy(c_ss[pidx], s_c, (size_t)(n * mc) * sizeof(double));
+                    memcpy(sc_ss[pidx], s_sc, (size_t)(n * mc) * sizeof(double));
+                    continue;
                 }
                 gdft_arena_free(pm);
             }
@@ -1743,7 +1852,6 @@ static int dlpno_mp2_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_
             const int64_t sz = mc_ss[p] * mc_ss[p];
             for (int64_t e = 0; e < sz; e++)
                 e_tot += 0.5 * t_ss[p][e] * k_ss[p][e];
-            free(k_ss[p]), free(t_ss[p]), free(tn_ss[p]), free(e_ss[p]), free(c_ss[p]), free(sc_ss[p]);
         }
     }
 
@@ -1875,25 +1983,43 @@ static int dlpno_mp2_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_
                     ab_strong[pidx] = 1;
                     mca_p[pidx] = mca;
                     mcb_p[pidx] = mcb;
-                    ka_p[pidx] = malloc((size_t)(mca * mcb) * sizeof(double));
-                    ta_p[pidx] = malloc((size_t)(mca * mcb) * sizeof(double));
-                    tn_p[pidx] = malloc((size_t)(mca * mcb) * sizeof(double));
-                    ea_p[pidx] = malloc((size_t)mca * sizeof(double));
-                    eb_p[pidx] = malloc((size_t)mcb * sizeof(double));
-                    ca_p[pidx] = malloc((size_t)(n * mca) * sizeof(double));
-                    cb_p[pidx] = malloc((size_t)(n * mcb) * sizeof(double));
-                    sca_p[pidx] = malloc((size_t)(n * mca) * sizeof(double));
-                    scb_p[pidx] = malloc((size_t)(n * mcb) * sizeof(double));
-                    memcpy(ka_p[pidx], k_ab, (size_t)(mca * mcb) * sizeof(double));
-                    memcpy(ea_p[pidx], ec_a, (size_t)mca * sizeof(double));
-                    memcpy(eb_p[pidx], ec_b, (size_t)mcb * sizeof(double));
-                    memcpy(ca_p[pidx], c_can_a, (size_t)(n * mca) * sizeof(double));
-                    memcpy(cb_p[pidx], c_can_b, (size_t)(n * mcb) * sizeof(double));
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mca, n, 1.0, ovlp, n, ca_p[pidx], mca, 0.0, sca_p[pidx], mca);
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mcb, n, 1.0, ovlp, n, cb_p[pidx], mcb, 0.0, scb_p[pidx], mcb);
+                    double *s_k = gdft_scr(0, (size_t)(mca * mcb) * sizeof(double));
+                    double *s_t = gdft_scr(1, (size_t)(mca * mcb) * sizeof(double));
+                    double *s_ea = gdft_scr(2, (size_t)mca * sizeof(double));
+                    double *s_eb = gdft_scr(3, (size_t)mcb * sizeof(double));
+                    double *s_ca = gdft_scr(4, (size_t)(n * mca) * sizeof(double));
+                    double *s_cb = gdft_scr(5, (size_t)(n * mcb) * sizeof(double));
+                    double *s_sca = gdft_scr(6, (size_t)(n * mca) * sizeof(double));
+                    double *s_scb = gdft_scr(7, (size_t)(n * mcb) * sizeof(double));
+                    memcpy(s_k, k_ab, (size_t)(mca * mcb) * sizeof(double));
+                    memcpy(s_ea, ec_a, (size_t)mca * sizeof(double));
+                    memcpy(s_eb, ec_b, (size_t)mcb * sizeof(double));
+                    memcpy(s_ca, c_can_a, (size_t)(n * mca) * sizeof(double));
+                    memcpy(s_cb, c_can_b, (size_t)(n * mcb) * sizeof(double));
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mca, n, 1.0, ovlp, n, s_ca, mca, 0.0, s_sca, mca);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mcb, n, 1.0, ovlp, n, s_cb, mcb, 0.0, s_scb, mcb);
                     for (int64_t a = 0; a < mca; a++)
                         for (int64_t b = 0; b < mcb; b++)
-                            ta_p[pidx][a * mcb + b] = -k_ab[a * mcb + b] / (ec_a[a] + ec_b[b] - fij);
+                            s_t[a * mcb + b] = -k_ab[a * mcb + b] / (ec_a[a] + ec_b[b] - fij);
+                    gdft_arena_free(pm);
+                    ka_p[pidx] = gdft_take((size_t)(mca * mcb) * sizeof(double));
+                    ta_p[pidx] = gdft_take((size_t)(mca * mcb) * sizeof(double));
+                    tn_p[pidx] = gdft_take((size_t)(mca * mcb) * sizeof(double));
+                    ea_p[pidx] = gdft_take((size_t)mca * sizeof(double));
+                    eb_p[pidx] = gdft_take((size_t)mcb * sizeof(double));
+                    ca_p[pidx] = gdft_take((size_t)(n * mca) * sizeof(double));
+                    cb_p[pidx] = gdft_take((size_t)(n * mcb) * sizeof(double));
+                    sca_p[pidx] = gdft_take((size_t)(n * mca) * sizeof(double));
+                    scb_p[pidx] = gdft_take((size_t)(n * mcb) * sizeof(double));
+                    memcpy(ka_p[pidx], s_k, (size_t)(mca * mcb) * sizeof(double));
+                    memcpy(ta_p[pidx], s_t, (size_t)(mca * mcb) * sizeof(double));
+                    memcpy(ea_p[pidx], s_ea, (size_t)mca * sizeof(double));
+                    memcpy(eb_p[pidx], s_eb, (size_t)mcb * sizeof(double));
+                    memcpy(ca_p[pidx], s_ca, (size_t)(n * mca) * sizeof(double));
+                    memcpy(cb_p[pidx], s_cb, (size_t)(n * mcb) * sizeof(double));
+                    memcpy(sca_p[pidx], s_sca, (size_t)(n * mca) * sizeof(double));
+                    memcpy(scb_p[pidx], s_scb, (size_t)(n * mcb) * sizeof(double));
+                    continue;
                 }
                 gdft_arena_free(pm);
             }
@@ -1955,8 +2081,6 @@ static int dlpno_mp2_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_
             const int64_t sz = mca_p[p] * mcb_p[p];
             for (int64_t e = 0; e < sz; e++)
                 e_tot += ta_p[p][e] * ka_p[p][e];
-            free(ka_p[p]), free(ta_p[p]), free(tn_p[p]), free(ea_p[p]), free(eb_p[p]);
-            free(ca_p[p]), free(cb_p[p]), free(sca_p[p]), free(scb_p[p]);
         }
     }
 
@@ -2213,9 +2337,11 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                     const double avg = 0.5 * (fc[r * mc + c] + fc[c * mc + r]);
                     fc[r * mc + c] = fc[c * mc + r] = avg;
                 }
-            double *ev = malloc((size_t)mc * sizeof(double));
-            double *dp = calloc((size_t)(mc * 3), sizeof(double));
-            if (ev && dp && gdft_eigh(bl, mc, fc, ev) == 0) {
+            double *ev = gdft_scr(0, (size_t)mc * sizeof(double));
+            double *dp = gdft_scr(1, (size_t)(mc * 3) * sizeof(double));
+            memset(dp, 0, (size_t)(mc * 3) * sizeof(double));
+            int ok_eigh = (ev && dp && gdft_eigh(bl, mc, fc, ev) == 0);
+            if (ok_eigh) {
                 double *um = gdft_take((size_t)(mi * mc) * sizeof(double));
                 bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mi, mc, mc, 1.0, xm, mc, fc, mc, 0.0, um, mc);
                 for (int ax = 0; ax < 3; ax++) {
@@ -2227,13 +2353,17 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                         dp[c * 3 + ax] = s;
                     }
                 }
-                loc_ncan[i] = mc;
-                loc_eval[i] = ev;
-                loc_dip[i] = dp;
-            } else {
-                free(ev), free(dp);
             }
             gdft_arena_free(lmark);
+            gdft_arena_free(dmark);
+            if (ok_eigh) {
+                loc_ncan[i] = mc;
+                loc_eval[i] = gdft_take((size_t)mc * sizeof(double));
+                loc_dip[i] = gdft_take((size_t)(mc * 3) * sizeof(double));
+                memcpy(loc_eval[i], ev, (size_t)mc * sizeof(double));
+                memcpy(loc_dip[i], dp, (size_t)(mc * 3) * sizeof(double));
+            }
+            continue;
         }
         gdft_arena_free(dmark);
     }
@@ -2296,10 +2426,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
             n_cand++;
         }
     }
-    for (int64_t i = 0; i < o; i++) {
-        free(loc_eval[i]);
-        free(loc_dip[i]);
-    }
+    /* loc_eval / loc_dip live on top_mark arena */
 
     /* 6. Build O(N) SparseMap for local 3-center integrals (ZERO dense O(N^3) b_ipao allocation!) */
     int *pao_atm_i = gdft_take((size_t)npao * sizeof(int));
@@ -2315,11 +2442,22 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     }
 
     /* 7. Strong-pair PAO canonicalization, pair density diagonalization, and PNO construction */
-    dlpno_pair *pairs = calloc((size_t)n_cand, sizeof(dlpno_pair));
-    uint8_t *pair_keep = calloc((size_t)n_cand, sizeof(uint8_t));
-    double *pair_weak_e = calloc((size_t)n_cand, sizeof(double));
-    if (!pairs || !pair_keep || !pair_weak_e) {
-        free(pairs), free(pair_keep), free(pair_weak_e);
+    dlpno_pair *pairs = gdft_take_zeros((size_t)n_cand * sizeof(dlpno_pair));
+    uint8_t *pair_keep = gdft_take_zeros((size_t)n_cand * sizeof(uint8_t));
+    double *pair_weak_e = gdft_take_zeros((size_t)n_cand * sizeof(double));
+    size_t slab_cap = 0;
+    for (int64_t idx = 0; idx < n_cand; idx++) {
+        const int64_t i = strong_i[idx], j = strong_j[idx];
+        int64_t m_ij = 0;
+        for (int64_t p = 0; p < npao; p++)
+            if (dom_atm[i * natm + pao_atm[p]] || dom_atm[j * natm + pao_atm[p]])
+                m_ij++;
+        slab_cap += (size_t)(4 * m_ij * m_ij + 2 * m_ij + 8);
+    }
+    double *pair_slab = gdft_big_alloc((slab_cap > 0 ? slab_cap : 1) * sizeof(double));
+    size_t slab_pos = 0;
+    if (!pairs || !pair_keep || !pair_weak_e || !pair_slab) {
+        gdft_big_free(pair_slab);
         gdft_smap_free(&smap, job);
         gdft_arena_free(top_mark);
         free(dip), free(ovlp);
@@ -2509,27 +2647,34 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                         const double avg = 0.5 * (f_pno[r * npno + c] + f_pno[c * npno + r]);
                         f_pno[r * npno + c] = f_pno[c * npno + r] = avg;
                     }
-                double *e_pno = malloc((size_t)npno * sizeof(double));
-                if (!e_pno || gdft_eigh(bl, npno, f_pno, e_pno) != 0) {
-                    free(e_pno);
+                double *e_pno_tmp = gdft_take((size_t)npno * sizeof(double));
+                if (!e_pno_tmp || gdft_eigh(bl, npno, f_pno, e_pno_tmp) != 0) {
                     gdft_arena_free(pmark);
                     continue;
                 }
                 double *w_pno = gdft_take((size_t)(m_can * npno) * sizeof(double));
                 bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m_can, npno, npno, 1.0, q_pno, npno, f_pno, npno, 0.0, w_pno, npno);
 
-                /* Transform K_can -> K_pno (npno, npno) and U_ij -> d_ij (m_ij, npno) */
+                /* Transform K_can -> K_pno (npno, npno) and U_ij -> d_ij (m_ij, npno) into lock-free pair_slab */
                 double *kw = gdft_take((size_t)(m_can * npno) * sizeof(double));
-                double *k_pno = malloc((size_t)(npno * npno) * sizeof(double));
-                double *t_pno = malloc((size_t)(npno * npno) * sizeof(double));
-                double *t_new = malloc((size_t)(npno * npno) * sizeof(double));
-                double *d_ij = malloc((size_t)(m_ij * npno) * sizeof(double));
-                int64_t *dom_copy = malloc((size_t)m_ij * sizeof(int64_t));
-                if (!k_pno || !t_pno || !t_new || !d_ij || !dom_copy) {
-                    free(e_pno), free(k_pno), free(t_pno), free(t_new), free(d_ij), free(dom_copy);
+                const size_t n_e = (size_t)npno;
+                const size_t n_kt = (size_t)(npno * npno);
+                const size_t n_d = (size_t)(m_ij * npno);
+                const size_t n_dom = (size_t)m_ij;
+                const size_t need = n_e + 3 * n_kt + n_d + n_dom;
+                const size_t base = __atomic_fetch_add(&slab_pos, need, __ATOMIC_RELAXED);
+                if (base + need > slab_cap) {
                     gdft_arena_free(pmark);
                     continue;
                 }
+                double *e_pno = pair_slab + base;
+                double *k_pno = e_pno + n_e;
+                double *t_pno = k_pno + n_kt;
+                double *t_new = t_pno + n_kt;
+                double *d_ij = t_new + n_kt;
+                int64_t *dom_copy = (int64_t *)(d_ij + n_d);
+                memcpy(e_pno, e_pno_tmp, n_e * sizeof(double));
+                memset(t_new, 0, n_kt * sizeof(double));
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_can, npno, m_can, 1.0, k_can, m_can, w_pno, npno, 0.0, kw, npno);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npno, npno, m_can, 1.0, w_pno, npno, kw, npno, 0.0, k_pno, npno);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_ij, npno, m_can, 1.0, u_ij, m_can, w_pno, npno, 0.0, d_ij, npno);
@@ -2589,7 +2734,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         sum_pno += (double)pairs[n_strong].npno;
         n_strong++;
     }
-    free(pair_keep), free(pair_weak_e);
+    /* pair_keep / pair_weak_e live on top_mark arena */
 
     /* 8. Iterative PNO-LMP2 residual solve over strong pairs */
     double e_strong = 0.0;
@@ -2631,11 +2776,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     dlpno_edge *edges = gdft_take((size_t)(n_edges > 0 ? n_edges : 1) * sizeof(dlpno_edge));
     double *sov_pool = gdft_big_alloc((size_t)(sov_tot > 0 ? sov_tot : 1) * sizeof(double));
     if (!sov_pool) {
-        for (int64_t p = 0; p < n_strong; p++) {
-            free(pairs[p].dom_ij), free(pairs[p].d_ij), free(pairs[p].e_pno);
-            free(pairs[p].k_pno), free(pairs[p].t_pno), free(pairs[p].t_new);
-        }
-        free(pairs);
+        gdft_big_free(pair_slab);
         gdft_arena_free(top_mark);
         free(dip), free(ovlp);
         return -1;
@@ -2740,16 +2881,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         mp2_blas_restore(bl, saved);
     }
     gdft_big_free(sov_pool);
-
-    for (int64_t p = 0; p < n_strong; p++) {
-        free(pairs[p].dom_ij);
-        free(pairs[p].d_ij);
-        free(pairs[p].e_pno);
-        free(pairs[p].k_pno);
-        free(pairs[p].t_pno);
-        free(pairs[p].t_new);
-    }
-    free(pairs);
+    gdft_big_free(pair_slab);
     gdft_arena_free(top_mark);
     free(dip), free(ovlp);
 

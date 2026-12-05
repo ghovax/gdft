@@ -226,6 +226,18 @@ int gdft_ao_lt_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     double *e_os_out, double *e_ss_out, double *e_tot_out);
 int gdft_lt_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     int ntau, double c_os, double c_ss, double *e_corr_out, double *grad);
+int gdft_lt_mp2_hess(const gdft_wfn *restrict w, const gdft_job *restrict job, const gdft_mol *restrict m,
+    const gdft_grid *restrict grid, int ntau, double c_os, double c_ss, double *restrict hess);
+
+/* Helper to convert CPU float64 <-> GPU Metal/MPS FP32 staging buffers (hardware FP32 boundary). */
+static inline void gdft_posthf_d2f(const double *src, void *dst, size_t n) {
+    float *out = (float *)dst;
+    for (size_t i = 0; i < n; i++) out[i] = (float)src[i];
+}
+static inline void gdft_posthf_f2d(const void *src, double *dst, size_t n) {
+    const float *in = (const float *)src;
+    for (size_t i = 0; i < n; i++) dst[i] = (double)in[i];
+}
 
 /* 3-index DF-EOM-CCSD & DLPNO-STEOM-CCSD (src/drv/cc/eom.c). */
 int gdft_eomcc_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res);

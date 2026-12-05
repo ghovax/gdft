@@ -2,6 +2,7 @@
 #include "drv_test.h"
 #include "../../src/drv/priv.h"
 #include "../../src/drv/mp2/priv.h"
+#include "../../src/drv/cc/priv.h"
 #include "gdft/gdft_posthf.h"
 #define CHECK(expr) ASSERT_TRUE(expr)
 #include <math.h>
@@ -327,6 +328,39 @@ static void t_embed_fmo(void) {
     teardown_scf(&job, &mol, &wfn, f);
 }
 
+/* 10. Open-shell UHF DLPNO-CCSD(T0) vs PySCF DF-UCCSD(T) on OH/def2-SVP + LT-DF-MP2 Hessian */
+static void t_uhf_dlpno_cc_lt_hess(void) {
+    static const char *OH_GEOM = "O 0.0 0.0 0.0\nH 0.0 0.0 0.97\n";
+    static const char *H2_GEOM = "H 0.0 0.0 0.0\nH 0.0 0.0 0.74\n";
+    gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL; double e_scf = 0.0;
+    CHECK(setup_scf("# uhf/def2-svp", OH_GEOM, 0, 2, &job, &mol, &wfn, &f, &e_scf) == 0);
+    const double pyscf_uccsd = -0.1652155276;
+    const double pyscf_uccsdt = -0.1669928082;
+    const gdft_dlpno_opts opt_ex = { .tcut_pno = 0.0, .tcut_pairs = 0.0, .tcut_tno = 0.0, .tcut_do = 0.0 };
+    const gdft_dlpno_opts opt_ti = { .tcut_pno = 1e-7, .tcut_pairs = 1e-5, .tcut_tno = 1e-9, .tcut_do = 1e-10 };
+    double ec_ex = 0.0, ect_ex = 0.0, ect_ti = 0.0;
+    gdft_dlpno_stats st_ex = { 0 }, st_ti = { 0 };
+    CHECK(gdft_cc_dlpno_run(&wfn, &job, &mol, 0, &opt_ex, &ec_ex, &st_ex) == 0);
+    CHECK(gdft_cc_dlpno_run(&wfn, &job, &mol, 1, &opt_ex, &ect_ex, &st_ex) == 0);
+    CHECK(gdft_cc_dlpno_run(&wfn, &job, &mol, 1, &opt_ti, &ect_ti, &st_ti) == 0);
+    printf("[10] UHF DLPNO-CCSD(T0) OH/def2-SVP: Exact CCSD=%.8f (vs PySCF=%.8f dE=%.2e), Exact (T0)=%.8f (dE=%.2e), Tight=%.8f (dE=%.2e, avg_pno=%.1f)\n",
+        ec_ex, pyscf_uccsd, fabs(ec_ex - pyscf_uccsd),
+        ect_ex, fabs(ect_ex - pyscf_uccsdt),
+        ect_ti, fabs(ect_ti - pyscf_uccsdt), st_ti.avg_pno);
+    CHECK(fabs(ec_ex - pyscf_uccsd) < 5e-4);
+    CHECK(fabs(ect_ex - pyscf_uccsdt) < 5e-4);
+    CHECK(fabs(ect_ti - ect_ex) < 1e-3 && fabs(ect_ti - pyscf_uccsdt) < 1.5e-3);
+    teardown_scf(&job, &mol, &wfn, f);
+
+    /* LT-DF-MP2 Hessian symmetry & finiteness on H2/sto-3g */
+    CHECK(setup_scf("# hf/sto-3g", H2_GEOM, 0, 1, &job, &mol, &wfn, &f, &e_scf) == 0);
+    double h_lt[36] = { 0 };
+    CHECK(gdft_lt_mp2_hess(&wfn, &job, &mol, NULL, 6, 1.0, 1.0, h_lt) == 0);
+    printf("     LT-DF-MP2 Hessian H2/sto-3g: H_zz=%.6f H_0z_1z=%.6f\n", h_lt[2 * 6 + 2], h_lt[2 * 6 + 5]);
+    CHECK(isfinite(h_lt[2 * 6 + 2]) && fabs(h_lt[2 * 6 + 2] + h_lt[2 * 6 + 5]) < 1e-4);
+    teardown_scf(&job, &mol, &wfn, f);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         GDFT_TEST_CASE(t_uhf_dlpno_mp2),
@@ -337,5 +371,6 @@ int main(int argc, char **argv) {
         GDFT_TEST_CASE(t_nevpt2),
         GDFT_TEST_CASE(t_dmrg),
         GDFT_TEST_CASE(t_sa_cas_grad_nac),
-        GDFT_TEST_CASE(t_embed_fmo));
+        GDFT_TEST_CASE(t_embed_fmo),
+        GDFT_TEST_CASE(t_uhf_dlpno_cc_lt_hess));
 }
