@@ -462,6 +462,252 @@ void gdft_stab_res_free(gdft_stab_res *res);
 void gdft_prop_res_free(gdft_prop_res *res);
 void gdft_wf_res_free(gdft_wf_res *res);
 
+
+/* * V2/V3 Reaction Paths (CI-NEB / GSM), Non-Adiabatic (FSSH) & Quantum MD (RPMD)
+ * */
+
+typedef int (*gdft_pes_cb)(int natm, const int *z, const double *xyz, double *e_out, double *grad_out, void *ctx);
+
+typedef struct {
+    int n_images;      /* total images including reactant and product (>= 3) */
+    int max_iter;      /* maximum L-BFGS / GSM optimization steps (default 60) */
+    int ci_start;      /* iteration to enable climbing image (default 5, <0 disables) */
+    int use_tric;      /* 1 = project tangents/steps using TRIC/internal coordinates */
+    double k_spring;   /* NEB spring constant in Ha/bohr^2 (default 0.05) */
+    double fmax_tol;   /* max force convergence tolerance in Ha/bohr (default 1e-3) */
+    double max_step;   /* max per-image Cartesian step norm in bohr (default 0.2) */
+    int nthreads;      /* total OpenMP threads for concurrent image evaluation */
+    gdft_pes_cb pes;   /* optional custom energy+gradient callback; NULL uses gdft_job_run */
+    void *pes_ctx;
+} gdft_path_cfg;
+
+typedef struct {
+    int converged;
+    int iters;
+    int ts_idx;
+    double e_ts;
+    double max_force;
+} gdft_path_res;
+
+int gdft_neb_run(const gdft_job *job, const double *xyz_react, const double *xyz_prod,
+    const gdft_path_cfg *cfg, double *path_xyz, double *path_e, gdft_path_res *out);
+int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz_prod,
+    const gdft_path_cfg *cfg, double *path_xyz, double *path_e, gdft_path_res *out);
+
+/* FSSH electronic state + NACV provider callback:
+ * fills energies[nstates], grads[nstates * 3 * natm], and nacv[nstates * nstates * 3 * natm]
+ * where nacv[(I * nstates + J) * dof + k] = d_{IJ, k} = <Phi_I | d/dR_k | Phi_J>. */
+typedef int (*gdft_fssh_cb)(int natm, const double *xyz, int nstates, double *energies, double *grads,
+    double *nacv, void *ctx);
+
+typedef struct {
+    int nstates;       /* number of electronic states (>= 2) */
+    int init_state;    /* initial active state 0..nstates-1 */
+    int nsteps;        /* number of nuclear Verlet steps */
+    int elec_substeps; /* RK4 electronic substeps per nuclear step (default 20) */
+    double dt_fs;      /* nuclear time step in femtoseconds (default 0.25) */
+    double edc_c;      /* Granucci-Persico EDC constant in Ha (default 0.1) */
+    uint64_t rng_seed; /* PRNG seed for fewest-switches hopping */
+    gdft_fssh_cb eval; /* electronic structure + NACV callback */
+    void *eval_ctx;
+} gdft_fssh_cfg;
+
+typedef struct {
+    int final_state;
+    int n_hops;
+    int n_frustrated;
+    double e_init;
+    double e_final;
+    double max_edrift;
+    double *pops; /* optional caller buffer (nstates,) final electronic populations |c_I|^2 */
+} gdft_fssh_res;
+
+int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, const double *vel_init,
+    const gdft_fssh_cfg *cfg, double *xyz_out, double *vel_out, gdft_fssh_res *out);
+
+typedef struct {
+    int nbeads;        /* number of Trotter ring-polymer beads P (>= 1, default 8) */
+    int nsteps;        /* number of MD steps */
+    double dt_fs;      /* time step in femtoseconds (default 0.25) */
+    double temp_k;     /* temperature in Kelvin (default 300.0) */
+    double tau_cent;   /* centroid PILE thermostat time constant in fs (0 = NVE centroid, >0 = PILE-G) */
+    uint64_t rng_seed; /* PRNG seed for PILE Langevin thermostat */
+    int nthreads;      /* total threads for concurrent bead force evaluation */
+    gdft_pes_cb pes;   /* optional custom PES callback; NULL uses gdft_job_run */
+    void *pes_ctx;
+} gdft_rpmd_cfg;
+
+typedef struct {
+    int steps;
+    double avg_ekin_vir;  /* centroid virial quantum kinetic energy estimator (Ha) */
+    double avg_ekin_prim; /* primitive ring-polymer kinetic energy estimator (Ha) */
+    double avg_epot;      /* bead-averaged potential energy (Ha) */
+    double avg_temp_k;    /* bead kinetic temperature (K) */
+} gdft_rpmd_res;
+
+int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xyz_out, gdft_rpmd_res *out);
+
+
+/* Mode-Tracking Davidson, Hutch++ Lanczos ZPE, Cholesky RFO-GPR Kriging, MECI, and MLIP-Opt */
+
+/* Matrix-free directional Hessian-vector product callback: computes hv = H * v in Cartesian a.u. (Ha/bohr^2). */
+typedef int (*gdft_hv_cb)(int dof, const double *v, double *hv, void *ctx);
+
+typedef struct {
+    int max_iter;      /* max Davidson iterations (default 20) */
+    int track_lowest;  /* 1 = track lowest eigenvalue (TS mode), 0 = maximize overlap with guess */
+    double res_tol;    /* residual norm tolerance in mass-weighted a.u. (default 1e-6) */
+    double fd_step;    /* central-difference step in bohr when hv_cb is NULL (default 1e-4) */
+    gdft_hv_cb hv_cb;  /* optional matrix-free H*v callback; NULL uses central-diff analytic gradients */
+    void *hv_ctx;
+} gdft_mode_track_cfg;
+
+typedef struct {
+    int converged;
+    int iters;
+    int n_hv;          /* number of directional H*v evaluations performed */
+    double eval_au;    /* mass-weighted eigenvalue in Ha / (m_e * bohr^2) */
+    double freq_cm;    /* harmonic frequency in cm^-1 (negative for imaginary) */
+    double res_norm;
+} gdft_mode_track_res;
+
+int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const double *guess_cart,
+    const gdft_mode_track_cfg *cfg, double *mode_out, gdft_mode_track_res *out);
+
+typedef struct {
+    int n_sketch;      /* top subspace sketch vectors s (default 12) */
+    int n_probes;      /* deflated Hutchinson probe vectors g (default 12) */
+    int lanczos_steps; /* Lanczos quadrature steps per probe K (default 14) */
+    uint64_t rng_seed; /* PRNG seed */
+    double fd_step;    /* central-difference step in bohr when hv_cb is NULL (default 1e-4) */
+    gdft_hv_cb hv_cb;  /* optional matrix-free H*v callback; NULL uses central-diff analytic gradients */
+    void *hv_ctx;
+} gdft_hutchpp_cfg;
+
+typedef struct {
+    int n_hv;          /* total directional H*v evaluations */
+    int rank_q;        /* orthonormal sketch subspace rank */
+    double zpe_ha;     /* estimated zero-point vibrational energy 0.5 * Tr(H_m^{1/2}) in Hartree */
+    double zpe_sub_ha; /* deflated exact top-subspace contribution in Hartree */
+    double zpe_rem_ha; /* deflated stochastic Lanczos quadrature remainder in Hartree */
+} gdft_hutchpp_res;
+
+int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hutchpp_cfg *cfg,
+    gdft_hutchpp_res *out);
+
+/* Matérn-5/2 Gradient-Enhanced Gaussian Process Regression (Cholesky Kriging) */
+typedef struct {
+    int dim;
+    int n_obs;
+    int max_obs;
+    double length_scale;
+    double sigma_f;
+    double noise_e;
+    double noise_g;
+    double e_mean;
+    double *q_obs;  /* (max_obs, dim) */
+    double *e_obs;  /* (max_obs,) */
+    double *g_obs;  /* (max_obs, dim) */
+    int m_tot;      /* n_obs * (1 + dim) */
+    double *chol_L; /* (m_tot, m_tot) lower Cholesky factor of K + noise */
+    double *alpha;  /* (m_tot,) K^{-1} y */
+} gdft_gpr;
+
+int gdft_gpr_init(gdft_gpr *gp, int dim, int max_obs, double length_scale, double sigma_f);
+void gdft_gpr_free(gdft_gpr *gp);
+int gdft_gpr_add(gdft_gpr *gp, const double *q, double e, const double *g);
+int gdft_gpr_fit(gdft_gpr *gp);
+int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double *g_pred,
+    double *h_pred, double *var_pred);
+
+typedef struct {
+    int max_steps;     /* max ab initio / PES evaluations (default 50) */
+    int ts;            /* 1 = P-RFO transition-state search on Kriging surface, 0 = minimum */
+    double fmax_tol;   /* max gradient component tolerance in Ha/bohr (default 4.5e-4) */
+    double trust_rad;  /* initial trust radius in bohr (default 0.3) */
+    double max_std;    /* GP predictive std threshold for trust-radius control (default 0.05 Ha) */
+    double length_scale; /* Matérn-5/2 length scale (default 1.5 bohr) */
+    gdft_pes_cb pes;   /* optional PES callback; NULL uses gdft_job_run */
+    void *pes_ctx;
+} gdft_opt_gpr_cfg;
+
+int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *xyz_out, gdft_res *res);
+
+/* Bearpark-Robb-Schlegel (1994) Minimum Energy Conical Intersection (MECI) Optimizer */
+typedef struct {
+    int state_i;       /* lower electronic state index (default 0) */
+    int state_j;       /* upper electronic state index (default 1) */
+    int nstates;       /* total states returned by eval (>= 2) */
+    int max_steps;     /* max optimization steps (default 80) */
+    double gap_tol;    /* |E_j - E_i| convergence tolerance in Ha (default 1e-4) */
+    double gmax_tol;   /* max projected gradient tolerance in Ha/bohr (default 1e-3) */
+    double max_step;   /* max Cartesian step norm in bohr (default 0.15) */
+    gdft_fssh_cb eval; /* energies, gradients, and NACV provider */
+    void *eval_ctx;
+} gdft_meci_cfg;
+
+typedef struct {
+    int converged;
+    int steps;
+    double e_i;
+    double e_j;
+    double gap;
+    double gmax;
+} gdft_meci_res;
+
+int gdft_opt_meci_run(int natm, const double *xyz_init, const gdft_meci_cfg *cfg, double *xyz_out,
+    gdft_meci_res *out);
+
+/* MLIP-preconditioned geometry optimization */
+typedef struct {
+    int max_steps;
+    double fmax_tol;
+    gdft_pes_cb mlip;     /* fast MLIP surrogate for initial Hessian & pre-relaxation */
+    void *mlip_ctx;
+    int mlip_prerelax;    /* max MLIP pre-relaxation steps before ab initio opt (default 0) */
+    int use_gpr;          /* 1 = use RFO-GPR Kriging for ab initio steps, 0 = standard opt */
+    gdft_pes_cb abinitio; /* optional ab initio PES callback; NULL uses gdft_job_run */
+    void *abinitio_ctx;
+} gdft_mlip_opt_cfg;
+
+int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double *xyz_out, gdft_res *res);
+
+
+/* Differentiable Quantum Chemistry (CPHF-Adjoint VJP), Zero-Copy DLPack, and Multi-Geometry Batch Scheduler */
+
+/* DLPack device type codes (matching DLPack 0.8/1.0 ABI) */
+enum {
+    GDFT_DL_CPU = 1,
+    GDFT_DL_CUDA = 2,
+    GDFT_DL_METAL = 8,
+    GDFT_DL_ROCM = 10
+};
+
+typedef struct {
+    void *data;
+    int device_type;
+    int device_id;
+    int ndim;
+    int64_t shape[4];
+    int64_t strides[4];
+    int dtype_code; /* 2 = kDLFloat */
+    int dtype_bits; /* 64 = float64 */
+    int dtype_lanes;
+} gdft_dlpack_view;
+
+/* Populate a zero-copy DLPack buffer descriptor for a contiguous float64 CPU or GPU tensor. */
+int gdft_api_dlpack_view(void *data, int device_type, int device_id, int ndim, const int64_t *shape,
+    gdft_dlpack_view *out);
+
+/* Exact CPHF-adjoint vector-Jacobian product (VJP) for differentiable SCF/DFT:
+ * Computes total nuclear gradient dL/dR (natm, 3) = dL_dE * (dE/dR) + Tr(dL_dD * dD/dR)
+ * via exact analytical nuclear CPHF response. */
+int gdft_api_scf_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, double *dL_dR);
+
+/* Multi-geometry OpenMP team batch scheduler:
+ * Partitions total_threads into W disjoint worker teams and runs jobs[0..n_jobs-1] concurrently. */
+int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_threads, gdft_res *results);
+
 #ifdef __cplusplus
 }
 #endif

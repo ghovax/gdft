@@ -1,3 +1,4 @@
+#include "../../../include/gdft/gdft_api.h"
 /* Rigid and relaxed (ModRedundant) potential energy surface scans. */
 #include "../priv.h"
 #include "gdft_arena.h"
@@ -119,6 +120,46 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
     }
 
     int status = 0;
+    if (job->scan_mode == 1 && npts > 1) {
+        double *x_all = calloc((size_t)npts * (size_t)dof + 1, sizeof(double));
+        gdft_job *j_all = calloc((size_t)npts + 1, sizeof(gdft_job));
+        gdft_res *r_all = calloc((size_t)npts + 1, sizeof(gdft_res));
+        if (!x_all || !j_all || !r_all) {
+            free(x_all), free(j_all), free(r_all);
+            status = -1;
+        } else {
+            for (int step = 0; step < npts; step++) {
+                const double q_tgt = q0 + (double)step * job->mods[0].step;
+                shift_ic(x, job->mods, job->nmods, 0, q_tgt, gic, dof, natm);
+                memcpy(x_all + (size_t)step * (size_t)dof, x, (size_t)dof * sizeof(double));
+                coords_out[step] = eval_ic(x, job->mods, job->nmods, 0, NULL, dof, natm);
+                if (!isfinite(coords_out[step])) {
+                    status = -1;
+                    break;
+                }
+                j_all[step] = *job;
+                j_all[step].xyz = x_all + (size_t)step * (size_t)dof;
+            }
+            if (!status) {
+                const int tot_thr = job->nthreads > 0 ? job->nthreads : 1;
+                if (gdft_api_batch_run(j_all, npts, GDFT_SP, tot_thr, r_all) != GDFT_OK)
+                    status = -1;
+                for (int step = 0; !status && step < npts; step++) {
+                    e_out[step] = r_all[step].energy;
+                    res->energy = r_all[step].energy;
+                    res->iters += r_all[step].iters;
+                }
+            }
+            free(x_all), free(j_all), free(r_all);
+        }
+        if (xyz_out)
+            memcpy(xyz_out, x, (size_t)dof * sizeof(double));
+        res->steps = npts;
+        res->converged = (status == 0);
+        free(x), free(g), free(gic), free(targets), free(warm.dens);
+        free(hinv), free(gp), free(xp);
+        return status;
+    }
     for (int step = 0; step < npts; step++) {
         const double q_tgt = q0 + (double)step * job->mods[0].step;
         targets[0] = q_tgt;
