@@ -2,6 +2,7 @@
 #include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "priv.h"
+#include "gdft/gdft_api.h"
 
 /* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
  * capped, and the caps. */
@@ -23,6 +24,10 @@ static int team_cap(int nthreads, int64_t nao, const gdft_job *job, gdft_work wo
 }
 
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
+    if (!job || !res)
+        return -1;
+    if (gdft_validate_job(job, work, NULL) != GDFT_OK)
+        return -1;
     GDFT_SPAN_FN("drv");
     double *grad = res->grad;
     gdft_prop *prop = res->prop;

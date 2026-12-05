@@ -158,3 +158,35 @@ void g16_res_free(gdft_res *res);
 
 /* Cooperative single-step execution for pausable/resumable optimizations: runs 1 step; returns 0 if done, 2 if paused at valid checkpoint, -1 on error. */
 int g16_run_step(FILE *out, gjf_job *in, const char *scratch, const char *exe, int nthreads, int print_hdr, int *paused_valid);
+
+/* api_exec.c: orthogonal, batteries-included C execution and composable workflow API */
+int gdft_basis_exists(const char *name);
+int gdft_func_exists(const char *name);
+int gdft_solvent_exists(const char *name);
+int gdft_exec_scf(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_ckpt *guess, gdft_mf_res *out,
+    gdft_diag *diag);
+int gdft_exec_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_grad_cfg *cfg, gdft_grad_res *out, gdft_diag *diag);
+int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_hess_cfg *cfg, gdft_hess_res *out, gdft_diag *diag);
+int gdft_exec_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_mp2_cfg *cfg,
+    gdft_mp2_res *out, gdft_diag *diag);
+int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_cc_cfg *cfg,
+    gdft_cc_res *out, gdft_diag *diag);
+int gdft_exec_td(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_td_cfg *cfg,
+    gdft_td_res *out, gdft_diag *diag);
+int gdft_exec_cas(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_cas_cfg *cfg,
+    gdft_cas_res *out, gdft_diag *diag);
+int gdft_exec_opt(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_ckpt *guess,
+    const gdft_opt_cfg *cfg, gdft_opt_res *out, gdft_diag *diag);
+int gdft_exec_irc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_irc_cfg *cfg, int has_ts_or_hess,
+    gdft_irc_res *out, gdft_diag *diag);
+int gdft_exec_scan(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_scan_cfg *cfg, gdft_scan_res *out,
+    gdft_diag *diag);
+int gdft_exec_stab(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_stab_cfg *cfg,
+    gdft_stab_res *out, gdft_diag *diag);
+int gdft_exec_prop(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_prop_cfg *cfg,
+    gdft_prop_res *out, gdft_diag *diag);
+int gdft_exec_workflow(const gdft_wf_plan *plan, gdft_wf_res *out, gdft_diag *diag);
+int g16_parse_mem(const char *gjf_text, gjf_job *out, gdft_diag *diag);
+int g16_run_gjf_mem(const char *gjf_text, char **out_log, size_t *out_len, gdft_diag *diag);
