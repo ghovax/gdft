@@ -477,5 +477,43 @@ int main(void) {
         ASSERT_TRUE(en_d[1] - en_d[0] > 0.25);
     }
 
+    /* SP2 density-matrix purification vs dsyevd reference (idempotency, trace, < 1e-11 parity). */
+    {
+        double F_orth[9] = { 0 }, tmp_fx[9] = { 0 }, P_sp2[9] = { 0 }, P_ref[9] = { 0 };
+        bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 3, 3, 3, 1.0, F, 3, X, 3, 0.0, tmp_fx, 3);
+        bl.dgemm(ROW_MAJOR, TRANS, NO_TRANS, 3, 3, 3, 1.0, X, 3, tmp_fx, 3, 0.0, F_orth, 3);
+        int sp2_it = 0;
+        ASSERT_EQ(gdft_scf_purify_sp2_d(&bl, 3, 1, F_orth, P_sp2, 80, 1e-12, &sp2_it), 0);
+        ASSERT_TRUE(sp2_it > 0 && sp2_it < 40);
+        /* Reference P_ref = C_orth_occ * C_orth_occ^T from dsyevd */
+        double C_o[9] = { 0 }, E_o[3] = { 0 };
+        ASSERT_EQ(gdft_scf_diag_d(&bl, 1, 3, 3, F_orth, id3_d, C_o, E_o), 0);
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                P_ref[i * 3 + j] = C_o[i * 3 + 0] * C_o[j * 3 + 0];
+        double sp2_diff = 0.0, sp2_tr = 0.0;
+        for (int i = 0; i < 3; i++) {
+            sp2_tr += P_sp2[i * 3 + i];
+            for (int j = 0; j < 3; j++)
+                sp2_diff = fmax(sp2_diff, fabs(P_sp2[i * 3 + j] - P_ref[i * 3 + j]));
+        }
+        ASSERT_NEAR(sp2_tr, 1.0, 1e-11);
+        ASSERT_TRUE(sp2_diff < 1e-11);
+    }
+
+    /* NUMA first-touch parallel zero/fill helper */
+    {
+        double *nbuf = malloc(8192 * sizeof(double));
+        ASSERT_TRUE(nbuf != NULL);
+        gdft_numa_fill(nbuf, 8192, 3.25, 2);
+        ASSERT_NEAR(nbuf[0], 3.25, 1e-15);
+        ASSERT_NEAR(nbuf[8191], 3.25, 1e-15);
+        gdft_numa_zero(nbuf, 8192, 2);
+        ASSERT_NEAR(nbuf[0], 0.0, 1e-15);
+        ASSERT_NEAR(nbuf[4096], 0.0, 1e-15);
+        ASSERT_NEAR(nbuf[8191], 0.0, 1e-15);
+        free(nbuf);
+    }
+
     return _gdft_nfail ? 1 : 0;
 }

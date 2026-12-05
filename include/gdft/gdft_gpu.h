@@ -264,6 +264,36 @@ int gdft_gpu_td_apply_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc
     const gdft_gpu_buf *c_virt, const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const gdft_gpu_buf *trial_x,
     gdft_gpu_buf *out_apb, gdft_gpu_buf *out_amb, gdft_gpu_buf *scratch);
 
+/* Persistent GPU-resident workspace across SCF/CPHF iterations (eliminates per-iteration
+ * host-device transfers of the 3-center DF tensor and repeated device allocations). */
+typedef struct gdft_gpu_scf_ws {
+    gdft_gpu_dev *dev;
+    int64_t naux;
+    int64_t n;
+    int64_t max_occ;
+    gdft_gpu_buf *b_full;
+    gdft_gpu_buf *d_dens;
+    gdft_gpu_buf *d_cocc;
+    gdft_gpu_buf *d_j;
+    gdft_gpu_buf *d_k;
+    gdft_gpu_buf *d_scratch;
+    float *h_tmp;
+} gdft_gpu_scf_ws;
+
+int gdft_gpu_scf_ws_init(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t max_occ,
+    const double *b_full_d, gdft_gpu_scf_ws *ws);
+int gdft_gpu_scf_ws_jk(gdft_gpu_scf_ws *ws, int64_t nocc, const double *D_d, const double *C_occ_d,
+    double exx, double *J_out, double *K_out);
+void gdft_gpu_scf_ws_free(gdft_gpu_scf_ws *ws);
+
+/* Mixed-precision iterative refinement CPHF solver: computes residuals in float64 via apply_fp64,
+ * solves preconditioned corrections in float32 on GPU, and accumulates solution in float64. */
+typedef int (*gdft_fp64_apply_fn)(void *ctx, int64_t cnt, const double *x, double *ax);
+int gdft_gpu_cphf_refine_d(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt, int64_t cnt,
+    double exx, const gdft_gpu_buf *b_jkfit, const gdft_gpu_buf *c_occ, const gdft_gpu_buf *c_virt,
+    const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const double *rhs_d, gdft_fp64_apply_fn apply_fp64,
+    void *ctx, double tol_fp64, int max_outer, double *sol_d, int *out_outer_iters, double *out_rel_res);
+
 /* Angular-momentum shell-pair binning plan for GPU 3c-ERI and derivatives */
 int gdft_gpu_shell_bins_build(int nshells, const int *shell_l, const float *pair_screen, float thresh,
     gdft_gpu_shell_bins *out_bins);

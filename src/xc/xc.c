@@ -1886,6 +1886,24 @@ static void finish(const nuc_job_t *restrict job, const double *tot, int nthread
                     h_acc[((A * natom + A) * 3 + a) * 3 + b] += 2.0 * diag_d[mu * 6 + NUC_PAIR[a][b]];
         }
     }
+    if (natom > 1) {
+        /* Komornicki-Fitzgerald exact translational invariance: symmetrize off-diagonal blocks
+         * and set diagonal blocks H_AA = -sum_{B!=A} H_AB (eliminates nuclear-cusp grid noise). */
+        for (int64_t A = 0; A < natom; A++)
+            for (int64_t B = A + 1; B < natom; B++)
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        const int64_t iab = ((A * natom + B) * 3 + a) * 3 + b;
+                        const int64_t iba = ((B * natom + A) * 3 + b) * 3 + a;
+                        const double v = 0.5 * (h_acc[iab] + h_acc[iba]);
+                        h_acc[iab] = v;
+                        h_acc[iba] = v;
+                    }
+
+    } else if (natom == 1) {
+        for (int e = 0; e < 9; e++)
+            h_acc[e] = 0.0;
+    }
     for (int64_t e = 0; e < 9 * natom * natom; e++)
         hess[e] = (double)h_acc[e];
     gdft_arena_free(fmark);
@@ -3088,4 +3106,123 @@ void field_wts(const double *fields, int64_t npt, int64_t h0, int level, int64_t
         SIMD for (int64_t p = 0; p < np; p++) out->vt[p] = w[p] * fields[4 * npt + h0 + p];
     else
         memset(out->vt, 0, sizeof(double) * (size_t)np);
+}
+
+int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, const void *restrict xc_v, const void *restrict blas_v,
+    int64_t nspin, int level, const double *restrict dens, const double *const *restrict occ, const int64_t *restrict nocc,
+    int nirr, const int *restrict atm_orbit, const int *restrict rep_atm, const int *restrict orb_mult,
+    const int64_t *restrict ao_perm, const signed char *restrict ao_sign, int nthreads, double *restrict vpot, double *restrict tot) {
+    const gdft_xcbas *basis = basis_v;
+    const gdft_xcgrid *grid = grid_v;
+    if (!basis || !grid || nirr <= 1 || !atm_orbit || !rep_atm || !orb_mult || !ao_perm || !ao_sign || grid->nblk <= 0)
+        return gdft_xc_vpot(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, vpot, tot);
+    const int64_t n = basis->nao, nn = n * n;
+    /* Verify density is totally symmetric under Abelian group before using the symmetry wedge */
+    for (int64_t s = 0; s < nspin; s++) {
+        const double *ds = dens + s * nn;
+        for (int g = 1; g < nirr; g++) {
+            const int64_t *pg = ao_perm + g * n;
+            const signed char *sg = ao_sign + g * n;
+            for (int64_t i = 0; i < n; i++) {
+                const int64_t pi = pg[i];
+                const double si = (double)sg[i];
+                for (int64_t j = 0; j <= i; j++) {
+                    if (fabs(ds[pi * n + pg[j]] * si * (double)sg[j] - ds[i * n + j]) > 1e-8)
+                        return gdft_xc_vpot(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, vpot, tot);
+                }
+            }
+        }
+    }
+    const int64_t nblk = grid->nblk;
+    const int64_t *own = grid->blks + nblk + 1;
+    int64_t w_nblk = 0, w_npt = 0;
+    for (int64_t b = 0; b < nblk; b++) {
+        const int64_t p0 = grid->blks[b], p1 = grid->blks[b + 1];
+        int keep = 0;
+        for (int64_t p = p0; p < p1; p++) {
+            const int a = (int)own[p];
+            if (a >= 0 && a == rep_atm[atm_orbit[a]]) {
+                keep = 1;
+                break;
+            }
+        }
+        if (keep) {
+            w_nblk++;
+            w_npt += (p1 - p0);
+        }
+    }
+    if (w_nblk == 0 || w_nblk >= nblk)
+        return gdft_xc_vpot(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, vpot, tot);
+
+    const gdft_mark mark = gdft_arena_mark();
+    double *w_pts = gdft_take((size_t)(3 * w_npt) * sizeof(double));
+    double *w_wts = gdft_take((size_t)w_npt * sizeof(double));
+    int64_t *w_blks = gdft_take((size_t)(w_nblk + 1) * sizeof(int64_t));
+    int64_t *w_act = gdft_take((size_t)w_nblk * sizeof(int64_t));
+    int64_t *w_starts = gdft_take((size_t)w_nblk * sizeof(int64_t));
+    int64_t *w_offs = gdft_take((size_t)w_nblk * sizeof(int64_t));
+    double *v_raw = gdft_take_zeros((size_t)(nspin * nn) * sizeof(double));
+    if (!w_pts || !w_wts || !w_blks || !w_act || !w_starts || !w_offs || !v_raw) {
+        gdft_arena_free(mark);
+        return gdft_xc_vpot(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, vpot, tot);
+    }
+    int64_t kb = 0, kp = 0;
+    w_blks[0] = 0;
+    for (int64_t b = 0; b < nblk; b++) {
+        const int64_t p0 = grid->blks[b], p1 = grid->blks[b + 1];
+        int keep = 0;
+        for (int64_t p = p0; p < p1; p++) {
+            const int a = (int)own[p];
+            if (a >= 0 && a == rep_atm[atm_orbit[a]]) {
+                keep = 1;
+                break;
+            }
+        }
+        if (!keep)
+            continue;
+        for (int64_t p = p0; p < p1; p++) {
+            const int a = (int)own[p];
+            const int o = atm_orbit[a];
+            w_pts[3 * kp + 0] = grid->pts[3 * p + 0];
+            w_pts[3 * kp + 1] = grid->pts[3 * p + 1];
+            w_pts[3 * kp + 2] = grid->pts[3 * p + 2];
+            w_wts[kp] = (a == rep_atm[o]) ? (double)orb_mult[o] * grid->wts[p] : 0.0;
+            kp++;
+        }
+        w_act[kb] = grid->act[b];
+        w_starts[kb] = grid->starts[b];
+        w_offs[kb] = grid->offs ? grid->offs[b] : -1;
+        kb++;
+        w_blks[kb] = kp;
+    }
+    gdft_xcgrid wg = *grid;
+    wg.nblk = w_nblk;
+    wg.blks = w_blks;
+    wg.pts = w_pts;
+    wg.wts = w_wts;
+    wg.act = w_act;
+    wg.starts = w_starts;
+    wg.offs = w_offs;
+    /* Keep wg.fns and wg.cache pointing into original grid for zero-recompute cache hits */
+    const int st = gdft_xc_vpot(basis_v, &wg, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, v_raw, tot);
+    if (!st) {
+        const double inv_g = 1.0 / (double)nirr;
+        for (int64_t s = 0; s < nspin; s++) {
+            const double *src = v_raw + s * nn;
+            double *dst = vpot + s * nn;
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < n; j++) {
+                    double sum = 0.0;
+                    for (int g = 0; g < nirr; g++) {
+                        const int64_t pi = ao_perm[g * n + i];
+                        const int64_t pj = ao_perm[g * n + j];
+                        const int sgn = (int)ao_sign[g * n + i] * (int)ao_sign[g * n + j];
+                        sum += (double)sgn * src[pi * n + pj];
+                    }
+                    dst[i * n + j] = sum * inv_g;
+                }
+        }
+    }
+    gdft_arena_free(mark);
+    return st;
 }

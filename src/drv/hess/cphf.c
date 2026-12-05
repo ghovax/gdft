@@ -42,6 +42,11 @@ typedef struct {
     /* recycled Krylov subspace across sequential solve() calls on the same reference */
     int64_t rec_size, rec_cap;
     double *rec_basis, *rec_prod, *rec_red;
+    int use_cosx;
+    gdft_grid cosx_grid;
+    gdft_cosx cosx;
+    gdft_soao soao;
+    int *mo_irr[2]; /* (nmo,) Abelian irrep index per MO for symmetry-blocked CPHF */
 } cphf_t;
 
 static void cphf_free(cphf_t *c) {
@@ -51,6 +56,12 @@ static void cphf_free(cphf_t *c) {
     }
     free(c->gaps), free(c->map), free(c->left), free(c->tmp), free(c->sym), free(c->coul), free(c->ex);
     free(c->rec_basis), free(c->rec_prod), free(c->rec_red);
+    if (c->use_cosx) {
+        gdft_cosx_free(&c->cosx);
+        gdft_grid_free(&c->cosx_grid);
+    }
+    free(c->mo_irr[0]), free(c->mo_irr[1]);
+    gdft_pg_soao_free(&c->soao);
 }
 
 static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int64_t max_batch) {
@@ -78,6 +89,67 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     c->ex = malloc((size_t)(c->ns * c->batch * nn) * sizeof(double));
     if (!c->gaps || !c->left || !c->tmp || !c->sym || !c->coul || !c->ex)
         return -1;
+    if (!job->nosymm && m->natm > 1 && n >= 8) {
+        double *ovlp_s = calloc((size_t)nn, sizeof(double));
+        if (ovlp_s) {
+            const int64_t sh_rng[2] = { 0, m->nbas };
+            const int64_t wk = gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env);
+            gdft_int_mat(job->ci->ovlp, 0, wk, ovlp_s, m->ao_offs, sh_rng, sh_rng, 1, 1, n, n,
+                m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+            gdft_pg_soao_build(m->natm, m->z, m->xyz_f, m->nbas, m->bas, m->ao_offs, n, 0,
+                ovlp_s, job->bl, GDFT_PG_TOL, &c->soao);
+            if (c->soao.nirr > 1) {
+                double *sc_tmp = malloc((size_t)(n * nmo) * sizeof(double));
+                double *us_tmp = malloc((size_t)(n * nmo) * sizeof(double));
+                if (sc_tmp && us_tmp) {
+                    for (int s = 0; s < c->ns; s++) {
+                        c->mo_irr[s] = calloc((size_t)nmo, sizeof(int));
+                        if (!c->mo_irr[s])
+                            continue;
+                        job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, ovlp_s, n,
+                            w->C_f + s * n * nmo, nmo, 0.0, sc_tmp, nmo);
+                        job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, nmo, n, 1.0, c->soao.U_so, n,
+                            sc_tmp, nmo, 0.0, us_tmp, nmo);
+                        for (int64_t p = 0; p < nmo; p++) {
+                            int best_r = 0;
+                            double best_n2 = -1.0;
+                            for (int r = 0; r < c->soao.nirr; r++) {
+                                double n2 = 0.0;
+                                for (int64_t row = c->soao.blk_off[r]; row < c->soao.blk_off[r + 1]; row++) {
+                                    const double v = us_tmp[row * nmo + p];
+                                    n2 += v * v;
+                                }
+                                if (n2 > best_n2) {
+                                    best_n2 = n2;
+                                    best_r = r;
+                                }
+                            }
+                            c->mo_irr[s][p] = best_r;
+                        }
+                    }
+                }
+                free(sc_tmp);
+                free(us_tmp);
+            }
+            free(ovlp_s);
+        }
+    }
+    if (w->dfb && c->hyb != 0.0 && c->hyb_lr == 0.0 && w->df.pack) {
+        double *ovlp = calloc((size_t)nn, sizeof(double));
+        if (ovlp) {
+            const int64_t sh_rng[2] = { 0, m->nbas };
+            const int64_t wk = gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env);
+            gdft_int_mat(job->ci->ovlp, 0, wk, ovlp, m->ao_offs, sh_rng, sh_rng, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
+            gdft_grid_cosx_init(&c->cosx_grid, m, job->nthreads);
+            if (!gdft_cosx_init(&c->cosx, job->bl, job->ci, &m->xc_basis, &c->cosx_grid.xc_grid,
+                    m->atm, m->natm, m->bas, m->nbas, m->env, m->ao_offs, w->schwarz, ovlp,
+                    job->nthreads, gdft_cosx_pair_tol(job)))
+                c->use_cosx = 1;
+            else
+                gdft_grid_free(&c->cosx_grid);
+            free(ovlp);
+        }
+    }
     for (int s = 0; s < c->ns; s++) {
         const int64_t o = c->no[s], v = c->nv[s];
         c->occ[s] = malloc((size_t)(n * o + 1) * sizeof(double));
@@ -259,10 +331,19 @@ static int potential_ext(cphf_t *c, int64_t cnt, const double *const *rot, doubl
             if (has_k && (!use_mo_k || has_lr)) {
                 double *exs = c->ex + s * c->batch * nn;
                 if (c->hyb != 0.0 && !use_mo_k) {
-                    if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth))
-                        return -1;
-                    for (int64_t e = 0; e < len * nn; e++)
-                        exs[e] *= (double)c->hyb;
+                    if (c->use_cosx) {
+                        if (gdft_cosx_tk_batch(&c->cosx, bl, c->job->ci, &c->cosx_grid.xc_grid,
+                                c->m->atm, c->m->natm, c->m->bas, c->m->nbas, c->m->env, c->m->env_len,
+                                sym_s + s * len * nn, len, 1, nth, exs))
+                            return -1;
+                        for (int64_t e = 0; e < len * nn; e++)
+                            exs[e] *= 0.5 * (double)c->hyb;
+                    } else {
+                        if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth))
+                            return -1;
+                        for (int64_t e = 0; e < len * nn; e++)
+                            exs[e] *= (double)c->hyb;
+                    }
                 } else {
                     memset(exs, 0, (size_t)(len * nn) * sizeof(double));
                 }
