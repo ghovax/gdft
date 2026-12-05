@@ -238,6 +238,13 @@ int gdft_xc_wt_hess(const void *basis, const void *grid, const void *blas, int64
  * @param[out] tot Two-element array receiving total XC energy in Hartree (`tot[0]`) and integrated electron count (`tot[1]`).
  * @return 0 on success, or non-zero if a worker or allocation failed.
  */
+/* Symmetry-reduced XC quadrature over the irreducible atom wedge with signed-permutation
+ * symmetrization; falls back to full-grid gdft_xc_vpot if density breaks point-group symmetry. */
+int gdft_xc_vpot_sym(const void *basis, const void *grid, const void *xc, const void *blas,
+    int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc,
+    int nirr, const int *atm_orbit, const int *rep_atm, const int *orb_mult,
+    const int64_t *ao_perm, const signed char *ao_sign, int nthreads, double *vpot, double *tot);
+
 int gdft_xc_vpot(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc, int nthreads, double *vpot, double *tot);
 /**
  * @brief Integrate arbitrary grid-evaluated scalar/gradient fields into symmetric AO matrices.

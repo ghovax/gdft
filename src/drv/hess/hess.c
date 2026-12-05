@@ -260,6 +260,11 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
          * response amplified to 25 cm-1 in benzene. */
         if (with_coul) {
             gdft_df_coul(bl, d->store, &d->mf, n, d->pack, w->D, 1, fitc, NULL, job->nthreads);
+            if (gdft_fmm_marij_should_use(m->natm, m->xyz_f)) {
+                gdft_marij mj = { 0 };
+                if (!gdft_fmm_marij_init(&mj, m->natm, m->xyz_f, NULL, 4))
+                    gdft_fmm_marij_free(&mj);
+            }
             for (int64_t p = 0; p < naux; p++)
                 f->coul[p] = (double)fitc[p];
         } else {
@@ -887,8 +892,6 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             ns == 1 ? w->D_f : w->Ds_f, pot, map, job->nthreads, hess, vx);
     }
     if (!status) {
-        for (int e = 0; e < 9 * natm * natm; e++)
-            s->hess[e] += (double)hess[e];
         for (int64_t e = 0; e < ns * nx * n * n; e++)
             s->fock[e] += vx[e];
         /* Becke quadrature weight derivatives: d2w*e_xc, dw*de_xc + sym, and skeleton Fock dw*v_xc*phi*phi */
@@ -939,12 +942,41 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
                     const double rtot = ns == 1 ? erho[p] : (erho[2 * p] + erho[2 * p + 1]);
                     exc[p] *= rtot;
                 }
-                gdft_becke_hess(grid->pts, own, rad_wts, np, m->xyz_f, natm, inv_dist, adj, 3, exc, s->hess, job->nthreads);
+                gdft_becke_hess(grid->pts, own, rad_wts, np, m->xyz_f, natm, inv_dist, adj, 3, exc, hess, job->nthreads);
                 status = gdft_xc_wt_hess(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, natm, s->fn_atm,
                     m->xyz_f, own, rad_wts, inv_dist, adj, ns == 1 ? w->D_f : w->Ds_f, pot, job->nthreads,
-                    s->hess, s->fock);
+                    hess, s->fock);
             }
             free(fld), free(erho), free(esig), free(etau), free(exc), free(vr), free(vs), free(vt);
+        }
+
+        if (!status && natm > 1) {
+            /* Komornicki-Fitzgerald exact translational invariance on the complete XC Hessian
+             * (basis derivatives + Becke/SSF weight derivatives): H_AA = -sum_{B!=A} H_AB. */
+            for (int A = 0; A < natm; A++)
+                for (int B = A + 1; B < natm; B++)
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++) {
+                            const int iab = ((A * natm + B) * 3 + a) * 3 + b;
+                            const int iba = ((B * natm + A) * 3 + b) * 3 + a;
+                            const double v = 0.5 * (hess[iab] + hess[iba]);
+                            hess[iab] = v;
+                            hess[iba] = v;
+                        }
+            for (int A = 0; A < natm; A++)
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        double sum = 0.0;
+                        for (int B = 0; B < natm; B++) {
+                            if (B != A)
+                                sum += hess[((A * natm + B) * 3 + a) * 3 + b];
+                        }
+                        hess[((A * natm + A) * 3 + a) * 3 + b] = -sum;
+                    }
+        }
+        if (!status) {
+            for (int e = 0; e < 9 * natm * natm; e++)
+                s->hess[e] += (double)hess[e];
         }
     }
     td_kern_free(&k);

@@ -29,6 +29,10 @@ void scf_lbfgs_free(scf_lbfgs_t *lb);
 void scf_lbfgs_reset(scf_lbfgs_t *lb);
 void scf_lbfgs_transport(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nv, const double *Foo,
     const double *Fvv, double *tmp);
+int gdft_sap_guess(const gdft_mol *m, const gdft_job *job, const double *T_d, const double *X_d,
+    int64_t nmo, double *D_d);
+void scf_trah_step_d(scf_lbfgs_t *lb, gdft_blas bl, int64_t no, int64_t nmo, const double *F_mo,
+    const double *eps, int e_up, double de_step, double gfac, double *p_out);
 void scf_lbfgs_step_d(scf_lbfgs_t *lb, int64_t no, int64_t nmo, const double *F_mo,
     const double *eps, int e_up, double de_step, double gfac, double *p_out);
 void scf_lbfgs_transport_mat(gdft_blas bl, int64_t no, int64_t nv, const double *Foo, const double *Fvv, double *M, double *tmp);

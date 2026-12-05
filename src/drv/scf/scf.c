@@ -1,3 +1,4 @@
+#include "../../../include/gdft/gdft_pg.h"
 /* RHF/UHF/ROHF and RKS/UKS SCF driver with DF/COSX integrals and DIIS/ADIIS/EDIIS/QC. */
 #include "gdft_linalg.h"
 #include "gdft_x2c.h"
@@ -220,6 +221,25 @@ static const double _COSX_DFK_WORK_MIN = 3.0e7;
 static const double _WASM_DF_BYTES_MAX = 1.5e9;
 #endif
 
+static int soao_mat_is_sym(const gdft_soao *so, const double *M) {
+    if (!so || so->nirr <= 1 || !so->ao_perm || !so->ao_sign)
+        return 0;
+    const int64_t n = so->nao;
+    for (int g = 1; g < so->nirr; g++) {
+        const int64_t *pg = so->ao_perm + g * n;
+        const signed char *sg = so->ao_sign + g * n;
+        for (int64_t i = 0; i < n; i++) {
+            const int64_t pi = pg[i];
+            const double si = (double)sg[i];
+            for (int64_t j = 0; j <= i; j++) {
+                if (fabs(M[pi * n + pg[j]] * si * (double)sg[j] - M[i * n + j]) > 1e-8)
+                    return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
     int allow_cosx, gdft_res *res, double *mark) {
     const gdft_mol m = *mp;
@@ -336,7 +356,13 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double edge[2] = { 0.0, -1.0 };
     /* BasisTransform leg: staged threshold replaces the LINDEP cutoff, 0 keeps the 1e-7 default. */
     const double orth_tol = job->int_basistransform > 0.0 ? job->int_basistransform : 1e-7;
-    int64_t nmo = gdft_scf_orth_d(&bl, n, S_d, orth_tol, X_d, edge);
+    gdft_soao soao = { 0 };
+    if (!job->nosymm && m.natm > 1 && n >= 8 && !job->guess_mix && !job->guess_alter) {
+        gdft_pg_soao_build(m.natm, m.z, m.xyz_f, m.nbas, m.bas, m.ao_offs, n, 0, S_d, &bl, GDFT_PG_TOL, &soao);
+    }
+    int64_t nmo = soao.nirr > 1
+        ? gdft_scf_orth_soao_d(&bl, n, S_d, orth_tol, soao.nirr, soao.blk_off, soao.blk_n, soao.U_so, X_d, soao.mo_off, soao.mo_n, edge)
+        : gdft_scf_orth_d(&bl, n, S_d, orth_tol, X_d, edge);
 
     double *SX_d = malloc((size_t)(n * nmo) * sizeof(double));
     double *T1_d = malloc((size_t)(n * nmo) * sizeof(double));
@@ -391,6 +417,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     else if (guessed)
         for (int64_t i = 0; i < nn; i++)
             D_d[i] = (double)job->guess->dens[i];
+    else if (m.natm >= 16 && !gdft_sap_guess(&m, job, T_d, X_d, nmo, D_d)) { /* SAP initial guess */ }
     else if (gdft_sad_guess(&m, job, D_d))
         status = -1;
     if (!carried && ns == 2) {
@@ -492,6 +519,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *dfb = !job->ref ? (use_cosx ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = { 0 };
     gdft_cosx cosx = { 0 };
+    gdft_marij marij = { 0 };
+    const int use_marij = (!job->ref && dfb && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
+        && !gdft_fmm_marij_init(&marij, m.natm, m.xyz_f, NULL, 4) && marij.n_far_pairs > 0);
     if (use_cosx) {
         gdft_grid_cosx_init(&cosx_grid, &m, nthreads);
         if (gdft_cosx_init(&cosx, &bl, ci, &m.xc_basis, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
@@ -729,8 +759,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             /* a spin without electrons has no orbitals to evaluate the density from */
             const int by_occ = it > 0 && nel[ns - 1] > 0 && !used_fermi && !used_damp;
             double tot[2] = { 0, 0 };
-            status |= gdft_xc_vpot(&m.xc_basis, crs ? &cg.xc_grid : &grid.xc_grid, &fs.xc, &bl, ns, fs.level, Ds_f,
-                by_occ ? occ_ptrs : NULL, nel, nthreads, vxc_f, tot);
+            if (soao.nirr > 1 && soao.atm_orbit && soao.rep_atm && soao.orb_mult) {
+                status |= gdft_xc_vpot_sym(&m.xc_basis, crs ? &cg.xc_grid : &grid.xc_grid, &fs.xc, &bl, ns, fs.level, Ds_f,
+                    by_occ ? occ_ptrs : NULL, nel, soao.nirr, soao.atm_orbit, soao.rep_atm, soao.orb_mult,
+                    soao.ao_perm, soao.ao_sign, nthreads, vxc_f, tot);
+            } else {
+                status |= gdft_xc_vpot(&m.xc_basis, crs ? &cg.xc_grid : &grid.xc_grid, &fs.xc, &bl, ns, fs.level, Ds_f,
+                    by_occ ? occ_ptrs : NULL, nel, nthreads, vxc_f, tot);
+            }
             exc_val = (double)tot[0];
         }
 
@@ -827,7 +863,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             /* Refresh C_d/eps_d with an unshifted diag of converged F[D] before exiting. */
             if (!rohf) {
                 for (int s = 0; s < ns; s++)
-                    gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
+                    if (soao.nirr > 1 && (ns == 1 || soao_mat_is_sym(&soao, F_d + s * nn)))
+                        gdft_scf_diag_soao_d(&bl, n, nmo, F_d + s * nn, X_d, soao.nirr, soao.mo_off, soao.mo_n, C_d + s * nn, eps_d + s * n);
+                    else
+                        gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
             }
             /* Open-shell pure-UHF frontier orbital-Hessian stability check: escape symmetry-locked saddle points (e.g. Fe 3d/4s).
              * Restricted to pure UHF (!fs.is_dft) because UKS diagonal Hessian requires the positive semi-local f_xc term. */
@@ -1310,7 +1349,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                             for (int64_t p = 0; p < nmo; p++)
                                 eps_d[s * n + p] = T2_d[p * nmo + p];
                         }
-                        scf_lbfgs_step_d(&lbfgs[s], no, nmo, T2_d, eps_d + s * n, !crs && e_last != 0.0 && e_tot > e_last, (!crs && e_last != 0.0) ? (e_tot - e_last) : 0.0, 2.0 * occ, pvec);
+                        scf_trah_step_d(&lbfgs[s], bl, no, nmo, T2_d, eps_d + s * n, !crs && e_last != 0.0 && e_tot > e_last, (!crs && e_last != 0.0) ? (e_tot - e_last) : 0.0, 2.0 * occ, pvec);
                         memset(kd, 0, (size_t)(nmo * nmo) * sizeof(double));
                         for (int64_t i = 0; i < no; i++)
                             for (int64_t a = no; a < nmo; a++) {
@@ -1325,7 +1364,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     }
                     gdft_arena_free(qmark);
                 } else {
-                    gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
+                    if (soao.nirr > 1 && (ns == 1 || soao_mat_is_sym(&soao, F_d + s * nn)))
+                        gdft_scf_diag_soao_d(&bl, n, nmo, F_d + s * nn, X_d, soao.nirr, soao.mo_off, soao.mo_n, C_d + s * nn, eps_d + s * n);
+                    else
+                        gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
                 }
                 const double g_s = (nel[s] > 0 && nel[s] < nmo) ? (eps_d[s * n + nel[s]] - eps_d[s * n + nel[s] - 1] - shift) : 1.0;
                 if (s == 0 || g_s < gap_cur)
@@ -1520,6 +1562,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     free(L_d);
     free(A_d);
     free(B_d);
+    gdft_pg_soao_free(&soao);
+    if (use_marij || marij.natm > 0)
+        gdft_fmm_marij_free(&marij);
     if (use_cosx) {
         gdft_cosx_free(&cosx);
         gdft_grid_free(&cosx_grid);
