@@ -1,89 +1,118 @@
 # Getting Started
 
-This guide walks you through building `gdft`, using its primary **PySCF-compatible Python API**, composing custom zero-waste workflows and scans, and optionally running the `g16` CLI or capturing Perfetto traces.
+This guide gets you productive immediately with the **Python API** (primary interface) and the **Gaussian 16 (`g16`)** front end (secondary interface). For compiling from source, CTest verification, binary checkpoints, and Perfetto profiling, see [Building, Checkpoints, and Profiling](../building.md).
 
-## Building `gdft`
+## 1. The Python API (Primary Interface)
 
-`gdft` is written in C11 and builds with CMake. It links against BLAS/LAPACK (Apple Accelerate on macOS, OpenBLAS on Linux), OpenMP for multithreading, and `libcint` plus `libxc` for molecular integrals and exchange-correlation functionals.
+`gdft` (`ffi/python/gdft/`) mirrors PySCF conventions while executing every numerical kernel in compiled double-precision C11 with strict upfront validation and zero disk I/O.
 
-From the repository root, configure and build a Release tree:
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-```
-
-If `libcint` and `libxc` are not already present in `~/.cache/gdft/kernels`, CMake automatically invokes `tools/fetch_kernels.sh` to download pinned, hash-verified tarballs and build them into `build/kernels`. To install the kernel dependencies into a reusable prefix yourself, run:
-
-```bash
-bash tools/fetch_kernels.sh --prefix ~/.cache/gdft/kernels
-```
-
-Once the build succeeds, the shared libraries live at `build/libgdft.*` and `build/libgdft_g16.*`, the standalone Gaussian front end at `build/g16`, and the formatted checkpoint converter at `build/formchk`.
-
-### Verifying Your Build
-
-Run the fast C and Python FFI test suites (both run strictly in memory without writing temporary checkpoint files to disk):
-
-```bash
-ctest --test-dir build --output-on-failure -LE slow -j 4
-uv run pytest tests/ffi/ -v
-```
-
-## Using the Python API (Primary Interface)
-
-The `gdft` Python package (`ffi/python/gdft/`) mirrors PySCF conventions while executing all numerical kernels in compiled double-precision C11 with upfront validation and zero disk I/O.
-
-- **Drop-in PySCF ergonomics:** Scripts written with `gdft.M(...)`, `mol.RHF().run()`, `mol.RKS(xc="b3lyp").density_fit().run()`, `mol.intor("int1e_ovlp")`, `mf.dip_moment()`, `mf.mulliken_pop()`, `mf.Gradients().kernel()`, `mf.Hessian().kernel()`, `hessian.thermo.harmonic_analysis(mol, hess)`, `hessian.thermo.thermo(mf, freq_au)`, and `lo.Boys(mol, mo_occ).kernel()` run identically against `pyscf` and `gdft` by swapping only the imported module.
-- **Upfront validation:** Malformed geometries, spin-parity mismatches, invalid workflow dependencies, or unknown basis sets raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
-- **Fluent modifiers and chaining:** Attach solvation (`.PCM()`, `.ddCOSMO()`, `.SMD()`), dispersion (`.D3()`), relativity (`.x2c()`), or Newton-Raphson convergence (`.newton()`) on any mean-field object, then chain `.Gradients()`, `.Hessian()`, `.MP2()`, `.CCSD()`, `.TDDFT()`, `.NMR()`, `.Polarizability()`, `.optimize()`, or `.scan()`.
-- **Zero-waste state reuse:** Pass converged mean-field objects (`guess=prev_mf`) across rigid/relaxed PES scans and multi-step `Workflow` DAGs so SCF iterations and integrals are never wasted.
-- **ASE and Gaussian interoperability:** Attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object, or execute `.gjf` inputs strictly in memory via `gdft.g16.run(gjf_text)`.
+### Molecules, Integrals, and Mean-Field SCF/DFT
 
 ```python
 import gdft
-from gdft import dft, workflow
 
-mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
-ks = dft.RKS(mol, xc="b3lyp").density_fit().PCM(solvent="water")
+mol = gdft.M(
+    atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+    basis="def2-svp",
+    charge=0,
+    spin=0,
+)
 
-# Single point and properties
-mf = ks.run()
+# Compiled C11 1-electron integrals
+S = mol.intor("int1e_ovlp")
+T = mol.intor("int1e_kin")
+V = mol.intor("int1e_nuc")
+
+# Fluent mean-field modifiers: density fitting, solvation, dispersion, X2C
+mf = mol.RKS(xc="b3lyp").density_fit().ddCOSMO(solvent="water").D3().run()
 print("Energy (Ha):", mf.e_tot)
 print("Dipole (Debye):", mf.dip_moment())
+pop, chg = mf.mulliken_pop()
+```
 
-# Composable Opt + Freq workflow in memory
+### Gradients, Analytic Hessians, and Thermochemistry
+
+```python
+from gdft import hessian
+
+grad = mf.Gradients().kernel()
+hess = mf.Hessian().kernel()
+harm = hessian.thermo.harmonic_analysis(mol, hess)
+thermo = hessian.thermo.thermo(mf, harm["freq_au"], temperature=298.15)
+```
+
+### Post-HF, Excited States, Localization, and Properties
+
+```python
+from gdft import lo
+
+e_mp2 = mol.RHF().run().MP2().kernel()
+e_cc = mol.RHF().run().CCSD().kernel()
+ex = mol.RKS(xc="cam-b3lyp").run().TDDFT(nstates=6).kernel()
+nmr = mf.NMR().kernel()
+boys_mo = lo.Boys(mol, mf.mo_coeff[:, mf.mo_occ > 0]).kernel()
+```
+
+### Composable Workflows and Zero-Waste PES Scans
+
+Pass converged mean-field objects (`guess=prev_mf`) across scan points or compose arbitrary branching DAGs in `gdft.workflow.Workflow` with zero redundant recalculation:
+
+```python
+import numpy as np
+import gdft
+from gdft import dft, workflow
+
+# Rigid PES scan with warm wavefunction reuse across geometries
+prev_mf = None
+energies = []
+for r in np.linspace(0.85, 1.25, 9):
+    m = gdft.M(atom=f"O 0 0 0; H 0 0 {r}; H 0 {r} 0", basis="def2-svp")
+    mf = dft.RKS(m, xc="b3lyp").density_fit().run(guess=prev_mf)
+    energies.append(mf.e_tot)
+    prev_mf = mf
+
+# Multi-step Opt and Freq workflow in memory
+mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
+ks = dft.RKS(mol, xc="b3lyp").density_fit()
 res = workflow.opt_freq(mol, ks)
-print("Harmonic frequencies (cm^-1):", res.steps["freq"].data["freq_cm"])
 ```
 
-## Secondary Front End: Running `g16`
+### Upfront Validation and ASE Integration
 
-`g16` accepts standard Gaussian input files (`.gjf` or `.com`) and produces a Gaussian 16 formatted log file. If Gaussian 16 is also installed on your `PATH`, invoke `./build/g16` explicitly by path.
+- **Strict validation:** Malformed geometries, spin-parity mismatches, unknown bases/functionals, or ill-posed workflows raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
+- **ASE calculator:** Attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object for seamless ASE optimizations, NEB, and MD.
 
-```bash
-# Write water.log next to water.gjf
-./build/g16 water.gjf
+## 2. The Gaussian 16 (`g16`) Interface (Secondary)
 
-# Write to a custom log path
-./build/g16 water.gjf results/water_b3lyp.log
+Run standard `.gjf` / `.com` inputs directly in memory from Python (`gdft.g16.run`) or via the standalone `g16` CLI:
 
-# Stream from standard input to standard output
-./build/g16 < water.gjf > water.log
+```python
+from gdft import g16
+
+res = g16.run(
+    """\
+%NProcShared=8
+#P B3LYP/def2-SVP Opt Freq
+
+Water optimization and frequencies
+
+0 1
+O  0.000000  0.000000  0.117300
+H  0.000000  0.757200 -0.469200
+H  0.000000 -0.757200 -0.469200
+"""
+)
+print(res.e_tot, res.converged)
 ```
 
-`g16` exits with status `0` only when every job step (including multi-step `--Link1--` inputs) terminates normally. If a route requests a method, keyword, or option that would change the physics and is not implemented, `g16` refuses the job loudly with `Error termination` and a nonzero exit code rather than silently dropping the option.
-
-### Controlling Threads and Link 0 Directives
-
-By default, `g16` honors the Link 0 `%NProcShared` (or `%NProc` or `%CPU`) directive in your `.gjf` file. If no Link 0 thread directive is present, it checks `GDFT_NTHREADS`, `OMP_NUM_THREADS`, `SLURM_CPUS_PER_TASK`, and `GAUSS_PDEF`, falling back to available hardware threads.
+Or from the shell:
 
 ```gjf
 %NProcShared=8
 %Chk=water.chk
-#P B3LYP/def2-TZVP SP
+#P B3LYP/def2-TZVP EmpiricalDispersion=GD3BJ SCRF=(SMD,Solvent=Water) Opt Freq
 
-Single-point energy with 8 OpenMP threads
+Water in aqueous SMD continuum with D3(BJ) dispersion
 
 0 1
 O  0.000000  0.000000  0.117300
@@ -91,24 +120,9 @@ H  0.000000  0.757200 -0.469200
 H  0.000000 -0.757200 -0.469200
 ```
 
-Because `gdft` runs all CPU numerics in double precision (`float64`) and manages memory through internal scratch pools and arenas, `%Mem` is accepted for Gaussian compatibility without requiring manual memory sizing.
-
-### Working with Checkpoints
-
-Specify `%Chk=name.chk` in Link 0 to save molecular geometries, basis definitions, MO coefficients, and orbital energies. You can then chain a second step with `--Link1--` using `Geom=Check Guess=Read`, or convert the binary checkpoint to an ASCII formatted checkpoint for visualization tools:
-
 ```bash
-./build/formchk water.chk water.fchk
+./build/g16 water.gjf
 ```
 
-To read from an existing checkpoint without overwriting it, specify `%OldChk=prev.chk` alongside `%Chk=next.chk`.
-
-### Profiling a Run with Perfetto
-
-Every major kernel in `gdft` records lightweight timing spans. Pass `--trace=trace.json` to `g16` to export a Chrome trace-event JSON file covering every stage (integrals, SCF, XC grid, gradients, CPHF, MP2, TD-DFT) across all OpenMP threads:
-
-```bash
-./build/g16 --trace=water_trace.json water.gjf
-```
-
-Open `water_trace.json` in [Perfetto UI](https://ui.perfetto.dev/) to inspect per-thread timelines and stage breakdowns. The trace is still written if a calculation fails, and it does not alter the `.log` file.
+- Link 0 thread directives (`%NProcShared`, `%NProc`, `%CPU`) control OpenMP threads; `%Mem` is accepted for Gaussian compatibility.
+- Unsupported keywords that would change the physics are refused loudly (`Error termination`, nonzero exit code) rather than silently ignored.

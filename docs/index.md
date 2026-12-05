@@ -1,19 +1,10 @@
 # `gdft` Documentation
 
-`gdft` is a fast, composable C11 density-functional and wavefunction quantum chemistry library with a **PySCF-compatible Python API** as its primary interface, alongside an orthogonal C11 API, a Gaussian 16 compatible front end (`g16`), ASE interoperability, and a WebAssembly/WebGPU browser build.
+`gdft` is a fast, composable double-precision C11 quantum chemistry library built around a **PySCF-compatible Python API** as its primary interface, with a **Gaussian 16 compatible front end (`g16`)** and orthogonal C11 API as secondary interfaces.
 
-If you are new to `gdft`, start with the 30-second Python quickstart below or jump straight into the **User Guides**. If you need exact Python and C signatures, `g16` keywords, `IOp` overlays, or internals, head to the **Technical Reference**.
+## Quickstart: Python API (Primary Interface)
 
-## 30-Second Quickstart (Python API)
-
-Configure and compile the C11 library with CMake. If `libcint` and `libxc` are not already installed in `~/.cache/gdft/kernels`, CMake fetches and builds pinned copies into `build/kernels` automatically:
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-```
-
-Run an in-memory geometry optimization and analytic frequency calculation directly from Python using the PySCF-compatible interface (all numerics execute in compiled double-precision C11 with zero disk I/O):
+Every calculation executes in compiled double-precision C11 with upfront input validation and zero disk I/O. Standard PySCF scripts run directly by swapping `pyscf` for `gdft`:
 
 ```python
 import gdft
@@ -23,23 +14,25 @@ mol = gdft.M(
     atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
     basis="def2-svp",
 )
-ks = dft.RKS(mol, xc="b3lyp").density_fit()
 
-# Composable Opt + Freq workflow in memory
-res = workflow.opt_freq(mol, ks)
-print("Optimized energy (Ha):", res.steps["opt"].e_tot)
-print("Harmonic frequencies (cm^-1):", res.steps["freq"].data["freq_cm"])
-
-# Or run standard PySCF-style single-point, gradient, and Hessian calls directly
+# Standard PySCF-style single point, properties, gradient, and analytic Hessian
 mf = mol.RKS(xc="b3lyp").density_fit().run()
+print("Energy (Ha):", mf.e_tot)
+print("Dipole (Debye):", mf.dip_moment())
+
 grad = mf.Gradients().kernel()
 hess = mf.Hessian().kernel()
 harm = hessian.thermo.harmonic_analysis(mol, hess)
+thermo = hessian.thermo.thermo(mf, harm["freq_au"])
+
+# Composable multi-step Opt + Freq workflow in memory
+res = workflow.opt_freq(mol, dft.RKS(mol, xc="b3lyp").density_fit())
+print("Optimized frequencies (cm^-1):", res.steps["freq"].data["freq_cm"])
 ```
 
-### Secondary Front End: Gaussian 16 CLI (`g16`)
+## Secondary Interface: Gaussian 16 (`g16`)
 
-`gdft` also ships a standalone `g16` front end (and `gdft.g16` Python module) for standard `.gjf` inputs:
+`gdft` also runs standard Gaussian 16 `.gjf` inputs — either strictly in memory from Python (`gdft.g16.run(gjf_text)`) or via the standalone `g16` CLI — including `ddCOSMO`/`PCM`/`SMD`, `DF-MP2`/`CCSD(T)`, `TD`/`TDDFT-ris`, `NMR=GIAO`, analytic `VCD`/`ROA`, `G4`/`CBS-QB3`, `DD-SVWN`, `Pop=Dielectric`, and `Pop=Boys`:
 
 ```gjf
 %NProcShared=8
@@ -60,8 +53,8 @@ H  0.000000 -0.757200 -0.469200
 
 ## How This Documentation Is Organized
 
-- **User Guides** lead with the Python API (installation, PySCF-compatible workflows, scans, solvation, excited states, post-HF, and ASE) and also cover the `g16` CLI and custom dielectric/localization methods.
-- **Technical Reference** catalogs the Python and C11 APIs (`ffi/python/gdft/`, `include/gdft.h`), every supported `g16` keyword and `IOp`, the library architecture, performance tuning, and the GPU backend.
+- **User Guides** focus on running science with the **Python API** first (single points, optimizations, frequencies, zero-waste PES scans, composable workflows, post-HF, excited states, solvation, ASE), followed by the **Gaussian 16 (`g16`)** interface and custom dielectric/localization methods.
+- **Technical Reference** covers the Python and C11 APIs, the complete `g16` keyword and `IOp` matrix, building/checkpoints/profiling, library architecture, performance, and GPU backends.
 
 ```{toctree}
 :maxdepth: 2
@@ -79,6 +72,7 @@ guides/advanced-methods
 api
 g16
 custom
+building
 architecture
 performance
 gpu
