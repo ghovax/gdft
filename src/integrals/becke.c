@@ -20,20 +20,32 @@ static inline int gdft_tid(void) {
 
 enum { WIDTH = 64 }; /* points per batch */
 
-/* Multiply the two cell products of one atom pair over a batch and return their largest values. The call with a
- * literal niter lets the step-function iteration unroll, without which the point loop stays scalar. */
+/* Stratmann-Scuseria-Frisch (CPL 257, 213, 1996) compact-support cutoff a = 0.64. */
+static const double _SSF_A = 0.64;
+static const double _SSF_INV_A = 1.5625; /* 1.0 / 0.64 */
+
+/* Multiply the two cell products of one atom pair over a batch using SSF compact-support weights
+ * (exact 0/1 outside |nu| >= 0.64, C^2 smooth across boundaries). */
 __attribute__((always_inline)) static inline void bpair(const double *restrict ra, const double *restrict rb,
     double *restrict ca, double *restrict cb, double inv,
     double adjust, const int64_t niter, double *ta,
     double *tb) {
+    (void)niter;
     double ma = 0.0, mb = 0.0;
     GDFT_SIMD_GCC(omp simd reduction(max : ma, mb))
     for (int p = 0; p < WIDTH; p++) {
         const double confocal = (ra[p] - rb[p]) * inv;
-        double m = confocal + adjust * (1.0 - confocal * confocal);
-#pragma GCC unroll 3
-        for (int64_t it = 0; it < niter; it++)
-            m = m * (1.5 - 0.5 * m * m);
+        const double nu = confocal + adjust * (1.0 - confocal * confocal);
+        double m;
+        if (nu <= -_SSF_A) {
+            m = -1.0;
+        } else if (nu >= _SSF_A) {
+            m = 1.0;
+        } else {
+            const double u = nu * _SSF_INV_A;
+            const double u2 = u * u;
+            m = 0.0625 * u * (35.0 + u2 * (-35.0 + u2 * (21.0 - 5.0 * u2)));
+        }
         ca[p] *= 0.5 - 0.5 * m;
         cb[p] *= 0.5 + 0.5 * m;
         ma = ca[p] > ma ? ca[p] : ma;
@@ -156,30 +168,23 @@ void gdft_becke(const double *pts, const int64_t *own, int64_t npt, const double
     }
 }
 
-/* Scalar Becke step polynomial f_k(nu) and its 1st/2nd derivatives with respect to nu. */
-static inline void becke_poly(double nu, int64_t niter, double *fk, double *dfk, double *d2fk) {
-    double f = nu, df = 1.0, d2f = 0.0;
-    for (int64_t it = 0; it < niter; it++) {
-        const double one_m_f2 = 1.0 - f * f;
-        const double nf = 0.5 * f * (3.0 - f * f);
-        const double ndf = 1.5 * one_m_f2 * df;
-        const double nd2f = 1.5 * one_m_f2 * d2f - 3.0 * f * df * df;
-        f = nf, df = ndf, d2f = nd2f;
-    }
-    *fk = f, *dfk = df, *d2fk = d2f;
-}
-
-/* Double-precision Becke step polynomial for 2nd weight derivatives (avoids float32 1/s^2 cancellation). */
+/* Stratmann-Scuseria-Frisch C^2 compact-support step polynomial and exact 1st/2nd derivatives. */
 static inline void becke_poly_d(double nu, int64_t niter, double *fk, double *dfk, double *d2fk) {
-    double f = nu, df = 1.0, d2f = 0.0;
-    for (int64_t it = 0; it < niter; it++) {
-        const double one_m_f2 = 1.0 - f * f;
-        const double nf = 0.5 * f * (3.0 - f * f);
-        const double ndf = 1.5 * one_m_f2 * df;
-        const double nd2f = 1.5 * one_m_f2 * d2f - 3.0 * f * df * df;
-        f = nf, df = ndf, d2f = nd2f;
+    (void)niter;
+    if (nu <= -_SSF_A) {
+        *fk = -1.0, *dfk = 0.0, *d2fk = 0.0;
+        return;
     }
-    *fk = f, *dfk = df, *d2fk = d2f;
+    if (nu >= _SSF_A) {
+        *fk = 1.0, *dfk = 0.0, *d2fk = 0.0;
+        return;
+    }
+    const double u = nu * _SSF_INV_A;
+    const double u2 = u * u;
+    const double t = 1.0 - u2;
+    *fk = 0.0625 * u * (35.0 + u2 * (-35.0 + u2 * (21.0 - 5.0 * u2)));
+    *dfk = (35.0 / 16.0) * _SSF_INV_A * t * t * t;
+    *d2fk = -(105.0 / 8.0) * _SSF_INV_A * _SSF_INV_A * u * t * t;
 }
 
 static const double _BECKE_R_CUT = 1e-12;
