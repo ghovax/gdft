@@ -1,3 +1,4 @@
+#include "gdft/gdft_gpu.h"
 #include "../../../include/gdft/gdft_pg.h"
 /* RHF/UHF/ROHF and RKS/UKS SCF driver with DF/COSX integrals and DIIS/ADIIS/EDIIS/QC. */
 #include "gdft_linalg.h"
@@ -519,6 +520,22 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *dfb = !job->ref ? (use_cosx ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = { 0 };
     gdft_cosx cosx = { 0 };
+    gdft_gpu_dev *gpu_dev = NULL;
+    gdft_gpu_scf_ws gpu_ws = { 0 };
+    int use_gpu_scf = 0;
+    {
+        const char *ge = getenv("GDFT_GPU");
+        if ((!ge || ge[0] != '0') && !job->ref && dfb && !dctx.pack && !use_cosx && n >= 150 && fs.hyb_lr == 0.0) {
+            if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gpu_dev) == GDFT_GPU_OK && gpu_dev) {
+                if (gdft_gpu_scf_ws_init(gpu_dev, dctx.nfit, n, nel[0] > 0 ? nel[0] : n, dfb, &gpu_ws) == 0)
+                    use_gpu_scf = 1;
+                else {
+                    gdft_gpu_shutdown(gpu_dev);
+                    gpu_dev = NULL;
+                }
+            }
+        }
+    }
     gdft_marij marij = { 0 };
     const int use_marij = (!job->ref && dfb && !dctx.pack && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
         && !gdft_fmm_marij_init(&marij, m.natm, m.xyz_f, NULL, 8) && marij.n_far_pairs > 0);
@@ -666,7 +683,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 memcpy(inc_J, jk_d, (size_t)nn * sizeof(double));
                 inc_steps++;
             } else {
-                if (use_marij && marij_aux_atm && marij_ao_atm)
+                if (use_gpu_scf && (it < 4 || dd_max > 1e-4))
+                    gdft_gpu_scf_ws_jk(&gpu_ws, 0, Dt_d, NULL, 0.0, jk_d, NULL);
+                else if (use_marij && marij_aux_atm && marij_ao_atm)
                     gdft_fmm_marij_coul_apply(&marij, &bl, n, dctx.nfit, dfb, marij_ao_atm, marij_aux_atm, S_d, Dt_d, nthreads, jk_d);
                 else
                     gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
@@ -1594,6 +1613,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         free(marij_aux_atm);
     free(marij_ao_atm);
     gdft_fmm_marij_free(&marij);
+    if (use_gpu_scf)
+        gdft_gpu_scf_ws_free(&gpu_ws);
+    if (gpu_dev)
+        gdft_gpu_shutdown(gpu_dev);
     if (use_cosx) {
         gdft_cosx_free(&cosx);
         gdft_grid_free(&cosx_grid);

@@ -1,3 +1,4 @@
+#include "../../include/gdft/gdft_arena.h"
 /**
  * @file chem.c
  * @brief Device-resident quantum chemistry GPU drivers (DF-J, DF-K, batched DF-tK,
@@ -339,12 +340,11 @@ int gdft_gpu_mp2_e2_f(gdft_gpu_dev *dev, int64_t naux, int64_t nocc, int64_t nvi
     }
 
     /* Single final sync and tiny host reduction in double precision */
+    const gdft_mark mp2_mark = gdft_arena_mark();
     float *h_os = NULL, *h_ss = NULL;
     if (rc == GDFT_GPU_OK) {
-        h_os = (float *)malloc(pair_out_bytes);
-        h_ss = (float *)malloc(pair_out_bytes);
-        if (!h_os || !h_ss)
-            rc = GDFT_GPU_OOM;
+        h_os = (float *)gdft_take(pair_out_bytes);
+        h_ss = (float *)gdft_take(pair_out_bytes);
     }
     uint64_t gpu_ns = 0;
     if (rc == GDFT_GPU_OK) {
@@ -364,8 +364,7 @@ int gdft_gpu_mp2_e2_f(gdft_gpu_dev *dev, int64_t naux, int64_t nocc, int64_t nvi
             tot_ss += (double)h_ss[p];
         }
     }
-    free(h_os);
-    free(h_ss);
+    gdft_arena_free(mp2_mark);
 
     uint64_t dt = gdft_gpu_host_ns() - t0;
     gdft_gpu_prof_record(dev, GDFT_GPU_OP_MP2_E2,
@@ -892,23 +891,23 @@ int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t no
         cap = cnt;
 
     uint64_t t0 = gdft_gpu_host_ns();
-    float *h_eo = (float *)malloc((size_t)nocc * sizeof(float));
-    float *h_ev = (float *)malloc((size_t)nvirt * sizeof(float));
-    float *h_rhs = (float *)malloc((size_t)(cnt * dim) * sizeof(float));
-    float *h_rhs_cur = (float *)malloc((size_t)(cnt * dim) * sizeof(float));
-    float *h_sol = (float *)calloc((size_t)(cnt * dim), sizeof(float));
-    float *h_left = (float *)malloc((size_t)(cnt * dim) * sizeof(float));
-    float *h_scl = (float *)malloc((size_t)dim * sizeof(float));
-    float *h_rhs_scl = (float *)malloc((size_t)cnt * sizeof(float));
-    float *h_basis = (float *)malloc((size_t)(cap * dim) * sizeof(float));
-    float *h_img = (float *)malloc((size_t)(cap * dim) * sizeof(float));
-    float *h_cand = (float *)malloc((size_t)(cnt * dim) * sizeof(float));
-    float *h_coeff = (float *)calloc((size_t)(cnt * cap), sizeof(float));
-    float *h_red_f = (float *)malloc((size_t)(cap * cap) * sizeof(float));
-    float *h_y_f = (float *)malloc((size_t)(cap * cnt) * sizeof(float));
-    /* double arrays for reduced Krylov system solve matching src/drv/hess/cphf.c */
-    double *h_red_d = (double *)malloc((size_t)(cap * cap) * sizeof(double));
-    double *h_y_d = (double *)malloc((size_t)(cap * cnt) * sizeof(double));
+    const gdft_mark cp_mark = gdft_arena_mark();
+    float *h_eo = (float *)gdft_take((size_t)nocc * sizeof(float));
+    float *h_ev = (float *)gdft_take((size_t)nvirt * sizeof(float));
+    float *h_rhs = (float *)gdft_take((size_t)(cnt * dim) * sizeof(float));
+    float *h_rhs_cur = (float *)gdft_take((size_t)(cnt * dim) * sizeof(float));
+    float *h_sol = (float *)gdft_take_zeros((size_t)(cnt * dim) * sizeof(float));
+    float *h_left = (float *)gdft_take((size_t)(cnt * dim) * sizeof(float));
+    float *h_scl = (float *)gdft_take((size_t)dim * sizeof(float));
+    float *h_rhs_scl = (float *)gdft_take((size_t)cnt * sizeof(float));
+    float *h_basis = (float *)gdft_take((size_t)(cap * dim) * sizeof(float));
+    float *h_img = (float *)gdft_take((size_t)(cap * dim) * sizeof(float));
+    float *h_cand = (float *)gdft_take((size_t)(cnt * dim) * sizeof(float));
+    float *h_coeff = (float *)gdft_take_zeros((size_t)(cnt * cap) * sizeof(float));
+    float *h_red_f = (float *)gdft_take((size_t)(cap * cap) * sizeof(float));
+    float *h_y_f = (float *)gdft_take((size_t)(cap * cnt) * sizeof(float));
+    double *h_red_d = (double *)gdft_take((size_t)(cap * cap) * sizeof(double));
+    double *h_y_d = (double *)gdft_take((size_t)(cap * cnt) * sizeof(double));
     gdft_gpu_buf *g_in = NULL, *g_out = NULL, *g_basis = NULL, *g_img = NULL, *g_rhs = NULL, *g_red = NULL,
                  *g_y = NULL;
     int rc = GDFT_GPU_OK;
@@ -1168,22 +1167,7 @@ int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t no
     if (out_max_rel)
         *out_max_rel = max_rel;
 
-    free(h_eo);
-    free(h_ev);
-    free(h_rhs);
-    free(h_rhs_cur);
-    free(h_sol);
-    free(h_left);
-    free(h_scl);
-    free(h_rhs_scl);
-    free(h_basis);
-    free(h_img);
-    free(h_cand);
-    free(h_coeff);
-    free(h_red_f);
-    free(h_y_f);
-    free(h_red_d);
-    free(h_y_d);
+    gdft_arena_free(cp_mark);
     gdft_gpu_free(dev, g_in);
     gdft_gpu_free(dev, g_out);
     gdft_gpu_free(dev, g_basis);
@@ -1211,11 +1195,11 @@ int gdft_gpu_scf_ws_init(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t max
     const int64_t nn = n * n;
     const size_t b_elems = (size_t)naux * (size_t)nn;
     const size_t tmp_elems = (size_t)nn > (size_t)(n * ws->max_occ) ? (size_t)nn : (size_t)(n * ws->max_occ);
-    float *b_f = malloc(b_elems * sizeof(float));
+    const gdft_mark ws_mark = gdft_arena_mark();
+    float *b_f = (float *)gdft_take(b_elems * sizeof(float));
     ws->h_tmp = malloc(tmp_elems * sizeof(float));
-    if (!b_f || !ws->h_tmp) {
-        free(b_f);
-        free(ws->h_tmp);
+    if (!ws->h_tmp) {
+        gdft_arena_free(ws_mark);
         memset(ws, 0, sizeof(*ws));
         return -1;
     }
@@ -1230,7 +1214,7 @@ int gdft_gpu_scf_ws_init(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t max
     if (!rc) rc = gdft_gpu_alloc(dev, scr_elems * sizeof(float), &ws->d_scratch);
     if (!rc)
         rc = gdft_gpu_upload(dev, ws->b_full, b_f, b_elems * sizeof(float));
-    free(b_f);
+    gdft_arena_free(ws_mark);
     if (rc)
         gdft_gpu_scf_ws_free(ws);
     return rc;
@@ -1293,15 +1277,16 @@ int gdft_gpu_cphf_refine_d(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t n
     const int64_t dim = nocc * nvirt, tot = cnt * dim;
     const double eps = tol_fp64 > 0.0 ? tol_fp64 : 1e-10;
     const int lim = max_outer > 0 ? max_outer : 6;
-    double *ax = malloc((size_t)tot * sizeof(double));
-    double *res = malloc((size_t)tot * sizeof(double));
-    float *res_f = malloc((size_t)tot * sizeof(float));
-    float *dx_f = malloc((size_t)tot * sizeof(float));
+    const gdft_mark ref_mark = gdft_arena_mark();
+    double *ax = (double *)gdft_take((size_t)tot * sizeof(double));
+    double *res = (double *)gdft_take((size_t)tot * sizeof(double));
+    float *res_f = (float *)gdft_take((size_t)tot * sizeof(float));
+    float *dx_f = (float *)gdft_take((size_t)tot * sizeof(float));
     gdft_gpu_buf *g_rhs = NULL, *g_dx = NULL;
     int alloc_rc = gdft_gpu_alloc(dev, (size_t)tot * sizeof(float), &g_rhs)
         || gdft_gpu_alloc(dev, (size_t)tot * sizeof(float), &g_dx);
-    if (alloc_rc || !ax || !res || !res_f || !dx_f || !g_rhs || !g_dx) {
-        free(ax); free(res); free(res_f); free(dx_f);
+    if (alloc_rc || !g_rhs || !g_dx) {
+        gdft_arena_free(ref_mark);
         gdft_gpu_free(dev, g_rhs); gdft_gpu_free(dev, g_dx);
         return -1;
     }
@@ -1313,7 +1298,7 @@ int gdft_gpu_cphf_refine_d(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t n
     if (bnorm < 1e-30) {
         if (out_outer_iters) *out_outer_iters = 0;
         if (out_rel_res) *out_rel_res = 0.0;
-        free(ax); free(res); free(res_f); free(dx_f);
+        gdft_arena_free(ref_mark);
         gdft_gpu_free(dev, g_rhs); gdft_gpu_free(dev, g_dx);
         return 0;
     }
@@ -1374,7 +1359,7 @@ int gdft_gpu_cphf_refine_d(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t n
     }
     if (out_outer_iters) *out_outer_iters = outer;
     if (out_rel_res) *out_rel_res = rel;
-    free(ax); free(res); free(res_f); free(dx_f);
+    gdft_arena_free(ref_mark);
     gdft_gpu_free(dev, g_rhs); gdft_gpu_free(dev, g_dx);
     return rc;
 }
