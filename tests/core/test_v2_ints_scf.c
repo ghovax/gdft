@@ -405,6 +405,7 @@ static int dcpscf_g_cb(void *ctx, const double *D_ao, double *G_ao) {
 static void t_dpd_dcpscf(const gdft_blas *bl) {
     /* 5a. DPD D2h (nirr = 8) exact XOR block contraction */
     const int mo_irr[8] = { 0, 1, 2, 3, 0, 1, 2, 3 };
+    const gdft_mark dpd_mk = gdft_arena_mark();
     gdft_dpd_table dpd;
     ASSERT_EQ(gdft_dpd_init(&dpd, 8, 8, 4, mo_irr), 0);
     double A_ov[16], B_ov[16], C_dpd[8];
@@ -415,6 +416,7 @@ static void t_dpd_dcpscf(const gdft_blas *bl) {
     for (int i = 0; i < 16; i++) s_ref += A_ov[i] * B_ov[i];
     ASSERT_NEAR(s_dpd, s_ref, 1e-13);
     gdft_dpd_free(&dpd);
+    gdft_arena_free(dpd_mk);
 
     /* 5b. AO-basis D-CPSCF vs exact canonical MO CPHF (A + B) U = -H_ai */
     const int64_t n = 6, nocc = 2, nvirt = 4, nov = nocc * nvirt;

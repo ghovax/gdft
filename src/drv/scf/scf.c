@@ -537,7 +537,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
     }
     gdft_marij marij = { 0 };
-    const int use_marij = (!job->ref && dfb && !dctx.pack && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
+    const int use_marij = (!job->ref && dfb && !dctx.pack && m.natm >= 200 && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
         && !gdft_fmm_marij_init(&marij, m.natm, m.xyz_f, NULL, 8) && marij.n_far_pairs > 0);
     int64_t *marij_aux_atm = NULL, *marij_ao_atm = NULL;
     if (use_marij && dctx.nfit > 0) {
