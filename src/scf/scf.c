@@ -887,3 +887,87 @@ void gdft_scf_dens_d(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
             dens[j * n + i] = dens[i * n + j];
     }
 }
+
+int gdft_scf_purify_sp2_d(const gdft_blas *blas, int64_t n, int64_t nocc, const double *F_orth,
+    double *P_orth, int max_iter, double tol, int *out_iters) {
+    GDFT_SPAN_FN("scf");
+    GDFT_SPAN_N("n", n);
+    if (!blas || !F_orth || !P_orth || n <= 0 || nocc < 0 || nocc > n)
+        return 1;
+    const int64_t nn = n * n;
+    if (nocc == 0) {
+        memset(P_orth, 0, (size_t)nn * sizeof(double));
+        if (out_iters)
+            *out_iters = 0;
+        return 0;
+    }
+    if (nocc == n) {
+        memset(P_orth, 0, (size_t)nn * sizeof(double));
+        for (int64_t i = 0; i < n; i++)
+            P_orth[i * n + i] = 1.0;
+        if (out_iters)
+            *out_iters = 0;
+        return 0;
+    }
+    double e_min = F_orth[0], e_max = F_orth[0];
+    for (int64_t i = 0; i < n; i++) {
+        const double diag = F_orth[i * n + i];
+        double rad = 0.0;
+        const double *row = F_orth + i * n;
+        for (int64_t j = 0; j < n; j++) {
+            if (j != i)
+                rad += fabs(row[j]);
+        }
+        if (diag - rad < e_min)
+            e_min = diag - rad;
+        if (diag + rad > e_max)
+            e_max = diag + rad;
+    }
+    const double span = e_max - e_min;
+    if (span <= 1e-14)
+        return 1;
+    const double inv_span = 1.0 / span;
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++)
+            P_orth[i * n + j] = -F_orth[i * n + j] * inv_span;
+        P_orth[i * n + i] += e_max * inv_span;
+    }
+    const gdft_mark mark = gdft_arena_mark();
+    double *X2 = gdft_take((size_t)nn * sizeof(double));
+    if (!X2) {
+        gdft_arena_free(mark);
+        return 1;
+    }
+    const int lim = max_iter > 0 ? max_iter : 80;
+    const double eps = tol > 0.0 ? tol : 1e-12;
+    const double target = (double)nocc;
+    int it = 0;
+    for (; it < lim; it++) {
+        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, n, 1.0, P_orth, n, 0.0, X2, n);
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t j = 0; j < i; j++)
+                X2[j * n + i] = X2[i * n + j];
+        double tr = 0.0, err2 = 0.0;
+        for (int64_t i = 0; i < n; i++)
+            tr += P_orth[i * n + i];
+        for (int64_t e = 0; e < nn; e++) {
+            const double d = P_orth[e] - X2[e];
+            err2 += d * d;
+        }
+        const double err = sqrt(err2);
+        if (err < eps && fabs(tr - target) < 1e-9) {
+            it++;
+            break;
+        }
+        if (tr > target) {
+            memcpy(P_orth, X2, (size_t)nn * sizeof(double));
+        } else {
+            for (int64_t e = 0; e < nn; e++)
+                P_orth[e] = 2.0 * P_orth[e] - X2[e];
+        }
+    }
+    gdft_arena_free(mark);
+    if (out_iters)
+        *out_iters = it;
+    return 0;
+}

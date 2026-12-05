@@ -21,6 +21,10 @@ extern "C" {
  */
 void gdft_grp_sum(double *out, int64_t grps, const int64_t *own, const double *rows, int64_t items, int64_t wid);
 
+/* NUMA first-touch parallel buffer initialization matching static OpenMP consumer schedules. */
+void gdft_numa_zero(double *buf, int64_t n, int nthreads);
+void gdft_numa_fill(double *buf, int64_t n, double val, int nthreads);
+
 #ifdef __cplusplus
 }
 #endif
