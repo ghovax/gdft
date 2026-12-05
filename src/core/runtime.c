@@ -735,3 +735,17 @@ void gdft_numa_fill(double *buf, int64_t n, double val, int nthreads) {
     for (int64_t i = 0; i < n; i++)
         buf[i] = val;
 }
+
+void *gdft_numa_alloc_touch(size_t bytes, int nthreads) {
+    if (bytes == 0)
+        bytes = 64;
+    void *ptr = NULL;
+    if (posix_memalign(&ptr, 64, (bytes + 63) & ~(size_t)63) != 0 || !ptr)
+        return NULL;
+    const int64_t nd = (int64_t)(bytes / sizeof(double));
+    if (nd > 0)
+        gdft_numa_zero((double *)ptr, nd, nthreads > 0 ? nthreads : 1);
+    else
+        memset(ptr, 0, bytes);
+    return ptr;
+}
