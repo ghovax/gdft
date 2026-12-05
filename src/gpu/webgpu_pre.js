@@ -332,7 +332,7 @@ function gdftWebgpuWorkerMain() {
                     const lda = cmdU32[pos + 6], ldb = cmdU32[pos + 7], ldc = cmdU32[pos + 8];
                     const aOff = cmdU32[pos + 9], bOff = cmdU32[pos + 10], cOff = cmdU32[pos + 11];
                     dispatch('gdft_dgemm_df64', [getBuf(aId), getBuf(bId), getBuf(cId)],
-                        [m, n, k, lda, ldb, ldc, aOff, bOff, cOff, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+                        [m, n, k, lda, ldb, ldc, aOff, bOff, cOff, 0, 0, 0, 1, 0, 0, 0, 0x3f800000, 0, 0, 0],
                         Math.ceil(n / 32), Math.ceil(m / 32), 1);
                 }
                 pos = end;

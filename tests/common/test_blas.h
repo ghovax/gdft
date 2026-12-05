@@ -76,10 +76,6 @@ static void _dsyrk(int order, int uplo, int trans, int64_t n, int64_t k, double 
     const double *a, int64_t lda, double beta, double *c, int64_t ldc) {
     GDFT_COUNTER("flops", (double)n * (double)n * (double)(k > 0 ? k : 0));
     const int row = order == ROW_MAJOR, t = trans != NO_TRANS, up = uplo == UPPER;
-#ifdef __EMSCRIPTEN__
-    if (row && gdft_webgpu_dgemm && gdft_webgpu_dgemm(t, !t, n, n, k, alpha, a, lda, a, lda, beta, c, ldc))
-        return;
-#endif
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = up ? i : 0; j < (up ? n : i + 1); j++) {
             double s = 0.0;
