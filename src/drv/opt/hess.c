@@ -310,6 +310,45 @@ static void bxf(mdl_t *m, const double *x, const double *dq, double *out) {
     }
     const gdft_mark amark = gdft_arena_mark();
     double *q = gdft_take((size_t)(3 * nq) * sizeof(double)), *tgt = q + nq, *res = tgt + nq;
+    if (m->natm >= GDFT_TRIC_SPARSE_NATM) {
+        double *dx = gdft_take((size_t)dof * sizeof(double));
+        double *h0 = gdft_take((size_t)dof * sizeof(double));
+        memcpy(out, x, (size_t)dof * sizeof(double));
+        gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, x, q, NULL);
+        for (int i = 0; i < nq; i++)
+            tgt[i] = q[i] + dq[i];
+        double last = 1e30;
+        int done = 0;
+        for (int it = 0; it < BXF_ITERS && !done; it++) {
+            gdft_csr B_csr;
+            if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, out, q, &B_csr) != 0)
+                break;
+            q_diff(m, tgt, q, res);
+            if (it)
+                m->bx_int[it - 1] = rms_of(res, nq);
+            gdft_tric_solve_step(&B_csr, out, res, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, dx);
+            gdft_csr_free(&B_csr);
+            for (int i = 0; i < dof; i++)
+                out[i] += dx[i];
+            const double rms = rms_of(dx, dof);
+            m->bx_cart[it] = rms, m->nbx = it + 1;
+            if (it == 0)
+                memcpy(h0, out, (size_t)dof * sizeof(double));
+            done = rms < 1e-6;
+            if (it > 0 && rms > 2.0 * last)
+                break;
+            last = rms;
+        }
+        if (m->nbx) {
+            gdft_ic_bmat_tric(m->ic, &m->tric, nq, m->natm, out, q, NULL);
+            q_diff(m, tgt, q, res);
+            m->bx_int[m->nbx - 1] = rms_of(res, nq);
+        }
+        if (!done && !(last < 1e-4))
+            memcpy(out, h0, (size_t)dof * sizeof(double));
+        gdft_arena_free(amark);
+        return;
+    }
     double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
     double *work = gdft_take((size_t)(3 * dof) * sizeof(double)), *bt = work, *dx = work + dof, *h0 = work + 2 * dof;
     memcpy(out, x, (size_t)dof * sizeof(double));
