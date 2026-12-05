@@ -172,3 +172,32 @@ RHe 2.97
 ```
 
 **What to expect in the log:** `g16` evaluates the dimer, each monomer in the dimer ghost basis, and each monomer in its own basis, reporting `Counterpoise corrected energy` and `BSSE energy`.
+
+## Composable Python Workflows and Zero-Waste PES Scans
+
+Every electronic-structure stage can be composed programmatically in C (`gdft_wf_plan`, `gdft_exec_workflow`) or Python (`gdft.workflow.Workflow`) with automatic in-memory geometry and wavefunction handoff.
+
+- Branching DAG workflows: optimize a geometry once and fan out harmonic frequencies, MP2, CCSD(T), TDDFT, and NMR from the converged structure without writing checkpoint files to disk.
+- Custom PES scans with zero-waste state reuse: pass `guess=prev_mf` into `mf.kernel(guess=prev_mf)` or `Optimizer.kernel(guess=prev_mf)` to carry the converged density matrix from scan point `k` into point `k + 1`.
+- Built-in internal-coordinate scans: use `geomopt.Scan(mf, [geomopt.bond_scan_mod(0, 1, nsteps=5, step_bohr=0.1)], relaxed=True)` for rigid or relaxed bond, angle, and dihedral scans.
+
+```python
+from gdft import gto, scf, workflow
+
+mol = gto.M(atom="H 0 0 0; H 0 0 0.85", basis="def2-svp")
+hf = scf.RHF(mol)
+res = (
+    workflow.Workflow(mol, default_scf=hf)
+    .add_opt("opt")
+    .add_hess("freq", depends_on="opt")
+    .add_mp2("mp2", depends_on="opt")
+    .run()
+)
+
+prev = None
+for r_ang in (0.72, 0.74, 0.76, 0.78):
+    m = gto.M(atom=f"H 0 0 0; H 0 0 {r_ang}", basis="def2-svp")
+    mf = scf.RHF(m)
+    mf.kernel(guess=prev)
+    prev = mf
+```

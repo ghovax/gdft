@@ -111,3 +111,66 @@ gdft_trc_free();
 - `gdft_boys_localize`, `gdft_boys_mulliken_pop`, and `gdft_boys_assign_bonds` provide Foster-Boys orbital localization with exact monotone 2x2 Jacobi sweeps and Mulliken bond/lone-pair center assignment.
 - `gdft_coupling_dipro` and `gdft_coupling_prune` compute fragment electronic coupling and charge-transfer integrals (`H`, `S`, pairwise Valeev-Bredas `J_eff`, and full Lowdin `S^(-1/2) H S^(-1/2)`) with optional H-cap removal for covalently linked fragments.
 - `gdft_gmo_overlap`, `gdft_gmo_orthonorm`, `gdft_gmo_proj_add`, `gdft_gmo_find_group_lmos`, `gdft_gmo_nn_intra`, and `gdft_gmo_nn_inter` implement Generalized Molecular Orbitals (GMO) fragment orthonormalization, Huzinaga-Cantu level-shift projection matrices, group LMO assignment, and nuclear repulsion kernels.
+
+## Orthogonal Composable C API (`include/gdft/gdft_api.h`)
+
+The high-level composable C API avoids monolithic configuration objects by splitting molecular geometry, mean-field settings, downstream electronic-structure methods, and multi-step workflows into orthogonal value types and handles.
+
+- Molecular specification: `gdft_mol_spec` mirrors `pyscf.gto.Mole` (atomic numbers, bohr coordinates, charge, `spin = 2S`, spherical or Cartesian shells, basis set, optional ECP, ghost atoms, point charges, and periodic lattice vectors).
+- Mean-field configuration and state: `gdft_scf_cfg` configures `RHF`, `UHF`, `ROHF`, `RKS`, `UKS`, or `ROKS` with optional density fitting, COSX, X2C or DKH2, D3 or D3BJ dispersion, and IEFPCM, CPCM, ddCOSMO, or SMD solvation; `gdft_mf_res` returns orbital energies, MO coefficients, occupations, densities, Mulliken charges, dipole moments, and an in-memory `gdft_ckpt` handle for zero-disk handoff.
+- Downstream methods: `gdft_grad_cfg` and `gdft_grad_res`, `gdft_hess_cfg` and `gdft_hess_res` (including pure C11 harmonic frequencies, IR intensities, normal modes, ZPE, and thermochemistry), `gdft_mp2_cfg` and `gdft_mp2_res`, `gdft_cc_cfg` and `gdft_cc_res` (CCSD, CCSD(T), EOM-CCSD, CISD, QCISD, MP3, MP4), `gdft_td_cfg` and `gdft_td_res` (TDA and TDDFT), `gdft_cas_cfg` and `gdft_cas_res` (CASSCF and MRCI), `gdft_opt_cfg` and `gdft_opt_res` (minimum and transition state), `gdft_irc_cfg` and `gdft_irc_res`, `gdft_scan_cfg` and `gdft_scan_res`, `gdft_stab_cfg` and `gdft_stab_res`, and `gdft_prop_cfg` and `gdft_prop_res`.
+- Batteries-included execution: `app/g16/api_exec.c` (declared in `app/g16/g16.h`) provides `gdft_exec_scf`, `gdft_exec_grad`, `gdft_exec_hess`, `gdft_exec_mp2`, `gdft_exec_cc`, `gdft_exec_td`, `gdft_exec_cas`, `gdft_exec_opt`, `gdft_exec_irc`, `gdft_exec_scan`, `gdft_exec_stab`, `gdft_exec_prop`, and `gdft_exec_workflow`, together with deterministic table queries `gdft_basis_exists`, `gdft_func_exists`, and `gdft_solvent_exists`.
+- Resource lifecycle: every result struct has a dedicated cleanup function (`gdft_mf_res_free`, `gdft_hess_res_free`, `gdft_wf_res_free`, and peers in `src/drv/api.c`).
+
+```c
+gdft_mol_spec mol = { .natm = 2, .z = h2_z, .xyz = h2_xyz, .basis = "def2-svp" };
+gdft_scf_cfg scf;
+gdft_scf_cfg_default(&scf);
+gdft_hess_cfg hcfg;
+gdft_hess_cfg_default(&hcfg);
+
+gdft_wf_step steps[2] = {
+    { .id = "opt", .kind = GDFT_STEP_OPT, .depends_on = GDFT_DEP_NONE, .pass_geom = 1, .pass_wfn = 1 },
+    { .id = "freq", .kind = GDFT_STEP_HESS, .depends_on = 0, .pass_geom = 1, .pass_wfn = 1, .hess = &hcfg },
+};
+gdft_wf_plan plan = { .mol = &mol, .default_scf = &scf, .steps = steps, .nsteps = 2 };
+gdft_wf_res out = { 0 };
+gdft_diag diag = { 0 };
+if (gdft_exec_workflow(&plan, &out, &diag) == GDFT_OK) {
+    /* use out.steps[1].hess.freq_cm and out.final_xyz */
+}
+gdft_wf_res_free(&out);
+```
+
+## Upfront Validation and Error Codes (`src/drv/api.c`)
+
+Every public validator (`gdft_validate_mol`, `gdft_validate_scf`, `gdft_validate_grad`, `gdft_validate_hess`, `gdft_validate_mp2`, `gdft_validate_cc`, `gdft_validate_td`, `gdft_validate_cas`, `gdft_validate_opt`, `gdft_validate_irc`, `gdft_validate_scan`, `gdft_validate_prop`, `gdft_validate_job`, and `gdft_validate_workflow`) runs deterministically before allocation or solver execution and populates `gdft_diag` with an exact `gdft_err_code`, field name, and message.
+
+- Geometry checks: rejects empty atom lists (`GDFT_ERR_GEOM_EMPTY`), invalid atomic numbers outside 1 to 118 (`GDFT_ERR_ATOM_Z`), non-finite coordinates (`GDFT_ERR_GEOM_NONFINITE`), and overlapping atoms closer than `GDFT_ATOM_MIN_DIST_BOHR` (`GDFT_ERR_GEOM_OVERLAP`).
+- Electronic structure checks: rejects non-positive electron counts, `spin > nelec`, and incompatible electron-spin parity (`GDFT_ERR_CHARGE_SPIN`), unknown basis sets (`GDFT_ERR_BASIS`), unknown XC functionals (`GDFT_ERR_FUNC`), and unknown solvents or dielectric constants at or below 1.0 (`GDFT_ERR_SOLVENT`).
+- Compatibility checks: rejects restricted closed-shell `RHF` or `RKS` on open-shell molecules, non-HF XC functionals on HF methods, MP2 or CC on DFT references (`GDFT_ERR_METHOD_COMPAT`), frozen-core counts at or above occupied orbitals, invalid CASSCF active-space bounds (`GDFT_ERR_POSTHF_BOUNDS`), and IRC without an upstream transition-state optimization or initial Hessian (`GDFT_ERR_WORKFLOW`).
+- Workflow DAG checks: rejects empty plans, duplicate or empty step IDs, out-of-range dependencies, cyclic dependency graphs, and missing SCF configurations before executing any step.
+
+## PySCF-Mirrored Python API (`ffi/python/gdft/`)
+
+The Python package generated from `ffi/python/gdft/_gen.py` and `ffi/python/gdft/_ffi.py` mirrors PySCF conventions while executing all numerical loops in compiled C11 kernels with zero disk I/O.
+
+- Molecular specification: `ffi/python/gdft/gto.py` provides `gto.M(...)` and `gto.Mole` with PySCF atom formats, `atom_coords()`, `atom_charges()`, `energy_nuc()`, `set_geom_()`, and upfront C validation raising `GDFTValidationError` (a `ValueError` subclass).
+- Mean-field and DFT: `ffi/python/gdft/scf.py` (`RHF`, `UHF`, `ROHF`, `SCF`) and `ffi/python/gdft/dft.py` (`RKS`, `UKS`, `ROKS`, `Grids`) support fluent chaining (`density_fit()`, `newton()`, `x2c()`, `dkh2()`, `PCM()`, `DDCOSMO()`, `CPCM()`, `SMD()`, `dispersion()`), `kernel()`, `make_rdm1()`, `dip_moment()`, `mulliken_pop()`, `stability()`, and `as_scanner()`.
+- Derivatives, correlated methods, and excited states: `ffi/python/gdft/grad.py`, `ffi/python/gdft/hessian.py` (with `hessian.thermo`), `ffi/python/gdft/mp.py`, `ffi/python/gdft/cc.py` (`CCSD`, `ccsd_t()`, `eomee_ccsd_singlet()`), `ffi/python/gdft/tdscf.py` (`TDA`, `TDHF`, `TDDFT`), `ffi/python/gdft/mcscf.py` (`CASSCF`, `MRCI`), and `ffi/python/gdft/prop.py` (`NMR`, `Properties`).
+- Geometry optimization, workflows, G16, and ASE: `ffi/python/gdft/geomopt.py` (`optimize`, `Optimizer`, `IRC`, `Scan`, `bond_scan_mod`, `angle_scan_mod`, `dihedral_scan_mod`), `ffi/python/gdft/workflow.py` (`Workflow`, `opt_freq`), `ffi/python/gdft/g16.py` (`parse`, `run`, `eval_mem`, `to_mol`), and `ffi/python/gdft/ase.py` (`GDFTCalculator`).
+- Zero-waste state reuse: `mf.kernel(guess=prev_mf)` and `Optimizer.kernel(guess=prev_mf)` pass in-memory `gdft_ckpt` and carried `gdft_warm` densities directly into `gdft_exec_scf` and `gdft_exec_opt`, eliminating cold-start SCF overhead across custom PES scans and chained workflows.
+
+```python
+from gdft import dft, gto, scf, workflow
+
+mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
+mf = scf.RHF(mol).density_fit().run()
+grad = mf.nuc_grad_method().kernel()
+mp2 = mf.MP2().run()
+cc = mf.CCSD().run()
+e_t = cc.ccsd_t()
+
+ks = dft.RKS(mol, xc="b3lyp").PCM(solvent="water").dispersion("d3bj")
+res = workflow.Workflow(mol, default_scf=ks).add_opt("opt").add_hess("freq").run()
+```
