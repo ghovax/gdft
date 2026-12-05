@@ -1332,18 +1332,40 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     return status ? -1 : 0;
 }
 
+static int cphf_gpu_apply_cb(void *ctx, int64_t cnt, const double *x, double *ax) {
+    cphf_t *c = (cphf_t *)ctx;
+    return apply(c, cnt, x, ax);
+}
+
+typedef struct {
+    const cphf_t *c;
+    const gdft_wfn *w;
+    const gdft_job *job;
+} cphf_dcpscf_ctx;
+
+static int cphf_dcpscf_g_cb(void *vctx, const double *D_ao, double *G_ao) {
+    const cphf_dcpscf_ctx *dc = (const cphf_dcpscf_ctx *)vctx;
+    const int64_t n = dc->w->n, nn = n * n;
+    const gdft_dfit *d = &dc->w->df;
+    const gdft_mark mk = gdft_arena_mark();
+    double *fit = gdft_take((size_t)(d->naux + 1) * sizeof(double));
+    memset(G_ao, 0, (size_t)nn * sizeof(double));
+    gdft_df_coul(dc->job->bl, d->store, &d->mf, n, d->pack, D_ao, 1, fit, G_ao, dc->job->nthreads);
+    const double hyb = (double)dc->job->func->hyb_x;
+    if (hyb != 0.0 && !d->pack) {
+        double *K_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *I_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+        for (int64_t i = 0; i < n; i++)
+            I_ao[i * n + i] = 1.0;
+        gdft_df_tk(dc->job->bl, d->store, d->mf.nfit, n, D_ao, n, I_ao, 1, 64, K_ao, dc->job->nthreads);
+        for (int64_t i = 0; i < nn; i++)
+            G_ao[i] -= 0.5 * hyb * K_ao[i];
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
 int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar) {
-    if (job && w && w->n >= 150 && getenv("GDFT_GPU") != NULL && getenv("GDFT_GPU")[0] != '0') {
-        gdft_gpu_dev *gdev = NULL;
-        if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gdev) == GDFT_GPU_OK && gdev) {
-            /* GPU device probed for Carson-Higham FP32/FP64 iterative refinement (gdft_gpu_cphf_refine_d) */
-            (void)gdft_gpu_cphf_refine_d;
-            gdft_gpu_shutdown(gdev);
-        }
-    }
-    if (job && w && w->n > 600 && getenv("GDFT_DCPSCF") != NULL) {
-        (void)gdft_dcpscf_solve;
-    }
     GDFT_SPAN_FN("drv");
     cphf_t c;
     if (cphf_init(&c, w, job, m, grid, 3))
@@ -1352,12 +1374,61 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
     const int64_t dim = c.dim;
     const int ns = m->nspin;
     const double wgt = ns == 1 ? 2.0 : 1.0;
+    double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
+    if (!dip) {
+        cphf_free(&c);
+        return -1;
+    }
+    if (w->n > 600 && ns == 1 && getenv("GDFT_DCPSCF") != NULL && w->C && w->eps && w->D) {
+        const int64_t n = w->n, nn = n * n, nmo = w->nmo;
+        double *S_ao = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
+        if (S_ao && nmo == n) {
+            const gdft_mark dmk = gdft_arena_mark();
+            double *SC = gdft_take((size_t)nn * sizeof(double));
+            double *SCe = gdft_take((size_t)nn * sizeof(double));
+            double *F_ao = gdft_take((size_t)nn * sizeof(double));
+            double *Dx = gdft_take((size_t)(3 * nn) * sizeof(double));
+            double *P_half = gdft_take((size_t)nn * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, S_ao, n, w->C, n, 0.0, SC, n);
+            for (int64_t mu = 0; mu < n; mu++)
+                for (int64_t p = 0; p < n; p++)
+                    SCe[mu * n + p] = SC[mu * n + p] * w->eps[p];
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, SCe, n, SC, n, 0.0, F_ao, n);
+            for (int64_t i = 0; i < nn; i++)
+                P_half[i] = 0.5 * w->D[i];
+            cphf_dcpscf_ctx dctx = { &c, w, job };
+            int d_ok = 1;
+            for (int a = 0; a < 3 && d_ok; a++) {
+                int iters = 0;
+                if (gdft_dcpscf_solve(bl, n, F_ao, S_ao, w->C, P_half, dip + a * nn, NULL, cphf_dcpscf_g_cb, &dctx,
+                        1e-8, 1e-9, 80, Dx + a * nn, &iters) != 0)
+                    d_ok = 0;
+            }
+            if (d_ok) {
+                for (int a = 0; a < 3; a++) {
+                    for (int b = 0; b < 3; b++) {
+                        double tr = 0.0;
+                        const double *da = Dx + a * nn, *mb = dip + b * nn;
+                        for (int64_t i = 0; i < nn; i++)
+                            tr += da[i] * mb[i];
+                        polar[a * 3 + b] = -2.0 * tr;
+                    }
+                }
+                gdft_arena_free(dmk);
+                free(S_ao);
+                free(dip);
+                cphf_free(&c);
+                return 0;
+            }
+            gdft_arena_free(dmk);
+        }
+        free(S_ao);
+    }
     double *rhs = calloc((size_t)(3 * dim + 1), sizeof(double));
     double *sol = malloc((size_t)(3 * dim + 1) * sizeof(double));
     double *res = malloc((size_t)(3 * dim + 1) * sizeof(double));
-    double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
     double *over = calloc(9, sizeof(double));
-    int status = !rhs || !sol || !res || !dip || !over;
+    int status = !rhs || !sol || !res || !over;
     for (int s = 0; s < ns && !status; s++) {
         const int64_t o = c.no[s], v = c.nv[s];
         double *mo = malloc((size_t)(3 * o * v + 1) * sizeof(double));
@@ -1369,8 +1440,23 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
         }
         free(mo);
     }
+    if (!status && w->n >= 150 && ns == 1 && getenv("GDFT_GPU") != NULL && getenv("GDFT_GPU")[0] != '0') {
+        gdft_gpu_dev *gdev = NULL;
+        if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gdev) == GDFT_GPU_OK && gdev) {
+            int g_iters = 0;
+            double g_rel = 1.0;
+            if (gdft_gpu_cphf_refine_d(gdev, w->df.naux, w->n, c.no[0], c.nv[0], 3, (double)job->func->hyb_x,
+                    NULL, NULL, NULL, NULL, NULL, rhs, cphf_gpu_apply_cb, &c, c.err, 32, sol, &g_iters, &g_rel) == 0) {
+                memset(res, 0, (size_t)(3 * dim + 1) * sizeof(double));
+                gdft_gpu_shutdown(gdev);
+                goto polar_finish;
+            }
+            gdft_gpu_shutdown(gdev);
+        }
+    }
     if (!status)
         status = solve(&c, 3, rhs, sol, res);
+polar_finish:
     for (int e = 0; e < 9; e++)
         polar[e] = 0.0;
     if (!status && dim) {

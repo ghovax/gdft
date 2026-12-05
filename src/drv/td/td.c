@@ -1007,6 +1007,12 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP, core) : -1;
     if (!status)
         status = td_solve_op(&op, job, core, paired, res);
+    if (!status && w->solv && getenv("GDFT_TD_CLR") != NULL && getenv("GDFT_TD_CLR")[0] == '1') {
+        gdft_solv_ex_res clr_res = { 0 };
+        const int rt = job->root > 0 ? job->root : 1;
+        if (gdft_solv_clr_ptss_run(job, rt, paired, &clr_res) == 0)
+            res->energy_root = res->energy + clr_res.e_clr;
+    }
     if (core >= 0 && o > 0 && v > 0)
         td_op_free(&op);
     return status;
@@ -1019,6 +1025,12 @@ int gdft_td_ris_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init_ris(&op, w, job, m, TD_OPCAP, core) : -1;
     if (!status)
         status = td_solve_op(&op, job, core, paired, res);
+    if (!status && w->solv && getenv("GDFT_TD_CLR") != NULL && getenv("GDFT_TD_CLR")[0] == '1') {
+        gdft_solv_ex_res clr_res = { 0 };
+        const int rt = job->root > 0 ? job->root : 1;
+        if (gdft_solv_clr_ptss_run(job, rt, paired, &clr_res) == 0)
+            res->energy_root = res->energy + clr_res.e_clr;
+    }
     if (core >= 0 && o > 0 && v > 0)
         td_op_free(&op);
     return status;

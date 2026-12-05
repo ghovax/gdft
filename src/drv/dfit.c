@@ -204,14 +204,26 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             for (int64_t i = 0; i < n; i++)
                 diag_e[i * n + i] = 1.0;
             int64_t nenr = 0, npiv = 0;
-            (void)gdft_cd_enrich(job->bl, n, kept, store, diag_e, 1e-6, &nenr, NULL);
-            if (nenr > 0 && mf.rm12 && naux <= 256) {
+            int64_t *piv_e = gdft_take((size_t)(n * n) * sizeof(int64_t));
+            if (gdft_cd_enrich(job->bl, n, kept, store, diag_e, 1e-6, &nenr, piv_e) == 0 && nenr > 0 && mf.rm12
+                && naux <= 256) {
                 int64_t *piv = gdft_take((size_t)naux * sizeof(int64_t));
-                double *chol = gdft_take((size_t)(naux * 16) * sizeof(double));
-                (void)gdft_cd_twostep(mf.rm12, naux, 1e-6, naux < 16 ? naux : 16, piv, chol, &npiv);
+                const int64_t max_r = naux < 16 ? naux : 16;
+                double *chol = gdft_take((size_t)(naux * max_r) * sizeof(double));
+                if (gdft_cd_twostep(mf.rm12, naux, 1e-6, max_r, piv, chol, &npiv) == 0 && npiv > 0 && npiv < kept)
+                    kept = npiv;
             }
-            (void)gdft_metfac_atten_init;
             gdft_arena_free(cdm);
+        }
+        if (store && kept > 0 && mf.rm12 && getenv("GDFT_DF_ATTEN") != NULL) {
+            const double omega_att = atof(getenv("GDFT_DF_ATTEN"));
+            if (omega_att > 0.0) {
+                gdft_metfac mf_att = { 0 };
+                if (gdft_metfac_atten_init(job->bl, naux, omega_att, mf.rm12, metric_tol, &mf_att) == 0) {
+                    gdft_metfac_free(&mf);
+                    mf = mf_att;
+                }
+            }
         }
         /* Cache moderate-sized DF tensors (<= 256 MiB) for instant reuse across Opt Freq / Link1 / Counterpoise */
         const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
