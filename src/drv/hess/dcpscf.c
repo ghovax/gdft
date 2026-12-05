@@ -1,0 +1,183 @@
+/* Linear-scaling AO-basis idempotent density-matrix CPHF/CPKS (D-CPSCF) solver (N25/L11).
+ * Solves for the perturbed AO density matrix D^(x) = P D^(x) (I-P) + (I-P) D^(x) P - P S^(x) P
+ * directly in the orthogonalized / BCSR AO tangent space via preconditioned conjugate gradients
+ * with exact 2-electron response G[D^(x)]. */
+#include "../../../include/gdft/gdft_bcsr.h"
+#include "../../../include/gdft/gdft_arena.h"
+#include "../../../include/gdft/gdft_trc.h"
+#include <math.h>
+#include <string.h>
+
+/* Project symmetric matrix M onto the idempotency tangent space: P_ov(M) = P * M * Q + Q * M * P,
+ * where P^2 = P and Q = I - P in the orthogonalized AO basis. */
+static void proj_tangent(const gdft_blas *bl, int64_t n, const double *P, const double *Q, const double *M,
+    double *T1, double *out) {
+    /* T1 = P * M, out = T1 * Q */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, P, n, M, n, 0.0, T1, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, Q, n, 0.0, out, n);
+    /* out += (P * M * Q)^T = Q * M * P (since P, Q, M are symmetric) */
+    for (int64_t i = 0; i < n; i++) {
+        out[i * n + i] *= 2.0;
+        for (int64_t j = i + 1; j < n; j++) {
+            const double s = out[i * n + j] + out[j * n + i];
+            out[i * n + j] = out[j * n + i] = s;
+        }
+    }
+}
+
+/* Apply the exact SPD D-CPSCF linear operator L[D_o] in the orthogonalized tangent space:
+ * L[D_o] = P_ov( Q*F_o*D_o*P - Q*D_o*F_o*P + P*D_o*F_o*Q - P*F_o*D_o*Q + X^T G[X D_o X^T] X ). */
+static int dcpscf_apply(const gdft_blas *bl, int64_t n, const double *F_o, const double *P_o, const double *Q_o,
+    const double *X, gdft_dcpscf_g_fn g_fn, void *g_ctx, const double *D_o, double *L_o,
+    double *T1, double *T2, double *D_ao, double *G_ao) {
+    const size_t nn = (size_t)(n * n);
+    /* 1-electron Liouvillian on tangent space:
+     * T1 = F_o * D_o, T2 = Q_o * T1 * P_o - Q_o * (D_o * F_o) * P_o + sym */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, F_o, n, D_o, n, 0.0, T1, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, D_o, n, F_o, n, 0.0, T2, n);
+    /* Form C = F_o * D_o - D_o * F_o (antisymmetric), then Q_o * C * P_o - P_o * C * Q_o (symmetric!) */
+    for (size_t q = 0; q < nn; q++)
+        T1[q] -= T2[q];
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, Q_o, n, T1, n, 0.0, T2, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T2, n, P_o, n, 0.0, L_o, n);
+    for (int64_t i = 0; i < n; i++) {
+        L_o[i * n + i] *= 2.0;
+        for (int64_t j = i + 1; j < n; j++) {
+            const double s = L_o[i * n + j] + L_o[j * n + i];
+            L_o[i * n + j] = L_o[j * n + i] = s;
+        }
+    }
+
+    /* 2-electron response: G_o = X^T G[X D_o X^T] X, projected onto tangent space */
+    if (g_fn) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, X, n, D_o, n, 0.0, T1, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, T1, n, X, n, 0.0, D_ao, n);
+        memset(G_ao, 0, nn * sizeof(double));
+        if (g_fn(g_ctx, D_ao, G_ao) != 0)
+            return -1;
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X, n, G_ao, n, 0.0, T1, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, X, n, 0.0, T2, n);
+        proj_tangent(bl, n, P_o, Q_o, T2, T1, G_ao);
+        for (size_t q = 0; q < nn; q++)
+            L_o[q] += G_ao[q];
+    }
+    return 0;
+}
+
+int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F_ao, const double *restrict S_ao,
+    const double *restrict X_orth, const double *restrict P_ao, const double *restrict Hx_ao,
+    const double *restrict Sx_ao, gdft_dcpscf_g_fn g_fn, void *g_ctx, double tau_blk, double tol, int max_iter,
+    double *restrict Dx_ao, int *iters_out) {
+    GDFT_SPAN_FN("cphf");
+    (void)tau_blk;
+    if (!blas || !F_ao || !S_ao || !X_orth || !P_ao || !Hx_ao || !Dx_ao || n <= 0)
+        return -1;
+    const int lim = max_iter > 0 ? max_iter : 80;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    const size_t nn = (size_t)(n * n);
+    const gdft_mark mark = gdft_arena_mark();
+
+    double *F_o = gdft_take(nn * sizeof(double));
+    double *P_o = gdft_take(nn * sizeof(double));
+    double *Q_o = gdft_take(nn * sizeof(double));
+    double *RHS_o = gdft_take(nn * sizeof(double));
+    double *D_oo = gdft_take_zeros(nn * sizeof(double));
+    double *T1 = gdft_take(nn * sizeof(double));
+    double *T2 = gdft_take(nn * sizeof(double));
+    double *D_ao = gdft_take(nn * sizeof(double));
+    double *G_ao = gdft_take(nn * sizeof(double));
+
+    /* Transform F_o = X^T F X, P_o = X^T (S P S) X, Q_o = I - P_o */
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X_orth, n, F_ao, n, 0.0, T1, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, X_orth, n, 0.0, F_o, n);
+
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, S_ao, n, P_ao, n, 0.0, T1, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, S_ao, n, 0.0, T2, n);
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X_orth, n, T2, n, 0.0, T1, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, X_orth, n, 0.0, P_o, n);
+
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++)
+            Q_o[i * n + j] = (i == j ? 1.0 : 0.0) - P_o[i * n + j];
+
+    /* Build effective perturbation H_eff = Hx_ao + (overlap Pulay terms if Sx_ao != NULL) */
+    double *Heff_ao = gdft_take(nn * sizeof(double));
+    memcpy(Heff_ao, Hx_ao, nn * sizeof(double));
+    if (Sx_ao) {
+        /* D_oo = -P * Sx * P */
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -1.0, P_ao, n, Sx_ao, n, 0.0, T1, n);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, P_ao, n, 0.0, D_oo, n);
+        if (g_fn) {
+            memset(G_ao, 0, nn * sizeof(double));
+            if (g_fn(g_ctx, D_oo, G_ao) != 0) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+            for (size_t q = 0; q < nn; q++)
+                Heff_ao[q] += G_ao[q];
+        }
+        /* Pulay RHS term: -0.5 * (Sx * P * F + F * P * Sx) in AO (becomes -eps_i Sx_ai in MO!) */
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, Sx_ao, n, P_ao, n, 0.0, T1, n);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -1.0, T1, n, F_ao, n, 1.0, Heff_ao, n);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, F_ao, n, P_ao, n, 0.0, T1, n);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -1.0, T1, n, Sx_ao, n, 1.0, Heff_ao, n);
+    }
+
+    /* RHS_o = -P_ov(X^T Heff_ao X) */
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X_orth, n, Heff_ao, n, 0.0, T1, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, X_orth, n, 0.0, T2, n);
+    proj_tangent(blas, n, P_o, Q_o, T2, T1, RHS_o);
+    for (size_t q = 0; q < nn; q++)
+        RHS_o[q] = -RHS_o[q];
+
+    /* Conjugate Gradient on SPD tangent-space operator L[D_o] = RHS_o */
+    double *D_o = gdft_take_zeros(nn * sizeof(double));
+    double *R = gdft_take(nn * sizeof(double));
+    double *Pdir = gdft_take(nn * sizeof(double));
+    double *Ap = gdft_take(nn * sizeof(double));
+    memcpy(R, RHS_o, nn * sizeof(double));
+    memcpy(Pdir, R, nn * sizeof(double));
+
+    double rr = 0.0;
+    for (size_t q = 0; q < nn; q++)
+        rr += R[q] * R[q];
+    const double rhs_norm = sqrt(rr);
+
+    int it = 0;
+    for (it = 0; it < lim && sqrt(rr) > eps * (1.0 + rhs_norm); it++) {
+        if (dcpscf_apply(blas, n, F_o, P_o, Q_o, X_orth, g_fn, g_ctx, Pdir, Ap, T1, T2, D_ao, G_ao) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        double pAp = 0.0;
+        for (size_t q = 0; q < nn; q++)
+            pAp += Pdir[q] * Ap[q];
+        if (fabs(pAp) < 1e-30)
+            break;
+        const double alpha = rr / pAp;
+        double rr_new = 0.0;
+        for (size_t q = 0; q < nn; q++) {
+            D_o[q] += alpha * Pdir[q];
+            R[q] -= alpha * Ap[q];
+            rr_new += R[q] * R[q];
+        }
+        if (sqrt(rr_new) <= eps * (1.0 + rhs_norm)) {
+            it++;
+            break;
+        }
+        const double beta = rr_new / rr;
+        for (size_t q = 0; q < nn; q++)
+            Pdir[q] = R[q] + beta * Pdir[q];
+        rr = rr_new;
+    }
+
+    /* Back-transform Dx_ao = X D_o X^T + D_oo */
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, X_orth, n, D_o, n, 0.0, T1, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, T1, n, X_orth, n, 0.0, Dx_ao, n);
+    for (size_t q = 0; q < nn; q++)
+        Dx_ao[q] += D_oo[q];
+    if (iters_out)
+        *iters_out = it;
+    gdft_arena_free(mark);
+    return 0;
+}
