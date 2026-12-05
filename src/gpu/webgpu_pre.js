@@ -103,7 +103,7 @@ function gdftWebgpuWorkerMain() {
             if (errs.length) {
                 throw new Error('WGSL compile error: ' + errs.map((e) => 'L' + e.lineNum + ': ' + e.message).join('; '));
             }
-            const eager = ['gdft_sgemm_tiled', 'gdft_sgemm_vec4'];
+            const eager = ['gdft_sgemm_tiled', 'gdft_sgemm_vec4', 'gdft_dgemm_df64'];
             const built = await Promise.all(eager.map((entryPoint) =>
                 device.createComputePipelineAsync({ layout: 'auto', compute: { module: shaderMod, entryPoint } })
             ));
@@ -326,6 +326,14 @@ function gdftWebgpuWorkerMain() {
                     const n = cmdU32[pos + 3], k = cmdU32[pos + 4], alphaU = cmdU32[pos + 5];
                     const nt = (n + 3) >>> 2;
                     dispatch('gdft_sym_dot_rows', [getBuf(aId), getBuf(bId), getBuf(oId)], [n, k, alphaU, 0], (nt * (nt + 1)) / 2, 1, 1);
+                } else if (op === 13) {
+                    const aId = cmdU32[pos], bId = cmdU32[pos + 1], cId = cmdU32[pos + 2];
+                    const m = cmdU32[pos + 3], n = cmdU32[pos + 4], k = cmdU32[pos + 5];
+                    const lda = cmdU32[pos + 6], ldb = cmdU32[pos + 7], ldc = cmdU32[pos + 8];
+                    const aOff = cmdU32[pos + 9], bOff = cmdU32[pos + 10], cOff = cmdU32[pos + 11];
+                    dispatch('gdft_dgemm_df64', [getBuf(aId), getBuf(bId), getBuf(cId)],
+                        [m, n, k, lda, ldb, ldc, aOff, bOff, cOff, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+                        Math.ceil(n / 32), Math.ceil(m / 32), 1);
                 }
                 pos = end;
             }

@@ -799,6 +799,29 @@ static const gdft_gpu_ops WEBGPU_OPS = {
 
 const gdft_gpu_ops *gdft_gpu_webgpu_ops(void) { return &WEBGPU_OPS; }
 
+int gdft_webgpu_dgemm_df64_dispatch(gdft_gpu_dev *dev, int64_t m, int64_t n, int64_t k,
+    const gdft_gpu_buf *in_buf, uint32_t b_off_vec2, gdft_gpu_buf *out_buf) {
+    if (!dev || !dev->ctx || !in_buf || !out_buf)
+        return GDFT_GPU_INVALID;
+    webgpu_ctx *w = (webgpu_ctx *)dev->ctx;
+    if (wgpu_reserve(w, 13, dev->err, sizeof(dev->err)) != GDFT_GPU_OK)
+        return GDFT_GPU_BACKEND_ERR;
+    wgpu_emit_hdr(w, 13u, 12u);
+    w->cmd_buf[w->cmd_len++] = handle_id(in_buf->handle);
+    w->cmd_buf[w->cmd_len++] = handle_id(in_buf->handle);
+    w->cmd_buf[w->cmd_len++] = handle_id(out_buf->handle);
+    w->cmd_buf[w->cmd_len++] = (uint32_t)m;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)n;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)k;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)k;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)n;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)n;
+    w->cmd_buf[w->cmd_len++] = 0u;
+    w->cmd_buf[w->cmd_len++] = b_off_vec2;
+    w->cmd_buf[w->cmd_len++] = 0u;
+    return GDFT_GPU_OK;
+}
+
 #else
 typedef int gdft_webgpu_empty_tu_t;
 #endif
