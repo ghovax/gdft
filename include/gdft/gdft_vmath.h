@@ -321,13 +321,21 @@ static inline void gdft_vexp_d(int64_t n, const double *restrict x, double *rest
     const float64x2_t c5 = vdupq_n_f64(8.33333333333333321769e-3);
     const float64x2_t c6 = vdupq_n_f64(1.38888888888888894190e-3);
     const float64x2_t c7 = vdupq_n_f64(1.98412698412698412698e-4);
+    const float64x2_t c8 = vdupq_n_f64(2.48015873015873015873e-5);
+    const float64x2_t c9 = vdupq_n_f64(2.75573192239858906526e-6);
+    const float64x2_t c10 = vdupq_n_f64(2.75573192239858906526e-7);
+    const float64x2_t c11 = vdupq_n_f64(2.50521083854417187751e-8);
     const float64x2_t lo_cl = vdupq_n_f64(-700.0), hi_cl = vdupq_n_f64(700.0);
     const int64x2_t bias = vdupq_n_s64(1023);
     for (; i + 2 <= n; i += 2) {
         float64x2_t xv = vminq_f64(vmaxq_f64(vld1q_f64(x + i), lo_cl), hi_cl);
         float64x2_t kf = vrndnq_f64(vmulq_f64(xv, inv_ln2));
         float64x2_t r = vfmsq_f64(vfmsq_f64(xv, kf, ln2_hi), kf, ln2_lo);
-        float64x2_t p = vfmaq_f64(c6, c7, r);
+        float64x2_t p = vfmaq_f64(c10, c11, r);
+        p = vfmaq_f64(c9, p, r);
+        p = vfmaq_f64(c8, p, r);
+        p = vfmaq_f64(c7, p, r);
+        p = vfmaq_f64(c6, p, r);
         p = vfmaq_f64(c5, p, r);
         p = vfmaq_f64(c4, p, r);
         p = vfmaq_f64(c3, p, r);
