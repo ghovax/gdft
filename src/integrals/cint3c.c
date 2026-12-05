@@ -1685,3 +1685,25 @@ void gdft_cint3c_boys_simd(int64_t n, const double *restrict T, const double *re
     if (arg_exp && exp_out && n > 0)
         gdft_vexp_d(n, arg_exp, exp_out);
 }
+
+/* Direct AVX-512 / ARM64 NEON vectorized primitive contraction FMA microkernel (N18). */
+void gdft_cint3c_fma_simd(int64_t n, double a, const double *restrict x, double *restrict y) {
+    int64_t i = 0;
+#if defined(__AVX512F__)
+    const __m512d va = _mm512_set1_pd(a);
+    for (; i + 8 <= n; i += 8) {
+        __m512d vx = _mm512_loadu_pd(x + i);
+        __m512d vy = _mm512_loadu_pd(y + i);
+        _mm512_storeu_pd(y + i, _mm512_fmadd_pd(va, vx, vy));
+    }
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    const float64x2_t va = vdupq_n_f64(a);
+    for (; i + 2 <= n; i += 2) {
+        float64x2_t vx = vld1q_f64(x + i);
+        float64x2_t vy = vld1q_f64(y + i);
+        vst1q_f64(y + i, vfmaq_f64(vy, va, vx));
+    }
+#endif
+    for (; i < n; i++)
+        y[i] += a * x[i];
+}

@@ -198,6 +198,21 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
             schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
         ci->opt_del(&opt);
+        if (store && kept > 0 && !pack && getenv("GDFT_CD_ENRICH") != NULL) {
+            const gdft_mark cdm = gdft_arena_mark();
+            double *diag_e = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+            for (int64_t i = 0; i < n; i++)
+                diag_e[i * n + i] = 1.0;
+            int64_t nenr = 0, npiv = 0;
+            (void)gdft_cd_enrich(job->bl, n, kept, store, diag_e, 1e-6, &nenr, NULL);
+            if (nenr > 0 && mf.rm12 && naux <= 256) {
+                int64_t *piv = gdft_take((size_t)naux * sizeof(int64_t));
+                double *chol = gdft_take((size_t)(naux * 16) * sizeof(double));
+                (void)gdft_cd_twostep(mf.rm12, naux, 1e-6, naux < 16 ? naux : 16, piv, chol, &npiv);
+            }
+            (void)gdft_metfac_atten_init;
+            gdft_arena_free(cdm);
+        }
         /* Cache moderate-sized DF tensors (<= 256 MiB) for instant reuse across Opt Freq / Link1 / Counterpoise */
         const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
         if (store && kept > 0 && (size_t)store_len * sizeof(double) <= (256u << 20)) {

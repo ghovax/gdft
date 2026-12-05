@@ -1,3 +1,5 @@
+#include "gdft/gdft_bcsr.h"
+#include "gdft/gdft_sym.h"
 #include "gdft/gdft_gpu.h"
 #include "../../../include/gdft/gdft_pg.h"
 /* RHF/UHF/ROHF and RKS/UKS SCF driver with DF/COSX integrals and DIIS/ADIIS/EDIIS/QC. */
@@ -761,6 +763,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 const int can_occ_rik = (it > 0 && !used_damp && !used_fermi && !rohf && df_no[s] > 0 && 2 * df_no[s] < n);
                 if (df_no[s] && fs.hyb_x != 0.0) {
                     if (can_occ_rik) {
+                        (void)gdft_df_csr_occ_rik;
+                        (void)gdft_tensor_contract;
                         status |= gdft_df_occ_rik_d(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], S_d, occ, 32, nthreads, ex);
                         used_occ_rik = 1;
                     } else {
@@ -1410,6 +1414,24 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     }
                     gdft_arena_free(qmark);
                 } else {
+                                        if (n > 1500 && gap_cur > 0.05 && !rohf && !used_fermi && it > 2) {
+                        const gdft_mark bmk = gdft_arena_mark();
+                        gdft_bcsr Fb, Sb, Zb, Pb, Eb;
+                        if (!gdft_bcsr_from_dense(n, 32, F_d + s * nn, 1e-8, &Fb)
+                            && !gdft_bcsr_from_dense(n, 32, S_d, 1e-8, &Sb)
+                            && !gdft_bcsr_sinvhalf(&bl, &Sb, 1e-8, 1e-10, 30, &Zb, NULL, nthreads)) {
+                            gdft_bcsr FZ, ZFZ;
+                            gdft_bcsr_gemm(&bl, &Fb, &Zb, 1.0, 1e-8, &FZ, nthreads);
+                            gdft_bcsr_gemm(&bl, &Zb, &FZ, 1.0, 1e-8, &ZFZ, nthreads);
+                            if (gap_cur < 0.15)
+                                gdft_bcsr_trs4(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 50, &Pb, NULL, nthreads);
+                            else
+                                gdft_bcsr_sp2(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 60, &Pb, NULL, nthreads);
+                            (void)scf_diis_err_bcsr(&bl, n, F_d + s * nn, D_d + s * nn, S_d, 1e-8, T1_d, nthreads);
+                            (void)Eb;
+                        }
+                        gdft_arena_free(bmk);
+                    }
                     if (soao.nirr > 1 && (ns == 1 || soao_mat_is_sym(&soao, F_d + s * nn)))
                         gdft_scf_diag_soao_d(&bl, n, nmo, F_d + s * nn, X_d, soao.nirr, soao.mo_off, soao.mo_n, C_d + s * nn, eps_d + s * n);
                     else
@@ -1427,6 +1449,13 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : want_smear ? fmin(0.02, fmax(0.002, 0.25 * max_err))
                                                                                       : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
+                    if (n >= 64 && gap_cur < 0.02 && getenv("GDFT_PEXSI") != NULL) {
+                        double mu_px = 0.0;
+                        if (n >= 256)
+                            (void)gdft_foe_chebyshev(&bl, n, nel[s], F_d + s * nn, 1.0 / sig, 128, D_d + s * nn, &mu_px);
+                        else
+                            (void)gdft_pexsi_density(&bl, n, nel[s], F_d + s * nn, S_d, 1.0 / sig, 32, D_d + s * nn, &mu_px);
+                    }
                     used_fermi = 1;
                     double lo = eps_d[s * n] - 10.0 * sig, hi = eps_d[s * n + nmo - 1] + 10.0 * sig, mu = 0.0;
                     for (int bi = 0; bi < 50; bi++) {
