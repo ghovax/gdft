@@ -300,6 +300,11 @@ void gdft_scf_grad_d(const void *blas, int64_t nspin, int64_t n, int64_t m, cons
  * @param[out] fac Scratch buffer for weighted occupied orbitals, shape `(n, occ_cnt)`.
  * @param[out] dens Symmetric AO density matrix @f$ D @f$, shape `(n, n)` row-major.
  */
+/* Recursive second-order trace-correcting spectral projection (SP2) density-matrix purification
+ * in the orthogonalized basis: maps symmetric F_orth (n, n) to idempotent P_orth (n, n) with Tr(P_orth) = nocc. */
+int gdft_scf_purify_sp2_d(const gdft_blas *blas, int64_t n, int64_t nocc, const double *F_orth,
+    double *P_orth, int max_iter, double tol, int *out_iters);
+
 void gdft_scf_dens_d(const void *blas, int64_t n, int64_t m, int64_t occ_cnt, const double *c, const int64_t *occ_idx, const double *occ_wts, double *fac, double *dens);
 
 /**

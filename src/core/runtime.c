@@ -710,3 +710,28 @@ void gdft_pin_threads(int nthreads) {
 #else
 void gdft_pin_threads(int nthreads) { (void)nthreads; }
 #endif
+
+void gdft_numa_zero(double *buf, int64_t n, int nthreads) {
+    if (!buf || n <= 0)
+        return;
+    if (nthreads <= 1 || n < 4096) {
+        memset(buf, 0, (size_t)n * sizeof(double));
+        return;
+    }
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (int64_t i = 0; i < n; i++)
+        buf[i] = 0.0;
+}
+
+void gdft_numa_fill(double *buf, int64_t n, double val, int nthreads) {
+    if (!buf || n <= 0)
+        return;
+    if (nthreads <= 1 || n < 4096) {
+        for (int64_t i = 0; i < n; i++)
+            buf[i] = val;
+        return;
+    }
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (int64_t i = 0; i < n; i++)
+        buf[i] = val;
+}

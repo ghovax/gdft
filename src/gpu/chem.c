@@ -1198,3 +1198,183 @@ int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t no
         4ULL * (uint64_t)cnt * (uint64_t)dim, dt, 0);
     return rc;
 }
+
+int gdft_gpu_scf_ws_init(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t max_occ,
+    const double *b_full_d, gdft_gpu_scf_ws *ws) {
+    if (!dev || !b_full_d || !ws || naux <= 0 || n <= 0)
+        return -1;
+    memset(ws, 0, sizeof(*ws));
+    ws->dev = dev;
+    ws->naux = naux;
+    ws->n = n;
+    ws->max_occ = max_occ > 0 ? max_occ : n;
+    const int64_t nn = n * n;
+    const size_t b_elems = (size_t)naux * (size_t)nn;
+    const size_t tmp_elems = (size_t)nn > (size_t)(n * ws->max_occ) ? (size_t)nn : (size_t)(n * ws->max_occ);
+    float *b_f = malloc(b_elems * sizeof(float));
+    ws->h_tmp = malloc(tmp_elems * sizeof(float));
+    if (!b_f || !ws->h_tmp) {
+        free(b_f);
+        free(ws->h_tmp);
+        memset(ws, 0, sizeof(*ws));
+        return -1;
+    }
+    for (size_t i = 0; i < b_elems; i++)
+        b_f[i] = (float)b_full_d[i];
+    const size_t scr_elems = (size_t)naux * (size_t)n * (size_t)ws->max_occ + (size_t)naux;
+    int rc = gdft_gpu_alloc(dev, b_elems * sizeof(float), &ws->b_full);
+    if (!rc) rc = gdft_gpu_alloc(dev, (size_t)nn * sizeof(float), &ws->d_dens);
+    if (!rc) rc = gdft_gpu_alloc(dev, (size_t)(n * ws->max_occ) * sizeof(float), &ws->d_cocc);
+    if (!rc) rc = gdft_gpu_alloc(dev, (size_t)nn * sizeof(float), &ws->d_j);
+    if (!rc) rc = gdft_gpu_alloc(dev, (size_t)nn * sizeof(float), &ws->d_k);
+    if (!rc) rc = gdft_gpu_alloc(dev, scr_elems * sizeof(float), &ws->d_scratch);
+    if (!rc)
+        rc = gdft_gpu_upload(dev, ws->b_full, b_f, b_elems * sizeof(float));
+    free(b_f);
+    if (rc)
+        gdft_gpu_scf_ws_free(ws);
+    return rc;
+}
+
+int gdft_gpu_scf_ws_jk(gdft_gpu_scf_ws *ws, int64_t nocc, const double *D_d, const double *C_occ_d,
+    double exx, double *J_out, double *K_out) {
+    if (!ws || !ws->dev || !ws->b_full || !D_d || !J_out)
+        return -1;
+    const int64_t n = ws->n, nn = n * n;
+    for (int64_t i = 0; i < nn; i++)
+        ws->h_tmp[i] = (float)D_d[i];
+    int rc = gdft_gpu_upload(ws->dev, ws->d_dens, ws->h_tmp, (size_t)nn * sizeof(float));
+    if (!rc)
+        rc = gdft_gpu_df_j_f(ws->dev, ws->naux, n, ws->b_full, ws->d_dens, ws->d_j, ws->d_scratch);
+    if (!rc)
+        rc = gdft_gpu_download(ws->dev, ws->h_tmp, ws->d_j, (size_t)nn * sizeof(float));
+    if (!rc) {
+        for (int64_t i = 0; i < nn; i++)
+            J_out[i] = (double)ws->h_tmp[i];
+    }
+    if (!rc && K_out && fabs(exx) > 0.0 && C_occ_d && nocc > 0 && nocc <= ws->max_occ) {
+        const int64_t no = n * nocc;
+        for (int64_t i = 0; i < no; i++)
+            ws->h_tmp[i] = (float)C_occ_d[i];
+        rc = gdft_gpu_upload(ws->dev, ws->d_cocc, ws->h_tmp, (size_t)no * sizeof(float));
+        if (!rc)
+            rc = gdft_gpu_df_k_f(ws->dev, ws->naux, n, nocc, ws->b_full, ws->d_cocc, ws->d_k, ws->d_scratch);
+        if (!rc)
+            rc = gdft_gpu_download(ws->dev, ws->h_tmp, ws->d_k, (size_t)nn * sizeof(float));
+        if (!rc) {
+            for (int64_t i = 0; i < nn; i++)
+                K_out[i] = (double)ws->h_tmp[i];
+        }
+    }
+    return rc;
+}
+
+void gdft_gpu_scf_ws_free(gdft_gpu_scf_ws *ws) {
+    if (!ws)
+        return;
+    if (ws->dev) {
+        gdft_gpu_free(ws->dev, ws->b_full);
+        gdft_gpu_free(ws->dev, ws->d_dens);
+        gdft_gpu_free(ws->dev, ws->d_cocc);
+        gdft_gpu_free(ws->dev, ws->d_j);
+        gdft_gpu_free(ws->dev, ws->d_k);
+        gdft_gpu_free(ws->dev, ws->d_scratch);
+    }
+    free(ws->h_tmp);
+    memset(ws, 0, sizeof(*ws));
+}
+
+int gdft_gpu_cphf_refine_d(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt, int64_t cnt,
+    double exx, const gdft_gpu_buf *b_jkfit, const gdft_gpu_buf *c_occ, const gdft_gpu_buf *c_virt,
+    const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const double *rhs_d, gdft_fp64_apply_fn apply_fp64,
+    void *ctx, double tol_fp64, int max_outer, double *sol_d, int *out_outer_iters, double *out_rel_res) {
+    if (!dev || !rhs_d || !apply_fp64 || !sol_d || cnt <= 0 || nocc <= 0 || nvirt <= 0)
+        return -1;
+    const int64_t dim = nocc * nvirt, tot = cnt * dim;
+    const double eps = tol_fp64 > 0.0 ? tol_fp64 : 1e-10;
+    const int lim = max_outer > 0 ? max_outer : 6;
+    double *ax = malloc((size_t)tot * sizeof(double));
+    double *res = malloc((size_t)tot * sizeof(double));
+    float *res_f = malloc((size_t)tot * sizeof(float));
+    float *dx_f = malloc((size_t)tot * sizeof(float));
+    gdft_gpu_buf *g_rhs = NULL, *g_dx = NULL;
+    int alloc_rc = gdft_gpu_alloc(dev, (size_t)tot * sizeof(float), &g_rhs)
+        || gdft_gpu_alloc(dev, (size_t)tot * sizeof(float), &g_dx);
+    if (alloc_rc || !ax || !res || !res_f || !dx_f || !g_rhs || !g_dx) {
+        free(ax); free(res); free(res_f); free(dx_f);
+        gdft_gpu_free(dev, g_rhs); gdft_gpu_free(dev, g_dx);
+        return -1;
+    }
+    memset(sol_d, 0, (size_t)tot * sizeof(double));
+    double bnorm2 = 0.0;
+    for (int64_t i = 0; i < tot; i++)
+        bnorm2 += rhs_d[i] * rhs_d[i];
+    const double bnorm = sqrt(bnorm2);
+    if (bnorm < 1e-30) {
+        if (out_outer_iters) *out_outer_iters = 0;
+        if (out_rel_res) *out_rel_res = 0.0;
+        free(ax); free(res); free(res_f); free(dx_f);
+        gdft_gpu_free(dev, g_rhs); gdft_gpu_free(dev, g_dx);
+        return 0;
+    }
+    int rc = 0, outer = 0;
+    double rel = 1.0;
+    for (; outer < lim; outer++) {
+        if (outer == 0) {
+            memcpy(res, rhs_d, (size_t)tot * sizeof(double));
+        } else {
+            rc = apply_fp64(ctx, cnt, sol_d, ax);
+            if (rc)
+                break;
+            double rnorm2 = 0.0;
+            for (int64_t i = 0; i < tot; i++) {
+                res[i] = rhs_d[i] - ax[i];
+                rnorm2 += res[i] * res[i];
+            }
+            rel = sqrt(rnorm2) / bnorm;
+            if (rel <= eps)
+                break;
+        }
+        double rmax = 0.0;
+        for (int64_t i = 0; i < tot; i++)
+            if (fabs(res[i]) > rmax)
+                rmax = fabs(res[i]);
+        if (rmax < 1e-30) {
+            rel = 0.0;
+            break;
+        }
+        const double inv_s = 1.0 / rmax;
+        for (int64_t i = 0; i < tot; i++)
+            res_f[i] = (float)(res[i] * inv_s);
+        rc = gdft_gpu_upload(dev, g_rhs, res_f, (size_t)tot * sizeof(float));
+        if (rc)
+            break;
+        int inner_it = 0;
+        float inner_rel = 0.0f;
+        rc = gdft_gpu_cphf_solve_f(dev, naux, n, nocc, nvirt, cnt, (float)exx, b_jkfit, c_occ, c_virt,
+            eps_occ, eps_virt, g_rhs, 1e-4f, 40, g_dx, &inner_it, &inner_rel);
+        if (rc)
+            break;
+        rc = gdft_gpu_download(dev, dx_f, g_dx, (size_t)tot * sizeof(float));
+        if (rc)
+            break;
+        for (int64_t i = 0; i < tot; i++)
+            sol_d[i] += rmax * (double)dx_f[i];
+    }
+    if (!rc && outer == lim) {
+        rc = apply_fp64(ctx, cnt, sol_d, ax);
+        if (!rc) {
+            double rnorm2 = 0.0;
+            for (int64_t i = 0; i < tot; i++) {
+                const double d = rhs_d[i] - ax[i];
+                rnorm2 += d * d;
+            }
+            rel = sqrt(rnorm2) / bnorm;
+        }
+    }
+    if (out_outer_iters) *out_outer_iters = outer;
+    if (out_rel_res) *out_rel_res = rel;
+    free(ax); free(res); free(res_f); free(dx_f);
+    gdft_gpu_free(dev, g_rhs); gdft_gpu_free(dev, g_dx);
+    return rc;
+}

@@ -5,6 +5,8 @@
 #include <string.h>
 #ifdef __AVX2__
 #include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
 #elif defined(__wasm_simd128__)
 #include <wasm_simd128.h>
 #define W2SET(hi, lo) wasm_f64x2_replace_lane(wasm_f64x2_splat(hi), 0, lo)
@@ -159,6 +161,120 @@ ALWAYS_INLINE void boys4_avx2(int mmax, __m256d T, __m256d *restrict F) {
     }
     for (int m = 0; m <= mmax; m++)
         F[m] = _mm256_set_pd(fs[3][m], fs[2][m], fs[1][m], fs[0][m]);
+}
+#elif defined(__aarch64__)
+/* Fast 2-wide ARM64 NEON exp(x) for x <= 0 (accurate to < 1e-14 in double, zero libm calls). */
+ALWAYS_INLINE float64x2_t neon_exp_neg(float64x2_t x) {
+    const float64x2_t min_x = vdupq_n_f64(-708.0);
+    const uint64x2_t mask_zero = vcltq_f64(x, min_x);
+    x = vmaxq_f64(x, min_x);
+    const float64x2_t log2e = vdupq_n_f64(1.44269504088896340736);
+    const float64x2_t ln2_hi = vdupq_n_f64(0.69314718055994530942);
+    const float64x2_t ln2_lo = vdupq_n_f64(2.31904681384629955842e-17);
+    const float64x2_t n = vrndnq_f64(vmulq_f64(x, log2e));
+    float64x2_t r = vfmsq_f64(x, n, ln2_hi);
+    r = vfmsq_f64(r, n, ln2_lo);
+    float64x2_t p = vdupq_n_f64(1.0 / 39916800.0);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 3628800.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 362880.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 40320.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 5040.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 720.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 120.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 24.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 6.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(0.5), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+    const int64x2_t ni = vcvtq_s64_f64(n);
+    const int64x2_t bits = vshlq_n_s64(vaddq_s64(ni, vdupq_n_s64(1023)), 52);
+    const float64x2_t pow2n = vreinterpretq_f64_s64(bits);
+    const float64x2_t res = vmulq_f64(p, pow2n);
+    return vbslq_f64(mask_zero, vdupq_n_f64(0.0), res);
+}
+
+ALWAYS_INLINE void boys2_neon(int mmax, float64x2_t T, float64x2_t *restrict F) {
+    const uint64x2_t ge = vcgeq_f64(T, vdupq_n_f64(40.0));
+    const uint64_t g0 = vgetq_lane_u64(ge, 0), g1 = vgetq_lane_u64(ge, 1);
+    if (g0 && g1) {
+        const float64x2_t inv2t = vdivq_f64(vdupq_n_f64(0.5), T);
+        F[0] = vdivq_f64(vdupq_n_f64(_SQRT_PI_HALF), vsqrtq_f64(T));
+        for (int m = 0; m < mmax; m++)
+            F[m + 1] = vmulq_f64(vdupq_n_f64((double)(2 * m + 1)), vmulq_f64(inv2t, F[m]));
+        return;
+    }
+    if (!g0 && !g1) {
+        const float64x2_t Tc = vminq_f64(T, vdupq_n_f64(39.999999));
+        const int64x2_t idx2 = vcvtq_s64_f64(vmulq_f64(Tc, vdupq_n_f64(_BOYS_INV_DT)));
+        const int i0 = (int)vgetq_lane_s64(idx2, 0), i1 = (int)vgetq_lane_s64(idx2, 1);
+        const float64x2_t T0 = vfmaq_f64(vdupq_n_f64(0.5 * _BOYS_DT), vcvtq_f64_s64(idx2), vdupq_n_f64(_BOYS_DT));
+        const float64x2_t nh = vsubq_f64(T0, Tc);
+        const double *r0 = _BOYS_TBL[i0] + mmax;
+        const double *r1 = _BOYS_TBL[i1] + mmax;
+        float64x2_t c6 = vsetq_lane_f64(r1[6], vdupq_n_f64(r0[6]), 1);
+        float64x2_t c5 = vsetq_lane_f64(r1[5], vdupq_n_f64(r0[5]), 1);
+        float64x2_t c4 = vsetq_lane_f64(r1[4], vdupq_n_f64(r0[4]), 1);
+        float64x2_t c3 = vsetq_lane_f64(r1[3], vdupq_n_f64(r0[3]), 1);
+        float64x2_t c2 = vsetq_lane_f64(r1[2], vdupq_n_f64(r0[2]), 1);
+        float64x2_t c1 = vsetq_lane_f64(r1[1], vdupq_n_f64(r0[1]), 1);
+        float64x2_t c0 = vsetq_lane_f64(r1[0], vdupq_n_f64(r0[0]), 1);
+        float64x2_t fm = vmulq_f64(c6, vdupq_n_f64(1.0 / 720.0));
+        fm = vfmaq_f64(vmulq_f64(c5, vdupq_n_f64(1.0 / 120.0)), fm, nh);
+        fm = vfmaq_f64(vmulq_f64(c4, vdupq_n_f64(1.0 / 24.0)), fm, nh);
+        fm = vfmaq_f64(vmulq_f64(c3, vdupq_n_f64(1.0 / 6.0)), fm, nh);
+        fm = vfmaq_f64(vmulq_f64(c2, vdupq_n_f64(0.5)), fm, nh);
+        fm = vfmaq_f64(c1, fm, nh);
+        fm = vfmaq_f64(c0, fm, nh);
+        F[mmax] = fm;
+        if (mmax > 0) {
+            const float64x2_t ex = neon_exp_neg(vnegq_f64(T));
+            const float64x2_t twoT = vaddq_f64(T, T);
+            for (int m = mmax - 1; m >= 0; m--) {
+                const float64x2_t num = vfmaq_f64(ex, twoT, F[m + 1]);
+                F[m] = vmulq_f64(num, vdupq_n_f64(1.0 / (double)(2 * m + 1)));
+            }
+        }
+        return;
+    }
+    double ts[2];
+    vst1q_f64(ts, T);
+    double fs[2][10];
+    for (int l = 0; l < 2; l++) {
+        const double t = ts[l];
+        if (t < 1e-12) {
+            const double t2 = 0.5 * t * t;
+            for (int m = 0; m <= mmax; m++)
+                fs[l][m] = 1.0 / (2 * m + 1) - t / (2 * m + 3) + t2 / (2 * m + 5);
+        } else if (t >= 40.0) {
+            const double inv2t = 0.5 / t;
+            fs[l][0] = _SQRT_PI_HALF / sqrt(t);
+            for (int m = 0; m < mmax; m++)
+                fs[l][m + 1] = (double)(2 * m + 1) * inv2t * fs[l][m];
+        } else {
+            int idx = (int)(t * _BOYS_INV_DT);
+            if (idx >= _BOYS_NBINS)
+                idx = _BOYS_NBINS - 1;
+            const double nh = ((double)idx + 0.5) * _BOYS_DT - t;
+            const double *row = _BOYS_TBL[idx];
+            double fm = row[mmax + 6] * (1.0 / 720.0);
+            fm = fm * nh + row[mmax + 5] * (1.0 / 120.0);
+            fm = fm * nh + row[mmax + 4] * (1.0 / 24.0);
+            fm = fm * nh + row[mmax + 3] * (1.0 / 6.0);
+            fm = fm * nh + row[mmax + 2] * 0.5;
+            fm = fm * nh + row[mmax + 1];
+            fm = fm * nh + row[mmax];
+            fs[l][mmax] = fm;
+            if (mmax > 0) {
+                const double ex = exp(-t), two_t = 2.0 * t;
+                for (int m = mmax - 1; m >= 0; m--)
+                    fs[l][m] = (two_t * fs[l][m + 1] + ex) / (double)(2 * m + 1);
+            }
+        }
+    }
+    for (int m = 0; m <= mmax; m++) {
+        const double v[2] = { fs[0][m], fs[1][m] };
+        F[m] = vld1q_f64(v);
+    }
 }
 #elif defined(__wasm_simd128__)
 /* Fast 2-wide WASM exp(x) for x <= 0 (accurate to < 1e-14 in double, zero libm calls). */
@@ -831,6 +947,212 @@ static int int3c2e_pair_core(double *restrict out, const gdft_3c_pair_t *restric
                                     d0[kc_c] += w * dx * iy * iz;
                                     d1[kc_c] += w * ix * dy * iz;
                                     d2[kc_c] += w * ix * iy * dz;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            goto done_cart;
+        }
+    }
+#elif defined(__aarch64__)
+    if (nroots <= 2 && npr * npk >= 2 && ip1 != 2) {
+        const int tot_p = npr * npk;
+        float64x2_t cart2[3 * 6 * 6 * 6];
+        if (blk_cart <= 216) {
+            for (int t = 0; t < comp * blk_cart; t++)
+                cart2[t] = vdupq_n_f64(0.0);
+            const float64x2_t ABx2 = vdupq_n_f64(ABx), ABy2 = vdupq_n_f64(ABy), ABz2 = vdupq_n_f64(ABz);
+            int idx_p = 0;
+            for (; idx_p + 2 <= tot_p; idx_p += 2) {
+                double p_a[2], hip_a[2], ta_a[2], pax_a[2], pay_a[2], paz_a[2], pqx_a[2], pqy_a[2], pqz_a[2], bf_a[2], g_a[2], cg_a[2];
+                for (int l = 0; l < 2; l++) {
+                    const int id = idx_p + l, m = id / npk, kp = id % npk;
+                    const gdft_3c_prim_t *pr = &pair->prims[m];
+                    p_a[l] = pr->p;
+                    hip_a[l] = 0.5 * pr->inv_p;
+                    ta_a[l] = pr->two_a;
+                    pax_a[l] = pr->PAx;
+                    pay_a[l] = pr->PAy;
+                    paz_a[l] = pr->PAz;
+                    pqx_a[l] = pr->Px - C[0];
+                    pqy_a[l] = pr->Py - C[1];
+                    pqz_a[l] = pr->Pz - C[2];
+                    bf_a[l] = pr->base_fac;
+                    g_a[l] = ec[kp];
+                    cg_a[l] = cc[kp] / ec[kp];
+                }
+                const float64x2_t p = vld1q_f64(p_a), half_inv_p = vld1q_f64(hip_a), two_a = vld1q_f64(ta_a);
+                const float64x2_t PAx = vld1q_f64(pax_a), PAy = vld1q_f64(pay_a), PAz = vld1q_f64(paz_a);
+                const float64x2_t PQx = vld1q_f64(pqx_a), PQy = vld1q_f64(pqy_a), PQz = vld1q_f64(pqz_a);
+                const float64x2_t bf = vld1q_f64(bf_a), g = vld1q_f64(g_a), cg = vld1q_f64(cg_a);
+                const float64x2_t inv_g = vdivq_f64(vdupq_n_f64(1.0), g);
+                const float64x2_t inv_pg = vdivq_f64(vdupq_n_f64(1.0), vaddq_f64(p, g));
+                const float64x2_t pq2 = vfmaq_f64(vfmaq_f64(vmulq_f64(PQz, PQz), PQy, PQy), PQx, PQx);
+                const float64x2_t T = vmulq_f64(vmulq_f64(p, g), vmulq_f64(inv_pg, pq2));
+                const float64x2_t fac = vmulq_f64(bf, vmulq_f64(cg, vsqrtq_f64(inv_pg)));
+
+                float64x2_t rs2[2], ws2[2];
+                if (nroots == 1) {
+                    float64x2_t F[2];
+                    boys2_neon(1, T, F);
+                    rs2[0] = vdivq_f64(F[1], F[0]);
+                    ws2[0] = F[0];
+                } else {
+                    float64x2_t F[4];
+                    boys2_neon(3, T, F);
+                    float64x2_t det = vfmsq_f64(vmulq_f64(F[0], F[2]), F[1], F[1]);
+                    float64x2_t inv = vdivq_f64(vdupq_n_f64(1.0), det);
+                    float64x2_t c0 = vmulq_f64(vfmsq_f64(vmulq_f64(F[3], F[1]), F[2], F[2]), inv);
+                    float64x2_t c1 = vmulq_f64(vfmsq_f64(vmulq_f64(F[1], F[2]), F[0], F[3]), inv);
+                    float64x2_t disc = vmaxq_f64(vdupq_n_f64(0.0), vfmsq_f64(vmulq_f64(c1, c1), vdupq_n_f64(4.0), c0));
+                    float64x2_t sq = vsqrtq_f64(disc);
+                    float64x2_t r0 = vmulq_f64(vdupq_n_f64(-0.5), vaddq_f64(c1, sq));
+                    float64x2_t r1 = vmulq_f64(vdupq_n_f64(0.5), vsubq_f64(sq, c1));
+                    rs2[0] = r0;
+                    rs2[1] = r1;
+                    float64x2_t w0 = vdivq_f64(vsubq_f64(vmulq_f64(r1, F[0]), F[1]), vsubq_f64(r1, r0));
+                    ws2[0] = w0;
+                    ws2[1] = vsubq_f64(F[0], w0);
+                }
+                const float64x2_t g_inv_pg = vmulq_f64(g, inv_pg);
+                const float64x2_t p_inv_pg = vmulq_f64(p, inv_pg);
+                for (int r = 0; r < nroots; r++) {
+                    const float64x2_t t2 = rs2[r];
+                    const float64x2_t w = vmulq_f64(ws2[r], fac);
+                    const float64x2_t B00 = vmulq_f64(vdupq_n_f64(0.5), vmulq_f64(t2, inv_pg));
+                    const float64x2_t t2_g = vmulq_f64(g_inv_pg, t2);
+                    const float64x2_t t2_p = vmulq_f64(p_inv_pg, t2);
+                    const float64x2_t B10 = vmulq_f64(half_inv_p, vsubq_f64(vdupq_n_f64(1.0), t2_g));
+                    const float64x2_t B01 = vmulq_f64(vmulq_f64(vdupq_n_f64(0.5), inv_g), vsubq_f64(vdupq_n_f64(1.0), t2_p));
+                    const float64x2_t C00[3] = {
+                        vfmsq_f64(PAx, t2_g, PQx),
+                        vfmsq_f64(PAy, t2_g, PQy),
+                        vfmsq_f64(PAz, t2_g, PQz)
+                    };
+                    const float64x2_t Cp00[3] = {
+                        vmulq_f64(t2_p, PQx),
+                        vmulq_f64(t2_p, PQy),
+                        vmulq_f64(t2_p, PQz)
+                    };
+                    const float64x2_t AB[3] = { ABx2, ABy2, ABz2 };
+                    float64x2_t I[3][5][3][4];
+                    for (int x = 0; x < 3; x++) {
+                        I[x][0][0][0] = vdupq_n_f64(1.0);
+                        for (int na = 0; na < na_max; na++) {
+                            float64x2_t v = vmulq_f64(C00[x], I[x][na][0][0]);
+                            if (na > 0)
+                                v = vfmaq_f64(v, vdupq_n_f64((double)na), vmulq_f64(B10, I[x][na - 1][0][0]));
+                            I[x][na + 1][0][0] = v;
+                        }
+                        for (int nc = 0; nc < lk; nc++) {
+                            for (int na = 0; na <= na_max; na++) {
+                                float64x2_t v = vmulq_f64(Cp00[x], I[x][na][0][nc]);
+                                if (nc > 0)
+                                    v = vfmaq_f64(v, vdupq_n_f64((double)nc), vmulq_f64(B01, I[x][na][0][nc - 1]));
+                                if (na > 0)
+                                    v = vfmaq_f64(v, vdupq_n_f64((double)na), vmulq_f64(B00, I[x][na - 1][0][nc]));
+                                I[x][na][0][nc + 1] = v;
+                            }
+                        }
+                        for (int nb = 0; nb < lj; nb++)
+                            for (int na = 0; na <= na_max - nb - 1; na++)
+                                for (int nc = 0; nc <= lk; nc++)
+                                    I[x][na][nb + 1][nc] = vfmaq_f64(I[x][na + 1][nb][nc], AB[x], I[x][na][nb][nc]);
+                    }
+                    for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                        const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                        for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                            const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                            const int off = (ia_c * ncj_c + jb_c) * nck_c;
+                            if (!ip1) {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    const float64x2_t term = vmulq_f64(vmulq_f64(w, I[0][ax][bx][cx]), vmulq_f64(I[1][ay][by][cy], I[2][az][bz][cz]));
+                                    cart2[off + kc_c] = vaddq_f64(cart2[off + kc_c], term);
+                                }
+                            } else {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    const float64x2_t ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                    float64x2_t dx = vmulq_f64(two_a, I[0][ax + 1][bx][cx]);
+                                    if (ax > 0)
+                                        dx = vfmsq_f64(dx, vdupq_n_f64((double)ax), I[0][ax - 1][bx][cx]);
+                                    float64x2_t dy = vmulq_f64(two_a, I[1][ay + 1][by][cy]);
+                                    if (ay > 0)
+                                        dy = vfmsq_f64(dy, vdupq_n_f64((double)ay), I[1][ay - 1][by][cy]);
+                                    float64x2_t dz = vmulq_f64(two_a, I[2][az + 1][bz][cz]);
+                                    if (az > 0)
+                                        dz = vfmsq_f64(dz, vdupq_n_f64((double)az), I[2][az - 1][bz][cz]);
+                                    cart2[off + kc_c] = vfmaq_f64(cart2[off + kc_c], w, vmulq_f64(dx, vmulq_f64(iy, iz)));
+                                    cart2[blk_cart + off + kc_c] = vfmaq_f64(cart2[blk_cart + off + kc_c], w, vmulq_f64(ix, vmulq_f64(dy, iz)));
+                                    cart2[2 * blk_cart + off + kc_c] = vfmaq_f64(cart2[2 * blk_cart + off + kc_c], w, vmulq_f64(ix, vmulq_f64(iy, dz)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (int t = 0; t < comp * blk_cart; t++)
+                cart_buf[t] = vaddvq_f64(cart2[t]);
+            for (; idx_p < tot_p; idx_p++) {
+                const int m = idx_p / npk, kp = idx_p % npk;
+                const gdft_3c_prim_t *pr = &pair->prims[m];
+                const double g = ec[kp], inv_g = 1.0 / g, cg = cc[kp] * inv_g;
+                const double p = pr->p, half_inv_p = 0.5 * pr->inv_p;
+                const double inv_pg = 1.0 / (p + g);
+                const double PQx = pr->Px - C[0], PQy = pr->Py - C[1], PQz = pr->Pz - C[2];
+                const double T = p * g * inv_pg * (PQx * PQx + PQy * PQy + PQz * PQz);
+                const double fac = pr->base_fac * cg * sqrt(inv_pg);
+                double rs[2], ws[2];
+                rys_roots(nroots, T, rs, ws);
+                const double g_inv_pg = g * inv_pg, p_inv_pg = p * inv_pg;
+                for (int r = 0; r < nroots; r++) {
+                    const double t2 = rs[r], w = ws[r] * fac;
+                    const double B00 = 0.5 * t2 * inv_pg;
+                    const double B10 = half_inv_p * (1.0 - g_inv_pg * t2);
+                    const double B01 = 0.5 * inv_g * (1.0 - p_inv_pg * t2);
+                    const double C00[3] = { pr->PAx - g_inv_pg * t2 * PQx, pr->PAy - g_inv_pg * t2 * PQy, pr->PAz - g_inv_pg * t2 * PQz };
+                    const double Cp00[3] = { p_inv_pg * t2 * PQx, p_inv_pg * t2 * PQy, p_inv_pg * t2 * PQz };
+                    const double AB[3] = { ABx, ABy, ABz };
+                    double I[3][5][3][4];
+                    for (int x = 0; x < 3; x++) {
+                        I[x][0][0][0] = 1.0;
+                        for (int na = 0; na < na_max; na++)
+                            I[x][na + 1][0][0] = C00[x] * I[x][na][0][0] + (na > 0 ? na * B10 * I[x][na - 1][0][0] : 0.0);
+                        for (int nc = 0; nc < lk; nc++)
+                            for (int na = 0; na <= na_max; na++)
+                                I[x][na][0][nc + 1] = Cp00[x] * I[x][na][0][nc]
+                                    + (nc > 0 ? nc * B01 * I[x][na][0][nc - 1] : 0.0)
+                                    + (na > 0 ? na * B00 * I[x][na - 1][0][nc] : 0.0);
+                        for (int nb = 0; nb < lj; nb++)
+                            for (int na = 0; na <= na_max - nb - 1; na++)
+                                for (int nc = 0; nc <= lk; nc++)
+                                    I[x][na][nb + 1][nc] = I[x][na + 1][nb][nc] + AB[x] * I[x][na][nb][nc];
+                    }
+                    for (int ia_c = 0; ia_c < nci_c; ia_c++) {
+                        const int ax = _CART_XYZ[li][ia_c][0], ay = _CART_XYZ[li][ia_c][1], az = _CART_XYZ[li][ia_c][2];
+                        for (int jb_c = 0; jb_c < ncj_c; jb_c++) {
+                            const int bx = _CART_XYZ[lj][jb_c][0], by = _CART_XYZ[lj][jb_c][1], bz = _CART_XYZ[lj][jb_c][2];
+                            double *restrict dst = cart_buf + (ia_c * ncj_c + jb_c) * nck_c;
+                            if (!ip1) {
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    dst[kc_c] += w * I[0][ax][bx][cx] * I[1][ay][by][cy] * I[2][az][bz][cz];
+                                }
+                            } else {
+                                const double two_a = pr->two_a;
+                                double *restrict dy_dst = dst + blk_cart, *restrict dz_dst = dst + 2 * blk_cart;
+                                for (int kc_c = 0; kc_c < nck_c; kc_c++) {
+                                    const int cx = _CART_XYZ[lk][kc_c][0], cy = _CART_XYZ[lk][kc_c][1], cz = _CART_XYZ[lk][kc_c][2];
+                                    const double ix = I[0][ax][bx][cx], iy = I[1][ay][by][cy], iz = I[2][az][bz][cz];
+                                    const double dx = two_a * I[0][ax + 1][bx][cx] - (ax > 0 ? ax * I[0][ax - 1][bx][cx] : 0.0);
+                                    const double dy = two_a * I[1][ay + 1][by][cy] - (ay > 0 ? ay * I[1][ay - 1][by][cy] : 0.0);
+                                    const double dz = two_a * I[2][az + 1][bz][cz] - (az > 0 ? az * I[2][az - 1][bz][cz] : 0.0);
+                                    dst[kc_c] += w * dx * iy * iz;
+                                    dy_dst[kc_c] += w * ix * dy * iz;
+                                    dz_dst[kc_c] += w * ix * iy * dz;
                                 }
                             }
                         }
