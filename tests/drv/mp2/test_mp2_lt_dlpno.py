@@ -61,7 +61,7 @@ def test_minimax_laplace_tables() -> None:
         assert err < tol, f"ntau={ntau} R={r_lim}: max err {err:.2e} >= {tol:.2e}"
 
 
-def test_c_laplace_and_dlpno_suites() -> None:
+def test_c_laplace_dlpno_suites() -> None:
     exe = BUILD / "test_drv_mp2"
     assert exe.exists(), f"missing {exe}"
     for case in ("t_drv_mp2_laplace", "t_drv_mp2_dlpno"):
@@ -109,7 +109,7 @@ def test_pyscf_oracle_optional() -> None:
 
 def main() -> int:
     test_minimax_laplace_tables()
-    test_c_laplace_and_dlpno_suites()
+    test_c_laplace_dlpno_suites()
     test_pyscf_oracle_optional()
     print("test_mp2_lt_dlpno: PASS")
     return 0

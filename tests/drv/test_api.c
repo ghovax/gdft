@@ -277,7 +277,7 @@ static void t_exec_composable_workflow(void) {
 }
 
 
-static void t_g16_api_and_reuse(void) {
+static void t_g16_api_reuse(void) {
     /* Valid in-memory G16 parse and execution */
     const char *gjf = "#P HF/STO-3G SP\n\nh2\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n";
     gjf_job parsed = { 0 };
@@ -321,6 +321,6 @@ int main(void) {
     t_validate_adversarial();
     t_exec_orthogonal_methods();
     t_exec_composable_workflow();
-    t_g16_api_and_reuse();
+    t_g16_api_reuse();
     return _gdft_nfail != 0;
 }

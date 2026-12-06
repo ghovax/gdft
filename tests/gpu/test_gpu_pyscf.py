@@ -527,7 +527,7 @@ def test_gpu_dbb8623_subsystems_vs_pyscf(name, atom, basis, jk_aux, ri_aux):
 @pytest.mark.parametrize(
     "backend_id", [_ffi.GDFT_GPU_BACKEND_AUTO, _ffi.GDFT_GPU_BACKEND_NONE]
 )
-def test_gpu_mo_hybrid_and_sym_mp2_pdm_vs_pyscf(backend_id):
+def test_gpu_mo_hybrid_sym_mp2_pdm_vs_pyscf(backend_id):
     """Exact PySCF parity for MO-hybrid TD-DFT/CPHF (TDA A, RPA A+B, RPA A-B, triplet) and symmetric MP2-PDM."""
     lib = _load_lib()
     mol = gto.M(

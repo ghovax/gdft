@@ -541,7 +541,7 @@ def test_ddcosmo_pyscf_oracle(g16_bin: str) -> None:
     test_bin = build_dir / "test_drv_solv"
     if test_bin.exists():
         res = subprocess.run(
-            [str(test_bin), "t_ddcosmo_energy_and_grad"],
+            [str(test_bin), "t_ddcosmo_energy_grad"],
             check=False,
             capture_output=True,
             text=True,

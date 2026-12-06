@@ -28,7 +28,7 @@ def _h2o_mol(basis: str = "sto-3g") -> gdft.gto.Mole:
 # ---------------------------------------------------------------------------
 
 
-def test_ase_roundtrip_and_calculator() -> None:
+def test_ase_roundtrip_calculator() -> None:
     from ase import Atoms
 
     mol = gdft.M(atom=_H2O_ATOM, basis="sto-3g", charge=0, spin=0)
@@ -124,7 +124,7 @@ def test_pyscf_roundtrip() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_qcel_and_qcengine_harness() -> None:
+def test_qcel_qcengine_harness() -> None:
     import qcelemental as qcel
 
     mol = _h2o_mol("sto-3g")
@@ -260,7 +260,7 @@ class _MockRDMol:
         return self._conf
 
 
-def test_rdkit_duck_typed_and_guard() -> None:
+def test_rdkit_duck_typed_guard() -> None:
     # Neutral OH radical (charge=0, spin=1 from 1 radical electron)
     rdmol = _MockRDMol(
         atoms=[_MockRDAtom(8, "O", chg=0, rad=1), _MockRDAtom(1, "H", chg=0, rad=0)],
@@ -303,7 +303,7 @@ def test_rdkit_duck_typed_and_guard() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_pymatgen_duck_typed_and_guard() -> None:
+def test_pymatgen_duck_typed_guard() -> None:
     site_o = types.SimpleNamespace(
         specie=types.SimpleNamespace(symbol="O"), coords=np.array([0.0, 0.0, 0.1173])
     )
@@ -429,7 +429,7 @@ def test_mdtraj_mdanalysis_openmm() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_cclib_scf_and_g16() -> None:
+def test_cclib_scf_g16() -> None:
     mol = _h2o_mol("sto-3g")
     mf = scf.RHF(mol, nthreads=2).run()
     cc = interop.to_cclib(mf, as_dict=True)
@@ -494,7 +494,7 @@ def test_cclib_scf_and_g16() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_scipy_minimize_bfgs_and_lbfgsb() -> None:
+def test_scipy_minimize_bfgs_lbfgsb() -> None:
     from scipy.optimize import minimize
 
     mol = gdft.M(atom=_H2_ATOM, basis="sto-3g")
@@ -524,7 +524,7 @@ def test_scipy_minimize_bfgs_and_lbfgsb() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_torch_and_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_torch_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
     mol = gdft.M(atom=_H2_ATOM, basis="sto-3g")
     mf_ref = scf.RHF(mol, nthreads=2).run()
     grad_ref = mf_ref.nuc_grad_method().kernel()

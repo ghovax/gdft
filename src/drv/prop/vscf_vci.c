@@ -288,7 +288,8 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
         gdft_arena_free(hm);
     }
 
-    /* Self-consistent VSCF loop. */
+    /* Self-consistent VSCF loop (race-free Jacobi update into modals_new). */
+    double *modals_new = gdft_take((size_t)M * ng2 * sizeof(double));
     double e_vscf = 0.0, e_prev = 1e30;
     int vscf_it = 0;
     for (int it = 0; it < max_iter; it++) {
@@ -329,10 +330,11 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
                     }
                     h1[a * ng + a] += veff;
                 }
-                vscf_sym_eig(ng, h1, meps + (size_t)i * (size_t)ng, modals + (size_t)i * ng2);
+                vscf_sym_eig(ng, h1, meps + (size_t)i * (size_t)ng, modals_new + (size_t)i * ng2);
             }
             gdft_arena_free(hm);
         }
+        memcpy(modals, modals_new, (size_t)M * ng2 * sizeof(double));
 
         /* Compute total VSCF ground-state energy (avoiding double counting of 2-mode terms). */
         double sum_eps = 0.0, sum_v2 = 0.0;

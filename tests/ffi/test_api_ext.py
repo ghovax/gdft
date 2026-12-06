@@ -23,7 +23,7 @@ H2O_ANG = [
 ]
 
 
-def test_dlpack_zero_copy_cpu_and_gpu_descriptors() -> None:
+def test_dlpack_zero_copy_cpu_gpu_descriptors() -> None:
     """Verify GDFTDLPackTensor shares the exact same memory pointer via np.from_dlpack (zero copy)."""
     arr = np.arange(24, dtype=np.float64).reshape(4, 6)
     orig_ptr = int(arr.__array_interface__["data"][0])
@@ -136,7 +136,7 @@ def test_scf_vjp_exact_vs_pyscf_fd(xc: str | None) -> None:
     )
 
 
-def test_batch_run_vs_pyscf_and_serial() -> None:
+def test_batch_run_vs_pyscf_serial() -> None:
     """Verify gdft.batch_run matches PySCF energies and serial gdft runs."""
     mfs = []
     pyscf_e = []
@@ -159,7 +159,7 @@ def test_batch_run_vs_pyscf_and_serial() -> None:
         assert item["grad"].shape == (3, 3)
 
 
-def test_rfo_gpr_and_mlip_opt_on_h2o() -> None:
+def test_rfo_gpr_mlip_opt_on_h2o() -> None:
     """Verify Cholesky RFO-GPR and MLIP-preconditioned optimization converge H2O accurately."""
     distorted = [
         ("O", (0.0, 0.0, 0.0)),
@@ -284,7 +284,7 @@ def test_tric_csr_pcg_vs_numpy_pinv() -> None:
         lib.gdft_csr_free(ctypes.byref(B_csr))
 
 
-def test_mode_track_and_hutchpp_vs_full_hessian() -> None:
+def test_mode_track_hutchpp_vs_full_hessian() -> None:
     """Verify matrix-free Mode-Tracking Davidson and Hutch++ Lanczos ZPE against full H2O Hessian."""
     from gdft.interop import _init_c_job_from_mf
 

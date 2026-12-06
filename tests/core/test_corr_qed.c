@@ -140,7 +140,7 @@ static void t_f02_ccpq_eom_gf(void) {
 }
 
 /* F03: Space-time O(N^3) dRPA, SOSEX, Goerling sigma-functional + exact analytic gradient vs central FD */
-static void t_f03_rpa_and_grad(void) {
+static void t_rpa_grad(void) {
     gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL;
     double e_hf = 0.0;
     CHECK(setup_scf("# hf/sto-3g", H2_GEOM, 0, 1, 4, &job, &mol, &wfn, &f, &e_hf) == 0);
@@ -361,7 +361,7 @@ int main(int argc, char **argv) {
         GDFT_TEST_CASE(t_f01_afqmc),
         GDFT_TEST_CASE(t_f02_uhf_dlpno_t1),
         GDFT_TEST_CASE(t_f02_ccpq_eom_gf),
-        GDFT_TEST_CASE(t_f03_rpa_and_grad),
+        GDFT_TEST_CASE(t_rpa_grad),
         GDFT_TEST_CASE(t_f04_mcpdft_xmscaspt2),
         GDFT_TEST_CASE(t_f05_local_hybrids),
         GDFT_TEST_CASE(t_f06_cdft_noci),

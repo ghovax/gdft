@@ -438,7 +438,7 @@ static int dcpscf_zero_g(void *ctx, const double *D_ao, double *G_ao) {
     return 0;
 }
 
-static void t_dcpscf_and_dlpno_scaling(void) {
+static void t_dcpscf_dlpno_scaling(void) {
     /* L26: D-CPSCF AO-basis response accuracy + BCSR commutator O(N) scaling & real alkane SparseMap DLPNO-MP2! */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
@@ -536,7 +536,7 @@ static void t_dcpscf_and_dlpno_scaling(void) {
 }
 
 
-static void t_v4_ddlpb_and_rism_scaling(void) {
+static void t_ddlpb_rism_scaling(void) {
     printf("=== V4 O(N) ddLPB & 3D-RISM-KH Scaling ===\n");
     /* Verify O(N) ddLPB Yukawa potential scaling on linear chains N=64, 128, 256 */
     const int ns[3] = { 64, 128, 256 };
@@ -626,8 +626,8 @@ int main(void) {
     t_bcsr_sp2_scaling();
     t_becke_octree_scaling();
     t_fmm_ddcosmo_scaling();
-    t_dcpscf_and_dlpno_scaling();
-    t_v4_ddlpb_and_rism_scaling();
+    t_dcpscf_dlpno_scaling();
+    t_ddlpb_rism_scaling();
     t_sublin_mat_dyn_scaling();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

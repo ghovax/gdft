@@ -51,7 +51,7 @@ ANTHRACENE_XC_CASES = [
     XC_FAST_CASES,
     ids=[c[0] for c in XC_FAST_CASES],
 )
-def test_xc_and_rsh(
+def test_xc_rsh(
     g16_bin: str,
     name: str,
     route: str,

@@ -161,7 +161,7 @@ typedef struct {
     int trials;
 } bench_case_t;
 
-static void t_resource_ladder_and_optimum(void) {
+static void t_resource_ladder_optimum(void) {
     static const char H2O_SMALL[] = "#p b3lyp/sto-3g\n\nh2o\n\n0 1\n"
                                     "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
     static const char H2O_OPT[] = "#p b3lyp/def2-svp opt\n\nh2o\n\n0 1\n"
@@ -295,7 +295,7 @@ static void t_resource_rss_hygiene(void) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    t_resource_ladder_and_optimum();
+    t_resource_ladder_optimum();
     t_resource_rss_hygiene();
     printf("test_resource_util: %d failures\n", _gdft_nfail);
     return _gdft_nfail ? 1 : 0;

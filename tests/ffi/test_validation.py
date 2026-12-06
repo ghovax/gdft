@@ -55,7 +55,7 @@ def test_reject_malformed_molecules() -> None:
     assert exc.value.code == ffi.GDFT_ERR_BASIS
 
 
-def test_reject_incompatible_methods_and_options() -> None:
+def test_reject_incompatible_methods_options() -> None:
     mol = gto.M(atom=H2O_ATOM, basis="sto-3g")
     open_mol = gto.M(atom=H2O_ATOM, basis="sto-3g", charge=1, spin=1)
 
@@ -96,7 +96,7 @@ def test_reject_incompatible_methods_and_options() -> None:
     assert exc.value.code == ffi.GDFT_ERR_PARAM
 
 
-def test_reject_invalid_posthf_and_workflows() -> None:
+def test_reject_invalid_posthf_workflows() -> None:
     mol = gto.M(atom=H2O_ATOM, basis="sto-3g")
     hf = scf.RHF(mol)
     ks = dft.RKS(mol, xc="b3lyp")

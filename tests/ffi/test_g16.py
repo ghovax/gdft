@@ -22,7 +22,7 @@ def test_legacy_shims_purged() -> None:
     assert hasattr(gdft, "g16")
 
 
-def test_g16_parse_run_and_to_mol() -> None:
+def test_g16_parse_run_to_mol() -> None:
     gjf = "#P HF/STO-3G SP\n\nh2 test\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n"
     job = g16.parse(gjf)
     assert job.natm == 2
@@ -70,7 +70,7 @@ def test_custom_scan_zero_waste_wfn_reuse() -> None:
     assert np.all(np.isfinite(energies))
 
 
-def test_g16_structured_configure_copy_and_from_mol() -> None:
+def test_g16_structured_configure_copy_from_mol() -> None:
     """Parse into a mutable G16Job, edit structured options, clone, validate, and run."""
     gjf = "#P HF/STO-3G SP\n\nh2 structured\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n"
     job = g16.parse(gjf)
@@ -104,7 +104,7 @@ def test_g16_structured_configure_copy_and_from_mol() -> None:
         job.configure(not_a_real_option=123)
 
 
-def test_serialization_json_and_pickle() -> None:
+def test_serialization_json_pickle() -> None:
     """Verify Mole, SCF, WorkflowResult, G16Job, and G16Result are fully JSON- and pickle-serializable."""
     mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
     mol_rt = gto.Mole.from_json(mol.to_json())
@@ -144,7 +144,7 @@ def test_plain_python_composition_opt_freq_mp2() -> None:
     assert np.isfinite(e_corr) and e_corr < 0.0
 
 
-def test_qcschema_energy_gradient_hessian_and_json() -> None:
+def test_qcschema_energy_gradient_hessian_json() -> None:
     """MolSSI QCSchema AtomicInput/AtomicResult roundtrip across energy, gradient, hessian, and MP2."""
     mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
     mol_qc = qcschema.mol_to_qcschema(mol)
@@ -253,7 +253,7 @@ def test_no_bespoke_workflow_dsl() -> None:
     assert not hasattr(gdft, "workflow")
 
 
-def test_pgauss_native_parsers_and_g16_roundtrip() -> None:
+def test_pgauss_native_parsers_g16_roundtrip() -> None:
     """Verify compiled C11 gdft.pgauss parsers and G16Result.parse() end-to-end roundtrip."""
     h2o_gjf = (
         "#p hf/sto-3g sp\n\n"

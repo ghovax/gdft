@@ -594,7 +594,7 @@ static void t_m14_m15_embed_fmo(const gdft_blas *bl) {
 }
 
 /* ---- Implicit AD-DFT & Revolve: Checkpoint-Free Implicit AD-DFT & Revolve O(log N_t) ---- */
-static void t_m16_revolve_and_ad(void) {
+static void t_revolve_ad(void) {
     const int nts[4] = { 64, 256, 1024, 4096 };
     double xs[4], mems[4];
     for (int s = 0; s < 4; s++) {
@@ -628,7 +628,7 @@ int main(void) {
     t_m11_m12_dynamics(&bl);
     t_m13_neo_local();
     t_m14_m15_embed_fmo(&bl);
-    t_m16_revolve_and_ad();
+    t_revolve_ad();
     printf("=== ALL Sub-linear materials/dynamics TESTS PASSED ===\n");
     return 0;
 }

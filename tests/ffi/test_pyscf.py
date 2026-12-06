@@ -69,7 +69,7 @@ def test_rks_dft_parity(xc: str) -> None:
     assert ks.converged
 
 
-def test_grad_and_hessian_parity() -> None:
+def test_grad_hessian_parity() -> None:
     mol = gto.M(atom=H2O_ATOM, basis="sto-3g")
     pmol = pgto.M(atom=H2O_ATOM, basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).density_fit().run()
@@ -91,7 +91,7 @@ def test_grad_and_hessian_parity() -> None:
     assert th["G_tot"][0] < th["H_tot"][0]
 
 
-def test_posthf_and_td_parity() -> None:
+def test_posthf_td_parity() -> None:
     mol = gto.M(atom=H2O_ATOM, basis="sto-3g")
     pmol = pgto.M(atom=H2O_ATOM, basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).density_fit().run()
@@ -115,7 +115,7 @@ def test_posthf_and_td_parity() -> None:
     assert cas.converged and cas.e_tot <= mf.e_tot + 1e-6
 
 
-def test_modifiers_solvation_dispersion_x2c_and_ase() -> None:
+def test_modifiers_solvation_dispersion_x2c_ase() -> None:
     mol = gto.M(atom=H2O_ATOM, basis="sto-3g")
     e_gas = dft.RKS(mol, xc="b3lyp").kernel()
     e_pcm = dft.RKS(mol, xc="b3lyp").PCM(solvent="water").kernel()
@@ -185,7 +185,7 @@ def _run_mole_script(lib: Any) -> dict[str, Any]:
     }
 
 
-def test_dropin_mole_and_1e_integrals() -> None:
+def test_dropin_mole_1e_integrals() -> None:
     p = _run_mole_script(pyscf)
     g = _run_mole_script(gdft)
 
@@ -255,7 +255,7 @@ def _run_scf_script(
         (OH_ATOM, "UKS", "pbe", 1),
     ],
 )
-def test_dropin_scf_and_dft_properties(
+def test_dropin_scf_dft_properties(
     atom: str, method: str, xc: str | None, spin: int
 ) -> None:
     p = _run_scf_script(pyscf, atom, method, xc=xc, spin=spin)
@@ -297,7 +297,7 @@ def _run_grad_hess_thermo(lib: Any) -> dict[str, Any]:
     return {"grad": grad, "hess": hess, "ha": ha, "th": th}
 
 
-def test_dropin_grad_hess_and_thermo() -> None:
+def test_dropin_grad_hess_thermo() -> None:
     p = _run_grad_hess_thermo(pyscf)
     g = _run_grad_hess_thermo(gdft)
 
@@ -363,7 +363,7 @@ def _run_posthf_and_td(lib: Any) -> dict[str, Any]:
     }
 
 
-def test_dropin_posthf_and_tddft() -> None:
+def test_dropin_posthf_tddft() -> None:
     p = _run_posthf_and_td(pyscf)
     g = _run_posthf_and_td(gdft)
 
@@ -425,7 +425,7 @@ def test_dropin_pes_scan_as_scanner() -> None:
     assert np.max(np.abs(e_g - e_p)) < 2e-4
 
 
-def test_gdft_extensions_solvation_semiempirical_tools_and_reprs() -> None:
+def test_gdft_extensions_solvation_semiempirical_tools_reprs() -> None:
     mol = gdft.M(atom=H2O_ATOM, basis="sto-3g")
 
     # Mole convenience factories
@@ -544,7 +544,7 @@ def test_diverse_molecules_vs_pyscf(
     "xc",
     ["svwn5", "pbe", "blyp", "tpss", "r2scan", "b3lyp", "pbe0", "cam-b3lyp", "wb97xd"],
 )
-def test_functional_ladder_rks_and_uks(xc: str) -> None:
+def test_functional_ladder_rks_uks(xc: str) -> None:
     mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
     ks = dft.RKS(mol, xc=xc, nthreads=2)
     e = ks.kernel()
@@ -556,7 +556,7 @@ def test_functional_ladder_rks_and_uks(xc: str) -> None:
     assert uks.converged and np.isfinite(eu) and eu < -38.0
 
 
-def test_solvation_models_and_stretched_h2_stability() -> None:
+def test_solvation_models_stretched_h2_stability() -> None:
     mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
     e_gas = dft.RKS(mol, xc="b3lyp", nthreads=2).kernel()
     for model in ("IEFPCM", "CPCM", "DDCOSMO", "SMD"):
@@ -794,7 +794,7 @@ def test_pyscf_base_api_100pct_coverage() -> None:
         assert hasattr(gdft, ext)
 
 
-def test_gto_ao_labels_slices_and_intor_parity() -> None:
+def test_gto_ao_labels_slices_intor_parity() -> None:
     mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="6-31g")
     pmol = pyscf.gto.M(
         atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="6-31g", verbose=0
@@ -829,7 +829,7 @@ def test_gto_ao_labels_slices_and_intor_parity() -> None:
     np.testing.assert_allclose(h2.intor("int2e"), ph2.intor("int2e"), atol=5e-3)
 
 
-def test_scf_fock_jk_veff_conversions_and_addons() -> None:
+def test_scf_fock_jk_veff_conversions_addons() -> None:
     mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
     pmol = pyscf.gto.M(
         atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g", verbose=0
@@ -881,7 +881,7 @@ def test_scf_fock_jk_veff_conversions_and_addons() -> None:
     assert mf_ld.converged
 
 
-def test_df_and_x2c_parity() -> None:
+def test_df_x2c_parity() -> None:
     mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
     pmol = pyscf.gto.M(
         atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g", verbose=0
@@ -907,7 +907,7 @@ def test_df_and_x2c_parity() -> None:
     assert abs(e_x2c_g - e_x2c_p) < 5e-4
 
 
-def test_dft_libxc_and_numint_parity() -> None:
+def test_dft_libxc_numint_parity() -> None:
     assert dft.libxc.xc_type("svwn5") == "LDA"
     assert dft.libxc.is_lda("svwn5")
     assert dft.libxc.xc_type("pbe") == "GGA"
@@ -936,7 +936,7 @@ def test_dft_libxc_and_numint_parity() -> None:
     np.testing.assert_allclose(rho_g, rho_p, atol=1e-10)
 
 
-def test_symm_detect_and_orb_symm_parity() -> None:
+def test_symm_detect_orb_symm_parity() -> None:
     h2o = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
     gp, orig, axes = gdft.symm.detect_symm(h2o)
     assert gp.lower() == "c2v"
@@ -951,7 +951,7 @@ def test_symm_detect_and_orb_symm_parity() -> None:
     assert "C2v" in gdft.symm.param.IRREP_ID_TABLE
 
 
-def test_pbc_cell_and_krhf_krks() -> None:
+def test_pbc_cell_krhf_krks() -> None:
     cell = gdft.pbc.gto.M(
         atom="H 0 0 0; H 0 0 0.74",
         a=[[0.0, 0.0, 3.0]],
@@ -997,7 +997,7 @@ def test_lo_orth_pm_er_parity() -> None:
     np.testing.assert_allclose(er.u.T @ er.u, np.eye(5), atol=1e-10)
 
 
-def test_grad_hessian_prop_geomopt_tools_and_posthf_extensions() -> None:
+def test_grad_hessian_prop_geomopt_tools_posthf_extensions() -> None:
     mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
     mf = scf.RHF(mol, nthreads=2).run()
 
