@@ -251,10 +251,10 @@ int gdft_validate_scf(const gdft_mol_spec *mol, const gdft_scf_cfg *cfg, gdft_di
     if (cfg->solv_model != GDFT_SOLV_NONE) {
         if ((!cfg->solvent || cfg->solvent[0] == '\0') && cfg->solv_eps <= 0.0)
             return set_diag(diag, GDFT_ERR_SOLVENT, "solvent", "solvation model requires a solvent name or dielectric eps > 1");
-        if (cfg->solv_eps != 0.0 && (!isfinite(cfg->solv_eps) || cfg->solv_eps <= 1.0))
-            return set_diag(diag, GDFT_ERR_SOLVENT, "solv_eps", "static dielectric constant must be finite and > 1.0");
-        if (cfg->solv_eps_inf != 0.0 && (!isfinite(cfg->solv_eps_inf) || cfg->solv_eps_inf <= 1.0))
-            return set_diag(diag, GDFT_ERR_SOLVENT, "solv_eps_inf", "optical dielectric constant must be finite and > 1.0");
+        if (cfg->solv_eps != 0.0 && (!isfinite(cfg->solv_eps) || cfg->solv_eps < 1.0))
+            return set_diag(diag, GDFT_ERR_SOLVENT, "solv_eps", "static dielectric constant must be finite and >= 1.0");
+        if (cfg->solv_eps_inf != 0.0 && (!isfinite(cfg->solv_eps_inf) || cfg->solv_eps_inf < 1.0))
+            return set_diag(diag, GDFT_ERR_SOLVENT, "solv_eps_inf", "optical dielectric constant must be finite and >= 1.0");
     }
     for (int i = 0; i < 3; i++) {
         if (!isfinite(cfg->efield[i]))

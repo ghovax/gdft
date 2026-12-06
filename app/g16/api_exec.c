@@ -266,14 +266,15 @@ static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_
         c->in.solvent = sv;
         c->in.cpcm = (scf->solv_model == GDFT_SOLV_CPCM || scf->solv_model == GDFT_SOLV_DDCOSMO) ? 1 : 0;
         c->in.smd = (scf->solv_model == GDFT_SOLV_SMD) ? 1 : 0;
-        if (scf->solv_eps > 1.0)
+        if (scf->solv_eps >= 1.0)
             c->in.eps_ovr = scf->solv_eps;
-        if (scf->solv_eps_inf > 1.0)
+        if (scf->solv_eps_inf >= 1.0)
             c->in.eps_inf_ovr = scf->solv_eps_inf;
     }
 
     for (int i = 0; i < mol->natm; i++) {
         c->in.z[i] = mol->z[i];
+        c->in.ghost[i] = (mol->ghost && mol->ghost[i]) ? 1 : 0;
         c->in.xyz[3 * i + 0] = mol->xyz[3 * i + 0];
         c->in.xyz[3 * i + 1] = mol->xyz[3 * i + 1];
         c->in.xyz[3 * i + 2] = mol->xyz[3 * i + 2];

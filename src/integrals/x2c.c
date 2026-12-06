@@ -271,6 +271,8 @@ void gdft_dkh2_ham(const void *blas_ptr, const double *ovlp, const double *kin, 
         qi[i] = q[i] > 1e-18 ? 1.0 / q[i] : 0.0;
     }
     for (int64_t i = 0; i < n; i++) {
+        const double p2i = eig[i] > 0.0 ? 2.0 * eig[i] : 0.0;
+        const double eki = (p2i * c2) / (ep[i] + c2);
         for (int64_t j = 0; j < n; j++) {
             const double vaij = ap[i] * v_o[i * n + j] * ap[j];
             const double wrij = rp[i] * w_o[i * n + j] * rp[j];
@@ -281,7 +283,7 @@ void gdft_dkh2_ham(const void *blas_ptr, const double *ovlp, const double *kin, 
             wt[i * n + j] = wrij * inv_de;
             qva[i * n + j] = q[i] * vaij;
             qwr[i * n + j] = qi[i] * wrij;
-            h_o[i * n + j] = (i == j ? ep[i] - c2 : 0.0) + vaij + wrij;
+            h_o[i * n + j] = (i == j ? eki : 0.0) + vaij + wrij;
         }
     }
     const double *restrict tp = tmp;

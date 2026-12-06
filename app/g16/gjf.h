@@ -188,6 +188,7 @@ typedef struct {
     int pseudo; /* potentials follow Gen: GenECP or Pseudo=Read */
     const char *ecp; /* that input, closed by a blank line; null otherwise */
     int z[GJF_MAXATM];
+    int ghost[GJF_MAXATM];
     int ncore[GJF_MAXATM]; /* core electrons the potentials replace, set by the job setup */
     double xyz[3 * GJF_MAXATM], xyz2[3 * GJF_MAXATM], xyz3[3 * GJF_MAXATM]; /* bohr */
     gjf_mod mods[GJF_MAXMOD];

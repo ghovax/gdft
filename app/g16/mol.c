@@ -194,7 +194,8 @@ int gjf_check(gjf_job *job, char *err, size_t cap) {
         return gjf_fail(rd, "no atoms in the molecule specification");
     int nelec = -job->charge;
     for (int a = 0; a < job->natm; a++)
-        nelec += job->z[a];
+        if (!job->ghost[a])
+            nelec += job->z[a];
     const int unpaired = job->mult - 1;
     if (nelec < 1 || unpaired < 0 || unpaired > nelec || (nelec - unpaired) % 2)
         return gjf_fail(rd, "The combination of multiplicity %d and %5d electrons is impossible.", job->mult, nelec);
