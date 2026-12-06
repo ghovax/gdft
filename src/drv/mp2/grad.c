@@ -774,9 +774,9 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     /* Accumulate PNO amplitudes into canonical-MO 1-PDM (p_oo, p_vv) and 3-index 2-PDM (gamma, m_fit) */
     double *p_oo_lmo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
     double *p_vv = gdft_take_zeros((size_t)(v * v) * sizeof(double));
-    double *b_ov_can = gdft_take((size_t)(o * nfit * v) * sizeof(double));
     double *gamma_can = gdft_take_zeros((size_t)(o * nfit * v) * sizeof(double));
-    build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov_can, nthreads);
+    double *b_ov_slice = gdft_take((size_t)(nfit * v) * sizeof(double));
+    double *b_tmp_ao = gdft_take((size_t)(nfit * n) * sizeof(double));
 
     /* Store converged PNO tensors projected to canonical virtuals per pair (i, j) for LMP2 residual + 1-PDM/2-PDM */
     const int64_t v2 = v * v;
@@ -1020,28 +1020,40 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                 for (int64_t e = 0; e < v2; e++) dst[e] += uqj * src[e];
             }
 
-    /* Assemble canonical-MO unrelaxed 1-PDM (p_oo, p_vv) and 3-index 2-PDM (gamma_can, m_fit) */
+    /* Assemble unrelaxed 1-PDM (p_oo, p_vv) and 3-index 2-PDM (gamma_can, m_fit) streaming B^P_j per MO (no global b_ov_can). */
     double *p_oo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
     double *tt_ij = gdft_take((size_t)v2 * sizeof(double));
-    for (int64_t i = 0; i < o; i++) {
-        for (int64_t j = 0; j < o; j++) {
+    double *m_fit = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
+    double *c_occ_j = gdft_take((size_t)n * sizeof(double));
+    for (int64_t j = 0; j < o; j++) {
+        /* Build single-MO slice B^P_{jb} (nfit, v) on the fly via 2 BLAS calls (no global b_ov_can) */
+        for (int64_t mu = 0; mu < n; mu++)
+            c_occ_j[mu] = w->C_f[mu * nmo + core + j];
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, 1, n, 1.0, w->dfb, n, c_occ_j, 1, 0.0, b_tmp_ao, 1);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, v, n, 1.0, b_tmp_ao, n, c_vir, v, 0.0, b_ov_slice, v);
+        for (int64_t i = 0; i < o; i++) {
             const double *tij = t2_can + (i * o + j) * v2;
             for (int64_t a = 0; a < v; a++)
                 for (int64_t b = 0; b < v; b++)
                     tt_ij[a * v + b] = 2.0 * tij[a * v + b] - tij[b * v + a];
-            /* P_vv += 2 * sum_{ij} Tt_ij^T * T_ij */
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, v, 2.0, tt_ij, v, tij, v, 1.0, p_vv, v);
-            /* Gamma^P_{ia} += sum_b Tt_ij(a,b) B^P_{jb} (matches mp2_pdm_rmp2 convention) */
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, v, v, 1.0, b_ov_can + j * nfit * v, v, tt_ij, v,
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, v, v, 1.0, b_ov_slice, v, tt_ij, v,
                 1.0, gamma_can + i * nfit * v, v);
-            /* P_oo(i, k) -= 2 * sum_{a,b} Tt_ij(a,b) T_kj(a,b) */
             for (int64_t k = 0; k < o; k++) {
                 const double *tkj = t2_can + (k * o + j) * v2;
-                double s = 0.0;
-                for (int64_t e = 0; e < v2; e++) s += tt_ij[e] * tkj[e];
-                p_oo[i * o + k] -= 2.0 * s;
+                double s_ik = 0.0;
+                for (int64_t e = 0; e < v2; e++) s_ik += tt_ij[e] * tkj[e];
+                p_oo[i * o + k] -= 2.0 * s_ik;
             }
         }
+    }
+    for (int64_t i = 0; i < o; i++) {
+        for (int64_t mu = 0; mu < n; mu++)
+            c_occ_j[mu] = w->C_f[mu * nmo + core + i];
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, 1, n, 1.0, w->dfb, n, c_occ_j, 1, 0.0, b_tmp_ao, 1);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, v, n, 1.0, b_tmp_ao, n, c_vir, v, 0.0, b_ov_slice, v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, v, 1.0, gamma_can + i * nfit * v, v,
+            b_ov_slice, v, 1.0, m_fit, nfit);
     }
     for (int64_t i = 0; i < o; i++)
         for (int64_t k = i + 1; k < o; k++)
@@ -1049,11 +1061,6 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     for (int64_t a = 0; a < v; a++)
         for (int64_t b = a + 1; b < v; b++)
             p_vv[a * v + b] = p_vv[b * v + a] = 0.5 * (p_vv[a * v + b] + p_vv[b * v + a]);
-
-    double *m_fit = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
-    for (int64_t i = 0; i < o; i++)
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, v, 1.0, gamma_can + i * nfit * v, v,
-            b_ov_can + i * nfit * v, v, 1.0, m_fit, nfit);
     for (int64_t p = 0; p < nfit; p++)
         for (int64_t q = p + 1; q < nfit; q++)
             m_fit[p * nfit + q] = m_fit[q * nfit + p] = 0.5 * (m_fit[p * nfit + q] + m_fit[q * nfit + p]);

@@ -328,6 +328,8 @@ void gdft_scf_ctrl_f(const float *restrict feat, float *restrict out);
  */
 void gdft_scf_ctrl_v2_f(const float *restrict feat, float *restrict out);
 
+int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const double *A, double *evals, double *evecs, int nthreads);
+
 #ifdef __cplusplus
 }
 #endif

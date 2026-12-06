@@ -244,7 +244,7 @@ static int adc_solve_ricc2(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t
     for (int64_t p = 0; p < ov; p++)
         for (int64_t q = 0; q < ov; q++)
             Aeff[p * ov + q] = 0.5 * (A11[p * ov + q] + A11[q * ov + p]);
-    int status = gdft_eigh(bl, ov, Aeff, ev);
+    int status = gdft_dav_sym_lowest(bl, ov, nroot, Aeff, ev, NULL, 1);
     for (int r = 0; r < nroot && !status; r++) {
         double w_cur = ev[r];
         for (int it = 0; it < max_iter; it++) {

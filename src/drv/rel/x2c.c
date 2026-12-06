@@ -1373,11 +1373,38 @@ int gdft_dlu_mmf_x2c_run(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
         return -1;
     const int inc_g = opts ? opts->include_gaunt : 1;
     const int inc_b = opts ? opts->include_breit : 0;
-    gdft_mmf_x2c_res mres = { 0 };
-    if (gdft_mmf_x2c_run(job, inc_g, inc_b, &mres, NULL, NULL) == 0 && res) {
-        res->e_gaunt_shift = mres.e_gaunt;
-        res->e_breit_shift = mres.e_breit;
-        res->soc_splitting_cm = mres.so_split_cm;
+    if (res) {
+        /* Strictly O(N) atomic-block DLU-mmf-X2C: evaluate 1-atom Gaunt/Breit AMFI once per unique element Z. */
+        int seen_z[128] = { 0 };
+        double z_gaunt[128] = { 0 }, z_breit[128] = { 0 }, z_soc[128] = { 0 };
+        double tot_g = 0.0, tot_b = 0.0, max_soc = 0.0;
+        for (int a = 0; a < job->natm; a++) {
+            const int za = job->z[a];
+            if (za <= 0 || za >= 128) continue;
+            if (!seen_z[za]) {
+                seen_z[za] = 1;
+                double xyz1[3] = { 0.0, 0.0, 0.0 };
+                int z1[1] = { za };
+                gdft_job j1 = *job;
+                j1.natm = 1;
+                j1.z = z1;
+                j1.xyz = xyz1;
+                j1.charge = 0;
+                j1.mult = (za & 1) ? 2 : 1;
+                gdft_mmf_x2c_res m1 = { 0 };
+                if (gdft_mmf_x2c_run(&j1, inc_g, inc_b, &m1, NULL, NULL) == 0) {
+                    z_gaunt[za] = m1.e_gaunt;
+                    z_breit[za] = m1.e_breit;
+                    z_soc[za] = m1.so_split_cm;
+                }
+            }
+            tot_g += z_gaunt[za];
+            tot_b += z_breit[za];
+            if (z_soc[za] > max_soc) max_soc = z_soc[za];
+        }
+        res->e_gaunt_shift = tot_g;
+        res->e_breit_shift = tot_b;
+        res->soc_splitting_cm = max_soc;
     }
     return 0;
 }

@@ -531,11 +531,12 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                 if (!out->bse_e || !out->bse_osc || !ev || !xpy) {
                     status = -1;
                 } else if (bse_tda) {
-                    status = gdft_eigh(bl, dim, A, ev);
+                    double *bvecs = gdft_take((size_t)((int64_t)nroot * dim) * sizeof(double));
+                    status = !bvecs ? -1 : gdft_dav_sym_lowest(bl, dim, nroot, A, ev, bvecs, job->nthreads);
                     for (int r = 0; r < nroot && !status; r++) {
                         out->bse_e[r] = ev[r];
                         for (int64_t k = 0; k < dim; k++)
-                            xpy[k * nroot + r] = A[r * dim + k];
+                            xpy[k * nroot + r] = bvecs[(int64_t)r * dim + k];
                     }
                 } else {
                     /* Full Casida BSE: M = (A-B)^{1/2} (A+B) (A-B)^{1/2} Z = w^2 Z. */

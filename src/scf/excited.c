@@ -1522,3 +1522,129 @@ void gdft_dav_gather(int64_t cnt, int64_t sub_dim, int64_t full_dim, const int64
             d[k] = s[idx[k]];
     }
 }
+
+int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const double *A,
+    double *evals, double *evecs, int nthreads) {
+    if (!bl || !A || !evals || dim <= 0 || nroots <= 0)
+        return -1;
+    const int k = nroots < (int)dim ? nroots : (int)dim;
+    const gdft_mark mk = gdft_arena_mark();
+    if (dim <= 64 || k * 4 >= dim) {
+        double *Ac = gdft_take((size_t)(dim * dim) * sizeof(double));
+        double *ev = gdft_take((size_t)dim * sizeof(double));
+        if (!Ac || !ev) { gdft_arena_free(mk); return -1; }
+        memcpy(Ac, A, (size_t)(dim * dim) * sizeof(double));
+        const int rc = gdft_eigh(bl, dim, Ac, ev);
+        if (rc == 0) {
+            memcpy(evals, ev, (size_t)k * sizeof(double));
+            if (evecs) memcpy(evecs, Ac, (size_t)((int64_t)k * dim) * sizeof(double));
+        }
+        gdft_arena_free(mk);
+        return rc;
+    }
+    const int mcap = (k * 8 + 16 < (int)dim) ? (k * 8 + 16) : (int)dim;
+    double *V = gdft_take_zeros((size_t)((int64_t)mcap * dim) * sizeof(double));
+    double *AV = gdft_take_zeros((size_t)((int64_t)mcap * dim) * sizeof(double));
+    double *Hsub = gdft_take((size_t)((int64_t)mcap * mcap) * sizeof(double));
+    double *ev = gdft_take((size_t)mcap * sizeof(double));
+    double *rvec = gdft_take((size_t)dim * sizeof(double));
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    int64_t *ord = gdft_take((size_t)dim * sizeof(int64_t));
+    if (!V || !AV || !Hsub || !ev || !rvec || !diag || !ord) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t i = 0; i < dim; i++) {
+        diag[i] = A[i * dim + i];
+        ord[i] = i;
+    }
+    const int k0 = (k + 4 < mcap) ? (k + 4) : k;
+    for (int r = 0; r < k0; r++) {
+        int64_t best = r;
+        for (int64_t j = r + 1; j < dim; j++)
+            if (diag[ord[j]] < diag[ord[best]]) best = j;
+        int64_t tmp = ord[r]; ord[r] = ord[best]; ord[best] = tmp;
+        V[(int64_t)r * dim + ord[r]] = 1.0;
+    }
+    int nsub = k0, ndone = 0;
+    (void)nthreads;
+    for (int it = 0; it < 60; it++) {
+        if (nsub > ndone) {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsub - ndone, dim, dim, 1.0,
+                V + (int64_t)ndone * dim, dim, A, dim, 0.0, AV + (int64_t)ndone * dim, dim);
+            ndone = nsub;
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nsub, nsub, dim, 1.0, V, dim, AV, dim, 0.0, Hsub, nsub);
+        for (int i = 0; i < nsub; i++)
+            for (int j = i + 1; j < nsub; j++)
+                Hsub[i * nsub + j] = Hsub[j * nsub + i] = 0.5 * (Hsub[i * nsub + j] + Hsub[j * nsub + i]);
+        if (gdft_eigh(bl, nsub, Hsub, ev) != 0) { gdft_arena_free(mk); return -1; }
+        double max_res = 0.0;
+        int nadd = 0;
+        for (int r = 0; r < k; r++) {
+            const double w = ev[r];
+            const double *cr = Hsub + (int64_t)r * nsub;
+            double rn2 = 0.0;
+            for (int64_t p = 0; p < dim; p++) {
+                double avp = 0.0, vp = 0.0;
+                for (int j = 0; j < nsub; j++) {
+                    avp += cr[j] * AV[(int64_t)j * dim + p];
+                    vp += cr[j] * V[(int64_t)j * dim + p];
+                }
+                const double rp = avp - w * vp;
+                rvec[p] = rp;
+                rn2 += rp * rp;
+            }
+            const double rn = sqrt(rn2);
+            if (rn > max_res) max_res = rn;
+            if (rn > 1e-8 && nsub + nadd < mcap) {
+                for (int64_t p = 0; p < dim; p++) {
+                    double den = diag[p] - w;
+                    if (fabs(den) < 1e-3) den = (den >= 0.0) ? 1e-3 : -1e-3;
+                    rvec[p] /= den;
+                }
+                for (int pass = 0; pass < 2; pass++) {
+                    for (int j = 0; j < nsub + nadd; j++) {
+                        const double *vj = V + (int64_t)j * dim;
+                        double dot = 0.0;
+                        for (int64_t p = 0; p < dim; p++) dot += vj[p] * rvec[p];
+                        for (int64_t p = 0; p < dim; p++) rvec[p] -= dot * vj[p];
+                    }
+                }
+                double n2 = 0.0;
+                for (int64_t p = 0; p < dim; p++) n2 += rvec[p] * rvec[p];
+                if (n2 > 1e-18) {
+                    const double inv = 1.0 / sqrt(n2);
+                    double *dst = V + (int64_t)(nsub + nadd) * dim;
+                    for (int64_t p = 0; p < dim; p++) dst[p] = rvec[p] * inv;
+                    nadd++;
+                }
+            }
+        }
+        if (max_res <= 1e-8 || nadd == 0) {
+            memcpy(evals, ev, (size_t)k * sizeof(double));
+            if (evecs) {
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k, dim, nsub, 1.0, Hsub, nsub, V, dim, 0.0, evecs, dim);
+            }
+            gdft_arena_free(mk);
+            return 0;
+        }
+        if (nsub + nadd >= mcap) {
+            /* Subspace collapse to lowest k+2 Ritz vectors */
+            const int keep = (k + 2 < nsub) ? (k + 2) : nsub;
+            double *Vnew = gdft_take((size_t)((int64_t)keep * dim) * sizeof(double));
+            if (!Vnew) { gdft_arena_free(mk); return -1; }
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, nsub, 1.0, Hsub, nsub, V, dim, 0.0, Vnew, dim);
+            memcpy(V, Vnew, (size_t)((int64_t)keep * dim) * sizeof(double));
+            nsub = keep;
+            ndone = 0;
+        } else {
+            nsub += nadd;
+        }
+    }
+    memcpy(evals, ev, (size_t)k * sizeof(double));
+    if (evecs)
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k, dim, nsub, 1.0, Hsub, nsub, V, dim, 0.0, evecs, dim);
+    gdft_arena_free(mk);
+    return 0;
+}

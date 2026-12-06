@@ -793,10 +793,17 @@ int gdft_eomcc_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 #undef E_OOVV
 #undef E_VVVO
 
-    gdft_eigh(job->bl, nov, cis_h, cis_e);
-    for (int s = 0; s < k0; s++)
-        for (int64_t ia = 0; ia < nov; ia++)
-            B[(size_t)s * (size_t)namp + (size_t)ia] = cis_h[s * nov + ia];
+    double *cis_v = gdft_take((size_t)((int64_t)k0 * nov) * sizeof(double));
+    if (cis_v && gdft_dav_sym_lowest(job->bl, nov, k0, cis_h, cis_e, cis_v, nth) == 0) {
+        for (int s = 0; s < k0; s++)
+            for (int64_t ia = 0; ia < nov; ia++)
+                B[(size_t)s * (size_t)namp + (size_t)ia] = cis_v[(int64_t)s * nov + ia];
+    } else {
+        gdft_eigh(job->bl, nov, cis_h, cis_e);
+        for (int s = 0; s < k0; s++)
+            for (int64_t ia = 0; ia < nov; ia++)
+                B[(size_t)s * (size_t)namp + (size_t)ia] = cis_h[s * nov + ia];
+    }
 
     int n_cur = k0, n_done = 0;
     double out_e[EOM_MSUB] = { 0 };
@@ -1073,8 +1080,8 @@ int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         for (int64_t p = 0; p < nov; p++)
             for (int64_t q = p + 1; q < nov; q++)
                 heff[p * nov + q] = heff[q * nov + p] = 0.5 * (heff[p * nov + q] + heff[q * nov + p]);
-        gdft_eigh(bl, nov, heff, evals);
         const int take = nroots < (int)nov ? nroots : (int)nov;
+        gdft_dav_sym_lowest(bl, nov, take, heff, evals, NULL, job->nthreads);
         for (int s = 0; s < take; s++)
             exc_out[s] = evals[s];
     }
