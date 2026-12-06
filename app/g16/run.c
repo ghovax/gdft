@@ -116,6 +116,8 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
     if (res->scf_unconv && !in->scf_noconv)
         return 0;
     e_dimer = res->energy;
+    if (out)
+        fflush(out);
     for (int f = 1; f <= nf; f++) {
         int nat_f = 0, z_f[GJF_MAXATM];
         double xyz_f[3 * GJF_MAXATM];
@@ -176,6 +178,8 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
         e_cp_sum += r_cp.energy;
         e_mono_sum += r_mono.energy;
         bsse += r_mono.energy - r_cp.energy;
+        if (out)
+            fflush(out);
     }
     res->energy = e_dimer + bsse;
     if (out) {
@@ -184,6 +188,7 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
         fprintf(out, " BSSE energy                   = %18.12f\n", bsse);
         fprintf(out, " Complexation energy (raw)     = %12.4f kcal/mole\n", (e_dimer - e_mono_sum) * ha_kcal);
         fprintf(out, " Complexation energy (corr)    = %12.4f kcal/mole\n", (e_dimer - e_cp_sum) * ha_kcal);
+        fflush(out);
     }
     return 0;
 }
