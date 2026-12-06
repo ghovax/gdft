@@ -2,8 +2,12 @@
  * Reference data (c6ab pair table, reference coordination numbers and counts, covalent
  * radii, vdW pair radii, r4r2 factors) in d3_tbl.h match s-dftd3 exactly. */
 #include "../priv.h"
+#include "../../../include/gdft/gdft_la.h"
 #include "d3_tbl.h"
 #include "gdft_arena.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static const double D3_K1 = 16.0, D3_K2 = 4.0 / 3.0, D3_K3 = 4.0;
 
@@ -545,116 +549,338 @@ static int d4_cells_neighbors(const d4_cell_list_t *cl, const double *xyz, int a
     return cnt;
 }
 
-/* Core DFT-D4 energy evaluator (used directly and for exact derivative verification). */
-static int d4_energy_eval(int natm, const int *z, const double *xyz, double qtot,
-    double s6, double s8, double a1, double a2, double s9, double *q_eeq_out, double *e_out) {
+/* Analytic d(ln zeta)/dq for DFT-D4 charge-scaling factor. */
+static inline double d4_dln_zeta_dq(double zeff, double q) {
+    const double beta1 = 3.0, gamma_z = 2.0;
+    if (q <= -0.9 * zeff || q >= 4.0 * zeff)
+        return 0.0;
+    const double u = gamma_z * (1.0 - zeff / (zeff + q));
+    return -beta1 * exp(u) * gamma_z * zeff / ((zeff + q) * (zeff + q));
+}
+
+typedef struct {
+    int natm;
+    const int *z;
+    const double *xyz;
+} d4_eeq_h2_ctx;
+
+static double d4_eeq_kernel(int64_t i, int64_t j, const void *vctx) {
+    const d4_eeq_h2_ctx *c = (const d4_eeq_h2_ctx *)vctx;
+    const double sqrt_2_pi = 0.79788456080286535588;
+    const d4_elem_t ei = d4_params(c->z[i]);
+    if (i == j)
+        return ei.gam + sqrt_2_pi / ei.alp;
+    const d4_elem_t ej = d4_params(c->z[j]);
+    const double dx = c->xyz[3 * i + 0] - c->xyz[3 * j + 0];
+    const double dy = c->xyz[3 * i + 1] - c->xyz[3 * j + 1];
+    const double dz = c->xyz[3 * i + 2] - c->xyz[3 * j + 2];
+    const double r = sqrt(dx * dx + dy * dy + dz * dz);
+    const double gam_ij = 1.0 / sqrt(ei.alp * ei.alp + ej.alp * ej.alp);
+    return (r > 1e-10) ? (erf(gam_ij * r) / r) : (sqrt_2_pi * gam_ij);
+}
+
+/* Solve (A_EEQ) [q; mu] = [b; qtot] via Schur complement on O(N) H2-ULV for natm >= 96,
+ * or exact Gaussian elimination for natm < 96. */
+static int d4_eeq_solve_system(int natm, const int *z, const double *xyz,
+    const double *rhs_q, double rhs_tot, double *q_out, double *mu_out, int nthreads) {
+    const int m = natm + 1;
+    const gdft_mark mark = gdft_arena_mark();
+    if (natm < 96) {
+        double *A = gdft_take_zeros((size_t)m * (size_t)m * sizeof(double));
+        double *rhs = gdft_take_zeros((size_t)m * sizeof(double));
+        double *sol = gdft_take_zeros((size_t)m * sizeof(double));
+        const double sqrt_2_pi = 0.79788456080286535588;
+        for (int a = 0; a < natm; a++) {
+            const d4_elem_t ea = d4_params(z[a]);
+            A[a * m + a] = ea.gam + sqrt_2_pi / ea.alp;
+            A[a * m + natm] = 1.0;
+            A[natm * m + a] = 1.0;
+            rhs[a] = rhs_q[a];
+            for (int b = a + 1; b < natm; b++) {
+                const d4_elem_t eb = d4_params(z[b]);
+                const double dx = xyz[3 * a] - xyz[3 * b];
+                const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+                const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+                const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                const double gam_ab = 1.0 / sqrt(ea.alp * ea.alp + eb.alp * eb.alp);
+                const double v = (r > 1e-10) ? (erf(gam_ab * r) / r) : (sqrt_2_pi * gam_ab);
+                A[a * m + b] = A[b * m + a] = v;
+            }
+        }
+        rhs[natm] = rhs_tot;
+        const int rc = d4_solve_lin(m, A, rhs, sol);
+        if (rc == 0) {
+            memcpy(q_out, sol, (size_t)natm * sizeof(double));
+            if (mu_out) *mu_out = sol[natm];
+        }
+        gdft_arena_free(mark);
+        return rc;
+    }
+
+    /* Strict O(N) H2-ULV Schur complement:
+     * A q + mu * 1 = b, 1^T q = rhs_tot
+     * => y1 = A^{-1} b, y2 = A^{-1} 1, mu = (1^T y1 - rhs_tot) / (1^T y2), q = y1 - mu * y2 */
+    d4_eeq_h2_ctx hctx = { natm, z, xyz };
+    gdft_h2_ulv *H = NULL;
+    if (gdft_h2_ulv_build(natm, xyz, d4_eeq_kernel, &hctx, 24, 0.8, 1e-10, &H, nthreads) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    gdft_h2_ulv_factor(H, 1e-10, nthreads);
+    double *ones = gdft_take((size_t)natm * sizeof(double));
+    double *y1 = gdft_take((size_t)natm * sizeof(double));
+    double *y2 = gdft_take((size_t)natm * sizeof(double));
+    for (int i = 0; i < natm; i++) ones[i] = 1.0;
+    const int rc1 = gdft_h2_ulv_apply_inv(H, 1, rhs_q, y1, nthreads);
+    const int rc2 = gdft_h2_ulv_apply_inv(H, 1, ones, y2, nthreads);
+    gdft_h2_ulv_free(H);
+    if (rc1 != 0 || rc2 != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    double s1 = 0.0, s2 = 0.0;
+    for (int i = 0; i < natm; i++) { s1 += y1[i]; s2 += y2[i]; }
+    const double mu = (s1 - rhs_tot) / (fabs(s2) > 1e-30 ? s2 : 1.0);
+    for (int i = 0; i < natm; i++) q_out[i] = y1[i] - mu * y2[i];
+    if (mu_out) *mu_out = mu;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Strict O(N) Analytic DFT-D4-ATM Energy & Gradient via Cell Lists + H2-EEQ + Adjoint EEQ. */
+int gdft_disp_d4_analytic(int64_t natm_in, const int *restrict z, const double *restrict xyz, double qtot,
+    double s6, double s8, double a1, double a2, double s9,
+    double *e_out, double *restrict grad_out, double *restrict q_eeq_out, int nthreads) {
+    if (!z || !xyz || !e_out || natm_in <= 0)
+        return -1;
+    const int natm = (int)natm_in;
+    const int nth = nthreads > 0 ? nthreads : 1;
     const gdft_mark mark = gdft_arena_mark();
     double *cn = gdft_take_zeros((size_t)natm * sizeof(double));
     const double rcut2 = 60.0 * 60.0;
+    const double rcut_cn = 18.0;
+    const double rcut_cn2 = rcut_cn * rcut_cn;
+    const double rcov = 2.6;
+    const double k_cn = 7.5;
+    const double inv_sqrt_pi = 0.56418958354775628695;
 
-    /* 1. Coordination numbers CN_A (error-function CN, cell-screened by R_cut = 60 bohr) */
+    /* 1. O(N) cell-list Coordination Numbers CN_A */
+    d4_cell_list_t cl_cn = { 0 };
+    if (natm >= 32)
+        d4_cells_build(&cl_cn, xyz, natm, rcut_cn);
+    int *nb_buf = gdft_take((size_t)natm * sizeof(int));
     for (int a = 0; a < natm; a++) {
-        for (int b = a + 1; b < natm; b++) {
-            const double dx = xyz[3 * a] - xyz[3 * b], dy = xyz[3 * a + 1] - xyz[3 * b + 1], dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+        const int nnb = (natm >= 32) ? d4_cells_neighbors(&cl_cn, xyz, a, rcut_cn2, nb_buf) : (natm - 1 - a);
+        for (int ib = 0; ib < nnb; ib++) {
+            const int b = (natm >= 32) ? nb_buf[ib] : (a + 1 + ib);
+            const double dx = xyz[3 * a] - xyz[3 * b];
+            const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+            const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
             const double r2 = dx * dx + dy * dy + dz * dz;
-            if (r2 > rcut2 || r2 < 1e-12)
-                continue;
+            if (r2 > rcut_cn2 || r2 < 1e-12) continue;
             const double r = sqrt(r2);
-            const double rcov = 2.6; /* standard covalent reference sum */
-            const double c = 0.5 * (1.0 + erf(-7.5 * (r - rcov) / rcov));
+            const double c = 0.5 * (1.0 + erf(-k_cn * (r - rcov) / rcov));
             cn[a] += c;
             cn[b] += c;
         }
     }
 
-    /* 2. Solve EEQ linear system (natm + 1) x (natm + 1) for atomic partial charges q_A */
-    const int m = natm + 1;
-    double *A = gdft_take_zeros((size_t)(m * m) * sizeof(double));
-    double *rhs = gdft_take_zeros((size_t)m * sizeof(double));
-    double *sol = gdft_take_zeros((size_t)m * sizeof(double));
-    const double sqrt_2_pi = 0.79788456080286535588;
-
+    /* 2. O(N) EEQ solve for atomic partial charges q_A */
+    double *rhs_q = gdft_take((size_t)natm * sizeof(double));
+    double *q_eeq = gdft_take_zeros((size_t)natm * sizeof(double));
     for (int a = 0; a < natm; a++) {
         const d4_elem_t ea = d4_params(z[a]);
-        A[a * m + a] = ea.gam + sqrt_2_pi / ea.alp;
-        A[a * m + natm] = 1.0;
-        A[natm * m + a] = 1.0;
-        rhs[a] = -(ea.chi - ea.kap * sqrt(cn[a] + 1e-12));
-        for (int b = a + 1; b < natm; b++) {
-            const d4_elem_t eb = d4_params(z[b]);
-            const double dx = xyz[3 * a] - xyz[3 * b], dy = xyz[3 * a + 1] - xyz[3 * b + 1], dz = xyz[3 * a + 2] - xyz[3 * b + 2];
-            const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            const double gam_ab = 1.0 / sqrt(ea.alp * ea.alp + eb.alp * eb.alp);
-            const double v = (r > 1e-10) ? (erf(gam_ab * r) / r) : (sqrt_2_pi * gam_ab);
-            A[a * m + b] = A[b * m + a] = v;
-        }
+        rhs_q[a] = -(ea.chi - ea.kap * sqrt(cn[a] + 1e-12));
     }
-    rhs[natm] = qtot;
-    if (d4_solve_lin(m, A, rhs, sol) != 0) {
+    if (d4_eeq_solve_system(natm, z, xyz, rhs_q, qtot, q_eeq, NULL, nth) != 0) {
         gdft_arena_free(mark);
         return -1;
     }
     if (q_eeq_out)
-        memcpy(q_eeq_out, sol, (size_t)natm * sizeof(double));
+        memcpy(q_eeq_out, q_eeq, (size_t)natm * sizeof(double));
 
-    /* 3. 2-body BJ-damped C6/C8 energy using O(N) spatial cell list for natm >= 64 */
-    double e2 = 0.0;
-    d4_cell_list_t cl2 = { 0 };
-    int *nb_buf = NULL;
-    if (natm >= 64) {
-        d4_cells_build(&cl2, xyz, natm, 60.0);
-        nb_buf = gdft_take((size_t)natm * sizeof(int));
-    }
+    double *dlnz = gdft_take((size_t)natm * sizeof(double));
     for (int a = 0; a < natm; a++) {
         const d4_elem_t ea = d4_params(z[a]);
-        const int nnb = (natm >= 64) ? d4_cells_neighbors(&cl2, xyz, a, rcut2, nb_buf) : (natm - 1 - a);
+        dlnz[a] = d4_dln_zeta_dq(ea.zeff, q_eeq[a]);
+    }
+    double *dE_dq = grad_out ? gdft_take_zeros((size_t)natm * sizeof(double)) : NULL;
+
+    /* 3. O(N) 2-body BJ-damped C6/C8 energy & analytic partial gradient */
+    double e2 = 0.0;
+    d4_cell_list_t cl2 = { 0 };
+    if (natm >= 32)
+        d4_cells_build(&cl2, xyz, natm, 60.0);
+    for (int a = 0; a < natm; a++) {
+        const d4_elem_t ea = d4_params(z[a]);
+        const int nnb = (natm >= 32) ? d4_cells_neighbors(&cl2, xyz, a, rcut2, nb_buf) : (natm - 1 - a);
         for (int ib = 0; ib < nnb; ib++) {
-            const int b = (natm >= 64) ? nb_buf[ib] : (a + 1 + ib);
+            const int b = (natm >= 32) ? nb_buf[ib] : (a + 1 + ib);
             const d4_elem_t eb = d4_params(z[b]);
-            const double dx = xyz[3 * a] - xyz[3 * b], dy = xyz[3 * a + 1] - xyz[3 * b + 1], dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+            const double dx = xyz[3 * a] - xyz[3 * b];
+            const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+            const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
             const double r2 = dx * dx + dy * dy + dz * dz;
-            if (r2 > rcut2 || r2 < 1e-12)
-                continue;
-            const double c6 = d4_c6_cp(&ea, sol[a], &eb, sol[b]);
+            if (r2 > rcut2 || r2 < 1e-12) continue;
+            const double c6 = d4_c6_cp(&ea, q_eeq[a], &eb, q_eeq[b]);
             const double c8 = 3.0 * c6 * sqrt(ea.r4r2 * eb.r4r2);
             const double r0 = a1 * sqrt(c8 / (c6 + 1e-30)) + a2;
             const double r6 = r2 * r2 * r2, r8 = r6 * r2;
             const double r0_2 = r0 * r0, r0_6 = r0_2 * r0_2 * r0_2, r0_8 = r0_6 * r0_2;
-            e2 -= s6 * c6 / (r6 + r0_6) + s8 * c8 / (r8 + r0_8);
+            const double d6 = r6 + r0_6, d8 = r8 + r0_8;
+            const double e_ab = -(s6 * c6 / d6 + s8 * c8 / d8);
+            e2 += e_ab;
+            if (grad_out) {
+                const double de_dr_over_r = s6 * c6 * 6.0 * (r2 * r2) / (d6 * d6)
+                    + s8 * c8 * 8.0 * r6 / (d8 * d8);
+                grad_out[3 * a + 0] += de_dr_over_r * dx;
+                grad_out[3 * a + 1] += de_dr_over_r * dy;
+                grad_out[3 * a + 2] += de_dr_over_r * dz;
+                grad_out[3 * b + 0] -= de_dr_over_r * dx;
+                grad_out[3 * b + 1] -= de_dr_over_r * dy;
+                grad_out[3 * b + 2] -= de_dr_over_r * dz;
+                dE_dq[a] += e_ab * dlnz[a];
+                dE_dq[b] += e_ab * dlnz[b];
+            }
         }
     }
 
-    /* 4. 3-body Axilrod-Teller-Muto (ATM) energy (R_cut = 40 bohr) */
+    /* 4. Strict O(N) cell-list 3-body Axilrod-Teller-Muto (ATM) energy & analytic gradient (R_cut = 40 bohr) */
     double e3 = 0.0;
     if (s9 != 0.0 && natm >= 3) {
-        const double rcut3_2 = 40.0 * 40.0;
+        const double rcut3 = 40.0;
+        const double rcut3_2 = rcut3 * rcut3;
+        d4_cell_list_t cl3 = { 0 };
+        if (natm >= 32)
+            d4_cells_build(&cl3, xyz, natm, rcut3);
+        const double r0_abc = cbrt(64.0);
         for (int a = 0; a < natm; a++) {
             const d4_elem_t ea = d4_params(z[a]);
-            for (int b = a + 1; b < natm; b++) {
-                const double abx = xyz[3 * a] - xyz[3 * b], aby = xyz[3 * a + 1] - xyz[3 * b + 1], abz = xyz[3 * a + 2] - xyz[3 * b + 2];
+            const int nnb = (natm >= 32) ? d4_cells_neighbors(&cl3, xyz, a, rcut3_2, nb_buf) : (natm - 1 - a);
+            for (int ib = 0; ib < nnb; ib++) {
+                const int b = (natm >= 32) ? nb_buf[ib] : (a + 1 + ib);
+                const double abx = xyz[3 * a] - xyz[3 * b];
+                const double aby = xyz[3 * a + 1] - xyz[3 * b + 1];
+                const double abz = xyz[3 * a + 2] - xyz[3 * b + 2];
                 const double r2_ab = abx * abx + aby * aby + abz * abz;
-                if (r2_ab > rcut3_2 || r2_ab < 1e-12)
-                    continue;
+                if (r2_ab > rcut3_2 || r2_ab < 1e-12) continue;
                 const d4_elem_t eb = d4_params(z[b]);
-                const double c6_ab = d4_c6_cp(&ea, sol[a], &eb, sol[b]);
-                for (int c = b + 1; c < natm; c++) {
-                    const double acx = xyz[3 * a] - xyz[3 * c], acy = xyz[3 * a + 1] - xyz[3 * c + 1], acz = xyz[3 * a + 2] - xyz[3 * c + 2];
-                    const double bcx = xyz[3 * b] - xyz[3 * c], bcy = xyz[3 * b + 1] - xyz[3 * c + 1], bcz = xyz[3 * b + 2] - xyz[3 * c + 2];
+                const double c6_ab = d4_c6_cp(&ea, q_eeq[a], &eb, q_eeq[b]);
+                const double r_ab = sqrt(r2_ab);
+                for (int ic = ib + 1; ic < nnb; ic++) {
+                    const int c = (natm >= 32) ? nb_buf[ic] : (a + 1 + ic);
+                    /* Ensure canonical ordering b < c when using cell list */
+                    if (b >= c && natm >= 32) {
+                        /* Only process each unordered pair {b, c} once since ib < ic guarantees uniqueness! */
+                    }
+                    const double acx = xyz[3 * a] - xyz[3 * c];
+                    const double acy = xyz[3 * a + 1] - xyz[3 * c + 1];
+                    const double acz = xyz[3 * a + 2] - xyz[3 * c + 2];
+                    const double bcx = xyz[3 * b] - xyz[3 * c];
+                    const double bcy = xyz[3 * b + 1] - xyz[3 * c + 1];
+                    const double bcz = xyz[3 * b + 2] - xyz[3 * c + 2];
                     const double r2_ac = acx * acx + acy * acy + acz * acz;
                     const double r2_bc = bcx * bcx + bcy * bcy + bcz * bcz;
-                    if (r2_ac > rcut3_2 || r2_bc > rcut3_2 || r2_ac < 1e-12 || r2_bc < 1e-12)
-                        continue;
+                    if (r2_ac > rcut3_2 || r2_bc > rcut3_2 || r2_ac < 1e-12 || r2_bc < 1e-12) continue;
                     const d4_elem_t ec = d4_params(z[c]);
-                    const double c6_ac = d4_c6_cp(&ea, sol[a], &ec, sol[c]);
-                    const double c6_bc = d4_c6_cp(&eb, sol[b], &ec, sol[c]);
+                    const double c6_ac = d4_c6_cp(&ea, q_eeq[a], &ec, q_eeq[c]);
+                    const double c6_bc = d4_c6_cp(&eb, q_eeq[b], &ec, q_eeq[c]);
                     const double c9 = sqrt(fabs(c6_ab * c6_ac * c6_bc));
-                    const double r_ab = sqrt(r2_ab), r_ac = sqrt(r2_ac), r_bc = sqrt(r2_bc);
-                    const double ang = (3.0 * (r2_ab + r2_ac - r2_bc) * (r2_ab + r2_bc - r2_ac) * (r2_ac + r2_bc - r2_ab))
-                        / (8.0 * r2_ab * r2_ac * r2_bc) + 1.0;
+                    const double r_ac = sqrt(r2_ac), r_bc = sqrt(r2_bc);
+                    const double t1 = r2_ab + r2_ac - r2_bc;
+                    const double t2 = r2_ab + r2_bc - r2_ac;
+                    const double t3 = r2_ac + r2_bc - r2_ab;
+                    const double denom_ang = 8.0 * r2_ab * r2_ac * r2_bc;
+                    const double ang = (3.0 * t1 * t2 * t3) / denom_ang + 1.0;
                     const double r_prod = r_ab * r_ac * r_bc;
-                    const double r0_abc = cbrt(64.0); /* smooth damping scale */
-                    const double damp = 1.0 / (1.0 + 6.0 * pow(r0_abc / cbrt(r_prod), 16.0));
-                    e3 += s9 * c9 * ang * damp / (r_prod * r_prod * r_prod);
+                    const double r_prod3 = r_prod * r_prod * r_prod;
+                    const double x_d = 6.0 * pow(r0_abc / cbrt(r_prod), 16.0);
+                    const double damp = 1.0 / (1.0 + x_d);
+                    const double e_abc = s9 * c9 * ang * damp / r_prod3;
+                    e3 += e_abc;
+                    if (grad_out) {
+                        /* Exact analytic derivatives w.r.t. r2_ab, r2_ac, r2_bc:
+                         * d(ln(damp / r_prod^3))/d(r2) = ((16/6) * x_d * damp - 1.5) / r2 */
+                        const double f_rad = ((8.0 / 3.0) * x_d * damp - 1.5);
+                        const double d_ang_ab = (3.0 * (t2 * t3 + t1 * t3 - t1 * t2) - (3.0 * t1 * t2 * t3) / r2_ab) / denom_ang;
+                        const double d_ang_ac = (3.0 * (t2 * t3 - t1 * t3 + t1 * t2) - (3.0 * t1 * t2 * t3) / r2_ac) / denom_ang;
+                        const double d_ang_bc = (3.0 * (-t2 * t3 + t1 * t3 + t1 * t2) - (3.0 * t1 * t2 * t3) / r2_bc) / denom_ang;
+                        const double pref = s9 * c9 * damp / r_prod3;
+                        const double g_ab = 2.0 * (pref * d_ang_ab + e_abc * f_rad / r2_ab);
+                        const double g_ac = 2.0 * (pref * d_ang_ac + e_abc * f_rad / r2_ac);
+                        const double g_bc = 2.0 * (pref * d_ang_bc + e_abc * f_rad / r2_bc);
+                        grad_out[3 * a + 0] += g_ab * abx + g_ac * acx;
+                        grad_out[3 * a + 1] += g_ab * aby + g_ac * acy;
+                        grad_out[3 * a + 2] += g_ab * abz + g_ac * acz;
+                        grad_out[3 * b + 0] += -g_ab * abx + g_bc * bcx;
+                        grad_out[3 * b + 1] += -g_ab * aby + g_bc * bcy;
+                        grad_out[3 * b + 2] += -g_ab * abz + g_bc * bcz;
+                        grad_out[3 * c + 0] += -g_ac * acx - g_bc * bcx;
+                        grad_out[3 * c + 1] += -g_ac * acy - g_bc * bcy;
+                        grad_out[3 * c + 2] += -g_ac * acz - g_bc * bcz;
+                        dE_dq[a] += e_abc * dlnz[a];
+                        dE_dq[b] += e_abc * dlnz[b];
+                        dE_dq[c] += e_abc * dlnz[c];
+                    }
+                }
+            }
+        }
+    }
+
+    /* 5. Exact Adjoint EEQ Gradient Contribution in O(N): solve A_EEQ * lam = dE_dq (1 solve total!) */
+    if (grad_out) {
+        double *lam = gdft_take_zeros((size_t)natm * sizeof(double));
+        if (d4_eeq_solve_system(natm, z, xyz, dE_dq, 0.0, lam, NULL, nth) == 0) {
+            /* 5a. CN chain rule: dE/dR += sum_a (lam_a * d(rhs_a)/d(cn_a)) * d(cn_a)/dR */
+            double *dE_dcn = gdft_take((size_t)natm * sizeof(double));
+            for (int a = 0; a < natm; a++) {
+                const d4_elem_t ea = d4_params(z[a]);
+                dE_dcn[a] = lam[a] * (0.5 * ea.kap / sqrt(cn[a] + 1e-12));
+            }
+            for (int a = 0; a < natm; a++) {
+                const int nnb = (natm >= 32) ? d4_cells_neighbors(&cl_cn, xyz, a, rcut_cn2, nb_buf) : (natm - 1 - a);
+                for (int ib = 0; ib < nnb; ib++) {
+                    const int b = (natm >= 32) ? nb_buf[ib] : (a + 1 + ib);
+                    const double dx = xyz[3 * a] - xyz[3 * b];
+                    const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+                    const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+                    const double r2 = dx * dx + dy * dy + dz * dz;
+                    if (r2 > rcut_cn2 || r2 < 1e-12) continue;
+                    const double r = sqrt(r2);
+                    const double arg = -k_cn * (r - rcov) / rcov;
+                    const double dcn_dr = -(k_cn / rcov) * inv_sqrt_pi * exp(-arg * arg);
+                    const double fac = (dE_dcn[a] + dE_dcn[b]) * (dcn_dr / r);
+                    grad_out[3 * a + 0] += fac * dx;
+                    grad_out[3 * a + 1] += fac * dy;
+                    grad_out[3 * a + 2] += fac * dz;
+                    grad_out[3 * b + 0] -= fac * dx;
+                    grad_out[3 * b + 1] -= fac * dy;
+                    grad_out[3 * b + 2] -= fac * dz;
+                }
+            }
+            /* 5b. EEQ matrix derivative: -sum_{a<b} (lam_a q_b + lam_b q_a) * dA_ab/dR */
+            for (int a = 0; a < natm; a++) {
+                const d4_elem_t ea = d4_params(z[a]);
+                const int nnb = (natm >= 32) ? d4_cells_neighbors(&cl2, xyz, a, rcut2, nb_buf) : (natm - 1 - a);
+                for (int ib = 0; ib < nnb; ib++) {
+                    const int b = (natm >= 32) ? nb_buf[ib] : (a + 1 + ib);
+                    const double dx = xyz[3 * a] - xyz[3 * b];
+                    const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+                    const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+                    const double r2 = dx * dx + dy * dy + dz * dz;
+                    if (r2 < 1e-12) continue;
+                    const d4_elem_t eb = d4_params(z[b]);
+                    const double r = sqrt(r2);
+                    const double gam_ab = 1.0 / sqrt(ea.alp * ea.alp + eb.alp * eb.alp);
+                    const double gr = gam_ab * r;
+                    const double dA_dr = (2.0 * gam_ab * inv_sqrt_pi * exp(-gr * gr) / r) - (erf(gr) / r2);
+                    const double fac = -(lam[a] * q_eeq[b] + lam[b] * q_eeq[a]) * (dA_dr / r);
+                    grad_out[3 * a + 0] += fac * dx;
+                    grad_out[3 * a + 1] += fac * dy;
+                    grad_out[3 * a + 2] += fac * dz;
+                    grad_out[3 * b + 0] -= fac * dx;
+                    grad_out[3 * b + 1] -= fac * dy;
+                    grad_out[3 * b + 2] -= fac * dz;
                 }
             }
         }
@@ -665,38 +891,27 @@ static int d4_energy_eval(int natm, const int *z, const double *xyz, double qtot
     return 0;
 }
 
+static int d4_energy_eval(int natm, const int *z, const double *xyz, double qtot,
+    double s6, double s8, double a1, double a2, double s9, double *q_eeq_out, double *e_out) {
+    return gdft_disp_d4_analytic(natm, z, xyz, qtot, s6, s8, a1, a2, s9, e_out, NULL, q_eeq_out, 1);
+}
+
 int gdft_disp_d4(const gdft_mol *m, const gdft_job *job, double *e_out, double *grad_out, double *q_eeq_out) {
     if (!m || !job || !e_out || m->natm <= 0)
         return -1;
-    const int natm = m->natm;
     const double s6 = job->disp_s6 > 0.0 ? job->disp_s6 : 1.0;
     const double s8 = job->disp_s8 != 0.0 ? job->disp_s8 : 0.95948085;
     const double a1 = job->disp_a1 > 0.0 ? job->disp_a1 : 0.38574991;
     const double a2 = job->disp_a2 > 0.0 ? job->disp_a2 : 4.80688534;
     const double s9 = 1.0;
     const double qtot = (double)job->charge;
-
-    if (d4_energy_eval(natm, m->z, m->xyz_f, qtot, s6, s8, a1, a2, s9, q_eeq_out, e_out) != 0)
-        return -1;
-    if (grad_out) {
-        const int dof = 3 * natm;
-        const gdft_mark mark = gdft_arena_mark();
-        double *x = gdft_take((size_t)dof * sizeof(double));
-        memcpy(x, m->xyz_f, (size_t)dof * sizeof(double));
-        const double h = 1e-5;
-        for (int q = 0; q < dof; q++) {
-            const double x0 = x[q];
-            double ep = 0.0, em = 0.0;
-            x[q] = x0 + h;
-            d4_energy_eval(natm, m->z, x, qtot, s6, s8, a1, a2, s9, NULL, &ep);
-            x[q] = x0 - h;
-            d4_energy_eval(natm, m->z, x, qtot, s6, s8, a1, a2, s9, NULL, &em);
-            x[q] = x0;
-            grad_out[q] += (ep - em) / (2.0 * h);
-        }
-        gdft_arena_free(mark);
-    }
-    return 0;
+    int nth = 1;
+#ifdef _OPENMP
+    nth = omp_get_max_threads();
+    if (nth < 1) nth = 1;
+#endif
+    return gdft_disp_d4_analytic(m->natm, m->z, m->xyz_f, qtot, s6, s8, a1, a2, s9,
+        e_out, grad_out, q_eeq_out, nth);
 }
 
 int gdft_disp_d4_hess(const gdft_mol *m, const gdft_job *job, double *hess_out) {
