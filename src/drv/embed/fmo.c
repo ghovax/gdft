@@ -1,5 +1,5 @@
 /* Electrostatically Embedded Many-Body Expansion (EE-MBE(2/3)) and Fragment Molecular Orbital (FMO2) driver. */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"

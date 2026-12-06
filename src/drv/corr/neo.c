@@ -2,7 +2,7 @@
  * with exact libcint electron-proton integrals and exact analytic nuclear gradients (< 1e-7 Ha/bohr). */
 #include "gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
-#include "priv.h"
+#include "../priv.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

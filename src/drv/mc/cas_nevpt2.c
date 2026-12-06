@@ -1,6 +1,6 @@
 /* Strongly Contracted N-Electron Valence State Perturbation Theory (SC-NEVPT2) with exact Dyall Hamiltonian. */
-#include "priv.h"
-#include "mp2/priv.h"
+#include "../priv.h"
+#include "../mp2/priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"

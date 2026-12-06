@@ -2,7 +2,7 @@
 #include "gdft_arena.h"
 #include "gdft_nddo.h"
 #include "nddo_tbl.h"
-#include "priv.h"
+#include "../priv.h"
 
 typedef struct {
     int64_t mpoles, slots;

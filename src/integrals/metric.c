@@ -447,11 +447,9 @@ int gdft_cd_twostep(const double *mat, int64_t n, double tau, int64_t max_piv, i
         for (int64_t p = 0; p < k; p++) {
             const double *restrict lp = chol + p * n;
             const double lpb = lp[best];
-#pragma omp simd
             for (int64_t j = 0; j < n; j++)
                 lk[j] -= lpb * lp[j];
         }
-#pragma omp simd
         for (int64_t j = 0; j < n; j++) {
             lk[j] *= inv_s;
             diag[j] -= lk[j] * lk[j];

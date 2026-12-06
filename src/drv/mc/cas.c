@@ -10,7 +10,7 @@
 #include "gdft_analysis.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_posthf.h"
 #include <float.h>
 

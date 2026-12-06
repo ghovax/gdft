@@ -1,8 +1,8 @@
 /* Effective core potentials of a molecule: radial and angular quadrature about every atom that carries one. */
-#include "../../include/gdft/gdft_ecp.h"
-#include "../../include/gdft/gdft_trc.h"
-#include "priv.h"
-#include "tbls.h"
+#include "../../../include/gdft/gdft_ecp.h"
+#include "../../../include/gdft/gdft_trc.h"
+#include "../priv.h"
+#include "../tbls.h"
 
 enum { ECP_NRAD = 60,
     ECP_BATCH = 128,

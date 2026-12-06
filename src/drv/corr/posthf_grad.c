@@ -1,4 +1,4 @@
-#include "mp2/priv.h"
+#include "../mp2/priv.h"
 
 int gdft_df_grad_2e_raw(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const double *wts_fit,
     const double *m_fit, double scale_m, double *grad) {

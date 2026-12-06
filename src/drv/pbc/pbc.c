@@ -1,8 +1,8 @@
 /* Periodic boundary conditions (Gamma-point and IBZ k-point) RSDF GTO SCF and forces. */
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
-#include "priv.h"
-#include "tbls.h"
+#include "../priv.h"
+#include "../tbls.h"
 #include <complex.h>
 #ifdef _OPENMP
 #include <omp.h>

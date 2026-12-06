@@ -363,7 +363,7 @@ static void t_drv_rohf_dfit(void) {
  * conditionally convergent under straight truncation at 5/9/17 cells (log-like drift), so no rate is pinned.
  * What IS pinned: every widening completes finite within the iteration cap (pbc.c PBC_MAXIT), and the observed
  * strict decrease holds with 1e-3 margins (250x below the measured 0.26 Ha steps, 1000x above solver tolerance,
- * so platform BLAS/float32 noise ~1e-9 cannot flake it). Engine untouched by this verdict (src/drv/pbc.c never
+ * so platform BLAS/float32 noise ~1e-9 cannot flake it). Engine untouched by this verdict (src/drv/pbc/pbc.c never
  * reads the SCF published eps; the tree's SCF changes cannot reach it); the absolute energy stays test_mol
  * h2_pbc_gamma's pin, this one pins widening completion plus the measured ordering. Geometry complements that
  * test (there: H2 along the z chain axis, tv 2.0 A; here: H2 transverse, tv 6 bohr along x, sparse images). */

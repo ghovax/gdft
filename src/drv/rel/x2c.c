@@ -1,12 +1,12 @@
 /* Relativistic X2C-SO / AMFI spin-orbit Hamiltonian, Cheng-Gauss analytic X2C nuclear derivatives
  * (dX/dR, dR/dR via Dirac eigenvector response and Frechet Sylvester equations), and SOC-TDDFT. */
-#include "../../include/gdft/gdft_resp.h"
-#include "priv.h"
+#include "../../../include/gdft/gdft_resp.h"
+#include "../priv.h"
 #include "gdft/gdft_corr_qed.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#include "td/td.h"
+#include "../td/td.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include <math.h>

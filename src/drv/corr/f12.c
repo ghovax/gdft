@@ -1,8 +1,8 @@
 /* N09/L17: Explicitly correlated MP2-F12, CCSD(T)-F12a/b, CABS singles, and DLPNO-F12.
  * Ten-no (2004) 6-term Gaussian-fitted Slater geminal SP ansatz; Adler, Knizia, Werner (2007) F12a/b + CABS singles. */
-#include "priv.h"
-#include "mp2/priv.h"
-#include "cc/priv.h"
+#include "../priv.h"
+#include "../mp2/priv.h"
+#include "../cc/priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_basis.h"
