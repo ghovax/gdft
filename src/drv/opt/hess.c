@@ -661,9 +661,15 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
             xnorm = sqrt(xnorm);
             const double xsc = (xnorm > trust && xnorm > 1e-15) ? (trust / xnorm) : 1.0;
             for (int j = 0; j < dof; j++) next[j] = x[j] + xsc * dx[j];
+            double de = 0.0;
+            for (int i = 0; i < nq; i++) {
+                const double hdiag = (m->hess && m->hess[i * nq + i] > 0.05) ? m->hess[i * nq + i] : 0.25;
+                const double dqi = xsc * dq[i];
+                de += m->g[i] * dqi + 0.5 * hdiag * dqi * dqi;
+            }
             gdft_csr_free(&B_csr);
             gdft_arena_free(amark);
-            return 0;
+            return de;
         }
         gdft_csr_free(&B_csr);
     }

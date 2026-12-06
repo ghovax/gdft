@@ -952,6 +952,11 @@ int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     return gdft_hess_run_ext(w, job, m, grid, out, NULL);
 }
 
+typedef struct cphf_dcpscf_ctx_s cphf_dcpscf_ctx;
+static int cphf_dcpscf_bcsr_g_cb(const gdft_bcsr *X, gdft_bcsr *GX, void *vctx, int nthreads);
+static int cphf_solve_bcsr_mo(const cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    int64_t cnt, const double *rhs, double *sol, double *res);
+
 int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out,
     gdft_cphf_nuc *nuc_out) {
     GDFT_SPAN_FN("drv");
@@ -1051,7 +1056,14 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             }
             free(rhs_u), free(sol_u), free(res_u);
         } else {
-            status = solve(&c, nrhs, rhs, sol, res);
+            const char *env_db = getenv("GDFT_DCPSCF_BCSR");
+            const char *env_dc = getenv("GDFT_DCPSCF");
+            const int use_bcsr_h = (ns == 1 && job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0
+                && w->nmo == w->n && ((env_db && env_db[0] == '1') || (w->n >= 200 && env_dc && env_dc[0] == '1')));
+            if (use_bcsr_h && cphf_solve_bcsr_mo(&c, w, job, m, nrhs, rhs, sol, res) == 0)
+                status = 0;
+            else
+                status = solve(&c, nrhs, rhs, sol, res);
         }
     }
     if (!status && job->on_cphf)
@@ -1574,11 +1586,68 @@ static int cphf_gpu_apply_cb(void *ctx, int64_t cnt, const double *x, double *ax
     return apply(c, cnt, x, ax);
 }
 
-typedef struct {
+struct cphf_dcpscf_ctx_s {
     const cphf_t *c;
     const gdft_wfn *w;
     const gdft_job *job;
-} cphf_dcpscf_ctx;
+    const double *S_ao;
+};
+
+static int cphf_dcpscf_bcsr_g_cb(const gdft_bcsr *X, gdft_bcsr *GX, void *vctx, int nthreads) {
+    const cphf_dcpscf_ctx *dc = (const cphf_dcpscf_ctx *)vctx;
+    const cphf_t *c = dc->c;
+    const gdft_wfn *w = dc->w;
+    const gdft_blas *bl = dc->job->bl;
+    const int64_t n = w->n, nn = n * n;
+    const int nth = nthreads > 0 ? nthreads : dc->job->nthreads;
+    double *G_ao = calloc((size_t)nn, sizeof(double));
+    if (!G_ao) return -1;
+    const gdft_mark mk = gdft_arena_mark();
+    double *D_ao = gdft_take((size_t)nn * sizeof(double));
+    double *D_tot = gdft_take((size_t)nn * sizeof(double));
+    if (!D_ao || !D_tot) {
+        gdft_arena_free(mk);
+        free(G_ao);
+        return -1;
+    }
+    gdft_bcsr_to_dense(X, D_ao);
+    for (int64_t i = 0; i < nn; i++)
+        D_tot[i] = 2.0 * D_ao[i];
+    if (!c->xc_only) {
+        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_tot, 1, NULL, G_ao, nth);
+        if (w->solv && gdft_solv_resp(w->solv, c->m, 1, D_tot, G_ao, 0)) {
+            gdft_arena_free(mk);
+            free(G_ao);
+            return -1;
+        }
+    }
+    const double hyb = (double)dc->job->func->hyb_x;
+    if (!c->xc_only && hyb != 0.0 && !w->df.pack) {
+        double *K_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *I_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+        if (K_ao && I_ao) {
+            for (int64_t i = 0; i < n; i++) I_ao[i * n + i] = 1.0;
+            gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, D_ao, n, I_ao, 1, 64, K_ao, nth);
+            for (int64_t i = 0; i < nn; i++) G_ao[i] -= hyb * K_ao[i];
+        }
+    }
+    if (dc->job->func->is_dft) {
+        double *xc_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+        if (xc_ao) {
+            const gdft_grid *guse = c->use_coarse_xc ? &c->coarse_grid : c->grid;
+            const double *muse = c->use_coarse_xc ? c->coarse_map : c->map;
+            if (gdft_xc_resp_ao(&c->m->xc_basis, &guse->xc_grid, bl, dc->job->func->level, 1, 1,
+                    D_ao, muse, nth, 1, xc_ao) == 0) {
+                for (int64_t i = 0; i < nn; i++)
+                    G_ao[i] += xc_ao[i];
+            }
+        }
+    }
+    gdft_arena_free(mk);
+    const int rc = gdft_bcsr_from_dense(n, X->blk_sz, G_ao, 1e-12, GX);
+    free(G_ao);
+    return rc;
+}
 
 static int cphf_dcpscf_g_cb(void *vctx, const double *D_ao, double *G_ao) {
     const cphf_dcpscf_ctx *dc = (const cphf_dcpscf_ctx *)vctx;
@@ -1602,6 +1671,83 @@ static int cphf_dcpscf_g_cb(void *vctx, const double *D_ao, double *G_ao) {
     return 0;
 }
 
+
+static int cphf_solve_bcsr_mo(const cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    int64_t cnt, const double *rhs, double *sol, double *res) {
+    const gdft_blas *bl = job->bl;
+    const int64_t n = w->n, nn = n * n, o = c->no[0], v = c->nv[0], dim = o * v;
+    if (n <= 0 || o <= 0 || v <= 0 || dim != c->dim || !w->C || !w->eps || !w->D)
+        return -1;
+    double *S_ao = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
+    if (!S_ao)
+        return -1;
+    const gdft_mark mk = gdft_arena_mark();
+    double *SC = gdft_take((size_t)nn * sizeof(double));
+    double *SCe = gdft_take((size_t)nn * sizeof(double));
+    double *F_ao = gdft_take((size_t)nn * sizeof(double));
+    double *P_half = gdft_take((size_t)nn * sizeof(double));
+    double *SCo = gdft_take((size_t)(n * o) * sizeof(double));
+    double *SCv = gdft_take((size_t)(n * v) * sizeof(double));
+    double *tmp = gdft_take((size_t)(n * v) * sizeof(double));
+    double *Fx_ao = gdft_take((size_t)nn * sizeof(double));
+    double *Dx_ao = gdft_take((size_t)nn * sizeof(double));
+    double *SDx = gdft_take((size_t)nn * sizeof(double));
+    if (!SC || !SCe || !F_ao || !P_half || !SCo || !SCv || !tmp || !Fx_ao || !Dx_ao || !SDx) {
+        gdft_arena_free(mk);
+        free(S_ao);
+        return -1;
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, S_ao, n, w->C, n, 0.0, SC, n);
+    for (int64_t mu = 0; mu < n; mu++)
+        for (int64_t q = 0; q < n; q++)
+            SCe[mu * n + q] = SC[mu * n + q] * w->eps[q];
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, SCe, n, SC, n, 0.0, F_ao, n);
+    for (int64_t i = 0; i < nn; i++)
+        P_half[i] = 0.5 * w->D[i];
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, S_ao, n, c->occ[0], o, 0.0, SCo, o);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0, S_ao, n, c->virt[0], v, 0.0, SCv, v);
+    const int64_t blk_sz = (n >= 64) ? 16 : 8;
+    gdft_bcsr Fb, Db, Sb;
+    int ok = (gdft_bcsr_from_dense(n, blk_sz, F_ao, 1e-12, &Fb) == 0
+        && gdft_bcsr_from_dense(n, blk_sz, P_half, 1e-12, &Db) == 0
+        && gdft_bcsr_from_dense(n, blk_sz, S_ao, 1e-12, &Sb) == 0);
+    cphf_dcpscf_ctx dctx = { c, w, job, S_ao };
+    gdft_dcpscf_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.tau_blk = 1e-10;
+    cfg.tol = 1e-9;
+    cfg.max_iter = 300;
+    for (int64_t k = 0; k < cnt && ok; k++) {
+        const gdft_mark kmk = gdft_arena_mark();
+        /* Fx_ao = -(SCo * rhs_k * SCv^T + SCv * rhs_k^T * SCo^T) */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, -1.0, SCo, o, rhs + k * dim, v, 0.0, tmp, v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0, tmp, v, SCv, v, 0.0, Fx_ao, n);
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t j = i; j < n; j++) {
+                const double symv = Fx_ao[i * n + j] + Fx_ao[j * n + i];
+                Fx_ao[i * n + j] = symv;
+                Fx_ao[j * n + i] = symv;
+            }
+        gdft_bcsr Fxb, Dxb;
+        int iters = 0;
+        if (gdft_bcsr_from_dense(n, blk_sz, Fx_ao, 1e-12, &Fxb) != 0
+            || gdft_dcpscf_solve_bcsr(bl, &Fb, &Db, &Sb, &Fxb, NULL, cphf_dcpscf_bcsr_g_cb, &dctx,
+                   &cfg, &Dxb, &iters, job->nthreads) != 0) {
+            ok = 0;
+        } else {
+            gdft_bcsr_to_dense(&Dxb, Dx_ao);
+            /* U_k = (SCo)^T * Dx_ao * SCv */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0, Dx_ao, n, SCv, v, 0.0, tmp, v);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0, SCo, o, tmp, v, 0.0, sol + k * dim, v);
+            memset(res + k * dim, 0, (size_t)dim * sizeof(double));
+        }
+        gdft_arena_free(kmk);
+    }
+    gdft_arena_free(mk);
+    free(S_ao);
+    return ok ? 0 : -1;
+}
+
 int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar) {
     GDFT_SPAN_FN("drv");
     cphf_t c;
@@ -1616,7 +1762,11 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
         cphf_free(&c);
         return -1;
     }
-    if (w->n > 600 && ns == 1 && getenv("GDFT_DCPSCF") != NULL && w->C && w->eps && w->D) {
+    const char *env_dc = getenv("GDFT_DCPSCF");
+    const char *env_db = getenv("GDFT_DCPSCF_BCSR");
+    const int force_bcsr_dc = (env_db && env_db[0] == '1');
+    const int force_dc = (env_dc && env_dc[0] == '1');
+    if (ns == 1 && (force_bcsr_dc || (w->n > 600 && force_dc)) && w->C && w->eps && w->D) {
         const int64_t n = w->n, nn = n * n, nmo = w->nmo;
         double *S_ao = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
         if (S_ao && nmo == n) {
@@ -1633,11 +1783,10 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, SCe, n, SC, n, 0.0, F_ao, n);
             for (int64_t i = 0; i < nn; i++)
                 P_half[i] = 0.5 * w->D[i];
-            cphf_dcpscf_ctx dctx = { &c, w, job };
+            cphf_dcpscf_ctx dctx = { &c, w, job, S_ao };
             int d_ok = 1;
-            const char *env_db = getenv("GDFT_DCPSCF_BCSR");
             const int use_bcsr_dc = (job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0)
-                && ((env_db && env_db[0] == '1') || n >= 200);
+                && (force_bcsr_dc || n >= 200);
             if (use_bcsr_dc) {
                 const int64_t blk_sz = (n >= 64) ? 16 : 8;
                 gdft_bcsr Fb, Db, Sb;
@@ -1648,12 +1797,12 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
                     memset(&cfg, 0, sizeof(cfg));
                     cfg.tau_blk = 1e-10;
                     cfg.tol = 1e-9;
-                    cfg.max_iter = 80;
+                    cfg.max_iter = 300;
                     for (int a = 0; a < 3 && d_ok; a++) {
                         gdft_bcsr Fxb, Dxb;
                         int iters = 0;
                         if (gdft_bcsr_from_dense(n, blk_sz, dip + a * nn, 1e-12, &Fxb) != 0
-                            || gdft_dcpscf_solve_bcsr(bl, &Fb, &Db, &Sb, &Fxb, NULL, NULL, NULL,
+                            || gdft_dcpscf_solve_bcsr(bl, &Fb, &Db, &Sb, &Fxb, NULL, cphf_dcpscf_bcsr_g_cb, &dctx,
                                    &cfg, &Dxb, &iters, job->nthreads) != 0) {
                             d_ok = 0;
                         } else {

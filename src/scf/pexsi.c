@@ -587,10 +587,14 @@ static int pexsi_bcsr_eval_mu(const gdft_selinv_sym *sym, const gdft_bcsr *F, co
     pexsi_pole poles[256];
     int n_tot = 0;
     const double xm = (mu - 34.0 / beta > xl) ? (mu - 34.0 / beta) : 0.5 * (xl + mu);
-    for (int seg = 0; seg < 5; seg++) {
-        const int nseg = (seg == 1 || seg == 2) ? np : (np / 2 > 8 ? np / 2 : 8);
+    const double Hfar = (0.5 * (xm - xl) > Hy) ? (0.5 * (xm - xl)) : Hy;
+    for (int seg = 0; seg < 6; seg++) {
+        if (seg == 3 && Hfar <= Hy * (1.0 + 1e-12))
+            continue;
+        const int nseg = (seg == 1 || seg == 2 || seg == 4) ? np : (seg == 3 ? (np + 2) : (np / 2 > 8 ? np / 2 : 8));
         double xs[64], ws[64];
         gauss_legendre(nseg, xs, ws);
+        const double log_h = (seg == 3) ? log(Hfar / Hy) : 0.0;
         for (int l = 0; l < nseg && n_tot < 250; l++) {
             const double t = 0.5 * (xs[l] + 1.0);
             const double dt = 0.5 * ws[l];
@@ -598,8 +602,12 @@ static int pexsi_bcsr_eval_mu(const gdft_selinv_sym *sym, const gdft_bcsr *F, co
             if (seg == 0) { zl = xr + I * (t * Hy); dz = I * (dt * Hy); }
             else if (seg == 1) { zl = (xr + t * (mu - xr)) + I * Hy; dz = (mu - xr) * dt; }
             else if (seg == 2) { zl = (mu + t * (xm - mu)) + I * Hy; dz = (xm - mu) * dt; }
-            else if (seg == 3) { zl = (xm + t * (xl - xm)) + I * Hy; dz = (xl - xm) * dt; }
-            else { zl = xl + I * ((1.0 - t) * Hy); dz = -I * (dt * Hy); }
+            else if (seg == 3) {
+                const double y = Hy * exp(t * log_h);
+                zl = xm + I * y;
+                dz = I * (y * log_h * dt);
+            } else if (seg == 4) { zl = (xm + t * (xl - xm)) + I * Hfar; dz = (xl - xm) * dt; }
+            else { zl = xl + I * ((1.0 - t) * Hfar); dz = -I * (dt * Hfar); }
             const double _Complex arg = beta * (zl - mu);
             const double _Complex fl = (creal(arg) > 50.0) ? 0.0 : ((creal(arg) < -50.0) ? 1.0 : (1.0 / (1.0 + cexp(arg))));
             poles[n_tot].z = zl;
@@ -699,11 +707,13 @@ int gdft_pexsi_solve_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft_
     double emin = 0.0, emax = 0.0;
     gdft_bcsr_gershgorin(F, &emin, &emax);
     double mu_lo = emin - 1.0, mu_hi = emax + 1.0;
-    double mu = 0.5 * (mu_lo + mu_hi);
+    double mu = (mu_out && isfinite(*mu_out) && *mu_out > mu_lo && *mu_out < mu_hi)
+        ? *mu_out : 0.5 * (mu_lo + mu_hi);
     const double target = (double)nocc;
-    double ne = 0.0;
+    double ne = 0.0, mu_prev = 0.0, ne_prev = 0.0;
+    int has_prev = 0;
 
-    for (int it = 0; it < 50; it++) {
+    for (int it = 0; it < 40; it++) {
         if (pexsi_bcsr_eval_mu(&sym, F, S, emin, mu, beta, npoles, P_out->data, &ne, nth) != 0) {
             gdft_selinv_sym_free(&sym);
             return -1;
@@ -712,7 +722,16 @@ int gdft_pexsi_solve_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft_
             break;
         if (ne < target) mu_lo = mu;
         else mu_hi = mu;
-        mu = 0.5 * (mu_lo + mu_hi);
+        double mu_next = 0.5 * (mu_lo + mu_hi);
+        if (has_prev && fabs(ne - ne_prev) > 1e-12) {
+            const double sec = mu - (ne - target) * (mu - mu_prev) / (ne - ne_prev);
+            if (sec > mu_lo + 0.05 * (mu_hi - mu_lo) && sec < mu_hi - 0.05 * (mu_hi - mu_lo))
+                mu_next = sec;
+        }
+        mu_prev = mu;
+        ne_prev = ne;
+        has_prev = 1;
+        mu = mu_next;
     }
 
     /* Update Frobenius norms on P_out */

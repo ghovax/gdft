@@ -673,10 +673,18 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
                                 : gdft_dav_tda(bl, b->size, b->dim, b->track, nthreads, b->basis, b->img,
                                       b->energy, c_plus, plus, res_p);
             if (dav_rc != 0 && paired && (dav_rc == 1 || dav_rc == 2)) {
-                memset(minus, 0, (size_t)(b->track * b->dim) * sizeof(double));
-                memset(res_m, 0, (size_t)(b->track * b->dim) * sizeof(double));
-                for (int64_t k = 0; k < b->size * b->dim; k++)
-                    b->img[k] = 0.5 * (b->img[k] + b->imgm[k]);
+                paired = 0;
+                for (int r2 = 0; r2 < nirr; r2++) {
+                    td_irr_dav *b2 = &blk[r2];
+                    if (b2->dim <= 0 || b2->size <= 0)
+                        continue;
+                    double *m2 = b2->vecs + b2->gcap * b2->dim;
+                    double *rm2 = b2->resid + b2->gcap * b2->dim;
+                    memset(m2, 0, (size_t)(b2->track * b2->dim) * sizeof(double));
+                    memset(rm2, 0, (size_t)(b2->track * b2->dim) * sizeof(double));
+                    for (int64_t k = 0; k < b2->size * b2->dim; k++)
+                        b2->img[k] = 0.5 * (b2->img[k] + b2->imgm[k]);
+                }
                 dav_rc = gdft_dav_tda(bl, b->size, b->dim, b->track, nthreads, b->basis, b->img,
                     b->energy, c_plus, plus, res_p);
             }

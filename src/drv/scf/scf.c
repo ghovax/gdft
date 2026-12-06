@@ -1345,7 +1345,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 dyn_shift = 0.0;
         }
         const double base_shift = job->scf_vshift > 0.0 ? fmax(dyn_shift, job->scf_vshift) : dyn_shift;
-        const double shift = (!use_qc_it && tr_dmix != 2) ? base_shift : 0.0;
+        const int degen_smear_it = !rohf && fs.is_dft && ns == 1 && !use_qc_it && (gap_cur < 1e-3 || (used_fermi && gap_cur < 0.005)) && job->scf_vshift <= 0.0;
+        const double shift = (!use_qc_it && !degen_smear_it && tr_dmix != 2) ? base_shift : 0.0;
         const int damp_d = !use_qc_it && ((job->scf_diis_mode == 1 && it >= 1) || (it >= 1 && !frozen_e && max_err > 0.25 && (big_stall || (it >= 2 && ctrl_out[1] > 0.5))) || (it >= 2 && (e_jump || osc || (!rohf && shift == 0.0 && (gap_cur < 0.015 || ctrl_out[1] > 0.65) && max_err > 1e-2))));
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
@@ -1503,7 +1504,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 const double g_s = (nel[s] > 0 && nel[s] < nmo) ? (eps_d[s * n + nel[s]] - eps_d[s * n + nel[s] - 1] - shift) : 1.0;
                 if (s == 0 || g_s < gap_cur)
                     gap_cur = g_s;
-                const int want_smear = !rohf && !use_qc && !smear_done && shift == 0.0 && ((used_fermi && max_err > 0.01 && gap_cur < 0.015 && it < (2 * max_it) / 3) || (!used_fermi && stalled && max_err > 0.02 && gap_cur < 0.012 && it < max_it / 2));
+                const char *env_px = getenv("GDFT_PEXSI");
+                const int force_px = (env_px && env_px[0] == '1');
+                const int degen_smear = !rohf && fs.is_dft && ns == 1 && !use_qc && (gap_cur < 1e-3 || (used_fermi && gap_cur < 0.005)) && shift == 0.0;
+                const int want_smear = degen_smear || (!rohf && !use_qc && !smear_done && shift == 0.0 && ((used_fermi && max_err > 0.01 && gap_cur < 0.015 && it < (2 * max_it) / 3) || (!used_fermi && stalled && max_err > 0.02 && gap_cur < 0.012 && it < max_it / 2)));
                 if (used_fermi && !want_smear && job->scf_fermi <= 0.0) {
                     smear_done = 1;
                     diis_cnt = 0;
@@ -1513,14 +1517,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                                                                                       : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
                     int pexsi_ok = 0;
-                    if (n >= 64 && gap_cur < 0.02 && getenv("GDFT_PEXSI") != NULL) {
+                    if (n >= 64 && gap_cur < 0.02 && force_px) {
                         const gdft_mark pxm = gdft_arena_mark();
                         const int64_t blk_sz = (n >= 64) ? 16 : 8;
                         gdft_bcsr Fb, Sb, Pb;
-                        double mu_px = 0.0;
+                        double mu_px = (nel[s] > 0 && nel[s] < nmo) ? 0.5 * (eps_d[s * n + nel[s] - 1] + eps_d[s * n + nel[s]]) : 0.0;
                         if (gdft_bcsr_from_dense(n, blk_sz, F_d + s * nn, 1e-12, &Fb) == 0
                             && gdft_bcsr_from_dense(n, blk_sz, S_d, 1e-12, &Sb) == 0
-                            && gdft_pexsi_solve_bcsr(&bl, &Fb, &Sb, nel[s], 1.0 / sig, 32, 1e-8, &Pb, &mu_px, nthreads) == 0) {
+                            && gdft_pexsi_solve_bcsr(&bl, &Fb, &Sb, nel[s], 1.0 / sig, 16, 1e-8, &Pb, &mu_px, nthreads) == 0) {
                             gdft_bcsr_to_dense(&Pb, D_d + s * nn);
                             if (ns == 1) {
                                 for (int64_t k = 0; k < nn; k++)
