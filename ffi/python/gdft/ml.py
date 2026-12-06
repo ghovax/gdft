@@ -194,8 +194,44 @@ class ActiveLearningDriver:
         return stats
 
 
+class GapGatedDeltaMLDriver:
+    """Gap-gated + uncertainty-gated Delta-ML driver for non-adiabatic MASH/AIMS/WT-MetaD.
+
+    Triggers exact C11 QM/NACV evaluation whenever either the committee force uncertainty exceeds
+    sigma_thresh_mev_ang OR the adiabatic energy gap drops below gap_thresh_ev (conical intersection gate).
+    """
+
+    def __init__(
+        self,
+        committee: DeltaMLCommittee,
+        *,
+        sigma_thresh_mev_ang: float = 25.0,
+        gap_thresh_ev: float = 0.15,
+    ) -> None:
+        self.committee = committee
+        self.sigma_thresh_mev_ang = float(sigma_thresh_mev_ang)
+        self.gap_thresh_ev = float(gap_thresh_ev)
+        self.n_exact_qm = 0
+        self.n_surrogate = 0
+        self.n_gap_triggers = 0
+
+    def should_call_exact_qm(self, coords: np.ndarray, state_gap_ev: float) -> tuple[bool, float]:
+        """Return (trigger_exact_qm, uncertainty_mev_ang)."""
+        _e, _g, unc, _dl = self.committee.predict(coords)
+        if state_gap_ev < self.gap_thresh_ev:
+            self.n_exact_qm += 1
+            self.n_gap_triggers += 1
+            return True, float(unc)
+        if unc > self.sigma_thresh_mev_ang:
+            self.n_exact_qm += 1
+            return True, float(unc)
+        self.n_surrogate += 1
+        return False, float(unc)
+
+
 __all__ = [
     "ActiveLearningDriver",
     "ActiveLearningStats",
     "DeltaMLCommittee",
+    "GapGatedDeltaMLDriver",
 ]
