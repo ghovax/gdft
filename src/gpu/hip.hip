@@ -983,4 +983,86 @@ static const gdft_gpu_ops HIP_OPS = {
 };
 
 extern "C" const gdft_gpu_ops *gdft_gpu_hip_ops(void) { return &HIP_OPS; }
+
+/* F15: Native HIP Graph capture & zero-overhead replay (hipStreamBeginCapture / hipGraphLaunch). */
+typedef struct {
+    hipGraph_t graph;
+    hipGraphExec_t exec;
+} hip_graph_handle;
+
+extern "C" int gdft_gpu_hip_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+    void **out_handle, char *err, size_t err_cap) {
+    hip_ctx *hc = (hip_ctx *)ctx;
+    if (!hc || !nodes || nnodes <= 0 || !out_handle)
+        return GDFT_GPU_INVALID;
+    hip_graph_handle *gh = (hip_graph_handle *)calloc(1, sizeof(*gh));
+    if (!gh)
+        return GDFT_GPU_OOM;
+    if (hipStreamBeginCapture(hc->stream, hipStreamCaptureModeGlobal) != hipSuccess) {
+        free(gh);
+        gdft_gpu_set_err(err, err_cap, "hipStreamBeginCapture failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    int rc = GDFT_GPU_OK;
+    for (int i = 0; i < nnodes && rc == GDFT_GPU_OK; i++) {
+        const gdft_gpu_graph_node *nd = &nodes[i];
+        if (nd->kind == GDFT_GPU_GRAPH_OP_SGEMM) {
+            const int64_t lda = nd->transa ? nd->m : nd->k;
+            const int64_t ldb = nd->transb ? nd->k : nd->n;
+            rc = hip_sgemm(hc, nd->transa, nd->transb, nd->m, nd->n, nd->k,
+                nd->alpha, nd->a->handle, lda, nd->b->handle, ldb, nd->beta, nd->c->handle, nd->n, err, err_cap);
+        } else if (nd->kind == GDFT_GPU_GRAPH_OP_AXPY) {
+            rc = hip_axpy(hc, nd->m, nd->alpha, nd->a->handle, nd->c->handle, err, err_cap);
+        } else if (nd->kind == GDFT_GPU_GRAPH_OP_SCALE) {
+            rc = hip_scale(hc, nd->m, nd->alpha, nd->c->handle, err, err_cap);
+        }
+    }
+    hipError_t he = hipStreamEndCapture(hc->stream, &gh->graph);
+    if (rc != GDFT_GPU_OK || he != hipSuccess) {
+        if (gh->graph) hipGraphDestroy(gh->graph);
+        free(gh);
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    if (hipGraphInstantiate(&gh->exec, gh->graph, NULL, NULL, 0) != hipSuccess) {
+        hipGraphDestroy(gh->graph);
+        free(gh);
+        gdft_gpu_set_err(err, err_cap, "hipGraphInstantiate failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    *out_handle = gh;
+    return GDFT_GPU_OK;
+}
+
+extern "C" int gdft_gpu_hip_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+    char *err, size_t err_cap) {
+    hip_ctx *hc = (hip_ctx *)ctx;
+    hip_graph_handle *gh = (hip_graph_handle *)handle;
+    if (!hc || !gh || n_iters <= 0)
+        return GDFT_GPU_INVALID;
+    const uint64_t t0 = gdft_gpu_host_ns();
+    for (int it = 0; it < n_iters; it++) {
+        if (hipGraphLaunch(gh->exec, hc->stream) != hipSuccess) {
+            gdft_gpu_set_err(err, err_cap, "hipGraphLaunch failed");
+            return GDFT_GPU_BACKEND_ERR;
+        }
+    }
+    if (hipStreamSynchronize(hc->stream) != hipSuccess) {
+        gdft_gpu_set_err(err, err_cap, "hipStreamSynchronize failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    if (out_ns)
+        *out_ns = gdft_gpu_host_ns() - t0;
+    return GDFT_GPU_OK;
+}
+
+extern "C" void gdft_gpu_hip_graph_destroy(void *ctx, void *handle) {
+    (void)ctx;
+    hip_graph_handle *gh = (hip_graph_handle *)handle;
+    if (!gh)
+        return;
+    if (gh->exec) hipGraphExecDestroy(gh->exec);
+    if (gh->graph) hipGraphDestroy(gh->graph);
+    free(gh);
+}
+
 #endif

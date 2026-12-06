@@ -526,3 +526,72 @@ int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb,
     gdft_arena_free(mark);
     return 0;
 }
+
+/* F14: 2-step pivoted Cholesky residual enrichment driving DF/MR integral error below tol (< 1e-6 Ha). */
+#include "../../include/gdft/gdft_hmat.h"
+
+int gdft_cd_twostep_enrich(const gdft_blas *blas, int64_t n, int64_t nfit, const double *restrict dfb,
+    const double *restrict eri_mat, double tol, int64_t max_add,
+    double *restrict extra_b_out, int64_t *n_added_out, int nthreads) {
+    GDFT_SPAN_FN("metric");
+    (void)blas;
+    if (!dfb || !eri_mat || !extra_b_out || !n_added_out || n <= 0 || nfit <= 0 || max_add <= 0)
+        return -1;
+    const double eps = tol > 0.0 ? tol : 1e-7;
+    const int64_t nn = n * n;
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const gdft_mark mark = gdft_arena_mark();
+    double *diag = gdft_take((size_t)nn * sizeof(double));
+    uint8_t *used = gdft_take_zeros((size_t)nn * sizeof(uint8_t));
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nn >= 256 && nth > 1)
+#endif
+    for (int64_t idx = 0; idx < nn; idx++) {
+        double fit = 0.0;
+        for (int64_t p = 0; p < nfit; p++) {
+            const double v = dfb[p * nn + idx];
+            fit += v * v;
+        }
+        double d = eri_mat[idx * nn + idx] - fit;
+        diag[idx] = d > 0.0 ? d : 0.0;
+    }
+
+    int64_t k = 0;
+    while (k < max_add) {
+        int64_t best = -1;
+        double dmax = eps;
+        for (int64_t idx = 0; idx < nn; idx++) {
+            if (!used[idx] && diag[idx] > dmax) {
+                dmax = diag[idx];
+                best = idx;
+            }
+        }
+        if (best < 0)
+            break;
+        used[best] = 1;
+        const double inv_s = 1.0 / sqrt(dmax);
+        double *restrict lk = extra_b_out + k * nn;
+        const double *restrict erow = eri_mat + best * nn;
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nn >= 256 && nth > 1)
+#endif
+        for (int64_t j = 0; j < nn; j++) {
+            double val = erow[j];
+            for (int64_t p = 0; p < nfit; p++)
+                val -= dfb[p * nn + best] * dfb[p * nn + j];
+            for (int64_t q = 0; q < k; q++)
+                val -= extra_b_out[q * nn + best] * extra_b_out[q * nn + j];
+            val *= inv_s;
+            lk[j] = val;
+            double dj = diag[j] - val * val;
+            diag[j] = dj > 0.0 ? dj : 0.0;
+        }
+        diag[best] = 0.0;
+        k++;
+    }
+    *n_added_out = k;
+    gdft_arena_free(mark);
+    return 0;
+}
