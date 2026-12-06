@@ -1,5 +1,6 @@
 #include "gdft/gdft_gpu.h"
 #include "gdft/gdft_bcsr.h"
+#include "gdft/gdft_la.h"
 #include "gdft/gdft_sym.h"
 /* Coupled-perturbed Hartree-Fock and Kohn-Sham equations of the nuclear and electric-field perturbations, and the
  * Hessian, dipole derivatives and polarizability they complete.
@@ -1634,11 +1635,41 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
                 P_half[i] = 0.5 * w->D[i];
             cphf_dcpscf_ctx dctx = { &c, w, job };
             int d_ok = 1;
-            for (int a = 0; a < 3 && d_ok; a++) {
-                int iters = 0;
-                if (gdft_dcpscf_solve(bl, n, F_ao, S_ao, w->C, P_half, dip + a * nn, NULL, cphf_dcpscf_g_cb, &dctx,
-                        1e-8, 1e-9, 80, Dx + a * nn, &iters) != 0)
+            const char *env_db = getenv("GDFT_DCPSCF_BCSR");
+            const int use_bcsr_dc = (job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0)
+                && ((env_db && env_db[0] == '1') || n >= 200);
+            if (use_bcsr_dc) {
+                const int64_t blk_sz = (n >= 64) ? 16 : 8;
+                gdft_bcsr Fb, Db, Sb;
+                if (gdft_bcsr_from_dense(n, blk_sz, F_ao, 1e-12, &Fb) == 0
+                    && gdft_bcsr_from_dense(n, blk_sz, P_half, 1e-12, &Db) == 0
+                    && gdft_bcsr_from_dense(n, blk_sz, S_ao, 1e-12, &Sb) == 0) {
+                    gdft_dcpscf_cfg cfg;
+                    memset(&cfg, 0, sizeof(cfg));
+                    cfg.tau_blk = 1e-10;
+                    cfg.tol = 1e-9;
+                    cfg.max_iter = 80;
+                    for (int a = 0; a < 3 && d_ok; a++) {
+                        gdft_bcsr Fxb, Dxb;
+                        int iters = 0;
+                        if (gdft_bcsr_from_dense(n, blk_sz, dip + a * nn, 1e-12, &Fxb) != 0
+                            || gdft_dcpscf_solve_bcsr(bl, &Fb, &Db, &Sb, &Fxb, NULL, NULL, NULL,
+                                   &cfg, &Dxb, &iters, job->nthreads) != 0) {
+                            d_ok = 0;
+                        } else {
+                            gdft_bcsr_to_dense(&Dxb, Dx + a * nn);
+                        }
+                    }
+                } else {
                     d_ok = 0;
+                }
+            } else {
+                for (int a = 0; a < 3 && d_ok; a++) {
+                    int iters = 0;
+                    if (gdft_dcpscf_solve(bl, n, F_ao, S_ao, w->C, P_half, dip + a * nn, NULL, cphf_dcpscf_g_cb, &dctx,
+                            1e-8, 1e-9, 80, Dx + a * nn, &iters) != 0)
+                        d_ok = 0;
+                }
             }
             if (d_ok) {
                 for (int a = 0; a < 3; a++) {
@@ -1731,7 +1762,6 @@ int gdft_cphf_zvec(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, co
 }
 
 /* Dual-Basis DB-CPHF Projection from primary basis s to large basis L */
-#include "../../../include/gdft/gdft_la.h"
 
 int gdft_db_cphf_solve(const gdft_blas *blas, const gdft_dual_bas_ctx *db, int64_t npert,
     const double *restrict resp_s, double *restrict resp_L, int nthreads) {

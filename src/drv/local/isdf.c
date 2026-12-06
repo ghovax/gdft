@@ -105,27 +105,118 @@ static void isdf_cvt_cluster(int64_t npt, const double *pts, const double *wgt,
         }
         if (max_move2 < 1e-8)
             break;
+        /* Spatial 3D cell-list over centroids: O(G) exact nearest-centroid assignment for large n_ip */
+        if (n_ip >= 64) {
+            const gdft_mark cmk = gdft_arena_mark();
+            double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+            for (int64_t k = 0; k < n_ip; k++) {
+                for (int d = 0; d < 3; d++) {
+                    const double v = centroids[k * 3 + d];
+                    if (v < lo[d]) lo[d] = v;
+                    if (v > hi[d]) hi[d] = v;
+                }
+            }
+            int nc = (int)cbrt((double)n_ip / 4.0);
+            if (nc < 3) nc = 3;
+            if (nc > 24) nc = 24;
+            const int64_t ncell = (int64_t)nc * nc * nc;
+            double inv_h[3], h_min = 1e30;
+            for (int d = 0; d < 3; d++) {
+                const double span = fmax(hi[d] - lo[d], 1e-6);
+                const double hd = span / (double)nc;
+                inv_h[d] = 1.0 / hd;
+                if (hd < h_min) h_min = hd;
+            }
+            int64_t *head = gdft_take((size_t)ncell * sizeof(int64_t));
+            int64_t *next = gdft_take((size_t)n_ip * sizeof(int64_t));
+            if (head && next) {
+                for (int64_t c = 0; c < ncell; c++) head[c] = -1;
+                for (int64_t k = 0; k < n_ip; k++) {
+                    int cx = (int)floor((centroids[k * 3 + 0] - lo[0]) * inv_h[0]);
+                    int cy = (int)floor((centroids[k * 3 + 1] - lo[1]) * inv_h[1]);
+                    int cz = (int)floor((centroids[k * 3 + 2] - lo[2]) * inv_h[2]);
+                    if (cx < 0) cx = 0; else if (cx >= nc) cx = nc - 1;
+                    if (cy < 0) cy = 0; else if (cy >= nc) cy = nc - 1;
+                    if (cz < 0) cz = 0; else if (cz >= nc) cz = nc - 1;
+                    const int64_t cid = ((int64_t)cx * nc + cy) * nc + cz;
+                    next[k] = head[cid];
+                    head[cid] = k;
+                }
+                const double safe_r2 = h_min * h_min;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth) if (npt >= 1024 && nth > 1)
 #endif
-        for (int64_t g = 0; g < npt; g++) {
-            const double px = pts[g * 3 + 0], py = pts[g * 3 + 1], pz = pts[g * 3 + 2];
-            int64_t best_k = assign[g];
-            double dx = px - centroids[best_k * 3 + 0];
-            double dy = py - centroids[best_k * 3 + 1];
-            double dz = pz - centroids[best_k * 3 + 2];
-            double best_d2 = dx * dx + dy * dy + dz * dz;
-            for (int64_t k = 0; k < n_ip; k++) {
-                dx = px - centroids[k * 3 + 0];
-                dy = py - centroids[k * 3 + 1];
-                dz = pz - centroids[k * 3 + 2];
-                const double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < best_d2) {
-                    best_d2 = d2;
-                    best_k = k;
+                for (int64_t g = 0; g < npt; g++) {
+                    const double px = pts[g * 3 + 0], py = pts[g * 3 + 1], pz = pts[g * 3 + 2];
+                    int64_t best_k = assign[g];
+                    double dx = px - centroids[best_k * 3 + 0];
+                    double dy = py - centroids[best_k * 3 + 1];
+                    double dz = pz - centroids[best_k * 3 + 2];
+                    double best_d2 = dx * dx + dy * dy + dz * dz;
+                    int cx = (int)floor((px - lo[0]) * inv_h[0]);
+                    int cy = (int)floor((py - lo[1]) * inv_h[1]);
+                    int cz = (int)floor((pz - lo[2]) * inv_h[2]);
+                    if (cx < 0) cx = 0; else if (cx >= nc) cx = nc - 1;
+                    if (cy < 0) cy = 0; else if (cy >= nc) cy = nc - 1;
+                    if (cz < 0) cz = 0; else if (cz >= nc) cz = nc - 1;
+                    for (int ix = cx - 1; ix <= cx + 1; ix++) {
+                        if (ix < 0 || ix >= nc) continue;
+                        for (int iy = cy - 1; iy <= cy + 1; iy++) {
+                            if (iy < 0 || iy >= nc) continue;
+                            for (int iz = cz - 1; iz <= cz + 1; iz++) {
+                                if (iz < 0 || iz >= nc) continue;
+                                for (int64_t k = head[((int64_t)ix * nc + iy) * nc + iz]; k >= 0; k = next[k]) {
+                                    dx = px - centroids[k * 3 + 0];
+                                    dy = py - centroids[k * 3 + 1];
+                                    dz = pz - centroids[k * 3 + 2];
+                                    const double d2 = dx * dx + dy * dy + dz * dz;
+                                    if (d2 < best_d2) {
+                                        best_d2 = d2;
+                                        best_k = k;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (best_d2 > safe_r2) {
+                        for (int64_t k = 0; k < n_ip; k++) {
+                            dx = px - centroids[k * 3 + 0];
+                            dy = py - centroids[k * 3 + 1];
+                            dz = pz - centroids[k * 3 + 2];
+                            const double d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 < best_d2) {
+                                best_d2 = d2;
+                                best_k = k;
+                            }
+                        }
+                    }
+                    assign[g] = best_k;
                 }
             }
-            assign[g] = best_k;
+            gdft_arena_free(cmk);
+        } else {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (npt >= 1024 && nth > 1)
+#endif
+            for (int64_t g = 0; g < npt; g++) {
+                const double px = pts[g * 3 + 0], py = pts[g * 3 + 1], pz = pts[g * 3 + 2];
+                int64_t best_k = assign[g];
+                double dx = px - centroids[best_k * 3 + 0];
+                double dy = py - centroids[best_k * 3 + 1];
+                double dz = pz - centroids[best_k * 3 + 2];
+                double best_d2 = dx * dx + dy * dy + dz * dz;
+                for (int64_t k = 0; k < n_ip; k++) {
+                    dx = px - centroids[k * 3 + 0];
+                    dy = py - centroids[k * 3 + 1];
+                    dz = pz - centroids[k * 3 + 2];
+                    const double d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < best_d2) {
+                        best_d2 = d2;
+                        best_k = k;
+                    }
+                }
+                assign[g] = best_k;
+            }
         }
     }
     gdft_arena_free(mark);

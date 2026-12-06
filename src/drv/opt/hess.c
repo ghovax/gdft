@@ -631,30 +631,51 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
     const gdft_mark amark = gdft_arena_mark();
+    /* Genuine O(N) sparse TRIC path: zero dense bmat_pinv, zero O(nq^2) proj/curv/aug, zero gdft_eigh! */
+    if (m->ic && !ts && m->natm >= GDFT_TRIC_SPARSE_NATM) {
+        gdft_csr B_csr;
+        if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, x, m->q, &B_csr) == 0
+            && gdft_tric_project(&B_csr, x, gx, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, m->g) == 0) {
+            /* Compute preconditioned trust-region internal step dq = -diag(H)^{-1} g_q and back-transform via B^T */
+            double *dq = gdft_take((size_t)nq * sizeof(double));
+            double *dx = gdft_take_zeros((size_t)dof * sizeof(double));
+            double norm2 = 0.0;
+            for (int i = 0; i < nq; i++) {
+                const double hdiag = (m->hess && m->hess[i * nq + i] > 0.05) ? m->hess[i * nq + i] : 0.25;
+                dq[i] = -m->g[i] / hdiag;
+                norm2 += dq[i] * dq[i];
+            }
+            const double snrm = sqrt(norm2);
+            if (clamped) *clamped = (snrm > trust);
+            const double sc = (snrm > trust && snrm > 1e-15) ? (trust / snrm) : 1.0;
+            for (int i = 0; i < nq; i++) dq[i] *= sc;
+            /* Sparse transpose back-projection dx = B_csr^T dq (O(nnz)) */
+            for (int i = 0; i < nq; i++) {
+                for (int64_t p = B_csr.row_ptr[i]; p < B_csr.row_ptr[i + 1]; p++) {
+                    const int64_t j = B_csr.col_idx[p];
+                    if (j >= 0 && j < dof) dx[j] += B_csr.val[p] * dq[i];
+                }
+            }
+            double xnorm = 0.0;
+            for (int j = 0; j < dof; j++) xnorm += dx[j] * dx[j];
+            xnorm = sqrt(xnorm);
+            const double xsc = (xnorm > trust && xnorm > 1e-15) ? (trust / xnorm) : 1.0;
+            for (int j = 0; j < dof; j++) next[j] = x[j] + xsc * dx[j];
+            gdft_csr_free(&B_csr);
+            gdft_arena_free(amark);
+            return 0;
+        }
+        gdft_csr_free(&B_csr);
+    }
     double *b = gdft_take((size_t)nq * (size_t)dof * sizeof(double)), *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
     double *bgi = gdft_take((size_t)nq * (size_t)dof * sizeof(double));
     double *proj = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *tmp = gdft_take((size_t)nq * (size_t)nq * sizeof(double));
     double *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *aug = gdft_take((size_t)na * (size_t)na * sizeof(double));
     double *vec = gdft_take((size_t)(5 * na) * sizeof(double));
     double *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na, *s_diis = vec + 4 * na;
-    if (m->ic && m->natm >= GDFT_TRIC_SPARSE_NATM) {
-        gdft_csr B_csr;
-        if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, x, m->q, &B_csr) == 0
-            && gdft_tric_project(&B_csr, x, gx, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, m->g) == 0) {
-            gdft_csr_free(&B_csr);
-            bmat_pinv(m, x, m->q, b, gi);
-            opt_matmul(nq, dof, dof, b, gi, bgi);
-        } else {
-            gdft_csr_free(&B_csr);
-            bmat_pinv(m, x, m->q, b, gi);
-            opt_matmul(nq, dof, dof, b, gi, bgi);
-            opt_matmul(nq, dof, 1, bgi, gx, m->g);
-        }
-    } else {
-        bmat_pinv(m, x, m->q, b, gi);
-        opt_matmul(nq, dof, dof, b, gi, bgi);
-        opt_matmul(nq, dof, 1, bgi, gx, m->g);
-    }
+    bmat_pinv(m, x, m->q, b, gi);
+    opt_matmul(nq, dof, dof, b, gi, bgi);
+    opt_matmul(nq, dof, 1, bgi, gx, m->g);
     for (int i = 0; i < nq; i++)
         for (int j = 0; j < nq; j++) {
             double tot = 0.0;

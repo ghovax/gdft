@@ -1,4 +1,5 @@
 #include "gdft/gdft_bcsr.h"
+#include "gdft/gdft_la.h"
 #include "gdft/gdft_sym.h"
 #include "gdft/gdft_gpu.h"
 #include "../../../include/gdft/gdft_pg.h"
@@ -1511,14 +1512,27 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 const double sig = job->scf_fermi > 0.0 ? job->scf_fermi : want_smear ? fmin(0.02, fmax(0.002, 0.25 * max_err))
                                                                                       : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
+                    int pexsi_ok = 0;
                     if (n >= 64 && gap_cur < 0.02 && getenv("GDFT_PEXSI") != NULL) {
+                        const gdft_mark pxm = gdft_arena_mark();
+                        const int64_t blk_sz = (n >= 64) ? 16 : 8;
+                        gdft_bcsr Fb, Sb, Pb;
                         double mu_px = 0.0;
-                        if (n >= 256)
-                            (void)gdft_foe_chebyshev(&bl, n, nel[s], F_d + s * nn, 1.0 / sig, 128, D_d + s * nn, &mu_px);
-                        else
-                            (void)gdft_pexsi_density(&bl, n, nel[s], F_d + s * nn, S_d, 1.0 / sig, 32, D_d + s * nn, &mu_px);
+                        if (gdft_bcsr_from_dense(n, blk_sz, F_d + s * nn, 1e-12, &Fb) == 0
+                            && gdft_bcsr_from_dense(n, blk_sz, S_d, 1e-12, &Sb) == 0
+                            && gdft_pexsi_solve_bcsr(&bl, &Fb, &Sb, nel[s], 1.0 / sig, 32, 1e-8, &Pb, &mu_px, nthreads) == 0) {
+                            gdft_bcsr_to_dense(&Pb, D_d + s * nn);
+                            if (ns == 1) {
+                                for (int64_t k = 0; k < nn; k++)
+                                    D_d[k] *= 2.0;
+                            }
+                            pexsi_ok = 1;
+                        }
+                        gdft_arena_free(pxm);
                     }
                     used_fermi = 1;
+                    if (pexsi_ok)
+                        continue;
                     double lo = eps_d[s * n] - 10.0 * sig, hi = eps_d[s * n + nmo - 1] + 10.0 * sig, mu = 0.0;
                     for (int bi = 0; bi < 50; bi++) {
                         mu = 0.5 * (lo + hi);

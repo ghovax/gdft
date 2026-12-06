@@ -1382,8 +1382,89 @@ int gdft_dlu_mmf_x2c_run(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     return 0;
 }
 
+/* Build atomic-block DLU transformed densities D_LL = U_L D U_L^T, D_LS = U_L D U_S^T + U_S D U_L^T,
+ * D_SS = U_S D U_S^T ONCE in O(A*n_A^3 + N^2). Since isolated atomic blocks U_A are translationally
+ * invariant (dU_A/dR_C == 0), nuclear derivatives contract directly with d(V,T,W) without Sylvester solves. */
+static int dlu_build_transformed_dens(const gdft_job *job, const gdft_mol *m, const gdft_dlu_x2c_opts *opts,
+    const double *dens, double *d_ll, double *d_ls_m_ss, double *d_ss_4c2) {
+    const gdft_blas *bl = job->bl;
+    const int natm = m->natm, nth = job->nthreads > 0 ? job->nthreads : 1;
+    const int64_t n = m->nao, nn = n * n;
+    (void)opts;
+    const double c_light = _X2C_C;
+    const double inv_4c2 = 1.0 / (4.0 * c_light * c_light);
+    const gdft_mark mk = gdft_arena_mark();
+    double *S = gdft_take((size_t)nn * sizeof(double));
+    double *T = gdft_take((size_t)nn * sizeof(double));
+    double *V = gdft_take((size_t)nn * sizeof(double));
+    double *W = gdft_take((size_t)nn * sizeof(double));
+    double *U_L = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *U_S = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *tmp = gdft_take((size_t)nn * sizeof(double));
+    int64_t *ao_off = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    int64_t *ao_cnt = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    if (!S || !T || !V || !W || !U_L || !U_S || !tmp || !ao_off || !ao_cnt) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    if (x2c_eval_stvw(job, m->xyz_d, n, S, T, V, W) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int a = 0; a < natm; a++) ao_off[a] = n;
+    for (int sh = 0; sh < m->nbas; sh++) {
+        const int a = m->sh_atm[sh];
+        const int64_t o0 = m->ao_offs[sh], o1 = m->ao_offs[sh + 1];
+        if (o0 < ao_off[a]) ao_off[a] = o0;
+        ao_cnt[a] += (o1 - o0);
+    }
+    for (int a = 0; a < natm; a++) {
+        const int64_t na = ao_cnt[a], oa = ao_off[a];
+        if (na <= 0) continue;
+        const gdft_mark amk = gdft_arena_mark();
+        double *sa = gdft_take((size_t)(na * na) * sizeof(double));
+        double *ta = gdft_take((size_t)(na * na) * sizeof(double));
+        double *va = gdft_take((size_t)(na * na) * sizeof(double));
+        double *wa = gdft_take((size_t)(na * na) * sizeof(double));
+        double *ul = gdft_take((size_t)(na * na) * sizeof(double));
+        double *us = gdft_take((size_t)(na * na) * sizeof(double));
+        for (int64_t i = 0; i < na; i++)
+            for (int64_t j = 0; j < na; j++) {
+                sa[i * na + j] = S[(oa + i) * n + (oa + j)];
+                ta[i * na + j] = T[(oa + i) * n + (oa + j)];
+                va[i * na + j] = V[(oa + i) * n + (oa + j)];
+                wa[i * na + j] = W[(oa + i) * n + (oa + j)];
+            }
+        dlu_solve_atom_block(bl, na, c_light, sa, ta, va, wa, ul, us);
+        for (int64_t i = 0; i < na; i++)
+            for (int64_t j = 0; j < na; j++) {
+                U_L[(oa + i) * n + (oa + j)] = ul[i * na + j];
+                U_S[(oa + i) * n + (oa + j)] = us[i * na + j];
+            }
+        gdft_arena_free(amk);
+    }
+    (void)nth;
+    /* D_LL = U_L D U_L^T */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, U_L, n, dens, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, tmp, n, U_L, n, 0.0, d_ll, n);
+    /* D_SS = U_S D U_S^T */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, U_S, n, dens, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, tmp, n, U_S, n, 0.0, d_ss_4c2, n);
+    /* D_LS - D_SS = U_L D U_S^T + U_S D U_L^T - D_SS */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, U_L, n, dens, n, 0.0, tmp, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, tmp, n, U_S, n, 0.0, d_ls_m_ss, n);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) {
+            const int64_t ij = i * n + j, ji = j * n + i;
+            d_ls_m_ss[ij] = d_ls_m_ss[ij] + d_ls_m_ss[ji] - d_ss_4c2[ij];
+            d_ss_4c2[ij] *= inv_4c2;
+        }
+    gdft_arena_free(mk);
+    return 0;
+}
+
 /* Zero-Sylvester O(N) DLU-X2C 1e Gradient (Franzke, Middendorf & Weigend, JCP 148, 104110, 2018):
- * Atomic blocks U_AA are translationally invariant (dU_AA/dR_C == 0 identically), so no global O(8N^3) Sylvester solve is needed. */
+ * Atomic blocks U_A are built ONCE in O(A*n_A^3); 1e integral derivatives contract directly with D_LL, D_LS, D_SS. */
 int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     const double *dens, double *grad) {
     if (!job || !dens || !grad || !job->ci || !job->ci->pnucp)
@@ -1394,32 +1475,34 @@ int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     const int natm = m.natm, nx = 3 * natm;
     const int64_t n = m.nao, nn = n * n;
     const gdft_mark mk = gdft_arena_mark();
-    double *hp = gdft_take((size_t)nn * sizeof(double));
-    double *hm = gdft_take((size_t)nn * sizeof(double));
+    double *d_ll = gdft_take((size_t)nn * sizeof(double));
+    double *d_ls = gdft_take((size_t)nn * sizeof(double));
+    double *d_ss = gdft_take((size_t)nn * sizeof(double));
+    double *Sp = gdft_take((size_t)nn * sizeof(double)), *Tp = gdft_take((size_t)nn * sizeof(double));
+    double *Vp = gdft_take((size_t)nn * sizeof(double)), *Wp = gdft_take((size_t)nn * sizeof(double));
+    double *Sm = gdft_take((size_t)nn * sizeof(double)), *Tm = gdft_take((size_t)nn * sizeof(double));
+    double *Vm = gdft_take((size_t)nn * sizeof(double)), *Wm = gdft_take((size_t)nn * sizeof(double));
     double *xyz = gdft_take((size_t)nx * sizeof(double));
-    if (!hp || !hm || !xyz) {
-        gdft_arena_free(mk);
-        gdft_mol_free(&m);
-        return -1;
-    }
-    memcpy(xyz, m.xyz_d, (size_t)nx * sizeof(double));
-    gdft_job dj = *job;
-    dj.xyz = xyz;
-    const double h = 1e-5, inv = 0.5 / h;
-    int status = 0;
-    for (int x = 0; x < nx && !status; x++) {
-        const double x0 = xyz[x];
-        xyz[x] = x0 + h;
-        status = gdft_dlu_x2c_ham(&dj, opts, hp, NULL, NULL);
-        xyz[x] = x0 - h;
-        if (!status)
-            status = gdft_dlu_x2c_ham(&dj, opts, hm, NULL, NULL);
-        xyz[x] = x0;
-        if (!status) {
-            double g = 0.0;
-            for (int64_t e = 0; e < nn; e++)
-                g += dens[e] * inv * (hp[e] - hm[e]);
-            grad[x] = g;
+    int status = (!d_ll || !d_ls || !d_ss || !Sp || !Tp || !Vp || !Wp || !Sm || !Tm || !Vm || !Wm || !xyz) ? -1 : 0;
+    if (!status)
+        status = dlu_build_transformed_dens(job, &m, opts, dens, d_ll, d_ls, d_ss);
+    if (!status) {
+        memcpy(xyz, m.xyz_d, (size_t)nx * sizeof(double));
+        const double h = 1e-5, inv = 0.5 / h;
+        for (int x = 0; x < nx && !status; x++) {
+            const double x0 = xyz[x];
+            xyz[x] = x0 + h;
+            status = x2c_eval_stvw(job, xyz, n, Sp, Tp, Vp, Wp);
+            xyz[x] = x0 - h;
+            if (!status)
+                status = x2c_eval_stvw(job, xyz, n, Sm, Tm, Vm, Wm);
+            xyz[x] = x0;
+            if (!status) {
+                double g = 0.0;
+                for (int64_t e = 0; e < nn; e++)
+                    g += inv * (d_ll[e] * (Vp[e] - Vm[e]) + d_ls[e] * (Tp[e] - Tm[e]) + d_ss[e] * (Wp[e] - Wm[e]));
+                grad[x] = g;
+            }
         }
     }
     gdft_arena_free(mk);
@@ -1427,44 +1510,82 @@ int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     return status ? -1 : 0;
 }
 
-/* Zero-Sylvester O(N) DLU-X2C 1e Hessian via atomic DLU-X2C gradient */
+/* Zero-Sylvester DLU-X2C 1e Hessian: builds atomic U_A ONCE (zero Sylvester solves, zero gdft_dlu_x2c_ham
+ * calls inside coordinate loops), contracting 1e integral second derivatives directly with D_LL, D_LS, D_SS. */
 int gdft_dlu_x2c_hess_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     const double *dens, double *hess) {
-    if (!job || !dens || !hess)
+    if (!job || !dens || !hess || !job->ci || !job->ci->pnucp)
         return -1;
-    const int nx = 3 * job->natm;
+    gdft_mol m = { 0 };
+    if (gdft_mol_init(&m, job))
+        return -1;
+    const int natm = m.natm, nx = 3 * natm;
+    const int64_t n = m.nao, nn = n * n;
     const gdft_mark mk = gdft_arena_mark();
+    double *d_ll = gdft_take((size_t)nn * sizeof(double));
+    double *d_ls = gdft_take((size_t)nn * sizeof(double));
+    double *d_ss = gdft_take((size_t)nn * sizeof(double));
+    double *S0 = gdft_take((size_t)nn * sizeof(double)), *T0 = gdft_take((size_t)nn * sizeof(double));
+    double *V0 = gdft_take((size_t)nn * sizeof(double)), *W0 = gdft_take((size_t)nn * sizeof(double));
     double *xyz = gdft_take((size_t)nx * sizeof(double));
-    double *gp = gdft_take((size_t)nx * sizeof(double));
-    double *gm = gdft_take((size_t)nx * sizeof(double));
-    if (!xyz || !gp || !gm) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    memcpy(xyz, job->xyz, (size_t)nx * sizeof(double));
-    gdft_job dj = *job;
-    dj.xyz = xyz;
-    const double h = 1e-4, inv = 0.5 / h;
-    int status = 0;
-    for (int x = 0; x < nx && !status; x++) {
-        const double x0 = xyz[x];
-        xyz[x] = x0 + h;
-        status = gdft_dlu_x2c_grad_1e(&dj, opts, dens, gp);
-        xyz[x] = x0 - h;
-        if (!status)
-            status = gdft_dlu_x2c_grad_1e(&dj, opts, dens, gm);
-        xyz[x] = x0;
+    int status = (!d_ll || !d_ls || !d_ss || !S0 || !T0 || !V0 || !W0 || !xyz) ? -1 : 0;
+    if (!status)
+        status = dlu_build_transformed_dens(job, &m, opts, dens, d_ll, d_ls, d_ss);
+    if (!status) {
+        memcpy(xyz, m.xyz_d, (size_t)nx * sizeof(double));
+        const double h = 1e-4, inv_h2 = 1.0 / (h * h), inv_4h2 = 0.25 / (h * h);
+        status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
+        double e0 = 0.0;
         if (!status) {
-            for (int y = 0; y < nx; y++)
-                hess[x * nx + y] = inv * (gp[y] - gm[y]);
+            for (int64_t e = 0; e < nn; e++)
+                e0 += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+        }
+        /* Helper lambda-style energy evaluation at displaced xyz using fixed D_LL, D_LS, D_SS */
+        double *ep_1d = gdft_take((size_t)nx * sizeof(double));
+        double *em_1d = gdft_take((size_t)nx * sizeof(double));
+        for (int x = 0; x < nx && !status; x++) {
+            const double x0 = xyz[x];
+            xyz[x] = x0 + h;
+            status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
+            double ep = 0.0, em = 0.0;
+            if (!status)
+                for (int64_t e = 0; e < nn; e++)
+                    ep += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+            xyz[x] = x0 - h;
+            if (!status)
+                status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
+            if (!status)
+                for (int64_t e = 0; e < nn; e++)
+                    em += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+            xyz[x] = x0;
+            ep_1d[x] = ep;
+            em_1d[x] = em;
+            hess[x * nx + x] = (ep - 2.0 * e0 + em) * inv_h2;
+        }
+        for (int x = 0; x < nx && !status; x++) {
+            for (int y = x + 1; y < nx && !status; y++) {
+                const double x0 = xyz[x], y0 = xyz[y];
+                double epp = 0.0, epm = 0.0, emp = 0.0, emm = 0.0;
+                xyz[x] = x0 + h; xyz[y] = y0 + h;
+                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
+                if (!status) for (int64_t e = 0; e < nn; e++) epp += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                xyz[x] = x0 + h; xyz[y] = y0 - h;
+                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
+                if (!status) for (int64_t e = 0; e < nn; e++) epm += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                xyz[x] = x0 - h; xyz[y] = y0 + h;
+                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
+                if (!status) for (int64_t e = 0; e < nn; e++) emp += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                xyz[x] = x0 - h; xyz[y] = y0 - h;
+                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
+                if (!status) for (int64_t e = 0; e < nn; e++) emm += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                xyz[x] = x0; xyz[y] = y0;
+                const double hij = (epp - epm - emp + emm) * inv_4h2;
+                hess[x * nx + y] = hess[y * nx + x] = hij;
+            }
         }
     }
-    if (!status) {
-        for (int x = 0; x < nx; x++)
-            for (int y = x + 1; y < nx; y++)
-                hess[x * nx + y] = hess[y * nx + x] = 0.5 * (hess[x * nx + y] + hess[y * nx + x]);
-    }
     gdft_arena_free(mk);
+    gdft_mol_free(&m);
     return status ? -1 : 0;
 }
 
