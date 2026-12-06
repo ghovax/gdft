@@ -7,6 +7,9 @@
 #include "../../../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /* Project symmetric matrix M onto the idempotency tangent space: P_ov(M) = P * M * Q + Q * M * P,
  * where P^2 = P and Q = I - P in the orthogonalized AO basis. */
@@ -96,6 +99,14 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
     blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X_orth, n, T2, n, 0.0, T1, n);
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, T1, n, X_orth, n, 0.0, P_o, n);
 
+    int nth = 1;
+#ifdef _OPENMP
+    nth = omp_get_max_threads();
+    if (nth < 1) nth = 1;
+#endif
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(nth) if (n >= 64 && nth > 1)
+#endif
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++)
             Q_o[i * n + j] = (i == j ? 1.0 : 0.0) - P_o[i * n + j];
@@ -150,12 +161,18 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
             return -1;
         }
         double pAp = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+ : pAp) num_threads(nth) if (nn >= 4096 && nth > 1)
+#endif
         for (size_t q = 0; q < nn; q++)
             pAp += Pdir[q] * Ap[q];
         if (fabs(pAp) < 1e-30)
             break;
         const double alpha = rr / pAp;
         double rr_new = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+ : rr_new) num_threads(nth) if (nn >= 4096 && nth > 1)
+#endif
         for (size_t q = 0; q < nn; q++) {
             D_o[q] += alpha * Pdir[q];
             R[q] -= alpha * Ap[q];

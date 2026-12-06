@@ -8,6 +8,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 typedef struct {
     uint64_t a;
@@ -246,7 +249,11 @@ static int shci_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
     }
     *e_core_out = e_core;
 
+    const int nth = (job->nthreads > 0) ? job->nthreads : 1;
     /* Active 1e integrals h1_eff(p, q) */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (ncas >= 4 && nth > 1)
+#endif
     for (int p = 0; p < ncas; p++) {
         const int64_t pp = ncore + p;
         for (int q = 0; q < ncas; q++) {
@@ -279,7 +286,8 @@ static int shci_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
 }
 
 static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets, int norb,
-    const double *h1, const double *g2, double *eval_out, double *evec_out) {
+    const double *h1, const double *g2, int nth, double *eval_out, double *evec_out) {
+    if (nth < 1) nth = 1;
     if (ndet <= 0)
         return -1;
     if (ndet == 1) {
@@ -343,6 +351,9 @@ static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets
             const double *bk = B + (size_t)k * (size_t)ndet;
             double *sk = S + (size_t)k * (size_t)ndet;
             memset(sk, 0, (size_t)ndet * sizeof(double));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (ndet >= 32 && nth > 1)
+#endif
             for (int64_t i = 0; i < ndet; i++) {
                 double acc = diag[i] * bk[i];
                 const uint64_t ia = dets[i].a, ib = dets[i].b;
@@ -572,8 +583,9 @@ int gdft_shci_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     if (ncore < 0 || n_a < 0 || n_b < 0 || n_a > ncas || n_b > ncas || ncore + ncas > w->nmo)
         return -1;
 
-    const double eps1 = (opts->eps1 > 0.0) ? opts->eps1 : 1e-4;
-    const double eps2 = (opts->eps2 > 0.0) ? opts->eps2 : 1e-7;
+    const int nth = (job->nthreads > 0) ? job->nthreads : 1;
+    const double eps1 = (opts->eps1 > 0.0) ? opts->eps1 : 1e-5;
+    const double eps2 = (opts->eps2 > 0.0) ? opts->eps2 : 1e-8;
     const int max_dets = (opts->max_dets > 0) ? opts->max_dets : 65536;
     const int max_iter = (opts->max_iter > 0) ? opts->max_iter : 12;
 
@@ -642,7 +654,7 @@ int gdft_shci_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     double e_var_act = 0.0;
 
     for (int iter = 0; iter < max_iter; iter++) {
-        if (shci_davidson(job->bl, ndet, dets, ncas, h1, g2, &e_var_act, cvec) != 0) {
+        if (shci_davidson(job->bl, ndet, dets, ncas, h1, g2, nth, &e_var_act, cvec) != 0) {
             gdft_arena_free(mark);
             return -1;
         }
@@ -744,7 +756,7 @@ int gdft_shci_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         if (ndet == prev_ndet)
             break;
     }
-    if (shci_davidson(job->bl, ndet, dets, ncas, h1, g2, &e_var_act, cvec) != 0) {
+    if (shci_davidson(job->bl, ndet, dets, ncas, h1, g2, nth, &e_var_act, cvec) != 0) {
         gdft_arena_free(mark);
         return -1;
     }
@@ -875,6 +887,9 @@ int gdft_shci_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     }
 
     double e_pt2 = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+ : e_pt2) num_threads(nth) if (n_pt2 >= 64 && nth > 1)
+#endif
     for (int64_t k = 0; k < n_pt2; k++) {
         const double haa = shci_h_elem(pt_dets[k].a, pt_dets[k].b, pt_dets[k].a, pt_dets[k].b, ncas, h1, g2);
         const double den = e_var_act - haa;
