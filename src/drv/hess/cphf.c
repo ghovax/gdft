@@ -271,11 +271,24 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
         status = td_kern_map(&k, rho + 2 * np, np, nc, c->ns, 1.0, job->nthreads, c->map);
     td_kern_free(&k);
     free(rho);
-    /* Adaptive coarse-to-fine two-grid CPKS: build an SG-1 coarse grid when fine grid is large. */
-    if (!status && np >= 120000 && job->grid_lvl != 1) {
+    /* Two-grid defect-correction CPKS cost model:
+     * Direct fine-grid solve costs ~K_ITER * nrhs * N_fine XC evaluations;
+     * Two-grid solve costs ~K_SETUP * N_coarse (grid build + ground kernel)
+     * + (K_ITER + K_DC) * nrhs * N_coarse + K_DC * nrhs * N_fine.
+     * For hybrids (J/K-dominated), only UltraFine/SuperFine (grid_lvl >= 3) provides enough
+     * grid compression to amortize setup; for pure DFT (XC-dominated), Fine grid also qualifies
+     * once max_batch is large enough. */
+    enum { C2F_K_ITER = 6, C2F_K_DC = 2, C2F_K_SETUP = 4, C2F_MIN_RHS_HYB = 9, C2F_MIN_RHS_PURE = 18 };
+    const int is_hyb = (job->func->hyb_x != 0.0 || job->func->hyb_lr != 0.0);
+    const int want_c2f = (job->grid_lvl >= 3 && max_batch >= C2F_MIN_RHS_HYB)
+        || (!is_hyb && job->grid_lvl != 1 && max_batch >= C2F_MIN_RHS_PURE);
+    if (!status && want_c2f) {
         gdft_grid_init_lvl(&c->coarse_grid, m, 1, job->func->level > 0 ? 1 : 0, job->nthreads);
         const int64_t npc = c->coarse_grid.xc_grid.blks[c->coarse_grid.xc_grid.nblk];
-        if (npc > 0 && npc * 2 < np) {
+        const int64_t rhs_n = max_batch > 1 ? max_batch : 1;
+        const int64_t lhs_cost = npc * ((C2F_K_ITER + C2F_K_DC) * rhs_n + C2F_K_SETUP);
+        const int64_t rhs_save = (C2F_K_ITER - C2F_K_DC) * rhs_n * np;
+        if (npc > 0 && lhs_cost < rhs_save) {
             double *rhoc = malloc((size_t)(8 * npc) * sizeof(double));
             c->coarse_map = malloc((size_t)(c->ns * nc * c->ns * nc * npc) * sizeof(double));
             td_kern kc = { 0 };
