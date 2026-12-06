@@ -168,7 +168,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     const int is_dft = job->func && job->func->is_dft;
     if (is_dft)
         gdft_grid_init(&grid, &m, 0, nth);
-    if (gdft_scf_run(&w, job, &m, is_dft ? &grid : NULL, NULL, 0, &sres, &mark_t) != 0) {
+    if (gdft_scf_run(&w, job, &m, is_dft ? &grid : NULL, NULL, 0, &sres, &mark_t) != 0 || sres.scf_unconv) {
         gdft_wfn_free(&w, job);
         if (is_dft) gdft_grid_free(&grid);
         gdft_mol_free(&m);

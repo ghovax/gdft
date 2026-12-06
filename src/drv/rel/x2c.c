@@ -765,7 +765,7 @@ int gdft_mmf_x2c_run(const gdft_job *job, int include_gaunt, int include_breit,
     gdft_wfn w0 = { 0 };
     gdft_res scf_r = { 0 };
     double mk = 0.0;
-    if (gdft_scf_run(&w0, job, &m, NULL, NULL, 0, &scf_r, &mk) != 0 || !w0.dfb || w0.df.pack) {
+    if (gdft_scf_run(&w0, job, &m, NULL, NULL, 0, &scf_r, &mk) != 0 || scf_r.scf_unconv || !w0.dfb || w0.df.pack) {
         gdft_wfn_free(&w0, job); gdft_mol_free(&m); return -1;
     }
 
