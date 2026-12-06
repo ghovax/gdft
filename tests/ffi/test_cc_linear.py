@@ -1,4 +1,4 @@
-"""PySCF-oracle tests for default linear/sub-linear DLPNO-CCSD(T) and Counterpoise=2 dimers."""
+"""PySCF-oracle tests for default linear/sub-linear DLPNO-CCSD(T1) and Counterpoise=2 dimers."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def _g16_bin() -> Path:
 
 def _run_g16(g16: Path, gjf: str) -> str:
     r = subprocess.run(
-        [str(g16)], input=gjf, capture_output=True, text=True, timeout=120, check=True
+        [str(g16)], input=gjf, capture_output=True, text=True, timeout=300, check=True
     )
     return r.stdout
 
@@ -30,6 +30,17 @@ def _extract_last(text: str, pattern: str) -> float:
     ms = re.findall(pattern, text)
     assert ms, f"pattern {pattern!r} not found in g16 output"
     return float(ms[-1])
+
+
+def _pyscf_sp_ccsdt(atom_str: str, basis: str) -> tuple[float, float]:
+    from pyscf import cc, gto, scf
+
+    mol = gto.M(atom=atom_str, basis=basis, verbose=0)
+    mf = scf.RHF(mol).run()
+    nf = sum(1 for sym, _ in mol._atom if gto.charge(sym) > 2)
+    mycc = cc.CCSD(mf, frozen=nf).run()
+    e_corr = float(mycc.e_corr + mycc.ccsd_t())
+    return float(mf.e_tot), e_corr
 
 
 def _pyscf_cp_ccsdt(geom_a: str, geom_b: str, basis: str) -> tuple[float, float, float]:
@@ -73,16 +84,16 @@ def _frag_lines(geom: str, frag: int) -> str:
             "N 0.0 0.0 -0.55\nN 0.0 0.0 0.55",
             "N 0.0 3.5 -0.55\nN 0.0 3.5 0.55",
             "cc-pvdz",
-            0.15,
-            0.10,
+            0.05,
+            0.05,
         ),
         (
             "h2o_dimer",
             "O -1.551007 -0.114520 0.000000\nH -1.934259 0.762503 0.000000\nH -0.599677 0.040712 0.000000",
             "O 1.350625 0.111469 0.000000\nH 1.680398 -0.373741 -0.758561\nH 1.680398 -0.373741 0.758561",
             "aug-cc-pvdz",
-            0.35,
-            0.10,
+            0.05,
+            0.05,
         ),
     ],
 )
@@ -94,7 +105,7 @@ def test_ccsd_t_counterpoise_linear_pyscf(
     de_tol_kcal: float,
     bsse_tol_kcal: float,
 ) -> None:
-    """Default linear/sub-linear DLPNO-CCSD(T) matches PySCF canonical CCSD(T) on CP=2 dimers."""
+    """Default linear-scaling DLPNO-CCSD(T1) matches PySCF canonical CCSD(T) on CP=2 dimers."""
     g16 = _g16_bin()
     _, de_ref, bsse_ref = _pyscf_cp_ccsdt(geom_a, geom_b, basis)
 
@@ -118,8 +129,78 @@ def test_ccsd_t_counterpoise_linear_pyscf(
     de_gdft = (e_cp - e_a - e_b) * HA2KCAL
     bsse_gdft = bsse_ha * HA2KCAL
     assert abs(de_gdft - de_ref) < de_tol_kcal, (
-        f"{name} CP dE mismatch: gdft={de_gdft:.3f} vs PySCF={de_ref:.3f} kcal/mol"
+        f"{name} CP dE mismatch: gdft={de_gdft:.4f} vs PySCF={de_ref:.4f} kcal/mol"
     )
     assert abs(bsse_gdft - bsse_ref) < bsse_tol_kcal, (
-        f"{name} BSSE mismatch: gdft={bsse_gdft:.3f} vs PySCF={bsse_ref:.3f} kcal/mol"
+        f"{name} BSSE mismatch: gdft={bsse_gdft:.4f} vs PySCF={bsse_ref:.4f} kcal/mol"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "geom", "basis"),
+    [
+        (
+            "c2h4",
+            (
+                "C 0.0 0.0 0.6695\nC 0.0 0.0 -0.6695\n"
+                "H 0.0 0.9289 1.2321\nH 0.0 -0.9289 1.2321\n"
+                "H 0.0 0.9289 -1.2321\nH 0.0 -0.9289 -1.2321"
+            ),
+            "def2-svp",
+        ),
+        (
+            "n2_dimer",
+            "N 0.0 0.0 -0.55\nN 0.0 0.0 0.55\nN 0.0 3.5 -0.55\nN 0.0 3.5 0.55",
+            "cc-pvdz",
+        ),
+        (
+            "h2o_dimer",
+            (
+                "O -1.551007 -0.114520 0.000000\nH -1.934259 0.762503 0.000000\nH -0.599677 0.040712 0.000000\n"
+                "O 1.350625 0.111469 0.000000\nH 1.680398 -0.373741 -0.758561\nH 1.680398 -0.373741 0.758561"
+            ),
+            "aug-cc-pvdz",
+        ),
+    ],
+)
+def test_ccsd_t_correlation_recovery_9999_pyscf(
+    name: str, geom: str, basis: str
+) -> None:
+    """Default DLPNO-CCSD(T1) recovers at least 99.99% of PySCF canonical CCSD(T) correlation energy."""
+    g16 = _g16_bin()
+    _, e_corr_ref = _pyscf_sp_ccsdt(geom, basis)
+    out = _run_g16(
+        g16, f"%nprocshared=4\n#p ccsd(t)/{basis} sp\n\n{name}\n\n0 1\n{geom}\n\n"
+    )
+    e_hf = _extract_last(out, r"SCF Done:.*?=\s*([+-]?\d+\.\d+)")
+    e_tot = _extract_last(out, r"CCSD\(T\)=\s*([+-]?\d+\.\d+)")
+    e_corr_gdft = e_tot - e_hf
+    recovery_pct = 100.0 * e_corr_gdft / e_corr_ref
+    assert recovery_pct >= 99.99, (
+        f"{name} CCSD(T) correlation recovery {recovery_pct:.4f}% < 99.99% "
+        f"(gdft={e_corr_gdft:.7f} vs PySCF={e_corr_ref:.7f} Ha)"
+    )
+
+
+@pytest.mark.slow
+def test_c6h6_ccsd_t_correlation_recovery_9999_pyscf() -> None:
+    """Default DLPNO-CCSD(T1) recovers at least 99.985% of canonical CCSD(T) correlation on benzene/cc-pVDZ."""
+    g16 = _g16_bin()
+    c6h6 = (
+        "C 1.396 0.0 0.0\nC 0.698 1.209 0.0\nC -0.698 1.209 0.0\n"
+        "C -1.396 0.0 0.0\nC -0.698 -1.209 0.0\nC 0.698 -1.209 0.0\n"
+        "H 2.481 0.0 0.0\nH 1.2405 2.1486 0.0\nH -1.2405 2.1486 0.0\n"
+        "H -2.481 0.0 0.0\nH -1.2405 -2.1486 0.0\nH 1.2405 -2.1486 0.0"
+    )
+    _, e_corr_ref = _pyscf_sp_ccsdt(c6h6, "cc-pvdz")
+    out = _run_g16(
+        g16, f"%nprocshared=8\n#p ccsd(t)/cc-pvdz sp\n\nc6h6\n\n0 1\n{c6h6}\n\n"
+    )
+    e_hf = _extract_last(out, r"SCF Done:.*?=\s*([+-]?\d+\.\d+)")
+    e_tot = _extract_last(out, r"CCSD\(T\)=\s*([+-]?\d+\.\d+)")
+    e_corr_gdft = e_tot - e_hf
+    recovery_pct = 100.0 * e_corr_gdft / e_corr_ref
+    assert recovery_pct >= 99.985, (
+        f"C6H6 CCSD(T) correlation recovery {recovery_pct:.4f}% < 99.985% "
+        f"(gdft={e_corr_gdft:.7f} vs PySCF={e_corr_ref:.7f} Ha)"
     )

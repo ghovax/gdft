@@ -923,9 +923,9 @@ static void t_drv_cc_dlpno(void) {
     ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 0, &opt_exact, &ed_ex, &st_ex), 0);
     ASSERT_TRUE(fabs(ed_ex - ec_ccsd) < 1e-8);
     ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 1, &opt_exact, &edt_ex, &st_ex), 0);
-    printf("DLPNO Exact H2O/def2-SVP: CCSD dE=%.2e Ha, CCSD(T0) dE=%.2e Ha (%.3f kcal/mol)\n",
+    printf("DLPNO Exact H2O/def2-SVP: CCSD dE=%.2e Ha, CCSD(T1) dE=%.2e Ha (%.3f kcal/mol)\n",
         fabs(ed_ex - ec_ccsd), fabs(edt_ex - ec_ccsdt), fabs(edt_ex - ec_ccsdt) * 627.509474);
-    ASSERT_TRUE(fabs(edt_ex - ec_ccsdt) < 1.6e-4);
+    ASSERT_TRUE(fabs(edt_ex - ec_ccsdt) < 1e-7);
 
     /* TightPNO and NormalPNO */
     const gdft_dlpno_opts opt_tight = { .tcut_pno = 1e-7, .tcut_pairs = 1e-5, .tcut_tno = 1e-9, .tcut_do = 1e-10 };
