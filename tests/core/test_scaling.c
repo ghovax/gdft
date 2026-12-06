@@ -424,7 +424,14 @@ static void t_fmm_ddcosmo_scaling(void) {
     printf("  FMM-ddCOSMO scaling ((H2O)_128..(H2O)_1024): alpha_mem=%.3f, alpha_time=%.3f (t_ms: %.3f, %.3f, %.3f, %.3f)\n",
         alpha_mem, alpha_time, t_ms[0], t_ms[1], t_ms[2], t_ms[3]);
     ASSERT_TRUE(alpha_mem <= 1.15);
-#if !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer))
+#if defined(__SANITIZE_ADDRESS__)
+#define _GDFT_ASAN_ACTIVE 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define _GDFT_ASAN_ACTIVE 1
+#endif
+#endif
+#ifndef _GDFT_ASAN_ACTIVE
     ASSERT_TRUE(alpha_time <= 1.35);
 #else
     ASSERT_TRUE(alpha_time <= 1.80);
