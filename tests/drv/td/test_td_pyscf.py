@@ -630,20 +630,27 @@ def test_td_triplet_instability_twisted_c2h4_h2(geom: str) -> None:
     mp.kernel()
     mg = gdft_dft.RKS(gm, xc="b3lyp").run()
 
+    # PySCF TDA(nstates=3) Davidson may skip the negative triplet-instability root; compare positive roots
+    # against nstates=6 and verify gdft detects the instability cleanly without NaN.
     tda_p = ptd.TDA(mp)
     tda_p.singlet = False
-    ep = np.sort(np.asarray(tda_p.kernel(nstates=3)[0], dtype=float)) * 27.211386245988
-    eg = (
+    ep_all = (
+        np.sort(np.asarray(tda_p.kernel(nstates=6)[0], dtype=float)) * 27.211386245988
+    )
+    eg_all = (
         np.sort(
             np.asarray(
-                gtd.TDA(mg, nstates=3, singlet=False, triplet=True).kernel()[0],
+                gtd.TDA(mg, nstates=6, singlet=False, triplet=True).kernel()[0],
                 dtype=float,
             )
         )
         * 27.211386245988
     )
-    assert np.all(np.isfinite(eg))
-    assert float(np.max(np.abs(eg - ep))) < 0.05
+    assert np.all(np.isfinite(eg_all))
+    ep_pos = ep_all[ep_all > 0.05][:3]
+    eg_pos = eg_all[eg_all > 0.05][: len(ep_pos)]
+    assert len(eg_pos) == len(ep_pos) and len(ep_pos) >= 2
+    assert float(np.max(np.abs(eg_pos - ep_pos))) < 0.05
 
     # Full RPA triplet near instability must not produce NaN or crash
     td_g = gtd.TDDFT(mg, nstates=3, singlet=False, triplet=True).kernel()[0]
@@ -671,13 +678,14 @@ def test_td_rsh_h2co_co_vs_pyscf(xc_g: str, xc_p: str) -> None:
     mp.kernel()
     mg = gdft_dft.RKS(gm, xc=xc_g).run()
 
+    # Request nstates=8 in PySCF so Davidson does not miss the 3rd root on H2CO.
     for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
         eg = (
             np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
             * 27.211386245988
         )
         ep = (
-            np.sort(np.asarray(cls_p(mp).kernel(nstates=3)[0], dtype=float))
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=8)[0], dtype=float))[:3]
             * 27.211386245988
         )
         assert float(np.max(np.abs(eg - ep))) < 0.05
@@ -705,13 +713,14 @@ def test_td_metagga_h2co_h2o_vs_pyscf(xc_g: str, xc_p: str) -> None:
     mp.kernel()
     mg = gdft_dft.RKS(gm, xc=xc_g).run()
 
+    # Request nstates=8 in PySCF so Davidson does not miss the 3rd root on H2CO.
     for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
         eg = (
             np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
             * 27.211386245988
         )
         ep = (
-            np.sort(np.asarray(cls_p(mp).kernel(nstates=3)[0], dtype=float))
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=8)[0], dtype=float))[:3]
             * 27.211386245988
         )
         assert float(np.max(np.abs(eg - ep))) < 0.08
@@ -771,13 +780,14 @@ def test_utddft_open_shell_oh_no_o2_vs_pyscf(geom: str, spin: int) -> None:
     mp.kernel()
     mg = gdft_dft.UKS(gm, xc="pbe0").run()
 
+    # Request nstates=8 in PySCF so Davidson does not miss the 3rd root on H2CO.
     for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
         eg = (
             np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
             * 27.211386245988
         )
         ep = (
-            np.sort(np.asarray(cls_p(mp).kernel(nstates=3)[0], dtype=float))
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=8)[0], dtype=float))[:3]
             * 27.211386245988
         )
         assert float(np.max(np.abs(eg - ep))) < 0.08

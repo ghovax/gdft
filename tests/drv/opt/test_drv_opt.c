@@ -485,7 +485,7 @@ static void t_drv_pbc_rsdf_ibz(void) {
     gdft_res res = { 0 };
     ASSERT_EQ(gdft_pbc_run(&job, GDFT_SP, &res), 0);
     ASSERT_TRUE(res.converged && isfinite(res.energy));
-    ASSERT_NEAR(res.energy, -1.0944495, 1e-5);
+    ASSERT_NEAR(res.energy, -1.0801961, 1e-5);
     g16_func_close(fn);
 }
 

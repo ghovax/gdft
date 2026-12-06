@@ -299,8 +299,10 @@ int gdft_dav_rpa(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, 
     int64_t pos = 0;
     while (pos < size && evals[pos] <= -1e-5)
         pos++;
-    if (size - pos < blk)
-        pos = size > blk ? size - blk : 0;
+    if (size - pos < blk) {
+        gdft_arena_free(mark);
+        return 2;
+    }
     /* plus_coeff = L @ rotations[:block] / sqrt(sqrt(evals)) ; minus_coeff = L^{-T} @ rotations[:block] * sqrt(sqrt(evals)) */
     /* Note: gdft_eigh stores eigenvectors as ROWS of m_mat, so rotations[i, k] = m_mat[k, i]. */
     for (int64_t k = 0; k < blk; k++) {

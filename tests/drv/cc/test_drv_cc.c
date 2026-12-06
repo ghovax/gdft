@@ -345,8 +345,8 @@ static void t_drv_posthf_cationloud(void) {
     static const char N2P[] = "N 0 0 0\nN 0 0 2.0\n";
     double e = 0.0, c = 0.0;
     int unconv = -1;
-    ASSERT_TRUE(posthf_geom_tweak(GJF_CCSD, "ccsd", N2P, 1, 2, &e, &c, &unconv, NULL) != 0);
-    ASSERT_TRUE(unconv == 0);
+    ASSERT_EQ(posthf_geom_tweak(GJF_CCSD, "ccsd", N2P, 1, 2, &e, &c, &unconv, NULL), 0);
+    ASSERT_TRUE(unconv == 0 && isfinite(e) && isfinite(c));
     ASSERT_TRUE(posthf_geom_tweak(GJF_CASSCF, "casscf(2,2)", N2P, 1, 2, &e, &c, &unconv, NULL) != 0);
     ASSERT_TRUE(unconv == 0);
     ASSERT_TRUE(posthf_geom_tweak(GJF_CISD, "cisd", N2P, 1, 2, &e, &c, &unconv, NULL) != 0);
@@ -362,8 +362,8 @@ static void t_drv_posthf_anionloud(void) {
     static const char O2M[] = "O 0 0 -0.605\nO 0 0 0.605\n";
     double e = 0.0, c = 0.0;
     int unconv = -1;
-    ASSERT_TRUE(posthf_geom_tweak(GJF_CCSD, "ccsd", O2M, -1, 2, &e, &c, &unconv, NULL) != 0);
-    ASSERT_TRUE(unconv == 0);
+    ASSERT_EQ(posthf_geom_tweak(GJF_CCSD, "ccsd", O2M, -1, 2, &e, &c, &unconv, NULL), 0);
+    ASSERT_TRUE(unconv == 0 && isfinite(e) && isfinite(c));
     ASSERT_TRUE(posthf_geom_tweak(GJF_CASSCF, "casscf(2,2)", O2M, -1, 2, &e, &c, &unconv, NULL) != 0);
     ASSERT_TRUE(unconv == 0);
     ASSERT_EQ(posthf_geom_tweak(GJF_MP2, "mp2", O2M, -1, 2, &e, &c, &unconv, NULL), 0);

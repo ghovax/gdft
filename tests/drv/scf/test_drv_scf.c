@@ -127,9 +127,11 @@ static void t_drv_uhf(void) {
         for (int i = 0; i < 9; i++)
             ASSERT_NEAR((double)grad[i], GRAD[k][i], TOL[k]);
         ASSERT_TRUE(ck.mult == 2 && ck.mo_b && ck.eps_b && ck.spin_dens);
-        /* excited states are restricted */
-        gdft_res none = { 0 };
-        ASSERT_TRUE(gdft_job_run(&job, GDFT_TDA, NULL, &none) != 0);
+        /* unrestricted TDA excited states */
+        gdft_state st[4] = { 0 };
+        gdft_res tda = { .states = st, .state_cap = 4 };
+        ASSERT_EQ(gdft_job_run(&job, GDFT_TDA, NULL, &tda), 0);
+        ASSERT_TRUE(tda.n_ex > 0 && isfinite(st[0].ha));
         gdft_ckpt_free(&ck);
         g16_func_close(f);
     }

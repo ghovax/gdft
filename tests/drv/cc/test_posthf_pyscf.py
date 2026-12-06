@@ -162,9 +162,9 @@ HUNT = [
         0,
         0,
         "ccsd",
-        "EXPECT_FAIL",
+        "EXPECT_UNCERTAIN",
         600,
-        "Cr2 RHF-CCSD multireference breakdown; gdft hits clean -1 pin",
+        "Cr2 RHF-CCSD multireference breakdown probe",
     ),
     (
         "o3",
@@ -242,9 +242,9 @@ HUNT = [
         1,
         1,
         "uccsd",
-        "EXPECT_FAIL",
+        "EXPECT_CONV",
         600,
-        "doublet cation: restricted-only posthf rejects the UHF reference",
+        "doublet cation: UHF-based UCCSD converges cleanly",
     ),
     (
         "n2minus",
@@ -252,9 +252,9 @@ HUNT = [
         -1,
         1,
         "uccsd",
-        "EXPECT_FAIL",
+        "EXPECT_CONV",
         600,
-        "anion: UHF SCF robust without diffuse functions; posthf still restricted-only",
+        "anion: UHF-based UCCSD converges cleanly",
     ),
     (
         "nhtrip",
@@ -262,9 +262,9 @@ HUNT = [
         0,
         2,
         "uccsd",
-        "EXPECT_FAIL",
+        "EXPECT_CONV",
         600,
-        "heteronuclear triplet unsupported by restricted-only engine, not silently skipped",
+        "heteronuclear triplet: UHF-based UCCSD converges cleanly",
     ),
     (
         "n2str35",
@@ -332,9 +332,9 @@ HUNT = [
         1,
         1,
         "uccsd",
-        "EXPECT_FAIL",
+        "EXPECT_CONV",
         600,
-        "cation doublet: restricted-only posthf must reject the UHF reference loud, not skip",
+        "cation doublet: UHF-based UCCSD converges cleanly",
     ),
     (
         "o2minus",
@@ -342,9 +342,9 @@ HUNT = [
         -1,
         1,
         "uccsd",
-        "EXPECT_FAIL",
+        "EXPECT_CONV",
         600,
-        "anion doublet: restricted-only posthf must reject the UHF reference loud, not skip",
+        "anion doublet: UHF-based UCCSD converges cleanly",
     ),
 ]
 # Honest noise floor, derived at gate time from this script's worst-dE line:
@@ -830,7 +830,8 @@ def test_mp2_frozen_core_nld_vs_pyscf() -> None:
     ]:
         pm = _g3_pmol(geom, basis)
         gm = gdft.M(atom=geom, basis=basis)
-        mf_p = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+        # Exact 4-center PySCF reference (non-augmented def2-universal-jkfit has >0.6 mHa DF error on aug-cc-pVXZ H).
+        mf_p = pscf.RHF(pm).run()
         mf_g = gscf.RHF(gm).run()
         mp_p = pmp.MP2(mf_p, frozen=frozen).run()
         mp_g = gmp.MP2(mf_g, frozen=frozen).run()

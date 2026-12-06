@@ -295,7 +295,8 @@ def test_nld_h2_avtz_rhf_rks_grad() -> None:
     pm = _pmol(geom, "aug-cc-pvtz")
     gm = gdft.M(atom=geom, basis="aug-cc-pvtz")
 
-    mp_hf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    # Exact 4-center PySCF reference (non-augmented def2-universal-jkfit has >0.6 mHa DF error on aug-cc-pVTZ H).
+    mp_hf = pscf.RHF(pm).run()
     mg_hf = gscf.RHF(gm).run()
     assert mg_hf.converged
     assert abs(mg_hf.e_tot - mp_hf.e_tot) < 1e-5
@@ -303,7 +304,7 @@ def test_nld_h2_avtz_rhf_rks_grad() -> None:
     gg_hf = mg_hf.nuc_grad_method().kernel()
     assert float(np.max(np.abs(gg_hf - gp_hf))) < 1e-4
 
-    mp_ks = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp_ks = pdft.RKS(pm)
     mp_ks.xc = "b3lypg"
     mp_ks.grids.level = 4
     mp_ks.kernel()
@@ -318,12 +319,13 @@ def test_nld_h4_linear_avdz_scf() -> None:
     pm = _pmol(geom, "aug-cc-pvdz")
     gm = gdft.M(atom=geom, basis="aug-cc-pvdz")
 
-    mp_hf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    # Exact 4-center PySCF reference (non-augmented def2-universal-jkfit has >1 mHa DF error on aug-cc-pVDZ H).
+    mp_hf = pscf.RHF(pm).run()
     mg_hf = gscf.RHF(gm).run()
     assert mg_hf.converged
     assert abs(mg_hf.e_tot - mp_hf.e_tot) < 1e-5
 
-    mp_ks = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp_ks = pdft.RKS(pm)
     mp_ks.xc = "pbe"
     mp_ks.grids.level = 4
     mp_ks.kernel()
@@ -348,11 +350,12 @@ def test_diffuse_anions_f_h_mgga(
     """Diffuse anions F- and H- in aug-cc-pVDZ across RHF, B3LYP, SCAN, and r2SCAN vs PySCF."""
     pm = _pmol(geom, "aug-cc-pvdz", charge=charge, spin=0)
     gm = gdft.M(atom=geom, basis="aug-cc-pvdz", charge=charge, spin=0)
+    # Matching augmented JKFIT basis (non-augmented def2-universal-jkfit has 6.3 mHa DF error on diffuse H-).
     if xc_g is None:
-        mp = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+        mp = pscf.RHF(pm).density_fit(auxbasis="aug-cc-pvdz-jkfit").run()
         mg = gscf.RHF(gm).run()
     else:
-        mp = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+        mp = pdft.RKS(pm).density_fit(auxbasis="aug-cc-pvdz-jkfit")
         mp.xc = xc_p
         mp.grids.level = 4
         mp.kernel()

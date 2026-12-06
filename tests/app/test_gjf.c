@@ -1473,7 +1473,6 @@ static void t_gjf_bad(void) {
         "# 5d 6d\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "#\n\nt\n\n0 1\nH 0 0 0\n",
         "# rhf\n\nt\n\n0 2\nH 0 0 0\n",
-        "# uhf td\n\nt\n\n0 1\nH 0 0 0\nH 0 0 .7\n",
         "#\n\nt\n\n0 4\nH 0 0 0\n",
         "#\n\nt\n\n0 1\nQq 0 0 0\n",
         "#\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0\n",

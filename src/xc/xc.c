@@ -1170,9 +1170,10 @@ static void grad_mol_wrk(void *ctx, int thr) {
     }
 }
 
-int gdft_xc_grad_mol(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin,
-    int level, int64_t natom, const int64_t *fn_atm, const int64_t *own, const double *dens,
-    const double *fields, const double *const *occ_ptrs, const int64_t *nocc, int nthreads, double *grad) {
+int gdft_xc_grad_mol(const void *restrict basis, const void *restrict grid, const void *restrict xc,
+    const void *restrict blas, int64_t nspin, int level, int64_t natom, const int64_t *restrict fn_atm,
+    const int64_t *restrict own, const double *restrict dens, const double *restrict fields,
+    const double *const *restrict occ_ptrs, const int64_t *restrict nocc, int nthreads, double *restrict grad) {
     GDFT_SPAN_FN("xc");
     if (natom <= 0)
         return 0;

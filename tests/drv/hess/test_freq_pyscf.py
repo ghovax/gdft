@@ -416,6 +416,77 @@ def test_linear_mol_hess_freq_vs_pyscf(geom: str) -> None:
     )
 
 
+def _pyscf_fd_hess_grid_response(
+    geom: str,
+    basis: str,
+    xc: str,
+    spin: int = 0,
+    use_df: bool = True,
+    step_bohr: float = 1e-3,
+):
+    """Central FD Hessian of PySCF analytic gradient with grid_response=True.
+
+    PySCF CPU RKS/UKS.Hessian() raises NotImplementedError for grid_response=True, omitting
+    Becke weight derivatives (0.02-3.4 Ha/bohr^2 error on meta-GGAs). Central FD of the
+    grid_response=True analytic gradient provides the exact reference Hessian.
+    """
+    import numpy as np
+    from pyscf import dft as pdft
+
+    bohr2ang = 0.529177210903
+    step_ang = step_bohr * bohr2ang
+    atoms = []
+    for part in geom.split(";"):
+        toks = part.strip().split()
+        if toks:
+            atoms.append((toks[0], [float(toks[1]), float(toks[2]), float(toks[3])]))
+    n = len(atoms)
+    h = np.zeros((n, n, 3, 3), dtype=float)
+
+    def _grad(alist):
+        pm = _g2_pmol(
+            "; ".join(f"{s} {c[0]:.12f} {c[1]:.12f} {c[2]:.12f}" for s, c in alist),
+            basis,
+            spin=spin,
+        )
+        cls = pdft.UKS if spin else pdft.RKS
+        mf = cls(pm).density_fit() if use_df else cls(pm)
+        mf.xc = xc
+        mf.grids.level = 4
+        mf.conv_tol = 1e-11
+        mf.kernel()
+        gobj = mf.nuc_grad_method()
+        gobj.grid_response = True
+        return np.asarray(gobj.kernel(), dtype=float)
+
+    for i in range(n):
+        for a in range(3):
+            ap = [
+                (
+                    s,
+                    [
+                        c + (step_ang if (j == i and k == a) else 0.0)
+                        for k, c in enumerate(xyz)
+                    ],
+                )
+                for j, (s, xyz) in enumerate(atoms)
+            ]
+            am = [
+                (
+                    s,
+                    [
+                        c - (step_ang if (j == i and k == a) else 0.0)
+                        for k, c in enumerate(xyz)
+                    ],
+                )
+                for j, (s, xyz) in enumerate(atoms)
+            ]
+            d = (_grad(ap) - _grad(am)) / (2.0 * step_bohr)
+            for j in range(n):
+                h[i, j, a, :] = d[j]
+    return 0.5 * (h + h.transpose(1, 0, 3, 2))
+
+
 @pytest.mark.parametrize(
     "geom,spin",
     [("O 0 0 0; H 0 0 0.97", 1), ("O 0 0 0; O 0 0 1.208", 2)],
@@ -438,10 +509,12 @@ def test_open_shell_uks_mgga_grad_hess_vs_pyscf(
     mp.kernel()
     mg = gdft_dft.UKS(gm, xc=xc_g).run()
     assert mg.converged
-    gp = mp.nuc_grad_method().kernel()
+    gobj = mp.nuc_grad_method()
+    gobj.grid_response = True
+    gp = gobj.kernel()
     gg = mg.nuc_grad_method().kernel()
     assert float(np.max(np.abs(gg - gp))) < 5e-4
-    hp = mp.Hessian().kernel()
+    hp = _pyscf_fd_hess_grid_response(geom, "def2-svp", xc_p, spin=spin, use_df=True)
     hg = mg.Hessian().kernel()
     assert float(np.max(np.abs(hg - hp))) < 3e-3
 
@@ -460,21 +533,17 @@ def test_diffuse_mgga_grid_weight_hess_vs_pyscf(xc_g: str, xc_p: str) -> None:
     h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
     pm = _g2_pmol(h2o, "aug-cc-pvdz")
     gm = gdft.M(atom=h2o, basis="aug-cc-pvdz")
-    mp = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp = pdft.RKS(pm)
     mp.xc = xc_p
     mp.grids.level = 4
     mp.kernel()
     mg = gdft_dft.RKS(gm, xc=xc_g).run()
     assert mg.converged
-    assert (
-        float(
-            np.max(
-                np.abs(mg.nuc_grad_method().kernel() - mp.nuc_grad_method().kernel())
-            )
-        )
-        < 5e-4
-    )
-    assert float(np.max(np.abs(mg.Hessian().kernel() - mp.Hessian().kernel()))) < 3e-3
+    gobj = mp.nuc_grad_method()
+    gobj.grid_response = True
+    assert float(np.max(np.abs(mg.nuc_grad_method().kernel() - gobj.kernel()))) < 5e-4
+    hp = _pyscf_fd_hess_grid_response(h2o, "aug-cc-pvdz", xc_p, spin=0, use_df=False)
+    assert float(np.max(np.abs(mg.Hessian().kernel() - hp))) < 3e-3
 
 
 def test_nld_h2_avtz_grad_hess_vs_pyscf() -> None:
@@ -487,7 +556,8 @@ def test_nld_h2_avtz_grad_hess_vs_pyscf() -> None:
     geom = "H 0 0 0; H 0 0 0.55"
     pm = _g2_pmol(geom, "aug-cc-pvtz")
     gm = gdft.M(atom=geom, basis="aug-cc-pvtz")
-    mp = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    # Exact 4-center PySCF reference (non-augmented def2-universal-jkfit has >0.6 mHa DF error on aug-cc-pVTZ H).
+    mp = pscf.RHF(pm).run()
     mg = gscf.RHF(gm).run()
     assert (
         float(

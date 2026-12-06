@@ -1165,6 +1165,40 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                 for (int b = 0; b < 3; b++)
                     out->hess[(3 * A + a) * nx + 3 * A + b] = 0.5 * (block[3 * a + b] + block[3 * b + a]);
         }
+        /* Exact symmetric Eckart translational projection H <- P_T H P_T (eliminates antisymmetric
+         * quadrature residual from H_AA symmetrization so sum_A H_AB == 0 identically). */
+        if (m->natm > 1) {
+            const double inv_n = 1.0 / (double)m->natm;
+            double tot_m[3][3];
+            memset(tot_m, 0, sizeof(tot_m));
+            for (int a = 0; a < 3; a++)
+                for (int b = 0; b < 3; b++) {
+                    double tsum = 0.0;
+                    for (int A = 0; A < m->natm; A++)
+                        for (int B = 0; B < m->natm; B++)
+                            tsum += out->hess[(3 * A + a) * nx + 3 * B + b];
+                    tot_m[a][b] = tsum * inv_n * inv_n;
+                }
+            const gdft_mark pm = gdft_arena_mark();
+            double *rm = gdft_take((size_t)(m->natm * 9) * sizeof(double));
+            if (rm) {
+                for (int A = 0; A < m->natm; A++)
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++) {
+                            double s = 0.0;
+                            for (int B = 0; B < m->natm; B++)
+                                s += out->hess[(3 * A + a) * nx + 3 * B + b];
+                            rm[(A * 3 + a) * 3 + b] = s * inv_n;
+                        }
+                for (int A = 0; A < m->natm; A++)
+                    for (int B = 0; B < m->natm; B++)
+                        for (int a = 0; a < 3; a++)
+                            for (int b = 0; b < 3; b++)
+                                out->hess[(3 * A + a) * nx + 3 * B + b] += -rm[(A * 3 + a) * 3 + b]
+                                    - rm[(B * 3 + b) * 3 + a] + tot_m[a][b];
+            }
+            gdft_arena_free(pm);
+        }
     }
     /* dipole derivatives: nuclei, moving basis functions, then orbital rotations */
     double *irp = status ? NULL : gdft_vec_ints(job->ci->irp, m, m->env, 9, job->nthreads);
