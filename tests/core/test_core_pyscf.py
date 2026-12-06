@@ -276,3 +276,24 @@ def test_x2c_1e_grad_hess_fd_pyscf() -> None:
     )
     h_fd_zz = float(gp[1, 2] - gm_grad[1, 2]) / (2.0 * h * bohr_per_ang)
     assert abs(float(h_an[1, 1, 2, 2]) - h_fd_zz) < 2e-3
+
+
+def test_pexsi_bcsr_small_gap_scf_parity_pyscf(monkeypatch) -> None:
+    """GDFT_PEXSI=1 BCSR Fermi-Dirac SCF on near-zero-gap square H4/aug-cc-pVTZ (nao >= 64) matches default SCF."""
+    import gdft
+    from gdft import dft as gdft_dft
+
+    # Square H4 (r = 1.8 A) in aug-cc-pVTZ has nao = 92 >= 64 and near-zero HOMO-LUMO gap
+    h4 = "H 0.0 0.0 0.0; H 1.8 0.0 0.0; H 1.8 1.8 0.0; H 0.0 1.8 0.0"
+    gm = gdft.M(atom=h4, basis="aug-cc-pvtz")
+
+    monkeypatch.delenv("GDFT_PEXSI", raising=False)
+    mf_def = gdft_dft.RKS(gm, xc="pbe").run()
+
+    monkeypatch.setenv("GDFT_PEXSI", "1")
+    mf_px = gdft_dft.RKS(gm, xc="pbe").run()
+
+    assert mf_px.converged
+    assert abs(float(mf_px.e_tot) - float(mf_def.e_tot)) < 1e-4, (
+        f"PEXSI={mf_px.e_tot:.6f} vs default={mf_def.e_tot:.6f}"
+    )

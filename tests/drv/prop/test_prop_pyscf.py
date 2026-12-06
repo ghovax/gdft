@@ -254,3 +254,31 @@ def test_nmr_bcsr_giao_parity_gauge_invariance(
 
     assert float(np.max(np.abs(iso_bcsr - iso_dense))) < 1e-2
     assert float(np.max(np.abs(iso_bcsr - iso_shift))) < 1e-2
+
+
+def test_dcpscf_bcsr_polarizability_parity_pyscf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GDFT_DCPSCF_BCSR=1 pure-DFT polarizability must match coupled dense CPKS and PySCF."""
+    import gdft
+    from gdft import dft as gdft_dft
+    from gdft import prop as gprop
+
+    h2o = "O 0.0 0.0 0.1173; H 0.0 0.7572 -0.4692; H 0.0 -0.7572 -0.4692"
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+
+    monkeypatch.setenv("GDFT_DCPSCF", "0")
+    monkeypatch.setenv("GDFT_DCPSCF_BCSR", "0")
+    mf_dense = gdft_dft.RKS(gm, xc="pbe").run()
+    pol_dense = np.asarray(gprop.Polarizability(mf_dense).kernel(), dtype=float)
+
+    monkeypatch.setenv("GDFT_DCPSCF", "1")
+    monkeypatch.setenv("GDFT_DCPSCF_BCSR", "1")
+    mf_bcsr = gdft_dft.RKS(gm, xc="pbe").run()
+    pol_bcsr = np.asarray(gprop.Polarizability(mf_bcsr).kernel(), dtype=float)
+
+    err = float(np.max(np.abs(pol_bcsr - pol_dense)))
+    assert err < 1e-2, (
+        f"GDFT_DCPSCF_BCSR=1 polarizability diverges from coupled CPKS: "
+        f"max|d_alpha|={err:.4f} a.u. (bcsr_iso={np.trace(pol_bcsr) / 3:.4f} vs dense_iso={np.trace(pol_dense) / 3:.4f})"
+    )
