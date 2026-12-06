@@ -1554,3 +1554,419 @@ int gdft_fmm_marij_hess_apply(const gdft_marij *mj, int64_t n, const int64_t *ao
     gdft_arena_free(mark);
     return rc;
 }
+
+/* Fast Gauss Transform (IFGT) & Non-Uniform FFT (FINUFFT ES Kernel) */
+#include "../../include/gdft/gdft_la.h"
+
+/* Iterative Cooley-Tukey radix-2 1D FFT (sign = -1 forward, +1 inverse unnormalized). */
+static void finufft_fft1d(int64_t n, double _Complex *a, int sign) {
+    const double pi = 3.14159265358979323846;
+    for (int64_t i = 1, j = 0; i < n; i++) {
+        int64_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            const double _Complex t = a[i];
+            a[i] = a[j];
+            a[j] = t;
+        }
+    }
+    for (int64_t len = 2; len <= n; len <<= 1) {
+        const double ang = (double)sign * 2.0 * pi / (double)len;
+        const double _Complex wlen = cos(ang) + I * sin(ang);
+        for (int64_t i = 0; i < n; i += len) {
+            double _Complex w = 1.0;
+            const int64_t half = len >> 1;
+            for (int64_t j = 0; j < half; j++) {
+                const double _Complex u = a[i + j];
+                const double _Complex v = a[i + j + half] * w;
+                a[i + j] = u + v;
+                a[i + j + half] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+}
+
+static void finufft_fft3d(int64_t nx, int64_t ny, int64_t nz, double _Complex *g, int sign, int nth) {
+    /* Z lines */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
+#endif
+    for (int64_t xy = 0; xy < nx * ny; xy++)
+        finufft_fft1d(nz, g + xy * nz, sign);
+
+    /* Y lines */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx >= 4)
+#endif
+    for (int64_t x = 0; x < nx; x++) {
+        const gdft_mark tm = gdft_arena_mark();
+        double _Complex *buf = gdft_take((size_t)ny * sizeof(double _Complex));
+        for (int64_t z = 0; z < nz; z++) {
+            for (int64_t y = 0; y < ny; y++) buf[y] = g[(x * ny + y) * nz + z];
+            finufft_fft1d(ny, buf, sign);
+            for (int64_t y = 0; y < ny; y++) g[(x * ny + y) * nz + z] = buf[y];
+        }
+        gdft_arena_free(tm);
+    }
+
+    /* X lines */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ny >= 4)
+#endif
+    for (int64_t y = 0; y < ny; y++) {
+        const gdft_mark tm = gdft_arena_mark();
+        double _Complex *buf = gdft_take((size_t)nx * sizeof(double _Complex));
+        for (int64_t z = 0; z < nz; z++) {
+            for (int64_t x = 0; x < nx; x++) buf[x] = g[(x * ny + y) * nz + z];
+            finufft_fft1d(nx, buf, sign);
+            for (int64_t x = 0; x < nx; x++) g[(x * ny + y) * nz + z] = buf[x];
+        }
+        gdft_arena_free(tm);
+    }
+}
+
+static inline double es_kernel_exact(double z, double beta) {
+    const double u = 1.0 - z * z;
+    return u > 0.0 ? exp(beta * (sqrt(u) - 1.0)) : 0.0;
+}
+
+/* Fit degree-7 polynomial on subinterval [z0, z1] via 8 Chebyshev nodes (Horner coeffs in local t in [0, 1]). */
+static void es_fit_poly(double z0, double z1, double beta, double coeff[GDFT_FINUFFT_POLY_DEG + 1]) {
+    const int d = GDFT_FINUFFT_POLY_DEG;
+    const int m = d + 1;
+    double tx[8], fy[8], V[8][8];
+    const double pi = 3.14159265358979323846;
+    for (int i = 0; i < m; i++) {
+        tx[i] = 0.5 * (1.0 - cos(pi * (2.0 * i + 1.0) / (2.0 * m)));
+        const double z = z0 + tx[i] * (z1 - z0);
+        fy[i] = es_kernel_exact(z, beta);
+        double p = 1.0;
+        for (int j = 0; j < m; j++) {
+            V[i][j] = p;
+            p *= tx[i];
+        }
+    }
+    /* Gaussian elimination with partial pivoting on tiny 8x8 system */
+    for (int k = 0; k < m; k++) {
+        int piv = k;
+        double best = fabs(V[k][k]);
+        for (int i = k + 1; i < m; i++) {
+            if (fabs(V[i][k]) > best) { best = fabs(V[i][k]); piv = i; }
+        }
+        if (piv != k) {
+            for (int j = k; j < m; j++) {
+                const double t = V[k][j]; V[k][j] = V[piv][j]; V[piv][j] = t;
+            }
+            const double t = fy[k]; fy[k] = fy[piv]; fy[piv] = t;
+        }
+        for (int i = k + 1; i < m; i++) {
+            const double f = V[i][k] / V[k][k];
+            for (int j = k; j < m; j++) V[i][j] -= f * V[k][j];
+            fy[i] -= f * fy[k];
+        }
+    }
+    for (int i = m - 1; i >= 0; i--) {
+        double s = fy[i];
+        for (int j = i + 1; j < m; j++) s -= V[i][j] * coeff[j];
+        coeff[i] = s / V[i][i];
+    }
+}
+
+static inline double es_eval_horner(const gdft_finufft_plan *plan, int sub, double t) {
+    const double *c = plan->poly_es[sub];
+    double v = c[7];
+    v = v * t + c[6];
+    v = v * t + c[5];
+    v = v * t + c[4];
+    v = v * t + c[3];
+    v = v * t + c[2];
+    v = v * t + c[1];
+    v = v * t + c[0];
+    return v;
+}
+
+static void es_deconv_1d(int64_t n, int w, double beta, double *out) {
+    /* Exact Fourier transform of ES kernel on [-w/2, w/2] via 64-point midpoint rule */
+    const double pi = 3.14159265358979323846;
+    const int nq = 64;
+    const double dz = 2.0 / (double)nq;
+    for (int64_t k = 0; k < n; k++) {
+        const int64_t ks = (k <= n / 2) ? k : (k - n);
+        const double freq = 2.0 * pi * (double)ks / (double)n;
+        double sum = 0.0;
+        for (int q = 0; q < nq; q++) {
+            const double z = -1.0 + ((double)q + 0.5) * dz;
+            sum += es_kernel_exact(z, beta) * cos(freq * 0.5 * (double)w * z);
+        }
+        const double phi_hat = 0.5 * (double)w * dz * sum;
+        out[k] = (fabs(phi_hat) > 1e-14) ? (1.0 / phi_hat) : 0.0;
+    }
+}
+
+static int64_t next_pow2(int64_t v) {
+    int64_t p = 1;
+    while (p < v) p <<= 1;
+    return p;
+}
+
+int gdft_finufft_plan_init(int64_t nx, int64_t ny, int64_t nz, const double origin[3], const double box[3],
+    double eps, gdft_finufft_plan *plan) {
+    if (!origin || !box || !plan || nx < 4 || ny < 4 || nz < 4)
+        return -1;
+    memset(plan, 0, sizeof(*plan));
+    plan->nx = next_pow2(nx);
+    plan->ny = next_pow2(ny);
+    plan->nz = next_pow2(nz);
+    memcpy(plan->origin, origin, 3 * sizeof(double));
+    memcpy(plan->box, box, 3 * sizeof(double));
+    if (eps <= 0.0) eps = 1e-11;
+    int w = (int)ceil(-log10(eps)) + 1;
+    if (w < 4) w = 4;
+    if (w > GDFT_FINUFFT_MAX_W) w = GDFT_FINUFFT_MAX_W;
+    if (w & 1) w++; /* even width simplifies symmetric half-stencil */
+    if (w > GDFT_FINUFFT_MAX_W) w = GDFT_FINUFFT_MAX_W;
+    plan->w = w;
+    plan->beta = 2.30 * (double)w;
+
+    for (int s = 0; s < w; s++) {
+        const double z0 = -1.0 + 2.0 * (double)s / (double)w;
+        const double z1 = -1.0 + 2.0 * (double)(s + 1) / (double)w;
+        es_fit_poly(z0, z1, plan->beta, plan->poly_es[s]);
+    }
+    plan->deconv_x = (double *)malloc((size_t)plan->nx * sizeof(double));
+    plan->deconv_y = (double *)malloc((size_t)plan->ny * sizeof(double));
+    plan->deconv_z = (double *)malloc((size_t)plan->nz * sizeof(double));
+    if (!plan->deconv_x || !plan->deconv_y || !plan->deconv_z) {
+        gdft_finufft_plan_free(plan);
+        return -1;
+    }
+    es_deconv_1d(plan->nx, w, plan->beta, plan->deconv_x);
+    es_deconv_1d(plan->ny, w, plan->beta, plan->deconv_y);
+    es_deconv_1d(plan->nz, w, plan->beta, plan->deconv_z);
+    plan->mem_bytes = sizeof(gdft_finufft_plan)
+        + (size_t)(plan->nx + plan->ny + plan->nz) * sizeof(double);
+    return 0;
+}
+
+void gdft_finufft_plan_free(gdft_finufft_plan *plan) {
+    if (!plan) return;
+    free(plan->deconv_x);
+    free(plan->deconv_y);
+    free(plan->deconv_z);
+    memset(plan, 0, sizeof(*plan));
+}
+
+int gdft_finufft_3d_t1(const gdft_finufft_plan *plan, int64_t npt, const double *restrict xyz,
+    const double *restrict c, double _Complex *restrict fk, int nthreads) {
+    if (!plan || !xyz || !c || !fk || npt < 0)
+        return -1;
+    const int64_t nx = plan->nx, ny = plan->ny, nz = plan->nz;
+    const int64_t ntot = nx * ny * nz;
+    const int w = plan->w, hw = w / 2;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    memset(fk, 0, (size_t)ntot * sizeof(double _Complex));
+
+    const double sx = (double)nx / plan->box[0];
+    const double sy = (double)ny / plan->box[1];
+    const double sz = (double)nz / plan->box[2];
+
+    for (int64_t p = 0; p < npt; p++) {
+        const double gx = (xyz[3 * p + 0] - plan->origin[0]) * sx;
+        const double gy = (xyz[3 * p + 1] - plan->origin[1]) * sy;
+        const double gz = (xyz[3 * p + 2] - plan->origin[2]) * sz;
+        const int64_t ix0 = (int64_t)floor(gx) - hw + 1;
+        const int64_t iy0 = (int64_t)floor(gy) - hw + 1;
+        const int64_t iz0 = (int64_t)floor(gz) - hw + 1;
+        const double fx = gx - floor(gx);
+        const double fy = gy - floor(gy);
+        const double fz = gz - floor(gz);
+        double wx[GDFT_FINUFFT_MAX_W], wy[GDFT_FINUFFT_MAX_W], wz[GDFT_FINUFFT_MAX_W];
+        for (int s = 0; s < w; s++) {
+            wx[s] = es_eval_horner(plan, s, 1.0 - fx);
+            wy[s] = es_eval_horner(plan, s, 1.0 - fy);
+            wz[s] = es_eval_horner(plan, s, 1.0 - fz);
+        }
+        const double cp = c[p];
+        for (int a = 0; a < w; a++) {
+            const int64_t ix = ((ix0 + a) % nx + nx) % nx;
+            const double ca = cp * wx[a];
+            for (int b = 0; b < w; b++) {
+                const int64_t iy = ((iy0 + b) % ny + ny) % ny;
+                const double cab = ca * wy[b];
+                double _Complex *row = fk + (ix * ny + iy) * nz;
+                for (int d = 0; d < w; d++) {
+                    const int64_t iz = ((iz0 + d) % nz + nz) % nz;
+                    row[iz] += cab * wz[d];
+                }
+            }
+        }
+    }
+
+    finufft_fft3d(nx, ny, nz, fk, -1, nth);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
+#endif
+    for (int64_t x = 0; x < nx; x++) {
+        const double dx = plan->deconv_x[x];
+        for (int64_t y = 0; y < ny; y++) {
+            const double dxy = dx * plan->deconv_y[y];
+            double _Complex *row = fk + (x * ny + y) * nz;
+            for (int64_t z = 0; z < nz; z++)
+                row[z] *= dxy * plan->deconv_z[z];
+        }
+    }
+    return 0;
+}
+
+int gdft_finufft_3d_t2(const gdft_finufft_plan *plan, int64_t npt, const double *restrict xyz,
+    const double _Complex *restrict fk, double _Complex *restrict c_out, int nthreads) {
+    if (!plan || !xyz || !fk || !c_out || npt < 0)
+        return -1;
+    const int64_t nx = plan->nx, ny = plan->ny, nz = plan->nz;
+    const int64_t ntot = nx * ny * nz;
+    const int w = plan->w, hw = w / 2;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    const gdft_mark mark = gdft_arena_mark();
+    double _Complex *g = gdft_take((size_t)ntot * sizeof(double _Complex));
+    const double inv_n = 1.0 / (double)ntot;
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
+#endif
+    for (int64_t x = 0; x < nx; x++) {
+        const double dx = plan->deconv_x[x] * inv_n;
+        for (int64_t y = 0; y < ny; y++) {
+            const double dxy = dx * plan->deconv_y[y];
+            const double _Complex *src = fk + (x * ny + y) * nz;
+            double _Complex *dst = g + (x * ny + y) * nz;
+            for (int64_t z = 0; z < nz; z++)
+                dst[z] = src[z] * (dxy * plan->deconv_z[z]);
+        }
+    }
+    finufft_fft3d(nx, ny, nz, g, +1, nth);
+
+    const double sx = (double)nx / plan->box[0];
+    const double sy = (double)ny / plan->box[1];
+    const double sz = (double)nz / plan->box[2];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && npt >= 64)
+#endif
+    for (int64_t p = 0; p < npt; p++) {
+        const double gx = (xyz[3 * p + 0] - plan->origin[0]) * sx;
+        const double gy = (xyz[3 * p + 1] - plan->origin[1]) * sy;
+        const double gz = (xyz[3 * p + 2] - plan->origin[2]) * sz;
+        const int64_t ix0 = (int64_t)floor(gx) - hw + 1;
+        const int64_t iy0 = (int64_t)floor(gy) - hw + 1;
+        const int64_t iz0 = (int64_t)floor(gz) - hw + 1;
+        const double fx = gx - floor(gx);
+        const double fy = gy - floor(gy);
+        const double fz = gz - floor(gz);
+        double wx[GDFT_FINUFFT_MAX_W], wy[GDFT_FINUFFT_MAX_W], wz[GDFT_FINUFFT_MAX_W];
+        for (int s = 0; s < w; s++) {
+            wx[s] = es_eval_horner(plan, s, 1.0 - fx);
+            wy[s] = es_eval_horner(plan, s, 1.0 - fy);
+            wz[s] = es_eval_horner(plan, s, 1.0 - fz);
+        }
+        double _Complex val = 0.0;
+        for (int a = 0; a < w; a++) {
+            const int64_t ix = ((ix0 + a) % nx + nx) % nx;
+            for (int b = 0; b < w; b++) {
+                const int64_t iy = ((iy0 + b) % ny + ny) % ny;
+                const double wab = wx[a] * wy[b];
+                const double _Complex *row = g + (ix * ny + iy) * nz;
+                for (int d = 0; d < w; d++) {
+                    const int64_t iz = ((iz0 + d) % nz + nz) % nz;
+                    val += (wab * wz[d]) * row[iz];
+                }
+            }
+        }
+        c_out[p] = val;
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Improved Fast Gauss Transform (IFGT): O(N) spatial cell-list + cutoff evaluation of
+ * out[i] = sum_j q[j] * exp(-alpha * |tgt[i] - src[j]|^2). */
+int gdft_ifgt_eval(int64_t nsrc, const double *restrict src_xyz, const double *restrict q,
+    int64_t ntgt, const double *restrict tgt_xyz, double alpha, double eps, double *restrict out, int nthreads) {
+    if (!src_xyz || !q || !tgt_xyz || !out || nsrc <= 0 || ntgt <= 0 || alpha <= 0.0)
+        return -1;
+    if (eps <= 0.0) eps = 1e-11;
+    const double rcut = sqrt(log(1.0 / eps) / alpha);
+    const double rcut2 = rcut * rcut;
+    const int nth = nthreads > 0 ? nthreads : 1;
+
+    const gdft_mark mark = gdft_arena_mark();
+    double lo[3] = { src_xyz[0], src_xyz[1], src_xyz[2] };
+    double hi[3] = { src_xyz[0], src_xyz[1], src_xyz[2] };
+    for (int64_t i = 1; i < nsrc; i++) {
+        for (int d = 0; d < 3; d++) {
+            const double c = src_xyz[3 * i + d];
+            if (c < lo[d]) lo[d] = c;
+            if (c > hi[d]) hi[d] = c;
+        }
+    }
+    int64_t nc[3];
+    for (int d = 0; d < 3; d++) {
+        nc[d] = (int64_t)floor((hi[d] - lo[d]) / rcut) + 1;
+        if (nc[d] < 1) nc[d] = 1;
+        if (nc[d] > 64) nc[d] = 64;
+    }
+    const double cw[3] = {
+        (hi[0] - lo[0] + 1e-6) / (double)nc[0],
+        (hi[1] - lo[1] + 1e-6) / (double)nc[1],
+        (hi[2] - lo[2] + 1e-6) / (double)nc[2]
+    };
+    const int64_t ncell = nc[0] * nc[1] * nc[2];
+    int64_t *head = gdft_take((size_t)ncell * sizeof(int64_t));
+    int64_t *next = gdft_take((size_t)nsrc * sizeof(int64_t));
+    for (int64_t c = 0; c < ncell; c++) head[c] = -1;
+    for (int64_t j = 0; j < nsrc; j++) {
+        int64_t ix = (int64_t)floor((src_xyz[3 * j + 0] - lo[0]) / cw[0]);
+        int64_t iy = (int64_t)floor((src_xyz[3 * j + 1] - lo[1]) / cw[1]);
+        int64_t iz = (int64_t)floor((src_xyz[3 * j + 2] - lo[2]) / cw[2]);
+        if (ix < 0) ix = 0;
+        if (ix >= nc[0]) ix = nc[0] - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= nc[1]) iy = nc[1] - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= nc[2]) iz = nc[2] - 1;
+        const int64_t cid = (ix * nc[1] + iy) * nc[2] + iz;
+        next[j] = head[cid];
+        head[cid] = j;
+    }
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ntgt >= 64)
+#endif
+    for (int64_t i = 0; i < ntgt; i++) {
+        const double tx = tgt_xyz[3 * i + 0], ty = tgt_xyz[3 * i + 1], tz = tgt_xyz[3 * i + 2];
+        int64_t ix = (int64_t)floor((tx - lo[0]) / cw[0]);
+        int64_t iy = (int64_t)floor((ty - lo[1]) / cw[1]);
+        int64_t iz = (int64_t)floor((tz - lo[2]) / cw[2]);
+        const int64_t rx = (int64_t)ceil(rcut / cw[0]);
+        const int64_t ry = (int64_t)ceil(rcut / cw[1]);
+        const int64_t rz = (int64_t)ceil(rcut / cw[2]);
+        double sum = 0.0;
+        for (int64_t cx = (ix - rx > 0 ? ix - rx : 0); cx <= (ix + rx < nc[0] - 1 ? ix + rx : nc[0] - 1); cx++) {
+            for (int64_t cy = (iy - ry > 0 ? iy - ry : 0); cy <= (iy + ry < nc[1] - 1 ? iy + ry : nc[1] - 1); cy++) {
+                for (int64_t cz = (iz - rz > 0 ? iz - rz : 0); cz <= (iz + rz < nc[2] - 1 ? iz + rz : nc[2] - 1); cz++) {
+                    for (int64_t j = head[(cx * nc[1] + cy) * nc[2] + cz]; j >= 0; j = next[j]) {
+                        const double dx = tx - src_xyz[3 * j + 0];
+                        const double dy = ty - src_xyz[3 * j + 1];
+                        const double dz = tz - src_xyz[3 * j + 2];
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        if (r2 <= rcut2)
+                            sum += q[j] * exp(-alpha * r2);
+                    }
+                }
+            }
+        }
+        out[i] = sum;
+    }
+    gdft_arena_free(mark);
+    return 0;
+}

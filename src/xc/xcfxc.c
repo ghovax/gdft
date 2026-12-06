@@ -414,3 +414,108 @@ int gdft_xc_fxc(int kind, double wt, int64_t np, const double *restrict rho, con
     }
     return 0;
 }
+
+/* Strict O(N) Octree/Batch-Screened XC fxc Response Contraction in BCSR */
+#include "../../include/gdft/gdft_arena.h"
+#include "../../include/gdft/gdft_la.h"
+
+int gdft_xc_fxc_bcsr(const gdft_blas *blas, int64_t nao, int64_t blk_sz, int64_t ngrid,
+    const double *restrict ao_val, const double *restrict fxc_w, const gdft_bcsr *Dx,
+    double tau_blk, gdft_bcsr *Fx_out, int nthreads) {
+    if (!ao_val || !fxc_w || !Dx || !Fx_out || nao <= 0 || ngrid <= 0)
+        return -1;
+    (void)blas;
+    if (tau_blk <= 0.0) tau_blk = 1e-10;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    const int64_t batch_sz = 64;
+    const int64_t nbatch = (ngrid + batch_sz - 1) / batch_sz;
+    const gdft_mark mark = gdft_arena_mark();
+    double *Fx_dense = gdft_take_zeros((size_t)nao * (size_t)nao * sizeof(double));
+    double *Fx_thr = (nth > 1 && nbatch >= 4)
+        ? gdft_take_zeros((size_t)nth * (size_t)nao * (size_t)nao * sizeof(double))
+        : NULL;
+
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && nbatch >= 4)
+#endif
+    {
+#ifdef _OPENMP
+        const int tid = Fx_thr ? omp_get_thread_num() : 0;
+#else
+        const int tid = 0;
+#endif
+        double *Floc = Fx_thr ? (Fx_thr + (size_t)tid * (size_t)nao * (size_t)nao) : Fx_dense;
+        const gdft_mark tmark = gdft_arena_mark();
+        int64_t *sig = gdft_take((size_t)nao * sizeof(int64_t));
+        double *rho_x = gdft_take((size_t)batch_sz * sizeof(double));
+        double *t_ao = gdft_take((size_t)nao * (size_t)batch_sz * sizeof(double));
+
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t b = 0; b < nbatch; b++) {
+            const int64_t g0 = b * batch_sz;
+            const int64_t g1 = (g0 + batch_sz < ngrid) ? (g0 + batch_sz) : ngrid;
+            const int64_t ng = g1 - g0;
+            int64_t nsig = 0;
+            for (int64_t mu = 0; mu < nao; mu++) {
+                double pk = 0.0;
+                for (int64_t g = g0; g < g1; g++) {
+                    const double v = fabs(ao_val[g * nao + mu]);
+                    if (v > pk) pk = v;
+                }
+                if (pk >= tau_blk) sig[nsig++] = mu;
+            }
+            if (nsig == 0) continue;
+
+            /* rho_x(g) = sum_{mu, nu in sig} Dx_{mu, nu} chi_mu(g) chi_nu(g) using BCSR Dx */
+            memset(t_ao, 0, (size_t)nao * (size_t)ng * sizeof(double));
+            for (int64_t bi = 0; bi < Dx->nblk; bi++) {
+                const int64_t r0 = Dx->blk_off[bi], rdim = Dx->blk_dim[bi];
+                for (int64_t p = Dx->row_ptr[bi]; p < Dx->row_ptr[bi + 1]; p++) {
+                    const int64_t bj = Dx->col_idx[p];
+                    const int64_t c0 = Dx->blk_off[bj], cdim = Dx->blk_dim[bj];
+                    const double *Dblk = Dx->data + Dx->val_off[p];
+                    for (int64_t r = 0; r < rdim; r++) {
+                        double *tr = t_ao + (r0 + r) * ng;
+                        for (int64_t c = 0; c < cdim; c++) {
+                            const double dv = Dblk[r * cdim + c];
+                            if (fabs(dv) < tau_blk) continue;
+                            for (int64_t g = 0; g < ng; g++)
+                                tr[g] += dv * ao_val[(g0 + g) * nao + (c0 + c)];
+                        }
+                    }
+                }
+            }
+            for (int64_t g = 0; g < ng; g++) {
+                double s = 0.0;
+                for (int64_t i = 0; i < nsig; i++) {
+                    const int64_t mu = sig[i];
+                    s += ao_val[(g0 + g) * nao + mu] * t_ao[mu * ng + g];
+                }
+                rho_x[g] = s * fxc_w[g0 + g];
+            }
+            for (int64_t i = 0; i < nsig; i++) {
+                const int64_t mu = sig[i];
+                for (int64_t j = i; j < nsig; j++) {
+                    const int64_t nu = sig[j];
+                    double acc = 0.0;
+                    for (int64_t g = 0; g < ng; g++)
+                        acc += rho_x[g] * ao_val[(g0 + g) * nao + mu] * ao_val[(g0 + g) * nao + nu];
+                    Floc[mu * nao + nu] += acc;
+                    if (j != i) Floc[nu * nao + mu] += acc;
+                }
+            }
+        }
+        gdft_arena_free(tmark);
+    }
+    if (Fx_thr) {
+        for (int t = 0; t < nth; t++) {
+            const double *Fl = Fx_thr + (size_t)t * (size_t)nao * (size_t)nao;
+            for (int64_t q = 0; q < nao * nao; q++) Fx_dense[q] += Fl[q];
+        }
+    }
+    const int rc = gdft_bcsr_from_dense(nao, blk_sz > 0 ? blk_sz : Dx->blk_sz, Fx_dense, tau_blk, Fx_out);
+    gdft_arena_free(mark);
+    return rc;
+}

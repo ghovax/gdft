@@ -12,9 +12,7 @@
 extern "C" {
 #endif
 
-/* ========================================================================= */
 /* F16: Lock-Free NUMA Slab Pool (src/core/runtime.c)                        */
-/* ========================================================================= */
 
 typedef struct gdft_slab_pool gdft_slab_pool;
 
@@ -33,9 +31,7 @@ void *gdft_slab_alloc(gdft_slab_pool *pool, int tid);
 void gdft_slab_release(gdft_slab_pool *pool, int tid, void *ptr);
 void gdft_slab_pool_stats(const gdft_slab_pool *pool, gdft_slab_stats *out);
 
-/* ========================================================================= */
 /* F14: Fused SIMD Rys-Quadrature & 2-Step CD Enrichment                     */
-/* ========================================================================= */
 
 /* Batched SIMD Golub-Welsch Gauss-Rys quadrature roots u_r = t_r^2/(1-t_r^2) and weights w_r
  * for nroots in [1, 8], exact to < 1e-14 against Boys moments F_0..F_{2*nroots-1}. */
@@ -66,9 +62,7 @@ int gdft_cd_twostep_enrich(const gdft_blas *blas, int64_t n, int64_t nfit, const
     const double *restrict eri_mat, double tol, int64_t max_add,
     double *restrict extra_b_out, int64_t *n_added_out, int nthreads);
 
-/* ========================================================================= */
 /* F15: Persistent GPU Graphs & Mixed-Precision Refinement (src/gpu/)        */
-/* ========================================================================= */
 
 typedef struct gdft_gpu_graph gdft_gpu_graph;
 
@@ -105,9 +99,7 @@ int gdft_gpu_dgemm_refined(gdft_gpu_dev *dev, const gdft_blas *blas, int64_t m, 
     const double *restrict A, const double *restrict B, double *restrict C,
     double tol, int max_ref_iters, int *iters_out);
 
-/* ========================================================================= */
 /* F10: Hierarchical H2 / HSS Matrix Engine (src/core/hmat.c)                */
-/* ========================================================================= */
 
 typedef double (*gdft_hmat_kernel_fn)(int64_t i, int64_t j, const void *ctx);
 
@@ -140,9 +132,7 @@ int gdft_hmat_solve(const gdft_hmat *h, const double *restrict b, double *restri
 int gdft_hmat_inv_sqrt_apply(const gdft_hmat *h, const double *restrict v, double *restrict y,
     int n_cheb, double tol, int nthreads);
 
-/* ========================================================================= */
 /* F11: O(log N) Quantized Tensor Train (QTT) Engine (src/core/qtt.c)        */
-/* ========================================================================= */
 
 typedef struct {
     int d;
@@ -180,9 +170,7 @@ int gdft_qtt_mpo_apply(const gdft_qtt_mpo *mpo, const gdft_qtt_vec *x, double to
     int64_t max_rank, int nthreads, gdft_qtt_vec *out);
 void gdft_qtt_mpo_free(gdft_qtt_mpo *mpo);
 
-/* ========================================================================= */
 /* F12: Embedded-Fragment Stochastic ef-sDFT / sGW / XTrace (src/drv/stoch.c)*/
-/* ========================================================================= */
 
 typedef int (*gdft_linop_fn)(const void *ctx, const double *restrict x, double *restrict y);
 
@@ -233,9 +221,7 @@ int gdft_ef_sdft_local(const double *restrict h_band, const gdft_efs_opts *opts,
 int gdft_sgw_local_qp(const double *restrict h_band, const double *restrict v_screen_band,
     double omega, const gdft_efs_opts *opts, gdft_efs_res *res);
 
-/* ========================================================================= */
 /* F13: Interior-Window O(1) FEAST Eigensolver (src/scf/feast.c)             */
-/* ========================================================================= */
 
 typedef struct {
     double emin;
@@ -264,9 +250,7 @@ int gdft_feast_window_local(const gdft_blas *blas, int64_t n, int64_t bw, int64_
     int64_t active_radius, const double *restrict H_band, const double *restrict S_band,
     const gdft_feast_opts *opts, double *restrict evals_out, int *n_found_out, int *iters_out);
 
-/* ========================================================================= */
 /* F33: Incremental Delta-Geometry & Active-Region O(1) Engine               */
-/* ========================================================================= */
 
 typedef struct gdft_delta_geom gdft_delta_geom;
 

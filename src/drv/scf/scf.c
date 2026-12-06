@@ -1694,3 +1694,108 @@ void gdft_wfn_free(gdft_wfn *w, const gdft_job *job) {
     if (w->ref)
         job->ref->close(w->ref);
 }
+
+/* Dual-Basis DB-SCF Projection & 1st-Order Variational Roothaan Energy */
+#include "../../../include/gdft/gdft_la.h"
+
+int gdft_db_scf_project(const gdft_blas *blas, const gdft_dual_bas_ctx *db, int64_t nocc,
+    const double *restrict C_s_occ, double *restrict C_L_occ, double *restrict P_L0, int nthreads) {
+    if (!blas || !db || !db->S_LL || !db->S_Ls || !C_s_occ || !C_L_occ || nocc <= 0)
+        return -1;
+    (void)nthreads;
+    const int64_t nL = db->n_L, ns = db->n_s;
+    const gdft_mark mark = gdft_arena_mark();
+
+    /* Step 1: B = S_Ls * C_s_occ (nL x nocc) */
+    double *B = gdft_take((size_t)nL * (size_t)nocc * sizeof(double));
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nL, nocc, ns, 1.0, db->S_Ls, ns, C_s_occ, nocc, 0.0, B, nocc);
+
+    /* Step 2: Solve S_LL * C_L_raw = B via Cholesky factorization of S_LL */
+    double *Lfac = gdft_take((size_t)nL * (size_t)nL * sizeof(double));
+    memcpy(Lfac, db->S_LL, (size_t)nL * (size_t)nL * sizeof(double));
+    int64_t info = 0;
+    /* Row-major lower L == Fortran column-major upper U */
+    blas->dpotrf("U", &nL, Lfac, &nL, &info, 1);
+    if (info != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    memcpy(C_L_occ, B, (size_t)nL * (size_t)nocc * sizeof(double));
+    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, nL, nocc, 1.0, Lfac, nL, C_L_occ, nocc);
+    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, nL, nocc, 1.0, Lfac, nL, C_L_occ, nocc);
+
+    /* Step 3: Orthonormalize C_L_occ in S_LL metric: G = C_L^T * S_LL * C_L (nocc x nocc), C_L <- C_L * G^{-1/2} */
+    double *SC = gdft_take((size_t)nL * (size_t)nocc * sizeof(double));
+    double *G = gdft_take((size_t)nocc * (size_t)nocc * sizeof(double));
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nL, nocc, nL, 1.0, db->S_LL, nL, C_L_occ, nocc, 0.0, SC, nocc);
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nocc, nocc, nL, 1.0, C_L_occ, nocc, SC, nocc, 0.0, G, nocc);
+    blas->dpotrf("L", &nocc, G, &nocc, &info, 1);
+    if (info != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, UPPER, NO_TRANS, NON_UNIT, nL, nocc, 1.0, G, nocc, C_L_occ, nocc);
+
+    if (P_L0)
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nL, nL, nocc, 1.0, C_L_occ, nocc, C_L_occ, nocc, 0.0, P_L0, nL);
+    gdft_arena_free(mark);
+    return 0;
+}
+
+int gdft_db_scf_energy(const gdft_blas *blas, int64_t n_L, int64_t nocc, const double *restrict S_LL,
+    const double *restrict H_L, const double *restrict F_L0, const double *restrict P_L0,
+    double e_L0, double *e_db_out, double *restrict P_L1_out, int nthreads) {
+    if (!blas || !S_LL || !F_L0 || !P_L0 || !e_db_out || n_L <= 0 || nocc <= 0 || nocc > n_L)
+        return -1;
+    (void)H_L;
+    (void)nthreads;
+    const gdft_mark mark = gdft_arena_mark();
+
+    /* Solve generalized eigenproblem F_L0 C = S_LL C eps via Cholesky S_LL = L L^T */
+    double *Lfac = gdft_take((size_t)n_L * (size_t)n_L * sizeof(double));
+    memcpy(Lfac, S_LL, (size_t)n_L * (size_t)n_L * sizeof(double));
+    int64_t info = 0;
+    blas->dpotrf("U", &n_L, Lfac, &n_L, &info, 1);
+    if (info != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    /* F_orth = L^{-1} F_L0 L^{-T} */
+    double *F_orth = gdft_take((size_t)n_L * (size_t)n_L * sizeof(double));
+    memcpy(F_orth, F_L0, (size_t)n_L * (size_t)n_L * sizeof(double));
+    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n_L, n_L, 1.0, Lfac, n_L, F_orth, n_L);
+    blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, TRANS, NON_UNIT, n_L, n_L, 1.0, Lfac, n_L, F_orth, n_L);
+    for (int64_t i = 0; i < n_L; i++)
+        for (int64_t j = i + 1; j < n_L; j++)
+            F_orth[i * n_L + j] = F_orth[j * n_L + i] = 0.5 * (F_orth[i * n_L + j] + F_orth[j * n_L + i]);
+
+    double *ev = gdft_take((size_t)n_L * sizeof(double));
+    int64_t lwork = 1 + 6 * n_L + 2 * n_L * n_L;
+    int64_t liwork = 3 + 5 * n_L;
+    double *work = gdft_take((size_t)lwork * sizeof(double));
+    int64_t *iwork = gdft_take((size_t)liwork * sizeof(int64_t));
+    blas->dsyevd("V", "U", &n_L, F_orth, &n_L, ev, work, &lwork, iwork, &liwork, &info, 1, 1);
+    if (info != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    /* Row k of F_orth is eigenvector k; extract C_orth_occ (n_L x nocc) and back-transform C_L1 = L^{-T} C_orth_occ */
+    double *C1 = gdft_take((size_t)n_L * (size_t)nocc * sizeof(double));
+    for (int64_t k = 0; k < nocc; k++)
+        for (int64_t i = 0; i < n_L; i++)
+            C1[i * nocc + k] = F_orth[k * n_L + i];
+    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n_L, nocc, 1.0, Lfac, n_L, C1, nocc);
+
+    double *P1 = gdft_take((size_t)n_L * (size_t)n_L * sizeof(double));
+    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n_L, n_L, nocc, 1.0, C1, nocc, C1, nocc, 0.0, P1, n_L);
+    if (P_L1_out)
+        memcpy(P_L1_out, P1, (size_t)n_L * (size_t)n_L * sizeof(double));
+
+    /* Variational 1st-order dual-basis energy (RHF closed-shell 2 * Tr[F_L0 * (P1 - P0)]) */
+    double tr_df = 0.0;
+    for (int64_t q = 0; q < n_L * n_L; q++)
+        tr_df += F_L0[q] * (P1[q] - P_L0[q]);
+    *e_db_out = e_L0 + 2.0 * tr_df;
+    gdft_arena_free(mark);
+    return 0;
+}
