@@ -164,7 +164,7 @@ static inline void gdft_grid_init_job(gdft_grid *g, const gdft_mol *m, const gdf
     if (job->grid_lvl > 0)
         gdft_grid_init_lvl(g, m, job->grid_lvl, cache_ord, nthreads);
     else if (job->func && job->func->level >= 2)
-        gdft_grid_init_lvl(g, m, 3, cache_ord, nthreads);
+        gdft_grid_init_lvl(g, m, 4, cache_ord, nthreads);
     else
         gdft_grid_init(g, m, cache_ord, nthreads);
 }

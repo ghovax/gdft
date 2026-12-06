@@ -923,7 +923,8 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             if (level == 2)
                 memcpy(out + 4 * np, k.t0 + t * np, (size_t)np * sizeof(double));
         }
-        status = gdft_xc_nuc(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, natm, s->fn_atm,
+        const int64_t *own_g = natm > 1 ? (grid->blks + grid->nblk + 1) : NULL;
+        status = gdft_xc_nuc_mov(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, natm, s->fn_atm, own_g,
             ns == 1 ? w->D_f : w->Ds_f, pot, map, job->nthreads, hess, vx);
     }
     if (!status) {

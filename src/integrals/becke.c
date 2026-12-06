@@ -466,12 +466,23 @@ void gdft_becke_pts_d1(const double *pts, const int64_t *own, const double *rad_
     for (int64_t p = 0; p < npt; p++) {
         const int64_t nact_g = becke_pt_d1_compact(pts + 3 * p, own[p], rad_wts[p], atoms, natom, inv_dist, adj,
             niter, r, u, P, act, is_act, pos, act_g, G, gmean, dw_c);
+        const int64_t O = own[p];
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0;
         for (int64_t ui = 0; ui < nact_g; ui++) {
             const int64_t A = act_g[ui];
-            dw[(3 * A + 0) * npt + p] = dw_c[3 * ui + 0];
-            dw[(3 * A + 1) * npt + p] = dw_c[3 * ui + 1];
-            dw[(3 * A + 2) * npt + p] = dw_c[3 * ui + 2];
+            if (A == O)
+                continue;
+            const double d0 = dw_c[3 * ui + 0], d1 = dw_c[3 * ui + 1], d2 = dw_c[3 * ui + 2];
+            dw[(3 * A + 0) * npt + p] = d0;
+            dw[(3 * A + 1) * npt + p] = d1;
+            dw[(3 * A + 2) * npt + p] = d2;
+            s0 += d0;
+            s1 += d1;
+            s2 += d2;
         }
+        dw[(3 * O + 0) * npt + p] = -s0;
+        dw[(3 * O + 1) * npt + p] = -s1;
+        dw[(3 * O + 2) * npt + p] = -s2;
     }
     gdft_arena_free(am);
 }
@@ -745,17 +756,29 @@ static void becke_pt_d2(const double pt[3], int64_t I, double rad_w, double val,
         for (int64_t d = 0; d < mx; d++)
             row[d] += dgc * (GI[d] - gmean[d]) + gmc * gmean[d];
     }
-    for (int64_t ui = 0; ui < nact_g; ui++) {
-        const int64_t A = act_g[ui];
-        for (int64_t vi = 0; vi < nact_g; vi++) {
-            const int64_t B = act_g[vi];
-            for (int x = 0; x < 3; x++) {
-                double *restrict dst = h_loc + (3 * A + x) * nx + 3 * B;
-                const double *restrict src = H_acc + (3 * ui + x) * mx + 3 * vi;
-                dst[0] += scale * src[0];
-                dst[1] += scale * src[1];
-                dst[2] += scale * src[2];
+    /* Exact moving-grid projection at owner atom I: d/dR_I = -sum_{A != I} d/dR_A|_fixed */
+    for (int x = 0; x < 3; x++) {
+        for (int y = 0; y < 3; y++) {
+            double sum_ii = 0.0;
+            for (int64_t ui = 0; ui < nact_g; ui++) {
+                const int64_t A = act_g[ui];
+                if (A == I)
+                    continue;
+                double sum_ai = 0.0, sum_ia = 0.0;
+                for (int64_t vi = 0; vi < nact_g; vi++) {
+                    const int64_t B = act_g[vi];
+                    if (B == I)
+                        continue;
+                    const double v = scale * H_acc[(3 * ui + x) * mx + (3 * vi + y)];
+                    h_loc[(3 * A + x) * nx + (3 * B + y)] += v;
+                    sum_ai += v;
+                    sum_ia += scale * H_acc[(3 * vi + x) * mx + (3 * ui + y)];
+                }
+                h_loc[(3 * A + x) * nx + (3 * I + y)] -= sum_ai;
+                h_loc[(3 * I + x) * nx + (3 * A + y)] -= sum_ia;
+                sum_ii += sum_ai;
             }
+            h_loc[(3 * I + x) * nx + (3 * I + y)] += sum_ii;
         }
     }
     for (int64_t ui = 0; ui < nact_g; ui++)

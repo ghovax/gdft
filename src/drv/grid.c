@@ -55,6 +55,7 @@ void gdft_grid_free(gdft_grid *g) {
 typedef struct {
     int rad_h, rad_x, nang;
     const double (*ang)[4];
+    int unpruned;
 } qgrid_t;
 
 /* radial nodes by period: the core of a heavier atom needs more of them */
@@ -98,7 +99,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         for (int ir = 1; ir <= nrad; ir++) {
             double node = cos(step * (double)ir);
             double r = -pow(1.0 + node, 0.6) * log((1.0 - node) / 2.0) / ln2;
-            cnt += prune_nang(m->z[a], r, ra, q->nang);
+            cnt += q->unpruned ? q->nang : prune_nang(m->z[a], r, ra, q->nang);
         }
         atom_off[a + 1] = atom_off[a] + cnt;
     }
@@ -129,7 +130,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
                 double r = -pow(1.0 + node, 0.6) * logt / ln2;
                 double dr = step * sin(ang) * pow(1.0 + node, 0.6) / ln2 * (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
                 double wr = r * r * dr;
-                const int nang = prune_nang(m->z[a], r, ra, q->nang);
+                const int nang = q->unpruned ? q->nang : prune_nang(m->z[a], r, ra, q->nang);
                 const double (*rule)[4] = (nang == 6 || nang == 26) ? LEB_PTS : (nang == 50 ? LEB50 : q->ang);
                 for (int il = 0; il < nang; il++) {
                     double x = m->xyz_f[3 * a + 0] + (double)r * rule[il][0];
@@ -373,7 +374,7 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
         return;
     }
     if (lvl >= 4) {
-        const qgrid_t sf = { 150, 175, LEB_N, LEB_PTS };
+        const qgrid_t sf = { 120, 150, LEB590_N, LEB590, 1 };
         mkgrid(g, m, &sf, cache_ord, nthreads);
         return;
     }

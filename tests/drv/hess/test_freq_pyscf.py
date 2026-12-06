@@ -443,6 +443,19 @@ def _pyscf_fd_hess_grid_response(
     n = len(atoms)
     h = np.zeros((n, n, 3, 3), dtype=float)
 
+    pm0 = _g2_pmol(
+        "; ".join(f"{s} {c[0]:.12f} {c[1]:.12f} {c[2]:.12f}" for s, c in atoms),
+        basis,
+        spin=spin,
+    )
+    cls0 = pdft.UKS if spin else pdft.RKS
+    mf0 = cls0(pm0).density_fit() if use_df else cls0(pm0)
+    mf0.xc = xc
+    mf0.grids.level = 4
+    mf0.conv_tol = 1e-11
+    mf0.kernel()
+    dm0 = mf0.make_rdm1()
+
     def _grad(alist):
         pm = _g2_pmol(
             "; ".join(f"{s} {c[0]:.12f} {c[1]:.12f} {c[2]:.12f}" for s, c in alist),
@@ -454,7 +467,7 @@ def _pyscf_fd_hess_grid_response(
         mf.xc = xc
         mf.grids.level = 4
         mf.conv_tol = 1e-11
-        mf.kernel()
+        mf.kernel(dm0=dm0)
         gobj = mf.nuc_grad_method()
         gobj.grid_response = True
         return np.asarray(gobj.kernel(), dtype=float)

@@ -1730,6 +1730,7 @@ typedef struct {
     pass_t pass;
     int64_t natom, nspin;
     const int64_t *atoms; /* (nfunction,) */
+    const int64_t *own; /* optional (npoint,) owner atom per grid point for moving-grid frame */
     const double *h0, *map; /* (nspin, nc, npoint), (npoint, d, d) */
     int64_t vpots, basis, pair, diag, resp, size; /* offsets into a part, and its size */
     /* Double-precision per-thread accumulators for O(natm^2) XC Hessian terms (avoids float32 cancellation). */
@@ -1762,11 +1763,11 @@ static void wtd_sum(int nk, int64_t na, int64_t np, const double *const *w, cons
     }
 }
 /* All terms of one density channel on one block; its density changes go to s->rho (3 natom, nc, CHUNK). */
-static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, nuc_scr_t *restrict s, int64_t spin, const double *phi,
-    int64_t na, int64_t np, const double *wts, const double *h0, double *mine, double *h_loc) {
+static void spin_terms_vxc(const nuc_job_t *restrict job, const eval_t *restrict e, nuc_scr_t *restrict s, int64_t spin, const double *phi,
+    int64_t na, int64_t np, const double *wts, const double *h0, int64_t own_C, double *mine, double *h_loc) {
     const gdft_blas *blas = job->pass.blas;
     const int level = job->pass.level, gga = level > 0, mgga = level == 2;
-    const int64_t n = job->pass.basis->nao, natom = job->natom, area = na * np;
+    const int64_t n = job->pass.basis->nao, natom = job->natom, area = na * np, count = 3 * natom;
     const int64_t npt = job->pass.grid->blks[job->pass.grid->nblk];
     const int64_t *fns = e->fns, *atoms = job->atoms;
     double wv[CHUNK] __attribute__((aligned(64))), wg[3][CHUNK] __attribute__((aligned(64)));
@@ -1774,16 +1775,10 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
     SIMD for (int64_t p = 0; p < np; p++) wv[p] = wts[p] * h0[p];
     for (int a = 0; gga && a < 3; a++)
         SIMD for (int64_t p = 0; p < np; p++) wg[a][p] = wts[p] * h0[(a + 1) * npt + p];
-    xc_gather(job->pass.dens + spin * n * n, n, fns, na, s->loc);
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->loc, na, phi, np, 0.0, s->c, np);
     const double *val_wts[4] = { wv, wg[0], wg[1], wg[2] };
     const double *val_rows[4] = { phi, phi + area, phi + 2 * area, phi + 3 * area };
     wtd_sum(gga ? 4 : 1, na, np, val_wts, val_rows, s->t);
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->loc, na, s->t, np, 0.0, s->dt, np);
-    if (mgga)
-        for (int k = 0; k < 3; k++)
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->loc, na, phi + (1 + k) * area, np, 0.0,
-                s->dc + (3 + k) * area, np);
     for (int a = 0; a < 3; a++) {
         const double *deriv = phi + (a + 1) * area;
         double *curv = s->curv + a * area;
@@ -1812,20 +1807,38 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                 blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, s->z, np, dk, np, 1.0, s->prod, na);
             }
         }
-        scatter_square(fns, na, n, s->prod, mine + job->basis + (spin * 3 + a) * n * n);
+        if (own_C < 0) {
+            scatter_square(fns, na, n, s->prod, mine + job->basis + (spin * 3 + a) * n * n);
+        } else {
+            double *vc = mine + job->vpots + (spin * count + 3 * own_C + a) * n * n;
+            for (int64_t i = 0; i < na; i++) {
+                const int64_t A = atoms[fns[i]];
+                if (A == own_C) continue;
+                double *va = mine + job->vpots + (spin * count + 3 * A + a) * n * n;
+                const double *row = s->prod + i * na;
+                const int64_t gi = fns[i];
+                for (int64_t j = 0; j < na; j++) {
+                    const double v = row[j];
+                    const int64_t gj = fns[j];
+                    va[gi * n + gj] -= v;
+                    vc[gi * n + gj] += v;
+                }
+            }
+        }
         double *u = s->u + a * area;
         for (int64_t i = 0; i < na; i++) {
             double *restrict r = u + i * np;
             const double *restrict d = deriv + i * np, *restrict k = curv + i * np;
             SIMD for (int64_t p = 0; p < np; p++) r[p] = wv[p] * d[p] + k[p];
         }
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->loc, na, deriv, np, 0.0,
-            s->dc + a * area, np);
     }
-    /* same-function second derivatives (double accumulation avoids nuclear cancellation) */
+    const gdft_mark hmk = gdft_arena_mark();
+    const int use_hf = (own_C >= 0);
+    double *h_fix = use_hf ? gdft_take_zeros((size_t)(9 * natom * natom) * sizeof(double)) : NULL;
     double *diag_d = h_loc + job->h_diag;
     for (int pair = 0; pair < 6; pair++)
         for (int64_t i = 0; i < na; i++) {
+            if (use_hf && atoms[fns[i]] == own_C) continue;
             const double *restrict p2 = phi + (4 + pair) * area + i * np;
             const double *restrict dt = s->dt + i * np;
             double sum = 0.0;
@@ -1849,10 +1862,17 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                     sum += tot;
                 }
             }
-            diag_d[fns[i] * 6 + pair] += sum;
+            if (!use_hf) {
+                diag_d[fns[i] * 6 + pair] += sum;
+            } else {
+                const int64_t A = atoms[fns[i]];
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++)
+                        if (NUC_PAIR[a][b] == pair)
+                            h_fix[((A * natom + A) * 3 + a) * 3 + b] += 2.0 * sum;
+            }
         }
-    /* pair term: M^ab = d_a phi u_b^T + K_a d_b phi^T, and P[A, B, a, b] = P[B, A, b, a] */
-    double *pair_d = h_loc;
+    double *pair_d = use_hf ? h_fix : h_loc;
     for (int a = 0; a < 3; a++)
         for (int b = a; b < 3; b++) {
             blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi + (a + 1) * area, np, s->u + b * area, np,
@@ -1875,13 +1895,14 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                 }
             }
             for (int64_t i = 0; i < na; i++) {
-                const double *restrict m = s->prod + i * na, *restrict d = s->loc + i * na;
                 const int64_t atom = atoms[fns[i]];
-                /* one dot product per run of functions on one atom */
+                if (use_hf && atom == own_C) continue;
+                const double *restrict m = s->prod + i * na, *restrict d = s->loc + i * na;
                 for (int64_t j = 0, end; j < na; j = end) {
                     const int64_t other = atoms[fns[j]];
                     for (end = j + 1; end < na && atoms[fns[end]] == other; end++) {
                     }
+                    if (use_hf && other == own_C) continue;
                     double dot = 0.0;
                     for (int64_t k = j; k < end; k++)
                         dot += (double)d[k] * (double)m[k];
@@ -1892,6 +1913,68 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                 }
             }
         }
+    if (use_hf && h_fix) {
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++) {
+                double sum_cc = 0.0;
+                for (int64_t A = 0; A < natom; A++) {
+                    if (A == own_C) continue;
+                    double sum_ac = 0.0, sum_ca = 0.0;
+                    for (int64_t B = 0; B < natom; B++) {
+                        if (B == own_C) continue;
+                        const double v = h_fix[((A * natom + B) * 3 + a) * 3 + b];
+                        h_loc[((A * natom + B) * 3 + a) * 3 + b] += v;
+                        sum_ac += v;
+                        sum_ca += h_fix[((B * natom + A) * 3 + a) * 3 + b];
+                    }
+                    h_loc[((A * natom + own_C) * 3 + a) * 3 + b] -= sum_ac;
+                    h_loc[((own_C * natom + A) * 3 + a) * 3 + b] -= sum_ca;
+                    sum_cc += sum_ac;
+                }
+                h_loc[((own_C * natom + own_C) * 3 + a) * 3 + b] += sum_cc;
+            }
+    }
+    gdft_arena_free(hmk);
+}
+
+static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, nuc_scr_t *restrict s, int64_t spin, const double *phi,
+    int64_t na, int64_t np, int64_t h0_off, const double *wts, const double *h0, double *mine, double *h_loc) {
+    const gdft_blas *blas = job->pass.blas;
+    const int level = job->pass.level, gga = level > 0, mgga = level == 2;
+    const int64_t n = job->pass.basis->nao, natom = job->natom, area = na * np;
+    const int64_t *fns = e->fns, *atoms = job->atoms;
+    xc_gather(job->pass.dens + spin * n * n, n, fns, na, s->loc);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->loc, na, phi, np, 0.0, s->c, np);
+    if (mgga)
+        for (int k = 0; k < 3; k++)
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->loc, na, phi + (1 + k) * area, np, 0.0,
+                s->dc + (3 + k) * area, np);
+    for (int a = 0; a < 3; a++) {
+        const double *deriv = phi + (a + 1) * area;
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->loc, na, deriv, np, 0.0,
+            s->dc + a * area, np);
+    }
+    if (job->own && natom > 1) {
+        const int64_t *own_b = job->own + h0_off;
+        int64_t owners[CHUNK];
+        int nown = 0;
+        for (int64_t p = 0; p < np; p++) {
+            const int64_t C = own_b[p];
+            int found = 0;
+            for (int k = 0; k < nown; k++)
+                if (owners[k] == C) { found = 1; break; }
+            if (!found) owners[nown++] = C;
+        }
+        double wts_c[CHUNK] __attribute__((aligned(64)));
+        for (int oi = 0; oi < nown; oi++) {
+            const int64_t C = owners[oi];
+            for (int64_t p = 0; p < np; p++)
+                wts_c[p] = (own_b[p] == C) ? wts[p] : 0.0;
+            spin_terms_vxc(job, e, s, spin, phi, na, np, wts_c, h0, C, mine, h_loc);
+        }
+    } else {
+        spin_terms_vxc(job, e, s, spin, phi, na, np, wts, h0, -1, mine, h_loc);
+    }
     /* density changes of every nuclear coordinate */
     const int nc = mgga ? 5 : (gga ? 4 : 1);
     double *rho = s->rho + spin * 3 * natom * nc * CHUNK;
@@ -1918,6 +2001,20 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                 }
             }
         }
+    if (job->own && natom > 1) {
+        const int64_t *own_b = job->own + h0_off;
+        for (int64_t p = 0; p < np; p++) {
+            const int64_t C = own_b[p];
+            for (int a = 0; a < 3; a++)
+                for (int c = 0; c < nc; c++) {
+                    double sum = 0.0;
+                    for (int64_t D = 0; D < natom; D++)
+                        if (D != C)
+                            sum += rho[(D * 3 + a) * nc * CHUNK + c * CHUNK + p];
+                    rho[(C * 3 + a) * nc * CHUNK + c * CHUNK + p] = -sum;
+                }
+        }
+    }
 }
 
 void gdft_xc_map(int64_t dim, int64_t np, const double *restrict map, int64_t mstride, const double *const *in,
@@ -2022,7 +2119,7 @@ static void nuc_wrk(void *ctx, int thr) {
         const int64_t h0 = grid->blks[blk];
         const double *wts = grid->wts + h0;
         for (int64_t spin = 0; spin < nspin; spin++)
-            spin_terms(job, &e, &s, spin, phi, na, np, wts, job->h0 + spin * nc * npt + h0, mine, h_loc);
+            spin_terms(job, &e, &s, spin, phi, na, np, h0, wts, job->h0 + spin * nc * npt + h0, mine, h_loc);
         respond(job, &e, &s, phi, na, np, job->map + h0, npt, wts, mine, h_loc);
     }
 }
@@ -2102,8 +2199,8 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin) {
 /* first: (nspin, nc, npoint) dF/drho and dF/dgrad per spin; map: (nspin * nc, nspin * nc, npoint) second-derivative
  * map of density changes (closed shell: alpha changes to alpha potentials). hessian: (natom, natom, 3, 3);
  * potentials: (nspin, 3 natom, n, n). */
-int gdft_xc_nuc(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nspin, int gga, int64_t natom,
-    const int64_t *restrict atoms, const double *dens, const double *h0, const double *map, int nthreads,
+int gdft_xc_nuc_mov(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nspin, int gga, int64_t natom,
+    const int64_t *restrict atoms, const int64_t *restrict own, const double *dens, const double *h0, const double *map, int nthreads,
     double *hess, double *vpot) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("natom", natom);
@@ -2112,6 +2209,7 @@ int gdft_xc_nuc(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict gr
         .natom = natom,
         .nspin = nspin,
         .atoms = atoms,
+        .own = own,
         .h0 = h0,
         .map = map };
     job.vpots = 0;
@@ -2147,6 +2245,12 @@ int gdft_xc_nuc(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict gr
     finish(&job, tot, nthreads, hess, vpot);
     gdft_arena_free(hmark);
     return 0;
+}
+
+int gdft_xc_nuc(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_blas *restrict blas, int64_t nspin, int gga, int64_t natom,
+    const int64_t *restrict atoms, const double *dens, const double *h0, const double *map, int nthreads,
+    double *hess, double *vpot) {
+    return gdft_xc_nuc_mov(basis, grid, blas, nspin, gga, natom, atoms, NULL, dens, h0, map, nthreads, hess, vpot);
 }
 
 /* Run one grid pass with single-threaded BLAS inside each worker. */
@@ -2434,6 +2538,20 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                                 dst[gi * n + gj] += val;
                                 dst[gj * n + gi] += val;
                             }
+                        }
+                    }
+                }
+                /* Transform de_xc to exact moving-grid frame at each point p owned by atom C = own[h0 + p]. */
+                if (natom > 1) {
+                    const int64_t *own_b = own + h0;
+                    for (int64_t p = 0; p < np; p++) {
+                        const int64_t C = own_b[p];
+                        for (int beta = 0; beta < 3; beta++) {
+                            double sum = 0.0;
+                            for (int64_t D = 0; D < natom; D++)
+                                if (D != C)
+                                    sum += de_xc[(3 * D + beta) * np + p];
+                            de_xc[(3 * C + beta) * np + p] = -sum;
                         }
                     }
                 }

@@ -222,6 +222,7 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin);
  * @return 0 on success, or non-zero if a worker or allocation failed.
  */
 int gdft_xc_nuc(const void *basis, const void *grid, const void *blas, int64_t nspin, int gga, int64_t natom, const int64_t *atoms, const double *dens, const double *h0, const double *map, int nthreads, double *hess, double *vpot);
+int gdft_xc_nuc_mov(const void *basis, const void *grid, const void *blas, int64_t nspin, int gga, int64_t natom, const int64_t *atoms, const int64_t *own, const double *dens, const double *h0, const double *map, int nthreads, double *hess, double *vpot);
 int gdft_xc_wt_hess(const void *basis, const void *grid, const void *blas, int64_t nspin, int level, int64_t natom, const int64_t *atoms, const double *atom_xyz, const int64_t *own, const double *rad_wts, const double *inv_dist, const double *adj, const double *dens, const double *pot, int nthreads, double *hess, double *vpot);
 /**
  * @brief Integrate the AO exchange-correlation potential matrix @f$ V^{\text{XC}} @f$ and total XC energy.
