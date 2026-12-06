@@ -1,5 +1,6 @@
 /* Quantum embedding methods: Huzinaga/Manby-Miller WFT-in-DFT, Schmidt-SVD DMET, and Polarizable QM/MM. */
 #include "../priv.h"
+#include "gdft/gdft_bcsr.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_analysis.h"
 #include "gdft_arena.h"
@@ -433,24 +434,43 @@ int gdft_dmet_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     for (int64_t e = 0; e < nn; e++)
         h_ao[e] = h_kin[e] + h_nuc[e];
 
-    double *s_eig = gdft_take((size_t)nn * sizeof(double));
-    double *s_w = gdft_take((size_t)n * sizeof(double));
-    memcpy(s_eig, ovlp, (size_t)nn * sizeof(double));
-    if (gdft_eigh(bl, n, s_eig, s_w) != 0) {
-        gdft_arena_free(mark);
-        return -1;
-    }
     double *X = gdft_take_zeros((size_t)nn * sizeof(double));
     double *X_inv = gdft_take_zeros((size_t)nn * sizeof(double));
-    for (int64_t k = 0; k < n; k++) {
-        const double inv = (s_w[k] > 1e-10) ? (1.0 / sqrt(s_w[k])) : 0.0;
-        const double fwd = (s_w[k] > 1e-10) ? sqrt(s_w[k]) : 0.0;
-        for (int64_t p = 0; p < n; p++)
-            for (int64_t q = 0; q < n; q++) {
-                const double uv = s_eig[k * n + p] * s_eig[k * n + q];
-                X[p * n + q] += inv * uv;
-                X_inv[p * n + q] += fwd * uv;
+    int lowdin_ok = 0;
+    {
+        const gdft_mark smk = gdft_arena_mark();
+        const int64_t bsz = (n >= 64) ? 16 : 8;
+        const int nth = job->nthreads > 0 ? job->nthreads : 1;
+        gdft_bcsr Sb, Zb, SZb;
+        if (gdft_bcsr_from_dense(n, bsz, ovlp, 1e-12, &Sb) == 0
+            && gdft_bcsr_sinvhalf(bl, &Sb, 1e-12, 1e-10, 40, &Zb, NULL, nth) == 0
+            && gdft_bcsr_gemm(bl, &Sb, &Zb, 1.0, 1e-12, &SZb, nth) == 0) {
+            gdft_bcsr_to_dense(&Zb, X);
+            gdft_bcsr_to_dense(&SZb, X_inv);
+            lowdin_ok = 1;
+        }
+        gdft_arena_free(smk);
+    }
+    if (!lowdin_ok) {
+        double *s_eig = gdft_take((size_t)nn * sizeof(double));
+        double *s_w = gdft_take((size_t)n * sizeof(double));
+        memcpy(s_eig, ovlp, (size_t)nn * sizeof(double));
+        if (gdft_eigh(bl, n, s_eig, s_w) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        double *u_inv = gdft_take((size_t)nn * sizeof(double));
+        double *u_fwd = gdft_take((size_t)nn * sizeof(double));
+        for (int64_t k = 0; k < n; k++) {
+            const double inv = (s_w[k] > 1e-10) ? (1.0 / sqrt(s_w[k])) : 0.0;
+            const double fwd = (s_w[k] > 1e-10) ? sqrt(s_w[k]) : 0.0;
+            for (int64_t p = 0; p < n; p++) {
+                u_inv[k * n + p] = inv * s_eig[k * n + p];
+                u_fwd[k * n + p] = fwd * s_eig[k * n + p];
             }
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, s_eig, n, u_inv, n, 0.0, X, n);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, s_eig, n, u_fwd, n, 0.0, X_inv, n);
     }
 
     /* Mean-field 1-RDM in Lowdin OAO basis: D_oao = X_inv * (C_occ * C_occ^T) * X_inv (idempotent, Tr = o) */
@@ -530,15 +550,18 @@ int gdft_dmet_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                 for (int64_t r = 0; r < n_e; r++)
                     T_emb[e_idx[r] * n_emb + (n_f + c)] = U_b[r * kmax + c];
 
-            /* Unentangled environment core density: D_core_oao = (I - T T^T) D_oao (I - T T^T) */
-            double *P_emb = gdft_take_zeros((size_t)nn * sizeof(double));
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n_emb, 1.0, T_emb, n_emb, T_emb, n_emb, 0.0, P_emb, n);
-            double *Q_env = gdft_take((size_t)nn * sizeof(double));
-            for (int64_t p = 0; p < n; p++)
-                for (int64_t q = 0; q < n; q++)
-                    Q_env[p * n + q] = (p == q ? 1.0 : 0.0) - P_emb[p * n + q];
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, Q_env, n, D_oao, n, 0.0, tmp, n);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 2.0, tmp, n, Q_env, n, 0.0, D_core_oao, n);
+            /* Unentangled environment core density in O(N^2 * n_emb): 2*(D - T(T^T D) - (D T)T^T + T(T^T D T)T^T) */
+            double *dt = gdft_take((size_t)(n * n_emb) * sizeof(double));
+            double *tdt = gdft_take((size_t)(n_emb * n_emb) * sizeof(double));
+            double *t_tdt = gdft_take((size_t)(n * n_emb) * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n_emb, n, 1.0, D_oao, n, T_emb, n_emb, 0.0, dt, n_emb);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n_emb, n_emb, n, 1.0, T_emb, n_emb, dt, n_emb, 0.0, tdt, n_emb);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n_emb, n_emb, 1.0, T_emb, n_emb, tdt, n_emb, 0.0, t_tdt, n_emb);
+            for (int64_t e = 0; e < nn; e++)
+                D_core_oao[e] = 2.0 * D_oao[e];
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n_emb, -2.0, dt, n_emb, T_emb, n_emb, 1.0, D_core_oao, n);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n_emb, -2.0, T_emb, n_emb, dt, n_emb, 1.0, D_core_oao, n);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n_emb, 2.0, t_tdt, n_emb, T_emb, n_emb, 1.0, D_core_oao, n);
         } else {
             T_emb = gdft_take_zeros((size_t)(n * n_f) * sizeof(double));
             for (int64_t c = 0; c < n_f; c++)

@@ -300,7 +300,11 @@ double gdft_core_rep(const atoms_t *atoms, const core_const_t *csts, const doubl
     const double *monops) {
     GDFT_SPAN_FN("nddo");
     double e = 0.0;
-    for (int64_t src = 0; src < atoms->atom_cnt; src++)
+    const int64_t na_rep = atoms->atom_cnt;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4) reduction(+ : e) if (na_rep >= PAR_NATM)
+#endif
+    for (int64_t src = 0; src < na_rep; src++)
         for (int64_t prt = src + 1; prt < atoms->atom_cnt; prt++) {
             double square = 0.0;
             for (int axis = 0; axis < 3; axis++) {
@@ -1491,6 +1495,9 @@ void gdft_pair_ints(const atoms_t *atoms, const pair_set_t *cfg, const double *x
     int_task_t task = { atoms, &prepared, cfg, xyz, core_mat, rep,
         monops, diags, offs, 0 };
     parallel_run(nthreads, int_wrk, &task);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1 && natom >= PAR_NATM)
+#endif
     for (int64_t atom = 0; atom < natom; atom++) {
         const int64_t h0 = atoms->offs[atom];
         const int count = (int)atoms->cnts[atom];
@@ -2161,7 +2168,11 @@ void fock_mats(const model_t *model, const geom_t *geom, const double *dens, dou
         double *fs = fock + s * square;
         for (int64_t i = 0; i < square; i++)
             fs[i] += geom->mat[i];
-        for (int64_t a = 0; a < model->atoms->atom_cnt; a++) {
+        const int64_t na_f = model->atoms->atom_cnt;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(geom->nthreads) if (geom->nthreads > 1 && na_f >= PAR_NATM)
+#endif
+        for (int64_t a = 0; a < na_f; a++) {
             const int64_t h0 = model->atoms->offs[a], cnt = model->atoms->cnts[a];
             for (int64_t i = 0; i < cnt; i++)
                 for (int64_t j = 0; j < i; j++) {
