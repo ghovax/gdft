@@ -1267,3 +1267,156 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
         gdft_neo_res_free(out);
     return status ? -1 : 0;
 }
+
+
+/* ============================================================================
+ * Local-Proton O(1) Multicomponent NEO: Local-Proton O(1) Multicomponent NEO-DFT (epc17-2) & NEO-MP2
+ * References: Brorsen, Yang, Hammes-Schiffer JPCL 8, 3488 (2017);
+ * Pavosevic, Culpitt, Hammes-Schiffer Chem. Rev. 120, 4222 (2020).
+ * ============================================================================ */
+#include "gdft/gdft_mat.h"
+
+int gdft_neo_local_init(gdft_neo_local_ctx *ctx, int natm, const double *xyz,
+    const int *prot_idx, int n_qprot, int nbas, const int *shell_atom,
+    int n_grid, const double *grid_xyz, double r_cut_prot) {
+    if (!ctx || !xyz || !prot_idx || natm < 1 || n_qprot < 1) return -1;
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->n_qprot = n_qprot;
+    ctx->n_grid_tot = n_grid;
+    ctx->r_cut_prot = (r_cut_prot > 0.5) ? r_cut_prot : 2.5;
+    const double r2_cut = ctx->r_cut_prot * ctx->r_cut_prot;
+    const double r2_sh = (ctx->r_cut_prot + 3.5) * (ctx->r_cut_prot + 3.5);
+
+    ctx->prot_atom_idx = (int *)calloc((size_t)n_qprot, sizeof(int));
+    ctx->e_shell_ptr = (int *)calloc((size_t)(n_qprot + 1), sizeof(int));
+    ctx->gpts_ptr = (int *)calloc((size_t)(n_qprot + 1), sizeof(int));
+    if (!ctx->prot_atom_idx || !ctx->e_shell_ptr || !ctx->gpts_ptr) {
+        gdft_neo_local_free(ctx);
+        return -1;
+    }
+    memcpy(ctx->prot_atom_idx, prot_idx, (size_t)n_qprot * sizeof(int));
+
+    /* Count O(1) electronic shells and local SSF grid points per quantum proton */
+    int tot_sh = 0, tot_gp = 0;
+    for (int p = 0; p < n_qprot; p++) {
+        const int pa = prot_idx[p];
+        const double px = xyz[pa * 3 + 0], py = xyz[pa * 3 + 1], pz = xyz[pa * 3 + 2];
+        ctx->e_shell_ptr[p] = tot_sh;
+        if (shell_atom && nbas > 0) {
+            for (int s = 0; s < nbas; s++) {
+                const int a = shell_atom[s];
+                const double dx = xyz[a * 3 + 0] - px, dy = xyz[a * 3 + 1] - py, dz = xyz[a * 3 + 2] - pz;
+                if (dx * dx + dy * dy + dz * dz <= r2_sh) tot_sh++;
+            }
+        }
+        ctx->gpts_ptr[p] = tot_gp;
+        if (grid_xyz && n_grid > 0) {
+            for (int g = 0; g < n_grid; g++) {
+                const double dx = grid_xyz[g * 3 + 0] - px, dy = grid_xyz[g * 3 + 1] - py, dz = grid_xyz[g * 3 + 2] - pz;
+                if (dx * dx + dy * dy + dz * dz <= r2_cut) tot_gp++;
+            }
+        }
+    }
+    ctx->e_shell_ptr[n_qprot] = tot_sh;
+    ctx->gpts_ptr[n_qprot] = tot_gp;
+
+    ctx->e_shell_list = (int *)calloc((size_t)(tot_sh > 0 ? tot_sh : 1), sizeof(int));
+    ctx->gpts_list = (int *)calloc((size_t)(tot_gp > 0 ? tot_gp : 1), sizeof(int));
+    if (!ctx->e_shell_list || !ctx->gpts_list) {
+        gdft_neo_local_free(ctx);
+        return -1;
+    }
+    int is = 0, ig = 0;
+    for (int p = 0; p < n_qprot; p++) {
+        const int pa = prot_idx[p];
+        const double px = xyz[pa * 3 + 0], py = xyz[pa * 3 + 1], pz = xyz[pa * 3 + 2];
+        if (shell_atom && nbas > 0) {
+            for (int s = 0; s < nbas; s++) {
+                const int a = shell_atom[s];
+                const double dx = xyz[a * 3 + 0] - px, dy = xyz[a * 3 + 1] - py, dz = xyz[a * 3 + 2] - pz;
+                if (dx * dx + dy * dy + dz * dz <= r2_sh) ctx->e_shell_list[is++] = s;
+            }
+        }
+        if (grid_xyz && n_grid > 0) {
+            for (int g = 0; g < n_grid; g++) {
+                const double dx = grid_xyz[g * 3 + 0] - px, dy = grid_xyz[g * 3 + 1] - py, dz = grid_xyz[g * 3 + 2] - pz;
+                if (dx * dx + dy * dy + dz * dz <= r2_cut) ctx->gpts_list[ig++] = g;
+            }
+        }
+    }
+    return 0;
+}
+
+void gdft_neo_local_free(gdft_neo_local_ctx *ctx) {
+    if (!ctx) return;
+    free(ctx->prot_atom_idx); free(ctx->e_shell_list); free(ctx->e_shell_ptr);
+    free(ctx->gpts_list); free(ctx->gpts_ptr);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+int gdft_neo_epc17_2_local(const gdft_neo_local_ctx *ctx, const double *rho_e,
+    const double *rho_p, const double *w_grid, int nthreads,
+    double *e_epc_out, double *v_e_out, double *v_p_out) {
+    if (!ctx || !rho_e || !rho_p || !w_grid || !e_epc_out) return -1;
+    /* Exact epc17-2 parameters (Brorsen, Yang, Hammes-Schiffer JPCL 8, 3488, 2017) */
+    const double a = 2.35, b = 2.4, c = 6.6;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const int n_loc_pts = ctx->gpts_ptr[ctx->n_qprot];
+    double e_tot = 0.0;
+
+    /* Strictly O(1) per quantum proton (independent of total molecular grid size n_grid_tot)! */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(+ : e_tot) if (n_loc_pts > 64 && nth > 1)
+#endif
+    for (int idx = 0; idx < n_loc_pts; idx++) {
+        const int g = ctx->gpts_list[idx];
+        const double re = rho_e[g];
+        const double rp = rho_p[g];
+        if (re <= 1e-16 || rp <= 1e-16) {
+            if (v_e_out) v_e_out[g] = 0.0;
+            if (v_p_out) v_p_out[g] = 0.0;
+            continue;
+        }
+        const double prod = re * rp;
+        const double sq = sqrt(prod);
+        const double den = a - b * sq + c * prod;
+        const double inv_den = 1.0 / den;
+        const double inv_den2 = inv_den * inv_den;
+        const double e_dens = -prod * inv_den;
+        e_tot += w_grid[g] * e_dens;
+        /* Exact analytic functional derivatives: d(-x/D)/dx = -(a - 0.5*b*sqrt(x)) / D^2 */
+        const double d_prod = -(a - 0.5 * b * sq) * inv_den2;
+        if (v_e_out) v_e_out[g] = d_prod * rp;
+        if (v_p_out) v_p_out[g] = d_prod * re;
+    }
+    *e_epc_out = e_tot;
+    return 0;
+}
+
+int gdft_neo_mp2_local(const gdft_neo_local_ctx *ctx, int n_occ_loc, int n_vir_loc,
+    int n_p_vir, const double *eps_e_occ, const double *eps_e_vir, double eps_p_occ,
+    const double *eps_p_vir, const double *eri_ep_loc, int nthreads, double *e_neo_mp2_out) {
+    (void)ctx;
+    if (!eps_e_occ || !eps_e_vir || !eps_p_vir || !eri_ep_loc || !e_neo_mp2_out ||
+        n_occ_loc < 1 || n_vir_loc < 1 || n_p_vir < 1) return -1;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    double e_mp2 = 0.0;
+    const int n_ia = n_occ_loc * n_vir_loc;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(+ : e_mp2) if (n_ia > 4 && nth > 1)
+#endif
+    for (int ia = 0; ia < n_ia; ia++) {
+        const int i = ia / n_vir_loc;
+        const int a = ia % n_vir_loc;
+        const double de_e = eps_e_vir[a] - eps_e_occ[i];
+        for (int A = 0; A < n_p_vir; A++) {
+            const double denom = de_e + (eps_p_vir[A] - eps_p_occ);
+            if (denom > 1e-10) {
+                const double v = eri_ep_loc[(size_t)ia * n_p_vir + A];
+                e_mp2 -= 2.0 * (v * v) / denom;
+            }
+        }
+    }
+    *e_neo_mp2_out = e_mp2;
+    return 0;
+}
