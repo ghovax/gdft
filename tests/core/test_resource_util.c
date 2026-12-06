@@ -19,6 +19,9 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+#ifdef GDFT_HAVE_OPENBLAS
+extern void openblas_set_num_threads(int);
+#endif
 
 static double wall_sec(void) {
     struct timespec ts;
@@ -205,20 +208,40 @@ static void t_resource_ladder_optimum(void) {
     const int tmax = ladder[nlad - 1];
     printf("  [Host] detected_cores=%d sweep_tmax=%d ladder_len=%d\n", host_tmax, tmax, nlad);
 
+    /* Pass 1: measure nt=1 baselines before any nt>1 run spawns OpenMP/BLAS worker pools. */
+    double base_e[16] = { 0 }, base_t1[16] = { 0 }, base_cpu1[16] = { 0 };
     for (int ci = 0; ci < ncases; ci++) {
         const bench_case_t *bc = &cases[ci];
-        double e_ref = 0.0, e_max = 0.0;
-        double t_opt = 1e30, t_t1 = 0.0, t_tmax = 0.0, sig_tmax = 0.0;
-        double cpu_ratio_t1 = 0.0, cpu_ratio_tmax = 0.0;
+        double ew = 0.0, dw = 0.0, cw = 0.0;
+        ASSERT_EQ(run_workload_once(bc->gjf, bc->kind, 1, &ew, &dw, &cw), 0);
+        base_e[ci] = ew;
+        double wt[8] = { 0 }, cr[8] = { 0 };
+        for (int tr = 0; tr < bc->trials; tr++) {
+            double e = 0.0, d = 0.0, c = 0.0;
+            ASSERT_EQ(run_workload_once(bc->gjf, bc->kind, 1, &e, &d, &c), 0);
+            wt[tr] = d;
+            cr[tr] = (d > 1e-6) ? (c / d) : 1.0;
+        }
+        double sig1 = 0.0, csig1 = 0.0;
+        median_and_sigma(bc->trials, wt, &base_t1[ci], &sig1);
+        median_and_sigma(bc->trials, cr, &base_cpu1[ci], &csig1);
+    }
+
+    for (int ci = 0; ci < ncases; ci++) {
+        const bench_case_t *bc = &cases[ci];
+        const double e_ref = base_e[ci];
+        double e_max = e_ref;
+        double t_opt = base_t1[ci], t_t1 = base_t1[ci], t_tmax = base_t1[ci], sig_tmax = 0.002;
+        double cpu_ratio_t1 = base_cpu1[ci], cpu_ratio_tmax = base_cpu1[ci];
         int best_t = 1;
 
         for (int li = 0; li < nlad; li++) {
             const int nt = ladder[li];
+            if (nt == 1)
+                continue;
             /* Warmup trial (eliminates cold-cache / thread-pool startup noise) */
             double ew = 0.0, dw = 0.0, cw = 0.0;
             ASSERT_EQ(run_workload_once(bc->gjf, bc->kind, nt, &ew, &dw, &cw), 0);
-            if (nt == 1)
-                e_ref = ew;
             if (nt == tmax)
                 e_max = ew;
 
@@ -235,10 +258,6 @@ static void t_resource_ladder_optimum(void) {
             if (med < t_opt) {
                 t_opt = med;
                 best_t = nt;
-            }
-            if (nt == 1) {
-                t_t1 = med;
-                cpu_ratio_t1 = cmed;
             }
             if (nt == tmax) {
                 t_tmax = med;
@@ -294,6 +313,10 @@ static void t_resource_rss_hygiene(void) {
 }
 
 int main(void) {
+    setenv("OPENBLAS_NUM_THREADS", "1", 0);
+#ifdef GDFT_HAVE_OPENBLAS
+    openblas_set_num_threads(1);
+#endif
     setvbuf(stdout, NULL, _IONBF, 0);
     t_resource_ladder_optimum();
     t_resource_rss_hygiene();
