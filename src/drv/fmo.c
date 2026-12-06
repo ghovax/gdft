@@ -7,6 +7,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /* Build and execute a genuine subsystem SCF (+ optional MP2) job for a subset of fragments,
  * with electrostatic embedding point charges from all spectator fragments. */
@@ -201,103 +204,158 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
     const int order = (opts->order >= 3) ? 3 : 2;
     const gdft_mark mark = gdft_arena_mark();
 
-    int *in_sub = gdft_take_zeros((size_t)nf * sizeof(int));
+    const int nth = (job->nthreads > 0) ? job->nthreads : 1;
     double *emb_q = gdft_take_zeros((size_t)m->natm * sizeof(double));
     double *e1_scf = gdft_take_zeros((size_t)nf * sizeof(double));
     double *e1_cor = gdft_take_zeros((size_t)nf * sizeof(double));
     double *e2_scf = gdft_take_zeros((size_t)(nf * nf) * sizeof(double));
     double *e2_cor = gdft_take_zeros((size_t)(nf * nf) * sizeof(double));
+    gdft_job thr_job = *job;
+    if (nth > 1 && nf > 1)
+        thr_job.nthreads = 1;
 
-    /* Step 1: Gas-phase monomer SCF to obtain initial Mulliken embedding charges, then 1 self-consistent EE-monomer pass */
-    for (int pass = 0; pass < 2; pass++) {
+    /* Step 1: Gas-phase monomer SCF + 2 self-consistent EE-monomer passes for converged embedding charges */
+    for (int pass = 0; pass < 3; pass++) {
         double *q_next = gdft_take_zeros((size_t)m->natm * sizeof(double));
+        int err_flag = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_flag) if (nf > 1 && nth > 1)
+#endif
         for (int I = 0; I < nf; I++) {
-            memset(in_sub, 0, (size_t)nf * sizeof(int));
-            in_sub[I] = 1;
+            if (err_flag) continue;
+            const gdft_mark tmark = gdft_arena_mark();
+            int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
+            in_loc[I] = 1;
             const double *q_use = (pass == 0) ? NULL : emb_q;
-            const int do_corr = (pass == 1) ? opts->corr_method : 0;
-            if (fmo_run_subsystem(job, m, opts->atom_frag, in_sub, 1, q_use, do_corr,
-                    &e1_scf[I], &e1_cor[I], q_next) != 0) {
-                gdft_arena_free(mark);
-                return -1;
-            }
+            const int do_corr = (pass == 2) ? opts->corr_method : 0;
+            if (fmo_run_subsystem(&thr_job, m, opts->atom_frag, in_loc, 1, q_use, do_corr,
+                    &e1_scf[I], &e1_cor[I], q_next) != 0)
+                err_flag = 1;
+            gdft_arena_free(tmark);
         }
-        if (pass == 0)
+        if (err_flag) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        if (pass < 2)
             memcpy(emb_q, q_next, (size_t)m->natm * sizeof(double));
     }
 
-    /* Step 2: Electrostatically embedded dimers (I < J) */
+    /* Step 2: Electrostatically embedded dimers (I < J) in parallel */
     double e_scf_tot = 0.0, e_cor_tot = 0.0;
     for (int I = 0; I < nf; I++) {
         e_scf_tot += e1_scf[I];
         e_cor_tot += e1_cor[I];
     }
 
-    /* Subtract overcounted charge-charge electrostatic embedding energy in EE-MBE:
-     * Each monomer I includes E_int(I, K) for all K != I; each dimer IJ includes E_int(IJ, K) for K != I, J.
-     * In EE-MBE(2), subtracting sum_{I<J} E_es(I, J) removes double-counting of monomer-spectator embedding,
-     * while each dimer correction dE_IJ = (E_IJ - E_I - E_J + E_es(I, J)) replaces classical E_es(I, J) with exact QM! */
-    for (int I = 0; I < nf; I++) {
+    const int npairs = (nf * (nf - 1)) / 2;
+    int *pair_i = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+    int *pair_j = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+    double *d2_scf = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
+    double *d2_cor = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
+    int pidx = 0;
+    for (int I = 0; I < nf; I++)
         for (int J = I + 1; J < nf; J++) {
-            const double e_es_ij = fmo_pair_es(m, opts->atom_frag, emb_q, I, J);
-            const double dist = fmo_min_frag_dist(m, opts->atom_frag, I, J);
-            if (opts->r_cut_dimer > 0.0 && dist > opts->r_cut_dimer) {
-                e2_scf[I * nf + J] = e1_scf[I] + e1_scf[J] - e_es_ij;
-                e2_cor[I * nf + J] = e1_cor[I] + e1_cor[J];
-                e_scf_tot -= e_es_ij;
-                continue;
-            }
-            memset(in_sub, 0, (size_t)nf * sizeof(int));
-            in_sub[I] = 1;
-            in_sub[J] = 1;
-            double es = 0.0, ec = 0.0;
-            if (fmo_run_subsystem(job, m, opts->atom_frag, in_sub, 2, emb_q, opts->corr_method, &es, &ec, NULL) != 0) {
-                gdft_arena_free(mark);
-                return -1;
-            }
-            e2_scf[I * nf + J] = es;
-            e2_cor[I * nf + J] = ec;
-            /* Note: E_IJ contains spectator interactions with K != I, J, whereas E_I + E_J contains
-             * spectator interactions with K != I, J PLUS E_I(J) + E_J(I) (~ 2 * E_es(I, J)).
-             * In standard EE-MBE(2), each pair (I, J) contributes:
-             *   E_EE-MBE(2) = sum_I E_I' + sum_{I<J} (E_IJ' - E_I' - E_J') - (nf - 2) * sum_{I<J} ...
-             * More cleanly: define E_tilde_I = E_I' - sum_{K != I} E_es(I, K) (wait: E_I' includes q_I * V_K),
-             * so E_EE-MBE(2) = sum_I E_I' + sum_{I<J} (E_IJ' - E_I' - E_J' + E_es(I, J))! */
-            e_scf_tot += (es - e1_scf[I] - e1_scf[J]);
-            e_cor_tot += (ec - e1_cor[I] - e1_cor[J]);
-            (void)e_es_ij;
+            pair_i[pidx] = I;
+            pair_j[pidx] = J;
+            pidx++;
         }
+    int err_dim = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_dim) if (npairs > 1 && nth > 1)
+#endif
+    for (int p = 0; p < npairs; p++) {
+        if (err_dim) continue;
+        const int I = pair_i[p], J = pair_j[p];
+        const double dist = fmo_min_frag_dist(m, opts->atom_frag, I, J);
+        if (opts->r_cut_dimer > 0.0 && dist > opts->r_cut_dimer) {
+            const double e_es_ij = fmo_pair_es(m, opts->atom_frag, emb_q, I, J);
+            e2_scf[I * nf + J] = e1_scf[I] + e1_scf[J] - e_es_ij;
+            e2_cor[I * nf + J] = e1_cor[I] + e1_cor[J];
+            d2_scf[p] = -e_es_ij;
+            d2_cor[p] = 0.0;
+            continue;
+        }
+        const gdft_mark tmark = gdft_arena_mark();
+        int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
+        in_loc[I] = 1;
+        in_loc[J] = 1;
+        double es = 0.0, ec = 0.0;
+        if (fmo_run_subsystem(&thr_job, m, opts->atom_frag, in_loc, 2, emb_q, opts->corr_method, &es, &ec, NULL) != 0) {
+            err_dim = 1;
+            gdft_arena_free(tmark);
+            continue;
+        }
+        e2_scf[I * nf + J] = es;
+        e2_cor[I * nf + J] = ec;
+        d2_scf[p] = es - e1_scf[I] - e1_scf[J];
+        d2_cor[p] = ec - e1_cor[I] - e1_cor[J];
+        gdft_arena_free(tmark);
+    }
+    if (err_dim) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int p = 0; p < npairs; p++) {
+        e_scf_tot += d2_scf[p];
+        e_cor_tot += d2_cor[p];
     }
 
-    /* Step 3: Electrostatically embedded trimers (I < J < K) for EE-MBE(3) */
+    /* Step 3: Electrostatically embedded trimers (I < J < K) for EE-MBE(3) in parallel */
     if (order >= 3 && nf >= 3) {
-        for (int I = 0; I < nf; I++) {
-            for (int J = I + 1; J < nf; J++) {
+        const int ntris = (nf * (nf - 1) * (nf - 2)) / 6;
+        int *tri_i = gdft_take((size_t)ntris * sizeof(int));
+        int *tri_j = gdft_take((size_t)ntris * sizeof(int));
+        int *tri_k = gdft_take((size_t)ntris * sizeof(int));
+        double *d3_scf_arr = gdft_take_zeros((size_t)ntris * sizeof(double));
+        double *d3_cor_arr = gdft_take_zeros((size_t)ntris * sizeof(double));
+        int tidx = 0;
+        for (int I = 0; I < nf; I++)
+            for (int J = I + 1; J < nf; J++)
                 for (int K = J + 1; K < nf; K++) {
-                    if (opts->r_cut_trimer > 0.0) {
-                        const double d1 = fmo_min_frag_dist(m, opts->atom_frag, I, J);
-                        const double d2 = fmo_min_frag_dist(m, opts->atom_frag, I, K);
-                        const double d3 = fmo_min_frag_dist(m, opts->atom_frag, J, K);
-                        if (d1 > opts->r_cut_trimer && d2 > opts->r_cut_trimer && d3 > opts->r_cut_trimer)
-                            continue;
-                    }
-                    memset(in_sub, 0, (size_t)nf * sizeof(int));
-                    in_sub[I] = 1;
-                    in_sub[J] = 1;
-                    in_sub[K] = 1;
-                    double es3 = 0.0, ec3 = 0.0;
-                    if (fmo_run_subsystem(job, m, opts->atom_frag, in_sub, 3, emb_q, opts->corr_method, &es3, &ec3, NULL) != 0) {
-                        gdft_arena_free(mark);
-                        return -1;
-                    }
-                    const double d3_scf = es3 - e2_scf[I * nf + J] - e2_scf[I * nf + K] - e2_scf[J * nf + K]
-                        + e1_scf[I] + e1_scf[J] + e1_scf[K];
-                    const double d3_cor = ec3 - e2_cor[I * nf + J] - e2_cor[I * nf + K] - e2_cor[J * nf + K]
-                        + e1_cor[I] + e1_cor[J] + e1_cor[K];
-                    e_scf_tot += d3_scf;
-                    e_cor_tot += d3_cor;
+                    tri_i[tidx] = I;
+                    tri_j[tidx] = J;
+                    tri_k[tidx] = K;
+                    tidx++;
                 }
+        int err_tri = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_tri) if (ntris > 1 && nth > 1)
+#endif
+        for (int t = 0; t < ntris; t++) {
+            if (err_tri) continue;
+            const int I = tri_i[t], J = tri_j[t], K = tri_k[t];
+            if (opts->r_cut_trimer > 0.0) {
+                const double d1 = fmo_min_frag_dist(m, opts->atom_frag, I, J);
+                const double d2 = fmo_min_frag_dist(m, opts->atom_frag, I, K);
+                const double d3 = fmo_min_frag_dist(m, opts->atom_frag, J, K);
+                if (d1 > opts->r_cut_trimer && d2 > opts->r_cut_trimer && d3 > opts->r_cut_trimer)
+                    continue;
             }
+            const gdft_mark tmark = gdft_arena_mark();
+            int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
+            in_loc[I] = 1;
+            in_loc[J] = 1;
+            in_loc[K] = 1;
+            double es3 = 0.0, ec3 = 0.0;
+            if (fmo_run_subsystem(&thr_job, m, opts->atom_frag, in_loc, 3, emb_q, opts->corr_method, &es3, &ec3, NULL) != 0) {
+                err_tri = 1;
+                gdft_arena_free(tmark);
+                continue;
+            }
+            d3_scf_arr[t] = es3 - e2_scf[I * nf + J] - e2_scf[I * nf + K] - e2_scf[J * nf + K]
+                + e1_scf[I] + e1_scf[J] + e1_scf[K];
+            d3_cor_arr[t] = ec3 - e2_cor[I * nf + J] - e2_cor[I * nf + K] - e2_cor[J * nf + K]
+                + e1_cor[I] + e1_cor[J] + e1_cor[K];
+            gdft_arena_free(tmark);
+        }
+        if (err_tri) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int t = 0; t < ntris; t++) {
+            e_scf_tot += d3_scf_arr[t];
+            e_cor_tot += d3_cor_arr[t];
         }
     }
 

@@ -60,3 +60,27 @@ int gdft_gpu_hip_available(void);
 const gdft_gpu_ops *gdft_gpu_webgpu_ops(void);
 int gdft_gpu_webgpu_available(void);
 #endif
+
+#include "gdft/gdft_hmat.h"
+
+#ifdef GDFT_GPU_METAL
+int gdft_gpu_metal_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+    void **out_handle, char *err, size_t err_cap);
+int gdft_gpu_metal_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+    char *err, size_t err_cap);
+void gdft_gpu_metal_graph_destroy(void *ctx, void *handle);
+#endif
+#ifdef GDFT_GPU_CUDA
+int gdft_gpu_cuda_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+    void **out_handle, char *err, size_t err_cap);
+int gdft_gpu_cuda_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+    char *err, size_t err_cap);
+void gdft_gpu_cuda_graph_destroy(void *ctx, void *handle);
+#endif
+#ifdef GDFT_GPU_HIP
+int gdft_gpu_hip_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+    void **out_handle, char *err, size_t err_cap);
+int gdft_gpu_hip_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+    char *err, size_t err_cap);
+void gdft_gpu_hip_graph_destroy(void *ctx, void *handle);
+#endif

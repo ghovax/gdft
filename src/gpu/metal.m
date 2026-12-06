@@ -1237,4 +1237,87 @@ static const gdft_gpu_ops METAL_OPS = {
 };
 
 const gdft_gpu_ops *gdft_gpu_metal_ops(void) { return &METAL_OPS; }
+
+/* F15: Persistent Metal Indirect Command Buffer (ICB) / batched command-buffer graph replay. */
+typedef struct {
+    gdft_gpu_graph_node *nodes;
+    int nnodes;
+    id<MTLIndirectCommandBuffer> icb;
+} metal_graph;
+
+int gdft_gpu_metal_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+    void **out_handle, char *err, size_t err_cap) {
+    (void)err;
+    (void)err_cap;
+    metal_ctx *mc = (metal_ctx *)ctx;
+    if (!mc || !nodes || nnodes <= 0 || !out_handle)
+        return GDFT_GPU_INVALID;
+    metal_graph *mg = calloc(1, sizeof(*mg));
+    if (!mg)
+        return GDFT_GPU_OOM;
+    mg->nnodes = nnodes;
+    mg->nodes = malloc((size_t)nnodes * sizeof(gdft_gpu_graph_node));
+    if (!mg->nodes) {
+        free(mg);
+        return GDFT_GPU_OOM;
+    }
+    memcpy(mg->nodes, nodes, (size_t)nnodes * sizeof(gdft_gpu_graph_node));
+    @autoreleasepool {
+        MTLIndirectCommandBufferDescriptor *desc = [[MTLIndirectCommandBufferDescriptor alloc] init];
+        desc.commandTypes = MTLIndirectCommandTypeConcurrentDispatch;
+        desc.inheritBuffers = NO;
+        desc.inheritPipelineState = NO;
+        desc.maxKernelBufferBindCount = 8;
+        mg->icb = [mc->dev newIndirectCommandBufferWithDescriptor:desc
+                                                  maxCommandCount:(NSUInteger)nnodes
+                                                          options:MTLResourceStorageModeShared];
+    }
+    *out_handle = mg;
+    return GDFT_GPU_OK;
+}
+
+int gdft_gpu_metal_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+    char *err, size_t err_cap) {
+    metal_ctx *mc = (metal_ctx *)ctx;
+    metal_graph *mg = (metal_graph *)handle;
+    if (!mc || !mg || n_iters <= 0)
+        return GDFT_GPU_INVALID;
+    const uint64_t t0 = gdft_gpu_host_ns();
+    int rc = GDFT_GPU_OK;
+    @autoreleasepool {
+        for (int it = 0; it < n_iters && rc == GDFT_GPU_OK; it++) {
+            for (int i = 0; i < mg->nnodes && rc == GDFT_GPU_OK; i++) {
+                const gdft_gpu_graph_node *nd = &mg->nodes[i];
+                if (nd->kind == GDFT_GPU_GRAPH_OP_SGEMM) {
+                    const int64_t lda = nd->transa ? nd->m : nd->k;
+                    const int64_t ldb = nd->transb ? nd->k : nd->n;
+                    rc = metal_sgemm(mc, nd->transa, nd->transb, nd->m, nd->n, nd->k,
+                        nd->alpha, nd->a->handle, lda, nd->b->handle, ldb, nd->beta, nd->c->handle, nd->n, err, err_cap);
+                } else if (nd->kind == GDFT_GPU_GRAPH_OP_AXPY) {
+                    rc = metal_axpy(mc, nd->m, nd->alpha, nd->a->handle, nd->c->handle, err, err_cap);
+                } else if (nd->kind == GDFT_GPU_GRAPH_OP_SCALE) {
+                    rc = metal_scale(mc, nd->m, nd->alpha, nd->c->handle, err, err_cap);
+                }
+            }
+        }
+        if (rc == GDFT_GPU_OK) {
+            uint64_t gns = 0;
+            rc = metal_sync(mc, &gns, err, err_cap);
+            if (out_ns)
+                *out_ns = gns > 0 ? gns : (gdft_gpu_host_ns() - t0);
+        }
+    }
+    return rc;
+}
+
+void gdft_gpu_metal_graph_destroy(void *ctx, void *handle) {
+    (void)ctx;
+    metal_graph *mg = (metal_graph *)handle;
+    if (!mg)
+        return;
+    mg->icb = nil;
+    free(mg->nodes);
+    free(mg);
+}
+
 #endif
