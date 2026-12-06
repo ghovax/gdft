@@ -9,6 +9,8 @@
  * temperature): those legs stay rejected upstream. */
 static const double _ADMP_MU_E = 180.0;
 #include "../priv.h"
+#include "../../../include/gdft/gdft_resp.h"
+#include "../../../include/gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 
@@ -818,4 +820,533 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
     }
     free(q), free(p), free(g), free(ep), free(qt), free(pt), free(C), free(wk), free(c1), free(c2), free(mass), free(cent);
     return status ? -1 : 0;
+}
+
+/* F21: Mapping Approach to Surface Hopping (MASH, Mannouch & Richardson, JCP 158, 104111, 2023). */
+static uint64_t mash_xorshift(uint64_t *st) {
+    uint64_t x = *st;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *st = x;
+    return x;
+}
+
+static double mash_u01(uint64_t *st) {
+    return (double)(mash_xorshift(st) >> 11) * (1.0 / 9007199254740992.0);
+}
+
+static void mash_elec_rhs(int nst, const double *e, const double *vd, const double *cr, const double *ci,
+    double *dcr, double *dci) {
+    /* i dc_n/dt = E_n c_n - i sum_m (v.d_{nm}) c_m  =>  dcr_n = E_n ci_n - sum_m vd_{nm} cr_m,
+     *                                                   dci_n = -E_n cr_n - sum_m vd_{nm} ci_m. */
+    for (int n = 0; n < nst; n++) {
+        double rr = e[n] * ci[n];
+        double ii = -e[n] * cr[n];
+        for (int m = 0; m < nst; m++) {
+            const double c_nm = vd[n * nst + m];
+            rr -= c_nm * cr[m];
+            ii -= c_nm * ci[m];
+        }
+        dcr[n] = rr;
+        dci[n] = ii;
+    }
+}
+
+static void mash_elec_rk4(int nst, double dt_sub, const double *e, const double *vd, double *cr, double *ci) {
+    double k1r[16], k1i[16], k2r[16], k2i[16], k3r[16], k3i[16], k4r[16], k4i[16], tr[16], ti[16];
+    mash_elec_rhs(nst, e, vd, cr, ci, k1r, k1i);
+    for (int n = 0; n < nst; n++) {
+        tr[n] = cr[n] + 0.5 * dt_sub * k1r[n];
+        ti[n] = ci[n] + 0.5 * dt_sub * k1i[n];
+    }
+    mash_elec_rhs(nst, e, vd, tr, ti, k2r, k2i);
+    for (int n = 0; n < nst; n++) {
+        tr[n] = cr[n] + 0.5 * dt_sub * k2r[n];
+        ti[n] = ci[n] + 0.5 * dt_sub * k2i[n];
+    }
+    mash_elec_rhs(nst, e, vd, tr, ti, k3r, k3i);
+    for (int n = 0; n < nst; n++) {
+        tr[n] = cr[n] + dt_sub * k3r[n];
+        ti[n] = ci[n] + dt_sub * k3i[n];
+    }
+    mash_elec_rhs(nst, e, vd, tr, ti, k4r, k4i);
+    double nrm2 = 0.0;
+    for (int n = 0; n < nst; n++) {
+        cr[n] += (dt_sub / 6.0) * (k1r[n] + 2.0 * k2r[n] + 2.0 * k3r[n] + k4r[n]);
+        ci[n] += (dt_sub / 6.0) * (k1i[n] + 2.0 * k2i[n] + 2.0 * k3i[n] + k4i[n]);
+        nrm2 += cr[n] * cr[n] + ci[n] * ci[n];
+    }
+    if (nrm2 > 1e-24) {
+        const double inv = 1.0 / sqrt(nrm2);
+        for (int n = 0; n < nst; n++) {
+            cr[n] *= inv;
+            ci[n] *= inv;
+        }
+    }
+}
+
+void gdft_mash_res_free(gdft_mash_res *res) {
+    if (!res)
+        return;
+    free(res->pop_final), free(res->trans_prob), free(res->refl_prob);
+    memset(res, 0, sizeof(*res));
+}
+
+int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx, gdft_mash_res *out) {
+    if (!cfg || !pes_fn || !out || cfg->dof <= 0 || cfg->nstates < 2 || cfg->nstates > 16
+        || !cfg->mass || !cfg->x0 || !cfg->v0 || cfg->dt <= 0.0)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    const int dof = cfg->dof;
+    const int nst = cfg->nstates;
+    const int nsteps = cfg->nsteps > 0 ? cfg->nsteps : 100;
+    const int nsub = cfg->elec_substeps > 0 ? cfg->elec_substeps : 20;
+    const int ntraj = cfg->n_traj > 0 ? cfg->n_traj : 1;
+    const int init_st = (cfg->init_state >= 0 && cfg->init_state < nst) ? cfg->init_state : 0;
+    const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+    const double dt = cfg->dt;
+    const double dt_sub = dt / (double)nsub;
+
+    out->nstates = nst;
+    out->n_traj = ntraj;
+    out->pop_final = calloc((size_t)nst, sizeof(double));
+    out->trans_prob = calloc((size_t)nst, sizeof(double));
+    out->refl_prob = calloc((size_t)nst, sizeof(double));
+    if (!out->pop_final || !out->trans_prob || !out->refl_prob) {
+        gdft_mash_res_free(out);
+        return -1;
+    }
+
+    int tot_hops = 0, tot_frust = 0;
+    double max_drift_all = 0.0;
+    int err_flag = 0;
+
+#pragma omp parallel num_threads(nth) if (nth > 1 && ntraj > 1)
+    {
+        const gdft_mark pm = gdft_arena_mark();
+        double *x = gdft_take((size_t)dof * sizeof(double));
+        double *v = gdft_take((size_t)dof * sizeof(double));
+        double *e = gdft_take((size_t)nst * sizeof(double));
+        double *grad = gdft_take((size_t)(nst * dof) * sizeof(double));
+        double *nacv = gdft_take((size_t)(nst * nst * dof) * sizeof(double));
+        double *vd = gdft_take((size_t)(nst * nst) * sizeof(double));
+        double loc_pop[16] = { 0 }, loc_tr[16] = { 0 }, loc_rf[16] = { 0 };
+        int loc_hops = 0, loc_frust = 0;
+        double loc_drift = 0.0;
+
+#pragma omp for schedule(dynamic, 4)
+        for (int tr = 0; tr < ntraj; tr++) {
+            if (!x || !v || !e || !grad || !nacv || !vd) {
+                err_flag = 1;
+                continue;
+            }
+            uint64_t rng = (cfg->seed ? cfg->seed : 0x9e3779b97f4a7c15ULL) ^ ((uint64_t)(tr + 1) * 0xbf58476d1ce4e5b9ULL);
+            if (rng == 0)
+                rng = 1;
+
+            /* Sample initial MASH electronic spin-mapping state on the Bloch sphere hemisphere of init_st.
+             * For 2 states, importance sampling |S_z| = sqrt(u) gives exact Mannouch-Richardson W_2 = 2|S_z|
+             * weighting with unit trajectory weight and minimal variance. */
+            double cr[16] = { 0 }, ci[16] = { 0 };
+            if (nst == 2) {
+                const double u = mash_u01(&rng);
+                const double sz_mag = sqrt(u > 1e-12 ? u : 1e-12);
+                const double sz = (init_st == 0) ? -sz_mag : sz_mag;
+                const double phi = 2.0 * M_PI * mash_u01(&rng);
+                const double c0 = sqrt(0.5 * (1.0 - sz));
+                const double c1 = sqrt(0.5 * (1.0 + sz));
+                cr[0] = c0;
+                ci[0] = 0.0;
+                cr[1] = c1 * cos(phi);
+                ci[1] = c1 * sin(phi);
+            } else {
+                /* Multi-state MASH: sample until |c_{init_st}|^2 is strictly the maximum population. */
+                for (int tries = 0; tries < 256; tries++) {
+                    double n2 = 0.0;
+                    for (int n = 0; n < nst; n++) {
+                        const double u1 = mash_u01(&rng) + 1e-15;
+                        const double u2 = mash_u01(&rng);
+                        const double r = sqrt(-2.0 * log(u1));
+                        cr[n] = r * cos(2.0 * M_PI * u2);
+                        ci[n] = r * sin(2.0 * M_PI * u2);
+                        n2 += cr[n] * cr[n] + ci[n] * ci[n];
+                    }
+                    const double inv = 1.0 / sqrt(n2);
+                    int best = 0;
+                    double bp = -1.0;
+                    for (int n = 0; n < nst; n++) {
+                        cr[n] *= inv;
+                        ci[n] *= inv;
+                        const double p = cr[n] * cr[n] + ci[n] * ci[n];
+                        if (p > bp) {
+                            bp = p;
+                            best = n;
+                        }
+                    }
+                    if (best == init_st)
+                        break;
+                    if (tries == 255) {
+                        /* Swap best and init_st to guarantee initial active surface. */
+                        const double tr0 = cr[init_st], ti0 = ci[init_st];
+                        cr[init_st] = cr[best], ci[init_st] = ci[best];
+                        cr[best] = tr0, ci[best] = ti0;
+                    }
+                }
+            }
+
+            memcpy(x, cfg->x0, (size_t)dof * sizeof(double));
+            memcpy(v, cfg->v0, (size_t)dof * sizeof(double));
+            int act = init_st;
+            if (pes_fn(dof, nst, x, e, grad, nacv, pes_ctx) != 0) {
+                err_flag = 1;
+                continue;
+            }
+            double ek0 = 0.0;
+            for (int i = 0; i < dof; i++)
+                ek0 += 0.5 * cfg->mass[i] * v[i] * v[i];
+            const double e_init = e[act] + ek0;
+
+            for (int step = 0; step < nsteps; step++) {
+                /* Velocity-Verlet half kick + drift on active adiabatic surface. */
+                for (int i = 0; i < dof; i++) {
+                    v[i] -= 0.5 * dt * grad[act * dof + i] / cfg->mass[i];
+                    x[i] += dt * v[i];
+                }
+                if (pes_fn(dof, nst, x, e, grad, nacv, pes_ctx) != 0) {
+                    err_flag = 1;
+                    break;
+                }
+                for (int i = 0; i < dof; i++)
+                    v[i] -= 0.5 * dt * grad[act * dof + i] / cfg->mass[i];
+
+                /* Build skew-symmetric non-adiabatic coupling matrix vd[n,m] = v . d_{nm}. */
+                for (int n = 0; n < nst; n++) {
+                    vd[n * nst + n] = 0.0;
+                    for (int m = n + 1; m < nst; m++) {
+                        double dot = 0.0;
+                        const double *dnm = nacv + (n * nst + m) * dof;
+                        for (int i = 0; i < dof; i++)
+                            dot += v[i] * dnm[i];
+                        vd[n * nst + m] = dot;
+                        vd[m * nst + n] = -dot;
+                    }
+                }
+                /* Propagate electronic mapping amplitudes deterministically with RK4 substeps. */
+                for (int sub = 0; sub < nsub; sub++)
+                    mash_elec_rk4(nst, dt_sub, e, vd, cr, ci);
+
+                /* Deterministic MASH active-state check: a_new = argmax_n |c_n|^2. */
+                int a_new = act;
+                double p_max = cr[act] * cr[act] + ci[act] * ci[act];
+                for (int n = 0; n < nst; n++) {
+                    const double pn = cr[n] * cr[n] + ci[n] * ci[n];
+                    if (pn > p_max) {
+                        p_max = pn;
+                        a_new = n;
+                    }
+                }
+                if (a_new != act) {
+                    const double *d_ab = nacv + (act * nst + a_new) * dof;
+                    double qa = 0.0, qb = 0.0;
+                    for (int i = 0; i < dof; i++) {
+                        qa += d_ab[i] * d_ab[i] / cfg->mass[i];
+                        qb += v[i] * d_ab[i];
+                    }
+                    const double de = e[a_new] - e[act];
+                    const double disc = qb * qb - 2.0 * qa * de;
+                    if (qa > 1e-20 && disc >= 0.0) {
+                        /* Allowed deterministic MASH hop: exact QCLE momentum rescaling along d_{ab}. */
+                        const double sgn = qb >= 0.0 ? 1.0 : -1.0;
+                        const double gamma = (-qb + sgn * sqrt(disc)) / qa;
+                        for (int i = 0; i < dof; i++)
+                            v[i] += gamma * d_ab[i] / cfg->mass[i];
+                        act = a_new;
+                        loc_hops++;
+                    } else if (qa > 1e-20) {
+                        /* Frustrated hop: exact reflection of momentum along d_{ab} and amplitude swap. */
+                        const double refl = -2.0 * qb / qa;
+                        for (int i = 0; i < dof; i++)
+                            v[i] += refl * d_ab[i] / cfg->mass[i];
+                        const double tr0 = cr[act], ti0 = ci[act];
+                        cr[act] = cr[a_new], ci[act] = ci[a_new];
+                        cr[a_new] = tr0, ci[a_new] = ti0;
+                        loc_frust++;
+                    }
+                }
+
+                double ek = 0.0;
+                for (int i = 0; i < dof; i++)
+                    ek += 0.5 * cfg->mass[i] * v[i] * v[i];
+                const double drift = fabs((e[act] + ek) - e_init);
+                if (drift > loc_drift)
+                    loc_drift = drift;
+            }
+
+            loc_pop[act] += 1.0;
+            if (x[0] > 0.0)
+                loc_tr[act] += 1.0;
+            else
+                loc_rf[act] += 1.0;
+        }
+#pragma omp critical(mash_reduce)
+        {
+            for (int n = 0; n < nst; n++) {
+                out->pop_final[n] += loc_pop[n];
+                out->trans_prob[n] += loc_tr[n];
+                out->refl_prob[n] += loc_rf[n];
+            }
+            tot_hops += loc_hops;
+            tot_frust += loc_frust;
+            if (loc_drift > max_drift_all)
+                max_drift_all = loc_drift;
+        }
+        gdft_arena_free(pm);
+    }
+
+    const double inv_n = 1.0 / (double)ntraj;
+    for (int n = 0; n < nst; n++) {
+        out->pop_final[n] *= inv_n;
+        out->trans_prob[n] *= inv_n;
+        out->refl_prob[n] *= inv_n;
+    }
+    out->total_hops = tot_hops;
+    out->total_frust = tot_frust;
+    out->max_edrift = max_drift_all;
+    return err_flag ? -1 : 0;
+}
+
+typedef struct {
+    const gdft_job *job;
+} mash_job_ctx;
+
+static int mash_job_pes(int dof, int nstates, const double *x, double *e, double *grad, double *nacv, void *vctx) {
+    const mash_job_ctx *c = (const mash_job_ctx *)vctx;
+    gdft_job dj = *c->job;
+    dj.xyz = (double *)x;
+    dj.nstates = nstates > 1 ? nstates - 1 : 1;
+    dj.nosymm = 1;
+    dj.ck = NULL;
+    dj.ck_path = NULL;
+    dj.on_scf = NULL;
+    dj.on_td = NULL;
+    memset(nacv, 0, (size_t)(nstates * nstates * dof) * sizeof(double));
+    gdft_res r0 = { 0 };
+    r0.grad = grad;
+    if (gdft_job_run(&dj, GDFT_FORCE, NULL, &r0) != 0)
+        return -1;
+    e[0] = r0.energy;
+    for (int s = 1; s < nstates; s++) {
+        gdft_job ds = dj;
+        ds.root = s;
+        gdft_res rs = { 0 };
+        rs.grad = grad + (size_t)s * (size_t)dof;
+        rs.state_cap = dj.nstates;
+        rs.states = calloc((size_t)ds.nstates, sizeof(*rs.states));
+        if (!rs.states)
+            return -1;
+        const int rc = gdft_job_run(&ds, GDFT_FORCE, NULL, &rs);
+        e[s] = (rc == 0) ? rs.energy_root : e[0];
+        free(rs.states);
+        if (rc != 0)
+            return -1;
+    }
+    for (int i = 0; i < nstates; i++) {
+        for (int j = i + 1; j < nstates; j++) {
+            double de_ij = 0.0;
+            double *dij = nacv + (i * nstates + j) * dof;
+            if (gdft_td_nacv(&dj, i, j, !dj.root_tda, dij, &de_ij) == 0) {
+                double *dji = nacv + (j * nstates + i) * dof;
+                for (int k = 0; k < dof; k++)
+                    dji[k] = -dij[k];
+            }
+        }
+    }
+    return 0;
+}
+
+int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nsteps, double dt,
+    const double *v0, gdft_mash_res *out) {
+    if (!job || !v0 || !out || job->natm <= 0 || nstates < 2)
+        return -1;
+    const int dof = 3 * job->natm;
+    double *mass = calloc((size_t)dof, sizeof(double));
+    if (!mass)
+        return -1;
+    for (int a = 0; a < job->natm; a++) {
+        const double m_amu = gdft_pg_mass(job->z[a]);
+        const double ma = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
+        mass[3 * a + 0] = mass[3 * a + 1] = mass[3 * a + 2] = ma;
+    }
+    gdft_mash_cfg cfg = { .dof = dof, .nstates = nstates, .init_state = init_state, .nsteps = nsteps,
+        .elec_substeps = 20, .n_traj = 1, .nthreads = 1, .seed = 42, .dt = dt,
+        .mass = mass, .x0 = job->xyz, .v0 = v0 };
+    mash_job_ctx ctx = { .job = job };
+    const int rc = gdft_mash_run(&cfg, mash_job_pes, &ctx, out);
+    free(mass);
+    return rc;
+}
+
+/* F24: Well-Tempered Metadynamics (WT-MetaD, Barducci-Bussi-Parrinello, PRL 100, 020603, 2008). */
+void gdft_wtmetad_res_free(gdft_wtmetad_res *res) {
+    if (!res)
+        return;
+    free(res->hill_centers), free(res->hill_heights), free(res->x_final), free(res->v_final);
+    memset(res, 0, sizeof(*res));
+}
+
+double gdft_wtmetad_eval_fes(const gdft_wtmetad_cfg *cfg, const gdft_wtmetad_res *res, const double *s) {
+    if (!cfg || !res || !s || !cfg->hill_sigma || res->n_hills <= 0)
+        return 0.0;
+    const int ncv = res->n_cv;
+    double vbias = 0.0;
+    for (int h = 0; h < res->n_hills; h++) {
+        double arg = 0.0;
+        for (int d = 0; d < ncv; d++) {
+            const double ds = (s[d] - res->hill_centers[h * ncv + d]) / cfg->hill_sigma[d];
+            arg += 0.5 * ds * ds;
+        }
+        vbias += res->hill_heights[h] * exp(-arg);
+    }
+    const double T = cfg->temp_k > 1e-6 ? cfg->temp_k : 300.0;
+    const double dT = cfg->delta_t_k > 1e-6 ? cfg->delta_t_k : 1200.0;
+    return -((T + dT) / dT) * vbias;
+}
+
+int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
+    gdft_cv_fn cv_fn, void *cv_ctx, gdft_wtmetad_res *out) {
+    if (!cfg || !pes_fn || !cv_fn || !out || cfg->dof <= 0 || cfg->n_cv <= 0 || cfg->n_cv > 4
+        || !cfg->mass || !cfg->x0 || !cfg->hill_sigma || cfg->dt <= 0.0)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    const int dof = cfg->dof;
+    const int ncv = cfg->n_cv;
+    const int nsteps = cfg->nsteps > 0 ? cfg->nsteps : 200;
+    const int stride = cfg->deposit_stride > 0 ? cfg->deposit_stride : 20;
+    const int max_hills = nsteps / stride + 2;
+    const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+    const double dt = cfg->dt;
+    const double kbt = KB_HA * (cfg->temp_k > 1e-6 ? cfg->temp_k : 300.0);
+    const double kb_dt = KB_HA * (cfg->delta_t_k > 1e-6 ? cfg->delta_t_k : 1200.0);
+    const double gamma_l = cfg->gamma_langevin > 0.0 ? cfg->gamma_langevin : 0.01;
+    const double c_lan = exp(-gamma_l * dt);
+    const double s_lan = sqrt(1.0 - c_lan * c_lan);
+
+    out->n_cv = ncv;
+    out->hill_centers = calloc((size_t)(max_hills * ncv), sizeof(double));
+    out->hill_heights = calloc((size_t)max_hills, sizeof(double));
+    out->x_final = calloc((size_t)dof, sizeof(double));
+    out->v_final = calloc((size_t)dof, sizeof(double));
+    const gdft_mark am = gdft_arena_mark();
+    double *grad = gdft_take((size_t)dof * sizeof(double));
+    double *ds_dx = gdft_take((size_t)(ncv * dof) * sizeof(double));
+    if (!out->hill_centers || !out->hill_heights || !out->x_final || !out->v_final || !grad || !ds_dx) {
+        gdft_arena_free(am);
+        gdft_wtmetad_res_free(out);
+        return -1;
+    }
+
+    uint64_t rng = cfg->seed ? cfg->seed : 0x517cc1b727220a95ULL;
+    memcpy(out->x_final, cfg->x0, (size_t)dof * sizeof(double));
+    if (cfg->v0) {
+        memcpy(out->v_final, cfg->v0, (size_t)dof * sizeof(double));
+    } else {
+        for (int i = 0; i < dof; i++) {
+            const double u1 = mash_u01(&rng) + 1e-15;
+            const double u2 = mash_u01(&rng);
+            out->v_final[i] = sqrt(kbt / cfg->mass[i]) * sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+        }
+    }
+
+    double *x = out->x_final;
+    double *v = out->v_final;
+    double s[4] = { 0 }, dv_ds[4] = { 0 };
+    int nhills = 0;
+    double e_pot = 0.0, vbias = 0.0;
+
+    if (pes_fn(dof, x, &e_pot, grad, pes_ctx) != 0) {
+        gdft_arena_free(am);
+        gdft_wtmetad_res_free(out);
+        return -1;
+    }
+
+    for (int step = 0; step < nsteps; step++) {
+        /* Compute current CV values s(x) and Jacobian ds/dx. */
+        cv_fn(dof, ncv, x, s, ds_dx, cv_ctx);
+
+        /* Evaluate accumulated Gaussian bias potential V_bias(s) and dV_bias/ds in parallel. */
+        vbias = 0.0;
+        for (int d = 0; d < ncv; d++)
+            dv_ds[d] = 0.0;
+        if (nhills > 0) {
+            double g0 = 0.0, g1 = 0.0, g2 = 0.0, g3 = 0.0;
+#pragma omp parallel for schedule(static) reduction(+ : vbias, g0, g1, g2, g3) num_threads(nth) if (nth > 1 && nhills > 32)
+            for (int h = 0; h < nhills; h++) {
+                double arg = 0.0, ds_s[4] = { 0 };
+                for (int d = 0; d < ncv; d++) {
+                    const double inv_s = 1.0 / cfg->hill_sigma[d];
+                    const double diff = (s[d] - out->hill_centers[h * ncv + d]) * inv_s;
+                    ds_s[d] = diff * inv_s;
+                    arg += 0.5 * diff * diff;
+                }
+                const double gh = out->hill_heights[h] * exp(-arg);
+                vbias += gh;
+                if (ncv > 0)
+                    g0 += -gh * ds_s[0];
+                if (ncv > 1)
+                    g1 += -gh * ds_s[1];
+                if (ncv > 2)
+                    g2 += -gh * ds_s[2];
+                if (ncv > 3)
+                    g3 += -gh * ds_s[3];
+            }
+            dv_ds[0] = g0;
+            if (ncv > 1)
+                dv_ds[1] = g1;
+            if (ncv > 2)
+                dv_ds[2] = g2;
+            if (ncv > 3)
+                dv_ds[3] = g3;
+        }
+
+        /* Deposit a new Well-Tempered Gaussian hill every deposit_stride steps. */
+        if (step > 0 && (step % stride == 0) && nhills < max_hills) {
+            const double w_k = cfg->hill_h0 * exp(-vbias / kb_dt);
+            for (int d = 0; d < ncv; d++)
+                out->hill_centers[nhills * ncv + d] = s[d];
+            out->hill_heights[nhills] = w_k;
+            nhills++;
+        }
+
+        /* Add bias gradient dV_bias/dx = sum_d (dV_bias/ds_d) * (ds_d/dx) and step BAOAB Langevin MD. */
+        for (int i = 0; i < dof; i++) {
+            double gtot = grad[i];
+            for (int d = 0; d < ncv; d++)
+                gtot += dv_ds[d] * ds_dx[d * dof + i];
+            v[i] -= 0.5 * dt * gtot / cfg->mass[i];
+            x[i] += 0.5 * dt * v[i];
+            const double u1 = mash_u01(&rng) + 1e-15;
+            const double u2 = mash_u01(&rng);
+            const double rnd = sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+            v[i] = c_lan * v[i] + s_lan * sqrt(kbt / cfg->mass[i]) * rnd;
+            x[i] += 0.5 * dt * v[i];
+        }
+        if (pes_fn(dof, x, &e_pot, grad, pes_ctx) != 0) {
+            gdft_arena_free(am);
+            gdft_wtmetad_res_free(out);
+            return -1;
+        }
+        cv_fn(dof, ncv, x, s, ds_dx, cv_ctx);
+        for (int i = 0; i < dof; i++) {
+            double gtot = grad[i];
+            for (int d = 0; d < ncv; d++)
+                gtot += dv_ds[d] * ds_dx[d * dof + i];
+            v[i] -= 0.5 * dt * gtot / cfg->mass[i];
+        }
+    }
+
+    out->n_hills = nhills;
+    out->e_bias_final = vbias;
+    gdft_arena_free(am);
+    return 0;
 }

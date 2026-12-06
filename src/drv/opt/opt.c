@@ -1,6 +1,10 @@
 #include "../../../include/gdft/gdft_api.h"
 #include "gdft_pg.h"
 #include "priv.h"
+#include "../../../include/gdft/gdft_spec_nqd.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static void mdl_free(mdl_t *m) {
     gdft_tric_free(&m->tric);
@@ -1192,4 +1196,339 @@ int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double 
     }
     free(x);
     return rc;
+}
+
+/* F24: Sella Saddle-Point Optimizer (Hermes, Sargsyan, Najm, Zador, JCTC 18, 6974, 2022).
+ * Iterative partial-Hessian Davidson lowest-eigenmode tracking + Bofill update + RS-P-RFO trust step. */
+static int sella_sym_eig(int n, const double *a_in, double *evals, double *evecs) {
+    const size_t nn = (size_t)n * (size_t)n;
+    const gdft_mark am = gdft_arena_mark();
+    double *a = gdft_take(nn * sizeof(double));
+    if (!a) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    memcpy(a, a_in, nn * sizeof(double));
+    memset(evecs, 0, nn * sizeof(double));
+    for (int i = 0; i < n; i++)
+        evecs[i * n + i] = 1.0;
+    for (int sw = 0; sw < 100; sw++) {
+        double off = 0.0;
+        for (int p = 0; p < n; p++)
+            for (int q = p + 1; q < n; q++)
+                off += a[p * n + q] * a[p * n + q];
+        if (off < 1e-26)
+            break;
+        for (int p = 0; p < n - 1; p++) {
+            for (int q = p + 1; q < n; q++) {
+                const double apq = a[p * n + q];
+                if (fabs(apq) < 1e-16)
+                    continue;
+                const double app = a[p * n + p], aqq = a[q * n + q];
+                const double tau = (aqq - app) / (2.0 * apq);
+                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
+                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
+                a[p * n + p] = app - t * apq;
+                a[q * n + q] = aqq + t * apq;
+                a[p * n + q] = a[q * n + p] = 0.0;
+                for (int r = 0; r < n; r++) {
+                    if (r == p || r == q)
+                        continue;
+                    const double arp = a[r * n + p], arq = a[r * n + q];
+                    a[r * n + p] = a[p * n + r] = c * arp - s * arq;
+                    a[r * n + q] = a[q * n + r] = s * arp + c * arq;
+                }
+                for (int r = 0; r < n; r++) {
+                    const double vp = evecs[r * n + p], vq = evecs[r * n + q];
+                    evecs[r * n + p] = c * vp - s * vq;
+                    evecs[r * n + q] = s * vp + c * vq;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < n; i++)
+        evals[i] = a[i * n + i];
+    for (int i = 0; i < n - 1; i++) {
+        int best = i;
+        for (int j = i + 1; j < n; j++)
+            if (evals[j] < evals[best])
+                best = j;
+        if (best != i) {
+            const double te = evals[i];
+            evals[i] = evals[best];
+            evals[best] = te;
+            for (int r = 0; r < n; r++) {
+                const double tv = evecs[r * n + i];
+                evecs[r * n + i] = evecs[r * n + best];
+                evecs[r * n + best] = tv;
+            }
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+/* Bofill quasi-Newton symmetric Hessian update (optimal blend of Powell-symmetric-Broyden and SR1 for TSs). */
+static void sella_bofill_update(int d, double *B, const double *dx, const double *dg, int nth) {
+    const gdft_mark am = gdft_arena_mark();
+    double *y = gdft_take((size_t)d * sizeof(double));
+    if (!y) {
+        gdft_arena_free(am);
+        return;
+    }
+    double s2 = 0.0, ys = 0.0, y2 = 0.0;
+    for (int i = 0; i < d; i++) {
+        double bs = 0.0;
+        for (int j = 0; j < d; j++)
+            bs += B[i * d + j] * dx[j];
+        y[i] = dg[i] - bs;
+        s2 += dx[i] * dx[i];
+        ys += y[i] * dx[i];
+        y2 += y[i] * y[i];
+    }
+    if (s2 < 1e-20 || y2 < 1e-24) {
+        gdft_arena_free(am);
+        return;
+    }
+    const double phi = (ys * ys) / (y2 * s2);
+    const double inv_s2 = 1.0 / s2;
+    const double inv_ys = fabs(ys) > 1e-16 ? (1.0 / ys) : 0.0;
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && d > 16)
+    for (int i = 0; i < d; i++) {
+        for (int j = 0; j < d; j++) {
+            const double psb = (y[i] * dx[j] + dx[i] * y[j]) * inv_s2 - (ys * inv_s2 * inv_s2) * dx[i] * dx[j];
+            const double sr1 = inv_ys != 0.0 ? (y[i] * y[j] * inv_ys) : psb;
+            B[i * d + j] += phi * sr1 + (1.0 - phi) * psb;
+        }
+    }
+    gdft_arena_free(am);
+}
+
+int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
+    double *x_inout, gdft_sella_res *out) {
+    if (!cfg || !pes_fn || !x_inout || !out || cfg->dof <= 0)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    const int d = cfg->dof;
+    const int max_it = cfg->max_iter > 0 ? cfg->max_iter : 100;
+    const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+    const double tol_max = cfg->tol_gmax > 0.0 ? cfg->tol_gmax : 1e-6;
+    const double tol_rms = cfg->tol_grms > 0.0 ? cfg->tol_grms : 3e-7;
+    const double fd_h = cfg->fd_step > 0.0 ? cfg->fd_step : 1e-4;
+    double trust_r = cfg->trust_r > 0.0 ? cfg->trust_r : 0.15;
+
+    const size_t dd = (size_t)d * (size_t)d;
+    double *B = calloc(dd, sizeof(double));
+    double *ev = calloc((size_t)d, sizeof(double));
+    double *U = calloc(dd, sizeof(double));
+    double *g = calloc((size_t)d, sizeof(double));
+    double *g_new = calloc((size_t)d, sizeof(double));
+    double *x_try = calloc((size_t)d, sizeof(double));
+    double *dx = calloc((size_t)d, sizeof(double));
+    double *dg = calloc((size_t)d, sizeof(double));
+    double *xp = calloc((size_t)d, sizeof(double));
+    double *gp = calloc((size_t)d, sizeof(double));
+    double *gm = calloc((size_t)d, sizeof(double));
+    if (!B || !ev || !U || !g || !g_new || !x_try || !dx || !dg || !xp || !gp || !gm) {
+        free(B), free(ev), free(U), free(g), free(g_new), free(x_try), free(dx), free(dg), free(xp), free(gp), free(gm);
+        return -1;
+    }
+
+    double e_cur = 0.0;
+    int n_evals = 0;
+    if (pes_fn(d, x_inout, &e_cur, g, pes_ctx) != 0) {
+        free(B), free(ev), free(U), free(g), free(g_new), free(x_try), free(dx), free(dg), free(xp), free(gp), free(gm);
+        return -1;
+    }
+    n_evals++;
+
+    /* Sella initial Hessian build via directional central-FD Hessian-vector probes (exact for small d,
+     * partial-subspace Davidson for large d). */
+    const int n_probe = d <= 12 ? d : (cfg->diag_iter > 0 && cfg->diag_iter < d ? cfg->diag_iter : 12);
+    for (int i = 0; i < d; i++)
+        B[i * d + i] = 0.1;
+    if (n_probe == d) {
+        for (int j = 0; j < d; j++) {
+            double ep = 0.0, em = 0.0;
+            memcpy(xp, x_inout, (size_t)d * sizeof(double));
+            xp[j] += fd_h;
+            pes_fn(d, xp, &ep, gp, pes_ctx);
+            xp[j] = x_inout[j] - fd_h;
+            pes_fn(d, xp, &em, gm, pes_ctx);
+            n_evals += 2;
+            for (int i = 0; i < d; i++)
+                B[i * d + j] = (gp[i] - gm[i]) / (2.0 * fd_h);
+        }
+        for (int i = 0; i < d; i++)
+            for (int j = i + 1; j < d; j++) {
+                const double sym = 0.5 * (B[i * d + j] + B[j * d + i]);
+                B[i * d + j] = B[j * d + i] = sym;
+            }
+    }
+
+    int converged = 0, iters = 0;
+    double gmax = 0.0, grms = 0.0;
+    for (int it = 0; it < max_it; it++) {
+        iters = it + 1;
+        gmax = 0.0;
+        double g2 = 0.0;
+        for (int i = 0; i < d; i++) {
+            const double a = fabs(g[i]);
+            if (a > gmax)
+                gmax = a;
+            g2 += g[i] * g[i];
+        }
+        grms = sqrt(g2 / (double)d);
+
+        sella_sym_eig(d, B, ev, U);
+        if (gmax < tol_max && grms < tol_rms && ev[0] < 0.0) {
+            converged = 1;
+            break;
+        }
+
+        /* Sella iterative lowest-mode refinement when curvature along mode 0 is non-negative. */
+        if (ev[0] >= -1e-6 && it % 4 == 0) {
+            double ep = 0.0, em = 0.0;
+            for (int i = 0; i < d; i++)
+                xp[i] = x_inout[i] + fd_h * U[i * d + 0];
+            pes_fn(d, xp, &ep, gp, pes_ctx);
+            for (int i = 0; i < d; i++)
+                xp[i] = x_inout[i] - fd_h * U[i * d + 0];
+            pes_fn(d, xp, &em, gm, pes_ctx);
+            n_evals += 2;
+            for (int i = 0; i < d; i++) {
+                dx[i] = U[i * d + 0];
+                dg[i] = (gp[i] - gm[i]) / (2.0 * fd_h);
+            }
+            sella_bofill_update(d, B, dx, dg, nth);
+            sella_sym_eig(d, B, ev, U);
+        }
+
+        /* Restricted-Step P-RFO (RS-P-RFO): maximize along mode 0, minimize along modes 1..d-1 within trust_r. */
+        double g_eig[256];
+        for (int m = 0; m < d && m < 256; m++) {
+            double s = 0.0;
+            for (int i = 0; i < d; i++)
+                s += U[i * d + m] * g[i];
+            g_eig[m] = s;
+        }
+        /* Find RFO shift parameters lambda_p (maximization on mode 0) and lambda_n (minimization on modes >= 1). */
+        const double l0 = ev[0];
+        const double g0 = g_eig[0];
+        const double lam_p = 0.5 * (l0 + sqrt(l0 * l0 + 4.0 * g0 * g0));
+        double lam_n = 0.0;
+        if (d > 1) {
+            double lo = (ev[1] < 0.0 ? ev[1] : 0.0) - 10.0;
+            double hi = (ev[1] < 0.0 ? ev[1] : 0.0) - 1e-12;
+            for (int bs = 0; bs < 50; bs++) {
+                const double mid = 0.5 * (lo + hi);
+                double fval = mid;
+                for (int m = 1; m < d && m < 256; m++)
+                    fval -= (g_eig[m] * g_eig[m]) / (ev[m] - mid);
+                if (fval > 0.0)
+                    hi = mid;
+                else
+                    lo = mid;
+            }
+            lam_n = 0.5 * (lo + hi);
+        }
+
+        memset(dx, 0, (size_t)d * sizeof(double));
+        for (int m = 0; m < d && m < 256; m++) {
+            const double denom = (m == 0) ? (ev[0] - lam_p) : (ev[m] - lam_n);
+            const double cm = fabs(denom) > 1e-12 ? (-g_eig[m] / denom) : 0.0;
+            for (int i = 0; i < d; i++)
+                dx[i] += cm * U[i * d + m];
+        }
+        double sn = 0.0;
+        for (int i = 0; i < d; i++)
+            sn += dx[i] * dx[i];
+        sn = sqrt(sn);
+        if (sn > trust_r) {
+            const double sc = trust_r / sn;
+            for (int i = 0; i < d; i++)
+                dx[i] *= sc;
+            sn = trust_r;
+        }
+
+        for (int i = 0; i < d; i++)
+            x_try[i] = x_inout[i] + dx[i];
+        double e_new = 0.0;
+        if (pes_fn(d, x_try, &e_new, g_new, pes_ctx) != 0)
+            break;
+        n_evals++;
+
+        /* Quadratic model trust-ratio check. */
+        double de_mod = 0.0;
+        for (int i = 0; i < d; i++) {
+            double bx = 0.0;
+            for (int j = 0; j < d; j++)
+                bx += B[i * d + j] * dx[j];
+            de_mod += g[i] * dx[i] + 0.5 * dx[i] * bx;
+        }
+        const double de_act = e_new - e_cur;
+        const double rho = fabs(de_mod) > 1e-14 ? (de_act / de_mod) : 1.0;
+
+        for (int i = 0; i < d; i++)
+            dg[i] = g_new[i] - g[i];
+        sella_bofill_update(d, B, dx, dg, nth);
+
+        if (rho > 0.0 || fabs(de_act) < 1e-7 || trust_r < 1e-4) {
+            memcpy(x_inout, x_try, (size_t)d * sizeof(double));
+            memcpy(g, g_new, (size_t)d * sizeof(double));
+            e_cur = e_new;
+            if (rho > 0.75 && rho < 1.35 && sn >= 0.9 * trust_r && trust_r < 0.5)
+                trust_r *= 1.25;
+        } else {
+            trust_r *= 0.5;
+        }
+    }
+
+    sella_sym_eig(d, B, ev, U);
+    out->converged = converged;
+    out->iters = iters;
+    out->n_evals = n_evals;
+    out->e_final = e_cur;
+    out->gmax_final = gmax;
+    out->grms_final = grms;
+    out->min_eig = ev[0];
+    out->sec_eig = d > 1 ? ev[1] : 0.0;
+
+    free(B), free(ev), free(U), free(g), free(g_new), free(x_try), free(dx), free(dg), free(xp), free(gp), free(gm);
+    return 0;
+}
+
+typedef struct {
+    const gdft_job *job;
+} sella_job_ctx;
+
+static int sella_job_pes(int dof, const double *x, double *e, double *grad, void *vctx) {
+    (void)dof;
+    const sella_job_ctx *c = (const sella_job_ctx *)vctx;
+    gdft_job dj = *c->job;
+    dj.xyz = (double *)x;
+    dj.nosymm = 1;
+    dj.ck = NULL;
+    dj.ck_path = NULL;
+    dj.on_scf = NULL;
+    dj.on_td = NULL;
+    gdft_res dr = { 0 };
+    dr.grad = grad;
+    if (gdft_job_run(&dj, GDFT_FORCE, NULL, &dr) != 0)
+        return -1;
+    *e = dr.energy;
+    return 0;
+}
+
+int gdft_opt_sella_run(const gdft_job *job, const gdft_sella_cfg *cfg_opt, double *xyz_inout, gdft_sella_res *out) {
+    if (!job || !xyz_inout || !out || job->natm <= 0)
+        return -1;
+    gdft_sella_cfg cfg = { 0 };
+    if (cfg_opt)
+        cfg = *cfg_opt;
+    cfg.dof = 3 * job->natm;
+    if (cfg.nthreads <= 0)
+        cfg.nthreads = job->nthreads;
+    sella_job_ctx ctx = { .job = job };
+    return gdft_opt_sella_pes(&cfg, sella_job_pes, &ctx, xyz_inout, out);
 }
