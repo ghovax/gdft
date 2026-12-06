@@ -734,27 +734,45 @@ static void item(ctx_t *restrict ctx, double *restrict mine, int64_t c, int64_t 
     const double *mixed = ctx->mixed ? ctx->mixed + c * plane + mu * size * blk : NULL;
     const double *aux_one = ctx->aux ? ctx->aux + c * plane + mu * size * blk : NULL;
     const int64_t atom_mu = ctx->fn_atoms[mu];
+    const int64_t a = c / 3, b = c % 3, ct = 3 * b + a;
+    if (same && pair && !mixed && !aux_one) {
+        /* Single cache-friendly pass over (nu, range) accumulating same, pair, and translational-invariance terms */
+        double same_tot = 0.0;
+        const int64_t nr = ctx->range_cnt;
+        for (int64_t nu = 0; nu < size; nu++) {
+            const double *restrict snu = same + nu * blk;
+            const double *restrict pnu = pair + nu * blk;
+            const double *restrict wnu = wt + nu * blk;
+            double pair_nu = 0.0;
+            for (int64_t range = 0; range < nr; range++) {
+                const int64_t atom_p = ctx->range_atoms[range];
+                const int64_t lo = ctx->range_starts[range], hi = ctx->range_stops[range];
+                const int64_t len = hi - lo;
+                const double s_val = chained_dot(snu + lo, wnu + lo, len);
+                const double p_val = chained_dot(pnu + lo, wnu + lo, len);
+                same_tot += s_val;
+                pair_nu += p_val;
+                const double m_val = -(s_val + p_val);
+                add_val(ctx, mine, atom_mu, atom_p, c, 2.0, m_val);
+                add_val(ctx, mine, atom_p, atom_mu, ct, 2.0, m_val);
+                add_val(ctx, mine, atom_p, atom_p, c, 1.0, 2.0 * s_val + p_val);
+                add_val(ctx, mine, atom_p, atom_p, ct, 1.0, p_val);
+            }
+            add_val(ctx, mine, atom_mu, ctx->fn_atoms[nu], c, 2.0, pair_nu);
+        }
+        add_val(ctx, mine, atom_mu, atom_mu, c, 2.0, same_tot);
+        return;
+    }
     if (same)
         add_val(ctx, mine, atom_mu, atom_mu, c, 2.0, chained_dot(same, wt, size * blk));
-    if (pair) /* every column, kept apart by the atom of that orbital function */
+    if (pair)
         for (int64_t nu = 0; nu < size; nu++)
             add_val(ctx, mine, atom_mu, ctx->fn_atoms[nu], c, 2.0,
                 chained_dot(pair + nu * blk, wt + nu * blk, blk));
-    const int64_t a = c / 3, b = c % 3, ct = 3 * b + a;
     for (int64_t range = 0; range < ctx->range_cnt; range++) {
         const int64_t atom_p = ctx->range_atoms[range];
         const int64_t lo = ctx->range_starts[range], hi = ctx->range_stops[range];
-        if (same && pair && !mixed && !aux_one) {
-            /* Translational invariance on symmetric weights: ip1ip2 = -(ipip1 + ipvip1),
-             * ipip2 = ipip1 + ipip1^T + ipvip1 + ipvip1_T, so one pass over (same, pair) gives all four terms. */
-            const double s_val = col_dot(same, wt, size, blk, lo, hi);
-            const double p_val = col_dot(pair, wt, size, blk, lo, hi);
-            const double m_val = -(s_val + p_val);
-            add_val(ctx, mine, atom_mu, atom_p, c, 2.0, m_val);
-            add_val(ctx, mine, atom_p, atom_mu, ct, 2.0, m_val);
-            add_val(ctx, mine, atom_p, atom_p, c, 1.0, 2.0 * s_val + p_val);
-            add_val(ctx, mine, atom_p, atom_p, ct, 1.0, p_val);
-        } else {
+        {
             if (mixed) {
                 const double val = col_dot(mixed, wt, size, blk, lo, hi);
                 add_val(ctx, mine, atom_mu, atom_p, c, 2.0, val);
@@ -785,15 +803,21 @@ int gdft_df_hess2(int64_t size, int64_t blk, int64_t atom_count, int64_t range_c
     const int64_t wid = atom_count * atom_count * COMPS;
     /* Per-thread accumulators and the reduction output come from the persistent per-thread scratch: the kernel runs
      * once per auxiliary block, so a malloc/free pair per call would be pure overhead. */
-    double *parts = scr(1, (size_t)nthreads * (size_t)wid);
+    int tuse = nthreads > 1 ? nthreads : 1;
+    const int64_t work_items = COMPS * size;
+    if (work_items * blk < 65536)
+        tuse = 1;
+    else if (tuse > (int)(work_items / 8))
+        tuse = (int)(work_items / 8) > 1 ? (int)(work_items / 8) : 1;
+    double *parts = scr(1, (size_t)tuse * (size_t)wid);
     double *tot = scr(0, wid);
     if (!parts || !tot)
         return 1;
-    ctx_t ctx = { size, blk, atom_count, range_count, nthreads, fn_atm,
+    ctx_t ctx = { size, blk, atom_count, range_count, tuse, fn_atm,
         range_atoms, range_starts, range_stops, wts, same, pair,
         mixed, aux, parts };
-    parallel_run(nthreads, wrk, &ctx);
-    reduce(tot, parts, wid, nthreads);
+    parallel_run(tuse, wrk, &ctx);
+    reduce(tot, parts, wid, tuse);
     for (int64_t e = 0; e < wid; e++)
         hess[e] += tot[e];
     return 0;
