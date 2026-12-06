@@ -181,6 +181,7 @@ typedef struct gdft_gpu_ops {
 /* Lifecycle, discovery, and telemetry */
 int gdft_gpu_available(int backend);
 int gdft_gpu_init(int backend, int device_index, gdft_gpu_dev **out_dev);
+int gdft_gpu_init_hw(int device_index, gdft_gpu_dev **out_dev);
 void gdft_gpu_shutdown(gdft_gpu_dev *dev);
 int gdft_gpu_sync(gdft_gpu_dev *dev);
 int gdft_gpu_get_info(const gdft_gpu_dev *dev, gdft_gpu_info *out_info);

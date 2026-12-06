@@ -274,8 +274,14 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     }
     mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof, .hess_upd = job->opt_hess_upd };
     gdft_pg_orb pgo = { 0 };
-    const int use_pg = (gdft_job_sym_ok(job, natm) && !job->opt_ts && !job->opt_restart && !job->opt_conical && job->nmods == 0
-        && gdft_pg_orbits(natm, job->z, xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1);
+    int use_pg = 0;
+    if (gdft_job_sym_ok(job, natm) && !job->opt_ts && !job->opt_restart && !job->opt_conical && job->nmods == 0) {
+        int *sym_z = job->ghost ? malloc((size_t)natm * sizeof(int)) : NULL;
+        if (sym_z)
+            gdft_job_sym_z(job, natm, sym_z);
+        use_pg = (gdft_pg_orbits(natm, sym_z ? sym_z : job->z, xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1);
+        free(sym_z);
+    }
     double pg_com[3] = { 0.0, 0.0, 0.0 };
     if (use_pg) {
         double mtot = 0.0;

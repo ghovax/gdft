@@ -100,8 +100,12 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
     gdft_pg_orb pgo = { 0 };
     int use_sym = 0;
     if (gdft_job_sym_ok(job, natm) && job->z && job->xyz && job->bl) {
-        if (gdft_pg_orbits(natm, job->z, job->xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1)
+        int *sym_z = job->ghost ? malloc((size_t)natm * sizeof(int)) : NULL;
+        if (sym_z)
+            gdft_job_sym_z(job, natm, sym_z);
+        if (gdft_pg_orbits(natm, sym_z ? sym_z : job->z, job->xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1)
             use_sym = 1;
+        free(sym_z);
     }
 
     gdft_job dj = *job;

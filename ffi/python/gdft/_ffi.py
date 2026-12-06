@@ -2946,6 +2946,10 @@ def _bind():
         fn = getattr(LIB_G16, "g16_block_back")
         fn.restype = None
         fn.argtypes = [ctypes.POINTER(g16_frame), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_G16 is not None and hasattr(LIB_G16, "g16_core_orbs"):
+        fn = getattr(LIB_G16, "g16_core_orbs")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_elem"):
         fn = getattr(LIB_G16, "g16_elem")
         fn.restype = ctypes.POINTER(gdft_elem)
@@ -4446,6 +4450,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_gpu_init")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(gdft_gpu_dev))]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_gpu_init_hw"):
+        fn = getattr(LIB_GDFT, "gdft_gpu_init_hw")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.POINTER(gdft_gpu_dev))]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_gpu_inv_sqrt"):
         fn = getattr(LIB_GDFT, "gdft_gpu_inv_sqrt")
         fn.restype = ctypes.c_int

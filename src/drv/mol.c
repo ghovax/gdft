@@ -15,6 +15,7 @@ void gdft_mol_free(gdft_mol *m) {
     free(m->z);
     free(m->env);
     free(m->zval);
+    free(m->sym_z);
     free(m->ecp);
     free(m->xyz_d);
     free(m->xyz_f);
@@ -46,7 +47,10 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     m->xyz_f = calloc((size_t)(3 * natm), sizeof(double));
     m->atm = calloc((size_t)(natm * ATM_SLOTS), sizeof(int));
     m->zval = calloc((size_t)natm, sizeof(int));
+    m->sym_z = calloc((size_t)natm, sizeof(int));
     m->ecp = calloc((size_t)natm, sizeof(*m->ecp));
+    if (!m->z || !m->xyz_d || !m->xyz_f || !m->atm || !m->zval || !m->sym_z || !m->ecp)
+        return -1;
 
     int total_z = 0;
     for (int a = 0; a < natm; a++) {
@@ -58,7 +62,9 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
             return -1;
         m->ecp[a] = eb->ecp;
         m->necp += eb->ecp != NULL;
-        m->zval[a] = (job->ghost && job->ghost[a]) ? 0 : (m->z[a] - (eb->ecp ? eb->ecp->ncore : 0));
+        const int is_ghost = (job->ghost && job->ghost[a]) ? 1 : 0;
+        m->zval[a] = is_ghost ? 0 : (m->z[a] - (eb->ecp ? eb->ecp->ncore : 0));
+        m->sym_z[a] = is_ghost ? (m->z[a] > 0 ? -m->z[a] : -1) : m->z[a];
         if (m->zval[a] < 0)
             return -1;
         total_z += m->zval[a];
