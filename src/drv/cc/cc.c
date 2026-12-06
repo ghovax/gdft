@@ -2051,6 +2051,65 @@ static inline void dlpno_sort3_map(int64_t a, int64_t b, int64_t c, int64_t q[3]
     }
 }
 
+#define _DLPNO_BVV_MEM_CAP   ((size_t)2048 * 1024 * 1024) /* 2.0 GiB cap for cached B_vv^p */
+#define _DLPNO_BOV_MEM_CAP   ((size_t)512 * 1024 * 1024)  /* 512 MiB cap for cached B_ov_loc^p */
+#define _DLPNO_BOO_MEM_CAP   ((size_t)128 * 1024 * 1024)  /* 128 MiB cap for cached B_oo_loc^p */
+#define _DLPNO_T1_MEM_CAP    ((size_t)1536 * 1024 * 1024) /* 1.5 GiB cap for iterative (T1) T3 buffers */
+#define _DLPNO_T1_FULL_CAP   ((size_t)512 * 1024 * 1024)  /* 512 MiB threshold for exact full (T1) */
+#define _DLPNO_T1_E_FRAC     0.96                         /* Guo et al. 2018 strong-triplet |E_(T0)| coverage */
+#define _DLPNO_T1_E_MIN      5e-7                         /* Minimum |e_t0_ijk| (Ha) for strong-triplet inclusion */
+#define _DLPNO_T1_TNO_SCALE  8.0                         /* Compact TNO cutoff multiplier for (T1)-(T0) delta */
+
+typedef struct {
+    int64_t tidx;
+    double abs_e;
+} dlpno_trip_rank;
+
+static int dlpno_trip_rank_cmp(const void *pa, const void *pb) {
+    const dlpno_trip_rank *a = (const dlpno_trip_rank *)pa;
+    const dlpno_trip_rank *b = (const dlpno_trip_rank *)pb;
+    if (a->abs_e > b->abs_e) return -1;
+    if (a->abs_e < b->abs_e) return 1;
+    return (a->tidx < b->tidx) ? -1 : (a->tidx > b->tidx ? 1 : 0);
+}
+
+/* Build B_vv(nfit, nv, nv) from AO 3-index dfb and AO->virtual matrix dt(n, nv) using active-AO sparsity. */
+static void dlpno_build_bvv_ao(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t nv,
+    const double *dfb, const double *dt, double *bvv_out,
+    int64_t *act_ao, double *d_act, double *dfb_sub, double *tmp_na) {
+    const int64_t nv2 = nv * nv;
+    int64_t n_act = 0;
+    for (int64_t mu = 0; mu < n; mu++) {
+        double n2 = 0.0;
+        const double *row = dt + mu * nv;
+        for (int64_t a = 0; a < nv; a++) n2 += row[a] * row[a];
+        if (n2 > 1e-20) act_ao[n_act++] = mu;
+    }
+    if (n_act == n) {
+        for (int64_t P0 = 0; P0 < nfit; P0 += 64) {
+            const int64_t pb = (nfit - P0) < 64 ? (nfit - P0) : 64;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pb * n, nv, n, 1.0, dfb + P0 * n * n, n, dt, nv, 0.0, tmp_na, nv);
+            for (int64_t q = 0; q < pb; q++)
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, nv, n, 1.0, dt, nv, tmp_na + q * n * nv, nv, 0.0, bvv_out + (P0 + q) * nv2, nv);
+        }
+    } else if (n_act > 0) {
+        for (int64_t r = 0; r < n_act; r++)
+            memcpy(d_act + r * nv, dt + act_ao[r] * nv, (size_t)nv * sizeof(double));
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *fp = dfb + P * n * n;
+            for (int64_t r = 0; r < n_act; r++) {
+                const double *fpr = fp + act_ao[r] * n;
+                double *dst = dfb_sub + r * n_act;
+                for (int64_t c = 0; c < n_act; c++) dst[c] = fpr[act_ao[c]];
+            }
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_act, nv, n_act, 1.0, dfb_sub, n_act, d_act, nv, 0.0, tmp_na, nv);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, nv, n_act, 1.0, d_act, nv, tmp_na, nv, 0.0, bvv_out + P * nv2, nv);
+        }
+    } else {
+        memset(bvv_out, 0, (size_t)(nfit * nv2) * sizeof(double));
+    }
+}
+
 static inline int64_t dlpno_find_triplet(const int64_t *trip_off, const int64_t *tr_k,
     int64_t o, int64_t p, int64_t q, int64_t r) {
     const int64_t pij = dlpno_pair_idx(o, p, q);
@@ -2242,11 +2301,11 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
         gdft_arena_free(dm);
     }
 
-    /* Precompute global half-transformed B_oo(nfit, o, o), B_opao(nfit, o, npao), and (for triples) B_oa(nfit, o, n) */
+    /* Precompute global half-transformed B_oo(nfit, o, o), B_opao(nfit, o, npao), and B_oa(nfit, o, n) */
     double *b_oo_all = malloc((size_t)(nfit * o2) * sizeof(double));
     double *b_opao_all = malloc((size_t)(nfit * o * npao) * sizeof(double));
-    double *b_oa_all = triples ? malloc((size_t)(nfit * o * n) * sizeof(double)) : NULL;
-    if (!b_oo_all || !b_opao_all || (triples && !b_oa_all)) {
+    double *b_oa_all = malloc((size_t)(nfit * o * n) * sizeof(double));
+    if (!b_oo_all || !b_opao_all || !b_oa_all) {
         free(b_oo_all); free(b_opao_all); free(b_oa_all);
         gdft_arena_free(amark);
         free(dip), free(ovlp);
@@ -2265,10 +2324,11 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, lmo_occ, o, tmp_no, o, 0.0, b_oo_all + P * o2, o);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, npao, n, 1.0, tmp_no, o, pao_ao, npao, 0.0, b_opao_all + P * o * npao, npao);
                 if (b_oa_all) {
-                    double *dst_oa = b_oa_all + P * o * n;
-                    for (int64_t mu = 0; mu < n; mu++)
-                        for (int64_t ii = 0; ii < o; ii++)
-                            dst_oa[ii * n + mu] = tmp_no[mu * o + ii];
+                    for (int64_t ii = 0; ii < o; ii++) {
+                        double *dst_oa = b_oa_all + (ii * nfit + P) * n;
+                        for (int64_t mu = 0; mu < n; mu++)
+                            dst_oa[mu] = tmp_no[mu * o + ii];
+                    }
                 }
             }
         }
@@ -2312,6 +2372,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 
     int64_t n_strong = 0, n_weak = 0, sum_pno = 0;
     double e_mp2_weak = 0.0, e_pno_corr = 0.0;
+    size_t bvv_mem_used = 0;
 
     /* Phase 1: Pair screening, semicanonical PNO build, and local B_vv(PNO, PAO/PNO) in OpenMP parallel */
     {
@@ -2469,7 +2530,16 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 t2_pno[pidx] = calloc((size_t)(np * np), sizeof(double));
                 r2_pno[pidx] = calloc((size_t)(np * np), sizeof(double));
                 k_pno[pidx] = malloc((size_t)(np * np) * sizeof(double));
-                bvv_pno[pidx] = malloc((size_t)(nfit * np * np) * sizeof(double));
+                const size_t bvv_need = (size_t)(nfit * np * np) * sizeof(double);
+                int cache_bvv = 0;
+#pragma omp critical(dlpno_bvv_cap)
+                {
+                    if (bvv_mem_used + bvv_need <= _DLPNO_BVV_MEM_CAP) {
+                        bvv_mem_used += bvv_need;
+                        cache_bvv = 1;
+                    }
+                }
+                bvv_pno[pidx] = cache_bvv ? malloc(bvv_need) : NULL;
                 bov_i_p[pidx] = malloc((size_t)(nfit * np) * sizeof(double));
                 bov_j_p[pidx] = malloc((size_t)(nfit * np) * sizeof(double));
 
@@ -2487,11 +2557,13 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, np, mc, 1.0, bj_loc, mc, u_pno_p[pidx], np, 0.0, bov_j_p[pidx], np);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, nfit, 1.0, bov_i_p[pidx], np, bov_j_p[pidx], np, 0.0, k_pno[pidx], np);
 
-                /* Transform B_vv(P, a, b in PNO) directly from w->dfb (ZERO PAO-space 3-index storage!) */
-                double *tmp_na = cc_tbuf_alloc(&tb, (size_t)(n * np) * sizeof(double), 0);
-                for (int64_t P = 0; P < nfit; P++) {
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, np, n, 1.0, w->dfb + P * n * n, n, d_pno_ao[pidx], np, 0.0, tmp_na, np);
-                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, n, 1.0, d_pno_ao[pidx], np, tmp_na, np, 0.0, bvv_pno[pidx] + P * np * np, np);
+                /* Transform B_vv(P, a, b in PNO) directly from w->dfb when cached within budget */
+                if (bvv_pno[pidx]) {
+                    double *tmp_na = cc_tbuf_alloc(&tb, (size_t)(n * np) * sizeof(double), 0);
+                    for (int64_t P = 0; P < nfit; P++) {
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, np, n, 1.0, w->dfb + P * n * n, n, d_pno_ao[pidx], np, 0.0, tmp_na, np);
+                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, n, 1.0, d_pno_ao[pidx], np, tmp_na, np, 0.0, bvv_pno[pidx] + P * np * np, np);
+                    }
                 }
 
                 double ep_pno = 0.0;
@@ -2545,6 +2617,8 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     double **e_kj_ac_p = gdft_take_zeros((size_t)npair * sizeof(double *));
     double **x_1st_p = gdft_take_zeros((size_t)npair * sizeof(double *));
     double **x_2nd_p = gdft_take_zeros((size_t)npair * sizeof(double *));
+    size_t boo_mem_used = 0, bov_mem_used = 0;
+    int any_stream_boo = 0;
     for (int64_t p = 0; p < npair; p++) {
         if (!pair_strong[p]) continue;
         const int64_t i = pair_i[p], j = pair_j[p];
@@ -2555,8 +2629,17 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 olist[cnt++] = k;
         no_loc_p[p] = cnt;
         occ_loc_p[p] = olist;
-        boo_loc_p[p] = malloc((size_t)(nfit * cnt * cnt) * sizeof(double));
-        bov_loc_p[p] = malloc((size_t)(nfit * cnt * n_pno[p]) * sizeof(double));
+        const size_t boo_need = (size_t)(nfit * cnt * cnt) * sizeof(double);
+        const size_t bov_need = (size_t)(nfit * cnt * n_pno[p]) * sizeof(double);
+        if (boo_mem_used + boo_need <= _DLPNO_BOO_MEM_CAP) {
+            boo_loc_p[p] = malloc(boo_need);
+            if (boo_loc_p[p]) boo_mem_used += boo_need;
+        }
+        if (!boo_loc_p[p]) any_stream_boo = 1;
+        if (bov_mem_used + bov_need <= _DLPNO_BOV_MEM_CAP) {
+            bov_loc_p[p] = malloc(bov_need);
+            if (bov_loc_p[p]) bov_mem_used += bov_need;
+        }
         e_ki_ac_p[p] = malloc((size_t)(cnt * n_pno[p] * mc_p[p]) * sizeof(double));
         e_kj_ac_p[p] = (i == j) ? NULL : malloc((size_t)(cnt * n_pno[p] * mc_p[p]) * sizeof(double));
         x_1st_p[p] = malloc((size_t)(nfit * n_pno[p]) * sizeof(double));
@@ -2564,6 +2647,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     }
     {
         const size_t p2_bytes = cc_align64((size_t)(nfit * o * npao) * sizeof(double))
+            + cc_align64((size_t)(npao * v) * sizeof(double))
             + cc_align64((size_t)(o * nfit) * sizeof(double))
             + cc_align64((size_t)(o * n * n) * sizeof(double))
             + cc_align64((size_t)(n * npao) * sizeof(double));
@@ -2579,45 +2663,49 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 const int64_t pi = pair_i[p], pj = pair_j[p];
                 const int64_t cnt = no_loc_p[p], np = n_pno[p], mc = mc_p[p], m_ij = mij_p[p];
                 const int64_t *olist = occ_loc_p[p], *dom = dom_p[p];
-                double *raw_ov = cc_tbuf_alloc(&tb, (size_t)(nfit * cnt * m_ij) * sizeof(double), 0);
-                int64_t li = 0, lj = 0;
-                for (int64_t a = 0; a < cnt; a++) {
-                    if (olist[a] == pi) li = a;
-                    if (olist[a] == pj) lj = a;
-                }
-                for (int64_t P = 0; P < nfit; P++) {
-                    const double *boo_P = b_oo_all + P * o2;
-                    double *dst_oo = boo_loc_p[p] + P * cnt * cnt;
-                    for (int64_t a = 0; a < cnt; a++)
-                        for (int64_t b = 0; b < cnt; b++)
-                            dst_oo[a * cnt + b] = boo_P[olist[a] * o + olist[b]];
-                    for (int64_t a = 0; a < cnt; a++) {
-                        const double *src_ov = b_opao_all + (P * o + olist[a]) * npao;
-                        double *dst_ov = raw_ov + (P * cnt + a) * m_ij;
-                        for (int64_t r = 0; r < m_ij; r++) dst_ov[r] = src_ov[dom[r]];
+                if (boo_loc_p[p]) {
+                    for (int64_t P = 0; P < nfit; P++) {
+                        const double *boo_P = b_oo_all + P * o2;
+                        double *dst_oo = boo_loc_p[p] + P * cnt * cnt;
+                        for (int64_t a = 0; a < cnt; a++)
+                            for (int64_t b = 0; b < cnt; b++)
+                                dst_oo[a * cnt + b] = boo_P[olist[a] * o + olist[b]];
                     }
                 }
-                double *u_mij_pno = malloc((size_t)(m_ij * np) * sizeof(double));
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_ij, np, mc, 1.0, uij_p[p], mc, u_pno_p[p], np, 0.0, u_mij_pno, np);
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * cnt, np, m_ij, 1.0, raw_ov, m_ij, u_mij_pno, np, 0.0, bov_loc_p[p], np);
-                free(u_mij_pno);
+                if (bov_loc_p[p]) {
+                    double *raw_ov = cc_tbuf_alloc(&tb, (size_t)(nfit * cnt * m_ij) * sizeof(double), 0);
+                    for (int64_t P = 0; P < nfit; P++) {
+                        for (int64_t a = 0; a < cnt; a++) {
+                            const double *src_ov = b_opao_all + (P * o + olist[a]) * npao;
+                            double *dst_ov = raw_ov + (P * cnt + a) * m_ij;
+                            for (int64_t r = 0; r < m_ij; r++) dst_ov[r] = src_ov[dom[r]];
+                        }
+                    }
+                    double *u_mij_pno = cc_tbuf_alloc(&tb, (size_t)(m_ij * np) * sizeof(double), 0);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_ij, np, mc, 1.0, uij_p[p], mc, u_pno_p[p], np, 0.0, u_mij_pno, np);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * cnt, np, m_ij, 1.0, raw_ov, m_ij, u_mij_pno, np, 0.0, bov_loc_p[p], np);
+                }
 
                 /* Precompute exact (k i | a c) and (k j | a c) with a in PNO(p), c in PAO(p) ONCE! */
                 double *b_ki_mat = cc_tbuf_alloc(&tb, (size_t)(cnt * nfit) * sizeof(double), 0);
                 double *m_ao = cc_tbuf_alloc(&tb, (size_t)(cnt * n * n) * sizeof(double), 0);
                 double *tmp_nc = cc_tbuf_alloc(&tb, (size_t)(n * mc) * sizeof(double), 0);
-                for (int64_t lk = 0; lk < cnt; lk++)
+                for (int64_t lk = 0; lk < cnt; lk++) {
+                    const int64_t ko = olist[lk];
                     for (int64_t P = 0; P < nfit; P++)
-                        b_ki_mat[lk * nfit + P] = boo_loc_p[p][(P * cnt + lk) * cnt + li];
+                        b_ki_mat[lk * nfit + P] = b_oo_all[P * o2 + ko * o + pi];
+                }
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, n * n, nfit, 1.0, b_ki_mat, nfit, w->dfb, n * n, 0.0, m_ao, n * n);
                 for (int64_t lk = 0; lk < cnt; lk++) {
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mc, n, 1.0, m_ao + lk * n * n, n, c_pao_ao_p[p], mc, 0.0, tmp_nc, mc);
                     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, mc, n, 1.0, d_pno_ao[p], np, tmp_nc, mc, 0.0, e_ki_ac_p[p] + lk * np * mc, mc);
                 }
                 if (pi != pj) {
-                    for (int64_t lk = 0; lk < cnt; lk++)
+                    for (int64_t lk = 0; lk < cnt; lk++) {
+                        const int64_t ko = olist[lk];
                         for (int64_t P = 0; P < nfit; P++)
-                            b_ki_mat[lk * nfit + P] = boo_loc_p[p][(P * cnt + lk) * cnt + lj];
+                            b_ki_mat[lk * nfit + P] = b_oo_all[P * o2 + ko * o + pj];
+                    }
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, n * n, nfit, 1.0, b_ki_mat, nfit, w->dfb, n * n, 0.0, m_ao, n * n);
                     for (int64_t lk = 0; lk < cnt; lk++) {
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mc, n, 1.0, m_ao + lk * n * n, n, c_pao_ao_p[p], mc, 0.0, tmp_nc, mc);
@@ -2631,7 +2719,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
         if (bl->set_threads && saved_bl > 0) bl->set_threads(saved_bl);
     }
     free(b_opao_all);
-    if (!triples) { free(b_oo_all); b_oo_all = NULL; }
+    if (!triples && !any_stream_boo) { free(b_oo_all); b_oo_all = NULL; }
 
     double *diis_x[CC_DIIS], *diis_e[CC_DIIS];
     for (int d = 0; d < CC_DIIS; d++) {
@@ -2718,13 +2806,16 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         for (int64_t b = 0; b < np; b++)
                             tau_p[a * np + b] = t2_pno[p][a * np + b] + t1i[a] * t1j[b];
                     double *b_k = cc_tbuf_alloc(&tb, (size_t)(nf * np) * sizeof(double), 0);
-                    double *b_l = cc_tbuf_alloc(&tb, (size_t)(nf * np) * sizeof(double), 0);
                     double *kl_mat = cc_tbuf_alloc(&tb, (size_t)np2 * sizeof(double), 0);
-                    for (int64_t q = 0; q < nf; q++) memcpy(b_l + q * np, bov_loc_p[p] + q * nov + lj * np, (size_t)np * sizeof(double));
+                    const double *b_lj = bov_j_p[p];
                     for (int64_t lk = 0; lk < no_l; lk++) {
                         const int64_t k = olist[lk];
-                        for (int64_t q = 0; q < nf; q++) memcpy(b_k + q * np, bov_loc_p[p] + q * nov + lk * np, (size_t)np * sizeof(double));
-                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, nf, 1.0, b_k, np, b_l, np, 0.0, kl_mat, np);
+                        if (bov_loc_p[p]) {
+                            for (int64_t q = 0; q < nf; q++) memcpy(b_k + q * np, bov_loc_p[p] + q * nov + lk * np, (size_t)np * sizeof(double));
+                        } else {
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nf, np, n, 1.0, b_oa_all + k * nf * n, n, d_pno_ao[p], np, 0.0, b_k, np);
+                        }
+                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, nf, 1.0, b_k, np, b_lj, np, 0.0, kl_mat, np);
                         double s = 0.0;
                         for (int64_t c = 0; c < np; c++)
                             for (int64_t d = 0; d < np; d++)
@@ -2732,11 +2823,15 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         foo_thr[k * o + pi] += s;
                     }
                     if (pi != pj) {
-                        for (int64_t q = 0; q < nf; q++) memcpy(b_l + q * np, bov_loc_p[p] + q * nov + li * np, (size_t)np * sizeof(double));
+                        const double *b_li = bov_i_p[p];
                         for (int64_t lk = 0; lk < no_l; lk++) {
                             const int64_t k = olist[lk];
-                            for (int64_t q = 0; q < nf; q++) memcpy(b_k + q * np, bov_loc_p[p] + q * nov + lk * np, (size_t)np * sizeof(double));
-                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, nf, 1.0, b_k, np, b_l, np, 0.0, kl_mat, np);
+                            if (bov_loc_p[p]) {
+                                for (int64_t q = 0; q < nf; q++) memcpy(b_k + q * np, bov_loc_p[p] + q * nov + lk * np, (size_t)np * sizeof(double));
+                            } else {
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nf, np, n, 1.0, b_oa_all + k * nf * n, n, d_pno_ao[p], np, 0.0, b_k, np);
+                            }
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, nf, 1.0, b_k, np, b_li, np, 0.0, kl_mat, np);
                             double s = 0.0;
                             for (int64_t c = 0; c < np; c++)
                                 for (int64_t d = 0; d < np; d++)
@@ -2816,6 +2911,15 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
             b += cc_align64((size_t)(np * mc) * sizeof(double)); /* e_ac */
             b += 6 * cc_align64((size_t)(nov * np) * sizeof(double)); /* w1_j, w2_j, w1_i, w2_i, w12_i, w12_j */
             b += 7 * cc_align64((size_t)(nov * np) * sizeof(double)); /* m_t1t1, m_tbd, m_t3, t_cb_j, t_bc_j, t_cb_i, t_bc_i */
+            if (!boo_loc_p[p]) b += cc_align64((size_t)(nf * no2) * sizeof(double));
+            if (!bov_loc_p[p]) b += cc_align64((size_t)(nf * nov) * sizeof(double)) + cc_align64((size_t)(nf * np) * sizeof(double));
+            if (!bvv_pno[p]) {
+                b += cc_align64((size_t)(nf * np2) * sizeof(double))
+                    + cc_align64((size_t)n * sizeof(int64_t))
+                    + cc_align64((size_t)(n * np) * sizeof(double))
+                    + cc_align64((size_t)(n * n) * sizeof(double))
+                    + cc_align64((size_t)(64 * n * np) * sizeof(double));
+            }
             if (b > max_ccsd_bytes) max_ccsd_bytes = b;
         }
         const int saved_bl_cc = bl->get_threads ? bl->get_threads() : 0;
@@ -2832,10 +2936,40 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 const int64_t np = n_pno[p], np2 = np * np, nf = nfit_p[p];
                 const int64_t no_l = no_loc_p[p], no2 = no_l * no_l, nov = no_l * np;
                 const int64_t *olist = occ_loc_p[p];
-                const double *boo = boo_loc_p[p];
-                const double *bov = bov_loc_p[p];
-                const double *bvv = bvv_pno[p];
                 const double *dp_ao = d_pno_ao[p];
+                const double *boo = boo_loc_p[p];
+                if (!boo) {
+                    double *boo_s = cc_tbuf_alloc(&tb, (size_t)(nf * no2) * sizeof(double), 0);
+                    for (int64_t P = 0; P < nf; P++) {
+                        const double *boo_P = b_oo_all + P * o2;
+                        double *dst = boo_s + P * no2;
+                        for (int64_t a = 0; a < no_l; a++)
+                            for (int64_t b = 0; b < no_l; b++)
+                                dst[a * no_l + b] = boo_P[olist[a] * o + olist[b]];
+                    }
+                    boo = boo_s;
+                }
+                const double *bov = bov_loc_p[p];
+                if (!bov) {
+                    double *bov_s = cc_tbuf_alloc(&tb, (size_t)(nf * nov) * sizeof(double), 0);
+                    double *bov_one = cc_tbuf_alloc(&tb, (size_t)(nf * np) * sizeof(double), 0);
+                    for (int64_t a = 0; a < no_l; a++) {
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nf, np, n, 1.0, b_oa_all + olist[a] * nf * n, n, dp_ao, np, 0.0, bov_one, np);
+                        for (int64_t P = 0; P < nf; P++)
+                            memcpy(bov_s + (P * no_l + a) * np, bov_one + P * np, (size_t)np * sizeof(double));
+                    }
+                    bov = bov_s;
+                }
+                const double *bvv = bvv_pno[p];
+                if (!bvv) {
+                    double *bvv_s = cc_tbuf_alloc(&tb, (size_t)(nf * np2) * sizeof(double), 0);
+                    int64_t *act_ao = cc_tbuf_alloc(&tb, (size_t)n * sizeof(int64_t), 0);
+                    double *d_act = cc_tbuf_alloc(&tb, (size_t)(n * np) * sizeof(double), 0);
+                    double *dfb_sub = cc_tbuf_alloc(&tb, (size_t)(n * n) * sizeof(double), 0);
+                    double *tmp_na = cc_tbuf_alloc(&tb, (size_t)(64 * n * np) * sizeof(double), 0);
+                    dlpno_build_bvv_ao(bl, n, nf, np, w->dfb, dp_ao, bvv_s, act_ao, d_act, dfb_sub, tmp_na);
+                    bvv = bvv_s;
+                }
                 double *r2 = r2_pno[p];
 
                 int64_t li = 0, lj = 0;
@@ -3342,10 +3476,32 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
         return -1;
     }
 
-    /* 4. Merged triplet TNOs D^{ijk} and iterative (T1) triples on strong triplets (OpenMP + BLAS-3) */
+    /* Free all CCSD-only pair tensors before Triples so CCSD and (T1) memory never overlap */
+    for (int64_t p = 0; p < npair; p++) {
+        free(dom_p[p]); dom_p[p] = NULL;
+        free(uij_p[p]); uij_p[p] = NULL;
+        free(c_pao_ao_p[p]); c_pao_ao_p[p] = NULL;
+        free(u_pno_p[p]); u_pno_p[p] = NULL;
+        free(r2_pno[p]); r2_pno[p] = NULL;
+        free(k_pno[p]); k_pno[p] = NULL;
+        free(bvv_pno[p]); bvv_pno[p] = NULL;
+        free(bov_i_p[p]); bov_i_p[p] = NULL;
+        free(bov_j_p[p]); bov_j_p[p] = NULL;
+        free(boo_loc_p[p]); boo_loc_p[p] = NULL;
+        free(bov_loc_p[p]); bov_loc_p[p] = NULL;
+        free(e_ki_ac_p[p]); e_ki_ac_p[p] = NULL;
+        free(e_kj_ac_p[p]); e_kj_ac_p[p] = NULL;
+        free(x_1st_p[p]); x_1st_p[p] = NULL;
+        free(x_2nd_p[p]); x_2nd_p[p] = NULL;
+    }
+
+    /* Release CCSD per-thread scratch buffers before Triples */
+#pragma omp parallel num_threads(nth) if (nth > 1)
+    { gdft_scr_release(); }
+
+    /* 4. Two-tier strong/weak triplet DLPNO-CCSD(T1) (Guo, Riplinger, Becker, Liakos & Neese, JCP 148, 011101) */
     double e_triples = 0.0;
     if (triples && conv_ok) {
-        /* Virtual Fock matrix in AO basis: F_vir_ao = (S C_vir) diag(eps_v) (S C_vir)^T */
         const gdft_mark tmark = gdft_arena_mark();
         double *w_nv = gdft_take((size_t)(n * v) * sizeof(double));
         double *w_nve = gdft_take((size_t)(n * v) * sizeof(double));
@@ -3358,9 +3514,11 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 
         /* Precompute converged CCSD pair density D^{pq}_pno for each strong pair */
         double **d_pair_pno = gdft_take_zeros((size_t)npair * sizeof(double *));
+        int64_t max_pno_all = 1;
         for (int64_t p = 0; p < npair; p++) {
             if (!pair_strong[p]) continue;
             const int64_t np = n_pno[p], np2 = np * np;
+            if (np > max_pno_all) max_pno_all = np;
             const double dsc = (pair_i[p] == pair_j[p]) ? 1.0 : 2.0;
             d_pair_pno[p] = gdft_take((size_t)np2 * sizeof(double));
             const gdft_mark pm = gdft_arena_mark();
@@ -3419,28 +3577,26 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
             }
 
             int64_t *n_tno = gdft_take_zeros((size_t)ntrip * sizeof(int64_t));
-            double **d_tno_ao = gdft_take_zeros((size_t)ntrip * sizeof(double *));
-            double **sd_tno_ao = gdft_take_zeros((size_t)ntrip * sizeof(double *));
-            double **eps_tno = gdft_take_zeros((size_t)ntrip * sizeof(double *));
-            double **t0_trip = gdft_take_zeros((size_t)ntrip * sizeof(double *));
-            double **t1_trip = gdft_take_zeros((size_t)ntrip * sizeof(double *));
-            double **ov_trip = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+            int64_t *n_tno_t1 = gdft_take_zeros((size_t)ntrip * sizeof(int64_t));
+            double *e_t0_trip = gdft_take_zeros((size_t)ntrip * sizeof(double));
 
-            /* Pass 1a: Build merged semicanonical triplet TNOs D^{ijk} (OpenMP parallel) */
+            const size_t p1a_bytes =
+                5 * cc_align64((size_t)(n * max_mtot) * sizeof(double)) /* M, SM, C_orth, C_raw, dt */
+                + 8 * cc_align64((size_t)(max_mtot * max_mtot) * sizeof(double)) /* S_M, S_orig, X, D_orth, tmp1, tmp2, U_tno, F_tno */
+                + 3 * cc_align64((size_t)max_mtot * sizeof(double)); /* ws, occ_t, ep_t */
+
+            /* Pass 1: Single streamed semicanonical (T0) pass over ALL triplets with ZERO persistent T3 storage */
+            double e_t0 = 0.0;
             {
-                const size_t p1a_bytes =
-                    4 * cc_align64((size_t)(n * max_mtot) * sizeof(double)) /* M, SM, C_orth, C_raw */
-                    + 8 * cc_align64((size_t)(max_mtot * max_mtot) * sizeof(double)) /* S_M, S_orig, X, D_orth, tmp1, tmp2, U_tno, F_tno */
-                    + 3 * cc_align64((size_t)max_mtot * sizeof(double)); /* ws, occ_t, ep_t */
                 const int saved_bl_t = bl->get_threads ? bl->get_threads() : 0;
                 if (bl->set_threads && nth > 1 && ntrip >= 2) bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && ntrip >= 2)
+#pragma omp parallel num_threads(nth) reduction(+ : e_t0) if (nth > 1 && ntrip >= 2)
                 {
-                    uint8_t *tmem = gdft_scr(0, p1a_bytes);
+                    uint8_t *tmem_a = gdft_scr(0, p1a_bytes);
 #pragma omp for schedule(dynamic, 1)
                     for (int64_t tidx = 0; tidx < ntrip; tidx++) {
-                        if (!tmem) continue;
-                        cc_tbuf tb = { tmem, 0, p1a_bytes };
+                        if (!tmem_a) continue;
+                        cc_tbuf tba = { tmem_a, 0, p1a_bytes };
                         const int64_t i = tr_i[tidx], j = tr_j[tidx], k = tr_k[tidx];
                         const int64_t pij = dlpno_pair_idx(o, i, j);
                         const int64_t pik = dlpno_pair_idx(o, i, k);
@@ -3467,8 +3623,8 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             offs[m] = m_tot;
                             m_tot += n_pno[plist[m]];
                         }
-                        double *M = cc_tbuf_alloc(&tb, (size_t)(n * m_tot) * sizeof(double), 0);
-                        double *SM = cc_tbuf_alloc(&tb, (size_t)(n * m_tot) * sizeof(double), 0);
+                        double *M = cc_tbuf_alloc(&tba, (size_t)(n * m_tot) * sizeof(double), 0);
+                        double *SM = cc_tbuf_alloc(&tba, (size_t)(n * m_tot) * sizeof(double), 0);
                         for (int m = 0; m < np_src; m++) {
                             const int64_t pm = plist[m], npm = n_pno[pm], off = offs[m];
                             const double *dp = d_pno_ao[pm], *sdp = s_d_pno[pm];
@@ -3477,19 +3633,19 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                                 memcpy(SM + mu * m_tot + off, sdp + mu * npm, (size_t)npm * sizeof(double));
                             }
                         }
-                        double *S_M = cc_tbuf_alloc(&tb, (size_t)(m_tot * m_tot) * sizeof(double), 0);
-                        double *S_orig = cc_tbuf_alloc(&tb, (size_t)(m_tot * m_tot) * sizeof(double), 0);
+                        double *S_M = cc_tbuf_alloc(&tba, (size_t)(m_tot * m_tot) * sizeof(double), 0);
+                        double *S_orig = cc_tbuf_alloc(&tba, (size_t)(m_tot * m_tot) * sizeof(double), 0);
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_tot, m_tot, n, 1.0, M, m_tot, SM, m_tot, 0.0, S_M, m_tot);
                         for (int64_t r = 0; r < m_tot; r++)
                             for (int64_t c = r + 1; c < m_tot; c++)
                                 S_M[r * m_tot + c] = S_M[c * m_tot + r] = 0.5 * (S_M[r * m_tot + c] + S_M[c * m_tot + r]);
                         memcpy(S_orig, S_M, (size_t)(m_tot * m_tot) * sizeof(double));
-                        double *ws = cc_tbuf_alloc(&tb, (size_t)m_tot * sizeof(double), 0);
+                        double *ws = cc_tbuf_alloc(&tba, (size_t)m_tot * sizeof(double), 0);
                         if (gdft_eigh(bl, m_tot, S_M, ws) != 0) continue;
                         int64_t m_orth = 0;
                         for (int64_t a = 0; a < m_tot; a++) if (ws[a] >= 1e-8) m_orth++;
                         if (m_orth <= 0) continue;
-                        double *X = cc_tbuf_alloc(&tb, (size_t)(m_tot * m_orth) * sizeof(double), 0);
+                        double *X = cc_tbuf_alloc(&tba, (size_t)(m_tot * m_orth) * sizeof(double), 0);
                         int64_t col = 0;
                         for (int64_t a = 0; a < m_tot; a++) {
                             if (ws[a] < 1e-8) continue;
@@ -3497,15 +3653,14 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             for (int64_t r = 0; r < m_tot; r++) X[r * m_orth + col] = S_M[a * m_tot + r] * invs;
                             col++;
                         }
-                        double *C_orth = cc_tbuf_alloc(&tb, (size_t)(n * m_orth) * sizeof(double), 0);
+                        double *C_orth = cc_tbuf_alloc(&tba, (size_t)(n * m_orth) * sizeof(double), 0);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m_orth, m_tot, 1.0, M, m_tot, X, m_orth, 0.0, C_orth, m_orth);
 
-                        double *D_orth = cc_tbuf_alloc(&tb, (size_t)(m_orth * m_orth) * sizeof(double), 1);
-                        double *tmp1 = cc_tbuf_alloc(&tb, (size_t)(m_orth * max_mtot) * sizeof(double), 0);
-                        double *tmp2 = cc_tbuf_alloc(&tb, (size_t)(m_orth * max_mtot) * sizeof(double), 0);
+                        double *D_orth = cc_tbuf_alloc(&tba, (size_t)(m_orth * m_orth) * sizeof(double), 1);
+                        double *tmp1 = cc_tbuf_alloc(&tba, (size_t)(m_orth * max_mtot) * sizeof(double), 0);
+                        double *tmp2 = cc_tbuf_alloc(&tba, (size_t)(m_orth * max_mtot) * sizeof(double), 0);
                         for (int m = 0; m < np_src; m++) {
                             const int64_t pm = plist[m], npm = n_pno[pm], off = offs[m];
-                            /* O_m = X^T * S_orig[:, off:off+npm] */
                             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_orth, npm, m_tot, 1.0, X, m_orth, S_orig + off, m_tot, 0.0, tmp1, npm);
                             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_orth, npm, npm, 1.0, tmp1, npm, d_pair_pno[pm], npm, 0.0, tmp2, npm);
                             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m_orth, m_orth, npm, wlist[m], tmp2, npm, tmp1, npm, 1.0, D_orth, m_orth);
@@ -3513,96 +3668,71 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         for (int64_t r = 0; r < m_orth; r++)
                             for (int64_t c = r + 1; c < m_orth; c++)
                                 D_orth[r * m_orth + c] = D_orth[c * m_orth + r] = 0.5 * (D_orth[r * m_orth + c] + D_orth[c * m_orth + r]);
-                        double *occ_t = cc_tbuf_alloc(&tb, (size_t)m_orth * sizeof(double), 0);
+                        double *occ_t = cc_tbuf_alloc(&tba, (size_t)m_orth * sizeof(double), 0);
                         if (gdft_eigh(bl, m_orth, D_orth, occ_t) != 0) continue;
 
                         double min_ep = fabs(ep_pair[pij]);
                         if (fabs(ep_pair[pik]) < min_ep) min_ep = fabs(ep_pair[pik]);
                         if (fabs(ep_pair[pjk]) < min_ep) min_ep = fabs(ep_pair[pjk]);
                         const double tno_cut = (tcut_tno <= 0.0) ? 0.0 : (min_ep < 2e-4 ? (3.0 * tcut_tno) : tcut_tno);
-                        int64_t nt = 0;
+                        const double tno_cut_t1 = (tcut_tno <= 0.0) ? 0.0 : (_DLPNO_T1_TNO_SCALE * tno_cut);
+                        int64_t nt = 0, nt_c = 0;
                         if (tno_cut <= 0.0) {
                             nt = m_orth;
+                            nt_c = m_orth;
                         } else {
-                            for (int64_t a = 0; a < m_orth; a++) if (occ_t[a] >= tno_cut) nt++;
+                            for (int64_t a = 0; a < m_orth; a++) {
+                                if (occ_t[a] >= tno_cut) nt++;
+                                if (occ_t[a] >= tno_cut_t1) nt_c++;
+                            }
                             if (nt <= 0) nt = 1;
+                            if (nt_c <= 0) nt_c = 1;
+                            if (nt_c > nt) nt_c = nt;
                         }
-                        double *U_tno = cc_tbuf_alloc(&tb, (size_t)(m_orth * nt) * sizeof(double), 0);
+                        n_tno_t1[tidx] = nt_c;
+                        double *U_tno = cc_tbuf_alloc(&tba, (size_t)(m_orth * nt) * sizeof(double), 0);
                         int64_t kp = 0;
                         for (int64_t a = m_orth - 1; a >= 0 && kp < nt; a--) {
                             for (int64_t r = 0; r < m_orth; r++) U_tno[r * nt + kp] = D_orth[a * m_orth + r];
                             kp++;
                         }
-                        double *C_raw = cc_tbuf_alloc(&tb, (size_t)(n * nt) * sizeof(double), 0);
+                        double *C_raw = cc_tbuf_alloc(&tba, (size_t)(n * nt) * sizeof(double), 0);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nt, m_orth, 1.0, C_orth, m_orth, U_tno, nt, 0.0, C_raw, nt);
 
-                        /* Semicanonicalize TNOs with f_vir_ao */
-                        double *F_tno = cc_tbuf_alloc(&tb, (size_t)(nt * nt) * sizeof(double), 0);
-                        double *ep_t = cc_tbuf_alloc(&tb, (size_t)nt * sizeof(double), 0);
-                        /* Reuse M as (n x nt) scratch for f_vir_ao * C_raw */
+                        double *F_tno = cc_tbuf_alloc(&tba, (size_t)(nt * nt) * sizeof(double), 0);
+                        double *ept = cc_tbuf_alloc(&tba, (size_t)nt * sizeof(double), 0);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nt, n, 1.0, f_vir_ao, n, C_raw, nt, 0.0, M, nt);
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, n, 1.0, C_raw, nt, M, nt, 0.0, F_tno, nt);
                         for (int64_t r = 0; r < nt; r++)
                             for (int64_t c = r + 1; c < nt; c++)
                                 F_tno[r * nt + c] = F_tno[c * nt + r] = 0.5 * (F_tno[r * nt + c] + F_tno[c * nt + r]);
-                        if (gdft_eigh(bl, nt, F_tno, ep_t) != 0) continue;
+                        if (gdft_eigh(bl, nt, F_tno, ept) != 0) continue;
 
-                        d_tno_ao[tidx] = malloc((size_t)(n * nt) * sizeof(double));
-                        sd_tno_ao[tidx] = malloc((size_t)(n * nt) * sizeof(double));
-                        eps_tno[tidx] = malloc((size_t)nt * sizeof(double));
-                        if (!d_tno_ao[tidx] || !sd_tno_ao[tidx] || !eps_tno[tidx]) {
-                            free(d_tno_ao[tidx]); d_tno_ao[tidx] = NULL;
-                            free(sd_tno_ao[tidx]); sd_tno_ao[tidx] = NULL;
-                            free(eps_tno[tidx]); eps_tno[tidx] = NULL;
-                            continue;
-                        }
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, nt, nt, 1.0, C_raw, nt, F_tno, nt, 0.0, d_tno_ao[tidx], nt);
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nt, n, 1.0, ovlp, n, d_tno_ao[tidx], nt, 0.0, sd_tno_ao[tidx], nt);
-                        memcpy(eps_tno[tidx], ep_t, (size_t)nt * sizeof(double));
+                        double *dt = cc_tbuf_alloc(&tba, (size_t)(n * nt) * sizeof(double), 0);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, nt, nt, 1.0, C_raw, nt, F_tno, nt, 0.0, dt, nt);
                         n_tno[tidx] = nt;
-                    }
-                }
-                if (bl->set_threads && saved_bl_t > 0) bl->set_threads(saved_bl_t);
-            }
 
-            int64_t max_nt = 1, max_pno_all = 1;
-            for (int64_t tidx = 0; tidx < ntrip; tidx++)
-                if (n_tno[tidx] > max_nt) max_nt = n_tno[tidx];
-            for (int64_t p = 0; p < npair; p++)
-                if (pair_strong[p] && n_pno[p] > max_pno_all) max_pno_all = n_pno[p];
-
-            /* Pass 1b: Compute W3, T0, and E_(T0) in merged triplet TNOs D^{ijk} (OpenMP + BLAS-3) */
-            double e_t0 = 0.0;
-            {
-                const int64_t mnt2 = max_nt * max_nt, mnt3 = mnt2 * max_nt;
-                const int64_t mp_max = max_pno_all > max_nt ? max_pno_all : max_nt;
-                const size_t p1b_bytes =
-                    cc_align64((size_t)o * sizeof(int64_t)) /* olist_t */
-                    + cc_align64((size_t)n * sizeof(int64_t)) /* act_ao */
-                    + cc_align64((size_t)(3 * o * mnt2) * sizeof(double)) /* t2_ijk_l */
-                    + 2 * cc_align64((size_t)(max_nt * mp_max) * sizeof(double)) /* s_pq, tmp_p */
-                    + 3 * cc_align64((size_t)(nfit * max_nt) * sizeof(double)) /* bov_i, bov_j, bov_k */
-                    + cc_align64((size_t)(nfit * mnt2) * sizeof(double)) /* bvv_t */
-                    + cc_align64((size_t)(n * max_nt) * sizeof(double)) /* d_act */
-                    + cc_align64((size_t)(64 * n * max_nt) * sizeof(double)) /* tmp_na (batched 64) */
-                    + cc_align64((size_t)(n * n) * sizeof(double)) /* dfb_sub */
-                    + 3 * cc_align64((size_t)(nfit * o) * sizeof(double)) /* boo_li, boo_lj, boo_lk */
-                    + 6 * cc_align64((size_t)(o * max_nt) * sizeof(double)) /* o_jk..o_ji */
-                    + 5 * cc_align64((size_t)mnt3 * sizeof(double)); /* ek_i, ek_j, ek_k, w3, tmp_abc */
-                const int saved_bl_t = bl->get_threads ? bl->get_threads() : 0;
-                if (bl->set_threads && nth > 1 && ntrip >= 2) bl->set_threads(1);
-#pragma omp parallel num_threads(nth) reduction(+ : e_t0) if (nth > 1 && ntrip >= 2)
-                {
-                    uint8_t *tmem = gdft_scr(0, p1b_bytes);
-#pragma omp for schedule(dynamic, 1)
-                    for (int64_t tidx = 0; tidx < ntrip; tidx++) {
-                        const int64_t nt = n_tno[tidx];
-                        if (nt <= 0 || !tmem) continue;
-                        cc_tbuf tb = { tmem, 0, p1b_bytes };
-                        const int64_t i = tr_i[tidx], j = tr_j[tidx], k = tr_k[tidx];
+                        /* Streamed W3, T0, and E_(T0) in slot 1 sized strictly to this triplet's nt */
                         const int64_t nt2 = nt * nt, nt3 = nt2 * nt;
-                        const double *dt = d_tno_ao[tidx];
-                        const double *ept = eps_tno[tidx];
+                        const int64_t mp_max = max_pno_all > nt ? max_pno_all : nt;
+                        const size_t p1b_bytes =
+                            cc_align64((size_t)o * sizeof(int64_t))
+                            + cc_align64((size_t)n * sizeof(int64_t))
+                            + cc_align64((size_t)(3 * nt) * sizeof(double))
+                            + cc_align64((size_t)(3 * nt2) * sizeof(double))
+                            + cc_align64((size_t)(3 * o * nt2) * sizeof(double))
+                            + 2 * cc_align64((size_t)(nt * mp_max) * sizeof(double))
+                            + 3 * cc_align64((size_t)(nfit * nt) * sizeof(double))
+                            + cc_align64((size_t)(nfit * nt2) * sizeof(double))
+                            + cc_align64((size_t)(n * nt) * sizeof(double))
+                            + cc_align64((size_t)(64 * n * nt) * sizeof(double))
+                            + cc_align64((size_t)(n * n) * sizeof(double))
+                            + 3 * cc_align64((size_t)(nfit * o) * sizeof(double))
+                            + 6 * cc_align64((size_t)(o * nt) * sizeof(double))
+                            + 6 * cc_align64((size_t)nt3 * sizeof(double));
+                        uint8_t *tmem_b = gdft_scr(1, p1b_bytes);
+                        if (!tmem_b) continue;
+                        cc_tbuf tb = { tmem_b, 0, p1b_bytes };
 
                         int64_t *olist_t = cc_tbuf_alloc(&tb, (size_t)o * sizeof(int64_t), 0);
                         int64_t no_t = 0, li = 0, lj = 0, lk = 0;
@@ -3617,39 +3747,32 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             }
                         }
 
-                        t0_trip[tidx] = malloc((size_t)nt3 * sizeof(double));
-                        t1_trip[tidx] = calloc((size_t)(3 * nt), sizeof(double));
-                        ov_trip[tidx] = malloc((size_t)(3 * nt2) * sizeof(double));
-                        if (!t0_trip[tidx] || !t1_trip[tidx] || !ov_trip[tidx]) continue;
-                        double *t1_i = t1_trip[tidx];
-                        double *t1_j = t1_trip[tidx] + nt;
-                        double *t1_k = t1_trip[tidx] + 2 * nt;
-                        double *ov_jk = ov_trip[tidx];
-                        double *ov_ik = ov_trip[tidx] + nt2;
-                        double *ov_ij = ov_trip[tidx] + 2 * nt2;
-
+                        double *t1_loc = cc_tbuf_alloc(&tb, (size_t)(3 * nt) * sizeof(double), 1);
+                        double *ov_loc = cc_tbuf_alloc(&tb, (size_t)(3 * nt2) * sizeof(double), 0);
+                        double *t1_i = t1_loc, *t1_j = t1_loc + nt, *t1_k = t1_loc + 2 * nt;
+                        double *ov_jk = ov_loc, *ov_ik = ov_loc + nt2, *ov_ij = ov_loc + 2 * nt2;
                         double *t2_3 = cc_tbuf_alloc(&tb, (size_t)(3 * no_t * nt2) * sizeof(double), 1);
                         double *s_pq = cc_tbuf_alloc(&tb, (size_t)(nt * mp_max) * sizeof(double), 0);
                         double *tmp_p = cc_tbuf_alloc(&tb, (size_t)(nt * mp_max) * sizeof(double), 0);
 
                         const int64_t ijk[3] = { i, j, k };
                         double *t1_dst[3] = { t1_i, t1_j, t1_k };
-                        for (int s = 0; s < 3; s++) {
-                            const int64_t m = ijk[s];
-                            const int64_t pmm = dlpno_pair_idx(o, m, m);
-                            if (t1_pno[m]) {
+                        for (int s_id = 0; s_id < 3; s_id++) {
+                            const int64_t m_o = ijk[s_id];
+                            const int64_t pmm = dlpno_pair_idx(o, m_o, m_o);
+                            if (t1_pno[m_o]) {
                                 const int64_t npm = n_pno[pmm];
                                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, npm, n, 1.0, dt, nt, s_d_pno[pmm], npm, 0.0, s_pq, npm);
-                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, 1, npm, 1.0, s_pq, npm, t1_pno[m], 1, 0.0, t1_dst[s], 1);
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, 1, npm, 1.0, s_pq, npm, t1_pno[m_o], 1, 0.0, t1_dst[s_id], 1);
                             }
                             for (int64_t ll = 0; ll < no_t; ll++) {
                                 const int64_t l = olist_t[ll];
-                                const int64_t pml = dlpno_pair_idx(o, m, l);
+                                const int64_t pml = dlpno_pair_idx(o, m_o, l);
                                 if (!pair_strong[pml]) continue;
                                 const int64_t nml = n_pno[pml];
-                                double *dst = t2_3 + (s * no_t + ll) * nt2;
+                                double *dst = t2_3 + (s_id * no_t + ll) * nt2;
                                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nml, n, 1.0, dt, nt, s_d_pno[pml], nml, 0.0, s_pq, nml);
-                                if (m <= l)
+                                if (m_o <= l)
                                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nml, nml, 1.0, s_pq, nml, t2_pno[pml], nml, 0.0, tmp_p, nml);
                                 else
                                     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nt, nml, nml, 1.0, s_pq, nml, t2_pno[pml], nml, 0.0, tmp_p, nml);
@@ -3657,62 +3780,26 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             }
                         }
 
-                        /* Build bov_i, bov_j, bov_k (nfit x nt) from b_oa_all */
                         double *bov_i = cc_tbuf_alloc(&tb, (size_t)(nfit * nt) * sizeof(double), 0);
                         double *bov_j = cc_tbuf_alloc(&tb, (size_t)(nfit * nt) * sizeof(double), 0);
                         double *bov_k = cc_tbuf_alloc(&tb, (size_t)(nfit * nt) * sizeof(double), 0);
                         double *tmp_na = cc_tbuf_alloc(&tb, (size_t)(64 * n * nt) * sizeof(double), 0);
-                        for (int64_t P = 0; P < nfit; P++) {
-                            const double *boa_P = b_oa_all + P * o * n;
-                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, nt, n, 1.0, boa_P + i * n, n, dt, nt, 0.0, bov_i + P * nt, nt);
-                            if (j == i) memcpy(bov_j + P * nt, bov_i + P * nt, (size_t)nt * sizeof(double));
-                            else bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, nt, n, 1.0, boa_P + j * n, n, dt, nt, 0.0, bov_j + P * nt, nt);
-                            if (k == j) memcpy(bov_k + P * nt, bov_j + P * nt, (size_t)nt * sizeof(double));
-                            else bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, nt, n, 1.0, boa_P + k * n, n, dt, nt, 0.0, bov_k + P * nt, nt);
-                        }
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nt, n, 1.0, b_oa_all + i * nfit * n, n, dt, nt, 0.0, bov_i, nt);
+                        if (j == i) memcpy(bov_j, bov_i, (size_t)(nfit * nt) * sizeof(double));
+                        else bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nt, n, 1.0, b_oa_all + j * nfit * n, n, dt, nt, 0.0, bov_j, nt);
+                        if (k == j) memcpy(bov_k, bov_j, (size_t)(nfit * nt) * sizeof(double));
+                        else bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nt, n, 1.0, b_oa_all + k * nfit * n, n, dt, nt, 0.0, bov_k, nt);
 
-                        /* ov_jk, ov_ik, ov_ij (nt x nt) */
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, nfit, 1.0, bov_j, nt, bov_k, nt, 0.0, ov_jk, nt);
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, nfit, 1.0, bov_i, nt, bov_k, nt, 0.0, ov_ik, nt);
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, nfit, 1.0, bov_i, nt, bov_j, nt, 0.0, ov_ij, nt);
 
-                        /* Build bvv_t (nfit x nt x nt) with active-AO screening for linear scaling */
                         int64_t *act_ao = cc_tbuf_alloc(&tb, (size_t)n * sizeof(int64_t), 0);
-                        int64_t n_act = 0;
-                        for (int64_t mu = 0; mu < n; mu++) {
-                            double n2 = 0.0;
-                            const double *row = dt + mu * nt;
-                            for (int64_t a = 0; a < nt; a++) n2 += row[a] * row[a];
-                            if (n2 > 1e-20) act_ao[n_act++] = mu;
-                        }
+                        double *d_act = cc_tbuf_alloc(&tb, (size_t)(n * nt) * sizeof(double), 0);
+                        double *dfb_sub = cc_tbuf_alloc(&tb, (size_t)(n * n) * sizeof(double), 0);
                         double *bvv_t = cc_tbuf_alloc(&tb, (size_t)(nfit * nt2) * sizeof(double), 0);
-                        if (n_act == n) {
-                            for (int64_t P0 = 0; P0 < nfit; P0 += 64) {
-                                const int64_t pb = (nfit - P0) < 64 ? (nfit - P0) : 64;
-                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pb * n, nt, n, 1.0, w->dfb + P0 * n * n, n, dt, nt, 0.0, tmp_na, nt);
-                                for (int64_t q = 0; q < pb; q++)
-                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, n, 1.0, dt, nt, tmp_na + q * n * nt, nt, 0.0, bvv_t + (P0 + q) * nt2, nt);
-                            }
-                        } else if (n_act > 0) {
-                            double *d_act = cc_tbuf_alloc(&tb, (size_t)(n_act * nt) * sizeof(double), 0);
-                            double *dfb_sub = cc_tbuf_alloc(&tb, (size_t)(n_act * n_act) * sizeof(double), 0);
-                            for (int64_t r = 0; r < n_act; r++)
-                                memcpy(d_act + r * nt, dt + act_ao[r] * nt, (size_t)nt * sizeof(double));
-                            for (int64_t P = 0; P < nfit; P++) {
-                                const double *fp = w->dfb + P * n * n;
-                                for (int64_t r = 0; r < n_act; r++) {
-                                    const double *fpr = fp + act_ao[r] * n;
-                                    double *dst = dfb_sub + r * n_act;
-                                    for (int64_t c = 0; c < n_act; c++) dst[c] = fpr[act_ao[c]];
-                                }
-                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_act, nt, n_act, 1.0, dfb_sub, n_act, d_act, nt, 0.0, tmp_na, nt);
-                                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, n_act, 1.0, d_act, nt, tmp_na, nt, 0.0, bvv_t + P * nt2, nt);
-                            }
-                        } else {
-                            memset(bvv_t, 0, (size_t)(nfit * nt2) * sizeof(double));
-                        }
+                        dlpno_build_bvv_ao(bl, n, nfit, nt, w->dfb, dt, bvv_t, act_ao, d_act, dfb_sub, tmp_na);
 
-                        /* ek_i, ek_j, ek_k (nt^2 x nt) */
                         double *ek_i = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
                         double *ek_j = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
                         double *ek_k = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
@@ -3720,7 +3807,6 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, nfit, 1.0, bvv_t, nt2, bov_j, nt, 0.0, ek_j, nt);
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, nfit, 1.0, bvv_t, nt2, bov_k, nt, 0.0, ek_k, nt);
 
-                        /* Hole-hole integrals o_pq[lm, c] = (l p | q c) via BLAS-3 */
                         double *boo_li = cc_tbuf_alloc(&tb, (size_t)(nfit * no_t) * sizeof(double), 0);
                         double *boo_lj = cc_tbuf_alloc(&tb, (size_t)(nfit * no_t) * sizeof(double), 0);
                         double *boo_lk = cc_tbuf_alloc(&tb, (size_t)(nfit * no_t) * sizeof(double), 0);
@@ -3759,8 +3845,8 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 
                         double *w3 = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
                         double *tmp_abc = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
+                        double *t0_loc = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
 
-                        /* All 12 contractions (6 particle-particle + 6 hole-hole) via BLAS-3 DGEMM */
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nt2, nt, 1.0, t_ij, nt, ek_k, nt2, 0.0, w3, nt2);
                         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, no_t, -1.0, t_li_all, nt2, o_jk, nt, 1.0, w3, nt);
 
@@ -3800,13 +3886,12 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                                     w3[(a * nt + b) * nt + c] += tmp_abc[(c * nt + b) * nt + a];
 
                         const double fijk = f_oo[i * o + i] + f_oo[j * o + j] + f_oo[k * o + k];
-                        double *t0_ptr = t0_trip[tidx];
                         for (int64_t a = 0; a < nt; a++) {
                             const double fa = fijk - ept[a];
                             for (int64_t b = 0; b < nt; b++) {
                                 const double fab = fa - ept[b];
                                 const double *w_ab = w3 + (a * nt + b) * nt;
-                                double *t0_ab = t0_ptr + (a * nt + b) * nt;
+                                double *t0_ab = t0_loc + (a * nt + b) * nt;
                                 for (int64_t c = 0; c < nt; c++)
                                     t0_ab[c] = w_ab[c] / (fab - ept[c]);
                             }
@@ -3819,194 +3904,581 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             for (int64_t b = 0; b < nt; b++) {
                                 const double t1jb = t1_j[b];
                                 const double ov_ab = ov_ij[a * nt + b];
-                                const double *t_ab = t0_ptr + (a * nt + b) * nt;
-                                const double *t_ba = t0_ptr + (b * nt + a) * nt;
+                                const double *t_ab = t0_loc + (a * nt + b) * nt;
+                                const double *t_ba = t0_loc + (b * nt + a) * nt;
                                 const double *w_ab = w3 + (a * nt + b) * nt;
                                 const double *ojk_b = ov_jk + b * nt;
                                 const double *oik_a = ov_ik + a * nt;
                                 for (int64_t c = 0; c < nt; c++) {
                                     const double t0 = t_ab[c];
-                                    const double t1 = t0_ptr[(a * nt + c) * nt + b];
+                                    const double t1 = t0_loc[(a * nt + c) * nt + b];
                                     const double t2 = t_ba[c];
-                                    const double t3 = t0_ptr[(b * nt + c) * nt + a];
-                                    const double t4 = t0_ptr[(c * nt + a) * nt + b];
-                                    const double t5 = t0_ptr[(c * nt + b) * nt + a];
+                                    const double t3 = t0_loc[(b * nt + c) * nt + a];
+                                    const double t4 = t0_loc[(c * nt + a) * nt + b];
+                                    const double t5 = t0_loc[(c * nt + b) * nt + a];
                                     const double v_abc = w_ab[c] + t1ia * ojk_b[c] + t1jb * oik_a[c] + t1_k[c] * ov_ab;
                                     et += (4.0 * t0 + t3 + t4 - 2.0 * (t1 + t2 + t5)) * v_abc;
                                 }
                             }
                         }
-                        e_t0 += 2.0 * sym_ijk * et;
+                        const double e_ijk = 2.0 * sym_ijk * et;
+                        e_t0_trip[tidx] = e_ijk;
+                        e_t0 += e_ijk;
                     }
                 }
                 if (bl->set_threads && saved_bl_t > 0) bl->set_threads(saved_bl_t);
             }
             e_triples = e_t0;
 
-            /* Pass 2: Iterative (T1) coupling of off-diagonal F_oo in merged triplet TNOs (Guo et al. JCP 148, 011101) */
+            /* Pass 2: Two-tier strong-triplet iterative (T1) with hard memory cap */
             double max_off_f = 0.0;
-            for (int64_t i = 0; i < o; i++)
-                for (int64_t j = 0; j < o; j++)
-                    if (i != j && fabs(f_oo[i * o + j]) > max_off_f)
-                        max_off_f = fabs(f_oo[i * o + j]);
+            const double t1_fcut = (tcut_tno <= 0.0) ? 1e-6 : 5e-3;
+            uint8_t *has_off_f = gdft_take_zeros((size_t)o);
+            for (int64_t i = 0; i < o; i++) {
+                for (int64_t j = 0; j < o; j++) {
+                    if (i == j) continue;
+                    const double av = fabs(f_oo[i * o + j]);
+                    if (av > max_off_f) max_off_f = av;
+                    if (av >= t1_fcut) has_off_f[i] = 1;
+                }
+            }
 
             if (max_off_f >= 1e-7) {
-                double **t_cur = gdft_take_zeros((size_t)ntrip * sizeof(double *));
-                double **t_nxt = gdft_take_zeros((size_t)ntrip * sizeof(double *));
-                int alloc_ok = 1;
+                dlpno_trip_rank *cand = gdft_take((size_t)ntrip * sizeof(dlpno_trip_rank));
+                int64_t n_cand = 0;
+                double tot_abs_e = 0.0;
+                size_t all_cand_bytes = 0;
                 for (int64_t tidx = 0; tidx < ntrip; tidx++) {
-                    const int64_t nt = n_tno[tidx];
-                    if (nt <= 0 || !t0_trip[tidx]) continue;
-                    const size_t sz = (size_t)(nt * nt * nt) * sizeof(double);
-                    t_cur[tidx] = malloc(sz);
-                    t_nxt[tidx] = malloc(sz);
-                    if (!t_cur[tidx] || !t_nxt[tidx]) { alloc_ok = 0; break; }
-                    memcpy(t_cur[tidx], t0_trip[tidx], sz);
+                    const int64_t nt = n_tno_t1[tidx];
+                    if (nt <= 0) continue;
+                    if (!has_off_f[tr_i[tidx]] && !has_off_f[tr_j[tidx]] && !has_off_f[tr_k[tidx]])
+                        continue;
+                    const double ae = fabs(e_t0_trip[tidx]);
+                    cand[n_cand].tidx = tidx;
+                    cand[n_cand].abs_e = ae;
+                    n_cand++;
+                    tot_abs_e += ae;
+                    all_cand_bytes += (size_t)(3 * nt * nt * nt + 2 * n * nt + 3 * nt * nt) * sizeof(double);
                 }
-                if (alloc_ok) {
-                    const int64_t mnt2 = max_nt * max_nt, mnt3 = mnt2 * max_nt;
-                    const size_t p2t_bytes =
-                        4 * cc_align64((size_t)mnt3 * sizeof(double)) /* rhs, t_a, t_b, t_c */
-                        + cc_align64((size_t)mnt2 * sizeof(double)); /* s_ov */
-                    const int saved_bl_t = bl->get_threads ? bl->get_threads() : 0;
-                    if (bl->set_threads && nth > 1 && ntrip >= 2) bl->set_threads(1);
-                    double e_prev = e_t0;
-                    const int t1_maxit = (tcut_tno <= 0.0) ? 10 : 5;
-                    const double t1_fcut = (tcut_tno <= 0.0) ? 1e-6 : 5e-3;
-                    const double t1_etol = (tcut_tno <= 0.0) ? 1e-9 : 1e-6;
-                    for (int it = 0; it < t1_maxit; it++) {
-                        double e_it = 0.0;
-#pragma omp parallel num_threads(nth) reduction(+ : e_it) if (nth > 1 && ntrip >= 2)
-                        {
-                            uint8_t *tmem = gdft_scr(0, p2t_bytes);
+
+                if (n_cand > 0) {
+                    qsort(cand, (size_t)n_cand, sizeof(dlpno_trip_rank), dlpno_trip_rank_cmp);
+                    int64_t *strong_list = gdft_take((size_t)n_cand * sizeof(int64_t));
+                    int64_t n_strong_t = 0;
+                    size_t t1_mem_used = 0;
+                    double cum_abs_e = 0.0;
+                    int64_t max_nt_s = 1;
+                    const int exact_all = (tcut_tno <= 0.0) || (all_cand_bytes <= _DLPNO_T1_FULL_CAP);
+
+                    for (int64_t ci = 0; ci < n_cand; ci++) {
+                        const int64_t tidx = cand[ci].tidx;
+                        const int64_t nt = n_tno_t1[tidx];
+                        const size_t need = (size_t)(3 * nt * nt * nt + 2 * n * nt + 3 * nt * nt) * sizeof(double);
+                        if (!exact_all && n_strong_t > 0
+                            && cum_abs_e >= _DLPNO_T1_E_FRAC * tot_abs_e
+                            && cand[ci].abs_e < _DLPNO_T1_E_MIN)
+                            break;
+                        if (t1_mem_used + need > _DLPNO_T1_MEM_CAP)
+                            continue;
+                        if (exact_all && tcut_tno > 0.0 && cand[ci].abs_e < 1e-10)
+                            break;
+                        strong_list[n_strong_t++] = tidx;
+                        t1_mem_used += need;
+                        cum_abs_e += cand[ci].abs_e;
+
+                        if (nt > max_nt_s) max_nt_s = nt;
+                    }
+
+                    if (n_strong_t > 0) {
+                        double **d_tno_ao = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+                        double **sd_tno_ao = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+                        double **eps_tno = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+                        double **t0_trip = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+                        double **t1_trip = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+                        double **ov_trip = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+                        double **t_cur = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+                        double **t_nxt = gdft_take_zeros((size_t)ntrip * sizeof(double *));
+
+                        int alloc_ok = 1;
+                        for (int64_t sidx = 0; sidx < n_strong_t; sidx++) {
+                            const int64_t tidx = strong_list[sidx];
+                            const int64_t nt = n_tno_t1[tidx], nt2 = nt * nt, nt3 = nt2 * nt;
+                            d_tno_ao[tidx] = malloc((size_t)(n * nt) * sizeof(double));
+                            sd_tno_ao[tidx] = malloc((size_t)(n * nt) * sizeof(double));
+                            eps_tno[tidx] = malloc((size_t)nt * sizeof(double));
+                            t0_trip[tidx] = malloc((size_t)nt3 * sizeof(double));
+                            t1_trip[tidx] = calloc((size_t)(3 * nt), sizeof(double));
+                            ov_trip[tidx] = malloc((size_t)(3 * nt2) * sizeof(double));
+                            t_cur[tidx] = malloc((size_t)nt3 * sizeof(double));
+                            t_nxt[tidx] = malloc((size_t)nt3 * sizeof(double));
+                            if (!d_tno_ao[tidx] || !sd_tno_ao[tidx] || !eps_tno[tidx] || !t0_trip[tidx]
+                                || !t1_trip[tidx] || !ov_trip[tidx] || !t_cur[tidx] || !t_nxt[tidx]) {
+                                alloc_ok = 0;
+                                break;
+                            }
+                        }
+
+                        if (alloc_ok) {
+                            /* Pass 2a: Populate compact TNOs, T0, and compact E_(T0) ONLY for strong triplets */
+                            double e_t0_strong_c = 0.0;
+                            const int saved_bl_t = bl->get_threads ? bl->get_threads() : 0;
+                            if (bl->set_threads && nth > 1 && n_strong_t >= 2) bl->set_threads(1);
+#pragma omp parallel num_threads(nth) reduction(+ : e_t0_strong_c) if (nth > 1 && n_strong_t >= 2)
+                            {
+                                uint8_t *tmem_a = gdft_scr(0, p1a_bytes);
 #pragma omp for schedule(dynamic, 1)
-                            for (int64_t tidx = 0; tidx < ntrip; tidx++) {
-                                const int64_t nt = n_tno[tidx];
-                                if (nt <= 0 || !t0_trip[tidx] || !tmem) continue;
-                                cc_tbuf tb = { tmem, 0, p2t_bytes };
-                                const int64_t nt2 = nt * nt, nt3 = nt2 * nt;
-                                const int64_t idx[3] = { tr_i[tidx], tr_j[tidx], tr_k[tidx] };
-                                const double *dt = d_tno_ao[tidx];
-                                const double *ept = eps_tno[tidx];
-                                double *rhs = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 1);
-                                double *t_a = cc_tbuf_alloc(&tb, (size_t)mnt3 * sizeof(double), 0);
-                                double *t_b = cc_tbuf_alloc(&tb, (size_t)mnt3 * sizeof(double), 0);
-                                double *t_c = cc_tbuf_alloc(&tb, (size_t)mnt3 * sizeof(double), 0);
-                                double *s_ov = cc_tbuf_alloc(&tb, (size_t)mnt2 * sizeof(double), 0);
+                                for (int64_t sidx = 0; sidx < n_strong_t; sidx++) {
+                                    if (!tmem_a) continue;
+                                    const int64_t tidx = strong_list[sidx];
+                                    cc_tbuf tba = { tmem_a, 0, p1a_bytes };
+                                    const int64_t i = tr_i[tidx], j = tr_j[tidx], k = tr_k[tidx];
+                                    const int64_t pij = dlpno_pair_idx(o, i, j);
+                                    const int64_t pik = dlpno_pair_idx(o, i, k);
+                                    const int64_t pjk = dlpno_pair_idx(o, j, k);
+                                    int64_t plist[3];
+                                    double wlist[3];
+                                    int np_src = 0;
+                                    if (i == j) {
+                                        plist[0] = pij; wlist[0] = 1.0 / 3.0;
+                                        plist[1] = pik; wlist[1] = 2.0 / 3.0;
+                                        np_src = 2;
+                                    } else if (j == k) {
+                                        plist[0] = pij; wlist[0] = 2.0 / 3.0;
+                                        plist[1] = pjk; wlist[1] = 1.0 / 3.0;
+                                        np_src = 2;
+                                    } else {
+                                        plist[0] = pij; wlist[0] = 1.0 / 3.0;
+                                        plist[1] = pik; wlist[1] = 1.0 / 3.0;
+                                        plist[2] = pjk; wlist[2] = 1.0 / 3.0;
+                                        np_src = 3;
+                                    }
+                                    int64_t m_tot = 0, offs[3];
+                                    for (int m = 0; m < np_src; m++) {
+                                        offs[m] = m_tot;
+                                        m_tot += n_pno[plist[m]];
+                                    }
+                                    double *M = cc_tbuf_alloc(&tba, (size_t)(n * m_tot) * sizeof(double), 0);
+                                    double *SM = cc_tbuf_alloc(&tba, (size_t)(n * m_tot) * sizeof(double), 0);
+                                    for (int m = 0; m < np_src; m++) {
+                                        const int64_t pm = plist[m], npm = n_pno[pm], off = offs[m];
+                                        const double *dp = d_pno_ao[pm], *sdp = s_d_pno[pm];
+                                        for (int64_t mu = 0; mu < n; mu++) {
+                                            memcpy(M + mu * m_tot + off, dp + mu * npm, (size_t)npm * sizeof(double));
+                                            memcpy(SM + mu * m_tot + off, sdp + mu * npm, (size_t)npm * sizeof(double));
+                                        }
+                                    }
+                                    double *S_M = cc_tbuf_alloc(&tba, (size_t)(m_tot * m_tot) * sizeof(double), 0);
+                                    double *S_orig = cc_tbuf_alloc(&tba, (size_t)(m_tot * m_tot) * sizeof(double), 0);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_tot, m_tot, n, 1.0, M, m_tot, SM, m_tot, 0.0, S_M, m_tot);
+                                    for (int64_t r = 0; r < m_tot; r++)
+                                        for (int64_t c = r + 1; c < m_tot; c++)
+                                            S_M[r * m_tot + c] = S_M[c * m_tot + r] = 0.5 * (S_M[r * m_tot + c] + S_M[c * m_tot + r]);
+                                    memcpy(S_orig, S_M, (size_t)(m_tot * m_tot) * sizeof(double));
+                                    double *ws = cc_tbuf_alloc(&tba, (size_t)m_tot * sizeof(double), 0);
+                                    if (gdft_eigh(bl, m_tot, S_M, ws) != 0) continue;
+                                    int64_t m_orth = 0;
+                                    for (int64_t a = 0; a < m_tot; a++) if (ws[a] >= 1e-8) m_orth++;
+                                    if (m_orth <= 0) continue;
+                                    double *X = cc_tbuf_alloc(&tba, (size_t)(m_tot * m_orth) * sizeof(double), 0);
+                                    int64_t col = 0;
+                                    for (int64_t a = 0; a < m_tot; a++) {
+                                        if (ws[a] < 1e-8) continue;
+                                        const double invs = 1.0 / sqrt(ws[a]);
+                                        for (int64_t r = 0; r < m_tot; r++) X[r * m_orth + col] = S_M[a * m_tot + r] * invs;
+                                        col++;
+                                    }
+                                    double *C_orth = cc_tbuf_alloc(&tba, (size_t)(n * m_orth) * sizeof(double), 0);
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m_orth, m_tot, 1.0, M, m_tot, X, m_orth, 0.0, C_orth, m_orth);
 
-                                for (int slot = 0; slot < 3; slot++) {
-                                    const int64_t m = idx[slot];
+                                    double *D_orth = cc_tbuf_alloc(&tba, (size_t)(m_orth * m_orth) * sizeof(double), 1);
+                                    double *tmp1 = cc_tbuf_alloc(&tba, (size_t)(m_orth * max_mtot) * sizeof(double), 0);
+                                    double *tmp2 = cc_tbuf_alloc(&tba, (size_t)(m_orth * max_mtot) * sizeof(double), 0);
+                                    for (int m = 0; m < np_src; m++) {
+                                        const int64_t pm = plist[m], npm = n_pno[pm], off = offs[m];
+                                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_orth, npm, m_tot, 1.0, X, m_orth, S_orig + off, m_tot, 0.0, tmp1, npm);
+                                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_orth, npm, npm, 1.0, tmp1, npm, d_pair_pno[pm], npm, 0.0, tmp2, npm);
+                                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m_orth, m_orth, npm, wlist[m], tmp2, npm, tmp1, npm, 1.0, D_orth, m_orth);
+                                    }
+                                    for (int64_t r = 0; r < m_orth; r++)
+                                        for (int64_t c = r + 1; c < m_orth; c++)
+                                            D_orth[r * m_orth + c] = D_orth[c * m_orth + r] = 0.5 * (D_orth[r * m_orth + c] + D_orth[c * m_orth + r]);
+                                    double *occ_t = cc_tbuf_alloc(&tba, (size_t)m_orth * sizeof(double), 0);
+                                    if (gdft_eigh(bl, m_orth, D_orth, occ_t) != 0) continue;
+
+                                    const int64_t nt = n_tno_t1[tidx];
+                                    const int64_t nt2 = nt * nt, nt3 = nt2 * nt;
+                                    double *U_tno = cc_tbuf_alloc(&tba, (size_t)(m_orth * nt) * sizeof(double), 0);
+                                    int64_t kp = 0;
+                                    for (int64_t a = m_orth - 1; a >= 0 && kp < nt; a--) {
+                                        for (int64_t r = 0; r < m_orth; r++) U_tno[r * nt + kp] = D_orth[a * m_orth + r];
+                                        kp++;
+                                    }
+                                    double *C_raw = cc_tbuf_alloc(&tba, (size_t)(n * nt) * sizeof(double), 0);
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nt, m_orth, 1.0, C_orth, m_orth, U_tno, nt, 0.0, C_raw, nt);
+
+                                    double *F_tno = cc_tbuf_alloc(&tba, (size_t)(nt * nt) * sizeof(double), 0);
+                                    double *ept = eps_tno[tidx];
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nt, n, 1.0, f_vir_ao, n, C_raw, nt, 0.0, M, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, n, 1.0, C_raw, nt, M, nt, 0.0, F_tno, nt);
+                                    for (int64_t r = 0; r < nt; r++)
+                                        for (int64_t c = r + 1; c < nt; c++)
+                                            F_tno[r * nt + c] = F_tno[c * nt + r] = 0.5 * (F_tno[r * nt + c] + F_tno[c * nt + r]);
+                                    if (gdft_eigh(bl, nt, F_tno, ept) != 0) continue;
+
+                                    double *dt = d_tno_ao[tidx];
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, nt, nt, 1.0, C_raw, nt, F_tno, nt, 0.0, dt, nt);
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nt, n, 1.0, ovlp, n, dt, nt, 0.0, sd_tno_ao[tidx], nt);
+
+                                    const int64_t mp_max = max_pno_all > nt ? max_pno_all : nt;
+                                    const size_t p1b_bytes =
+                                        cc_align64((size_t)o * sizeof(int64_t))
+                                        + cc_align64((size_t)n * sizeof(int64_t))
+                                        + cc_align64((size_t)(3 * o * nt2) * sizeof(double))
+                                        + 2 * cc_align64((size_t)(nt * mp_max) * sizeof(double))
+                                        + 3 * cc_align64((size_t)(nfit * nt) * sizeof(double))
+                                        + cc_align64((size_t)(nfit * nt2) * sizeof(double))
+                                        + cc_align64((size_t)(n * nt) * sizeof(double))
+                                        + cc_align64((size_t)(64 * n * nt) * sizeof(double))
+                                        + cc_align64((size_t)(n * n) * sizeof(double))
+                                        + 3 * cc_align64((size_t)(nfit * o) * sizeof(double))
+                                        + 6 * cc_align64((size_t)(o * nt) * sizeof(double))
+                                        + 5 * cc_align64((size_t)nt3 * sizeof(double));
+                                    uint8_t *tmem_b = gdft_scr(1, p1b_bytes);
+                                    if (!tmem_b) continue;
+                                    cc_tbuf tb = { tmem_b, 0, p1b_bytes };
+
+                                    int64_t *olist_t = cc_tbuf_alloc(&tb, (size_t)o * sizeof(int64_t), 0);
+                                    int64_t no_t = 0, li = 0, lj = 0, lk = 0;
                                     for (int64_t l = 0; l < o; l++) {
-                                        if (l == m) continue;
-                                        const double f_ml = f_oo[m * o + l];
-                                        if (fabs(f_ml) < t1_fcut) continue;
-                                        int64_t nb[3] = { idx[0], idx[1], idx[2] };
-                                        nb[slot] = l;
-                                        if (nb[0] == nb[1] && nb[1] == nb[2]) continue;
-                                        int64_t q[3];
-                                        int map[3];
-                                        dlpno_sort3_map(nb[0], nb[1], nb[2], q, map);
-                                        const int64_t tidx_nb = dlpno_find_triplet(trip_off, tr_k, o, q[0], q[1], q[2]);
-                                        if (tidx_nb < 0 || !t_cur[tidx_nb]) continue;
-                                        const int64_t ntn = n_tno[tidx_nb];
-                                        const int64_t ntn2 = ntn * ntn;
-                                        /* Project t_cur[tidx_nb] (ntn^3) into D^{ijk} (nt^3) via 3 BLAS-3 DGEMMs */
-                                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, ntn, n, 1.0, dt, nt, sd_tno_ao[tidx_nb], ntn, 0.0, s_ov, ntn);
-                                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, ntn2, ntn, 1.0, s_ov, ntn, t_cur[tidx_nb], ntn2, 0.0, t_a, ntn2);
-                                        for (int64_t a = 0; a < nt; a++)
-                                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, ntn, ntn, 1.0, s_ov, ntn, t_a + a * ntn2, ntn, 0.0, t_b + a * nt * ntn, ntn);
-                                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nt2, nt, ntn, 1.0, t_b, ntn, s_ov, ntn, 0.0, t_c, nt);
+                                        if (pair_strong[dlpno_pair_idx(o, i, l)]
+                                            || pair_strong[dlpno_pair_idx(o, j, l)]
+                                            || pair_strong[dlpno_pair_idx(o, k, l)]) {
+                                            if (l == i) li = no_t;
+                                            if (l == j) lj = no_t;
+                                            if (l == k) lk = no_t;
+                                            olist_t[no_t++] = l;
+                                        }
+                                    }
 
-                                        /* Accumulate rhs[a,b,c] -= f_ml * t_c[u0,u1,u2] with u[map[0]]=a, u[map[1]]=b, u[map[2]]=c */
-                                        const int64_t st0 = (map[0] == 0) ? nt2 : ((map[0] == 1) ? nt : 1);
-                                        const int64_t st1 = (map[1] == 0) ? nt2 : ((map[1] == 1) ? nt : 1);
-                                        const int64_t st2 = (map[2] == 0) ? nt2 : ((map[2] == 1) ? nt : 1);
-                                        for (int64_t a = 0; a < nt; a++) {
-                                            const int64_t oa = a * st0;
-                                            for (int64_t b = 0; b < nt; b++) {
-                                                const int64_t oab = oa + b * st1;
-                                                double *r_ab = rhs + (a * nt + b) * nt;
-                                                for (int64_t c = 0; c < nt; c++)
-                                                    r_ab[c] -= f_ml * t_c[oab + c * st2];
+                                    double *t1_i = t1_trip[tidx], *t1_j = t1_trip[tidx] + nt, *t1_k = t1_trip[tidx] + 2 * nt;
+                                    double *ov_jk = ov_trip[tidx], *ov_ik = ov_trip[tidx] + nt2, *ov_ij = ov_trip[tidx] + 2 * nt2;
+                                    double *t2_3 = cc_tbuf_alloc(&tb, (size_t)(3 * no_t * nt2) * sizeof(double), 1);
+                                    double *s_pq = cc_tbuf_alloc(&tb, (size_t)(nt * mp_max) * sizeof(double), 0);
+                                    double *tmp_p = cc_tbuf_alloc(&tb, (size_t)(nt * mp_max) * sizeof(double), 0);
+
+                                    const int64_t ijk[3] = { i, j, k };
+                                    double *t1_dst[3] = { t1_i, t1_j, t1_k };
+                                    for (int s_id = 0; s_id < 3; s_id++) {
+                                        const int64_t m_o = ijk[s_id];
+                                        const int64_t pmm = dlpno_pair_idx(o, m_o, m_o);
+                                        if (t1_pno[m_o]) {
+                                            const int64_t npm = n_pno[pmm];
+                                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, npm, n, 1.0, dt, nt, s_d_pno[pmm], npm, 0.0, s_pq, npm);
+                                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, 1, npm, 1.0, s_pq, npm, t1_pno[m_o], 1, 0.0, t1_dst[s_id], 1);
+                                        }
+                                        for (int64_t ll = 0; ll < no_t; ll++) {
+                                            const int64_t l = olist_t[ll];
+                                            const int64_t pml = dlpno_pair_idx(o, m_o, l);
+                                            if (!pair_strong[pml]) continue;
+                                            const int64_t nml = n_pno[pml];
+                                            double *dst = t2_3 + (s_id * no_t + ll) * nt2;
+                                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nml, n, 1.0, dt, nt, s_d_pno[pml], nml, 0.0, s_pq, nml);
+                                            if (m_o <= l)
+                                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nml, nml, 1.0, s_pq, nml, t2_pno[pml], nml, 0.0, tmp_p, nml);
+                                            else
+                                                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nt, nml, nml, 1.0, s_pq, nml, t2_pno[pml], nml, 0.0, tmp_p, nml);
+                                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nt, nt, nml, 1.0, tmp_p, nml, s_pq, nml, 0.0, dst, nt);
+                                        }
+                                    }
+
+                                    double *bov_i = cc_tbuf_alloc(&tb, (size_t)(nfit * nt) * sizeof(double), 0);
+                                    double *bov_j = cc_tbuf_alloc(&tb, (size_t)(nfit * nt) * sizeof(double), 0);
+                                    double *bov_k = cc_tbuf_alloc(&tb, (size_t)(nfit * nt) * sizeof(double), 0);
+                                    double *tmp_na = cc_tbuf_alloc(&tb, (size_t)(64 * n * nt) * sizeof(double), 0);
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nt, n, 1.0, b_oa_all + i * nfit * n, n, dt, nt, 0.0, bov_i, nt);
+                                    if (j == i) memcpy(bov_j, bov_i, (size_t)(nfit * nt) * sizeof(double));
+                                    else bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nt, n, 1.0, b_oa_all + j * nfit * n, n, dt, nt, 0.0, bov_j, nt);
+                                    if (k == j) memcpy(bov_k, bov_j, (size_t)(nfit * nt) * sizeof(double));
+                                    else bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nt, n, 1.0, b_oa_all + k * nfit * n, n, dt, nt, 0.0, bov_k, nt);
+
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, nfit, 1.0, bov_j, nt, bov_k, nt, 0.0, ov_jk, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, nfit, 1.0, bov_i, nt, bov_k, nt, 0.0, ov_ik, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, nt, nfit, 1.0, bov_i, nt, bov_j, nt, 0.0, ov_ij, nt);
+
+                                    int64_t *act_ao = cc_tbuf_alloc(&tb, (size_t)n * sizeof(int64_t), 0);
+                                    double *d_act = cc_tbuf_alloc(&tb, (size_t)(n * nt) * sizeof(double), 0);
+                                    double *dfb_sub = cc_tbuf_alloc(&tb, (size_t)(n * n) * sizeof(double), 0);
+                                    double *bvv_t = cc_tbuf_alloc(&tb, (size_t)(nfit * nt2) * sizeof(double), 0);
+                                    dlpno_build_bvv_ao(bl, n, nfit, nt, w->dfb, dt, bvv_t, act_ao, d_act, dfb_sub, tmp_na);
+
+                                    double *ek_i = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
+                                    double *ek_j = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
+                                    double *ek_k = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, nfit, 1.0, bvv_t, nt2, bov_i, nt, 0.0, ek_i, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, nfit, 1.0, bvv_t, nt2, bov_j, nt, 0.0, ek_j, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, nfit, 1.0, bvv_t, nt2, bov_k, nt, 0.0, ek_k, nt);
+
+                                    double *boo_li = cc_tbuf_alloc(&tb, (size_t)(nfit * no_t) * sizeof(double), 0);
+                                    double *boo_lj = cc_tbuf_alloc(&tb, (size_t)(nfit * no_t) * sizeof(double), 0);
+                                    double *boo_lk = cc_tbuf_alloc(&tb, (size_t)(nfit * no_t) * sizeof(double), 0);
+                                    for (int64_t P = 0; P < nfit; P++) {
+                                        const double *bp = b_oo_all + P * o2;
+                                        double *di = boo_li + P * no_t, *dj = boo_lj + P * no_t, *dk = boo_lk + P * no_t;
+                                        for (int64_t lm = 0; lm < no_t; lm++) {
+                                            const int64_t lo_o = olist_t[lm];
+                                            di[lm] = bp[lo_o * o + i];
+                                            dj[lm] = bp[lo_o * o + j];
+                                            dk[lm] = bp[lo_o * o + k];
+                                        }
+                                    }
+                                    double *o_jk = cc_tbuf_alloc(&tb, (size_t)(no_t * nt) * sizeof(double), 0);
+                                    double *o_kj = cc_tbuf_alloc(&tb, (size_t)(no_t * nt) * sizeof(double), 0);
+                                    double *o_ik = cc_tbuf_alloc(&tb, (size_t)(no_t * nt) * sizeof(double), 0);
+                                    double *o_ki = cc_tbuf_alloc(&tb, (size_t)(no_t * nt) * sizeof(double), 0);
+                                    double *o_ij = cc_tbuf_alloc(&tb, (size_t)(no_t * nt) * sizeof(double), 0);
+                                    double *o_ji = cc_tbuf_alloc(&tb, (size_t)(no_t * nt) * sizeof(double), 0);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_t, nt, nfit, 1.0, boo_lj, no_t, bov_k, nt, 0.0, o_jk, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_t, nt, nfit, 1.0, boo_lk, no_t, bov_j, nt, 0.0, o_kj, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_t, nt, nfit, 1.0, boo_li, no_t, bov_k, nt, 0.0, o_ik, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_t, nt, nfit, 1.0, boo_lk, no_t, bov_i, nt, 0.0, o_ki, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_t, nt, nfit, 1.0, boo_li, no_t, bov_j, nt, 0.0, o_ij, nt);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_t, nt, nfit, 1.0, boo_lj, no_t, bov_i, nt, 0.0, o_ji, nt);
+
+                                    const double *t_li_all = t2_3;
+                                    const double *t_lj_all = t2_3 + no_t * nt2;
+                                    const double *t_lk_all = t2_3 + 2 * no_t * nt2;
+                                    const double *t_ij = t_li_all + lj * nt2;
+                                    const double *t_ik = t_li_all + lk * nt2;
+                                    const double *t_ji = t_lj_all + li * nt2;
+                                    const double *t_jk = t_lj_all + lk * nt2;
+                                    const double *t_ki = t_lk_all + li * nt2;
+                                    const double *t_kj = t_lk_all + lj * nt2;
+
+                                    double *w3 = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
+                                    double *tmp_abc = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 0);
+
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nt2, nt, 1.0, t_ij, nt, ek_k, nt2, 0.0, w3, nt2);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, no_t, -1.0, t_li_all, nt2, o_jk, nt, 1.0, w3, nt);
+
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nt2, nt, 1.0, t_ik, nt, ek_j, nt2, 0.0, tmp_abc, nt2);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, no_t, -1.0, t_li_all, nt2, o_kj, nt, 1.0, tmp_abc, nt);
+                                    for (int64_t a = 0; a < nt; a++)
+                                        for (int64_t b = 0; b < nt; b++)
+                                            for (int64_t c = 0; c < nt; c++)
+                                                w3[(a * nt + b) * nt + c] += tmp_abc[(a * nt + c) * nt + b];
+
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nt2, nt, 1.0, t_ji, nt, ek_k, nt2, 0.0, tmp_abc, nt2);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, no_t, -1.0, t_lj_all, nt2, o_ik, nt, 1.0, tmp_abc, nt);
+                                    for (int64_t a = 0; a < nt; a++)
+                                        for (int64_t b = 0; b < nt; b++)
+                                            for (int64_t c = 0; c < nt; c++)
+                                                w3[(a * nt + b) * nt + c] += tmp_abc[(b * nt + a) * nt + c];
+
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nt2, nt, 1.0, t_jk, nt, ek_i, nt2, 0.0, tmp_abc, nt2);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, no_t, -1.0, t_lj_all, nt2, o_ki, nt, 1.0, tmp_abc, nt);
+                                    for (int64_t a = 0; a < nt; a++)
+                                        for (int64_t b = 0; b < nt; b++)
+                                            for (int64_t c = 0; c < nt; c++)
+                                                w3[(a * nt + b) * nt + c] += tmp_abc[(b * nt + c) * nt + a];
+
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nt2, nt, 1.0, t_ki, nt, ek_j, nt2, 0.0, tmp_abc, nt2);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, no_t, -1.0, t_lk_all, nt2, o_ij, nt, 1.0, tmp_abc, nt);
+                                    for (int64_t a = 0; a < nt; a++)
+                                        for (int64_t b = 0; b < nt; b++)
+                                            for (int64_t c = 0; c < nt; c++)
+                                                w3[(a * nt + b) * nt + c] += tmp_abc[(c * nt + a) * nt + b];
+
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, nt2, nt, 1.0, t_kj, nt, ek_i, nt2, 0.0, tmp_abc, nt2);
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, no_t, -1.0, t_lk_all, nt2, o_ji, nt, 1.0, tmp_abc, nt);
+                                    for (int64_t a = 0; a < nt; a++)
+                                        for (int64_t b = 0; b < nt; b++)
+                                            for (int64_t c = 0; c < nt; c++)
+                                                w3[(a * nt + b) * nt + c] += tmp_abc[(c * nt + b) * nt + a];
+
+                                    const double fijk = f_oo[i * o + i] + f_oo[j * o + j] + f_oo[k * o + k];
+                                    double *t0_ptr = t0_trip[tidx];
+                                    for (int64_t a = 0; a < nt; a++) {
+                                        const double fa = fijk - ept[a];
+                                        for (int64_t b = 0; b < nt; b++) {
+                                            const double fab = fa - ept[b];
+                                            const double *w_ab = w3 + (a * nt + b) * nt;
+                                            double *t0_ab = t0_ptr + (a * nt + b) * nt;
+                                            for (int64_t c = 0; c < nt; c++)
+                                                t0_ab[c] = w_ab[c] / (fab - ept[c]);
+                                        }
+                                    }
+                                    memcpy(t_cur[tidx], t0_ptr, (size_t)nt3 * sizeof(double));
+                                    const double sym_ijk = (i == j || j == k) ? 0.5 : 1.0;
+                                    double et_c = 0.0;
+                                    for (int64_t a = 0; a < nt; a++) {
+                                        const double t1ia = t1_i[a];
+                                        for (int64_t b = 0; b < nt; b++) {
+                                            const double t1jb = t1_j[b];
+                                            const double ov_ab = ov_ij[a * nt + b];
+                                            const double *t_ab = t0_ptr + (a * nt + b) * nt;
+                                            const double *t_ba = t0_ptr + (b * nt + a) * nt;
+                                            const double *w_ab = w3 + (a * nt + b) * nt;
+                                            const double *ojk_b = ov_jk + b * nt;
+                                            const double *oik_a = ov_ik + a * nt;
+                                            for (int64_t c = 0; c < nt; c++) {
+                                                const double t0 = t_ab[c];
+                                                const double t1 = t0_ptr[(a * nt + c) * nt + b];
+                                                const double t2 = t_ba[c];
+                                                const double t3 = t0_ptr[(b * nt + c) * nt + a];
+                                                const double t4 = t0_ptr[(c * nt + a) * nt + b];
+                                                const double t5 = t0_ptr[(c * nt + b) * nt + a];
+                                                const double v_abc = w_ab[c] + t1ia * ojk_b[c] + t1jb * oik_a[c] + t1_k[c] * ov_ab;
+                                                et_c += (4.0 * t0 + t3 + t4 - 2.0 * (t1 + t2 + t5)) * v_abc;
                                             }
                                         }
                                     }
+                                    e_t0_strong_c += 2.0 * sym_ijk * et_c;
                                 }
-
-                                const double fijk = f_oo[idx[0] * o + idx[0]] + f_oo[idx[1] * o + idx[1]] + f_oo[idx[2] * o + idx[2]];
-                                const double *t0_ptr = t0_trip[tidx];
-                                double *tn_ptr = t_nxt[tidx];
-                                for (int64_t a = 0; a < nt; a++) {
-                                    const double fa = fijk - ept[a];
-                                    for (int64_t b = 0; b < nt; b++) {
-                                        const double fab = fa - ept[b];
-                                        const double *t0_ab = t0_ptr + (a * nt + b) * nt;
-                                        const double *r_ab = rhs + (a * nt + b) * nt;
-                                        double *tn_ab = tn_ptr + (a * nt + b) * nt;
-                                        for (int64_t c = 0; c < nt; c++)
-                                            tn_ab[c] = t0_ab[c] + r_ab[c] / (fab - ept[c]);
-                                    }
-                                }
-
-                                const double sym_ijk = (idx[0] == idx[1] || idx[1] == idx[2]) ? 0.5 : 1.0;
-                                const double *t1_i = t1_trip[tidx];
-                                const double *t1_j = t1_trip[tidx] + nt;
-                                const double *t1_k = t1_trip[tidx] + 2 * nt;
-                                const double *ov_jk = ov_trip[tidx];
-                                const double *ov_ik = ov_trip[tidx] + nt2;
-                                const double *ov_ij = ov_trip[tidx] + 2 * nt2;
-                                double et = 0.0;
-                                for (int64_t a = 0; a < nt; a++) {
-                                    const double fa = fijk - ept[a];
-                                    const double t1ia = t1_i[a];
-                                    for (int64_t b = 0; b < nt; b++) {
-                                        const double fab = fa - ept[b];
-                                        const double t1jb = t1_j[b];
-                                        const double ov_ab = ov_ij[a * nt + b];
-                                        const double *t_ab = tn_ptr + (a * nt + b) * nt;
-                                        const double *t_ba = tn_ptr + (b * nt + a) * nt;
-                                        const double *t0_ab = t0_ptr + (a * nt + b) * nt;
-                                        const double *ojk_b = ov_jk + b * nt;
-                                        const double *oik_a = ov_ik + a * nt;
-                                        for (int64_t c = 0; c < nt; c++) {
-                                            const double t0 = t_ab[c];
-                                            const double t1 = tn_ptr[(a * nt + c) * nt + b];
-                                            const double t2 = t_ba[c];
-                                            const double t3 = tn_ptr[(b * nt + c) * nt + a];
-                                            const double t4 = tn_ptr[(c * nt + a) * nt + b];
-                                            const double t5 = tn_ptr[(c * nt + b) * nt + a];
-                                            const double w_abc = t0_ab[c] * (fab - ept[c]);
-                                            const double v_abc = w_abc + t1ia * ojk_b[c] + t1jb * oik_a[c] + t1_k[c] * ov_ab;
-                                            et += (4.0 * t0 + t3 + t4 - 2.0 * (t1 + t2 + t5)) * v_abc;
-                                        }
-                                    }
-                                }
-                                e_it += 2.0 * sym_ijk * et;
                             }
-                        }
-                        double **sw = t_cur; t_cur = t_nxt; t_nxt = sw;
-                        e_triples = e_it;
-                        if (fabs(e_it - e_prev) < t1_etol) break;
-                        e_prev = e_it;
-                    }
-                    if (bl->set_threads && saved_bl_t > 0) bl->set_threads(saved_bl_t);
-                }
-                for (int64_t tidx = 0; tidx < ntrip; tidx++) {
-                    free(t_cur[tidx]);
-                    free(t_nxt[tidx]);
-                }
-            }
 
-            for (int64_t tidx = 0; tidx < ntrip; tidx++) {
-                free(d_tno_ao[tidx]);
-                free(sd_tno_ao[tidx]);
-                free(eps_tno[tidx]);
-                free(t0_trip[tidx]);
-                free(t1_trip[tidx]);
-                free(ov_trip[tidx]);
+                            /* Pass 2b: Iterative (T1) coupling strictly over strong triplets */
+                            const int64_t mnt2 = max_nt_s * max_nt_s, mnt3 = mnt2 * max_nt_s;
+                            const size_t p2t_bytes =
+                                4 * cc_align64((size_t)mnt3 * sizeof(double))
+                                + cc_align64((size_t)mnt2 * sizeof(double));
+                            double e_prev = e_t0_strong_c;
+                            const int t1_maxit = (tcut_tno <= 0.0) ? 10 : 5;
+                            const double t1_etol = (tcut_tno <= 0.0) ? 1e-9 : 1e-6;
+                            for (int it = 0; it < t1_maxit; it++) {
+                                double e_it = 0.0;
+#pragma omp parallel num_threads(nth) reduction(+ : e_it) if (nth > 1 && n_strong_t >= 2)
+                                {
+                                    uint8_t *tmem = gdft_scr(0, p2t_bytes);
+#pragma omp for schedule(dynamic, 1)
+                                    for (int64_t sidx = 0; sidx < n_strong_t; sidx++) {
+                                        const int64_t tidx = strong_list[sidx];
+                                        const int64_t nt = n_tno_t1[tidx];
+                                        if (nt <= 0 || !t0_trip[tidx] || !tmem) continue;
+                                        cc_tbuf tb = { tmem, 0, p2t_bytes };
+                                        const int64_t nt2 = nt * nt, nt3 = nt2 * nt;
+                                        const int64_t idx[3] = { tr_i[tidx], tr_j[tidx], tr_k[tidx] };
+                                        const double *dt = d_tno_ao[tidx];
+                                        const double *ept = eps_tno[tidx];
+                                        double *rhs = cc_tbuf_alloc(&tb, (size_t)nt3 * sizeof(double), 1);
+                                        double *t_a = cc_tbuf_alloc(&tb, (size_t)mnt3 * sizeof(double), 0);
+                                        double *t_b = cc_tbuf_alloc(&tb, (size_t)mnt3 * sizeof(double), 0);
+                                        double *t_c = cc_tbuf_alloc(&tb, (size_t)mnt3 * sizeof(double), 0);
+                                        double *s_ov = cc_tbuf_alloc(&tb, (size_t)mnt2 * sizeof(double), 0);
+
+                                        for (int slot = 0; slot < 3; slot++) {
+                                            const int64_t m_o = idx[slot];
+                                            for (int64_t l = 0; l < o; l++) {
+                                                if (l == m_o) continue;
+                                                const double f_ml = f_oo[m_o * o + l];
+                                                if (fabs(f_ml) < t1_fcut) continue;
+                                                int64_t nb[3] = { idx[0], idx[1], idx[2] };
+                                                nb[slot] = l;
+                                                if (nb[0] == nb[1] && nb[1] == nb[2]) continue;
+                                                int64_t q[3];
+                                                int map[3];
+                                                dlpno_sort3_map(nb[0], nb[1], nb[2], q, map);
+                                                const int64_t tidx_nb = dlpno_find_triplet(trip_off, tr_k, o, q[0], q[1], q[2]);
+                                                if (tidx_nb < 0 || !t_cur[tidx_nb]) continue;
+                                                const int64_t ntn = n_tno_t1[tidx_nb];
+                                                const int64_t ntn2 = ntn * ntn;
+                                                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, ntn, n, 1.0, dt, nt, sd_tno_ao[tidx_nb], ntn, 0.0, s_ov, ntn);
+                                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, ntn2, ntn, 1.0, s_ov, ntn, t_cur[tidx_nb], ntn2, 0.0, t_a, ntn2);
+                                                for (int64_t a = 0; a < nt; a++)
+                                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nt, ntn, ntn, 1.0, s_ov, ntn, t_a + a * ntn2, ntn, 0.0, t_b + a * nt * ntn, ntn);
+                                                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nt2, nt, ntn, 1.0, t_b, ntn, s_ov, ntn, 0.0, t_c, nt);
+
+                                                const int64_t st0 = (map[0] == 0) ? nt2 : ((map[0] == 1) ? nt : 1);
+                                                const int64_t st1 = (map[1] == 0) ? nt2 : ((map[1] == 1) ? nt : 1);
+                                                const int64_t st2 = (map[2] == 0) ? nt2 : ((map[2] == 1) ? nt : 1);
+                                                for (int64_t a = 0; a < nt; a++) {
+                                                    const int64_t oa = a * st0;
+                                                    for (int64_t b = 0; b < nt; b++) {
+                                                        const int64_t oab = oa + b * st1;
+                                                        double *r_ab = rhs + (a * nt + b) * nt;
+                                                        for (int64_t c = 0; c < nt; c++)
+                                                            r_ab[c] -= f_ml * t_c[oab + c * st2];
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        const double fijk = f_oo[idx[0] * o + idx[0]] + f_oo[idx[1] * o + idx[1]] + f_oo[idx[2] * o + idx[2]];
+                                        const double *t0_ptr = t0_trip[tidx];
+                                        double *tn_ptr = t_nxt[tidx];
+                                        for (int64_t a = 0; a < nt; a++) {
+                                            const double fa = fijk - ept[a];
+                                            for (int64_t b = 0; b < nt; b++) {
+                                                const double fab = fa - ept[b];
+                                                const double *t0_ab = t0_ptr + (a * nt + b) * nt;
+                                                const double *r_ab = rhs + (a * nt + b) * nt;
+                                                double *tn_ab = tn_ptr + (a * nt + b) * nt;
+                                                for (int64_t c = 0; c < nt; c++)
+                                                    tn_ab[c] = t0_ab[c] + r_ab[c] / (fab - ept[c]);
+                                            }
+                                        }
+
+                                        const double sym_ijk = (idx[0] == idx[1] || idx[1] == idx[2]) ? 0.5 : 1.0;
+                                        const double *t1_i = t1_trip[tidx];
+                                        const double *t1_j = t1_trip[tidx] + nt;
+                                        const double *t1_k = t1_trip[tidx] + 2 * nt;
+                                        const double *ov_jk = ov_trip[tidx];
+                                        const double *ov_ik = ov_trip[tidx] + nt2;
+                                        const double *ov_ij = ov_trip[tidx] + 2 * nt2;
+                                        double et = 0.0;
+                                        for (int64_t a = 0; a < nt; a++) {
+                                            const double fa = fijk - ept[a];
+                                            const double t1ia = t1_i[a];
+                                            for (int64_t b = 0; b < nt; b++) {
+                                                const double fab = fa - ept[b];
+                                                const double t1jb = t1_j[b];
+                                                const double ov_ab = ov_ij[a * nt + b];
+                                                const double *t_ab = tn_ptr + (a * nt + b) * nt;
+                                                const double *t_ba = tn_ptr + (b * nt + a) * nt;
+                                                const double *t0_ab = t0_ptr + (a * nt + b) * nt;
+                                                const double *ojk_b = ov_jk + b * nt;
+                                                const double *oik_a = ov_ik + a * nt;
+                                                for (int64_t c = 0; c < nt; c++) {
+                                                    const double t0 = t_ab[c];
+                                                    const double t1 = tn_ptr[(a * nt + c) * nt + b];
+                                                    const double t2 = t_ba[c];
+                                                    const double t3 = tn_ptr[(b * nt + c) * nt + a];
+                                                    const double t4 = tn_ptr[(c * nt + a) * nt + b];
+                                                    const double t5 = tn_ptr[(c * nt + b) * nt + a];
+                                                    const double w_abc = t0_ab[c] * (fab - ept[c]);
+                                                    const double v_abc = w_abc + t1ia * ojk_b[c] + t1jb * oik_a[c] + t1_k[c] * ov_ab;
+                                                    et += (4.0 * t0 + t3 + t4 - 2.0 * (t1 + t2 + t5)) * v_abc;
+                                                }
+                                            }
+                                        }
+                                        e_it += 2.0 * sym_ijk * et;
+                                    }
+                                }
+                                double **sw = t_cur; t_cur = t_nxt; t_nxt = sw;
+                                e_triples = e_t0 + (e_it - e_t0_strong_c);
+                                if (fabs(e_it - e_prev) < t1_etol) break;
+                                e_prev = e_it;
+                            }
+                            if (bl->set_threads && saved_bl_t > 0) bl->set_threads(saved_bl_t);
+                        }
+
+                        for (int64_t sidx = 0; sidx < n_strong_t; sidx++) {
+                            const int64_t tidx = strong_list[sidx];
+                            free(d_tno_ao[tidx]);
+                            free(sd_tno_ao[tidx]);
+                            free(eps_tno[tidx]);
+                            free(t0_trip[tidx]);
+                            free(t1_trip[tidx]);
+                            free(ov_trip[tidx]);
+                            free(t_cur[tidx]);
+                            free(t_nxt[tidx]);
+                        }
+                    }
+                }
             }
         }
         gdft_arena_free(tmark);
+#pragma omp parallel num_threads(nth) if (nth > 1)
+        { gdft_scr_release(); }
     }
     free(b_oo_all); free(b_oa_all);
 
