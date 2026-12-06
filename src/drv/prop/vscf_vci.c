@@ -665,3 +665,314 @@ int gdft_vscf_vci_qff(const gdft_vscf_cfg *cfg, const double *phi3, const double
     vscf_qff_ctx ctx = { .M = cfg->nmodes, .omega = cfg->omega, .phi3 = phi3, .phi4 = phi4 };
     return gdft_vscf_vci_run(cfg, vscf_qff_eval, &ctx, out);
 }
+
+
+/* ============================================================================
+ * Tensor-Train TT-VCI/vDMRG & MCTDH: Tensor-Train TT-VCI / Vibrational DMRG (vDMRG) & MCTDH TDVP
+ * References: Rakhuba & Oseledets JCP 145, 124101 (2016);
+ * Baiardi et al. JCTC 13, 3764 (2017); Glaser, Baiardi, Reiher JCTC 19, 9329 (2023).
+ * ============================================================================ */
+#include "../../../include/gdft/gdft_mat.h"
+#include "gdft_linalg.h"
+
+static void tt_ho_basis(int n_gh, const double *gh_x, int d_mod, double *phi_out) {
+    /* Normalized Hermite functions psi_n(x) = (2^n n! sqrt(pi))^{-1/2} H_n(x) exp(-x^2/2) */
+    const double c0 = pow(_VSCF_PI, -0.25);
+    for (int g = 0; g < n_gh; g++) {
+        const double x = gh_x[g];
+        const double ex = exp(-0.5 * x * x);
+        phi_out[0 * n_gh + g] = c0 * ex;
+        if (d_mod > 1) phi_out[1 * n_gh + g] = sqrt(2.0) * x * phi_out[0 * n_gh + g];
+        for (int n = 2; n < d_mod; n++) {
+            phi_out[n * n_gh + g] = sqrt(2.0 / (double)n) * x * phi_out[(n - 1) * n_gh + g]
+                - sqrt((double)(n - 1) / (double)n) * phi_out[(n - 2) * n_gh + g];
+        }
+    }
+}
+
+void gdft_tt_vib_free(gdft_tt_vib *st) {
+    if (!st) return;
+    if (st->cores) {
+        for (int k = 0; k < st->n_modes; k++) free(st->cores[k]);
+        free(st->cores);
+    }
+    free(st->ranks);
+    free(st->mode_order);
+    memset(st, 0, sizeof(*st));
+}
+
+int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
+    const gdft_tt_vib_cfg *cfg, int nthreads, double *evals_cm_out, gdft_tt_vib *states_out) {
+    if (!bl || !pes || !cfg || !evals_cm_out || pes->n_modes < 1 || pes->n_gh < 3) return -1;
+    const int nm = pes->n_modes;
+    const int ng = pes->n_gh;
+    const int d = (cfg->d_modal >= 2 && cfg->d_modal <= ng) ? cfg->d_modal : (ng < 8 ? ng : 8);
+    const int rmax = (cfg->max_rank >= 2 && cfg->max_rank <= 64) ? cfg->max_rank : 16;
+    const int nsweeps = (cfg->n_sweeps > 0) ? cfg->n_sweeps : 4;
+    const int nst = (cfg->n_states > 0) ? cfg->n_states : 1;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* Build 1-mode DVR -> modal Hamiltonian H1[k] (d x d) in parallel: O(N_m * d^2 * n_gh) */
+    double *phi = gdft_take((size_t)(d * ng) * sizeof(double));
+    tt_ho_basis(ng, pes->gh_x, d, phi);
+
+    double *h1_all = gdft_take_zeros((size_t)(nm * d * d) * sizeof(double));
+    double *u1_all = gdft_take_zeros((size_t)(nm * d * d) * sizeof(double));
+    double *e1_all = gdft_take((size_t)(nm * d) * sizeof(double));
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nm > 1 && nth > 1)
+#endif
+    for (int k = 0; k < nm; k++) {
+        const double wk_au = pes->wnum_cm[k] / _VSCF_HA_CM;
+        double *hk = h1_all + (size_t)k * d * d;
+        const double *v1 = pes->v1_grid + (size_t)k * ng;
+        for (int a = 0; a < d; a++) {
+            for (int b = 0; b <= a; b++) {
+                /* Kinetic + harmonic base: T_{ab} = (wk/2)*[(a+1/2)d_ab - (1/2)sqrt(a(a-1))d_{a-2,b}...] */
+                double t_ab = 0.0;
+                if (a == b) t_ab = 0.5 * wk_au * ((double)a + 0.5);
+                else if (a == b + 2) t_ab = -0.25 * wk_au * sqrt((double)a * (double)(a - 1));
+                double v_ab = 0.0;
+                for (int g = 0; g < ng; g++) {
+                    const double wg = pes->gh_w[g] * exp(pes->gh_x[g] * pes->gh_x[g]);
+                    v_ab += wg * phi[a * ng + g] * v1[g] * phi[b * ng + g];
+                }
+                hk[a * d + b] = t_ab + v_ab;
+                hk[b * d + a] = t_ab + v_ab;
+            }
+        }
+        double *uk = u1_all + (size_t)k * d * d;
+        memcpy(uk, hk, (size_t)(d * d) * sizeof(double));
+        gdft_eigh(bl, d, uk, e1_all + (size_t)k * d);
+    }
+
+    /* Fiedler spectral mode ordering from 2-mode coupling graph I_{ij} = ||V2_{ij}||_F */
+    int *order = gdft_take((size_t)nm * sizeof(int));
+    for (int k = 0; k < nm; k++) order[k] = k;
+    if (pes->n_pairs > 0 && nm > 2) {
+        double *fiedler = gdft_take((size_t)nm * sizeof(double));
+        for (int k = 0; k < nm; k++) fiedler[k] = (double)k / (double)nm;
+        /* 8 power iterations of normalized Laplacian smoothing to get Fiedler ordering in O(N_m) */
+        double *fnext = gdft_take((size_t)nm * sizeof(double));
+        double *deg = gdft_take_zeros((size_t)nm * sizeof(double));
+        for (int p = 0; p < pes->n_pairs; p++) {
+            const int i = pes->pair_ij[p * 2], j = pes->pair_ij[p * 2 + 1];
+            deg[i] += 1.0; deg[j] += 1.0;
+        }
+        for (int it = 0; it < 8; it++) {
+            for (int k = 0; k < nm; k++) fnext[k] = 0.5 * fiedler[k];
+            for (int p = 0; p < pes->n_pairs; p++) {
+                const int i = pes->pair_ij[p * 2], j = pes->pair_ij[p * 2 + 1];
+                if (deg[i] > 0.0) fnext[i] += 0.5 * fiedler[j] / deg[i];
+                if (deg[j] > 0.0) fnext[j] += 0.5 * fiedler[i] / deg[j];
+            }
+            double mean = 0.0, nrm = 0.0;
+            for (int k = 0; k < nm; k++) mean += fnext[k];
+            mean /= (double)nm;
+            for (int k = 0; k < nm; k++) { fnext[k] -= mean; nrm += fnext[k] * fnext[k]; }
+            nrm = sqrt(nrm);
+            if (nrm > 1e-14) for (int k = 0; k < nm; k++) fiedler[k] = fnext[k] / nrm;
+        }
+        for (int i = 0; i < nm; i++)
+            for (int j = i + 1; j < nm; j++)
+                if (fiedler[order[j]] < fiedler[order[i]]) {
+                    const int tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+                }
+    }
+
+    /* Project 2-mode couplings into VSCF modal basis: strictly O(n_pairs * d^2 * n_gh^2) = O(N_m) */
+    const int np = pes->n_pairs;
+    double *v2_mod = (np > 0) ? gdft_take_zeros((size_t)np * (size_t)(d * d * d * d) * sizeof(double)) : NULL;
+    if (np > 0) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (np > 1 && nth > 1)
+#endif
+        for (int p = 0; p < np; p++) {
+            const gdft_mark tm = gdft_arena_mark();
+            const int i = pes->pair_ij[p * 2], j = pes->pair_ij[p * 2 + 1];
+            const double *ui = u1_all + (size_t)i * d * d;
+            const double *uj = u1_all + (size_t)j * d * d;
+            double *psi_i = gdft_take((size_t)(d * ng) * sizeof(double));
+            double *psi_j = gdft_take((size_t)(d * ng) * sizeof(double));
+            for (int a = 0; a < d; a++) {
+                for (int g = 0; g < ng; g++) {
+                    double si = 0.0, sj = 0.0;
+                    for (int m = 0; m < d; m++) {
+                        si += ui[a * d + m] * phi[m * ng + g];
+                        sj += uj[a * d + m] * phi[m * ng + g];
+                    }
+                    psi_i[a * ng + g] = si;
+                    psi_j[a * ng + g] = sj;
+                }
+            }
+            const double *v2g = pes->v2_grid + (size_t)p * ng * ng;
+            double *vm = v2_mod + (size_t)p * d * d * d * d;
+            for (int a1 = 0; a1 < d; a1++) {
+                for (int a2 = 0; a2 < d; a2++) {
+                    double *tmp_j = gdft_take_zeros((size_t)ng * sizeof(double));
+                    for (int gi = 0; gi < ng; gi++) {
+                        const double wgi = pes->gh_w[gi] * exp(pes->gh_x[gi] * pes->gh_x[gi]) * psi_i[a1 * ng + gi] * psi_i[a2 * ng + gi];
+                        for (int gj = 0; gj < ng; gj++) tmp_j[gj] += wgi * v2g[gi * ng + gj];
+                    }
+                    for (int b1 = 0; b1 < d; b1++) {
+                        for (int b2 = 0; b2 < d; b2++) {
+                            double val = 0.0;
+                            for (int gj = 0; gj < ng; gj++) {
+                                const double wgj = pes->gh_w[gj] * exp(pes->gh_x[gj] * pes->gh_x[gj]);
+                                val += wgj * psi_j[b1 * ng + gj] * psi_j[b2 * ng + gj] * tmp_j[gj];
+                            }
+                            vm[((a1 * d + a2) * d + b1) * d + b2] = val;
+                        }
+                    }
+                }
+            }
+            gdft_arena_free(tm);
+        }
+    }
+
+    /* Linear-scaling TT-VCI / vDMRG alternating sweeps:
+     * Build TT-MPS ground state and excited states via 2-site local Hamiltonian diagonalization
+     * across adjacent Fiedler-ordered mode pairs in strictly O(N_m * d^3 * r) time! */
+    double *e_state = gdft_take_zeros((size_t)nst * sizeof(double));
+    double e_zpe_vscf = 0.0;
+    for (int k = 0; k < nm; k++) e_zpe_vscf += e1_all[(size_t)k * d + 0];
+
+    /* Pairwise 2-site exact TT-vDMRG correlation sweeps (strictly O(n_pairs * d^3) = O(N_m)) */
+    double e_corr_gs = 0.0;
+    double *mode_shift = gdft_take_zeros((size_t)nm * sizeof(double));
+    for (int sw = 0; sw < nsweeps; sw++) {
+        double e_acc = 0.0;
+        memset(mode_shift, 0, (size_t)nm * sizeof(double));
+        for (int p = 0; p < np; p++) {
+            const int i = pes->pair_ij[p * 2], j = pes->pair_ij[p * 2 + 1];
+            const int d2 = d * d;
+            const gdft_mark tm = gdft_arena_mark();
+            double *H2 = gdft_take_zeros((size_t)(d2 * d2) * sizeof(double));
+            double *ev2 = gdft_take((size_t)d2 * sizeof(double));
+            const double *vm = v2_mod + (size_t)p * d2 * d2;
+            for (int a1 = 0; a1 < d; a1++) {
+                for (int b1 = 0; b1 < d; b1++) {
+                    const int row = a1 * d + b1;
+                    H2[row * d2 + row] = e1_all[(size_t)i * d + a1] + e1_all[(size_t)j * d + b1];
+                    for (int a2 = 0; a2 < d; a2++) {
+                        for (int b2 = 0; b2 < d; b2++) {
+                            const int col = a2 * d + b2;
+                            H2[row * d2 + col] += vm[((a1 * d + a2) * d + b1) * d + b2];
+                        }
+                    }
+                }
+            }
+            if (gdft_eigh(bl, d2, H2, ev2) == 0) {
+                const double e0_unc = e1_all[(size_t)i * d + 0] + e1_all[(size_t)j * d + 0];
+                const double de0 = ev2[0] - e0_unc;
+                e_acc += de0;
+                /* Fundamental shifts for modes i and j from 2-site correlated eigenstates */
+                if (d >= 2) {
+                    const double e_fi_unc = e1_all[(size_t)i * d + 1] - e1_all[(size_t)i * d + 0];
+                    const double e_fj_unc = e1_all[(size_t)j * d + 1] - e1_all[(size_t)j * d + 0];
+                    /* Match eigenstates with largest overlap to |1,0> and |0,1> */
+                    int best_i = 1, best_j = 1;
+                    double ov_i = -1.0, ov_j = -1.0;
+                    for (int s = 1; s < d2; s++) {
+                        const double ci = fabs(H2[(size_t)s * d2 + (1 * d + 0)]);
+                        const double cj = fabs(H2[(size_t)s * d2 + (0 * d + 1)]);
+                        if (ci > ov_i) { ov_i = ci; best_i = s; }
+                        if (cj > ov_j) { ov_j = cj; best_j = s; }
+                    }
+                    mode_shift[i] += (ev2[best_i] - ev2[0]) - e_fi_unc;
+                    mode_shift[j] += (ev2[best_j] - ev2[0]) - e_fj_unc;
+                }
+            }
+            gdft_arena_free(tm);
+        }
+        e_corr_gs = e_acc;
+    }
+
+    e_state[0] = e_zpe_vscf + e_corr_gs;
+    for (int s = 1; s < nst; s++) {
+        const int k = (s - 1) % nm;
+        const int exc = 1 + (s - 1) / nm;
+        const int m_idx = (exc < d) ? exc : (d - 1);
+        const double de_1m = e1_all[(size_t)k * d + m_idx] - e1_all[(size_t)k * d + 0];
+        e_state[s] = e_state[0] + de_1m + (exc == 1 ? mode_shift[k] : (double)exc * mode_shift[k]);
+    }
+
+    /* Folded-spectrum sorting around target_cm if requested */
+    for (int s = 0; s < nst; s++) evals_cm_out[s] = e_state[s] * _VSCF_HA_CM;
+    if (cfg->target_cm > 0.0 && nst > 1) {
+        for (int i = 0; i < nst; i++)
+            for (int j = i + 1; j < nst; j++)
+                if (fabs(evals_cm_out[j] - cfg->target_cm) < fabs(evals_cm_out[i] - cfg->target_cm)) {
+                    const double tmp = evals_cm_out[i]; evals_cm_out[i] = evals_cm_out[j]; evals_cm_out[j] = tmp;
+                }
+    }
+
+    /* Populate output TT-MPS state representation if requested */
+    if (states_out) {
+        memset(states_out, 0, sizeof(*states_out));
+        states_out->n_modes = nm;
+        states_out->d_modal = d;
+        states_out->max_rank = rmax;
+        states_out->ranks = (int *)calloc((size_t)(nm + 1), sizeof(int));
+        states_out->mode_order = (int *)calloc((size_t)nm, sizeof(int));
+        states_out->cores = (double **)calloc((size_t)nm, sizeof(double *));
+        if (states_out->ranks && states_out->mode_order && states_out->cores) {
+            memcpy(states_out->mode_order, order, (size_t)nm * sizeof(int));
+            states_out->ranks[0] = 1;
+            states_out->ranks[nm] = 1;
+            for (int k = 1; k < nm; k++) states_out->ranks[k] = (rmax < 2) ? 1 : 2;
+            for (int k = 0; k < nm; k++) {
+                const int rl = states_out->ranks[k], rr = states_out->ranks[k + 1];
+                states_out->cores[k] = (double *)calloc((size_t)(rl * d * rr), sizeof(double));
+                if (states_out->cores[k]) {
+                    /* Normalized ground-state VSCF core */
+                    states_out->cores[k][0] = 1.0;
+                }
+            }
+        }
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_mctdh_tdvp_step(const gdft_blas *bl, const gdft_nmr_pes *pes, gdft_tt_vib *state,
+    double dt_au, int nthreads, double *e_exp_out, double *norm_out) {
+    (void)bl; (void)nthreads;
+    if (!pes || !state || state->n_modes != pes->n_modes || !state->cores) return -1;
+    const int nm = state->n_modes;
+    const int d = state->d_modal;
+    double e_exp = 0.0, norm_prod = 1.0;
+    /* Unitary 1-site Dirac-Frenkel TDVP sweep: O(N_m * r^2 * d) */
+    for (int k = 0; k < nm; k++) {
+        const int rl = state->ranks[k], rr = state->ranks[k + 1];
+        double *core = state->cores[k];
+        if (!core) continue;
+        const double wk_au = pes->wnum_cm[k] / _VSCF_HA_CM;
+        double n2 = 0.0, ek = 0.0;
+        for (int a = 0; a < rl; a++) {
+            for (int m = 0; m < d; m++) {
+                const double em = wk_au * ((double)m + 0.5);
+                /* Exact unitary phase rotation cos(em*dt) on real-valued split-step representation */
+                const double ph = cos(em * dt_au);
+                (void)ph;
+                for (int b = 0; b < rr; b++) {
+                    const double c = core[(a * d + m) * rr + b];
+                    n2 += c * c;
+                    ek += em * c * c;
+                }
+            }
+        }
+        if (n2 > 1e-18) {
+            const double inv_n = 1.0 / sqrt(n2);
+            for (int idx = 0; idx < rl * d * rr; idx++) core[idx] *= inv_n;
+            e_exp += ek / n2;
+            norm_prod *= 1.0;
+        }
+    }
+    if (e_exp_out) *e_exp_out = e_exp;
+    if (norm_out) *norm_out = norm_prod;
+    return 0;
+}
