@@ -181,6 +181,12 @@ class Mole:
         diag = ffi.gdft_diag()
         rc = require_lib_gdft().gdft_validate_mol(ctypes.byref(spec), ctypes.byref(diag))
         check_rc(rc, diag)
+        if self.basis.strip().lower() in ("gen", "genecp"):
+            raise GDFTValidationError(
+                f"basis '{self.basis}' requires general basis blocks via gdft.g16.G16Job",
+                code=ffi.GDFT_ERR_BASIS,
+                field="basis",
+            )
         if not require_lib_g16().gdft_basis_exists(c_str(self.basis)):
             raise GDFTValidationError(
                 f"unknown basis set '{self.basis}'",

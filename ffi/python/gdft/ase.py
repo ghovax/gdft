@@ -103,3 +103,5 @@ class GDFTCalculator(Calculator):
 
 
 __all__ = ["DEBYE_PER_AU", "GDFTCalculator"]
+
+GdftCalculator = GDFTCalculator

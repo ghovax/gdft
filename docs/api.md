@@ -76,7 +76,8 @@ gdft_trc_free();
 - `gdft_gbs_next` reads Gaussian general basis input one block at a time (centers, then shells or a basis set name) and returns coefficients as the integral tables take them; `gdft_gbs_free` releases the shells.
 - `gdft_gbs_enext` reads the effective core potential input that follows, one block at a time; `gdft_gbs_efree` releases it.
 - The `gdft_ecp_*` quadrature kernels (`include/gdft/gdft_ecp.h`) take `float`, and `gdft_ecp_pts` writes the points as `(3, count)`, the layout of `gdft_xc_bas_eval`.
-- `basis/` ships 38 basis and ECP files (STO-2G..6G, 3-21G, 6-31G/6-311G families, def2-SVP..QZVPP, cc-pV{D,T,Q}Z, aug-cc-pV{D,T,Q}Z, LANL2DZ, SDD, and def2-universal-jkfit) in that format, with their sources and licence in the file headers.
+- `basis/` ships 130 basis and ECP files (125 `.gbs` and 5 `.ecp`) providing 100% Gaussian 16 Rev. C.01 built-in basis coverage: 275 `BASES[]` route aliases (STO-2G..6G, 3-21G, 4-31G, 6-21G, 6-31G/6-311G families, CBSB7, def2-SVP..QZVPPD, cc-pV{D,T,Q,5}Z, aug/d-aug/jul/jun/may/apr-cc-pVXZ, D95/D95V, SHC, CEP-4G/31G/121G, LanL2MB/LanL2DZ, SDD/SDDAll, MidiX, EPR-II/III, MTSmall, DGDZVP/DGDZVP2/DGTZVP, UGBS, and def2-universal-jkfit), dynamic Pople and UGBS polarization/diffuse composers, and `Gen`/`GenECP`, with sources and licences in the file headers.
+- Both the C API (`gdft_basis_exists`, `gdft_validate_mol`, `gdft_exec_*`) and the Python/PySCF API (`gdft.gto.M`, `gdft.Mole`, `gdft.scf`, `gdft.dft`, `gdft.ase`) resolve the same `gjf_basis_key` registry and honor `GDFT_BASIS_DIR` (automatically pointed to the bundled `basis/` directory when installed from a PyPI wheel via `uv add gdft` or `pip install gdft`).
 
 ## Excited states
 

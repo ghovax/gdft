@@ -290,7 +290,8 @@ def _thermo_dict(
     r2 = np.sum(rel * rel, axis=1)
     inertia = np.sum(masses * r2) * np.eye(3) - (rel.T * masses) @ rel
     inertia_au = np.linalg.eigvalsh(inertia) * _AMU_TO_AU
-    rot_const_ghz = np.where(inertia_au > 1e-8, _GHZ_PER_AU_ROT / (4.0 * np.pi * inertia_au), 0.0)
+    safe_inertia = np.where(inertia_au > 1e-8, inertia_au, 1.0)
+    rot_const_ghz = np.where(inertia_au > 1e-8, _GHZ_PER_AU_ROT / (4.0 * np.pi * safe_inertia), 0.0)
     rot_const_ghz = np.sort(rot_const_ghz)[::-1]
 
     sym_num = 1

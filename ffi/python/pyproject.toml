@@ -5,7 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gdft"
 version = "0.1.0"
-description = "PySCF-compatible Python library and zero-IO programmatic interface to libgdft and libgdft_g16"
+description = "Fast, composable double-precision C11 quantum chemistry library with PySCF-compatible Python API and Gaussian 16 interface"
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "Giovanni Gravili" },
+]
+keywords = [
+    "quantum-chemistry",
+    "dft",
+    "hartree-fock",
+    "pyscf",
+    "gaussian",
+    "computational-chemistry",
+    "ase",
+    "qcschema",
+]
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
@@ -20,6 +34,16 @@ dev = [
     "ruff>=0.6",
     "pyscf>=2.6",
 ]
+docs = [
+    "sphinx>=8.0",
+    "myst-parser>=4.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/ghovax/gdft"
+Repository = "https://github.com/ghovax/gdft"
+Documentation = "https://github.com/ghovax/gdft/tree/main/docs"
+Issues = "https://github.com/ghovax/gdft/issues"
 
 [project.scripts]
 gdft-gen-ffi = "gdft._gen:main"
