@@ -2,6 +2,7 @@
 #pragma once
 #include "../gdft_drv.h"
 #include "gdft_ckpt.h"
+#include "gdft_mat.h"
 #include <stddef.h>
 #include <stdint.h>
 

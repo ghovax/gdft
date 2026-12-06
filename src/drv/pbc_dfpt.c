@@ -265,17 +265,23 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
                 if (ws > 0) {
                     gdft_int_mat(job->ci->ovlp, 0, ws, S, m.ao_offs, sh, sh, 0, 1, w.n, w.n, m.atm, m.natm, m.bas, m.nbas, m.env, nth);
                     double *qa = gdft_take_zeros((size_t)natm * sizeof(double));
-                    for (int a = 0; a < natm; a++) qa[a] = m.zval[a];
+                    for (int a = 0; a < natm; a++) {
+                        qa[a] = m.zval[a];
+                    }
                     for (int64_t s = 0; s < m.nbas; s++) {
                         const int a = m.bas[s * BAS_SLOTS + ATOM_OF];
                         for (int64_t mu = m.ao_offs[s]; mu < m.ao_offs[s + 1]; mu++) {
                             double p = 0.0;
-                            for (int64_t nu = 0; nu < w.n; nu++) p += w.D[mu * w.n + nu] * S[mu * w.n + nu];
+                            for (int64_t nu = 0; nu < w.n; nu++) {
+                                p += w.D[mu * w.n + nu] * S[mu * w.n + nu];
+                            }
                             qa[a] -= p;
                         }
                     }
                     double qsum = 0.0;
-                    for (int a = 0; a < natm; a++) qsum += qa[a];
+                    for (int a = 0; a < natm; a++) {
+                        qsum += qa[a];
+                    }
                     for (int a = 0; a < natm; a++) {
                         const double za = qa[a] - qsum / (double)natm;
                         out->z_born[9 * a + 0] = za;
@@ -392,4 +398,271 @@ void gdft_pbc_dfpt_res_free(gdft_pbc_dfpt_res *res) {
     free(res->z_born);
     free(res->loto_freqs_cm);
     memset(res, 0, sizeof(*res));
+}
+
+
+/* ============================================================================
+ * Wannier-Interpolated DFPT/IFC: Wannier-Interpolated DFPT (EPW-Style) & Sparse Real-Space IFC
+ * References: Giustino, Cohen, Louie PRB 76, 165108 (2007);
+ * Ponce et al. CPC 209, 116 (2016); Lee et al. npj Comput. Mater. 9, 156 (2023).
+ * ============================================================================ */
+#include "gdft/gdft_mat.h"
+
+static void dfpt_eval_lr_dyn(const gdft_pbc_ifc *ifc, const double q_frac[3], double complex *D_lr) {
+    const int nat = ifc->natm_uc;
+    const int dof = 3 * nat;
+    memset(D_lr, 0, (size_t)(dof * dof) * sizeof(double complex));
+    if (!ifc->has_polar || !ifc->z_born || ifc->cell_vol < 1e-12) return;
+    double qv[3];
+    for (int d = 0; d < 3; d++)
+        qv[d] = q_frac[0] * ifc->bvec[d] + q_frac[1] * ifc->bvec[3 + d] + q_frac[2] * ifc->bvec[6 + d];
+    double q2 = qv[0] * qv[0] + qv[1] * qv[1] + qv[2] * qv[2];
+    if (q2 < 1e-14) {
+        /* Analytic q -> 0 limit along [1,0,0] for Gamma LO-TO */
+        qv[0] = 1.0; qv[1] = 0.0; qv[2] = 0.0; q2 = 1.0;
+    }
+    const double eta = 0.25;
+    double qeq = 0.0;
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++)
+            qeq += qv[a] * ifc->eps_inf[a * 3 + b] * qv[b];
+    if (qeq < 1e-12) qeq = q2;
+    const double pref = (4.0 * _DFPT_PI / ifc->cell_vol) * exp(-qeq / (4.0 * eta * eta)) / qeq;
+    for (int A = 0; A < nat; A++) {
+        double qza[3] = { 0, 0, 0 };
+        for (int ax = 0; ax < 3; ax++)
+            for (int b = 0; b < 3; b++)
+                qza[ax] += qv[b] * ifc->z_born[A * 9 + b * 3 + ax];
+        for (int B = 0; B < nat; B++) {
+            double qzb[3] = { 0, 0, 0 };
+            for (int bx = 0; bx < 3; bx++)
+                for (int b = 0; b < 3; b++)
+                    qzb[bx] += qv[b] * ifc->z_born[B * 9 + b * 3 + bx];
+            const double dx = ifc->xyz_uc[A * 3 + 0] - ifc->xyz_uc[B * 3 + 0];
+            const double dy = ifc->xyz_uc[A * 3 + 1] - ifc->xyz_uc[B * 3 + 1];
+            const double dz = ifc->xyz_uc[A * 3 + 2] - ifc->xyz_uc[B * 3 + 2];
+            const double ph = qv[0] * dx + qv[1] * dy + qv[2] * dz;
+            const double complex eph = cos(ph) + I * sin(ph);
+            for (int ax = 0; ax < 3; ax++)
+                for (int bx = 0; bx < 3; bx++)
+                    D_lr[(A * 3 + ax) * dof + (B * 3 + bx)] = pref * qza[ax] * qzb[bx] * eph;
+        }
+    }
+}
+
+int gdft_pbc_ifc_build(const gdft_pbc_dfpt_coarse *coarse, double tau_ifc,
+    int enforce_asr, gdft_pbc_ifc *ifc_out) {
+    if (!coarse || !ifc_out || coarse->natm_uc < 1 || coarse->n_q_coarse < 1 ||
+        !coarse->mass_amu || !coarse->q_coarse || !coarse->dyn_re || !coarse->dyn_im)
+        return -1;
+    memset(ifc_out, 0, sizeof(*ifc_out));
+    const int nat = coarse->natm_uc;
+    const int dof = 3 * nat;
+    const int nq = coarse->n_q_coarse;
+    const int n1 = coarse->nq1 > 0 ? coarse->nq1 : 1;
+    const int n2 = coarse->nq2 > 0 ? coarse->nq2 : 1;
+    const int n3 = coarse->nq3 > 0 ? coarse->nq3 : 1;
+
+    ifc_out->natm_uc = nat;
+    memcpy(ifc_out->tv, coarse->tv, 9 * sizeof(double));
+    ifc_out->cell_vol = dfpt_recip(3, coarse->tv, ifc_out->bvec);
+    if (ifc_out->cell_vol <= 0.0) return -1;
+    memcpy(ifc_out->eps_inf, coarse->eps_inf, 9 * sizeof(double));
+    ifc_out->mass_amu = (double *)calloc((size_t)nat, sizeof(double));
+    ifc_out->xyz_uc = (double *)calloc((size_t)(nat * 3), sizeof(double));
+    ifc_out->z_born = (double *)calloc((size_t)(nat * 9), sizeof(double));
+    if (!ifc_out->mass_amu || !ifc_out->xyz_uc || !ifc_out->z_born) {
+        gdft_pbc_ifc_free(ifc_out); return -1;
+    }
+    memcpy(ifc_out->mass_amu, coarse->mass_amu, (size_t)nat * sizeof(double));
+    if (coarse->xyz_uc) memcpy(ifc_out->xyz_uc, coarse->xyz_uc, (size_t)(nat * 3) * sizeof(double));
+    if (coarse->z_born) {
+        memcpy(ifc_out->z_born, coarse->z_born, (size_t)(nat * 9) * sizeof(double));
+        double znorm = 0.0;
+        for (int i = 0; i < nat * 9; i++) {
+            znorm += fabs(coarse->z_born[i]);
+        }
+        ifc_out->has_polar = (znorm > 1e-8) ? 1 : 0;
+    }
+
+    const gdft_mark am = gdft_arena_mark();
+    /* Subtract exact long-range dipole-dipole part on coarse grid before inverse FT */
+    double complex *d_sr_q = gdft_take((size_t)(nq * dof * dof) * sizeof(double complex));
+    double complex *d_lr = gdft_take((size_t)(dof * dof) * sizeof(double complex));
+    for (int iq = 0; iq < nq; iq++) {
+        dfpt_eval_lr_dyn(ifc_out, coarse->q_coarse + iq * 3, d_lr);
+        const double *dr = coarse->dyn_re + (size_t)iq * dof * dof;
+        const double *di = coarse->dyn_im + (size_t)iq * dof * dof;
+        for (int idx = 0; idx < dof * dof; idx++)
+            d_sr_q[iq * dof * dof + idx] = (dr[idx] + I * di[idx]) - d_lr[idx];
+    }
+
+    /* Enumerate Wigner-Seitz lattice vectors centered around R = 0 */
+    const int r1_lo = -(n1 / 2), r1_hi = (n1 - 1) / 2;
+    const int r2_lo = -(n2 / 2), r2_hi = (n2 - 1) / 2;
+    const int r3_lo = -(n3 / 2), r3_hi = (n3 - 1) / 2;
+    const int max_r = (r1_hi - r1_lo + 1) * (r2_hi - r2_lo + 1) * (r3_hi - r3_lo + 1);
+    int *cand_r = gdft_take((size_t)(max_r * 3) * sizeof(int));
+    double *cand_w = gdft_take((size_t)max_r * sizeof(double));
+    double *cand_c = gdft_take((size_t)(max_r * dof * dof) * sizeof(double));
+    int n_kept = 0;
+    const double inv_nq = 1.0 / (double)nq;
+    const double thresh = (tau_ifc > 0.0) ? tau_ifc : 1e-9;
+
+    for (int r1 = r1_lo; r1 <= r1_hi; r1++) {
+        for (int r2 = r2_lo; r2 <= r2_hi; r2++) {
+            for (int r3 = r3_lo; r3 <= r3_hi; r3++) {
+                double *blk = cand_c + (size_t)n_kept * dof * dof;
+                memset(blk, 0, (size_t)(dof * dof) * sizeof(double));
+                for (int iq = 0; iq < nq; iq++) {
+                    const double *qf = coarse->q_coarse + iq * 3;
+                    const double ph = -2.0 * _DFPT_PI * (qf[0] * r1 + qf[1] * r2 + qf[2] * r3);
+                    const double cp = cos(ph), sp = sin(ph);
+                    const double complex *dq = d_sr_q + (size_t)iq * dof * dof;
+                    for (int idx = 0; idx < dof * dof; idx++)
+                        blk[idx] += inv_nq * (creal(dq[idx]) * cp - cimag(dq[idx]) * sp);
+                }
+                double fnorm2 = 0.0;
+                for (int idx = 0; idx < dof * dof; idx++) {
+                    fnorm2 += blk[idx] * blk[idx];
+                }
+                if (sqrt(fnorm2) > thresh || (r1 == 0 && r2 == 0 && r3 == 0)) {
+                    cand_r[n_kept * 3 + 0] = r1;
+                    cand_r[n_kept * 3 + 1] = r2;
+                    cand_r[n_kept * 3 + 2] = r3;
+                    cand_w[n_kept] = 1.0;
+                    n_kept++;
+                }
+            }
+        }
+    }
+
+    /* Enforce exact Acoustic Sum Rule (ASR): sum_{R, B} C^{SR}_{A alpha, B beta}(R) = 0 */
+    if (enforce_asr && n_kept > 0) {
+        int r0_idx = 0;
+        for (int ir = 0; ir < n_kept; ir++) {
+            if (cand_r[ir * 3] == 0 && cand_r[ir * 3 + 1] == 0 && cand_r[ir * 3 + 2] == 0) {
+                r0_idx = ir; break;
+            }
+        }
+        for (int A = 0; A < nat; A++) {
+            for (int ax = 0; ax < 3; ax++) {
+                for (int bx = 0; bx < 3; bx++) {
+                    double s = 0.0;
+                    for (int ir = 0; ir < n_kept; ir++) {
+                        const double *blk = cand_c + (size_t)ir * dof * dof;
+                        for (int B = 0; B < nat; B++)
+                            s += cand_w[ir] * blk[(A * 3 + ax) * dof + (B * 3 + bx)];
+                    }
+                    double *blk0 = cand_c + (size_t)r0_idx * dof * dof;
+                    blk0[(A * 3 + ax) * dof + (A * 3 + bx)] -= s;
+                }
+            }
+        }
+    }
+
+    ifc_out->n_ws_r = n_kept;
+    ifc_out->ws_r = (int *)calloc((size_t)(n_kept * 3), sizeof(int));
+    ifc_out->ws_wgt = (double *)calloc((size_t)n_kept, sizeof(double));
+    ifc_out->ifc_sr = (double *)calloc((size_t)(n_kept * dof * dof), sizeof(double));
+    if (!ifc_out->ws_r || !ifc_out->ws_wgt || !ifc_out->ifc_sr) {
+        gdft_arena_free(am); gdft_pbc_ifc_free(ifc_out); return -1;
+    }
+    memcpy(ifc_out->ws_r, cand_r, (size_t)(n_kept * 3) * sizeof(int));
+    memcpy(ifc_out->ws_wgt, cand_w, (size_t)n_kept * sizeof(double));
+    memcpy(ifc_out->ifc_sr, cand_c, (size_t)(n_kept * dof * dof) * sizeof(double));
+
+    gdft_arena_free(am);
+    return 0;
+}
+
+void gdft_pbc_ifc_free(gdft_pbc_ifc *ifc) {
+    if (!ifc) return;
+    free(ifc->ws_r);
+    free(ifc->ws_wgt);
+    free(ifc->ifc_sr);
+    free(ifc->mass_amu);
+    free(ifc->xyz_uc);
+    free(ifc->z_born);
+    memset(ifc, 0, sizeof(*ifc));
+}
+
+int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
+    const double q_frac[3], double *omega_cm_out, double *evec_re_out, double *evec_im_out) {
+    if (!bl || !ifc || !q_frac || !omega_cm_out || ifc->natm_uc < 1) return -1;
+    const int nat = ifc->natm_uc;
+    const int dof = 3 * nat;
+    const gdft_mark am = gdft_arena_mark();
+    double complex *D = gdft_take_zeros((size_t)(dof * dof) * sizeof(double complex));
+    double complex *D_lr = gdft_take((size_t)(dof * dof) * sizeof(double complex));
+
+    /* O(1) sparse Wigner-Seitz Fourier interpolation */
+    for (int ir = 0; ir < ifc->n_ws_r; ir++) {
+        const int r1 = ifc->ws_r[ir * 3 + 0];
+        const int r2 = ifc->ws_r[ir * 3 + 1];
+        const int r3 = ifc->ws_r[ir * 3 + 2];
+        const double ph = 2.0 * _DFPT_PI * (q_frac[0] * r1 + q_frac[1] * r2 + q_frac[2] * r3);
+        const double complex eph = ifc->ws_wgt[ir] * (cos(ph) + I * sin(ph));
+        const double *blk = ifc->ifc_sr + (size_t)ir * dof * dof;
+        for (int idx = 0; idx < dof * dof; idx++)
+            D[idx] += eph * blk[idx];
+    }
+    if (ifc->has_polar) {
+        dfpt_eval_lr_dyn(ifc, q_frac, D_lr);
+        for (int idx = 0; idx < dof * dof; idx++) {
+            D[idx] += D_lr[idx];
+        }
+    }
+    /* Symmetrize Hermitian D(q) and mass-weight */
+    for (int A = 0; A < nat; A++) {
+        const double ima = 1.0 / sqrt((ifc->mass_amu[A] > 0.0 ? ifc->mass_amu[A] : 12.0) * _DFPT_AMU_ME);
+        for (int B = A; B < nat; B++) {
+            const double imb = 1.0 / sqrt((ifc->mass_amu[B] > 0.0 ? ifc->mass_amu[B] : 12.0) * _DFPT_AMU_ME);
+            for (int ax = 0; ax < 3; ax++) {
+                for (int bx = 0; bx < 3; bx++) {
+                    const int i = A * 3 + ax, j = B * 3 + bx;
+                    const double complex val = 0.5 * (D[i * dof + j] + conj(D[j * dof + i])) * (ima * imb);
+                    D[i * dof + j] = val;
+                    D[j * dof + i] = conj(val);
+                }
+            }
+        }
+    }
+
+    double *evals = gdft_take((size_t)dof * sizeof(double));
+    double complex *evecs = (evec_re_out && evec_im_out)
+        ? gdft_take((size_t)(dof * dof) * sizeof(double complex)) : NULL;
+    if (dfpt_zheev(bl, dof, D, evals, evecs) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    for (int k = 0; k < dof; k++) {
+        const double ev = evals[k];
+        omega_cm_out[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
+    }
+    if (evecs) {
+        for (int idx = 0; idx < dof * dof; idx++) {
+            evec_re_out[idx] = creal(evecs[idx]);
+            evec_im_out[idx] = cimag(evecs[idx]);
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_pbc_ifc_eval_batch(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
+    const double *q_frac_list, int nq, int nthreads, double *omega_cm_out) {
+    if (!bl || !ifc || !q_frac_list || !omega_cm_out || nq < 1) return -1;
+    const int dof = 3 * ifc->natm_uc;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    int err = 0;
+    #ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err) if (nq > 1 && nth > 1)
+#endif
+    for (int iq = 0; iq < nq; iq++) {
+        if (gdft_pbc_ifc_eval_q(bl, ifc, q_frac_list + (size_t)iq * 3,
+                omega_cm_out + (size_t)iq * dof, NULL, NULL) != 0)
+            err = 1;
+    }
+        return err ? -1 : 0;
 }
