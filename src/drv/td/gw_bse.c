@@ -3,6 +3,7 @@
 #include "../priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
+#include "gdft_parallel.h"
 #include <complex.h>
 #include <math.h>
 #include <stdlib.h>
@@ -381,14 +382,25 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                 }
             }
         }
-        /* Build imaginary frequency grid and M_{pq}(i*omega_k). */
+        /* Build imaginary frequency grid and M_{pq}(i*omega_k) in parallel. */
         if (!status) {
+            const int nthr = job->nthreads > 0 ? job->nthreads : 1;
             gw_gauss_legendre(n_omega, t_gl, w_gl);
-            for (int k = 0; k < n_omega && !status; k++) {
+            for (int k = 0; k < n_omega; k++) {
                 omega_g[k] = _GW_OMEGA0 * (1.0 + t_gl[k]) / (1.0 - t_gl[k]);
                 wt_g[k] = 2.0 * _GW_OMEGA0 * w_gl[k] / ((1.0 - t_gl[k]) * (1.0 - t_gl[k]));
-                status = gw_wc_imag(bl, nfit, o, v, nmo, b_mo, w.eps, omega_g[k], NULL, m_all + (int64_t)k * m2);
             }
+            int wfail = 0;
+            const int wthr = gdft_blas_single_thr() ? nthr : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) reduction(| : wfail)
+#endif
+            for (int k = 0; k < n_omega; k++) {
+                if (gw_wc_imag(bl, nfit, o, v, nmo, b_mo, w.eps, omega_g[k], NULL, m_all + (int64_t)k * m2) != 0)
+                    wfail = 1;
+            }
+            if (wfail)
+                status = -1;
         }
         /* Solve quasiparticle equations for every orbital p. */
         if (!status) {
@@ -491,21 +503,23 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                     bl->dgemm(101, 112, 111, dim, dim, nfit, c_x, b_ov, dim, b_ov, dim, 0.0, A, dim);
                     memcpy(B, A, (size_t)(dim * dim) * sizeof(double));
                 }
-                for (int64_t i = 0; i < o; i++) {
-                    for (int64_t a = 0; a < v; a++) {
-                        const int64_t ia = i * v + a;
-                        A[ia * dim + ia] += out->qp_e[o + a] - out->qp_e[i];
-                        for (int64_t j = 0; j < o; j++) {
-                            for (int64_t b = 0; b < v; b++) {
-                                const int64_t jb = j * v + b;
-                                double w_ijab = 0.0, w_ibaj = 0.0;
-                                for (int64_t P = 0; P < nfit; P++) {
-                                    w_ijab += b_oo[P * o * o + i * o + j] * w_bvv[P * v * v + a * v + b];
-                                    w_ibaj += b_ov[P * dim + i * v + b] * w_bov[P * dim + j * v + a];
-                                }
-                                A[ia * dim + jb] -= w_ijab;
-                                B[ia * dim + jb] -= w_ibaj;
+                const int nthr_bse = job->nthreads > 0 ? job->nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nthr_bse)
+#endif
+                for (int64_t ia = 0; ia < dim; ia++) {
+                    const int64_t i = ia / v, a = ia % v;
+                    A[ia * dim + ia] += out->qp_e[o + a] - out->qp_e[i];
+                    for (int64_t j = 0; j < o; j++) {
+                        for (int64_t b = 0; b < v; b++) {
+                            const int64_t jb = j * v + b;
+                            double w_ijab = 0.0, w_ibaj = 0.0;
+                            for (int64_t P = 0; P < nfit; P++) {
+                                w_ijab += b_oo[P * o * o + i * o + j] * w_bvv[P * v * v + a * v + b];
+                                w_ibaj += b_ov[P * dim + i * v + b] * w_bov[P * dim + j * v + a];
                             }
+                            A[ia * dim + jb] -= w_ijab;
+                            B[ia * dim + jb] -= w_ibaj;
                         }
                     }
                 }

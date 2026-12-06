@@ -59,6 +59,7 @@ typedef struct {
     int max_iter; /* max Davidson/secular iterations (default 60) */
     double tol; /* convergence tolerance in Ha (default 1e-6) */
     double pno_tol; /* PNO occupation cutoff for GDFT_PNO_ADC2 (default 1e-7) */
+    int cvs_n_core; /* >0 enables CVS-ADC(2) restricting hole space to [0, cvs_n_core) */
 } gdft_adc_cfg;
 
 typedef struct {
@@ -69,6 +70,7 @@ typedef struct {
 } gdft_adc_res;
 
 int gdft_adc_run(const gdft_job *job, const gdft_adc_cfg *cfg, gdft_adc_res *out);
+int gdft_adc_grad(const gdft_job *job, const gdft_adc_cfg *cfg, int state, gdft_adc_res *out, double *grad);
 void gdft_adc_res_free(gdft_adc_res *res);
 
 /* Real-time TDDFT with Magnus/ETRS propagator and Pade broadband spectrum (src/drv/td/rttd.c). */
