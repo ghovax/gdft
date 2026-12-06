@@ -637,9 +637,24 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
     double *curv = gdft_take((size_t)nq * (size_t)nq * sizeof(double)), *aug = gdft_take((size_t)na * (size_t)na * sizeof(double));
     double *vec = gdft_take((size_t)(5 * na) * sizeof(double));
     double *w = vec, *pg = vec + na, *s = vec + 2 * na, *hs = vec + 3 * na, *s_diis = vec + 4 * na;
-    bmat_pinv(m, x, m->q, b, gi);
-    opt_matmul(nq, dof, dof, b, gi, bgi);
-    opt_matmul(nq, dof, 1, bgi, gx, m->g);
+    if (m->ic && m->natm >= GDFT_TRIC_SPARSE_NATM) {
+        gdft_csr B_csr;
+        if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, x, m->q, &B_csr) == 0
+            && gdft_tric_project(&B_csr, x, gx, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, m->g) == 0) {
+            gdft_csr_free(&B_csr);
+            bmat_pinv(m, x, m->q, b, gi);
+            opt_matmul(nq, dof, dof, b, gi, bgi);
+        } else {
+            gdft_csr_free(&B_csr);
+            bmat_pinv(m, x, m->q, b, gi);
+            opt_matmul(nq, dof, dof, b, gi, bgi);
+            opt_matmul(nq, dof, 1, bgi, gx, m->g);
+        }
+    } else {
+        bmat_pinv(m, x, m->q, b, gi);
+        opt_matmul(nq, dof, dof, b, gi, bgi);
+        opt_matmul(nq, dof, 1, bgi, gx, m->g);
+    }
     for (int i = 0; i < nq; i++)
         for (int j = 0; j < nq; j++) {
             double tot = 0.0;

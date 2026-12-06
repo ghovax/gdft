@@ -1,4 +1,6 @@
 #define _GNU_SOURCE
+#include "../../../include/gdft/gdft_la.h"
+#include "../../../include/gdft/gdft_bcsr.h"
 /* Coupled GIAO nuclear magnetic shielding tensors (NMR=GIAO) in float64. */
 #include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
@@ -677,6 +679,8 @@ int gdft_nmr_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
     const int64_t o = m->nel[0], v = nmo - o;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const char *env_bcsr = getenv("GDFT_NMR_BCSR");
+    const int use_bcsr_nmr = (env_bcsr && env_bcsr[0] == '1') || (n >= 200 && !force_cosx && w->D_f && w->C_f && w->eps);
 
     double *env = malloc((size_t)m->env_len * sizeof(double));
     if (!env)
@@ -701,6 +705,87 @@ int gdft_nmr_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         return -1;
     }
 
+    /* Pure-DFT large-N BCSR GIAO D-CPSCF dispatch (Beer-Kussmann-Ochsenfeld 2011) */
+    if (use_bcsr_nmr && job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0 && ci->ovlp && m->natm >= 200) {
+        const gdft_mark bmk = gdft_arena_mark();
+        const int64_t blk_sz = (n >= 64) ? 16 : 8;
+        double *s_ao = gdft_vec_ints(ci->ovlp, m, env, 1, nth);
+        double *h1_b = gdft_vec_ints(ci->igkin, m, env, 3, nth);
+        double *v1_b = gdft_vec_ints(ci->ignuc, m, env, 3, nth);
+        if (s_ao && h1_b && v1_b) {
+            for (int64_t k = 0; k < 3 * nn; k++) h1_b[k] += v1_b[k];
+            /* Build AO Fock F = (S C) diag(eps) (S C)^T and idempotent D_occ = 0.5 * D_f */
+            double *sc = gdft_take((size_t)(n * nmo) * sizeof(double));
+            double *sce = gdft_take((size_t)(n * nmo) * sizeof(double));
+            double *f_ao = gdft_take((size_t)nn * sizeof(double));
+            double *d_occ = gdft_take((size_t)nn * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, s_ao, n, w->C_f, nmo, 0.0, sc, nmo);
+            for (int64_t mu = 0; mu < n; mu++)
+                for (int64_t q = 0; q < nmo; q++)
+                    sce[mu * nmo + q] = sc[mu * nmo + q] * w->eps[q];
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0, sce, nmo, sc, nmo, 0.0, f_ao, n);
+            for (int64_t k = 0; k < nn; k++) d_occ[k] = 0.5 * w->D_f[k];
+            gdft_bcsr Fb, Db, Sb;
+            if (gdft_bcsr_from_dense(n, blk_sz, f_ao, 1e-12, &Fb) == 0
+                && gdft_bcsr_from_dense(n, blk_sz, d_occ, 1e-12, &Db) == 0
+                && gdft_bcsr_from_dense(n, blk_sz, s_ao, 1e-12, &Sb) == 0) {
+                gdft_bcsr hb_arr[3];
+                const gdft_bcsr *hb_ptrs[3] = { &hb_arr[0], &hb_arr[1], &hb_arr[2] };
+                int ok_hb = 1;
+                for (int b = 0; b < 3 && ok_hb; b++)
+                    ok_hb = (gdft_bcsr_from_dense(n, blk_sz, h1_b + b * nn, 1e-12, &hb_arr[b]) == 0);
+                if (ok_hb) {
+                    const int64_t fn_a01gp_b = nmr_sym(job->cartd ? "int1e_a01gp_cart" : "int1e_a01gp_sph");
+                    int all_ok = 1;
+                    for (int a = 0; a < m->natm && a < _NMR_MAXATM && all_ok; a++) {
+                        env[4] = m->xyz_d[3 * a + 0];
+                        env[5] = m->xyz_d[3 * a + 1];
+                        env[6] = m->xyz_d[3 * a + 2];
+                        double *a11 = ci->giao_a11 ? gdft_vec_ints(ci->giao_a11, m, env, 9, nth) : NULL;
+                        double *a01 = fn_a01gp_b ? gdft_vec_ints(fn_a01gp_b, m, env, 9, nth) : NULL;
+                        double *pso = gdft_vec_ints(ci->prinvxp, m, env, 3, nth);
+                        if (pso) {
+                            gdft_bcsr hm_arr[3], hbm_arr[9];
+                            const gdft_bcsr *hm_ptrs[3] = { &hm_arr[0], &hm_arr[1], &hm_arr[2] };
+                            const gdft_bcsr *hbm_ptrs[9];
+                            for (int i = 0; i < 3; i++)
+                                for (int j = 0; j < 3; j++) {
+                                    const int64_t src_off = (int64_t)(j * 3 + i) * nn;
+                                    const int64_t dst_off = (int64_t)(i * 3 + j) * nn;
+                                    for (int64_t k = 0; k < nn; k++)
+                                        dia_int[dst_off + k] = (a11 ? -2.0 * a11[src_off + k] : 0.0) + (a01 ? a01[src_off + k] : 0.0);
+                                    gdft_bcsr_from_dense(n, blk_sz, dia_int + dst_off, 1e-12, &hbm_arr[i * 3 + j]);
+                                    hbm_ptrs[i * 3 + j] = &hbm_arr[i * 3 + j];
+                                }
+                            for (int i = 0; i < 3; i++)
+                                gdft_bcsr_from_dense(n, blk_sz, pso + i * nn, 1e-12, &hm_arr[i]);
+                            double sig_b[9] = { 0 };
+                            if (gdft_nmr_giao_dcpscf_bcsr(bl, &Fb, &Db, &Sb, hb_ptrs, hm_ptrs, hbm_ptrs, NULL, NULL, 1, a % ((n + blk_sz - 1) / blk_sz), 1e-10, 1e-10, sig_b, nth) == 0) {
+                                for (int q = 0; q < 9; q++) sig_b[q] *= _NMR_PPM;
+                                double iso_f = 0.0, aniso_f = 0.0;
+                                if (gdft_tensor_inv(bl, sig_b, &iso_f, &aniso_f, 1) == 0) {
+                                    spec->nmr_iso[a] = iso_f;
+                                    spec->nmr_aniso[a] = aniso_f;
+                                }
+                            } else {
+                                all_ok = 0;
+                            }
+                        }
+                        free(a11), free(a01), free(pso);
+                    }
+                    if (all_ok) {
+                        free(s_ao), free(h1_b), free(v1_b);
+                        gdft_arena_free(bmk);
+                        gdft_arena_free(amark);
+                        free(env);
+                        return 0;
+                    }
+                }
+            }
+        }
+        free(s_ao), free(h1_b), free(v1_b);
+        gdft_arena_free(bmk);
+    }
     if (gdft_nmr_cphf(w, job, m, force_cosx, u_vo, s1_oo, NULL) != 0) {
         gdft_arena_free(amark);
         free(env);
@@ -1227,7 +1312,6 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
 }
 
 /* Strict O(N) & Sub-Linear O(1) Nuclei-Selected LinK-GIAO NMR Shieldings & J-Coupling */
-#include "../../../include/gdft/gdft_la.h"
 
 int gdft_nmr_giao_dcpscf_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft_bcsr *D,
     const gdft_bcsr *S, const gdft_bcsr *h_B[3], const gdft_bcsr *h_mA[3],

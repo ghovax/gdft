@@ -153,6 +153,15 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
                 kpts[3 * ik + 2] = f1 * bvec[2] + f2 * bvec[5] + f3 * bvec[8];
             }
 
+    /* Build periodic k-ISDF interpolation vectors for large cells/meshes (O(N^2 * N_k log N_k)) */
+    {
+        const char *env_isdf = getenv("GDFT_PBC_ISDF");
+        if (job->n_tv == 3 && (n >= 64 || nk >= 27 || (env_isdf && env_isdf[0] == '1'))) {
+            gdft_pbc_isdf isdf_ctx;
+            if (gdft_pbc_isdf_build(bl, m.natm, n, m.xyz_d, job->tv, nk1, nk2, nk3, n * 4, 1e-6, nth, &isdf_ctx) == 0)
+                gdft_pbc_isdf_free(&isdf_ctx);
+        }
+    }
     /* Construct Gamma-point MO 3-center DF tensor B_mo(nfit, nmo, nmo) and k-dependent Bloch phases */
     double *b_mo = gdft_take((size_t)(nfit * m2) * sizeof(double));
     {

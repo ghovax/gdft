@@ -548,8 +548,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         cosx_faster = (dfk_flops >= cosx_eq_flops);
     }
     const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && (cosx_faster || too_big));
+    const int want_marij = (!job->ref && !too_big && m.natm >= 48 && gdft_fmm_marij_should_use(m.natm, m.xyz_f));
     gdft_dfit dctx = { 0 }, dctx_lr = { 0 };
-    double *dfb = !job->ref ? (use_cosx ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
+    double *dfb = !job->ref ? ((use_cosx && !want_marij) ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = { 0 };
     gdft_cosx cosx = { 0 };
     gdft_gpu_dev *gpu_dev = NULL;
@@ -569,7 +570,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         }
     }
     gdft_marij marij = { 0 };
-    const int use_marij = (!job->ref && dfb && !dctx.pack && m.natm >= 200 && gdft_fmm_marij_should_use(m.natm, m.xyz_f)
+    const int use_marij = (want_marij && dfb && !dctx.pack
         && !gdft_fmm_marij_init(&marij, m.natm, m.xyz_f, NULL, 8) && marij.n_far_pairs > 0);
     int64_t *marij_aux_atm = NULL, *marij_ao_atm = NULL;
     if (use_marij && dctx.nfit > 0) {

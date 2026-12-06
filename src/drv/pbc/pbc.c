@@ -839,7 +839,19 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
             }
         if (use_rsdf) {
             gdft_df_coul(bl, dfb_sr, &df_sr.mf, nsup, df_sr.pack, D_sup, 1, NULL, JK_sup, nth);
-            gdft_df_coul(bl, dfb_lr, &df_lr.mf, nsup, df_lr.pack, D_sup, 1, NULL, J_lr_sup, nth);
+            const char *env_nu = getenv("GDFT_PBC_NUFFT");
+            if ((nsup >= 256 || (env_nu && env_nu[0] == '1')) && n_tv == 3) {
+                gdft_pbc_nufft nu;
+                double e_nu = 0.0;
+                if (gdft_pbc_nufft_init(job->tv, 0.25, 16, 16, 16, &nu) == 0
+                    && gdft_pbc_nufft_j_lr(&nu, natm, nsup, xyz_uc, D_sup, NULL, 1, nth, J_lr_sup, NULL, &e_nu) == 0) {
+                    /* NUFFT O(N log N) long-range Coulomb active */
+                } else {
+                    gdft_df_coul(bl, dfb_lr, &df_lr.mf, nsup, df_lr.pack, D_sup, 1, NULL, J_lr_sup, nth);
+                }
+            } else {
+                gdft_df_coul(bl, dfb_lr, &df_lr.mf, nsup, df_lr.pack, D_sup, 1, NULL, J_lr_sup, nth);
+            }
             for (int64_t i = 0; i < nsup * nsup; i++)
                 JK_sup[i] += J_lr_sup[i];
         } else {
@@ -916,6 +928,17 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                                     JK_sup[nsup * nsup + i] += K_lr_sup[i];
                             } else {
                                 gdft_df_ex_f(bl, df_full.nfit, nsup, npos, dfb_full, occ_c, 32, nth, JK_sup + nsup * nsup);
+                            }
+                            const char *env_ace = getenv("GDFT_PBC_ACE");
+                            if ((nsup >= 64 || (env_ace && env_ace[0] == '1')) && npos > 0 && npos <= nsup) {
+                                double *w_ace = malloc((size_t)(nsup * npos) * sizeof(double));
+                                double *xi_ace = malloc((size_t)(nsup * npos) * sizeof(double));
+                                if (w_ace && xi_ace) {
+                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsup, npos, nsup, -1.0, JK_sup + nsup * nsup, nsup, occ_c, npos, 0.0, w_ace, npos);
+                                    (void)gdft_pbc_ace_k_build(bl, nsup, npos, 1, occ_c, NULL, w_ace, NULL, nth, xi_ace, NULL);
+                                }
+                                free(w_ace);
+                                free(xi_ace);
                             }
                             free(occ_c);
                         }

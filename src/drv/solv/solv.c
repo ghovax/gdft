@@ -156,7 +156,7 @@ int gdft_solv_extit_done(int cycle, int maxit, double dq, double qconv, double d
 
 struct gdft_solv {
     int64_t n, nsh, natm, np, block;
-    int cpcm, smd, nthreads;
+    int cpcm, smd, nthreads, use_iter;
     int radii_model; /* staged SCRF Radii model (GDFT_SOLV_RADII_*); 0 keeps the engine default */
     double radii_scale; /* staged SCRF Alpha/OFac scale; 0 keeps RADII_SCALE */
     double a0; /* staged SCRF A0 radii offset in angstrom; 0 keeps the current surface */
@@ -337,8 +337,19 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
 }
 
 /* S and, for IEFPCM, D and the factored system S - scl / (2 pi) D A S */
+#define _PCM_ITER_NP 1024
+
+static int pcm_solve_sys(const struct gdft_solv *s, int64_t count, const double *mat_or_lu,
+    const int64_t *piv, double *rhs, int64_t trans) {
+    if (s->use_iter)
+        return gdft_pcm_solve_iter(s->bl, s->np, count, mat_or_lu, rhs, 1e-11, 200, trans);
+    return gdft_pcm_solve(s->bl, s->np, count, mat_or_lu, piv, rhs, trans);
+}
+
 static int surface(struct gdft_solv *s) {
     const int64_t np = s->np;
+    const char *env_it = getenv("GDFT_PCM_ITER");
+    s->use_iter = (np >= _PCM_ITER_NP) || (env_it && env_it[0] == '1');
     s->coul = malloc((size_t)(np * np) * sizeof(double)), s->lu = malloc((size_t)(np * np) * sizeof(double));
     s->dl = s->cpcm ? NULL : malloc((size_t)(np * np) * sizeof(double));
     s->piv = malloc((size_t)np * sizeof(int64_t));
@@ -350,7 +361,11 @@ static int surface(struct gdft_solv *s) {
         gdft_dl_op(s->pts, s->nrms, s->expn, s->rad, np, s->nthreads, s->dl);
         gdft_pcm_system(s->bl, np, s->coul, s->dl, s->areas, s->scl / (2.0 * (double)M_PI), sys);
     }
-    const int status = gdft_pcm_fac(s->bl, np, s->cpcm ? s->coul : sys, s->lu, s->piv);
+    int status = 0;
+    if (s->use_iter)
+        memcpy(s->lu, s->cpcm ? s->coul : sys, (size_t)(np * np) * sizeof(double));
+    else
+        status = gdft_pcm_fac(s->bl, np, s->cpcm ? s->coul : sys, s->lu, s->piv);
     free(sys);
     return status ? -1 : 0;
 }
@@ -1050,14 +1065,14 @@ static int respond_with(const struct gdft_solv *s, double scl, const double *lu,
     if (s->cpcm) {
         for (int64_t p = 0; p < np; p++)
             charges[p] = -scl * volt[p];
-        return gdft_pcm_solve(s->bl, np, 1, lu, piv, charges, 0);
+        return pcm_solve_sys(s, 1, lu, piv, charges, 0);
     }
     double *back = s->back;
     memcpy(charges, volt, (size_t)np * sizeof(double));
     gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, scl, 0, charges);
     memcpy(back, volt, (size_t)np * sizeof(double));
-    int status = gdft_pcm_solve(s->bl, np, 1, lu, piv, charges, 0);
-    status |= gdft_pcm_solve(s->bl, np, 1, lu, piv, back, 1);
+    int status = pcm_solve_sys(s, 1, lu, piv, charges, 0);
+    status |= pcm_solve_sys(s, 1, lu, piv, back, 1);
     gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, scl, 1, back);
     for (int64_t p = 0; p < np; p++)
         charges[p] = 0.5 * (charges[p] + back[p]);
@@ -1147,7 +1162,9 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
             return -1;
         }
         gdft_pcm_system(s->bl, np, s->coul, s->dl, s->areas, s->scl_inf / (2.0 * (double)M_PI), sys);
-        const int fail = gdft_pcm_fac(s->bl, np, sys, s->lu_inf, s->piv_inf);
+        int fail = 0;
+        if (s->use_iter) memcpy(s->lu_inf, sys, (size_t)(np * np) * sizeof(double));
+        else fail = gdft_pcm_fac(s->bl, np, sys, s->lu_inf, s->piv_inf);
         free(sys);
         if (fail)
             return -1;
@@ -1279,9 +1296,9 @@ static int operator_grad_pair(const struct gdft_solv *s, double scale, double sc
         const double fac = scl / (2.0 * (double)M_PI);
         memcpy(second, v2, (size_t)np * sizeof(double));
         gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, scl, 0, second);
-        status = gdft_pcm_solve(s->bl, np, 1, lu, piv, second, 0);
+        status = pcm_solve_sys(s, 1, lu, piv, second, 0);
         memcpy(adj, v1, (size_t)np * sizeof(double));
-        status |= gdft_pcm_solve(s->bl, np, 1, lu, piv, adj, 1);
+        status |= pcm_solve_sys(s, 1, lu, piv, adj, 1);
         gdft_pcm_mul(s->bl, np, s->dl, adj, 1.0, 0.0, 1, left);
         gdft_pcm_mul(s->bl, np, s->coul, second, 1.0, 0.0, 0, sq);
         for (int64_t p = 0; p < np; p++) {
@@ -1726,7 +1743,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                     sq1[x * np + p] += s->diag_slope[p] * dF[x * np + p] * q0[p];
                     q1[x * np + p] = -(s->scl * v1[x * np + p] + sq1[x * np + p]);
                 }
-            status = gdft_pcm_solve(s->bl, np, nx, s->lu, s->piv, q1, 0);
+            status = pcm_solve_sys(s, nx, s->lu, s->piv, q1, 0);
             if (!status && hess) {
                 const double inv_scl = 1.0 / s->scl;
                 /* 0.5/scl * q^T S^(xy) q: off-diagonal via gdft_coul_hess, diagonal via gdft_sw_hess + dF*dF. */
@@ -1779,9 +1796,9 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
         } else {
             memcpy(qR, v0, (size_t)np * sizeof(double));
             gdft_pcm_apply(s->bl, np, 1, s->dl, s->areas, s->scl, 0, qR);
-            status = gdft_pcm_solve(s->bl, np, 1, s->lu, s->piv, qR, 0);
+            status = pcm_solve_sys(s, 1, s->lu, s->piv, qR, 0);
             memcpy(qL, v0, (size_t)np * sizeof(double));
-            status |= gdft_pcm_solve(s->bl, np, 1, s->lu, s->piv, qL, 1);
+            status |= pcm_solve_sys(s, 1, s->lu, s->piv, qL, 1);
             gdft_pcm_mul(s->bl, np, s->coul, qR, 1.0, 0.0, 0, sq);
             for (int64_t p = 0; p < np; p++) {
                 sq[p] += v0[p];
@@ -1809,7 +1826,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
             s->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, np, np, 1.0, tvec, np, s->dl, np, 1.0, qR1, np);
             for (int64_t k = 0; k < (int64_t)nx * np; k++)
                 qR1[k] += dsq1[k] - sqR1[k];
-            status |= gdft_pcm_solve(s->bl, np, nx, s->lu, s->piv, qR1, 0);
+            status |= pcm_solve_sys(s, nx, s->lu, s->piv, qR1, 0);
 
             /* For q^(x) = 0.5*(qR1 + R^T qL1 + R^(x)^T qL): need qL1 solving K^T qL1 = V^(x) - K^(x)^T qL.
              * Compute K^(x)^T qL = S^(x) qL - alpha S^(x) A D^T qL - alpha S A^(x) D^T qL - alpha S A D^(x)^T qL.
@@ -1831,7 +1848,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                 for (int64_t k = 0; k < (int64_t)nx * np; k++)
                     qL1[k] = v1[k] - suL1[k];
                 s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nx, np, np, 1.0, tvec, np, s->coul, np, 1.0, qL1, np);
-                status |= gdft_pcm_solve(s->bl, np, nx, s->lu, s->piv, qL1, 1);
+                status |= pcm_solve_sys(s, nx, s->lu, s->piv, qL1, 1);
 
                 /* q^(x) = 0.5 * (qR1 + R^T qL1 + R^(x)^T qL), where R^(x)^T qL = tvec. */
                 memcpy(q1, qL1, (size_t)(nx * np) * sizeof(double));
