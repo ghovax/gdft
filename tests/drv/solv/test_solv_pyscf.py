@@ -743,3 +743,40 @@ def test_smd_openmp_multi_atom_grad_fd(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     g_fd = (ep - em) / (2.0 * h * bohr_per_ang)
     assert abs(float(g4[0, 0]) - g_fd) < 5e-4
+
+
+def test_ddcosmo_analytic_hessian_fd_parity() -> None:
+    """Analytic ddCOSMO Hessian matches central FD of analytic ddCOSMO gradient and is symmetric."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+
+    r0 = 0.95
+    h = 1e-3
+    bohr_per_ang = 1.0 / 0.529177210903
+    gm0 = gdft.M(atom=f"H 0 0 0; F 0 0 {r0}", basis="def2-svp")
+    m0 = gscf.RHF(gm0).ddCOSMO(solvent="water").run()
+    assert m0.converged
+    h_an = np.asarray(m0.Hessian().kernel(), dtype=float)
+    assert float(np.max(np.abs(h_an - h_an.transpose(1, 0, 3, 2)))) < 1e-7
+
+    gp = np.asarray(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; F 0 0 {r0 + h}", basis="def2-svp"))
+        .ddCOSMO(solvent="water")
+        .run()
+        .nuc_grad_method()
+        .kernel(),
+        dtype=float,
+    )
+    gm_g = np.asarray(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; F 0 0 {r0 - h}", basis="def2-svp"))
+        .ddCOSMO(solvent="water")
+        .run()
+        .nuc_grad_method()
+        .kernel(),
+        dtype=float,
+    )
+    h_fd_zz = float(gp[1, 2] - gm_g[1, 2]) / (2.0 * h * bohr_per_ang)
+    assert abs(float(h_an[1, 1, 2, 2]) - h_fd_zz) < 2e-3, (
+        f"ddCOSMO analytic H_zz={h_an[1, 1, 2, 2]:.6f} vs FD={h_fd_zz:.6f}"
+    )

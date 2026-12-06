@@ -756,3 +756,26 @@ def test_dcpscf_vs_mocphf_hess_parity(monkeypatch: pytest.MonkeyPatch) -> None:
         gm2 = gdft.M(atom=geom, basis=basis)
         h_dc = gscf.RHF(gm2).run().Hessian().kernel()
         assert float(np.max(np.abs(h_dc - h_mo))) < 1e-6
+
+
+def test_dcpscf_bcsr_hessian_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Coupled BCSR D-CPSCF Hessian (GDFT_DCPSCF_BCSR=1) matches dense CPHF Hessian on H2O PBE/def2-svp."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+
+    h2o = "O 0.0 0.0 0.1173; H 0.0 0.7572 -0.4692; H 0.0 -0.7572 -0.4692"
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+
+    monkeypatch.setenv("GDFT_DCPSCF_BCSR", "0")
+    h_dense = np.asarray(
+        gdft_dft.RKS(gm, xc="pbe").run().Hessian().kernel(), dtype=float
+    )
+
+    monkeypatch.setenv("GDFT_DCPSCF_BCSR", "1")
+    h_bcsr = np.asarray(
+        gdft_dft.RKS(gm, xc="pbe").run().Hessian().kernel(), dtype=float
+    )
+
+    err = float(np.max(np.abs(h_bcsr - h_dense)))
+    assert err < 1e-4, f"BCSR D-CPSCF Hessian max diff {err:.6e} >= 1e-4"
