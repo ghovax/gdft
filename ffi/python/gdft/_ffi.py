@@ -1623,6 +1623,7 @@ gdft_metfac._fields_ = [
     ("scl", ctypes.POINTER(ctypes.c_double)),
     ("lowf", ctypes.POINTER(ctypes.c_double)),
     ("rm12", ctypes.POINTER(ctypes.c_double)),
+    ("h2_ulv", ctypes.c_void_p),
 ]
 gdft_mexop._fields_ = [
     ("op", ctypes.c_int),
@@ -4769,6 +4770,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_metfac_init")
         fn.restype = ctypes.c_int64
         fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.c_double, ctypes.POINTER(gdft_metfac), ctypes.c_int64]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_metfac_init_h2"):
+        fn = getattr(LIB_GDFT, "gdft_metfac_init_h2")
+        fn.restype = ctypes.c_int64
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.c_double, ctypes.POINTER(gdft_metfac), ctypes.c_int64]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_metfac_rtx_d"):
         fn = getattr(LIB_GDFT, "gdft_metfac_rtx_d")
         fn.restype = ctypes.c_int

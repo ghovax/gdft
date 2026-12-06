@@ -242,7 +242,7 @@ static void c2s_2d_blk(int la, int lb, int ng, const double cart[][COSX_BLK_NP],
 
 
 /* General-L (la, lb <= 4) attenuated Obara-Saika erf(omega*r)/r at one grid point (for RSH COSX with f/g shells). */
-static void eval_rinv_os_hi_pt(const cosx_pair_t *pr, double Cx, double Cy, double Cz, double omega, double *sph_out) {
+static void eval_rinv_os_hi_pt(const cosx_pair_t *restrict pr, double Cx, double Cy, double Cz, double omega, double *restrict sph_out) {
     const int la = pr->la, lb = pr->lb, mmax = la + lb;
     const int nca = (la + 1) * (la + 2) / 2, ncb = (lb + 1) * (lb + 2) / 2;
     const int nsa = 2 * la + 1, nsb = 2 * lb + 1;
