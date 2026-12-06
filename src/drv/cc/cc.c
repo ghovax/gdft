@@ -2075,8 +2075,8 @@ static int dlpno_trip_rank_cmp(const void *pa, const void *pb) {
 
 /* Build B_vv(nfit, nv, nv) from AO 3-index dfb and AO->virtual matrix dt(n, nv) using active-AO sparsity. */
 static void dlpno_build_bvv_ao(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t nv,
-    const double *dfb, const double *dt, double *bvv_out,
-    int64_t *act_ao, double *d_act, double *dfb_sub, double *tmp_na) {
+    const double *restrict dfb, const double *restrict dt, double *restrict bvv_out,
+    int64_t *restrict act_ao, double *restrict d_act, double *restrict dfb_sub, double *restrict tmp_na) {
     const int64_t nv2 = nv * nv;
     int64_t n_act = 0;
     for (int64_t mu = 0; mu < n; mu++) {
@@ -2372,7 +2372,6 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 
     int64_t n_strong = 0, n_weak = 0, sum_pno = 0;
     double e_mp2_weak = 0.0, e_pno_corr = 0.0;
-    size_t bvv_mem_used = 0;
 
     /* Phase 1: Pair screening, semicanonical PNO build, and local B_vv(PNO, PAO/PNO) in OpenMP parallel */
     {
@@ -2531,14 +2530,8 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 r2_pno[pidx] = calloc((size_t)(np * np), sizeof(double));
                 k_pno[pidx] = malloc((size_t)(np * np) * sizeof(double));
                 const size_t bvv_need = (size_t)(nfit * np * np) * sizeof(double);
-                int cache_bvv = 0;
-#pragma omp critical(dlpno_bvv_cap)
-                {
-                    if (bvv_mem_used + bvv_need <= _DLPNO_BVV_MEM_CAP) {
-                        bvv_mem_used += bvv_need;
-                        cache_bvv = 1;
-                    }
-                }
+                const size_t bvv_per_pair_cap = _DLPNO_BVV_MEM_CAP / (size_t)(npair > 0 ? npair : 1);
+                const int cache_bvv = (bvv_need <= bvv_per_pair_cap) || ((size_t)npair * bvv_need <= _DLPNO_BVV_MEM_CAP);
                 bvv_pno[pidx] = cache_bvv ? malloc(bvv_need) : NULL;
                 bov_i_p[pidx] = malloc((size_t)(nfit * np) * sizeof(double));
                 bov_j_p[pidx] = malloc((size_t)(nfit * np) * sizeof(double));

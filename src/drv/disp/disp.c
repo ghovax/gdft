@@ -37,35 +37,31 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     const double d3_rcut2 = 50.0 * 50.0; /* 50 bohr cutoff: C6/r^6 < 1e-10 Ha */
 
-    /* 1. Fractional coordination numbers (OpenMP parallel) */
+    /* 1. Fractional coordination numbers (lock-free OpenMP parallel) */
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (natm >= 16 && nth > 1)
+#pragma omp parallel for schedule(static) num_threads(nth) if (natm >= 16 && nth > 1)
 #endif
     for (int a = 0; a < natm; a++) {
         const double ra = D3_RCOV[m->z[a]];
-        for (int b = a + 1; b < natm; b++) {
+        double cna = 0.0;
+        for (int b = 0; b < natm; b++) {
+            if (b == a)
+                continue;
             const double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
             const double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
             const double dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
-            const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            if (r < 1e-6)
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 < 1e-12 || r2 > d3_rcut2)
                 continue;
+            const double r = sqrt(r2);
             const double rcov = D3_K2 * (ra + D3_RCOV[m->z[b]]);
             const double ex = exp(-D3_K1 * (rcov / r - 1.0));
             const double f = 1.0 / (1.0 + ex);
-#ifdef _OPENMP
-#pragma omp atomic
-#endif
-            cn[a] += f;
-#ifdef _OPENMP
-#pragma omp atomic
-#endif
-            cn[b] += f;
-            if (grad) {
-                const double df_dr = -f * f * ex * D3_K1 * rcov / (r * r);
-                dcn_dr[a * natm + b] = dcn_dr[b * natm + a] = df_dr;
-            }
+            cna += f;
+            if (grad)
+                dcn_dr[a * natm + b] = -f * f * ex * D3_K1 * rcov / r2;
         }
+        cn[a] = cna;
     }
 
     /* 2. Reference state Gaussian weights (OpenMP parallel) */
@@ -104,11 +100,14 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
     double e_tot = 0.0;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) reduction(+ : e_tot) num_threads(nth) if (natm >= 16 && nth > 1)
+#pragma omp parallel for schedule(static) reduction(+ : e_tot) num_threads(nth) if (natm >= 16 && nth > 1)
 #endif
     for (int a = 0; a < natm; a++) {
         const int za = m->z[a], nra = D3_NREF[za];
-        for (int b = a + 1; b < natm; b++) {
+        double ga0 = 0.0, ga1 = 0.0, ga2 = 0.0, de_cn_a = 0.0;
+        for (int b = 0; b < natm; b++) {
+            if (b == a)
+                continue;
             const int zb = m->z[b], nrb = D3_NREF[zb];
             const double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
             const double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
@@ -118,72 +117,57 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
                 continue;
             const double r = sqrt(r2);
 
-            double c6 = 0.0, dc6_da = 0.0, dc6_db = 0.0;
+            double c6 = 0.0, dc6_da = 0.0;
             for (int i = 0; i < nra; i++) {
                 for (int j = 0; j < nrb; j++) {
                     const double c6ij = c6_ref(za, zb, i, j);
                     c6 += c6ij * wt[a * D3_MAXREF + i] * wt[b * D3_MAXREF + j];
-                    if (grad) {
+                    if (grad)
                         dc6_da += c6ij * dwt[a * D3_MAXREF + i] * wt[b * D3_MAXREF + j];
-                        dc6_db += c6ij * wt[a * D3_MAXREF + i] * dwt[b * D3_MAXREF + j];
-                    }
                 }
             }
             const double qfac = 3.0 * D3_R2R4[za] * D3_R2R4[zb];
             const double c8 = qfac * c6;
-            const double r0 = sqrt(qfac); /* sqrt(C8 / C6) */
+            const double r0 = sqrt(qfac);
             const double r6 = r2 * r2 * r2, r8 = r6 * r2;
 
-            const int hi = za > zb ? za : zb, lo = za > zb ? zb : za;
-            const double rvdw = D3_VDWR[(size_t)(lo + hi * (hi - 1) / 2) - 1];
-            double e6 = 0.0, e8 = 0.0, de_dr = 0.0, de_dc6 = 0.0;
+            double e_ab = 0.0, dE_dr = 0.0, dE_dc6 = 0.0;
             if (bj) {
-                const double r0bj = a1 * r0 + a2;
-                const double r0_2 = r0bj * r0bj, r0_6 = r0_2 * r0_2 * r0_2, r0_8 = r0_6 * r0_2;
-                const double den6 = r6 + r0_6, den8 = r8 + r0_8;
-                e6 = -s6 * c6 / den6;
-                e8 = -s8 * c8 / den8;
+                const double rd = a1 * r0 + a2;
+                const double rd2 = rd * rd, rd6 = rd2 * rd2 * rd2, rd8 = rd6 * rd2;
+                const double d6 = r6 + rd6, d8 = r8 + rd8;
+                const double t6 = s6 / d6, t8 = s8 * qfac / d8;
+                e_ab = -c6 * (t6 + t8);
                 if (grad) {
-                    de_dr = 6.0 * s6 * c6 * (r6 / r) / (den6 * den6) + 8.0 * s8 * c8 * (r8 / r) / (den8 * den8);
-                    de_dc6 = -s6 / den6 - s8 * qfac / den8;
+                    dE_dc6 = -(t6 + t8);
+                    dE_dr = c6 * (6.0 * s6 * r2 * r2 * r / (d6 * d6) + 8.0 * s8 * qfac * r6 * r / (d8 * d8));
                 }
             } else {
-                const double sr6 = a1 > 0.0 ? a1 : 1.0;
-                const double t6 = pow(r / (sr6 * rvdw), -14.0), t8 = pow(r / rvdw, -16.0);
+                const double sr6 = a1 * r0, sr8 = r0;
+                const double t6 = pow(r / sr6, -14.0), t8 = pow(r / sr8, -16.0);
                 const double f6 = 1.0 / (1.0 + 6.0 * t6), f8 = 1.0 / (1.0 + 6.0 * t8);
-                e6 = -s6 * c6 * f6 / r6;
-                e8 = -s8 * c8 * f8 / r8;
+                e_ab = -(s6 * c6 * f6 / r6 + s8 * c8 * f8 / r8);
                 if (grad) {
-                    const double df6 = 84.0 * t6 * f6 * f6 / r;
-                    const double df8 = 96.0 * t8 * f8 * f8 / r;
-                    de_dr = s6 * c6 * (6.0 * f6 / (r6 * r) - df6 / r6) + s8 * c8 * (8.0 * f8 / (r8 * r) - df8 / r8);
-                    de_dc6 = -s6 * f6 / r6 - s8 * qfac * f8 / r8;
+                    dE_dc6 = -(s6 * f6 / r6 + s8 * qfac * f8 / r8);
+                    const double df6 = 6.0 * 14.0 * t6 * f6 * f6 / r;
+                    const double df8 = 6.0 * 16.0 * t8 * f8 * f8 / r;
+                    dE_dr = s6 * c6 * (6.0 * f6 / (r6 * r) - df6 / r6) + s8 * c8 * (8.0 * f8 / (r8 * r) - df8 / r8);
                 }
             }
-            e_tot += (double)(e6 + e8);
+            e_tot += 0.5 * e_ab;
             if (grad) {
-                const double fac = (double)(de_dr / r);
-                grad[3 * a + 0] += fac * dx, grad[3 * a + 1] += fac * dy, grad[3 * a + 2] += fac * dz;
-                grad[3 * b + 0] -= fac * dx, grad[3 * b + 1] -= fac * dy, grad[3 * b + 2] -= fac * dz;
-                dE_dcn[a] += de_dc6 * dc6_da;
-                dE_dcn[b] += de_dc6 * dc6_db;
+                const double g_r = dE_dr / r;
+                ga0 += g_r * dx;
+                ga1 += g_r * dy;
+                ga2 += g_r * dz;
+                de_cn_a += dE_dc6 * dc6_da;
             }
         }
-    }
-
-    if (grad) {
-        for (int a = 0; a < natm; a++) {
-            for (int b = a + 1; b < natm; b++) {
-                const double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
-                const double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
-                const double dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
-                const double r = sqrt(dx * dx + dy * dy + dz * dz);
-                if (r < 1e-6)
-                    continue;
-                const double c = (double)((dE_dcn[a] + dE_dcn[b]) * dcn_dr[a * natm + b] / r);
-                grad[3 * a + 0] += c * dx, grad[3 * a + 1] += c * dy, grad[3 * a + 2] += c * dz;
-                grad[3 * b + 0] -= c * dx, grad[3 * b + 1] -= c * dy, grad[3 * b + 2] -= c * dz;
-            }
+        if (grad) {
+            grad[3 * a + 0] += ga0;
+            grad[3 * a + 1] += ga1;
+            grad[3 * a + 2] += ga2;
+            dE_dcn[a] = de_cn_a;
         }
     }
     if (energy)

@@ -137,7 +137,7 @@ static int dmrg_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
 
 /* Exact One-Sided Hestenes-Jacobi SVD of real matrix M (rows x cols) without forming M^T M (Demmel & Veselic 1992).
  * Computes M = U * diag(S) * Vt with singular values in descending order and full relative accuracy down to 1e-14. */
-static int dmrg_svd_tall(int m, int n, const double *A_in, double *U_out, double *S_out, double *V_out) {
+static int dmrg_svd_tall(int m, int n, const double *restrict A_in, double *restrict U_out, double *restrict S_out, double *restrict V_out) {
     /* m >= n: A_in (m x n) -> U_out (m x n), S_out (n), V_out (n x n, columns are right singular vectors) */
     const gdft_mark mk = gdft_arena_mark();
     double *A = gdft_take((size_t)(m * n) * sizeof(double));
