@@ -360,8 +360,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     /* BasisTransform leg: staged threshold replaces the LINDEP cutoff, 0 keeps the 1e-7 default. */
     const double orth_tol = job->int_basistransform > 0.0 ? job->int_basistransform : 1e-7;
     gdft_soao soao = { 0 };
-    if (!job->nosymm && m.natm > 1 && n >= 8 && !job->guess_mix && !job->guess_alter) {
+    if (gdft_job_sym_ok(job, m.natm) && n >= 8 && !job->guess_mix && !job->guess_alter) {
         gdft_pg_soao_build(m.natm, m.z, m.xyz_f, m.nbas, m.bas, m.ao_offs, n, 0, S_d, &bl, GDFT_PG_TOL, &soao);
+        if (soao.nirr > 1 && !soao_mat_is_sym(&soao, H_d))
+            gdft_pg_soao_free(&soao);
     }
     int64_t nmo = soao.nirr > 1
         ? gdft_scf_orth_soao_d(&bl, n, S_d, orth_tol, soao.nirr, soao.blk_off, soao.blk_n, soao.U_so, X_d, soao.mo_off, soao.mo_n, edge)
@@ -527,7 +529,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int use_gpu_scf = 0;
     {
         const char *ge = getenv("GDFT_GPU");
-        if ((!ge || ge[0] != '0') && !job->ref && dfb && !dctx.pack && !use_cosx && n >= 150 && fs.hyb_lr == 0.0) {
+        if (ge && ge[0] != '0' && !carried && !job->ref && dfb && !dctx.pack && !use_cosx && n >= 150 && fs.hyb_lr == 0.0
+            && gdft_gpu_available(GDFT_GPU_BACKEND_AUTO)) {
             if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gpu_dev) == GDFT_GPU_OK && gpu_dev) {
                 if (gdft_gpu_scf_ws_init(gpu_dev, dctx.nfit, n, nel[0] > 0 ? nel[0] : n, dfb, &gpu_ws) == 0)
                     use_gpu_scf = 1;
@@ -646,8 +649,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *inc_Ds = (dfb && use_cosx) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
     double *inc_Kc = (dfb && use_cosx) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
     int inc_valid = 0, inc_steps = 0;
+    int gpu_j_active = (use_gpu_scf && !carried), was_gpu_j = 0;
     double inc_base_norm = 0.0;
     for (it = 0; !status && it < scf_lim; it++) {
+        int used_gpu_j = 0;
         const double iter0 = *mark;
         int used_occ_rik = 0;
         int64_t nk_need = (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0) ? 1 : 0;
@@ -685,18 +690,22 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 memcpy(inc_J, jk_d, (size_t)nn * sizeof(double));
                 inc_steps++;
             } else {
-                if (use_gpu_scf && (it < 4 || dd_max > 1e-4))
+                if (gpu_j_active && it < 3) {
                     gdft_gpu_scf_ws_jk(&gpu_ws, 0, Dt_d, NULL, 0.0, jk_d, NULL);
-                else if (use_marij && marij_aux_atm && marij_ao_atm)
+                    used_gpu_j = 1;
+                } else if (use_marij && marij_aux_atm && marij_ao_atm)
                     gdft_fmm_marij_coul_apply(&marij, &bl, n, dctx.nfit, dfb, marij_ao_atm, marij_aux_atm, S_d, Dt_d, nthreads, jk_d);
                 else
                     gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, Dt_d, 1, NULL, jk_d, nthreads);
-                if (inc_Dt && inc_J) {
+                if (!used_gpu_j && inc_Dt && inc_J) {
                     memcpy(inc_Dt, Dt_d, (size_t)nn * sizeof(double));
                     memcpy(inc_J, jk_d, (size_t)nn * sizeof(double));
                     inc_valid = 1;
                     inc_steps = 0;
                     inc_base_norm = dd_max > 0.0 ? dd_max : 1.0;
+                } else {
+                    inc_valid = 0;
+                    inc_steps = 0;
                 }
             }
             for (int s = 0; nk_need && s < ns; s++) {
@@ -1023,9 +1032,24 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             it++, done = 1;
             break;
         }
-        /* energies of the two quadratures are not comparable */
+        /* One-way handoff from FP32 GPU Coulomb to FP64 CPU Coulomb: flush FP32-tainted history. */
+        if (was_gpu_j && !used_gpu_j) {
+            gpu_j_active = 0;
+            diis_cnt = 0;
+            e_best = 1e30;
+            has_best = 0;
+            e_prev = 0.0;
+            stall_fill = 0;
+            de_sgn_fill = 0;
+            scf_lbfgs_reset(&lbfgs[0]);
+            scf_lbfgs_reset(&lbfgs[1]);
+        }
+        if (used_gpu_j && max_err <= 5e-2)
+            gpu_j_active = 0;
+        was_gpu_j = used_gpu_j;
+        /* energies of the two quadratures (or FP32 GPU J) are not comparable */
         double e_last = e_prev;
-        e_prev = crs ? 0.0 : e_tot;
+        e_prev = (crs || used_gpu_j) ? 0.0 : e_tot;
         const int swc = crs && (max_err <= cerr || it >= crs_last);
 
         if (rohf && it == 1 && diis_cnt == 1)
@@ -1076,7 +1100,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             diis_cnt -= drop;
             crs_diis = 0;
         }
-        if (it >= 3 && !crs && !used_damp && !used_fermi && max_err < 0.5 && e_tot < e_best) {
+        if (it >= 3 && !crs && !used_gpu_j && !used_damp && !used_fermi && max_err < 0.5 && e_tot < e_best) {
             e_best = e_tot;
             if (C_best && D_best && F_best && C_prev) {
                 memcpy(C_best, C_prev, (size_t)(ns * nn) * sizeof(double));

@@ -202,6 +202,21 @@ void gdft_solv_close(struct gdft_solv *s);
 double gdft_smd_radius(int z, double alpha);
 int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess);
+
+/* Return 1 only when molecular point-group symmetry is enabled and unbroken by ghosts, point charges, or e-fields. */
+static inline int gdft_job_sym_ok(const gdft_job *job, int natm) {
+    if (!job || job->nosymm || natm <= 1 || job->nchg > 0)
+        return 0;
+    if (job->efield[0] != 0.0 || job->efield[1] != 0.0 || job->efield[2] != 0.0)
+        return 0;
+    if (job->ghost) {
+        for (int a = 0; a < natm; a++)
+            if (job->ghost[a])
+                return 0;
+    }
+    return 1;
+}
+
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,
     int allow_cosx, gdft_res *res, double *mark);
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job);

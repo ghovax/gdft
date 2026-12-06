@@ -521,6 +521,116 @@ static void t_drv_soao_sym_parity(g16_func *f) {
     printf("soao_sym_parity: |E_sym - E_nosym| = %.3e Ha\n", fabs(r1.energy - r2.energy));
 }
 
+
+static void t_drv_large_basis_rhf(void) {
+    /* Regression: n >= 150 (benzene/cc-pVTZ, n=264) tight RHF SCF must never stall or jump
+     * on cold start or carried density guess (guards against FP32 GPU fallback / inc_J drift). */
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+    const char *BZ1 = "# hf/cc-pvtz scf=(tight,maxcycle=64)\n\nbz1\n\n0 1\n"
+                      "C  0.000000  1.396000  0.000000\n"
+                      "C  1.208972  0.698000  0.000000\n"
+                      "C  1.208972 -0.698000  0.000000\n"
+                      "C  0.000000 -1.396000  0.000000\n"
+                      "C -1.208972 -0.698000  0.000000\n"
+                      "C -1.208972  0.698000  0.000000\n"
+                      "H  0.000000  2.482000  0.000000\n"
+                      "H  2.149475  1.241000  0.000000\n"
+                      "H  2.149475 -1.241000  0.000000\n"
+                      "H  0.000000 -2.482000  0.000000\n"
+                      "H -2.149475 -1.241000  0.000000\n"
+                      "H -2.149475  1.241000  0.000000\n\n";
+    const char *BZ2 = "# hf/cc-pvtz scf=(tight,maxcycle=64)\n\nbz2\n\n0 1\n"
+                      "C  0.000000  1.390000  0.000000\n"
+                      "C  1.203775  0.695000  0.000000\n"
+                      "C  1.203775 -0.695000  0.000000\n"
+                      "C  0.000000 -1.390000  0.000000\n"
+                      "C -1.203775 -0.695000  0.000000\n"
+                      "C -1.203775  0.695000  0.000000\n"
+                      "H  0.000000  2.476000  0.000000\n"
+                      "H  2.144279  1.238000  0.000000\n"
+                      "H  2.144279 -1.238000  0.000000\n"
+                      "H  0.000000 -2.476000  0.000000\n"
+                      "H -2.144279 -1.238000  0.000000\n"
+                      "H -2.144279  1.238000  0.000000\n\n";
+    gjf_job j1, j2;
+    const char *c1 = BZ1, *c2 = BZ2;
+    ASSERT_EQ(gjf_next(&c1, &j1, ERR, sizeof(ERR)), 1);
+    ASSERT_EQ(gjf_next(&c2, &j2, ERR, sizeof(ERR)), 1);
+    gdft_job g1, g2;
+    ASSERT_EQ(g16_job_init(&g1, &j1, hf, 4, ERR, sizeof(ERR)), 0);
+    ASSERT_EQ(g16_job_init(&g2, &j2, hf, 4, ERR, sizeof(ERR)), 0);
+    g1.scf_err = 1e-8;
+    g2.scf_err = 1e-8;
+    gdft_res r1 = { 0 }, r2_cold = { 0 }, r2_warm = { 0 };
+    gdft_warm warm = { 0 };
+    ASSERT_EQ(gdft_job_run(&g1, GDFT_SP, &warm, &r1), 0);
+    ASSERT_TRUE(!r1.scf_unconv && r1.iters > 0 && r1.iters <= 25);
+    ASSERT_EQ(gdft_job_run(&g2, GDFT_SP, &warm, &r2_warm), 0);
+    ASSERT_TRUE(!r2_warm.scf_unconv && r2_warm.iters > 0 && r2_warm.iters <= 25);
+    ASSERT_EQ(gdft_job_run(&g2, GDFT_SP, NULL, &r2_cold), 0);
+    ASSERT_TRUE(!r2_cold.scf_unconv && r2_cold.iters > 0 && r2_cold.iters <= 25);
+    ASSERT_NEAR(r2_warm.energy, r2_cold.energy, 1e-9);
+    free(warm.dens);
+    g16_func_close(hf);
+    printf("large_basis_rhf: sp1=%d cold=%d warm=%d |dE|=%.3e Ha\n",
+        r1.iters, r2_cold.iters, r2_warm.iters, fabs(r2_warm.energy - r2_cold.energy));
+}
+
+
+static void t_drv_soao_asym_perturbations(void) {
+    /* Verify SOAO never corrupts SCF when ghost atoms, external point charges, or electric fields
+     * break the bare nuclear point-group symmetry (symm vs nosymm parity < 1e-9 Ha). */
+    g16_func *hf = g16_func_open(GJF_HF);
+    ASSERT_TRUE(hf != NULL);
+
+    /* (a) Symmetric N2 dimer with fragment 2 as ghost atoms (Counterpoise monomer-in-dimer-basis). */
+    const char *N2D_SYM = "# hf/6-31g(d)\n\nn2_ghost_sym\n\n0 1\n"
+                          "N 0.0 0.0 -2.0\nN 0.0 0.0 -0.9\nN 0.0 0.0 0.9\nN 0.0 0.0 2.0\n\n";
+    const char *N2D_NOS = "# hf/6-31g(d) nosymm\n\nn2_ghost_nos\n\n0 1\n"
+                          "N 0.0 0.0 -2.0\nN 0.0 0.0 -0.9\nN 0.0 0.0 0.9\nN 0.0 0.0 2.0\n\n";
+    int ghost[4] = { 0, 0, 1, 1 };
+    gjf_job j1, j2;
+    const char *c1 = N2D_SYM, *c2 = N2D_NOS;
+    ASSERT_EQ(gjf_next(&c1, &j1, ERR, sizeof(ERR)), 1);
+    ASSERT_EQ(gjf_next(&c2, &j2, ERR, sizeof(ERR)), 1);
+    gdft_job g1, g2;
+    ASSERT_EQ(g16_job_init(&g1, &j1, hf, 2, ERR, sizeof(ERR)), 0);
+    ASSERT_EQ(g16_job_init(&g2, &j2, hf, 2, ERR, sizeof(ERR)), 0);
+    g1.ghost = ghost;
+    g2.ghost = ghost;
+    gdft_res r1 = { 0 }, r2 = { 0 };
+    ASSERT_EQ(gdft_job_run(&g1, GDFT_SP, NULL, &r1), 0);
+    ASSERT_EQ(gdft_job_run(&g2, GDFT_SP, NULL, &r2), 0);
+    ASSERT_TRUE(!r1.scf_unconv && !r2.scf_unconv);
+    ASSERT_NEAR(r1.energy, r2.energy, 1e-9);
+
+    /* (b) C2v H2O with asymmetric external point charges and electric field. */
+    const char *H2O_SYM = "# hf/def2-svp\n\nh2o_ext_sym\n\n0 1\n"
+                          "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+    const char *H2O_NOS = "# hf/def2-svp nosymm\n\nh2o_ext_nos\n\n0 1\n"
+                          "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n";
+    double chg_xyz[3] = { 3.5, 1.2, -0.5 }, chg_q[1] = { -0.8 };
+    c1 = H2O_SYM, c2 = H2O_NOS;
+    ASSERT_EQ(gjf_next(&c1, &j1, ERR, sizeof(ERR)), 1);
+    ASSERT_EQ(gjf_next(&c2, &j2, ERR, sizeof(ERR)), 1);
+    ASSERT_EQ(g16_job_init(&g1, &j1, hf, 2, ERR, sizeof(ERR)), 0);
+    ASSERT_EQ(g16_job_init(&g2, &j2, hf, 2, ERR, sizeof(ERR)), 0);
+    g1.nchg = g2.nchg = 1;
+    g1.chg_xyz = g2.chg_xyz = chg_xyz;
+    g1.chg_q = g2.chg_q = chg_q;
+    g1.efield[1] = g2.efield[1] = 0.02;
+    gdft_res e1 = { 0 }, e2 = { 0 };
+    ASSERT_EQ(gdft_job_run(&g1, GDFT_SP, NULL, &e1), 0);
+    ASSERT_EQ(gdft_job_run(&g2, GDFT_SP, NULL, &e2), 0);
+    ASSERT_TRUE(!e1.scf_unconv && !e2.scf_unconv);
+    ASSERT_NEAR(e1.energy, e2.energy, 1e-9);
+
+    g16_func_close(hf);
+    printf("soao_asym_perturbations: ghost |dE|=%.2e ext |dE|=%.2e Ha\n",
+        fabs(r1.energy - r2.energy), fabs(e1.energy - e2.energy));
+}
+
 int main(void) {
     t_drv_bxc();
     g16_func *f = g16_func_open(GJF_B3LYP);
@@ -539,6 +649,8 @@ int main(void) {
     t_drv_cosx_pbc3d(f);
     t_drv_sap_trah(f);
     t_drv_soao_sym_parity(f);
+    t_drv_large_basis_rhf();
+    t_drv_soao_asym_perturbations();
     g16_func_close(f);
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

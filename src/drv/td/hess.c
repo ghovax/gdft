@@ -389,7 +389,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
     }
 
     gdft_pg_orb pgo = { 0 };
-    const int use_sym = !job->nosymm && gdft_pg_orbits(natm, m->z, m->xyz_f, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < natm;
+    const int use_sym = gdft_job_sym_ok(job, natm) && gdft_pg_orbits(natm, m->z, m->xyz_f, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < natm;
     const int nxu = use_sym ? (int)pgo.nx_u : nx;
 
     if (!status && op_ready) {
