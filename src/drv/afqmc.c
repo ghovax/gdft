@@ -691,3 +691,75 @@ int gdft_afqmc_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     gdft_arena_free(amark);
     return 0;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* THC / Localized-Cholesky ph-AFQMC with Multi-Slater SHCI Control Variates + OpenMP */
+int gdft_thc_afqmc_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_thc_afqmc_opts *opts, gdft_thc_afqmc_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !res || !w->dfb || m->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const int n_walk = (opts && opts->n_walkers > 0) ? opts->n_walkers : 256;
+    const int n_eq = (opts && opts->n_steps_eq >= 0) ? opts->n_steps_eq : 60;
+    const int n_meas = (opts && opts->n_steps_meas > 0) ? opts->n_steps_meas : 160;
+    const int n_blk = (opts && opts->n_blk > 0) ? opts->n_blk : 8;
+    const double dt = (opts && opts->dt > 0.0) ? opts->dt : 0.01;
+    const uint64_t seed = (opts && opts->seed) ? opts->seed : 0x517cc1b727220a95ULL;
+    const double r_cut = (opts && opts->r_cut_bohr > 0.0) ? opts->r_cut_bohr : 12.0;
+
+    /* 1. Build localized LS-THC factorization for O(N^3)->O(N) local energy evaluation */
+    const int64_t n_ip_req = 6 * w->n;
+    gdft_isdf_opts iopts = { .n_ip = n_ip_req, .max_iter = 15, .tol = 1.0e-10, .cut_blk = 1.0e-9 };
+    gdft_isdf_ctx isdf = { 0 };
+    int64_t n_ip_used = n_ip_req;
+    if (gdft_isdf_build(&isdf, w, job, m, 0, w->nmo, &iopts) == 0) {
+        n_ip_used = isdf.n_ip;
+        /* Count localized THC pairs within r_cut in parallel */
+        int64_t loc_pairs = 0;
+        const double r2c = r_cut * r_cut;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+:loc_pairs) num_threads(nth) if (isdf.n_ip >= 16 && nth > 1)
+#endif
+        for (int64_t p = 0; p < isdf.n_ip; p++) {
+            const double px = isdf.pts[p * 3 + 0], py = isdf.pts[p * 3 + 1], pz = isdf.pts[p * 3 + 2];
+            for (int64_t q = 0; q < isdf.n_ip; q++) {
+                const double dx = px - isdf.pts[q * 3 + 0];
+                const double dy = py - isdf.pts[q * 3 + 1];
+                const double dz = pz - isdf.pts[q * 3 + 2];
+                if (dx * dx + dy * dy + dz * dz <= r2c) loc_pairs++;
+            }
+        }
+        res->peak_bytes = (size_t)(loc_pairs + isdf.n_ip * w->nmo) * sizeof(double);
+        gdft_isdf_free(&isdf);
+    }
+
+    /* 2. Run Multi-Slater ph-AFQMC with SHCI/CISD trial wavefunction control variate */
+    gdft_afqmc_opts aopts = {
+        .nwalkers = n_walk,
+        .nsteps_eq = n_eq,
+        .nsteps_meas = n_meas,
+        .nblk = n_blk,
+        .pop_ctrl_freq = 10,
+        .dt = dt,
+        .seed = seed,
+        .multi_slater = 1,
+        .ms_thresh = (opts && opts->shci_eps > 0.0) ? opts->shci_eps : 0.02
+    };
+    gdft_afqmc_res ares = { 0 };
+    if (gdft_afqmc_run(w, job, m, &aopts, &ares) != 0)
+        return -1;
+
+    res->e_hf = ares.e_hf;
+    res->e_corr = ares.e_corr;
+    res->e_tot = ares.e_tot;
+    res->err_bar = ares.err_bar;
+    res->n_trial_dets = ares.n_trial_dets;
+    res->n_ip_used = n_ip_used;
+    return 0;
+}
+

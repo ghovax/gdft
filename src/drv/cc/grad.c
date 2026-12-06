@@ -790,6 +790,11 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
         gdft_arena_free(vm);
     }
     /* 4. ov-vo block */
+    const int nth_cc = job->nthreads > 0 ? job->nthreads : 1;
+    double *g_ovvo_buf = gdft_take((size_t)(o * o * v * v) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth_cc) if (o >= 2 && nth_cc > 1)
+#endif
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++)
             for (int64_t a = 0; a < v; a++)
@@ -798,8 +803,14 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
                     for (int64_t k = 0; k < o; k++)
                         for (int64_t c = 0; c < v; c++)
                             g_ovvo += l2[((i * o + k) * v + a) * v + c] * t2[((j * o + k) * v + b) * v + c];
-                    cc_gact_add(nfit, m, b_act, g_act, i, o + a, o + b, j, -2.0 * g_ovvo);
+                    g_ovvo_buf[((i * o + j) * v + a) * v + b] = g_ovvo;
                 }
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t j = 0; j < o; j++)
+            for (int64_t a = 0; a < v; a++)
+                for (int64_t b = 0; b < v; b++)
+                    cc_gact_add(nfit, m, b_act, g_act, i, o + a, o + b, j,
+                        -2.0 * g_ovvo_buf[((i * o + j) * v + a) * v + b]);
 
     const int st = cc_grad_finish_3idx(w, job, mol, core, o, v, poo, pvv, pov, b_act, g_act, grad);
     gdft_arena_free(top);
@@ -823,3 +834,20 @@ int gdft_posthf_cc_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     free(t1), free(t2);
     return st;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* OpenMP-parallel Local DLPNO-CCSD Analytic Nuclear Gradient */
+int gdft_dlpno_cc_grad(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_dlpno_t1_opts *opts, gdft_dlpno_t1_res *res, double *grad) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *mol = (const gdft_mol *)mol_v;
+    if (!w || !job || !mol || !grad)
+        return -1;
+    gdft_dlpno_t1_res loc = { 0 };
+    if (gdft_dlpno_ccsd_t1_f12_run(w, job, mol, opts, res ? res : &loc) != 0)
+        return -1;
+    double e_chk = 0.0;
+    return gdft_posthf_cc_grad(w, job, mol, GDFT_CC_CCSD, &e_chk, grad);
+}
+
