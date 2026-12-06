@@ -1621,67 +1621,118 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
     if (!s)
         return -1;
     if (s->is_dd) {
-        gdft_solv_close(s);
-        const double h = 1e-4;
-        double *xyz_p = malloc((size_t)(3 * natm) * sizeof(double));
-        double *fp = malloc((size_t)nn * sizeof(double));
-        double *fm = malloc((size_t)nn * sizeof(double));
-        double *gp = calloc((size_t)nx, sizeof(double));
-        double *gm = calloc((size_t)nx, sizeof(double));
-        double *hraw = hess ? calloc((size_t)(natm * natm * 9), sizeof(double)) : NULL;
-        int st = !xyz_p || !fp || !fm || !gp || !gm || (hess && !hraw);
-        if (!st) {
-            memcpy(xyz_p, job->xyz, (size_t)(3 * natm) * sizeof(double));
-            gdft_job jp = *job;
-            jp.xyz = xyz_p;
-            for (int a = 0; a < natm && !st; a++) {
-                for (int k = 0; k < 3 && !st; k++) {
-                    const int x = 3 * a + k;
-                    const double orig = xyz_p[x];
-                    for (int sgn = 0; sgn < 2 && !st; sgn++) {
-                        xyz_p[x] = orig + (sgn == 0 ? h : -h);
-                        gdft_mol mp;
-                        if (gdft_mol_init(&mp, &jp)) {
-                            st = -1;
-                            break;
-                        }
-                        struct gdft_solv *sp = gdft_solv_open(&jp, &mp);
-                        double ep = 0.0;
-                        double *fout = (sgn == 0) ? fp : fm;
-                        double *gout = (sgn == 0) ? gp : gm;
-                        memset(gout, 0, (size_t)nx * sizeof(double));
-                        if (!sp || gdft_solv_fock(sp, &mp, dens, fout, &ep) || (hess && gdft_solv_grad(sp, &mp, dens, gout)))
-                            st = -1;
-                        gdft_solv_close(sp);
-                        gdft_mol_free(&mp);
-                    }
-                    xyz_p[x] = orig;
-                    if (!st && fock) {
-                        const double inv2h = 0.5 / h;
-                        for (int64_t e = 0; e < nn; e++) {
-                            const double df = (fp[e] - fm[e]) * inv2h;
-                            for (int t = 0; t < ns; t++)
-                                fock[(t * nx + x) * nn + e] += df;
-                        }
-                    }
-                    if (!st && hraw) {
-                        const double inv2h = 0.5 / h;
-                        for (int b = 0; b < natm; b++)
-                            for (int l = 0; l < 3; l++)
-                                hraw[((a * natm + b) * 3 + k) * 3 + l] = (gp[3 * b + l] - gm[3 * b + l]) * inv2h;
-                    }
+        /* Analytic ddCOSMO/ddPCM skeleton Hessian & Fock derivatives using unperturbed cavity charges q0,
+         * analytic 1e/nuclear surface-potential derivatives (gdft_nuc_v1, ints_hess_parts, gdft_nuc_vh),
+         * and first-order linear-response ddCOSMO solves L X^(x) = Phi^(x). */
+        const int64_t np_dd = s->np;
+        const int nlm = s->dd.nlm, ngrid = s->dd.ngrid;
+        const int64_t ndim = (int64_t)natm * (int64_t)nlm;
+        const int64_t hh_sz_dd = (int64_t)natm * natm * 9;
+        double *dens_d = calloc((size_t)nn, sizeof(double));
+        double *f0 = calloc((size_t)nn, sizeof(double));
+        if (!dens_d || !f0) {
+            free(dens_d), free(f0), gdft_solv_close(s);
+            return -1;
+        }
+        for (int64_t e = 0; e < nn; e++)
+            dens_d[e] = (double)dens[e];
+        double e_solv = 0.0;
+        int st = gdft_solv_fock(s, m, dens_d, f0, &e_solv);
+        free(dens_d), free(f0);
+        if (st || !s->ci->eri3c_ipip || !s->ci->eri3c_ipvip) {
+            gdft_solv_close(s);
+            return st ? -1 : 0;
+        }
+        double *q0 = calloc((size_t)np_dd, sizeof(double));
+        double *v1 = calloc((size_t)(nx * np_dd), sizeof(double));
+        double *q1 = calloc((size_t)(nx * np_dd), sizeof(double));
+        double *htmp = calloc((size_t)hh_sz_dd, sizeof(double));
+        double *phi_x = calloc((size_t)ndim, sizeof(double));
+        double *phi_eff = calloc((size_t)ndim, sizeof(double));
+        double *X_x = calloc((size_t)ndim, sizeof(double));
+        if (!q0 || !v1 || !q1 || !htmp || !phi_x || !phi_eff || !X_x) {
+            free(q0), free(v1), free(q1), free(htmp), free(phi_x), free(phi_eff), free(X_x);
+            gdft_solv_close(s);
+            return -1;
+        }
+        for (int64_t p = 0; p < np_dd; p++)
+            q0[p] = (double)s->charges[p];
+        gdft_nuc_v1(s->pts, s->expn, s->own, s->ctrs, s->chg, np_dd, natm, s->nthreads, v1);
+        st = ints_hess_parts(s, m, dens, q0, ns, v1, fock, hess);
+        if (!st && hess) {
+            gdft_nuc_vh(s->pts, s->expn, s->own, s->ctrs, s->chg, q0, np_dd, natm, s->nthreads, htmp);
+            for (int64_t k = 0; k < hh_sz_dd; k++)
+                hess[k] += htmp[k];
+        }
+        const double half_f = 0.5 * s->scl;
+        for (int x = 0; x < nx && !st; x++) {
+            memset(phi_x, 0, (size_t)ndim * sizeof(double));
+            const double *vx = v1 + (int64_t)x * np_dd;
+            for (int64_t p = 0; p < np_dd; p++) {
+                const int64_t j = s->own[p], k = s->dd_gidx[p];
+                const double wuv = -s->dd.wts_1sph[k] * s->dd.ui[j * ngrid + k] * vx[p];
+                double *phij = phi_x + j * nlm;
+                for (int a = 0; a < nlm; a++)
+                    phij[a] += wuv * s->dd.ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)k];
+            }
+            if (s->is_ddpcm)
+                st = gdft_ddpcm_apply_A_ratio(&s->dd, s->eps, phi_x, phi_eff, 0, 1e-10, 80, NULL);
+            else
+                memcpy(phi_eff, phi_x, (size_t)ndim * sizeof(double));
+            if (!st)
+                st = gdft_ddcosmo_solve(&s->dd, phi_eff, X_x, 0, 1e-10, 80, NULL);
+            if (!st) {
+                double *qx = q1 + (int64_t)x * np_dd;
+                for (int64_t p = 0; p < np_dd; p++) {
+                    const int64_t j = s->own[p], k = s->dd_gidx[p];
+                    const double *Xj = X_x + j * nlm;
+                    double sval = 0.0;
+                    for (int a = 0; a < nlm; a++)
+                        sval += s->dd.ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)k] * Xj[a];
+                    qx[p] = -half_f * s->dd.wts_1sph[k] * s->dd.ui[j * ngrid + k] * sval;
                 }
             }
-            if (!st && hess) {
-                for (int a = 0; a < natm; a++)
+        }
+        if (!st && hess) {
+            for (int a = 0; a < natm; a++)
+                for (int k = 0; k < 3; k++) {
+                    const int x = 3 * a + k;
                     for (int b = 0; b < natm; b++)
-                        for (int k = 0; k < 3; k++)
-                            for (int l = 0; l < 3; l++)
-                                hess[((a * natm + b) * 3 + k) * 3 + l] += 0.5
-                                    * (hraw[((a * natm + b) * 3 + k) * 3 + l] + hraw[((b * natm + a) * 3 + l) * 3 + k]);
+                        for (int l = 0; l < 3; l++) {
+                            const int y = 3 * b + l;
+                            double acc = 0.0;
+                            const double *qx = q1 + (int64_t)x * np_dd;
+                            const double *vy = v1 + (int64_t)y * np_dd;
+                            for (int64_t p = 0; p < np_dd; p++)
+                                acc += qx[p] * vy[p];
+                            hess[((a * natm + b) * 3 + k) * 3 + l] += acc;
+                        }
+                }
+        }
+        if (!st && fock) {
+            double *df_ao = calloc((size_t)nn, sizeof(double));
+            if (!df_ao) {
+                st = -1;
+            } else {
+                for (int x = 0; x < nx; x++) {
+                    memset(df_ao, 0, (size_t)nn * sizeof(double));
+                    const double *qx = q1 + (int64_t)x * np_dd;
+                    for (int64_t p0 = 0; p0 < np_dd; p0 += s->block) {
+                        const int64_t nb = np_dd - p0 < s->block ? np_dd - p0 : s->block;
+                        const double *ints = s->ints;
+                        if (!ints)
+                            surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
+                        s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nn, 1, nb, -1.0, ints, nb, qx + p0, 1, 1.0, df_ao, 1);
+                    }
+                    for (int t = 0; t < ns; t++)
+                        for (int64_t e = 0; e < nn; e++)
+                            fock[(t * nx + x) * nn + e] += df_ao[e];
+                }
+                free(df_ao);
             }
         }
-        free(xyz_p), free(fp), free(fm), free(gp), free(gm), free(hraw);
+        free(q0), free(v1), free(q1), free(htmp), free(phi_x), free(phi_eff), free(X_x);
+        gdft_solv_close(s);
         return st ? -1 : 0;
     }
     const int64_t np = s->np;
