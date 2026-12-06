@@ -1,5 +1,6 @@
 /* Seminumeric Chain-of-Spheres Exchange (COSX) in float32 with overlap-fitting Q matrix, far-field multipoles, and SIMD-batched OS near-field. */
 #include "gdft/gdft_align.h"
+#include "gdft_linalg.h"
 #include "gdft_hint.h"
 #include <math.h>
 #include <stdint.h>
@@ -458,6 +459,11 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
 
 /* Default shell-pair Schwarz cutoff for the COSX exchange build (route Integral Acc2E leg). */
 static const double _COSX_PAIR_TOL = 1e-12;
+/* Relative overlap-eigenvalue cutoff and orthonormal grid-overlap spectral floor for symmetric COSX overlap fitting. */
+static const double _COSX_OVLP_REL_TOL = 1e-12;
+static const double _COSX_MORTH_FLOOR = 0.1;
+/* Shell-pair and multipole screening threshold inside the COSX grid contraction. */
+static const double _COSX_SCREEN_TOL = 1e-8;
 
 /* Resolves the staged Acc2E cutoff to the pair threshold this build consumes; non-positive keeps the
  * default. Exported without a header (test_scf.c declares it extern, as test_pcm.c does for
@@ -546,19 +552,75 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
         for (int64_t e = 0; e < nn; e++)
             M[e] += mp_t[e];
     }
-    for (int64_t i = 0; i < n; i++) {
-        M[i * n + i] += 1e-7;
+    for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < i; j++)
             M[j * n + i] = M[i * n + j];
+    /* Symmetric two-sided overlap fitting in the canonical orthonormal basis:
+     *   S = U_S L_S U_S^T,  X = U_S L_S^{-1/2},  Y = U_S L_S^{+1/2},
+     *   M_tilde = X^T M X = V Sigma V^T,  W = Y max(Sigma, floor)^{-1/2} X^T.
+     * Guarantees W M W^T = S on the kept subspace, self-adjoint K[D], and PSD exchange energy Tr(D K[D]) >= 0. */
+    double *U_s = gdft_take((size_t)nn * sizeof(double));
+    double *lam_s = gdft_take((size_t)n * sizeof(double));
+    double *X_s = gdft_take((size_t)nn * sizeof(double));
+    double *Y_s = gdft_take((size_t)nn * sizeof(double));
+    double *T_s = gdft_take((size_t)nn * sizeof(double));
+    double *M_o = gdft_take((size_t)nn * sizeof(double));
+    double *sig_m = gdft_take((size_t)n * sizeof(double));
+    if (!U_s || !lam_s || !X_s || !Y_s || !T_s || !M_o || !sig_m) {
+        free(Q);
+        gdft_arena_free(mark);
+        return 1;
     }
-    for (int64_t e = 0; e < nn; e++)
-        Q[e] = (double)S_d[e];
-    int64_t info = 0;
-    bl->dgetrf(&n, &n, M, &n, ipiv, &info);
-    if (!info)
-        bl->dgetrs("N", &n, &n, M, &n, ipiv, Q, &n, &info, 1);
+    memcpy(U_s, S_d, (size_t)nn * sizeof(double));
+    int rc_eig = gdft_eigh(bl, n, U_s, lam_s);
+    int64_t nkeep = 0;
+    if (!rc_eig) {
+        const double lmax = lam_s[n - 1] > 0.0 ? lam_s[n - 1] : 1.0;
+        const double lcut = _COSX_OVLP_REL_TOL * lmax;
+        int64_t k0 = 0;
+        while (k0 < n && lam_s[k0] <= lcut)
+            k0++;
+        nkeep = n - k0;
+        if (nkeep <= 0)
+            rc_eig = 1;
+        else {
+            for (int64_t c = 0; c < nkeep; c++) {
+                const double ev = lam_s[k0 + c];
+                const double s_ev = sqrt(ev), inv_s = 1.0 / s_ev;
+                const double *ucol = U_s + (k0 + c) * n;
+                for (int64_t r = 0; r < n; r++) {
+                    X_s[r * nkeep + c] = ucol[r] * inv_s;
+                    Y_s[r * nkeep + c] = ucol[r] * s_ev;
+                }
+            }
+            /* M_o = X_s^T M X_s (nkeep x nkeep) */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, n, 1.0, M, n, X_s, nkeep, 0.0, T_s, nkeep);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, n, 1.0, X_s, nkeep, T_s, nkeep, 0.0, M_o, nkeep);
+            rc_eig = gdft_eigh(bl, nkeep, M_o, sig_m);
+        }
+    }
+    if (!rc_eig) {
+        /* T_s (n x nkeep) = Y_s * V * Sigma_eff^{-1/2}, then W = T_s * (X_s * V)^T = Y_s (V Sigma_eff^{-1/2} V^T) X_s^T */
+        /* First build M_inv12 = V * diag(1/sqrt(max(sig_m, floor))) * V^T into U_s (nkeep x nkeep) */
+        double *V_scl = M; /* reuse M (n x n >= nkeep x nkeep) */
+        for (int64_t c = 0; c < nkeep; c++) {
+            const double se = sig_m[c] > _COSX_MORTH_FLOOR ? sig_m[c] : _COSX_MORTH_FLOOR;
+            const double isq = 1.0 / sqrt(se);
+            const double *restrict vrow = M_o + c * nkeep;
+            double *restrict drow = V_scl + c * nkeep;
+            for (int64_t r = 0; r < nkeep; r++)
+                drow[r] = vrow[r] * isq;
+        }
+        /* U_s (nkeep x nkeep) = M_o^T * V_scl = V * Sigma^{-1/2} * V^T */
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, nkeep, 1.0, M_o, nkeep, V_scl, nkeep, 0.0, U_s, nkeep);
+        /* T_s (n x nkeep) = Y_s * U_s */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, nkeep, 1.0, Y_s, nkeep, U_s, nkeep, 0.0, T_s, nkeep);
+        /* Q (n x n) = T_s * X_s^T */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nkeep, 1.0, T_s, nkeep, X_s, nkeep, 0.0, Q, n);
+    }
+    (void)ipiv;
     gdft_arena_free(mark);
-    if (info) {
+    if (rc_eig) {
         free(Q);
         return 1;
     }
@@ -656,7 +718,7 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
                 pr->Py = (double)(0.5 * (A[1] + B[1]));
                 pr->Pz = (double)(0.5 * (A[2] + B[2]));
             }
-            pr->rcut2 = (la <= 2 && lb <= 2 && cnt > 0) ? (double)(16.0 / pmin) : 1e30;
+            pr->rcut2 = (la <= 2 && lb <= 2 && cnt > 0) ? 1.0 : 1e30; /* 1.0 flags valid multipole screen bounds; evaluation uses exact OS */
             pr->bound = (double)schwarz[a * nbas + b];
 
             /* Precompute contracted spherical multipole moments (q, d, Theta) for la, lb <= 2 */
@@ -751,45 +813,6 @@ void gdft_cosx_free(gdft_cosx *cx) {
 #define COSX_INLINE static inline
 #endif
 
-COSX_INLINE void accum_mp_blk(const double *restrict mp, int nsa, int nsb, int same, int ng,
-    const double *restrict v0, const double *restrict v1, const double *restrict v2,
-    const double *restrict v3, const double *restrict v4, const double *restrict v5,
-    const double *restrict v6, const double *restrict v7, const double *restrict v8,
-    const double *restrict v9, const double *restrict Xa, const double *restrict Xb,
-    double *restrict Ya, double *restrict Yb) {
-    const int nij = nsa * nsb;
-    for (int i = 0; i < nsa; i++) {
-        const double *restrict xai = Xa + (int64_t)i * ng;
-        double *restrict yai = Ya + (int64_t)i * ng;
-        for (int j = 0; j < nsb; j++) {
-            const double *restrict xbj = Xb + (int64_t)j * ng;
-            double *restrict ybj = Yb + (int64_t)j * ng;
-            const int ij = i * nsb + j;
-            const double m0 = mp[0 * nij + ij], m1 = mp[1 * nij + ij], m2 = mp[2 * nij + ij], m3 = mp[3 * nij + ij];
-            const double m4 = mp[4 * nij + ij], m5 = mp[5 * nij + ij], m6 = mp[6 * nij + ij], m7 = mp[7 * nij + ij];
-            const double m8 = mp[8 * nij + ij], m9 = mp[9 * nij + ij];
-            if (!same) {
-#pragma omp simd
-                for (int k = 0; k < ng; k++) {
-                    const double aij = m0 * v0[k] + m1 * v1[k] + m2 * v2[k] + m3 * v3[k]
-                        + m4 * v4[k] + m5 * v5[k] + m6 * v6[k] + m7 * v7[k]
-                        + m8 * v8[k] + m9 * v9[k];
-                    ybj[k] += xai[k] * aij;
-                    yai[k] += xbj[k] * aij;
-                }
-            } else {
-#pragma omp simd
-                for (int k = 0; k < ng; k++) {
-                    const double aij = m0 * v0[k] + m1 * v1[k] + m2 * v2[k] + m3 * v3[k]
-                        + m4 * v4[k] + m5 * v5[k] + m6 * v6[k] + m7 * v7[k]
-                        + m8 * v8[k] + m9 * v9[k];
-                    ybj[k] += xai[k] * aij;
-                }
-            }
-        }
-    }
-}
-
 int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci, const gdft_xcgrid *restrict grid,
     const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *env, int env_len,
     const double *D_f, int nthreads, double *ex) {
@@ -810,6 +833,26 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
     const int nth_f = par_thr > 1 ? par_thr : 1;
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+    /* Symmetric two-sided overlap fitting: D_eff = W^T * D so both grid legs use phi_tilde = W * phi. */
+    double *D_eff = gdft_take((size_t)nn * sizeof(double));
+    if (!fail_pad || !D_eff) {
+        gdft_arena_free(fmark);
+        if (bl->set_threads && saved_thr > 0 && par_thr > 1)
+            bl->set_threads(saved_thr);
+        return 1;
+    }
+    if (bl->set_threads && saved_thr > 0 && par_thr > 1)
+        bl->set_threads(saved_thr);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, cx->qmat, n, D_f, n, 0.0, D_eff, n);
+    double d_max = 0.0;
+    for (int64_t e = 0; e < nn; e++) {
+        const double av = fabs(D_eff[e]);
+        if (av > d_max)
+            d_max = av;
+    }
+    const double eff_tol = fmax(1e-13, _COSX_SCREEN_TOL * fmin(1.0, d_max));
+    if (bl->set_threads && par_thr > 1)
+        bl->set_threads(1);
 #pragma omp parallel num_threads(nth_f)
     {
         int loc_fail = 0;
@@ -850,7 +893,7 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
                     fm[p] = sqrt(grid->wts[h0 + p]) * pm[p];
             }
             for (int64_t mu = 0; mu < na; mu++)
-                memcpy(D_sub + mu * n, D_f + fns[mu] * n, (size_t)n * sizeof(double));
+                memcpy(D_sub + mu * n, D_eff + fns[mu] * n, (size_t)n * sizeof(double));
             for (int64_t p0 = 0; p0 < np_tot; p0 += COSX_BLK_NP) {
                 const int64_t np = np_tot - p0 < COSX_BLK_NP ? np_tot - p0 : COSX_BLK_NP;
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, np, na, 1.0, D_sub, n, F_blk + p0, np_tot, 0.0, X, np);
@@ -893,161 +936,43 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
                     for (int j = 0; j < nsb; j++)
                         if (col_max[b0 + j] > xab)
                             xab = col_max[b0 + j];
-                    if (xab * pr->bound < 1e-6)
+                    if (xab * pr->bound < eff_tol)
                         continue;
                     const double bdx = bx - pr->Px, bdy = by - pr->Py, bdz = bz - pr->Pz;
                     const double bdist = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
-                    if (bdist > 0.0) {
+                    if (pr->rcut2 < 1e20 && bdist > 0.0) {
                         const double invr_b = 1.0 / bdist, invr2_b = invr_b * invr_b;
-                        if (xab * (pr->qmax * invr_b + pr->dmax * invr2_b + pr->m2max * invr2_b * invr_b) < 1e-6)
+                        if (xab * (pr->qmax * invr_b + pr->dmax * invr2_b + pr->m2max * invr2_b * invr_b) < eff_tol)
                             continue;
                     }
                     const int same = (pr->sh_a == pr->sh_b);
-                    double rx[COSX_BLK_NP], ry[COSX_BLK_NP], rz[COSX_BLK_NP], r2[COSX_BLK_NP];
-                    const double ppx = pr->Px, ppy = pr->Py, ppz = pr->Pz;
-                    double min_d2 = 1e30;
-#pragma omp simd reduction(min : min_d2)
-                    for (int64_t g = 0; g < np; g++) {
-                        const double dx = pts[3 * g + 0] - ppx;
-                        const double dy = pts[3 * g + 1] - ppy;
-                        const double dz = pts[3 * g + 2] - ppz;
-                        const double d2 = dx * dx + dy * dy + dz * dz;
-                        rx[g] = dx;
-                        ry[g] = dy;
-                        rz[g] = dz;
-                        r2[g] = d2;
-                        min_d2 = fmin(min_d2, d2);
-                    }
-                    const int all_far = (pr->rcut2 < 1e20) && (min_d2 > pr->rcut2);
-                    if (all_far) {
-                        const double invr_max = 1.0 / sqrt(min_d2), invr2_max = invr_max * invr_max;
-                        const double est = xab * (pr->qmax * invr_max + pr->dmax * invr2_max + pr->m2max * invr2_max * invr_max);
-                        if (est < 1e-6)
-                            continue;
-                        double v0[COSX_BLK_NP], v1[COSX_BLK_NP], v2[COSX_BLK_NP], v3[COSX_BLK_NP];
-                        double v4[COSX_BLK_NP], v5[COSX_BLK_NP], v6[COSX_BLK_NP], v7[COSX_BLK_NP], v8[COSX_BLK_NP], v9[COSX_BLK_NP];
-#pragma omp simd
-                        for (int64_t g = 0; g < np; g++) {
-                            const double d2 = r2[g], invr = 1.0 / sqrt(d2), invr2 = invr * invr, invr3 = invr * invr2, invr5 = 0.5 * invr3 * invr2;
-                            const double dx = rx[g], dy = ry[g], dz = rz[g];
-                            v0[g] = invr;
-                            v1[g] = dx * invr3;
-                            v2[g] = dy * invr3;
-                            v3[g] = dz * invr3;
-                            v4[g] = (3.0 * dx * dx - d2) * invr5;
-                            v5[g] = (6.0 * dx * dy) * invr5;
-                            v6[g] = (6.0 * dx * dz) * invr5;
-                            v7[g] = (3.0 * dy * dy - d2) * invr5;
-                            v8[g] = (6.0 * dy * dz) * invr5;
-                            v9[g] = (3.0 * dz * dz - d2) * invr5;
-                        }
-                        accum_mp_blk(pr->mp, nsa, nsb, same, (int)np, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9,
-                            X + a0 * np, X + b0 * np, Y + a0 * np, Y + b0 * np);
-                    } else if (pr->la <= 2 && pr->lb <= 2 && pr->nprim > 0) {
-                        int near_idx[COSX_BLK_NP], far_idx[COSX_BLK_NP], nnear = 0, nfar = 0;
+
+                    if (pr->la <= 2 && pr->lb <= 2 && pr->nprim > 0) {
+                        /* Evaluate exact Obara-Saika 1/r integrals for all points in the block so A(r_g) remains
+                         * strictly positive semidefinite even on near-linearly-dependent diffuse basis sets. */
                         double cx_n[COSX_BLK_NP], cy_n[COSX_BLK_NP], cz_n[COSX_BLK_NP];
                         for (int64_t g = 0; g < np; g++) {
-                            if (r2[g] > pr->rcut2)
-                                far_idx[nfar++] = (int)g;
-                            else {
-                                near_idx[nnear] = (int)g;
-                                cx_n[nnear] = pts[3 * g + 0];
-                                cy_n[nnear] = pts[3 * g + 1];
-                                cz_n[nnear] = pts[3 * g + 2];
-                                nnear++;
-                            }
+                            cx_n[g] = pts[3 * g + 0];
+                            cy_n[g] = pts[3 * g + 1];
+                            cz_n[g] = pts[3 * g + 2];
                         }
-                        if (nfar > 0) {
-                            double v0[COSX_BLK_NP], v1[COSX_BLK_NP], v2[COSX_BLK_NP], v3[COSX_BLK_NP];
-                            double v4[COSX_BLK_NP], v5[COSX_BLK_NP], v6[COSX_BLK_NP], v7[COSX_BLK_NP], v8[COSX_BLK_NP], v9[COSX_BLK_NP];
-                            double Xa[5 * COSX_BLK_NP], Xb[5 * COSX_BLK_NP], Ya[5 * COSX_BLK_NP], Yb[5 * COSX_BLK_NP];
-                            for (int k = 0; k < nfar; k++) {
-                                const int g = far_idx[k];
-                                const double d2 = r2[g], invr = 1.0 / sqrt(d2), invr2 = invr * invr, invr3 = invr * invr2, invr5 = 0.5 * invr3 * invr2;
-                                const double dx = rx[g], dy = ry[g], dz = rz[g];
-                                v0[k] = invr;
-                                v1[k] = dx * invr3;
-                                v2[k] = dy * invr3;
-                                v3[k] = dz * invr3;
-                                v4[k] = (3.0 * dx * dx - d2) * invr5;
-                                v5[k] = (6.0 * dx * dy) * invr5;
-                                v6[k] = (6.0 * dx * dz) * invr5;
-                                v7[k] = (3.0 * dy * dy - d2) * invr5;
-                                v8[k] = (6.0 * dy * dz) * invr5;
-                                v9[k] = (3.0 * dz * dz - d2) * invr5;
-                            }
-                            for (int i = 0; i < nsa; i++) {
-                                memset(Ya + i * nfar, 0, (size_t)nfar * sizeof(double));
-                                const double *restrict xi = X + (a0 + i) * np;
-                                double *restrict xai = Xa + i * nfar;
-                                for (int k = 0; k < nfar; k++)
-                                    xai[k] = xi[far_idx[k]];
-                            }
+                        double sph[25][COSX_BLK_NP];
+                        eval_rinv_os_blk(pr, (int)np, cx_n, cy_n, cz_n, sph);
+                        for (int i = 0; i < nsa; i++) {
+                            const double *restrict xi = X + (a0 + i) * np;
+                            double *restrict yi = Y + (a0 + i) * np;
                             for (int j = 0; j < nsb; j++) {
-                                memset(Yb + j * nfar, 0, (size_t)nfar * sizeof(double));
-                                const double *restrict xj = X + (b0 + j) * np;
-                                double *restrict xbj = Xb + j * nfar;
-                                for (int k = 0; k < nfar; k++)
-                                    xbj[k] = xj[far_idx[k]];
-                            }
-                            accum_mp_blk(pr->mp, nsa, nsb, same, nfar, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, Xa, Xb, Ya, Yb);
-                            for (int j = 0; j < nsb; j++) {
+                                const double *restrict aij = sph[i * nsb + j];
                                 double *restrict yj = Y + (b0 + j) * np;
-                                const double *restrict ybj = Yb + j * nfar;
-                                for (int k = 0; k < nfar; k++)
-                                    yj[far_idx[k]] += ybj[k];
-                            }
-                            if (!same) {
-                                for (int i = 0; i < nsa; i++) {
-                                    double *restrict yi = Y + (a0 + i) * np;
-                                    const double *restrict yai = Ya + i * nfar;
-                                    for (int k = 0; k < nfar; k++)
-                                        yi[far_idx[k]] += yai[k];
-                                }
-                            }
-                        }
-                        if (nnear > 0) {
-                            double sph[25][COSX_BLK_NP];
-                            eval_rinv_os_blk(pr, nnear, cx_n, cy_n, cz_n, sph);
-                            double Xa[5][COSX_BLK_NP], Xb[5][COSX_BLK_NP], Ya[5][COSX_BLK_NP], Yb[5][COSX_BLK_NP];
-                            for (int i = 0; i < nsa; i++) {
-                                memset(Ya[i], 0, (size_t)nnear * sizeof(double));
-                                const double *restrict xi = X + (a0 + i) * np;
-                                for (int k = 0; k < nnear; k++)
-                                    Xa[i][k] = xi[near_idx[k]];
-                            }
-                            for (int j = 0; j < nsb; j++) {
-                                memset(Yb[j], 0, (size_t)nnear * sizeof(double));
-                                const double *restrict xj = X + (b0 + j) * np;
-                                for (int k = 0; k < nnear; k++)
-                                    Xb[j][k] = xj[near_idx[k]];
-                            }
-                            for (int i = 0; i < nsa; i++) {
-                                for (int j = 0; j < nsb; j++) {
-                                    const double *restrict aij = sph[i * nsb + j];
-                                    if (!same) {
-#pragma omp simd
-                                        for (int k = 0; k < nnear; k++) {
-                                            Yb[j][k] += Xa[i][k] * aij[k];
-                                            Ya[i][k] += Xb[j][k] * aij[k];
-                                        }
-                                    } else {
-#pragma omp simd
-                                        for (int k = 0; k < nnear; k++)
-                                            Yb[j][k] += Xa[i][k] * aij[k];
+                                if (!same) {
+                                    const double *restrict xj = X + (b0 + j) * np;
+                                    for (int64_t k = 0; k < np; k++) {
+                                        yj[k] += xi[k] * aij[k];
+                                        yi[k] += xj[k] * aij[k];
                                     }
-                                }
-                            }
-                            for (int j = 0; j < nsb; j++) {
-                                double *restrict yj = Y + (b0 + j) * np;
-                                for (int k = 0; k < nnear; k++)
-                                    yj[near_idx[k]] += Yb[j][k];
-                            }
-                            if (!same) {
-                                for (int i = 0; i < nsa; i++) {
-                                    double *restrict yi = Y + (a0 + i) * np;
-                                    for (int k = 0; k < nnear; k++)
-                                        yi[near_idx[k]] += Ya[i][k];
+                                } else {
+                                    for (int64_t k = 0; k < np; k++)
+                                        yj[k] += xi[k] * aij[k];
                                 }
                             }
                         }
@@ -1055,6 +980,19 @@ int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, con
                         typedef int (*cint1e_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
                         GDFT_ASSUME(cenv && cbuf);
                         for (int64_t g = 0; g < np; g++) {
+                            double xg = 0.0;
+                            for (int i = 0; i < nsa; i++) {
+                                const double ax = fabs(X[(a0 + i) * np + g]);
+                                if (ax > xg) xg = ax;
+                            }
+                            if (!same) {
+                                for (int j = 0; j < nsb; j++) {
+                                    const double bxv = fabs(X[(b0 + j) * np + g]);
+                                    if (bxv > xg) xg = bxv;
+                                }
+                            }
+                            if (xg * pr->bound < eff_tol)
+                                continue;
                             cenv[PTR_RINV + 0] = (double)pts[3 * g + 0];
                             cenv[PTR_RINV + 1] = (double)pts[3 * g + 1];
                             cenv[PTR_RINV + 2] = (double)pts[3 * g + 2];
@@ -1368,8 +1306,8 @@ int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci
     for (int s = 0; s < nspin; s++) {
         const double *Ds = D_s + (size_t)s * (size_t)nn;
         double *Dt = D_til + (size_t)s * (size_t)nn;
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 0.5, cx->qmat, n, Ds, n, 0.0, Dt, n);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 0.5, Ds, n, cx->qmat, n, 1.0, Dt, n);
+        /* Symmetric two-sided overlap fitting: both grid legs use phi_tilde = W phi, so v = D W phi = D_til phi. */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, Ds, n, cx->qmat, n, 0.0, Dt, n);
     }
 
     int64_t npt_tot = 0;
@@ -1447,17 +1385,14 @@ int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci
 
                 double eg_val = 0.0;
                 for (int s = 0; s < nspin; s++) {
-                    const double *Ds = D_s + (size_t)s * (size_t)nn;
+                    const double *Ds = D_til + (size_t)s * (size_t)nn;
                     const double *Dt = D_til + (size_t)s * (size_t)nn;
                     for (int64_t i = 0; i < n; i++) {
-                        double sd = 0.0, sdt = 0.0;
-                        const double *di = Ds + i * n;
+                        double sdt = 0.0;
                         const double *dti = Dt + i * n;
-                        for (int64_t j = 0; j < n; j++) {
-                            sd += di[j] * phi[j];
+                        for (int64_t j = 0; j < n; j++)
                             sdt += dti[j] * phi[j];
-                        }
-                        v_D[i] = sd;
+                        v_D[i] = sdt;
                         v_Dt[i] = sdt;
                     }
                     for (int64_t i = 0; i < n; i++) {

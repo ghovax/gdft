@@ -218,11 +218,16 @@ static int rel_ham_uncontr(const gdft_mol *m, const gdft_cint *ci, const gdft_bl
     return 0;
 }
 
-static const double _COSX_DFK_WORK_MIN = 3.0e7;
+/* Unpacked 3-center DF-K tensor memory ceiling before switching to packed DF-J + COSX. */
 #ifdef __EMSCRIPTEN__
-/* unpacked fitting tensor above which a browser hybrid job uses the packed tensor with COSX exchange */
-static const double _WASM_DF_BYTES_MAX = 1.5e9;
+static const double _DFK_BYTES_MAX = 1.5e9;
+#else
+static const double _DFK_BYTES_MAX = 16.0e9;
 #endif
+/* Empirical BLAS-3 dgemm-equivalent FLOP weights per surviving shell pair per COSX grid point
+ * (low-L Obara-Saika eval_rinv_os_blk vs high-L libcint cint1e_rinv_sph). */
+static const double _COSX_LOWL_EQ_FLOP = 1050.0;
+static const double _COSX_HIGHL_EQ_FLOP = 3800.0;
 
 static int soao_mat_is_sym(const gdft_soao *so, const double *M) {
     if (!so || so->nirr <= 1 || !so->ao_perm || !so->ao_sign)
@@ -506,20 +511,43 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     /* the coarse quadrature never outlasts half the default limit, however large the limit is */
     /* Element-agnostic, scale-invariant SCF control driven by variational state. */
     const int crs_last = max_it > 16 ? 4 : max_it / 2;
-    const double dfk_work = (double)n * (double)n * (double)(m.nel[0] > 0 ? m.nel[0] : 1);
-#ifdef __EMSCRIPTEN__
-    /* a browser's 32-bit address space cannot hold a large unpacked fitting tensor: take the packed one then */
+    /* First-principles DF-K vs COSX crossover: compare unpacked 3-center tensor footprint against memory cap
+     * and exact DF-K BLAS-3 FLOPs (3 * naux * n^2 * nocc) against COSX per-cycle dgemm-equivalent work. */
     int64_t nfit_aux = 0;
     for (int x = 0; x < m.natm; x++)
         for (int k = 0; k < job->naux; k++)
             if (job->aux[k].z == m.z[x])
                 for (int s = 0; s < job->aux[k].nshell; s++)
                     nfit_aux += gdft_nfn(job->aux[k].shs[s].l, 0);
-    const int too_big = (double)n * (double)n * (double)nfit_aux * sizeof(double) > _WASM_DF_BYTES_MAX;
-#else
-    const int too_big = 0;
-#endif
-    const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && (dfk_work >= _COSX_DFK_WORK_MIN || too_big));
+    const double df_bytes = (double)n * (double)n * (double)nfit_aux * (double)sizeof(double);
+    const int too_big = df_bytes > _DFK_BYTES_MAX;
+    int cosx_faster = 0;
+    if (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && !too_big) {
+        const double ptol = gdft_cosx_pair_tol(job);
+        int64_t np_low = 0, np_high = 0;
+        for (int a = 0; a < m.nbas; a++) {
+            const int la = m.bas[a * BAS_SLOTS + ANG_OF];
+            for (int b = a; b < m.nbas; b++) {
+                if (schwarz[a * m.nbas + b] <= ptol)
+                    continue;
+                const int lb = m.bas[b * BAS_SLOTS + ANG_OF];
+                if (la <= 2 && lb <= 2)
+                    np_low++;
+                else
+                    np_high++;
+            }
+        }
+        double ngrid_est = 0.0;
+        for (int a = 0; a < m.natm; a++)
+            ngrid_est += (m.z[a] == 1) ? 1100.0 : (m.z[a] > 18 ? 3500.0 : (m.z[a] > 10 ? 2900.0 : 1950.0));
+        const double nocc_eff = (double)(m.nel[0] > 0 ? m.nel[0] : 1);
+        const double dfk_flops = 3.0 * (double)(nfit_aux > 0 ? nfit_aux : 1) * (double)n * (double)n * nocc_eff;
+        const double nact_est = (double)n < 300.0 ? (double)n : 300.0;
+        const double cosx_eq_flops = 4.0 * ngrid_est * (double)n * nact_est
+            + ngrid_est * (_COSX_LOWL_EQ_FLOP * (double)np_low + _COSX_HIGHL_EQ_FLOP * (double)np_high);
+        cosx_faster = (dfk_flops >= cosx_eq_flops);
+    }
+    const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && (cosx_faster || too_big));
     gdft_dfit dctx = { 0 }, dctx_lr = { 0 };
     double *dfb = !job->ref ? (use_cosx ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = { 0 };

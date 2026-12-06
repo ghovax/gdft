@@ -284,6 +284,20 @@ static int nmr_cosx_tk_batch(const _nmr_cosx_t *nc, const gdft_blas *bl, const g
     int failed = 0;
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(par_thr * 16) * sizeof(int));
+    /* Symmetric two-sided overlap fitting: P_eff[c] = W^T * P_batch[c] so both grid legs use phi_tilde = W * phi. */
+    double *P_eff = gdft_take((size_t)(cnt * nn) * sizeof(double));
+    if (!fail_pad || !P_eff) {
+        gdft_arena_free(fmark);
+        if (bl->set_threads && saved_thr > 0 && par_thr > 1)
+            bl->set_threads(saved_thr);
+        return -1;
+    }
+    if (bl->set_threads && saved_thr > 0 && par_thr > 1)
+        bl->set_threads(saved_thr);
+    for (int64_t c = 0; c < cnt; c++)
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, nc->cx.qmat, n, P_batch + c * nn, n, 0.0, P_eff + c * nn, n);
+    if (bl->set_threads && par_thr > 1)
+        bl->set_threads(1);
 #pragma omp parallel num_threads(par_thr)
     {
         int loc_fail = 0;
@@ -323,7 +337,7 @@ static int nmr_cosx_tk_batch(const _nmr_cosx_t *nc, const gdft_blas *bl, const g
                     fm[p] = sqrt(grid->wts[h0 + p]) * pm[p];
             }
             for (int64_t c = 0; c < cnt; c++) {
-                const double *Pc = P_batch + c * nn;
+                const double *Pc = P_eff + c * nn;
                 double *Dc = D_sub + c * nn;
                 for (int64_t mu = 0; mu < na; mu++)
                     memcpy(Dc + mu * n, Pc + fns[mu] * n, (size_t)n * sizeof(double));
