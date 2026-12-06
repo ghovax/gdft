@@ -105,7 +105,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     c->ex = malloc((size_t)(c->ns * c->batch * nn) * sizeof(double));
     if (!c->gaps || !c->left || !c->tmp || !c->sym || !c->coul || !c->ex)
         return -1;
-    const int want_sym = (!job->nosymm && m->natm > 1 && n >= 8);
+    const int want_sym = (gdft_job_sym_ok(job, m->natm) && n >= 8);
     const int want_cosx = (w->dfb && c->hyb != 0.0 && c->hyb_lr == 0.0 && w->df.pack);
     if (want_sym || want_cosx) {
         double *ovlp_s = calloc((size_t)nn, sizeof(double));
@@ -1025,7 +1025,7 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         free(mo);
     }
     gdft_pg_orb pgo = { 0 };
-    const int use_sym = !job->nosymm && !out->polard && gdft_pg_orbits(m->natm, m->z, m->xyz_f, bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < m->natm;
+    const int use_sym = gdft_job_sym_ok(job, m->natm) && !out->polard && gdft_pg_orbits(m->natm, m->z, m->xyz_f, bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nu < m->natm;
     const int64_t nxu = use_sym ? pgo.nx_u : nx, nrhs_u = nxu + 3;
     if (!status) {
         if (use_sym) {
@@ -1642,7 +1642,8 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
         }
         free(mo);
     }
-    if (!status && w->n >= 150 && ns == 1 && getenv("GDFT_GPU") != NULL && getenv("GDFT_GPU")[0] != '0') {
+    if (!status && w->n >= 150 && ns == 1 && getenv("GDFT_GPU") != NULL && getenv("GDFT_GPU")[0] != '0'
+        && gdft_gpu_available(GDFT_GPU_BACKEND_AUTO)) {
         gdft_gpu_dev *gdev = NULL;
         if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gdev) == GDFT_GPU_OK && gdev) {
             int g_iters = 0;

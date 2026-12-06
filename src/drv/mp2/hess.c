@@ -3217,7 +3217,7 @@ int gdft_mp2_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     };
     {
         gdft_pg_orb pgo;
-        if (gdft_pg_orbits(m->natm, m->z, m->xyz_f, job->bl, job->nosymm ? -1.0 : GDFT_PG_TOL, &pgo) != 0)
+        if (gdft_pg_orbits(m->natm, m->z, m->xyz_f, job->bl, gdft_job_sym_ok(job, m->natm) ? GDFT_PG_TOL : -1.0, &pgo) != 0)
             return -1;
         double *h_u = pgo.nu < m->natm ? calloc((size_t)(pgo.nx_u * 3 * m->natm), sizeof(double)) : NULL;
         if (pgo.nu < m->natm && !h_u) {

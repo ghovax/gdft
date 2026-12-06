@@ -375,7 +375,7 @@ int td_sym_setup(td_op *op, int64_t core, int allow_rot, td_sym_blk *sb) {
     const gdft_mol *m = op->m;
     const gdft_blas *bl = op->job->bl;
     gdft_pg pg;
-    if (gdft_pg_find(m->natm, m->z, m->xyz_f, bl, GDFT_PG_TOL, &pg) != 0 || pg.nabel <= 1)
+    if (!gdft_job_sym_ok(op->job, m->natm) || gdft_pg_find(m->natm, m->z, m->xyz_f, bl, GDFT_PG_TOL, &pg) != 0 || pg.nabel <= 1)
         return 0;
     char names[GDFT_PG_ABEL][4];
     int chi[GDFT_PG_ABEL][GDFT_PG_ABEL];
