@@ -247,19 +247,25 @@ int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
 /* F12 explicit correlation (src/drv/f12.c). */
 int gdft_mp2_f12_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_f12_opts *opts, gdft_f12_res *res);
+int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const gdft_f12_opts *opts, gdft_f12_res *res, double *grad);
 int gdft_cc_f12_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int triples,
     const gdft_f12_opts *opts, gdft_f12_res *res);
 
-/* Multireference solvers: SHCI, SC-NEVPT2, SA-CASSCF grad/NAC, QC-DMRG. */
+/* Multireference solvers: SHCI, SC-NEVPT2, SA-CASSCF grad/NAC, QC-DMRG + analytic grads. */
 int gdft_shci_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_shci_opts *opts, gdft_shci_res *res, double *rdm1_out, double *rdm2_out);
 int gdft_nevpt2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_nevpt2_opts *opts, gdft_nevpt2_res *res);
+int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const gdft_nevpt2_opts *opts, gdft_nevpt2_res *res, double *grad);
 int gdft_cas_sa_grad_nac(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     int n_states, int state_i, int state_j, double *e_states_out,
     double *grad_i_out, double *grad_j_out, double *nac_ij_out);
 int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_dmrg_opts *opts, gdft_dmrg_res *res, double *rdm1_out, double *rdm2_out);
+int gdft_dmrg_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const gdft_dmrg_opts *opts, gdft_dmrg_res *res, double *grad);
 
 /* Embedding & Fragmentation: WFT-in-DFT, DMET, Polarizable QM/MM, FMO/EE-MBE. */
 int gdft_embed_wft_dft(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
@@ -272,6 +278,31 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
     double *e_tot_out, double *e_corr_out);
 #endif
 
+/* V4 Periodic k-Point DF-MP2, k-dRPA, and k-G0W0/BSE with Analytic G=0 Head/Wing (F28). */
+typedef struct {
+    int nk[3];    /* Monkhorst-Pack k-mesh dimensions (default {1,1,1}) */
+    int n_omega;  /* imaginary frequency quadrature points (default 16) */
+    int do_mp2;   /* 1 = compute k-DF-MP2 correlation energy */
+    int do_rpa;   /* 1 = compute k-dRPA correlation energy */
+    int do_gw;    /* 1 = compute k-G0W0 band gap & k-BSE lowest exciton */
+} gdft_pbc_posthf_cfg;
+
+typedef struct {
+    int nk;
+    double e_hf;
+    double e_kmp2;
+    double e_krpa;
+    double qp_homo;
+    double qp_lumo;
+    double gw_gap;
+    double bse_e1;
+    double eps_head;
+} gdft_pbc_posthf_res;
+
+int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdft_pbc_posthf_res *out);
+
 #ifdef __cplusplus
 }
+
+
 #endif
