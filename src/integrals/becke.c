@@ -512,12 +512,25 @@ void gdft_becke_grad(const double *pts, const int64_t *own, const double *rad_wt
             const int64_t nact_g = becke_pt_d1_compact(pts + 3 * p, own[p], rad_wts[p], atoms, natom, inv_dist, adj,
                 niter, r, u, P, act, is_act, pos, act_g, G, gmean, dw_c);
             const double vd = (double)val;
+            const int64_t O = own[p];
+            double s0 = 0.0, s1 = 0.0, s2 = 0.0;
             for (int64_t ui = 0; ui < nact_g; ui++) {
                 const int64_t A = act_g[ui];
-                g_loc[3 * A + 0] += (double)dw_c[3 * ui + 0] * vd;
-                g_loc[3 * A + 1] += (double)dw_c[3 * ui + 1] * vd;
-                g_loc[3 * A + 2] += (double)dw_c[3 * ui + 2] * vd;
+                if (A == O)
+                    continue;
+                const double d0 = (double)dw_c[3 * ui + 0] * vd;
+                const double d1 = (double)dw_c[3 * ui + 1] * vd;
+                const double d2 = (double)dw_c[3 * ui + 2] * vd;
+                g_loc[3 * A + 0] += d0;
+                g_loc[3 * A + 1] += d1;
+                g_loc[3 * A + 2] += d2;
+                s0 += d0;
+                s1 += d1;
+                s2 += d2;
             }
+            g_loc[3 * O + 0] -= s0;
+            g_loc[3 * O + 1] -= s1;
+            g_loc[3 * O + 2] -= s2;
         }
         gdft_arena_free(am);
     }

@@ -1037,6 +1037,147 @@ int gdft_xc_gfld(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
     return run_grad(&job, nthreads, rows);
 }
 
+typedef struct {
+    pass_t pass;
+    int64_t natom;
+    const int64_t *fn_atm, *own;
+} grad_mol_t;
+
+static void grad_mol_blk(const gdft_blas *restrict blas, const eval_t *restrict e, const dens_t *restrict s,
+    const double *phi, int64_t na, int64_t np, int level, const wtd_t *restrict w,
+    const int64_t *restrict fn_atm, const int64_t *restrict own_blk,
+    double *z, double *t, double *h, double *u, double *grad) {
+    for (int64_t i = 0; i < na; i++) {
+        double *restrict zr = z + i * np;
+        const double *restrict v = phi + i * np;
+        SIMD for (int64_t p = 0; p < np; p++) zr[p] = w->v0[p] * v[p];
+        if (level)
+            for (int a = 0; a < 3; a++) {
+                const double *restrict g = phi + ((a + 1) * na + i) * np;
+                SIMD for (int64_t p = 0; p < np; p++) zr[p] += w->vg[a][p] * g[p];
+            }
+    }
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->dsub, na, z, np, 0.0, t, np);
+    if (level) {
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->dsub, na, phi, np, 0.0, h, np);
+        if (level == MGGA)
+            for (int b = 0; b < 3; b++)
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->dsub, na, phi + (b + 1) * na * np, np, 0.0,
+                    u + b * na * np, np);
+    }
+    /* Exact Johnson-Gill-Pople (1993) owner-atom grid-point motion: for each point p owned by O = own_blk[p]
+     * and AO i on atom A = fn_atm[e->fns[i]], if A != O accumulate -2*val on A and +2*val on O (A == O cancels). */
+    for (int64_t i = 0; i < na; i++) {
+        const int64_t A = fn_atm[e->fns[i]];
+        const double *restrict ti = t + i * np;
+        const double *restrict gx = phi + (1 * na + i) * np;
+        const double *restrict gy = phi + (2 * na + i) * np;
+        const double *restrict gz = phi + (3 * na + i) * np;
+        double wtd[3][CHUNK] __attribute__((aligned(64)));
+        if (level) {
+            const double *restrict hr = h + i * np;
+            for (int b = 0; b < 3; b++) {
+                SIMD for (int64_t p = 0; p < np; p++) wtd[b][p] = w->vg[b][p] * hr[p];
+                if (level == MGGA) {
+                    const double *restrict ur = u + (b * na + i) * np;
+                    SIMD for (int64_t p = 0; p < np; p++) wtd[b][p] += 0.5 * w->vt[p] * ur[p];
+                }
+            }
+        }
+        double ga0 = 0.0, ga1 = 0.0, ga2 = 0.0;
+        for (int64_t p = 0; p < np; p++) {
+            const int64_t O = own_blk[p];
+            if (O == A)
+                continue;
+            double v0 = gx[p] * ti[p], v1 = gy[p] * ti[p], v2 = gz[p] * ti[p];
+            if (level) {
+                for (int b = 0; b < 3; b++) {
+                    const double wb = wtd[b][p];
+                    v0 += phi[(GRAD_PAIR[0][b] * na + i) * np + p] * wb;
+                    v1 += phi[(GRAD_PAIR[1][b] * na + i) * np + p] * wb;
+                    v2 += phi[(GRAD_PAIR[2][b] * na + i) * np + p] * wb;
+                }
+            }
+            ga0 -= 2.0 * v0;
+            ga1 -= 2.0 * v1;
+            ga2 -= 2.0 * v2;
+            grad[3 * O + 0] += 2.0 * v0;
+            grad[3 * O + 1] += 2.0 * v1;
+            grad[3 * O + 2] += 2.0 * v2;
+        }
+        grad[3 * A + 0] += ga0;
+        grad[3 * A + 1] += ga1;
+        grad[3 * A + 2] += ga2;
+    }
+}
+
+static void grad_mol_wrk(void *ctx, int thr) {
+    grad_mol_t *gm = ctx;
+    pass_t *job = &gm->pass;
+    const gdft_xcgrid *grid = job->grid;
+    const int64_t n = job->basis->nao, n2 = n * n;
+    const int level = job->level, order = level ? 2 : 1;
+    double *mine = job->parts + (size_t)thr * job->stride;
+    memset(mine, 0, (size_t)job->stride * sizeof(double));
+    eval_t e;
+    dens_t s;
+    double *z = fscr(0, 6 * n * CHUNK);
+    if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n) || !z) {
+        job->failed = 1;
+        return;
+    }
+    double *t = z + n * CHUNK, *h = z + 2 * n * CHUNK, *u = z + 3 * n * CHUNK;
+    FOR_EACH_STRIPED(blk, grid->nblk, thr, job->thrs) {
+        int64_t na, np;
+        const double *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
+        if (!phi)
+            continue;
+        const int64_t h0 = grid->blks[blk];
+        const double *w = grid->wts + h0;
+        vals_t v[2];
+        deriv_t d;
+        for (int64_t spin = 0; spin < job->nmat; spin++)
+            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
+                job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, &v[spin]);
+        blk_xcfun(job->xc, &job->k, job->nmat, level, np, v, &d);
+        for (int64_t m = 0; m < job->nmat; m++) {
+            wtd_t wtd;
+            blk_wts(job->nmat, m, level, np, w, &d, v, &wtd);
+            xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
+            grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, h, u, mine);
+        }
+    }
+}
+
+int gdft_xc_grad_mol(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin,
+    int level, int64_t natom, const int64_t *fn_atm, const int64_t *own, const double *dens,
+    const double *const *occ_ptrs, const int64_t *nocc, int nthreads, double *grad) {
+    GDFT_SPAN_FN("xc");
+    if (natom <= 0)
+        return 0;
+    grad_mol_t gm = {
+        .pass = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(),
+                  .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc,
+                  .stride = 3 * natom },
+        .natom = natom,
+        .fn_atm = fn_atm,
+        .own = own
+    };
+    gm.pass.parts = fscr(1, nthreads * 3 * natom);
+    if (!gm.pass.parts)
+        return 1;
+    run_pass(&gm.pass, nthreads, grad_mol_wrk);
+    if (!gm.pass.failed) {
+        double *tot = fscr(2, 3 * natom);
+        if (!tot)
+            return 1;
+        freduce(tot, gm.pass.parts, 3 * natom, nthreads);
+        for (int64_t i = 0; i < 3 * natom; i++)
+            grad[i] += tot[i];
+    }
+    return gm.pass.failed;
+}
+
 /* Block access to the grid: screening every block, selecting its significant functions, and filling the basis-value
  * cache. A block carries the functions whose value or gradient exceeds the value cutoff somewhere on it; every pass
  * works on that list, whether it reads the values from the cache or evaluates them. */

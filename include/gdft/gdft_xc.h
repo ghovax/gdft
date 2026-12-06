@@ -153,6 +153,7 @@ int gdft_xc_mgga_kernel(const void *handle, int64_t np, const double *rho, const
  * @return 0 on success, or non-zero if a worker failed.
  */
 int gdft_xc_grad(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc, int nthreads, double *rows);
+int gdft_xc_grad_mol(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, int64_t natom, const int64_t *fn_atm, const int64_t *own, const double *dens, const double *const *occ, const int64_t *nocc, int nthreads, double *grad);
 /**
  * @brief Compute the XC nuclear gradient contribution for a given set of grid-integrated scalar/vector fields.
  * @param[in] basis Pointer to the `Basis` descriptor.

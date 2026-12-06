@@ -213,16 +213,18 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
         job->ref->grad(w->ref, D_d, fs.hyb_x, 0, grad); /* restricted only */
     }
     lap_stage(res->stage_ms, GDFT_ST_GRAD2, mark);
-    /* XC gradient */
+    /* XC gradient (with exact Johnson-Gill-Pople owner-atom grid-point motion) */
     if (fs.is_dft && !status) {
-        double *xgrad = calloc((size_t)(3 * n), sizeof(double));
-        status = !xgrad || gdft_xc_grad(&m.xc_basis, &grid.xc_grid, &fs.xc, &bl, ns, fs.level, w->Ds_f, nel[ns - 1] ? occ_ptrs : NULL, nel, nthreads, xgrad);
-        for (int64_t mu = 0; mu < n && !status; mu++) {
-            int64_t a = m.sh_atm[m.ao_sh[mu]];
-            for (int ax = 0; ax < 3; ax++)
-                grad[3 * a + ax] -= 2.0 * (double)xgrad[3 * mu + ax];
+        int64_t *fn_atm = malloc((size_t)n * sizeof(int64_t));
+        status = !fn_atm;
+        if (!status) {
+            for (int64_t mu = 0; mu < n; mu++)
+                fn_atm[mu] = m.sh_atm[m.ao_sh[mu]];
+            const int64_t *own_g = grid.blks + grid.nblk + 1;
+            status = gdft_xc_grad_mol(&m.xc_basis, &grid.xc_grid, &fs.xc, &bl, ns, fs.level, m.natm,
+                fn_atm, own_g, w->Ds_f, nel[ns - 1] ? occ_ptrs : NULL, nel, nthreads, grad);
+            free(fn_atm);
         }
-        free(xgrad);
         /* Becke quadrature weight gradient: sum_i (dw_i / dR_A) * eps_xc_i */
         if (!status && m.natm > 1 && grid.npt > 0) {
             const int64_t np = grid.npt, nn_atm = (int64_t)m.natm * (int64_t)m.natm;

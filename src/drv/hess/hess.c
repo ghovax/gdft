@@ -672,7 +672,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
 /* Trim near-null eigendecomposition columns (1/lambda > 1e6) of a rank-deficient LR metric so float32
  * second-derivative contractions stay well-conditioned (energies agree to <1e-7 Ha). */
 static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, double hyb, const gdft_job *job, const gdft_mol *m) {
-    static const double _LR_INV_EIG_MAX = 1.0e8;
+    static const double _LR_INV_EIG_MAX = 1.0e15;
     gdft_dfit d_trim = *d_in;
     double *trim_rm12 = NULL, *trim_store = NULL;
     if (!d_in->mf.low && d_in->mf.rm12 && !d_in->pack) {
@@ -927,8 +927,6 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             ns == 1 ? w->D_f : w->Ds_f, pot, map, job->nthreads, hess, vx);
     }
     if (!status) {
-        for (int64_t e = 0; e < ns * nx * n * n; e++)
-            s->fock[e] += vx[e];
         /* Becke quadrature weight derivatives: d2w*e_xc, dw*de_xc + sym, and skeleton Fock dw*v_xc*phi*phi */
         if (natm > 1 && np > 0) {
             const int64_t nn_atm = (int64_t)natm * (int64_t)natm;
@@ -980,9 +978,14 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
                 gdft_becke_hess(grid->pts, own, rad_wts, np, m->xyz_f, natm, inv_dist, adj, 3, exc, hess, job->nthreads);
                 status = gdft_xc_wt_hess(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, natm, s->fn_atm,
                     m->xyz_f, own, rad_wts, inv_dist, adj, ns == 1 ? w->D_f : w->Ds_f, pot, job->nthreads,
-                    hess, s->fock);
+                    hess, vx);
             }
             free(fld), free(erho), free(esig), free(etau), free(exc), free(vr), free(vs), free(vt);
+        }
+
+        if (!status) {
+            for (int64_t e = 0; e < ns * nx * n * n; e++)
+                s->fock[e] += vx[e];
         }
 
         if (!status && natm > 1) {

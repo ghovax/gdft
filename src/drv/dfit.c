@@ -95,7 +95,7 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
     const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : _DFIT_TOL;
-    const double metric_tol = job->dfit_metric_tol > 0.0 ? job->dfit_metric_tol : _DFIT_METRIC_TOL;
+    const double metric_tol = job->dfit_metric_tol > 0.0 ? job->dfit_metric_tol : (omega > 0.0 ? 1e-12 : _DFIT_METRIC_TOL);
     const gdft_elem *eb[128] = { 0 };
     const gdft_elem *ob[128] = { 0 };
     gdft_elem gen_aux[128];
