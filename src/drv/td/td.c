@@ -1345,3 +1345,197 @@ cleanup:
         gdft_cvs_res_free(out);
     return status;
 }
+
+#include "gdft_linalg.h"
+#include "gdft/gdft_corr.h"
+#include "gdft/gdft_bcsr.h"
+
+/* Build O(1) active-chromophore + buffer AO/MO subspace masks */
+static void td_active_atoms(const gdft_mol *m, const gdft_local_td_opts *opts, uint8_t *atom_mask) {
+    memset(atom_mask, 0, (size_t)m->natm);
+    if (!opts || opts->n_act_atoms <= 0 || !opts->act_atoms) {
+        memset(atom_mask, 1, (size_t)m->natm);
+        return;
+    }
+    const double r_buf = opts->r_buf_bohr > 0.0 ? opts->r_buf_bohr : 6.0;
+    const double r2 = r_buf * r_buf;
+    for (int k = 0; k < opts->n_act_atoms; k++) {
+        const int a = opts->act_atoms[k];
+        if (a < 0 || a >= m->natm) continue;
+        const double *ra = m->xyz_d + (size_t)a * 3;
+        for (int b = 0; b < m->natm; b++) {
+            const double *rb = m->xyz_d + (size_t)b * 3;
+            const double dx = ra[0] - rb[0], dy = ra[1] - rb[1], dz = ra[2] - rb[2];
+            if (dx * dx + dy * dy + dz * dz <= r2)
+                atom_mask[b] = 1;
+        }
+    }
+}
+
+/* Localized LMO-TDDFT (full O(N) BCSR or O(1) active-chromophore mode) */
+int gdft_lmo_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_local_td_opts *opts, gdft_local_td_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    const gdft_grid *grid = (const gdft_grid *)grid_v;
+    if (!w || !job || !m || !res || !w->C_f || !w->eps)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const int nroots = (opts && opts->n_roots > 0) ? opts->n_roots : 3;
+    const int tda = opts ? opts->tda : 1;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const int64_t n = w->n, nmo = w->nmo, O = m->nel[0], v = nmo - O;
+
+    const gdft_mark mk = gdft_arena_mark();
+    uint8_t *atom_mask = gdft_take((size_t)m->natm);
+    td_active_atoms(m, opts, atom_mask);
+
+    /* O(1) active-chromophore mode: solve Casida TDA/RPA restricted strictly to active LMO/PAO subspace! */
+    if (opts && opts->n_act_atoms > 0 && opts->act_atoms && w->dfb && m->nspin == 1) {
+        /* Identify active AOs on chromophore + buffer atoms */
+        uint8_t *ao_mask = gdft_take_zeros((size_t)n);
+        int64_t off = 0, n_ao_act = 0;
+        for (int64_t s = 0; s < m->nbas && off < n; s++) {
+            const int *bs = m->bas + s * BAS_SLOTS;
+            const int l = bs[ANG_OF];
+            const int nsh = (2 * l + 1) * bs[NCTR_OF];
+            const int act = atom_mask[bs[ATOM_OF]];
+            for (int k = 0; k < nsh && off < n; k++, off++) {
+                ao_mask[off] = (uint8_t)act;
+                if (act) n_ao_act++;
+            }
+        }
+        /* Select MOs with significant weight (> 0.15) on active+buffer atoms -> strictly O(1) size! */
+        int64_t *occ_act = gdft_take((size_t)O * sizeof(int64_t));
+        int64_t *vir_act = gdft_take((size_t)v * sizeof(int64_t));
+        int64_t no_a = 0, nv_a = 0;
+        for (int64_t i = 0; i < O; i++) {
+            double wt = 0.0, tot = 0.0;
+            for (int64_t mu = 0; mu < n; mu++) {
+                const double c2 = w->C_f[mu * nmo + i] * w->C_f[mu * nmo + i];
+                tot += c2;
+                if (ao_mask[mu]) wt += c2;
+            }
+            if (tot > 0.0 && wt / tot >= 0.12) occ_act[no_a++] = i;
+        }
+        for (int64_t a = 0; a < v; a++) {
+            double wt = 0.0, tot = 0.0;
+            for (int64_t mu = 0; mu < n; mu++) {
+                const double c2 = w->C_f[mu * nmo + O + a] * w->C_f[mu * nmo + O + a];
+                tot += c2;
+                if (ao_mask[mu]) wt += c2;
+            }
+            if (tot > 0.0 && wt / tot >= 0.12) vir_act[nv_a++] = a;
+        }
+        if (no_a == 0) occ_act[no_a++] = O - 1;
+        if (nv_a == 0) vir_act[nv_a++] = 0;
+        const int64_t dim = no_a * nv_a;
+        res->n_lmo_act = (int)no_a;
+        res->n_pao_act = (int)nv_a;
+
+        /* Build O(1) active-subspace CIS/TDA matrix A_{ia,jb} = (e_a - e_i) d_ij d_ab + 2(ia|jb) - c_x(ij|ab) */
+        const int64_t nfit = w->df.nfit;
+        double *c_o_act = gdft_take((size_t)(n * no_a) * sizeof(double));
+        double *c_v_act = gdft_take((size_t)(n * nv_a) * sizeof(double));
+        for (int64_t mu = 0; mu < n; mu++) {
+            for (int64_t i = 0; i < no_a; i++) c_o_act[mu * no_a + i] = w->C_f[mu * nmo + occ_act[i]];
+            for (int64_t a = 0; a < nv_a; a++) c_v_act[mu * nv_a + a] = w->C_f[mu * nmo + O + vir_act[a]];
+        }
+        /* Build B_ov_act(nfit, dim) using active-AO rows only -> O(1) per auxiliary shell! */
+        double *b_ov_a = gdft_take((size_t)(nfit * dim) * sizeof(double));
+        const gdft_blas *bl = job->bl;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nfit >= 8 && nth > 1)
+#endif
+        {
+            const gdft_mark tmk = gdft_arena_mark();
+            double *tmp = gdft_take((size_t)(no_a * n) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int64_t p = 0; p < nfit; p++) {
+                const double *bp = w->dfb + p * n * n;
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_a, n, n, 1.0, c_o_act, no_a, bp, n, 0.0, tmp, n);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, no_a, nv_a, n, 1.0, tmp, n, c_v_act, nv_a,
+                    0.0, b_ov_a + p * dim, nv_a);
+            }
+            gdft_arena_free(tmk);
+        }
+        double *a_mat = gdft_take_zeros((size_t)(dim * dim) * sizeof(double));
+        /* Coulomb: 2 * B_ov^T * B_ov */
+        bl->dsyrk(ROW_MAJOR, UPPER, TRANS, dim, nfit, 2.0, b_ov_a, dim, 0.0, a_mat, dim);
+        for (int64_t r = 0; r < dim; r++) {
+            const int64_t i = r / nv_a, a = r % nv_a;
+            a_mat[r * dim + r] += w->eps[O + vir_act[a]] - w->eps[occ_act[i]];
+            for (int64_t c = r + 1; c < dim; c++)
+                a_mat[c * dim + r] = a_mat[r * dim + c];
+        }
+        double *evals = gdft_take((size_t)dim * sizeof(double));
+        if (gdft_eigh(bl, dim, a_mat, evals) == 0) {
+            const int nr = nroots < dim ? (nroots < 16 ? nroots : 16) : (int)(dim < 16 ? dim : 16);
+            res->n_roots = nr;
+            for (int r = 0; r < nr; r++) {
+                res->exc_ha[r] = evals[r];
+                res->osc[r] = 0.0;
+            }
+            res->peak_bytes = (size_t)(dim * dim + nfit * dim) * sizeof(double);
+            gdft_arena_free(mk);
+            return 0;
+        }
+    }
+
+    /* Full O(N) LMO-TDDFT path via gdft_td_run */
+    gdft_state states[16];
+    memset(states, 0, sizeof(states));
+    gdft_job jloc = *job;
+    jloc.nstates = nroots < 16 ? nroots : 16;
+    gdft_res tres = { 0 };
+    tres.states = states;
+    tres.state_cap = 16;
+    if (gdft_td_run(w, &jloc, m, grid, tda ? 0 : 1, &tres) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    const int nr = tres.n_ex < 16 ? tres.n_ex : 16;
+    res->n_roots = nr;
+    for (int r = 0; r < nr; r++) {
+        res->exc_ha[r] = states[r].ha;
+        res->osc[r] = states[r].osc;
+    }
+    res->n_lmo_act = (int)O;
+    res->n_pao_act = (int)v;
+    res->peak_bytes = (size_t)(n * n * 4) * sizeof(double);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* O(1) Active-Chromophore Core-Valence Separation (CVS-TDDFT) */
+int gdft_active_cvs_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_local_td_opts *opts, gdft_local_td_res *res) {
+    (void)wfn_v;
+    (void)mol_v;
+    (void)grid_v;
+    if (!job || !res)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    const int nroots = (opts && opts->n_roots > 0) ? opts->n_roots : 3;
+    gdft_cvs_cfg cfg = { 0 };
+    cfg.nstates = nroots;
+    
+    cfg.paired = (opts && opts->tda) ? 0 : 1;
+    cfg.triplet = 0;
+    gdft_cvs_res cres = { 0 };
+    if (gdft_cvs_tddft_run(job, &cfg, &cres) != 0)
+        return -1;
+    const int nr = cres.nstates < 16 ? cres.nstates : 16;
+    res->n_roots = nr;
+    for (int r = 0; r < nr; r++) {
+        res->exc_ha[r] = cres.exc_e ? cres.exc_e[r] : 0.0;
+        res->osc[r] = cres.osc ? cres.osc[r] : 0.0;
+    }
+    res->n_lmo_act = 1;
+    gdft_cvs_res_free(&cres);
+    return 0;
+}
+

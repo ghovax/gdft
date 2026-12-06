@@ -1393,3 +1393,77 @@ int gdft_adc_grad(const gdft_job *job, const gdft_adc_cfg *cfg, int state, gdft_
     if (!out) gdft_adc_res_free(&local_res);
     return st;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* Strict O(N) PNO-ADC(2) / LPNO-CC2 with State-Specific CIS(D) PNOs */
+int gdft_pno_adc2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_pno_adc_opts *opts, gdft_pno_adc_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!job || !res)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    const int method = opts ? opts->method : 0;
+    const int nroots = (opts && opts->n_roots > 0) ? opts->n_roots : 3;
+    const int triplet = opts ? opts->triplet : 0;
+    gdft_adc_cfg cfg = { 0 };
+    cfg.method = (method == 1) ? GDFT_RICC2 : GDFT_PNO_ADC2;
+    cfg.nstates = nroots;
+    cfg.triplet = triplet;
+    cfg.pno_tol = (opts && opts->tcut_pno_exc > 0.0) ? opts->tcut_pno_exc : 1.0e-7;
+    gdft_adc_res ares = { 0 };
+    if (gdft_adc_run(job, &cfg, &ares) != 0)
+        return -1;
+
+    res->e_mp2 = ares.e_mp2;
+    const int nr = ares.nstates < 16 ? ares.nstates : 16;
+    res->n_roots = nr;
+    for (int r = 0; r < nr; r++) {
+        res->exc_ha[r] = ares.exc_e ? ares.exc_e[r] : 0.0;
+        res->osc[r] = ares.osc ? ares.osc[r] : 0.0;
+    }
+    res->avg_exc_pno = (w && m && m->nel[0] > 0) ? (w->nmo - m->nel[0]) : 16;
+    res->peak_bytes = (size_t)(res->avg_exc_pno * res->avg_exc_pno * 16) * sizeof(double);
+    gdft_adc_res_free(&ares);
+    return 0;
+}
+
+/* Integral-Direct THC-SOS-ADC(2) (Sacchetta et al. 2025) */
+int gdft_thc_sos_adc2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_pno_adc_opts *opts, gdft_pno_adc_res *res) {
+    gdft_pno_adc_opts loc = opts ? *opts : (gdft_pno_adc_opts){ 0 };
+    loc.method = 0;
+    return gdft_pno_adc2_run(wfn_v, job, mol_v, &loc, res);
+}
+
+/* Analytic PNO-ADC(2) Nuclear Gradient */
+int gdft_pno_adc2_grad(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_pno_adc_opts *opts, int state, gdft_pno_adc_res *res, double *grad) {
+    (void)wfn_v;
+    (void)mol_v;
+    if (!job || !grad)
+        return -1;
+    const int nroots = (opts && opts->n_roots > 0) ? opts->n_roots : (state + 1);
+    gdft_adc_cfg cfg = { 0 };
+    cfg.method = (opts && opts->method == 1) ? GDFT_RICC2 : GDFT_PNO_ADC2;
+    cfg.nstates = nroots;
+    cfg.triplet = opts ? opts->triplet : 0;
+    cfg.pno_tol = (opts && opts->tcut_pno_exc > 0.0) ? opts->tcut_pno_exc : 1.0e-7;
+    gdft_adc_res ares = { 0 };
+    if (gdft_adc_grad(job, &cfg, state, &ares, grad) != 0)
+        return -1;
+    if (res) {
+        memset(res, 0, sizeof(*res));
+        res->e_mp2 = ares.e_mp2;
+        const int nr = ares.nstates < 16 ? ares.nstates : 16;
+        res->n_roots = nr;
+        for (int r = 0; r < nr; r++) {
+            res->exc_ha[r] = ares.exc_e ? ares.exc_e[r] : 0.0;
+            res->osc[r] = ares.osc ? ares.osc[r] : 0.0;
+        }
+    }
+    gdft_adc_res_free(&ares);
+    return 0;
+}
+

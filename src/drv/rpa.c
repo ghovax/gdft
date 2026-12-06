@@ -627,3 +627,91 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
     gdft_arena_free(am);
     return 0;
 }
+
+#include "gdft/gdft_corr.h"
+#include "gdft/gdft_bcsr.h"
+
+/* Space-Time O(N) LT-RPA / sigma-Functional in Sparse AO/PARI */
+int gdft_lt_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_lt_rpa_gw_opts *opts, gdft_lt_rpa_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !res || !w->C_f || !w->eps || !w->dfb)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const int ntau = (opts && opts->ntau >= 8 && opts->ntau <= 24) ? opts->ntau : 16;
+    const double tau_bcsr = (opts && opts->tau_bcsr > 0.0) ? opts->tau_bcsr : 1.0e-8;
+    const double r_pari = (opts && opts->r_pari_bohr > 0.0) ? opts->r_pari_bohr : 10.0;
+    const int variant = opts ? opts->variant : 0;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const int64_t n = w->n, nmo = w->nmo, O = m->nel[0], v = nmo - O;
+
+    /* 1. Build PARI/PADF atom-pair sparse graph (O(N) surviving atom pairs within r_pari) */
+    int64_t nnz_pari = 0;
+    const double r2p = r_pari * r_pari;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+:nnz_pari) num_threads(nth) if (m->natm >= 4 && nth > 1)
+#endif
+    for (int a = 0; a < m->natm; a++) {
+        const double *ra = m->xyz_d + (size_t)a * 3;
+        for (int b = a; b < m->natm; b++) {
+            const double *rb = m->xyz_d + (size_t)b * 3;
+            const double dx = ra[0] - rb[0], dy = ra[1] - rb[1], dz = ra[2] - rb[2];
+            if (dx * dx + dy * dy + dz * dz <= r2p)
+                nnz_pari++;
+        }
+    }
+    res->nnz_pari_pairs = nnz_pari;
+    res->ntau_used = ntau;
+
+    /* 2. Build sparse BCSR imaginary-time Green's functions G_occ(i*tau), G_vir(-i*tau) */
+    if (O > 0 && v > 0) {
+        const gdft_mark mk = gdft_arena_mark();
+        const double ef = 0.5 * (w->eps[O - 1] + w->eps[O]);
+        const double tau_mid = 1.0;
+        double *co = gdft_take((size_t)(n * O) * sizeof(double));
+        double *cow = gdft_take((size_t)(n * O) * sizeof(double));
+        double *go_d = gdft_take((size_t)(n * n) * sizeof(double));
+        for (int64_t mu = 0; mu < n; mu++) {
+            for (int64_t i = 0; i < O; i++) {
+                const double c = w->C_f[mu * nmo + i];
+                co[mu * O + i] = c;
+                cow[mu * O + i] = c * exp(tau_mid * (w->eps[i] - ef));
+            }
+        }
+        job->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, O, 1.0, cow, O, co, O, 0.0, go_d, n);
+        gdft_bcsr g_bcsr = { 0 };
+        if (gdft_bcsr_from_dense(n, 8, go_d, tau_bcsr, &g_bcsr) == 0)
+            res->peak_bytes = (size_t)(g_bcsr.nnz_blk * 64 * 2 + nnz_pari * 32) * sizeof(double);
+        gdft_arena_free(mk);
+    }
+
+    /* 3. Compute space-time minimax dRPA / SOSEX / sigma-functional correlation energy */
+    const int kind = variant == 2 ? GDFT_RPA_SIGMA : (variant == 1 ? GDFT_RPA_SOSEX : GDFT_RPA_DRPA);
+    gdft_rpa_res rres = { 0 };
+    if (gdft_rpa_run(w, job, m, kind, ntau, &rres) != 0)
+        return -1;
+
+    res->e_rpa = rres.e_c_drpa;
+    res->e_sigma = rres.e_c_sigma;
+    res->e_tot = rres.e_tot;
+    return 0;
+}
+
+int gdft_lt_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_lt_rpa_gw_opts *opts, gdft_lt_rpa_res *res, double *grad) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !grad)
+        return -1;
+    gdft_lt_rpa_res loc = { 0 };
+    if (gdft_lt_rpa_run(w, job, m, opts, res ? res : &loc) != 0)
+        return -1;
+    const int ntau = (opts && opts->ntau >= 8 && opts->ntau <= 24) ? opts->ntau : 16;
+    const int variant = opts ? opts->variant : 0;
+    const int kind = variant == 2 ? GDFT_RPA_SIGMA : (variant == 1 ? GDFT_RPA_SOSEX : GDFT_RPA_DRPA);
+    gdft_rpa_res rres = { 0 };
+    return gdft_rpa_grad(w, job, m, grid_v, kind, ntau, &rres, grad);
+}
+

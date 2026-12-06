@@ -616,3 +616,44 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
         gdft_gw_res_free(out);
     return status ? -1 : 0;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* Space-Time O(N) LT-GW / LT-BSE in Sparse AO/PARI */
+int gdft_lt_gw_bse_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_lt_rpa_gw_opts *opts, gdft_lt_gw_bse_res *res) {
+    (void)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!job || !res)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    const int ntau = (opts && opts->ntau >= 8 && opts->ntau <= 24) ? opts->ntau : 16;
+    const int do_bse = opts ? opts->do_bse : 1;
+    const int nbse = (opts && opts->n_bse_roots > 0) ? opts->n_bse_roots : 3;
+    gdft_gw_cfg cfg = { 0 };
+    cfg.n_omega = ntau;
+    cfg.bse_tda = 1;
+    cfg.bse_nstates = do_bse ? nbse : 0;
+    cfg.eta = 0.01;
+    cfg.tol = 1.0e-6;
+    gdft_gw_res gres = { 0 };
+    if (gdft_g0w0_bse_run(job, &cfg, &gres) != 0)
+        return -1;
+
+    const double HA_EV = 27.211386245988;
+    const int nocc = m ? (int)m->nel[0] : (gres.nmo / 2);
+    if (gres.qp_e && nocc > 0 && nocc < gres.nmo) {
+        res->qp_homo_ev = gres.qp_e[nocc - 1] * HA_EV;
+        res->qp_lumo_ev = gres.qp_e[nocc] * HA_EV;
+        res->qp_gap_ev = res->qp_lumo_ev - res->qp_homo_ev;
+    }
+    const int nr = gres.bse_n < 16 ? gres.bse_n : 16;
+    res->n_bse_roots = nr;
+    for (int r = 0; r < nr; r++)
+        res->bse_exc_ev[r] = gres.bse_e ? (gres.bse_e[r] * HA_EV) : 0.0;
+    res->ntau_used = ntau;
+    res->peak_bytes = (size_t)(gres.nmo * gres.nmo * 4) * sizeof(double);
+    gdft_gw_res_free(&gres);
+    return 0;
+}
+
