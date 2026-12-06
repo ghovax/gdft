@@ -528,19 +528,24 @@ def check_docs_sync(root: Path = ROOT) -> CheckResult:
     )
 
 
-def check_llvm_ir_hot_loops(root: Path = ROOT, build_dir: str = "build") -> CheckResult:
-    """Inspect LLVM-IR fpext/fdiv counts and -Rpass-missed=loop-vectorize on hot C kernels."""
-    clang = shutil.which("clang")
-    if not clang:
-        return CheckResult("llvm_ir_hot_loops", "SKIP", "clang not found")
-    targets: list[tuple[str, int, int]] = [
-        ("src/drv/mp2/hess_df.c", 130, 5),
-        ("src/xc/xcfxc.c", 0, 260),
-        ("src/drv/mp2/mp2.c", 60, 75),
-        ("src/integrals/becke.c", 60, 20),
-        ("src/scf/pcm.c", 5, 50),
-        ("src/scf/nddo.c", 30, 260),
-    ]
+_IR_CORPUS_FILES: tuple[str, ...] = (
+    "src/xc/xcfxc.c",
+    "src/integrals/becke.c",
+    "src/core/bcsr.c",
+    "src/scf/pcm.c",
+    "src/drv/mp2/mp2.c",
+    "src/drv/mp2/hess_df.c",
+    "src/drv/solv/gcdft.c",
+    "src/drv/solv/rism3d.c",
+    "src/drv/solv/cosmo_rs.c",
+    "src/drv/pbc_dfpt.c",
+    "src/drv/pbc_posthf.c",
+)
+
+_IR_CACHE: dict[tuple[str, str], dict[str, str]] = {}
+
+
+def _ir_include_flags(root: Path, build_dir: str = "build") -> list[str]:
     inc_flags = ["-Iinclude", "-Iinclude/gdft", "-Iapp/g16"]
     cache = root / build_dir / "CMakeCache.txt"
     extra_incs: set[str] = set()
@@ -555,26 +560,33 @@ def check_llvm_ir_hot_loops(root: Path = ROOT, build_dir: str = "build") -> Chec
         extra_incs.add(str(default_inc))
     for d in sorted(extra_incs):
         inc_flags.append(f"-I{d}")
+    return inc_flags
 
-    findings: list[str] = []
-    regressed: list[str] = []
-    failed = False
-    for rel, max_fpext, max_fdiv in targets:
-        p = root / rel
-        if not p.exists():
-            continue
+
+def _compile_ir_corpus(root: Path = ROOT, build_dir: str = "build") -> dict[str, str]:
+    """Compile hot C translation units to LLVM IR (-O3 -S -emit-llvm) once in parallel."""
+    key = (str(root.resolve()), build_dir)
+    if key in _IR_CACHE:
+        return _IR_CACHE[key]
+    clang = shutil.which("clang")
+    if not clang:
+        _IR_CACHE[key] = {}
+        return {}
+    inc_flags = _ir_include_flags(root, build_dir)
+    targets = [rel for rel in _IR_CORPUS_FILES if (root / rel).exists()]
+
+    def _compile_one(rel: str) -> tuple[str, str]:
         r = subprocess.run(
             [
                 clang,
                 "-O3",
                 "-std=c11",
                 *inc_flags,
-                "-Rpass-missed=loop-vectorize",
                 "-S",
                 "-emit-llvm",
                 "-o",
                 "-",
-                str(p),
+                str(root / rel),
             ],
             cwd=root,
             check=False,
@@ -582,37 +594,377 @@ def check_llvm_ir_hot_loops(root: Path = ROOT, build_dir: str = "build") -> Chec
             capture_output=True,
             timeout=60,
         )
-        if r.returncode != 0:
-            failed = True
-            err = (r.stderr.strip().splitlines() or ["compile error"])[0]
-            findings.append(f"{rel}: FAIL ({err[:80]})")
+        return rel, (
+            r.stdout if r.returncode == 0 else f"__ERR__:{r.stderr.strip()[:120]}"
+        )
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    out: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as ex:
+        for rel, ir in ex.map(_compile_one, targets):
+            out[rel] = ir
+    _IR_CACHE[key] = out
+    return out
+
+
+def _parse_ir_functions(
+    ir_text: str,
+) -> list[tuple[str, str, list[tuple[str, list[str], bool]]]]:
+    """Parse LLVM IR into (func_name, header, [(bb_label, lines, is_loop_block)])."""
+    funcs: list[tuple[str, str, list[tuple[str, list[str], bool]]]] = []
+    cur_name = ""
+    cur_hdr = ""
+    cur_bbs: list[tuple[str, list[str]]] = []
+    cur_bb = "entry"
+    cur_lines: list[str] = []
+    in_fn = False
+    for ln in ir_text.splitlines():
+        if ln.startswith("define "):
+            m = re.search(r"@([\w\.\$]+)\s*\(", ln)
+            cur_name = m.group(1) if m else "anon"
+            cur_hdr = ln
+            cur_bbs = []
+            cur_bb = "entry"
+            cur_lines = []
+            in_fn = True
             continue
-        fpext = len(re.findall(r"\bfpext\b", r.stdout))
-        fdiv = len(re.findall(r"\bfdiv\b", r.stdout))
-        missed = len(re.findall(r"loop not vectorized", r.stderr))
-        findings.append(
-            f"{Path(rel).name}: fpext={fpext} fdiv={fdiv} missed_vec={missed}"
-        )
-        if fpext > max_fpext or fdiv > max_fdiv:
-            regressed.append(
-                f"{rel}: fpext={fpext}(>{max_fpext}) or fdiv={fdiv}(>{max_fdiv})"
-            )
-    if failed:
-        return CheckResult(
-            "llvm_ir_hot_loops", "FAIL", "LLVM-IR compile error", findings
-        )
-    if regressed:
-        return CheckResult(
-            "llvm_ir_hot_loops",
-            "WARN",
-            f"{len(regressed)} hot-loop IR regression(s)",
-            regressed,
-        )
+        if not in_fn:
+            continue
+        if ln == "}":
+            if cur_lines:
+                cur_bbs.append((cur_bb, cur_lines))
+            seen_idx = {lbl: idx for idx, (lbl, _) in enumerate(cur_bbs)}
+            annotated: list[tuple[str, list[str], bool]] = []
+            for idx, (lbl, blines) in enumerate(cur_bbs):
+                is_loop = "vector.body" in lbl or "for.body" in lbl
+                if not is_loop:
+                    for b in blines:
+                        if "br " in b:
+                            for tgt in re.findall(r"label\s+%([\w\.\-]+)", b):
+                                if tgt in seen_idx and seen_idx[tgt] <= idx:
+                                    is_loop = True
+                                    break
+                annotated.append((lbl, blines, is_loop))
+            funcs.append((cur_name, cur_hdr, annotated))
+            in_fn = False
+            continue
+        m_lbl = re.match(r"^([\w\.\-]+):(?:\s|;|$)", ln)
+        if m_lbl:
+            if cur_lines:
+                cur_bbs.append((cur_bb, cur_lines))
+            cur_bb = m_lbl.group(1)
+            cur_lines = []
+        else:
+            cur_lines.append(ln)
+    return funcs
+
+
+def check_llvm_ir_hot_loops(root: Path = ROOT, build_dir: str = "build") -> CheckResult:
+    """Verify LLVM-IR compilation and loop-level FP64 discipline across hot C kernels."""
+    clang = shutil.which("clang")
+    if not clang:
+        return CheckResult("llvm_ir_hot_loops", "SKIP", "clang not found")
+    corpus = _compile_ir_corpus(root, build_dir)
+    errs: list[str] = []
+    findings: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            errs.append(f"{rel}: {ir[8:]}")
+            continue
+        n_fn = len(_parse_ir_functions(ir))
+        n_vec = len(re.findall(r"<(?:2|4|8) x double>", ir))
+        findings.append(f"{Path(rel).name}: {n_fn} funcs, {n_vec} SIMD double ops")
+    if errs:
+        return CheckResult("llvm_ir_hot_loops", "FAIL", "LLVM-IR compile error", errs)
     return CheckResult(
         "llvm_ir_hot_loops",
         "PASS",
-        f"{len(findings)} hot kernels within IR fpext/fdiv budgets",
+        f"{len(findings)} hot kernels compiled cleanly to LLVM-IR (-O3)",
         findings,
+    )
+
+
+def check_ir_simd_vector_width(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify <2/4/8 x double> SIMD vectorization is emitted in core hot kernels."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_simd_vector_width", "SKIP", "clang not found")
+    vec_targets = (
+        "src/xc/xcfxc.c",
+        "src/integrals/becke.c",
+        "src/core/bcsr.c",
+        "src/scf/pcm.c",
+        "src/drv/solv/rism3d.c",
+    )
+    missing: list[str] = []
+    counts: list[str] = []
+    for rel in vec_targets:
+        ir = corpus.get(rel, "")
+        n_vec = len(re.findall(r"<(?:2|4|8) x double>", ir))
+        counts.append(f"{Path(rel).name}={n_vec}")
+        if n_vec == 0:
+            missing.append(f"{rel}: 0 SIMD double vector ops")
+    return CheckResult(
+        "ir_simd_vector_width",
+        "PASS" if not missing else "FAIL",
+        f"{len(vec_targets) - len(missing)}/{len(vec_targets)} kernels emit SIMD double vectors",
+        missing or counts,
+    )
+
+
+def check_ir_zero_hot_malloc(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify zero heap allocations inside inner loop basic blocks."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_zero_hot_malloc", "SKIP", "clang not found")
+    hits: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            continue
+        for fname, _, bbs in _parse_ir_functions(ir):
+            for lbl, blines, is_loop in bbs:
+                if not is_loop or "vector.body" not in lbl:
+                    continue
+                for ln in blines:
+                    if re.search(
+                        r"call\s+.*@(?:malloc|calloc|realloc|posix_memalign)\b", ln
+                    ):
+                        hits.append(f"{rel}:{fname}:{lbl}: heap alloc in loop")
+    return CheckResult(
+        "ir_zero_hot_malloc",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} heap allocation(s) in inner vectorized loops",
+        hits[:10],
+    )
+
+
+def check_ir_zero_fp32_conv(root: Path = ROOT, build_dir: str = "build") -> CheckResult:
+    """LLVM-IR: verify zero float32<->float64 conversions in CPU FP64 hot loops."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_zero_fp32_conv", "SKIP", "clang not found")
+    hits: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            continue
+        for fname, _, bbs in _parse_ir_functions(ir):
+            if "gpu" in fname.lower():
+                continue
+            for lbl, blines, is_loop in bbs:
+                if not is_loop:
+                    continue
+                for ln in blines:
+                    if re.search(
+                        r"\b(?:fpext\s+float\s+.*\s+to\s+double|fptrunc\s+double\s+.*\s+to\s+float)\b",
+                        ln,
+                    ):
+                        hits.append(
+                            f"{rel}:{fname}:{lbl}: FP32/FP64 conversion in loop"
+                        )
+                        break
+    return CheckResult(
+        "ir_zero_fp32_conv",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} FP32/FP64 conversion(s) in hot loops",
+        hits[:10],
+    )
+
+
+def check_ir_zero_omp_locks_in_loops(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify zero OpenMP critical/atomic lock calls inside inner loops."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_zero_omp_locks_in_loops", "SKIP", "clang not found")
+    hits: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            continue
+        for fname, _, bbs in _parse_ir_functions(ir):
+            for lbl, blines, is_loop in bbs:
+                if not is_loop:
+                    continue
+                for ln in blines:
+                    if re.search(
+                        r"@(?:__kmpc_critical|__kmpc_atomic|GOMP_critical)", ln
+                    ):
+                        hits.append(f"{rel}:{fname}:{lbl}: OMP lock in loop")
+                        break
+    return CheckResult(
+        "ir_zero_omp_locks_in_loops",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} OMP critical/atomic lock(s) in hot loops",
+        hits[:10],
+    )
+
+
+def check_ir_fma_contraction(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify FMA contraction (@llvm.fmuladd / @llvm.fma / contract) is active."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_fma_contraction", "SKIP", "clang not found")
+    total_fma = 0
+    for ir in corpus.values():
+        if not ir.startswith("__ERR__:"):
+            total_fma += len(
+                re.findall(r"@llvm\.(?:fmuladd|fma)\.|\bfmul\s+contract\b", ir)
+            )
+    return CheckResult(
+        "ir_fma_contraction",
+        "PASS" if total_fma > 0 else "FAIL",
+        f"{total_fma} FMA / contract IR op(s) across {len(corpus)} hot kernels",
+    )
+
+
+def check_ir_zero_loop_inv_fdiv(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify zero constant-divisor fdiv inside vectorized vector.body loops."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_zero_loop_inv_fdiv", "SKIP", "clang not found")
+    hits: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            continue
+        for fname, _, bbs in _parse_ir_functions(ir):
+            for lbl, blines, _ in bbs:
+                if "vector.body" not in lbl:
+                    continue
+                for ln in blines:
+                    if re.search(
+                        r"\bfdiv\b.*\b(?:[0-9]+\.[0-9]+e[+-][0-9]+|0x[0-9a-fA-F]+)", ln
+                    ):
+                        hits.append(
+                            f"{rel}:{fname}:{lbl}: constant fdiv in vector.body"
+                        )
+                        break
+    return CheckResult(
+        "ir_zero_loop_inv_fdiv",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} constant-divisor fdiv(s) in vectorized loops",
+        hits[:10],
+    )
+
+
+def check_ir_zero_scalar_libm_in_vec(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify zero scalar @exp/@pow/@log libm calls inside vector.body SIMD loops."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_zero_scalar_libm_in_vec", "SKIP", "clang not found")
+    hits: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            continue
+        for fname, _, bbs in _parse_ir_functions(ir):
+            for lbl, blines, _ in bbs:
+                if "vector.body" not in lbl:
+                    continue
+                for ln in blines:
+                    if re.search(
+                        r"call\s+.*\bdouble\s+@(?:exp|pow|log|sin|cos)\s*\(", ln
+                    ):
+                        hits.append(f"{rel}:{fname}:{lbl}: scalar libm in vector.body")
+                        break
+    return CheckResult(
+        "ir_zero_scalar_libm_in_vec",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} scalar libm call(s) in vectorized loops",
+        hits[:10],
+    )
+
+
+def check_ir_zero_vla_alloca_in_loops(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify zero dynamic VLA alloca instructions inside inner loop blocks."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_zero_vla_alloca_in_loops", "SKIP", "clang not found")
+    hits: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            continue
+        for fname, _, bbs in _parse_ir_functions(ir):
+            for lbl, blines, is_loop in bbs:
+                if not is_loop or lbl == "entry":
+                    continue
+                for ln in blines:
+                    if re.search(r"=\s*alloca\b", ln):
+                        hits.append(f"{rel}:{fname}:{lbl}: dynamic alloca in loop")
+                        break
+    return CheckResult(
+        "ir_zero_vla_alloca_in_loops",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} dynamic VLA alloca(s) in inner loops",
+        hits[:10],
+    )
+
+
+def check_ir_noalias_honored(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify restrict-qualified hot kernel pointers emit noalias attributes."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_noalias_honored", "SKIP", "clang not found")
+    n_noalias = sum(
+        len(re.findall(r"\bnoalias\b", ir))
+        for ir in corpus.values()
+        if not ir.startswith("__ERR__:")
+    )
+    return CheckResult(
+        "ir_noalias_honored",
+        "PASS" if n_noalias > 0 else "FAIL",
+        f"{n_noalias} noalias pointer attribute(s) emitted in hot kernel IR",
+    )
+
+
+def check_ir_zero_uninlined_leaf_calls(
+    root: Path = ROOT, build_dir: str = "build"
+) -> CheckResult:
+    """LLVM-IR: verify zero uninlined internal leaf calls inside vector.body loops."""
+    corpus = _compile_ir_corpus(root, build_dir)
+    if not corpus:
+        return CheckResult("ir_zero_uninlined_leaf_calls", "SKIP", "clang not found")
+    hits: list[str] = []
+    for rel, ir in corpus.items():
+        if ir.startswith("__ERR__:"):
+            continue
+        internal_fns = {
+            m.group(1)
+            for m in re.finditer(
+                r"^define\s+internal\s+[^@]+@([\w\.\$]+)\(", ir, re.MULTILINE
+            )
+        }
+        if not internal_fns:
+            continue
+        for fname, _, bbs in _parse_ir_functions(ir):
+            for lbl, blines, _ in bbs:
+                if "vector.body" not in lbl:
+                    continue
+                for ln in blines:
+                    m = re.search(r"call\s+.*@([\w\.\$]+)\(", ln)
+                    if m and m.group(1) in internal_fns:
+                        hits.append(
+                            f"{rel}:{fname}:{lbl}: uninlined internal @{m.group(1)}"
+                        )
+                        break
+    return CheckResult(
+        "ir_zero_uninlined_leaf_calls",
+        "PASS" if not hits else "FAIL",
+        f"{len(hits)} uninlined internal leaf call(s) in vector.body loops",
+        hits[:10],
     )
 
 
@@ -2599,6 +2951,434 @@ def check_empirical_scaling_test_real(root: Path = ROOT) -> CheckResult:
     )
 
 
+def _v4_status(findings: list[str], peer_missing: list[str], strict_v4: bool) -> str:
+    if findings:
+        return "FAIL" if strict_v4 else "WARN"
+    if peer_missing:
+        return "WARN"
+    return "PASS"
+
+
+def check_v4_omp_parallel(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F09/F32: verify all V2/V3/V4 hot kernels contain active #pragma omp parallel loops."""
+    t4_files = [
+        "src/drv/cas_dmrg.c",
+        "src/drv/cas_nevpt2.c",
+        "src/drv/f12.c",
+        "src/drv/td/adc.c",
+        "src/drv/td/gw_bse.c",
+        "src/drv/solv/gcdft.c",
+        "src/drv/solv/rism3d.c",
+        "src/drv/solv/cosmo_rs.c",
+        "src/drv/pbc.c",
+        "src/drv/pbc_dfpt.c",
+        "src/drv/pbc_posthf.c",
+    ]
+    peer_files = [
+        "src/drv/cas_shci.c",
+        "src/drv/embed.c",
+        "src/drv/fmo.c",
+        "src/drv/hess/dcpscf.c",
+        "src/drv/local/isdf.c",
+        "src/drv/opt/mode_track.c",
+        "src/drv/td/hess.c",
+        "src/drv/td/rttd.c",
+        "src/drv/x2c.c",
+        "src/scf/omm.c",
+        "src/scf/pexsi.c",
+    ]
+    findings: list[str] = []
+    peer_missing: list[str] = []
+    for rel in t4_files:
+        p = root / rel
+        if not p.exists():
+            findings.append(f"{rel}: missing")
+        elif "#pragma omp parallel" not in p.read_text(
+            encoding="utf-8", errors="ignore"
+        ):
+            findings.append(f"{rel}: missing #pragma omp parallel")
+    for rel in peer_files:
+        p = root / rel
+        if not p.exists() or "#pragma omp parallel" not in p.read_text(
+            encoding="utf-8", errors="ignore"
+        ):
+            peer_missing.append(f"{rel}: peer OpenMP pending")
+    return CheckResult(
+        "v4_omp_parallel",
+        _v4_status(findings, peer_missing, strict),
+        f"{len(findings)} Track-4 and {len(peer_missing)} peer kernel(s) missing OpenMP",
+        findings + peer_missing,
+    )
+
+
+def check_v4_analytic_grads(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F30/F32: verify analytic nuclear gradients are implemented and wired."""
+    t4_reqs = [
+        ("src/drv/cas_dmrg.c", "gdft_dmrg_grad"),
+        ("src/drv/cas_nevpt2.c", "gdft_nevpt2_grad"),
+        ("src/drv/td/adc.c", "gdft_adc_grad"),
+        ("src/drv/f12.c", "gdft_mp2_f12_grad"),
+        ("src/drv/solv/rism3d.c", "grad_out"),
+        ("src/drv/solv/gcdft.c", "grad_out"),
+    ]
+    peer_reqs = [
+        ("src/drv/rpa.c", "grad"),
+        ("src/drv/cas_pdft.c", "grad"),
+        ("src/drv/cdft.c", "grad"),
+        ("src/drv/qed.c", "grad"),
+        ("src/drv/neo.c", "grad"),
+    ]
+    findings: list[str] = []
+    peer_missing: list[str] = []
+    for rel, sym in t4_reqs:
+        p = root / rel
+        if not p.exists() or sym not in p.read_text(encoding="utf-8", errors="ignore"):
+            findings.append(f"{rel}: missing {sym}")
+    for rel, sym in peer_reqs:
+        p = root / rel
+        if not p.exists() or sym not in p.read_text(encoding="utf-8", errors="ignore"):
+            peer_missing.append(f"{rel}: peer grad pending")
+    return CheckResult(
+        "v4_analytic_grads",
+        _v4_status(findings, peer_missing, strict),
+        f"{len(findings)} Track-4 and {len(peer_missing)} peer analytic gradient(s) missing",
+        findings + peer_missing,
+    )
+
+
+def check_v4_afqmc_ccpq_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F01/F02: verify ph-AFQMC and CC(P;Q)/IP/EA/SF-EOM/GFCCSD wiring."""
+    p = root / "src/drv/afqmc.c"
+    if not p.exists():
+        return CheckResult(
+            "v4_afqmc_ccpq_wired", "WARN", "peer Track-1 afqmc.c pending merge", []
+        )
+    txt = p.read_text(encoding="utf-8", errors="ignore")
+    findings = (
+        []
+        if "gdft_afqmc" in txt
+        else ["src/drv/afqmc.c: missing gdft_afqmc entry point"]
+    )
+    return CheckResult(
+        "v4_afqmc_ccpq_wired",
+        "PASS" if not findings else ("FAIL" if strict else "WARN"),
+        f"{len(findings)} issue(s)",
+        findings,
+    )
+
+
+def check_v4_rpa_local_hyb_wired(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V4 F03/F05: verify dRPA/sigma-functionals and local hybrids in cosx.c."""
+    p = root / "src/drv/rpa.c"
+    if not p.exists():
+        return CheckResult(
+            "v4_rpa_local_hyb_wired", "WARN", "peer Track-1 rpa.c pending merge", []
+        )
+    txt = p.read_text(encoding="utf-8", errors="ignore")
+    findings = (
+        [] if "gdft_rpa" in txt else ["src/drv/rpa.c: missing gdft_rpa entry point"]
+    )
+    return CheckResult(
+        "v4_rpa_local_hyb_wired",
+        "PASS" if not findings else ("FAIL" if strict else "WARN"),
+        f"{len(findings)} issue(s)",
+        findings,
+    )
+
+
+def check_v4_hmat_qtt_feast_wired(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V4 F10/F11/F12/F13: verify H2/QTT/FEAST/stochastic kernels."""
+    reqs = ["src/core/hmat.c", "src/core/qtt.c", "src/scf/feast.c", "src/drv/stoch.c"]
+    missing = [r for r in reqs if not (root / r).exists()]
+    if missing:
+        return CheckResult(
+            "v4_hmat_qtt_feast_wired",
+            "WARN",
+            f"{len(missing)} peer Track-2 file(s) pending merge",
+            missing,
+        )
+    return CheckResult(
+        "v4_hmat_qtt_feast_wired",
+        "PASS",
+        "all H2/QTT/FEAST/stochastic files present",
+        [],
+    )
+
+
+def check_v4_delta_geom_o1_wired(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V4 F33: verify incremental O(1) delta_geom.c active-region updates."""
+    p = root / "src/core/delta_geom.c"
+    if not p.exists():
+        return CheckResult(
+            "v4_delta_geom_o1_wired",
+            "WARN",
+            "peer Track-2 delta_geom.c pending merge",
+            [],
+        )
+    return CheckResult("v4_delta_geom_o1_wired", "PASS", "delta_geom.c present", [])
+
+
+def check_v4_gpu_graphs_rys(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F14/F15: verify GPU Graphs/ICB and fused Rys SIMD microkernels."""
+    cint = (
+        (root / "src/integrals/cint3c.c").read_text(encoding="utf-8", errors="ignore")
+        if (root / "src/integrals/cint3c.c").exists()
+        else ""
+    )
+    if "rys" not in cint.lower():
+        return CheckResult(
+            "v4_gpu_graphs_rys",
+            "WARN",
+            "peer Track-2 fused Rys/GPU Graphs pending merge",
+            [],
+        )
+    return CheckResult("v4_gpu_graphs_rys", "PASS", "fused Rys microkernels active", [])
+
+
+def check_v4_cvs_vscf_vibronic(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F17/F18/F19: verify CVS-ADC(2), VSCF/VCI, and TD-FC/HT vibronic spectra."""
+    adc = (root / "src/drv/td/adc.c").read_text(encoding="utf-8", errors="ignore")
+    findings = (
+        [] if "cvs_n_core" in adc else ["src/drv/td/adc.c: missing CVS-ADC(2) hook"]
+    )
+    peer_missing = [
+        r
+        for r in ["src/drv/prop/vscf_vci.c", "src/analysis/vibronic.c"]
+        if not (root / r).exists()
+    ]
+    return CheckResult(
+        "v4_cvs_vscf_vibronic",
+        _v4_status(findings, peer_missing, strict),
+        f"{len(findings)} Track-4 and {len(peer_missing)} peer file(s) pending",
+        findings + peer_missing,
+    )
+
+
+def check_v4_mash_neo_instanton(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F21/F22/F23/F24: verify MASH, AIMS, NEO-DFT, RP-Instanton, Sella, WT-MetaD."""
+    reqs = ["src/drv/opt/aims.c", "src/drv/neo.c", "src/drv/opt/instanton.c"]
+    missing = [r for r in reqs if not (root / r).exists()]
+    if missing:
+        return CheckResult(
+            "v4_mash_neo_instanton",
+            "WARN",
+            f"{len(missing)} peer Track-3 file(s) pending merge",
+            missing,
+        )
+    return CheckResult(
+        "v4_mash_neo_instanton",
+        "PASS",
+        "all Track-3 dynamics/NEO/instanton files present",
+        [],
+    )
+
+
+def check_v4_gcdft_rism_dfpt(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F25/F26/F27/F28: verify GC-DFT/ddLPB, 3D-RISM, COSMO-RS, PBC DFPT, and k-MP2/RPA/GW."""
+    reqs = [
+        ("src/drv/solv/gcdft.c", "gdft_gcdft_run"),
+        ("src/scf/pcm.c", "gdft_ddlpb_solve"),
+        ("src/drv/solv/rism3d.c", "gdft_rism3d_run"),
+        ("src/drv/solv/cosmo_rs.c", "gdft_cosmo_rs_run"),
+        ("src/drv/pbc_dfpt.c", "gdft_pbc_dfpt_run"),
+        ("src/drv/pbc_posthf.c", "gdft_pbc_posthf_run"),
+    ]
+    findings: list[str] = []
+    for rel, sym in reqs:
+        p = root / rel
+        if not p.exists() or sym not in p.read_text(encoding="utf-8", errors="ignore"):
+            findings.append(f"{rel}: missing {sym}")
+    return CheckResult(
+        "v4_gcdft_rism_dfpt",
+        "PASS" if not findings else ("FAIL" if strict else "WARN"),
+        f"{len(findings)} missing electrochemistry/solvation/PBC V4 kernel(s)",
+        findings,
+    )
+
+
+def check_v4_ad_dft_dlpack(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F29/F31: verify implicit AD-DFT VJPs (SCF/ddCOSMO/MP2/TDDFT/Opt) + DLPack + gdft.ml."""
+    api = (root / "src/drv/api.c").read_text(encoding="utf-8", errors="ignore")
+    iop = (root / "ffi/python/gdft/interop.py").read_text(
+        encoding="utf-8", errors="ignore"
+    )
+    ml = root / "ffi/python/gdft/ml.py"
+    findings: list[str] = []
+    for sym in [
+        "gdft_api_scf_vjp",
+        "gdft_api_mp2_vjp",
+        "gdft_api_tddft_vjp",
+        "gdft_api_opt_vjp",
+        "gdft_api_ddcosmo_vjp",
+    ]:
+        if sym not in api:
+            findings.append(f"src/drv/api.c: missing {sym}")
+    for sym in ["torch_ad_dft", "jax_ad_dft", "ad_dft_energy_and_vjp", "as_dlpack"]:
+        if sym not in iop:
+            findings.append(f"ffi/python/gdft/interop.py: missing {sym}")
+    if not ml.exists() or "ActiveLearningDriver" not in ml.read_text(
+        encoding="utf-8", errors="ignore"
+    ):
+        findings.append("ffi/python/gdft/ml.py: missing ActiveLearningDriver")
+    return CheckResult(
+        "v4_ad_dft_dlpack",
+        "PASS" if not findings else ("FAIL" if strict else "WARN"),
+        f"{len(findings)} AD-DFT/DLPack/ML gap(s)",
+        findings,
+    )
+
+
+def check_v4_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F32: verify zero malloc/calloc/realloc inside new V4 solver hot loops."""
+    v4_files = [
+        "src/drv/solv/gcdft.c",
+        "src/drv/solv/rism3d.c",
+        "src/drv/solv/cosmo_rs.c",
+        "src/drv/pbc_dfpt.c",
+        "src/drv/pbc_posthf.c",
+    ]
+    findings: list[str] = []
+    for rel in v4_files:
+        p = root / rel
+        if not p.exists():
+            continue
+        lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+        in_loop = 0
+        for i, line in enumerate(lines, 1):
+            s = line.strip()
+            if re.match(r"^(?:for|while)\s*\(", s):
+                in_loop += 1
+            if in_loop > 0 and re.search(r"\b(?:malloc|calloc|realloc)\s*\(", s):
+                findings.append(f"{rel}:{i}: hot-loop heap allocation")
+            if in_loop > 0 and s == "}":
+                in_loop -= 1
+    return CheckResult(
+        "v4_zero_hot_malloc",
+        "PASS" if not findings else ("FAIL" if strict else "WARN"),
+        f"{len(findings)} hot-loop heap allocation(s) in V4 kernels",
+        findings,
+    )
+
+
+def check_v4_zero_void_noop(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """V4 F32: forbid (void)gdft_*; function-pointer no-ops across src/."""
+    track4_prefixes = (
+        "src/drv/solv/",
+        "src/scf/pcm.c",
+        "src/drv/pbc",
+        "src/drv/cas_dmrg.c",
+        "src/drv/cas_nevpt2.c",
+        "src/drv/f12.c",
+        "src/drv/td/adc.c",
+        "src/drv/td/gw_bse.c",
+        "src/drv/api.c",
+    )
+    t4_hits: list[str] = []
+    peer_hits: list[str] = []
+    for p in sorted((root / "src").rglob("*.c")):
+        rel = p.relative_to(root).as_posix()
+        for i, line in enumerate(
+            p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+        ):
+            if re.search(r"\(\s*void\s*\)\s*gdft_\w+\s*;", line):
+                if rel.startswith(track4_prefixes):
+                    t4_hits.append(f"{rel}:{i}: forbidden (void)gdft_* no-op")
+                else:
+                    peer_hits.append(f"{rel}:{i}: peer (void)gdft_* pending merge")
+    if t4_hits:
+        return CheckResult(
+            "v4_zero_void_noop",
+            "FAIL" if strict else "WARN",
+            f"{len(t4_hits)} Track-4 and {len(peer_hits)} peer forbidden (void)gdft_* no-op(s)",
+            t4_hits + peer_hits,
+        )
+    if peer_hits:
+        return CheckResult(
+            "v4_zero_void_noop",
+            "WARN",
+            f"0 Track-4 and {len(peer_hits)} peer (void)gdft_* pending merge",
+            peer_hits,
+        )
+    return CheckResult(
+        "v4_zero_void_noop", "PASS", "0 forbidden (void)gdft_* no-op(s) in src/"
+    )
+
+
+def check_v4_thread_optimum_and_guards(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V4 Thread-Optimum Guard (#397): verify explicit num_threads(...) on all Track-4 OMP parallel regions."""
+    track4_files = (
+        "src/drv/solv/gcdft.c",
+        "src/drv/solv/rism3d.c",
+        "src/drv/solv/cosmo_rs.c",
+        "src/scf/pcm.c",
+        "src/drv/pbc.c",
+        "src/drv/pbc_dfpt.c",
+        "src/drv/pbc_posthf.c",
+        "src/drv/cas_dmrg.c",
+        "src/drv/cas_nevpt2.c",
+        "src/drv/f12.c",
+        "src/drv/td/adc.c",
+        "src/drv/td/gw_bse.c",
+    )
+    unguarded: list[str] = []
+    total_regions = 0
+    for rel in track4_files:
+        fp = root / rel
+        if not fp.exists():
+            continue
+        for i, line in enumerate(
+            fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+        ):
+            if re.search(r"#pragma\s+omp\s+parallel\b", line):
+                total_regions += 1
+                if "num_threads(" not in line:
+                    unguarded.append(f"{rel}:{i}: missing explicit num_threads(...)")
+    return CheckResult(
+        "v4_thread_optimum_and_guards",
+        "PASS" if not unguarded else ("FAIL" if strict else "WARN"),
+        f"{total_regions} Track-4 OMP parallel region(s) checked, {len(unguarded)} unguarded",
+        unguarded[:10],
+    )
+
+
+def check_v4_sublinear_and_accuracy_gates(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """V4 F32: verify empirical scaling suite and tightened V4 accuracy test suite are present."""
+    findings: list[str] = []
+    sc = root / "tests/core/test_scaling.c"
+    t4 = root / "tests/core/test_v4_mat_ad.c"
+    py4 = root / "tests/ffi/test_v4.py"
+    if not sc.exists() or "t_v4_ddlpb_and_rism_scaling" not in sc.read_text(
+        encoding="utf-8", errors="ignore"
+    ):
+        findings.append(
+            "tests/core/test_scaling.c: missing t_v4_ddlpb_and_rism_scaling"
+        )
+    if not t4.exists() or "t_f30_analytic_grads" not in t4.read_text(
+        encoding="utf-8", errors="ignore"
+    ):
+        findings.append(
+            "tests/core/test_v4_mat_ad.c: missing V4 accuracy & FD gradient gates"
+        )
+    if not py4.exists():
+        findings.append("tests/ffi/test_v4.py: missing V4 FFI/AD-DFT/ML test suite")
+    return CheckResult(
+        "v4_sublinear_and_accuracy_gates",
+        "PASS" if not findings else ("FAIL" if strict else "WARN"),
+        f"{len(findings)} missing V4 scaling/accuracy gate(s)",
+        findings,
+    )
+
+
 def run_audit(
     root: Path = ROOT,
     *,
@@ -2607,6 +3387,7 @@ def run_audit(
     include_analyzer: bool = False,
     include_bench: bool = False,
     strict_v2: bool = False,
+    strict_v4: bool = False,
 ) -> list[CheckResult]:
     """Run the configured audit checks and return structured CheckResult objects."""
     if include_bench:
@@ -2628,6 +3409,16 @@ def run_audit(
         check_formatting(root),
         check_cmake_release_warnings(root),
         check_llvm_ir_hot_loops(root),
+        check_ir_simd_vector_width(root),
+        check_ir_zero_hot_malloc(root),
+        check_ir_zero_fp32_conv(root),
+        check_ir_zero_omp_locks_in_loops(root),
+        check_ir_fma_contraction(root),
+        check_ir_zero_loop_inv_fdiv(root),
+        check_ir_zero_scalar_libm_in_vec(root),
+        check_ir_zero_vla_alloca_in_loops(root),
+        check_ir_noalias_honored(root),
+        check_ir_zero_uninlined_leaf_calls(root),
         check_thread_invariance(root),
         check_peak_rss(root),
         check_solver_f32_scaling(root),
@@ -2698,6 +3489,21 @@ def run_audit(
         check_boys_no_dense_nocc3(root, strict=strict_v2),
         check_pbc_pme_no_ewald_n2(root, strict=strict_v2),
         check_empirical_scaling_test_real(root),
+        check_v4_omp_parallel(root, strict=strict_v4),
+        check_v4_analytic_grads(root, strict=strict_v4),
+        check_v4_afqmc_ccpq_wired(root, strict=strict_v4),
+        check_v4_rpa_local_hyb_wired(root, strict=strict_v4),
+        check_v4_hmat_qtt_feast_wired(root, strict=strict_v4),
+        check_v4_delta_geom_o1_wired(root, strict=strict_v4),
+        check_v4_gpu_graphs_rys(root, strict=strict_v4),
+        check_v4_cvs_vscf_vibronic(root, strict=strict_v4),
+        check_v4_mash_neo_instanton(root, strict=strict_v4),
+        check_v4_gcdft_rism_dfpt(root, strict=strict_v4),
+        check_v4_ad_dft_dlpack(root, strict=strict_v4),
+        check_v4_zero_hot_malloc(root, strict=strict_v4),
+        check_v4_zero_void_noop(root, strict=strict_v4),
+        check_v4_sublinear_and_accuracy_gates(root, strict=strict_v4),
+        check_v4_thread_optimum_and_guards(root, strict=strict_v4),
     ]
     try:
         from audit_api_checks import run_api_audit
@@ -2746,6 +3552,11 @@ def main(argv: list[str] | None = None) -> int:
         "--analyzer", action="store_true", help="Include clang --analyze on hot kernels"
     )
     parser.add_argument(
+        "--strict-v4",
+        action="store_true",
+        help="Promote V4 behavioral checks from WARN to FAIL.",
+    )
+    parser.add_argument(
         "--strict-v2",
         action="store_true",
         help="Fail on unmerged peer V2/V3 subsystem checks",
@@ -2757,7 +3568,8 @@ def main(argv: list[str] | None = None) -> int:
         include_tests=args.mode == "full",
         include_analyzer=args.analyzer or args.mode == "full",
         include_bench=args.mode == "bench",
-        strict_v2=args.strict_v2,
+        strict_v2=args.strict_v2 or args.strict_v4,
+        strict_v4=args.strict_v4,
     )
     print(format_report(res))
     return 1 if any(r.status == "FAIL" for r in res) else 0

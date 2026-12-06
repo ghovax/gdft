@@ -18,6 +18,7 @@ from . import (
     interop,
     lo,
     mcscf,
+    ml,
     mp,
     pbc,
     pgauss,
@@ -33,7 +34,17 @@ from . import (
 )
 from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
 from .gto import M, Mole
-from .interop import GDFTDLPackTensor, as_dlpack, batch_run, scf_vjp
+from .interop import (
+    GDFTDLPackTensor,
+    ad_dft_energy_and_vjp,
+    as_dlpack,
+    batch_run,
+    ddcosmo_vjp,
+    mp2_vjp,
+    opt_vjp,
+    scf_vjp,
+    tddft_vjp,
+)
 
 __all__ = [
     "GDFTConvergenceError",
@@ -42,10 +53,12 @@ __all__ = [
     "GDFTValidationError",
     "M",
     "Mole",
+    "ad_dft_energy_and_vjp",
     "as_dlpack",
     "ase",
     "batch_run",
     "cc",
+    "ddcosmo_vjp",
     "df",
     "dft",
     "diel",
@@ -59,7 +72,10 @@ __all__ = [
     "interop",
     "lo",
     "mcscf",
+    "ml",
     "mp",
+    "mp2_vjp",
+    "opt_vjp",
     "pbc",
     "pgauss",
     "prop",
@@ -69,6 +85,7 @@ __all__ = [
     "semiempirical",
     "solvent",
     "symm",
+    "tddft_vjp",
     "tdscf",
     "tools",
     "x2c",
