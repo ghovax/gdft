@@ -45,14 +45,14 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     if (job->nddo > 0)
         return gdft_nddo_run(job, work, warm, res);
     /* excited states and the replacing backends are restricted */
-    if (job->unres && (work == GDFT_TDA || work == GDFT_RPA || job->root > 0 || job->ref || job->chk))
+    if (job->unres && (job->root > 0 || job->ref || job->chk))
         return -1;
     /* second derivatives: fitted LDA, GGA, hybrids and MP2/DH over all-electron atoms */
     if (work == GDFT_FREQ && (!freq || !job->ci->ipkinip || !job->ci->r || !job->ci->irp || job->ref || job->chk || job->post_hf >= 2))
         return -1;
-    /* range-separated hybrid excited gradients and post-HF are not implemented; fail loud instead of dropping hyb_lr */
+    /* range-separated hybrid post-HF is not implemented; fail loud instead of dropping hyb_lr */
     if (job->func && job->func->hyb_lr != 0.0
-        && (job->root > 0 || job->post_hf > 0 || job->func->mp2_wt != 0.0))
+        && (job->post_hf > 0 || job->func->mp2_wt != 0.0))
         return -1;
 
     const int saved_bl_thr = (job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;

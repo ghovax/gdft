@@ -1000,9 +1000,449 @@ int td_solve_roots(td_op *op, int64_t want, int triplet, int paired, double *ene
     return status ? -1 : 0;
 }
 
+
+/* Unrestricted TDA / TDDFT (Casida 1995; Hirata & Head-Gordon 1999) via matrix-free Davidson. */
+typedef struct {
+    const gdft_wfn *w;
+    const gdft_job *job;
+    const gdft_mol *m;
+    const gdft_grid *grid;
+    int64_t n, nmo, np, nc, cap;
+    int64_t o[2], v[2], dim_s[2], dim;
+    int nthreads;
+    double hyb, hyb_lr;
+    double *occ[2], *virt[2], *gaps;
+    td_kern kern;
+    double *umap; /* (2*nc, 2*nc, np) */
+} utd_op;
+
+static void utd_op_free(utd_op *u) {
+    td_kern_free(&u->kern);
+    free(u->umap);
+    free(u->occ[0]), free(u->occ[1]), free(u->virt[0]), free(u->virt[1]), free(u->gaps);
+    memset(u, 0, sizeof(*u));
+}
+
+static int utd_op_init(utd_op *u, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const gdft_grid *grid, int64_t cap, int64_t core) {
+    memset(u, 0, sizeof(*u));
+    u->w = w, u->job = job, u->m = m, u->grid = grid, u->cap = cap;
+    u->n = w->n, u->nmo = w->nmo, u->nthreads = job->nthreads;
+    u->hyb = (double)job->func->hyb_x, u->hyb_lr = (double)job->func->hyb_lr;
+    for (int s = 0; s < 2; s++) {
+        u->o[s] = m->nel[s] - core;
+        u->v[s] = w->nmo - m->nel[s];
+        if (u->o[s] < 0)
+            u->o[s] = 0;
+        if (u->v[s] < 0)
+            u->v[s] = 0;
+        u->dim_s[s] = u->o[s] * u->v[s];
+    }
+    u->dim = u->dim_s[0] + u->dim_s[1];
+    if (u->dim <= 0 || !w->dfb || !w->Ds_f)
+        return -1;
+    u->gaps = malloc((size_t)u->dim * sizeof(double));
+    if (!u->gaps)
+        return -1;
+    for (int s = 0; s < 2; s++) {
+        const int64_t os = u->o[s], vs = u->v[s], nocc = m->nel[s];
+        const double *Cs = w->C_f + s * w->n * w->nmo;
+        const double *es = w->eps + s * w->nmo;
+        if (os > 0) {
+            u->occ[s] = malloc((size_t)(u->n * os) * sizeof(double));
+            if (!u->occ[s])
+                return -1;
+            for (int64_t r = 0; r < u->n; r++)
+                for (int64_t i = 0; i < os; i++)
+                    u->occ[s][r * os + i] = Cs[r * w->nmo + core + i];
+        }
+        if (vs > 0) {
+            u->virt[s] = malloc((size_t)(u->n * vs) * sizeof(double));
+            if (!u->virt[s])
+                return -1;
+            for (int64_t r = 0; r < u->n; r++)
+                for (int64_t a = 0; a < vs; a++)
+                    u->virt[s][r * vs + a] = Cs[r * w->nmo + nocc + a];
+        }
+        double *gs = u->gaps + (s ? u->dim_s[0] : 0);
+        for (int64_t i = 0; i < os; i++)
+            for (int64_t a = 0; a < vs; a++)
+                gs[i * vs + a] = es[nocc + a] - es[core + i];
+    }
+    if (job->func->is_dft) {
+        const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk];
+        const int64_t nc = job->func->level == 2 ? 5 : (job->func->level ? 4 : 1);
+        u->np = np, u->nc = nc;
+        const gdft_mark km = gdft_arena_mark();
+        double *fields = gdft_take((size_t)(10 * np) * sizeof(double));
+        double *rho = gdft_take_zeros((size_t)(2 * np) * sizeof(double));
+        double *ground = gdft_take_zeros((size_t)(6 * np) * sizeof(double));
+        double *tau = job->func->level == 2 ? gdft_take_zeros((size_t)(2 * np) * sizeof(double)) : NULL;
+        u->umap = malloc((size_t)(4 * nc * nc * np) * sizeof(double));
+        int st = !fields || !rho || !ground || (job->func->level == 2 && !tau) || !u->umap;
+        if (!st)
+            st = gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, 2, job->func->level, w->Ds_f, u->nthreads, fields);
+        if (!st) {
+            for (int s = 0; s < 2; s++) {
+                const double *fs = fields + s * 5 * np;
+                for (int64_t p = 0; p < np; p++) {
+                    rho[s * np + p] = fs[p];
+                    if (tau)
+                        tau[s * np + p] = fs[4 * np + p];
+                    for (int x = 0; x < 3 && nc > 1; x++)
+                        ground[(s * 3 + x) * np + p] = fs[(1 + x) * np + p];
+                }
+            }
+            st = td_kern_make_mgga(&job->func->fxc, np, rho, ground, tau, u->nthreads, &u->kern);
+        }
+        if (!st)
+            st = td_kern_map(&u->kern, ground, np, nc, 2, 1.0, u->nthreads, u->umap);
+        gdft_arena_free(km);
+        if (st)
+            return -1;
+    }
+    return 0;
+}
+
+static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, int paired, double *sum, double *diff) {
+    GDFT_SPAN_FN("excited");
+    const gdft_blas *bl = u->job->bl;
+    const gdft_wfn *w = u->w;
+    const int64_t n = u->n, nn = n * n, dim = u->dim, da = u->dim_s[0], db = u->dim_s[1];
+    const int64_t oa = u->o[0], va = u->v[0], ob = u->o[1], vb = u->v[1];
+    const int with_k = u->hyb != 0.0 || (u->hyb_lr != 0.0 && w->df_lr.store != NULL);
+    const int with_xc = u->job->func->is_dft;
+    const gdft_mark am = gdft_arena_mark();
+    double *sym = gdft_take((size_t)(u->cap * nn) * sizeof(double));
+    double *coul = gdft_take((size_t)(u->cap * nn) * sizeof(double));
+    double *tmp = gdft_take((size_t)nn * sizeof(double));
+    double *left_a = da > 0 ? gdft_take((size_t)(u->cap * oa * n) * sizeof(double)) : NULL;
+    double *left_b = db > 0 ? gdft_take((size_t)(u->cap * ob * n) * sizeof(double)) : NULL;
+    double *right_a = (with_k && da > 0) ? gdft_take((size_t)(u->cap * n * oa) * sizeof(double)) : NULL;
+    double *right_b = (with_k && db > 0) ? gdft_take((size_t)(u->cap * n * ob) * sizeof(double)) : NULL;
+    double *ex_a = (with_k && da > 0) ? gdft_take((size_t)(u->cap * nn) * sizeof(double)) : NULL;
+    double *ex_b = (with_k && db > 0) ? gdft_take((size_t)(u->cap * nn) * sizeof(double)) : NULL;
+    double *ex_lr = (with_k && u->hyb_lr != 0.0 && w->df_lr.store) ? gdft_take((size_t)(u->cap * nn) * sizeof(double)) : NULL;
+    double *xcout_a = (with_xc && da > 0) ? gdft_take((size_t)(u->cap * oa * n) * sizeof(double)) : NULL;
+    double *xcout_b = (with_xc && db > 0) ? gdft_take((size_t)(u->cap * ob * n) * sizeof(double)) : NULL;
+    double *mo_j = gdft_take((size_t)(u->cap * dim) * sizeof(double));
+    double *mo_k = with_k ? gdft_take_zeros((size_t)(u->cap * dim) * sizeof(double)) : NULL;
+    double *mo_kt = (with_k && paired) ? gdft_take_zeros((size_t)(u->cap * dim) * sizeof(double)) : NULL;
+    double *mo_xc = with_xc ? gdft_take_zeros((size_t)(u->cap * dim) * sizeof(double)) : NULL;
+    int st = !sym || !coul || !tmp || !mo_j || (da > 0 && !left_a) || (db > 0 && !left_b)
+        || (with_k && ((da > 0 && (!right_a || !ex_a)) || (db > 0 && (!right_b || !ex_b)) || !mo_k || (paired && !mo_kt)))
+        || (with_k && u->hyb_lr != 0.0 && w->df_lr.store && !ex_lr)
+        || (with_xc && ((da > 0 && !xcout_a) || (db > 0 && !xcout_b) || !mo_xc));
+    for (int64_t first = 0; first < cnt && !st; first += u->cap) {
+        const int64_t len = cnt - first < u->cap ? cnt - first : u->cap;
+        const double *x = vecs + first * dim;
+        memset(sym, 0, (size_t)(len * nn) * sizeof(double));
+        for (int64_t c = 0; c < len; c++) {
+            const double *xc = x + c * dim;
+            if (da > 0) {
+                bl->dgemm(101, 111, 112, oa, n, va, 1.0, xc, va, u->virt[0], va, 0.0, left_a + c * oa * n, n);
+                if (right_a) {
+                    const double *la = left_a + c * oa * n;
+                    double *ra = right_a + c * n * oa;
+                    for (int64_t r = 0; r < n; r++)
+                        for (int64_t i = 0; i < oa; i++)
+                            ra[r * oa + i] = la[i * n + r];
+                }
+                bl->dgemm(101, 111, 111, n, n, oa, 1.0, u->occ[0], oa, left_a + c * oa * n, n, 0.0, tmp, n);
+                double *sc = sym + c * nn;
+                for (int64_t p = 0; p < n; p++)
+                    for (int64_t q = 0; q < n; q++)
+                        sc[p * n + q] += 0.5 * (tmp[p * n + q] + tmp[q * n + p]);
+            }
+            if (db > 0) {
+                bl->dgemm(101, 111, 112, ob, n, vb, 1.0, xc + da, vb, u->virt[1], vb, 0.0, left_b + c * ob * n, n);
+                if (right_b) {
+                    const double *lb = left_b + c * ob * n;
+                    double *rb = right_b + c * n * ob;
+                    for (int64_t r = 0; r < n; r++)
+                        for (int64_t i = 0; i < ob; i++)
+                            rb[r * ob + i] = lb[i * n + r];
+                }
+                bl->dgemm(101, 111, 111, n, n, ob, 1.0, u->occ[1], ob, left_b + c * ob * n, n, 0.0, tmp, n);
+                double *sc = sym + c * nn;
+                for (int64_t p = 0; p < n; p++)
+                    for (int64_t q = 0; q < n; q++)
+                        sc[p * n + q] += 0.5 * (tmp[p * n + q] + tmp[q * n + p]);
+            }
+        }
+        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, sym, len, NULL, coul, u->nthreads);
+        if (with_k) {
+            for (int s = 0; s < 2 && !st; s++) {
+                const int64_t os = u->o[s], ds = u->dim_s[s];
+                double *exs = s ? ex_b : ex_a;
+                const double *rs = s ? right_b : right_a;
+                if (ds <= 0)
+                    continue;
+                memset(exs, 0, (size_t)(len * nn) * sizeof(double));
+                if (u->hyb != 0.0) {
+                    st = gdft_df_tk(bl, w->dfb, w->df.nfit, n, u->occ[s], os, rs, len, 32, exs, u->nthreads);
+                    if (!st)
+                        for (int64_t e = 0; e < len * nn; e++)
+                            exs[e] *= u->hyb;
+                }
+                if (!st && u->hyb_lr != 0.0 && w->df_lr.store) {
+                    st = gdft_df_tk(bl, w->df_lr.store, w->df_lr.nfit, n, u->occ[s], os, rs, len, 32, ex_lr, u->nthreads);
+                    if (!st)
+                        for (int64_t e = 0; e < len * nn; e++)
+                            exs[e] += u->hyb_lr * ex_lr[e];
+                }
+            }
+        }
+        if (!st && with_xc) {
+            if (da > 0 && db > 0) {
+                const double *occ_p[2] = { u->occ[0], u->occ[1] };
+                const double *left_p[2] = { left_a, left_b };
+                double *out_p[2] = { xcout_a, xcout_b };
+                const int64_t no_p[2] = { oa, ob };
+                st = gdft_xc_resp(&u->m->xc_basis, &u->grid->xc_grid, bl, u->job->func->level, 2, occ_p, no_p, len,
+                    left_p, u->umap, u->nthreads, 4, out_p);
+            } else if (da > 0) {
+                const double *occ_p[1] = { u->occ[0] };
+                const double *left_p[1] = { left_a };
+                double *out_p[1] = { xcout_a };
+                const int64_t no_p[1] = { oa };
+                /* extract (nc, nc) aa block from (2*nc, 2*nc) umap */
+                const int64_t nc = u->nc, np = u->np;
+                double *map_aa = gdft_take((size_t)(nc * nc * np) * sizeof(double));
+                if (!map_aa) {
+                    st = -1;
+                } else {
+                    for (int64_t r = 0; r < nc; r++)
+                        for (int64_t c = 0; c < nc; c++)
+                            memcpy(map_aa + (r * nc + c) * np, u->umap + (r * 2 * nc + c) * np, (size_t)np * sizeof(double));
+                    st = gdft_xc_resp(&u->m->xc_basis, &u->grid->xc_grid, bl, u->job->func->level, 1, occ_p, no_p, len,
+                        left_p, map_aa, u->nthreads, 4, out_p);
+                }
+            }
+            if (!st) {
+                for (int64_t c = 0; c < len; c++) {
+                    if (da > 0)
+                        bl->dgemm(101, 111, 111, oa, va, n, 1.0, xcout_a + c * oa * n, n, u->virt[0], va, 0.0,
+                            mo_xc + c * dim, va);
+                    if (db > 0)
+                        bl->dgemm(101, 111, 111, ob, vb, n, 1.0, xcout_b + c * ob * n, n, u->virt[1], vb, 0.0,
+                            mo_xc + c * dim + da, vb);
+                }
+            }
+        }
+        if (st)
+            break;
+        for (int64_t c = 0; c < len; c++) {
+            for (int s = 0; s < 2; s++) {
+                const int64_t os = u->o[s], vs = u->v[s], off = s ? da : 0;
+                if (os <= 0 || vs <= 0)
+                    continue;
+                bl->dgemm(101, 112, 111, os, n, n, 1.0, u->occ[s], os, coul + c * nn, n, 0.0, tmp, n);
+                bl->dgemm(101, 111, 111, os, vs, n, 1.0, tmp, n, u->virt[s], vs, 0.0, mo_j + c * dim + off, vs);
+                if (with_k) {
+                    const double *exs = (s ? ex_b : ex_a) + c * nn;
+                    bl->dgemm(101, 112, 111, os, n, n, 1.0, u->occ[s], os, exs, n, 0.0, tmp, n);
+                    bl->dgemm(101, 111, 111, os, vs, n, 1.0, tmp, n, u->virt[s], vs, 0.0, mo_k + c * dim + off, vs);
+                    if (paired) {
+                        bl->dgemm(101, 112, 112, os, n, n, 1.0, u->occ[s], os, exs, n, 0.0, tmp, n);
+                        bl->dgemm(101, 111, 111, os, vs, n, 1.0, tmp, n, u->virt[s], vs, 0.0, mo_kt + c * dim + off, vs);
+                    }
+                }
+            }
+        }
+        const double cx = with_k ? 1.0 : 0.0;
+        if (!paired) {
+            gdft_mo_comb(len, dim, u->nthreads, u->gaps, x, 1.0, mo_j, -cx, mo_k, 0.0, NULL, 1.0, mo_xc,
+                sum + first * dim);
+        } else {
+            gdft_mo_comb(len, dim, u->nthreads, u->gaps, x, 2.0, mo_j, -cx, mo_k, -cx, mo_kt, 2.0, mo_xc,
+                sum + first * dim);
+            if (diff)
+                gdft_mo_comb(len, dim, u->nthreads, u->gaps, x, 0.0, NULL, -cx, mo_k, cx, mo_kt, 0.0, NULL,
+                    diff + first * dim);
+        }
+    }
+    gdft_arena_free(am);
+    return st ? -1 : 0;
+}
+
+static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
+    gdft_res *res) {
+    GDFT_SPAN_FN("excited");
+    const int64_t core = job->nfrozen;
+    utd_op u;
+    if (utd_op_init(&u, w, job, m, grid, TD_OPCAP, core)) {
+        utd_op_free(&u);
+        return -1;
+    }
+    const gdft_blas *bl = job->bl;
+    const int nthreads = u.nthreads;
+    const int64_t dim = u.dim, want = job->nstates > 0 ? job->nstates : 3;
+    const int64_t ns = want < dim ? want : dim;
+    int64_t track = ns + (ns / 2 > TD_PAD ? ns / 2 : TD_PAD);
+    if (track > dim)
+        track = dim;
+    int64_t cap = track * TD_SPAN;
+    if (cap > dim)
+        cap = dim;
+    int64_t gcap = 2 * track < cap ? 2 * track : cap;
+    const gdft_mark am = gdft_arena_mark();
+    double *basis = gdft_take((size_t)(cap * dim) * sizeof(double));
+    double *img = gdft_take((size_t)(cap * dim) * sizeof(double));
+    double *imgm = paired ? gdft_take((size_t)(cap * dim) * sizeof(double)) : NULL;
+    double *energy = gdft_take((size_t)gcap * sizeof(double));
+    double *coeff = gdft_take((size_t)(2 * cap * gcap) * sizeof(double));
+    double *vecs = gdft_take((size_t)(2 * gcap * dim) * sizeof(double));
+    double *resid = gdft_take((size_t)(2 * gcap * dim) * sizeof(double));
+    double *corr = gdft_take((size_t)(2 * gcap * dim) * sizeof(double));
+    double *q = gdft_take((size_t)(4 * gcap * cap) * sizeof(double));
+    double *work = gdft_take((size_t)(2 * gcap * dim) * sizeof(double));
+    int8_t *pending = gdft_take((size_t)gcap);
+    int8_t *used = gdft_take_zeros((size_t)dim);
+    int status = -1;
+    if (!basis || !img || (paired && !imgm) || !energy || !coeff || !vecs || !resid || !corr || !q || !work || !pending || !used)
+        goto done;
+    memset(basis, 0, (size_t)(cap * dim) * sizeof(double));
+    int64_t size = 0;
+    double last = 0.0;
+    while (size < gcap) {
+        int64_t best = -1;
+        for (int64_t k = 0; k < dim; k++)
+            if (!used[k] && (best < 0 || u.gaps[k] < u.gaps[best]))
+                best = k;
+        if (best < 0 || (size >= track && u.gaps[best] - last > TD_GUESS_TIE))
+            break;
+        used[best] = 1, last = u.gaps[best];
+        basis[size++ * dim + best] = 1.0;
+    }
+    if (!size)
+        goto done;
+    track = size;
+    int64_t fresh = 0;
+    double *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
+    double *c_plus = coeff, *c_minus = coeff + cap * gcap;
+    const int maxit = job->td_maxit > 0 ? job->td_maxit : TD_MAXIT;
+    const double resid_tol = job->td_conv > 0.0 ? job->td_conv : TD_RESID;
+    int open = 0;
+    for (int it = 0; it < maxit; it++) {
+        const int64_t nnew = size - fresh;
+        if (nnew > 0 && utd_apply(&u, nnew, basis + fresh * dim, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
+            goto done;
+        fresh = size;
+        if (paired ? gdft_dav_rpa(bl, size, dim, track, nthreads, basis, img, imgm, energy, c_plus, c_minus, plus,
+                         minus, res_p, res_m)
+                   : gdft_dav_tda(bl, size, dim, track, nthreads, basis, img, energy, c_plus, plus, res_p))
+            goto done;
+        open = 0;
+        for (int64_t s = 0; s < ns; s++) {
+            double worst = gdft_scf_max_f(dim, res_p + s * dim);
+            if (paired)
+                worst = fmax(worst, gdft_scf_max_f(dim, res_m + s * dim));
+            pending[s] = worst > resid_tol;
+            open += pending[s];
+        }
+        int probe = 0;
+        for (int64_t s = ns; s < track; s++) {
+            double worst = gdft_scf_max_f(dim, res_p + s * dim);
+            double norm = 0.0;
+            const double *restrict rp = res_p + s * dim;
+            for (int64_t k = 0; k < dim; k++)
+                norm += rp[k] * rp[k];
+            if (paired) {
+                worst = fmax(worst, gdft_scf_max_f(dim, res_m + s * dim));
+                const double *restrict rm = res_m + s * dim;
+                for (int64_t k = 0; k < dim; k++)
+                    norm += rm[k] * rm[k];
+            }
+            pending[s] = worst > TD_PROBE && energy[s] - sqrt(norm) < energy[ns - 1];
+            probe += pending[s];
+        }
+        if ((!open && !probe) || size >= dim)
+            break;
+        int64_t ncorr = 0, nadd = 0;
+        gdft_dav_corr(track, dim, paired, nthreads, 0.1, energy, pending, u.gaps, res_p, paired ? res_m : NULL, corr,
+            &ncorr);
+        if (!ncorr)
+            break;
+        if (size + ncorr > cap && cap < dim) {
+            int64_t mm = 0, kept = 0;
+            for (int side = 0; side < (paired ? 2 : 1); side++)
+                for (int64_t s = 0; s < track; s++, mm++)
+                    for (int64_t r = 0; r < size; r++)
+                        q[mm * size + r] = (side ? c_minus : c_plus)[r * track + s];
+            double *kq = q + 2 * gcap * cap;
+            if (gdft_dav_orth(bl, mm, 0, size, nthreads, TD_ORTH, q, NULL, kq, &kept))
+                goto done;
+            rotate_rows(bl, kq, kept, size, dim, basis, work);
+            rotate_rows(bl, kq, kept, size, dim, img, work);
+            if (paired)
+                rotate_rows(bl, kq, kept, size, dim, imgm, work);
+            size = fresh = kept;
+        }
+        if (gdft_dav_orth(bl, ncorr, size, dim, nthreads, TD_ORTH, corr, basis, work, &nadd))
+            goto done;
+        if (nadd > cap - size)
+            nadd = cap - size;
+        if (!nadd)
+            break;
+        memcpy(basis + size * dim, work, (size_t)(nadd * dim) * sizeof(double));
+        size += nadd;
+    }
+    /* Dipole transition moments & oscillator strengths */
+    double *dip_ao = job->ci->r ? gdft_vec_ints(job->ci->r, m, m->env, 3, nthreads) : NULL;
+    double *dip_mo = dip_ao ? gdft_take((size_t)(3 * dim) * sizeof(double)) : NULL;
+    double *dtmp = dip_ao ? gdft_take((size_t)(u.n * u.n) * sizeof(double)) : NULL;
+    if (dip_ao && dip_mo && dtmp) {
+        for (int k = 0; k < 3; k++) {
+            const double *rk = dip_ao + k * u.n * u.n;
+            for (int s = 0; s < 2; s++) {
+                const int64_t os = u.o[s], vs = u.v[s], off = s ? u.dim_s[0] : 0;
+                if (os <= 0 || vs <= 0)
+                    continue;
+                bl->dgemm(101, 112, 111, os, u.n, u.n, 1.0, u.occ[s], os, rk, u.n, 0.0, dtmp, u.n);
+                bl->dgemm(101, 111, 111, os, vs, u.n, 1.0, dtmp, u.n, u.virt[s], vs, 0.0, dip_mo + k * dim + off, vs);
+            }
+        }
+    }
+    res->td_unconv = open;
+    res->has_osc = job->ci->r != 0;
+    res->n_ex = (int)(ns < res->state_cap ? ns : res->state_cap);
+    for (int64_t s = 0; s < ns && s < res->state_cap; s++) {
+        gdft_state *st = &res->states[s];
+        memset(st, 0, sizeof(*st));
+        st->em_angle = 90.0;
+        snprintf(st->sym, sizeof(st->sym), "?Sym");
+        st->mult = (m->nel[0] - m->nel[1]) + 1;
+        st->ha = energy[s];
+        const double *vp = plus + s * dim;
+        if (dip_ao && dip_mo) {
+            double d2 = 0.0;
+            for (int k = 0; k < 3; k++) {
+                double dk = 0.0;
+                const double *dm = dip_mo + k * dim;
+                for (int64_t e = 0; e < dim; e++)
+                    dk += vp[e] * dm[e];
+                st->dip[k] = dk;
+                d2 += dk * dk;
+            }
+            st->osc = (2.0 / 3.0) * st->ha * d2;
+        }
+    }
+    if (res->n_ex > 0)
+        res->energy_root = res->energy + res->states[0].ha;
+    free(dip_ao);
+    status = 0;
+done:
+    gdft_arena_free(am);
+    utd_op_free(&u);
+    return status;
+}
+
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
     gdft_res *res) {
     GDFT_SPAN_FN("drv");
+    if (m->nspin == 2)
+        return gdft_utd_run(w, job, m, grid, paired, res);
     const char *ris_env = getenv("GDFT_TD_RIS");
     if (ris_env && ris_env[0] == '1')
         return gdft_td_ris_wfn(w, job, m, paired, res);

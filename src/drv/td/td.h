@@ -37,7 +37,7 @@ typedef struct {
     td_kern kern;
     gdft_grid cosx_grid;
     gdft_cosx cosx;
-    double *rho, *ground; /* (2, np), (2, 3, np) */
+    double *rho, *ground, *tau; /* (2, np), (2, 3, np), (2, np) */
     double *map[2]; /* singlet and triplet kernel maps (nc, nc, np) */
     double *left, *right, *xcout, *tmp, *mo;
     double *b_oo, *b_ov; /* precomputed MO-basis DF factors (nfit, o, o) and (nfit, o, v) */

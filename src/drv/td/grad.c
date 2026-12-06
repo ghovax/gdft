@@ -28,8 +28,8 @@ static double *take(double **cur, int64_t cnt) {
 /* potential fields (5, np) of density fields (5, np) through a kernel map */
 static void map_fields(const td_op *op, const double *map, const double *restrict in, double *restrict out) {
     const int64_t np = op->np, nc = op->nc;
-    const double *from[4];
-    double *to[4];
+    const double *from[5];
+    double *to[5];
     for (int64_t a = 0; a < nc; a++)
         from[a] = in + a * np, to[a] = out + a * np;
     gdft_xc_map(nc, np, map, np, from, to);
@@ -69,21 +69,40 @@ static int add_ex(const td_op *op, const double *left, const double *right, doub
     return 0;
 }
 
+/* long-range exchange contribution using w->dfb_lr */
+static int add_ex_lr(const td_op *op, const double *left, const double *right, double scale, double mirror,
+    double *work, double *out) {
+    const int64_t n = op->n;
+    if (!op->w->df_lr.store || op->w->df_lr.nfit <= 0)
+        return 0;
+    if (gdft_df_tk(op->job->bl, op->w->df_lr.store, op->w->df_lr.nfit, n, left, op->o, right, 1, 1, work, op->nthreads))
+        return -1;
+    for (int64_t e = 0; e < n * n; e++)
+        op->tmp[e] = (double)work[e];
+    gdft_symz(n, op->tmp, scale, mirror, 1, out, op->nthreads);
+    return 0;
+}
+
 /* third-derivative potential of the transition density, g_xc[T, T] / 4, as fields (5, np) */
 static int third_fields(td_op *op, const double *f_sym, double sign, double *pot) {
     const int64_t np = op->np, nc = op->nc;
+    const int is_mgga = nc == 5 && op->tau != NULL;
     const gdft_mark tmark = gdft_arena_mark();
-    double *buf = gdft_take((size_t)(24 * np) * sizeof(double));
+    double *buf = gdft_take((size_t)((is_mgga ? 28 : 24) * np) * sizeof(double));
     if (!buf) {
         gdft_arena_free(tmark);
         return -1;
     }
     double *rho = buf, *ground = rho + 2 * np, *in_rho = ground + 6 * np, *in_grad = in_rho + 2 * np;
     double *vpot = in_grad + 6 * np, *vec = vpot + 2 * np;
+    double *tau = is_mgga ? vec + 6 * np : NULL, *in_tau = is_mgga ? tau + 2 * np : NULL;
     for (int s = 0; s < 2; s++) {
         const double sg = s ? sign : 1.0;
-        for (int64_t p = 0; p < np; p++)
+        for (int64_t p = 0; p < np; p++) {
             in_rho[s * np + p] = sg * f_sym[p];
+            if (is_mgga)
+                in_tau[s * np + p] = sg * f_sym[4 * np + p];
+        }
         for (int x = 0; x < 3; x++)
             for (int64_t p = 0; p < np; p++)
                 in_grad[(s * 3 + x) * np + p] = nc > 1 ? sg * f_sym[(1 + x) * np + p] : 0.0;
@@ -97,12 +116,16 @@ static int third_fields(td_op *op, const double *f_sym, double sign, double *pot
         for (int64_t e = 0; e < 2 * np; e++) {
             const double moved = op->rho[e] + h * in_rho[e];
             rho[e] = moved > 0.0 ? moved : 0.0;
+            if (is_mgga) {
+                const double tm = op->tau[e] + h * in_tau[e];
+                tau[e] = tm > 0.0 ? tm : 0.0;
+            }
         }
 #pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
         for (int64_t e = 0; e < 6 * np; e++) {
             ground[e] = op->ground[e] + h * in_grad[e];
         }
-        status = td_kern_make(&op->job->func->fxc, np, rho, ground, op->nthreads, &kern);
+        status = td_kern_make_mgga(&op->job->func->fxc, np, rho, ground, tau, op->nthreads, &kern);
         if (status)
             break;
         /* average of the two spin outputs, central difference, and the factor of one half twice over */
@@ -110,6 +133,38 @@ static int third_fields(td_op *op, const double *f_sym, double sign, double *pot
         if (nc > 1) {
             gdft_xc_rvec(kern.h0, kern.rr, kern.rs, kern.ss, ground, 2, 1, np, 1.0, in_rho, in_grad, op->nthreads,
                 vpot, vec);
+            if (is_mgga) {
+                static const int SYM_T[2][2] = { { 0, 1 }, { 1, 2 } };
+#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
+                for (int64_t p = 0; p < np; p++) {
+                    const double ra = in_rho[p], rb = in_rho[np + p];
+                    const double ta = in_tau[p], tb = in_tau[np + p];
+                    double ds0 = 0.0, ds1 = 0.0, ds2 = 0.0;
+                    for (int x = 0; x < 3; x++) {
+                        const double ga = ground[x * np + p], gb = ground[(3 + x) * np + p];
+                        const double dga = in_grad[x * np + p], dgb = in_grad[(3 + x) * np + p];
+                        ds0 += 2.0 * ga * dga;
+                        ds1 += ga * dgb + gb * dga;
+                        ds2 += 2.0 * gb * dgb;
+                    }
+                    double vt_sum = 0.0;
+                    for (int s = 0; s < 2; s++) {
+                        vpot[s * np + p] += kern.rt[(s * 2 + 0) * np + p] * ta + kern.rt[(s * 2 + 1) * np + p] * tb;
+                        const double c_ss = kern.st[((2 * s) * 2 + 0) * np + p] * ta + kern.st[((2 * s) * 2 + 1) * np + p] * tb;
+                        const double c_ab = kern.st[(1 * 2 + 0) * np + p] * ta + kern.st[(1 * 2 + 1) * np + p] * tb;
+                        for (int x = 0; x < 3; x++) {
+                            const double gs = ground[(s * 3 + x) * np + p];
+                            const double go = ground[((1 - s) * 3 + x) * np + p];
+                            vec[(s * 3 + x) * np + p] += 2.0 * c_ss * gs + c_ab * go;
+                        }
+                        vt_sum += kern.rt[(0 * 2 + s) * np + p] * ra + kern.rt[(1 * 2 + s) * np + p] * rb
+                            + kern.st[(0 * 2 + s) * np + p] * ds0 + kern.st[(1 * 2 + s) * np + p] * ds1
+                            + kern.st[(2 * 2 + s) * np + p] * ds2
+                            + kern.tt[SYM_T[s][0] * np + p] * ta + kern.tt[SYM_T[s][1] * np + p] * tb;
+                    }
+                    pot[4 * np + p] += wt * vt_sum;
+                }
+            }
 #pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && np >= 4096)
             for (int64_t p = 0; p < np; p++) {
                 pot[p] += wt * (vpot[p] + vpot[np + p]);
@@ -166,8 +221,7 @@ static int solve_z(td_op *op, zbuf *b) {
 }
 
 /* the metric root R with R R^T = V^-1 as a dense (naux, nfit) matrix; owned is set when it was built here */
-static const double *dense_root(const td_op *op, double **owned) {
-    const gdft_metfac *mf = &op->w->df.mf;
+static const double *dense_root_mf(const td_op *op, const gdft_metfac *mf, double **owned) {
     *owned = NULL;
     if (!mf->low)
         return mf->rm12;
@@ -334,7 +388,7 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
         if (use_cosx_grad) {
             status = gdft_cosx_td_grad(op, dens, b->diff, b->sym, b->asym, paired, grad);
         } else if (op->hyb != 0.0) {
-            const double *root = dense_root(op, &owned);
+            const double *root = dense_root_mf(op, &d->mf, &owned);
             status = !root || gdft_exg_dfk(op->job->bl, d->nfit, naux, n, op->o, op->v, nthreads, op->hyb, op->w->dfb, root, op->occ, op->virt, b->diff, x, y, paired, wts, met);
         }
     }
@@ -369,6 +423,54 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
         }
     }
     gdft_big_free(wts), gdft_big_free(owned);
+    if (!status && op->hyb_lr != 0.0 && op->w->df_lr.store) {
+        const gdft_dfit *dl = &op->w->df_lr;
+        const int64_t naux_l = dl->mf.naux, nax_l = dl->nsh - norb;
+        double *wts_l = gdft_big_alloc((size_t)(naux_l * nn) * sizeof(double));
+        double *owned_l = NULL;
+        const gdft_mark lmark = gdft_arena_mark();
+        double *met_l = gdft_take_zeros((size_t)(naux_l * naux_l) * sizeof(double));
+        double *orb_l = gdft_take_zeros((size_t)(3 * norb) * sizeof(double));
+        double *aux_l = gdft_take_zeros((size_t)(3 * nax_l) * sizeof(double));
+        double *coeff_l = gdft_take_zeros((size_t)naux_l * sizeof(double));
+        double *deriv_l = gdft_take_zeros((size_t)(3 * naux_l * naux_l) * sizeof(double));
+        double *rows_l = gdft_take((size_t)(3 * naux_l) * sizeof(double));
+        status = !wts_l || !met_l || !orb_l || !aux_l || !coeff_l || !deriv_l || !rows_l;
+        if (!status) {
+            memset(wts_l, 0, (size_t)(naux_l * nn) * sizeof(double));
+            const double *root_l = dense_root_mf(op, &dl->mf, &owned_l);
+            status = !root_l || gdft_exg_dfk(op->job->bl, dl->nfit, naux_l, n, op->o, op->v, nthreads, op->hyb_lr,
+                dl->store, root_l, op->occ, op->virt, b->diff, x, y, paired, wts_l, met_l);
+        }
+        if (!status) {
+            const int64_t ao_sh[2] = { 0, norb }, aux_sh[2] = { norb, dl->nsh };
+            void *opt = NULL;
+            ci->opt_iperi3c(&opt, m->atm, m->natm, dl->bas, dl->nsh, dl->env);
+            const int64_t w3 = gdft_query_work(ci->iperi3c, 3, m->atm, m->natm, dl->bas, dl->nsh, dl->env);
+            const int64_t w2 = gdft_query_work(ci->iperi2c, 2, m->atm, m->natm, dl->bas, dl->nsh, dl->env);
+            gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, dl->offs, ao_sh, aux_sh, wts_l, coeff_l, dens, n, schw, TD_SCREEN,
+                orb_l, aux_l, m->atm, m->natm, dl->bas, dl->nsh, dl->env, nthreads);
+            ci->opt_del(&opt);
+            gdft_int_mat(ci->iperi2c, 0, w2, deriv_l, dl->offs, aux_sh, aux_sh, 0, 3, naux_l, naux_l, m->atm, m->natm,
+                dl->bas, dl->nsh, dl->env, nthreads);
+            gdft_metric_grad(deriv_l, met_l, naux_l, rows_l, nthreads);
+            for (int64_t s = 0; s < dl->nsh; s++) {
+                const int a = dl->bas[s * BAS_SLOTS + ATOM_OF];
+                for (int k = 0; k < 3; k++) {
+                    if (s < norb) {
+                        grad[3 * a + k] -= 2.0 * orb_l[3 * s + k];
+                        continue;
+                    }
+                    double tot = -(double)aux_l[3 * (s - norb) + k];
+                    for (int64_t p = dl->offs[s] - n; p < dl->offs[s + 1] - n; p++)
+                        tot += rows_l[3 * p + k];
+                    grad[3 * a + k] += (double)tot;
+                }
+            }
+        }
+        gdft_big_free(wts_l), gdft_big_free(owned_l);
+        gdft_arena_free(lmark);
+    }
     gdft_arena_free(emark);
     return status ? -1 : 0;
 }
@@ -412,12 +514,15 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, double *grad) {
         memcpy(dens, b->diff, (size_t)nn * sizeof(double));
         memcpy(dens + nn, op->w->D_f, (size_t)nn * sizeof(double));
         memcpy(dens + 2 * nn, b->sym, (size_t)nn * sizeof(double));
-        status = gdft_xc_gfld(&m->xc_basis, &op->grid->xc_grid, op->job->bl, 3, op->job->func->level, dens, fields,
-            op->nthreads, rows);
-        for (int64_t mu = 0; mu < n && !status; mu++) {
-            const int64_t a = m->sh_atm[m->ao_sh[mu]];
-            for (int x = 0; x < 3; x++)
-                grad[3 * a + x] -= 2.0 * rows[3 * mu + x];
+        const int64_t *own_g = op->grid->blks + op->grid->nblk + 1;
+        int64_t *fn_atm = gdft_take((size_t)n * sizeof(int64_t));
+        if (!fn_atm) {
+            status = -1;
+        } else {
+            for (int64_t mu = 0; mu < n; mu++)
+                fn_atm[mu] = m->sh_atm[m->ao_sh[mu]];
+            status = gdft_xc_grad_mol(&m->xc_basis, &op->grid->xc_grid, NULL, op->job->bl, 3, op->job->func->level,
+                m->natm, fn_atm, own_g, dens, fields, NULL, NULL, op->nthreads, grad);
         }
         /* Becke weight derivative of excitation XC energy: sum_i (dw_i / dR_A) * (v_xc . delta + 0.5 * f_sym . K . f_sym) */
         if (!status && m->natm > 1 && np > 0) {
@@ -435,7 +540,7 @@ static int xc_grad_part(td_op *op, const zbuf *b, int triplet, double *grad) {
                     const double *gc = ground + c * np, *dc = delta + c * np;
                     const double *tc = trans + c * np, *sc = b->f_sym + c * np;
                     for (int64_t p = 0; p < np; p++)
-                        eps_td[p] += gc[p] * dc[p] + tc[p] * sc[p];
+                        eps_td[p] += gc[p] * dc[p] + 0.5 * tc[p] * sc[p];
                 }
                 gdft_becke_grad(op->grid->pts, own, rad_wts, np, m->xyz_f, m->natm, inv_dist, adj, 3, eps_td, wgrad, op->nthreads);
                 for (int e = 0; e < 3 * m->natm; e++)
@@ -487,6 +592,8 @@ static int core_relax(td_op *op, zbuf *b, double *work) {
         add_scaled(b->v_unrel, 2.0, b->coul, nn);
         if (op->hyb != 0.0)
             status = add_ex(op, op->occ, half, -op->hyb, 0.0, work, b->v_unrel);
+        if (!status && op->hyb_lr != 0.0)
+            status = add_ex_lr(op, op->occ, half, -op->hyb_lr, 0.0, work, b->v_unrel);
     }
     if (!status && dft) {
         double *dens = store + 2 * o * o + n * o, *wide = dens + nn, *pot = fields + 5 * np;
@@ -543,11 +650,16 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
         for (int64_t e = 0; e < n * o; e++)
             b->wide_x[e] = b->lx[e] + b->ly[e], b->wide_y[e] = b->lx[e] - b->ly[e];
     }
-    if (!status && cx != 0.0) {
+    if (!status && (cx != 0.0 || op->hyb_lr != 0.0)) {
         /* K(unrel) from its occupied and virtual factors */
         double *occ_oo = half;
         gemm(op, 0, 0, n, o, o, 1.0, op->occ, b->p_oo, 0.0, occ_oo);
-        status = add_ex(op, op->occ, occ_oo, -cx, 0.0, work, b->v_unrel) || add_ex(op, b->lx, b->lx, -cx, 0.0, work, b->v_unrel) || add_ex(op, b->ly, b->ly, -cx, 0.0, work, b->v_unrel) || add_ex(op, op->occ, b->wide_x, -cx, 1.0, work, b->v_sym) || add_ex(op, op->occ, b->wide_y, -cx, -1.0, work, b->v_asym);
+        if (cx != 0.0)
+            status = add_ex(op, op->occ, occ_oo, -cx, 0.0, work, b->v_unrel) || add_ex(op, b->lx, b->lx, -cx, 0.0, work, b->v_unrel) || add_ex(op, b->ly, b->ly, -cx, 0.0, work, b->v_unrel) || add_ex(op, op->occ, b->wide_x, -cx, 1.0, work, b->v_sym) || add_ex(op, op->occ, b->wide_y, -cx, -1.0, work, b->v_asym);
+        if (!status && op->hyb_lr != 0.0) {
+            const double clr = op->hyb_lr;
+            status = add_ex_lr(op, op->occ, occ_oo, -clr, 0.0, work, b->v_unrel) || add_ex_lr(op, b->lx, b->lx, -clr, 0.0, work, b->v_unrel) || add_ex_lr(op, b->ly, b->ly, -clr, 0.0, work, b->v_unrel) || add_ex_lr(op, op->occ, b->wide_x, -clr, 1.0, work, b->v_sym) || add_ex_lr(op, op->occ, b->wide_y, -clr, -1.0, work, b->v_asym);
+        }
     }
     if (!status && dft) {
         const gdft_mark bmark = gdft_arena_mark();
@@ -603,9 +715,12 @@ static int relax_dens(td_op *op, zbuf *b, const double *x, const double *y, int 
         }
         gdft_arena_free(rfmark);
     }
-    if (!status && cx != 0.0) {
+    if (!status && (cx != 0.0 || op->hyb_lr != 0.0)) {
         gemm(op, 0, 1, n, o, v, 1.0, op->virt, b->z, 0.0, b->lz);
-        status = add_ex(op, op->occ, b->lz, -cx, 1.0, work, b->v_resp);
+        if (cx != 0.0)
+            status = add_ex(op, op->occ, b->lz, -cx, 1.0, work, b->v_resp);
+        if (!status && op->hyb_lr != 0.0)
+            status = add_ex_lr(op, op->occ, b->lz, -op->hyb_lr, 1.0, work, b->v_resp);
     }
     if (!status && dft) {
         status = gdft_xc_dens(&m->xc_basis, &op->grid->xc_grid, bl, 1, level, b->resp, nthreads, b->f_resp);

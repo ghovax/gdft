@@ -335,12 +335,12 @@ static int kernel_setup(td_op *op) {
     op->np = np, op->nc = op->job->func->level == 2 ? 5 : (op->job->func->level ? 4 : 1);
     const gdft_mark kmark = gdft_arena_mark();
     double *fields = gdft_take((size_t)(5 * np) * sizeof(double));
-    double *tau = op->job->func->level == 2 ? gdft_take((size_t)(2 * np) * sizeof(double)) : NULL;
+    op->tau = op->job->func->level == 2 ? calloc((size_t)(2 * np), sizeof(double)) : NULL;
     op->ground = calloc((size_t)(6 * np), sizeof(double));
     op->rho = calloc((size_t)(2 * np), sizeof(double));
     op->map[0] = malloc((size_t)(np * op->nc * op->nc) * sizeof(double));
     op->map[1] = malloc((size_t)(np * op->nc * op->nc) * sizeof(double));
-    int status = !fields || (op->job->func->level == 2 && !tau) || !op->ground || !op->rho || !op->map[0] || !op->map[1];
+    int status = !fields || (op->job->func->level == 2 && !op->tau) || !op->ground || !op->rho || !op->map[0] || !op->map[1];
     if (!status)
         status = gdft_xc_dens(&op->m->xc_basis, &op->grid->xc_grid, op->job->bl, 1, op->job->func->level, op->w->D_f,
             op->nthreads, fields);
@@ -348,12 +348,12 @@ static int kernel_setup(td_op *op) {
         for (int s = 0; s < 2; s++)
             for (int64_t p = 0; p < np; p++) {
                 op->rho[s * np + p] = 0.5 * fields[p];
-                if (tau)
-                    tau[s * np + p] = 0.5 * fields[4 * np + p];
+                if (op->tau)
+                    op->tau[s * np + p] = 0.5 * fields[4 * np + p];
                 for (int x = 0; x < 3 && op->nc > 1; x++)
                     op->ground[(s * 3 + x) * np + p] = 0.5 * fields[(1 + x) * np + p];
             }
-        status = td_kern_make_mgga(&op->job->func->fxc, np, op->rho, op->ground, tau, op->nthreads, &op->kern);
+        status = td_kern_make_mgga(&op->job->func->fxc, np, op->rho, op->ground, op->tau, op->nthreads, &op->kern);
     }
     for (int t = 0; t < 2 && !status; t++)
         status = td_kern_map(&op->kern, op->ground, np, op->nc, 1, t ? -1.0 : 1.0, op->nthreads, op->map[t]);
@@ -368,7 +368,7 @@ void td_op_free(td_op *op) {
         gdft_grid_free(&op->cosx_grid);
     }
     td_kern_free(&op->kern);
-    free(op->ground), free(op->rho), free(op->map[0]), free(op->map[1]);
+    free(op->ground), free(op->rho), free(op->tau), free(op->map[0]), free(op->map[1]);
     free(op->occ), free(op->virt), free(op->gaps), free(op->left), free(op->right), free(op->sym), free(op->coul);
     free(op->ex), free(op->tmp), free(op->xcout), free(op->mo);
     gdft_big_free(op->b_oo), gdft_big_free(op->b_ov);

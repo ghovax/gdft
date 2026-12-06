@@ -222,7 +222,7 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
                 fn_atm[mu] = m.sh_atm[m.ao_sh[mu]];
             const int64_t *own_g = grid.blks + grid.nblk + 1;
             status = gdft_xc_grad_mol(&m.xc_basis, &grid.xc_grid, &fs.xc, &bl, ns, fs.level, m.natm,
-                fn_atm, own_g, w->Ds_f, nel[ns - 1] ? occ_ptrs : NULL, nel, nthreads, grad);
+                fn_atm, own_g, w->Ds_f, NULL, nel[ns - 1] ? occ_ptrs : NULL, nel, nthreads, grad);
             free(fn_atm);
         }
         /* Becke quadrature weight gradient: sum_i (dw_i / dR_A) * eps_xc_i */

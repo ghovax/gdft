@@ -205,8 +205,8 @@ int gjf_check(gjf_job *job, char *err, size_t cap) {
         return gjf_fail(rd, "Guess=Mix cannot be combined with RO");
     job->rohf = job->spin_flag == -2 && unpaired;
     job->unres = !job->rohf && (unpaired || job->spin_flag > 0 || job->guess_mix);
-    if ((job->unres || job->rohf) && job->exc)
-        return gjf_fail(rd, "excited states need a closed-shell restricted reference");
+    if (job->rohf && job->exc)
+        return gjf_fail(rd, "excited states do not support restricted open-shell references");
     for (int a = 0; a < job->natm; a++)
         for (int b = 0; b < a; b++) {
             double r2 = 0.0;

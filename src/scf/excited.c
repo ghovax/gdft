@@ -295,21 +295,25 @@ int gdft_dav_rpa(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, 
         gdft_arena_free(mark);
         return 3;
     }
-    if (evals[0] <= 0.0) {
-        gdft_arena_free(mark);
-        return 2;
-    }
+    /* Skip genuine RPA instabilities (evals <= -1e-5), retaining numerical Goldstone zero-modes. */
+    int64_t pos = 0;
+    while (pos < size && evals[pos] <= -1e-5)
+        pos++;
+    if (size - pos < blk)
+        pos = size > blk ? size - blk : 0;
     /* plus_coeff = L @ rotations[:block] / sqrt(sqrt(evals)) ; minus_coeff = L^{-T} @ rotations[:block] * sqrt(sqrt(evals)) */
     /* Note: gdft_eigh stores eigenvectors as ROWS of m_mat, so rotations[i, k] = m_mat[k, i]. */
     for (int64_t k = 0; k < blk; k++) {
-        const double sc = sqrt(sqrt(evals[k]));
+        const int64_t r = pos + k;
+        const double ev = evals[r] > 1e-12 ? evals[r] : 1e-12;
+        const double sc = sqrt(sqrt(ev));
         const double inv_sc = 1.0 / sc;
         for (int64_t i = 0; i < size; i++) {
             double sp = 0.0, sm = 0.0;
             for (int64_t j = 0; j <= i; j++)
-                sp += l_mat[i * size + j] * m_mat[k * size + j];
+                sp += l_mat[i * size + j] * m_mat[r * size + j];
             for (int64_t j = i; j < size; j++)
-                sm += l_inv_t[j * size + i] * m_mat[k * size + j];
+                sm += l_inv_t[j * size + i] * m_mat[r * size + j];
             plus_coeff[i * blk + k] = (double)(sp * inv_sc);
             minus_coeff[i * blk + k] = (double)(sm * sc);
         }
@@ -342,6 +346,12 @@ int gdft_dav_rpa(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, 
                 den2 += (double)((double)((double)p[j] * inv)) * (double)((double)((double)m[j] * inv));
             if (den2 > 1e-30)
                 inv /= sqrt(den2);
+            if (evals[pos + k] <= 1e-12) {
+                e[k] = 0.0;
+                memset(rp, 0, (size_t)dim * sizeof(double));
+                memset(rm, 0, (size_t)dim * sizeof(double));
+                continue;
+            }
             const double e_d = num / (2.0 * den);
             e[k] = (double)e_d;
             for (int64_t j = 0; j < dim; j++) {

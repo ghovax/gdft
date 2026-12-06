@@ -1134,30 +1134,51 @@ static void grad_mol_wrk(void *ctx, int thr) {
             continue;
         const int64_t h0 = grid->blks[blk];
         const double *w = grid->wts + h0;
-        vals_t v[2];
-        deriv_t d;
-        for (int64_t spin = 0; spin < job->nmat; spin++)
-            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
-                job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, &v[spin]);
-        blk_xcfun(job->xc, &job->k, job->nmat, level, np, v, &d);
-        for (int64_t m = 0; m < job->nmat; m++) {
-            wtd_t wtd;
-            blk_wts(job->nmat, m, level, np, w, &d, v, &wtd);
-            xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
-            grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, h, u, mine);
+        if (job->fields) {
+            const int64_t ntot = grid->blks[grid->nblk];
+            for (int64_t m = 0; m < job->nmat; m++) {
+                wtd_t wtd;
+                const double *f = job->fields + m * 5 * ntot + h0;
+                SIMD for (int64_t p = 0; p < np; p++) wtd.v0[p] = w[p] * f[p];
+                if (level) {
+                    for (int a = 0; a < 3; a++) {
+                        const double *fa = f + (a + 1) * ntot;
+                        SIMD for (int64_t p = 0; p < np; p++) wtd.vg[a][p] = w[p] * fa[p];
+                    }
+                    if (level == MGGA) {
+                        const double *ft = f + 4 * ntot;
+                        SIMD for (int64_t p = 0; p < np; p++) wtd.vt[p] = w[p] * ft[p];
+                    }
+                }
+                xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
+                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, h, u, mine);
+            }
+        } else {
+            vals_t v[2];
+            deriv_t d;
+            for (int64_t spin = 0; spin < job->nmat; spin++)
+                blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
+                    job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, &v[spin]);
+            blk_xcfun(job->xc, &job->k, job->nmat, level, np, v, &d);
+            for (int64_t m = 0; m < job->nmat; m++) {
+                wtd_t wtd;
+                blk_wts(job->nmat, m, level, np, w, &d, v, &wtd);
+                xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
+                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, h, u, mine);
+            }
         }
     }
 }
 
 int gdft_xc_grad_mol(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin,
     int level, int64_t natom, const int64_t *fn_atm, const int64_t *own, const double *dens,
-    const double *const *occ_ptrs, const int64_t *nocc, int nthreads, double *grad) {
+    const double *fields, const double *const *occ_ptrs, const int64_t *nocc, int nthreads, double *grad) {
     GDFT_SPAN_FN("xc");
     if (natom <= 0)
         return 0;
     grad_mol_t gm = {
         .pass = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(),
-                  .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc,
+                  .nmat = nspin, .level = level, .dens = dens, .fields = fields, .occ = occ_ptrs, .nocc = nocc,
                   .stride = 3 * natom },
         .natom = natom,
         .fn_atm = fn_atm,
