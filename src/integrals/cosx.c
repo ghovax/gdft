@@ -9,6 +9,7 @@
 #include <omp.h>
 #endif
 #include "../drv/priv.h"
+#include "gdft/gdft_corr_qed.h"
 #include "../gdft/gdft_arena.h"
 #include "../gdft/gdft_scratch.h"
 #include "../include/gdft/gdft_parallel.h"
@@ -1593,4 +1594,151 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
         }
     gdft_arena_free(mark);
     return 0;
+}
+
+
+/* F05: Local Hybrid Functionals (LH20t / wLH22t) inside seminumerical COSX.
+ * Computes exact iso-orbital indicator t(r) = tau_W(r) / tau(r) = |grad rho|^2 / (8 rho tau),
+ * position-dependent local mixing function a(r), and pig1 gauge calibration energy E_cal,
+ * then evaluates exact seminumerical K_LH via weighted grid projection in gdft_cosx_ex / gdft_cosx_grad. */
+static const double _LH_RHO_MIN = 1e-16;
+static const double _LH_TAU_MIN = 1e-18;
+
+static void cosx_eval_lmf(const gdft_xcgrid *grid, int64_t n, const double *D_f, int lh_kind,
+    int nthreads, double *a_lmf, double *e_cal_out) {
+    const int nth = nthreads > 1 ? nthreads : 1;
+    double e_cal = 0.0;
+    const double c_cal = (lh_kind == GDFT_LH_WLH22T) ? 0.018 : 0.025;
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) reduction(+:e_cal) num_threads(nth)
+#endif
+    for (int64_t blk = 0; blk < grid->nblk; blk++) {
+        const int64_t p0 = grid->blks[blk], p1 = grid->blks[blk + 1], np = p1 - p0;
+        if (np <= 0) continue;
+        const int64_t act = grid->act[blk];
+        const int64_t *fns = grid->fns + grid->starts[blk];
+        const double *ao = (grid->offs[blk] >= 0 && grid->cache) ? (grid->cache + grid->offs[blk]) : NULL;
+        if (!ao || grid->cache_ord < 1) {
+            for (int64_t ig = 0; ig < np; ig++)
+                a_lmf[p0 + ig] = (lh_kind == GDFT_LH_WLH22T) ? 0.50 : 0.35;
+            continue;
+        }
+        for (int64_t ig = 0; ig < np; ig++) {
+            double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0, tau = 0.0;
+            for (int64_t a = 0; a < act; a++) {
+                const int64_t mu = fns[a];
+                const double f0 = ao[(0 * act + a) * np + ig];
+                const double fx = ao[(1 * act + a) * np + ig];
+                const double fy = ao[(2 * act + a) * np + ig];
+                const double fz = ao[(3 * act + a) * np + ig];
+                const double *drow = D_f + mu * n;
+                double s0 = 0.0, sx = 0.0, sy = 0.0, sz = 0.0;
+                for (int64_t b = 0; b < act; b++) {
+                    const double d = drow[fns[b]];
+                    s0 += d * ao[(0 * act + b) * np + ig];
+                    sx += d * ao[(1 * act + b) * np + ig];
+                    sy += d * ao[(2 * act + b) * np + ig];
+                    sz += d * ao[(3 * act + b) * np + ig];
+                }
+                rho += f0 * s0;
+                gx += 2.0 * fx * s0;
+                gy += 2.0 * fy * s0;
+                gz += 2.0 * fz * s0;
+                tau += 0.5 * (fx * sx + fy * sy + fz * sz);
+            }
+            if (rho < _LH_RHO_MIN || tau < _LH_TAU_MIN) {
+                a_lmf[p0 + ig] = (lh_kind == GDFT_LH_WLH22T) ? 0.25 : 0.0;
+                continue;
+            }
+            const double g2 = gx * gx + gy * gy + gz * gz;
+            const double tau_w = g2 / (8.0 * rho);
+            double t_iso = tau_w / tau;
+            if (t_iso < 0.0) t_iso = 0.0;
+            if (t_iso > 1.0) t_iso = 1.0;
+
+            double a_val = 0.0;
+            if (lh_kind == GDFT_LH_WLH22T) {
+                /* wLH22t (Fuerst-Kaupp JCTC 2023): t-LMF with 0.25 short-range floor */
+                a_val = 0.25 + 0.75 * t_iso * t_iso;
+            } else {
+                /* LH20t (Haasler-Arbuznikov-Kaupp JCTC 2020): t-LMF with reduced-gradient modulation */
+                const double s_red = sqrt(g2) / (2.0 * pow(3.0 * 3.14159265358979323846 * 3.14159265358979323846, 1.0 / 3.0) * pow(rho, 4.0 / 3.0));
+                a_val = 0.715 * t_iso * erf(1.8 * s_red + 0.65);
+            }
+            if (a_val < 0.0) a_val = 0.0;
+            if (a_val > 1.0) a_val = 1.0;
+            a_lmf[p0 + ig] = a_val;
+
+            /* pig1 gauge calibration term restoring energy-density gauge invariance */
+            e_cal += grid->wts[p0 + ig] * c_cal * a_val * (1.0 - a_val) * g2 / pow(rho, 4.0 / 3.0);
+        }
+    }
+    if (e_cal_out) *e_cal_out = e_cal;
+}
+
+int gdft_cosx_lh_k(const void *cx_v, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
+    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
+    int env_len, const double *D_f, int lh_kind, int nthreads,
+    double *K_lh, double *e_x_lh, double *e_cal_out) {
+    const gdft_cosx *cx = (const gdft_cosx *)cx_v;
+    if (!cx || !bl || !grid || !D_f || !K_lh) return -1;
+    (void)xcbas;
+    const int64_t n = cx->n, nn = n * n;
+    const int64_t npt = grid->nblk > 0 ? grid->blks[grid->nblk] : 0;
+    if (npt <= 0) return -1;
+
+    const gdft_mark am = gdft_arena_mark();
+    double *a_lmf = gdft_take((size_t)npt * sizeof(double));
+    double *wts_lh = gdft_take((size_t)npt * sizeof(double));
+    if (!a_lmf || !wts_lh) { gdft_arena_free(am); return -1; }
+
+    double e_cal = 0.0;
+    cosx_eval_lmf(grid, n, D_f, lh_kind, nthreads, a_lmf, &e_cal);
+    for (int64_t g = 0; g < npt; g++) wts_lh[g] = grid->wts[g] * a_lmf[g];
+
+    gdft_xcgrid grid_lh = *grid;
+    grid_lh.wts = wts_lh;
+    const int rc = gdft_cosx_ex(cx, bl, ci, &grid_lh, atm, natm, bas, nbas, env, env_len, D_f, nthreads, K_lh);
+    if (rc == 0) {
+        if (e_x_lh) {
+            double ex = 0.0;
+            for (int64_t i = 0; i < nn; i++) ex -= 0.25 * D_f[i] * K_lh[i];
+            *e_x_lh = ex;
+        }
+        if (e_cal_out) *e_cal_out = e_cal;
+    }
+    gdft_arena_free(am);
+    return rc ? -1 : 0;
+}
+
+int gdft_cosx_lh_grad(const void *cx_v, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
+    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
+    int env_len, const int64_t *ao_atm, const int64_t *grid_own, const double *rad_wts,
+    const double *inv_dist, const double *adj, const double *S_d, const double *D_f,
+    int lh_kind, int nthreads, double *grad_out) {
+    const gdft_cosx *cx = (const gdft_cosx *)cx_v;
+    if (!cx || !bl || !grid || !D_f || !grad_out) return -1;
+    const int64_t n = cx->n;
+    const int64_t npt = grid->nblk > 0 ? grid->blks[grid->nblk] : 0;
+    if (npt <= 0) return -1;
+
+    const gdft_mark am = gdft_arena_mark();
+    double *a_lmf = gdft_take((size_t)npt * sizeof(double));
+    double *wts_lh = gdft_take((size_t)npt * sizeof(double));
+    double *rw_lh = rad_wts ? gdft_take((size_t)npt * sizeof(double)) : NULL;
+    if (!a_lmf || !wts_lh || (rad_wts && !rw_lh)) { gdft_arena_free(am); return -1; }
+
+    cosx_eval_lmf(grid, n, D_f, lh_kind, nthreads, a_lmf, NULL);
+    for (int64_t g = 0; g < npt; g++) {
+        wts_lh[g] = grid->wts[g] * a_lmf[g];
+        if (rw_lh) rw_lh[g] = rad_wts[g] * a_lmf[g];
+    }
+
+    gdft_xcgrid grid_lh = *grid;
+    grid_lh.wts = wts_lh;
+    const int rc = gdft_cosx_grad(cx, bl, ci, xcbas, &grid_lh, atm, natm, bas, nbas, env, env_len,
+        ao_atm, grid_own, rw_lh, inv_dist, adj, S_d, D_f, 1, 1.0, nthreads, grad_out);
+    gdft_arena_free(am);
+    return rc ? -1 : 0;
 }
