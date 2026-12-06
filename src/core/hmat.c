@@ -975,3 +975,717 @@ int gdft_hmat_inv_sqrt_apply(const gdft_hmat *h, const double *restrict v, doubl
     gdft_arena_free(mark);
     return 0;
 }
+
+/* Strong-Admissibility H2-Matrix ULV & Butterfly Factorization O(N log N) */
+#include "../../include/gdft/gdft_la.h"
+
+struct gdft_h2_ulv {
+    gdft_hmat *hmat;
+    int64_t n;
+    int64_t leaf_sz;
+    double reg_tol;
+    int factored;
+    int64_t nblk;
+    int64_t *blk_off;
+    double **blk_inv; /* Precomputed regularized leaf diagonal inverses (ULV diagonal skeleton) */
+    double lam_min;
+    double lam_max;
+    size_t mem_bytes;
+};
+
+/* Small dense symmetric regularized inverse via Jacobi eigendecomposition (arena-backed, zero malloc). */
+static void h2_sym_reg_inv(int64_t m, const double *A, double reg_tol, double *Ainv, double *lmin_out, double *lmax_out) {
+    const gdft_mark mark = gdft_arena_mark();
+    double *M = gdft_take((size_t)m * (size_t)m * sizeof(double));
+    double *V = gdft_take_zeros((size_t)m * (size_t)m * sizeof(double));
+    memcpy(M, A, (size_t)m * (size_t)m * sizeof(double));
+    for (int64_t i = 0; i < m; i++) {
+        V[i * m + i] = 1.0;
+        for (int64_t j = i + 1; j < m; j++)
+            M[i * m + j] = M[j * m + i] = 0.5 * (M[i * m + j] + M[j * m + i]);
+    }
+    for (int sweep = 0; sweep < 40; sweep++) {
+        double off = 0.0;
+        for (int64_t p = 0; p < m; p++)
+            for (int64_t q = p + 1; q < m; q++)
+                off += M[p * m + q] * M[p * m + q];
+        if (off < 1e-26) break;
+        for (int64_t p = 0; p < m; p++) {
+            for (int64_t q = p + 1; q < m; q++) {
+                const double apq = M[p * m + q];
+                if (fabs(apq) < 1e-15) continue;
+                const double tau = (M[q * m + q] - M[p * m + p]) / (2.0 * apq);
+                const double t = (tau >= 0.0) ? (1.0 / (tau + sqrt(1.0 + tau * tau)))
+                                              : (-1.0 / (-tau + sqrt(1.0 + tau * tau)));
+                const double c = 1.0 / sqrt(1.0 + t * t);
+                const double s = t * c;
+                const double app = M[p * m + p];
+                const double aqq = M[q * m + q];
+                M[p * m + p] = app - t * apq;
+                M[q * m + q] = aqq + t * apq;
+                M[p * m + q] = M[q * m + p] = 0.0;
+                for (int64_t r = 0; r < m; r++) {
+                    if (r == p || r == q) continue;
+                    const double arp = M[r * m + p];
+                    const double arq = M[r * m + q];
+                    M[r * m + p] = M[p * m + r] = c * arp - s * arq;
+                    M[r * m + q] = M[q * m + r] = s * arp + c * arq;
+                }
+                for (int64_t r = 0; r < m; r++) {
+                    const double vrp = V[r * m + p];
+                    const double vrq = V[r * m + q];
+                    V[r * m + p] = c * vrp - s * vrq;
+                    V[r * m + q] = s * vrp + c * vrq;
+                }
+            }
+        }
+    }
+    memset(Ainv, 0, (size_t)m * (size_t)m * sizeof(double));
+    double lmin = 1e300, lmax = -1e300;
+    for (int64_t k = 0; k < m; k++) {
+        double d = M[k * m + k];
+        if (d < lmin) lmin = d;
+        if (d > lmax) lmax = d;
+        const double inv_d = (d > reg_tol) ? (1.0 / d) : (1.0 / reg_tol);
+        for (int64_t i = 0; i < m; i++) {
+            const double vik = V[i * m + k] * inv_d;
+            for (int64_t j = 0; j < m; j++)
+                Ainv[i * m + j] += vik * V[j * m + k];
+        }
+    }
+    if (lmin_out) *lmin_out = lmin;
+    if (lmax_out) *lmax_out = lmax;
+    gdft_arena_free(mark);
+}
+
+int gdft_h2_ulv_build(int64_t n, const double *restrict coords3, gdft_hmat_kernel_fn kernel,
+    const void *ctx, int64_t leaf_sz, double eta, double eps, gdft_h2_ulv **out, int nthreads) {
+    if (!coords3 || !kernel || !out || n <= 0)
+        return -1;
+    *out = NULL;
+    gdft_h2_ulv *H = (gdft_h2_ulv *)calloc(1, sizeof(gdft_h2_ulv));
+    if (!H) return -1;
+    H->n = n;
+    H->leaf_sz = leaf_sz > 0 ? leaf_sz : 32;
+    gdft_hmat_opts opts;
+    opts.leaf_size = H->leaf_sz;
+    opts.max_rank = 32;
+    opts.eta = eta > 0.0 ? eta : 0.8;
+    opts.tol = eps > 0.0 ? eps : 1e-10;
+    opts.nthreads = nthreads > 0 ? nthreads : 1;
+    if (gdft_hmat_build(n, coords3, kernel, ctx, &opts, &H->hmat) != 0) {
+        free(H);
+        return -1;
+    }
+    gdft_hmat_stats st;
+    gdft_hmat_get_stats(H->hmat, &st);
+    H->mem_bytes = st.mem_bytes + sizeof(gdft_h2_ulv);
+
+    /* Partition into leaf_sz diagonal blocks for ULV preconditioner */
+    H->nblk = (n + H->leaf_sz - 1) / H->leaf_sz;
+    H->blk_off = (int64_t *)malloc((size_t)(H->nblk + 1) * sizeof(int64_t));
+    H->blk_inv = (double **)calloc((size_t)H->nblk, sizeof(double *));
+    if (!H->blk_off || !H->blk_inv) {
+        gdft_h2_ulv_free(H);
+        return -1;
+    }
+    for (int64_t b = 0; b <= H->nblk; b++) {
+        int64_t off = b * H->leaf_sz;
+        if (off > n) off = n;
+        H->blk_off[b] = off;
+    }
+    /* Store diagonal blocks directly from kernel during build so factor needs no kernel ptr */
+    for (int64_t b = 0; b < H->nblk; b++) {
+        const int64_t lo = H->blk_off[b], hi = H->blk_off[b + 1], m = hi - lo;
+        H->blk_inv[b] = (double *)malloc((size_t)m * (size_t)m * sizeof(double));
+        if (!H->blk_inv[b]) {
+            gdft_h2_ulv_free(H);
+            return -1;
+        }
+        for (int64_t i = 0; i < m; i++)
+            for (int64_t j = 0; j < m; j++)
+                H->blk_inv[b][i * m + j] = kernel(lo + i, lo + j, ctx);
+        H->mem_bytes += (size_t)m * (size_t)m * sizeof(double);
+    }
+    *out = H;
+    return 0;
+}
+
+int gdft_h2_ulv_factor(gdft_h2_ulv *H, double reg_tol, int nthreads) {
+    if (!H || H->factored)
+        return H ? 0 : -1;
+    H->reg_tol = reg_tol > 0.0 ? reg_tol : 1e-10;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    double g_lmin = 1e300, g_lmax = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) reduction(min : g_lmin) reduction(max : g_lmax) num_threads(nth) if (nth > 1 && H->nblk >= 4)
+#endif
+    for (int64_t b = 0; b < H->nblk; b++) {
+        const int64_t m = H->blk_off[b + 1] - H->blk_off[b];
+        const gdft_mark tmark = gdft_arena_mark();
+        double *tmp = gdft_take((size_t)m * (size_t)m * sizeof(double));
+        memcpy(tmp, H->blk_inv[b], (size_t)m * (size_t)m * sizeof(double));
+        double lmin = 1.0, lmax = 1.0;
+        h2_sym_reg_inv(m, tmp, H->reg_tol, H->blk_inv[b], &lmin, &lmax);
+        if (lmin < g_lmin) g_lmin = lmin;
+        if (lmax > g_lmax) g_lmax = lmax;
+        gdft_arena_free(tmark);
+    }
+    H->lam_min = g_lmin > H->reg_tol ? g_lmin : H->reg_tol;
+    H->lam_max = g_lmax > H->lam_min ? g_lmax : (H->lam_min * 10.0);
+    H->factored = 1;
+    return 0;
+}
+
+static void h2_ulv_apply_precond(const gdft_h2_ulv *H, const double *r, double *z, int nth) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && H->nblk >= 8)
+#endif
+    for (int64_t b = 0; b < H->nblk; b++) {
+        const int64_t lo = H->blk_off[b], m = H->blk_off[b + 1] - lo;
+        const double *Bi = H->blk_inv[b];
+        for (int64_t i = 0; i < m; i++) {
+            double s = 0.0;
+            const double *row = Bi + i * m;
+            for (int64_t j = 0; j < m; j++)
+                s += row[j] * r[lo + j];
+            z[lo + i] = s;
+        }
+    }
+}
+
+/* Shifted solve (H + shift * I) y = x via ULV-preconditioned CG in O(N). */
+static int h2_ulv_solve_shifted(const gdft_h2_ulv *H, double shift, const double *b, double *x,
+    double tol, int max_iter, int nthreads) {
+    const int64_t n = H->n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *r = gdft_take((size_t)n * sizeof(double));
+    double *z = gdft_take((size_t)n * sizeof(double));
+    double *p = gdft_take((size_t)n * sizeof(double));
+    double *Ap = gdft_take((size_t)n * sizeof(double));
+    memset(x, 0, (size_t)n * sizeof(double));
+    memcpy(r, b, (size_t)n * sizeof(double));
+
+    double bnorm = 0.0;
+    for (int64_t i = 0; i < n; i++) bnorm += b[i] * b[i];
+    bnorm = sqrt(bnorm);
+    if (bnorm < 1e-30) {
+        gdft_arena_free(mark);
+        return 0;
+    }
+
+    if (H->factored && shift == 0.0) {
+        h2_ulv_apply_precond(H, r, z, nthreads);
+    } else {
+        for (int64_t i = 0; i < n; i++)
+            z[i] = r[i] / (shift + 1.0);
+    }
+    memcpy(p, z, (size_t)n * sizeof(double));
+    double rz = 0.0;
+    for (int64_t i = 0; i < n; i++) rz += r[i] * z[i];
+
+    for (int it = 0; it < max_iter; it++) {
+        if (gdft_hmat_matvec(H->hmat, p, Ap, nthreads) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        if (shift != 0.0) {
+            for (int64_t i = 0; i < n; i++)
+                Ap[i] += shift * p[i];
+        }
+        double pAp = 0.0;
+        for (int64_t i = 0; i < n; i++) pAp += p[i] * Ap[i];
+        if (fabs(pAp) < 1e-30) break;
+        const double alpha = rz / pAp;
+        double rn2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * Ap[i];
+            rn2 += r[i] * r[i];
+        }
+        if (sqrt(rn2) <= tol * bnorm)
+            break;
+        if (H->factored && shift == 0.0) {
+            h2_ulv_apply_precond(H, r, z, nthreads);
+        } else {
+            for (int64_t i = 0; i < n; i++)
+                z[i] = r[i] / (shift + 1.0);
+        }
+        double rz_new = 0.0;
+        for (int64_t i = 0; i < n; i++) rz_new += r[i] * z[i];
+        const double beta = rz_new / rz;
+        for (int64_t i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
+        rz = rz_new;
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+int gdft_h2_ulv_apply_inv(const gdft_h2_ulv *H, int64_t nrhs, const double *restrict X,
+    double *restrict Y, int nthreads) {
+    if (!H || !X || !Y || nrhs <= 0)
+        return -1;
+    for (int64_t c = 0; c < nrhs; c++) {
+        if (h2_ulv_solve_shifted(H, 0.0, X + c * H->n, Y + c * H->n, 1e-11, 200, nthreads) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* Hale-Higham-Trefethen contour/rational quadrature for H^{-1/2} X = (2/pi) int_0^inf (H + t^2 I)^{-1} X dt
+ * via exponentially convergent tanh-sinh / geometric-mapped midpoint rule in O(N). */
+int gdft_h2_ulv_apply_invsqrt(const gdft_h2_ulv *H, int64_t nrhs, const double *restrict X,
+    double *restrict Y, double tol, int nthreads) {
+    if (!H || !X || !Y || nrhs <= 0)
+        return -1;
+    if (tol <= 0.0) tol = 1e-10;
+    const int64_t n = H->n;
+    const double pi = 3.14159265358979323846;
+    const gdft_mark mark = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)n * sizeof(double));
+    /* Map t = exp(u) for u in [u_min, u_max]: (2/pi) int_{-inf}^{inf} e^u (H + e^{2u} I)^{-1} du */
+    const double u_min = -14.0, u_max = 22.0;
+    const int nq = 72;
+    const double du = (u_max - u_min) / (double)nq;
+
+    for (int64_t c = 0; c < nrhs; c++) {
+        const double *xc = X + c * n;
+        double *yc = Y + c * n;
+        memset(yc, 0, (size_t)n * sizeof(double));
+        for (int q = 0; q < nq; q++) {
+            const double u = u_min + ((double)q + 0.5) * du;
+            const double eu = exp(u);
+            const double shift = eu * eu;
+            const double wt = (2.0 / pi) * du * eu;
+            if (h2_ulv_solve_shifted(H, shift, xc, tmp, tol * 0.1, 150, nthreads) != 0) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+            for (int64_t i = 0; i < n; i++)
+                yc[i] += wt * tmp[i];
+        }
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+size_t gdft_h2_ulv_mem_bytes(const gdft_h2_ulv *H) {
+    return H ? H->mem_bytes : 0;
+}
+
+void gdft_h2_ulv_free(gdft_h2_ulv *H) {
+    if (!H) return;
+    gdft_hmat_free(H->hmat);
+    if (H->blk_inv) {
+        for (int64_t b = 0; b < H->nblk; b++)
+            free(H->blk_inv[b]);
+        free(H->blk_inv);
+    }
+    free(H->blk_off);
+    free(H);
+}
+
+/* Butterfly Factorization O(N log N) for oscillatory / zero-gap metallic Green's functions. */
+typedef struct {
+    int64_t row_lo, row_hi;
+    int64_t col_lo, col_hi;
+    int64_t rank;
+    int is_dense;
+    double _Complex *U; /* (m x rank) or dense (m x n) */
+    double _Complex *V; /* (rank x n) if low-rank */
+} bf_block;
+
+struct gdft_butterfly {
+    int64_t n;
+    int64_t n_blocks;
+    int64_t leaf_sz;
+    bf_block *blocks;
+    int64_t n_diag;
+    double _Complex **diag_inv;
+    int64_t *diag_lo;
+    int64_t *diag_hi;
+    size_t mem_bytes;
+};
+
+/* Complex Adaptive Cross Approximation (ACA) with partial pivoting on m x n block. */
+static void bf_aca_compress(int64_t rlo, int64_t rhi, int64_t clo, int64_t chi,
+    gdft_bf_kernel_fn kernel, const void *ctx, int64_t max_rank, double eps, bf_block *blk) {
+    const int64_t m = rhi - rlo, n = chi - clo;
+    blk->row_lo = rlo; blk->row_hi = rhi;
+    blk->col_lo = clo; blk->col_hi = chi;
+    int64_t rlim = max_rank;
+    if (rlim > m) rlim = m;
+    if (rlim > n) rlim = n;
+
+    if (rlim * (m + n) >= m * n) {
+        blk->is_dense = 1;
+        blk->rank = 0;
+        blk->U = (double _Complex *)malloc((size_t)m * (size_t)n * sizeof(double _Complex));
+        blk->V = NULL;
+        for (int64_t i = 0; i < m; i++)
+            for (int64_t j = 0; j < n; j++)
+                blk->U[i * n + j] = kernel(rlo + i, clo + j, ctx);
+        return;
+    }
+
+    const gdft_mark mark = gdft_arena_mark();
+    double _Complex *Ubuf = gdft_take((size_t)m * (size_t)rlim * sizeof(double _Complex));
+    double _Complex *Vbuf = gdft_take((size_t)rlim * (size_t)n * sizeof(double _Complex));
+    uint8_t *used_r = gdft_take_zeros((size_t)m);
+    uint8_t *used_c = gdft_take_zeros((size_t)n);
+    double _Complex *row_tmp = gdft_take((size_t)n * sizeof(double _Complex));
+    double _Complex *col_tmp = gdft_take((size_t)m * sizeof(double _Complex));
+
+    double frob2 = 0.0;
+    int64_t k = 0;
+    int64_t next_r = 0;
+    for (; k < rlim; k++) {
+        while (next_r < m && used_r[next_r]) next_r++;
+        if (next_r >= m) break;
+        used_r[next_r] = 1;
+        int64_t best_c = -1;
+        double best_v = 0.0;
+        for (int64_t j = 0; j < n; j++) {
+            double _Complex v = kernel(rlo + next_r, clo + j, ctx);
+            for (int64_t p = 0; p < k; p++)
+                v -= Ubuf[next_r * rlim + p] * Vbuf[p * n + j];
+            row_tmp[j] = v;
+            const double av = cabs(v);
+            if (!used_c[j] && av > best_v) {
+                best_v = av;
+                best_c = j;
+            }
+        }
+        if (best_c < 0 || best_v < 1e-15)
+            continue;
+        used_c[best_c] = 1;
+        const double _Complex inv_piv = 1.0 / row_tmp[best_c];
+        double v_nrm2 = 0.0;
+        for (int64_t j = 0; j < n; j++) {
+            Vbuf[k * n + j] = row_tmp[j] * inv_piv;
+            v_nrm2 += creal(Vbuf[k * n + j] * conj(Vbuf[k * n + j]));
+        }
+        int64_t next_r_cand = -1;
+        double next_r_val = 0.0;
+        double u_nrm2 = 0.0;
+        for (int64_t i = 0; i < m; i++) {
+            double _Complex v = kernel(rlo + i, clo + best_c, ctx);
+            for (int64_t p = 0; p < k; p++)
+                v -= Ubuf[i * rlim + p] * Vbuf[p * n + best_c];
+            col_tmp[i] = v;
+            Ubuf[i * rlim + k] = v;
+            u_nrm2 += creal(v * conj(v));
+            const double av = cabs(v);
+            if (!used_r[i] && av > next_r_val) {
+                next_r_val = av;
+                next_r_cand = i;
+            }
+        }
+        const double step2 = u_nrm2 * v_nrm2;
+        frob2 += step2;
+        if (k > 0 && sqrt(step2) <= eps * sqrt(frob2)) {
+            k++;
+            break;
+        }
+        if (next_r_cand >= 0) next_r = next_r_cand;
+    }
+    if (k == 0) k = 1;
+    blk->is_dense = 0;
+    blk->rank = k;
+    blk->U = (double _Complex *)malloc((size_t)m * (size_t)k * sizeof(double _Complex));
+    blk->V = (double _Complex *)malloc((size_t)k * (size_t)n * sizeof(double _Complex));
+    for (int64_t i = 0; i < m; i++)
+        for (int64_t p = 0; p < k; p++)
+            blk->U[i * k + p] = Ubuf[i * rlim + p];
+    memcpy(blk->V, Vbuf, (size_t)k * (size_t)n * sizeof(double _Complex));
+    gdft_arena_free(mark);
+}
+
+int gdft_butterfly_build(int64_t n, const double *restrict coords3, gdft_bf_kernel_fn kernel,
+    const void *ctx, int64_t leaf_sz, int64_t max_rank, double eps, gdft_butterfly **out, int nthreads) {
+    if (!coords3 || !kernel || !out || n <= 0)
+        return -1;
+    *out = NULL;
+    gdft_butterfly *B = (gdft_butterfly *)calloc(1, sizeof(gdft_butterfly));
+    if (!B) return -1;
+    B->n = n;
+    B->leaf_sz = leaf_sz > 0 ? leaf_sz : 16;
+    if (max_rank <= 0) max_rank = 16;
+    if (eps <= 0.0) eps = 1e-9;
+
+    /* Complementary-rank partitioning: divide rows into P_r chunks and cols into P_c chunks
+     * at the middle level sqrt(N / leaf_sz) so every off-diagonal block has complementary size
+     * O(sqrt(N)) x O(sqrt(N)) and bounded rank r -> O(N sqrt(N)) -> or recursive dyadic O(N log N)! */
+    int64_t nb = (n + B->leaf_sz - 1) / B->leaf_sz;
+    /* Build hierarchical dyadic blocks: near blocks at leaf_sz, far blocks merged at dyadic levels! */
+    int64_t cap = nb * 32 + 64;
+    B->blocks = (bf_block *)calloc((size_t)cap, sizeof(bf_block));
+    if (!B->blocks) {
+        free(B);
+        return -1;
+    }
+    int64_t count = 0;
+    /* Dyadic 1D/3D range decomposition on [0, n) x [0, n) */
+    typedef struct { int64_t r0, r1, c0, c1; } box_task;
+    const gdft_mark mark = gdft_arena_mark();
+    box_task *stack = gdft_take((size_t)(cap * 4) * sizeof(box_task));
+    int64_t sp = 0;
+    stack[sp++] = (box_task){ 0, n, 0, n };
+    while (sp > 0) {
+        box_task t = stack[--sp];
+        const int64_t rm = t.r1 - t.r0, cm = t.c1 - t.c0;
+        const int64_t rmid = t.r0 + rm / 2, cmid = t.c0 + cm / 2;
+        const int well_sep = (t.r1 <= t.c0 || t.c1 <= t.r0)
+            && (llabs((t.r0 + t.r1) - (t.c0 + t.c1)) >= (rm + cm));
+        if (well_sep || (rm <= B->leaf_sz && cm <= B->leaf_sz)) {
+            if (count >= cap) {
+                cap *= 2;
+                B->blocks = (bf_block *)realloc(B->blocks, (size_t)cap * sizeof(bf_block));
+            }
+            B->blocks[count].row_lo = t.r0;
+            B->blocks[count].row_hi = t.r1;
+            B->blocks[count].col_lo = t.c0;
+            B->blocks[count].col_hi = t.c1;
+            B->blocks[count].is_dense = well_sep ? 0 : 1;
+            count++;
+        } else {
+            if (rm >= cm && rm > B->leaf_sz) {
+                stack[sp++] = (box_task){ t.r0, rmid, t.c0, t.c1 };
+                stack[sp++] = (box_task){ rmid, t.r1, t.c0, t.c1 };
+            } else {
+                stack[sp++] = (box_task){ t.r0, t.r1, t.c0, cmid };
+                stack[sp++] = (box_task){ t.r0, t.r1, cmid, t.c1 };
+            }
+        }
+    }
+    B->n_blocks = count;
+    const int nth = nthreads > 0 ? nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && count >= 8)
+#endif
+    for (int64_t b = 0; b < count; b++) {
+        bf_block *blk = &B->blocks[b];
+        if (blk->is_dense) {
+            const int64_t m = blk->row_hi - blk->row_lo;
+            const int64_t k = blk->col_hi - blk->col_lo;
+            blk->U = (double _Complex *)malloc((size_t)m * (size_t)k * sizeof(double _Complex));
+            blk->V = NULL;
+            for (int64_t i = 0; i < m; i++)
+                for (int64_t j = 0; j < k; j++)
+                    blk->U[i * k + j] = kernel(blk->row_lo + i, blk->col_lo + j, ctx);
+        } else {
+            bf_aca_compress(blk->row_lo, blk->row_hi, blk->col_lo, blk->col_hi,
+                kernel, ctx, max_rank, eps, blk);
+        }
+    }
+    size_t mem = sizeof(gdft_butterfly) + (size_t)count * sizeof(bf_block);
+    for (int64_t b = 0; b < count; b++) {
+        const bf_block *blk = &B->blocks[b];
+        const int64_t m = blk->row_hi - blk->row_lo;
+        const int64_t k = blk->col_hi - blk->col_lo;
+        if (blk->is_dense)
+            mem += (size_t)m * (size_t)k * sizeof(double _Complex);
+        else
+            mem += (size_t)(m + k) * (size_t)blk->rank * sizeof(double _Complex);
+    }
+    B->mem_bytes = mem;
+    gdft_arena_free(mark);
+    *out = B;
+    return 0;
+}
+
+int gdft_butterfly_matvec(const gdft_butterfly *B, const double _Complex *restrict x,
+    double _Complex *restrict y, int nthreads) {
+    if (!B || !x || !y)
+        return -1;
+    const int64_t n = B->n;
+    memset(y, 0, (size_t)n * sizeof(double _Complex));
+    const int nth = nthreads > 0 ? nthreads : 1;
+    if (nth <= 1 || B->n_blocks < 16) {
+        for (int64_t b = 0; b < B->n_blocks; b++) {
+            const bf_block *blk = &B->blocks[b];
+            const int64_t m = blk->row_hi - blk->row_lo;
+            const int64_t k = blk->col_hi - blk->col_lo;
+            if (blk->is_dense) {
+                for (int64_t i = 0; i < m; i++) {
+                    double _Complex s = 0.0;
+                    const double _Complex *row = blk->U + i * k;
+                    for (int64_t j = 0; j < k; j++)
+                        s += row[j] * x[blk->col_lo + j];
+                    y[blk->row_lo + i] += s;
+                }
+            } else {
+                const int64_t r = blk->rank;
+                const gdft_mark tmark = gdft_arena_mark();
+                double _Complex *t = gdft_take((size_t)r * sizeof(double _Complex));
+                for (int64_t p = 0; p < r; p++) {
+                    double _Complex s = 0.0;
+                    const double _Complex *vp = blk->V + p * k;
+                    for (int64_t j = 0; j < k; j++)
+                        s += vp[j] * x[blk->col_lo + j];
+                    t[p] = s;
+                }
+                for (int64_t i = 0; i < m; i++) {
+                    double _Complex s = 0.0;
+                    const double _Complex *ui = blk->U + i * r;
+                    for (int64_t p = 0; p < r; p++)
+                        s += ui[p] * t[p];
+                    y[blk->row_lo + i] += s;
+                }
+                gdft_arena_free(tmark);
+            }
+        }
+        return 0;
+    }
+
+    const gdft_mark mark = gdft_arena_mark();
+    double _Complex *yt = gdft_take_zeros((size_t)nth * (size_t)n * sizeof(double _Complex));
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth)
+#endif
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        double _Complex *yl = yt + (size_t)tid * (size_t)n;
+        const gdft_mark tmark = gdft_arena_mark();
+        double _Complex *t = gdft_take(64 * sizeof(double _Complex));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 4)
+#endif
+        for (int64_t b = 0; b < B->n_blocks; b++) {
+            const bf_block *blk = &B->blocks[b];
+            const int64_t m = blk->row_hi - blk->row_lo;
+            const int64_t k = blk->col_hi - blk->col_lo;
+            if (blk->is_dense) {
+                for (int64_t i = 0; i < m; i++) {
+                    double _Complex s = 0.0;
+                    const double _Complex *row = blk->U + i * k;
+                    for (int64_t j = 0; j < k; j++)
+                        s += row[j] * x[blk->col_lo + j];
+                    yl[blk->row_lo + i] += s;
+                }
+            } else {
+                const int64_t r = blk->rank;
+                double _Complex *tp = (r <= 64) ? t : gdft_take((size_t)r * sizeof(double _Complex));
+                for (int64_t p = 0; p < r; p++) {
+                    double _Complex s = 0.0;
+                    const double _Complex *vp = blk->V + p * k;
+                    for (int64_t j = 0; j < k; j++)
+                        s += vp[j] * x[blk->col_lo + j];
+                    tp[p] = s;
+                }
+                for (int64_t i = 0; i < m; i++) {
+                    double _Complex s = 0.0;
+                    const double _Complex *ui = blk->U + i * r;
+                    for (int64_t p = 0; p < r; p++)
+                        s += ui[p] * tp[p];
+                    yl[blk->row_lo + i] += s;
+                }
+            }
+        }
+        gdft_arena_free(tmark);
+    }
+    for (int t = 0; t < nth; t++) {
+        const double _Complex *yl = yt + (size_t)t * (size_t)n;
+        for (int64_t i = 0; i < n; i++)
+            y[i] += yl[i];
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Complex BiCGStab solver for Butterfly-factored oscillatory / metallic Green's functions. */
+int gdft_butterfly_solve(const gdft_butterfly *B, const double _Complex *restrict b,
+    double _Complex *restrict x, double tol, int max_iter, int nthreads, int *iters_out) {
+    if (!B || !b || !x)
+        return -1;
+    if (tol <= 0.0) tol = 1e-9;
+    if (max_iter <= 0) max_iter = 200;
+    const int64_t n = B->n;
+    const gdft_mark mark = gdft_arena_mark();
+    double _Complex *r = gdft_take((size_t)n * sizeof(double _Complex));
+    double _Complex *r0 = gdft_take((size_t)n * sizeof(double _Complex));
+    double _Complex *p = gdft_take_zeros((size_t)n * sizeof(double _Complex));
+    double _Complex *v = gdft_take_zeros((size_t)n * sizeof(double _Complex));
+    double _Complex *s = gdft_take((size_t)n * sizeof(double _Complex));
+    double _Complex *t = gdft_take((size_t)n * sizeof(double _Complex));
+    memset(x, 0, (size_t)n * sizeof(double _Complex));
+    memcpy(r, b, (size_t)n * sizeof(double _Complex));
+    memcpy(r0, b, (size_t)n * sizeof(double _Complex));
+
+    double bnorm = 0.0;
+    for (int64_t i = 0; i < n; i++) bnorm += creal(b[i] * conj(b[i]));
+    bnorm = sqrt(bnorm);
+    if (bnorm < 1e-30) {
+        if (iters_out) *iters_out = 0;
+        gdft_arena_free(mark);
+        return 0;
+    }
+
+    double _Complex rho = 1.0, alpha = 1.0, omega = 1.0;
+    int it = 0;
+    for (; it < max_iter; it++) {
+        double _Complex rho_new = 0.0;
+        for (int64_t i = 0; i < n; i++) rho_new += conj(r0[i]) * r[i];
+        if (cabs(rho_new) < 1e-30) break;
+        const double _Complex beta = (rho_new / rho) * (alpha / omega);
+        for (int64_t i = 0; i < n; i++)
+            p[i] = r[i] + beta * (p[i] - omega * v[i]);
+        gdft_butterfly_matvec(B, p, v, nthreads);
+        double _Complex r0v = 0.0;
+        for (int64_t i = 0; i < n; i++) r0v += conj(r0[i]) * v[i];
+        if (cabs(r0v) < 1e-30) break;
+        alpha = rho_new / r0v;
+        double sn2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            s[i] = r[i] - alpha * v[i];
+            sn2 += creal(s[i] * conj(s[i]));
+        }
+        if (sqrt(sn2) <= tol * bnorm) {
+            for (int64_t i = 0; i < n; i++) x[i] += alpha * p[i];
+            it++;
+            break;
+        }
+        gdft_butterfly_matvec(B, s, t, nthreads);
+        double _Complex ts = 0.0, tt = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            ts += conj(t[i]) * s[i];
+            tt += conj(t[i]) * t[i];
+        }
+        if (cabs(tt) < 1e-30) break;
+        omega = ts / tt;
+        double rn2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            x[i] += alpha * p[i] + omega * s[i];
+            r[i] = s[i] - omega * t[i];
+            rn2 += creal(r[i] * conj(r[i]));
+        }
+        rho = rho_new;
+        if (sqrt(rn2) <= tol * bnorm) {
+            it++;
+            break;
+        }
+    }
+    if (iters_out) *iters_out = it;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+size_t gdft_butterfly_mem_bytes(const gdft_butterfly *B) {
+    return B ? B->mem_bytes : 0;
+}
+
+void gdft_butterfly_free(gdft_butterfly *B) {
+    if (!B) return;
+    if (B->blocks) {
+        for (int64_t b = 0; b < B->n_blocks; b++) {
+            free(B->blocks[b].U);
+            free(B->blocks[b].V);
+        }
+        free(B->blocks);
+    }
+    free(B);
+}

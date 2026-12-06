@@ -1682,3 +1682,38 @@ int gdft_cphf_zvec(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, co
     const double *rhs, double *sol) {
     return gdft_cphf_zvec_batch(w, job, m, grid, 1, rhs, sol);
 }
+
+/* Dual-Basis DB-CPHF Projection from primary basis s to large basis L */
+#include "../../../include/gdft/gdft_la.h"
+
+int gdft_db_cphf_solve(const gdft_blas *blas, const gdft_dual_bas_ctx *db, int64_t npert,
+    const double *restrict resp_s, double *restrict resp_L, int nthreads) {
+    if (!blas || !db || !db->S_LL || !db->S_Ls || !resp_s || !resp_L || npert <= 0)
+        return -1;
+    (void)nthreads;
+    const int64_t nL = db->n_L, ns = db->n_s;
+    const gdft_mark mark = gdft_arena_mark();
+    double *Lfac = gdft_take((size_t)nL * (size_t)nL * sizeof(double));
+    memcpy(Lfac, db->S_LL, (size_t)nL * (size_t)nL * sizeof(double));
+    int64_t info = 0;
+    blas->dpotrf("U", &nL, Lfac, &nL, &info, 1);
+    if (info != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    /* P_proj = S_LL^{-1} * S_Ls (nL x ns) */
+    double *Pproj = gdft_take((size_t)nL * (size_t)ns * sizeof(double));
+    memcpy(Pproj, db->S_Ls, (size_t)nL * (size_t)ns * sizeof(double));
+    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, nL, ns, 1.0, Lfac, nL, Pproj, ns);
+    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, nL, ns, 1.0, Lfac, nL, Pproj, ns);
+
+    double *tmp = gdft_take((size_t)nL * (size_t)ns * sizeof(double));
+    for (int64_t p = 0; p < npert; p++) {
+        const double *Rs = resp_s + p * ns * ns;
+        double *Rl = resp_L + p * nL * nL;
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nL, ns, ns, 1.0, Pproj, ns, Rs, ns, 0.0, tmp, ns);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nL, nL, ns, 1.0, tmp, ns, Pproj, ns, 0.0, Rl, nL);
+    }
+    gdft_arena_free(mark);
+    return 0;
+}

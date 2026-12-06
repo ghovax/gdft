@@ -865,3 +865,40 @@ void gdft_becke_octree(const double *pts, const int64_t *own, int64_t npt, const
     }
     gdft_arena_free(gmark);
 }
+
+/* Becke-box QTCI O(log N_g) 3D quadrature bridge. */
+#include "../../include/gdft/gdft_la.h"
+
+int gdft_becke_qtci_quad(gdft_qtci_fn fn, const void *ctx, const double *restrict atm_xyz, int64_t natm,
+    double pad_bohr, int nbits, int rmax, double tol, double *integral_out, int64_t *nevals_out) {
+    if (!fn || !integral_out)
+        return -1;
+    double lo[3] = { -pad_bohr, -pad_bohr, -pad_bohr };
+    double hi[3] = { pad_bohr, pad_bohr, pad_bohr };
+    if (atm_xyz && natm > 0) {
+        for (int d = 0; d < 3; d++) {
+            lo[d] = atm_xyz[d];
+            hi[d] = atm_xyz[d];
+        }
+        for (int64_t a = 1; a < natm; a++) {
+            for (int d = 0; d < 3; d++) {
+                const double c = atm_xyz[3 * a + d];
+                if (c < lo[d]) lo[d] = c;
+                if (c > hi[d]) hi[d] = c;
+            }
+        }
+        for (int d = 0; d < 3; d++) {
+            lo[d] -= pad_bohr;
+            hi[d] += pad_bohr;
+        }
+    }
+    const double box[3] = { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] };
+    gdft_qtci_qtt q;
+    if (gdft_qtci_build(fn, ctx, lo, box, atm_xyz, natm, nbits, rmax, tol, &q) != 0)
+        return -1;
+    *integral_out = gdft_qtci_integrate(&q);
+    if (nevals_out)
+        *nevals_out = q.n_evals;
+    gdft_qtci_free(&q);
+    return 0;
+}

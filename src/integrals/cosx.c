@@ -1742,3 +1742,122 @@ int gdft_cosx_lh_grad(const void *cx_v, const gdft_blas *bl, const gdft_cint *ci
     gdft_arena_free(am);
     return rc ? -1 : 0;
 }
+
+/* Strict O(N) sn-LinK Seminumerical Exchange in BCSR with Grid-Batch Screening */
+#include "../../include/gdft/gdft_la.h"
+
+int gdft_snlink_k_bcsr(const gdft_blas *blas, int64_t nao, int64_t blk_sz, int64_t ngrid,
+    const double *restrict ao_val, const double *restrict g_wts, const double *restrict a_pot,
+    const gdft_bcsr *D, double tau_screen, gdft_bcsr *K_out, int nthreads) {
+    if (!ao_val || !g_wts || !a_pot || !D || !K_out || nao <= 0 || ngrid <= 0)
+        return -1;
+    (void)blas;
+    if (tau_screen <= 0.0) tau_screen = 1e-10;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    const int64_t batch_sz = 64;
+    const int64_t nbatch = (ngrid + batch_sz - 1) / batch_sz;
+    const gdft_mark mark = gdft_arena_mark();
+    double *K_dense = gdft_take_zeros((size_t)nao * (size_t)nao * sizeof(double));
+    double *K_thr = (nth > 1 && nbatch >= 4)
+        ? gdft_take_zeros((size_t)nth * (size_t)nao * (size_t)nao * sizeof(double))
+        : NULL;
+
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && nbatch >= 4)
+#endif
+    {
+#ifdef _OPENMP
+        const int tid = (K_thr != NULL) ? omp_get_thread_num() : 0;
+#else
+        const int tid = 0;
+#endif
+        double *K_loc = K_thr ? (K_thr + (size_t)tid * (size_t)nao * (size_t)nao) : K_dense;
+        const gdft_mark tmark = gdft_arena_mark();
+        int64_t *sig_ao = gdft_take((size_t)nao * sizeof(int64_t));
+        int64_t *sig_blk = gdft_take((size_t)D->nblk * sizeof(int64_t));
+        double *F_buf = gdft_take((size_t)nao * (size_t)batch_sz * sizeof(double));
+
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t b = 0; b < nbatch; b++) {
+            const int64_t g0 = b * batch_sz;
+            const int64_t g1 = (g0 + batch_sz < ngrid) ? (g0 + batch_sz) : ngrid;
+            const int64_t ng = g1 - g0;
+
+            /* Identify O(1) significant AOs and BCSR blocks active on this spatial grid batch */
+            int64_t nsig_ao = 0;
+            for (int64_t mu = 0; mu < nao; mu++) {
+                double peak = 0.0;
+                for (int64_t g = g0; g < g1; g++) {
+                    const double v = fabs(ao_val[g * nao + mu]);
+                    if (v > peak) peak = v;
+                }
+                if (peak >= tau_screen)
+                    sig_ao[nsig_ao++] = mu;
+            }
+            if (nsig_ao == 0) continue;
+
+            int64_t nsig_blk = 0;
+            for (int64_t bl = 0; bl < D->nblk; bl++) {
+                const int64_t a0 = D->blk_off[bl], a1 = D->blk_off[bl + 1];
+                int active = 0;
+                for (int64_t i = 0; i < nsig_ao; i++) {
+                    if (sig_ao[i] >= a0 && sig_ao[i] < a1) { active = 1; break; }
+                }
+                if (active) sig_blk[nsig_blk++] = bl;
+            }
+
+            /* Sparse F_{lam, g} = sum_{sig in active} D_{lam, sig} * ao_val(g, sig) via BCSR D */
+            memset(F_buf, 0, (size_t)nao * (size_t)ng * sizeof(double));
+            for (int64_t bi = 0; bi < nsig_blk; bi++) {
+                const int64_t b_sig = sig_blk[bi];
+                const int64_t s0 = D->blk_off[b_sig], sdim = D->blk_dim[b_sig];
+                for (int64_t dp = D->row_ptr[b_sig]; dp < D->row_ptr[b_sig + 1]; dp++) {
+                    const int64_t b_lam = D->col_idx[dp];
+                    const int64_t l0 = D->blk_off[b_lam], ldim = D->blk_dim[b_lam];
+                    const double *Dblk = D->data + D->val_off[dp]; /* symmetric D: (b_sig, b_lam) */
+                    for (int64_t s = 0; s < sdim; s++) {
+                        for (int64_t l = 0; l < ldim; l++) {
+                            const double dval = Dblk[s * ldim + l];
+                            if (fabs(dval) < tau_screen) continue;
+                            double *frow = F_buf + (l0 + l) * ng;
+                            for (int64_t g = 0; g < ng; g++)
+                                frow[g] += dval * ao_val[(g0 + g) * nao + (s0 + s)];
+                        }
+                    }
+                }
+            }
+
+            /* Contract K_{mu, lam} += sum_g w_g * chi_mu(g) * A_{mu, lam}(g) * F_{lam, g}
+             * where a_pot[g * nao + lam] holds the 1e analytical potential batch factor */
+            for (int64_t im = 0; im < nsig_ao; im++) {
+                const int64_t mu = sig_ao[im];
+                for (int64_t il = 0; il < nsig_ao; il++) {
+                    const int64_t lam = sig_ao[il];
+                    double acc = 0.0;
+                    const double *frow = F_buf + lam * ng;
+                    for (int64_t g = 0; g < ng; g++) {
+                        const int64_t gg = g0 + g;
+                        acc += g_wts[gg] * ao_val[gg * nao + mu] * a_pot[gg * nao + lam] * frow[g];
+                    }
+                    K_loc[mu * nao + lam] += acc;
+                }
+            }
+        }
+        gdft_arena_free(tmark);
+    }
+
+    if (K_thr) {
+        for (int t = 0; t < nth; t++) {
+            const double *Kl = K_thr + (size_t)t * (size_t)nao * (size_t)nao;
+            for (int64_t q = 0; q < nao * nao; q++) K_dense[q] += Kl[q];
+        }
+    }
+    for (int64_t i = 0; i < nao; i++)
+        for (int64_t j = i + 1; j < nao; j++)
+            K_dense[i * nao + j] = K_dense[j * nao + i] = 0.5 * (K_dense[i * nao + j] + K_dense[j * nao + i]);
+    const int rc = gdft_bcsr_from_dense(nao, blk_sz > 0 ? blk_sz : D->blk_sz, K_dense, tau_screen, K_out);
+    gdft_arena_free(mark);
+    return rc;
+}

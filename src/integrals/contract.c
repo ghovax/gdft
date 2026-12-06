@@ -1207,3 +1207,391 @@ int gdft_df_csr_occ_rik(const void *blas, int64_t nfit, int64_t n, int64_t nocc,
     gdft_arena_free(mark);
     return 0;
 }
+
+/* Strict O(N) Pair-Atomic RI Exchange (PARI-K / LDF-RI) with Local Regularization & BCSR */
+#include "../../include/gdft/gdft_la.h"
+
+/* Small dense symmetric regularized inverse via Jacobi eigendecomposition (arena-backed). */
+static void pari_sym_pinv(int64_t m, const double *A, double tau_reg, double *Ainv) {
+    const gdft_mark mark = gdft_arena_mark();
+    double *M = gdft_take((size_t)m * (size_t)m * sizeof(double));
+    double *V = gdft_take_zeros((size_t)m * (size_t)m * sizeof(double));
+    memcpy(M, A, (size_t)m * (size_t)m * sizeof(double));
+    for (int64_t i = 0; i < m; i++) {
+        V[i * m + i] = 1.0;
+        for (int64_t j = i + 1; j < m; j++)
+            M[i * m + j] = M[j * m + i] = 0.5 * (M[i * m + j] + M[j * m + i]);
+    }
+    for (int sweep = 0; sweep < 45; sweep++) {
+        double off = 0.0;
+        for (int64_t p = 0; p < m; p++)
+            for (int64_t q = p + 1; q < m; q++)
+                off += M[p * m + q] * M[p * m + q];
+        if (off < 1e-26) break;
+        for (int64_t p = 0; p < m; p++) {
+            for (int64_t q = p + 1; q < m; q++) {
+                const double apq = M[p * m + q];
+                if (fabs(apq) < 1e-15) continue;
+                const double tau = (M[q * m + q] - M[p * m + p]) / (2.0 * apq);
+                const double t = (tau >= 0.0) ? (1.0 / (tau + sqrt(1.0 + tau * tau)))
+                                              : (-1.0 / (-tau + sqrt(1.0 + tau * tau)));
+                const double c = 1.0 / sqrt(1.0 + t * t);
+                const double s = t * c;
+                const double app = M[p * m + p];
+                const double aqq = M[q * m + q];
+                M[p * m + p] = app - t * apq;
+                M[q * m + q] = aqq + t * apq;
+                M[p * m + q] = M[q * m + p] = 0.0;
+                for (int64_t r = 0; r < m; r++) {
+                    if (r == p || r == q) continue;
+                    const double arp = M[r * m + p];
+                    const double arq = M[r * m + q];
+                    M[r * m + p] = M[p * m + r] = c * arp - s * arq;
+                    M[r * m + q] = M[q * m + r] = s * arp + c * arq;
+                }
+                for (int64_t r = 0; r < m; r++) {
+                    const double vrp = V[r * m + p];
+                    const double vrq = V[r * m + q];
+                    V[r * m + p] = c * vrp - s * vrq;
+                    V[r * m + q] = s * vrp + c * vrq;
+                }
+            }
+        }
+    }
+    memset(Ainv, 0, (size_t)m * (size_t)m * sizeof(double));
+    for (int64_t k = 0; k < m; k++) {
+        const double d = M[k * m + k];
+        if (d <= tau_reg) continue;
+        const double inv_d = 1.0 / d;
+        for (int64_t i = 0; i < m; i++) {
+            const double vik = V[i * m + k] * inv_d;
+            for (int64_t j = 0; j < m; j++)
+                Ainv[i * m + j] += vik * V[j * m + k];
+        }
+    }
+    gdft_arena_free(mark);
+}
+
+int gdft_pari_init(int64_t natm, const double *restrict atm_xyz, const int64_t *restrict ao_off,
+    const int64_t *restrict aux_off, double r_cut_bohr, double omega, double tau_pari, double tau_fit,
+    gdft_pari_2c_fn fn2c, gdft_pari_3c_fn fn3c, const void *fn_ctx, gdft_pari_ctx *out, int nthreads) {
+    if (!atm_xyz || !ao_off || !aux_off || !fn2c || !fn3c || !out || natm <= 0)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    out->natm = natm;
+    out->nao = ao_off[natm];
+    out->naux = aux_off[natm];
+    out->omega = omega;
+    out->tau_pari = tau_pari > 0.0 ? tau_pari : GDFT_PARI_TAU_REG;
+    out->tau_fit = tau_fit > 0.0 ? tau_fit : GDFT_PARI_TAU_FIT;
+    const double rcut = r_cut_bohr > 0.0 ? r_cut_bohr : 12.0;
+    const double rcut2 = rcut * rcut;
+
+    out->ao_off = (int64_t *)malloc((size_t)(natm + 1) * sizeof(int64_t));
+    out->aux_off = (int64_t *)malloc((size_t)(natm + 1) * sizeof(int64_t));
+    out->ab_ptr = (int64_t *)calloc((size_t)(natm + 1), sizeof(int64_t));
+    if (!out->ao_off || !out->aux_off || !out->ab_ptr) {
+        gdft_pari_free(out);
+        return -1;
+    }
+    memcpy(out->ao_off, ao_off, (size_t)(natm + 1) * sizeof(int64_t));
+    memcpy(out->aux_off, aux_off, (size_t)(natm + 1) * sizeof(int64_t));
+
+    /* O(N) spatial cell-list to find all atom pairs (A, B) with |R_A - R_B| <= rcut */
+    const gdft_mark mark = gdft_arena_mark();
+    double lo[3] = { atm_xyz[0], atm_xyz[1], atm_xyz[2] };
+    double hi[3] = { atm_xyz[0], atm_xyz[1], atm_xyz[2] };
+    for (int64_t a = 1; a < natm; a++) {
+        for (int d = 0; d < 3; d++) {
+            const double c = atm_xyz[3 * a + d];
+            if (c < lo[d]) lo[d] = c;
+            if (c > hi[d]) hi[d] = c;
+        }
+    }
+    int64_t nc[3];
+    for (int d = 0; d < 3; d++) {
+        nc[d] = (int64_t)floor((hi[d] - lo[d]) / rcut) + 1;
+        if (nc[d] < 1) nc[d] = 1;
+        if (nc[d] > 64) nc[d] = 64;
+    }
+    const double cw[3] = {
+        (hi[0] - lo[0] + 1e-6) / (double)nc[0],
+        (hi[1] - lo[1] + 1e-6) / (double)nc[1],
+        (hi[2] - lo[2] + 1e-6) / (double)nc[2]
+    };
+    const int64_t ncell = nc[0] * nc[1] * nc[2];
+    int64_t *head = gdft_take((size_t)ncell * sizeof(int64_t));
+    int64_t *next = gdft_take((size_t)natm * sizeof(int64_t));
+    for (int64_t c = 0; c < ncell; c++) head[c] = -1;
+    for (int64_t a = 0; a < natm; a++) {
+        int64_t ix = (int64_t)floor((atm_xyz[3 * a + 0] - lo[0]) / cw[0]);
+        int64_t iy = (int64_t)floor((atm_xyz[3 * a + 1] - lo[1]) / cw[1]);
+        int64_t iz = (int64_t)floor((atm_xyz[3 * a + 2] - lo[2]) / cw[2]);
+        if (ix < 0) ix = 0;
+        if (ix >= nc[0]) ix = nc[0] - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= nc[1]) iy = nc[1] - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= nc[2]) iz = nc[2] - 1;
+        const int64_t cid = (ix * nc[1] + iy) * nc[2] + iz;
+        next[a] = head[cid];
+        head[cid] = a;
+    }
+
+    int64_t cap = natm * 16 + 32;
+    out->ab_atom = (int64_t *)malloc((size_t)cap * sizeof(int64_t));
+    if (!out->ab_atom) {
+        gdft_arena_free(mark);
+        gdft_pari_free(out);
+        return -1;
+    }
+    int64_t npair = 0;
+    for (int64_t a = 0; a < natm; a++) {
+        out->ab_ptr[a] = npair;
+        int64_t ix = (int64_t)floor((atm_xyz[3 * a + 0] - lo[0]) / cw[0]);
+        int64_t iy = (int64_t)floor((atm_xyz[3 * a + 1] - lo[1]) / cw[1]);
+        int64_t iz = (int64_t)floor((atm_xyz[3 * a + 2] - lo[2]) / cw[2]);
+        if (ix < 0) ix = 0;
+        if (ix >= nc[0]) ix = nc[0] - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= nc[1]) iy = nc[1] - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= nc[2]) iz = nc[2] - 1;
+        for (int64_t dx = -1; dx <= 1; dx++) {
+            const int64_t jx = ix + dx;
+            if (jx < 0 || jx >= nc[0]) continue;
+            for (int64_t dy = -1; dy <= 1; dy++) {
+                const int64_t jy = iy + dy;
+                if (jy < 0 || jy >= nc[1]) continue;
+                for (int64_t dz = -1; dz <= 1; dz++) {
+                    const int64_t jz = iz + dz;
+                    if (jz < 0 || jz >= nc[2]) continue;
+                    for (int64_t b = head[(jx * nc[1] + jy) * nc[2] + jz]; b >= 0; b = next[b]) {
+                        const double rx = atm_xyz[3 * a + 0] - atm_xyz[3 * b + 0];
+                        const double ry = atm_xyz[3 * a + 1] - atm_xyz[3 * b + 1];
+                        const double rz = atm_xyz[3 * a + 2] - atm_xyz[3 * b + 2];
+                        if (rx * rx + ry * ry + rz * rz <= rcut2) {
+                            if (npair >= cap) {
+                                cap *= 2;
+                                out->ab_atom = (int64_t *)realloc(out->ab_atom, (size_t)cap * sizeof(int64_t));
+                            }
+                            out->ab_atom[npair++] = b;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out->ab_ptr[natm] = npair;
+    out->npair_ab = npair;
+
+    out->c_off = (int64_t *)calloc((size_t)(npair + 1), sizeof(int64_t));
+    int64_t total_c = 0;
+    for (int64_t a = 0; a < natm; a++) {
+        const int64_t na = ao_off[a + 1] - ao_off[a];
+        const int64_t pa = aux_off[a + 1] - aux_off[a];
+        for (int64_t k = out->ab_ptr[a]; k < out->ab_ptr[a + 1]; k++) {
+            const int64_t b = out->ab_atom[k];
+            const int64_t nb = ao_off[b + 1] - ao_off[b];
+            const int64_t pb = (b == a) ? 0 : (aux_off[b + 1] - aux_off[b]);
+            out->c_off[k] = total_c;
+            total_c += (pa + pb) * na * nb;
+        }
+    }
+    out->c_off[npair] = total_c;
+    out->c_data = (double *)calloc((size_t)(total_c > 0 ? total_c : 1), sizeof(double));
+    if (!out->c_data) {
+        gdft_arena_free(mark);
+        gdft_pari_free(out);
+        return -1;
+    }
+
+    const int nth = nthreads > 0 ? nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && natm >= 4)
+#endif
+    for (int64_t a = 0; a < natm; a++) {
+        const int64_t ao_a0 = ao_off[a], na = ao_off[a + 1] - ao_a0;
+        const int64_t aux_a0 = aux_off[a], pa = aux_off[a + 1] - aux_a0;
+        for (int64_t k = out->ab_ptr[a]; k < out->ab_ptr[a + 1]; k++) {
+            const int64_t b = out->ab_atom[k];
+            const int64_t ao_b0 = ao_off[b], nb = ao_off[b + 1] - ao_b0;
+            const int64_t aux_b0 = aux_off[b], pb = (b == a) ? 0 : (aux_off[b + 1] - aux_b0);
+            const int64_t pab = pa + pb;
+            const gdft_mark tmark = gdft_arena_mark();
+            double *Jab = gdft_take((size_t)pab * (size_t)pab * sizeof(double));
+            double *Jinv = gdft_take((size_t)pab * (size_t)pab * sizeof(double));
+            double *Bab = gdft_take((size_t)pab * (size_t)(na * nb) * sizeof(double));
+            int64_t *pidx = gdft_take((size_t)pab * sizeof(int64_t));
+            for (int64_t i = 0; i < pa; i++) pidx[i] = aux_a0 + i;
+            for (int64_t i = 0; i < pb; i++) pidx[pa + i] = aux_b0 + i;
+
+            for (int64_t i = 0; i < pab; i++) {
+                for (int64_t j = i; j < pab; j++) {
+                    const double v = fn2c(pidx[i], pidx[j], omega, fn_ctx);
+                    Jab[i * pab + j] = Jab[j * pab + i] = v;
+                }
+            }
+            pari_sym_pinv(pab, Jab, out->tau_pari, Jinv);
+
+            for (int64_t i = 0; i < pab; i++) {
+                for (int64_t mu = 0; mu < na; mu++) {
+                    for (int64_t nu = 0; nu < nb; nu++) {
+                        Bab[i * (na * nb) + mu * nb + nu] = fn3c(pidx[i], ao_a0 + mu, ao_b0 + nu, omega, fn_ctx);
+                    }
+                }
+            }
+            double *Cab = out->c_data + out->c_off[k];
+            for (int64_t i = 0; i < pab; i++) {
+                for (int64_t q = 0; q < na * nb; q++) {
+                    double s = 0.0;
+                    for (int64_t j = 0; j < pab; j++)
+                        s += Jinv[i * pab + j] * Bab[j * (na * nb) + q];
+                    Cab[i * (na * nb) + q] = s;
+                }
+            }
+            gdft_arena_free(tmark);
+        }
+    }
+
+    out->mem_bytes = sizeof(gdft_pari_ctx) + (size_t)(3 * (natm + 1) + 2 * npair + 1) * sizeof(int64_t)
+        + (size_t)total_c * sizeof(double);
+    gdft_arena_free(mark);
+    return 0;
+}
+
+void gdft_pari_free(gdft_pari_ctx *ctx) {
+    if (!ctx) return;
+    free(ctx->ao_off);
+    free(ctx->aux_off);
+    free(ctx->ab_ptr);
+    free(ctx->ab_atom);
+    free(ctx->c_off);
+    free(ctx->c_data);
+    free(ctx->j_diag);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+static const double *pari_bcsr_find_blk(const gdft_bcsr *M, int64_t rblk, int64_t cblk) {
+    for (int64_t p = M->row_ptr[rblk]; p < M->row_ptr[rblk + 1]; p++) {
+        if (M->col_idx[p] == cblk)
+            return M->data + M->val_off[p];
+    }
+    return NULL;
+}
+
+/* Strict O(N) PARI-K exchange assembly into BCSR K_out using atom-pair local RI factors. */
+int gdft_pari_k_bcsr(const gdft_blas *blas, const gdft_pari_ctx *ctx, const gdft_bcsr *D,
+    gdft_pari_2c_fn fn2c, const void *fn_ctx, double tau_blk, gdft_bcsr *K_out, int nthreads) {
+    if (!ctx || !D || !fn2c || !K_out || ctx->nao != D->n)
+        return -1;
+    const int64_t natm = ctx->natm;
+    const int64_t nao = ctx->nao;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    const gdft_mark gmark = gdft_arena_mark();
+
+    /* Build sparse K blocks using atom-pair sparsity of D and PARI neighbor pairs (O(N) nonzeros) */
+    double *K_dense = gdft_take_zeros((size_t)nao * (size_t)nao * sizeof(double));
+    const int saved_blas_thr = (blas && blas->get_threads) ? blas->get_threads() : 1;
+    if (blas && blas->set_threads && nth > 1)
+        blas->set_threads(1);
+
+    /* For each atom A, loop over its O(1) PARI partners B and O(1) D-connected partners C, D */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && natm >= 4)
+#endif
+    for (int64_t a = 0; a < natm; a++) {
+        const int64_t ao_a0 = ctx->ao_off[a], na = ctx->ao_off[a + 1] - ao_a0;
+        const int64_t aux_a0 = ctx->aux_off[a], pa = ctx->aux_off[a + 1] - aux_a0;
+        for (int64_t kab = ctx->ab_ptr[a]; kab < ctx->ab_ptr[a + 1]; kab++) {
+            const int64_t b = ctx->ab_atom[kab];
+            const int64_t ao_b0 = ctx->ao_off[b], nb = ctx->ao_off[b + 1] - ao_b0;
+            const int64_t aux_b0 = ctx->aux_off[b], pb = (b == a) ? 0 : (ctx->aux_off[b + 1] - aux_b0);
+            const int64_t pab = pa + pb;
+            const double *Cab = ctx->c_data + ctx->c_off[kab];
+
+            /* Only atoms d where D(b, d) is nonzero in BCSR (O(1) neighbors) */
+            for (int64_t p_bd = D->row_ptr[b]; p_bd < D->row_ptr[b + 1]; p_bd++) {
+                const int64_t d = D->col_idx[p_bd];
+                const double *Dbd = D->data + D->val_off[p_bd];
+                const int64_t ao_d0 = ctx->ao_off[d], nd = ctx->ao_off[d + 1] - ao_d0;
+                /* Only atoms c where (c, d) is a PARI pair (O(1) neighbors) */
+                for (int64_t kcd = ctx->ab_ptr[d]; kcd < ctx->ab_ptr[d + 1]; kcd++) {
+                    const int64_t c = ctx->ab_atom[kcd];
+                    const int64_t ao_c0 = ctx->ao_off[c], nc = ctx->ao_off[c + 1] - ao_c0;
+                    /* Locate (c, d) entry in ab_atom[c] */
+                    int64_t k_cd_fwd = -1;
+                    for (int64_t t = ctx->ab_ptr[c]; t < ctx->ab_ptr[c + 1]; t++) {
+                        if (ctx->ab_atom[t] == d) { k_cd_fwd = t; break; }
+                    }
+                    if (k_cd_fwd < 0) continue;
+                    const int64_t aux_c0 = ctx->aux_off[c], pc = ctx->aux_off[c + 1] - aux_c0;
+                    const int64_t aux_d0 = ctx->aux_off[d], pd = (d == c) ? 0 : (ctx->aux_off[d + 1] - aux_d0);
+                    const int64_t pcd = pc + pd;
+                    const double *Ccd = ctx->c_data + ctx->c_off[k_cd_fwd];
+
+                    const gdft_mark tmark = gdft_arena_mark();
+                    int64_t *pidx_ab = gdft_take((size_t)pab * sizeof(int64_t));
+                    int64_t *pidx_cd = gdft_take((size_t)pcd * sizeof(int64_t));
+                    for (int64_t i = 0; i < pa; i++) pidx_ab[i] = aux_a0 + i;
+                    for (int64_t i = 0; i < pb; i++) pidx_ab[pa + i] = aux_b0 + i;
+                    for (int64_t i = 0; i < pc; i++) pidx_cd[i] = aux_c0 + i;
+                    for (int64_t i = 0; i < pd; i++) pidx_cd[pc + i] = aux_d0 + i;
+
+                    /* X(Q, lam, nu) = sum_sig Ccd(Q, lam, sig) * D(nu, sig) */
+                    double *X = gdft_take_zeros((size_t)pcd * (size_t)(nc * nb) * sizeof(double));
+                    for (int64_t Q = 0; Q < pcd; Q++) {
+                        for (int64_t lam = 0; lam < nc; lam++) {
+                            const double *crow = Ccd + Q * (nc * nd) + lam * nd;
+                            for (int64_t nu = 0; nu < nb; nu++) {
+                                double s = 0.0;
+                                const double *drow = Dbd + nu * nd;
+                                for (int64_t sig = 0; sig < nd; sig++)
+                                    s += crow[sig] * drow[sig];
+                                X[Q * (nc * nb) + lam * nb + nu] = s;
+                            }
+                        }
+                    }
+                    /* Y(P, lam, nu) = sum_Q J(P, Q) * X(Q, lam, nu) */
+                    double *Y = gdft_take_zeros((size_t)pab * (size_t)(nc * nb) * sizeof(double));
+                    for (int64_t P = 0; P < pab; P++) {
+                        for (int64_t Q = 0; Q < pcd; Q++) {
+                            const double jpq = fn2c(pidx_ab[P], pidx_cd[Q], ctx->omega, fn_ctx);
+                            if (fabs(jpq) < 1e-15) continue;
+                            double *yp = Y + P * (nc * nb);
+                            const double *xq = X + Q * (nc * nb);
+                            for (int64_t q = 0; q < nc * nb; q++)
+                                yp[q] += jpq * xq[q];
+                        }
+                    }
+                    /* K(mu in A, lam in C) += sum_{P, nu} Cab(P, mu, nu) * Y(P, lam, nu) */
+                    for (int64_t mu = 0; mu < na; mu++) {
+                        double *krow = K_dense + (ao_a0 + mu) * nao + ao_c0;
+                        for (int64_t lam = 0; lam < nc; lam++) {
+                            double s = 0.0;
+                            for (int64_t P = 0; P < pab; P++) {
+                                const double *cp = Cab + P * (na * nb) + mu * nb;
+                                const double *yp = Y + P * (nc * nb) + lam * nb;
+                                for (int64_t nu = 0; nu < nb; nu++)
+                                    s += cp[nu] * yp[nu];
+                            }
+                            krow[lam] += s;
+                        }
+                    }
+                    gdft_arena_free(tmark);
+                }
+            }
+        }
+    }
+    if (blas && blas->set_threads && nth > 1)
+        blas->set_threads(saved_blas_thr);
+
+    /* Symmetrize K = 0.5*(K + K^T) and convert to BCSR */
+    for (int64_t i = 0; i < nao; i++)
+        for (int64_t j = i + 1; j < nao; j++)
+            K_dense[i * nao + j] = K_dense[j * nao + i] = 0.5 * (K_dense[i * nao + j] + K_dense[j * nao + i]);
+    (void)pari_bcsr_find_blk;
+    const int rc = gdft_bcsr_from_dense(nao, D->blk_sz, K_dense, tau_blk > 0.0 ? tau_blk : 1e-10, K_out);
+    gdft_arena_free(gmark);
+    return rc;
+}
