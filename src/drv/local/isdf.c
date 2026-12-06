@@ -10,9 +10,13 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static void isdf_cvt_cluster(int64_t npt, const double *pts, const double *wgt,
-    int64_t n_ip, int max_iter, double *centroids) {
+    int64_t n_ip, int max_iter, int nth, double *centroids) {
+    if (nth < 1) nth = 1;
     const gdft_mark mark = gdft_arena_mark();
     int64_t *assign = gdft_take((size_t)npt * sizeof(int64_t));
     double *min_d2 = gdft_take((size_t)npt * sizeof(double));
@@ -55,6 +59,9 @@ static void isdf_cvt_cluster(int64_t npt, const double *pts, const double *wgt,
         centroids[k * 3 + 0] = cx;
         centroids[k * 3 + 1] = cy;
         centroids[k * 3 + 2] = cz;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (npt >= 2048 && nth > 1)
+#endif
         for (int64_t g = 0; g < npt; g++) {
             const double dx = pts[g * 3 + 0] - cx;
             const double dy = pts[g * 3 + 1] - cy;
@@ -98,6 +105,9 @@ static void isdf_cvt_cluster(int64_t npt, const double *pts, const double *wgt,
         }
         if (max_move2 < 1e-8)
             break;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (npt >= 1024 && nth > 1)
+#endif
         for (int64_t g = 0; g < npt; g++) {
             const double px = pts[g * 3 + 0], py = pts[g * 3 + 1], pz = pts[g * 3 + 2];
             int64_t best_k = assign[g];
@@ -131,19 +141,19 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
 
     gdft_grid grid;
-    gdft_grid_init_lvl(&grid, m, 1, 0, nth);
+    gdft_grid_init_lvl(&grid, m, 2, 0, nth);
     const int64_t npt = grid.npt;
     if (npt <= 0) {
         gdft_grid_free(&grid);
         return -1;
     }
 
-    int64_t n_ip = (opts && opts->n_ip > 0) ? opts->n_ip : (8 * n_act_mo);
+    int64_t n_ip = (opts && opts->n_ip > 0) ? opts->n_ip : (10 * n_act_mo);
     if (n_ip > npt)
         n_ip = npt;
     if (n_ip < n_act_mo)
         n_ip = n_act_mo < npt ? n_act_mo : npt;
-    const int max_iter = (opts && opts->max_iter > 0) ? opts->max_iter : 16;
+    const int max_iter = (opts && opts->max_iter > 0) ? opts->max_iter : 24;
 
     const gdft_mark mark = gdft_arena_mark();
     double *wgt = gdft_take_zeros((size_t)npt * sizeof(double));
@@ -189,7 +199,7 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
         return -1;
     }
 
-    isdf_cvt_cluster(npt, grid.pts, wgt, n_ip, max_iter, ctx->pts);
+    isdf_cvt_cluster(npt, grid.pts, wgt, n_ip, max_iter, nth, ctx->pts);
     gdft_grid_free(&grid);
 
     /* Evaluate AO basis exactly at converged CVT centroids -> x_ao(n, n_ip) */
@@ -234,8 +244,8 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
         return -1;
     }
     const double emax = evals[n_ip - 1] > 0.0 ? evals[n_ip - 1] : 1.0;
-    const double rtol = (opts && opts->tol > 0.0) ? opts->tol : 1.0e-13;
-    const double cut = emax * (rtol < 1.0e-12 ? rtol : 1.0e-12);
+    const double rtol = (opts && opts->tol > 0.0) ? opts->tol : 1.0e-14;
+    const double cut = emax * (rtol < 1.0e-13 ? rtol : 1.0e-13);
     double *m_inv = gdft_take_zeros((size_t)(n_ip * n_ip) * sizeof(double));
     double *v_scaled = gdft_take((size_t)(n_ip * n_ip) * sizeof(double));
     for (int64_t k = 0; k < n_ip; k++) {
@@ -249,16 +259,26 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
 
     /* Form RHS eta(n_ip, nfit): eta(k, P) = x_proj(:, k)^T B^P x_proj(:, k) (ZERO bpq[nfit * m^2]!) */
     double *eta = gdft_take((size_t)(n_ip * nfit) * sizeof(double));
-    double *bx = gdft_take((size_t)(n * n_ip) * sizeof(double));
-    for (int64_t p = 0; p < nfit; p++) {
-        const double *bp = w->dfb + p * n * n;
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n_ip, n, 1.0, bp, n, x_proj, n_ip, 0.0, bx, n_ip);
-        for (int64_t k = 0; k < n_ip; k++) {
-            double s = 0.0;
-            for (int64_t mu = 0; mu < n; mu++)
-                s += x_proj[mu * n_ip + k] * bx[mu * n_ip + k];
-            eta[k * nfit + p] = s;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nfit >= 8 && nth > 1)
+#endif
+    {
+        const gdft_mark tmark = gdft_arena_mark();
+        double *bx = gdft_take((size_t)(n * n_ip) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t p = 0; p < nfit; p++) {
+            const double *bp = w->dfb + p * n * n;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n_ip, n, 1.0, bp, n, x_proj, n_ip, 0.0, bx, n_ip);
+            for (int64_t k = 0; k < n_ip; k++) {
+                double s = 0.0;
+                for (int64_t mu = 0; mu < n; mu++)
+                    s += x_proj[mu * n_ip + k] * bx[mu * n_ip + k];
+                eta[k * nfit + p] = s;
+            }
         }
+        gdft_arena_free(tmark);
     }
 
     /* Least-squares fitting coefficients zeta(n_ip, nfit) = M^+ * eta, then Z = zeta * zeta^T */

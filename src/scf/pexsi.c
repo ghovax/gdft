@@ -5,6 +5,9 @@
 #include <complex.h>
 #include <math.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static void dense_gershgorin(int64_t n, const double *H, double *emin_out, double *emax_out) {
     double emin = 1e300, emax = -1e300;
@@ -232,35 +235,36 @@ static int complex_inv(int64_t n, double _Complex *A, double _Complex *invA, int
  *   = -(1 / pi) * Im [ sum_{l=1}^{P} w_l * f_FD(z_l; mu, beta) * (z_l S - H)^{-1} ]
  * where z_l lies on a smooth semicircle contour around [emin - pad, mu] with Matsubara residue
  * handling for poles inside the contour (exact Cauchy residue theorem!). */
+typedef struct {
+    double _Complex z;
+    double _Complex wt;
+    int is_matsubara;
+} pexsi_pole;
+
 static int pexsi_eval_mu(int64_t n, const double *H, const double *S, double emin, double mu, double beta,
     int n_poles, double *P_out, double *ne_out, double _Complex *A_buf, double _Complex *inv_buf, int64_t *piv) {
+    (void)A_buf;
+    (void)inv_buf;
+    (void)piv;
     const double pi = 3.14159265358979323846;
     const size_t nn = (size_t)(n * n);
-    /* Exact upper half-rectangle contour:
-     * Seg 1 (right vertical): x = xr, y in [0, H] upward (dz = +i dy)
-     * Seg 2 (top horizontal): y = H,  x in [xr, xl] leftward (dz = -dx)
-     * Seg 3 (left vertical):  x = xl, y in [H, 0] downward (dz = -i dy)
-     * Choose H = 2 * m_enc * pi / beta so NO Matsubara pole (2m+1)*pi/beta lies near the contour! */
     const double xr = mu + 34.0 / beta;
     const double xl = emin - 2.0;
     const int m_enc = 4;
     const double Hy = (2.0 * (double)m_enc) * pi / beta;
 
-    double x_gl[64], w_gl[64];
     int np = n_poles / 2;
     if (np < 16) np = 16;
     if (np > 48) np = 48;
-    gauss_legendre(np, x_gl, w_gl);
 
-    memset(P_out, 0, nn * sizeof(double));
-
-    /* Helper macro to add one contour node (zl, dz_wt) */
+    pexsi_pole poles[256];
+    int n_tot = 0;
     const double xm = (mu - 34.0 / beta > xl) ? (mu - 34.0 / beta) : 0.5 * (xl + mu);
     for (int seg = 0; seg < 5; seg++) {
         const int nseg = (seg == 1 || seg == 2) ? np : (np / 2 > 12 ? np / 2 : 12);
         double xs[64], ws[64];
         gauss_legendre(nseg, xs, ws);
-        for (int l = 0; l < nseg; l++) {
+        for (int l = 0; l < nseg && n_tot < 252; l++) {
             const double t = 0.5 * (xs[l] + 1.0);
             const double dt = 0.5 * ws[l];
             double _Complex zl, dz;
@@ -268,15 +272,12 @@ static int pexsi_eval_mu(int64_t n, const double *H, const double *S, double emi
                 zl = xr + I * (t * Hy);
                 dz = I * (dt * Hy);
             } else if (seg == 1) {
-                /* Right half of Fermi window [xr, mu]: GL clusters densely at x=mu! */
                 zl = (xr + t * (mu - xr)) + I * Hy;
                 dz = (mu - xr) * dt;
             } else if (seg == 2) {
-                /* Left half of Fermi window [mu, xm]: GL clusters densely at x=mu! */
                 zl = (mu + t * (xm - mu)) + I * Hy;
                 dz = (xm - mu) * dt;
             } else if (seg == 3) {
-                /* Flat plateau [xm, xl] where f_FD == 1 */
                 zl = (xm + t * (xl - xm)) + I * Hy;
                 dz = (xl - xm) * dt;
             } else {
@@ -285,28 +286,75 @@ static int pexsi_eval_mu(int64_t n, const double *H, const double *S, double emi
             }
             const double _Complex arg = beta * (zl - mu);
             const double _Complex fl = (creal(arg) > 50.0) ? 0.0 : ((creal(arg) < -50.0) ? 1.0 : (1.0 / (1.0 + cexp(arg))));
-            const double _Complex wt = (1.0 / pi) * fl * dz;
-            for (size_t q = 0; q < nn; q++)
-                A_buf[q] = zl * S[q] - H[q];
-            if (complex_inv(n, A_buf, inv_buf, piv) != 0)
-                return -1;
-            for (size_t q = 0; q < nn; q++)
-                P_out[q] += cimag(wt * inv_buf[q]);
+            poles[n_tot].z = zl;
+            poles[n_tot].wt = (1.0 / pi) * fl * dz;
+            poles[n_tot].is_matsubara = 0;
+            n_tot++;
         }
     }
-
-    /* Exact Matsubara residue subtraction for the m_enc poles inside [xl, xr] x [-Hy, Hy] */
-    for (int m = 0; m < m_enc; m++) {
+    for (int m = 0; m < m_enc && n_tot < 256; m++) {
         const double ym = (2.0 * (double)m + 1.0) * pi / beta;
-        const double _Complex zm = mu + I * ym;
-        for (size_t q = 0; q < nn; q++)
-            A_buf[q] = zm * S[q] - H[q];
-        if (complex_inv(n, A_buf, inv_buf, piv) != 0)
-            return -1;
-        const double fac = 2.0 / beta;
-        for (size_t q = 0; q < nn; q++)
-            P_out[q] += fac * creal(inv_buf[q]);
+        poles[n_tot].z = mu + I * ym;
+        poles[n_tot].wt = 2.0 / beta;
+        poles[n_tot].is_matsubara = 1;
+        n_tot++;
     }
+
+    int nth = 1;
+#ifdef _OPENMP
+    nth = omp_get_max_threads();
+    if (nth < 1) nth = 1;
+    if (nth > n_tot) nth = n_tot;
+#endif
+    const gdft_mark pmark = gdft_arena_mark();
+    double *P_thr = gdft_take_zeros((size_t)nth * nn * sizeof(double));
+    int err_flag = 0;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) reduction(| : err_flag)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const gdft_mark tmark = gdft_arena_mark();
+        double _Complex *Al = gdft_take(nn * sizeof(double _Complex));
+        double _Complex *Il = gdft_take(nn * sizeof(double _Complex));
+        int64_t *pl = gdft_take((size_t)n * sizeof(int64_t));
+        double *Ploc = P_thr + (size_t)tid * nn;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int p = 0; p < n_tot; p++) {
+            if (err_flag) continue;
+            const double _Complex zp = poles[p].z;
+            const double _Complex wp = poles[p].wt;
+            for (size_t q = 0; q < nn; q++)
+                Al[q] = zp * S[q] - H[q];
+            if (complex_inv(n, Al, Il, pl) != 0) {
+                err_flag = 1;
+                continue;
+            }
+            if (poles[p].is_matsubara) {
+                const double fac = creal(wp);
+                for (size_t q = 0; q < nn; q++)
+                    Ploc[q] += fac * creal(Il[q]);
+            } else {
+                for (size_t q = 0; q < nn; q++)
+                    Ploc[q] += cimag(wp * Il[q]);
+            }
+        }
+        gdft_arena_free(tmark);
+    }
+    memset(P_out, 0, nn * sizeof(double));
+    for (int t = 0; t < nth; t++) {
+        const double *Ploc = P_thr + (size_t)t * nn;
+        for (size_t q = 0; q < nn; q++)
+            P_out[q] += Ploc[q];
+    }
+    gdft_arena_free(pmark);
+    if (err_flag)
+        return -1;
 
     double ne = 0.0;
     for (int64_t i = 0; i < n; i++) {
