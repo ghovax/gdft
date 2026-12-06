@@ -399,7 +399,13 @@ int gdft_xc_fxc(int kind, double wt, int64_t np, const double *restrict rho, con
         return -1;
     GDFT_SPAN_FN("xc");
     const fxc_t io = { rho, sigma, v0, h0, rr, rs, ss, stride };
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nchunk = (np + FXC_CHUNK - 1) / FXC_CHUNK;
+    int tuse = nthreads > 1 ? nthreads : 1;
+    if (nchunk < 2)
+        tuse = 1;
+    else if (tuse > (int)nchunk)
+        tuse = (int)nchunk;
+#pragma omp parallel num_threads(tuse) if (tuse > 1)
     {
         GDFT_SPAN_WORK("xc");
 #pragma omp for schedule(static) nowait

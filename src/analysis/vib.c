@@ -125,8 +125,10 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const double *masses, const 
         root[a * 3 + 2] = r;
     }
     for (int64_t i = 0; i < ncoord; i++) {
-        for (int64_t j = 0; j < ncoord; j++) {
-            wtd[i * ncoord + j] = (double)hess[i * ncoord + j] / (root[i] * root[j]);
+        for (int64_t j = 0; j <= i; j++) {
+            const double sym = 0.5 * ((double)hess[i * ncoord + j] + (double)hess[j * ncoord + i]) / (root[i] * root[j]);
+            wtd[i * ncoord + j] = sym;
+            wtd[j * ncoord + i] = sym;
         }
     }
 
