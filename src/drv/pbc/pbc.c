@@ -515,6 +515,188 @@ static int pbc_rsdf_lr_3d_init(const gdft_mol *m, int nr, int64_t n, const doubl
     return 0;
 }
 
+static void pbc_fft3d(int nx, int ny, int nz, double *re, double *im, int inverse, int nthreads);
+
+/* Type-1/Type-2 FINUFFT Hockney-Eastwood long-range Coulomb J_LR[D] for smooth erf(omega_rs*r)/r:
+ * 1) Evaluate exact electron density rho(r_g) on supercell Becke grid (resolves all Gaussian cusps).
+ * 2) Type-1 B-spline/trilinear spread of q_g = w_g * rho(r_g) onto padded 3D FFT box (O(N_g)).
+ * 3) 3D FFT convolution with exact smooth erf(omega_rs*r)/r Green's function (O(N_fft log N_fft)).
+ * 4) Type-2 gather of V_LR(r_g) back to Becke points and contract J_LR via gdft_xc_integrate. */
+static int pbc_nufft_j_lr_ao(const gdft_blas *bl, const gdft_mol *msup, double omega_rs,
+    const double *D_sup, int nthreads, double *J_lr_out) {
+    if (!bl || !msup || !D_sup || !J_lr_out || omega_rs <= 0.0)
+        return -1;
+    gdft_grid g;
+    memset(&g, 0, sizeof(g));
+    gdft_grid_init_lvl(&g, msup, 0, 0, nthreads);
+    const int64_t npt = g.xc_grid.blks[g.xc_grid.nblk];
+    if (npt <= 0) {
+        gdft_grid_free(&g);
+        return -1;
+    }
+
+    const int ng = 24, npad = 64; /* 24^3 active grid, 64^3 zero-padded FFT box (power of 2) */
+    const size_t nfft = (size_t)npad * npad * npad;
+    double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+    const double *pts = g.xc_grid.pts;
+    const double *wts = g.xc_grid.wts;
+    for (int a = 0; a < msup->natm; a++) {
+        for (int d = 0; d < 3; d++) {
+            const double c = msup->xyz_d[3 * a + d];
+            if (c < lo[d]) lo[d] = c;
+            if (c > hi[d]) hi[d] = c;
+        }
+    }
+    const double pad = 5.0;
+    double h[3], inv_h[3];
+    for (int d = 0; d < 3; d++) {
+        lo[d] -= pad;
+        hi[d] += pad;
+        h[d] = (hi[d] - lo[d]) / (double)(ng - 1);
+        inv_h[d] = 1.0 / h[d];
+    }
+
+    const gdft_mark mk = gdft_arena_mark();
+    double *r_fld = gdft_take_zeros((size_t)(5 * npt) * sizeof(double));
+    double *v_fld = gdft_take_zeros((size_t)(5 * npt) * sizeof(double));
+    double *rho_re = gdft_take_zeros(nfft * sizeof(double));
+    double *rho_im = gdft_take_zeros(nfft * sizeof(double));
+    double *ker_re = gdft_take_zeros(nfft * sizeof(double));
+    double *ker_im = gdft_take_zeros(nfft * sizeof(double));
+    if (!r_fld || !v_fld || !rho_re || !rho_im || !ker_re || !ker_im) {
+        gdft_arena_free(mk);
+        gdft_grid_free(&g);
+        return -1;
+    }
+    if (gdft_xc_dens(&msup->xc_basis, &g.xc_grid, bl, 1, 0, D_sup, nthreads, r_fld) != 0) {
+        gdft_arena_free(mk);
+        gdft_grid_free(&g);
+        return -1;
+    }
+    /* Type-1 NUFFT spreading (cubic B-spline / 4-point stencil, exact for polynomials up to degree 3) */
+    for (int64_t p = 0; p < npt; p++) {
+        const double qp = r_fld[p] * wts[p];
+        if (fabs(qp) < 1e-16) continue;
+        const double fx = (pts[3 * p + 0] - lo[0]) * inv_h[0];
+        const double fy = (pts[3 * p + 1] - lo[1]) * inv_h[1];
+        const double fz = (pts[3 * p + 2] - lo[2]) * inv_h[2];
+        const int ix0 = (int)floor(fx), iy0 = (int)floor(fy), iz0 = (int)floor(fz);
+        if (ix0 < 1 || ix0 >= ng - 2 || iy0 < 1 || iy0 >= ng - 2 || iz0 < 1 || iz0 >= ng - 2) continue;
+        const double tx = fx - (double)ix0, ty = fy - (double)iy0, tz = fz - (double)iz0;
+        const double wx[4] = {
+            (1.0 - tx) * (1.0 - tx) * (1.0 - tx) / 6.0,
+            (3.0 * tx * tx * tx - 6.0 * tx * tx + 4.0) / 6.0,
+            (-3.0 * tx * tx * tx + 3.0 * tx * tx + 3.0 * tx + 1.0) / 6.0,
+            tx * tx * tx / 6.0
+        };
+        const double wy[4] = {
+            (1.0 - ty) * (1.0 - ty) * (1.0 - ty) / 6.0,
+            (3.0 * ty * ty * ty - 6.0 * ty * ty + 4.0) / 6.0,
+            (-3.0 * ty * ty * ty + 3.0 * ty * ty + 3.0 * ty + 1.0) / 6.0,
+            ty * ty * ty / 6.0
+        };
+        const double wz[4] = {
+            (1.0 - tz) * (1.0 - tz) * (1.0 - tz) / 6.0,
+            (3.0 * tz * tz * tz - 6.0 * tz * tz + 4.0) / 6.0,
+            (-3.0 * tz * tz * tz + 3.0 * tz * tz + 3.0 * tz + 1.0) / 6.0,
+            tz * tz * tz / 6.0
+        };
+        for (int a = 0; a < 4; a++) {
+            const size_t bx = (size_t)(ix0 - 1 + a) * npad;
+            const double qa = qp * wx[a];
+            for (int b = 0; b < 4; b++) {
+                const size_t bxy = (bx + (size_t)(iy0 - 1 + b)) * npad;
+                const double qab = qa * wy[b];
+                for (int c = 0; c < 4; c++)
+                    rho_re[bxy + (size_t)(iz0 - 1 + c)] += qab * wz[c];
+            }
+        }
+    }
+    /* Exact smooth erf(omega_rs * r)/r Green's function on minimum-image padded box */
+    const double g0 = 2.0 * omega_rs / sqrt(M_PI);
+    for (int ix = 0; ix < npad; ix++) {
+        const int kx = (ix <= npad / 2) ? ix : (ix - npad);
+        const double dx = (double)kx * h[0];
+        for (int iy = 0; iy < npad; iy++) {
+            const int ky = (iy <= npad / 2) ? iy : (iy - npad);
+            const double dy = (double)ky * h[1];
+            for (int iz = 0; iz < npad; iz++) {
+                const int kz = (iz <= npad / 2) ? iz : (iz - npad);
+                const double dz = (double)kz * h[2];
+                const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                ker_re[((size_t)ix * npad + iy) * npad + iz] = (r > 1e-12) ? (erf(omega_rs * r) / r) : g0;
+            }
+        }
+    }
+    pbc_fft3d(npad, npad, npad, rho_re, rho_im, 0, nthreads);
+    pbc_fft3d(npad, npad, npad, ker_re, ker_im, 0, nthreads);
+    /* Deconvolve cubic B-spline window |B_4(k)|^2 in Fourier space so spread+gather is exact */
+    double bfac[64];
+    for (int k = 0; k < npad; k++) {
+        const int kk = (k <= npad / 2) ? k : (k - npad);
+        const double th = 2.0 * M_PI * (double)kk / (double)npad;
+        const double s = (fabs(th) > 1e-12) ? (sin(0.5 * th) / (0.5 * th)) : 1.0;
+        const double b4 = s * s * s * s;
+        bfac[k] = (b4 > 1e-2) ? (1.0 / (b4 * b4)) : 0.0;
+    }
+    for (int ix = 0; ix < npad; ix++) {
+        for (int iy = 0; iy < npad; iy++) {
+            const double bxy = bfac[ix] * bfac[iy];
+            for (int iz = 0; iz < npad; iz++) {
+                const size_t idx = ((size_t)ix * npad + iy) * npad + iz;
+                const double deconv = bxy * bfac[iz];
+                const double rr = rho_re[idx], ri = rho_im[idx];
+                const double kr = ker_re[idx] * deconv, ki = ker_im[idx] * deconv;
+                rho_re[idx] = rr * kr - ri * ki;
+                rho_im[idx] = rr * ki + ri * kr;
+            }
+        }
+    }
+    pbc_fft3d(npad, npad, npad, rho_re, rho_im, 1, nthreads);
+    /* Type-2 NUFFT gather of V_LR(r_g) back to Becke grid points */
+    for (int64_t p = 0; p < npt; p++) {
+        const double fx = (pts[3 * p + 0] - lo[0]) * inv_h[0];
+        const double fy = (pts[3 * p + 1] - lo[1]) * inv_h[1];
+        const double fz = (pts[3 * p + 2] - lo[2]) * inv_h[2];
+        const int ix0 = (int)floor(fx), iy0 = (int)floor(fy), iz0 = (int)floor(fz);
+        if (ix0 < 1 || ix0 >= ng - 2 || iy0 < 1 || iy0 >= ng - 2 || iz0 < 1 || iz0 >= ng - 2) continue;
+        const double tx = fx - (double)ix0, ty = fy - (double)iy0, tz = fz - (double)iz0;
+        const double wx[4] = {
+            (1.0 - tx) * (1.0 - tx) * (1.0 - tx) / 6.0,
+            (3.0 * tx * tx * tx - 6.0 * tx * tx + 4.0) / 6.0,
+            (-3.0 * tx * tx * tx + 3.0 * tx * tx + 3.0 * tx + 1.0) / 6.0,
+            tx * tx * tx / 6.0
+        };
+        const double wy[4] = {
+            (1.0 - ty) * (1.0 - ty) * (1.0 - ty) / 6.0,
+            (3.0 * ty * ty * ty - 6.0 * ty * ty + 4.0) / 6.0,
+            (-3.0 * ty * ty * ty + 3.0 * ty * ty + 3.0 * ty + 1.0) / 6.0,
+            ty * ty * ty / 6.0
+        };
+        const double wz[4] = {
+            (1.0 - tz) * (1.0 - tz) * (1.0 - tz) / 6.0,
+            (3.0 * tz * tz * tz - 6.0 * tz * tz + 4.0) / 6.0,
+            (-3.0 * tz * tz * tz + 3.0 * tz * tz + 3.0 * tz + 1.0) / 6.0,
+            tz * tz * tz / 6.0
+        };
+        double vp = 0.0;
+        for (int a = 0; a < 4; a++) {
+            const size_t bx = (size_t)(ix0 - 1 + a) * npad;
+            for (int b = 0; b < 4; b++) {
+                const size_t bxy = (bx + (size_t)(iy0 - 1 + b)) * npad;
+                const double wab = wx[a] * wy[b];
+                for (int c = 0; c < 4; c++)
+                    vp += wab * wz[c] * rho_re[bxy + (size_t)(iz0 - 1 + c)];
+            }
+        }
+        v_fld[p] = vp;
+    }
+    const int st = gdft_xc_integrate(&msup->xc_basis, &g.xc_grid, bl, 1, 0, v_fld, nthreads, J_lr_out);
+    gdft_arena_free(mk);
+    gdft_grid_free(&g);
+    return st;
+}
+
 static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_out, int *iters_out, double *grad_out, double *stress_out) {
     const int natm = job->natm, n_tv = job->n_tv;
     if (natm <= 0 || n_tv < 1 || n_tv > 3)
@@ -795,6 +977,11 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     double e_tot = 0.0, e_prev = 0.0;
     const double hyb = fs.hyb_x;
     int it = 0;
+    const char *env_ace_cfg = getenv("GDFT_PBC_ACE");
+    const int use_ace = (hyb != 0.0) && (nsup >= 64 || (env_ace_cfg && env_ace_cfg[0] == '1'));
+    double *xi_ace = use_ace ? calloc((size_t)(nsup * nsup), sizeof(double)) : NULL;
+    int64_t ace_npos = 0;
+    int ace_valid = 0, ace_skip = 0;
     for (it = 1; it <= PBC_MAXIT; it++) {
         memcpy(D_prev_R, D_R, (size_t)nrnn * sizeof(double));
         memset(D_R, 0, (size_t)nrnn * sizeof(double));
@@ -841,14 +1028,8 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
             gdft_df_coul(bl, dfb_sr, &df_sr.mf, nsup, df_sr.pack, D_sup, 1, NULL, JK_sup, nth);
             const char *env_nu = getenv("GDFT_PBC_NUFFT");
             if ((nsup >= 256 || (env_nu && env_nu[0] == '1')) && n_tv == 3) {
-                gdft_pbc_nufft nu;
-                double e_nu = 0.0;
-                if (gdft_pbc_nufft_init(job->tv, 0.25, 16, 16, 16, &nu) == 0
-                    && gdft_pbc_nufft_j_lr(&nu, natm, nsup, xyz_uc, D_sup, NULL, 1, nth, J_lr_sup, NULL, &e_nu) == 0) {
-                    /* NUFFT O(N log N) long-range Coulomb active */
-                } else {
+                if (pbc_nufft_j_lr_ao(bl, &msup, omega_rs, D_sup, nth, J_lr_sup) != 0)
                     gdft_df_coul(bl, dfb_lr, &df_lr.mf, nsup, df_lr.pack, D_sup, 1, NULL, J_lr_sup, nth);
-                }
             } else {
                 gdft_df_coul(bl, dfb_lr, &df_lr.mf, nsup, df_lr.pack, D_sup, 1, NULL, J_lr_sup, nth);
             }
@@ -921,24 +1102,32 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                             for (int64_t i = 0; i < nsup; i++)
                                 for (int64_t k = 0; k < npos; k++)
                                     occ_c[i * npos + k] = occ_sup[i * nsup + k];
-                            if (use_rsdf) {
-                                gdft_df_ex_f(bl, df_sr.nfit, nsup, npos, dfb_sr, occ_c, 32, nth, JK_sup + nsup * nsup);
-                                gdft_df_ex_f(bl, df_lr.nfit, nsup, npos, dfb_lr, occ_c, 32, nth, K_lr_sup);
-                                for (int64_t i = 0; i < nsup * nsup; i++)
-                                    JK_sup[nsup * nsup + i] += K_lr_sup[i];
+                            const int ace_reuse = (use_ace && xi_ace && ace_valid && ace_npos == npos && ace_skip < 2 && it > 0);
+                            if (ace_reuse) {
+                                /* Inner ACE-K step: apply low-rank K_ACE = Xi * Xi^T in O(N^2 N_occ), skipping DF-K */
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nsup, nsup, ace_npos, 1.0, xi_ace, ace_npos, xi_ace, ace_npos, 0.0, JK_sup + nsup * nsup, nsup);
+                                ace_skip++;
                             } else {
-                                gdft_df_ex_f(bl, df_full.nfit, nsup, npos, dfb_full, occ_c, 32, nth, JK_sup + nsup * nsup);
-                            }
-                            const char *env_ace = getenv("GDFT_PBC_ACE");
-                            if ((nsup >= 64 || (env_ace && env_ace[0] == '1')) && npos > 0 && npos <= nsup) {
-                                double *w_ace = malloc((size_t)(nsup * npos) * sizeof(double));
-                                double *xi_ace = malloc((size_t)(nsup * npos) * sizeof(double));
-                                if (w_ace && xi_ace) {
-                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsup, npos, nsup, -1.0, JK_sup + nsup * nsup, nsup, occ_c, npos, 0.0, w_ace, npos);
-                                    (void)gdft_pbc_ace_k_build(bl, nsup, npos, 1, occ_c, NULL, w_ace, NULL, nth, xi_ace, NULL);
+                                if (use_rsdf) {
+                                    gdft_df_ex_f(bl, df_sr.nfit, nsup, npos, dfb_sr, occ_c, 32, nth, JK_sup + nsup * nsup);
+                                    gdft_df_ex_f(bl, df_lr.nfit, nsup, npos, dfb_lr, occ_c, 32, nth, K_lr_sup);
+                                    for (int64_t i = 0; i < nsup * nsup; i++)
+                                        JK_sup[nsup * nsup + i] += K_lr_sup[i];
+                                } else {
+                                    gdft_df_ex_f(bl, df_full.nfit, nsup, npos, dfb_full, occ_c, 32, nth, JK_sup + nsup * nsup);
                                 }
-                                free(w_ace);
-                                free(xi_ace);
+                                if (use_ace && xi_ace && npos > 0 && npos <= nsup) {
+                                    double *w_ace = malloc((size_t)(nsup * npos) * sizeof(double));
+                                    if (w_ace) {
+                                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsup, npos, nsup, -1.0, JK_sup + nsup * nsup, nsup, occ_c, npos, 0.0, w_ace, npos);
+                                        if (gdft_pbc_ace_k_build(bl, nsup, npos, 1, occ_c, NULL, w_ace, NULL, nth, xi_ace, NULL) == 0) {
+                                            ace_npos = npos;
+                                            ace_valid = 1;
+                                            ace_skip = 0;
+                                        }
+                                        free(w_ace);
+                                    }
+                                }
                             }
                             free(occ_c);
                         }
@@ -1218,6 +1407,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         free(f_hist[h]), free(e_hist[h]);
     free(sa), free(sb), free(fa), free(fb), free(da), free(db), free(eps);
     free(gvecs), free(vg_lr);
+    free(xi_ace);
     if (use_rsdf)
         gdft_dfit_free(&df_sr), gdft_dfit_free(&df_lr);
     else

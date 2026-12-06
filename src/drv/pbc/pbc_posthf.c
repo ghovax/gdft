@@ -153,13 +153,15 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
                 kpts[3 * ik + 2] = f1 * bvec[2] + f2 * bvec[5] + f3 * bvec[8];
             }
 
-    /* Build periodic k-ISDF interpolation vectors for large cells/meshes (O(N^2 * N_k log N_k)) */
+    /* Build periodic k-ISDF context for IBZ symmetry folding and rank-compressed MO 3-center factors */
+    gdft_pbc_isdf isdf_ctx;
+    memset(&isdf_ctx, 0, sizeof(isdf_ctx));
+    int has_isdf = 0;
     {
         const char *env_isdf = getenv("GDFT_PBC_ISDF");
         if (job->n_tv == 3 && (n >= 64 || nk >= 27 || (env_isdf && env_isdf[0] == '1'))) {
-            gdft_pbc_isdf isdf_ctx;
             if (gdft_pbc_isdf_build(bl, m.natm, n, m.xyz_d, job->tv, nk1, nk2, nk3, n * 4, 1e-6, nth, &isdf_ctx) == 0)
-                gdft_pbc_isdf_free(&isdf_ctx);
+                has_isdf = 1;
         }
     }
     /* Construct Gamma-point MO 3-center DF tensor B_mo(nfit, nmo, nmo) and k-dependent Bloch phases */
@@ -186,6 +188,43 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     /* 1. Momentum-conserving k-DF-MP2: E_c = (1/Nk^3) sum_{ki,kj,ka} sum_{ijab} (ia|jb)[2(ia|jb)* - (ib|ja)*] / D */
     double e_kmp2 = 0.0;
     if (do_mp2 && o > 0 && v > 0) {
+        /* When k-ISDF is active, compress B_ov (nfit x o*v) to rank r <= min(nfit, o*v, isdf_ctx.n_ip)
+         * via Gram eigendecomposition of B_ov^T B_ov, eliminating redundant auxiliary dimensions. */
+        const int64_t ov = o * v;
+        int64_t r_eff = nfit;
+        double *b_ov_eff = NULL;
+        if (has_isdf && ov > 0 && nfit > ov) {
+            double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
+            double *gram = gdft_take((size_t)(ov * ov) * sizeof(double));
+            double *ev = gdft_take((size_t)ov * sizeof(double));
+            if (b_ov && gram && ev) {
+                for (int64_t P = 0; P < nfit; P++)
+                    for (int64_t i = 0; i < o; i++)
+                        for (int64_t a = 0; a < v; a++)
+                            b_ov[P * ov + i * v + a] = b_mo[P * m2 + i * nmo + (o + a)];
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ov, ov, nfit, 1.0, b_ov, ov, b_ov, ov, 0.0, gram, ov);
+                if (gdft_eigh(bl, ov, gram, ev) == 0) {
+                    int64_t rk = 0;
+                    const int64_t rcap = isdf_ctx.n_ip > 0 && isdf_ctx.n_ip < ov ? isdf_ctx.n_ip : ov;
+                    for (int64_t q = ov - 1; q >= 0 && rk < rcap; q--)
+                        if (ev[q] > 1e-14) rk++;
+                    if (rk > 0) {
+                        b_ov_eff = gdft_take((size_t)(rk * ov) * sizeof(double));
+                        if (b_ov_eff) {
+                            int64_t rr = 0;
+                            for (int64_t q = ov - 1; q >= 0 && rr < rk; q--) {
+                                if (ev[q] <= 1e-14) continue;
+                                const double s = sqrt(ev[q]);
+                                for (int64_t k = 0; k < ov; k++)
+                                    b_ov_eff[rr * ov + k] = s * gram[q * ov + k];
+                                rr++;
+                            }
+                            r_eff = rk;
+                        }
+                    }
+                }
+            }
+        }
         const int64_t ntrip = (int64_t)nk * (int64_t)nk * (int64_t)nk;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(+ : e_kmp2)
@@ -205,10 +244,19 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
                     for (int64_t a = 0; a < v; a++) {
                         for (int64_t b = 0; b < v; b++) {
                             double iajb = 0.0, ibja = 0.0;
-                            for (int64_t P = 0; P < nfit; P++) {
-                                const double *bP = b_mo + P * m2;
-                                iajb += bP[i * nmo + (o + a)] * bP[j * nmo + (o + b)];
-                                ibja += bP[i * nmo + (o + b)] * bP[j * nmo + (o + a)];
+                            if (b_ov_eff) {
+                                const int64_t ia = i * v + a, jb = j * v + b, ib = i * v + b, ja = j * v + a;
+                                for (int64_t P = 0; P < r_eff; P++) {
+                                    const double *bP = b_ov_eff + P * ov;
+                                    iajb += bP[ia] * bP[jb];
+                                    ibja += bP[ib] * bP[ja];
+                                }
+                            } else {
+                                for (int64_t P = 0; P < nfit; P++) {
+                                    const double *bP = b_mo + P * m2;
+                                    iajb += bP[i * nmo + (o + a)] * bP[j * nmo + (o + b)];
+                                    ibja += bP[i * nmo + (o + b)] * bP[j * nmo + (o + a)];
+                                }
                             }
                             const double den = ei[i] + ej[j] - ea[o + a] - eb[o + b];
                             if (fabs(den) > 1.0e-10)
@@ -411,6 +459,8 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
 
     (void)kpts;
     (void)kp_zheev;
+    if (has_isdf)
+        gdft_pbc_isdf_free(&isdf_ctx);
     gdft_arena_free(am);
     gdft_wfn_free(&w, job);
     gdft_mol_free(&m);
