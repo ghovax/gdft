@@ -272,7 +272,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     td_kern_free(&k);
     free(rho);
     /* Adaptive coarse-to-fine two-grid CPKS: build an SG-1 coarse grid when fine grid is large. */
-    if (!status && np >= 8000 && job->grid_lvl != 1) {
+    if (!status && np >= 120000 && job->grid_lvl != 1) {
         gdft_grid_init_lvl(&c->coarse_grid, m, 1, job->func->level > 0 ? 1 : 0, job->nthreads);
         const int64_t npc = c->coarse_grid.xc_grid.blks[c->coarse_grid.xc_grid.nblk];
         if (npc > 0 && npc * 2 < np) {

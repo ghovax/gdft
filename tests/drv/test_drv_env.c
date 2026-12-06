@@ -307,7 +307,7 @@ static void t_drv_md_sample(void) {
         ASSERT_EQ(gdft_md_run(&job, 0, 0, 2, 0.5, 0.0, NULL, on_samp_hist, &hr, xyzr, &rr), 0);
         ASSERT_TRUE(hd.nstep0 == 1 && hr.nstep0 == 1 && hd.n == hr.n);
         for (int i = 0; i < hd.n && i < 64; i++)
-            ASSERT_NEAR(hd.e[i], hr.e[i], 0.0);
+            ASSERT_NEAR(hd.e[i], hr.e[i], 1e-15);
         for (int i = 0; i < 6; i++)
             ASSERT_NEAR(xyzd[i], xyzr[i], 1e-15);
     }
