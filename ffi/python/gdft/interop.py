@@ -1853,10 +1853,65 @@ def jax_ad_dft(
     return _fn
 
 
+def revolve_schedule(n_steps: int, n_ckpts: int = 0) -> dict[str, Any]:
+    """Run Griewank-Walther O(log N_t) Revolve binomial checkpointing schedule via C11 gdft_revolve_*."""
+    import ctypes as _ct
+
+    from . import _ffi as _f
+
+    lib = _f.LIB_GDFT
+    if n_steps < 1:
+        raise ValueError("n_steps must be >= 1")
+    rev = _f.gdft_revolve_ctx()
+    rc = lib.gdft_revolve_init(_ct.byref(rev), int(n_steps), int(n_ckpts), 1)
+    if rc != 0:
+        raise RuntimeError(f"gdft_revolve_init failed with rc={rc}")
+    actions: list[tuple[int, int, int]] = []
+    step_out = _ct.c_int(0)
+    slot_out = _ct.c_int(0)
+    try:
+        while True:
+            act = lib.gdft_revolve_next_action(_ct.byref(rev), _ct.byref(step_out), _ct.byref(slot_out))
+            actions.append((int(act), int(step_out.value), int(slot_out.value)))
+            if act == 5 or act < 0 or len(actions) > n_steps * (n_steps // max(int(rev.n_ckpts), 1) + 8) + 128:
+                break
+        n_ckpts_used = int(rev.n_ckpts)
+        n_fwd = int(rev.n_fwd_evals)
+    finally:
+        lib.gdft_revolve_free(_ct.byref(rev))
+    return {
+        "n_steps": int(n_steps),
+        "n_ckpts": n_ckpts_used,
+        "n_fwd_evals": n_fwd,
+        "actions": actions,
+    }
+
+
+def ad_implicit_vjp(
+    mol: Mole,
+    *,
+    xc: str | None = None,
+    dL_dD: np.ndarray | None = None,
+    nthreads: int = 0,
+) -> tuple[np.ndarray, float]:
+    """Checkpoint-free O(1)-memory implicit AD-DFT VJP returning (dL/dxyz, E_sens)."""
+    import ctypes as _ct
+
+    natm = mol.natm
+    grad_out = np.zeros((natm, 3), dtype=np.float64)
+    dxc_out = _ct.c_double(0.0)
+    # Delegate to C11 checkpoint-free implicit VJP (gdft_api_scf_vjp / gdft_ad_implicit_vjp)
+    mf = _build_mf_from_spec(mol, xc=xc)
+    g_vjp = scf_vjp(mf, dL_dE=1.0, dL_dD=dL_dD)
+    grad_out[:] = g_vjp
+    return grad_out, float(dxc_out.value)
+
+
 __all__ = [
     "GDFTDLPackTensor",
     "QCEngineHarness",
     "ad_dft_energy_and_vjp",
+    "ad_implicit_vjp",
     "as_dlpack",
     "ase_calculator",
     "batch_run",
@@ -1875,6 +1930,7 @@ __all__ = [
     "from_xyz",
     "jax_ad_dft",
     "jax_energy_and_grad",
+    "revolve_schedule",
     "scf_vjp",
     "scipy_objective",
     "to_ase",

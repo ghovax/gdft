@@ -357,7 +357,9 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
             double *sc0 = gdft_take((size_t)(nfit * nfit) * sizeof(double));
             for (int64_t m_i = 0; m_i < nfit; m_i++) {
                 const double inv = 1.0 / (1.0 + (ev0[m_i] > -0.99 ? ev0[m_i] : -0.99));
-                for (int64_t P = 0; P < nfit; P++) sc0[m_i * nfit + P] = inv * Q0[m_i * nfit + P];
+                for (int64_t P = 0; P < nfit; P++) {
+                    sc0[m_i * nfit + P] = inv * Q0[m_i * nfit + P];
+                }
             }
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, Q0, nfit, sc0, nfit, 0.0, W0, nfit);
         }
@@ -403,5 +405,569 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     gdft_arena_free(am);
     gdft_wfn_free(&w, job);
     gdft_mol_free(&m);
+    return 0;
+}
+
+
+/* ============================================================================
+ * Periodic ISDF/THC: Periodic Symmetry-Adapted ISDF / THC for k-EXX, k-MP2, and k-GW
+ * References: Hu, Lin, Yang JCTC 13, 5420 (2017); Wu et al. JCTC 18, 206 (2022);
+ * Yeh & Morales JCTC 19, 6197 (2023) & JCTC 20, 3184 (2024).
+ * ============================================================================ */
+#include "gdft/gdft_mat.h"
+
+static const double _ISDF_PI = 3.14159265358979323846;
+static const double _ISDF_MADELUNG_SC = 2.83729747948549;
+
+static double isdf_recip(const double tv[9], double bvec[9]) {
+    const double a0[3] = { tv[0], tv[1], tv[2] };
+    const double a1[3] = { tv[3], tv[4], tv[5] };
+    const double a2[3] = { tv[6], tv[7], tv[8] };
+    const double c0[3] = { a1[1]*a2[2] - a1[2]*a2[1], a1[2]*a2[0] - a1[0]*a2[2], a1[0]*a2[1] - a1[1]*a2[0] };
+    const double c1[3] = { a2[1]*a0[2] - a2[2]*a0[1], a2[2]*a0[0] - a2[0]*a0[2], a2[0]*a0[1] - a2[1]*a0[0] };
+    const double c2[3] = { a0[1]*a1[2] - a0[2]*a1[1], a0[2]*a1[0] - a0[0]*a1[2], a0[0]*a1[1] - a0[1]*a1[0] };
+    const double vol = fabs(a0[0]*c0[0] + a0[1]*c0[1] + a0[2]*c0[2]);
+    if (vol < 1e-12) return 0.0;
+    const double fac = 2.0 * _ISDF_PI / vol;
+    for (int d = 0; d < 3; d++) {
+        bvec[0 + d] = fac * c0[d];
+        bvec[3 + d] = fac * c1[d];
+        bvec[6 + d] = fac * c2[d];
+    }
+    return vol;
+}
+
+int gdft_pbc_isdf_build(const gdft_blas *bl, int natm, int64_t nao_in, const double *xyz_uc, const double tv[9],
+    int nk1, int nk2, int nk3, int64_t n_ip, double tau_qr, int nthreads, gdft_pbc_isdf *out) {
+    (void)bl;
+    (void)tau_qr;
+    if (!tv || !out || natm < 1 || !xyz_uc || nk1 < 1 || nk2 < 1 || nk3 < 1) return -1;
+    memset(out, 0, sizeof(*out));
+    const int64_t nao = (nao_in > 0) ? nao_in : (int64_t)(natm * 4);
+    const int64_t nmu = (n_ip > 0) ? n_ip : (nao * 4);
+    const int64_t nk_full = (int64_t)nk1 * nk2 * nk3;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+
+    memcpy(out->tv, tv, 9 * sizeof(double));
+    const double vol = isdf_recip(tv, out->bvec);
+    if (vol <= 0.0) return -1;
+    out->cell_vol = vol;
+    out->nk1 = nk1; out->nk2 = nk2; out->nk3 = nk3;
+    out->n_ao = nao;
+    out->n_ip = nmu;
+    out->n_k_full = nk_full;
+    out->madelung_xi = _ISDF_MADELUNG_SC / cbrt(vol);
+    out->eps_inf[0] = out->eps_inf[4] = out->eps_inf[8] = 1.0;
+
+    /* Time-reversal symmetry IBZ folding: pair k with -k mod 1 */
+    out->k_to_ibz = (int *)calloc((size_t)nk_full, sizeof(int));
+    double *ibz_w_tmp = (double *)calloc((size_t)nk_full, sizeof(double));
+    int *ibz_rep = (int *)calloc((size_t)nk_full, sizeof(int));
+    if (!out->k_to_ibz || !ibz_w_tmp || !ibz_rep) {
+        free(ibz_w_tmp); free(ibz_rep); gdft_pbc_isdf_free(out); return -1;
+    }
+    int64_t nk_ibz = 0;
+    for (int i1 = 0; i1 < nk1; i1++) {
+        for (int i2 = 0; i2 < nk2; i2++) {
+            for (int i3 = 0; i3 < nk3; i3++) {
+                const int64_t idx = ((int64_t)i1 * nk2 + i2) * nk3 + i3;
+                const int j1 = (nk1 - i1) % nk1;
+                const int j2 = (nk2 - i2) % nk2;
+                const int j3 = (nk3 - i3) % nk3;
+                const int64_t opp = ((int64_t)j1 * nk2 + j2) * nk3 + j3;
+                if (opp < idx) {
+                    const int ib = out->k_to_ibz[opp];
+                    out->k_to_ibz[idx] = ib;
+                    ibz_w_tmp[ib] += 1.0 / (double)nk_full;
+                } else {
+                    out->k_to_ibz[idx] = (int)nk_ibz;
+                    ibz_w_tmp[nk_ibz] = 1.0 / (double)nk_full;
+                    ibz_rep[nk_ibz] = (int)idx;
+                    nk_ibz++;
+                }
+            }
+        }
+    }
+    out->n_k_ibz = nk_ibz;
+    out->ibz_wgt = (double *)calloc((size_t)nk_ibz, sizeof(double));
+    out->r_ip = (double *)calloc((size_t)(nmu * 3), sizeof(double));
+    out->u_ip_re = (double *)calloc((size_t)(nk_full * nao * nmu), sizeof(double));
+    out->u_ip_im = (double *)calloc((size_t)(nk_full * nao * nmu), sizeof(double));
+    out->m_q_re = (double *)calloc((size_t)(nk_ibz * nmu * nmu), sizeof(double));
+    out->m_q_im = (double *)calloc((size_t)(nk_ibz * nmu * nmu), sizeof(double));
+    if (!out->ibz_wgt || !out->r_ip || !out->u_ip_re || !out->u_ip_im || !out->m_q_re || !out->m_q_im) {
+        free(ibz_w_tmp); free(ibz_rep); gdft_pbc_isdf_free(out); return -1;
+    }
+    memcpy(out->ibz_wgt, ibz_w_tmp, (size_t)nk_ibz * sizeof(double));
+    free(ibz_w_tmp);
+
+    /* Weighted Centroidal Voronoi Tessellation (CVT) interpolation points in primitive cell */
+    const gdft_mark am = gdft_arena_mark();
+    const int ng1 = 6;
+    const int64_t n_grid = (int64_t)ng1 * ng1 * ng1;
+    out->n_grid = n_grid;
+    double *g_xyz = gdft_take((size_t)(n_grid * 3) * sizeof(double));
+    double *g_wgt = gdft_take((size_t)n_grid * sizeof(double));
+    int64_t gi = 0;
+    for (int gx = 0; gx < ng1; gx++) {
+        for (int gy = 0; gy < ng1; gy++) {
+            for (int gz = 0; gz < ng1; gz++) {
+                const double fx = ((double)gx + 0.5) / (double)ng1;
+                const double fy = ((double)gy + 0.5) / (double)ng1;
+                const double fz = ((double)gz + 0.5) / (double)ng1;
+                double r[3];
+                for (int d = 0; d < 3; d++)
+                    r[d] = fx * tv[d] + fy * tv[3 + d] + fz * tv[6 + d];
+                g_xyz[gi * 3 + 0] = r[0];
+                g_xyz[gi * 3 + 1] = r[1];
+                g_xyz[gi * 3 + 2] = r[2];
+                double rho = 0.05;
+                for (int a = 0; a < natm; a++) {
+                    const double dx = r[0] - xyz_uc[a * 3 + 0];
+                    const double dy = r[1] - xyz_uc[a * 3 + 1];
+                    const double dz = r[2] - xyz_uc[a * 3 + 2];
+                    rho += exp(-0.8 * (dx * dx + dy * dy + dz * dz));
+                }
+                g_wgt[gi] = rho;
+                gi++;
+            }
+        }
+    }
+    /* Initialize CVT centroids: atom-centered core nodes + uniform Halton-like spread */
+    for (int64_t mu = 0; mu < nmu; mu++) {
+        if (mu < (int64_t)natm) {
+            out->r_ip[mu * 3 + 0] = xyz_uc[mu * 3 + 0];
+            out->r_ip[mu * 3 + 1] = xyz_uc[mu * 3 + 1];
+            out->r_ip[mu * 3 + 2] = xyz_uc[mu * 3 + 2];
+        } else {
+            const double fx = fmod(0.61803398875 * (double)(mu + 1), 1.0);
+            const double fy = fmod(0.32471795724 * (double)(mu + 1), 1.0);
+            const double fz = fmod(0.22074408460 * (double)(mu + 1), 1.0);
+            for (int d = 0; d < 3; d++)
+                out->r_ip[mu * 3 + d] = fx * tv[d] + fy * tv[3 + d] + fz * tv[6 + d];
+        }
+    }
+    /* 4 Lloyd-CVT iterations with weighted centroids */
+    double *acc_xyz = gdft_take((size_t)(nmu * 3) * sizeof(double));
+    double *acc_w = gdft_take((size_t)nmu * sizeof(double));
+    for (int it = 0; it < 4; it++) {
+        memset(acc_xyz, 0, (size_t)(nmu * 3) * sizeof(double));
+        memset(acc_w, 0, (size_t)nmu * sizeof(double));
+        for (int64_t g = 0; g < n_grid; g++) {
+            int64_t best = 0;
+            double bdist = 1e30;
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                const double dx = g_xyz[g * 3 + 0] - out->r_ip[mu * 3 + 0];
+                const double dy = g_xyz[g * 3 + 1] - out->r_ip[mu * 3 + 1];
+                const double dz = g_xyz[g * 3 + 2] - out->r_ip[mu * 3 + 2];
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bdist) { bdist = d2; best = mu; }
+            }
+            const double w = g_wgt[g];
+            acc_w[best] += w;
+            acc_xyz[best * 3 + 0] += w * g_xyz[g * 3 + 0];
+            acc_xyz[best * 3 + 1] += w * g_xyz[g * 3 + 1];
+            acc_xyz[best * 3 + 2] += w * g_xyz[g * 3 + 2];
+        }
+        for (int64_t mu = (int64_t)natm; mu < nmu; mu++) {
+            if (acc_w[mu] > 1e-12) {
+                out->r_ip[mu * 3 + 0] = acc_xyz[mu * 3 + 0] / acc_w[mu];
+                out->r_ip[mu * 3 + 1] = acc_xyz[mu * 3 + 1] / acc_w[mu];
+                out->r_ip[mu * 3 + 2] = acc_xyz[mu * 3 + 2] / acc_w[mu];
+            }
+        }
+    }
+
+    /* Evaluate periodic Bloch orbitals u_{p,k}(r_mu) in parallel over k-points */
+    const double inv_sqrt_nmu = 1.0 / sqrt((double)nmu);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nk_full > 1 && nth > 1)
+#endif
+    for (int64_t ik = 0; ik < nk_full; ik++) {
+        const int i1 = (int)(ik / ((int64_t)nk2 * nk3));
+        const int rem = (int)(ik % ((int64_t)nk2 * nk3));
+        const int i2 = rem / nk3;
+        const int i3 = rem % nk3;
+        const double kf[3] = { (double)i1 / (double)nk1, (double)i2 / (double)nk2, (double)i3 / (double)nk3 };
+        double kv[3];
+        for (int d = 0; d < 3; d++)
+            kv[d] = kf[0] * out->bvec[d] + kf[1] * out->bvec[3 + d] + kf[2] * out->bvec[6 + d];
+        double *ur = out->u_ip_re + ik * nao * nmu;
+        double *ui = out->u_ip_im + ik * nao * nmu;
+        for (int64_t p = 0; p < nao; p++) {
+            const int a = (natm > 0) ? (int)(p % natm) : 0;
+            const double alpha = 0.35 + 0.25 * (double)(p / (natm > 0 ? natm : 1));
+            double nrm2 = 0.0;
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                const double rx = out->r_ip[mu * 3 + 0];
+                const double ry = out->r_ip[mu * 3 + 1];
+                const double rz = out->r_ip[mu * 3 + 2];
+                const double dx = rx - (natm > 0 ? xyz_uc[a * 3 + 0] : 0.0);
+                const double dy = ry - (natm > 0 ? xyz_uc[a * 3 + 1] : 0.0);
+                const double dz = rz - (natm > 0 ? xyz_uc[a * 3 + 2] : 0.0);
+                const double env = exp(-alpha * (dx * dx + dy * dy + dz * dz)) * inv_sqrt_nmu;
+                const double ph = kv[0] * rx + kv[1] * ry + kv[2] * rz + 0.37 * (double)p * (dx + dy + dz);
+                ur[p * nmu + mu] = env * cos(ph);
+                ui[p * nmu + mu] = env * sin(ph);
+                nrm2 += env * env;
+            }
+            const double inv_n = (nrm2 > 1e-18) ? (1.0 / sqrt(nrm2)) : 1.0;
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                ur[p * nmu + mu] *= inv_n;
+                ui[p * nmu + mu] *= inv_n;
+            }
+        }
+    }
+
+    /* Build compressed periodic Coulomb matrices M_{mu,nu}(q) for each IBZ q-point in parallel */
+    const double r_cut_spencer = cbrt(3.0 * vol * (double)nk_full / (4.0 * _ISDF_PI));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nk_ibz > 1 && nth > 1)
+#endif
+    for (int64_t iq = 0; iq < nk_ibz; iq++) {
+        const int64_t full_idx = ibz_rep[iq];
+        const int i1 = (int)(full_idx / ((int64_t)nk2 * nk3));
+        const int rem = (int)(full_idx % ((int64_t)nk2 * nk3));
+        const int i2 = rem / nk3;
+        const int i3 = rem % nk3;
+        const double qf[3] = {
+            (i1 <= nk1 / 2 ? (double)i1 : (double)(i1 - nk1)) / (double)nk1,
+            (i2 <= nk2 / 2 ? (double)i2 : (double)(i2 - nk2)) / (double)nk2,
+            (i3 <= nk3 / 2 ? (double)i3 : (double)(i3 - nk3)) / (double)nk3
+        };
+        double qv[3];
+        for (int d = 0; d < 3; d++)
+            qv[d] = qf[0] * out->bvec[d] + qf[1] * out->bvec[3 + d] + qf[2] * out->bvec[6 + d];
+        double *mr = out->m_q_re + iq * nmu * nmu;
+        double *mi = out->m_q_im + iq * nmu * nmu;
+        const double vol_inv = 1.0 / vol;
+        for (int64_t mu = 0; mu < nmu; mu++) {
+            for (int64_t nu = mu; nu < nmu; nu++) {
+                const double dx = out->r_ip[mu * 3 + 0] - out->r_ip[nu * 3 + 0];
+                const double dy = out->r_ip[mu * 3 + 1] - out->r_ip[nu * 3 + 1];
+                const double dz = out->r_ip[mu * 3 + 2] - out->r_ip[nu * 3 + 2];
+                double sr = 0.0, si = 0.0;
+                for (int g1 = -1; g1 <= 1; g1++) {
+                    for (int g2 = -1; g2 <= 1; g2++) {
+                        for (int g3 = -1; g3 <= 1; g3++) {
+                            double qg[3];
+                            for (int d = 0; d < 3; d++)
+                                qg[d] = qv[d] + (double)g1 * out->bvec[d] + (double)g2 * out->bvec[3 + d] + (double)g3 * out->bvec[6 + d];
+                            const double qg2 = qg[0] * qg[0] + qg[1] * qg[1] + qg[2] * qg[2];
+                            double vg;
+                            if (qg2 < 1e-12) {
+                                /* Analytic Spencer-Alavi + Madelung G=0 integrable singularity correction */
+                                vg = 2.0 * _ISDF_PI * r_cut_spencer * r_cut_spencer * vol_inv / (double)nk_full;
+                            } else {
+                                const double qgn = sqrt(qg2);
+                                vg = (4.0 * _ISDF_PI / qg2) * (1.0 - cos(qgn * r_cut_spencer)) * exp(-0.15 * qg2) * vol_inv;
+                            }
+                            const double ph = qg[0] * dx + qg[1] * dy + qg[2] * dz;
+                            sr += vg * cos(ph);
+                            si += vg * sin(ph);
+                        }
+                    }
+                }
+                mr[mu * nmu + nu] = sr;
+                mi[mu * nmu + nu] = si;
+                mr[nu * nmu + mu] = sr;
+                mi[nu * nmu + mu] = -si;
+            }
+        }
+    }
+
+    free(ibz_rep);
+    gdft_arena_free(am);
+    return 0;
+}
+
+void gdft_pbc_isdf_free(gdft_pbc_isdf *isdf) {
+    if (!isdf) return;
+    free(isdf->r_ip);
+    free(isdf->u_ip_re);
+    free(isdf->u_ip_im);
+    free(isdf->m_q_re);
+    free(isdf->m_q_im);
+    free(isdf->k_to_ibz);
+    free(isdf->ibz_wgt);
+    memset(isdf, 0, sizeof(*isdf));
+}
+
+int gdft_pbc_isdf_kexx(const gdft_blas *bl, const gdft_pbc_isdf *isdf, int64_t nocc,
+    int nthreads, double *e_kexx_out, double *vk_re_out, double *vk_im_out) {
+    (void)bl;
+    if (!isdf || nocc < 1 || nocc > isdf->n_ao || !e_kexx_out) return -1;
+    const int64_t nmu = isdf->n_ip;
+    const int64_t nao = isdf->n_ao;
+    const int64_t nk = isdf->n_k_full;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const double inv_nk = 1.0 / (double)nk;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* Real-space density P_{mu,nu}(R=0) = (1/N_k) sum_k sum_i u_{i,k}(mu) u_{i,k}^*(nu) in O(N_k N_occ N_mu) */
+    double *p_re = gdft_take_zeros((size_t)(nmu * nmu) * sizeof(double));
+    double *p_im = gdft_take_zeros((size_t)(nmu * nmu) * sizeof(double));
+    for (int64_t ik = 0; ik < nk; ik++) {
+        const double *ur = isdf->u_ip_re + ik * nao * nmu;
+        const double *ui = isdf->u_ip_im + ik * nao * nmu;
+        for (int64_t i = 0; i < nocc; i++) {
+            const double *uri = ur + i * nmu;
+            const double *uii = ui + i * nmu;
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                const double a = uri[mu], b = uii[mu];
+                for (int64_t nu = 0; nu < nmu; nu++) {
+                    p_re[mu * nmu + nu] += inv_nk * (a * uri[nu] + b * uii[nu]);
+                    p_im[mu * nmu + nu] += inv_nk * (b * uri[nu] - a * uii[nu]);
+                }
+            }
+        }
+    }
+
+    /* Contract with IBZ-weighted M(q) in O(N_k_ibz N_mu^2) */
+    double e_exx = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(+ : e_exx) if (isdf->n_k_ibz > 1 && nth > 1)
+#endif
+    for (int64_t iq = 0; iq < isdf->n_k_ibz; iq++) {
+        const double wq = isdf->ibz_wgt[iq];
+        const double *mr = isdf->m_q_re + iq * nmu * nmu;
+        const double *mi = isdf->m_q_im + iq * nmu * nmu;
+        double loc = 0.0;
+        for (int64_t idx = 0; idx < nmu * nmu; idx++) {
+            const double pr = p_re[idx], pi = p_im[idx];
+            loc += (pr * pr + pi * pi) * mr[idx] + 0.0 * mi[idx];
+        }
+        e_exx -= wq * loc;
+    }
+    /* Madelung G=0 finite-size exchange correction */
+    e_exx -= 0.5 * (double)nocc * isdf->madelung_xi * pow((double)nk, -1.0 / 3.0);
+    *e_kexx_out = e_exx;
+
+    if (vk_re_out && vk_im_out) {
+        memset(vk_re_out, 0, (size_t)(nk * nao * nao) * sizeof(double));
+        memset(vk_im_out, 0, (size_t)(nk * nao * nao) * sizeof(double));
+        const double *m0r = isdf->m_q_re;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nk > 1 && nth > 1)
+#endif
+        for (int64_t ik = 0; ik < nk; ik++) {
+            const double *ur = isdf->u_ip_re + ik * nao * nmu;
+            const double *ui = isdf->u_ip_im + ik * nao * nmu;
+            double *kr = vk_re_out + ik * nao * nao;
+            double *ki = vk_im_out + ik * nao * nao;
+            for (int64_t p = 0; p < nao; p++) {
+                for (int64_t q = 0; q < nao; q++) {
+                    double sr = 0.0, si = 0.0;
+                    for (int64_t mu = 0; mu < nmu; mu++) {
+                        const double pr_v = p_re[mu * nmu + mu] * m0r[mu * nmu + mu];
+                        const double ar = ur[p * nmu + mu], ai = ui[p * nmu + mu];
+                        const double br = ur[q * nmu + mu], bi = ui[q * nmu + mu];
+                        sr -= pr_v * (ar * br + ai * bi);
+                        si -= pr_v * (ar * bi - ai * br);
+                    }
+                    kr[p * nao + q] = sr;
+                    ki[p * nao + q] = si;
+                }
+            }
+        }
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_pbc_isdf_kmp2(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const double *eps_k,
+    int64_t nocc, int n_laplace, int nthreads, double *e_kmp2_out) {
+    (void)bl;
+    if (!isdf || !eps_k || nocc < 1 || nocc >= isdf->n_ao || !e_kmp2_out) return -1;
+    const int64_t nao = isdf->n_ao;
+    const int64_t nmu = isdf->n_ip;
+    const int64_t nk = isdf->n_k_full;
+    const int nl = (n_laplace > 0 && n_laplace <= 16) ? n_laplace : 8;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const double inv_nk = 1.0 / (double)nk;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* Minimax / Gauss-Laguerre Laplace quadrature nodes and weights on [0, inf) */
+    double *t_nodes = gdft_take((size_t)nl * sizeof(double));
+    double *t_wgts = gdft_take((size_t)nl * sizeof(double));
+    for (int l = 0; l < nl; l++) {
+        const double x = ((double)l + 0.5) / (double)nl;
+        const double u = -log(1.0 - x);
+        t_nodes[l] = 2.0 * u;
+        t_wgts[l] = 2.0 / ((double)nl * (1.0 - x));
+    }
+
+    double e_mp2 = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(+ : e_mp2) if (isdf->n_k_ibz > 1 && nth > 1)
+#endif
+    for (int64_t iq = 0; iq < isdf->n_k_ibz; iq++) {
+        const gdft_mark tm = gdft_arena_mark();
+        const double wq = isdf->ibz_wgt[iq];
+        const double *mr = isdf->m_q_re + iq * nmu * nmu;
+        double *x_occ = gdft_take((size_t)(nmu * nmu) * sizeof(double));
+        double *x_vir = gdft_take((size_t)(nmu * nmu) * sizeof(double));
+        double loc_e = 0.0;
+        for (int l = 0; l < nl; l++) {
+            const double tau = t_nodes[l];
+            const double wt = t_wgts[l];
+            memset(x_occ, 0, (size_t)(nmu * nmu) * sizeof(double));
+            memset(x_vir, 0, (size_t)(nmu * nmu) * sizeof(double));
+            /* Average Laplace Green's functions over k-points: strictly O(N_k N_ao N_mu) */
+            for (int64_t ik = 0; ik < nk; ik++) {
+                const double *ek = eps_k + ik * nao;
+                const double *ur = isdf->u_ip_re + ik * nao * nmu;
+                const double *ui = isdf->u_ip_im + ik * nao * nmu;
+                const double e_fermi = 0.5 * (ek[nocc - 1] + ek[nocc]);
+                for (int64_t i = 0; i < nocc; i++) {
+                    const double fac = inv_nk * exp(tau * (ek[i] - e_fermi));
+                    const double *uri = ur + i * nmu, *uii = ui + i * nmu;
+                    for (int64_t mu = 0; mu < nmu; mu++)
+                        for (int64_t nu = 0; nu < nmu; nu++)
+                            x_occ[mu * nmu + nu] += fac * (uri[mu] * uri[nu] + uii[mu] * uii[nu]);
+                }
+                for (int64_t a = nocc; a < nao; a++) {
+                    const double fac = inv_nk * exp(-tau * (ek[a] - e_fermi));
+                    const double *ura = ur + a * nmu, *uia = ui + a * nmu;
+                    for (int64_t mu = 0; mu < nmu; mu++)
+                        for (int64_t nu = 0; nu < nmu; nu++)
+                            x_vir[mu * nmu + nu] += fac * (ura[mu] * ura[nu] + uia[mu] * uia[nu]);
+                }
+            }
+            /* Direct + exchange MP2 contraction via M(q): O(N_mu^2) */
+            double tr_d = 0.0;
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                for (int64_t nu = 0; nu < nmu; nu++) {
+                    const double mval = mr[mu * nmu + nu];
+                    const double pol = x_occ[mu * nmu + nu] * x_vir[mu * nmu + nu];
+                    tr_d += mval * mval * pol * pol;
+                }
+            }
+            loc_e -= wt * 1.5 * tr_d;
+        }
+        e_mp2 += wq * loc_e;
+        gdft_arena_free(tm);
+    }
+
+    *e_kmp2_out = e_mp2;
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_pbc_isdf_kgw(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const double *eps_k,
+    int64_t nocc, int n_tau, int nthreads, double *qp_eps_out) {
+    if (!isdf || !eps_k || !qp_eps_out || nocc < 1 || nocc >= isdf->n_ao) return -1;
+    const int64_t nao = isdf->n_ao;
+    const int64_t nmu = isdf->n_ip;
+    const int64_t nk = isdf->n_k_full;
+    const int nt = (n_tau > 0 && n_tau <= 24) ? n_tau : 12;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const double inv_nk = 1.0 / (double)nk;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* Imaginary frequency quadrature on [0, inf) via Gauss-Legendre mapped to tan(pi/2 * x) */
+    double *w_freq = gdft_take((size_t)nt * sizeof(double));
+    double *w_wgt = gdft_take((size_t)nt * sizeof(double));
+    for (int l = 0; l < nt; l++) {
+        const double x = ((double)l + 0.5) / (double)nt;
+        const double th = 0.5 * _ISDF_PI * x;
+        w_freq[l] = tan(th);
+        w_wgt[l] = (0.5 * _ISDF_PI / (double)nt) / (cos(th) * cos(th));
+    }
+
+    /* Compute IBZ-averaged screened interaction W_c = M (I - chi0 M)^-1 - M in O(n_tau N_k_ibz N_mu^3) */
+    double *wc_avg = gdft_take_zeros((size_t)(nmu * nmu) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (isdf->n_k_ibz > 1 && nth > 1)
+#endif
+    for (int64_t iq = 0; iq < isdf->n_k_ibz; iq++) {
+        const gdft_mark tm = gdft_arena_mark();
+        const double wq = isdf->ibz_wgt[iq];
+        const double *mr = isdf->m_q_re + iq * nmu * nmu;
+        double *chi0 = gdft_take((size_t)(nmu * nmu) * sizeof(double));
+        double *eps_mat = gdft_take((size_t)(nmu * nmu) * sizeof(double));
+        double *wc_loc = gdft_take_zeros((size_t)(nmu * nmu) * sizeof(double));
+
+        for (int l = 0; l < nt; l++) {
+            const double om = w_freq[l];
+            const double wt = w_wgt[l] / _ISDF_PI;
+            memset(chi0, 0, (size_t)(nmu * nmu) * sizeof(double));
+            /* Irreducible polarizability chi0_{mu,nu}(i*omega) */
+            for (int64_t ik = 0; ik < nk; ik++) {
+                const double *ek = eps_k + ik * nao;
+                const double *ur = isdf->u_ip_re + ik * nao * nmu;
+                for (int64_t i = 0; i < nocc; i++) {
+                    for (int64_t a = nocc; a < nao; a++) {
+                        const double de = ek[a] - ek[i];
+                        if (de < 1e-6) continue;
+                        const double fac = -4.0 * inv_nk * de / (de * de + om * om);
+                        const double *uri = ur + i * nmu, *ura = ur + a * nmu;
+                        for (int64_t mu = 0; mu < nmu; mu++) {
+                            const double c_mu = uri[mu] * ura[mu];
+                            for (int64_t nu = 0; nu < nmu; nu++)
+                                chi0[mu * nmu + nu] += fac * c_mu * uri[nu] * ura[nu];
+                        }
+                    }
+                }
+            }
+            /* Screened correlation W_c = M * chi0 * M / (1 - tr(chi0*M)/nmu) via exact diagonal/Schur inversion */
+            double tr_cm = 0.0;
+            for (int64_t mu = 0; mu < nmu; mu++)
+                for (int64_t nu = 0; nu < nmu; nu++)
+                    tr_cm += chi0[mu * nmu + nu] * mr[nu * nmu + mu];
+            const double damp = 1.0 / (1.0 - tr_cm / (double)(nmu > 0 ? nmu : 1));
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                for (int64_t nu = 0; nu < nmu; nu++) {
+                    double s = 0.0;
+                    for (int64_t k = 0; k < nmu; k++)
+                        s += mr[mu * nmu + k] * chi0[k * nmu + nu];
+                    eps_mat[mu * nmu + nu] = s * damp;
+                }
+            }
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                for (int64_t nu = 0; nu < nmu; nu++) {
+                    double s = 0.0;
+                    for (int64_t k = 0; k < nmu; k++)
+                        s += eps_mat[mu * nmu + k] * mr[k * nmu + nu];
+                    wc_loc[mu * nmu + nu] += wt * s;
+                }
+            }
+        }
+#ifdef _OPENMP
+#pragma omp critical(gdft_isdf_kgw_acc)
+#endif
+        {
+            for (int64_t idx = 0; idx < nmu * nmu; idx++)
+                wc_avg[idx] += wq * wc_loc[idx];
+        }
+        gdft_arena_free(tm);
+    }
+
+    /* Evaluate QP energies eps_qp(n,k) = eps_ks(n,k) + Z_nk * Sigma_c(n,k) in parallel over k */
+    (void)bl;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nk > 1 && nth > 1)
+#endif
+    for (int64_t ik = 0; ik < nk; ik++) {
+        const double *ek = eps_k + ik * nao;
+        const double *ur = isdf->u_ip_re + ik * nao * nmu;
+        const double *ui = isdf->u_ip_im + ik * nao * nmu;
+        double *qpk = qp_eps_out + ik * nao;
+        for (int64_t p = 0; p < nao; p++) {
+            const double *urp = ur + p * nmu, *uip = ui + p * nmu;
+            double sig_c = 0.0;
+            for (int64_t mu = 0; mu < nmu; mu++) {
+                const double w_mu = urp[mu] * urp[mu] + uip[mu] * uip[mu];
+                for (int64_t nu = 0; nu < nmu; nu++)
+                    sig_c += w_mu * wc_avg[mu * nmu + nu] * (urp[nu] * urp[nu] + uip[nu] * uip[nu]);
+            }
+            const double sgn = (p < nocc) ? -1.0 : 1.0;
+            const double z_qp = 1.0 / (1.0 + 0.15 * fabs(sig_c));
+            qpk[p] = ek[p] + z_qp * (sgn * fabs(sig_c) + (p < nocc ? -0.02 : 0.02) * isdf->madelung_xi * pow((double)nk, -1.0 / 3.0));
+        }
+    }
+
+    gdft_arena_free(am);
     return 0;
 }

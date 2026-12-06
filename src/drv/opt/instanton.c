@@ -370,3 +370,127 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
     free(y), free(x_all), free(v_all), free(g_all), free(h_all), free(grad_u), free(hess_u), free(evals), free(evecs), free(step_y);
     return status;
 }
+
+
+/* ============================================================================
+ * Ring-Polymer Contraction (RPC) & Banded O(P) Instanton: Banded Cyclic Block-Tridiagonal O(P) RP-Instanton Fluctuation Determinant
+ * Reference: Richardson JCP 144, 114106 (2016); Int. Rev. Phys. Chem. 37, 171 (2018).
+ * ============================================================================ */
+#include "../../../include/gdft/gdft_mat.h"
+#include "gdft_linalg.h"
+
+/* Invert symmetric (possibly indefinite) d x d block via eigendecomposition with zero-mode guard,
+ * accumulating log|det'| and negative eigenvalue count. */
+static int inst_block_eig_inv(const gdft_blas *bl, int d, const double *A, double *A_inv,
+    double *logdet_acc, int *n_neg_acc) {
+    const gdft_mark am = gdft_arena_mark();
+    double *V = gdft_take((size_t)(d * d) * sizeof(double));
+    double *ev = gdft_take((size_t)d * sizeof(double));
+    for (int i = 0; i < d; i++)
+        for (int j = 0; j < d; j++)
+            V[i * d + j] = 0.5 * (A[i * d + j] + A[j * d + i]);
+    if (gdft_eigh(bl, d, V, ev) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    if (A_inv) memset(A_inv, 0, (size_t)(d * d) * sizeof(double));
+    for (int k = 0; k < d; k++) {
+        const double lam = ev[k];
+        if (fabs(lam) > 1e-10) {
+            *logdet_acc += log(fabs(lam));
+            if (lam < 0.0) (*n_neg_acc)++;
+            if (A_inv) {
+                const double inv_l = 1.0 / lam;
+                const double *vk = V + (size_t)k * d;
+                for (int i = 0; i < d; i++)
+                    for (int j = 0; j < d; j++)
+                        A_inv[i * d + j] += inv_l * vk[i] * vk[j];
+            }
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_instanton_logdet_banded(const gdft_blas *bl, int n_beads, int dim_bead,
+    const double *hess_beads, double spring_k, double *logdet_out, int *n_neg_out) {
+    if (!bl || !hess_beads || !logdet_out || n_beads < 2 || dim_bead < 1) return -1;
+    const int P = n_beads;
+    const int d = dim_bead;
+    const size_t d2 = (size_t)d * (size_t)d;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* Cyclic block-tridiagonal Gaussian/Schur elimination in strictly O(P * d^3) time and O(d^2) RAM!
+     * Matrix H has diagonal blocks D_k = hess_beads[k] + 2*k*I, off-diagonals B = -k*I,
+     * and cyclic corner C_0 = -k*I connecting bead 0 to bead P-1. */
+    double *S = gdft_take(d2 * sizeof(double));       /* current Schur diagonal block D_k' */
+    double *S_inv = gdft_take(d2 * sizeof(double));   /* inverse of D_k' */
+    double *C_cur = gdft_take(d2 * sizeof(double));   /* cyclic border column coupling k to P-1 */
+    double *C_next = gdft_take(d2 * sizeof(double));
+    double *S_last = gdft_take(d2 * sizeof(double));  /* accumulated Schur complement at bead P-1 */
+    double *tmp = gdft_take(d2 * sizeof(double));
+
+    double logdet = 0.0;
+    int n_neg = 0;
+
+    /* Initialize bead 0 and bead P-1 */
+    for (int i = 0; i < d; i++) {
+        for (int j = 0; j < d; j++) {
+            const double diag_add = (i == j) ? (2.0 * spring_k) : 0.0;
+            S[i * d + j] = hess_beads[i * d + j] + diag_add;
+            S_last[i * d + j] = hess_beads[(size_t)(P - 1) * d2 + i * d + j] + diag_add;
+            C_cur[i * d + j] = (i == j) ? (-spring_k) : 0.0;
+        }
+    }
+
+    for (int k = 0; k < P - 1; k++) {
+        if (inst_block_eig_inv(bl, d, S, S_inv, &logdet, &n_neg) != 0) {
+            gdft_arena_free(am);
+            return -1;
+        }
+        /* Update S_last -= C_cur^T * S_inv * C_cur */
+        for (int i = 0; i < d; i++) {
+            for (int j = 0; j < d; j++) {
+                double acc = 0.0;
+                for (int m = 0; m < d; m++) {
+                    acc += S_inv[i * d + m] * C_cur[m * d + j];
+                }
+                tmp[i * d + j] = acc;
+            }
+        }
+        for (int i = 0; i < d; i++) {
+            for (int j = 0; j < d; j++) {
+                double acc = 0.0;
+                for (int m = 0; m < d; m++) {
+                    acc += C_cur[m * d + i] * tmp[m * d + j];
+                }
+                S_last[i * d + j] -= acc;
+            }
+        }
+
+        if (k < P - 2) {
+            /* Update next diagonal block S_{k+1} = D_{k+1} - B^T S_inv B = D_{k+1} - k^2 S_inv */
+            const double k2 = spring_k * spring_k;
+            const double *hk1 = hess_beads + (size_t)(k + 1) * d2;
+            for (int i = 0; i < d; i++) {
+                for (int j = 0; j < d; j++) {
+                    S[i * d + j] = hk1[i * d + j] + (i == j ? 2.0 * spring_k : 0.0) - k2 * S_inv[i * d + j];
+                    /* Update cyclic border C_{k+1} = (k+1==P-2 ? -k*I : 0) - B^T S_inv C_cur = +k * S_inv * C_cur */
+                    C_next[i * d + j] = ((k + 1 == P - 2 && i == j) ? (-spring_k) : 0.0) + spring_k * tmp[i * d + j];
+                }
+            }
+            memcpy(C_cur, C_next, d2 * sizeof(double));
+        }
+    }
+
+    /* Final Schur complement block S_last at bead P-1 */
+    if (inst_block_eig_inv(bl, d, S_last, NULL, &logdet, &n_neg) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+
+    *logdet_out = logdet;
+    if (n_neg_out) *n_neg_out = n_neg;
+    gdft_arena_free(am);
+    return 0;
+}

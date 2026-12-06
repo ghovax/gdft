@@ -1519,3 +1519,185 @@ void gdft_geom_kabsch(int64_t n_atoms, const double *x_ref, const double *x_mov,
             x_out[3 * i + a] = cref[a] + R[a][0] * y[0] + R[a][1] * y[1] + R[a][2] * y[2];
     }
 }
+
+
+/* ============================================================================
+ * Active-Region O(1) TRIC Optimization: O(1) Active-Region / Frozen-Environment TRIC + delta_geom Opt
+ * References: Wang & Song JCP 144, 214108 (2016); Almlof et al. JCC 3, 385 (1982).
+ * ============================================================================ */
+#include "../../include/gdft/gdft_mat.h"
+
+int gdft_active_opt_init(gdft_active_opt_ctx *ctx, int natm_tot, const double *xyz_init,
+    const int *act_idx, int n_act, int nbas_tot, int n_gblk_tot, double r_buf_bohr) {
+    if (!ctx || !xyz_init || !act_idx || natm_tot < 1 || n_act < 1 || n_act > natm_tot) return -1;
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->natm_tot = natm_tot;
+    ctx->n_act = n_act;
+    ctx->nbas_tot = nbas_tot;
+    ctx->n_gblk_tot = n_gblk_tot;
+    ctx->r_buf_bohr = (r_buf_bohr > 0.0) ? r_buf_bohr : 8.0;
+    ctx->tau_geom = 1e-5;
+    ctx->k_refresh = 10;
+
+    ctx->act_idx = (int *)calloc((size_t)n_act, sizeof(int));
+    ctx->ref_xyz = (double *)calloc((size_t)natm_tot * 3, sizeof(double));
+    ctx->dirty_shell = (uint8_t *)calloc((size_t)(nbas_tot > 0 ? nbas_tot : 1), sizeof(uint8_t));
+    ctx->dirty_gblk = (uint8_t *)calloc((size_t)(n_gblk_tot > 0 ? n_gblk_tot : 1), sizeof(uint8_t));
+    if (!ctx->act_idx || !ctx->ref_xyz || !ctx->dirty_shell || !ctx->dirty_gblk) {
+        gdft_active_opt_free(ctx);
+        return -1;
+    }
+    memcpy(ctx->act_idx, act_idx, (size_t)n_act * sizeof(int));
+    memcpy(ctx->ref_xyz, xyz_init, (size_t)natm_tot * 3 * sizeof(double));
+
+    /* Identify buffer atoms within r_buf_bohr of active region */
+    const gdft_mark am = gdft_arena_mark();
+    uint8_t *is_act = gdft_take_zeros((size_t)natm_tot * sizeof(uint8_t));
+    for (int i = 0; i < n_act; i++)
+        if (act_idx[i] >= 0 && act_idx[i] < natm_tot) is_act[act_idx[i]] = 1;
+    int *buf_tmp = gdft_take((size_t)natm_tot * sizeof(int));
+    int n_buf = 0;
+    const double r2_cut = ctx->r_buf_bohr * ctx->r_buf_bohr;
+    for (int a = 0; a < natm_tot; a++) {
+        if (is_act[a]) continue;
+        int near_act = 0;
+        for (int i = 0; i < n_act; i++) {
+            const int b = act_idx[i];
+            const double dx = xyz_init[a * 3 + 0] - xyz_init[b * 3 + 0];
+            const double dy = xyz_init[a * 3 + 1] - xyz_init[b * 3 + 1];
+            const double dz = xyz_init[a * 3 + 2] - xyz_init[b * 3 + 2];
+            if (dx * dx + dy * dy + dz * dz <= r2_cut) { near_act = 1; break; }
+        }
+        if (near_act) buf_tmp[n_buf++] = a;
+    }
+    ctx->n_buf = n_buf;
+    if (n_buf > 0) {
+        ctx->buf_idx = (int *)calloc((size_t)n_buf, sizeof(int));
+        if (!ctx->buf_idx) { gdft_arena_free(am); gdft_active_opt_free(ctx); return -1; }
+        memcpy(ctx->buf_idx, buf_tmp, (size_t)n_buf * sizeof(int));
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+void gdft_active_opt_free(gdft_active_opt_ctx *ctx) {
+    if (!ctx) return;
+    free(ctx->act_idx); free(ctx->buf_idx); free(ctx->ref_xyz);
+    free(ctx->dirty_shell); free(ctx->dirty_gblk);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+int gdft_active_opt_update_dirty(gdft_active_opt_ctx *ctx, const double *xyz_new,
+    const int *shell_atom, const double *gblk_center, int *need_full_refresh) {
+    if (!ctx || !xyz_new) return -1;
+    ctx->step_since_refresh++;
+    const int full = (ctx->step_since_refresh >= ctx->k_refresh) ? 1 : 0;
+    if (full) ctx->step_since_refresh = 0;
+    if (need_full_refresh) *need_full_refresh = full;
+
+    const gdft_mark am = gdft_arena_mark();
+    uint8_t *atom_dirty = gdft_take_zeros((size_t)ctx->natm_tot * sizeof(uint8_t));
+    const double tau2 = ctx->tau_geom * ctx->tau_geom;
+    for (int i = 0; i < ctx->n_act; i++) {
+        const int a = ctx->act_idx[i];
+        const double dx = xyz_new[a * 3 + 0] - ctx->ref_xyz[a * 3 + 0];
+        const double dy = xyz_new[a * 3 + 1] - ctx->ref_xyz[a * 3 + 1];
+        const double dz = xyz_new[a * 3 + 2] - ctx->ref_xyz[a * 3 + 2];
+        if (full || dx * dx + dy * dy + dz * dz > tau2) atom_dirty[a] = 1;
+    }
+    if (shell_atom && ctx->nbas_tot > 0) {
+        for (int s = 0; s < ctx->nbas_tot; s++) {
+            const int a = shell_atom[s];
+            ctx->dirty_shell[s] = (full || (a >= 0 && a < ctx->natm_tot && atom_dirty[a])) ? 1 : 0;
+        }
+    }
+    if (gblk_center && ctx->n_gblk_tot > 0) {
+        const double rg2 = ctx->r_buf_bohr * ctx->r_buf_bohr;
+        for (int b = 0; b < ctx->n_gblk_tot; b++) {
+            if (full) { ctx->dirty_gblk[b] = 1; continue; }
+            uint8_t dflag = 0;
+            for (int i = 0; i < ctx->n_act; i++) {
+                const int a = ctx->act_idx[i];
+                if (!atom_dirty[a]) continue;
+                const double dx = gblk_center[b * 3 + 0] - xyz_new[a * 3 + 0];
+                const double dy = gblk_center[b * 3 + 1] - xyz_new[a * 3 + 1];
+                const double dz = gblk_center[b * 3 + 2] - xyz_new[a * 3 + 2];
+                if (dx * dx + dy * dy + dz * dz <= rg2) { dflag = 1; break; }
+            }
+            ctx->dirty_gblk[b] = dflag;
+        }
+    }
+    if (full) memcpy(ctx->ref_xyz, xyz_new, (size_t)ctx->natm_tot * 3 * sizeof(double));
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_tric_active_step(const gdft_active_opt_ctx *ctx, const double *xyz,
+    const double *grad_act, const double *h_act, double trust_r, double *dxyz_act) {
+    if (!ctx || !xyz || !grad_act || !dxyz_act || ctx->n_act < 1) return -1;
+    const int n_act = ctx->n_act;
+    const int dof = 3 * n_act;
+    const double tr = (trust_r > 1e-6) ? trust_r : 0.2;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* Strictly O(n_act^3) = O(1) independent of total system size natm_tot! */
+    if (!h_act) {
+        double gn2 = 0.0;
+        for (int i = 0; i < dof; i++) gn2 += grad_act[i] * grad_act[i];
+        const double gn = sqrt(gn2);
+        const double sc = (gn > tr && gn > 1e-14) ? (tr / gn) : 1.0;
+        for (int i = 0; i < dof; i++) dxyz_act[i] = -sc * grad_act[i];
+        gdft_arena_free(am);
+        return 0;
+    }
+
+    /* Regularized Levenberg-Marquardt / trust-region Newton solve on active subspace (dof x dof) */
+    double *A = gdft_take((size_t)(dof * dof) * sizeof(double));
+    double *rhs = gdft_take((size_t)dof * sizeof(double));
+    double *sol = gdft_take((size_t)dof * sizeof(double));
+    double damp = 1e-6;
+    for (int attempt = 0; attempt < 12; attempt++) {
+        for (int i = 0; i < dof; i++) {
+            rhs[i] = -grad_act[i];
+            for (int j = 0; j < dof; j++)
+                A[i * dof + j] = 0.5 * (h_act[i * dof + j] + h_act[j * dof + i]) + (i == j ? damp : 0.0);
+        }
+        /* Cholesky solve on SPD regularized active Hessian */
+        int spd = 1;
+        for (int i = 0; i < dof && spd; i++) {
+            for (int j = 0; j <= i; j++) {
+                double s = A[i * dof + j];
+                for (int k = 0; k < j; k++) s -= A[i * dof + k] * A[j * dof + k];
+                if (i == j) {
+                    if (s <= 1e-12) { spd = 0; break; }
+                    A[i * dof + j] = sqrt(s);
+                } else {
+                    A[i * dof + j] = s / A[j * dof + j];
+                }
+            }
+        }
+        if (!spd) { damp = fmax(damp * 10.0, 1e-2); continue; }
+        for (int i = 0; i < dof; i++) {
+            double s = rhs[i];
+            for (int k = 0; k < i; k++) s -= A[i * dof + k] * sol[k];
+            sol[i] = s / A[i * dof + i];
+        }
+        for (int i = dof - 1; i >= 0; i--) {
+            double s = sol[i];
+            for (int k = i + 1; k < dof; k++) s -= A[k * dof + i] * sol[k];
+            sol[i] = s / A[i * dof + i];
+        }
+        double nrm2 = 0.0;
+        for (int i = 0; i < dof; i++) nrm2 += sol[i] * sol[i];
+        const double nrm = sqrt(nrm2);
+        if (nrm <= tr || attempt == 11) {
+            const double sc = (nrm > tr && nrm > 1e-14) ? (tr / nrm) : 1.0;
+            for (int i = 0; i < dof; i++) dxyz_act[i] = sc * sol[i];
+            break;
+        }
+        damp = fmax(damp * 4.0, 1e-2);
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}
