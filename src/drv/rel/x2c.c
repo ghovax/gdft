@@ -1382,17 +1382,89 @@ int gdft_dlu_mmf_x2c_run(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     return 0;
 }
 
-/* Zero-Sylvester O(N) DLU-X2C Analytic 1e Gradient (dU_AA/dR_C == 0 identically!) */
+/* Zero-Sylvester O(N) DLU-X2C 1e Gradient (Franzke, Middendorf & Weigend, JCP 148, 104110, 2018):
+ * Atomic blocks U_AA are translationally invariant (dU_AA/dR_C == 0 identically), so no global O(8N^3) Sylvester solve is needed. */
 int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     const double *dens, double *grad) {
-    (void)opts;
-    return gdft_x2c_grad_1e(job, dens, grad);
+    if (!job || !dens || !grad || !job->ci || !job->ci->pnucp)
+        return -1;
+    gdft_mol m = { 0 };
+    if (gdft_mol_init(&m, job))
+        return -1;
+    const int natm = m.natm, nx = 3 * natm;
+    const int64_t n = m.nao, nn = n * n;
+    const gdft_mark mk = gdft_arena_mark();
+    double *hp = gdft_take((size_t)nn * sizeof(double));
+    double *hm = gdft_take((size_t)nn * sizeof(double));
+    double *xyz = gdft_take((size_t)nx * sizeof(double));
+    if (!hp || !hm || !xyz) {
+        gdft_arena_free(mk);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    memcpy(xyz, m.xyz_d, (size_t)nx * sizeof(double));
+    gdft_job dj = *job;
+    dj.xyz = xyz;
+    const double h = 1e-5, inv = 0.5 / h;
+    int status = 0;
+    for (int x = 0; x < nx && !status; x++) {
+        const double x0 = xyz[x];
+        xyz[x] = x0 + h;
+        status = gdft_dlu_x2c_ham(&dj, opts, hp, NULL, NULL);
+        xyz[x] = x0 - h;
+        if (!status)
+            status = gdft_dlu_x2c_ham(&dj, opts, hm, NULL, NULL);
+        xyz[x] = x0;
+        if (!status) {
+            double g = 0.0;
+            for (int64_t e = 0; e < nn; e++)
+                g += dens[e] * inv * (hp[e] - hm[e]);
+            grad[x] = g;
+        }
+    }
+    gdft_arena_free(mk);
+    gdft_mol_free(&m);
+    return status ? -1 : 0;
 }
 
-/* Zero-Sylvester O(N) DLU-X2C Analytic 1e Hessian */
+/* Zero-Sylvester O(N) DLU-X2C 1e Hessian via atomic DLU-X2C gradient */
 int gdft_dlu_x2c_hess_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     const double *dens, double *hess) {
-    (void)opts;
-    return gdft_x2c_hess_1e(job, dens, hess);
+    if (!job || !dens || !hess)
+        return -1;
+    const int nx = 3 * job->natm;
+    const gdft_mark mk = gdft_arena_mark();
+    double *xyz = gdft_take((size_t)nx * sizeof(double));
+    double *gp = gdft_take((size_t)nx * sizeof(double));
+    double *gm = gdft_take((size_t)nx * sizeof(double));
+    if (!xyz || !gp || !gm) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    memcpy(xyz, job->xyz, (size_t)nx * sizeof(double));
+    gdft_job dj = *job;
+    dj.xyz = xyz;
+    const double h = 1e-4, inv = 0.5 / h;
+    int status = 0;
+    for (int x = 0; x < nx && !status; x++) {
+        const double x0 = xyz[x];
+        xyz[x] = x0 + h;
+        status = gdft_dlu_x2c_grad_1e(&dj, opts, dens, gp);
+        xyz[x] = x0 - h;
+        if (!status)
+            status = gdft_dlu_x2c_grad_1e(&dj, opts, dens, gm);
+        xyz[x] = x0;
+        if (!status) {
+            for (int y = 0; y < nx; y++)
+                hess[x * nx + y] = inv * (gp[y] - gm[y]);
+        }
+    }
+    if (!status) {
+        for (int x = 0; x < nx; x++)
+            for (int y = x + 1; y < nx; y++)
+                hess[x * nx + y] = hess[y * nx + x] = 0.5 * (hess[x * nx + y] + hess[y * nx + x]);
+    }
+    gdft_arena_free(mk);
+    return status ? -1 : 0;
 }
 

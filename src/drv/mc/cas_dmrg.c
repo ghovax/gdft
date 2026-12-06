@@ -135,71 +135,108 @@ static int dmrg_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
     return 0;
 }
 
-/* Exact SVD of real matrix M (rows x cols) via symmetric eigendecomposition of the smaller Gram matrix.
- * Computes M = U * diag(S) * Vt with singular values in descending order. */
+/* Exact One-Sided Hestenes-Jacobi SVD of real matrix M (rows x cols) without forming M^T M (Demmel & Veselic 1992).
+ * Computes M = U * diag(S) * Vt with singular values in descending order and full relative accuracy down to 1e-14. */
+static int dmrg_svd_tall(int m, int n, const double *A_in, double *U_out, double *S_out, double *V_out) {
+    /* m >= n: A_in (m x n) -> U_out (m x n), S_out (n), V_out (n x n, columns are right singular vectors) */
+    const gdft_mark mk = gdft_arena_mark();
+    double *A = gdft_take((size_t)(m * n) * sizeof(double));
+    double *V = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+    int *perm = gdft_take((size_t)n * sizeof(int));
+    double *col_nrm = gdft_take((size_t)n * sizeof(double));
+    if (!A || !V || !perm || !col_nrm) { gdft_arena_free(mk); return -1; }
+    memcpy(A, A_in, (size_t)(m * n) * sizeof(double));
+    for (int i = 0; i < n; i++) V[i * n + i] = 1.0;
+
+    const double tol = 1e-14;
+    const int max_sweeps = 60;
+    for (int sw = 0; sw < max_sweeps; sw++) {
+        int converged = 1;
+        for (int p = 0; p < n - 1; p++) {
+            for (int q = p + 1; q < n; q++) {
+                double app = 0.0, aqq = 0.0, apq = 0.0;
+                for (int r = 0; r < m; r++) {
+                    const double vp = A[r * n + p], vq = A[r * n + q];
+                    app += vp * vp;
+                    aqq += vq * vq;
+                    apq += vp * vq;
+                }
+                if (fabs(apq) <= tol * sqrt(app * aqq)) continue;
+                converged = 0;
+                const double tau = (aqq - app) / (2.0 * apq);
+                const double t = (tau >= 0.0) ? (1.0 / (tau + sqrt(1.0 + tau * tau)))
+                                              : (-1.0 / (-tau + sqrt(1.0 + tau * tau)));
+                const double c = 1.0 / sqrt(1.0 + t * t);
+                const double sn = t * c;
+                for (int r = 0; r < m; r++) {
+                    const double vp = A[r * n + p], vq = A[r * n + q];
+                    A[r * n + p] = c * vp - sn * vq;
+                    A[r * n + q] = sn * vp + c * vq;
+                }
+                for (int r = 0; r < n; r++) {
+                    const double vp = V[r * n + p], vq = V[r * n + q];
+                    V[r * n + p] = c * vp - sn * vq;
+                    V[r * n + q] = sn * vp + c * vq;
+                }
+            }
+        }
+        if (converged) break;
+    }
+
+    for (int j = 0; j < n; j++) {
+        double ss = 0.0;
+        for (int r = 0; r < m; r++) ss += A[r * n + j] * A[r * n + j];
+        col_nrm[j] = sqrt(ss);
+        perm[j] = j;
+    }
+    for (int i = 0; i < n - 1; i++) {
+        int best = i;
+        for (int j = i + 1; j < n; j++)
+            if (col_nrm[perm[j]] > col_nrm[perm[best]]) best = j;
+        if (best != i) { int tmp = perm[i]; perm[i] = perm[best]; perm[best] = tmp; }
+    }
+    for (int c = 0; c < n; c++) {
+        const int src = perm[c];
+        const double sv = col_nrm[src];
+        S_out[c] = sv;
+        if (sv > 1e-15) {
+            const double inv = 1.0 / sv;
+            for (int r = 0; r < m; r++) U_out[r * n + c] = A[r * n + src] * inv;
+        } else {
+            for (int r = 0; r < m; r++) U_out[r * n + c] = 0.0;
+        }
+        for (int r = 0; r < n; r++) V_out[r * n + c] = V[r * n + src];
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
 static int dmrg_svd(const gdft_blas *bl, int rows, int cols, const double *M,
     double *U, double *S, double *Vt) {
+    (void)bl;
     const int k = (rows < cols) ? rows : cols;
     const gdft_mark mark = gdft_arena_mark();
-    if (rows <= cols) {
-        double *gram = gdft_take((size_t)(rows * rows) * sizeof(double));
-        double *evals = gdft_take((size_t)rows * sizeof(double));
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, rows, rows, cols, 1.0, M, cols, M, cols, 0.0, gram, rows);
-        for (int i = 0; i < rows; i++)
-            for (int j = i + 1; j < rows; j++)
-                gram[i * rows + j] = gram[j * rows + i] = 0.5 * (gram[i * rows + j] + gram[j * rows + i]);
-        if (gdft_eigh(bl, rows, gram, evals) != 0) {
-            gdft_arena_free(mark);
-            return -1;
-        }
-        for (int c = 0; c < k; c++) {
-            const int src = rows - 1 - c;
-            const double sv = (evals[src] > 0.0) ? sqrt(evals[src]) : 0.0;
-            S[c] = sv;
-            for (int r = 0; r < rows; r++)
-                U[r * k + c] = gram[src * rows + r];
-        }
-        /* Vt = diag(1/S) * U^T * M */
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, k, cols, rows, 1.0, U, k, M, cols, 0.0, Vt, cols);
-        for (int c = 0; c < k; c++) {
-            if (S[c] > 1e-14) {
-                const double inv = 1.0 / S[c];
-                for (int j = 0; j < cols; j++)
-                    Vt[c * cols + j] *= inv;
-            } else {
-                memset(Vt + c * cols, 0, (size_t)cols * sizeof(double));
-            }
-        }
-    } else {
-        double *gram = gdft_take((size_t)(cols * cols) * sizeof(double));
-        double *evals = gdft_take((size_t)cols * sizeof(double));
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, cols, cols, rows, 1.0, M, cols, M, cols, 0.0, gram, cols);
-        for (int i = 0; i < cols; i++)
-            for (int j = i + 1; j < cols; j++)
-                gram[i * cols + j] = gram[j * cols + i] = 0.5 * (gram[i * cols + j] + gram[j * cols + i]);
-        if (gdft_eigh(bl, cols, gram, evals) != 0) {
-            gdft_arena_free(mark);
-            return -1;
-        }
-        for (int c = 0; c < k; c++) {
-            const int src = cols - 1 - c;
-            const double sv = (evals[src] > 0.0) ? sqrt(evals[src]) : 0.0;
-            S[c] = sv;
+    if (rows >= cols) {
+        double *V = gdft_take((size_t)(cols * cols) * sizeof(double));
+        if (!V || dmrg_svd_tall(rows, cols, M, U, S, V) != 0) { gdft_arena_free(mark); return -1; }
+        for (int c = 0; c < k; c++)
             for (int j = 0; j < cols; j++)
-                Vt[c * cols + j] = gram[src * cols + j];
-        }
-        /* U = M * V * diag(1/S) */
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, rows, k, cols, 1.0, M, cols, Vt, cols, 0.0, U, k);
-        for (int c = 0; c < k; c++) {
-            if (S[c] > 1e-14) {
-                const double inv = 1.0 / S[c];
-                for (int r = 0; r < rows; r++)
-                    U[r * k + c] *= inv;
-            } else {
-                for (int r = 0; r < rows; r++)
-                    U[r * k + c] = 0.0;
-            }
-        }
+                Vt[c * cols + j] = V[j * cols + c];
+    } else {
+        double *Mt = gdft_take((size_t)(cols * rows) * sizeof(double));
+        double *Vt_col = gdft_take((size_t)(cols * rows) * sizeof(double));
+        double *U_col = gdft_take((size_t)(rows * rows) * sizeof(double));
+        if (!Mt || !Vt_col || !U_col) { gdft_arena_free(mark); return -1; }
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+                Mt[c * rows + r] = M[r * cols + c];
+        if (dmrg_svd_tall(cols, rows, Mt, Vt_col, S, U_col) != 0) { gdft_arena_free(mark); return -1; }
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < k; c++)
+                U[r * k + c] = U_col[r * rows + c];
+        for (int c = 0; c < k; c++)
+            for (int j = 0; j < cols; j++)
+                Vt[c * cols + j] = Vt_col[j * rows + c];
     }
     gdft_arena_free(mark);
     return 0;

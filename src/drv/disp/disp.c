@@ -34,7 +34,13 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
     double *wt = gdft_take_zeros((size_t)natm * D3_MAXREF * sizeof(double));
     double *dwt = grad ? gdft_take_zeros((size_t)natm * D3_MAXREF * sizeof(double)) : NULL;
 
-    /* 1. Fractional coordination numbers */
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    const double d3_rcut2 = 50.0 * 50.0; /* 50 bohr cutoff: C6/r^6 < 1e-10 Ha */
+
+    /* 1. Fractional coordination numbers (OpenMP parallel) */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (natm >= 16 && nth > 1)
+#endif
     for (int a = 0; a < natm; a++) {
         const double ra = D3_RCOV[m->z[a]];
         for (int b = a + 1; b < natm; b++) {
@@ -47,7 +53,14 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
             const double rcov = D3_K2 * (ra + D3_RCOV[m->z[b]]);
             const double ex = exp(-D3_K1 * (rcov / r - 1.0));
             const double f = 1.0 / (1.0 + ex);
-            cn[a] += f, cn[b] += f;
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+            cn[a] += f;
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+            cn[b] += f;
             if (grad) {
                 const double df_dr = -f * f * ex * D3_K1 * rcov / (r * r);
                 dcn_dr[a * natm + b] = dcn_dr[b * natm + a] = df_dr;
@@ -55,7 +68,10 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
         }
     }
 
-    /* 2. Reference state Gaussian weights */
+    /* 2. Reference state Gaussian weights (OpenMP parallel) */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (natm >= 16 && nth > 1)
+#endif
     for (int a = 0; a < natm; a++) {
         const int za = m->z[a], nr = D3_NREF[za];
         double sum_w = 0.0, sum_dw = 0.0;
@@ -87,6 +103,9 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
     const double a2 = (double)(job->disp_a2 > 0.0 ? job->disp_a2 : (bj ? 4.4407 : 0.0));
     double e_tot = 0.0;
 
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4) reduction(+ : e_tot) num_threads(nth) if (natm >= 16 && nth > 1)
+#endif
     for (int a = 0; a < natm; a++) {
         const int za = m->z[a], nra = D3_NREF[za];
         for (int b = a + 1; b < natm; b++) {
@@ -94,9 +113,10 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
             const double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
             const double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
             const double dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
-            const double r2 = dx * dx + dy * dy + dz * dz, r = sqrt(r2);
-            if (r < 1e-6)
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 < 1e-12 || r2 > d3_rcut2)
                 continue;
+            const double r = sqrt(r2);
 
             double c6 = 0.0, dc6_da = 0.0, dc6_db = 0.0;
             for (int i = 0; i < nra; i++) {

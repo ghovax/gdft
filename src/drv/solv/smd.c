@@ -1,3 +1,6 @@
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 /* SMD continuum solvation radii and Cavity-Dispersion-Solvent-Structure (CDS) energy and analytical SASA gradient
  * (Marenich, Cramer, and Truhlar, J. Phys. Chem. B 2009, 113, 6378-6396). */
 #include "../priv.h"
@@ -694,7 +697,11 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
     double sigma[151], hsigma[151], cssigm = 0.0;
     smd_tbl(job, sigma, hsigma, &cssigm);
     smd_sts(natm, m->z, c, sigma, hsigma, sts, dsts);
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
     double e_kcal = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : e_kcal) num_threads(nth) if (natm >= 8 && nth > 1)
+#endif
     for (int i = 0; i < natm; i++) {
         area[i] = 0.0;
         sasa_sph(i, natm, c, rad, &area[i], datar);
@@ -704,6 +711,9 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
         *energy = e_kcal / TO_KCAL;
     if (grad) {
         const double scale = 0.001 / TO_KCAL * toangs;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (natm >= 16 && nth > 1)
+#endif
         for (int a = 0; a < natm; a++)
             for (int j = 0; j < natm; j++)
                 for (int x = 0; x < 3; x++)
@@ -1055,6 +1065,10 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
     for (int i = 0; i < natm; i++)
         sasa_sph_hess(i, natm, c, rad, sts[i] + cssigm, H_ang);
     /* 3) Cross terms: sum_i [ d(sts[i])/dC_Aa * d(area[i])/dC_Bb + (Aa <-> Bb) ] */
+    const int nth_h = job->nthreads > 1 ? job->nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth_h) if (natm >= 8 && nth_h > 1)
+#endif
     for (int a = 0; a < natm; a++)
         for (int b = 0; b < natm; b++)
             for (int ka = 0; ka < 3; ka++)
