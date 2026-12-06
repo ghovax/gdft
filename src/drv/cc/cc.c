@@ -889,14 +889,20 @@ static double cc_mp2_dvv_from_bov(const gdft_blas *bl, int nth, int64_t o, int64
     const int64_t npair = o * (o + 1) / 2;
     if (bl->set_threads && nth > 1 && npair >= 4)
         bl->set_threads(1);
-#pragma omp parallel num_threads(nth) reduction(+ : e_mp2) if (nth > 1 && npair >= 4)
+    const int nthr = nth > 1 ? nth : 1;
+    double *d_vv_thr = d_vv_out ? gdft_take_zeros((size_t)(nthr * v2) * sizeof(double)) : NULL;
+#pragma omp parallel num_threads(nthr) reduction(+ : e_mp2) if (nthr > 1 && npair >= 4)
     {
+        const int tid =
+#ifdef _OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
         double *kij = gdft_scr(0, (size_t)v2 * sizeof(double));
         double *tij = gdft_scr(1, (size_t)v2 * sizeof(double));
         double *ttij = gdft_scr(2, (size_t)v2 * sizeof(double));
-        double *d_loc = d_vv_out ? gdft_scr(3, (size_t)v2 * sizeof(double)) : NULL;
-        if (d_loc)
-            memset(d_loc, 0, (size_t)v2 * sizeof(double));
+        double *d_loc = d_vv_thr ? d_vv_thr + (size_t)tid * (size_t)v2 : NULL;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t p = 0; p < npair; p++) {
             int64_t i = 0, j = 0, acc = p;
@@ -929,12 +935,12 @@ static double cc_mp2_dvv_from_bov(const gdft_blas *bl, int nth, int64_t o, int64
                     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, v, 2.0, ttij, v, tij, v, 1.0, d_loc, v);
             }
         }
-        if (d_loc) {
-#pragma omp critical
-            {
-                for (int64_t ab = 0; ab < v2; ab++)
-                    d_vv_out[ab] += d_loc[ab];
-            }
+    }
+    if (d_vv_thr) {
+        for (int t = 0; t < nthr; t++) {
+            const double *dl = d_vv_thr + (size_t)t * (size_t)v2;
+            for (int64_t ab = 0; ab < v2; ab++)
+                d_vv_out[ab] += dl[ab];
         }
     }
     if (bl->set_threads && nth > 1 && npair >= 4)

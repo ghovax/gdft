@@ -320,12 +320,21 @@ static void neo_grad_eri4(neo_cint_fn fn_ip1, const int *atm, int natm, const in
     double scale, int nth, double *grad) {
     const int ns0 = s0_hi - s0_lo, ns1 = s1_hi - s1_lo;
     const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo], off2 = ao_off[s2_lo], off3 = ao_off[s3_lo];
-#pragma omp parallel num_threads(nth) if (nth > 1 && ns0 * ns1 > 2)
+    const int ng_sz = 3 * natm < 256 * 3 ? 3 * natm : 256 * 3;
+    const int nthr = nth > 1 ? nth : 1;
+    const gdft_mark gmk = gdft_arena_mark();
+    double *g_thr = gdft_take_zeros((size_t)(nthr * ng_sz) * sizeof(double));
+#pragma omp parallel num_threads(nthr) if (nthr > 1 && ns0 * ns1 > 2)
     {
+        const int tid =
+#ifdef _OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
         double buf[8192];
         double cache[8192];
-        double g_loc[256 * 3];
-        memset(g_loc, 0, sizeof(g_loc));
+        double *g_loc = g_thr + (size_t)tid * (size_t)ng_sz;
 #pragma omp for schedule(dynamic, 1)
         for (int p01 = 0; p01 < ns0 * ns1; p01++) {
             const int sh0 = s0_lo + p01 / ns1;
@@ -365,12 +374,13 @@ static void neo_grad_eri4(neo_cint_fn fn_ip1, const int *atm, int natm, const in
                 }
             }
         }
-#pragma omp critical(neo_g4)
-        {
-            for (int i = 0; i < 3 * natm && i < 256 * 3; i++)
-                grad[i] += g_loc[i];
-        }
     }
+    for (int t = 0; t < nthr; t++) {
+        const double *gl = g_thr + (size_t)t * (size_t)ng_sz;
+        for (int i = 0; i < ng_sz; i++)
+            grad[i] += gl[i];
+    }
+    gdft_arena_free(gmk);
 }
 
 void gdft_neo_res_free(gdft_neo_res *res) {

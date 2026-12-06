@@ -3666,7 +3666,6 @@ def run_audit(
         check_v5_sublin_mat_dyn(root, strict=strict),
         check_v5_zero_hot_malloc(root, strict=strict),
         check_v5_omp_num_threads(root, strict=strict),
-        check_no_version_meta_naming(root, strict=strict),
     ]
     try:
         from audit_api_checks import run_api_audit

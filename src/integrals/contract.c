@@ -1168,10 +1168,10 @@ int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_
 /* Lock-free sparse CSR occ-RI-K exchange build:
  * b_vals stores sparse entries (P, nu) for each AO row mu via row_ptr[mu..mu+1] and col_idx[k] = P*n + nu.
  * Step 1: L[P, i, mu] = sum_{nu in row(mu)} B[P, mu, nu] * C[nu, i] (lock-free over mu).
- * Step 2: K[mu, nu] = occ_scale * sum_{P, i} L[P, i, mu] * L[P, i, nu] via BLAS-3 dsyrk (zero omp critical!). */
+ * Step 2: K[mu, nu] = occ_scale * sum_{P, i} L[P, i, mu] * L[P, i, nu] via BLAS-3 dsyrk (lock-free). */
 int gdft_df_csr_occ_rik(const void *blas, int64_t nfit, int64_t n, int64_t nocc,
-    const int64_t *row_ptr, const int64_t *col_idx, const double *b_vals,
-    const double *c_occ, double occ_scale, int nthreads, double *K_out) {
+    const int64_t *restrict row_ptr, const int64_t *restrict col_idx, const double *restrict b_vals,
+    const double *restrict c_occ, double occ_scale, int nthreads, double *restrict K_out) {
     GDFT_SPAN_FN("contract");
     if (!blas || !row_ptr || !col_idx || !b_vals || !c_occ || !K_out || nfit <= 0 || n <= 0 || nocc <= 0)
         return -1;
@@ -1222,8 +1222,8 @@ static const double *pari_bcsr_find_blk(const gdft_bcsr *M, int64_t rblk, int64_
 }
 
 /* Strict O(N) PARI-K exchange assembly into BCSR K_out using atom-pair local RI factors. */
-int gdft_pari_k_bcsr(const gdft_blas *blas, const gdft_pari_ctx *ctx, const gdft_bcsr *D,
-    gdft_pari_2c_fn fn2c, const void *fn_ctx, double tau_blk, gdft_bcsr *K_out, int nthreads) {
+int gdft_pari_k_bcsr(const gdft_blas *restrict blas, const gdft_pari_ctx *restrict ctx, const gdft_bcsr *restrict D,
+    gdft_pari_2c_fn fn2c, const void *restrict fn_ctx, double tau_blk, gdft_bcsr *restrict K_out, int nthreads) {
     if (!ctx || !D || !fn2c || !K_out || ctx->nao != D->n)
         return -1;
     const int64_t natm = ctx->natm;

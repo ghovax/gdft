@@ -619,7 +619,7 @@ static int pexsi_bcsr_eval_mu(const gdft_selinv_sym *sym, const gdft_bcsr *F, co
     memset(P_data_out, 0, (size_t)(dlen > 0 ? dlen : 1) * sizeof(double));
     const gdft_mark mark = gdft_arena_mark();
     double *P_thr = (nth > 1) ? gdft_take_zeros((size_t)nth * (size_t)(dlen > 0 ? dlen : 1) * sizeof(double)) : NULL;
-    int err = 0;
+    int *err_thr = gdft_take_zeros((size_t)(nth > 0 ? nth : 1) * 16u * sizeof(int));
 
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nth) if (nth > 1)
@@ -635,14 +635,13 @@ static int pexsi_bcsr_eval_mu(const gdft_selinv_sym *sym, const gdft_bcsr *F, co
 #pragma omp for schedule(dynamic, 1)
 #endif
         for (int l = 0; l < n_tot; l++) {
-            if (gdft_selinv_complex_pole(sym, F, S, poles[l].z, poles[l].wt, Ploc) != 0) {
-#ifdef _OPENMP
-#pragma omp atomic write
-#endif
-                err = 1;
-            }
+            if (gdft_selinv_complex_pole(sym, F, S, poles[l].z, poles[l].wt, Ploc) != 0)
+                err_thr[tid * 16] = 1;
         }
     }
+    int err = 0;
+    for (int t = 0; t < (nth > 0 ? nth : 1); t++)
+        err |= err_thr[t * 16];
     if (err) {
         gdft_arena_free(mark);
         return -1;

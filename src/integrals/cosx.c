@@ -1273,7 +1273,7 @@ int64_t gdft_cosx_pairs(int64_t nch, int64_t n, int64_t npts, const double *vecs
 
 /* Evaluate exact AO values phi[n] and Cartesian derivatives dphi[3][n] at a single point r=(x,y,z)
  * using gdft_xcbas shell definitions (s, p, d, f, g spherical). */
-static void cosx_eval_ao_d1(const gdft_xcbas *xb, double x, double y, double z, double *phi, double *dphi) {
+static void cosx_eval_ao_d1(const gdft_xcbas *xb, double x, double y, double z, double *restrict phi, double *restrict dphi) {
     const int64_t n = xb->nao;
     memset(phi, 0, (size_t)n * sizeof(double));
     memset(dphi, 0, (size_t)(3 * n) * sizeof(double));
@@ -1351,9 +1351,9 @@ static void cosx_eval_ao_d1(const gdft_xcbas *xb, double x, double y, double z, 
 typedef int (*cosx_cint1e_fn)(double *, const int *, const int *, const int *, int, const int *, int, const double *, const void *, double *);
 /* Analytic RIJCOSX nuclear gradient (N03): dX/dR + dG/dR + dW/dR + dQ/dR. */
 int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
-    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
-    const int64_t *ao_atm, const int64_t *grid_own, const double *rad_wts, const double *inv_dist, const double *adj,
-    const double *S_d, const double *D_s, int nspin, double hyb_x, int nthreads, double *grad_out) {
+    const gdft_xcgrid *grid, const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *restrict env, int env_len,
+    const int64_t *restrict ao_atm, const int64_t *restrict grid_own, const double *restrict rad_wts, const double *restrict inv_dist, const double *restrict adj,
+    const double *restrict S_d, const double *restrict D_s, int nspin, double hyb_x, int nthreads, double *restrict grad_out) {
     GDFT_SPAN_FN("grad");
     if (!cx || !bl || !ci || !xcbas || !grid || !atm || !bas || !env || !ao_atm || !D_s || !grad_out)
         return -1;
@@ -1541,9 +1541,9 @@ int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci
 
 /* Analytic RIJCOSX Hessian skeleton via symmetric differentiation of gdft_cosx_grad at fixed density. */
 int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
-    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
-    const int64_t *ao_atm, const int64_t *grid_own, const double *rad_wts, const double *inv_dist, const double *adj,
-    const double *S_d, const double *D_s, int nspin, double hyb_x, int nthreads, double *hess_out) {
+    const gdft_xcgrid *grid, const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *restrict env, int env_len,
+    const int64_t *restrict ao_atm, const int64_t *restrict grid_own, const double *restrict rad_wts, const double *restrict inv_dist, const double *restrict adj,
+    const double *restrict S_d, const double *restrict D_s, int nspin, double hyb_x, int nthreads, double *restrict hess_out) {
     GDFT_SPAN_FN("hess");
     if (!cx || !bl || !ci || !xcbas || !grid || !D_s || !hess_out || natm <= 0)
         return -1;
@@ -1604,8 +1604,8 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
 static const double _LH_RHO_MIN = 1e-16;
 static const double _LH_TAU_MIN = 1e-18;
 
-static void cosx_eval_lmf(const gdft_xcgrid *grid, int64_t n, const double *D_f, int lh_kind,
-    int nthreads, double *a_lmf, double *e_cal_out) {
+static void cosx_eval_lmf(const gdft_xcgrid *grid, int64_t n, const double *restrict D_f, int lh_kind,
+    int nthreads, double *restrict a_lmf, double *restrict e_cal_out) {
     const int nth = nthreads > 1 ? nthreads : 1;
     double e_cal = 0.0;
     const double c_cal = (lh_kind == GDFT_LH_WLH22T) ? 0.018 : 0.025;
@@ -1678,9 +1678,9 @@ static void cosx_eval_lmf(const gdft_xcgrid *grid, int64_t n, const double *D_f,
 }
 
 int gdft_cosx_lh_k(const void *cx_v, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
-    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
-    int env_len, const double *D_f, int lh_kind, int nthreads,
-    double *K_lh, double *e_x_lh, double *e_cal_out) {
+    const gdft_xcgrid *grid, const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *restrict env,
+    int env_len, const double *restrict D_f, int lh_kind, int nthreads,
+    double *restrict K_lh, double *restrict e_x_lh, double *restrict e_cal_out) {
     const gdft_cosx *cx = (const gdft_cosx *)cx_v;
     if (!cx || !bl || !grid || !D_f || !K_lh) return -1;
     (void)xcbas;
@@ -1713,10 +1713,10 @@ int gdft_cosx_lh_k(const void *cx_v, const gdft_blas *bl, const gdft_cint *ci, c
 }
 
 int gdft_cosx_lh_grad(const void *cx_v, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
-    const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env,
-    int env_len, const int64_t *ao_atm, const int64_t *grid_own, const double *rad_wts,
-    const double *inv_dist, const double *adj, const double *S_d, const double *D_f,
-    int lh_kind, int nthreads, double *grad_out) {
+    const gdft_xcgrid *grid, const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *restrict env,
+    int env_len, const int64_t *restrict ao_atm, const int64_t *restrict grid_own, const double *restrict rad_wts,
+    const double *restrict inv_dist, const double *restrict adj, const double *restrict S_d, const double *restrict D_f,
+    int lh_kind, int nthreads, double *restrict grad_out) {
     const gdft_cosx *cx = (const gdft_cosx *)cx_v;
     if (!cx || !bl || !grid || !D_f || !grad_out) return -1;
     const int64_t n = cx->n;
