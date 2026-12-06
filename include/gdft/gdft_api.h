@@ -709,6 +709,106 @@ int gdft_api_scf_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, dou
  * Partitions total_threads into W disjoint worker teams and runs jobs[0..n_jobs-1] concurrently. */
 int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_threads, gdft_res *results);
 
+
+/* V4 Electrochemistry (GC-DFT + O(N) ddLPB), 3D-RISM-KH, and COSMO-RS (F25, F26). */
+typedef struct {
+    double mu_e_ha;    /* fixed electron chemical potential in Ha (used when use_u_she == 0) */
+    double u_she_v;    /* electrode potential vs SHE in Volts (used when use_u_she != 0) */
+    int use_u_she;     /* 1 = convert u_she_v to mu_e_ha via U_SHE_abs = 4.44 V */
+    double temp_k;     /* electronic temperature in K (default 300.0) */
+    double smear_ha;   /* optional explicit Fermi-Dirac smearing sigma in Ha */
+    double eps_solv;   /* bulk dielectric constant (default 78.3553) */
+    double kappa_bohr; /* inverse Debye screening length in bohr^-1 (default 0.055) */
+    int max_iter;      /* max grand-canonical SCF iterations (default 120) */
+    double tol;        /* density & grand-potential convergence tol (default 1e-10) */
+} gdft_gcdft_cfg;
+
+typedef struct {
+    int converged;
+    int iters;
+    double mu_e_ha;
+    double nelec;
+    double e_tot;       /* total internal energy E[D] + E_nuc + E_lpb in Ha */
+    double e_lpb;       /* linearized Poisson-Boltzmann electrolyte screening energy in Ha */
+    double ts_el;       /* electronic entropy contribution -T*S_el in Ha */
+    double omega;       /* grand potential Omega = E - T*S_el - mu_e * N_e in Ha */
+    double capacitance; /* differential susceptibility dN_e / dmu_e in a.u. */
+} gdft_gcdft_res;
+
+int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_res *out, double *grad_out);
+int gdft_ddlpb_pot(const double *ctrs, const double *chgs, int64_t natm,
+    const double *pts, int64_t npt, double kappa, int nthreads, double *out);
+
+typedef struct {
+    int ngrid;          /* 3D-FFT cubic grid dimension (power of 2, default 32) */
+    double box_bohr;    /* cubic box length in bohr (default 24.0) */
+    double temp_k;      /* temperature in K (default 298.15) */
+    double tol;         /* MDIIS residual tolerance (default 1e-9) */
+    int max_iter;       /* max MDIIS iterations (default 250) */
+    int nthreads;       /* OpenMP threads */
+    int fixed_origin;   /* 1 = fix 3D-FFT box center at origin[3] */
+    double origin[3];
+} gdft_rism3d_cfg;
+
+typedef struct {
+    int converged;
+    int iters;
+    double residual;
+    double dg_solv_ha;
+    double dg_solv_kcal;
+} gdft_rism3d_res;
+
+int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *charges,
+    const gdft_rism3d_cfg *cfg, gdft_rism3d_res *out, double *grad_out);
+
+typedef struct {
+    double temp_k;      /* temperature in K (default 298.15) */
+    int solvent_id;     /* 0 = water, 1 = 1-octanol, 2 = hexane */
+    int nthreads;       /* OpenMP threads */
+} gdft_cosmo_rs_cfg;
+
+typedef struct {
+    double area_ang2;
+    double dg_solv_ha;
+    double dg_solv_kcal;
+    double log_p;
+    double pka_shift;
+    int sigma_profile_n;
+    double *sigma_profile; /* optional caller buffer */
+} gdft_cosmo_rs_res;
+
+int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *charges,
+    const gdft_cosmo_rs_cfg *cfg, gdft_cosmo_rs_res *out);
+
+
+/* V4 Periodic DFPT Phonon Band Structures, Born Effective Charges, eps_inf, & LO-TO (F27). */
+typedef struct {
+    double disp_bohr;  /* finite displacement step for force-constant tensor (default 5e-4) */
+    double loto_dir[3]; /* unit direction q_hat for non-analytic LO-TO splitting at Gamma */
+} gdft_pbc_dfpt_cfg;
+
+typedef struct {
+    int natm;
+    int nq;
+    double *freqs_cm;      /* (nq, 3*natm) phonon frequencies in cm^-1 */
+    double *dyn_re;        /* (nq, 3*natm, 3*natm) real part of Hermitian dynamical matrix */
+    double *dyn_im;        /* (nq, 3*natm, 3*natm) imag part of Hermitian dynamical matrix */
+    double *z_born;        /* (natm, 9) Born effective charge tensors */
+    double eps_inf[9];     /* (3, 3) high-frequency dielectric tensor */
+    double *loto_freqs_cm; /* (3*natm) Gamma-point frequencies with LO-TO splitting */
+} gdft_pbc_dfpt_res;
+
+int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double *qpts_frac, int nq,
+    const gdft_pbc_dfpt_cfg *cfg, gdft_pbc_dfpt_res *out);
+void gdft_pbc_dfpt_res_free(gdft_pbc_dfpt_res *res);
+
+
+/* V4 Full Implicit-Differentiation AD-DFT through SCF, ddCOSMO, DF-MP2, TDDFT, and Relaxed Opt (F29). */
+int gdft_api_mp2_vjp(const gdft_job *job, double dL_dE, double *dL_dR);
+int gdft_api_tddft_vjp(const gdft_job *job, int root, int triplet, double dL_dE_gs, double dL_dE_ex, double *dL_dR);
+int gdft_api_opt_vjp(const gdft_job *job, const double *dL_dR_star, double *v_out);
+int gdft_api_ddcosmo_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, double *dL_dR);
+
 #ifdef __cplusplus
 }
 #endif

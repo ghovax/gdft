@@ -1,6 +1,8 @@
 /* Orthogonal C API defaults, strict upfront validation, and result lifecycle management. */
 #include "gdft/gdft_api.h"
 #include "priv.h"
+#include "gdft_arena.h"
+#include "gdft_linalg.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -974,4 +976,169 @@ int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_thr
             fail = 1;
     }
     return fail ? GDFT_ERR_RUNTIME : GDFT_OK;
+}
+
+/* Exact implicit-differentiation VJP through DF-MP2 (RHF + CPHF Z-vector MP2 gradient). */
+int gdft_api_mp2_vjp(const gdft_job *job, double dL_dE, double *dL_dR) {
+    if (!job || !dL_dR)
+        return GDFT_ERR_NULL;
+    const int dof = 3 * job->natm;
+    memset(dL_dR, 0, (size_t)dof * sizeof(double));
+    if (fabs(dL_dE) == 0.0)
+        return GDFT_OK;
+
+    gdft_job pt = *job;
+    pt.ck = NULL; pt.ck_path = NULL; pt.on_scf = NULL; pt.on_td = NULL;
+    gdft_mol m;
+    if (gdft_mol_init(&m, &pt) != 0)
+        return GDFT_ERR_RUNTIME;
+    gdft_wfn w;
+    memset(&w, 0, sizeof(w));
+    gdft_res sr;
+    memset(&sr, 0, sizeof(sr));
+    double mark = 0.0;
+    if (gdft_scf_run(&w, &pt, &m, NULL, NULL, 0, &sr, &mark) != 0 || sr.scf_unconv) {
+        gdft_wfn_free(&w, &pt);
+        gdft_mol_free(&m);
+        return sr.scf_unconv ? GDFT_ERR_NOT_CONVERGED : GDFT_ERR_RUNTIME;
+    }
+
+    const gdft_mark am = gdft_arena_mark();
+    double *g_tot = gdft_take_zeros((size_t)dof * sizeof(double));
+    gdft_res gr;
+    memset(&gr, 0, sizeof(gr));
+    gr.grad = g_tot;
+    int st = gdft_grad_run(&w, &pt, &m, NULL, &gr, &mark);
+    if (st == 0)
+        st = gdft_mp2_grad(&w, &pt, &m, NULL, 1.0, g_tot);
+    if (st == 0) {
+        for (int x = 0; x < dof; x++)
+            dL_dR[x] = dL_dE * g_tot[x];
+    }
+    gdft_arena_free(am);
+    gdft_wfn_free(&w, &pt);
+    gdft_mol_free(&m);
+    return st == 0 ? GDFT_OK : GDFT_ERR_RUNTIME;
+}
+
+/* Exact implicit-differentiation VJP through TDDFT (ground state + excited state root). */
+int gdft_api_tddft_vjp(const gdft_job *job, int root, int triplet, double dL_dE_gs, double dL_dE_ex, double *dL_dR) {
+    if (!job || !dL_dR || root < 1)
+        return GDFT_ERR_NULL;
+    const int dof = 3 * job->natm;
+    memset(dL_dR, 0, (size_t)dof * sizeof(double));
+    if (fabs(dL_dE_gs) == 0.0 && fabs(dL_dE_ex) == 0.0)
+        return GDFT_OK;
+
+    const gdft_mark am = gdft_arena_mark();
+    double *g_gs = gdft_take_zeros((size_t)dof * sizeof(double));
+    double *g_ex = gdft_take_zeros((size_t)dof * sizeof(double));
+
+    if (fabs(dL_dE_gs) > 0.0) {
+        gdft_job jg = *job;
+        jg.ck = NULL; jg.ck_path = NULL; jg.on_scf = NULL; jg.on_td = NULL;
+        jg.nstates = 0; jg.root = 0;
+        gdft_res rg;
+        memset(&rg, 0, sizeof(rg));
+        rg.grad = g_gs;
+        if (gdft_job_run(&jg, GDFT_FORCE, NULL, &rg) != 0 || rg.scf_unconv) {
+            gdft_arena_free(am);
+            return GDFT_ERR_RUNTIME;
+        }
+        for (int x = 0; x < dof; x++)
+            dL_dR[x] += dL_dE_gs * g_gs[x];
+    }
+    if (fabs(dL_dE_ex) > 0.0) {
+        gdft_job je = *job;
+        je.ck = NULL; je.ck_path = NULL; je.on_scf = NULL; je.on_td = NULL;
+        if (je.nstates < root + 1) je.nstates = root + 1;
+        je.root = root;
+        je.mult = triplet ? GDFT_TRIPLET : GDFT_SINGLET;
+        gdft_res re;
+        memset(&re, 0, sizeof(re));
+        re.grad = g_ex;
+        if (gdft_job_run(&je, GDFT_FORCE, NULL, &re) != 0 || re.scf_unconv) {
+            gdft_arena_free(am);
+            return GDFT_ERR_RUNTIME;
+        }
+        for (int x = 0; x < dof; x++)
+            dL_dR[x] += dL_dE_ex * g_ex[x];
+    }
+    gdft_arena_free(am);
+    return GDFT_OK;
+}
+
+/* Exact implicit-differentiation VJP through relaxed geometry optimization (nabla_R E(R*, theta) = 0):
+ * solves H^+ v = dL / dR* using the exact analytic CPHF/CPKS nuclear Hessian H, projecting out
+ * translational/rotational zero modes (|lambda| < 1e-6). */
+int gdft_api_opt_vjp(const gdft_job *job, const double *dL_dR_star, double *v_out) {
+    if (!job || !dL_dR_star || !v_out)
+        return GDFT_ERR_NULL;
+    const int dof = 3 * job->natm;
+    memset(v_out, 0, (size_t)dof * sizeof(double));
+
+    gdft_job pt = *job;
+    pt.ck = NULL; pt.ck_path = NULL; pt.on_scf = NULL; pt.on_td = NULL;
+    gdft_mol m;
+    if (gdft_mol_init(&m, &pt) != 0)
+        return GDFT_ERR_RUNTIME;
+    const int is_dft = pt.func && pt.func->is_dft;
+    gdft_grid grid;
+    memset(&grid, 0, sizeof(grid));
+    if (is_dft)
+        gdft_grid_init(&grid, &m, 0, pt.nthreads > 0 ? pt.nthreads : 1);
+    gdft_wfn w;
+    memset(&w, 0, sizeof(w));
+    gdft_res sr;
+    memset(&sr, 0, sizeof(sr));
+    double mark = 0.0;
+    if (gdft_scf_run(&w, &pt, &m, is_dft ? &grid : NULL, NULL, 0, &sr, &mark) != 0 || sr.scf_unconv) {
+        gdft_wfn_free(&w, &pt);
+        if (is_dft) gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        return GDFT_ERR_RUNTIME;
+    }
+
+    const gdft_mark am = gdft_arena_mark();
+    double *hess = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
+    double *dipd = gdft_take_zeros((size_t)(3 * dof) * sizeof(double));
+    gdft_freq freq;
+    memset(&freq, 0, sizeof(freq));
+    freq.hess = hess;
+    freq.dipd = dipd;
+    int st = gdft_hess_run_ext(&w, &pt, &m, is_dft ? &grid : NULL, &freq, NULL);
+    if (st == 0) {
+        /* Symmetrize H and compute pseudoinverse application v_out = H^+ * dL_dR_star */
+        for (int i = 0; i < dof; i++)
+            for (int j = i + 1; j < dof; j++) {
+                const double avg = 0.5 * (hess[i * dof + j] + hess[j * dof + i]);
+                hess[i * dof + j] = avg;
+                hess[j * dof + i] = avg;
+            }
+        double *evals = gdft_take((size_t)dof * sizeof(double));
+        st = gdft_eigh(pt.bl, dof, hess, evals);
+        if (st == 0) {
+            for (int k = 0; k < dof; k++) {
+                if (fabs(evals[k]) < 1.0e-6) continue; /* project out rigid-body zero modes */
+                const double *vk = hess + (size_t)k * (size_t)dof;
+                double dot = 0.0;
+                for (int x = 0; x < dof; x++) dot += vk[x] * dL_dR_star[x];
+                const double coeff = dot / evals[k];
+                for (int x = 0; x < dof; x++) v_out[x] += coeff * vk[x];
+            }
+        }
+    }
+
+    gdft_arena_free(am);
+    gdft_wfn_free(&w, &pt);
+    if (is_dft) gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    return st == 0 ? GDFT_OK : GDFT_ERR_RUNTIME;
+}
+
+/* Implicit-differentiation VJP through ddCOSMO-solvated SCF (reuses solvated CPHF in gdft_api_scf_vjp). */
+int gdft_api_ddcosmo_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, double *dL_dR) {
+    if (!job || !dL_dR)
+        return GDFT_ERR_NULL;
+    return gdft_api_scf_vjp(job, dL_dE, dL_dD, dL_dR);
 }
