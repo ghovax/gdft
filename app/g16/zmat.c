@@ -205,10 +205,11 @@ static int zbuild(gjf_rd *rd, const zrow_t *rows, int n, const var_t *vars, int 
             a[0] = b[0], a[1] = b[1], a[2] = b[2] + v[0];
             continue;
         }
-        if (!(v[1] >= 0.0 && v[1] <= 180.0))
-            return gjf_fail(rd, "Z-matrix row %d: angle outside 0 to 180", i + 1);
+        if (!isfinite(v[1]))
+            return gjf_fail(rd, "Z-matrix row %d: non-finite bond angle", i + 1);
         const double *c = pos + 3 * rows[i].ref[1];
         const double theta = v[1] * DEG_RAD;
+        const double ct = cos(theta), st = sin(theta);
         double u[3];
         for (int k = 0; k < 3; k++)
             u[k] = c[k] - b[k];
@@ -221,11 +222,18 @@ static int zbuild(gjf_rd *rd, const zrow_t *rows, int n, const var_t *vars, int 
                 w[k] -= ov * u[k];
             unit(w);
             for (int k = 0; k < 3; k++)
-                a[k] = b[k] + v[0] * (cos(theta) * u[k] + sin(theta) * w[k]);
+                a[k] = b[k] + v[0] * (ct * u[k] + st * w[k]);
             continue;
         }
         const double *d = pos + 3 * rows[i].ref[2];
         if (rows[i].fmt == 0) {
+            if (!isfinite(v[2]))
+                return gjf_fail(rd, "Z-matrix row %d: non-finite dihedral angle", i + 1);
+            if (fabs(st) < 1e-12) {
+                for (int k = 0; k < 3; k++)
+                    a[k] = b[k] + v[0] * ct * u[k];
+                continue;
+            }
             const double phi = v[2] * DEG_RAD;
             double w[3], s[3];
             for (int k = 0; k < 3; k++)
@@ -237,10 +245,10 @@ static int zbuild(gjf_rd *rd, const zrow_t *rows, int n, const var_t *vars, int 
                 return gjf_fail(rd, "Z-matrix row %d: dihedral over three collinear atoms", i + 1);
             cross(w, u, s);
             for (int k = 0; k < 3; k++)
-                a[k] = b[k] + v[0] * (cos(theta) * u[k] + sin(theta) * (cos(phi) * w[k] + sin(phi) * s[k]));
+                a[k] = b[k] + v[0] * (ct * u[k] + st * (cos(phi) * w[k] + sin(phi) * s[k]));
         } else {
-            if (!(v[2] >= 0.0 && v[2] <= 180.0))
-                return gjf_fail(rd, "Z-matrix row %d: second angle outside 0 to 180", i + 1);
+            if (!isfinite(v[2]))
+                return gjf_fail(rd, "Z-matrix row %d: non-finite second angle", i + 1);
             double u2[3], nrm[3];
             for (int k = 0; k < 3; k++)
                 u2[k] = d[k] - b[k];
