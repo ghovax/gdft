@@ -1,5 +1,5 @@
-/* V4 Track 4 Verification Suite: GC-DFT/ddLPB (F25), 3D-RISM-KH/COSMO-RS (F26),
- * PBC DFPT (F27), k-MP2/k-dRPA/k-GW (F28), AD-DFT VJP (F29), and Analytic DMRG/NEVPT2/ADC(2)/MP2-F12 Grads (F30).
+/* Materials, Solvation, and AD Verification Suite: GC-DFT/ddLPB, 3D-RISM-KH/COSMO-RS,
+ * PBC DFPT, k-MP2/k-dRPA/k-GW, AD-DFT VJP, and Analytic DMRG/NEVPT2/ADC(2)/MP2-F12 Grads.
  * Strictly in-memory, zero temporary files. */
 #include "drv_test.h"
 #include "../../src/drv/priv.h"
@@ -58,9 +58,9 @@ static const char *H2_GEOM = "H 0.0 0.0 0.0\nH 0.0 0.0 0.78\n";
 static const char *LIH_GEOM = "Li 0.0 0.0 0.0\nH 0.0 0.0 1.60\n";
 static const char *H2O_GEOM = "O 0.0 0.0 0.0\nH 0.0 0.757 0.587\nH 0.0 -0.757 0.587\n";
 
-/* F25: GC-DFT dOmega/dmu_e = -N_e (< 1e-8), analytic grand-canonical nuclear force (< 1e-7), & ddLPB screening. */
+/* GC-DFT dOmega/dmu_e = -N_e (< 1e-8), analytic grand-canonical nuclear force (< 1e-7), & ddLPB screening. */
 static void t_f25_gcdft_ddlpb(void) {
-    printf("=== F25: GC-DFT + O(N) ddLPB ===\n");
+    printf("=== GC-DFT + O(N) ddLPB ===\n");
     char buf[1024];
     snprintf(buf, sizeof(buf), "# hf/sto-3g nosymm\n\nh2\n\n0 1\n%s\n", H2_GEOM);
     const char *cur = buf;
@@ -121,9 +121,9 @@ static void t_f25_gcdft_ddlpb(void) {
     g16_func_close(f);
 }
 
-/* F26: 3D-RISM-KH (3D-FFT + MDIIS) analytic gradient vs central FD (< 1e-7) & COSMO-RS. */
+/* 3D-RISM-KH (3D-FFT + MDIIS) analytic gradient vs central FD (< 1e-7) & COSMO-RS. */
 static void t_f26_rism3d_cosmo_rs(void) {
-    printf("=== F26: 3D-RISM-KH & COSMO-RS ===\n");
+    printf("=== 3D-RISM-KH & COSMO-RS ===\n");
     const int z[3] = { 8, 1, 1 };
     const double xyz[9] = { 0.0, 0.0, 0.0, 0.0, 1.43, 1.11, 0.0, -1.43, 1.11 };
     const double q[3] = { -0.82, 0.41, 0.41 };
@@ -164,9 +164,9 @@ static void t_f26_rism3d_cosmo_rs(void) {
     ASSERT_TRUE(cw.area_ang2 > 20.0 && cw.dg_solv_kcal < 0.0);
 }
 
-/* F27: Periodic DFPT phonons at Gamma and X, Born Z*, eps_inf, and LO-TO splitting. */
+/* Periodic DFPT phonons at Gamma and X, Born Z*, eps_inf, and LO-TO splitting. */
 static void t_f27_pbc_dfpt(void) {
-    printf("=== F27: Periodic DFPT Phonons & LO-TO ===\n");
+    printf("=== Periodic DFPT Phonons & LO-TO ===\n");
     const char *gjf =
         "# hf/sto-3g pbc=(nkpoint=2) nosymm\n\nh2_chain\n\n0 1\n"
         "H 0.0 0.0 0.0\n"
@@ -205,9 +205,9 @@ static void t_f27_pbc_dfpt(void) {
     g16_func_close(f);
 }
 
-/* F28: Periodic k-Point DF-MP2, k-dRPA, and k-G0W0/k-BSE with G=0 head/wing treatment. */
+/* Periodic k-Point DF-MP2, k-dRPA, and k-G0W0/k-BSE with G=0 head/wing treatment. */
 static void t_f28_pbc_posthf(void) {
-    printf("=== F28: Periodic k-MP2, k-dRPA, k-G0W0/BSE ===\n");
+    printf("=== Periodic k-MP2, k-dRPA, k-G0W0/BSE ===\n");
     char buf[1024];
     snprintf(buf, sizeof(buf), "# hf/sto-3g nosymm\n\nh2\n\n0 1\n%s\n", H2_GEOM);
     const char *cur = buf;
@@ -240,9 +240,9 @@ static void t_f28_pbc_posthf(void) {
     g16_func_close(f);
 }
 
-/* F29: C11 Implicit-Differentiation AD-DFT VJP through MP2, TDDFT, and Opt. */
+/* C11 Implicit-Differentiation AD-DFT VJP through MP2, TDDFT, and Opt. */
 static void t_f29_ad_dft_vjp(void) {
-    printf("=== F29: C11 AD-DFT VJPs (MP2, TDDFT, Opt) ===\n");
+    printf("=== C11 AD-DFT VJPs (MP2, TDDFT, Opt) ===\n");
     char buf[1024];
     snprintf(buf, sizeof(buf), "# hf/sto-3g nosymm\n\nh2\n\n0 1\n%s\n", H2_GEOM);
     const char *cur = buf;
@@ -265,9 +265,9 @@ static void t_f29_ad_dft_vjp(void) {
     g16_func_close(f);
 }
 
-/* F30: Analytic nuclear gradients for DMRG, SC-NEVPT2, ADC(2), & MP2-F12 vs central FD (< 1e-7 Ha/bohr) + CVS-ADC(2). */
+/* Analytic nuclear gradients for DMRG, SC-NEVPT2, ADC(2), & MP2-F12 vs central FD (< 1e-7 Ha/bohr) + CVS-ADC(2). */
 static void t_f30_analytic_grads(void) {
-    printf("=== F30: Analytic DMRG / SC-NEVPT2 / ADC(2) / MP2-F12 Gradients ===\n");
+    printf("=== Analytic DMRG / SC-NEVPT2 / ADC(2) / MP2-F12 Gradients ===\n");
     const double dh = 1.0e-4;
 
     /* 1. DMRG(2,2) on H2/sto-3g */

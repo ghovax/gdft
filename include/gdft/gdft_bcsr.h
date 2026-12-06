@@ -68,7 +68,7 @@ int gdft_tensor_rsvd(const gdft_blas *blas, int64_t m, int64_t n, const double *
     int oversample, int power_iters, double *restrict U, double *restrict S, double *restrict Vt);
 
 
-/* AO-basis idempotent density-matrix CPHF/CPKS (D-CPSCF, Ochsenfeld/Beer) (N25/L11). */
+/* AO-basis idempotent density-matrix CPHF/CPKS (D-CPSCF, Ochsenfeld/Beer). */
 typedef int (*gdft_dcpscf_g_fn)(void *ctx, const double *D_ao, double *G_ao);
 int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F_ao, const double *restrict S_ao,
     const double *restrict X_orth, const double *restrict P_ao, const double *restrict Hx_ao,

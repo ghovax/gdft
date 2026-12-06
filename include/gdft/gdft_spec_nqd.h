@@ -1,12 +1,12 @@
-/* V4 Track 3 public C11 APIs:
- * F17 Core-Valence Separation (CVS-TDDFT, XAS, XPS, RIXS)
- * F18 Variational Anharmonic VSCF / VMP2 / VCI (nMR Gauss-Hermite DVR)
- * F19 Exact O(N^3) Time-Dependent Vibronic Spectra (TD-FC / TD-HT, Abs/Emi/ECD/CPL)
- * F20 Relativistic Magnetic Properties (EPR g-Tensor, D-Tensor ZFS, Faraday MCD)
- * F21 Non-Adiabatic Dynamics: MASH (Mannouch & Richardson 2023) & AIMS
- * F22 Nuclear-Electronic Orbital (NEO-DFT / NEO-TDDFT / NEO-MP2 + Analytic Gradient)
- * F23 Ring-Polymer Instanton (RP-Instanton) Quantum Tunneling Rates & Splittings
- * F24 Geodesic Path Interpolation, Sella TS Optimizer, & Well-Tempered Metadynamics */
+/* Spectroscopy and Nonadiabatic Quantum Dynamics public C11 APIs:
+ * Core-Valence Separation (CVS-TDDFT, XAS, XPS, RIXS)
+ * Variational Anharmonic VSCF / VMP2 / VCI (nMR Gauss-Hermite DVR)
+ * Exact O(N^3) Time-Dependent Vibronic Spectra (TD-FC / TD-HT, Abs/Emi/ECD/CPL)
+ * Relativistic Magnetic Properties (EPR g-Tensor, D-Tensor ZFS, Faraday MCD)
+ * Non-Adiabatic Dynamics: MASH (Mannouch & Richardson 2023) & AIMS
+ * Nuclear-Electronic Orbital (NEO-DFT / NEO-TDDFT / NEO-MP2 + Analytic Gradient)
+ * Ring-Polymer Instanton (RP-Instanton) Quantum Tunneling Rates & Splittings
+ * Geodesic Path Interpolation, Sella TS Optimizer, & Well-Tempered Metadynamics */
 #pragma once
 #include "../gdft_drv.h"
 #include <stdint.h>
@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-/* F17: Core-Valence Separation (CVS-TDDFT, XAS, XPS, RIXS). */
+/* Core-Valence Separation (CVS-TDDFT, XAS, XPS, RIXS). */
 typedef struct {
     int core_lo; /* first core occupied MO index (inclusive, 0-based) */
     int core_hi; /* last core occupied MO index (exclusive; 0 = auto from atom_idx/shell_l) */
@@ -49,7 +49,7 @@ typedef struct {
 int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_res *out);
 void gdft_cvs_res_free(gdft_cvs_res *res);
 
-/* F18: Variational Anharmonic VSCF / VMP2 / VCI (nMR Gauss-Hermite DVR). */
+/* Variational Anharmonic VSCF / VMP2 / VCI (nMR Gauss-Hermite DVR). */
 typedef double (*gdft_vscf_pes_fn)(int nmodes, const double *q_mw, void *ctx);
 
 typedef struct {
@@ -87,7 +87,7 @@ int gdft_vscf_vci_qff(const gdft_vscf_cfg *cfg, const double *phi3, const double
 int gdft_vscf_vci_job(const gdft_job *job, const gdft_vscf_cfg *cfg_opt, gdft_vscf_res *out);
 void gdft_vscf_res_free(gdft_vscf_res *res);
 
-/* F19: Exact O(N^3) Time-Dependent Vibronic Spectra (TD-FC / TD-HT). */
+/* Exact O(N^3) Time-Dependent Vibronic Spectra (TD-FC / TD-HT). */
 enum {
     GDFT_VIB_ABS = 0, /* one-photon absorption */
     GDFT_VIB_EMI = 1, /* fluorescence emission */
@@ -127,7 +127,7 @@ typedef struct {
 int gdft_vibronic_td_run(const gdft_vibronic_cfg *cfg, gdft_vibronic_res *out);
 void gdft_vibronic_res_free(gdft_vibronic_res *res);
 
-/* F20: Relativistic EPR g-Tensor, D-Tensor ZFS, & Faraday MCD. */
+/* Relativistic EPR g-Tensor, D-Tensor ZFS, & Faraday MCD. */
 typedef struct {
     double g_tot[9]; /* 3x3 total g-tensor */
     double g_rmc[9]; /* 3x3 relativistic mass correction */
@@ -162,7 +162,7 @@ int gdft_epr_zfs_run(const gdft_job *job, int use_cp_neese, gdft_epr_zfs_res *ou
 int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out);
 void gdft_mcd_res_free(gdft_mcd_res *res);
 
-/* F21: MASH (Mapping Approach to Surface Hopping) & AIMS. */
+/* MASH (Mapping Approach to Surface Hopping) & AIMS. */
 /* Generic multi-state PES callback: fills e[nstates], grad[nstates*dof], nacv[nstates*nstates*dof] */
 typedef int (*gdft_na_pes_fn)(int dof, int nstates, const double *x, double *e, double *grad, double *nacv, void *ctx);
 
@@ -226,7 +226,7 @@ typedef struct {
 int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx, gdft_aims_res *out);
 void gdft_aims_res_free(gdft_aims_res *res);
 
-/* F22: Nuclear-Electronic Orbital (NEO-DFT / NEO-TDDFT / NEO-MP2 + Grad). */
+/* Nuclear-Electronic Orbital (NEO-DFT / NEO-TDDFT / NEO-MP2 + Grad). */
 enum {
     GDFT_NEO_BAS_PB4D = 0, /* PB4-D proton basis (4s3p2d) */
     GDFT_NEO_BAS_PB4S = 1  /* compact 4s proton basis for fast tests */
@@ -267,7 +267,7 @@ typedef struct {
 int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out);
 void gdft_neo_res_free(gdft_neo_res *res);
 
-/* F23: Ring-Polymer Instanton (RP-Instanton) Tunneling Rates & Splittings. */
+/* Ring-Polymer Instanton (RP-Instanton) Tunneling Rates & Splittings. */
 typedef int (*gdft_inst_pes_fn)(int dof, const double *x, double *e, double *grad, double *hess, void *ctx);
 
 typedef struct {
@@ -303,7 +303,7 @@ typedef struct {
 int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *pes_ctx, gdft_inst_res *out);
 void gdft_inst_res_free(gdft_inst_res *res);
 
-/* F24: Geodesic Path Interpolation, Sella TS Optimizer, & WT-MetaD. */
+/* Geodesic Path Interpolation, Sella TS Optimizer, & WT-MetaD. */
 int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const double *xyz_b,
     int n_img, int max_iter, int nthreads, double *path_out);
 

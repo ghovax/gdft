@@ -109,7 +109,7 @@ static double fit_log_slope(int n, const double *x, const double *y) {
 }
 
 static void t_alkane_tric_scaling(void) {
-    /* L26: Real alkane chains C4H10, C8H18, C16H34, C24H50 measuring BOTH alpha_mem and alpha_time. */
+    /* Real alkane chains C4H10, C8H18, C16H34, C24H50 measuring BOTH alpha_mem and alpha_time. */
     const int ncs[4] = { 4, 8, 16, 24 };
     double xs[4], mem_bytes[4], t_ms[4];
     for (int k = 0; k < 4; k++) {
@@ -173,7 +173,7 @@ static void t_alkane_tric_scaling(void) {
 }
 
 static void t_water_cluster_energy_scaling(void) {
-    /* L26: Real in-memory water clusters (H2O)_1, (H2O)_2, (H2O)_4 verifying energy additivity & zero disk writes. */
+    /* Real in-memory water clusters (H2O)_1, (H2O)_2, (H2O)_4 verifying energy additivity & zero disk writes. */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     double e_monomer = 0.0;
@@ -206,7 +206,7 @@ static void t_water_cluster_energy_scaling(void) {
 
 
 static void t_water_cluster_tric_scaling(void) {
-    /* L26: Water clusters (H2O)_8, (H2O)_16, (H2O)_24, (H2O)_32 measuring strict O(N) alpha_mem and alpha_time! */
+    /* Water clusters (H2O)_8, (H2O)_16, (H2O)_24, (H2O)_32 measuring strict O(N) alpha_mem and alpha_time! */
     const int nws[4] = { 8, 16, 24, 32 };
     double xs[4], mem_b[4], t_ms[4];
     for (int k = 0; k < 4; k++) {
@@ -257,7 +257,7 @@ static void t_water_cluster_tric_scaling(void) {
 
 
 static void t_bcsr_sp2_scaling(void) {
-    /* L26: BCSR GEMM & SP2 purification empirical O(N) scaling (alpha_mem <= 1.15, alpha_time <= 1.25). */
+    /* BCSR GEMM & SP2 purification empirical O(N) scaling (alpha_mem <= 1.15, alpha_time <= 1.25). */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     load_water_input("# hf/sto-3g nosymm", 0);
@@ -307,7 +307,7 @@ static void t_bcsr_sp2_scaling(void) {
 }
 
 static void t_becke_octree_scaling(void) {
-    /* L26: Becke octree SSF empirical O(N) scaling on water clusters (H2O)_16..(H2O)_128. */
+    /* Becke octree SSF empirical O(N) scaling on water clusters (H2O)_16..(H2O)_128. */
     const int nws[4] = { 16, 32, 64, 128 };
     double xs[4], mem_b[4], t_ms[4];
     for (int k = 0; k < 4; k++) {
@@ -368,7 +368,7 @@ static void t_becke_octree_scaling(void) {
 }
 
 static void t_fmm_ddcosmo_scaling(void) {
-    /* L26: FMM-ddCOSMO octree multipole potential empirical O(N log N) scaling on (H2O)_64..(H2O)_512. */
+    /* FMM-ddCOSMO octree multipole potential empirical O(N log N) scaling on (H2O)_64..(H2O)_512. */
     const int nws[4] = { 128, 256, 512, 1024 };
     double xs[4], mem_b[4], t_ms[4];
     for (int k = 0; k < 4; k++) {
@@ -446,7 +446,7 @@ static int dcpscf_zero_g(void *ctx, const double *D_ao, double *G_ao) {
 }
 
 static void t_dcpscf_dlpno_scaling(void) {
-    /* L26: D-CPSCF AO-basis response accuracy + BCSR commutator O(N) scaling & real alkane SparseMap DLPNO-MP2! */
+    /* D-CPSCF AO-basis response accuracy + BCSR commutator O(N) scaling & real alkane SparseMap DLPNO-MP2! */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     load_water_input("# hf/sto-3g nosymm", 0);
@@ -587,7 +587,7 @@ static void t_ddlpb_rism_scaling(void) {
 
 
 static void t_sublin_mat_dyn_scaling(void) {
-    /* V5 M05 (linear RFO-GPR) + M15 (linear FMO cell-list) + M16 (O(log N_t) Revolve) */
+    /* Linear RFO-GPR, linear FMO cell-list, and O(log N_t) Revolve checkpointing */
     const int n_steps[4] = { 20, 40, 80, 160 };
     double x[4], t_gpr[4], m_rev[4];
     g16_func *hf = g16_func_open(GJF_HF);

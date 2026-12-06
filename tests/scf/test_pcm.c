@@ -369,7 +369,7 @@ int main(void) {
     ASSERT_NEAR(tq[0], -tq[1], 1e-6);
     ASSERT_NEAR(tq[0], -0.9 * 0.7 / (dd - oo), 1e-5);
 
-    /* Wave-2 solv.c helpers: surface mode, a0 offset, sphere_on_h, rmin floor, nsph cap */
+    /* solv.c helpers: surface mode, a0 offset, sphere_on_h, rmin floor, nsph cap */
     ASSERT_EQ(gdft_solv_surface_mode(0), 0);
     ASSERT_EQ(gdft_solv_surface_mode(1), 1);
     ASSERT_EQ(gdft_solv_surface_mode(42), 1);

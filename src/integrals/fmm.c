@@ -1439,7 +1439,7 @@ int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double
     return 0;
 }
 
-/* Production MARI-J near-field RI + far-field FMM Coulomb build (N01/L06).
+/* Production MARI-J near-field RI + far-field FMM Coulomb build.
  * When far-field pairs exist, splits DF-J into exact near-field 3-center contractions plus
  * far-field multipole expansion (reusing mj->far_bnds/far_srcs), genuinely skipping far-field
  * dense DF-J contractions instead of discarding FMM output. */

@@ -1,4 +1,4 @@
-"""Real PySCF oracle & zero-copy interop verification for V2/V3 geometry, VJP, DLPack, batch_run, RFO-GPR, Mode-Track, Hutch++, and TRIC PCG."""
+"""Real PySCF oracle & zero-copy interop verification for geometry, VJP, DLPack, batch_run, RFO-GPR, Mode-Track, Hutch++, and TRIC PCG."""
 
 from __future__ import annotations
 

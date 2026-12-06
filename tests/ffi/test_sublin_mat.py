@@ -35,7 +35,7 @@ def test_sublin_mat_ffi_symbols_bound() -> None:
         "gdft_revolve_next_action",
         "gdft_ad_implicit_vjp",
     ):
-        assert hasattr(lib, sym), f"Missing V5 FFI symbol {sym}"
+        assert hasattr(lib, sym), f"Missing FFI symbol {sym}"
 
 
 def test_revolve_logarithmic_memory() -> None:

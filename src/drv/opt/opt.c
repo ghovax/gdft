@@ -1204,7 +1204,7 @@ int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double 
     return rc;
 }
 
-/* F24: Sella Saddle-Point Optimizer (Hermes, Sargsyan, Najm, Zador, JCTC 18, 6974, 2022).
+/* Sella Saddle-Point Optimizer (Hermes, Sargsyan, Najm, Zador, JCTC 18, 6974, 2022).
  * Iterative partial-Hessian Davidson lowest-eigenmode tracking + Bofill update + RS-P-RFO trust step. */
 static int sella_sym_eig(int n, const double *a_in, double *evals, double *evecs) {
     const size_t nn = (size_t)n * (size_t)n;

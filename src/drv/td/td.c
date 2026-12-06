@@ -1080,7 +1080,7 @@ void gdft_cvs_res_free(gdft_cvs_res *res) {
     memset(res, 0, sizeof(*res));
 }
 
-/* F17: Core-Valence Separation (CVS-TDDFT / CVS-TDA) for K/L-edge XAS, XPS, and Kramers-Heisenberg RIXS. */
+/* Core-Valence Separation (CVS-TDDFT / CVS-TDA) for K/L-edge XAS, XPS, and Kramers-Heisenberg RIXS. */
 int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_res *out) {
     GDFT_SPAN_FN("excited");
     if (!job || !cfg || !out || !job->func || !job->bl || !job->ci || job->unres)

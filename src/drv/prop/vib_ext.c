@@ -839,7 +839,7 @@ static double vscf_job_pes(int nmodes, const double *q_mw, void *vctx) {
     return e;
 }
 
-/* F18: Ab initio VSCF / VMP2 / VCI driver directly from a gdft_job equilibrium geometry. */
+/* Ab initio VSCF / VMP2 / VCI driver directly from a gdft_job equilibrium geometry. */
 int gdft_vscf_vci_job(const gdft_job *job, const gdft_vscf_cfg *cfg_opt, gdft_vscf_res *out) {
     if (!job || !out || job->natm <= 1 || !job->bl)
         return -1;

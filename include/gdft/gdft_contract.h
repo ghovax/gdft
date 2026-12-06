@@ -279,7 +279,7 @@ int gdft_df_tk(const void *blas, const double *facs, int64_t nfit, int64_t n, co
 int gdft_df_gwts(const void *blas, const double *facs, const gdft_metfac *mf, int64_t n, const double *dens, const double *const *occ, const int64_t *no, int64_t nset, double hyb_x, double *coeff, double *wts, double *metric, int64_t nthreads);
 
 
-/* Lock-free sparse CSR occ-RI-K exchange contraction (zero omp critical over n*n) (N02/L07). */
+/* Lock-free sparse CSR occ-RI-K exchange contraction (zero omp critical over n*n). */
 int gdft_df_csr_occ_rik(const void *blas, int64_t nfit, int64_t n, int64_t nocc,
     const int64_t *row_ptr, const int64_t *col_idx, const double *b_vals,
     const double *c_occ, double occ_scale, int nthreads, double *K_out);

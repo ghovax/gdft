@@ -2390,7 +2390,7 @@ def check_no_legacy_vcd_comp_stubs(root: Path = ROOT) -> CheckResult:
 
 
 # ============================================================================
-# V2 (N01-N28) and V3 (L01-L26) Strict Behavioral Audit Checks (18 checks)
+# Strict Behavioral Audit Checks (18 checks)
 # ============================================================================
 
 
@@ -2445,7 +2445,7 @@ def _find_call_inside_loop(src: str, call_name: str) -> list[str]:
 def check_marij_actually_applied(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V2 #1: Verify MARI-J is actually applied (forbid dead init-then-free stubs)."""
+    """Verify MARI-J is actually applied (forbid dead init-then-free stubs)."""
     findings: list[str] = []
     specs = [
         ("src/drv/scf/scf.c", "gdft_fmm_marij_coul_apply"),
@@ -2475,7 +2475,7 @@ def check_marij_actually_applied(
 
 
 def check_gpu_wired_in_drv(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V2 #2: Verify native gdft_gpu_ dispatch is invoked inside src/drv/ solvers."""
+    """Verify native gdft_gpu_ dispatch is invoked inside src/drv/ solvers."""
     findings: list[str] = []
     for rel in (
         "src/drv/scf/scf.c",
@@ -2501,7 +2501,7 @@ def check_gpu_wired_in_drv(root: Path = ROOT, strict: bool = False) -> CheckResu
 
 
 def check_cosx_in_grad_hess(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V2 #3: Verify analytic RIJCOSX calls in grad.c, hess.c, and td/grad.c."""
+    """Verify analytic RIJCOSX calls in grad.c, hess.c, and td/grad.c."""
     findings: list[str] = []
     for rel, fn in (
         ("src/drv/grad.c", "gdft_cosx_grad"),
@@ -2526,7 +2526,7 @@ def check_cosx_in_grad_hess(root: Path = ROOT, strict: bool = False) -> CheckRes
 
 
 def check_cd_twostep_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V2 #4: Verify gdft_cd_twostep() is called in dfit.c and dual JKFIT/RIFIT exists in mp2/."""
+    """Verify gdft_cd_twostep() is called in dfit.c and dual JKFIT/RIFIT exists in mp2/."""
     findings: list[str] = []
     dfit = _strip_c_comments(
         (root / "src/drv/dfit.c").read_text(encoding="utf-8", errors="replace")
@@ -2554,7 +2554,7 @@ def check_cd_twostep_wired(root: Path = ROOT, strict: bool = False) -> CheckResu
 
 
 def check_dlpno_no_dense_bpq(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V2 #5: Forbid dense O(N^3) bpq / b_vv / nfit*m2 allocations inside DLPNO drivers."""
+    """Forbid dense O(N^3) bpq / b_vv / nfit*m2 allocations inside DLPNO drivers."""
     findings: list[str] = []
     for rel, fn in (
         ("src/drv/mp2/mp2.c", "gdft_dlpno_mp2_run"),
@@ -2582,7 +2582,7 @@ def check_dlpno_no_dense_bpq(root: Path = ROOT, strict: bool = False) -> CheckRe
 
 
 def check_cc_grad_eom_no_m4(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V2 #6: Forbid m^4 gamma_mo/eri allocations in cc/grad.c and cc/eom.c."""
+    """Forbid m^4 gamma_mo/eri allocations in cc/grad.c and cc/eom.c."""
     findings: list[str] = []
     for rel, pat in (
         (
@@ -2607,7 +2607,7 @@ def check_cc_grad_eom_no_m4(root: Path = ROOT, strict: bool = False) -> CheckRes
 
 
 def check_pbc_analytic_forces(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V2 #7: Forbid finite-difference force loops in pbc.c and require f/g shell RSDF."""
+    """Forbid finite-difference force loops in pbc.c and require f/g shell RSDF."""
     findings: list[str] = []
     code = _strip_c_comments(
         (root / "src/drv/pbc/pbc.c").read_text(encoding="utf-8", errors="replace")
@@ -2631,7 +2631,7 @@ def check_pbc_analytic_forces(root: Path = ROOT, strict: bool = False) -> CheckR
 
 
 def check_td_hess_analytic(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V2 #8: Forbid finite-difference td_grad loops inside gdft_td_hess."""
+    """Forbid finite-difference td_grad loops inside gdft_td_hess."""
     findings: list[str] = []
     td_body = _extract_c_fn_body(
         (root / "src/drv/td/td.c").read_text(encoding="utf-8", errors="replace"),
@@ -2656,7 +2656,7 @@ def check_td_hess_analytic(root: Path = ROOT, strict: bool = False) -> CheckResu
 def check_simd_neon_avx512_coverage(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V2 #9: Verify active __ARM_NEON and __AVX512F__ paths in cint3c.c and xc.c."""
+    """Verify active __ARM_NEON and __AVX512F__ paths in cint3c.c and xc.c."""
     findings: list[str] = []
     for rel in ("src/integrals/cint3c.c", "src/xc/xc.c"):
         code = _strip_c_comments(
@@ -2674,7 +2674,7 @@ def check_simd_neon_avx512_coverage(
 def check_hot_path_malloc_extended(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V2 #10: Forbid gdft_numa_alloc_touch inside hot loops (hard FAIL) and audit solver mallocs."""
+    """Forbid gdft_numa_alloc_touch inside hot loops (hard FAIL) and audit solver mallocs."""
     hard_fail: list[str] = []
     for p in sorted((root / "src").rglob("*.c")):
         txt = p.read_text(encoding="utf-8", errors="replace")
@@ -2713,7 +2713,7 @@ def check_hot_path_malloc_extended(
 def check_bcsr_zero_dense_fallback(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V3 #1: Verify BCSR paths exist and never allocate dense n*n inside use_bcsr branches."""
+    """Verify BCSR paths exist and never allocate dense n*n inside use_bcsr branches."""
     findings: list[str] = []
     for rel in ("src/core/bcsr.c", "src/drv/hess/dcpscf.c", "src/scf/omm.c"):
         if not (root / rel).exists():
@@ -2728,9 +2728,9 @@ def check_bcsr_zero_dense_fallback(
 
 
 def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
-    """V3 #2 (Opt/Geom/API Scope - HARD FAIL): Verify sparse CSR TRIC PCG, real CPHF VJP, real Hutch++, real Cholesky GPR, and wired batch_run."""
+    """(Opt/Geom/API Scope - HARD FAIL): Verify sparse CSR TRIC PCG, real CPHF VJP, real Hutch++, real Cholesky GPR, and wired batch_run."""
     findings: list[str] = []
-    # 1. L23: gdft_geom_bxf must dispatch natm >= GDFT_TRIC_SPARSE_NATM to gdft_tric_backtransform BEFORE dense B / pinv!
+    # 1. gdft_geom_bxf must dispatch natm >= GDFT_TRIC_SPARSE_NATM to gdft_tric_backtransform BEFORE dense B / pinv!
     geom_txt = (root / "src/geom/geom.c").read_text(encoding="utf-8", errors="replace")
     bxf_body = _extract_c_fn_body(geom_txt, "gdft_geom_bxf")
     if (
@@ -2755,7 +2755,7 @@ def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
     ):
         findings.append("src/drv/opt/hess.c:bxf missing sparse CSR TRIC PCG dispatch")
 
-    # 2. N20: gdft_api_scf_vjp must solve real CPHF (forbid dead (void)dL_dD;)
+    # 2. gdft_api_scf_vjp must solve real CPHF (forbid dead (void)dL_dD;)
     api_txt = (root / "src/drv/api.c").read_text(encoding="utf-8", errors="replace")
     vjp_body = _extract_c_fn_body(api_txt, "gdft_api_scf_vjp")
     if (
@@ -2767,7 +2767,7 @@ def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
             "src/drv/api.c:gdft_api_scf_vjp missing real CPHF response or ignores dL_dD"
         )
 
-    # 3. N28/L24: gdft_hutchpp_zpe must use real QR + Lanczos + gdft_eigh (forbid fake sqrt(v^T H v * dof))
+    # 3. gdft_hutchpp_zpe must use real QR + Lanczos + gdft_eigh (forbid fake sqrt(v^T H v * dof))
     mt_path = root / "src/drv/opt/mode_track.c"
     if not mt_path.exists():
         findings.append("src/drv/opt/mode_track.c missing")
@@ -2788,7 +2788,7 @@ def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
                 "src/drv/opt/mode_track.c:gdft_mode_track_run missing matrix-free H*v Davidson"
             )
 
-    # 4. N28: RFO-GPR must use real Matérn-5/2 Cholesky K^{-1} y and be wired into gdft_opt_run
+    # 4. RFO-GPR must use real Matérn-5/2 Cholesky K^{-1} y and be wired into gdft_opt_run
     opt_txt = (root / "src/drv/opt/opt.c").read_text(encoding="utf-8", errors="replace")
     gpr_body = _extract_c_fn_body(opt_txt, "gdft_gpr_fit")
     opt_run_body = _extract_c_fn_body(opt_txt, "gdft_opt_run")
@@ -2799,7 +2799,7 @@ def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
     if "gdft_opt_gpr_run(" not in opt_run_body:
         findings.append("src/drv/opt/opt.c:gdft_opt_run does not wire gdft_opt_gpr_run")
 
-    # 5. N22: gdft_api_batch_run must be called in scan.c, path.c, and md.c
+    # 5. gdft_api_batch_run must be called in scan.c, path.c, and md.c
     for rel in ("src/drv/opt/scan.c", "src/drv/opt/path.c", "src/drv/opt/md.c"):
         p = root / rel
         code = (
@@ -2823,7 +2823,7 @@ def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
 def check_dlpno_strict_on_memory(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V3 #3: Verify DLPNO drivers contain zero O(N^3) nfit*m2 or n*n*n allocations."""
+    """Verify DLPNO drivers contain zero O(N^3) nfit*m2 or n*n*n allocations."""
     findings: list[str] = []
     for rel in ("src/drv/mp2/mp2.c", "src/drv/cc/cc.c"):
         p = root / rel
@@ -2844,7 +2844,7 @@ def check_dlpno_strict_on_memory(
 
 
 def check_becke_octree_no_natm2(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V3 #4: Verify becke.c uses spatial octree/cell neighbor lists (no all-pairs natm^2 loop)."""
+    """Verify becke.c uses spatial octree/cell neighbor lists (no all-pairs natm^2 loop)."""
     code = _strip_c_comments(
         (root / "src/integrals/becke.c").read_text(encoding="utf-8", errors="replace")
     )
@@ -2863,7 +2863,7 @@ def check_becke_octree_no_natm2(root: Path = ROOT, strict: bool = False) -> Chec
 
 
 def check_disp_cell_list_on(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V3 #5: Verify disp.c uses cell-list neighbor iteration above natm >= 64."""
+    """Verify disp.c uses cell-list neighbor iteration above natm >= 64."""
     code = _strip_c_comments(
         (root / "src/drv/disp/disp.c").read_text(encoding="utf-8", errors="replace")
     )
@@ -2880,7 +2880,7 @@ def check_disp_cell_list_on(root: Path = ROOT, strict: bool = False) -> CheckRes
 
 
 def check_boys_no_dense_nocc3(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V3 #6: Verify boys.c uses sparse pair-screened L-BFGS/trust-region localization above nocc >= 64."""
+    """Verify boys.c uses sparse pair-screened L-BFGS/trust-region localization above nocc >= 64."""
     code = _strip_c_comments(
         (root / "src/analysis/boys.c").read_text(encoding="utf-8", errors="replace")
     )
@@ -2897,7 +2897,7 @@ def check_boys_no_dense_nocc3(root: Path = ROOT, strict: bool = False) -> CheckR
 
 
 def check_pbc_pme_no_ewald_n2(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V3 #7: Verify pbc.c uses PME O(N log N) above natm >= 32."""
+    """Verify pbc.c uses PME O(N log N) above natm >= 32."""
     code = _strip_c_comments(
         (root / "src/drv/pbc/pbc.c").read_text(encoding="utf-8", errors="replace")
     )
@@ -2918,7 +2918,7 @@ def check_pbc_pme_no_ewald_n2(root: Path = ROOT, strict: bool = False) -> CheckR
 
 
 def check_empirical_scaling_test_real(root: Path = ROOT) -> CheckResult:
-    """V3 #8 (HARD FAIL): Verify tests/core/test_scaling.c measures real alkane & water-cluster alpha_mem AND alpha_time."""
+    """(HARD FAIL): Verify tests/core/test_scaling.c measures real alkane & water-cluster alpha_mem AND alpha_time."""
     p = root / "tests/core/test_scaling.c"
     if not p.exists():
         return CheckResult(
@@ -2959,8 +2959,10 @@ def _v4_status(findings: list[str], peer_missing: list[str], strict_v4: bool) ->
     return "PASS"
 
 
-def check_v4_omp_parallel(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F09/F32: verify all V2/V3/V4 hot kernels contain active #pragma omp parallel loops."""
+def check_omp_parallel_hot_kernels(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """Verify all hot kernels contain active #pragma omp parallel loops."""
     t4_files = [
         "src/drv/mc/cas_dmrg.c",
         "src/drv/mc/cas_nevpt2.c",
@@ -3011,8 +3013,8 @@ def check_v4_omp_parallel(root: Path = ROOT, strict: bool = False) -> CheckResul
     )
 
 
-def check_v4_analytic_grads(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F30/F32: verify analytic nuclear gradients are implemented and wired."""
+def check_analytic_grads(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify analytic nuclear gradients are implemented and wired."""
     t4_reqs = [
         ("src/drv/mc/cas_dmrg.c", "gdft_dmrg_grad"),
         ("src/drv/mc/cas_nevpt2.c", "gdft_nevpt2_grad"),
@@ -3046,13 +3048,11 @@ def check_v4_analytic_grads(root: Path = ROOT, strict: bool = False) -> CheckRes
     )
 
 
-def check_v4_afqmc_ccpq_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F01/F02: verify ph-AFQMC and CC(P;Q)/IP/EA/SF-EOM/GFCCSD wiring."""
+def check_afqmc_ccpq_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify ph-AFQMC and CC(P;Q)/IP/EA/SF-EOM/GFCCSD wiring."""
     p = root / "src/drv/corr/afqmc.c"
     if not p.exists():
-        return CheckResult(
-            "afqmc_ccpq_wired", "WARN", "peer Track-1 afqmc.c pending merge", []
-        )
+        return CheckResult("afqmc_ccpq_wired", "WARN", "peer afqmc.c pending merge", [])
     txt = p.read_text(encoding="utf-8", errors="ignore")
     findings = (
         []
@@ -3067,14 +3067,12 @@ def check_v4_afqmc_ccpq_wired(root: Path = ROOT, strict: bool = False) -> CheckR
     )
 
 
-def check_v4_rpa_local_hyb_wired(
-    root: Path = ROOT, strict: bool = False
-) -> CheckResult:
-    """V4 F03/F05: verify dRPA/sigma-functionals and local hybrids in cosx.c."""
+def check_rpa_local_hyb_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify dRPA/sigma-functionals and local hybrids in cosx.c."""
     p = root / "src/drv/corr/rpa.c"
     if not p.exists():
         return CheckResult(
-            "rpa_local_hyb_wired", "WARN", "peer Track-1 rpa.c pending merge", []
+            "rpa_local_hyb_wired", "WARN", "peer rpa.c pending merge", []
         )
     txt = p.read_text(encoding="utf-8", errors="ignore")
     findings = (
@@ -3090,10 +3088,8 @@ def check_v4_rpa_local_hyb_wired(
     )
 
 
-def check_v4_hmat_qtt_feast_wired(
-    root: Path = ROOT, strict: bool = False
-) -> CheckResult:
-    """V4 F10/F11/F12/F13: verify H2/QTT/FEAST/stochastic kernels."""
+def check_hmat_qtt_feast_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify H2/QTT/FEAST/stochastic kernels."""
     reqs = [
         "src/core/hmat.c",
         "src/core/qtt.c",
@@ -3105,7 +3101,7 @@ def check_v4_hmat_qtt_feast_wired(
         return CheckResult(
             "hmat_qtt_feast_wired",
             "WARN",
-            f"{len(missing)} peer Track-2 file(s) pending merge",
+            f"{len(missing)} peer file(s) pending merge",
             missing,
         )
     return CheckResult(
@@ -3116,23 +3112,21 @@ def check_v4_hmat_qtt_feast_wired(
     )
 
 
-def check_v4_delta_geom_o1_wired(
-    root: Path = ROOT, strict: bool = False
-) -> CheckResult:
-    """V4 F33: verify incremental O(1) delta_geom.c active-region updates."""
+def check_delta_geom_o1_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify incremental O(1) delta_geom.c active-region updates."""
     p = root / "src/core/delta_geom.c"
     if not p.exists():
         return CheckResult(
             "delta_geom_o1_wired",
             "WARN",
-            "peer Track-2 delta_geom.c pending merge",
+            "peer delta_geom.c pending merge",
             [],
         )
     return CheckResult("delta_geom_o1_wired", "PASS", "delta_geom.c present", [])
 
 
-def check_v4_gpu_graphs_rys(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F14/F15: verify GPU Graphs/ICB and fused Rys SIMD microkernels."""
+def check_gpu_graphs_rys(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify GPU Graphs/ICB and fused Rys SIMD microkernels."""
     cint = (
         (root / "src/integrals/cint3c.c").read_text(encoding="utf-8", errors="ignore")
         if (root / "src/integrals/cint3c.c").exists()
@@ -3142,14 +3136,14 @@ def check_v4_gpu_graphs_rys(root: Path = ROOT, strict: bool = False) -> CheckRes
         return CheckResult(
             "gpu_graphs_rys",
             "WARN",
-            "peer Track-2 fused Rys/GPU Graphs pending merge",
+            "peer fused Rys/GPU Graphs pending merge",
             [],
         )
     return CheckResult("gpu_graphs_rys", "PASS", "fused Rys microkernels active", [])
 
 
-def check_v4_cvs_vscf_vibronic(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F17/F18/F19: verify CVS-ADC(2), VSCF/VCI, and TD-FC/HT vibronic spectra."""
+def check_cvs_vscf_vibronic(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify CVS-ADC(2), VSCF/VCI, and TD-FC/HT vibronic spectra."""
     adc = (root / "src/drv/td/adc.c").read_text(encoding="utf-8", errors="ignore")
     findings = (
         [] if "cvs_n_core" in adc else ["src/drv/td/adc.c: missing CVS-ADC(2) hook"]
@@ -3167,27 +3161,27 @@ def check_v4_cvs_vscf_vibronic(root: Path = ROOT, strict: bool = False) -> Check
     )
 
 
-def check_v4_mash_neo_instanton(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F21/F22/F23/F24: verify MASH, AIMS, NEO-DFT, RP-Instanton, Sella, WT-MetaD."""
+def check_mash_neo_instanton(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify MASH, AIMS, NEO-DFT, RP-Instanton, Sella, WT-MetaD."""
     reqs = ["src/drv/opt/aims.c", "src/drv/corr/neo.c", "src/drv/opt/instanton.c"]
     missing = [r for r in reqs if not (root / r).exists()]
     if missing:
         return CheckResult(
             "mash_neo_instanton",
             "WARN",
-            f"{len(missing)} peer Track-3 file(s) pending merge",
+            f"{len(missing)} peer file(s) pending merge",
             missing,
         )
     return CheckResult(
         "mash_neo_instanton",
         "PASS",
-        "all Track-3 dynamics/NEO/instanton files present",
+        "all dynamics/NEO/instanton files present",
         [],
     )
 
 
-def check_v4_gcdft_rism_dfpt(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F25/F26/F27/F28: verify GC-DFT/ddLPB, 3D-RISM, COSMO-RS, PBC DFPT, and k-MP2/RPA/GW."""
+def check_gcdft_rism_dfpt(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify GC-DFT/ddLPB, 3D-RISM, COSMO-RS, PBC DFPT, and k-MP2/RPA/GW."""
     reqs = [
         ("src/drv/solv/gcdft.c", "gdft_gcdft_run"),
         ("src/scf/pcm.c", "gdft_ddlpb_solve"),
@@ -3209,8 +3203,8 @@ def check_v4_gcdft_rism_dfpt(root: Path = ROOT, strict: bool = False) -> CheckRe
     )
 
 
-def check_v4_ad_dft_dlpack(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F29/F31: verify implicit AD-DFT VJPs (SCF/ddCOSMO/MP2/TDDFT/Opt) + DLPack + gdft.ml."""
+def check_ad_dft_dlpack(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify implicit AD-DFT VJPs (SCF/ddCOSMO/MP2/TDDFT/Opt) + DLPack + gdft.ml."""
     api = (root / "src/drv/api.c").read_text(encoding="utf-8", errors="ignore")
     iop = (root / "ffi/python/gdft/interop.py").read_text(
         encoding="utf-8", errors="ignore"
@@ -3241,9 +3235,9 @@ def check_v4_ad_dft_dlpack(root: Path = ROOT, strict: bool = False) -> CheckResu
     )
 
 
-def check_v4_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F32: verify zero malloc/calloc/realloc inside new V4 solver hot loops."""
-    v4_files = [
+def check_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Verify zero malloc/calloc/realloc inside solver hot loops."""
+    solver_files = [
         "src/drv/solv/gcdft.c",
         "src/drv/solv/rism3d.c",
         "src/drv/solv/cosmo_rs.c",
@@ -3251,7 +3245,7 @@ def check_v4_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckRe
         "src/drv/pbc/pbc_posthf.c",
     ]
     findings: list[str] = []
-    for rel in v4_files:
+    for rel in solver_files:
         p = root / rel
         if not p.exists():
             continue
@@ -3282,8 +3276,8 @@ def check_v4_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckRe
     )
 
 
-def check_v4_zero_void_noop(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V4 F32: forbid (void)gdft_*; function-pointer no-ops across src/."""
+def check_zero_void_noop(root: Path = ROOT, strict: bool = False) -> CheckResult:
+    """Forbid (void)gdft_*; function-pointer no-ops across src/."""
     track4_prefixes = (
         "src/drv/solv/",
         "src/scf/pcm.c",
@@ -3326,10 +3320,10 @@ def check_v4_zero_void_noop(root: Path = ROOT, strict: bool = False) -> CheckRes
     )
 
 
-def check_v4_thread_optimum_and_guards(
+def check_thread_optimum_and_guards(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V4 Thread-Optimum Guard (#397): verify explicit num_threads(...) on all OMP parallel regions."""
+    """Thread-Optimum Guard (#397): verify explicit num_threads(...) on all OMP parallel regions."""
     track4_files = (
         "src/drv/solv/gcdft.c",
         "src/drv/solv/rism3d.c",
@@ -3365,10 +3359,10 @@ def check_v4_thread_optimum_and_guards(
     )
 
 
-def check_v4_sublinear_and_accuracy_gates(
+def check_sublinear_and_accuracy_gates(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V4 F32: verify empirical scaling suite and tightened V4 accuracy test suite are present."""
+    """Verify empirical scaling suite and tightened accuracy test suite are present."""
     findings: list[str] = []
     sc = root / "tests/core/test_scaling.c"
     t4 = root / "tests/core/test_mat_ad.c"
@@ -3383,10 +3377,10 @@ def check_v4_sublinear_and_accuracy_gates(
         encoding="utf-8", errors="ignore"
     ):
         findings.append(
-            "tests/core/test_mat_ad.c: missing V4 accuracy & FD gradient gates"
+            "tests/core/test_mat_ad.c: missing accuracy & FD gradient gates"
         )
     if not py4.exists():
-        findings.append("tests/ffi/test_mat_ad.py: missing V4 FFI/AD-DFT/ML test suite")
+        findings.append("tests/ffi/test_mat_ad.py: missing FFI/AD-DFT/ML test suite")
     return CheckResult(
         "sublinear_scaling_gates",
         "PASS" if not findings else ("FAIL" if strict else "WARN"),
@@ -3395,7 +3389,7 @@ def check_v4_sublinear_and_accuracy_gates(
     )
 
 
-def check_v5_sublin_mat_dyn(root: Path = ROOT, strict: bool = False) -> CheckResult:
+def check_sublin_mat_dyn(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """Sub-linear materials/dynamics: verify all 16 linear/sub-linear blueprints are wired in C11 sources and header."""
     required = [
         ("include/gdft/gdft_mat.h", "gdft_pbc_isdf_build"),
@@ -3431,9 +3425,11 @@ def check_v5_sublin_mat_dyn(root: Path = ROOT, strict: bool = False) -> CheckRes
     )
 
 
-def check_v5_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V5: verify zero malloc/calloc/realloc inside hot loops in Sub-linear materials/dynamics source files."""
-    v5_files = [
+def check_sublin_zero_hot_malloc(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """Verify zero malloc/calloc/realloc inside hot loops in Sub-linear materials/dynamics source files."""
+    sublin_files = [
         "src/drv/pbc/pbc_dfpt.c",
         "src/drv/pbc/pbc_posthf.c",
         "src/drv/embed/embed.c",
@@ -3442,7 +3438,7 @@ def check_v5_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckRe
         "src/analysis/vibronic.c",
     ]
     findings: list[str] = []
-    for rel in v5_files:
+    for rel in sublin_files:
         p = root / rel
         if not p.exists():
             continue
@@ -3475,9 +3471,11 @@ def check_v5_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckRe
     )
 
 
-def check_v5_omp_num_threads(root: Path = ROOT, strict: bool = False) -> CheckResult:
-    """V5: verify active #pragma omp parallel with explicit num_threads(...) across Sub-linear materials/dynamics kernels."""
-    v5_files = [
+def check_sublin_omp_num_threads(
+    root: Path = ROOT, strict: bool = False
+) -> CheckResult:
+    """Verify active #pragma omp parallel with explicit num_threads(...) across Sub-linear materials/dynamics kernels."""
+    sublin_files = [
         "src/drv/pbc/pbc.c",
         "src/drv/pbc/pbc_dfpt.c",
         "src/drv/pbc/pbc_posthf.c",
@@ -3491,7 +3489,7 @@ def check_v5_omp_num_threads(root: Path = ROOT, strict: bool = False) -> CheckRe
         "src/drv/embed/fmo.c",
     ]
     findings: list[str] = []
-    for rel in v5_files:
+    for rel in sublin_files:
         p = root / rel
         if not p.exists():
             continue
@@ -3503,7 +3501,7 @@ def check_v5_omp_num_threads(root: Path = ROOT, strict: bool = False) -> CheckRe
     return CheckResult(
         "omp_num_threads_mat_dyn",
         "PASS" if not findings else ("FAIL" if strict else "WARN"),
-        f"{len(v5_files) - len(findings)}/{len(v5_files)} Sub-linear materials/dynamics files carry explicit num_threads(...)",
+        f"{len(sublin_files) - len(findings)}/{len(sublin_files)} Sub-linear materials/dynamics files carry explicit num_threads(...)",
         findings,
     )
 
@@ -3655,24 +3653,24 @@ def run_audit(
         check_boys_no_dense_nocc3(root, strict=strict),
         check_pbc_pme_no_ewald_n2(root, strict=strict),
         check_empirical_scaling_test_real(root),
-        check_v4_omp_parallel(root, strict=strict),
-        check_v4_analytic_grads(root, strict=strict),
-        check_v4_afqmc_ccpq_wired(root, strict=strict),
-        check_v4_rpa_local_hyb_wired(root, strict=strict),
-        check_v4_hmat_qtt_feast_wired(root, strict=strict),
-        check_v4_delta_geom_o1_wired(root, strict=strict),
-        check_v4_gpu_graphs_rys(root, strict=strict),
-        check_v4_cvs_vscf_vibronic(root, strict=strict),
-        check_v4_mash_neo_instanton(root, strict=strict),
-        check_v4_gcdft_rism_dfpt(root, strict=strict),
-        check_v4_ad_dft_dlpack(root, strict=strict),
-        check_v4_zero_hot_malloc(root, strict=strict),
-        check_v4_zero_void_noop(root, strict=strict),
-        check_v4_sublinear_and_accuracy_gates(root, strict=strict),
-        check_v4_thread_optimum_and_guards(root, strict=strict),
-        check_v5_sublin_mat_dyn(root, strict=strict),
-        check_v5_zero_hot_malloc(root, strict=strict),
-        check_v5_omp_num_threads(root, strict=strict),
+        check_omp_parallel_hot_kernels(root, strict=strict),
+        check_analytic_grads(root, strict=strict),
+        check_afqmc_ccpq_wired(root, strict=strict),
+        check_rpa_local_hyb_wired(root, strict=strict),
+        check_hmat_qtt_feast_wired(root, strict=strict),
+        check_delta_geom_o1_wired(root, strict=strict),
+        check_gpu_graphs_rys(root, strict=strict),
+        check_cvs_vscf_vibronic(root, strict=strict),
+        check_mash_neo_instanton(root, strict=strict),
+        check_gcdft_rism_dfpt(root, strict=strict),
+        check_ad_dft_dlpack(root, strict=strict),
+        check_zero_hot_malloc(root, strict=strict),
+        check_zero_void_noop(root, strict=strict),
+        check_sublinear_and_accuracy_gates(root, strict=strict),
+        check_thread_optimum_and_guards(root, strict=strict),
+        check_sublin_mat_dyn(root, strict=strict),
+        check_sublin_zero_hot_malloc(root, strict=strict),
+        check_sublin_omp_num_threads(root, strict=strict),
     ]
     try:
         from audit_api_checks import run_api_audit

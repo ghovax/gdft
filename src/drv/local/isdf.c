@@ -1,4 +1,4 @@
-/* L10/L20: Centroidal Voronoi Tessellation (CVT) ISDF / Tensor Hypercontraction (THC) builder.
+/* Centroidal Voronoi Tessellation (CVT) ISDF / Tensor Hypercontraction (THC) builder.
  * Dong, Hu, Lin, JCTC 14, 1311 (2018); Lee, Lin, Head-Gordon, JCTC 16, 243 (2020).
  * Zero dense bpq[nfit * m^2] allocation: fits Z(n_ip, n_ip) directly from AO collocation vectors. */
 #include "../priv.h"

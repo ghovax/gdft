@@ -55,7 +55,7 @@ __attribute__((always_inline)) static inline void bpair(const double *restrict r
 }
 
 
-/* 3D spatial hash cell list for O(N) SSF neighbor lookup (bit-identical to all-atom SSF, L08). */
+/* 3D spatial hash cell list for O(N) SSF neighbor lookup (bit-identical to all-atom SSF). */
 typedef struct {
     int64_t nx, ny, nz, ncells;
     double x0, y0, z0, inv_h;
@@ -794,7 +794,7 @@ void gdft_becke_hess(const double *pts, const int64_t *own, const double *rad_wt
     gdft_arena_free(hmark);
 }
 
-/* O(N) cell-list SSF Becke partition weights (bit-identical to all-atom gdft_becke, L08). */
+/* O(N) cell-list SSF Becke partition weights (bit-identical to all-atom gdft_becke). */
 void gdft_becke_octree(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
     const double *inv_dist, const double *adj, int64_t niter, double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");

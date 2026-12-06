@@ -1,4 +1,4 @@
-/* Comprehensive in-memory verification of V2/V3 Integrals, Linear Algebra, SIMD, GPU, SCF, XC, Disp, Sym, PBC. */
+/* Comprehensive in-memory verification of Integrals, Linear Algebra, SIMD, GPU, SCF, XC, Disp, Sym, PBC. */
 #include "gdft.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_bcsr.h"
@@ -29,7 +29,7 @@ int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const doubl
     const double bvec[9], double vol, double *e_out, double *grad_out, double *stress_out);
 void gdft_cint3c_boys_simd(int64_t n, const double *T, const double *arg_exp, double *f0_out, double *exp_out);
 
-/* 1. BCSR GEMM, commutator, TBLIS strided contraction, and randomized SVD (L01, L25, N27). */
+/* 1. BCSR GEMM, commutator, TBLIS strided contraction, and randomized SVD. */
 static void t_bcsr_tensor(const gdft_blas *bl) {
     const int64_t n = 24;
     const gdft_mark mk = gdft_arena_mark();
@@ -109,7 +109,7 @@ static void t_bcsr_tensor(const gdft_blas *bl) {
     printf("[PASS] t_bcsr_tensor (bcsr_err=%.2e, tblis_err=%.2e, rsvd_err=%.2e)\n", sqrt(err), terr, rerr);
 }
 
-/* 2. BCSR AINV, Newton-Schulz S^{-1/2}, SP2, TRS4, PEXSI, Chebyshev FOE, and OMM (L02-L05, N05, N25). */
+/* 2. BCSR AINV, Newton-Schulz S^{-1/2}, SP2, TRS4, PEXSI, Chebyshev FOE, and OMM. */
 static void t_sparse_scf_solvers(const gdft_blas *bl) {
     const int64_t n = 12, nocc = 5;
     const gdft_mark mk = gdft_arena_mark();
@@ -240,7 +240,7 @@ static void t_sparse_scf_solvers(const gdft_blas *bl) {
         ainv_err, ns_err, sqrt(sp2_err), sqrt(trs4_err), sqrt(foe_err), sqrt(pex_err), fabs(e_omm - e_ref));
 }
 
-/* 3. Sparse Boys & IBO localization invariance (L05). */
+/* 3. Sparse Boys & IBO localization invariance. */
 static void t_boys_ibo(const gdft_blas *bl) {
     const int64_t nao = 10, norb = 5;
     const gdft_mark mk = gdft_arena_mark();
@@ -289,7 +289,7 @@ static void t_boys_ibo(const gdft_blas *bl) {
     printf("[PASS] t_boys_ibo (spread_diff=%.1e, proj_err=%.1e, ibo_spread=%.4f)\n", fabs(sp1 - sp2), derr, sp_ibo);
 }
 
-/* 4. MARI-J solid-harmonic FMM energy/grad/hess FD check + CSR occ-RI-K + LinK (N01, N02, L06, L07). */
+/* 4. MARI-J solid-harmonic FMM energy/grad/hess FD check + CSR occ-RI-K + LinK. */
 static void t_fmm_csr_link(const gdft_blas *bl) {
     const int64_t natm = 4;
     const double xyz0[12] = { 0, 0, 0,  15.0, 1.0, 0.5,  30.0, -0.5, 1.0,  45.0, 0.8, -0.7 };
@@ -386,7 +386,7 @@ static void t_fmm_csr_link(const gdft_blas *bl) {
     printf("[PASS] t_fmm_csr_link (fmm_g=%.1e, fmm_h=%.1e, csr_k=%.1e, link_k=%.1e)\n", gerr, herr, kerr, lerr);
 }
 
-/* 5. DPD symmetry engine & AO-basis D-CPSCF vs exact canonical MO CPHF (N04, N25, L11). */
+/* 5. DPD symmetry engine & AO-basis D-CPSCF vs exact canonical MO CPHF. */
 typedef struct {
     int64_t n;
     const double *V; /* simple symmetric 2-electron response kernel G[D]_{ij} = sum_{kl} V_{ij,kl} D_{kl} */
@@ -479,7 +479,7 @@ static void t_dpd_dcpscf(const gdft_blas *bl) {
     printf("[PASS] t_dpd_dcpscf (dpd_err=%.1e, dcpscf_res=%.1e, iters=%d)\n", fabs(s_dpd - s_ref), res_max, dit);
 }
 
-/* 6. Octree SSF, 3D FFT rVV10, EEQ DFT-D4, Native NEON/AVX512 SIMD (N06, L08-L09, N18). */
+/* 6. Octree SSF, 3D FFT rVV10, EEQ DFT-D4, Native NEON/AVX512 SIMD. */
 static void t_xc_disp_simd(void) {
     /* 6a. Octree SSF vs exact all-atom SSF on 20-atom chain */
     const int64_t nat = 20, npt = 40;
@@ -549,7 +549,7 @@ static void t_xc_disp_simd(void) {
         werr, e_rvv, ex_err, by_err);
 }
 
-/* 7. PBC f/g-shell RSDF FT, ACE exact occupied-subspace identity, and 3D PME Ewald (N16, L22). */
+/* 7. PBC f/g-shell RSDF FT, ACE exact occupied-subspace identity, and 3D PME Ewald. */
 static void t_pbc_n16(const gdft_blas *bl) {
     /* 7a. RSDF FT for s, p, d, f, g shells at G=0 matches exact 1D Gaussian moment */
     const double A[3] = { 0.0, 0.0, 0.0 }, B[3] = { 0.5, 0.0, 0.0 }, G0[3] = { 0.0, 0.0, 0.0 };

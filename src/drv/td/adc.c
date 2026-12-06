@@ -1024,7 +1024,7 @@ static int adc2_eval_from_mo_ints(const gdft_blas *bl, int64_t o, int64_t v, int
 
 /* Exact analytic nuclear gradient of E_corr = Tr[p_unrel * F_HF] + 0.5 * sum_{pqrs} gamma_mo[p,q,r,s] (pq|rs)
  * with full CPHF Z-vector orbital relaxation, Pulay overlap W_ao, 1e, and DF 2e (3c + 2c metric) derivatives. */
-static int v4_exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+static int exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     int64_t core, int64_t oo, int64_t vv,
     const double *p_oo, const double *p_vv, const double *p_ov, const double *gamma_mo, double *grad) {
     if (!w || !w->dfb || w->df.pack)
@@ -1386,7 +1386,7 @@ int gdft_adc_grad(const gdft_job *job, const gdft_adc_cfg *cfg, int state, gdft_
         gdft_arena_free(tm);
     }
 
-    int st = v4_exact_rdm_grad(&w, job, &m, 0, o, v, p_oo, p_vv, NULL, gamma_mo, grad);
+    int st = exact_rdm_grad(&w, job, &m, 0, o, v, p_oo, p_vv, NULL, gamma_mo, grad);
     gdft_arena_free(am);
     gdft_wfn_free(&w, job);
     gdft_mol_free(&m);

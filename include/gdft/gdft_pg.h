@@ -80,7 +80,7 @@ void gdft_pg_soao_free(gdft_soao *so);
 void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out);
 
 
-/* Direct-Product Decomposition (DPD) Abelian XOR symmetry block engine (Stanton et al. 1991) (N04). */
+/* Direct-Product Decomposition (DPD) Abelian XOR symmetry block engine (Stanton et al. 1991). */
 typedef struct {
     int nirr;               /* Abelian group order in {1, 2, 4, 8} */
     int64_t nmo;            /* Total MOs */

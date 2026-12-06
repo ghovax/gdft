@@ -1,4 +1,4 @@
-/* F33: Incremental Delta-Geometry & Active-Region O(1) Update Engine.
+/* Incremental Delta-Geometry & Active-Region O(1) Update Engine.
  * Tracks moved atoms (||dR_A|| > disp_tol), maintains an O(1) 3D spatial hash cell-list,
  * and incrementally updates only the O(1) dirty atom/shell pairs with exact (< 1e-12 Ha)
  * parity against full rebuild, plus periodic full refresh every refresh_every steps.

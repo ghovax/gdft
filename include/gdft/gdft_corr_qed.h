@@ -1,4 +1,4 @@
-/* V4 Track 1 Frontier Correlation, Multireference, Local Hybrid, Relativistic, and QED APIs (F01-F08). */
+/* Frontier Correlation, Multireference, Local Hybrid, Relativistic, and QED APIs. */
 #pragma once
 #include "../gdft_drv.h"
 #include <stdint.h>
@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* F01: Phaseless Auxiliary-Field Quantum Monte Carlo (ph-AFQMC) */
+/* Phaseless Auxiliary-Field Quantum Monte Carlo (ph-AFQMC) */
 typedef struct {
     int nwalkers;       /* Number of walkers (default 256) */
     int nsteps_eq;      /* Equilibration steps (default 80) */
@@ -33,7 +33,7 @@ typedef struct {
 int gdft_afqmc_run(const void *wfn, const gdft_job *job, const void *mol,
     const gdft_afqmc_opts *opts, gdft_afqmc_res *res);
 
-/* F02: CC(P;Q), IP/EA/SF-EOM-CCSD, and GFCCSD */
+/* CC(P;Q), IP/EA/SF-EOM-CCSD, and GFCCSD */
 enum {
     GDFT_EOM_IP = 1,
     GDFT_EOM_EA = 2,
@@ -59,7 +59,7 @@ int gdft_gfccsd_run(const void *wfn, const gdft_job *job, const void *mol,
     int nomega, const double *omega_ha, double eta_ha,
     double *spec_func, double *gf_diag_re, double *gf_diag_im);
 
-/* F03: Space-Time O(N^3) dRPA, SOSEX, and Goerling sigma-Functional + Analytic Gradients */
+/* Space-Time O(N^3) dRPA, SOSEX, and Goerling sigma-Functional + Analytic Gradients */
 enum {
     GDFT_RPA_DRPA = 0,
     GDFT_RPA_SOSEX = 1,
@@ -80,7 +80,7 @@ int gdft_rpa_run(const void *wfn, const gdft_job *job, const void *mol,
 int gdft_rpa_grad(const void *wfn, const gdft_job *job, const void *mol, const void *grid,
     int kind, int nomega, gdft_rpa_res *res, double *grad_out);
 
-/* F04: MC-PDFT (tPBE / ftPBE) and XMS-CASPT2 + Analytic Gradients */
+/* MC-PDFT (tPBE / ftPBE) and XMS-CASPT2 + Analytic Gradients */
 enum {
     GDFT_PDFT_TPBE = 0,
     GDFT_PDFT_FTPBE = 1
@@ -111,7 +111,7 @@ int gdft_xmscaspt2_grad(const void *wfn, const gdft_job *job, const void *mol,
     int nstates, int target_state, int nact_orb, int nact_el, double imag_shift,
     gdft_xmscaspt2_res *res, double *grad_out);
 
-/* F05: Local Hybrid Functionals (LH20t / wLH22t) in Seminumerical COSX */
+/* Local Hybrid Functionals (LH20t / wLH22t) in Seminumerical COSX */
 enum {
     GDFT_LH_LH20T = 1,
     GDFT_LH_WLH22T = 2
@@ -128,7 +128,7 @@ int gdft_cosx_lh_grad(const void *cx, const gdft_blas *bl, const gdft_cint *ci, 
     const double *inv_dist, const double *adj, const double *S_d, const double *D_f,
     int lh_kind, int nthreads, double *grad_out);
 
-/* F06: Constrained DFT (CDFT) and Non-Orthogonal CI (NOCI) */
+/* Constrained DFT (CDFT) and Non-Orthogonal CI (NOCI) */
 typedef struct {
     int natm_frag;
     const int *frag_atoms;
@@ -159,7 +159,7 @@ int gdft_cdft_run(const gdft_job *job, const gdft_cdft_constraint *con,
 int gdft_noci_coupling(const gdft_job *job, const double *C_a, const double *C_b,
     gdft_noci_res *res);
 
-/* F07: Molecular Mean-Field mmf-X2C + Gaunt/Breit 2e Spin-Other-Orbit */
+/* Molecular Mean-Field mmf-X2C + Gaunt/Breit 2e Spin-Other-Orbit */
 typedef struct {
     double e_4c_dhf;
     double e_mmf_2c;
@@ -171,7 +171,7 @@ typedef struct {
 int gdft_mmf_x2c_run(const gdft_job *job, int include_gaunt, int include_breit,
     gdft_mmf_x2c_res *res, double *h2c_re_out, double *h2c_im_out);
 
-/* F08: Polaritonic QED-HF / QED-DFT (+ Analytic Gradient) and QED-CCSD-1 */
+/* Polaritonic QED-HF / QED-DFT (+ Analytic Gradient) and QED-CCSD-1 */
 typedef struct {
     double omega;      /* Cavity photon frequency in Ha */
     double lambda[3];  /* Cavity coupling vector in a.u. */

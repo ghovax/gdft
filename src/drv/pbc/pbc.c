@@ -1153,7 +1153,7 @@ static void pbc_md_e1d(int a, int b, double p, double PA, double PB, double *E) 
         E[t] = eb[b][t];
 }
 
-/* Exact plane-wave Fourier transform FT[chi_a chi_b](G) for arbitrary Cartesian angular momentum (s/p/d/f/g) (N16). */
+/* Exact plane-wave Fourier transform FT[chi_a chi_b](G) for arbitrary Cartesian angular momentum (s/p/d/f/g). */
 int gdft_pbc_rsdf_ft(int la, int lb, double alpha, double beta, const double A[3], const double B[3],
     const double G[3], double *re_out, double *im_out) {
     if (!re_out || !im_out || la < 0 || lb < 0 || la > 4 || lb > 4 || alpha <= 0.0 || beta <= 0.0)

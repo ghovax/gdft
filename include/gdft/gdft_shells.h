@@ -605,7 +605,7 @@ static inline double gdft_qqr_bound(double q_ij, double q_kl, double dist, doubl
 }
 
 
-/* LinK integral-direct Schwarz/QQR-screened exchange matrix build K[mu,nu] = sum_{la,si} (mu la|nu si) D[la,si] (N02/L07/N25). */
+/* LinK integral-direct Schwarz/QQR-screened exchange matrix build K[mu,nu] = sum_{la,si} (mu la|nu si) D[la,si]. */
 int gdft_link_k(int64_t n, int64_t nsh, const int64_t *sh_off, const double *schwarz,
     const double *eri_4c, const double *D, double tol, int nthreads, double *K_out, int64_t *n_eval_out);
 

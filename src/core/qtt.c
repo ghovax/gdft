@@ -1,4 +1,4 @@
-/* F11: O(log N) Quantized Tensor Train (QTT) Engine for logarithmic-scaling 1D/3D grid vectors
+/* O(log N) Quantized Tensor Train (QTT) Engine for logarithmic-scaling 1D/3D grid vectors
  * and operators (Helmholtz/Poisson Laplacian, Coulomb/Yukawa exponential-sum kernels).
  * References: Oseledets (SISC 2011); Khoromskij (Constr. Approx. 2011); Kazeev & Khoromskij (SIMAX 2012). */
 #include "../../include/gdft/gdft_hmat.h"

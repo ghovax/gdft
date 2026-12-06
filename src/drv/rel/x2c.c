@@ -750,7 +750,7 @@ int gdft_td_soc_run(const gdft_job *job, int n_singlet, int n_triplet, int paire
 }
 
 
-/* F07: Molecular Mean-Field mmf-X2C + 2-Electron Gaunt / Breit Spin-Other-Orbit.
+/* Molecular Mean-Field mmf-X2C + 2-Electron Gaunt / Breit Spin-Other-Orbit.
  * Solves the 4-component Dirac-Hartree-Fock-Gaunt/Breit Fock equation in the kinetically
  * balanced (L, S) basis, extracts the exact molecular decoupling matrix X = C_S^+ (C_L^+)^{-1},
  * folds the converged 4c molecular Fock matrix into exact 2c mmf-X2C, and evaluates 2e Gaunt/Breit

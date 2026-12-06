@@ -1,4 +1,4 @@
-/* F06: Constrained DFT (CDFT) with Exact Concave Newton-Raphson Lagrange Multipliers,
+/* Constrained DFT (CDFT) with Exact Concave Newton-Raphson Lagrange Multipliers,
  * Exact Analytic Nuclear Gradients, and Non-Orthogonal CI (NOCI / CDFT-CI) Diabatic Couplings. */
 #include "../priv.h"
 #include "gdft/gdft_arena.h"
@@ -180,7 +180,7 @@ static int cdft_solve_scf_fixed_v(const gdft_job *job, const gdft_mol *m, const 
     return 0;
 }
 
-/* F06: Constrained DFT (CDFT) with exact analytic nuclear gradient */
+/* Constrained DFT (CDFT) with exact analytic nuclear gradient */
 int gdft_cdft_run(const gdft_job *job, const gdft_cdft_constraint *con,
     gdft_cdft_res *res, double *C_out, double *D_out, double *grad_out) {
     if (!job || !con || !res || con->natm_frag <= 0 || !con->frag_atoms) return -1;
@@ -386,7 +386,7 @@ static int noci_inv_det(int64_t o, const double *a_in, double *inv_out, double *
     return 0;
 }
 
-/* F06: Non-Orthogonal CI (NOCI / CDFT-CI) exact diabatic coupling H_ab and adiabatic states */
+/* Non-Orthogonal CI (NOCI / CDFT-CI) exact diabatic coupling H_ab and adiabatic states */
 int gdft_noci_coupling(const gdft_job *job, const double *C_a, const double *C_b, gdft_noci_res *res) {
     if (!job || !C_a || !C_b || !res) return -1;
     memset(res, 0, sizeof(*res));

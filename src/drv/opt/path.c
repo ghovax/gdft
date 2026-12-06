@@ -483,7 +483,7 @@ int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz
     return status;
 }
 
-/* F24: Riemannian Geodesic Interpolation in Morse-scaled redundant pairwise internal coordinates
+/* Riemannian Geodesic Interpolation in Morse-scaled redundant pairwise internal coordinates
  * (Zhu, Thompson, Martinez, JCP 150, 164103, 2019). Eliminates atom clashes on reaction paths. */
 static double geo_cov_rad(int z) {
     static const double r[19] = {

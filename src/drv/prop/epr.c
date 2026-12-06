@@ -1,4 +1,4 @@
-/* F20: Relativistic EPR Fermi-contact A_iso, Coupled-Perturbed g-Tensor (RMC + GC + OZ/SOC),
+/* Relativistic EPR Fermi-contact A_iso, Coupled-Perturbed g-Tensor (RMC + GC + OZ/SOC),
  * Pederson-Khanna / Neese D-Tensor Zero-Field Splitting (SOC + SS), and Faraday A/B/C-Term MCD. */
 #include "../../../include/gdft/gdft_resp.h"
 #include "../../../include/gdft/gdft_spec_nqd.h"
@@ -328,7 +328,7 @@ int gdft_epr_gtensor_run(const gdft_job *job, gdft_epr_gtensor_res *out) {
     return status;
 }
 
-/* F20: Pederson-Khanna / Neese Coupled-Perturbed Zero-Field Splitting (D-Tensor ZFS, SOC + SS). */
+/* Pederson-Khanna / Neese Coupled-Perturbed Zero-Field Splitting (D-Tensor ZFS, SOC + SS). */
 int gdft_epr_zfs_run(const gdft_job *job, int use_cp_neese, gdft_epr_zfs_res *out) {
     if (!job || !out || !job->func || !job->bl || !job->ci)
         return -1;
@@ -525,7 +525,7 @@ void gdft_mcd_res_free(gdft_mcd_res *res) {
     memset(res, 0, sizeof(*res));
 }
 
-/* F20: Faraday A/B/C-term Magnetic Circular Dichroism (MCD) from TDDFT excited states + magnetic dipoles. */
+/* Faraday A/B/C-term Magnetic Circular Dichroism (MCD) from TDDFT excited states + magnetic dipoles. */
 int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out) {
     if (!job || !out || nstates <= 0 || !job->func || !job->bl || !job->ci || job->unres)
         return -1;

@@ -1492,7 +1492,7 @@ void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out) {
     }
 }
 
-/* Direct-Product Decomposition (DPD) Abelian XOR block engine (N04). */
+/* Direct-Product Decomposition (DPD) Abelian XOR block engine. */
 int gdft_dpd_init(gdft_dpd_table *dpd, int nirr, int64_t nmo, int64_t nocc, const int *mo_irrep) {
     if (!dpd || !mo_irrep || nmo <= 0 || nocc < 0 || nocc > nmo)
         return -1;

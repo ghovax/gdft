@@ -1,4 +1,4 @@
-/* F13: Interior-Window O(1) FEAST Complex-Contour Parallel Eigensolver.
+/* Interior-Window O(1) FEAST Complex-Contour Parallel Eigensolver.
  * Polizzi, Phys. Rev. B 79, 115112 (2009).
  * Supports dense (H, S), banded O(N * bw^2) sparse (H_band, S_band), and O(1) localized
  * interior-window spectral projection, parallelized across Gauss-Legendre contour nodes. */

@@ -1,4 +1,4 @@
-/* F10: Hierarchical H2 / HSS Matrix Engine with nested cluster bases, transfer matrices,
+/* Hierarchical H2 / HSS Matrix Engine with nested cluster bases, transfer matrices,
  * O(N) storage & matvec, and O(N log N) block-Jacobi preconditioned CG / inverse-sqrt solver.
  * References: Hackbusch & Boerm (2002); Xia, Chandrasekaran, Gu, Li (2010). */
 #include "../../include/gdft/gdft_hmat.h"

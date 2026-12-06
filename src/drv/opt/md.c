@@ -822,7 +822,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
     return status ? -1 : 0;
 }
 
-/* F21: Mapping Approach to Surface Hopping (MASH, Mannouch & Richardson, JCP 158, 104111, 2023). */
+/* Mapping Approach to Surface Hopping (MASH, Mannouch & Richardson, JCP 158, 104111, 2023). */
 static uint64_t mash_xorshift(uint64_t *st) {
     uint64_t x = *st;
     x ^= x << 13;
@@ -1200,7 +1200,7 @@ int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nste
     return rc;
 }
 
-/* F24: Well-Tempered Metadynamics (WT-MetaD, Barducci-Bussi-Parrinello, PRL 100, 020603, 2008). */
+/* Well-Tempered Metadynamics (WT-MetaD, Barducci-Bussi-Parrinello, PRL 100, 020603, 2008). */
 void gdft_wtmetad_res_free(gdft_wtmetad_res *res) {
     if (!res)
         return;

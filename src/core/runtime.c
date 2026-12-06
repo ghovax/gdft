@@ -750,7 +750,7 @@ void *gdft_numa_alloc_touch(size_t bytes, int nthreads) {
     return ptr;
 }
 
-/* F16: Lock-free per-thread NUMA-pinned slab pool eliminating arena contention across OpenMP threads. */
+/* Lock-free per-thread NUMA-pinned slab pool eliminating arena contention across OpenMP threads. */
 #include "../../include/gdft/gdft_hmat.h"
 #include <stdatomic.h>
 

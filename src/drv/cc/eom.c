@@ -569,7 +569,7 @@ static void eom_sigma_df(const gdft_blas *bl, int nth, int64_t o, int64_t v, int
 #undef E_VVVO
 }
 
-/* N08: Genuine 3-index DF-EOM-CCSD (ZERO eri[m^4], ZERO wvv[v^4], ZERO dwvv[v^4], ZERO solver mallocs!). */
+/* Genuine 3-index DF-EOM-CCSD (ZERO eri[m^4], ZERO wvv[v^4], ZERO dwvv[v^4], ZERO solver mallocs!). */
 int gdft_eomcc_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
     (void)is_sacci;
     if (!w || !job || !mol || !res || !w->dfb || w->df.pack)
@@ -937,7 +937,7 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     return gdft_eomcc_df_run(w, job, mol, is_sacci, res);
 }
 
-/* L18: DLPNO-STEOM-CCSD (Dutta-Nooijen-Neese-Izsak 2018):
+/* DLPNO-STEOM-CCSD (Dutta-Nooijen-Neese-Izsak 2018):
  * Similarity-transformed EOM-CCSD dressed by IP/EA singles+doubles amplitudes (S_1, S_2) in
  * PNO-compressed virtual space via SparseMap, solving the compact O(o*v) dressed excitation matrix! */
 int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
@@ -1085,7 +1085,7 @@ int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
 }
 
 
-/* F02: Similarity-transformed H_bar blocks for IP-EOM-CCSD, EA-EOM-CCSD, SF-EOM-CCSD, and GFCCSD */
+/* Similarity-transformed H_bar blocks for IP-EOM-CCSD, EA-EOM-CCSD, SF-EOM-CCSD, and GFCCSD */
 typedef struct {
     int64_t o, v;
     double *f_oo, *f_vv, *f_ov;
@@ -1424,7 +1424,7 @@ static void eom_ea_sigma(const eom_hbar *hb, const double *t2, int nth,
     }
 }
 
-/* F02: IP-EOM-CCSD, EA-EOM-CCSD, and Spin-Flip SF-EOM-CCSD solver */
+/* IP-EOM-CCSD, EA-EOM-CCSD, and Spin-Flip SF-EOM-CCSD solver */
 int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     int mode, int nroots, double *evals_ha, double *r1_out) {
     const gdft_wfn *w = (const gdft_wfn *)wfn_v;
@@ -1736,7 +1736,7 @@ static int gf_csolve(int64_t n, double *ar, double *ai, double *br, double *bi) 
     return 0;
 }
 
-/* F02: Coupled Cluster Green's Function GFCCSD (Peng & Kowalski, PRB 97, 045136, 2018).
+/* Coupled Cluster Green's Function GFCCSD (Peng & Kowalski, PRB 97, 045136, 2018).
  * Evaluates retarded/advanced G_{pp}(omega + i*eta) and spectral function A(omega) = -(1/pi) sum_p Im G_{pp}(omega)
  * directly from the IP-EOM-CCSD and EA-EOM-CCSD similarity-transformed Hamiltonians. */
 int gdft_gfccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,

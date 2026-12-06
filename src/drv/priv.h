@@ -318,7 +318,7 @@ int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, 
 int gdft_cosx_tk_batch(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci,
     const gdft_xcgrid *restrict grid, const int *restrict atm, int natm, const int *restrict bas, int nbas,
     const double *env, int env_len, const double *P_batch, int64_t cnt, int sym, int nthreads, double *K_batch);
-/* Analytic RIJCOSX nuclear gradient (dQ/dR, dG/dR, dX/dR, dW/dR) and Hessian skeleton (N03). */
+/* Analytic RIJCOSX nuclear gradient (dQ/dR, dG/dR, dX/dR, dW/dR) and Hessian skeleton. */
 int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
     const gdft_xcgrid *grid, const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
     const int64_t *ao_atm, const int64_t *grid_own, const double *rad_wts, const double *inv_dist, const double *adj,
@@ -329,7 +329,7 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
     const double *S_d, const double *D_s, int nspin, double hyb_x, int nthreads, double *hess_out);
 
 
-/* PBC N16/L22 kernels: arbitrary-L RSDF FT, ACE exact exchange, 3D PME Ewald, analytic stress. */
+/* PBC kernels: arbitrary-L RSDF FT, ACE exact exchange, 3D PME Ewald, analytic stress. */
 int gdft_pbc_rsdf_ft(int la, int lb, double alpha, double beta, const double A[3], const double B[3],
     const double G[3], double *re_out, double *im_out);
 int gdft_pbc_ace_build(const gdft_blas *bl, int64_t n, int64_t nocc, const double *C_occ,
