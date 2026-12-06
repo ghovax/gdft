@@ -1710,6 +1710,89 @@ static void t_gjf_mixed(void) {
     for (int i = 1; i < 5; i++)
         for (int j = i + 1; j < 5; j++)
             ASSERT_NEAR(atom_dist(i, j), 1.09 * sqrt(8.0 / 3.0), 1e-5);
+
+    /* Phosphorine T-shaped dimer: mixed Cartesian + Z-matrix with negative bond angle (-90 deg), dummy atoms, Counterpoise=2. */
+    const char *PHOS = "#p b3lyp/aug-cc-pvtz counterpoise=2 sp\n"
+                       "\n"
+                       "phosphorine-tshaped-52\n"
+                       "\n"
+                       "0 1 0 1 0 1\n"
+                       "C(Fragment=1) 0 0.0000000  -1.3820480  0.0000000\n"
+                       "C(Fragment=1) 0 1.3075950  -0.9063730  0.0000000\n"
+                       "C(Fragment=1) 0 1.6261410  0.4506940  0.0000000\n"
+                       "C(Fragment=1) 0 0.6544740  1.4501840  0.0000000\n"
+                       "C(Fragment=1) 0 -0.7114230  1.1849040  0.0000000\n"
+                       "P(Fragment=1) 0 -1.4327000  -0.3971000  0.0000000\n"
+                       "H(Fragment=1) 0 2.6687110  0.7396420  0.0000000\n"
+                       "H(Fragment=1) 0 -0.1499430  -2.4556630  0.0000000\n"
+                       "H(Fragment=1) 0 2.1207840  -1.6227990  0.0000000\n"
+                       "H(Fragment=1) 0 0.9828670  2.4829970  0.0000000\n"
+                       "H(Fragment=1) 0 -1.3926470  2.0281510  0.0000000\n"
+                       "X(Fragment=1) 0 0.0967205  0.0267970  0.0000000\n"
+                       "X(Fragment=2) 12 R1 6 -90.0000000  1 90.0000000\n"
+                       "C(Fragment=2) 13 1.4121600  12 70.5813300  6 90.0000000\n"
+                       "C(Fragment=2) 14 1.3914278  13 66.0823700  12 180.0000000\n"
+                       "C(Fragment=2) 15 1.3939521  14 123.2002575  13 0.0000000\n"
+                       "C(Fragment=2) 16 1.3939573  15 122.5987231  14 0.0000000\n"
+                       "C(Fragment=2) 17 1.3914195  16 123.2003537  15 0.0000000\n"
+                       "P(Fragment=2) 14 1.7386063  15 125.5020790  16 0.0000000\n"
+                       "H(Fragment=2) 16 1.0818702  15 118.7006557  14 180.0000000\n"
+                       "H(Fragment=2) 14 1.0840351  15 117.9409053  16 180.0000000\n"
+                       "H(Fragment=2) 15 1.0837631  14 118.6293901  19 180.0000000\n"
+                       "H(Fragment=2) 17 1.0837641  16 118.1701082  15 180.0000000\n"
+                       "H(Fragment=2) 18 1.0840349  17 117.9423287  16 180.0000000\n"
+                       "Variables:\n"
+                       "R1 5.2\n\n";
+    ASSERT_EQ(parse_text(PHOS), 1);
+    ASSERT_EQ(job.natm, 22);
+    ASSERT_EQ(job.counterpoise, 2);
+    static const double phos_g16[22][3] = {
+        {0.000000, -1.382048, 0.000000},
+        {1.307595, -0.906373, 0.000000},
+        {1.626141, 0.450694, 0.000000},
+        {0.654474, 1.450184, 0.000000},
+        {-0.711423, 1.184904, 0.000000},
+        {-1.432700, -0.397100, 0.000000},
+        {2.668711, 0.739642, 0.000000},
+        {-0.149943, -2.455663, 0.000000},
+        {2.120784, -1.622799, 0.000000},
+        {0.982867, 2.482997, 0.000000},
+        {-1.392647, 2.028151, 0.000000},
+        {0.452442, -1.256647, 4.730501},
+        {0.423290, -1.151467, 6.117642},
+        {0.096720, 0.026798, 6.787078},
+        {-0.229855, 1.205083, 6.117667},
+        {-0.259016, 1.310295, 4.730538},
+        {0.096720, 0.026798, 3.612923},
+        {0.096723, 0.026786, 7.868948},
+        {0.718083, -2.215078, 4.299251},
+        {0.665703, -2.026091, 6.709936},
+        {-0.472264, 2.079692, 6.709987},
+        {-0.524657, 2.268726, 4.299287}
+    };
+    for (int a = 0; a < 22; a++) {
+        ASSERT_EQ(job.frag_idx[a], a < 11 ? 1 : 2);
+        for (int d = 0; d < 3; d++)
+            ASSERT_NEAR(job.xyz[3 * a + d] * ang_per_bohr, phos_g16[a][d], 1e-6);
+    }
+
+    /* Angle wrapping: (-theta, phi) == (theta, phi + 180) and (360 - theta, phi) == (-theta, phi). */
+    double p_neg[3], p_pos[3], p_gt180[3];
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\n\nneg\n\n0 2\nC 0 0 0\nC 1.4 0 0\nC 1.4 1.4 0\nH 2 1.1 1 -65.0 3 40.0\n"), 1);
+    memcpy(p_neg, &job.xyz[9], 3 * sizeof(double));
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\n\npos\n\n0 2\nC 0 0 0\nC 1.4 0 0\nC 1.4 1.4 0\nH 2 1.1 1 65.0 3 220.0\n"), 1);
+    memcpy(p_pos, &job.xyz[9], 3 * sizeof(double));
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\n\ngt180\n\n0 2\nC 0 0 0\nC 1.4 0 0\nC 1.4 1.4 0\nH 2 1.1 1 295.0 3 40.0\n"), 1);
+    memcpy(p_gt180, &job.xyz[9], 3 * sizeof(double));
+    for (int d = 0; d < 3; d++) {
+        ASSERT_NEAR(p_neg[d], p_pos[d], 1e-12);
+        ASSERT_NEAR(p_neg[d], p_gt180[d], 1e-12);
+    }
+
+    /* Linear chain with 180 deg bond angle over collinear references must succeed. */
+    ASSERT_EQ(parse_text("# HF/STO-3G SP\n\nlin\n\n0 1\nH\nC 1 1.06\nC 2 1.20 1 180.0\nH 3 1.06 2 180.0 1 0.0\n"), 1);
+    ASSERT_EQ(job.natm, 4);
+    ASSERT_NEAR(atom_dist(0, 3), 3.32, 1e-9);
 }
 
 int main(void) {
