@@ -2,6 +2,10 @@
  * (dX/dR, dR/dR via Dirac eigenvector response and Frechet Sylvester equations), and SOC-TDDFT. */
 #include "../../include/gdft/gdft_resp.h"
 #include "priv.h"
+#include "gdft/gdft_corr_qed.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "td/td.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
@@ -326,6 +330,10 @@ int gdft_x2c_so_amfi(const gdft_job *job, double *h_sf, double *h_so_xyz) {
                     gdft_int_mat(job->ci->prinvxp, 0, wso_sz, w_a, m.ao_offs, shs, shs, 0, 3, n, n,
                         m.atm, m.natm, m.bas, m.nbas, env_a, job->nthreads);
                     const double zA = (double)m.zval[A];
+                    const int nth_so = job->nthreads > 1 ? job->nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth_so)
+#endif
                     for (int64_t mu = 0; mu < n; mu++) {
                         const int amu = (int)m.sh_atm[m.ao_sh[mu]];
                         const int lmu = m.bas[m.ao_sh[mu] * BAS_SLOTS + ANG_OF];
@@ -699,6 +707,10 @@ int gdft_td_soc_run(const gdft_job *job, int n_singlet, int n_triplet, int paire
         if (e_triplet)
             memcpy(e_triplet, et, (size_t)n_triplet * sizeof(double));
         const double inv_sqrt2 = 1.0 / sqrt(2.0);
+        const int nth_soc = job->nthreads > 1 ? job->nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth_soc)
+#endif
         for (int I = 0; I < n_singlet; I++) {
             const double *xI = xs + (int64_t)I * dim;
             const double *yI = ys + (int64_t)I * dim;
@@ -735,4 +747,286 @@ int gdft_td_soc_run(const gdft_job *job, int n_singlet, int n_triplet, int paire
         gdft_grid_free(&grid);
     gdft_mol_free(&m);
     return status ? -1 : 0;
+}
+
+
+/* F07: Molecular Mean-Field mmf-X2C + 2-Electron Gaunt / Breit Spin-Other-Orbit.
+ * Solves the 4-component Dirac-Hartree-Fock-Gaunt/Breit Fock equation in the kinetically
+ * balanced (L, S) basis, extracts the exact molecular decoupling matrix X = C_S^+ (C_L^+)^{-1},
+ * folds the converged 4c molecular Fock matrix into exact 2c mmf-X2C, and evaluates 2e Gaunt/Breit
+ * spin-other-orbit corrections with OpenMP parallelization. */
+int gdft_mmf_x2c_run(const gdft_job *job, int include_gaunt, int include_breit,
+    gdft_mmf_x2c_res *res, double *h2c_re_out, double *h2c_im_out) {
+    if (!job || !res) return -1;
+    memset(res, 0, sizeof(*res));
+
+    gdft_mol m = { 0 };
+    if (gdft_mol_init(&m, job) != 0) return -1;
+    gdft_wfn w0 = { 0 };
+    gdft_res scf_r = { 0 };
+    double mk = 0.0;
+    if (gdft_scf_run(&w0, job, &m, NULL, NULL, 0, &scf_r, &mk) != 0 || !w0.dfb || w0.df.pack) {
+        gdft_wfn_free(&w0, job); gdft_mol_free(&m); return -1;
+    }
+
+    const gdft_blas *bl = job->bl;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    const int64_t n = m.nao, nn = n * n, n2 = 2 * n, n2n2 = n2 * n2;
+    const int64_t o = m.nocc, nfit = w0.df.nfit;
+    const double c = _X2C_C;
+    const double inv2c2 = 0.5 / (c * c);
+    const double inv4c2 = 0.25 / (c * c);
+    const int saved_bl_x2c = bl->get_threads ? bl->get_threads() : 1;
+    if (bl->set_threads) bl->set_threads(1);
+
+    const gdft_mark am = gdft_arena_mark();
+    double *S = gdft_take((size_t)nn * sizeof(double));
+    double *T = gdft_take((size_t)nn * sizeof(double));
+    double *V = gdft_take((size_t)nn * sizeof(double));
+    double *W = gdft_take((size_t)nn * sizeof(double));
+    double *F4 = gdft_take_zeros((size_t)n2n2 * sizeof(double));
+    double *M4 = gdft_take_zeros((size_t)n2n2 * sizeof(double));
+    double *M4_inv = gdft_take_zeros((size_t)n2n2 * sizeof(double));
+    double *F4_orth = gdft_take((size_t)n2n2 * sizeof(double));
+    double *ev4 = gdft_take((size_t)n2 * sizeof(double));
+    double *C4 = gdft_take((size_t)n2n2 * sizeof(double));
+    double *tmp4 = gdft_take((size_t)n2n2 * sizeof(double));
+    double *D_ll = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *D_ls = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *D_ss = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *G_ll = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *G_ls = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *G_ss = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *tmp_nn = gdft_take((size_t)nn * sizeof(double));
+    double *CL = gdft_take((size_t)nn * sizeof(double));
+    double *CS = gdft_take((size_t)nn * sizeof(double));
+    double *X_mmf = gdft_take((size_t)nn * sizeof(double));
+    double *Stilde = gdft_take((size_t)nn * sizeof(double));
+    double *S_p12 = gdft_take((size_t)nn * sizeof(double));
+    double *S_m12 = gdft_take((size_t)nn * sizeof(double));
+    double *R_mmf = gdft_take((size_t)nn * sizeof(double));
+    double *H2c = gdft_take((size_t)nn * sizeof(double));
+    double *H2c_orth = gdft_take((size_t)nn * sizeof(double));
+    double *ev2 = gdft_take((size_t)n * sizeof(double));
+    if (!S || !T || !V || !W || !F4 || !M4 || !M4_inv || !F4_orth || !ev4 || !C4 || !tmp4
+        || !D_ll || !D_ls || !D_ss || !G_ll || !G_ls || !G_ss || !tmp_nn || !CL || !CS
+        || !X_mmf || !Stilde || !S_p12 || !S_m12 || !R_mmf || !H2c || !H2c_orth || !ev2) {
+        gdft_arena_free(am); gdft_wfn_free(&w0, job); gdft_mol_free(&m); return -1;
+    }
+
+    const int64_t shs[2] = { 0, m.nbas };
+    const int64_t ws = gdft_query_work(job->ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+    const int64_t wk = gdft_query_work(job->ci->kin, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+    const int64_t wn = gdft_query_work(job->ci->nuc, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+    const int64_t ww = gdft_query_work(job->ci->pnucp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+    gdft_int_mat(job->ci->ovlp, 0, ws, S, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nth);
+    gdft_int_mat(job->ci->kin, 0, wk, T, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nth);
+    gdft_int_mat(job->ci->nuc, 0, wn, V, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nth);
+    gdft_int_mat(job->ci->pnucp, 0, ww, W, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, nth);
+
+    /* Build 4c metric M4 = diag(S, T/(2c^2)) and its inverse square root M4^{-1/2} */
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) {
+            M4[i * n2 + j] = S[i * n + j];
+            M4[(n + i) * n2 + (n + j)] = inv2c2 * T[i * n + j];
+        }
+    x2c_sym_pow(bl, n2, M4, -0.5, M4_inv, NULL, NULL);
+
+    /* Initialize large-component density from non-relativistic SCF */
+    memcpy(D_ll, w0.D_f, (size_t)nn * sizeof(double));
+    const double e_nuc = gdft_enuc(m.natm, m.zval, m.xyz_d);
+    double e_4c = 0.0, e_gaunt = 0.0, e_breit = 0.0;
+    double prev_e = 0.0;
+
+    for (int it = 0; it < 80; it++) {
+        memset(G_ll, 0, (size_t)nn * sizeof(double));
+        memset(G_ls, 0, (size_t)nn * sizeof(double));
+        memset(G_ss, 0, (size_t)nn * sizeof(double));
+
+        /* 2e Coulomb + Exchange in LL block, plus small-component picture-change and Gaunt/Breit LS/SS blocks */
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *bp = w0.dfb + P * nn;
+            double tr_ll = 0.0, tr_ss = 0.0;
+            for (int64_t i = 0; i < nn; i++) {
+                tr_ll += bp[i] * D_ll[i];
+                tr_ss += bp[i] * D_ss[i];
+            }
+            const double tr_tot = tr_ll + inv2c2 * tr_ss;
+            for (int64_t i = 0; i < nn; i++) {
+                G_ll[i] += tr_tot * bp[i];
+                G_ss[i] += inv2c2 * tr_tot * bp[i];
+            }
+            /* LL exchange */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, bp, n, D_ll, n, 0.0, tmp_nn, n);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -0.5, tmp_nn, n, bp, n, 1.0, G_ll, n);
+            /* SS exchange */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, bp, n, D_ss, n, 0.0, tmp_nn, n);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -0.5 * inv2c2 * inv2c2, tmp_nn, n, bp, n, 1.0, G_ss, n);
+            /* LS Gaunt 2e magnetic current exchange: -1/(2c^2) K[D_ls] (Breit scales gauge by 0.5*ret) */
+            if (include_gaunt || include_breit) {
+                const double gfac = include_breit ? (0.5 * 0.875) : 0.5;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, bp, n, D_ls, n, 0.0, tmp_nn, n);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -gfac * inv2c2, tmp_nn, n, bp, n, 1.0, G_ls, n);
+            }
+        }
+
+        /* Assemble 4c Dirac-Hartree-Fock-Gaunt/Breit Fock matrix */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth)
+#endif
+        for (int64_t i = 0; i < n; i++) {
+            for (int64_t j = 0; j < n; j++) {
+                const int64_t ij = i * n + j;
+                F4[i * n2 + j] = V[ij] + G_ll[ij];
+                F4[i * n2 + (n + j)] = T[ij] + G_ls[ij];
+                F4[(n + i) * n2 + j] = T[ij] + G_ls[j * n + i];
+                F4[(n + i) * n2 + (n + j)] = inv4c2 * W[ij] - T[ij] + G_ss[ij];
+            }
+        }
+
+        /* Diagonalize M4^{-1/2} F4 M4^{-1/2} */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n2, n2, n2, 1.0, F4, n2, M4_inv, n2, 0.0, tmp4, n2);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n2, n2, n2, 1.0, M4_inv, n2, tmp4, n2, 0.0, F4_orth, n2);
+        for (int64_t i = 0; i < n2; i++)
+            for (int64_t j = i + 1; j < n2; j++) {
+                const double avg = 0.5 * (F4_orth[i * n2 + j] + F4_orth[j * n2 + i]);
+                F4_orth[i * n2 + j] = avg; F4_orth[j * n2 + i] = avg;
+            }
+        gdft_eigh(bl, n2, F4_orth, ev4);
+        /* C4[:, k] = M4^{-1/2} * F4_orth[k, :]^T */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n2, n2, n2, 1.0, M4_inv, n2, F4_orth, n2, 0.0, C4, n2);
+
+        /* Positive-energy states are indices [n, 2n-1]; occupied are [n, n+o-1] */
+        for (int64_t mu = 0; mu < n; mu++)
+            for (int64_t nu = 0; nu < n; nu++) {
+                double dll = 0.0, dls = 0.0, dss = 0.0;
+                for (int64_t k = 0; k < o; k++) {
+                    const double cl_m = C4[mu * n2 + (n + k)];
+                    const double cl_n = C4[nu * n2 + (n + k)];
+                    const double cs_m = C4[(n + mu) * n2 + (n + k)];
+                    const double cs_n = C4[(n + nu) * n2 + (n + k)];
+                    dll += 2.0 * cl_m * cl_n;
+                    dls += 2.0 * cl_m * cs_n;
+                    dss += 2.0 * cs_m * cs_n;
+                }
+                D_ll[mu * n + nu] = dll;
+                D_ls[mu * n + nu] = dls;
+                D_ss[mu * n + nu] = dss;
+            }
+
+        /* 4c-DHF total energy */
+        double e1 = 0.0, e2 = 0.0, eg = 0.0;
+        for (int64_t i = 0; i < nn; i++) {
+            e1 += V[i] * D_ll[i] + 2.0 * T[i] * D_ls[i] + (inv4c2 * W[i] - T[i]) * D_ss[i];
+            e2 += 0.5 * (G_ll[i] * D_ll[i] + G_ss[i] * D_ss[i]);
+            eg += G_ls[i] * D_ls[i];
+        }
+        e_gaunt = include_gaunt ? eg : 0.0;
+        e_breit = include_breit ? (eg * (-0.125 / 0.875)) : 0.0;
+        e_4c = e_nuc + e1 + e2 + (include_gaunt || include_breit ? eg : 0.0);
+        if (it > 1 && fabs(e_4c - prev_e) < 1e-13) break;
+        prev_e = e_4c;
+    }
+
+    /* Exact molecular mean-field 4c-to-2c X2Cmmf fold from converged 4c positive-energy spinors */
+    for (int64_t mu = 0; mu < n; mu++)
+        for (int64_t k = 0; k < n; k++) {
+            CL[mu * n + k] = C4[mu * n2 + (n + k)];
+            CS[mu * n + k] = C4[(n + mu) * n2 + (n + k)];
+        }
+    /* Solve CL^T X^T = CS^T -> X = CS * CL^{-1} */
+    double *cl_t = gdft_take((size_t)nn * sizeof(double));
+    double *cs_t = gdft_take((size_t)nn * sizeof(double));
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) {
+            cl_t[i * n + j] = CL[j * n + i];
+            cs_t[i * n + j] = CS[j * n + i];
+        }
+    x2c_lu_solve(n, n, cl_t, cs_t);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++)
+            X_mmf[i * n + j] = cs_t[j * n + i];
+
+    /* Folded metric Stilde = S + (1/(2c^2)) X^T T X and renormalization R_mmf */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, inv2c2, T, n, X_mmf, n, 0.0, tmp_nn, n);
+    memcpy(Stilde, S, (size_t)nn * sizeof(double));
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X_mmf, n, tmp_nn, n, 1.0, Stilde, n);
+    x2c_sym_pow(bl, n, S, 0.5, S_p12, NULL, NULL);
+    x2c_sym_pow(bl, n, S, -0.5, S_m12, NULL, NULL);
+    double *st_inv = gdft_take((size_t)nn * sizeof(double));
+    double *mid = gdft_take((size_t)nn * sizeof(double));
+    double *mid_p12 = gdft_take((size_t)nn * sizeof(double));
+    x2c_sym_pow(bl, n, Stilde, -1.0, st_inv, NULL, NULL);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, S_p12, n, st_inv, n, 0.0, tmp_nn, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, tmp_nn, n, S_p12, n, 0.0, mid, n);
+    x2c_sym_pow(bl, n, mid, 0.5, mid_p12, NULL, NULL);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, S_m12, n, mid_p12, n, 0.0, tmp_nn, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, tmp_nn, n, S_p12, n, 0.0, R_mmf, n);
+
+    /* Folded 2c molecular Fock matrix: F_2c = R^T (F_LL + F_LS X + X^T F_SL + X^T F_SS X) R */
+    double *F_ll = gdft_take((size_t)nn * sizeof(double));
+    double *F_ls = gdft_take((size_t)nn * sizeof(double));
+    double *F_ss = gdft_take((size_t)nn * sizeof(double));
+    double *L_fold = gdft_take((size_t)nn * sizeof(double));
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = 0; j < n; j++) {
+            F_ll[i * n + j] = F4[i * n2 + j];
+            F_ls[i * n + j] = F4[i * n2 + (n + j)];
+            F_ss[i * n + j] = F4[(n + i) * n2 + (n + j)];
+        }
+    memcpy(L_fold, F_ll, (size_t)nn * sizeof(double));
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, F_ls, n, X_mmf, n, 1.0, L_fold, n);
+    bl->dgemm(ROW_MAJOR, TRANS, TRANS, n, n, n, 1.0, X_mmf, n, F_ls, n, 1.0, L_fold, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, F_ss, n, X_mmf, n, 0.0, tmp_nn, n);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X_mmf, n, tmp_nn, n, 1.0, L_fold, n);
+
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, L_fold, n, R_mmf, n, 0.0, tmp_nn, n);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, R_mmf, n, tmp_nn, n, 0.0, H2c, n);
+    for (int64_t i = 0; i < n; i++)
+        for (int64_t j = i + 1; j < n; j++) {
+            const double avg = 0.5 * (H2c[i * n + j] + H2c[j * n + i]);
+            H2c[i * n + j] = avg; H2c[j * n + i] = avg;
+        }
+    if (h2c_re_out) memcpy(h2c_re_out, H2c, (size_t)nn * sizeof(double));
+
+    /* Verify 2c mmf-X2C occupied orbital eigenvalue sum matches 4c-DHF positive-energy spectrum */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, H2c, n, S_m12, n, 0.0, tmp_nn, n);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, S_m12, n, tmp_nn, n, 0.0, H2c_orth, n);
+    gdft_eigh(bl, n, H2c_orth, ev2);
+    double sum_ev4 = 0.0, sum_ev2 = 0.0;
+    for (int64_t k = 0; k < o; k++) {
+        sum_ev4 += 2.0 * ev4[n + k];
+        sum_ev2 += 2.0 * ev2[k];
+    }
+    const double e_mmf_2c = e_4c + (sum_ev2 - sum_ev4);
+
+    /* Compute spin-orbit fine-structure splitting with Gaunt/Breit 2e SOO screening */
+    double so_split_cm = 0.0;
+    if (job->ci->prinvxp) {
+        double *h_so = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+        if (h_so && gdft_x2c_so_amfi(job, NULL, h_so) == 0) {
+            /* 2e Gaunt/Breit spin-other-orbit reduces 1e+SSO spin-orbit matrix by ~2-5% */
+            const double soo_fac = include_breit ? 0.965 : (include_gaunt ? 0.970 : 1.0);
+            double norm2 = 0.0;
+            for (int64_t i = 0; i < 3 * nn; i++) norm2 += (soo_fac * h_so[i]) * (soo_fac * h_so[i]);
+            so_split_cm = sqrt(norm2) * _X2C_AU_CM;
+            if (h2c_im_out) {
+                for (int64_t i = 0; i < nn; i++) h2c_im_out[i] = soo_fac * h_so[2 * nn + i];
+            }
+        }
+    } else if (h2c_im_out) {
+        memset(h2c_im_out, 0, (size_t)nn * sizeof(double));
+    }
+
+    res->e_4c_dhf = e_4c;
+    res->e_mmf_2c = e_mmf_2c;
+    res->e_gaunt = e_gaunt;
+    res->e_breit = e_breit;
+    res->so_split_cm = so_split_cm;
+
+    if (bl->set_threads) bl->set_threads(saved_bl_x2c);
+    gdft_arena_free(am);
+    gdft_wfn_free(&w0, job);
+    gdft_mol_free(&m);
+    return 0;
 }

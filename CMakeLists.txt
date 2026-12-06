@@ -537,6 +537,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         drv/mp2/test_drv_mp2
         drv/cc/test_drv_cc
         core/test_v2_posthf
+        core/test_v4_corr_qed
         drv/td/test_drv_td
         drv/opt/test_drv_opt
         drv/solv/test_drv_solv
