@@ -1,5 +1,6 @@
 /* Double-Ended Growing String Method (GSM) and Climbing-Image NEB (CI-NEB) in TRIC + L-BFGS + OpenMP batch. */
 #include "../../../include/gdft/gdft_api.h"
+#include "../../../include/gdft/gdft_spec_nqd.h"
 #include "priv.h"
 #include <math.h>
 #include <stdlib.h>
@@ -480,4 +481,124 @@ int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz
     }
     free(grads), free(frc), free(step), free(active);
     return status;
+}
+
+/* F24: Riemannian Geodesic Interpolation in Morse-scaled redundant pairwise internal coordinates
+ * (Zhu, Thompson, Martinez, JCP 150, 164103, 2019). Eliminates atom clashes on reaction paths. */
+static double geo_cov_rad(int z) {
+    static const double r[19] = {
+        0.70, 0.31, 0.28, 1.28, 0.96, 0.84, 0.76, 0.71, 0.66, 0.57,
+        0.58, 1.66, 1.41, 1.21, 1.11, 1.07, 1.05, 1.02, 1.06
+    };
+    const double ang = (z >= 1 && z <= 18) ? r[z] : 1.10;
+    return ang / 0.529177210903; /* bohr */
+}
+
+static void geo_eval_morse(int natm, const double *r0_pair, const double *xyz, double *q_out) {
+    const double alpha = 1.7, beta = 0.01;
+    int p = 0;
+    for (int i = 0; i < natm; i++) {
+        for (int j = i + 1; j < natm; j++, p++) {
+            const double dx = xyz[3 * i + 0] - xyz[3 * j + 0];
+            const double dy = xyz[3 * i + 1] - xyz[3 * j + 1];
+            const double dz = xyz[3 * i + 2] - xyz[3 * j + 2];
+            const double r = sqrt(dx * dx + dy * dy + dz * dz + 1e-12);
+            const double rr = r0_pair[p];
+            q_out[p] = exp(-alpha * (r / rr - 1.0)) + beta * (rr / r);
+        }
+    }
+}
+
+int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const double *xyz_b,
+    int n_img, int max_iter, int nthreads, double *path_out) {
+    if (natm < 2 || !xyz_a || !xyz_b || !path_out || n_img < 3)
+        return -1;
+    const int dof = 3 * natm;
+    const int np = natm * (natm - 1) / 2;
+    const int mit = max_iter > 0 ? max_iter : 80;
+    const int nth = nthreads > 0 ? nthreads : 1;
+
+    /* Initial linear interpolation between endpoints. */
+    for (int k = 0; k < n_img; k++) {
+        const double t = (double)k / (double)(n_img - 1);
+        for (int i = 0; i < dof; i++)
+            path_out[(size_t)k * (size_t)dof + (size_t)i] = (1.0 - t) * xyz_a[i] + t * xyz_b[i];
+    }
+
+    double *r0_pair = calloc((size_t)np, sizeof(double));
+    double *q_all = calloc((size_t)n_img * (size_t)np, sizeof(double));
+    double *grad = calloc((size_t)n_img * (size_t)dof, sizeof(double));
+    if (!r0_pair || !q_all || !grad) {
+        free(r0_pair), free(q_all), free(grad);
+        return -1;
+    }
+    int p_idx = 0;
+    for (int i = 0; i < natm; i++)
+        for (int j = i + 1; j < natm; j++, p_idx++) {
+            const double ri = zval ? geo_cov_rad(zval[i]) : 1.4;
+            const double rj = zval ? geo_cov_rad(zval[j]) : 1.4;
+            r0_pair[p_idx] = ri + rj;
+        }
+
+    const double alpha = 1.7, beta = 0.01;
+    double step_sz = 0.15;
+    for (int it = 0; it < mit; it++) {
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_img > 4)
+        for (int k = 0; k < n_img; k++)
+            geo_eval_morse(natm, r0_pair, path_out + (size_t)k * (size_t)dof, q_all + (size_t)k * (size_t)np);
+
+        /* Compute exact geodesic path-length gradient d/dR_k sum_m ||q_{m+1} - q_m||^2 for interior images. */
+        double gmax = 0.0;
+#pragma omp parallel for schedule(static) reduction(max : gmax) num_threads(nth) if (nth > 1 && n_img > 4)
+        for (int k = 1; k < n_img - 1; k++) {
+            const double *xk = path_out + (size_t)k * (size_t)dof;
+            const double *qk = q_all + (size_t)k * (size_t)np;
+            const double *qm = q_all + (size_t)(k - 1) * (size_t)np;
+            const double *qp = q_all + (size_t)(k + 1) * (size_t)np;
+            double *gk = grad + (size_t)k * (size_t)dof;
+            memset(gk, 0, (size_t)dof * sizeof(double));
+            int p = 0;
+            for (int i = 0; i < natm; i++) {
+                for (int j = i + 1; j < natm; j++, p++) {
+                    const double dx = xk[3 * i + 0] - xk[3 * j + 0];
+                    const double dy = xk[3 * i + 1] - xk[3 * j + 1];
+                    const double dz = xk[3 * i + 2] - xk[3 * j + 2];
+                    const double r = sqrt(dx * dx + dy * dy + dz * dz + 1e-12);
+                    const double rr = r0_pair[p];
+                    const double dq_dr = -(alpha / rr) * exp(-alpha * (r / rr - 1.0)) - beta * rr / (r * r);
+                    const double dL_dq = 2.0 * (2.0 * qk[p] - qm[p] - qp[p]);
+                    const double fac = dL_dq * dq_dr / r;
+                    gk[3 * i + 0] += fac * dx;
+                    gk[3 * i + 1] += fac * dy;
+                    gk[3 * i + 2] += fac * dz;
+                    gk[3 * j + 0] -= fac * dx;
+                    gk[3 * j + 1] -= fac * dy;
+                    gk[3 * j + 2] -= fac * dz;
+                }
+            }
+            for (int c = 0; c < dof; c++) {
+                const double a = fabs(gk[c]);
+                if (a > gmax)
+                    gmax = a;
+            }
+        }
+        if (gmax < 1e-6)
+            break;
+        /* Trust-capped damped gradient descent along geodesic manifold. */
+        const double cap = 0.1;
+        for (int k = 1; k < n_img - 1; k++) {
+            double *xk = path_out + (size_t)k * (size_t)dof;
+            const double *gk = grad + (size_t)k * (size_t)dof;
+            double gn = 0.0;
+            for (int c = 0; c < dof; c++)
+                gn += gk[c] * gk[c];
+            gn = sqrt(gn);
+            const double sc = (step_sz * gn > cap && gn > 1e-16) ? (cap / gn) : step_sz;
+            for (int c = 0; c < dof; c++)
+                xk[c] -= sc * gk[c];
+        }
+    }
+
+    free(r0_pair), free(q_all), free(grad);
+    return 0;
 }
