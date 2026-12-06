@@ -385,18 +385,52 @@ typedef struct {
 } libset;
 
 static libset SETS[] = {
-    { "sto2g", "sto-2g.gbs", NULL }, { "sto3g", "sto-3g.gbs", NULL }, { "sto4g", "sto-4g.gbs", NULL }, { "sto6g", "sto-6g.gbs", NULL }, { "321g", "3-21g.gbs", NULL },
-    { "631g", "6-31g.gbs", NULL }, { "631pg", "6-31pg.gbs", NULL }, { "631pgs", "6-31pgs.gbs", NULL },
-    { "631pgss", "6-31pgss.gbs", NULL }, { "631ppgss", "6-31ppgss.gbs", NULL },
-    { "6311g", "6-311g.gbs", NULL }, { "6311gs", "6-311gs.gbs", NULL }, { "6311gss", "6-311gss.gbs", NULL },
-    { "6311pgs", "6-311pgs.gbs", NULL }, { "6311pgss", "6-311pgss.gbs", NULL }, { "6311ppgss", "6-311ppgss.gbs", NULL }, { "6311ppg2d2p", "6-311ppg2d2p.gbs", NULL },
-    { "def2svpd", "def2svpd.gbs", NULL }, { "def2tzvp", "def2tzvp.gbs", NULL }, { "def2tzvpd", "def2tzvpd.gbs", NULL },
-    { "def2tzvpp", "def2tzvpp.gbs", NULL }, { "def2tzvppd", "def2tzvppd.gbs", NULL },
-    { "def2qzvp", "def2qzvp.gbs", NULL }, { "def2qzvpp", "def2qzvpp.gbs", NULL }, { "def2qzvpd", "def2qzvpd.gbs", NULL },
-    { "ccpvdz", "cc-pvdz.gbs", NULL }, { "ccpvtz", "cc-pvtz.gbs", NULL },
-    { "augccpvdz", "aug-cc-pvdz.gbs", NULL }, { "augccpvtz", "aug-cc-pvtz.gbs", NULL }, { "ccpvqz", "cc-pvqz.gbs", NULL }, { "augccpvqz", "aug-cc-pvqz.gbs", NULL }, { "def2svp", "def2svp.gbs", NULL },
+    { "sto2g", "sto-2g.gbs", NULL }, { "sto3g", "sto-3g.gbs", NULL }, { "sto3gs", "sto-3gs.gbs", NULL },
+    { "sto4g", "sto-4g.gbs", NULL }, { "sto6g", "sto-6g.gbs", NULL },
+    { "321g", "3-21g.gbs", NULL }, { "431g", "4-31g.gbs", NULL }, { "621g", "6-21g.gbs", NULL },
+    { "631g", "6-31g.gbs", NULL }, { "631pg", "6-31pg.gbs", NULL }, { "631ppg", "6-31ppg.gbs", NULL },
     { "631gs", "6-31gss.gbs", NULL }, { "631gss", "6-31gss.gbs", NULL },
-    { "sdd", "sdd.gbs", "sdd.ecp" }, { "lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp" },
+    { "631pgs", "6-31pgs.gbs", NULL }, { "631pgss", "6-31pgss.gbs", NULL },
+    { "631ppgs", "6-31ppgs.gbs", NULL }, { "631ppgss", "6-31ppgss.gbs", NULL },
+    { "631gdp", "6-31gdp.gbs", NULL }, { "631gdpp", "6-31gdpp.gbs", NULL },
+    { "631g2dfp", "6-31g2dfp.gbs", NULL }, { "631g3df3pd", "6-31g3df3pd.gbs", NULL },
+    { "6311g", "6-311g.gbs", NULL }, { "6311pg", "6-311pg.gbs", NULL }, { "6311ppg", "6-311ppg.gbs", NULL },
+    { "6311gs", "6-311gs.gbs", NULL }, { "6311gss", "6-311gss.gbs", NULL },
+    { "6311pgs", "6-311pgs.gbs", NULL }, { "6311pgss", "6-311pgss.gbs", NULL },
+    { "6311ppgs", "6-311ppgs.gbs", NULL }, { "6311ppgss", "6-311ppgss.gbs", NULL },
+    { "6311pg2dp", "6-311pg2dp.gbs", NULL }, { "6311g2df2pd", "6-311g2df2pd.gbs", NULL },
+    { "6311ppg2d2p", "6-311ppg2d2p.gbs", NULL }, { "6311ppg3df3pd", "6-311ppg3df3pd.gbs", NULL },
+    { "cbsb7", "cbsb7.gbs", NULL },
+    { "sv", "sv.gbs", NULL }, { "svp", "svp.gbs", NULL }, { "tzv", "tzv.gbs", NULL }, { "tzvp", "tzvp.gbs", NULL },
+    { "def2sv", "def2sv.gbs", NULL }, { "def2svp", "def2svp.gbs", NULL }, { "def2svpp", "def2svpp.gbs", NULL }, { "def2svpd", "def2svpd.gbs", NULL },
+    { "def2tzv", "def2tzv.gbs", NULL }, { "def2tzvp", "def2tzvp.gbs", NULL }, { "def2tzvpd", "def2tzvpd.gbs", NULL },
+    { "def2tzvpp", "def2tzvpp.gbs", NULL }, { "def2tzvppd", "def2tzvppd.gbs", NULL },
+    { "def2qzv", "def2qzv.gbs", NULL }, { "def2qzvp", "def2qzvp.gbs", NULL }, { "def2qzvpp", "def2qzvpp.gbs", NULL },
+    { "def2qzvpd", "def2qzvpd.gbs", NULL }, { "def2qzvppd", "def2qzvppd.gbs", NULL },
+    { "ccpvdz", "cc-pvdz.gbs", NULL }, { "ccpvtz", "cc-pvtz.gbs", NULL }, { "ccpvqz", "cc-pvqz.gbs", NULL },
+    { "ccpv5z", "cc-pv5z.gbs", NULL }, { "ccpv6z", "cc-pv6z.gbs", NULL },
+    { "augccpvdz", "aug-cc-pvdz.gbs", NULL }, { "augccpvtz", "aug-cc-pvtz.gbs", NULL }, { "augccpvqz", "aug-cc-pvqz.gbs", NULL },
+    { "augccpv5z", "aug-cc-pv5z.gbs", NULL }, { "augccpv6z", "aug-cc-pv6z.gbs", NULL },
+    { "spaugccpvdz", "spaug-cc-pvdz.gbs", NULL }, { "spaugccpvtz", "spaug-cc-pvtz.gbs", NULL }, { "spaugccpvqz", "spaug-cc-pvqz.gbs", NULL },
+    { "daugccpvdz", "daug-cc-pvdz.gbs", NULL }, { "daugccpvtz", "daug-cc-pvtz.gbs", NULL }, { "daugccpvqz", "daug-cc-pvqz.gbs", NULL },
+    { "julccpvdz", "jul-cc-pvdz.gbs", NULL }, { "julccpvtz", "jul-cc-pvtz.gbs", NULL }, { "julccpvqz", "jul-cc-pvqz.gbs", NULL },
+    { "junccpvdz", "jun-cc-pvdz.gbs", NULL }, { "junccpvtz", "jun-cc-pvtz.gbs", NULL }, { "junccpvqz", "jun-cc-pvqz.gbs", NULL },
+    { "mayccpvdz", "may-cc-pvdz.gbs", NULL }, { "mayccpvtz", "may-cc-pvtz.gbs", NULL }, { "mayccpvqz", "may-cc-pvqz.gbs", NULL },
+    { "aprccpvdz", "apr-cc-pvdz.gbs", NULL }, { "aprccpvtz", "apr-cc-pvtz.gbs", NULL }, { "aprccpvqz", "apr-cc-pvqz.gbs", NULL },
+    { "tjulccpvdz", "tjul-cc-pvdz.gbs", NULL }, { "tjulccpvtz", "tjul-cc-pvtz.gbs", NULL }, { "tjulccpvqz", "tjul-cc-pvqz.gbs", NULL },
+    { "tjunccpvdz", "tjun-cc-pvdz.gbs", NULL }, { "tjunccpvtz", "tjun-cc-pvtz.gbs", NULL }, { "tjunccpvqz", "tjun-cc-pvqz.gbs", NULL },
+    { "tmayccpvdz", "tmay-cc-pvdz.gbs", NULL }, { "tmayccpvtz", "tmay-cc-pvtz.gbs", NULL }, { "tmayccpvqz", "tmay-cc-pvqz.gbs", NULL },
+    { "taprccpvdz", "tapr-cc-pvdz.gbs", NULL }, { "taprccpvtz", "tapr-cc-pvtz.gbs", NULL }, { "taprccpvqz", "tapr-cc-pvqz.gbs", NULL },
+    { "d95", "d95.gbs", NULL }, { "d95v", "d95v.gbs", NULL },
+    { "shc", "shc.gbs", "shc.ecp" },
+    { "cep4g", "cep-4g.gbs", "cep-31g.ecp" }, { "cep31g", "cep-31g.gbs", "cep-31g.ecp" }, { "cep121g", "cep-121g.gbs", "cep-31g.ecp" },
+    { "sdd", "sdd.gbs", "sdd.ecp" }, { "sddall", "sddall.gbs", "sddall.ecp" },
+    { "lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp" }, { "lanl2mb", "lanl2mb.gbs", "lanl2dz.ecp" },
+    { "midix", "midix.gbs", NULL },
+    { "eprii", "epr-ii.gbs", NULL }, { "epriii", "epr-iii.gbs", NULL },
+    { "ugbs", "ugbs.gbs", NULL },
+    { "mtsmall", "mtsmall.gbs", NULL },
+    { "dgdzvp", "dgdzvp.gbs", NULL }, { "dgdzvp2", "dgdzvp2.gbs", NULL }, { "dgtzvp", "dgtzvp.gbs", NULL },
     { "jkfit", "def2-universal-jkfit.gbs", NULL },
     { "ccpvdzjkfit", "cc-pvdz-jkfit.gbs", NULL },
     { "ccpvtzjkfit", "cc-pvtz-jkfit.gbs", NULL },
@@ -414,11 +448,11 @@ static const char *fit_key_for_basis(const char *basis) {
         return "jkfit";
     if (!strcmp(basis, "ccpvdz"))
         return "ccpvtzjkfit";
-    if (!strcmp(basis, "ccpvtz") || !strcmp(basis, "ccpvqz"))
+    if (!strcmp(basis, "ccpvtz") || !strcmp(basis, "ccpvqz") || !strcmp(basis, "ccpv5z") || !strcmp(basis, "ccpv6z"))
         return "ccpvqzjkfit";
-    if (!strcmp(basis, "augccpvdz"))
+    if (strstr(basis, "ccpvdz"))
         return "augccpvtzjkfit";
-    if (!strcmp(basis, "augccpvtz") || !strcmp(basis, "augccpvqz"))
+    if (strstr(basis, "ccpvtz") || strstr(basis, "ccpvqz") || strstr(basis, "ccpv5z") || strstr(basis, "ccpv6z"))
         return "augccpvqzjkfit";
     return "jkfit";
 }
@@ -435,13 +469,255 @@ static char *file_text(const char *path) {
     return text;
 }
 
+/* Dynamically composed Pople/UGBS sets cached for the life of the process. */
+enum { DYN_MAXSET = 128 };
+static libset DYN_SETS[DYN_MAXSET];
+static char DYN_KEYS[DYN_MAXSET][64];
+static int DYN_NSET;
+
+static const libset *load_set(const char *key, char *err, size_t cap);
+
+static const gdft_elem *find_set_elem(const libset *s, int z) {
+    for (int e = 0; e < s->nelem; e++)
+        if (s->elems[e].z == z)
+            return &s->elems[e];
+    return NULL;
+}
+
+static int append_sh(gdft_sh **shs, int *nsh, const gdft_sh *src) {
+    gdft_sh *g = realloc(*shs, (size_t)(*nsh + 1) * sizeof(*g));
+    if (!g)
+        return -1;
+    *shs = g;
+    (*shs)[(*nsh)++] = *src;
+    return 0;
+}
+
+static int append_prim_sh(gdft_sh **shs, int *nsh, int l, double alpha) {
+    gdft_sh *g = realloc(*shs, (size_t)(*nsh + 1) * sizeof(*g));
+    if (!g)
+        return -1;
+    *shs = g;
+    double *data = malloc(2 * sizeof(double));
+    if (!data)
+        return -1;
+    data[0] = alpha;
+    data[1] = gdft_prim_norm(l, alpha);
+    (*shs)[(*nsh)++] = (gdft_sh) { l, 1, 1, data, data + 1 };
+    return 0;
+}
+
+static const libset *compose_dynamic_set(const char *key, char *err, size_t cap) {
+    for (int i = 0; i < DYN_NSET; i++)
+        if (!strcmp(DYN_KEYS[i], key))
+            return &DYN_SETS[i];
+    if (DYN_NSET >= DYN_MAXSET)
+        return snprintf(err, cap, "too many composed basis sets for %s", key), NULL;
+
+    /* 3-21G* / 3-21+G / 3-21+G* / 3-21++G / 3-21++G* */
+    if (!strncmp(key, "321", 3) && strcmp(key, "321g")) {
+        const libset *base = load_set("321g", err, cap);
+        const libset *diff = load_set("631ppg", err, cap);
+        const libset *pol = load_set("631gs", err, cap);
+        if (!base || !diff || !pol)
+            return NULL;
+        const int add_dh = strstr(key, "pg") != NULL;
+        const int add_dl = strstr(key, "ppg") != NULL;
+        const int add_d = key[strlen(key) - 1] == 's';
+        const int idx = DYN_NSET++;
+        snprintf(DYN_KEYS[idx], sizeof(DYN_KEYS[idx]), "%s", key);
+        libset *out = &DYN_SETS[idx];
+        out->key = DYN_KEYS[idx];
+        for (int e = 0; e < base->nelem && out->nelem < SET_MAXZ; e++) {
+            const gdft_elem *be = &base->elems[e];
+            gdft_sh *shs = NULL;
+            int nsh = 0;
+            for (int s = 0; s < be->nshell; s++)
+                if (append_sh(&shs, &nsh, &be->shs[s]))
+                    return snprintf(err, cap, "out of memory composing %s", key), NULL;
+            if ((be->z >= 3 && add_dh) || (be->z <= 2 && add_dl)) {
+                const gdft_elem *de = find_set_elem(diff, be->z);
+                if (de && de->nshell > 0) {
+                    /* Diffuse shells are the outermost S/P single-primitive shells in 6-31++G */
+                    for (int s = de->nshell - 1; s >= 0; s--)
+                        if (de->shs[s].nprim == 1 && de->shs[s].expn[0] < 0.12)
+                            if (append_sh(&shs, &nsh, &de->shs[s]))
+                                return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                }
+            }
+            if (add_d && be->z >= 11 && be->z <= 18) {
+                const gdft_elem *pe = find_set_elem(pol, be->z);
+                if (pe)
+                    for (int s = 0; s < pe->nshell; s++)
+                        if (pe->shs[s].l == 2)
+                            if (append_sh(&shs, &nsh, &pe->shs[s]))
+                                return snprintf(err, cap, "out of memory composing %s", key), NULL;
+            }
+            out->elems[out->nelem++] = (gdft_elem) { be->z, out->key, nsh, shs, NULL };
+        }
+        return out;
+    }
+
+    /* Composed Pople sets: "pople:<631|6311>:<0|1|2>:<heavy_pol>:<light_pol>" */
+    if (!strncmp(key, "pople:", 6)) {
+        int fam = 0, diff_lvl = 0;
+        char hpol[16] = "", lpol[16] = "";
+        if (sscanf(key + 6, "%d:%d:%15[^:]:%15s", &fam, &diff_lvl, hpol, lpol) != 4)
+            return snprintf(err, cap, "malformed Pople key %s", key), NULL;
+        const char *base_k = fam == 631 ? (diff_lvl == 0 ? "631g" : diff_lvl == 1 ? "631pg" : "631ppg")
+                                        : (diff_lvl == 0 ? "6311g" : diff_lvl == 1 ? "6311pg" : "6311ppg");
+        const char *d2_k = fam == 631 ? "631g2dfp" : "6311pg2dp";
+        const char *d3_k = fam == 631 ? "631g3df3pd" : "6311ppg3df3pd";
+        const char *p1_k = fam == 631 ? "631gss" : "6311gss";
+        const char *p2_k = fam == 631 ? "631g3df3pd" : "6311ppg2d2p";
+        const libset *base = load_set(base_k, err, cap);
+        const libset *d2s = load_set(d2_k, err, cap);
+        const libset *d3s = load_set(d3_k, err, cap);
+        const libset *p1s = load_set(p1_k, err, cap);
+        const libset *p2s = load_set(p2_k, err, cap);
+        if (!base || !d2s || !d3s || !p1s || !p2s)
+            return NULL;
+        const int nd = hpol[0] >= '1' && hpol[0] <= '3' ? hpol[0] - '0' : (hpol[0] == 'd' ? 1 : 0);
+        const int nf = strchr(hpol, 'f') != NULL ? 1 : 0;
+        const int np = lpol[0] >= '1' && lpol[0] <= '3' ? lpol[0] - '0' : (lpol[0] == 'p' ? 1 : 0);
+        const int nd_h = strchr(lpol, 'd') != NULL ? 1 : 0;
+        const int idx = DYN_NSET++;
+        snprintf(DYN_KEYS[idx], sizeof(DYN_KEYS[idx]), "%s", key);
+        libset *out = &DYN_SETS[idx];
+        out->key = DYN_KEYS[idx];
+        for (int e = 0; e < base->nelem && out->nelem < SET_MAXZ; e++) {
+            const gdft_elem *be = &base->elems[e];
+            gdft_sh *shs = NULL;
+            int nsh = 0;
+            for (int s = 0; s < be->nshell; s++)
+                if (append_sh(&shs, &nsh, &be->shs[s]))
+                    return snprintf(err, cap, "out of memory composing %s", key), NULL;
+            if (be->z >= 3) {
+                const libset *dsrc = nd == 1 ? p1s : nd == 2 ? d2s : d3s;
+                const gdft_elem *de = find_set_elem(dsrc, be->z);
+                if (!de)
+                    de = find_set_elem(p1s, be->z);
+                if (de && nd > 0) {
+                    int added = 0;
+                    for (int s = 0; s < de->nshell && added < nd; s++)
+                        if (de->shs[s].l == 2) {
+                            if (append_sh(&shs, &nsh, &de->shs[s]))
+                                return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                            added++;
+                        }
+                }
+                if (nf > 0) {
+                    const gdft_elem *fe = find_set_elem(d3s, be->z);
+                    if (fe)
+                        for (int s = 0; s < fe->nshell; s++)
+                            if (fe->shs[s].l == 3) {
+                                if (append_sh(&shs, &nsh, &fe->shs[s]))
+                                    return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                                break;
+                            }
+                }
+            } else {
+                const libset *psrc = np == 1 ? p1s : np == 2 ? p2s : d3s;
+                const gdft_elem *pe = find_set_elem(psrc, be->z);
+                if (!pe)
+                    pe = find_set_elem(p1s, be->z);
+                if (pe && np > 0) {
+                    int added = 0;
+                    for (int s = 0; s < pe->nshell && added < np; s++)
+                        if (pe->shs[s].l == 1) {
+                            if (append_sh(&shs, &nsh, &pe->shs[s]))
+                                return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                            added++;
+                        }
+                }
+                if (nd_h > 0) {
+                    const gdft_elem *de = find_set_elem(d3s, be->z);
+                    if (de)
+                        for (int s = 0; s < de->nshell; s++)
+                            if (de->shs[s].l == 2) {
+                                if (append_sh(&shs, &nsh, &de->shs[s]))
+                                    return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                                break;
+                            }
+                }
+            }
+            out->elems[out->nelem++] = (gdft_elem) { be->z, out->key, nsh, shs, NULL };
+        }
+        return out;
+    }
+
+    /* Composed UGBS sets: "ugbs:<npol 0..3>:<0|P|V|O>:<diff 0..4>" */
+    if (!strncmp(key, "ugbs:", 5)) {
+        int npol = 0, dcode = 0;
+        char kind = '0';
+        if (sscanf(key + 5, "%d:%c:%d", &npol, &kind, &dcode) != 3)
+            return snprintf(err, cap, "malformed UGBS key %s", key), NULL;
+        const libset *base = load_set("ugbs", err, cap);
+        if (!base)
+            return NULL;
+        const int idx = DYN_NSET++;
+        snprintf(DYN_KEYS[idx], sizeof(DYN_KEYS[idx]), "%s", key);
+        libset *out = &DYN_SETS[idx];
+        out->key = DYN_KEYS[idx];
+        /* UGBS geometric progression ratio for diffuse and polarization augmentation */
+        const double ratio = (kind == 'V') ? 2.5 : (kind == 'O') ? 3.0 : 2.0;
+        for (int e = 0; e < base->nelem && out->nelem < SET_MAXZ; e++) {
+            const gdft_elem *be = &base->elems[e];
+            gdft_sh *shs = NULL;
+            int nsh = 0;
+            double min_e[7] = { 1e30, 1e30, 1e30, 1e30, 1e30, 1e30, 1e30 };
+            int max_l = 0;
+            for (int s = 0; s < be->nshell; s++) {
+                if (append_sh(&shs, &nsh, &be->shs[s]))
+                    return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                const int l = be->shs[s].l;
+                if (l >= 0 && l < 7) {
+                    if (l > max_l)
+                        max_l = l;
+                    if (be->shs[s].expn[0] < min_e[l])
+                        min_e[l] = be->shs[s].expn[0];
+                }
+            }
+            /* Polarization shells of l = max_l + 1 (up to G) */
+            if (npol > 0 && max_l + 1 <= 4) {
+                const int pl = max_l + 1;
+                double a0 = min_e[max_l] < 1e20 ? min_e[max_l] * 4.0 : 0.8;
+                for (int k = 0; k < npol; k++) {
+                    if (append_prim_sh(&shs, &nsh, pl, a0))
+                        return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                    a0 *= ratio;
+                }
+            }
+            /* Diffuse shells: dcode 1="+", 2="++", 3="2+", 4="2++" */
+            const int ndiff = (dcode == 1 || dcode == 2) ? 1 : (dcode == 3 || dcode == 4) ? 2 : 0;
+            const int on_light = (dcode == 2 || dcode == 4);
+            if (ndiff > 0 && (be->z >= 3 || on_light)) {
+                for (int l = 0; l <= max_l && l < 7; l++) {
+                    if (min_e[l] >= 1e20)
+                        continue;
+                    double a = min_e[l];
+                    for (int k = 0; k < ndiff; k++) {
+                        a /= 2.0;
+                        if (append_prim_sh(&shs, &nsh, l, a))
+                            return snprintf(err, cap, "out of memory composing %s", key), NULL;
+                    }
+                }
+            }
+            out->elems[out->nelem++] = (gdft_elem) { be->z, out->key, nsh, shs, NULL };
+        }
+        return out;
+    }
+
+    return snprintf(err, cap, "unknown basis set %s", key), NULL;
+}
+
 /* the set named key, or null with its path in err when the file cannot be read */
 static const libset *load_set(const char *key, char *err, size_t cap) {
     libset *set = SETS;
     while (set < SETS + sizeof(SETS) / sizeof(SETS[0]) && strcmp(set->key, key))
         set++;
     if (set == SETS + sizeof(SETS) / sizeof(SETS[0]))
-        return snprintf(err, cap, "unknown basis set %s", key), NULL;
+        return compose_dynamic_set(key, err, cap);
     if (set->nelem)
         return set;
     const char *bdir = getenv("GDFT_BASIS_DIR");
