@@ -9,6 +9,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /* 1. Projection-based WFT-in-DFT (Manby-Miller level-shift + Huzinaga projection). */
 int gdft_embed_wft_dft(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
@@ -705,10 +708,14 @@ int gdft_qmmm_pol_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         mu_ind[3 * k + 2] = sites[k].alpha * E0[3 * k + 2];
     }
 
+    const int nth = (job->nthreads > 0) ? job->nthreads : 1;
     /* Self-consistent induced dipole iteration with Thole exponential damping (a_thole = 0.39) */
     const double a_thole = 0.39;
     for (int it = 0; it < 100; it++) {
         double max_d = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(max : max_d) num_threads(nth) if (n_sites >= 16 && nth > 1)
+#endif
         for (int k = 0; k < n_sites; k++) {
             double ex = E0[3 * k + 0], ey = E0[3 * k + 1], ez = E0[3 * k + 2];
             const double ak = sites[k].alpha;
@@ -761,6 +768,9 @@ int gdft_qmmm_pol_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     /* Analytic polarization force on QM atoms: g_A = dE_pol / dR_A = -sum_k mu_k . (dE0_k / dR_A) */
     if (grad_qm_out) {
         memset(grad_qm_out, 0, (size_t)(3 * m->natm) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (m->natm >= 8 && nth > 1)
+#endif
         for (int A = 0; A < m->natm; A++) {
             double gx = 0.0, gy = 0.0, gz = 0.0;
             for (int k = 0; k < n_sites; k++) {

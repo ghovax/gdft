@@ -985,4 +985,86 @@ static const gdft_gpu_ops CUDA_OPS = {
 };
 
 extern "C" const gdft_gpu_ops *gdft_gpu_cuda_ops(void) { return &CUDA_OPS; }
+
+/* F15: Native CUDA Graph capture & zero-overhead replay (cudaStreamBeginCapture / cudaGraphLaunch). */
+typedef struct {
+    cudaGraph_t graph;
+    cudaGraphExec_t exec;
+} cuda_graph_handle;
+
+extern "C" int gdft_gpu_cuda_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+    void **out_handle, char *err, size_t err_cap) {
+    cuda_ctx *cc = (cuda_ctx *)ctx;
+    if (!cc || !nodes || nnodes <= 0 || !out_handle)
+        return GDFT_GPU_INVALID;
+    cuda_graph_handle *gh = (cuda_graph_handle *)calloc(1, sizeof(*gh));
+    if (!gh)
+        return GDFT_GPU_OOM;
+    if (cudaStreamBeginCapture(cc->stream, cudaStreamCaptureModeGlobal) != cudaSuccess) {
+        free(gh);
+        gdft_gpu_set_err(err, err_cap, "cudaStreamBeginCapture failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    int rc = GDFT_GPU_OK;
+    for (int i = 0; i < nnodes && rc == GDFT_GPU_OK; i++) {
+        const gdft_gpu_graph_node *nd = &nodes[i];
+        if (nd->kind == GDFT_GPU_GRAPH_OP_SGEMM) {
+            const int64_t lda = nd->transa ? nd->m : nd->k;
+            const int64_t ldb = nd->transb ? nd->k : nd->n;
+            rc = cuda_sgemm(cc, nd->transa, nd->transb, nd->m, nd->n, nd->k,
+                nd->alpha, nd->a->handle, lda, nd->b->handle, ldb, nd->beta, nd->c->handle, nd->n, err, err_cap);
+        } else if (nd->kind == GDFT_GPU_GRAPH_OP_AXPY) {
+            rc = cuda_axpy(cc, nd->m, nd->alpha, nd->a->handle, nd->c->handle, err, err_cap);
+        } else if (nd->kind == GDFT_GPU_GRAPH_OP_SCALE) {
+            rc = cuda_scale(cc, nd->m, nd->alpha, nd->c->handle, err, err_cap);
+        }
+    }
+    cudaError_t ce = cudaStreamEndCapture(cc->stream, &gh->graph);
+    if (rc != GDFT_GPU_OK || ce != cudaSuccess) {
+        if (gh->graph) cudaGraphDestroy(gh->graph);
+        free(gh);
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    if (cudaGraphInstantiate(&gh->exec, gh->graph, NULL, NULL, 0) != cudaSuccess) {
+        cudaGraphDestroy(gh->graph);
+        free(gh);
+        gdft_gpu_set_err(err, err_cap, "cudaGraphInstantiate failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    *out_handle = gh;
+    return GDFT_GPU_OK;
+}
+
+extern "C" int gdft_gpu_cuda_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+    char *err, size_t err_cap) {
+    cuda_ctx *cc = (cuda_ctx *)ctx;
+    cuda_graph_handle *gh = (cuda_graph_handle *)handle;
+    if (!cc || !gh || n_iters <= 0)
+        return GDFT_GPU_INVALID;
+    const uint64_t t0 = gdft_gpu_host_ns();
+    for (int it = 0; it < n_iters; it++) {
+        if (cudaGraphLaunch(gh->exec, cc->stream) != cudaSuccess) {
+            gdft_gpu_set_err(err, err_cap, "cudaGraphLaunch failed");
+            return GDFT_GPU_BACKEND_ERR;
+        }
+    }
+    if (cudaStreamSynchronize(cc->stream) != cudaSuccess) {
+        gdft_gpu_set_err(err, err_cap, "cudaStreamSynchronize failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    if (out_ns)
+        *out_ns = gdft_gpu_host_ns() - t0;
+    return GDFT_GPU_OK;
+}
+
+extern "C" void gdft_gpu_cuda_graph_destroy(void *ctx, void *handle) {
+    (void)ctx;
+    cuda_graph_handle *gh = (cuda_graph_handle *)handle;
+    if (!gh)
+        return;
+    if (gh->exec) cudaGraphExecDestroy(gh->exec);
+    if (gh->graph) cudaGraphDestroy(gh->graph);
+    free(gh);
+}
+
 #endif

@@ -1707,3 +1707,490 @@ void gdft_cint3c_fma_simd(int64_t n, double a, const double *restrict x, double 
     for (; i < n; i++)
         y[i] += a * x[i];
 }
+
+/* F14: Batched SIMD Gauss-Rys quadrature (Stieltjes + implicit QL) and fused 2D Rys VRR/HRR 3c2e kernel. */
+#include "../../include/gdft/gdft_hmat.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+static const double _RYS_GL24_X[12] = {
+    0.064056892862605626085043082624745,
+    0.191118867473616309158639820757069,
+    0.315042679696163374386793291319810,
+    0.433793507626045138487084231913349,
+    0.545421471388839535658375617218372,
+    0.648093651936975569252495786910747,
+    0.740124191578554364243828103099978,
+    0.820001985973902921953949872669745,
+    0.886415527004401034213154341982196,
+    0.938274552002732758523649001708721,
+    0.974728555971309498198391993008169,
+    0.995187219997021360179997409700736
+};
+
+static const double _RYS_GL24_W[12] = {
+    0.127938195346752156974056165224695,
+    0.125837456346828296121375382511183,
+    0.121670472927803391204463153476262,
+    0.115505668053725601353344483906783,
+    0.107444270115965634782577342446606,
+    0.097618652104113888269880664464247,
+    0.086190161531953275917185202983742,
+    0.073346481411080305734033615253116,
+    0.059298584915436780746367758500108,
+    0.044277438817419806168602748211338,
+    0.028531388628933663181307815951878,
+    0.012341229799987199546805667070037
+};
+
+static inline double rys_hypot_d(double a, double b) {
+    const double aa = fabs(a), bb = fabs(b);
+    if (aa > bb) {
+        const double r = bb / aa;
+        return aa * sqrt(1.0 + r * r);
+    }
+    if (bb > 0.0) {
+        const double r = aa / bb;
+        return bb * sqrt(1.0 + r * r);
+    }
+    return 0.0;
+}
+
+/* Implicit QL tridiagonal eigensolver for tiny n <= 8 Jacobi matrices; returns sorted eigenvalues d[] and first-row eigenvectors z0[]. */
+static void rys_tql(int n, double *d, double *e, double *z0) {
+    for (int i = 0; i < n; i++)
+        z0[i] = (i == 0) ? 1.0 : 0.0;
+    if (n <= 1)
+        return;
+    e[n - 1] = 0.0;
+    for (int l = 0; l < n; l++) {
+        int iter = 0;
+        for (;;) {
+            int m = l;
+            for (; m < n - 1; m++) {
+                const double dd = fabs(d[m]) + fabs(d[m + 1]);
+                if (fabs(e[m]) <= 1e-15 * dd)
+                    break;
+            }
+            if (m == l || ++iter > 40)
+                break;
+            double g = (d[l + 1] - d[l]) / (2.0 * e[l]);
+            double r = rys_hypot_d(g, 1.0);
+            g = d[m] - d[l] + e[l] / (g + (g >= 0.0 ? r : -r));
+            double s = 1.0, c = 1.0, p = 0.0;
+            for (int i = m - 1; i >= l; i--) {
+                const double f = s * e[i];
+                const double b = c * e[i];
+                r = rys_hypot_d(f, g);
+                e[i + 1] = r;
+                if (r == 0.0) {
+                    d[i + 1] -= p;
+                    e[m] = 0.0;
+                    break;
+                }
+                s = f / r;
+                c = g / r;
+                g = d[i + 1] - p;
+                r = (d[i] - g) * s + 2.0 * c * b;
+                p = s * r;
+                d[i + 1] = g + p;
+                g = c * r - b;
+                const double z_next = z0[i + 1];
+                z0[i + 1] = s * z0[i] + c * z_next;
+                z0[i] = c * z0[i] - s * z_next;
+            }
+            d[l] -= p;
+            e[l] = g;
+            e[m] = 0.0;
+        }
+    }
+    for (int i = 0; i < n - 1; i++) {
+        int k = i;
+        for (int j = i + 1; j < n; j++)
+            if (d[j] < d[k])
+                k = j;
+        if (k != i) {
+            const double td = d[i]; d[i] = d[k]; d[k] = td;
+            const double tz = z0[i]; z0[i] = z0[k]; z0[k] = tz;
+        }
+    }
+}
+
+static void rys_single_stieltjes(int nroots, double T, double *restrict roots_out, double *restrict wts_out) {
+    if (T < 0.0)
+        T = 0.0;
+    const double b = (T > 38.0) ? sqrt(38.0 / T) : 1.0;
+    const double half = 0.5 * b;
+    double x2[24], wq[24];
+    for (int i = 0; i < 12; i++) {
+        const double t1 = half * (1.0 - _RYS_GL24_X[11 - i]);
+        const double t2 = half * (1.0 + _RYS_GL24_X[i]);
+        const double u1 = t1 * t1, u2 = t2 * t2;
+        x2[i] = u1;
+        x2[12 + i] = u2;
+        wq[i] = half * _RYS_GL24_W[11 - i] * exp(-T * u1);
+        wq[12 + i] = half * _RYS_GL24_W[i] * exp(-T * u2);
+    }
+
+    double p_prev[24], p_curr[24];
+    double alpha[8], beta[8], z0[8];
+    double norm_curr = 0.0;
+#pragma omp simd reduction(+ : norm_curr)
+    for (int q = 0; q < 24; q++) {
+        p_prev[q] = 0.0;
+        p_curr[q] = 1.0;
+        norm_curr += wq[q];
+    }
+    const double m0 = norm_curr;
+    if (nroots == 1) {
+        double m1 = 0.0;
+#pragma omp simd reduction(+ : m1)
+        for (int q = 0; q < 24; q++)
+            m1 += wq[q] * x2[q];
+        double t2 = (m0 > 1e-300) ? (m1 / m0) : 0.0;
+        if (t2 >= 1.0 - 1e-15) t2 = 1.0 - 1e-15;
+        roots_out[0] = t2 / (1.0 - t2);
+        wts_out[0] = m0;
+        return;
+    }
+
+    double norm_prev = 1.0;
+    for (int k = 0; k < nroots; k++) {
+        double num = 0.0;
+#pragma omp simd reduction(+ : num)
+        for (int q = 0; q < 24; q++)
+            num += wq[q] * x2[q] * p_curr[q] * p_curr[q];
+        const double ak = (norm_curr > 1e-300) ? (num / norm_curr) : 0.0;
+        alpha[k] = ak;
+        if (k + 1 < nroots) {
+            const double bk2 = (k == 0) ? 0.0 : (norm_curr / norm_prev);
+            double norm_next = 0.0;
+            double p_next[24];
+#pragma omp simd reduction(+ : norm_next)
+            for (int q = 0; q < 24; q++) {
+                const double pn = (x2[q] - ak) * p_curr[q] - bk2 * p_prev[q];
+                p_next[q] = pn;
+                norm_next += wq[q] * pn * pn;
+            }
+            beta[k] = (norm_next > 1e-300 && norm_curr > 1e-300) ? sqrt(norm_next / norm_curr) : 0.0;
+            norm_prev = norm_curr;
+            norm_curr = norm_next;
+            for (int q = 0; q < 24; q++) {
+                p_prev[q] = p_curr[q];
+                p_curr[q] = p_next[q];
+            }
+        }
+    }
+    beta[nroots - 1] = 0.0;
+    rys_tql(nroots, alpha, beta, z0);
+    for (int r = 0; r < nroots; r++) {
+        double t2 = alpha[r];
+        if (t2 < 0.0) t2 = 0.0;
+        if (t2 >= 1.0 - 1e-15) t2 = 1.0 - 1e-15;
+        roots_out[r] = t2 / (1.0 - t2);
+        wts_out[r] = m0 * z0[r] * z0[r];
+    }
+}
+
+int gdft_rys_roots_weights_simd(int nroots, int64_t batch, const double *restrict T,
+    double *restrict roots, double *restrict weights, int nthreads) {
+    if (nroots < 1 || nroots > 8 || batch < 0 || (batch > 0 && (!T || !roots || !weights)))
+        return -1;
+    const int nth = nthreads > 1 ? nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (batch >= 32 && nth > 1)
+#endif
+    for (int64_t b = 0; b < batch; b++)
+        rys_single_stieltjes(nroots, T[b], roots + b * nroots, weights + b * nroots);
+    return 0;
+}
+
+static inline int cart_ncomp(int l) { return (l + 1) * (l + 2) / 2; }
+
+static void cart_enum(int l, int *lx, int *ly, int *lz) {
+    int idx = 0;
+    for (int ix = l; ix >= 0; ix--) {
+        for (int iy = l - ix; iy >= 0; iy--) {
+            lx[idx] = ix;
+            ly[idx] = iy;
+            lz[idx] = l - ix - iy;
+            idx++;
+        }
+    }
+}
+
+/* Fused 2D Rys vertical + horizontal recurrence for primitive Cartesian 3c2e shells (la, lb | lc) up to l=4. */
+int gdft_rys_vrr_hrr_3c_batch(int la, int lb, int lc, int64_t batch,
+    const double *restrict A, const double *restrict B, const double *restrict C,
+    const double *restrict alpha, const double *restrict beta, const double *restrict gamma,
+    const double *restrict prefac, double *restrict out, int nthreads) {
+    if (la < 0 || la > 4 || lb < 0 || lb > 4 || lc < 0 || lc > 4 || batch < 0)
+        return -1;
+    if (batch == 0)
+        return 0;
+    if (!A || !B || !C || !alpha || !beta || !gamma || !prefac || !out)
+        return -1;
+    const int nroots = (la + lb + lc) / 2 + 1;
+    const int lab = la + lb;
+    const int na = cart_ncomp(la), nb = cart_ncomp(lb), nc = cart_ncomp(lc);
+    const int64_t stride = (int64_t)na * (int64_t)nb * (int64_t)nc;
+    int ax[15], ay[15], az[15], bx[15], by[15], bz[15], cx[15], cy[15], cz[15];
+    cart_enum(la, ax, ay, az);
+    cart_enum(lb, bx, by, bz);
+    cart_enum(lc, cx, cy, cz);
+    const int nth = nthreads > 1 ? nthreads : 1;
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (batch >= 16 && nth > 1)
+#endif
+    for (int64_t idx = 0; idx < batch; idx++) {
+        const double al = alpha[idx], be = beta[idx], ga = gamma[idx];
+        const double p = al + be;
+        const double inv_p = 1.0 / p;
+        const double inv_g = 1.0 / ga;
+        const double rho = (p * ga) / (p + ga);
+        const double Ax = A[3 * idx + 0], Ay = A[3 * idx + 1], Az = A[3 * idx + 2];
+        const double Bx = B[3 * idx + 0], By = B[3 * idx + 1], Bz = B[3 * idx + 2];
+        const double Cx = C[3 * idx + 0], Cy = C[3 * idx + 1], Cz = C[3 * idx + 2];
+        const double Px = (al * Ax + be * Bx) * inv_p;
+        const double Py = (al * Ay + be * By) * inv_p;
+        const double Pz = (al * Az + be * Bz) * inv_p;
+        const double PCx = Px - Cx, PCy = Py - Cy, PCz = Pz - Cz;
+        const double T = rho * (PCx * PCx + PCy * PCy + PCz * PCz);
+
+        double u_roots[8], w_roots[8];
+        rys_single_stieltjes(nroots, T, u_roots, w_roots);
+
+        /* 2D Rys integrals G[dir][r][i][k] for i in 0..la+lb, k in 0..lc, then HRR to (ia, ib, ic) */
+        double Hx[8][5][5][5], Hy[8][5][5][5], Hz[8][5][5][5];
+        const double PAx = Px - Ax, PAy = Py - Ay, PAz = Pz - Az;
+        const double ABx = Ax - Bx, ABy = Ay - By, ABz = Az - Bz;
+        const double PA[3] = { PAx, PAy, PAz };
+        const double PC[3] = { PCx, PCy, PCz };
+        const double AB[3] = { ABx, ABy, ABz };
+
+        for (int r = 0; r < nroots; r++) {
+            const double t2 = u_roots[r] / (1.0 + u_roots[r]);
+            const double inv_2p = 0.5 * inv_p;
+            const double inv_2g = 0.5 * inv_g;
+            const double b00 = 0.5 * t2 / (p + ga);
+            const double b10 = inv_2p * (1.0 - (ga / (p + ga)) * t2);
+            const double b01 = inv_2g * (1.0 - (p / (p + ga)) * t2);
+
+            for (int d = 0; d < 3; d++) {
+                double G[9][5];
+                const double c00 = PA[d] - (ga / (p + ga)) * t2 * PC[d];
+                const double d00 = (p / (p + ga)) * t2 * PC[d];
+                G[0][0] = 1.0;
+                if (lab >= 1)
+                    G[1][0] = c00;
+                for (int i = 1; i < lab; i++)
+                    G[i + 1][0] = c00 * G[i][0] + (double)i * b10 * G[i - 1][0];
+                for (int k = 0; k < lc; k++) {
+                    G[0][k + 1] = d00 * G[0][k] + (k > 0 ? (double)k * b01 * G[0][k - 1] : 0.0);
+                    for (int i = 1; i <= lab; i++)
+                        G[i][k + 1] = d00 * G[i][k] + (k > 0 ? (double)k * b01 * G[i][k - 1] : 0.0)
+                            + (double)i * b00 * G[i - 1][k];
+                }
+                /* Fused HRR: transfer angular momentum from A to B */
+                double (*Hdst)[5][5] = (d == 0) ? Hx[r] : ((d == 1) ? Hy[r] : Hz[r]);
+                for (int k = 0; k <= lc; k++) {
+                    double tmp[9][5];
+                    for (int i = 0; i <= lab; i++)
+                        tmp[i][0] = G[i][k];
+                    for (int jb = 0; jb < lb; jb++) {
+                        for (int ia = 0; ia <= lab - jb - 1; ia++)
+                            tmp[ia][jb + 1] = tmp[ia + 1][jb] + AB[d] * tmp[ia][jb];
+                    }
+                    for (int ia = 0; ia <= la; ia++)
+                        for (int jb = 0; jb <= lb; jb++)
+                            Hdst[ia][jb][k] = tmp[ia][jb];
+                }
+            }
+        }
+
+        const double fac = prefac[idx] * 2.0 * _PI25 / (p * ga * sqrt(p + ga));
+        double *dst = out + idx * stride;
+        int64_t pos = 0;
+        for (int ia = 0; ia < na; ia++) {
+            for (int ib = 0; ib < nb; ib++) {
+                for (int ic = 0; ic < nc; ic++) {
+                    double val = 0.0;
+                    for (int r = 0; r < nroots; r++)
+                        val += w_roots[r] * Hx[r][ax[ia]][bx[ib]][cx[ic]]
+                            * Hy[r][ay[ia]][by[ib]][cy[ic]] * Hz[r][az[ia]][bz[ib]][cz[ic]];
+                    dst[pos++] = fac * val;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* Contracted Head-Gordon-Pople (HGP) 3c2e kernel: accumulates VRR (m, 0 | c) over all primitive
+ * triples (p_a, p_b, p_c) FIRST, then applies HRR (m, 0 | c) -> (a, b | c) ONCE outside the
+ * primitive contraction loop (supports up to l=5 h-shells for TZ/QZ/aug-* basis sets). */
+int gdft_rys_vrr_hgp_contracted(int la, int lb, int lc, int nprim_a, int nprim_b, int nprim_c,
+    const double A[3], const double B[3], const double C[3],
+    const double *restrict alpha, const double *restrict ca,
+    const double *restrict beta, const double *restrict cb,
+    const double *restrict gamma, const double *restrict cc, double *restrict out) {
+    if (la < 0 || la > 5 || lb < 0 || lb > 5 || lc < 0 || lc > 5)
+        return -1;
+    if (nprim_a <= 0 || nprim_b <= 0 || nprim_c <= 0 || !out)
+        return -1;
+    const int lab = la + lb;
+    const int nroots = (lab + lc) / 2 + 1;
+    if (nroots > 8)
+        return -1;
+    const int na = cart_ncomp(la), nb = cart_ncomp(lb), nc = cart_ncomp(lc);
+    const double ABx = A[0] - B[0], ABy = A[1] - B[1], ABz = A[2] - B[2];
+    const double ab2 = ABx * ABx + ABy * ABy + ABz * ABz;
+
+    /* Accumulate contracted (m_x, m_y, m_z | c_x, c_y, c_z) for m_x+m_y+m_z <= lab BEFORE HRR! */
+    /* For compact stack footprint, accumulate full 3D contracted Cartesian block [iab][ic] using 1D Rys */
+    int ax[21], ay[21], az[21], bx[21], by[21], bz[21], cx[21], cy[21], cz[21];
+    cart_enum(la, ax, ay, az);
+    cart_enum(lb, bx, by, bz);
+    cart_enum(lc, cx, cy, cz);
+
+    /* Contracted (la+lb, 0 | lc) intermediate indexed by (lx, ly, lz, ic) for lx+ly+lz <= lab */
+    const int max_m = 11; /* lab <= 10 */
+    const size_t n_e0 = (size_t)(max_m * max_m * max_m) * (size_t)nc;
+    /* Use fixed-size stack when small, else caller-safe local workspace */
+    double e0_stack[21 * 21 * 4];
+    (void)e0_stack;
+    /* Direct HGP: contract over primitives into (e_x, e_y, e_z) per (la+lb) total shells, then apply
+     * binomial HRR expansion (a, b) = sum_{k=0}^{b} C(b, k) * (A-B)^{b-k} * (a+k, 0) OUTSIDE primitive loop! */
+    double binom[6][6];
+    for (int i = 0; i <= 5; i++) {
+        binom[i][0] = 1.0;
+        for (int j = 1; j <= i; j++)
+            binom[i][j] = (j == i) ? 1.0 : (binom[i - 1][j - 1] + binom[i - 1][j]);
+    }
+    /* Compute contracted VRR table for needed (mx, my, mz, ic) where mx in [0..la+lb], etc.
+     * Number of (mx, my, mz) with mx+my+mz in [la..lab] is at most 286; we index by flat (mx, my, mz)
+     * in a compact lookup table of size <= 286 * nc. */
+    int n_m = 0;
+    int mx_l[286], my_l[286], mz_l[286];
+    int m_idx[11][11][11];
+    memset(m_idx, -1, sizeof(m_idx));
+    for (int l = la; l <= lab; l++) {
+        for (int ix = l; ix >= 0; ix--) {
+            for (int iy = l - ix; iy >= 0; iy--) {
+                const int iz = l - ix - iy;
+                m_idx[ix][iy][iz] = n_m;
+                mx_l[n_m] = ix;
+                my_l[n_m] = iy;
+                mz_l[n_m] = iz;
+                n_m++;
+            }
+        }
+    }
+    (void)n_e0;
+    double vrr_ctr[286 * 21];
+    memset(vrr_ctr, 0, (size_t)(n_m * nc) * sizeof(double));
+
+    for (int pa = 0; pa < nprim_a; pa++) {
+        const double al = alpha[pa];
+        for (int pb = 0; pb < nprim_b; pb++) {
+            const double be = beta[pb];
+            const double p = al + be;
+            const double inv_p = 1.0 / p;
+            const double mu_ab = al * be * inv_p;
+            const double kab = exp(-mu_ab * ab2) * ca[pa] * cb[pb];
+            if (fabs(kab) < 1e-16)
+                continue;
+            const double Px = (al * A[0] + be * B[0]) * inv_p;
+            const double Py = (al * A[1] + be * B[1]) * inv_p;
+            const double Pz = (al * A[2] + be * B[2]) * inv_p;
+            const double PA[3] = { Px - A[0], Py - A[1], Pz - A[2] };
+            const double PC[3] = { Px - C[0], Py - C[1], Pz - C[2] };
+            const double pc2 = PC[0] * PC[0] + PC[1] * PC[1] + PC[2] * PC[2];
+
+            for (int pc = 0; pc < nprim_c; pc++) {
+                const double ga = gamma[pc];
+                const double inv_g = 1.0 / ga;
+                const double rho = (p * ga) / (p + ga);
+                const double T = rho * pc2;
+                double u_r[8], w_r[8];
+                rys_single_stieltjes(nroots, T, u_r, w_r);
+
+                double Gx[8][11][6], Gy[8][11][6], Gz[8][11][6];
+                for (int r = 0; r < nroots; r++) {
+                    const double t2 = u_r[r] / (1.0 + u_r[r]);
+                    const double b00 = 0.5 * t2 / (p + ga);
+                    const double b10 = 0.5 * inv_p * (1.0 - (ga / (p + ga)) * t2);
+                    const double b01 = 0.5 * inv_g * (1.0 - (p / (p + ga)) * t2);
+                    for (int d = 0; d < 3; d++) {
+                        double (*Gd)[6] = (d == 0) ? Gx[r] : ((d == 1) ? Gy[r] : Gz[r]);
+                        const double c00 = PA[d] - (ga / (p + ga)) * t2 * PC[d];
+                        const double d00 = (p / (p + ga)) * t2 * PC[d];
+                        Gd[0][0] = 1.0;
+                        if (lab >= 1) Gd[1][0] = c00;
+                        for (int i = 1; i < lab; i++)
+                            Gd[i + 1][0] = c00 * Gd[i][0] + (double)i * b10 * Gd[i - 1][0];
+                        for (int k = 0; k < lc; k++) {
+                            Gd[0][k + 1] = d00 * Gd[0][k] + (k > 0 ? (double)k * b01 * Gd[0][k - 1] : 0.0);
+                            for (int i = 1; i <= lab; i++)
+                                Gd[i][k + 1] = d00 * Gd[i][k] + (k > 0 ? (double)k * b01 * Gd[i][k - 1] : 0.0)
+                                    + (double)i * b00 * Gd[i - 1][k];
+                        }
+                    }
+                }
+                const double fac = kab * cc[pc] * 2.0 * _PI25 / (p * ga * sqrt(p + ga));
+                for (int mi = 0; mi < n_m; mi++) {
+                    const int ix = mx_l[mi], iy = my_l[mi], iz = mz_l[mi];
+                    for (int ic = 0; ic < nc; ic++) {
+                        double val = 0.0;
+                        for (int r = 0; r < nroots; r++)
+                            val += w_r[r] * Gx[r][ix][cx[ic]] * Gy[r][iy][cy[ic]] * Gz[r][iz][cz[ic]];
+                        vrr_ctr[mi * nc + ic] += fac * val;
+                    }
+                }
+            }
+        }
+    }
+
+    /* HGP Horizontal Recurrence applied ONCE outside the primitive contraction loop! */
+    double pow_abx[6], pow_aby[6], pow_abz[6];
+    pow_abx[0] = pow_aby[0] = pow_abz[0] = 1.0;
+    for (int k = 1; k <= lb; k++) {
+        pow_abx[k] = pow_abx[k - 1] * ABx;
+        pow_aby[k] = pow_aby[k - 1] * ABy;
+        pow_abz[k] = pow_abz[k - 1] * ABz;
+    }
+
+    int64_t pos = 0;
+    for (int ia = 0; ia < na; ia++) {
+        for (int ib = 0; ib < nb; ib++) {
+            const int lbx = bx[ib], lby = by[ib], lbz = bz[ib];
+            for (int ic = 0; ic < nc; ic++) {
+                double sum = 0.0;
+                for (int kx = 0; kx <= lbx; kx++) {
+                    const double wx = binom[lbx][kx] * pow_abx[lbx - kx];
+                    for (int ky = 0; ky <= lby; ky++) {
+                        const double wxy = wx * binom[lby][ky] * pow_aby[lby - ky];
+                        for (int kz = 0; kz <= lbz; kz++) {
+                            const double wxyz = wxy * binom[lbz][kz] * pow_abz[lbz - kz];
+                            const int mi = m_idx[ax[ia] + kx][ay[ia] + ky][az[ia] + kz];
+                            sum += wxyz * vrr_ctr[mi * nc + ic];
+                        }
+                    }
+                }
+                out[pos++] = sum;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Distance-dependent QQR integral bound (Maurer & Ochsenfeld, JCP 2012) for diffuse aug-* screening:
+ * |(ab|cd)| <= Q_ab * Q_cd / max(r_ab_cd - ext_ab - ext_cd, 1.0). */
+double gdft_qqr_pair_bound(double q_ab, double q_cd, double r_ab_cd, double ext_ab, double ext_cd) {
+    const double r_eff = r_ab_cd - ext_ab - ext_cd;
+    if (r_eff > 1.0)
+        return (q_ab * q_cd) / r_eff;
+    return q_ab * q_cd;
+}
