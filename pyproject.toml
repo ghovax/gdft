@@ -1,0 +1,106 @@
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "gdft"
+version = "0.1.0"
+description = "Fast, composable double-precision C11 quantum chemistry library with PySCF-compatible Python API and Gaussian 16 interface"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "Giovanni Gravili" },
+]
+keywords = [
+    "quantum-chemistry",
+    "dft",
+    "hartree-fock",
+    "pyscf",
+    "gaussian",
+    "computational-chemistry",
+    "ase",
+    "qcschema",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+ase = [
+    "ase>=3.22",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "pyscf>=2.6",
+]
+docs = [
+    "sphinx>=8.0",
+    "myst-parser>=4.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/ghovax/gdft"
+Repository = "https://github.com/ghovax/gdft"
+Documentation = "https://github.com/ghovax/gdft/tree/main/docs"
+Issues = "https://github.com/ghovax/gdft/issues"
+
+[project.scripts]
+gdft-gen-ffi = "gdft._gen:main"
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+build.targets = ["gdft", "gdft_g16_lib"]
+wheel.packages = ["ffi/python/gdft"]
+sdist.include = [
+    "CMakeLists.txt",
+    "README.md",
+    "include/**",
+    "src/**",
+    "app/**",
+    "basis/**",
+    "data/pgauss/**",
+    "tests/common/**",
+    "cmake/**",
+    "ffi/python/**",
+    "tools/fetch_kernels.sh",
+]
+sdist.exclude = [
+    "build*",
+    ".venv",
+    ".git*",
+    "tests/analysis",
+    "tests/app",
+    "tests/ckpt",
+    "tests/core",
+    "tests/drv",
+    "tests/ffi",
+    "tests/geom",
+    "tests/gpu",
+    "tests/integrals",
+    "tests/pgauss",
+    "tests/scf",
+    "tests/trc",
+    "tests/xc",
+    "tests/ctest_cases.cmake",
+    "docs",
+    ".oracle",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".hypothesis",
+]

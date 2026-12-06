@@ -2,6 +2,12 @@
 
 `gdft` is a fast, composable double-precision C11 quantum chemistry library with a PySCF-compatible Python API, a structured Gaussian 16 (`g16`) interface, an orthogonal C11 API, and ASE / MolSSI QCSchema interoperability.
 
+## Installation
+
+- Install pre-built wheels with `uv add gdft` (or `pip install gdft`), bundling `libgdft`, `libgdft_g16`, `libcint`, `libxc`, and all 130 Gaussian 16 Rev. C.01 built-in basis and ECP files.
+- Add optional ASE interoperability with `uv add "gdft[ase]"` (or `pip install "gdft[ase]"`).
+- Every built-in Gaussian 16 basis set (275 route aliases, dynamic Pople and UGBS composers, and `Gen`/`GenECP`) is available identically from the C11 API, the PySCF-compatible Python API, and the `g16` front end.
+
 ## Quickstart: Python API
 
 Every calculation executes in compiled double-precision C11 with upfront input validation and zero disk I/O. Standard PySCF scripts run directly by swapping `pyscf` for `gdft`:
