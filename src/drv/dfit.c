@@ -54,6 +54,7 @@ static void df_cache_clear(void) {
 }
 
 static int metfac_clone(const gdft_metfac *src, gdft_metfac *dst) {
+    if (src->h2_ulv) return -1;
     memset(dst, 0, sizeof(*dst));
     dst->naux = src->naux;
     dst->nfit = src->nfit;

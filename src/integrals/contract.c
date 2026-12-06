@@ -416,7 +416,7 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
     double *proj = scr(7, cnt * rows);
     if (pack) {
         stream_facs(blas, stor, rows, stride, n, 0, compact, cnt, proj, 1, NULL, nthreads);
-        if (mf->low)
+        if (mf->low || mf->h2_ulv)
             gdft_metfac_solve(blas, mf, proj, cnt);
         else
             apply_imet(blas, mf->rm12, naux, nfit, cnt, proj, nthreads);
@@ -429,6 +429,9 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
         return;
     if (pack) {
         memcpy(coeffs_out, proj, (size_t)(cnt * rows) * sizeof(double));
+    } else if (mf->h2_ulv) {
+        memcpy(coeffs_out, proj, (size_t)(cnt * naux) * sizeof(double));
+        gdft_metfac_coeff(blas, mf, coeffs_out, cnt);
     } else if (mf->low) {
         memcpy(coeffs_out, proj, (size_t)(cnt * naux) * sizeof(double));
         blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, naux, 1.0, mf->low, naux, coeffs_out, naux);

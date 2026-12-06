@@ -58,11 +58,14 @@ typedef struct {
     double *low, *scl; /**< (naux, naux) lower factor of D V D and the diagonal D, in double by design. */
     double *lowf; /**< float32 copy of @c low for the gradient-weight solves. */
     double *rm12; /**< (naux, nfit) R with R R^T = V^-1, the eigendecomposition fallback. */
+    void *h2_ulv; /**< Optional O(M log M) H2-ULV factorization of equilibrated D V D. */
 } gdft_metfac;
 
 /** @brief Factor the metric (naux, naux); returns nfit, 0 on failure. Release with gdft_metfac_free(). */
 int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t naux, double tol, gdft_metfac *mf,
     int64_t nthreads);
+int64_t gdft_metfac_init_h2(const double *metric, const double *aux_coords3, int64_t naux, double tol,
+    gdft_metfac *mf, int64_t nthreads);
 void gdft_metfac_free(gdft_metfac *mf);
 /** @brief x (cnt, naux) <- x V^-1 (Cholesky factors only). */
 void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt);

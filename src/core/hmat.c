@@ -81,6 +81,10 @@ static int h2_admissible(const h2_node *a, const h2_node *b, double eta) {
     const double dist = h2_bbox_dist(a, b);
     if (dist <= 1e-12)
         return 0;
+    if (dist <= 1e-12)
+        return 0;
+    if (((a->count > 1 && a->diam < 1e-6) || (b->count > 1 && b->diam < 1e-6)) && dist < 4.0)
+        return 0;
     const double dmax = a->diam > b->diam ? a->diam : b->diam;
     return dmax <= eta * dist;
 }

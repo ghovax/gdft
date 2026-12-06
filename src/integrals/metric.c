@@ -7,6 +7,9 @@
 #endif
 #include "gdft_arena.h"
 #include "gdft_blas.h"
+#include "gdft/gdft_la.h"
+
+
 #include "gdft_linalg.h"
 #include "gdft_scratch.h"
 #include <math.h>
@@ -107,6 +110,7 @@ static void *met_zalloc64(size_t bytes) {
 
 void gdft_metfac_free(gdft_metfac *mf) {
     GDFT_SPAN_FN("ints");
+    if (mf->h2_ulv) gdft_h2_ulv_free((gdft_h2_ulv *)mf->h2_ulv);
     if (mf->lowf != mf->low) free(mf->lowf); free(mf->low), free(mf->scl), free(mf->rm12);
     memset(mf, 0, sizeof(*mf));
 }
@@ -162,6 +166,81 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
     return mf->nfit;
 }
 
+typedef struct {
+    const double *metric;
+    const double *scl;
+    int64_t naux;
+} met_h2_ctx_t;
+
+static double met_h2_kernel(int64_t i, int64_t j, const void *vctx) {
+    const met_h2_ctx_t *c = (const met_h2_ctx_t *)vctx;
+    return c->scl[i] * c->metric[i * c->naux + j] * c->scl[j];
+}
+
+int64_t gdft_metfac_init_h2(const double *metric, const double *aux_coords3, int64_t naux, double tol,
+    gdft_metfac *mf, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    GDFT_SPAN_N("naux", naux);
+    *mf = (gdft_metfac) { .naux = naux };
+    if (naux <= 0 || !aux_coords3 || !finmet(metric, naux))
+        return 0;
+    double *scl = met_alloc64((size_t)naux * sizeof(double));
+    if (!scl)
+        return 0;
+    for (int64_t i = 0; i < naux; i++)
+        scl[i] = 1.0 / sqrt(metric[i * naux + i]);
+    met_h2_ctx_t ctx = { metric, scl, naux };
+    gdft_h2_ulv *H = NULL;
+    const int nth = nthreads > 0 ? (int)nthreads : 1;
+    const int64_t leaf_sz = (naux >= 128) ? 32 : 16;
+    if (gdft_h2_ulv_build(naux, aux_coords3, met_h2_kernel, &ctx, leaf_sz, 0.8, 1e-10, &H, nth) != 0
+        || gdft_h2_ulv_factor(H, tol > 0.0 ? tol : 1e-12, nth) != 0) {
+        if (H)
+            gdft_h2_ulv_free(H);
+        free(scl);
+        return 0;
+    }
+    mf->scl = scl;
+    mf->h2_ulv = H;
+    mf->nfit = naux;
+    return naux;
+}
+
+static int met_h2_apply_invsqrt_cols(const gdft_metfac *mf, int64_t m, const double *in, double *out,
+    int pre_scale, int post_scale, int64_t nthreads) {
+    const int64_t n = mf->naux;
+    const gdft_mark mk = gdft_arena_mark();
+    double *x = gdft_take((size_t)n * sizeof(double));
+    double *y = gdft_take((size_t)n * sizeof(double));
+    if (!x || !y) {
+        gdft_arena_free(mk);
+        return 1;
+    }
+    const int nth = nthreads > 0 ? (int)nthreads : 1;
+    for (int64_t c = 0; c < m; c++) {
+        if (pre_scale) {
+            for (int64_t p = 0; p < n; p++)
+                x[p] = mf->scl[p] * in[p * m + c];
+        } else {
+            for (int64_t p = 0; p < n; p++)
+                x[p] = in[p * m + c];
+        }
+        if (gdft_h2_ulv_apply_invsqrt((const gdft_h2_ulv *)mf->h2_ulv, 1, x, y, 1e-10, nth) != 0) {
+            gdft_arena_free(mk);
+            return 1;
+        }
+        if (post_scale) {
+            for (int64_t p = 0; p < n; p++)
+                out[p * m + c] = mf->scl[p] * y[p];
+        } else {
+            for (int64_t p = 0; p < n; p++)
+                out[p * m + c] = y[p];
+        }
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
 static void rowscl(const gdft_metfac *mf, double *x, int64_t cnt) {
     for (int64_t m = 0; m < cnt; m++)
         for (int64_t p = 0; p < mf->naux; p++)
@@ -173,6 +252,16 @@ void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, 
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
     rowscl(mf, x, cnt);
+    if (mf->h2_ulv) {
+        const gdft_mark mk = gdft_arena_mark();
+        double *y = gdft_take((size_t)(cnt * n) * sizeof(double));
+        if (y && gdft_h2_ulv_apply_inv((const gdft_h2_ulv *)mf->h2_ulv, cnt, x, y, 1) == 0) {
+            memcpy(x, y, (size_t)(cnt * n) * sizeof(double));
+            rowscl(mf, x, cnt);
+        }
+        gdft_arena_free(mk);
+        return;
+    }
     blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, TRANS, NON_UNIT, cnt, n, 1.0, mf->low, n, x, n);
     blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0, mf->low, n, x, n);
     rowscl(mf, x, cnt);
@@ -183,6 +272,16 @@ void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, 
 void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
+    if (mf->h2_ulv) {
+        const gdft_mark mk = gdft_arena_mark();
+        double *y = gdft_take((size_t)(cnt * n) * sizeof(double));
+        if (y && gdft_h2_ulv_apply_invsqrt((const gdft_h2_ulv *)mf->h2_ulv, cnt, x, y, 1e-10, 1) == 0) {
+            memcpy(x, y, (size_t)(cnt * n) * sizeof(double));
+            rowscl(mf, x, cnt);
+        }
+        gdft_arena_free(mk);
+        return;
+    }
     blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0, mf->lowf, n, x, n);
     for (int64_t m = 0; m < cnt; m++)
         for (int64_t p = 0; p < n; p++)
@@ -279,6 +378,10 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
 void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
+    if (mf->h2_ulv) {
+        (void)met_h2_apply_invsqrt_cols(mf, m, x, x, 0, 1, nthreads);
+        return;
+    }
     if (!mf->low || m <= 0 || n <= 0)
         return;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
@@ -331,6 +434,12 @@ int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, double *raw, 
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
+    if (mf->h2_ulv) {
+        if (met_h2_apply_invsqrt_cols(mf, n * (n + 1) / 2, raw, raw, 1, 0, nthreads))
+            return 1;
+        gdft_unpack_ff(raw, mf->nfit, n, facs, nthreads);
+        return 0;
+    }
     if (!mf->low) {
         gdft_df_facs(blas, raw, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
         return 0;
@@ -364,6 +473,8 @@ static int rm12_apply(const gdft_blas *blas, const gdft_metfac *mf, int trans, i
 int gdft_metfac_rtx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
+    if (mf->h2_ulv)
+        return met_h2_apply_invsqrt_cols(mf, m, x, out, 1, 0, nthreads);
     if (!mf->low)
         return rm12_apply(blas, mf, 1, m, x, out);
     if (raw_trsm(blas, mf, m, x, 1, nthreads))
@@ -375,6 +486,8 @@ int gdft_metfac_rtx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, d
 int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
+    if (mf->h2_ulv)
+        return met_h2_apply_invsqrt_cols(mf, m, x, out, 0, 1, 1);
     if (!mf->low)
         return rm12_apply(blas, mf, 0, m, x, out);
     blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, m, 1.0, mf->low, n, x, m);
@@ -392,6 +505,12 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t pairs = n * (n + 1) / 2;
+    if (mf->h2_ulv) {
+        if (met_h2_apply_invsqrt_cols(mf, pairs, raw, raw, 1, 0, nthreads))
+            return 1;
+        gdft_unpack_df(raw, mf->nfit, n, facs, nthreads);
+        return 0;
+    }
     if (mf->low) {
         if (raw_trsm(blas, mf, pairs, raw, 1, nthreads))
             return 1;
