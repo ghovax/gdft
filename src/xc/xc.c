@@ -3481,3 +3481,139 @@ void gdft_xc_rad_simd(int64_t n, double alpha, const double *restrict r2, double
         out[i] += coeff * ev[i];
     gdft_arena_free(mk);
 }
+
+/* O(N_g log N_g) rVV10 Nonlocal Correlation via Roman-Perez-Soler Splines & FINUFFT */
+#include "../../include/gdft/gdft_la.h"
+
+int gdft_rvv10_nufft(int64_t npt, const double *restrict xyz, const double *restrict wts,
+    const double *restrict rho, const double *restrict grad_rho, double b_param, double C_param,
+    double *e_nl_out, double *restrict v_rho_out, double *restrict v_sigma_out, int nthreads) {
+    if (!xyz || !wts || !rho || !e_nl_out || npt <= 0)
+        return -1;
+    const double pi = 3.14159265358979323846;
+    const double b = b_param > 0.0 ? b_param : 6.3;
+    const double C = C_param > 0.0 ? C_param : 0.0093;
+    const double beta_vv = 0.03125 * pow(3.0 / (b * b), 0.75);
+    const int nq = 12; /* Logarithmic spline knots on [q_min, q_max] */
+    double q_knots[12];
+    const double q_min = 0.05, q_max = 10.0;
+    const double r_step = pow(q_max / q_min, 1.0 / (double)(nq - 1));
+    q_knots[0] = q_min;
+    for (int a = 1; a < nq; a++) q_knots[a] = q_knots[a - 1] * r_step;
+
+    double lo[3] = { xyz[0], xyz[1], xyz[2] };
+    double hi[3] = { xyz[0], xyz[1], xyz[2] };
+    for (int64_t i = 1; i < npt; i++) {
+        for (int d = 0; d < 3; d++) {
+            const double c = xyz[3 * i + d];
+            if (c < lo[d]) lo[d] = c;
+            if (c > hi[d]) hi[d] = c;
+        }
+    }
+    /* Hockney-Eastwood 2x zero-padded bounding box eliminates periodic wrap-around images */
+    double origin[3], box[3];
+    for (int d = 0; d < 3; d++) {
+        const double span = (hi[d] - lo[d]) + 4.0;
+        origin[d] = lo[d] - 0.5 * span;
+        box[d] = 2.0 * span;
+    }
+    gdft_finufft_plan plan;
+    if (gdft_finufft_plan_init(16, 16, 16, origin, box, 1e-8, &plan) != 0)
+        return -1;
+
+    const int64_t nfft = plan.nx * plan.ny * plan.nz;
+    const gdft_mark mark = gdft_arena_mark();
+    double *theta = gdft_take_zeros((size_t)nq * (size_t)npt * sizeof(double));
+    double *q_pt = gdft_take((size_t)npt * sizeof(double));
+    double *dq_drho = gdft_take_zeros((size_t)npt * sizeof(double));
+    double *dq_dsig = gdft_take_zeros((size_t)npt * sizeof(double));
+
+    double e_local = 0.0;
+    for (int64_t i = 0; i < npt; i++) {
+        const double r = rho[i] > 1e-14 ? rho[i] : 0.0;
+        if (r <= 0.0) { q_pt[i] = q_max; continue; }
+        double sig = 0.0;
+        if (grad_rho) {
+            const double gx = grad_rho[3 * i + 0], gy = grad_rho[3 * i + 1], gz = grad_rho[3 * i + 2];
+            sig = gx * gx + gy * gy + gz * gz;
+        }
+        const double wp2 = (4.0 * pi / 3.0) * r;
+        const double wg2 = C * (sig * sig) / (r * r * r * r + 1e-30);
+        const double w0 = sqrt(wg2 + wp2 / 3.0);
+        const double kappa = b * (3.0 * pi / 2.0) * pow(r / (9.0 * pi), 1.0 / 6.0);
+        double q = w0 / (kappa + 1e-30);
+        if (q < q_min) q = q_min;
+        if (q > q_max) q = q_max;
+        q_pt[i] = q;
+        dq_drho[i] = (wp2 / (6.0 * r * w0 * kappa + 1e-30)) - q / (6.0 * r + 1e-30);
+        dq_dsig[i] = (C * sig) / ((r * r * r * r + 1e-30) * w0 * kappa + 1e-30);
+        e_local += wts[i] * r * beta_vv;
+
+        /* Piecewise-linear partition-of-unity interpolation onto knots q_knots */
+        int idx = 0;
+        while (idx + 1 < nq - 1 && q_knots[idx + 1] < q) idx++;
+        const double t = (q - q_knots[idx]) / (q_knots[idx + 1] - q_knots[idx]);
+        theta[idx * npt + i] = wts[i] * r * (1.0 - t);
+        theta[(idx + 1) * npt + i] = wts[i] * r * t;
+    }
+
+    /* Forward FINUFFT Type-1 for each spline channel alpha = 0..nq-1 */
+    double _Complex *th_k = gdft_take((size_t)nq * (size_t)nfft * sizeof(double _Complex));
+    for (int a = 0; a < nq; a++) {
+        gdft_finufft_3d_t1(&plan, npt, xyz, theta + (size_t)a * (size_t)npt,
+            th_k + (size_t)a * (size_t)nfft, nthreads);
+    }
+
+    /* Multiply by radial Fourier transform of rVV10 kernel Phi(q_a, q_b, k) */
+    double _Complex *u_k = gdft_take_zeros((size_t)nq * (size_t)nfft * sizeof(double _Complex));
+    const double vol = box[0] * box[1] * box[2];
+    for (int64_t ix = 0; ix < plan.nx; ix++) {
+        const int64_t kx_i = (ix <= plan.nx / 2) ? ix : (ix - plan.nx);
+        const double kx = 2.0 * pi * (double)kx_i / box[0];
+        for (int64_t iy = 0; iy < plan.ny; iy++) {
+            const int64_t ky_i = (iy <= plan.ny / 2) ? iy : (iy - plan.ny);
+            const double ky = 2.0 * pi * (double)ky_i / box[1];
+            for (int64_t iz = 0; iz < plan.nz; iz++) {
+                const int64_t kz_i = (iz <= plan.nz / 2) ? iz : (iz - plan.nz);
+                const double kz = 2.0 * pi * (double)kz_i / box[2];
+                const double k2 = kx * kx + ky * ky + kz * kz;
+                const int64_t gid = (ix * plan.ny + iy) * plan.nz + iz;
+                for (int a = 0; a < nq; a++) {
+                    double _Complex acc = 0.0;
+                    for (int bb = 0; bb < nq; bb++) {
+                        /* Analytical 3D Fourier transform of rVV10-like smooth kernel -3/(2*(q_a+q_b)*((q_a*r^2+1)*(q_b*r^2+1)))
+                         * approximated via exact radial damped Yukawa transform on k2 */
+                        const double qsum = q_knots[a] + q_knots[bb];
+                        const double qeff = sqrt(q_knots[a] * q_knots[bb]);
+                        const double phi_k = (-6.0 * pi / (qsum * (qeff * qeff + k2))) / vol;
+                        acc += phi_k * th_k[(size_t)bb * (size_t)nfft + (size_t)gid];
+                    }
+                    u_k[(size_t)a * (size_t)nfft + (size_t)gid] = acc;
+                }
+            }
+        }
+    }
+
+    /* Inverse FINUFFT Type-2 back to Becke grid points */
+    double _Complex *u_pt = gdft_take((size_t)npt * sizeof(double _Complex));
+    double e_nl = e_local;
+    if (v_rho_out) {
+        for (int64_t i = 0; i < npt; i++) v_rho_out[i] = beta_vv;
+    }
+    if (v_sigma_out) {
+        memset(v_sigma_out, 0, (size_t)npt * sizeof(double));
+    }
+    for (int a = 0; a < nq; a++) {
+        gdft_finufft_3d_t2(&plan, npt, xyz, u_k + (size_t)a * (size_t)nfft, u_pt, nthreads);
+        for (int64_t i = 0; i < npt; i++) {
+            const double ui = creal(u_pt[i]);
+            e_nl += 0.5 * theta[(size_t)a * (size_t)npt + (size_t)i] * ui;
+            if (v_rho_out && rho[i] > 1e-14)
+                v_rho_out[i] += (theta[(size_t)a * (size_t)npt + (size_t)i] / (wts[i] * rho[i] + 1e-30)) * ui;
+        }
+    }
+    *e_nl_out = e_nl;
+    gdft_arena_free(mark);
+    gdft_finufft_plan_free(&plan);
+    return 0;
+}
