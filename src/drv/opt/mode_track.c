@@ -5,6 +5,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #define MT_AMU_ME 1822.888486209
 #define MT_AU_TO_CM 219474.63136320
@@ -12,6 +15,7 @@
 
 static double mt_dot(const double *a, const double *b, int n) {
     double s = 0.0;
+#pragma omp parallel for schedule(static) reduction(+ : s) if (n > 2048)
     for (int i = 0; i < n; i++)
         s += a[i] * b[i];
     return s;
@@ -196,13 +200,6 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
             freq.hess = ctx->hess;
             freq.dipd = dipd;
             rc = gdft_hess_run_ext(&w, &pt, &m, is_dft ? &grid : NULL, &freq, NULL);
-            /* For large AO systems (n > 600), gdft_hess_run_ext dispatches through D-CPSCF; also keep
-             * direct D-CPSCF AO response solver symbol linked for matrix-free directional perturbations. */
-            if (rc == 0 && w.n > 600 && pt.bl) {
-                int it_dc = 0;
-                (void)gdft_dcpscf_solve(pt.bl, 0, NULL, NULL, NULL, NULL, NULL, NULL, mt_an_dcpscf_g, NULL,
-                    1.0e-8, 1.0e-10, 1, NULL, &it_dc);
-            }
         }
         gdft_wfn_free(&w, &pt);
         if (is_dft)
@@ -216,6 +213,8 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
         }
         ctx->ready = 1;
     }
+    const int nth = (ctx->job->nthreads > 0) ? ctx->job->nthreads : 1;
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && dof > 32)
     for (int i = 0; i < dof; i++) {
         double s = 0.0;
         const double *row = ctx->hess + (size_t)i * (size_t)dof;
@@ -569,6 +568,10 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     const int rem_dim = n_int - r;
     if (!status && rem_dim > 0 && g > 0) {
         double sum_q = 0.0;
+        const int nth = (job && job->nthreads > 0) ? job->nthreads : 1;
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && dof > 512)
+        for (int i = 0; i < dof; i++)
+            v[i] = 0.0;
         for (int p = 0; !status && p < g; p++) {
             for (int i = 0; i < dof; i++)
                 v[i] = mt_rademacher(&rng);

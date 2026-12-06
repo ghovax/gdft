@@ -4,6 +4,9 @@
 #include "../priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <complex.h>
 #include <math.h>
 #include <stdlib.h>
@@ -140,25 +143,45 @@ static int rttd_fock_orth(const gdft_wfn *w, const gdft_job *job, const gdft_mol
         if (hyb != 0.0) {
             /* Exact DF exchange for both real symmetric P_re and imaginary skew-symmetric P_im:
              * K_{mu,nu}[P] = sum_P (B^P P B^P)_{mu,nu}. */
-            double *bp_p = gdft_take((size_t)nn * sizeof(double));
-            if (bp_p) {
-                memset(k_ao, 0, (size_t)nn * sizeof(double));
-                for (int64_t P = 0; P < nfit; P++) {
-                    const double *B = w->dfb + P * nn;
-                    bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, pr_ao, n, 0.0, bp_p, n);
-                    bl->dgemm(101, 111, 111, n, n, n, 1.0, bp_p, n, B, n, 1.0, k_ao, n);
+            const int nth = job->nthreads > 0 ? job->nthreads : 1;
+            const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+            if (nth > 1 && bl->set_threads)
+                bl->set_threads(1);
+            double *k_im = gdft_take_zeros((size_t)nn * sizeof(double));
+            memset(k_ao, 0, (size_t)nn * sizeof(double));
+            if (k_im) {
+#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 2)
+                {
+                    const gdft_mark pm = gdft_arena_mark();
+                    double *bp_p = gdft_take((size_t)nn * sizeof(double));
+                    double *kl_re = gdft_take_zeros((size_t)nn * sizeof(double));
+                    double *kl_im = gdft_take_zeros((size_t)nn * sizeof(double));
+                    if (bp_p && kl_re && kl_im) {
+#pragma omp for schedule(static)
+                        for (int64_t P = 0; P < nfit; P++) {
+                            const double *B = w->dfb + P * nn;
+                            bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, pr_ao, n, 0.0, bp_p, n);
+                            bl->dgemm(101, 111, 111, n, n, n, 1.0, bp_p, n, B, n, 1.0, kl_re, n);
+                            bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, pi_ao, n, 0.0, bp_p, n);
+                            bl->dgemm(101, 111, 111, n, n, n, 1.0, bp_p, n, B, n, 1.0, kl_im, n);
+                        }
+#pragma omp critical(rttd_dfk)
+                        {
+                            for (int64_t e = 0; e < nn; e++) {
+                                k_ao[e] += kl_re[e];
+                                k_im[e] += kl_im[e];
+                            }
+                        }
+                    }
+                    gdft_arena_free(pm);
                 }
-                for (int64_t e = 0; e < nn; e++)
+                for (int64_t e = 0; e < nn; e++) {
                     f_re[e] -= hyb * k_ao[e];
-                memset(k_ao, 0, (size_t)nn * sizeof(double));
-                for (int64_t P = 0; P < nfit; P++) {
-                    const double *B = w->dfb + P * nn;
-                    bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, pi_ao, n, 0.0, bp_p, n);
-                    bl->dgemm(101, 111, 111, n, n, n, 1.0, bp_p, n, B, n, 1.0, k_ao, n);
+                    f_im[e] -= hyb * k_im[e];
                 }
-                for (int64_t e = 0; e < nn; e++)
-                    f_im[e] -= hyb * k_ao[e];
             }
+            if (nth > 1 && bl->set_threads && sv > 0)
+                bl->set_threads(sv);
         }
     }
     if (job->func->is_dft && grid) {
@@ -192,8 +215,10 @@ static int rttd_fock_orth(const gdft_wfn *w, const gdft_job *job, const gdft_mol
 
 /* Bruner-LaMaster-Lopata Pade [M/M] spectrum acceleration of real damped dipole signal c[0..N-1]. */
 static void rttd_pade_spectrum(int nsteps, const double *c, double dt, double kappa, int pade_m,
-    int n_freq, const double *freq, double *spec_fft, double *spec_pade) {
+    int n_freq, const double *freq, int nthreads, double *spec_fft, double *spec_pade) {
+    const int nth = nthreads > 0 ? nthreads : 1;
     /* 1. Direct damped Fourier transform (FFT reference). */
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_freq > 16)
     for (int f = 0; f < n_freq; f++) {
         const double w = freq[f];
         double im = 0.0;
@@ -284,6 +309,7 @@ static void rttd_pade_spectrum(int nsteps, const double *c, double dt, double ka
             acc += b[m] * cs[k - m];
         a[k] = acc;
     }
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_freq > 16)
     for (int f = 0; f < n_freq; f++) {
         const double w = freq[f];
         const double complex z = cexp(I * w * dt_eff);
@@ -479,7 +505,7 @@ int gdft_rttd_run(const gdft_job *job, const gdft_rttd_cfg *cfg, gdft_rttd_res *
                         sig[k] = (out->dip_t[3 * k + kick_axis] - d0) * exp(-damping * (double)k * dt);
                     for (int f = 0; f < n_freq; f++)
                         out->freq[f] = w_min + (w_max - w_min) * (double)f / (double)(n_freq > 1 ? n_freq - 1 : 1);
-                    rttd_pade_spectrum(nsteps, sig, dt, kappa, pade_m, n_freq, out->freq, out->spec_fft, out->spec_pade);
+                    rttd_pade_spectrum(nsteps, sig, dt, kappa, pade_m, n_freq, out->freq, job->nthreads, out->spec_fft, out->spec_pade);
                     /* Find absorption peaks (local maxima above 2% of global max). */
                     double smax = 0.0;
                     for (int f = 0; f < n_freq; f++)
