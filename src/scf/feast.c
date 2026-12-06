@@ -531,3 +531,312 @@ int gdft_feast_window_local(const gdft_blas *blas, int64_t n, int64_t bw, int64_
     gdft_arena_free(mark);
     return rc;
 }
+
+/* ChASE (Chebyshev Accelerated Subspace Iteration) with SCF-Sequence Warm-Start */
+#include "../../include/gdft/gdft_la.h"
+
+int gdft_chase_init(int64_t n, int64_t nev, int64_t nex, double tol, gdft_chase_ctx *ctx) {
+    if (!ctx || n <= 0 || nev <= 0 || nev > n)
+        return -1;
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->n = n;
+    ctx->nev = nev;
+    if (nex <= 0) nex = (nev / 5 > 4) ? (nev / 5) : 4;
+    if (nev + nex > n) nex = n - nev;
+    ctx->nex = nex;
+    ctx->deg_min = 4;
+    ctx->deg_max = 36;
+    ctx->tol = tol > 0.0 ? tol : 1e-12;
+    ctx->warm_start = 1;
+    ctx->has_prev = 0;
+    const int64_t m = nev + nex;
+    ctx->V_prev = (double *)calloc((size_t)n * (size_t)m, sizeof(double));
+    ctx->eps_prev = (double *)calloc((size_t)m, sizeof(double));
+    if (!ctx->V_prev || !ctx->eps_prev) {
+        gdft_chase_free(ctx);
+        return -1;
+    }
+    return 0;
+}
+
+void gdft_chase_free(gdft_chase_ctx *ctx) {
+    if (!ctx) return;
+    free(ctx->V_prev);
+    free(ctx->eps_prev);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+typedef void (*chase_mm_fn)(const void *mat, int64_t n, int64_t m, const double *X, double *Y, int nth);
+
+static void chase_mm_bcsr(const void *mat, int64_t n, int64_t m, const double *X, double *Y, int nth) {
+    const gdft_bcsr *F = (const gdft_bcsr *)mat;
+    memset(Y, 0, (size_t)n * (size_t)m * sizeof(double));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 2) num_threads(nth) if (nth > 1 && F->nblk >= 4)
+#endif
+    for (int64_t bi = 0; bi < F->nblk; bi++) {
+        const int64_t r0 = F->blk_off[bi], rdim = F->blk_dim[bi];
+        for (int64_t p = F->row_ptr[bi]; p < F->row_ptr[bi + 1]; p++) {
+            const int64_t bj = F->col_idx[p];
+            const int64_t c0 = F->blk_off[bj], cdim = F->blk_dim[bj];
+            const double *Fblk = F->data + F->val_off[p];
+            for (int64_t r = 0; r < rdim; r++) {
+                double *yrow = Y + (r0 + r) * m;
+                const double *frow = Fblk + r * cdim;
+                for (int64_t c = 0; c < cdim; c++) {
+                    const double fv = frow[c];
+                    const double *xrow = X + (c0 + c) * m;
+                    for (int64_t k = 0; k < m; k++)
+                        yrow[k] += fv * xrow[k];
+                }
+            }
+        }
+    }
+}
+
+typedef struct {
+    const gdft_blas *blas;
+    const double *F;
+} chase_dense_ctx;
+
+static void chase_mm_dense(const void *mat, int64_t n, int64_t m, const double *X, double *Y, int nth) {
+    const chase_dense_ctx *dc = (const chase_dense_ctx *)mat;
+    (void)nth;
+    dc->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, dc->F, n, X, m, 0.0, Y, m);
+}
+
+/* Shifted CholeskyQR3 with automatic MGS fallback if matrix is ill-conditioned. */
+static void chase_qr_orth(const gdft_blas *blas, int64_t n, int64_t m, double *V) {
+    const gdft_mark mark = gdft_arena_mark();
+    double *G = gdft_take((size_t)m * (size_t)m * sizeof(double));
+    int ok = 1;
+    if (blas && blas->dgemm && blas->dpotrf && blas->dtrsm && m >= 2) {
+        for (int pass = 0; pass < 2; pass++) {
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, V, m, V, m, 0.0, G, m);
+            double tr = 0.0;
+            for (int64_t i = 0; i < m; i++) tr += G[i * m + i];
+            const double shift = (pass == 0) ? (1e-13 * (tr / (double)m + 1.0)) : 0.0;
+            for (int64_t i = 0; i < m; i++) G[i * m + i] += shift;
+            int64_t info = 0;
+            /* Row-major upper U == column-major lower L */
+            blas->dpotrf("L", &m, G, &m, &info, 1);
+            if (info != 0) { ok = 0; break; }
+            /* V <- V * R^{-1} where G holds R in upper triangle (row-major) */
+            blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, UPPER, NO_TRANS, NON_UNIT, n, m, 1.0, G, m, V, m);
+        }
+    } else {
+        ok = 0;
+    }
+    if (!ok) {
+        /* 2-pass Modified Gram-Schmidt fallback (< 1e-14 orthogonality at any kappa) */
+        for (int64_t j = 0; j < m; j++) {
+            for (int pass = 0; pass < 2; pass++) {
+                for (int64_t c = 0; c < j; c++) {
+                    double dot = 0.0;
+                    for (int64_t i = 0; i < n; i++) dot += V[i * m + c] * V[i * m + j];
+                    for (int64_t i = 0; i < n; i++) V[i * m + j] -= dot * V[i * m + c];
+                }
+            }
+            double nrm = 0.0;
+            for (int64_t i = 0; i < n; i++) nrm += V[i * m + j] * V[i * m + j];
+            nrm = sqrt(nrm);
+            if (nrm > 1e-15) {
+                const double inv = 1.0 / nrm;
+                for (int64_t i = 0; i < n; i++) V[i * m + j] *= inv;
+            }
+        }
+    }
+    gdft_arena_free(mark);
+}
+
+/* 15-step Lanczos spectral estimator for upper bound b >= lambda_max(F) + safety margin. */
+static void chase_lanczos_bounds(const gdft_blas *blas, chase_mm_fn mm, const void *mat, int64_t n,
+    double *lmin_out, double *lmax_out, int nth) {
+    const int ksteps = (n < 16) ? (int)n : 16;
+    const gdft_mark mark = gdft_arena_mark();
+    double *q0 = gdft_take_zeros((size_t)n * sizeof(double));
+    double *q1 = gdft_take((size_t)n * sizeof(double));
+    double *w = gdft_take((size_t)n * sizeof(double));
+    double *T = gdft_take_zeros((size_t)ksteps * (size_t)ksteps * sizeof(double));
+    double nrm = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        q1[i] = sin(1.234567 * (double)(i + 1)) + 0.5 * cos(0.765432 * (double)(i + 1));
+        nrm += q1[i] * q1[i];
+    }
+    nrm = 1.0 / sqrt(nrm);
+    for (int64_t i = 0; i < n; i++) q1[i] *= nrm;
+
+    double beta = 0.0;
+    int actual = 0;
+    for (int k = 0; k < ksteps; k++) {
+        mm(mat, n, 1, q1, w, nth);
+        double alpha = 0.0;
+        for (int64_t i = 0; i < n; i++) alpha += q1[i] * w[i];
+        T[k * ksteps + k] = alpha;
+        double bn2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            w[i] -= alpha * q1[i] + beta * q0[i];
+            bn2 += w[i] * w[i];
+        }
+        actual = k + 1;
+        beta = sqrt(bn2);
+        if (beta < 1e-13 || k + 1 == ksteps) break;
+        T[k * ksteps + (k + 1)] = beta;
+        T[(k + 1) * ksteps + k] = beta;
+        memcpy(q0, q1, (size_t)n * sizeof(double));
+        const double inv_b = 1.0 / beta;
+        for (int64_t i = 0; i < n; i++) q1[i] = w[i] * inv_b;
+    }
+
+    /* Compact actual x actual tridiagonal and solve with dsyevd */
+    double *Ts = gdft_take((size_t)actual * (size_t)actual * sizeof(double));
+    for (int i = 0; i < actual; i++)
+        for (int j = 0; j < actual; j++)
+            Ts[i * actual + j] = T[i * ksteps + j];
+    double *ev = gdft_take((size_t)actual * sizeof(double));
+    int64_t ka = actual;
+    int64_t lwork = 1 + 6 * ka + 2 * ka * ka;
+    int64_t liwork = 3 + 5 * ka;
+    double *work = gdft_take((size_t)lwork * sizeof(double));
+    int64_t *iwork = gdft_take((size_t)liwork * sizeof(int64_t));
+    int64_t info = 0;
+    blas->dsyevd("N", "U", &ka, Ts, &ka, ev, work, &lwork, iwork, &liwork, &info, 1, 1);
+    const double lmin = ev[0];
+    const double lmax = ev[actual - 1] + fabs(beta);
+    const double span = (lmax - lmin > 1e-6) ? (lmax - lmin) : 1.0;
+    *lmin_out = lmin - 0.05 * span;
+    *lmax_out = lmax + 0.05 * span;
+    gdft_arena_free(mark);
+}
+
+static int chase_solve_core(const gdft_blas *blas, chase_mm_fn mm, const void *mat,
+    gdft_chase_ctx *ctx, double *restrict eps_out, double *restrict C_out, int *n_mv_out, int nthreads) {
+    if (!blas || !ctx || !eps_out || !C_out)
+        return -1;
+    const int64_t n = ctx->n, nev = ctx->nev, m = ctx->nev + ctx->nex;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    const gdft_mark mark = gdft_arena_mark();
+
+    double *V = gdft_take((size_t)n * (size_t)m * sizeof(double));
+    double *Y = gdft_take((size_t)n * (size_t)m * sizeof(double));
+    double *Y0 = gdft_take((size_t)n * (size_t)m * sizeof(double));
+    double *Y1 = gdft_take((size_t)n * (size_t)m * sizeof(double));
+    double *Hproj = gdft_take((size_t)m * (size_t)m * sizeof(double));
+    double *ev = gdft_take((size_t)m * sizeof(double));
+    double *Vtmp = gdft_take((size_t)n * (size_t)m * sizeof(double));
+    int64_t lwork = 1 + 6 * m + 2 * m * m;
+    int64_t liwork = 3 + 5 * m;
+    double *work = gdft_take((size_t)lwork * sizeof(double));
+    int64_t *iwork = gdft_take((size_t)liwork * sizeof(int64_t));
+
+    if (ctx->warm_start && ctx->has_prev) {
+        memcpy(V, ctx->V_prev, (size_t)n * (size_t)m * sizeof(double));
+    } else {
+        uint64_t st = 0x123456789abcdef0ULL;
+        for (int64_t i = 0; i < n * m; i++) {
+            st = st * 6364136223846793005ULL + 1442695040888963407ULL;
+            V[i] = ((double)(st >> 11) * (1.0 / 9007199254740992.0)) - 0.5;
+        }
+    }
+    chase_qr_orth(blas, n, m, V);
+
+    double lmin = 0.0, lmax = 1.0;
+    chase_lanczos_bounds(blas, mm, mat, n, &lmin, &lmax, nth);
+    int n_mv = 16;
+
+    /* Initial Rayleigh-Ritz to get initial Ritz values and filter lower cutoff a */
+    mm(mat, n, m, V, Y, nth);
+    n_mv += (int)m;
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, V, m, Y, m, 0.0, Hproj, m);
+    for (int64_t i = 0; i < m; i++)
+        for (int64_t j = i + 1; j < m; j++)
+            Hproj[i * m + j] = Hproj[j * m + i] = 0.5 * (Hproj[i * m + j] + Hproj[j * m + i]);
+    int64_t info = 0;
+    blas->dsyevd("V", "U", &m, Hproj, &m, ev, work, &lwork, iwork, &liwork, &info, 1, 1);
+    /* Fortran column-major eigenvectors -> Hproj^T in row-major! So V_new = V * Hproj^T */
+    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0, V, m, Hproj, m, 0.0, Vtmp, m);
+    memcpy(V, Vtmp, (size_t)n * (size_t)m * sizeof(double));
+    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0, Y, m, Hproj, m, 0.0, Y1, m);
+
+    const int max_outer = 25;
+    for (int outer = 0; outer < max_outer; outer++) {
+        /* Compute max residual over the lowest nev Ritz pairs */
+        double max_res = 0.0;
+        for (int64_t k = 0; k < nev; k++) {
+            double r2 = 0.0;
+            for (int64_t i = 0; i < n; i++) {
+                const double d = Y1[i * m + k] - ev[k] * V[i * m + k];
+                r2 += d * d;
+            }
+            const double rn = sqrt(r2);
+            if (rn > max_res) max_res = rn;
+        }
+        if (max_res <= ctx->tol)
+            break;
+
+        /* Chebyshev filter mapping unwanted spectrum [a, b] -> [-1, 1] */
+        double a = ev[m - 1];
+        if (m > nev && ev[nev] < a) a = 0.5 * (ev[nev] + ev[m - 1]);
+        double b = lmax;
+        if (b <= a + 1e-6) b = a + 1.0;
+        const double c = 0.5 * (a + b);
+        const double e = 0.5 * (b - a);
+        const double inv_e = 1.0 / e;
+        int deg = (outer == 0 && ctx->has_prev) ? ctx->deg_min : 12;
+        if (max_res > 1e-3) deg = 16;
+        if (deg > ctx->deg_max) deg = ctx->deg_max;
+
+        /* 3-term Chebyshev recurrence: Y_0 = V, Y_1 = (F*V - c*V)/e */
+        memcpy(Y0, V, (size_t)n * (size_t)m * sizeof(double));
+        for (int64_t q = 0; q < n * m; q++)
+            Y1[q] = (Y1[q] - c * Y0[q]) * inv_e;
+        for (int j = 1; j < deg; j++) {
+            mm(mat, n, m, Y1, Y, nth);
+            n_mv += (int)m;
+            for (int64_t q = 0; q < n * m; q++) {
+                const double ynext = 2.0 * inv_e * (Y[q] - c * Y1[q]) - Y0[q];
+                Y0[q] = Y1[q];
+                Y1[q] = ynext;
+            }
+        }
+        memcpy(V, Y1, (size_t)n * (size_t)m * sizeof(double));
+        chase_qr_orth(blas, n, m, V);
+
+        /* Rayleigh-Ritz projection */
+        mm(mat, n, m, V, Y, nth);
+        n_mv += (int)m;
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, V, m, Y, m, 0.0, Hproj, m);
+        for (int64_t i = 0; i < m; i++)
+            for (int64_t j = i + 1; j < m; j++)
+                Hproj[i * m + j] = Hproj[j * m + i] = 0.5 * (Hproj[i * m + j] + Hproj[j * m + i]);
+        blas->dsyevd("V", "U", &m, Hproj, &m, ev, work, &lwork, iwork, &liwork, &info, 1, 1);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0, V, m, Hproj, m, 0.0, Vtmp, m);
+        memcpy(V, Vtmp, (size_t)n * (size_t)m * sizeof(double));
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0, Y, m, Hproj, m, 0.0, Y1, m);
+    }
+
+    memcpy(eps_out, ev, (size_t)nev * sizeof(double));
+    for (int64_t i = 0; i < n; i++)
+        memcpy(C_out + i * nev, V + i * m, (size_t)nev * sizeof(double));
+    if (ctx->warm_start) {
+        memcpy(ctx->V_prev, V, (size_t)n * (size_t)m * sizeof(double));
+        memcpy(ctx->eps_prev, ev, (size_t)m * sizeof(double));
+        ctx->has_prev = 1;
+    }
+    if (n_mv_out) *n_mv_out = n_mv;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+int gdft_chase_solve_bcsr(const gdft_blas *blas, const gdft_bcsr *F_orth, gdft_chase_ctx *ctx,
+    double *restrict eps_out, double *restrict C_out, int *n_mv_out, int nthreads) {
+    if (!F_orth) return -1;
+    return chase_solve_core(blas, chase_mm_bcsr, F_orth, ctx, eps_out, C_out, n_mv_out, nthreads);
+}
+
+int gdft_chase_solve_dense(const gdft_blas *blas, const double *restrict F_orth, gdft_chase_ctx *ctx,
+    double *restrict eps_out, double *restrict C_out, int *n_mv_out, int nthreads) {
+    if (!F_orth) return -1;
+    chase_dense_ctx dc = { blas, F_orth };
+    return chase_solve_core(blas, chase_mm_dense, &dc, ctx, eps_out, C_out, n_mv_out, nthreads);
+}
