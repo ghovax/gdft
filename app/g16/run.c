@@ -128,18 +128,13 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
                 nat_f++;
             }
         }
-        static const int CP_CORE_CUT[] = { 2, 10, 18, 36, 54, 86 };
         int fnfrozen = 0;
         if (job->nfrozen > 0) {
             for (int a = 0; a < in->natm; a++) {
                 const int in_f = (in->frag_idx[a] ? in->frag_idx[a] : (a % nf) + 1) == f;
                 if (!in_f)
                     continue;
-                int corb = 0;
-                for (int k = 0; k < 6; k++)
-                    if (in->z[a] > CP_CORE_CUT[k])
-                        corb = CP_CORE_CUT[k] / 2;
-                const int left = corb - in->ncore[a] / 2;
+                const int left = g16_core_orbs(in->z[a]) - in->ncore[a] / 2;
                 fnfrozen += left > 0 ? left : 0;
             }
         }

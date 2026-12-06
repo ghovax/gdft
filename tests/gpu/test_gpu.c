@@ -654,6 +654,21 @@ static void t_gpu_fallback_errors(void) {
     ASSERT_EQ(gdft_gpu_init(99, 0, &(gdft_gpu_dev *){ NULL }), GDFT_GPU_UNAVAILABLE);
     gdft_gpu_dev *dev = NULL;
     ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_NONE, 0, &dev), GDFT_GPU_OK);
+    {
+        gdft_gpu_dev *hw = NULL;
+        const int hrc = gdft_gpu_init_hw(0, &hw);
+        if (gdft_gpu_available(GDFT_GPU_BACKEND_AUTO)) {
+            ASSERT_EQ(hrc, GDFT_GPU_OK);
+            ASSERT_TRUE(hw != NULL);
+            gdft_gpu_info hi;
+            ASSERT_EQ(gdft_gpu_get_info(hw, &hi), GDFT_GPU_OK);
+            ASSERT_TRUE(hi.backend != GDFT_GPU_BACKEND_NONE);
+            gdft_gpu_shutdown(hw);
+        } else {
+            ASSERT_EQ(hrc, GDFT_GPU_UNAVAILABLE);
+            ASSERT_TRUE(hw == NULL);
+        }
+    }
     gdft_gpu_info info;
     ASSERT_EQ(gdft_gpu_get_info(dev, &info), GDFT_GPU_OK);
     ASSERT_EQ(info.backend, GDFT_GPU_BACKEND_NONE);

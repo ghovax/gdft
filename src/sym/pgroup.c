@@ -198,6 +198,7 @@ static const char *const ELEMENT[] = {
 
 const char *gdft_pg_symbol(int z) { return z > 0 && z < (int)(sizeof(ELEMENT) / sizeof(ELEMENT[0])) ? ELEMENT[z] : ""; }
 
+static double pg_species_weight(int z) { return z > 0 ? (double)z : (z < 0 ? (double)(-z) : 1.0); }
 double gdft_pg_mass(int z) { return z > 0 && z < PG_NMASS ? PG_MASS[z] : 0.0; }
 
 int gdft_pg_rotc(int natm, const int *z, const double *xyz, const gdft_blas *bl, double *ghz) {
@@ -531,7 +532,7 @@ static int inertial_frame(const mol_t *m, const gdft_blas *bl, double *rot) {
         return -1;
     }
     for (int a = 0; a < m->natm; a++)
-        w[a] = (double)m->z[a];
+        w[a] = pg_species_weight(m->z[a]);
     double ctr[3], mom[3], axes[9];
     const int status = gdft_chem_iaxes(m->natm, m->xyz, w, bl, ctr, mom, axes);
     gdft_arena_free(mark);
@@ -545,7 +546,7 @@ static int inertial_frame(const mol_t *m, const gdft_blas *bl, double *rot) {
         int first = 0;
         for (int a = 0; a < m->natm; a++) {
             const double along = dot3(m->xyz + 3 * a, dirs[d]);
-            third += (double)m->z[a] * along * along * along;
+            third += pg_species_weight(m->z[a]) * along * along * along;
             if (!first && fabs(along) > m->tol)
                 first = along > 0.0 ? 1 : -1;
         }
@@ -765,9 +766,11 @@ static int sym_dof(const mol_t *m) {
 /* "C2H6" of the atoms marked in take */
 static void formula(const mol_t *m, const char *take, char *out, size_t cap) {
     int cnt[PG_NMASS] = { 0 }, has_c = 0;
-    for (int a = 0; a < m->natm; a++)
-        if (take[a] && m->z[a] < PG_NMASS)
-            cnt[m->z[a]]++, has_c |= m->z[a] == 6;
+    for (int a = 0; a < m->natm; a++) {
+        const int az = m->z[a] < 0 ? -m->z[a] : m->z[a];
+        if (take[a] && az > 0 && az < PG_NMASS)
+            cnt[az]++, has_c |= az == 6;
+    }
     size_t at = 0;
     out[0] = '\0';
     int order[PG_NMASS], n = 0;
@@ -807,8 +810,9 @@ static void axis_text(const mol_t *m, const char *take, char *out, size_t cap) {
     int pair = cnt == 2 && m->z[a] == m->z[b];
     for (int k = 0; k < 3 && pair; k++)
         pair = fabs(m->xyz[3 * a + k] + m->xyz[3 * b + k]) < m->tol;
-    if (pair)
-        snprintf(out, cap, "%s.%s", ELEMENT[m->z[a]], ELEMENT[m->z[a]]);
+    const int az = pair ? (m->z[a] < 0 ? -m->z[a] : m->z[a]) : 0;
+    if (pair && az > 0 && az < PG_NMASS)
+        snprintf(out, cap, "%s.%s", ELEMENT[az], ELEMENT[az]);
     else
         formula(m, take, out, cap);
 }
@@ -912,9 +916,10 @@ int gdft_pg_find(int natm, const int *z, const double *xyz, const gdft_blas *bl,
         m->natm = natm, m->z = z, m->tol = tol, m->xyz = own, m->nums = nums, m->perm = nums + natm;
         double total = 0.0;
         for (int a = 0; a < natm; a++) {
-            total += (double)z[a];
+            const double wa = pg_species_weight(z[a]);
+            total += wa;
             for (int k = 0; k < 3; k++)
-                pg->ctr[k] += (double)z[a] * xyz[3 * a + k];
+                pg->ctr[k] += wa * xyz[3 * a + k];
         }
         for (int k = 0; k < 3; k++)
             pg->ctr[k] /= total;
@@ -1055,7 +1060,7 @@ int gdft_pg_adapt(const gdft_pg *pg, int natm, const int *z, const double *std, 
             double diff = 0.0;
             for (int k = 0; k < 3; k++)
                 diff += fabs((double)(pg->aop[o][k] - 1) * std[3 * a + k]);
-            fixed[a] = diff < 4.0 * tol && z[a] > 0;
+            fixed[a] = diff < 4.0 * tol && z[a] != 0;
         }
         for (int s = 0; s < nsh; s++) {
             if (!fixed[sh_atom[s]])

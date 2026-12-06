@@ -980,10 +980,8 @@ int mp2_select_aux_roles(const gdft_wfn *w, const gdft_dfit **df_jk, const gdft_
 
 static int mp2_gpu_rmp2_e2(int64_t nfit, int64_t o, int64_t v, const double *b_ov, const double *eps_o,
     const double *eps_v, double *e_os, double *e_ss) {
-    if (!gdft_gpu_available(GDFT_GPU_BACKEND_AUTO))
-        return -1;
     gdft_gpu_dev *dev = NULL;
-    if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &dev) != GDFT_GPU_OK || !dev)
+    if (gdft_gpu_init_hw(0, &dev) != GDFT_GPU_OK || !dev)
         return -1;
     const gdft_mark gmark = gdft_arena_mark();
     const size_t n_bov = (size_t)(o * nfit * v);

@@ -33,7 +33,8 @@ typedef struct {
     int64_t *ao_offs, *ao_sh, *sh_atm;
     /* gdft_xcbas storage */
     double *ctrs, *expn, *coeffs, *min_exp;
-    int *zval; /* nuclear charges less the core electrons of the potentials */
+    int *zval;  /* nuclear charges less the core electrons of the potentials; 0 for ghosts */
+    int *sym_z; /* symmetry species key (+z for real atoms, -z for ghost atoms) */
     const gdft_ecp **ecp; /* per atom, null for all electrons */
     int necp; /* atoms with a potential */
     int64_t *atoms, *lmom, *prim0, *nprim, *c0, *nctr, *fn0, *nfn;
@@ -203,18 +204,22 @@ double gdft_smd_radius(int z, double alpha);
 int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess);
 
-/* Return 1 only when molecular point-group symmetry is enabled and unbroken by ghosts, point charges, or e-fields. */
+/* Return 1 when molecular point-group symmetry is enabled and unbroken by external charges or e-fields.
+ * Ghost atoms are handled natively via sym_z (+Z real vs -Z ghost), preserving subgroup symmetry. */
 static inline int gdft_job_sym_ok(const gdft_job *job, int natm) {
     if (!job || job->nosymm || natm <= 1 || job->nchg > 0)
         return 0;
     if (job->efield[0] != 0.0 || job->efield[1] != 0.0 || job->efield[2] != 0.0)
         return 0;
-    if (job->ghost) {
-        for (int a = 0; a < natm; a++)
-            if (job->ghost[a])
-                return 0;
-    }
     return 1;
+}
+
+static inline void gdft_job_sym_z(const gdft_job *job, int natm, int *out_z) {
+    for (int a = 0; a < natm; a++) {
+        const int z = job && job->z ? job->z[a] : 0;
+        const int is_ghost = job && job->ghost && job->ghost[a] != 0;
+        out_z[a] = is_ghost ? (z > 0 ? -z : -1) : z;
+    }
 }
 
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_warm *warm,

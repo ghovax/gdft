@@ -7,10 +7,8 @@
 
 /* N17: GPU BLAS-3 DGEMM(T, N) acceleration for large DF-CC contractions with FP64 CPU fallback. */
 static int cc_gpu_dgemm_tn(int64_t m, int64_t n, int64_t k, const double *a, const double *b, double *c) {
-    if (!gdft_gpu_available(GDFT_GPU_BACKEND_AUTO))
-        return -1;
     gdft_gpu_dev *dev = NULL;
-    if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &dev) != GDFT_GPU_OK || !dev)
+    if (gdft_gpu_init_hw(0, &dev) != GDFT_GPU_OK || !dev)
         return -1;
     const gdft_mark gmark = gdft_arena_mark();
     const size_t na = (size_t)(k * m), nb = (size_t)(k * n), nc = (size_t)(m * n);

@@ -361,7 +361,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const double orth_tol = job->int_basistransform > 0.0 ? job->int_basistransform : 1e-7;
     gdft_soao soao = { 0 };
     if (gdft_job_sym_ok(job, m.natm) && n >= 8 && !job->guess_mix && !job->guess_alter) {
-        gdft_pg_soao_build(m.natm, m.z, m.xyz_f, m.nbas, m.bas, m.ao_offs, n, 0, S_d, &bl, GDFT_PG_TOL, &soao);
+        gdft_pg_soao_build(m.natm, m.sym_z, m.xyz_f, m.nbas, m.bas, m.ao_offs, n, 0, S_d, &bl, GDFT_PG_TOL, &soao);
         if (soao.nirr > 1 && !soao_mat_is_sym(&soao, H_d))
             gdft_pg_soao_free(&soao);
     }
@@ -529,9 +529,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int use_gpu_scf = 0;
     {
         const char *ge = getenv("GDFT_GPU");
-        if (ge && ge[0] != '0' && !carried && !job->ref && dfb && !dctx.pack && !use_cosx && n >= 150 && fs.hyb_lr == 0.0
-            && gdft_gpu_available(GDFT_GPU_BACKEND_AUTO)) {
-            if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gpu_dev) == GDFT_GPU_OK && gpu_dev) {
+        if (ge && ge[0] != '0' && !carried && !job->ref && dfb && !dctx.pack && !use_cosx && n >= 150 && fs.hyb_lr == 0.0) {
+            if (gdft_gpu_init_hw(0, &gpu_dev) == GDFT_GPU_OK && gpu_dev) {
                 if (gdft_gpu_scf_ws_init(gpu_dev, dctx.nfit, n, nel[0] > 0 ? nel[0] : n, dfb, &gpu_ws) == 0)
                     use_gpu_scf = 1;
                 else {

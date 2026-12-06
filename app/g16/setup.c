@@ -924,7 +924,7 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
     }
 
 /* orbitals of the noble-gas core that Gaussian's frozen-core default leaves out for element z */
-static int core_orbs(int z) {
+int g16_core_orbs(int z) {
     static const int last[] = { 2, 10, 18, 36, 54, 86 }, orbs[] = { 0, 1, 5, 9, 18, 27 };
     size_t row = 0;
     while (row + 1 < sizeof(last) / sizeof(last[0]) && z > last[row])
@@ -1264,7 +1264,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         && ((in->func >= GJF_MP2 && in->func <= GJF_SACCI) || (in->func >= GJF_CCSD && in->func <= GJF_CCSDT));
     for (int a = 0; (in->exc || fc_post) && !in->full && a < in->natm; a++) {
         /* a potential has already taken part of the core, or more */
-        const int left = core_orbs(in->z[a]) - in->ncore[a] / 2;
+        const int left = g16_core_orbs(in->z[a]) - in->ncore[a] / 2;
         in->nfrozen += left > 0 ? left : 0;
     }
     if ((in->exc || fc_post) && in->nfrozen >= (nelec - (in->mult - 1)) / 2)

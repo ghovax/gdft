@@ -199,6 +199,24 @@ int gdft_gpu_init(int backend, int device_index, gdft_gpu_dev **out_dev) {
     return GDFT_GPU_OK;
 }
 
+int gdft_gpu_init_hw(int device_index, gdft_gpu_dev **out_dev) {
+    if (!out_dev || device_index < 0)
+        return GDFT_GPU_INVALID;
+    *out_dev = NULL;
+    if (!gdft_gpu_available(GDFT_GPU_BACKEND_AUTO))
+        return GDFT_GPU_UNAVAILABLE;
+    gdft_gpu_dev *dev = NULL;
+    const int rc = gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, device_index, &dev);
+    if (rc != GDFT_GPU_OK || !dev)
+        return rc != GDFT_GPU_OK ? rc : GDFT_GPU_UNAVAILABLE;
+    if (dev->ops->backend_id == GDFT_GPU_BACKEND_NONE) {
+        gdft_gpu_shutdown(dev);
+        return GDFT_GPU_UNAVAILABLE;
+    }
+    *out_dev = dev;
+    return GDFT_GPU_OK;
+}
+
 void gdft_gpu_shutdown(gdft_gpu_dev *dev) {
     if (!dev)
         return;

@@ -19,7 +19,7 @@ typedef struct {
 
 static int sample(const gdft_mol *m, const gdft_blas *bl, int nthreads, samp_t *s) {
     memset(s, 0, sizeof(*s));
-    if (gdft_pg_find(m->natm, m->z, m->xyz_f, bl, GDFT_PG_TOL, &s->pg))
+    if (gdft_pg_find(m->natm, m->sym_z ? m->sym_z : m->z, m->xyz_f, bl, GDFT_PG_TOL, &s->pg))
         return -1;
     /* non-abelian groups need their full character tables, which are not available */
     s->nirr = s->pg.nop == s->pg.nabel ? gdft_pg_irreps(&s->pg, s->names, s->chi) : 0;

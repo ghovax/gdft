@@ -22,6 +22,7 @@ int g16_oniom_run(const gjf_job *in, const gdft_job *job, gdft_work work, int op
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap);
 /* Gaussian name of a method with its spin prefix, such as RB3LYP or UHF */
 const char *g16_func_name(gjf_func id);
+int g16_core_orbs(int z);
 const char *g16_method(gjf_func id, int unres);
 const char *g16_method_job(const gjf_job *in, int unres);
 
