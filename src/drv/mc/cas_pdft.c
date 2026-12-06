@@ -1,4 +1,4 @@
-/* F04: Multiconfiguration Pair-Density Functional Theory (MC-PDFT: tPBE / ftPBE)
+/* Multiconfiguration Pair-Density Functional Theory (MC-PDFT: tPBE / ftPBE)
  * and Extended Multi-State CASPT2 (XMS-CASPT2) with Analytic Nuclear Gradients. */
 #include "../priv.h"
 #include "gdft/gdft_arena.h"

@@ -1,4 +1,4 @@
-/* F19: Exact O(N_modes^3) Time-Dependent Correlation-Function Vibronic Spectra (TD-FC / TD-HT)
+/* Exact O(N_modes^3) Time-Dependent Correlation-Function Vibronic Spectra (TD-FC / TD-HT)
  * for Absorption, Fluorescence Emission, ECD, and CPL at arbitrary temperature T. */
 #include "gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"

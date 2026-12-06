@@ -1677,7 +1677,7 @@ void gdft_int3c2e_pcm4(double *out0, double *out1, double *out2, double *out3, c
 #endif
 }
 
-/* Native AVX-512 / ARM64 NEON batch Boys F0(T) + Gaussian prefactor exp(-a*r^2) for 3c2e primitives (N18). */
+/* Native AVX-512 / ARM64 NEON batch Boys F0(T) + Gaussian prefactor exp(-a*r^2) for 3c2e primitives. */
 void gdft_cint3c_boys_simd(int64_t n, const double *restrict T, const double *restrict arg_exp,
     double *restrict f0_out, double *restrict exp_out) {
     if (T && f0_out && n > 0)
@@ -1686,7 +1686,7 @@ void gdft_cint3c_boys_simd(int64_t n, const double *restrict T, const double *re
         gdft_vexp_d(n, arg_exp, exp_out);
 }
 
-/* Direct AVX-512 / ARM64 NEON vectorized primitive contraction FMA microkernel (N18). */
+/* Direct AVX-512 / ARM64 NEON vectorized primitive contraction FMA microkernel. */
 void gdft_cint3c_fma_simd(int64_t n, double a, const double *restrict x, double *restrict y) {
     int64_t i = 0;
 #if defined(__AVX512F__)
@@ -1708,7 +1708,7 @@ void gdft_cint3c_fma_simd(int64_t n, double a, const double *restrict x, double 
         y[i] += a * x[i];
 }
 
-/* F14: Batched SIMD Gauss-Rys quadrature (Stieltjes + implicit QL) and fused 2D Rys VRR/HRR 3c2e kernel. */
+/* Batched SIMD Gauss-Rys quadrature (Stieltjes + implicit QL) and fused 2D Rys VRR/HRR 3c2e kernel. */
 #include "../../include/gdft/gdft_hmat.h"
 #ifdef _OPENMP
 #include <omp.h>

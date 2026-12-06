@@ -1,4 +1,4 @@
-/* F23: Ring-Polymer Instanton (RP-Instanton) Quantum Tunneling Rates & Splittings
+/* Ring-Polymer Instanton (RP-Instanton) Quantum Tunneling Rates & Splittings
  * (Richardson, JCP 144, 114106, 2016; Int. Rev. Phys. Chem. 37, 171, 2018). */
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"

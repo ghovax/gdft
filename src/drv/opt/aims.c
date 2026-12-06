@@ -1,4 +1,4 @@
-/* F21: Ab Initio Multiple Spawning (AIMS, Ben-Nun & Martinez, Adv. Chem. Phys. 121, 439, 2002)
+/* Ab Initio Multiple Spawning (AIMS, Ben-Nun & Martinez, Adv. Chem. Phys. 121, 439, 2002)
  * with adaptive frozen-Gaussian Trajectory Basis Functions (TBFs) and exact TDSE propagation. */
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"

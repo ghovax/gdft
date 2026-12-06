@@ -1,4 +1,4 @@
-/* Linear-scaling AO-basis idempotent density-matrix CPHF/CPKS (D-CPSCF) solver (N25/L11).
+/* Linear-scaling AO-basis idempotent density-matrix CPHF/CPKS (D-CPSCF) solver.
  * Solves for the perturbed AO density matrix D^(x) = P D^(x) (I-P) + (I-P) D^(x) P - P S^(x) P
  * directly in the orthogonalized / BCSR AO tangent space via preconditioned conjugate gradients
  * with exact 2-electron response G[D^(x)]. */

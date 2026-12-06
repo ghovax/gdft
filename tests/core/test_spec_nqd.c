@@ -1,7 +1,7 @@
-/* Comprehensive V4 Track 3 verification suite (F17-F24):
- * F17 CVS-TDDFT (XAS/XPS/RIXS), F18 VSCF/VMP2/VCI, F19 TD-FC/TD-HT Vibronic Spectra,
- * F20 EPR g-Tensor / D-Tensor ZFS / Faraday MCD, F21 MASH & AIMS, F22 NEO-DFT/MP2 + Analytic Grad,
- * F23 RP-Instanton vs Exact Eckart Barrier, F24 Geodesic Interpolation, Sella TS, & WT-MetaD. */
+/* Comprehensive spectroscopy and nonadiabatic quantum dynamics verification suite:
+ * CVS-TDDFT (XAS/XPS/RIXS), VSCF/VMP2/VCI, TD-FC/TD-HT Vibronic Spectra,
+ * EPR g-Tensor / D-Tensor ZFS / Faraday MCD, MASH & AIMS, NEO-DFT/MP2 + Analytic Grad,
+ * RP-Instanton vs Exact Eckart Barrier, Geodesic Interpolation, Sella TS, & WT-MetaD. */
 #include "g16.h"
 #include "gdft.h"
 #include "gdft/gdft_resp.h"
@@ -34,7 +34,7 @@ static void free_job(g16_func *fn) {
         g16_func_close(fn);
 }
 
-/* 1. F17: Core-Valence Separation (CVS-TDDFT / CVS-TDA) XAS, XPS, & Kramers-Heisenberg RIXS. */
+/* 1. Core-Valence Separation (CVS-TDDFT / CVS-TDA) XAS, XPS, & Kramers-Heisenberg RIXS. */
 static void t_f17_cvs_xas_xps_rixs(void) {
     static const char H2O[] = "#p hf/sto-3g nosymm\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n\n";
     gjf_job jin = { 0 };
@@ -53,7 +53,7 @@ static void t_f17_cvs_xas_xps_rixs(void) {
     const double e1_ev = r_tda.exc_e[0] * _HA_TO_EV;
     const double e2_ev = r_tda.exc_e[1] * _HA_TO_EV;
     const double xps_ev = r_tda.xps_ip[0] * _HA_TO_EV;
-    printf("  [F17 CVS-TDA]  O 1s XAS: %.4f eV (f=%.4f), %.4f eV (f=%.4f)  XPS=%.2f eV\n",
+    printf("  [CVS-TDA]  O 1s XAS: %.4f eV (f=%.4f), %.4f eV (f=%.4f)  XPS=%.2f eV\n",
         e1_ev, r_tda.osc[0], e2_ev, r_tda.osc[1], xps_ev);
     /* O 1s K-edge XAS in H2O/STO-3G lies around 550-565 eV. */
     ASSERT_TRUE(e1_ev > 530.0 && e1_ev < 580.0);
@@ -86,7 +86,7 @@ static void t_f17_cvs_xas_xps_rixs(void) {
     gdft_cvs_res r_rel = { 0 };
     ASSERT_EQ(gdft_cvs_tddft_run(&job, &cfg_rel, &r_rel), 0);
     const double shift_ev = r_rel.rel_shift * _HA_TO_EV;
-    printf("  [F17 RelShift] O 1s X2C-SF shift = +%.4f eV\n", shift_ev);
+    printf("  [RelShift] O 1s X2C-SF shift = +%.4f eV\n", shift_ev);
     ASSERT_TRUE(shift_ev > 0.1 && shift_ev < 2.0);
     ASSERT_NEAR((r_rel.exc_e[0] - r_tda.exc_e[0]) * _HA_TO_EV, shift_ev, 1e-8);
     gdft_cvs_res_free(&r_rel);
@@ -104,7 +104,7 @@ static void t_f17_cvs_xas_xps_rixs(void) {
     free_job(fn);
 }
 
-/* 2. F18: Variational Anharmonic VSCF / VMP2 / VCI vs Exact 1D Morse & Coupled 2D Quartic Benchmarks. */
+/* 2. Variational Anharmonic VSCF / VMP2 / VCI vs Exact 1D Morse & Coupled 2D Quartic Benchmarks. */
 typedef struct {
     double de;
     double a;
@@ -143,7 +143,7 @@ static void t_f18_vscf_vmp2_vci(void) {
     ASSERT_EQ(gdft_vscf_vci_run(&cfg1, pes_morse_1d, &mc, &res1), 0);
     const double err_cm = fabs(res1.fund_vci[0] - exact_nu01_cm);
     const double err_zpe_cm = fabs(res1.zpe_vci - exact_zpe) * _HA_TO_CM;
-    printf("  [F18 Morse 1D] nu01=%.4f cm^-1 (exact %.4f, err=%.5f cm^-1)  ZPE err=%.5f cm^-1\n",
+    printf("  [Morse 1D] nu01=%.4f cm^-1 (exact %.4f, err=%.5f cm^-1)  ZPE err=%.5f cm^-1\n",
         res1.fund_vci[0], exact_nu01_cm, err_cm, err_zpe_cm);
     ASSERT_TRUE(err_cm < 0.5);
     ASSERT_TRUE(err_zpe_cm < 0.5);
@@ -155,7 +155,7 @@ static void t_f18_vscf_vmp2_vci(void) {
         .n_states = 5, .mr_order = 2, .max_iter = 60, .nthreads = 2, .tol = 1e-11, .omega = w2 };
     gdft_vscf_res res2 = { 0 };
     ASSERT_EQ(gdft_vscf_vci_run(&cfg2, pes_coupled_2d, NULL, &res2), 0);
-    printf("  [F18 2D VCI]   ZPE: harm=%.6f VSCF=%.6f VMP2=%.6f VCI=%.6f  nu_vci=(%.2f, %.2f) cm^-1\n",
+    printf("  [2D VCI]   ZPE: harm=%.6f VSCF=%.6f VMP2=%.6f VCI=%.6f  nu_vci=(%.2f, %.2f) cm^-1\n",
         res2.zpe_harm, res2.zpe_vscf, res2.zpe_vmp2, res2.zpe_vci, res2.fund_vci[0], res2.fund_vci[1]);
     ASSERT_TRUE(res2.zpe_vci <= res2.zpe_vscf + 1e-12);
     ASSERT_TRUE(res2.zpe_vmp2 <= res2.zpe_vscf + 1e-12);
@@ -164,7 +164,7 @@ static void t_f18_vscf_vmp2_vci(void) {
     gdft_vscf_res_free(&res2);
 }
 
-/* 3. F19: Exact O(N^3) Time-Dependent Correlation-Function Vibronic Spectra (TD-FC / TD-HT). */
+/* 3. Exact O(N^3) Time-Dependent Correlation-Function Vibronic Spectra (TD-FC / TD-HT). */
 static void t_f19_vibronic_td_fc_ht(void) {
     /* 2D displaced harmonic oscillator with exact analytical 0-0 FC factor exp(-(S1+S2)) and sum rule |mu_0|^2. */
     const double wi[2] = { 0.005, 0.008 };
@@ -185,7 +185,7 @@ static void t_f19_vibronic_td_fc_ht(void) {
     const double m0_exact = 1.2 * 1.2;
     const double m0_err = fabs(res.moment_0 - m0_exact);
     const double m1_exact = e00 + S1 * wf[0] + S2 * wf[1];
-    printf("  [F19 TD-FC]    FC_00=%.12f (exact %.12f, err=%.2e)  M0=%.6f (exact %.6f)  M1=%.6f (exact %.6f)\n",
+    printf("  [TD-FC]    FC_00=%.12f (exact %.12f, err=%.2e)  M0=%.6f (exact %.6f)  M1=%.6f (exact %.6f)\n",
         res.fc_00, fc00_exact, fc_err, res.moment_0, m0_exact, res.moment_1, m1_exact);
     ASSERT_TRUE(fc_err < 1e-10);
     ASSERT_TRUE(m0_err < 1e-3);
@@ -211,7 +211,7 @@ static void t_f19_vibronic_td_fc_ht(void) {
     gdft_vibronic_res_free(&res_ht);
 }
 
-/* 4. F20: Relativistic EPR g-Tensor, D-Tensor ZFS, & Faraday MCD. */
+/* 4. Relativistic EPR g-Tensor, D-Tensor ZFS, & Faraday MCD. */
 static void t_f20_epr_gtensor_zfs_mcd(void) {
     /* OH radical doublet (0 2): coupled-perturbed g-tensor (RMC + GC + OZ/SOC). */
     static const char OH[] = "#p uhf/sto-3g nosymm\n\noh\n\n0 2\nO 0 0 0\nH 0 0 0.97\n\n";
@@ -221,7 +221,7 @@ static void t_f20_epr_gtensor_zfs_mcd(void) {
     ASSERT_EQ(make_job(OH, &jin, &fn, &job, 2), 0);
     gdft_epr_gtensor_res gres = { 0 };
     ASSERT_EQ(gdft_epr_gtensor_run(&job, &gres), 0);
-    printf("  [F20 g-Tensor] OH dg_ppm = (%.1f, %.1f, %.1f)  dg_iso = %.1f ppm  RMC=%.1f ppm\n",
+    printf("  [g-Tensor] OH dg_ppm = (%.1f, %.1f, %.1f)  dg_iso = %.1f ppm  RMC=%.1f ppm\n",
         gres.dg_ppm[0], gres.dg_ppm[1], gres.dg_ppm[2], gres.dg_iso_ppm, gres.g_rmc[0] * 1e6);
     ASSERT_TRUE(isfinite(gres.dg_iso_ppm));
     ASSERT_TRUE(gres.g_rmc[0] < 0.0); /* Relativistic mass correction is strictly negative */
@@ -237,7 +237,7 @@ static void t_f20_epr_gtensor_zfs_mcd(void) {
     gdft_epr_zfs_res zres = { 0 };
     ASSERT_EQ(gdft_epr_zfs_run(&job, 1, &zres), 0);
     const double tr_d = zres.d_tot[0] + zres.d_tot[4] + zres.d_tot[8];
-    printf("  [F20 ZFS]      O2 triplet D = %.4f cm^-1  E = %.4f cm^-1  |E/D| = %.4f\n",
+    printf("  [ZFS]      O2 triplet D = %.4f cm^-1  E = %.4f cm^-1  |E/D| = %.4f\n",
         zres.D_cm, zres.E_cm, zres.e_over_d);
     ASSERT_TRUE(isfinite(zres.D_cm) && fabs(zres.D_cm) > 1e-4);
     ASSERT_NEAR(tr_d, 0.0, 1e-10);
@@ -253,7 +253,7 @@ static void t_f20_epr_gtensor_zfs_mcd(void) {
     gdft_mcd_res mres = { 0 };
     ASSERT_EQ(gdft_mcd_run(&job, 3, 0, &mres), 0);
     ASSERT_EQ(mres.nstates, 3);
-    printf("  [F20 MCD]      H2O S1=%.3f eV  B1=%.4f  S2=%.3f eV  B2=%.4f\n",
+    printf("  [MCD]      H2O S1=%.3f eV  B1=%.4f  S2=%.3f eV  B2=%.4f\n",
         mres.exc_e[0] * _HA_TO_EV, mres.B_term[0], mres.exc_e[1] * _HA_TO_EV, mres.B_term[1]);
     ASSERT_TRUE(isfinite(mres.B_term[0]) && isfinite(mres.B_term[1]));
     ASSERT_NEAR(mres.C_term[0], 0.0, 1e-14);
@@ -261,7 +261,7 @@ static void t_f20_epr_gtensor_zfs_mcd(void) {
     free_job(fn);
 }
 
-/* 5. F21: MASH (Mannouch & Richardson 2023) & AIMS on Tully Model 1 (Single Avoided Crossing). */
+/* 5. MASH (Mannouch & Richardson 2023) & AIMS on Tully Model 1 (Single Avoided Crossing). */
 static int pes_tully1(int dof, int nstates, const double *x_in, double *e, double *grad, double *nacv, void *ctx) {
     (void)dof;
     (void)nstates;
@@ -310,7 +310,7 @@ static void t_f21_mash_aims_tully(void) {
         .n_traj = 64, .nthreads = 2, .seed = 12345, .dt = 1.0, .mass = mass, .x0 = x0, .v0 = v_hi };
     gdft_mash_res mres = { 0 };
     ASSERT_EQ(gdft_mash_run(&mcfg, pes_tully1, NULL, &mres), 0);
-    printf("  [F21 MASH p=20] P_trans(0)=%.3f  P_trans(1)=%.3f  hops=%d  max_edrift=%.2e Ha\n",
+    printf("  [MASH p=20] P_trans(0)=%.3f  P_trans(1)=%.3f  hops=%d  max_edrift=%.2e Ha\n",
         mres.trans_prob[0], mres.trans_prob[1], mres.total_hops, mres.max_edrift);
     ASSERT_NEAR(mres.pop_final[0] + mres.pop_final[1], 1.0, 1e-12);
     ASSERT_TRUE(mres.max_edrift < 1e-4);
@@ -326,7 +326,7 @@ static void t_f21_mash_aims_tully(void) {
         .mass = mass, .alpha = alpha, .x0 = x0, .p0 = p0 };
     gdft_aims_res ares = { 0 };
     ASSERT_EQ(gdft_aims_run(&acfg, pes_tully1, NULL, &ares), 0);
-    printf("  [F21 AIMS p=20] TBFs=%d  spawns=%d  norm=%.6f  pop=(%.3f, %.3f)\n",
+    printf("  [AIMS p=20] TBFs=%d  spawns=%d  norm=%.6f  pop=(%.3f, %.3f)\n",
         ares.n_tbf_final, ares.n_spawns, ares.norm_final, ares.pop_final[0], ares.pop_final[1]);
     ASSERT_TRUE(ares.n_spawns >= 1 && ares.n_tbf_final >= 2);
     ASSERT_NEAR(ares.norm_final, 1.0, 5e-2);
@@ -334,7 +334,7 @@ static void t_f21_mash_aims_tully(void) {
     gdft_aims_res_free(&ares);
 }
 
-/* 6. F22: Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT) + Analytic Grad (< 1e-7 Ha/bohr). */
+/* 6. Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT) + Analytic Grad (< 1e-7 Ha/bohr). */
 static void t_f22_neo_dft_mp2_grad(void) {
     static const char HF_GJF[] = "#p hf/sto-3g nosymm\n\nhf\n\n0 1\nF 0 0 0\nH 0 0 0.92\n\n";
     gjf_job jin = { 0 };
@@ -380,7 +380,7 @@ static void t_f22_neo_dft_mp2_grad(void) {
         gdft_neo_res_free(&rp);
         gdft_neo_res_free(&rm);
     }
-    printf("  [F22 NEO-HF]   E=%.8f Ha  T_p=%.5f  MP2_ep=%.5f  max|g_an-g_fd|=%.2e Ha/bohr\n",
+    printf("  [NEO-HF]   E=%.8f Ha  T_p=%.5f  MP2_ep=%.5f  max|g_an-g_fd|=%.2e Ha/bohr\n",
         res.e_neo, res.p_kin, res.e_mp2_ep, max_err_hf);
     ASSERT_TRUE(max_err_hf < 1e-7);
     gdft_neo_res_free(&res);
@@ -412,7 +412,7 @@ static void t_f22_neo_dft_mp2_grad(void) {
         gdft_neo_res_free(&rp);
         gdft_neo_res_free(&rm);
     }
-    printf("  [F22 NEO-EPC]  E=%.8f Ha  E_epc=%.6f  max|g_an-g_fd|=%.2e Ha/bohr\n",
+    printf("  [NEO-EPC]  E=%.8f Ha  E_epc=%.6f  max|g_an-g_fd|=%.2e Ha/bohr\n",
         res_epc.e_neo, res_epc.e_epc, max_err_epc);
     ASSERT_TRUE(max_err_epc < 1e-7);
     gdft_neo_res_free(&res_epc);
@@ -420,7 +420,7 @@ static void t_f22_neo_dft_mp2_grad(void) {
     free_job(fn);
 }
 
-/* 7. F23: Ring-Polymer Instanton (RP-Instanton) vs Exact 1D Symmetric Eckart Barrier. */
+/* 7. Ring-Polymer Instanton (RP-Instanton) vs Exact 1D Symmetric Eckart Barrier. */
 typedef struct {
     double v0;
     double a;
@@ -459,7 +459,7 @@ static void t_f23_rp_instanton_eckart(void) {
     gdft_inst_res res = { 0 };
     ASSERT_EQ(gdft_instanton_run(&cfg, pes_eckart_1d, &ec, &res), 0);
     const double s_rel_err = fabs(res.action_s - s_exact) / s_exact;
-    printf("  [F23 Eckart]   T_c=%.1f K  T=%.1f K  S_inst=%.6f (exact %.6f, rel_err=%.4f%%)  kappa=%.2f\n",
+    printf("  [Eckart]   T_c=%.1f K  T=%.1f K  S_inst=%.6f (exact %.6f, rel_err=%.4f%%)  kappa=%.2f\n",
         res.t_cross_k, temp_k, res.action_s, s_exact, 100.0 * s_rel_err, res.kappa_tun);
     ASSERT_EQ(res.converged, 1);
     ASSERT_NEAR(res.t_cross_k, t_cross_exact, 1e-6);
@@ -469,7 +469,7 @@ static void t_f23_rp_instanton_eckart(void) {
     gdft_inst_res_free(&res);
 }
 
-/* 8. F24: Geodesic Path Interpolation, Sella Saddle-Point Optimizer, & Well-Tempered Metadynamics. */
+/* 8. Geodesic Path Interpolation, Sella Saddle-Point Optimizer, & Well-Tempered Metadynamics. */
 static int pes_2d_saddle(int dof, const double *x, double *e, double *g, void *ctx) {
     (void)dof;
     (void)ctx;
@@ -530,7 +530,7 @@ static void t_f24_geodesic_sella_wtmetad(void) {
             if (rl < min_r_lin)
                 min_r_lin = rl;
         }
-    printf("  [F24 Geodesic] HCN->CNH midpoint min_r: linear=%.3f bohr -> geodesic=%.3f bohr\n", min_r_lin, min_r_geo);
+    printf("  [Geodesic] HCN->CNH midpoint min_r: linear=%.3f bohr -> geodesic=%.3f bohr\n", min_r_lin, min_r_geo);
     ASSERT_TRUE(min_r_geo > min_r_lin + 0.1);
     free(path);
 
@@ -540,7 +540,7 @@ static void t_f24_geodesic_sella_wtmetad(void) {
         .tol_gmax = 1e-7, .tol_grms = 1e-7, .trust_r = 0.2, .fd_step = 1e-4 };
     gdft_sella_res sres = { 0 };
     ASSERT_EQ(gdft_opt_sella_pes(&scfg, pes_2d_saddle, NULL, x_ts, &sres), 0);
-    printf("  [F24 Sella]    conv=%d  iters=%d  x=(%.6f, %.6f)  eigs=(%.4f, %.4f)  gmax=%.2e\n",
+    printf("  [Sella]    conv=%d  iters=%d  x=(%.6f, %.6f)  eigs=(%.4f, %.4f)  gmax=%.2e\n",
         sres.converged, sres.iters, x_ts[0], x_ts[1], sres.min_eig, sres.sec_eig, sres.gmax_final);
     ASSERT_EQ(sres.converged, 1);
     ASSERT_NEAR(x_ts[0], 0.0, 1e-5);
@@ -558,7 +558,7 @@ static void t_f24_geodesic_sella_wtmetad(void) {
     ASSERT_EQ(gdft_wtmetad_run(&wcfg, pes_1d_dw, NULL, cv_1d_x, NULL, &wres), 0);
     const double s_probe[1] = { -1.0 };
     const double fes_min = gdft_wtmetad_eval_fes(&wcfg, &wres, s_probe);
-    printf("  [F24 WT-MetaD] hills=%d  w_0=%.6f -> w_last=%.6f  FES(-1)=%.6f Ha\n",
+    printf("  [WT-MetaD] hills=%d  w_0=%.6f -> w_last=%.6f  FES(-1)=%.6f Ha\n",
         wres.n_hills, wres.hill_heights[0], wres.hill_heights[wres.n_hills - 1], fes_min);
     ASSERT_TRUE(wres.n_hills >= 15);
     ASSERT_TRUE(wres.hill_heights[wres.n_hills - 1] < wres.hill_heights[0]); /* Well-tempered height decay */

@@ -485,7 +485,7 @@ double gdft_df_res_diag(const double *facs, int64_t nfit, int64_t n, const doubl
     return max_res;
 }
 
-/* Attenuated short-range Coulomb metric M_PQ(omega) = (P|erfc(omega*r12)/r12|Q) factorization (N02/L07). */
+/* Attenuated short-range Coulomb metric M_PQ(omega) = (P|erfc(omega*r12)/r12|Q) factorization. */
 int gdft_metfac_atten_init(const void *blas, int64_t nfit, double omega, const double *metric_sr,
     double tol, gdft_metfac *out) {
     GDFT_SPAN_FN("metric");
@@ -498,7 +498,7 @@ int gdft_metfac_atten_init(const void *blas, int64_t nfit, double omega, const d
 }
 
 /* Residual-driven 2-step Cholesky enrichment: identifies AO pairs where exact diagonal ERI minus
- * DF approximation exceeds tol, ready for gdft_cd_twostep auxiliary enrichment (N02). */
+ * DF approximation exceeds tol, ready for gdft_cd_twostep auxiliary enrichment. */
 int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb, const double *diag_eri,
     double tol, int64_t *n_enriched_out, int64_t *piv_out) {
     GDFT_SPAN_FN("metric");
@@ -525,7 +525,7 @@ int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb,
     return 0;
 }
 
-/* F14: 2-step pivoted Cholesky residual enrichment driving DF/MR integral error below tol (< 1e-6 Ha). */
+/* 2-step pivoted Cholesky residual enrichment driving DF/MR integral error below tol (< 1e-6 Ha). */
 #include "../../include/gdft/gdft_hmat.h"
 
 int gdft_cd_twostep_enrich(const gdft_blas *blas, int64_t n, int64_t nfit, const double *restrict dfb,

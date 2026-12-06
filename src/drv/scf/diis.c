@@ -326,7 +326,7 @@ void scf_ediis_d(int cnt, int64_t nf, double *const *fs, double *const *ds, cons
 
 /* Standard spherical/Cartesian GTO normalization factor used by libcint PTR_COEFF. */
 
-/* Linear-scaling BCSR commutator error E = F*D*S - S*D*F for DIIS (L25). */
+/* Linear-scaling BCSR commutator error E = F*D*S - S*D*F for DIIS. */
 int scf_diis_err_bcsr(const gdft_blas *bl, int64_t n, const double *F, const double *D, const double *S,
     double tau_blk, double *E_out, int nthreads) {
     if (!bl || !F || !D || !S || !E_out || n <= 0)

@@ -1,4 +1,4 @@
-/* V4 Analytic Frequency/Hessian optimization & accuracy verification suite.
+/* Analytic Frequency/Hessian optimization & accuracy verification suite.
  * Covers Abelian symmetry parity, Two-Grid CPKS, large/diffuse basis sets (def2-TZVP, aug-cc-pVTZ),
  * DF-MP2 & double-hybrid B2PLYP finite-difference gradient oracle (< 0.03 cm^-1 RMS), and PCM. */
 #include "g16.h"

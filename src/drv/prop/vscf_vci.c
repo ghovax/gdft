@@ -1,4 +1,4 @@
-/* F18: Variational Anharmonic Vibrations: Gauss-Hermite DVR VSCF / VMP2 / VCI
+/* Variational Anharmonic Vibrations: Gauss-Hermite DVR VSCF / VMP2 / VCI
  * with 1-mode, 2-mode, and 3-mode nMR potential energy surfaces. */
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "../priv.h"

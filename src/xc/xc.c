@@ -3309,7 +3309,7 @@ static void rvv10_fft3d(int64_t Nx, int64_t Ny, int64_t Nz, double *restrict re,
         }
 }
 
-/* Real 3D Box FFT Roman-Perez-Soler / Sabatini rVV10 nonlocal correlation O(N_q^2 N_fft log N_fft) (N06/L09). */
+/* Real 3D Box FFT Roman-Perez-Soler / Sabatini rVV10 nonlocal correlation O(N_q^2 N_fft log N_fft). */
 double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, const double *restrict omega,
     const double *restrict kappa, int64_t n, int nthreads) {
     GDFT_SPAN_FN("xc");
@@ -3448,7 +3448,7 @@ double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, 
     return 0.5 * e_nl;
 }
 
-/* Direct AVX-512 / ARM64 NEON vectorized XC grid-point radial exp + FMA accumulation (N18). */
+/* Direct AVX-512 / ARM64 NEON vectorized XC grid-point radial exp + FMA accumulation. */
 void gdft_xc_rad_simd(int64_t n, double alpha, const double *restrict r2, double coeff, double *restrict out) {
     int64_t i = 0;
     const gdft_mark mk = gdft_arena_mark();

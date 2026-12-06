@@ -278,7 +278,7 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
     double *e_tot_out, double *e_corr_out);
 #endif
 
-/* V4 Periodic k-Point DF-MP2, k-dRPA, and k-G0W0/BSE with Analytic G=0 Head/Wing (F28). */
+/* Periodic k-Point DF-MP2, k-dRPA, and k-G0W0/BSE with Analytic G=0 Head/Wing. */
 typedef struct {
     int nk[3];    /* Monkhorst-Pack k-mesh dimensions (default {1,1,1}) */
     int n_omega;  /* imaginary frequency quadrature points (default 16) */

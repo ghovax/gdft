@@ -1,4 +1,4 @@
-/* Comprehensive PySCF-oracle & FD verification suite for V2/V3 post-HF breakthroughs (in-memory only). */
+/* Comprehensive PySCF-oracle & FD verification suite for post-HF solvers (in-memory only). */
 #include "drv_test.h"
 #include "../../src/drv/priv.h"
 #include "../../src/drv/mp2/priv.h"

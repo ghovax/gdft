@@ -1,5 +1,5 @@
-"""V4 Track 4 Python FFI tests: AD-DFT gradcheck over zero-copy DLPack (F29),
-Delta-ML Active Learning via C11 gdft_api_batch_run (F31), and PySCF oracle parity."""
+"""Python FFI tests: AD-DFT gradcheck over zero-copy DLPack,
+Delta-ML Active Learning via C11 gdft_api_batch_run, and PySCF oracle parity."""
 
 from __future__ import annotations
 

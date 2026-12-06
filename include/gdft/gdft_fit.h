@@ -80,11 +80,11 @@ int gdft_cd_twostep(const double *mat, int64_t n, double tau, int64_t max_piv, i
 double gdft_df_res_diag(const double *facs, int64_t nfit, int64_t n, const double *eri_diag, double *res_diag, int64_t nthreads);
 
 
-/* Attenuated short-range Coulomb metric erfc(omega * r) / r factorization for LDF-RI (N02/L07). */
+/* Attenuated short-range Coulomb metric erfc(omega * r) / r factorization for LDF-RI. */
 int gdft_metfac_atten_init(const void *blas, int64_t nfit, double omega, const double *metric_sr,
     double tol, gdft_metfac *out);
 
-/* Residual-driven 2-step Cholesky enrichment wrapper calling gdft_cd_twostep (N02). */
+/* Residual-driven 2-step Cholesky enrichment wrapper calling gdft_cd_twostep. */
 int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb, const double *diag_eri,
     double tol, int64_t *n_enriched_out, int64_t *piv_out);
 

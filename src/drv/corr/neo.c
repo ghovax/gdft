@@ -1,4 +1,4 @@
-/* F22: Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT)
+/* Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT)
  * with exact libcint electron-proton integrals and exact analytic nuclear gradients (< 1e-7 Ha/bohr). */
 #include "gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
@@ -390,7 +390,7 @@ void gdft_neo_res_free(gdft_neo_res *res) {
     memset(res, 0, sizeof(*res));
 }
 
-/* F22: Simultaneous Electronic + Quantum-Proton NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT + Analytic Gradient. */
+/* Simultaneous Electronic + Quantum-Proton NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT + Analytic Gradient. */
 int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out) {
     if (!job || !cfg || !out || !job->bl || !job->ci || !job->ci->ovlp || !job->ci->kin || !job->ci->nuc
         || !job->ci->eri || cfg->n_qprot <= 0 || !cfg->qprot_idx)

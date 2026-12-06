@@ -1,7 +1,7 @@
-/* Comprehensive in-memory verification & empirical scaling proof for V4 Track 2 (F09-F16, F33):
- * OpenMP invariance (F09), H2/HSS O(N) (F10), QTT O(log N) (F11), ef-sDFT/sGW/XTrace sub-linear (F12),
- * FEAST interior-window O(1) (F13), Fused SIMD Rys + 2-step CD (F14), Persistent GPU Graphs (F15),
- * Lock-Free NUMA Slab Pool (F16), and Delta-Geometry O(1) active-region updates (F33). */
+/* Comprehensive in-memory verification & empirical scaling proof for HPC & sub-linear linear algebra:
+ * OpenMP invariance, H2/HSS O(N), QTT O(log N), ef-sDFT/sGW/XTrace sub-linear,
+ * FEAST interior-window O(1), Fused SIMD Rys + 2-step CD, Persistent GPU Graphs,
+ * Lock-Free NUMA Slab Pool, and Delta-Geometry O(1) active-region updates. */
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_bcsr.h"
 #include "gdft/gdft_gpu.h"
@@ -41,7 +41,7 @@ static double fit_log_slope(int n, const double *x, const double *y) {
     return fabs(den) > 1e-15 ? (((double)n * sxy - sx * sy) / den) : 0.0;
 }
 
-/* F09: Verify OpenMP thread-count invariance and parallel speedup on PEXSI and OMM. */
+/* Verify OpenMP thread-count invariance and parallel speedup on PEXSI and OMM. */
 static void t_f09_omp_invariance(const gdft_blas *bl) {
     const int64_t n = 36, nocc = 12;
     const gdft_mark mk = gdft_arena_mark();
@@ -78,7 +78,7 @@ static void t_f09_omp_invariance(const gdft_blas *bl) {
         if (d > max_diff)
             max_diff = d;
     }
-    printf("  [F09] PEXSI OMP invariance: max|P1-P4|=%.3e, t1=%.3fms, t4=%.3fms (speedup=%.2fx)\n",
+    printf("  [OMP] PEXSI OMP invariance: max|P1-P4|=%.3e, t1=%.3fms, t4=%.3fms (speedup=%.2fx)\n",
         max_diff, dt1 * 1e3, dt4 * 1e3, dt4 > 0.0 ? dt1 / dt4 : 1.0);
     CHECK(max_diff < 1e-12);
     CHECK(fabs(mu1 - mu4) < 1e-12);
@@ -102,7 +102,7 @@ static void t_f09_omp_invariance(const gdft_blas *bl) {
     gdft_arena_free(mk);
 }
 
-/* F10: H2/HSS matrix accuracy (< 1e-9), solve, inv_sqrt, and O(N) memory & time scaling. */
+/* H2/HSS matrix accuracy (< 1e-9), solve, inv_sqrt, and O(N) memory & time scaling. */
 typedef struct {
     const double *coords3;
     double diag_shift;
@@ -165,7 +165,7 @@ static void t_f10_hmat_scaling(void) {
                 ref2 += ref * ref;
             }
             const double rel_mv = sqrt(err2 / ref2);
-            printf("  [F10] H2 matvec N=256 rel_err=%.3e (rank_max=%lld, near=%lld, far=%lld)\n",
+            printf("  [H2] matvec N=256 rel_err=%.3e (rank_max=%lld, near=%lld, far=%lld)\n",
                 rel_mv, (long long)st.max_rank_used, (long long)st.n_near_blocks, (long long)st.n_far_blocks);
             CHECK(rel_mv < 1e-9);
 
@@ -180,7 +180,7 @@ static void t_f10_hmat_scaling(void) {
                 xn2 += x[i] * x[i];
             }
             const double rel_sol = sqrt(se2 / xn2);
-            printf("  [F10] H2 solve N=256 rel_err=%.3e (%d iters)\n", rel_sol, iters);
+            printf("  [H2] solve N=256 rel_err=%.3e (%d iters)\n", rel_sol, iters);
             CHECK(rel_sol < 1e-9);
 
             /* H2 inverse sqrt check: apply H^{-1/2} twice == H^{-1} */
@@ -194,7 +194,7 @@ static void t_f10_hmat_scaling(void) {
                 ie2 += d * d;
             }
             const double rel_isq = sqrt(ie2 / xn2);
-            printf("  [F10] H2 inv_sqrt^2 N=256 rel_err=%.3e\n", rel_isq);
+            printf("  [H2] inv_sqrt^2 N=256 rel_err=%.3e\n", rel_isq);
             CHECK(rel_isq < 1e-5);
             free(w1); free(w2); free(xsol);
         }
@@ -205,13 +205,13 @@ static void t_f10_hmat_scaling(void) {
 
     const double alpha_mem = fit_log_slope(4, ns, mems);
     const double alpha_time = fit_log_slope(4, ns, times);
-    printf("  [F10] H2 scaling (N=256..2048): alpha_mem=%.3f (gate<=1.05), alpha_time=%.3f (gate<=1.15)\n",
+    printf("  [H2] scaling (N=256..2048): alpha_mem=%.3f (gate<=1.05), alpha_time=%.3f (gate<=1.15)\n",
         alpha_mem, alpha_time);
     CHECK(alpha_mem <= 1.05);
     CHECK(alpha_time <= 1.15);
 }
 
-/* F11: O(log N) QTT vector, Helmholtz MPO, and Coulomb exponential-sum MPO accuracy & scaling. */
+/* O(log N) QTT vector, Helmholtz MPO, and Coulomb exponential-sum MPO accuracy & scaling. */
 static void t_f11_qtt_log_scaling(void) {
     /* 1. Accuracy check on d=8 (N=256) against exact dense vectors & operators */
     const int d0 = 8;
@@ -269,7 +269,7 @@ static void t_f11_qtt_log_scaling(void) {
         k_ref2 += ref * ref;
     }
     const double rel_k = sqrt(k_err2 / k_ref2);
-    printf("  [F11] QTT N=256 accuracy: vec=%.2e, helmholtz=%.2e, exp_kernel=%.2e\n", max_err, rel_helm, rel_k);
+    printf("  [QTT] N=256 accuracy: vec=%.2e, helmholtz=%.2e, exp_kernel=%.2e\n", max_err, rel_helm, rel_k);
     CHECK(rel_k < 1e-10);
     gdft_qtt_vec_free(&qv);
     gdft_qtt_vec_free(&qhv);
@@ -306,13 +306,13 @@ static void t_f11_qtt_log_scaling(void) {
     }
     const double alpha_mem = fit_log_slope(5, ns, mems);
     const double alpha_time = fit_log_slope(5, ns, times);
-    printf("  [F11] QTT O(log N) scaling (N=1024..262144): alpha_mem=%.3f, alpha_time=%.3f (gate<0.30)\n",
+    printf("  [QTT] O(log N) scaling (N=1024..262144): alpha_mem=%.3f, alpha_time=%.3f (gate<0.30)\n",
         alpha_mem, alpha_time);
     CHECK(alpha_mem < 0.30);
     CHECK(alpha_time < 0.30);
 }
 
-/* F12: XTrace/XNysTrace accuracy + ef-sDFT/sGW sub-linear (alpha < 0.5) scaling & < 1e-4 Ha variance. */
+/* XTrace/XNysTrace accuracy + ef-sDFT/sGW sub-linear (alpha < 0.5) scaling & < 1e-4 Ha variance. */
 typedef struct {
     int64_t n;
     const double *diag;
@@ -341,7 +341,7 @@ static void t_f12_stoch_sublinear(const gdft_blas *bl) {
     CHECK(gdft_xnystrace(bl, n, diag_matvec, &op, &xopts, &r_xn) == 0);
     const double err_xt = fabs(r_xt.trace - exact_tr) / exact_tr;
     const double err_xn = fabs(r_xn.trace - exact_tr) / exact_tr;
-    printf("  [F12] XTrace rel_err=%.3e (SE=%.2e), XNysTrace rel_err=%.3e (SE=%.2e)\n",
+    printf("  [Stoch] XTrace rel_err=%.3e (SE=%.2e), XNysTrace rel_err=%.3e (SE=%.2e)\n",
         err_xt, r_xt.std_err, err_xn, r_xn.std_err);
     CHECK(err_xt < 5e-3);
     CHECK(err_xn < 5e-3);
@@ -385,13 +385,13 @@ static void t_f12_stoch_sublinear(const gdft_blas *bl) {
         free(vb);
     }
     const double alpha_time = fit_log_slope(4, ns, times);
-    printf("  [F12] ef-sDFT/sGW scaling (N=256..2048): alpha_time=%.3f (gate<0.50), e_loc[256]=%.6f, e_loc[2048]=%.6f\n",
+    printf("  [Stoch] ef-sDFT/sGW scaling (N=256..2048): alpha_time=%.3f (gate<0.50), e_loc[256]=%.6f, e_loc[2048]=%.6f\n",
         alpha_time, e_locs[0], e_locs[3]);
     CHECK(alpha_time < 0.50);
     CHECK(fabs(e_locs[0] - e_locs[3]) < 1e-4);
 }
 
-/* F13: FEAST interior-window accuracy (< 1e-11 Ha) and O(1) localized window scaling. */
+/* FEAST interior-window accuracy (< 1e-11 Ha) and O(1) localized window scaling. */
 static void t_f13_feast_interior_o1(const gdft_blas *bl) {
     /* 1. Dense FEAST vs exact gdft_eigh on 40x40 symmetric problem */
     const int64_t n = 40;
@@ -425,7 +425,7 @@ static void t_f13_feast_interior_o1(const gdft_blas *bl) {
         const double d = fabs(fevals[i] - expected[i]);
         if (d > max_e) max_e = d;
     }
-    printf("  [F13] FEAST dense interior window: found=%d/%d, max_err=%.3e Ha (%d iters)\n",
+    printf("  [FEAST] dense interior window: found=%d/%d, max_err=%.3e Ha (%d iters)\n",
         n_found, n_exp, max_e, iters);
     CHECK(max_e < 1e-11);
     gdft_arena_free(mk);
@@ -464,13 +464,13 @@ static void t_f13_feast_interior_o1(const gdft_blas *bl) {
         free(hb);
     }
     const double alpha_time = fit_log_slope(4, ns, times);
-    printf("  [F13] FEAST local interior window (N=256..2048): alpha_time=%.3f (gate<0.30), |E_256-E_2048|=%.2e Ha\n",
+    printf("  [FEAST] local interior window (N=256..2048): alpha_time=%.3f (gate<0.30), |E_256-E_2048|=%.2e Ha\n",
         alpha_time, fabs(e_def[0] - e_def[3]));
     CHECK(alpha_time < 0.30);
     CHECK(fabs(e_def[0] - e_def[3]) < 1e-12);
 }
 
-/* F14: Fused SIMD Rys quadrature moment exactness (< 1e-13) + VRR/HRR 3c2e + 2-step CD enrichment. */
+/* Fused SIMD Rys quadrature moment exactness (< 1e-13) + VRR/HRR 3c2e + 2-step CD enrichment. */
 static double exact_boys_ref(int m, double T) {
     /* Exact Boys F_m(T) via 48-term downward recurrence from F_48(T) = 0 */
     const double emt = exp(-T);
@@ -507,7 +507,7 @@ static void t_rys_simd_cd(const gdft_blas *bl) {
             }
         }
     }
-    printf("  [F14] Rys SIMD moments (nroots=1..6, T=0..80): max F0 rel_err=%.3e\n", max_mom_err);
+    printf("  [Rys] SIMD moments (nroots=1..6, T=0..80): max F0 rel_err=%.3e\n", max_mom_err);
     CHECK(max_mom_err < 1e-13);
 
     /* Fused VRR/HRR 3c2e check for (ss|s) exact analytic formula + (dd|d) non-zero finite check */
@@ -577,13 +577,13 @@ static void t_rys_simd_cd(const gdft_blas *bl) {
             if (r > max_res) max_res = r;
         }
     }
-    printf("  [F14] 2-Step CD enrichment: added=%lld vectors, max_ERI_res=%.3e (gate<1e-7)\n",
+    printf("  [2-Step CD] enrichment: added=%lld vectors, max_ERI_res=%.3e (gate<1e-7)\n",
         (long long)n_add, max_res);
     CHECK(max_res < 1e-7);
     free(eri); free(dfb); free(vecs); free(extra);
 }
 
-/* F15: Persistent GPU Graph replay (Metal ICB / CUDA / HIP / CPU) + FP32->FP64 refined GEMM. */
+/* Persistent GPU Graph replay (Metal ICB / CUDA / HIP / CPU) + FP32->FP64 refined GEMM. */
 static void t_f15_gpu_graphs_refined(const gdft_blas *bl) {
     gdft_gpu_dev *dev = NULL;
     if (gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &dev) != GDFT_GPU_OK || !dev)
@@ -628,7 +628,7 @@ static void t_f15_gpu_graphs_refined(const gdft_blas *bl) {
             if (d > max_err) max_err = d;
         }
     }
-    printf("  [F15] GPU Graph replay (native=%d, 8 iters, %.2f us/iter): max_err=%.3e\n",
+    printf("  [GPU Graph] replay (native=%d, 8 iters, %.2f us/iter): max_err=%.3e\n",
         gdft_gpu_graph_is_native(graph), (double)ns / 8000.0, max_err);
     CHECK(max_err < 1e-5);
     gdft_gpu_graph_destroy(graph);
@@ -653,14 +653,14 @@ static void t_f15_gpu_graphs_refined(const gdft_blas *bl) {
         ref2 += dRef[i] * dRef[i];
     }
     const double rel = sqrt(rerr2 / ref2);
-    printf("  [F15] Mixed-precision refined GEMM (%d splits): rel_err=%.3e (gate<1e-12)\n", ref_terms, rel);
+    printf("  [Mixed-precision] refined GEMM (%d splits): rel_err=%.3e (gate<1e-12)\n", ref_terms, rel);
     CHECK(rel < 1e-12);
 
     free(dA); free(dB); free(dC); free(dRef);
     gdft_gpu_shutdown(dev);
 }
 
-/* F16: Lock-free NUMA slab pool concurrent OpenMP stress test. */
+/* Lock-free NUMA slab pool concurrent OpenMP stress test. */
 static void t_f16_numa_slab_pool(void) {
     const int nth = 4;
     gdft_slab_pool *pool = gdft_slab_pool_init(4096, 16, nth);
@@ -690,7 +690,7 @@ static void t_f16_numa_slab_pool(void) {
     CHECK(bad == 0);
     gdft_slab_stats st;
     gdft_slab_pool_stats(pool, &st);
-    printf("  [F16] NUMA Slab Pool: allocs=%lld, releases=%lld, active=%lld, peak=%lld\n",
+    printf("  [NUMA Slab Pool]: allocs=%lld, releases=%lld, active=%lld, peak=%lld\n",
         (long long)st.total_allocs, (long long)st.total_releases, (long long)st.active_slabs, (long long)st.peak_slabs);
     CHECK(st.active_slabs == 0);
     CHECK(st.total_allocs == st.total_releases);
@@ -698,7 +698,7 @@ static void t_f16_numa_slab_pool(void) {
     gdft_slab_pool_free(pool);
 }
 
-/* F33: Incremental Delta-Geometry O(1) active-region updates (< 1e-10 Ha parity, alpha < 0.30). */
+/* Incremental Delta-Geometry O(1) active-region updates (< 1e-10 Ha parity, alpha < 0.30). */
 static void t_f33_delta_geom_o1(void) {
     const int64_t sizes[5] = { 128, 256, 512, 1024, 2048 };
     double ns[5], times[5];
@@ -763,7 +763,7 @@ static void t_f33_delta_geom_o1(void) {
     }
 
     const double alpha_time = fit_log_slope(5, ns, times);
-    printf("  [F33] Delta-Geom O(1) (N=128..2048): alpha_time=%.3f (gate<0.30), max|dE|=%.2e Ha, max|dG|=%.2e\n",
+    printf("  [Delta-Geom] O(1) (N=128..2048): alpha_time=%.3f (gate<0.30), max|dE|=%.2e Ha, max|dG|=%.2e\n",
         alpha_time, max_e_err, max_g_err);
     CHECK(max_e_err < 1e-10);
     CHECK(max_g_err < 1e-10);
@@ -773,7 +773,7 @@ static void t_f33_delta_geom_o1(void) {
 int main(void) {
     const gdft_blas bl_val = test_blas();
     const gdft_blas *bl = &bl_val;
-    printf("=== V4 Track 2 HPC & Sub-Linear LA Suite (F09-F16, F33) ===\n");
+    printf("=== HPC & Sub-Linear LA Suite ===\n");
     t_f09_omp_invariance(bl);
     t_f10_hmat_scaling();
     t_f11_qtt_log_scaling();
@@ -783,6 +783,6 @@ int main(void) {
     t_f15_gpu_graphs_refined(bl);
     t_f16_numa_slab_pool();
     t_f33_delta_geom_o1();
-    printf("=== ALL V4 Track 2 HPC/LA TESTS PASSED ===\n");
+    printf("=== ALL HPC/LA TESTS PASSED ===\n");
     return 0;
 }

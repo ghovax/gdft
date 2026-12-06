@@ -666,7 +666,7 @@ static int mp2_grad_finish_rhf(const gdft_wfn *w, const gdft_job *job, const gdf
     return status ? -1 : 0;
 }
 
-/* N07/L16: Analytic DLPNO-MP2 nuclear gradient (Pinski & Neese, JCP 148, 031101 (2018))
+/* Analytic DLPNO-MP2 nuclear gradient (Pinski & Neese, JCP 148, 031101 (2018))
  * computing genuine PNO amplitudes via SparseMap, assembling the PNO 1-PDM and 3-index 2-PDM,
  * and solving the CPHF Z-vector Lagrangian (zero calls to canonical gdft_mp2_grad!). */
 int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
@@ -1065,7 +1065,7 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     return st;
 }
 
-/* N09/L19: Analytic Minimax Laplace-Transformed MP2 gradient (Schweizer-Doser-Ochsenfeld 2008).
+/* Analytic Minimax Laplace-Transformed MP2 gradient (Schweizer-Doser-Ochsenfeld 2008).
  * For SOS-MP2 (c_ss == 0) runs strictly in O(N^4) using X^(alpha)_{PQ} and divided-difference
  * Laplace weights phi_ij(tau), psi_ab(tau); supports general (c_os, c_ss) SCS-MP2 / MP2. */
 int gdft_lt_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,

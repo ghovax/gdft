@@ -1287,7 +1287,7 @@ static void cosx_eval_ao_d1(const gdft_xcbas *xb, double x, double y, double z, 
 }
 
 typedef int (*cosx_cint1e_fn)(double *, const int *, const int *, const int *, int, const int *, int, const double *, const void *, double *);
-/* Analytic RIJCOSX nuclear gradient (N03): dX/dR + dG/dR + dW/dR + dQ/dR. */
+/* Analytic RIJCOSX nuclear gradient: dX/dR + dG/dR + dW/dR + dQ/dR. */
 int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
     const gdft_xcgrid *grid, const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *restrict env, int env_len,
     const int64_t *restrict ao_atm, const int64_t *restrict grid_own, const double *restrict rad_wts, const double *restrict inv_dist, const double *restrict adj,
@@ -1532,7 +1532,7 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
 }
 
 
-/* F05: Local Hybrid Functionals (LH20t / wLH22t) inside seminumerical COSX.
+/* Local Hybrid Functionals (LH20t / wLH22t) inside seminumerical COSX.
  * Computes exact iso-orbital indicator t(r) = tau_W(r) / tau(r) = |grad rho|^2 / (8 rho tau),
  * position-dependent local mixing function a(r), and pig1 gauge calibration energy E_cal,
  * then evaluates exact seminumerical K_LH via weighted grid projection in gdft_cosx_ex / gdft_cosx_grad. */

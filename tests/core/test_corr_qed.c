@@ -1,4 +1,4 @@
-/* Comprehensive V4 Track 1 (F01-F08 + x2c OpenMP) oracle & analytic-gradient test suite (in-memory only). */
+/* Comprehensive correlation, multireference, local hybrid, relativistic, and QED oracle & analytic-gradient test suite (in-memory only). */
 #include "drv_test.h"
 #include "../../src/drv/priv.h"
 #include "../../src/drv/cc/priv.h"
@@ -53,7 +53,7 @@ static const char *H2O_GEOM = "O 0.0 0.0 0.0\nH 0.0 0.757 0.587\nH 0.0 -0.757 0.
 static const char *LIH_GEOM = "Li 0.0 0.0 0.0\nH 0.0 0.0 1.60\n";
 static const char *HCL_GEOM = "H 0.0 0.0 0.0\nCl 0.0 0.0 1.275\n";
 
-/* F01: Phaseless AFQMC (single-Slater & multi-Slater) vs exact CCSD/FCI */
+/* Phaseless AFQMC (single-Slater & multi-Slater) vs exact CCSD/FCI */
 static void t_f01_afqmc(void) {
     gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL;
     double e_hf = 0.0;
@@ -71,7 +71,7 @@ static void t_f01_afqmc(void) {
     const double t0 = now_ms();
     CHECK(gdft_afqmc_run(&wfn, &job, &mol, &opts, &res) == 0);
     const double ms = now_ms() - t0;
-    printf("[F01] ph-AFQMC H2/sto-3g: E_hf=%.8f E_fci=%.8f E_afqmc=%.8f +/- %.5f (dE=%.2e Ha, dets=%d, %.1f ms)\n",
+    printf("[ph-AFQMC] H2/sto-3g: E_hf=%.8f E_fci=%.8f E_afqmc=%.8f +/- %.5f (dE=%.2e Ha, dets=%d, %.1f ms)\n",
         res.e_hf, e_fci, res.e_tot, res.err_bar, fabs(res.e_tot - e_fci), res.n_trial_dets, ms);
     CHECK(fabs(res.e_hf - e_hf) < 1e-8);
     CHECK(res.e_corr < 0.0);
@@ -139,7 +139,7 @@ static void t_f02_ccpq_eom_gf(void) {
     teardown_scf(&job, &mol, &wfn, f);
 }
 
-/* F03: Space-time O(N^3) dRPA, SOSEX, Goerling sigma-functional + exact analytic gradient vs central FD */
+/* Space-time O(N^3) dRPA, SOSEX, Goerling sigma-functional + exact analytic gradient vs central FD */
 static void t_rpa_grad(void) {
     gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL;
     double e_hf = 0.0;
@@ -174,7 +174,7 @@ static void t_rpa_grad(void) {
     g_fd_drpa = (ep_d - em_d) / (2.0 * dh);
     g_fd_sig = (ep_s - em_s) / (2.0 * dh);
 
-    printf("[F03] dRPA H2: E_c=%.8f SOSEX=+%.8f sigma=%.8f | grad_drpa an=%.9f fd=%.9f (err=%.2e) | grad_sig err=%.2e\n",
+    printf("[dRPA] H2: E_c=%.8f SOSEX=+%.8f sigma=%.8f | grad_drpa an=%.9f fd=%.9f (err=%.2e) | grad_sig err=%.2e\n",
         r_drpa.e_c_drpa, r_sosex.e_c_sosex, r_sig.e_c_sigma,
         g_an[5], g_fd_drpa, fabs(g_an[5] - g_fd_drpa), fabs(g_sig[5] - g_fd_sig));
     CHECK(fabs(g_an[5] - g_fd_drpa) < 1e-7);
@@ -182,7 +182,7 @@ static void t_rpa_grad(void) {
     teardown_scf(&job, &mol, &wfn, f);
 }
 
-/* F04: MC-PDFT (tPBE / ftPBE) and XMS-CASPT2 + gradients */
+/* MC-PDFT (tPBE / ftPBE) and XMS-CASPT2 + gradients */
 static void t_f04_mcpdft_xmscaspt2(void) {
     gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL;
     double e_hf = 0.0;
@@ -195,7 +195,7 @@ static void t_f04_mcpdft_xmscaspt2(void) {
     double g_pdft[6] = { 0 };
     CHECK(gdft_mcpdft_run(&wfn, &job, &mol, NULL, GDFT_PDFT_TPBE, 2, 2, &r_tpbe) == 0);
     CHECK(gdft_mcpdft_grad(&wfn, &job, &mol, NULL, GDFT_PDFT_FTPBE, 2, 2, &r_ftpbe, g_pdft) == 0);
-    printf("[F04] MC-PDFT H2 CAS(2,2): CAS=%.8f FCI=%.8f (dE=%.2e) tPBE=%.8f ftPBE=%.8f grad_z=%.8f\n",
+    printf("[MC-PDFT] H2 CAS(2,2): CAS=%.8f FCI=%.8f (dE=%.2e) tPBE=%.8f ftPBE=%.8f grad_z=%.8f\n",
         r_tpbe.e_casscf, e_fci, fabs(r_tpbe.e_casscf - e_fci), r_tpbe.e_mcpdft, r_ftpbe.e_mcpdft, g_pdft[5]);
     CHECK(fabs(r_tpbe.e_casscf - e_fci) < 1e-6);
     CHECK(r_tpbe.e_ot < 0.0 && r_ftpbe.e_ot < 0.0);
@@ -206,7 +206,7 @@ static void t_f04_mcpdft_xmscaspt2(void) {
     CHECK(setup_scf("# hf/sto-3g", H2O_GEOM, 0, 1, 4, &job, &mol, &wfn, &f, &e_hf) == 0);
     gdft_xmscaspt2_res xms = { 0 };
     CHECK(gdft_xmscaspt2_run(&wfn, &job, &mol, 2, 2, 2, 0.2, &xms) == 0);
-    printf("[F04] XMS-CASPT2 H2O CAS(2,2): S0 CAS=%.8f XMS=%.8f | S1 CAS=%.8f XMS=%.8f\n",
+    printf("[XMS-CASPT2] H2O CAS(2,2): S0 CAS=%.8f XMS=%.8f | S1 CAS=%.8f XMS=%.8f\n",
         xms.e_casscf[0], xms.e_xms[0], xms.e_casscf[1], xms.e_xms[1]);
     CHECK(xms.nstates == 2);
     CHECK(xms.e_xms[0] < xms.e_casscf[0]);
@@ -214,7 +214,7 @@ static void t_f04_mcpdft_xmscaspt2(void) {
     teardown_scf(&job, &mol, &wfn, f);
 }
 
-/* F05: Local Hybrids (LH20t / wLH22t) in seminumerical COSX */
+/* Local Hybrids (LH20t / wLH22t) in seminumerical COSX */
 static void t_f05_local_hybrids(void) {
     gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL;
     CHECK(setup_scf("# hf/sto-3g", H2O_GEOM, 0, 1, 4, &job, &mol, &wfn, &f, NULL) == 0);
@@ -237,7 +237,7 @@ static void t_f05_local_hybrids(void) {
         mol.env, mol.env_len, wfn.D_f, GDFT_LH_LH20T, 4, k_lh20, &ex_lh20, &cal_lh20) == 0);
     CHECK(gdft_cosx_lh_k(&cx, job.bl, job.ci, &mol.xc_basis, &grid.xc_grid, mol.atm, mol.natm, mol.bas, mol.nbas,
         mol.env, mol.env_len, wfn.D_f, GDFT_LH_WLH22T, 4, k_wlh22, &ex_wlh22, &cal_wlh22) == 0);
-    printf("[F05] COSX Local Hybrids H2O: Ex_HF=%.6f Ex_LH20t=%.6f (cal=%.5f) Ex_wLH22t=%.6f (cal=%.5f)\n",
+    printf("[COSX Local Hybrids] H2O: Ex_HF=%.6f Ex_LH20t=%.6f (cal=%.5f) Ex_wLH22t=%.6f (cal=%.5f)\n",
         ex_full, ex_lh20, cal_lh20, ex_wlh22, cal_wlh22);
     CHECK(ex_lh20 < 0.0 && ex_lh20 > ex_full);
     CHECK(ex_wlh22 < 0.0 && ex_wlh22 > ex_full);
@@ -248,7 +248,7 @@ static void t_f05_local_hybrids(void) {
     teardown_scf(&job, &mol, &wfn, f);
 }
 
-/* F06: Constrained DFT (CDFT) + Exact Analytic Gradient vs FD + NOCI Diabatic Coupling */
+/* Constrained DFT (CDFT) + Exact Analytic Gradient vs FD + NOCI Diabatic Coupling */
 static void t_f06_cdft_noci(void) {
     gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL;
     CHECK(setup_scf("# hf/sto-3g", LIH_GEOM, 0, 1, 4, &job, &mol, &wfn, &f, NULL) == 0);
@@ -280,7 +280,7 @@ static void t_f06_cdft_noci(void) {
     const double g_fd = (ep - em) / (2.0 * dh);
     gdft_noci_res noci = { 0 };
     CHECK(gdft_noci_coupling(&job, ca, cb, &noci) == 0);
-    printf("[F06] CDFT LiH (N_Li=2.6): actual=%.10f lam=%.6f grad an=%.9f fd=%.9f (err=%.2e) | NOCI S_ab=%.4f V_ab=%.6f Ha\n",
+    printf("[CDFT] LiH (N_Li=2.6): actual=%.10f lam=%.6f grad an=%.9f fd=%.9f (err=%.2e) | NOCI S_ab=%.4f V_ab=%.6f Ha\n",
         ra.actual_val, ra.lambda_opt, g_an[5], g_fd, fabs(g_an[5] - g_fd), noci.s_ab, noci.v_coupling);
     CHECK(fabs(ra.actual_val - 2.6) < 1e-9);
     CHECK(fabs(rb.actual_val - 3.2) < 1e-9);
@@ -291,7 +291,7 @@ static void t_f06_cdft_noci(void) {
     teardown_scf(&job, &mol, &wfn, f);
 }
 
-/* F07 + F09: Molecular Mean-Field mmf-X2C + Gaunt/Breit 2e + OpenMP thread invariance */
+/* Molecular Mean-Field mmf-X2C + Gaunt/Breit 2e + OpenMP thread invariance */
 static void t_f07_mmf_x2c_omp(void) {
     gdft_job job1, job4; gdft_mol m1, m4; gdft_wfn w1, w4; g16_func *f1 = NULL, *f4 = NULL;
     CHECK(setup_scf("# hf/sto-3g", HCL_GEOM, 0, 1, 1, &job1, &m1, &w1, &f1, NULL) == 0);
@@ -301,7 +301,7 @@ static void t_f07_mmf_x2c_omp(void) {
     CHECK(gdft_mmf_x2c_run(&job1, 1, 0, &r1, NULL, NULL) == 0);
     CHECK(gdft_mmf_x2c_run(&job4, 1, 0, &r4, NULL, NULL) == 0);
     CHECK(gdft_mmf_x2c_run(&job4, 1, 1, &r_breit, NULL, NULL) == 0);
-    printf("[F07] mmf-X2C HCl: E_4c=%.8f E_mmf2c=%.8f (fold=%.2e) E_gaunt=%.6f E_breit=%.6f SO=%.2f cm^-1 (1v4=%.2e)\n",
+    printf("[mmf-X2C] HCl: E_4c=%.8f E_mmf2c=%.8f (fold=%.2e) E_gaunt=%.6f E_breit=%.6f SO=%.2f cm^-1 (1v4=%.2e)\n",
         r4.e_4c_dhf, r4.e_mmf_2c, fabs(r4.e_mmf_2c - r4.e_4c_dhf),
         r4.e_gaunt, r_breit.e_breit, r4.so_split_cm, fabs(r4.e_mmf_2c - r1.e_mmf_2c));
     CHECK(fabs(r4.e_mmf_2c - r4.e_4c_dhf) < 1e-8);
@@ -312,7 +312,7 @@ static void t_f07_mmf_x2c_omp(void) {
     teardown_scf(&job4, &m4, &w4, f4);
 }
 
-/* F08: Polaritonic QED-HF (+ Analytic Gradient vs FD) & QED-CCSD-1 (lambda=0 limit & cavity Rabi splitting) */
+/* Polaritonic QED-HF (+ Analytic Gradient vs FD) & QED-CCSD-1 (lambda=0 limit & cavity Rabi splitting) */
 static void t_f08_qed_scf_ccsd(void) {
     gdft_job job; gdft_mol mol; gdft_wfn wfn; g16_func *f = NULL;
     double e_hf = 0.0, e_cc = 0.0;
@@ -348,7 +348,7 @@ static void t_f08_qed_scf_ccsd(void) {
         teardown_scf(&jt, &mt, &wt, ft);
     }
     const double g_fd = (ep - em) / (2.0 * dh);
-    printf("[F08] QED H2O (lam=0.05): E_dse=%.6f QED-CCSD=%.8f Rabi=%.4f eV | grad_Oz an=%.9f fd=%.9f (err=%.2e)\n",
+    printf("[QED] H2O (lam=0.05): E_dse=%.6f QED-CCSD=%.8f Rabi=%.4f eV | grad_Oz an=%.9f fd=%.9f (err=%.2e)\n",
         r1.e_dse, rc1.e_qed_tot, rc1.rabi_split_ev, g_an[2], g_fd, fabs(g_an[2] - g_fd));
     CHECK(r1.e_dse > 0.0);
     CHECK(rc1.rabi_split_ev > 0.0);

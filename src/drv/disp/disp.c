@@ -478,7 +478,7 @@ static double d4_c6_cp(const d4_elem_t *ea, double qa, const d4_elem_t *eb, doub
 }
 
 
-/* 3D spatial hash cell list for O(N) DFT-D3/D4 2-body and 3-body ATM neighbor iteration (L09). */
+/* 3D spatial hash cell list for O(N) DFT-D3/D4 2-body and 3-body ATM neighbor iteration. */
 typedef struct {
     int nx, ny, nz, ncells;
     double x0, y0, z0, inv_h;

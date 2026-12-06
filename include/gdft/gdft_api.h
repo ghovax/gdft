@@ -464,7 +464,7 @@ void gdft_prop_res_free(gdft_prop_res *res);
 void gdft_wf_res_free(gdft_wf_res *res);
 
 
-/* * V2/V3 Reaction Paths (CI-NEB / GSM), Non-Adiabatic (FSSH) & Quantum MD (RPMD)
+/* * Reaction Paths (CI-NEB / GSM), Non-Adiabatic (FSSH) & Quantum MD (RPMD)
  * */
 
 typedef int (*gdft_pes_cb)(int natm, const int *z, const double *xyz, double *e_out, double *grad_out, void *ctx);
@@ -711,7 +711,7 @@ int gdft_api_scf_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, dou
 int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_threads, gdft_res *results);
 
 
-/* V4 Electrochemistry (GC-DFT + O(N) ddLPB), 3D-RISM-KH, and COSMO-RS (F25, F26). */
+/* Electrochemistry (GC-DFT + O(N) ddLPB), 3D-RISM-KH, and COSMO-RS. */
 typedef struct {
     double mu_e_ha;    /* fixed electron chemical potential in Ha (used when use_u_she == 0) */
     double u_she_v;    /* electrode potential vs SHE in Volts (used when use_u_she != 0) */
@@ -782,7 +782,7 @@ int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *c
     const gdft_cosmo_rs_cfg *cfg, gdft_cosmo_rs_res *out);
 
 
-/* V4 Periodic DFPT Phonon Band Structures, Born Effective Charges, eps_inf, & LO-TO (F27). */
+/* Periodic DFPT Phonon Band Structures, Born Effective Charges, eps_inf, & LO-TO. */
 typedef struct {
     double disp_bohr;  /* finite displacement step for force-constant tensor (default 5e-4) */
     double loto_dir[3]; /* unit direction q_hat for non-analytic LO-TO splitting at Gamma */
@@ -804,7 +804,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
 void gdft_pbc_dfpt_res_free(gdft_pbc_dfpt_res *res);
 
 
-/* V4 Full Implicit-Differentiation AD-DFT through SCF, ddCOSMO, DF-MP2, TDDFT, and Relaxed Opt (F29). */
+/* Full Implicit-Differentiation AD-DFT through SCF, ddCOSMO, DF-MP2, TDDFT, and Relaxed Opt. */
 int gdft_api_mp2_vjp(const gdft_job *job, double dL_dE, double *dL_dR);
 int gdft_api_tddft_vjp(const gdft_job *job, int root, int triplet, double dL_dE_gs, double dL_dE_ex, double *dL_dR);
 int gdft_api_opt_vjp(const gdft_job *job, const double *dL_dR_star, double *v_out);

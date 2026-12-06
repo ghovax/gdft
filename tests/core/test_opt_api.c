@@ -1,4 +1,4 @@
-/* Comprehensive verification tests for V2/V3 geometry, path, MD, mode-tracking, Hutch++, RFO-GPR, MECI, VJP, DLPack, and batch APIs. */
+/* Comprehensive verification tests for geometry, path, MD, mode-tracking, Hutch++, RFO-GPR, MECI, VJP, DLPack, and batch APIs. */
 #include "drv_test.h"
 #include "gdft/gdft_api.h"
 #include "gdft/gdft_geom.h"
@@ -83,7 +83,7 @@ static int build_alkane_specs(int natm, const int *z, const double *xyz, int32_t
 }
 
 static void t_tric_csr_pcg(void) {
-    /* L23: Verify sparse CSR TRIC PCG vs dense Jacobi SVD on 50-atom C16H34 (< 1e-10). */
+    /* Verify sparse CSR TRIC PCG vs dense Jacobi SVD on 50-atom C16H34 (< 1e-10). */
     int z[64];
     double xyz[192];
     const int natm = build_alkane(16, z, xyz);
@@ -179,7 +179,7 @@ static int pes_double_well(int natm, const int *z, const double *xyz, double *e_
 }
 
 static void t_neb_gsm_ts(void) {
-    /* N15: Verify CI-NEB and Double-Ended GSM on analytical TS (< 1e-6 Ha) and HCN<->HNC ab initio! */
+    /* Verify CI-NEB and Double-Ended GSM on analytical TS (< 1e-6 Ha) and HCN<->HNC ab initio! */
     int z1[1] = { 1 };
     double xr[3] = { -1.0, 0.0, 0.0 };
     double xp[3] = { 1.0, 0.0, 0.0 };
@@ -260,7 +260,7 @@ static int fssh_tully1(int natm, const double *xyz, int nst, double *e, double *
 }
 
 static void t_fssh_tully(void) {
-    /* N15: Verify Tully FSSH with NACV velocity rescaling & EDC decoherence conserves total energy! */
+    /* Verify Tully FSSH with NACV velocity rescaling & EDC decoherence conserves total energy! */
     const double m_amu[1] = { 2000.0 / 1822.888486209 }; /* m = 2000 a.u. */
     const double x0[3] = { -4.0, 0.0, 0.0 };
     const double v0[3] = { 0.015, 0.0, 0.0 }; /* k = 30 a.u., Ekin = 0.225 Ha > barrier 0.02 Ha */
@@ -291,7 +291,7 @@ static int pes_harm3d(int natm, const int *z, const double *xyz, double *e_out, 
 }
 
 static void t_rpmd_harmonic(void) {
-    /* N15: Verify RPMD (P=16, PILE thermostat) quantum virial kinetic energy vs exact QHO. */
+    /* Verify RPMD (P=16, PILE thermostat) quantum virial kinetic energy vs exact QHO. */
     int z1[1] = { 1 };
     double x0[3] = { 0.0, 0.0, 0.0 };
     gdft_job job;
@@ -334,7 +334,7 @@ static int mat_hv_cb(int dof, const double *v, double *hv, void *vctx) {
 }
 
 static void t_mode_track_hutchpp(void) {
-    /* N28/L24: Verify Mode-Tracking Davidson (< 0.1 cm^-1) & Hutch++ Lanczos ZPE (< 1%) vs exact full Hessian on H2O! */
+    /* Verify Mode-Tracking Davidson (< 0.1 cm^-1) & Hutch++ Lanczos ZPE (< 1%) vs exact full Hessian on H2O! */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     load_water_input("# hf/sto-3g nosymm", 0);
@@ -467,7 +467,7 @@ static int meci_jt_model(int natm, const double *xyz, int nst, double *e, double
 }
 
 static void t_gpr_meci_mlip(void) {
-    /* N28/N20: Verify Cholesky Matérn-5/2 GPR Kriging, RFO-GPR opt, MECI, and MLIP-Opt! */
+    /* Verify Cholesky Matérn-5/2 GPR Kriging, RFO-GPR opt, MECI, and MLIP-Opt! */
     gdft_gpr gp;
     ASSERT_EQ(gdft_gpr_init(&gp, 2, 10, 1.5, 1.0), 0);
     const double pts[4][2] = { { 0.0, 0.0 }, { 0.5, 0.2 }, { -0.3, 0.4 }, { 0.2, -0.5 } };
@@ -518,7 +518,7 @@ static void t_gpr_meci_mlip(void) {
 }
 
 static void t_scf_vjp_dlpack(void) {
-    /* N20: Verify exact CPHF-adjoint gdft_api_scf_vjp (< 1e-6 vs central FD of L(E, D)) & DLPack view! */
+    /* Verify exact CPHF-adjoint gdft_api_scf_vjp (< 1e-6 vs central FD of L(E, D)) & DLPack view! */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     static const char *H2O_VJP = "# hf/sto-3g nosymm scf=verytight\n\nh2o\n\n0 1\n"
@@ -595,7 +595,7 @@ static void t_scf_vjp_dlpack(void) {
 }
 
 static void t_batch_run(void) {
-    /* N22: Verify gdft_api_batch_run bit-identical parity vs serial gdft_job_run. */
+    /* Verify gdft_api_batch_run bit-identical parity vs serial gdft_job_run. */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     load_water_input("# hf/sto-3g nosymm", 0);

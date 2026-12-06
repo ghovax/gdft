@@ -1,4 +1,4 @@
-/* Comprehensive PySCF-oracle and finite-difference verification suite for V2/V3 response,
+/* Comprehensive PySCF-oracle and finite-difference verification suite for response,
  * excited-state, relativistic X2C-SO/AMFI, spectroscopy (GVPT2/gamma/NMR J), and FMM-ddCOSMO/cLR. */
 #include "g16.h"
 #include "gdft.h"
