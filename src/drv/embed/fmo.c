@@ -97,7 +97,7 @@ static int fmo_run_subsystem(const gdft_job *parent_job, const gdft_mol *parent_
     memset(&sub_res, 0, sizeof(sub_res));
     double tmark = 0.0;
     int rc = gdft_scf_run(&sub_wfn, &sub_job, &sub_mol, need_grid ? &sub_grid : NULL, NULL, 0, &sub_res, &tmark);
-    if (rc != 0) {
+    if (rc != 0 || sub_res.scf_unconv) {
         gdft_wfn_free(&sub_wfn, &sub_job);
         if (need_grid)
             gdft_grid_free(&sub_grid);

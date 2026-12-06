@@ -217,8 +217,8 @@ int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dre
         memset(spec_ptr, 0, sizeof(*spec_ptr));
         res->spec = spec_ptr;
         const int st = gdft_job_run(&j_iter, GDFT_SP, NULL, res);
-        if (st != 0) {
-            ret = st;
+        if (st != 0 || res->scf_unconv) {
+            ret = st != 0 ? st : -1;
             goto done;
         }
 

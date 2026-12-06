@@ -693,6 +693,15 @@ static void t_cli_cp(void) {
     /* Open-shell fragments (doublets) in closed-shell complex */
     char *o3 = run_mem("# HF/STO-3G Counterpoise=2\n\nH2 open frags\n\n0 1 0 2 0 2\nH(Fragment=1) 0 0 0\nH(Fragment=2) 0 0 3.0\n", 0);
     ASSERT_TRUE(o3 && strstr(o3, "Counterpoise corrected energy") != NULL);
+    /* Counterpoise must fail loud (Lnk1e, non-zero rc) when SCF does not converge. */
+    char *o_fail = run_mem("# HF/6-31G(d) Counterpoise=2 SCF=MaxCycle=1\n\nHF2 unconv\n\n0 1 0 1 0 1\n"
+                           "F(Fragment=1) 0 0 0\nH(Fragment=1) 0 0 0.92\nF(Fragment=2) 0 0 3.0\nH(Fragment=2) 0 0 3.92\n", -1);
+    ASSERT_TRUE(o_fail && strstr(o_fail, "SCF Error") != NULL && strstr(o_fail, "Counterpoise corrected energy") == NULL);
+    free(o_fail);
+    /* Post-HF SP (CCSD(T)) must also fail loud on unconverged SCF without printing bogus CCSD(T)= energy. */
+    char *o_cc = run_mem("# CCSD(T)/6-31G(d) SCF=MaxCycle=1\n\nh2o_cc_unconv\n\n0 1\nO 0 0 0.12\nH 0 0.76 -0.47\nH 0 -0.76 -0.47\n", -1);
+    ASSERT_TRUE(o_cc && strstr(o_cc, "SCF Error") != NULL && strstr(o_cc, "CCSD(T)=") == NULL);
+    free(o_cc);
     free(o3);
 
     /* Verify slipped-parallel benzene dimer b3lyp/aug-cc-pvtz parses and initializes basis cleanly in memory */

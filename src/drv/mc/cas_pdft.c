@@ -662,7 +662,7 @@ int gdft_mcpdft_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, 
                 double mk = 0.0;
                 if (gdft_mol_init(&mtmp, &jtmp) != 0) { gdft_arena_free(am); return -1; }
                 gdft_grid_init_job(&gtmp, &mtmp, &jtmp, 1, nth);
-                if (gdft_scf_run(&wtmp, &jtmp, &mtmp, jtmp.func->is_dft ? &gtmp : NULL, NULL, 0, &scf_r, &mk) != 0) {
+                if (gdft_scf_run(&wtmp, &jtmp, &mtmp, jtmp.func->is_dft ? &gtmp : NULL, NULL, 0, &scf_r, &mk) != 0 || scf_r.scf_unconv) {
                     gdft_wfn_free(&wtmp, &jtmp); gdft_grid_free(&gtmp); gdft_mol_free(&mtmp);
                     gdft_arena_free(am); return -1;
                 }
@@ -941,7 +941,7 @@ int gdft_xmscaspt2_grad(const void *wfn_v, const gdft_job *job, const void *mol_
                 gdft_res scf_r = { 0 };
                 double mk = 0.0;
                 if (gdft_mol_init(&mtmp, &jtmp) != 0) { gdft_arena_free(am); return -1; }
-                if (gdft_scf_run(&wtmp, &jtmp, &mtmp, NULL, NULL, 0, &scf_r, &mk) != 0) {
+                if (gdft_scf_run(&wtmp, &jtmp, &mtmp, NULL, NULL, 0, &scf_r, &mk) != 0 || scf_r.scf_unconv) {
                     gdft_wfn_free(&wtmp, &jtmp); gdft_mol_free(&mtmp);
                     gdft_arena_free(am); return -1;
                 }

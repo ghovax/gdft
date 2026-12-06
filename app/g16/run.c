@@ -113,6 +113,8 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
     double e_dimer = 0.0, bsse = 0.0, e_mono_sum = 0.0, e_cp_sum = 0.0;
     if (gdft_job_run(job, GDFT_SP, NULL, res) != 0)
         return -1;
+    if (res->scf_unconv && !in->scf_noconv)
+        return 0;
     e_dimer = res->energy;
     for (int f = 1; f <= nf; f++) {
         int nat_f = 0, z_f[GJF_MAXATM];
@@ -154,6 +156,11 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
         gdft_res r_cp = { 0 }, r_mono = { 0 };
         if (nat_f == 0 || gdft_job_run(&j_cp, GDFT_SP, NULL, &r_cp) != 0 || gdft_job_run(&j_mono, GDFT_SP, NULL, &r_mono) != 0)
             return -1;
+        if (r_cp.scf_unconv || r_mono.scf_unconv) {
+            res->scf_unconv = 1;
+            if (!in->scf_noconv)
+                return 0;
+        }
         e_cp_sum += r_cp.energy;
         e_mono_sum += r_mono.energy;
         bsse += r_mono.energy - r_cp.energy;
@@ -231,7 +238,7 @@ static int run_driver(const gjf_job *in, const gdft_job *job, const g16_func *fu
     }
     if (in->work == GJF_POLAR && !in->freq && in->polar_step > 0.0) {
         const int st = gdft_job_run(job, GDFT_SP, NULL, res);
-        if (st || !res->freq)
+        if (st || !res->freq || (res->scf_unconv && !in->scf_noconv))
             return st;
         return gdft_field_fd_run(job, 0.0, res->freq->polar);
     }
@@ -281,7 +288,7 @@ static int report_result(g16_trace *log, int status, const gdft_res *res, const 
     if (in->work != GJF_OPT && in->work != GJF_IRC)
         g16_print_scf(log, job, res);
     /* as Gaussian: an energy is reported with the warning line alone, anything derived from it is an error */
-    if (res->scf_unconv && in->work != GJF_SP && !in->scf_noconv)
+    if (res->scf_unconv && (in->work != GJF_SP || in->counterpoise > 1 || job->post_hf > 0) && !in->scf_noconv)
         return g16_print_scf_error(out), -1;
     /* roots that did not converge are not reported as results */
     if (res->td_unconv)

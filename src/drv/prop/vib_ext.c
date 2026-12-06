@@ -99,7 +99,7 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
     }
     gdft_pg_orb pgo = { 0 };
     int use_sym = 0;
-    if (!job->nosymm && job->z && job->xyz && job->bl) {
+    if (gdft_job_sym_ok(job, natm) && job->z && job->xyz && job->bl) {
         if (gdft_pg_orbits(natm, job->z, job->xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1)
             use_sym = 1;
     }
@@ -112,7 +112,7 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
     if (dj.scf_err <= 0.0 || dj.scf_err > 1e-6)
         dj.scf_err = 1e-6;
     gdft_res r0 = { .grad = g0 };
-    int status = gdft_job_run(&dj, GDFT_FORCE, NULL, &r0) != 0 ? -1 : 0;
+    int status = (gdft_job_run(&dj, GDFT_FORCE, NULL, &r0) != 0 || r0.scf_unconv) ? -1 : 0;
     int n_disp = 0;
 
     for (int i = 0; i < nmode && !status; i++) {
@@ -169,7 +169,7 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
             }
             gdft_res rp = { .grad = gp };
             dj.xyz = xyz_p;
-            if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rp) != 0) {
+            if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rp) != 0 || rp.scf_unconv) {
                 status = -1;
                 break;
             }
@@ -180,7 +180,7 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
             } else {
                 gdft_res rm = { .grad = gm };
                 dj.xyz = xyz_m;
-                if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rm) != 0) {
+                if (gdft_job_run(&dj, GDFT_FORCE, NULL, &rm) != 0 || rm.scf_unconv) {
                     status = -1;
                     break;
                 }
