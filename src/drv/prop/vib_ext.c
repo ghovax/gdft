@@ -2,6 +2,7 @@
 #include "../../../include/gdft/gdft_pg.h"
 #include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
+#include "../../../include/gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include <math.h>
@@ -786,4 +787,124 @@ int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec,
     if (!job || state_i < 0 || state_j < 0 || state_i >= state_j)
         return -1;
     return gdft_td_nacv(job, state_i, state_j, !job->root_tda, nac_vec, de_ij);
+}
+
+typedef struct {
+    const gdft_job *job;
+    int natm;
+    int nmodes;
+    const double *xyz0;
+    const double *modes; /* (nmodes, 3*natm) mass-weighted Cartesian normal modes */
+    const double *inv_sqrt_m; /* (natm) 1/sqrt(m_a in m_e) */
+} vscf_job_ctx;
+
+static double vscf_job_pes(int nmodes, const double *q_mw, void *vctx) {
+    const vscf_job_ctx *c = (const vscf_job_ctx *)vctx;
+    const int nx = 3 * c->natm;
+    const gdft_mark am = gdft_arena_mark();
+    double *xyz = gdft_take((size_t)nx * sizeof(double));
+    if (!xyz) {
+        gdft_arena_free(am);
+        return 0.0;
+    }
+    memcpy(xyz, c->xyz0, (size_t)nx * sizeof(double));
+    for (int m = 0; m < nmodes && m < c->nmodes; m++) {
+        const double qm = q_mw[m];
+        if (fabs(qm) < 1e-16)
+            continue;
+        const double *lm = c->modes + (size_t)m * (size_t)nx;
+        for (int a = 0; a < c->natm; a++) {
+            const double sc = qm * c->inv_sqrt_m[a];
+            xyz[3 * a + 0] += sc * lm[3 * a + 0];
+            xyz[3 * a + 1] += sc * lm[3 * a + 1];
+            xyz[3 * a + 2] += sc * lm[3 * a + 2];
+        }
+    }
+    gdft_job dj = *c->job;
+    dj.xyz = xyz;
+    dj.nosymm = 1;
+    dj.nthreads = 1;
+    dj.ck = NULL;
+    dj.ck_path = NULL;
+    dj.on_scf = NULL;
+    dj.on_td = NULL;
+    gdft_res dr = { 0 };
+    const int rc = gdft_job_run(&dj, GDFT_SP, NULL, &dr);
+    const double e = (rc == 0) ? dr.energy : 0.0;
+    gdft_arena_free(am);
+    return e;
+}
+
+/* F18: Ab initio VSCF / VMP2 / VCI driver directly from a gdft_job equilibrium geometry. */
+int gdft_vscf_vci_job(const gdft_job *job, const gdft_vscf_cfg *cfg_opt, gdft_vscf_res *out) {
+    if (!job || !out || job->natm <= 1 || !job->bl)
+        return -1;
+    const int natm = job->natm, nx = 3 * natm;
+    gdft_freq freq = { 0 };
+    freq.hess = calloc((size_t)nx * (size_t)nx, sizeof(double));
+    freq.dipd = calloc((size_t)(3 * nx), sizeof(double));
+    if (!freq.hess || !freq.dipd) {
+        free(freq.hess), free(freq.dipd);
+        return -1;
+    }
+    gdft_res res = { 0 };
+    res.freq = &freq;
+    int status = gdft_job_run(job, GDFT_FREQ, NULL, &res);
+    if (!status) {
+        int nmodes = 0;
+        double *omega = calloc((size_t)nx, sizeof(double));
+        double *sel_modes = calloc((size_t)nx * (size_t)nx, sizeof(double));
+        double *inv_sm = calloc((size_t)natm, sizeof(double));
+        double *h_mw = calloc((size_t)nx * (size_t)nx, sizeof(double));
+        double *evals = calloc((size_t)nx, sizeof(double));
+        if (omega && sel_modes && inv_sm && h_mw && evals) {
+            for (int a = 0; a < natm; a++) {
+                const double ma = gdft_pg_mass(job->z[a]);
+                inv_sm[a] = 1.0 / sqrt((ma > 0.0 ? ma : 1.0) * _AMU_TO_ME);
+            }
+            for (int i = 0; i < nx; i++)
+                for (int j = 0; j < nx; j++)
+                    h_mw[i * nx + j] = 0.5 * (freq.hess[i * nx + j] + freq.hess[j * nx + i])
+                        * inv_sm[i / 3] * inv_sm[j / 3];
+            if (gdft_eigh(job->bl, nx, h_mw, evals) == 0) {
+                for (int k = 0; k < nx; k++) {
+                    if (evals[k] > 0.0 && sqrt(evals[k]) * _AU_TO_CM > 50.0) {
+                        omega[nmodes] = sqrt(evals[k]);
+                        memcpy(sel_modes + (size_t)nmodes * (size_t)nx, h_mw + (size_t)k * (size_t)nx,
+                            (size_t)nx * sizeof(double));
+                        nmodes++;
+                    }
+                }
+            }
+            if (nmodes > 0) {
+                gdft_vscf_cfg cfg = { 0 };
+                if (cfg_opt)
+                    cfg = *cfg_opt;
+                cfg.nmodes = nmodes;
+                cfg.omega = omega;
+                if (cfg.n_grid <= 0)
+                    cfg.n_grid = 9;
+                if (cfg.n_modals <= 0)
+                    cfg.n_modals = 5;
+                if (cfg.max_exc <= 0)
+                    cfg.max_exc = nmodes < 2 ? nmodes : 2;
+                if (cfg.max_sum <= 0)
+                    cfg.max_sum = 3;
+                if (cfg.mr_order <= 0)
+                    cfg.mr_order = 2;
+                if (cfg.nthreads <= 0)
+                    cfg.nthreads = job->nthreads;
+                vscf_job_ctx ctx = { .job = job, .natm = natm, .nmodes = nmodes, .xyz0 = job->xyz,
+                    .modes = sel_modes, .inv_sqrt_m = inv_sm };
+                status = gdft_vscf_vci_run(&cfg, vscf_job_pes, &ctx, out);
+            } else {
+                status = -1;
+            }
+        } else {
+            status = -1;
+        }
+        free(omega), free(sel_modes), free(inv_sm), free(h_mw), free(evals);
+    }
+    free(freq.hess), free(freq.dipd);
+    return status;
 }

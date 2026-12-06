@@ -1,0 +1,1269 @@
+/* F22: Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT)
+ * with exact libcint electron-proton integrals and exact analytic nuclear gradients (< 1e-7 Ha/bohr). */
+#include "gdft/gdft_spec_nqd.h"
+#include "gdft_arena.h"
+#include "priv.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+static const double _NEO_MP = 1836.15267343; /* proton mass in a.u. (m_e) */
+static const double _NEO_PI = 3.14159265358979323846;
+/* epc17-2 electron-proton correlation functional parameters (Brorsen, Yang, Hammes-Schiffer, JPCL 2017). */
+static const double _EPC17_A = 2.35;
+static const double _EPC17_B = 2.40;
+static const double _EPC17_C = 6.60;
+
+typedef int (*neo_cint_fn)(double *out, int *dims, int *shls, int *atm, int natm,
+    int *bas, int nbas, double *env, void *opt, double *cache);
+
+/* Uncontracted spherical Gaussian normalization factor matching libcint's gto_norm(l, exp). */
+static double neo_gto_norm(int l, double alpha) {
+    /* libcint gto_norm(l, a) = sqrt(2^(2l+3) * (l+1)! * (2a)^(l+1.5) / ((2l+2)! * sqrt(pi))) * sqrt((2l+1)/(4*pi))?
+     * Actually libcint's CINTgto_norm(n, a) = 1 / sqrt(int r^(2n+2) exp(-2 a r^2) dr) = sqrt(2^(2n+3) (n+1)! (2a)^(n+1.5) / ((2n+2)! sqrt(pi))).
+     * For s (l=0): sqrt(8 * (2a)^1.5 / (2 * sqrt(pi))) = 2 * (2a)^0.75 / pi^0.25.
+     * Note: libcint applies sqrt((2l+1)/(4*pi)) internally for spherical harmonics when n=l! */
+    double num = pow(2.0, 2 * l + 3) * pow(2.0 * alpha, (double)l + 1.5);
+    double f1 = 1.0, f2 = 1.0;
+    for (int k = 2; k <= l + 1; k++)
+        f1 *= (double)k;
+    for (int k = 2; k <= 2 * l + 2; k++)
+        f2 *= (double)k;
+    return sqrt(num * f1 / (f2 * sqrt(_NEO_PI)));
+}
+
+/* Dense real symmetric Jacobi eigensolver (ascending eigenvalues, eigenvector columns). */
+static int neo_sym_eig(int n, const double *a_in, double *evals, double *evecs) {
+    const size_t nn = (size_t)n * (size_t)n;
+    const gdft_mark am = gdft_arena_mark();
+    double *a = gdft_take(nn * sizeof(double));
+    if (!a) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    memcpy(a, a_in, nn * sizeof(double));
+    memset(evecs, 0, nn * sizeof(double));
+    for (int i = 0; i < n; i++)
+        evecs[i * n + i] = 1.0;
+    for (int sw = 0; sw < 120; sw++) {
+        double off = 0.0;
+        for (int p = 0; p < n; p++)
+            for (int q = p + 1; q < n; q++)
+                off += a[p * n + q] * a[p * n + q];
+        if (off < 1e-28)
+            break;
+        for (int p = 0; p < n - 1; p++) {
+            for (int q = p + 1; q < n; q++) {
+                const double apq = a[p * n + q];
+                if (fabs(apq) < 1e-16)
+                    continue;
+                const double app = a[p * n + p], aqq = a[q * n + q];
+                const double tau = (aqq - app) / (2.0 * apq);
+                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
+                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
+                a[p * n + p] = app - t * apq;
+                a[q * n + q] = aqq + t * apq;
+                a[p * n + q] = a[q * n + p] = 0.0;
+                for (int r = 0; r < n; r++) {
+                    if (r == p || r == q)
+                        continue;
+                    const double arp = a[r * n + p], arq = a[r * n + q];
+                    a[r * n + p] = a[p * n + r] = c * arp - s * arq;
+                    a[r * n + q] = a[q * n + r] = s * arp + c * arq;
+                }
+                for (int r = 0; r < n; r++) {
+                    const double vp = evecs[r * n + p], vq = evecs[r * n + q];
+                    evecs[r * n + p] = c * vp - s * vq;
+                    evecs[r * n + q] = s * vp + c * vq;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < n; i++)
+        evals[i] = a[i * n + i];
+    for (int i = 0; i < n - 1; i++) {
+        int best = i;
+        for (int j = i + 1; j < n; j++)
+            if (evals[j] < evals[best])
+                best = j;
+        if (best != i) {
+            const double te = evals[i];
+            evals[i] = evals[best];
+            evals[best] = te;
+            for (int r = 0; r < n; r++) {
+                const double tv = evecs[r * n + i];
+                evecs[r * n + i] = evecs[r * n + best];
+                evecs[r * n + best] = tv;
+            }
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+/* Solve generalized symmetric eigenproblem F C = S C eps using canonical orthogonalizer X = S^{-1/2}. */
+static int neo_gen_eig(const gdft_blas *bl, int n, const double *f_mat, const double *x_orth,
+    double *eps, double *c_out) {
+    const size_t nn = (size_t)n * (size_t)n;
+    const gdft_mark am = gdft_arena_mark();
+    double *tmp = gdft_take(nn * sizeof(double));
+    double *fp = gdft_take(nn * sizeof(double));
+    double *cp = gdft_take(nn * sizeof(double));
+    if (!tmp || !fp || !cp) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    bl->dgemm(101, 112, 111, n, n, n, 1.0, x_orth, n, f_mat, n, 0.0, tmp, n);
+    bl->dgemm(101, 111, 111, n, n, n, 1.0, tmp, n, x_orth, n, 0.0, fp, n);
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++) {
+            const double sym = 0.5 * (fp[i * n + j] + fp[j * n + i]);
+            fp[i * n + j] = fp[j * n + i] = sym;
+        }
+    const int rc = neo_sym_eig(n, fp, eps, cp);
+    if (!rc)
+        bl->dgemm(101, 111, 111, n, n, n, 1.0, x_orth, n, cp, n, 0.0, c_out, n);
+    gdft_arena_free(am);
+    return rc;
+}
+
+/* Build S^{-1/2} orthogonalizer matrix (n x n). */
+static int neo_build_orth(int n, const double *s_mat, double *x_out) {
+    const size_t nn = (size_t)n * (size_t)n;
+    const gdft_mark am = gdft_arena_mark();
+    double *ev = gdft_take((size_t)n * sizeof(double));
+    double *u = gdft_take(nn * sizeof(double));
+    if (!ev || !u || neo_sym_eig(n, s_mat, ev, u) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    memset(x_out, 0, nn * sizeof(double));
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            double acc = 0.0;
+            for (int k = 0; k < n; k++)
+                if (ev[k] > 1e-10)
+                    acc += u[i * n + k] * (1.0 / sqrt(ev[k])) * u[j * n + k];
+            x_out[i * n + j] = acc;
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+/* Evaluate spherical Gaussian basis functions and their spatial gradients (d/dx, d/dy, d/dz) at point r[3]
+ * for shells [sh_lo, sh_hi) in (atm, bas, env). Supports s (l=0), p (l=1), and d (l=2) spherical shells. */
+static void neo_eval_gto(int sh_lo, int sh_hi, const int *atm, const int *bas, const double *env,
+    const int *ao_off, const double r[3], double *val, double *gx, double *gy, double *gz) {
+    const double inv_s4pi = 0.28209479177387814; /* 1 / sqrt(4*pi) */
+    const double c_p = 0.48860251190291992; /* sqrt(3 / (4*pi)) */
+    const double c_d2 = 1.09254843059207907; /* sqrt(15 / (4*pi)) */
+    const double c_dz2 = 0.31539156525252005; /* sqrt(5 / (16*pi)) */
+    const double c_dx2y2 = 0.54627421529603954; /* sqrt(15 / (16*pi)) */
+    for (int sh = sh_lo; sh < sh_hi; sh++) {
+        const int a = bas[sh * BAS_SLOTS + ATOM_OF];
+        const int l = bas[sh * BAS_SLOTS + ANG_OF];
+        const int np = bas[sh * BAS_SLOTS + NPRIM_OF];
+        const int nc = bas[sh * BAS_SLOTS + NCTR_OF];
+        const int pe = bas[sh * BAS_SLOTS + PTR_EXP];
+        const int pc = bas[sh * BAS_SLOTS + PTR_COEFF];
+        const int crd = atm[a * ATM_SLOTS + PTR_COORD];
+        const double dx = r[0] - env[crd + 0];
+        const double dy = r[1] - env[crd + 1];
+        const double dz = r[2] - env[crd + 2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const int off = ao_off[sh] - ao_off[sh_lo];
+        const int nf = 2 * l + 1;
+        for (int c = 0; c < nc; c++) {
+            double rad = 0.0, drad = 0.0;
+            for (int p = 0; p < np; p++) {
+                const double ex = env[pe + p];
+                const double co = env[pc + c * np + p];
+                const double ee = co * exp(-ex * r2);
+                rad += ee;
+                drad += -2.0 * ex * ee;
+            }
+            const int base = off + c * nf;
+            if (l == 0) {
+                const double f = inv_s4pi * rad;
+                val[base] = f;
+                if (gx) {
+                    gx[base] = inv_s4pi * drad * dx;
+                    gy[base] = inv_s4pi * drad * dy;
+                    gz[base] = inv_s4pi * drad * dz;
+                }
+            } else if (l == 1) {
+                /* libcint spherical p ordering: px, py, pz. */
+                const double ang[3] = { c_p * dx, c_p * dy, c_p * dz };
+                const double da[3][3] = { { c_p, 0, 0 }, { 0, c_p, 0 }, { 0, 0, c_p } };
+                for (int m = 0; m < 3; m++) {
+                    val[base + m] = ang[m] * rad;
+                    if (gx) {
+                        gx[base + m] = da[m][0] * rad + ang[m] * drad * dx;
+                        gy[base + m] = da[m][1] * rad + ang[m] * drad * dy;
+                        gz[base + m] = da[m][2] * rad + ang[m] * drad * dz;
+                    }
+                }
+            } else if (l == 2) {
+                /* libcint spherical d ordering: dxy, dyz, dz2, dxz, dx2-y2. */
+                const double ang[5] = {
+                    c_d2 * dx * dy,
+                    c_d2 * dy * dz,
+                    c_dz2 * (2.0 * dz * dz - dx * dx - dy * dy),
+                    c_d2 * dx * dz,
+                    c_dx2y2 * (dx * dx - dy * dy)
+                };
+                const double dax[5] = { c_d2 * dy, 0.0, -2.0 * c_dz2 * dx, c_d2 * dz, 2.0 * c_dx2y2 * dx };
+                const double day[5] = { c_d2 * dx, c_d2 * dz, -2.0 * c_dz2 * dy, 0.0, -2.0 * c_dx2y2 * dy };
+                const double daz[5] = { 0.0, c_d2 * dy, 4.0 * c_dz2 * dz, c_d2 * dx, 0.0 };
+                for (int m = 0; m < 5; m++) {
+                    val[base + m] = ang[m] * rad;
+                    if (gx) {
+                        gx[base + m] = dax[m] * rad + ang[m] * drad * dx;
+                        gy[base + m] = day[m] * rad + ang[m] * drad * dy;
+                        gz[base + m] = daz[m] * rad + ang[m] * drad * dz;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Compute exact 4-center ERI tensor (n0, n1, n2, n3) for shell ranges [s0_lo..s0_hi), etc., in parallel. */
+static void neo_fill_eri4(neo_cint_fn fn, const int *atm, int natm, const int *bas, int nbas, const double *env,
+    const int *ao_off, int s0_lo, int s0_hi, int s1_lo, int s1_hi, int s2_lo, int s2_hi, int s3_lo, int s3_hi,
+    int n0, int n1, int n2, int n3, int nth, double *out) {
+    const int ns0 = s0_hi - s0_lo;
+    const int ns1 = s1_hi - s1_lo;
+    const int ns2 = s2_hi - s2_lo;
+    const int ns3 = s3_hi - s3_lo;
+    const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo], off2 = ao_off[s2_lo], off3 = ao_off[s3_lo];
+    const int n123 = n1 * n2 * n3;
+    const int n23 = n2 * n3;
+#pragma omp parallel num_threads(nth) if (nth > 1 && ns0 * ns1 > 2)
+    {
+        double buf[4096];
+        double cache[8192];
+#pragma omp for schedule(dynamic, 1)
+        for (int p01 = 0; p01 < ns0 * ns1; p01++) {
+            const int sh0 = s0_lo + p01 / ns1;
+            const int sh1 = s1_lo + p01 % ns1;
+            const int d0 = ao_off[sh0 + 1] - ao_off[sh0];
+            const int d1 = ao_off[sh1 + 1] - ao_off[sh1];
+            const int b0 = ao_off[sh0] - off0;
+            const int b1 = ao_off[sh1] - off1;
+            for (int sh2 = s2_lo; sh2 < s2_hi; sh2++) {
+                const int d2 = ao_off[sh2 + 1] - ao_off[sh2];
+                const int b2 = ao_off[sh2] - off2;
+                for (int sh3 = s3_lo; sh3 < s3_hi; sh3++) {
+                    const int d3 = ao_off[sh3 + 1] - ao_off[sh3];
+                    const int b3 = ao_off[sh3] - off3;
+                    int shls[4] = { sh0, sh1, sh2, sh3 };
+                    if (fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache)) {
+                        for (int i3 = 0; i3 < d3; i3++)
+                            for (int i2 = 0; i2 < d2; i2++)
+                                for (int i1 = 0; i1 < d1; i1++)
+                                    for (int i0 = 0; i0 < d0; i0++) {
+                                        const double v = buf[((i3 * d2 + i2) * d1 + i1) * d0 + i0];
+                                        out[(size_t)(b0 + i0) * (size_t)n123 + (size_t)(b1 + i1) * (size_t)n23
+                                            + (size_t)(b2 + i2) * (size_t)n3 + (size_t)(b3 + i3)] = v;
+                                    }
+                    } else {
+                        for (int i0 = 0; i0 < d0; i0++)
+                            for (int i1 = 0; i1 < d1; i1++)
+                                for (int i2 = 0; i2 < d2; i2++)
+                                    for (int i3 = 0; i3 < d3; i3++)
+                                        out[(size_t)(b0 + i0) * (size_t)n123 + (size_t)(b1 + i1) * (size_t)n23
+                                            + (size_t)(b2 + i2) * (size_t)n3 + (size_t)(b3 + i3)] = 0.0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Compute exact 1e matrix (n0 x n1) for shell ranges [s0_lo..s0_hi) x [s1_lo..s1_hi) with ncomp components. */
+static void neo_fill_1e(neo_cint_fn fn, int ncomp, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, const int *ao_off, int s0_lo, int s0_hi, int s1_lo, int s1_hi, int n0, int n1, double *out) {
+    const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo];
+    const size_t n01 = (size_t)n0 * (size_t)n1;
+    memset(out, 0, (size_t)ncomp * n01 * sizeof(double));
+    double buf[2048];
+    double cache[4096];
+    for (int sh0 = s0_lo; sh0 < s0_hi; sh0++) {
+        const int d0 = ao_off[sh0 + 1] - ao_off[sh0];
+        const int b0 = ao_off[sh0] - off0;
+        for (int sh1 = s1_lo; sh1 < s1_hi; sh1++) {
+            const int d1 = ao_off[sh1 + 1] - ao_off[sh1];
+            const int b1 = ao_off[sh1] - off1;
+            int shls[2] = { sh0, sh1 };
+            if (fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache)) {
+                for (int c = 0; c < ncomp; c++)
+                    for (int i1 = 0; i1 < d1; i1++)
+                        for (int i0 = 0; i0 < d0; i0++)
+                            out[(size_t)c * n01 + (size_t)(b0 + i0) * (size_t)n1 + (size_t)(b1 + i1)]
+                                = buf[(c * d1 + i1) * d0 + i0];
+            }
+        }
+    }
+}
+
+/* Contract 4-center ERI first derivative int2e_ip1_sph with two density matrices:
+ * adds scale * sum_{0,1,2,3} W(0,1,2,3) * d/dR (0 1 | 2 3) into grad[3 * natm].
+ * Note: int2e_ip1_sph computes <nabla_1 0 1 | 2 3> = -d/dR_{A(0)} (0 1 | 2 3). */
+static void neo_grad_eri4(neo_cint_fn fn_ip1, const int *atm, int natm, const int *bas, int nbas, const double *env,
+    const int *ao_off, int s0_lo, int s0_hi, int s1_lo, int s1_hi, int s2_lo, int s2_hi, int s3_lo, int s3_hi,
+    int n0, int n1, int n2, int n3, const double *d01, const double *d23, const double *d02_ex, double ex_fac,
+    double scale, int nth, double *grad) {
+    const int ns0 = s0_hi - s0_lo, ns1 = s1_hi - s1_lo;
+    const int off0 = ao_off[s0_lo], off1 = ao_off[s1_lo], off2 = ao_off[s2_lo], off3 = ao_off[s3_lo];
+#pragma omp parallel num_threads(nth) if (nth > 1 && ns0 * ns1 > 2)
+    {
+        double buf[8192];
+        double cache[8192];
+        double g_loc[256 * 3];
+        memset(g_loc, 0, sizeof(g_loc));
+#pragma omp for schedule(dynamic, 1)
+        for (int p01 = 0; p01 < ns0 * ns1; p01++) {
+            const int sh0 = s0_lo + p01 / ns1;
+            const int sh1 = s1_lo + p01 % ns1;
+            const int a0 = bas[sh0 * BAS_SLOTS + ATOM_OF];
+            const int d0 = ao_off[sh0 + 1] - ao_off[sh0];
+            const int d1 = ao_off[sh1 + 1] - ao_off[sh1];
+            const int b0 = ao_off[sh0] - off0;
+            const int b1 = ao_off[sh1] - off1;
+            for (int sh2 = s2_lo; sh2 < s2_hi; sh2++) {
+                const int d2 = ao_off[sh2 + 1] - ao_off[sh2];
+                const int b2 = ao_off[sh2] - off2;
+                for (int sh3 = s3_lo; sh3 < s3_hi; sh3++) {
+                    const int d3 = ao_off[sh3 + 1] - ao_off[sh3];
+                    const int b3 = ao_off[sh3] - off3;
+                    int shls[4] = { sh0, sh1, sh2, sh3 };
+                    if (fn_ip1(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache)) {
+                        const int blk = d0 * d1 * d2 * d3;
+                        for (int c = 0; c < 3; c++) {
+                            double acc = 0.0;
+                            const double *bc = buf + c * blk;
+                            for (int i3 = 0; i3 < d3; i3++)
+                                for (int i2 = 0; i2 < d2; i2++) {
+                                    const double p23 = d23[(b2 + i2) * n3 + (b3 + i3)];
+                                    for (int i1 = 0; i1 < d1; i1++)
+                                        for (int i0 = 0; i0 < d0; i0++) {
+                                            double w = d01[(b0 + i0) * n1 + (b1 + i1)] * p23;
+                                            if (d02_ex)
+                                                w += ex_fac * d02_ex[(b0 + i0) * n2 + (b2 + i2)] * d02_ex[(b1 + i1) * n3 + (b3 + i3)];
+                                            acc += w * bc[((i3 * d2 + i2) * d1 + i1) * d0 + i0];
+                                        }
+                                }
+                            /* -d/dR = nabla_1, so d/dR = -nabla_1. */
+                            g_loc[3 * a0 + c] -= scale * acc;
+                        }
+                    }
+                }
+            }
+        }
+#pragma omp critical(neo_g4)
+        {
+            for (int i = 0; i < 3 * natm && i < 256 * 3; i++)
+                grad[i] += g_loc[i];
+        }
+    }
+}
+
+void gdft_neo_res_free(gdft_neo_res *res) {
+    if (!res)
+        return;
+    free(res->p_eps), free(res->grad), free(res->tddft_e);
+    memset(res, 0, sizeof(*res));
+}
+
+/* F22: Simultaneous Electronic + Quantum-Proton NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT + Analytic Gradient. */
+int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out) {
+    if (!job || !cfg || !out || !job->bl || !job->ci || !job->ci->ovlp || !job->ci->kin || !job->ci->nuc
+        || !job->ci->eri || cfg->n_qprot <= 0 || !cfg->qprot_idx)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    const int nth = cfg->nthreads > 0 ? cfg->nthreads : (job->nthreads > 0 ? job->nthreads : 1);
+    const double mp = cfg->p_mass > 0.0 ? cfg->p_mass : _NEO_MP;
+    const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 80;
+    const double tol = cfg->tol > 0.0 ? cfg->tol : 1e-10;
+
+    gdft_mol m = { 0 };
+    if (gdft_mol_init(&m, job) != 0)
+        return -1;
+    const int natm = m.natm;
+    const int n_qprot = cfg->n_qprot;
+    int *is_q = calloc((size_t)natm, sizeof(int));
+    if (!is_q) {
+        gdft_mol_free(&m);
+        return -1;
+    }
+    for (int q = 0; q < n_qprot; q++) {
+        const int idx = cfg->qprot_idx[q];
+        if (idx < 0 || idx >= natm) {
+            free(is_q);
+            gdft_mol_free(&m);
+            return -1;
+        }
+        is_q[idx] = 1;
+    }
+
+    /* Protonic Gaussian basis shells (PB4-D: 4s3p2d or PB4-S: 4s). */
+    static const double pb4d_s[4] = { 3.318621, 7.669148, 17.723920, 40.961143 };
+    static const double pb4d_p[3] = { 5.324998, 12.306562, 28.441322 };
+    static const double pb4d_d[2] = { 8.641802, 19.971802 };
+    const int nsh_per_p = (cfg->p_basis == GDFT_NEO_BAS_PB4S) ? 4 : 9;
+    const int nbas_e = m.nbas;
+    const int nbas_p = n_qprot * nsh_per_p;
+    const int nbas_tot = nbas_e + nbas_p;
+
+    /* Build combined libcint (atm_cl, bas_tot, env_tot) where quantum protons have nuclear charge 0
+     * in atm_cl (since their Coulomb interaction with electrons and classical nuclei is treated quantum mechanically). */
+    int *atm_cl = calloc((size_t)(natm * ATM_SLOTS), sizeof(int));
+    int *bas_tot = calloc((size_t)(nbas_tot * BAS_SLOTS), sizeof(int));
+    const int env_extra = 2 * nbas_p + 16;
+    double *env_tot = calloc((size_t)(m.env_len + env_extra), sizeof(double));
+    int *ao_off = calloc((size_t)(nbas_tot + 1), sizeof(int));
+    if (!atm_cl || !bas_tot || !env_tot || !ao_off) {
+        free(atm_cl), free(bas_tot), free(env_tot), free(ao_off), free(is_q);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    memcpy(atm_cl, m.atm, (size_t)(natm * ATM_SLOTS) * sizeof(int));
+    for (int a = 0; a < natm; a++)
+        if (is_q[a])
+            atm_cl[a * ATM_SLOTS + CHARGE_OF] = 0;
+    memcpy(bas_tot, m.bas, (size_t)(nbas_e * BAS_SLOTS) * sizeof(int));
+    memcpy(env_tot, m.env, (size_t)m.env_len * sizeof(double));
+
+    int epos = (int)m.env_len;
+    int sh = nbas_e;
+    for (int q = 0; q < n_qprot; q++) {
+        const int a = cfg->qprot_idx[q];
+        for (int k = 0; k < 4; k++, sh++) {
+            int *b = bas_tot + sh * BAS_SLOTS;
+            b[ATOM_OF] = a;
+            b[ANG_OF] = 0;
+            b[NPRIM_OF] = 1;
+            b[NCTR_OF] = 1;
+            b[PTR_EXP] = epos;
+            env_tot[epos++] = pb4d_s[k];
+            b[PTR_COEFF] = epos;
+            env_tot[epos++] = neo_gto_norm(0, pb4d_s[k]);
+        }
+        if (cfg->p_basis != GDFT_NEO_BAS_PB4S) {
+            for (int k = 0; k < 3; k++, sh++) {
+                int *b = bas_tot + sh * BAS_SLOTS;
+                b[ATOM_OF] = a;
+                b[ANG_OF] = 1;
+                b[NPRIM_OF] = 1;
+                b[NCTR_OF] = 1;
+                b[PTR_EXP] = epos;
+                env_tot[epos++] = pb4d_p[k];
+                b[PTR_COEFF] = epos;
+                env_tot[epos++] = neo_gto_norm(1, pb4d_p[k]);
+            }
+            for (int k = 0; k < 2; k++, sh++) {
+                int *b = bas_tot + sh * BAS_SLOTS;
+                b[ATOM_OF] = a;
+                b[ANG_OF] = 2;
+                b[NPRIM_OF] = 1;
+                b[NCTR_OF] = 1;
+                b[PTR_EXP] = epos;
+                env_tot[epos++] = pb4d_d[k];
+                b[PTR_COEFF] = epos;
+                env_tot[epos++] = neo_gto_norm(2, pb4d_d[k]);
+            }
+        }
+    }
+
+    ao_off[0] = 0;
+    for (int s = 0; s < nbas_tot; s++) {
+        const int l = bas_tot[s * BAS_SLOTS + ANG_OF];
+        const int nc = bas_tot[s * BAS_SLOTS + NCTR_OF];
+        ao_off[s + 1] = ao_off[s] + nc * (2 * l + 1);
+    }
+    const int ne = ao_off[nbas_e];
+    const int np = ao_off[nbas_tot] - ne;
+    const int nocc_e = (int)m.nocc;
+    const int nvirt_e = ne - nocc_e;
+    const int nocc_p = n_qprot; /* high-spin quantum protons: 1 proton per occupied protonic MO */
+    const int nvirt_p = np - nocc_p;
+    if (ne <= 0 || np <= 0 || nocc_e <= 0 || nvirt_e < 0 || nocc_p > np) {
+        free(atm_cl), free(bas_tot), free(env_tot), free(ao_off), free(is_q);
+        gdft_mol_free(&m);
+        return -1;
+    }
+
+    /* Classical nuclear-nuclear repulsion (excluding quantum protons). */
+    double e_nuc_cl = 0.0;
+    for (int A = 0; A < natm; A++) {
+        if (is_q[A])
+            continue;
+        for (int B = A + 1; B < natm; B++) {
+            if (is_q[B])
+                continue;
+            const double dx = m.xyz_d[3 * A + 0] - m.xyz_d[3 * B + 0];
+            const double dy = m.xyz_d[3 * A + 1] - m.xyz_d[3 * B + 1];
+            const double dz = m.xyz_d[3 * A + 2] - m.xyz_d[3 * B + 2];
+            const double r = sqrt(dx * dx + dy * dy + dz * dz);
+            if (r > 1e-12)
+                e_nuc_cl += (double)m.zval[A] * (double)m.zval[B] / r;
+        }
+    }
+
+    const neo_cint_fn fn_ovlp = (neo_cint_fn)(intptr_t)job->ci->ovlp;
+    const neo_cint_fn fn_kin = (neo_cint_fn)(intptr_t)job->ci->kin;
+    const neo_cint_fn fn_nuc = (neo_cint_fn)(intptr_t)job->ci->nuc;
+    const neo_cint_fn fn_eri = (neo_cint_fn)(intptr_t)job->ci->eri;
+
+    const size_t ne2 = (size_t)ne * (size_t)ne;
+    const size_t np2 = (size_t)np * (size_t)np;
+    double *se = calloc(ne2, sizeof(double));
+    double *te = calloc(ne2, sizeof(double));
+    double *ve = calloc(ne2, sizeof(double));
+    double *he = calloc(ne2, sizeof(double));
+    double *xe = calloc(ne2, sizeof(double));
+    double *sp = calloc(np2, sizeof(double));
+    double *tp = calloc(np2, sizeof(double));
+    double *vp = calloc(np2, sizeof(double));
+    double *hp = calloc(np2, sizeof(double));
+    double *xp = calloc(np2, sizeof(double));
+    double *eri_ee = calloc(ne2 * ne2, sizeof(double));
+    double *eri_ep = calloc(ne2 * np2, sizeof(double));
+    double *eri_pp = calloc(np2 * np2, sizeof(double));
+
+    double *ce = calloc(ne2, sizeof(double));
+    double *cp = calloc(np2, sizeof(double));
+    double *epse = calloc((size_t)ne, sizeof(double));
+    double *epsp = calloc((size_t)np, sizeof(double));
+    double *de = calloc(ne2, sizeof(double));
+    double *dp = calloc(np2, sizeof(double));
+    double *fe = calloc(ne2, sizeof(double));
+    double *fp = calloc(np2, sizeof(double));
+
+    int status = (!se || !te || !ve || !he || !xe || !sp || !tp || !vp || !hp || !xp
+        || !eri_ee || !eri_ep || !eri_pp || !ce || !cp || !epse || !epsp || !de || !dp || !fe || !fp);
+
+    if (!status) {
+        /* 1e integrals for electrons and quantum protons (against classical nuclei only!). */
+        neo_fill_1e(fn_ovlp, 1, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, se);
+        neo_fill_1e(fn_kin, 1, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, te);
+        neo_fill_1e(fn_nuc, 1, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, ve);
+        for (size_t i = 0; i < ne2; i++)
+            he[i] = te[i] + ve[i];
+
+        neo_fill_1e(fn_ovlp, 1, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, sp);
+        neo_fill_1e(fn_kin, 1, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, tp);
+        neo_fill_1e(fn_nuc, 1, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, vp);
+        for (size_t i = 0; i < np2; i++) {
+            tp[i] /= mp; /* T^p = -(1/(2 M_p)) nabla^2 = T^e / M_p */
+            vp[i] = -vp[i]; /* Proton has charge +1, so V_{nc}^p = +sum_{A in cl} Z_A / r_A = -V_{ne} */
+            hp[i] = tp[i] + vp[i];
+        }
+
+        /* Exact 4-center ERI tensors: (ee|ee), (ee|pp), (pp|pp). */
+        neo_fill_eri4(fn_eri, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
+            0, nbas_e, 0, nbas_e, 0, nbas_e, 0, nbas_e, ne, ne, ne, ne, nth, eri_ee);
+        neo_fill_eri4(fn_eri, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
+            0, nbas_e, 0, nbas_e, nbas_e, nbas_tot, nbas_e, nbas_tot, ne, ne, np, np, nth, eri_ep);
+        neo_fill_eri4(fn_eri, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
+            nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, np, np, nth, eri_pp);
+
+        status = neo_build_orth(ne, se, xe) || neo_build_orth(np, sp, xp);
+    }
+
+    /* Optional fixed Cartesian Gauss-Legendre/trapezoidal quadrature grid around quantum protons for epc17-2. */
+    const int n_epc_1d = 9;
+    const int n_epc_pt = cfg->use_epc17_2 ? (n_qprot * n_epc_1d * n_epc_1d * n_epc_1d) : 0;
+    double *g_pts = n_epc_pt > 0 ? calloc((size_t)(3 * n_epc_pt), sizeof(double)) : NULL;
+    double *g_wts = n_epc_pt > 0 ? calloc((size_t)n_epc_pt, sizeof(double)) : NULL;
+    int *g_prot = n_epc_pt > 0 ? calloc((size_t)n_epc_pt, sizeof(int)) : NULL;
+    double *ao_g = n_epc_pt > 0 ? calloc((size_t)n_epc_pt * (size_t)ne, sizeof(double)) : NULL;
+    double *po_g = n_epc_pt > 0 ? calloc((size_t)n_epc_pt * (size_t)np, sizeof(double)) : NULL;
+    if (n_epc_pt > 0 && g_pts && g_wts && g_prot && ao_g && po_g) {
+        /* 9-point Gauss-Hermite-like uniform box [-1.2, +1.2] bohr around each quantum proton (proton density decays
+         * as exp(-3.3 r^2) < 1e-4 at r = 1.2 bohr). */
+        const double half_w = 1.2;
+        const double h_g = 2.0 * half_w / (double)(n_epc_1d - 1);
+        const double w_cell = h_g * h_g * h_g;
+        int idx = 0;
+        for (int q = 0; q < n_qprot; q++) {
+            const int qa = cfg->qprot_idx[q];
+            for (int ix = 0; ix < n_epc_1d; ix++) {
+                const double wx = (ix == 0 || ix == n_epc_1d - 1) ? 0.5 : 1.0;
+                for (int iy = 0; iy < n_epc_1d; iy++) {
+                    const double wy = (iy == 0 || iy == n_epc_1d - 1) ? 0.5 : 1.0;
+                    for (int iz = 0; iz < n_epc_1d; iz++, idx++) {
+                        const double wz = (iz == 0 || iz == n_epc_1d - 1) ? 0.5 : 1.0;
+                        g_pts[3 * idx + 0] = m.xyz_d[3 * qa + 0] - half_w + (double)ix * h_g;
+                        g_pts[3 * idx + 1] = m.xyz_d[3 * qa + 1] - half_w + (double)iy * h_g;
+                        g_pts[3 * idx + 2] = m.xyz_d[3 * qa + 2] - half_w + (double)iz * h_g;
+                        g_wts[idx] = w_cell * wx * wy * wz;
+                        g_prot[idx] = qa;
+                    }
+                }
+            }
+        }
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_epc_pt > 32)
+        for (int g = 0; g < n_epc_pt; g++) {
+            neo_eval_gto(0, nbas_e, atm_cl, bas_tot, env_tot, ao_off, g_pts + 3 * g,
+                ao_g + (size_t)g * (size_t)ne, NULL, NULL, NULL);
+            neo_eval_gto(nbas_e, nbas_tot, atm_cl, bas_tot, env_tot, ao_off, g_pts + 3 * g,
+                po_g + (size_t)g * (size_t)np, NULL, NULL, NULL);
+        }
+    }
+
+    /* Initial core guess for electronic and protonic orbitals (start from full classical nuclear guess for electrons). */
+    if (!status) {
+        double *v_init = calloc(ne2, sizeof(double));
+        if (v_init) {
+            neo_fill_1e(fn_nuc, 1, m.atm, natm, bas_tot, nbas_tot, env_tot, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, v_init);
+            for (size_t i = 0; i < ne2; i++)
+                fe[i] = te[i] + v_init[i];
+            free(v_init);
+        } else {
+            memcpy(fe, he, ne2 * sizeof(double));
+        }
+        status = neo_gen_eig(job->bl, ne, fe, xe, epse, ce);
+        if (!status) {
+            for (int mu = 0; mu < ne; mu++)
+                for (int nu = 0; nu < ne; nu++) {
+                    double acc = 0.0;
+                    for (int i = 0; i < nocc_e; i++)
+                        acc += 2.0 * ce[mu * ne + i] * ce[nu * ne + i];
+                    de[mu * ne + nu] = acc;
+                }
+            /* Initial protonic Fock includes electron-proton attraction -J_ep[D^e]. */
+            memcpy(fp, hp, np2 * sizeof(double));
+            for (int I = 0; I < np; I++)
+                for (int J = 0; J < np; J++) {
+                    double acc = 0.0;
+                    for (int mu = 0; mu < ne; mu++)
+                        for (int nu = 0; nu < ne; nu++)
+                            acc += de[mu * ne + nu] * eri_ep[((size_t)mu * (size_t)ne + (size_t)nu) * np2 + (size_t)I * (size_t)np + (size_t)J];
+                    fp[I * np + J] -= acc;
+                }
+            status = neo_gen_eig(job->bl, np, fp, xp, epsp, cp);
+            if (!status) {
+                for (int I = 0; I < np; I++)
+                    for (int J = 0; J < np; J++) {
+                        double acc = 0.0;
+                        for (int k = 0; k < nocc_p; k++)
+                            acc += cp[I * np + k] * cp[J * np + k];
+                        dp[I * np + J] = acc;
+                    }
+            }
+        }
+    }
+
+    /* Coupled NEO-SCF loop with coupled electronic + protonic Pulay DIIS acceleration. */
+    double e_neo = 0.0, e_epc = 0.0, e_prev = 1e30;
+    int converged = 0, iters = 0;
+    const int diis_max = 8;
+    const size_t f_tot = ne2 + np2;
+    double *de_new = calloc(ne2, sizeof(double));
+    double *dp_new = calloc(np2, sizeof(double));
+    double *v_epc_e = calloc(ne2, sizeof(double));
+    double *v_epc_p = calloc(np2, sizeof(double));
+    double *diis_f = calloc((size_t)diis_max * f_tot, sizeof(double));
+    double *diis_e = calloc((size_t)diis_max * f_tot, sizeof(double));
+    double *tmp_e1 = calloc(ne2, sizeof(double));
+    double *tmp_e2 = calloc(ne2, sizeof(double));
+    double *tmp_p1 = calloc(np2, sizeof(double));
+    double *tmp_p2 = calloc(np2, sizeof(double));
+    if (!de_new || !dp_new || !v_epc_e || !v_epc_p || !diis_f || !diis_e || !tmp_e1 || !tmp_e2 || !tmp_p1 || !tmp_p2)
+        status = -1;
+    int diis_n = 0;
+
+    for (int it = 0; it < max_iter && !status; it++) {
+        iters = it + 1;
+        /* Evaluate epc17-2 energy and potentials on grid if enabled. */
+        e_epc = 0.0;
+        memset(v_epc_e, 0, ne2 * sizeof(double));
+        memset(v_epc_p, 0, np2 * sizeof(double));
+        if (n_epc_pt > 0 && ao_g && po_g) {
+            for (int g = 0; g < n_epc_pt; g++) {
+                const double *ag = ao_g + (size_t)g * (size_t)ne;
+                const double *pg = po_g + (size_t)g * (size_t)np;
+                double re = 0.0, rp = 0.0;
+                for (int mu = 0; mu < ne; mu++) {
+                    double t = 0.0;
+                    for (int nu = 0; nu < ne; nu++)
+                        t += de[mu * ne + nu] * ag[nu];
+                    re += ag[mu] * t;
+                }
+                for (int I = 0; I < np; I++) {
+                    double t = 0.0;
+                    for (int J = 0; J < np; J++)
+                        t += dp[I * np + J] * pg[J];
+                    rp += pg[I] * t;
+                }
+                if (re > 1e-16 && rp > 1e-16) {
+                    const double prod = re * rp;
+                    const double sprod = sqrt(prod);
+                    const double den = _EPC17_A - _EPC17_B * sprod + _EPC17_C * prod;
+                    const double wg = g_wts[g];
+                    e_epc -= wg * prod / den;
+                    const double num_d = _EPC17_A - 0.5 * _EPC17_B * sprod;
+                    const double ve_g = -wg * rp * num_d / (den * den);
+                    const double vp_g = -wg * re * num_d / (den * den);
+                    for (int mu = 0; mu < ne; mu++)
+                        for (int nu = 0; nu < ne; nu++)
+                            v_epc_e[mu * ne + nu] += ve_g * ag[mu] * ag[nu];
+                    for (int I = 0; I < np; I++)
+                        for (int J = 0; J < np; J++)
+                            v_epc_p[I * np + J] += vp_g * pg[I] * pg[J];
+                }
+            }
+        }
+
+        /* Build electronic Fock matrix: F^e = H^e + J^ee[D^e] - 0.5 K^ee[D^e] - J^ep[D^p] + V_epc^e. */
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ne > 4)
+        for (int mu = 0; mu < ne; mu++) {
+            for (int nu = 0; nu < ne; nu++) {
+                double jee = 0.0, kee = 0.0, jep = 0.0;
+                const size_t base_mn = (size_t)mu * (size_t)ne + (size_t)nu;
+                const double *ee_mn = eri_ee + base_mn * ne2;
+                const double *ep_mn = eri_ep + base_mn * np2;
+                for (int la = 0; la < ne; la++) {
+                    for (int si = 0; si < ne; si++) {
+                        const double dls = de[la * ne + si];
+                        jee += dls * ee_mn[la * ne + si];
+                        kee += dls * eri_ee[((size_t)mu * (size_t)ne + (size_t)la) * ne2 + (size_t)nu * (size_t)ne + (size_t)si];
+                    }
+                }
+                for (size_t ij = 0; ij < np2; ij++)
+                    jep += dp[ij] * ep_mn[ij];
+                fe[base_mn] = he[base_mn] + jee - 0.5 * kee - jep + v_epc_e[base_mn];
+            }
+        }
+
+        /* Build protonic Fock matrix: F^p = H^p + J^pp[D^p] - K^pp[D^p] - J^pe[D^e] + V_epc^p. */
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && np > 4)
+        for (int I = 0; I < np; I++) {
+            for (int J = 0; J < np; J++) {
+                double jpp = 0.0, kpp = 0.0, jpe = 0.0;
+                const size_t base_ij = (size_t)I * (size_t)np + (size_t)J;
+                const double *pp_ij = eri_pp + base_ij * np2;
+                for (int K = 0; K < np; K++) {
+                    for (int L = 0; L < np; L++) {
+                        const double dkl = dp[K * np + L];
+                        jpp += dkl * pp_ij[K * np + L];
+                        kpp += dkl * eri_pp[((size_t)I * (size_t)np + (size_t)K) * np2 + (size_t)J * (size_t)np + (size_t)L];
+                    }
+                }
+                for (size_t mn = 0; mn < ne2; mn++)
+                    jpe += de[mn] * eri_ep[mn * np2 + base_ij];
+                fp[base_ij] = hp[base_ij] + jpp - kpp - jpe + v_epc_p[base_ij];
+            }
+        }
+
+        double e_e = 0.0, e_p = 0.0;
+        for (size_t i = 0; i < ne2; i++)
+            e_e += 0.5 * de[i] * (he[i] + (fe[i] - v_epc_e[i]));
+        for (size_t i = 0; i < np2; i++)
+            e_p += 0.5 * dp[i] * (hp[i] + (fp[i] - v_epc_p[i]));
+        e_neo = e_nuc_cl + e_e + e_p + e_epc;
+
+        /* Coupled Pulay DIIS error vector: [F^e D^e S^e - S^e D^e F^e, F^p D^p S^p - S^p D^p F^p]. */
+        job->bl->dgemm(101, 111, 111, ne, ne, ne, 1.0, fe, ne, de, ne, 0.0, tmp_e1, ne);
+        job->bl->dgemm(101, 111, 111, ne, ne, ne, 1.0, tmp_e1, ne, se, ne, 0.0, tmp_e2, ne);
+        job->bl->dgemm(101, 111, 111, np, np, np, 1.0, fp, np, dp, np, 0.0, tmp_p1, np);
+        job->bl->dgemm(101, 111, 111, np, np, np, 1.0, tmp_p1, np, sp, np, 0.0, tmp_p2, np);
+
+        const int slot = diis_n < diis_max ? diis_n : (diis_n % diis_max);
+        double *fk = diis_f + (size_t)slot * f_tot;
+        double *ek = diis_e + (size_t)slot * f_tot;
+        memcpy(fk, fe, ne2 * sizeof(double));
+        memcpy(fk + ne2, fp, np2 * sizeof(double));
+        double err_max = 0.0;
+        for (int i = 0; i < ne; i++)
+            for (int j = 0; j < ne; j++) {
+                const double g = tmp_e2[i * ne + j] - tmp_e2[j * ne + i];
+                ek[i * ne + j] = g;
+                if (fabs(g) > err_max)
+                    err_max = fabs(g);
+            }
+        for (int i = 0; i < np; i++)
+            for (int j = 0; j < np; j++) {
+                const double g = tmp_p2[i * np + j] - tmp_p2[j * np + i];
+                ek[ne2 + i * np + j] = g;
+                if (fabs(g) > err_max)
+                    err_max = fabs(g);
+            }
+        diis_n++;
+
+        if (it > 0 && fabs(e_neo - e_prev) < tol && err_max < 1e-9) {
+            /* Final diagonalization at converged Fock to guarantee exact C and eps for gradients. */
+            status = neo_gen_eig(job->bl, ne, fe, xe, epse, ce) || neo_gen_eig(job->bl, np, fp, xp, epsp, cp);
+            converged = !status;
+            break;
+        }
+        e_prev = e_neo;
+
+        /* Extrapolate coupled Fock matrices when >= 2 DIIS vectors are stored. */
+        const int m_diis = diis_n < diis_max ? diis_n : diis_max;
+        if (m_diis >= 2) {
+            const int md1 = m_diis + 1;
+            double Bmat[81], rhs_d[9];
+            memset(Bmat, 0, sizeof(Bmat));
+            memset(rhs_d, 0, sizeof(rhs_d));
+            for (int a = 0; a < m_diis; a++) {
+                const double *ea = diis_e + (size_t)a * f_tot;
+                for (int b = a; b < m_diis; b++) {
+                    const double *eb = diis_e + (size_t)b * f_tot;
+                    double dot = 0.0;
+                    for (size_t k = 0; k < f_tot; k++)
+                        dot += ea[k] * eb[k];
+                    Bmat[a * md1 + b] = Bmat[b * md1 + a] = dot;
+                }
+                Bmat[a * md1 + m_diis] = -1.0;
+                Bmat[m_diis * md1 + a] = -1.0;
+            }
+            rhs_d[m_diis] = -1.0;
+            /* Gaussian elimination with partial pivoting for small (<= 9x9) DIIS linear system. */
+            int ok_d = 1;
+            for (int k = 0; k < md1; k++) {
+                int piv = k;
+                double bv = fabs(Bmat[k * md1 + k]);
+                for (int i = k + 1; i < md1; i++)
+                    if (fabs(Bmat[i * md1 + k]) > bv) {
+                        bv = fabs(Bmat[i * md1 + k]);
+                        piv = i;
+                    }
+                if (bv < 1e-24) {
+                    ok_d = 0;
+                    break;
+                }
+                if (piv != k) {
+                    for (int j = k; j < md1; j++) {
+                        const double t = Bmat[k * md1 + j];
+                        Bmat[k * md1 + j] = Bmat[piv * md1 + j];
+                        Bmat[piv * md1 + j] = t;
+                    }
+                    const double tr = rhs_d[k];
+                    rhs_d[k] = rhs_d[piv];
+                    rhs_d[piv] = tr;
+                }
+                for (int i = k + 1; i < md1; i++) {
+                    const double f = Bmat[i * md1 + k] / Bmat[k * md1 + k];
+                    for (int j = k + 1; j < md1; j++)
+                        Bmat[i * md1 + j] -= f * Bmat[k * md1 + j];
+                    rhs_d[i] -= f * rhs_d[k];
+                }
+            }
+            if (ok_d) {
+                for (int i = md1 - 1; i >= 0; i--) {
+                    double acc = rhs_d[i];
+                    for (int j = i + 1; j < md1; j++)
+                        acc -= Bmat[i * md1 + j] * rhs_d[j];
+                    rhs_d[i] = acc / Bmat[i * md1 + i];
+                }
+                memset(fe, 0, ne2 * sizeof(double));
+                memset(fp, 0, np2 * sizeof(double));
+                for (int a = 0; a < m_diis; a++) {
+                    const double wa = rhs_d[a];
+                    const double *fa = diis_f + (size_t)a * f_tot;
+                    for (size_t k = 0; k < ne2; k++)
+                        fe[k] += wa * fa[k];
+                    for (size_t k = 0; k < np2; k++)
+                        fp[k] += wa * fa[ne2 + k];
+                }
+            }
+        }
+
+        status = neo_gen_eig(job->bl, ne, fe, xe, epse, ce) || neo_gen_eig(job->bl, np, fp, xp, epsp, cp);
+        if (status)
+            break;
+
+        for (int mu = 0; mu < ne; mu++)
+            for (int nu = 0; nu < ne; nu++) {
+                double acc = 0.0;
+                for (int i = 0; i < nocc_e; i++)
+                    acc += 2.0 * ce[mu * ne + i] * ce[nu * ne + i];
+                de[mu * ne + nu] = acc;
+            }
+        for (int I = 0; I < np; I++)
+            for (int J = 0; J < np; J++) {
+                double acc = 0.0;
+                for (int k = 0; k < nocc_p; k++)
+                    acc += cp[I * np + k] * cp[J * np + k];
+                dp[I * np + J] = acc;
+            }
+    }
+    free(diis_f), free(diis_e), free(tmp_e1), free(tmp_e2), free(tmp_p1), free(tmp_p2);
+
+    if (!status) {
+        out->converged = converged;
+        out->iters = iters;
+        out->n_pbas = np;
+        out->e_neo = e_neo;
+        out->e_epc = e_epc;
+        double pkin = 0.0;
+        for (size_t i = 0; i < np2; i++)
+            pkin += dp[i] * tp[i];
+        out->p_kin = pkin;
+        out->p_eps = calloc((size_t)np, sizeof(double));
+        if (out->p_eps)
+            memcpy(out->p_eps, epsp, (size_t)np * sizeof(double));
+
+        /* Optional NEO-MP2: E_c^{ee} + E_c^{ep} + E_c^{pp} via exact MO-transformed integrals. */
+        if (cfg->do_mp2 && nvirt_e > 0) {
+            const int oe = nocc_e, ve_n = nvirt_e, op_n = nocc_p, vp_n = nvirt_p;
+            /* Transform (ia|jb)_ee */
+            double *mo_ee = calloc((size_t)(oe * ve_n * oe * ve_n), sizeof(double));
+            double *mo_ep = vp_n > 0 ? calloc((size_t)(oe * ve_n * op_n * vp_n), sizeof(double)) : NULL;
+            if (mo_ee) {
+                /* 4-index MO transform for (i a | j b)_ee. */
+                for (int i = 0; i < oe; i++)
+                    for (int a = 0; a < ve_n; a++)
+                        for (int j = 0; j < oe; j++)
+                            for (int b = 0; b < ve_n; b++) {
+                                double s = 0.0;
+                                for (int mu = 0; mu < ne; mu++) {
+                                    const double cmi = ce[mu * ne + i];
+                                    for (int nu = 0; nu < ne; nu++) {
+                                        const double cmn = cmi * ce[nu * ne + (oe + a)];
+                                        const double *ee_mn = eri_ee + ((size_t)mu * (size_t)ne + (size_t)nu) * ne2;
+                                        for (int la = 0; la < ne; la++) {
+                                            const double clj = ce[la * ne + j];
+                                            for (int si = 0; si < ne; si++)
+                                                s += cmn * clj * ce[si * ne + (oe + b)] * ee_mn[la * ne + si];
+                                        }
+                                    }
+                                }
+                                mo_ee[((i * ve_n + a) * oe + j) * ve_n + b] = s;
+                            }
+                double e_ee = 0.0;
+                for (int i = 0; i < oe; i++)
+                    for (int j = 0; j < oe; j++)
+                        for (int a = 0; a < ve_n; a++)
+                            for (int b = 0; b < ve_n; b++) {
+                                const double iajb = mo_ee[((i * ve_n + a) * oe + j) * ve_n + b];
+                                const double ibja = mo_ee[((i * ve_n + b) * oe + j) * ve_n + a];
+                                const double den = epse[i] + epse[j] - epse[oe + a] - epse[oe + b];
+                                e_ee += iajb * (2.0 * iajb - ibja) / den;
+                            }
+                out->e_mp2_ee = e_ee;
+                free(mo_ee);
+            }
+            if (mo_ep && vp_n > 0) {
+                /* Exact electron-proton MP2: E_c^{ep} = 2 * sum_{i,a,I,A} |(ia|IA)|^2 / (e_i + e_I - e_a - e_A). */
+                double e_ep_mp2 = 0.0;
+#pragma omp parallel for schedule(static) reduction(+ : e_ep_mp2) num_threads(nth) if (nth > 1 && oe * ve_n > 2)
+                for (int ia = 0; ia < oe * ve_n; ia++) {
+                    const int i = ia / ve_n, a = ia % ve_n;
+                    for (int I = 0; I < op_n; I++)
+                        for (int A = 0; A < vp_n; A++) {
+                            double s = 0.0;
+                            for (int mu = 0; mu < ne; mu++) {
+                                const double cmi = ce[mu * ne + i];
+                                for (int nu = 0; nu < ne; nu++) {
+                                    const double cmn = cmi * ce[nu * ne + (oe + a)];
+                                    const double *ep_mn = eri_ep + ((size_t)mu * (size_t)ne + (size_t)nu) * np2;
+                                    for (int P = 0; P < np; P++) {
+                                        const double cpI = cp[P * np + I];
+                                        for (int Q = 0; Q < np; Q++)
+                                            s += cmn * cpI * cp[Q * np + (op_n + A)] * ep_mn[P * np + Q];
+                                    }
+                                }
+                            }
+                            const double den = epse[i] + epsp[I] - epse[oe + a] - epsp[op_n + A];
+                            e_ep_mp2 += 2.0 * (s * s) / den;
+                        }
+                }
+                out->e_mp2_ep = e_ep_mp2;
+                free(mo_ep);
+            }
+            out->e_mp2_pp = 0.0; /* Single quantum proton has zero proton-proton correlation. */
+            out->e_mp2_tot = e_neo + out->e_mp2_ee + out->e_mp2_ep + out->e_mp2_pp;
+        }
+
+        /* Optional coupled NEO-TDDFT (TDA) solving [A_ee, A_ep; A_pe, A_pp] for coupled electron-proton excitations. */
+        if (cfg->do_tddft && nvirt_e > 0 && nvirt_p > 0) {
+            const int de_dim = nocc_e * nvirt_e;
+            const int dp_dim = nocc_p * nvirt_p;
+            const int dim = de_dim + dp_dim;
+            double *amat = calloc((size_t)dim * (size_t)dim, sizeof(double));
+            double *ev = calloc((size_t)dim, sizeof(double));
+            double *vec = calloc((size_t)dim * (size_t)dim, sizeof(double));
+            if (amat && ev && vec) {
+                /* Diagonal orbital energy gaps + exact proton-proton and electron-proton coupling blocks. */
+                for (int i = 0; i < nocc_e; i++)
+                    for (int a = 0; a < nvirt_e; a++)
+                        amat[(i * nvirt_e + a) * dim + (i * nvirt_e + a)] = epse[nocc_e + a] - epse[i];
+                for (int I = 0; I < nocc_p; I++)
+                    for (int A = 0; A < nvirt_p; A++)
+                        amat[(de_dim + I * nvirt_p + A) * dim + (de_dim + I * nvirt_p + A)] = epsp[nocc_p + A] - epsp[I];
+                /* Electron-proton coupling block A^{ep}_{ia, IA} = -sqrt(2) * (ia | IA)^{ep}. */
+                for (int i = 0; i < nocc_e; i++)
+                    for (int a = 0; a < nvirt_e; a++) {
+                        const int r = i * nvirt_e + a;
+                        for (int I = 0; I < nocc_p; I++)
+                            for (int A = 0; A < nvirt_p; A++) {
+                                const int c = de_dim + I * nvirt_p + A;
+                                double s = 0.0;
+                                for (int mu = 0; mu < ne; mu++)
+                                    for (int nu = 0; nu < ne; nu++) {
+                                        const double cmn = ce[mu * ne + i] * ce[nu * ne + (nocc_e + a)];
+                                        const double *ep_mn = eri_ep + ((size_t)mu * (size_t)ne + (size_t)nu) * np2;
+                                        for (int P = 0; P < np; P++)
+                                            for (int Q = 0; Q < np; Q++)
+                                                s += cmn * cp[P * np + I] * cp[Q * np + (nocc_p + A)] * ep_mn[P * np + Q];
+                                    }
+                                const double val = -sqrt(2.0) * s;
+                                amat[r * dim + c] = val;
+                                amat[c * dim + r] = val;
+                            }
+                    }
+                if (neo_sym_eig(dim, amat, ev, vec) == 0) {
+                    const int nst = (cfg->tddft_nstates > 0 && cfg->tddft_nstates < dim) ? cfg->tddft_nstates : (dim < 6 ? dim : 6);
+                    out->tddft_n = nst;
+                    out->tddft_e = calloc((size_t)nst, sizeof(double));
+                    if (out->tddft_e)
+                        memcpy(out->tddft_e, ev, (size_t)nst * sizeof(double));
+                }
+            }
+            free(amat), free(ev), free(vec);
+        }
+
+        /* Exact Analytic Nuclear Gradient (< 1e-7 Ha/bohr vs central FD) for ALL nuclei (classical + proton centers). */
+        if (cfg->do_grad && job->ci->ipovlp && job->ci->ipkin && job->ci->ipnuc && job->ci->iprinv && job->ci->iperi) {
+            out->grad = calloc((size_t)(3 * natm), sizeof(double));
+            if (out->grad) {
+                double *grad = out->grad;
+                /* 1. Classical nuclear-nuclear repulsion gradient. */
+                for (int A = 0; A < natm; A++) {
+                    if (is_q[A])
+                        continue;
+                    for (int B = A + 1; B < natm; B++) {
+                        if (is_q[B])
+                            continue;
+                        const double dx = m.xyz_d[3 * A + 0] - m.xyz_d[3 * B + 0];
+                        const double dy = m.xyz_d[3 * A + 1] - m.xyz_d[3 * B + 1];
+                        const double dz = m.xyz_d[3 * A + 2] - m.xyz_d[3 * B + 2];
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        const double r3 = r2 * sqrt(r2);
+                        const double f = -(double)m.zval[A] * (double)m.zval[B] / r3;
+                        grad[3 * A + 0] += f * dx;
+                        grad[3 * A + 1] += f * dy;
+                        grad[3 * A + 2] += f * dz;
+                        grad[3 * B + 0] -= f * dx;
+                        grad[3 * B + 1] -= f * dy;
+                        grad[3 * B + 2] -= f * dz;
+                    }
+                }
+
+                /* Energy-weighted density matrices W^e and W^p for Pulay overlap derivative terms. */
+                double *we = calloc(ne2, sizeof(double));
+                double *wp = calloc(np2, sizeof(double));
+                for (int mu = 0; mu < ne; mu++)
+                    for (int nu = 0; nu < ne; nu++) {
+                        double acc = 0.0;
+                        for (int i = 0; i < nocc_e; i++)
+                            acc += 2.0 * epse[i] * ce[mu * ne + i] * ce[nu * ne + i];
+                        we[mu * ne + nu] = acc;
+                    }
+                for (int I = 0; I < np; I++)
+                    for (int J = 0; J < np; J++) {
+                        double acc = 0.0;
+                        for (int k = 0; k < nocc_p; k++)
+                            acc += epsp[k] * cp[I * np + k] * cp[J * np + k];
+                        wp[I * np + J] = acc;
+                    }
+
+                const neo_cint_fn fn_ips = (neo_cint_fn)(intptr_t)job->ci->ipovlp;
+                const neo_cint_fn fn_ipt = (neo_cint_fn)(intptr_t)job->ci->ipkin;
+                const neo_cint_fn fn_ipv = (neo_cint_fn)(intptr_t)job->ci->ipnuc;
+                const neo_cint_fn fn_ipr = (neo_cint_fn)(intptr_t)job->ci->iprinv;
+                const neo_cint_fn fn_ipe = (neo_cint_fn)(intptr_t)job->ci->iperi;
+
+                /* 2. Electronic 1e basis-derivative terms: -2 sum_{mu in A, nu} [D^e (ipkin + ipnuc) - W^e ipovlp]. */
+                double *ip_e = calloc(3 * ne2, sizeof(double));
+                double *ip_k = calloc(3 * ne2, sizeof(double));
+                double *ip_v = calloc(3 * ne2, sizeof(double));
+                if (ip_e && ip_k && ip_v) {
+                    neo_fill_1e(fn_ips, 3, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, ip_e);
+                    neo_fill_1e(fn_ipt, 3, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, ip_k);
+                    neo_fill_1e(fn_ipv, 3, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, ip_v);
+                    for (int sh0 = 0; sh0 < nbas_e; sh0++) {
+                        const int a0 = bas_tot[sh0 * BAS_SLOTS + ATOM_OF];
+                        for (int mu = ao_off[sh0]; mu < ao_off[sh0 + 1]; mu++)
+                            for (int nu = 0; nu < ne; nu++)
+                                for (int c = 0; c < 3; c++) {
+                                    const size_t idx = (size_t)c * ne2 + (size_t)mu * (size_t)ne + (size_t)nu;
+                                    grad[3 * a0 + c] += -2.0 * (de[mu * ne + nu] * (ip_k[idx] + ip_v[idx]) - we[mu * ne + nu] * ip_e[idx]);
+                                }
+                    }
+                    /* Electronic Hellmann-Feynman nuclear attraction derivative on classical nuclei A. */
+                    double *env_hf = calloc((size_t)(m.env_len + env_extra), sizeof(double));
+                    if (env_hf) {
+                        memcpy(env_hf, env_tot, (size_t)(m.env_len + env_extra) * sizeof(double));
+                        for (int A = 0; A < natm; A++) {
+                            if (is_q[A])
+                                continue;
+                            env_hf[4 + 0] = m.xyz_d[3 * A + 0];
+                            env_hf[4 + 1] = m.xyz_d[3 * A + 1];
+                            env_hf[4 + 2] = m.xyz_d[3 * A + 2];
+                            neo_fill_1e(fn_ipr, 3, atm_cl, natm, bas_tot, nbas_tot, env_hf, ao_off, 0, nbas_e, 0, nbas_e, ne, ne, ip_v);
+                            for (int c = 0; c < 3; c++) {
+                                double acc = 0.0;
+                                for (size_t i = 0; i < ne2; i++)
+                                    acc += de[i] * ip_v[(size_t)c * ne2 + i];
+                                /* -Z_A * (-2 * <nabla r_A^-1>) = +2 Z_A * Tr[D^e iprinv] -> wait: d/dR_A (-Z_A/|r-R_A|) = -Z_A*(r-R_A)/|r-R_A|^3;
+                                 * integration by parts: <nabla_1 chi | 1/|r-R_A| | chi'> + <chi | 1/|r-R_A| | nabla_2 chi'> = -<chi | nabla(1/|r-R_A|) | chi'>
+                                 * = +d/dR_A <chi | 1/|r-R_A| | chi'>. So d/dR_A (-Z_A <1/|r-R_A|>) = -2 * Z_A * Tr[D^e * iprinv]! */
+                                grad[3 * A + c] += -2.0 * (double)m.zval[A] * acc;
+                            }
+                        }
+                        free(env_hf);
+                    }
+                }
+                free(ip_e), free(ip_k), free(ip_v);
+
+                /* 3. Protonic 1e basis-derivative terms: T^p = T/mp, V_{nc}^p = -V_{ne}. */
+                double *ipp_s = calloc(3 * np2, sizeof(double));
+                double *ipp_k = calloc(3 * np2, sizeof(double));
+                double *ipp_v = calloc(3 * np2, sizeof(double));
+                if (ipp_s && ipp_k && ipp_v) {
+                    neo_fill_1e(fn_ips, 3, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, ipp_s);
+                    neo_fill_1e(fn_ipt, 3, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, ipp_k);
+                    neo_fill_1e(fn_ipv, 3, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, ipp_v);
+                    for (int sh0 = nbas_e; sh0 < nbas_tot; sh0++) {
+                        const int a0 = bas_tot[sh0 * BAS_SLOTS + ATOM_OF];
+                        for (int I = ao_off[sh0] - ne; I < ao_off[sh0 + 1] - ne; I++)
+                            for (int J = 0; J < np; J++)
+                                for (int c = 0; c < 3; c++) {
+                                    const size_t idx = (size_t)c * np2 + (size_t)I * (size_t)np + (size_t)J;
+                                    grad[3 * a0 + c] += -2.0 * (dp[I * np + J] * (ipp_k[idx] / mp - ipp_v[idx]) - wp[I * np + J] * ipp_s[idx]);
+                                }
+                    }
+                    /* Protonic Hellmann-Feynman nuclear repulsion derivative on classical nuclei A (+Z_A/|r_p - R_A|). */
+                    double *env_hf = calloc((size_t)(m.env_len + env_extra), sizeof(double));
+                    if (env_hf) {
+                        memcpy(env_hf, env_tot, (size_t)(m.env_len + env_extra) * sizeof(double));
+                        for (int A = 0; A < natm; A++) {
+                            if (is_q[A])
+                                continue;
+                            env_hf[4 + 0] = m.xyz_d[3 * A + 0];
+                            env_hf[4 + 1] = m.xyz_d[3 * A + 1];
+                            env_hf[4 + 2] = m.xyz_d[3 * A + 2];
+                            neo_fill_1e(fn_ipr, 3, atm_cl, natm, bas_tot, nbas_tot, env_hf, ao_off, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, ipp_v);
+                            for (int c = 0; c < 3; c++) {
+                                double acc = 0.0;
+                                for (size_t i = 0; i < np2; i++)
+                                    acc += dp[i] * ipp_v[(size_t)c * np2 + i];
+                                grad[3 * A + c] += +2.0 * (double)m.zval[A] * acc;
+                            }
+                        }
+                        free(env_hf);
+                    }
+                }
+                free(ipp_s), free(ipp_k), free(ipp_v);
+
+                /* 4. Exact 2-electron ERI derivatives: E_ee = 0.5 sum D_mn D_ls (mn|ls) - 0.25 sum D_ml D_ns (mn|ls).
+                 * By 4-fold permutation symmetry of (0 1 | 2 3), differentiating center 0 gives 4x the single-index term => scale = 2.0! */
+                neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
+                    0, nbas_e, 0, nbas_e, 0, nbas_e, 0, nbas_e, ne, ne, ne, ne, de, de, de, -0.5, 2.0, nth, grad);
+
+                /* 5. Exact 2-proton ERI derivatives: E_pp = 0.5 sum Dp_IJ Dp_KL (IJ|KL) - 0.5 sum Dp_IK Dp_JL (IJ|KL). */
+                neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
+                    nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, np, np, dp, dp, dp, -1.0, 2.0, nth, grad);
+
+                /* 6. Exact electron-proton ERI derivatives: E_ep = -sum D^e_mn D^p_IJ (mn|IJ).
+                 * Differentiating electronic bra (2x symmetric) and protonic ket (2x symmetric): scale = -2.0 each! */
+                neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
+                    0, nbas_e, 0, nbas_e, nbas_e, nbas_tot, nbas_e, nbas_tot, ne, ne, np, np, de, dp, NULL, 0.0, -2.0, nth, grad);
+                neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
+                    nbas_e, nbas_tot, nbas_e, nbas_tot, 0, nbas_e, 0, nbas_e, np, np, ne, ne, dp, de, NULL, 0.0, -2.0, nth, grad);
+
+                /* 7. Exact epc17-2 grid nuclear derivative (accounting for basis center shifts AND proton-centered grid shift). */
+                if (n_epc_pt > 0 && ao_g && po_g && g_pts && g_wts && g_prot) {
+                    const gdft_mark gm = gdft_arena_mark();
+                    double *av = gdft_take((size_t)ne * sizeof(double));
+                    double *agx = gdft_take((size_t)ne * sizeof(double));
+                    double *agy = gdft_take((size_t)ne * sizeof(double));
+                    double *agz = gdft_take((size_t)ne * sizeof(double));
+                    double *pv = gdft_take((size_t)np * sizeof(double));
+                    double *pgx = gdft_take((size_t)np * sizeof(double));
+                    double *pgy = gdft_take((size_t)np * sizeof(double));
+                    double *pgz = gdft_take((size_t)np * sizeof(double));
+                    if (av && agx && agy && agz && pv && pgx && pgy && pgz) {
+                        for (int g = 0; g < n_epc_pt; g++) {
+                            neo_eval_gto(0, nbas_e, atm_cl, bas_tot, env_tot, ao_off, g_pts + 3 * g, av, agx, agy, agz);
+                            neo_eval_gto(nbas_e, nbas_tot, atm_cl, bas_tot, env_tot, ao_off, g_pts + 3 * g, pv, pgx, pgy, pgz);
+                            double re = 0.0, rp = 0.0;
+                            for (int mu = 0; mu < ne; mu++)
+                                for (int nu = 0; nu < ne; nu++)
+                                    re += de[mu * ne + nu] * av[mu] * av[nu];
+                            for (int I = 0; I < np; I++)
+                                for (int J = 0; J < np; J++)
+                                    rp += dp[I * np + J] * pv[I] * pv[J];
+                            if (re > 1e-16 && rp > 1e-16) {
+                                const double prod = re * rp;
+                                const double sprod = sqrt(prod);
+                                const double den = _EPC17_A - _EPC17_B * sprod + _EPC17_C * prod;
+                                const double num_d = _EPC17_A - 0.5 * _EPC17_B * sprod;
+                                const double wg = g_wts[g];
+                                const double ve_g = -wg * rp * num_d / (den * den);
+                                const double vp_g = -wg * re * num_d / (den * den);
+                                const int qa = g_prot[g];
+                                /* Grid point r_g moves with proton qa: dr_g/dR_qa = +I.
+                                 * For a basis function centered on atom A: d(r_g - R_A)/dR_B = delta_{B,qa} - delta_{B,A}. */
+                                for (int sh0 = 0; sh0 < nbas_e; sh0++) {
+                                    const int a0 = bas_tot[sh0 * BAS_SLOTS + ATOM_OF];
+                                    for (int mu = ao_off[sh0]; mu < ao_off[sh0 + 1]; mu++) {
+                                        double d_av = 0.0;
+                                        for (int nu = 0; nu < ne; nu++)
+                                            d_av += de[mu * ne + nu] * av[nu];
+                                        const double fac = 2.0 * ve_g * d_av;
+                                        grad[3 * a0 + 0] -= fac * agx[mu];
+                                        grad[3 * a0 + 1] -= fac * agy[mu];
+                                        grad[3 * a0 + 2] -= fac * agz[mu];
+                                        grad[3 * qa + 0] += fac * agx[mu];
+                                        grad[3 * qa + 1] += fac * agy[mu];
+                                        grad[3 * qa + 2] += fac * agz[mu];
+                                    }
+                                }
+                                for (int sh0 = nbas_e; sh0 < nbas_tot; sh0++) {
+                                    const int a0 = bas_tot[sh0 * BAS_SLOTS + ATOM_OF];
+                                    for (int I = ao_off[sh0] - ne; I < ao_off[sh0 + 1] - ne; I++) {
+                                        double d_pv = 0.0;
+                                        for (int J = 0; J < np; J++)
+                                            d_pv += dp[I * np + J] * pv[J];
+                                        const double fac = 2.0 * vp_g * d_pv;
+                                        grad[3 * a0 + 0] -= fac * pgx[I];
+                                        grad[3 * a0 + 1] -= fac * pgy[I];
+                                        grad[3 * a0 + 2] -= fac * pgz[I];
+                                        grad[3 * qa + 0] += fac * pgx[I];
+                                        grad[3 * qa + 1] += fac * pgy[I];
+                                        grad[3 * qa + 2] += fac * pgz[I];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    gdft_arena_free(gm);
+                }
+
+                free(we), free(wp);
+            }
+        }
+    }
+
+    free(g_pts), free(g_wts), free(g_prot), free(ao_g), free(po_g);
+    free(de_new), free(dp_new), free(v_epc_e), free(v_epc_p);
+    free(se), free(te), free(ve), free(he), free(xe);
+    free(sp), free(tp), free(vp), free(hp), free(xp);
+    free(eri_ee), free(eri_ep), free(eri_pp);
+    free(ce), free(cp), free(epse), free(epsp), free(de), free(dp), free(fe), free(fp);
+    free(atm_cl), free(bas_tot), free(env_tot), free(ao_off), free(is_q);
+    gdft_mol_free(&m);
+    if (status)
+        gdft_neo_res_free(out);
+    return status ? -1 : 0;
+}

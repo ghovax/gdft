@@ -465,13 +465,16 @@ int td_op_init_ris(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft
     return status ? -1 : 0;
 }
 
-int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    int64_t cap, int64_t nfrozen) {
+int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    int64_t cap, int64_t occ_lo, int64_t occ_hi) {
     GDFT_SPAN_FN("excited");
     memset(op, 0, sizeof(*op));
+    if (occ_lo < 0 || occ_hi > m->nocc || occ_hi <= occ_lo)
+        return -1;
     op->w = w, op->job = job, op->m = m, op->grid = grid, op->nthreads = job->nthreads, op->cap = cap;
     op->noneq = job->td_noneq;
-    const int64_t n = w->n, o = m->nocc - nfrozen, v = w->nmo - m->nocc, nn = n * n, dim = o * v;
+    op->core = occ_lo;
+    const int64_t n = w->n, o = occ_hi - occ_lo, v = w->nmo - m->nocc, nn = n * n, dim = o * v;
     op->n = n, op->o = o, op->v = v, op->hyb = (double)job->func->hyb_x, op->hyb_lr = (double)job->func->hyb_lr;
     op->occ = malloc((size_t)(n * o) * sizeof(double));
     op->virt = malloc((size_t)(n * v) * sizeof(double));
@@ -488,14 +491,15 @@ int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol
         return -1;
     for (int64_t r = 0; r < n; r++) {
         for (int64_t i = 0; i < o; i++)
-            op->occ[r * o + i] = w->C_f[r * w->nmo + nfrozen + i];
+            op->occ[r * o + i] = w->C_f[r * w->nmo + occ_lo + i];
         for (int64_t a = 0; a < v; a++)
             op->virt[r * v + a] = w->C_f[r * w->nmo + m->nocc + a];
     }
     for (int64_t i = 0; i < o; i++)
         for (int64_t a = 0; a < v; a++)
-            op->gaps[i * v + a] = (double)(w->eps[m->nocc + a] - w->eps[nfrozen + i]);
-    td_sym_setup(op, nfrozen, job->root == 0, &op->sym_blk);
+            op->gaps[i * v + a] = (double)(w->eps[m->nocc + a] - w->eps[occ_lo + i]);
+    if (occ_hi == m->nocc)
+        td_sym_setup(op, occ_lo, job->root == 0, &op->sym_blk);
     const int64_t nfit = w->dfb ? w->df.mf.nfit : 0;
     const char *cosx_env = getenv("GDFT_TD_COSX");
     const int env_cosx = cosx_env && cosx_env[0] == '1';
@@ -554,6 +558,11 @@ int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol
         }
     }
     return job->func->is_dft ? kernel_setup(op) : 0;
+}
+
+int td_op_init(td_op *op, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    int64_t cap, int64_t nfrozen) {
+    return td_op_init_window(op, w, job, m, grid, cap, nfrozen, m->nocc);
 }
 
 /* MO-hybrid DF exchange response for TD-DFT/TDA: computes dir = hyb * C_o^T K[D] C_v and

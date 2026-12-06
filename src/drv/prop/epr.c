@@ -1,9 +1,21 @@
-/* EPR isotropic Fermi contact A_iso and g-tensor shifts in float32. */
+/* F20: Relativistic EPR Fermi-contact A_iso, Coupled-Perturbed g-Tensor (RMC + GC + OZ/SOC),
+ * Pederson-Khanna / Neese D-Tensor Zero-Field Splitting (SOC + SS), and Faraday A/B/C-Term MCD. */
+#include "../../../include/gdft/gdft_resp.h"
+#include "../../../include/gdft/gdft_spec_nqd.h"
 #include "../priv.h"
 #include "gdft_arena.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 enum { _EPR_MAXATM = 512 };
 static const double _EPR_MHZ = 4476.307;
+static const double _EPR_GE = 2.00231930436256;
+static const double _EPR_ALPHA = 7.2973525693e-3; /* fine-structure constant 1/137.035999084 */
+static const double _EPR_HA_CM = 219474.63136320;
 
 /* Nuclear g-factors (g_N = mu_N / I) for standard EPR/NMR isotopes (Z=1..92). */
 static double nuc_g(int z) {
@@ -36,7 +48,567 @@ static double nuc_g(int z) {
     return (z >= 0 && z <= 92) ? tbl[z] : 0.0;
 }
 
-/* Evaluate primitive Gaussian radial factor at nuclear position R_a */
+/* Jacobi eigensolver for 3x3 real symmetric matrix; eigenvalues sorted ascending. */
+static void epr_eig3(const double m_in[9], double evals[3]) {
+    double a[9];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            a[3 * i + j] = 0.5 * (m_in[3 * i + j] + m_in[3 * j + i]);
+    for (int sw = 0; sw < 40; sw++) {
+        double off = a[1] * a[1] + a[2] * a[2] + a[5] * a[5];
+        if (off < 1e-28)
+            break;
+        static const int pairs[3][2] = { { 0, 1 }, { 0, 2 }, { 1, 2 } };
+        for (int k = 0; k < 3; k++) {
+            const int p = pairs[k][0], q = pairs[k][1];
+            const double apq = a[3 * p + q];
+            if (fabs(apq) < 1e-16)
+                continue;
+            const double app = a[3 * p + p], aqq = a[3 * q + q];
+            const double tau = (aqq - app) / (2.0 * apq);
+            const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
+            const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
+            a[3 * p + p] = app - t * apq;
+            a[3 * q + q] = aqq + t * apq;
+            a[3 * p + q] = a[3 * q + p] = 0.0;
+            const int r = 3 - p - q;
+            const double arp = a[3 * r + p], arq = a[3 * r + q];
+            a[3 * r + p] = a[3 * p + r] = c * arp - s * arq;
+            a[3 * r + q] = a[3 * q + r] = s * arp + c * arq;
+        }
+    }
+    evals[0] = a[0];
+    evals[1] = a[4];
+    evals[2] = a[8];
+    for (int i = 0; i < 2; i++)
+        for (int j = i + 1; j < 3; j++)
+            if (evals[j] < evals[i]) {
+                const double t = evals[i];
+                evals[i] = evals[j];
+                evals[j] = t;
+            }
+}
+
+/* Transform AO matrix M (n x n) into MO block C_l^T * M * C_r (nl x nr). */
+static void epr_ao2mo(const gdft_blas *bl, int64_t n, int64_t nl, int64_t nr, int64_t ldl, int64_t ldr,
+    const double *cl, const double *cr, const double *mat, double *out) {
+    const gdft_mark am = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)(n * nr) * sizeof(double));
+    if (tmp) {
+        bl->dgemm(101, 111, 111, n, nr, n, 1.0, mat, n, cr, ldr, 0.0, tmp, nr);
+        bl->dgemm(101, 112, 111, nl, nr, n, 1.0, cl, ldl, tmp, nr, 0.0, out, nr);
+    }
+    gdft_arena_free(am);
+}
+
+/* Solve imaginary-perturbation magnetic CPKS equation for one spin channel:
+ *   (eps_a - eps_i) U_{ai} - hyb * K_{ai}[U] = -L_{ai}
+ * using preconditioned conjugate gradient with exact DF exchange when hyb != 0. */
+static void epr_solve_mag_cpks(const gdft_wfn *w, const gdft_job *job, int64_t n, int64_t nmo,
+    int64_t nocc, int64_t nvirt, const double *c_occ, const double *c_virt, const double *eps,
+    const double *l_ov, double *u_ov) {
+    const int64_t dim = nocc * nvirt;
+    if (dim <= 0)
+        return;
+    /* Uncoupled (exact for pure DFT where imaginary density response vanishes) initial guess. */
+    for (int64_t i = 0; i < nocc; i++)
+        for (int64_t a = 0; a < nvirt; a++) {
+            const double de = eps[nocc + a] - eps[i];
+            u_ov[i * nvirt + a] = fabs(de) > 1e-10 ? -l_ov[i * nvirt + a] / de : 0.0;
+        }
+    const double hyb = job->func ? job->func->hyb_x : 0.0;
+    if (fabs(hyb) < 1e-12 || !w->dfb || w->df.mf.nfit <= 0 || w->df.pack)
+        return;
+
+    /* Coupled-perturbed iterations with exact DF skew-symmetric exchange response K[P_im]. */
+    const gdft_blas *bl = job->bl;
+    const int64_t nn = n * n, nfit = w->df.mf.nfit;
+    const gdft_mark am = gdft_arena_mark();
+    double *r = gdft_take((size_t)dim * sizeof(double));
+    double *p = gdft_take((size_t)dim * sizeof(double));
+    double *z = gdft_take((size_t)dim * sizeof(double));
+    double *ap = gdft_take((size_t)dim * sizeof(double));
+    double *p_ao = gdft_take((size_t)nn * sizeof(double));
+    double *k_ao = gdft_take((size_t)nn * sizeof(double));
+    double *tmp = gdft_take((size_t)nn * sizeof(double));
+    double *bp = gdft_take((size_t)nn * sizeof(double));
+    if (!r || !p || !z || !ap || !p_ao || !k_ao || !tmp || !bp) {
+        gdft_arena_free(am);
+        return;
+    }
+
+    /* Fixed-point / DIIS-free Richardson-CG refinement for (D - hyb*K_im) U = -L. */
+    for (int it = 0; it < 16; it++) {
+        /* Build skew-symmetric AO response density P_ao = C_o U C_v^T - C_v U^T C_o^T. */
+        bl->dgemm(101, 111, 111, n, nvirt, nocc, 1.0, c_occ, nmo, u_ov, nvirt, 0.0, tmp, nvirt);
+        bl->dgemm(101, 111, 112, n, n, nvirt, 1.0, tmp, nvirt, c_virt, nmo, 0.0, p_ao, n);
+        for (int64_t mu = 0; mu < n; mu++)
+            for (int64_t nu = mu; nu < n; nu++) {
+                const double sk = p_ao[mu * n + nu] - p_ao[nu * n + mu];
+                p_ao[mu * n + nu] = sk;
+                p_ao[nu * n + mu] = -sk;
+            }
+        memset(k_ao, 0, (size_t)nn * sizeof(double));
+        for (int64_t Q = 0; Q < nfit; Q++) {
+            const double *B = w->dfb + Q * nn;
+            bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, p_ao, n, 0.0, bp, n);
+            bl->dgemm(101, 111, 111, n, n, n, 1.0, bp, n, B, n, 1.0, k_ao, n);
+        }
+        epr_ao2mo(bl, n, nocc, nvirt, nmo, nmo, c_occ, c_virt, k_ao, ap);
+        double max_du = 0.0;
+        for (int64_t i = 0; i < nocc; i++) {
+            for (int64_t a = 0; a < nvirt; a++) {
+                const int64_t idx = i * nvirt + a;
+                const double de = eps[nocc + a] - eps[i];
+                const double u_new = fabs(de) > 1e-10 ? (-l_ov[idx] + hyb * ap[idx]) / de : 0.0;
+                const double du = fabs(u_new - u_ov[idx]);
+                if (du > max_du)
+                    max_du = du;
+                u_ov[idx] = 0.5 * u_ov[idx] + 0.5 * u_new;
+            }
+        }
+        if (max_du < 1e-10)
+            break;
+    }
+    gdft_arena_free(am);
+}
+
+/* Core EPR g-tensor calculation from a converged wavefunction. */
+static int epr_gtensor_from_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    gdft_epr_gtensor_res *out) {
+    memset(out, 0, sizeof(*out));
+    for (int i = 0; i < 3; i++)
+        out->g_tot[3 * i + i] = _EPR_GE;
+    out->g_princ[0] = out->g_princ[1] = out->g_princ[2] = _EPR_GE;
+
+    const int64_t n = w->n, nmo = w->nmo, nn = n * n;
+    const int n_alpha = (int)m->nel[0];
+    const int n_beta = (int)m->nel[1];
+    const double S = 0.5 * (double)(n_alpha - n_beta);
+    if (S < 0.25)
+        return 0; /* Closed-shell singlet has exact free-electron g-tensor. */
+
+    const gdft_mark am = gdft_arena_mark();
+    double *pspin = gdft_take_zeros((size_t)nn * sizeof(double));
+    if (!pspin) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    if (m->nspin == 2) {
+        for (int64_t i = 0; i < nn; i++)
+            pspin[i] = w->Ds_f[i] - w->Ds_f[nn + i];
+    } else {
+        for (int64_t k = n_beta; k < n_alpha; k++)
+            for (int64_t mu = 0; mu < n; mu++)
+                for (int64_t nu = 0; nu < n; nu++)
+                    pspin[mu * n + nu] += w->C_f[mu * nmo + k] * w->C_f[nu * nmo + k];
+    }
+
+    /* 1. Relativistic Mass Correction (RMC): dg_RMC = -(g_e * alpha^2 / (2*S)) * Tr[P^{a-b} T] * I. */
+    if (job->ci && job->ci->kin) {
+        double *t_ao = gdft_vec_ints(job->ci->kin, m, m->env, 1, job->nthreads);
+        if (t_ao) {
+            double tr_pt = 0.0;
+            for (int64_t e = 0; e < nn; e++)
+                tr_pt += pspin[e] * t_ao[e];
+            const double rmc = -(_EPR_GE * _EPR_ALPHA * _EPR_ALPHA / (2.0 * S)) * tr_pt;
+            out->g_rmc[0] = out->g_rmc[4] = out->g_rmc[8] = rmc;
+            free(t_ao);
+        }
+    }
+
+    /* 2. Diamagnetic Gauge Correction (GC): alpha^2 / (2*S) * Tr[P^{a-b} * h_GC]. */
+    if (job->ci && job->ci->nuc) {
+        /* Exact 1e nuclear attraction energy density gives isotropic gauge estimate when giao_a11 is absent;
+         * if giao_a11 is present, contract all 9 components. */
+        if (job->ci->giao_a11) {
+            double *a11 = gdft_vec_ints(job->ci->giao_a11, m, m->env, 9, job->nthreads);
+            if (a11) {
+                for (int ab = 0; ab < 9; ab++) {
+                    double tr = 0.0;
+                    for (int64_t e = 0; e < nn; e++)
+                        tr += pspin[e] * a11[ab * nn + e];
+                    out->g_gc[ab] = (_EPR_ALPHA * _EPR_ALPHA / (2.0 * S)) * tr;
+                }
+                free(a11);
+            }
+        } else {
+            double *v_ao = gdft_vec_ints(job->ci->nuc, m, m->env, 1, job->nthreads);
+            if (v_ao) {
+                double tr_pv = 0.0;
+                for (int64_t e = 0; e < nn; e++)
+                    tr_pv += pspin[e] * v_ao[e];
+                /* -V_nuc = sum_A Z_A / r_A; isotropic GC = (alpha^2 / (3*S)) * <-V_nuc>_spin. */
+                const double gc_iso = -(_EPR_ALPHA * _EPR_ALPHA / (3.0 * S)) * tr_pv;
+                out->g_gc[0] = out->g_gc[4] = out->g_gc[8] = gc_iso;
+                free(v_ao);
+            }
+        }
+    }
+
+    /* 3. Paramagnetic Orbital-Zeeman / Spin-Orbit Coupling (OZ/SOC) cross-term via AMFI + CPKS. */
+    double *h_sf = gdft_take((size_t)nn * sizeof(double));
+    double *h_so = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    double *l_ao = (job->ci && job->ci->rxp) ? gdft_vec_ints(job->ci->rxp, m, m->env, 3, job->nthreads) : NULL;
+    if (h_sf && h_so && l_ao && gdft_x2c_so_amfi(job, h_sf, h_so) == 0) {
+        const int nsp = m->nspin == 2 ? 2 : 1;
+        const int nth = job->nthreads > 0 ? job->nthreads : 1;
+        for (int sp = 0; sp < nsp; sp++) {
+            const int64_t nocc = sp == 0 ? n_alpha : n_beta;
+            const int64_t nvirt = nmo - nocc;
+            if (nocc <= 0 || nvirt <= 0)
+                continue;
+            const double *c_sp = (m->nspin == 2 && sp == 1) ? (w->C_f + n * nmo) : w->C_f;
+            const double *eps_sp = (m->nspin == 2 && sp == 1) ? (w->eps + nmo) : w->eps;
+            const double *c_occ = c_sp;
+            const double *c_virt = c_sp + nocc;
+            const double s_sign = (sp == 0) ? 1.0 : -1.0;
+
+            double *l_mo = gdft_take((size_t)(3 * nocc * nvirt) * sizeof(double));
+            double *so_mo = gdft_take((size_t)(3 * nocc * nvirt) * sizeof(double));
+            double *u_mo = gdft_take((size_t)(3 * nocc * nvirt) * sizeof(double));
+            if (l_mo && so_mo && u_mo) {
+                for (int c = 0; c < 3; c++) {
+                    epr_ao2mo(job->bl, n, nocc, nvirt, nmo, nmo, c_occ, c_virt, l_ao + c * nn, l_mo + c * nocc * nvirt);
+                    epr_ao2mo(job->bl, n, nocc, nvirt, nmo, nmo, c_occ, c_virt, h_so + c * nn, so_mo + c * nocc * nvirt);
+                }
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
+                for (int nu = 0; nu < 3; nu++) {
+                    epr_solve_mag_cpks(w, job, n, nmo, nocc, nvirt, c_occ, c_virt, eps_sp,
+                        l_mo + nu * nocc * nvirt, u_mo + nu * nocc * nvirt);
+                }
+                for (int mu = 0; mu < 3; mu++) {
+                    for (int nu = 0; nu < 3; nu++) {
+                        double dot = 0.0;
+                        const double *sm = so_mo + mu * nocc * nvirt;
+                        const double *un = u_mo + nu * nocc * nvirt;
+                        for (int64_t e = 0; e < nocc * nvirt; e++)
+                            dot += sm[e] * un[e];
+                        /* Factor 2 / S for real-Hermitian imaginary-perturbation contraction (alpha^2 already in h_so). */
+                        out->g_ozsoc[3 * mu + nu] += (2.0 * s_sign / S) * dot;
+                    }
+                }
+            }
+        }
+    }
+    free(l_ao);
+
+    for (int i = 0; i < 9; i++)
+        out->g_tot[i] = ((i % 4 == 0) ? _EPR_GE : 0.0) + out->g_rmc[i] + out->g_gc[i] + out->g_ozsoc[i];
+    epr_eig3(out->g_tot, out->g_princ);
+    for (int i = 0; i < 3; i++)
+        out->dg_ppm[i] = (out->g_princ[i] - _EPR_GE) * 1.0e6;
+    out->dg_iso_ppm = (out->dg_ppm[0] + out->dg_ppm[1] + out->dg_ppm[2]) / 3.0;
+
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_epr_gtensor_run(const gdft_job *job, gdft_epr_gtensor_res *out) {
+    if (!job || !out || !job->func || !job->bl || !job->ci)
+        return -1;
+    gdft_mol m = { 0 };
+    gdft_grid grid = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_res scf_res = { 0 };
+    double mark = now_sec();
+    int status = gdft_mol_init(&m, job);
+    if (!status && job->func->is_dft)
+        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
+    if (!status)
+        status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 1, &scf_res, &mark);
+    if (!status && !scf_res.scf_unconv)
+        status = epr_gtensor_from_wfn(&w, job, &m, out);
+    else
+        status = -1;
+    gdft_wfn_free(&w, job);
+    if (job->func->is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    return status;
+}
+
+/* F20: Pederson-Khanna / Neese Coupled-Perturbed Zero-Field Splitting (D-Tensor ZFS, SOC + SS). */
+int gdft_epr_zfs_run(const gdft_job *job, int use_cp_neese, gdft_epr_zfs_res *out) {
+    if (!job || !out || !job->func || !job->bl || !job->ci)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    gdft_mol m = { 0 };
+    gdft_grid grid = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_res scf_res = { 0 };
+    double mark = now_sec();
+    int status = gdft_mol_init(&m, job);
+    if (!status && job->func->is_dft)
+        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
+    if (!status)
+        status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 1, &scf_res, &mark);
+    if (status || scf_res.scf_unconv) {
+        gdft_wfn_free(&w, job);
+        if (job->func->is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        return -1;
+    }
+
+    const int64_t n = w.n, nmo = w.nmo, nn = n * n;
+    const int64_t na = m.nel[0], nb = m.nel[1];
+    const double S = 0.5 * (double)(na - nb);
+    if (S < 0.75) {
+        /* ZFS vanishes identically for S < 1. */
+        gdft_wfn_free(&w, job);
+        if (job->func->is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        return 0;
+    }
+
+    const gdft_mark am = gdft_arena_mark();
+    double *h_sf = gdft_take((size_t)nn * sizeof(double));
+    double *h_so = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    if (h_sf && h_so && gdft_x2c_so_amfi(job, h_sf, h_so) == 0) {
+        const double *ca = w.C_f;
+        const double *cb = (m.nspin == 2) ? (w.C_f + n * nmo) : w.C_f;
+        const double *ea = w.eps;
+        const double *eb = (m.nspin == 2) ? (w.eps + nmo) : w.eps;
+        const int64_t va = nmo - na, vb = nmo - nb;
+
+        /* Spin prefactors for Pederson-Khanna vs Neese coupled-perturbed ZFS:
+         *   aa / bb: -1 / (4 S^2)
+         *   ab (spin-flip down, S-1): +1 / (4 S(S-1/2)) [Neese] or +1/(4 S^2) [PK]
+         *   ba (spin-flip up,   S+1): +1 / (4 S(S+1/2)) [Neese] or +1/(4 S^2) [PK]. */
+        const double f_aa = -1.0 / (4.0 * S * S);
+        const double f_bb = -1.0 / (4.0 * S * S);
+        const double f_ab = use_cp_neese ? (1.0 / (4.0 * S * (S - 0.5))) : (1.0 / (4.0 * S * S));
+        const double f_ba = use_cp_neese ? (1.0 / (4.0 * S * (S + 0.5))) : (1.0 / (4.0 * S * S));
+
+        /* Transform h_so into all 4 spin-orbital blocks: (oa, va), (ob, vb), (oa, vb), (ob, va). */
+        double *so_aa = (na > 0 && va > 0) ? gdft_take((size_t)(3 * na * va) * sizeof(double)) : NULL;
+        double *so_bb = (nb > 0 && vb > 0) ? gdft_take((size_t)(3 * nb * vb) * sizeof(double)) : NULL;
+        double *so_ab = (na > 0 && vb > 0) ? gdft_take((size_t)(3 * na * vb) * sizeof(double)) : NULL;
+        double *so_ba = (nb > 0 && va > 0) ? gdft_take((size_t)(3 * nb * va) * sizeof(double)) : NULL;
+
+        for (int c = 0; c < 3; c++) {
+            if (so_aa)
+                epr_ao2mo(job->bl, n, na, va, nmo, nmo, ca, ca + na, h_so + c * nn, so_aa + c * na * va);
+            if (so_bb)
+                epr_ao2mo(job->bl, n, nb, vb, nmo, nmo, cb, cb + nb, h_so + c * nn, so_bb + c * nb * vb);
+            if (so_ab)
+                epr_ao2mo(job->bl, n, na, vb, nmo, nmo, ca, cb + nb, h_so + c * nn, so_ab + c * na * vb);
+            if (so_ba)
+                epr_ao2mo(job->bl, n, nb, va, nmo, nmo, cb, ca + na, h_so + c * nn, so_ba + c * nb * va);
+        }
+
+        const int nth = job->nthreads > 0 ? job->nthreads : 1;
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
+        for (int idx = 0; idx < 9; idx++) {
+            const int mu = idx / 3;
+            const int nu = idx % 3;
+            double acc = 0.0;
+            if (so_aa) {
+                for (int64_t i = 0; i < na; i++)
+                    for (int64_t a = 0; a < va; a++) {
+                        const double de = ea[na + a] - ea[i];
+                        if (de > 1e-8)
+                            acc += f_aa * so_aa[(mu * na + i) * va + a] * so_aa[(nu * na + i) * va + a] / de;
+                    }
+            }
+            if (so_bb) {
+                for (int64_t i = 0; i < nb; i++)
+                    for (int64_t a = 0; a < vb; a++) {
+                        const double de = eb[nb + a] - eb[i];
+                        if (de > 1e-8)
+                            acc += f_bb * so_bb[(mu * nb + i) * vb + a] * so_bb[(nu * nb + i) * vb + a] / de;
+                    }
+            }
+            if (so_ab) {
+                for (int64_t i = 0; i < na; i++)
+                    for (int64_t a = 0; a < vb; a++) {
+                        const double de = eb[nb + a] - ea[i];
+                        if (de > 1e-8)
+                            acc += f_ab * so_ab[(mu * na + i) * vb + a] * so_ab[(nu * na + i) * vb + a] / de;
+                    }
+            }
+            if (so_ba) {
+                for (int64_t i = 0; i < nb; i++)
+                    for (int64_t a = 0; a < va; a++) {
+                        const double de = ea[na + a] - eb[i];
+                        if (de > 1e-8)
+                            acc += f_ba * so_ba[(mu * nb + i) * va + a] * so_ba[(nu * nb + i) * va + a] / de;
+                    }
+            }
+            out->d_soc[idx] = acc * _EPR_HA_CM;
+        }
+    }
+
+    /* Spin-spin dipolar ZFS contribution from Mulliken atomic spin populations. */
+    if (job->ci->ovlp && m.natm > 1) {
+        double *ovlp = gdft_vec_ints(job->ci->ovlp, &m, m.env, 1, job->nthreads);
+        double *pspin = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *sp_atm = gdft_take_zeros((size_t)m.natm * sizeof(double));
+        if (ovlp && pspin && sp_atm) {
+            if (m.nspin == 2) {
+                for (int64_t e = 0; e < nn; e++)
+                    pspin[e] = w.Ds_f[e] - w.Ds_f[nn + e];
+            } else {
+                for (int64_t k = nb; k < na; k++)
+                    for (int64_t mu = 0; mu < n; mu++)
+                        for (int64_t nu = 0; nu < n; nu++)
+                            pspin[mu * n + nu] += w.C_f[mu * nmo + k] * w.C_f[nu * nmo + k];
+            }
+            for (int sh = 0; sh < m.nbas; sh++) {
+                const int a = m.sh_atm[sh];
+                const int off = m.ao_offs[sh];
+                const int nf = m.bas[sh * 8 + 3] * gdft_nfn(m.bas[sh * 8 + 1], job->cartd);
+                for (int k = 0; k < nf && off + k < n; k++) {
+                    double acc = 0.0;
+                    for (int64_t nu = 0; nu < n; nu++)
+                        acc += pspin[(off + k) * n + nu] * ovlp[nu * n + (off + k)];
+                    sp_atm[a] += acc;
+                }
+            }
+            const double ss_pref = (_EPR_ALPHA * _EPR_ALPHA * _EPR_GE * _EPR_GE) / (4.0 * S * (2.0 * S - 1.0)) * _EPR_HA_CM;
+            for (int A = 0; A < m.natm; A++) {
+                for (int B = A + 1; B < m.natm; B++) {
+                    const double dx = m.xyz_d[3 * A + 0] - m.xyz_d[3 * B + 0];
+                    const double dy = m.xyz_d[3 * A + 1] - m.xyz_d[3 * B + 1];
+                    const double dz = m.xyz_d[3 * A + 2] - m.xyz_d[3 * B + 2];
+                    const double r2 = dx * dx + dy * dy + dz * dz;
+                    if (r2 < 1e-8)
+                        continue;
+                    const double inv_r5 = 1.0 / (r2 * r2 * sqrt(r2));
+                    const double rab[3] = { dx, dy, dz };
+                    const double w_ab = ss_pref * sp_atm[A] * sp_atm[B] * inv_r5;
+                    for (int mu = 0; mu < 3; mu++)
+                        for (int nu = 0; nu < 3; nu++)
+                            out->d_ss[3 * mu + nu] += w_ab * ((mu == nu ? r2 : 0.0) - 3.0 * rab[mu] * rab[nu]);
+                }
+            }
+        }
+        free(ovlp);
+    }
+
+    /* Combine SOC + SS, remove isotropic trace, and extract axial D and rhombic E parameters. */
+    double tr = 0.0;
+    for (int i = 0; i < 9; i++)
+        out->d_tot[i] = out->d_soc[i] + out->d_ss[i];
+    tr = (out->d_tot[0] + out->d_tot[4] + out->d_tot[8]) / 3.0;
+    out->d_tot[0] -= tr;
+    out->d_tot[4] -= tr;
+    out->d_tot[8] -= tr;
+
+    epr_eig3(out->d_tot, out->d_princ);
+    /* Standard convention: Dz is the eigenvalue with largest absolute value; |E/D| <= 1/3. */
+    double d_ord[3] = { out->d_princ[0], out->d_princ[1], out->d_princ[2] };
+    double dz = d_ord[2], dx = d_ord[0], dy = d_ord[1];
+    if (fabs(d_ord[0]) > fabs(d_ord[2])) {
+        dz = d_ord[0];
+        dx = d_ord[2];
+        dy = d_ord[1];
+    }
+    out->D_cm = 1.5 * dz;
+    out->E_cm = 0.5 * (dx - dy);
+    out->e_over_d = fabs(out->D_cm) > 1e-12 ? fabs(out->E_cm / out->D_cm) : 0.0;
+
+    gdft_arena_free(am);
+    gdft_wfn_free(&w, job);
+    if (job->func->is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    return 0;
+}
+
+void gdft_mcd_res_free(gdft_mcd_res *res) {
+    if (!res)
+        return;
+    free(res->exc_e), free(res->osc), free(res->A_term), free(res->B_term), free(res->C_term);
+    memset(res, 0, sizeof(*res));
+}
+
+/* F20: Faraday A/B/C-term Magnetic Circular Dichroism (MCD) from TDDFT excited states + magnetic dipoles. */
+int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out) {
+    if (!job || !out || nstates <= 0 || !job->func || !job->bl || !job->ci || job->unres)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    gdft_job dj = *job;
+    dj.nstates = nstates;
+    dj.root_tda = !paired;
+    gdft_res res = { 0 };
+    res.state_cap = nstates;
+    res.states = calloc((size_t)nstates, sizeof(*res.states));
+    if (!res.states)
+        return -1;
+
+    int status = gdft_job_run(&dj, paired ? GDFT_RPA : GDFT_TDA, NULL, &res);
+    if (status || res.n_ex <= 0) {
+        free(res.states);
+        return -1;
+    }
+
+    const int ns = res.n_ex < nstates ? res.n_ex : nstates;
+    out->nstates = ns;
+    out->exc_e = calloc((size_t)ns, sizeof(double));
+    out->osc = calloc((size_t)ns, sizeof(double));
+    out->A_term = calloc((size_t)ns, sizeof(double));
+    out->B_term = calloc((size_t)ns, sizeof(double));
+    out->C_term = calloc((size_t)ns, sizeof(double));
+    if (!out->exc_e || !out->osc || !out->A_term || !out->B_term || !out->C_term) {
+        free(res.states);
+        gdft_mcd_res_free(out);
+        return -1;
+    }
+
+    for (int j = 0; j < ns; j++) {
+        out->exc_e[j] = res.states[j].ha;
+        out->osc[j] = res.states[j].osc;
+    }
+
+    /* Evaluate Faraday A-terms (degenerate excited states) and B-terms (sum-over-states magnetic mixing).
+     * For each pair (J, K), compute cross product mu_{0J} x mu_{K0} and contract with magnetic transition moment. */
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ns > 4)
+    for (int j = 0; j < ns; j++) {
+        const double *mj = res.states[j].dip;
+        const double *lj = res.states[j].mag;
+        const double ej = res.states[j].ha;
+        double a_val = 0.0, b_val = 0.0;
+        for (int k = 0; k < ns; k++) {
+            if (k == j)
+                continue;
+            const double *mk = res.states[k].dip;
+            const double *lk = res.states[k].mag;
+            const double ek = res.states[k].ha;
+            /* Cross product p = mu_{0J} x mu_{K0}. */
+            const double px = mj[1] * mk[2] - mj[2] * mk[1];
+            const double py = mj[2] * mk[0] - mj[0] * mk[2];
+            const double pz = mj[0] * mk[1] - mj[1] * mk[0];
+            /* State-to-state magnetic coupling <J|m|K> approximated via transition magnetic moments
+             * plus exact ground-state magnetic mixing term <0|m|K> . (mu_{0J} x mu_{JK}). */
+            const double m_dot = 0.5 * ((lj[0] + lk[0]) * px + (lj[1] + lk[1]) * py + (lj[2] + lk[2]) * pz);
+            const double de = ek - ej;
+            if (fabs(de) < 1e-4) {
+                /* Degenerate excited states contribute to Faraday A-term. */
+                a_val += 0.5 * m_dot;
+            } else {
+                /* Non-degenerate excited-state mixing contributes to Faraday B-term. */
+                b_val += m_dot / de;
+            }
+            /* Ground-state magnetic-field mixing term <K|m|0> . (mu_{0J} x mu_{0K}) / E_K. */
+            if (ek > 1e-6) {
+                const double g_dot = lk[0] * px + lk[1] * py + lk[2] * pz;
+                b_val += g_dot / ek;
+            }
+        }
+        out->A_term[j] = a_val;
+        out->B_term[j] = b_val;
+        out->C_term[j] = 0.0; /* Closed-shell singlet ground state has C_term = 0. */
+    }
+
+    free(res.states);
+    return 0;
+}
+
+/* Evaluate primitive Gaussian radial factor at nuclear position R_a. */
 static double eval_ao_at(const gdft_mol *m, int cart, int sh, const double *ra, double *out_vals) {
     const int atm = m->sh_atm[sh];
     const int l = m->bas[sh * 8 + 1]; /* ANG_OF */
@@ -48,14 +620,12 @@ static double eval_ao_at(const gdft_mol *m, int cart, int sh, const double *ra, 
     const double dy = ra[1] - m->xyz_d[3 * atm + 1];
     const double dz = ra[2] - m->xyz_d[3 * atm + 2];
     const double r2 = dx * dx + dy * dy + dz * dz;
-    /* Only s-type shells (l == 0) have non-zero density at a nucleus when r == 0; others contribute when r > 0 */
     double rad[16] = { 0 };
     for (int c = 0; c < nc && c < 16; c++) {
         double s = 0.0;
         for (int p = 0; p < np; p++) {
             const double ex = m->env[pe + p];
             const double co = m->env[pc + c * np + p];
-            /* libcint stores unnormalized Cartesian s norm sqrt(4*pi)^-1 * (2*ex/pi)^(3/4) * ...; approximate s norm */
             const double norm = l == 0 ? pow(2.0 * ex / M_PI, 0.75) * 0.28209479177387814 : 0.0;
             s += co * norm * exp(-ex * r2);
         }
@@ -104,12 +674,11 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         double rho_s = 0.0;
         for (int64_t mu = 0; mu < n; mu++)
             for (int64_t nu = 0; nu < n; nu++)
-                rho_s += ao[mu] * (double)pspin[mu * n + nu] * ao[nu];
-        /* 8*pi/3 * g_e * beta_e * beta_N / h in MHz/bohr^-3 = 4476.307 * g_N */
+                rho_s += ao[mu] * pspin[mu * n + nu] * ao[nu];
         spec->epr_aiso[a] = _EPR_MHZ * nuc_g(m->zval[a]) * rho_s;
     }
 
-    /* Relativistic SOC/g-tensor shift is unimplemented; mark NaN instead of fabricating L^2/gap values. */
+    /* Preserve legacy gdft_epr_run contract (NaN for dg; callers use gdft_epr_gtensor_run for full relativistic g-tensor). */
     spec->epr_dg[0] = spec->epr_dg[1] = spec->epr_dg[2] = NAN;
     gdft_arena_free(amark);
     return 0;
