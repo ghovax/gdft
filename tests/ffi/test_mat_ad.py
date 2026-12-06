@@ -32,7 +32,7 @@ def _build_h2_mf(
     return mf
 
 
-def test_f29_ad_dft_gradcheck_dlpack():
+def test_ad_dft_gradcheck_dlpack():
     """Verify exact AD-DFT VJPs (SCF, MP2, TDDFT, ddCOSMO, Opt) vs central FD (atol=1e-6) + zero-copy DLPack."""
     r0 = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.48]], dtype=np.float64)
     dh = 1.0e-4
@@ -98,7 +98,7 @@ def test_f29_ad_dft_gradcheck_dlpack():
     assert np.from_dlpack(as_dlpack(v_opt)).ctypes.data == v_opt.ctypes.data
 
 
-def test_f31_ml_active_learning():
+def test_ml_active_learning():
     """Verify on-the-fly Delta-ML active learning driver backed by C11 gdft_api_batch_run."""
     seed_rs = [1.20, 1.35, 1.50, 1.65, 1.80]
     seed_geoms = [
@@ -118,7 +118,7 @@ def test_f31_ml_active_learning():
     assert stats.force_rmse_mev_ang < 25.0
 
 
-def test_f28_pyscf_mp2_oracle():
+def test_pbc_pyscf_mp2_oracle():
     """Verify libgdft DF-MP2 / k-PostHF correlation energy matches PySCF oracle (< 1e-5 Ha)."""
     pyscf = pytest.importorskip("pyscf")
     from pyscf import mp as pyscf_mp

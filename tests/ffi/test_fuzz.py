@@ -379,7 +379,7 @@ def _assert_pgauss_roundtrip(res: g16.G16Result) -> dict[str, Any]:
     case_mask=st.integers(min_value=0, max_value=65535),
     use_tight=st.booleans(),
 )
-def test_fuzz_g16_scf_and_dft_vs_pyscf(
+def test_fuzz_g16_scf_dft_vs_pyscf(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     method: str,
     basis: str,
@@ -389,7 +389,7 @@ def test_fuzz_g16_scf_and_dft_vs_pyscf(
 ) -> None:
     """Fuzz perturbed/rotated molecules across HF/UHF/ROHF/DFT + bases + route casing vs PySCF."""
     _name, charge, mult, atoms = mol_spec
-    # Known bug pinned in test_known_bug_oh_uks_scf_oscillation_and_normal_term:
+    # Known bug pinned in test_known_bug_oh_uks_scf_oscillation_normal_term:
     assume(not (_name == "OH" and method in _DFT_PYSCF_MAP))
     meth_tok = _mix_case(method, case_mask)
     basis_tok = _mix_case(basis, case_mask >> 3)
@@ -446,7 +446,7 @@ def test_fuzz_g16_scf_and_dft_vs_pyscf(
     ty=st.floats(min_value=-5.0, max_value=5.0, allow_nan=False, allow_infinity=False),
     tz=st.floats(min_value=-5.0, max_value=5.0, allow_nan=False, allow_infinity=False),
 )
-def test_fuzz_rotational_and_translational_invariance(
+def test_fuzz_rotational_translational_invariance(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     method: str,
     basis: str,
@@ -555,7 +555,7 @@ def test_fuzz_grad_hessian_freq_vs_pyscf(
     method=st.sampled_from(["MP2", "CCSD", "CCSD(T)", "TDA", "TD"]),
     basis=st.sampled_from(["STO-3G", "3-21G"]),
 )
-def test_fuzz_posthf_and_td_vs_pyscf(
+def test_fuzz_posthf_td_vs_pyscf(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     method: str,
     basis: str,
@@ -793,7 +793,7 @@ def test_fuzz_truncated_gjf_rejected_or_valid(cut: int) -> None:
         ),
     )
 )
-def test_fuzz_malformed_link0_and_route_rejected(bad_case: str) -> None:
+def test_fuzz_malformed_link0_route_rejected(bad_case: str) -> None:
     """Every broken Link 0 directive, conflicting/unknown keyword, or unclosed paren must be rejected."""
     with pytest.raises(GDFTValidationError):
         g16.parse(bad_case)
@@ -828,7 +828,7 @@ def test_fuzz_malformed_link0_and_route_rejected(bad_case: str) -> None:
         ),
     )
 )
-def test_fuzz_malformed_geometry_and_spin_rejected(bad_geom: str) -> None:
+def test_fuzz_malformed_geometry_spin_rejected(bad_geom: str) -> None:
     """Invalid charge/mult parity, overlapping atoms, NaN/Inf coords, and invalid elements must be rejected."""
     if "\n" not in bad_geom:
         gjf = f"#P HF/STO-3G SP\n\nbad\n\n{bad_geom}\nH 0 0 0\nH 0 0 0.74\n\n"
@@ -876,7 +876,7 @@ def test_known_bug_g16_link0_mem_accepts_garbage() -> None:
     ],
     ids=["oh_svwn_sto3g", "oh_cam_b3lyp_631gd"],
 )
-def test_known_bug_oh_uks_scf_oscillation_and_normal_term(gjf: str) -> None:
+def test_known_bug_oh_uks_scf_oscillation_normal_term(gjf: str) -> None:
     res = g16.run(gjf)
     assert res.parse()["status"]["state"] == "complete"
 

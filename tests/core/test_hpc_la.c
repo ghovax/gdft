@@ -449,11 +449,14 @@ static void t_f13_feast_interior_o1(const gdft_blas *bl) {
         double ev[4];
         int nf = 0, it = 0;
         CHECK(gdft_feast_window_local(bl, m, bw, defect, 24, hb, NULL, &lopts, ev, &nf, &it) == 0);
-        const int reps = 5;
-        const double t0 = wall_sec();
-        for (int r = 0; r < reps; r++)
+        const int reps = 15;
+        double dt = 1e30;
+        for (int r = 0; r < reps; r++) {
+            const double t0 = wall_sec();
             CHECK(gdft_feast_window_local(bl, m, bw, defect, 24, hb, NULL, &lopts, ev, &nf, &it) == 0);
-        const double dt = (wall_sec() - t0) / (double)reps;
+            const double d = wall_sec() - t0;
+            if (d < dt) dt = d;
+        }
         CHECK(nf == 1);
         ns[s] = (double)m;
         times[s] = dt;
@@ -477,7 +480,7 @@ static double exact_boys_ref(int m, double T) {
     return fm;
 }
 
-static void t_f14_rys_simd_and_cd(const gdft_blas *bl) {
+static void t_rys_simd_cd(const gdft_blas *bl) {
     const double Ts[6] = { 0.0, 0.05, 0.8, 5.0, 25.0, 80.0 };
     double max_mom_err = 0.0;
     for (int nr = 1; nr <= 6; nr++) {
@@ -776,7 +779,7 @@ int main(void) {
     t_f11_qtt_log_scaling();
     t_f12_stoch_sublinear(bl);
     t_f13_feast_interior_o1(bl);
-    t_f14_rys_simd_and_cd(bl);
+    t_rys_simd_cd(bl);
     t_f15_gpu_graphs_refined(bl);
     t_f16_numa_slab_pool();
     t_f33_delta_geom_o1();

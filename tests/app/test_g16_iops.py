@@ -90,7 +90,7 @@ def test_iop_custom_b2plyp_vs_pyscf(g16_bin):
     )
 
 
-def test_iop_td_print_cut_and_controls(g16_bin):
+def test_iop_td_print_cut_controls(g16_bin):
     """Verify IOp(9/40=4) prints sub-0.1 TD orbital coefficients, IOp(5/14) shifts SCF, IOp(6/7=1) & IOp(99/5=0)."""
     gjf_def = f"#P HF/def2-SVP TD(NStates=3)\n\nh2o\n\n{H2O_GJF}\n"
     gjf_iop = f"#P HF/def2-SVP TD(NStates=3) IOp(5/14=150,6/7=1,9/40=4,9/42=6,99/5=0)\n\nh2o\n\n{H2O_GJF}\n"

@@ -85,7 +85,7 @@ static void t_drv_solv_suite(void) {
     printf("solv_suite: 10 cases passed\n");
 }
 
-static void t_drv_smd_hess_and_td_solv_grad(void) {
+static void t_drv_smd_hess_td_solv_grad(void) {
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
     /* SMD analytic Hessian (gdft_smd_cds_hess, sasa_sph_hess, smd_sts_hess, smd_pair_hess_add, smd_exp_d2, smd_cot_d2) */
@@ -300,7 +300,7 @@ static void t_ddcosmo_kernels(void) {
     printf("ddcosmo_kernels: solid_harm/switch/solve(f=%d,t=%d)/grad_L/L1_vec/hess_L passed\n", nit_f, nit_t);
 }
 
-static void t_ddcosmo_energy_and_grad(void) {
+static void t_ddcosmo_energy_grad(void) {
     /* PySCF solvent.ddCOSMO (HF/STO-3G, water eps=78.3553) reference solvation shifts dE = E_solv - E_gas & dg0z. */
     static const char *const INPS[3] = {
         "# hf/sto-3g nosymm scf=tight scrf=(solvent=water)\n\nh2o\n\n0 1\n"
@@ -480,8 +480,8 @@ int main(int argc, char **argv) {
         GDFT_TEST_CASE(t_drv_solv_heavy_radii),
         GDFT_TEST_CASE(t_drv_solv),
         GDFT_TEST_CASE(t_drv_solv_suite),
-        GDFT_TEST_CASE(t_drv_smd_hess_and_td_solv_grad),
+        GDFT_TEST_CASE(t_drv_smd_hess_td_solv_grad),
         GDFT_TEST_CASE(t_ddcosmo_kernels),
-        GDFT_TEST_CASE(t_ddcosmo_energy_and_grad),
+        GDFT_TEST_CASE(t_ddcosmo_energy_grad),
         GDFT_TEST_CASE(t_ddcosmo_linear_scaling));
 }

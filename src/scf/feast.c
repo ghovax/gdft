@@ -535,36 +535,6 @@ int gdft_feast_window_local(const gdft_blas *blas, int64_t n, int64_t bw, int64_
 /* ChASE (Chebyshev Accelerated Subspace Iteration) with SCF-Sequence Warm-Start */
 #include "../../include/gdft/gdft_la.h"
 
-int gdft_chase_init(int64_t n, int64_t nev, int64_t nex, double tol, gdft_chase_ctx *ctx) {
-    if (!ctx || n <= 0 || nev <= 0 || nev > n)
-        return -1;
-    memset(ctx, 0, sizeof(*ctx));
-    ctx->n = n;
-    ctx->nev = nev;
-    if (nex <= 0) nex = (nev / 5 > 4) ? (nev / 5) : 4;
-    if (nev + nex > n) nex = n - nev;
-    ctx->nex = nex;
-    ctx->deg_min = 4;
-    ctx->deg_max = 36;
-    ctx->tol = tol > 0.0 ? tol : 1e-12;
-    ctx->warm_start = 1;
-    ctx->has_prev = 0;
-    const int64_t m = nev + nex;
-    ctx->V_prev = (double *)calloc((size_t)n * (size_t)m, sizeof(double));
-    ctx->eps_prev = (double *)calloc((size_t)m, sizeof(double));
-    if (!ctx->V_prev || !ctx->eps_prev) {
-        gdft_chase_free(ctx);
-        return -1;
-    }
-    return 0;
-}
-
-void gdft_chase_free(gdft_chase_ctx *ctx) {
-    if (!ctx) return;
-    free(ctx->V_prev);
-    free(ctx->eps_prev);
-    memset(ctx, 0, sizeof(*ctx));
-}
 
 typedef void (*chase_mm_fn)(const void *mat, int64_t n, int64_t m, const double *X, double *Y, int nth);
 

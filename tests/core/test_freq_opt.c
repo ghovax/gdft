@@ -148,7 +148,7 @@ static double freq_rms(int n, const double *a, const double *b) {
     return n > 0 ? sqrt(s / (double)n) : 0.0;
 }
 
-static void t_freq_sym_and_twogrid_parity(void) {
+static void t_freq_sym_twogrid_parity(void) {
     static const char H2CO_SYM[] = "#p b3lyp/def2-svp freq\n\nh2co\n\n0 1\n"
                                    "C 0.000000 0.000000 -0.527000\nO 0.000000 0.000000 0.678000\n"
                                    "H 0.000000 0.937000 -1.116000\nH 0.000000 -0.937000 -1.116000\n\n";
@@ -222,7 +222,7 @@ static void t_freq_large_basis_diffuse(void) {
     printf("  [H2O MP2/aug-cc-pVTZ]   wall=%.3fs freqs=[%.2f, %.2f, %.2f]\n", dt, w[0], w[1], w[2]);
 }
 
-static void t_freq_mp2_and_dh_fd_oracle(void) {
+static void t_freq_mp2_dh_fd_oracle(void) {
     static const char H2O_MP2[] = "#p mp2/def2-svp freq\n\nh2o\n\n0 1\n"
                                   "O 0.000000 0.000000 0.117300\nH 0.000000 0.757200 -0.469200\n"
                                   "H 0.000000 -0.757200 -0.469200\n\n";
@@ -274,9 +274,9 @@ static void t_freq_mp2_and_dh_fd_oracle(void) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    t_freq_sym_and_twogrid_parity();
+    t_freq_sym_twogrid_parity();
     t_freq_large_basis_diffuse();
-    t_freq_mp2_and_dh_fd_oracle();
+    t_freq_mp2_dh_fd_oracle();
     printf("test_v4_freq_opt: %d failures\n", _gdft_nfail);
     return _gdft_nfail ? 1 : 0;
 }

@@ -8,7 +8,7 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-static void t_diel_iexp_and_rpa(const gdft_blas *bl) {
+static void t_diel_iexp_rpa(const gdft_blas *bl) {
     /* Minimal 2-atom H2-like s+p+d test using libcint table layout directly in memory */
     int atm[2 * 6] = { 0 };
     int bas[4 * 8] = { 0 };
@@ -299,7 +299,7 @@ static void t_gmo_kernels(const gdft_blas *bl) {
 
 int main(void) {
     gdft_blas bl = test_blas();
-    t_diel_iexp_and_rpa(&bl);
+    t_diel_iexp_rpa(&bl);
     t_ddh_params();
     t_boys_localization(&bl);
     t_coupling_dipro(&bl);

@@ -68,7 +68,7 @@ static void t_ckpt_fchk_devnull(void) {
     ASSERT_TRUE(a.z == NULL && a.mo == NULL && a.dens == NULL && a.grad == NULL);
 }
 
-static void t_ckpt_errors_and_norms(void) {
+static void t_ckpt_errors_norms(void) {
     gdft_ckpt a = sample_ckpt_make(), b = { 0 };
     ASSERT_EQ(gdft_ckpt_load(&b, "/nonexistent/gdft_missing.chk"), GDFT_CK_EOPEN);
     ASSERT_TRUE(gdft_ckpt_save(&a, "/dev/null/impossible.chk") != GDFT_CK_OK);
@@ -86,6 +86,6 @@ static void t_ckpt_errors_and_norms(void) {
 
 int main(void) {
     t_ckpt_fchk_devnull();
-    t_ckpt_errors_and_norms();
+    t_ckpt_errors_norms();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -508,7 +508,7 @@ def test_td_sym_blocked_matches_nosymm(g16_bin: str) -> None:
         assert np.max(np.abs(e_sym - e_no)) < 1e-4, (name, e_sym, e_no)
 
 
-def test_td_cosx_matches_df_and_pyscf(g16_bin: str) -> None:
+def test_td_cosx_matches_df_pyscf(g16_bin: str) -> None:
     """RIJCOSX-TDDFT/TDA matches exact DF-TDDFT to < 1e-3 eV and PySCF to < 2e-3 eV."""
     cache: dict = {}
     mf = reference(cache, "water", "b3lyp")

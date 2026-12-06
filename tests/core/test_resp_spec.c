@@ -182,7 +182,7 @@ static void t_rttd_magnus_pade(void) {
 }
 
 /* 4. Analytic TD-Hessian vs FD and analytic NACV antisymmetry/physicality. */
-static void t_td_hess_and_nacv(void) {
+static void t_td_hess_nacv(void) {
     static const char H2[] = "#p freq td=(nstates=1,root=1) hf/sto-3g\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n";
     gjf_job jin = { 0 };
     g16_func *fn = NULL;
@@ -402,7 +402,7 @@ int main(void) {
     t_g0w0_bse_pyscf();
     t_adc_cc2_cc3_pyscf();
     t_rttd_magnus_pade();
-    t_td_hess_and_nacv();
+    t_td_hess_nacv();
     t_x2c_so_derivs_soc_td();
     t_gvpt2_gamma_nmr_j();
     t_fmm_ddcosmo_clr_ptss();

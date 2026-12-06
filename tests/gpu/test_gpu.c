@@ -34,7 +34,7 @@ static float rel_l2_diff(const float *a, const float *b, int64_t n) {
     return den > 0.0 ? (float)sqrt(num / den) : (float)sqrt(num);
 }
 
-static void t_gpu_discovery_and_mem(void) {
+static void t_gpu_discovery_mem(void) {
     gdft_gpu_dev *dev = NULL;
     ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &dev), GDFT_GPU_OK);
     ASSERT_TRUE(dev != NULL);
@@ -262,7 +262,7 @@ static void t_gpu_blas3_parity(void) {
     gdft_gpu_shutdown(cpu);
 }
 
-static void t_gpu_vmath_and_pack(void) {
+static void t_gpu_vmath_pack(void) {
     gdft_gpu_dev *gpu = NULL, *cpu = NULL;
     ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &gpu), GDFT_GPU_OK);
     ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_NONE, 0, &cpu), GDFT_GPU_OK);
@@ -649,7 +649,7 @@ static void t_gpu_qc_kernels_parity(void) {
     gdft_gpu_shutdown(cpu);
 }
 
-static void t_gpu_fallback_and_errors(void) {
+static void t_gpu_fallback_errors(void) {
     ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, NULL), GDFT_GPU_INVALID);
     ASSERT_EQ(gdft_gpu_init(99, 0, &(gdft_gpu_dev *){ NULL }), GDFT_GPU_UNAVAILABLE);
     gdft_gpu_dev *dev = NULL;
@@ -1139,7 +1139,7 @@ static void t_gpu_new_dbb8623_kernels(int backend) {
 static void t_gpu_dbb8623_auto(void) { t_gpu_new_dbb8623_kernels(GDFT_GPU_BACKEND_AUTO); }
 static void t_gpu_dbb8623_none(void) { t_gpu_new_dbb8623_kernels(GDFT_GPU_BACKEND_NONE); }
 
-static void t_gpu_exhaustive_errors_and_edges(void) {
+static void t_gpu_exhaustive_errors_edges(void) {
     gdft_gpu_dev *dev = NULL;
     ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_NONE, 0, &dev), GDFT_GPU_OK);
     gdft_gpu_buf *b = NULL;
@@ -1224,7 +1224,7 @@ static void t_gpu_exhaustive_errors_and_edges(void) {
     gdft_gpu_shutdown(NULL);
 }
 
-static void t_gpu_mo_hybrid_and_sym_pdm_backend(int backend) {
+static void t_gpu_mo_hybrid_sym_pdm_backend(int backend) {
     gdft_gpu_dev *dev = NULL;
     ASSERT_TRUE(gdft_gpu_init(backend, 0, &dev) == GDFT_GPU_OK);
     /* Non-multiple-of-4 dimensions exercise both float4 and scalar tails in sym_dot_rows & mp2_pair_amp_sym */
@@ -1362,11 +1362,11 @@ static void t_gpu_mo_hybrid_and_sym_pdm_backend(int backend) {
     gdft_gpu_shutdown(dev);
 }
 
-static void t_gpu_mo_hybrid_and_sym_pdm_auto(void) { t_gpu_mo_hybrid_and_sym_pdm_backend(GDFT_GPU_BACKEND_AUTO); }
-static void t_gpu_mo_hybrid_and_sym_pdm_none(void) { t_gpu_mo_hybrid_and_sym_pdm_backend(GDFT_GPU_BACKEND_NONE); }
+static void t_gpu_mo_hybrid_sym_pdm_auto(void) { t_gpu_mo_hybrid_sym_pdm_backend(GDFT_GPU_BACKEND_AUTO); }
+static void t_gpu_mo_hybrid_sym_pdm_none(void) { t_gpu_mo_hybrid_sym_pdm_backend(GDFT_GPU_BACKEND_NONE); }
 
 int main(int argc, char **argv) {
-    GDFT_TEST_RUN(argc, argv, GDFT_TEST_CASE(t_gpu_discovery_and_mem), GDFT_TEST_CASE(t_gpu_blas3_parity),
-        GDFT_TEST_CASE(t_gpu_vmath_and_pack), GDFT_TEST_CASE(t_gpu_shell_bins),
-        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_and_errors), GDFT_TEST_CASE(t_gpu_dbb8623_auto), GDFT_TEST_CASE(t_gpu_dbb8623_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_and_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_and_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_and_sym_pdm_none));
+    GDFT_TEST_RUN(argc, argv, GDFT_TEST_CASE(t_gpu_discovery_mem), GDFT_TEST_CASE(t_gpu_blas3_parity),
+        GDFT_TEST_CASE(t_gpu_vmath_pack), GDFT_TEST_CASE(t_gpu_shell_bins),
+        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_errors), GDFT_TEST_CASE(t_gpu_dbb8623_auto), GDFT_TEST_CASE(t_gpu_dbb8623_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_none));
 }

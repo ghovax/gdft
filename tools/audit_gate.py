@@ -2467,7 +2467,7 @@ def check_marij_actually_applied(
             findings.append(f"{rel}: missing active call to {apply_fn}()")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_marij_actually_applied",
+        "marij_actually_applied",
         status,
         f"{len(findings)} MARI-J wiring issue(s)",
         findings,
@@ -2493,7 +2493,7 @@ def check_gpu_wired_in_drv(root: Path = ROOT, strict: bool = False) -> CheckResu
             findings.append(f"{rel}: no active gdft_gpu_*() kernel dispatch")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_gpu_wired_in_drv",
+        "gpu_wired_in_drv",
         status,
         f"{len(findings)} driver(s) missing GPU dispatch",
         findings,
@@ -2518,7 +2518,7 @@ def check_cosx_in_grad_hess(root: Path = ROOT, strict: bool = False) -> CheckRes
             findings.append(f"{rel}: missing active {fn}() call")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_cosx_in_grad_hess",
+        "cosx_in_grad_hess",
         status,
         f"{len(findings)} missing COSX derivative call(s)",
         findings,
@@ -2549,7 +2549,7 @@ def check_cd_twostep_wired(root: Path = ROOT, strict: bool = False) -> CheckResu
         )
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_cd_twostep_wired", status, f"{len(findings)} CD/dual-aux issue(s)", findings
+        "cd_twostep_wired", status, f"{len(findings)} CD/dual-aux issue(s)", findings
     )
 
 
@@ -2574,7 +2574,7 @@ def check_dlpno_no_dense_bpq(root: Path = ROOT, strict: bool = False) -> CheckRe
                 )
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_dlpno_no_dense_bpq",
+        "dlpno_no_dense_bpq",
         status,
         f"{len(findings)} dense DLPNO allocation(s)",
         findings,
@@ -2599,7 +2599,7 @@ def check_cc_grad_eom_no_m4(root: Path = ROOT, strict: bool = False) -> CheckRes
             findings.append(f"{rel}: forbidden O(m^4) tensor pattern '{pat}'")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_cc_grad_eom_no_m4",
+        "cc_grad_eom_no_m4",
         status,
         f"{len(findings)} O(m^4) CC grad/EOM issue(s)",
         findings,
@@ -2623,7 +2623,7 @@ def check_pbc_analytic_forces(root: Path = ROOT, strict: bool = False) -> CheckR
         )
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_pbc_analytic_forces",
+        "pbc_analytic_forces",
         status,
         f"{len(findings)} PBC analytic force/RSDF issue(s)",
         findings,
@@ -2646,7 +2646,7 @@ def check_td_hess_analytic(root: Path = ROOT, strict: bool = False) -> CheckResu
         )
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_td_hess_analytic",
+        "td_hess_analytic",
         status,
         f"{len(findings)} TDDFT Hessian issue(s)",
         findings,
@@ -2667,7 +2667,7 @@ def check_simd_neon_avx512_coverage(
                 findings.append(f"{rel}: missing {macro} vectorized path")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_simd_neon_avx512", status, f"{len(findings)} missing SIMD path(s)", findings
+        "simd_neon_avx512", status, f"{len(findings)} missing SIMD path(s)", findings
     )
 
 
@@ -2682,7 +2682,7 @@ def check_hot_path_malloc_extended(
             hard_fail.append(f"{p.relative_to(root)}: {hit}")
     if hard_fail:
         return CheckResult(
-            "v2_hot_path_malloc_ext",
+            "hot_path_malloc_ext",
             "FAIL",
             f"{len(hard_fail)} forbidden gdft_numa_alloc_touch() inside hot loop(s)",
             hard_fail,
@@ -2703,7 +2703,7 @@ def check_hot_path_malloc_extended(
             soft_hits.append(f"{rel}: {hit}")
     status = "PASS" if not soft_hits else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v2_hot_path_malloc_ext",
+        "hot_path_malloc_ext",
         status,
         f"0 numa_alloc_touch-in-loop, {len(soft_hits)} solver-loop malloc(s)",
         soft_hits[:10],
@@ -2720,7 +2720,7 @@ def check_bcsr_zero_dense_fallback(
             findings.append(f"{rel}: BCSR linearization module not yet present")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v3_bcsr_zero_dense",
+        "bcsr_zero_dense",
         status,
         f"{len(findings)} BCSR linearization gap(s)",
         findings,
@@ -2811,7 +2811,7 @@ def check_tric_no_dense_svd(root: Path = ROOT) -> CheckResult:
             findings.append(f"{rel}: missing active gdft_api_batch_run() call")
 
     return CheckResult(
-        "v3_tric_opt_api_behavioral",
+        "tric_opt_api_behavioral",
         "PASS" if not findings else "FAIL",
         "Sparse CSR TRIC PCG, CPHF VJP, Hutch++ Lanczos, Cholesky RFO-GPR, and batch_run verified"
         if not findings
@@ -2836,7 +2836,7 @@ def check_dlpno_strict_on_memory(
                 findings.append(f"{rel}:{fn}: O(N^3) allocation inside DLPNO path")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v3_dlpno_strict_on_mem",
+        "dlpno_strict_on_mem",
         status,
         f"{len(findings)} DLPNO O(N^3) allocation(s)",
         findings,
@@ -2853,7 +2853,7 @@ def check_becke_octree_no_natm2(root: Path = ROOT, strict: bool = False) -> Chec
     )
     status = "PASS" if has_octree else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v3_becke_octree_on",
+        "becke_octree_on",
         status,
         "Spatial neighbor list active in becke.c"
         if has_octree
@@ -2870,7 +2870,7 @@ def check_disp_cell_list_on(root: Path = ROOT, strict: bool = False) -> CheckRes
     has_cell = bool(re.search(r"cell_list|verlet|neighbor", code, re.IGNORECASE))
     status = "PASS" if has_cell else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v3_disp_cell_list_on",
+        "disp_cell_list_on",
         status,
         "Cell-list dispersion active in disp.c"
         if has_cell
@@ -2887,7 +2887,7 @@ def check_boys_no_dense_nocc3(root: Path = ROOT, strict: bool = False) -> CheckR
     has_sparse = bool(re.search(r"lbfgs|sparse|pair_screen|ibo", code, re.IGNORECASE))
     status = "PASS" if has_sparse else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v3_boys_sparse_on",
+        "boys_sparse_on",
         status,
         "Sparse localization active in boys.c"
         if has_sparse
@@ -2908,7 +2908,7 @@ def check_pbc_pme_no_ewald_n2(root: Path = ROOT, strict: bool = False) -> CheckR
     )
     status = "PASS" if has_pme else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "v3_pbc_pme_nlogn",
+        "pbc_pme_nlogn",
         status,
         "PME O(N log N) active in pbc.c"
         if has_pme
@@ -2922,7 +2922,7 @@ def check_empirical_scaling_test_real(root: Path = ROOT) -> CheckResult:
     p = root / "tests/core/test_scaling.c"
     if not p.exists():
         return CheckResult(
-            "v3_empirical_scaling_real", "FAIL", "tests/core/test_scaling.c missing", []
+            "empirical_scaling_real", "FAIL", "tests/core/test_scaling.c missing", []
         )
     code = _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
     findings: list[str] = []
@@ -2942,7 +2942,7 @@ def check_empirical_scaling_test_real(root: Path = ROOT) -> CheckResult:
                 f"tests/core/test_scaling.c: missing required real-molecule scaling component '{req}'"
             )
     return CheckResult(
-        "v3_empirical_scaling_real",
+        "empirical_scaling_real",
         "PASS" if not findings else "FAIL",
         "Real molecular alkane + water-cluster alpha_mem & alpha_time scaling verified"
         if not findings
@@ -3006,7 +3006,7 @@ def check_v4_omp_parallel(root: Path = ROOT, strict: bool = False) -> CheckResul
     return CheckResult(
         "omp_parallel_kernels",
         _v4_status(findings, peer_missing, strict),
-        f"{len(findings)} Track-4 and {len(peer_missing)} peer kernel(s) missing OpenMP",
+        f"{len(findings)} and {len(peer_missing)} peer kernel(s) missing OpenMP",
         findings + peer_missing,
     )
 
@@ -3041,7 +3041,7 @@ def check_v4_analytic_grads(root: Path = ROOT, strict: bool = False) -> CheckRes
     return CheckResult(
         "analytic_grads_complete",
         _v4_status(findings, peer_missing, strict),
-        f"{len(findings)} Track-4 and {len(peer_missing)} peer analytic gradient(s) missing",
+        f"{len(findings)} and {len(peer_missing)} peer analytic gradient(s) missing",
         findings + peer_missing,
     )
 
@@ -3155,7 +3155,7 @@ def check_v4_cvs_vscf_vibronic(root: Path = ROOT, strict: bool = False) -> Check
     return CheckResult(
         "cvs_vscf_vibronic",
         _v4_status(findings, peer_missing, strict),
-        f"{len(findings)} Track-4 and {len(peer_missing)} peer file(s) pending",
+        f"{len(findings)} and {len(peer_missing)} peer file(s) pending",
         findings + peer_missing,
     )
 
@@ -3197,7 +3197,7 @@ def check_v4_gcdft_rism_dfpt(root: Path = ROOT, strict: bool = False) -> CheckRe
     return CheckResult(
         "gcdft_rism_dfpt",
         "PASS" if not findings else ("FAIL" if strict else "WARN"),
-        f"{len(findings)} missing electrochemistry/solvation/PBC V4 kernel(s)",
+        f"{len(findings)} missing electrochemistry/solvation/PBC kernel(s)",
         findings,
     )
 
@@ -3270,7 +3270,7 @@ def check_v4_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckRe
     return CheckResult(
         "zero_hot_malloc_solvers",
         "PASS" if not findings else ("FAIL" if strict else "WARN"),
-        f"{len(findings)} hot-loop heap allocation(s) in V4 kernels",
+        f"{len(findings)} hot-loop heap allocation(s) in solver kernels",
         findings,
     )
 
@@ -3304,14 +3304,14 @@ def check_v4_zero_void_noop(root: Path = ROOT, strict: bool = False) -> CheckRes
         return CheckResult(
             "zero_void_noop",
             "FAIL" if strict else "WARN",
-            f"{len(t4_hits)} Track-4 and {len(peer_hits)} peer forbidden (void)gdft_* no-op(s)",
+            f"{len(t4_hits)} and {len(peer_hits)} peer forbidden (void)gdft_* no-op(s)",
             t4_hits + peer_hits,
         )
     if peer_hits:
         return CheckResult(
             "zero_void_noop",
             "WARN",
-            f"0 Track-4 and {len(peer_hits)} peer (void)gdft_* pending merge",
+            f"0 and {len(peer_hits)} peer (void)gdft_* pending merge",
             peer_hits,
         )
     return CheckResult(
@@ -3322,7 +3322,7 @@ def check_v4_zero_void_noop(root: Path = ROOT, strict: bool = False) -> CheckRes
 def check_v4_thread_optimum_and_guards(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
-    """V4 Thread-Optimum Guard (#397): verify explicit num_threads(...) on all Track-4 OMP parallel regions."""
+    """V4 Thread-Optimum Guard (#397): verify explicit num_threads(...) on all OMP parallel regions."""
     track4_files = (
         "src/drv/solv/gcdft.c",
         "src/drv/solv/rism3d.c",
@@ -3353,7 +3353,7 @@ def check_v4_thread_optimum_and_guards(
     return CheckResult(
         "thread_optimum_guards",
         "PASS" if not unguarded else ("FAIL" if strict else "WARN"),
-        f"{total_regions} Track-4 OMP parallel region(s) checked, {len(unguarded)} unguarded",
+        f"{total_regions} OMP parallel region(s) checked, {len(unguarded)} unguarded",
         unguarded[:10],
     )
 
@@ -3364,9 +3364,9 @@ def check_v4_sublinear_and_accuracy_gates(
     """V4 F32: verify empirical scaling suite and tightened V4 accuracy test suite are present."""
     findings: list[str] = []
     sc = root / "tests/core/test_scaling.c"
-    t4 = root / "tests/core/test_v4_mat_ad.c"
-    py4 = root / "tests/ffi/test_v4.py"
-    if not sc.exists() or "t_v4_ddlpb_and_rism_scaling" not in sc.read_text(
+    t4 = root / "tests/core/test_mat_ad.c"
+    py4 = root / "tests/ffi/test_mat_ad.py"
+    if not sc.exists() or "t_ddlpb_rism_scaling" not in sc.read_text(
         encoding="utf-8", errors="ignore"
     ):
         findings.append(
@@ -3376,14 +3376,14 @@ def check_v4_sublinear_and_accuracy_gates(
         encoding="utf-8", errors="ignore"
     ):
         findings.append(
-            "tests/core/test_v4_mat_ad.c: missing V4 accuracy & FD gradient gates"
+            "tests/core/test_mat_ad.c: missing V4 accuracy & FD gradient gates"
         )
     if not py4.exists():
-        findings.append("tests/ffi/test_v4.py: missing V4 FFI/AD-DFT/ML test suite")
+        findings.append("tests/ffi/test_mat_ad.py: missing V4 FFI/AD-DFT/ML test suite")
     return CheckResult(
         "sublinear_scaling_gates",
         "PASS" if not findings else ("FAIL" if strict else "WARN"),
-        f"{len(findings)} missing V4 scaling/accuracy gate(s)",
+        f"{len(findings)} missing sub-linear scaling/accuracy gate(s)",
         findings,
     )
 

@@ -272,8 +272,8 @@ endif()
 enable_testing()
 set(_gdft_unit_tests
     core/test_runtime
-    core/test_v2_ints_scf
-    core/test_v4_hpc_la
+    core/test_ints_scf
+    core/test_hpc_la
     core/test_sublin_la
     core/test_basis
     core/test_chem
@@ -498,12 +498,12 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     target_link_libraries(test_api PRIVATE gdft_app)
     add_test(NAME test_api COMMAND test_api)
     set_tests_properties(test_api PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_v2_resp_spec.c")
-        add_executable(test_v2_resp_spec "tests/core/test_v2_resp_spec.c")
-        target_include_directories(test_v2_resp_spec PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_v2_resp_spec PRIVATE gdft_app)
-        add_test(NAME test_v2_resp_spec COMMAND test_v2_resp_spec)
-        set_tests_properties(test_v2_resp_spec PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_resp_spec.c")
+        add_executable(test_resp_spec "tests/core/test_resp_spec.c")
+        target_include_directories(test_resp_spec PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(test_resp_spec PRIVATE gdft_app)
+        add_test(NAME test_resp_spec COMMAND test_resp_spec)
+        set_tests_properties(test_resp_spec PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_sublin_mat.c")
         add_executable(test_sublin_mat "tests/core/test_sublin_mat.c")
@@ -512,19 +512,19 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         add_test(NAME test_sublin_mat COMMAND test_sublin_mat)
         set_tests_properties(test_sublin_mat PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_v4_spec_nqd.c")
-        add_executable(test_v4_spec_nqd "tests/core/test_v4_spec_nqd.c")
-        target_include_directories(test_v4_spec_nqd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_v4_spec_nqd PRIVATE gdft_app)
-        add_test(NAME test_v4_spec_nqd COMMAND test_v4_spec_nqd)
-        set_tests_properties(test_v4_spec_nqd PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_spec_nqd.c")
+        add_executable(test_spec_nqd "tests/core/test_spec_nqd.c")
+        target_include_directories(test_spec_nqd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(test_spec_nqd PRIVATE gdft_app)
+        add_test(NAME test_spec_nqd COMMAND test_spec_nqd)
+        set_tests_properties(test_spec_nqd PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_v4_freq_opt.c")
-        add_executable(test_v4_freq_opt "tests/core/test_v4_freq_opt.c")
-        target_include_directories(test_v4_freq_opt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_v4_freq_opt PRIVATE gdft_app)
-        add_test(NAME test_v4_freq_opt COMMAND test_v4_freq_opt)
-        set_tests_properties(test_v4_freq_opt PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_freq_opt.c")
+        add_executable(test_freq_opt "tests/core/test_freq_opt.c")
+        target_include_directories(test_freq_opt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(test_freq_opt PRIVATE gdft_app)
+        add_test(NAME test_freq_opt COMMAND test_freq_opt)
+        set_tests_properties(test_freq_opt PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_resource_util.c")
         add_executable(test_resource_util "tests/core/test_resource_util.c")
@@ -567,8 +567,8 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         drv/hess/test_drv_hess
         drv/mp2/test_drv_mp2
         drv/cc/test_drv_cc
-        core/test_v2_posthf
-        core/test_v4_corr_qed
+        core/test_posthf
+        core/test_corr_qed
         core/test_sublin_corr
         drv/td/test_drv_td
         drv/opt/test_drv_opt
@@ -576,9 +576,9 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         drv/prop/test_drv_prop
         drv/test_drv_env
         drv/test_drv_fail
-        core/test_v2_opt_api
+        core/test_opt_api
         core/test_scaling
-        core/test_v4_mat_ad
+        core/test_mat_ad
     )
     foreach(_tpath ${_gdft_drv_tests})
         get_filename_component(tname "${_tpath}" NAME)
@@ -588,6 +588,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         add_test(NAME ${tname} COMMAND ${tname})
     endforeach()
     set_tests_properties(test_scaling PROPERTIES RUN_SERIAL TRUE)
+    set_tests_properties(test_hpc_la PROPERTIES RUN_SERIAL TRUE)
     add_executable(test_cli "tests/app/test_cli.c")
     target_include_directories(test_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CMAKE_CURRENT_SOURCE_DIR}/app/g16")
     target_link_libraries(test_cli PRIVATE gdft_app m)

@@ -333,7 +333,7 @@ static int mat_hv_cb(int dof, const double *v, double *hv, void *vctx) {
     return 0;
 }
 
-static void t_mode_track_and_hutchpp(void) {
+static void t_mode_track_hutchpp(void) {
     /* N28/L24: Verify Mode-Tracking Davidson (< 0.1 cm^-1) & Hutch++ Lanczos ZPE (< 1%) vs exact full Hessian on H2O! */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
@@ -517,7 +517,7 @@ static void t_gpr_meci_mlip(void) {
     g16_func_close(hf);
 }
 
-static void t_scf_vjp_and_dlpack(void) {
+static void t_scf_vjp_dlpack(void) {
     /* N20: Verify exact CPHF-adjoint gdft_api_scf_vjp (< 1e-6 vs central FD of L(E, D)) & DLPack view! */
     g16_func *hf = g16_func_open(GJF_HF);
     ASSERT_TRUE(hf != NULL);
@@ -630,9 +630,9 @@ int main(void) {
     t_neb_gsm_ts();
     t_fssh_tully();
     t_rpmd_harmonic();
-    t_mode_track_and_hutchpp();
+    t_mode_track_hutchpp();
     t_gpr_meci_mlip();
-    t_scf_vjp_and_dlpack();
+    t_scf_vjp_dlpack();
     t_batch_run();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
