@@ -809,7 +809,7 @@ static void t_drv_cc_fno(void) {
     double ec_tz = 0.0, ef_tz_t = 0.0, ef_tz_n = 0.0;
     int64_t vktz_t = 0, vktz_n = 0;
     t0 = cc_now_ms();
-    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 1, &ec_tz), 0);
+    ASSERT_EQ(posthf_cc_capped(&w, &job, &mol, 1, CC_MAXIT, CC_TOL, &ec_tz, NULL, NULL, NULL), 0);
     double ttz_can = cc_now_ms() - t0;
     t0 = cc_now_ms();
     ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 1, 1e-5, &ef_tz_t, &vktz_t), 0);
@@ -836,7 +836,7 @@ static void t_drv_cc_fno(void) {
     double ec_c2 = 0.0, ef_c2_t = 0.0, ef_c2_n = 0.0;
     int64_t vkc_t = 0, vkc_n = 0;
     t0 = cc_now_ms();
-    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_c2), 0);
+    ASSERT_EQ(posthf_cc_capped(&w, &job, &mol, 0, CC_MAXIT, CC_TOL, &ec_c2, NULL, NULL, NULL), 0);
     double tc_can = cc_now_ms() - t0;
     t0 = cc_now_ms();
     ASSERT_EQ(gdft_cc_fno_run(&w, &job, &mol, 0, 1e-5, &ef_c2_t, &vkc_t), 0);
@@ -887,7 +887,7 @@ static void t_drv_cc_isdf(void) {
     ASSERT_EQ(cc_setup_scf(CC_C2H4_SVP, &hf, &job, &mol, &w), 0);
     double ec_c2 = 0.0, ei_c2_lo = 0.0, ei_c2_hi = 0.0;
     int64_t nthc_lo = 0, nthc_hi = 0;
-    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_c2), 0);
+    ASSERT_EQ(posthf_cc_capped(&w, &job, &mol, 0, CC_MAXIT, CC_TOL, &ec_c2, NULL, NULL, NULL), 0);
     ASSERT_EQ(gdft_cc_isdf_run(&w, &job, &mol, 0, 480, 1e-10, &ei_c2_lo, &nthc_lo), 0);
     t0 = cc_now_ms();
     ASSERT_EQ(gdft_cc_isdf_run(&w, &job, &mol, 0, 720, 1e-10, &ei_c2_hi, &nthc_hi), 0);
@@ -958,7 +958,7 @@ static void t_drv_cc_dlpno(void) {
     const int64_t vc = w.nmo - mol.nel[0];
     double ec_c2 = 0.0, ed_c2_t = 0.0, ed_c2_n = 0.0;
     gdft_dlpno_stats stc_t = { 0 }, stc_n = { 0 };
-    ASSERT_EQ(gdft_cc_run(&w, &job, &mol, 0, &ec_c2), 0);
+    ASSERT_EQ(posthf_cc_capped(&w, &job, &mol, 0, CC_MAXIT, CC_TOL, &ec_c2, NULL, NULL, NULL), 0);
     t0 = cc_now_ms();
     ASSERT_EQ(gdft_cc_dlpno_run(&w, &job, &mol, 0, &opt_tight, &ed_c2_t, &stc_t), 0);
     double tct = cc_now_ms() - t0;
