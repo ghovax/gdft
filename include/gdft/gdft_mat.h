@@ -1,7 +1,6 @@
 #pragma once
 /* Linear and Sub-Linear Materials, Optimization, Vibrational, Quantum Dynamics, Embedding, and AD-DFT C11 APIs:
- * Pillar 1 (PBC/Materials):   M01 Periodic ISDF/THC, M02 Wannier DFPT/IFC, M03 FINUFFT/SPME RSGDF + k-ACE, M04 PBC-ef-sDFT/sGW
- * Pillar 2 (Opt/TS/Pathways): M05 SKI/FITC Linear RFO-GPR, M06 O(1) Active-Region TRIC+delta_geom, M07 Geodesic Sella/GSM
+ * Pillar 1 (PBC/Materials):   * Pillar 2 (Opt/TS/Pathways): M07 Geodesic Sella/GSM
  * Pillar 3 (Vib/Vibronic):    M08 TT-VCI/vDMRG & MCTDH, M09 Sparse-Mode-Coupling nMR, M10 Local-Chromophore FFT TD-FC/HT
  * Pillar 4 (Quantum Dynamics):M11 RPC RPMD & Banded O(P) RP-Instanton, M12 RESPA+XL-BOMD+Delta-ML MASH/AIMS, M13 Local-Proton O(1) NEO
  * Pillar 5 (Embedding/AD):    M14 Bootstrap Embedding (BE) & O(N) L-DMET, M15 Cell-List FMM-FMO/EE-MBE + Grad, M16 Implicit AD-DFT & Revolve */

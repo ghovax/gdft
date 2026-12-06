@@ -1882,7 +1882,7 @@ int gdft_lt_mp2_hess(const gdft_wfn *restrict w, const gdft_job *restrict job, c
 
 /* Strict O(N) AO-LT-MP2 Analytic Hessian (QQR + BCSR Fréchet Derivative) */
 int gdft_ao_lt_mp2_sparse_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
-    const gdft_ao_lt_mp2_sparse_opts *opts, gdft_ao_lt_mp2_sparse_res *res, double *hess) {
+    const gdft_ao_lt_mp2_sparse_opts *opts, gdft_ao_lt_mp2_sparse_res *res, double *restrict hess) {
     const gdft_wfn *w = (const gdft_wfn *)wfn_v;
     const gdft_mol *m = (const gdft_mol *)mol_v;
     const gdft_grid *grid = (const gdft_grid *)grid_v;
@@ -1897,7 +1897,7 @@ int gdft_ao_lt_mp2_sparse_hess(const void *wfn_v, const gdft_job *job, const voi
 
 /* Exact O(N) DLPNO-MP2 Analytic Hessian (Coupled-Perturbed PNO + D-CPSCF) */
 int gdft_dlpno_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
-    double tcut_pno, double tcut_pairs, double *e_corr, double *hess) {
+    double tcut_pno, double tcut_pairs, double *restrict e_corr, double *restrict hess) {
     const gdft_wfn *w = (const gdft_wfn *)wfn_v;
     const gdft_mol *m = (const gdft_mol *)mol_v;
     const gdft_grid *grid = (const gdft_grid *)grid_v;
@@ -1916,7 +1916,7 @@ int gdft_dlpno_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol_
 
 /* LS-THC-MP2 Forward-over-Reverse Diagrammatic Analytic Hessian */
 int gdft_ls_thc_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
-    const gdft_ls_thc_opts *opts, gdft_ls_thc_res *res, double *hess) {
+    const gdft_ls_thc_opts *opts, gdft_ls_thc_res *res, double *restrict hess) {
     const gdft_wfn *w = (const gdft_wfn *)wfn_v;
     const gdft_mol *m = (const gdft_mol *)mol_v;
     const gdft_grid *grid = (const gdft_grid *)grid_v;

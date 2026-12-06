@@ -1758,7 +1758,7 @@ static inline double rys_hypot_d(double a, double b) {
 }
 
 /* Implicit QL tridiagonal eigensolver for tiny n <= 8 Jacobi matrices; returns sorted eigenvalues d[] and first-row eigenvectors z0[]. */
-static void rys_tql(int n, double *d, double *e, double *z0) {
+static void rys_tql(int n, double *restrict d, double *restrict e, double *restrict z0) {
     for (int i = 0; i < n; i++)
         z0[i] = (i == 0) ? 1.0 : 0.0;
     if (n <= 1)
@@ -1908,7 +1908,7 @@ int gdft_rys_roots_weights_simd(int nroots, int64_t batch, const double *restric
 
 static inline int cart_ncomp(int l) { return (l + 1) * (l + 2) / 2; }
 
-static void cart_enum(int l, int *lx, int *ly, int *lz) {
+static void cart_enum(int l, int *restrict lx, int *restrict ly, int *restrict lz) {
     int idx = 0;
     for (int ix = l; ix >= 0; ix--) {
         for (int iy = l - ix; iy >= 0; iy--) {

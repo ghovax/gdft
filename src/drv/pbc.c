@@ -2007,20 +2007,29 @@ int gdft_pbc_ef_sdft_rho(const gdft_bcsr *H_orth, const gdft_bcsr *H0_orth,
         }
     }
 
+    const int nthr = nth > 1 ? nth : 1;
     double *drho_sum = gdft_take_zeros((size_t)n * sizeof(double));
     double *drho_sq = gdft_take_zeros((size_t)n * sizeof(double));
+    double *sum_thr = gdft_take_zeros((size_t)(nthr * n) * sizeof(double));
+    double *sq_thr = gdft_take_zeros((size_t)(nthr * n) * sizeof(double));
     const uint64_t seed0 = cfg->rng_seed ? cfg->rng_seed : 0x517cc1b727220a95ULL;
 
 #ifdef _OPENMP
-#pragma omp parallel num_threads(nth) if (n_zeta > 1 && nth > 1)
+#pragma omp parallel num_threads(nthr) if (n_zeta > 1 && nthr > 1)
 #endif
     {
+        const int tid =
+#ifdef _OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
         const gdft_mark tm = gdft_arena_mark();
         double *z = gdft_take((size_t)n * sizeof(double));
         double *fz = gdft_take((size_t)n * sizeof(double));
         double *f0z = gdft_take((size_t)n * sizeof(double));
-        double *loc_sum = gdft_take_zeros((size_t)n * sizeof(double));
-        double *loc_sq = gdft_take_zeros((size_t)n * sizeof(double));
+        double *loc_sum = sum_thr + (size_t)tid * (size_t)n;
+        double *loc_sq = sq_thr + (size_t)tid * (size_t)n;
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -2036,16 +2045,15 @@ int gdft_pbc_ef_sdft_rho(const gdft_bcsr *H_orth, const gdft_bcsr *H0_orth,
                 loc_sq[i] += d * d;
             }
         }
-#ifdef _OPENMP
-#pragma omp critical(gdft_ef_sdft_acc)
-#endif
-        {
-            for (int64_t i = 0; i < n; i++) {
-                drho_sum[i] += loc_sum[i];
-                drho_sq[i] += loc_sq[i];
-            }
-        }
         gdft_arena_free(tm);
+    }
+    for (int t = 0; t < nthr; t++) {
+        const double *ls = sum_thr + (size_t)t * (size_t)n;
+        const double *lq = sq_thr + (size_t)t * (size_t)n;
+        for (int64_t i = 0; i < n; i++) {
+            drho_sum[i] += ls[i];
+            drho_sq[i] += lq[i];
+        }
     }
 
     const double inv_nz = 1.0 / (double)n_zeta;

@@ -537,7 +537,7 @@ static void t_dcpscf_dlpno_scaling(void) {
 
 
 static void t_ddlpb_rism_scaling(void) {
-    printf("=== V4 O(N) ddLPB & 3D-RISM-KH Scaling ===\n");
+    printf("=== O(N) ddLPB & 3D-RISM-KH Scaling ===\n");
     /* Verify O(N) ddLPB Yukawa potential scaling on linear chains N=64, 128, 256 */
     const int ns[3] = { 64, 128, 256 };
     double t_ms[3] = { 0 };

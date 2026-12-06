@@ -147,16 +147,25 @@ static int rttd_fock_orth(const gdft_wfn *w, const gdft_job *job, const gdft_mol
             const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
             if (nth > 1 && bl->set_threads)
                 bl->set_threads(1);
+            const int nthr = nth > 1 ? nth : 1;
             double *k_im = gdft_take_zeros((size_t)nn * sizeof(double));
+            double *k_re_thr = gdft_take_zeros((size_t)(nthr * nn) * sizeof(double));
+            double *k_im_thr = gdft_take_zeros((size_t)(nthr * nn) * sizeof(double));
             memset(k_ao, 0, (size_t)nn * sizeof(double));
-            if (k_im) {
-#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 2)
+            if (k_im && k_re_thr && k_im_thr) {
+#pragma omp parallel num_threads(nthr) if (nthr > 1 && nfit > 2)
                 {
+                    const int tid =
+#ifdef _OPENMP
+                        omp_get_thread_num();
+#else
+                        0;
+#endif
                     const gdft_mark pm = gdft_arena_mark();
                     double *bp_p = gdft_take((size_t)nn * sizeof(double));
-                    double *kl_re = gdft_take_zeros((size_t)nn * sizeof(double));
-                    double *kl_im = gdft_take_zeros((size_t)nn * sizeof(double));
-                    if (bp_p && kl_re && kl_im) {
+                    double *kl_re = k_re_thr + (size_t)tid * (size_t)nn;
+                    double *kl_im = k_im_thr + (size_t)tid * (size_t)nn;
+                    if (bp_p) {
 #pragma omp for schedule(static)
                         for (int64_t P = 0; P < nfit; P++) {
                             const double *B = w->dfb + P * nn;
@@ -165,15 +174,16 @@ static int rttd_fock_orth(const gdft_wfn *w, const gdft_job *job, const gdft_mol
                             bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, pi_ao, n, 0.0, bp_p, n);
                             bl->dgemm(101, 111, 111, n, n, n, 1.0, bp_p, n, B, n, 1.0, kl_im, n);
                         }
-#pragma omp critical(rttd_dfk)
-                        {
-                            for (int64_t e = 0; e < nn; e++) {
-                                k_ao[e] += kl_re[e];
-                                k_im[e] += kl_im[e];
-                            }
-                        }
                     }
                     gdft_arena_free(pm);
+                }
+                for (int t = 0; t < nthr; t++) {
+                    const double *lr = k_re_thr + (size_t)t * (size_t)nn;
+                    const double *li = k_im_thr + (size_t)t * (size_t)nn;
+                    for (int64_t e = 0; e < nn; e++) {
+                        k_ao[e] += lr[e];
+                        k_im[e] += li[e];
+                    }
                 }
                 for (int64_t e = 0; e < nn; e++) {
                     f_re[e] -= hyb * k_ao[e];

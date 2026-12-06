@@ -3232,7 +3232,7 @@ int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, 
 }
 
 /* In-place 1D radix-2 Cooley-Tukey FFT (dir = -1 forward, +1 inverse with 1/N scaling). */
-static void rvv10_fft1d(int64_t N, double *re, double *im, int dir) {
+static void rvv10_fft1d(int64_t N, double *restrict re, double *restrict im, int dir) {
     for (int64_t i = 1, j = 0; i < N; i++) {
         int64_t bit = N >> 1;
         for (; j & bit; bit >>= 1)
@@ -3274,7 +3274,7 @@ static void rvv10_fft1d(int64_t N, double *re, double *im, int dir) {
 }
 
 /* Genuine 3D radix-2 FFT along X, Y, Z on an (Nx, Ny, Nz) complex grid. */
-static void rvv10_fft3d(int64_t Nx, int64_t Ny, int64_t Nz, double *re, double *im, int dir, double *tr, double *ti) {
+static void rvv10_fft3d(int64_t Nx, int64_t Ny, int64_t Nz, double *restrict re, double *restrict im, int dir, double *restrict tr, double *restrict ti) {
     /* Z-axis */
     for (int64_t ix = 0; ix < Nx; ix++)
         for (int64_t iy = 0; iy < Ny; iy++) {

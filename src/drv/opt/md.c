@@ -921,9 +921,20 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
     int tot_hops = 0, tot_frust = 0;
     double max_drift_all = 0.0;
     int err_flag = 0;
+    const int nthr = nth > 1 ? nth : 1;
+    const gdft_mark omk = gdft_arena_mark();
+    double *pop_thr = gdft_take_zeros((size_t)(nthr * nst) * sizeof(double));
+    double *tr_thr = gdft_take_zeros((size_t)(nthr * nst) * sizeof(double));
+    double *rf_thr = gdft_take_zeros((size_t)(nthr * nst) * sizeof(double));
 
-#pragma omp parallel num_threads(nth) if (nth > 1 && ntraj > 1)
+#pragma omp parallel num_threads(nthr) reduction(+ : tot_hops, tot_frust) reduction(max : max_drift_all) if (nthr > 1 && ntraj > 1)
     {
+        const int tid =
+#ifdef _OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
         const gdft_mark pm = gdft_arena_mark();
         double *x = gdft_take((size_t)dof * sizeof(double));
         double *v = gdft_take((size_t)dof * sizeof(double));
@@ -931,7 +942,9 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
         double *grad = gdft_take((size_t)(nst * dof) * sizeof(double));
         double *nacv = gdft_take((size_t)(nst * nst * dof) * sizeof(double));
         double *vd = gdft_take((size_t)(nst * nst) * sizeof(double));
-        double loc_pop[16] = { 0 }, loc_tr[16] = { 0 }, loc_rf[16] = { 0 };
+        double *loc_pop = pop_thr + (size_t)tid * (size_t)nst;
+        double *loc_tr = tr_thr + (size_t)tid * (size_t)nst;
+        double *loc_rf = rf_thr + (size_t)tid * (size_t)nst;
         int loc_hops = 0, loc_frust = 0;
         double loc_drift = 0.0;
 
@@ -1089,20 +1102,20 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
             else
                 loc_rf[act] += 1.0;
         }
-#pragma omp critical(mash_reduce)
-        {
-            for (int n = 0; n < nst; n++) {
-                out->pop_final[n] += loc_pop[n];
-                out->trans_prob[n] += loc_tr[n];
-                out->refl_prob[n] += loc_rf[n];
-            }
-            tot_hops += loc_hops;
-            tot_frust += loc_frust;
-            if (loc_drift > max_drift_all)
-                max_drift_all = loc_drift;
-        }
+        tot_hops += loc_hops;
+        tot_frust += loc_frust;
+        if (loc_drift > max_drift_all)
+            max_drift_all = loc_drift;
         gdft_arena_free(pm);
     }
+    for (int t = 0; t < nthr; t++) {
+        for (int n = 0; n < nst; n++) {
+            out->pop_final[n] += pop_thr[(size_t)t * (size_t)nst + (size_t)n];
+            out->trans_prob[n] += tr_thr[(size_t)t * (size_t)nst + (size_t)n];
+            out->refl_prob[n] += rf_thr[(size_t)t * (size_t)nst + (size_t)n];
+        }
+    }
+    gdft_arena_free(omk);
 
     const double inv_n = 1.0 / (double)ntraj;
     for (int n = 0; n < nst; n++) {

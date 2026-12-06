@@ -167,8 +167,9 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
 #ifdef _OPENMP
 #pragma omp parallel for reduction(+ : pAp) num_threads(nth) if (nn >= 4096 && nth > 1)
 #endif
-        for (size_t q = 0; q < nn; q++)
+        for (size_t q = 0; q < nn; q++) {
             pAp += Pdir[q] * Ap[q];
+        }
         if (fabs(pAp) < 1e-30)
             break;
         const double alpha = rr / pAp;

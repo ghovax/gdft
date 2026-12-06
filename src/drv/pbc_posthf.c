@@ -878,6 +878,7 @@ int gdft_pbc_isdf_kgw(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const doub
 
     /* Compute IBZ-averaged screened interaction W_c = M (I - chi0 M)^-1 - M in O(n_tau N_k_ibz N_mu^3) */
     double *wc_avg = gdft_take_zeros((size_t)(nmu * nmu) * sizeof(double));
+    double *wc_all = gdft_take_zeros((size_t)(isdf->n_k_ibz * nmu * nmu) * sizeof(double));
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth) if (isdf->n_k_ibz > 1 && nth > 1)
 #endif
@@ -887,7 +888,7 @@ int gdft_pbc_isdf_kgw(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const doub
         const double *mr = isdf->m_q_re + iq * nmu * nmu;
         double *chi0 = gdft_take((size_t)(nmu * nmu) * sizeof(double));
         double *eps_mat = gdft_take((size_t)(nmu * nmu) * sizeof(double));
-        double *wc_loc = gdft_take_zeros((size_t)(nmu * nmu) * sizeof(double));
+        double *wc_loc = wc_all + iq * nmu * nmu;
 
         for (int l = 0; l < nt; l++) {
             const double om = w_freq[l];
@@ -934,14 +935,14 @@ int gdft_pbc_isdf_kgw(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const doub
                 }
             }
         }
-#ifdef _OPENMP
-#pragma omp critical(gdft_isdf_kgw_acc)
-#endif
-        {
-            for (int64_t idx = 0; idx < nmu * nmu; idx++)
-                wc_avg[idx] += wq * wc_loc[idx];
-        }
+        for (int64_t idx = 0; idx < nmu * nmu; idx++)
+            wc_loc[idx] *= wq;
         gdft_arena_free(tm);
+    }
+    for (int64_t iq = 0; iq < isdf->n_k_ibz; iq++) {
+        const double *wl = wc_all + iq * nmu * nmu;
+        for (int64_t idx = 0; idx < nmu * nmu; idx++)
+            wc_avg[idx] += wl[idx];
     }
 
     /* Evaluate QP energies eps_qp(n,k) = eps_ks(n,k) + Z_nk * Sigma_c(n,k) in parallel over k */

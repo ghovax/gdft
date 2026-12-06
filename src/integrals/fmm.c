@@ -1593,8 +1593,9 @@ static void finufft_fft3d(int64_t nx, int64_t ny, int64_t nz, double _Complex *g
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
 #endif
-    for (int64_t xy = 0; xy < nx * ny; xy++)
+    for (int64_t xy = 0; xy < nx * ny; xy++) {
         finufft_fft1d(nz, g + xy * nz, sign);
+    }
 
     /* Y lines */
 #ifdef _OPENMP
