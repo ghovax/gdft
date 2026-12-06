@@ -226,3 +226,29 @@ def test_dlpno_ccsdt1_conjugated_hcn_dimer_recovery_pyscf() -> None:
         f"(gdft={e_corr_gdft:.7f} vs PySCF={e_corr_ref:.7f} Ha)"
     )
     assert abs(e_corr_gdft - e_corr_ref) * HA2KCAL < 0.1
+
+
+def test_dlpno_ccsdt1_local_aux_h2o3_pyscf() -> None:
+    """Local auxiliary fitting domains (use_loc_aux=1 on 3-water chain, aug-cc-pVDZ, naux >= 250) match PySCF CCSD(T)."""
+    g16 = _g16_bin()
+    h2o3 = (
+        "O  0.0 0.0 -4.0000\nH  0.0 0.7572 -4.5865\nH  0.0 -0.7572 -4.5865\n"
+        "O  0.0 0.0  0.0000\nH  0.0 0.7572 -0.5865\nH  0.0 -0.7572 -0.5865\n"
+        "O  0.0 0.0  4.0000\nH  0.0 0.7572  3.4135\nH  0.0 -0.7572  3.4135"
+    )
+    _, e_corr_ref = _pyscf_sp_ccsdt(h2o3, "aug-cc-pvdz")
+    out = _run_g16(
+        g16, f"%nprocshared=4\n#p ccsd(t)/aug-cc-pvdz sp\n\nh2o3\n\n0 1\n{h2o3}\n\n"
+    )
+    e_hf = _extract_last(out, r"SCF Done:.*?=\s*([+-]?\d+\.\d+)")
+    e_tot = _extract_last(out, r"CCSD\(T\)=\s*([+-]?\d+\.\d+)")
+    e_corr_gdft = e_tot - e_hf
+    recovery_pct = 100.0 * e_corr_gdft / e_corr_ref
+    err_kcal = abs(e_corr_gdft - e_corr_ref) * HA2KCAL
+    assert recovery_pct >= 99.985, (
+        f"(H2O)3/aug-cc-pVDZ local-aux CCSD(T) recovery {recovery_pct:.4f}% < 99.985% "
+        f"(gdft={e_corr_gdft:.7f} vs PySCF={e_corr_ref:.7f} Ha, err={err_kcal:.4f} kcal/mol)"
+    )
+    assert err_kcal < 0.15, (
+        f"(H2O)3/aug-cc-pVDZ local-aux CCSD(T) error {err_kcal:.4f} kcal/mol >= 0.15"
+    )
