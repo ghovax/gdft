@@ -481,6 +481,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         DEPENDS
           "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_api.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_mat.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/include/pgauss.h"
           ${PG_HEADERS}
           "${CMAKE_CURRENT_SOURCE_DIR}/app/g16/g16.h"
@@ -503,6 +504,13 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         target_link_libraries(test_v2_resp_spec PRIVATE gdft_app)
         add_test(NAME test_v2_resp_spec COMMAND test_v2_resp_spec)
         set_tests_properties(test_v2_resp_spec PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_sublin_mat.c")
+        add_executable(test_sublin_mat "tests/core/test_sublin_mat.c")
+        target_include_directories(test_sublin_mat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(test_sublin_mat PRIVATE gdft_app)
+        add_test(NAME test_sublin_mat COMMAND test_sublin_mat)
+        set_tests_properties(test_sublin_mat PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_v4_spec_nqd.c")
         add_executable(test_v4_spec_nqd "tests/core/test_v4_spec_nqd.c")

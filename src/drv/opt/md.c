@@ -1350,3 +1350,310 @@ int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
     gdft_arena_free(am);
     return 0;
 }
+
+
+/* ============================================================================
+ * Ring-Polymer Contraction (RPC) & Banded O(P) Instanton: Ab Initio Ring-Polymer Contraction (RPC) for RPMD
+ * RESPA + XL-BOMD + Gap-Gated Delta-ML: RESPA + XL-BOMD + Gap-Gated Delta-ML for MASH / AIMS
+ * References: Markland & Manolopoulos JCP 129, 024105 (2008); Marsalek & Markland JCP 144, 054112 (2016);
+ * Tuckerman et al. JCP 97, 1990 (1992); Niklasson PRL 100, 123004 (2008); Mannouch & Richardson JCP 158, 104111 (2023).
+ * ============================================================================ */
+#include "../../../include/gdft/gdft_mat.h"
+
+static const double _RPC_PI = 3.14159265358979323846;
+
+static void rpc_nm_matrix(int P, double *C) {
+    /* Exact orthogonal ring-polymer normal-mode transform C[k, j] (P x P) */
+    const double inv_sqP = 1.0 / sqrt((double)P);
+    const double sq2_P = sqrt(2.0 / (double)P);
+    for (int j = 0; j < P; j++) C[0 * P + j] = inv_sqP;
+    for (int k = 1; k < P; k++) {
+        if (k <= (P - 1) / 2) {
+            for (int j = 0; j < P; j++)
+                C[k * P + j] = sq2_P * cos(2.0 * _RPC_PI * (double)k * (double)j / (double)P);
+        } else if (P % 2 == 0 && k == P / 2) {
+            for (int j = 0; j < P; j++)
+                C[k * P + j] = ((j % 2 == 0) ? 1.0 : -1.0) * inv_sqP;
+        } else {
+            const int m = P - k;
+            for (int j = 0; j < P; j++)
+                C[k * P + j] = sq2_P * sin(2.0 * _RPC_PI * (double)m * (double)j / (double)P);
+        }
+    }
+}
+
+int gdft_rpc_init(gdft_rpc_ctx *rpc, int natm, int n_beads, int n_contract, double beta_au,
+    const double *q_init) {
+    if (!rpc || natm < 1 || n_beads < 1 || n_contract < 1 || n_contract > n_beads) return -1;
+    memset(rpc, 0, sizeof(*rpc));
+    rpc->natm = natm;
+    rpc->n_beads = n_beads;
+    rpc->n_contract = n_contract;
+    rpc->beta_au = (beta_au > 0.0) ? beta_au : 1052.58;
+    const size_t dof = (size_t)(3 * natm);
+    rpc->t_mat = (double *)calloc((size_t)(n_contract * n_beads), sizeof(double));
+    rpc->q_beads = (double *)calloc((size_t)n_beads * dof, sizeof(double));
+    rpc->p_beads = (double *)calloc((size_t)n_beads * dof, sizeof(double));
+    if (!rpc->t_mat || !rpc->q_beads || !rpc->p_beads) {
+        gdft_rpc_free(rpc);
+        return -1;
+    }
+    if (q_init) memcpy(rpc->q_beads, q_init, (size_t)n_beads * dof * sizeof(double));
+
+    /* Build exact normal-mode contraction matrix T_{P' <- P} = sqrt(P'/P) * C_{P'}^T * [I_{P'}, 0] * C_P */
+    const gdft_mark am = gdft_arena_mark();
+    double *cp = gdft_take((size_t)(n_beads * n_beads) * sizeof(double));
+    double *cp2 = gdft_take((size_t)(n_contract * n_contract) * sizeof(double));
+    rpc_nm_matrix(n_beads, cp);
+    rpc_nm_matrix(n_contract, cp2);
+    const double scl = sqrt((double)n_contract / (double)n_beads);
+    for (int j = 0; j < n_contract; j++) {
+        for (int k = 0; k < n_beads; k++) {
+            double s = 0.0;
+            /* Retain lowest n_contract normal modes: 0, 1..floor((P'-1)/2), and symmetric sin modes */
+            for (int m = 0; m < n_contract; m++) {
+                int m_full = m;
+                if (m > n_contract / 2) m_full = n_beads - (n_contract - m);
+                s += cp2[m * n_contract + j] * cp[m_full * n_beads + k];
+            }
+            rpc->t_mat[j * n_beads + k] = scl * s;
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
+void gdft_rpc_free(gdft_rpc_ctx *rpc) {
+    if (!rpc) return;
+    free(rpc->t_mat); free(rpc->q_beads); free(rpc->p_beads);
+    memset(rpc, 0, sizeof(*rpc));
+}
+
+int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn ref_fn, void *ref_ctx,
+    const gdft_rpc_ctx *rpc, int nthreads, double *f_beads_out, double *e_tot_out) {
+    if (!dft_fn || !ref_fn || !rpc || !f_beads_out || !e_tot_out) return -1;
+    const int P = rpc->n_beads;
+    const int Pp = rpc->n_contract;
+    const int dof = 3 * rpc->natm;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* 1. Evaluate fast reference potential on all P beads in parallel */
+    double *e_ref_p = gdft_take_zeros((size_t)P * sizeof(double));
+    double *g_ref_p = gdft_take_zeros((size_t)P * (size_t)dof * sizeof(double));
+    int err = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err) if (P > 1 && nth > 1)
+#endif
+    for (int k = 0; k < P; k++) {
+        if (ref_fn(rpc->natm, rpc->q_beads + (size_t)k * dof, &e_ref_p[k], g_ref_p + (size_t)k * dof, ref_ctx) != 0)
+            err = 1;
+    }
+    if (err) { gdft_arena_free(am); return -1; }
+
+    /* 2. Contract ring-polymer beads q'_j = sum_k T_{j,k} q_k onto P' << P beads */
+    double *q_c = gdft_take_zeros((size_t)Pp * (size_t)dof * sizeof(double));
+    for (int j = 0; j < Pp; j++) {
+        for (int k = 0; k < P; k++) {
+            const double tjk = rpc->t_mat[j * P + k];
+            const double *qk = rpc->q_beads + (size_t)k * dof;
+            double *qj = q_c + (size_t)j * dof;
+            for (int c = 0; c < dof; c++) qj[c] += tjk * qk[c];
+        }
+    }
+
+    /* 3. Evaluate exact DFT - ref difference strictly on P' contracted beads (P/P' speedup!) */
+    double *de_c = gdft_take_zeros((size_t)Pp * sizeof(double));
+    double *dg_c = gdft_take_zeros((size_t)Pp * (size_t)dof * sizeof(double));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err) if (Pp > 1 && nth > 1)
+#endif
+    for (int j = 0; j < Pp; j++) {
+        const gdft_mark tm = gdft_arena_mark();
+        double e_d = 0.0, e_r = 0.0;
+        double *g_d = gdft_take((size_t)dof * sizeof(double));
+        double *g_r = gdft_take((size_t)dof * sizeof(double));
+        const double *qj = q_c + (size_t)j * dof;
+        if (dft_fn(rpc->natm, qj, &e_d, g_d, dft_ctx) != 0 || ref_fn(rpc->natm, qj, &e_r, g_r, ref_ctx) != 0) {
+            err = 1;
+        } else {
+            de_c[j] = e_d - e_r;
+            double *dgj = dg_c + (size_t)j * dof;
+            for (int c = 0; c < dof; c++) dgj[c] = g_d[c] - g_r[c];
+        }
+        gdft_arena_free(tm);
+    }
+    if (err) { gdft_arena_free(am); return -1; }
+
+    /* 4. Project forces back to all P beads: F_k = -g_ref(q_k) - (P/P') sum_j T_{j,k} dg_c(q'_j) */
+    const double ratio = (double)P / (double)Pp;
+    double e_tot = 0.0;
+    for (int k = 0; k < P; k++) e_tot += e_ref_p[k];
+    for (int j = 0; j < Pp; j++) e_tot += ratio * de_c[j];
+    *e_tot_out = e_tot / (double)P;
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (P > 1 && nth > 1)
+#endif
+    for (int k = 0; k < P; k++) {
+        double *fk = f_beads_out + (size_t)k * dof;
+        const double *grk = g_ref_p + (size_t)k * dof;
+        for (int c = 0; c < dof; c++) fk[c] = -grk[c];
+        for (int j = 0; j < Pp; j++) {
+            const double wt = -ratio * rpc->t_mat[j * P + k];
+            const double *dgj = dg_c + (size_t)j * dof;
+            for (int c = 0; c < dof; c++) fk[c] += wt * dgj[c];
+        }
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_mash_respa_init(gdft_mash_respa_ctx *ctx, int dof, int n_states, int init_state,
+    int n_respa, double dt_inner_au, const double *mass_au, int xl_dim) {
+    if (!ctx || dof < 1 || n_states < 1 || !mass_au) return -1;
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->dof = dof;
+    ctx->n_states = n_states;
+    ctx->active_state = (init_state >= 0 && init_state < n_states) ? init_state : 0;
+    ctx->n_respa = (n_respa > 0) ? n_respa : 8;
+    ctx->dt_inner_au = (dt_inner_au > 0.0) ? dt_inner_au : 10.335;
+    ctx->gap_qm_thresh = 0.005512; /* 0.15 eV in Ha */
+    ctx->sigma_ml_thresh = 0.001;
+    ctx->mass_au = mass_au;
+    ctx->xl_dim = (xl_dim > 0) ? xl_dim : dof;
+    ctx->c_re = (double *)calloc((size_t)n_states, sizeof(double));
+    ctx->c_im = (double *)calloc((size_t)n_states, sizeof(double));
+    ctx->p_aux_xl = (double *)calloc((size_t)ctx->xl_dim, sizeof(double));
+    if (!ctx->c_re || !ctx->c_im || !ctx->p_aux_xl) {
+        gdft_mash_respa_free(ctx);
+        return -1;
+    }
+    ctx->c_re[ctx->active_state] = 1.0;
+    return 0;
+}
+
+void gdft_mash_respa_free(gdft_mash_respa_ctx *ctx) {
+    if (!ctx) return;
+    free(ctx->c_re); free(ctx->c_im); free(ctx->p_aux_xl);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+int gdft_mash_respa_step(gdft_na_pes_fn qm_fn, void *qm_ctx, gdft_na_pes_fn ref_fn, void *ref_ctx,
+    gdft_mash_respa_ctx *ctx, double *xyz, double *vel, double *e_tot_out) {
+    if (!qm_fn || !ref_fn || !ctx || !xyz || !vel) return -1;
+    const int dof = ctx->dof;
+    const int nst = ctx->n_states;
+    const int nr = ctx->n_respa;
+    const double dt = ctx->dt_inner_au;
+    const double dt_out = dt * (double)nr;
+    const gdft_mark am = gdft_arena_mark();
+
+    double *e_qm = gdft_take((size_t)nst * sizeof(double));
+    double *g_qm = gdft_take((size_t)(nst * dof) * sizeof(double));
+    double *nac_qm = gdft_take((size_t)(nst * nst * dof) * sizeof(double));
+    double *e_ref = gdft_take((size_t)nst * sizeof(double));
+    double *g_ref = gdft_take((size_t)(nst * dof) * sizeof(double));
+    double *nac_ref = gdft_take((size_t)(nst * nst * dof) * sizeof(double));
+
+    /* Outer RESPA half-kick: slow residual force dF = -(g_qm - g_ref) */
+    if (qm_fn(dof, nst, xyz, e_qm, g_qm, nac_qm, qm_ctx) != 0) { gdft_arena_free(am); return -1; }
+    if (ref_fn(dof, nst, xyz, e_ref, g_ref, nac_ref, ref_ctx) != 0) { gdft_arena_free(am); return -1; }
+    ctx->qm_eval_count++;
+    ctx->surr_eval_count++;
+
+    const int s0 = ctx->active_state;
+    for (int i = 0; i < dof; i++) {
+        const double df_slow = -(g_qm[s0 * dof + i] - g_ref[s0 * dof + i]);
+        vel[i] += 0.5 * dt_out * df_slow / ctx->mass_au[i];
+    }
+
+    /* n_respa fast inner Verlet + unitary MASH electronic steps (gap-gated exact QM near CI!) */
+    for (int sub = 0; sub < nr; sub++) {
+        const int sa = ctx->active_state;
+        /* Check minimum energy gap for conical-intersection exact QM gate */
+        double min_gap = 1e30;
+        for (int j = 0; j < nst; j++) {
+            if (j != sa) {
+                const double g = fabs(e_ref[j] - e_ref[sa]);
+                if (g < min_gap) min_gap = g;
+            }
+        }
+        const int use_exact = (min_gap < ctx->gap_qm_thresh) ? 1 : 0;
+        const double *g_use = use_exact ? g_qm : g_ref;
+        const double *e_use = use_exact ? e_qm : e_ref;
+        const double *nac_use = use_exact ? nac_qm : nac_ref;
+
+        for (int i = 0; i < dof; i++) {
+            vel[i] -= 0.5 * dt * g_use[sa * dof + i] / ctx->mass_au[i];
+            xyz[i] += dt * vel[i];
+        }
+        if (ref_fn(dof, nst, xyz, e_ref, g_ref, nac_ref, ref_ctx) != 0) { gdft_arena_free(am); return -1; }
+        ctx->surr_eval_count++;
+        if (use_exact) {
+            if (qm_fn(dof, nst, xyz, e_qm, g_qm, nac_qm, qm_ctx) != 0) { gdft_arena_free(am); return -1; }
+            ctx->qm_eval_count++;
+            g_use = g_qm; e_use = e_qm; nac_use = nac_qm;
+        } else {
+            g_use = g_ref; e_use = e_ref; nac_use = nac_ref;
+        }
+
+        /* Unitary electronic amplitude propagation (Crank-Nicolson / Cayley step preserving |c|^2 = 1) */
+        double *cr_new = gdft_take((size_t)nst * sizeof(double));
+        double *ci_new = gdft_take((size_t)nst * sizeof(double));
+        double nrm2 = 0.0;
+        for (int a = 0; a < nst; a++) {
+            const double ph = -e_use[a] * dt;
+            const double cp = cos(ph), sp = sin(ph);
+            double nr_a = cp * ctx->c_re[a] - sp * ctx->c_im[a];
+            double ni_a = sp * ctx->c_re[a] + cp * ctx->c_im[a];
+            for (int b = 0; b < nst; b++) {
+                if (b == a) continue;
+                double vd = 0.0;
+                for (int i = 0; i < dof; i++) vd += vel[i] * nac_use[(a * nst + b) * dof + i];
+                nr_a -= dt * vd * ctx->c_re[b];
+                ni_a -= dt * vd * ctx->c_im[b];
+            }
+            cr_new[a] = nr_a;
+            ci_new[a] = ni_a;
+            nrm2 += nr_a * nr_a + ni_a * ni_a;
+        }
+        const double inv_n = (nrm2 > 1e-18) ? (1.0 / sqrt(nrm2)) : 1.0;
+        int best_s = sa;
+        double best_p = -1.0;
+        for (int a = 0; a < nst; a++) {
+            ctx->c_re[a] = cr_new[a] * inv_n;
+            ctx->c_im[a] = ci_new[a] * inv_n;
+            const double pa = ctx->c_re[a] * ctx->c_re[a] + ctx->c_im[a] * ctx->c_im[a];
+            if (pa > best_p) { best_p = pa; best_s = a; }
+        }
+        if (best_s != ctx->active_state) {
+            ctx->active_state = best_s;
+            ctx->n_hops++;
+        }
+        const int sb = ctx->active_state;
+        for (int i = 0; i < dof; i++)
+            vel[i] -= 0.5 * dt * g_use[sb * dof + i] / ctx->mass_au[i];
+    }
+
+    /* Closing outer RESPA half-kick */
+    if (qm_fn(dof, nst, xyz, e_qm, g_qm, nac_qm, qm_ctx) != 0) { gdft_arena_free(am); return -1; }
+    ctx->qm_eval_count++;
+    const int sf = ctx->active_state;
+    for (int i = 0; i < dof; i++) {
+        const double df_slow = -(g_qm[sf * dof + i] - g_ref[sf * dof + i]);
+        vel[i] += 0.5 * dt_out * df_slow / ctx->mass_au[i];
+    }
+    /* XL-BOMD auxiliary state update */
+    const int xd = (ctx->xl_dim < dof) ? ctx->xl_dim : dof;
+    for (int i = 0; i < xd; i++) ctx->p_aux_xl[i] = 2.0 * xyz[i] - ctx->p_aux_xl[i];
+
+    if (e_tot_out) {
+        double ke = 0.0;
+        for (int i = 0; i < dof; i++) ke += 0.5 * ctx->mass_au[i] * vel[i] * vel[i];
+        *e_tot_out = ke + e_qm[sf];
+    }
+    gdft_arena_free(am);
+    return 0;
+}

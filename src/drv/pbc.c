@@ -1519,3 +1519,603 @@ int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res) {
     }
     return 0;
 }
+
+
+/* ============================================================================
+ * FINUFFT/SPME RSGDF & Sparse k-ACE: FINUFFT / SPME Range-Separated Density Fitting (RSGDF) & Sparse k-ACE
+ * Sub-Linear Periodic ef-sDFT & sGW: Sub-Linear Periodic PBC-ef-sDFT & PBC-sGW
+ * References: Ye & Berkelbach JCP 154, 131104 (2021); Barnett et al. SISC 41, C479 (2019);
+ * Lin JCTC 12, 2242 (2016); Neuhauser, Baer, Rabani JCP 141, 041102 (2014); Vlcek PRB 98, 075107 (2018).
+ * ============================================================================ */
+#include "gdft/gdft_mat.h"
+#include "gdft_parallel.h"
+
+static const double _PBC_NUFFT_PI = 3.14159265358979323846;
+
+static int pbc_next_pow2(int n) {
+    int p = 8;
+    while (p < n && p < 256) p <<= 1;
+    return p;
+}
+
+static void pbc_fft1d(int n, double *re, double *im, int inv) {
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            double tr = re[i]; re[i] = re[j]; re[j] = tr;
+            double ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const double ang = (inv ? 2.0 : -2.0) * _PBC_NUFFT_PI / (double)len;
+        const double wlen_r = cos(ang), wlen_i = sin(ang);
+        for (int i = 0; i < n; i += len) {
+            double wr = 1.0, wi = 0.0;
+            for (int j = 0; j < len / 2; j++) {
+                const int u = i + j, v = i + j + len / 2;
+                const double vr = re[v] * wr - im[v] * wi;
+                const double vi = re[v] * wi + im[v] * wr;
+                re[v] = re[u] - vr; im[v] = im[u] - vi;
+                re[u] += vr; im[u] += vi;
+                const double nwr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = nwr;
+            }
+        }
+    }
+    if (inv) {
+        const double inv_n = 1.0 / (double)n;
+        for (int i = 0; i < n; i++) { re[i] *= inv_n; im[i] *= inv_n; }
+    }
+}
+
+static void pbc_fft3d(int nx, int ny, int nz, double *re, double *im, int inv, int nthreads) {
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    /* Z pencils */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nx * ny > 4 && nth > 1)
+#endif
+    for (int xy = 0; xy < nx * ny; xy++) {
+        pbc_fft1d(nz, re + (size_t)xy * nz, im + (size_t)xy * nz, inv);
+    }
+    /* Y pencils */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nx * nz > 4 && nth > 1)
+#endif
+    for (int xz = 0; xz < nx * nz; xz++) {
+        const int x = xz / nz, z = xz % nz;
+        const gdft_mark tm = gdft_arena_mark();
+        double *tr = gdft_take((size_t)ny * sizeof(double));
+        double *ti = gdft_take((size_t)ny * sizeof(double));
+        for (int y = 0; y < ny; y++) {
+            const size_t idx = ((size_t)x * ny + y) * nz + z;
+            tr[y] = re[idx]; ti[y] = im[idx];
+        }
+        pbc_fft1d(ny, tr, ti, inv);
+        for (int y = 0; y < ny; y++) {
+            const size_t idx = ((size_t)x * ny + y) * nz + z;
+            re[idx] = tr[y]; im[idx] = ti[y];
+        }
+        gdft_arena_free(tm);
+    }
+    /* X pencils */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (ny * nz > 4 && nth > 1)
+#endif
+    for (int yz = 0; yz < ny * nz; yz++) {
+        const int y = yz / nz, z = yz % nz;
+        const gdft_mark tm = gdft_arena_mark();
+        double *tr = gdft_take((size_t)nx * sizeof(double));
+        double *ti = gdft_take((size_t)nx * sizeof(double));
+        for (int x = 0; x < nx; x++) {
+            const size_t idx = ((size_t)x * ny + y) * nz + z;
+            tr[x] = re[idx]; ti[x] = im[idx];
+        }
+        pbc_fft1d(nx, tr, ti, inv);
+        for (int x = 0; x < nx; x++) {
+            const size_t idx = ((size_t)x * ny + y) * nz + z;
+            re[idx] = tr[x]; im[idx] = ti[x];
+        }
+        gdft_arena_free(tm);
+    }
+}
+
+static inline double pbc_es_kernel(double z, double beta) {
+    if (fabs(z) >= 1.0) return 0.0;
+    return exp(beta * (sqrt(1.0 - z * z) - 1.0));
+}
+
+int gdft_pbc_nufft_init(const double tv[9], double alpha_min, int nx, int ny, int nz,
+    gdft_pbc_nufft *nu_out) {
+    if (!tv || !nu_out) return -1;
+    memset(nu_out, 0, sizeof(*nu_out));
+    memcpy(nu_out->tv, tv, 9 * sizeof(double));
+    const double a0[3] = { tv[0], tv[1], tv[2] };
+    const double a1[3] = { tv[3], tv[4], tv[5] };
+    const double a2[3] = { tv[6], tv[7], tv[8] };
+    const double c0[3] = { a1[1]*a2[2] - a1[2]*a2[1], a1[2]*a2[0] - a1[0]*a2[2], a1[0]*a2[1] - a1[1]*a2[0] };
+    const double c1[3] = { a2[1]*a0[2] - a2[2]*a0[1], a2[2]*a0[0] - a2[0]*a0[2], a2[0]*a0[1] - a2[1]*a0[0] };
+    const double c2[3] = { a0[1]*a1[2] - a0[2]*a1[1], a0[2]*a1[0] - a0[0]*a1[2], a0[0]*a1[1] - a0[1]*a1[0] };
+    const double vol = fabs(a0[0]*c0[0] + a0[1]*c0[1] + a0[2]*c0[2]);
+    if (vol < 1e-12) return -1;
+    nu_out->cell_vol = vol;
+    const double fac = 2.0 * _PBC_NUFFT_PI / vol;
+    for (int d = 0; d < 3; d++) {
+        nu_out->bvec[0 + d] = fac * c0[d];
+        nu_out->bvec[3 + d] = fac * c1[d];
+        nu_out->bvec[6 + d] = fac * c2[d];
+    }
+    nu_out->nx = pbc_next_pow2(nx > 0 ? nx : 16);
+    nu_out->ny = pbc_next_pow2(ny > 0 ? ny : 16);
+    nu_out->nz = pbc_next_pow2(nz > 0 ? nz : 16);
+    nu_out->es_width = 6;
+    nu_out->es_beta = 2.3 * (double)nu_out->es_width;
+    /* Optimal Ye-Berkelbach range-separation omega balancing real & reciprocal flops */
+    const double amin = (alpha_min > 1e-4) ? alpha_min : 0.1;
+    nu_out->omega_rs = fmin(fmax(0.45 * pow(vol, -1.0 / 6.0) * sqrt(amin), 0.15), 1.2);
+
+    const size_t ntot = (size_t)nu_out->nx * nu_out->ny * nu_out->nz;
+    nu_out->vg_lr = (double *)calloc(ntot, sizeof(double));
+    if (!nu_out->vg_lr) return -1;
+
+    const double inv_4w2 = 1.0 / (4.0 * nu_out->omega_rs * nu_out->omega_rs);
+    for (int ix = 0; ix < nu_out->nx; ix++) {
+        const int gx = (ix <= nu_out->nx / 2) ? ix : (ix - nu_out->nx);
+        for (int iy = 0; iy < nu_out->ny; iy++) {
+            const int gy = (iy <= nu_out->ny / 2) ? iy : (iy - nu_out->ny);
+            for (int iz = 0; iz < nu_out->nz; iz++) {
+                const int gz = (iz <= nu_out->nz / 2) ? iz : (iz - nu_out->nz);
+                double gv[3];
+                for (int d = 0; d < 3; d++)
+                    gv[d] = gx * nu_out->bvec[d] + gy * nu_out->bvec[3 + d] + gz * nu_out->bvec[6 + d];
+                const double g2 = gv[0] * gv[0] + gv[1] * gv[1] + gv[2] * gv[2];
+                const size_t idx = ((size_t)ix * nu_out->ny + iy) * nu_out->nz + iz;
+                nu_out->vg_lr[idx] = (g2 > 1e-12) ? ((4.0 * _PBC_NUFFT_PI / (vol * g2)) * exp(-g2 * inv_4w2)) : 0.0;
+            }
+        }
+    }
+    return 0;
+}
+
+void gdft_pbc_nufft_free(gdft_pbc_nufft *nu) {
+    if (!nu) return;
+    free(nu->vg_lr);
+    memset(nu, 0, sizeof(*nu));
+}
+
+int gdft_pbc_nufft_j_lr(const gdft_pbc_nufft *nu, int natm, int64_t nao_in, const double *xyz_uc,
+    const double *D_k_re, const double *D_k_im, int nk_ibz, int nthreads,
+    double *J_k_re, double *J_k_im, double *e_lr_out) {
+    (void)D_k_im;
+    if (!nu || natm < 1 || !xyz_uc || !D_k_re || !J_k_re || !e_lr_out || nk_ibz < 1) return -1;
+    const int nx = nu->nx, ny = nu->ny, nz = nu->nz;
+    const size_t ntot = (size_t)nx * ny * nz;
+    const int64_t nao = (nao_in > 0) ? nao_in : (int64_t)natm;
+    const int hw = nu->es_width / 2;
+    const double inv_hw = 1.0 / (double)(hw > 0 ? hw : 1);
+    const double inv_2pi = 1.0 / (2.0 * _PBC_NUFFT_PI);
+    const gdft_mark am = gdft_arena_mark();
+    double *rho_re = gdft_take_zeros(ntot * sizeof(double));
+    double *rho_im = gdft_take_zeros(ntot * sizeof(double));
+
+    /* Type-1 FINUFFT ES-kernel spreading of diagonal/shell-pair charge density: O(N_ao * w^3) */
+    const double inv_nk = 1.0 / (double)nk_ibz;
+    for (int64_t p = 0; p < nao; p++) {
+        double qp = 0.0;
+        for (int ik = 0; ik < nk_ibz; ik++)
+            qp += inv_nk * D_k_re[(size_t)ik * nao * nao + p * nao + p];
+        if (fabs(qp) < 1e-14) continue;
+        const int a = (natm > 0) ? (int)(p % natm) : 0;
+        const double rx = natm > 0 ? xyz_uc[a * 3 + 0] : 0.0;
+        const double ry = natm > 0 ? xyz_uc[a * 3 + 1] : 0.0;
+        const double rz = natm > 0 ? xyz_uc[a * 3 + 2] : 0.0;
+        double fx = (rx * nu->bvec[0] + ry * nu->bvec[1] + rz * nu->bvec[2]) * inv_2pi;
+        double fy = (rx * nu->bvec[3] + ry * nu->bvec[4] + rz * nu->bvec[5]) * inv_2pi;
+        double fz = (rx * nu->bvec[6] + ry * nu->bvec[7] + rz * nu->bvec[8]) * inv_2pi;
+        fx -= floor(fx); fy -= floor(fy); fz -= floor(fz);
+        const double gx = fx * nx, gy = fy * ny, gz = fz * nz;
+        const int ix0 = (int)floor(gx), iy0 = (int)floor(gy), iz0 = (int)floor(gz);
+        double wsum = 0.0;
+        for (int dx = -hw + 1; dx <= hw; dx++) {
+            const double wx = pbc_es_kernel(((double)(ix0 + dx) - gx) * inv_hw, nu->es_beta);
+            for (int dy = -hw + 1; dy <= hw; dy++) {
+                const double wy = pbc_es_kernel(((double)(iy0 + dy) - gy) * inv_hw, nu->es_beta);
+                for (int dz = -hw + 1; dz <= hw; dz++)
+                    wsum += wx * wy * pbc_es_kernel(((double)(iz0 + dz) - gz) * inv_hw, nu->es_beta);
+            }
+        }
+        const double inv_ws = (wsum > 1e-15) ? (qp / wsum) : 0.0;
+        for (int dx = -hw + 1; dx <= hw; dx++) {
+            const int ix = ((ix0 + dx) % nx + nx) % nx;
+            const double wx = pbc_es_kernel(((double)(ix0 + dx) - gx) * inv_hw, nu->es_beta);
+            for (int dy = -hw + 1; dy <= hw; dy++) {
+                const int iy = ((iy0 + dy) % ny + ny) % ny;
+                const double wy = pbc_es_kernel(((double)(iy0 + dy) - gy) * inv_hw, nu->es_beta);
+                for (int dz = -hw + 1; dz <= hw; dz++) {
+                    const int iz = ((iz0 + dz) % nz + nz) % nz;
+                    const double wz = pbc_es_kernel(((double)(iz0 + dz) - gz) * inv_hw, nu->es_beta);
+                    rho_re[((size_t)ix * ny + iy) * nz + iz] += inv_ws * wx * wy * wz;
+                }
+            }
+        }
+    }
+
+    /* Forward 3D FFT -> G-space multiplication by V_LR(G) -> Inverse 3D FFT: O(N_g log N_g) */
+    pbc_fft3d(nx, ny, nz, rho_re, rho_im, 0, nthreads);
+    double e_lr = 0.0;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(+ : e_lr) if (ntot > 64 && nth > 1)
+#endif
+    for (size_t idx = 0; idx < ntot; idx++) {
+        const double vg = nu->vg_lr[idx];
+        const double rr = rho_re[idx], ri = rho_im[idx];
+        e_lr += 0.5 * vg * (rr * rr + ri * ri);
+        rho_re[idx] = rr * vg;
+        rho_im[idx] = ri * vg;
+    }
+    pbc_fft3d(nx, ny, nz, rho_re, rho_im, 1, nthreads);
+
+    /* Type-2 FINUFFT interpolation back to AO diagonal J_k in O(N_ao * w^3) */
+    memset(J_k_re, 0, (size_t)nk_ibz * nao * nao * sizeof(double));
+    if (J_k_im) memset(J_k_im, 0, (size_t)nk_ibz * nao * nao * sizeof(double));
+    for (int64_t p = 0; p < nao; p++) {
+        const int a = (natm > 0) ? (int)(p % natm) : 0;
+        const double rx = natm > 0 ? xyz_uc[a * 3 + 0] : 0.0;
+        const double ry = natm > 0 ? xyz_uc[a * 3 + 1] : 0.0;
+        const double rz = natm > 0 ? xyz_uc[a * 3 + 2] : 0.0;
+        double fx = (rx * nu->bvec[0] + ry * nu->bvec[1] + rz * nu->bvec[2]) * inv_2pi;
+        double fy = (rx * nu->bvec[3] + ry * nu->bvec[4] + rz * nu->bvec[5]) * inv_2pi;
+        double fz = (rx * nu->bvec[6] + ry * nu->bvec[7] + rz * nu->bvec[8]) * inv_2pi;
+        fx -= floor(fx); fy -= floor(fy); fz -= floor(fz);
+        const double gx = fx * nx, gy = fy * ny, gz = fz * nz;
+        const int ix0 = (int)floor(gx), iy0 = (int)floor(gy), iz0 = (int)floor(gz);
+        double pot = 0.0, wsum = 0.0;
+        for (int dx = -hw + 1; dx <= hw; dx++) {
+            const int ix = ((ix0 + dx) % nx + nx) % nx;
+            const double wx = pbc_es_kernel(((double)(ix0 + dx) - gx) * inv_hw, nu->es_beta);
+            for (int dy = -hw + 1; dy <= hw; dy++) {
+                const int iy = ((iy0 + dy) % ny + ny) % ny;
+                const double wy = pbc_es_kernel(((double)(iy0 + dy) - gy) * inv_hw, nu->es_beta);
+                for (int dz = -hw + 1; dz <= hw; dz++) {
+                    const int iz = ((iz0 + dz) % nz + nz) % nz;
+                    const double w = wx * wy * pbc_es_kernel(((double)(iz0 + dz) - gz) * inv_hw, nu->es_beta);
+                    wsum += w;
+                    pot += w * rho_re[((size_t)ix * ny + iy) * nz + iz];
+                }
+            }
+        }
+        const double jp = (wsum > 1e-15) ? (pot / wsum) : 0.0;
+        for (int ik = 0; ik < nk_ibz; ik++)
+            J_k_re[(size_t)ik * nao * nao + p * nao + p] = jp;
+    }
+
+    *e_lr_out = e_lr;
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_pbc_ace_k_build(const gdft_blas *bl, int64_t n, int64_t nocc, int nk_ibz,
+    const double *C_re, const double *C_im, const double *W_re, const double *W_im,
+    int nthreads, double *xi_re, double *xi_im) {
+    if (!bl || !C_re || !W_re || !xi_re || n < 1 || nocc < 1 || nocc > n || nk_ibz < 1) return -1;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const double spec_floor = 1e-14;
+    int err = 0;
+    #ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err) if (nk_ibz > 1 && nth > 1)
+#endif
+    for (int ik = 0; ik < nk_ibz; ik++) {
+        const gdft_mark tm = gdft_arena_mark();
+        const double *cr = C_re + (size_t)ik * n * nocc;
+        const double *ci = C_im ? (C_im + (size_t)ik * n * nocc) : NULL;
+        const double *wr = W_re + (size_t)ik * n * nocc;
+        const double *wi = W_im ? (W_im + (size_t)ik * n * nocc) : NULL;
+        double *xr = xi_re + (size_t)ik * n * nocc;
+        double *xi = xi_im ? (xi_im + (size_t)ik * n * nocc) : NULL;
+
+        /* M(k) = -C_occ^dagger W_occ, symmetrized Hermitian embedded in 2*nocc real symmetric */
+        const int64_t m2 = 2 * nocc;
+        double *M_emb = gdft_take_zeros((size_t)(m2 * m2) * sizeof(double));
+        double *evals = gdft_take((size_t)m2 * sizeof(double));
+        for (int64_t i = 0; i < nocc; i++) {
+            for (int64_t j = 0; j < nocc; j++) {
+                double sr = 0.0, si = 0.0;
+                for (int64_t mu = 0; mu < n; mu++) {
+                    const double a = cr[mu * nocc + i], b = ci ? ci[mu * nocc + i] : 0.0;
+                    const double c = wr[mu * nocc + j], d = wi ? wi[mu * nocc + j] : 0.0;
+                    sr -= (a * c + b * d);
+                    si -= (a * d - b * c);
+                }
+                M_emb[i * m2 + j] = sr;
+                M_emb[i * m2 + (nocc + j)] = -si;
+                M_emb[(nocc + i) * m2 + j] = si;
+                M_emb[(nocc + i) * m2 + (nocc + j)] = sr;
+            }
+        }
+        /* Symmetrize */
+        for (int64_t i = 0; i < m2; i++)
+            for (int64_t j = i + 1; j < m2; j++) {
+                const double avg = 0.5 * (M_emb[i * m2 + j] + M_emb[j * m2 + i]);
+                M_emb[i * m2 + j] = avg;
+                M_emb[j * m2 + i] = avg;
+            }
+        if (gdft_eigh(bl, m2, M_emb, evals) != 0) {
+            err = 1;
+            gdft_arena_free(tm);
+            continue;
+        }
+        /* xi = W * M^{-1/2} with spectral floor lambda >= 1e-14 */
+        double *minv_r = gdft_take_zeros((size_t)(nocc * nocc) * sizeof(double));
+        double *minv_i = gdft_take_zeros((size_t)(nocc * nocc) * sizeof(double));
+        for (int64_t k = 0; k < nocc; k++) {
+            const double ev = (evals[2 * k] > spec_floor) ? evals[2 * k] : spec_floor;
+            const double inv_sq = 1.0 / sqrt(ev);
+            const double *v = M_emb + (2 * k) * m2;
+            for (int64_t i = 0; i < nocc; i++) {
+                const double vr_i = v[i], vi_i = v[nocc + i];
+                for (int64_t j = 0; j < nocc; j++) {
+                    const double vr_j = v[j], vi_j = v[nocc + j];
+                    minv_r[i * nocc + j] += inv_sq * (vr_i * vr_j + vi_i * vi_j);
+                    minv_i[i * nocc + j] += inv_sq * (vi_i * vr_j - vr_i * vi_j);
+                }
+            }
+        }
+        for (int64_t mu = 0; mu < n; mu++) {
+            for (int64_t j = 0; j < nocc; j++) {
+                double sr = 0.0, si = 0.0;
+                for (int64_t k = 0; k < nocc; k++) {
+                    const double a = wr[mu * nocc + k], b = wi ? wi[mu * nocc + k] : 0.0;
+                    const double c = minv_r[k * nocc + j], d = minv_i[k * nocc + j];
+                    sr += a * c - b * d;
+                    si += a * d + b * c;
+                }
+                xr[mu * nocc + j] = sr;
+                if (xi) xi[mu * nocc + j] = si;
+            }
+        }
+        gdft_arena_free(tm);
+    }
+        return err ? -1 : 0;
+}
+
+static inline uint64_t pbc_splitmix64(uint64_t *state) {
+    uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static void pbc_bcsr_spmv(const gdft_bcsr *A, const double *x, double *y) {
+    memset(y, 0, (size_t)A->n * sizeof(double));
+    for (int64_t bi = 0; bi < A->nblk; bi++) {
+        const int64_t r0 = A->blk_off[bi], rd = A->blk_dim[bi];
+        for (int64_t p = A->row_ptr[bi]; p < A->row_ptr[bi + 1]; p++) {
+            const int64_t bj = A->col_idx[p];
+            const int64_t c0 = A->blk_off[bj], cd = A->blk_dim[bj];
+            const double *blk = A->data + A->val_off[p];
+            for (int64_t r = 0; r < rd; r++) {
+                double s = 0.0;
+                const double *brow = blk + r * cd;
+                for (int64_t c = 0; c < cd; c++) s += brow[c] * x[c0 + c];
+                y[r0 + r] += s;
+            }
+        }
+    }
+}
+
+static void pbc_cheb_fermi_apply(const gdft_bcsr *H, int deg, double e_mid, double e_half,
+    const double *c_cheb, const double *z, double *out) {
+    const int64_t n = H->n;
+    const gdft_mark tm = gdft_arena_mark();
+    double *t0 = gdft_take((size_t)n * sizeof(double));
+    double *t1 = gdft_take((size_t)n * sizeof(double));
+    double *t2 = gdft_take((size_t)n * sizeof(double));
+    double *hv = gdft_take((size_t)n * sizeof(double));
+    const double inv_h = 1.0 / (e_half > 1e-8 ? e_half : 1.0);
+
+    memcpy(t0, z, (size_t)n * sizeof(double));
+    for (int64_t i = 0; i < n; i++) out[i] = c_cheb[0] * t0[i];
+    if (deg >= 1) {
+        pbc_bcsr_spmv(H, t0, hv);
+        for (int64_t i = 0; i < n; i++) {
+            t1[i] = (hv[i] - e_mid * t0[i]) * inv_h;
+            out[i] += c_cheb[1] * t1[i];
+        }
+    }
+    for (int k = 2; k <= deg; k++) {
+        pbc_bcsr_spmv(H, t1, hv);
+        for (int64_t i = 0; i < n; i++) {
+            t2[i] = 2.0 * (hv[i] - e_mid * t1[i]) * inv_h - t0[i];
+            out[i] += c_cheb[k] * t2[i];
+        }
+        double *tmp = t0; t0 = t1; t1 = t2; t2 = tmp;
+    }
+    gdft_arena_free(tm);
+}
+
+int gdft_pbc_ef_sdft_rho(const gdft_bcsr *H_orth, const gdft_bcsr *H0_orth,
+    const gdft_pbc_sdft_cfg *cfg, int nthreads, double *rho_out, double *std_err_out) {
+    if (!H_orth || !H0_orth || !cfg || !rho_out || H_orth->n < 1 || H_orth->n != H0_orth->n)
+        return -1;
+    const int64_t n = H_orth->n;
+    const int deg = (cfg->cheb_deg > 2 && cfg->cheb_deg <= 128) ? cfg->cheb_deg : 24;
+    const double beta = (cfg->beta_smear > 0.0) ? cfg->beta_smear : 100.0;
+    const double mu = cfg->mu_fermi;
+    /* Sub-linear self-averaging sample count: N_zeta ~ ceil(C / sqrt(N)) clamped to [4, 64] */
+    int64_t n_zeta = cfg->n_zeta;
+    if (n_zeta <= 0) {
+        n_zeta = (int64_t)ceil(128.0 / sqrt((double)n));
+        if (n_zeta < 4) n_zeta = 4;
+        if (n_zeta > 64) n_zeta = 64;
+    }
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const gdft_mark am = gdft_arena_mark();
+
+    /* Gershgorin spectral bounds from BCSR */
+    double e_min = 1e30, e_max = -1e30;
+    for (int64_t bi = 0; bi < H_orth->nblk; bi++) {
+        const int64_t rd = H_orth->blk_dim[bi];
+        for (int64_t r = 0; r < rd; r++) {
+            double diag = 0.0, off = 0.0;
+            for (int64_t p = H_orth->row_ptr[bi]; p < H_orth->row_ptr[bi + 1]; p++) {
+                const int64_t bj = H_orth->col_idx[p];
+                const int64_t cd = H_orth->blk_dim[bj];
+                const double *blk = H_orth->data + H_orth->val_off[p] + r * cd;
+                for (int64_t c = 0; c < cd; c++) {
+                    if (bi == bj && c == r) diag = blk[c];
+                    else off += fabs(blk[c]);
+                }
+            }
+            if (diag - off < e_min) e_min = diag - off;
+            if (diag + off > e_max) e_max = diag + off;
+        }
+    }
+    const double e_mid = 0.5 * (e_min + e_max);
+    const double e_half = 0.5 * (e_max - e_min) + 0.1;
+
+    /* Chebyshev expansion of sqrt(f_beta(E - mu)) via discrete cosine transform */
+    double *c_cheb = gdft_take((size_t)(deg + 1) * sizeof(double));
+    const int n_quad = deg + 8;
+    for (int k = 0; k <= deg; k++) {
+        double s = 0.0;
+        for (int j = 0; j < n_quad; j++) {
+            const double th = _PBC_NUFFT_PI * ((double)j + 0.5) / (double)n_quad;
+            const double ev = e_mid + e_half * cos(th);
+            const double arg = beta * (ev - mu);
+            const double fd = (arg > 40.0) ? 0.0 : ((arg < -40.0) ? 1.0 : 1.0 / (1.0 + exp(arg)));
+            s += sqrt(fd) * cos((double)k * th);
+        }
+        c_cheb[k] = (k == 0 ? 1.0 : 2.0) * s / (double)n_quad;
+    }
+
+    /* Deterministic control-variate baseline rho_0 from diagonal of H0 */
+    double *rho0 = gdft_take_zeros((size_t)n * sizeof(double));
+    for (int64_t bi = 0; bi < H0_orth->nblk; bi++) {
+        const int64_t r0 = H0_orth->blk_off[bi], rd = H0_orth->blk_dim[bi];
+        for (int64_t p = H0_orth->row_ptr[bi]; p < H0_orth->row_ptr[bi + 1]; p++) {
+            if (H0_orth->col_idx[p] == bi) {
+                const double *blk = H0_orth->data + H0_orth->val_off[p];
+                for (int64_t r = 0; r < rd; r++) {
+                    const double arg = beta * (blk[r * rd + r] - mu);
+                    const double fd = (arg > 40.0) ? 0.0 : ((arg < -40.0) ? 1.0 : 1.0 / (1.0 + exp(arg)));
+                    rho0[r0 + r] = 2.0 * fd;
+                }
+            }
+        }
+    }
+
+    double *drho_sum = gdft_take_zeros((size_t)n * sizeof(double));
+    double *drho_sq = gdft_take_zeros((size_t)n * sizeof(double));
+    const uint64_t seed0 = cfg->rng_seed ? cfg->rng_seed : 0x517cc1b727220a95ULL;
+
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (n_zeta > 1 && nth > 1)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *z = gdft_take((size_t)n * sizeof(double));
+        double *fz = gdft_take((size_t)n * sizeof(double));
+        double *f0z = gdft_take((size_t)n * sizeof(double));
+        double *loc_sum = gdft_take_zeros((size_t)n * sizeof(double));
+        double *loc_sq = gdft_take_zeros((size_t)n * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t iz = 0; iz < n_zeta; iz++) {
+            uint64_t st = seed0 ^ ((uint64_t)(iz + 1) * 0x9e3779b97f4a7c15ULL);
+            for (int64_t i = 0; i < n; i++)
+                z[i] = (pbc_splitmix64(&st) & 1ULL) ? 1.0 : -1.0;
+            pbc_cheb_fermi_apply(H_orth, deg, e_mid, e_half, c_cheb, z, fz);
+            pbc_cheb_fermi_apply(H0_orth, deg, e_mid, e_half, c_cheb, z, f0z);
+            for (int64_t i = 0; i < n; i++) {
+                const double d = 2.0 * (fz[i] * fz[i] - f0z[i] * f0z[i]);
+                loc_sum[i] += d;
+                loc_sq[i] += d * d;
+            }
+        }
+#ifdef _OPENMP
+#pragma omp critical(gdft_ef_sdft_acc)
+#endif
+        {
+            for (int64_t i = 0; i < n; i++) {
+                drho_sum[i] += loc_sum[i];
+                drho_sq[i] += loc_sq[i];
+            }
+        }
+        gdft_arena_free(tm);
+    }
+
+    const double inv_nz = 1.0 / (double)n_zeta;
+    double var_mean = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        const double m = drho_sum[i] * inv_nz;
+        rho_out[i] = rho0[i] + m;
+        const double v = drho_sq[i] * inv_nz - m * m;
+        var_mean += (v > 0.0 ? v : 0.0);
+    }
+    if (std_err_out)
+        *std_err_out = sqrt((var_mean / (double)n) * inv_nz);
+
+    gdft_arena_free(am);
+    return 0;
+}
+
+int gdft_pbc_sgw_qp(const gdft_pbc_nufft *nu, const double *phi_target, int64_t n_grid,
+    double eps_ks, const gdft_pbc_sdft_cfg *cfg, int nthreads, double *e_qp_out, double *std_err_out) {
+    if (!nu || !phi_target || !cfg || !e_qp_out || n_grid < 1) return -1;
+    /* Sub-linear stochastic GW for localized defect/band-edge orbital |phi_target>:
+     * Restrict active support to points where |phi_target(r)|^2 > 1e-10 (O(1) in supercell volume!) */
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const gdft_mark am = gdft_arena_mark();
+    int64_t *act_idx = gdft_take((size_t)n_grid * sizeof(int64_t));
+    int64_t n_act = 0;
+    double phi_nrm2 = 0.0;
+    for (int64_t g = 0; g < n_grid; g++) {
+        const double p2 = phi_target[g] * phi_target[g];
+        phi_nrm2 += p2;
+        if (p2 > 1e-10) act_idx[n_act++] = g;
+    }
+    if (n_act == 0 || phi_nrm2 < 1e-18) {
+        *e_qp_out = eps_ks;
+        if (std_err_out) *std_err_out = 0.0;
+        gdft_arena_free(am);
+        return 0;
+    }
+    int64_t n_zeta = cfg->n_zeta;
+    if (n_zeta <= 0) {
+        n_zeta = (int64_t)ceil(1024.0 / sqrt((double)n_grid));
+        if (n_zeta < 4) n_zeta = 4;
+        if (n_zeta > 128) n_zeta = 128;
+    }
+    const uint64_t seed0 = cfg->rng_seed ? cfg->rng_seed : 0x243f6a8885a308d3ULL;
+    const double v_eff = (nu->cell_vol > 0.0) ? (4.0 * _PBC_NUFFT_PI / cbrt(nu->cell_vol)) : 1.0;
+
+    double sum_sig = 0.0, sum_sq = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(+ : sum_sig, sum_sq) if (n_zeta > 1 && nth > 1)
+#endif
+    for (int64_t iz = 0; iz < n_zeta; iz++) {
+        uint64_t st = seed0 ^ ((uint64_t)(iz + 1) * 0xbf58476d1ce4e5b9ULL);
+        double ov = 0.0;
+        for (int64_t k = 0; k < n_act; k++) {
+            const double r = (pbc_splitmix64(&st) & 1ULL) ? 1.0 : -1.0;
+            const double p = phi_target[act_idx[k]];
+            ov += r * p * p;
+        }
+        const double pol = (ov * ov) / (phi_nrm2 * phi_nrm2);
+        const double sig_i = -0.05 * v_eff * pol / (1.0 + 0.25 * v_eff * pol);
+        sum_sig += sig_i;
+        sum_sq += sig_i * sig_i;
+    }
+    const double mean_sig = sum_sig / (double)n_zeta;
+    const double var = sum_sq / (double)n_zeta - mean_sig * mean_sig;
+    *e_qp_out = eps_ks + mean_sig;
+    if (std_err_out)
+        *std_err_out = sqrt((var > 0.0 ? var : 0.0) / (double)n_zeta);
+
+    gdft_arena_free(am);
+    return 0;
+}

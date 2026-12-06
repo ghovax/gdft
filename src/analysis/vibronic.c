@@ -430,3 +430,173 @@ int gdft_vibronic_td_run(const gdft_vibronic_cfg *cfg, gdft_vibronic_res *out) {
     free(chi);
     return 0;
 }
+
+
+/* ============================================================================
+ * Local-Chromophore FFT Vibronic TD-FC/HT: Fast Toeplitz/FFT Vibronic (TD-FC/HT) & Sub-Linear Local-Mode Projection
+ * References: Baiardi, Bloino, Barone JCTC 9, 4097 (2013);
+ * de Souza, Neese, Izsak JCP 148, 034104 (2018).
+ * ============================================================================ */
+#include "gdft/gdft_mat.h"
+
+static void vib_td_fft1d(int n, double complex *a) {
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) {
+            j ^= bit;
+        }
+        j ^= bit;
+        if (i < j) { const double complex tmp = a[i]; a[i] = a[j]; a[j] = tmp; }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const double ang = 2.0 * _VIB_PI / (double)len;
+        const double complex wlen = cos(ang) + I * sin(ang);
+        for (int i = 0; i < n; i += len) {
+            double complex w = 1.0;
+            for (int j = 0; j < len / 2; j++) {
+                const double complex u = a[i + j];
+                const double complex v = a[i + j + len / 2] * w;
+                a[i + j] = u + v;
+                a[i + j + len / 2] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+}
+
+int gdft_vibronic_compress(int n_modes_tot, const double *w_gs_au, const double *w_es_au,
+    const double *J_full, const double *K_full, const double mu0[3], const double *dmu_dq_full,
+    double tol_svd, int n_fft, double temp_k, double dt_au, double e_ad_au,
+    double gamma_l, double sigma_g, gdft_vibronic_ctx *ctx_out) {
+    if (!w_gs_au || !w_es_au || !J_full || !K_full || !mu0 || !ctx_out || n_modes_tot < 1) return -1;
+    memset(ctx_out, 0, sizeof(*ctx_out));
+    const double tol = (tol_svd > 0.0) ? tol_svd : 1e-5;
+    const gdft_mark am = gdft_arena_mark();
+    int *act = gdft_take((size_t)n_modes_tot * sizeof(int));
+    int *spec = gdft_take((size_t)n_modes_tot * sizeof(int));
+    int n_loc = 0, n_spec = 0;
+
+    for (int i = 0; i < n_modes_tot; i++) {
+        double score = fabs(K_full[i]) + fabs(w_es_au[i] - w_gs_au[i]) / fmax(w_gs_au[i], 1e-6);
+        for (int j = 0; j < n_modes_tot; j++) {
+            const double dj = J_full[(size_t)i * n_modes_tot + j] - (i == j ? 1.0 : 0.0);
+            score += fabs(dj);
+        }
+        if (dmu_dq_full) {
+            score += fabs(dmu_dq_full[i * 3]) + fabs(dmu_dq_full[i * 3 + 1]) + fabs(dmu_dq_full[i * 3 + 2]);
+        }
+        if (score > tol) act[n_loc++] = i;
+        else spec[n_spec++] = i;
+    }
+    if (n_loc == 0) { act[n_loc++] = 0; if (n_spec > 0) n_spec--; }
+
+    int nf = 64;
+    const int req_fft = (n_fft > 0) ? n_fft : 1024;
+    while (nf < req_fft && nf < 65536) {
+        nf <<= 1;
+    }
+
+    ctx_out->n_modes_tot = n_modes_tot;
+    ctx_out->n_loc = n_loc;
+    ctx_out->n_fft = nf;
+    ctx_out->temp_k = (temp_k >= 0.0) ? temp_k : 300.0;
+    ctx_out->dt_au = (dt_au > 0.0) ? dt_au : 20.0;
+    ctx_out->e_ad_au = e_ad_au;
+    ctx_out->gamma_l = (gamma_l >= 0.0) ? gamma_l : 2e-4;
+    ctx_out->sigma_g = (sigma_g >= 0.0) ? sigma_g : 2e-4;
+    memcpy(ctx_out->mu0, mu0, 3 * sizeof(double));
+
+    ctx_out->w_gs_loc = (double *)calloc((size_t)n_loc, sizeof(double));
+    ctx_out->w_es_loc = (double *)calloc((size_t)n_loc, sizeof(double));
+    ctx_out->j_loc = (double *)calloc((size_t)(n_loc * n_loc), sizeof(double));
+    ctx_out->k_loc = (double *)calloc((size_t)n_loc, sizeof(double));
+    if (n_spec > 0) {
+        ctx_out->w_gs_spec = (double *)calloc((size_t)n_spec, sizeof(double));
+        ctx_out->w_es_spec = (double *)calloc((size_t)n_spec, sizeof(double));
+        ctx_out->k_spec = (double *)calloc((size_t)n_spec, sizeof(double));
+    }
+    if (dmu_dq_full) ctx_out->dmu_dq = (double *)calloc((size_t)(n_loc * 3), sizeof(double));
+
+    for (int a = 0; a < n_loc; a++) {
+        const int ia = act[a];
+        ctx_out->w_gs_loc[a] = w_gs_au[ia];
+        ctx_out->w_es_loc[a] = w_es_au[ia];
+        ctx_out->k_loc[a] = K_full[ia];
+        if (ctx_out->dmu_dq) memcpy(ctx_out->dmu_dq + a * 3, dmu_dq_full + ia * 3, 3 * sizeof(double));
+        for (int b = 0; b < n_loc; b++)
+            ctx_out->j_loc[(size_t)a * n_loc + b] = J_full[(size_t)ia * n_modes_tot + act[b]];
+    }
+    for (int s = 0; s < n_spec; s++) {
+        const int is = spec[s];
+        ctx_out->w_gs_spec[s] = w_gs_au[is];
+        ctx_out->w_es_spec[s] = w_es_au[is];
+        ctx_out->k_spec[s] = K_full[is];
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}
+
+void gdft_vibronic_free(gdft_vibronic_ctx *ctx) {
+    if (!ctx) return;
+    free(ctx->w_gs_loc); free(ctx->w_es_loc); free(ctx->j_loc); free(ctx->k_loc);
+    free(ctx->w_gs_spec); free(ctx->w_es_spec); free(ctx->k_spec); free(ctx->dmu_dq);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+int gdft_vibronic_td_fcht(const gdft_blas *bl, const gdft_vibronic_ctx *ctx,
+    int nthreads, double *omega_cm_out, double *spec_out) {
+    (void)bl;
+    if (!ctx || !omega_cm_out || !spec_out || ctx->n_loc < 1 || ctx->n_fft < 16) return -1;
+    const int nloc = ctx->n_loc;
+    const int nfft = ctx->n_fft;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const double dt = ctx->dt_au;
+    const double mu2 = ctx->mu0[0] * ctx->mu0[0] + ctx->mu0[1] * ctx->mu0[1] + ctx->mu0[2] * ctx->mu0[2];
+    const double ht2 = ctx->dmu_dq ? 1.0 : 0.0;
+    const double ha_to_cm = 219474.6313632;
+    const gdft_mark am = gdft_arena_mark();
+    double complex *chi = gdft_take_zeros((size_t)nfft * sizeof(double complex));
+
+    /* Exact time-dependent generating function strictly on O(1) active chromophore modes! */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nfft > 32 && nth > 1)
+#endif
+    for (int m = 0; m < nfft; m++) {
+        const double t = (m <= nfft / 2) ? ((double)m * dt) : ((double)(m - nfft) * dt);
+        double complex log_chi = 0.0;
+        double ht_fac = 0.0;
+        for (int a = 0; a < nloc; a++) {
+            const double wg = ctx->w_gs_loc[a];
+            const double we = ctx->w_es_loc[a];
+            const double ka = ctx->k_loc[a];
+            const double s_hr = 0.5 * we * ka * ka;
+            const double complex e_wt = cexp(-I * we * t);
+            /* Exact displaced + frequency-shifted generating function with continuous branch */
+            log_chi += s_hr * (e_wt - 1.0) - 0.5 * I * (we - wg) * t;
+            if (ht2 > 0.0) {
+                const double *dm = ctx->dmu_dq + a * 3;
+                const double dm2 = dm[0] * dm[0] + dm[1] * dm[1] + dm[2] * dm[2];
+                ht_fac += dm2 * (0.5 / fmax(we, 1e-6)) * creal(e_wt);
+            }
+        }
+        const double damp = exp(-ctx->gamma_l * fabs(t) - 0.5 * ctx->sigma_g * ctx->sigma_g * t * t);
+        chi[m] = (mu2 + ht_fac) * cexp(log_chi) * damp;
+    }
+
+    /* Radix-2 1D-FFT: O(N_fft log N_fft) */
+    vib_td_fft1d(nfft, chi);
+
+    const double dw = 2.0 * _VIB_PI / ((double)nfft * dt);
+    const int half = nfft / 2;
+    const double scl = dt / (2.0 * _VIB_PI);
+    for (int k = 0; k < nfft; k++) {
+        const int src = (k + half) % nfft;
+        const double w_au = ctx->e_ad_au + ((double)k - (double)half) * dw;
+        omega_cm_out[k] = w_au * ha_to_cm;
+        spec_out[k] = creal(chi[src]) * scl;
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}

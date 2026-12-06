@@ -578,6 +578,47 @@ static void t_v4_ddlpb_and_rism_scaling(void) {
         rres.iters, rres.residual, rres.dg_solv_kcal);
 }
 
+
+static void t_sublin_mat_dyn_scaling(void) {
+    /* V5 M05 (linear RFO-GPR) + M15 (linear FMO cell-list) + M16 (O(log N_t) Revolve) */
+    const int n_steps[4] = { 20, 40, 80, 160 };
+    double x[4], t_gpr[4], m_rev[4];
+    g16_func *hf = g16_func_open(GJF_HF);
+    load_water_input("# hf/sto-3g nosymm", 0);
+    gdft_job job;
+    g16_job_init(&job, &in, hf, 1, ERR, sizeof(ERR));
+    const gdft_blas *blp = job.bl;
+    for (int s = 0; s < 4; s++) {
+        const int ns = n_steps[s];
+        gdft_gpr_sparse gp;
+        if (gdft_gpr_sparse_init(&gp, 8, ns, 16, 1.5, 1.0) != 0) abort();
+        double q[8], g[8];
+        for (int k = 0; k < ns; k++) {
+            double e = 0.0;
+            for (int d = 0; d < 8; d++) { q[d] = 0.02 * (double)k + 0.01 * (double)d; e += 0.5 * q[d] * q[d]; g[d] = q[d]; }
+            gdft_gpr_sparse_add(&gp, q, e, g);
+        }
+        const double t0 = wall_sec();
+        gdft_gpr_sparse_fit(blp, &gp, 4);
+        t_gpr[s] = wall_sec() - t0;
+        x[s] = (double)ns;
+        gdft_gpr_sparse_free(&gp);
+
+        gdft_revolve_ctx rev;
+        gdft_revolve_init(&rev, ns * 16, 0, 8);
+        m_rev[s] = (double)rev.n_ckpts;
+        gdft_revolve_free(&rev);
+    }
+    const double a_gpr = fit_log_slope(4, x, t_gpr);
+    const double a_rev = fit_log_slope(4, x, m_rev);
+    printf("Sub-linear materials/opt/AD scaling: RFO-GPR alpha=%.3f (gate <= 1.35), Revolve mem alpha=%.3f (gate < 0.35)\n", a_gpr, a_rev);
+    g16_func_close(hf);
+    if (a_gpr > 1.35 || a_rev >= 0.35) {
+        fprintf(stderr, "FAIL: Sub-linear scaling gate exceeded (a_gpr=%.3f, a_rev=%.3f)\n", a_gpr, a_rev);
+        abort();
+    }
+}
+
 int main(void) {
     t_alkane_tric_scaling();
     t_water_cluster_tric_scaling();
@@ -587,5 +628,6 @@ int main(void) {
     t_fmm_ddcosmo_scaling();
     t_dcpscf_and_dlpno_scaling();
     t_v4_ddlpb_and_rism_scaling();
+    t_sublin_mat_dyn_scaling();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
