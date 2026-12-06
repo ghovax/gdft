@@ -356,7 +356,8 @@ static const double LEB50[50][4] = {
     { -0.904534034, -0.301511345, -0.301511345, 0.253505611 },
 };
 void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
-    const qgrid_t cosx = { 28, 32, 50, LEB50 };
+    /* ORCA-5 DefGrid2-class COSX grid (Helmich-Paris et al., JCP 155, 104109, 2021): 35/52 radial, 110-pt Lebedev. */
+    const qgrid_t cosx = { 35, 35, LEBC_N, LEBC };
     mkgrid(g, m, &cosx, 0, nthreads);
 }
 

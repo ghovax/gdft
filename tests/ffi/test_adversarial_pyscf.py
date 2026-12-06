@@ -262,3 +262,27 @@ def test_close_contact_diffuse_he4_posthf_vs_pyscf() -> None:
     cc_g = gcc.CCSD(mf_g).run()
     assert abs(cc_g.e_tot - cc_p.e_tot) < 1e-5
     assert abs((cc_g.e_tot + cc_g.ccsd_t()) - (cc_p.e_tot + cc_p.ccsd_t())) < 1e-5
+
+
+def test_third_row_diffuse_avtz_scf_parity() -> None:
+    """Third-row diffuse aug-cc-pVTZ (P/S/Cl with f-shells) RHF and B3LYP match PySCF with zero variational collapse."""
+    cases = [
+        ("P 0 0 0; H 0 1.189 0.770; H 1.0297 -0.5945 0.770; H -1.0297 -0.5945 0.770",),
+        ("S 0 0 0; H 0 0.96 0.92; H 0 -0.96 0.92",),
+        ("Cl 0 0 0; H 0 0 1.275",),
+    ]
+    for (geom,) in cases:
+        pm = _pmol(geom, "aug-cc-pvtz")
+        gm = gdft.M(atom=geom, basis="aug-cc-pvtz")
+        mf_p = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+        mf_g = gscf.RHF(gm).run()
+        assert mf_g.converged
+        assert abs(mf_g.e_tot - mf_p.e_tot) < 5e-5
+
+        ks_p = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+        ks_p.xc = "b3lypg"
+        ks_p.grids.level = 4
+        ks_p.kernel()
+        ks_g = gdft_dft.RKS(gm, xc="b3lyp").run()
+        assert ks_g.converged
+        assert abs(ks_g.e_tot - ks_p.e_tot) < 5e-4

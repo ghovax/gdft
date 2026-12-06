@@ -1,5 +1,6 @@
 /* SCF, functional, frame, basis, and ROHF/UHF driver tests. */
 #include "../../../src/drv/priv.h"
+#include "gdft/gdft_linalg.h"
 #include "drv_test.h"
 #include "xc.h"
 #include "xc_funcs.h"
@@ -455,6 +456,86 @@ static void t_drv_cosx_pbc3d(const g16_func *f) {
         free(schwarz);
         free(D_f);
         free(K_d);
+    }
+    /* Third-row diffuse PH3/aug-cc-pVTZ (f-shells): symmetric overlap-fitted COSX matches DF-K and stays PSD */
+    {
+        static const char PH3_GJF[] =
+            "# hf/aug-cc-pvtz nosymm\n\nph3\n\n0 1\n"
+            "P  0.0000  0.0000  0.0000\n"
+            "H  0.0000  1.1890  0.7700\n"
+            "H  1.0297 -0.5945  0.7700\n"
+            "H -1.0297 -0.5945  0.7700\n\n";
+        const char *cur = PH3_GJF;
+        gjf_job pin = { 0 };
+        ASSERT_TRUE(gjf_next(&cur, &pin, ERR, sizeof(ERR)) > 0);
+        gdft_job job = { 0 };
+        ASSERT_EQ(g16_job_init(&job, &pin, f, 2, ERR, sizeof(ERR)), 0);
+        gdft_mol m = { 0 };
+        ASSERT_EQ(gdft_mol_init(&m, &job), 0);
+        const gdft_blas bl = *job.bl;
+        const int64_t n = m.nao, nn = n * n;
+        const int64_t bra_sh[2] = { 0, m.nbas };
+        double *S_d = calloc((size_t)nn, sizeof(double));
+        double *schwarz = calloc((size_t)(m.nbas * m.nbas), sizeof(double));
+        int64_t npairs = (int64_t)m.nbas * ((int64_t)m.nbas + 1) / 2;
+        int64_t *sh0 = malloc((size_t)npairs * sizeof(int64_t));
+        int64_t *sh1 = malloc((size_t)npairs * sizeof(int64_t));
+        ASSERT_TRUE(S_d && schwarz && sh0 && sh1);
+        gdft_sh_pairs(0, m.nbas, sh0, sh1);
+        gdft_int_mat(job.ci->ovlp, 0, gdft_query_work(job.ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env),
+            S_d, m.ao_offs, bra_sh, bra_sh, 1, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, 2);
+        gdft_schwarz(job.ci->eri, 0, gdft_query_work(job.ci->eri, 4, m.atm, m.natm, m.bas, m.nbas, m.env),
+            schwarz, m.ao_offs, sh0, sh1, npairs, m.nbas, m.atm, m.natm, m.bas, m.nbas, m.env, 2);
+        double *D = calloc((size_t)nn, sizeof(double));
+        ASSERT_EQ(gdft_sad_guess(&m, &job, D), 0);
+        gdft_dfit dctx = { 0 };
+        double *dfb = gdft_dfit_init(&dctx, &job, &m, schwarz);
+        ASSERT_TRUE(dfb != NULL);
+        double *vec = malloc((size_t)nn * sizeof(double)), *val = malloc((size_t)n * sizeof(double));
+        memcpy(vec, D, (size_t)nn * sizeof(double));
+        ASSERT_EQ(gdft_eigh(&bl, n, vec, val), 0);
+        int64_t nocc = 0;
+        for (int64_t k = 0; k < n; k++)
+            if (val[k] > 1e-8) nocc++;
+        double *L = calloc((size_t)(n * nocc), sizeof(double));
+        for (int64_t k = 0, c1 = 0; k < n; k++) {
+            if (val[k] <= 1e-8) continue;
+            const double sv = sqrt(val[k]);
+            for (int64_t r = 0; r < n; r++) L[r * nocc + c1] = vec[k * n + r] * sv;
+            c1++;
+        }
+        double *K_df = calloc((size_t)nn, sizeof(double));
+        double *K_cx = calloc((size_t)nn, sizeof(double));
+        ASSERT_EQ(gdft_df_ex_f(&bl, dctx.nfit, n, nocc, dfb, L, 256, 2, K_df), 0);
+        gdft_grid cg = { 0 };
+        gdft_grid_cosx_init(&cg, &m, 2);
+        gdft_cosx cx = { 0 };
+        ASSERT_EQ(gdft_cosx_init(&cx, &bl, job.ci, &m.xc_basis, &cg.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
+                      m.ao_offs, schwarz, S_d, 2, gdft_cosx_pair_tol(&job)), 0);
+        ASSERT_EQ(gdft_cosx_ex(&cx, &bl, job.ci, &cg.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env, m.env_len,
+                      D, 2, K_cx), 0);
+        double ek_df = 0.0, ek_cx = 0.0, dk_max = 0.0;
+        for (int64_t e = 0; e < nn; e++) {
+            ek_df += -0.25 * D[e] * K_df[e];
+            ek_cx += -0.25 * D[e] * K_cx[e];
+            const double d = fabs(K_cx[e] - K_df[e]);
+            if (d > dk_max) dk_max = d;
+        }
+        ASSERT_NEAR(ek_cx, ek_df, 5e-4);
+        ASSERT_TRUE(dk_max < 3e-3);
+        /* Verify orthonormalized exchange operator X^T K_cx X is positive semidefinite */
+        double *X = calloc((size_t)nn, sizeof(double));
+        double edge[2] = { 0 };
+        const int64_t nmo = gdft_scf_orth_d(&bl, n, S_d, 1e-7, X, edge);
+        double *T1 = malloc((size_t)(n * nmo) * sizeof(double));
+        double *Ko = malloc((size_t)(nmo * nmo) * sizeof(double));
+        bl.dgemm(101, 111, 111, n, nmo, n, 1.0, K_cx, n, X, nmo, 0.0, T1, nmo);
+        bl.dgemm(101, 112, 111, nmo, nmo, n, 1.0, X, nmo, T1, nmo, 0.0, Ko, nmo);
+        ASSERT_EQ(gdft_eigh(&bl, nmo, Ko, val), 0);
+        ASSERT_TRUE(val[0] > -1e-3);
+        free(X); free(T1); free(Ko); free(K_df); free(K_cx); free(L); free(vec); free(val); free(D);
+        gdft_cosx_free(&cx); gdft_grid_free(&cg); gdft_dfit_free(&dctx);
+        gdft_mol_free(&m); free(S_d); free(schwarz); free(sh0); free(sh1);
     }
     /* 3D PBC (n_tv = 3) exercising pbc_ewald_3d */
     {
