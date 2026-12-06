@@ -908,3 +908,322 @@ int gdft_vscf_vci_job(const gdft_job *job, const gdft_vscf_cfg *cfg_opt, gdft_vs
     free(freq.hess), free(freq.dipd);
     return status;
 }
+
+
+/* ============================================================================
+ * Sparse-Mode-Coupling nMR Screening: Sparse-Mode-Coupling nMR Screening & Localized-Mode Anharmonic PES
+ * References: Rauhut JCP 121, 9313 (2004) & JCP 127, 184109 (2007);
+ * Mathea & Rauhut JCC 42, 2321 (2021).
+ * ============================================================================ */
+#include "../../../include/gdft/gdft_mat.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+static void nmr_gh_quad(int n, double *x, double *w) {
+    /* Golub-Welsch Gauss-Hermite nodes and weights for int exp(-x^2) f(x) dx */
+    const gdft_mark am = gdft_arena_mark();
+    double *T = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+    double *ev = gdft_take((size_t)n * sizeof(double));
+    for (int i = 0; i < n - 1; i++) {
+        const double off = sqrt(0.5 * (double)(i + 1));
+        T[i * n + (i + 1)] = off;
+        T[(i + 1) * n + i] = off;
+    }
+    /* Symmetric Jacobi eigensolver for small n <= 15 */
+    double *V = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+    for (int i = 0; i < n; i++) V[i * n + i] = 1.0;
+    for (int sw = 0; sw < 50; sw++) {
+        double offm = 0.0;
+        for (int p = 0; p < n; p++) {
+            for (int q = p + 1; q < n; q++) {
+                const double apq = T[p * n + q];
+                if (fabs(apq) > offm) offm = fabs(apq);
+                if (fabs(apq) < 1e-15) continue;
+                const double app = T[p * n + p], aqq = T[q * n + q];
+                const double tau = (aqq - app) / (2.0 * apq);
+                const double t = (tau >= 0.0) ? (1.0 / (tau + sqrt(1.0 + tau * tau)))
+                                              : (-1.0 / (-tau + sqrt(1.0 + tau * tau)));
+                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
+                T[p * n + p] = app - t * apq;
+                T[q * n + q] = aqq + t * apq;
+                T[p * n + q] = T[q * n + p] = 0.0;
+                for (int r = 0; r < n; r++) {
+                    if (r != p && r != q) {
+                        const double arp = T[r * n + p], arq = T[r * n + q];
+                        T[r * n + p] = T[p * n + r] = c * arp - s * arq;
+                        T[r * n + q] = T[q * n + r] = s * arp + c * arq;
+                    }
+                    const double vrp = V[r * n + p], vrq = V[r * n + q];
+                    V[r * n + p] = c * vrp - s * vrq;
+                    V[r * n + q] = s * vrp + c * vrq;
+                }
+            }
+        }
+        if (offm < 1e-14) break;
+    }
+    for (int i = 0; i < n; i++) ev[i] = T[i * n + i];
+    /* Sort ascending */
+    for (int i = 0; i < n; i++) {
+        int m = i;
+        for (int j = i + 1; j < n; j++) if (ev[j] < ev[m]) m = j;
+        if (m != i) {
+            const double tmp = ev[i]; ev[i] = ev[m]; ev[m] = tmp;
+            for (int r = 0; r < n; r++) {
+                const double tv = V[r * n + i]; V[r * n + i] = V[r * n + m]; V[r * n + m] = tv;
+            }
+        }
+    }
+    const double sqrt_pi = 1.7724538509055160273;
+    for (int i = 0; i < n; i++) {
+        x[i] = ev[i];
+        w[i] = sqrt_pi * V[0 * n + i] * V[0 * n + i];
+    }
+    gdft_arena_free(am);
+}
+
+void gdft_nmr_pes_free(gdft_nmr_pes *pes) {
+    if (!pes) return;
+    free(pes->pair_ij); free(pes->triple_ijk); free(pes->wnum_cm);
+    free(pes->gh_x); free(pes->gh_w);
+    free(pes->v1_grid); free(pes->v2_grid); free(pes->v3_grid);
+    free(pes->dip_coupling);
+    memset(pes, 0, sizeof(*pes));
+}
+
+int gdft_nmr_screen_build(int n_modes, int natm, const double *xyz, const double *modes_loc,
+    const double *wnum_cm, const double *dip_deriv, gdft_vscf_pes_fn pes_fn, void *pes_ctx,
+    int n_gh, double r_cut2, double tau_2, double tau_3, int nthreads, gdft_nmr_pes *pes_out) {
+    if (!wnum_cm || !pes_fn || !pes_out || n_modes < 1) return -1;
+    memset(pes_out, 0, sizeof(*pes_out));
+    const int ng = (n_gh >= 5 && n_gh <= 15) ? n_gh : 7;
+    const int nth = (nthreads > 1) ? nthreads : 1;
+    const double rc2 = (r_cut2 > 0.0) ? r_cut2 : 7.0;
+    const double t2 = (tau_2 > 0.0) ? tau_2 : 1e-6;
+    const double t3 = (tau_3 > 0.0) ? tau_3 : 1e-7;
+    const gdft_mark am = gdft_arena_mark();
+
+    pes_out->n_modes = n_modes;
+    pes_out->n_gh = ng;
+    pes_out->wnum_cm = (double *)calloc((size_t)n_modes, sizeof(double));
+    pes_out->gh_x = (double *)calloc((size_t)ng, sizeof(double));
+    pes_out->gh_w = (double *)calloc((size_t)ng, sizeof(double));
+    pes_out->v1_grid = (double *)calloc((size_t)n_modes * (size_t)ng, sizeof(double));
+    if (!pes_out->wnum_cm || !pes_out->gh_x || !pes_out->gh_w || !pes_out->v1_grid) {
+        gdft_arena_free(am); gdft_nmr_pes_free(pes_out); return -1;
+    }
+    memcpy(pes_out->wnum_cm, wnum_cm, (size_t)n_modes * sizeof(double));
+    nmr_gh_quad(ng, pes_out->gh_x, pes_out->gh_w);
+
+    /* Compute spatial center of each localized mode: O(N_m * natm) */
+    double *m_cen = gdft_take_zeros((size_t)(n_modes * 3) * sizeof(double));
+    if (xyz && modes_loc && natm > 0) {
+        for (int i = 0; i < n_modes; i++) {
+            const double *mi = modes_loc + (size_t)i * (size_t)(3 * natm);
+            double wsum = 0.0;
+            for (int a = 0; a < natm; a++) {
+                const double w = mi[a * 3 + 0] * mi[a * 3 + 0] + mi[a * 3 + 1] * mi[a * 3 + 1] + mi[a * 3 + 2] * mi[a * 3 + 2];
+                wsum += w;
+                m_cen[i * 3 + 0] += w * xyz[a * 3 + 0];
+                m_cen[i * 3 + 1] += w * xyz[a * 3 + 1];
+                m_cen[i * 3 + 2] += w * xyz[a * 3 + 2];
+            }
+            if (wsum > 1e-14) {
+                m_cen[i * 3 + 0] /= wsum;
+                m_cen[i * 3 + 1] /= wsum;
+                m_cen[i * 3 + 2] /= wsum;
+            }
+        }
+    } else {
+        for (int i = 0; i < n_modes; i++) m_cen[i * 3 + 0] = 2.5 * (double)i;
+    }
+
+    /* Evaluate reference V(0) and 1-mode cuts V_i^{(1)}(q_i) in parallel */
+    double *q0 = gdft_take_zeros((size_t)n_modes * sizeof(double));
+    const double v0 = pes_fn(n_modes, q0, pes_ctx);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (n_modes > 1 && nth > 1)
+#endif
+    for (int i = 0; i < n_modes; i++) {
+        const gdft_mark tm = gdft_arena_mark();
+        double *q = gdft_take_zeros((size_t)n_modes * sizeof(double));
+        const double wi_au = wnum_cm[i] / _AU_TO_CM;
+        const double scl = (wi_au > 1e-8) ? (1.0 / sqrt(wi_au)) : 1.0;
+        for (int g = 0; g < ng; g++) {
+            q[i] = pes_out->gh_x[g] * scl;
+            pes_out->v1_grid[(size_t)i * ng + g] = pes_fn(n_modes, q, pes_ctx) - v0;
+        }
+        gdft_arena_free(tm);
+    }
+
+    /* 3D cell-list spatial screening for O(N_m) 2-mode pairs! */
+    double bmin[3] = { 1e30, 1e30, 1e30 }, bmax[3] = { -1e30, -1e30, -1e30 };
+    for (int i = 0; i < n_modes; i++) {
+        for (int d = 0; d < 3; d++) {
+            if (m_cen[i * 3 + d] < bmin[d]) bmin[d] = m_cen[i * 3 + d];
+            if (m_cen[i * 3 + d] > bmax[d]) bmax[d] = m_cen[i * 3 + d];
+        }
+    }
+    const int ncx = (int)fmax(1.0, ceil((bmax[0] - bmin[0] + 1e-3) / rc2));
+    const int ncy = (int)fmax(1.0, ceil((bmax[1] - bmin[1] + 1e-3) / rc2));
+    const int ncz = (int)fmax(1.0, ceil((bmax[2] - bmin[2] + 1e-3) / rc2));
+    const int ncells = (ncx * ncy * ncz <= 16384) ? (ncx * ncy * ncz) : 16384;
+    int *head = gdft_take((size_t)ncells * sizeof(int));
+    int *next = gdft_take((size_t)n_modes * sizeof(int));
+    for (int c = 0; c < ncells; c++) head[c] = -1;
+    int *m_cell = gdft_take((size_t)(n_modes * 3) * sizeof(int));
+    for (int i = 0; i < n_modes; i++) {
+        int cx = (int)((m_cen[i * 3 + 0] - bmin[0]) / rc2); if (cx >= ncx) cx = ncx - 1;
+        int cy = (int)((m_cen[i * 3 + 1] - bmin[1]) / rc2); if (cy >= ncy) cy = ncy - 1;
+        int cz = (int)((m_cen[i * 3 + 2] - bmin[2]) / rc2); if (cz >= ncz) cz = ncz - 1;
+        m_cell[i * 3 + 0] = cx; m_cell[i * 3 + 1] = cy; m_cell[i * 3 + 2] = cz;
+        const int cid = ((cx * ncy + cy) * ncz + cz) % ncells;
+        next[i] = head[cid];
+        head[cid] = i;
+    }
+
+    const int max_pairs = n_modes * 32 + 16;
+    int *p_ij = gdft_take((size_t)(max_pairs * 2) * sizeof(int));
+    double *p_dip = gdft_take_zeros((size_t)max_pairs * sizeof(double));
+    int np = 0;
+    const double rc2_sq = rc2 * rc2;
+    for (int i = 0; i < n_modes && np < max_pairs; i++) {
+        const int cx0 = m_cell[i * 3 + 0], cy0 = m_cell[i * 3 + 1], cz0 = m_cell[i * 3 + 2];
+        for (int dx = -1; dx <= 1; dx++) {
+            const int cx = cx0 + dx; if (cx < 0 || cx >= ncx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int cy = cy0 + dy; if (cy < 0 || cy >= ncy) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int cz = cz0 + dz; if (cz < 0 || cz >= ncz) continue;
+                    const int cid = ((cx * ncy + cy) * ncz + cz) % ncells;
+                    for (int j = head[cid]; j >= 0 && np < max_pairs; j = next[j]) {
+                        if (j <= i) continue;
+                        const double rx = m_cen[j * 3 + 0] - m_cen[i * 3 + 0];
+                        const double ry = m_cen[j * 3 + 1] - m_cen[i * 3 + 1];
+                        const double rz = m_cen[j * 3 + 2] - m_cen[i * 3 + 2];
+                        const double r2 = rx * rx + ry * ry + rz * rz;
+                        double v_dip = 0.0;
+                        if (dip_deriv && r2 > 1e-6) {
+                            const double r = sqrt(r2), inv_r3 = 1.0 / (r2 * r);
+                            const double *di = dip_deriv + i * 3, *dj = dip_deriv + j * 3;
+                            const double dot = di[0] * dj[0] + di[1] * dj[1] + di[2] * dj[2];
+                            const double dri = (di[0] * rx + di[1] * ry + di[2] * rz) / r;
+                            const double drj = (dj[0] * rx + dj[1] * ry + dj[2] * rz) / r;
+                            v_dip = (dot - 3.0 * dri * drj) * inv_r3;
+                        }
+                        if (r2 <= rc2_sq || fabs(v_dip) > t2) {
+                            p_ij[np * 2 + 0] = i;
+                            p_ij[np * 2 + 1] = j;
+                            p_dip[np] = v_dip;
+                            np++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pes_out->n_pairs = np;
+    if (np > 0) {
+        pes_out->pair_ij = (int *)calloc((size_t)(np * 2), sizeof(int));
+        pes_out->dip_coupling = (double *)calloc((size_t)np, sizeof(double));
+        pes_out->v2_grid = (double *)calloc((size_t)np * (size_t)(ng * ng), sizeof(double));
+        if (!pes_out->pair_ij || !pes_out->dip_coupling || !pes_out->v2_grid) {
+            gdft_arena_free(am); gdft_nmr_pes_free(pes_out); return -1;
+        }
+        memcpy(pes_out->pair_ij, p_ij, (size_t)(np * 2) * sizeof(int));
+        memcpy(pes_out->dip_coupling, p_dip, (size_t)np * sizeof(double));
+
+        double *p_norm = gdft_take_zeros((size_t)np * sizeof(double));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (np > 1 && nth > 1)
+#endif
+        for (int p = 0; p < np; p++) {
+            const gdft_mark tm = gdft_arena_mark();
+            const int i = pes_out->pair_ij[p * 2 + 0];
+            const int j = pes_out->pair_ij[p * 2 + 1];
+            double *q = gdft_take_zeros((size_t)n_modes * sizeof(double));
+            const double si = (wnum_cm[i] > 1e-4) ? (1.0 / sqrt(wnum_cm[i] / _AU_TO_CM)) : 1.0;
+            const double sj = (wnum_cm[j] > 1e-4) ? (1.0 / sqrt(wnum_cm[j] / _AU_TO_CM)) : 1.0;
+            double n2 = 0.0;
+            for (int gi = 0; gi < ng; gi++) {
+                q[i] = pes_out->gh_x[gi] * si;
+                const double v1i = pes_out->v1_grid[(size_t)i * ng + gi];
+                for (int gj = 0; gj < ng; gj++) {
+                    q[j] = pes_out->gh_x[gj] * sj;
+                    const double v1j = pes_out->v1_grid[(size_t)j * ng + gj];
+                    const double v2 = (pes_fn(n_modes, q, pes_ctx) - v0) - v1i - v1j;
+                    pes_out->v2_grid[(size_t)p * ng * ng + gi * ng + gj] = v2;
+                    n2 += v2 * v2;
+                }
+            }
+            p_norm[p] = sqrt(n2);
+            gdft_arena_free(tm);
+        }
+
+        /* Screen O(N_m) 3-mode triples from surviving 2-mode triangles with Cauchy-Schwarz bound > tau_3 */
+        const int max_tri = n_modes * 8 + 8;
+        int *t_ijk = gdft_take((size_t)(max_tri * 3) * sizeof(int));
+        int nt = 0;
+        for (int p1 = 0; p1 < np && nt < max_tri; p1++) {
+            if (p_norm[p1] < t3) continue;
+            const int i = pes_out->pair_ij[p1 * 2 + 0], j = pes_out->pair_ij[p1 * 2 + 1];
+            for (int p2 = p1 + 1; p2 < np && nt < max_tri; p2++) {
+                if (pes_out->pair_ij[p2 * 2 + 0] != i) break;
+                if (p_norm[p1] * p_norm[p2] < t3 * t3) continue;
+                const int k = pes_out->pair_ij[p2 * 2 + 1];
+                /* Check if (j, k) also survived */
+                for (int p3 = p2 + 1; p3 < np; p3++) {
+                    if (pes_out->pair_ij[p3 * 2 + 0] == j && pes_out->pair_ij[p3 * 2 + 1] == k) {
+                        if (p_norm[p3] >= t3) {
+                            t_ijk[nt * 3 + 0] = i;
+                            t_ijk[nt * 3 + 1] = j;
+                            t_ijk[nt * 3 + 2] = k;
+                            nt++;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        pes_out->n_triples = nt;
+        if (nt > 0) {
+            pes_out->triple_ijk = (int *)calloc((size_t)(nt * 3), sizeof(int));
+            pes_out->v3_grid = (double *)calloc((size_t)nt * (size_t)(ng * ng * ng), sizeof(double));
+            if (pes_out->triple_ijk && pes_out->v3_grid) {
+                memcpy(pes_out->triple_ijk, t_ijk, (size_t)(nt * 3) * sizeof(int));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nt > 1 && nth > 1)
+#endif
+                for (int t = 0; t < nt; t++) {
+                    const gdft_mark tm = gdft_arena_mark();
+                    const int i = pes_out->triple_ijk[t * 3 + 0];
+                    const int j = pes_out->triple_ijk[t * 3 + 1];
+                    const int k = pes_out->triple_ijk[t * 3 + 2];
+                    double *q = gdft_take_zeros((size_t)n_modes * sizeof(double));
+                    const double si = (wnum_cm[i] > 1e-4) ? (1.0 / sqrt(wnum_cm[i] / _AU_TO_CM)) : 1.0;
+                    const double sj = (wnum_cm[j] > 1e-4) ? (1.0 / sqrt(wnum_cm[j] / _AU_TO_CM)) : 1.0;
+                    const double sk = (wnum_cm[k] > 1e-4) ? (1.0 / sqrt(wnum_cm[k] / _AU_TO_CM)) : 1.0;
+                    for (int gi = 0; gi < ng; gi++) {
+                        q[i] = pes_out->gh_x[gi] * si;
+                        const double v1i = pes_out->v1_grid[(size_t)i * ng + gi];
+                        for (int gj = 0; gj < ng; gj++) {
+                            q[j] = pes_out->gh_x[gj] * sj;
+                            const double v1j = pes_out->v1_grid[(size_t)j * ng + gj];
+                            for (int gk = 0; gk < ng; gk++) {
+                                q[k] = pes_out->gh_x[gk] * sk;
+                                const double v1k = pes_out->v1_grid[(size_t)k * ng + gk];
+                                const double vtot = pes_fn(n_modes, q, pes_ctx) - v0;
+                                pes_out->v3_grid[(size_t)t * ng * ng * ng + (gi * ng + gj) * ng + gk] = vtot - v1i - v1j - v1k;
+                            }
+                        }
+                    }
+                    gdft_arena_free(tm);
+                }
+            }
+        }
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}
