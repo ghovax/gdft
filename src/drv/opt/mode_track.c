@@ -15,7 +15,8 @@
 
 static double mt_dot(const double *a, const double *b, int n) {
     double s = 0.0;
-#pragma omp parallel for schedule(static) reduction(+ : s) if (n > 2048)
+    const int nth = n > 2048 ? 2 : 1;
+#pragma omp parallel for schedule(static) reduction(+ : s) if (n > 2048) num_threads(nth)
     for (int i = 0; i < n; i++)
         s += a[i] * b[i];
     return s;
